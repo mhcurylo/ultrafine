@@ -675,4 +675,43 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         assert_eq!(r_ord.hits.len(), 4);
         assert_eq!(r_unord.hits.len(), 4);
     }
+
+    // 4. Parallel Dot & L2 path (>= 8192 candidates) parity with sequential
+    for metric in [Metric::Dot, Metric::L2] {
+        let pstore = VerifiedStore::new("par", Some(32), metric, None, false, false).unwrap();
+        let recs: Vec<UpsertRecord> = (0..8200)
+            .map(|i| UpsertRecord {
+                id: Some(format!("p_{i}")),
+                doc_id: None,
+                vector: make_vec(32, i as u64 + 1, 1.0 + (i % 7) as f32 * 0.1),
+                payload: json!({}),
+            })
+            .collect();
+        pstore.upsert(recs).unwrap();
+        let q = make_vec(32, 9999, 1.0);
+        let r_par = pstore
+            .search(
+                &q,
+                &SearchOptions {
+                    k: 5,
+                    ordered: true,
+                    parallel: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let r_seq = pstore
+            .search(
+                &q,
+                &SearchOptions {
+                    k: 5,
+                    ordered: true,
+                    parallel: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(r_par.hits, r_seq.hits);
+        assert_eq!(r_par.cert, r_seq.cert);
+    }
 }

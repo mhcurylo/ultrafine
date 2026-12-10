@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -17,6 +18,7 @@ use crate::engine::{
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
+use crate::simd::SimdTier;
 
 static STATE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -566,6 +568,7 @@ impl StoreInner {
         let slot_at = |pos: usize| slots.map_or(pos, |s| s[pos]);
         let eff_k = k.min(total_candidates);
         let (q_sums, q_l2) = index.prepare_query(q_padded);
+        let tier = SimdTier::detect();
 
         let mut max_scale = 1e-12f64;
         for pos in 0..total_candidates {
@@ -583,10 +586,42 @@ impl StoreInner {
         }
         let scale = (1e8 / max_scale).clamp(1.0, 1e6);
 
-        let mut intervals: Vec<(i64, u64)> = Vec::with_capacity(total_candidates);
-        for pos in 0..total_candidates {
+        let mut intervals: Vec<(i64, u64)> = vec![(0i64, 0u64); total_candidates];
+        if parallel && total_candidates >= 8192 {
+            let n_threads = rayon::current_num_threads().max(1);
+            let chunk_size = (total_candidates / (n_threads * 4)).clamp(1024, 4096);
+            intervals
+                .par_chunks_mut(chunk_size)
+                .enumerate()
+                .for_each(|(ci, out_chunk)| {
+                    let base = ci * chunk_size;
+                    index.score_docs_tracked_into(
+                        tier,
+                        base,
+                        out_chunk.len(),
+                        q_padded,
+                        &q_sums,
+                        q_l2,
+                        &slot_at,
+                        out_chunk,
+                    );
+                });
+        } else {
+            index.score_docs_tracked_into(
+                tier,
+                0,
+                total_candidates,
+                q_padded,
+                &q_sums,
+                q_l2,
+                &slot_at,
+                &mut intervals,
+            );
+        }
+
+        for (pos, entry) in intervals.iter_mut().enumerate() {
+            let (v, e) = *entry;
             let slot = slot_at(pos);
-            let (v, e) = index.score_doc_tracked(slot, q_padded, &q_sums, q_l2);
             let dn = self.doc_norms[slot];
             let (lo_f, hi_f) = if self.metric == Metric::Dot {
                 let alpha = scale * q_norm * dn * inv_s_sq;
@@ -603,17 +638,16 @@ impl StoreInner {
             let hi_int = hi_f.ceil() as i64 + 1;
             let err_int = ((hi_int - lo_int + 1) / 2) as u64;
             let v_int = lo_int + err_int as i64;
-            intervals.push((v_int, err_int));
+            *entry = (v_int, err_int);
         }
 
         let part = certify_topk_scores(eff_k, &intervals);
-        let mut scratch = vec![0i16; index.padded_dim()];
         let mut exact_reads = 0usize;
 
-        let compute_exact = |pos: usize, scratch: &mut [i16]| -> (usize, f64, f64, f64) {
+        let compute_exact = |pos: usize| -> (usize, f64, f64, f64) {
             let slot = slot_at(pos);
             let dn = self.doc_norms[slot];
-            let dot_i = index.exact_dot_i16(q_padded, slot, scratch);
+            let dot_i = index.exact_dot_i16_direct(q_padded, slot);
             let dot = (dot_i as f64) * inv_s_sq * q_norm * dn;
             if self.metric == Metric::Dot {
                 (slot, dot, dot, dot)
@@ -627,7 +661,7 @@ impl StoreInner {
 
         let mut boundary_scored = Vec::with_capacity(part.boundary.len());
         for &pos in &part.boundary {
-            boundary_scored.push(compute_exact(pos, &mut scratch));
+            boundary_scored.push(compute_exact(pos));
             exact_reads += 1;
         }
         boundary_scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -636,7 +670,7 @@ impl StoreInner {
         let mut final_items = Vec::with_capacity(eff_k);
         if ordered {
             for &pos in &part.sure_winners {
-                final_items.push(compute_exact(pos, &mut scratch));
+                final_items.push(compute_exact(pos));
                 exact_reads += 1;
             }
         } else {

@@ -9,7 +9,9 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 
 use crate::error::{Result, UltrafineError};
-use crate::simd::{dot_i16_i16, dot_i16_u8_32};
+use crate::simd::{
+    dot_i16_i16, dot_i16_le_bytes, score_doc_blocks, score_docs_tracked_with_tier, SimdTier,
+};
 
 /// Fixed block size for asymmetric blockwise INT8 quantization (`32` dims/block).
 pub const BLOCK_SIZE: usize = 32;
@@ -183,6 +185,37 @@ impl ExactStore {
                 } else {
                     let start = (doc_idx - *base_docs) * padded_dim;
                     &delta_i16[start..start + padded_dim]
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn dot_i16(&self, doc_idx: usize, padded_dim: usize, q_padded: &[i16]) -> i64 {
+        match self {
+            ExactStore::Memory(buf) => {
+                let start = doc_idx * padded_dim;
+                dot_i16_i16(q_padded, &buf[start..start + padded_dim])
+            }
+            ExactStore::Mmap { mmap, .. } => {
+                let byte_start = doc_idx * padded_dim * 2;
+                dot_i16_le_bytes(q_padded, &mmap[byte_start..byte_start + padded_dim * 2])
+            }
+            ExactStore::MmapPlusDelta {
+                base_mmap,
+                base_docs,
+                delta_i16,
+                ..
+            } => {
+                if doc_idx < *base_docs {
+                    let byte_start = doc_idx * padded_dim * 2;
+                    dot_i16_le_bytes(
+                        q_padded,
+                        &base_mmap[byte_start..byte_start + padded_dim * 2],
+                    )
+                } else {
+                    let start = (doc_idx - *base_docs) * padded_dim;
+                    dot_i16_i16(q_padded, &delta_i16[start..start + padded_dim])
                 }
             }
         }
@@ -1067,14 +1100,31 @@ impl VerifiedIndex {
     }
 
     #[inline]
-    pub(crate) fn exact_dot_i16(
+    pub(crate) fn exact_dot_i16_direct(&self, q_padded: &[i16], doc_idx: usize) -> i64 {
+        self.exact.dot_i16(doc_idx, self.padded_dim, q_padded)
+    }
+
+    /// Exact `INT16`-ref dot products for a batch of document indices (used for exact rescoring).
+    pub fn rescore_exact_i16(
         &self,
-        q_padded: &[i16],
-        doc_idx: usize,
-        scratch: &mut [i16],
-    ) -> i64 {
-        let doc = self.exact.doc_slice(doc_idx, self.padded_dim, scratch);
-        dot_i16_i16(q_padded, doc)
+        q_i16: &[i16],
+        doc_indices: &[usize],
+    ) -> Result<Vec<(usize, i64)>> {
+        let q_padded = self.pad_i16_query(q_i16)?;
+        let mut out = Vec::with_capacity(doc_indices.len());
+        for &doc_idx in doc_indices {
+            if doc_idx >= self.n_docs {
+                return Err(UltrafineError::OutOfBoundsId {
+                    id: doc_idx,
+                    n_docs: self.n_docs,
+                });
+            }
+            out.push((
+                doc_idx,
+                self.exact.dot_i16(doc_idx, self.padded_dim, &q_padded),
+            ));
+        }
+        Ok(out)
     }
 
     /// Validate that every `id` in `allowed_ids` is `< self.n_docs` and appears at most once.
@@ -1145,20 +1195,48 @@ impl VerifiedIndex {
     ) -> (i64, u64) {
         let code_base = doc_idx * self.padded_dim;
         let blk_base = doc_idx * self.n_blocks;
-        let codes = &self.codes[code_base..code_base + self.padded_dim];
-        let zps = &self.zps[blk_base..blk_base + self.n_blocks];
-        let steps = &self.steps[blk_base..blk_base + self.n_blocks];
-
-        let q_chunks = q_padded.as_chunks::<BLOCK_SIZE>().0;
-        let c_chunks = codes.as_chunks::<BLOCK_SIZE>().0;
-
-        let mut val: i64 = 0;
-        for b in 0..self.n_blocks {
-            let dot_b = dot_i16_u8_32(&q_chunks[b], &c_chunks[b]);
-            val += (zps[b] as i64) * (q_sums[b] as i64) + (steps[b] as i64) * (dot_b as i64);
-        }
+        let val = score_doc_blocks(
+            q_padded,
+            &self.codes[code_base..code_base + self.padded_dim],
+            &self.zps[blk_base..blk_base + self.n_blocks],
+            &self.steps[blk_base..blk_base + self.n_blocks],
+            q_sums,
+        );
         let err = q_l2 * (self.r_l2[doc_idx] as u64);
         (val, err)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub(crate) fn score_docs_tracked_into<F>(
+        &self,
+        tier: SimdTier,
+        base: usize,
+        count: usize,
+        q_padded: &[i16],
+        q_sums: &[i32],
+        q_l2: u64,
+        doc_at: &F,
+        out: &mut [(i64, u64)],
+    ) where
+        F: Fn(usize) -> usize,
+    {
+        score_docs_tracked_with_tier(
+            tier,
+            base,
+            count,
+            self.padded_dim,
+            self.n_blocks,
+            &self.codes,
+            &self.zps,
+            &self.steps,
+            &self.r_l2,
+            q_padded,
+            q_sums,
+            q_l2,
+            doc_at,
+            out,
+        );
     }
 
     /// Compute all tracked `(val, err)` scores for an exact `i16` query (used for Lean differential tests).
@@ -1278,25 +1356,34 @@ impl VerifiedIndex {
 
         let eff_k = k.min(m);
         let (q_sums, q_l2) = self.prepare_query(q_padded);
+        let tier = SimdTier::detect();
+        let mut intervals: Vec<(i64, u64)> = vec![(0i64, 0u64); m];
 
-        let (lo_hi, tau, sigma): (Vec<(i64, i64)>, i64, i64) = if parallel && m >= 8192 {
-            let mut lo_hi = vec![(0i64, 0i64); m];
-            const CHUNK: usize = 4096;
-            let chunk_tops: Vec<(Vec<i64>, Vec<i64>, i64)> = lo_hi
-                .par_chunks_mut(CHUNK)
+        let (tau, sigma): (i64, i64) = if parallel && m >= 8192 {
+            let n_threads = rayon::current_num_threads().max(1);
+            let chunk_size = (m / (n_threads * 4)).clamp(1024, 4096);
+            let chunk_tops: Vec<(Vec<i64>, Vec<i64>, i64)> = intervals
+                .par_chunks_mut(chunk_size)
                 .enumerate()
                 .map(|(ci, out_chunk)| {
-                    let base = ci * CHUNK;
+                    let base = ci * chunk_size;
+                    self.score_docs_tracked_into(
+                        tier,
+                        base,
+                        out_chunk.len(),
+                        q_padded,
+                        &q_sums,
+                        q_l2,
+                        &doc_at,
+                        out_chunk,
+                    );
                     let mut t_lo = Vec::with_capacity(eff_k);
                     let mut t_hi = Vec::with_capacity(eff_k + 1);
                     let mut m_lo = i64::MAX;
-                    for (j, slot) in out_chunk.iter_mut().enumerate() {
-                        let (v, e) =
-                            self.score_doc_tracked(doc_at(base + j), q_padded, &q_sums, q_l2);
+                    for &(v, e) in out_chunk.iter() {
                         let e_i = e as i64;
                         let lo = v - e_i;
                         let hi = v + e_i;
-                        *slot = (lo, hi);
                         if lo < m_lo {
                             m_lo = lo;
                         }
@@ -1323,18 +1410,25 @@ impl VerifiedIndex {
             } else {
                 *top_hi.last().unwrap_or(&0)
             };
-            (lo_hi, tau, sigma)
+            (tau, sigma)
         } else {
-            let mut lo_hi = Vec::with_capacity(m);
+            self.score_docs_tracked_into(
+                tier,
+                0,
+                m,
+                q_padded,
+                &q_sums,
+                q_l2,
+                &doc_at,
+                &mut intervals,
+            );
             let mut top_lo = Vec::with_capacity(eff_k);
             let mut top_hi = Vec::with_capacity(eff_k + 1);
             let mut min_lo = i64::MAX;
-            for pos in 0..m {
-                let (v, e) = self.score_doc_tracked(doc_at(pos), q_padded, &q_sums, q_l2);
+            for &(v, e) in &intervals {
                 let e_i = e as i64;
                 let lo = v - e_i;
                 let hi = v + e_i;
-                lo_hi.push((lo, hi));
                 if lo < min_lo {
                     min_lo = lo;
                 }
@@ -1347,16 +1441,17 @@ impl VerifiedIndex {
             } else {
                 *top_hi.last().unwrap_or(&0)
             };
-            (lo_hi, tau, sigma)
+            (tau, sigma)
         };
 
         let mut count_lo_ge = 0usize;
         let mut count_hi_gt = 0usize;
-        for &(lo, hi) in &lo_hi {
-            if lo >= tau {
+        for &(v, e) in &intervals {
+            let e_i = e as i64;
+            if v - e_i >= tau {
                 count_lo_ge += 1;
             }
-            if hi > sigma {
+            if v + e_i > sigma {
                 count_hi_gt += 1;
             }
         }
@@ -1367,7 +1462,10 @@ impl VerifiedIndex {
         let mut boundary_pos: Vec<usize> = Vec::new();
         let mut pruned_count = 0usize;
 
-        for (pos, &(lo, hi)) in lo_hi.iter().enumerate() {
+        for (pos, &(v, e)) in intervals.iter().enumerate() {
+            let e_i = e as i64;
+            let lo = v - e_i;
+            let hi = v + e_i;
             if use_sigma && lo > sigma {
                 sure_winners_pos.push(pos);
             } else if use_tau && hi < tau {
@@ -1377,14 +1475,12 @@ impl VerifiedIndex {
             }
         }
 
-        let mut scratch = vec![0i16; self.padded_dim];
         let mut exact_reads = 0usize;
 
         let mut boundary_scored: Vec<(usize, i64)> = Vec::with_capacity(boundary_pos.len());
         for &pos in &boundary_pos {
             let doc_idx = doc_at(pos);
-            let exact_vec = self.exact.doc_slice(doc_idx, self.padded_dim, &mut scratch);
-            let exact_dot = dot_i16_i16(q_padded, exact_vec);
+            let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
             boundary_scored.push((doc_idx, exact_dot));
             exact_reads += 1;
         }
@@ -1396,8 +1492,7 @@ impl VerifiedIndex {
         if ordered {
             for &pos in &sure_winners_pos {
                 let doc_idx = doc_at(pos);
-                let exact_vec = self.exact.doc_slice(doc_idx, self.padded_dim, &mut scratch);
-                let exact_dot = dot_i16_i16(q_padded, exact_vec);
+                let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
                 final_pairs.push((doc_idx, exact_dot));
                 exact_reads += 1;
             }
@@ -1407,9 +1502,7 @@ impl VerifiedIndex {
             final_pairs.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         } else {
             for &pos in &sure_winners_pos {
-                let (lo, hi) = lo_hi[pos];
-                let mid = lo + (hi - lo) / 2;
-                final_pairs.push((doc_at(pos), mid));
+                final_pairs.push((doc_at(pos), intervals[pos].0));
             }
             for &(doc_idx, sc) in boundary_scored.iter().take(need) {
                 final_pairs.push((doc_idx, sc));
@@ -1680,12 +1773,8 @@ impl VerifiedIndex {
     /// Exact brute-force `INT16`-ref search (ground-truth oracle for verification/benchmarking).
     pub fn exact_brute_force_i16(&self, q_i16: &[i16], k: usize) -> Result<Vec<(usize, i64)>> {
         let q_padded = self.pad_i16_query(q_i16)?;
-        let mut scratch = vec![0i16; self.padded_dim];
         let mut all: Vec<(usize, i64)> = (0..self.n_docs)
-            .map(|i| {
-                let doc = self.exact.doc_slice(i, self.padded_dim, &mut scratch);
-                (i, dot_i16_i16(&q_padded, doc))
-            })
+            .map(|i| (i, self.exact.dot_i16(i, self.padded_dim, &q_padded)))
             .collect();
         all.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         all.truncate(k.min(self.n_docs));
@@ -1701,12 +1790,13 @@ impl VerifiedIndex {
     ) -> Result<Vec<(usize, i64)>> {
         let q_padded = self.pad_i16_query(q_i16)?;
         self.validate_allowed_ids(allowed_ids)?;
-        let mut scratch = vec![0i16; self.padded_dim];
         let mut all: Vec<(usize, i64)> = allowed_ids
             .iter()
             .map(|&doc_idx| {
-                let doc = self.exact.doc_slice(doc_idx, self.padded_dim, &mut scratch);
-                (doc_idx, dot_i16_i16(&q_padded, doc))
+                (
+                    doc_idx,
+                    self.exact.dot_i16(doc_idx, self.padded_dim, &q_padded),
+                )
             })
             .collect();
         all.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
