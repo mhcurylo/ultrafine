@@ -1,0 +1,155 @@
+import Ultrafine.BlurCore
+import Ultrafine.Semiorder
+import Ultrafine.PhaseTransition
+import Ultrafine.DyadicAdd
+import Ultrafine.IntervalOrder
+import Ultrafine.DotGuardrail
+import Ultrafine.TopKGuardrail
+
+open Ultrafine
+
+/-! ## Constructive Zero-Axiom Audit Across Stage 1 (M1–M4)
+    Every symbol below must print `does not depend on any axioms`. -/
+
+-- M2: Core & Regime 0 (`BlurCore`)
+#print axioms DegradingOrder.irrefl
+#print axioms blurLt
+#print axioms instDecidableBlurLt
+#print axioms instDecidableIndiff
+#print axioms blurLt_imp_lt
+#print axioms blurLt_iff_lt_below_horizon
+#print axioms blurLt_irrefl
+#print axioms blurLt_asym
+#print axioms blurLt_trans
+#print axioms blurLt_ferrers
+#print axioms blurOrder
+#print axioms instDecidableBlurOrderLt
+
+-- M3: Regime 1 (`Semiorder`, `PhaseTransition`)
+#print axioms blurLt_semitrans
+#print axioms blurLt_semiorder
+#print axioms indiff_crisp_witness
+#print axioms indiff_crisp_threshold
+#print axioms indiff_trans_witness
+#print axioms indiff_trans_threshold
+
+-- M4 Part 1: Regime 2 Dyadic Snapped Addition (`DyadicAdd`)
+#print axioms snapStep
+#print axioms snap
+#print axioms dyadicAdd
+#print axioms snap_below_pow
+#print axioms snap_octave
+#print axioms dyadicAdd_assoc_local
+#print axioms dyadicAdd_not_assoc
+
+-- M4 Part 2: Regime 2 Tracked-Error Interval Order & Stage 1.5 Soundness (`IntervalOrder`)
+#print axioms instDecidableEqTrackedVal
+#print axioms instReprTrackedVal
+#print axioms intervalLt
+#print axioms intervalIndiff
+#print axioms instDecidableIntervalLt
+#print axioms instDecidableIntervalIndiff
+#print axioms intervalLt_intervalOrder
+#print axioms intervalLt_not_semitrans
+#print axioms TrackedVal.contains_exact
+#print axioms TrackedVal.contains_add
+#print axioms TrackedVal.contains_mulExactInput
+#print axioms TrackedVal.contains_mulBoth
+#print axioms TrackedVal.contains_addError
+#print axioms intervalLt_sound
+
+-- Stage 2.1: Verified Dot-Product & Top-1 Guardrail (`DotGuardrail`)
+#print axioms TrackedVal.contains_mono
+#print axioms exactDot
+#print axioms l1Norm
+#print axioms trackedDotExactInput
+#print axioms trackedDotBoth
+#print axioms trackedDotScaled
+#print axioms sumTracked
+#print axioms sumInt
+#print axioms instDecidableEqTop1Verdict
+#print axioms instReprTop1Verdict
+#print axioms argmaxVal
+#print axioms overlappingAux
+#print axioms certifyTop1
+#print axioms maxErr
+#print axioms uniformizeErr
+#print axioms trackedDotExactInput_sound
+#print axioms trackedDotBoth_sound
+#print axioms trackedDotScaled_sound
+#print axioms sumTracked_sound
+#print axioms argmaxVal_atIdx
+#print axioms certifyTop1_sound
+#print axioms certifyTop1_fallback_sound
+#print axioms uniformizeErr_sound
+
+-- Stage 3: Integer Cauchy-Schwarz (`L2`), Asymmetric Block Dot, and Top-k Trichotomy (`TopKGuardrail`)
+#print axioms vecSub
+#print axioms normSqInt
+#print axioms normSqNat
+#print axioms crossSq
+#print axioms cauchy_schwarz_int
+#print axioms cauchy_schwarz_nat
+#print axioms trackedDotL2_sound
+#print axioms reconstructAsym
+#print axioms asymBlockDot
+#print axioms asymBlockDot_eq
+#print axioms TrackedVal.lo
+#print axioms TrackedVal.hi
+#print axioms countLoGe
+#print axioms countHiGt
+#print axioms countTrueGt
+#print axioms countTrueGe
+#print axioms instDecidableEqTopKResult
+#print axioms winnersAux
+#print axioms boundaryAux
+#print axioms certifyTopKWithThresholds
+#print axioms certifyTopKWithThresholds_winners_sound
+#print axioms certifyTopKWithThresholds_pruned_sound
+#print axioms certifyTopK
+#print axioms certifyTopK_winners_sound
+#print axioms certifyTopK_pruned_sound
+
+/-! ## Concrete Boundary Smoke Tests -/
+
+-- M2/M3 boundary at `k = 4`:
+#eval decide (blurLt 4 2 3)             -- true
+#eval decide (blurOrder.indiff 4 3 4)   -- true
+#eval decide (blurOrder.indiff 4 4 5)   -- true
+#eval decide (blurLt 4 3 5)             -- true
+
+-- M4 dyadic non-associativity at `p = 2` (`4` vs `6`) and `p = 3` (`8` vs `10`):
+#eval dyadicAdd 2 (2 ^ 2) 1                     -- 4
+#eval dyadicAdd 2 (dyadicAdd 2 (2 ^ 2) 1) 1     -- 4
+#eval dyadicAdd 2 (2 ^ 2) (dyadicAdd 2 1 1)     -- 6
+#eval dyadicAdd 3 (2 ^ 3) 1                     -- 8
+#eval dyadicAdd 3 (dyadicAdd 3 (2 ^ 3) 1) 1     -- 8
+#eval dyadicAdd 3 (2 ^ 3) (dyadicAdd 3 1 1)     -- 10
+
+-- M4 `3 + 1` Fishburn interval order witness:
+-- a = ⟨0, 0⟩, b = ⟨1, 0⟩, c = ⟨2, 0⟩, d = ⟨1, 1⟩
+#eval decide (intervalLt ⟨0, 0⟩ ⟨1, 0⟩)         -- true
+#eval decide (intervalLt ⟨1, 0⟩ ⟨2, 0⟩)         -- true
+#eval decide (intervalLt ⟨0, 0⟩ ⟨1, 1⟩)         -- false
+#eval decide (intervalLt ⟨1, 1⟩ ⟨2, 0⟩)         -- false
+#eval decide (intervalIndiff ⟨1, 0⟩ ⟨1, 1⟩)     -- true
+
+-- Stage 2.1 `certifyTop1` boundary tests:
+#eval certifyTop1 []                                                -- empty
+#eval certifyTop1 [⟨10, 2⟩]                                         -- certifiedSafe 0 ⟨10, 2⟩
+#eval certifyTop1 [⟨10, 1⟩, ⟨15, 1⟩, ⟨8, 2⟩]                        -- certifiedSafe 1 ⟨15, 1⟩
+#eval certifyTop1 [⟨13, 1⟩, ⟨15, 1⟩]                                -- ambiguous 1 ⟨15, 1⟩ [0]
+#eval certifyTop1 [⟨12, 1⟩, ⟨15, 1⟩]                                -- certifiedSafe 1 ⟨15, 1⟩
+#eval certifyTop1 [⟨10, 0⟩, ⟨15, 1⟩, ⟨13, 2⟩, ⟨5, 1⟩]               -- ambiguous 1 ⟨15, 1⟩ [2]
+#eval certifyTop1 [⟨0, 0⟩, ⟨10, 1⟩, ⟨6, 0⟩, ⟨0, 5⟩]                 -- certifiedSafe 1 ⟨10, 1⟩
+#eval certifyTop1 (uniformizeErr [⟨0, 0⟩, ⟨10, 1⟩, ⟨6, 0⟩, ⟨0, 5⟩]) -- ambiguous 1 ⟨10, 5⟩ [0, 2, 3]
+
+-- Stage 3 `certifyTopK` boundary tests (sureWinners, boundary):
+#eval let r := certifyTopK 2 [⟨100, 2⟩, ⟨90, 2⟩, ⟨50, 2⟩, ⟨40, 2⟩]; (r.sureWinners, r.boundary)
+-- ([0, 1], [])
+#eval let r := certifyTopK 2 [⟨100, 2⟩, ⟨60, 5⟩, ⟨58, 5⟩, ⟨10, 2⟩]; (r.sureWinners, r.boundary)
+-- ([0], [1, 2])
+#eval let r := certifyTopK 2 [⟨100, 2⟩, ⟨60, 5⟩, ⟨50, 5⟩, ⟨10, 2⟩]; (r.sureWinners, r.boundary)
+-- ([0], [1, 2]) exact boundary tie: 50+5 = 55 = 60-5
+#eval let r := certifyTopK 2 [⟨100, 2⟩, ⟨60, 5⟩, ⟨49, 5⟩, ⟨10, 2⟩]; (r.sureWinners, r.boundary)
+-- ([0, 1], []) 1-unit safe margin: 49+5 = 54 < 55 = 60-5

@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lean-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan & Lean toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build Lean kernel and check zero-axiom gate
+        run: |
+          lake --dir lean build
+          AXIOM_OUT=$(lake --dir lean env lean lean/Ultrafine/AxiomCheck.lean)
+          echo "$AXIOM_OUT"
+          if echo "$AXIOM_OUT" | grep -q "depends on axioms"; then
+            echo "ERROR: Zero-axiom policy violated!"
+            exit 1
+          fi
+          lean/.lake/build/bin/ultrafine-guard --self-test
+
+  rust-and-python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install elan & build Lean differential verifier
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          "$HOME/.elan/bin/lake" --dir lean build ultrafine-guard
+      - name: Run Rust unit & Lean differential tests
+        run: cargo test --manifest-path rust/Cargo.toml --release
+      - name: Build Python wheel & run Python tests
+        run: |
+          python -m pip install --upgrade pip maturin pytest numpy
+          maturin build --release -i python --manifest-path rust/Cargo.toml
+          python -m pip install --force-reinstall rust/target/wheels/ultrafine_vec-*.whl
+          pytest -v rust/tests/test_python.py

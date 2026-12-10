@@ -1,0 +1,942 @@
+//! PyO3 + NumPy Python bindings for `ultrafine-vec`.
+
+use std::path::{Path, PathBuf};
+
+use numpy::{
+    IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
+    PyUntypedArrayMethods,
+};
+use pyo3::exceptions::{PyIOError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
+use serde_json::{Map, Number, Value};
+
+use crate::engine::{
+    quantize_f32_to_i16_padded, SearchCertificate as RustCert, VerifiedIndex as RustIndex,
+    BLOCK_SIZE, S_REF,
+};
+use crate::error::UltrafineError;
+use crate::filter::FilterExpr;
+use crate::store::{
+    Metric, SearchOptions, StoreSearchHit, UpsertRecord, UpsertRecordF64,
+    VerifiedStore as RustStore,
+};
+
+pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
+    match err {
+        UltrafineError::Io(e) => PyIOError::new_err(e.to_string()),
+        other => PyValueError::new_err(other.to_string()),
+    }
+}
+
+fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if obj.is_none() {
+        return Ok(Value::Null);
+    }
+    if let Ok(b) = obj.downcast::<PyBool>() {
+        return Ok(Value::Bool(b.is_true()));
+    }
+    if let Ok(i) = obj.downcast::<PyInt>() {
+        if let Ok(v) = i.extract::<i64>() {
+            return Ok(Value::Number(Number::from(v)));
+        }
+        let v = i.extract::<u64>()?;
+        return Ok(Value::Number(Number::from(v)));
+    }
+    if let Ok(f) = obj.downcast::<PyFloat>() {
+        let v = f.value();
+        let n = Number::from_f64(v).ok_or_else(|| {
+            PyValueError::new_err("non-finite float (NaN/Inf) not allowed in JSON payload")
+        })?;
+        return Ok(Value::Number(n));
+    }
+    if let Ok(s) = obj.downcast::<PyString>() {
+        return Ok(Value::String(s.to_str()?.to_string()));
+    }
+    if let Ok(list) = obj.downcast::<PyList>() {
+        let mut arr = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            arr.push(py_to_json(&item)?);
+        }
+        return Ok(Value::Array(arr));
+    }
+    if let Ok(dict) = obj.downcast::<PyDict>() {
+        let mut map = Map::with_capacity(dict.len());
+        for (k, v) in dict.iter() {
+            let ks = k.extract::<String>()?;
+            map.insert(ks, py_to_json(&v)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    if let Ok(seq) = obj.extract::<Vec<Bound<'_, PyAny>>>() {
+        let mut arr = Vec::with_capacity(seq.len());
+        for item in seq {
+            arr.push(py_to_json(&item)?);
+        }
+        return Ok(Value::Array(arr));
+    }
+    Err(PyValueError::new_err(format!(
+        "unsupported metadata value type: {}",
+        obj.get_type().name()?
+    )))
+}
+
+fn json_to_py(py: Python<'_>, val: &Value) -> PyResult<PyObject> {
+    match val {
+        Value::Null => Ok(py.None()),
+        Value::Bool(b) => Ok(b.into_pyobject(py)?.to_owned().into_any().unbind()),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(i.into_pyobject(py)?.into_any().unbind())
+            } else if let Some(u) = n.as_u64() {
+                Ok(u.into_pyobject(py)?.into_any().unbind())
+            } else {
+                let f = n.as_f64().unwrap_or(0.0);
+                Ok(f.into_pyobject(py)?.into_any().unbind())
+            }
+        }
+        Value::String(s) => Ok(s.into_pyobject(py)?.into_any().unbind()),
+        Value::Array(arr) => {
+            let list = PyList::empty(py);
+            for item in arr {
+                list.append(json_to_py(py, item)?)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+        Value::Object(map) => {
+            let dict = PyDict::new(py);
+            for (k, v) in map {
+                dict.set_item(k, json_to_py(py, v)?)?;
+            }
+            Ok(dict.into_any().unbind())
+        }
+    }
+}
+
+fn extract_vector_f32_or_f64(obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f32>>() {
+        let s = arr
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("query/vector must be contiguous"))?;
+        return Ok(s.iter().map(|&x| x as f64).collect());
+    }
+    if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f64>>() {
+        let s = arr
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("query/vector must be contiguous"))?;
+        return Ok(s.to_vec());
+    }
+    obj.extract::<Vec<f64>>()
+}
+
+fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<Vec<f64>>, bool)> {
+    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f32>>() {
+        let shape = arr.shape();
+        let n = shape[0];
+        let d = shape[1];
+        let s = arr
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("vectors must be C-contiguous float32"))?;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(s[i * d..(i + 1) * d].iter().map(|&x| x as f64).collect());
+        }
+        return Ok((out, true));
+    }
+    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f64>>() {
+        let shape = arr.shape();
+        let n = shape[0];
+        let d = shape[1];
+        let s = arr
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("vectors must be C-contiguous float64"))?;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(s[i * d..(i + 1) * d].to_vec());
+        }
+        return Ok((out, false));
+    }
+    let rows = obj.extract::<Vec<Vec<f64>>>()?;
+    Ok((rows, false))
+}
+
+fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<PyObject> {
+    let d = PyDict::new(py);
+    d.set_item("id", &hit.id)?;
+    d.set_item("doc_id", hit.doc_id.as_deref())?;
+    d.set_item("score", hit.score)?;
+    d.set_item("raw_score", hit.raw_score)?;
+    d.set_item("payload", json_to_py(py, &hit.payload)?)?;
+    Ok(d.into_any().unbind())
+}
+
+fn parse_filter_opt(filter_json: Option<&str>) -> PyResult<Option<FilterExpr>> {
+    match filter_json {
+        Some(s) => Ok(Some(FilterExpr::from_json(s).map_err(to_py_err)?)),
+        None => Ok(None),
+    }
+}
+
+#[pyclass(name = "SearchCertificate", frozen)]
+#[derive(Clone)]
+pub struct PySearchCertificate {
+    #[pyo3(get)]
+    pub k: usize,
+    #[pyo3(get)]
+    pub total_docs: usize,
+    #[pyo3(get)]
+    pub sure_winners_count: usize,
+    #[pyo3(get)]
+    pub boundary_rescore_count: usize,
+    #[pyo3(get)]
+    pub exact_reads_performed: usize,
+    #[pyo3(get)]
+    pub pruned_count: usize,
+    #[pyo3(get)]
+    pub certified_zero_read: bool,
+    #[pyo3(get)]
+    pub tau: i64,
+    #[pyo3(get)]
+    pub sigma: i64,
+}
+
+impl From<RustCert> for PySearchCertificate {
+    fn from(c: RustCert) -> Self {
+        Self {
+            k: c.k,
+            total_docs: c.total_docs,
+            sure_winners_count: c.sure_winners_count,
+            boundary_rescore_count: c.boundary_rescore_count,
+            exact_reads_performed: c.exact_reads_performed,
+            pruned_count: c.pruned_count,
+            certified_zero_read: c.certified_zero_read,
+            tau: c.tau,
+            sigma: c.sigma,
+        }
+    }
+}
+
+#[pymethods]
+impl PySearchCertificate {
+    #[getter]
+    fn pruning_rate(&self) -> f64 {
+        if self.total_docs == 0 {
+            1.0
+        } else {
+            self.pruned_count as f64 / self.total_docs as f64
+        }
+    }
+
+    #[getter]
+    fn exact_read_savings(&self) -> f64 {
+        if self.total_docs == 0 {
+            1.0
+        } else {
+            1.0 - (self.exact_reads_performed as f64 / self.total_docs as f64)
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "SearchCertificate(k={}, total={}, sure_winners={}, boundary={}, exact_reads={}, pruned={} [{:.2}%], zero_read={})",
+            self.k,
+            self.total_docs,
+            self.sure_winners_count,
+            self.boundary_rescore_count,
+            self.exact_reads_performed,
+            self.pruned_count,
+            self.pruning_rate() * 100.0,
+            self.certified_zero_read
+        )
+    }
+}
+
+#[pyclass(name = "VerifiedIndex")]
+pub struct PyVerifiedIndex {
+    inner: RustIndex,
+}
+
+#[pymethods]
+impl PyVerifiedIndex {
+    /// Build a verified index from a 2D float32 NumPy array `(N, dim)`.
+    #[staticmethod]
+    #[pyo3(signature = (embeddings, mmap_path=None))]
+    fn from_numpy(
+        py: Python<'_>,
+        embeddings: PyReadonlyArray2<'_, f32>,
+        mmap_path: Option<String>,
+    ) -> PyResult<Self> {
+        let shape = embeddings.shape();
+        let dim = shape[1];
+        if dim == 0 {
+            return Err(PyValueError::new_err("embedding dim must be >= 1"));
+        }
+        let slice = embeddings.as_slice().map_err(|_| {
+            PyValueError::new_err(
+                "embeddings must be a C-contiguous float32 array (use np.ascontiguousarray)",
+            )
+        })?;
+
+        let inner = py
+            .allow_threads(|| match mmap_path {
+                Some(ref p) => RustIndex::from_f32_mmap(dim, slice, Path::new(p)),
+                None => RustIndex::from_f32_in_memory(dim, slice),
+            })
+            .map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    /// Persist `index.ufv` and `exact_i16.bin` to `dir_path`.
+    fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
+        py.allow_threads(|| self.inner.save(Path::new(&dir_path)))
+            .map_err(to_py_err)
+    }
+
+    /// Load a persisted index from `dir_path` (`index.ufv` + `exact_i16.bin`).
+    #[staticmethod]
+    #[pyo3(signature = (dir_path, mmap=true))]
+    fn load(py: Python<'_>, dir_path: String, mmap: bool) -> PyResult<Self> {
+        let inner = py
+            .allow_threads(|| RustIndex::load(Path::new(&dir_path), mmap))
+            .map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn dim(&self) -> usize {
+        self.inner.dim()
+    }
+
+    #[getter]
+    fn padded_dim(&self) -> usize {
+        self.inner.padded_dim()
+    }
+
+    #[getter]
+    fn quantized_ram_bytes(&self) -> usize {
+        self.inner.quantized_ram_bytes()
+    }
+
+    #[getter]
+    fn exact_store_bytes(&self) -> usize {
+        self.inner.exact_store_bytes()
+    }
+
+    #[getter]
+    fn is_mmap_backed(&self) -> bool {
+        self.inner.is_mmap_backed()
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// Certified 100%-exact Top-k search for a single float32 query vector `(dim,)`.
+    #[pyo3(signature = (query, k=10, ordered=true, parallel=true))]
+    fn search<'py>(
+        &self,
+        py: Python<'py>,
+        query: PyReadonlyArray1<'py, f32>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<i64>>,
+        Bound<'py, PyArray1<f32>>,
+        PySearchCertificate,
+    )> {
+        let q_slice = query
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("query must be a contiguous 1D float32 array"))?;
+        let res = py
+            .allow_threads(|| self.inner.search_f32(q_slice, k, ordered, parallel))
+            .map_err(to_py_err)?;
+        let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
+        Ok((
+            idx_i64.into_pyarray(py),
+            res.scores.into_pyarray(py),
+            PySearchCertificate::from(res.cert),
+        ))
+    }
+
+    /// Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`.
+    #[pyo3(signature = (queries, k=10, ordered=true, parallel=true))]
+    fn search_batch<'py>(
+        &self,
+        py: Python<'py>,
+        queries: PyReadonlyArray2<'py, f32>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> PyResult<(
+        Bound<'py, PyArray2<i64>>,
+        Bound<'py, PyArray2<f32>>,
+        Vec<PySearchCertificate>,
+    )> {
+        let shape = queries.shape();
+        let n_q = shape[0];
+        let dim = shape[1];
+        if dim != self.inner.dim() {
+            return Err(PyValueError::new_err(format!(
+                "query dim {dim} does not match index dim {}",
+                self.inner.dim()
+            )));
+        }
+        let q_slice = queries.as_slice().map_err(|_| {
+            PyValueError::new_err("queries must be a C-contiguous float32 2D array")
+        })?;
+        let eff_k = k.min(self.inner.len());
+
+        let (all_idx, all_scores, certs) = py
+            .allow_threads(
+                || -> Result<(Vec<i64>, Vec<f32>, Vec<PySearchCertificate>), UltrafineError> {
+                    let mut all_idx = Vec::with_capacity(n_q * eff_k);
+                    let mut all_scores = Vec::with_capacity(n_q * eff_k);
+                    let mut certs = Vec::with_capacity(n_q);
+                    for qi in 0..n_q {
+                        let q = &q_slice[qi * dim..(qi + 1) * dim];
+                        let res = self.inner.search_f32(q, eff_k, ordered, parallel)?;
+                        for i in res.indices {
+                            all_idx.push(i as i64);
+                        }
+                        all_scores.extend_from_slice(&res.scores);
+                        certs.push(PySearchCertificate::from(res.cert));
+                    }
+                    Ok((all_idx, all_scores, certs))
+                },
+            )
+            .map_err(to_py_err)?;
+
+        let idx_arr = PyArray1::from_vec(py, all_idx)
+            .reshape([n_q, eff_k])
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let sc_arr = PyArray1::from_vec(py, all_scores)
+            .reshape([n_q, eff_k])
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok((idx_arr, sc_arr, certs))
+    }
+
+    /// Certified 100%-exact Top-k search restricted to `allowed_ids` (1D int64 array).
+    #[pyo3(signature = (query, allowed_ids, k=10, ordered=true, parallel=true))]
+    fn search_filtered<'py>(
+        &self,
+        py: Python<'py>,
+        query: PyReadonlyArray1<'py, f32>,
+        allowed_ids: PyReadonlyArray1<'py, i64>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<i64>>,
+        Bound<'py, PyArray1<f32>>,
+        PySearchCertificate,
+    )> {
+        let q_slice = query
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("query must be a contiguous 1D float32 array"))?;
+        let ids_i64 = allowed_ids.as_slice().map_err(|_| {
+            PyValueError::new_err("allowed_ids must be a contiguous 1D int64 array")
+        })?;
+        let n_docs = self.inner.len();
+        let mut ids_usize = Vec::with_capacity(ids_i64.len());
+        for &id in ids_i64 {
+            if id < 0 || (id as usize) >= n_docs {
+                return Err(PyValueError::new_err(format!(
+                    "allowed_id {id} out of range [0, {n_docs})"
+                )));
+            }
+            ids_usize.push(id as usize);
+        }
+        let res = py
+            .allow_threads(|| {
+                self.inner
+                    .search_filtered_f32(q_slice, &ids_usize, k, ordered, parallel)
+            })
+            .map_err(to_py_err)?;
+        let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
+        Ok((
+            idx_i64.into_pyarray(py),
+            res.scores.into_pyarray(py),
+            PySearchCertificate::from(res.cert),
+        ))
+    }
+
+    /// Certified 100%-exact Top-k search restricted to a 1D boolean mask of length `len(index)`.
+    #[pyo3(signature = (query, mask, k=10, ordered=true, parallel=true))]
+    fn search_filtered_mask<'py>(
+        &self,
+        py: Python<'py>,
+        query: PyReadonlyArray1<'py, f32>,
+        mask: PyReadonlyArray1<'py, bool>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<i64>>,
+        Bound<'py, PyArray1<f32>>,
+        PySearchCertificate,
+    )> {
+        let q_slice = query
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("query must be a contiguous 1D float32 array"))?;
+        let mask_slice = mask
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("mask must be a contiguous 1D bool array"))?;
+        let res = py
+            .allow_threads(|| {
+                self.inner
+                    .search_filtered_mask_f32(q_slice, mask_slice, k, ordered, parallel)
+            })
+            .map_err(to_py_err)?;
+        let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
+        Ok((
+            idx_i64.into_pyarray(py),
+            res.scores.into_pyarray(py),
+            PySearchCertificate::from(res.cert),
+        ))
+    }
+
+    /// Exact brute-force `INT16`-ref Top-k search (ground-truth oracle for verification/benchmarking).
+    #[pyo3(signature = (query, k=10))]
+    fn exact_brute_force<'py>(
+        &self,
+        py: Python<'py>,
+        query: PyReadonlyArray1<'py, f32>,
+        k: usize,
+    ) -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f32>>)> {
+        let q_slice = query
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("query must be a contiguous 1D float32 array"))?;
+        if q_slice.len() != self.inner.dim() {
+            return Err(PyValueError::new_err(format!(
+                "query dim {} does not match index dim {}",
+                q_slice.len(),
+                self.inner.dim()
+            )));
+        }
+        let pairs = py
+            .allow_threads(|| -> Result<Vec<(usize, i64)>, UltrafineError> {
+                let mut q_i16 = vec![0i16; self.inner.dim()];
+                quantize_f32_to_i16_padded(q_slice, &mut q_i16)?;
+                self.inner.exact_brute_force_i16(&q_i16, k)
+            })
+            .map_err(to_py_err)?;
+        let inv_scale_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
+        let idxs: Vec<i64> = pairs.iter().map(|&(i, _)| i as i64).collect();
+        let scs: Vec<f32> = pairs
+            .iter()
+            .map(|&(_, s)| (s as f64 * inv_scale_sq) as f32)
+            .collect();
+        Ok((idxs.into_pyarray(py), scs.into_pyarray(py)))
+    }
+}
+
+#[pyclass(name = "VerifiedStore")]
+pub struct PyVerifiedStore {
+    inner: RustStore,
+}
+
+#[pymethods]
+impl PyVerifiedStore {
+    #[new]
+    #[pyo3(signature = (name="default", dim=None, metric="cosine", persist_dir=None, auto_persist=false, use_mmap=false))]
+    fn new(
+        name: &str,
+        dim: Option<usize>,
+        metric: &str,
+        persist_dir: Option<String>,
+        auto_persist: bool,
+        use_mmap: bool,
+    ) -> PyResult<Self> {
+        let m = Metric::from_str_name(metric).map_err(to_py_err)?;
+        let p = persist_dir.map(PathBuf::from);
+        let inner = RustStore::new(name, dim, m, p, auto_persist, use_mmap).map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (dir_path, mmap=true, auto_persist=false))]
+    fn load(py: Python<'_>, dir_path: String, mmap: bool, auto_persist: bool) -> PyResult<Self> {
+        let inner = py
+            .allow_threads(|| RustStore::load(Path::new(&dir_path), mmap, auto_persist))
+            .map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (name, dir_path, dim=None, metric="cosine", auto_persist=true, use_mmap=false))]
+    fn open_or_create(
+        py: Python<'_>,
+        name: String,
+        dir_path: String,
+        dim: Option<usize>,
+        metric: &str,
+        auto_persist: bool,
+        use_mmap: bool,
+    ) -> PyResult<Self> {
+        let m = Metric::from_str_name(metric).map_err(to_py_err)?;
+        let inner = py
+            .allow_threads(|| {
+                RustStore::open_or_create(
+                    name,
+                    Path::new(&dir_path),
+                    dim,
+                    m,
+                    auto_persist,
+                    use_mmap,
+                )
+            })
+            .map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[pyo3(signature = (vectors, payloads=None, ids=None, doc_ids=None))]
+    fn upsert(
+        &self,
+        py: Python<'_>,
+        vectors: &Bound<'_, PyAny>,
+        payloads: Option<&Bound<'_, PyList>>,
+        ids: Option<Vec<Option<String>>>,
+        doc_ids: Option<Vec<Option<String>>>,
+    ) -> PyResult<Vec<String>> {
+        let (rows, is_f32) = extract_vectors_2d(vectors)?;
+        let n = rows.len();
+
+        let json_payloads = match payloads {
+            Some(list) => {
+                if list.len() != n {
+                    return Err(PyValueError::new_err(format!(
+                        "payloads length ({}) != vectors length ({n})",
+                        list.len()
+                    )));
+                }
+                let mut out = Vec::with_capacity(n);
+                for item in list.iter() {
+                    if item.is_none() {
+                        out.push(Value::Object(Map::new()));
+                    } else {
+                        out.push(py_to_json(&item)?);
+                    }
+                }
+                out
+            }
+            None => vec![Value::Object(Map::new()); n],
+        };
+
+        let id_list = match ids {
+            Some(v) => {
+                if v.len() != n {
+                    return Err(PyValueError::new_err(format!(
+                        "ids length ({}) != vectors length ({n})",
+                        v.len()
+                    )));
+                }
+                v
+            }
+            None => vec![None; n],
+        };
+
+        let doc_id_list = match doc_ids {
+            Some(v) => {
+                if v.len() != n {
+                    return Err(PyValueError::new_err(format!(
+                        "doc_ids length ({}) != vectors length ({n})",
+                        v.len()
+                    )));
+                }
+                v
+            }
+            None => vec![None; n],
+        };
+
+        py.allow_threads(|| {
+            if is_f32 {
+                let records = rows
+                    .into_iter()
+                    .zip(json_payloads)
+                    .zip(id_list)
+                    .zip(doc_id_list)
+                    .map(|(((vec, payload), id), doc_id)| UpsertRecord {
+                        id,
+                        doc_id,
+                        vector: vec.into_iter().map(|x| x as f32).collect(),
+                        payload,
+                    })
+                    .collect();
+                self.inner.upsert(records)
+            } else {
+                let records = rows
+                    .into_iter()
+                    .zip(json_payloads)
+                    .zip(id_list)
+                    .zip(doc_id_list)
+                    .map(|(((vector, payload), id), doc_id)| UpsertRecordF64 {
+                        id,
+                        doc_id,
+                        vector,
+                        payload,
+                    })
+                    .collect();
+                self.inner.upsert_f64(records)
+            }
+        })
+        .map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (id, vector=None, payload=None))]
+    fn update(
+        &self,
+        py: Python<'_>,
+        id: String,
+        vector: Option<&Bound<'_, PyAny>>,
+        payload: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        let vec_f32: Option<Vec<f32>> = match vector {
+            Some(obj) => Some(
+                extract_vector_f32_or_f64(obj)?
+                    .into_iter()
+                    .map(|x| x as f32)
+                    .collect(),
+            ),
+            None => None,
+        };
+        let json_payload = match payload {
+            Some(obj) if !obj.is_none() => Some(py_to_json(obj)?),
+            _ => None,
+        };
+        py.allow_threads(|| self.inner.update(&id, vec_f32.as_deref(), json_payload))
+            .map_err(to_py_err)
+    }
+
+    fn delete(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<usize> {
+        py.allow_threads(|| self.inner.delete(&ids))
+            .map_err(to_py_err)
+    }
+
+    fn delete_by_doc_id(&self, py: Python<'_>, doc_id: String) -> PyResult<usize> {
+        py.allow_threads(|| self.inner.delete_by_doc_id(&doc_id))
+            .map_err(to_py_err)
+    }
+
+    fn delete_by_filter(&self, py: Python<'_>, filter_json: String) -> PyResult<usize> {
+        let filter = FilterExpr::from_json(&filter_json).map_err(to_py_err)?;
+        py.allow_threads(|| self.inner.delete_by_filter(&filter))
+            .map_err(to_py_err)
+    }
+
+    fn get(&self, py: Python<'_>, id: String) -> PyResult<Option<PyObject>> {
+        let rec = py.allow_threads(|| self.inner.get(&id));
+        match rec {
+            Some(r) => {
+                let d = PyDict::new(py);
+                d.set_item("id", &r.id)?;
+                d.set_item("doc_id", r.doc_id.as_deref())?;
+                d.set_item("payload", json_to_py(py, &r.payload)?)?;
+                Ok(Some(d.into_any().unbind()))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn get_many(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<Vec<PyObject>> {
+        let recs = py.allow_threads(|| self.inner.get_many(&ids));
+        let mut out = Vec::with_capacity(recs.len());
+        for r in recs {
+            let d = PyDict::new(py);
+            d.set_item("id", &r.id)?;
+            d.set_item("doc_id", r.doc_id.as_deref())?;
+            d.set_item("payload", json_to_py(py, &r.payload)?)?;
+            out.push(d.into_any().unbind());
+        }
+        Ok(out)
+    }
+
+    #[pyo3(signature = (filter_json=None, limit=None))]
+    fn list(
+        &self,
+        py: Python<'_>,
+        filter_json: Option<String>,
+        limit: Option<usize>,
+    ) -> PyResult<Vec<PyObject>> {
+        let filter = parse_filter_opt(filter_json.as_deref())?;
+        let recs = py.allow_threads(|| self.inner.list(filter.as_ref(), limit));
+        let mut out = Vec::with_capacity(recs.len());
+        for r in recs {
+            let d = PyDict::new(py);
+            d.set_item("id", &r.id)?;
+            d.set_item("doc_id", r.doc_id.as_deref())?;
+            d.set_item("payload", json_to_py(py, &r.payload)?)?;
+            out.push(d.into_any().unbind());
+        }
+        Ok(out)
+    }
+
+    #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, ordered=true, parallel=true))]
+    #[allow(clippy::too_many_arguments)]
+    fn search(
+        &self,
+        py: Python<'_>,
+        query: &Bound<'_, PyAny>,
+        k: usize,
+        filter_json: Option<String>,
+        allowed_ids: Option<Vec<String>>,
+        allowed_doc_ids: Option<Vec<String>>,
+        score_threshold: Option<f64>,
+        threshold_on_raw: bool,
+        dedup_by_doc_id: bool,
+        ordered: bool,
+        parallel: bool,
+    ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
+        let q = extract_vector_f32_or_f64(query)?;
+        let filter = parse_filter_opt(filter_json.as_deref())?;
+        let opts = SearchOptions {
+            k,
+            filter,
+            allowed_ids,
+            allowed_doc_ids,
+            score_threshold,
+            threshold_on_raw,
+            dedup_by_doc_id,
+            ordered,
+            parallel,
+        };
+        let res = py
+            .allow_threads(|| self.inner.search_f64(&q, &opts))
+            .map_err(to_py_err)?;
+        let mut py_hits = Vec::with_capacity(res.hits.len());
+        for hit in &res.hits {
+            py_hits.push(hit_to_py_dict(py, hit)?);
+        }
+        Ok((py_hits, PySearchCertificate::from(res.cert)))
+    }
+
+    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, ordered=true, parallel=true))]
+    fn search_batch(
+        &self,
+        py: Python<'_>,
+        queries: &Bound<'_, PyAny>,
+        k: usize,
+        filter_json: Option<String>,
+        score_threshold: Option<f64>,
+        ordered: bool,
+        parallel: bool,
+    ) -> PyResult<Vec<(Vec<PyObject>, PySearchCertificate)>> {
+        let (rows, _) = extract_vectors_2d(queries)?;
+        let rows_f32: Vec<Vec<f32>> = rows
+            .into_iter()
+            .map(|r| r.into_iter().map(|x| x as f32).collect())
+            .collect();
+        let filter = parse_filter_opt(filter_json.as_deref())?;
+        let opts = SearchOptions {
+            k,
+            filter,
+            score_threshold,
+            ordered,
+            parallel,
+            ..Default::default()
+        };
+        let results = py
+            .allow_threads(|| self.inner.search_batch(&rows_f32, &opts))
+            .map_err(to_py_err)?;
+        let mut out = Vec::with_capacity(results.len());
+        for res in results {
+            let mut py_hits = Vec::with_capacity(res.hits.len());
+            for hit in &res.hits {
+                py_hits.push(hit_to_py_dict(py, hit)?);
+            }
+            out.push((py_hits, PySearchCertificate::from(res.cert)));
+        }
+        Ok(out)
+    }
+
+    #[pyo3(signature = (query, k=10, fetch_k=20, lambda_mult=0.5, filter_json=None, allowed_ids=None, allowed_doc_ids=None, parallel=true))]
+    #[allow(clippy::too_many_arguments)]
+    fn search_mmr(
+        &self,
+        py: Python<'_>,
+        query: &Bound<'_, PyAny>,
+        k: usize,
+        fetch_k: usize,
+        lambda_mult: f32,
+        filter_json: Option<String>,
+        allowed_ids: Option<Vec<String>>,
+        allowed_doc_ids: Option<Vec<String>>,
+        parallel: bool,
+    ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
+        let q: Vec<f32> = extract_vector_f32_or_f64(query)?
+            .into_iter()
+            .map(|x| x as f32)
+            .collect();
+        let filter = parse_filter_opt(filter_json.as_deref())?;
+        let opts = SearchOptions {
+            k,
+            filter,
+            allowed_ids,
+            allowed_doc_ids,
+            parallel,
+            ..Default::default()
+        };
+        let res = py
+            .allow_threads(|| self.inner.search_mmr(&q, fetch_k, lambda_mult, &opts))
+            .map_err(to_py_err)?;
+        let mut py_hits = Vec::with_capacity(res.hits.len());
+        for hit in &res.hits {
+            py_hits.push(hit_to_py_dict(py, hit)?);
+        }
+        Ok((py_hits, PySearchCertificate::from(res.cert)))
+    }
+
+    fn clear(&self, py: Python<'_>) -> PyResult<()> {
+        py.allow_threads(|| self.inner.clear()).map_err(to_py_err)
+    }
+
+    fn compact(&self, py: Python<'_>) -> PyResult<()> {
+        py.allow_threads(|| self.inner.compact()).map_err(to_py_err)
+    }
+
+    fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
+        py.allow_threads(|| self.inner.save(Path::new(&dir_path)))
+            .map_err(to_py_err)
+    }
+
+    fn info(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let info = py.allow_threads(|| self.inner.info());
+        let d = PyDict::new(py);
+        d.set_item("name", &info.name)?;
+        d.set_item("count", info.count)?;
+        d.set_item("dim", info.dim)?;
+        d.set_item("metric", info.metric.as_str())?;
+        d.set_item("tombstones", info.tombstones)?;
+        d.set_item("is_mmap", info.is_mmap)?;
+        Ok(d.into_any().unbind())
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+
+    #[getter]
+    fn dim(&self) -> Option<usize> {
+        self.inner.dim()
+    }
+
+    #[getter]
+    fn metric(&self) -> &'static str {
+        self.inner.metric().as_str()
+    }
+
+    #[getter]
+    fn is_mmap_backed(&self) -> bool {
+        self.inner.info().is_mmap
+    }
+}
+
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyVerifiedIndex>()?;
+    m.add_class::<PyVerifiedStore>()?;
+    m.add_class::<PySearchCertificate>()?;
+    m.add("BLOCK_SIZE", BLOCK_SIZE)?;
+    m.add("S_REF", S_REF)?;
+    Ok(())
+}

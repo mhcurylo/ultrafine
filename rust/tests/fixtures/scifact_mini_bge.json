@@ -1,0 +1,1061 @@
+{
+  "dim": 384,
+  "n_docs": 64,
+  "n_queries": 8,
+  "docs": [
+    {
+      "id": "doc_00",
+      "doc_id": "parent_00",
+      "source_doc_id": "4983",
+      "tenant": "alpha",
+      "score_rank": 0,
+      "weight": 0.0,
+      "title": "Microstructural development of human newborn cerebral white matter assessed in vivo by diffusion tensor magnetic resonance imaging.",
+      "created_at": "2024-01-01T12:00:00+02:00",
+      "text": "Microstructural development of human newborn cerebral white matter assessed in vivo by diffusion tensor magnetic resonance imaging.. Alterations of the architecture of cerebral white matter in the developing human brain can affect cortical development and result in functional disabilities. A line sc",
+      "tags": [],
+      "optional_note": ""
+    },
+    {
+      "id": "doc_01",
+      "doc_id": "parent_00",
+      "source_doc_id": "5836",
+      "tenant": "beta",
+      "score_rank": 1,
+      "weight": 0.1,
+      "title": "Induction of myelodysplasia by myeloid-derived suppressor cells.",
+      "created_at": "2024-02-02T10:00:00Z",
+      "text": "Induction of myelodysplasia by myeloid-derived suppressor cells.. Myelodysplastic syndromes (MDS) are age-dependent stem cell malignancies that share biological features of activated adaptive immune response and ineffective hematopoiesis. Here we report that myeloid-derived suppressor cells (MDSC), ",
+      "tags": null,
+      "optional_note": null
+    },
+    {
+      "id": "doc_02",
+      "doc_id": "parent_00",
+      "source_doc_id": "7912",
+      "tenant": "gamma",
+      "score_rank": 2,
+      "weight": 0.2,
+      "title": "BC1 RNA, the transcript from a master gene for ID element amplification, is able to prime its own reverse transcription.",
+      "created_at": "2024-03-03T10:00:00Z",
+      "text": "BC1 RNA, the transcript from a master gene for ID element amplification, is able to prime its own reverse transcription.. ID elements are short interspersed elements (SINEs) found in high copy number in many rodent genomes. BC1 RNA, an ID-related transcript, is derived from the single copy BC1 RNA g"
+    },
+    {
+      "id": "doc_03",
+      "doc_id": "parent_00",
+      "source_doc_id": "18670",
+      "tenant": "alpha",
+      "score_rank": 3,
+      "weight": 0.3,
+      "title": "The DNA Methylome of Human Peripheral Blood Mononuclear Cells",
+      "created_at": "2024-04-04T10:00:00Z",
+      "text": "The DNA Methylome of Human Peripheral Blood Mononuclear Cells. DNA methylation plays an important role in biological processes in human health and disease. Recent technological advances allow unbiased whole-genome DNA methylation (methylome) analysis to be carried out on human cells. Using whole-gen",
+      "tags": [
+        "verified"
+      ],
+      "optional_note": "note-3"
+    },
+    {
+      "id": "doc_04",
+      "doc_id": "parent_01",
+      "source_doc_id": "19238",
+      "tenant": "beta",
+      "score_rank": 4,
+      "weight": 0.4,
+      "title": "The human myelin basic protein gene is included within a 179-kilobase transcription unit: expression in the immune and central nervous systems.",
+      "created_at": "2024-05-05T10:00:00Z",
+      "text": "The human myelin basic protein gene is included within a 179-kilobase transcription unit: expression in the immune and central nervous systems.. Two human Golli (for gene expressed in the oligodendrocyte lineage)-MBP (for myelin basic protein) cDNAs have been isolated from a human oligodendroglioma ",
+      "tags": [
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-4"
+    },
+    {
+      "id": "doc_05",
+      "doc_id": "parent_01",
+      "source_doc_id": "33370",
+      "tenant": "gamma",
+      "score_rank": 5,
+      "weight": 0.5,
+      "title": "Targeting A20 Decreases Glioma Stem Cell Survival and Tumor Growth",
+      "created_at": "2024-06-06T10:00:00Z",
+      "text": "Targeting A20 Decreases Glioma Stem Cell Survival and Tumor Growth. Glioblastomas are deadly cancers that display a functional cellular hierarchy maintained by self-renewing glioblastoma stem cells (GSCs). GSCs are regulated by molecular pathways distinct from the bulk tumor that may be useful thera",
+      "tags": [
+        "clinical",
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-5"
+    },
+    {
+      "id": "doc_06",
+      "doc_id": "parent_01",
+      "source_doc_id": "36474",
+      "tenant": "alpha",
+      "score_rank": 6,
+      "weight": 0.6,
+      "title": "Efficient targeting of expressed and silent genes in human ESCs and iPSCs using zinc-finger nucleases",
+      "created_at": "2024-07-07T12:00:00+02:00",
+      "text": "Efficient targeting of expressed and silent genes in human ESCs and iPSCs using zinc-finger nucleases. Realizing the full potential of human embryonic stem cells (hESCs) and induced pluripotent stem cells (hiPSCs) requires efficient methods for genetic modification. However, techniques to generate c",
+      "tags": [
+        "genetics"
+      ],
+      "optional_note": "note-6"
+    },
+    {
+      "id": "doc_07",
+      "doc_id": "parent_01",
+      "source_doc_id": "54440",
+      "tenant": "beta",
+      "score_rank": 7,
+      "weight": 0.7,
+      "title": "Empirical Bayesian models for analysing molecular serotyping microarrays",
+      "created_at": "2024-08-08T10:00:00Z",
+      "text": "Empirical Bayesian models for analysing molecular serotyping microarrays. BACKGROUND Microarrays offer great potential as a platform for molecular diagnostics, testing clinical samples for the presence of numerous biomarkers in highly multiplexed assays. In this study applied to infectious diseases,",
+      "tags": [
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-7"
+    },
+    {
+      "id": "doc_08",
+      "doc_id": "parent_02",
+      "source_doc_id": "70115",
+      "tenant": "gamma",
+      "score_rank": 8,
+      "weight": 0.8,
+      "title": "Bayesian measures of model complexity and fit",
+      "created_at": "2024-09-09T10:00:00Z",
+      "text": "Bayesian measures of model complexity and fit. Summary. We consider the problem of comparing complex hierarchical models in which the number of parameters is not clearly defined. Using an information theoretic argument we derive a measure pD for the effective number of parameters in a model as the d",
+      "tags": [
+        "biomed",
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-8"
+    },
+    {
+      "id": "doc_09",
+      "doc_id": "parent_02",
+      "source_doc_id": "70490",
+      "tenant": "alpha",
+      "score_rank": 9,
+      "weight": 0.9,
+      "title": "Simplifying likelihood ratios",
+      "created_at": "2024-10-10T10:00:00Z",
+      "text": "Simplifying likelihood ratios. Likelihood ratios are one of the best measures of diagnostic accuracy, although they are seldom used, because interpreting them requires a calculator to convert back and forth between \u201cprobability\u201d and \u201codds\u201d of disease. This article describes a simpler method of inter",
+      "tags": [
+        "clinical"
+      ],
+      "optional_note": "note-9"
+    },
+    {
+      "id": "doc_10",
+      "doc_id": "parent_02",
+      "source_doc_id": "72159",
+      "tenant": "beta",
+      "score_rank": 10,
+      "weight": 1.0,
+      "title": "induction of early IFN-inducible genes in the absence of type",
+      "created_at": "2024-11-11T10:00:00Z",
+      "text": "induction of early IFN-inducible genes in the absence of type. On recognition of influenza virus (Flu) by TLR7, plasmacytoid dendritic cells (pDCs) produce type I IFN in significant amounts. Synthetic TLR7 ligands induce the maturation of pDCs, as evidenced by the expression of costimulatory molecul",
+      "tags": [
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-10"
+    },
+    {
+      "id": "doc_11",
+      "doc_id": "parent_02",
+      "source_doc_id": "79447",
+      "tenant": "gamma",
+      "score_rank": 11,
+      "weight": 1.1,
+      "title": "Arteriolar function in visceral adipose tissue is impaired in human obesity.",
+      "created_at": "2024-12-12T10:00:00Z",
+      "text": "Arteriolar function in visceral adipose tissue is impaired in human obesity.. OBJECTIVE The purpose of this study was to characterize the relationship between adipose tissue phenotype and depot-specific microvascular function in fat. METHODS AND RESULTS In 30 obese subjects (age 42\u00b111 years, body ma",
+      "tags": [
+        "verified",
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-11"
+    },
+    {
+      "id": "doc_12",
+      "doc_id": "parent_03",
+      "source_doc_id": "87758",
+      "tenant": "alpha",
+      "score_rank": 12,
+      "weight": 1.2,
+      "title": "Common Carotid Intima Media Thickness and Ankle-Brachial Pressure Index Correlate with Local but Not Global Atheroma Burden: A Cross Sectional Study Using Whole Body Magnetic Resonance Angiography",
+      "created_at": "2024-01-13T12:00:00+02:00",
+      "text": "Common Carotid Intima Media Thickness and Ankle-Brachial Pressure Index Correlate with Local but Not Global Atheroma Burden: A Cross Sectional Study Using Whole Body Magnetic Resonance Angiography. BACKGROUND Common carotid intima media thickness (CIMT) and ankle brachial pressure index (ABPI) are u",
+      "tags": [
+        "biomed"
+      ],
+      "optional_note": "note-12"
+    },
+    {
+      "id": "doc_13",
+      "doc_id": "parent_03",
+      "source_doc_id": "92308",
+      "tenant": "beta",
+      "score_rank": 13,
+      "weight": 1.3,
+      "title": "Loss of immune escape mutations during persistent HCV infection in pregnancy enhances replication of vertically transmitted viruses",
+      "created_at": "2024-02-14T10:00:00Z",
+      "text": "Loss of immune escape mutations during persistent HCV infection in pregnancy enhances replication of vertically transmitted viruses. Globally, about 1% of pregnant women are persistently infected with the hepatitis C virus (HCV). Mother-to-child transmission of HCV occurs in 3-5% of pregnancies and ",
+      "tags": [
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-13"
+    },
+    {
+      "id": "doc_14",
+      "doc_id": "parent_03",
+      "source_doc_id": "92499",
+      "tenant": "gamma",
+      "score_rank": 14,
+      "weight": 1.4,
+      "title": "The journey of developing hematopoietic stem cells.",
+      "created_at": "2024-03-15T10:00:00Z",
+      "text": "The journey of developing hematopoietic stem cells.. Hematopoietic stem cells (HSCs) develop during embryogenesis in a complex process that involves multiple anatomical sites. Once HSC precursors have been specified from mesoderm, they have to mature into functional HSCs and undergo self-renewing di",
+      "tags": [
+        "genetics",
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-14"
+    },
+    {
+      "id": "doc_15",
+      "doc_id": "parent_03",
+      "source_doc_id": "97884",
+      "tenant": "alpha",
+      "score_rank": 15,
+      "weight": 1.5,
+      "title": "The sacroiliac joint in the spondyloarthropathies.",
+      "created_at": "2024-04-16T10:00:00Z",
+      "text": "The sacroiliac joint in the spondyloarthropathies.. The term spondyloarthropathy (SpA) describes and defines a group of related inflammatory joint disease that share characteristic clinical features and a unique association with the major histocompatibility complex class I molecule HLA-B27. Five sub",
+      "tags": [
+        "verified"
+      ],
+      "optional_note": "note-15"
+    },
+    {
+      "id": "doc_16",
+      "doc_id": "parent_04",
+      "source_doc_id": "102662",
+      "tenant": "beta",
+      "score_rank": 16,
+      "weight": 1.6,
+      "title": "A rapid method for extraction of cotton (Gossypium spp.) genomic DNA suitable for RFLP or PCR analysis",
+      "created_at": "2024-05-17T10:00:00Z",
+      "text": "A rapid method for extraction of cotton (Gossypium spp.) genomic DNA suitable for RFLP or PCR analysis. Extraction of high-quality genomic DNA fromGossypium (cotton) species is difficult due to high levels of polysaccharide, oxidizable quinones, and other interfering substances. We describe a proced",
+      "tags": [
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-16"
+    },
+    {
+      "id": "doc_17",
+      "doc_id": "parent_04",
+      "source_doc_id": "103007",
+      "tenant": "gamma",
+      "score_rank": 17,
+      "weight": 1.7,
+      "title": "Cross sectional stature and weight reference curves for the UK, 1990.",
+      "created_at": "2024-06-18T10:00:00Z",
+      "text": "Cross sectional stature and weight reference curves for the UK, 1990.. The current reference curves of stature and weight for the UK were first published in 1966 and have been used ever since despite increasing concern that they may not adequately describe the growth of present day British children.",
+      "tags": [
+        "clinical",
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-17"
+    },
+    {
+      "id": "doc_18",
+      "doc_id": "parent_04",
+      "source_doc_id": "104130",
+      "tenant": "alpha",
+      "score_rank": 18,
+      "weight": 1.8,
+      "title": "The suture provides a niche for mesenchymal stem cells of craniofacial bones",
+      "created_at": "2024-07-19T12:00:00+02:00",
+      "text": "The suture provides a niche for mesenchymal stem cells of craniofacial bones. Bone tissue undergoes constant turnover supported by stem cells. Recent studies showed that perivascular mesenchymal stem cells (MSCs) contribute to the turnover of long bones. Craniofacial bones are flat bones derived fro",
+      "tags": [
+        "genetics"
+      ],
+      "optional_note": "note-18"
+    },
+    {
+      "id": "doc_19",
+      "doc_id": "parent_04",
+      "source_doc_id": "106301",
+      "tenant": "beta",
+      "score_rank": 19,
+      "weight": 1.9,
+      "title": "Cardiac neural crest cells contribute to the dormant multipotent stem cell in the mammalian heart",
+      "created_at": "2024-08-20T10:00:00Z",
+      "text": "Cardiac neural crest cells contribute to the dormant multipotent stem cell in the mammalian heart. Arodent cardiac side population cell fraction formed clonal spheroids in serum-free medium, which expressed nestin, Musashi-1, and multi-drug resistance transporter gene 1, markers of undifferentiated ",
+      "tags": [
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-19"
+    },
+    {
+      "id": "doc_20",
+      "doc_id": "parent_05",
+      "source_doc_id": "116792",
+      "tenant": "gamma",
+      "score_rank": 20,
+      "weight": 2.0,
+      "title": "The mammalian target of rapamycin signaling pathway mediates epileptogenesis in a model of temporal lobe epilepsy.",
+      "created_at": "2024-09-21T10:00:00Z",
+      "text": "The mammalian target of rapamycin signaling pathway mediates epileptogenesis in a model of temporal lobe epilepsy.. Understanding molecular mechanisms mediating epileptogenesis is critical for developing more effective therapies for epilepsy. We recently found that the mammalian target of rapamycin ",
+      "tags": [
+        "biomed",
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-20"
+    },
+    {
+      "id": "doc_21",
+      "doc_id": "parent_05",
+      "source_doc_id": "118568",
+      "tenant": "alpha",
+      "score_rank": 21,
+      "weight": 2.1,
+      "title": "Acute administration of recombinant Angiopoietin-1 ameliorates multiple-organ dysfunction syndrome and improves survival in murine sepsis.",
+      "created_at": "2024-10-22T10:00:00Z",
+      "text": "Acute administration of recombinant Angiopoietin-1 ameliorates multiple-organ dysfunction syndrome and improves survival in murine sepsis.. INTRODUCTION Endothelial activation leading to vascular barrier breakdown plays an essential role in the pathophysiology of multiple-organ dysfunction syndrome ",
+      "tags": [
+        "clinical"
+      ],
+      "optional_note": "note-21"
+    },
+    {
+      "id": "doc_22",
+      "doc_id": "parent_05",
+      "source_doc_id": "120626",
+      "tenant": "beta",
+      "score_rank": 22,
+      "weight": 2.2,
+      "title": "Mechanisms linking obesity to insulin resistance and type 2 diabetes",
+      "created_at": "2024-11-23T10:00:00Z",
+      "text": "Mechanisms linking obesity to insulin resistance and type 2 diabetes. Obesity is associated with an increased risk of developing insulin resistance and type 2 diabetes. In obese individuals, adipose tissue releases increased amounts of non-esterified fatty acids, glycerol, hormones, pro-inflammatory",
+      "tags": [
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-22"
+    },
+    {
+      "id": "doc_23",
+      "doc_id": "parent_05",
+      "source_doc_id": "123859",
+      "tenant": "gamma",
+      "score_rank": 23,
+      "weight": 2.3,
+      "title": "Tracking the fate of glomerular epithelial cells in vivo using serial multiphoton imaging in novel mouse models with fluorescent lineage tags",
+      "created_at": "2024-12-24T10:00:00Z",
+      "text": "Tracking the fate of glomerular epithelial cells in vivo using serial multiphoton imaging in novel mouse models with fluorescent lineage tags. Podocytes are critical in the maintenance of a healthy glomerular filter; however, they have been difficult to study in the intact kidney because of technica",
+      "tags": [
+        "verified",
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-23"
+    },
+    {
+      "id": "doc_24",
+      "doc_id": "parent_06",
+      "source_doc_id": "140874",
+      "tenant": "alpha",
+      "score_rank": 24,
+      "weight": 2.4,
+      "title": "CTCF binding at the H19 imprinting control region mediates maternally inherited higher-order chromatin conformation to restrict enhancer access to Igf2.",
+      "created_at": "2024-01-25T12:00:00+02:00",
+      "text": "CTCF binding at the H19 imprinting control region mediates maternally inherited higher-order chromatin conformation to restrict enhancer access to Igf2.. It is thought that the H19 imprinting control region (ICR) directs the silencing of the maternally inherited Igf2 allele through a CTCF-dependent ",
+      "tags": [
+        "biomed"
+      ],
+      "optional_note": "note-24"
+    },
+    {
+      "id": "doc_25",
+      "doc_id": "parent_06",
+      "source_doc_id": "143251",
+      "tenant": "beta",
+      "score_rank": 25,
+      "weight": 2.5,
+      "title": "De novo assembly of a PML nuclear subcompartment occurs through multiple pathways and induces telomere elongation.",
+      "created_at": "2024-02-26T10:00:00Z",
+      "text": "De novo assembly of a PML nuclear subcompartment occurs through multiple pathways and induces telomere elongation.. Telomerase-negative tumor cells use an alternative lengthening of telomeres (ALT) pathway that involves DNA recombination and repair to maintain their proliferative potential. The cyto",
+      "tags": [
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-25"
+    },
+    {
+      "id": "doc_26",
+      "doc_id": "parent_06",
+      "source_doc_id": "152245",
+      "tenant": "gamma",
+      "score_rank": 26,
+      "weight": 2.6,
+      "title": "Effects of an opal termination codon preceding the nsP4 gene sequence in the O'Nyong-Nyong virus genome on Anopheles gambiae infectivity.",
+      "created_at": "2024-03-27T10:00:00Z",
+      "text": "Effects of an opal termination codon preceding the nsP4 gene sequence in the O'Nyong-Nyong virus genome on Anopheles gambiae infectivity.. The genomic RNA of an alphavirus encodes four different nonstructural proteins, nsP1, nsP2, nsP3, and nsP4. The polyprotein P123 is produced when translation ter",
+      "tags": [
+        "genetics",
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-26"
+    },
+    {
+      "id": "doc_27",
+      "doc_id": "parent_06",
+      "source_doc_id": "153744",
+      "tenant": "alpha",
+      "score_rank": 27,
+      "weight": 2.7,
+      "title": "Down-regulation of a host microRNA by a Herpesvirus saimiri noncoding RNA.",
+      "created_at": "2024-04-28T10:00:00Z",
+      "text": "Down-regulation of a host microRNA by a Herpesvirus saimiri noncoding RNA.. T cells transformed by Herpesvirus saimiri express seven viral U-rich noncoding RNAs of unknown function called HSURs. We noted that conserved sequences in HSURs 1 and 2 constitute potential binding sites for three host-cell",
+      "tags": [
+        "verified"
+      ],
+      "optional_note": "note-27"
+    },
+    {
+      "id": "doc_28",
+      "doc_id": "parent_07",
+      "source_doc_id": "159469",
+      "tenant": "beta",
+      "score_rank": 28,
+      "weight": 2.8,
+      "title": "HTRF: A Technology Tailored for Drug Discovery \u2013A Review of Theoretical Aspects and Recent Applications",
+      "created_at": "2024-05-01T10:00:00Z",
+      "text": "HTRF: A Technology Tailored for Drug Discovery \u2013A Review of Theoretical Aspects and Recent Applications. HTRF (Homogeneous Time Resolved Fluorescence) is the most frequently used generic assay technology to measure analytes in a homogenous format, which is the ideal platform used for drug target stu",
+      "tags": [
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-28"
+    },
+    {
+      "id": "doc_29",
+      "doc_id": "parent_07",
+      "source_doc_id": "164189",
+      "tenant": "gamma",
+      "score_rank": 29,
+      "weight": 2.9,
+      "title": "Chk1 inhibits replication factory activation but allows dormant origin firing in existing factories",
+      "created_at": "2024-06-02T10:00:00Z",
+      "text": "Chk1 inhibits replication factory activation but allows dormant origin firing in existing factories. Replication origins are licensed by loading MCM2-7 hexamers before entry into S phase. However, only \u223c10% of licensed origins are normally used in S phase, with the others remaining dormant. When for",
+      "tags": [
+        "clinical",
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-29"
+    },
+    {
+      "id": "doc_30",
+      "doc_id": "parent_07",
+      "source_doc_id": "164985",
+      "tenant": "alpha",
+      "score_rank": 30,
+      "weight": 3.0,
+      "title": "Fra-1 protooncogene regulates IL-6 expression in macrophages and promotes the generation of M2d macrophages",
+      "created_at": "2024-07-03T12:00:00+02:00",
+      "text": "Fra-1 protooncogene regulates IL-6 expression in macrophages and promotes the generation of M2d macrophages. The tumor microenvironment (TME) plays a prominent role in the growth of tumor cells. As the major inflammatory component of the TME, M2d macrophages are educated by the TME such that they ad",
+      "tags": [
+        "genetics"
+      ],
+      "optional_note": "note-30"
+    },
+    {
+      "id": "doc_31",
+      "doc_id": "parent_07",
+      "source_doc_id": "169264",
+      "tenant": "beta",
+      "score_rank": 31,
+      "weight": 3.1,
+      "title": "Analysis of SiO2 nanoparticles binding proteins in rat blood and brain homogenate",
+      "created_at": "2024-08-04T10:00:00Z",
+      "text": "Analysis of SiO2 nanoparticles binding proteins in rat blood and brain homogenate. A multitude of nanoparticles, such as titanium oxide (TiO2), zinc oxide, aluminum oxide, gold oxide, silver oxide, iron oxide, and silica oxide, are found in many chemical, cosmetic, pharmaceutical, and electronic pro",
+      "tags": [
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-31"
+    },
+    {
+      "id": "doc_32",
+      "doc_id": "parent_08",
+      "source_doc_id": "175735",
+      "tenant": "gamma",
+      "score_rank": 32,
+      "weight": 3.2,
+      "title": "Inferring nucleosome positions with their histone mark annotation from ChIP data",
+      "created_at": "2024-09-05T10:00:00Z",
+      "text": "Inferring nucleosome positions with their histone mark annotation from ChIP data. MOTIVATION The nucleosome is the basic repeating unit of chromatin. It contains two copies each of the four core histones H2A, H2B, H3 and H4 and about 147 bp of DNA. The residues of the histone proteins are subject to",
+      "tags": [
+        "biomed",
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-32"
+    },
+    {
+      "id": "doc_33",
+      "doc_id": "parent_08",
+      "source_doc_id": "188911",
+      "tenant": "alpha",
+      "score_rank": 33,
+      "weight": 3.3,
+      "title": "Generation of large numbers of dendritic cells from mouse bone marrow cultures supplemented with granulocyte/macrophage colony-stimulating factor",
+      "created_at": "2024-10-06T10:00:00Z",
+      "text": "Generation of large numbers of dendritic cells from mouse bone marrow cultures supplemented with granulocyte/macrophage colony-stimulating factor. Antigen-presenting, major histocompatibility complex (MHC) class II-rich dendritic cells are known to arise from bone marrow. However, marrow lacks matur",
+      "tags": [
+        "clinical"
+      ],
+      "optional_note": "note-33"
+    },
+    {
+      "id": "doc_34",
+      "doc_id": "parent_08",
+      "source_doc_id": "195352",
+      "tenant": "beta",
+      "score_rank": 34,
+      "weight": 3.4,
+      "title": "Insulin action and resistance in obesity and type 2 diabetes",
+      "created_at": "2024-11-07T10:00:00Z",
+      "text": "Insulin action and resistance in obesity and type 2 diabetes. Nutritional excess is a major forerunner of type 2 diabetes. It enhances the secretion of insulin, but attenuates insulin's metabolic actions in the liver, skeletal muscle and adipose tissue. However, conflicting evidence indicates a lack",
+      "tags": [
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-34"
+    },
+    {
+      "id": "doc_35",
+      "doc_id": "parent_08",
+      "source_doc_id": "202259",
+      "tenant": "gamma",
+      "score_rank": 35,
+      "weight": 3.5,
+      "title": "Effect of lowering blood pressure on cardiovascular events and mortality in patients on dialysis: a systematic review and meta-analysis of randomised controlled trials",
+      "created_at": "2024-12-08T10:00:00Z",
+      "text": "Effect of lowering blood pressure on cardiovascular events and mortality in patients on dialysis: a systematic review and meta-analysis of randomised controlled trials. BACKGROUND Patients undergoing dialysis have a substantially increased risk of cardiovascular mortality and morbidity. Although sev",
+      "tags": [
+        "verified",
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-35"
+    },
+    {
+      "id": "doc_36",
+      "doc_id": "parent_09",
+      "source_doc_id": "207972",
+      "tenant": "alpha",
+      "score_rank": 36,
+      "weight": 3.6,
+      "title": "Interaction of an adenovirus E3 14.7-kilodalton protein with a novel tumor necrosis factor alpha-inducible cellular protein containing leucine zipper domains.",
+      "created_at": "2024-01-09T12:00:00+02:00",
+      "text": "Interaction of an adenovirus E3 14.7-kilodalton protein with a novel tumor necrosis factor alpha-inducible cellular protein containing leucine zipper domains.. Early region 3 (E3) of group C human adenoviruses (Ad) encodes several inhibitors of tumor necrosis factor alpha (TNF-alpha) cytolysis, incl",
+      "tags": [
+        "biomed"
+      ],
+      "optional_note": "note-36"
+    },
+    {
+      "id": "doc_37",
+      "doc_id": "parent_09",
+      "source_doc_id": "213017",
+      "tenant": "beta",
+      "score_rank": 37,
+      "weight": 3.7,
+      "title": "PML induces compaction, TRF2 depletion and DNA damage signaling at telomeres and promotes their alternative lengthening.",
+      "created_at": "2024-02-10T10:00:00Z",
+      "text": "PML induces compaction, TRF2 depletion and DNA damage signaling at telomeres and promotes their alternative lengthening.. The alternative lengthening of telomeres (ALT) mechanism allows cancer cells to escape senescence and apoptosis in the absence of active telomerase. A characteristic feature of t",
+      "tags": [
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-37"
+    },
+    {
+      "id": "doc_38",
+      "doc_id": "parent_09",
+      "source_doc_id": "219475",
+      "tenant": "gamma",
+      "score_rank": 38,
+      "weight": 3.8,
+      "title": "Gr-1+CD11b+ myeloid cells tip the balance of immune protection to tumor promotion in the premetastatic lung.",
+      "created_at": "2024-03-11T10:00:00Z",
+      "text": "Gr-1+CD11b+ myeloid cells tip the balance of immune protection to tumor promotion in the premetastatic lung.. The mechanisms by which a primary tumor affects a selected distant organ before tumor cell arrival remain to be elucidated. This report shows that Gr-1+CD11b+ cells are significantly increas",
+      "tags": [
+        "genetics",
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-38"
+    },
+    {
+      "id": "doc_39",
+      "doc_id": "parent_09",
+      "source_doc_id": "226488",
+      "tenant": "alpha",
+      "score_rank": 39,
+      "weight": 3.9,
+      "title": "Activin/Nodal signalling in stem cells.",
+      "created_at": "2024-04-12T10:00:00Z",
+      "text": "Activin/Nodal signalling in stem cells.. Activin/Nodal growth factors control a broad range of biological processes, including early cell fate decisions, organogenesis and adult tissue homeostasis. Here, we provide an overview of the mechanisms by which the Activin/Nodal signalling pathway governs s",
+      "tags": [
+        "verified"
+      ],
+      "optional_note": "note-39"
+    },
+    {
+      "id": "doc_40",
+      "doc_id": "parent_10",
+      "source_doc_id": "236204",
+      "tenant": "beta",
+      "score_rank": 40,
+      "weight": 4.0,
+      "title": "Distinct RNA-dependent RNA polymerases are required for RNAi triggered by double-stranded RNA versus truncated transgenes in Paramecium tetraurelia",
+      "created_at": "2024-05-13T10:00:00Z",
+      "text": "Distinct RNA-dependent RNA polymerases are required for RNAi triggered by double-stranded RNA versus truncated transgenes in Paramecium tetraurelia. In many eukaryotes, RNA-dependent RNA polymerases (RdRPs) play key roles in the RNAi pathway. They have been implicated in the recognition and processi",
+      "tags": [
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-40"
+    },
+    {
+      "id": "doc_41",
+      "doc_id": "parent_10",
+      "source_doc_id": "238409",
+      "tenant": "gamma",
+      "score_rank": 41,
+      "weight": 4.1,
+      "title": "Mechanisms of Renal Cell Apoptosis Induced by Cyclosporine A: A Systematic Review of in vitro Studies",
+      "created_at": "2024-06-14T10:00:00Z",
+      "text": "Mechanisms of Renal Cell Apoptosis Induced by Cyclosporine A: A Systematic Review of in vitro Studies. Background:Chronic cyclosporine A (CsA) nephrotoxicity (CCN) is a major cause of chronic renal dysfunction and has no effective clinical interventions yet. Objective: To reveal the mechanisms of re",
+      "tags": [
+        "clinical",
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-41"
+    },
+    {
+      "id": "doc_42",
+      "doc_id": "parent_10",
+      "source_doc_id": "243694",
+      "tenant": "alpha",
+      "score_rank": 42,
+      "weight": 4.2,
+      "title": "Blood stem cells emerge from aortic endothelium by a novel type of cell transition",
+      "created_at": "2024-07-15T12:00:00+02:00",
+      "text": "Blood stem cells emerge from aortic endothelium by a novel type of cell transition. The ontogeny of haematopoietic stem cells (HSCs) during embryonic development is still highly debated, especially their possible lineage relationship to vascular endothelial cells. The first anatomical site from whic",
+      "tags": [
+        "genetics"
+      ],
+      "optional_note": "note-42"
+    },
+    {
+      "id": "doc_43",
+      "doc_id": "parent_10",
+      "source_doc_id": "253672",
+      "tenant": "beta",
+      "score_rank": 43,
+      "weight": 4.3,
+      "title": "Probable person to person transmission of novel avian influenza A (H7N9) virus in Eastern China, 2013: epidemiological investigation",
+      "created_at": "2024-08-16T10:00:00Z",
+      "text": "Probable person to person transmission of novel avian influenza A (H7N9) virus in Eastern China, 2013: epidemiological investigation. OBJECTIVE To determine whether the novel avian influenza H7N9 virus can transmit from person to person and its efficiency. DESIGN Epidemiological investigations condu",
+      "tags": [
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-43"
+    },
+    {
+      "id": "doc_44",
+      "doc_id": "parent_11",
+      "source_doc_id": "263364",
+      "tenant": "gamma",
+      "score_rank": 44,
+      "weight": 4.4,
+      "title": "Genetic Variation in the Interleukin-28B Gene Is Associated with Spontaneous Clearance and Progression of Hepatitis C Virus in Moroccan Patients",
+      "created_at": "2024-09-17T10:00:00Z",
+      "text": "Genetic Variation in the Interleukin-28B Gene Is Associated with Spontaneous Clearance and Progression of Hepatitis C Virus in Moroccan Patients. BACKGROUND Genetic variation in the IL28B gene has been strongly associated with treatment outcomes, spontaneous clearance and progression of the hepatiti",
+      "tags": [
+        "biomed",
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-44"
+    },
+    {
+      "id": "doc_45",
+      "doc_id": "parent_11",
+      "source_doc_id": "266641",
+      "tenant": "alpha",
+      "score_rank": 45,
+      "weight": 4.5,
+      "title": "CD127 expression inversely correlates with FoxP3 and suppressive function of human CD4+ T reg cells",
+      "created_at": "2024-10-18T10:00:00Z",
+      "text": "CD127 expression inversely correlates with FoxP3 and suppressive function of human CD4+ T reg cells. Regulatory T (T reg) cells are critical regulators of immune tolerance. Most T reg cells are defined based on expression of CD4, CD25, and the transcription factor, FoxP3. However, these markers have",
+      "tags": [
+        "clinical"
+      ],
+      "optional_note": "note-45"
+    },
+    {
+      "id": "doc_46",
+      "doc_id": "parent_11",
+      "source_doc_id": "275294",
+      "tenant": "beta",
+      "score_rank": 46,
+      "weight": 4.6,
+      "title": "Environmental factors that influence the cutaneous production of vitamin D",
+      "created_at": "2024-11-19T10:00:00Z",
+      "text": "Environmental factors that influence the cutaneous production of vitamin D. All vertebrates, including humans, obtain most of their daily vitamin D requirement from casual exposure to sunlight. During exposure to sunlight, the solar ultraviolet B photons (290-315 nm) penetrate into the skin where th",
+      "tags": [
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-46"
+    },
+    {
+      "id": "doc_47",
+      "doc_id": "parent_11",
+      "source_doc_id": "279052",
+      "tenant": "gamma",
+      "score_rank": 47,
+      "weight": 4.7,
+      "title": "Genomic imprinting in development, growth, behavior and stem cells.",
+      "created_at": "2024-12-20T10:00:00Z",
+      "text": "Genomic imprinting in development, growth, behavior and stem cells.. Genes that are subject to genomic imprinting in mammals are preferentially expressed from a single parental allele. This imprinted expression of a small number of genes is crucial for normal development, as these genes often direct",
+      "tags": [
+        "verified",
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-47"
+    },
+    {
+      "id": "doc_48",
+      "doc_id": "parent_12",
+      "source_doc_id": "285794",
+      "tenant": "alpha",
+      "score_rank": 48,
+      "weight": 4.8,
+      "title": "Quantitative Detection of Hepatitis C Virus RNA by Light Cycler PCR and Comparison with Two Different PCR Assays",
+      "created_at": "2024-01-21T12:00:00+02:00",
+      "text": "Quantitative Detection of Hepatitis C Virus RNA by Light Cycler PCR and Comparison with Two Different PCR Assays. The new Light Cycler technology was adapted to the detection of hepatitis C virus (HCV) RNA in clinical samples. Sera from 81 patients were tested by Light Cycler PCR, AMPLICOR HCV Monit",
+      "tags": [
+        "biomed"
+      ],
+      "optional_note": "note-48"
+    },
+    {
+      "id": "doc_49",
+      "doc_id": "parent_12",
+      "source_doc_id": "293661",
+      "tenant": "beta",
+      "score_rank": 49,
+      "weight": 4.9,
+      "title": "Targeting arginine metabolism pathway to treat arginine-dependent cancers.",
+      "created_at": "2024-02-22T10:00:00Z",
+      "text": "Targeting arginine metabolism pathway to treat arginine-dependent cancers.. The significant disparities in metabolism between tumor and normal cells have inspired the development of metabolism-based anti-tumor therapeutics. Arginine is a semi-essential amino acid because normal cells can not only sy",
+      "tags": [
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-49"
+    },
+    {
+      "id": "doc_50",
+      "doc_id": "parent_12",
+      "source_doc_id": "301838",
+      "tenant": "gamma",
+      "score_rank": 50,
+      "weight": 5.0,
+      "title": "Rank Signaling Links the Development of Invariant \u03b3\u03b4 T Cell Progenitors and Aire+ Medullary Epithelium",
+      "created_at": "2024-03-23T10:00:00Z",
+      "text": "Rank Signaling Links the Development of Invariant \u03b3\u03b4 T Cell Progenitors and Aire+ Medullary Epithelium. The thymic medulla provides a specialized microenvironment for the negative selection of T cells, with the presence of autoimmune regulator (Aire)-expressing medullary thymic epithelial cells (mTE",
+      "tags": [
+        "genetics",
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-50"
+    },
+    {
+      "id": "doc_51",
+      "doc_id": "parent_12",
+      "source_doc_id": "301866",
+      "tenant": "alpha",
+      "score_rank": 51,
+      "weight": 5.1,
+      "title": "Long-term immune deficiency after allogeneic stem cell transplantation: B-cell deficiency is associated with late infections.",
+      "created_at": "2024-04-24T10:00:00Z",
+      "text": "Long-term immune deficiency after allogeneic stem cell transplantation: B-cell deficiency is associated with late infections.. Immune reconstitution was analyzed in 140 consecutive patients who were 2-year disease-free and who underwent myeloablative allogeneic transplantation. A CD4 and CD8 defect ",
+      "tags": [
+        "verified"
+      ],
+      "optional_note": "note-51"
+    },
+    {
+      "id": "doc_52",
+      "doc_id": "parent_13",
+      "source_doc_id": "306006",
+      "tenant": "beta",
+      "score_rank": 52,
+      "weight": 5.2,
+      "title": "The stimulatory potency of T cell antigens is influenced by the formation of the immunological synapse.",
+      "created_at": "2024-05-25T10:00:00Z",
+      "text": "The stimulatory potency of T cell antigens is influenced by the formation of the immunological synapse.. T cell activation is predicated on the interaction between the T cell receptor and peptide-major histocompatibility (pMHC) ligands. The factors that determine the stimulatory potency of a pMHC mo",
+      "tags": [
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-52"
+    },
+    {
+      "id": "doc_53",
+      "doc_id": "parent_13",
+      "source_doc_id": "306311",
+      "tenant": "gamma",
+      "score_rank": 53,
+      "weight": 5.3,
+      "title": "Control of glutamate clearance and synaptic efficacy by glial coverage of neurons.",
+      "created_at": "2024-06-26T10:00:00Z",
+      "text": "Control of glutamate clearance and synaptic efficacy by glial coverage of neurons.. Analysis of excitatory synaptic transmission in the rat hypothalamic supraoptic nucleus revealed that glutamate clearance and, as a consequence, glutamate concentration and diffusion in the extracellular space, is as",
+      "tags": [
+        "clinical",
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-53"
+    },
+    {
+      "id": "doc_54",
+      "doc_id": "parent_13",
+      "source_doc_id": "308862",
+      "tenant": "alpha",
+      "score_rank": 54,
+      "weight": 5.4,
+      "title": "Duration of androgen suppression in the treatment of prostate cancer.",
+      "created_at": "2024-07-27T12:00:00+02:00",
+      "text": "Duration of androgen suppression in the treatment of prostate cancer.. BACKGROUND The combination of radiotherapy plus long-term medical suppression of androgens (> or = 2 years) improves overall survival in patients with locally advanced prostate cancer. We compared the use of radiotherapy plus sho",
+      "tags": [
+        "genetics"
+      ],
+      "optional_note": "note-54"
+    },
+    {
+      "id": "doc_55",
+      "doc_id": "parent_13",
+      "source_doc_id": "313394",
+      "tenant": "beta",
+      "score_rank": 55,
+      "weight": 5.5,
+      "title": "A Functional Neuroimaging Study of Sound Localization: Visual Cortex Activity Predicts Performance in Early-Blind Individuals",
+      "created_at": "2024-08-28T10:00:00Z",
+      "text": "A Functional Neuroimaging Study of Sound Localization: Visual Cortex Activity Predicts Performance in Early-Blind Individuals. Blind individuals often demonstrate enhanced nonvisual perceptual abilities. However, the neural substrate that underlies this improved performance remains to be fully under",
+      "tags": [
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-55"
+    },
+    {
+      "id": "doc_56",
+      "doc_id": "parent_14",
+      "source_doc_id": "313403",
+      "tenant": "gamma",
+      "score_rank": 56,
+      "weight": 5.6,
+      "title": "High-Infiltration of Tumor-Associated Macrophages Predicts Unfavorable Clinical Outcome for Node-Negative Breast Cancer",
+      "created_at": "2024-09-01T10:00:00Z",
+      "text": "High-Infiltration of Tumor-Associated Macrophages Predicts Unfavorable Clinical Outcome for Node-Negative Breast Cancer. The tumor microenvironment is composed of tumor cells, fibroblasts, endothelial cells and infiltrating immune cells, which may inhibit or promote tumor growth and progression. The",
+      "tags": [
+        "biomed",
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-56"
+    },
+    {
+      "id": "doc_57",
+      "doc_id": "parent_14",
+      "source_doc_id": "317204",
+      "tenant": "alpha",
+      "score_rank": 57,
+      "weight": 5.7,
+      "title": "Murine Dishevelled 3 Functions in Redundant Pathways with Dishevelled 1 and 2 in Normal Cardiac Outflow Tract, Cochlea, and Neural Tube Development",
+      "created_at": "2024-10-02T10:00:00Z",
+      "text": "Murine Dishevelled 3 Functions in Redundant Pathways with Dishevelled 1 and 2 in Normal Cardiac Outflow Tract, Cochlea, and Neural Tube Development. Dishevelled (Dvl) proteins are important signaling components of both the canonical beta-catenin/Wnt pathway, which controls cell proliferation and pat",
+      "tags": [
+        "clinical"
+      ],
+      "optional_note": "note-57"
+    },
+    {
+      "id": "doc_58",
+      "doc_id": "parent_14",
+      "source_doc_id": "323030",
+      "tenant": "beta",
+      "score_rank": 58,
+      "weight": 5.8,
+      "title": "Dynamics of adherens junctions in epithelial establishment, maintenance, and remodeling",
+      "created_at": "2024-11-03T10:00:00Z",
+      "text": "Dynamics of adherens junctions in epithelial establishment, maintenance, and remodeling. The epithelial cadherin (E-cadherin)-catenin complex binds to cytoskeletal components and regulatory and signaling molecules to form a mature adherens junction (AJ). This dynamic structure physically connects ne",
+      "tags": [
+        "genetics",
+        "verified"
+      ],
+      "optional_note": "note-58"
+    },
+    {
+      "id": "doc_59",
+      "doc_id": "parent_14",
+      "source_doc_id": "323335",
+      "tenant": "gamma",
+      "score_rank": 59,
+      "weight": 5.9,
+      "title": "Long-term outcome of patients with asystole induced by head-up tilt test.",
+      "created_at": "2024-12-04T10:00:00Z",
+      "text": "Long-term outcome of patients with asystole induced by head-up tilt test.. AIMS To analyse the long-term outcome of the largest reported cohort of patients presenting asystole during head-up tilt test. METHODS AND RESULTS Since 1990, 1322 patients with syncope of unknown origin have undergone tilt-t",
+      "tags": [
+        "verified",
+        "biomed",
+        "clinical"
+      ],
+      "optional_note": "note-59"
+    },
+    {
+      "id": "doc_60",
+      "doc_id": "parent_15",
+      "source_doc_id": "327319",
+      "tenant": "alpha",
+      "score_rank": 60,
+      "weight": 6.0,
+      "title": "ZINC 15 \u2013 Ligand Discovery for Everyone",
+      "created_at": "2024-01-05T12:00:00+02:00",
+      "text": "ZINC 15 \u2013 Ligand Discovery for Everyone. Many questions about the biological activity and availability of small molecules remain inaccessible to investigators who could most benefit from their answers. To narrow the gap between chemoinformatics and biology, we have developed a suite of ligand annota",
+      "tags": [
+        "biomed"
+      ],
+      "optional_note": "note-60"
+    },
+    {
+      "id": "doc_61",
+      "doc_id": "parent_15",
+      "source_doc_id": "335029",
+      "tenant": "beta",
+      "score_rank": 61,
+      "weight": 6.1,
+      "title": "Condensin-mediated remodeling of the mitotic chromatin landscape in fission yeast",
+      "created_at": "2024-02-06T10:00:00Z",
+      "text": "Condensin-mediated remodeling of the mitotic chromatin landscape in fission yeast. The eukaryotic genome consists of DNA molecules far longer than the cells that contain them. They reach their greatest compaction during chromosome condensation in mitosis. This process is aided by condensin, a struct",
+      "tags": [
+        "clinical",
+        "genetics"
+      ],
+      "optional_note": "note-61"
+    },
+    {
+      "id": "doc_62",
+      "doc_id": "parent_15",
+      "source_doc_id": "341324",
+      "tenant": "gamma",
+      "score_rank": 62,
+      "weight": 6.2,
+      "title": "Efficacy of the 6-month thrice-weekly regimen in the treatment of new sputum smear-positive pulmonary tuberculosis under clinical trial conditions.",
+      "created_at": "2024-03-07T10:00:00Z",
+      "text": "Efficacy of the 6-month thrice-weekly regimen in the treatment of new sputum smear-positive pulmonary tuberculosis under clinical trial conditions.. BACKGROUND Under the Revised National Tuberculosis Control Programme of India, patients with new smear-positive pulmonary tuberculosis are treated with",
+      "tags": [
+        "genetics",
+        "verified",
+        "biomed"
+      ],
+      "optional_note": "note-62"
+    },
+    {
+      "id": "doc_63",
+      "doc_id": "parent_15",
+      "source_doc_id": "343052",
+      "tenant": "alpha",
+      "score_rank": 63,
+      "weight": 6.3,
+      "title": "Curcumin attenuates inflammatory response in IL-1beta-induced human synovial fibroblasts and collagen-induced arthritis in mouse model.",
+      "created_at": "2024-04-08T10:00:00Z",
+      "text": "Curcumin attenuates inflammatory response in IL-1beta-induced human synovial fibroblasts and collagen-induced arthritis in mouse model.. Curcumin, a major component of turmeric, has been shown to exhibit anti-oxidant and anti-inflammatory activities. The present study was performed to determine whet",
+      "tags": [
+        "verified"
+      ],
+      "optional_note": "note-63"
+    }
+  ],
+  "queries": [
+    {
+      "id": "q_00",
+      "source_query_id": "1",
+      "text": "0-dimensional biomaterials show inductive properties."
+    },
+    {
+      "id": "q_01",
+      "source_query_id": "3",
+      "text": "1,000 genomes project enables mapping of genetic sequence variation consisting of rare variants with larger penetrance effects than common variants."
+    },
+    {
+      "id": "q_02",
+      "source_query_id": "5",
+      "text": "1/2000 in UK have abnormal PrP positivity."
+    },
+    {
+      "id": "q_03",
+      "source_query_id": "13",
+      "text": "5% of perinatal mortality is due to low birth weight."
+    },
+    {
+      "id": "q_04",
+      "source_query_id": "36",
+      "text": "A deficiency of vitamin B12 increases blood levels of homocysteine."
+    },
+    {
+      "id": "q_05",
+      "source_query_id": "42",
+      "text": "A high microerythrocyte count raises vulnerability to severe anemia in homozygous alpha (+)- thalassemia trait subjects."
+    },
+    {
+      "id": "q_06",
+      "source_query_id": "48",
+      "text": "A total of 1,000 people in the UK are asymptomatic carriers of vCJD infection."
+    },
+    {
+      "id": "q_07",
+      "source_query_id": "49",
+      "text": "ADAR1 binds to Dicer to cleave pre-miRNA."
+    }
+  ]
+}

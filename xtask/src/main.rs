@@ -1,0 +1,411 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask must live directly under repo root")
+        .to_path_buf()
+}
+
+fn augmented_path(root: &Path) -> String {
+    let mut parts: Vec<PathBuf> = vec![root.join(".tools").join("bin")];
+    if let Ok(home) = env::var("HOME") {
+        parts.push(PathBuf::from(&home).join(".elan").join("bin"));
+        parts.push(PathBuf::from(&home).join(".cargo").join("bin"));
+    }
+    if let Ok(existing) = env::var("PATH") {
+        parts.extend(env::split_paths(&existing));
+    }
+    env::join_paths(parts)
+        .expect("valid PATH entries")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn run_cmd(root: &Path, program: &Path, args: &[&str], extra_env: &[(&str, &str)]) {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(root)
+        .args(args)
+        .env("PATH", augmented_path(root))
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    for &(k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    eprintln!(">> {} {}", program.display(), args.join(" "));
+    let status = cmd
+        .status()
+        .unwrap_or_else(|e| panic!("failed to run {}: {e}", program.display()));
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+fn run_cmd_capture(root: &Path, program: &Path, args: &[&str]) -> String {
+    let output = Command::new(program)
+        .current_dir(root)
+        .args(args)
+        .env("PATH", augmented_path(root))
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run {}: {e}", program.display()));
+    if !output.status.success() {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        std::process::exit(output.status.code().unwrap_or(1));
+    }
+    String::from_utf8(output.stdout).expect("UTF-8 command output")
+}
+
+fn resolve_bin(root: &Path, local_rel: &Path, fallback: &str) -> PathBuf {
+    let local = root.join(local_rel);
+    if local.exists() {
+        return local;
+    }
+    if let Ok(home) = env::var("HOME") {
+        let elan = PathBuf::from(&home)
+            .join(".elan")
+            .join("bin")
+            .join(fallback);
+        if elan.exists() {
+            return elan;
+        }
+    }
+    PathBuf::from(fallback)
+}
+
+fn verify_lean(root: &Path) {
+    let lake = resolve_bin(root, Path::new(".tools/bin/lake"), "lake");
+    run_cmd(root, &lake, &["--dir", "lean", "build"], &[]);
+
+    let axiom_out = run_cmd_capture(
+        root,
+        &lake,
+        &[
+            "--dir",
+            "lean",
+            "env",
+            "lean",
+            "lean/Ultrafine/AxiomCheck.lean",
+        ],
+    );
+    print!("{axiom_out}");
+    if axiom_out.contains("depends on axioms") {
+        eprintln!("ERROR: Zero-axiom Lean 4 policy violated!");
+        std::process::exit(1);
+    }
+    let clean_count = axiom_out
+        .lines()
+        .filter(|line| line.contains("does not depend on any axioms"))
+        .count();
+    if clean_count < 87 {
+        eprintln!("ERROR: Expected >= 87 clean axiom checks, found {clean_count}");
+        std::process::exit(1);
+    }
+    eprintln!(">> Lean 4 zero-axiom gate passed ({clean_count} clean symbols).");
+
+    let guard = root.join("lean/.lake/build/bin/ultrafine-guard");
+    run_cmd(root, &guard, &["--self-test"], &[]);
+}
+
+fn has_rig_crate(root: &Path) -> bool {
+    let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    cargo_toml.contains("crates/rig-ultrafine")
+}
+
+fn maturin_develop(root: &Path, venv: &Path) {
+    let maturin = resolve_bin(root, Path::new(".venv-test/bin/maturin"), "maturin");
+    let venv_str = venv.to_string_lossy().into_owned();
+    let mut args = vec!["develop", "--release", "--manifest-path", "rust/Cargo.toml"];
+    // Prefer --uv if running inside a uv-managed venv without pip
+    if !venv.join("bin/pip").exists() {
+        args.insert(1, "--uv");
+    }
+    run_cmd(root, &maturin, &args, &[("VIRTUAL_ENV", &venv_str)]);
+}
+
+fn wheel_e2e(root: &Path) {
+    let tmp = env::temp_dir().join(format!("ultrafine_wheel_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let wheels_dir = tmp.join("wheels");
+    let e2e_venv = tmp.join("venv");
+    fs::create_dir_all(&wheels_dir).expect("create wheels dir");
+
+    let maturin = resolve_bin(root, Path::new(".venv-test/bin/maturin"), "maturin");
+    let wheels_str = wheels_dir.to_string_lossy().into_owned();
+    let py_interp = resolve_bin(root, Path::new(".venv-test/bin/python"), "python3");
+    let py_str = py_interp.to_string_lossy().into_owned();
+    run_cmd(
+        root,
+        &maturin,
+        &[
+            "build",
+            "--release",
+            "-i",
+            &py_str,
+            "--manifest-path",
+            "rust/Cargo.toml",
+            "--out",
+            &wheels_str,
+        ],
+        &[],
+    );
+
+    let mise = PathBuf::from("mise");
+    let venv_str = e2e_venv.to_string_lossy().into_owned();
+    run_cmd(
+        root,
+        &mise,
+        &["exec", "--", "uv", "venv", "--python", "3.12", &venv_str],
+        &[],
+    );
+
+    let e2e_py = e2e_venv.join("bin/python");
+    let e2e_py_str = e2e_py.to_string_lossy().into_owned();
+    run_cmd(
+        root,
+        &mise,
+        &[
+            "exec",
+            "--",
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            &e2e_py_str,
+            "--no-index",
+            "--no-deps",
+            "--find-links",
+            &wheels_str,
+            "ultrafine-vec",
+        ],
+        &[],
+    );
+    run_cmd(
+        root,
+        &mise,
+        &[
+            "exec",
+            "--",
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            &e2e_py_str,
+            "numpy",
+            "langchain-core",
+            "fastembed",
+        ],
+        &[],
+    );
+
+    let smoke = r#"
+import numpy as np
+from fastembed import TextEmbedding
+from ultrafine_vec import VerifiedIndex, VerifiedStore
+from ultrafine_vec.integrations.langchain import UltrafineVectorStore
+from langchain_core.embeddings import Embeddings
+
+class FastEmbedAdapter(Embeddings):
+    def __init__(self):
+        self.model = TextEmbedding("BAAI/bge-small-en-v1.5")
+    def embed_documents(self, texts):
+        return [v.tolist() for v in self.model.embed(texts)]
+    def embed_query(self, text):
+        return next(iter(self.model.embed([text]))).tolist()
+
+emb = FastEmbedAdapter()
+vecs = np.ascontiguousarray(emb.embed_documents(["alpha vaccine trial", "beta genomic study"]), dtype=np.float32)
+idx = VerifiedIndex.from_numpy(vecs)
+q = np.ascontiguousarray(emb.embed_query("vaccine clinical"), dtype=np.float32)
+ids, scores, cert = idx.search(q, k=1, ordered=True)
+assert int(ids[0]) == 0 and cert.total_docs == 2
+
+vs = UltrafineVectorStore.from_texts(["alpha vaccine trial", "beta genomic study"], embedding=emb)
+docs = vs.similarity_search("vaccine clinical", k=1)
+assert len(docs) == 1 and "vaccine" in docs[0].page_content
+print("WHEEL_E2E_OK")
+"#;
+    run_cmd(root, &e2e_py, &["-c", smoke], &[]);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+fn main() {
+    let root = repo_root();
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        eprintln!("Usage: cargo xtask <verify [--coverage] [--full] [--local-st] | verify-lean | wheel-e2e>");
+        std::process::exit(2);
+    }
+
+    match args[0].as_str() {
+        "verify-lean" => verify_lean(&root),
+        "wheel-e2e" => wheel_e2e(&root),
+        "verify" => {
+            let mut coverage = false;
+            let mut full = false;
+            let mut local_st = false;
+            for flag in &args[1..] {
+                match flag.as_str() {
+                    "--coverage" => coverage = true,
+                    "--full" => {
+                        full = true;
+                        coverage = true;
+                    }
+                    "--local-st" => local_st = true,
+                    other => {
+                        eprintln!("Unknown flag: {other}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+
+            let cargo = PathBuf::from("cargo");
+            let nextest = resolve_bin(
+                &root,
+                Path::new(".tools/bin/cargo-nextest"),
+                "cargo-nextest",
+            );
+            let llvm_cov = resolve_bin(
+                &root,
+                Path::new(".tools/bin/cargo-llvm-cov"),
+                "cargo-llvm-cov",
+            );
+            let test_venv = root.join(".venv-test");
+            let pytest = test_venv.join("bin/pytest");
+
+            // 1. Format + Clippy
+            run_cmd(&root, &cargo, &["fmt", "--all", "--", "--check"], &[]);
+            run_cmd(
+                &root,
+                &cargo,
+                &[
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+                &[],
+            );
+
+            // 2. Lean 4 kernel + zero-axiom check
+            verify_lean(&root);
+
+            // 3. Rust test suite (with or without llvm-cov)
+            if coverage {
+                run_cmd(
+                    &root,
+                    &llvm_cov,
+                    &[
+                        "llvm-cov",
+                        "nextest",
+                        "--workspace",
+                        "--ignore-filename-regex",
+                        "xtask/",
+                        "--fail-under-lines",
+                        "95",
+                    ],
+                    &[],
+                );
+            } else {
+                run_cmd(
+                    &root,
+                    &nextest,
+                    &["nextest", "run", "--workspace", "--profile", "local"],
+                    &[],
+                );
+            }
+
+            // 4. Rebuild Python wheel + pytest component & contract suites
+            maturin_develop(&root, &test_venv);
+            if coverage {
+                run_cmd(
+                    &root,
+                    &pytest,
+                    &[
+                        "-v",
+                        "-m",
+                        "not real_embed and not local_st",
+                        "--cov=ultrafine_vec",
+                        "--cov-branch",
+                        "--cov-report=term-missing",
+                        "--cov-fail-under=95",
+                        "rust/tests",
+                    ],
+                    &[],
+                );
+            } else {
+                run_cmd(
+                    &root,
+                    &pytest,
+                    &["-v", "-m", "not real_embed and not local_st", "rust/tests"],
+                    &[],
+                );
+            }
+
+            // 5. Full release checks
+            if full {
+                run_cmd(
+                    &root,
+                    &pytest,
+                    &["-v", "-m", "real_embed", "rust/tests"],
+                    &[],
+                );
+                if has_rig_crate(&root) {
+                    run_cmd(
+                        &root,
+                        &nextest,
+                        &[
+                            "nextest",
+                            "run",
+                            "-p",
+                            "rig-ultrafine",
+                            "--features",
+                            "real-embed",
+                        ],
+                        &[],
+                    );
+                }
+                wheel_e2e(&root);
+                run_cmd(
+                    &root,
+                    &cargo,
+                    &["package", "--list", "-p", "ultrafine-vec"],
+                    &[],
+                );
+                run_cmd(
+                    &root,
+                    &cargo,
+                    &[
+                        "publish",
+                        "--dry-run",
+                        "--allow-dirty",
+                        "-p",
+                        "ultrafine-vec",
+                    ],
+                    &[],
+                );
+            }
+
+            if local_st {
+                let bench_venv = root.join("bench/.venv");
+                maturin_develop(&root, &bench_venv);
+                let bench_pytest = bench_venv.join("bin/pytest");
+                run_cmd(
+                    &root,
+                    &bench_pytest,
+                    &["-v", "-m", "local_st", "rust/tests"],
+                    &[],
+                );
+            }
+        }
+        other => {
+            eprintln!("Unknown subcommand: {other}");
+            std::process::exit(2);
+        }
+    }
+}

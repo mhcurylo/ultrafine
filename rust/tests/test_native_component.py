@@ -1,0 +1,301 @@
+"""Component tests for native PyO3 `VerifiedIndex`, `SearchCertificate`, and `UltrafineRAGStore`."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ultrafine_vec import (
+    BLOCK_SIZE,
+    S_REF,
+    SearchCertificate,
+    UltrafineRAGStore,
+    VerifiedIndex,
+    VerifiedStore,
+)
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def _load_scifact_mini() -> tuple[np.ndarray, np.ndarray, dict]:
+    npz = np.load(FIXTURES_DIR / "scifact_mini_bge.npz", allow_pickle=False)
+    meta = json.loads((FIXTURES_DIR / "scifact_mini_bge.json").read_text(encoding="utf-8"))
+    return np.ascontiguousarray(npz["D_fp32"], dtype=np.float32), np.ascontiguousarray(
+        npz["Q_fp32"], dtype=np.float32
+    ), meta
+
+
+def test_verified_index_scifact_mini_exact_and_props(tmp_path: Path) -> None:
+    D, Q, _ = _load_scifact_mini()
+    assert BLOCK_SIZE == 32
+    assert S_REF == 32767
+
+    mmap_path = tmp_path / "exact.bin"
+    idx_mem = VerifiedIndex.from_numpy(D)
+    idx_mmap = VerifiedIndex.from_numpy(D, mmap_path=str(mmap_path))
+
+    assert not idx_mem.is_mmap_backed
+    assert idx_mmap.is_mmap_backed
+    assert len(idx_mmap) == 64
+    assert idx_mmap.dim == 384
+    assert idx_mmap.padded_dim == 384
+    assert idx_mmap.quantized_ram_bytes == 64 * 436
+    assert idx_mmap.exact_store_bytes == 64 * 384 * 2
+
+    for qi in range(Q.shape[0]):
+        gt_ids, gt_sc = idx_mmap.exact_brute_force(Q[qi], k=10)
+        for ordered in (False, True):
+            for par in (False, True):
+                ids, sc, cert = idx_mmap.search(Q[qi], k=10, ordered=ordered, parallel=par)
+                assert isinstance(cert, SearchCertificate)
+                assert set(ids.tolist()) == set(gt_ids.tolist())
+                assert cert.total_docs == 64
+                assert 0.0 <= cert.pruning_rate <= 1.0
+                assert 0.0 <= cert.exact_read_savings <= 1.0
+                assert "SearchCertificate(" in repr(cert)
+                if ordered:
+                    assert ids.tolist() == gt_ids.tolist()
+                    np.testing.assert_allclose(sc, gt_sc, atol=1e-6)
+
+    batch_ids, batch_sc, certs = idx_mmap.search_batch(Q, k=5, ordered=True, parallel=True)
+    assert batch_ids.shape == (8, 5)
+    assert batch_sc.shape == (8, 5)
+    assert len(certs) == 8
+
+
+def test_arbitrary_dims_and_empty_index(tmp_path: Path) -> None:
+    rng = np.random.default_rng(42)
+    for dim in (1, 6, 33, 384):
+        D = rng.normal(size=(24, dim)).astype(np.float32)
+        D /= np.linalg.norm(D, axis=1, keepdims=True)
+        q = rng.normal(size=(dim,)).astype(np.float32)
+        q /= np.linalg.norm(q)
+
+        idx = VerifiedIndex.from_numpy(D)
+        assert idx.dim == dim
+        assert idx.padded_dim == ((dim + 31) // 32) * 32
+        gt_ids, _ = idx.exact_brute_force(q, k=5)
+        ids, _, _ = idx.search(q, k=5, ordered=True)
+        assert ids.tolist() == gt_ids.tolist()
+
+        save_dir = tmp_path / f"d{dim}"
+        idx.save(str(save_dir))
+        loaded = VerifiedIndex.load(str(save_dir), mmap=True)
+        ids_l, _, _ = loaded.search(q, k=5, ordered=True)
+        assert ids_l.tolist() == gt_ids.tolist()
+
+    # Empty N=0 index
+    empty_D = np.zeros((0, 6), dtype=np.float32)
+    empty_idx = VerifiedIndex.from_numpy(empty_D, mmap_path=str(tmp_path / "empty.bin"))
+    assert len(empty_idx) == 0
+    ids, sc, cert = empty_idx.search(np.zeros(6, dtype=np.float32), k=5)
+    assert ids.size == 0 and sc.size == 0
+    assert cert.pruning_rate == 1.0
+    assert cert.exact_read_savings == 1.0
+
+
+def test_filtered_and_input_validation_errors(tmp_path: Path) -> None:
+    D, Q, _ = _load_scifact_mini()
+    idx = VerifiedIndex.from_numpy(D)
+    q = Q[0]
+
+    # Empty filter
+    ids_e, sc_e, cert_e = idx.search_filtered(q, np.array([], dtype=np.int64), k=10)
+    assert ids_e.size == 0 and sc_e.size == 0 and cert_e.certified_zero_read
+
+    subset = np.array([0, 7, 15, 23, 31, 47, 63], dtype=np.int64)
+    sub_idx = VerifiedIndex.from_numpy(np.ascontiguousarray(D[subset]))
+    gt_local, _ = sub_idx.exact_brute_force(q, k=5)
+    gt_global = [int(subset[j]) for j in gt_local.tolist()]
+
+    ids_f, _, cert_f = idx.search_filtered(q, subset, k=5, ordered=True)
+    assert ids_f.tolist() == gt_global
+    assert cert_f.total_docs == len(subset)
+
+    mask = np.zeros(len(idx), dtype=bool)
+    mask[subset] = True
+    ids_m, _, _ = idx.search_filtered_mask(q, mask, k=5, ordered=True)
+    assert ids_m.tolist() == gt_global
+
+    # Reject non-contiguous, wrong dtype, dim=0, dim mismatch, OOB/negative/duplicate allowed_ids, NaN
+    with pytest.raises(ValueError):
+        VerifiedIndex.from_numpy(np.zeros((2, 0), dtype=np.float32))
+    with pytest.raises(ValueError):
+        VerifiedIndex.from_numpy(D[:, ::2])  # non-contiguous
+    with pytest.raises(TypeError):
+        VerifiedIndex.from_numpy(D.astype(np.float64))
+    with pytest.raises(ValueError):
+        idx.search(q[::2], k=5)
+    with pytest.raises(ValueError):
+        idx.search(np.zeros(10, dtype=np.float32), k=5)
+    with pytest.raises(ValueError):
+        idx.search_batch(Q[:, :10], k=5)
+    with pytest.raises(ValueError):
+        idx.search_batch(Q[:, ::2], k=5)
+    with pytest.raises(ValueError):
+        idx.search_filtered(q, np.array([-1], dtype=np.int64), k=5)
+    with pytest.raises(ValueError):
+        idx.search_filtered(q, np.array([64], dtype=np.int64), k=5)
+    with pytest.raises(ValueError):
+        idx.search_filtered(q, np.array([1, 2, 1], dtype=np.int64), k=5)
+    with pytest.raises(ValueError):
+        idx.search_filtered_mask(q, np.zeros(10, dtype=bool), k=5)
+    with pytest.raises(ValueError):
+        idx.exact_brute_force(np.zeros(10, dtype=np.float32), k=5)
+    bad_q = q.copy()
+    bad_q[0] = np.nan
+    with pytest.raises(ValueError):
+        idx.search(bad_q, k=5)
+    with pytest.raises(OSError):
+        VerifiedIndex.load(str(tmp_path / "missing_dir"), mmap=True)
+
+
+def test_rag_store_and_gil_release_concurrency(tmp_path: Path) -> None:
+    D, Q, meta = _load_scifact_mini()
+    texts = [d["text"] for d in meta["docs"]]
+    metas = [{"tenant": d["tenant"], "id": d["id"]} for d in meta["docs"]]
+
+    def embed_docs(_texts: list[str]) -> np.ndarray:
+        return D
+
+    def embed_query(q: str) -> np.ndarray:
+        return Q[int(q.split()[-1])]
+
+    store = UltrafineRAGStore.from_texts(
+        texts=texts,
+        embed_docs=embed_docs,
+        embed_query=embed_query,
+        metadatas=metas,
+        normalize=True,
+    )
+    with pytest.raises(ValueError):
+        UltrafineRAGStore(texts=["only one"], index=store.index, embed_query=embed_query)
+
+    save_dir = tmp_path / "rag_saved"
+    store.save(save_dir)
+    loaded = UltrafineRAGStore.load(save_dir, embed_query=embed_query, mmap=True)
+    assert loaded.index.is_mmap_backed
+
+    docs0, cert0 = store.retrieve("q 2", k=4, ordered=True, filter_fn=lambda m: m["tenant"] == "alpha")
+    docs1, cert1 = loaded.retrieve("q 2", k=4, ordered=True, filter_fn=lambda m: m["tenant"] == "alpha")
+    assert [d.doc_index for d in docs0] == [d.doc_index for d in docs1]
+    assert cert0.total_docs == cert1.total_docs
+    assert all(d.metadata["tenant"] == "alpha" for d in docs1)
+
+    # GIL-release multi-threaded read check
+    expected = [loaded.index.search(Q[qi], k=5, ordered=True)[0].tolist() for qi in range(8)]
+
+    def worker(qi: int) -> list[int]:
+        ids, _, _ = loaded.index.search(Q[qi], k=5, ordered=True)
+        return ids.tolist()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        got = list(pool.map(worker, [i % 8 for i in range(32)]))
+    for i, res in enumerate(got):
+        assert res == expected[i % 8]
+
+
+def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
+    D, Q, meta = _load_scifact_mini()
+    store_dir = tmp_path / "py_store"
+    store = VerifiedStore.open_or_create(
+        "scifact", str(store_dir), dim=None, metric="cosine", auto_persist=True, use_mmap=True
+    )
+    assert len(store) == 0
+    assert store.dim is None
+    assert store.metric == "cosine"
+
+    # Upsert f32 slice with mixed IDs, doc_ids, and rich payloads
+    payloads = [
+        {
+            "tenant": d["tenant"],
+            "score_rank": d["score_rank"],
+            "weight": d["weight"],
+            "active": i % 2 == 0,
+            "tags": d.get("tags"),
+        }
+        for i, d in enumerate(meta["docs"][:20])
+    ]
+    ids = [d["id"] if i < 19 else None for i, d in enumerate(meta["docs"][:20])]
+    doc_ids = [d["doc_id"] for d in meta["docs"][:20]]
+    out_ids = store.upsert(D[:20], payloads=payloads, ids=ids, doc_ids=doc_ids)
+    assert len(out_ids) == 20
+    assert out_ids[18] == "doc_18"
+    assert len(store) == 20
+    assert store.dim == 384
+
+    # Strict update vs missing
+    assert store.update("doc_00", payload={"tenant": "updated", "score_rank": 999, "active": True})
+    assert not store.update("missing_id", payload={"tenant": "x"})
+    got_00 = store.get("doc_00")
+    assert got_00 is not None and got_00["payload"]["tenant"] == "updated"
+    assert len(store.get_many(["doc_00", "nope", "doc_01"])) == 2
+
+    # Filter search + dedup + MMR + search_batch
+    filt = json.dumps({"op": "eq", "key": "tenant", "value": "alpha"})
+    hits, cert = store.search(Q[0], k=3, filter_json=filt, dedup_by_doc_id=True)
+    assert len(hits) <= 3
+    assert cert.total_docs > 0
+    assert all(h["payload"]["tenant"] == "alpha" for h in hits)
+
+    mmr_hits, _ = store.search_mmr(Q[0], k=3, fetch_k=10, lambda_mult=0.5)
+    assert len(mmr_hits) == 3
+
+    batch_res = store.search_batch(Q[:3], k=2, filter_json=filt)
+    assert len(batch_res) == 3
+
+    # Compact & reload
+    store.delete(["doc_01", "doc_02"])
+    assert store.delete_by_doc_id("parent_01") == 4
+    assert store.delete_by_filter(json.dumps({"op": "eq", "key": "score_rank", "value": 999})) == 1
+    store.compact()
+    assert store.info()["tombstones"] == 0
+
+    reloaded = VerifiedStore.load(str(store_dir), mmap=True, auto_persist=False)
+    assert len(reloaded) == len(store)
+    assert reloaded.is_mmap_backed
+
+    # Float64 + Python list + Dot & L2 metrics
+    for metric in ("dot", "l2"):
+        mstore = VerifiedStore(name=f"m_{metric}", metric=metric)
+        vecs_f64 = np.ascontiguousarray(D[:4], dtype=np.float64) * 2.0
+        mstore.upsert(vecs_f64, ids=["a", "b", "c", "d"])
+        res, _ = mstore.search((Q[0].astype(np.float64) * 2.0).tolist(), k=2)
+        assert len(res) == 2
+        if metric == "l2":
+            assert all(0.0 < h["score"] <= 1.0 for h in res)
+
+    # Validation errors & clear
+    with pytest.raises(ValueError):
+        store.upsert(D[:2], payloads=[{}])
+    with pytest.raises(ValueError):
+        store.upsert(D[:2], ids=["a"])
+    with pytest.raises(ValueError):
+        store.upsert(D[:2], doc_ids=["a"])
+    with pytest.raises(ValueError):
+        store.search(Q[0], filter_json="{bad")
+    with pytest.raises(ValueError):
+        VerifiedStore(metric="invalid_metric")
+    with pytest.raises(ValueError):
+        store.upsert(D[:1], payloads=[{"bad": float("nan")}])
+    reloaded.clear()
+    assert len(reloaded) == 0
+
+    # Concurrent ThreadPoolExecutor read/write stress on VerifiedStore
+    cstore = VerifiedStore(dim=384, metric="cosine")
+    cstore.upsert(D[:32], ids=[f"c_{i}" for i in range(32)])
+
+    def rw_task(idx: int) -> int:
+        if idx % 4 == 0:
+            cstore.upsert(D[idx : idx + 1], ids=[f"c_{idx}"])
+            return 1
+        h, _ = cstore.search(Q[idx % 8], k=5)
+        return len(h)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        counts = list(pool.map(rw_task, range(32)))
+    assert all(c >= 1 for c in counts)

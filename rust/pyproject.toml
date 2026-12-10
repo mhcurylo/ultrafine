@@ -1,0 +1,29 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "ultrafine-vec"
+version = "0.1.0"
+description = "Certified 100%-exact Top-k INT8 vector retrieval with integer L2 residual bounds and mmap fallback"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+langchain = ["langchain-core>=0.3"]
+llamaindex = ["llama-index-core>=0.12"]
+mem0 = ["mem0ai>=0.1"]
+all = ["langchain-core>=0.3", "llama-index-core>=0.12", "mem0ai>=0.1"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "ultrafine_vec._native"
+features = ["python"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "real_embed: tests running real FastEmbed ONNX inference",
+  "local_st: tests running local sentence-transformers (PyTorch)",
+]

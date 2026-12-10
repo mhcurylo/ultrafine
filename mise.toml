@@ -1,0 +1,5 @@
+[tools]
+uv = "0.13.13"
+
+[env]
+_.path = [".tools/bin", "{{env.HOME}}/.elan/bin"]

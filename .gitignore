@@ -1,0 +1,39 @@
+.DS_Store
+
+# Lean 4
+lean/.lake/
+lean/build/
+
+# Rocq
+rocq/Makefile.rocq
+rocq/Makefile.rocq.conf
+rocq/.Makefile.rocq.d
+rocq/**/*.vo
+rocq/**/*.vos
+rocq/**/*.vok
+rocq/**/*.glob
+rocq/**/.*.aux
+rocq/**/*.lia.cache
+rocq/**/*.nia.cache
+
+# Stage 2.2 Benchmark
+bench/.venv/
+bench/.venv-dbs/
+bench/cache/
+bench/__pycache__/
+
+# Stage 3 Rust + Python Engine
+rust/target/
+rust/python/**/__pycache__/
+
+# Repo-local tooling & test envs
+.tools/
+.venv-test/
+target/
+.pytest_cache/
+.coverage
+coverage.xml
+*.so
+*.pyd
+*.egg-info/
+**/__pycache__/

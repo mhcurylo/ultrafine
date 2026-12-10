@@ -1,0 +1,28 @@
+//! `ultrafine-vec`: Certified 100%-exact Top-k quantized vector retrieval engine.
+//!
+//! Mirrors the zero-axiom Lean 4 kernel (`Ultrafine.TopKGuardrail`):
+//! - Reference fixed-point integer vectors: `S_REF = 32767` (`i16` coordinates in `[-32767, 32767]`).
+//! - Compressed RAM index: `INT8-block32-asym` (`u8` codes + `i16` zero-point + `u16` step per
+//!   32-dim block) + 1 `u32` whole-vector integer `L2` residual norm `R_i = ceilsqrt(||r_i||_2^2)`.
+//! - Exact fallback store: flat little-endian `i16` file accessed via `mmap` (or in-memory buffer).
+//! - Verified Top-k trichotomy (`W_sure / B / L_sure`).
+
+pub mod engine;
+pub mod error;
+pub mod filter;
+pub mod simd;
+pub mod store;
+
+#[cfg(feature = "python")]
+mod py;
+
+pub use engine::{
+    ceilsqrt_u64, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
+    ExactStore, SearchCertificate, SearchResult, TopKPartition, VerifiedIndex, BLOCK_SIZE, S_REF,
+};
+pub use error::{Result, UltrafineError};
+pub use filter::FilterExpr;
+pub use store::{
+    CollectionInfo, Metric, SearchOptions, StoreManager, StoreSearchHit, StoreSearchResult,
+    StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
+};

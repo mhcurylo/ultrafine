@@ -1,0 +1,410 @@
+import Ultrafine.DotGuardrail
+import Ultrafine.TopKGuardrail
+
+open Ultrafine
+
+/-!
+Thin native CLI shell (`ultrafine-guard`) over the zero-axiom Lean 4 verified kernel
+(`trackedDotScaled`, `sumTracked`, `trackedDotExactInput`, `uniformizeErr`, `certifyTop1`).
+
+Modes:
+  --self-test
+      Runs deterministic boundary assertions + dot-product consistency checks.
+      Exits 0 on success, 1 on failure.
+
+  --mode scores [--uniform]
+      Reads TSV lines on stdin:
+        <qid>\t<v0>:<e0> <v1>:<e1> ...
+      Calls `certifyTop1` (or `certifyTop1 (uniformizeErr scores)` with `--uniform`)
+      and emits one TSV line per query:
+        <qid>\tSAFE|AMBIG|EMPTY\t<topIdx>\t<topVal>\t<topErr>\t<prunedCount>\t<totalCount>\t<fallbackIndicesCSV>
+      Semantics:
+        - SAFE:  topIdx is provably strict argmax; prunedCount = totalCount - 1; fallbackIndicesCSV is empty.
+        - AMBIG: fallback set is `topIdx :: overlapping`; prunedCount = totalCount - fallbackCount;
+                 fallbackIndicesCSV lists `topIdx,ov0,ov1,...`.
+        - EMPTY: empty score list; topIdx = -1, counts = 0, fallbackIndicesCSV is empty.
+
+  --mode dot-blockwise [--uniform] [--emit-scores]
+      Streams corpus definitions then queries on stdin:
+        D\t<docIdx>\t<b0_scale>:<b0_err>:<c0,c1,...>;<b1_scale>:<b1_err>:<...>
+        Q\t<qid>\t<q0,q1,...>
+      Evaluates every block directly with `trackedDotScaled`, combines via `sumTracked`,
+      and runs `certifyTop1`. With `--emit-scores`, writes `S\t<qid>\t<v0>:<e0> ...`
+      before each verdict line for bit-for-bit differential audits.
+-/
+
+private structure QuantBlock where
+  scale : Int
+  err : Nat
+  coords : List Int
+  len : Nat
+
+private structure QuantDoc where
+  blocks : List QuantBlock
+
+private def stripLineEnd (s : String) : String :=
+  let s1 := if s.endsWith "\n" then s.dropEnd 1 |>.toString else s
+  if s1.endsWith "\r" then s1.dropEnd 1 |>.toString else s1
+
+private def parseIntStrict (tok : String) : Except String Int :=
+  match tok.toInt? with
+  | some v => .ok v
+  | none => .error s!"invalid Int: '{tok}'"
+
+private def parseNatStrict (tok : String) : Except String Nat :=
+  match tok.toNat? with
+  | some v => .ok v
+  | none => .error s!"invalid Nat: '{tok}'"
+
+private def parseIntCSV (s : String) : Except String (List Int) := do
+  if s.isEmpty then
+    return []
+  let parts := s.splitOn ","
+  let mut acc : Array Int := #[]
+  for p in parts do
+    acc := acc.push (← parseIntStrict p)
+  return acc.toList
+
+private def parseTrackedPair (tok : String) : Except String TrackedVal := do
+  match tok.splitOn ":" with
+  | [vs, es] =>
+      let v ← parseIntStrict vs
+      let e ← parseNatStrict es
+      return ⟨v, e⟩
+  | _ => .error s!"invalid val:err token: '{tok}'"
+
+private def parseScoresField (s : String) : Except String (List TrackedVal) := do
+  if s.isEmpty then
+    return []
+  let parts := s.splitOn " "
+  let mut acc : Array TrackedVal := #[]
+  for p in parts do
+    if !p.isEmpty then
+      acc := acc.push (← parseTrackedPair p)
+  return acc.toList
+
+private def parseBlock (s : String) : Except String QuantBlock := do
+  match s.splitOn ":" with
+  | [ss, es, cs] =>
+      let scale ← parseIntStrict ss
+      let err ← parseNatStrict es
+      let coords ← parseIntCSV cs
+      return { scale, err, coords, len := coords.length }
+  | _ => .error s!"invalid block spec: '{s}'"
+
+private def parseDocBlocks (s : String) : Except String QuantDoc := do
+  if s.isEmpty then
+    return { blocks := [] }
+  let parts := s.splitOn ";"
+  let mut acc : Array QuantBlock := #[]
+  for p in parts do
+    if !p.isEmpty then
+      acc := acc.push (← parseBlock p)
+  return { blocks := acc.toList }
+
+private def joinNatCSV (ns : List Nat) : String :=
+  String.intercalate "," (ns.map toString)
+
+private def formatScoresLine (qid : String) (scores : List TrackedVal) : String :=
+  let pairs := scores.map fun tv => s!"{tv.val}:{tv.err}"
+  s!"S\t{qid}\t" ++ String.intercalate " " pairs
+
+private def formatVerdictLine (qid : String) (totalCount : Nat) (v : Top1Verdict) : String :=
+  match v with
+  | .empty =>
+      s!"{qid}\tEMPTY\t-1\t0\t0\t0\t{totalCount}\t"
+  | .certifiedSafe topIdx topScore =>
+      let pruned := totalCount - 1
+      s!"{qid}\tSAFE\t{topIdx}\t{topScore.val}\t{topScore.err}\t{pruned}\t{totalCount}\t"
+  | .ambiguous topIdx topScore ov =>
+      let fallback := topIdx :: ov
+      let pruned := totalCount - fallback.length
+      s!"{qid}\tAMBIG\t{topIdx}\t{topScore.val}\t{topScore.err}\t{pruned}\t{totalCount}\t{joinNatCSV fallback}"
+
+private def sliceByLengths : List Nat → List Int → List (List Int)
+  | [], _ => []
+  | len :: lens, xs =>
+      let chunk := xs.take len
+      let rest := xs.drop len
+      chunk :: sliceByLengths lens rest
+
+private def scoreDocBlocks : List (List Int) → List QuantBlock → List TrackedVal
+  | [], _ => []
+  | _, [] => []
+  | qb :: qbs, db :: dbs =>
+      trackedDotScaled qb db.coords db.scale db.err :: scoreDocBlocks qbs dbs
+
+private def runTopKMode (k : Nat) (uniform : Bool) : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  let stderr ← IO.getStderr
+  let mut lineNo : Nat := 0
+  while true do
+    let raw ← stdin.getLine
+    if raw.isEmpty then
+      break
+    lineNo := lineNo + 1
+    let line := stripLineEnd raw
+    if line.isEmpty then
+      continue
+    match line.splitOn "\t" with
+    | [qid, scoresField] =>
+        match parseScoresField scoresField with
+        | .error msg =>
+            stderr.putStrLn s!"error on line {lineNo}: {msg}"
+            return 1
+        | .ok scores =>
+            let effScores := if uniform then uniformizeErr scores else scores
+            let res := certifyTopK k effScores
+            let status := if res.boundary.isEmpty then "SAFE" else "AMBIG"
+            let pruned := scores.length - (res.sureWinners.length + res.boundary.length)
+            stdout.putStrLn s!"{qid}\t{status}\t{res.tau}\t{res.sigma}\t{pruned}\t{scores.length}\t{joinNatCSV res.sureWinners}\t{joinNatCSV res.boundary}"
+    | _ =>
+        stderr.putStrLn s!"error on line {lineNo}: expected '<qid>\\t<scores>'"
+        return 1
+  stdout.flush
+  return 0
+
+private def runScoresMode (uniform : Bool) : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  let stderr ← IO.getStderr
+  let mut lineNo : Nat := 0
+  while true do
+    let raw ← stdin.getLine
+    if raw.isEmpty then
+      break
+    lineNo := lineNo + 1
+    let line := stripLineEnd raw
+    if line.isEmpty then
+      continue
+    match line.splitOn "\t" with
+    | [qid, scoresField] =>
+        match parseScoresField scoresField with
+        | .error msg =>
+            stderr.putStrLn s!"error on line {lineNo}: {msg}"
+            return 1
+        | .ok scores =>
+            let effScores := if uniform then uniformizeErr scores else scores
+            let verdict := certifyTop1 effScores
+            stdout.putStrLn (formatVerdictLine qid scores.length verdict)
+    | _ =>
+        stderr.putStrLn s!"error on line {lineNo}: expected '<qid>\\t<scores>'"
+        return 1
+  stdout.flush
+  return 0
+
+private def runDotBlockwiseMode (uniform emitScores : Bool) : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  let stderr ← IO.getStderr
+  let mut docs : Array QuantDoc := #[]
+  let mut blockLens : List Nat := []
+  let mut lineNo : Nat := 0
+  while true do
+    let raw ← stdin.getLine
+    if raw.isEmpty then
+      break
+    lineNo := lineNo + 1
+    let line := stripLineEnd raw
+    if line.isEmpty then
+      continue
+    match line.splitOn "\t" with
+    | ["D", _docIdxStr, blocksStr] =>
+        match parseDocBlocks blocksStr with
+        | .error msg =>
+            stderr.putStrLn s!"error on line {lineNo}: {msg}"
+            return 1
+        | .ok doc =>
+            if docs.isEmpty then
+              blockLens := doc.blocks.map (·.len)
+            docs := docs.push doc
+    | ["Q", qid, qStr] =>
+        match parseIntCSV qStr with
+        | .error msg =>
+            stderr.putStrLn s!"error on line {lineNo}: {msg}"
+            return 1
+        | .ok qVec =>
+            let qBlocks := sliceByLengths blockLens qVec
+            let mut scoreArr : Array TrackedVal := Array.mkEmpty docs.size
+            for doc in docs do
+              let tv := sumTracked (scoreDocBlocks qBlocks doc.blocks)
+              scoreArr := scoreArr.push tv
+            let scores := scoreArr.toList
+            let effScores := if uniform then uniformizeErr scores else scores
+            if emitScores then
+              stdout.putStrLn (formatScoresLine qid effScores)
+            let verdict := certifyTop1 effScores
+            stdout.putStrLn (formatVerdictLine qid scores.length verdict)
+    | _ =>
+        stderr.putStrLn s!"error on line {lineNo}: expected 'D\\t<idx>\\t<blocks>' or 'Q\\t<qid>\\t<coords>'"
+        return 1
+  stdout.flush
+  return 0
+
+private def checkEq {α : Type} [DecidableEq α] [Repr α] (name : String) (actual expected : α) : IO Bool := do
+  if actual = expected then
+    return true
+  else
+    IO.eprintln s!"FAIL [{name}]: got {repr actual}, expected {repr expected}"
+    return false
+
+private def runSelfTest : IO UInt32 := do
+  let mut ok := true
+  -- 1. Empty and singleton boundary tests
+  ok := ok && (← checkEq "empty" (certifyTop1 []) .empty)
+  ok := ok && (← checkEq "singleton" (certifyTop1 [⟨10, 2⟩]) (.certifiedSafe 0 ⟨10, 2⟩))
+
+  -- 2. Clear margin vs exact boundary tie vs 1-unit safe margin
+  ok := ok && (← checkEq "clear_margin"
+    (certifyTop1 [⟨10, 1⟩, ⟨15, 1⟩, ⟨8, 2⟩])
+    (.certifiedSafe 1 ⟨15, 1⟩))
+  ok := ok && (← checkEq "exact_boundary_tie"
+    (certifyTop1 [⟨13, 1⟩, ⟨15, 1⟩])
+    (.ambiguous 1 ⟨15, 1⟩ [0]))
+  ok := ok && (← checkEq "one_unit_margin"
+    (certifyTop1 [⟨12, 1⟩, ⟨15, 1⟩])
+    (.certifiedSafe 1 ⟨15, 1⟩))
+
+  -- 3. Deterministic tie-break (smallest index wins when `.val` ties)
+  ok := ok && (← checkEq "tie_break_smallest_idx"
+    (certifyTop1 [⟨15, 1⟩, ⟨15, 1⟩, ⟨0, 0⟩])
+    (.ambiguous 0 ⟨15, 1⟩ [1]))
+
+  -- 4. Heterogeneous candidate pruning
+  ok := ok && (← checkEq "heterogeneous_pruning"
+    (certifyTop1 [⟨10, 0⟩, ⟨15, 1⟩, ⟨13, 2⟩, ⟨5, 1⟩])
+    (.ambiguous 1 ⟨15, 1⟩ [2]))
+
+  -- 5. Heterogeneous Fishburn interval order vs uniform semiorder witness
+  let hetWitness : List TrackedVal := [⟨0, 0⟩, ⟨10, 1⟩, ⟨6, 0⟩, ⟨0, 5⟩]
+  ok := ok && (← checkEq "het_vs_uni_fishburn"
+    (certifyTop1 hetWitness)
+    (.certifiedSafe 1 ⟨10, 1⟩))
+  ok := ok && (← checkEq "het_vs_uni_semiorder"
+    (certifyTop1 (uniformizeErr hetWitness))
+    (.ambiguous 1 ⟨10, 5⟩ [0, 2, 3]))
+
+  -- 6. Negative scores & negative coordinates
+  ok := ok && (← checkEq "negative_scores_safe"
+    (certifyTop1 [⟨-20, 2⟩, ⟨-10, 3⟩, ⟨-16, 2⟩])
+    (.certifiedSafe 1 ⟨-10, 3⟩))
+  ok := ok && (← checkEq "negative_scores_boundary"
+    (certifyTop1 [⟨-15, 2⟩, ⟨-10, 3⟩])
+    (.ambiguous 1 ⟨-10, 3⟩ [0]))
+
+  -- 7. trackedDotScaled vs trackedDotExactInput bit-for-bit consistency (with negative coords)
+  let q : List Int := [3, -5, 7, -2]
+  let dq : List Int := [-4, 6, 1, -3]
+  let scale : Int := 17
+  let eCoord : Nat := 9
+  let scaledRes := trackedDotScaled q dq scale eCoord
+  let expandedDs : List TrackedVal := dq.map fun c => ⟨scale * c, eCoord⟩
+  let exactInputRes := trackedDotExactInput q expandedDs
+  ok := ok && (← checkEq "dot_scaled_vs_exact_input" scaledRes exactInputRes)
+
+  -- 8. Blockwise sumTracked consistency against flat trackedDotExactInput
+  let qB0 : List Int := [3, -5]
+  let qB1 : List Int := [7, -2]
+  let dB0 : List Int := [-4, 6]
+  let dB1 : List Int := [1, -3]
+  let s0 : Int := 17
+  let e0 : Nat := 9
+  let s1 : Int := 5
+  let e1 : Nat := 3
+  let blockRes := sumTracked [trackedDotScaled qB0 dB0 s0 e0, trackedDotScaled qB1 dB1 s1 e1]
+  let flatDs : List TrackedVal :=
+    (dB0.map fun c => ⟨s0 * c, e0⟩) ++ (dB1.map fun c => ⟨s1 * c, e1⟩)
+  let flatRes := trackedDotExactInput (qB0 ++ qB1) flatDs
+  ok := ok && (← checkEq "blockwise_sumTracked_vs_flat" blockRes flatRes)
+
+  -- 9. True-value containment sanity check
+  let dTrue : List Int := [-60, 108, 2, -13]  -- within ±9 of [-68, 102] and ±3 of [5, -15]
+  let trueDot := exactDot (qB0 ++ qB1) dTrue
+  let diff := (trueDot - blockRes.val).natAbs
+  ok := ok && (← checkEq "blockwise_contains_true_dot" (decide (diff ≤ blockRes.err)) true)
+
+  -- 10. Asymmetric block dot product exactness + Cauchy-Schwarz L2 check
+  let qAsym : List Int := [11, -7, 4, -9]
+  let dqAsym : List Int := [0, 3, 2, 1]
+  let zpAsym : Int := -20
+  let stepAsym : Int := 13
+  let fastAsym := asymBlockDot qAsym dqAsym zpAsym stepAsym
+  let reconAsym := reconstructAsym zpAsym stepAsym dqAsym
+  ok := ok && (← checkEq "asym_block_dot_eq" fastAsym (exactDot qAsym reconAsym))
+
+  -- 11. Top-k trichotomy boundary checks (W_sure, B, L_sure)
+  let rSafe := certifyTopK 2 [⟨100, 2⟩, ⟨90, 2⟩, ⟨50, 2⟩, ⟨40, 2⟩]
+  ok := ok && (← checkEq "topk_safe_winners" rSafe.sureWinners [0, 1])
+  ok := ok && (← checkEq "topk_safe_boundary" rSafe.boundary [])
+
+  let rTie := certifyTopK 2 [⟨100, 2⟩, ⟨60, 5⟩, ⟨50, 5⟩, ⟨10, 2⟩]
+  ok := ok && (← checkEq "topk_tie_winners" rTie.sureWinners [0])
+  ok := ok && (← checkEq "topk_tie_boundary" rTie.boundary [1, 2])
+
+  let rMargin := certifyTopK 2 [⟨100, 2⟩, ⟨60, 5⟩, ⟨49, 5⟩, ⟨10, 2⟩]
+  ok := ok && (← checkEq "topk_margin_winners" rMargin.sureWinners [0, 1])
+  ok := ok && (← checkEq "topk_margin_boundary" rMargin.boundary [])
+
+  if ok then
+    IO.println "ultrafine-guard self-test: PASS (21/21 assertions)"
+    return 0
+  else
+    IO.eprintln "ultrafine-guard self-test: FAIL"
+    return 1
+
+private def printUsage : IO Unit := do
+  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise] [--k K] [--uniform] [--emit-scores]"
+
+def main (args : List String) : IO UInt32 := do
+  let mut selfTest := false
+  let mut mode := "scores"
+  let mut k : Nat := 10
+  let mut uniform := false
+  let mut emitScores := false
+  let mut rest := args
+  while !rest.isEmpty do
+    match rest with
+    | "--self-test" :: tl =>
+        selfTest := true
+        rest := tl
+    | "--uniform" :: tl =>
+        uniform := true
+        rest := tl
+    | "--emit-scores" :: tl =>
+        emitScores := true
+        rest := tl
+    | "--mode" :: m :: tl =>
+        mode := m
+        rest := tl
+    | "--k" :: ks :: tl =>
+        match ks.toNat? with
+        | some kv =>
+            k := kv
+            rest := tl
+        | none =>
+            IO.eprintln s!"invalid --k value: {ks}"
+            return 1
+    | "--help" :: _ =>
+        printUsage
+        return 0
+    | "-h" :: _ =>
+        printUsage
+        return 0
+    | flag :: _ =>
+        IO.eprintln s!"unknown argument: {flag}"
+        printUsage
+        return 1
+    | [] => break
+  if selfTest then
+    runSelfTest
+  else if mode == "scores" then
+    runScoresMode uniform
+  else if mode == "topk" then
+    runTopKMode k uniform
+  else if mode == "dot-blockwise" then
+    runDotBlockwiseMode uniform emitScores
+  else
+    IO.eprintln s!"unknown mode: {mode}"
+    printUsage
+    return 1

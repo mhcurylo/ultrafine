@@ -1,0 +1,6 @@
+-Q src Ultrafine
+
+src/BlurCore.v
+src/Semiorder.v
+src/PhaseTransition.v
+src/AxiomCheck.v
