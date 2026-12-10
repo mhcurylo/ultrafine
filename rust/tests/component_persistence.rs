@@ -303,4 +303,63 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         VerifiedStore::load(&mismatch_dir, false, false),
         Err(UltrafineError::CorruptIndex(_))
     ));
+
+    // Save mmap-backed VerifiedIndex to a brand-new directory + n_docs overflow header check
+    let idx_dir_a = tmp.path().join("idx_a");
+    let idx_dir_b = tmp.path().join("idx_b");
+    let idx_a = ultrafine_vec::VerifiedIndex::from_f32_mmap(
+        384,
+        &docs[..8 * 384],
+        &idx_dir_a.join("exact_i16.bin"),
+    )
+    .unwrap();
+    idx_a.save(&idx_dir_a).unwrap();
+    let idx_mmap = ultrafine_vec::VerifiedIndex::load(&idx_dir_a, true).unwrap();
+    idx_mmap.save(&idx_dir_b).unwrap();
+    let idx_b = ultrafine_vec::VerifiedIndex::load(&idx_dir_b, true).unwrap();
+    assert_eq!(idx_b.len(), 8);
+
+    let mut overflow_ufv = std::fs::read(idx_dir_a.join("index.ufv")).unwrap();
+    overflow_ufv[20..28].copy_from_slice(&u64::MAX.to_le_bytes());
+    let overflow_dir = tmp.path().join("overflow_ufv");
+    std::fs::create_dir_all(&overflow_dir).unwrap();
+    std::fs::write(overflow_dir.join("index.ufv"), &overflow_ufv).unwrap();
+    assert!(matches!(
+        ultrafine_vec::VerifiedIndex::load(&overflow_dir, false),
+        Err(UltrafineError::CorruptIndex(_))
+    ));
+
+    // VerifiedStore::load slot count mismatch & missing index.ufv & empty dim=None roundtrip
+    let slot_mismatch_dir = tmp.path().join("slot_mismatch");
+    std::fs::create_dir_all(&slot_mismatch_dir).unwrap();
+    idx_a.save(&slot_mismatch_dir).unwrap();
+    std::fs::write(
+        slot_mismatch_dir.join("store_state.json"),
+        br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms":[1.0],"tombstones":[false]}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&slot_mismatch_dir, false, false),
+        Err(UltrafineError::CorruptIndex(_))
+    ));
+
+    let missing_ufv_dir = tmp.path().join("missing_ufv");
+    std::fs::create_dir_all(&missing_ufv_dir).unwrap();
+    std::fs::write(
+        missing_ufv_dir.join("store_state.json"),
+        br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms":[1.0],"tombstones":[false]}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&missing_ufv_dir, false, false),
+        Err(UltrafineError::CorruptIndex(_))
+    ));
+
+    let empty_dir = tmp.path().join("empty_store");
+    let empty_store =
+        VerifiedStore::new("empty", None, Metric::Cosine, None, false, false).unwrap();
+    empty_store.save(&empty_dir).unwrap();
+    let empty_loaded = VerifiedStore::load(&empty_dir, false, false).unwrap();
+    assert!(empty_loaded.is_empty());
+    assert_eq!(empty_loaded.dim(), None);
 }

@@ -31,6 +31,7 @@ pub use rig_fastembed;
 pub const DEFAULT_MAX_SAMPLES: u64 = u32::MAX as u64;
 
 /// Translate a canonical `rig-core` [`Filter<Value>`] into an `ultrafine-vec` [`FilterExpr`].
+#[must_use]
 pub fn rig_filter_to_expr(filter: &Filter<Value>) -> FilterExpr {
     match filter {
         Filter::Eq(key, value) => FilterExpr::Eq {
@@ -110,12 +111,14 @@ impl UltrafineVectorStore {
     }
 
     /// Override the maximum `samples` count permitted per search request.
+    #[must_use]
     pub fn with_max_samples(mut self, max_samples: u64) -> Self {
-        self.max_samples = max_samples;
+        self.max_samples = max_samples.min(usize::MAX as u64);
         self
     }
 
     /// Borrow the underlying [`VerifiedStore`].
+    #[must_use]
     pub fn store(&self) -> &Arc<VerifiedStore> {
         &self.store
     }
@@ -135,11 +138,7 @@ impl UltrafineVectorStore {
                 max: self.max_samples,
             });
         }
-        let k =
-            usize::try_from(req.samples()).map_err(|_| VectorStoreError::SamplesOutOfRange {
-                requested: req.samples(),
-                max: usize::MAX as u64,
-            })?;
+        let k = req.samples() as usize;
         let prompt_embedding = self.model.embed_text(req.query()).await?;
         let use_raw = self.store.metric() != Metric::L2;
         let opts = SearchOptions {

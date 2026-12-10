@@ -509,4 +509,170 @@ fn component_store_manager_and_concurrent_rw_stress() {
         mgr2.get_collection("missing"),
         Err(UltrafineError::CollectionError(_))
     ));
+
+    // Additional coverage: StoreManager edge cases (idempotent create, stray dir ignored,
+    // delete missing, in-memory manager, delete already-removed dir)
+    let _ = std::fs::create_dir_all(tmp.path().join("stray_not_a_store"));
+    let mgr3 = StoreManager::open(Some(tmp.path().to_path_buf()), false, true).unwrap();
+    assert_eq!(mgr3.list_collections(), vec!["col_a"]);
+    let same = mgr3
+        .create_collection("col_a", Some(32), Metric::Cosine, true, false)
+        .unwrap();
+    assert_eq!(same.len(), 0);
+    assert!(matches!(
+        mgr3.delete_collection("missing"),
+        Err(UltrafineError::CollectionError(_))
+    ));
+    std::fs::remove_dir_all(tmp.path().join("col_a")).unwrap();
+    mgr3.delete_collection("col_a").unwrap();
+
+    let mem_mgr = StoreManager::open(None, false, false).unwrap();
+    mem_mgr
+        .create_collection("mem_col", Some(4), Metric::Cosine, false, false)
+        .unwrap();
+    assert_eq!(mem_mgr.list_collections(), vec!["mem_col"]);
+    mem_mgr.delete_collection("mem_col").unwrap();
+    assert!(mem_mgr.list_collections().is_empty());
+
+    let missing_base =
+        StoreManager::open(Some(tmp.path().join("nonexistent_mgr_dir")), false, false).unwrap();
+    assert!(missing_base.list_collections().is_empty());
+}
+
+#[test]
+fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
+    // 1. auto_persist=true & use_mmap=true with persist_dir=None, plus clear on dim=None,
+    //    update(None, None), and partial doc_id delete.
+    let s = VerifiedStore::new("mem_flags", None, Metric::Cosine, None, true, true).unwrap();
+    s.clear().unwrap();
+    s.compact().unwrap();
+
+    s.upsert_f64(vec![
+        UpsertRecordF64 {
+            id: Some("z0".into()),
+            doc_id: Some("shared".into()),
+            vector: vec![0.0, 0.0, 0.0, 0.0],
+            payload: json!({"k": 1}),
+        },
+        UpsertRecordF64 {
+            id: Some("u1".into()),
+            doc_id: Some("shared".into()),
+            vector: vec![1.0, 0.0, 0.0, 0.0],
+            payload: json!({"k": 2}),
+        },
+        UpsertRecordF64 {
+            id: Some("no_doc".into()),
+            doc_id: None,
+            vector: vec![0.0, 1.0, 0.0, 0.0],
+            payload: json!({"k": 3}),
+        },
+    ])
+    .unwrap();
+    assert!(s.update("u1", None, None).unwrap());
+    let zres = s
+        .search_f64(&[0.0, 0.0, 0.0, 0.0], &SearchOptions::default())
+        .unwrap();
+    assert_eq!(zres.hits.len(), 3);
+    // Delete only one of two records sharing doc_id="shared"
+    assert_eq!(s.delete(&["z0".into()]).unwrap(), 1);
+    // allowed_doc_ids skips record with doc_id=None ("no_doc")
+    let doc_filtered = s
+        .search(
+            &[1.0, 0.0, 0.0, 0.0],
+            &SearchOptions {
+                allowed_doc_ids: Some(vec!["shared".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(doc_filtered.hits.len(), 1);
+    assert_eq!(doc_filtered.hits[0].id, "u1");
+    // MMR with k=0 & empty filter match
+    let mmr0 = s
+        .search_mmr(
+            &[1.0, 0.0, 0.0, 0.0],
+            4,
+            0.5,
+            &SearchOptions {
+                k: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(mmr0.hits.is_empty());
+    s.compact().unwrap();
+
+    // 2. dedup_by_doc_id retry loop (target_fetch starts at 4*k = 8, doubles to 12)
+    let dedup_store =
+        VerifiedStore::new("dedup", Some(4), Metric::Cosine, None, false, false).unwrap();
+    let mut batch = Vec::new();
+    for i in 0..10 {
+        batch.push(UpsertRecord {
+            id: Some(format!("p1_{i}")),
+            doc_id: Some("p1".into()),
+            vector: vec![1.0, 0.01 * (i as f32), 0.0, 0.0],
+            payload: json!({}),
+        });
+    }
+    batch.push(UpsertRecord {
+        id: Some("p2_0".into()),
+        doc_id: Some("p2".into()),
+        vector: vec![0.0, 1.0, 0.0, 0.0],
+        payload: json!({}),
+    });
+    dedup_store.upsert(batch).unwrap();
+    let d_res = dedup_store
+        .search(
+            &[1.0, 0.0, 0.0, 0.0],
+            &SearchOptions {
+                k: 2,
+                dedup_by_doc_id: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(d_res.hits.len(), 2);
+    assert_eq!(d_res.hits[0].doc_id.as_deref(), Some("p1"));
+    assert_eq!(d_res.hits[1].doc_id.as_deref(), Some("p2"));
+
+    // 3. Dot & L2 near-tie boundary rescore (both ordered=true and ordered=false)
+    for metric in [Metric::Dot, Metric::L2] {
+        let mstore = VerifiedStore::new("tie", Some(32), metric, None, false, false).unwrap();
+        let recs: Vec<UpsertRecord> = (0..16)
+            .map(|i| {
+                let mut v = make_vec(32, 42, 1.0);
+                v[0] += (i as f32) * 1e-6;
+                UpsertRecord {
+                    id: Some(format!("t_{i}")),
+                    doc_id: None,
+                    vector: v,
+                    payload: json!({}),
+                }
+            })
+            .collect();
+        mstore.upsert(recs).unwrap();
+        let q = make_vec(32, 42, 1.0);
+        let r_ord = mstore
+            .search(
+                &q,
+                &SearchOptions {
+                    k: 4,
+                    ordered: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let r_unord = mstore
+            .search(
+                &q,
+                &SearchOptions {
+                    k: 4,
+                    ordered: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(r_ord.hits.len(), 4);
+        assert_eq!(r_unord.hits.len(), 4);
+    }
 }

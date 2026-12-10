@@ -421,4 +421,34 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         FilterExpr::from_json("{bad json"),
         Err(UltrafineError::FilterError(_))
     ));
+
+    // Additional edge cases: IsEmpty on non-empty bool, In on missing key, naive datetime,
+    // malformed HMS, out-of-range tz, 30-day month, and non-leap February.
+    let extra = json!({
+        "flag": false,
+        "naive": "2024-04-15T12:30:00",
+        "bad_hms_len": "2023-02-28T1:2",
+        "bad_tz_min": "2023-02-28T10:00:00+02:99"
+    });
+    assert!(!FilterExpr::IsEmpty { key: "flag".into() }.matches(&extra));
+    assert!(!FilterExpr::In {
+        key: "missing".into(),
+        values: vec![json!(1)]
+    }
+    .matches(&extra));
+    assert!(FilterExpr::Eq {
+        key: "naive".into(),
+        value: json!("2024-04-15T12:30:00Z")
+    }
+    .matches(&extra));
+    assert!(!FilterExpr::Eq {
+        key: "bad_hms_len".into(),
+        value: json!("2023-02-28T01:02:00Z")
+    }
+    .matches(&extra));
+    assert!(!FilterExpr::Eq {
+        key: "bad_tz_min".into(),
+        value: json!("2023-02-28T08:00:00Z")
+    }
+    .matches(&extra));
 }

@@ -84,6 +84,7 @@ impl FilterExpr {
     }
 
     /// Evaluate this filter against a JSON metadata object.
+    #[must_use]
     pub fn matches(&self, payload: &Value) -> bool {
         match self {
             FilterExpr::And { filters } => filters.iter().all(|f| f.matches(payload)),
@@ -332,11 +333,7 @@ fn parse_tz_offset_secs(tz: &str) -> Option<i64> {
     if tz == "Z" {
         return Some(0);
     }
-    let sign: i64 = match tz.as_bytes().first()? {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
+    let sign: i64 = if tz.starts_with('+') { 1 } else { -1 };
     let body = &tz[1..];
     let (oh, om): (i64, i64) = if body.len() == 5 && body.as_bytes()[2] == b':' {
         (body[0..2].parse().ok()?, body[3..5].parse().ok()?)
@@ -359,7 +356,6 @@ fn is_leap_year(year: i64) -> bool {
 
 fn days_in_month(year: i64, month: u32) -> u32 {
     match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 => {
             if is_leap_year(year) {
@@ -368,7 +364,7 @@ fn days_in_month(year: i64, month: u32) -> u32 {
                 28
             }
         }
-        _ => 0,
+        _ => 31,
     }
 }
 

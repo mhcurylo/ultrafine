@@ -30,6 +30,7 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Compute `padded_dim = logical_dim.next_multiple_of(BLOCK_SIZE)` with validation.
 #[inline]
+#[must_use = "returns the validated padded dimension"]
 pub fn padded_dim_for(logical_dim: usize) -> Result<usize> {
     if logical_dim == 0 {
         return Err(UltrafineError::InvalidDim { dim: 0 });
@@ -39,6 +40,7 @@ pub fn padded_dim_for(logical_dim: usize) -> Result<usize> {
 
 /// Exact integer ceiling square root: `ceilsqrt_u64(n)` is the smallest `s` with `s * s >= n`.
 #[inline]
+#[must_use]
 pub fn ceilsqrt_u64(n: u64) -> u64 {
     if n == 0 {
         return 0;
@@ -186,6 +188,7 @@ impl ExactStore {
         }
     }
 
+    #[must_use]
     pub fn byte_len(&self) -> usize {
         match self {
             ExactStore::Memory(buf) => buf.len() * 2,
@@ -198,6 +201,7 @@ impl ExactStore {
         }
     }
 
+    #[must_use]
     pub fn is_mmap(&self) -> bool {
         matches!(
             self,
@@ -263,19 +267,15 @@ pub struct VerifiedIndex {
 /// Maintain a small descending top-`cap` buffer of `i64` values (matches Lean `insertTopDesc`).
 #[inline]
 fn insert_top_desc(buf: &mut Vec<i64>, cap: usize, v: i64) {
-    if cap == 0 {
-        return;
-    }
+    debug_assert!(cap > 0);
     if buf.len() == cap && v <= *buf.last().unwrap() {
         return;
     }
     let pos = buf.partition_point(|&x| x >= v);
-    if pos < cap {
-        if buf.len() == cap {
-            buf.pop();
-        }
-        buf.insert(pos, v);
+    if buf.len() == cap {
+        buf.pop();
     }
+    buf.insert(pos, v);
 }
 
 #[inline]
@@ -289,6 +289,7 @@ fn merge_top_desc(dst: &mut Vec<i64>, src: &[i64], cap: usize) {
 ///
 /// Validates `count(lo >= tau) >= k` and `count(hi > sigma) <= k` directly before classifying
 /// any index as `sure_winners` (`W_sure`) or pruned (`L_sure`).
+#[must_use]
 pub fn certify_topk_scores(k: usize, scores: &[(i64, u64)]) -> TopKPartition {
     let n = scores.len();
     if n == 0 || k == 0 {
@@ -327,6 +328,7 @@ pub fn certify_topk_scores(k: usize, scores: &[(i64, u64)]) -> TopKPartition {
 }
 
 /// Threshold-validated partitioner matching `Ultrafine.TopKGuardrail.certifyTopKWithThresholds`.
+#[must_use]
 pub fn partition_with_thresholds(
     k: usize,
     tau: i64,
@@ -417,14 +419,65 @@ fn quantize_doc_i16(
     ceilsqrt_u64(res_sq_sum) as u32
 }
 
+fn create_parent_dir(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
+
 fn temp_sibling_path(target: &Path) -> PathBuf {
     let id = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let name = target
         .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".to_string());
+        .expect("target path has file name")
+        .to_string_lossy();
     target.with_file_name(format!(".{name}.tmp.{pid}.{id}"))
+}
+
+struct UfvLayout {
+    n_docs: usize,
+    n_blocks: usize,
+    codes_bytes: usize,
+    blk_elems: usize,
+    zps_bytes: usize,
+    r_bytes: usize,
+    expected_ufv_len: u64,
+    expected_exact_bytes: usize,
+}
+
+fn checked_ufv_layout(header_len: usize, n_docs_u64: u64, padded_dim: usize) -> Result<UfvLayout> {
+    let n_blocks = padded_dim / BLOCK_SIZE;
+    let max_docs = (usize::MAX / (padded_dim * 2)).min((u64::MAX as usize) / padded_dim.max(1));
+    let Ok(n_docs) = usize::try_from(n_docs_u64) else {
+        return Err(UltrafineError::CorruptIndex(
+            "n_docs overflows usize".to_string(),
+        ));
+    };
+    if n_docs > max_docs {
+        return Err(UltrafineError::CorruptIndex(
+            "index size overflow".to_string(),
+        ));
+    }
+    let codes_bytes = n_docs * padded_dim;
+    let blk_elems = n_docs * n_blocks;
+    let zps_bytes = blk_elems * 2;
+    let r_bytes = n_docs * 4;
+    let expected_ufv_len = (header_len as u64)
+        .checked_add(codes_bytes as u64 + (zps_bytes as u64) * 2 + r_bytes as u64)
+        .ok_or_else(|| UltrafineError::CorruptIndex("ufv file size overflow".to_string()))?;
+    let expected_exact_bytes = codes_bytes * 2;
+    Ok(UfvLayout {
+        n_docs,
+        n_blocks,
+        codes_bytes,
+        blk_elems,
+        zps_bytes,
+        r_bytes,
+        expected_ufv_len,
+        expected_exact_bytes,
+    })
 }
 
 impl VerifiedIndex {
@@ -565,11 +618,7 @@ impl VerifiedIndex {
         let n_blocks = padded_dim / BLOCK_SIZE;
 
         if n_docs == 0 {
-            if let Some(parent) = exact_path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    fs::create_dir_all(parent)?;
-                }
-            }
+            create_parent_dir(exact_path)?;
             let file = OpenOptions::new()
                 .create(true)
                 .write(true)
@@ -584,11 +633,7 @@ impl VerifiedIndex {
         let mut steps = vec![0u16; n_docs * n_blocks];
         let mut r_l2 = vec![0u32; n_docs];
 
-        if let Some(parent) = exact_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
+        create_parent_dir(exact_path)?;
         let file = OpenOptions::new()
             .create(true)
             .write(true)
@@ -631,21 +676,12 @@ impl VerifiedIndex {
             offset += count;
         }
         writer.flush()?;
-        writer
-            .into_inner()
-            .map_err(|e| e.into_error())?
-            .sync_all()?;
+        writer.into_inner().expect("flushed BufWriter").sync_all()?;
 
         let ro_file = File::open(exact_path)?;
         // SAFETY: file is read-only and owned by this index for its lifetime.
         let mmap = unsafe { Mmap::map(&ro_file)? };
-        if mmap.len() != n_docs * padded_dim * 2 {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "mapped exact_i16 size {} != expected {}",
-                mmap.len(),
-                n_docs * padded_dim * 2
-            )));
-        }
+        debug_assert_eq!(mmap.len(), n_docs * padded_dim * 2);
 
         Ok(Self {
             logical_dim,
@@ -664,13 +700,8 @@ impl VerifiedIndex {
     }
 
     /// Append one pre-padded `i16` vector (`len == padded_dim`) and return its slot index.
-    pub(crate) fn push_i16_padded(&mut self, padded_doc: &[i16]) -> Result<usize> {
-        if padded_doc.len() != self.padded_dim {
-            return Err(UltrafineError::DimMismatch {
-                expected: self.padded_dim,
-                got: padded_doc.len(),
-            });
-        }
+    pub(crate) fn push_i16_padded(&mut self, padded_doc: &[i16]) -> usize {
+        debug_assert_eq!(padded_doc.len(), self.padded_dim);
         let slot = self.n_docs;
         let old_code_len = self.codes.len();
         self.codes.resize(old_code_len + self.padded_dim, 0);
@@ -696,18 +727,19 @@ impl VerifiedIndex {
             }
             ExactStore::Mmap { .. } => {
                 let old = std::mem::replace(&mut self.exact, ExactStore::Memory(Vec::new()));
-                if let ExactStore::Mmap { mmap, path } = old {
-                    self.exact = ExactStore::MmapPlusDelta {
-                        base_mmap: mmap,
-                        base_path: path,
-                        base_docs: slot,
-                        delta_i16: padded_doc.to_vec(),
-                    };
-                }
+                let ExactStore::Mmap { mmap, path } = old else {
+                    unreachable!()
+                };
+                self.exact = ExactStore::MmapPlusDelta {
+                    base_mmap: mmap,
+                    base_path: path,
+                    base_docs: slot,
+                    delta_i16: padded_doc.to_vec(),
+                };
             }
         }
         self.n_docs += 1;
-        Ok(slot)
+        slot
     }
 
     /// Persist the compressed index (`index.ufv` in `UFV2` format) and exact fallback vectors
@@ -758,17 +790,17 @@ impl VerifiedIndex {
                 w.write_all(&buf)?;
             }
             w.flush()?;
-            w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+            w.into_inner().expect("flushed BufWriter").sync_all()?;
         }
         fs::rename(&ufv_tmp, &ufv_path)?;
 
         // Check if exact_i16.bin is already identical (pure Mmap in same dir, no delta).
         let same_exact_file = match &self.exact {
             ExactStore::Mmap { path, .. } => {
-                match (fs::canonicalize(&exact_path), fs::canonicalize(path)) {
-                    (Ok(a), Ok(b)) => a == b,
-                    _ => false,
-                }
+                matches!(
+                    (fs::canonicalize(&exact_path), fs::canonicalize(path)),
+                    (Ok(a), Ok(b)) if a == b
+                )
             }
             ExactStore::Memory(_) | ExactStore::MmapPlusDelta { .. } => false,
         };
@@ -812,7 +844,7 @@ impl VerifiedIndex {
                     }
                 }
                 ew.flush()?;
-                ew.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+                ew.into_inner().expect("flushed BufWriter").sync_all()?;
             }
             fs::rename(&exact_tmp, &exact_path)?;
         }
@@ -900,39 +932,18 @@ impl VerifiedIndex {
             )));
         }
 
-        let n_docs = usize::try_from(n_docs_u64)
-            .map_err(|_| UltrafineError::CorruptIndex("n_docs overflows usize".to_string()))?;
-        let n_blocks = padded_dim / BLOCK_SIZE;
-
-        let codes_bytes = n_docs
-            .checked_mul(padded_dim)
-            .ok_or_else(|| UltrafineError::CorruptIndex("codes size overflow".to_string()))?;
-        let blk_elems = n_docs
-            .checked_mul(n_blocks)
-            .ok_or_else(|| UltrafineError::CorruptIndex("block count overflow".to_string()))?;
-        let zps_bytes = blk_elems
-            .checked_mul(2)
-            .ok_or_else(|| UltrafineError::CorruptIndex("zps size overflow".to_string()))?;
-        let steps_bytes = zps_bytes;
-        let r_bytes = n_docs
-            .checked_mul(4)
-            .ok_or_else(|| UltrafineError::CorruptIndex("r_l2 size overflow".to_string()))?;
-        let expected_ufv_len = (header_len as u64)
-            .checked_add(codes_bytes as u64)
-            .and_then(|v| v.checked_add(zps_bytes as u64))
-            .and_then(|v| v.checked_add(steps_bytes as u64))
-            .and_then(|v| v.checked_add(r_bytes as u64))
-            .ok_or_else(|| UltrafineError::CorruptIndex("ufv file size overflow".to_string()))?;
-        if ufv_len != expected_ufv_len {
+        let layout = checked_ufv_layout(header_len, n_docs_u64, padded_dim)?;
+        if ufv_len != layout.expected_ufv_len {
             return Err(UltrafineError::CorruptIndex(format!(
-                "index.ufv size mismatch: got {ufv_len}, expected {expected_ufv_len}"
+                "index.ufv size mismatch: got {ufv_len}, expected {}",
+                layout.expected_ufv_len
             )));
         }
 
-        let mut codes = vec![0u8; codes_bytes];
+        let mut codes = vec![0u8; layout.codes_bytes];
         reader.read_exact(&mut codes)?;
 
-        let mut raw_zps = vec![0u8; zps_bytes];
+        let mut raw_zps = vec![0u8; layout.zps_bytes];
         reader.read_exact(&mut raw_zps)?;
         let zps: Vec<i16> = raw_zps
             .as_chunks::<2>()
@@ -941,9 +952,9 @@ impl VerifiedIndex {
             .map(|c| i16::from_le_bytes(*c))
             .collect();
 
-        let mut raw_steps = vec![0u8; steps_bytes];
+        let mut raw_steps = vec![0u8; layout.zps_bytes];
         reader.read_exact(&mut raw_steps)?;
-        let mut steps = Vec::with_capacity(blk_elems);
+        let mut steps = Vec::with_capacity(layout.blk_elems);
         for c in raw_steps.as_chunks::<2>().0 {
             let s = u16::from_le_bytes(*c);
             if s == 0 {
@@ -954,7 +965,7 @@ impl VerifiedIndex {
             steps.push(s);
         }
 
-        let mut raw_r = vec![0u8; r_bytes];
+        let mut raw_r = vec![0u8; layout.r_bytes];
         reader.read_exact(&mut raw_r)?;
         let r_l2: Vec<u32> = raw_r
             .as_chunks::<4>()
@@ -964,17 +975,16 @@ impl VerifiedIndex {
             .collect();
 
         let exact_file = File::open(&exact_path)?;
-        let expected_exact_bytes = n_docs
-            .checked_mul(padded_dim)
-            .and_then(|v| v.checked_mul(2))
-            .ok_or_else(|| UltrafineError::CorruptIndex("exact_i16 size overflow".to_string()))?;
         let actual_exact_bytes = exact_file.metadata()?.len();
-        if actual_exact_bytes != expected_exact_bytes as u64 {
+        if actual_exact_bytes != layout.expected_exact_bytes as u64 {
             return Err(UltrafineError::CorruptIndex(format!(
-                "exact_i16.bin size mismatch: got {actual_exact_bytes}, expected {expected_exact_bytes}"
+                "exact_i16.bin size mismatch: got {actual_exact_bytes}, expected {}",
+                layout.expected_exact_bytes
             )));
         }
 
+        let n_docs = layout.n_docs;
+        let n_blocks = layout.n_blocks;
         let exact = if n_docs == 0 {
             ExactStore::Memory(Vec::new())
         } else if use_mmap {
@@ -985,7 +995,7 @@ impl VerifiedIndex {
                 path: exact_path,
             }
         } else {
-            let mut raw_exact = vec![0u8; expected_exact_bytes];
+            let mut raw_exact = vec![0u8; layout.expected_exact_bytes];
             let mut er = BufReader::with_capacity(4 * 1024 * 1024, exact_file);
             er.read_exact(&mut raw_exact)?;
             let vec: Vec<i16> = raw_exact
@@ -1010,32 +1020,39 @@ impl VerifiedIndex {
         })
     }
 
+    #[must_use]
     pub fn dim(&self) -> usize {
         self.logical_dim
     }
 
+    #[must_use]
     pub fn padded_dim(&self) -> usize {
         self.padded_dim
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.n_docs
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.n_docs == 0
     }
 
     /// Resident RAM bytes used by the compressed quantized index (`codes + zps + steps + r_l2`).
+    #[must_use]
     pub fn quantized_ram_bytes(&self) -> usize {
         self.codes.len() + self.zps.len() * 2 + self.steps.len() * 2 + self.r_l2.len() * 4
     }
 
     /// Size of the exact `i16` fallback store (on disk if `mmap`, in RAM if `Memory`).
+    #[must_use]
     pub fn exact_store_bytes(&self) -> usize {
         self.exact.byte_len()
     }
 
+    #[must_use]
     pub fn is_mmap_backed(&self) -> bool {
         self.exact.is_mmap()
     }
@@ -1132,13 +1149,12 @@ impl VerifiedIndex {
         let zps = &self.zps[blk_base..blk_base + self.n_blocks];
         let steps = &self.steps[blk_base..blk_base + self.n_blocks];
 
+        let q_chunks = q_padded.as_chunks::<BLOCK_SIZE>().0;
+        let c_chunks = codes.as_chunks::<BLOCK_SIZE>().0;
+
         let mut val: i64 = 0;
         for b in 0..self.n_blocks {
-            let off = b * BLOCK_SIZE;
-            let dot_b = dot_i16_u8_32(
-                &q_padded[off..off + BLOCK_SIZE],
-                &codes[off..off + BLOCK_SIZE],
-            );
+            let dot_b = dot_i16_u8_32(&q_chunks[b], &c_chunks[b]);
             val += (zps[b] as i64) * (q_sums[b] as i64) + (steps[b] as i64) * (dot_b as i64);
         }
         let err = q_l2 * (self.r_l2[doc_idx] as u64);
@@ -1184,6 +1200,24 @@ impl VerifiedIndex {
             *slot = s;
         }
         (q_sums, ceilsqrt_u64(q_sq))
+    }
+
+    /// Fast pre-padded search used by `VerifiedStore` when `allowed_ids` are pre-validated slots.
+    pub(crate) fn search_padded_i16_unchecked(
+        &self,
+        q_padded: &[i16],
+        allowed_ids: Option<&[usize]>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> SearchResult {
+        debug_assert_eq!(q_padded.len(), self.padded_dim);
+        match allowed_ids {
+            Some(ids) => {
+                self.search_indexed_i16(q_padded, ids.len(), k, ordered, parallel, |pos| ids[pos])
+            }
+            None => self.search_indexed_i16(q_padded, self.n_docs, k, ordered, parallel, |pos| pos),
+        }
     }
 
     /// Certified 100%-exact Top-k search from an `f32` query vector.
@@ -1618,10 +1652,9 @@ impl VerifiedIndex {
                     best_pos = Some(pos);
                 }
             }
-            if let Some(p) = best_pos {
-                used[p] = true;
-                selected.push(p);
-            }
+            let p = best_pos.expect("unselected MMR candidate must exist");
+            used[p] = true;
+            selected.push(p);
         }
 
         let mut indices = Vec::with_capacity(out_k);

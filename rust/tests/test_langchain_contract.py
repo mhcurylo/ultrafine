@@ -145,6 +145,8 @@ def test_vectorstore_metrics_mmr_filter_retriever_and_persist(tmp_path: Path) ->
     assert len(f_expr) == 2
     f_call = vs.similarity_search("trial", k=4, filter=lambda m: m["tenant"] == "beta")
     assert len(f_call) == 1 and f_call[0].id == "d1"
+    assert vs.add_documents([]) == []
+    assert len(vs.similarity_search("trial", k=2, filter={})) == 2
     assert vs.similarity_search("trial", k=4, filter=lambda _m: False) == []
     assert vs.max_marginal_relevance_search("trial", k=2, filter=lambda _m: False) == []
 

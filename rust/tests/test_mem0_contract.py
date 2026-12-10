@@ -183,10 +183,11 @@ def test_collection_lifecycle_and_auto_persist(tmp_path: Path) -> None:
     s.delete("doc_01")
     assert s.list_cols() == ["col_a"]
 
-    # Create second collection under same base path and verify discovery.
+    # Create second collection under same base path (distance=None) and verify discovery.
     s2 = UltrafineMem0VectorStore(
         collection_name="col_b", embedding_model_dims=384, path=str(tmp_path)
     )
+    s2.create_col("col_b")
     s2.insert(D[8:10].tolist(), _payloads()[8:10], _ids()[8:10])
     assert s.list_cols() == ["col_a", "col_b"]
 
@@ -204,7 +205,8 @@ def test_collection_lifecycle_and_auto_persist(tmp_path: Path) -> None:
     assert reopened.col_info()["count"] == 0
     assert reopened.list() == [[]]
 
-    # delete_col removes directory and puts store into uninitialized state.
+    # delete_col removes directory (and second delete_col is a safe no-op).
+    reopened.delete_col()
     reopened.delete_col()
     assert not (tmp_path / "col_a").exists()
     assert reopened.col_info() == {"name": "col_a", "count": 0}

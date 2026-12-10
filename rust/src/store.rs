@@ -12,8 +12,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::engine::{
-    certify_topk_scores, padded_dim_for, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
-    validate_finite_f32, validate_finite_f64, SearchCertificate, VerifiedIndex, S_REF,
+    certify_topk_scores, padded_dim_for, validate_finite_f32, validate_finite_f64,
+    SearchCertificate, VerifiedIndex, S_REF,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -42,6 +42,7 @@ impl Metric {
         }
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Metric::Cosine => "cosine",
@@ -137,7 +138,19 @@ pub struct CollectionInfo {
     pub is_mmap: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize)]
+struct PersistedStoreStateRef<'a> {
+    name: &'a str,
+    metric: Metric,
+    dim: Option<usize>,
+    slot_to_id: &'a [Option<String>],
+    slot_to_doc_id: &'a [Option<String>],
+    payloads: &'a [Value],
+    doc_norms: &'a [f64],
+    tombstones: &'a [bool],
+}
+
+#[derive(Deserialize)]
 struct PersistedStoreState {
     name: String,
     metric: Metric,
@@ -184,8 +197,12 @@ fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, f6
     if norm == 0.0 {
         return Ok((padded_i16, 0.0));
     }
-    let unit: Vec<f32> = v.iter().map(|&x| ((x as f64) / norm) as f32).collect();
-    quantize_f32_to_i16_padded(&unit, &mut padded_i16)?;
+    let scale = S_REF as f64;
+    for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
+        let unit = ((x as f64) / norm) as f32;
+        let scaled = (unit.clamp(-1.0, 1.0) as f64 * scale).round_ties_even() as i64;
+        *dst = scaled.clamp(-S_REF, S_REF) as i16;
+    }
     Ok((padded_i16, norm))
 }
 
@@ -200,8 +217,12 @@ fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, f6
     if norm == 0.0 {
         return Ok((padded_i16, 0.0));
     }
-    let unit: Vec<f64> = v.iter().map(|&x| x / norm).collect();
-    quantize_f64_to_i16_padded(&unit, &mut padded_i16)?;
+    let scale = S_REF as f64;
+    for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
+        let unit = (x / norm).clamp(-1.0, 1.0);
+        let scaled = (unit * scale).round_ties_even() as i64;
+        *dst = scaled.clamp(-S_REF, S_REF) as i16;
+    }
     Ok((padded_i16, norm))
 }
 
@@ -213,10 +234,7 @@ fn temp_state_path(target: &Path) -> PathBuf {
 
 impl StoreInner {
     fn ensure_dim_and_index(&mut self, dim: usize) -> Result<()> {
-        if let Some(expected) = self.dim {
-            if dim != expected {
-                return Err(UltrafineError::DimMismatch { expected, got: dim });
-            }
+        if self.dim.is_some() {
             return Ok(());
         }
         let _ = padded_dim_for(dim)?;
@@ -236,20 +254,21 @@ impl StoreInner {
     }
 
     fn tombstone_slot(&mut self, slot: usize) {
-        if self.tombstones[slot] {
-            return;
-        }
+        debug_assert!(!self.tombstones[slot]);
         self.tombstones[slot] = true;
         self.live_count -= 1;
-        if let Some(id) = self.slot_to_id[slot].take() {
-            self.id_to_slot.remove(&id);
-        }
+        let id = self.slot_to_id[slot]
+            .take()
+            .expect("live slot must have external id");
+        self.id_to_slot.remove(&id);
         if let Some(doc_id) = self.slot_to_doc_id[slot].take() {
-            if let Some(slots) = self.doc_id_to_slots.get_mut(&doc_id) {
-                slots.retain(|&s| s != slot);
-                if slots.is_empty() {
-                    self.doc_id_to_slots.remove(&doc_id);
-                }
+            let slots = self
+                .doc_id_to_slots
+                .get_mut(&doc_id)
+                .expect("doc_id_to_slots out of sync");
+            slots.retain(|&s| s != slot);
+            if slots.is_empty() {
+                self.doc_id_to_slots.remove(&doc_id);
             }
         }
     }
@@ -261,7 +280,7 @@ impl StoreInner {
         padded_i16: &[i16],
         norm: f64,
         payload: Value,
-    ) -> Result<()> {
+    ) {
         if let Some(&old_slot) = self.id_to_slot.get(&id) {
             self.tombstone_slot(old_slot);
         }
@@ -269,7 +288,7 @@ impl StoreInner {
             .index
             .as_mut()
             .expect("index initialized")
-            .push_i16_padded(padded_i16)?;
+            .push_i16_padded(padded_i16);
         self.slot_to_id.push(Some(id.clone()));
         self.slot_to_doc_id.push(doc_id.clone());
         self.id_to_slot.insert(id, slot);
@@ -280,7 +299,6 @@ impl StoreInner {
         self.doc_norms.push(norm);
         self.tombstones.push(false);
         self.live_count += 1;
-        Ok(())
     }
 
     fn save_to_dir(&self, dir: &Path) -> Result<()> {
@@ -288,15 +306,15 @@ impl StoreInner {
         if let Some(ref idx) = self.index {
             idx.save(dir)?;
         }
-        let state = PersistedStoreState {
-            name: self.name.clone(),
+        let state = PersistedStoreStateRef {
+            name: &self.name,
             metric: self.metric,
             dim: self.dim,
-            slot_to_id: self.slot_to_id.clone(),
-            slot_to_doc_id: self.slot_to_doc_id.clone(),
-            payloads: self.payloads.clone(),
-            doc_norms: self.doc_norms.clone(),
-            tombstones: self.tombstones.clone(),
+            slot_to_id: &self.slot_to_id,
+            slot_to_doc_id: &self.slot_to_doc_id,
+            payloads: &self.payloads,
+            doc_norms: &self.doc_norms,
+            tombstones: &self.tombstones,
         };
         let state_path = dir.join("store_state.json");
         let tmp_path = temp_state_path(&state_path);
@@ -311,7 +329,7 @@ impl StoreInner {
                 UltrafineError::CorruptIndex(format!("serialize state failed: {e}"))
             })?;
             w.flush()?;
-            w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+            w.into_inner().expect("flushed BufWriter").sync_all()?;
         }
         fs::rename(&tmp_path, &state_path)?;
         Ok(())
@@ -327,10 +345,7 @@ impl StoreInner {
     }
 
     fn compact_inner(&mut self) -> Result<()> {
-        let Some(dim) = self.dim else {
-            return Ok(());
-        };
-        let Some(old_idx) = self.index.take() else {
+        let (Some(dim), Some(old_idx)) = (self.dim, self.index.take()) else {
             return Ok(());
         };
         let padded_dim = old_idx.padded_dim();
@@ -369,7 +384,6 @@ impl StoreInner {
         }
 
         // Drop old mmap before overwriting on disk if mmap-backed.
-        let reopen_mmap = self.use_mmap && self.persist_dir.is_some();
         drop(old_idx);
 
         let new_idx = VerifiedIndex::from_i16_in_memory(dim, new_exact)?;
@@ -382,19 +396,24 @@ impl StoreInner {
         self.tombstones = vec![false; self.live_count];
         self.index = Some(new_idx);
 
-        if reopen_mmap {
-            if let Some(ref dir) = self.persist_dir {
-                self.save_to_dir(dir)?;
-                self.index = Some(VerifiedIndex::load(dir, true)?);
-            }
+        if let Some(dir) = self.persist_dir.as_ref().filter(|_| self.use_mmap) {
+            self.save_to_dir(dir)?;
+            self.index = Some(VerifiedIndex::load(dir, true)?);
         } else {
             self.maybe_auto_persist()?;
         }
         Ok(())
     }
 
-    fn candidate_slots(&self, opts: &SearchOptions) -> Vec<usize> {
+    fn candidate_slots(&self, opts: &SearchOptions) -> Option<Vec<usize>> {
         let n = self.tombstones.len();
+        if self.live_count == n
+            && opts.filter.is_none()
+            && opts.allowed_ids.is_none()
+            && opts.allowed_doc_ids.is_none()
+        {
+            return None;
+        }
         let allowed_id_set: Option<HashSet<&str>> = opts
             .allowed_ids
             .as_ref()
@@ -404,24 +423,24 @@ impl StoreInner {
             .as_ref()
             .map(|ids| ids.iter().map(String::as_str).collect());
 
-        let mut slots = Vec::new();
+        let mut slots = Vec::with_capacity(self.live_count);
         for slot in 0..n {
             if self.tombstones[slot] {
                 continue;
             }
             if let Some(ref id_set) = allowed_id_set {
-                let Some(ref id) = self.slot_to_id[slot] else {
-                    continue;
-                };
-                if !id_set.contains(id.as_str()) {
+                if !self.slot_to_id[slot]
+                    .as_deref()
+                    .is_some_and(|id| id_set.contains(id))
+                {
                     continue;
                 }
             }
             if let Some(ref doc_set) = allowed_doc_set {
-                let Some(ref did) = self.slot_to_doc_id[slot] else {
-                    continue;
-                };
-                if !doc_set.contains(did.as_str()) {
+                if !self.slot_to_doc_id[slot]
+                    .as_deref()
+                    .is_some_and(|did| doc_set.contains(did))
+                {
                     continue;
                 }
             }
@@ -432,7 +451,7 @@ impl StoreInner {
             }
             slots.push(slot);
         }
-        slots
+        Some(slots)
     }
 
     fn search_padded(
@@ -440,28 +459,27 @@ impl StoreInner {
         q_padded: &[i16],
         q_norm: f64,
         opts: &SearchOptions,
-    ) -> Result<StoreSearchResult> {
+    ) -> StoreSearchResult {
+        let index = self
+            .index
+            .as_ref()
+            .expect("index initialized when dim is set");
         let slots = self.candidate_slots(opts);
-        let Some(ref index) = self.index else {
-            return Ok(StoreSearchResult {
+        let total_candidates = slots.as_deref().map_or(index.len(), <[usize]>::len);
+        if total_candidates == 0 || opts.k == 0 {
+            return StoreSearchResult {
                 hits: Vec::new(),
-                cert: empty_cert(opts.k, 0),
-            });
-        };
-        if slots.is_empty() || opts.k == 0 {
-            return Ok(StoreSearchResult {
-                hits: Vec::new(),
-                cert: empty_cert(opts.k, slots.len()),
-            });
+                cert: empty_cert(opts.k, total_candidates),
+            };
         }
 
         // If deduplicating by doc_id or filtering by score_threshold, we may need > k raw slots.
         let mut target_fetch = if opts.dedup_by_doc_id || opts.score_threshold.is_some() {
             (opts.k.saturating_mul(4))
-                .min(slots.len())
-                .max(opts.k.min(slots.len()))
+                .min(total_candidates)
+                .max(opts.k.min(total_candidates))
         } else {
-            opts.k.min(slots.len())
+            opts.k.min(total_candidates)
         };
 
         loop {
@@ -469,11 +487,11 @@ impl StoreInner {
                 index,
                 q_padded,
                 q_norm,
-                &slots,
+                slots.as_deref(),
                 target_fetch,
                 opts.ordered,
                 opts.parallel,
-            )?;
+            );
 
             let lowest_below_thresh = opts.score_threshold.is_some_and(|t| {
                 raw_hits.last().is_some_and(|h| {
@@ -503,11 +521,11 @@ impl StoreInner {
                 });
             }
 
-            if hits.len() >= opts.k || target_fetch >= slots.len() || lowest_below_thresh {
+            if hits.len() >= opts.k || target_fetch >= total_candidates || lowest_below_thresh {
                 hits.truncate(opts.k);
-                return Ok(StoreSearchResult { hits, cert });
+                return StoreSearchResult { hits, cert };
             }
-            target_fetch = (target_fetch * 2).min(slots.len());
+            target_fetch = (target_fetch * 2).min(total_candidates);
         }
     }
 
@@ -517,16 +535,14 @@ impl StoreInner {
         index: &VerifiedIndex,
         q_padded: &[i16],
         q_norm: f64,
-        slots: &[usize],
+        slots: Option<&[usize]>,
         k: usize,
         ordered: bool,
         parallel: bool,
-    ) -> Result<(Vec<StoreSearchHit>, SearchCertificate)> {
+    ) -> (Vec<StoreSearchHit>, SearchCertificate) {
         let inv_s_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
         if self.metric == Metric::Cosine {
-            let mut q_logical = vec![0i16; index.dim()];
-            q_logical.copy_from_slice(&q_padded[..index.dim()]);
-            let res = index.search_filtered_i16(&q_logical, slots, k, ordered, parallel)?;
+            let res = index.search_padded_i16_unchecked(q_padded, slots, k, ordered, parallel);
             let mut hits = Vec::with_capacity(res.indices.len());
             for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {
                 let cos = if q_norm == 0.0 || self.doc_norms[slot] == 0.0 {
@@ -542,15 +558,18 @@ impl StoreInner {
                     payload: self.payloads[slot].clone(),
                 });
             }
-            return Ok((hits, res.cert));
+            return (hits, res.cert);
         }
 
         // Dot or L2: compute tracked intervals using VerifiedIndex + certify_topk_scores!
-        let eff_k = k.min(slots.len());
+        let total_candidates = slots.map_or(index.len(), <[usize]>::len);
+        let slot_at = |pos: usize| slots.map_or(pos, |s| s[pos]);
+        let eff_k = k.min(total_candidates);
         let (q_sums, q_l2) = index.prepare_query(q_padded);
 
         let mut max_scale = 1e-12f64;
-        for &slot in slots {
+        for pos in 0..total_candidates {
+            let slot = slot_at(pos);
             let prod = q_norm * self.doc_norms[slot];
             if prod > max_scale {
                 max_scale = prod;
@@ -564,8 +583,9 @@ impl StoreInner {
         }
         let scale = (1e8 / max_scale).clamp(1.0, 1e6);
 
-        let mut intervals: Vec<(i64, u64)> = Vec::with_capacity(slots.len());
-        for &slot in slots {
+        let mut intervals: Vec<(i64, u64)> = Vec::with_capacity(total_candidates);
+        for pos in 0..total_candidates {
+            let slot = slot_at(pos);
             let (v, e) = index.score_doc_tracked(slot, q_padded, &q_sums, q_l2);
             let dn = self.doc_norms[slot];
             let (lo_f, hi_f) = if self.metric == Metric::Dot {
@@ -591,7 +611,7 @@ impl StoreInner {
         let mut exact_reads = 0usize;
 
         let compute_exact = |pos: usize, scratch: &mut [i16]| -> (usize, f64, f64, f64) {
-            let slot = slots[pos];
+            let slot = slot_at(pos);
             let dn = self.doc_norms[slot];
             let dot_i = index.exact_dot_i16(q_padded, slot, scratch);
             let dot = (dot_i as f64) * inv_s_sq * q_norm * dn;
@@ -621,7 +641,7 @@ impl StoreInner {
             }
         } else {
             for &pos in &part.sure_winners {
-                let slot = slots[pos];
+                let slot = slot_at(pos);
                 let approx = (intervals[pos].0 as f64) / scale;
                 if self.metric == Metric::Dot {
                     final_items.push((slot, approx, approx, approx));
@@ -647,7 +667,7 @@ impl StoreInner {
 
         let cert = SearchCertificate {
             k: eff_k,
-            total_docs: slots.len(),
+            total_docs: total_candidates,
             sure_winners_count: part.sure_winners.len(),
             boundary_rescore_count: part.boundary.len(),
             exact_reads_performed: exact_reads,
@@ -656,7 +676,7 @@ impl StoreInner {
             tau: part.tau,
             sigma: part.sigma,
         };
-        Ok((hits, cert))
+        (hits, cert)
     }
 }
 
@@ -835,8 +855,7 @@ impl VerifiedStore {
         }
         let mut guard = self.inner.write().expect("store lock poisoned");
         let first_dim = guard.dim.unwrap_or(records[0].vector.len());
-        guard.ensure_dim_and_index(first_dim)?;
-        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let padded_dim = padded_dim_for(first_dim)?;
 
         let mut prepared = Vec::with_capacity(records.len());
         for rec in records {
@@ -851,10 +870,11 @@ impl VerifiedStore {
             prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload));
         }
 
+        guard.ensure_dim_and_index(first_dim)?;
         let mut ids = Vec::with_capacity(prepared.len());
         for (id, doc_id, padded_i16, norm, payload) in prepared {
             ids.push(id.clone());
-            guard.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
+            guard.insert_slot(id, doc_id, &padded_i16, norm, payload);
         }
         guard.maybe_auto_persist()?;
         Ok(ids)
@@ -867,8 +887,7 @@ impl VerifiedStore {
         }
         let mut guard = self.inner.write().expect("store lock poisoned");
         let first_dim = guard.dim.unwrap_or(records[0].vector.len());
-        guard.ensure_dim_and_index(first_dim)?;
-        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let padded_dim = padded_dim_for(first_dim)?;
 
         let mut prepared = Vec::with_capacity(records.len());
         for rec in records {
@@ -883,10 +902,11 @@ impl VerifiedStore {
             prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload));
         }
 
+        guard.ensure_dim_and_index(first_dim)?;
         let mut ids = Vec::with_capacity(prepared.len());
         for (id, doc_id, padded_i16, norm, payload) in prepared {
             ids.push(id.clone());
-            guard.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
+            guard.insert_slot(id, doc_id, &padded_i16, norm, payload);
         }
         guard.maybe_auto_persist()?;
         Ok(ids)
@@ -911,7 +931,7 @@ impl VerifiedStore {
             let (padded_i16, norm) = prepare_unit_f32_padded(vec, padded_dim)?;
             let doc_id = guard.slot_to_doc_id[slot].clone();
             let new_payload = payload.unwrap_or_else(|| guard.payloads[slot].clone());
-            guard.insert_slot(id.to_string(), doc_id, &padded_i16, norm, new_payload)?;
+            guard.insert_slot(id.to_string(), doc_id, &padded_i16, norm, new_payload);
         } else if let Some(new_payload) = payload {
             guard.payloads[slot] = new_payload;
         }
@@ -966,6 +986,7 @@ impl VerifiedStore {
     }
 
     /// Fetch one record by ID (`None` if missing or deleted).
+    #[must_use]
     pub fn get(&self, id: &str) -> Option<StoredRecord> {
         let guard = self.inner.read().expect("store lock poisoned");
         let &slot = guard.id_to_slot.get(id)?;
@@ -977,6 +998,7 @@ impl VerifiedStore {
     }
 
     /// Fetch multiple records by ID (silent on missing IDs, preserves found input order).
+    #[must_use]
     pub fn get_many(&self, ids: &[String]) -> Vec<StoredRecord> {
         let guard = self.inner.read().expect("store lock poisoned");
         let mut out = Vec::new();
@@ -993,6 +1015,7 @@ impl VerifiedStore {
     }
 
     /// List live records matching optional `filter`, capped at optional `limit`.
+    #[must_use]
     pub fn list(&self, filter: Option<&FilterExpr>, limit: Option<usize>) -> Vec<StoredRecord> {
         let guard = self.inner.read().expect("store lock poisoned");
         let mut out = Vec::new();
@@ -1066,7 +1089,7 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f32_padded(query, padded_dim)?;
-        guard.search_padded(&q_padded, q_norm, opts)
+        Ok(guard.search_padded(&q_padded, q_norm, opts))
     }
 
     /// Single-query certified exact Top-k search (`f64`).
@@ -1087,7 +1110,7 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f64_padded(query, padded_dim)?;
-        guard.search_padded(&q_padded, q_norm, opts)
+        Ok(guard.search_padded(&q_padded, q_norm, opts))
     }
 
     /// Batch search across multiple `f32` queries.
@@ -1119,7 +1142,7 @@ impl VerifiedStore {
                 });
             }
             let (q_padded, q_norm) = prepare_unit_f32_padded(q, padded_dim)?;
-            results.push(guard.search_padded(&q_padded, q_norm, opts)?);
+            results.push(guard.search_padded(&q_padded, q_norm, opts));
         }
         Ok(results)
     }
@@ -1149,15 +1172,16 @@ impl VerifiedStore {
         let index = guard.index.as_ref().unwrap();
         let (q_padded, _) = prepare_unit_f32_padded(query, index.padded_dim())?;
         let slots = guard.candidate_slots(opts);
-        if slots.is_empty() || opts.k == 0 {
+        let total_candidates = slots.as_deref().map_or(index.len(), <[usize]>::len);
+        if total_candidates == 0 || opts.k == 0 {
             return Ok(StoreSearchResult {
                 hits: Vec::new(),
-                cert: empty_cert(opts.k, slots.len()),
+                cert: empty_cert(opts.k, total_candidates),
             });
         }
         let res = index.search_mmr_padded_i16(
             &q_padded,
-            Some(&slots),
+            slots.as_deref(),
             opts.k,
             fetch_k,
             lambda_mult,
@@ -1184,6 +1208,7 @@ impl VerifiedStore {
         })
     }
 
+    #[must_use]
     pub fn info(&self) -> CollectionInfo {
         let guard = self.inner.read().expect("store lock poisoned");
         CollectionInfo {
@@ -1196,18 +1221,22 @@ impl VerifiedStore {
         }
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.inner.read().expect("store lock poisoned").live_count
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    #[must_use]
     pub fn dim(&self) -> Option<usize> {
         self.inner.read().expect("store lock poisoned").dim
     }
 
+    #[must_use]
     pub fn metric(&self) -> Metric {
         self.inner.read().expect("store lock poisoned").metric
     }
@@ -1276,6 +1305,7 @@ impl StoreManager {
             })
     }
 
+    #[must_use]
     pub fn list_collections(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .collections

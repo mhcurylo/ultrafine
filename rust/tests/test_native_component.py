@@ -198,6 +198,16 @@ def test_rag_store_and_gil_release_concurrency(tmp_path: Path) -> None:
     for i, res in enumerate(got):
         assert res == expected[i % 8]
 
+    # normalize=False path
+    unnorm = UltrafineRAGStore.from_texts(
+        texts=texts[:4],
+        embed_docs=lambda _ts: D[:4],
+        embed_query=embed_query,
+        normalize=False,
+    )
+    unnorm_docs, _ = unnorm.retrieve("q 0", k=2)
+    assert len(unnorm_docs) == 2
+
 
 def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     D, Q, meta = _load_scifact_mini()

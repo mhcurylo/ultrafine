@@ -379,3 +379,59 @@ fn component_multithread_concurrent_reads() {
         }
     });
 }
+
+#[test]
+fn component_engine_boundary_branches_and_exact_store_bytes() {
+    use ultrafine_vec::engine::certify_topk_scores;
+
+    // 1. certify_topk_scores(0, ..) and empty scores
+    let p_zero_k = certify_topk_scores(0, &[(100, 5)]);
+    assert_eq!(p_zero_k.pruned_count, 1);
+    assert!(p_zero_k.sure_winners.is_empty());
+    let p_empty = certify_topk_scores(5, &[]);
+    assert_eq!(p_empty.pruned_count, 0);
+
+    // 2. from_f32_mmap creating nested parent directories for n_docs == 0 and n_docs > 0
+    let tmp = TempDir::new().unwrap();
+    let empty_nested = tmp.path().join("nested_empty/sub/exact.bin");
+    let empty_idx = VerifiedIndex::from_f32_mmap(6, &[], &empty_nested).unwrap();
+    assert_eq!(empty_idx.exact_store_bytes(), 0);
+    assert!(!empty_idx.is_mmap_backed());
+
+    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+    let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
+    let full_nested = tmp.path().join("nested_full/sub/exact.bin");
+    let mmap_idx = VerifiedIndex::from_f32_mmap(384, &docs, &full_nested).unwrap();
+    assert_eq!(mmap_idx.exact_store_bytes(), 64 * 384 * 2);
+    assert!(mmap_idx.is_mmap_backed());
+
+    let mem_idx = VerifiedIndex::from_f32_in_memory(384, &docs).unwrap();
+    assert_eq!(mem_idx.exact_store_bytes(), 64 * 384 * 2);
+
+    // 3. search_i16 direct call
+    let mut q_i16 = [0i16; 384];
+    quantize_f32_to_i16(&queries[..384], &mut q_i16).unwrap();
+    let r_i16 = mem_idx.search_i16(&q_i16, 5, true, false).unwrap();
+    let r_f32 = mem_idx.search_f32(&queries[..384], 5, true, false).unwrap();
+    assert_eq!(r_i16.indices, r_f32.indices);
+
+    // 4. Parallel search with k >= m (hits m <= eff_k -> min_lo - 1 branch)
+    let large = gen_unit_f32(8192, 32, 77);
+    let large_idx = VerifiedIndex::from_f32_in_memory(32, &large).unwrap();
+    let res_all = large_idx
+        .search_f32(&large[..32], 9000, false, true)
+        .unwrap();
+    assert_eq!(res_all.indices.len(), 8192);
+
+    // 5. MMR with an all-zero vector in the corpus (denom == 0.0 branch)
+    let mut with_zero = vec![0.0f32; 3 * 32];
+    with_zero[0] = 1.0;
+    with_zero[32] = 0.8;
+    with_zero[33] = 0.6;
+    // row 2 stays all zeros
+    let z_idx = VerifiedIndex::from_f32_in_memory(32, &with_zero).unwrap();
+    let mmr = z_idx
+        .search_mmr_f32(&with_zero[..32], None, 3, 3, 0.5, false)
+        .unwrap();
+    assert_eq!(mmr.indices.len(), 3);
+}
