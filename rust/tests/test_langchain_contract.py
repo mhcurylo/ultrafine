@@ -213,30 +213,3 @@ def test_vectorstore_and_retriever_with_real_fastembed() -> None:
     )
     ret_res = rag_store.as_langchain_retriever(k=2).invoke("How do statins lower cholesterol?")
     assert "HMG-CoA reductase" in ret_res[0].page_content
-
-
-@pytest.mark.local_st
-def test_vectorstore_with_local_sentence_transformers() -> None:
-    from langchain_core.embeddings import Embeddings
-    from sentence_transformers import SentenceTransformer
-
-    class LocalSTEmbeddings(Embeddings):
-        def __init__(self) -> None:
-            self.model = SentenceTransformer("BAAI/bge-small-en-v1.5")
-
-        def embed_documents(self, texts: list[str]) -> list[list[float]]:
-            return self.model.encode(texts, normalize_embeddings=True).tolist()
-
-        def embed_query(self, text: str) -> list[float]:
-            return self.model.encode([f"Represent this sentence for searching relevant passages: {text}"], normalize_embeddings=True)[0].tolist()
-
-    emb = LocalSTEmbeddings()
-    vs = UltrafineVectorStore.from_texts(
-        [
-            "Statins lower LDL cholesterol by inhibiting HMG-CoA reductase.",
-            "Plate tectonics describes the large-scale motion of Earth's lithosphere.",
-        ],
-        embedding=emb,
-    )
-    docs = vs.similarity_search("cholesterol enzyme inhibition", k=1)
-    assert "HMG-CoA reductase" in docs[0].page_content

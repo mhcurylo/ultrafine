@@ -1,6 +1,6 @@
 [package]
 name = "ultrafine-vec"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Certified 100%-exact Top-k INT8 vector retrieval engine with integer L2 residual bounds and mmap fallback, backed by a zero-axiom Lean 4 proof kernel."
 license = "MIT"

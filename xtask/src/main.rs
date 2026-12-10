@@ -374,7 +374,7 @@ fn main() {
                 run_cmd(
                     &root,
                     &cargo,
-                    &["package", "--list", "-p", "ultrafine-vec"],
+                    &["package", "--list", "--allow-dirty", "-p", "ultrafine-vec"],
                     &[],
                 );
                 run_cmd(
@@ -398,7 +398,7 @@ fn main() {
                 run_cmd(
                     &root,
                     &bench_pytest,
-                    &["-v", "-m", "local_st", "rust/tests"],
+                    &["-v", "-m", "local_st", "rust/tests/test_local_st.py"],
                     &[],
                 );
             }
