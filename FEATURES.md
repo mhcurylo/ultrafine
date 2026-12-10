@@ -1,0 +1,91 @@
+# `FEATURES.md` — Developed Features (`v0.1.0` → `v0.2.0`)
+
+Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultrafine`.
+
+---
+
+## 1. Core Certified Vector Engine (`rust/src/{engine,simd,error}.rs`)
+
+- **Quantized + Exact Hybrid Architecture (`VerifiedIndex`):**
+  - Reference `i16` fixed-point vectors (`S_REF = 32767`, zero overflow).
+  - Asymmetric block-32 `INT8` codes (`u8` codes, `i16` zero-point, `u16` step) + **1** whole-vector integer `L2` residual norm (`R_i = ceilsqrt(||d_ref - d_hat||_2^2)`).
+  - Exact fallback storage via `ExactStore::{Memory, Mmap, MmapPlusDelta}` (safe 0-doc handling without `mmap` `EINVAL`).
+- **SIMD Integer Kernels (`simd.rs`):**
+  - `aarch64` NEON (`vmull_s16`/`vmlal_s16` widening `i16 × u8 → i32`, `vmull_s16`/`vpadalq_s32` for `i16 × i16 → i64`).
+  - Runtime-detected `x86_64` AVX2 (`_mm256_cvtepu8_epi16` + `_mm256_madd_epi16`).
+  - Portable scalar fallback verified bit-for-bit against NEON/AVX2 and Lean 4.
+- **Arbitrary Dimension Support (`F1`):**
+  - Accepts any `logical_dim >= 1` via transparent zero-padding to `padded_dim = logical_dim.next_multiple_of(32)` (mathematically preserves `Cosine`, `Dot`, and `L2`).
+- **Binary Persistence (`UFV2` & `UFV1`):**
+  - Atomic `save()` via sibling temp file + `sync_all()` + `fs::rename`, handling in-place saves on active `mmap`.
+  - `load()` reads both `UFV2` (40-byte header) and legacy `UFV1` (36-byte header), validating magic, version, dims, `BLOCK_SIZE`, `S_REF`, non-zero steps, exact byte lengths, and `exact_i16.bin` size.
+- **Typed Error API (`F2`, `UltrafineError`):**
+  - Eliminates user-input `assert!` panics (`InvalidDim`, `DimMismatch`, `BufferLengthMismatch`, `MaskLengthMismatch`, `OutOfBoundsId`, `DuplicateAllowedId`, `NonFiniteVector`, `CorruptIndex`, `FilterError`, `CollectionError`, `InvalidParameter`, `Io`).
+- **Search Modes & Certification:**
+  - Unfiltered, ID-allowlist (`search_filtered_*`), boolean mask (`search_filtered_mask_f32`), `ordered` vs zero-read `W_sure` (`ordered=false`), automatic Rayon parallelism (`m >= 8192`), `f32`/`f64`/`i16` inputs, and exact `i16` Maximal Marginal Relevance (`search_mmr_*`).
+  - Every search emits a `SearchCertificate` (`k`, `total_docs`, `sure_winners_count`, `boundary_rescore_count`, `exact_reads_performed`, `pruned_count`, `certified_zero_read`, `tau`, `sigma`).
+
+---
+
+## 2. Unified Mutable `VerifiedStore` & `StoreManager` (`rust/src/store.rs`)
+
+- **String IDs & Parent Document Grouping (`F3`, `F9`):**
+  - External `String` IDs (auto-UUIDv4 if omitted) mapped bijectively to internal slots (`id_to_slot` / `slot_to_id`).
+  - Optional `doc_id` 1:N parent index (`doc_id_to_slots`) for cascade delete (`delete_by_doc_id`) and max-score deduplication (`dedup_by_doc_id`).
+  - Arbitrary JSON metadata payloads (`serde_json::Value`).
+- **Mutable Lifecycle (`F4`):**
+  - Thread-safe `RwLock` (`Send + Sync`).
+  - `upsert` / `upsert_f64` (atomic dim/vector validation before mutation; idempotent overwrite via tombstoning old slot + `MmapPlusDelta` append).
+  - Strict no-upsert `update(id, vector?, payload?) -> bool` (returns `false` for missing or deleted IDs; never creates or resurrects).
+  - `delete` (silent on missing), `delete_by_doc_id`, `delete_by_filter`, `get`, `get_many`, `list(filter, limit)`, `clear`, and `compact()` (reclaims tombstones and rewrites contiguous `mmap` index).
+- **Metrics, Normalization & Thresholds (`F6`, `F7`):**
+  - `Metric::{Cosine, Dot, L2}` (Cosine auto-L2-normalizes; Dot & L2 scale and certify via `certify_topk_scores` + stored `doc_norms`).
+  - Both canonical higher-is-better `score` (`Cosine`: `[0, 1]`, `L2`: `1 / (1 + dist)`, `Dot`: raw inner product) and `raw_score` (`Cosine`: `[-1, 1]`, `L2`: Euclidean distance, `Dot`: raw inner product).
+  - Optional `score_threshold` (`threshold_on_raw` selectable; no implicit default threshold), `search_batch`, and `search_mmr`.
+- **Persistence & Multi-Collection Management (`F8`):**
+  - Zero-clone `PersistedStoreStateRef` JSON serialization + `VerifiedIndex::save`.
+  - `open_or_create`, `auto_persist`, and `StoreManager` (`open`, `create_collection`, `get_collection`, `list_collections`, `delete_collection`, `collection_info`, `reset_collection`).
+
+---
+
+## 3. Unified Metadata Filter AST (`rust/src/filter.rs`, `F5`)
+
+- Recursive JSON-deserializable `FilterExpr` supporting:
+  - **14 leaf operators:** `Eq`, `Ne`, `Gt`, `Gte`, `Lt`, `Lte`, `In`, `Nin`, `Contains`, `IContains`, `Any`, `All`, `IsEmpty`, `Wildcard`.
+  - **Boolean combinators:** `And`, `Or`, `Not`.
+- Dotted nested field lookup (`"nested.key"`).
+- Exact missing-key semantics: `Ne` and `Nin` return `true` on missing key; `IsEmpty` matches `missing | null | "" | [] | {}`; all other leaf operators return `false`.
+- Built-in ISO-8601 date/datetime parser (`YYYY-MM-DD[T| ][HH:MM[:SS[.frac]]][Z|±HH[:MM]]` to UTC nanoseconds since epoch) for cross-timezone chronological comparisons.
+
+---
+
+## 4. Python Bindings & Consumer Integrations (`F10`)
+
+- **Python Native (`rust/src/py.rs`, `rust/python/ultrafine_vec/`):**
+  - GIL-releasing (`py.allow_threads`) PyO3 bindings for `VerifiedIndex`, `VerifiedStore`, and `SearchCertificate` with zero-copy C-contiguous NumPy array support and `UltrafineRAGStore` (`rag.py`).
+  - Core wheel dependency strictly `numpy>=1.26`; framework dependencies isolated under `[project.optional-dependencies]`.
+- **LangChain (`ultrafine_vec.integrations.langchain`):**
+  - `UltrafineRetriever(BaseRetriever)` — passes 4/4 upstream `RetrieversIntegrationTests`.
+  - `UltrafineVectorStore(VectorStore)` — sync + async, MMR, `similarity_search_with_score`, `similarity_search_with_relevance_scores` strictly in `[0, 1]` with zero warnings, dict/`FilterExpr`/callable filters, `save`/`load`, `as_retriever()`, passes 24/24 upstream `VectorStoreIntegrationTests`.
+- **LlamaIndex (`ultrafine_vec.integrations.llamaindex`):**
+  - `UltrafineLlamaIndexVectorStore(BasePydanticVectorStore)` (`stores_text=True`, `flat_metadata=False`) translating recursive `MetadataFilters` (`AND`/`OR`/`NOT`) and all 14 `FilterOperator`s, `DEFAULT` & `MMR`, `node_ids` & `doc_ids`, 1:N `ref_doc_id` delete cascade, `persist`/`from_persist_path`/`from_persist_dir`, async methods, and `VectorStoreIndex.from_vector_store(...).as_retriever()`.
+- **Mem0 (`ultrafine_vec.integrations.mem0`):**
+  - `UltrafineMem0VectorStore(VectorStoreBase)` with `OutputData`, `threading.RLock`, all 11 abstract methods + native `search_batch`, strict no-upsert `update -> bool`, auto-persist directory collections, full enhanced filter dict (`AND`/`$and`, `OR`/`$or`, `NOT`/`$not`, scalar `eq`, list `in`, `*`, range dicts with ISO-8601 dates, mixed-operator validation), and Mem0 `[0, 1]` score normalization (`cosine`, `euclidean`, `inner_product`).
+- **Rig (`crates/rig-ultrafine`):**
+  - `UltrafineVectorStore` implementing `InsertDocuments` (`f64` vectors, 1:N `doc_id` replacement) and `VectorStoreIndex<Filter = Filter<Value>>` (automatically unlocking `rig-core` blanket `Tool`, `DynamicSearchFilter`, and `RetrieveAdapter`), `SamplesOutOfRange` check, raw/L2 threshold filtering, max-score dedup, persistence (`open_or_create`/`save`/`load`), and optional `real-embed` (`rig-fastembed`).
+
+---
+
+## 5. Formal Verification, Workspace Tooling & Quality Gates (`F11`)
+
+- **Lean 4 Zero-Axiom Kernel (`lean/`):** 87 clean symbols in `AxiomCheck.lean` (zero `propext`, `Quot.sound`, `Classical.choice`, `Real`, Mathlib) + `ultrafine-guard` (`21/21` self-test + Rust↔Lean bit-for-bit differential test suite).
+- **Workspace Runner (`xtask/`):** `cargo xtask verify [--coverage] [--full] [--local-st]` enforcing `rustfmt`, `clippy -D warnings`, Lean 4 zero-axiom check, `cargo nextest` / `cargo-llvm-cov`, `maturin develop --release`, `pytest --cov-branch`, `real_embed` (`FastEmbed`), isolated `wheel-e2e`, `cargo package --list`, `cargo publish --dry-run`, and `local_st` (`sentence-transformers`).
+- **BEIR Parity (`bench/run_beir_parity.py`):** Verified 100.00% Top-10 fidelity and 0 false-safe certificates on `scifact` and `nfcorpus`.
+- **CI Matrix (`.github/workflows/ci.yml`):** Dual-architecture verification on `ubuntu-latest` (`x86_64` AVX2) and `macos-14` (`arm64` NEON).
+
+---
+
+## 6. Out of Scope in `v0.2.0`
+
+- GPU / Metal Pass-1 compute shader for `10M+` corpora (deferred to `v0.3+` if ever needed; CPU NEON/AVX2 already outperforms GPU dispatch overhead at `1k–1M`).
+- Sparse / lexical BM25 hybrid retrieval (only dense exact retrieval is in `v0.2.0`).

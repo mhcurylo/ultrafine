@@ -1,0 +1,96 @@
+# `AGENT.md` — Operational Guide for Coding Agents
+
+This file gives coding agents everything needed to navigate, modify, test, and verify `/Users/mika/twerk/ultrafine` safely without drifting or hitting known toolchain traps.
+
+---
+
+## 1. Repository & Crate Layout
+
+- **Cargo workspace ([`Cargo.toml`](Cargo.toml)):**
+  - `rust/` — `ultrafine-vec` (`rlib` + `cdylib` PyO3 extension via `python` feature)
+  - `crates/rig-ultrafine/` — Rig integration (`InsertDocuments`, `VectorStoreIndex`)
+  - `xtask/` — verification orchestrator (`cargo xtask ...`, aliased in `.cargo/config.toml`)
+- **Formal verification:**
+  - `lean/` — active Lean 4.36.0 zero-axiom proof kernel & `ultrafine-guard` binary
+  - `rocq/` — frozen Stage 1 M1–M3 Rocq archive (**never modify**)
+- **Python package & tests:**
+  - `rust/python/ultrafine_vec/` — Python exports, `rag.py`, `integrations/{langchain,llamaindex,mem0}.py`
+  - `rust/tests/` — Rust integration tests (`*.rs`), Python component & contract tests (`test_*.py`), checked-in `fixtures/{scifact_mini_bge.*,ufv_v1_golden/}`
+- **Tooling & virtualenvs (repo-local):**
+  - `.tools/bin/{cargo-nextest,cargo-llvm-cov}`
+  - `.venv-test/` — lean PyTorch-free Python 3.12 test env (`maturin`, `numpy`, `pytest`, `pytest-cov`, `pytest-asyncio`, `langchain-*`, `llama-index-core`, `mem0ai`, `fastembed`)
+  - `bench/.venv/` — PyTorch + `sentence-transformers` env (used **only** by `--local-st` on `rust/tests/test_local_st.py`, does **not** contain `langchain`/`llama-index`/`mem0`)
+  - `mise.toml` — configures `uv` and adds `.tools/bin` and `~/.elan/bin` to `PATH`
+
+---
+
+## 2. Hard Guardrails
+
+1. **Zero-Axiom Lean 4 Policy:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `lake --dir lean env lean lean/Ultrafine/AxiomCheck.lean` must report `>= 87` clean symbols and zero `depends on axioms`.
+2. **Never touch frozen directories/repos:**
+   - Do **not** modify `/Users/mika/twerk/ultrafine/rocq/`.
+   - Do **not** modify `/Users/mika/twerk/ultrafine-learn/` (`git status --short` must remain empty).
+3. **No global installs or dotfile edits:** Never run `brew install`, global `pip install`, or edit `~/.zshrc`, `~/.tmux.conf`, `~/.config/nvim`, `~/.config/mise/config.toml`. Keep all tools repo-local.
+4. **No `Makefile` / `justfile` at repo root:** Use `cargo xtask` exclusively.
+5. **Never push to remote** unless the user explicitly asks. Commit locally on `main` at clean milestones.
+6. **Optional extras isolation:** Keep `rust/pyproject.toml` core `dependencies = ["numpy>=1.26"]` only. Keep `langchain-core`, `llama-index-core`, and `mem0ai` under `[project.optional-dependencies]`.
+7. **`.fastembed_cache/`:** Never commit model weights (`**/.fastembed_cache/` is in `.gitignore`).
+
+---
+
+## 3. Verified Commands & Sandbox Notes
+
+Commands using `~/.elan/bin` (`lake`/`lean`), `.venv-test` / `bench/.venv` (`uv` Python symlinks in `~/.local/share/uv`), or network crate/model fetches need `BypassSandbox: true`.
+
+```sh
+# Format + Clippy
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Standard fast gate (~15s)
+cargo xtask verify
+
+# Full coverage gate (Lean + Rust llvm-cov + Python pytest --cov-branch)
+cargo xtask verify --coverage
+
+# Exact uncovered Rust lines per file
+PATH="$PWD/.tools/bin:$PATH" .tools/bin/cargo-llvm-cov llvm-cov nextest --workspace --ignore-filename-regex "xtask/" --show-missing-lines
+
+# Rig real-embed test (requires network/cache for HF FastEmbed)
+PATH="$PWD/.tools/bin:$PATH" cargo nextest run -p rig-ultrafine --features real-embed --status-level pass
+
+# Full pre-release gate (adds real_embed, wheel_e2e, cargo package/publish dry-run, local_st)
+cargo xtask verify --full --local-st
+
+# BEIR quality parity
+.venv-test/bin/python bench/run_beir_parity.py --datasets scifact nfcorpus
+```
+
+---
+
+## 4. Testing Discipline & Coverage Standard
+
+- **Component-first, zero mocks by default:** Drive coverage through real `VerifiedIndex` / `VerifiedStore` instances, real `mmap`/tempdirs, real PyO3 wheels, and real upstream adapter classes over `scifact_mini_bge`.
+- **Two narrow exceptions:**
+  1. Pure integer/SIMD boundary unit tests (`simd_parity.rs`).
+  2. Fault injection strictly for impossible/external failures (e.g., `FailingTransport` for `VectorStoreError::EmbeddingError`, hostile/corrupted disk files in `component_persistence.rs`).
+- **Coverage target:** `>= 99%` per file where practical (`>= 95%` hard gate in `xtask`), with `100%` statement+branch coverage on all Python files in `rust/python/ultrafine_vec/`.
+- **Markers:**
+  - `@pytest.mark.real_embed` — real ONNX `FastEmbed` inference (run by `--full`).
+  - `@pytest.mark.local_st` — isolated in `rust/tests/test_local_st.py` for `bench/.venv` (`--local-st`). Do not put `@pytest.mark.local_st` inside files that import `langchain_core`/`llama_index`/`mem0`.
+
+---
+
+## 5. Rust Coding Standards & Performance Rules
+
+- **Hot-path zero-allocation discipline (`engine.rs`, `store.rs`, `simd.rs`):**
+  - Never allocate temporary `Vec`s inside `score_doc_tracked`, `search_indexed_i16`, `prepare_unit_*`, or unfiltered `VerifiedStore::search`.
+  - Keep `q_padded.as_chunks::<BLOCK_SIZE>().0` and `codes.as_chunks::<BLOCK_SIZE>().0` in `score_doc_tracked` so LLVM eliminates bounds checks.
+  - Keep unfiltered `VerifiedStore::candidate_slots` returning `None` (zero `Vec<usize>` allocation) and use `VerifiedIndex::search_padded_i16_unchecked` so `Metric::Cosine` skips `validate_allowed_ids` bitset allocation.
+  - Keep `PersistedStoreStateRef<'a>` zero-clone serialization in `StoreInner::save_to_dir`.
+  - **Do not apply style refactors (trait objects, dynamic dispatch, extra cloning) if they risk hurting inner-loop throughput.**
+- **Rust 1.100 Clippy lints:** Prefer `.as_chunks::<N>().0.iter()` over `chunks_exact` and `.is_multiple_of(...)` over `% == 0`.
+- **Attributes & error hygiene:** Keep `#[must_use]` on pure getters/functions. Zero panics/unwraps on user-supplied dimensions, buffers, IDs, JSON filters, or disk files — always return `UltrafineError`.
+- **`rig-core` specifics:** `VectorStoreError` is 176 bytes, so `crates/rig-ultrafine/src/lib.rs` uses `#![allow(clippy::result_large_err)]`. Keep `#[cfg(feature = "real-embed")] pub use rig_fastembed;` so `--features real-embed` triggers zero `unused_dependencies` warnings.
+- **macOS `0`-byte `mmap` trap:** `Mmap::map` returns `EINVAL` on 0-byte files on macOS; `VerifiedIndex` always uses `ExactStore::Memory(Vec::new())` when `n_docs == 0`.
+- **In-place `save` / `compact`:** Never truncate an active `mmap` backing file in place. Write to temp sibling + `sync_all()` + `fs::rename`, and `drop(old_idx)` before replacing on disk during `compact()`.

@@ -1,16 +1,18 @@
-# Ultrafine
+# Ultrafine (`ultrafine-vec` v0.2.0)
 
-Constructive, zero-dependency, **zero-axiom** formalization of finite-resolution order theory (**Stage 1: M1–M4**), verified quantized RAG Top-1 & Top-`k` guardrails with Lagrange integer Cauchy–Schwarz `L2` residual bounds (**Stage 2–3 Lean 4**), and a fast **SIMD Rust + Python (`PyO3`) `mmap` vector retrieval engine (`ultrafine-vec`)** differential-tested bit-for-bit against the compiled Lean kernel.
+**Certified 100%-exact Top-`k` INT8 vector retrieval in SIMD Rust and Python, backed by a zero-axiom Lean 4 proof kernel — with native LangChain, LlamaIndex, Mem0, and Rig integrations.**
 
-- **Python library guide & release plan:** [`PYTHON_LIBRARY.md`](PYTHON_LIBRARY.md)
+`ultrafine-vec` stores asymmetric block-32 `INT8` vectors plus a single whole-vector `L2` residual norm in RAM (**3.52× smaller** than `FP32`), keeps exact `INT16` reference vectors memory-mapped on disk (`mmap`), and uses a machine-checked Fishburn interval-order trichotomy (`W_sure / B / L_sure`) to guarantee **100.00% exact Top-`k` recall** relative to exact `INT16` brute-force search while pruning **99.4%–99.998%** of exact reads.
+
+- **Feature inventory:** [`FEATURES.md`](FEATURES.md)
+- **Python library guide:** [`PYTHON_LIBRARY.md`](PYTHON_LIBRARY.md)
+- **Coding-agent operational guide:** [`AGENT.md`](AGENT.md)
 - **Full benchmark tables & analysis:** [`bench/results.md`](bench/results.md)
 - **Workspace guardrails & metatheory boundary:** [`INSTRUCTIONS.md`](INSTRUCTIONS.md)
 
 ---
 
-## Headline Results (`ultrafine-vec`, Apple M5, 10 cores, 16 GB RAM)
-
-Using `INT8-block32-asym` + **1-scalar whole-vector integer `L2` residual norm** (`436 B/doc` in RAM = **3.52× smaller** than `FP32`) + disk-backed `mmap` exact `i16` fallback (`S_REF = 32767`) + verified Top-`k` trichotomy (`W_sure / B / L_sure`):
+## Headline Performance & Verified Parity (Apple M5, 10 cores, 16 GB RAM)
 
 | Workload (`k = 10`) | `ultrafine-vec` (10T / 1T) | FAISS `IndexFlatIP` (10T / 1T) | FAISS `SQ8 + 3×` (10T / 1T) | Qdrant `exact` / `HNSW+INT8` | `sqlite-vec` / LanceDB |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -21,97 +23,150 @@ Using `INT8-block32-asym` + **1-scalar whole-vector integer `L2` residual norm**
 | **100k × 768d filtered (1%)** | **0.033 ms/q** (**30,746 QPS**, **100% Exact**) | 0.206 ms/q *(HNSW: 56–74% Rec)* | — | 0.281 / 0.258 ms/q | 23.57 ms/q (`LanceDB Flat`) |
 | **1M × 384d** (`bge-small` pert.) | **4.71 / 12.52 ms/q** (436 MB RAM, **12.6** reads) | 12.08 / 23.53 ms/q (1,536 MB) | 37.00 / 36.99 ms/q (30 reads) | — | — |
 
-- **Exactness:** **100.00% exact Top-`k` recall** against `INT16-ref` on every single tested query (`scifact`, `nfcorpus`, `100k`/`1M` 384d, `100k` 768d, `100k` 1536d, and `1%–50%` metadata-filtered queries), backed by zero-axiom Lean 4 proofs (`certifyTopK_winners_sound`, `certifyTopK_pruned_sound`, `trackedDotL2_sound`).
-- **Honest scope fence:** On *unfiltered* large-scale search, approximate HNSW (`FAISS HNSW-f32`: `0.368 ms/q`, `Qdrant HNSW+INT8 rescore=3×`: `0.455 ms/q` at `100k × 768d`) is ~`2×` faster than our 10-core exact scan at the cost of `3.8×` more RAM (`FAISS HNSW`) or slow graph builds (`5.45–10.91 s` vs `0.03 s`), `< 100%` exact guarantees (and Qdrant raw INT8 without rescore drops to `44%` ExactSet@10), and recall collapse under tight filters (`FAISS HNSW`: `55.5%–74.3%` Recall@10 at `1%` selectivity vs our `0.033 ms/q` at `100.0%`). See [`PYTHON_LIBRARY.md`](PYTHON_LIBRARY.md#2-honest-boundaries-what-ultrafine-vec-is-not) and [`bench/results.md`](bench/results.md#8-head-to-head-library-comparison-ultrafine_vec-vs-faiss-usearchnumkong-sqlite-vec).
+### BEIR End-to-End Parity (`bench/run_beir_parity.py`, `BAAI/bge-small-en-v1.5`)
+- **`scifact` (`N = 5,183`, `Q = 300`):** **100.00%** Top-10 fidelity vs `INT16-ref` for both `VerifiedIndex` and `VerifiedStore`, **0** false-safe certificates, **99.64%** pruning/read savings (`NDCG@10 = 0.7129`, `Recall@10 = 0.8362`, `P@1 = 0.6067`).
+- **`nfcorpus` (`N = 3,633`, `Q = 323`):** **100.00%** Top-10 fidelity vs `INT16-ref` for both `VerifiedIndex` and `VerifiedStore`, **0** false-safe certificates, **99.45%** pruning/read savings (`NDCG@10 = 0.3455`, `Recall@10 = 0.1620`, `P@1 = 0.4427`).
+
+### Honest Scope Boundaries
+- `ultrafine-vec` guarantees **100.00% exact Top-`k` recall relative to `INT16` (`S_REF = 32767`) brute force**, eliminating quantization rank flips (`INT16` vs `FP32` differs only on `~10⁻⁵` boundary ties).
+- On *unfiltered* `100k+` corpora, approximate HNSW (`FAISS HNSW-f32`, `Qdrant HNSW+INT8`) is ~`2×` faster than our 10-core exact scan, at the expense of `3.8×` more RAM or multi-second graph builds, non-exact recall, and recall collapse under tight metadata filters (`55.5%–74.3%` Recall@10 at `1%` selectivity vs `ultrafine-vec` `0.033 ms/q` at `100%` exactness).
+
+---
+
+## Quickstarts
+
+### 1. Python Core (`VerifiedStore` & `VerifiedIndex`)
+```python
+import json
+import numpy as np
+from ultrafine_vec import VerifiedIndex, VerifiedStore
+
+# Arbitrary dim >= 1 (transparent block-32 zero-padding under the hood)
+store = VerifiedStore(name="docs", metric="cosine", persist_dir="./db", auto_persist=True, use_mmap=True)
+vecs = np.random.randn(4, 384).astype(np.float32)
+store.upsert(
+    vecs,
+    payloads=[{"tenant": "acme", "year": 2025}, {"tenant": "beta", "year": 2024}, {"tenant": "acme", "year": 2026}, {"tenant": "acme", "year": 2023}],
+    ids=["d0", "d1", "d2", "d3"],
+    doc_ids=["parent_a", "parent_b", "parent_a", "parent_c"],
+)
+
+hits, cert = store.search(
+    vecs[0],
+    k=2,
+    filter_json=json.dumps({"op": "and", "filters": [
+        {"op": "eq", "key": "tenant", "value": "acme"},
+        {"op": "gte", "key": "year", "value": 2025},
+    ]}),
+)
+print(hits[0]["id"], hits[0]["score"], cert)
+
+# Or raw NumPy exact-index API:
+idx = VerifiedIndex.from_numpy(vecs, mmap_path="./exact_i16.bin")
+ids, scores, cert = idx.search(vecs[0], k=2, ordered=True)
+```
+
+### 2. LangChain (`UltrafineVectorStore` & `UltrafineRetriever`)
+```python
+from langchain_community.embeddings import FastEmbedEmbeddings
+from ultrafine_vec.integrations.langchain import UltrafineVectorStore
+
+emb = FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5")
+vs = UltrafineVectorStore.from_texts(
+    ["Statins inhibit HMG-CoA reductase.", "CRISPR enables targeted DNA cleavage."],
+    embedding=emb,
+    metadatas=[{"topic": "cardio"}, {"topic": "genetics"}],
+)
+docs = vs.similarity_search("cholesterol lowering enzymes", k=1, filter={"topic": "cardio"})
+mmr_docs = vs.max_marginal_relevance_search("biology", k=2, fetch_k=4, lambda_mult=0.5)
+retriever = vs.as_retriever(search_type="similarity_score_threshold", search_kwargs={"k": 2, "score_threshold": 0.2})
+```
+
+### 3. LlamaIndex (`UltrafineLlamaIndexVectorStore`)
+```python
+from llama_index.core import StorageContext, VectorStoreIndex
+from llama_index.core.schema import TextNode
+from llama_index.core.vector_stores.types import MetadataFilter, MetadataFilters
+from ultrafine_vec.integrations.llamaindex import UltrafineLlamaIndexVectorStore
+
+vs = UltrafineLlamaIndexVectorStore(collection_name="papers", persist_dir="./li_db", auto_persist=True)
+ctx = StorageContext.from_defaults(vector_store=vs)
+index = VectorStoreIndex([TextNode(text="...", metadata={"tenant": "acme"})], storage_context=ctx, embed_model=embed_model)
+
+retriever = index.as_retriever(
+    similarity_top_k=5,
+    filters=MetadataFilters(filters=[MetadataFilter(key="tenant", value="acme")]),
+)
+```
+
+### 4. Mem0 (`UltrafineMem0VectorStore`)
+```python
+from ultrafine_vec.integrations.mem0 import UltrafineMem0VectorStore
+
+mem_vs = UltrafineMem0VectorStore(
+    collection_name="memories",
+    embedding_model_dims=384,
+    path="./mem0_db",
+    distance_strategy="cosine",
+)
+mem_vs.insert(vectors=[[...]], payloads=[{"user_id": "alice", "data": "Prefers Rust"}], ids=["m1"])
+assert mem_vs.update("m1", payload={"user_id": "alice", "data": "Prefers Rust and Lean"}) is True
+assert mem_vs.update("missing", payload={"data": "never-created"}) is False
+results = mem_vs.search("", vectors=[...], top_k=5, filters={"user_id": "alice"})
+```
+
+### 5. Rig (`crates/rig-ultrafine`)
+```rust
+use rig_core::vector_store::{InsertDocuments, VectorStoreIndex, request::{Filter, VectorSearchRequest}};
+use rig_ultrafine::UltrafineVectorStore;
+use serde_json::json;
+use ultrafine_vec::Metric;
+
+let store = UltrafineVectorStore::in_memory("docs", Metric::Cosine, embedding_model)?;
+store.insert_documents(embedded_docs).await?;
+let req = VectorSearchRequest::builder()
+    .query("cholesterol synthesis")
+    .samples(5)
+    .filter(Filter::eq("topic", json!("cardio")))
+    .build();
+let hits = store.top_n::<MyDoc>(req).await?;
+```
 
 ---
 
 ## Repository Map
 
-### 1. Rocq Prover 9.1.1 (`rocq/`, M1–M3 — frozen at dual-language cutoff)
-| File | Milestone | Contents |
-| :--- | :--- | :--- |
-| `rocq/_CoqProject`, `rocq/Makefile` | M1 | Zero-dependency Rocq build + `rocq check` standalone kernel verification |
-| `rocq/src/BlurCore.v` | M2 | `DegradingOrder`, `blurLt`, Regime 0 local Peano limit, interval-order core, `blurOrder` |
-| `rocq/src/Semiorder.v` | M3 | `LuceSemiorder`, `blurLt_semitrans`, `blurLt_semiorder` (for all `k : nat`) |
-| `rocq/src/PhaseTransition.v` | M3 | Theorem B1 (`indiff_crisp_threshold`, breaks at `n = k`), Theorem B2 (`indiff_trans_threshold`, breaks at `n = k + 1`), constructive witnesses |
-| `rocq/src/AxiomCheck.v` | M1–M3 | 20 `Print Assumptions` audits — every symbol closed under the global context |
-
-### 2. Lean 4.36.0 (`lean/`, M1–Stage 3 — active proof kernel & CLI)
-| File | Milestone | Contents |
-| :--- | :--- | :--- |
-| `lean/lakefile.lean`, `lean/Ultrafine.lean` | M1–Stage 3 | Zero dependencies, `autoImplicit := false`, library + `ultrafine-guard` executable target |
-| `lean/Ultrafine/NatArith.lean` | M1–M4 | Zero-axiom `Nat` arithmetic, fuel-independent `Nat.div`, and `Nat.pow` helpers |
-| `lean/Ultrafine/IntArith.lean` | M4 | Zero-axiom `Int` ring, order, and `natAbs` layer via `intPos`/`intNeg` decomposition |
-| `lean/Ultrafine/BlurCore.lean` | M2 | `DegradingOrder`, `blurLt`, constructive `Decidable` instances, Regime 0 local limit, `blurOrder` |
-| `lean/Ultrafine/Semiorder.lean` | M3 | `LuceSemiorder`, `blurLt_semitrans`, Theorem A (`blurLt_semiorder` for all `k : Nat`) |
-| `lean/Ultrafine/PhaseTransition.lean` | M3 | Theorem B1 (`indiff_crisp_threshold`), Theorem B2 (`indiff_trans_threshold`), constructive witnesses |
-| `lean/Ultrafine/DyadicAdd.lean` | M4 | Regime 2 dyadic snapping (`snapStep`, `snap`, `dyadicAdd`), local associativity, exact breakdown at `2^p` (`p ≥ 2`) |
-| `lean/Ultrafine/IntervalOrder.lean` | M4 | `TrackedVal`, `intervalLt`/`intervalIndiff`, `FishburnIntervalOrder`, `3 + 1` witness (`intervalLt_not_semitrans`), tracked-error ops + `intervalLt_sound` |
-| `lean/Ultrafine/DotGuardrail.lean` | Stage 2.1 | Zero-axiom dot products (`trackedDotExactInput`, `trackedDotBoth`, `trackedDotScaled`, `sumTracked`), `certifyTop1`, `uniformizeErr`, and all soundness theorems |
-| `lean/Ultrafine/TopKGuardrail.lean` | Stage 3 | Zero-axiom Lagrange integer Cauchy–Schwarz (`cauchy_schwarz_int`, `cauchy_schwarz_nat`, `trackedDotL2_sound`), exact asymmetric block dot (`asymBlockDot_eq`), and verified Top-`k` trichotomy `W_sure / B / L_sure` (`certifyTopK_winners_sound`, `certifyTopK_pruned_sound`) |
-| `lean/Ultrafine/AxiomCheck.lean` | M1–Stage 3 | **87 `#print axioms` audits** (all `does not depend on any axioms`) + concrete `#eval` boundary tests |
-| `lean/Main.lean` | Stage 2.1–3 | Native CLI `ultrafine-guard` (`--self-test` 21/21 passing, `--mode scores`, `--mode topk --k K`, `--mode dot-blockwise`) |
-
-### 3. SIMD Rust + Python Extension (`rust/`, Stage 3–4)
-| File | Contents |
+| Path | Role |
 | :--- | :--- |
-| `rust/src/simd.rs` | Exact overflow-free `aarch64` NEON & `x86_64` AVX2 (`i16 × u8 → i32`, `i16 × i16 → i64`) + portable scalar fallback |
-| `rust/src/engine.rs` | `VerifiedIndex` (`INT8-block32-asym` + 1-scalar `L2-whole`, `mmap` fallback, `search_filtered` / `search_filtered_mask`, `save` / `load`), Rayon parallelism, `SearchCertificate` |
-| `rust/src/py.rs`, `rust/pyproject.toml` | PyO3 + NumPy zero-copy bindings (`maturin` wheel `ultrafine_vec`) |
-| `rust/python/ultrafine_vec/rag.py` | `UltrafineRAGStore` (with `filter_fn`, `save`/`load`) + LangChain & LlamaIndex retriever adapters |
-| `rust/tests/differential_lean.rs` | Bit-for-bit Rust ↔ compiled Lean `ultrafine-guard --mode topk` differential test suite (full & filtered) |
-| `rust/tests/test_python.py` | Python unit & integration tests (`from_numpy`, `search`, `search_filtered`, `save`/`load`, RAG adapters) |
-
-### 4. Benchmarks (`bench/`, Stage 2.2–4)
-| File | Contents |
-| :--- | :--- |
-| `bench/embed_beir.py` | Downloads BEIR `scifact` & `nfcorpus` from HuggingFace and caches `BAAI/bge-small-en-v1.5` embeddings |
-| `bench/fetch_highdim.py` | Caches real `768d` (`Qdrant/arxiv-abstracts-instructorxl-embeddings`) & `1536d` (`Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M`) 100k corpora |
-| `bench/run_benchmark.py` | Stage 2.2 6-config sweep (`INT8`/`INT6`/`INT4` × `block32`/`pervec`), Fishburn vs Uniform Semiorder, 48k Lean `dot-blockwise` cross-checks |
-| `bench/bench_topk_l2.py` | Stage 3 feasibility study comparing `L1-worst` vs `L2-whole` vs `L2-block32` and symmetric vs asymmetric quantization for `k ∈ {1, 5, 10}` |
-| `bench/bench_rust_engine.py` | End-to-end `ultrafine_vec` BEIR + `100k`/`1M` `mmap` benchmarks + RAG adapter smoke tests |
-| `bench/bench_compare_libs.py` | Head-to-head comparison against `faiss-cpu`, `usearch` (NumKong), and `sqlite-vec` |
-| `bench/bench_highdim.py` | Real `768d` & `1536d` benchmarks + `√D` tightness diagnostic (`L2-whole` vs `L2-block32` vs `block16`) |
-| `bench/bench_rust_dbs.py` | Head-to-head against production Rust DBs (`lancedb`, `chromadb`, native `qdrant` binary, `faiss-cpu`) |
-| `bench/bench_filtered.py` | Metadata-filtered RAG (`1%–50%` selectivity) vs FAISS `IDSelector`/HNSW, LanceDB, and native Qdrant |
-| `bench/results.md` | Full benchmark tables, error-tightness diagnostics, prior-art fence, and honest boundaries |
+| `lean/` | Active zero-axiom Lean 4.36.0 proof kernel (`Ultrafine.TopKGuardrail`, `Ultrafine.AxiomCheck` with 87 clean symbols, `ultrafine-guard` CLI). |
+| `rocq/` | Frozen Stage 1 M1–M3 Rocq 9.1.1 formalization (20/20 `Print Assumptions` clean). |
+| `rust/src/` | Core Rust crate (`ultrafine-vec` v0.2.0): `simd.rs` (NEON/AVX2/scalar), `engine.rs` (`VerifiedIndex`, `UFV2`/`UFV1`, `mmap`), `filter.rs` (`FilterExpr`), `store.rs` (`VerifiedStore`, `StoreManager`), `error.rs`, `py.rs` (PyO3/NumPy). |
+| `rust/python/ultrafine_vec/` | Python package (`__init__.py`, `rag.py`) and optional consumer adapters under `integrations/{langchain,llamaindex,mem0}.py`. |
+| `rust/tests/` | Rust component, persistence, filter, SIMD parity, and Lean differential tests + Python PyO3 & consumer contract suites (using checked-in `scifact_mini_bge` and `ufv_v1_golden` fixtures). |
+| `crates/rig-ultrafine/` | Rig workspace crate (`InsertDocuments`, `VectorStoreIndex<Filter = Filter<Value>>`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`). |
+| `xtask/` | Workspace verification runner (`cargo xtask verify [--coverage] [--full] [--local-st]`). |
+| `bench/` | BEIR parity (`run_beir_parity.py`) and comparative benchmarks (`bench_compare_libs.py`, `bench_rust_dbs.py`, `bench_filtered.py`, `bench_highdim.py`, `results.md`). |
 
 ---
 
 ## Build & Verify
 
-### Rocq 9.1.1 (M1–M3)
+Everything is orchestrated through `cargo xtask` (no `Makefile` or `justfile` at root):
+
 ```sh
-make -C rocq clean
-make -C rocq          # compiles all modules and prints 20 Print Assumptions checks
-make -C rocq check    # standalone kernel checker across all 4 modules
+# Fast PR verification gate: fmt, clippy -D warnings, Lean 4 (87 zero-axiom symbols + 21 self-tests),
+# Rust nextest suite, maturin wheel rebuild, and Python contract tests
+cargo xtask verify
+
+# Full coverage audit (>= 95% Rust & Python line/branch gate)
+cargo xtask verify --coverage
+
+# Full release gate: adds real FastEmbed tests (Python & Rig), isolated wheel E2E,
+# cargo package --list, cargo publish --dry-run, and optional local PyTorch sentence-transformers
+cargo xtask verify --full --local-st
+
+# BEIR quality & exactness parity (scifact & nfcorpus)
+.venv-test/bin/python bench/run_beir_parity.py --datasets scifact nfcorpus
 ```
 
-### Lean 4.36.0 (M1–Stage 3)
-```sh
-lake --dir lean build
-lake --dir lean env lean lean/Ultrafine/AxiomCheck.lean
-lean/.lake/build/bin/ultrafine-guard --self-test
-```
-
-### Rust SIMD Engine & Python Wheel (`rust/`)
-```sh
-cargo test --manifest-path rust/Cargo.toml --release --offline
-bench/.venv/bin/maturin build --release -i bench/.venv/bin/python --manifest-path rust/Cargo.toml --offline
-bench/.venv/bin/python rust/tests/test_python.py
-bench/.venv/bin/python bench/bench_rust_engine.py
-bench/.venv/bin/python bench/bench_compare_libs.py
-bench/.venv/bin/python bench/bench_highdim.py
-bench/.venv-dbs/bin/python bench/bench_rust_dbs.py
-bench/.venv-dbs/bin/python bench/bench_filtered.py
-```
-
----
-
-## Zero-Axiom Verification Summary
-
-Every Stage 1, Stage 2.1, and Stage 3 kernel definition, `Decidable`/`Repr` instance, and theorem satisfies the strict constructive gate (zero external dependencies, no `Real`, no `propext`, no `Classical.choice`, no `Quot.sound`, no `Lean.ofReduceBool`):
-- **Rocq (`rocq/src/AxiomCheck.v`):** all **20** `Print Assumptions` checks report `Closed under the global context`, and `rocq check` succeeds across all 4 modules.
-- **Lean 4 (`lean/Ultrafine/AxiomCheck.lean`):** all **87** `#print axioms` checks report `does not depend on any axioms`, and all concrete `#eval` boundary tests match expected values.
-- **Rust ↔ Lean Differential Guarantee:** `ultrafine-guard --self-test` passes 21/21 assertions; `cargo test --release` passes all unit tests and bit-for-bit Rust↔Lean Top-`k` differential checks (`0` mismatches across `k = 1, 2, 5, 10`).
+Core Python wheel dependency stays strictly `numpy>=1.26`; framework integrations are isolated under `[project.optional-dependencies]` (`langchain`, `llamaindex`, `mem0`, `all`).
