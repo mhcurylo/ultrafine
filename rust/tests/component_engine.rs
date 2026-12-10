@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
-use ultrafine_vec::{quantize_f32_to_i16, UltrafineError, VerifiedIndex, BLOCK_SIZE, S_REF};
+use ultrafine_vec::{
+    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, UltrafineError,
+    VerifiedIndex, BLOCK_SIZE, S_REF,
+};
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -302,6 +305,44 @@ fn component_error_variants_and_zero_vectors() {
             expected: 4,
             got: 3
         })
+    ));
+    assert!(matches!(
+        quantize_f32_to_i16_padded(&[0.0; 4], &mut small),
+        Err(UltrafineError::DimMismatch {
+            expected: 4,
+            got: 3
+        })
+    ));
+    assert!(matches!(
+        quantize_f64_to_i16_padded(&[0.0; 4], &mut small),
+        Err(UltrafineError::DimMismatch {
+            expected: 4,
+            got: 3
+        })
+    ));
+    let mut exact4 = [0i16; 4];
+    assert!(matches!(
+        quantize_f32_to_i16_padded(&[0.0, f32::NAN, 0.0, 0.0], &mut exact4),
+        Err(UltrafineError::NonFiniteVector { index: 1 })
+    ));
+    assert!(matches!(
+        quantize_f64_to_i16_padded(&[0.0, 0.0, f64::NEG_INFINITY, 0.0], &mut exact4),
+        Err(UltrafineError::NonFiniteVector { index: 2 })
+    ));
+    assert!(matches!(
+        idx.tracked_scores_i16(&[0i16; 3]),
+        Err(UltrafineError::DimMismatch {
+            expected: 6,
+            got: 3
+        })
+    ));
+    assert!(matches!(
+        idx.tracked_scores_filtered_i16(&[0i16; 6], &[99]),
+        Err(UltrafineError::OutOfBoundsId { id: 99, n_docs: 4 })
+    ));
+    assert!(matches!(
+        idx.exact_brute_force_filtered_i16(&[0i16; 6], &[0, 0], 1),
+        Err(UltrafineError::DuplicateAllowedId { id: 0 })
     ));
     assert_eq!(S_REF, 32767);
 }

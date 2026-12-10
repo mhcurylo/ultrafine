@@ -368,14 +368,46 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         "tz_utc": "2024-02-29T08:00:00Z",
         "bad_tz_fmt": "2024-02-29T10:00:00+1"
     });
-    assert!(FilterExpr::Gt { key: "big".into(), value: json!(1) }.matches(&edge_payload));
-    assert!(FilterExpr::Eq { key: "tz_2digit".into(), value: json!("2024-02-29T08:00:00Z") }.matches(&edge_payload));
-    assert!(!FilterExpr::Eq { key: "bad_m".into(), value: json!("2024-12-31") }.matches(&edge_payload));
-    assert!(!FilterExpr::Eq { key: "bad_sep".into(), value: json!("2024-02-29T10:00:00Z") }.matches(&edge_payload));
-    assert!(!FilterExpr::Eq { key: "bad_hms".into(), value: json!("2024-02-29T10:01:39Z") }.matches(&edge_payload));
-    assert!(!FilterExpr::Eq { key: "bad_frac".into(), value: json!("2024-02-29T10:00:00Z") }.matches(&edge_payload));
-    assert!(!FilterExpr::Eq { key: "bad_tz".into(), value: json!("2024-02-29T10:00:00Z") }.matches(&edge_payload));
-    assert!(!FilterExpr::Eq { key: "bad_tz_fmt".into(), value: json!("2024-02-29T10:00:00Z") }.matches(&edge_payload));
+    assert!(FilterExpr::Gt {
+        key: "big".into(),
+        value: json!(1)
+    }
+    .matches(&edge_payload));
+    assert!(FilterExpr::Eq {
+        key: "tz_2digit".into(),
+        value: json!("2024-02-29T08:00:00Z")
+    }
+    .matches(&edge_payload));
+    assert!(!FilterExpr::Eq {
+        key: "bad_m".into(),
+        value: json!("2024-12-31")
+    }
+    .matches(&edge_payload));
+    assert!(!FilterExpr::Eq {
+        key: "bad_sep".into(),
+        value: json!("2024-02-29T10:00:00Z")
+    }
+    .matches(&edge_payload));
+    assert!(!FilterExpr::Eq {
+        key: "bad_hms".into(),
+        value: json!("2024-02-29T10:01:39Z")
+    }
+    .matches(&edge_payload));
+    assert!(!FilterExpr::Eq {
+        key: "bad_frac".into(),
+        value: json!("2024-02-29T10:00:00Z")
+    }
+    .matches(&edge_payload));
+    assert!(!FilterExpr::Eq {
+        key: "bad_tz".into(),
+        value: json!("2024-02-29T10:00:00Z")
+    }
+    .matches(&edge_payload));
+    assert!(!FilterExpr::Eq {
+        key: "bad_tz_fmt".into(),
+        value: json!("2024-02-29T10:00:00Z")
+    }
+    .matches(&edge_payload));
 
     let parsed = FilterExpr::from_json(r#"{"op":"eq","key":"k","value":1}"#).unwrap();
     assert_eq!(

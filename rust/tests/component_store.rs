@@ -313,8 +313,123 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         Metric::from_str_name("bogus"),
         Err(UltrafineError::InvalidParameter(_))
     ));
+    assert_eq!(Metric::from_str_name("COSINE").unwrap().as_str(), "cosine");
+    assert_eq!(Metric::from_str_name("ip").unwrap().as_str(), "dot");
+    assert_eq!(Metric::from_str_name("euclidean").unwrap().as_str(), "l2");
+
+    let empty = VerifiedStore::new("empty", None, Metric::Cosine, None, false, false).unwrap();
+    empty.compact().unwrap();
+    assert!(empty.upsert(vec![]).unwrap().is_empty());
+    assert!(empty.upsert_f64(vec![]).unwrap().is_empty());
+    assert!(empty
+        .search_f64(&[1.0, 2.0], &SearchOptions::default())
+        .unwrap()
+        .hits
+        .is_empty());
+    assert_eq!(
+        empty
+            .search_batch(&[vec![1.0, 2.0]], &SearchOptions::default())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(empty
+        .search_mmr(&[1.0, 2.0], 4, 0.5, &SearchOptions::default())
+        .unwrap()
+        .hits
+        .is_empty());
+    assert_eq!(empty.delete_by_doc_id("none").unwrap(), 0);
+    assert_eq!(
+        empty
+            .delete_by_filter(&FilterExpr::Wildcard { key: "x".into() })
+            .unwrap(),
+        0
+    );
+
+    let dedup_expand =
+        VerifiedStore::new("de", Some(4), Metric::Cosine, None, false, false).unwrap();
+    let mut expand_recs = Vec::new();
+    for i in 0..6 {
+        expand_recs.push(UpsertRecord {
+            id: Some(format!("c{i}")),
+            doc_id: Some("same_parent".into()),
+            vector: vec![1.0, 0.0, 0.0, 0.0],
+            payload: json!({}),
+        });
+    }
+    expand_recs.push(UpsertRecord {
+        id: Some("other".into()),
+        doc_id: Some("other_parent".into()),
+        vector: vec![0.0, 1.0, 0.0, 0.0],
+        payload: json!({}),
+    });
+    dedup_expand.upsert(expand_recs).unwrap();
+    let d_res = dedup_expand
+        .search(
+            &[1.0, 0.0, 0.0, 0.0],
+            &SearchOptions {
+                k: 2,
+                dedup_by_doc_id: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(d_res.hits.len(), 2);
+
     assert!(matches!(
         f64_store.search(&[1.0, 0.0], &SearchOptions::default()),
+        Err(UltrafineError::DimMismatch {
+            expected: 4,
+            got: 2
+        })
+    ));
+    assert!(matches!(
+        f64_store.search_f64(&[1.0, 0.0], &SearchOptions::default()),
+        Err(UltrafineError::DimMismatch {
+            expected: 4,
+            got: 2
+        })
+    ));
+    assert!(matches!(
+        f64_store.search_batch(&[vec![1.0, 0.0]], &SearchOptions::default()),
+        Err(UltrafineError::DimMismatch {
+            expected: 4,
+            got: 2
+        })
+    ));
+    assert!(matches!(
+        f64_store.search_mmr(&[1.0, 0.0], 2, 0.5, &SearchOptions::default()),
+        Err(UltrafineError::DimMismatch {
+            expected: 4,
+            got: 2
+        })
+    ));
+    assert!(matches!(
+        f64_store.update("d1", Some(&[1.0, 0.0]), None),
+        Err(UltrafineError::DimMismatch {
+            expected: 4,
+            got: 2
+        })
+    ));
+    assert!(matches!(
+        f64_store.upsert(vec![UpsertRecord {
+            id: None,
+            doc_id: None,
+            vector: vec![1.0, 0.0],
+            payload: json!({})
+        }]),
+        Err(UltrafineError::DimMismatch {
+            expected: 4,
+            got: 2
+        })
+    ));
+    assert!(matches!(
+        f64_store.upsert_f64(vec![UpsertRecordF64 {
+            id: None,
+            doc_id: None,
+            vector: vec![1.0, 0.0],
+            payload: json!({})
+        }]),
         Err(UltrafineError::DimMismatch {
             expected: 4,
             got: 2

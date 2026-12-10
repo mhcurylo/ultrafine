@@ -251,7 +251,14 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         .unwrap();
     loaded.delete(&["id_0".into(), "id_1".into()]).unwrap();
     let pre_compact = loaded
-        .search(&queries[..384], &SearchOptions { k: 12, ordered: true, ..Default::default() })
+        .search(
+            &queries[..384],
+            &SearchOptions {
+                k: 12,
+                ordered: true,
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert_eq!(pre_compact.hits.len(), 12);
     loaded.save(&dir).unwrap();
