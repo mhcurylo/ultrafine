@@ -1,0 +1,599 @@
+//! Component & integration tests for `rig-ultrafine`.
+//!
+//! Uses the real checked-in `scifact_mini_bge` 384-dim BGE-small vectors via a local
+//! `Transport<Local<Embedding>>` (zero mocks), plus one narrow fault-injecting `Transport`
+//! strictly for `VectorStoreError::EmbeddingError`, and an optional `real-embed` test with
+//! `rig-fastembed`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures::stream;
+use rig_core::driver::{DynModel, Exchange, Local, Model, Opened, Opening, Step, Transport};
+use rig_core::effect::{Answered, EffectKind, RetrieveQuery, RetrievedDocuments};
+use rig_core::embeddings::{Embedding, EmbeddingResponse};
+use rig_core::error::ProviderError;
+use rig_core::operation::Embedding as EmbeddingOp;
+use rig_core::serve::adapters::RetrieveAdapter;
+use rig_core::serve::{serve_inline, ErasedHandler};
+use rig_core::tool::{Tool, ToolContext};
+use rig_core::vector_store::request::{Filter, SearchFilter, VectorSearchRequest};
+use rig_core::vector_store::{InsertDocuments, VectorStoreError, VectorStoreIndex};
+use rig_core::Embed;
+use rig_ultrafine::{rig_filter_to_expr, UltrafineVectorStore};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use ultrafine_vec::store::{Metric, VerifiedStore};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Embed)]
+struct SciDoc {
+    id: String,
+    tenant: String,
+    score_rank: i64,
+    #[embed]
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Embed)]
+struct NoIdDoc {
+    label: String,
+    #[embed]
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct FixtureMeta {
+    docs: Vec<FixtureDoc>,
+    queries: Vec<FixtureQuery>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FixtureDoc {
+    id: String,
+    tenant: String,
+    score_rank: i64,
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct FixtureQuery {
+    text: String,
+}
+
+fn fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rust/tests/fixtures")
+}
+
+fn load_f32_bin(name: &str) -> Vec<f32> {
+    let bytes = std::fs::read(fixtures_dir().join(name)).expect("fixture f32 binary");
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect()
+}
+
+struct FixtureData {
+    docs: Vec<SciDoc>,
+    doc_vecs: Vec<Vec<f64>>,
+    queries: Vec<String>,
+    query_vecs: Vec<Vec<f64>>,
+}
+
+fn load_fixture() -> FixtureData {
+    let meta_str = std::fs::read_to_string(fixtures_dir().join("scifact_mini_bge.json"))
+        .expect("fixture json");
+    let meta: FixtureMeta = serde_json::from_str(&meta_str).expect("valid json");
+    let docs_flat = load_f32_bin("scifact_mini_bge_docs.f32");
+    let queries_flat = load_f32_bin("scifact_mini_bge_queries.f32");
+    let dim = 384usize;
+
+    let docs = meta
+        .docs
+        .into_iter()
+        .map(|d| SciDoc {
+            id: d.id,
+            tenant: d.tenant,
+            score_rank: d.score_rank,
+            text: d.text,
+        })
+        .collect();
+    let doc_vecs = docs_flat
+        .chunks_exact(dim)
+        .map(|c| c.iter().map(|&x| x as f64).collect())
+        .collect();
+    let queries = meta.queries.into_iter().map(|q| q.text).collect();
+    let query_vecs = queries_flat
+        .chunks_exact(dim)
+        .map(|c| c.iter().map(|&x| x as f64).collect())
+        .collect();
+
+    FixtureData {
+        docs,
+        doc_vecs,
+        queries,
+        query_vecs,
+    }
+}
+
+#[derive(Clone)]
+struct FixtureTransport {
+    vectors: Arc<HashMap<String, Vec<f64>>>,
+}
+
+impl FixtureTransport {
+    fn from_fixture(data: &FixtureData) -> Self {
+        let mut map = HashMap::new();
+        for (doc, vec) in data.docs.iter().zip(&data.doc_vecs) {
+            map.insert(doc.text.clone(), vec.clone());
+        }
+        for (q, vec) in data.queries.iter().zip(&data.query_vecs) {
+            map.insert(q.clone(), vec.clone());
+        }
+        Self {
+            vectors: Arc::new(map),
+        }
+    }
+
+    fn into_model(self) -> DynModel<EmbeddingOp> {
+        Model::new(Local::<EmbeddingOp>::new("fixture-bge"), self).erase()
+    }
+}
+
+impl Transport<Local<EmbeddingOp>> for FixtureTransport {
+    fn send(&self, texts: Vec<String>, _exchange: Exchange) -> Opening<Step<EmbeddingOp>> {
+        let map = Arc::clone(&self.vectors);
+        Opening::new(async move {
+            let mut embeddings = Vec::with_capacity(texts.len());
+            for text in texts {
+                let vec = map.get(&text).cloned().ok_or_else(|| {
+                    ProviderError::Provider(format!("unknown fixture text: {text}"))
+                });
+                match vec {
+                    Ok(v) => embeddings.push(Embedding {
+                        document: text,
+                        vec: v,
+                    }),
+                    Err(e) => {
+                        return Ok(Opened::new(stream::iter([Err(e)])));
+                    }
+                }
+            }
+            Ok(Opened::new(stream::iter([Ok(Step::End(
+                EmbeddingResponse::new(embeddings),
+            ))])))
+        })
+    }
+}
+
+#[derive(Clone)]
+struct FailingTransport;
+
+impl Transport<Local<EmbeddingOp>> for FailingTransport {
+    fn send(&self, _texts: Vec<String>, _exchange: Exchange) -> Opening<Step<EmbeddingOp>> {
+        Opening::new(async move {
+            Ok(Opened::new(stream::iter([Err(ProviderError::Provider(
+                "simulated embedding transport failure".into(),
+            ))])))
+        })
+    }
+}
+
+fn cosine(a: &[f64], b: &[f64]) -> f64 {
+    let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let na: f64 = a.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let nb: f64 = b.iter().map(|x| x * x).sum::<f64>().sqrt();
+    dot / (na * nb)
+}
+
+fn brute_force_ids(
+    data: &FixtureData,
+    qi: usize,
+    k: usize,
+    keep: impl Fn(&SciDoc) -> bool,
+) -> Vec<String> {
+    let q = &data.query_vecs[qi];
+    let mut scored: Vec<(usize, f64)> = data
+        .docs
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| keep(d))
+        .map(|(i, _)| (i, cosine(q, &data.doc_vecs[i])))
+        .collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    scored
+        .into_iter()
+        .take(k)
+        .map(|(i, _)| data.docs[i].id.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn component_insert_top_n_top_n_ids_and_filters() {
+    let data = load_fixture();
+    let model = FixtureTransport::from_fixture(&data).into_model();
+    let store = UltrafineVectorStore::in_memory("rig_scifact", Metric::Cosine, model).unwrap();
+
+    // Empty insert is a clean no-op.
+    store.insert_documents::<SciDoc>(Vec::new()).await.unwrap();
+    assert!(store.store().is_empty());
+
+    let batch: Vec<(SciDoc, Vec<Embedding>)> = data
+        .docs
+        .iter()
+        .zip(&data.doc_vecs)
+        .map(|(doc, vec)| {
+            (
+                doc.clone(),
+                vec![Embedding {
+                    document: doc.text.clone(),
+                    vec: vec.clone(),
+                }],
+            )
+        })
+        .collect();
+    store.insert_documents(batch).await.unwrap();
+    assert_eq!(store.store().len(), data.docs.len());
+
+    // Exact Top-10 parity on top_n and top_n_ids across multiple queries.
+    for (qi, q_text) in data.queries.iter().enumerate().take(4) {
+        let req = VectorSearchRequest::builder()
+            .query(q_text)
+            .samples(10)
+            .build();
+        let docs = store.top_n::<SciDoc>(req.clone()).await.unwrap();
+        let ids = store.top_n_ids(req).await.unwrap();
+        let expected = brute_force_ids(&data, qi, 10, |_| true);
+        let got_docs: Vec<String> = docs.iter().map(|r| r.id.clone()).collect();
+        let got_ids: Vec<String> = ids.iter().map(|r| r.id.clone()).collect();
+        assert_eq!(got_docs, expected);
+        assert_eq!(got_ids, expected);
+        assert_eq!(docs[0].document.id, expected[0]);
+        for (d, id_r) in docs.iter().zip(&ids) {
+            assert!((d.score - id_r.score).abs() < 1e-12);
+        }
+    }
+
+    // SearchFilter (eq, gt, lt, and, or) + threshold filtering.
+    let filter = Filter::and(
+        Filter::eq("tenant", json!("alpha")),
+        Filter::or(
+            Filter::gt("score_rank", json!(40)),
+            Filter::lt("score_rank", json!(5)),
+        ),
+    );
+    let _ = rig_filter_to_expr(&filter);
+    let expected_filtered = brute_force_ids(&data, 0, 10, |d| {
+        d.tenant == "alpha" && (d.score_rank > 40 || d.score_rank < 5)
+    });
+    let filtered_req = VectorSearchRequest::builder()
+        .query(&data.queries[0])
+        .samples(10)
+        .filter(filter)
+        .build();
+    let filtered_res = store.top_n::<SciDoc>(filtered_req).await.unwrap();
+    assert_eq!(
+        filtered_res
+            .iter()
+            .map(|r| r.id.clone())
+            .collect::<Vec<_>>(),
+        expected_filtered
+    );
+
+    let threshold = filtered_res[0].score - 1e-6;
+    let thresh_req = VectorSearchRequest::builder()
+        .query(&data.queries[0])
+        .samples(10)
+        .threshold(threshold)
+        .build();
+    let thresh_res = store.top_n::<SciDoc>(thresh_req).await.unwrap();
+    assert!(!thresh_res.is_empty());
+    assert!(thresh_res.iter().all(|r| r.score >= threshold));
+}
+
+#[tokio::test]
+async fn component_blanket_tool_and_dynamic_retrieve_adapter() {
+    let data = load_fixture();
+    let model = FixtureTransport::from_fixture(&data).into_model();
+    let store = UltrafineVectorStore::in_memory("rig_tool", Metric::Cosine, model).unwrap();
+
+    let docs: Vec<(SciDoc, Vec<Embedding>)> = data
+        .docs
+        .iter()
+        .zip(&data.doc_vecs)
+        .take(16)
+        .map(|(doc, vec)| {
+            (
+                doc.clone(),
+                vec![Embedding {
+                    document: doc.text.clone(),
+                    vec: vec.clone(),
+                }],
+            )
+        })
+        .collect();
+    store.insert_documents(docs).await.unwrap();
+
+    // Blanket Tool impl: NAME == "search_vector_store".
+    assert_eq!(<UltrafineVectorStore as Tool>::NAME, "search_vector_store");
+    let tool_req = VectorSearchRequest::builder()
+        .query(&data.queries[0])
+        .samples(3)
+        .build();
+    let tool_out = Tool::call(&store, &mut ToolContext::default(), tool_req)
+        .await
+        .unwrap();
+    assert_eq!(tool_out.len(), 3);
+    assert!(tool_out[0].document.get("tenant").is_some());
+
+    // DynamicSearchFilter & RetrieveAdapter via serve_inline.
+    let dyn_req = VectorSearchRequest::builder()
+        .query(&data.queries[1])
+        .samples(5)
+        .filter(Filter::eq("tenant", json!("beta")))
+        .build();
+    let handler = ErasedHandler::new(RetrieveAdapter::new(store));
+    let outcome = serve_inline(
+        &handler,
+        EffectKind::Retrieve {
+            query: RetrieveQuery::TopN { req: dyn_req },
+        },
+    )
+    .await
+    .unwrap();
+    let Answered::Documents(RetrievedDocuments::Scored(results)) = outcome else {
+        panic!("expected RetrievedDocuments::Scored");
+    };
+    assert!(!results.is_empty());
+    assert!(results
+        .iter()
+        .all(|(_, _, doc)| doc.get("tenant") == Some(&json!("beta"))));
+}
+
+#[tokio::test]
+async fn component_multi_embedding_dedup_no_id_and_samples_range() {
+    let data = load_fixture();
+    let model = FixtureTransport::from_fixture(&data).into_model();
+    let store = UltrafineVectorStore::in_memory("rig_dedup", Metric::Cosine, model)
+        .unwrap()
+        .with_max_samples(10);
+
+    // One document with 3 embeddings (one query-aligned, two orthogonal/far), plus a second doc.
+    let close_doc = data.docs[0].clone();
+    let far_vec_a = data.doc_vecs[1].clone();
+    let far_vec_b = data.doc_vecs[2].clone();
+    store
+        .insert_documents(vec![
+            (
+                close_doc.clone(),
+                vec![
+                    Embedding {
+                        document: "chunk-far-1".into(),
+                        vec: far_vec_a,
+                    },
+                    Embedding {
+                        document: "chunk-close".into(),
+                        vec: data.query_vecs[0].clone(),
+                    },
+                    Embedding {
+                        document: "chunk-far-2".into(),
+                        vec: far_vec_b,
+                    },
+                ],
+            ),
+            (
+                data.docs[3].clone(),
+                vec![Embedding {
+                    document: data.docs[3].text.clone(),
+                    vec: data.doc_vecs[3].clone(),
+                }],
+            ),
+        ])
+        .await
+        .unwrap();
+
+    let req = VectorSearchRequest::builder()
+        .query(&data.queries[0])
+        .samples(5)
+        .build();
+    let hits = store.top_n::<SciDoc>(req).await.unwrap();
+    // Should deduplicate to 2 documents, with close_doc taking its max embedding (~1.0).
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].id, close_doc.id);
+    assert!(hits[0].score > 0.99);
+
+    // Re-inserting close_doc replaces its previous embeddings cleanly.
+    store
+        .insert_documents(vec![(
+            close_doc.clone(),
+            vec![Embedding {
+                document: "replaced".into(),
+                vec: data.doc_vecs[4].clone(),
+            }],
+        )])
+        .await
+        .unwrap();
+    assert_eq!(store.store().len(), 2);
+
+    // Document without an `"id"` field gets an auto-UUID doc_id.
+    let no_id_store = UltrafineVectorStore::in_memory(
+        "no_id",
+        Metric::Cosine,
+        FixtureTransport::from_fixture(&data).into_model(),
+    )
+    .unwrap();
+    no_id_store
+        .insert_documents(vec![(
+            NoIdDoc {
+                label: "auto".into(),
+                text: data.docs[0].text.clone(),
+            },
+            vec![Embedding {
+                document: "d".into(),
+                vec: data.doc_vecs[0].clone(),
+            }],
+        )])
+        .await
+        .unwrap();
+    let no_id_hits = no_id_store
+        .top_n::<NoIdDoc>(
+            VectorSearchRequest::builder()
+                .query(&data.queries[0])
+                .samples(1)
+                .build(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_id_hits.len(), 1);
+    assert_eq!(no_id_hits[0].document.label, "auto");
+    assert!(uuid::Uuid::parse_str(&no_id_hits[0].id).is_ok());
+
+    // SamplesOutOfRange error check on both top_n and top_n_ids.
+    let bad_req = VectorSearchRequest::builder()
+        .query(&data.queries[0])
+        .samples(11)
+        .build();
+    assert!(matches!(
+        store.top_n::<Value>(bad_req.clone()).await,
+        Err(VectorStoreError::SamplesOutOfRange {
+            requested: 11,
+            max: 10
+        })
+    ));
+    assert!(matches!(
+        store.top_n_ids(bad_req).await,
+        Err(VectorStoreError::SamplesOutOfRange {
+            requested: 11,
+            max: 10
+        })
+    ));
+}
+
+#[tokio::test]
+async fn component_l2_metric_and_persistence_roundtrip() {
+    let data = load_fixture();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("rig_persist");
+
+    let model = FixtureTransport::from_fixture(&data).into_model();
+    let store = UltrafineVectorStore::open_or_create(
+        "rig_l2",
+        &dir,
+        Metric::L2,
+        false,
+        false,
+        model.clone(),
+    )
+    .unwrap();
+
+    let batch: Vec<(SciDoc, Vec<Embedding>)> = data
+        .docs
+        .iter()
+        .zip(&data.doc_vecs)
+        .take(12)
+        .map(|(doc, vec)| {
+            (
+                doc.clone(),
+                vec![Embedding {
+                    document: doc.text.clone(),
+                    vec: vec.clone(),
+                }],
+            )
+        })
+        .collect();
+    store.insert_documents(batch).await.unwrap();
+    store.save(&dir).unwrap();
+
+    let reloaded = UltrafineVectorStore::load(&dir, true, false, model).unwrap();
+    let req = VectorSearchRequest::builder()
+        .query(&data.queries[0])
+        .samples(5)
+        .build();
+    let orig_ids = store.top_n_ids(req.clone()).await.unwrap();
+    let rel_ids = reloaded.top_n_ids(req).await.unwrap();
+    assert_eq!(orig_ids, rel_ids);
+    assert!(orig_ids.iter().all(|r| r.score > 0.0 && r.score <= 1.0));
+}
+
+#[tokio::test]
+async fn component_embedding_transport_error_propagation() {
+    let model = Model::new(Local::<EmbeddingOp>::new("failing"), FailingTransport).erase();
+    let store = UltrafineVectorStore::new(
+        Arc::new(VerifiedStore::new("err", None, Metric::Cosine, None, false, false).unwrap()),
+        model,
+    );
+    let req = VectorSearchRequest::builder()
+        .query("anything")
+        .samples(3)
+        .build();
+    assert!(matches!(
+        store.top_n::<Value>(req.clone()).await,
+        Err(VectorStoreError::EmbeddingError(_))
+    ));
+    assert!(matches!(
+        store.top_n_ids(req).await,
+        Err(VectorStoreError::EmbeddingError(_))
+    ));
+}
+
+#[cfg(feature = "real-embed")]
+#[tokio::test]
+async fn real_fastembed_rig_end_to_end() {
+    use rig_core::embeddings::EmbeddingsBuilder;
+    use rig_fastembed::{Fastembed, FastembedModel};
+
+    #[derive(Debug, Clone, Serialize, Deserialize, Embed)]
+    struct BioEntry {
+        id: String,
+        topic: String,
+        #[embed]
+        text: String,
+    }
+
+    let model = Fastembed::load(&FastembedModel::BGESmallENV15)
+        .unwrap()
+        .embedding(&FastembedModel::BGESmallENV15, None)
+        .unwrap()
+        .erase();
+
+    let entries = vec![
+        BioEntry {
+            id: "b0".into(),
+            topic: "immunology".into(),
+            text: "mRNA vaccines elicit strong neutralizing antibody responses against viral spike proteins.".into(),
+        },
+        BioEntry {
+            id: "b1".into(),
+            topic: "cardio".into(),
+            text: "Statins reduce LDL cholesterol synthesis by inhibiting HMG-CoA reductase.".into(),
+        },
+        BioEntry {
+            id: "b2".into(),
+            topic: "marine".into(),
+            text: "Deep ocean hydrothermal vents support chemosynthetic archaeal ecosystems.".into(),
+        },
+    ];
+
+    let embedded = EmbeddingsBuilder::new(model.clone())
+        .documents(entries)
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let store = UltrafineVectorStore::in_memory("real_rig", Metric::Cosine, model).unwrap();
+    store.insert_documents(embedded).await.unwrap();
+
+    let req = VectorSearchRequest::builder()
+        .query("How do statins lower cholesterol?")
+        .samples(2)
+        .filter(Filter::eq("topic", json!("cardio")))
+        .build();
+    let hits = store.top_n::<BioEntry>(req).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "b1");
+    assert!(hits[0].document.text.contains("HMG-CoA reductase"));
+}

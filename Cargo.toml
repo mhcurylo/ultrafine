@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["rust", "xtask"]
+members = ["rust", "crates/rig-ultrafine", "xtask"]
 
 [profile.release]
 opt-level = 3
