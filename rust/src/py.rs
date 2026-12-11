@@ -163,9 +163,8 @@ fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     }
     if let Ok(f) = obj.downcast::<PyFloat>() {
         let v = f.value();
-        let n = Number::from_f64(v).ok_or_else(|| {
-            value_err("non-finite float (NaN/Inf) not allowed in JSON payload")
-        })?;
+        let n = Number::from_f64(v)
+            .ok_or_else(|| value_err("non-finite float (NaN/Inf) not allowed in JSON payload"))?;
         return Ok(Value::Number(n));
     }
     if let Ok(s) = obj.downcast::<PyString>() {
@@ -390,9 +389,7 @@ impl PyVerifiedIndex {
             return Err(value_err("embedding dim must be >= 1"));
         }
         let slice = embeddings.as_slice().map_err(|_| {
-            value_err(
-                "embeddings must be a C-contiguous float32 array (use np.ascontiguousarray)",
-            )
+            value_err("embeddings must be a C-contiguous float32 array (use np.ascontiguousarray)")
         })?;
 
         let inner = py
@@ -500,9 +497,9 @@ impl PyVerifiedIndex {
                 self.inner.dim()
             )));
         }
-        let q_slice = queries.as_slice().map_err(|_| {
-            value_err("queries must be a C-contiguous float32 2D array")
-        })?;
+        let q_slice = queries
+            .as_slice()
+            .map_err(|_| value_err("queries must be a C-contiguous float32 2D array"))?;
         let eff_k = k.min(self.inner.len());
 
         let (all_idx, all_scores, certs) = py
@@ -552,9 +549,9 @@ impl PyVerifiedIndex {
         let q_slice = query
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
-        let ids_i64 = allowed_ids.as_slice().map_err(|_| {
-            value_err("allowed_ids must be a contiguous 1D int64 array")
-        })?;
+        let ids_i64 = allowed_ids
+            .as_slice()
+            .map_err(|_| value_err("allowed_ids must be a contiguous 1D int64 array"))?;
         let n_docs = self.inner.len();
         let mut ids_usize = Vec::with_capacity(ids_i64.len());
         for &id in ids_i64 {
