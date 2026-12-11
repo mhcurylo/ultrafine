@@ -1,0 +1,136 @@
+name: Benchmarks
+
+on:
+  pull_request:
+    paths:
+      - 'rust/**'
+      - 'crates/**'
+      - 'bench/ci_smoke_bench.py'
+      - '.github/workflows/bench.yml'
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: 'Benchmark tier to execute'
+        required: true
+        default: '100k'
+        type: choice
+        options:
+          - smoke
+          - 100k
+          - 1M
+
+concurrency:
+  group: bench-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Tier 1: Fast (~2 min), zero-network PR gate asserting deterministic invariants
+  pr-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install uv & build ultrafine-vec release wheel
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          uv venv --python 3.12 .venv-bench-smoke
+          uv pip install --python .venv-bench-smoke/bin/python maturin numpy
+          VIRTUAL_ENV="$PWD/.venv-bench-smoke" .venv-bench-smoke/bin/maturin develop --uv --release --manifest-path rust/Cargo.toml
+
+      - name: Run Python Tier-1 CI Smoke Benchmark
+        run: |
+          .venv-bench-smoke/bin/python bench/ci_smoke_bench.py \
+            --out bench/cache/ci_smoke_results.json \
+            --summary bench/cache/ci_smoke_summary.md
+          cat bench/cache/ci_smoke_summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run Rig Tier-1 CI Smoke Benchmark
+        run: |
+          cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory -- \
+            --ci-smoke --out bench/cache/v2_integration_rig_smoke.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-smoke-benchmarks
+          path: |
+            bench/cache/ci_smoke_results.json
+            bench/cache/ci_smoke_summary.md
+            bench/cache/v2_integration_rig_smoke.json
+
+  # Tier 2 / Tier 3: Nightly 100k competitor suite or manual 1M/500K run
+  full-suite:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.scale != 'smoke')
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache benchmark dataset artifacts
+        uses: actions/cache@v4
+        with:
+          path: bench/cache
+          key: bench-datasets-${{ inputs.scale || '100k' }}-v2
+
+      - name: Setup isolated bench/.venv-integrations
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv venv --python 3.12 bench/.venv-integrations
+          uv pip install --python bench/.venv-integrations/bin/python \
+            maturin numpy h5py pyarrow huggingface_hub psutil matplotlib pytest \
+            faiss-cpu usearch hnswlib chromadb qdrant-client lancedb sqlite-vec \
+            langchain-core langchain-community langchain-chroma langchain-qdrant langchain-tests \
+            llama-index-core llama-index-vector-stores-faiss llama-index-vector-stores-chroma \
+            llama-index-vector-stores-qdrant mem0ai
+          VIRTUAL_ENV="$PWD/bench/.venv-integrations" bench/.venv-integrations/bin/maturin develop --uv --release --manifest-path rust/Cargo.toml
+
+      - name: Fetch cached BEIR & high-dim datasets
+        run: |
+          bench/.venv-integrations/bin/python bench/embed_beir.py --dataset scifact || true
+          bench/.venv-integrations/bin/python bench/embed_beir.py --dataset nfcorpus || true
+          bench/.venv-integrations/bin/python bench/fetch_highdim.py
+          if [ "${{ inputs.scale }}" = "1M" ]; then
+            bench/.venv-integrations/bin/python bench/fetch_datasets_v2.py
+          fi
+
+      - name: Download native Qdrant binary for apples-to-apples server baseline
+        run: |
+          if [ ! -x bench/cache/bin/qdrant ]; then
+            mkdir -p bench/cache/bin
+            if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+              QDRANT_TAR="qdrant-aarch64-apple-darwin.tar.gz"
+            else
+              QDRANT_TAR="qdrant-x86_64-unknown-linux-gnu.tar.gz"
+            fi
+            curl -sL "https://github.com/qdrant/qdrant/releases/download/v1.13.4/${QDRANT_TAR}" \
+              | tar -xz -C bench/cache/bin
+          fi
+
+      - name: Run Standalone & Integration Suites
+        run: |
+          if [ "${{ inputs.scale }}" = "1M" ]; then
+            bench/.venv-integrations/bin/python bench/bench_standalone_pareto.py
+          else
+            bench/.venv-integrations/bin/python bench/bench_standalone_pareto.py --skip-1m
+          fi
+          bench/.venv-integrations/bin/python bench/bench_standalone_systems.py
+          bench/.venv-integrations/bin/python bench/bench_integrations_langchain.py
+          bench/.venv-integrations/bin/python bench/bench_integrations_llamaindex.py
+          bench/.venv-integrations/bin/python bench/bench_integrations_mem0.py
+          cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory
+          bench/.venv-integrations/bin/python bench/plot_presentation.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-benchmark-results-${{ inputs.scale || '100k' }}
+          path: |
+            bench/cache/v2_*.json
+            bench/docs/charts/*.png

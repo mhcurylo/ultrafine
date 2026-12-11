@@ -14,14 +14,22 @@
 
 ## Headline Performance & Verified Parity (Apple M5, 10 cores, 16 GB RAM)
 
-| Workload (`k = 10`) | `ultrafine-vec` (10T / 1T) | FAISS `IndexFlatIP` (10T / 1T) | FAISS `SQ8 + 3×` (10T / 1T) | Qdrant `exact` / `HNSW+INT8` | `sqlite-vec` / LanceDB |
+Full v0.2 standalone Pareto curves, systems stress tests, consumer integrations, `divan` microbenchmarks, and `proptest`/Lean verification details are in [bench/results.md](bench/results.md) (charts in [bench/docs/charts/](bench/docs/charts/)).
+
+| Workload (`k = 10`, real embeddings) | `ultrafine` (`10T / 1T`) | FAISS `IndexFlat` (`10T`) | FAISS `SQ8 + 3×` (`10T`) | Qdrant `HNSW+INT8 (3×)` / `exact` | USearch / `hnswlib` (`efS=64`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **BEIR `scifact`** (5,183 × 384d) | **0.068 ms/q** (1T, 2.3 MB RAM, **13.4** reads) | 0.092 ms/q (8.0 MB) | 0.210 ms/q (30 reads) | 0.268 / 0.260 ms/q | 1.20 / 0.94 ms/q |
-| **100k × 384d** (`bge-small` pert.) | **0.56 / 1.25 ms/q** (43.6 MB RAM, **13.8** reads) | 1.48 / 2.31 ms/q (154 MB) | 3.73 / 4.08 ms/q (30 reads) | — | 22.18 ms/q (`sqlite`) |
-| **100k × 768d** (real arXiv InstructorXL) | **0.89 / 2.25 ms/q** (86.8 MB RAM, **26.2** reads) | 2.79 / 4.69 ms/q (307 MB) | 7.50 / 7.43 ms/q (30 reads) | 3.94 / **0.46** ms/q *(ANN)* | 25.36 ms/q (`LanceDB Flat`) |
-| **100k × 1536d** (real DBpedia OpenAI-3) | **1.58 / 4.48 ms/q** (173.2 MB RAM, **5.7** reads) | 5.03 / 9.44 ms/q (614 MB) | 14.96 / 15.11 ms/q (30 reads) | — | — |
-| **100k × 768d filtered (1%)** | **0.033 ms/q** (**30,746 QPS**, **100% Exact**) | 0.206 ms/q *(HNSW: 56–74% Rec)* | — | 0.281 / 0.258 ms/q | 23.57 ms/q (`LanceDB Flat`) |
-| **1M × 384d** (`bge-small` pert.) | **4.71 / 12.52 ms/q** (436 MB RAM, **12.6** reads) | 12.08 / 23.53 ms/q (1,536 MB) | 37.00 / 36.99 ms/q (30 reads) | — | — |
+| **BEIR `scifact`** (`5,183 × 384d`) | **0.067 ms/q** (`1T`, 2.3 MB, **13.4** reads, `100%` ExRef) | 0.092 ms/q (8.0 MB) | 0.211 ms/q | 0.256 / 0.260 ms/q | 0.169 (`89%`) / 0.145 ms/q (`94%`) |
+| **arXiv `100k × 768d`** (`Cosine`) | **0.858 / 2.421 ms/q** (86.8 MB, **26.2** reads, **`100%` ExFP**) | 2.687 ms/q (307.2 MB) | 7.496 ms/q | 0.513 (`99%`) / 4.178 ms/q | 0.801 (`92%`) / 0.876 ms/q (`89%`) |
+| **DBpedia `100k × 1536d`** (`Cosine`) | **1.672 / 4.992 ms/q** (173.2 MB, **5.7** reads, **`100%` ExFP**) | 4.986 ms/q (614.4 MB) | 16.056 ms/q | 1.146 (`100%`) / 8.350 ms/q | 1.797 (`87%`) / 2.044 ms/q (`89%`) |
+| **SIFT `1M × 128d`** (`L2`, Store) | **6.046 / 7.946 ms/q** (156.0 MB, **14.1** reads, `99.82%` Rec) | 9.302 ms/q (512.0 MB) | 9.154 ms/q *(raw 85.4%)* | 0.483 (`98.2%`) / — | — |
+| **DBpedia `500k × 1536d`** (`Cosine`) | **7.409 / 22.335 ms/q** (866.0 MB, **5.6** reads, `99.5%` ExFP) | 23.809 ms/q (3,072 MB) | 74.204 ms/q (`99.5%`) | 3.360 (`95.0%`) / — | 1.545 (`81.5%`) / 1.615 ms/q (`87.0%`) |
+| **arXiv `1M × 768d`** (`Cosine`) | **13.482 / 26.418 ms/q** (868.0 MB, **31.7** reads, `99.5%` ExFP) | 25.876 ms/q (3,072 MB) | 77.798 ms/q (`98.5%`) | 3.152 (`96.5%`) / — | 0.901 (`82.0%`) / 0.853 ms/q (`83.0%`) |
+| **`100k × 768d` filtered (`1%`)** | **1.173 ms/q** (`1T` Store, **`99.8%` Rec**) | 0.043 ms/q (`Flat`) | 0.704 ms/q *(`HNSW`: **`56.1%`**)* | 0.457 / 0.414 ms/q (`100%`) | Chroma `181.1 ms` / LanceDB `Flat 27.1 ms` |
+
+> **Verification & Microbenchmarks:** Zero-axiom **Lean 4** proofs (`87` symbols, `21` self-tests) + `proptest` mathematical invariants (`7` suites across arbitrary dims & extreme inputs) + `divan` microbenchmarks (**5.65×–6.76×** SIMD speedup) + `llvm-cov` (**98.95%** Rust / **100%** Python line & branch) + `x86_64` AVX-512BW/AVX2 tiered runtime dispatch (`0` clippy warnings).
+>
+> **Framework Head-to-Head (`v0.2` real clients, zero mocks):** **LangChain** `50k × 768d` (`0.921 ms` 1%-filtered `100%` Rec vs FAISS `2.0%` Rec; `0.568 ms` native MMR vs InMemory `491.95 ms`); **LlamaIndex** (`20×–93×` faster 14-op filters; `219 ms` vs `66,682 ms` `50k` cold start); **Mem0** (`7,533 ops/s` 8T concurrent churn, `0` errors); **Rig** (`348.9 µs` vs `12,748.8 µs` brute force at `50k × 384d`, **6.92×** smaller vector RAM).
+
 
 ### BEIR End-to-End Parity (`bench/run_beir_parity.py`, `BAAI/bge-small-en-v1.5`)
 - **`scifact` (`N = 5,183`, `Q = 300`):** **100.00%** Top-10 fidelity vs `INT16-ref` for both `VerifiedIndex` and `VerifiedStore`, **0** false-safe certificates, **99.64%** pruning/read savings (`NDCG@10 = 0.7129`, `Recall@10 = 0.8362`, `P@1 = 0.6067`).

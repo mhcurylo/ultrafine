@@ -1,0 +1,767 @@
+#!/usr/bin/env python3
+"""Standalone Benchmark A (§2.1): Quantized Exactness vs Speed/RAM Pareto Frontier.
+
+Apples-to-apples comparison matching upstream benchmark conventions:
+  - BEIR `scifact` (5,183 x 384d, Cosine, 300q, BEIR qrel NDCG@10)
+  - SIFT-1M (`sift-128-euclidean.hdf5`, 1,000,000 x 128d, L2, 500q, official ground truth)
+  - arXiv InstructorXL (`100k` & `1M` x 768d, Cosine, VectorDBBench Performance768D1M scale)
+  - DBpedia OpenAI-3-large (`100k` & `500k` x 1536d, Cosine, VectorDBBench Performance1536D500K scale)
+
+Engines compared sequentially (with explicit memory cleanup between runs):
+  - `ultrafine_vec.VerifiedIndex` (`ordered=False` & `ordered=True`, 1T & 10T, mmap)
+  - `ultrafine_vec.VerifiedStore` (`cosine` / `l2` / `dot`, 1T & 10T, mmap)
+  - `FAISS IndexFlatIP` / `IndexFlatL2` (FP32 exact baseline, 1T & 10T)
+  - `FAISS IndexScalarQuantizer(QT_8bit)` raw & +3x/+5x FP32 rescore
+  - `USearch` (`f32` and `i8` HNSW, `ef_search` in {16, 64, 128}) + exact scan
+  - `hnswlib` (`M=32, ef_construction=128, ef_search` in {16, 64, 128})
+  - `Qdrant 1.20.3` native Rust binary over localhost gRPC (`exact=True`, `HNSW+INT8` `rescore=False` & `rescore=True oversampling=3.0`)
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+from typing import Any
+
+import faiss
+import h5py
+import hnswlib
+import numpy as np
+import psutil
+from qdrant_client import QdrantClient, models
+from usearch.index import Index as UsearchIndex
+from usearch.index import MetricKind, ScalarKind
+from usearch.index import search as usearch_search
+
+from ultrafine_vec import VerifiedIndex, VerifiedStore
+
+
+BENCH_DIR = Path(__file__).resolve().parent
+CACHE_DIR = BENCH_DIR / "cache"
+QDRANT_BIN = CACHE_DIR / "bin" / "qdrant"
+QDRANT_HTTP_PORT = 16333
+QDRANT_GRPC_PORT = 16334
+PROC = psutil.Process(os.getpid())
+MT_THREADS = os.cpu_count() or 1
+MT_LABEL = f"{MT_THREADS}T"
+
+
+def rss_mb() -> float:
+    return PROC.memory_info().rss / 1e6
+
+
+def latency_stats(latencies_ms: list[float]) -> dict[str, float]:
+    arr = np.asarray(latencies_ms, dtype=np.float64)
+    mean_ms = float(arr.mean())
+    return {
+        "mean_ms": mean_ms,
+        "p50_ms": float(np.percentile(arr, 50)),
+        "p95_ms": float(np.percentile(arr, 95)),
+        "p99_ms": float(np.percentile(arr, 99)),
+        "qps": 1000.0 / mean_ms if mean_ms > 0 else 0.0,
+    }
+
+
+def eval_predictions(
+    preds: list[list[int]],
+    gt_fp32_ranked: list[list[int]],
+    gt_ref_sets: list[set[int]],
+    k: int,
+) -> dict[str, float]:
+    n_q = len(preds)
+    rec_fp = 0.0
+    ex_fp = 0
+    rec_ref = 0.0
+    ex_ref = 0
+    ndcg_sum = 0.0
+    idcg = sum(1.0 / np.log2(i + 2.0) for i in range(k))
+
+    for pred, gfp_list, gref_set in zip(preds, gt_fp32_ranked, gt_ref_sets):
+        p_k = pred[:k]
+        ps = set(p_k)
+        gfp_set = set(gfp_list[:k])
+        rec_fp += len(ps & gfp_set) / k
+        if ps == gfp_set:
+            ex_fp += 1
+        rec_ref += len(ps & gref_set) / k
+        if ps == gref_set:
+            ex_ref += 1
+        dcg = sum(1.0 / np.log2(rank + 2.0) for rank, doc_id in enumerate(p_k) if doc_id in gfp_set)
+        ndcg_sum += dcg / idcg if idcg > 0 else 0.0
+
+    return {
+        "recall_fp32": rec_fp / n_q,
+        "exact_set_fp32": ex_fp / n_q,
+        "recall_ref": rec_ref / n_q,
+        "exact_set_ref": ex_ref / n_q,
+        "ndcg_fp32": ndcg_sum / n_q,
+    }
+
+
+def load_beir_qrels(qrels_path: Path) -> dict[str, dict[str, int]]:
+    qrels: dict[str, dict[str, int]] = {}
+    with qrels_path.open("r", encoding="utf-8") as f:
+        _ = f.readline()
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 3:
+                continue
+            qid, did, score = parts[0], parts[1], int(float(parts[2]))
+            if score > 0:
+                qrels.setdefault(qid, {})[did] = score
+    return qrels
+
+
+def compute_beir_ndcg10(
+    preds: list[list[int]],
+    doc_ids: list[str],
+    query_ids: list[str],
+    qrels: dict[str, dict[str, int]],
+    k: int = 10,
+) -> float:
+    ndcgs: list[float] = []
+    for qid, pred in zip(query_ids, preds):
+        rel_map = qrels.get(qid)
+        if not rel_map:
+            continue
+        gains = [rel_map.get(doc_ids[idx], 0) if 0 <= idx < len(doc_ids) else 0 for idx in pred[:k]]
+        ideal = sorted(rel_map.values(), reverse=True)[:k]
+        dcg = sum((2.0**g - 1.0) / np.log2(i + 2.0) for i, g in enumerate(gains) if g > 0)
+        idcg = sum((2.0**g - 1.0) / np.log2(i + 2.0) for i, g in enumerate(ideal) if g > 0)
+        ndcgs.append(dcg / idcg if idcg > 0 else 0.0)
+    return float(np.mean(ndcgs)) if ndcgs else 0.0
+
+
+def compute_gt_cosine(
+    D: np.ndarray, Q: np.ndarray, uf: VerifiedIndex, k: int
+) -> tuple[list[list[int]], list[set[int]]]:
+    n_d = D.shape[0]
+    n_q = Q.shape[0]
+    # Exact FP32 in chunks to keep memory bounded even at 1M x 768d
+    scores = np.empty((n_q, n_d), dtype=np.float32)
+    for start in range(0, n_d, 100_000):
+        end = min(n_d, start + 100_000)
+        scores[:, start:end] = Q @ D[start:end].T
+    gt_fp_ranked: list[list[int]] = []
+    for qi in range(n_q):
+        row = scores[qi]
+        top = np.argpartition(row, -k)[-k:]
+        top = top[np.argsort(-row[top])]
+        gt_fp_ranked.append([int(x) for x in top.tolist()])
+    del scores
+
+    gt_ref_sets: list[set[int]] = []
+    for qi in range(n_q):
+        ref_i, _ = uf.exact_brute_force(Q[qi], k=k)
+        gt_ref_sets.append(set(int(x) for x in ref_i.tolist()))
+    return gt_fp_ranked, gt_ref_sets
+
+
+def rescore_candidates_fp32(
+    D: np.ndarray, q: np.ndarray, cand_ids: np.ndarray, k: int, metric: str
+) -> list[int]:
+    valid = cand_ids[cand_ids >= 0]
+    if valid.size == 0:
+        return []
+    sub = D[valid]
+    if metric == "cosine":
+        sc = sub @ q
+        take = min(k, valid.size)
+        top_local = np.argpartition(sc, -take)[-take:]
+        top_local = top_local[np.argsort(-sc[top_local])]
+    else:
+        diff = sub - q
+        dist = np.einsum("ij,ij->i", diff, diff)
+        take = min(k, valid.size)
+        top_local = np.argpartition(dist, take - 1)[:take]
+        top_local = top_local[np.argsort(dist[top_local])]
+    return [int(valid[j]) for j in top_local.tolist()]
+
+
+def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient, dict[str, float]]:
+    if not QDRANT_BIN.exists():
+        raise FileNotFoundError(f"Qdrant binary not found at {QDRANT_BIN}")
+    env = os.environ.copy()
+    env["QDRANT__STORAGE__STORAGE_PATH"] = str(storage_dir)
+    env["QDRANT__SERVICE__HTTP_PORT"] = str(QDRANT_HTTP_PORT)
+    env["QDRANT__SERVICE__GRPC_PORT"] = str(QDRANT_GRPC_PORT)
+    env["QDRANT__TELEMETRY_DISABLED"] = "true"
+    proc = subprocess.Popen(
+        [str(QDRANT_BIN)],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    client = QdrantClient(
+        host="127.0.0.1",
+        port=QDRANT_HTTP_PORT,
+        grpc_port=QDRANT_GRPC_PORT,
+        prefer_grpc=True,
+        timeout=180,
+    )
+    deadline = time.perf_counter() + 30.0
+    while time.perf_counter() < deadline:
+        try:
+            client.get_collections()
+            break
+        except Exception:
+            time.sleep(0.1)
+    else:
+        proc.terminate()
+        raise RuntimeError("Qdrant failed to start within 30s")
+
+    for _ in range(5):
+        client.get_collections()
+    pings: list[float] = []
+    for _ in range(50):
+        t0 = time.perf_counter()
+        client.get_collections()
+        pings.append((time.perf_counter() - t0) * 1000.0)
+    return proc, client, {
+        "grpc_ping_mean_ms": float(np.mean(pings)),
+        "grpc_ping_median_ms": float(np.median(pings)),
+    }
+
+
+def wait_qdrant_green(client: QdrantClient, col_name: str) -> None:
+    while True:
+        if client.get_collection(col_name).status == models.CollectionStatus.GREEN:
+            return
+        time.sleep(0.05)
+
+
+def run_dataset_suite(
+    name: str,
+    D: np.ndarray,
+    Q: np.ndarray,
+    metric: str,  # "cosine" or "l2"
+    k: int,
+    tmp_dir: Path,
+    qdrant_client: QdrantClient | None,
+    qdrant_rss_fn=None,
+    gt_fp_override: list[list[int]] | None = None,
+    beir_info: tuple[list[str], list[str], dict[str, dict[str, int]]] | None = None,
+    run_qdrant: bool = True,
+    run_usearch_exact: bool = False,
+) -> list[dict[str, Any]]:
+    n_d, dim = D.shape
+    n_q = Q.shape[0]
+    rows: list[dict[str, Any]] = []
+    print(f"\n==================== {name} (N={n_d:,} x {dim}d, metric={metric}, Q={n_q}, k={k}) ====================")
+
+    def record(
+        engine: str,
+        threads: str,
+        ram_mb: float,
+        footprint_kind: str,
+        build_s: float,
+        lat_ms: list[float],
+        preds: list[list[int]],
+        exact_reads: float,
+        guarantee: str,
+    ) -> None:
+        st = latency_stats(lat_ms)
+        ev = eval_predictions(preds, gt_fp_ranked, gt_ref_sets, k)
+        row: dict[str, Any] = {
+            "suite": name,
+            "n_docs": n_d,
+            "dim": dim,
+            "metric": metric,
+            "n_queries": n_q,
+            "k": k,
+            "engine": engine,
+            "threads": threads,
+            "ram_mb": ram_mb,
+            "footprint_kind": footprint_kind,
+            "build_s": build_s,
+            **st,
+            **ev,
+            "exact_reads": exact_reads,
+            "guarantee": guarantee,
+        }
+        if beir_info is not None:
+            doc_ids, query_ids, qrels = beir_info
+            row["beir_ndcg10"] = compute_beir_ndcg10(preds, doc_ids, query_ids, qrels, k)
+        rows.append(row)
+        beir_str = f" | qrel_nDCG={row['beir_ndcg10']:.4f}" if "beir_ndcg10" in row else ""
+        print(
+            f"  {engine:40s} | {threads:3s} | {footprint_kind:4s}={ram_mb:7.1f}MB | "
+            f"bld={build_s:5.2f}s | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms "
+            f"({st['qps']:6.0f} QPS) | Rec={100*ev['recall_fp32']:6.2f}% "
+            f"ExSet={100*ev['exact_set_fp32']:6.2f}% (ref {100*ev['exact_set_ref']:6.2f}%){beir_str} | "
+            f"reads={exact_reads:7.1f}"
+        )
+
+    # --- 1. ultrafine_vec ---
+    if metric == "cosine":
+        mmap_path = tmp_dir / f"{name}_uf.bin"
+        t0 = time.perf_counter()
+        uf_idx = VerifiedIndex.from_numpy(D, mmap_path=str(mmap_path))
+        uf_build = time.perf_counter() - t0
+        uf_ram_mb = uf_idx.quantized_ram_bytes / 1e6
+
+        gt_fp_ranked, gt_ref_sets = (
+            (gt_fp_override, []) if gt_fp_override is not None else compute_gt_cosine(D, Q, uf_idx, k)
+        )
+        if gt_fp_override is not None:
+            for qi in range(n_q):
+                ref_i, _ = uf_idx.exact_brute_force(Q[qi], k=k)
+                gt_ref_sets.append(set(int(x) for x in ref_i.tolist()))
+
+        for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
+            for ordered, tag in [(False, "set"), (True, "ord")]:
+                _ = uf_idx.search(Q[0], k=k, ordered=ordered, parallel=par)
+                lats: list[float] = []
+                preds: list[list[int]] = []
+                reads: list[int] = []
+                for qi in range(n_q):
+                    t0 = time.perf_counter()
+                    ids_arr, _, cert = uf_idx.search(Q[qi], k=k, ordered=ordered, parallel=par)
+                    lats.append((time.perf_counter() - t0) * 1000.0)
+                    preds.append(ids_arr.tolist())
+                    reads.append(cert.exact_reads_performed)
+                record(
+                    f"ultrafine VerifiedIndex ({tag}, mmap)",
+                    t_lbl,
+                    uf_ram_mb,
+                    "RAM",
+                    uf_build,
+                    lats,
+                    preds,
+                    float(np.mean(reads)),
+                    "YES (Lean 0-ax)",
+                )
+        del uf_idx
+        gc.collect()
+
+        # Also benchmark VerifiedStore on scifact & 100k
+        if n_d <= 100_000:
+            store_dir = tmp_dir / f"{name}_uf_store"
+            t0 = time.perf_counter()
+            store = VerifiedStore(name=name, dim=dim, metric="cosine")
+            for start in range(0, n_d, 25_000):
+                end = min(n_d, start + 25_000)
+                store.upsert(D[start:end], ids=[str(i) for i in range(start, end)])
+            store.save(str(store_dir))
+            del store
+            store = VerifiedStore.load(str(store_dir), mmap=True)
+            st_build = time.perf_counter() - t0
+            for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(True, MT_LABEL)]):
+                _ = store.search(Q[0], k=k, ordered=False, parallel=par)
+                lats = []
+                preds = []
+                reads = []
+                for qi in range(n_q):
+                    t0 = time.perf_counter()
+                    hits, cert = store.search(Q[qi], k=k, ordered=False, parallel=par)
+                    lats.append((time.perf_counter() - t0) * 1000.0)
+                    preds.append([int(h["id"]) for h in hits])
+                    reads.append(cert.exact_reads_performed)
+                record(
+                    "ultrafine VerifiedStore (cosine, mmap)",
+                    t_lbl,
+                    uf_ram_mb,
+                    "RAM",
+                    st_build,
+                    lats,
+                    preds,
+                    float(np.mean(reads)),
+                    "YES (Lean 0-ax)",
+                )
+            del store
+            shutil.rmtree(store_dir, ignore_errors=True)
+            gc.collect()
+    else:
+        # L2 (SIFT-1M): VerifiedStore(metric="l2", mmap=True)
+        assert gt_fp_override is not None
+        gt_fp_ranked = gt_fp_override
+        gt_ref_sets = [set(g[:k]) for g in gt_fp_ranked]
+
+        store_dir = tmp_dir / f"{name}_uf_l2_store"
+        rss_before = rss_mb()
+        t0 = time.perf_counter()
+        store = VerifiedStore(name=name, dim=dim, metric="l2")
+        for start in range(0, n_d, 50_000):
+            end = min(n_d, start + 50_000)
+            store.upsert(D[start:end], ids=[str(i) for i in range(start, end)])
+        store.save(str(store_dir))
+        del store
+        gc.collect()
+        store = VerifiedStore.load(str(store_dir), mmap=True)
+        st_build = time.perf_counter() - t0
+        # Quantized index bytes = n_d * (padded_dim + 4*n_blocks + 4), plus 8B doc_norm
+        padded_dim = ((dim + 31) // 32) * 32
+        n_blocks = padded_dim // 32
+        uf_l2_ram_mb = n_d * (padded_dim + 4 * n_blocks + 4 + 8) / 1e6
+
+        for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
+            _ = store.search(Q[0], k=k, ordered=False, parallel=par)
+            lats = []
+            preds = []
+            reads = []
+            for qi in range(n_q):
+                t0 = time.perf_counter()
+                hits, cert = store.search(Q[qi], k=k, ordered=False, parallel=par)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([int(h["id"]) for h in hits])
+                reads.append(cert.exact_reads_performed)
+            record(
+                "ultrafine VerifiedStore (l2, mmap)",
+                t_lbl,
+                uf_l2_ram_mb,
+                "RAM",
+                st_build,
+                lats,
+                preds,
+                float(np.mean(reads)),
+                "YES (Lean 0-ax)",
+            )
+        del store
+        shutil.rmtree(store_dir, ignore_errors=True)
+        gc.collect()
+
+    # --- 2. FAISS IndexFlat (FP32 exact) ---
+    faiss_metric = faiss.METRIC_INNER_PRODUCT if metric == "cosine" else faiss.METRIC_L2
+    t0 = time.perf_counter()
+    f_flat = faiss.IndexFlatIP(dim) if metric == "cosine" else faiss.IndexFlatL2(dim)
+    f_flat.add(D)
+    ff_build = time.perf_counter() - t0
+    ff_ram = D.nbytes / 1e6
+    for n_t in ([1] if n_d < 8192 else [1, MT_THREADS]):
+        faiss.omp_set_num_threads(n_t)
+        _ = f_flat.search(Q[0:1], k)
+        lats = []
+        preds = []
+        for qi in range(n_q):
+            t0 = time.perf_counter()
+            _, ids = f_flat.search(Q[qi : qi + 1], k)
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            preds.append([int(x) for x in ids[0].tolist()])
+        record(
+            f"FAISS IndexFlat{'IP' if metric == 'cosine' else 'L2'} (FP32)",
+            f"{n_t}T",
+            ff_ram,
+            "RAM",
+            ff_build,
+            lats,
+            preds,
+            float(n_d),
+            "Exact FP32",
+        )
+    del f_flat
+    gc.collect()
+
+    # --- 3. FAISS IndexScalarQuantizer(QT_8bit) ---
+    faiss.omp_set_num_threads(MT_THREADS)
+    t0 = time.perf_counter()
+    f_sq8 = faiss.IndexScalarQuantizer(dim, faiss.ScalarQuantizer.QT_8bit, faiss_metric)
+    f_sq8.train(D)
+    f_sq8.add(D)
+    sq_build = time.perf_counter() - t0
+    sq_ram = (n_d * dim) / 1e6
+
+    for n_t in ([1] if n_d < 8192 else [1, MT_THREADS]):
+        faiss.omp_set_num_threads(n_t)
+        _ = f_sq8.search(Q[0:1], k)
+        lats = []
+        preds = []
+        for qi in range(n_q):
+            t0 = time.perf_counter()
+            _, ids = f_sq8.search(Q[qi : qi + 1], k)
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            preds.append([int(x) for x in ids[0].tolist()])
+        record("FAISS SQ8 (raw INT8)", f"{n_t}T", sq_ram, "RAM", sq_build, lats, preds, 0.0, "No")
+
+        for mult in (3, 5):
+            cand_k = min(n_d, k * mult)
+            _ = f_sq8.search(Q[0:1], cand_k)
+            lats = []
+            preds = []
+            for qi in range(n_q):
+                t0 = time.perf_counter()
+                _, ids = f_sq8.search(Q[qi : qi + 1], cand_k)
+                res = rescore_candidates_fp32(D, Q[qi], ids[0], k, metric)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append(res)
+            record(
+                f"FAISS SQ8 + {mult}x rescore (top-{cand_k})",
+                f"{n_t}T",
+                sq_ram,
+                "RAM",
+                sq_build,
+                lats,
+                preds,
+                float(cand_k),
+                "No (heuristic)",
+            )
+    del f_sq8
+    gc.collect()
+
+    # --- 4. USearch exact (small/medium) & HNSW f32/i8 ---
+    us_metric = MetricKind.Cos if metric == "cosine" else MetricKind.L2sq
+    if run_usearch_exact:
+        for n_t in ([1] if n_d < 8192 else [1, MT_THREADS]):
+            _ = usearch_search(D, Q[0], k, us_metric, exact=True, threads=n_t)
+            lats = []
+            preds = []
+            for qi in range(n_q):
+                t0 = time.perf_counter()
+                m = usearch_search(D, Q[qi], k, us_metric, exact=True, threads=n_t)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([int(x) for x in m.keys.tolist()])
+            record("USearch exact f32", f"{n_t}T", D.nbytes / 1e6, "RAM", 0.0, lats, preds, float(n_d), "Exact FP32")
+
+    keys = np.arange(n_d, dtype=np.uint64)
+    for dtype_lbl, skind in [("f32", ScalarKind.F32), ("i8", ScalarKind.I8)]:
+        t0 = time.perf_counter()
+        u_hnsw = UsearchIndex(
+            ndim=dim,
+            metric=us_metric,
+            dtype=skind,
+            connectivity=32,
+            expansion_add=128,
+            expansion_search=64,
+        )
+        u_hnsw.add(keys, D, threads=MT_THREADS)
+        uh_build = time.perf_counter() - t0
+        uh_ram = u_hnsw.memory_usage / 1e6
+        for efs in (16, 64, 128):
+            u_hnsw.expansion_search = efs
+            _ = u_hnsw.search(Q[0], k, threads=1)
+            lats = []
+            preds = []
+            for qi in range(n_q):
+                t0 = time.perf_counter()
+                m = u_hnsw.search(Q[qi], k, threads=1)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([int(x) for x in m.keys.tolist()])
+            record(
+                f"USearch HNSW-{dtype_lbl} (M=32, efS={efs})",
+                "1T",
+                uh_ram,
+                "RAM",
+                uh_build,
+                lats,
+                preds,
+                0.0,
+                "No (ANN)",
+            )
+        del u_hnsw
+        gc.collect()
+
+    # --- 5. hnswlib ---
+    hl_space = "cosine" if metric == "cosine" else "l2"
+    t0 = time.perf_counter()
+    hl = hnswlib.Index(space=hl_space, dim=dim)
+    hl.init_index(max_elements=n_d, ef_construction=128, M=32)
+    hl.set_num_threads(MT_THREADS)
+    hl.add_items(D, np.arange(n_d))
+    hl_build = time.perf_counter() - t0
+    hl_ram = (D.nbytes + n_d * 32 * 8) / 1e6
+    hl.set_num_threads(1)
+    for efs in (16, 64, 128):
+        hl.set_ef(efs)
+        _ = hl.knn_query(Q[0:1], k=k)
+        lats = []
+        preds = []
+        for qi in range(n_q):
+            t0 = time.perf_counter()
+            lbls, _ = hl.knn_query(Q[qi : qi + 1], k=k)
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            preds.append([int(x) for x in lbls[0].tolist()])
+        record(f"hnswlib (M=32, efS={efs})", "1T", hl_ram, "RAM", hl_build, lats, preds, 0.0, "No (ANN)")
+    del hl
+    gc.collect()
+
+    # --- 6. Qdrant 1.20.3 (gRPC) ---
+    if run_qdrant and qdrant_client is not None:
+        q_dist = models.Distance.COSINE if metric == "cosine" else models.Distance.EUCLID
+        on_disk_vecs = n_d >= 500_000
+        col_name = f"pareto_{name}_int8"
+        if qdrant_client.collection_exists(col_name):
+            qdrant_client.delete_collection(col_name)
+
+        t0 = time.perf_counter()
+        qdrant_client.create_collection(
+            collection_name=col_name,
+            vectors_config=models.VectorParams(size=dim, distance=q_dist, on_disk=on_disk_vecs),
+            hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
+            quantization_config=models.ScalarQuantization(
+                scalar=models.ScalarQuantizationConfig(
+                    type=models.ScalarType.INT8,
+                    quantile=0.99,
+                    always_ram=True,
+                )
+            ),
+        )
+        batch = 2000 if dim >= 768 else 4000
+        for start in range(0, n_d, batch):
+            end = min(n_d, start + batch)
+            qdrant_client.upload_collection(
+                collection_name=col_name,
+                vectors=D[start:end],
+                ids=list(range(start, end)),
+                parallel=4,
+            )
+        wait_qdrant_green(qdrant_client, col_name)
+        q_build = time.perf_counter() - t0
+        q_ram = (n_d * dim) / 1e6 if on_disk_vecs else (D.nbytes + n_d * dim) / 1e6
+
+        configs = [
+            ("Qdrant 1.20 HNSW+INT8 (rescore=False)", models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=False)), 0.0, "No (ANN+INT8)"),
+            ("Qdrant 1.20 HNSW+INT8 (rescore=3x)", models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0)), float(min(n_d, k * 3)), "No (heuristic)"),
+        ]
+        if n_d <= 100_000:
+            configs.insert(0, ("Qdrant 1.20 exact=True (FP32, gRPC)", models.SearchParams(exact=True), float(n_d), "Exact FP32"))
+
+        for eng_lbl, sp, reads_est, guar in configs:
+            q0_list = Q[0].tolist()
+            _ = qdrant_client.query_points(col_name, query=q0_list, limit=k, search_params=sp)
+            lats = []
+            preds = []
+            for qi in range(n_q):
+                qv = Q[qi].tolist()
+                t0 = time.perf_counter()
+                res = qdrant_client.query_points(col_name, query=qv, limit=k, search_params=sp)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([int(pt.id) for pt in res.points])
+            record(
+                eng_lbl,
+                "srv",
+                q_ram,
+                "EST",
+                q_build,
+                lats,
+                preds,
+                reads_est,
+                guar,
+            )
+        qdrant_client.delete_collection(col_name)
+        gc.collect()
+
+    return rows
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--skip-1m", action="store_true", help="Skip 500k/1M corpora for fast debugging.")
+    args = parser.parse_args()
+
+    out_path = CACHE_DIR / "v2_standalone_pareto.json"
+    all_rows: list[dict[str, Any]] = []
+
+    with tempfile.TemporaryDirectory(prefix="uf_pareto_") as td:
+        tmp_dir = Path(td)
+        q_dir = tmp_dir / "qdrant_storage"
+        q_dir.mkdir(parents=True, exist_ok=True)
+        q_proc, q_client, ping = start_qdrant(q_dir)
+        print(f"Qdrant 1.20.3 started (gRPC ping mean={ping['grpc_ping_mean_ms']:.3f} ms)")
+
+        try:
+            # 1. BEIR scifact (5,183 x 384d, Cosine, 300q)
+            sci = np.load(CACHE_DIR / "scifact__BAAI__bge-small-en-v1.5.npz", allow_pickle=False)
+            D_sci = np.ascontiguousarray(sci["D_fp32"], dtype=np.float32)
+            Q_sci = np.ascontiguousarray(sci["Q_fp32"], dtype=np.float32)
+            qrels = load_beir_qrels(CACHE_DIR / "scifact" / "qrels" / "test.tsv")
+            beir_info = ([str(x) for x in sci["doc_ids"]], [str(x) for x in sci["query_ids"]], qrels)
+            all_rows.extend(
+                run_dataset_suite(
+                    "scifact_384d", D_sci, Q_sci, "cosine", 10, tmp_dir, q_client,
+                    beir_info=beir_info, run_usearch_exact=True,
+                )
+            )
+            del sci, D_sci, Q_sci
+            gc.collect()
+
+            # 2. arXiv-100K (100,000 x 768d, Cosine, 100q)
+            ax100 = np.load(CACHE_DIR / "arxiv768_100k.npz", allow_pickle=False)
+            D_ax100 = np.ascontiguousarray(ax100["D_fp32"], dtype=np.float32)
+            Q_ax100 = np.ascontiguousarray(ax100["Q_fp32"], dtype=np.float32)
+            all_rows.extend(
+                run_dataset_suite(
+                    "arxiv_100k_768d", D_ax100, Q_ax100, "cosine", 10, tmp_dir, q_client,
+                    run_usearch_exact=False,
+                )
+            )
+            del ax100, D_ax100, Q_ax100
+            gc.collect()
+
+            # 3. DBpedia-100K (100,000 x 1536d, Cosine, 100q)
+            db100 = np.load(CACHE_DIR / "dbpedia1536_100k.npz", allow_pickle=False)
+            D_db100 = np.ascontiguousarray(db100["D_fp32"], dtype=np.float32)
+            Q_db100 = np.ascontiguousarray(db100["Q_fp32"], dtype=np.float32)
+            all_rows.extend(
+                run_dataset_suite(
+                    "dbpedia_100k_1536d", D_db100, Q_db100, "cosine", 10, tmp_dir, q_client,
+                    run_usearch_exact=False,
+                )
+            )
+            del db100, D_db100, Q_db100
+            gc.collect()
+
+            if not args.skip_1m:
+                # 4. SIFT-1M (1,000,000 x 128d, L2, 500q, official ground truth)
+                with h5py.File(CACHE_DIR / "sift-128-euclidean.hdf5", "r") as f:
+                    D_sift = np.ascontiguousarray(f["train"][:], dtype=np.float32)
+                    Q_sift = np.ascontiguousarray(f["test"][:500], dtype=np.float32)
+                    gt_sift = [[int(x) for x in row[:10]] for row in f["neighbors"][:500]]
+                all_rows.extend(
+                    run_dataset_suite(
+                        "sift_1m_128d_l2", D_sift, Q_sift, "l2", 10, tmp_dir, q_client,
+                        gt_fp_override=gt_sift, run_qdrant=True,
+                    )
+                )
+                del D_sift, Q_sift, gt_sift
+                gc.collect()
+
+                # 5. arXiv-1M (1,000,000 x 768d, Cosine, 200q)
+                ax1m = np.load(CACHE_DIR / "arxiv768_1m.npz", allow_pickle=False)
+                D_ax1m = np.ascontiguousarray(ax1m["D_fp32"], dtype=np.float32)
+                Q_ax1m = np.ascontiguousarray(ax1m["Q_fp32"][:200], dtype=np.float32)
+                all_rows.extend(
+                    run_dataset_suite(
+                        "arxiv_1m_768d", D_ax1m, Q_ax1m, "cosine", 10, tmp_dir, q_client,
+                        run_qdrant=True,
+                    )
+                )
+                del ax1m, D_ax1m, Q_ax1m
+                gc.collect()
+
+                # 6. DBpedia-500K (500,000 x 1536d, Cosine, 200q)
+                db500 = np.load(CACHE_DIR / "dbpedia1536_500k.npz", allow_pickle=False)
+                D_db500 = np.ascontiguousarray(db500["D_fp32"], dtype=np.float32)
+                Q_db500 = np.ascontiguousarray(db500["Q_fp32"][:200], dtype=np.float32)
+                all_rows.extend(
+                    run_dataset_suite(
+                        "dbpedia_500k_1536d", D_db500, Q_db500, "cosine", 10, tmp_dir, q_client,
+                        run_qdrant=True,
+                    )
+                )
+                del db500, D_db500, Q_db500
+                gc.collect()
+        finally:
+            q_proc.terminate()
+            try:
+                q_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                q_proc.kill()
+
+    payload = {
+        "hardware": "Apple M5 (10 cores, 16 GB RAM, macOS arm64)",
+        "qdrant_grpc_ping": ping,
+        "rows": all_rows,
+    }
+    with out_path.open("w") as f:
+        json.dump(payload, f, indent=2)
+    print(f"\n[saved] {out_path} ({len(all_rows)} rows)")
+
+
+if __name__ == "__main__":
+    main()

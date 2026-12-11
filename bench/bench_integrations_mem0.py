@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Integration Benchmark: Mem0 (`UltrafineMem0VectorStore`)
+vs `mem0.vector_stores.{faiss.FAISS, chroma.ChromaDB, qdrant.Qdrant}`.
+
+Covers:
+  1. Concurrent Agent Memory Churn (`ThreadPoolExecutor`, 8 threads over 10k memories)
+  2. Score Normalization & Threshold Accuracy (Mem0 Issue #4453 across cosine/euclidean/inner_product)
+  3. Temporal + Multi-Tenant Memory Filtering (`10k` & `50k` memories, ISO-8601 + `$or`)
+  4. `search_batch` Throughput (100 user memory lookups)
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import gc
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from typing import Any
+import uuid
+
+from mem0.vector_stores.chroma import ChromaDB as Mem0Chroma
+from mem0.vector_stores.faiss import FAISS as Mem0FAISS
+from mem0.vector_stores.qdrant import Qdrant as Mem0Qdrant
+import numpy as np
+from qdrant_client import QdrantClient
+
+from ultrafine_vec.integrations.mem0 import UltrafineMem0VectorStore
+
+
+BENCH_DIR = Path(__file__).resolve().parent
+CACHE_DIR = BENCH_DIR / "cache"
+QDRANT_BIN = CACHE_DIR / "bin" / "qdrant"
+QDRANT_HTTP_PORT = 16337
+QDRANT_GRPC_PORT = 16338
+
+
+def latency_stats(lats_ms: list[float]) -> dict[str, float]:
+    arr = np.asarray(lats_ms, dtype=np.float64)
+    mean_ms = float(arr.mean())
+    return {
+        "mean_ms": mean_ms,
+        "p50_ms": float(np.percentile(arr, 50)),
+        "p95_ms": float(np.percentile(arr, 95)),
+        "p99_ms": float(np.percentile(arr, 99)),
+        "qps": 1000.0 / mean_ms if mean_ms > 0 else 0.0,
+    }
+
+
+def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient]:
+    env = os.environ.copy()
+    env["QDRANT__STORAGE__STORAGE_PATH"] = str(storage_dir)
+    env["QDRANT__SERVICE__HTTP_PORT"] = str(QDRANT_HTTP_PORT)
+    env["QDRANT__SERVICE__GRPC_PORT"] = str(QDRANT_GRPC_PORT)
+    env["QDRANT__TELEMETRY_DISABLED"] = "true"
+    proc = subprocess.Popen([str(QDRANT_BIN)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    client = QdrantClient(host="127.0.0.1", port=QDRANT_HTTP_PORT, grpc_port=QDRANT_GRPC_PORT, prefer_grpc=False, timeout=120)
+    deadline = time.perf_counter() + 30.0
+    while time.perf_counter() < deadline:
+        try:
+            client.get_collections()
+            return proc, client
+        except Exception:
+            time.sleep(0.1)
+    proc.terminate()
+    raise RuntimeError("Qdrant failed to start")
+
+
+def make_payloads(meta_docs: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
+    users = ["alice", "bob", "charlie", "dana", "eve"]
+    agents = ["planner", "researcher", "coder"]
+    out = []
+    for i in range(n):
+        m = meta_docs[i]
+        out.append(
+            {
+                "data": m["text"][:200],
+                "user_id": users[i % len(users)],
+                "agent_id": agents[i % len(agents)],
+                "category": m["category"],
+                "created_at": m["created_at"],
+            }
+        )
+    return out
+
+
+def bench_concurrent_churn(
+    D_10k: np.ndarray, Q: np.ndarray, payloads_10k: list[dict[str, Any]], tmp_dir: Path, q_client: QdrantClient
+) -> list[dict[str, Any]]:
+    print("\n==================== Mem0 Concurrent Agent Churn (8 threads, 10k base memories) ====================")
+    n_base = len(D_10k)
+    dim = D_10k.shape[1]
+    base_ids = [str(uuid.uuid5(uuid.NAMESPACE_DNS, f"mem_base_{i}")) for i in range(n_base)]
+    extra_ids = [str(uuid.uuid5(uuid.NAMESPACE_DNS, f"mem_extra_{i}")) for i in range(2000)]
+
+    def run_churn_for(
+        name: str,
+        store: Any,
+        n_ops: int,
+        n_threads: int = 8,
+        op_lock: threading.Lock | None = None,
+    ) -> dict[str, Any]:
+        # Pre-populate 10k
+        for s in range(0, n_base, 2000):
+            e = min(n_base, s + 2000)
+            store.insert(D_10k[s:e].tolist(), payloads=payloads_10k[s:e], ids=base_ids[s:e])
+
+        # Partition op indices deterministically across threads (no duplicate delete/update IDs)
+        deleted_ids: list[str] = []
+        del_lock = threading.Lock()
+        op_lats: dict[str, list[float]] = {"search": [], "insert": [], "update": [], "delete": []}
+        lat_lock = threading.Lock()
+        errors: list[str] = []
+
+        def _exec_op(fn: Any) -> Any:
+            if op_lock is None:
+                return fn()
+            with op_lock:
+                return fn()
+
+        def worker(tid: int) -> None:
+            local_lats: dict[str, list[float]] = {"search": [], "insert": [], "update": [], "delete": []}
+            local_del: list[str] = []
+            ops_per_t = n_ops // n_threads
+            for j in range(ops_per_t):
+                g_idx = tid * ops_per_t + j
+                kind = j % 10
+                try:
+                    if kind < 5:  # 50% filtered search
+                        qv = Q[g_idx % len(Q)].tolist()
+                        t0 = time.perf_counter()
+                        _ = _exec_op(lambda: store.search("agent memory", qv, top_k=5, filters={"user_id": "alice", "agent_id": "planner"}))
+                        local_lats["search"].append((time.perf_counter() - t0) * 1000.0)
+                    elif kind < 7:  # 20% insert
+                        idx_e = g_idx % len(extra_ids)
+                        uid = extra_ids[idx_e]
+                        vec = D_10k[idx_e % n_base].tolist()
+                        pl = {"data": f"extra {g_idx}", "user_id": "alice", "agent_id": "planner", "created_at": "2024-06-01T00:00:00Z"}
+                        t0 = time.perf_counter()
+                        _ = _exec_op(lambda: store.insert([vec], payloads=[pl], ids=[uid]))
+                        local_lats["insert"].append((time.perf_counter() - t0) * 1000.0)
+                    elif kind < 9:  # 20% update (vector + payload)
+                        slot = (tid * 500 + j) % (n_base // 2)
+                        uid = base_ids[slot]
+                        vec = D_10k[(slot + 1) % n_base].tolist()
+                        pl = {"data": f"updated {g_idx}", "user_id": "alice", "agent_id": "planner", "created_at": "2024-07-01T00:00:00Z"}
+                        t0 = time.perf_counter()
+                        _ = _exec_op(lambda: store.update(uid, vector=vec, payload=pl))
+                        local_lats["update"].append((time.perf_counter() - t0) * 1000.0)
+                    else:  # 10% delete (disjoint second half)
+                        slot = (n_base // 2) + (g_idx % (n_base // 2))
+                        uid = base_ids[slot]
+                        t0 = time.perf_counter()
+                        _ = _exec_op(lambda: store.delete(uid))
+                        local_lats["delete"].append((time.perf_counter() - t0) * 1000.0)
+                        local_del.append(uid)
+                except Exception as exc:
+                    errors.append(f"{type(exc).__name__}: {exc}")
+            with lat_lock:
+                for k_op, vals in local_lats.items():
+                    op_lats[k_op].extend(vals)
+            with del_lock:
+                deleted_ids.extend(local_del)
+
+        t_wall0 = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=n_threads) as pool:
+            futs = [pool.submit(worker, t) for t in range(n_threads)]
+            for f in futs:
+                f.result()
+        wall_s = time.perf_counter() - t_wall0
+
+        # Check zero resurrections on deleted IDs
+        resurrected = 0
+        for uid in deleted_ids[:50]:
+            try:
+                got = store.get(uid)
+                if got is not None and getattr(got, "id", got.get("id") if isinstance(got, dict) else None) is not None:
+                    resurrected += 1
+            except Exception:
+                pass
+
+        res = {
+            "engine": name,
+            "n_ops": n_ops,
+            "n_threads": n_threads,
+            "wall_s": wall_s,
+            "ops_per_sec": n_ops / wall_s if wall_s > 0 else 0.0,
+            "errors": len(errors),
+            "sample_errors": errors[:3],
+            "resurrections": resurrected,
+            "requires_external_lock": op_lock is not None,
+            "op_latencies": {k: latency_stats(v) if v else {} for k, v in op_lats.items()},
+        }
+        del_p50 = res["op_latencies"]["delete"].get("p50_ms", 0.0)
+        upd_p50 = res["op_latencies"]["update"].get("p50_ms", 0.0)
+        sch_p50 = res["op_latencies"]["search"].get("p50_ms", 0.0)
+        print(
+            f"  {name:26s} | ops={n_ops:4d} ({res['ops_per_sec']:7.1f} ops/s) | "
+            f"search p50={sch_p50:6.3f}ms | update p50={upd_p50:6.3f}ms | delete p50={del_p50:6.3f}ms | "
+            f"err={len(errors)} res={resurrected}"
+        )
+        return res
+
+    rows: list[dict[str, Any]] = []
+    # 1. UltrafineMem0VectorStore (800 ops)
+    uf = UltrafineMem0VectorStore(collection_name="mem0_churn", embedding_model_dims=dim, distance_strategy="cosine")
+    rows.append(run_churn_for("UltrafineMem0VectorStore", uf, n_ops=800))
+    del uf
+
+    # 2. Mem0 ChromaDB (800 ops)
+    ch_dir = tmp_dir / "mem0_ch"
+    ch = Mem0Chroma(collection_name="mem0_churn", path=str(ch_dir))
+    rows.append(run_churn_for("Mem0 ChromaDB", ch, n_ops=800))
+    del ch
+    shutil.rmtree(ch_dir, ignore_errors=True)
+
+    # 3. Mem0 Qdrant (HTTP localhost server, 800 ops)
+    qd = Mem0Qdrant(collection_name="mem0_churn_qd", embedding_model_dims=dim, client=q_client)
+    rows.append(run_churn_for("Mem0 Qdrant (server)", qd, n_ops=800))
+    q_client.delete_collection("mem0_churn_qd")
+    del qd
+
+    # 4. Mem0 FAISS (160 ops, mutex-guarded because mem0.FAISS mutates non-threadsafe C++ index + dict)
+    fa_dir = tmp_dir / "mem0_fa"
+    fa = Mem0FAISS(collection_name="mem0_churn", path=str(fa_dir), embedding_model_dims=dim, distance_strategy="cosine", normalize_L2=True)
+    rows.append(run_churn_for("Mem0 FAISS (mutex O(N) rebuild)", fa, n_ops=160, op_lock=threading.Lock()))
+    del fa
+    shutil.rmtree(fa_dir, ignore_errors=True)
+
+    gc.collect()
+    return rows
+
+
+def bench_score_normalization(D_1k: np.ndarray, q: np.ndarray) -> dict[str, Any]:
+    print("\n==================== Mem0 Score Normalization (Issue #4453) ====================")
+    ids = [str(uuid.uuid5(uuid.NAMESPACE_DNS, f"norm_{i}")) for i in range(len(D_1k))]
+    out: dict[str, Any] = {}
+    for strat in ("cosine", "euclidean", "inner_product"):
+        st = UltrafineMem0VectorStore(collection_name=f"norm_{strat}", embedding_model_dims=D_1k.shape[1], distance_strategy=strat)
+        st.insert(D_1k.tolist(), ids=ids)
+        hits = st.search("q", q.tolist(), top_k=10)
+        scores = [float(h.score) for h in hits]
+        monotonic_desc = all(scores[i] >= scores[i + 1] - 1e-12 for i in range(len(scores) - 1))
+        in_unit = all(0.0 <= s <= 1.0 + 1e-9 for s in scores) if strat != "inner_product" else True
+        out[strat] = {"top1_score": scores[0], "top10_score": scores[-1], "monotonic_desc": monotonic_desc, "in_unit_0_1": in_unit}
+        print(f"  Ultrafine ({strat:13s}): top1={scores[0]:.4f} top10={scores[-1]:.4f} monotonic={monotonic_desc} [0,1]={in_unit}")
+        del st
+    return out
+
+
+def bench_temporal_and_batch(
+    D_all: np.ndarray, Q: np.ndarray, payloads_all: list[dict[str, Any]], tmp_dir: Path, q_client: QdrantClient
+) -> dict[str, Any]:
+    print("\n==================== Mem0 Temporal + Multi-Tenant Filtering (10k & 50k) & search_batch ====================")
+    filter_rows: list[dict[str, Any]] = []
+    # LoCoMo/LongMemEval-style temporal + $or multi-tenant filter
+    # Note: Ultrafine handles ISO-8601 strings; Mem0 Qdrant & Chroma require numeric timestamps for range filters,
+    # so we include created_ts alongside created_at and use the native range field supported by each provider.
+    for n_docs in (10_000, 50_000):
+        D = D_all[:n_docs]
+        dim = D.shape[1]
+        ids = [str(uuid.uuid5(uuid.NAMESPACE_DNS, f"filt_{n_docs}_{i}")) for i in range(n_docs)]
+        pls = []
+        for i in range(n_docs):
+            p = dict(payloads_all[i])
+            month = (i % 12) + 1
+            day = (i % 28) + 1
+            p["created_ts"] = 20240000 + month * 100 + day
+            pls.append(p)
+
+        # Ground truth for user_id=='alice' AND 2024-03-01 <= created_at < 2024-09-01 AND (agent_id=='planner' OR category=='cs.LG')
+        mask = np.array(
+            [
+                p["user_id"] == "alice"
+                and 20240301 <= p["created_ts"] < 20240901
+                and (p["agent_id"] == "planner" or p["category"] == "cs.LG")
+                for p in pls
+            ],
+            dtype=bool,
+        )
+        allowed = np.flatnonzero(mask)
+        gt_sets: list[set[str]] = []
+        n_q = 40
+        for qi in range(n_q):
+            sc = D[allowed] @ Q[qi]
+            top = np.argpartition(sc, -10)[-10:]
+            gt_sets.append({ids[int(allowed[j])] for j in top.tolist()})
+
+        # 1. UltrafineMem0VectorStore (full ISO-8601 + $or + tz offset)
+        uf = UltrafineMem0VectorStore(collection_name=f"filt_{n_docs}", embedding_model_dims=dim, distance_strategy="cosine")
+        for s in range(0, n_docs, 10_000):
+            e = min(n_docs, s + 10_000)
+            uf.insert(D[s:e].tolist(), payloads=pls[s:e], ids=ids[s:e])
+        uf_flt = {
+            "user_id": "alice",
+            "created_at": {"gte": "2024-03-01T00:00:00Z", "lt": "2024-09-01T00:00:00+02:00"},
+            "$or": [{"agent_id": "planner"}, {"category": "cs.LG"}],
+        }
+        _ = uf.search("q", Q[0].tolist(), top_k=10, filters=uf_flt)
+        lats, preds = [], []
+        for qi in range(n_q):
+            qv = Q[qi].tolist()
+            t0 = time.perf_counter()
+            res = uf.search("q", qv, top_k=10, filters=uf_flt)
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            preds.append([r.id for r in res])
+        ex = sum(1 for p, g in zip(preds, gt_sets) if set(p) == g) / n_q
+        st = latency_stats(lats)
+        filter_rows.append({"n_docs": n_docs, "engine": "UltrafineMem0VectorStore", **st, "exact_set_fp32": ex})
+        print(f"  N={n_docs:5,d} | {'UltrafineMem0VectorStore':26s} | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms | ExSet={100*ex:5.1f}%")
+
+        # search_batch vs sequential at N=50k
+        batch_res = {}
+        if n_docs == 50_000:
+            q100 = [Q[i % len(Q)].tolist() for i in range(100)]
+            t0 = time.perf_counter()
+            for qv in q100:
+                _ = uf.search("q", qv, top_k=10, filters=uf_flt)
+            seq_ms = (time.perf_counter() - t0) * 1000.0
+
+            t0 = time.perf_counter()
+            _ = uf.search_batch(["q"] * len(q100), q100, top_k=10, filters=uf_flt)
+            bat_ms = (time.perf_counter() - t0) * 1000.0
+            batch_res = {"n_queries": 100, "sequential_ms": seq_ms, "search_batch_ms": bat_ms, "speedup": seq_ms / bat_ms}
+            print(f"  [search_batch 100q @ 50k] seq={seq_ms:.1f}ms vs batch={bat_ms:.1f}ms ({seq_ms/bat_ms:.2f}x)")
+        del uf
+
+        # 2. Mem0 Qdrant (server, using numeric created_ts + $or)
+        qd = Mem0Qdrant(collection_name=f"mem0_filt_{n_docs}", embedding_model_dims=dim, client=q_client)
+        for s in range(0, n_docs, 2000):
+            e = min(n_docs, s + 2000)
+            qd.insert(D[s:e].tolist(), payloads=pls[s:e], ids=ids[s:e])
+        qd_flt = {
+            "user_id": "alice",
+            "created_ts": {"gte": 20240301, "lt": 20240901},
+            "$or": [{"agent_id": "planner"}, {"category": "cs.LG"}],
+        }
+        try:
+            _ = qd.search("q", Q[0].tolist(), top_k=10, filters=qd_flt)
+            lats, preds = [], []
+            for qi in range(n_q):
+                qv = Q[qi].tolist()
+                t0 = time.perf_counter()
+                res = qd.search("q", qv, top_k=10, filters=qd_flt)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([str(r.id) for r in res])
+            ex = sum(1 for p, g in zip(preds, gt_sets) if set(p) == g) / n_q
+            st = latency_stats(lats)
+            filter_rows.append({"n_docs": n_docs, "engine": "Mem0 Qdrant", **st, "exact_set_fp32": ex})
+            print(f"  N={n_docs:5,d} | {'Mem0 Qdrant':26s} | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms | ExSet={100*ex:5.1f}%")
+        except Exception as exc:
+            filter_rows.append({"n_docs": n_docs, "engine": "Mem0 Qdrant", "error": str(exc)})
+            print(f"  N={n_docs:5,d} | {'Mem0 Qdrant':26s} | unsupported/err: {exc}")
+        q_client.delete_collection(f"mem0_filt_{n_docs}")
+        del qd
+
+        # 3. Mem0 ChromaDB
+        ch_dir = tmp_dir / f"mem0_filt_ch_{n_docs}"
+        ch = Mem0Chroma(collection_name=f"mem0_filt_{n_docs}", path=str(ch_dir))
+        for s in range(0, n_docs, 5000):
+            e = min(n_docs, s + 5000)
+            ch.insert(D[s:e].tolist(), payloads=pls[s:e], ids=ids[s:e])
+        try:
+            _ = ch.search("q", Q[0].tolist(), top_k=10, filters=qd_flt)
+            lats, preds = [], []
+            for qi in range(n_q):
+                qv = Q[qi].tolist()
+                t0 = time.perf_counter()
+                res = ch.search("q", qv, top_k=10, filters=qd_flt)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([str(r.id) for r in res])
+            ex = sum(1 for p, g in zip(preds, gt_sets) if set(p) == g) / n_q
+            st = latency_stats(lats)
+            filter_rows.append({"n_docs": n_docs, "engine": "Mem0 ChromaDB", **st, "exact_set_fp32": ex})
+            print(f"  N={n_docs:5,d} | {'Mem0 ChromaDB':26s} | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms | ExSet={100*ex:5.1f}%")
+        except Exception as exc:
+            filter_rows.append({"n_docs": n_docs, "engine": "Mem0 ChromaDB", "error": str(exc)})
+            print(f"  N={n_docs:5,d} | {'Mem0 ChromaDB':26s} | unsupported/err: {exc}")
+        del ch
+        shutil.rmtree(ch_dir, ignore_errors=True)
+        gc.collect()
+
+    return {"temporal_filters": filter_rows, "search_batch": batch_res}
+
+
+def main() -> None:
+    meta = json.loads((CACHE_DIR / "arxiv_50k_meta.json").read_text())
+    npz = np.load(CACHE_DIR / "arxiv_50k_docs.npz", allow_pickle=False)
+    D_all = np.ascontiguousarray(npz["D_fp32"], dtype=np.float32)
+    Q_all = np.ascontiguousarray(npz["Q_fp32"], dtype=np.float32)
+    payloads_all = make_payloads(meta["docs"], len(D_all))
+
+    with tempfile.TemporaryDirectory(prefix="uf_mem0_") as td:
+        tmp_dir = Path(td)
+        q_dir = tmp_dir / "qd_srv"
+        q_dir.mkdir(parents=True, exist_ok=True)
+        q_proc, q_client = start_qdrant(q_dir)
+        try:
+            churn_rows = bench_concurrent_churn(D_all[:10_000], Q_all, payloads_all[:10_000], tmp_dir, q_client)
+            norm_res = bench_score_normalization(D_all[:1_000], Q_all[0])
+            temporal_res = bench_temporal_and_batch(D_all, Q_all, payloads_all, tmp_dir, q_client)
+        finally:
+            q_proc.terminate()
+            try:
+                q_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                q_proc.kill()
+
+    out_path = CACHE_DIR / "v2_integration_mem0.json"
+    with out_path.open("w") as f:
+        json.dump(
+            {
+                "concurrent_churn": churn_rows,
+                "score_normalization": norm_res,
+                **temporal_res,
+            },
+            f,
+            indent=2,
+        )
+    print(f"\n[saved] {out_path}")
+
+
+if __name__ == "__main__":
+    main()

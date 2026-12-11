@@ -320,6 +320,84 @@ Measured on real `arxiv768_100k` (`100,000 × 768-dim`, `100` queries, `k = 10`)
 2. **Even Qdrant's HNSW+INT8 degrades at mid selectivities:** For `1%–10%` filters Qdrant's query planner automatically falls back to exact plain filtered scan (`0.258–0.389 ms/q`, `100%` recall — still `1.7×–7.8×` slower than `ultrafine_vec`), and at `25%–50%` selectivity where Qdrant switches to filtered HNSW traversal, its ExactSet@10 drops to **`62.0%`** (at `25%`) and **`90.0%`** (at `50%`).
 3. **Sub-millisecond exact multi-tenant RAG:** Across `1%–50%` selectivity, `ultrafine_vec.search_filtered` is **`5.8×–7.5×` faster than Qdrant `exact=True`**, **`6×–714×` faster than LanceDB `Flat`**, and **`2.8×–7.1×` faster than FAISS `IndexFlatIP + IDSelector`**, with **zero recall loss** and a **zero-axiom Lean 4 proof**.
 
+---
+
+## 12. Handover-3: Verification, `proptest` Invariants, `divan` Microbenchmarks & `x86_64` Readiness (v0.2)
+
+### 12.1 Multi-Layer Formal & Property-Based Verification
+1. **Lean 4 Core (`lean/` + `rust/tests/differential_lean.rs`):** `cargo xtask verify` checks **87 zero-axiom symbols** and **21 self-tests**, plus differential fuzz parity between Rust integer interval bounds and the Lean reference oracle.
+2. **Rust Property-Based Invariants (`rust/tests/proptest_invariants.rs`):** 7 `proptest` suites covering 4 core mathematical invariants (verified across arbitrary dimensions `1, 17, 33, 63, 64, 65, 385` and adversarial inputs `i16::MIN`, `i16::MAX`, zeros, spikes):
+   - **Invariant 1 (SIMD vs Scalar Parity):** Exact bit-for-bit equality across `score_doc_blocks`, `dot_i16`, `exact_dot_i16_direct`, and `dot_i16_le_bytes` for NEON (host), AVX-512BW, AVX2, and scalar fallbacks. (Fixed an `i16::MIN * i16::MIN` signed 32-bit overflow edge case in `dot_i16_i16_avx2`.)
+   - **Invariant 2 (Cauchy–Schwarz Interval Soundness):** Every live document satisfies `|exact - approx| <= err`, guaranteeing certified bounds `[lb, ub]` strictly enclose the true `i16` dot product.
+   - **Invariant 3 (Top-k & Filtered Exactness):** Unfiltered and arbitrarily filtered `VerifiedIndex` / `VerifiedStore` (`Cosine`, `Dot`, `L2`) match brute-force exact rankings with `100%` set/order exactness whenever boundary scores are distinct.
+   - **Invariant 4 (UFV2 Serialization & `mmap` Zero-Copy Parity):** Round-tripping through UFV2 byte buffers and memory-mapped files preserves vector data, norms, and search results identically.
+3. **Google Anneal (`cargo-anneal v0.2.0-alpha.17`) Scope Note:** Installed repo-locally in `.tools/bin/cargo-anneal`. `cargo-anneal anneal setup` currently exits with `error: the downloadable alpha toolchain requires x86-64 Linux with glibc` on Apple Silicon (`aarch64-apple-darwin`), and Ultrafine's hot kernels rely on `core::arch` SIMD intrinsics and `memmap2` FFI outside Anneal's pure-safe MIR subset. Accordingly, the authoritative verification stack on `ultrafine` remains zero-axiom Lean 4 proofs + differential fuzzing + `proptest` invariants + `llvm-cov` (`98.95%` Rust line coverage across `3,040` lines; `100.00%` Python statement/branch coverage across `576` statements / `184` branches).
+
+### 12.2 `divan` Microbenchmarks (`rust/benches/microbench.rs`, Apple M5)
+Measured via `cargo bench -p ultrafine-vec --bench microbench` (fastest / median):
+
+| Group / Primitive | Variant / Scale | Fastest | Median | Speedup / Notes |
+| :--- | :--- | :---: | :---: | :--- |
+| **`1_simd_kernels`** | `score_doc_blocks` 384d (NEON vs scalar) | **14.92 ns** vs 84.25 ns | **15.09 ns** vs 85.56 ns | **5.65×** faster |
+| **`1_simd_kernels`** | `score_doc_blocks` 768d (NEON vs scalar) | **26.48 ns** vs 166.2 ns | **26.97 ns** vs 167.5 ns | **6.28×** faster |
+| **`1_simd_kernels`** | `score_doc_blocks` 1536d (NEON vs scalar) | **48.45 ns** vs 327.7 ns | **49.43 ns** vs 330.3 ns | **6.76×** faster |
+| **`1_simd_kernels`** | `dot_i16_i16` 384d / 768d / 1536d (NEON 4-acc vs scalar) | **16.06 / 35.43 / 75.80 ns** | **16.39 / 35.76 / 77.09 ns** | vs 24.45 / 48.62 / 95.33 ns |
+| **`1_simd_kernels`** | `dot_i16_u8_32` (single 32-elem block) | **1.338 ns** (scalar 1.318 ns) | **1.349 ns** (scalar 1.328 ns) | LLVM auto-vectorizes single call |
+| **`2_trichotomy`** | `partition_with_thresholds_k10` (`N = 5k / 100k`) | **3.916 µs / 76.20 µs** | **3.958 µs / 76.29 µs** | One-pass Lean-proved partition |
+| **`2_trichotomy`** | `certify_topk_k10` (`N = 5k / 100k`) | **10.62 µs / 153.2 µs** | **10.74 µs / 160.5 µs** | Interval pruning + tie certification |
+| **`3_mmap_exact_rescore`** | `mmap_1doc_zero_copy` (`384d / 768d / 1536d`) | **44.55 / 58.86 / 113.5 ns** | **45.04 / 62.77 / 119.4 ns** | Zero heap copy from `mmap` slice |
+| **`3_mmap_exact_rescore`** | `mmap_13docs_zero_copy` (`384d / 768d / 1536d`) | **207.6 / 374.6 / 832.6 ns** | **207.6 / 416.6 / 874.6 ns** | Parity w/ in-RAM (`205.3 / 418.8 / 864.1 ns`) |
+
+### 12.3 `x86_64` Deployment Readiness & Optimization
+- **Target Compilation Gate:** `cargo clippy --target x86_64-unknown-linux-gnu -p ultrafine-vec --all-targets -- -D warnings` passes with **0 warnings**.
+- **Runtime Tiered Dispatch (`SimdTier`):** `score_docs_tracked_with_tier` hoists `#[target_feature]` outside the candidate loop, automatically selecting **AVX-512BW** (`_mm512_maddubs_epi16`, `_mm512_madd_epi16` in `dot_i16_u8_32_avx512` / `dot_i16_i16_avx512` / `dot_i16_le_bytes_avx512`), **AVX2**, or scalar fallback at runtime.
+- **Zero-Copy Rescoring & Adaptive Parallelism:** Both `VerifiedIndex` and `VerifiedStore` perform direct unaligned `i16` byte-slice rescoring (`exact_dot_i16_direct`) without temporary `Vec<i16>` allocations, and shard Rayon scoring with adaptive `(m / (n_threads * 4)).clamp(1024, 4096)` chunks (plus parallel `Metric::Dot` / `Metric::L2` interval scoring for `>= 8,192` candidates).
+
+---
+
+## 13. Handover-2 (v0.2): Standalone & Consumer Integration Benchmarks (Apple M5, 10T)
+
+All v0.2 benchmarks ran on **Apple M5 (10 cores, 16 GB RAM, macOS arm64)** against real embeddings and real production clients with zero mocks (`bench/bench_standalone_pareto.py`, `bench/bench_standalone_systems.py`, `bench/bench_integrations_*.py`, `crates/rig-ultrafine/examples/bench_rig_vs_inmemory.rs`).
+
+### 13.1 Exactness vs. Speed Pareto Frontier (`k = 10`)
+
+![Exactness vs Speed Pareto Frontier](docs/charts/chart1_pareto_exact_island.png)
+
+| Suite (`N × dim`, Queries) | `ultrafine VerifiedIndex (set)` (`10T / 1T`) | RAM (`uf` vs `FP32`) | Exact Reads | `ExRef` / `ExFP` | FAISS `IndexFlat` (`10T`) | FAISS `SQ8+3x` (`10T`) | Qdrant `HNSW+INT8 (3x)` / `no-rescore` | USearch `f32` / `hnswlib` (`efS=64`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`scifact` (`5.2k × 384d`, Q=300)** | **0.067 ms** *(1T)* | **2.3 MB** vs 8.0 MB | **13.4** (`99.74%` pruned) | **100.0% / 99.0%** | 0.092 ms (`100%`) | 0.211 ms (`99%`) | 0.256 / 0.261 ms (`99%`) | 0.169 (`89.3%`) / 0.145 ms (`94.3%`) |
+| **`arxiv_100k_768d` (Q=100)** | **0.858 / 2.421 ms** | **86.8 MB** vs 307.2 MB | **26.2** (`99.97%` pruned) | **100.0% / 100.0%** | 2.687 ms (`100%`) | 7.496 ms (`100%`) | 0.513 (`99%`) / 0.566 ms (`44%`) | 0.801 (`92%`) / 0.876 ms (`89%`) |
+| **`dbpedia_100k_1536d` (Q=100)** | **1.672 / 4.992 ms** | **173.2 MB** vs 614.4 MB | **5.7** (`99.99%` pruned) | **100.0% / 100.0%** | 4.986 ms (`100%`) | 16.056 ms (`100%`) | 1.146 (`100%`) / 1.288 ms (`80%`) | 1.797 (`87%`) / 2.044 ms (`89%`) |
+| **`sift_1m_128d_l2` (L2, Q=500)** | **6.046 / 7.946 ms** *(Store)* | **156.0 MB** vs 512.0 MB | **14.1** (`100.00%` pruned) | **99.82% Rec** / **98.2% ExFP** | 9.302 ms (`99.94%`) | 9.154 ms (`85.4%` raw) | 0.483 (`98.2%`) / 0.516 ms (`71.2%`) | — |
+| **`dbpedia_500k_1536d` (Q=200)** | **7.409 / 22.335 ms** | **866.0 MB** vs 3,072 MB | **5.6** (`100.00%` pruned) | **100.0% / 99.5%** | 23.809 ms (`99.5%`) | 74.204 ms (`99.5%`) | 3.360 (`95%`) / 1.180 ms (`81%`) | 1.545 (`81.5%`) / 1.615 ms (`87%`) |
+| **`arxiv_1m_768d` (Q=200)** | **13.482 / 26.418 ms** | **868.0 MB** vs 3,072 MB | **31.7** (`100.00%` pruned) | **100.0% / 99.5%** | 25.876 ms (`99.0%`) | 77.798 ms (`98.5%`) | 3.152 (`96.5%`) / 0.583 ms (`48.5%`) | 0.901 (`82%`) / 0.853 ms (`83%`) |
+
+![Formal Certificate Pruning & Exact-Read Discipline](docs/charts/chart4_exact_reads_scaling.png)
+
+### 13.2 Standalone Systems Stress Tests (`100k × 768d`, `100k × 1536d`, `1M × 128d`, `50k × 384d`)
+
+![Compound Metadata Filter Selectivity Cliff](docs/charts/chart2_filter_selectivity_cliff.png)
+
+1. **Compound Filter Selectivity Cliff (`100k × 768d`):**
+   - At `0.1%` / `1%` selectivity, `ultrafine VerifiedStore (1T)` delivers **`1.156 ms` / `1.173 ms`** with **`100.0%` / `99.8%` FP32 Recall@10**, while `FAISS HNSW + IDSelector (efS=64)` collapses to **`12.3%` / `56.1%` Recall@10** (`0.0%` / `1.0%` ExactSet@10), `sqlite-vec` JOIN returns **`0.0%` / `0.8%` Recall@10** (`71.4 / 71.0 ms`), `Chroma 1.5` takes **`196.0 / 181.1 ms`**, and `LanceDB Flat` takes **`26.6 / 27.1 ms`**. (`Qdrant 1.20 exact=True` achieves `0.392 / 0.414 ms`, `100%`.)
+2. **Cold-Start `mmap` Time-to-First-Query & RSS (`100k × 1536d` & `1M × 128d` SIFT):**
+   - `100k × 1536d`: `ultrafine_index_mmap` loads in **`32.5 ms`**, answers Q1 in **`2.96 ms`**, with **`+196.5 MB`** load RSS (`+12.5 MB` over 1k queries) vs `FAISS mmap` (`155.7 ms` load, `+614.6 MB`), `LanceDB` (`335.28 ms` Q1, **`+1,822.9 MB`** query RSS delta), and `Chroma` (`149.89 ms` Q1, `+679.0 MB`).
+   - `1M × 128d` SIFT: `ultrafine_store_mmap` loads in **`244.3 ms`**, Q1 in **`7.40 ms`**, **`+423.9 MB`** load RSS (`+21.8 MB` 1k q) vs `FAISS` (`+512.2 MB`) and `LanceDB` (`95.41 ms` Q1, **`+1,292.2 MB`** 1k q RSS).
+3. **Tombstone Churn & `compact()` (`50k × 384d`, 5 waves of 10k mixed ops):**
+   - `ultrafine` `delete p50 = 0.0007 ms` (`1.35M ops/s`), `upsert p50 = 0.0033 ms`, and `compact()` takes **`53.8 ms`** (restoring search p50 from `0.480 ms` back to `0.386 ms`) vs `FAISS IndexIDMap2` delete (`3.186 ms`), `FAISS HNSW` full rebuild (`2,595.3 ms`), `Chroma` delete (`1.081 ms`), and `Qdrant gRPC` delete (`0.201 ms`).
+4. **Arbitrary Dimensions (`dim = 6..3072`) & Native Rust MMR (`50k × 768d`):**
+   - Transparent block-32 padding sustains sub-millisecond `50k` query latency from `dim = 6` (`0.311 ms`) through `dim = 1536` (`0.779 ms`) and `1.436 ms` at `dim = 3072` (`173.0 MB` vs `614.4 MB` FP32). Native Rust `search_mmr()` cuts `50k × 768d` MMR latency from `1.040 ms` (Python post-hoc) to **`0.533 ms`** (**1.95×** speedup).
+
+### 13.3 Consumer Framework Integrations (Zero Mocks)
+
+![Consumer Framework Integration Benchmarks](docs/charts/chart3_integrations_head_to_head.png)
+
+- **LangChain (`UltrafineVectorStore`, `50k × 768d`):** **`32/32`** contract tests passing (`1` fastembed test deselected without network). `filter_1pct` p50 **`0.921 ms`** (`100%` Recall/ExactSet) vs `FAISS (LangChain)` `2.608 ms` (**`2.0%` Recall / `0.0%` ExSet**, avg `0.18` docs at `10k`), `Chroma` `11.49 ms`, `InMemory` `42.09 ms`, and `Qdrant local` `198.21 ms`. Native MMR: **`0.568 ms`** vs `Chroma` `2.601 ms`, `FAISS` `3.362 ms`, `Qdrant local` `26.24 ms`, `InMemory` `491.95 ms`. `50k` cold load: **`132.3 ms`** / **`113.9 MB`** RSS (`first_q = 0.87 ms`) vs `FAISS` `345.6 ms` (`289.8 MB`) and `Qdrant local` `1,958.0 ms` (`1,418.2 MB`).
+- **LlamaIndex (`UltrafineLlamaIndexVectorStore`, `50k × 768d`):** **19.9×–92.9×** faster across all 14 scalar/list/text filter operators (`NE: 0.976 ms` vs `SimpleVectorStore 90.66 ms`; `TEXT_MATCH: 0.984 ms` vs `78.41 ms`; `COMPOUND_AND_OR_NOT: 0.825 ms`, unsupported natively in `SimpleVectorStore`). `50k` zero-docstore cold start: **`219.3 ms`** / **`+261.6 MB`** RSS (`first_q = 0.95 ms`) vs `FAISS+Docstore` `4,972.3 ms` (`+2,222.1 MB`) and `SimpleVectorStore` `66,681.8 ms` (`+2,302.9 MB`). `200`-doc `ref_doc_id` cascade delete: **`0.216 ms`** vs `SimpleVectorStore` `19.81 ms` and `Chroma` `685.05 ms`. BEIR `scifact` `nDCG@10 = 0.7129` (`0.113 ms/q`).
+- **Mem0 (`UltrafineMem0VectorStore`, 8 threads / 10k ops):** **`7,532.6 ops/s`** (`0` errors, `0` resurrections, `delete p50 = 0.0015 ms`) vs `Qdrant server` `2,420.5 ops/s` (`2` errors), `ChromaDB` `195.1 ops/s`, and mutex-guarded `Mem0 FAISS` `42.0 ops/s` (raw concurrent FAISS aborts with C++ `SIGABRT`). `50k` temporal + `$or` filter: **`1.771 ms`** (`100%` exact) vs `Qdrant` `21.48 ms` and `Chroma` `65.98 ms`.
+- **Rig (`crates/rig-ultrafine`, `50k × 384d`):** `UltrafineVectorStore (mmap)` achieves **`348.9 µs`** p50 (**`22.20 MB`**, `444 B/doc`, `100%` Recall & ExactSet) vs `rig::InMemoryVectorStore (BruteForce f64)` **`12,748.8 µs`** (`153.60 MB`, `3,072 B/doc` — **6.92× smaller RAM**, **36.5× faster**) and `InMemoryVectorStore (LSH 16×10)` `421.0 µs` (`57.8%` ExactSet@10). `50k` multi-chunk + `SearchFilter (4%)`: **`668.0 µs`** (`100%` exact). `50k` cold reload: **`21.32 ms`** (`65.89 MB` on disk) vs JSON reload **`518.98 ms`** (`403.26 MB`).
+
+
 
 
 

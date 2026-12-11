@@ -1,0 +1,991 @@
+#!/usr/bin/env python3
+"""Standalone Benchmark B (§2.2-2.6): Filtering Cliff, Cold-Start mmap, Churn/Compact,
+Zero-Read Certificates & Exact-Read Histogram, Arbitrary Dimensions & Native Rust MMR.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any
+
+import chromadb
+import faiss
+import h5py
+import lancedb
+import numpy as np
+import psutil
+import pyarrow as pa
+from qdrant_client import QdrantClient, models
+import sqlite_vec
+
+from ultrafine_vec import VerifiedIndex, VerifiedStore
+
+
+BENCH_DIR = Path(__file__).resolve().parent
+CACHE_DIR = BENCH_DIR / "cache"
+QDRANT_BIN = CACHE_DIR / "bin" / "qdrant"
+QDRANT_HTTP_PORT = 16335
+QDRANT_GRPC_PORT = 16336
+PROC = psutil.Process(os.getpid())
+MT_THREADS = os.cpu_count() or 1
+MT_LABEL = f"{MT_THREADS}T"
+
+
+def rss_mb() -> float:
+    return PROC.memory_info().rss / 1e6
+
+
+def latency_stats(lats_ms: list[float]) -> dict[str, float]:
+    arr = np.asarray(lats_ms, dtype=np.float64)
+    mean_ms = float(arr.mean())
+    return {
+        "mean_ms": mean_ms,
+        "p50_ms": float(np.percentile(arr, 50)),
+        "p95_ms": float(np.percentile(arr, 95)),
+        "p99_ms": float(np.percentile(arr, 99)),
+        "qps": 1000.0 / mean_ms if mean_ms > 0 else 0.0,
+    }
+
+
+def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient]:
+    env = os.environ.copy()
+    env["QDRANT__STORAGE__STORAGE_PATH"] = str(storage_dir)
+    env["QDRANT__SERVICE__HTTP_PORT"] = str(QDRANT_HTTP_PORT)
+    env["QDRANT__SERVICE__GRPC_PORT"] = str(QDRANT_GRPC_PORT)
+    env["QDRANT__TELEMETRY_DISABLED"] = "true"
+    proc = subprocess.Popen([str(QDRANT_BIN)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    client = QdrantClient(
+        host="127.0.0.1", port=QDRANT_HTTP_PORT, grpc_port=QDRANT_GRPC_PORT, prefer_grpc=True, timeout=180
+    )
+    deadline = time.perf_counter() + 30.0
+    while time.perf_counter() < deadline:
+        try:
+            client.get_collections()
+            break
+        except Exception:
+            time.sleep(0.1)
+    else:
+        proc.terminate()
+        raise RuntimeError("Qdrant failed to start")
+    return proc, client
+
+
+def wait_qdrant_green(client: QdrantClient, col_name: str) -> None:
+    while client.get_collection(col_name).status != models.CollectionStatus.GREEN:
+        time.sleep(0.05)
+
+
+# ============================================================================
+# §2.2 Filter Selectivity Cliff (Compound FilterExpr End-to-End)
+# ============================================================================
+
+def build_filter_metadata(n_d: int) -> list[dict[str, Any]]:
+    tenants = ["acme", "globex", "initech", "umbrella", "soylent"]
+    cats = ["cs.LG", "cs.CL", "cs.CV", "stat.ML"]
+    meta: list[dict[str, Any]] = []
+    for i in range(n_d):
+        month = (i % 12) + 1
+        day = (i % 28) + 1
+        meta.append(
+            {
+                "bucket": i % 1000,
+                "tenant": tenants[i % 5],
+                "category": cats[i % 4],
+                "created_at": f"2024-{month:02d}-{day:02d}T12:00:00Z",
+                "created_ts": 20240000 + month * 100 + day,
+            }
+        )
+    return meta
+
+
+def filter_specs(selectivity_pct: float) -> dict[str, Any]:
+    """Return equivalent compound filter representations across all engines."""
+    if selectivity_pct >= 100.0:
+        return {"pct": 100.0, "uf": None, "qdrant": None, "lance": None, "chroma": None, "sql": ("1=1", ())}
+
+    cutoff = int(round(selectivity_pct * 10))  # out of 1000 buckets
+    tenants_allowed = ["acme", "globex", "initech", "umbrella", "soylent"]
+    cats_allowed = ["cs.LG", "cs.CL", "cs.CV", "stat.ML"]
+
+    # Compound: bucket < cutoff AND created_at >= 2024-01-01T00:00:00Z AND (tenant IN ... OR category IN ...)
+    uf_expr = {
+        "op": "and",
+        "filters": [
+            {"op": "lt", "key": "bucket", "value": cutoff},
+            {"op": "gte", "key": "created_at", "value": "2024-01-01T00:00:00Z"},
+            {
+                "op": "or",
+                "filters": [
+                    {"op": "in", "key": "tenant", "values": tenants_allowed[:3]},
+                    {"op": "in", "key": "category", "values": cats_allowed},
+                ],
+            },
+        ],
+    }
+    qdrant_filter = models.Filter(
+        must=[
+            models.FieldCondition(key="bucket", range=models.Range(lt=cutoff)),
+            models.FieldCondition(key="created_ts", range=models.Range(gte=20240101)),
+        ],
+        should=[
+            models.FieldCondition(key="tenant", match=models.MatchAny(any=tenants_allowed[:3])),
+            models.FieldCondition(key="category", match=models.MatchAny(any=cats_allowed)),
+        ],
+    )
+    lance_sql = (
+        f"bucket < {cutoff} AND created_at >= '2024-01-01T00:00:00Z' "
+        f"AND (tenant IN ('acme','globex','initech') OR category IN ('cs.LG','cs.CL','cs.CV','stat.ML'))"
+    )
+    chroma_where = {
+        "$and": [
+            {"bucket": {"$lt": cutoff}},
+            {"created_ts": {"$gte": 20240101}},
+            {"$or": [{"tenant": {"$in": tenants_allowed[:3]}}, {"category": {"$in": cats_allowed}}]},
+        ]
+    }
+    sqlite_sql = (
+        "bucket < ? AND created_at >= ? AND (tenant IN ('acme','globex','initech') "
+        "OR category IN ('cs.LG','cs.CL','cs.CV','stat.ML'))",
+        (cutoff, "2024-01-01T00:00:00Z"),
+    )
+    return {
+        "pct": selectivity_pct,
+        "cutoff": cutoff,
+        "uf": json.dumps(uf_expr),
+        "qdrant": qdrant_filter,
+        "lance": lance_sql,
+        "chroma": chroma_where,
+        "sql": sqlite_sql,
+    }
+
+
+def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: QdrantClient) -> list[dict[str, Any]]:
+    print("\n==================== §2.2 Filter Selectivity Cliff (100k x 768d, 100q, k=10) ====================")
+    n_d, dim = D.shape
+    n_q = Q.shape[0]
+    k = 10
+    meta = build_filter_metadata(n_d)
+    selectivities = [0.1, 1.0, 5.0, 10.0, 25.0, 50.0, 100.0]
+    rows: list[dict[str, Any]] = []
+
+    # Ground truth per selectivity (exact FP32 over matching slots)
+    gt_by_pct: dict[float, tuple[np.ndarray, list[set[int]]]] = {}
+    for pct in selectivities:
+        if pct >= 100.0:
+            allowed_idx = np.arange(n_d, dtype=np.int64)
+        else:
+            cutoff = int(round(pct * 10))
+            allowed_idx = np.flatnonzero(np.array([m["bucket"] < cutoff for m in meta], dtype=bool)).astype(np.int64)
+        sub_D = D[allowed_idx]
+        scores = Q @ sub_D.T
+        gt_sets: list[set[int]] = []
+        for qi in range(n_q):
+            top = np.argpartition(scores[qi], -k)[-k:]
+            gt_sets.append({int(allowed_idx[j]) for j in top.tolist()})
+        gt_by_pct[pct] = (allowed_idx, gt_sets)
+
+    def eval_pred(preds: list[list[int]], pct: float) -> tuple[float, float]:
+        _, gt_sets = gt_by_pct[pct]
+        rec = 0.0
+        ex = 0
+        for p, g in zip(preds, gt_sets):
+            ps = set(p[:k])
+            rec += len(ps & g) / k
+            if ps == g:
+                ex += 1
+        return rec / n_q, ex / n_q
+
+    def rec_row(pct: float, eng: str, lats: list[float], preds: list[list[int]], reads: float) -> None:
+        st = latency_stats(lats)
+        rec, ex = eval_pred(preds, pct)
+        row = {"selectivity_pct": pct, "engine": eng, **st, "recall_fp32": rec, "exact_set_fp32": ex, "exact_reads": reads}
+        rows.append(row)
+        print(
+            f"  S={pct:5.1f}% | {eng:34s} | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms "
+            f"({st['qps']:6.0f} QPS) | Rec={100*rec:6.2f}% ExSet={100*ex:6.2f}% | reads={reads:7.1f}"
+        )
+
+    # 1. VerifiedStore (1T & MT)
+    uf_dir = tmp_dir / "uf_filter_store"
+    st = VerifiedStore(name="filter_cliff", dim=dim, metric="cosine")
+    for s in range(0, n_d, 25_000):
+        e = min(n_d, s + 25_000)
+        st.upsert(D[s:e], payloads=meta[s:e], ids=[str(i) for i in range(s, e)])
+    st.save(str(uf_dir))
+    del st
+    st = VerifiedStore.load(str(uf_dir), mmap=True)
+    for par, lbl in [(False, "1T"), (True, MT_LABEL)]:
+        for pct in selectivities:
+            spec = filter_specs(pct)
+            _ = st.search(Q[0], k=k, filter_json=spec["uf"], ordered=False, parallel=par)
+            lats, preds, rds = [], [], []
+            for qi in range(n_q):
+                t0 = time.perf_counter()
+                hits, cert = st.search(Q[qi], k=k, filter_json=spec["uf"], ordered=False, parallel=par)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([int(h["id"]) for h in hits])
+                rds.append(cert.exact_reads_performed)
+            rec_row(pct, f"ultrafine VerifiedStore ({lbl})", lats, preds, float(np.mean(rds)))
+    del st
+    shutil.rmtree(uf_dir, ignore_errors=True)
+    gc.collect()
+
+    # 2. FAISS Flat + IDSelector & FAISS HNSW + IDSelector
+    faiss.omp_set_num_threads(MT_THREADS)
+    f_flat = faiss.IndexFlatIP(dim)
+    f_flat.add(D)
+    f_hnsw = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
+    f_hnsw.hnsw.efConstruction = 128
+    f_hnsw.add(D)
+
+    faiss.omp_set_num_threads(1)
+    for pct in selectivities:
+        allowed_idx, _ = gt_by_pct[pct]
+        sel = faiss.IDSelectorArray(allowed_idx)
+        params_flat = faiss.SearchParameters(sel=sel)
+        _ = f_flat.search(Q[0:1], k, params=params_flat)
+        lats, preds = [], []
+        for qi in range(n_q):
+            t0 = time.perf_counter()
+            _, ids = f_flat.search(Q[qi : qi + 1], k, params=params_flat)
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            preds.append([int(x) for x in ids[0].tolist() if x >= 0])
+        rec_row(pct, "FAISS IndexFlatIP + IDSelector (1T)", lats, preds, float(len(allowed_idx)))
+
+        for efs in (64, 128):
+            params_hnsw = faiss.SearchParametersHNSW(sel=sel, efSearch=efs)
+            _ = f_hnsw.search(Q[0:1], k, params=params_hnsw)
+            lats, preds = [], []
+            for qi in range(n_q):
+                t0 = time.perf_counter()
+                _, ids = f_hnsw.search(Q[qi : qi + 1], k, params=params_hnsw)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([int(x) for x in ids[0].tolist() if x >= 0])
+            rec_row(pct, f"FAISS HNSW + IDSelector (efS={efs})", lats, preds, 0.0)
+    del f_flat, f_hnsw
+    gc.collect()
+
+    # 3. Qdrant 1.20.3 (payload indices + compound Filter)
+    col_name = "filter_cliff_100k"
+    if q_client.collection_exists(col_name):
+        q_client.delete_collection(col_name)
+    q_client.create_collection(
+        collection_name=col_name,
+        vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
+        hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
+        quantization_config=models.ScalarQuantization(
+            scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
+        ),
+    )
+    q_client.create_payload_index(col_name, "bucket", models.PayloadSchemaType.INTEGER)
+    q_client.create_payload_index(col_name, "created_ts", models.PayloadSchemaType.INTEGER)
+    q_client.create_payload_index(col_name, "tenant", models.PayloadSchemaType.KEYWORD)
+    q_client.create_payload_index(col_name, "category", models.PayloadSchemaType.KEYWORD)
+    for s in range(0, n_d, 2000):
+        e = min(n_d, s + 2000)
+        q_client.upload_collection(col_name, vectors=D[s:e], payload=meta[s:e], ids=list(range(s, e)), parallel=4)
+    wait_qdrant_green(q_client, col_name)
+
+    for lbl, sp in [
+        ("Qdrant 1.20 HNSW+INT8 (3x)", models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0))),
+        ("Qdrant 1.20 exact=True", models.SearchParams(exact=True)),
+    ]:
+        for pct in selectivities:
+            qf = filter_specs(pct)["qdrant"]
+            _ = q_client.query_points(col_name, query=Q[0].tolist(), query_filter=qf, limit=k, search_params=sp)
+            lats, preds = [], []
+            for qi in range(n_q):
+                qv = Q[qi].tolist()
+                t0 = time.perf_counter()
+                res = q_client.query_points(col_name, query=qv, query_filter=qf, limit=k, search_params=sp)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([int(pt.id) for pt in res.points])
+            rec_row(pct, lbl, lats, preds, float(len(gt_by_pct[pct][0])) if "exact" in lbl else 0.0)
+    q_client.delete_collection(col_name)
+    gc.collect()
+
+    # 4. LanceDB (Flat & IVF_HNSW_SQ)
+    lance_dir = tmp_dir / "lance_filter"
+    db = lancedb.connect(str(lance_dir))
+    tbl_data = pa.table(
+        {
+            "id": pa.array(list(range(n_d)), type=pa.int64()),
+            "vector": pa.FixedSizeListArray.from_arrays(pa.array(D.reshape(-1), type=pa.float32()), dim),
+            "bucket": pa.array([m["bucket"] for m in meta], type=pa.int32()),
+            "tenant": pa.array([m["tenant"] for m in meta], type=pa.string()),
+            "category": pa.array([m["category"] for m in meta], type=pa.string()),
+            "created_at": pa.array([m["created_at"] for m in meta], type=pa.string()),
+        }
+    )
+    tbl = db.create_table("docs", data=tbl_data, mode="overwrite")
+    for pct in selectivities:
+        where_sql = filter_specs(pct)["lance"]
+        q0 = tbl.search(Q[0]).limit(k).select(["id"])
+        if where_sql:
+            q0 = q0.where(where_sql, prefilter=True)
+        _ = q0.to_list()
+        lats, preds = [], []
+        for qi in range(n_q):
+            t0 = time.perf_counter()
+            qry = tbl.search(Q[qi]).limit(k).select(["id"])
+            if where_sql:
+                qry = qry.where(where_sql, prefilter=True)
+            res = qry.to_list()
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            preds.append([int(r["id"]) for r in res])
+        rec_row(pct, "LanceDB Flat (SQL prefilter)", lats, preds, float(len(gt_by_pct[pct][0])))
+
+    tbl.create_index(metric="cosine", index_type="IVF_HNSW_SQ", num_partitions=16, m=32, ef_construction=128)
+    for pct in selectivities:
+        where_sql = filter_specs(pct)["lance"]
+        lats, preds = [], []
+        for qi in range(n_q):
+            t0 = time.perf_counter()
+            qry = tbl.search(Q[qi]).nprobes(8).refine_factor(3).limit(k).select(["id"])
+            if where_sql:
+                qry = qry.where(where_sql, prefilter=True)
+            res = qry.to_list()
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            preds.append([int(r["id"]) for r in res])
+        rec_row(pct, "LanceDB IVF_HNSW_SQ (prefilter)", lats, preds, 0.0)
+    del tbl, db
+    shutil.rmtree(lance_dir, ignore_errors=True)
+    gc.collect()
+
+    # 5. ChromaDB 1.5 (HNSW + where)
+    chroma_dir = tmp_dir / "chroma_filter"
+    cc = chromadb.PersistentClient(path=str(chroma_dir))
+    col = cc.create_collection(name="docs", metadata={"hnsw:space": "ip", "hnsw:M": 32, "hnsw:construction_ef": 128, "hnsw:search_ef": 128})
+    for s in range(0, n_d, 5000):
+        e = min(n_d, s + 5000)
+        col.add(
+            ids=[str(i) for i in range(s, e)],
+            embeddings=D[s:e].tolist(),
+            metadatas=meta[s:e],
+        )
+    for pct in selectivities:
+        cw = filter_specs(pct)["chroma"]
+        _ = col.query(query_embeddings=[Q[0].tolist()], n_results=k, where=cw, include=[])
+        lats, preds = [], []
+        for qi in range(n_q):
+            ql = [Q[qi].tolist()]
+            t0 = time.perf_counter()
+            res = col.query(query_embeddings=ql, n_results=k, where=cw, include=[])
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            preds.append([int(x) for x in res["ids"][0]])
+        rec_row(pct, "Chroma 1.5 HNSW (where)", lats, preds, 0.0)
+    del col, cc
+    shutil.rmtree(chroma_dir, ignore_errors=True)
+    gc.collect()
+
+    # 6. sqlite-vec (SQL JOIN WHERE)
+    sv_path = tmp_dir / "sqlite_filter.db"
+    conn = sqlite3.connect(str(sv_path))
+    conn.enable_load_extension(True)
+    sqlite_vec.load(conn)
+    conn.enable_load_extension(False)
+    conn.execute("CREATE TABLE meta(id INTEGER PRIMARY KEY, bucket INTEGER, tenant TEXT, category TEXT, created_at TEXT)")
+    conn.execute(f"CREATE VIRTUAL TABLE vecs USING vec0(id INTEGER PRIMARY KEY, embedding float[{dim}] distance_metric=cosine)")
+    with conn:
+        conn.executemany(
+            "INSERT INTO meta(id, bucket, tenant, category, created_at) VALUES (?, ?, ?, ?, ?)",
+            [(i, m["bucket"], m["tenant"], m["category"], m["created_at"]) for i, m in enumerate(meta)],
+        )
+        conn.executemany(
+            "INSERT INTO vecs(id, embedding) VALUES (?, ?)",
+            [(i, D[i].tobytes()) for i in range(n_d)],
+        )
+    # Run sqlite-vec on 25 queries (exact scan is ~25-40ms/q) for clean timing
+    n_sv_q = min(25, n_q)
+    for pct in selectivities:
+        where_clause, params = filter_specs(pct)["sql"]
+        sql = (
+            f"SELECT v.id FROM vecs v JOIN meta m ON v.id = m.id "
+            f"WHERE {where_clause} AND v.embedding MATCH ? AND k = ? ORDER BY distance"
+        )
+        lats, preds = [], []
+        for qi in range(n_sv_q):
+            qb = Q[qi].tobytes()
+            t0 = time.perf_counter()
+            got = [int(r[0]) for r in conn.execute(sql, (*params, qb, k)).fetchall()]
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            preds.append(got)
+        # Evaluate on n_sv_q
+        _, gt_sets = gt_by_pct[pct]
+        st = latency_stats(lats)
+        rec = sum(len(set(p) & gt_sets[i]) / k for i, p in enumerate(preds)) / n_sv_q
+        ex = sum(1 for i, p in enumerate(preds) if set(p) == gt_sets[i]) / n_sv_q
+        row = {
+            "selectivity_pct": pct, "engine": "sqlite-vec (SQL JOIN exact)", **st,
+            "recall_fp32": rec, "exact_set_fp32": ex, "exact_reads": float(len(gt_by_pct[pct][0])),
+        }
+        rows.append(row)
+        print(
+            f"  S={pct:5.1f}% | {'sqlite-vec (SQL JOIN exact)':34s} | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms "
+            f"({st['qps']:6.0f} QPS) | Rec={100*rec:6.2f}% ExSet={100*ex:6.2f}%"
+        )
+    conn.close()
+    sv_path.unlink(missing_ok=True)
+    gc.collect()
+
+    return rows
+
+
+# ============================================================================
+# §2.3 Cold-Start mmap Load & Multi-Process RSS Discipline (Isolated Subprocesses)
+# ============================================================================
+
+def _cold_worker(engine: str, path: str, query_path: str, dim: int, metric: str, n_queries: int) -> dict[str, Any]:
+    Q = np.load(query_path, allow_pickle=False)
+    rss_base = rss_mb()
+    t0 = time.perf_counter()
+    if engine == "ultrafine_store_mmap":
+        obj = VerifiedStore.load(path, mmap=True)
+        load_ms = (time.perf_counter() - t0) * 1000.0
+        rss_load = rss_mb()
+        t1 = time.perf_counter()
+        _ = obj.search(Q[0], k=10, ordered=False, parallel=True)
+        first_q_ms = (time.perf_counter() - t1) * 1000.0
+        for i in range(n_queries):
+            _ = obj.search(Q[i % len(Q)], k=10, ordered=False, parallel=True)
+        rss_after = rss_mb()
+    elif engine == "ultrafine_index_mmap":
+        obj = VerifiedIndex.load(path, mmap=True)
+        load_ms = (time.perf_counter() - t0) * 1000.0
+        rss_load = rss_mb()
+        t1 = time.perf_counter()
+        _ = obj.search(Q[0], k=10, ordered=False, parallel=True)
+        first_q_ms = (time.perf_counter() - t1) * 1000.0
+        for i in range(n_queries):
+            _ = obj.search(Q[i % len(Q)], k=10, ordered=False, parallel=True)
+        rss_after = rss_mb()
+    elif engine == "faiss_mmap":
+        idx = faiss.read_index(path, faiss.IO_FLAG_MMAP | faiss.IO_FLAG_READ_ONLY)
+        load_ms = (time.perf_counter() - t0) * 1000.0
+        rss_load = rss_mb()
+        t1 = time.perf_counter()
+        _ = idx.search(Q[0:1], 10)
+        first_q_ms = (time.perf_counter() - t1) * 1000.0
+        for i in range(n_queries):
+            qi = i % len(Q)
+            _ = idx.search(Q[qi : qi + 1], 10)
+        rss_after = rss_mb()
+    elif engine == "faiss_ram":
+        idx = faiss.read_index(path)
+        load_ms = (time.perf_counter() - t0) * 1000.0
+        rss_load = rss_mb()
+        t1 = time.perf_counter()
+        _ = idx.search(Q[0:1], 10)
+        first_q_ms = (time.perf_counter() - t1) * 1000.0
+        for i in range(n_queries):
+            qi = i % len(Q)
+            _ = idx.search(Q[qi : qi + 1], 10)
+        rss_after = rss_mb()
+    elif engine == "lancedb":
+        db = lancedb.connect(path)
+        tbl = db.open_table("docs")
+        load_ms = (time.perf_counter() - t0) * 1000.0
+        rss_load = rss_mb()
+        t1 = time.perf_counter()
+        _ = tbl.search(Q[0]).limit(10).select(["id"]).to_list()
+        first_q_ms = (time.perf_counter() - t1) * 1000.0
+        for i in range(min(n_queries, 200)):
+            _ = tbl.search(Q[i % len(Q)]).limit(10).select(["id"]).to_list()
+        rss_after = rss_mb()
+    elif engine == "chromadb":
+        cc = chromadb.PersistentClient(path=path)
+        col = cc.get_collection("docs")
+        load_ms = (time.perf_counter() - t0) * 1000.0
+        rss_load = rss_mb()
+        t1 = time.perf_counter()
+        _ = col.query(query_embeddings=[Q[0].tolist()], n_results=10, include=[])
+        first_q_ms = (time.perf_counter() - t1) * 1000.0
+        for i in range(min(n_queries, 200)):
+            _ = col.query(query_embeddings=[Q[i % len(Q)].tolist()], n_results=10, include=[])
+        rss_after = rss_mb()
+    else:
+        raise ValueError(engine)
+
+    return {
+        "engine": engine,
+        "load_ms": load_ms,
+        "first_q_ms": first_q_ms,
+        "rss_base_mb": rss_base,
+        "rss_after_load_mb": rss_load,
+        "rss_after_queries_mb": rss_after,
+        "rss_delta_load_mb": max(0.0, rss_load - rss_base),
+        "rss_delta_queries_mb": max(0.0, rss_after - rss_load),
+    }
+
+
+def bench_cold_start(tmp_dir: Path) -> list[dict[str, Any]]:
+    print("\n==================== §2.3 Cold-Start mmap Load & RSS Discipline (Subprocesses) ====================")
+    rows: list[dict[str, Any]] = []
+
+    configs: list[tuple[str, np.ndarray, np.ndarray, str, bool]] = []
+    # 100k x 384d (from arxiv_50k doubled or scifact tiled cleanly -> use real scifact base + deterministic tile)
+    sci = np.load(CACHE_DIR / "scifact__BAAI__bge-small-en-v1.5.npz", allow_pickle=False)
+    D_sci = np.ascontiguousarray(sci["D_fp32"], dtype=np.float32)
+    Q_sci = np.ascontiguousarray(sci["Q_fp32"][:100], dtype=np.float32)
+    rng = np.random.default_rng(7)
+    idx_100k = rng.integers(0, len(D_sci), size=100_000)
+    D_100k_384 = np.ascontiguousarray(D_sci[idx_100k], dtype=np.float32)
+    configs.append(("100k_384d", D_100k_384, Q_sci, "cosine", True))
+
+    db100 = np.load(CACHE_DIR / "dbpedia1536_100k.npz", allow_pickle=False)
+    configs.append(("100k_1536d", np.ascontiguousarray(db100["D_fp32"], dtype=np.float32), np.ascontiguousarray(db100["Q_fp32"], dtype=np.float32), "cosine", True))
+
+    with h5py.File(CACHE_DIR / "sift-128-euclidean.hdf5", "r") as f:
+        D_sift = np.ascontiguousarray(f["train"][:], dtype=np.float32)
+        Q_sift = np.ascontiguousarray(f["test"][:100], dtype=np.float32)
+    configs.append(("1M_128d_sift", D_sift, Q_sift, "l2", False))
+
+    for label, D, Q, metric, include_chroma in configs:
+        n_d, dim = D.shape
+        work = tmp_dir / f"cold_{label}"
+        work.mkdir(parents=True, exist_ok=True)
+        q_npy = work / "queries.npy"
+        np.save(q_npy, Q)
+
+        # Prepare persisted artifacts
+        uf_store_dir = work / "uf_store"
+        st = VerifiedStore(name=label, dim=dim, metric=metric)
+        for s in range(0, n_d, 50_000):
+            e = min(n_d, s + 50_000)
+            st.upsert(D[s:e], ids=[str(i) for i in range(s, e)])
+        st.save(str(uf_store_dir))
+        del st
+
+        uf_idx_dir = work / "uf_index"
+        if metric == "cosine":
+            idx = VerifiedIndex.from_numpy(D)
+            idx.save(str(uf_idx_dir))
+            del idx
+
+        faiss_path = work / "faiss.index"
+        f_idx = faiss.IndexFlatIP(dim) if metric == "cosine" else faiss.IndexFlatL2(dim)
+        f_idx.add(D)
+        faiss.write_index(f_idx, str(faiss_path))
+        del f_idx
+
+        lance_dir = work / "lance"
+        ldb = lancedb.connect(str(lance_dir))
+        tbl_data = pa.table(
+            {
+                "id": pa.array(list(range(n_d)), type=pa.int64()),
+                "vector": pa.FixedSizeListArray.from_arrays(pa.array(D.reshape(-1), type=pa.float32()), dim),
+            }
+        )
+        ldb.create_table("docs", data=tbl_data, mode="overwrite")
+        del ldb, tbl_data
+
+        engines = [
+            ("ultrafine_store_mmap", uf_store_dir),
+            *( [("ultrafine_index_mmap", uf_idx_dir)] if metric == "cosine" else [] ),
+            ("faiss_mmap", faiss_path),
+            ("faiss_ram", faiss_path),
+            ("lancedb", lance_dir),
+        ]
+
+        if include_chroma:
+            chroma_dir = work / "chroma"
+            cc = chromadb.PersistentClient(path=str(chroma_dir))
+            col = cc.create_collection("docs", metadata={"hnsw:space": "ip", "hnsw:M": 32, "hnsw:construction_ef": 64})
+            for s in range(0, n_d, 5_000):
+                e = min(n_d, s + 5_000)
+                col.add(ids=[str(i) for i in range(s, e)], embeddings=D[s:e].tolist())
+            del col, cc
+            engines.append(("chromadb", chroma_dir))
+
+        gc.collect()
+        for eng_name, eng_path in engines:
+            cmd = [
+                sys.executable, __file__,
+                "--cold-worker", eng_name,
+                "--worker-path", str(eng_path),
+                "--worker-queries", str(q_npy),
+                "--worker-dim", str(dim),
+                "--worker-metric", metric,
+                "--worker-n-queries", "1000",
+            ]
+            out = subprocess.check_output(cmd, text=True).strip().splitlines()[-1]
+            res = json.loads(out)
+            res["corpus"] = label
+            res["n_docs"] = n_d
+            res["dim"] = dim
+            rows.append(res)
+            print(
+                f"  {label:12s} | {eng_name:22s} | load={res['load_ms']:7.1f}ms | "
+                f"1st_q={res['first_q_ms']:6.2f}ms | RSS_load=+{res['rss_delta_load_mb']:6.1f}MB | "
+                f"RSS_1kq=+{res['rss_delta_queries_mb']:5.1f}MB (total {res['rss_after_queries_mb']:6.1f}MB)"
+            )
+        shutil.rmtree(work, ignore_errors=True)
+    return rows
+
+
+# ============================================================================
+# §2.4 Mutable Workload Lifecycle (Churn & compact())
+# ============================================================================
+
+def bench_churn_compact(D_50k: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: QdrantClient) -> dict[str, Any]:
+    print("\n==================== §2.4 Mutable Churn & compact() (50k x 384d, 10k mixed ops) ====================")
+    n_d, dim = D_50k.shape
+    rng = np.random.default_rng(2026)
+
+    # Use 384d slice or full 384d
+    uf_dir = tmp_dir / "churn_uf"
+    st = VerifiedStore(name="churn", dim=dim, metric="cosine")
+    st.upsert(D_50k, ids=[str(i) for i in range(n_d)])
+    st.save(str(uf_dir))
+    del st
+    st = VerifiedStore.load(str(uf_dir), mmap=True)
+
+    # Measure checkpoints across deletion/churn ratio 0% -> 25%
+    checkpoints: list[dict[str, Any]] = []
+    deleted_ids: list[str] = []
+    next_id = n_d
+
+    def probe_search(label: str) -> dict[str, float]:
+        lats = []
+        for qi in range(50):
+            t0 = time.perf_counter()
+            _, _ = st.search(Q[qi % len(Q)], k=10, ordered=False, parallel=True)
+            lats.append((time.perf_counter() - t0) * 1000.0)
+        info = st.info()
+        s = latency_stats(lats)
+        print(f"  [{label:16s}] live={info['count']:,} tomb={info['tombstones']:,} | p50={s['p50_ms']:.3f} p99={s['p99_ms']:.3f}ms")
+        return {"stage": label, "live": info["count"], "tombstones": info["tombstones"], **s}
+
+    checkpoints.append(probe_search("0% initial"))
+
+    # Run 10,000 mixed ops in 5 waves of 2,000 ops (50% search, 25% upsert overwrite, 15% update, 10% delete)
+    op_latencies: dict[str, list[float]] = {"search": [], "upsert": [], "update": [], "delete": []}
+    for wave in range(5):
+        for op_idx in range(2000):
+            r = op_idx % 20
+            if r < 10:  # 50% search
+                t0 = time.perf_counter()
+                _, _ = st.search(Q[(wave * 2000 + op_idx) % len(Q)], k=10, ordered=False, parallel=True)
+                op_latencies["search"].append((time.perf_counter() - t0) * 1000.0)
+            elif r < 15:  # 25% upsert overwrite
+                target = str(int(rng.integers(0, n_d)))
+                vec = D_50k[int(rng.integers(0, n_d))]
+                t0 = time.perf_counter()
+                st.upsert(vec[None, :], ids=[target])
+                op_latencies["upsert"].append((time.perf_counter() - t0) * 1000.0)
+            elif r < 18:  # 15% update
+                target = str(int(rng.integers(0, n_d)))
+                vec = D_50k[int(rng.integers(0, n_d))]
+                t0 = time.perf_counter()
+                st.update(target, vector=vec, payload={"wave": wave})
+                op_latencies["update"].append((time.perf_counter() - t0) * 1000.0)
+            else:  # 10% delete (distinct ids so tombstones accumulate)
+                target = str(next_id - 1 - len(deleted_ids))
+                deleted_ids.append(target)
+                t0 = time.perf_counter()
+                st.delete([target])
+                op_latencies["delete"].append((time.perf_counter() - t0) * 1000.0)
+        checkpoints.append(probe_search(f"wave_{wave+1}"))
+
+    # Compact
+    t0 = time.perf_counter()
+    st.compact()
+    compact_ms = (time.perf_counter() - t0) * 1000.0
+    print(f"  [compact()] wall={compact_ms:.1f} ms")
+    checkpoints.append(probe_search("post_compact"))
+    del st
+    shutil.rmtree(uf_dir, ignore_errors=True)
+
+    # Competitor write/delete churn comparison on same 50k x 384d (100 delete/update ops)
+    competitor_churn: list[dict[str, Any]] = []
+    # FAISS IndexIDMap2(IndexFlatIP): remove_ids + add
+    f_idx = faiss.IndexIDMap2(faiss.IndexFlatIP(dim))
+    f_idx.add_with_ids(D_50k, np.arange(n_d, dtype=np.int64))
+    del_lats = []
+    for i in range(100):
+        t0 = time.perf_counter()
+        f_idx.remove_ids(np.array([i], dtype=np.int64))
+        del_lats.append((time.perf_counter() - t0) * 1000.0)
+    competitor_churn.append({"engine": "FAISS IndexIDMap2(FlatIP) delete", **latency_stats(del_lats)})
+    del f_idx
+
+    # FAISS HNSW full rebuild on delete (since HNSW has no remove_ids)
+    f_hnsw = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
+    f_hnsw.hnsw.efConstruction = 64
+    f_hnsw.add(D_50k)
+    t0 = time.perf_counter()
+    f_hnsw2 = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
+    f_hnsw2.hnsw.efConstruction = 64
+    f_hnsw2.add(D_50k[1:])
+    hnsw_rebuild_ms = (time.perf_counter() - t0) * 1000.0
+    competitor_churn.append({"engine": "FAISS HNSW delete (full rebuild)", "mean_ms": hnsw_rebuild_ms, "p50_ms": hnsw_rebuild_ms, "p99_ms": hnsw_rebuild_ms})
+    del f_hnsw, f_hnsw2
+
+    # Qdrant delete/upsert latency
+    col = "churn_50k"
+    if q_client.collection_exists(col):
+        q_client.delete_collection(col)
+    q_client.create_collection(col, vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE))
+    for s in range(0, n_d, 2500):
+        e = min(n_d, s + 2500)
+        q_client.upload_collection(col, vectors=D_50k[s:e], ids=list(range(s, e)), parallel=4)
+    wait_qdrant_green(q_client, col)
+    q_del_lats = []
+    for i in range(100):
+        t0 = time.perf_counter()
+        q_client.delete(col, points_selector=models.PointIdsList(points=[i]))
+        q_del_lats.append((time.perf_counter() - t0) * 1000.0)
+    competitor_churn.append({"engine": "Qdrant 1.20 delete (gRPC)", **latency_stats(q_del_lats)})
+    q_client.delete_collection(col)
+
+    # ChromaDB delete latency
+    chroma_dir = tmp_dir / "churn_chroma"
+    cc = chromadb.PersistentClient(path=str(chroma_dir))
+    c_col = cc.create_collection("churn")
+    for s in range(0, n_d, 5000):
+        e = min(n_d, s + 5000)
+        c_col.add(ids=[str(i) for i in range(s, e)], embeddings=D_50k[s:e].tolist())
+    c_del_lats = []
+    for i in range(100):
+        t0 = time.perf_counter()
+        c_col.delete(ids=[str(i)])
+        c_del_lats.append((time.perf_counter() - t0) * 1000.0)
+    competitor_churn.append({"engine": "Chroma 1.5 delete", **latency_stats(c_del_lats)})
+    del c_col, cc
+    shutil.rmtree(chroma_dir, ignore_errors=True)
+
+    for c in competitor_churn:
+        print(f"  [competitor] {c['engine']:36s} | p50={c['p50_ms']:7.3f} p99={c['p99_ms']:7.3f}ms")
+
+    return {
+        "checkpoints": checkpoints,
+        "compact_ms": compact_ms,
+        "op_latencies": {k: latency_stats(v) for k, v in op_latencies.items()},
+        "competitor_deletes": competitor_churn,
+    }
+
+
+# ============================================================================
+# §2.5 Zero-Read Certificate & Exact-Read Histogram
+# ============================================================================
+
+def bench_certificate_histogram(tmp_dir: Path) -> list[dict[str, Any]]:
+    print("\n==================== §2.5 Zero-Read Certificate & Exact-Read Histogram ====================")
+    rows: list[dict[str, Any]] = []
+    datasets = [
+        ("scifact_384d", CACHE_DIR / "scifact__BAAI__bge-small-en-v1.5.npz", 300),
+        ("nfcorpus_384d", CACHE_DIR / "nfcorpus__BAAI__bge-small-en-v1.5.npz", 323),
+        ("arxiv_100k_768d", CACHE_DIR / "arxiv768_100k.npz", 100),
+        ("dbpedia_100k_1536d", CACHE_DIR / "dbpedia1536_100k.npz", 100),
+    ]
+    for name, path, max_q in datasets:
+        npz = np.load(path, allow_pickle=False)
+        D = np.ascontiguousarray(npz["D_fp32"], dtype=np.float32)
+        Q = np.ascontiguousarray(npz["Q_fp32"][:max_q], dtype=np.float32)
+        n_d, dim = D.shape
+        padded_dim = ((dim + 31) // 32) * 32
+        uf = VerifiedIndex.from_numpy(D, mmap_path=str(tmp_dir / f"hist_{name}.bin"))
+        for ordered in (False, True):
+            _, _, certs = uf.search_batch(Q, k=10, ordered=ordered, parallel=True)
+            sure = np.array([c.sure_winners_count for c in certs])
+            bound = np.array([c.boundary_rescore_count for c in certs])
+            reads = np.array([c.exact_reads_performed for c in certs])
+            zero = np.array([c.certified_zero_read for c in certs], dtype=bool)
+            bytes_uf = float(np.mean(reads)) * padded_dim * 2.0
+            bytes_3x = 30.0 * dim * 4.0
+            bytes_fp32 = float(n_d) * dim * 4.0
+            row = {
+                "dataset": name,
+                "n_docs": n_d,
+                "dim": dim,
+                "n_queries": len(Q),
+                "ordered": ordered,
+                "sure_winners_mean": float(sure.mean()),
+                "boundary_mean": float(bound.mean()),
+                "exact_reads_mean": float(reads.mean()),
+                "exact_reads_median": float(np.median(reads)),
+                "exact_reads_p95": float(np.percentile(reads, 95)),
+                "exact_reads_max": int(reads.max()),
+                "zero_read_pct": float(zero.mean() * 100.0),
+                "pruning_rate_pct": float((1.0 - reads.mean() / n_d) * 100.0),
+                "disk_bytes_per_q_uf": bytes_uf,
+                "disk_bytes_per_q_3x_fp32": bytes_3x,
+                "disk_bytes_per_q_full_fp32": bytes_fp32,
+            }
+            rows.append(row)
+            print(
+                f"  {name:18s} | ord={str(ordered):5s} | sure={sure.mean():5.2f} | "
+                f"reads mean={reads.mean():5.2f} med={np.median(reads):4.1f} p95={np.percentile(reads,95):5.1f} | "
+                f"zero_read={100*zero.mean():5.1f}% | bytes/q={bytes_uf:8.0f}B (vs 3x={bytes_3x:8.0f}B)"
+            )
+        del uf
+        gc.collect()
+    return rows
+
+
+# ============================================================================
+# §2.6 Arbitrary Dimensions & Native Rust MMR
+# ============================================================================
+
+def bench_dims_and_mmr(D_768: np.ndarray, Q_768: np.ndarray) -> dict[str, Any]:
+    print("\n==================== §2.6 Arbitrary Dimensions & Native Rust MMR ====================")
+    rng = np.random.default_rng(123)
+    dims = [6, 31, 32, 33, 384, 385, 1024, 1536, 3072]
+    dim_rows: list[dict[str, Any]] = []
+    n_d = 50_000
+    n_q = 100
+    for dim in dims:
+        raw = rng.standard_normal((n_d + n_q, dim)).astype(np.float32)
+        raw /= np.linalg.norm(raw, axis=1, keepdims=True)
+        D_d, Q_d = np.ascontiguousarray(raw[:n_d]), np.ascontiguousarray(raw[n_d:])
+        t0 = time.perf_counter()
+        idx = VerifiedIndex.from_numpy(D_d)
+        build_ms = (time.perf_counter() - t0) * 1000.0
+        _ = idx.search(Q_d[0], k=10, ordered=False, parallel=True)
+        lats = []
+        for qi in range(n_q):
+            t0 = time.perf_counter()
+            _ = idx.search(Q_d[qi], k=10, ordered=False, parallel=True)
+            lats.append((time.perf_counter() - t0) * 1000.0)
+        st = latency_stats(lats)
+        row = {
+            "dim": dim,
+            "padded_dim": idx.padded_dim,
+            "ram_mb": idx.quantized_ram_bytes / 1e6,
+            "fp32_ram_mb": D_d.nbytes / 1e6,
+            "build_ms": build_ms,
+            **st,
+        }
+        dim_rows.append(row)
+        print(
+            f"  dim={dim:4d} (pad={idx.padded_dim:4d}) | RAM={row['ram_mb']:6.2f}MB ({row['fp32_ram_mb']/row['ram_mb']:.2f}x) | "
+            f"bld={build_ms:6.1f}ms | p50={st['p50_ms']:.3f} p99={st['p99_ms']:.3f}ms"
+        )
+        del idx, raw, D_d, Q_d
+
+    # MMR benchmark: 50k x 768d, k=10, fetch_k=40, lambda=0.5
+    D_50k = np.ascontiguousarray(D_768[:50_000], dtype=np.float32)
+    st_mmr = VerifiedStore(name="mmr_50k", dim=768, metric="cosine")
+    for s in range(0, 50_000, 25_000):
+        st_mmr.upsert(D_50k[s : s + 25_000], ids=[str(i) for i in range(s, s + 25_000)])
+
+    _ = st_mmr.search_mmr(Q_768[0], k=10, fetch_k=40, lambda_mult=0.5, parallel=True)
+    rust_mmr_lats = []
+    for qi in range(len(Q_768)):
+        t0 = time.perf_counter()
+        _, _ = st_mmr.search_mmr(Q_768[qi], k=10, fetch_k=40, lambda_mult=0.5, parallel=True)
+        rust_mmr_lats.append((time.perf_counter() - t0) * 1000.0)
+
+    # Python/NumPy post-hoc MMR (matching LangChain's maximal_marginal_relevance loop over fetch_k=40)
+    def python_mmr(q: np.ndarray, k: int = 10, fetch_k: int = 40, lam: float = 0.5) -> list[str]:
+        hits, _ = st_mmr.search(q, k=fetch_k, ordered=True, parallel=True)
+        ids = [h["id"] for h in hits]
+        idx_arr = np.array([int(i) for i in ids], dtype=np.int64)
+        embs = D_50k[idx_arr]
+        sim_to_q = embs @ q
+        pairwise = embs @ embs.T
+        selected = [int(np.argmax(sim_to_q))]
+        remaining = [i for i in range(len(ids)) if i != selected[0]]
+        while len(selected) < min(k, len(ids)) and remaining:
+            best_score = -1e9
+            best_pos = remaining[0]
+            for pos in remaining:
+                redundancy = float(np.max(pairwise[pos, selected]))
+                mmr_score = lam * float(sim_to_q[pos]) - (1.0 - lam) * redundancy
+                if mmr_score > best_score:
+                    best_score = mmr_score
+                    best_pos = pos
+            selected.append(best_pos)
+            remaining.remove(best_pos)
+        return [ids[i] for i in selected]
+
+    _ = python_mmr(Q_768[0])
+    py_mmr_lats = []
+    for qi in range(len(Q_768)):
+        t0 = time.perf_counter()
+        _ = python_mmr(Q_768[qi])
+        py_mmr_lats.append((time.perf_counter() - t0) * 1000.0)
+
+    mmr_res = {
+        "rust_search_mmr": latency_stats(rust_mmr_lats),
+        "python_posthoc_mmr": latency_stats(py_mmr_lats),
+    }
+    print(
+        f"  MMR (50k x 768d, k=10, fetch_k=40): Rust={mmr_res['rust_search_mmr']['p50_ms']:.3f}ms "
+        f"vs Python={mmr_res['python_posthoc_mmr']['p50_ms']:.3f}ms"
+    )
+    del st_mmr
+    return {"dimensions": dim_rows, "mmr": mmr_res}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cold-worker", type=str, default=None)
+    parser.add_argument("--worker-path", type=str, default=None)
+    parser.add_argument("--worker-queries", type=str, default=None)
+    parser.add_argument("--worker-dim", type=int, default=384)
+    parser.add_argument("--worker-metric", type=str, default="cosine")
+    parser.add_argument("--worker-n-queries", type=int, default=1000)
+    args = parser.parse_args()
+
+    if args.cold_worker is not None:
+        res = _cold_worker(
+            args.cold_worker, args.worker_path, args.worker_queries, args.worker_dim, args.worker_metric, args.worker_n_queries
+        )
+        print(json.dumps(res))
+        return
+
+    out_path = CACHE_DIR / "v2_standalone_systems.json"
+    ax100 = np.load(CACHE_DIR / "arxiv768_100k.npz", allow_pickle=False)
+    D_ax = np.ascontiguousarray(ax100["D_fp32"], dtype=np.float32)
+    Q_ax = np.ascontiguousarray(ax100["Q_fp32"], dtype=np.float32)
+
+    sci = np.load(CACHE_DIR / "scifact__BAAI__bge-small-en-v1.5.npz", allow_pickle=False)
+    D_sci = np.ascontiguousarray(sci["D_fp32"], dtype=np.float32)
+    Q_sci = np.ascontiguousarray(sci["Q_fp32"], dtype=np.float32)
+    rng = np.random.default_rng(42)
+    D_50k_384 = np.ascontiguousarray(D_sci[rng.integers(0, len(D_sci), size=50_000)], dtype=np.float32)
+
+    with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
+        tmp_dir = Path(td)
+        q_dir = tmp_dir / "qdrant"
+        q_dir.mkdir(parents=True, exist_ok=True)
+        q_proc, q_client = start_qdrant(q_dir)
+        try:
+            filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client)
+            cold_rows = bench_cold_start(tmp_dir)
+            churn_res = bench_churn_compact(D_50k_384, Q_sci, tmp_dir, q_client)
+            hist_rows = bench_certificate_histogram(tmp_dir)
+            dim_mmr_res = bench_dims_and_mmr(D_ax, Q_ax)
+        finally:
+            q_proc.terminate()
+            try:
+                q_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                q_proc.kill()
+
+    payload = {
+        "hardware": "Apple M5 (10 cores, 16 GB RAM, macOS arm64)",
+        "filter_selectivity_cliff": filter_rows,
+        "cold_start_mmap": cold_rows,
+        "churn_compact": churn_res,
+        "certificate_histogram": hist_rows,
+        "dimensions_and_mmr": dim_mmr_res,
+    }
+    with out_path.open("w") as f:
+        json.dump(payload, f, indent=2)
+    print(f"\n[saved] {out_path}")
+
+
+if __name__ == "__main__":
+    main()
