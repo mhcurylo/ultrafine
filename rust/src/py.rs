@@ -106,6 +106,52 @@ pub(crate) fn value_err(msg: impl Into<String>) -> PyErr {
     raise(ultrafine_value_error, msg.into())
 }
 
+/// Releases the GIL like `Python::allow_threads`, but converts a panic in the closure
+/// into `UltrafineError::Internal` instead of a `PanicException`.
+/// `catch_unwind` costs nothing on the non-panicking path (table-based unwinding).
+trait AllowThreadsChecked {
+    fn allow_threads_checked<T, F>(self, f: F) -> Result<T, UltrafineError>
+    where
+        F: FnOnce() -> Result<T, UltrafineError> + Send,
+        T: Send;
+
+    fn allow_threads_infallible<T, F>(self, f: F) -> PyResult<T>
+    where
+        F: FnOnce() -> T + Send,
+        T: Send;
+}
+
+fn panic_to_error(payload: Box<dyn std::any::Any + Send>) -> UltrafineError {
+    let msg = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_owned());
+    UltrafineError::Internal(msg)
+}
+
+impl AllowThreadsChecked for Python<'_> {
+    fn allow_threads_checked<T, F>(self, f: F) -> Result<T, UltrafineError>
+    where
+        F: FnOnce() -> Result<T, UltrafineError> + Send,
+        T: Send,
+    {
+        self.allow_threads(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                .unwrap_or_else(|p| Err(panic_to_error(p)))
+        })
+    }
+
+    fn allow_threads_infallible<T, F>(self, f: F) -> PyResult<T>
+    where
+        F: FnOnce() -> T + Send,
+        T: Send,
+    {
+        self.allow_threads(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)))
+            .map_err(|p| to_py_err(panic_to_error(p)))
+    }
+}
+
 pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
     use UltrafineError as E;
     let msg = err.to_string();
@@ -122,6 +168,7 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         E::OutOfBoundsId { .. } => raise(ultrafine_index_error, msg),
         E::StoreLocked { .. } => raise(store_locked_error, msg),
         E::CorruptIndex(_) | E::CorruptWal(_) => raise(corrupt_index_error, msg),
+        E::Internal(_) => PyErr::new::<exc::UltrafineError, _>(msg),
         E::Io(e) => match e.raw_os_error() {
             Some(code) => PyOSError::new_err((code, e.to_string())),
             None => PyOSError::new_err(e.to_string()),
@@ -393,7 +440,7 @@ impl PyVerifiedIndex {
         })?;
 
         let inner = py
-            .allow_threads(|| match mmap_path {
+            .allow_threads_checked(|| match mmap_path {
                 Some(ref p) => RustIndex::from_f32_mmap(dim, slice, Path::new(p)),
                 None => RustIndex::from_f32_in_memory(dim, slice),
             })
@@ -403,7 +450,7 @@ impl PyVerifiedIndex {
 
     /// Persist `index.ufv` and `exact_i16.bin` to `dir_path`.
     fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
-        py.allow_threads(|| self.inner.save(Path::new(&dir_path)))
+        py.allow_threads_checked(|| self.inner.save(Path::new(&dir_path)))
             .map_err(to_py_err)
     }
 
@@ -412,7 +459,7 @@ impl PyVerifiedIndex {
     #[pyo3(signature = (dir_path, mmap=true))]
     fn load(py: Python<'_>, dir_path: String, mmap: bool) -> PyResult<Self> {
         let inner = py
-            .allow_threads(|| RustIndex::load(Path::new(&dir_path), mmap))
+            .allow_threads_checked(|| RustIndex::load(Path::new(&dir_path), mmap))
             .map_err(to_py_err)?;
         Ok(Self { inner })
     }
@@ -464,7 +511,7 @@ impl PyVerifiedIndex {
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
         let res = py
-            .allow_threads(|| self.inner.search_f32(q_slice, k, ordered, parallel))
+            .allow_threads_checked(|| self.inner.search_f32(q_slice, k, ordered, parallel))
             .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
         Ok((
@@ -503,7 +550,7 @@ impl PyVerifiedIndex {
         let eff_k = k.min(self.inner.len());
 
         let (all_idx, all_scores, certs) = py
-            .allow_threads(
+            .allow_threads_checked(
                 || -> Result<(Vec<i64>, Vec<f32>, Vec<PySearchCertificate>), UltrafineError> {
                     let mut all_idx = Vec::with_capacity(n_q * eff_k);
                     let mut all_scores = Vec::with_capacity(n_q * eff_k);
@@ -556,14 +603,15 @@ impl PyVerifiedIndex {
         let mut ids_usize = Vec::with_capacity(ids_i64.len());
         for &id in ids_i64 {
             if id < 0 || (id as usize) >= n_docs {
-                return Err(value_err(format!(
-                    "allowed_id {id} out of range [0, {n_docs})"
-                )));
+                return Err(raise(
+                    ultrafine_index_error,
+                    format!("allowed_id {id} out of range [0, {n_docs})"),
+                ));
             }
             ids_usize.push(id as usize);
         }
         let res = py
-            .allow_threads(|| {
+            .allow_threads_checked(|| {
                 self.inner
                     .search_filtered_f32(q_slice, &ids_usize, k, ordered, parallel)
             })
@@ -598,7 +646,7 @@ impl PyVerifiedIndex {
             .as_slice()
             .map_err(|_| value_err("mask must be a contiguous 1D bool array"))?;
         let res = py
-            .allow_threads(|| {
+            .allow_threads_checked(|| {
                 self.inner
                     .search_filtered_mask_f32(q_slice, mask_slice, k, ordered, parallel)
             })
@@ -630,7 +678,7 @@ impl PyVerifiedIndex {
             )));
         }
         let pairs = py
-            .allow_threads(|| -> Result<Vec<(usize, i64)>, UltrafineError> {
+            .allow_threads_checked(|| -> Result<Vec<(usize, i64)>, UltrafineError> {
                 let mut q_i16 = vec![0i16; self.inner.dim()];
                 quantize_f32_to_i16_padded(q_slice, &mut q_i16)?;
                 self.inner.exact_brute_force_i16(&q_i16, k)
@@ -726,7 +774,7 @@ impl PyVerifiedStore {
             auto_compact_tombstone_ratio,
         )?;
         let inner = py
-            .allow_threads(|| {
+            .allow_threads_checked(|| {
                 RustStore::load_with_config(Path::new(&dir_path), mmap, auto_persist, cfg)
             })
             .map_err(to_py_err)?;
@@ -771,7 +819,7 @@ impl PyVerifiedStore {
             auto_compact_tombstone_ratio,
         )?;
         let inner = py
-            .allow_threads(|| {
+            .allow_threads_checked(|| {
                 RustStore::open_or_create_with_config(
                     name,
                     Path::new(&dir_path),
@@ -845,7 +893,7 @@ impl PyVerifiedStore {
             None => vec![None; n],
         };
 
-        py.allow_threads(|| {
+        py.allow_threads_checked(|| {
             if is_f32 {
                 let records = rows
                     .into_iter()
@@ -900,28 +948,28 @@ impl PyVerifiedStore {
             Some(obj) if !obj.is_none() => Some(py_to_json(obj)?),
             _ => None,
         };
-        py.allow_threads(|| self.inner.update(&id, vec_f32.as_deref(), json_payload))
+        py.allow_threads_checked(|| self.inner.update(&id, vec_f32.as_deref(), json_payload))
             .map_err(to_py_err)
     }
 
     fn delete(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<usize> {
-        py.allow_threads(|| self.inner.delete(&ids))
+        py.allow_threads_checked(|| self.inner.delete(&ids))
             .map_err(to_py_err)
     }
 
     fn delete_by_doc_id(&self, py: Python<'_>, doc_id: String) -> PyResult<usize> {
-        py.allow_threads(|| self.inner.delete_by_doc_id(&doc_id))
+        py.allow_threads_checked(|| self.inner.delete_by_doc_id(&doc_id))
             .map_err(to_py_err)
     }
 
     fn delete_by_filter(&self, py: Python<'_>, filter_json: String) -> PyResult<usize> {
         let filter = FilterExpr::from_json(&filter_json).map_err(to_py_err)?;
-        py.allow_threads(|| self.inner.delete_by_filter(&filter))
+        py.allow_threads_checked(|| self.inner.delete_by_filter(&filter))
             .map_err(to_py_err)
     }
 
     fn get(&self, py: Python<'_>, id: String) -> PyResult<Option<PyObject>> {
-        let rec = py.allow_threads(|| self.inner.get(&id));
+        let rec = py.allow_threads_infallible(|| self.inner.get(&id))?;
         match rec {
             Some(r) => {
                 let d = PyDict::new(py);
@@ -935,7 +983,7 @@ impl PyVerifiedStore {
     }
 
     fn get_many(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<Vec<PyObject>> {
-        let recs = py.allow_threads(|| self.inner.get_many(&ids));
+        let recs = py.allow_threads_infallible(|| self.inner.get_many(&ids))?;
         let mut out = Vec::with_capacity(recs.len());
         for r in recs {
             let d = PyDict::new(py);
@@ -955,7 +1003,7 @@ impl PyVerifiedStore {
         limit: Option<usize>,
     ) -> PyResult<Vec<PyObject>> {
         let filter = parse_filter_opt(filter_json.as_deref())?;
-        let recs = py.allow_threads(|| self.inner.list(filter.as_ref(), limit));
+        let recs = py.allow_threads_infallible(|| self.inner.list(filter.as_ref(), limit))?;
         let mut out = Vec::with_capacity(recs.len());
         for r in recs {
             let d = PyDict::new(py);
@@ -997,7 +1045,7 @@ impl PyVerifiedStore {
             parallel,
         };
         let res = py
-            .allow_threads(|| self.inner.search_f64(&q, &opts))
+            .allow_threads_checked(|| self.inner.search_f64(&q, &opts))
             .map_err(to_py_err)?;
         let mut py_hits = Vec::with_capacity(res.hits.len());
         for hit in &res.hits {
@@ -1032,7 +1080,7 @@ impl PyVerifiedStore {
             ..Default::default()
         };
         let results = py
-            .allow_threads(|| self.inner.search_batch(&rows_f32, &opts))
+            .allow_threads_checked(|| self.inner.search_batch(&rows_f32, &opts))
             .map_err(to_py_err)?;
         let mut out = Vec::with_capacity(results.len());
         for res in results {
@@ -1073,7 +1121,7 @@ impl PyVerifiedStore {
             ..Default::default()
         };
         let res = py
-            .allow_threads(|| self.inner.search_mmr(&q, fetch_k, lambda_mult, &opts))
+            .allow_threads_checked(|| self.inner.search_mmr(&q, fetch_k, lambda_mult, &opts))
             .map_err(to_py_err)?;
         let mut py_hits = Vec::with_capacity(res.hits.len());
         for hit in &res.hits {
@@ -1083,20 +1131,22 @@ impl PyVerifiedStore {
     }
 
     fn clear(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| self.inner.clear()).map_err(to_py_err)
+        py.allow_threads_checked(|| self.inner.clear())
+            .map_err(to_py_err)
     }
 
     fn compact(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| self.inner.compact()).map_err(to_py_err)
+        py.allow_threads_checked(|| self.inner.compact())
+            .map_err(to_py_err)
     }
 
     fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
-        py.allow_threads(|| self.inner.save(Path::new(&dir_path)))
+        py.allow_threads_checked(|| self.inner.save(Path::new(&dir_path)))
             .map_err(to_py_err)
     }
 
     fn snapshot(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
-        py.allow_threads(|| self.inner.snapshot(Path::new(&dir_path)))
+        py.allow_threads_checked(|| self.inner.snapshot(Path::new(&dir_path)))
             .map_err(to_py_err)
     }
 
@@ -1107,23 +1157,23 @@ impl PyVerifiedStore {
         patch: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
         let json_patch = py_to_json(patch)?;
-        py.allow_threads(|| self.inner.patch_payload(&id, json_patch))
+        py.allow_threads_checked(|| self.inner.patch_payload(&id, json_patch))
             .map_err(to_py_err)
     }
 
     fn create_payload_index(&self, py: Python<'_>, field: String, kind: &str) -> PyResult<()> {
         let idx_type = FieldIndexType::from_str_name(kind).map_err(to_py_err)?;
-        py.allow_threads(|| self.inner.create_payload_index(&field, idx_type))
+        py.allow_threads_checked(|| self.inner.create_payload_index(&field, idx_type))
             .map_err(to_py_err)
     }
 
     fn drop_payload_index(&self, py: Python<'_>, field: String) -> PyResult<bool> {
-        py.allow_threads(|| self.inner.drop_payload_index(&field))
+        py.allow_threads_checked(|| self.inner.drop_payload_index(&field))
             .map_err(to_py_err)
     }
 
     fn list_payload_indexes(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let schema = py.allow_threads(|| self.inner.list_payload_indexes());
+        let schema = py.allow_threads_infallible(|| self.inner.list_payload_indexes())?;
         let d = PyDict::new(py);
         for (field, kind) in schema {
             d.set_item(field, kind.as_str())?;
@@ -1134,12 +1184,12 @@ impl PyVerifiedStore {
     #[pyo3(signature = (filter_json=None))]
     fn count(&self, py: Python<'_>, filter_json: Option<String>) -> PyResult<usize> {
         let filter = parse_filter_opt(filter_json.as_deref())?;
-        py.allow_threads(|| self.inner.count(filter.as_ref()))
+        py.allow_threads_checked(|| self.inner.count(filter.as_ref()))
             .map_err(to_py_err)
     }
 
     fn stats(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let st = py.allow_threads(|| self.inner.stats());
+        let st = py.allow_threads_infallible(|| self.inner.stats())?;
         let d = PyDict::new(py);
         d.set_item("name", &st.name)?;
         d.set_item("count", st.count)?;
@@ -1171,16 +1221,18 @@ impl PyVerifiedStore {
     }
 
     fn checkpoint(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| self.inner.checkpoint())
+        py.allow_threads_checked(|| self.inner.checkpoint())
             .map_err(to_py_err)
     }
 
     fn flush(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| self.inner.flush()).map_err(to_py_err)
+        py.allow_threads_checked(|| self.inner.flush())
+            .map_err(to_py_err)
     }
 
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| self.inner.close()).map_err(to_py_err)
+        py.allow_threads_checked(|| self.inner.close())
+            .map_err(to_py_err)
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -1200,7 +1252,7 @@ impl PyVerifiedStore {
     }
 
     fn info(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let info = py.allow_threads(|| self.inner.info());
+        let info = py.allow_threads_infallible(|| self.inner.info())?;
         let d = PyDict::new(py);
         d.set_item("name", &info.name)?;
         d.set_item("count", info.count)?;

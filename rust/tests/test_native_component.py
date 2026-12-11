@@ -141,9 +141,9 @@ def test_filtered_and_input_validation_errors(tmp_path: Path) -> None:
         idx.search_batch(Q[:, :10], k=5)
     with pytest.raises(ValueError):
         idx.search_batch(Q[:, ::2], k=5)
-    with pytest.raises(ValueError):
+    with pytest.raises(UltrafineIndexError):
         idx.search_filtered(q, np.array([-1], dtype=np.int64), k=5)
-    with pytest.raises(ValueError):
+    with pytest.raises(UltrafineIndexError):
         idx.search_filtered(q, np.array([64], dtype=np.int64), k=5)
     with pytest.raises(ValueError):
         idx.search_filtered(q, np.array([1, 2, 1], dtype=np.int64), k=5)

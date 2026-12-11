@@ -10,7 +10,11 @@ from typing import Literal, TypedDict, Union
 JsonValue = Union[None, bool, int, float, str, list["JsonValue"], dict[str, "JsonValue"]]
 
 class UltrafineError(Exception):
-    """Base class of every error raised by ultrafine-vec (``except UltrafineError``)."""
+    """Base class of every error raised by ultrafine-vec (``except UltrafineError``).
+
+    Raised directly for internal errors: a panic in the native core is caught at the
+    FFI boundary and re-raised as ``UltrafineError("internal error (caught panic): ...")``.
+    """
 
 class UltrafineValueError(UltrafineError, builtins.ValueError):
     """Invalid dimension, vector, parameter, mask, filter or argument."""

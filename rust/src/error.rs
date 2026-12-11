@@ -3,12 +3,17 @@
 use std::io;
 
 /// Unified error type returned by all fallible `ultrafine-vec` operations.
+///
+/// Marked `#[non_exhaustive]`: new variants may be added in minor releases, so
+/// downstream `match` blocks must include a wildcard arm. [`UltrafineError::Io`]
+/// preserves the underlying [`std::io::Error`] via [`std::error::Error::source`].
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum UltrafineError {
     #[error("embedding dim must be >= 1, got {dim}")]
     InvalidDim { dim: usize },
 
-    #[error("dimension mismatch: expected {expected}, got {got}")]
+    #[error("dimension mismatch: index expects {expected}, got {got}")]
     DimMismatch { expected: usize, got: usize },
 
     #[error("vector buffer length {len} is not a multiple of dim {dim}")]
@@ -44,9 +49,44 @@ pub enum UltrafineError {
     #[error("corrupt WAL: {0}")]
     CorruptWal(String),
 
+    /// A panic (internal invariant violation) caught at the Python FFI boundary.
+    #[error("internal error (caught panic): {0}")]
+    Internal(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }
 
+/// Alias kept for the store API.
 pub type StoreError = UltrafineError;
+/// Crate-level result alias.
 pub type Result<T> = std::result::Result<T, UltrafineError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[test]
+    fn io_error_preserves_source() {
+        let io = io::Error::new(io::ErrorKind::NotFound, "gone");
+        let err: UltrafineError = io.into();
+        let src = err.source().expect("Io must expose its source");
+        assert_eq!(
+            src.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn dim_mismatch_message_is_actionable() {
+        let err = UltrafineError::DimMismatch {
+            expected: 768,
+            got: 384,
+        };
+        assert_eq!(
+            err.to_string(),
+            "dimension mismatch: index expects 768, got 384"
+        );
+    }
+}
