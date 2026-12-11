@@ -245,6 +245,58 @@ unsafe fn score_doc_blocks_neon(
 }
 
 #[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn reduce4_and_madd_avx2(
+    s: [core::arch::x86_64::__m256i; 4],
+    zps_ptr: *const i16,
+    steps_ptr: *const u16,
+    qsums_ptr: *const i32,
+    acc: core::arch::x86_64::__m256i,
+) -> core::arch::x86_64::__m256i {
+    use core::arch::x86_64::*;
+
+    // Single-uop unpack + add 4-way horizontal reduction of four 8xi32 vectors.
+    let u01 = _mm256_add_epi32(
+        _mm256_unpacklo_epi32(s[0], s[1]),
+        _mm256_unpackhi_epi32(s[0], s[1]),
+    );
+    let u23 = _mm256_add_epi32(
+        _mm256_unpacklo_epi32(s[2], s[3]),
+        _mm256_unpackhi_epi32(s[2], s[3]),
+    );
+    let w = _mm256_add_epi32(
+        _mm256_unpacklo_epi64(u01, u23),
+        _mm256_unpackhi_epi64(u01, u23),
+    );
+    let dots_128 = _mm_add_epi32(_mm256_castsi256_si128(w), _mm256_extracti128_si256(w, 1));
+
+    // Every operand fits in signed i32, so vpmuldq (_mm256_mul_epi32) produces exact i64 products
+    // without requiring AVX-512DQ/VL (_mm256_mullo_epi64).
+    let dots_64 = _mm256_cvtepi32_epi64(dots_128);
+    let steps_64 = _mm256_cvtepu16_epi64(_mm_loadl_epi64(steps_ptr as *const __m128i));
+    let zps_64 = _mm256_cvtepi16_epi64(_mm_loadl_epi64(zps_ptr as *const __m128i));
+    let qsums_64 = _mm256_cvtepi32_epi64(_mm_loadu_si128(qsums_ptr as *const __m128i));
+
+    let prod_step = _mm256_mul_epi32(dots_64, steps_64);
+    let prod_zp = _mm256_mul_epi32(zps_64, qsums_64);
+    _mm256_add_epi64(acc, _mm256_add_epi64(prod_step, prod_zp))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn block_partial_avx2(qp: *const i16, cp: *const u8) -> core::arch::x86_64::__m256i {
+    use core::arch::x86_64::*;
+
+    let d0 = _mm256_cvtepu8_epi16(_mm_loadu_si128(cp as *const __m128i));
+    let d1 = _mm256_cvtepu8_epi16(_mm_loadu_si128(cp.add(16) as *const __m128i));
+    let q0 = _mm256_loadu_si256(qp as *const __m256i);
+    let q1 = _mm256_loadu_si256(qp.add(16) as *const __m256i);
+    _mm256_add_epi32(_mm256_madd_epi16(q0, d0), _mm256_madd_epi16(q1, d1))
+}
+
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512bw")]
 #[inline]
 unsafe fn score_doc_blocks_avx512(
@@ -254,13 +306,54 @@ unsafe fn score_doc_blocks_avx512(
     steps: &[u16],
     q_sums: &[i32],
 ) -> i64 {
+    use core::arch::x86_64::*;
+
+    let n_blocks = zps.len();
     let qp = q_padded.as_ptr();
     let cp = codes.as_ptr();
-    let mut val: i64 = 0;
-    for b in 0..zps.len() {
+    let zp = zps.as_ptr();
+    let sp = steps.as_ptr();
+    let qsp = q_sums.as_ptr();
+
+    let mut acc = _mm256_setzero_si256();
+    let mut b = 0usize;
+    while b + 4 <= n_blocks {
+        let off = b * 32;
+        let p0 = _mm512_madd_epi16(
+            _mm512_loadu_si512(qp.add(off) as *const __m512i),
+            _mm512_cvtepu8_epi16(_mm256_loadu_si256(cp.add(off) as *const __m256i)),
+        );
+        let p1 = _mm512_madd_epi16(
+            _mm512_loadu_si512(qp.add(off + 32) as *const __m512i),
+            _mm512_cvtepu8_epi16(_mm256_loadu_si256(cp.add(off + 32) as *const __m256i)),
+        );
+        let p2 = _mm512_madd_epi16(
+            _mm512_loadu_si512(qp.add(off + 64) as *const __m512i),
+            _mm512_cvtepu8_epi16(_mm256_loadu_si256(cp.add(off + 64) as *const __m256i)),
+        );
+        let p3 = _mm512_madd_epi16(
+            _mm512_loadu_si512(qp.add(off + 96) as *const __m512i),
+            _mm512_cvtepu8_epi16(_mm256_loadu_si256(cp.add(off + 96) as *const __m256i)),
+        );
+
+        let s0 = _mm256_add_epi32(_mm512_castsi512_si256(p0), _mm512_extracti64x4_epi64(p0, 1));
+        let s1 = _mm256_add_epi32(_mm512_castsi512_si256(p1), _mm512_extracti64x4_epi64(p1, 1));
+        let s2 = _mm256_add_epi32(_mm512_castsi512_si256(p2), _mm512_extracti64x4_epi64(p2, 1));
+        let s3 = _mm256_add_epi32(_mm512_castsi512_si256(p3), _mm512_extracti64x4_epi64(p3, 1));
+
+        acc = reduce4_and_madd_avx2([s0, s1, s2, s3], zp.add(b), sp.add(b), qsp.add(b), acc);
+        b += 4;
+    }
+
+    let mut lanes = [0i64; 4];
+    _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc);
+    let mut val = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+
+    while b < n_blocks {
         let off = b * 32;
         let dot_b = dot_i16_u8_32_avx512(qp.add(off), cp.add(off));
         val += (zps[b] as i64) * (q_sums[b] as i64) + (steps[b] as i64) * (dot_b as i64);
+        b += 1;
     }
     val
 }
@@ -275,13 +368,37 @@ unsafe fn score_doc_blocks_avx2(
     steps: &[u16],
     q_sums: &[i32],
 ) -> i64 {
+    use core::arch::x86_64::*;
+
+    let n_blocks = zps.len();
     let qp = q_padded.as_ptr();
     let cp = codes.as_ptr();
-    let mut val: i64 = 0;
-    for b in 0..zps.len() {
+    let zp = zps.as_ptr();
+    let sp = steps.as_ptr();
+    let qsp = q_sums.as_ptr();
+
+    let mut acc = _mm256_setzero_si256();
+    let mut b = 0usize;
+    while b + 4 <= n_blocks {
+        let off = b * 32;
+        let s0 = block_partial_avx2(qp.add(off), cp.add(off));
+        let s1 = block_partial_avx2(qp.add(off + 32), cp.add(off + 32));
+        let s2 = block_partial_avx2(qp.add(off + 64), cp.add(off + 64));
+        let s3 = block_partial_avx2(qp.add(off + 96), cp.add(off + 96));
+
+        acc = reduce4_and_madd_avx2([s0, s1, s2, s3], zp.add(b), sp.add(b), qsp.add(b), acc);
+        b += 4;
+    }
+
+    let mut lanes = [0i64; 4];
+    _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc);
+    let mut val = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+
+    while b < n_blocks {
         let off = b * 32;
         let dot_b = dot_i16_u8_32_avx2(qp.add(off), cp.add(off));
         val += (zps[b] as i64) * (q_sums[b] as i64) + (steps[b] as i64) * (dot_b as i64);
+        b += 1;
     }
     val
 }

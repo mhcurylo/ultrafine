@@ -141,7 +141,14 @@ proptest! {
         q_seed in proptest::collection::vec(ref_i16_strategy(), 512),
         c_seed in proptest::collection::vec(u8_edge_strategy(), 512),
         z_seed in proptest::collection::vec(ref_i16_strategy(), 16),
-        s_seed in proptest::collection::vec(1u16..=512, 16),
+        s_seed in proptest::collection::vec(
+            prop_oneof![
+                5 => 1u16..=512,
+                1 => Just(0u16),
+                1 => Just(u16::MAX),
+            ],
+            16,
+        ),
     ) {
         let padded_dim = n_blocks * 32;
         let q = &q_seed[..padded_dim];
@@ -176,6 +183,27 @@ proptest! {
             &id_fn,
             &mut out_simd,
         );
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") {
+            let mut out_avx2 = [(0i64, 0u64)];
+            score_docs_tracked_with_tier(
+                SimdTier::Avx2,
+                0,
+                1,
+                padded_dim,
+                n_blocks,
+                codes,
+                zps,
+                steps,
+                &r_l2,
+                q,
+                &q_sums,
+                q_l2,
+                &id_fn,
+                &mut out_avx2,
+            );
+            prop_assert_eq!(out_avx2, [(expected, 77u64)]);
+        }
         score_docs_tracked_with_tier(
             SimdTier::Scalar,
             0,
