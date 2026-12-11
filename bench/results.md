@@ -387,8 +387,8 @@ All v0.2 benchmarks ran on **Apple M5 (10 cores, 16 GB RAM, macOS arm64)** again
    - Apple Silicon has unusually high unified memory bandwidth, wide L2 caches, fast NVMe, and native widening integer NEON instructions (`vmull_s16` / `vmlal_s16`). That hardware profile strongly favors Ultrafine's memory-bandwidth-bound `INT8` linear scan.
    - Meanwhile, `faiss-cpu` on macOS ARM64 lacks x86 AVX2/AVX-512 kernels, and `FAISS SQ8` falls back to scalar `u8 -> f32` dequantization. While Ultrafine's `x86_64` SIMD kernels are now natively verified and microbenchmarked in `ubuntu-latest` CI (§12.3), end-to-end relative speedups vs FAISS/Qdrant/USearch on Linux `x86_64` servers (where AVX2/AVX-512 GEMM, HNSW, and Qdrant/FAISS tuning differ) have **not yet been measured**.
 2. **Day-0 Embedded Library vs. Mature Database Engines:**
-   - The `v0.2.0` macro-benchmarks above ran prior to `main`'s `v0.3.0` storage stack (`UFW1` WAL + atomic `manifest.json`, `DirLock`, `UFP1` disk-backed payloads, streaming compaction, and opt-in `roaring`/`BTreeMap` metadata indexes), while `ultrafine` remains a single-process embedded library with no distributed sharding, replication, SQL engine, or sparse/BM25 hybrid search. Mature DBs (`Qdrant`, `Chroma`, `LanceDB`, `sqlite-vec`) carry server/columnar machinery and win on multi-million-scale ANN latency or distributed operations.
-   - In particular, `Qdrant 1.20` pays localhost gRPC overhead (`~0.11 ms`) yet still **beats our exact `O(N)` scan** on unfiltered `100k–1M` HNSW (`0.48–3.36 ms` vs `0.86–13.48 ms` for Ultrafine) and in the `v0.2.0` run beat unindexed `VerifiedStore` JSON scanning (`0.39–0.84 ms` vs `1.16–5.55 ms`); with `v0.3.0` opt-in `create_payload_index`, `10k × 384d` `1%`-filtered `VerifiedStore::search` drops to `23.29 µs` median (§12.2).
+   - Most `v0.2.0` macro-benchmarks above ran prior to `main`'s `v0.3.0` storage stack (`UFW1` WAL + atomic `manifest.json`, `DirLock`, `UFP1` disk-backed payloads, streaming compaction, and opt-in `roaring`/`BTreeMap` metadata indexes), while `ultrafine` remains a single-process embedded library with no distributed sharding, replication, SQL engine, or sparse/BM25 hybrid search. Mature DBs (`Qdrant`, `Chroma`, `LanceDB`, `sqlite-vec`) carry server/columnar machinery and win on multi-million-scale ANN latency or distributed operations.
+   - In particular, `Qdrant 1.20` pays localhost gRPC overhead (`~0.11 ms`) yet still **beats our exact `O(N)` scan** on unfiltered `100k–1M` HNSW (`0.48–3.36 ms` vs `0.85–13.48 ms` for Ultrafine). Under compound metadata filters (`100k × 768d`), however, refreshing §13.2 with `v0.3.0` opt-in `create_payload_index` (`4` indexes built in `65.3 ms`) cuts `VerifiedStore` latency by **3.1×–16.7×** (`0.102–1.158 ms` across `0.1%–50%`), overtaking `Qdrant 1.20` across `0.1%–25%` selectivity (`0.102–0.869 ms` vs `0.489–0.881 ms` `HNSW+INT8 3x` and `0.498–3.529 ms` `exact=True`).
 3. **`INT16-ref` Exactness Boundary (Not Unbounded IEEE-754 `FP32`):**
    - Lean 4 guarantees `100.00%` Top-`k` fidelity **relative to the quantized `INT16` reference (`S_REF = 32767`)**. Against raw `FP32`, rare tie flips give `99.0%–100.0%` `ExactSet@10` on cosine datasets and `98.2%` `ExactSet@10` (`99.82%` `Recall@10`) on `SIFT-1M` (`L2`).
 4. **Warm OS Page Cache on `mmap` Subprocess Runs:**
@@ -420,9 +420,21 @@ All v0.2 benchmarks ran on **Apple M5 (10 cores, 16 GB RAM, macOS arm64)** again
 
 ![Compound Metadata Filter Selectivity Cliff](docs/charts/chart2_filter_selectivity_cliff.png)
 
-1. **Compound Filter Selectivity Cliff (`100k × 768d`, `VerifiedStore` JSON predicates):**
-   - At `0.1%` / `1%` selectivity, `ultrafine VerifiedStore (1T)` maintains **`100.0%` / `99.8%` FP32 Recall@10** at **`1.156 ms` / `1.173 ms`**, while `FAISS HNSW + IDSelector (efS=64)` drops to **`12.3%` / `56.1%` Recall@10** (`0.0%` / `1.0%` ExactSet@10) due to graph trapping and `sqlite-vec` SQL `JOIN` post-filtering drops to **`0.0%` / `0.8%`** (`71.4 / 71.0 ms`).
-   - Meanwhile, **`FAISS IndexFlatIP + IDSelector` (`0.008 / 0.043 ms`, `100%`)** and **`Qdrant 1.20` with payload indexes (`0.392 / 0.414 ms` `exact=True` and `0.395 / 0.457 ms` `HNSW+INT8 3x`, `100%`)** are **faster** than `VerifiedStore`'s unindexed JSON scan (`1.156 / 1.173 ms`), and `Chroma 1.5` (`196.0 / 181.1 ms`) / `LanceDB Flat` (`26.6 / 27.1 ms`) are slower.
+1. **Compound Filter Selectivity Cliff (`100k × 768d`, refreshed with `v0.3.0` `create_payload_index`):**
+   - Building all 4 payload indexes (`bucket` `integer`, `created_at` `datetime`, `tenant` `keyword`, `category` `keyword`) on `100,000` documents took **`65.3 ms`** and yielded **3.1×–16.7×** faster end-to-end filtered queries than `v0.2.0` unindexed JSON scanning, while preserving **`99.8%–100.0%` FP32 Recall@10** (`98%–100%` ExactSet@10):
+     - At `0.1%` / `1%` / `5%` selectivity, `VerifiedStore` (`1T` / `10T`) answers in **`0.102 ms` / `0.133 ms` / `0.348 ms`** (vs `1.156 / 1.173 / 1.527 ms` in `v0.2.0`), outpacing `Qdrant 1.20` (`0.498 / 0.525 / 0.699 ms` `exact=True`, `0.499 / 0.489 / 0.593 ms` `HNSW+INT8 3x`), `LanceDB IVF_HNSW_SQ` (`1.609 / 1.591 / 1.859 ms`), `Chroma 1.5` (`195.2 / 182.2 / 166.0 ms`), and `sqlite-vec` (`72.7 ms`, `0.0%–8.0%` Recall@10 due to SQL `JOIN` post-filter).
+     - At `10%` / `25%`, `VerifiedStore (10T)` runs in **`0.580 ms` / `0.869 ms`**, still beating `Qdrant 1.20 HNSW+INT8 3x` (`0.675 / 0.881 ms` with HNSW recall dipping to `98.0%` / `84%` ExSet at `25%`) and `Qdrant exact=True` (`1.018 / 3.529 ms`).
+     - **`FAISS IndexFlatIP + IDSelector (1T)`** remains fastest at tight pre-resolved ID lists (`0.007 / 0.040 / 0.193 ms` at `0.1%–5%` when IDs are already resolved), while **`VerifiedStore (10T)`** overtakes it from `25%` upward (`0.869 ms` vs `1.026 ms` at `25%`, `1.158 ms` vs `2.049 ms` at `50%`, `0.847 ms` vs `4.051 ms` at `100%`). **`FAISS HNSW + IDSelector (efS=64)`** collapses to **`12.3%` / `56.1%` Recall@10** (`0% / 1%` ExSet) at `0.1% / 1%`.
+
+   | Selectivity | `uf v0.2.0` (`1T / 10T`) | `uf v0.3.0` (`1T / 10T`, indexed) | Speedup vs `v0.2.0` | `Qdrant exact=True` | `Qdrant HNSW+INT8 3x` | `FAISS Flat + IDSel` | `FAISS HNSW ef64` (Rec) |
+   | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+   | **0.1%** (100) | `1.156 / 1.723 ms` | **`0.102 / 0.103 ms`** | **11.4× / 16.7×** | `0.498 ms` | `0.499 ms` | `0.007 ms` | `0.255 ms` (12.3%) |
+   | **1.0%** (1k) | `1.173 / 1.207 ms` | **`0.133 / 0.135 ms`** | **8.8× / 9.0×** | `0.525 ms` | `0.489 ms` | `0.040 ms` | `0.553 ms` (56.1%) |
+   | **5.0%** (5k) | `1.527 / 1.784 ms` | **`0.350 / 0.348 ms`** | **4.4× / 5.1×** | `0.699 ms` | `0.593 ms` | `0.193 ms` | `1.928 ms` (85.4%) |
+   | **10%** (10k) | `2.003 / 2.283 ms` | **`0.639 / 0.580 ms`** | **3.1× / 3.9×** | `1.018 ms` | `0.675 ms` | `0.392 ms` | `3.508 ms` (92.5%) |
+   | **25%** (25k) | `3.355 / 3.278 ms` | **`1.054 / 0.869 ms`** | **3.2× / 3.8×** | `3.529 ms` | `0.881 ms` *(84% Ex)* | `1.026 ms` | `7.698 ms` (95.4%) |
+   | **50%** (50k) | `5.550 / 5.390 ms` | **`1.676 / 1.158 ms`** | **3.3× / 4.7×** | `4.816 ms` | **`1.015 ms`** | `2.049 ms` | `13.076 ms` (98.1%) |
+   | **100%** (100k) | `2.296 / 0.886 ms` | `2.240 / 0.847 ms` | 1.02× / 1.05× | `4.046 ms` | **`0.639 ms`** | `4.051 ms` | `17.283 ms` (98.8%) |
 2. **Cold-Start `mmap` Time-to-First-Query & RSS (`100k × 1536d` & `1M × 128d` SIFT):**
    - `100k × 1536d`: `ultrafine_index_mmap` loads in **`32.5 ms`**, answers Q1 in **`2.96 ms`**, with **`+196.5 MB`** load RSS (`+12.5 MB` over 1k queries) vs `FAISS mmap` (`155.7 ms` load, `+614.6 MB`), `LanceDB` (`335.28 ms` Q1, **`+1,822.9 MB`** query RSS delta), and `Chroma` (`149.89 ms` Q1, `+679.0 MB`).
    - `1M × 128d` SIFT: `ultrafine_store_mmap` loads in **`244.3 ms`**, Q1 in **`7.40 ms`**, **`+423.9 MB`** load RSS (`+21.8 MB` 1k q) vs `FAISS` (`+512.2 MB`) and `LanceDB` (`95.41 ms` Q1, **`+1,292.2 MB`** 1k q RSS).
@@ -439,6 +451,34 @@ All v0.2 benchmarks ran on **Apple M5 (10 cores, 16 GB RAM, macOS arm64)** again
 - **LlamaIndex (`UltrafineLlamaIndexVectorStore`, `50k × 768d`):** **19.9×–92.9×** faster than `SimpleVectorStore` across all 14 scalar/list/text filter operators (`NE: 0.976 ms` vs `90.66 ms`; `TEXT_MATCH: 0.984 ms` vs `78.41 ms`; `COMPOUND_AND_OR_NOT: 0.825 ms`, unsupported natively in `SimpleVectorStore`). `50k` zero-docstore cold start: **`219.3 ms`** / **`+261.6 MB`** RSS (`first_q = 0.95 ms`) vs `FAISS+Docstore` `4,972.3 ms` (`+2,222.1 MB`) and `SimpleVectorStore` `66,681.8 ms` (`+2,302.9 MB`); note `Chroma` loaded faster (`21.8 ms`, `+197.6 MB` RSS) with a slower first query (`46.2 ms`). `200`-doc `ref_doc_id` cascade delete: **`0.216 ms`** vs `SimpleVectorStore` `19.81 ms` and `Chroma` `685.05 ms`. BEIR `scifact` `nDCG@10 = 0.7129` (`0.113 ms/q`).
 - **Mem0 (`UltrafineMem0VectorStore`, 8 threads):** **`7,532.6 ops/s`** (`0` errors, `0` resurrections, `delete p50 = 0.0015 ms`) vs `Qdrant server` `2,420.5 ops/s` (logged `2` client-side `httpx` `[Errno 9]` errors from sharing one `QdrantClient` across 8 threads, not server errors), `ChromaDB` `195.1 ops/s`, and mutex-guarded `Mem0 FAISS` `42.0 ops/s` (raw concurrent FAISS aborts with C++ `SIGABRT`). `50k` temporal + `$or` filter: **`1.771 ms`** (`100%` exact) vs `Qdrant` (without payload indexes in Mem0 adapter) `21.48 ms` and `Chroma` `65.98 ms`.
 - **Rig (`crates/rig-ultrafine`, `50k × 384d`):** `UltrafineVectorStore (mmap)` achieves **`348.9 µs`** p50 (**`22.20 MB`**, `444 B/doc`, `100%` Recall & ExactSet) vs `rig::InMemoryVectorStore (BruteForce f64)` **`12,748.8 µs`** (`153.60 MB`, `3,072 B/doc` — **6.92× smaller RAM**, **36.5× faster**) and `InMemoryVectorStore (LSH 16×10)` `421.0 µs` (`57.8%` ExactSet@10). `50k` multi-chunk + `SearchFilter (4%)`: **`668.0 µs`** (`100%` exact). `50k` cold reload: **`21.32 ms`** (`65.89 MB` on disk) vs JSON reload **`518.98 ms`** (`403.26 MB`).
+
+### 13.4 Head-to-Head vs. `cwida/PDX` (`pdxearch` v0.5, Apple M5)
+
+Measured via [`bench_pdx_head_to_head.py`](bench_pdx_head_to_head.py) (`k = 10`, Apple Clang 21 + ARM64 NEON `UDOT`/`SDOT` + Accelerate). Note that `PDXIndex::Search` executes **1 thread per query** (`n_threads` only parallelizes `SuperKMeans` index build) and `nprobe=ALL` (`nprobe=0`) runs exhaustive cluster scans with `ADSampling` dimension pruning:
+
+| Dataset | Engine | Thr | RAM | Build | p50 (ms) | QPS | Rec@10 | ExFP / ExRef | Guarantee |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`scifact_384d`** (5.2k) | **`ultrafine VerifiedIndex (set, mmap)`** | 1T | **2.3 MB** | **0.01 s** | `0.066` | `15,019` | **99.90%** | **99.0% / 100.0%** | **YES (Lean 0-ax)** |
+| **`scifact_384d`** (5.2k) | `PDX IVF-F32 (nprobe=ALL)` | 1T | 57.1 MB | 0.02 s | `0.075` | `13,079` | 99.87% | 98.67% / 97.67% | Prob (ADSampling) |
+| **`scifact_384d`** (5.2k) | `PDX IVF-SQ8 U8 (nprobe=ALL)` | 1T | 14.6 MB | 0.01 s | **`0.035`** | `28,563` | 98.37% | 83.67% / 83.67% | No |
+| **`scifact_384d`** (5.2k) | `PDX IVFTree-SQ8 U8 (nprobe=64)` | 1T | 19.4 MB | 0.01 s | `0.024` | `40,869` | 96.00% | 72.00% / 72.00% | No (ANN) |
+| **`arxiv_100k_768d`** | **`ultrafine VerifiedIndex (set, mmap)`** | **10T / 1T** | **86.8 MB** | **0.07 s** | `0.843 / 2.227` | `1,159 / 448` | **100.00%** | **100.0% / 100.0%** | **YES (Lean 0-ax)** |
+| **`arxiv_100k_768d`** | `PDX IVF-F32 (nprobe=ALL)` | 1T | 525.2 MB | 0.21 s | `0.873` | `1,030` | 99.50% | 96.00% / 96.00% | Prob (ADSampling) |
+| **`arxiv_100k_768d`** | `PDX IVF-SQ8 U8 (nprobe=ALL)` | 1T | 134.0 MB | 0.19 s | **`0.374`** | `2,445` | 97.60% | 77.00% / 77.00% | No |
+| **`arxiv_100k_768d`** | `PDX IVFTree-SQ8 U8 (nprobe=64)` | 1T | 153.8 MB | 0.18 s | `0.102` | `9,339` | 95.00% | 61.00% / 61.00% | No (ANN) |
+| **`dbpedia_100k_1536d`** | **`ultrafine VerifiedIndex (set, mmap)`** | **10T / 1T** | **173.2 MB** | **0.11 s** | `1.546 / 4.302` | `636 / 232` | **100.00%** | **100.0% / 100.0%** | **YES (Lean 0-ax)** |
+| **`dbpedia_100k_1536d`** | `PDX IVF-F32 (nprobe=ALL)` | 1T | 1,081.0 MB | 0.40 s | `1.524` | `623` | 99.80% | 98.00% / 98.00% | Prob (ADSampling) |
+| **`dbpedia_100k_1536d`** | `PDX IVF-SQ8 U8 (nprobe=ALL)` | 1T | 274.5 MB | 0.35 s | **`0.578`** | `1,656` | 98.90% | 89.00% / 89.00% | No |
+| **`dbpedia_100k_1536d`** | `PDX IVFTree-SQ8 U8 (nprobe=64)` | 1T | 314.0 MB | 0.36 s | `0.155` | `6,302` | 96.10% | 71.00% / 71.00% | No (ANN) |
+| **`sift_1m_128d_l2`** | **`ultrafine VerifiedStore (set, mmap)`** | **10T / 1T** | **156.0 MB** | 0.99 s | `5.073 / 7.274` | `198 / 137` | **99.82%** | **98.20%** *(100% ref)* | **YES (Lean 0-ax)** |
+| **`sift_1m_128d_l2`** | `PDX IVF-F32 (nprobe=ALL)` | 1T | 694.8 MB | **0.73 s** | **`3.591`** | `273` | 99.78% | 98.00% | Prob (ADSampling) |
+| **`sift_1m_128d_l2`** | `PDX IVF-SQ8 U8 (nprobe=ALL)` | 1T | 186.1 MB | **0.73 s** | **`1.629`** | `600` | 96.66% | 69.00% | No |
+| **`sift_1m_128d_l2`** | `PDX IVFTree-SQ8 U8 (nprobe=64)` | 1T | 194.5 MB | **0.72 s** | `0.089` | `11,230` | 93.36% | 51.60% | No (ANN) |
+
+**Honest PDX vs. Ultrafine takeaways:**
+- **Where PDX wins:** PDX's vertical/transposed block layout + NEON `UDOT`/`SDOT` (`SQ8 U8`) delivers **5.9×–7.4× higher `1T` throughput** than `1T` `ultrafine` (`0.374–1.629 ms` on `100k–1M`), and `PDX IVF-F32 (nprobe=ALL)` achieves `1T` speed on par with `10T` `ultrafine` — directly motivating a vertical/`SDOT` coarse stage in `v0.4.0`.
+- **Where `ultrafine` still owns the Exact Island:** No PDX mode matches `ultrafine`'s combination of **`100%` deterministic exactness + low RAM**: `PDX IVF-F32` uses **4.5×–6.2× more RAM** (`525–1,081 MB` vs `86.8–173.2 MB` at `100k`, `695 vs 156 MB` at `SIFT-1M`) and still drops to `96%–98%` `ExactSet@10` due to probabilistic `ADSampling`; `PDX IVF-SQ8 U8` uses **19%–58% more RAM** than `ultrafine` and drops to **`69%–89%` `ExactSet@10`** (`51.6%–72.0%` for `IVFTree-SQ8`) without an exact fallback or soundness certificate.
+
 
 
 

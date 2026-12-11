@@ -215,15 +215,29 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
             f"({st['qps']:6.0f} QPS) | Rec={100*rec:6.2f}% ExSet={100*ex:6.2f}% | reads={reads:7.1f}"
         )
 
-    # 1. VerifiedStore (1T & MT)
+    # 1. VerifiedStore (1T & MT) with v0.3.0 roaring/BTreeMap payload indexes
     uf_dir = tmp_dir / "uf_filter_store"
     st = VerifiedStore(name="filter_cliff", dim=dim, metric="cosine")
     for s in range(0, n_d, 25_000):
         e = min(n_d, s + 25_000)
         st.upsert(D[s:e], payloads=meta[s:e], ids=[str(i) for i in range(s, e)])
+    t_idx0 = time.perf_counter()
+    st.create_payload_index("bucket", "integer")
+    st.create_payload_index("created_at", "datetime")
+    st.create_payload_index("tenant", "keyword")
+    st.create_payload_index("category", "keyword")
+    idx_build_ms = (time.perf_counter() - t_idx0) * 1000.0
+    print(f"  [ultrafine] built 4 payload indexes on {n_d:,} docs in {idx_build_ms:.1f} ms")
     st.save(str(uf_dir))
+    st.close()
     del st
     st = VerifiedStore.load(str(uf_dir), mmap=True)
+    assert st.list_payload_indexes() == {
+        "bucket": "integer",
+        "created_at": "datetime",
+        "tenant": "keyword",
+        "category": "keyword",
+    }
     for par, lbl in [(False, "1T"), (True, MT_LABEL)]:
         for pct in selectivities:
             spec = filter_specs(pct)
@@ -236,6 +250,7 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
                 preds.append([int(h["id"]) for h in hits])
                 rds.append(cert.exact_reads_performed)
             rec_row(pct, f"ultrafine VerifiedStore ({lbl})", lats, preds, float(np.mean(rds)))
+    st.close()
     del st
     shutil.rmtree(uf_dir, ignore_errors=True)
     gc.collect()
@@ -936,6 +951,11 @@ def main() -> None:
     parser.add_argument("--worker-dim", type=int, default=384)
     parser.add_argument("--worker-metric", type=str, default="cosine")
     parser.add_argument("--worker-n-queries", type=int, default=1000)
+    parser.add_argument(
+        "--only-filter-cliff",
+        action="store_true",
+        help="Run only §2.2 filter selectivity cliff (v0.3.0 payload-indexed) and refresh JSON caches.",
+    )
     args = parser.parse_args()
 
     if args.cold_worker is not None:
@@ -949,6 +969,39 @@ def main() -> None:
     ax100 = np.load(CACHE_DIR / "arxiv768_100k.npz", allow_pickle=False)
     D_ax = np.ascontiguousarray(ax100["D_fp32"], dtype=np.float32)
     Q_ax = np.ascontiguousarray(ax100["Q_fp32"], dtype=np.float32)
+
+    if args.only_filter_cliff:
+        with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
+            tmp_dir = Path(td)
+            q_dir = tmp_dir / "qdrant"
+            q_dir.mkdir(parents=True, exist_ok=True)
+            q_proc, q_client = start_qdrant(q_dir)
+            try:
+                filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client)
+            finally:
+                q_proc.terminate()
+                try:
+                    q_proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    q_proc.kill()
+        fc_path = CACHE_DIR / "v3_filter_cliff.json"
+        fc_payload = {
+            "hardware": "Apple M5 (10 cores, 16 GB RAM, macOS arm64)",
+            "version": "v0.3.0-payload-indexed",
+            "filter_selectivity_cliff": filter_rows,
+        }
+        with fc_path.open("w") as f:
+            json.dump(fc_payload, f, indent=2)
+        print(f"\n[saved] {fc_path}")
+        if out_path.exists():
+            with out_path.open() as f:
+                existing = json.load(f)
+            existing["filter_selectivity_cliff"] = filter_rows
+            existing["filter_selectivity_cliff_version"] = "v0.3.0-payload-indexed"
+            with out_path.open("w") as f:
+                json.dump(existing, f, indent=2)
+            print(f"[updated] {out_path}")
+        return
 
     sci = np.load(CACHE_DIR / "scifact__BAAI__bge-small-en-v1.5.npz", allow_pickle=False)
     D_sci = np.ascontiguousarray(sci["D_fp32"], dtype=np.float32)

@@ -190,29 +190,25 @@ def chart2_filter_selectivity_cliff() -> Path:
 
     # Pick cleanest set of engines
     styles = {
-        "ultrafine VerifiedStore (1T)": ("#0b875b", "-", "D", 2.4),
-        "FAISS IndexFlatIP + IDSelector (1T)": ("#1f4e79", "--", "s", 1.8),
-        "FAISS HNSW + IDSelector (efS=64)": ("#d95f02", "-", "^", 2.0),
-        "Qdrant 1.20 HNSW+INT8 (3x)": ("#7570b3", "-", "P", 1.9),
-        "Qdrant 1.20 exact=True": ("#9e9ac8", "--", "+", 1.6),
-        "LanceDB IVF_HNSW_SQ (prefilter)": ("#e7298a", "-.", "v", 1.8),
-        "Chroma 1.5 HNSW (where)": ("#66a61e", ":", "o", 1.8),
-        "sqlite-vec (SQL JOIN exact)": ("#a6761d", "--", "x", 1.6),
+        "ultrafine VerifiedStore (10T)": ("#0b875b", "-", "D", 2.4, "ultrafine VerifiedStore (indexed, 10T)"),
+        "ultrafine VerifiedStore (1T)": ("#0b875b", "--", "d", 1.8, "ultrafine VerifiedStore (indexed, 1T)"),
+        "FAISS IndexFlatIP + IDSelector (1T)": ("#1f4e79", "--", "s", 1.8, "FAISS IndexFlatIP + IDSelector"),
+        "FAISS HNSW + IDSelector (efS=64)": ("#d95f02", "-", "^", 2.0, "FAISS HNSW + IDSelector ef64"),
+        "Qdrant 1.20 HNSW+INT8 (3x)": ("#7570b3", "-", "P", 1.9, "Qdrant 1.20 HNSW+INT8 (3x)"),
+        "Qdrant 1.20 exact=True": ("#9e9ac8", "--", "+", 1.6, "Qdrant 1.20 exact=True"),
+        "LanceDB IVF_HNSW_SQ (prefilter)": ("#e7298a", "-.", "v", 1.8, "LanceDB IVF_HNSW_SQ (prefilter)"),
+        "Chroma 1.5 HNSW (where)": ("#66a61e", ":", "o", 1.8, "Chroma 1.5 HNSW (where)"),
+        "sqlite-vec (SQL JOIN exact)": ("#a6761d", "--", "x", 1.6, "sqlite-vec (JOIN post-filter)"),
     }
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.2))
-    for eng, (col, ls, mk, lw) in styles.items():
+    for eng, (col, ls, mk, lw, short) in styles.items():
         pts = sorted(by_eng.get(eng, []), key=lambda x: x["selectivity_pct"])
         if not pts:
             continue
         xs = [p["selectivity_pct"] for p in pts]
         recs = [100.0 * p["recall_fp32"] for p in pts]
         lats = [p["p50_ms"] for p in pts]
-        short = (
-            eng.replace(" (1T)", "")
-            .replace(" (efS=64)", " ef64")
-            .replace("sqlite-vec (SQL JOIN exact)", "sqlite-vec (JOIN post-filter)")
-        )
         ax1.plot(xs, recs, color=col, linestyle=ls, marker=mk, linewidth=lw, markersize=6, label=short)
         ax2.plot(xs, lats, color=col, linestyle=ls, marker=mk, linewidth=lw, markersize=6, label=short)
 
@@ -231,7 +227,12 @@ def chart2_filter_selectivity_cliff() -> Path:
     ax2.set_title("Filtered Query Latency Across Selectivity")
     ax2.legend(loc="upper left", fontsize=8, frameon=True, framealpha=0.92)
 
-    fig.suptitle("Compound Metadata Filter Selectivity Cliff (100k × 768d arXiv, k = 10)", fontsize=13.5, fontweight="bold", y=1.01)
+    fig.suptitle(
+        "Compound Metadata Filter Selectivity Cliff (100k × 768d arXiv, k = 10, v0.3.0 Indexed)",
+        fontsize=13.5,
+        fontweight="bold",
+        y=1.01,
+    )
     fig.tight_layout()
     out = CHARTS_DIR / "chart2_filter_selectivity_cliff.png"
     fig.savefig(out, bbox_inches="tight")
