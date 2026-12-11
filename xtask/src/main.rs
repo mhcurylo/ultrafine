@@ -25,9 +25,9 @@ fn augmented_path(root: &Path) -> String {
         .into_owned()
 }
 
-fn run_cmd(root: &Path, program: &Path, args: &[&str], extra_env: &[(&str, &str)]) {
+fn run_cmd_in(root: &Path, cwd: &Path, program: &Path, args: &[&str], extra_env: &[(&str, &str)]) {
     let mut cmd = Command::new(program);
-    cmd.current_dir(root)
+    cmd.current_dir(cwd)
         .args(args)
         .env("PATH", augmented_path(root))
         .stdin(Stdio::inherit())
@@ -45,9 +45,13 @@ fn run_cmd(root: &Path, program: &Path, args: &[&str], extra_env: &[(&str, &str)
     }
 }
 
-fn run_cmd_capture(root: &Path, program: &Path, args: &[&str]) -> String {
+fn run_cmd(root: &Path, program: &Path, args: &[&str], extra_env: &[(&str, &str)]) {
+    run_cmd_in(root, root, program, args, extra_env);
+}
+
+fn run_cmd_capture(root: &Path, cwd: &Path, program: &Path, args: &[&str]) -> String {
     let output = Command::new(program)
-        .current_dir(root)
+        .current_dir(cwd)
         .args(args)
         .env("PATH", augmented_path(root))
         .output()
@@ -78,18 +82,14 @@ fn resolve_bin(root: &Path, local_rel: &Path, fallback: &str) -> PathBuf {
 
 fn verify_lean(root: &Path) {
     let lake = resolve_bin(root, Path::new(".tools/bin/lake"), "lake");
-    run_cmd(root, &lake, &["--dir", "lean", "build"], &[]);
+    let lean_dir = root.join("lean");
+    run_cmd_in(root, &lean_dir, &lake, &["build"], &[]);
 
     let axiom_out = run_cmd_capture(
         root,
+        &lean_dir,
         &lake,
-        &[
-            "--dir",
-            "lean",
-            "env",
-            "lean",
-            "lean/Ultrafine/AxiomCheck.lean",
-        ],
+        &["env", "lean", "Ultrafine/AxiomCheck.lean"],
     );
     print!("{axiom_out}");
     if axiom_out.contains("depends on axioms") {
