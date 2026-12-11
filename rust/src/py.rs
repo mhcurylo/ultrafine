@@ -17,6 +17,7 @@ use crate::engine::{
 };
 use crate::error::UltrafineError;
 use crate::filter::FilterExpr;
+use crate::meta_index::FieldIndexType;
 use crate::store::{
     Metric, SearchOptions, StoreSearchHit, UpsertRecord, UpsertRecordF64,
     VerifiedStore as RustStore,
@@ -1000,6 +1001,81 @@ impl PyVerifiedStore {
     fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
         py.allow_threads(|| self.inner.save(Path::new(&dir_path)))
             .map_err(to_py_err)
+    }
+
+    fn snapshot(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
+        py.allow_threads(|| self.inner.snapshot(Path::new(&dir_path)))
+            .map_err(to_py_err)
+    }
+
+    fn patch_payload(
+        &self,
+        py: Python<'_>,
+        id: String,
+        patch: &Bound<'_, PyAny>,
+    ) -> PyResult<bool> {
+        let json_patch = py_to_json(patch)?;
+        py.allow_threads(|| self.inner.patch_payload(&id, json_patch))
+            .map_err(to_py_err)
+    }
+
+    fn create_payload_index(&self, py: Python<'_>, field: String, kind: &str) -> PyResult<()> {
+        let idx_type = FieldIndexType::from_str_name(kind).map_err(to_py_err)?;
+        py.allow_threads(|| self.inner.create_payload_index(&field, idx_type))
+            .map_err(to_py_err)
+    }
+
+    fn drop_payload_index(&self, py: Python<'_>, field: String) -> PyResult<bool> {
+        py.allow_threads(|| self.inner.drop_payload_index(&field))
+            .map_err(to_py_err)
+    }
+
+    fn list_payload_indexes(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let schema = py.allow_threads(|| self.inner.list_payload_indexes());
+        let d = PyDict::new(py);
+        for (field, kind) in schema {
+            d.set_item(field, kind.as_str())?;
+        }
+        Ok(d.into_any().unbind())
+    }
+
+    #[pyo3(signature = (filter_json=None))]
+    fn count(&self, py: Python<'_>, filter_json: Option<String>) -> PyResult<usize> {
+        let filter = parse_filter_opt(filter_json.as_deref())?;
+        py.allow_threads(|| self.inner.count(filter.as_ref()))
+            .map_err(to_py_err)
+    }
+
+    fn stats(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let st = py.allow_threads(|| self.inner.stats());
+        let d = PyDict::new(py);
+        d.set_item("name", &st.name)?;
+        d.set_item("count", st.count)?;
+        d.set_item("total_slots", st.total_slots)?;
+        d.set_item("tombstones", st.tombstones)?;
+        d.set_item("tombstone_ratio", st.tombstone_ratio)?;
+        d.set_item("dim", st.dim)?;
+        d.set_item("metric", st.metric.as_str())?;
+        d.set_item("gen_id", st.gen_id)?;
+        d.set_item("last_seq", st.last_seq)?;
+        d.set_item("wal_bytes", st.wal_bytes)?;
+        d.set_item("wal_ops", st.wal_ops)?;
+        d.set_item("is_mmap", st.is_mmap)?;
+        d.set_item("is_payload_disk_backed", st.is_payload_disk_backed)?;
+        d.set_item("quantized_ram_bytes", st.quantized_ram_bytes)?;
+        d.set_item("exact_store_bytes", st.exact_store_bytes)?;
+        d.set_item("payload_disk_bytes", st.payload_disk_bytes)?;
+        let idx_dict = PyDict::new(py);
+        for (field, kind) in &st.indexed_fields {
+            idx_dict.set_item(field, kind.as_str())?;
+        }
+        d.set_item("indexed_fields", idx_dict)?;
+        d.set_item("total_queries", st.total_queries)?;
+        d.set_item("total_candidates_scanned", st.total_candidates_scanned)?;
+        d.set_item("total_exact_reads", st.total_exact_reads)?;
+        d.set_item("total_pruned", st.total_pruned)?;
+        d.set_item("overall_pruning_ratio", st.overall_pruning_ratio)?;
+        Ok(d.into_any().unbind())
     }
 
     fn checkpoint(&self, py: Python<'_>) -> PyResult<()> {

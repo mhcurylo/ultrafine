@@ -222,3 +222,86 @@ mod mmap_exact_rescore {
         });
     }
 }
+
+#[divan::bench_group(name = "4_meta_index_filter")]
+mod meta_index_filter {
+    use super::*;
+    use serde_json::json;
+    use ultrafine_vec::{
+        FieldIndexType, FilterExpr, Metric, SearchOptions, UpsertRecord, VerifiedStore,
+    };
+
+    fn build_10k_store(indexed: bool) -> (TempDir, VerifiedStore, Vec<f32>, FilterExpr) {
+        let dim = 384usize;
+        let n = 10_000usize;
+        let docs = gen_unit_f32(n, dim, 0x5150_1234);
+        let q = gen_unit_f32(1, dim, 0x9999_aaaa);
+        let tmp = TempDir::new().unwrap();
+        let store = VerifiedStore::open_or_create(
+            "bench",
+            tmp.path(),
+            Some(dim),
+            Metric::Cosine,
+            true,
+            true,
+        )
+        .unwrap();
+        let recs: Vec<UpsertRecord> = (0..n)
+            .map(|i| UpsertRecord {
+                id: Some(format!("d_{i}")),
+                doc_id: None,
+                vector: docs[i * dim..(i + 1) * dim].to_vec(),
+                payload: json!({
+                    "category": format!("cat_{}", i % 50),
+                    "year": 2015 + (i % 10) as i64,
+                }),
+            })
+            .collect();
+        store.upsert(recs).unwrap();
+        store.checkpoint().unwrap();
+        if indexed {
+            store
+                .create_payload_index("category", FieldIndexType::Keyword)
+                .unwrap();
+            store
+                .create_payload_index("year", FieldIndexType::Integer)
+                .unwrap();
+        }
+        // Selectivity ~1% (1/50 * 1/2)
+        let filter = FilterExpr::And {
+            filters: vec![
+                FilterExpr::Eq {
+                    key: "category".into(),
+                    value: json!("cat_0"),
+                },
+                FilterExpr::Gte {
+                    key: "year".into(),
+                    value: json!(2020),
+                },
+            ],
+        };
+        (tmp, store, q, filter)
+    }
+
+    #[divan::bench]
+    fn filtered_search_10k_unindexed_disk_payload(bencher: Bencher) {
+        let (_tmp, store, q, filter) = build_10k_store(false);
+        let opts = SearchOptions {
+            k: 10,
+            filter: Some(filter),
+            ..Default::default()
+        };
+        bencher.bench_local(|| store.search(black_box(&q), black_box(&opts)).unwrap());
+    }
+
+    #[divan::bench]
+    fn filtered_search_10k_roaring_btreemap(bencher: Bencher) {
+        let (_tmp, store, q, filter) = build_10k_store(true);
+        let opts = SearchOptions {
+            k: 10,
+            filter: Some(filter),
+            ..Default::default()
+        };
+        bencher.bench_local(|| store.search(black_box(&q), black_box(&opts)).unwrap());
+    }
+}

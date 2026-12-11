@@ -164,6 +164,16 @@ impl PayloadStore {
         matches!(self, Self::DiskBacked { .. })
     }
 
+    #[must_use]
+    pub fn disk_bytes(&self) -> u64 {
+        match self {
+            Self::Memory(_) => 0,
+            Self::DiskBacked { base_file, .. } => {
+                base_file.metadata().map(|m| m.len()).unwrap_or(0)
+            }
+        }
+    }
+
     pub fn push(&mut self, val: Value) {
         match self {
             Self::Memory(vec) => vec.push(Some(val)),

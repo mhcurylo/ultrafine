@@ -335,3 +335,72 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     with ThreadPoolExecutor(max_workers=4) as pool:
         counts = list(pool.map(rw_task, range(32)))
     assert all(c >= 1 for c in counts)
+
+
+def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path):
+    D, Q, meta = _load_scifact_mini()
+    store_dir = tmp_path / "live_meta_store"
+    snap_dir = tmp_path / "snap_meta_store"
+
+    with VerifiedStore.open_or_create(
+        "py_meta", str(store_dir), dim=384, metric="cosine", auto_persist=True, use_mmap=True
+    ) as store:
+        payloads = [
+            {
+                "tenant": d["tenant"],
+                "score_rank": int(d["score_rank"]),
+                "weight": float(d["weight"]),
+                "active": i % 2 == 0,
+                "created": f"202{i % 4}-05-01T00:00:00Z",
+                "meta": {"tier": "gold" if i < 5 else "silver"},
+            }
+            for i, d in enumerate(meta["docs"][:15])
+        ]
+        ids = [d["id"] for d in meta["docs"][:15]]
+        store.upsert(D[:15], payloads=payloads, ids=ids)
+
+        store.create_payload_index("tenant", "keyword")
+        store.create_payload_index("score_rank", "integer")
+        store.create_payload_index("weight", "float")
+        store.create_payload_index("active", "bool")
+        store.create_payload_index("created", "datetime")
+        assert store.list_payload_indexes() == {
+            "active": "bool",
+            "created": "datetime",
+            "score_rank": "integer",
+            "tenant": "keyword",
+            "weight": "float",
+        }
+
+        assert store.patch_payload("doc_00", {"meta": {"tier": "platinum"}, "tenant": "patched"})
+        assert not store.patch_payload("missing_id", {"tenant": "none"})
+        rec0 = store.get("doc_00")
+        assert rec0["payload"]["meta"]["tier"] == "platinum"
+        assert rec0["payload"]["tenant"] == "patched"
+
+        flt = json.dumps({"op": "eq", "key": "tenant", "value": "patched"})
+        assert store.count() == 15
+        assert store.count(flt) == 1
+        hits, _ = store.search(Q[0], k=5, filter_json=flt)
+        assert [h["id"] for h in hits] == ["doc_00"]
+
+        st = store.stats()
+        assert st["count"] == 15
+        assert st["total_queries"] >= 1
+        assert st["indexed_fields"]["tenant"] == "keyword"
+        assert st["payload_disk_bytes"] > 0
+
+        assert store.drop_payload_index("weight") is True
+        assert store.drop_payload_index("weight") is False
+
+        store.snapshot(str(snap_dir))
+        with pytest.raises(ValueError):
+            store.create_payload_index("tenant", "bad_kind")
+        with pytest.raises(ValueError):
+            store.patch_payload("doc_00", [1, 2])
+
+    with VerifiedStore.load(str(snap_dir), mmap=True, auto_persist=False) as snap:
+        assert snap.count() == 15
+        assert snap.count(flt) == 1
+        assert "tenant" in snap.list_payload_indexes()
+        assert "weight" not in snap.list_payload_indexes()

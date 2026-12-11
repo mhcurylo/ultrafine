@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rayon::prelude::*;
+use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -18,6 +19,7 @@ use crate::engine::{
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
+use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::simd::SimdTier;
 use crate::wal::{
@@ -146,6 +148,53 @@ pub struct CollectionInfo {
     pub is_mmap: bool,
 }
 
+/// Runtime observability metrics and storage footprint summary (`stats()`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoreStats {
+    pub name: String,
+    pub count: usize,
+    pub total_slots: usize,
+    pub tombstones: usize,
+    pub tombstone_ratio: f64,
+    pub dim: Option<usize>,
+    pub metric: Metric,
+    pub gen_id: u64,
+    pub last_seq: u64,
+    pub wal_bytes: u64,
+    pub wal_ops: usize,
+    pub is_mmap: bool,
+    pub is_payload_disk_backed: bool,
+    pub quantized_ram_bytes: usize,
+    pub exact_store_bytes: usize,
+    pub payload_disk_bytes: u64,
+    pub indexed_fields: Vec<(String, FieldIndexType)>,
+    pub total_queries: u64,
+    pub total_candidates_scanned: u64,
+    pub total_exact_reads: u64,
+    pub total_pruned: u64,
+    pub overall_pruning_ratio: f64,
+}
+
+#[derive(Default)]
+struct SearchTelemetry {
+    total_queries: AtomicU64,
+    total_candidates_scanned: AtomicU64,
+    total_exact_reads: AtomicU64,
+    total_pruned: AtomicU64,
+}
+
+impl SearchTelemetry {
+    fn record(&self, cert: &SearchCertificate) {
+        self.total_queries.fetch_add(1, Ordering::Relaxed);
+        self.total_candidates_scanned
+            .fetch_add(cert.total_docs as u64, Ordering::Relaxed);
+        self.total_exact_reads
+            .fetch_add(cert.exact_reads_performed as u64, Ordering::Relaxed);
+        self.total_pruned
+            .fetch_add(cert.pruned_count as u64, Ordering::Relaxed);
+    }
+}
+
 #[derive(Serialize)]
 struct PersistedStoreStateRef<'a> {
     name: &'a str,
@@ -156,6 +205,7 @@ struct PersistedStoreStateRef<'a> {
     payload_spans: &'a [Option<PayloadSpan>],
     doc_norms: &'a [f64],
     tombstones: &'a [bool],
+    indexed_fields: &'a [(String, FieldIndexType)],
 }
 
 #[derive(Deserialize)]
@@ -171,6 +221,8 @@ struct PersistedStoreState {
     payloads: Vec<Value>,
     doc_norms: Vec<f64>,
     tombstones: Vec<bool>,
+    #[serde(default)]
+    indexed_fields: Vec<(String, FieldIndexType)>,
 }
 
 struct StoreInner {
@@ -183,6 +235,7 @@ struct StoreInner {
     id_to_slot: HashMap<String, usize>,
     doc_id_to_slots: HashMap<String, Vec<usize>>,
     payloads: PayloadStore,
+    meta_index: MetadataIndex,
     doc_norms: Vec<f64>,
     tombstones: Vec<bool>,
     live_count: usize,
@@ -207,6 +260,7 @@ struct RankedHit {
 /// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`.
 pub struct VerifiedStore {
     inner: RwLock<StoreInner>,
+    telemetry: SearchTelemetry,
 }
 
 fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, f64)> {
@@ -277,8 +331,14 @@ impl StoreInner {
         Ok(())
     }
 
-    fn tombstone_slot(&mut self, slot: usize) {
+    fn tombstone_slot(&mut self, slot: usize) -> Result<()> {
         debug_assert!(!self.tombstones[slot]);
+        let old_payload = if self.meta_index.has_fields() {
+            Some(self.payloads.read_value(slot)?)
+        } else {
+            None
+        };
+        self.meta_index.remove_slot(slot, old_payload.as_ref());
         self.tombstones[slot] = true;
         self.live_count -= 1;
         self.payloads.clear_slot(slot);
@@ -296,6 +356,7 @@ impl StoreInner {
                 self.doc_id_to_slots.remove(&doc_id);
             }
         }
+        Ok(())
     }
 
     fn insert_slot(
@@ -305,9 +366,9 @@ impl StoreInner {
         padded_i16: &[i16],
         norm: f64,
         payload: Value,
-    ) {
+    ) -> Result<()> {
         if let Some(&old_slot) = self.id_to_slot.get(&id) {
-            self.tombstone_slot(old_slot);
+            self.tombstone_slot(old_slot)?;
         }
         let slot = self
             .index
@@ -320,10 +381,12 @@ impl StoreInner {
         if let Some(did) = doc_id {
             self.doc_id_to_slots.entry(did).or_default().push(slot);
         }
+        self.meta_index.insert_slot(slot, &payload);
         self.payloads.push(payload);
         self.doc_norms.push(norm);
         self.tombstones.push(false);
         self.live_count += 1;
+        Ok(())
     }
 
     fn save_gen_files(&self, gen_dir: &Path) -> Result<Vec<Option<PayloadSpan>>> {
@@ -337,6 +400,7 @@ impl StoreInner {
         let spans = self
             .payloads
             .write_generation(&slots_to_write, &gen_dir.join("payloads.bin"))?;
+        let indexed_fields = self.meta_index.schema();
         write_store_state_json(
             gen_dir,
             &self.name,
@@ -347,20 +411,18 @@ impl StoreInner {
             &spans,
             &self.doc_norms,
             &self.tombstones,
+            &indexed_fields,
         )?;
         sync_dir(gen_dir)?;
         Ok(spans)
     }
 
-    fn checkpoint_to_dir(&mut self, dir: &Path, is_primary_dir: bool) -> Result<()> {
+    fn write_generation_snapshot(
+        &self,
+        dir: &Path,
+        old_gen: u64,
+    ) -> Result<(u64, Vec<Option<PayloadSpan>>, WalWriter)> {
         fs::create_dir_all(dir)?;
-        let old_gen = if is_primary_dir {
-            self.gen_id
-        } else if dir.join("manifest.json").exists() {
-            read_manifest(dir)?.gen_id
-        } else {
-            0
-        };
         let next_gen = old_gen + 1;
         let gen_dir = dir.join(gen_dir_name(next_gen));
         let spans = self.save_gen_files(&gen_dir)?;
@@ -382,6 +444,19 @@ impl StoreInner {
             last_seq: self.last_seq,
         };
         write_manifest_atomic(dir, &manifest)?;
+        Ok((next_gen, spans, new_wal))
+    }
+
+    fn checkpoint_to_dir(&mut self, dir: &Path, is_primary_dir: bool) -> Result<()> {
+        let old_gen = if is_primary_dir {
+            self.gen_id
+        } else if dir.join("manifest.json").exists() {
+            read_manifest(dir)?.gen_id
+        } else {
+            0
+        };
+        let (next_gen, spans, new_wal) = self.write_generation_snapshot(dir, old_gen)?;
+        let gen_dir = dir.join(gen_dir_name(next_gen));
 
         if is_primary_dir {
             if self.use_mmap && self.index.is_some() {
@@ -393,18 +468,7 @@ impl StoreInner {
             self.wal = Some(new_wal);
         }
 
-        if old_gen > 0 {
-            let old_gen_dir = dir.join(gen_dir_name(old_gen));
-            if old_gen_dir.exists() {
-                let _ = fs::remove_dir_all(old_gen_dir);
-            }
-            let old_wal = dir.join(wal_file_name(old_gen));
-            if old_wal.exists() {
-                let _ = fs::remove_file(old_wal);
-            }
-        } else {
-            cleanup_legacy_root_files(dir);
-        }
+        cleanup_previous_gen(dir, old_gen);
         Ok(())
     }
 
@@ -477,11 +541,11 @@ impl StoreInner {
                     WalVector::F64(v) => prepare_unit_f64_padded(v, padded_dim)?,
                 };
                 self.ensure_dim_and_index(raw_dim)?;
-                self.insert_slot(id, doc_id, &padded_i16, norm, payload);
+                self.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
             }
             WalOp::Delete { id } => {
                 if let Some(&slot) = self.id_to_slot.get(&id) {
-                    self.tombstone_slot(slot);
+                    self.tombstone_slot(slot)?;
                 }
             }
             WalOp::UpdatePayload { id, payload_json } => {
@@ -489,6 +553,10 @@ impl StoreInner {
                     UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
                 })?;
                 if let Some(&slot) = self.id_to_slot.get(&id) {
+                    if self.meta_index.has_fields() {
+                        let old_payload = self.payloads.read_value(slot)?;
+                        self.meta_index.update_slot(slot, &old_payload, &payload);
+                    }
                     self.payloads.set(slot, payload);
                 }
             }
@@ -500,6 +568,7 @@ impl StoreInner {
                 self.id_to_slot.clear();
                 self.doc_id_to_slots.clear();
                 self.payloads.clear();
+                self.meta_index.clear_data();
                 self.doc_norms.clear();
                 self.tombstones.clear();
                 self.live_count = 0;
@@ -547,6 +616,7 @@ impl StoreInner {
         }
 
         let new_tombstones = vec![false; self.live_count];
+        let indexed_fields = self.meta_index.schema();
         if let Some(dir) = self
             .persist_dir
             .clone()
@@ -571,6 +641,7 @@ impl StoreInner {
                 &new_spans,
                 &new_norms,
                 &new_tombstones,
+                &indexed_fields,
             )?;
             sync_dir(&gen_dir)?;
 
@@ -594,6 +665,7 @@ impl StoreInner {
             drop(old_idx);
             self.index = Some(new_idx);
             self.payloads = PayloadStore::open_disk(&gen_dir.join("payloads.bin"), new_spans)?;
+            self.meta_index.remap(&live_slots, n_slots);
             self.slot_to_id = new_slot_to_id;
             self.slot_to_doc_id = new_slot_to_doc_id;
             self.id_to_slot = new_id_to_slot;
@@ -603,18 +675,7 @@ impl StoreInner {
             self.gen_id = next_gen;
             self.wal = Some(new_wal);
 
-            if old_gen > 0 {
-                let old_gen_dir = dir.join(gen_dir_name(old_gen));
-                if old_gen_dir.exists() {
-                    let _ = fs::remove_dir_all(old_gen_dir);
-                }
-                let old_wal = dir.join(wal_file_name(old_gen));
-                if old_wal.exists() {
-                    let _ = fs::remove_file(old_wal);
-                }
-            } else {
-                cleanup_legacy_root_files(&dir);
-            }
+            cleanup_previous_gen(&dir, old_gen);
         } else {
             let new_idx = old_idx.compact_in_memory(&live_slots)?;
             let mut new_vals = Vec::with_capacity(self.live_count);
@@ -624,6 +685,7 @@ impl StoreInner {
             drop(old_idx);
             self.index = Some(new_idx);
             self.payloads = PayloadStore::from_memory_values(new_vals);
+            self.meta_index.remap(&live_slots, n_slots);
             self.slot_to_id = new_slot_to_id;
             self.slot_to_doc_id = new_slot_to_doc_id;
             self.id_to_slot = new_id_to_slot;
@@ -632,6 +694,28 @@ impl StoreInner {
             self.tombstones = new_tombstones;
         }
         Ok(())
+    }
+
+    fn eval_filter_bitmap(
+        &self,
+        expr: &FilterExpr,
+        scope: Option<&RoaringBitmap>,
+    ) -> Result<RoaringBitmap> {
+        let EvalPlan {
+            mut definite,
+            mut uncertain,
+        } = self.meta_index.evaluate(expr);
+        if let Some(mask) = scope {
+            definite &= mask;
+            uncertain &= mask;
+        }
+        for slot_u32 in uncertain {
+            let payload = self.payloads.read_value(slot_u32 as usize)?;
+            if expr.matches(&payload) {
+                definite.insert(slot_u32);
+            }
+        }
+        Ok(definite)
     }
 
     fn candidate_slots(&self, opts: &SearchOptions) -> Result<Option<Vec<usize>>> {
@@ -644,79 +728,39 @@ impl StoreInner {
             return Ok(None);
         }
 
-        let allowed_doc_set: Option<HashSet<&str>> = opts
-            .allowed_doc_ids
-            .as_ref()
-            .map(|ids| ids.iter().map(String::as_str).collect());
-
-        let mut slots = if let Some(ref ids) = opts.allowed_ids {
-            let mut resolved = Vec::with_capacity(ids.len());
+        let mut scope: Option<RoaringBitmap> = None;
+        if let Some(ref ids) = opts.allowed_ids {
+            let mut bm = RoaringBitmap::new();
             for id in ids {
                 if let Some(&slot) = self.id_to_slot.get(id) {
-                    if let Some(ref doc_set) = allowed_doc_set {
-                        if !self.slot_to_doc_id[slot]
-                            .as_deref()
-                            .is_some_and(|did| doc_set.contains(did))
-                        {
-                            continue;
-                        }
-                    }
-                    resolved.push(slot);
+                    bm.insert(slot as u32);
                 }
             }
-            resolved.sort_unstable();
-            resolved.dedup();
-            if let Some(ref expr) = opts.filter {
-                let mut filtered = Vec::with_capacity(resolved.len());
-                for slot in resolved {
-                    let payload = self.payloads.read_value(slot)?;
-                    if expr.matches(&payload) {
-                        filtered.push(slot);
-                    }
-                }
-                filtered
-            } else {
-                resolved
-            }
-        } else if let Some(ref doc_ids) = opts.allowed_doc_ids {
-            let mut resolved = Vec::new();
+            scope = Some(bm);
+        }
+        if let Some(ref doc_ids) = opts.allowed_doc_ids {
+            let mut bm = RoaringBitmap::new();
             for doc_id in doc_ids {
                 if let Some(doc_slots) = self.doc_id_to_slots.get(doc_id) {
-                    resolved.extend_from_slice(doc_slots);
-                }
-            }
-            resolved.sort_unstable();
-            resolved.dedup();
-            if let Some(ref expr) = opts.filter {
-                let mut filtered = Vec::with_capacity(resolved.len());
-                for slot in resolved {
-                    let payload = self.payloads.read_value(slot)?;
-                    if expr.matches(&payload) {
-                        filtered.push(slot);
+                    for &slot in doc_slots {
+                        bm.insert(slot as u32);
                     }
                 }
-                filtered
-            } else {
-                resolved
             }
-        } else {
-            let mut out = Vec::with_capacity(self.live_count);
-            for slot in 0..n {
-                if self.tombstones[slot] {
-                    continue;
-                }
-                if let Some(ref expr) = opts.filter {
-                    let payload = self.payloads.read_value(slot)?;
-                    if !expr.matches(&payload) {
-                        continue;
-                    }
-                }
-                out.push(slot);
-            }
-            out
-        };
-        slots.shrink_to_fit();
-        Ok(Some(slots))
+            scope = Some(match scope {
+                Some(prev) => prev & bm,
+                None => bm,
+            });
+        }
+
+        if let Some(ref expr) = opts.filter {
+            let matching = self.eval_filter_bitmap(expr, scope.as_ref())?;
+            return Ok(Some(matching.iter().map(|s| s as usize).collect()));
+        }
+        if let Some(bm) = scope {
+            return Ok(Some(bm.iter().map(|s| s as usize).collect()));
+        }
+        Ok(Some(self.meta_index.live_slots_vec()))
     }
 
     fn search_padded(
@@ -1014,6 +1058,51 @@ fn dedup_ranked_by_doc_id(hits: Vec<RankedHit>) -> Vec<RankedHit> {
     out
 }
 
+fn cleanup_previous_gen(dir: &Path, old_gen: u64) {
+    if old_gen > 0 {
+        let old_gen_dir = dir.join(gen_dir_name(old_gen));
+        if old_gen_dir.exists() {
+            let _ = fs::remove_dir_all(old_gen_dir);
+        }
+        let old_wal = dir.join(wal_file_name(old_gen));
+        if old_wal.exists() {
+            let _ = fs::remove_file(old_wal);
+        }
+    } else {
+        cleanup_legacy_root_files(dir);
+    }
+}
+
+fn merge_json_patch(existing: &Value, patch: &Value) -> Value {
+    match (existing, patch) {
+        (Value::Object(dst), Value::Object(src)) => {
+            let mut merged = dst.clone();
+            for (k, v) in src {
+                let next = match merged.get(k) {
+                    Some(prev @ Value::Object(_)) if v.is_object() => merge_json_patch(prev, v),
+                    _ => v.clone(),
+                };
+                merged.insert(k.clone(), next);
+            }
+            Value::Object(merged)
+        }
+        _ => patch.clone(),
+    }
+}
+
+fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
+    let Some(p) = persist_dir else {
+        return false;
+    };
+    if p == dst {
+        return true;
+    }
+    matches!(
+        (fs::canonicalize(p), fs::canonicalize(dst)),
+        (Ok(a), Ok(b)) if a == b
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_store_state_json(
     gen_dir: &Path,
@@ -1025,6 +1114,7 @@ fn write_store_state_json(
     payload_spans: &[Option<PayloadSpan>],
     doc_norms: &[f64],
     tombstones: &[bool],
+    indexed_fields: &[(String, FieldIndexType)],
 ) -> Result<()> {
     let state = PersistedStoreStateRef {
         name,
@@ -1035,6 +1125,7 @@ fn write_store_state_json(
         payload_spans,
         doc_norms,
         tombstones,
+        indexed_fields,
     };
     let state_path = gen_dir.join("store_state.json");
     let tmp_path = temp_state_path(&state_path);
@@ -1119,6 +1210,46 @@ fn encode_payload_json(payload: &Value) -> Vec<u8> {
     serde_json::to_vec(payload).expect("serde_json::Value serialization is infallible")
 }
 
+type LoadedSlotMaps = (
+    HashMap<String, usize>,
+    HashMap<String, Vec<usize>>,
+    MetadataIndex,
+    usize,
+);
+
+fn build_loaded_slot_maps(
+    state: &PersistedStoreState,
+    payloads: &PayloadStore,
+) -> Result<LoadedSlotMaps> {
+    let mut id_to_slot = HashMap::new();
+    let mut doc_id_to_slots: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut meta_index = MetadataIndex::new();
+    for (field, kind) in &state.indexed_fields {
+        meta_index.create_empty_field(field.clone(), *kind);
+    }
+    let has_indexed = meta_index.has_fields();
+    let mut live_count = 0usize;
+    for slot in 0..state.slot_to_id.len() {
+        if state.tombstones[slot] {
+            continue;
+        }
+        live_count += 1;
+        if let Some(ref id) = state.slot_to_id[slot] {
+            id_to_slot.insert(id.clone(), slot);
+        }
+        if let Some(ref did) = state.slot_to_doc_id[slot] {
+            doc_id_to_slots.entry(did.clone()).or_default().push(slot);
+        }
+        if has_indexed {
+            let payload = payloads.read_value(slot)?;
+            meta_index.insert_slot(slot, &payload);
+        } else {
+            meta_index.mark_live_only(slot);
+        }
+    }
+    Ok((id_to_slot, doc_id_to_slots, meta_index, live_count))
+}
+
 impl VerifiedStore {
     /// Create a new `VerifiedStore` (`dim` may be `None` to infer on first upsert).
     pub fn new(
@@ -1168,6 +1299,7 @@ impl VerifiedStore {
             id_to_slot: HashMap::new(),
             doc_id_to_slots: HashMap::new(),
             payloads: PayloadStore::new_memory(),
+            meta_index: MetadataIndex::new(),
             doc_norms: Vec::new(),
             tombstones: Vec::new(),
             live_count: 0,
@@ -1185,6 +1317,7 @@ impl VerifiedStore {
         }
         Ok(Self {
             inner: RwLock::new(inner),
+            telemetry: SearchTelemetry::default(),
         })
     }
 
@@ -1267,25 +1400,12 @@ impl VerifiedStore {
             cleanup_orphaned_files(dir_path, manifest.gen_id)?;
             let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
             let (state, index, payloads) = load_state_and_index(&gen_dir, use_mmap)?;
-
-            let mut id_to_slot = HashMap::new();
-            let mut doc_id_to_slots: HashMap<String, Vec<usize>> = HashMap::new();
-            let mut live_count = 0usize;
-            for slot in 0..state.slot_to_id.len() {
-                if state.tombstones[slot] {
-                    continue;
-                }
-                live_count += 1;
-                if let Some(ref id) = state.slot_to_id[slot] {
-                    id_to_slot.insert(id.clone(), slot);
-                }
-                if let Some(ref did) = state.slot_to_doc_id[slot] {
-                    doc_id_to_slots.entry(did.clone()).or_default().push(slot);
-                }
-            }
+            let (id_to_slot, doc_id_to_slots, meta_index, live_count) =
+                build_loaded_slot_maps(&state, &payloads)?;
 
             let wal_path = dir_path.join(&manifest.wal_file);
             let replay = replay_wal(&wal_path, manifest.gen_id, manifest.last_seq)?;
+            let replayed_ops = replay.ops.len();
 
             let mut inner = StoreInner {
                 name: state.name,
@@ -1297,6 +1417,7 @@ impl VerifiedStore {
                 id_to_slot,
                 doc_id_to_slots,
                 payloads,
+                meta_index,
                 doc_norms: state.doc_norms,
                 tombstones: state.tombstones,
                 live_count,
@@ -1316,29 +1437,18 @@ impl VerifiedStore {
             inner.wal = Some(WalWriter::open_existing(
                 &wal_path,
                 replay.last_seq,
+                replayed_ops,
                 config.fsync_policy,
             )?);
             Ok(Self {
                 inner: RwLock::new(inner),
+                telemetry: SearchTelemetry::default(),
             })
         } else {
             // Legacy v0.2.0 root layout (upgrades to gen_000001 + manifest.json on next checkpoint)
             let (state, index, payloads) = load_state_and_index(dir_path, use_mmap)?;
-            let mut id_to_slot = HashMap::new();
-            let mut doc_id_to_slots: HashMap<String, Vec<usize>> = HashMap::new();
-            let mut live_count = 0usize;
-            for slot in 0..state.slot_to_id.len() {
-                if state.tombstones[slot] {
-                    continue;
-                }
-                live_count += 1;
-                if let Some(ref id) = state.slot_to_id[slot] {
-                    id_to_slot.insert(id.clone(), slot);
-                }
-                if let Some(ref did) = state.slot_to_doc_id[slot] {
-                    doc_id_to_slots.entry(did.clone()).or_default().push(slot);
-                }
-            }
+            let (id_to_slot, doc_id_to_slots, meta_index, live_count) =
+                build_loaded_slot_maps(&state, &payloads)?;
             Ok(Self {
                 inner: RwLock::new(StoreInner {
                     name: state.name,
@@ -1350,6 +1460,7 @@ impl VerifiedStore {
                     id_to_slot,
                     doc_id_to_slots,
                     payloads,
+                    meta_index,
                     doc_norms: state.doc_norms,
                     tombstones: state.tombstones,
                     live_count,
@@ -1362,6 +1473,7 @@ impl VerifiedStore {
                     wal: None,
                     dir_lock: Some(dir_lock),
                 }),
+                telemetry: SearchTelemetry::default(),
             })
         }
     }
@@ -1397,13 +1509,36 @@ impl VerifiedStore {
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir_path = dir.as_ref();
         let mut guard = self.inner.write().expect("store lock poisoned");
-        if guard.persist_dir.as_deref() == Some(dir_path) {
+        if is_same_dir(guard.persist_dir.as_deref(), dir_path) {
             guard.checkpoint_inner()
         } else {
             fs::create_dir_all(dir_path)?;
             let _temp_lock = DirLock::acquire(dir_path)?;
             guard.checkpoint_to_dir(dir_path, false)
         }
+    }
+
+    /// Export a hot, crash-safe read-only snapshot to `dst_dir` under a shared read lock
+    /// (allowing concurrent searches without write-lock stalls).
+    pub fn snapshot(&self, dst_dir: impl AsRef<Path>) -> Result<()> {
+        let dst_path = dst_dir.as_ref();
+        let guard = self.inner.read().expect("store lock poisoned");
+        fs::create_dir_all(dst_path)?;
+        if is_same_dir(guard.persist_dir.as_deref(), dst_path) {
+            return Err(UltrafineError::InvalidParameter(
+                "snapshot destination must differ from active persist_dir; use checkpoint() instead"
+                    .to_string(),
+            ));
+        }
+        let _snap_lock = DirLock::acquire(dst_path)?;
+        let old_gen = if dst_path.join("manifest.json").exists() {
+            read_manifest(dst_path)?.gen_id
+        } else {
+            0
+        };
+        guard.write_generation_snapshot(dst_path, old_gen)?;
+        cleanup_previous_gen(dst_path, old_gen);
+        Ok(())
     }
 
     /// Idempotent upsert (`f32` vectors): creates new records (auto-UUID if `id` is `None`) and
@@ -1447,7 +1582,7 @@ impl VerifiedStore {
         let mut ids = Vec::with_capacity(prepared.len());
         for (id, doc_id, padded_i16, norm, payload) in prepared {
             ids.push(id.clone());
-            guard.insert_slot(id, doc_id, &padded_i16, norm, payload);
+            guard.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
         }
         guard.record_wal_ops(&wal_ops)?;
         guard.maybe_auto_compact()?;
@@ -1494,7 +1629,7 @@ impl VerifiedStore {
         let mut ids = Vec::with_capacity(prepared.len());
         for (id, doc_id, padded_i16, norm, payload) in prepared {
             ids.push(id.clone());
-            guard.insert_slot(id, doc_id, &padded_i16, norm, payload);
+            guard.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
         }
         guard.record_wal_ops(&wal_ops)?;
         guard.maybe_auto_compact()?;
@@ -1533,7 +1668,7 @@ impl VerifiedStore {
                     payload_json: encode_payload_json(&new_payload),
                 });
             }
-            guard.insert_slot(id.to_string(), doc_id, &padded_i16, norm, new_payload);
+            guard.insert_slot(id.to_string(), doc_id, &padded_i16, norm, new_payload)?;
             guard.record_wal_ops(&wal_ops)?;
             guard.maybe_auto_compact()?;
         } else if let Some(new_payload) = payload {
@@ -1543,10 +1678,89 @@ impl VerifiedStore {
                     payload_json: encode_payload_json(&new_payload),
                 });
             }
+            if guard.meta_index.has_fields() {
+                let old_payload = guard.payloads.read_value(slot)?;
+                guard
+                    .meta_index
+                    .update_slot(slot, &old_payload, &new_payload);
+            }
             guard.payloads.set(slot, new_payload);
             guard.record_wal_ops(&wal_ops)?;
         }
         Ok(true)
+    }
+
+    /// Strict partial payload merge (`patch` must be a JSON object): deep-merges keys into the
+    /// existing payload for `id`. Returns `Ok(false)` if `id` is missing or deleted.
+    pub fn patch_payload(&self, id: &str, patch: Value) -> Result<bool> {
+        if !patch.is_object() {
+            return Err(UltrafineError::InvalidParameter(
+                "patch_payload requires a JSON object".to_string(),
+            ));
+        }
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        let Some(&slot) = guard.id_to_slot.get(id) else {
+            return Ok(false);
+        };
+        let old_payload = guard.payloads.read_value(slot)?;
+        let new_payload = merge_json_patch(&old_payload, &patch);
+        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+        let wal_ops = if need_wal {
+            vec![WalOp::UpdatePayload {
+                id: id.to_string(),
+                payload_json: encode_payload_json(&new_payload),
+            }]
+        } else {
+            Vec::new()
+        };
+        if guard.meta_index.has_fields() {
+            guard
+                .meta_index
+                .update_slot(slot, &old_payload, &new_payload);
+        }
+        guard.payloads.set(slot, new_payload);
+        guard.record_wal_ops(&wal_ops)?;
+        Ok(true)
+    }
+
+    /// Create (or rebuild) an opt-in metadata index on `field` (supports dotted nested keys).
+    pub fn create_payload_index(&self, field: &str, kind: FieldIndexType) -> Result<()> {
+        if field.is_empty() {
+            return Err(UltrafineError::InvalidParameter(
+                "indexed field name must be non-empty".to_string(),
+            ));
+        }
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.meta_index.create_empty_field(field.to_string(), kind);
+        let live_slots = guard.meta_index.live_slots_vec();
+        for slot in live_slots {
+            let payload = guard.payloads.read_value(slot)?;
+            guard.meta_index.index_slot_for_field(field, slot, &payload);
+        }
+        if guard.auto_persist && guard.persist_dir.is_some() {
+            guard.checkpoint_inner()?;
+        }
+        Ok(())
+    }
+
+    /// Drop an opt-in metadata index by field name, returning `true` if it existed.
+    pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        let removed = guard.meta_index.drop_field(field);
+        if removed && guard.auto_persist && guard.persist_dir.is_some() {
+            guard.checkpoint_inner()?;
+        }
+        Ok(removed)
+    }
+
+    /// List configured opt-in metadata indexes (`(field, FieldIndexType)` sorted by field name).
+    #[must_use]
+    pub fn list_payload_indexes(&self) -> Vec<(String, FieldIndexType)> {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .meta_index
+            .schema()
     }
 
     /// Delete records by external ID (silent on missing IDs). Returns count deleted.
@@ -1557,7 +1771,7 @@ impl VerifiedStore {
         let mut deleted = 0usize;
         for id in ids {
             if let Some(&slot) = guard.id_to_slot.get(id) {
-                guard.tombstone_slot(slot);
+                guard.tombstone_slot(slot)?;
                 deleted += 1;
                 if need_wal {
                     wal_ops.push(WalOp::Delete { id: id.clone() });
@@ -1591,7 +1805,7 @@ impl VerifiedStore {
                     .expect("live slot must have id");
                 wal_ops.push(WalOp::Delete { id });
             }
-            guard.tombstone_slot(slot);
+            guard.tombstone_slot(slot)?;
         }
         guard.record_wal_ops(&wal_ops)?;
         guard.maybe_auto_compact()?;
@@ -1601,31 +1815,23 @@ impl VerifiedStore {
     /// Delete all live records matching `filter`. Returns count deleted.
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
         let mut guard = self.inner.write().expect("store lock poisoned");
-        let mut matching = Vec::new();
-        for slot in 0..guard.tombstones.len() {
-            if guard.tombstones[slot] {
-                continue;
-            }
-            let payload = guard.payloads.read_value(slot)?;
-            if filter.matches(&payload) {
-                matching.push(slot);
-            }
-        }
-        let count = matching.len();
+        let matching = guard.eval_filter_bitmap(filter, None)?;
+        let count = matching.len() as usize;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
         let mut wal_ops = if need_wal {
             Vec::with_capacity(count)
         } else {
             Vec::new()
         };
-        for slot in matching {
+        for slot_u32 in matching {
+            let slot = slot_u32 as usize;
             if need_wal {
                 let id = guard.slot_to_id[slot]
                     .clone()
                     .expect("live slot must have id");
                 wal_ops.push(WalOp::Delete { id });
             }
-            guard.tombstone_slot(slot);
+            guard.tombstone_slot(slot)?;
         }
         if count > 0 {
             guard.record_wal_ops(&wal_ops)?;
@@ -1681,29 +1887,50 @@ impl VerifiedStore {
         if cap == 0 {
             return out;
         }
-        for slot in 0..guard.tombstones.len() {
-            if guard.tombstones[slot] {
-                continue;
-            }
-            let payload = guard.payloads.read_value(slot).unwrap_or(Value::Null);
-            if let Some(f) = filter {
-                if !f.matches(&payload) {
+        if let Some(f) = filter {
+            let plan = guard.meta_index.evaluate(f);
+            for slot_u32 in &plan.definite | &plan.uncertain {
+                let slot = slot_u32 as usize;
+                let payload = guard.payloads.read_value(slot).unwrap_or(Value::Null);
+                if !plan.definite.contains(slot_u32) && !f.matches(&payload) {
                     continue;
                 }
+                out.push(StoredRecord {
+                    id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                    doc_id: guard.slot_to_doc_id[slot].clone(),
+                    payload,
+                });
+                if out.len() >= cap {
+                    break;
+                }
             }
-            out.push(StoredRecord {
-                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
-                doc_id: guard.slot_to_doc_id[slot].clone(),
-                payload,
-            });
-            if out.len() >= cap {
-                break;
+        } else {
+            for slot in guard.meta_index.live_slots_vec() {
+                let payload = guard.payloads.read_value(slot).unwrap_or(Value::Null);
+                out.push(StoredRecord {
+                    id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                    doc_id: guard.slot_to_doc_id[slot].clone(),
+                    payload,
+                });
+                if out.len() >= cap {
+                    break;
+                }
             }
         }
         out
     }
 
-    /// Remove all records from the store (retaining configured `dim` and `metric`).
+    /// Count live records, optionally matching `filter` (zero disk payload reads when covered by
+    /// opt-in metadata indexes).
+    pub fn count(&self, filter: Option<&FilterExpr>) -> Result<usize> {
+        let guard = self.inner.read().expect("store lock poisoned");
+        match filter {
+            None => Ok(guard.live_count),
+            Some(expr) => Ok(guard.eval_filter_bitmap(expr, None)?.len() as usize),
+        }
+    }
+
+    /// Remove all records from the store (retaining configured `dim`, `metric`, and payload indexes).
     pub fn clear(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
         let dim = guard.dim;
@@ -1713,6 +1940,7 @@ impl VerifiedStore {
         guard.id_to_slot.clear();
         guard.doc_id_to_slots.clear();
         guard.payloads.clear();
+        guard.meta_index.clear_data();
         guard.doc_norms.clear();
         guard.tombstones.clear();
         guard.live_count = 0;
@@ -1735,10 +1963,12 @@ impl VerifiedStore {
         let guard = self.inner.read().expect("store lock poisoned");
         let Some(dim) = guard.dim else {
             validate_finite_f32(query)?;
-            return Ok(StoreSearchResult {
+            let res = StoreSearchResult {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, 0),
-            });
+            };
+            self.telemetry.record(&res.cert);
+            return Ok(res);
         };
         if query.len() != dim {
             return Err(UltrafineError::DimMismatch {
@@ -1748,7 +1978,9 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f32_padded(query, padded_dim)?;
-        guard.search_padded(&q_padded, q_norm, opts)
+        let res = guard.search_padded(&q_padded, q_norm, opts)?;
+        self.telemetry.record(&res.cert);
+        Ok(res)
     }
 
     /// Single-query certified exact Top-k search (`f64`).
@@ -1756,10 +1988,12 @@ impl VerifiedStore {
         let guard = self.inner.read().expect("store lock poisoned");
         let Some(dim) = guard.dim else {
             validate_finite_f64(query)?;
-            return Ok(StoreSearchResult {
+            let res = StoreSearchResult {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, 0),
-            });
+            };
+            self.telemetry.record(&res.cert);
+            return Ok(res);
         };
         if query.len() != dim {
             return Err(UltrafineError::DimMismatch {
@@ -1769,7 +2003,9 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f64_padded(query, padded_dim)?;
-        guard.search_padded(&q_padded, q_norm, opts)
+        let res = guard.search_padded(&q_padded, q_norm, opts)?;
+        self.telemetry.record(&res.cert);
+        Ok(res)
     }
 
     /// Batch search across multiple `f32` queries.
@@ -1783,13 +2019,18 @@ impl VerifiedStore {
             for q in queries {
                 validate_finite_f32(q)?;
             }
-            return Ok(queries
+            let out: Vec<StoreSearchResult> = queries
                 .iter()
-                .map(|_| StoreSearchResult {
-                    hits: Vec::new(),
-                    cert: empty_cert(opts.k, 0),
+                .map(|_| {
+                    let res = StoreSearchResult {
+                        hits: Vec::new(),
+                        cert: empty_cert(opts.k, 0),
+                    };
+                    self.telemetry.record(&res.cert);
+                    res
                 })
-                .collect());
+                .collect();
+            return Ok(out);
         };
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let mut results = Vec::with_capacity(queries.len());
@@ -1801,7 +2042,9 @@ impl VerifiedStore {
                 });
             }
             let (q_padded, q_norm) = prepare_unit_f32_padded(q, padded_dim)?;
-            results.push(guard.search_padded(&q_padded, q_norm, opts)?);
+            let res = guard.search_padded(&q_padded, q_norm, opts)?;
+            self.telemetry.record(&res.cert);
+            results.push(res);
         }
         Ok(results)
     }
@@ -1817,10 +2060,12 @@ impl VerifiedStore {
         let guard = self.inner.read().expect("store lock poisoned");
         let Some(dim) = guard.dim else {
             validate_finite_f32(query)?;
-            return Ok(StoreSearchResult {
+            let res = StoreSearchResult {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, 0),
-            });
+            };
+            self.telemetry.record(&res.cert);
+            return Ok(res);
         };
         if query.len() != dim {
             return Err(UltrafineError::DimMismatch {
@@ -1833,10 +2078,12 @@ impl VerifiedStore {
         let slots = guard.candidate_slots(opts)?;
         let total_candidates = slots.as_deref().map_or(index.len(), <[usize]>::len);
         if total_candidates == 0 || opts.k == 0 {
-            return Ok(StoreSearchResult {
+            let res = StoreSearchResult {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, total_candidates),
-            });
+            };
+            self.telemetry.record(&res.cert);
+            return Ok(res);
         }
         let res = index.search_mmr_padded_i16(
             &q_padded,
@@ -1858,6 +2105,7 @@ impl VerifiedStore {
                 payload,
             });
         }
+        self.telemetry.record(&res.cert);
         Ok(StoreSearchResult {
             hits,
             cert: res.cert,
@@ -1874,6 +2122,61 @@ impl VerifiedStore {
             metric: guard.metric,
             tombstones: guard.tombstones.len().saturating_sub(guard.live_count),
             is_mmap: guard.index.as_ref().is_some_and(|i| i.is_mmap_backed()),
+        }
+    }
+
+    /// Detailed runtime observability metrics, storage sizes, and cumulative search telemetry.
+    #[must_use]
+    pub fn stats(&self) -> StoreStats {
+        let guard = self.inner.read().expect("store lock poisoned");
+        let total_slots = guard.tombstones.len();
+        let tombstones = total_slots.saturating_sub(guard.live_count);
+        let tombstone_ratio = if total_slots == 0 {
+            0.0
+        } else {
+            tombstones as f64 / total_slots as f64
+        };
+        let total_queries = self.telemetry.total_queries.load(Ordering::Relaxed);
+        let total_candidates_scanned = self
+            .telemetry
+            .total_candidates_scanned
+            .load(Ordering::Relaxed);
+        let total_exact_reads = self.telemetry.total_exact_reads.load(Ordering::Relaxed);
+        let total_pruned = self.telemetry.total_pruned.load(Ordering::Relaxed);
+        let overall_pruning_ratio = if total_candidates_scanned == 0 {
+            0.0
+        } else {
+            total_pruned as f64 / total_candidates_scanned as f64
+        };
+        StoreStats {
+            name: guard.name.clone(),
+            count: guard.live_count,
+            total_slots,
+            tombstones,
+            tombstone_ratio,
+            dim: guard.dim,
+            metric: guard.metric,
+            gen_id: guard.gen_id,
+            last_seq: guard.last_seq,
+            wal_bytes: guard.wal.as_ref().map_or(0, WalWriter::bytes_written),
+            wal_ops: guard.wal.as_ref().map_or(0, WalWriter::ops_written),
+            is_mmap: guard.index.as_ref().is_some_and(|i| i.is_mmap_backed()),
+            is_payload_disk_backed: guard.payloads.is_disk_backed(),
+            quantized_ram_bytes: guard
+                .index
+                .as_ref()
+                .map_or(0, VerifiedIndex::quantized_ram_bytes),
+            exact_store_bytes: guard
+                .index
+                .as_ref()
+                .map_or(0, VerifiedIndex::exact_store_bytes),
+            payload_disk_bytes: guard.payloads.disk_bytes(),
+            indexed_fields: guard.meta_index.schema(),
+            total_queries,
+            total_candidates_scanned,
+            total_exact_reads,
+            total_pruned,
+            overall_pruning_ratio,
         }
     }
 

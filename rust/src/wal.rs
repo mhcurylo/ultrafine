@@ -416,7 +416,12 @@ impl WalWriter {
     }
 
     /// Open an existing validated WAL file at EOF for appending.
-    pub fn open_existing(path: &Path, last_seq: u64, policy: FsyncPolicy) -> Result<Self> {
+    pub fn open_existing(
+        path: &Path,
+        last_seq: u64,
+        ops_written: usize,
+        policy: FsyncPolicy,
+    ) -> Result<Self> {
         let file = OpenOptions::new().read(true).append(true).open(path)?;
         let bytes_written = file.metadata()?.len();
         Ok(Self {
@@ -424,9 +429,19 @@ impl WalWriter {
             policy,
             next_seq: last_seq + 1,
             bytes_written,
-            ops_written: 0,
+            ops_written,
             ops_since_sync: 0,
         })
+    }
+
+    #[must_use]
+    pub fn bytes_written(&self) -> u64 {
+        self.bytes_written
+    }
+
+    #[must_use]
+    pub fn ops_written(&self) -> usize {
+        self.ops_written
     }
 
     /// Append one operation frame to the WAL, enforcing the configured `FsyncPolicy`.

@@ -10,6 +10,7 @@
 pub mod engine;
 pub mod error;
 pub mod filter;
+pub mod meta_index;
 pub mod payload;
 pub mod simd;
 pub mod store;
@@ -24,9 +25,10 @@ pub use engine::{
 };
 pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;
+pub use meta_index::FieldIndexType;
 pub use payload::PayloadSpan;
 pub use store::{
     CollectionInfo, Metric, SearchOptions, StoreManager, StoreSearchHit, StoreSearchResult,
-    StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
+    StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
 };
 pub use wal::{FsyncPolicy, Manifest, StoreConfig};

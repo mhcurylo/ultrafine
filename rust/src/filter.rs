@@ -173,7 +173,7 @@ impl FilterExpr {
     }
 }
 
-fn lookup_field<'a>(payload: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn lookup_field<'a>(payload: &'a Value, key: &str) -> Option<&'a Value> {
     if let Some(v) = payload.get(key) {
         return Some(v);
     }
@@ -237,7 +237,7 @@ fn compare_values(a: &Value, b: &Value) -> Option<Ordering> {
     }
 }
 
-fn number_as_i128(n: &serde_json::Number) -> Option<i128> {
+pub(crate) fn number_as_i128(n: &serde_json::Number) -> Option<i128> {
     if let Some(i) = n.as_i64() {
         Some(i as i128)
     } else {
@@ -247,7 +247,7 @@ fn number_as_i128(n: &serde_json::Number) -> Option<i128> {
 
 /// Parse ISO-8601 date or datetime (`YYYY-MM-DD[T| ][HH:MM[:SS[.frac]]][Z|±HH[:MM]]`) to UTC
 /// nanoseconds since Unix epoch.
-fn parse_iso_datetime_nanos(s: &str) -> Option<i128> {
+pub(crate) fn parse_iso_datetime_nanos(s: &str) -> Option<i128> {
     let b = s.as_bytes();
     if b.len() < 10 || b[4] != b'-' || b[7] != b'-' {
         return None;

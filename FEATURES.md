@@ -107,9 +107,9 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
 - **Streaming Compaction (`VerifiedIndex::compact_streaming_to_dir` / `compact_in_memory`):** Copies compressed `INT8` codes/params directly (zero re-quantization) and streams live `exact_i16` vectors into `gen_<N+1>/exact_i16.bin` with `O(padded_dim)` exact-vector RAM, plus configurable `auto_compact_tombstone_ratio` (`StoreConfig` & Python kwargs).
 - **Hot-Path Cleanup:** Immediate payload reclamation on `tombstone_slot` and direct `id_to_slot` / `doc_id_to_slots` candidate resolution in `VerifiedStore::candidate_slots` (`O(|allowed|)` instead of full-table scans).
 
-### `v0.3.0` — PR 3: Opt-In Metadata Indexes & Store Ergonomics
-- **Opt-In Per-Field Payload Indexes:** `roaring::RoaringBitmap` compressed bitsets for keyword/bool/enum predicates (`Eq`, `Ne`, `In`, `Nin`, `Any`, `All`, `IsEmpty`) and sorted `BTreeMap` range indexes for numeric and ISO-8601 date comparisons, differentially `proptest`-verified against brute-force `FilterExpr::matches` (avoiding disk payload reads during filtered queries).
-- **Store Ergonomics & Observability:** `patch_payload`, `count(filter?)`, `stats()` (live/tombstone ratio, WAL bytes/ops, RAM vs. disk footprint, cumulative read-pruning telemetry), and hot read-only snapshot export.
+### `v0.3.0` — PR 3: Opt-In Metadata Indexes & Store Ergonomics *(Implemented)*
+- **Opt-In Per-Field Payload Indexes (`rust/src/meta_index.rs`):** `roaring::RoaringBitmap` compressed bitsets for keyword/array/empty predicates (`Eq`, `Ne`, `In`, `Nin`, `Any`, `All`, `IsEmpty`, `Wildcard`) paired with sorted `BTreeMap` range indexes (`Integer`, `Float`, `Bool`, `Datetime`) using sound 3-valued (`definite` / `uncertain`) evaluation, in-RAM slot remapping across `compact()`, WAL replay recovery, and differential `proptest` verification against brute-force `FilterExpr::matches`.
+- **Store Ergonomics & Observability:** `patch_payload` (strict deep JSON object merge persisted via WAL), `count(filter?)` (zero-disk-read indexed bitmap cardinality), `stats()` (live/tombstone ratio, WAL bytes/ops, quantized/exact/payload footprint, schema, and atomic cumulative pruning telemetry), and lock-friendly `snapshot()` export (`VerifiedStore`, Python `_native`).
 
 ### `v0.4.0+` — Research & Scale Backlog (Parked)
 - **PCA Progressive Prefix Pruning:** PDX-style vertical prefix/suffix layout with exact Cauchy–Schwarz tail bounds over rotated `INT16` references.
