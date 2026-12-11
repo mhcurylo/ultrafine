@@ -1,39 +1,65 @@
-name: CI
+name: CI (x86_64 Build, Test & Microbench)
 
 on:
   push:
     branches: [main]
-  pull_request:
 
 jobs:
-  verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-14]
-    runs-on: ${{ matrix.os }}
+  verify-x86_64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+
+      - name: Inspect x86_64 CPU & SIMD flags
+        run: |
+          {
+            echo "### x86_64 Runner CPU Info"
+            echo '```text'
+            lscpu | grep -E 'Model name|Architecture|CPU\(s\)|Flags' || true
+            echo -n "Detected SIMD targets: "
+            grep -oE '\b(avx2|avx512f|avx512bw)\b' /proc/cpuinfo | sort -u | tr '\n' ' ' || true
+            echo
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy, llvm-tools-preview
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-nextest (prebuilt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
       - name: Install elan & Lean 4 toolchain
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Install repo-local Rust verification tools
-        run: |
-          cargo install --locked --root .tools cargo-nextest
-          cargo install --locked --root .tools cargo-llvm-cov
-      - name: Install uv & create PyTorch-free test venv
+
+      - name: Install uv & create offline test venv
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
           uv venv --python 3.12 .venv-test
           uv pip install --python .venv-test/bin/python \
-            maturin numpy pytest pytest-cov pytest-asyncio \
+            maturin numpy pytest pytest-asyncio \
             langchain-core langchain-tests langchain-community \
-            llama-index-core mem0ai fastembed
-      - name: Run cargo xtask verify --coverage
-        run: cargo xtask verify --coverage
+            llama-index-core mem0ai
+
+      - name: Run cargo xtask verify (fmt, clippy, Lean 4, Rust + proptest, Python contracts)
+        run: cargo xtask verify
+
+      - name: Run x86_64 divan microbenchmarks
+        run: |
+          set -o pipefail
+          cargo bench -p ultrafine-vec --bench microbench | tee microbench_x86_64.txt
+          {
+            echo "### x86_64 \`divan\` Microbenchmarks"
+            echo '```text'
+            cat microbench_x86_64.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

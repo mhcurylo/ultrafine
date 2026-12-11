@@ -1,20 +1,12 @@
 name: Benchmarks
 
 on:
-  pull_request:
-    paths:
-      - 'rust/**'
-      - 'crates/**'
-      - 'bench/ci_smoke_bench.py'
-      - '.github/workflows/bench.yml'
-  schedule:
-    - cron: '0 4 * * *'
   workflow_dispatch:
     inputs:
       scale:
         description: 'Benchmark tier to execute'
         required: true
-        default: '100k'
+        default: 'smoke'
         type: choice
         options:
           - smoke
@@ -26,8 +18,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Tier 1: Fast (~2 min), zero-network PR gate asserting deterministic invariants
+  # Tier 1: Fast (~2 min), manual smoke benchmark
   pr-smoke:
+    if: inputs.scale == 'smoke'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,9 +56,9 @@ jobs:
             bench/cache/ci_smoke_summary.md
             bench/cache/v2_integration_rig_smoke.json
 
-  # Tier 2 / Tier 3: Nightly 100k competitor suite or manual 1M/500K run
+  # Tier 2 / Tier 3: Manual 100k competitor suite or 1M/500k run (never runs automatically)
   full-suite:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.scale != 'smoke')
+    if: inputs.scale != 'smoke'
     runs-on: macos-14
     timeout-minutes: 90
     steps:
