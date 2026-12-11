@@ -78,8 +78,8 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
 
 ## 5. Formal Verification, Workspace Tooling & Quality Gates (`F11`)
 
-- **Lean 4 Zero-Axiom Kernel (`lean/`):** 87 clean symbols in `AxiomCheck.lean` (zero `propext`, `Quot.sound`, `Classical.choice`, `Real`, Mathlib) + `ultrafine-guard` (`21/21` self-test + Rust↔Lean bit-for-bit differential test suite).
-- **Workspace Runner (`xtask/`):** `cargo xtask verify [--coverage] [--full] [--local-st]` enforcing `rustfmt`, `clippy -D warnings`, Lean 4 zero-axiom check, `cargo nextest` / `cargo-llvm-cov`, `maturin develop --release`, `pytest --cov-branch`, `real_embed` (`FastEmbed`), isolated `wheel-e2e`, `cargo package --list`, `cargo publish --dry-run`, and `local_st` (`sentence-transformers`).
+- **Lean 4 Zero-Axiom Kernel (`lean/`):** 109 clean symbols in `AxiomCheck.lean` (87 core guardrail symbols + 22 logical `WalModel` WAL/compaction theorems; zero `propext`, `Quot.sound`, `Classical.choice`, `Real`, Mathlib) + `ultrafine-guard` (`25/25` self-test + Rust↔Lean bit-for-bit differential test suite).
+- **Workspace Runner (`xtask/`):** `cargo xtask verify [--coverage] [--full] [--local-st]` enforcing `rustfmt`, `clippy -D warnings`, Lean 4 zero-axiom check (`>= 109` symbols), `cargo nextest` / `cargo-llvm-cov` (`--fail-under-lines 99`), `maturin develop --release`, `pytest --cov-branch` (`--cov-fail-under=99`), `real_embed` (`FastEmbed`), isolated `wheel-e2e`, `cargo package --list`, `cargo publish --dry-run`, and `local_st` (`sentence-transformers`).
 - **BEIR Parity (`bench/run_beir_parity.py`):** Verified 100.00% Top-10 fidelity and 0 false-safe certificates on `scifact` and `nfcorpus`.
 - **CI Matrix (`.github/workflows/ci.yml`):** Native Linux `x86_64` verification (`ubuntu-latest` running `cargo xtask verify` + `divan` microbenchmarks on `main` pushes).
 

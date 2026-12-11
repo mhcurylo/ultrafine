@@ -32,50 +32,58 @@ Most RAG systems face an awkward trade-off when indexing embeddings (`384`–`15
    - **`L_sure` (`hi_i < tau`):** Provably *outside* the true Top-`k` (**pruned** — ~99.4%–99.998% of the corpus!).
    - **`B` (boundary):** Only the ~13 straddling documents are read from the `mmap` file and re-scored in exact `i16` arithmetic.
 5. **Formal Verification Chain (Zero Axioms):**
-   - Every core mathematical claim (`trackedDotL2_sound`, `asymBlockDot_eq`, `certifyTopK_winners_sound`, `certifyTopK_pruned_sound`) is proved in Lean 4 with **zero axioms** (no `propext`, no `Quot.sound`, no `Classical.choice`, no `Real`, no Mathlib — 87 audited symbols in [`AxiomCheck.lean`](lean/Ultrafine/AxiomCheck.lean)).
-   - The Rust engine is differential-tested bit-for-bit against the compiled Lean verifier (`ultrafine-guard --mode topk`) in [`differential_lean.rs`](rust/tests/differential_lean.rs).
+   - Every core mathematical and durability claim (`trackedDotL2_sound`, `asymBlockDot_eq`, `certifyTopK_winners_sound`, `certifyTopK_pruned_sound`, `checkpoint_sound`, `crash_prefix_sound`, `compact_replay_sound`) is proved in Lean 4 with **zero axioms** (no `propext`, no `Quot.sound`, no `Classical.choice`, no `Real`, no Mathlib — 109 audited symbols in [`AxiomCheck.lean`](lean/Ultrafine/AxiomCheck.lean)).
+   - The Rust engine is differential-tested bit-for-bit against the compiled Lean verifier (`ultrafine-guard --mode topk` and `--mode wal-replay`) in [`differential_lean.rs`](rust/tests/differential_lean.rs).
 
 ---
 
 ## 2. Honest Boundaries (What `ultrafine-vec` Is *Not*)
 
-- **Day-0 embedded library vs. mature databases:** `ultrafine-vec` (`v0.2.0`) is a single-process embedded library — no distributed clustering, replication, WAL crash recovery (only atomic snapshot saves), or sparse/BM25 hybrid search.
+- **Single-node embedded library vs. distributed databases:** `main` (`v0.3.0`-dev) adds single-writer OS `.lock` mutual exclusion, `UFW1` WAL crash recovery with atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and opt-in `roaring::RoaringBitmap` + `BTreeMap` metadata indexes — while remaining a single-process embedded library with no distributed sharding, replication, or sparse/BM25 hybrid search.
 - **Apple Silicon M5 macro-benchmark caveat:** Macro-benchmarks against FAISS/Qdrant/USearch were run on Apple M5 (high unified-memory bandwidth, wide caches, native widening NEON), which strongly favors bandwidth-bound `INT8` linear scans, while `faiss-cpu` on ARM64 lacks x86 AVX2/AVX-512 kernels. Our `x86_64` AVX-512BW/AVX2 kernels are natively verified and microbenchmarked in `ubuntu-latest` CI (see [`bench/results.md`](bench/results.md) §12.3), while end-to-end corpus comparisons against FAISS/Qdrant/USearch have not yet been run on `x86_64` servers. Cold-start `mmap` timings kept macOS page cache warm.
 - **Not "100% RAG answer accuracy":** It guarantees **100% exact Top-`k` rank fidelity relative to exact `INT16` brute-force search** (`S_REF = 32767`). Against `FP32`, `ExactSet@10` is `99.0%–100.0%` on cosine corpora and `98.2%` (`99.82%` Recall@10) on `SIFT-1M` (`L2`).
-- **Approximate HNSW & indexed DBs at `100k–1M+`:** On unfiltered `100k × 768d`, HNSW (`Qdrant`, `FAISS HNSW`) is ~`2×` faster than our 10-core exact scan (`0.46–0.51 ms` vs `0.86 ms`), and at `1M × 768d` HNSW is **`4×–15×` faster** (`0.85–3.15 ms` vs `13.48 ms`). Under `1%` metadata filters on `100k × 768d`, raw `VerifiedIndex.search_filtered` (pre-computed integer `allowed_ids`) hits `0.033 ms/q`, whereas `VerifiedStore` (evaluating arbitrary JSON predicates) takes `1.173 ms/q` — slower than Qdrant's indexed payload filter (`0.41–0.46 ms/q`) and `FAISS IndexFlatIP + IDSelector` (`0.043 ms/q`), while avoiding HNSW's tight-filter recall collapse (`56.1%` on `FAISS HNSW efS=64`).
+- **Approximate HNSW & filtered search at `100k–1M+`:** On unfiltered `100k × 768d`, HNSW (`Qdrant`, `FAISS HNSW`) is ~`2×` faster than our 10-core exact scan (`0.46–0.51 ms` vs `0.86 ms`), and at `1M × 768d` HNSW is **`4×–15×` faster** (`0.85–3.15 ms` vs `13.48 ms`). In the historical `v0.2.0` macro-benchmark (`100k × 768d`, `1%` filter, prior to opt-in payload indexes), `VerifiedStore` evaluated unindexed JSON predicates on the fly in `1.173 ms/q` — slower than Qdrant's indexed payload filter (`0.41–0.46 ms/q`). On `main`, opt-in `create_payload_index` (`roaring` + `BTreeMap`) accelerates `10k × 384d` `1%`-filtered `VerifiedStore.search` from `3.704 ms` to **`23.29 µs` median** (**159.0× speedup**) with zero `payloads.bin` disk reads, while avoiding HNSW's tight-filter recall collapse (`56.1%` on `FAISS HNSW efS=64`).
 - **`INT8`, not `INT4`:** Worst-case deterministic bounds hit the `√D` wall at 4-bit quantization (see [`bench/results.md`](bench/results.md)). We focus on `INT8-block32-asym`, where worst-case bounds prune 99.45%–99.999% of the corpus.
 
 ---
 
-## 3. Quickstart Usage (Python `v0.2.0`)
+## 3. Quickstart Usage (Python `v0.3`-dev / `v0.2` API)
 
-### Mutable `VerifiedStore` (Cosine / Dot / L2 + `FilterExpr` + `mmap`)
+### Mutable `VerifiedStore` (WAL + `UFP1` Disk Payloads + Opt-In Payload Indexes + `FilterExpr`)
 ```python
 import json
 import numpy as np
 from ultrafine_vec import VerifiedStore
 
-store = VerifiedStore.open_or_create(
-    "docs", "./db", dim=384, metric="cosine", auto_persist=True, use_mmap=True
-)
-vecs = np.random.randn(4, 384).astype(np.float32)
-store.upsert(
-    vecs,
-    payloads=[{"tenant": "acme", "rank": i} for i in range(4)],
-    ids=["d0", "d1", "d2", "d3"],
-    doc_ids=["doc_a", "doc_a", "doc_b", "doc_c"],
-)
+with VerifiedStore.open_or_create(
+    "docs",
+    "./db",
+    dim=384,
+    metric="cosine",
+    auto_persist=True,
+    use_mmap=True,
+    fsync_policy="batched",
+    auto_compact_tombstone_ratio=0.35,
+) as store:
+    vecs = np.random.randn(4, 384).astype(np.float32)
+    store.upsert(
+        vecs,
+        payloads=[{"tenant": "acme", "rank": i} for i in range(4)],
+        ids=["d0", "d1", "d2", "d3"],
+        doc_ids=["doc_a", "doc_a", "doc_b", "doc_c"],
+    )
 
-# Strict update (returns False if missing or deleted; never creates/resurrects)
-assert store.update("d0", payload={"tenant": "acme", "rank": 99}) is True
+    # Opt-in roaring/BTreeMap payload indexes + partial object patch
+    store.create_payload_index("tenant", "keyword")
+    store.create_payload_index("rank", "integer")
+    assert store.patch_payload("d0", {"rank": 99}) is True
 
-hits, cert = store.search(
-    vecs[0],
-    k=2,
-    filter_json=json.dumps({"op": "eq", "key": "tenant", "value": "acme"}),
-    dedup_by_doc_id=True,
-)
-mmr_hits, _ = store.search_mmr(vecs[0], k=2, fetch_k=4, lambda_mult=0.5)
+    flt = json.dumps({"op": "eq", "key": "tenant", "value": "acme"})
+    assert store.count(flt) >= 1
+    hits, cert = store.search(vecs[0], k=2, filter_json=flt, dedup_by_doc_id=True)
+    mmr_hits, _ = store.search_mmr(vecs[0], k=2, fetch_k=4, lambda_mult=0.5)
+    print(store.stats()["total_pruned"], store.stats()["payload_disk_bytes"])
+    store.snapshot("./db_backup")
 ```
 
 ### Low-Level NumPy API (`VerifiedIndex`)
@@ -111,6 +119,6 @@ See [`README.md`](README.md) and [`FEATURES.md`](FEATURES.md) for complete examp
 
 ## 4. Verification & Community Checklist
 
-- **Automated Workspace Gate:** `cargo xtask verify` runs `rustfmt`, `clippy -D warnings`, Lean 4 zero-axiom gate (87 symbols + 21 self-tests), `cargo-nextest` (including `proptest` mathematical invariants), `maturin develop --release`, and `pytest` (`114` offline contract tests; `4` network model tests run under `cargo xtask verify --full`). With `--coverage`, `cargo llvm-cov nextest` measured **98.95%** Rust line coverage and `pytest --cov-branch` measured **100.00%** Python stmt+branch coverage; `cargo bench -p ultrafine-vec --bench microbench` runs `divan` kernel/trichotomy/`mmap` microbenchmarks.
+- **Automated Workspace Gate:** `cargo xtask verify` runs `rustfmt`, `clippy -D warnings`, Lean 4 zero-axiom gate (109 symbols + 25 self-tests), `cargo-nextest` (including 10 `proptest` suites), `maturin develop --release`, and `pytest` (`115` offline contract tests; `4` network model tests run under `cargo xtask verify --full`). With `--coverage`, `cargo-llvm-cov` enforces `>= 99%` and measured **99.01%** Rust line coverage (`5,058` lines) and `pytest --cov-branch` measured **100.00%** Python stmt+branch coverage (`581` stmts / `188` branches); `cargo bench -p ultrafine-vec --bench microbench` runs `divan` kernel/trichotomy/`mmap`/metadata-index microbenchmarks.
 - **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `cargo xtask verify` and `divan` microbenchmarks natively on `ubuntu-latest` (`x86_64`) on `main` pushes.
 - **Release Wheels:** [`.github/workflows/release.yml`](.github/workflows/release.yml) builds `manylinux` (`x86_64`, `aarch64`), `macos` (`arm64`), `windows` (`x86_64`), and `sdist` on `v*` tags.

@@ -44,7 +44,7 @@ Full v0.2 standalone Pareto curves, systems stress tests, consumer integrations,
 | **`100k × 768d` filtered (`1%`)** | **1.173 ms/q** (`1T` Store, **`99.8%` Rec**) | 0.043 ms/q (`Flat`) | 0.704 ms/q *(`HNSW`: **`56.1%`**)* | 0.457 / 0.414 ms/q (`100%`) | Chroma `181.1 ms` / LanceDB `Flat 27.1 ms` |
 
 ### Verification & Framework Summary
-- **Verification & microbenchmarks:** Zero-axiom **Lean 4** proofs (`87` symbols, `21` self-tests) + `proptest` invariants (`7` suites) + `divan` microbenchmarks (**5.65×–6.76×** NEON and **2.62×–2.75×** `x86_64` median `score_doc_blocks` speedup vs scalar) + `llvm-cov` (**98.95%** Rust / **100%** Python line & branch) + `cargo xtask verify` (`114` offline contract tests passing).
+- **Verification & microbenchmarks:** Zero-axiom **Lean 4** proofs (`109` symbols including `WalModel.lean`, `25` self-tests) + `proptest` invariants (`10` suites across SIMD, Cauchy–Schwarz, WAL crash-truncation, streaming compaction, and metadata-index parity) + `divan` microbenchmarks (**5.65×–6.76×** NEON and **2.62×–2.75×** `x86_64` median `score_doc_blocks` speedup vs scalar; **159.0×** faster `10k` 1%-filtered search with opt-in metadata indexes vs unindexed `payloads.bin`: **23.29 µs** vs `3.704 ms` median on M5) + `llvm-cov` (**99.01%** Rust line coverage across `5,058` lines / **100.00%** Python line & branch coverage) + `cargo xtask verify --coverage` (`115` offline contract tests passing).
 - **BEIR parity (`BAAI/bge-small-en-v1.5`):**
   - `scifact` (`N = 5,183`, `Q = 300`): **100.00%** Top-10 match vs `INT16-ref`, **0** false-safe certificates, **99.64%** read pruning (`NDCG@10 = 0.7129`, `Recall@10 = 0.8362`, `P@1 = 0.6067`).
   - `nfcorpus` (`N = 3,633`, `Q = 323`): **100.00%** Top-10 match vs `INT16-ref`, **0** false-safe certificates, **99.45%** read pruning (`NDCG@10 = 0.3455`, `Recall@10 = 0.1620`, `P@1 = 0.4427`).
@@ -55,11 +55,11 @@ Full v0.2 standalone Pareto curves, systems stress tests, consumer integrations,
   - **Rig:** `348.9 µs` vs `12,748.8 µs` brute force at `50k × 384d` (**6.92×** smaller vector RAM).
 
 ### Scope & Caveats
-- **Proof boundary:** The **Lean 4 kernel is formally proved** (`87` zero-axiom symbols in `Ultrafine.AxiomCheck`); the **Rust SIMD engine is bit-for-bit differentially tested** against it rather than directly proved in Lean.
+- **Proof boundary:** The **Lean 4 kernel is formally proved** (`109` zero-axiom symbols in `Ultrafine.AxiomCheck`, covering Top-`k` interval pruning and the logical WAL/compaction state machine `WalModel`); the **Rust SIMD engine and storage layer are differentially tested** against Lean and brute-force oracles rather than directly verified in Lean.
 - **`INT16` reference vs. `FP32`:** Lean 4 certifies **100.00% exact Top-`k` recall relative to `INT16` (`S_REF = 32767`) brute force**, eliminating `INT8` rank flips (`FP32` `ExactSet@10` is `99.0%–100.0%` on cosine corpora and `98.2%` / `99.82%` Recall@10 on `SIFT-1M` L2).
-- **Where HNSW and indexed DBs win:** On *unfiltered* `100k–1M` corpora, approximate HNSW (`Qdrant`, `USearch`, `hnswlib`) is **`2×` faster at `100k`** and **`4×–15×` faster at `1M`** (`0.85–3.15 ms` vs `13.48 ms` for our `O(N)` exact scan) and scales logarithmically beyond `1M`. Under compound `1%` metadata filters on `100k × 768d`, raw `VerifiedIndex.search_filtered` (with pre-computed `allowed_ids`) hits `0.033 ms/q`, while `VerifiedStore` (evaluating JSON predicates on the fly) takes `1.173 ms/q` — slower than Qdrant's indexed payload filter (`0.41–0.46 ms/q`) and `FAISS IndexFlatIP + IDSelector` (`0.043 ms/q`), while avoiding HNSW's filter recall collapse (`56.1%` on `FAISS HNSW efS=64`).
-- **Hardware & OS cache:** Macro-benchmark tables ran on Apple Silicon M5 (where `faiss-cpu` lacks x86 AVX2/AVX-512 kernels and `FAISS SQ8` falls back to scalar dequantization). Our `x86_64` SIMD kernels (`AVX-512BW`/`AVX2`, 4× unrolled `score_doc_blocks`) pass full `cargo xtask verify` and `divan` microbenchmarks natively on `ubuntu-latest` `x86_64` CI (see [`bench/results.md`](bench/results.md) §12.3), while end-to-end FAISS/Qdrant/USearch corpus comparisons on `x86_64` have not yet been run. `mmap` fallback timings ran with a warm OS page cache; cold NVMe reads (~15–26 random pages) add roughly `1–2 ms`.
-- **Embedded scope:** Single-process embedded library (`v0.2.0`) without distributed sharding, replication, WAL crash recovery (atomic snapshot saves only), or sparse/BM25 hybrid search.
+- **Where HNSW and unindexed vs. indexed filters sit:** On *unfiltered* `100k–1M` corpora, approximate HNSW (`Qdrant`, `USearch`, `hnswlib`) is **`2×` faster at `100k`** and **`4×–15×` faster at `1M`** (`0.85–3.15 ms` vs `13.48 ms` for our `O(N)` exact scan) and scales logarithmically beyond `1M`. In the historical `v0.2.0` macro-benchmark (`100k × 768d`, `1%` filter, prior to `v0.3.0` opt-in payload indexes on `main`), `VerifiedStore` evaluated JSON predicates on the fly in `1.173 ms/q` — slower than Qdrant's indexed payload filter (`0.41–0.46 ms/q`) — whereas with `v0.3.0` opt-in `create_payload_index` (`roaring::RoaringBitmap` + `BTreeMap`), `10k × 384d` `1%`-filtered `VerifiedStore::search` drops from `3.704 ms` to **`23.29 µs` median** (**159.0× speedup**) with zero `payloads.bin` disk reads, while avoiding HNSW's filter recall collapse (`56.1%` on `FAISS HNSW efS=64`).
+- **Hardware & OS cache:** Macro-benchmark tables ran on Apple Silicon M5 (where `faiss-cpu` lacks x86 AVX2/AVX-512 kernels and `FAISS SQ8` falls back to scalar dequantization). Our `x86_64` SIMD kernels (`AVX-512BW`/`AVX2`, 4× unrolled `score_doc_blocks`) pass `x86_64` `clippy` and run full `cargo xtask verify` + `divan` microbenchmarks natively on `ubuntu-latest` `x86_64` CI (see [`bench/results.md`](bench/results.md) §12.3), while end-to-end FAISS/Qdrant/USearch corpus comparisons on `x86_64` have not yet been run. `mmap` fallback timings ran with a warm OS page cache; cold NVMe reads (~15–26 random pages) add roughly `1–2 ms`.
+- **Single-node scope:** `main` (`v0.3.0`-dev) includes single-process OS `.lock` mutual exclusion, append-only `UFW1` WAL crash recovery, atomic `manifest.json` generation swapping, `UFP1` disk-backed payloads, streaming compaction, opt-in `roaring`/`BTreeMap` metadata indexes, `patch_payload`, `count`, `stats()`, and hot read-locked `snapshot()`; distributed sharding, replication, and sparse/BM25 hybrid search remain out of scope.
 
 ---
 
@@ -71,25 +71,27 @@ import json
 import numpy as np
 from ultrafine_vec import VerifiedIndex, VerifiedStore
 
-# Arbitrary dim >= 1 (transparent block-32 zero-padding under the hood)
-store = VerifiedStore(name="docs", metric="cosine", persist_dir="./db", auto_persist=True, use_mmap=True)
-vecs = np.random.randn(4, 384).astype(np.float32)
-store.upsert(
-    vecs,
-    payloads=[{"tenant": "acme", "year": 2025}, {"tenant": "beta", "year": 2024}, {"tenant": "acme", "year": 2026}, {"tenant": "acme", "year": 2023}],
-    ids=["d0", "d1", "d2", "d3"],
-    doc_ids=["parent_a", "parent_b", "parent_a", "parent_c"],
-)
+# Arbitrary dim >= 1 (block-32 zero-padding), WAL + disk payloads + opt-in payload indexes
+with VerifiedStore.open_or_create("docs", "./db", metric="cosine", auto_persist=True, use_mmap=True) as store:
+    vecs = np.random.randn(4, 384).astype(np.float32)
+    store.upsert(
+        vecs,
+        payloads=[{"tenant": "acme", "year": 2025}, {"tenant": "beta", "year": 2024}, {"tenant": "acme", "year": 2026}, {"tenant": "acme", "year": 2023}],
+        ids=["d0", "d1", "d2", "d3"],
+        doc_ids=["parent_a", "parent_b", "parent_a", "parent_c"],
+    )
+    store.create_payload_index("tenant", "keyword")
+    store.create_payload_index("year", "integer")
+    store.patch_payload("d3", {"year": 2027})
 
-hits, cert = store.search(
-    vecs[0],
-    k=2,
-    filter_json=json.dumps({"op": "and", "filters": [
+    filt = json.dumps({"op": "and", "filters": [
         {"op": "eq", "key": "tenant", "value": "acme"},
         {"op": "gte", "key": "year", "value": 2025},
-    ]}),
-)
-print(hits[0]["id"], hits[0]["score"], cert)
+    ]})
+    assert store.count(filt) == 3
+    hits, cert = store.search(vecs[0], k=2, filter_json=filt)
+    print(hits[0]["id"], hits[0]["score"], store.stats()["total_pruned"], cert)
+    store.snapshot("./db_snapshot")
 
 # Or raw NumPy exact-index API:
 idx = VerifiedIndex.from_numpy(vecs, mmap_path="./exact_i16.bin")
@@ -143,9 +145,9 @@ let hits = store.top_n::<MyDoc>(req).await?;
 
 | Path | Role |
 | :--- | :--- |
-| `lean/` | Active zero-axiom Lean 4.36.0 proof kernel (`Ultrafine.TopKGuardrail`, `Ultrafine.AxiomCheck` with 87 clean symbols, `ultrafine-guard` CLI). |
+| `lean/` | Active zero-axiom Lean 4.36.0 proof kernel (`TopKGuardrail`, `WalModel`, `AxiomCheck` with 109 clean symbols, `ultrafine-guard` CLI with 25/25 self-tests). |
 | `rocq/` | Frozen Stage 1 M1–M3 Rocq 9.1.1 formalization (20/20 `Print Assumptions` clean). |
-| `rust/src/` | Core Rust crate (`ultrafine-vec` v0.2.0): `simd.rs` (`NEON`/`AVX-512BW`/`AVX2`/scalar; `x86_64` CI-verified), `engine.rs` (`VerifiedIndex`, `UFV2`/`UFV1`, `mmap`), `filter.rs` (`FilterExpr`), `store.rs` (`VerifiedStore`, `StoreManager`), `error.rs`, `py.rs` (PyO3/NumPy). |
+| `rust/src/` | Core Rust crate (`ultrafine-vec`): `simd.rs` (`NEON`/`AVX-512BW`/`AVX2`/scalar), `engine.rs` (`VerifiedIndex`, `UFV2`/`UFV1`, streaming compaction), `wal.rs` (`UFW1` WAL, `manifest.json`, `.lock`), `payload.rs` (`UFP1` `payloads.bin`), `meta_index.rs` (`roaring` + `BTreeMap`), `filter.rs` (`FilterExpr`), `store.rs` (`VerifiedStore`, `StoreManager`), `error.rs`, `py.rs` (PyO3/NumPy). |
 | `rust/python/ultrafine_vec/` | Python package (`__init__.py`, `rag.py`) and optional consumer adapters under `integrations/{langchain,llamaindex,mem0}.py`. |
 | `rust/tests/` | Rust component, persistence, filter, SIMD parity, `proptest` invariants, and Lean differential tests + Python PyO3 & consumer contract suites. |
 | `crates/rig-ultrafine/` | Rig workspace crate (`InsertDocuments`, `VectorStoreIndex<Filter = Filter<Value>>`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`). |
@@ -159,11 +161,11 @@ let hits = store.top_n::<MyDoc>(req).await?;
 Everything is orchestrated through `cargo xtask` (no `Makefile` or `justfile` at root):
 
 ~~~sh
-# Fast PR verification gate: fmt, clippy -D warnings, Lean 4 (87 zero-axiom symbols + 21 self-tests),
+# Fast PR verification gate: fmt, clippy -D warnings, Lean 4 (109 zero-axiom symbols + 25 self-tests),
 # Rust nextest suite, maturin wheel rebuild, and Python contract tests
 cargo xtask verify
 
-# Full coverage audit (>= 95% Rust & Python line/branch gate)
+# Full coverage audit (>= 99% Rust & Python line/branch gate)
 cargo xtask verify --coverage
 
 # Full release gate: adds real FastEmbed tests (Python & Rig), isolated wheel E2E,
