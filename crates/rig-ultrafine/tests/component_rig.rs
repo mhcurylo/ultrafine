@@ -507,12 +507,14 @@ async fn component_l2_metric_and_persistence_roundtrip() {
     store.insert_documents(batch).await.unwrap();
     store.save(&dir).unwrap();
 
-    let reloaded = UltrafineVectorStore::load(&dir, true, false, model).unwrap();
     let req = VectorSearchRequest::builder()
         .query(&data.queries[0])
         .samples(5)
         .build();
     let orig_ids = store.top_n_ids(req.clone()).await.unwrap();
+    drop(store);
+
+    let reloaded = UltrafineVectorStore::load(&dir, true, false, model).unwrap();
     let rel_ids = reloaded.top_n_ids(req).await.unwrap();
     assert_eq!(orig_ids, rel_ids);
     assert!(orig_ids.iter().all(|r| r.score > 0.0 && r.score <= 1.0));

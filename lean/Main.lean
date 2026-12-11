@@ -1,5 +1,6 @@
 import Ultrafine.DotGuardrail
 import Ultrafine.TopKGuardrail
+import Ultrafine.WalModel
 
 open Ultrafine
 
@@ -242,6 +243,38 @@ private def runDotBlockwiseMode (uniform emitScores : Bool) : IO UInt32 := do
   stdout.flush
   return 0
 
+private def runWalReplayMode : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  let stderr ← IO.getStderr
+  let mut state : WalStore String String := []
+  let mut lineNo : Nat := 0
+  while true do
+    let raw ← stdin.getLine
+    if raw.isEmpty then
+      break
+    lineNo := lineNo + 1
+    let line := stripLineEnd raw
+    if line.isEmpty then
+      continue
+    match line.splitOn "\t" with
+    | ["U", id, vecTag] =>
+        state := applyOp state (.upsert id vecTag)
+    | ["D", id] =>
+        state := applyOp state (.delete id)
+    | ["C"] =>
+        -- Checkpoint preserves live observational state (`checkpoint_sound`)
+        state := state
+    | ["K"] =>
+        state := compact state
+    | _ =>
+        stderr.putStrLn s!"error on line {lineNo}: expected 'U\\t<id>\\t<vecTag>', 'D\\t<id>', 'C', or 'K'"
+        return 1
+  for (id, vecTag) in liveEntries state do
+    stdout.putStrLn s!"L\t{id}\t{vecTag}"
+  stdout.flush
+  return 0
+
 private def checkEq {α : Type} [DecidableEq α] [Repr α] (name : String) (actual expected : α) : IO Bool := do
   if actual = expected then
     return true
@@ -346,15 +379,27 @@ private def runSelfTest : IO UInt32 := do
   ok := ok && (← checkEq "topk_margin_winners" rMargin.sureWinners [0, 1])
   ok := ok && (← checkEq "topk_margin_boundary" rMargin.boundary [])
 
+  -- 12. WalModel replay, checkpoint homomorphism, crash prefix split, & compact equivalence
+  let walHead : List (WalOp String String) := [.upsert "a" "v1", .upsert "b" "v2", .upsert "a" "v3"]
+  let walTail : List (WalOp String String) := [.delete "b", .upsert "c" "v4"]
+  let sFull := replay ([] : WalStore String String) (walHead ++ walTail)
+  let sCkpt := replay (compact (replay [] walHead)) walTail
+  ok := ok && (← checkEq "wal_compact_replay_a" (lookup sCkpt "a") (lookup sFull "a"))
+  ok := ok && (← checkEq "wal_compact_replay_b" (lookup sCkpt "b") none)
+  ok := ok && (← checkEq "wal_crash_prefix_split"
+    (liveEntries (replay (replay [] ((walHead ++ walTail).take 3)) ((walHead ++ walTail).drop 3)))
+    (liveEntries sFull))
+  ok := ok && (← checkEq "wal_compact_no_tombstones" (noTombstones (compact sFull)) true)
+
   if ok then
-    IO.println "ultrafine-guard self-test: PASS (21/21 assertions)"
+    IO.println "ultrafine-guard self-test: PASS (25/25 assertions)"
     return 0
   else
     IO.eprintln "ultrafine-guard self-test: FAIL"
     return 1
 
 private def printUsage : IO Unit := do
-  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise] [--k K] [--uniform] [--emit-scores]"
+  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay] [--k K] [--uniform] [--emit-scores]"
 
 def main (args : List String) : IO UInt32 := do
   let mut selfTest := false
@@ -404,6 +449,8 @@ def main (args : List String) : IO UInt32 := do
     runTopKMode k uniform
   else if mode == "dot-blockwise" then
     runDotBlockwiseMode uniform emitScores
+  else if mode == "wal-replay" then
+    runWalReplayMode
   else
     IO.eprintln s!"unknown mode: {mode}"
     printUsage

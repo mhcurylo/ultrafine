@@ -12,6 +12,7 @@ pub mod error;
 pub mod filter;
 pub mod simd;
 pub mod store;
+pub mod wal;
 
 #[cfg(feature = "python")]
 mod py;
@@ -20,9 +21,10 @@ pub use engine::{
     ceilsqrt_u64, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
     ExactStore, SearchCertificate, SearchResult, TopKPartition, VerifiedIndex, BLOCK_SIZE, S_REF,
 };
-pub use error::{Result, UltrafineError};
+pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;
 pub use store::{
     CollectionInfo, Metric, SearchOptions, StoreManager, StoreSearchHit, StoreSearchResult,
     StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
 };
+pub use wal::{FsyncPolicy, Manifest, StoreConfig};

@@ -12,8 +12,8 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
   - Exact fallback storage via `ExactStore::{Memory, Mmap, MmapPlusDelta}` (safe 0-doc handling without `mmap` `EINVAL`).
 - **SIMD Integer Kernels (`simd.rs`):**
   - `aarch64` NEON (`vmull_s16`/`vmlal_s16` widening `i16 × u8 → i32`, `vmull_s16`/`vpadalq_s32` for `i16 × i16 → i64`).
-  - Runtime-detected `x86_64` AVX-512BW (`_mm512_maddubs_epi16`, `_mm512_madd_epi16`) and AVX2 (`_mm256_cvtepu8_epi16`, `_mm256_madd_epi16`) kernels (`0` warnings on `cargo clippy --target x86_64-unknown-linux-gnu`; executed locally on ARM64 NEON, pending physical `x86_64` testing/benchmarking).
-  - Portable scalar fallback verified bit-for-bit against NEON/AVX2 and Lean 4.
+  - Runtime-detected `x86_64` AVX-512BW (`_mm512_maddubs_epi16`, `_mm512_madd_epi16`) and AVX2 (`_mm256_cvtepu8_epi16`, `_mm256_madd_epi16`) kernels with 4× unrolled `score_doc_blocks`, parallel reduction, and `vpmuldq` (`_mm256_mul_epi32`); verified natively on `ubuntu-latest` `x86_64` CI (`cargo xtask verify` + `divan` microbenchmarks) and locally on ARM64 NEON.
+  - Portable scalar fallback verified bit-for-bit against NEON/AVX-512BW/AVX2 and Lean 4.
 - **Arbitrary Dimension Support (`F1`):**
   - Accepts any `logical_dim >= 1` via transparent zero-padding to `padded_dim = logical_dim.next_multiple_of(32)` (mathematically preserves `Cosine`, `Dot`, and `L2`).
 - **Binary Persistence (`UFV2` & `UFV1`):**
@@ -81,7 +81,7 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
 - **Lean 4 Zero-Axiom Kernel (`lean/`):** 87 clean symbols in `AxiomCheck.lean` (zero `propext`, `Quot.sound`, `Classical.choice`, `Real`, Mathlib) + `ultrafine-guard` (`21/21` self-test + Rust↔Lean bit-for-bit differential test suite).
 - **Workspace Runner (`xtask/`):** `cargo xtask verify [--coverage] [--full] [--local-st]` enforcing `rustfmt`, `clippy -D warnings`, Lean 4 zero-axiom check, `cargo nextest` / `cargo-llvm-cov`, `maturin develop --release`, `pytest --cov-branch`, `real_embed` (`FastEmbed`), isolated `wheel-e2e`, `cargo package --list`, `cargo publish --dry-run`, and `local_st` (`sentence-transformers`).
 - **BEIR Parity (`bench/run_beir_parity.py`):** Verified 100.00% Top-10 fidelity and 0 false-safe certificates on `scifact` and `nfcorpus`.
-- **CI Matrix (`.github/workflows/ci.yml`):** Dual-architecture verification on `ubuntu-latest` (`x86_64` AVX2) and `macos-14` (`arm64` NEON).
+- **CI Matrix (`.github/workflows/ci.yml`):** Native Linux `x86_64` verification (`ubuntu-latest` running `cargo xtask verify` + `divan` microbenchmarks on `main` pushes).
 
 ---
 
@@ -90,3 +90,29 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
 - GPU / Metal Pass-1 compute shaders for multi-million+ corpora (deferred to `v0.3+` if needed).
 - Distributed clustering, replication, and WAL crash recovery (only atomic whole-file snapshot persistence in `v0.2.0`).
 - Sparse / lexical BM25 hybrid retrieval (only dense retrieval is in `v0.2.0`).
+
+---
+
+## 7. Planned Roadmap (`v0.3.0` & Beyond)
+
+### `v0.3.0` — PR 1: Storage Foundation & Zero-Axiom Logical WAL
+- **Zero-Axiom Lean 4 Logical WAL Model (`lean/Ultrafine/WalModel.lean`):** Pure list-folding state machine proving checkpoint homomorphism (`checkpoint_sound`), crash-prefix determinism (`crash_prefix_split` / `crash_prefix_sound`), and compaction soundness (`compact_preserves_live`, `compact_no_tombstones`), exposed via `ultrafine-guard --mode wal-replay` for Rust↔Lean differential testing.
+- **OS-Level Multi-Process File Locking:** Exclusive writer lock on `persist_dir/.lock` via `std::fs::File::try_lock()` (mapping contention to `UltrafineError::StoreLocked`, released automatically on `Drop` / `close()`).
+- **Append-Only Binary WAL (`UFW1`):** Self-delimiting little-endian frames (`body_len`, `op_tag`, `seq`, `payload`, `crc32fast` checksum) with configurable `FsyncPolicy::{EveryOp, Batched { max_ops }, None}`.
+- **Atomic Manifest Checkpointing:** Immutable generation directories (`gen_000001/` + `wal_000001.bin`) swapped atomically via `manifest.json.tmp` → `sync_all()` → `rename` → directory `sync_all()`, with auto-checkpoint thresholds (`wal_max_bytes`, `wal_max_ops`), torn-tail WAL crash truncation recovery, and transparent upgrade from legacy `v0.2.0` root files.
+- **Verification Gate:** `>= 99%` Rust line coverage and `>= 99%` Python statement/branch coverage enforced in `cargo xtask verify --coverage`, backed by crash-truncation `proptest`, mid-checkpoint crash recovery, lock contention, and Lean differential component tests.
+
+### `v0.3.0` — PR 2: Disk-Backed Payloads & Streaming Compaction
+- **Disk-Backed Payload Log (`payloads.bin`):** Append-only `crc32fast`-framed payload log paired with an in-RAM `(offset, len)` slot table, compacted in lockstep with `UFV2` / `exact_i16.bin` under the single `manifest.json` + `UFW1` WAL commit domain (eliminating `Vec<serde_json::Value>` RAM bloat in RAG workloads and reading/deserializing payloads only for the final Top-$k$ hits).
+- **Chunked Streaming Compaction:** Stream live exact `i16` vectors and payloads across generations in bounded chunks (eliminating full-corpus RAM spikes during `compact()`) plus configurable tombstone-ratio auto-compaction triggers.
+- **Hot-Path Cleanup:** Immediate payload drop/reclamation on tombstone and direct `id_to_slot` / `doc_id_to_slots` candidate resolution in `VerifiedStore::candidate_slots` instead of full-table scans.
+
+### `v0.3.0` — PR 3: Opt-In Metadata Indexes & Store Ergonomics
+- **Opt-In Per-Field Payload Indexes:** `roaring::RoaringBitmap` compressed bitsets for keyword/bool/enum predicates (`Eq`, `Ne`, `In`, `Nin`, `Any`, `All`, `IsEmpty`) and sorted `BTreeMap` range indexes for numeric and ISO-8601 date comparisons, differentially `proptest`-verified against brute-force `FilterExpr::matches` (avoiding disk payload reads during filtered queries).
+- **Store Ergonomics & Observability:** `patch_payload`, `count(filter?)`, `stats()` (live/tombstone ratio, WAL bytes/ops, RAM vs. disk footprint, cumulative read-pruning telemetry), and hot read-only snapshot export.
+
+### `v0.4.0+` — Research & Scale Backlog (Parked)
+- **PCA Progressive Prefix Pruning:** PDX-style vertical prefix/suffix layout with exact Cauchy–Schwarz tail bounds over rotated `INT16` references.
+- **3-Stage `INT4 → INT8 → INT16` Cascade:** Hierarchical pass-1 `INT4` filtering into `INT8` interval pruning on wide-margin high-dimensional corpora.
+- **Hybrid Lexical (BM25) + Dense Retrieval:** Embedded sparse + dense Reciprocal Rank Fusion (RRF) for exact identifier/keyword recall alongside dense semantics.
+- **End-to-End `x86_64` Macro-Benchmarks:** Full `100k–1M` corpus head-to-head runs vs. FAISS, Qdrant, and USearch on Linux `x86_64` hardware.

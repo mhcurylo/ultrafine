@@ -425,6 +425,7 @@ def test_persist_and_from_persist_dir(store: UltrafineLlamaIndexVectorStore, tmp
     assert loaded.metric == "cosine"
     q = VectorStoreQuery(query_embedding=Q[4].tolist(), similarity_top_k=5)
     assert loaded.query(q).ids == store.query(q).ids
+    loaded.client.close()
 
     by_path = UltrafineLlamaIndexVectorStore.from_persist_path(str(persist_path), mmap=False)
     assert not by_path.client.is_mmap_backed and len(by_path.client) == len(DOCS)
@@ -444,7 +445,8 @@ def test_non_local_fs_rejected(store: UltrafineLlamaIndexVectorStore, tmp_path: 
     with pytest.raises(NotImplementedError):
         UltrafineLlamaIndexVectorStore.from_persist_path("/vs", fs=mem_fs)
     store.persist(str(tmp_path / "local"), fs=fsspec.filesystem("file"))
-    assert (tmp_path / "local" / "store_state.json").exists()
+    assert (tmp_path / "local" / "manifest.json").exists()
+    assert (tmp_path / "local" / "gen_000001" / "store_state.json").exists()
 
 
 def test_auto_persist_reopen(tmp_path: Path) -> None:
@@ -452,6 +454,7 @@ def test_auto_persist_reopen(tmp_path: Path) -> None:
     s = UltrafineLlamaIndexVectorStore(collection_name="li", persist_dir=str(d), auto_persist=True)
     s.add(_make_nodes()[:8])
     s.delete("parent_00")
+    s.client.close()
     reopened = UltrafineLlamaIndexVectorStore(collection_name="li", persist_dir=str(d))
     assert {n.node_id for n in reopened.get_nodes()} == {d["id"] for d in DOCS[:8] if d["doc_id"] != "parent_00"}
     assert reopened.client.info()["name"] == "li"

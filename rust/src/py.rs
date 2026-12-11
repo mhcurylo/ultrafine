@@ -21,12 +21,30 @@ use crate::store::{
     Metric, SearchOptions, StoreSearchHit, UpsertRecord, UpsertRecordF64,
     VerifiedStore as RustStore,
 };
+use crate::wal::{FsyncPolicy, StoreConfig, DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 
 pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
     match err {
         UltrafineError::Io(e) => PyIOError::new_err(e.to_string()),
+        UltrafineError::StoreLocked { path } => {
+            PyIOError::new_err(format!("store directory '{path}' is already locked"))
+        }
         other => PyValueError::new_err(other.to_string()),
     }
+}
+
+fn build_store_config(
+    fsync_policy: &str,
+    fsync_batch_size: usize,
+    wal_max_bytes: u64,
+    wal_max_ops: usize,
+) -> PyResult<StoreConfig> {
+    let policy = FsyncPolicy::from_str_name(fsync_policy, fsync_batch_size).map_err(to_py_err)?;
+    Ok(StoreConfig {
+        fsync_policy: policy,
+        wal_max_bytes,
+        wal_max_ops,
+    })
 }
 
 fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -539,7 +557,19 @@ pub struct PyVerifiedStore {
 #[pymethods]
 impl PyVerifiedStore {
     #[new]
-    #[pyo3(signature = (name="default", dim=None, metric="cosine", persist_dir=None, auto_persist=false, use_mmap=false))]
+    #[pyo3(signature = (
+        name="default",
+        dim=None,
+        metric="cosine",
+        persist_dir=None,
+        auto_persist=false,
+        use_mmap=false,
+        fsync_policy="every_op",
+        fsync_batch_size=64,
+        wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
+        wal_max_ops=DEFAULT_WAL_MAX_OPS
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         name: &str,
         dim: Option<usize>,
@@ -547,24 +577,62 @@ impl PyVerifiedStore {
         persist_dir: Option<String>,
         auto_persist: bool,
         use_mmap: bool,
+        fsync_policy: &str,
+        fsync_batch_size: usize,
+        wal_max_bytes: u64,
+        wal_max_ops: usize,
     ) -> PyResult<Self> {
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
+        let cfg = build_store_config(fsync_policy, fsync_batch_size, wal_max_bytes, wal_max_ops)?;
         let p = persist_dir.map(PathBuf::from);
-        let inner = RustStore::new(name, dim, m, p, auto_persist, use_mmap).map_err(to_py_err)?;
-        Ok(Self { inner })
-    }
-
-    #[staticmethod]
-    #[pyo3(signature = (dir_path, mmap=true, auto_persist=false))]
-    fn load(py: Python<'_>, dir_path: String, mmap: bool, auto_persist: bool) -> PyResult<Self> {
-        let inner = py
-            .allow_threads(|| RustStore::load(Path::new(&dir_path), mmap, auto_persist))
+        let inner = RustStore::new_with_config(name, dim, m, p, auto_persist, use_mmap, cfg)
             .map_err(to_py_err)?;
         Ok(Self { inner })
     }
 
     #[staticmethod]
-    #[pyo3(signature = (name, dir_path, dim=None, metric="cosine", auto_persist=true, use_mmap=false))]
+    #[pyo3(signature = (
+        dir_path,
+        mmap=true,
+        auto_persist=false,
+        fsync_policy="every_op",
+        fsync_batch_size=64,
+        wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
+        wal_max_ops=DEFAULT_WAL_MAX_OPS
+    ))]
+    fn load(
+        py: Python<'_>,
+        dir_path: String,
+        mmap: bool,
+        auto_persist: bool,
+        fsync_policy: &str,
+        fsync_batch_size: usize,
+        wal_max_bytes: u64,
+        wal_max_ops: usize,
+    ) -> PyResult<Self> {
+        let cfg = build_store_config(fsync_policy, fsync_batch_size, wal_max_bytes, wal_max_ops)?;
+        let inner = py
+            .allow_threads(|| {
+                RustStore::load_with_config(Path::new(&dir_path), mmap, auto_persist, cfg)
+            })
+            .map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (
+        name,
+        dir_path,
+        dim=None,
+        metric="cosine",
+        auto_persist=true,
+        use_mmap=false,
+        fsync_policy="every_op",
+        fsync_batch_size=64,
+        wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
+        wal_max_ops=DEFAULT_WAL_MAX_OPS
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn open_or_create(
         py: Python<'_>,
         name: String,
@@ -573,17 +641,23 @@ impl PyVerifiedStore {
         metric: &str,
         auto_persist: bool,
         use_mmap: bool,
+        fsync_policy: &str,
+        fsync_batch_size: usize,
+        wal_max_bytes: u64,
+        wal_max_ops: usize,
     ) -> PyResult<Self> {
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
+        let cfg = build_store_config(fsync_policy, fsync_batch_size, wal_max_bytes, wal_max_ops)?;
         let inner = py
             .allow_threads(|| {
-                RustStore::open_or_create(
+                RustStore::open_or_create_with_config(
                     name,
                     Path::new(&dir_path),
                     dim,
                     m,
                     auto_persist,
                     use_mmap,
+                    cfg,
                 )
             })
             .map_err(to_py_err)?;
@@ -899,6 +973,35 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
+    fn checkpoint(&self, py: Python<'_>) -> PyResult<()> {
+        py.allow_threads(|| self.inner.checkpoint())
+            .map_err(to_py_err)
+    }
+
+    fn flush(&self, py: Python<'_>) -> PyResult<()> {
+        py.allow_threads(|| self.inner.flush()).map_err(to_py_err)
+    }
+
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        py.allow_threads(|| self.inner.close()).map_err(to_py_err)
+    }
+
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    #[pyo3(signature = (_exc_type=None, _exc_val=None, _exc_tb=None))]
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        _exc_type: Option<&Bound<'_, PyAny>>,
+        _exc_val: Option<&Bound<'_, PyAny>>,
+        _exc_tb: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        self.close(py)?;
+        Ok(false)
+    }
+
     fn info(&self, py: Python<'_>) -> PyResult<PyObject> {
         let info = py.allow_threads(|| self.inner.info());
         let d = PyDict::new(py);
@@ -928,6 +1031,16 @@ impl PyVerifiedStore {
     #[getter]
     fn is_mmap_backed(&self) -> bool {
         self.inner.info().is_mmap
+    }
+
+    #[getter]
+    fn gen_id(&self) -> u64 {
+        self.inner.gen_id()
+    }
+
+    #[getter]
+    fn last_seq(&self) -> u64 {
+        self.inner.last_seq()
     }
 }
 

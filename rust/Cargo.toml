@@ -2,6 +2,7 @@
 name = "ultrafine-vec"
 version = "0.2.0"
 edition = "2021"
+rust-version = "1.89"
 description = "Certified INT16-reference exact Top-k INT8 vector retrieval engine with integer L2 residual bounds and mmap fallback, backed by a zero-axiom Lean 4 proof kernel."
 license = "MIT"
 exclude = ["tests/fixtures/", ".venv*", "target/"]
@@ -15,6 +16,7 @@ default = []
 python = ["dep:pyo3", "dep:numpy"]
 
 [dependencies]
+crc32fast = "1.5"
 memmap2 = "0.9"
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }

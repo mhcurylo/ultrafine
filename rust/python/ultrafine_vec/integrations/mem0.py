@@ -175,6 +175,9 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         distance: Optional[str] = None,
     ) -> "UltrafineMem0VectorStore":
         with self._lock:
+            if self._store is not None:
+                self._store.close()
+                self._store = None
             self.collection_name = name
             if vector_size is not None:
                 self.embedding_model_dims = vector_size
@@ -300,7 +303,8 @@ class UltrafineMem0VectorStore(VectorStoreBase):
             cols = {
                 entry.name
                 for entry in base.iterdir()
-                if entry.is_dir() and (entry / "store_state.json").exists()
+                if entry.is_dir()
+                and ((entry / "manifest.json").exists() or (entry / "store_state.json").exists())
             }
             if self._store is not None:
                 cols.add(self.collection_name)
@@ -308,7 +312,9 @@ class UltrafineMem0VectorStore(VectorStoreBase):
 
     def delete_col(self) -> None:
         with self._lock:
-            self._store = None
+            if self._store is not None:
+                self._store.close()
+                self._store = None
             if self.path is not None:
                 col_dir = self._col_dir(self.collection_name)
                 if col_dir.exists():

@@ -229,6 +229,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         .collect();
     store.upsert(initial).unwrap();
     store.save(&dir).unwrap();
+    drop(store);
 
     // Load with mmap=true, then upsert two vectors into MmapPlusDelta and search BEFORE compact/save
     let loaded = VerifiedStore::load(&dir, true, false).unwrap();
@@ -262,12 +263,14 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         .unwrap();
     assert_eq!(pre_compact.hits.len(), 12);
     loaded.save(&dir).unwrap();
+    drop(loaded);
 
     let reloaded = VerifiedStore::load(&dir, true, false).unwrap();
     assert_eq!(reloaded.len(), 12);
     assert_eq!(reloaded.info().tombstones, 2);
     reloaded.compact().unwrap();
     reloaded.save(&dir).unwrap();
+    drop(reloaded);
 
     let post_compact = VerifiedStore::load(&dir, true, false).unwrap();
     assert_eq!(post_compact.len(), 12);

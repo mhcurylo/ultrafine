@@ -1,0 +1,914 @@
+//! Component and crash-recovery property tests for v0.3.0 PR 1:
+//! - Multi-process exclusive directory locking (`std::fs::File::try_lock`)
+//! - Append-only binary WAL (`UFW1`), `crc32fast`, `FsyncPolicy`, auto-checkpointing
+//! - Atomic `manifest.json` generation swap & mid-checkpoint crash recovery
+//! - Legacy v0.2.0 root-layout upgrade
+//! - Crash-truncation `proptest` across arbitrary byte offsets
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::path::PathBuf;
+
+use proptest::prelude::*;
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use ultrafine_vec::wal::{read_manifest, replay_wal, wal_file_name, WAL_HEADER_LEN};
+use ultrafine_vec::{
+    FsyncPolicy, Metric, SearchOptions, StoreConfig, StoreError, StoreManager, UpsertRecord,
+    UpsertRecordF64, VerifiedIndex, VerifiedStore,
+};
+
+fn load_f32_fixture(filename: &str) -> Vec<f32> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(filename);
+    let bytes = fs::read(&path).expect("fixture binary must exist");
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect()
+}
+
+#[test]
+fn component_lock_contention_and_release() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("locked_store");
+
+    let s1 =
+        VerifiedStore::open_or_create("s", &dir, Some(4), Metric::Cosine, true, false).unwrap();
+    s1.upsert(vec![UpsertRecord {
+        id: Some("a".into()),
+        doc_id: None,
+        vector: vec![1.0, 0.0, 0.0, 0.0],
+        payload: json!({"v": 1}),
+    }])
+    .unwrap();
+
+    // Second concurrent opener must fail immediately with StoreLocked
+    let err = match VerifiedStore::load(&dir, false, true) {
+        Ok(_) => panic!("expected StoreLocked error"),
+        Err(e) => e,
+    };
+    assert!(matches!(err, StoreError::StoreLocked { .. }));
+    assert!(err.to_string().contains("already locked"));
+
+    // Close deterministically releases lock so a second handle opens cleanly
+    s1.close().unwrap();
+    drop(s1);
+
+    let s2 = VerifiedStore::load(&dir, false, true).unwrap();
+    assert_eq!(s2.len(), 1);
+    assert_eq!(s2.get("a").unwrap().payload["v"], 1);
+}
+
+#[test]
+fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
+    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+    let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("wal_ckpt_store");
+
+    // 1. Auto-checkpoint by wal_max_ops=3 and Batched fsync policy
+    let cfg = StoreConfig {
+        fsync_policy: FsyncPolicy::Batched { max_ops: 2 },
+        wal_max_bytes: 16 * 1024 * 1024,
+        wal_max_ops: 3,
+    };
+    let store = VerifiedStore::open_or_create_with_config(
+        "ckpt_test",
+        &dir,
+        None,
+        Metric::Cosine,
+        true,
+        true,
+        cfg,
+    )
+    .unwrap();
+    assert_eq!(store.gen_id(), 1);
+    assert_eq!(store.last_seq(), 0);
+
+    // 4 single-op writes: op 3 triggers checkpoint gen 1 -> gen 2, op 4 lands in wal_000002.bin
+    for i in 0..4 {
+        store
+            .upsert(vec![UpsertRecord {
+                id: Some(format!("d{i}")),
+                doc_id: Some(format!("doc_{}", i / 2)),
+                vector: docs[i * 384..(i + 1) * 384].to_vec(),
+                payload: json!({"i": i}),
+            }])
+            .unwrap();
+    }
+    assert_eq!(store.gen_id(), 2);
+    assert_eq!(store.last_seq(), 4);
+    assert!(!dir.join("gen_000001").exists());
+    assert!(dir.join("gen_000002").exists());
+    assert!(dir.join("wal_000002.bin").exists());
+
+    // Add payload-only update, clear, and FsyncPolicy::None write
+    assert!(store.update("d0", None, Some(json!({"i": 99}))).unwrap());
+    store.flush().unwrap();
+    store.close().unwrap();
+    drop(store);
+
+    // 2. Simulate crash mid-checkpoint: orphaned manifest.json.tmp, gen_000003/, wal_000003.bin
+    fs::write(dir.join("manifest.json.tmp"), b"{partial").unwrap();
+    fs::write(dir.join(".manifest.json.tmp.999.0"), b"{partial").unwrap();
+    fs::create_dir_all(dir.join("gen_000003")).unwrap();
+    fs::write(dir.join("gen_000003/store_state.json"), b"{half").unwrap();
+    fs::write(dir.join("wal_000003.bin"), b"UFW1").unwrap();
+
+    // Reload with FsyncPolicy::None and verify recovery from gen_000002 + wal_000002.bin + orphan cleanup
+    let cfg_none = StoreConfig {
+        fsync_policy: FsyncPolicy::None,
+        wal_max_bytes: 128, // force byte-threshold rollover on next upsert
+        wal_max_ops: 1000,
+    };
+    let reloaded = VerifiedStore::load_with_config(&dir, true, true, cfg_none).unwrap();
+    assert_eq!(reloaded.gen_id(), 2);
+    assert_eq!(reloaded.len(), 4);
+    assert_eq!(reloaded.get("d0").unwrap().payload["i"], 99);
+    assert!(!dir.join("manifest.json.tmp").exists());
+    assert!(!dir.join("gen_000003").exists());
+    assert!(!dir.join("wal_000003.bin").exists());
+
+    // Upsert f64 vector -> triggers byte-threshold checkpoint to gen 3
+    reloaded
+        .upsert_f64(vec![UpsertRecordF64 {
+            id: Some("d4".into()),
+            doc_id: None,
+            vector: docs[4 * 384..5 * 384].iter().map(|&x| x as f64).collect(),
+            payload: json!({"i": 4}),
+        }])
+        .unwrap();
+    assert_eq!(reloaded.gen_id(), 3);
+    assert_eq!(reloaded.len(), 5);
+
+    // Search still works cleanly across reloaded mmap
+    let res = reloaded
+        .search(&queries[..384], &SearchOptions::default())
+        .unwrap();
+    assert_eq!(res.hits.len(), 5);
+
+    // Clear + upsert + save to an external snapshot directory (different from persist_dir)
+    reloaded.clear().unwrap();
+    reloaded
+        .upsert(vec![UpsertRecord {
+            id: Some("post_clear".into()),
+            doc_id: None,
+            vector: docs[..384].to_vec(),
+            payload: json!({"ok": true}),
+        }])
+        .unwrap();
+    let export_dir = tmp.path().join("exported_snapshot");
+    reloaded.save(&export_dir).unwrap();
+    reloaded.save(&export_dir).unwrap(); // second save increments export gen 1 -> gen 2
+    assert_eq!(read_manifest(&export_dir).unwrap().gen_id, 2);
+    reloaded.close().unwrap();
+    drop(reloaded);
+
+    let exported = VerifiedStore::load(&export_dir, true, false).unwrap();
+    assert_eq!(exported.len(), 1);
+    assert!(exported.get("post_clear").is_some());
+}
+
+#[test]
+fn component_legacy_v020_auto_upgrade_and_store_manager() {
+    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+    let tmp = TempDir::new().unwrap();
+    let legacy_dir = tmp.path().join("col_legacy");
+    fs::create_dir_all(&legacy_dir).unwrap();
+
+    // Synthesize a legacy v0.2.0 root directory (store_state.json + index.ufv + exact_i16.bin, no manifest.json)
+    let idx =
+        VerifiedIndex::from_f32_mmap(384, &docs[..4 * 384], &legacy_dir.join("exact_i16.bin"))
+            .unwrap();
+    idx.save(&legacy_dir).unwrap();
+    drop(idx);
+    let legacy_state = json!({
+        "name": "col_legacy",
+        "metric": "cosine",
+        "dim": 384,
+        "slot_to_id": ["leg_0", "leg_1", "leg_2", null],
+        "slot_to_doc_id": ["p0", "p0", null, null],
+        "payloads": [{"i": 0}, {"i": 1}, {"i": 2}, {}],
+        "doc_norms": [1.0, 1.0, 1.0, 1.0],
+        "tombstones": [false, false, false, true]
+    });
+    fs::write(
+        legacy_dir.join("store_state.json"),
+        serde_json::to_vec(&legacy_state).unwrap(),
+    )
+    .unwrap();
+
+    // StoreManager discovers legacy collection and upgrades on first mutation
+    let mgr = StoreManager::open(Some(tmp.path().to_path_buf()), true, true).unwrap();
+    assert_eq!(mgr.list_collections(), vec!["col_legacy"]);
+    let col = mgr.get_collection("col_legacy").unwrap();
+    assert_eq!(col.gen_id(), 0);
+    assert_eq!(col.len(), 3);
+
+    col.upsert(vec![UpsertRecord {
+        id: Some("leg_4".into()),
+        doc_id: None,
+        vector: docs[4 * 384..5 * 384].to_vec(),
+        payload: json!({"i": 4}),
+    }])
+    .unwrap();
+    assert_eq!(col.gen_id(), 1);
+    assert!(legacy_dir.join("manifest.json").exists());
+    assert!(legacy_dir.join("gen_000001").exists());
+    assert!(legacy_dir.join("wal_000001.bin").exists());
+    assert!(!legacy_dir.join("store_state.json").exists());
+    assert!(!legacy_dir.join("index.ufv").exists());
+    assert!(!legacy_dir.join("exact_i16.bin").exists());
+
+    drop(col);
+    drop(mgr);
+
+    let mgr2 = StoreManager::open(Some(tmp.path().to_path_buf()), true, true).unwrap();
+    assert_eq!(mgr2.get_collection("col_legacy").unwrap().len(), 4);
+}
+
+#[test]
+fn component_wal_replay_all_op_variants_and_in_memory_noops() {
+    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+    let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
+    let tmp = TempDir::new().unwrap();
+
+    // Valid FsyncPolicy::from_str_name variants + in-memory checkpoint/flush no-ops
+    assert_eq!(
+        FsyncPolicy::from_str_name("every_op", 1).unwrap(),
+        FsyncPolicy::EveryOp
+    );
+    assert_eq!(
+        FsyncPolicy::from_str_name("batched", 4).unwrap(),
+        FsyncPolicy::Batched { max_ops: 4 }
+    );
+    assert_eq!(
+        FsyncPolicy::from_str_name("none", 1).unwrap(),
+        FsyncPolicy::None
+    );
+    let mem = VerifiedStore::new("mem_noop", Some(4), Metric::Cosine, None, true, false).unwrap();
+    mem.checkpoint().unwrap();
+    mem.flush().unwrap();
+    mem.close().unwrap();
+
+    // Replay all WalOp variants (Upsert F32, Upsert F64, Update vec+payload, Update payload, Delete by doc_id/filter, Clear)
+    // directly from wal_000001.bin without auto-checkpoint rollover
+    let dir = tmp.path().join("full_wal_replay");
+    let store =
+        VerifiedStore::open_or_create("full_replay", &dir, None, Metric::Cosine, true, true)
+            .unwrap();
+    store
+        .upsert(vec![
+            UpsertRecord {
+                id: Some("f32_a".into()),
+                doc_id: Some("grp_1".into()),
+                vector: docs[..384].to_vec(),
+                payload: json!({"tag": "keep", "n": 1}),
+            },
+            UpsertRecord {
+                id: Some("f32_b".into()),
+                doc_id: Some("grp_2".into()),
+                vector: docs[384..2 * 384].to_vec(),
+                payload: json!({"tag": "drop_filter", "n": 2}),
+            },
+        ])
+        .unwrap();
+    store
+        .upsert_f64(vec![UpsertRecordF64 {
+            id: Some("f64_c".into()),
+            doc_id: Some("grp_3".into()),
+            vector: docs[2 * 384..3 * 384].iter().map(|&x| x as f64).collect(),
+            payload: json!({"tag": "keep", "n": 3}),
+        }])
+        .unwrap();
+    store
+        .update(
+            "f32_a",
+            Some(&docs[3 * 384..4 * 384]),
+            Some(json!({"tag": "updated", "n": 10})),
+        )
+        .unwrap();
+    store
+        .update("f64_c", None, Some(json!({"tag": "patched", "n": 30})))
+        .unwrap();
+    store.delete_by_doc_id("grp_2").unwrap();
+    store
+        .upsert(vec![UpsertRecord {
+            id: Some("f32_d".into()),
+            doc_id: None,
+            vector: docs[4 * 384..5 * 384].to_vec(),
+            payload: json!({"tag": "drop_filter", "n": 4}),
+        }])
+        .unwrap();
+    assert_eq!(
+        store
+            .delete_by_filter(&ultrafine_vec::FilterExpr::Eq {
+                key: "tag".into(),
+                value: json!("drop_filter"),
+            })
+            .unwrap(),
+        1
+    );
+    store.close().unwrap();
+    drop(store);
+
+    let replayed = VerifiedStore::load(&dir, true, true).unwrap();
+    assert_eq!(replayed.gen_id(), 1);
+    assert_eq!(replayed.len(), 2);
+    assert_eq!(replayed.get("f32_a").unwrap().payload["tag"], "updated");
+    assert_eq!(replayed.get("f64_c").unwrap().payload["tag"], "patched");
+    assert!(replayed.get("f32_b").is_none());
+    assert!(replayed.get("f32_d").is_none());
+    let hits = replayed
+        .search(&queries[..384], &SearchOptions::default())
+        .unwrap();
+    assert_eq!(hits.hits.len(), 2);
+
+    // Clear + reload verifies WalOp::Clear replay
+    replayed.clear().unwrap();
+    replayed.close().unwrap();
+    drop(replayed);
+
+    let cleared = VerifiedStore::load(&dir, true, true).unwrap();
+    assert!(cleared.is_empty());
+    assert_eq!(cleared.dim(), Some(384));
+}
+
+#[test]
+fn component_wal_and_manifest_corruption_error_paths() {
+    let tmp = TempDir::new().unwrap();
+
+    // FsyncPolicy::from_str_name error cases
+    assert!(FsyncPolicy::from_str_name("batched", 0).is_err());
+    assert!(FsyncPolicy::from_str_name("unknown", 1).is_err());
+
+    // Load on nonexistent dir and empty dir (no manifest.json or store_state.json) -> Io(NotFound)
+    assert!(matches!(
+        VerifiedStore::load(tmp.path().join("does_not_exist"), false, false),
+        Err(StoreError::Io(_))
+    ));
+    let empty_dir = tmp.path().join("empty_dir");
+    fs::create_dir_all(&empty_dir).unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&empty_dir, false, false),
+        Err(StoreError::Io(_))
+    ));
+
+    // Create a valid store with 2 WAL frames for corruption injections
+    let base_dir = tmp.path().join("base");
+    let store = VerifiedStore::open_or_create(
+        "corrupt_tests",
+        &base_dir,
+        Some(4),
+        Metric::Cosine,
+        true,
+        false,
+    )
+    .unwrap();
+    store
+        .upsert(vec![
+            UpsertRecord {
+                id: Some("a".into()),
+                doc_id: None,
+                vector: vec![1.0, 0.0, 0.0, 0.0],
+                payload: json!({"k": 1}),
+            },
+            UpsertRecord {
+                id: Some("b".into()),
+                doc_id: None,
+                vector: vec![0.0, 1.0, 0.0, 0.0],
+                payload: json!({"k": 2}),
+            },
+        ])
+        .unwrap();
+    store
+        .upsert(vec![UpsertRecord {
+            id: Some("c".into()),
+            doc_id: None,
+            vector: vec![0.0, 0.0, 1.0, 0.0],
+            payload: json!({"k": 3}),
+        }])
+        .unwrap();
+    store.close().unwrap();
+    drop(store);
+
+    let wal_bytes = fs::read(base_dir.join("wal_000001.bin")).unwrap();
+
+    // 1. Missing WAL file -> CorruptWal
+    let missing_wal = tmp.path().join("missing_wal");
+    copy_dir(&base_dir, &missing_wal);
+    fs::remove_file(missing_wal.join("wal_000001.bin")).unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&missing_wal, false, false),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 2. Bad header magic / gen_id mismatch -> CorruptWal
+    let bad_hdr = tmp.path().join("bad_hdr");
+    copy_dir(&base_dir, &bad_hdr);
+    let mut bytes_hdr = wal_bytes.clone();
+    bytes_hdr[0] = b'X';
+    fs::write(bad_hdr.join("wal_000001.bin"), &bytes_hdr).unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&bad_hdr, false, false),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 3. Truncated mid-header (valid prefix vs invalid prefix)
+    let trunc_hdr_ok = tmp.path().join("trunc_hdr_ok");
+    copy_dir(&base_dir, &trunc_hdr_ok);
+    fs::write(trunc_hdr_ok.join("wal_000001.bin"), &wal_bytes[..7]).unwrap();
+    let s_hdr = VerifiedStore::load(&trunc_hdr_ok, false, true).unwrap();
+    assert_eq!(s_hdr.len(), 0);
+    s_hdr.close().unwrap();
+
+    let trunc_hdr_bad = tmp.path().join("trunc_hdr_bad");
+    copy_dir(&base_dir, &trunc_hdr_bad);
+    fs::write(trunc_hdr_bad.join("wal_000001.bin"), b"BAD").unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&trunc_hdr_bad, false, false),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 4. Non-tail CRC32 mismatch -> CorruptWal (whereas tail CRC mismatch truncates cleanly)
+    let non_tail_crc = tmp.path().join("non_tail_crc");
+    copy_dir(&base_dir, &non_tail_crc);
+    let mut bytes_mid = wal_bytes.clone();
+    let frame1_len = u32::from_le_bytes(bytes_mid[16..20].try_into().unwrap()) as usize;
+    bytes_mid[25] ^= 0xFF; // flip byte in frame 1 (non-tail)
+    fs::write(non_tail_crc.join("wal_000001.bin"), &bytes_mid).unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&non_tail_crc, false, false),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    let tail_crc = tmp.path().join("tail_crc");
+    copy_dir(&base_dir, &tail_crc);
+    let mut bytes_tail = wal_bytes.clone();
+    let last_idx = bytes_tail.len() - 1;
+    bytes_tail[last_idx] ^= 0xFF;
+    fs::write(tail_crc.join("wal_000001.bin"), &bytes_tail).unwrap();
+    let s_tail = VerifiedStore::load(&tail_crc, false, true).unwrap();
+    assert_eq!(s_tail.len(), 2);
+    s_tail.close().unwrap();
+
+    // Deterministic mid-body_len (rem < 4) and mid-frame (rem < frame_len) tail truncations
+    let trunc_len = tmp.path().join("trunc_len");
+    copy_dir(&base_dir, &trunc_len);
+    fs::write(
+        trunc_len.join("wal_000001.bin"),
+        &wal_bytes[..WAL_HEADER_LEN + 2],
+    )
+    .unwrap();
+    let s_tl = VerifiedStore::load(&trunc_len, false, true).unwrap();
+    assert_eq!(s_tl.len(), 0);
+    s_tl.close().unwrap();
+
+    let trunc_mid = tmp.path().join("trunc_mid_frame");
+    copy_dir(&base_dir, &trunc_mid);
+    fs::write(
+        trunc_mid.join("wal_000001.bin"),
+        &wal_bytes[..wal_bytes.len() - 6],
+    )
+    .unwrap();
+    let s_tm = VerifiedStore::load(&trunc_mid, false, true).unwrap();
+    assert_eq!(s_tm.len(), 2);
+    s_tm.close().unwrap();
+
+    // 5. Corrupt body_len (< 9) -> CorruptWal
+    let bad_blen = tmp.path().join("bad_blen");
+    copy_dir(&base_dir, &bad_blen);
+    let mut bytes_blen = wal_bytes[..WAL_HEADER_LEN].to_vec();
+    bytes_blen.extend_from_slice(&4u32.to_le_bytes());
+    bytes_blen.extend_from_slice(&[0u8; 8]);
+    fs::write(bad_blen.join("wal_000001.bin"), &bytes_blen).unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&bad_blen, false, false),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 6. Craft frame with valid CRC but invalid seq (seq == 0 <= base_last_seq), unknown op_tag, and bad JSON
+    let craft_dir = tmp.path().join("craft");
+    copy_dir(&base_dir, &craft_dir);
+    let mut bad_seq_frame = Vec::new();
+    let body_bad_seq: Vec<u8> = [vec![4u8], 0u64.to_le_bytes().to_vec()].concat();
+    bad_seq_frame.extend_from_slice(&(body_bad_seq.len() as u32).to_le_bytes());
+    bad_seq_frame.extend_from_slice(&body_bad_seq);
+    let crc = crc32fast::hash(&bad_seq_frame);
+    bad_seq_frame.extend_from_slice(&crc.to_le_bytes());
+    let mut f = wal_bytes[..WAL_HEADER_LEN].to_vec();
+    f.extend_from_slice(&bad_seq_frame);
+    fs::write(craft_dir.join("wal_000001.bin"), &f).unwrap();
+    assert!(matches!(
+        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // Unknown op_tag with valid CRC and seq=1
+    let mut bad_tag = Vec::new();
+    let body_bad_tag: Vec<u8> = [vec![99u8], 1u64.to_le_bytes().to_vec()].concat();
+    bad_tag.extend_from_slice(&(body_bad_tag.len() as u32).to_le_bytes());
+    bad_tag.extend_from_slice(&body_bad_tag);
+    let crc = crc32fast::hash(&bad_tag);
+    bad_tag.extend_from_slice(&crc.to_le_bytes());
+    let mut f2 = wal_bytes[..WAL_HEADER_LEN].to_vec();
+    f2.extend_from_slice(&bad_tag);
+    fs::write(craft_dir.join("wal_000001.bin"), &f2).unwrap();
+    assert!(matches!(
+        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // Trailing bytes on Clear frame (op_tag=4 with extra byte) -> CorruptWal
+    let mut bad_clear = Vec::new();
+    let mut body_clear = vec![4u8];
+    body_clear.extend_from_slice(&1u64.to_le_bytes());
+    body_clear.push(0xAA);
+    bad_clear.extend_from_slice(&(body_clear.len() as u32).to_le_bytes());
+    bad_clear.extend_from_slice(&body_clear);
+    let crc = crc32fast::hash(&bad_clear);
+    bad_clear.extend_from_slice(&crc.to_le_bytes());
+    let mut f3 = wal_bytes[..WAL_HEADER_LEN].to_vec();
+    f3.extend_from_slice(&bad_clear);
+    fs::write(craft_dir.join("wal_000001.bin"), &f3).unwrap();
+    assert!(matches!(
+        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // Malformed valid-CRC frames testing Cursor bounds, UTF-8, flags, vec_kind, JSON, and dim mismatch
+    let hdr = &wal_bytes[..WAL_HEADER_LEN];
+    let craft_wal = |tag: u8, seq: u64, payload: &[u8]| -> Vec<u8> {
+        let mut body = Vec::with_capacity(9 + payload.len());
+        body.push(tag);
+        body.extend_from_slice(&seq.to_le_bytes());
+        body.extend_from_slice(payload);
+        let mut out = hdr.to_vec();
+        let mut frame = Vec::with_capacity(4 + body.len() + 4);
+        frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&body);
+        let crc = crc32fast::hash(&frame);
+        frame.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&frame);
+        out
+    };
+    let len_bytes = |b: &[u8]| -> Vec<u8> {
+        let mut v = (b.len() as u32).to_le_bytes().to_vec();
+        v.extend_from_slice(b);
+        v
+    };
+
+    // 6a. Truncated Op payload (OP_DELETE with u32 len=10 but 0 bytes)
+    fs::write(
+        craft_dir.join("wal_000001.bin"),
+        craft_wal(2, 1, &10u32.to_le_bytes()),
+    )
+    .unwrap();
+    assert!(matches!(
+        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 6b. Invalid UTF-8 in OP_DELETE id
+    fs::write(
+        craft_dir.join("wal_000001.bin"),
+        craft_wal(2, 1, &len_bytes(&[0xFF, 0xFE])),
+    )
+    .unwrap();
+    assert!(matches!(
+        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 6c. OP_UPSERT invalid doc_id flag (2)
+    let mut p_doc_flag = len_bytes(b"id1");
+    p_doc_flag.push(2);
+    fs::write(
+        craft_dir.join("wal_000001.bin"),
+        craft_wal(1, 1, &p_doc_flag),
+    )
+    .unwrap();
+    assert!(matches!(
+        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 6d. OP_UPSERT unknown vec_kind (9)
+    let mut p_vec_kind = len_bytes(b"id1");
+    p_vec_kind.push(0); // doc_id = None
+    p_vec_kind.push(9); // bad vec_kind
+    p_vec_kind.extend_from_slice(&4u32.to_le_bytes());
+    fs::write(
+        craft_dir.join("wal_000001.bin"),
+        craft_wal(1, 1, &p_vec_kind),
+    )
+    .unwrap();
+    assert!(matches!(
+        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 6e. OP_UPSERT with invalid payload JSON -> apply_wal_op CorruptWal on VerifiedStore::load
+    let bad_json_dir = tmp.path().join("bad_wal_json");
+    copy_dir(&base_dir, &bad_json_dir);
+    let mut p_bad_json = len_bytes(b"id1");
+    p_bad_json.push(0);
+    p_bad_json.push(0); // f32
+    p_bad_json.extend_from_slice(&4u32.to_le_bytes());
+    p_bad_json.extend_from_slice(&[0u8; 16]);
+    p_bad_json.extend_from_slice(&len_bytes(b"{bad_json"));
+    fs::write(
+        bad_json_dir.join("wal_000001.bin"),
+        craft_wal(1, 1, &p_bad_json),
+    )
+    .unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&bad_json_dir, false, false),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 6f. OP_UPDATE_PAYLOAD with invalid JSON -> apply_wal_op CorruptWal on VerifiedStore::load
+    let mut p_upd_bad = len_bytes(b"a");
+    p_upd_bad.extend_from_slice(&len_bytes(b"{bad_json"));
+    fs::write(
+        bad_json_dir.join("wal_000001.bin"),
+        craft_wal(3, 1, &p_upd_bad),
+    )
+    .unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&bad_json_dir, false, false),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 6g. OP_UPSERT with wrong dim after checkpoint (store dim=4, WAL upsert dim=2) -> CorruptWal
+    let ckpt_dir = tmp.path().join("ckpt_dim_mismatch");
+    let cs = VerifiedStore::open_or_create("dm", &ckpt_dir, Some(4), Metric::Cosine, true, false)
+        .unwrap();
+    cs.upsert(vec![UpsertRecord {
+        id: Some("x".into()),
+        doc_id: None,
+        vector: vec![1.0, 0.0, 0.0, 0.0],
+        payload: json!({}),
+    }])
+    .unwrap();
+    cs.checkpoint().unwrap();
+    cs.close().unwrap();
+    drop(cs);
+
+    let mut p_dim_bad = len_bytes(b"y");
+    p_dim_bad.push(0);
+    p_dim_bad.push(0); // f32
+    p_dim_bad.extend_from_slice(&2u32.to_le_bytes()); // dim=2 != 4
+    p_dim_bad.extend_from_slice(&[0u8; 8]);
+    p_dim_bad.extend_from_slice(&len_bytes(b"{}"));
+    let mut wal_dm = wal_header_for(2);
+    let mut frame_dm = Vec::new();
+    let mut body_dm = vec![1u8];
+    body_dm.extend_from_slice(&2u64.to_le_bytes());
+    body_dm.extend_from_slice(&p_dim_bad);
+    frame_dm.extend_from_slice(&(body_dm.len() as u32).to_le_bytes());
+    frame_dm.extend_from_slice(&body_dm);
+    let crc_dm = crc32fast::hash(&frame_dm);
+    frame_dm.extend_from_slice(&crc_dm.to_le_bytes());
+    wal_dm.extend_from_slice(&frame_dm);
+    fs::write(ckpt_dir.join("wal_000002.bin"), &wal_dm).unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&ckpt_dir, false, false),
+        Err(StoreError::CorruptWal(_))
+    ));
+
+    // 6h. Valid WAL Delete and UpdatePayload targeting missing IDs during replay (idempotent no-ops)
+    let noop_dir = tmp.path().join("wal_noop_replay");
+    let ns = VerifiedStore::open_or_create("noop", &noop_dir, Some(4), Metric::Cosine, true, false)
+        .unwrap();
+    ns.close().unwrap();
+    drop(ns);
+    let mut wal_noop = wal_header_for(1);
+    let append_crafted = |dst: &mut Vec<u8>, tag: u8, seq: u64, payload: &[u8]| {
+        let mut body = Vec::with_capacity(9 + payload.len());
+        body.push(tag);
+        body.extend_from_slice(&seq.to_le_bytes());
+        body.extend_from_slice(payload);
+        let mut frame = Vec::with_capacity(4 + body.len() + 4);
+        frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&body);
+        let crc = crc32fast::hash(&frame);
+        frame.extend_from_slice(&crc.to_le_bytes());
+        dst.extend_from_slice(&frame);
+    };
+    append_crafted(&mut wal_noop, 2, 1, &len_bytes(b"ghost"));
+    let mut upd_ghost = len_bytes(b"ghost");
+    upd_ghost.extend_from_slice(&len_bytes(b"{}"));
+    append_crafted(&mut wal_noop, 3, 2, &upd_ghost);
+    fs::write(noop_dir.join("wal_000001.bin"), &wal_noop).unwrap();
+    let reloaded_noop = VerifiedStore::load(&noop_dir, false, false).unwrap();
+    assert!(reloaded_noop.is_empty());
+
+    // 7. Corrupt manifest.json variants
+    let bad_manifest = tmp.path().join("bad_manifest");
+    copy_dir(&base_dir, &bad_manifest);
+    fs::write(bad_manifest.join("manifest.json"), b"{bad").unwrap();
+    assert!(matches!(
+        read_manifest(&bad_manifest),
+        Err(StoreError::CorruptIndex(_))
+    ));
+    fs::write(
+        bad_manifest.join("manifest.json"),
+        br#"{"format_version":99,"gen_id":1,"wal_file":"wal_000001.bin","dim":4,"metric":"cosine","last_seq":0}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        read_manifest(&bad_manifest),
+        Err(StoreError::CorruptIndex(_))
+    ));
+    fs::write(
+        bad_manifest.join("manifest.json"),
+        br#"{"format_version":1,"gen_id":1,"wal_file":"wrong.bin","dim":4,"metric":"cosine","last_seq":0}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        read_manifest(&bad_manifest),
+        Err(StoreError::CorruptIndex(_))
+    ));
+    let _ = frame1_len;
+}
+
+fn wal_header_for(gen_id: u64) -> Vec<u8> {
+    let mut h = Vec::with_capacity(16);
+    h.extend_from_slice(b"UFW1");
+    h.extend_from_slice(&1u32.to_le_bytes());
+    h.extend_from_slice(&gen_id.to_le_bytes());
+    h
+}
+
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == ".lock" {
+            continue;
+        }
+        let p = entry.path();
+        let out = dst.join(name);
+        if p.is_dir() {
+            copy_dir(&p, &out);
+        } else {
+            fs::copy(&p, &out).unwrap();
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum PropAction {
+    Upsert(usize, usize, i32), // id_idx, vec_idx, val
+    UpdatePayload(usize, i32),
+    Delete(usize),
+    Clear,
+    Checkpoint,
+    Compact,
+}
+
+fn apply_ref(model: &mut BTreeMap<String, (usize, Value)>, act: &PropAction) {
+    match *act {
+        PropAction::Upsert(id_i, vec_i, v) => {
+            model.insert(format!("k{id_i}"), (vec_i, json!({"v": v})));
+        }
+        PropAction::UpdatePayload(id_i, v) => {
+            if let Some(entry) = model.get_mut(&format!("k{id_i}")) {
+                entry.1 = json!({"v": v});
+            }
+        }
+        PropAction::Delete(id_i) => {
+            model.remove(&format!("k{id_i}"));
+        }
+        PropAction::Clear => model.clear(),
+        PropAction::Checkpoint | PropAction::Compact => {}
+    }
+}
+
+fn prop_action_strategy() -> impl Strategy<Value = PropAction> {
+    prop_oneof![
+        4 => (0usize..6, 0usize..16, -100i32..100).prop_map(|(i, v, x)| PropAction::Upsert(i, v, x)),
+        2 => (0usize..6, -100i32..100).prop_map(|(i, x)| PropAction::UpdatePayload(i, x)),
+        2 => (0usize..6).prop_map(PropAction::Delete),
+        1 => Just(PropAction::Clear),
+        1 => Just(PropAction::Checkpoint),
+        1 => Just(PropAction::Compact),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    #[test]
+    fn prop_wal_crash_truncation_recovers_exact_intact_prefix(
+        actions in prop::collection::vec(prop_action_strategy(), 1..18),
+        cut_num in 0usize..1000,
+    ) {
+        let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("prop_crash");
+
+        let store = VerifiedStore::open_or_create(
+            "prop_wal",
+            &dir,
+            None,
+            Metric::Cosine,
+            true,
+            true,
+        )
+        .unwrap();
+
+        type ModelMap = BTreeMap<String, (usize, Value)>;
+        type FrameLog = Vec<(usize, ModelMap)>;
+
+        // Track frame byte end offsets and model snapshots per WAL generation
+        let mut gen_snapshots: Vec<(u64, FrameLog)> = Vec::new();
+        let mut model: ModelMap = BTreeMap::new();
+        let mut cur_gen = store.gen_id();
+        let mut cur_frames: FrameLog = vec![(WAL_HEADER_LEN, model.clone())];
+
+        for act in &actions {
+            match *act {
+                PropAction::Upsert(id_i, vec_i, v) => {
+                    store.upsert(vec![UpsertRecord {
+                        id: Some(format!("k{id_i}")),
+                        doc_id: None,
+                        vector: docs[vec_i * 384..(vec_i + 1) * 384].to_vec(),
+                        payload: json!({"v": v}),
+                    }]).unwrap();
+                }
+                PropAction::UpdatePayload(id_i, v) => {
+                    store.update(&format!("k{id_i}"), None, Some(json!({"v": v}))).unwrap();
+                }
+                PropAction::Delete(id_i) => {
+                    store.delete(&[format!("k{id_i}")]).unwrap();
+                }
+                PropAction::Clear => store.clear().unwrap(),
+                PropAction::Checkpoint => store.checkpoint().unwrap(),
+                PropAction::Compact => store.compact().unwrap(),
+            }
+            apply_ref(&mut model, act);
+
+            let new_gen = store.gen_id();
+            if new_gen != cur_gen {
+                gen_snapshots.push((cur_gen, std::mem::take(&mut cur_frames)));
+                cur_gen = new_gen;
+                cur_frames = vec![(WAL_HEADER_LEN, model.clone())];
+            } else {
+                let wal_len = fs::metadata(dir.join(wal_file_name(cur_gen))).unwrap().len() as usize;
+                cur_frames.push((wal_len, model.clone()));
+            }
+        }
+        let _ = gen_snapshots;
+        store.close().unwrap();
+        drop(store);
+
+        let active_wal = dir.join(wal_file_name(cur_gen));
+        let full_len = fs::metadata(&active_wal).unwrap().len() as usize;
+        prop_assert!(full_len >= WAL_HEADER_LEN);
+        let cut_at = if full_len == 0 { 0 } else { cut_num % (full_len + 1) };
+
+        // Truncate active WAL at arbitrary byte offset `cut_at` (including mid-header, mid-len, mid-payload, mid-crc)
+        {
+            let f = OpenOptions::new().write(true).open(&active_wal).unwrap();
+            f.set_len(cut_at as u64).unwrap();
+            f.sync_all().unwrap();
+        }
+
+        // Expected surviving state is the last frame whose end offset <= cut_at (or base checkpoint if cut_at < WAL_HEADER_LEN)
+        let expected = cur_frames
+            .iter()
+            .rev()
+            .find(|(end_off, _)| *end_off <= cut_at)
+            .map(|(_, m)| m.clone())
+            .unwrap_or_else(|| cur_frames[0].1.clone());
+
+        let recovered = VerifiedStore::load(&dir, true, true).unwrap();
+        prop_assert_eq!(recovered.len(), expected.len());
+        for (k, (_, val)) in &expected {
+            let rec = recovered.get(k);
+            prop_assert!(rec.is_some(), "missing recovered key {}", k);
+            prop_assert_eq!(&rec.unwrap().payload, val);
+        }
+
+        // Verify recovered store remains cleanly writable after crash truncation!
+        recovered.upsert(vec![UpsertRecord {
+            id: Some("after_crash".into()),
+            doc_id: None,
+            vector: docs[..384].to_vec(),
+            payload: json!({"v": 777}),
+        }]).unwrap();
+        recovered.close().unwrap();
+        drop(recovered);
+
+        let reopened = VerifiedStore::load(&dir, true, false).unwrap();
+        prop_assert_eq!(reopened.len(), expected.len() + 1);
+        prop_assert_eq!(reopened.get("after_crash").unwrap().payload["v"].clone(), json!(777));
+    }
+}

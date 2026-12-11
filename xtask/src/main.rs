@@ -100,8 +100,8 @@ fn verify_lean(root: &Path) {
         .lines()
         .filter(|line| line.contains("does not depend on any axioms"))
         .count();
-    if clean_count < 87 {
-        eprintln!("ERROR: Expected >= 87 clean axiom checks, found {clean_count}");
+    if clean_count < 109 {
+        eprintln!("ERROR: Expected >= 109 clean axiom checks, found {clean_count}");
         std::process::exit(1);
     }
     eprintln!(">> Lean 4 zero-axiom gate passed ({clean_count} clean symbols).");
@@ -307,7 +307,7 @@ fn main() {
                         "--ignore-filename-regex",
                         "xtask/",
                         "--fail-under-lines",
-                        "95",
+                        "99",
                     ],
                     &[],
                 );
@@ -333,7 +333,7 @@ fn main() {
                         "--cov=ultrafine_vec",
                         "--cov-branch",
                         "--cov-report=term-missing",
-                        "--cov-fail-under=95",
+                        "--cov-fail-under=99",
                         "rust/tests",
                     ],
                     &[],

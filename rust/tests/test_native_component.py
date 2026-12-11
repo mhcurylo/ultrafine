@@ -264,35 +264,57 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     assert store.delete_by_filter(json.dumps({"op": "eq", "key": "score_rank", "value": 999})) == 1
     store.compact()
     assert store.info()["tombstones"] == 0
+    expected_len = len(store)
+    store.flush()
+    store.checkpoint()
+    assert store.gen_id >= 2
+    assert store.last_seq > 0
+    with pytest.raises(OSError, match="already locked"):
+        VerifiedStore.load(str(store_dir), mmap=True, auto_persist=False)
+    store.close()
 
-    reloaded = VerifiedStore.load(str(store_dir), mmap=True, auto_persist=False)
-    assert len(reloaded) == len(store)
-    assert reloaded.is_mmap_backed
+    with VerifiedStore.load(
+        str(store_dir),
+        mmap=True,
+        auto_persist=True,
+        fsync_policy="batched",
+        fsync_batch_size=2,
+        wal_max_bytes=1024 * 1024,
+        wal_max_ops=64,
+    ) as reloaded:
+        assert len(reloaded) == expected_len
+        assert reloaded.is_mmap_backed
+        reloaded.upsert(D[20:22], ids=["extra_0", "extra_1"])
+        reloaded.flush()
 
-    # Float64 + Python list + Dot & L2 metrics
-    for metric in ("dot", "l2"):
-        mstore = VerifiedStore(name=f"m_{metric}", metric=metric)
-        vecs_f64 = np.ascontiguousarray(D[:4], dtype=np.float64) * 2.0
-        mstore.upsert(vecs_f64, ids=["a", "b", "c", "d"])
-        res, _ = mstore.search((Q[0].astype(np.float64) * 2.0).tolist(), k=2)
-        assert len(res) == 2
-        if metric == "l2":
-            assert all(0.0 < h["score"] <= 1.0 for h in res)
+        # Float64 + Python list + Dot & L2 metrics
+        for metric in ("dot", "l2"):
+            mstore = VerifiedStore(name=f"m_{metric}", metric=metric)
+            vecs_f64 = np.ascontiguousarray(D[:4], dtype=np.float64) * 2.0
+            mstore.upsert(vecs_f64, ids=["a", "b", "c", "d"])
+            res, _ = mstore.search((Q[0].astype(np.float64) * 2.0).tolist(), k=2)
+            assert len(res) == 2
+            if metric == "l2":
+                assert all(0.0 < h["score"] <= 1.0 for h in res)
 
-    # Validation errors & clear
-    with pytest.raises(ValueError):
-        store.upsert(D[:2], payloads=[{}])
-    with pytest.raises(ValueError):
-        store.upsert(D[:2], ids=["a"])
-    with pytest.raises(ValueError):
-        store.upsert(D[:2], doc_ids=["a"])
-    with pytest.raises(ValueError):
-        store.search(Q[0], filter_json="{bad")
-    with pytest.raises(ValueError):
-        VerifiedStore(metric="invalid_metric")
-    with pytest.raises(ValueError):
-        store.upsert(D[:1], payloads=[{"bad": float("nan")}])
-    reloaded.clear()
+        # Validation errors & clear
+        with pytest.raises(ValueError):
+            reloaded.upsert(D[:2], payloads=[{}])
+        with pytest.raises(ValueError):
+            reloaded.upsert(D[:2], ids=["a"])
+        with pytest.raises(ValueError):
+            reloaded.upsert(D[:2], doc_ids=["a"])
+        with pytest.raises(ValueError):
+            reloaded.search(Q[0], filter_json="{bad")
+        with pytest.raises(ValueError):
+            VerifiedStore(metric="invalid_metric")
+        with pytest.raises(ValueError):
+            VerifiedStore(fsync_policy="bad_policy")
+        with pytest.raises(ValueError):
+            VerifiedStore(fsync_policy="batched", fsync_batch_size=0)
+        with pytest.raises(ValueError):
+            reloaded.upsert(D[:1], payloads=[{"bad": float("nan")}])
+        reloaded.clear()
     assert len(reloaded) == 0
 
     # Concurrent ThreadPoolExecutor read/write stress on VerifiedStore

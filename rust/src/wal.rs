@@ -1,0 +1,652 @@
+//! Append-only binary WAL (`UFW1`), atomic `manifest.json` generation checkpointing,
+//! and OS-level exclusive directory locking (`std::fs::File::try_lock`).
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{BufWriter, Read, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Result, UltrafineError};
+use crate::store::Metric;
+
+pub const WAL_MAGIC: &[u8; 4] = b"UFW1";
+pub const WAL_VERSION: u32 = 1;
+pub const WAL_HEADER_LEN: usize = 16;
+pub const MANIFEST_FORMAT_VERSION: u32 = 1;
+pub const DEFAULT_WAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub const DEFAULT_WAL_MAX_OPS: usize = 4096;
+
+const OP_UPSERT: u8 = 1;
+const OP_DELETE: u8 = 2;
+const OP_UPDATE_PAYLOAD: u8 = 3;
+const OP_CLEAR: u8 = 4;
+
+const VEC_F32: u8 = 0;
+const VEC_F64: u8 = 1;
+
+static MANIFEST_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Durability policy controlling `sync_data()` frequency on WAL appends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FsyncPolicy {
+    /// Sync after every appended WAL frame (safest for single-item writes).
+    #[default]
+    EveryOp,
+    /// Sync every `max_ops` appended frames or on explicit `flush()`.
+    Batched { max_ops: usize },
+    /// Write to OS page cache only (fastest; syncs on checkpoint/flush).
+    None,
+}
+
+impl FsyncPolicy {
+    /// Parse a policy name (`"every_op"`, `"batched"`, `"none"`).
+    pub fn from_str_name(name: &str, batch_size: usize) -> Result<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "every_op" => Ok(Self::EveryOp),
+            "batched" => {
+                if batch_size == 0 {
+                    return Err(UltrafineError::InvalidParameter(
+                        "fsync_batch_size must be >= 1 for batched policy".to_string(),
+                    ));
+                }
+                Ok(Self::Batched {
+                    max_ops: batch_size,
+                })
+            }
+            "none" => Ok(Self::None),
+            other => Err(UltrafineError::InvalidParameter(format!(
+                "unsupported fsync_policy '{other}' (expected every_op, batched, or none)"
+            ))),
+        }
+    }
+}
+
+/// Configuration for `VerifiedStore` durability and WAL checkpoint thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreConfig {
+    pub fsync_policy: FsyncPolicy,
+    pub wal_max_bytes: u64,
+    pub wal_max_ops: usize,
+}
+
+impl Default for StoreConfig {
+    fn default() -> Self {
+        Self {
+            fsync_policy: FsyncPolicy::EveryOp,
+            wal_max_bytes: DEFAULT_WAL_MAX_BYTES,
+            wal_max_ops: DEFAULT_WAL_MAX_OPS,
+        }
+    }
+}
+
+/// Atomic pointer to the active immutable checkpoint generation and its WAL tail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub format_version: u32,
+    pub gen_id: u64,
+    pub wal_file: String,
+    pub dim: Option<usize>,
+    pub metric: Metric,
+    pub last_seq: u64,
+}
+
+/// Exclusive OS writer lock held on `<persist_dir>/.lock` for the lifetime of `VerifiedStore`.
+pub struct DirLock {
+    file: File,
+}
+
+impl DirLock {
+    /// Acquire an exclusive non-blocking OS lock on `<dir>/.lock`.
+    pub fn acquire(dir: &Path) -> Result<Self> {
+        let lock_path = dir.join(".lock");
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { file }),
+            Err(TryLockError::WouldBlock) => Err(UltrafineError::StoreLocked {
+                path: dir.display().to_string(),
+            }),
+            Err(TryLockError::Error(e)) => Err(UltrafineError::Io(e)),
+        }
+    }
+}
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+/// Vector precision variant stored inside a `WalOp::Upsert` frame.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WalVector {
+    F32(Vec<f32>),
+    F64(Vec<f64>),
+}
+
+/// Concrete WAL mutation record persisted in `wal_<gen>.bin`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WalOp {
+    Upsert {
+        id: String,
+        doc_id: Option<String>,
+        vec: WalVector,
+        payload_json: Vec<u8>,
+    },
+    Delete {
+        id: String,
+    },
+    UpdatePayload {
+        id: String,
+        payload_json: Vec<u8>,
+    },
+    Clear,
+}
+
+/// Replayed WAL operations and recovery metadata.
+#[derive(Debug, Clone)]
+pub struct WalReplayResult {
+    pub ops: Vec<WalOp>,
+    pub last_seq: u64,
+    pub truncated_tail: bool,
+}
+
+#[must_use]
+pub fn gen_dir_name(gen_id: u64) -> String {
+    format!("gen_{gen_id:06}")
+}
+
+#[must_use]
+pub fn wal_file_name(gen_id: u64) -> String {
+    format!("wal_{gen_id:06}.bin")
+}
+
+fn wal_header(gen_id: u64) -> [u8; WAL_HEADER_LEN] {
+    let mut hdr = [0u8; WAL_HEADER_LEN];
+    hdr[0..4].copy_from_slice(WAL_MAGIC);
+    hdr[4..8].copy_from_slice(&WAL_VERSION.to_le_bytes());
+    hdr[8..16].copy_from_slice(&gen_id.to_le_bytes());
+    hdr
+}
+
+fn push_len_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
+    let len = bytes.len() as u32;
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(bytes);
+}
+
+fn encode_frame(seq: u64, op: &WalOp) -> Vec<u8> {
+    let mut body = Vec::with_capacity(64);
+    let tag = match op {
+        WalOp::Upsert { .. } => OP_UPSERT,
+        WalOp::Delete { .. } => OP_DELETE,
+        WalOp::UpdatePayload { .. } => OP_UPDATE_PAYLOAD,
+        WalOp::Clear => OP_CLEAR,
+    };
+    body.push(tag);
+    body.extend_from_slice(&seq.to_le_bytes());
+
+    match op {
+        WalOp::Upsert {
+            id,
+            doc_id,
+            vec,
+            payload_json,
+        } => {
+            push_len_bytes(&mut body, id.as_bytes());
+            match doc_id {
+                Some(did) => {
+                    body.push(1);
+                    push_len_bytes(&mut body, did.as_bytes());
+                }
+                None => body.push(0),
+            }
+            match vec {
+                WalVector::F32(v) => {
+                    body.push(VEC_F32);
+                    let dim = v.len() as u32;
+                    body.extend_from_slice(&dim.to_le_bytes());
+                    for &x in v {
+                        body.extend_from_slice(&x.to_le_bytes());
+                    }
+                }
+                WalVector::F64(v) => {
+                    body.push(VEC_F64);
+                    let dim = v.len() as u32;
+                    body.extend_from_slice(&dim.to_le_bytes());
+                    for &x in v {
+                        body.extend_from_slice(&x.to_le_bytes());
+                    }
+                }
+            }
+            push_len_bytes(&mut body, payload_json);
+        }
+        WalOp::Delete { id } => {
+            push_len_bytes(&mut body, id.as_bytes());
+        }
+        WalOp::UpdatePayload { id, payload_json } => {
+            push_len_bytes(&mut body, id.as_bytes());
+            push_len_bytes(&mut body, payload_json);
+        }
+        WalOp::Clear => {}
+    }
+
+    let body_len = body.len() as u32;
+    let mut frame = Vec::with_capacity(4 + body.len() + 4);
+    frame.extend_from_slice(&body_len.to_le_bytes());
+    frame.extend_from_slice(&body);
+    let crc = crc32fast::hash(&frame);
+    frame.extend_from_slice(&crc.to_le_bytes());
+    frame
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn read_exact(&mut self, n: usize) -> Result<&'a [u8]> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|&e| e <= self.bytes.len())
+            .ok_or_else(|| UltrafineError::CorruptWal("truncated WAL op payload".to_string()))?;
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn read_u8(&mut self) -> Result<u8> {
+        Ok(self.read_exact(1)?[0])
+    }
+
+    fn read_u32(&mut self) -> Result<u32> {
+        let b = self.read_exact(4)?;
+        Ok(u32::from_le_bytes(b.try_into().unwrap()))
+    }
+
+    fn read_len_bytes(&mut self) -> Result<&'a [u8]> {
+        let len = self.read_u32()? as usize;
+        self.read_exact(len)
+    }
+
+    fn read_string(&mut self) -> Result<String> {
+        let raw = self.read_len_bytes()?;
+        std::str::from_utf8(raw)
+            .map(str::to_string)
+            .map_err(|e| UltrafineError::CorruptWal(format!("invalid UTF-8 in WAL string: {e}")))
+    }
+}
+
+fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
+    let mut c = Cursor::new(payload);
+    let op = match tag {
+        OP_UPSERT => {
+            let id = c.read_string()?;
+            let doc_id = match c.read_u8()? {
+                0 => None,
+                1 => Some(c.read_string()?),
+                flag => {
+                    return Err(UltrafineError::CorruptWal(format!(
+                        "invalid WAL doc_id flag {flag}"
+                    )));
+                }
+            };
+            let vec_kind = c.read_u8()?;
+            let dim = c.read_u32()? as usize;
+            let vec = match vec_kind {
+                VEC_F32 => {
+                    let raw = c.read_exact(dim.saturating_mul(4))?;
+                    let vals = raw
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
+                        .collect();
+                    WalVector::F32(vals)
+                }
+                VEC_F64 => {
+                    let raw = c.read_exact(dim.saturating_mul(8))?;
+                    let vals = raw
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|b| f64::from_le_bytes(*b))
+                        .collect();
+                    WalVector::F64(vals)
+                }
+                other => {
+                    return Err(UltrafineError::CorruptWal(format!(
+                        "unknown WAL vector kind {other}"
+                    )));
+                }
+            };
+            let payload_json = c.read_len_bytes()?.to_vec();
+            WalOp::Upsert {
+                id,
+                doc_id,
+                vec,
+                payload_json,
+            }
+        }
+        OP_DELETE => WalOp::Delete {
+            id: c.read_string()?,
+        },
+        OP_UPDATE_PAYLOAD => WalOp::UpdatePayload {
+            id: c.read_string()?,
+            payload_json: c.read_len_bytes()?.to_vec(),
+        },
+        OP_CLEAR => WalOp::Clear,
+        other => {
+            return Err(UltrafineError::CorruptWal(format!(
+                "unknown WAL op_tag {other}"
+            )));
+        }
+    };
+    if c.pos != payload.len() {
+        return Err(UltrafineError::CorruptWal(
+            "trailing bytes in WAL op payload".to_string(),
+        ));
+    }
+    Ok(op)
+}
+
+/// Append-only WAL writer bound to a specific checkpoint generation.
+pub struct WalWriter {
+    file: File,
+    policy: FsyncPolicy,
+    next_seq: u64,
+    bytes_written: u64,
+    ops_written: usize,
+    ops_since_sync: usize,
+}
+
+impl WalWriter {
+    /// Create a fresh WAL file with the 16-byte `UFW1` header and `sync_all()`.
+    pub fn create_new(
+        path: &Path,
+        gen_id: u64,
+        last_seq: u64,
+        policy: FsyncPolicy,
+    ) -> Result<Self> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(true)
+            .open(path)?;
+        file.write_all(&wal_header(gen_id))?;
+        file.sync_all()?;
+        Ok(Self {
+            file,
+            policy,
+            next_seq: last_seq + 1,
+            bytes_written: WAL_HEADER_LEN as u64,
+            ops_written: 0,
+            ops_since_sync: 0,
+        })
+    }
+
+    /// Open an existing validated WAL file at EOF for appending.
+    pub fn open_existing(path: &Path, last_seq: u64, policy: FsyncPolicy) -> Result<Self> {
+        let file = OpenOptions::new().read(true).append(true).open(path)?;
+        let bytes_written = file.metadata()?.len();
+        Ok(Self {
+            file,
+            policy,
+            next_seq: last_seq + 1,
+            bytes_written,
+            ops_written: 0,
+            ops_since_sync: 0,
+        })
+    }
+
+    /// Append one operation frame to the WAL, enforcing the configured `FsyncPolicy`.
+    pub fn append(&mut self, op: &WalOp) -> Result<u64> {
+        let seq = self.next_seq;
+        let frame = encode_frame(seq, op);
+        self.file.write_all(&frame)?;
+        self.next_seq += 1;
+        self.bytes_written += frame.len() as u64;
+        self.ops_written += 1;
+        self.ops_since_sync += 1;
+
+        match self.policy {
+            FsyncPolicy::EveryOp => {
+                self.file.sync_data()?;
+                self.ops_since_sync = 0;
+            }
+            FsyncPolicy::Batched { max_ops } => {
+                if self.ops_since_sync >= max_ops.max(1) {
+                    self.file.sync_data()?;
+                    self.ops_since_sync = 0;
+                }
+            }
+            FsyncPolicy::None => {}
+        }
+        Ok(seq)
+    }
+
+    /// Flush buffered WAL writes via `sync_data()`.
+    pub fn flush(&mut self) -> Result<()> {
+        self.file.sync_data()?;
+        self.ops_since_sync = 0;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn should_checkpoint(&self, cfg: &StoreConfig) -> bool {
+        self.bytes_written >= cfg.wal_max_bytes || self.ops_written >= cfg.wal_max_ops
+    }
+}
+
+/// Replay `wal_<gen>.bin`, cleanly truncating any torn/corrupt tail frame and failing on
+/// header mismatch or non-tail corruption.
+pub fn replay_wal(
+    path: &Path,
+    expected_gen_id: u64,
+    base_last_seq: u64,
+) -> Result<WalReplayResult> {
+    if !path.exists() {
+        return Err(UltrafineError::CorruptWal(format!(
+            "missing WAL file {}",
+            path.display()
+        )));
+    }
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let expected_hdr = wal_header(expected_gen_id);
+
+    if bytes.len() < WAL_HEADER_LEN {
+        if bytes == expected_hdr[..bytes.len()] {
+            file.set_len(0)?;
+            use std::io::Seek;
+            file.seek(std::io::SeekFrom::Start(0))?;
+            file.write_all(&expected_hdr)?;
+            file.sync_data()?;
+            return Ok(WalReplayResult {
+                ops: Vec::new(),
+                last_seq: base_last_seq,
+                truncated_tail: true,
+            });
+        }
+        return Err(UltrafineError::CorruptWal(
+            "invalid truncated WAL header".to_string(),
+        ));
+    }
+
+    if bytes[..WAL_HEADER_LEN] != expected_hdr {
+        return Err(UltrafineError::CorruptWal(
+            "WAL header magic/version/gen_id mismatch".to_string(),
+        ));
+    }
+
+    let mut ops = Vec::new();
+    let mut last_seq = base_last_seq;
+    let mut offset = WAL_HEADER_LEN;
+    let mut truncated_tail = false;
+
+    while offset < bytes.len() {
+        let rem = bytes.len() - offset;
+        if rem < 4 {
+            truncate_wal(&mut file, offset)?;
+            truncated_tail = true;
+            break;
+        }
+        let body_len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        if body_len < 9 {
+            return Err(UltrafineError::CorruptWal(format!(
+                "invalid WAL frame body_len {body_len}"
+            )));
+        }
+        let frame_len = 4 + body_len + 4;
+        if rem < frame_len {
+            truncate_wal(&mut file, offset)?;
+            truncated_tail = true;
+            break;
+        }
+        let crc_start = offset + 4 + body_len;
+        let expected_crc = crc32fast::hash(&bytes[offset..crc_start]);
+        let stored_crc = u32::from_le_bytes(bytes[crc_start..crc_start + 4].try_into().unwrap());
+        if expected_crc != stored_crc {
+            if offset + frame_len == bytes.len() {
+                truncate_wal(&mut file, offset)?;
+                truncated_tail = true;
+                break;
+            }
+            return Err(UltrafineError::CorruptWal(format!(
+                "non-tail CRC32 mismatch at offset {offset}"
+            )));
+        }
+
+        let op_tag = bytes[offset + 4];
+        let seq = u64::from_le_bytes(bytes[offset + 5..offset + 13].try_into().unwrap());
+        if seq <= last_seq {
+            return Err(UltrafineError::CorruptWal(format!(
+                "non-monotonic WAL sequence {seq} <= {last_seq}"
+            )));
+        }
+        let op = decode_op(op_tag, &bytes[offset + 13..crc_start])?;
+        ops.push(op);
+        last_seq = seq;
+        offset += frame_len;
+    }
+
+    Ok(WalReplayResult {
+        ops,
+        last_seq,
+        truncated_tail,
+    })
+}
+
+fn truncate_wal(file: &mut File, len: usize) -> Result<()> {
+    file.set_len(len as u64)?;
+    file.sync_data()?;
+    Ok(())
+}
+
+/// Sync a directory entry on Unix so renames and new files are durable.
+pub fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    Ok(())
+}
+
+/// Read and validate `manifest.json` from `dir`.
+pub fn read_manifest(dir: &Path) -> Result<Manifest> {
+    let file = File::open(dir.join("manifest.json"))?;
+    let manifest: Manifest = serde_json::from_reader(file)
+        .map_err(|e| UltrafineError::CorruptIndex(format!("corrupt manifest.json: {e}")))?;
+    if manifest.format_version != MANIFEST_FORMAT_VERSION || manifest.gen_id == 0 {
+        return Err(UltrafineError::CorruptIndex(format!(
+            "unsupported manifest format_version={} gen_id={}",
+            manifest.format_version, manifest.gen_id
+        )));
+    }
+    if manifest.wal_file != wal_file_name(manifest.gen_id) {
+        return Err(UltrafineError::CorruptIndex(format!(
+            "manifest wal_file '{}' does not match gen_id {}",
+            manifest.wal_file, manifest.gen_id
+        )));
+    }
+    Ok(manifest)
+}
+
+/// Atomically write `manifest.json` via sibling temp file + `sync_all()` + `rename` + `sync_dir()`.
+pub fn write_manifest_atomic(dir: &Path, manifest: &Manifest) -> Result<()> {
+    let pid = std::process::id();
+    let seq = MANIFEST_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(".manifest.json.tmp.{pid}.{seq}"));
+    let dst_path = dir.join("manifest.json");
+    {
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp_path)?;
+        let mut w = BufWriter::new(file);
+        serde_json::to_writer(&mut w, manifest)
+            .map_err(|e| UltrafineError::CorruptIndex(format!("serialize manifest failed: {e}")))?;
+        w.flush()?;
+        w.into_inner().expect("flushed BufWriter").sync_all()?;
+    }
+    fs::rename(&tmp_path, &dst_path)?;
+    sync_dir(dir)?;
+    Ok(())
+}
+
+/// Clean up orphaned `manifest.json.tmp` / `.manifest.json.tmp.*` files and unreferenced
+/// `gen_*` / `wal_*.bin` artifacts not matching `active_gen_id`.
+pub fn cleanup_orphaned_files(dir: &Path, active_gen_id: u64) -> Result<()> {
+    let active_gen = gen_dir_name(active_gen_id);
+    let active_wal = wal_file_name(active_gen_id);
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        if name_str == "manifest.json.tmp" || name_str.starts_with(".manifest.json.tmp.") {
+            let _ = fs::remove_file(&path);
+        } else if name_str.starts_with("gen_") && name_str != active_gen && path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else if name_str.starts_with("wal_")
+            && name_str.ends_with(".bin")
+            && name_str != active_wal
+            && path.is_file()
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+/// Remove legacy v0.2.0 root snapshot files once `manifest.json` is durably active.
+pub fn cleanup_legacy_root_files(dir: &Path) {
+    for name in ["store_state.json", "index.ufv", "exact_i16.bin"] {
+        let p = dir.join(name);
+        if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}

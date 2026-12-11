@@ -113,6 +113,7 @@ fn component_store_crud_strict_update_and_compact() {
     store.compact().unwrap();
     assert_eq!(store.info().tombstones, 0);
     assert!(store.info().is_mmap);
+    drop(store);
 
     let reloaded =
         VerifiedStore::open_or_create("docs", &dir, None, Metric::Cosine, true, true).unwrap();
@@ -497,6 +498,8 @@ fn component_store_manager_and_concurrent_rw_stress() {
     });
 
     // Reopen manager from disk & test reset/delete
+    drop(shared);
+    drop(mgr);
     let mgr2 = StoreManager::open(Some(tmp.path().to_path_buf()), false, true).unwrap();
     assert_eq!(mgr2.list_collections(), vec!["col_a", "col_b"]);
     assert_eq!(mgr2.get_collection("col_a").unwrap().len(), 30);
@@ -513,6 +516,8 @@ fn component_store_manager_and_concurrent_rw_stress() {
     // Additional coverage: StoreManager edge cases (idempotent create, stray dir ignored,
     // delete missing, in-memory manager, delete already-removed dir)
     let _ = std::fs::create_dir_all(tmp.path().join("stray_not_a_store"));
+    drop(reset_col);
+    drop(mgr2);
     let mgr3 = StoreManager::open(Some(tmp.path().to_path_buf()), false, true).unwrap();
     assert_eq!(mgr3.list_collections(), vec!["col_a"]);
     let same = mgr3

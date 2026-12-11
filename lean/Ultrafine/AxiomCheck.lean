@@ -5,6 +5,7 @@ import Ultrafine.DyadicAdd
 import Ultrafine.IntervalOrder
 import Ultrafine.DotGuardrail
 import Ultrafine.TopKGuardrail
+import Ultrafine.WalModel
 
 open Ultrafine
 
@@ -110,6 +111,30 @@ open Ultrafine
 #print axioms certifyTopK_winners_sound
 #print axioms certifyTopK_pruned_sound
 
+-- v0.3.0 PR 1: Logical WAL, Checkpoint & Compaction Algebra (`WalModel`)
+#print axioms tombstoneId
+#print axioms applyOp
+#print axioms replay
+#print axioms lookup
+#print axioms compact
+#print axioms noTombstones
+#print axioms StoreEquiv
+#print axioms liveEntries
+#print axioms lookup_tombstoneId_eq
+#print axioms lookup_tombstoneId_ne
+#print axioms lookup_append
+#print axioms lookup_applyOp_upsert
+#print axioms lookup_applyOp_delete
+#print axioms applyOp_respects_equiv
+#print axioms replay_respects_equiv
+#print axioms replay_append
+#print axioms checkpoint_sound
+#print axioms crash_prefix_split
+#print axioms crash_prefix_sound
+#print axioms compact_preserves_live
+#print axioms compact_no_tombstones
+#print axioms compact_replay_sound
+
 /-! ## Concrete Boundary Smoke Tests -/
 
 -- M2/M3 boundary at `k = 4`:
@@ -153,3 +178,7 @@ open Ultrafine
 -- ([0], [1, 2]) exact boundary tie: 50+5 = 55 = 60-5
 #eval let r := certifyTopK 2 [⟨100, 2⟩, ⟨60, 5⟩, ⟨49, 5⟩, ⟨10, 2⟩]; (r.sureWinners, r.boundary)
 -- ([0, 1], []) 1-unit safe margin: 49+5 = 54 < 55 = 60-5
+
+-- v0.3.0 `WalModel` concrete boundary tests:
+#eval let s := replay ([] : WalStore String Nat) [.upsert "a" 1, .upsert "b" 2, .upsert "a" 3, .delete "b"]; (lookup s "a", lookup s "b", noTombstones (compact s), liveEntries (compact s))
+-- (some 3, none, true, [("a", 3)])

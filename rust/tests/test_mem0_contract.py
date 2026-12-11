@@ -192,13 +192,13 @@ def test_collection_lifecycle_and_auto_persist(tmp_path: Path) -> None:
     assert s.list_cols() == ["col_a", "col_b"]
 
     # Reopen col_a from disk in a fresh instance.
+    orig_top = [h.id for h in s.search("", Q[0].tolist(), top_k=3)]
+    s._store.close()
     reopened = UltrafineMem0VectorStore(collection_name="col_a", path=str(tmp_path))
     assert reopened.col_info()["count"] == 7
     assert reopened.get("doc_00").payload["tenant"] == "updated"
     assert reopened.get("doc_01") is None
-    assert [h.id for h in reopened.search("", Q[0].tolist(), top_k=3)] == [
-        h.id for h in s.search("", Q[0].tolist(), top_k=3)
-    ]
+    assert [h.id for h in reopened.search("", Q[0].tolist(), top_k=3)] == orig_top
 
     # Reset wipes records and recreates empty collection.
     reopened.reset()

@@ -309,3 +309,153 @@ fn differential_rust_vs_lean_post_tombstone_store() {
         assert_eq!(sres.cert.boundary_rescore_count, lean.4.len());
     }
 }
+
+#[derive(Clone, Copy)]
+enum DiffWalStep {
+    Upsert(&'static str, usize),
+    Delete(&'static str),
+    Checkpoint,
+    Compact,
+}
+
+fn run_lean_wal_replay(steps: &[DiffWalStep]) -> Vec<(String, usize)> {
+    let bin = lean_bin_path();
+    assert!(bin.exists(), "Lean binary not found at {}", bin.display());
+
+    let mut script = String::new();
+    for step in steps {
+        match *step {
+            DiffWalStep::Upsert(id, vidx) => script.push_str(&format!("U\t{id}\tv{vidx}\n")),
+            DiffWalStep::Delete(id) => script.push_str(&format!("D\t{id}\n")),
+            DiffWalStep::Checkpoint => script.push_str("C\n"),
+            DiffWalStep::Compact => script.push_str("K\n"),
+        }
+    }
+
+    let mut child = Command::new(&bin)
+        .args(["--mode", "wal-replay"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn ultrafine-guard --mode wal-replay");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "ultrafine-guard --mode wal-replay failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    stdout
+        .lines()
+        .map(|line| {
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 3);
+            assert_eq!(cols[0], "L");
+            let vidx: usize = cols[2].strip_prefix('v').unwrap().parse().unwrap();
+            (cols[1].to_string(), vidx)
+        })
+        .collect()
+}
+
+#[test]
+fn differential_rust_vs_lean_wal_replay_and_search_parity() {
+    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+    let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
+
+    let steps = vec![
+        DiffWalStep::Upsert("d0", 0),
+        DiffWalStep::Upsert("d1", 1),
+        DiffWalStep::Upsert("d2", 2),
+        DiffWalStep::Upsert("d0", 3),
+        DiffWalStep::Checkpoint,
+        DiffWalStep::Upsert("d3", 4),
+        DiffWalStep::Delete("d1"),
+        DiffWalStep::Upsert("d4", 5),
+        DiffWalStep::Compact,
+        DiffWalStep::Upsert("d1", 6),
+        DiffWalStep::Upsert("d2", 7),
+        DiffWalStep::Delete("d3"),
+        DiffWalStep::Checkpoint,
+        DiffWalStep::Upsert("d5", 8),
+        DiffWalStep::Delete("missing"),
+    ];
+
+    let lean_live = run_lean_wal_replay(&steps);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let store_dir = tmp.path().join("diff_wal_store");
+    let store = VerifiedStore::open_or_create(
+        "diff_wal",
+        &store_dir,
+        Some(384),
+        Metric::Cosine,
+        true,
+        true,
+    )
+    .unwrap();
+    for step in &steps {
+        match *step {
+            DiffWalStep::Upsert(id, vidx) => {
+                store
+                    .upsert(vec![UpsertRecord {
+                        id: Some(id.to_string()),
+                        doc_id: None,
+                        vector: docs[vidx * 384..(vidx + 1) * 384].to_vec(),
+                        payload: serde_json::json!({ "vidx": vidx }),
+                    }])
+                    .unwrap();
+            }
+            DiffWalStep::Delete(id) => {
+                store.delete(&[id.to_string()]).unwrap();
+            }
+            DiffWalStep::Checkpoint => store.checkpoint().unwrap(),
+            DiffWalStep::Compact => store.compact().unwrap(),
+        }
+    }
+    drop(store);
+
+    let reloaded = VerifiedStore::load(&store_dir, true, true).unwrap();
+    assert_eq!(reloaded.len(), lean_live.len());
+    for (id, vidx) in &lean_live {
+        let rec = reloaded
+            .get(id)
+            .expect("Lean live ID missing in Rust store");
+        assert_eq!(rec.payload["vidx"].as_u64().unwrap() as usize, *vidx);
+    }
+
+    // Build clean reference store directly from Lean's surviving (id, vidx) pairs and compare Top-k search
+    let oracle_store =
+        VerifiedStore::new("oracle", Some(384), Metric::Cosine, None, false, false).unwrap();
+    let oracle_recs: Vec<UpsertRecord> = lean_live
+        .iter()
+        .map(|(id, vidx)| UpsertRecord {
+            id: Some(id.clone()),
+            doc_id: None,
+            vector: docs[vidx * 384..(vidx + 1) * 384].to_vec(),
+            payload: serde_json::json!({ "vidx": vidx }),
+        })
+        .collect();
+    oracle_store.upsert(oracle_recs).unwrap();
+
+    for qi in 0..8 {
+        let q = &queries[qi * 384..(qi + 1) * 384];
+        let opts = SearchOptions {
+            k: 4,
+            ordered: true,
+            ..Default::default()
+        };
+        let got = reloaded.search(q, &opts).unwrap();
+        let exp = oracle_store.search(q, &opts).unwrap();
+        let got_ids: Vec<&str> = got.hits.iter().map(|h| h.id.as_str()).collect();
+        let exp_ids: Vec<&str> = exp.hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(got_ids, exp_ids, "search parity mismatch on query {qi}");
+    }
+}

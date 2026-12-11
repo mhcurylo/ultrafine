@@ -38,8 +38,15 @@ pub enum UltrafineError {
     #[error("invalid parameter: {0}")]
     InvalidParameter(String),
 
+    #[error("store directory '{path}' is already locked by another writer")]
+    StoreLocked { path: String },
+
+    #[error("corrupt WAL: {0}")]
+    CorruptWal(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }
 
+pub type StoreError = UltrafineError;
 pub type Result<T> = std::result::Result<T, UltrafineError>;
