@@ -26,7 +26,7 @@ This file gives coding agents everything needed to navigate, modify, test, and v
 
 ## 2. Hard Guardrails
 
-1. **Zero-Axiom Lean 4 Policy:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `lake --dir lean env lean lean/Ultrafine/AxiomCheck.lean` must report `>= 87` clean symbols and zero `depends on axioms`.
+1. **Zero-Axiom Lean 4 Policy:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `lake --dir lean env lean lean/Ultrafine/AxiomCheck.lean` must report `>= 115` clean symbols and zero `depends on axioms`.
 2. **Never touch frozen directories/repos:**
    - Do **not** modify `/Users/mika/twerk/ultrafine/rocq/`.
    - Do **not** modify `/Users/mika/twerk/ultrafine-learn/` (`git status --short` must remain empty).
@@ -64,6 +64,9 @@ cargo xtask verify --full --local-st
 
 # BEIR quality parity
 .venv-test/bin/python bench/run_beir_parity.py --datasets scifact nfcorpus
+
+# Local macOS benchmarks (cap threads at 5T unless explicitly doing an isolated 10T check)
+RAYON_NUM_THREADS=5 OMP_NUM_THREADS=5 bench/.venv-integrations/bin/python bench/bench_pdx_head_to_head.py
 ```
 
 ---
@@ -74,7 +77,7 @@ cargo xtask verify --full --local-st
 - **Two narrow exceptions:**
   1. Pure integer/SIMD boundary unit tests (`simd_parity.rs`).
   2. Fault injection strictly for impossible/external failures (e.g., `FailingTransport` for `VectorStoreError::EmbeddingError`, hostile/corrupted disk files in `component_persistence.rs`).
-- **Coverage target:** `>= 99%` per file where practical (`>= 95%` hard gate in `xtask`), with `100%` statement+branch coverage on all Python files in `rust/python/ultrafine_vec/`.
+- **Coverage target:** `>= 99%` Rust line coverage and `100%` Python statement+branch coverage (`--fail-under-lines 99` / `--cov-fail-under=99` enforced in `xtask verify --coverage`).
 - **Markers:**
   - `@pytest.mark.real_embed` — real ONNX `FastEmbed` inference (run by `--full`).
   - `@pytest.mark.local_st` — isolated in `rust/tests/test_local_st.py` for `bench/.venv` (`--local-st`). Do not put `@pytest.mark.local_st` inside files that import `langchain_core`/`llama_index`/`mem0`.
@@ -84,8 +87,8 @@ cargo xtask verify --full --local-st
 ## 5. Rust Coding Standards & Performance Rules
 
 - **Hot-path zero-allocation discipline (`engine.rs`, `store.rs`, `simd.rs`):**
-  - Never allocate temporary `Vec`s inside `score_doc_tracked`, `search_indexed_i16`, `prepare_unit_*`, or unfiltered `VerifiedStore::search`.
-  - Keep `q_padded.as_chunks::<BLOCK_SIZE>().0` and `codes.as_chunks::<BLOCK_SIZE>().0` in `score_doc_tracked` so LLVM eliminates bounds checks.
+  - Never allocate temporary `Vec`s inside `score_doc_tracked`, `score_candidates_into`, `StreamingTopK::push`, `search_indexed_i16`, `prepare_unit_*`, or unfiltered `VerifiedStore::search`.
+  - Keep vertical `UFV3` tile geometry (`TILE_DOCS = 16`, `SUBTILE_DOCS = 4`, `QUADS_PER_BLOCK = 8`) aligned and keep `.as_chunks::<BLOCK_SIZE>().0` in horizontal kernels so LLVM eliminates bounds checks.
   - Keep unfiltered `VerifiedStore::candidate_slots` returning `None` (zero `Vec<usize>` allocation) and use `VerifiedIndex::search_padded_i16_unchecked` so `Metric::Cosine` skips `validate_allowed_ids` bitset allocation.
   - Keep `PersistedStoreStateRef<'a>` zero-clone serialization in `StoreInner::save_to_dir`.
   - **Do not apply style refactors (trait objects, dynamic dispatch, extra cloning) if they risk hurting inner-loop throughput.**

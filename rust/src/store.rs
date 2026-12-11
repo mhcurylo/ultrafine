@@ -15,13 +15,13 @@ use uuid::Uuid;
 
 use crate::engine::{
     certify_topk_scores, padded_dim_for, validate_finite_f32, validate_finite_f64,
-    SearchCertificate, VerifiedIndex, S_REF,
+    SearchCertificate, StreamingPartition, StreamingTopK, VerifiedIndex, STREAM_BATCH_DOCS, S_REF,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
-use crate::simd::SimdTier;
+use crate::simd::{SimdTier, TILE_DOCS};
 use crate::wal::{
     cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest, replay_wal,
     sync_dir, wal_file_name, write_manifest_atomic, DirLock, Manifest, StoreConfig, WalOp,
@@ -237,6 +237,7 @@ struct StoreInner {
     payloads: PayloadStore,
     meta_index: MetadataIndex,
     doc_norms: Vec<f64>,
+    max_doc_norm: f64,
     tombstones: Vec<bool>,
     live_count: usize,
     persist_dir: Option<PathBuf>,
@@ -383,6 +384,9 @@ impl StoreInner {
         }
         self.meta_index.insert_slot(slot, &payload);
         self.payloads.push(payload);
+        if norm > self.max_doc_norm {
+            self.max_doc_norm = norm;
+        }
         self.doc_norms.push(norm);
         self.tombstones.push(false);
         self.live_count += 1;
@@ -567,6 +571,7 @@ impl StoreInner {
                 self.payloads.clear();
                 self.meta_index.clear_data();
                 self.doc_norms.clear();
+                self.max_doc_norm = 0.0;
                 self.tombstones.clear();
                 self.live_count = 0;
                 self.dim = None;
@@ -667,6 +672,7 @@ impl StoreInner {
             self.slot_to_doc_id = new_slot_to_doc_id;
             self.id_to_slot = new_id_to_slot;
             self.doc_id_to_slots = new_doc_id_to_slots;
+            self.max_doc_norm = new_norms.iter().copied().fold(0.0f64, f64::max);
             self.doc_norms = new_norms;
             self.tombstones = new_tombstones;
             self.gen_id = next_gen;
@@ -687,6 +693,7 @@ impl StoreInner {
             self.slot_to_doc_id = new_slot_to_doc_id;
             self.id_to_slot = new_id_to_slot;
             self.doc_id_to_slots = new_doc_id_to_slots;
+            self.max_doc_norm = new_norms.iter().copied().fold(0.0f64, f64::max);
             self.doc_norms = new_norms;
             self.tombstones = new_tombstones;
         }
@@ -878,65 +885,32 @@ impl StoreInner {
             return (hits, res.cert);
         }
 
-        // Dot or L2: compute tracked intervals using VerifiedIndex + certify_topk_scores!
+        // Dot or L2: compute tracked intervals using VerifiedIndex + StreamingTopK!
         let total_candidates = slots.map_or(index.len(), <[usize]>::len);
         let slot_at = |pos: usize| slots.map_or(pos, |s| s[pos]);
         let eff_k = k.min(total_candidates);
-        let (q_sums, q_l2) = index.prepare_query(q_padded);
+        let prepared = index.prepare_query(q_padded);
         let tier = SimdTier::detect();
 
-        let mut max_scale = 1e-12f64;
-        for pos in 0..total_candidates {
-            let slot = slot_at(pos);
-            let prod = q_norm * self.doc_norms[slot];
-            if prod > max_scale {
-                max_scale = prod;
-            }
-            if self.metric == Metric::L2 {
-                let d2 = self.doc_norms[slot] * self.doc_norms[slot];
-                if d2 > max_scale {
-                    max_scale = d2;
+        let max_dn = if slots.is_none() || total_candidates >= 4096 {
+            self.max_doc_norm
+        } else {
+            let mut m = 0.0f64;
+            for pos in 0..total_candidates {
+                let dn = self.doc_norms[slot_at(pos)];
+                if dn > m {
+                    m = dn;
                 }
             }
+            m
+        };
+        let mut max_scale = (q_norm * max_dn).max(1e-12);
+        if self.metric == Metric::L2 {
+            max_scale = max_scale.max(max_dn * max_dn);
         }
         let scale = (1e8 / max_scale).clamp(1.0, 1e6);
 
-        let mut intervals: Vec<(i64, u64)> = vec![(0i64, 0u64); total_candidates];
-        if parallel && total_candidates >= 8192 {
-            let n_threads = rayon::current_num_threads().max(1);
-            let chunk_size = (total_candidates / (n_threads * 4)).clamp(1024, 4096);
-            intervals
-                .par_chunks_mut(chunk_size)
-                .enumerate()
-                .for_each(|(ci, out_chunk)| {
-                    let base = ci * chunk_size;
-                    index.score_docs_tracked_into(
-                        tier,
-                        base,
-                        out_chunk.len(),
-                        q_padded,
-                        &q_sums,
-                        q_l2,
-                        &slot_at,
-                        out_chunk,
-                    );
-                });
-        } else {
-            index.score_docs_tracked_into(
-                tier,
-                0,
-                total_candidates,
-                q_padded,
-                &q_sums,
-                q_l2,
-                &slot_at,
-                &mut intervals,
-            );
-        }
-
-        for (pos, entry) in intervals.iter_mut().enumerate() {
-            let (v, e) = *entry;
-            let slot = slot_at(pos);
+        let to_metric_interval = |slot: usize, v: i64, e: u64| -> (i64, u64) {
             let dn = self.doc_norms[slot];
             let (lo_f, hi_f) = if self.metric == Metric::Dot {
                 let alpha = scale * q_norm * dn * inv_s_sq;
@@ -953,10 +927,107 @@ impl StoreInner {
             let hi_int = hi_f.ceil() as i64 + 1;
             let err_int = ((hi_int - lo_int + 1) / 2) as u64;
             let v_int = lo_int + err_int as i64;
-            *entry = (v_int, err_int);
-        }
+            (v_int, err_int)
+        };
 
-        let part = certify_topk_scores(eff_k, &intervals);
+        let part_acc = if parallel && total_candidates >= 8192 {
+            let n_threads = rayon::current_num_threads().max(1);
+            let chunk_size = ((total_candidates / (n_threads * 4)).clamp(1024, 4096))
+                .next_multiple_of(TILE_DOCS);
+            let n_chunks = total_candidates.div_ceil(chunk_size);
+            (0..n_chunks)
+                .into_par_iter()
+                .fold(
+                    || StreamingTopK::new(eff_k, total_candidates),
+                    |mut acc, ci| {
+                        let chunk_start = ci * chunk_size;
+                        let chunk_end = (chunk_start + chunk_size).min(total_candidates);
+                        let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
+                        let mut pos = chunk_start;
+                        while pos < chunk_end {
+                            let count = (chunk_end - pos).min(STREAM_BATCH_DOCS);
+                            index.score_candidates_into(
+                                tier,
+                                &prepared,
+                                slots,
+                                pos,
+                                count,
+                                &mut batch[..count],
+                            );
+                            for (j, &(v, e)) in batch[..count].iter().enumerate() {
+                                let p = pos + j;
+                                let (v_int, err_int) = to_metric_interval(slot_at(p), v, e);
+                                acc.push(p, v_int, err_int);
+                            }
+                            pos += count;
+                        }
+                        acc
+                    },
+                )
+                .reduce(
+                    || StreamingTopK::new(eff_k, total_candidates),
+                    |mut a, b| {
+                        a.merge(b);
+                        a
+                    },
+                )
+        } else {
+            let mut acc = StreamingTopK::new(eff_k, total_candidates);
+            let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
+            let mut pos = 0usize;
+            while pos < total_candidates {
+                let count = (total_candidates - pos).min(STREAM_BATCH_DOCS);
+                index.score_candidates_into(
+                    tier,
+                    &prepared,
+                    slots,
+                    pos,
+                    count,
+                    &mut batch[..count],
+                );
+                for (j, &(v, e)) in batch[..count].iter().enumerate() {
+                    let p = pos + j;
+                    let (v_int, err_int) = to_metric_interval(slot_at(p), v, e);
+                    acc.push(p, v_int, err_int);
+                }
+                pos += count;
+            }
+            acc
+        };
+
+        let StreamingPartition {
+            mut sure_winners,
+            mut boundary,
+            mut tau,
+            mut sigma,
+            mut pruned_count,
+        } = part_acc.finalize(total_candidates);
+
+        if boundary.len() > 64 {
+            let mut survivors = Vec::with_capacity(sure_winners.len() + boundary.len());
+            for &(pos, _) in &sure_winners {
+                survivors.push(pos);
+            }
+            survivors.extend_from_slice(&boundary);
+
+            let mut refined = Vec::with_capacity(survivors.len());
+            for &pos in &survivors {
+                let slot = slot_at(pos);
+                let (v16, e16) = index.score_doc_i16_tracked(slot, q_padded, &prepared);
+                refined.push(to_metric_interval(slot, v16, e16));
+            }
+
+            let part2 = certify_topk_scores(eff_k, &refined);
+            sure_winners = part2
+                .sure_winners
+                .into_iter()
+                .map(|ri| (survivors[ri], refined[ri].0))
+                .collect();
+            boundary = part2.boundary.into_iter().map(|ri| survivors[ri]).collect();
+            pruned_count += part2.pruned_count;
+            tau = part2.tau;
+            sigma = part2.sigma;
+        }
         let mut exact_reads = 0usize;
 
         let compute_exact = |pos: usize| -> (usize, f64, f64, f64) {
@@ -974,24 +1045,24 @@ impl StoreInner {
             }
         };
 
-        let mut boundary_scored = Vec::with_capacity(part.boundary.len());
-        for &pos in &part.boundary {
+        let mut boundary_scored = Vec::with_capacity(boundary.len());
+        for &pos in &boundary {
             boundary_scored.push(compute_exact(pos));
             exact_reads += 1;
         }
         boundary_scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let need = eff_k.saturating_sub(part.sure_winners.len());
+        let need = eff_k.saturating_sub(sure_winners.len());
         let mut final_items = Vec::with_capacity(eff_k);
         if ordered {
-            for &pos in &part.sure_winners {
+            for &(pos, _) in &sure_winners {
                 final_items.push(compute_exact(pos));
                 exact_reads += 1;
             }
         } else {
-            for &pos in &part.sure_winners {
+            for &(pos, v_int) in &sure_winners {
                 let slot = slot_at(pos);
-                let approx = (intervals[pos].0 as f64) / scale;
+                let approx = (v_int as f64) / scale;
                 if self.metric == Metric::Dot {
                     final_items.push((slot, approx, approx, approx));
                 } else {
@@ -1017,13 +1088,13 @@ impl StoreInner {
         let cert = SearchCertificate {
             k: eff_k,
             total_docs: total_candidates,
-            sure_winners_count: part.sure_winners.len(),
-            boundary_rescore_count: part.boundary.len(),
+            sure_winners_count: sure_winners.len(),
+            boundary_rescore_count: boundary.len(),
             exact_reads_performed: exact_reads,
-            pruned_count: part.pruned_count,
-            certified_zero_read: part.boundary.is_empty(),
-            tau: part.tau,
-            sigma: part.sigma,
+            pruned_count,
+            certified_zero_read: boundary.is_empty(),
+            tau,
+            sigma,
         };
         (hits, cert)
     }
@@ -1298,6 +1369,7 @@ impl VerifiedStore {
             payloads: PayloadStore::new_memory(),
             meta_index: MetadataIndex::new(),
             doc_norms: Vec::new(),
+            max_doc_norm: 0.0,
             tombstones: Vec::new(),
             live_count: 0,
             persist_dir,
@@ -1404,6 +1476,7 @@ impl VerifiedStore {
             let replay = replay_wal(&wal_path, manifest.gen_id, manifest.last_seq)?;
             let replayed_ops = replay.ops.len();
 
+            let max_doc_norm = state.doc_norms.iter().copied().fold(0.0f64, f64::max);
             let mut inner = StoreInner {
                 name: state.name,
                 metric: state.metric,
@@ -1416,6 +1489,7 @@ impl VerifiedStore {
                 payloads,
                 meta_index,
                 doc_norms: state.doc_norms,
+                max_doc_norm,
                 tombstones: state.tombstones,
                 live_count,
                 persist_dir: Some(dir_path.to_path_buf()),
@@ -1446,6 +1520,7 @@ impl VerifiedStore {
             let (state, index, payloads) = load_state_and_index(dir_path, use_mmap)?;
             let (id_to_slot, doc_id_to_slots, meta_index, live_count) =
                 build_loaded_slot_maps(&state, &payloads)?;
+            let max_doc_norm = state.doc_norms.iter().copied().fold(0.0f64, f64::max);
             Ok(Self {
                 inner: RwLock::new(StoreInner {
                     name: state.name,
@@ -1459,6 +1534,7 @@ impl VerifiedStore {
                     payloads,
                     meta_index,
                     doc_norms: state.doc_norms,
+                    max_doc_norm,
                     tombstones: state.tombstones,
                     live_count,
                     persist_dir: Some(dir_path.to_path_buf()),
@@ -1939,6 +2015,7 @@ impl VerifiedStore {
         guard.payloads.clear();
         guard.meta_index.clear_data();
         guard.doc_norms.clear();
+        guard.max_doc_norm = 0.0;
         guard.tombstones.clear();
         guard.live_count = 0;
         guard.dim = None;

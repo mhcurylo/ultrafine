@@ -10,7 +10,9 @@ use rayon::prelude::*;
 
 use crate::error::{Result, UltrafineError};
 use crate::simd::{
-    dot_i16_i16, dot_i16_le_bytes, score_doc_blocks, score_docs_tracked_with_tier, SimdTier,
+    dot_i16_i16, dot_i16_le_bytes, score_doc_in_tile_i16, score_filtered_tracked_with_tier,
+    score_tiles_tracked_with_tier, tile_code_offset, SimdTier, QUADS_PER_BLOCK, TILE_BLOCK_BYTES,
+    TILE_DOCS,
 };
 
 /// Fixed block size for asymmetric blockwise INT8 quantization (`32` dims/block).
@@ -21,12 +23,17 @@ pub const BLOCK_SIZE: usize = 32;
 pub const S_REF: i64 = 32767;
 
 const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
+const STAGE15_REFINE_THRESHOLD: usize = 64;
+pub(crate) const STREAM_BATCH_DOCS: usize = TILE_DOCS * 8;
 const UFV1_MAGIC: &[u8; 8] = b"UFV1\0\0\0\0";
 const UFV2_MAGIC: &[u8; 8] = b"UFV2\0\0\0\0";
+const UFV3_MAGIC: &[u8; 8] = b"UFV3\0\0\0\0";
 const UFV1_VERSION: u32 = 1;
 const UFV2_VERSION: u32 = 2;
+const UFV3_VERSION: u32 = 3;
 const UFV1_HEADER_LEN: usize = 36;
 const UFV2_HEADER_LEN: usize = 40;
+const UFV3_HEADER_LEN: usize = 44;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -279,22 +286,38 @@ pub struct SearchResult {
     pub cert: SearchCertificate,
 }
 
-/// Certified `INT8-block32-asym` + 1-scalar `L2-whole` exact Top-k vector index.
+/// Certified `INT8-block32-asym` vertical micro-block (`UFV3`) + two-sided `L2` exact Top-k
+/// vector index.
 pub struct VerifiedIndex {
     logical_dim: usize,
     padded_dim: usize,
     n_blocks: usize,
     n_docs: usize,
-    /// Packed quantized codes `[n_docs * padded_dim]`, values in `0..=255`.
-    codes: Vec<u8>,
-    /// Block zero-points `[n_docs * n_blocks]`.
-    zps: Vec<i16>,
-    /// Block steps `[n_docs * n_blocks]`, positive integers (`>= 1`).
-    steps: Vec<u16>,
+    n_tiles: usize,
+    /// Vertically packed shifted `i8` codes (`c_u8 ^ 0x80`), `[n_tiles * n_blocks * 512]`.
+    tile_codes: Vec<i8>,
+    /// Vertically packed block zero-points `[n_tiles * n_blocks * TILE_DOCS]`.
+    tile_zps: Vec<i16>,
+    /// Vertically packed block steps `[n_tiles * n_blocks * TILE_DOCS]` (`>= 1`; padding lanes `1`).
+    tile_steps: Vec<u16>,
     /// Whole-vector integer L2 residual norm `ceilsqrt(||d_ref - d_hat||_2^2)` per doc `[n_docs]`.
     r_l2: Vec<u32>,
+    /// Whole-vector integer L2 norm `ceilsqrt(||d_hat||_2^2)` per doc `[n_docs]`.
+    d_hat_l2: Vec<u32>,
     /// Exact reference `i16` vectors (`mmap`, `mmap+delta`, or in-memory).
     exact: ExactStore,
+}
+
+/// Precomputed `i8` + `i16` query state for Stage-1 `SDOT` and Stage-1.5 exact-`q_i16` scoring.
+pub(crate) struct PreparedQuery {
+    pub(crate) q_sums_i16: Vec<i32>,
+    pub(crate) q_i8: Vec<i8>,
+    pub(crate) q_quads: Vec<i32>,
+    pub(crate) q_scales: Vec<i32>,
+    pub(crate) qhat_sums: Vec<i32>,
+    pub(crate) bias_128: Vec<i32>,
+    pub(crate) q_l2: u64,
+    pub(crate) q_res_l2: u64,
 }
 
 /// Maintain a small descending top-`cap` buffer of `i64` values (matches Lean `insertTopDesc`).
@@ -315,6 +338,137 @@ fn insert_top_desc(buf: &mut Vec<i64>, cap: usize, v: i64) {
 fn merge_top_desc(dst: &mut Vec<i64>, src: &[i64], cap: usize) {
     for &v in src {
         insert_top_desc(dst, cap, v);
+    }
+}
+
+pub(crate) struct StreamingPartition {
+    pub(crate) sure_winners: Vec<(usize, i64)>,
+    pub(crate) boundary: Vec<usize>,
+    pub(crate) tau: i64,
+    pub(crate) sigma: i64,
+    pub(crate) pruned_count: usize,
+}
+
+pub(crate) struct StreamingTopK {
+    eff_k: usize,
+    allow_prune: bool,
+    top_lo: Vec<i64>,
+    top_hi: Vec<i64>,
+    min_lo: i64,
+    running_cutoff: i64,
+    survivors: Vec<(usize, i64, u64)>,
+}
+
+impl StreamingTopK {
+    #[inline]
+    pub(crate) fn new(eff_k: usize, total_m: usize) -> Self {
+        Self {
+            eff_k,
+            allow_prune: total_m > eff_k,
+            top_lo: Vec::with_capacity(eff_k),
+            top_hi: Vec::with_capacity(eff_k + 1),
+            min_lo: i64::MAX,
+            running_cutoff: i64::MIN,
+            survivors: Vec::with_capacity((eff_k * 8).clamp(64, 1024)),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn push(&mut self, pos: usize, v: i64, e: u64) {
+        let e_i = e as i64;
+        let lo = v - e_i;
+        let hi = v + e_i;
+        if hi < self.running_cutoff {
+            return;
+        }
+        if lo < self.min_lo {
+            self.min_lo = lo;
+        }
+        let mut updated = false;
+        if self.top_lo.len() < self.eff_k || lo > *self.top_lo.last().unwrap() {
+            insert_top_desc(&mut self.top_lo, self.eff_k, lo);
+            updated = true;
+        }
+        if self.top_hi.len() < self.eff_k + 1 || hi > *self.top_hi.last().unwrap() {
+            insert_top_desc(&mut self.top_hi, self.eff_k + 1, hi);
+            updated = true;
+        }
+        if updated
+            && self.allow_prune
+            && self.top_lo.len() == self.eff_k
+            && self.top_hi.len() == self.eff_k + 1
+        {
+            self.running_cutoff = (*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap());
+        }
+        self.survivors.push((pos, v, e));
+    }
+
+    #[inline]
+    pub(crate) fn merge(&mut self, other: Self) {
+        merge_top_desc(&mut self.top_lo, &other.top_lo, self.eff_k);
+        merge_top_desc(&mut self.top_hi, &other.top_hi, self.eff_k + 1);
+        if other.min_lo < self.min_lo {
+            self.min_lo = other.min_lo;
+        }
+        if self.allow_prune
+            && self.top_lo.len() == self.eff_k
+            && self.top_hi.len() == self.eff_k + 1
+        {
+            self.running_cutoff = (*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap());
+        }
+        let cutoff = self.running_cutoff;
+        self.survivors.retain(|&(_, v, e)| v + e as i64 >= cutoff);
+        self.survivors.extend(
+            other
+                .survivors
+                .into_iter()
+                .filter(|&(_, v, e)| v + e as i64 >= cutoff),
+        );
+    }
+
+    #[inline]
+    pub(crate) fn finalize(self, total_m: usize) -> StreamingPartition {
+        let tau = *self.top_lo.last().unwrap_or(&0);
+        let sigma = if total_m <= self.eff_k {
+            self.min_lo - 1
+        } else {
+            *self.top_hi.last().unwrap_or(&0)
+        };
+
+        let mut count_lo_ge = 0usize;
+        let mut count_hi_gt = 0usize;
+        for &(_, v, e) in &self.survivors {
+            let e_i = e as i64;
+            if v - e_i >= tau {
+                count_lo_ge += 1;
+            }
+            if v + e_i > sigma {
+                count_hi_gt += 1;
+            }
+        }
+        let use_tau = count_lo_ge >= self.eff_k;
+        let use_sigma = count_hi_gt <= self.eff_k;
+
+        let mut sure_winners = Vec::with_capacity(self.eff_k);
+        let mut boundary = Vec::new();
+        for &(pos, v, e) in &self.survivors {
+            let e_i = e as i64;
+            let lo = v - e_i;
+            let hi = v + e_i;
+            if use_sigma && lo > sigma {
+                sure_winners.push((pos, v));
+            } else if !(use_tau && hi < tau) {
+                boundary.push(pos);
+            }
+        }
+        let pruned_count = total_m - sure_winners.len() - boundary.len();
+        StreamingPartition {
+            sure_winners,
+            boundary,
+            tau,
+            sigma,
+            pruned_count,
+        }
     }
 }
 
@@ -408,15 +562,16 @@ pub fn partition_with_thresholds(
     }
 }
 
-/// Quantize one exact `i16` document vector into `INT8-block32-asym` + 1-scalar `L2-whole`.
+/// Quantize one exact `i16` document vector into `INT8-block32-asym` + `(r_l2, d_hat_l2)`.
 fn quantize_doc_i16(
     doc: &[i16],
     n_blocks: usize,
     codes_out: &mut [u8],
     zps_out: &mut [i16],
     steps_out: &mut [u16],
-) -> u32 {
+) -> (u32, u32) {
     let mut res_sq_sum: u64 = 0;
+    let mut d_hat_sq_sum: u64 = 0;
     for b in 0..n_blocks {
         let off = b * BLOCK_SIZE;
         let blk = &doc[off..off + BLOCK_SIZE];
@@ -447,9 +602,90 @@ fn quantize_doc_i16(
             let recon = zp + dq * step;
             let r = (x - recon) as i64;
             res_sq_sum += (r * r) as u64;
+            let rh = recon as i64;
+            d_hat_sq_sum += (rh * rh) as u64;
         }
     }
-    ceilsqrt_u64(res_sq_sum) as u32
+    (
+        ceilsqrt_u64(res_sq_sum) as u32,
+        ceilsqrt_u64(d_hat_sq_sum) as u32,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn write_doc_to_tile(
+    tile_codes: &mut [i8],
+    tile_zps: &mut [i16],
+    tile_steps: &mut [u16],
+    n_blocks: usize,
+    tile: usize,
+    lane: usize,
+    codes_u8: &[u8],
+    zps: &[i16],
+    steps: &[u16],
+) {
+    for b in 0..n_blocks {
+        let meta_idx = (tile * n_blocks + b) * TILE_DOCS + lane;
+        tile_zps[meta_idx] = zps[b];
+        tile_steps[meta_idx] = steps[b];
+        let blk_off = b * BLOCK_SIZE;
+        for g in 0..QUADS_PER_BLOCK {
+            let c_off = tile_code_offset(tile, n_blocks, b, lane, g);
+            let q_off = blk_off + g * 4;
+            for k in 0..4 {
+                tile_codes[c_off + k] = (codes_u8[q_off + k] ^ 0x80) as i8;
+            }
+        }
+    }
+}
+
+fn pack_horizontal_to_tiles(
+    n_docs: usize,
+    padded_dim: usize,
+    n_blocks: usize,
+    codes_u8: &[u8],
+    zps: &[i16],
+    steps: &[u16],
+) -> (usize, Vec<i8>, Vec<i16>, Vec<u16>, Vec<u32>) {
+    let n_tiles = n_docs.div_ceil(TILE_DOCS);
+    let mut tile_codes = vec![0i8; n_tiles * n_blocks * TILE_BLOCK_BYTES];
+    let mut tile_zps = vec![0i16; n_tiles * n_blocks * TILE_DOCS];
+    let mut tile_steps = vec![1u16; n_tiles * n_blocks * TILE_DOCS];
+    let mut d_hat_l2 = vec![0u32; n_docs];
+
+    for (doc_idx, dhat_out) in d_hat_l2.iter_mut().enumerate() {
+        let code_base = doc_idx * padded_dim;
+        let blk_base = doc_idx * n_blocks;
+        let doc_codes = &codes_u8[code_base..code_base + padded_dim];
+        let doc_zps = &zps[blk_base..blk_base + n_blocks];
+        let doc_steps = &steps[blk_base..blk_base + n_blocks];
+
+        let mut d_hat_sq_sum: u64 = 0;
+        for b in 0..n_blocks {
+            let zp = doc_zps[b] as i64;
+            let step = doc_steps[b] as i64;
+            let blk = &doc_codes[b * BLOCK_SIZE..(b + 1) * BLOCK_SIZE];
+            for &c in blk {
+                let recon = zp + step * (c as i64);
+                d_hat_sq_sum += (recon * recon) as u64;
+            }
+        }
+        *dhat_out = ceilsqrt_u64(d_hat_sq_sum) as u32;
+        write_doc_to_tile(
+            &mut tile_codes,
+            &mut tile_zps,
+            &mut tile_steps,
+            n_blocks,
+            doc_idx / TILE_DOCS,
+            doc_idx % TILE_DOCS,
+            doc_codes,
+            doc_zps,
+            doc_steps,
+        );
+    }
+
+    (n_tiles, tile_codes, tile_zps, tile_steps, d_hat_l2)
 }
 
 fn create_parent_dir(path: &Path) -> Result<()> {
@@ -480,19 +716,19 @@ struct UfvLayout {
     expected_exact_bytes: usize,
 }
 
-fn checked_ufv_layout(header_len: usize, n_docs_u64: u64, padded_dim: usize) -> Result<UfvLayout> {
-    let n_blocks = padded_dim / BLOCK_SIZE;
+fn checked_n_docs(n_docs_u64: u64, padded_dim: usize) -> Result<usize> {
     let max_docs = (usize::MAX / (padded_dim * 2)).min((u64::MAX as usize) / padded_dim.max(1));
-    let Ok(n_docs) = usize::try_from(n_docs_u64) else {
-        return Err(UltrafineError::CorruptIndex(
-            "n_docs overflows usize".to_string(),
-        ));
-    };
-    if n_docs > max_docs {
+    if n_docs_u64 > max_docs as u64 {
         return Err(UltrafineError::CorruptIndex(
             "index size overflow".to_string(),
         ));
     }
+    Ok(n_docs_u64 as usize)
+}
+
+fn checked_ufv_layout(header_len: usize, n_docs_u64: u64, padded_dim: usize) -> Result<UfvLayout> {
+    let n_blocks = padded_dim / BLOCK_SIZE;
+    let n_docs = checked_n_docs(n_docs_u64, padded_dim)?;
     let codes_bytes = n_docs * padded_dim;
     let blk_elems = n_docs * n_blocks;
     let zps_bytes = blk_elems * 2;
@@ -513,6 +749,53 @@ fn checked_ufv_layout(header_len: usize, n_docs_u64: u64, padded_dim: usize) -> 
     })
 }
 
+struct CompactedTiles {
+    n_tiles: usize,
+    tile_codes: Vec<i8>,
+    tile_zps: Vec<i16>,
+    tile_steps: Vec<u16>,
+    r_l2: Vec<u32>,
+    d_hat_l2: Vec<u32>,
+}
+
+struct Ufv3Layout {
+    n_docs: usize,
+    n_blocks: usize,
+    n_tiles: usize,
+    tile_codes_bytes: usize,
+    tile_meta_elems: usize,
+    tile_meta_bytes: usize,
+    r_bytes: usize,
+    expected_ufv_len: u64,
+    expected_exact_bytes: usize,
+}
+
+fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout> {
+    let n_blocks = padded_dim / BLOCK_SIZE;
+    let n_docs = checked_n_docs(n_docs_u64, padded_dim)?;
+    let n_tiles = n_docs.div_ceil(TILE_DOCS);
+    let tile_codes_bytes = n_tiles * n_blocks * TILE_BLOCK_BYTES;
+    let tile_meta_elems = n_tiles * n_blocks * TILE_DOCS;
+    let tile_meta_bytes = tile_meta_elems * 2;
+    let r_bytes = n_docs * 4;
+    let expected_ufv_len = (UFV3_HEADER_LEN as u64)
+        + tile_codes_bytes as u64
+        + (tile_meta_bytes as u64) * 2
+        + (r_bytes as u64) * 2;
+    let expected_exact_bytes = n_docs * padded_dim * 2;
+    Ok(Ufv3Layout {
+        n_docs,
+        n_blocks,
+        n_tiles,
+        tile_codes_bytes,
+        tile_meta_elems,
+        tile_meta_bytes,
+        r_bytes,
+        expected_ufv_len,
+        expected_exact_bytes,
+    })
+}
+
 impl VerifiedIndex {
     /// Create an empty index for `logical_dim >= 1`.
     pub fn empty(logical_dim: usize) -> Result<Self> {
@@ -523,10 +806,12 @@ impl VerifiedIndex {
             padded_dim,
             n_blocks,
             n_docs: 0,
-            codes: Vec::new(),
-            zps: Vec::new(),
-            steps: Vec::new(),
+            n_tiles: 0,
+            tile_codes: Vec::new(),
+            tile_zps: Vec::new(),
+            tile_steps: Vec::new(),
             r_l2: Vec::new(),
+            d_hat_l2: Vec::new(),
             exact: ExactStore::Memory(Vec::new()),
         })
     }
@@ -564,32 +849,51 @@ impl VerifiedIndex {
     ) -> Result<Self> {
         let n_docs = padded_exact.len() / padded_dim;
         let n_blocks = padded_dim / BLOCK_SIZE;
+        let n_tiles = n_docs.div_ceil(TILE_DOCS);
 
-        let mut codes = vec![0u8; n_docs * padded_dim];
-        let mut zps = vec![0i16; n_docs * n_blocks];
-        let mut steps = vec![0u16; n_docs * n_blocks];
+        let mut tile_codes = vec![0i8; n_tiles * n_blocks * TILE_BLOCK_BYTES];
+        let mut tile_zps = vec![0i16; n_tiles * n_blocks * TILE_DOCS];
+        let mut tile_steps = vec![1u16; n_tiles * n_blocks * TILE_DOCS];
         let mut r_l2 = vec![0u32; n_docs];
+        let mut d_hat_l2 = vec![0u32; n_docs];
 
-        codes
-            .par_chunks_mut(padded_dim)
-            .zip(zps.par_chunks_mut(n_blocks))
-            .zip(steps.par_chunks_mut(n_blocks))
-            .zip(r_l2.par_iter_mut())
-            .enumerate()
-            .for_each(|(i, (((c_out, z_out), s_out), r_out))| {
-                let doc = &padded_exact[i * padded_dim..(i + 1) * padded_dim];
-                *r_out = quantize_doc_i16(doc, n_blocks, c_out, z_out, s_out);
-            });
+        if n_docs > 0 {
+            let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
+            let tile_meta_stride = n_blocks * TILE_DOCS;
+            tile_codes
+                .par_chunks_mut(tile_code_stride)
+                .zip(tile_zps.par_chunks_mut(tile_meta_stride))
+                .zip(tile_steps.par_chunks_mut(tile_meta_stride))
+                .zip(r_l2.par_chunks_mut(TILE_DOCS))
+                .zip(d_hat_l2.par_chunks_mut(TILE_DOCS))
+                .zip(padded_exact.par_chunks(TILE_DOCS * padded_dim))
+                .for_each(|(((((tc, tz), ts), r_out), dh_out), docs_chunk)| {
+                    let lane_count = r_out.len();
+                    let mut c_u8 = vec![0u8; padded_dim];
+                    let mut z_loc = vec![0i16; n_blocks];
+                    let mut s_loc = vec![0u16; n_blocks];
+                    for lane in 0..lane_count {
+                        let doc = &docs_chunk[lane * padded_dim..(lane + 1) * padded_dim];
+                        let (r, dh) =
+                            quantize_doc_i16(doc, n_blocks, &mut c_u8, &mut z_loc, &mut s_loc);
+                        r_out[lane] = r;
+                        dh_out[lane] = dh;
+                        write_doc_to_tile(tc, tz, ts, n_blocks, 0, lane, &c_u8, &z_loc, &s_loc);
+                    }
+                });
+        }
 
         Ok(Self {
             logical_dim,
             padded_dim,
             n_blocks,
             n_docs,
-            codes,
-            zps,
-            steps,
+            n_tiles,
+            tile_codes,
+            tile_zps,
+            tile_steps,
             r_l2,
+            d_hat_l2,
             exact: ExactStore::Memory(padded_exact),
         })
     }
@@ -649,6 +953,7 @@ impl VerifiedIndex {
         validate_finite_f32(docs_f32)?;
         let n_docs = docs_f32.len() / logical_dim;
         let n_blocks = padded_dim / BLOCK_SIZE;
+        let n_tiles = n_docs.div_ceil(TILE_DOCS);
 
         if n_docs == 0 {
             create_parent_dir(exact_path)?;
@@ -661,10 +966,13 @@ impl VerifiedIndex {
             return Self::empty(logical_dim);
         }
 
-        let mut codes = vec![0u8; n_docs * padded_dim];
-        let mut zps = vec![0i16; n_docs * n_blocks];
-        let mut steps = vec![0u16; n_docs * n_blocks];
+        let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
+        let tile_meta_stride = n_blocks * TILE_DOCS;
+        let mut tile_codes = vec![0i8; n_tiles * tile_code_stride];
+        let mut tile_zps = vec![0i16; n_tiles * tile_meta_stride];
+        let mut tile_steps = vec![1u16; n_tiles * tile_meta_stride];
         let mut r_l2 = vec![0u32; n_docs];
+        let mut d_hat_l2 = vec![0u32; n_docs];
 
         create_parent_dir(exact_path)?;
         let file = OpenOptions::new()
@@ -674,7 +982,7 @@ impl VerifiedIndex {
             .open(exact_path)?;
         let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
 
-        const CHUNK_DOCS: usize = 4096;
+        const CHUNK_DOCS: usize = 4096; // Exact multiple of TILE_DOCS (256 * 16)
         let mut chunk_i16: Vec<i16> = vec![0i16; CHUNK_DOCS * padded_dim];
         let mut chunk_bytes: Vec<u8> = vec![0u8; CHUNK_DOCS * padded_dim * 2];
 
@@ -683,20 +991,41 @@ impl VerifiedIndex {
             let count = (n_docs - offset).min(CHUNK_DOCS);
             let f32_slice = &docs_f32[offset * logical_dim..(offset + count) * logical_dim];
             let i16_slice = &mut chunk_i16[..count * padded_dim];
+            let tile_start = offset / TILE_DOCS;
+            let tile_end = tile_start + count.div_ceil(TILE_DOCS);
 
             i16_slice
-                .par_chunks_mut(padded_dim)
-                .zip(f32_slice.par_chunks(logical_dim))
+                .par_chunks_mut(TILE_DOCS * padded_dim)
+                .zip(f32_slice.par_chunks(TILE_DOCS * logical_dim))
                 .zip(
-                    codes[offset * padded_dim..(offset + count) * padded_dim]
-                        .par_chunks_mut(padded_dim),
+                    tile_codes[tile_start * tile_code_stride..tile_end * tile_code_stride]
+                        .par_chunks_mut(tile_code_stride),
                 )
-                .zip(zps[offset * n_blocks..(offset + count) * n_blocks].par_chunks_mut(n_blocks))
-                .zip(steps[offset * n_blocks..(offset + count) * n_blocks].par_chunks_mut(n_blocks))
-                .zip(r_l2[offset..offset + count].par_iter_mut())
-                .for_each(|(((((doc_i16, doc_f32), c_out), z_out), s_out), r_out)| {
-                    let _ = quantize_f32_to_i16_padded(doc_f32, doc_i16);
-                    *r_out = quantize_doc_i16(doc_i16, n_blocks, c_out, z_out, s_out);
+                .zip(
+                    tile_zps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
+                        .par_chunks_mut(tile_meta_stride),
+                )
+                .zip(
+                    tile_steps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
+                        .par_chunks_mut(tile_meta_stride),
+                )
+                .zip(r_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
+                .zip(d_hat_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
+                .for_each(|((((((i16_blk, f32_blk), tc), tz), ts), r_out), dh_out)| {
+                    let lane_count = r_out.len();
+                    let mut c_u8 = vec![0u8; padded_dim];
+                    let mut z_loc = vec![0i16; n_blocks];
+                    let mut s_loc = vec![0u16; n_blocks];
+                    for lane in 0..lane_count {
+                        let doc_i16 = &mut i16_blk[lane * padded_dim..(lane + 1) * padded_dim];
+                        let doc_f32 = &f32_blk[lane * logical_dim..(lane + 1) * logical_dim];
+                        let _ = quantize_f32_to_i16_padded(doc_f32, doc_i16);
+                        let (r, dh) =
+                            quantize_doc_i16(doc_i16, n_blocks, &mut c_u8, &mut z_loc, &mut s_loc);
+                        r_out[lane] = r;
+                        dh_out[lane] = dh;
+                        write_doc_to_tile(tc, tz, ts, n_blocks, 0, lane, &c_u8, &z_loc, &s_loc);
+                    }
                 });
 
             let bytes_out = &mut chunk_bytes[..count * padded_dim * 2];
@@ -721,10 +1050,12 @@ impl VerifiedIndex {
             padded_dim,
             n_blocks,
             n_docs,
-            codes,
-            zps,
-            steps,
+            n_tiles,
+            tile_codes,
+            tile_zps,
+            tile_steps,
             r_l2,
+            d_hat_l2,
             exact: ExactStore::Mmap {
                 mmap,
                 path: exact_path.to_path_buf(),
@@ -736,20 +1067,37 @@ impl VerifiedIndex {
     pub(crate) fn push_i16_padded(&mut self, padded_doc: &[i16]) -> usize {
         debug_assert_eq!(padded_doc.len(), self.padded_dim);
         let slot = self.n_docs;
-        let old_code_len = self.codes.len();
-        self.codes.resize(old_code_len + self.padded_dim, 0);
-        let old_blk_len = self.zps.len();
-        self.zps.resize(old_blk_len + self.n_blocks, 0);
-        self.steps.resize(old_blk_len + self.n_blocks, 0);
+        let tile = slot / TILE_DOCS;
+        let lane = slot % TILE_DOCS;
+        if lane == 0 {
+            let new_tiles = tile + 1;
+            self.tile_codes
+                .resize(new_tiles * self.n_blocks * TILE_BLOCK_BYTES, 0);
+            self.tile_zps
+                .resize(new_tiles * self.n_blocks * TILE_DOCS, 0);
+            self.tile_steps
+                .resize(new_tiles * self.n_blocks * TILE_DOCS, 1);
+            self.n_tiles = new_tiles;
+        }
 
-        let r = quantize_doc_i16(
-            padded_doc,
+        let mut c_u8 = vec![0u8; self.padded_dim];
+        let mut z_loc = vec![0i16; self.n_blocks];
+        let mut s_loc = vec![0u16; self.n_blocks];
+        let (r, dh) =
+            quantize_doc_i16(padded_doc, self.n_blocks, &mut c_u8, &mut z_loc, &mut s_loc);
+        write_doc_to_tile(
+            &mut self.tile_codes,
+            &mut self.tile_zps,
+            &mut self.tile_steps,
             self.n_blocks,
-            &mut self.codes[old_code_len..old_code_len + self.padded_dim],
-            &mut self.zps[old_blk_len..old_blk_len + self.n_blocks],
-            &mut self.steps[old_blk_len..old_blk_len + self.n_blocks],
+            tile,
+            lane,
+            &c_u8,
+            &z_loc,
+            &s_loc,
         );
         self.r_l2.push(r);
+        self.d_hat_l2.push(dh);
 
         match &mut self.exact {
             ExactStore::Memory(buf) => {
@@ -775,19 +1123,20 @@ impl VerifiedIndex {
         slot
     }
 
-    /// Persist the compressed index (`index.ufv` in `UFV2` format) and exact fallback vectors
+    /// Persist the compressed index (`index.ufv` in `UFV3` format) and exact fallback vectors
     /// (`exact_i16.bin`) to `dir` atomically via temp-file + `fs::rename`.
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
-        write_ufv2_file(
+        write_ufv3_file(
             &dir.join("index.ufv"),
             self.logical_dim,
             self.padded_dim,
             self.n_docs,
-            &self.codes,
-            &self.zps,
-            &self.steps,
+            &self.tile_codes,
+            &self.tile_zps,
+            &self.tile_steps,
             &self.r_l2,
+            &self.d_hat_l2,
         )?;
         let exact_path = dir.join("exact_i16.bin");
 
@@ -849,30 +1198,48 @@ impl VerifiedIndex {
         Ok(())
     }
 
-    fn compact_quantized_arrays(
-        &self,
-        live_slots: &[usize],
-    ) -> (Vec<u8>, Vec<i16>, Vec<u16>, Vec<u32>) {
+    fn compact_quantized_arrays(&self, live_slots: &[usize]) -> CompactedTiles {
         let n_live = live_slots.len();
-        let mut codes = Vec::with_capacity(n_live * self.padded_dim);
-        let mut zps = Vec::with_capacity(n_live * self.n_blocks);
-        let mut steps = Vec::with_capacity(n_live * self.n_blocks);
+        let n_tiles = n_live.div_ceil(TILE_DOCS);
+        let mut tile_codes = vec![0i8; n_tiles * self.n_blocks * TILE_BLOCK_BYTES];
+        let mut tile_zps = vec![0i16; n_tiles * self.n_blocks * TILE_DOCS];
+        let mut tile_steps = vec![1u16; n_tiles * self.n_blocks * TILE_DOCS];
         let mut r_l2 = Vec::with_capacity(n_live);
+        let mut d_hat_l2 = Vec::with_capacity(n_live);
 
-        for &slot in live_slots {
-            let c_start = slot * self.padded_dim;
-            codes.extend_from_slice(&self.codes[c_start..c_start + self.padded_dim]);
-            let b_start = slot * self.n_blocks;
-            zps.extend_from_slice(&self.zps[b_start..b_start + self.n_blocks]);
-            steps.extend_from_slice(&self.steps[b_start..b_start + self.n_blocks]);
-            r_l2.push(self.r_l2[slot]);
+        for (new_slot, &old_slot) in live_slots.iter().enumerate() {
+            let old_tile = old_slot / TILE_DOCS;
+            let old_lane = old_slot % TILE_DOCS;
+            let new_tile = new_slot / TILE_DOCS;
+            let new_lane = new_slot % TILE_DOCS;
+            for b in 0..self.n_blocks {
+                let old_meta = (old_tile * self.n_blocks + b) * TILE_DOCS + old_lane;
+                let new_meta = (new_tile * self.n_blocks + b) * TILE_DOCS + new_lane;
+                tile_zps[new_meta] = self.tile_zps[old_meta];
+                tile_steps[new_meta] = self.tile_steps[old_meta];
+                for g in 0..QUADS_PER_BLOCK {
+                    let src_off = tile_code_offset(old_tile, self.n_blocks, b, old_lane, g);
+                    let dst_off = tile_code_offset(new_tile, self.n_blocks, b, new_lane, g);
+                    tile_codes[dst_off..dst_off + 4]
+                        .copy_from_slice(&self.tile_codes[src_off..src_off + 4]);
+                }
+            }
+            r_l2.push(self.r_l2[old_slot]);
+            d_hat_l2.push(self.d_hat_l2[old_slot]);
         }
-        (codes, zps, steps, r_l2)
+        CompactedTiles {
+            n_tiles,
+            tile_codes,
+            tile_zps,
+            tile_steps,
+            r_l2,
+            d_hat_l2,
+        }
     }
 
     /// Compact live slots into a new in-memory `VerifiedIndex` without re-quantizing.
     pub fn compact_in_memory(&self, live_slots: &[usize]) -> Result<Self> {
-        let (codes, zps, steps, r_l2) = self.compact_quantized_arrays(live_slots);
+        let c = self.compact_quantized_arrays(live_slots);
         let mut exact_buf = Vec::with_capacity(live_slots.len() * self.padded_dim);
         let mut scratch = vec![0i16; self.padded_dim];
         for &slot in live_slots {
@@ -884,10 +1251,12 @@ impl VerifiedIndex {
             padded_dim: self.padded_dim,
             n_blocks: self.n_blocks,
             n_docs: live_slots.len(),
-            codes,
-            zps,
-            steps,
-            r_l2,
+            n_tiles: c.n_tiles,
+            tile_codes: c.tile_codes,
+            tile_zps: c.tile_zps,
+            tile_steps: c.tile_steps,
+            r_l2: c.r_l2,
+            d_hat_l2: c.d_hat_l2,
             exact: ExactStore::Memory(exact_buf),
         })
     }
@@ -902,16 +1271,17 @@ impl VerifiedIndex {
     ) -> Result<Self> {
         fs::create_dir_all(out_dir)?;
         let n_live = live_slots.len();
-        let (codes, zps, steps, r_l2) = self.compact_quantized_arrays(live_slots);
-        write_ufv2_file(
+        let c = self.compact_quantized_arrays(live_slots);
+        write_ufv3_file(
             &out_dir.join("index.ufv"),
             self.logical_dim,
             self.padded_dim,
             n_live,
-            &codes,
-            &zps,
-            &steps,
-            &r_l2,
+            &c.tile_codes,
+            &c.tile_zps,
+            &c.tile_steps,
+            &c.r_l2,
+            &c.d_hat_l2,
         )?;
 
         let exact_path = out_dir.join("exact_i16.bin");
@@ -946,16 +1316,18 @@ impl VerifiedIndex {
             padded_dim: self.padded_dim,
             n_blocks: self.n_blocks,
             n_docs: n_live,
-            codes,
-            zps,
-            steps,
-            r_l2,
+            n_tiles: c.n_tiles,
+            tile_codes: c.tile_codes,
+            tile_zps: c.tile_zps,
+            tile_steps: c.tile_steps,
+            r_l2: c.r_l2,
+            d_hat_l2: c.d_hat_l2,
             exact,
         })
     }
 
-    /// Load a persisted index from `dir` (`index.ufv` + `exact_i16.bin`) supporting both `UFV1` and
-    /// `UFV2` with strict header and body validation.
+    /// Load a persisted index from `dir` (`index.ufv` + `exact_i16.bin`) supporting `UFV1`,
+    /// `UFV2`, and `UFV3` with strict header and body validation.
     pub fn load(dir: &Path, use_mmap: bool) -> Result<Self> {
         let ufv_path = dir.join("index.ufv");
         let exact_path = dir.join("exact_i16.bin");
@@ -971,6 +1343,127 @@ impl VerifiedIndex {
         let mut reader = BufReader::with_capacity(4 * 1024 * 1024, ufv_file);
         let mut magic = [0u8; 8];
         reader.read_exact(&mut magic)?;
+
+        if &magic == UFV3_MAGIC {
+            if ufv_len < UFV3_HEADER_LEN as u64 {
+                return Err(UltrafineError::CorruptIndex(
+                    "index.ufv truncated UFV3 header".to_string(),
+                ));
+            }
+            let mut rest = [0u8; UFV3_HEADER_LEN - 8];
+            reader.read_exact(&mut rest)?;
+            let version = u32::from_le_bytes(rest[0..4].try_into().unwrap());
+            if version != UFV3_VERSION {
+                return Err(UltrafineError::CorruptIndex(format!(
+                    "unsupported UFV3 version {version}"
+                )));
+            }
+            let logical_dim = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as usize;
+            let padded_dim = u32::from_le_bytes(rest[8..12].try_into().unwrap()) as usize;
+            let n_docs_u64 = u64::from_le_bytes(rest[12..20].try_into().unwrap());
+            let block_size = u32::from_le_bytes(rest[20..24].try_into().unwrap()) as usize;
+            let tile_docs = u32::from_le_bytes(rest[24..28].try_into().unwrap()) as usize;
+            let s_ref = i64::from_le_bytes(rest[28..36].try_into().unwrap());
+            if logical_dim == 0 || padded_dim != logical_dim.next_multiple_of(BLOCK_SIZE) {
+                return Err(UltrafineError::CorruptIndex(format!(
+                    "invalid UFV3 dims logical={logical_dim}, padded={padded_dim}"
+                )));
+            }
+            if block_size != BLOCK_SIZE {
+                return Err(UltrafineError::CorruptIndex(format!(
+                    "block_size mismatch: got {block_size}, expected {BLOCK_SIZE}"
+                )));
+            }
+            if tile_docs != TILE_DOCS {
+                return Err(UltrafineError::CorruptIndex(format!(
+                    "tile_docs mismatch: got {tile_docs}, expected {TILE_DOCS}"
+                )));
+            }
+            if s_ref != S_REF {
+                return Err(UltrafineError::CorruptIndex(format!(
+                    "S_REF mismatch: got {s_ref}, expected {S_REF}"
+                )));
+            }
+
+            let layout = checked_ufv3_layout(n_docs_u64, padded_dim)?;
+            if ufv_len != layout.expected_ufv_len {
+                return Err(UltrafineError::CorruptIndex(format!(
+                    "index.ufv size mismatch: got {ufv_len}, expected {}",
+                    layout.expected_ufv_len
+                )));
+            }
+
+            let mut tile_codes = vec![0i8; layout.tile_codes_bytes];
+            // SAFETY: `i8` and `u8` have identical layout (size 1, alignment 1).
+            let raw_codes = unsafe {
+                std::slice::from_raw_parts_mut(
+                    tile_codes.as_mut_ptr().cast::<u8>(),
+                    layout.tile_codes_bytes,
+                )
+            };
+            reader.read_exact(raw_codes)?;
+
+            let mut raw_zps = vec![0u8; layout.tile_meta_bytes];
+            reader.read_exact(&mut raw_zps)?;
+            let tile_zps: Vec<i16> = raw_zps
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes(*c))
+                .collect();
+
+            let mut raw_steps = vec![0u8; layout.tile_meta_bytes];
+            reader.read_exact(&mut raw_steps)?;
+            let mut tile_steps = Vec::with_capacity(layout.tile_meta_elems);
+            for c in raw_steps.as_chunks::<2>().0 {
+                let s = u16::from_le_bytes(*c);
+                if s == 0 {
+                    return Err(UltrafineError::CorruptIndex(
+                        "invalid zero step in index.ufv".to_string(),
+                    ));
+                }
+                tile_steps.push(s);
+            }
+
+            let mut raw_r = vec![0u8; layout.r_bytes];
+            reader.read_exact(&mut raw_r)?;
+            let r_l2: Vec<u32> = raw_r
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c))
+                .collect();
+
+            let mut raw_dh = vec![0u8; layout.r_bytes];
+            reader.read_exact(&mut raw_dh)?;
+            let d_hat_l2: Vec<u32> = raw_dh
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c))
+                .collect();
+
+            let exact = open_exact_file(
+                exact_path,
+                layout.n_docs,
+                layout.expected_exact_bytes,
+                use_mmap,
+            )?;
+
+            return Ok(Self {
+                logical_dim,
+                padded_dim,
+                n_blocks: layout.n_blocks,
+                n_docs: layout.n_docs,
+                n_tiles: layout.n_tiles,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                r_l2,
+                d_hat_l2,
+                exact,
+            });
+        }
 
         let (header_len, logical_dim, padded_dim, n_docs_u64, block_size, s_ref) =
             if &magic == UFV1_MAGIC {
@@ -1078,6 +1571,8 @@ impl VerifiedIndex {
 
         let n_docs = layout.n_docs;
         let n_blocks = layout.n_blocks;
+        let (n_tiles, tile_codes, tile_zps, tile_steps, d_hat_l2) =
+            pack_horizontal_to_tiles(n_docs, padded_dim, n_blocks, &codes, &zps, &steps);
         let exact = open_exact_file(exact_path, n_docs, layout.expected_exact_bytes, use_mmap)?;
 
         Ok(Self {
@@ -1085,10 +1580,12 @@ impl VerifiedIndex {
             padded_dim,
             n_blocks,
             n_docs,
-            codes,
-            zps,
-            steps,
+            n_tiles,
+            tile_codes,
+            tile_zps,
+            tile_steps,
             r_l2,
+            d_hat_l2,
             exact,
         })
     }
@@ -1113,10 +1610,14 @@ impl VerifiedIndex {
         self.n_docs == 0
     }
 
-    /// Resident RAM bytes used by the compressed quantized index (`codes + zps + steps + r_l2`).
+    /// Resident RAM bytes used by the compressed quantized index (`tile_codes + tile_zps + tile_steps + r_l2 + d_hat_l2`).
     #[must_use]
     pub fn quantized_ram_bytes(&self) -> usize {
-        self.codes.len() + self.zps.len() * 2 + self.steps.len() * 2 + self.r_l2.len() * 4
+        self.tile_codes.len()
+            + self.tile_zps.len() * 2
+            + self.tile_steps.len() * 2
+            + self.r_l2.len() * 4
+            + self.d_hat_l2.len() * 4
     }
 
     /// Size of the exact `i16` fallback store (on disk if `mmap`, in RAM if `Memory`).
@@ -1224,71 +1725,113 @@ impl VerifiedIndex {
         Ok(q_i16)
     }
 
-    /// Compute the exact `(val, err)` tracked score for document `doc_idx` against a prepared padded query.
-    #[inline(always)]
-    pub(crate) fn score_doc_tracked(
+    /// Compute the exact-`q_i16` `(val, err)` tracked score for `doc_idx` in `UFV3` tiles.
+    #[inline]
+    pub(crate) fn score_doc_i16_tracked(
         &self,
         doc_idx: usize,
         q_padded: &[i16],
-        q_sums: &[i32],
-        q_l2: u64,
+        prepared: &PreparedQuery,
     ) -> (i64, u64) {
-        let code_base = doc_idx * self.padded_dim;
-        let blk_base = doc_idx * self.n_blocks;
-        let val = score_doc_blocks(
+        let tile = doc_idx / TILE_DOCS;
+        let lane = doc_idx % TILE_DOCS;
+        let code_stride = self.n_blocks * TILE_BLOCK_BYTES;
+        let meta_stride = self.n_blocks * TILE_DOCS;
+        let tc = &self.tile_codes[tile * code_stride..(tile + 1) * code_stride];
+        let tz = &self.tile_zps[tile * meta_stride..(tile + 1) * meta_stride];
+        let ts = &self.tile_steps[tile * meta_stride..(tile + 1) * meta_stride];
+        let val = score_doc_in_tile_i16(
+            self.n_blocks,
+            tc,
+            tz,
+            ts,
+            lane,
             q_padded,
-            &self.codes[code_base..code_base + self.padded_dim],
-            &self.zps[blk_base..blk_base + self.n_blocks],
-            &self.steps[blk_base..blk_base + self.n_blocks],
-            q_sums,
+            &prepared.q_sums_i16,
         );
-        let err = q_l2 * (self.r_l2[doc_idx] as u64);
+        let err = prepared.q_l2 * (self.r_l2[doc_idx] as u64);
         (val, err)
     }
 
     #[allow(clippy::too_many_arguments)]
     #[inline]
-    pub(crate) fn score_docs_tracked_into<F>(
+    pub(crate) fn score_candidates_into(
         &self,
         tier: SimdTier,
+        prepared: &PreparedQuery,
+        allowed_ids: Option<&[usize]>,
         base: usize,
         count: usize,
-        q_padded: &[i16],
-        q_sums: &[i32],
-        q_l2: u64,
-        doc_at: &F,
         out: &mut [(i64, u64)],
-    ) where
-        F: Fn(usize) -> usize,
-    {
-        score_docs_tracked_with_tier(
-            tier,
-            base,
-            count,
-            self.padded_dim,
-            self.n_blocks,
-            &self.codes,
-            &self.zps,
-            &self.steps,
-            &self.r_l2,
-            q_padded,
-            q_sums,
-            q_l2,
-            doc_at,
-            out,
-        );
+    ) {
+        match allowed_ids {
+            None => {
+                debug_assert!(base.is_multiple_of(TILE_DOCS));
+                let start_tile = base / TILE_DOCS;
+                let n_tiles = count.div_ceil(TILE_DOCS);
+                score_tiles_tracked_with_tier(
+                    tier,
+                    start_tile,
+                    n_tiles,
+                    count,
+                    self.n_blocks,
+                    &self.tile_codes,
+                    &self.tile_zps,
+                    &self.tile_steps,
+                    &self.r_l2,
+                    &self.d_hat_l2,
+                    &prepared.q_i8,
+                    &prepared.q_quads,
+                    &prepared.q_scales,
+                    &prepared.qhat_sums,
+                    &prepared.bias_128,
+                    prepared.q_l2,
+                    prepared.q_res_l2,
+                    out,
+                );
+            }
+            Some(ids) => {
+                score_filtered_tracked_with_tier(
+                    tier,
+                    ids,
+                    base,
+                    count,
+                    self.n_blocks,
+                    &self.tile_codes,
+                    &self.tile_zps,
+                    &self.tile_steps,
+                    &self.r_l2,
+                    &self.d_hat_l2,
+                    &prepared.q_i8,
+                    &prepared.q_quads,
+                    &prepared.q_scales,
+                    &prepared.qhat_sums,
+                    &prepared.bias_128,
+                    prepared.q_l2,
+                    prepared.q_res_l2,
+                    out,
+                );
+            }
+        }
     }
 
-    /// Compute all tracked `(val, err)` scores for an exact `i16` query (used for Lean differential tests).
+    /// Compute all Stage-1 `(val, err)` scores for an exact `i16` query (used for Lean differential tests).
     pub fn tracked_scores_i16(&self, q_i16: &[i16]) -> Result<Vec<(i64, u64)>> {
         let q_padded = self.pad_i16_query(q_i16)?;
-        let (q_sums, q_l2) = self.prepare_query(&q_padded);
-        Ok((0..self.n_docs)
-            .map(|i| self.score_doc_tracked(i, &q_padded, &q_sums, q_l2))
-            .collect())
+        let prepared = self.prepare_query(&q_padded);
+        let mut out = vec![(0i64, 0u64); self.n_docs];
+        self.score_candidates_into(
+            SimdTier::detect(),
+            &prepared,
+            None,
+            0,
+            self.n_docs,
+            &mut out,
+        );
+        Ok(out)
     }
 
-    /// Compute tracked `(val, err)` scores strictly on `allowed_ids` (used for Lean differential tests).
+    /// Compute Stage-1 `(val, err)` scores strictly on `allowed_ids` (used for Lean differential tests).
     pub fn tracked_scores_filtered_i16(
         &self,
         q_i16: &[i16],
@@ -1296,28 +1839,91 @@ impl VerifiedIndex {
     ) -> Result<Vec<(i64, u64)>> {
         let q_padded = self.pad_i16_query(q_i16)?;
         self.validate_allowed_ids(allowed_ids)?;
-        let (q_sums, q_l2) = self.prepare_query(&q_padded);
-        Ok(allowed_ids
-            .iter()
-            .map(|&id| self.score_doc_tracked(id, &q_padded, &q_sums, q_l2))
-            .collect())
+        let prepared = self.prepare_query(&q_padded);
+        let mut out = vec![(0i64, 0u64); allowed_ids.len()];
+        self.score_candidates_into(
+            SimdTier::detect(),
+            &prepared,
+            Some(allowed_ids),
+            0,
+            allowed_ids.len(),
+            &mut out,
+        );
+        Ok(out)
     }
 
     #[inline]
-    pub(crate) fn prepare_query(&self, q_padded: &[i16]) -> (Vec<i32>, u64) {
-        let mut q_sums = vec![0i32; self.n_blocks];
+    pub(crate) fn prepare_query(&self, q_padded: &[i16]) -> PreparedQuery {
+        let mut q_sums_i16 = vec![0i32; self.n_blocks];
+        let mut q_i8 = vec![0i8; self.padded_dim];
+        let mut q_quads = Vec::with_capacity(self.n_blocks * QUADS_PER_BLOCK);
+        let mut q_scales = vec![1i32; self.n_blocks];
+        let mut qhat_sums = vec![0i32; self.n_blocks];
+        let mut bias_128 = vec![0i32; self.n_blocks];
         let mut q_sq: u64 = 0;
-        for (b, slot) in q_sums.iter_mut().enumerate().take(self.n_blocks) {
+        let mut q_res_sq: u64 = 0;
+
+        for b in 0..self.n_blocks {
             let off = b * BLOCK_SIZE;
-            let mut s: i32 = 0;
-            for j in 0..BLOCK_SIZE {
-                let v = q_padded[off + j] as i64;
-                s += v as i32;
-                q_sq += (v * v) as u64;
+            let q_blk = &q_padded[off..off + BLOCK_SIZE];
+            let mut s_i16: i32 = 0;
+            let mut max_abs: i32 = 0;
+            for &v in q_blk {
+                let vi = v as i32;
+                s_i16 += vi;
+                let vl = vi as i64;
+                q_sq += (vl * vl) as u64;
+                let a = vi.abs();
+                if a > max_abs {
+                    max_abs = a;
+                }
             }
-            *slot = s;
+            q_sums_i16[b] = s_i16;
+
+            let q_scale = ((max_abs + 126) / 127).max(1);
+            let half = q_scale / 2;
+            q_scales[b] = q_scale;
+
+            let mut qs_sum: i32 = 0;
+            let qi8_blk = &mut q_i8[off..off + BLOCK_SIZE];
+            for (dst, &v) in qi8_blk.iter_mut().zip(q_blk.iter()) {
+                let x = v as i32;
+                let qs = if x >= 0 {
+                    (x + half) / q_scale
+                } else {
+                    -((-x + half) / q_scale)
+                };
+                debug_assert!((-127..=127).contains(&qs));
+                *dst = qs as i8;
+                qs_sum += qs;
+                let r = (x - qs * q_scale) as i64;
+                q_res_sq += (r * r) as u64;
+            }
+            qhat_sums[b] = q_scale * qs_sum;
+            bias_128[b] = 128 * qs_sum;
+
+            for g in 0..QUADS_PER_BLOCK {
+                let g_off = g * 4;
+                let bytes = [
+                    qi8_blk[g_off] as u8,
+                    qi8_blk[g_off + 1] as u8,
+                    qi8_blk[g_off + 2] as u8,
+                    qi8_blk[g_off + 3] as u8,
+                ];
+                q_quads.push(i32::from_ne_bytes(bytes));
+            }
         }
-        (q_sums, ceilsqrt_u64(q_sq))
+
+        PreparedQuery {
+            q_sums_i16,
+            q_i8,
+            q_quads,
+            q_scales,
+            qhat_sums,
+            bias_128,
+            q_l2: ceilsqrt_u64(q_sq),
+            q_res_l2: ceilsqrt_u64(q_res_sq),
+        }
     }
 
     /// Fast pre-padded search used by `VerifiedStore` when `allowed_ids` are pre-validated slots.
@@ -1330,12 +1936,7 @@ impl VerifiedIndex {
         parallel: bool,
     ) -> SearchResult {
         debug_assert_eq!(q_padded.len(), self.padded_dim);
-        match allowed_ids {
-            Some(ids) => {
-                self.search_indexed_i16(q_padded, ids.len(), k, ordered, parallel, |pos| ids[pos])
-            }
-            None => self.search_indexed_i16(q_padded, self.n_docs, k, ordered, parallel, |pos| pos),
-        }
+        self.search_indexed_i16(q_padded, allowed_ids, k, ordered, parallel)
     }
 
     /// Certified 100%-exact Top-k search from an `f32` query vector.
@@ -1347,7 +1948,7 @@ impl VerifiedIndex {
         parallel: bool,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f32_query(query_f32)?;
-        Ok(self.search_indexed_i16(&q_padded, self.n_docs, k, ordered, parallel, |pos| pos))
+        Ok(self.search_indexed_i16(&q_padded, None, k, ordered, parallel))
     }
 
     /// Certified 100%-exact Top-k search from an `f64` query vector.
@@ -1359,22 +1960,21 @@ impl VerifiedIndex {
         parallel: bool,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f64_query(query_f64)?;
-        Ok(self.search_indexed_i16(&q_padded, self.n_docs, k, ordered, parallel, |pos| pos))
+        Ok(self.search_indexed_i16(&q_padded, None, k, ordered, parallel))
     }
 
     /// Core certified Top-k search shared across full-corpus and subset-filtered scans.
-    fn search_indexed_i16<F>(
+    fn search_indexed_i16(
         &self,
         q_padded: &[i16],
-        m: usize,
+        allowed_ids: Option<&[usize]>,
         k: usize,
         ordered: bool,
         parallel: bool,
-        doc_at: F,
-    ) -> SearchResult
-    where
-        F: Fn(usize) -> usize + Sync,
-    {
+    ) -> SearchResult {
+        let m = allowed_ids.map_or(self.n_docs, <[usize]>::len);
+        let doc_at = |pos: usize| allowed_ids.map_or(pos, |ids| ids[pos]);
+
         if m == 0 || k == 0 {
             return SearchResult {
                 indices: Vec::new(),
@@ -1395,130 +1995,111 @@ impl VerifiedIndex {
         }
 
         let eff_k = k.min(m);
-        let (q_sums, q_l2) = self.prepare_query(q_padded);
+        let prepared = self.prepare_query(q_padded);
         let tier = SimdTier::detect();
-        let mut intervals: Vec<(i64, u64)> = vec![(0i64, 0u64); m];
 
-        let (tau, sigma): (i64, i64) = if parallel && m >= 8192 {
+        let part_acc = if parallel && m >= 8192 {
             let n_threads = rayon::current_num_threads().max(1);
-            let chunk_size = (m / (n_threads * 4)).clamp(1024, 4096);
-            let chunk_tops: Vec<(Vec<i64>, Vec<i64>, i64)> = intervals
-                .par_chunks_mut(chunk_size)
-                .enumerate()
-                .map(|(ci, out_chunk)| {
-                    let base = ci * chunk_size;
-                    self.score_docs_tracked_into(
-                        tier,
-                        base,
-                        out_chunk.len(),
-                        q_padded,
-                        &q_sums,
-                        q_l2,
-                        &doc_at,
-                        out_chunk,
-                    );
-                    let mut t_lo = Vec::with_capacity(eff_k);
-                    let mut t_hi = Vec::with_capacity(eff_k + 1);
-                    let mut m_lo = i64::MAX;
-                    for &(v, e) in out_chunk.iter() {
-                        let e_i = e as i64;
-                        let lo = v - e_i;
-                        let hi = v + e_i;
-                        if lo < m_lo {
-                            m_lo = lo;
+            let chunk_size = ((m / (n_threads * 4)).clamp(1024, 4096)).next_multiple_of(TILE_DOCS);
+            let n_chunks = m.div_ceil(chunk_size);
+            (0..n_chunks)
+                .into_par_iter()
+                .fold(
+                    || StreamingTopK::new(eff_k, m),
+                    |mut acc, ci| {
+                        let chunk_start = ci * chunk_size;
+                        let chunk_end = (chunk_start + chunk_size).min(m);
+                        let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
+                        let mut pos = chunk_start;
+                        while pos < chunk_end {
+                            let count = (chunk_end - pos).min(STREAM_BATCH_DOCS);
+                            self.score_candidates_into(
+                                tier,
+                                &prepared,
+                                allowed_ids,
+                                pos,
+                                count,
+                                &mut batch[..count],
+                            );
+                            for (j, &(v, e)) in batch[..count].iter().enumerate() {
+                                acc.push(pos + j, v, e);
+                            }
+                            pos += count;
                         }
-                        insert_top_desc(&mut t_lo, eff_k, lo);
-                        insert_top_desc(&mut t_hi, eff_k + 1, hi);
-                    }
-                    (t_lo, t_hi, m_lo)
-                })
-                .collect();
-
-            let mut top_lo = Vec::with_capacity(eff_k);
-            let mut top_hi = Vec::with_capacity(eff_k + 1);
-            let mut min_lo = i64::MAX;
-            for (t_lo, t_hi, m_lo) in &chunk_tops {
-                merge_top_desc(&mut top_lo, t_lo, eff_k);
-                merge_top_desc(&mut top_hi, t_hi, eff_k + 1);
-                if *m_lo < min_lo {
-                    min_lo = *m_lo;
-                }
-            }
-            let tau = *top_lo.last().unwrap_or(&0);
-            let sigma = if m <= eff_k {
-                min_lo - 1
-            } else {
-                *top_hi.last().unwrap_or(&0)
-            };
-            (tau, sigma)
+                        acc
+                    },
+                )
+                .reduce(
+                    || StreamingTopK::new(eff_k, m),
+                    |mut a, b| {
+                        a.merge(b);
+                        a
+                    },
+                )
         } else {
-            self.score_docs_tracked_into(
-                tier,
-                0,
-                m,
-                q_padded,
-                &q_sums,
-                q_l2,
-                &doc_at,
-                &mut intervals,
-            );
-            let mut top_lo = Vec::with_capacity(eff_k);
-            let mut top_hi = Vec::with_capacity(eff_k + 1);
-            let mut min_lo = i64::MAX;
-            for &(v, e) in &intervals {
-                let e_i = e as i64;
-                let lo = v - e_i;
-                let hi = v + e_i;
-                if lo < min_lo {
-                    min_lo = lo;
+            let mut acc = StreamingTopK::new(eff_k, m);
+            let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
+            let mut pos = 0usize;
+            while pos < m {
+                let count = (m - pos).min(STREAM_BATCH_DOCS);
+                self.score_candidates_into(
+                    tier,
+                    &prepared,
+                    allowed_ids,
+                    pos,
+                    count,
+                    &mut batch[..count],
+                );
+                for (j, &(v, e)) in batch[..count].iter().enumerate() {
+                    acc.push(pos + j, v, e);
                 }
-                insert_top_desc(&mut top_lo, eff_k, lo);
-                insert_top_desc(&mut top_hi, eff_k + 1, hi);
+                pos += count;
             }
-            let tau = *top_lo.last().unwrap_or(&0);
-            let sigma = if m <= eff_k {
-                min_lo - 1
-            } else {
-                *top_hi.last().unwrap_or(&0)
-            };
-            (tau, sigma)
+            acc
         };
 
-        let mut count_lo_ge = 0usize;
-        let mut count_hi_gt = 0usize;
-        for &(v, e) in &intervals {
-            let e_i = e as i64;
-            if v - e_i >= tau {
-                count_lo_ge += 1;
-            }
-            if v + e_i > sigma {
-                count_hi_gt += 1;
-            }
-        }
-        let use_tau = count_lo_ge >= eff_k;
-        let use_sigma = count_hi_gt <= eff_k;
+        let StreamingPartition {
+            mut sure_winners,
+            mut boundary,
+            mut tau,
+            mut sigma,
+            mut pruned_count,
+        } = part_acc.finalize(m);
 
-        let mut sure_winners_pos: Vec<usize> = Vec::with_capacity(eff_k);
-        let mut boundary_pos: Vec<usize> = Vec::new();
-        let mut pruned_count = 0usize;
-
-        for (pos, &(v, e)) in intervals.iter().enumerate() {
-            let e_i = e as i64;
-            let lo = v - e_i;
-            let hi = v + e_i;
-            if use_sigma && lo > sigma {
-                sure_winners_pos.push(pos);
-            } else if use_tau && hi < tau {
-                pruned_count += 1;
-            } else {
-                boundary_pos.push(pos);
+        // Stage-1.5: In-RAM exact-`q_i16` refinement when Stage-1 `q_i8` leaves > 64 boundary docs.
+        if boundary.len() > STAGE15_REFINE_THRESHOLD {
+            let mut survivors_pos = Vec::with_capacity(sure_winners.len() + boundary.len());
+            for &(pos, _) in &sure_winners {
+                survivors_pos.push(pos);
             }
+            survivors_pos.extend_from_slice(&boundary);
+
+            let mut refined: Vec<(i64, u64)> = Vec::with_capacity(survivors_pos.len());
+            for &pos in &survivors_pos {
+                let doc_idx = doc_at(pos);
+                refined.push(self.score_doc_i16_tracked(doc_idx, q_padded, &prepared));
+            }
+
+            let part2 = certify_topk_scores(eff_k, &refined);
+            sure_winners = part2
+                .sure_winners
+                .into_iter()
+                .map(|ri| (survivors_pos[ri], refined[ri].0))
+                .collect();
+            boundary = part2
+                .boundary
+                .into_iter()
+                .map(|ri| survivors_pos[ri])
+                .collect();
+            pruned_count += part2.pruned_count;
+            tau = part2.tau;
+            sigma = part2.sigma;
         }
 
         let mut exact_reads = 0usize;
 
-        let mut boundary_scored: Vec<(usize, i64)> = Vec::with_capacity(boundary_pos.len());
-        for &pos in &boundary_pos {
+        let mut boundary_scored: Vec<(usize, i64)> = Vec::with_capacity(boundary.len());
+        for &pos in &boundary {
             let doc_idx = doc_at(pos);
             let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
             boundary_scored.push((doc_idx, exact_dot));
@@ -1526,11 +2107,11 @@ impl VerifiedIndex {
         }
         boundary_scored.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let need = eff_k.saturating_sub(sure_winners_pos.len());
+        let need = eff_k.saturating_sub(sure_winners.len());
         let mut final_pairs: Vec<(usize, i64)> = Vec::with_capacity(eff_k);
 
         if ordered {
-            for &pos in &sure_winners_pos {
+            for &(pos, _) in &sure_winners {
                 let doc_idx = doc_at(pos);
                 let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
                 final_pairs.push((doc_idx, exact_dot));
@@ -1541,8 +2122,8 @@ impl VerifiedIndex {
             }
             final_pairs.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         } else {
-            for &pos in &sure_winners_pos {
-                final_pairs.push((doc_at(pos), intervals[pos].0));
+            for &(pos, v) in &sure_winners {
+                final_pairs.push((doc_at(pos), v));
             }
             for &(doc_idx, sc) in boundary_scored.iter().take(need) {
                 final_pairs.push((doc_idx, sc));
@@ -1561,11 +2142,11 @@ impl VerifiedIndex {
         let cert = SearchCertificate {
             k: eff_k,
             total_docs: m,
-            sure_winners_count: sure_winners_pos.len(),
-            boundary_rescore_count: boundary_pos.len(),
+            sure_winners_count: sure_winners.len(),
+            boundary_rescore_count: boundary.len(),
             exact_reads_performed: exact_reads,
             pruned_count,
-            certified_zero_read: boundary_pos.is_empty(),
+            certified_zero_read: boundary.is_empty(),
             tau,
             sigma,
         };
@@ -1587,7 +2168,7 @@ impl VerifiedIndex {
         parallel: bool,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_i16_query(q_i16)?;
-        Ok(self.search_indexed_i16(&q_padded, self.n_docs, k, ordered, parallel, |pos| pos))
+        Ok(self.search_indexed_i16(&q_padded, None, k, ordered, parallel))
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an `f32` query vector.
@@ -1601,11 +2182,7 @@ impl VerifiedIndex {
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f32_query(query_f32)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(
-            self.search_indexed_i16(&q_padded, allowed_ids.len(), k, ordered, parallel, |pos| {
-                allowed_ids[pos]
-            }),
-        )
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, ordered, parallel))
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an `f64` query vector.
@@ -1619,11 +2196,7 @@ impl VerifiedIndex {
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f64_query(query_f64)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(
-            self.search_indexed_i16(&q_padded, allowed_ids.len(), k, ordered, parallel, |pos| {
-                allowed_ids[pos]
-            }),
-        )
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, ordered, parallel))
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an exact `i16` query.
@@ -1637,11 +2210,7 @@ impl VerifiedIndex {
     ) -> Result<SearchResult> {
         let q_padded = self.pad_i16_query(q_i16)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(
-            self.search_indexed_i16(&q_padded, allowed_ids.len(), k, ordered, parallel, |pos| {
-                allowed_ids[pos]
-            }),
-        )
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, ordered, parallel))
     }
 
     /// Certified 100%-exact Top-k search restricted to a boolean mask `[n_docs]`.
@@ -1665,11 +2234,7 @@ impl VerifiedIndex {
             .enumerate()
             .filter_map(|(i, &keep)| if keep { Some(i) } else { None })
             .collect();
-        Ok(
-            self.search_indexed_i16(&q_padded, allowed_ids.len(), k, ordered, parallel, |pos| {
-                allowed_ids[pos]
-            }),
-        )
+        Ok(self.search_indexed_i16(&q_padded, Some(&allowed_ids), k, ordered, parallel))
     }
 
     /// Maximal Marginal Relevance (MMR) search over `fetch_k` exact `i16`-rescored candidates.
@@ -1718,13 +2283,9 @@ impl VerifiedIndex {
         let base_res = match allowed_ids {
             Some(ids) => {
                 self.validate_allowed_ids(ids)?;
-                self.search_indexed_i16(q_padded, ids.len(), eff_fetch, true, parallel, |pos| {
-                    ids[pos]
-                })
+                self.search_indexed_i16(q_padded, Some(ids), eff_fetch, true, parallel)
             }
-            None => {
-                self.search_indexed_i16(q_padded, self.n_docs, eff_fetch, true, parallel, |pos| pos)
-            }
+            None => self.search_indexed_i16(q_padded, None, eff_fetch, true, parallel),
         };
         if k == 0 || base_res.indices.is_empty() {
             return Ok(SearchResult {
@@ -1846,15 +2407,16 @@ impl VerifiedIndex {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_ufv2_file(
+fn write_ufv3_file(
     ufv_path: &Path,
     logical_dim: usize,
     padded_dim: usize,
     n_docs: usize,
-    codes: &[u8],
-    zps: &[i16],
-    steps: &[u16],
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
     r_l2: &[u32],
+    d_hat_l2: &[u32],
 ) -> Result<()> {
     let ufv_tmp = temp_sibling_path(ufv_path);
     {
@@ -1865,24 +2427,29 @@ fn write_ufv2_file(
             .open(&ufv_tmp)?;
         let mut w = BufWriter::with_capacity(4 * 1024 * 1024, file);
 
-        w.write_all(UFV2_MAGIC)?;
-        w.write_all(&UFV2_VERSION.to_le_bytes())?;
+        w.write_all(UFV3_MAGIC)?;
+        w.write_all(&UFV3_VERSION.to_le_bytes())?;
         w.write_all(&(logical_dim as u32).to_le_bytes())?;
         w.write_all(&(padded_dim as u32).to_le_bytes())?;
         w.write_all(&(n_docs as u64).to_le_bytes())?;
         w.write_all(&(BLOCK_SIZE as u32).to_le_bytes())?;
+        w.write_all(&(TILE_DOCS as u32).to_le_bytes())?;
         w.write_all(&S_REF.to_le_bytes())?;
 
-        w.write_all(codes)?;
+        // SAFETY: `i8` and `u8` have identical layout (size 1, alignment 1).
+        let raw_codes = unsafe {
+            std::slice::from_raw_parts(tile_codes.as_ptr().cast::<u8>(), tile_codes.len())
+        };
+        w.write_all(raw_codes)?;
         let mut buf = Vec::with_capacity(65536);
-        for chunk in zps.chunks(16384) {
+        for chunk in tile_zps.chunks(16384) {
             buf.clear();
             for &v in chunk {
                 buf.extend_from_slice(&v.to_le_bytes());
             }
             w.write_all(&buf)?;
         }
-        for chunk in steps.chunks(16384) {
+        for chunk in tile_steps.chunks(16384) {
             buf.clear();
             for &v in chunk {
                 buf.extend_from_slice(&v.to_le_bytes());
@@ -1890,6 +2457,13 @@ fn write_ufv2_file(
             w.write_all(&buf)?;
         }
         for chunk in r_l2.chunks(16384) {
+            buf.clear();
+            for &v in chunk {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            w.write_all(&buf)?;
+        }
+        for chunk in d_hat_l2.chunks(16384) {
             buf.clear();
             for &v in chunk {
                 buf.extend_from_slice(&v.to_le_bytes());

@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use ultrafine_vec::engine::{certify_topk_scores, partition_with_thresholds, VerifiedIndex};
 use ultrafine_vec::simd::{
     dot_i16_i16, dot_i16_i16_scalar, dot_i16_u8_32, dot_i16_u8_32_scalar, score_doc_blocks,
-    score_doc_blocks_scalar,
+    score_doc_blocks_scalar, score_tile_sdot, score_tile_sdot_scalar, TILE_BLOCK_BYTES, TILE_DOCS,
 };
 
 fn main() {
@@ -134,6 +134,65 @@ mod simd_kernels {
         let a = gen_i16(dim, 0x6666);
         let b = gen_i16(dim, 0x7777);
         bencher.bench_local(|| dot_i16_i16_scalar(black_box(&a), black_box(&b)));
+    }
+
+    #[divan::bench(args = [384, 768, 1536])]
+    fn score_tile_sdot_simd(bencher: Bencher, dim: usize) {
+        let n_blocks = dim / 32;
+        let tile_codes = vec![17i8; n_blocks * TILE_BLOCK_BYTES];
+        let tile_zps = gen_i16(n_blocks * TILE_DOCS, 0x5555);
+        let tile_steps = vec![257u16; n_blocks * TILE_DOCS];
+        let q_i8 = vec![11i8; dim];
+        let q_quads: Vec<i32> = q_i8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| i32::from_ne_bytes([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]))
+            .collect();
+        let q_scales = vec![129i32; n_blocks];
+        let qhat_sums = vec![129 * 32 * 11; n_blocks];
+        let bias_128 = vec![128 * 32 * 11; n_blocks];
+        let mut out = [0i64; TILE_DOCS];
+        bencher.bench_local(|| {
+            score_tile_sdot(
+                n_blocks,
+                black_box(&tile_codes),
+                black_box(&tile_zps),
+                black_box(&tile_steps),
+                black_box(&q_i8),
+                black_box(&q_quads),
+                black_box(&q_scales),
+                black_box(&qhat_sums),
+                black_box(&bias_128),
+                black_box(&mut out),
+            )
+        });
+    }
+
+    #[divan::bench(args = [384, 768, 1536])]
+    fn score_tile_sdot_ref_scalar(bencher: Bencher, dim: usize) {
+        let n_blocks = dim / 32;
+        let tile_codes = vec![17i8; n_blocks * TILE_BLOCK_BYTES];
+        let tile_zps = gen_i16(n_blocks * TILE_DOCS, 0x5555);
+        let tile_steps = vec![257u16; n_blocks * TILE_DOCS];
+        let q_i8 = vec![11i8; dim];
+        let q_scales = vec![129i32; n_blocks];
+        let qhat_sums = vec![129 * 32 * 11; n_blocks];
+        let bias_128 = vec![128 * 32 * 11; n_blocks];
+        let mut out = [0i64; TILE_DOCS];
+        bencher.bench_local(|| {
+            score_tile_sdot_scalar(
+                n_blocks,
+                black_box(&tile_codes),
+                black_box(&tile_zps),
+                black_box(&tile_steps),
+                black_box(&q_i8),
+                black_box(&q_scales),
+                black_box(&qhat_sums),
+                black_box(&bias_128),
+                black_box(&mut out),
+            )
+        });
     }
 }
 

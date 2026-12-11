@@ -4,10 +4,11 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
-    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, UltrafineError,
-    VerifiedIndex, BLOCK_SIZE, S_REF,
+    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, Metric,
+    SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore, BLOCK_SIZE, S_REF,
 };
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
@@ -65,7 +66,7 @@ fn component_scifact_mini_exact_and_mmr() {
     assert!(!idx_mem.is_empty());
     assert!(!idx_mem.is_mmap_backed());
     assert!(idx_mmap.is_mmap_backed());
-    assert_eq!(idx_mmap.quantized_ram_bytes(), n_docs * (384 + 12 * 4 + 4));
+    assert_eq!(idx_mmap.quantized_ram_bytes(), n_docs * (384 + 12 * 4 + 8));
     assert_eq!(idx_mmap.exact_store_bytes(), n_docs * 384 * 2);
 
     // f64 index parity
@@ -434,4 +435,126 @@ fn component_engine_boundary_branches_and_exact_store_bytes() {
         .search_mmr_f32(&with_zero[..32], None, 3, 3, 0.5, false)
         .unwrap();
     assert_eq!(mmr.indices.len(), 3);
+}
+
+fn build_bimodal_stage15_corpus(n_docs: usize, dim: usize) -> (Vec<f32>, Vec<f32>) {
+    assert!(dim >= 64);
+    let mut q = vec![0.0f32; dim];
+    for (j, x) in q.iter_mut().take(32).enumerate() {
+        *x = ((j % 7) + 1) as f32 / 10.0 * if j % 2 == 0 { 1.0 } else { -0.7 };
+    }
+    let q_norm = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+    for x in &mut q {
+        *x /= q_norm;
+    }
+
+    let mut docs = vec![0.0f32; n_docs * dim];
+    for i in 0..n_docs {
+        let row = &mut docs[i * dim..(i + 1) * dim];
+        if i < 3 {
+            row.copy_from_slice(&q);
+        } else {
+            let jitter = ((i % 13) as f32 - 6.0) * 1e-4;
+            for (slot, &qv) in row[..32].iter_mut().zip(&q[..32]) {
+                *slot = (0.5 + jitter) * qv;
+            }
+            let mut orth_norm_sq = 0.0f32;
+            for (j, slot) in row.iter_mut().enumerate().skip(32) {
+                let v = (((j + i) % 11) + 1) as f32 / 12.0 * if j % 2 == 0 { 1.0 } else { -1.0 };
+                *slot = v;
+                orth_norm_sq += v * v;
+            }
+            let target_orth = (1.0 - (0.5 + jitter) * (0.5 + jitter)).sqrt();
+            let scale = target_orth / orth_norm_sq.sqrt();
+            for v in &mut row[32..dim] {
+                *v *= scale;
+            }
+        }
+    }
+    (q, docs)
+}
+
+#[test]
+fn component_stage15_mixed_sure_winners_and_wide_boundary_index() {
+    let dim = 64usize;
+    let n_docs = 120usize;
+    let (q, docs) = build_bimodal_stage15_corpus(n_docs, dim);
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+
+    for ordered in [false, true] {
+        let res = idx.search_f32(&q, 10, ordered, false).unwrap();
+        assert_eq!(res.indices.len(), 10);
+        assert!(
+            res.cert.sure_winners_count >= 3,
+            "expected >= 3 sure winners alongside wide boundary, got cert={:?}",
+            res.cert
+        );
+        assert_eq!(
+            res.cert.sure_winners_count + res.cert.boundary_rescore_count + res.cert.pruned_count,
+            n_docs
+        );
+        let top_set: HashSet<usize> = res.indices.iter().copied().collect();
+        assert!(top_set.contains(&0) && top_set.contains(&1) && top_set.contains(&2));
+
+        let mut q_i16 = vec![0i16; dim];
+        quantize_f32_to_i16(&q, &mut q_i16).unwrap();
+        let gt = idx.exact_brute_force_i16(&q_i16, 10).unwrap();
+        let gt_ids: Vec<usize> = gt.iter().map(|&(i, _)| i).collect();
+        let gt_scores: Vec<i64> = gt.iter().map(|&(_, s)| s).collect();
+        if ordered {
+            assert_eq!(res.indices, gt_ids);
+            assert_eq!(res.raw_scores_i64, gt_scores);
+        } else {
+            let gt_set: HashSet<usize> = gt_ids.into_iter().collect();
+            assert_eq!(top_set, gt_set);
+        }
+    }
+}
+
+#[test]
+fn component_stage15_mixed_sure_winners_and_wide_boundary_store_metrics() {
+    let dim = 64usize;
+    let n_docs = 120usize;
+    let (q, docs) = build_bimodal_stage15_corpus(n_docs, dim);
+
+    for metric in [Metric::Dot, Metric::L2] {
+        let store =
+            VerifiedStore::new("stage15_bimodal", Some(dim), metric, None, false, false).unwrap();
+        let recs: Vec<UpsertRecord> = (0..n_docs)
+            .map(|i| UpsertRecord {
+                id: Some(format!("d{i}")),
+                doc_id: None,
+                vector: docs[i * dim..(i + 1) * dim].to_vec(),
+                payload: json!({}),
+            })
+            .collect();
+        store.upsert(recs).unwrap();
+
+        for ordered in [false, true] {
+            let res = store
+                .search(
+                    &q,
+                    &SearchOptions {
+                        k: 10,
+                        ordered,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(res.hits.len(), 10);
+            assert!(
+                res.cert.sure_winners_count >= 3,
+                "metric={metric:?} expected >= 3 sure winners alongside wide boundary, got cert={:?}",
+                res.cert
+            );
+            assert_eq!(
+                res.cert.sure_winners_count
+                    + res.cert.boundary_rescore_count
+                    + res.cert.pruned_count,
+                n_docs
+            );
+            let ids: HashSet<&str> = res.hits.iter().map(|h| h.id.as_str()).collect();
+            assert!(ids.contains("d0") && ids.contains("d1") && ids.contains("d2"));
+        }
+    }
 }

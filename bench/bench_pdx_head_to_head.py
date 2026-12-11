@@ -36,7 +36,7 @@ from ultrafine_vec import VerifiedIndex, VerifiedStore
 BENCH_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BENCH_DIR / "cache"
 PROC = psutil.Process(os.getpid())
-MT_THREADS = os.cpu_count() or 1
+MT_THREADS = int(os.environ.get("RAYON_NUM_THREADS", os.cpu_count() or 1))
 MT_LABEL = f"{MT_THREADS}T"
 
 

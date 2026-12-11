@@ -18,21 +18,21 @@ jobs:
             echo '```text'
             lscpu | grep -E 'Model name|Architecture|CPU\(s\)|Flags' || true
             echo -n "Detected SIMD targets: "
-            grep -oE '\b(avx2|avx512f|avx512bw)\b' /proc/cpuinfo | sort -u | tr '\n' ' ' || true
+            grep -oE '\b(avx2|avx512f|avx512bw|avx512vnni)\b' /proc/cpuinfo | sort -u | tr '\n' ' ' || true
             echo
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Install cargo-nextest (prebuilt)
         uses: taiki-e/install-action@v2
         with:
-          tool: nextest
+          tool: nextest, cargo-llvm-cov
 
       - name: Install elan & Lean 4 toolchain
         run: |
@@ -47,12 +47,12 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           uv venv --python 3.12 .venv-test
           uv pip install --python .venv-test/bin/python \
-            maturin numpy pytest pytest-asyncio \
+            maturin numpy pytest pytest-asyncio pytest-cov \
             langchain-core langchain-tests langchain-community \
             llama-index-core mem0ai
 
-      - name: Run cargo xtask verify (fmt, clippy, Lean 4, Rust + proptest, Python contracts)
-        run: cargo xtask verify
+      - name: Run cargo xtask verify --coverage (fmt, clippy, Lean 4, >=99% Rust & Python cov)
+        run: cargo xtask verify --coverage
 
       - name: Run x86_64 divan microbenchmarks
         run: |

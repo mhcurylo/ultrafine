@@ -5,6 +5,7 @@ import Ultrafine.DyadicAdd
 import Ultrafine.IntervalOrder
 import Ultrafine.DotGuardrail
 import Ultrafine.TopKGuardrail
+import Ultrafine.VerticalGuardrail
 import Ultrafine.WalModel
 
 open Ultrafine
@@ -135,6 +136,14 @@ open Ultrafine
 #print axioms compact_no_tombstones
 #print axioms compact_replay_sound
 
+-- v0.4.0 Workstream 1: Shifted SDOT Vertical Micro-Blocks & Two-Sided Cauchy-Schwarz (`VerticalGuardrail`)
+#print axioms scaleVec
+#print axioms shiftVec
+#print axioms asymBlockDotShifted
+#print axioms exactDot_comm
+#print axioms trackedDotBothL2_sound
+#print axioms asymBlockDotShifted_eq
+
 /-! ## Concrete Boundary Smoke Tests -/
 
 -- M2/M3 boundary at `k = 4`:
@@ -182,3 +191,7 @@ open Ultrafine
 -- v0.3.0 `WalModel` concrete boundary tests:
 #eval let s := replay ([] : WalStore String Nat) [.upsert "a" 1, .upsert "b" 2, .upsert "a" 3, .delete "b"]; (lookup s "a", lookup s "b", noTombstones (compact s), liveEntries (compact s))
 -- (some 3, none, true, [("a", 3)])
+
+-- v0.4.0 `VerticalGuardrail` concrete boundary tests:
+#eval asymBlockDotShifted [2, -3, 5] [-128, 0, 127] 4 (-100) 3
+#eval exactDot (scaleVec 4 [2, -3, 5]) (reconstructAsym (-100) 3 (shiftVec 128 [-128, 0, 127]))

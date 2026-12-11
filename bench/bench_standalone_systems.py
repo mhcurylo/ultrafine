@@ -37,7 +37,7 @@ QDRANT_BIN = CACHE_DIR / "bin" / "qdrant"
 QDRANT_HTTP_PORT = 16335
 QDRANT_GRPC_PORT = 16336
 PROC = psutil.Process(os.getpid())
-MT_THREADS = os.cpu_count() or 1
+MT_THREADS = int(os.environ.get("RAYON_NUM_THREADS", os.cpu_count() or 1))
 MT_LABEL = f"{MT_THREADS}T"
 
 

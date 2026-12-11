@@ -7,5 +7,6 @@ import Ultrafine.DyadicAdd
 import Ultrafine.IntervalOrder
 import Ultrafine.DotGuardrail
 import Ultrafine.TopKGuardrail
+import Ultrafine.VerticalGuardrail
 import Ultrafine.WalModel
 import Ultrafine.AxiomCheck

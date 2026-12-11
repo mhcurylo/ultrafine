@@ -74,6 +74,120 @@ fn component_golden_ufv1_backward_compatibility() {
 }
 
 #[test]
+fn component_ufv2_backward_compatibility_and_corrupt() {
+    use ultrafine_vec::engine::{ceilsqrt_u64, quantize_f32_to_i16_padded};
+    use ultrafine_vec::{BLOCK_SIZE, S_REF};
+
+    let tmp = TempDir::new().unwrap();
+    for &(dim, n_docs) in &[(384usize, 20usize), (33usize, 18usize)] {
+        let padded_dim = dim.next_multiple_of(BLOCK_SIZE);
+        let n_blocks = padded_dim / BLOCK_SIZE;
+        let docs = gen_unit_f32(n_docs, dim, 777 + dim as u64);
+        let q = gen_unit_f32(1, dim, 888 + dim as u64);
+
+        let mut codes = vec![0u8; n_docs * padded_dim];
+        let mut zps = vec![0i16; n_docs * n_blocks];
+        let mut steps = vec![1u16; n_docs * n_blocks];
+        let mut r_l2 = vec![0u32; n_docs];
+        let mut exact_bytes = Vec::with_capacity(n_docs * padded_dim * 2);
+
+        for i in 0..n_docs {
+            let mut doc_i16 = vec![0i16; padded_dim];
+            quantize_f32_to_i16_padded(&docs[i * dim..(i + 1) * dim], &mut doc_i16).unwrap();
+            for &v in &doc_i16 {
+                exact_bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            let mut res_sq: u64 = 0;
+            for b in 0..n_blocks {
+                let blk = &doc_i16[b * 32..(b + 1) * 32];
+                let mn = *blk.iter().min().unwrap();
+                let mx = *blk.iter().max().unwrap();
+                let zp = mn as i32;
+                let step = (((mx as i32) - zp + 254) / 255).max(1);
+                let half = step / 2;
+                zps[i * n_blocks + b] = mn;
+                steps[i * n_blocks + b] = step as u16;
+                for j in 0..32 {
+                    let x = blk[j] as i32;
+                    let dq = (x - zp + half) / step;
+                    codes[i * padded_dim + b * 32 + j] = dq as u8;
+                    let r = (x - (zp + dq * step)) as i64;
+                    res_sq += (r * r) as u64;
+                }
+            }
+            r_l2[i] = ceilsqrt_u64(res_sq) as u32;
+        }
+
+        let mut ufv2 = Vec::new();
+        ufv2.extend_from_slice(b"UFV2\0\0\0\0");
+        ufv2.extend_from_slice(&2u32.to_le_bytes());
+        ufv2.extend_from_slice(&(dim as u32).to_le_bytes());
+        ufv2.extend_from_slice(&(padded_dim as u32).to_le_bytes());
+        ufv2.extend_from_slice(&(n_docs as u64).to_le_bytes());
+        ufv2.extend_from_slice(&(BLOCK_SIZE as u32).to_le_bytes());
+        ufv2.extend_from_slice(&S_REF.to_le_bytes());
+        ufv2.extend_from_slice(&codes);
+        for &z in &zps {
+            ufv2.extend_from_slice(&z.to_le_bytes());
+        }
+        for &s in &steps {
+            ufv2.extend_from_slice(&s.to_le_bytes());
+        }
+        for &r in &r_l2 {
+            ufv2.extend_from_slice(&r.to_le_bytes());
+        }
+
+        let dir = tmp.path().join(format!("ufv2_d{dim}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.ufv"), &ufv2).unwrap();
+        std::fs::write(dir.join("exact_i16.bin"), &exact_bytes).unwrap();
+
+        let fresh = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+        let v2_mmap = VerifiedIndex::load(&dir, true).unwrap();
+        let v2_mem = VerifiedIndex::load(&dir, false).unwrap();
+
+        let rf = fresh.search_f32(&q, 5, true, false).unwrap();
+        let r1 = v2_mmap.search_f32(&q, 5, true, false).unwrap();
+        let r2 = v2_mem.search_f32(&q, 5, true, false).unwrap();
+        assert_eq!(rf.indices, r1.indices);
+        assert_eq!(rf.raw_scores_i64, r1.raw_scores_i64);
+        assert_eq!(rf.cert, r1.cert);
+        assert_eq!(rf.indices, r2.indices);
+
+        if dim == 384 {
+            let try_bad = |name: &str, bytes: &[u8]| {
+                let d = tmp.path().join(name);
+                std::fs::create_dir_all(&d).unwrap();
+                std::fs::write(d.join("index.ufv"), bytes).unwrap();
+                std::fs::write(d.join("exact_i16.bin"), &exact_bytes).unwrap();
+                assert!(
+                    VerifiedIndex::load(&d, false).is_err(),
+                    "{name} should fail"
+                );
+            };
+            try_bad("v2_trunc_hdr", &ufv2[..37]);
+            let mut bad_ver = ufv2.clone();
+            bad_ver[8..12].copy_from_slice(&99u32.to_le_bytes());
+            try_bad("v2_bad_ver", &bad_ver);
+            let mut bad_dims = ufv2.clone();
+            bad_dims[16..20].copy_from_slice(&416u32.to_le_bytes());
+            try_bad("v2_bad_dims", &bad_dims);
+            let mut bad_blk = ufv2.clone();
+            bad_blk[28..32].copy_from_slice(&16u32.to_le_bytes());
+            try_bad("v2_bad_blk", &bad_blk);
+            let mut bad_sref = ufv2.clone();
+            bad_sref[32..40].copy_from_slice(&1i64.to_le_bytes());
+            try_bad("v2_bad_sref", &bad_sref);
+            try_bad("v2_trunc_body", &ufv2[..ufv2.len() - 4]);
+            let mut zero_step = ufv2.clone();
+            let s_off = 40 + n_docs * padded_dim + n_docs * n_blocks * 2;
+            zero_step[s_off..s_off + 2].copy_from_slice(&0u16.to_le_bytes());
+            try_bad("v2_zero_step", &zero_step);
+        }
+    }
+}
+
+#[test]
 fn component_ufv2_save_load_roundtrip_and_inplace() {
     let base = TempDir::new().unwrap();
 
@@ -129,13 +243,13 @@ fn component_hostile_corrupt_files_rejected() {
 
     // 1. Truncated header
     try_corrupt("trunc_hdr", &orig_ufv[..16], Some(&orig_exact));
-    // 2. Truncated UFV2 header (37 bytes)
-    try_corrupt("trunc_ufv2_hdr", &orig_ufv[..37], Some(&orig_exact));
+    // 2. Truncated UFV3 header (41 bytes)
+    try_corrupt("trunc_ufv3_hdr", &orig_ufv[..41], Some(&orig_exact));
     // 3. Bad magic
     let mut bad_magic = orig_ufv.clone();
     bad_magic[0] = b'X';
     try_corrupt("bad_magic", &bad_magic, Some(&orig_exact));
-    // 4. Bad UFV2 version
+    // 4. Bad UFV3 version
     let mut bad_ver = orig_ufv.clone();
     bad_ver[8..12].copy_from_slice(&99u32.to_le_bytes());
     try_corrupt("bad_ver", &bad_ver, Some(&orig_exact));
@@ -151,25 +265,29 @@ fn component_hostile_corrupt_files_rejected() {
     let mut bad_blk = orig_ufv.clone();
     bad_blk[28..32].copy_from_slice(&16u32.to_le_bytes());
     try_corrupt("bad_blk", &bad_blk, Some(&orig_exact));
-    // 8. S_REF mismatch
+    // 8. Tile docs mismatch
+    let mut bad_tile_docs = orig_ufv.clone();
+    bad_tile_docs[32..36].copy_from_slice(&8u32.to_le_bytes());
+    try_corrupt("bad_tile_docs", &bad_tile_docs, Some(&orig_exact));
+    // 9. S_REF mismatch
     let mut bad_sref = orig_ufv.clone();
-    bad_sref[32..40].copy_from_slice(&1000i64.to_le_bytes());
+    bad_sref[36..44].copy_from_slice(&1000i64.to_le_bytes());
     try_corrupt("bad_sref", &bad_sref, Some(&orig_exact));
-    // 9. Trailing byte in index.ufv
+    // 10. Trailing byte in index.ufv
     let mut trailing = orig_ufv.clone();
     trailing.push(0);
     try_corrupt("trailing", &trailing, Some(&orig_exact));
-    // 10. Truncated body
+    // 11. Truncated body
     try_corrupt(
         "trunc_body",
         &orig_ufv[..orig_ufv.len() - 4],
         Some(&orig_exact),
     );
-    // 11. Zero step inside index.ufv
-    let n_docs = 8usize;
+    // 12. Zero step inside index.ufv
+    let n_tiles = 1usize;
     let padded_dim = 384usize;
     let n_blocks = padded_dim / 32;
-    let steps_offset = 40 + n_docs * padded_dim + n_docs * n_blocks * 2;
+    let steps_offset = 44 + n_tiles * 16 * padded_dim + n_tiles * 16 * n_blocks * 2;
     let mut zero_step = orig_ufv.clone();
     zero_step[steps_offset..steps_offset + 2].copy_from_slice(&0u16.to_le_bytes());
     try_corrupt("zero_step", &zero_step, Some(&orig_exact));

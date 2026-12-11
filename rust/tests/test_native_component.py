@@ -43,7 +43,7 @@ def test_verified_index_scifact_mini_exact_and_props(tmp_path: Path) -> None:
     assert len(idx_mmap) == 64
     assert idx_mmap.dim == 384
     assert idx_mmap.padded_dim == 384
-    assert idx_mmap.quantized_ram_bytes == 64 * 436
+    assert idx_mmap.quantized_ram_bytes == 64 * 440
     assert idx_mmap.exact_store_bytes == 64 * 384 * 2
 
     for qi in range(Q.shape[0]):

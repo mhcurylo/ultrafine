@@ -17,7 +17,8 @@ use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::simd::{
     dot_i16_i16, dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar, dot_i16_u8_32,
     dot_i16_u8_32_scalar, score_doc_blocks, score_doc_blocks_scalar, score_docs_tracked_with_tier,
-    SimdTier,
+    score_filtered_tracked_with_tier, score_tiles_tracked_with_tier, SimdTier, QUADS_PER_BLOCK,
+    SUBTILE_BLOCK_BYTES, TILE_BLOCK_BYTES, TILE_DOCS,
 };
 use ultrafine_vec::{Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore, S_REF};
 
@@ -561,5 +562,316 @@ proptest! {
             let is_oob = matches!(err, UltrafineError::OutOfBoundsId { .. });
             prop_assert!(is_oob);
         }
+    }
+
+    #[test]
+    fn prop_vertical_tiles_and_filtered_tier_parity(
+        n_tiles in 1usize..=5,
+        tail_drop in 0usize..16,
+        n_blocks in 1usize..=8,
+        seed in any::<u64>(),
+    ) {
+        let valid_docs = (n_tiles * TILE_DOCS).saturating_sub(tail_drop).max(1);
+        let eff_tiles = valid_docs.div_ceil(TILE_DOCS);
+        let padded_dim = n_blocks * 32;
+
+        let mut state = seed ^ 0x517c_c1b7_2722_0a95;
+        let mut next_u64 = || -> u64 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+
+        let mut tile_codes = vec![0i8; eff_tiles * n_blocks * TILE_BLOCK_BYTES];
+        for c in &mut tile_codes {
+            *c = ((next_u64() >> 24) & 0xff) as i8;
+        }
+        let mut tile_zps = vec![0i16; eff_tiles * n_blocks * TILE_DOCS];
+        for z in &mut tile_zps {
+            *z = ((next_u64() >> 32) as i16).clamp(-32767, 32767);
+        }
+        let mut tile_steps = vec![1u16; eff_tiles * n_blocks * TILE_DOCS];
+        for s in &mut tile_steps {
+            *s = ((next_u64() % 512) + 1) as u16;
+        }
+        let r_l2: Vec<u32> = (0..valid_docs).map(|_| (next_u64() % 5000) as u32).collect();
+        let d_hat_l2: Vec<u32> = (0..valid_docs).map(|_| (next_u64() % 40000) as u32).collect();
+
+        let mut q_i8 = vec![0i8; padded_dim];
+        for q in &mut q_i8 {
+            *q = (((next_u64() >> 32) as i32) % 255 - 127) as i8;
+        }
+        let q_quads: Vec<i32> = q_i8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| i32::from_ne_bytes([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]))
+            .collect();
+        let q_scales: Vec<i32> = (0..n_blocks).map(|_| ((next_u64() % 259) + 1) as i32).collect();
+        let mut qhat_sums = vec![0i32; n_blocks];
+        let mut bias_128 = vec![0i32; n_blocks];
+        for b in 0..n_blocks {
+            let qs: i32 = q_i8[b * 32..(b + 1) * 32].iter().map(|&x| x as i32).sum();
+            qhat_sums[b] = q_scales[b] * qs;
+            bias_128[b] = 128 * qs;
+        }
+        let q_l2 = 32767u64;
+        let q_res_l2 = 1234u64;
+
+        let mut out_simd = vec![(0i64, 0u64); valid_docs];
+        let mut out_scalar = vec![(0i64, 0u64); valid_docs];
+        score_tiles_tracked_with_tier(
+            SimdTier::detect(),
+            0,
+            eff_tiles,
+            valid_docs,
+            n_blocks,
+            &tile_codes,
+            &tile_zps,
+            &tile_steps,
+            &r_l2,
+            &d_hat_l2,
+            &q_i8,
+            &q_quads,
+            &q_scales,
+            &qhat_sums,
+            &bias_128,
+            q_l2,
+            q_res_l2,
+            &mut out_simd,
+        );
+        score_tiles_tracked_with_tier(
+            SimdTier::Scalar,
+            0,
+            eff_tiles,
+            valid_docs,
+            n_blocks,
+            &tile_codes,
+            &tile_zps,
+            &tile_steps,
+            &r_l2,
+            &d_hat_l2,
+            &q_i8,
+            &q_quads,
+            &q_scales,
+            &qhat_sums,
+            &bias_128,
+            q_l2,
+            q_res_l2,
+            &mut out_scalar,
+        );
+        prop_assert_eq!(&out_simd, &out_scalar);
+
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") {
+            let mut out_avx2 = vec![(0i64, 0u64); valid_docs];
+            score_tiles_tracked_with_tier(
+                SimdTier::Avx2,
+                0,
+                eff_tiles,
+                valid_docs,
+                n_blocks,
+                &tile_codes,
+                &tile_zps,
+                &tile_steps,
+                &r_l2,
+                &d_hat_l2,
+                &q_i8,
+                &q_quads,
+                &q_scales,
+                &qhat_sums,
+                &bias_128,
+                q_l2,
+                q_res_l2,
+                &mut out_avx2,
+            );
+            prop_assert_eq!(&out_avx2, &out_scalar);
+        }
+
+        // Filtered runs exercising tile (>=4), subtile (2..=3), single (1), and unsorted IDs.
+        let mut allowed_ids = Vec::new();
+        for id in 0..valid_docs {
+            if (next_u64() % 3) != 0 {
+                allowed_ids.push(id);
+            }
+        }
+        // Append an unsorted tail if valid_docs >= 6
+        if valid_docs >= 6 {
+            allowed_ids.push(valid_docs - 1);
+            allowed_ids.push(0);
+            allowed_ids.push(valid_docs / 2);
+        }
+        let mut f_simd = vec![(0i64, 0u64); allowed_ids.len()];
+        let mut f_scalar = vec![(0i64, 0u64); allowed_ids.len()];
+        score_filtered_tracked_with_tier(
+            SimdTier::detect(),
+            &allowed_ids,
+            0,
+            allowed_ids.len(),
+            n_blocks,
+            &tile_codes,
+            &tile_zps,
+            &tile_steps,
+            &r_l2,
+            &d_hat_l2,
+            &q_i8,
+            &q_quads,
+            &q_scales,
+            &qhat_sums,
+            &bias_128,
+            q_l2,
+            q_res_l2,
+            &mut f_simd,
+        );
+        score_filtered_tracked_with_tier(
+            SimdTier::Scalar,
+            &allowed_ids,
+            0,
+            allowed_ids.len(),
+            n_blocks,
+            &tile_codes,
+            &tile_zps,
+            &tile_steps,
+            &r_l2,
+            &d_hat_l2,
+            &q_i8,
+            &q_quads,
+            &q_scales,
+            &qhat_sums,
+            &bias_128,
+            q_l2,
+            q_res_l2,
+            &mut f_scalar,
+        );
+        prop_assert_eq!(&f_simd, &f_scalar);
+        for (pos, &id) in allowed_ids.iter().enumerate() {
+            prop_assert_eq!(f_simd[pos], out_scalar[id]);
+        }
+        let _ = (QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES);
+    }
+}
+
+#[test]
+fn test_stage15_boundary_refinement_exactness() {
+    // 300 tightly clustered near-identical vectors so Stage-1 q_i8 leaves > 64 boundary docs
+    // and triggers Stage-1.5 exact-q_i16 refinement on both VerifiedIndex and VerifiedStore.
+    let dim = 384usize;
+    let n_docs = 300usize;
+    let mut state: u64 = 0x1234_9876_5432_10ff;
+    let mut next_f32 = || -> f32 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (((state >> 40) as f64) / ((1u64 << 24) as f64) * 2.0 - 1.0) as f32
+    };
+
+    let mut base = vec![0.0f32; dim];
+    for x in &mut base {
+        *x = next_f32();
+    }
+    base[0] = 50.0; // Large spike forces high q_scale in block 0, widening Stage-1 query residual!
+
+    let mut docs = vec![0.0f32; n_docs * dim];
+    for i in 0..n_docs {
+        let mut sq = 0.0f64;
+        for d in 0..dim {
+            let v = base[d] + 0.002 * next_f32();
+            docs[i * dim + d] = v;
+            sq += (v as f64) * (v as f64);
+        }
+        let inv = (1.0 / sq.sqrt()) as f32;
+        for d in 0..dim {
+            docs[i * dim + d] *= inv;
+        }
+    }
+
+    let mut q = base.clone();
+    let q_norm: f32 = q.iter().map(|&x| x * x).sum::<f32>().sqrt();
+    for x in &mut q {
+        *x /= q_norm;
+    }
+    // Make doc 0 an exact match to q so Stage-1.5 also produces sure_winners alongside >64 boundary docs!
+    docs[0..dim].copy_from_slice(&q);
+    let mut q_i16 = vec![0i16; dim];
+    ultrafine_vec::quantize_f32_to_i16(&q, &mut q_i16).unwrap();
+
+    let tmp = TempDir::new().unwrap();
+    let idx_mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+    let idx_mmap =
+        VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("exact_s15.bin")).unwrap();
+
+    let gt = idx_mem.exact_brute_force_i16(&q_i16, 10).unwrap();
+    let gt_ids: Vec<usize> = gt.iter().map(|&(id, _)| id).collect();
+    let gt_scores: Vec<i64> = gt.iter().map(|&(_, sc)| sc).collect();
+
+    for idx in [&idx_mem, &idx_mmap] {
+        for ordered in [false, true] {
+            let res = idx.search_f32(&q, 10, ordered, false).unwrap();
+            assert_eq!(
+                res.cert.sure_winners_count
+                    + res.cert.boundary_rescore_count
+                    + res.cert.pruned_count,
+                n_docs
+            );
+            if ordered {
+                assert_eq!(res.indices, gt_ids);
+                assert_eq!(res.raw_scores_i64, gt_scores);
+            } else {
+                let s_res: HashSet<usize> = res.indices.iter().copied().collect();
+                let s_gt: HashSet<usize> = gt_ids.iter().copied().collect();
+                assert_eq!(s_res, s_gt);
+            }
+        }
+        let all_ids: Vec<usize> = (0..n_docs).collect();
+        let res_filt = idx
+            .search_filtered_f32(&q, &all_ids, 10, true, false)
+            .unwrap();
+        assert_eq!(res_filt.indices, gt_ids);
+        assert_eq!(res_filt.raw_scores_i64, gt_scores);
+    }
+
+    for metric in [Metric::Dot, Metric::L2] {
+        let store = VerifiedStore::new("s15", Some(dim), metric, None, false, false).unwrap();
+        let recs: Vec<UpsertRecord> = (0..n_docs)
+            .map(|i| UpsertRecord {
+                id: Some(format!("d{i}")),
+                doc_id: Some(format!("doc_{}", i % 10)),
+                vector: docs[i * dim..(i + 1) * dim].to_vec(),
+                payload: json!({}),
+            })
+            .collect();
+        store.upsert(recs).unwrap();
+        for ordered in [true, false] {
+            let res = store
+                .search(
+                    &q,
+                    &SearchOptions {
+                        k: 10,
+                        ordered,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(res.hits.len(), 10);
+            assert_eq!(
+                res.cert.sure_winners_count
+                    + res.cert.boundary_rescore_count
+                    + res.cert.pruned_count,
+                n_docs
+            );
+        }
+        let res_filt = store
+            .search(
+                &q,
+                &SearchOptions {
+                    k: 5,
+                    ordered: false,
+                    allowed_doc_ids: Some(vec!["doc_0".to_string(), "doc_1".to_string()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(res_filt.hits.len(), 5);
     }
 }
