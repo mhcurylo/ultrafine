@@ -322,7 +322,7 @@ Measured on real `arxiv768_100k` (`100,000 × 768-dim`, `100` queries, `k = 10`)
 
 ---
 
-## 12. Handover-3: Verification, `proptest` Invariants, `divan` Microbenchmarks & `x86_64` Readiness (v0.2)
+## 12. Handover-3: Verification, `proptest` Invariants, `divan` Microbenchmarks & `x86_64` CI (v0.2)
 
 ### 12.1 Multi-Layer Formal & Property-Based Verification
 1. **Lean 4 Core (`lean/` + `rust/tests/differential_lean.rs`):** `cargo xtask verify` checks **87 zero-axiom symbols** and **21 self-tests**, plus differential fuzz parity between Rust integer interval bounds and the Lean reference oracle.
@@ -348,9 +348,23 @@ Measured via `cargo bench -p ultrafine-vec --bench microbench` (fastest / median
 | **`3_mmap_exact_rescore`** | `mmap_1doc_zero_copy` (`384d / 768d / 1536d`) | **44.55 / 58.86 / 113.5 ns** | **45.04 / 62.77 / 119.4 ns** | Zero heap copy from `mmap` slice |
 | **`3_mmap_exact_rescore`** | `mmap_13docs_zero_copy` (`384d / 768d / 1536d`) | **207.6 / 374.6 / 832.6 ns** | **207.6 / 416.6 / 874.6 ns** | Parity w/ in-RAM (`205.3 / 418.8 / 864.1 ns`) |
 
-### 12.3 `x86_64` Deployment Readiness & Optimization
-- **Target Compilation Gate (Not Yet Executed on `x86_64` Hardware):** `cargo clippy --target x86_64-unknown-linux-gnu -p ultrafine-vec --all-targets -- -D warnings` passes with **0 warnings**. Because local development ran on macOS Apple Silicon (`aarch64-apple-darwin`) without Rosetta 2, the `x86_64` AVX-512BW and AVX2 kernels have **not yet been executed or benchmarked on physical `x86_64` hardware** (CI `ubuntu-latest` should be run to validate and benchmark them natively).
-- **Runtime Tiered Dispatch (`SimdTier`):** `score_docs_tracked_with_tier` hoists `#[target_feature]` outside the candidate loop, automatically selecting **AVX-512BW** (`_mm512_maddubs_epi16`, `_mm512_madd_epi16` in `dot_i16_u8_32_avx512` / `dot_i16_i16_avx512` / `dot_i16_le_bytes_avx512`), **AVX2**, or scalar fallback at runtime.
+### 12.3 Native Linux `x86_64` Verification & `divan` Microbenchmarks (`ubuntu-latest` CI)
+- **Full Native `x86_64` CI Gate (`verify-x86_64`, commit `5977758`):** `cargo xtask verify` passed completely on `ubuntu-latest` (`x86_64`): `rustfmt`, `clippy --workspace --all-targets -- -D warnings`, Lean 4.36.0 (`87` zero-axiom symbols + `21/21` `ultrafine-guard --self-test`), `cargo-nextest` (`34/34` Rust suites including `simd_parity`, `proptest_invariants` bit-for-bit SIMD parity, and `differential_lean`), `maturin develop --release`, and `pytest` (`114/114` Python contract tests).
+- **`x86_64` `divan` Microbenchmarks (`cargo bench -p ultrafine-vec --bench microbench`, `ubuntu-latest`):**
+
+| Group / Primitive | Variant / Scale | Fastest | Median | Speedup / Notes |
+| :--- | :--- | :---: | :---: | :--- |
+| **`1_simd_kernels`** | `score_doc_blocks` 384d (SIMD vs scalar) | **21.08 ns** vs 57.34 ns | **27.13 ns** vs 74.70 ns | **2.72×** fastest / **2.75×** median |
+| **`1_simd_kernels`** | `score_doc_blocks` 768d (SIMD vs scalar) | **41.35 ns** vs 72.31 ns | **47.38 ns** vs 124.1 ns | **1.75×** fastest / **2.62×** median |
+| **`1_simd_kernels`** | `score_doc_blocks` 1536d (SIMD vs scalar) | **82.15 ns** vs 139.3 ns | **89.45 ns** vs 239.9 ns | **1.70×** fastest / **2.68×** median |
+| **`1_simd_kernels`** | `dot_i16_i16` 384d / 768d / 1536d (SIMD vs scalar) | **69.68 / 67.52 / 115.6 ns** | **79.68 / 85.68 / 139.2 ns** | vs 119.9 / 236.8 / 456.9 ns fastest (**1.94×–4.56×** median) |
+| **`1_simd_kernels`** | `dot_i16_u8_32` (single 32-elem block) | **2.950 ns** (scalar 2.755 ns) | **2.989 ns** (scalar 2.809 ns) | Single-block call overhead |
+| **`2_trichotomy`** | `partition_with_thresholds_k10` (`N = 5k / 100k`) | **11.71 µs / 204.6 µs** | **13.94 µs / 231.7 µs** | One-pass Lean-proved partition |
+| **`2_trichotomy`** | `certify_topk_k10` (`N = 5k / 100k`) | **21.77 µs / 360.7 µs** | **26.94 µs / 390.1 µs** | Interval pruning + tie certification |
+| **`3_mmap_exact_rescore`** | `mmap_1doc_zero_copy` (`384d / 768d / 1536d`) | **91.68 / 121.6 / 219.6 ns** | **94.68 / 137.6 / 228.6 ns** | Zero heap copy from `mmap` slice |
+| **`3_mmap_exact_rescore`** | `mmap_13docs_zero_copy` (`384d / 768d / 1536d`) | **491.6 / 814.6 ns / 1.728 µs** | **500.6 / 835.6 ns / 1.749 µs** | Faster than in-RAM (`692.6 / 919.6 ns / 1.841 µs` median) |
+
+- **Runtime Tiered Dispatch (`SimdTier`) & 4× Unrolling:** `score_docs_tracked_with_tier` hoists `#[target_feature]` outside the candidate loop, automatically selecting **AVX-512BW** (`_mm512_maddubs_epi16`, `_mm512_madd_epi16` in `dot_i16_u8_32_avx512` / `dot_i16_i16_avx512` / `dot_i16_le_bytes_avx512`), **AVX2**, or scalar fallback at runtime. `score_doc_blocks` on `x86_64` is 4× unrolled with parallel reduction (`reduce4_and_madd_avx2` / AVX-512) and `vpmuldq` (`_mm256_mul_epi32`) for exact `i64` block accumulation.
 - **Zero-Copy Rescoring & Adaptive Parallelism:** Both `VerifiedIndex` and `VerifiedStore` perform direct unaligned `i16` byte-slice rescoring (`exact_dot_i16_direct`) without temporary `Vec<i16>` allocations, and shard Rayon scoring with adaptive `(m / (n_threads * 4)).clamp(1024, 4096)` chunks (plus parallel `Metric::Dot` / `Metric::L2` interval scoring for `>= 8,192` candidates).
 
 ---
@@ -363,7 +377,7 @@ All v0.2 benchmarks ran on **Apple M5 (10 cores, 16 GB RAM, macOS arm64)** again
 
 1. **Apple Silicon (`M5`) Hardware Bias & `x86_64` Caveat:**
    - Apple Silicon has unusually high unified memory bandwidth, wide L2 caches, fast NVMe, and native widening integer NEON instructions (`vmull_s16` / `vmlal_s16`). That hardware profile strongly favors Ultrafine's memory-bandwidth-bound `INT8` linear scan.
-   - Meanwhile, `faiss-cpu` on macOS ARM64 lacks x86 AVX2/AVX-512 kernels, and `FAISS SQ8` falls back to scalar `u8 -> f32` dequantization. Relative speedups on Linux `x86_64` servers (where AVX2/AVX-512 GEMM, HNSW, and Qdrant/FAISS tuning differ) will be different and have **not yet been measured**.
+   - Meanwhile, `faiss-cpu` on macOS ARM64 lacks x86 AVX2/AVX-512 kernels, and `FAISS SQ8` falls back to scalar `u8 -> f32` dequantization. While Ultrafine's `x86_64` SIMD kernels are now natively verified and microbenchmarked in `ubuntu-latest` CI (§12.3), end-to-end relative speedups vs FAISS/Qdrant/USearch on Linux `x86_64` servers (where AVX2/AVX-512 GEMM, HNSW, and Qdrant/FAISS tuning differ) have **not yet been measured**.
 2. **Day-0 Embedded Library vs. Mature Database Engines:**
    - `ultrafine-vec` (`v0.2.0`) is a single-process embedded library — no distributed sharding, replication, WAL crash recovery (only atomic snapshot saves), SQL engine, or sparse/BM25 hybrid search. Mature DBs (`Qdrant`, `Chroma`, `LanceDB`, `sqlite-vec`) carry durable segment/WAL/server/columnar machinery and win cleanly on multi-million-scale ANN latency or operational features.
    - In particular, `Qdrant 1.20` pays localhost gRPC overhead (`~0.11 ms`) yet still **beats our exact `O(N)` scan** on unfiltered `100k–1M` HNSW (`0.48–3.36 ms` vs `0.86–13.48 ms` for Ultrafine) and on indexed payload-filtered `100k` search (`0.39–0.84 ms` vs `1.16–5.55 ms` for `VerifiedStore`).
