@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
 import uuid
 
 import numpy as np
@@ -18,10 +18,13 @@ from pydantic import ConfigDict
 
 from .._native import VerifiedStore
 
+if TYPE_CHECKING:
+    from .._native import SearchHit, StoredRecord
+
 _CONTENT_KEY = "__ultrafine_page_content__"
 
 
-def _record_to_document(rec: dict[str, Any]) -> Document:
+def _record_to_document(rec: StoredRecord | SearchHit) -> Document:
     payload = dict(rec.get("payload") or {})
     page_content = str(payload.pop(_CONTENT_KEY, ""))
     return Document(id=rec["id"], page_content=page_content, metadata=payload)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from typing import Any, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, List, Optional, Sequence
 
 import numpy as np
 from llama_index.core.bridge.pydantic import PrivateAttr
@@ -26,6 +26,9 @@ from llama_index.core.vector_stores.utils import (
 )
 
 from .._native import VerifiedStore
+
+if TYPE_CHECKING:
+    from .._native import SearchHit
 
 DEFAULT_PERSIST_FNAME = "vector_store.json"
 NAMESPACE_SEP = "__"
@@ -124,7 +127,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
     ) -> None:
         if verified_store is not None:
             metric = verified_store.metric
-        super().__init__(
+        super().__init__(  # type: ignore[call-arg]  # pydantic fields
             collection_name=collection_name,
             metric=metric,
             persist_dir=None if persist_dir is None else str(persist_dir),
@@ -184,6 +187,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         if node_ids is None and filter_json is None:
             return
         if filter_json is None:
+            assert node_ids is not None
             self._store.delete(list(node_ids))
             return
         if node_ids is None:
@@ -214,7 +218,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
                 recs = [r for r in recs if r["id"] in wanted]
         return [metadata_dict_to_node(r["payload"]) for r in recs]
 
-    def _similarity(self, hit: dict[str, Any]) -> float:
+    def _similarity(self, hit: SearchHit) -> float:
         # Cosine / dot: raw similarity (matches `SimpleVectorStore`); L2: `1 / (1 + dist)`.
         return float(hit["score"] if self._store.metric == "l2" else hit["raw_score"])
 
@@ -223,7 +227,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             raise ValueError("UltrafineLlamaIndexVectorStore requires `query_embedding`")
         q = np.ascontiguousarray(query.query_embedding, dtype=np.float32).reshape(-1)
         k = query.similarity_top_k
-        common = {
+        common: dict[str, Any] = {
             "filter_json": _filter_json(query.filters),
             # `VectorStoreIndex.from_vector_store(...).as_retriever()` passes `node_ids=[]` for
             # text-storing backends; like other LlamaIndex stores, empty means "no restriction".

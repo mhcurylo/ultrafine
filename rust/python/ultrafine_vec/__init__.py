@@ -4,15 +4,39 @@ Backed by a machine-checked zero-axiom Lean 4 proof kernel (`Ultrafine.TopKGuard
 and SIMD Rust (`INT8-block32-asym` + 1-scalar integer `L2` residual bounds + `mmap` exact fallback).
 """
 
-from ._native import BLOCK_SIZE, S_REF, SearchCertificate, VerifiedIndex, VerifiedStore
+from importlib.metadata import PackageNotFoundError, version as _dist_version
+
+from ._native import (
+    BLOCK_SIZE,
+    S_REF,
+    CorruptIndexError,
+    SearchCertificate,
+    StoreLockedError,
+    UltrafineError,
+    UltrafineIndexError,
+    UltrafineValueError,
+    VerifiedIndex,
+    VerifiedStore,
+)
 from .rag import RetrievedDocument, UltrafineRAGStore
 
+try:
+    __version__: str = _dist_version("ultrafine-vec")
+except PackageNotFoundError:  # pragma: no cover - source tree without installed metadata
+    __version__ = "0.0.0+unknown"
+
 __all__ = [
+    "__version__",
     "BLOCK_SIZE",
     "S_REF",
     "SearchCertificate",
     "VerifiedIndex",
     "VerifiedStore",
+    "UltrafineError",
+    "UltrafineValueError",
+    "UltrafineIndexError",
+    "StoreLockedError",
+    "CorruptIndexError",
     "RetrievedDocument",
     "UltrafineRAGStore",
 ]

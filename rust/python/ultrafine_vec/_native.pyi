@@ -1,0 +1,362 @@
+"""Type stubs for the compiled PyO3 extension ``ultrafine_vec._native``."""
+
+from __future__ import annotations
+
+import builtins
+from collections.abc import Mapping, Sequence
+from types import TracebackType
+from typing import Literal, TypedDict, Union
+
+JsonValue = Union[None, bool, int, float, str, list["JsonValue"], dict[str, "JsonValue"]]
+
+class UltrafineError(Exception):
+    """Base class of every error raised by ultrafine-vec (``except UltrafineError``)."""
+
+class UltrafineValueError(UltrafineError, builtins.ValueError):
+    """Invalid dimension, vector, parameter, mask, filter or argument."""
+
+class UltrafineIndexError(UltrafineError, builtins.IndexError):
+    """A document id is out of range."""
+
+class StoreLockedError(UltrafineError, builtins.BlockingIOError):
+    """The store directory is locked by another writer."""
+
+class CorruptIndexError(UltrafineError, builtins.OSError):
+    """Index or WAL data on disk is corrupt or unsupported (not merely missing)."""
+
+# I/O failures are raised as plain ``OSError`` (with ``errno`` set when available).
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+BLOCK_SIZE: int
+"""Quantization block size (number of dimensions per INT8 block)."""
+
+S_REF: int
+"""Scale of the INT16 reference quantization."""
+
+Metric = Literal["cosine", "dot", "l2"]
+"""Canonical metric names. Aliases ``ip``/``inner_product`` (dot) and ``euclidean`` (l2) are also accepted at runtime."""
+
+FsyncPolicy = Literal["every_op", "batched", "none"]
+PayloadIndexKind = Literal["keyword", "integer", "float", "bool", "datetime"]
+
+class StoredRecord(TypedDict):
+    id: str
+    doc_id: str | None
+    payload: dict[str, JsonValue]
+
+class SearchHit(TypedDict):
+    id: str
+    doc_id: str | None
+    score: float
+    raw_score: float
+    payload: dict[str, JsonValue]
+
+class StoreInfo(TypedDict):
+    name: str
+    count: int
+    dim: int | None
+    metric: str
+    tombstones: int
+    is_mmap: bool
+
+class StoreStats(TypedDict):
+    name: str
+    count: int
+    total_slots: int
+    tombstones: int
+    tombstone_ratio: float
+    dim: int | None
+    metric: str
+    gen_id: int
+    last_seq: int
+    wal_bytes: int
+    wal_ops: int
+    is_mmap: bool
+    is_payload_disk_backed: bool
+    quantized_ram_bytes: int
+    exact_store_bytes: int
+    payload_disk_bytes: int
+    indexed_fields: dict[str, str]
+    total_queries: int
+    total_candidates_scanned: int
+    total_exact_reads: int
+    total_pruned: int
+    overall_pruning_ratio: float
+
+class SearchCertificate:
+    """Immutable proof-carrying record describing how a Top-k result was certified."""
+
+    @property
+    def k(self) -> int:
+        """Requested number of results."""
+    @property
+    def total_docs(self) -> int:
+        """Number of candidate documents considered."""
+    @property
+    def sure_winners_count(self) -> int:
+        """Documents proven in the Top-k by quantized bounds alone."""
+    @property
+    def boundary_rescore_count(self) -> int:
+        """Documents on the decision boundary that required exact rescoring."""
+    @property
+    def exact_reads_performed(self) -> int:
+        """Number of exact INT16 reads performed."""
+    @property
+    def pruned_count(self) -> int:
+        """Documents pruned without an exact read."""
+    @property
+    def certified_zero_read(self) -> bool:
+        """True if the result was certified without any exact read."""
+    @property
+    def tau(self) -> int:
+        """Integer score threshold separating winners from pruned documents."""
+    @property
+    def sigma(self) -> int:
+        """Integer residual error bound used for certification."""
+    @property
+    def pruning_rate(self) -> float:
+        """Fraction of documents pruned (``1.0`` when there are no documents)."""
+    @property
+    def exact_read_savings(self) -> float:
+        """Fraction of exact reads avoided (``1.0`` when there are no documents)."""
+    def __repr__(self) -> str: ...
+
+class VerifiedIndex:
+    """Immutable certified exact Top-k index over INT8-quantized float32 vectors."""
+
+    @staticmethod
+    def from_numpy(
+        embeddings: NDArray[np.float32],
+        mmap_path: str | None = None,
+    ) -> VerifiedIndex:
+        """Build a verified index from a 2D float32 NumPy array `(N, dim)`."""
+    def save(self, dir_path: str) -> None:
+        """Persist `index.ufv` and `exact_i16.bin` to `dir_path`."""
+    @staticmethod
+    def load(dir_path: str, mmap: bool = True) -> VerifiedIndex:
+        """Load a persisted index from `dir_path` (`index.ufv` + `exact_i16.bin`)."""
+    @property
+    def dim(self) -> int: ...
+    @property
+    def padded_dim(self) -> int: ...
+    @property
+    def quantized_ram_bytes(self) -> int: ...
+    @property
+    def exact_store_bytes(self) -> int: ...
+    @property
+    def is_mmap_backed(self) -> bool: ...
+    def __len__(self) -> int: ...
+    def search(
+        self,
+        query: NDArray[np.float32],
+        k: int = 10,
+        ordered: bool = True,
+        parallel: bool = True,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
+        """Certified 100%-exact Top-k search for a single float32 query vector `(dim,)`."""
+    def search_batch(
+        self,
+        queries: NDArray[np.float32],
+        k: int = 10,
+        ordered: bool = True,
+        parallel: bool = True,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
+        """Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`."""
+    def search_filtered(
+        self,
+        query: NDArray[np.float32],
+        allowed_ids: NDArray[np.int64],
+        k: int = 10,
+        ordered: bool = True,
+        parallel: bool = True,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
+        """Certified 100%-exact Top-k search restricted to `allowed_ids` (1D int64 array).
+
+        Raises:
+            UltrafineIndexError: an id is out of range.
+            UltrafineValueError: duplicate ids, non-finite query or wrong dimension.
+        """
+    def search_filtered_mask(
+        self,
+        query: NDArray[np.float32],
+        mask: NDArray[np.bool_],
+        k: int = 10,
+        ordered: bool = True,
+        parallel: bool = True,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
+        """Certified 100%-exact Top-k search restricted to a 1D boolean mask of length `len(index)`."""
+    def exact_brute_force(
+        self,
+        query: NDArray[np.float32],
+        k: int = 10,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float32]]:
+        """Exact brute-force `INT16`-ref Top-k search (ground-truth oracle for verification/benchmarking)."""
+
+class VerifiedStore:
+    """Mutable, optionally persistent vector store with payloads, filters and a WAL.
+
+    Raises:
+        StoreLockedError: (constructor / ``load``) another writer holds the directory.
+        CorruptIndexError: (``load``) on-disk index or WAL is corrupt.
+        OSError: other I/O failures.
+        UltrafineValueError: invalid arguments, filters or vectors.
+    """
+
+    def __init__(
+        self,
+        name: str = "default",
+        dim: int | None = None,
+        metric: str = "cosine",
+        persist_dir: str | None = None,
+        auto_persist: bool = False,
+        use_mmap: bool = False,
+        fsync_policy: FsyncPolicy = "every_op",
+        fsync_batch_size: int = 64,
+        wal_max_bytes: int = ...,
+        wal_max_ops: int = ...,
+        auto_compact_tombstone_ratio: float | None = None,
+    ) -> None: ...
+    @staticmethod
+    def load(
+        dir_path: str,
+        mmap: bool = True,
+        auto_persist: bool = False,
+        fsync_policy: FsyncPolicy = "every_op",
+        fsync_batch_size: int = 64,
+        wal_max_bytes: int = ...,
+        wal_max_ops: int = ...,
+        auto_compact_tombstone_ratio: float | None = None,
+    ) -> VerifiedStore:
+        """Load a persisted store from `dir_path`, replaying its WAL."""
+    @staticmethod
+    def open_or_create(
+        name: str,
+        dir_path: str,
+        dim: int | None = None,
+        metric: str = "cosine",
+        auto_persist: bool = True,
+        use_mmap: bool = False,
+        fsync_policy: FsyncPolicy = "every_op",
+        fsync_batch_size: int = 64,
+        wal_max_bytes: int = ...,
+        wal_max_ops: int = ...,
+        auto_compact_tombstone_ratio: float | None = None,
+    ) -> VerifiedStore:
+        """Open the store at `dir_path` if it exists, otherwise create it."""
+    def upsert(
+        self,
+        vectors: ArrayLike | Sequence[Sequence[float]],
+        payloads: Sequence[Mapping[str, object] | None] | None = None,
+        ids: Sequence[str | None] | None = None,
+        doc_ids: Sequence[str | None] | None = None,
+    ) -> list[str]:
+        """Insert or replace records; returns the record ids (generated when not given)."""
+    def update(
+        self,
+        id: str,
+        vector: ArrayLike | None = None,
+        payload: Mapping[str, object] | None = None,
+    ) -> bool:
+        """Replace the vector and/or payload of an existing record; False if missing."""
+    def delete(self, ids: Sequence[str]) -> int:
+        """Delete records by id; returns the number deleted."""
+    def delete_by_doc_id(self, doc_id: str) -> int:
+        """Delete all records of a document; returns the number deleted."""
+    def delete_by_filter(self, filter_json: str) -> int:
+        """Delete all records matching a JSON filter expression."""
+    def get(self, id: str) -> StoredRecord | None:
+        """Fetch one record by id, or None."""
+    def get_many(self, ids: Sequence[str]) -> list[StoredRecord]:
+        """Fetch the existing records among `ids`."""
+    def search(
+        self,
+        query: ArrayLike,
+        k: int = 10,
+        filter_json: str | None = None,
+        allowed_ids: Sequence[str] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+        score_threshold: float | None = None,
+        threshold_on_raw: bool = False,
+        dedup_by_doc_id: bool = False,
+        ordered: bool = True,
+        parallel: bool = True,
+    ) -> tuple[list[SearchHit], SearchCertificate]:
+        """Certified exact Top-k search with optional filters."""
+    def search_batch(
+        self,
+        queries: ArrayLike | Sequence[Sequence[float]],
+        k: int = 10,
+        filter_json: str | None = None,
+        score_threshold: float | None = None,
+        ordered: bool = True,
+        parallel: bool = True,
+    ) -> list[tuple[list[SearchHit], SearchCertificate]]:
+        """Run `search` for each row of `queries`."""
+    def search_mmr(
+        self,
+        query: ArrayLike,
+        k: int = 10,
+        fetch_k: int = 20,
+        lambda_mult: float = 0.5,
+        filter_json: str | None = None,
+        allowed_ids: Sequence[str] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+        parallel: bool = True,
+    ) -> tuple[list[SearchHit], SearchCertificate]:
+        """Maximal-marginal-relevance search over the `fetch_k` nearest candidates."""
+    def clear(self) -> None:
+        """Remove all records."""
+    def compact(self) -> None:
+        """Rebuild storage, dropping tombstones."""
+    def save(self, dir_path: str) -> None:
+        """Persist the store to `dir_path`."""
+    def snapshot(self, dir_path: str) -> None:
+        """Write a consistent snapshot to `dir_path`."""
+    def patch_payload(self, id: str, patch: Mapping[str, object]) -> bool:
+        """Merge `patch` into a record's payload; False if the record is missing."""
+    def create_payload_index(self, field: str, kind: PayloadIndexKind) -> None:
+        """Create a payload index on `field`."""
+    def drop_payload_index(self, field: str) -> bool:
+        """Drop the payload index on `field`; False if none existed."""
+    def list_payload_indexes(self) -> dict[str, str]:
+        """Map of indexed field name to index kind."""
+    def count(self, filter_json: str | None = None) -> int:
+        """Count records, optionally restricted by a JSON filter."""
+    def stats(self) -> StoreStats:
+        """Detailed storage and query statistics."""
+    def checkpoint(self) -> None:
+        """Write a checkpoint and truncate the WAL."""
+    def flush(self) -> None:
+        """Flush pending WAL writes to disk."""
+    def close(self) -> None:
+        """Flush and release the store."""
+    def __enter__(self) -> VerifiedStore: ...
+    def __exit__(
+        self,
+        _exc_type: type[BaseException] | None = None,
+        _exc_val: BaseException | None = None,
+        _exc_tb: TracebackType | None = None,
+    ) -> bool: ...
+    def info(self) -> StoreInfo:
+        """Brief store summary."""
+    def __len__(self) -> int: ...
+    @property
+    def dim(self) -> int | None: ...
+    @property
+    def metric(self) -> Metric: ...
+    @property
+    def is_mmap_backed(self) -> bool: ...
+    @property
+    def gen_id(self) -> int: ...
+    @property
+    def last_seq(self) -> int: ...
+    @property
+    def is_payload_disk_backed(self) -> bool: ...
+    def list(
+        self,
+        filter_json: str | None = None,
+        limit: int | None = None,
+    ) -> builtins.list[StoredRecord]:
+        """List records, optionally filtered and limited."""

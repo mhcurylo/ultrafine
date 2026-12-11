@@ -47,7 +47,7 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           uv venv --python 3.12 .venv-test
           uv pip install --python .venv-test/bin/python \
-            maturin numpy pytest pytest-asyncio pytest-cov \
+            maturin mypy numpy pytest pytest-asyncio pytest-cov \
             langchain-core langchain-tests langchain-community \
             llama-index-core mem0ai
 

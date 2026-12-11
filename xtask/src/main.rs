@@ -126,6 +126,37 @@ fn maturin_develop(root: &Path, venv: &Path) {
     run_cmd(root, &maturin, &args, &[("VIRTUAL_ENV", &venv_str)]);
 }
 
+fn typecheck(root: &Path, venv: &Path) {
+    let mypy = venv.join("bin/mypy");
+    if !mypy.exists() {
+        eprintln!(
+            "ERROR: {} not found; install mypy in .venv-test",
+            mypy.display()
+        );
+        std::process::exit(1);
+    }
+    run_cmd(
+        root,
+        &mypy,
+        &[
+            "--config-file",
+            "rust/pyproject.toml",
+            "rust/python/ultrafine_vec",
+        ],
+        &[],
+    );
+}
+
+fn check_wheel_typing_files(root: &Path, py: &Path, wheels_dir: &Path) {
+    let script = "import glob, sys, zipfile\n\
+whl = glob.glob(sys.argv[1] + '/ultrafine_vec-*.whl')[0]\n\
+names = set(zipfile.ZipFile(whl).namelist())\n\
+missing = {'ultrafine_vec/py.typed', 'ultrafine_vec/_native.pyi'} - names\n\
+sys.exit(f'wheel missing: {sorted(missing)}' if missing else 0)";
+    let wheels_str = wheels_dir.to_string_lossy().into_owned();
+    run_cmd(root, py, &["-c", script, &wheels_str], &[]);
+}
+
 fn wheel_e2e(root: &Path) {
     let tmp = env::temp_dir().join(format!("ultrafine_wheel_e2e_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
@@ -152,6 +183,7 @@ fn wheel_e2e(root: &Path) {
         ],
         &[],
     );
+    check_wheel_typing_files(root, &py_interp, &wheels_dir);
 
     let mise = PathBuf::from("mise");
     let venv_str = e2e_venv.to_string_lossy().into_owned();
@@ -322,6 +354,7 @@ fn main() {
 
             // 4. Rebuild Python wheel + pytest component & contract suites
             maturin_develop(&root, &test_venv);
+            typecheck(&root, &test_venv);
             if coverage {
                 run_cmd(
                     &root,

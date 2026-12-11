@@ -15,6 +15,8 @@ llamaindex = ["llama-index-core>=0.12"]
 mem0 = ["mem0ai>=0.1"]
 all = ["langchain-core>=0.3", "llama-index-core>=0.12", "mem0ai>=0.1"]
 
+dev = ["mypy>=1.10"]
+
 [tool.maturin]
 python-source = "python"
 module-name = "ultrafine_vec._native"
@@ -27,3 +29,10 @@ markers = [
   "real_embed: tests running real FastEmbed ONNX inference",
   "local_st: tests running local sentence-transformers (PyTorch)",
 ]
+
+[tool.mypy]
+python_version = "3.10"
+
+[[tool.mypy.overrides]]
+module = ["mem0.*"]
+ignore_missing_imports = true

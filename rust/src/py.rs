@@ -6,9 +6,10 @@ use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
     PyUntypedArrayMethods,
 };
-use pyo3::exceptions::{PyIOError, PyValueError};
+use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
+use pyo3::sync::GILOnceCell;
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 use serde_json::{Map, Number, Value};
 
 use crate::engine::{
@@ -24,13 +25,107 @@ use crate::store::{
 };
 use crate::wal::{FsyncPolicy, StoreConfig, DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 
-pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
-    match err {
-        UltrafineError::Io(e) => PyIOError::new_err(e.to_string()),
-        UltrafineError::StoreLocked { path } => {
-            PyIOError::new_err(format!("store directory '{path}' is already locked"))
+mod exc {
+    pyo3::create_exception!(
+        ultrafine_vec,
+        UltrafineError,
+        pyo3::exceptions::PyException,
+        "Base class of every error raised by ultrafine-vec."
+    );
+}
+
+/// Exception classes that multiply inherit from `UltrafineError` and a builtin.
+/// `create_exception!` supports a single base only, so these are built with `type()`.
+macro_rules! mixed_exception {
+    ($cell:ident, $getter:ident, $name:literal, $builtin:literal, $doc:literal) => {
+        static $cell: GILOnceCell<Py<PyType>> = GILOnceCell::new();
+
+        fn $getter(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
+            Ok($cell
+                .get_or_try_init(py, || -> PyResult<Py<PyType>> {
+                    let builtins = py.import("builtins")?;
+                    let bases = PyTuple::new(
+                        py,
+                        [
+                            py.get_type::<exc::UltrafineError>().into_any(),
+                            builtins.getattr($builtin)?,
+                        ],
+                    )?;
+                    let ns = PyDict::new(py);
+                    ns.set_item("__module__", "ultrafine_vec")?;
+                    ns.set_item("__doc__", $doc)?;
+                    let ty = builtins.getattr("type")?.call1(($name, bases, ns))?;
+                    Ok(ty.downcast_into::<PyType>()?.unbind())
+                })?
+                .bind(py))
         }
-        other => PyValueError::new_err(other.to_string()),
+    };
+}
+
+mixed_exception!(
+    VALUE_ERROR_TY,
+    ultrafine_value_error,
+    "UltrafineValueError",
+    "ValueError",
+    "Invalid argument or data; also a `ValueError`."
+);
+mixed_exception!(
+    INDEX_ERROR_TY,
+    ultrafine_index_error,
+    "UltrafineIndexError",
+    "IndexError",
+    "Document id out of range; also an `IndexError`."
+);
+mixed_exception!(
+    LOCKED_ERROR_TY,
+    store_locked_error,
+    "StoreLockedError",
+    "BlockingIOError",
+    "Store directory is locked by another writer; also a `BlockingIOError`."
+);
+mixed_exception!(
+    CORRUPT_ERROR_TY,
+    corrupt_index_error,
+    "CorruptIndexError",
+    "OSError",
+    "Index or WAL data on disk is corrupt; also an `OSError`."
+);
+
+fn raise(
+    getter: for<'py> fn(Python<'py>) -> PyResult<&'py Bound<'py, PyType>>,
+    msg: String,
+) -> PyErr {
+    Python::with_gil(|py| match getter(py) {
+        Ok(ty) => PyErr::from_type(ty.clone(), msg),
+        Err(e) => e,
+    })
+}
+
+/// `ultrafine_vec.UltrafineValueError` (subclass of `ValueError`).
+pub(crate) fn value_err(msg: impl Into<String>) -> PyErr {
+    raise(ultrafine_value_error, msg.into())
+}
+
+pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
+    use UltrafineError as E;
+    let msg = err.to_string();
+    match err {
+        E::InvalidDim { .. }
+        | E::DimMismatch { .. }
+        | E::NonFiniteVector { .. }
+        | E::InvalidParameter(_)
+        | E::BufferLengthMismatch { .. }
+        | E::MaskLengthMismatch { .. }
+        | E::DuplicateAllowedId { .. }
+        | E::FilterError(_)
+        | E::CollectionError(_) => value_err(msg),
+        E::OutOfBoundsId { .. } => raise(ultrafine_index_error, msg),
+        E::StoreLocked { .. } => raise(store_locked_error, msg),
+        E::CorruptIndex(_) | E::CorruptWal(_) => raise(corrupt_index_error, msg),
+        E::Io(e) => match e.raw_os_error() {
+            Some(code) => PyOSError::new_err((code, e.to_string())),
+            None => PyOSError::new_err(e.to_string()),
+        },
     }
 }
 
@@ -69,7 +164,7 @@ fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(f) = obj.downcast::<PyFloat>() {
         let v = f.value();
         let n = Number::from_f64(v).ok_or_else(|| {
-            PyValueError::new_err("non-finite float (NaN/Inf) not allowed in JSON payload")
+            value_err("non-finite float (NaN/Inf) not allowed in JSON payload")
         })?;
         return Ok(Value::Number(n));
     }
@@ -98,7 +193,7 @@ fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         }
         return Ok(Value::Array(arr));
     }
-    Err(PyValueError::new_err(format!(
+    Err(value_err(format!(
         "unsupported metadata value type: {}",
         obj.get_type().name()?
     )))
@@ -140,13 +235,13 @@ fn extract_vector_f32_or_f64(obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f32>>() {
         let s = arr
             .as_slice()
-            .map_err(|_| PyValueError::new_err("query/vector must be contiguous"))?;
+            .map_err(|_| value_err("query/vector must be contiguous"))?;
         return Ok(s.iter().map(|&x| x as f64).collect());
     }
     if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f64>>() {
         let s = arr
             .as_slice()
-            .map_err(|_| PyValueError::new_err("query/vector must be contiguous"))?;
+            .map_err(|_| value_err("query/vector must be contiguous"))?;
         return Ok(s.to_vec());
     }
     obj.extract::<Vec<f64>>()
@@ -159,7 +254,7 @@ fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<Vec<f64>>, bool)>
         let d = shape[1];
         let s = arr
             .as_slice()
-            .map_err(|_| PyValueError::new_err("vectors must be C-contiguous float32"))?;
+            .map_err(|_| value_err("vectors must be C-contiguous float32"))?;
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             out.push(s[i * d..(i + 1) * d].iter().map(|&x| x as f64).collect());
@@ -172,7 +267,7 @@ fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<Vec<f64>>, bool)>
         let d = shape[1];
         let s = arr
             .as_slice()
-            .map_err(|_| PyValueError::new_err("vectors must be C-contiguous float64"))?;
+            .map_err(|_| value_err("vectors must be C-contiguous float64"))?;
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             out.push(s[i * d..(i + 1) * d].to_vec());
@@ -292,10 +387,10 @@ impl PyVerifiedIndex {
         let shape = embeddings.shape();
         let dim = shape[1];
         if dim == 0 {
-            return Err(PyValueError::new_err("embedding dim must be >= 1"));
+            return Err(value_err("embedding dim must be >= 1"));
         }
         let slice = embeddings.as_slice().map_err(|_| {
-            PyValueError::new_err(
+            value_err(
                 "embeddings must be a C-contiguous float32 array (use np.ascontiguousarray)",
             )
         })?;
@@ -370,7 +465,7 @@ impl PyVerifiedIndex {
     )> {
         let q_slice = query
             .as_slice()
-            .map_err(|_| PyValueError::new_err("query must be a contiguous 1D float32 array"))?;
+            .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
         let res = py
             .allow_threads(|| self.inner.search_f32(q_slice, k, ordered, parallel))
             .map_err(to_py_err)?;
@@ -400,13 +495,13 @@ impl PyVerifiedIndex {
         let n_q = shape[0];
         let dim = shape[1];
         if dim != self.inner.dim() {
-            return Err(PyValueError::new_err(format!(
+            return Err(value_err(format!(
                 "query dim {dim} does not match index dim {}",
                 self.inner.dim()
             )));
         }
         let q_slice = queries.as_slice().map_err(|_| {
-            PyValueError::new_err("queries must be a C-contiguous float32 2D array")
+            value_err("queries must be a C-contiguous float32 2D array")
         })?;
         let eff_k = k.min(self.inner.len());
 
@@ -432,10 +527,10 @@ impl PyVerifiedIndex {
 
         let idx_arr = PyArray1::from_vec(py, all_idx)
             .reshape([n_q, eff_k])
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(|e| value_err(e.to_string()))?;
         let sc_arr = PyArray1::from_vec(py, all_scores)
             .reshape([n_q, eff_k])
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(|e| value_err(e.to_string()))?;
         Ok((idx_arr, sc_arr, certs))
     }
 
@@ -456,15 +551,15 @@ impl PyVerifiedIndex {
     )> {
         let q_slice = query
             .as_slice()
-            .map_err(|_| PyValueError::new_err("query must be a contiguous 1D float32 array"))?;
+            .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
         let ids_i64 = allowed_ids.as_slice().map_err(|_| {
-            PyValueError::new_err("allowed_ids must be a contiguous 1D int64 array")
+            value_err("allowed_ids must be a contiguous 1D int64 array")
         })?;
         let n_docs = self.inner.len();
         let mut ids_usize = Vec::with_capacity(ids_i64.len());
         for &id in ids_i64 {
             if id < 0 || (id as usize) >= n_docs {
-                return Err(PyValueError::new_err(format!(
+                return Err(value_err(format!(
                     "allowed_id {id} out of range [0, {n_docs})"
                 )));
             }
@@ -501,10 +596,10 @@ impl PyVerifiedIndex {
     )> {
         let q_slice = query
             .as_slice()
-            .map_err(|_| PyValueError::new_err("query must be a contiguous 1D float32 array"))?;
+            .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
         let mask_slice = mask
             .as_slice()
-            .map_err(|_| PyValueError::new_err("mask must be a contiguous 1D bool array"))?;
+            .map_err(|_| value_err("mask must be a contiguous 1D bool array"))?;
         let res = py
             .allow_threads(|| {
                 self.inner
@@ -529,9 +624,9 @@ impl PyVerifiedIndex {
     ) -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f32>>)> {
         let q_slice = query
             .as_slice()
-            .map_err(|_| PyValueError::new_err("query must be a contiguous 1D float32 array"))?;
+            .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
         if q_slice.len() != self.inner.dim() {
-            return Err(PyValueError::new_err(format!(
+            return Err(value_err(format!(
                 "query dim {} does not match index dim {}",
                 q_slice.len(),
                 self.inner.dim()
@@ -709,7 +804,7 @@ impl PyVerifiedStore {
         let json_payloads = match payloads {
             Some(list) => {
                 if list.len() != n {
-                    return Err(PyValueError::new_err(format!(
+                    return Err(value_err(format!(
                         "payloads length ({}) != vectors length ({n})",
                         list.len()
                     )));
@@ -730,7 +825,7 @@ impl PyVerifiedStore {
         let id_list = match ids {
             Some(v) => {
                 if v.len() != n {
-                    return Err(PyValueError::new_err(format!(
+                    return Err(value_err(format!(
                         "ids length ({}) != vectors length ({n})",
                         v.len()
                     )));
@@ -743,7 +838,7 @@ impl PyVerifiedStore {
         let doc_id_list = match doc_ids {
             Some(v) => {
                 if v.len() != n {
-                    return Err(PyValueError::new_err(format!(
+                    return Err(value_err(format!(
                         "doc_ids length ({}) != vectors length ({n})",
                         v.len()
                     )));
@@ -1156,6 +1251,12 @@ impl PyVerifiedStore {
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    m.add("UltrafineError", py.get_type::<exc::UltrafineError>())?;
+    m.add("UltrafineValueError", ultrafine_value_error(py)?)?;
+    m.add("UltrafineIndexError", ultrafine_index_error(py)?)?;
+    m.add("StoreLockedError", store_locked_error(py)?)?;
+    m.add("CorruptIndexError", corrupt_index_error(py)?)?;
     m.add_class::<PyVerifiedIndex>()?;
     m.add_class::<PyVerifiedStore>()?;
     m.add_class::<PySearchCertificate>()?;

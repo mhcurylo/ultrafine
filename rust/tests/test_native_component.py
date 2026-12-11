@@ -12,8 +12,13 @@ import pytest
 from ultrafine_vec import (
     BLOCK_SIZE,
     S_REF,
+    CorruptIndexError,
     SearchCertificate,
+    StoreLockedError,
+    UltrafineError,
+    UltrafineIndexError,
     UltrafineRAGStore,
+    UltrafineValueError,
     VerifiedIndex,
     VerifiedStore,
 )
@@ -269,8 +274,9 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     store.checkpoint()
     assert store.gen_id >= 2
     assert store.last_seq > 0
-    with pytest.raises(OSError, match="already locked"):
+    with pytest.raises(StoreLockedError, match="already locked") as locked:
         VerifiedStore.load(str(store_dir), mmap=True, auto_persist=False)
+    assert isinstance(locked.value, (BlockingIOError, OSError, UltrafineError))
     store.close()
 
     with VerifiedStore.load(
@@ -404,3 +410,23 @@ def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path):
         assert snap.count(flt) == 1
         assert "tenant" in snap.list_payload_indexes()
         assert "weight" not in snap.list_payload_indexes()
+
+
+def test_exception_hierarchy(tmp_path: Path) -> None:
+    assert issubclass(UltrafineError, Exception)
+    assert issubclass(UltrafineValueError, (UltrafineError, ValueError))
+    assert issubclass(UltrafineIndexError, (UltrafineError, IndexError))
+    assert issubclass(StoreLockedError, (UltrafineError, BlockingIOError))
+    assert issubclass(CorruptIndexError, (UltrafineError, OSError))
+
+    D, Q, _ = _load_scifact_mini()
+    idx = VerifiedIndex.from_numpy(np.ascontiguousarray(D[:50]))
+    q = Q[0]
+    with pytest.raises(UltrafineIndexError):
+        idx.search_filtered(q, np.array([10_000], dtype=np.int64), k=1)
+    with pytest.raises(UltrafineValueError):
+        idx.search(np.zeros(10, dtype=np.float32), k=1)
+    # Plain OSError (not an UltrafineError) for a missing directory.
+    with pytest.raises(OSError) as missing:
+        VerifiedIndex.load(str(tmp_path / "missing_dir"), mmap=True)
+    assert not isinstance(missing.value, UltrafineError)
