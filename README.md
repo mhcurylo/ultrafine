@@ -1,20 +1,37 @@
 # Ultrafine (`ultrafine-vec` v0.2.0)
 
-**INT8 vector retrieval in SIMD Rust and Python with exactness certified relative to `INT16` brute force via a zero-axiom Lean 4 proof kernel — with native LangChain, LlamaIndex, Mem0, and Rig integrations.**
+**INT8 vector retrieval in SIMD Rust and Python with exactness certified relative to `INT16` brute force via a zero-axiom Lean 4 kernel — plus LangChain, LlamaIndex, Mem0, and Rig integrations.**
 
-`ultrafine-vec` stores asymmetric block-32 `INT8` vectors plus a single whole-vector `L2` residual norm in RAM (**3.52× smaller** than `FP32`), keeps exact `INT16` reference vectors memory-mapped on disk (`mmap`), and uses a machine-checked Fishburn interval-order trichotomy (`W_sure / B / L_sure`) to guarantee **100.00% exact Top-`k` recall relative to the `INT16` reference** while pruning **99.45%–99.999%** of exact reads.
+`ultrafine-vec` stores asymmetric block-32 `INT8` vectors plus a single whole-vector `L2` residual norm in RAM (**~3.52× smaller** than `FP32`), keeps exact `INT16` reference vectors memory-mapped (`mmap`) on disk, and uses a machine-checked Fishburn interval-order trichotomy (`W_sure / B / L_sure`) to guarantee **100.00% exact Top-`k` recall against the `INT16` reference** (`S_REF = 32767`) while pruning **99.45%–99.999%** of exact reads.
 
-- **Feature inventory:** [`FEATURES.md`](FEATURES.md)
-- **Python library guide:** [`PYTHON_LIBRARY.md`](PYTHON_LIBRARY.md)
-- **Coding-agent operational guide:** [`AGENT.md`](AGENT.md)
-- **Full benchmark tables & analysis:** [`bench/results.md`](bench/results.md)
-- **Workspace guardrails & metatheory boundary:** [`INSTRUCTIONS.md`](INSTRUCTIONS.md)
+- **Features:** [`FEATURES.md`](FEATURES.md)
+- **Python API:** [`PYTHON_LIBRARY.md`](PYTHON_LIBRARY.md)
+- **Agent guide:** [`AGENT.md`](AGENT.md)
+- **Benchmarks & analysis:** [`bench/results.md`](bench/results.md)
+- **Guardrails & metatheory boundary:** [`INSTRUCTIONS.md`](INSTRUCTIONS.md)
 
 ---
 
-## Headline Performance & Verified Parity (Apple M5, 10 cores, 16 GB RAM)
+## Install
 
-Full v0.2 standalone Pareto curves, systems stress tests, consumer integrations, `divan` microbenchmarks, and `proptest`/Lean verification details are in [bench/results.md](bench/results.md) (charts in [bench/docs/charts/](bench/docs/charts/)).
+Core Python wheel depends only on `numpy>=1.26`; framework adapters live under optional extras (`langchain`, `llamaindex`, `mem0`, `all`).
+
+~~~sh
+pip install ultrafine-vec
+# Optional framework adapters:
+pip install "ultrafine-vec[langchain,llamaindex,mem0]"
+~~~
+
+~~~toml
+# Rust (workspace / crate)
+ultrafine-vec = "0.2.0"
+~~~
+
+---
+
+## Headline Performance & Parity (Apple M5, 10 cores, 16 GB RAM, `k = 10`)
+
+Full v0.2 standalone Pareto curves, systems stress tests, consumer integrations, `divan` microbenchmarks, `proptest` suites, and charts are in [`bench/results.md`](bench/results.md) and [`bench/docs/charts/`](bench/docs/charts/).
 
 | Workload (`k = 10`, real embeddings) | `ultrafine` (`10T / 1T`) | FAISS `IndexFlat` (`10T`) | FAISS `SQ8 + 3×` (`10T`) | Qdrant `HNSW+INT8 (3×)` / `exact` | USearch / `hnswlib` (`efS=64`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -26,29 +43,30 @@ Full v0.2 standalone Pareto curves, systems stress tests, consumer integrations,
 | **arXiv `1M × 768d`** (`Cosine`) | **13.482 / 26.418 ms/q** (868.0 MB, **31.7** reads, `99.5%` ExFP) | 25.876 ms/q (3,072 MB) | 77.798 ms/q (`98.5%`) | 3.152 (`96.5%`) / — | 0.901 (`82.0%`) / 0.853 ms/q (`83.0%`) |
 | **`100k × 768d` filtered (`1%`)** | **1.173 ms/q** (`1T` Store, **`99.8%` Rec**) | 0.043 ms/q (`Flat`) | 0.704 ms/q *(`HNSW`: **`56.1%`**)* | 0.457 / 0.414 ms/q (`100%`) | Chroma `181.1 ms` / LanceDB `Flat 27.1 ms` |
 
-> **Hardware & Benchmark Caveats (Apple M5, Day-0 Embedded Library):** All timings above ran on Apple Silicon M5 (high unified-memory bandwidth + widening integer NEON instructions), where `faiss-cpu` lacks x86 AVX2/AVX-512 kernels and `FAISS SQ8` falls back to scalar `u8 -> f32` dequantization. Our `x86_64` AVX-512BW/AVX2 kernels compile with `0` clippy warnings (`--target x86_64-unknown-linux-gnu`) but are **not yet benchmarked on physical `x86_64` hardware**. Cold-start `mmap` timings kept macOS page cache warm.
->
-> **Verification & Microbenchmarks:** Zero-axiom **Lean 4** proofs (`87` symbols, `21` self-tests) + `proptest` invariants (`7` suites) + `divan` microbenchmarks (**5.65×–6.76×** NEON kernel speedup vs scalar) + `llvm-cov` (**98.95%** Rust / **100%** Python line & branch) + `cargo xtask verify` (`114` offline contract tests passing; `4` network model tests deselected locally).
->
-> **Framework Head-to-Head (`v0.2` real clients):** **LangChain** `50k × 768d` (`0.921 ms` 1%-filtered `100%` Rec vs LangChain `FAISS` default `fetch_k=20` post-filter `2.0%` Rec, or Python simulator `Qdrant local` `198.2 ms`; `0.568 ms` native MMR vs InMemory `491.95 ms`); **LlamaIndex** (`20×–93×` faster than `SimpleVectorStore` on 14 filter ops; `219 ms` vs `66,682 ms` `50k` cold start); **Mem0** (`7,533 ops/s` 8T churn vs Qdrant server `2,420 ops/s`, note Qdrant logged `2` client-side `httpx` thread-sharing errors); **Rig** (`348.9 µs` vs `12,748.8 µs` brute force at `50k × 384d`, **6.92×** smaller vector RAM).
+### Verification & Framework Summary
+- **Verification & microbenchmarks:** Zero-axiom **Lean 4** proofs (`87` symbols, `21` self-tests) + `proptest` invariants (`7` suites) + `divan` microbenchmarks (**5.65×–6.76×** NEON kernel speedup vs scalar) + `llvm-cov` (**98.95%** Rust / **100%** Python line & branch) + `cargo xtask verify` (`114` offline contract tests passing).
+- **BEIR parity (`BAAI/bge-small-en-v1.5`):**
+  - `scifact` (`N = 5,183`, `Q = 300`): **100.00%** Top-10 match vs `INT16-ref`, **0** false-safe certificates, **99.64%** read pruning (`NDCG@10 = 0.7129`, `Recall@10 = 0.8362`, `P@1 = 0.6067`).
+  - `nfcorpus` (`N = 3,633`, `Q = 323`): **100.00%** Top-10 match vs `INT16-ref`, **0** false-safe certificates, **99.45%** read pruning (`NDCG@10 = 0.3455`, `Recall@10 = 0.1620`, `P@1 = 0.4427`).
+- **Framework head-to-head (`v0.2` real clients):**
+  - **LangChain (`50k × 768d`):** `0.921 ms` 1%-filtered (`100%` Rec) vs LangChain `FAISS` default `fetch_k=20` post-filter (`2.0%` Rec) or `Qdrant local` (`198.2 ms`); `0.568 ms` native MMR vs InMemory (`491.95 ms`).
+  - **LlamaIndex:** `20×–93×` faster than `SimpleVectorStore` on 14 filter ops; `219 ms` vs `66,682 ms` `50k` cold start.
+  - **Mem0:** `7,533 ops/s` 8T churn vs Qdrant server (`2,420 ops/s`, which logged `2` client-side `httpx` thread-sharing errors).
+  - **Rig:** `348.9 µs` vs `12,748.8 µs` brute force at `50k × 384d` (**6.92×** smaller vector RAM).
 
-
-### BEIR End-to-End Parity (`bench/run_beir_parity.py`, `BAAI/bge-small-en-v1.5`)
-- **`scifact` (`N = 5,183`, `Q = 300`):** **100.00%** Top-10 fidelity vs `INT16-ref` for both `VerifiedIndex` and `VerifiedStore`, **0** false-safe certificates, **99.64%** pruning/read savings (`NDCG@10 = 0.7129`, `Recall@10 = 0.8362`, `P@1 = 0.6067`).
-- **`nfcorpus` (`N = 3,633`, `Q = 323`):** **100.00%** Top-10 fidelity vs `INT16-ref` for both `VerifiedIndex` and `VerifiedStore`, **0** false-safe certificates, **99.45%** pruning/read savings (`NDCG@10 = 0.3455`, `Recall@10 = 0.1620`, `P@1 = 0.4427`).
-
-### Honest Scope Boundaries
-- **Day-0 embedded library vs. full databases:** `ultrafine-vec` (`v0.2.0`) is a single-process embedded library without distributed sharding, replication, WAL crash recovery (only atomic snapshot saves), or sparse/BM25 hybrid search.
+### Scope & Caveats
+- **Proof boundary:** The **Lean 4 kernel is formally proved** (`87` zero-axiom symbols in `Ultrafine.AxiomCheck`); the **Rust SIMD engine is bit-for-bit differentially tested** against it rather than directly proved in Lean.
 - **`INT16` reference vs. `FP32`:** Lean 4 certifies **100.00% exact Top-`k` recall relative to `INT16` (`S_REF = 32767`) brute force**, eliminating `INT8` rank flips (`FP32` `ExactSet@10` is `99.0%–100.0%` on cosine corpora and `98.2%` / `99.82%` Recall@10 on `SIFT-1M` L2).
 - **Where HNSW and indexed DBs win:** On *unfiltered* `100k–1M` corpora, approximate HNSW (`Qdrant`, `USearch`, `hnswlib`) is **`2×` faster at `100k`** and **`4×–15×` faster at `1M`** (`0.85–3.15 ms` vs `13.48 ms` for our `O(N)` exact scan) and scales logarithmically beyond `1M`. Under compound `1%` metadata filters on `100k × 768d`, raw `VerifiedIndex.search_filtered` (with pre-computed `allowed_ids`) hits `0.033 ms/q`, while `VerifiedStore` (evaluating JSON predicates on the fly) takes `1.173 ms/q` — slower than Qdrant's indexed payload filter (`0.41–0.46 ms/q`) and `FAISS IndexFlatIP + IDSelector` (`0.043 ms/q`), while avoiding HNSW's filter recall collapse (`56.1%` on `FAISS HNSW efS=64`).
-- **Warm OS page cache on `mmap`:** Cold-start `mmap` timings cleared process RAM between runs, not the kernel buffer cache (`purge`), so page faults hit RAM rather than cold disk.
+- **Hardware & OS cache:** Timings ran on Apple Silicon M5 (where `faiss-cpu` lacks x86 AVX2/AVX-512 kernels and `FAISS SQ8` falls back to scalar dequantization). Our `x86_64` AVX-512BW/AVX2 kernels compile cleanly (`0` clippy warnings) and await physical `x86_64` benchmarks. `mmap` fallback timings ran with a warm OS page cache; cold NVMe reads (~15–26 random pages) add roughly `1–2 ms`.
+- **Embedded scope:** Single-process embedded library (`v0.2.0`) without distributed sharding, replication, WAL crash recovery (atomic snapshot saves only), or sparse/BM25 hybrid search.
 
 ---
 
 ## Quickstarts
 
 ### 1. Python Core (`VerifiedStore` & `VerifiedIndex`)
-```python
+~~~python
 import json
 import numpy as np
 from ultrafine_vec import VerifiedIndex, VerifiedStore
@@ -76,10 +94,11 @@ print(hits[0]["id"], hits[0]["score"], cert)
 # Or raw NumPy exact-index API:
 idx = VerifiedIndex.from_numpy(vecs, mmap_path="./exact_i16.bin")
 ids, scores, cert = idx.search(vecs[0], k=2, ordered=True)
-```
+~~~
 
-### 2. LangChain (`UltrafineVectorStore` & `UltrafineRetriever`)
-```python
+### 2. LangChain, LlamaIndex & Mem0
+~~~python
+# LangChain
 from langchain_community.embeddings import FastEmbedEmbeddings
 from ultrafine_vec.integrations.langchain import UltrafineVectorStore
 
@@ -90,45 +109,19 @@ vs = UltrafineVectorStore.from_texts(
     metadatas=[{"topic": "cardio"}, {"topic": "genetics"}],
 )
 docs = vs.similarity_search("cholesterol lowering enzymes", k=1, filter={"topic": "cardio"})
-mmr_docs = vs.max_marginal_relevance_search("biology", k=2, fetch_k=4, lambda_mult=0.5)
-retriever = vs.as_retriever(search_type="similarity_score_threshold", search_kwargs={"k": 2, "score_threshold": 0.2})
-```
 
-### 3. LlamaIndex (`UltrafineLlamaIndexVectorStore`)
-```python
-from llama_index.core import StorageContext, VectorStoreIndex
-from llama_index.core.schema import TextNode
-from llama_index.core.vector_stores.types import MetadataFilter, MetadataFilters
+# LlamaIndex
 from ultrafine_vec.integrations.llamaindex import UltrafineLlamaIndexVectorStore
+li_vs = UltrafineLlamaIndexVectorStore(collection_name="papers", persist_dir="./li_db", auto_persist=True)
 
-vs = UltrafineLlamaIndexVectorStore(collection_name="papers", persist_dir="./li_db", auto_persist=True)
-ctx = StorageContext.from_defaults(vector_store=vs)
-index = VectorStoreIndex([TextNode(text="...", metadata={"tenant": "acme"})], storage_context=ctx, embed_model=embed_model)
-
-retriever = index.as_retriever(
-    similarity_top_k=5,
-    filters=MetadataFilters(filters=[MetadataFilter(key="tenant", value="acme")]),
-)
-```
-
-### 4. Mem0 (`UltrafineMem0VectorStore`)
-```python
+# Mem0
 from ultrafine_vec.integrations.mem0 import UltrafineMem0VectorStore
+mem_vs = UltrafineMem0VectorStore(collection_name="memories", embedding_model_dims=384, path="./mem0_db", distance_strategy="cosine")
+~~~
+*(See [`PYTHON_LIBRARY.md`](PYTHON_LIBRARY.md) for full MMR, score-threshold retriever, `MetadataFilters`, and CRUD examples.)*
 
-mem_vs = UltrafineMem0VectorStore(
-    collection_name="memories",
-    embedding_model_dims=384,
-    path="./mem0_db",
-    distance_strategy="cosine",
-)
-mem_vs.insert(vectors=[[...]], payloads=[{"user_id": "alice", "data": "Prefers Rust"}], ids=["m1"])
-assert mem_vs.update("m1", payload={"user_id": "alice", "data": "Prefers Rust and Lean"}) is True
-assert mem_vs.update("missing", payload={"data": "never-created"}) is False
-results = mem_vs.search("", vectors=[...], top_k=5, filters={"user_id": "alice"})
-```
-
-### 5. Rig (`crates/rig-ultrafine`)
-```rust
+### 3. Rig (`crates/rig-ultrafine`)
+~~~rust
 use rig_core::vector_store::{InsertDocuments, VectorStoreIndex, request::{Filter, VectorSearchRequest}};
 use rig_ultrafine::UltrafineVectorStore;
 use serde_json::json;
@@ -142,7 +135,7 @@ let req = VectorSearchRequest::builder()
     .filter(Filter::eq("topic", json!("cardio")))
     .build();
 let hits = store.top_n::<MyDoc>(req).await?;
-```
+~~~
 
 ---
 
@@ -154,10 +147,10 @@ let hits = store.top_n::<MyDoc>(req).await?;
 | `rocq/` | Frozen Stage 1 M1–M3 Rocq 9.1.1 formalization (20/20 `Print Assumptions` clean). |
 | `rust/src/` | Core Rust crate (`ultrafine-vec` v0.2.0): `simd.rs` (`NEON`/`AVX-512BW`/`AVX2`/scalar; `x86_64` compile-checked), `engine.rs` (`VerifiedIndex`, `UFV2`/`UFV1`, `mmap`), `filter.rs` (`FilterExpr`), `store.rs` (`VerifiedStore`, `StoreManager`), `error.rs`, `py.rs` (PyO3/NumPy). |
 | `rust/python/ultrafine_vec/` | Python package (`__init__.py`, `rag.py`) and optional consumer adapters under `integrations/{langchain,llamaindex,mem0}.py`. |
-| `rust/tests/` | Rust component, persistence, filter, SIMD parity, `proptest` invariants, and Lean differential tests + Python PyO3 & consumer contract suites (using checked-in `scifact_mini_bge` and `ufv_v1_golden` fixtures). |
+| `rust/tests/` | Rust component, persistence, filter, SIMD parity, `proptest` invariants, and Lean differential tests + Python PyO3 & consumer contract suites. |
 | `crates/rig-ultrafine/` | Rig workspace crate (`InsertDocuments`, `VectorStoreIndex<Filter = Filter<Value>>`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`). |
 | `xtask/` | Workspace verification runner (`cargo xtask verify [--coverage] [--full] [--local-st]`). |
-| `bench/` | BEIR parity (`run_beir_parity.py`), v0.2 standalone/integration suites (`bench_standalone_*.py`, `bench_integrations_*.py`, `ci_smoke_bench.py`), chart generator (`plot_presentation.py` -> `docs/charts/`), and `results.md`. |
+| `bench/` | BEIR parity (`run_beir_parity.py`), v0.2 standalone/integration suites, chart generator (`plot_presentation.py` -> `docs/charts/`), and `results.md`. |
 
 ---
 
@@ -165,7 +158,7 @@ let hits = store.top_n::<MyDoc>(req).await?;
 
 Everything is orchestrated through `cargo xtask` (no `Makefile` or `justfile` at root):
 
-```sh
+~~~sh
 # Fast PR verification gate: fmt, clippy -D warnings, Lean 4 (87 zero-axiom symbols + 21 self-tests),
 # Rust nextest suite, maturin wheel rebuild, and Python contract tests
 cargo xtask verify
@@ -179,6 +172,4 @@ cargo xtask verify --full --local-st
 
 # BEIR quality & exactness parity (scifact & nfcorpus)
 .venv-test/bin/python bench/run_beir_parity.py --datasets scifact nfcorpus
-```
-
-Core Python wheel dependency stays strictly `numpy>=1.26`; framework integrations are isolated under `[project.optional-dependencies]` (`langchain`, `llamaindex`, `mem0`, `all`).
+~~~
