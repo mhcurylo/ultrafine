@@ -1391,6 +1391,29 @@ impl VerifiedStore {
     }
 
     /// Open an existing directory (`manifest.json` or legacy `store_state.json`), or create a new store there.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore};
+    ///
+    /// # fn main() -> ultrafine_vec::Result<()> {
+    /// let dir = tempfile::tempdir().unwrap();
+    /// let store = VerifiedStore::open_or_create("docs", dir.path(), Some(4), Metric::Cosine, true, false)?;
+    /// store.upsert(vec![UpsertRecord {
+    ///     id: Some("a".into()),
+    ///     doc_id: None,
+    ///     vector: vec![1.0, 0.0, 0.0, 0.0],
+    ///     payload: serde_json::json!({}),
+    /// }])?;
+    /// drop(store);
+    ///
+    /// // Reopening the same directory recovers the data.
+    /// let store = VerifiedStore::open_or_create("docs", dir.path(), Some(4), Metric::Cosine, true, false)?;
+    /// assert_eq!(store.len(), 1);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn open_or_create(
         name: impl Into<String>,
         dir: impl AsRef<Path>,

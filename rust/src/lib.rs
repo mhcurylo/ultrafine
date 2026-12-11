@@ -6,6 +6,25 @@
 //!   32-dim block) + 1 `u32` whole-vector integer `L2` residual norm `R_i = ceilsqrt(||r_i||_2^2)`.
 //! - Exact fallback store: flat little-endian `i16` file accessed via `mmap` (or in-memory buffer).
 //! - Verified Top-k trichotomy (`W_sure / B / L_sure`).
+//!
+//! # Example
+//!
+//! ```
+//! use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
+//!
+//! # fn main() -> ultrafine_vec::Result<()> {
+//! let store = VerifiedStore::new("demo", None, Metric::Cosine, None, false, false)?;
+//! store.upsert(vec![UpsertRecord {
+//!     id: Some("a".into()),
+//!     doc_id: None,
+//!     vector: vec![1.0, 0.0, 0.0, 0.0],
+//!     payload: serde_json::json!({}),
+//! }])?;
+//! let res = store.search(&[1.0, 0.0, 0.0, 0.0], &SearchOptions::default())?;
+//! assert_eq!(res.hits.len(), 1);
+//! # Ok(())
+//! # }
+//! ```
 
 pub mod engine;
 pub mod error;

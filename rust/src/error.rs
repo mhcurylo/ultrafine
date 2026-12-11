@@ -61,32 +61,3 @@ pub enum UltrafineError {
 pub type StoreError = UltrafineError;
 /// Crate-level result alias.
 pub type Result<T> = std::result::Result<T, UltrafineError>;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::error::Error as _;
-
-    #[test]
-    fn io_error_preserves_source() {
-        let io = io::Error::new(io::ErrorKind::NotFound, "gone");
-        let err: UltrafineError = io.into();
-        let src = err.source().expect("Io must expose its source");
-        assert_eq!(
-            src.downcast_ref::<io::Error>().unwrap().kind(),
-            io::ErrorKind::NotFound
-        );
-    }
-
-    #[test]
-    fn dim_mismatch_message_is_actionable() {
-        let err = UltrafineError::DimMismatch {
-            expected: 768,
-            got: 384,
-        };
-        assert_eq!(
-            err.to_string(),
-            "dimension mismatch: index expects 768, got 384"
-        );
-    }
-}

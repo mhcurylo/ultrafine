@@ -74,12 +74,10 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     let dir = tmp.path().join("wal_ckpt_store");
 
     // 1. Auto-checkpoint by wal_max_ops=3 and Batched fsync policy
-    let cfg = StoreConfig {
-        fsync_policy: FsyncPolicy::Batched { max_ops: 2 },
-        wal_max_bytes: 16 * 1024 * 1024,
-        wal_max_ops: 3,
-        ..StoreConfig::default()
-    };
+    let cfg = StoreConfig::default()
+        .with_fsync_policy(FsyncPolicy::Batched { max_ops: 2 })
+        .with_wal_max_bytes(16 * 1024 * 1024)
+        .with_wal_max_ops(3);
     let store = VerifiedStore::open_or_create_with_config(
         "ckpt_test",
         &dir,
@@ -124,12 +122,11 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     fs::write(dir.join("wal_000003.bin"), b"UFW1").unwrap();
 
     // Reload with FsyncPolicy::None and verify recovery from gen_000002 + wal_000002.bin + orphan cleanup
-    let cfg_none = StoreConfig {
-        fsync_policy: FsyncPolicy::None,
-        wal_max_bytes: 128, // force byte-threshold rollover on next upsert
-        wal_max_ops: 1000,
-        ..StoreConfig::default()
-    };
+    // wal_max_bytes = 128 forces byte-threshold rollover on next upsert
+    let cfg_none = StoreConfig::default()
+        .with_fsync_policy(FsyncPolicy::None)
+        .with_wal_max_bytes(128)
+        .with_wal_max_ops(1000);
     let reloaded = VerifiedStore::load_with_config(&dir, true, true, cfg_none).unwrap();
     assert_eq!(reloaded.gen_id(), 2);
     assert_eq!(reloaded.len(), 4);

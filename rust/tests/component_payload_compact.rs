@@ -301,10 +301,7 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
 
     // 1. Invalid auto_compact_tombstone_ratio rejected
     for bad in [0.0, -0.2, 1.01, f64::NAN, f64::INFINITY] {
-        let cfg = StoreConfig {
-            auto_compact_tombstone_ratio: Some(bad),
-            ..StoreConfig::default()
-        };
+        let cfg = StoreConfig::default().with_auto_compact(bad);
         assert!(matches!(
             VerifiedStore::new_with_config("bad", None, Metric::Cosine, None, false, false, cfg),
             Err(StoreError::InvalidParameter(_))
@@ -396,11 +393,9 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
 
     // 3. Auto-compaction trigger when tombstone ratio >= 0.25
     let auto_dir = tmp.path().join("auto_compact");
-    let cfg = StoreConfig {
-        fsync_policy: FsyncPolicy::None,
-        auto_compact_tombstone_ratio: Some(0.25),
-        ..StoreConfig::default()
-    };
+    let cfg = StoreConfig::default()
+        .with_fsync_policy(FsyncPolicy::None)
+        .with_auto_compact(0.25);
     let auto_store = VerifiedStore::open_or_create_with_config(
         "auto_cmp",
         &auto_dir,

@@ -65,7 +65,11 @@ impl FsyncPolicy {
 }
 
 /// Configuration for `VerifiedStore` durability, WAL checkpoint, and compaction thresholds.
+///
+/// `#[non_exhaustive]`: new knobs may be added in minor releases. Construct via
+/// [`StoreConfig::default`] plus the `with_*` builder methods.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct StoreConfig {
     pub fsync_policy: FsyncPolicy,
     pub wal_max_bytes: u64,
@@ -85,6 +89,34 @@ impl Default for StoreConfig {
 }
 
 impl StoreConfig {
+    /// Set the WAL durability policy.
+    #[must_use]
+    pub fn with_fsync_policy(mut self, policy: FsyncPolicy) -> Self {
+        self.fsync_policy = policy;
+        self
+    }
+
+    /// Set the WAL byte size that triggers a checkpoint rollover.
+    #[must_use]
+    pub fn with_wal_max_bytes(mut self, bytes: u64) -> Self {
+        self.wal_max_bytes = bytes;
+        self
+    }
+
+    /// Set the WAL op count that triggers a checkpoint rollover.
+    #[must_use]
+    pub fn with_wal_max_ops(mut self, ops: usize) -> Self {
+        self.wal_max_ops = ops;
+        self
+    }
+
+    /// Enable auto-compaction at the given tombstone ratio (validated in `(0.0, 1.0]` on open).
+    #[must_use]
+    pub fn with_auto_compact(mut self, tombstone_ratio: f64) -> Self {
+        self.auto_compact_tombstone_ratio = Some(tombstone_ratio);
+        self
+    }
+
     /// Validate configuration parameters (`auto_compact_tombstone_ratio` in `(0.0, 1.0]`).
     pub fn validate(&self) -> Result<()> {
         if let Some(ratio) = self.auto_compact_tombstone_ratio {

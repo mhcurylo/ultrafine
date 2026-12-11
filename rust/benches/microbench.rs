@@ -394,12 +394,10 @@ mod wal_durability {
         let docs = gen_unit_f32(n, dim, 0x5150_1234);
         let q = gen_unit_f32(1, dim, 0x9999_aaaa);
         let tmp = TempDir::new().unwrap();
-        let cfg = StoreConfig {
-            fsync_policy: policy,
-            wal_max_bytes: u64::MAX,
-            wal_max_ops: usize::MAX,
-            auto_compact_tombstone_ratio: None,
-        };
+        let cfg = StoreConfig::default()
+            .with_fsync_policy(policy)
+            .with_wal_max_bytes(u64::MAX)
+            .with_wal_max_ops(usize::MAX);
         let store = VerifiedStore::open_or_create_with_config(
             "wal_bench",
             tmp.path(),
