@@ -10,6 +10,7 @@
 pub mod engine;
 pub mod error;
 pub mod filter;
+pub mod payload;
 pub mod simd;
 pub mod store;
 pub mod wal;
@@ -23,6 +24,7 @@ pub use engine::{
 };
 pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;
+pub use payload::PayloadSpan;
 pub use store::{
     CollectionInfo, Metric, SearchOptions, StoreManager, StoreSearchHit, StoreSearchResult,
     StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,

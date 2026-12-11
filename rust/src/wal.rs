@@ -64,12 +64,13 @@ impl FsyncPolicy {
     }
 }
 
-/// Configuration for `VerifiedStore` durability and WAL checkpoint thresholds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Configuration for `VerifiedStore` durability, WAL checkpoint, and compaction thresholds.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StoreConfig {
     pub fsync_policy: FsyncPolicy,
     pub wal_max_bytes: u64,
     pub wal_max_ops: usize,
+    pub auto_compact_tombstone_ratio: Option<f64>,
 }
 
 impl Default for StoreConfig {
@@ -78,7 +79,22 @@ impl Default for StoreConfig {
             fsync_policy: FsyncPolicy::EveryOp,
             wal_max_bytes: DEFAULT_WAL_MAX_BYTES,
             wal_max_ops: DEFAULT_WAL_MAX_OPS,
+            auto_compact_tombstone_ratio: None,
         }
+    }
+}
+
+impl StoreConfig {
+    /// Validate configuration parameters (`auto_compact_tombstone_ratio` in `(0.0, 1.0]`).
+    pub fn validate(&self) -> Result<()> {
+        if let Some(ratio) = self.auto_compact_tombstone_ratio {
+            if !ratio.is_finite() || ratio <= 0.0 || ratio > 1.0 {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "auto_compact_tombstone_ratio must be in (0.0, 1.0], got {ratio}"
+                )));
+            }
+        }
+        Ok(())
     }
 }
 

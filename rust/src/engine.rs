@@ -779,53 +779,17 @@ impl VerifiedIndex {
     /// (`exact_i16.bin`) to `dir` atomically via temp-file + `fs::rename`.
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
-        let ufv_path = dir.join("index.ufv");
+        write_ufv2_file(
+            &dir.join("index.ufv"),
+            self.logical_dim,
+            self.padded_dim,
+            self.n_docs,
+            &self.codes,
+            &self.zps,
+            &self.steps,
+            &self.r_l2,
+        )?;
         let exact_path = dir.join("exact_i16.bin");
-
-        let ufv_tmp = temp_sibling_path(&ufv_path);
-        {
-            let file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&ufv_tmp)?;
-            let mut w = BufWriter::with_capacity(4 * 1024 * 1024, file);
-
-            w.write_all(UFV2_MAGIC)?;
-            w.write_all(&UFV2_VERSION.to_le_bytes())?;
-            w.write_all(&(self.logical_dim as u32).to_le_bytes())?;
-            w.write_all(&(self.padded_dim as u32).to_le_bytes())?;
-            w.write_all(&(self.n_docs as u64).to_le_bytes())?;
-            w.write_all(&(BLOCK_SIZE as u32).to_le_bytes())?;
-            w.write_all(&S_REF.to_le_bytes())?;
-
-            w.write_all(&self.codes)?;
-            let mut buf = Vec::with_capacity(65536);
-            for chunk in self.zps.chunks(16384) {
-                buf.clear();
-                for &v in chunk {
-                    buf.extend_from_slice(&v.to_le_bytes());
-                }
-                w.write_all(&buf)?;
-            }
-            for chunk in self.steps.chunks(16384) {
-                buf.clear();
-                for &v in chunk {
-                    buf.extend_from_slice(&v.to_le_bytes());
-                }
-                w.write_all(&buf)?;
-            }
-            for chunk in self.r_l2.chunks(16384) {
-                buf.clear();
-                for &v in chunk {
-                    buf.extend_from_slice(&v.to_le_bytes());
-                }
-                w.write_all(&buf)?;
-            }
-            w.flush()?;
-            w.into_inner().expect("flushed BufWriter").sync_all()?;
-        }
-        fs::rename(&ufv_tmp, &ufv_path)?;
 
         // Check if exact_i16.bin is already identical (pure Mmap in same dir, no delta).
         let same_exact_file = match &self.exact {
@@ -883,6 +847,111 @@ impl VerifiedIndex {
         }
 
         Ok(())
+    }
+
+    fn compact_quantized_arrays(
+        &self,
+        live_slots: &[usize],
+    ) -> (Vec<u8>, Vec<i16>, Vec<u16>, Vec<u32>) {
+        let n_live = live_slots.len();
+        let mut codes = Vec::with_capacity(n_live * self.padded_dim);
+        let mut zps = Vec::with_capacity(n_live * self.n_blocks);
+        let mut steps = Vec::with_capacity(n_live * self.n_blocks);
+        let mut r_l2 = Vec::with_capacity(n_live);
+
+        for &slot in live_slots {
+            let c_start = slot * self.padded_dim;
+            codes.extend_from_slice(&self.codes[c_start..c_start + self.padded_dim]);
+            let b_start = slot * self.n_blocks;
+            zps.extend_from_slice(&self.zps[b_start..b_start + self.n_blocks]);
+            steps.extend_from_slice(&self.steps[b_start..b_start + self.n_blocks]);
+            r_l2.push(self.r_l2[slot]);
+        }
+        (codes, zps, steps, r_l2)
+    }
+
+    /// Compact live slots into a new in-memory `VerifiedIndex` without re-quantizing.
+    pub fn compact_in_memory(&self, live_slots: &[usize]) -> Result<Self> {
+        let (codes, zps, steps, r_l2) = self.compact_quantized_arrays(live_slots);
+        let mut exact_buf = Vec::with_capacity(live_slots.len() * self.padded_dim);
+        let mut scratch = vec![0i16; self.padded_dim];
+        for &slot in live_slots {
+            let slice = self.exact_doc_slice(slot, &mut scratch);
+            exact_buf.extend_from_slice(slice);
+        }
+        Ok(Self {
+            logical_dim: self.logical_dim,
+            padded_dim: self.padded_dim,
+            n_blocks: self.n_blocks,
+            n_docs: live_slots.len(),
+            codes,
+            zps,
+            steps,
+            r_l2,
+            exact: ExactStore::Memory(exact_buf),
+        })
+    }
+
+    /// Stream-compact live slots directly into `out_dir` (`index.ufv` + `exact_i16.bin`) using
+    /// `O(padded_dim)` exact-vector scratch RAM and zero re-quantization.
+    pub fn compact_streaming_to_dir(
+        &self,
+        live_slots: &[usize],
+        out_dir: &Path,
+        use_mmap: bool,
+    ) -> Result<Self> {
+        fs::create_dir_all(out_dir)?;
+        let n_live = live_slots.len();
+        let (codes, zps, steps, r_l2) = self.compact_quantized_arrays(live_slots);
+        write_ufv2_file(
+            &out_dir.join("index.ufv"),
+            self.logical_dim,
+            self.padded_dim,
+            n_live,
+            &codes,
+            &zps,
+            &steps,
+            &r_l2,
+        )?;
+
+        let exact_path = out_dir.join("exact_i16.bin");
+        let exact_tmp = temp_sibling_path(&exact_path);
+        {
+            let ef = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&exact_tmp)?;
+            let mut ew = BufWriter::with_capacity(4 * 1024 * 1024, ef);
+            let mut scratch = vec![0i16; self.padded_dim];
+            let mut row_bytes = Vec::with_capacity(self.padded_dim * 2);
+            for &slot in live_slots {
+                let slice = self.exact_doc_slice(slot, &mut scratch);
+                row_bytes.clear();
+                for &v in slice {
+                    row_bytes.extend_from_slice(&v.to_le_bytes());
+                }
+                ew.write_all(&row_bytes)?;
+            }
+            ew.flush()?;
+            ew.into_inner().expect("flushed BufWriter").sync_all()?;
+        }
+        fs::rename(&exact_tmp, &exact_path)?;
+
+        let expected_exact_bytes = n_live * self.padded_dim * 2;
+        let exact = open_exact_file(exact_path, n_live, expected_exact_bytes, use_mmap)?;
+
+        Ok(Self {
+            logical_dim: self.logical_dim,
+            padded_dim: self.padded_dim,
+            n_blocks: self.n_blocks,
+            n_docs: n_live,
+            codes,
+            zps,
+            steps,
+            r_l2,
+            exact,
+        })
     }
 
     /// Load a persisted index from `dir` (`index.ufv` + `exact_i16.bin`) supporting both `UFV1` and
@@ -1007,38 +1076,9 @@ impl VerifiedIndex {
             .map(|c| u32::from_le_bytes(*c))
             .collect();
 
-        let exact_file = File::open(&exact_path)?;
-        let actual_exact_bytes = exact_file.metadata()?.len();
-        if actual_exact_bytes != layout.expected_exact_bytes as u64 {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "exact_i16.bin size mismatch: got {actual_exact_bytes}, expected {}",
-                layout.expected_exact_bytes
-            )));
-        }
-
         let n_docs = layout.n_docs;
         let n_blocks = layout.n_blocks;
-        let exact = if n_docs == 0 {
-            ExactStore::Memory(Vec::new())
-        } else if use_mmap {
-            // SAFETY: file is read-only and owned by this index for its lifetime.
-            let mmap = unsafe { Mmap::map(&exact_file)? };
-            ExactStore::Mmap {
-                mmap,
-                path: exact_path,
-            }
-        } else {
-            let mut raw_exact = vec![0u8; layout.expected_exact_bytes];
-            let mut er = BufReader::with_capacity(4 * 1024 * 1024, exact_file);
-            er.read_exact(&mut raw_exact)?;
-            let vec: Vec<i16> = raw_exact
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| i16::from_le_bytes(*c))
-                .collect();
-            ExactStore::Memory(vec)
-        };
+        let exact = open_exact_file(exact_path, n_docs, layout.expected_exact_bytes, use_mmap)?;
 
         Ok(Self {
             logical_dim,
@@ -1802,5 +1842,100 @@ impl VerifiedIndex {
         all.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         all.truncate(k.min(allowed_ids.len()));
         Ok(all)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_ufv2_file(
+    ufv_path: &Path,
+    logical_dim: usize,
+    padded_dim: usize,
+    n_docs: usize,
+    codes: &[u8],
+    zps: &[i16],
+    steps: &[u16],
+    r_l2: &[u32],
+) -> Result<()> {
+    let ufv_tmp = temp_sibling_path(ufv_path);
+    {
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&ufv_tmp)?;
+        let mut w = BufWriter::with_capacity(4 * 1024 * 1024, file);
+
+        w.write_all(UFV2_MAGIC)?;
+        w.write_all(&UFV2_VERSION.to_le_bytes())?;
+        w.write_all(&(logical_dim as u32).to_le_bytes())?;
+        w.write_all(&(padded_dim as u32).to_le_bytes())?;
+        w.write_all(&(n_docs as u64).to_le_bytes())?;
+        w.write_all(&(BLOCK_SIZE as u32).to_le_bytes())?;
+        w.write_all(&S_REF.to_le_bytes())?;
+
+        w.write_all(codes)?;
+        let mut buf = Vec::with_capacity(65536);
+        for chunk in zps.chunks(16384) {
+            buf.clear();
+            for &v in chunk {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            w.write_all(&buf)?;
+        }
+        for chunk in steps.chunks(16384) {
+            buf.clear();
+            for &v in chunk {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            w.write_all(&buf)?;
+        }
+        for chunk in r_l2.chunks(16384) {
+            buf.clear();
+            for &v in chunk {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            w.write_all(&buf)?;
+        }
+        w.flush()?;
+        w.into_inner().expect("flushed BufWriter").sync_all()?;
+    }
+    fs::rename(&ufv_tmp, ufv_path)?;
+    Ok(())
+}
+
+fn open_exact_file(
+    exact_path: PathBuf,
+    n_docs: usize,
+    expected_exact_bytes: usize,
+    use_mmap: bool,
+) -> Result<ExactStore> {
+    let exact_file = File::open(&exact_path)?;
+    let actual_exact_bytes = exact_file.metadata()?.len();
+    if actual_exact_bytes != expected_exact_bytes as u64 {
+        return Err(UltrafineError::CorruptIndex(format!(
+            "exact_i16.bin size mismatch: got {actual_exact_bytes}, expected {expected_exact_bytes}"
+        )));
+    }
+
+    if n_docs == 0 {
+        Ok(ExactStore::Memory(Vec::new()))
+    } else if use_mmap {
+        // SAFETY: file is read-only and owned by this index for its lifetime.
+        let mmap = unsafe { Mmap::map(&exact_file)? };
+        Ok(ExactStore::Mmap {
+            mmap,
+            path: exact_path,
+        })
+    } else {
+        let mut raw_exact = vec![0u8; expected_exact_bytes];
+        let mut er = BufReader::with_capacity(4 * 1024 * 1024, exact_file);
+        er.read_exact(&mut raw_exact)?;
+        let vec: Vec<i16> = raw_exact
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| i16::from_le_bytes(*c))
+            .collect();
+        Ok(ExactStore::Memory(vec))
     }
 }

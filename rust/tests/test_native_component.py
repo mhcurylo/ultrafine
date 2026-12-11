@@ -281,9 +281,11 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
         fsync_batch_size=2,
         wal_max_bytes=1024 * 1024,
         wal_max_ops=64,
+        auto_compact_tombstone_ratio=0.5,
     ) as reloaded:
         assert len(reloaded) == expected_len
         assert reloaded.is_mmap_backed
+        assert reloaded.is_payload_disk_backed
         reloaded.upsert(D[20:22], ids=["extra_0", "extra_1"])
         reloaded.flush()
 
@@ -312,6 +314,8 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
             VerifiedStore(fsync_policy="bad_policy")
         with pytest.raises(ValueError):
             VerifiedStore(fsync_policy="batched", fsync_batch_size=0)
+        with pytest.raises(ValueError):
+            VerifiedStore(auto_compact_tombstone_ratio=0.0)
         with pytest.raises(ValueError):
             reloaded.upsert(D[:1], payloads=[{"bad": float("nan")}])
         reloaded.clear()

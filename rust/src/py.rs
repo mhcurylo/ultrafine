@@ -38,13 +38,17 @@ fn build_store_config(
     fsync_batch_size: usize,
     wal_max_bytes: u64,
     wal_max_ops: usize,
+    auto_compact_tombstone_ratio: Option<f64>,
 ) -> PyResult<StoreConfig> {
     let policy = FsyncPolicy::from_str_name(fsync_policy, fsync_batch_size).map_err(to_py_err)?;
-    Ok(StoreConfig {
+    let cfg = StoreConfig {
         fsync_policy: policy,
         wal_max_bytes,
         wal_max_ops,
-    })
+        auto_compact_tombstone_ratio,
+    };
+    cfg.validate().map_err(to_py_err)?;
+    Ok(cfg)
 }
 
 fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -567,7 +571,8 @@ impl PyVerifiedStore {
         fsync_policy="every_op",
         fsync_batch_size=64,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
-        wal_max_ops=DEFAULT_WAL_MAX_OPS
+        wal_max_ops=DEFAULT_WAL_MAX_OPS,
+        auto_compact_tombstone_ratio=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -581,9 +586,16 @@ impl PyVerifiedStore {
         fsync_batch_size: usize,
         wal_max_bytes: u64,
         wal_max_ops: usize,
+        auto_compact_tombstone_ratio: Option<f64>,
     ) -> PyResult<Self> {
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
-        let cfg = build_store_config(fsync_policy, fsync_batch_size, wal_max_bytes, wal_max_ops)?;
+        let cfg = build_store_config(
+            fsync_policy,
+            fsync_batch_size,
+            wal_max_bytes,
+            wal_max_ops,
+            auto_compact_tombstone_ratio,
+        )?;
         let p = persist_dir.map(PathBuf::from);
         let inner = RustStore::new_with_config(name, dim, m, p, auto_persist, use_mmap, cfg)
             .map_err(to_py_err)?;
@@ -598,8 +610,10 @@ impl PyVerifiedStore {
         fsync_policy="every_op",
         fsync_batch_size=64,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
-        wal_max_ops=DEFAULT_WAL_MAX_OPS
+        wal_max_ops=DEFAULT_WAL_MAX_OPS,
+        auto_compact_tombstone_ratio=None
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn load(
         py: Python<'_>,
         dir_path: String,
@@ -609,8 +623,15 @@ impl PyVerifiedStore {
         fsync_batch_size: usize,
         wal_max_bytes: u64,
         wal_max_ops: usize,
+        auto_compact_tombstone_ratio: Option<f64>,
     ) -> PyResult<Self> {
-        let cfg = build_store_config(fsync_policy, fsync_batch_size, wal_max_bytes, wal_max_ops)?;
+        let cfg = build_store_config(
+            fsync_policy,
+            fsync_batch_size,
+            wal_max_bytes,
+            wal_max_ops,
+            auto_compact_tombstone_ratio,
+        )?;
         let inner = py
             .allow_threads(|| {
                 RustStore::load_with_config(Path::new(&dir_path), mmap, auto_persist, cfg)
@@ -630,7 +651,8 @@ impl PyVerifiedStore {
         fsync_policy="every_op",
         fsync_batch_size=64,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
-        wal_max_ops=DEFAULT_WAL_MAX_OPS
+        wal_max_ops=DEFAULT_WAL_MAX_OPS,
+        auto_compact_tombstone_ratio=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn open_or_create(
@@ -645,9 +667,16 @@ impl PyVerifiedStore {
         fsync_batch_size: usize,
         wal_max_bytes: u64,
         wal_max_ops: usize,
+        auto_compact_tombstone_ratio: Option<f64>,
     ) -> PyResult<Self> {
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
-        let cfg = build_store_config(fsync_policy, fsync_batch_size, wal_max_bytes, wal_max_ops)?;
+        let cfg = build_store_config(
+            fsync_policy,
+            fsync_batch_size,
+            wal_max_bytes,
+            wal_max_ops,
+            auto_compact_tombstone_ratio,
+        )?;
         let inner = py
             .allow_threads(|| {
                 RustStore::open_or_create_with_config(
@@ -1041,6 +1070,11 @@ impl PyVerifiedStore {
     #[getter]
     fn last_seq(&self) -> u64 {
         self.inner.last_seq()
+    }
+
+    #[getter]
+    fn is_payload_disk_backed(&self) -> bool {
+        self.inner.is_payload_disk_backed()
     }
 }
 

@@ -76,6 +76,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         fsync_policy: FsyncPolicy::Batched { max_ops: 2 },
         wal_max_bytes: 16 * 1024 * 1024,
         wal_max_ops: 3,
+        ..StoreConfig::default()
     };
     let store = VerifiedStore::open_or_create_with_config(
         "ckpt_test",
@@ -125,6 +126,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         fsync_policy: FsyncPolicy::None,
         wal_max_bytes: 128, // force byte-threshold rollover on next upsert
         wal_max_ops: 1000,
+        ..StoreConfig::default()
     };
     let reloaded = VerifiedStore::load_with_config(&dir, true, true, cfg_none).unwrap();
     assert_eq!(reloaded.gen_id(), 2);

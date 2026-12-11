@@ -93,19 +93,19 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
 
 ---
 
-## 7. Planned Roadmap (`v0.3.0` & Beyond)
+## 7. `v0.3.0` Progress & Planned Roadmap
 
-### `v0.3.0` — PR 1: Storage Foundation & Zero-Axiom Logical WAL
+### `v0.3.0` — PR 1: Storage Foundation & Zero-Axiom Logical WAL *(Implemented)*
 - **Zero-Axiom Lean 4 Logical WAL Model (`lean/Ultrafine/WalModel.lean`):** Pure list-folding state machine proving checkpoint homomorphism (`checkpoint_sound`), crash-prefix determinism (`crash_prefix_split` / `crash_prefix_sound`), and compaction soundness (`compact_preserves_live`, `compact_no_tombstones`), exposed via `ultrafine-guard --mode wal-replay` for Rust↔Lean differential testing.
 - **OS-Level Multi-Process File Locking:** Exclusive writer lock on `persist_dir/.lock` via `std::fs::File::try_lock()` (mapping contention to `UltrafineError::StoreLocked`, released automatically on `Drop` / `close()`).
 - **Append-Only Binary WAL (`UFW1`):** Self-delimiting little-endian frames (`body_len`, `op_tag`, `seq`, `payload`, `crc32fast` checksum) with configurable `FsyncPolicy::{EveryOp, Batched { max_ops }, None}`.
 - **Atomic Manifest Checkpointing:** Immutable generation directories (`gen_000001/` + `wal_000001.bin`) swapped atomically via `manifest.json.tmp` → `sync_all()` → `rename` → directory `sync_all()`, with auto-checkpoint thresholds (`wal_max_bytes`, `wal_max_ops`), torn-tail WAL crash truncation recovery, and transparent upgrade from legacy `v0.2.0` root files.
 - **Verification Gate:** `>= 99%` Rust line coverage and `>= 99%` Python statement/branch coverage enforced in `cargo xtask verify --coverage`, backed by crash-truncation `proptest`, mid-checkpoint crash recovery, lock contention, and Lean differential component tests.
 
-### `v0.3.0` — PR 2: Disk-Backed Payloads & Streaming Compaction
-- **Disk-Backed Payload Log (`payloads.bin`):** Append-only `crc32fast`-framed payload log paired with an in-RAM `(offset, len)` slot table, compacted in lockstep with `UFV2` / `exact_i16.bin` under the single `manifest.json` + `UFW1` WAL commit domain (eliminating `Vec<serde_json::Value>` RAM bloat in RAG workloads and reading/deserializing payloads only for the final Top-$k$ hits).
-- **Chunked Streaming Compaction:** Stream live exact `i16` vectors and payloads across generations in bounded chunks (eliminating full-corpus RAM spikes during `compact()`) plus configurable tombstone-ratio auto-compaction triggers.
-- **Hot-Path Cleanup:** Immediate payload drop/reclamation on tombstone and direct `id_to_slot` / `doc_id_to_slots` candidate resolution in `VerifiedStore::candidate_slots` instead of full-table scans.
+### `v0.3.0` — PR 2: Disk-Backed Payloads & Streaming Compaction *(Implemented)*
+- **Disk-Backed Payload Log (`rust/src/payload.rs`, `UFP1` `payloads.bin`):** Append-only `crc32fast`-framed payload log paired with an in-RAM `PayloadSpan` (`offset`, `len`) slot table, compacted in lockstep with `UFV2` / `exact_i16.bin` under the single `manifest.json` + `UFW1` WAL commit domain (eliminating `Vec<serde_json::Value>` RAM bloat in RAG workloads, reading/deserializing payloads only for the final Top-$k$ hits or unindexed filters, and streaming untouched frames raw between generations).
+- **Streaming Compaction (`VerifiedIndex::compact_streaming_to_dir` / `compact_in_memory`):** Copies compressed `INT8` codes/params directly (zero re-quantization) and streams live `exact_i16` vectors into `gen_<N+1>/exact_i16.bin` with `O(padded_dim)` exact-vector RAM, plus configurable `auto_compact_tombstone_ratio` (`StoreConfig` & Python kwargs).
+- **Hot-Path Cleanup:** Immediate payload reclamation on `tombstone_slot` and direct `id_to_slot` / `doc_id_to_slots` candidate resolution in `VerifiedStore::candidate_slots` (`O(|allowed|)` instead of full-table scans).
 
 ### `v0.3.0` — PR 3: Opt-In Metadata Indexes & Store Ergonomics
 - **Opt-In Per-Field Payload Indexes:** `roaring::RoaringBitmap` compressed bitsets for keyword/bool/enum predicates (`Eq`, `Ne`, `In`, `Nin`, `Any`, `All`, `IsEmpty`) and sorted `BTreeMap` range indexes for numeric and ISO-8601 date comparisons, differentially `proptest`-verified against brute-force `FilterExpr::matches` (avoiding disk payload reads during filtered queries).
