@@ -347,23 +347,30 @@ Measured via `cargo bench -p ultrafine-vec --bench microbench` (fastest / median
 | **`2_trichotomy`** | `certify_topk_k10` (`N = 5k / 100k`) | **10.62 µs / 153.2 µs** | **10.74 µs / 160.5 µs** | Interval pruning + tie certification |
 | **`3_mmap_exact_rescore`** | `mmap_1doc_zero_copy` (`384d / 768d / 1536d`) | **44.55 / 58.86 / 113.5 ns** | **45.04 / 62.77 / 119.4 ns** | Zero heap copy from `mmap` slice |
 | **`3_mmap_exact_rescore`** | `mmap_13docs_zero_copy` (`384d / 768d / 1536d`) | **207.6 / 374.6 / 832.6 ns** | **207.6 / 416.6 / 874.6 ns** | Parity w/ in-RAM (`205.3 / 418.8 / 864.1 ns`) |
-| **`4_meta_index_filter`** *(v0.3)* | `10k × 384d` `1%` compound filter (`roaring`+`BTreeMap` vs unindexed `payloads.bin`) | **23.04 µs** vs 3.663 ms | **23.29 µs** vs 3.704 ms | **159.0×** faster; zero payload disk reads |
+| **`4_meta_index_filter`** *(v0.3)* | `10k × 384d` `1%` compound filter (`roaring`+`BTreeMap` vs unindexed `payloads.bin`) | **22.99 µs** vs 3.670 ms | **23.12 µs** vs 3.818 ms | **165×** faster; zero payload disk reads |
+| **`5_wal_durability`** *(v0.3)* | `wal_append` `FsyncPolicy::None` (`384d / 768d / 1536d`) | **2.017 / 2.671 / 3.351 µs** | **2.070 / 2.767 / 3.433 µs** | `UFW1` framing + `crc32fast` + write |
+| **`5_wal_durability`** *(v0.3)* | `append_1op` (`None` / `Batched{64}` / `EveryOp`, 384d) | **3.61 µs / 38.8 µs / 1.95 ms** | **3.79 µs / 62.1 µs / 3.96 ms** | Amortized per-op `sync_data()` trade-off |
+| **`5_wal_durability`** *(v0.3)* | `append_batch(64)` (`None` / `EveryOp`, 384d) | **33.98 µs / 2.814 ms** | **46.20 µs / 3.968 ms** | **0.72 µs/op** (`None`) / **62.0 µs/op** (`EveryOp`, **63.9×** group-commit) |
+| **`5_wal_durability`** *(v0.3)* | `10k × 384d` upsert (`None` / `EveryOp`) vs `checkpoint()` | **3.82 µs / 2.86 ms** vs 37.82 ms | **3.99 µs / 3.97 ms** vs 44.04 ms | `O(1)` WAL vs `O(N)` snapshot (**11.1×** `EveryOp`, **11,038×** `None`) |
+| **`5_wal_durability`** *(v0.3)* | `replay_wal` (`1,000` / `4,096` mixed ops; `1,000` torn-tail) | **141.2 / 368.2 µs**; 1.537 ms | **162.8 / 447.3 µs**; 2.990 ms | Torn-tail includes `set_len` + `sync_data()` |
+| **`5_wal_durability`** *(v0.3)* | `VerifiedStore::load` (`10k` ckpt + `1,000` WAL ops + meta index) | **7.617 ms** | **7.746 ms** | Full cold reload + WAL replay & re-quantization |
 
 ### 12.3 Native Linux `x86_64` Verification & `divan` Microbenchmarks (`ubuntu-latest` CI)
-- **Full Native `x86_64` CI Gate (`verify-x86_64`, commit `5977758`):** `cargo xtask verify` passed completely on `ubuntu-latest` (`x86_64`): `rustfmt`, `clippy --workspace --all-targets -- -D warnings`, Lean 4.36.0 (`87` zero-axiom symbols + `21/21` `ultrafine-guard --self-test`), `cargo-nextest` (`34/34` Rust suites including `simd_parity`, `proptest_invariants` bit-for-bit SIMD parity, and `differential_lean`), `maturin develop --release`, and `pytest` (`114/114` Python contract tests).
-- **`x86_64` `divan` Microbenchmarks (`cargo bench -p ultrafine-vec --bench microbench`, `ubuntu-latest`):**
+- **Full Native `x86_64` CI Gate (`verify-x86_64`, commit `df77041`):** `cargo xtask verify` passed completely on `ubuntu-latest` (`x86_64`): `rustfmt`, `clippy --workspace --all-targets -- -D warnings`, Lean 4.36.0 (`109` zero-axiom symbols + `25/25` `ultrafine-guard --self-test`), `cargo-nextest` (all Rust suites including `simd_parity`, `proptest_invariants` bit-for-bit SIMD parity, `component_wal`, `component_payload_compact`, `component_meta_index`, and `differential_lean`), `maturin develop --release`, and `pytest` (`115/115` Python contract tests).
+- **`x86_64` `divan` Microbenchmarks (`cargo bench -p ultrafine-vec --bench microbench`, `ubuntu-latest` @ `df77041`):**
 
 | Group / Primitive | Variant / Scale | Fastest | Median | Speedup / Notes |
 | :--- | :--- | :---: | :---: | :--- |
-| **`1_simd_kernels`** | `score_doc_blocks` 384d (SIMD vs scalar) | **21.08 ns** vs 57.34 ns | **27.13 ns** vs 74.70 ns | **2.72×** fastest / **2.75×** median |
-| **`1_simd_kernels`** | `score_doc_blocks` 768d (SIMD vs scalar) | **41.35 ns** vs 72.31 ns | **47.38 ns** vs 124.1 ns | **1.75×** fastest / **2.62×** median |
-| **`1_simd_kernels`** | `score_doc_blocks` 1536d (SIMD vs scalar) | **82.15 ns** vs 139.3 ns | **89.45 ns** vs 239.9 ns | **1.70×** fastest / **2.68×** median |
-| **`1_simd_kernels`** | `dot_i16_i16` 384d / 768d / 1536d (SIMD vs scalar) | **69.68 / 67.52 / 115.6 ns** | **79.68 / 85.68 / 139.2 ns** | vs 119.9 / 236.8 / 456.9 ns fastest (**1.94×–4.56×** median) |
-| **`1_simd_kernels`** | `dot_i16_u8_32` (single 32-elem block) | **2.950 ns** (scalar 2.755 ns) | **2.989 ns** (scalar 2.809 ns) | Single-block call overhead |
-| **`2_trichotomy`** | `partition_with_thresholds_k10` (`N = 5k / 100k`) | **11.71 µs / 204.6 µs** | **13.94 µs / 231.7 µs** | One-pass Lean-proved partition |
-| **`2_trichotomy`** | `certify_topk_k10` (`N = 5k / 100k`) | **21.77 µs / 360.7 µs** | **26.94 µs / 390.1 µs** | Interval pruning + tie certification |
-| **`3_mmap_exact_rescore`** | `mmap_1doc_zero_copy` (`384d / 768d / 1536d`) | **91.68 / 121.6 / 219.6 ns** | **94.68 / 137.6 / 228.6 ns** | Zero heap copy from `mmap` slice |
-| **`3_mmap_exact_rescore`** | `mmap_13docs_zero_copy` (`384d / 768d / 1536d`) | **491.6 / 814.6 ns / 1.728 µs** | **500.6 / 835.6 ns / 1.749 µs** | Faster than in-RAM (`692.6 / 919.6 ns / 1.841 µs` median) |
+| **`1_simd_kernels`** | `score_doc_blocks` 384d (SIMD vs scalar) | **19.99 ns** vs 56.07 ns | **20.45 ns** vs 68.74 ns | **2.80×** fastest / **3.36×** median |
+| **`1_simd_kernels`** | `score_doc_blocks` 768d (SIMD vs scalar) | **32.89 ns** vs 109.9 ns | **33.83 ns** vs 124.9 ns | **3.34×** fastest / **3.69×** median |
+| **`1_simd_kernels`** | `score_doc_blocks` 1536d (SIMD vs scalar) | **71.10 ns** vs 134.9 ns | **77.66 ns** vs 135.5 ns | **1.90×** fastest / **1.74×** median |
+| **`1_simd_kernels`** | `dot_i16_i16` 384d / 768d / 1536d (SIMD vs scalar) | **59.72 / 60.75 / 128.1 ns** | **79.72 / 79.83 / 156.2 ns** | vs 161.1 / 355.2 / 638.2 ns fastest (**2.03×–5.58×** median) |
+| **`1_simd_kernels`** | `dot_i16_u8_32` (single 32-elem block) | **4.382 ns** (scalar 4.186 ns) | **4.559 ns** (scalar 4.892 ns) | Single-block call overhead |
+| **`2_trichotomy`** | `partition_with_thresholds_k10` (`N = 5k / 100k`) | **7.65 µs / 150.7 µs** | **7.686 µs / 151.0 µs** | One-pass Lean-proved partition |
+| **`2_trichotomy`** | `certify_topk_k10` (`N = 5k / 100k`) | **16.90 µs / 289.9 µs** | **17.10 µs / 290.5 µs** | Interval pruning + tie certification |
+| **`3_mmap_exact_rescore`** | `mmap_1doc_zero_copy` (`384d / 768d / 1536d`) | **89.72 / 119.7 / 189.7 ns** | **89.72 / 139.7 / 199.7 ns** | Zero heap copy from `mmap` slice |
+| **`3_mmap_exact_rescore`** | `mmap_13docs_zero_copy` (`384d / 768d / 1536d`) | **409.7 / 720.7 / 1,441 ns** | **419.7 / 760.7 / 1,462 ns** | Parity w/ in-RAM (`430.7 / 800.7 ns / 1.451 µs` median) |
+| **`4_meta_index_filter`** *(v0.3)* | `10k × 384d` `1%` compound filter (`roaring`+`BTreeMap` vs unindexed `payloads.bin`) | **12.96 µs** vs 8.822 ms | **13.29 µs** vs 8.866 ms | **667×** median (**681×** fastest); zero payload disk reads |
 
 - **Runtime Tiered Dispatch (`SimdTier`) & 4× Unrolling:** `score_docs_tracked_with_tier` hoists `#[target_feature]` outside the candidate loop, automatically selecting **AVX-512BW** (`_mm512_maddubs_epi16`, `_mm512_madd_epi16` in `dot_i16_u8_32_avx512` / `dot_i16_i16_avx512` / `dot_i16_le_bytes_avx512`), **AVX2**, or scalar fallback at runtime. `score_doc_blocks` on `x86_64` is 4× unrolled with parallel reduction (`reduce4_and_madd_avx2` / AVX-512) and `vpmuldq` (`_mm256_mul_epi32`) for exact `i64` block accumulation.
 - **Zero-Copy Rescoring & Adaptive Parallelism:** Both `VerifiedIndex` and `VerifiedStore` perform direct unaligned `i16` byte-slice rescoring (`exact_dot_i16_direct`) without temporary `Vec<i16>` allocations, and shard Rayon scoring with adaptive `(m / (n_threads * 4)).clamp(1024, 4096)` chunks (plus parallel `Metric::Dot` / `Metric::L2` interval scoring for `>= 8,192` candidates).

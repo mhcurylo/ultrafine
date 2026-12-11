@@ -1,7 +1,9 @@
-//! Tight `divan` microbenchmarks for `ultrafine-vec`'s three core primitives:
+//! Tight `divan` microbenchmarks for `ultrafine-vec`'s core primitives:
 //! 1. Exact integer SIMD kernels (`i16 · u8` block/doc & `i16 · i16` across `384d / 768d / 1536d`)
 //! 2. `(tau, sigma)` Fishburn interval-order trichotomy pass (`5k / 100k` docs, `k = 10`)
-//! 3. `mmap` exact-rescore step (`1` doc & `13` docs across `384d / 768d / 1536d`, zero-copy vs scratch-copy vs RAM)
+//! 3. `mmap` exact-rescore step (`1` doc & `13` docs across `384d / 768d / 1536d`, zero-copy vs RAM)
+//! 4. Metadata-indexed filtered search (`10k × 384d`, ~1% compound `Eq AND Gte` filter)
+//! 5. WAL durability (`UFW1` framing/CRC32, `FsyncPolicy` & batching, `O(1)` vs `O(N)` checkpoint, crash replay)
 
 use divan::{black_box, Bencher};
 use tempfile::TempDir;
@@ -303,5 +305,270 @@ mod meta_index_filter {
             ..Default::default()
         };
         bencher.bench_local(|| store.search(black_box(&q), black_box(&opts)).unwrap());
+    }
+}
+
+#[divan::bench_group(name = "5_wal_durability")]
+mod wal_durability {
+    use super::*;
+    use serde_json::json;
+    use ultrafine_vec::wal::{replay_wal, WalOp, WalVector, WalWriter};
+    use ultrafine_vec::{
+        FieldIndexType, FsyncPolicy, Metric, StoreConfig, UpsertRecord, VerifiedStore,
+    };
+
+    fn make_upsert_op(id: &str, vec: &[f32]) -> WalOp {
+        WalOp::Upsert {
+            id: id.to_string(),
+            doc_id: None,
+            vec: WalVector::F32(vec.to_vec()),
+            payload_json: br#"{"category":"cat_0","year":2024}"#.to_vec(),
+        }
+    }
+
+    fn build_10k_store_for_wal(
+        policy: FsyncPolicy,
+        with_meta_indexes: bool,
+    ) -> (TempDir, VerifiedStore, Vec<f32>) {
+        let dim = 384usize;
+        let n = 10_000usize;
+        let docs = gen_unit_f32(n, dim, 0x5150_1234);
+        let q = gen_unit_f32(1, dim, 0x9999_aaaa);
+        let tmp = TempDir::new().unwrap();
+        let cfg = StoreConfig {
+            fsync_policy: policy,
+            wal_max_bytes: u64::MAX,
+            wal_max_ops: usize::MAX,
+            auto_compact_tombstone_ratio: None,
+        };
+        let store = VerifiedStore::open_or_create_with_config(
+            "wal_bench",
+            tmp.path(),
+            Some(dim),
+            Metric::Cosine,
+            true,
+            true,
+            cfg,
+        )
+        .unwrap();
+        let recs: Vec<UpsertRecord> = (0..n)
+            .map(|i| UpsertRecord {
+                id: Some(format!("d_{i}")),
+                doc_id: None,
+                vector: docs[i * dim..(i + 1) * dim].to_vec(),
+                payload: json!({
+                    "category": format!("cat_{}", i % 50),
+                    "year": 2015 + (i % 10) as i64,
+                }),
+            })
+            .collect();
+        store.upsert(recs).unwrap();
+        if with_meta_indexes {
+            store
+                .create_payload_index("category", FieldIndexType::Keyword)
+                .unwrap();
+            store
+                .create_payload_index("year", FieldIndexType::Integer)
+                .unwrap();
+        }
+        store.checkpoint().unwrap();
+        (tmp, store, q)
+    }
+
+    fn build_mixed_wal_ops(n: usize) -> Vec<WalOp> {
+        let dim = 384usize;
+        let vecs = gen_unit_f32(n.min(256), dim, 0x7777_8888);
+        let mut ops = Vec::with_capacity(n);
+        for i in 0..n {
+            let slot = i % 256;
+            let op = match i % 10 {
+                8 => WalOp::UpdatePayload {
+                    id: format!("d_{slot}"),
+                    payload_json: br#"{"category":"cat_1","year":2025}"#.to_vec(),
+                },
+                9 => WalOp::Delete {
+                    id: format!("d_{slot}"),
+                },
+                _ => make_upsert_op(&format!("w_{i}"), &vecs[slot * dim..(slot + 1) * dim]),
+            };
+            ops.push(op);
+        }
+        ops
+    }
+
+    #[divan::bench(args = [384, 768, 1536], sample_count = 100, sample_size = 16)]
+    fn wal_append_none_by_dim(bencher: Bencher, dim: usize) {
+        let tmp = TempDir::new().unwrap();
+        let mut wal =
+            WalWriter::create_new(&tmp.path().join("wal_000001.bin"), 1, 0, FsyncPolicy::None)
+                .unwrap();
+        let vec = gen_unit_f32(1, dim, 0x1234_5678);
+        let op = make_upsert_op("doc_0", &vec);
+        bencher.bench_local(|| wal.append(black_box(&op)).unwrap());
+    }
+
+    #[divan::bench(sample_count = 100, sample_size = 16)]
+    fn append_1op_policy_none(bencher: Bencher) {
+        let tmp = TempDir::new().unwrap();
+        let mut wal =
+            WalWriter::create_new(&tmp.path().join("wal_000001.bin"), 1, 0, FsyncPolicy::None)
+                .unwrap();
+        let vec = gen_unit_f32(1, 384, 0x2222_3333);
+        let op = make_upsert_op("doc_0", &vec);
+        bencher.bench_local(|| wal.append(black_box(&op)).unwrap());
+    }
+
+    #[divan::bench(sample_count = 100, sample_size = 64)]
+    fn append_1op_policy_batched64(bencher: Bencher) {
+        let tmp = TempDir::new().unwrap();
+        let mut wal = WalWriter::create_new(
+            &tmp.path().join("wal_000001.bin"),
+            1,
+            0,
+            FsyncPolicy::Batched { max_ops: 64 },
+        )
+        .unwrap();
+        let vec = gen_unit_f32(1, 384, 0x2222_3333);
+        let op = make_upsert_op("doc_0", &vec);
+        bencher.bench_local(|| wal.append(black_box(&op)).unwrap());
+    }
+
+    #[divan::bench(sample_count = 100, sample_size = 1)]
+    fn append_1op_policy_every_op(bencher: Bencher) {
+        let tmp = TempDir::new().unwrap();
+        let mut wal = WalWriter::create_new(
+            &tmp.path().join("wal_000001.bin"),
+            1,
+            0,
+            FsyncPolicy::EveryOp,
+        )
+        .unwrap();
+        let vec = gen_unit_f32(1, 384, 0x2222_3333);
+        let op = make_upsert_op("doc_0", &vec);
+        bencher.bench_local(|| wal.append(black_box(&op)).unwrap());
+    }
+
+    #[divan::bench(sample_count = 100, sample_size = 4)]
+    fn append_batch64_policy_none(bencher: Bencher) {
+        let tmp = TempDir::new().unwrap();
+        let mut wal =
+            WalWriter::create_new(&tmp.path().join("wal_000001.bin"), 1, 0, FsyncPolicy::None)
+                .unwrap();
+        let vecs = gen_unit_f32(64, 384, 0x3333_4444);
+        let batch: Vec<WalOp> = (0..64)
+            .map(|i| make_upsert_op(&format!("d_{i}"), &vecs[i * 384..(i + 1) * 384]))
+            .collect();
+        bencher.bench_local(|| wal.append_batch(black_box(&batch)).unwrap());
+    }
+
+    #[divan::bench(sample_count = 100, sample_size = 1)]
+    fn append_batch64_policy_every_op(bencher: Bencher) {
+        let tmp = TempDir::new().unwrap();
+        let mut wal = WalWriter::create_new(
+            &tmp.path().join("wal_000001.bin"),
+            1,
+            0,
+            FsyncPolicy::EveryOp,
+        )
+        .unwrap();
+        let vecs = gen_unit_f32(64, 384, 0x3333_4444);
+        let batch: Vec<WalOp> = (0..64)
+            .map(|i| make_upsert_op(&format!("d_{i}"), &vecs[i * 384..(i + 1) * 384]))
+            .collect();
+        bencher.bench_local(|| wal.append_batch(black_box(&batch)).unwrap());
+    }
+
+    #[divan::bench(sample_count = 100, sample_size = 16)]
+    fn store_10k_upsert_1op_wal_none(bencher: Bencher) {
+        let (_tmp, store, q) = build_10k_store_for_wal(FsyncPolicy::None, false);
+        let rec = UpsertRecord {
+            id: Some("d_0".into()),
+            doc_id: None,
+            vector: q,
+            payload: json!({"category": "cat_0", "year": 2024}),
+        };
+        bencher
+            .with_inputs(|| vec![rec.clone()])
+            .bench_local_values(|recs| store.upsert(black_box(recs)).unwrap());
+    }
+
+    #[divan::bench(sample_count = 100, sample_size = 1)]
+    fn store_10k_upsert_1op_wal_every_op(bencher: Bencher) {
+        let (_tmp, store, q) = build_10k_store_for_wal(FsyncPolicy::EveryOp, false);
+        let rec = UpsertRecord {
+            id: Some("d_0".into()),
+            doc_id: None,
+            vector: q,
+            payload: json!({"category": "cat_0", "year": 2024}),
+        };
+        bencher
+            .with_inputs(|| vec![rec.clone()])
+            .bench_local_values(|recs| store.upsert(black_box(recs)).unwrap());
+    }
+
+    #[divan::bench(sample_count = 30, sample_size = 1)]
+    fn store_10k_checkpoint_full(bencher: Bencher) {
+        let (_tmp, store, _q) = build_10k_store_for_wal(FsyncPolicy::None, false);
+        bencher.bench_local(|| store.checkpoint().unwrap());
+    }
+
+    #[divan::bench(args = [1_000, 4_096], sample_count = 100, sample_size = 1)]
+    fn replay_wal_clean(bencher: Bencher, n_ops: usize) {
+        let tmp = TempDir::new().unwrap();
+        let wal_path = tmp.path().join("wal_000001.bin");
+        let ops = build_mixed_wal_ops(n_ops);
+        let mut wal = WalWriter::create_new(&wal_path, 1, 0, FsyncPolicy::None).unwrap();
+        wal.append_batch(&ops).unwrap();
+        wal.flush().unwrap();
+        drop(wal);
+        bencher.bench_local(|| replay_wal(black_box(&wal_path), 1, 0).unwrap());
+    }
+
+    #[divan::bench(sample_count = 50, sample_size = 1)]
+    fn replay_wal_torn_tail_1000(bencher: Bencher) {
+        let tmp = TempDir::new().unwrap();
+        let wal_path = tmp.path().join("wal_000001.bin");
+        let ops = build_mixed_wal_ops(1_001);
+        let mut wal = WalWriter::create_new(&wal_path, 1, 0, FsyncPolicy::None).unwrap();
+        wal.append_batch(&ops).unwrap();
+        wal.flush().unwrap();
+        drop(wal);
+        let mut torn_bytes = std::fs::read(&wal_path).unwrap();
+        // Truncate inside the 1001st frame to trigger tail truncation on every replay
+        torn_bytes.truncate(torn_bytes.len().saturating_sub(17));
+        bencher
+            .with_inputs(|| {
+                std::fs::write(&wal_path, &torn_bytes).unwrap();
+                wal_path.clone()
+            })
+            .bench_local_values(|p| replay_wal(black_box(&p), 1, 0).unwrap());
+    }
+
+    #[divan::bench(sample_count = 30, sample_size = 1)]
+    fn store_load_10k_ckpt_plus_1000_wal(bencher: Bencher) {
+        let (tmp, store, _q) = build_10k_store_for_wal(FsyncPolicy::None, true);
+        let dim = 384usize;
+        let vecs = gen_unit_f32(256, dim, 0xaaaa_bbbb);
+        let recs: Vec<UpsertRecord> = (0..1_000)
+            .map(|i| {
+                let s = i % 256;
+                UpsertRecord {
+                    id: Some(format!("wal_rec_{i}")),
+                    doc_id: None,
+                    vector: vecs[s * dim..(s + 1) * dim].to_vec(),
+                    payload: json!({
+                        "category": format!("cat_{}", i % 50),
+                        "year": 2015 + (i % 10) as i64,
+                    }),
+                }
+            })
+            .collect();
+        store.upsert(recs).unwrap();
+        store.flush().unwrap();
+        store.close().unwrap();
+        drop(store);
+
+        let dir = tmp.path().to_path_buf();
+        bencher.bench_local(|| VerifiedStore::load(black_box(&dir), true, false).unwrap());
     }
 }

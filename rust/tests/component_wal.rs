@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 use tempfile::TempDir;
-use ultrafine_vec::wal::{read_manifest, replay_wal, wal_file_name, WAL_HEADER_LEN};
+use ultrafine_vec::wal::{
+    read_manifest, replay_wal, wal_file_name, WalOp, WalVector, WalWriter, WAL_HEADER_LEN,
+};
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, StoreConfig, StoreError, StoreManager, UpsertRecord,
     UpsertRecordF64, VerifiedIndex, VerifiedStore,
@@ -738,6 +740,77 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptIndex(_))
     ));
     let _ = frame1_len;
+}
+
+#[test]
+fn component_wal_append_batch_parity_and_empty_noop() {
+    let tmp = TempDir::new().unwrap();
+    let ops = vec![
+        WalOp::Upsert {
+            id: "a".into(),
+            doc_id: Some("doc_a".into()),
+            vec: WalVector::F32(vec![1.0, 2.0, -3.5, 4.25]),
+            payload_json: br#"{"k":1}"#.to_vec(),
+        },
+        WalOp::Upsert {
+            id: "b".into(),
+            doc_id: None,
+            vec: WalVector::F64(vec![0.5, -1.5, 2.5, 3.5]),
+            payload_json: br#"{"k":2,"tag":"f64"}"#.to_vec(),
+        },
+        WalOp::UpdatePayload {
+            id: "a".into(),
+            payload_json: br#"{"k":99}"#.to_vec(),
+        },
+        WalOp::Delete { id: "b".into() },
+        WalOp::Clear,
+    ];
+
+    for policy in [
+        FsyncPolicy::EveryOp,
+        FsyncPolicy::Batched { max_ops: 2 },
+        FsyncPolicy::None,
+    ] {
+        let p_seq = tmp.path().join("wal_seq.bin");
+        let p_batch = tmp.path().join("wal_batch.bin");
+
+        let mut w_seq = WalWriter::create_new(&p_seq, 7, 10, policy).unwrap();
+        assert_eq!(w_seq.append_batch(&[]).unwrap(), 10);
+        assert_eq!(w_seq.bytes_written(), WAL_HEADER_LEN as u64);
+        assert_eq!(w_seq.ops_written(), 0);
+        for op in &ops {
+            w_seq.append(op).unwrap();
+        }
+        w_seq.flush().unwrap();
+
+        let mut w_batch = WalWriter::create_new(&p_batch, 7, 10, policy).unwrap();
+        assert_eq!(w_batch.append_batch(&[]).unwrap(), 10);
+        assert_eq!(w_batch.bytes_written(), WAL_HEADER_LEN as u64);
+        assert_eq!(w_batch.ops_written(), 0);
+        let last_seq = w_batch.append_batch(&ops).unwrap();
+        w_batch.flush().unwrap();
+
+        assert_eq!(last_seq, 15);
+        assert_eq!(w_batch.bytes_written(), w_seq.bytes_written());
+        assert_eq!(w_batch.ops_written(), w_seq.ops_written());
+
+        let bytes_seq = fs::read(&p_seq).unwrap();
+        let bytes_batch = fs::read(&p_batch).unwrap();
+        assert_eq!(bytes_batch, bytes_seq);
+
+        let replayed = replay_wal(&p_batch, 7, 10).unwrap();
+        assert_eq!(replayed.last_seq, 15);
+        assert!(!replayed.truncated_tail);
+        assert_eq!(replayed.ops, ops);
+
+        // Truncate mid-last-frame and verify clean prefix recovery of the first 4 ops
+        let p_trunc = tmp.path().join("wal_batch_trunc.bin");
+        fs::write(&p_trunc, &bytes_batch[..bytes_batch.len() - 5]).unwrap();
+        let replayed_trunc = replay_wal(&p_trunc, 7, 10).unwrap();
+        assert!(replayed_trunc.truncated_tail);
+        assert_eq!(replayed_trunc.last_seq, 14);
+        assert_eq!(replayed_trunc.ops, ops[..4]);
+    }
 }
 
 fn wal_header_for(gen_id: u64) -> Vec<u8> {

@@ -32,7 +32,7 @@ static MANIFEST_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FsyncPolicy {
-    /// Sync after every appended WAL frame (safest for single-item writes).
+    /// Sync after every appended WAL operation or batch (safest durability).
     #[default]
     EveryOp,
     /// Sync every `max_ops` appended frames or on explicit `flush()`.
@@ -198,16 +198,44 @@ fn push_len_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
     buf.extend_from_slice(bytes);
 }
 
-fn encode_frame(seq: u64, op: &WalOp) -> Vec<u8> {
-    let mut body = Vec::with_capacity(64);
+fn estimate_frame_len(op: &WalOp) -> usize {
+    // 4-byte body_len + 1-byte op_tag + 8-byte seq + 4-byte crc32
+    const BASE: usize = 4 + 1 + 8 + 4;
+    match op {
+        WalOp::Upsert {
+            id,
+            doc_id,
+            vec,
+            payload_json,
+        } => {
+            let doc_id_len = doc_id.as_ref().map_or(0, |d| 4 + d.len());
+            let vec_bytes = match vec {
+                WalVector::F32(v) => v.len() * 4,
+                WalVector::F64(v) => v.len() * 8,
+            };
+            BASE + 4 + id.len() + 1 + doc_id_len + 1 + 4 + vec_bytes + 4 + payload_json.len()
+        }
+        WalOp::Delete { id } => BASE + 4 + id.len(),
+        WalOp::UpdatePayload { id, payload_json } => BASE + 4 + id.len() + 4 + payload_json.len(),
+        WalOp::Clear => BASE,
+    }
+}
+
+fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp) {
+    let expected_len = estimate_frame_len(op);
+    dst.reserve(expected_len);
+    let start = dst.len();
+    dst.extend_from_slice(&0u32.to_le_bytes());
+    let body_start = dst.len();
+
     let tag = match op {
         WalOp::Upsert { .. } => OP_UPSERT,
         WalOp::Delete { .. } => OP_DELETE,
         WalOp::UpdatePayload { .. } => OP_UPDATE_PAYLOAD,
         WalOp::Clear => OP_CLEAR,
     };
-    body.push(tag);
-    body.extend_from_slice(&seq.to_le_bytes());
+    dst.push(tag);
+    dst.extend_from_slice(&seq.to_le_bytes());
 
     match op {
         WalOp::Upsert {
@@ -216,51 +244,49 @@ fn encode_frame(seq: u64, op: &WalOp) -> Vec<u8> {
             vec,
             payload_json,
         } => {
-            push_len_bytes(&mut body, id.as_bytes());
+            push_len_bytes(dst, id.as_bytes());
             match doc_id {
                 Some(did) => {
-                    body.push(1);
-                    push_len_bytes(&mut body, did.as_bytes());
+                    dst.push(1);
+                    push_len_bytes(dst, did.as_bytes());
                 }
-                None => body.push(0),
+                None => dst.push(0),
             }
             match vec {
                 WalVector::F32(v) => {
-                    body.push(VEC_F32);
+                    dst.push(VEC_F32);
                     let dim = v.len() as u32;
-                    body.extend_from_slice(&dim.to_le_bytes());
+                    dst.extend_from_slice(&dim.to_le_bytes());
                     for &x in v {
-                        body.extend_from_slice(&x.to_le_bytes());
+                        dst.extend_from_slice(&x.to_le_bytes());
                     }
                 }
                 WalVector::F64(v) => {
-                    body.push(VEC_F64);
+                    dst.push(VEC_F64);
                     let dim = v.len() as u32;
-                    body.extend_from_slice(&dim.to_le_bytes());
+                    dst.extend_from_slice(&dim.to_le_bytes());
                     for &x in v {
-                        body.extend_from_slice(&x.to_le_bytes());
+                        dst.extend_from_slice(&x.to_le_bytes());
                     }
                 }
             }
-            push_len_bytes(&mut body, payload_json);
+            push_len_bytes(dst, payload_json);
         }
         WalOp::Delete { id } => {
-            push_len_bytes(&mut body, id.as_bytes());
+            push_len_bytes(dst, id.as_bytes());
         }
         WalOp::UpdatePayload { id, payload_json } => {
-            push_len_bytes(&mut body, id.as_bytes());
-            push_len_bytes(&mut body, payload_json);
+            push_len_bytes(dst, id.as_bytes());
+            push_len_bytes(dst, payload_json);
         }
         WalOp::Clear => {}
     }
 
-    let body_len = body.len() as u32;
-    let mut frame = Vec::with_capacity(4 + body.len() + 4);
-    frame.extend_from_slice(&body_len.to_le_bytes());
-    frame.extend_from_slice(&body);
-    let crc = crc32fast::hash(&frame);
-    frame.extend_from_slice(&crc.to_le_bytes());
-    frame
+    let body_len = (dst.len() - body_start) as u32;
+    dst[start..start + 4].copy_from_slice(&body_len.to_le_bytes());
+    let crc = crc32fast::hash(&dst[start..]);
+    dst.extend_from_slice(&crc.to_le_bytes());
+    debug_assert_eq!(dst.len() - start, expected_len);
 }
 
 struct Cursor<'a> {
@@ -446,13 +472,28 @@ impl WalWriter {
 
     /// Append one operation frame to the WAL, enforcing the configured `FsyncPolicy`.
     pub fn append(&mut self, op: &WalOp) -> Result<u64> {
-        let seq = self.next_seq;
-        let frame = encode_frame(seq, op);
-        self.file.write_all(&frame)?;
-        self.next_seq += 1;
-        self.bytes_written += frame.len() as u64;
-        self.ops_written += 1;
-        self.ops_since_sync += 1;
+        self.append_batch(std::slice::from_ref(op))
+    }
+
+    /// Append a batch of operation frames in a single write + group-commit sync according to `FsyncPolicy`.
+    pub fn append_batch(&mut self, ops: &[WalOp]) -> Result<u64> {
+        if ops.is_empty() {
+            return Ok(self.next_seq.saturating_sub(1));
+        }
+        let total_bytes: usize = ops.iter().map(estimate_frame_len).sum();
+        let mut buf = Vec::with_capacity(total_bytes);
+        let mut seq = self.next_seq;
+        let mut last_seq = seq;
+        for op in ops {
+            encode_frame_into(&mut buf, seq, op);
+            last_seq = seq;
+            seq += 1;
+        }
+        self.file.write_all(&buf)?;
+        self.next_seq = seq;
+        self.bytes_written += buf.len() as u64;
+        self.ops_written += ops.len();
+        self.ops_since_sync += ops.len();
 
         match self.policy {
             FsyncPolicy::EveryOp => {
@@ -467,7 +508,7 @@ impl WalWriter {
             }
             FsyncPolicy::None => {}
         }
-        Ok(seq)
+        Ok(last_seq)
     }
 
     /// Flush buffered WAL writes via `sync_data()`.

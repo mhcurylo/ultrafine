@@ -486,13 +486,10 @@ impl StoreInner {
         if self.wal.is_none() {
             return self.checkpoint_inner();
         }
-        let mut last_seq = self.last_seq;
-        let should_ckpt = {
+        let (last_seq, should_ckpt) = {
             let wal = self.wal.as_mut().expect("wal checked above");
-            for op in ops {
-                last_seq = wal.append(op)?;
-            }
-            wal.should_checkpoint(&self.config)
+            let last_seq = wal.append_batch(ops)?;
+            (last_seq, wal.should_checkpoint(&self.config))
         };
         self.last_seq = last_seq;
         if should_ckpt {
