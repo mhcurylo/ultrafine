@@ -1,6 +1,6 @@
 # `ultrafine-vec` — Python Library Guide & Community Release Plan (`v0.2.0`)
 
-> **One-sentence pitch:** A drop-in Python + SIMD Rust exact vector search library that stores **INT8-quantized embeddings in RAM (3.5× less memory)**, keeps exact `INT16` vectors memory-mapped on disk, and uses a **zero-axiom Lean 4–verified interval-order guardrail** to guarantee **100.0% exact Top-`k` recall** while reading only **~13 exact vectors per query out of 1,000,000** — with native LangChain, LlamaIndex, Mem0, and Rig integrations.
+> **One-sentence pitch:** A drop-in Python + SIMD Rust exact vector search library that stores **INT8-quantized embeddings in RAM (3.5× less memory)**, keeps exact `INT16` vectors memory-mapped on disk, and uses a **zero-axiom Lean 4–verified interval-order guardrail** to guarantee **100.0% exact Top-`k` recall relative to `INT16` reference** while reading only **~6–32 exact vectors per query across real 100k–1M corpora** — with native LangChain, LlamaIndex, Mem0, and Rig integrations.
 
 ---
 
@@ -14,7 +14,9 @@ Most RAG systems face an awkward trade-off when indexing embeddings (`384`–`15
 | **Raw `INT8` (`FAISS SQ8` / `USearch i8`)** | 384 MB | 0.3–0.4 s | 45%–85% exact sets | Silent rank flips on 15%–55% of queries |
 | **`INT8` + heuristic oversample (`top-50`)** | 384 MB + disk | 0.3–0.4 s | ~99.5%–100% | Blind hyperparameter (`3×`? `5×`? `10×`?), zero guarantee, wastes exact reads |
 | **Approximate HNSW (`FAISS HNSW`)** | ~1,800 MB | Minutes at 1M | 78%–98% exact sets | Heavy RAM, slow build, breaks under metadata filters |
-| **`ultrafine-vec` (`INT8+L2`, `mmap`)** | **436 MB** (+ 768 MB disk) | **0.17 s** | **100.0% exact** *(vs `INT16-ref`)* | **4.71 ms/q** (10 cores), only **~13 exact reads**, **Lean-verified** |
+| **`ultrafine-vec` (`INT8+L2`, `mmap`)** | **436 MB** (+ 768 MB disk) | **0.17 s** | **100.0% exact** *(vs `INT16-ref`)* | **4.71 ms/q** (10T Apple M5, `bge-small` pert.), ~13 reads, **Lean-verified** |
+
+*(Note: on real `1M × 768d` arXiv, `ultrafine-vec` runs in `13.48 ms/q` with `31.7` exact reads and `99.5%` FP32 `ExactSet@10`, while HNSW engines like `Qdrant` / `hnswlib` / `USearch` hit `0.85–3.15 ms/q` with `82%–96.5%` `ExactSet@10`.)*
 
 ### How it works under the hood
 1. **Reference fixed-point integer bridge (`S_REF = 32767`):** Converts `float32`/`float64` vectors of **any dimension `dim >= 1`** (transparently zero-padded to a multiple of `32`) to exact 15-bit `i16` integers written to a read-only `mmap` file on disk (`ExactStore::{Memory, Mmap, MmapPlusDelta}`).
@@ -22,7 +24,7 @@ Most RAG systems face an awkward trade-off when indexing embeddings (`384`–`15
    - Asymmetric blockwise `INT8` (`32` dims/block): `u8` codes + `i16` zero-point + `u16` step per block.
    - **One** `u32` whole-vector integer `L2` residual norm per document: `R_i = ceil(‖d_i - d̂_i‖₂)`.
 3. **Pure-integer SIMD scan + Cauchy–Schwarz interval bounds:**
-   - On Apple Silicon (`aarch64` NEON) and `x86_64` AVX2, exact widening `i16 × u8 → i32` MACs compute each document's midpoint score `val_i` without decoding `u8 → f32` (3× faster per core than FAISS `SQ8`).
+   - On Apple Silicon (`aarch64` NEON), widening `i16 × u8 → i32` MACs compute each document's midpoint score `val_i` without decoding `u8 → f32` (**~3× faster per core than `FAISS SQ8` on macOS ARM64**, where `FAISS SQ8` dequantizes `u8 -> f32`); on `x86_64`, AVX-512BW and AVX2 kernels compile cleanly (`0` warnings) but await real `x86_64` benchmarking.
    - One integer multiply `err_i = Q_l2 · R_i` gives a guaranteed interval `[val_i - err_i, val_i + err_i]` containing the true exact inner product (proved via Lagrange's identity in [`TopKGuardrail.lean`](lean/Ultrafine/TopKGuardrail.lean)).
 4. **Verified Fishburn Interval-Order Top-`k` Trichotomy (`W_sure / B / L_sure`):**
    - Computes two thresholds: `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound), validating `count(lo >= tau) >= k` and `count(hi > sigma) <= k`.
@@ -37,10 +39,11 @@ Most RAG systems face an awkward trade-off when indexing embeddings (`384`–`15
 
 ## 2. Honest Boundaries (What `ultrafine-vec` Is *Not*)
 
-- **Not "100% RAG answer accuracy":** It guarantees **100% exact Top-`k` rank fidelity relative to exact `INT16` brute-force search** (eliminating quantization rank flips). It cannot fix bad embeddings or LLM hallucinations.
-- **Approximate HNSW on unfiltered corpora (`100k`+):** On unfiltered `100k × 768d`, `FAISS HNSW-f32` (`0.368 ms/q`) and `Qdrant HNSW+INT8 rescore=3×` (`0.455 ms/q`) are ~`2×` faster than our 10-core exact scan (`0.889 ms/q`), at the cost of larger RAM or slower graph builds (`5.45–10.91 s` vs `0.03 s`), `< 100%` exact guarantees, and severe recall degradation under tight metadata filters (`55.5%–74.3%` Recall@10 at `1%` selectivity for FAISS HNSW, where `ultrafine_vec.search_filtered` hits `0.033 ms/q` at `100.0%` exactness). Our sweet spot is **local/embedded RAG, regulated/auditable search, agent memory, and metadata-filtered multi-tenant RAG** (`1k`–`5M` vectors).
-- **`INT8`, not `INT4`:** Worst-case deterministic bounds hit the `√D` wall at 4-bit quantization (see [`bench/results.md`](bench/results.md)). We focus on `INT8-block32-asym`, where worst-case bounds prune 99.4%–99.998% of the corpus.
-- **`INT16` reference vs `FP32`:** Our exact reference has 15-bit integer coordinate resolution (`S_REF = 32767`). On BEIR `scifact` & `nfcorpus`, `INT16-ref` matches `FP32` `Recall@10` and `P@1` identically (`0.8362` / `0.6067` and `0.1620` / `0.4427`), differing only on rare `~10⁻⁵` boundary ties.
+- **Day-0 embedded library vs. mature databases:** `ultrafine-vec` (`v0.2.0`) is a single-process embedded library — no distributed clustering, replication, WAL crash recovery (only atomic snapshot saves), or sparse/BM25 hybrid search.
+- **Apple Silicon M5 & untested `x86_64` hardware caveat:** Benchmarks were run on Apple M5 (high unified-memory bandwidth, wide caches, native widening NEON), which strongly favors bandwidth-bound `INT8` linear scans, while `faiss-cpu` on ARM64 lacks x86 AVX2/AVX-512 kernels. Our `x86_64` AVX-512BW/AVX2 kernels compile cleanly (`0` warnings) but have not yet been executed or benchmarked on physical `x86_64` CPUs. Cold-start `mmap` timings kept macOS page cache warm.
+- **Not "100% RAG answer accuracy":** It guarantees **100% exact Top-`k` rank fidelity relative to exact `INT16` brute-force search** (`S_REF = 32767`). Against `FP32`, `ExactSet@10` is `99.0%–100.0%` on cosine corpora and `98.2%` (`99.82%` Recall@10) on `SIFT-1M` (`L2`).
+- **Approximate HNSW & indexed DBs at `100k–1M+`:** On unfiltered `100k × 768d`, HNSW (`Qdrant`, `FAISS HNSW`) is ~`2×` faster than our 10-core exact scan (`0.46–0.51 ms` vs `0.86 ms`), and at `1M × 768d` HNSW is **`4×–15×` faster** (`0.85–3.15 ms` vs `13.48 ms`). Under `1%` metadata filters on `100k × 768d`, raw `VerifiedIndex.search_filtered` (pre-computed integer `allowed_ids`) hits `0.033 ms/q`, whereas `VerifiedStore` (evaluating arbitrary JSON predicates) takes `1.173 ms/q` — slower than Qdrant's indexed payload filter (`0.41–0.46 ms/q`) and `FAISS IndexFlatIP + IDSelector` (`0.043 ms/q`), while avoiding HNSW's tight-filter recall collapse (`56.1%` on `FAISS HNSW efS=64`).
+- **`INT8`, not `INT4`:** Worst-case deterministic bounds hit the `√D` wall at 4-bit quantization (see [`bench/results.md`](bench/results.md)). We focus on `INT8-block32-asym`, where worst-case bounds prune 99.45%–99.999% of the corpus.
 
 ---
 
@@ -108,6 +111,6 @@ See [`README.md`](README.md) and [`FEATURES.md`](FEATURES.md) for complete examp
 
 ## 4. Verification & Community Checklist
 
-- **Automated Workspace Gate:** `cargo xtask verify --full --local-st` runs `rustfmt`, `clippy -D warnings`, Lean 4 zero-axiom gate (87 symbols + 21 self-tests), `cargo llvm-cov nextest` (**99.24%** Rust line coverage), `pytest --cov-branch` (**100.00%** Python stmt+branch coverage), live `FastEmbed` ONNX tests (Python & Rig), isolated wheel E2E, `cargo publish --dry-run`, and local `sentence-transformers`.
+- **Automated Workspace Gate:** `cargo xtask verify` runs `rustfmt`, `clippy -D warnings`, Lean 4 zero-axiom gate (87 symbols + 21 self-tests), `cargo-nextest` (including `proptest` mathematical invariants), `maturin develop --release`, and `pytest` (`114` offline contract tests; `4` network model tests run under `cargo xtask verify --full`). With `--coverage`, `cargo llvm-cov nextest` measured **98.95%** Rust line coverage and `pytest --cov-branch` measured **100.00%** Python stmt+branch coverage; `cargo bench -p ultrafine-vec --bench microbench` runs `divan` kernel/trichotomy/`mmap` microbenchmarks.
 - **CI Matrix:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `cargo xtask verify --coverage` on both `ubuntu-latest` (`x86_64` AVX2) and `macos-14` (`arm64` NEON).
 - **Release Wheels:** [`.github/workflows/release.yml`](.github/workflows/release.yml) builds `manylinux` (`x86_64`, `aarch64`), `macos` (`arm64`), `windows` (`x86_64`), and `sdist` on `v*` tags.

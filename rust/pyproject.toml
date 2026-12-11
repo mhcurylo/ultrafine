@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "ultrafine-vec"
 version = "0.2.0"
-description = "Certified 100%-exact Top-k INT8 vector retrieval with integer L2 residual bounds and mmap fallback"
+description = "Certified INT16-reference exact Top-k INT8 vector retrieval with integer L2 residual bounds and mmap fallback"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26"]
 

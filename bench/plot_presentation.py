@@ -193,7 +193,8 @@ def chart2_filter_selectivity_cliff() -> Path:
         "ultrafine VerifiedStore (1T)": ("#0b875b", "-", "D", 2.4),
         "FAISS IndexFlatIP + IDSelector (1T)": ("#1f4e79", "--", "s", 1.8),
         "FAISS HNSW + IDSelector (efS=64)": ("#d95f02", "-", "^", 2.0),
-        "Qdrant 1.20 HNSW (payload filter)": ("#7570b3", "-", "P", 1.8),
+        "Qdrant 1.20 HNSW+INT8 (3x)": ("#7570b3", "-", "P", 1.9),
+        "Qdrant 1.20 exact=True": ("#9e9ac8", "--", "+", 1.6),
         "LanceDB IVF_HNSW_SQ (prefilter)": ("#e7298a", "-.", "v", 1.8),
         "Chroma 1.5 HNSW (where)": ("#66a61e", ":", "o", 1.8),
         "sqlite-vec (SQL JOIN exact)": ("#a6761d", "--", "x", 1.6),
@@ -207,7 +208,11 @@ def chart2_filter_selectivity_cliff() -> Path:
         xs = [p["selectivity_pct"] for p in pts]
         recs = [100.0 * p["recall_fp32"] for p in pts]
         lats = [p["p50_ms"] for p in pts]
-        short = eng.replace(" (1T)", "").replace(" (efS=64)", " ef64")
+        short = (
+            eng.replace(" (1T)", "")
+            .replace(" (efS=64)", " ef64")
+            .replace("sqlite-vec (SQL JOIN exact)", "sqlite-vec (JOIN post-filter)")
+        )
         ax1.plot(xs, recs, color=col, linestyle=ls, marker=mk, linewidth=lw, markersize=6, label=short)
         ax2.plot(xs, lats, color=col, linestyle=ls, marker=mk, linewidth=lw, markersize=6, label=short)
 
@@ -219,7 +224,7 @@ def chart2_filter_selectivity_cliff() -> Path:
 
     ax1.set_ylabel("Recall@10 (%)")
     ax1.set_ylim(-3, 106)
-    ax1.set_title("Recall@10 Under Tight Metadata Filters (HNSW Collapse)")
+    ax1.set_title("Recall@10 Under Compound Metadata Filters")
 
     ax2.set_yscale("log")
     ax2.set_ylabel("Query Latency p50 (ms, log scale)")
@@ -247,9 +252,9 @@ def chart3_integrations_head_to_head() -> Path:
     lc_50k = [s for s in lc["scales"] if s["n_docs"] == 50_000][0]["rows"]
     eng_order = [
         ("UltrafineVectorStore", "Ultrafine"),
-        ("FAISS (LangChain)", "FAISS\n(2% Rec!)"),
+        ("FAISS (LangChain)", "FAISS\n(LC fetch_k=20)"),
         ("Chroma (LangChain)", "Chroma"),
-        ("Qdrant (LangChain local)", "Qdrant\n(local)"),
+        ("Qdrant (LangChain local)", "Qdrant\n(Python sim)"),
         ("InMemoryVectorStore", "InMemory"),
     ]
     x = np.arange(len(eng_order))
@@ -319,11 +324,10 @@ def chart3_integrations_head_to_head() -> Path:
     ax.set_xticklabels(names, fontsize=8.5)
     ax.set_ylabel("Throughput (ops/sec, log scale)")
     ax.set_title("Mem0 (8 Threads, 10k Memories): Concurrent Mixed Churn")
-    for bar, r in zip(bars, churn):
+    for bar in bars:
         h = bar.get_height()
-        note = " (0 err)" if r["errors"] == 0 else f" ({r['errors']} err)"
-        ax.annotate(f"{h:,.0f}/s\n{note}", (bar.get_x() + bar.get_width() / 2, h),
-                    xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.5)
+        ax.annotate(f"{h:,.0f}/s", (bar.get_x() + bar.get_width() / 2, h),
+                    xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.8)
 
     # Panel D: Rig 50k x 384d RAM & Latency
     ax = axes[1, 1]
@@ -389,7 +393,7 @@ def chart4_exact_reads_scaling() -> Path:
     heur_3x = [30.0 for _ in pts]
     full_scan = [p[1] for p in pts]
 
-    b1 = ax1.bar(x - w, uf_reads, width=w, color="#0b875b", label="Ultrafine Certified Boundary Reads (100% Exact)")
+    b1 = ax1.bar(x - w, uf_reads, width=w, color="#0b875b", label="Ultrafine Certified Boundary Reads (100% INT16-ref)")
     b2 = ax1.bar(x, heur_3x, width=w, color="#d95f02", label="Heuristic 3× Oversampling (Unproven)")
     b3 = ax1.bar(x + w, full_scan, width=w, color="#94a3b8", label="Exact FP32 Full Scan (N reads)")
 

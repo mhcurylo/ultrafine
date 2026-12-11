@@ -1,4 +1,4 @@
-"""ultrafine_vec: Certified 100%-exact Top-k INT8 vector retrieval engine.
+"""ultrafine_vec: Certified INT16-reference exact Top-k INT8 vector retrieval engine.
 
 Backed by a machine-checked zero-axiom Lean 4 proof kernel (`Ultrafine.TopKGuardrail`)
 and SIMD Rust (`INT8-block32-asym` + 1-scalar integer `L2` residual bounds + `mmap` exact fallback).

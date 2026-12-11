@@ -1,4 +1,4 @@
-//! `ultrafine-vec`: Certified 100%-exact Top-k quantized vector retrieval engine.
+//! `ultrafine-vec`: Certified INT16-reference exact Top-k quantized vector retrieval engine.
 //!
 //! Mirrors the zero-axiom Lean 4 kernel (`Ultrafine.TopKGuardrail`):
 //! - Reference fixed-point integer vectors: `S_REF = 32767` (`i16` coordinates in `[-32767, 32767]`).

@@ -12,7 +12,7 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
   - Exact fallback storage via `ExactStore::{Memory, Mmap, MmapPlusDelta}` (safe 0-doc handling without `mmap` `EINVAL`).
 - **SIMD Integer Kernels (`simd.rs`):**
   - `aarch64` NEON (`vmull_s16`/`vmlal_s16` widening `i16 × u8 → i32`, `vmull_s16`/`vpadalq_s32` for `i16 × i16 → i64`).
-  - Runtime-detected `x86_64` AVX2 (`_mm256_cvtepu8_epi16` + `_mm256_madd_epi16`).
+  - Runtime-detected `x86_64` AVX-512BW (`_mm512_maddubs_epi16`, `_mm512_madd_epi16`) and AVX2 (`_mm256_cvtepu8_epi16`, `_mm256_madd_epi16`) kernels (`0` warnings on `cargo clippy --target x86_64-unknown-linux-gnu`; executed locally on ARM64 NEON, pending physical `x86_64` testing/benchmarking).
   - Portable scalar fallback verified bit-for-bit against NEON/AVX2 and Lean 4.
 - **Arbitrary Dimension Support (`F1`):**
   - Accepts any `logical_dim >= 1` via transparent zero-padding to `padded_dim = logical_dim.next_multiple_of(32)` (mathematically preserves `Cosine`, `Dot`, and `L2`).
@@ -87,5 +87,6 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
 
 ## 6. Out of Scope in `v0.2.0`
 
-- GPU / Metal Pass-1 compute shader for `10M+` corpora (deferred to `v0.3+` if ever needed; CPU NEON/AVX2 already outperforms GPU dispatch overhead at `1k–1M`).
-- Sparse / lexical BM25 hybrid retrieval (only dense exact retrieval is in `v0.2.0`).
+- GPU / Metal Pass-1 compute shaders for multi-million+ corpora (deferred to `v0.3+` if needed).
+- Distributed clustering, replication, and WAL crash recovery (only atomic whole-file snapshot persistence in `v0.2.0`).
+- Sparse / lexical BM25 hybrid retrieval (only dense retrieval is in `v0.2.0`).
