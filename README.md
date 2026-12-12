@@ -6,7 +6,9 @@
 
 An embedded vector database for exact, deterministic top-k search. Rust core, Python bindings.
 
-Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF), and their results drift with thread scheduling, insertion order and CPU. ultrafine returns the exact top-k, and the same store gives the same answer, bit for bit, on every machine.
+ultrafine internal engine uses integer representation and algebra to return the exact same top-k, bit for bit, for the same store, on every machine.
+
+Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF) and floats, their results drifting with thread scheduling, insertion order and CPU. 
 
 ## How it works
 
@@ -15,7 +17,13 @@ Each vector is stored twice:
 - in RAM: block-32 INT8 codes plus one integer bound on the quantization error (about 3.5x smaller than FP32);
 - on disk, memory-mapped: exact INT16 codes.
 
-A query scores every document against the INT8 codes, which gives each one an integer interval that must contain its exact score. Documents whose interval cannot reach the top-k are dropped without touching disk; the rest are rescored exactly. In practice only a small fraction of documents are ever read from disk, and the result is still the exact top-k relative to INT16 brute force. The pruning rule is proved in Lean 4 with zero axioms.
+Search computes the error, it does not guess it:
+
+1. Every document is scored on its INT8 codes. The stored error bound turns that score into an integer interval guaranteed to contain the exact INT16 score.
+2. If the intervals already separate the top-k from the rest, the answer is decided without reading the disk.
+3. Otherwise, only the documents whose intervals straddle the k-th boundary fall back to an exact INT16 rescore.
+
+The fallback is rare: in our benchmarks it reads well under 1% of documents (99.45–99.999% pruned). The result is always the exact top-k relative to INT16 brute force; the interval rule is proved in Lean 4 with zero axioms.
 
 ## Determinism
 
