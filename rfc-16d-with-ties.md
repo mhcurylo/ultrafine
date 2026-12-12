@@ -8,8 +8,8 @@ sections 1–7 are the revised design.
 ## 0. Review outcome
 
 **Accepted:**
-1. **Drop `ordered` from the store API** (`VerifiedStore` `search` / `search_batch`, Python, the
-   LangChain integration). Every store search returns exact scores ordered by
+1. **Drop `ordered` from the store API** (`VerifiedStore` `search` / `search_batch`; in Python
+   it stays accepted as an ignored no-op, see §4). Every store search returns exact scores ordered by
    `(exact key desc, id asc)`.
    - *Checked before accepting*, on arxiv 100k × 768d, warm, release build: set mode vs ordered
      is **0.995× / 0.999×** (k = 10, 1T / 5T) and **0.996× / 0.993×** (k = 100). So it is
@@ -65,7 +65,7 @@ search(q, k=10, ..., with_ties=False, max_results=None)        # same on search_
 search_sparse(q, k=10, ..., with_ties=False, max_results=None)
 ```
 
-The parameter `ordered` is removed from these methods.
+`ordered=` is still accepted on `search` / `search_batch` and ignored (§4).
 
 **Rust:**
 - `SearchOptions { with_ties: bool, max_results: Option<usize>, .. }`, with `ordered`
@@ -162,12 +162,18 @@ search of that query (the existing parity tests, extended).
 - **Rust store:**
   - `SearchOptions.ordered` is removed;
   - `run_metric_topk` / `search_batch_padded` always call the engine with `ordered = true`.
-- **Python:**
-  - the `ordered` kwarg is removed from `VerifiedStore.search` and `search_batch` and from the
-    `.pyi` stubs;
-  - LangChain `UltrafineVectorStore.ordered` is removed.
-
-  `rag.py` uses the raw `VerifiedIndex` and keeps its `ordered` argument.
+- **Python: `ordered` stays accepted and is ignored** on `VerifiedStore.search` /
+  `search_batch` (user question, 2026-12-12). It is not removed, and passing it raises no error
+  and no warning. Every value is honoured: `ordered=False` only ever promised the right id set
+  in an unspecified order, and an exactly ordered list satisfies that. The `.pyi` marks it as
+  "ignored; results are always exactly ordered".
+- **LangChain:** its contract has no `ordered` (`VectorStore.similarity_search*`,
+  `BaseRetriever`).
+  - `UltrafineVectorStore` hard-codes `ordered=True` internally, and that argument is simply
+    dropped. An `ordered=` passed through `**kwargs` was already ignored.
+  - `UltrafineRetriever.ordered` is our own field. It goes through `rag.py` to the raw
+    `VerifiedIndex`, which keeps `ordered`, so it is unaffected.
+- `rag.py` keeps its `ordered` argument (raw index).
 - **Tests:**
   - every store-level set-mode case collapses into the ordered case;
   - the 16c tests drop their `ordered=false` legs;
