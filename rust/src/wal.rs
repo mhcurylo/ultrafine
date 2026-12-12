@@ -205,7 +205,7 @@ pub enum WalVector {
     /// `L2` norm — the lossless form written by `upsert_exact` (import of an exact export).
     ExactI16 {
         codes: Vec<i16>,
-        norm: f64,
+        norm_q20: u64,
     },
 }
 
@@ -348,11 +348,11 @@ fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp) {
                         dst.extend_from_slice(&x.to_le_bytes());
                     }
                 }
-                WalVector::ExactI16 { codes, norm } => {
+                WalVector::ExactI16 { codes, norm_q20 } => {
                     dst.push(VEC_I16);
                     let dim = codes.len() as u32;
                     dst.extend_from_slice(&dim.to_le_bytes());
-                    dst.extend_from_slice(&norm.to_le_bytes());
+                    dst.extend_from_slice(&norm_q20.to_le_bytes());
                     for &x in codes {
                         dst.extend_from_slice(&x.to_le_bytes());
                     }
@@ -458,7 +458,7 @@ fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
                     WalVector::F64(vals)
                 }
                 VEC_I16 => {
-                    let norm = f64::from_le_bytes(c.read_exact(8)?.try_into().unwrap());
+                    let norm_q20 = u64::from_le_bytes(c.read_exact(8)?.try_into().unwrap());
                     let raw = c.read_exact(dim.saturating_mul(2))?;
                     let codes = raw
                         .as_chunks::<2>()
@@ -466,7 +466,7 @@ fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
                         .iter()
                         .map(|b| i16::from_le_bytes(*b))
                         .collect();
-                    WalVector::ExactI16 { codes, norm }
+                    WalVector::ExactI16 { codes, norm_q20 }
                 }
                 other => {
                     return Err(UltrafineError::CorruptWal(format!(

@@ -43,6 +43,9 @@ pub enum UltrafineError {
     #[error("invalid parameter: {0}")]
     InvalidParameter(String),
 
+    #[error("vector L2 norm {norm} is outside the supported range [0, 2^20)")]
+    NormOutOfRange { norm: f64 },
+
     #[error("store directory '{path}' is already locked by another writer")]
     StoreLocked { path: String },
 

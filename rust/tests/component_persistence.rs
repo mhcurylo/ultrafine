@@ -417,12 +417,22 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     std::fs::create_dir_all(&mismatch_dir).unwrap();
     std::fs::write(
         mismatch_dir.join("store_state.json"),
-        br#"{"name":"x","metric":"cosine","dim":4,"slot_to_id":["a"],"slot_to_doc_id":[],"payloads":[{}],"doc_norms":[1.0],"tombstones":[false]}"#,
+        br#"{"name":"x","metric":"cosine","dim":4,"slot_to_id":["a"],"slot_to_doc_id":[],"payloads":[{}],"doc_norms_q20":[1048576],"tombstones":[false]}"#,
     )
     .unwrap();
     assert!(matches!(
         VerifiedStore::load(&mismatch_dir, false, false),
         Err(UltrafineError::CorruptIndex(_))
+    ));
+    // A Q20.20 norm at or above 2^40 (‖x‖ >= 2^20) is corruption, not a value to load.
+    std::fs::write(
+        mismatch_dir.join("store_state.json"),
+        br#"{"name":"x","metric":"dot","dim":4,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms_q20":[1099511627776],"tombstones":[false]}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        VerifiedStore::load(&mismatch_dir, false, false),
+        Err(UltrafineError::CorruptIndex(m)) if m.contains("2^40")
     ));
 
     // Save mmap-backed VerifiedIndex to a brand-new directory + n_docs overflow header check
@@ -456,7 +466,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     idx_a.save(&slot_mismatch_dir).unwrap();
     std::fs::write(
         slot_mismatch_dir.join("store_state.json"),
-        br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms":[1.0],"tombstones":[false]}"#,
+        br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms_q20":[1048576],"tombstones":[false]}"#,
     )
     .unwrap();
     assert!(matches!(
@@ -468,7 +478,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     std::fs::create_dir_all(&missing_ufv_dir).unwrap();
     std::fs::write(
         missing_ufv_dir.join("store_state.json"),
-        br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms":[1.0],"tombstones":[false]}"#,
+        br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms_q20":[1048576],"tombstones":[false]}"#,
     )
     .unwrap();
     assert!(matches!(

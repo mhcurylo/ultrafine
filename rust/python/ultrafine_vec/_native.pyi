@@ -124,8 +124,9 @@ class ListPage(TypedDict):
     records: list[StoredRecord]
     codes: NDArray[np.int16] | None
     """``(n, dim)`` exact unit INT16 codes (``with_vectors=True``), row-aligned with ``records``."""
-    norms: NDArray[np.float64] | None
-    """``(n,)`` original L2 norms; ``codes / S_REF * norms[:, None]`` reconstructs the vectors."""
+    norms_q20: NDArray[np.uint64] | None
+    """``(n,)`` L2 norms in Q20.20 fixed point (``round(‖x‖ · 2**20)``, ``>= 1`` for a nonzero
+    vector); ``codes / S_REF * (norms_q20 / 2**20)[:, None]`` reconstructs the vectors."""
     next: ListCursor | None
     """Cursor for the next page; ``None`` once exhausted (a filtered last page can be empty)."""
 
@@ -364,15 +365,15 @@ class VerifiedStore:
     def upsert_exact(
         self,
         codes: NDArray[np.int16],
-        norms: NDArray[np.float64],
+        norms_q20: NDArray[np.uint64],
         ids: Sequence[str],
         payloads: Sequence[Mapping[str, object] | None] | None = None,
         doc_ids: Sequence[str | None] | None = None,
     ) -> list[str]:
-        """Insert or replace records from exact INT16 codes + norms (as exported by
+        """Insert or replace records from exact INT16 codes + Q20.20 norms (as exported by
         ``list_page(with_vectors=True)``); the round trip is bit-identical, scores included.
 
-        Codes must lie in ``[-S_REF, S_REF]`` and norms be finite and ``>= 0``.
+        Codes must lie in ``[-S_REF, S_REF]`` and ``norms_q20`` below ``2**40`` (``‖x‖ < 2**20``).
         """
     def update(
         self,

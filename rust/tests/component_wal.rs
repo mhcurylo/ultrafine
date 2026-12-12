@@ -195,7 +195,7 @@ fn component_legacy_v020_auto_upgrade_and_store_manager() {
         "slot_to_id": ["leg_0", "leg_1", "leg_2", null],
         "slot_to_doc_id": ["p0", "p0", null, null],
         "payloads": [{"i": 0}, {"i": 1}, {"i": 2}, {}],
-        "doc_norms": [1.0, 1.0, 1.0, 1.0],
+        "doc_norms_q20": [1048576, 1048576, 1048576, 1048576],
         "tombstones": [false, false, false, true]
     });
     fs::write(

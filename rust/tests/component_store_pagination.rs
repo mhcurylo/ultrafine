@@ -154,10 +154,14 @@ fn exact_export_import_is_bit_identical() {
             .map(|&x| f64::from(x).powi(2))
             .sum::<f64>()
             .sqrt();
-        assert!((v7.norm - n7).abs() < 1e-9);
+        assert_eq!(v7.norm_q20, (n7 * 1048576.0).round_ties_even() as u64);
         for (a, b) in v7.to_f64().iter().zip(&r7.vector) {
-            // half a quantization step plus the f32 rounding of the unit coordinate
-            assert!((a - f64::from(*b)).abs() <= (0.5 / 32767.0 + f64::from(f32::EPSILON)) * n7);
+            // half a quantization step plus the f32 rounding of the unit coordinate, plus the
+            // 2^-21 Q20.20 norm rounding
+            assert!(
+                (a - f64::from(*b)).abs()
+                    <= (0.5 / 32767.0 + f64::from(f32::EPSILON)) * n7 + 0.5 / 1048576.0
+            );
         }
 
         let import: Vec<ExactRecord> = recs
@@ -190,7 +194,7 @@ fn exact_export_import_is_bit_identical() {
             assert_eq!(v2.len(), vecs.len());
             for (a, b) in v2.iter().zip(&vecs) {
                 assert_eq!(a.codes, b.codes, "{metric:?} {what}");
-                assert_eq!(a.norm.to_bits(), b.norm.to_bits(), "{metric:?} {what}");
+                assert_eq!(a.norm_q20, b.norm_q20, "{metric:?} {what}");
             }
             for q in &queries {
                 let x = src.search(q, &opts).unwrap();
@@ -274,33 +278,37 @@ fn cursors_are_invalidated_by_renumbering() {
 #[test]
 fn upsert_exact_validates_before_writing() {
     let store = mem(Metric::Dot);
-    let ok = |codes: Vec<i16>, norm: f64| ExactRecord {
+    let ok = |codes: Vec<i16>, norm_q20: u64| ExactRecord {
         id: "x".into(),
         doc_id: None,
-        vector: ExactVector { codes, norm },
+        vector: ExactVector { codes, norm_q20 },
         payload: json!({}),
     };
     assert!(store.upsert_exact(Vec::new()).unwrap().is_empty());
     for (codes, norm) in [
-        (vec![-32768, 0, 0], 1.0),
-        (vec![1, 2, 3], -1.0),
-        (vec![1, 2, 3], f64::NAN),
-        (vec![1, 2, 3], f64::INFINITY),
+        (vec![-32768, 0, 0], 1 << 20),
+        (vec![1, 2, 3], 1 << 40),
+        (vec![1, 2, 3], u64::MAX),
+        // norm_q20 == 0 exactly for all-zero codes, both ways round
+        (vec![1, 2, 3], 0),
+        (vec![0, 0, 0], 1 << 20),
     ] {
         assert!(matches!(
-            store.upsert_exact(vec![ok(vec![1, 2, 3], 1.0), ok(codes, norm)]),
+            store.upsert_exact(vec![ok(vec![1, 2, 3], 1 << 20), ok(codes, norm)]),
             Err(UltrafineError::InvalidParameter(_))
         ));
     }
     assert_eq!(store.count(None).unwrap(), 0);
+    store.upsert_exact(vec![ok(vec![0, 0, 0], 0)]).unwrap();
+    store.clear().unwrap();
     assert_eq!(
         store
-            .upsert_exact(vec![ok(vec![32767, -32767, 0], 2.0)])
+            .upsert_exact(vec![ok(vec![32767, -32767, 0], (1 << 40) - 1)])
             .unwrap(),
         vec!["x".to_string()]
     );
     assert!(matches!(
-        store.upsert_exact(vec![ok(vec![1, 2], 1.0)]),
+        store.upsert_exact(vec![ok(vec![1, 2], 1 << 20)]),
         Err(UltrafineError::DimMismatch {
             expected: 3,
             got: 2
@@ -311,13 +319,13 @@ fn upsert_exact_validates_before_writing() {
         page.vectors.unwrap(),
         vec![ExactVector {
             codes: vec![32767, -32767, 0],
-            norm: 2.0
+            norm_q20: (1 << 40) - 1
         }]
     );
     assert_eq!(
         ExactVector {
             codes: vec![32767, 0],
-            norm: 2.0
+            norm_q20: 2 << 20
         }
         .to_f64(),
         vec![2.0, 0.0]
@@ -344,7 +352,7 @@ fn invalid_exact_codes_in_wal_are_corruption() {
         doc_id: None,
         vec: WalVector::ExactI16 {
             codes: vec![i16::MIN, 0, 0, 0],
-            norm: 1.0,
+            norm_q20: 1 << 20,
         },
         payload_json: b"{}".to_vec(),
     })
@@ -362,4 +370,92 @@ fn invalid_exact_codes_in_wal_are_corruption() {
     .err()
     .unwrap();
     assert!(matches!(err, UltrafineError::CorruptWal(m) if m.contains("outside")));
+}
+
+#[test]
+fn out_of_range_exact_norm_in_wal_is_corruption() {
+    let dir = TempDir::new().unwrap();
+    let store = open(dir.path(), Metric::Dot);
+    store.upsert(vec![rec(0, 4)]).unwrap();
+    store.checkpoint().unwrap();
+    store.close().unwrap();
+    let m = read_manifest(dir.path()).unwrap();
+    let mut w = WalWriter::open_existing(
+        &dir.path().join(&m.wal_file),
+        m.last_seq,
+        0,
+        FsyncPolicy::EveryOp,
+    )
+    .unwrap();
+    w.append(&WalOp::Upsert {
+        id: "bad".into(),
+        doc_id: None,
+        vec: WalVector::ExactI16 {
+            codes: vec![32767, 0, 0, 0],
+            norm_q20: 1 << 40,
+        },
+        payload_json: b"{}".to_vec(),
+    })
+    .unwrap();
+    drop(w);
+    let err = VerifiedStore::open_or_create_with_config(
+        "s",
+        dir.path(),
+        None,
+        Metric::Dot,
+        true,
+        true,
+        StoreConfig::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(err, UltrafineError::CorruptWal(m) if m.contains("2^40")));
+}
+
+#[test]
+fn ingest_norms_are_q20_and_range_checked() {
+    let store = mem(Metric::L2);
+    let up = |id: &str, v: Vec<f32>| {
+        store.upsert(vec![UpsertRecord {
+            id: Some(id.into()),
+            doc_id: None,
+            vector: v,
+            payload: json!(null),
+        }])
+    };
+    // Exact Q20.20 values: 3-4-5 triangle, the zero vector, a tiny nonzero vector (clamped to
+    // 1 so `norm_q20 == 0` still means "zero vector"), and the largest accepted norm.
+    up("a", vec![3.0, 4.0, 0.0]).unwrap();
+    up("z", vec![0.0, 0.0, 0.0]).unwrap();
+    up("t", vec![1e-9, 0.0, 0.0]).unwrap();
+    let big = (1u64 << 20) as f32 - 1.0; // 1_048_575 is exact in f32
+    up("b", vec![big, 0.0, 0.0]).unwrap();
+    // ‖x‖ >= 2^20 is rejected with a typed error (and nothing is written).
+    for v in [
+        vec![(1u64 << 20) as f32, 0.0, 0.0],
+        vec![3.0e38, 3.0e38, 0.0],
+    ] {
+        assert!(matches!(
+            up("x", v),
+            Err(UltrafineError::NormOutOfRange { .. })
+        ));
+    }
+    let page = store.list_page(None, 10, None, true).unwrap();
+    let ids: Vec<&str> = page.records.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["a", "z", "t", "b"]);
+    let q20: Vec<u64> = page.vectors.unwrap().iter().map(|v| v.norm_q20).collect();
+    assert_eq!(q20, [5 << 20, 0, 1, (1 << 40) - (1 << 20)]);
+    // Queries go through the same boundary.
+    assert!(matches!(
+        store.search(&[(1u64 << 20) as f32, 0.0, 0.0], &SearchOptions::default()),
+        Err(UltrafineError::NormOutOfRange { .. })
+    ));
+    let opts = SearchOptions {
+        k: 1,
+        ..SearchOptions::default()
+    };
+    assert_eq!(
+        store.search(&[3.0, 4.0, 0.0], &opts).unwrap().hits[0].id,
+        "a"
+    );
 }

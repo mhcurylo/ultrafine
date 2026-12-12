@@ -641,12 +641,15 @@ def test_store_list_page_export_import_round_trip(tmp_path: Path) -> None:
         records, codes, norms = _walk(src, None, 64)
         assert records == src.list()
         assert codes.dtype == np.int16 and codes.shape == (len(records), 24)
-        recon = codes / 32767.0 * norms[:, None]
+        assert norms.dtype == np.uint64
+        recon = codes / 32767.0 * (norms / 2.0**20)[:, None]
         orig = vecs[[int(r["id"][1:]) for r in records]]
-        assert np.abs(recon - orig).max() <= (0.5 / 32767 + 1e-6) * norms.max()
+        assert np.abs(recon - orig).max() <= (0.5 / 32767 + 1e-6) * (norms.max() / 2.0**20) + 2.0**-21
+        want = np.round(np.linalg.norm(orig.astype(np.float64), axis=1) * 2.0**20)
+        assert np.abs(norms.astype(np.float64) - want).max() <= 1
 
         page = src.list_page(limit=5)
-        assert page["codes"] is None and page["norms"] is None and page["next"] is not None
+        assert page["codes"] is None and page["norms_q20"] is None and page["next"] is not None
         src.compact()
         with pytest.raises(UltrafineValueError, match="stale"):
             src.list_page(cursor=page["next"])
@@ -669,22 +672,28 @@ def test_store_list_page_export_import_round_trip(tmp_path: Path) -> None:
     assert page["records"] == [] and page["next"] is None
     assert page["codes"] is not None and page["codes"].shape == (0, 4)
     ok_codes = np.zeros((2, 4), dtype=np.int16)
-    ok_norms = np.zeros(2)
+    ok_norms = np.zeros(2, dtype=np.uint64)
     for kwargs in (
-        {"codes": ok_codes, "norms": np.zeros(1), "ids": ["a", "b"]},
-        {"codes": ok_codes, "norms": ok_norms, "ids": ["a"]},
-        {"codes": ok_codes, "norms": ok_norms, "ids": ["a", "b"], "doc_ids": [None]},
-        {"codes": ok_codes, "norms": ok_norms, "ids": ["a", "b"], "payloads": [{}]},
-        {"codes": ok_codes, "norms": -ok_norms - 1, "ids": ["a", "b"]},
+        {"codes": ok_codes, "norms_q20": np.zeros(1, dtype=np.uint64), "ids": ["a", "b"]},
+        {"codes": ok_codes, "norms_q20": ok_norms, "ids": ["a"]},
+        {"codes": ok_codes, "norms_q20": ok_norms, "ids": ["a", "b"], "doc_ids": [None]},
+        {"codes": ok_codes, "norms_q20": ok_norms, "ids": ["a", "b"], "payloads": [{}]},
+        {"codes": ok_codes, "norms_q20": np.full(2, 1 << 40, dtype=np.uint64), "ids": ["a", "b"]},
     ):
         with pytest.raises(UltrafineValueError):
             empty.upsert_exact(**kwargs)  # type: ignore[arg-type]
     with pytest.raises(UltrafineValueError):
-        empty.upsert_exact(ok_codes, np.zeros(4)[::2], ["a", "b"])
+        empty.upsert_exact(ok_codes, np.zeros(4, dtype=np.uint64)[::2], ["a", "b"])
     with pytest.raises(UltrafineValueError):
         empty.list_page(limit=0)
     assert empty.upsert_exact(ok_codes, ok_norms, ["a", "b"], payloads=[None, {"x": 1}]) == ["a", "b"]
     assert [r["payload"] for r in empty.list()] == [{}, {"x": 1}]
+
+    # Norms are frozen to Q20.20 at ingest: ‖x‖ >= 2**20 is a ValueError (queries too).
+    with pytest.raises(UltrafineValueError, match="2\\^20"):
+        empty.upsert(np.array([[2.0**20, 0, 0, 0]], dtype=np.float32))
+    with pytest.raises(UltrafineValueError, match="2\\^20"):
+        empty.search(np.array([2.0**20, 0, 0, 0], dtype=np.float32))
 
 
 def _walk(
@@ -697,9 +706,9 @@ def _walk(
         page = store.list_page(flt, limit=limit, cursor=cursor, with_vectors=True)
         assert len(page["records"]) <= limit
         records += page["records"]
-        assert page["codes"] is not None and page["norms"] is not None
+        assert page["codes"] is not None and page["norms_q20"] is not None
         codes.append(page["codes"])
-        norms.append(page["norms"])
+        norms.append(page["norms_q20"])
         cursor = page["next"]
         if cursor is None:
             return records, np.concatenate(codes), np.concatenate(norms)

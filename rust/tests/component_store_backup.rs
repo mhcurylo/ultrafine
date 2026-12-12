@@ -152,7 +152,7 @@ fn open_readonly_at_rejects_legacy_layout() {
     let legacy = TempDir::new().unwrap();
     fs::write(
         legacy.path().join("store_state.json"),
-        r#"{"name":"x","metric":"cosine","dim":null,"slot_to_id":[],"slot_to_doc_id":[],"payloads":[],"doc_norms":[],"tombstones":[]}"#,
+        r#"{"name":"x","metric":"cosine","dim":null,"slot_to_id":[],"slot_to_doc_id":[],"payloads":[],"doc_norms_q20":[],"tombstones":[]}"#,
     )
     .unwrap();
     let err = VerifiedStore::open_readonly_at(legacy.path(), true, 0)

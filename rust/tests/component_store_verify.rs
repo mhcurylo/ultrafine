@@ -314,7 +314,7 @@ fn verify_missing_wal_bad_payload_header_and_legacy_layout() {
     fs::write(
         legacy.path().join("store_state.json"),
         format!(
-            r#"{{"name":"x","metric":"cosine","dim":{DIM},"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{{}}],"doc_norms":[1.0],"tombstones":[false]}}"#
+            r#"{{"name":"x","metric":"cosine","dim":{DIM},"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{{}}],"doc_norms_q20":[1048576],"tombstones":[false]}}"#
         ),
     )
     .unwrap();

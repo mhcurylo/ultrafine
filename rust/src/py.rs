@@ -203,6 +203,7 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         | E::DimMismatch { .. }
         | E::NonFiniteVector { .. }
         | E::InvalidParameter(_)
+        | E::NormOutOfRange { .. }
         | E::BufferLengthMismatch { .. }
         | E::MaskLengthMismatch { .. }
         | E::DuplicateAllowedId { .. }
@@ -1251,39 +1252,39 @@ impl PyVerifiedStore {
                 let mut norms = Vec::with_capacity(n);
                 for v in vs {
                     codes.extend_from_slice(&v.codes);
-                    norms.push(v.norm);
+                    norms.push(v.norm_q20);
                 }
                 let codes = PyArray1::from_vec(py, codes)
                     .reshape([n, dim])
                     .map_err(|e| value_err(e.to_string()))?;
                 d.set_item("codes", codes)?;
-                d.set_item("norms", norms.into_pyarray(py))?;
+                d.set_item("norms_q20", norms.into_pyarray(py))?;
             }
             None => {
                 d.set_item("codes", py.None())?;
-                d.set_item("norms", py.None())?;
+                d.set_item("norms_q20", py.None())?;
             }
         }
         d.set_item("next", page.next.map(|c| (c.epoch, c.slot)))?;
         Ok(d.into_any().unbind())
     }
 
-    #[pyo3(signature = (codes, norms, ids, payloads=None, doc_ids=None))]
+    #[pyo3(signature = (codes, norms_q20, ids, payloads=None, doc_ids=None))]
     fn upsert_exact(
         &self,
         py: Python<'_>,
         codes: PyReadonlyArray2<'_, i16>,
-        norms: PyReadonlyArray1<'_, f64>,
+        norms_q20: PyReadonlyArray1<'_, u64>,
         ids: Vec<String>,
         payloads: Option<&Bound<'_, PyList>>,
         doc_ids: Option<Vec<Option<String>>>,
     ) -> PyResult<Vec<String>> {
         let codes = codes.as_array();
-        let norms = norms.as_slice().map_err(|e| value_err(e.to_string()))?;
+        let norms = norms_q20.as_slice().map_err(|e| value_err(e.to_string()))?;
         let n = codes.nrows();
         if norms.len() != n || ids.len() != n {
             return Err(value_err(format!(
-                "codes rows ({n}), norms ({}) and ids ({}) must have equal length",
+                "codes rows ({n}), norms_q20 ({}) and ids ({}) must have equal length",
                 norms.len(),
                 ids.len()
             )));
@@ -1305,12 +1306,12 @@ impl PyVerifiedStore {
             .zip(ids)
             .zip(payloads)
             .zip(doc_ids)
-            .map(|((((row, &norm), id), payload), doc_id)| ExactRecord {
+            .map(|((((row, &norm_q20), id), payload), doc_id)| ExactRecord {
                 id,
                 doc_id,
                 vector: ExactVector {
                     codes: row.to_vec(),
-                    norm,
+                    norm_q20,
                 },
                 payload,
             })

@@ -91,7 +91,9 @@ pub struct StoredRecord {
 }
 
 /// Exact stored form of a vector: the unpadded unit `INT16` codes the index scores with
-/// (`round_ties_even(clamp(x / ‖x‖, -1, 1) · S_REF)`) plus the original `L2` norm.
+/// (`round_ties_even(clamp(x / ‖x‖, -1, 1) · S_REF)`) plus the original `L2` norm in Q20.20
+/// fixed point (`norm_q20 = max(1, round(‖x‖ · 2^20))` for a nonzero `x`, `0` for the zero
+/// vector; `‖x‖ < 2^20`). The stored vector is `codes / S_REF · norm_q20 / 2^20`.
 ///
 /// This is the store's integer truth, so [`VerifiedStore::upsert_exact`] of an exported
 /// `ExactVector` reproduces the record bit-for-bit (re-quantizing a float reconstruction
@@ -99,15 +101,15 @@ pub struct StoredRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExactVector {
     pub codes: Vec<i16>,
-    pub norm: f64,
+    pub norm_q20: u64,
 }
 
 impl ExactVector {
-    /// Float reconstruction `codes[i] / S_REF · norm` (within `0.5 / S_REF · norm` per
-    /// coordinate of the original, before the unit clamp).
+    /// Float reconstruction `codes[i] / S_REF · norm_q20 / 2^20` (within `0.5 / S_REF · ‖x‖`
+    /// plus the `2^-21` norm rounding per coordinate of the original, before the unit clamp).
     #[must_use]
     pub fn to_f64(&self) -> Vec<f64> {
-        let scale = self.norm / S_REF as f64;
+        let scale = q20_to_f64(self.norm_q20) / S_REF as f64;
         self.codes.iter().map(|&c| f64::from(c) * scale).collect()
     }
 }
@@ -150,15 +152,43 @@ fn fresh_layout_epoch() -> u64 {
     h.finish()
 }
 
-fn validate_exact_vector(codes: &[i16], norm: f64) -> Result<()> {
-    if !norm.is_finite() || norm < 0.0 {
+/// Exclusive upper bound of a Q20.20 norm (`‖x‖ < 2^20`).
+pub const NORM_Q20_LIMIT: u64 = 1 << 40;
+
+/// `‖x‖` → Q20.20 at the ingest boundary: `0` only for the zero vector, else
+/// `max(1, round_ties_even(‖x‖ · 2^20))`; `NormOutOfRange` unless `0 <= ‖x‖ < 2^20`.
+fn norm_to_q20(norm: f64) -> Result<u64> {
+    if !(0.0..(1u64 << 20) as f64).contains(&norm) {
+        return Err(UltrafineError::NormOutOfRange { norm });
+    }
+    if norm == 0.0 {
+        return Ok(0);
+    }
+    Ok(((norm * (1u64 << 20) as f64).round_ties_even() as u64).clamp(1, NORM_Q20_LIMIT - 1))
+}
+
+/// Exact `f64` value of a Q20.20 norm (`q < 2^40` fits the 53-bit mantissa).
+#[inline]
+fn q20_to_f64(q: u64) -> f64 {
+    q as f64 / (1u64 << 20) as f64
+}
+
+fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> {
+    if norm_q20 >= NORM_Q20_LIMIT {
         return Err(UltrafineError::InvalidParameter(format!(
-            "exact vector norm must be finite and >= 0, got {norm}"
+            "exact vector norm_q20 must be < 2^40, got {norm_q20}"
         )));
     }
     if let Some(&c) = codes.iter().find(|&&c| i64::from(c).abs() > S_REF) {
         return Err(UltrafineError::InvalidParameter(format!(
             "exact vector code {c} outside [-{S_REF}, {S_REF}]"
+        )));
+    }
+    // Ingest contract: `norm_q20 == 0` exactly for the zero vector, whose codes are all zero
+    // (a nonzero vector always has a code of magnitude >= S_REF / sqrt(dim) > 0.5).
+    if (norm_q20 == 0) != codes.iter().all(|&c| c == 0) {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "exact vector norm_q20 must be 0 exactly when all codes are 0, got norm_q20 {norm_q20}"
         )));
     }
     Ok(())
@@ -648,7 +678,7 @@ struct PersistedStoreStateRef<'a> {
     slot_to_id: &'a [Option<String>],
     slot_to_doc_id: &'a [Option<String>],
     payload_spans: &'a [Option<PayloadSpan>],
-    doc_norms: &'a [f64],
+    doc_norms_q20: &'a [u64],
     tombstones: &'a [bool],
     indexed_fields: &'a [(String, FieldIndexType)],
     expiries: &'a [(u32, u64)],
@@ -665,7 +695,7 @@ struct PersistedStoreState {
     payload_spans: Option<Vec<Option<PayloadSpan>>>,
     #[serde(default)]
     payloads: Vec<Value>,
-    doc_norms: Vec<f64>,
+    doc_norms_q20: Vec<u64>,
     tombstones: Vec<bool>,
     #[serde(default)]
     indexed_fields: Vec<(String, FieldIndexType)>,
@@ -685,6 +715,10 @@ struct StoreInner {
     doc_id_to_slots: HashMap<String, Vec<usize>>,
     payloads: PayloadStore,
     meta_index: MetadataIndex,
+    /// Q20.20 norms: the persisted integer truth.
+    doc_norms_q20: Vec<u64>,
+    /// `q20_to_f64(doc_norms_q20)`: runtime-only cache for the `f64` Dot / L2 map (step 17.2
+    /// replaces it with the integer map).
     doc_norms: Vec<f64>,
     max_doc_norm: f64,
     tombstones: Vec<bool>,
@@ -726,7 +760,7 @@ pub struct VerifiedStore {
     telemetry: SearchTelemetry,
 }
 
-fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, f64)> {
+fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
     validate_finite_f32(v)?;
     let mut sq = 0.0f64;
     for &x in v {
@@ -734,9 +768,10 @@ fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, f6
         sq += xd * xd;
     }
     let norm = sq.sqrt();
+    let norm_q20 = norm_to_q20(norm)?;
     let mut padded_i16 = vec![0i16; padded_dim];
     if norm == 0.0 {
-        return Ok((padded_i16, 0.0));
+        return Ok((padded_i16, 0));
     }
     let scale = S_REF as f64;
     for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
@@ -744,19 +779,20 @@ fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, f6
         let scaled = (unit.clamp(-1.0, 1.0) as f64 * scale).round_ties_even() as i64;
         *dst = scaled.clamp(-S_REF, S_REF) as i16;
     }
-    Ok((padded_i16, norm))
+    Ok((padded_i16, norm_q20))
 }
 
-fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, f64)> {
+fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
     validate_finite_f64(v)?;
     let mut sq = 0.0f64;
     for &x in v {
         sq += x * x;
     }
     let norm = sq.sqrt();
+    let norm_q20 = norm_to_q20(norm)?;
     let mut padded_i16 = vec![0i16; padded_dim];
     if norm == 0.0 {
-        return Ok((padded_i16, 0.0));
+        return Ok((padded_i16, 0));
     }
     let scale = S_REF as f64;
     for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
@@ -764,7 +800,14 @@ fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, f6
         let scaled = (unit * scale).round_ties_even() as i64;
         *dst = scaled.clamp(-S_REF, S_REF) as i16;
     }
-    Ok((padded_i16, norm))
+    Ok((padded_i16, norm_q20))
+}
+
+/// Runtime `f64` norm cache and its maximum, derived from the Q20.20 truth.
+fn norm_cache(q20: &[u64]) -> (Vec<f64>, f64) {
+    let norms: Vec<f64> = q20.iter().map(|&q| q20_to_f64(q)).collect();
+    let max = norms.iter().copied().fold(0.0f64, f64::max);
+    (norms, max)
 }
 
 fn temp_state_path(target: &Path) -> PathBuf {
@@ -774,6 +817,11 @@ fn temp_state_path(target: &Path) -> PathBuf {
 }
 
 impl StoreInner {
+    fn set_norms(&mut self, q20: Vec<u64>) {
+        (self.doc_norms, self.max_doc_norm) = norm_cache(&q20);
+        self.doc_norms_q20 = q20;
+    }
+
     /// Exact stored vector of a live `slot` (unpadded codes + norm).
     fn exact_vector(&self, slot: usize, scratch: &mut Vec<i16>) -> ExactVector {
         let idx = self.index.as_ref().expect("live slot implies an index");
@@ -782,7 +830,7 @@ impl StoreInner {
         let codes = idx.exact_doc_slice(slot, scratch)[..dim].to_vec();
         ExactVector {
             codes,
-            norm: self.doc_norms[slot],
+            norm_q20: self.doc_norms_q20[slot],
         }
     }
 
@@ -871,7 +919,7 @@ impl StoreInner {
         id: String,
         doc_id: Option<String>,
         padded_i16: &[i16],
-        norm: f64,
+        norm_q20: u64,
         payload: Value,
     ) -> Result<()> {
         if let Some(&old_slot) = self.id_to_slot.get(&id) {
@@ -891,9 +939,11 @@ impl StoreInner {
         self.meta_index.insert_slot(slot, &payload);
         self.expiry.set(slot, expiry_of(&payload));
         self.payloads.push(payload);
+        let norm = q20_to_f64(norm_q20);
         if norm > self.max_doc_norm {
             self.max_doc_norm = norm;
         }
+        self.doc_norms_q20.push(norm_q20);
         self.doc_norms.push(norm);
         self.tombstones.push(false);
         self.live_count += 1;
@@ -920,7 +970,7 @@ impl StoreInner {
             &self.slot_to_id,
             &self.slot_to_doc_id,
             &spans,
-            &self.doc_norms,
+            &self.doc_norms_q20,
             &self.tombstones,
             &indexed_fields,
             &self.expiry.entries(),
@@ -1066,12 +1116,12 @@ impl StoreInner {
                 let (padded_i16, norm) = match &vec {
                     WalVector::F32(v) => prepare_unit_f32_padded(v, padded_dim)?,
                     WalVector::F64(v) => prepare_unit_f64_padded(v, padded_dim)?,
-                    WalVector::ExactI16 { codes, norm } => {
-                        validate_exact_vector(codes, *norm)
+                    WalVector::ExactI16 { codes, norm_q20 } => {
+                        validate_exact_vector(codes, *norm_q20)
                             .map_err(|e| UltrafineError::CorruptWal(e.to_string()))?;
                         let mut padded = vec![0i16; padded_dim];
                         padded[..codes.len()].copy_from_slice(codes);
-                        (padded, *norm)
+                        (padded, *norm_q20)
                     }
                 };
                 self.ensure_dim_and_index(raw_dim)?;
@@ -1106,6 +1156,7 @@ impl StoreInner {
                 self.meta_index.clear_data();
                 self.expiry.clear();
                 self.doc_norms.clear();
+                self.doc_norms_q20.clear();
                 self.max_doc_norm = 0.0;
                 self.tombstones.clear();
                 self.layout_epoch = fresh_layout_epoch();
@@ -1151,7 +1202,7 @@ impl StoreInner {
             }
             new_slot_to_id.push(Some(id));
             new_slot_to_doc_id.push(doc_id);
-            new_norms.push(self.doc_norms[old_slot]);
+            new_norms.push(self.doc_norms_q20[old_slot]);
         }
 
         let new_tombstones = vec![false; self.live_count];
@@ -1213,8 +1264,7 @@ impl StoreInner {
             self.slot_to_doc_id = new_slot_to_doc_id;
             self.id_to_slot = new_id_to_slot;
             self.doc_id_to_slots = new_doc_id_to_slots;
-            self.max_doc_norm = new_norms.iter().copied().fold(0.0f64, f64::max);
-            self.doc_norms = new_norms;
+            self.set_norms(new_norms);
             self.tombstones = new_tombstones;
             self.expiry = new_expiry;
             self.gen_id = next_gen;
@@ -1235,8 +1285,7 @@ impl StoreInner {
             self.slot_to_doc_id = new_slot_to_doc_id;
             self.id_to_slot = new_id_to_slot;
             self.doc_id_to_slots = new_doc_id_to_slots;
-            self.max_doc_norm = new_norms.iter().copied().fold(0.0f64, f64::max);
-            self.doc_norms = new_norms;
+            self.set_norms(new_norms);
             self.tombstones = new_tombstones;
             self.expiry = new_expiry;
         }
@@ -1855,7 +1904,7 @@ fn write_store_state_json(
     slot_to_id: &[Option<String>],
     slot_to_doc_id: &[Option<String>],
     payload_spans: &[Option<PayloadSpan>],
-    doc_norms: &[f64],
+    doc_norms_q20: &[u64],
     tombstones: &[bool],
     indexed_fields: &[(String, FieldIndexType)],
     expiries: &[(u32, u64)],
@@ -1867,7 +1916,7 @@ fn write_store_state_json(
         slot_to_id,
         slot_to_doc_id,
         payload_spans,
-        doc_norms,
+        doc_norms_q20,
         tombstones,
         indexed_fields,
         expiries,
@@ -1911,13 +1960,18 @@ fn read_store_state(state_dir: &Path) -> Result<PersistedStoreState> {
         None => state.payloads.len() == n_slots,
     };
     if state.slot_to_doc_id.len() != n_slots
-        || state.doc_norms.len() != n_slots
+        || state.doc_norms_q20.len() != n_slots
         || state.tombstones.len() != n_slots
         || !payloads_len_ok
     {
         return Err(UltrafineError::CorruptIndex(
             "store_state.json array length mismatch".to_string(),
         ));
+    }
+    if let Some(q) = state.doc_norms_q20.iter().find(|&&q| q >= NORM_Q20_LIMIT) {
+        return Err(UltrafineError::CorruptIndex(format!(
+            "store_state.json norm_q20 {q} is not below 2^40"
+        )));
     }
     Ok(state)
 }
@@ -2085,6 +2139,7 @@ impl VerifiedStore {
             doc_id_to_slots: HashMap::new(),
             payloads: PayloadStore::new_memory(),
             meta_index: MetadataIndex::new(),
+            doc_norms_q20: Vec::new(),
             doc_norms: Vec::new(),
             max_doc_norm: 0.0,
             tombstones: Vec::new(),
@@ -2303,7 +2358,7 @@ impl VerifiedStore {
                     .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
             });
 
-            let max_doc_norm = state.doc_norms.iter().copied().fold(0.0f64, f64::max);
+            let (doc_norms, max_doc_norm) = norm_cache(&state.doc_norms_q20);
             let mut inner = StoreInner {
                 name: state.name,
                 metric: state.metric,
@@ -2315,7 +2370,8 @@ impl VerifiedStore {
                 doc_id_to_slots,
                 payloads,
                 meta_index,
-                doc_norms: state.doc_norms,
+                doc_norms_q20: state.doc_norms_q20,
+                doc_norms,
                 max_doc_norm,
                 tombstones: state.tombstones,
                 live_count,
@@ -2362,7 +2418,7 @@ impl VerifiedStore {
             let (state, index, payloads) = load_state_and_index(dir_path, use_mmap)?;
             let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
                 build_loaded_slot_maps(&state, &payloads)?;
-            let max_doc_norm = state.doc_norms.iter().copied().fold(0.0f64, f64::max);
+            let (doc_norms, max_doc_norm) = norm_cache(&state.doc_norms_q20);
             Ok(Self {
                 inner: RwLock::new(StoreInner {
                     name: state.name,
@@ -2375,7 +2431,8 @@ impl VerifiedStore {
                     doc_id_to_slots,
                     payloads,
                     meta_index,
-                    doc_norms: state.doc_norms,
+                    doc_norms_q20: state.doc_norms_q20,
+                    doc_norms,
                     max_doc_norm,
                     tombstones: state.tombstones,
                     live_count,
@@ -2707,7 +2764,7 @@ impl VerifiedStore {
                     got: rec.vector.codes.len(),
                 });
             }
-            validate_exact_vector(&rec.vector.codes, rec.vector.norm)?;
+            validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
             validate_expiry(&rec.payload)?;
         }
         let wal_ops: Vec<WalOp> = if need_wal {
@@ -2718,7 +2775,7 @@ impl VerifiedStore {
                     doc_id: rec.doc_id.clone(),
                     vec: WalVector::ExactI16 {
                         codes: rec.vector.codes.clone(),
-                        norm: rec.vector.norm,
+                        norm_q20: rec.vector.norm_q20,
                     },
                     payload_json: encode_payload_json(&rec.payload),
                 })
@@ -2732,7 +2789,13 @@ impl VerifiedStore {
         for rec in records {
             padded[..first_dim].copy_from_slice(&rec.vector.codes);
             ids.push(rec.id.clone());
-            guard.insert_slot(rec.id, rec.doc_id, &padded, rec.vector.norm, rec.payload)?;
+            guard.insert_slot(
+                rec.id,
+                rec.doc_id,
+                &padded,
+                rec.vector.norm_q20,
+                rec.payload,
+            )?;
         }
         guard.record_wal_ops(&wal_ops)?;
         guard.maybe_auto_compact()?;
@@ -3291,6 +3354,7 @@ impl VerifiedStore {
         guard.meta_index.clear_data();
         guard.expiry.clear();
         guard.doc_norms.clear();
+        guard.doc_norms_q20.clear();
         guard.max_doc_norm = 0.0;
         guard.tombstones.clear();
         guard.layout_epoch = fresh_layout_epoch();
@@ -3330,7 +3394,7 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f32_padded(query, padded_dim)?;
-        let res = guard.search_padded(&q_padded, q_norm, opts)?;
+        let res = guard.search_padded(&q_padded, q20_to_f64(q_norm), opts)?;
         self.telemetry.record(&res.cert);
         Ok(res)
     }
@@ -3355,7 +3419,7 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f64_padded(query, padded_dim)?;
-        let res = guard.search_padded(&q_padded, q_norm, opts)?;
+        let res = guard.search_padded(&q_padded, q20_to_f64(q_norm), opts)?;
         self.telemetry.record(&res.cert);
         Ok(res)
     }
@@ -3394,7 +3458,7 @@ impl VerifiedStore {
                         got: q.len(),
                     });
                 }
-                prepare_unit_f32_padded(q, padded_dim)
+                prepare_unit_f32_padded(q, padded_dim).map(|(p, n)| (p, q20_to_f64(n)))
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
