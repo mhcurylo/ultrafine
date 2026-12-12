@@ -43,7 +43,7 @@ settled before the batched kernels are written, so the SIMD register tiles are w
 
 | # | Step | Design | Proof / kill test | Status |
 |---|---|---|---|---|
-| 11 | **Exact-read I/O hygiene** | Sort surviving slots before the INT16 exact reads (monotone forward I/O). `madvise(WILLNEED)` only behind a cold-cache benchmark on macOS *and* Linux (`purge` / `drop_caches`). `MADV_HUGEPAGE` on the RAM-resident code arrays, Linux only. | Bench only; no format change. | ◐ slot sort done; hints wait on a cold-cache bench |
+| 11 | **Exact-read I/O hygiene** | Sort surviving slots before the INT16 exact reads (monotone forward I/O). `madvise(WILLNEED)` only behind a cold-cache benchmark on macOS *and* Linux (`purge` / `drop_caches`). `MADV_HUGEPAGE` on the RAM-resident code arrays, Linux only. | Bench only; no format change. | ◐ slot sort + `WILLNEED` done (macOS cold bench); Linux cold run and hugepages pending |
 | 9 | **Low-rank integer projection + certified residual** (merges old 8 "PCA prefix" and 9 "two-sided centering") | Integer matrix `B` (k × n), frozen per generation and refit at `compact()`. No orthogonality is needed, and the INT16 reference stays unrotated. With `M = B·Bᵀ`, `e_q = c·q − BᵀB·q`, `e_d = c·d − BᵀB·d`: **`c²(q·d) = (2c·Bq − M·Bq)·(Bd) + e_q·e_d`**, exact in integers for *any* `B` (the final check in i128). Bound: `\|e_q·e_d\| ≤ ‖e_q‖·‖e_d‖` (ceil isqrt), or quantize `e_d` and bound its error. Non-orthogonal rounding only loosens the bound, never the answer. Centering is the special case `k = 1`, `B = μᵀ`. Layout: the projected block and the residual live in separate contiguous arrays (PDX-style 4-dim chunks so 8-bit SDOT / VPDPBUSD stay full speed). | Lean: the symmetric identity over `Int` plus `isqrt_ceil(n)² ≥ n` and the Cauchy–Schwarz residual bound. **Kill test, two modes kept separate:** (A) prefix-only pruning, skipping the tail (`k ∈ {64, 128, 256}`), against (B) low-rank removal plus an INT4/INT8-quantized residual (`k ∈ {1, 8, 16}`), on arxiv / dbpedia / scifact, extending `bench/kill_hadamard_centering.py` (the rank-1 centering result is below). Then an engine gate for the winner: latency and RAM against plain INT8. | ◐ kill test: A ✗, B ✓ (k = 16 INT4); engine gate next |
 | — | **Index-format bump (UFV4)** | Once, for the step-9 winner: code layout plus per-doc residual scalars and the per-generation `B`. | Bit-identical exact-reference round trip (`upsert_exact`) across the bump. | ⏳ |
 | 7 | **Batched queries (GEMM)** | Score Q queries per pass over each doc tile: BLIS-style register micro-kernels (outer loop over doc tiles, inner loop accumulating Q query accumulators against one loaded code block) on stable-Rust NEON `SDOT` / AVX2 / AVX-512 VNNI. SME2 / AMX parked (nightly-only intrinsics, no CI hardware). Helps throughput (evals, multi-query RAG, micro-batched servers), not Q = 1 latency. | Per-query bound unchanged (no Lean change); exit ≥ 3× throughput/GB at Q = 8. | ⏳ |
@@ -259,7 +259,7 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
 - **v0.3.x complete.** Before v0.4, run `cargo xtask verify --coverage` (maintainer), and reconcile the `0.2.0` crate version with `FEATURES.md`'s v0.3.0 at release time (no publishing from this plan).
 - **Next:** v0.4, starting with step 9 (two-sided integer centering): first the open engine gate (INT4 with roughly 640 exact reads against INT8 with roughly 26 on arxiv), and the i32-range check.
 
-### Step 11 — Exact-read I/O hygiene — ◐ slot sort done
+### Step 11 — Exact-read I/O hygiene — ◐ slot sort + WILLNEED prefetch done
 - **Executor:** me. Four call sites, a few lines each.
 - **Delivered:** the survivors' exact INT16 rows are read in ascending slot order, for both the boundary and the ordered sure-winner rescoring, in `engine.rs` (Cosine) and `store.rs` (Dot / L2). The ranking is by (score, slot), so results are bit-identical; all 122 Rust tests pass unchanged.
 - **Deferred:** `madvise(WILLNEED)` and `MADV_HUGEPAGE` need a cold-cache benchmark on macOS (`sudo purge`) and Linux (`echo 3 > /proc/sys/vm/drop_caches`), which the maintainer runs. I didn't benchmark the sort itself: on a warm page cache it is noise, since about 26 reads per query fit in a single small sort.
@@ -346,5 +346,20 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
   - So shrinking bytes/doc is the right lever: the −35% from step 9 should translate almost directly into a faster first pass.
   - Warm exact reads cost about 1 µs each. Even 318 survivors at 1M would add only about 0.3 ms to a 7.5 ms projected scan.
   - **Cold is the open risk:** 318 vs 42 page faults on a serial read path. This needs the maintainer's `--cold` run; if it hurts, issue the survivor reads in parallel or with `madvise(WILLNEED)` (step 11 part 2).
-- **Next:** the maintainer runs `.venv-test/bin/python bench/bench_pass_split.py --cold arxiv768_1m dbpedia1536_100k`. Then the prototype: S = 2^7 (Gershgorin-gated), k = 16, INT4, head-to-head with INT8 using the same timing hooks.
+- **Next:** the prototype: S = 2^7 (Gershgorin-gated), k = 16, INT4, head-to-head with INT8 using the same timing hooks.
 
+
+### Step 11 part 2: cold-cache exact reads + `madvise(WILLNEED)` (Dec 2026) — ✓ on macOS
+- **Executor:** me (code); maintainer (cold runs, `sudo purge` before each pass). `bench/bench_pass_split.py --cold`, 100 queries, k = 10, ordered. The parallel pass now uses `--threads` (default **5**: on a MacBook Air more threads mostly add E-cores and throttle).
+- **Cold, no hint:** every exact read is a serial page fault of about 75 µs. The exact pass becomes 22–44% of the query: arxiv 1M 3.36 ms for 42.4 reads, dbpedia 100k 1.30 ms for 18.
+- **Experiment:** `madvise(WILLNEED)` per survivor row before the reads, vs a parallel (rayon) first-byte touch, vs nothing:
+
+| cold exact pass (5T total) | none | **willneed** | touch |
+|---|---|---|---|
+| arxiv 1M | 3295 µs (11.4 ms) | **588 µs (8.7 ms)** | 1132 µs (9.1 ms) |
+| dbpedia 100k | 1320 µs (3.0 ms) | **368 µs (2.0 ms)** | 495 µs (2.2 ms) |
+
+  - Warm cost of `willneed`: about +7 µs per query (one syscall per row).
+- **Landed:** `ExactStore::prefetch_rows` issues one `WILLNEED` per mmap-backed survivor row (sorted boundary rows plus winners when ordered) right before pass 2. It is advisory (errors ignored, results unchanged), Unix-only, and no-ops for in-memory rows and the in-RAM delta. Cold 5T queries are now 24–32% faster.
+- **For step 9:** with overlapped page-ins, 318 cold survivors cost on the order of 2–4 ms instead of about 24 ms serial. The prototype stays viable but must be measured cold.
+- **Pending:** a Linux cold run (`drop_caches`); `MADV_HUGEPAGE` on the code arrays (Linux only).

@@ -1,6 +1,7 @@
 """Per-pass timing of today's INT8 engine (roadmap step 9 baseline): where does a query spend
 its time? First-pass in-RAM quantized scan vs stage-1.5 refine vs second-pass exact INT16 reads
-from the mmap, at 1 thread (`parallel=False`) and all cores (`parallel=True`), warm and cold.
+from the mmap, at 1 thread (`parallel=False`) and `--threads` (default 5) with `parallel=True`,
+warm and cold.
 
 Indexes are built once into `bench/cache/passsplit/<name>/` and reopened mmap-backed.
 `--cold` runs `sudo purge` (macOS; it prompts for the password) after loading and before each
@@ -15,11 +16,19 @@ Usage (repo root):
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
-from ultrafine_vec import VerifiedIndex
+
+# Rayon reads RAYON_NUM_THREADS when its pool starts, so set it before importing the engine.
+# Default 5: on a MacBook Air more threads mostly add E-cores and thermal throttling.
+_threads = sys.argv[sys.argv.index("--threads") + 1] if "--threads" in sys.argv else "5"
+os.environ["RAYON_NUM_THREADS"] = _threads
+
+from ultrafine_vec import VerifiedIndex  # noqa: E402
 
 CACHE = Path("bench/cache")
 PASSES = ("prepare_ns", "scan_ns", "refine_ns", "exact_ns", "total_ns")
@@ -70,13 +79,14 @@ def main() -> None:
     ap.add_argument("names", nargs="+")
     ap.add_argument("--cold", action="store_true", help="sudo purge before each timed pass")
     ap.add_argument("--queries", type=int, default=200)
+    ap.add_argument("--threads", type=int, default=5, help="threads for the parallel pass")
     args = ap.parse_args()
     for name in args.names:
         idx, Q = open_index(name)
         Q = Q[: args.queries]
         print(f"{name}: n={len(idx)} d={idx.dim} queries={len(Q)}  RAM {idx.quantized_ram_bytes / 2**20:.0f} MiB"
               f"  exact {idx.exact_store_bytes / 2**20:.0f} MiB (mmap)")
-        for parallel, threads in ((False, "1T"), (True, "nT")):
+        for parallel, threads in ((False, "1T"), (True, f"{args.threads}T")):
             if args.cold:
                 subprocess.run(["sudo", "purge"], check=True)
                 report(name, "cold", threads, run(idx, Q, parallel))
