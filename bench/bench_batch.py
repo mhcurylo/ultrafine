@@ -91,11 +91,14 @@ def main_store(a) -> None:
         for frac in a.filter or [1.0]:
             mod = max(1, round(1 / frac))
             store = VerifiedStore.in_memory(dim=D.shape[1])
+            if a.index_payload:
+                store.create_payload_index("g", "integer")
             step = 50_000
             for i in range(0, len(D), step):
                 store.upsert(D[i : i + step], payloads=[{"g": j % mod} for j in range(i, min(i + step, len(D)))])
             filt = None if mod == 1 else json.dumps({"op": "eq", "key": "g", "value": 0})
-            print(f"{name} store: n={len(D)} d={D.shape[1]} queries={a.queries} filter=1/{mod}", flush=True)
+            print(f"{name} store: n={len(D)} d={D.shape[1]} queries={a.queries} filter=1/{mod}"
+                f"{' (g indexed)' if a.index_payload else ''}", flush=True)
             for parallel, label in ((False, "1T"), (True, f"{a.threads}T")):
                 store_run(store, Q[:20], a.k, parallel, 0, filt)  # warm
                 t_s, res_s = store_run(store, Q, a.k, parallel, 0, filt)
@@ -117,6 +120,7 @@ def main() -> None:
     ap.add_argument("-k", type=int, default=10)
     ap.add_argument("--filter", type=float, nargs="+", default=None, metavar="F")
     ap.add_argument("--store", action="store_true")
+    ap.add_argument("--index-payload", action="store_true", help="--store: index the `g` field")
     a = ap.parse_args()
     if a.store:
         main_store(a)

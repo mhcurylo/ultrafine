@@ -1257,8 +1257,10 @@ impl StoreInner {
             uncertain &= mask;
         }
         for slot_u32 in uncertain {
-            let payload = self.payloads.read_value(slot_u32 as usize)?;
-            if expr.matches(&payload) {
+            if self
+                .payloads
+                .with_value(slot_u32 as usize, |p| expr.matches(p))?
+            {
                 definite.insert(slot_u32);
             }
         }
@@ -2012,13 +2014,14 @@ fn build_loaded_slot_maps(
             doc_id_to_slots.entry(did.clone()).or_default().push(slot);
         }
         if has_indexed || scan_expiry {
-            let payload = payloads.read_value(slot)?;
-            if has_indexed {
-                meta_index.insert_slot(slot, &payload);
-            } else {
-                meta_index.mark_live_only(slot);
-            }
-            expiry.set(slot, expiry_of(&payload));
+            payloads.with_value(slot, |payload| {
+                if has_indexed {
+                    meta_index.insert_slot(slot, payload);
+                } else {
+                    meta_index.mark_live_only(slot);
+                }
+                expiry.set(slot, expiry_of(payload));
+            })?;
         } else {
             meta_index.mark_live_only(slot);
         }

@@ -215,6 +215,17 @@ impl PayloadStore {
         *self = Self::Memory(Vec::new());
     }
 
+    /// `pred(payload)` for a live `slot` without cloning in-memory payloads (missing = `Null`).
+    pub fn with_value<R>(&self, slot: usize, pred: impl FnOnce(&Value) -> R) -> Result<R> {
+        match self {
+            Self::Memory(vec) => Ok(pred(vec[slot].as_ref().unwrap_or(&Value::Null))),
+            Self::DiskBacked { delta, .. } => match delta.get(&slot) {
+                Some(val) => Ok(pred(val)),
+                None => Ok(pred(&self.read_value(slot)?)),
+            },
+        }
+    }
+
     /// Read and deserialize the JSON payload for a live `slot`.
     pub fn read_value(&self, slot: usize) -> Result<Value> {
         match self {
