@@ -25,6 +25,8 @@ pub const S_REF: i64 = 32767;
 
 const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
 const STAGE15_REFINE_THRESHOLD: usize = 64;
+/// Exact rows hinted (`madvise(WILLNEED)`) ahead of the second-pass reads.
+const PREFETCH_WINDOW: usize = 256;
 pub(crate) const STREAM_BATCH_DOCS: usize = TILE_DOCS * 8;
 const UFV1_MAGIC: &[u8; 8] = b"UFV1\0\0\0\0";
 const UFV2_MAGIC: &[u8; 8] = b"UFV2\0\0\0\0";
@@ -212,12 +214,32 @@ impl ExactStore {
                 ..
             } => (base_mmap, *base_docs),
         };
+        // Coalesce rows that touch the same or adjacent 4 KiB granule into one call (memmap2
+        // page-aligns the start itself; 4 KiB never over-merges on 16 KiB-page systems).
+        const GRANULE: usize = 4096;
         let row = padded_dim * 2;
-        for &d in docs.iter().filter(|&&d| d < base_docs) {
+        let flush = |start: usize, end: usize| {
             #[cfg(unix)]
-            let _ = mmap.advise_range(memmap2::Advice::WillNeed, d * row, row);
+            let _ = mmap.advise_range(memmap2::Advice::WillNeed, start, end - start);
             #[cfg(not(unix))]
-            let _ = (mmap, d, row);
+            let _ = (mmap, start, end);
+        };
+        let mut cur: Option<(usize, usize)> = None;
+        for &d in docs.iter().filter(|&&d| d < base_docs) {
+            let (s, e) = (d * row, d * row + row);
+            match cur {
+                Some((cs, ce)) if s / GRANULE <= ce.div_ceil(GRANULE) && s >= cs => {
+                    cur = Some((cs, ce.max(e)));
+                }
+                Some((cs, ce)) => {
+                    flush(cs, ce);
+                    cur = Some((s, e));
+                }
+                None => cur = Some((s, e)),
+            }
+        }
+        if let Some((cs, ce)) = cur {
+            flush(cs, ce);
         }
     }
 
@@ -2193,15 +2215,27 @@ impl VerifiedIndex {
         // so the read order cannot change any result.
         let mut boundary_docs: Vec<usize> = boundary.iter().map(|&pos| doc_at(pos)).collect();
         boundary_docs.sort_unstable();
-        {
-            let mut all = boundary_docs.clone();
-            if ordered {
-                all.extend(sure_winners.iter().map(|&(pos, _)| doc_at(pos)));
+        let mut winner_docs: Vec<usize> = if ordered {
+            sure_winners.iter().map(|&(pos, _)| doc_at(pos)).collect()
+        } else {
+            Vec::new()
+        };
+        winner_docs.sort_unstable();
+        // Every exact row in read order; page-ins are hinted a rolling window ahead of the reads
+        // so a degenerate many-survivor query never issues thousands of hints up front.
+        let read_order: Vec<usize> = boundary_docs.iter().chain(&winner_docs).copied().collect();
+        let mut hinted = 0usize;
+        let mut hint_ahead = |read_idx: usize| {
+            if read_idx + PREFETCH_WINDOW / 2 >= hinted && hinted < read_order.len() {
+                let upto = (read_idx + PREFETCH_WINDOW).min(read_order.len());
+                self.exact
+                    .prefetch_rows(&read_order[hinted..upto], self.padded_dim);
+                hinted = upto;
             }
-            self.exact.prefetch_rows(&all, self.padded_dim);
-        }
+        };
         let mut boundary_scored: Vec<(usize, i64)> = Vec::with_capacity(boundary_docs.len());
-        for doc_idx in boundary_docs {
+        for (i, &doc_idx) in boundary_docs.iter().enumerate() {
+            hint_ahead(i);
             let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
             boundary_scored.push((doc_idx, exact_dot));
             exact_reads += 1;
@@ -2212,10 +2246,9 @@ impl VerifiedIndex {
         let mut final_pairs: Vec<(usize, i64)> = Vec::with_capacity(eff_k);
 
         if ordered {
-            let mut winner_docs: Vec<usize> =
-                sure_winners.iter().map(|&(pos, _)| doc_at(pos)).collect();
-            winner_docs.sort_unstable();
-            for doc_idx in winner_docs {
+            let nb = boundary_docs.len();
+            for (i, &doc_idx) in winner_docs.iter().enumerate() {
+                hint_ahead(nb + i);
                 let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
                 final_pairs.push((doc_idx, exact_dot));
                 exact_reads += 1;

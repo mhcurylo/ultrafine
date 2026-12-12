@@ -584,3 +584,27 @@ fn search_f32_timed_matches_search_and_reports_passes() {
     assert!(res.indices.is_empty() && t.scan_ns == 0 && t.exact_ns == 0);
     assert!(idx.search_f32_timed(&qs[..3], 10, true, true).is_err());
 }
+
+#[test]
+fn mmap_many_survivor_query_hints_in_windows_and_stays_exact() {
+    // 3000 near-duplicates: (almost) every doc survives pass 1, so the exact pass spans many
+    // 256-row prefetch windows over contiguous rows (coalesced hints).
+    let dim = 64;
+    let base = gen_unit_f32(1, dim, 5);
+    let mut docs = Vec::with_capacity(3000 * dim);
+    for i in 0..3000 {
+        for (j, &x) in base.iter().enumerate() {
+            docs.push(if j == i % dim { x + 1e-4 } else { x });
+        }
+    }
+    let tmp = TempDir::new().unwrap();
+    let idx = VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("x.bin")).unwrap();
+    let mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+    for ordered in [true, false] {
+        let a = idx.search_f32(&base, 10, ordered, false).unwrap();
+        let b = mem.search_f32(&base, 10, ordered, false).unwrap();
+        assert!(a.cert.exact_reads_performed > 600, "{}", a.cert.exact_reads_performed);
+        assert_eq!(a.indices, b.indices);
+        assert_eq!(a.raw_scores_i64, b.raw_scores_i64);
+    }
+}
