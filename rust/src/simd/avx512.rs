@@ -574,8 +574,10 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
     }
 }
 
-/// AVX-512 VNNI batch: the single-query `subtile_dpbusd_avx512vnni` arithmetic in the same
-/// tile → sub-stripe → query → block order as [`score_tiles_batch_avx2`].
+/// AVX-512 VNNI batch, register-blocked across queries. Per (block, 4-doc sub-stripe) the two
+/// 64-byte code halves are loaded and biased (`^ 0x80`) once and the zero-point / step lanes are
+/// widened once; each query then costs 2 `vpdpbusd` against its precomputed quad broadcasts plus
+/// the shared epilogue. Same arithmetic as `subtile_dpbusd_avx512vnni` + `accum_subtile4_avx2`.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn score_tiles_batch_avx512vnni(
@@ -592,7 +594,17 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
     outs: &mut [&mut [(i64, u64)]],
 ) {
     use core::arch::x86_64::*;
+    let nq = queries.len();
     let mask_80 = _mm512_set1_epi8(-128);
+    // tbl[(q * n_blocks + b) * 2 + h]: query q's quads 4h..4h+4 of block b, one per 128-bit lane.
+    let mut tbl: Vec<__m512i> = Vec::with_capacity(nq * n_blocks * 2);
+    for q in queries {
+        for qq in q.q_quads.as_chunks::<QUADS_PER_BLOCK>().0 {
+            tbl.push(m512_q_quads(qq[0], qq[1], qq[2], qq[3]));
+            tbl.push(m512_q_quads(qq[4], qq[5], qq[6], qq[7]));
+        }
+    }
+    let mut acc = [[_mm256_setzero_si256(); SUBTILE_DOCS]; MAX_BATCH_Q];
     let mut vals = [0i64; SUBTILE_DOCS];
     for t in 0..n_tiles {
         let tile = start_tile + t;
@@ -601,34 +613,49 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
         let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
         let out_off = t * TILE_DOCS;
         let take = (valid_docs - out_off).min(TILE_DOCS);
-        for sub in 0..take.div_ceil(SUBTILE_DOCS) {
+        let n_sub = take.div_ceil(SUBTILE_DOCS);
+        for a in acc.iter_mut().take(nq) {
+            *a = [_mm256_setzero_si256(); SUBTILE_DOCS];
+        }
+        for b in 0..n_blocks {
+            for sub in 0..n_sub {
+                let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
+                let c_lo = _mm512_xor_si512(_mm512_loadu_si512(p as *const __m512i), mask_80);
+                let c_hi =
+                    _mm512_xor_si512(_mm512_loadu_si512(p.add(64) as *const __m512i), mask_80);
+                let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
+                let steps_64 =
+                    _mm256_cvtepu16_epi64(_mm_loadl_epi64(ts.add(meta) as *const __m128i));
+                let zps_64 = _mm256_cvtepi16_epi64(_mm_loadl_epi64(tz.add(meta) as *const __m128i));
+                for (qi, q) in queries.iter().enumerate() {
+                    let qt = tbl.as_ptr().add((qi * n_blocks + b) * 2);
+                    let dp = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c_lo, *qt);
+                    let dp = _mm512_dpbusd_epi32(dp, c_hi, *qt.add(1));
+                    let s256 = _mm256_add_epi32(
+                        _mm512_castsi512_si256(dp),
+                        _mm512_extracti64x4_epi64::<1>(dp),
+                    );
+                    let dot = _mm_add_epi32(
+                        _mm256_castsi256_si128(s256),
+                        _mm256_extracti128_si256::<1>(s256),
+                    );
+                    let d = _mm_mullo_epi32(dot, _mm_set1_epi32(*q.q_scales.get_unchecked(b)));
+                    let qsum_64 = _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64);
+                    let prod_step = _mm256_mul_epi32(_mm256_cvtepi32_epi64(d), steps_64);
+                    let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
+                    let a = acc.get_unchecked_mut(qi).get_unchecked_mut(sub);
+                    *a = _mm256_add_epi64(*a, _mm256_add_epi64(prod_step, prod_zp));
+                }
+            }
+        }
+        for sub in 0..n_sub {
             let lane0 = sub * SUBTILE_DOCS;
             let lanes = (take - lane0).min(SUBTILE_DOCS);
-            for (q, o) in queries.iter().zip(outs.iter_mut()) {
-                let mut acc = _mm256_setzero_si256();
-                for b in 0..n_blocks {
-                    let qq = q
-                        .q_quads
-                        .get_unchecked(b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK);
-                    let q_lo = m512_q_quads(qq[0], qq[1], qq[2], qq[3]);
-                    let q_hi = m512_q_quads(qq[4], qq[5], qq[6], qq[7]);
-                    let d = subtile_dpbusd_avx512vnni(
-                        tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES),
-                        q_lo,
-                        q_hi,
-                        mask_80,
-                    );
-                    let sd = _mm_mullo_epi32(d, _mm_set1_epi32(*q.q_scales.get_unchecked(b)));
-                    let meta = b * TILE_DOCS + lane0;
-                    acc = accum_subtile4_avx2(
-                        acc,
-                        sd,
-                        tz.add(meta),
-                        ts.add(meta),
-                        _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64),
-                    );
-                }
-                _mm256_storeu_si256(vals.as_mut_ptr() as *mut __m256i, acc);
+            for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
+                _mm256_storeu_si256(
+                    vals.as_mut_ptr() as *mut __m256i,
+                    *acc.get_unchecked(qi).get_unchecked(sub),
+                );
                 store_subtile_batch(
                     &vals,
                     lanes,
