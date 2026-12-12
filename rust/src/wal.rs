@@ -1,6 +1,7 @@
 //! Append-only binary WAL (`UFW1`), atomic `manifest.json` generation checkpointing,
 //! and OS-level exclusive directory locking (`std::fs::File::try_lock`).
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
@@ -139,6 +140,9 @@ pub struct Manifest {
     pub dim: Option<usize>,
     pub metric: Metric,
     pub last_seq: u64,
+    /// Free-form user metadata (see `VerifiedStore::set_metadata`). Absent in older manifests.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, String>,
 }
 
 /// Exclusive OS writer lock held on `<persist_dir>/.lock` for the lifetime of `VerifiedStore`.

@@ -343,6 +343,15 @@ class VerifiedStore:
     @property
     def closed(self) -> bool:
         """True once ``close()`` (or leaving a ``with`` block) has completed."""
+    @property
+    def metadata(self) -> dict[str, str]:
+        """User metadata stored in ``manifest.json`` (a copy; empty if unset)."""
+    def set_metadata(self, mapping: dict[str, str]) -> None:
+        """Replace all user metadata (<=64 keys, keys 1..=128 bytes, values <=4096 bytes).
+
+        Persisted by rewriting only the manifest's metadata when a manifest exists; a fresh
+        ``auto_persist`` store checkpoints instead. Raises ``StoreClosedError`` after close.
+        """
     def __exit__(
         self,
         _exc_type: type[BaseException] | None = None,

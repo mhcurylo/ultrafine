@@ -1,5 +1,6 @@
 //! Closed-store semantics and manifest user metadata.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::json;
@@ -166,4 +167,149 @@ fn in_memory_store_close_rejects_mutation() {
     assert!(store.is_closed());
     assert!(is_closed(store.upsert(vec![rec("b", 2)])));
     assert_eq!(store.len(), 1);
+}
+
+fn md(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+#[test]
+fn metadata_roundtrip_and_interleaved_with_wal_ops() {
+    // set -> reload
+    let tmp = TempDir::new().unwrap();
+    let store = open(tmp.path(), true, StoreConfig::default());
+    assert!(store.metadata().is_empty());
+    store
+        .set_metadata(md(&[("embedder", "bge-small"), ("v", "1")]))
+        .unwrap();
+    store.close().unwrap();
+    let r = VerifiedStore::load(tmp.path(), false, true).unwrap();
+    assert_eq!(r.metadata(), md(&[("embedder", "bge-small"), ("v", "1")]));
+    drop(r);
+
+    // set -> upsert -> reload (last_seq hazard: manifest.last_seq must stay the checkpoint base)
+    let tmp = TempDir::new().unwrap();
+    let store = open(tmp.path(), true, StoreConfig::default());
+    store.upsert(vec![rec("a", 1)]).unwrap();
+    store.checkpoint().unwrap();
+    store.upsert(vec![rec("b", 2)]).unwrap();
+    store.set_metadata(md(&[("k", "v")])).unwrap();
+    store.upsert(vec![rec("c", 3)]).unwrap();
+    store.close().unwrap();
+    let r = VerifiedStore::load(tmp.path(), false, true).unwrap();
+    assert_eq!(r.len(), 3);
+    assert_eq!(r.metadata(), md(&[("k", "v")]));
+    drop(r);
+
+    // upsert -> set -> upsert -> drop index -> reload, with metadata replaced wholesale
+    let tmp = TempDir::new().unwrap();
+    let store = open(tmp.path(), true, StoreConfig::default());
+    store
+        .create_payload_index("k", FieldIndexType::Integer)
+        .unwrap();
+    store.upsert(vec![rec("a", 1)]).unwrap();
+    store.set_metadata(md(&[("x", "1"), ("y", "2")])).unwrap();
+    store.upsert(vec![rec("b", 2)]).unwrap();
+    store.set_metadata(md(&[("x", "3")])).unwrap();
+    store.upsert(vec![rec("c", 3)]).unwrap();
+    assert!(store.drop_payload_index("k").unwrap());
+    store.upsert(vec![rec("d", 4)]).unwrap();
+    store.close().unwrap();
+    let r = VerifiedStore::load(tmp.path(), false, true).unwrap();
+    assert_eq!(r.len(), 4);
+    assert!(r.list_payload_indexes().is_empty());
+    assert_eq!(r.metadata(), md(&[("x", "3")]));
+}
+
+#[test]
+fn metadata_survives_checkpoint_compact_and_save() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("live");
+    let store = open(&dir, true, StoreConfig::default());
+    store.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
+    store.set_metadata(md(&[("m", "1")])).unwrap();
+    store.checkpoint().unwrap();
+    store.delete(&["a".to_string()]).unwrap();
+    store.compact().unwrap();
+    let other = tmp.path().join("other");
+    store.save(&other).unwrap();
+    store.close().unwrap();
+    let r = VerifiedStore::load(&dir, false, true).unwrap();
+    assert_eq!(r.metadata(), md(&[("m", "1")]));
+    assert_eq!(r.len(), 1);
+    let o = VerifiedStore::load(&other, false, false).unwrap();
+    assert_eq!(o.metadata(), md(&[("m", "1")]));
+}
+
+#[test]
+fn metadata_without_auto_persist_updates_existing_manifest_only() {
+    let tmp = TempDir::new().unwrap();
+    let store = open(tmp.path(), false, StoreConfig::default());
+    // no manifest yet and auto_persist=false: stays in memory
+    store.set_metadata(md(&[("a", "1")])).unwrap();
+    assert!(!tmp.path().join("manifest.json").exists());
+    store.upsert(vec![rec("a", 1)]).unwrap();
+    store.checkpoint().unwrap();
+    store.set_metadata(md(&[("a", "2")])).unwrap();
+    store.close().unwrap();
+    let r = VerifiedStore::load(tmp.path(), false, false).unwrap();
+    assert_eq!(r.metadata(), md(&[("a", "2")]));
+}
+
+#[test]
+fn manifest_without_metadata_key_loads() {
+    let tmp = TempDir::new().unwrap();
+    let store = open(tmp.path(), true, StoreConfig::default());
+    store.upsert(vec![rec("a", 1)]).unwrap();
+    store.checkpoint().unwrap();
+    store.close().unwrap();
+    let path = tmp.path().join("manifest.json");
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // empty metadata is not serialized at all (old-format manifest)
+    assert!(v.get("metadata").is_none());
+    v.as_object_mut().unwrap().remove("metadata");
+    std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+    let r = VerifiedStore::load(tmp.path(), false, true).unwrap();
+    assert!(r.metadata().is_empty());
+    assert_eq!(r.len(), 1);
+    r.set_metadata(md(&[("k", "v")])).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(v["metadata"]["k"], "v");
+    assert_eq!(v["format_version"], 1);
+}
+
+#[test]
+fn metadata_validation_and_closed() {
+    let store = VerifiedStore::new("m", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let invalid = |m: BTreeMap<String, String>| {
+        matches!(
+            store.set_metadata(m),
+            Err(UltrafineError::InvalidParameter(_))
+        )
+    };
+    assert!(invalid(md(&[("", "v")])));
+    assert!(invalid(
+        [("k".repeat(129), "v".to_string())].into_iter().collect()
+    ));
+    assert!(invalid(
+        [("k".to_string(), "v".repeat(4097))].into_iter().collect()
+    ));
+    assert!(invalid(
+        (0..65).map(|i| (format!("k{i}"), String::new())).collect()
+    ));
+    // boundaries are accepted
+    let ok: BTreeMap<String, String> = (0..64)
+        .map(|i| (format!("{i:0>128}"), "v".repeat(4096)))
+        .collect();
+    store.set_metadata(ok.clone()).unwrap();
+    assert_eq!(store.metadata(), ok);
+    // a rejected set leaves the old value in place
+    assert!(invalid(md(&[("", "v")])));
+    assert_eq!(store.metadata(), ok);
+    store.close().unwrap();
+    assert!(is_closed(store.set_metadata(md(&[("a", "b")]))));
+    assert_eq!(store.metadata(), ok);
 }

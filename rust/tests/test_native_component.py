@@ -455,3 +455,29 @@ def test_verified_store_closed_state_and_exception(tmp_path):
 
     with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as reloaded:
         assert len(reloaded) == 1
+
+
+def test_verified_store_manifest_metadata_roundtrip(tmp_path):
+    store_dir = tmp_path / "meta_store"
+    vec = np.ones((1, 8), dtype=np.float32)
+    with VerifiedStore.open_or_create(
+        "py_meta_kv", str(store_dir), dim=8, metric="cosine", auto_persist=True
+    ) as store:
+        assert store.metadata == {}
+        store.set_metadata({"embedder": "bge", "version": "3"})
+        store.upsert(vec, ids=["a"])
+        assert store.metadata == {"embedder": "bge", "version": "3"}
+        with pytest.raises(UltrafineValueError):
+            store.set_metadata({"": "x"})
+        with pytest.raises(TypeError):
+            store.set_metadata({"k": 1})  # type: ignore[dict-item]
+    with pytest.raises(StoreClosedError):
+        store.set_metadata({"a": "b"})
+
+    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as reloaded:
+        assert len(reloaded) == 1
+        assert reloaded.metadata == {"embedder": "bge", "version": "3"}
+        reloaded.set_metadata({})
+    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as again:
+        assert again.metadata == {}
+        assert len(again) == 1

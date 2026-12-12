@@ -1,6 +1,6 @@
 //! Unified mutable `VerifiedStore` and `StoreManager` (`F3`–`F9`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -249,6 +249,7 @@ struct StoreInner {
     wal: Option<WalWriter>,
     dir_lock: Option<DirLock>,
     closed: bool,
+    metadata: BTreeMap<String, String>,
 }
 
 struct RankedHit {
@@ -458,6 +459,7 @@ impl StoreInner {
             dim: self.dim,
             metric: self.metric,
             last_seq: self.last_seq,
+            metadata: self.metadata.clone(),
         };
         write_manifest_atomic(dir, &manifest)?;
         Ok((next_gen, spans, new_wal))
@@ -494,6 +496,23 @@ impl StoreInner {
             return Ok(());
         };
         self.checkpoint_to_dir(&dir, true)
+    }
+
+    /// Persist `self.metadata` per the rule documented on `VerifiedStore::set_metadata`.
+    fn persist_metadata(&mut self) -> Result<()> {
+        let Some(dir) = self.persist_dir.clone() else {
+            return Ok(());
+        };
+        if dir.join("manifest.json").exists() {
+            let mut manifest = read_manifest(&dir)?;
+            manifest.metadata = self.metadata.clone();
+            return write_manifest_atomic(&dir, &manifest);
+        }
+        if self.auto_persist {
+            self.checkpoint_inner()
+        } else {
+            Ok(())
+        }
     }
 
     fn record_wal_ops(&mut self, ops: &[WalOp]) -> Result<()> {
@@ -675,6 +694,7 @@ impl StoreInner {
                 dim: self.dim,
                 metric: self.metric,
                 last_seq: self.last_seq,
+                metadata: self.metadata.clone(),
             };
             write_manifest_atomic(&dir, &manifest)?;
 
@@ -1172,6 +1192,34 @@ fn merge_json_patch(existing: &Value, patch: &Value) -> Value {
     }
 }
 
+const METADATA_MAX_KEYS: usize = 64;
+const METADATA_MAX_KEY_BYTES: usize = 128;
+const METADATA_MAX_VALUE_BYTES: usize = 4096;
+
+fn validate_metadata(map: &BTreeMap<String, String>) -> Result<()> {
+    if map.len() > METADATA_MAX_KEYS {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "metadata may have at most {METADATA_MAX_KEYS} keys (got {})",
+            map.len()
+        )));
+    }
+    for (k, v) in map {
+        if k.is_empty() || k.len() > METADATA_MAX_KEY_BYTES {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "metadata keys must be 1..={METADATA_MAX_KEY_BYTES} bytes (got {})",
+                k.len()
+            )));
+        }
+        if v.len() > METADATA_MAX_VALUE_BYTES {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "metadata value for key '{k}' exceeds {METADATA_MAX_VALUE_BYTES} bytes (got {})",
+                v.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
     let Some(p) = persist_dir else {
         return false;
@@ -1395,6 +1443,7 @@ impl VerifiedStore {
             wal: None,
             dir_lock,
             closed: false,
+            metadata: BTreeMap::new(),
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
@@ -1539,6 +1588,7 @@ impl VerifiedStore {
                 wal: None,
                 dir_lock: Some(dir_lock),
                 closed: false,
+                metadata: manifest.metadata.clone(),
             };
             for op in replay.ops {
                 inner.apply_wal_op(op)?;
@@ -1585,6 +1635,7 @@ impl VerifiedStore {
                     wal: None,
                     dir_lock: Some(dir_lock),
                     closed: false,
+                    metadata: BTreeMap::new(),
                 }),
                 telemetry: SearchTelemetry::default(),
             })
@@ -1633,6 +1684,42 @@ impl VerifiedStore {
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.inner.read().expect("store lock poisoned").closed
+    }
+
+    /// User metadata stored in `manifest.json` (empty if none was set).
+    #[must_use]
+    pub fn metadata(&self) -> BTreeMap<String, String> {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .metadata
+            .clone()
+    }
+
+    /// Replace the whole user metadata map (at most 64 keys; keys 1..=128 bytes; values at most
+    /// 4096 bytes).
+    ///
+    /// Metadata is not a WAL operation; it lives in `manifest.json`. Persistence rule:
+    /// * no `persist_dir`: in-memory only;
+    /// * `persist_dir` with an existing `manifest.json`: the current on-disk manifest is
+    ///   re-read, only its `metadata` field is replaced, and it is atomically rewritten
+    ///   (regardless of `auto_persist`; `gen_id`, `wal_file` and `last_seq` are untouched so the
+    ///   WAL tail stays valid);
+    /// * `persist_dir` without a manifest yet (fresh store, or legacy v0.2.0 layout): with
+    ///   `auto_persist` a checkpoint is written (which records the metadata); without
+    ///   `auto_persist` the metadata stays in memory until the next explicit `checkpoint()`/`save()`.
+    ///
+    /// Fails with [`UltrafineError::StoreClosed`] after `close()`.
+    pub fn set_metadata(&self, map: BTreeMap<String, String>) -> Result<()> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
+        validate_metadata(&map)?;
+        let old = std::mem::replace(&mut guard.metadata, map);
+        let res = guard.persist_metadata();
+        if res.is_err() {
+            guard.metadata = old;
+        }
+        res
     }
 
     /// Save a crash-safe checkpointed snapshot to `dir` (reusing `checkpoint()` if `dir` is the

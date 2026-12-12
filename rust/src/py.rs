@@ -1248,6 +1248,20 @@ impl PyVerifiedStore {
         self.inner.is_closed()
     }
 
+    #[getter]
+    fn metadata(&self) -> std::collections::BTreeMap<String, String> {
+        self.inner.metadata()
+    }
+
+    fn set_metadata(
+        &self,
+        py: Python<'_>,
+        mapping: std::collections::BTreeMap<String, String>,
+    ) -> PyResult<()> {
+        py.allow_threads_checked(|| self.inner.set_metadata(mapping))
+            .map_err(to_py_err)
+    }
+
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
     }
