@@ -26,6 +26,7 @@ const OP_CLEAR: u8 = 4;
 
 const VEC_F32: u8 = 0;
 const VEC_F64: u8 = 1;
+const VEC_I16: u8 = 2;
 
 static MANIFEST_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -200,6 +201,24 @@ impl Drop for DirLock {
 pub enum WalVector {
     F32(Vec<f32>),
     F64(Vec<f64>),
+    /// Already-quantized unit codes (`i16` in `[-S_REF, S_REF]`, unpadded) plus the original
+    /// `L2` norm — the lossless form written by `upsert_exact` (import of an exact export).
+    ExactI16 {
+        codes: Vec<i16>,
+        norm: f64,
+    },
+}
+
+impl WalVector {
+    /// Unpadded vector dimension.
+    #[must_use]
+    pub fn dim(&self) -> usize {
+        match self {
+            WalVector::F32(v) => v.len(),
+            WalVector::F64(v) => v.len(),
+            WalVector::ExactI16 { codes, .. } => codes.len(),
+        }
+    }
 }
 
 /// Concrete WAL mutation record persisted in `wal_<gen>.bin`.
@@ -267,6 +286,7 @@ fn estimate_frame_len(op: &WalOp) -> usize {
             let vec_bytes = match vec {
                 WalVector::F32(v) => v.len() * 4,
                 WalVector::F64(v) => v.len() * 8,
+                WalVector::ExactI16 { codes, .. } => 8 + codes.len() * 2,
             };
             BASE + 4 + id.len() + 1 + doc_id_len + 1 + 4 + vec_bytes + 4 + payload_json.len()
         }
@@ -321,6 +341,15 @@ fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp) {
                     let dim = v.len() as u32;
                     dst.extend_from_slice(&dim.to_le_bytes());
                     for &x in v {
+                        dst.extend_from_slice(&x.to_le_bytes());
+                    }
+                }
+                WalVector::ExactI16 { codes, norm } => {
+                    dst.push(VEC_I16);
+                    let dim = codes.len() as u32;
+                    dst.extend_from_slice(&dim.to_le_bytes());
+                    dst.extend_from_slice(&norm.to_le_bytes());
+                    for &x in codes {
                         dst.extend_from_slice(&x.to_le_bytes());
                     }
                 }
@@ -423,6 +452,17 @@ fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
                         .map(|b| f64::from_le_bytes(*b))
                         .collect();
                     WalVector::F64(vals)
+                }
+                VEC_I16 => {
+                    let norm = f64::from_le_bytes(c.read_exact(8)?.try_into().unwrap());
+                    let raw = c.read_exact(dim.saturating_mul(2))?;
+                    let codes = raw
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| i16::from_le_bytes(*b))
+                        .collect();
+                    WalVector::ExactI16 { codes, norm }
                 }
                 other => {
                     return Err(UltrafineError::CorruptWal(format!(

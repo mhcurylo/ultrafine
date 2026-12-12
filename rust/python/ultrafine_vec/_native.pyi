@@ -115,6 +115,18 @@ class VerifyReport(TypedDict):
     wal_torn_tail: bool
     checks: list[FileCheck]
 
+ListCursor = tuple[int, int]
+"""Opaque ``(layout_epoch, slot)`` resume point returned by ``list_page``."""
+
+class ListPage(TypedDict):
+    records: list[StoredRecord]
+    codes: NDArray[np.int16] | None
+    """``(n, dim)`` exact unit INT16 codes (``with_vectors=True``), row-aligned with ``records``."""
+    norms: NDArray[np.float64] | None
+    """``(n,)`` original L2 norms; ``codes / S_REF * norms[:, None]`` reconstructs the vectors."""
+    next: ListCursor | None
+    """Cursor for the next page; ``None`` once exhausted (a filtered last page can be empty)."""
+
 ScrubCursor = tuple[int, int, int]
 """Opaque ``(gen_id, file, block)`` resume point returned by ``VerifiedStore.scrub``."""
 
@@ -312,6 +324,19 @@ class VerifiedStore:
         doc_ids: Sequence[str | None] | None = None,
     ) -> list[str]:
         """Insert or replace records; returns the record ids (generated when not given)."""
+    def upsert_exact(
+        self,
+        codes: NDArray[np.int16],
+        norms: NDArray[np.float64],
+        ids: Sequence[str],
+        payloads: Sequence[Mapping[str, object] | None] | None = None,
+        doc_ids: Sequence[str | None] | None = None,
+    ) -> list[str]:
+        """Insert or replace records from exact INT16 codes + norms (as exported by
+        ``list_page(with_vectors=True)``); the round trip is bit-identical, scores included.
+
+        Codes must lie in ``[-S_REF, S_REF]`` and norms be finite and ``>= 0``.
+        """
     def update(
         self,
         id: str,
@@ -461,3 +486,25 @@ class VerifiedStore:
         limit: int | None = None,
     ) -> builtins.list[StoredRecord]:
         """List records, optionally filtered and limited."""
+    def list_page(
+        self,
+        filter_json: str | None = None,
+        limit: int = 1000,
+        cursor: ListCursor | None = None,
+        with_vectors: bool = False,
+    ) -> ListPage:
+        """One page of records in slot order; pass the returned ``next`` as ``cursor``.
+
+        Each page costs O(limit), not O(n). Records unchanged during the walk appear exactly
+        once; a record re-upserted mid-walk may appear again (it moves to a later slot).
+        ``compact()``, ``clear()`` or reopening invalidates cursors (``UltrafineValueError``).
+
+        Example::
+
+            cursor = None
+            while True:
+                page = store.list_page(limit=4096, cursor=cursor, with_vectors=True)
+                ...
+                if (cursor := page["next"]) is None:
+                    break
+        """

@@ -28,7 +28,7 @@ Housekeeping: `rust/Cargo.toml` says `0.2.0` while `FEATURES.md` calls `v0.3.0` 
 |---|---|---|---|---|
 | 1 | **`verify()` + stop masking payload corruption** | Offline report re-checking `UFW1` + `UFP1` CRCs and `UFV3` / `exact_i16.bin` structure; `list()` must not turn a CRC failure into `null`. | Bit-flip tests: every corruption detected; regression for `list()`. | ✅ |
 | 2 | **Block checksums for vectors** | `checksums.bin` per generation: CRC32 per 64 KiB block of every generation file, written at checkpoint; `verify()` uses it; budgeted, resumable `scrub()` on a read-only handle. | Bit-flip in any block detected; old generations without the sidecar report "unchecked". | ✅ |
-| 3 | **Cursor pagination + vector export** | `list(filter, limit, cursor)`; cursor = `(gen_id, slot)`, invalidated by compaction; `iter(with_vectors=True)` streams exact INT16 vectors in slot order. | Concatenated pages == full `list()`; export → import round-trip bit-identical. | ⏳ |
+| 3 | **Cursor pagination + vector export** | `list_page(filter, limit, cursor, with_vectors)`; cursor = `(layout_epoch, slot)`, invalidated by compaction / clear / reopen; exact INT16 codes + norm exported and re-imported via `upsert_exact`. | Concatenated pages == full `list()`; export → import round-trip bit-identical. | ✅ |
 | 4 | **TTL as data** | Reserved `expires_at_ms`; reads hide expired records *inside* the filter (before top-k); `purge_expired(now)` emits ordinary `Delete` frames; injected clock. | Lean: `lookupAt t (purge t s) = lookupAt t s`; no new WAL op. | ⏳ |
 | 5 | **Point-in-time read + live backup** | `open_readonly(dir, at_seq=N)` replays the WAL prefix (sound by `crash_prefix_split`); `backup(dest)` hard-links the immutable generation + copies the WAL up to `last_seq`. | Differential: Rust replay at N == Lean replay of first N ops. | ⏳ |
 | 6 | **`in_memory()` + `python -m ultrafine_vec inspect`** | Thin wrappers over `stats()` / `verify()`. | Python tests. | ⏳ |
@@ -109,3 +109,29 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
   - Read-back hashing reads from the page cache, so it confirms what the OS holds rather than what physically reached the disk. Later `verify()` / `scrub()` runs are what catch media rot.
   - `scrub()` does not re-check WAL frames; use `verify()` for that. WAL frames are already checked one by one whenever the WAL is replayed.
 - **Next:** step 3 (cursor pagination + vector export). Executor: me. It needs an exact-vector read path (`ExactStore`) in `store.rs` / `engine.rs` and has to stay sound across compaction.
+
+### Step 3 — Cursor pagination + exact vector export — ✅ done
+- **Executor:** me. It touches the WAL format, which a subagent should not change unsupervised.
+- **Delivered:**
+  - `VerifiedStore::list_page(filter, limit, cursor, with_vectors) -> ListPage { records, vectors: Option<Vec<ExactVector>>, next: Option<ListCursor> }`.
+    - Each page costs `O(limit)` plus skipped slots. Unfiltered pages walk the tombstones from the cursor slot; filtered pages trim the candidate bitmap with `remove_range(..start)`.
+    - Reads are strict: a corrupt payload is an error.
+  - `ListCursor { epoch, slot }`. `layout_epoch` is a random `u64` (std `RandomState` plus a counter, no new dependency). It is drawn fresh on construction and open and redrawn by `compact`, `clear` and a replayed `Clear`. A stale cursor gives `InvalidParameter`.
+  - `ExactVector { codes: Vec<i16>, norm: f64 }` (the stored unit codes, unpadded) with `to_f64()`, plus `ExactRecord` and `VerifiedStore::upsert_exact`, which validates codes in `[-S_REF, S_REF]` and a finite norm ≥ 0 before writing anything.
+  - New `UFW1` vector kind `VEC_I16 = 2` (`WalVector::ExactI16 { codes, norm }`: dim, norm f64 bits, codes). Replay re-validates and reports `CorruptWal` on a bad code. `WalVector::dim()` helper.
+  - Python: `list_page(...)` returns `{records, codes: (n, dim) int16 | None, norms: float64 | None, next}`, and `upsert_exact(codes, norms, ids, payloads, doc_ids)`. Payload extraction was shared into `payloads_from_py`. Stubs and README updated.
+- **Bug found and fixed:** `serde_json` without `float_roundtrip` parsed `store_state.json` `doc_norms` up to 1 ulp off. A checkpoint followed by a reopen therefore changed Dot / L2 scores in the last bit. Enabled the `float_roundtrip` feature, and the round-trip test now guards it (live store vs. checkpoint + reopen compared bit-for-bit). Payload floats now reload exactly as well.
+- **Deviations from the plan:**
+  - The cursor is `(layout_epoch, slot)`, not `(gen_id, slot)`: in-memory compaction does not bump `gen_id`, and checkpoints do not renumber slots, so `gen_id` would both reject valid cursors and accept stale ones.
+  - Re-quantizing a float reconstruction is not idempotent (renormalization shifts the rounding), so a lossless round trip needed the integer import path and its WAL kind rather than "export floats, upsert floats".
+  - No separate Python `iter()`: `list_page` plus a three-line loop (in the docstring) covers it without a wrapper class.
+- **Tests:**
+  - `rust/tests/component_store_pagination.rs` (5 tests): page sizes 1 / 7 / 13 / 64 / 1000 concatenate to `try_list` with no filter, an unindexed filter and an indexed filter.
+  - Export → `upsert_exact` is bit-identical (codes, norm bits, ids, scores and raw scores for 5 queries) for Cosine / Dot / L2, including mmap-delta records and a zero vector, across live, in-memory, WAL replay and checkpoint + read-only reopen.
+  - Stale cursors after compact / clear / another handle; past-end cursors; cursors surviving a checkpoint with a delete and an append mid-walk; validation of `upsert_exact`; an invalid code in the WAL is reported as corruption.
+  - One Python test.
+  - Rust tests pass 105/105, Python 129/129 (plus `test_local_st`, which needs `sentence_transformers`, not installed in this venv), clippy, fmt and package mypy are clean, and the new Rust lines are fully covered.
+- **Review notes:**
+  - Vector kind 2 makes WALs written by `upsert_exact` unreadable to older builds, which reject them with an "unknown WAL vector kind" error. Generation files are unchanged.
+  - Exporting holds the read lock for one page at a time, so writers interleave between pages. That is why re-upserted records can show up twice in one walk.
+- **Next:** step 4 (TTL as data). Executor: me. It adds a Lean lemma and changes the filter and search path.

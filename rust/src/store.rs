@@ -89,6 +89,80 @@ pub struct StoredRecord {
     pub payload: Value,
 }
 
+/// Exact stored form of a vector: the unpadded unit `INT16` codes the index scores with
+/// (`round_ties_even(clamp(x / ‖x‖, -1, 1) · S_REF)`) plus the original `L2` norm.
+///
+/// This is the store's integer truth, so [`VerifiedStore::upsert_exact`] of an exported
+/// `ExactVector` reproduces the record bit-for-bit (re-quantizing a float reconstruction
+/// would not, because renormalization perturbs the rounding).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExactVector {
+    pub codes: Vec<i16>,
+    pub norm: f64,
+}
+
+impl ExactVector {
+    /// Float reconstruction `codes[i] / S_REF · norm` (within `0.5 / S_REF · norm` per
+    /// coordinate of the original, before the unit clamp).
+    #[must_use]
+    pub fn to_f64(&self) -> Vec<f64> {
+        let scale = self.norm / S_REF as f64;
+        self.codes.iter().map(|&c| f64::from(c) * scale).collect()
+    }
+}
+
+/// Record carrying an [`ExactVector`] for [`VerifiedStore::upsert_exact`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExactRecord {
+    pub id: String,
+    pub doc_id: Option<String>,
+    pub vector: ExactVector,
+    pub payload: Value,
+}
+
+/// Opaque resume point for [`VerifiedStore::list_page`]: `(layout epoch, next slot)`.
+///
+/// Valid for the open handle until `compact()` / `clear()` renumbers slots (or the store is
+/// reopened); a stale cursor is rejected with `InvalidParameter` instead of silently skipping
+/// or repeating records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListCursor {
+    pub epoch: u64,
+    pub slot: u64,
+}
+
+/// One page of [`VerifiedStore::list_page`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListPage {
+    pub records: Vec<StoredRecord>,
+    /// Parallel to `records` when vectors were requested, else `None`.
+    pub vectors: Option<Vec<ExactVector>>,
+    /// `None` once the slot range is exhausted.
+    pub next: Option<ListCursor>,
+}
+
+fn fresh_layout_epoch() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    h.finish()
+}
+
+fn validate_exact_vector(codes: &[i16], norm: f64) -> Result<()> {
+    if !norm.is_finite() || norm < 0.0 {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "exact vector norm must be finite and >= 0, got {norm}"
+        )));
+    }
+    if let Some(&c) = codes.iter().find(|&&c| i64::from(c).abs() > S_REF) {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "exact vector code {c} outside [-{S_REF}, {S_REF}]"
+        )));
+    }
+    Ok(())
+}
+
 /// Search options for `VerifiedStore::search*`.
 #[derive(Debug, Clone)]
 pub struct SearchOptions {
@@ -615,6 +689,9 @@ struct StoreInner {
     closed: bool,
     read_only: bool,
     metadata: BTreeMap<String, String>,
+    /// Slot-layout identity for [`ListCursor`]: fresh at construction/open and re-drawn
+    /// whenever slots are renumbered (`compact`, `clear`).
+    layout_epoch: u64,
 }
 
 struct RankedHit {
@@ -679,6 +756,18 @@ fn temp_state_path(target: &Path) -> PathBuf {
 }
 
 impl StoreInner {
+    /// Exact stored vector of a live `slot` (unpadded codes + norm).
+    fn exact_vector(&self, slot: usize, scratch: &mut Vec<i16>) -> ExactVector {
+        let idx = self.index.as_ref().expect("live slot implies an index");
+        let dim = self.dim.expect("live slot implies a dimension");
+        scratch.resize(idx.padded_dim(), 0);
+        let codes = idx.exact_doc_slice(slot, scratch)[..dim].to_vec();
+        ExactVector {
+            codes,
+            norm: self.doc_norms[slot],
+        }
+    }
+
     /// Single choke point for every mutation: rejects writes once the store is closed.
     /// Also rejects writes on stores opened with [`VerifiedStore::open_readonly`].
     fn ensure_writable(&self) -> Result<()> {
@@ -929,10 +1018,7 @@ impl StoreInner {
                 let payload: Value = serde_json::from_slice(&payload_json).map_err(|e| {
                     UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
                 })?;
-                let raw_dim = match &vec {
-                    WalVector::F32(v) => v.len(),
-                    WalVector::F64(v) => v.len(),
-                };
+                let raw_dim = vec.dim();
                 if let Some(d) = self.dim {
                     if raw_dim != d {
                         return Err(UltrafineError::CorruptWal(format!(
@@ -944,6 +1030,13 @@ impl StoreInner {
                 let (padded_i16, norm) = match &vec {
                     WalVector::F32(v) => prepare_unit_f32_padded(v, padded_dim)?,
                     WalVector::F64(v) => prepare_unit_f64_padded(v, padded_dim)?,
+                    WalVector::ExactI16 { codes, norm } => {
+                        validate_exact_vector(codes, *norm)
+                            .map_err(|e| UltrafineError::CorruptWal(e.to_string()))?;
+                        let mut padded = vec![0i16; padded_dim];
+                        padded[..codes.len()].copy_from_slice(codes);
+                        (padded, *norm)
+                    }
                 };
                 self.ensure_dim_and_index(raw_dim)?;
                 self.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
@@ -977,6 +1070,7 @@ impl StoreInner {
                 self.doc_norms.clear();
                 self.max_doc_norm = 0.0;
                 self.tombstones.clear();
+                self.layout_epoch = fresh_layout_epoch();
                 self.live_count = 0;
                 self.dim = None;
                 if let Some(d) = dim {
@@ -991,6 +1085,7 @@ impl StoreInner {
         let Some(old_idx) = self.index.take() else {
             return Ok(());
         };
+        self.layout_epoch = fresh_layout_epoch();
         let n_slots = old_idx.len();
         let mut live_slots = Vec::with_capacity(self.live_count);
         let mut new_slot_to_id = Vec::with_capacity(self.live_count);
@@ -1828,6 +1923,7 @@ impl VerifiedStore {
             closed: false,
             read_only: false,
             metadata: BTreeMap::new(),
+            layout_epoch: fresh_layout_epoch(),
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
@@ -2003,6 +2099,7 @@ impl VerifiedStore {
                 closed: false,
                 read_only,
                 metadata: manifest.metadata.clone(),
+                layout_epoch: fresh_layout_epoch(),
             };
             for op in replay.ops {
                 inner.apply_wal_op(op)?;
@@ -2053,6 +2150,7 @@ impl VerifiedStore {
                     closed: false,
                     read_only,
                     metadata: BTreeMap::new(),
+                    layout_epoch: fresh_layout_epoch(),
                 }),
                 telemetry: SearchTelemetry::default(),
             })
@@ -2235,6 +2333,60 @@ impl VerifiedStore {
         for (id, doc_id, padded_i16, norm, payload) in prepared {
             ids.push(id.clone());
             guard.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
+        }
+        guard.record_wal_ops(&wal_ops)?;
+        guard.maybe_auto_compact()?;
+        Ok(ids)
+    }
+
+    /// Idempotent upsert of already-quantized [`ExactVector`]s (the lossless import side of
+    /// [`Self::list_page`] with vectors): the codes and norm are stored as given, so an export →
+    /// `upsert_exact` round trip is bit-identical, including search scores and certificates.
+    ///
+    /// # Errors
+    /// `DimMismatch`; `InvalidParameter` for a code outside `[-S_REF, S_REF]` or a negative /
+    /// non-finite norm (nothing is written then).
+    pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<String>> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let first_dim = guard.dim.unwrap_or(records[0].vector.codes.len());
+        let padded_dim = padded_dim_for(first_dim)?;
+        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+        for rec in &records {
+            if rec.vector.codes.len() != first_dim {
+                return Err(UltrafineError::DimMismatch {
+                    expected: first_dim,
+                    got: rec.vector.codes.len(),
+                });
+            }
+            validate_exact_vector(&rec.vector.codes, rec.vector.norm)?;
+        }
+        let wal_ops: Vec<WalOp> = if need_wal {
+            records
+                .iter()
+                .map(|rec| WalOp::Upsert {
+                    id: rec.id.clone(),
+                    doc_id: rec.doc_id.clone(),
+                    vec: WalVector::ExactI16 {
+                        codes: rec.vector.codes.clone(),
+                        norm: rec.vector.norm,
+                    },
+                    payload_json: encode_payload_json(&rec.payload),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        guard.ensure_dim_and_index(first_dim)?;
+        let mut ids = Vec::with_capacity(records.len());
+        let mut padded = vec![0i16; padded_dim];
+        for rec in records {
+            padded[..first_dim].copy_from_slice(&rec.vector.codes);
+            ids.push(rec.id.clone());
+            guard.insert_slot(rec.id, rec.doc_id, &padded, rec.vector.norm, rec.payload)?;
         }
         guard.record_wal_ops(&wal_ops)?;
         guard.maybe_auto_compact()?;
@@ -2571,6 +2723,93 @@ impl VerifiedStore {
         self.list_impl(filter, limit, true)
     }
 
+    /// Cursor-paginated listing in slot order, optionally with each record's [`ExactVector`].
+    ///
+    /// Pass `cursor = None` for the first page and the returned `next` for the following ones.
+    /// Every page costs `O(limit)` work plus skipped tombstones/non-matches, not `O(n)`.
+    /// Within one layout epoch, records alive and unmodified for the whole walk appear exactly
+    /// once, in the same order as [`Self::list`]; a record re-upserted mid-walk moves to a
+    /// new, later slot and may appear again. With a filter, `next` points at the next
+    /// candidate slot, so the final page can be empty. Corrupt payloads are errors (strict).
+    ///
+    /// # Errors
+    /// `InvalidParameter` for `limit == 0` or a stale cursor (see [`ListCursor`]); disk payload
+    /// read errors.
+    pub fn list_page(
+        &self,
+        filter: Option<&FilterExpr>,
+        limit: usize,
+        cursor: Option<ListCursor>,
+        with_vectors: bool,
+    ) -> Result<ListPage> {
+        if limit == 0 {
+            return Err(UltrafineError::InvalidParameter(
+                "list_page limit must be > 0".to_string(),
+            ));
+        }
+        let guard = self.inner.read().expect("store lock poisoned");
+        let n_slots = guard.tombstones.len();
+        let start = match cursor {
+            None => 0,
+            Some(c) if c.epoch == guard.layout_epoch => {
+                usize::try_from(c.slot).unwrap_or(usize::MAX).min(n_slots)
+            }
+            Some(_) => {
+                return Err(UltrafineError::InvalidParameter(
+                    "stale list cursor: slots were renumbered by compact()/clear() or the store \
+                     was reopened; restart from the first page"
+                        .to_string(),
+                ));
+            }
+        };
+        let mut picked: Vec<(usize, Value)> = Vec::new();
+        let next_slot = if let Some(f) = filter {
+            let plan = guard.meta_index.evaluate(f);
+            let mut candidates = &plan.definite | &plan.uncertain;
+            candidates.remove_range(..u32::try_from(start).unwrap_or(u32::MAX));
+            let mut it = candidates.iter();
+            while picked.len() < limit {
+                let Some(slot_u32) = it.next() else { break };
+                let slot = slot_u32 as usize;
+                let payload = guard.payloads.read_value(slot)?;
+                if plan.definite.contains(slot_u32) || f.matches(&payload) {
+                    picked.push((slot, payload));
+                }
+            }
+            it.next().map(|s| s as usize)
+        } else {
+            let mut live = (start..n_slots).filter(|&slot| !guard.tombstones[slot]);
+            while picked.len() < limit {
+                let Some(slot) = live.next() else { break };
+                picked.push((slot, guard.payloads.read_value(slot)?));
+            }
+            live.next()
+        };
+        let mut scratch = Vec::new();
+        let vectors = with_vectors.then(|| {
+            picked
+                .iter()
+                .map(|&(slot, _)| guard.exact_vector(slot, &mut scratch))
+                .collect()
+        });
+        let records = picked
+            .into_iter()
+            .map(|(slot, payload)| StoredRecord {
+                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                doc_id: guard.slot_to_doc_id[slot].clone(),
+                payload,
+            })
+            .collect();
+        Ok(ListPage {
+            records,
+            vectors,
+            next: next_slot.map(|slot| ListCursor {
+                epoch: guard.layout_epoch,
+                slot: slot as u64,
+            }),
+        })
+    }
+
     fn list_impl(
         &self,
         filter: Option<&FilterExpr>,
@@ -2641,6 +2880,7 @@ impl VerifiedStore {
         guard.doc_norms.clear();
         guard.max_doc_norm = 0.0;
         guard.tombstones.clear();
+        guard.layout_epoch = fresh_layout_epoch();
         guard.live_count = 0;
         guard.dim = None;
         if let Some(d) = dim {

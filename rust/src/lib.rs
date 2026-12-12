@@ -48,8 +48,9 @@ pub use filter::FilterExpr;
 pub use meta_index::FieldIndexType;
 pub use payload::PayloadSpan;
 pub use store::{
-    CheckStatus, CollectionInfo, FileCheck, Metric, ScrubCursor, ScrubIssue, ScrubProgress,
-    SearchOptions, StoreManager, StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord,
-    UpsertRecord, UpsertRecordF64, VerifiedStore, VerifyReport,
+    CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, ListCursor, ListPage, Metric,
+    ScrubCursor, ScrubIssue, ScrubProgress, SearchOptions, StoreManager, StoreSearchHit,
+    StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
+    VerifyReport,
 };
 pub use wal::{FsyncPolicy, Manifest, StoreConfig};

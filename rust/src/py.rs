@@ -20,8 +20,8 @@ use crate::error::UltrafineError;
 use crate::filter::FilterExpr;
 use crate::meta_index::FieldIndexType;
 use crate::store::{
-    CheckStatus, Metric, ScrubCursor, SearchOptions, StoreSearchHit, UpsertRecord, UpsertRecordF64,
-    VerifiedStore as RustStore, VerifyReport,
+    CheckStatus, ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions,
+    StoreSearchHit, UpsertRecord, UpsertRecordF64, VerifiedStore as RustStore, VerifyReport,
 };
 use crate::wal::{FsyncPolicy, StoreConfig, DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 
@@ -377,6 +377,28 @@ fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<PyObject> {
     d.set_item("raw_score", hit.raw_score)?;
     d.set_item("payload", json_to_py(py, &hit.payload)?)?;
     Ok(d.into_any().unbind())
+}
+
+/// Per-row payloads (`None` entries and a missing list become `{}`), length-checked against `n`.
+fn payloads_from_py(payloads: Option<&Bound<'_, PyList>>, n: usize) -> PyResult<Vec<Value>> {
+    let Some(list) = payloads else {
+        return Ok(vec![Value::Object(Map::new()); n]);
+    };
+    if list.len() != n {
+        return Err(value_err(format!(
+            "payloads length ({}) != vectors length ({n})",
+            list.len()
+        )));
+    }
+    list.iter()
+        .map(|item| {
+            if item.is_none() {
+                Ok(Value::Object(Map::new()))
+            } else {
+                py_to_json(&item)
+            }
+        })
+        .collect()
 }
 
 fn parse_filter_opt(filter_json: Option<&str>) -> PyResult<Option<FilterExpr>> {
@@ -900,26 +922,7 @@ impl PyVerifiedStore {
         let (rows, is_f32) = extract_vectors_2d(vectors)?;
         let n = rows.len();
 
-        let json_payloads = match payloads {
-            Some(list) => {
-                if list.len() != n {
-                    return Err(value_err(format!(
-                        "payloads length ({}) != vectors length ({n})",
-                        list.len()
-                    )));
-                }
-                let mut out = Vec::with_capacity(n);
-                for item in list.iter() {
-                    if item.is_none() {
-                        out.push(Value::Object(Map::new()));
-                    } else {
-                        out.push(py_to_json(&item)?);
-                    }
-                }
-                out
-            }
-            None => vec![Value::Object(Map::new()); n],
-        };
+        let json_payloads = payloads_from_py(payloads, n)?;
 
         let id_list = match ids {
             Some(v) => {
@@ -1073,6 +1076,109 @@ impl PyVerifiedStore {
             out.push(d.into_any().unbind());
         }
         Ok(out)
+    }
+
+    #[pyo3(signature = (filter_json=None, limit=1000, cursor=None, with_vectors=false))]
+    fn list_page(
+        &self,
+        py: Python<'_>,
+        filter_json: Option<String>,
+        limit: usize,
+        cursor: Option<(u64, u64)>,
+        with_vectors: bool,
+    ) -> PyResult<PyObject> {
+        let filter = parse_filter_opt(filter_json.as_deref())?;
+        let cursor = cursor.map(|(epoch, slot)| ListCursor { epoch, slot });
+        let page = py
+            .allow_threads_checked(|| {
+                self.inner
+                    .list_page(filter.as_ref(), limit, cursor, with_vectors)
+            })
+            .map_err(to_py_err)?;
+        let d = PyDict::new(py);
+        let records = PyList::empty(py);
+        for r in &page.records {
+            let rd = PyDict::new(py);
+            rd.set_item("id", &r.id)?;
+            rd.set_item("doc_id", r.doc_id.as_deref())?;
+            rd.set_item("payload", json_to_py(py, &r.payload)?)?;
+            records.append(rd)?;
+        }
+        d.set_item("records", records)?;
+        match page.vectors {
+            Some(vs) => {
+                let n = vs.len();
+                let dim = self.inner.dim().unwrap_or(0);
+                let mut codes = Vec::with_capacity(n * dim);
+                let mut norms = Vec::with_capacity(n);
+                for v in vs {
+                    codes.extend_from_slice(&v.codes);
+                    norms.push(v.norm);
+                }
+                let codes = PyArray1::from_vec(py, codes)
+                    .reshape([n, dim])
+                    .map_err(|e| value_err(e.to_string()))?;
+                d.set_item("codes", codes)?;
+                d.set_item("norms", norms.into_pyarray(py))?;
+            }
+            None => {
+                d.set_item("codes", py.None())?;
+                d.set_item("norms", py.None())?;
+            }
+        }
+        d.set_item("next", page.next.map(|c| (c.epoch, c.slot)))?;
+        Ok(d.into_any().unbind())
+    }
+
+    #[pyo3(signature = (codes, norms, ids, payloads=None, doc_ids=None))]
+    fn upsert_exact(
+        &self,
+        py: Python<'_>,
+        codes: PyReadonlyArray2<'_, i16>,
+        norms: PyReadonlyArray1<'_, f64>,
+        ids: Vec<String>,
+        payloads: Option<&Bound<'_, PyList>>,
+        doc_ids: Option<Vec<Option<String>>>,
+    ) -> PyResult<Vec<String>> {
+        let codes = codes.as_array();
+        let norms = norms.as_slice().map_err(|e| value_err(e.to_string()))?;
+        let n = codes.nrows();
+        if norms.len() != n || ids.len() != n {
+            return Err(value_err(format!(
+                "codes rows ({n}), norms ({}) and ids ({}) must have equal length",
+                norms.len(),
+                ids.len()
+            )));
+        }
+        let payloads = payloads_from_py(payloads, n)?;
+        let doc_ids = match doc_ids {
+            Some(v) if v.len() != n => {
+                return Err(value_err(format!(
+                    "doc_ids length ({}) != codes rows ({n})",
+                    v.len()
+                )));
+            }
+            Some(v) => v,
+            None => vec![None; n],
+        };
+        let records: Vec<ExactRecord> = codes
+            .outer_iter()
+            .zip(norms)
+            .zip(ids)
+            .zip(payloads)
+            .zip(doc_ids)
+            .map(|((((row, &norm), id), payload), doc_id)| ExactRecord {
+                id,
+                doc_id,
+                vector: ExactVector {
+                    codes: row.to_vec(),
+                    norm,
+                },
+                payload,
+            })
+            .collect();
+        py.allow_threads_checked(|| self.inner.upsert_exact(records))
+            .map_err(to_py_err)
     }
 
     #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, ordered=true, parallel=true))]

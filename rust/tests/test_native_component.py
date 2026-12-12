@@ -5,9 +5,13 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+
+if TYPE_CHECKING:
+    from ultrafine_vec._native import StoredRecord
 
 from ultrafine_vec import (
     BLOCK_SIZE,
@@ -583,6 +587,7 @@ def test_store_scrub_resumes_and_locates_bit_rot(tmp_path: Path) -> None:
         store.upsert(vecs)
         store.checkpoint()
         gen_id = store.verify()["gen_id"]
+        assert gen_id is not None
     exact = store_dir / f"gen_{gen_id:06d}" / "exact_i16.bin"
     raw = bytearray(exact.read_bytes())
     raw[2 * 65536 + 7] ^= 1
@@ -609,3 +614,81 @@ def test_store_scrub_resumes_and_locates_bit_rot(tmp_path: Path) -> None:
         assert [(i["file"].split("/")[-1], i["block"]) for i in issues] == [("exact_i16.bin", 2)]
         stale = reader.scrub((gen_id + 7, 0, 0))
         assert stale["restarted"] and stale["next"] is None
+
+
+def test_store_list_page_export_import_round_trip(tmp_path: Path) -> None:
+    rng = np.random.default_rng(11)
+    vecs = (rng.standard_normal((250, 24)) * rng.uniform(0.1, 5, (250, 1))).astype(np.float32)
+    ids = [f"r{i}" for i in range(250)]
+    payloads = [{"i": i, "even": i % 2 == 0} for i in range(250)]
+    with VerifiedStore.open_or_create("kb", str(tmp_path / "src"), dim=24, metric="dot") as src:
+        src.upsert(vecs, payloads=payloads, ids=ids, doc_ids=[f"d{i // 3}" for i in range(250)])
+        src.delete(ids[::9])
+
+        flt = json.dumps({"op": "eq", "key": "even", "value": True})
+        assert [r["id"] for r in _walk(src, flt, 17)[0]] == [r["id"] for r in src.list(flt)]
+        records, codes, norms = _walk(src, None, 64)
+        assert records == src.list()
+        assert codes.dtype == np.int16 and codes.shape == (len(records), 24)
+        recon = codes / 32767.0 * norms[:, None]
+        orig = vecs[[int(r["id"][1:]) for r in records]]
+        assert np.abs(recon - orig).max() <= (0.5 / 32767 + 1e-6) * norms.max()
+
+        page = src.list_page(limit=5)
+        assert page["codes"] is None and page["norms"] is None and page["next"] is not None
+        src.compact()
+        with pytest.raises(UltrafineValueError, match="stale"):
+            src.list_page(cursor=page["next"])
+
+        dst = VerifiedStore(dim=24, metric="dot")
+        dst.upsert_exact(
+            codes,
+            norms,
+            [r["id"] for r in records],
+            payloads=[r["payload"] for r in records],
+            doc_ids=[r["doc_id"] for r in records],
+        )
+        r2, c2, n2 = _walk(dst, None, 1000)
+        assert r2 == records and np.array_equal(c2, codes) and np.array_equal(n2, norms)
+        q = rng.standard_normal(24).astype(np.float32)
+        assert dst.search(q, k=20)[0] == src.search(q, k=20)[0]
+
+    empty = VerifiedStore(dim=4)
+    page = empty.list_page(with_vectors=True)
+    assert page["records"] == [] and page["next"] is None
+    assert page["codes"] is not None and page["codes"].shape == (0, 4)
+    ok_codes = np.zeros((2, 4), dtype=np.int16)
+    ok_norms = np.zeros(2)
+    for kwargs in (
+        {"codes": ok_codes, "norms": np.zeros(1), "ids": ["a", "b"]},
+        {"codes": ok_codes, "norms": ok_norms, "ids": ["a"]},
+        {"codes": ok_codes, "norms": ok_norms, "ids": ["a", "b"], "doc_ids": [None]},
+        {"codes": ok_codes, "norms": ok_norms, "ids": ["a", "b"], "payloads": [{}]},
+        {"codes": ok_codes, "norms": -ok_norms - 1, "ids": ["a", "b"]},
+    ):
+        with pytest.raises(UltrafineValueError):
+            empty.upsert_exact(**kwargs)  # type: ignore[arg-type]
+    with pytest.raises(UltrafineValueError):
+        empty.upsert_exact(ok_codes, np.zeros(4)[::2], ["a", "b"])
+    with pytest.raises(UltrafineValueError):
+        empty.list_page(limit=0)
+    assert empty.upsert_exact(ok_codes, ok_norms, ["a", "b"], payloads=[None, {"x": 1}]) == ["a", "b"]
+    assert [r["payload"] for r in empty.list()] == [{}, {"x": 1}]
+
+
+def _walk(
+    store: VerifiedStore, flt: str | None, limit: int
+) -> tuple[list[StoredRecord], np.ndarray, np.ndarray]:
+    records: list[StoredRecord] = []
+    codes, norms = [], []
+    cursor = None
+    while True:
+        page = store.list_page(flt, limit=limit, cursor=cursor, with_vectors=True)
+        assert len(page["records"]) <= limit
+        records += page["records"]
+        assert page["codes"] is not None and page["norms"] is not None
+        codes.append(page["codes"])
+        norms.append(page["norms"])
+        cursor = page["next"]
+        if cursor is None:
+            return records, np.concatenate(codes), np.concatenate(norms)
