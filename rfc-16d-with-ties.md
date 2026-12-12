@@ -8,8 +8,8 @@ sections 1–7 are the revised design.
 ## 0. Review outcome
 
 **Accepted:**
-1. **Drop `ordered` from the store API** (`VerifiedStore` `search` / `search_batch`; in Python
-   it stays accepted as an ignored no-op, see §4). Every store search returns exact scores ordered by
+1. **Drop `ordered` everywhere** (store, raw index, Python, integrations, `rig-ultrafine`; §4).
+   No external interface carries it. Every store search returns exact scores ordered by
    `(exact key desc, id asc)`.
    - *Checked before accepting*, on arxiv 100k × 768d, warm, release build: set mode vs ordered
      is **0.995× / 0.999×** (k = 10, 1T / 5T) and **0.996× / 0.993×** (k = 100). So it is
@@ -18,7 +18,6 @@ sections 1–7 are the revised design.
      halves every test matrix.
    - A cold-disk, zero-read mode would come back as a separately typed `search_ids(...)`, and
      only if measured.
-   - `VerifiedIndex` (engine) keeps `ordered`: benches and the raw index API use it.
 2. **Tie control is `with_ties` + `max_results`.** `max_results` is a **total** cap, which
    answers a context budget more directly than counting extras. There is no `max_ties`, no
    `-1` sentinel and no unbounded flag.
@@ -65,7 +64,7 @@ search(q, k=10, ..., with_ties=False, max_results=None)        # same on search_
 search_sparse(q, k=10, ..., with_ties=False, max_results=None)
 ```
 
-`ordered=` is still accepted on `search` / `search_batch` and ignored (§4).
+There is no `ordered` parameter anywhere (§4).
 
 **Rust:**
 - `SearchOptions { with_ties: bool, max_results: Option<usize>, .. }`, with `ordered`
@@ -115,8 +114,8 @@ TTL, `allowed_*`, `score_threshold` and `dedup_by_doc_id`.
 
 ## 3. Implementation
 
-**Dense Pass 2** (`finish_search`, engine). With `ordered` gone from the store, the store path
-always runs the ordered branch. The boundary cut `take(need)` becomes:
+**Dense Pass 2** (`finish_search`, engine). With `ordered` gone, Pass 2 always reads the sure
+winners exactly and sorts. The boundary cut `take(need)` becomes:
 - take `need`;
 - then, if the policy includes ties, keep taking while `key == key of the need-th`, up to the
   cap;
@@ -157,30 +156,44 @@ strict (`bound < kth`), so every window that could hold a `kth` score is scored
 **Batches:** the same policy applies per query. Each `search_batch` result equals the single
 search of that query (the existing parity tests, extended).
 
-## 4. Removing `ordered`
+## 4. Removing `ordered` everywhere
 
-- **Rust store:**
-  - `SearchOptions.ordered` is removed;
-  - `run_metric_topk` / `search_batch_padded` always call the engine with `ordered = true`.
-- **Python: `ordered` stays accepted and is ignored** on `VerifiedStore.search` /
-  `search_batch` (user question, 2026-12-12). It is not removed, and passing it raises no error
-  and no warning. Every value is honoured: `ordered=False` only ever promised the right id set
-  in an unspecified order, and an exactly ordered list satisfies that. The `.pyi` marks it as
-  "ignored; results are always exactly ordered".
-- **LangChain:** its contract has no `ordered` (`VectorStore.similarity_search*`,
-  `BaseRetriever`).
-  - `UltrafineVectorStore` hard-codes `ordered=True` internally, and that argument is simply
-    dropped. An `ordered=` passed through `**kwargs` was already ignored.
-  - `UltrafineRetriever.ordered` is our own field. It goes through `rag.py` to the raw
-    `VerifiedIndex`, which keeps `ordered`, so it is unaffected.
-- `rag.py` keeps its `ordered` argument (raw index).
-- **Tests:**
-  - every store-level set-mode case collapses into the ordered case;
-  - the 16c tests drop their `ordered=false` legs;
-  - the cross-arch golden transcript drops its unordered entries. **The golden hashes change
-    deliberately**; that change is reviewed in the transcript diff (no format compat).
-- **16c RFC:** the set-mode paragraph becomes historical. The store contract is simply "ordered,
-  exact, `id asc` on ties".
+The user asked for a full removal if possible (2026-12-12). It is possible, because **no
+external interface carries `ordered`**:
+
+| Integration | Its contract | Our use |
+|---|---|---|
+| LangChain `VectorStore` / `BaseRetriever` | no `ordered` | hard-coded `True`; `UltrafineRetriever.ordered` is our own field |
+| LlamaIndex `VectorStoreQuery` | no `ordered` | `as_llamaindex_retriever(ordered=…)` is our own helper |
+| mem0 `search(query, vectors, limit, filters)` | no `ordered` | not used |
+| rig `VectorSearchRequest` | no `ordered` | `rig-ultrafine` sets `ordered: true` in our `SearchOptions` |
+
+So `ordered` is removed from every API we own:
+- **Rust:**
+  - `SearchOptions.ordered`;
+  - `VerifiedIndex::search_*` / `search_batch_*` / `search_filtered_*` / `search_f32_timed`
+    parameters;
+  - the engine's set-mode branch in `finish_search`: sure winners are always read exactly,
+    and the zero-read `W_sure` path goes.
+  - `certified_zero_read` keeps its meaning: an empty boundary (`B`). The certificate is
+    unchanged otherwise.
+- **Python:**
+  - `VerifiedStore.search` / `search_batch`;
+  - `VerifiedIndex.search*`;
+  - `rag.py` `retrieve(...)`, `as_langchain_retriever` and `as_llamaindex_retriever`;
+  - `UltrafineRetriever.ordered`;
+  - the `.pyi` stubs.
+- **`rig-ultrafine`:** the `ordered: true` line.
+- **Benches, tests, docs:**
+  - the `ordered=` arguments are dropped;
+  - set-mode test legs collapse into the ordered ones;
+  - README / PYTHON_LIBRARY / FEATURES lose the "zero-read `W_sure`" mode;
+  - the 16c set-mode paragraph becomes historical.
+- **Golden:** the cross-arch transcript drops its unordered entries. **Its hashes change
+  deliberately**, and that change is reviewed in the transcript diff (no format compat).
+- **Cost:** none measurable warm (store: 0.993–0.999×, §0). A cold mmap index pays about `k`
+  extra exact-row reads per query. If that ever matters, a typed `search_ids(...)` comes back
+  behind a measurement, not as a flag.
 
 ## 5. Lean
 
@@ -226,7 +239,7 @@ search of that query (the existing parity tests, extended).
 
 ## 7. Order of work
 
-1. Remove `ordered` from the store API and the Python API, update the golden, then commit.
+1. Remove `ordered` everywhere (§4), update the golden, then commit.
 2. Add `TiePolicy`, the parse, `ties_beyond_k`, the dense cut and the over-fetch.
 3. Add the sparse heap with `tied`.
 4. Add Lean `tie_class_complete` / `window_complete`, then docs (README, `.pyi`, 16b
