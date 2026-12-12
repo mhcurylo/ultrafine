@@ -26,6 +26,7 @@
 //! # }
 //! ```
 
+pub mod checksum;
 pub mod engine;
 pub mod error;
 pub mod filter;
@@ -47,8 +48,8 @@ pub use filter::FilterExpr;
 pub use meta_index::FieldIndexType;
 pub use payload::PayloadSpan;
 pub use store::{
-    CheckStatus, CollectionInfo, FileCheck, Metric, SearchOptions, StoreManager, StoreSearchHit,
-    StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
-    VerifyReport,
+    CheckStatus, CollectionInfo, FileCheck, Metric, ScrubCursor, ScrubIssue, ScrubProgress,
+    SearchOptions, StoreManager, StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord,
+    UpsertRecord, UpsertRecordF64, VerifiedStore, VerifyReport,
 };
 pub use wal::{FsyncPolicy, Manifest, StoreConfig};

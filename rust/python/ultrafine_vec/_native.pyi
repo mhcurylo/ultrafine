@@ -109,9 +109,31 @@ class VerifyReport(TypedDict):
     format_version: int | None
     gen_id: int | None
     payload_frames_checked: int
+    blocks_checked: int
+    """64 KiB blocks re-hashed against the generation's ``checksums.bin``."""
     wal_frames: int
     wal_torn_tail: bool
     checks: list[FileCheck]
+
+ScrubCursor = tuple[int, int, int]
+"""Opaque ``(gen_id, file, block)`` resume point returned by ``VerifiedStore.scrub``."""
+
+class ScrubIssue(TypedDict):
+    file: str
+    block: int | None
+    """Damaged 64 KiB block, or ``None`` when the whole file is unreadable or resized."""
+    detail: str
+
+class ScrubProgress(TypedDict):
+    gen_id: int
+    has_checksums: bool
+    restarted: bool
+    """The cursor came from an older generation, so this step started over."""
+    blocks_checked: int
+    bytes_checked: int
+    issues: list[ScrubIssue]
+    next: ScrubCursor | None
+    """Pass back as ``cursor``; ``None`` once the generation is fully scrubbed."""
 
 class SearchCertificate:
     """Immutable proof-carrying record describing how a Top-k result was certified."""
@@ -367,9 +389,19 @@ class VerifiedStore:
         """Read-only integrity scan of this store's directory.
 
         Re-checks every ``payloads.bin`` frame (CRC32 + JSON), every WAL frame (CRC32,
-        sequence, decoding) and the ``index.ufv`` / ``exact_i16.bin`` header and layout
-        sizes (vector data itself carries no checksum yet). Damage is reported, not raised.
+        sequence, decoding), the ``index.ufv`` / ``exact_i16.bin`` header and layout sizes,
+        and every 64 KiB block of every generation file against ``checksums.bin`` (older
+        generations without it report ``"unchecked"``). Damage is reported, not raised.
         Only flushed WAL frames are seen. Raises ``UltrafineValueError`` for in-memory stores.
+        """
+    def scrub(
+        self, cursor: ScrubCursor | None = None, max_bytes: int = 64 * 1024 * 1024
+    ) -> ScrubProgress:
+        """Re-hash up to ``max_bytes`` (at least one block) of the active generation.
+
+        Resume with ``cursor=progress["next"]`` until it is ``None``; each call holds the
+        read lock only for its own budget. Raises ``CorruptIndexError`` if ``checksums.bin``
+        itself is damaged and ``UltrafineValueError`` for in-memory stores.
         """
     @staticmethod
     def verify_dir(dir_path: str) -> VerifyReport:

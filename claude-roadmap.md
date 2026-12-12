@@ -27,7 +27,7 @@ Housekeeping: `rust/Cargo.toml` says `0.2.0` while `FEATURES.md` calls `v0.3.0` 
 | # | Step | Design | Proof / test | Status |
 |---|---|---|---|---|
 | 1 | **`verify()` + stop masking payload corruption** | Offline report re-checking `UFW1` + `UFP1` CRCs and `UFV3` / `exact_i16.bin` structure; `list()` must not turn a CRC failure into `null`. | Bit-flip tests: every corruption detected; regression for `list()`. | ✅ |
-| 2 | **Block checksums for vectors** | `checksums.bin` per generation: CRC32C per 64 KiB block of `index.ufv` / `exact_i16.bin`, written at checkpoint; `verify()` uses it; budgeted, resumable `scrub()` on a read-only handle. | Bit-flip in any block detected; old generations without the sidecar report "unchecked". | ⏳ |
+| 2 | **Block checksums for vectors** | `checksums.bin` per generation: CRC32 per 64 KiB block of every generation file, written at checkpoint; `verify()` uses it; budgeted, resumable `scrub()` on a read-only handle. | Bit-flip in any block detected; old generations without the sidecar report "unchecked". | ✅ |
 | 3 | **Cursor pagination + vector export** | `list(filter, limit, cursor)`; cursor = `(gen_id, slot)`, invalidated by compaction; `iter(with_vectors=True)` streams exact INT16 vectors in slot order. | Concatenated pages == full `list()`; export → import round-trip bit-identical. | ⏳ |
 | 4 | **TTL as data** | Reserved `expires_at_ms`; reads hide expired records *inside* the filter (before top-k); `purge_expired(now)` emits ordinary `Delete` frames; injected clock. | Lean: `lookupAt t (purge t s) = lookupAt t s`; no new WAL op. | ⏳ |
 | 5 | **Point-in-time read + live backup** | `open_readonly(dir, at_seq=N)` replays the WAL prefix (sound by `crash_prefix_split`); `backup(dest)` hard-links the immutable generation + copies the WAL up to `last_seq`. | Differential: Rust replay at N == Lean replay of first N ops. | ⏳ |
@@ -87,3 +87,25 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
   - The last WAL frame failing its CRC is indistinguishable from a torn write, so it is reported as a torn tail.
   - `verify()` on a writer holds the read lock, so writers wait, and loads the index codes into RAM; it only sees WAL frames that have been flushed.
 - **Next:** step 2 (`checksums.bin`). Executor: me. It defines an on-disk format written in the checkpoint path, and touches the commit protocol and backward compatibility.
+
+### Step 2 — Block checksums + `scrub()` — ✅ done
+- **Executor:** me. It adds an on-disk format written inside the checkpoint path.
+- **Delivered:**
+  - New module `rust/src/checksum.rs` with the `UFC1` sidecar `gen_N/checksums.bin`: header, then per file its name, length and a CRC32 per 64 KiB block, then a trailing CRC32 over the whole sidecar. File names are restricted to the four covered files, so a damaged name cannot point outside the generation directory.
+  - Written by `save_gen_files` (checkpoint, `save`) and by persistent compaction, after all generation files and before `sync_dir` and the manifest rename. A committed generation therefore always has a complete sidecar.
+  - `verify()` adds a `checksums.bin` check and a `<file>#blocks` check per covered file, flags covered files that are present but missing from the sidecar, and reports `blocks_checked`.
+  - `VerifiedStore::scrub(cursor, max_bytes) -> ScrubProgress { gen_id, has_checksums, restarted, blocks_checked, bytes_checked, issues, next }`. Each call checks at least one block, and a cursor from an older generation restarts the scrub.
+  - Python `scrub()` plus the `ScrubProgress`, `ScrubIssue` and `ScrubCursor` stubs; README updated.
+- **Deviations from the plan:**
+  - CRC32 (IEEE, via the existing `crc32fast`, which uses the ARM CRC and x86 PCLMUL instructions) instead of CRC32C, to avoid a new dependency.
+  - The sidecar covers `store_state.json` and `payloads.bin` as well as the two vector files, so `scrub()` covers the whole generation.
+  - The sidecar is computed by reading the files back sequentially after writing them, rather than hashing inside each writer. That is simpler and leaves the writers untouched.
+- **Measured:** hashing 272 MB takes 15 ms (17.7 GB/s), against a 142 ms checkpoint for 100k × 768d with 200 B payloads on the M5, so about 10% overhead.
+- **Tests:**
+  - `rust/tests/component_store_checksums.rs` (8 tests): every single-bit flip in all four generation files is detected; vector bit rot that passes the structural check is caught and located (block 2, with its byte offset); scrubbing in one-block steps visits each block exactly once; zero and unlimited budgets; restart after checkpoint; compaction writes a sidecar; a past-end cursor; resized or missing files are reported while the rest is still scrubbed; generations without a sidecar stay unchecked until the next checkpoint; 9 kinds of damaged sidecar; a stray uncovered file; in-memory and never-checkpointed stores.
+  - One Python test.
+  - Rust tests pass 100/100, Python 128/128, clippy, mypy and fmt are clean, and new-code coverage was checked.
+- **Review notes:**
+  - Read-back hashing reads from the page cache, so it confirms what the OS holds rather than what physically reached the disk. Later `verify()` / `scrub()` runs are what catch media rot.
+  - `scrub()` does not re-check WAL frames; use `verify()` for that. WAL frames are already checked one by one whenever the WAL is replayed.
+- **Next:** step 3 (cursor pagination + vector export). Executor: me. It needs an exact-vector read path (`ExactStore`) in `store.rs` / `engine.rs` and has to stay sound across compaction.

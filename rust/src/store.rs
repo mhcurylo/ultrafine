@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::checksum;
 use crate::engine::{
     certify_topk_scores, padded_dim_for, validate_finite_f32, validate_finite_f64,
     SearchCertificate, StreamingPartition, StreamingTopK, VerifiedIndex, STREAM_BATCH_DOCS, S_REF,
@@ -209,6 +210,8 @@ pub struct VerifyReport {
     pub checks: Vec<FileCheck>,
     /// Payload frames whose length, CRC32 and JSON were re-checked.
     pub payload_frames_checked: usize,
+    /// 64 KiB blocks re-hashed against `checksums.bin`.
+    pub blocks_checked: usize,
     /// Intact WAL frames after the checkpoint.
     pub wal_frames: usize,
     /// The WAL ends in a torn frame (a crash artifact; truncated on the next writable open).
@@ -240,6 +243,116 @@ fn check_from_err(file: String, err: &UltrafineError) -> FileCheck {
     }
 }
 
+fn verify_block_checksums(gen_dir: &Path, prefix: &str, report: &mut VerifyReport) {
+    let sidecar = format!("{prefix}{}", checksum::CHECKSUMS_FILE);
+    let table = match checksum::read_checksums(gen_dir) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            report.checks.push(FileCheck {
+                file: sidecar,
+                status: CheckStatus::Unchecked,
+                detail: "generation predates block checksums; the next checkpoint writes them"
+                    .to_string(),
+            });
+            return;
+        }
+        Err(e) => {
+            report.checks.push(check_from_err(sidecar, &e));
+            return;
+        }
+    };
+    let total_blocks: usize = table.files.iter().map(|f| f.block_crcs.len()).sum();
+    report.checks.push(FileCheck {
+        file: sidecar,
+        status: CheckStatus::Ok,
+        detail: format!(
+            "{} files, {total_blocks} blocks of {} bytes",
+            table.files.len(),
+            table.block_bytes
+        ),
+    });
+    for name in checksum::COVERED_FILES {
+        if gen_dir.join(name).exists() && !table.files.iter().any(|f| f.name == name) {
+            report.checks.push(FileCheck {
+                file: format!("{prefix}{name}#blocks"),
+                status: CheckStatus::Corrupt,
+                detail: "file present but not covered by checksums.bin".to_string(),
+            });
+        }
+    }
+    for f in &table.files {
+        let file = format!("{prefix}{}#blocks", f.name);
+        let path = gen_dir.join(&f.name);
+        match checksum::check_blocks(&path, f, table.block_bytes, 0, usize::MAX) {
+            Err(e) => report.checks.push(check_from_err(file, &e)),
+            Ok(bc) => {
+                report.blocks_checked += bc.blocks_checked;
+                report.checks.push(if bc.bad_blocks.is_empty() {
+                    FileCheck {
+                        file,
+                        status: CheckStatus::Ok,
+                        detail: format!("{} blocks CRC32 verified", bc.blocks_checked),
+                    }
+                } else {
+                    let shown: Vec<String> = bc
+                        .bad_blocks
+                        .iter()
+                        .take(VERIFY_MAX_ERRORS)
+                        .map(|b| format!("{b} (byte {})", *b as u64 * table.block_bytes as u64))
+                        .collect();
+                    FileCheck {
+                        file,
+                        status: CheckStatus::Corrupt,
+                        detail: format!(
+                            "{} of {} blocks differ: {}",
+                            bc.bad_blocks.len(),
+                            bc.blocks_checked,
+                            shown.join(", ")
+                        ),
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Resume point for [`VerifiedStore::scrub`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScrubCursor {
+    /// Generation the cursor belongs to; a different active generation restarts the scrub.
+    pub gen_id: u64,
+    /// Index into the generation's checksummed files.
+    pub file: usize,
+    /// Next block of that file.
+    pub block: usize,
+}
+
+/// A damaged block or file found by [`VerifiedStore::scrub`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScrubIssue {
+    /// Path relative to the store directory.
+    pub file: String,
+    /// Damaged block index (`None` when the whole file is unreadable or has the wrong length).
+    pub block: Option<usize>,
+    pub detail: String,
+}
+
+/// Result of one budgeted [`VerifiedStore::scrub`] step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScrubProgress {
+    /// Generation scrubbed (`0` when nothing is checkpointed).
+    pub gen_id: u64,
+    /// `false` when the generation has no `checksums.bin` (nothing to scrub).
+    pub has_checksums: bool,
+    /// The passed cursor belonged to an older generation, so this step started over.
+    pub restarted: bool,
+    pub blocks_checked: usize,
+    pub bytes_checked: u64,
+    pub issues: Vec<ScrubIssue>,
+    /// Where to resume; `None` once the whole generation has been scrubbed.
+    pub next: Option<ScrubCursor>,
+}
+
 /// Read-only integrity scan of a store directory. Never writes, never repairs, and keeps
 /// going past failures so every damaged file is reported. The caller provides exclusion
 /// against concurrent checkpoints (a shared `.lock` or the store's own read guard).
@@ -255,6 +368,7 @@ fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
         gen_id: None,
         checks: Vec::new(),
         payload_frames_checked: 0,
+        blocks_checked: 0,
         wal_frames: 0,
         wal_torn_tail: false,
     };
@@ -354,7 +468,7 @@ fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                 }
             }
 
-            // Vector index: header, layout sizes and slot count (UFV3 carries no checksum).
+            // Vector index: header, layout sizes and slot count (bytes are covered by checksums.bin).
             let index_file = format!("{prefix}index.ufv");
             if state.dim.is_some() && state_dir.join("index.ufv").exists() {
                 match VerifiedIndex::load(&state_dir, true) {
@@ -371,7 +485,7 @@ fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                         file: index_file,
                         status: CheckStatus::Ok,
                         detail: format!(
-                            "{} docs; header and layout sizes verified (vector data has no checksum)",
+                            "{} docs; header and layout sizes verified (vector bytes: see #blocks)",
                             idx.len()
                         ),
                     }),
@@ -384,6 +498,11 @@ fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                 });
             }
         }
+    }
+
+    // Block checksums: every byte of every generation file, including UFV3 vector data.
+    if manifest.is_some() {
+        verify_block_checksums(&state_dir, &prefix, &mut report);
     }
 
     // WAL tail: header, every frame's CRC32, sequence monotonicity and op decoding.
@@ -681,6 +800,7 @@ impl StoreInner {
             &self.tombstones,
             &indexed_fields,
         )?;
+        checksum::write_checksums(gen_dir)?;
         sync_dir(gen_dir)?;
         Ok(spans)
     }
@@ -929,6 +1049,7 @@ impl StoreInner {
                 &new_tombstones,
                 &indexed_fields,
             )?;
+            checksum::write_checksums(&gen_dir)?;
             sync_dir(&gen_dir)?;
 
             let wal_name = wal_file_name(next_gen);
@@ -2705,7 +2826,8 @@ impl VerifiedStore {
 
     /// Offline integrity scan of this store's persisted directory: manifest, `store_state.json`,
     /// every `payloads.bin` frame (length, CRC32, JSON), `index.ufv` / `exact_i16.bin` header
-    /// and layout sizes, and every WAL frame (CRC32, sequence, op decoding). Read-only: nothing
+    /// and layout sizes, every 64 KiB block of every generation file against `checksums.bin`
+    /// (see [`crate::checksum`]), and every WAL frame (CRC32, sequence, op decoding). Read-only: nothing
     /// is repaired. Holds the store's read lock for the duration, so writers wait.
     ///
     /// Only what is on disk is checked: WAL frames still buffered under
@@ -2735,6 +2857,99 @@ impl VerifiedStore {
             None
         };
         verify_dir_unlocked(dir)
+    }
+
+    /// Re-hash up to `max_bytes` (at least one block) of the active generation against its
+    /// `checksums.bin`, starting at `cursor` (`None` = from the beginning), and return where to
+    /// resume. Call repeatedly until `next` is `None` to scrub a whole generation in small,
+    /// bounded steps; each step holds the store's read lock only for its own budget. Works on
+    /// writable and read-only stores. A cursor from an older generation restarts the scrub
+    /// (`restarted = true`), since a checkpoint replaced every file.
+    ///
+    /// # Errors
+    /// [`UltrafineError::InvalidParameter`] for an in-memory store; `CorruptIndex` when
+    /// `checksums.bin` itself is damaged (see [`Self::verify`] for a full report).
+    pub fn scrub(&self, cursor: Option<ScrubCursor>, max_bytes: u64) -> Result<ScrubProgress> {
+        let guard = self.inner.read().expect("store lock poisoned");
+        let Some(dir) = guard.persist_dir.clone() else {
+            return Err(UltrafineError::InvalidParameter(
+                "scrub() requires a persisted store".to_string(),
+            ));
+        };
+        let gen_id = guard.gen_id;
+        let mut progress = ScrubProgress {
+            gen_id,
+            has_checksums: false,
+            restarted: false,
+            blocks_checked: 0,
+            bytes_checked: 0,
+            issues: Vec::new(),
+            next: None,
+        };
+        if gen_id == 0 {
+            return Ok(progress);
+        }
+        let gen = gen_dir_name(gen_id);
+        let gen_dir = dir.join(&gen);
+        let Some(table) = checksum::read_checksums(&gen_dir)? else {
+            return Ok(progress);
+        };
+        progress.has_checksums = true;
+        let (mut file_idx, mut block) = match cursor {
+            Some(c) if c.gen_id == gen_id => (c.file, c.block),
+            Some(_) => {
+                progress.restarted = true;
+                (0, 0)
+            }
+            None => (0, 0),
+        };
+        let bs = table.block_bytes;
+        let mut budget = usize::try_from(max_bytes / bs as u64)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        while let Some(f) = table.files.get(file_idx) {
+            if budget == 0 {
+                progress.next = Some(ScrubCursor {
+                    gen_id,
+                    file: file_idx,
+                    block,
+                });
+                break;
+            }
+            let file = format!("{gen}/{}", f.name);
+            match checksum::check_blocks(&gen_dir.join(&f.name), f, bs, block, budget) {
+                Err(e) => {
+                    progress.issues.push(ScrubIssue {
+                        file,
+                        block: None,
+                        detail: e.to_string(),
+                    });
+                    file_idx += 1;
+                    block = 0;
+                }
+                Ok(bc) => {
+                    budget -= bc.blocks_checked;
+                    progress.blocks_checked += bc.blocks_checked;
+                    progress.bytes_checked += bc.bytes_checked;
+                    for b in bc.bad_blocks {
+                        progress.issues.push(ScrubIssue {
+                            file: file.clone(),
+                            block: Some(b),
+                            detail: format!(
+                                "CRC32 mismatch in block {b} (byte {})",
+                                b as u64 * bs as u64
+                            ),
+                        });
+                    }
+                    block += bc.blocks_checked;
+                    if block >= f.block_crcs.len() {
+                        file_idx += 1;
+                        block = 0;
+                    }
+                }
+            }
+        }
+        Ok(progress)
     }
 
     /// Detailed runtime observability metrics, storage sizes, and cumulative search telemetry.

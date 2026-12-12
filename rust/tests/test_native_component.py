@@ -571,3 +571,41 @@ def test_store_verify_reports_and_strict_reads_raise(tmp_path: Path) -> None:
             reopened.list()
         with pytest.raises(CorruptIndexError):
             reopened.get_many(["a", "b", "c", "d"])
+
+
+def test_store_scrub_resumes_and_locates_bit_rot(tmp_path: Path) -> None:
+    with pytest.raises(UltrafineValueError):
+        VerifiedStore(dim=8).scrub()
+
+    store_dir = tmp_path / "scrub_store"
+    vecs = np.random.default_rng(5).standard_normal((1200, 64)).astype(np.float32)
+    with VerifiedStore.open_or_create("kb", str(store_dir), dim=64) as store:
+        store.upsert(vecs)
+        store.checkpoint()
+        gen_id = store.verify()["gen_id"]
+    exact = store_dir / f"gen_{gen_id:06d}" / "exact_i16.bin"
+    raw = bytearray(exact.read_bytes())
+    raw[2 * 65536 + 7] ^= 1
+    exact.write_bytes(bytes(raw))
+
+    report = VerifiedStore.verify_dir(str(store_dir))
+    assert not report["ok"] and report["blocks_checked"] > 3
+    [blocks] = [c for c in report["checks"] if c["file"].endswith("exact_i16.bin#blocks")]
+    assert blocks["status"] == "corrupt"
+
+    with VerifiedStore.open_readonly(str(store_dir)) as reader:
+        cursor = None
+        issues = []
+        steps = 0
+        while True:
+            progress = reader.scrub(cursor, max_bytes=65536)
+            assert progress["has_checksums"] and not progress["restarted"]
+            issues += progress["issues"]
+            steps += 1
+            cursor = progress["next"]
+            if cursor is None:
+                break
+        assert steps > 3
+        assert [(i["file"].split("/")[-1], i["block"]) for i in issues] == [("exact_i16.bin", 2)]
+        stale = reader.scrub((gen_id + 7, 0, 0))
+        assert stale["restarted"] and stale["next"] is None

@@ -20,7 +20,7 @@ use crate::error::UltrafineError;
 use crate::filter::FilterExpr;
 use crate::meta_index::FieldIndexType;
 use crate::store::{
-    CheckStatus, Metric, SearchOptions, StoreSearchHit, UpsertRecord, UpsertRecordF64,
+    CheckStatus, Metric, ScrubCursor, SearchOptions, StoreSearchHit, UpsertRecord, UpsertRecordF64,
     VerifiedStore as RustStore, VerifyReport,
 };
 use crate::wal::{FsyncPolicy, StoreConfig, DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
@@ -141,6 +141,7 @@ fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResult<PyObject>
     d.set_item("format_version", rep.format_version)?;
     d.set_item("gen_id", rep.gen_id)?;
     d.set_item("payload_frames_checked", rep.payload_frames_checked)?;
+    d.set_item("blocks_checked", rep.blocks_checked)?;
     d.set_item("wal_frames", rep.wal_frames)?;
     d.set_item("wal_torn_tail", rep.wal_torn_tail)?;
     let checks = PyList::empty(py);
@@ -1284,6 +1285,40 @@ impl PyVerifiedStore {
             .allow_threads_checked(|| self.inner.verify())
             .map_err(to_py_err)?;
         verify_report_to_py(py, &rep)
+    }
+
+    #[pyo3(signature = (cursor=None, max_bytes=64 * 1024 * 1024))]
+    fn scrub(
+        &self,
+        py: Python<'_>,
+        cursor: Option<(u64, usize, usize)>,
+        max_bytes: u64,
+    ) -> PyResult<PyObject> {
+        let cursor = cursor.map(|(gen_id, file, block)| ScrubCursor {
+            gen_id,
+            file,
+            block,
+        });
+        let p = py
+            .allow_threads_checked(|| self.inner.scrub(cursor, max_bytes))
+            .map_err(to_py_err)?;
+        let d = PyDict::new(py);
+        d.set_item("gen_id", p.gen_id)?;
+        d.set_item("has_checksums", p.has_checksums)?;
+        d.set_item("restarted", p.restarted)?;
+        d.set_item("blocks_checked", p.blocks_checked)?;
+        d.set_item("bytes_checked", p.bytes_checked)?;
+        let issues = PyList::empty(py);
+        for i in &p.issues {
+            let id = PyDict::new(py);
+            id.set_item("file", &i.file)?;
+            id.set_item("block", i.block)?;
+            id.set_item("detail", &i.detail)?;
+            issues.append(id)?;
+        }
+        d.set_item("issues", issues)?;
+        d.set_item("next", p.next.map(|c| (c.gen_id, c.file, c.block)))?;
+        Ok(d.into_any().unbind())
     }
 
     #[staticmethod]
