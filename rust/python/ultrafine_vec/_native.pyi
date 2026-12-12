@@ -424,7 +424,11 @@ class VerifiedStore:
         ordered: bool = True,
         parallel: bool = True,
     ) -> list[tuple[list[SearchHit], SearchCertificate]]:
-        """Run `search` for each row of `queries`."""
+        """`search` for each row of `queries`, with one shared scan.
+
+        The filter is resolved once per batch (one TTL snapshot). Cosine stores score up to 8
+        queries per read of each code tile. Every row equals `search` on that query.
+        """
     def search_mmr(
         self,
         query: ArrayLike,

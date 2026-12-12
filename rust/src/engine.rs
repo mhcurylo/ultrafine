@@ -2004,6 +2004,19 @@ impl VerifiedIndex {
         self.search_indexed_i16(q_padded, allowed_ids, k, ordered, parallel)
     }
 
+    /// Batched [`Self::search_padded_i16_unchecked`]: one shared scan for every padded query.
+    pub(crate) fn search_batch_padded_i16_unchecked(
+        &self,
+        queries: &[Vec<i16>],
+        allowed_ids: Option<&[usize]>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> Vec<SearchResult> {
+        debug_assert!(queries.iter().all(|q| q.len() == self.padded_dim));
+        self.search_batch_indexed_i16(queries, allowed_ids, k, ordered, parallel)
+    }
+
     /// Certified 100%-exact Top-k search from an `f32` query vector.
     pub fn search_f32(
         &self,

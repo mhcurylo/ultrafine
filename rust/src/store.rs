@@ -1334,12 +1334,36 @@ impl StoreInner {
         q_norm: f64,
         opts: &SearchOptions,
     ) -> Result<StoreSearchResult> {
+        let slots = self.candidate_slots(opts)?;
+        self.search_padded_in(q_padded, q_norm, opts, slots.as_deref(), None)
+    }
+
+    /// First raw fetch size: with `dedup_by_doc_id` / `score_threshold` we may need > k slots.
+    fn initial_fetch(opts: &SearchOptions, total_candidates: usize) -> usize {
+        if opts.dedup_by_doc_id || opts.score_threshold.is_some() {
+            (opts.k.saturating_mul(4))
+                .min(total_candidates)
+                .max(opts.k.min(total_candidates))
+        } else {
+            opts.k.min(total_candidates)
+        }
+    }
+
+    /// [`Self::search_padded`] over pre-resolved candidate `slots`. `first`, when given, is the
+    /// `run_metric_topk` result for [`Self::initial_fetch`] (computed by a shared batch scan).
+    fn search_padded_in(
+        &self,
+        q_padded: &[i16],
+        q_norm: f64,
+        opts: &SearchOptions,
+        slots: Option<&[usize]>,
+        mut first: Option<(Vec<RankedHit>, SearchCertificate)>,
+    ) -> Result<StoreSearchResult> {
         let index = self
             .index
             .as_ref()
             .expect("index initialized when dim is set");
-        let slots = self.candidate_slots(opts)?;
-        let total_candidates = slots.as_deref().map_or(index.len(), <[usize]>::len);
+        let total_candidates = slots.map_or(index.len(), <[usize]>::len);
         if total_candidates == 0 || opts.k == 0 {
             return Ok(StoreSearchResult {
                 hits: Vec::new(),
@@ -1347,25 +1371,20 @@ impl StoreInner {
             });
         }
 
-        // If deduplicating by doc_id or filtering by score_threshold, we may need > k raw slots.
-        let mut target_fetch = if opts.dedup_by_doc_id || opts.score_threshold.is_some() {
-            (opts.k.saturating_mul(4))
-                .min(total_candidates)
-                .max(opts.k.min(total_candidates))
-        } else {
-            opts.k.min(total_candidates)
-        };
+        let mut target_fetch = Self::initial_fetch(opts, total_candidates);
 
         loop {
-            let (raw_hits, cert) = self.run_metric_topk(
-                index,
-                q_padded,
-                q_norm,
-                slots.as_deref(),
-                target_fetch,
-                opts.ordered,
-                opts.parallel,
-            );
+            let (raw_hits, cert) = first.take().unwrap_or_else(|| {
+                self.run_metric_topk(
+                    index,
+                    q_padded,
+                    q_norm,
+                    slots,
+                    target_fetch,
+                    opts.ordered,
+                    opts.parallel,
+                )
+            });
 
             let lowest_below_thresh = opts.score_threshold.is_some_and(|t| {
                 raw_hits.last().is_some_and(|h| {
@@ -1414,6 +1433,80 @@ impl StoreInner {
         }
     }
 
+    /// Map an engine cosine result onto store hits (ids, clamped scores).
+    fn cosine_hits(
+        &self,
+        q_norm: f64,
+        res: crate::SearchResult,
+    ) -> (Vec<RankedHit>, SearchCertificate) {
+        let mut hits = Vec::with_capacity(res.indices.len());
+        for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {
+            let cos = if q_norm == 0.0 || self.doc_norms[slot] == 0.0 {
+                0.0
+            } else {
+                (raw_sc as f64).clamp(-1.0, 1.0)
+            };
+            hits.push(RankedHit {
+                slot,
+                id: self.slot_to_id[slot].clone().unwrap_or_default(),
+                doc_id: self.slot_to_doc_id[slot].clone(),
+                score: cos.clamp(0.0, 1.0),
+                raw_score: cos,
+            });
+        }
+        (hits, res.cert)
+    }
+
+    /// Batch [`Self::search_padded`]: candidate slots are resolved once (one filter / TTL
+    /// snapshot for the whole batch) and, for cosine, the first fetch of every query comes from
+    /// one shared engine batch scan. Each result is identical to `search_padded` on that query.
+    fn search_batch_padded(
+        &self,
+        queries: &[Vec<i16>],
+        q_norms: &[f64],
+        opts: &SearchOptions,
+    ) -> Result<Vec<StoreSearchResult>> {
+        debug_assert_eq!(queries.len(), q_norms.len());
+        let index = self
+            .index
+            .as_ref()
+            .expect("index initialized when dim is set");
+        let slots = self.candidate_slots(opts)?;
+        let slots = slots.as_deref();
+        let total_candidates = slots.map_or(index.len(), <[usize]>::len);
+        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> = if self.metric
+            == Metric::Cosine
+            && queries.len() > 1
+            && total_candidates > 0
+            && opts.k > 0
+        {
+            index
+                .search_batch_padded_i16_unchecked(
+                    queries,
+                    slots,
+                    Self::initial_fetch(opts, total_candidates),
+                    opts.ordered,
+                    opts.parallel,
+                )
+                .into_iter()
+                .zip(q_norms)
+                .map(|(res, &q_norm)| Some(self.cosine_hits(q_norm, res)))
+                .collect()
+        } else {
+            std::iter::repeat_with(|| None)
+                .take(queries.len())
+                .collect()
+        };
+        queries
+            .iter()
+            .zip(q_norms)
+            .zip(firsts.iter_mut())
+            .map(|((q, &q_norm), first)| {
+                self.search_padded_in(q, q_norm, opts, slots, first.take())
+            })
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run_metric_topk(
         &self,
@@ -1428,22 +1521,7 @@ impl StoreInner {
         let inv_s_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
         if self.metric == Metric::Cosine {
             let res = index.search_padded_i16_unchecked(q_padded, slots, k, ordered, parallel);
-            let mut hits = Vec::with_capacity(res.indices.len());
-            for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {
-                let cos = if q_norm == 0.0 || self.doc_norms[slot] == 0.0 {
-                    0.0
-                } else {
-                    (raw_sc as f64).clamp(-1.0, 1.0)
-                };
-                hits.push(RankedHit {
-                    slot,
-                    id: self.slot_to_id[slot].clone().unwrap_or_default(),
-                    doc_id: self.slot_to_doc_id[slot].clone(),
-                    score: cos.clamp(0.0, 1.0),
-                    raw_score: cos,
-                });
-            }
-            return (hits, res.cert);
+            return self.cosine_hits(q_norm, res);
         }
 
         // Dot or L2: compute tracked intervals using VerifiedIndex + StreamingTopK!
@@ -3304,18 +3382,23 @@ impl VerifiedStore {
             return Ok(out);
         };
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
-        let mut results = Vec::with_capacity(queries.len());
-        for q in queries {
-            if q.len() != dim {
-                return Err(UltrafineError::DimMismatch {
-                    expected: dim,
-                    got: q.len(),
-                });
-            }
-            let (q_padded, q_norm) = prepare_unit_f32_padded(q, padded_dim)?;
-            let res = guard.search_padded(&q_padded, q_norm, opts)?;
+        let (padded, q_norms): (Vec<Vec<i16>>, Vec<f64>) = queries
+            .iter()
+            .map(|q| {
+                if q.len() != dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: dim,
+                        got: q.len(),
+                    });
+                }
+                prepare_unit_f32_padded(q, padded_dim)
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .unzip();
+        let results = guard.search_batch_padded(&padded, &q_norms, opts)?;
+        for res in &results {
             self.telemetry.record(&res.cert);
-            results.push(res);
         }
         Ok(results)
     }

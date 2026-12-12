@@ -776,3 +776,79 @@ fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
     assert_ne!(assigned[0], assigned[1]);
     assert!(assigned.iter().all(|id| f64_store.get(id).is_some()));
 }
+
+/// Step 7 (store level): `search_batch` must equal a loop of `search` (hits, payloads, scores
+/// and certificates) for every metric and option mix, including tombstones and refetch loops.
+#[test]
+fn store_search_batch_matches_single_query_search() {
+    let dim = 48;
+    let n = 2500;
+    for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+        let store = VerifiedStore::new("batch", Some(dim), metric, None, false, false).unwrap();
+        let records = (0..n)
+            .map(|i| UpsertRecord {
+                id: Some(format!("id{i}")),
+                doc_id: Some(format!("doc{}", i / 3)),
+                vector: make_vec(dim, i as u64 + 1, 1.0 + (i % 5) as f32),
+                payload: json!({"g": i % 4}),
+            })
+            .collect();
+        store.upsert(records).unwrap();
+        let dead: Vec<String> = (0..n).step_by(7).map(|i| format!("id{i}")).collect();
+        store.delete(&dead).unwrap();
+
+        let queries: Vec<Vec<f32>> = (0..9).map(|i| make_vec(dim, 9000 + i, 1.0)).collect();
+        let filter = FilterExpr::Eq {
+            key: "g".into(),
+            value: json!(1),
+        };
+        let option_sets = [
+            SearchOptions {
+                k: 10,
+                ..Default::default()
+            },
+            SearchOptions {
+                k: 5,
+                filter: Some(filter.clone()),
+                ..Default::default()
+            },
+            SearchOptions {
+                k: 8,
+                dedup_by_doc_id: true,
+                ordered: true,
+                ..Default::default()
+            },
+            SearchOptions {
+                k: 20,
+                score_threshold: Some(0.1),
+                ordered: true,
+                parallel: true,
+                ..Default::default()
+            },
+            SearchOptions {
+                k: 4,
+                allowed_ids: Some((0..200).map(|i| format!("id{i}")).collect()),
+                ..Default::default()
+            },
+            SearchOptions {
+                k: 0,
+                ..Default::default()
+            },
+        ];
+        for opts in &option_sets {
+            for qs in [&queries[..1], &queries[..]] {
+                let batch = store.search_batch(qs, opts).unwrap();
+                assert_eq!(batch.len(), qs.len());
+                for (q, got) in qs.iter().zip(&batch) {
+                    let want = store.search(q, opts).unwrap();
+                    assert_eq!(got.hits, want.hits, "{metric:?} {opts:?}");
+                    assert_eq!(got.cert, want.cert, "{metric:?} {opts:?}");
+                }
+            }
+        }
+        // A bad query anywhere in the batch fails the whole batch.
+        let mut bad = queries.clone();
+        bad[3] = vec![0.0; dim - 1];
+        assert!(store.search_batch(&bad, &option_sets[0]).is_err());
+    }
+}

@@ -8,14 +8,20 @@ Reuses the mmap-backed indexes in `bench/cache/passsplit/<name>/` (built by
 `--filter F [F ...]` instead benchmarks `search_batch_filtered` against a loop of
 `search_filtered`, with a seeded uniform-random sorted `allowed_ids` keeping fraction F of docs.
 
+`--store` runs the same comparison one level up, on an in-memory cosine `VerifiedStore` (hits,
+payloads and certificates must match): unfiltered, and with `--filter F` a payload filter
+(`{"op": "eq", "key": "g", "value": 0}` over `g = i % round(1 / F)`).
+
 Usage (repo root):
   .venv-test/bin/python bench/bench_batch.py arxiv768_100k dbpedia1536_100k arxiv768_1m
   .venv-test/bin/python bench/bench_batch.py arxiv768_100k --filter 0.5 0.1 0.01
+  .venv-test/bin/python bench/bench_batch.py arxiv768_100k --store --filter 1 0.1 0.01
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -26,7 +32,7 @@ _threads = sys.argv[sys.argv.index("--threads") + 1] if "--threads" in sys.argv 
 os.environ["RAYON_NUM_THREADS"] = _threads
 
 sys.path.insert(0, os.path.dirname(__file__))
-from bench_pass_split import open_index  # noqa: E402
+from bench_pass_split import CACHE, open_index  # noqa: E402
 
 BATCHES = (1, 4, 8, 32, 100)
 
@@ -55,6 +61,54 @@ def batched(
     return time.perf_counter() - t0, ids
 
 
+def store_run(store, Q: np.ndarray, k: int, parallel: bool, bq: int, filt: str | None):
+    t0 = time.perf_counter()
+    if bq == 0:
+        out = [store.search(q, k=k, filter_json=filt, parallel=parallel) for q in Q]
+    else:
+        out = []
+        for i in range(0, len(Q), bq):
+            out += store.search_batch(Q[i : i + bq], k=k, filter_json=filt, parallel=parallel)
+    return time.perf_counter() - t0, out
+
+
+def same(a, b) -> bool:
+    return all(
+        ha == hb
+        and ca.exact_reads_performed == cb.exact_reads_performed
+        and (ca.tau, ca.sigma, ca.sure_winners_count, ca.pruned_count) == (cb.tau, cb.sigma, cb.sure_winners_count, cb.pruned_count)
+        for (ha, ca), (hb, cb) in zip(a, b, strict=True)
+    )
+
+
+def main_store(a) -> None:
+    from ultrafine_vec import VerifiedStore
+
+    for name in a.names:
+        z = np.load(CACHE / f"{name}.npz")
+        D = np.ascontiguousarray(z["D_fp32"], dtype=np.float32)
+        Q = np.ascontiguousarray(np.resize(z["Q_fp32"], (a.queries, D.shape[1])), dtype=np.float32)
+        for frac in a.filter or [1.0]:
+            mod = max(1, round(1 / frac))
+            store = VerifiedStore.in_memory(dim=D.shape[1])
+            step = 50_000
+            for i in range(0, len(D), step):
+                store.upsert(D[i : i + step], payloads=[{"g": j % mod} for j in range(i, min(i + step, len(D)))])
+            filt = None if mod == 1 else json.dumps({"op": "eq", "key": "g", "value": 0})
+            print(f"{name} store: n={len(D)} d={D.shape[1]} queries={a.queries} filter=1/{mod}", flush=True)
+            for parallel, label in ((False, "1T"), (True, f"{a.threads}T")):
+                store_run(store, Q[:20], a.k, parallel, 0, filt)  # warm
+                t_s, res_s = store_run(store, Q, a.k, parallel, 0, filt)
+                line = f"  {label:>3} single {a.queries / t_s:7.1f} QPS |"
+                for bq in BATCHES:
+                    t_b, res_b = store_run(store, Q, a.k, parallel, bq, filt)
+                    assert same(res_s, res_b), f"{name} Q={bq}: store batch differs"
+                    line += f" Q={bq} {a.queries / t_b:7.1f} ({t_s / t_b:4.2f}x)"
+                print(line, flush=True)
+            print("  hits, payloads and certificates identical to single-query search", flush=True)
+            del store
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("names", nargs="+")
@@ -62,7 +116,11 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=5)
     ap.add_argument("-k", type=int, default=10)
     ap.add_argument("--filter", type=float, nargs="+", default=None, metavar="F")
+    ap.add_argument("--store", action="store_true")
     a = ap.parse_args()
+    if a.store:
+        main_store(a)
+        return
     for name in a.names:
         idx, Q = open_index(name)
         n = a.queries
