@@ -1,0 +1,74 @@
+# divan microbench, CI x86_64 (GitHub ubuntu-latest, 2 vCPU), green run on commit 10942a3
+# (`cargo bench -p ultrafine-vec --bench microbench`). Runner CPU model: see that run's
+# "x86_64 Runner CPU Info" summary (pool mixes AMD EPYC 7763 AVX2-only and Intel Xeon 6 AVX-512).
+# Baseline for any change to the SIMD / dispatch / scan paths: compare medians, same CPU model only.
+
+microbench                                        fastest       │ slowest       │ median        │ mean          │ samples │ iters
+├─ 1_simd_kernels                                               │               │               │               │         │
+│  ├─ dot_i16_i16_ref_scalar                                    │               │               │               │         │
+│  │  ├─ 384                                      128.6 ns      │ 133 ns        │ 130.5 ns      │ 130.3 ns      │ 100     │ 1600
+│  │  ├─ 768                                      270 ns        │ 380.1 ns      │ 285.1 ns      │ 304.5 ns      │ 100     │ 800
+│  │  ╰─ 1536                                     538.1 ns      │ 2.911 µs      │ 547.9 ns      │ 599.7 ns      │ 100     │ 400
+│  ├─ dot_i16_i16_simd                                          │               │               │               │         │
+│  │  ├─ 384                                      49.69 ns      │ 11.36 µs      │ 59.69 ns      │ 175.3 ns      │ 100     │ 100
+│  │  ├─ 768                                      56 ns         │ 93.56 ns      │ 72.91 ns      │ 70.97 ns      │ 100     │ 3200
+│  │  ╰─ 1536                                     117.9 ns      │ 185.5 ns      │ 167.4 ns      │ 161.3 ns      │ 100     │ 1600
+│  ├─ dot_i16_u8_32_ref_scalar                    3.018 ns      │ 4.057 ns      │ 3.096 ns      │ 3.214 ns      │ 100     │ 51200
+│  ├─ dot_i16_u8_32_simd                          3.076 ns      │ 3.977 ns      │ 3.135 ns      │ 3.243 ns      │ 100     │ 51200
+│  ├─ score_doc_blocks_ref_scalar                               │               │               │               │         │
+│  │  ├─ 384                                      42.25 ns      │ 55.08 ns      │ 43.5 ns       │ 46.31 ns      │ 100     │ 6400
+│  │  ├─ 768                                      76.97 ns      │ 417.8 ns      │ 79.5 ns       │ 84.89 ns      │ 100     │ 3200
+│  │  ╰─ 1536                                     158.6 ns      │ 196.1 ns      │ 161.8 ns      │ 165 ns        │ 100     │ 1600
+│  ├─ score_doc_blocks_simd                                     │               │               │               │         │
+│  │  ├─ 384                                      15.49 ns      │ 20.74 ns      │ 16.35 ns      │ 17.53 ns      │ 100     │ 12800
+│  │  ├─ 768                                      25.2 ns       │ 30.67 ns      │ 25.67 ns      │ 26.16 ns      │ 100     │ 12800
+│  │  ╰─ 1536                                     43.35 ns      │ 124.2 ns      │ 44.06 ns      │ 45.67 ns      │ 100     │ 6400
+│  ├─ score_tile_sdot_ref_scalar                                │               │               │               │         │
+│  │  ├─ 384                                      3.123 µs      │ 4.766 µs      │ 3.164 µs      │ 3.428 µs      │ 100     │ 100
+│  │  ├─ 768                                      5.427 µs      │ 16.36 µs      │ 6.268 µs      │ 6.247 µs      │ 100     │ 100
+│  │  ╰─ 1536                                     10.88 µs      │ 23.26 µs      │ 10.97 µs      │ 11.73 µs      │ 100     │ 100
+│  ╰─ score_tile_sdot_simd                                      │               │               │               │         │
+│     ├─ 384                                      82.63 ns      │ 483.8 ns      │ 87.78 ns      │ 96.8 ns       │ 100     │ 3200
+│     ├─ 768                                      164.8 ns      │ 222.5 ns      │ 175.5 ns      │ 179.4 ns      │ 100     │ 1600
+│     ╰─ 1536                                     320.1 ns      │ 414 ns        │ 328.9 ns      │ 339.6 ns      │ 100     │ 800
+├─ 2_trichotomy                                                 │               │               │               │         │
+│  ├─ certify_topk_k10                                          │               │               │               │         │
+│  │  ├─ 5000                                     12.72 µs      │ 33.43 µs      │ 12.94 µs      │ 13.23 µs      │ 100     │ 100
+│  │  ╰─ 100000                                   201.7 µs      │ 429.2 µs      │ 220 µs        │ 238.7 µs      │ 100     │ 100
+│  ╰─ partition_with_thresholds_k10                             │               │               │               │         │
+│     ├─ 5000                                     5.958 µs      │ 6.499 µs      │ 6.008 µs      │ 6.033 µs      │ 100     │ 100
+│     ╰─ 100000                                   110 µs        │ 127.1 µs      │ 111 µs        │ 112.1 µs      │ 100     │ 100
+├─ 3_mmap_exact_rescore                                         │               │               │               │         │
+│  ├─ memory_13docs_exact                                       │               │               │               │         │
+│  │  ├─ 384                                      460.6 ns      │ 2.342 µs      │ 590.6 ns      │ 607.3 ns      │ 100     │ 100
+│  │  ├─ 768                                      635.6 ns      │ 1.306 µs      │ 645.6 ns      │ 704.8 ns      │ 100     │ 200
+│  │  ╰─ 1536                                     1.201 µs      │ 3.294 µs      │ 1.231 µs      │ 1.364 µs      │ 100     │ 100
+│  ├─ mmap_1doc_zero_copy                                       │               │               │               │         │
+│  │  ├─ 384                                      69.69 ns      │ 12.35 µs      │ 79.69 ns      │ 202.9 ns      │ 100     │ 100
+│  │  ├─ 768                                      119.6 ns      │ 7.54 µs       │ 129.6 ns      │ 206.1 ns      │ 100     │ 100
+│  │  ╰─ 1536                                     169.6 ns      │ 7.751 µs      │ 179.6 ns      │ 261.6 ns      │ 100     │ 100
+│  ╰─ mmap_13docs_zero_copy                                     │               │               │               │         │
+│     ├─ 384                                      359.6 ns      │ 6.819 µs      │ 369.6 ns      │ 433.3 ns      │ 100     │ 100
+│     ├─ 768                                      639.6 ns      │ 14.92 µs      │ 650.6 ns      │ 888.4 ns      │ 100     │ 100
+│     ╰─ 1536                                     1.18 µs       │ 15.12 µs      │ 1.2 µs        │ 1.344 µs      │ 100     │ 100
+├─ 4_meta_index_filter                                          │               │               │               │         │
+│  ├─ filtered_search_10k_roaring_btreemap        15.21 µs      │ 48.25 µs      │ 15.46 µs      │ 16.22 µs      │ 100     │ 100
+│  ╰─ filtered_search_10k_unindexed_disk_payload  7.526 ms      │ 8.373 ms      │ 7.681 ms      │ 7.693 ms      │ 100     │ 100
+╰─ 5_wal_durability                                             │               │               │               │         │
+   ├─ append_1op_policy_batched64                 6.286 µs      │ 87.56 µs      │ 7.011 µs      │ 14.33 µs      │ 100     │ 6400
+   ├─ append_1op_policy_every_op                  186.8 µs      │ 334.5 µs      │ 208 µs        │ 220.9 µs      │ 100     │ 100
+   ├─ append_1op_policy_none                      2.105 µs      │ 6.888 µs      │ 2.265 µs      │ 2.392 µs      │ 100     │ 1600
+   ├─ append_batch64_policy_every_op              290.2 µs      │ 6.95 ms       │ 323.4 µs      │ 876.3 µs      │ 100     │ 100
+   ├─ append_batch64_policy_none                  46.41 µs      │ 57.08 µs      │ 49.2 µs       │ 49.73 µs      │ 100     │ 400
+   ├─ replay_wal_clean                                          │               │               │               │         │
+   │  ├─ 1000                                     183.1 µs      │ 308 µs        │ 186 µs        │ 192.2 µs      │ 100     │ 100
+   │  ╰─ 4096                                     751 µs        │ 1.233 ms      │ 785 µs        │ 797.8 µs      │ 100     │ 100
+   ├─ replay_wal_torn_tail_1000                   600.5 µs      │ 9.44 ms       │ 9.202 ms      │ 8.663 ms      │ 50      │ 50
+   ├─ store_10k_checkpoint_full                   91.6 ms       │ 111.3 ms      │ 98.99 ms      │ 99.04 ms      │ 30      │ 30
+   ├─ store_10k_upsert_1op_wal_every_op           183.9 µs      │ 487.1 µs      │ 207.7 µs      │ 222.8 µs      │ 100     │ 100
+   ├─ store_10k_upsert_1op_wal_none               5.363 µs      │ 18.09 µs      │ 5.516 µs      │ 5.738 µs      │ 100     │ 1600
+   ├─ store_load_10k_ckpt_plus_1000_wal           21.04 ms      │ 21.84 ms      │ 21.34 ms      │ 21.37 ms      │ 30      │ 30
+   ╰─ wal_append_none_by_dim                                    │               │               │               │         │
+      ├─ 384                                      2.06 µs       │ 4.083 µs      │ 2.214 µs      │ 2.354 µs      │ 100     │ 1600
+      ├─ 768                                      3.138 µs      │ 5.472 µs      │ 3.369 µs      │ 3.432 µs      │ 100     │ 1600
+      ╰─ 1536                                     5.263 µs      │ 7.063 µs      │ 5.635 µs      │ 5.745 µs      │ 100     │ 1600
