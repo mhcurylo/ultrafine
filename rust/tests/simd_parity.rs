@@ -498,3 +498,61 @@ fn tracked_kernels_reject_out_of_bounds_inputs_on_every_tier() {
         assert!(r.is_err(), "{tier:?}: out-of-range filtered id accepted");
     }
 }
+
+/// The filtered gather kernel equals the scalar tier on every tier (NEON with and without
+/// SDOT, AVX2 / AVX-512): random codes and query, scattered and repeated ids, a sub-range
+/// (`base`, `count`) of the id list.
+#[test]
+fn filtered_tracked_matches_scalar_on_every_tier() {
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (s >> 33) as u32
+    };
+    let n_blocks = 3;
+    let n_tiles = 4;
+    let n_docs = n_tiles * TILE_DOCS;
+    let codes: Vec<i8> = (0..n_tiles * n_blocks * TILE_BLOCK_BYTES)
+        .map(|_| next() as i8)
+        .collect();
+    let zps: Vec<i16> = (0..n_tiles * n_blocks * TILE_DOCS)
+        .map(|_| (next() % 2001) as i16 - 1000)
+        .collect();
+    let steps: Vec<u16> = (0..n_tiles * n_blocks * TILE_DOCS)
+        .map(|_| (next() % 4000) as u16)
+        .collect();
+    let r_l2: Vec<u32> = (0..n_docs).map(|_| next() % 10_000).collect();
+    let d_hat_l2: Vec<u32> = (0..n_docs).map(|_| next() % 10_000).collect();
+    let q_i8: Vec<i8> = (0..n_blocks * 32).map(|_| next() as i8).collect();
+    let q_quads: Vec<i32> = q_i8
+        .chunks_exact(4)
+        .map(|c| i32::from_ne_bytes([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]))
+        .collect();
+    assert_eq!(q_quads.len(), n_blocks * QUADS_PER_BLOCK);
+    let q_scales: Vec<i32> = (0..n_blocks).map(|_| (next() % 500) as i32 + 1).collect();
+    let qhat_sums: Vec<i32> = (0..n_blocks)
+        .map(|_| (next() % 4001) as i32 - 2000)
+        .collect();
+    let bias: Vec<i32> = (0..n_blocks).map(|_| (next() % 9000) as i32).collect();
+    let ids: Vec<usize> = vec![0, 15, 16, 17, 33, 33, 47, 48, 63, 5, 62, 31];
+    let run = |tier: SimdTier, base: usize, count: usize| {
+        let mut out = vec![(0i64, 0u64); count];
+        score_filtered_tracked_with_tier(
+            tier, &ids, base, count, n_blocks, &codes, &zps, &steps, &r_l2, &d_hat_l2, &q_i8,
+            &q_quads, &q_scales, &qhat_sums, &bias, 7, 3, &mut out,
+        );
+        out
+    };
+    for (base, count) in [(0, ids.len()), (3, 5), (11, 1)] {
+        let want = run(SimdTier::scalar(), base, count);
+        for tier in SimdTier::supported() {
+            assert_eq!(
+                run(tier, base, count),
+                want,
+                "{tier:?} base={base} count={count}"
+            );
+        }
+    }
+}

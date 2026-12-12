@@ -6,3 +6,17 @@ members = ["rust", "crates/rig-ultrafine", "xtask"]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# Slow suites (proptests, Rust-vs-Lean differentials, exhaustive bit-flip sweeps) run on an
+# optimized build of the workspace. Debug assertions and overflow checks stay on: the exact
+# integer paths rely on overflow panics in tests. No LTO, parallel codegen, incremental, so
+# rebuilds stay quick. `cargo nextest run --cargo-profile fasttest`.
+[profile.fasttest]
+inherits = "dev"
+opt-level = 2
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+incremental = true
+codegen-units = 16
+

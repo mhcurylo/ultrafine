@@ -23,8 +23,12 @@ pub const TILE_BLOCK_BYTES: usize = 512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TierKind {
     Scalar,
+    /// Plain NEON (ARMv8.0, e.g. Cortex-A72): SDOT kernels fall back to the scalar block path.
     #[cfg(target_arch = "aarch64")]
     Neon,
+    /// NEON + `dotprod` (SDOT; ARMv8.2+: Apple M, Neoverse, Graviton 2+, Cortex-A76+).
+    #[cfg(target_arch = "aarch64")]
+    NeonDotprod,
     #[cfg(target_arch = "x86_64")]
     Avx2,
     #[cfg(target_arch = "x86_64")]
@@ -49,7 +53,11 @@ impl SimdTier {
     pub fn detect() -> Self {
         #[cfg(target_arch = "aarch64")]
         {
-            Self(TierKind::Neon)
+            if std::arch::is_aarch64_feature_detected!("dotprod") {
+                Self(TierKind::NeonDotprod)
+            } else {
+                Self(TierKind::Neon)
+            }
         }
         #[cfg(target_arch = "x86_64")]
         {
@@ -82,6 +90,10 @@ impl SimdTier {
             // NEON is mandatory on aarch64.
             #[cfg(target_arch = "aarch64")]
             TierKind::Neon => Some(Self(kind)),
+            #[cfg(target_arch = "aarch64")]
+            TierKind::NeonDotprod => {
+                std::arch::is_aarch64_feature_detected!("dotprod").then_some(Self(kind))
+            }
             #[cfg(target_arch = "x86_64")]
             TierKind::Avx2 => std::is_x86_feature_detected!("avx2").then_some(Self(kind)),
             #[cfg(target_arch = "x86_64")]
@@ -94,7 +106,7 @@ impl SimdTier {
     pub fn supported() -> Vec<Self> {
         let mut kinds = vec![TierKind::Scalar];
         #[cfg(target_arch = "aarch64")]
-        kinds.push(TierKind::Neon);
+        kinds.extend([TierKind::Neon, TierKind::NeonDotprod]);
         #[cfg(target_arch = "x86_64")]
         kinds.extend([TierKind::Avx2, TierKind::Avx512, TierKind::Avx512Vnni]);
         kinds.into_iter().filter_map(Self::try_new).collect()
@@ -197,7 +209,7 @@ pub fn dot_i16_i16_with_tier(tier: SimdTier, a: &[i16], b: &[i16]) -> i64 {
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
         // SAFETY: NEON is mandatory on aarch64; lengths match.
-        TierKind::Neon => unsafe { dot_i16_i16_neon(a, b) },
+        TierKind::Neon | TierKind::NeonDotprod => unsafe { dot_i16_i16_neon(a, b) },
         #[cfg(target_arch = "x86_64")]
         // SAFETY: x86 SIMD tiers are only minted when AVX2 is present (sealed `SimdTier`).
         TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
@@ -371,7 +383,7 @@ pub fn dot_i16_le_bytes_with_tier(tier: SimdTier, q: &[i16], doc_le_bytes: &[u8]
     match tier.kind() {
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         // SAFETY: NEON mandatory on aarch64, little-endian, byte len == 2 * q.len().
-        TierKind::Neon => unsafe { dot_i16_le_bytes_neon(q, doc_le_bytes) },
+        TierKind::Neon | TierKind::NeonDotprod => unsafe { dot_i16_le_bytes_neon(q, doc_le_bytes) },
         #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
         // SAFETY: x86 SIMD tiers are only minted when AVX2 is present (sealed `SimdTier`).
         TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
@@ -620,10 +632,19 @@ pub fn score_tile_sdot_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod => unsafe {
             score_tile_sdot_neon_dispatch(
-                n_blocks, tile_codes, tile_zps, tile_steps, q_i8, q_quads, q_scales, qhat_sums,
-                bias_128, out,
+                tier.kind() == TierKind::NeonDotprod,
+                n_blocks,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                q_i8,
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                out,
             );
         },
         #[cfg(target_arch = "x86_64")]
@@ -757,10 +778,20 @@ pub fn score_subtile4_sdot_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod => unsafe {
             score_subtile4_sdot_neon_dispatch(
-                n_blocks, tile_codes, tile_zps, tile_steps, sub, q_i8, q_quads, q_scales,
-                qhat_sums, bias_128, out,
+                tier.kind() == TierKind::NeonDotprod,
+                n_blocks,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                sub,
+                q_i8,
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                out,
             );
         },
         #[cfg(target_arch = "x86_64")]
@@ -884,9 +915,17 @@ pub fn score_doc_in_tile_sdot_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod => unsafe {
             score_doc_in_tile_sdot_neon_dispatch(
-                n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums,
+                tier.kind() == TierKind::NeonDotprod,
+                n_blocks,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                lane,
+                q_i8,
+                q_scales,
+                qhat_sums,
                 bias_128,
             )
         },
@@ -996,7 +1035,7 @@ pub fn score_doc_in_tile_i16_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod => unsafe {
             score_doc_in_tile_i16_neon(
                 n_blocks, tile_codes, tile_zps, tile_steps, lane, q_padded, q_sums,
             )
@@ -1079,8 +1118,9 @@ pub fn score_tiles_tracked_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod => unsafe {
             score_tiles_tracked_neon_dispatch(
+                tier.kind() == TierKind::NeonDotprod,
                 start_tile,
                 n_tiles,
                 valid_docs,
@@ -1218,8 +1258,9 @@ pub fn score_filtered_tracked_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod => unsafe {
             score_filtered_tracked_neon_dispatch(
+                tier.kind() == TierKind::NeonDotprod,
                 ids,
                 n_blocks,
                 tile_code_stride,
@@ -1797,10 +1838,14 @@ unsafe fn score_filtered_tracked_neon_dotprod(
     }
 }
 
+/// # Safety
+/// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
+/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
 unsafe fn score_tile_sdot_neon_dispatch(
+    dotprod: bool,
     n_blocks: usize,
     tile_codes: &[i8],
     tile_zps: &[i16],
@@ -1812,34 +1857,26 @@ unsafe fn score_tile_sdot_neon_dispatch(
     bias_128: &[i32],
     out: &mut [i64; TILE_DOCS],
 ) {
-    #[cfg(target_feature = "dotprod")]
-    {
-        let _ = q_i8;
+    if dotprod {
         score_tile_sdot_neon_dotprod(
             n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, bias_128, out,
         );
-    }
-    #[cfg(not(target_feature = "dotprod"))]
-    {
-        if std::arch::is_aarch64_feature_detected!("dotprod") {
-            score_tile_sdot_neon_dotprod(
-                n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, bias_128,
-                out,
-            );
-        } else {
-            let _ = q_quads;
-            score_tile_sdot_scalar(
-                n_blocks, tile_codes, tile_zps, tile_steps, q_i8, q_scales, qhat_sums, bias_128,
-                out,
-            );
-        }
+    } else {
+        let _ = q_quads;
+        score_tile_sdot_scalar(
+            n_blocks, tile_codes, tile_zps, tile_steps, q_i8, q_scales, qhat_sums, bias_128, out,
+        );
     }
 }
 
+/// # Safety
+/// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
+/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
 unsafe fn score_subtile4_sdot_neon_dispatch(
+    dotprod: bool,
     n_blocks: usize,
     tile_codes: &[i8],
     tile_zps: &[i16],
@@ -1852,35 +1889,28 @@ unsafe fn score_subtile4_sdot_neon_dispatch(
     bias_128: &[i32],
     out: &mut [i64; SUBTILE_DOCS],
 ) {
-    #[cfg(target_feature = "dotprod")]
-    {
-        let _ = q_i8;
+    if dotprod {
         score_subtile4_sdot_neon_dotprod(
             n_blocks, tile_codes, tile_zps, tile_steps, sub, q_quads, q_scales, qhat_sums,
             bias_128, out,
         );
-    }
-    #[cfg(not(target_feature = "dotprod"))]
-    {
-        if std::arch::is_aarch64_feature_detected!("dotprod") {
-            score_subtile4_sdot_neon_dotprod(
-                n_blocks, tile_codes, tile_zps, tile_steps, sub, q_quads, q_scales, qhat_sums,
-                bias_128, out,
-            );
-        } else {
-            let _ = q_quads;
-            score_subtile4_sdot_scalar(
-                n_blocks, tile_codes, tile_zps, tile_steps, sub, q_i8, q_scales, qhat_sums,
-                bias_128, out,
-            );
-        }
+    } else {
+        let _ = q_quads;
+        score_subtile4_sdot_scalar(
+            n_blocks, tile_codes, tile_zps, tile_steps, sub, q_i8, q_scales, qhat_sums, bias_128,
+            out,
+        );
     }
 }
 
+/// # Safety
+/// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
+/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
 unsafe fn score_doc_in_tile_sdot_neon_dispatch(
+    dotprod: bool,
     n_blocks: usize,
     tile_codes: &[i8],
     tile_zps: &[i16],
@@ -1891,32 +1921,25 @@ unsafe fn score_doc_in_tile_sdot_neon_dispatch(
     qhat_sums: &[i32],
     bias_128: &[i32],
 ) -> i64 {
-    #[cfg(target_feature = "dotprod")]
-    {
+    if dotprod {
         score_doc_in_tile_sdot_neon_dotprod(
             n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums, bias_128,
         )
-    }
-    #[cfg(not(target_feature = "dotprod"))]
-    {
-        if std::arch::is_aarch64_feature_detected!("dotprod") {
-            score_doc_in_tile_sdot_neon_dotprod(
-                n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums,
-                bias_128,
-            )
-        } else {
-            score_doc_in_tile_sdot_scalar(
-                n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums,
-                bias_128,
-            )
-        }
+    } else {
+        score_doc_in_tile_sdot_scalar(
+            n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums, bias_128,
+        )
     }
 }
 
+/// # Safety
+/// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
+/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
 unsafe fn score_tiles_tracked_neon_dispatch(
+    dotprod: bool,
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -1937,9 +1960,7 @@ unsafe fn score_tiles_tracked_neon_dispatch(
     q_res_l2: u64,
     out: &mut [(i64, u64)],
 ) {
-    #[cfg(target_feature = "dotprod")]
-    {
-        let _ = q_i8;
+    if dotprod {
         score_tiles_tracked_neon_dotprod(
             start_tile,
             n_tiles,
@@ -1960,66 +1981,45 @@ unsafe fn score_tiles_tracked_neon_dispatch(
             q_res_l2,
             out,
         );
-    }
-    #[cfg(not(target_feature = "dotprod"))]
-    {
-        if std::arch::is_aarch64_feature_detected!("dotprod") {
-            score_tiles_tracked_neon_dotprod(
-                start_tile,
-                n_tiles,
-                valid_docs,
+    } else {
+        let _ = q_quads;
+        let mut tile_vals = [0i64; TILE_DOCS];
+        for t in 0..n_tiles {
+            let tile = start_tile + t;
+            let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
+            let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+            let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+            score_tile_sdot_scalar(
                 n_blocks,
-                tile_code_stride,
-                tile_meta_stride,
-                tile_codes,
-                tile_zps,
-                tile_steps,
-                r_l2,
-                d_hat_l2,
-                q_quads,
+                tc,
+                tz,
+                ts,
+                q_i8,
                 q_scales,
                 qhat_sums,
                 bias_128,
-                q_l2,
-                q_res_l2,
-                out,
+                &mut tile_vals,
             );
-        } else {
-            let _ = q_quads;
-            let mut tile_vals = [0i64; TILE_DOCS];
-            for t in 0..n_tiles {
-                let tile = start_tile + t;
-                let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
-                let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-                let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-                score_tile_sdot_scalar(
-                    n_blocks,
-                    tc,
-                    tz,
-                    ts,
-                    q_i8,
-                    q_scales,
-                    qhat_sums,
-                    bias_128,
-                    &mut tile_vals,
-                );
-                let out_off = t * TILE_DOCS;
-                let doc_base = tile * TILE_DOCS;
-                let take = (valid_docs - out_off).min(TILE_DOCS);
-                for lane in 0..take {
-                    let doc_idx = doc_base + lane;
-                    let err = q_res_l2 * (d_hat_l2[doc_idx] as u64) + q_l2 * (r_l2[doc_idx] as u64);
-                    out[out_off + lane] = (tile_vals[lane], err);
-                }
+            let out_off = t * TILE_DOCS;
+            let doc_base = tile * TILE_DOCS;
+            let take = (valid_docs - out_off).min(TILE_DOCS);
+            for lane in 0..take {
+                let doc_idx = doc_base + lane;
+                let err = q_res_l2 * (d_hat_l2[doc_idx] as u64) + q_l2 * (r_l2[doc_idx] as u64);
+                out[out_off + lane] = (tile_vals[lane], err);
             }
         }
     }
 }
 
+/// # Safety
+/// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
+/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
 unsafe fn score_filtered_tracked_neon_dispatch(
+    dotprod: bool,
     ids: &[usize],
     n_blocks: usize,
     tile_code_stride: usize,
@@ -2038,8 +2038,7 @@ unsafe fn score_filtered_tracked_neon_dispatch(
     q_res_l2: u64,
     out: &mut [(i64, u64)],
 ) {
-    #[cfg(target_feature = "dotprod")]
-    {
+    if dotprod {
         score_filtered_tracked_neon_dotprod(
             ids,
             n_blocks,
@@ -2059,43 +2058,19 @@ unsafe fn score_filtered_tracked_neon_dispatch(
             q_res_l2,
             out,
         );
-    }
-    #[cfg(not(target_feature = "dotprod"))]
-    {
-        if std::arch::is_aarch64_feature_detected!("dotprod") {
-            score_filtered_tracked_neon_dotprod(
-                ids,
-                n_blocks,
-                tile_code_stride,
-                tile_meta_stride,
-                tile_codes,
-                tile_zps,
-                tile_steps,
-                r_l2,
-                d_hat_l2,
-                q_i8,
-                q_quads,
-                q_scales,
-                qhat_sums,
-                bias_128,
-                q_l2,
-                q_res_l2,
-                out,
+    } else {
+        let _ = q_quads;
+        for (pos, &id) in ids.iter().enumerate() {
+            let tile = id / TILE_DOCS;
+            let lane = id % TILE_DOCS;
+            let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
+            let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+            let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+            let v = score_doc_in_tile_sdot_scalar(
+                n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
             );
-        } else {
-            let _ = q_quads;
-            for (pos, &id) in ids.iter().enumerate() {
-                let tile = id / TILE_DOCS;
-                let lane = id % TILE_DOCS;
-                let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
-                let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-                let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-                let v = score_doc_in_tile_sdot_scalar(
-                    n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
-                );
-                let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-                out[pos] = (v, err);
-            }
+            let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
+            out[pos] = (v, err);
         }
     }
 }
@@ -2596,8 +2571,8 @@ pub fn score_tiles_batch_tracked_with_tier(
     }
 
     #[cfg(target_arch = "aarch64")]
-    if tier.kind() == TierKind::Neon && queries.len() > 1 && neon_dotprod_available() {
-        // SAFETY: dotprod is available; every slice bound used by the kernel is asserted above.
+    if tier.kind() == TierKind::NeonDotprod && queries.len() > 1 {
+        // SAFETY: the `NeonDotprod` tier is only constructed when dotprod is detected; every slice bound used by the kernel is asserted above.
         unsafe {
             score_tiles_batch_neon_dotprod(
                 start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps, r_l2,
@@ -2654,19 +2629,6 @@ pub fn score_tiles_batch_tracked_with_tier(
             q.q_res_l2,
             o,
         );
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
-fn neon_dotprod_available() -> bool {
-    #[cfg(target_feature = "dotprod")]
-    {
-        true
-    }
-    #[cfg(not(target_feature = "dotprod"))]
-    {
-        std::arch::is_aarch64_feature_detected!("dotprod")
     }
 }
 

@@ -603,6 +603,8 @@ mod scan_kernels {
             TierKind::Scalar => "scalar",
             #[cfg(target_arch = "aarch64")]
             TierKind::Neon => "neon",
+            #[cfg(target_arch = "aarch64")]
+            TierKind::NeonDotprod => "neon_dotprod",
             #[cfg(target_arch = "x86_64")]
             TierKind::Avx2 => "avx2",
             #[cfg(target_arch = "x86_64")]
