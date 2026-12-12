@@ -527,8 +527,10 @@ fn filtered_tracked_matches_scalar_on_every_tier() {
     let d_hat_l2: Vec<u32> = (0..n_docs).map(|_| next() % 10_000).collect();
     let q_i8: Vec<i8> = (0..n_blocks * 32).map(|_| next() as i8).collect();
     let q_quads: Vec<i32> = q_i8
-        .chunks_exact(4)
-        .map(|c| i32::from_ne_bytes([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| i32::from_ne_bytes(c.map(|x| x as u8)))
         .collect();
     assert_eq!(q_quads.len(), n_blocks * QUADS_PER_BLOCK);
     let q_scales: Vec<i32> = (0..n_blocks).map(|_| (next() % 500) as i32 + 1).collect();
