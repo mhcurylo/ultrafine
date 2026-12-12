@@ -364,3 +364,27 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
 - **For step 9:** with overlapped page-ins, 318 cold survivors cost on the order of 2–4 ms instead of about 24 ms serial. The prototype stays viable but must be measured cold.
 - **Hardening (review feedback):** hints are issued in a rolling 256-row window ahead of the reads (a degenerate many-survivor query never fires thousands of syscalls up front), and rows on the same or adjacent 4 KiB granule are coalesced into one `madvise`. memmap2 0.9 page-aligns the address itself (`unix.rs` `advise`), so Linux `EINVAL` cannot occur. Test: 3000 near-duplicates on mmap give more than 600 exact reads, identical to the in-memory index.
 - **Pending:** a Linux cold run (`drop_caches`); `MADV_HUGEPAGE` on the code arrays (Linux only).
+
+### Step 9 engine-gate prototype (Dec 2026, branch `v0.4-int4-proto`) — ◐ exact; wins multi-thread, loses 1T
+- **Executor:** me.
+  - `rust/src/lowrank_proto.rs` (`LowRankProto`, `#[doc(hidden)]`, outside the on-disk format), Python `ultrafine_vec._native.LowRankProto`, tests `rust/tests/component_lowrank_proto.rs`.
+  - It reads the INT8 index's own `exact_i16.bin`, so both engines rescore identical rows.
+  - Run: `bench/bench_pass_split.py --lowrank` times INT8 and the prototype back to back with the same full-query timer and checks that the top-10 ids are identical.
+- **Design:**
+  - `B = round(128·PCA16)` is rejected at build unless the integer Gershgorin certificate is below 2^63 (2^60.2 for arxiv, 2^60.5 for dbpedia).
+  - INT4 block-32 residual uses ggml-Q4_1 split nibbles (low = dims 0–15, high = 16–31; unpacked with one `AND` and one `SHR`).
+  - The query residual is requantized to i8 per block (`e_q' = s_b·qh + rq`; `c²‖rq‖‖dq‖` added to the radius) so each doc-block costs two `sdot`s. An exact two-digit `128h + l` query was tried first: 4 `sdot`s, 2.03 ms at 1T on arxiv 100k, 191 survivors.
+  - Hand-written NEON batch kernel (64 docs; projection, zero-point and step terms all in NEON), i64 throughout, plus `WILLNEED` windowed exact reads.
+- **Correctness:** top-10 ids identical to INT8 on 100/100, 100/100 and 200/200 queries. The Rust test checks `|c²q·d − est| ≤ rad` for every doc, NEON == scalar, and search == brute force.
+- **Warm results (same timer as INT8, k = 10, M5 MacBook Air):**
+
+| dataset | RAM / doc | 1T INT8 → proto | 5T INT8 → proto | exact reads/q |
+|---|---|---|---|---|
+| arxiv 100k | 872 → 560 B | 1164 → 1602 µs (+38%) | 886 → **748 µs (−16%)** | 38 → 232 |
+| dbpedia 100k | 1736 → 1040 B | 2236 → 3321 µs (+49%) | 1756 → **1451 µs (−17%)** | 18 → 380 |
+| arxiv 1M | 872 → 560 B | 11.49 → 15.27 ms (+33%) | 8.22 → **6.25 ms (−24%)** | 42 → 377 |
+
+- **Why 1T loses:** compute, not bytes. The row-per-doc layout needs about 6 SIMD ops per doc-block (AND, SHR, 2 `sdot`, 2 widening `step` multiplies, since the lanes are dims of one doc), against about 3 for INT8's vertical 16-doc tiles (lanes are docs, so one `step` multiply serves 4 docs). At 5T the machine is bandwidth-bound and the 36–40% smaller codes win.
+- **Possible follow-up:** a vertical 4-doc INT4 tile (lane = doc) would cut this to about 4.5 ops per doc-block.
+- **Sanity check:** the older Pareto table's arxiv 1M 13.48 / 26.42 ms (10T / 1T) is from the v0.2 benchmark run (`146d2f8`), before the UFV3 vertical tiles and SDOT kernels (`e363a77`). It reflects older SIMD, not timer scope (`perf_counter` around the Python call adds only µs).
+- **Pending:** the maintainer's cold run (`--lowrank --cold`).

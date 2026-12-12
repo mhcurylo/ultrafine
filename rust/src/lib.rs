@@ -30,6 +30,8 @@ pub mod checksum;
 pub mod engine;
 pub mod error;
 pub mod filter;
+#[doc(hidden)]
+pub mod lowrank_proto;
 pub mod meta_index;
 pub mod payload;
 pub mod simd;

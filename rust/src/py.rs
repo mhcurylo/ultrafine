@@ -1667,7 +1667,107 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVerifiedIndex>()?;
     m.add_class::<PyVerifiedStore>()?;
     m.add_class::<PySearchCertificate>()?;
+    m.add_class::<PyLowRankProto>()?;
     m.add("BLOCK_SIZE", BLOCK_SIZE)?;
     m.add("S_REF", S_REF)?;
     Ok(())
+}
+
+/// PROTOTYPE (roadmap step 9; branch `v0.4-int4-proto`): rank-16 integer projection +
+/// certified INT4 residual first pass over an existing `exact_i16.bin`, exact second pass.
+#[pyclass(name = "LowRankProto", frozen)]
+pub struct PyLowRankProto {
+    inner: crate::lowrank_proto::LowRankProto,
+}
+
+type ProtoSearchOut<'py> = (
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<f32>>,
+    usize,
+    std::collections::BTreeMap<&'static str, u64>,
+);
+
+#[pymethods]
+impl PyLowRankProto {
+    /// `basis`: int32 `(16, padded_dim)` integer projection (e.g. `round(S * PCA rows)`).
+    #[new]
+    fn new(
+        py: Python<'_>,
+        exact_path: String,
+        logical_dim: usize,
+        padded_dim: usize,
+        basis: PyReadonlyArray2<'_, i32>,
+    ) -> PyResult<Self> {
+        let b = basis
+            .as_slice()
+            .map_err(|_| value_err("basis must be a contiguous 2D int32 array"))?
+            .to_vec();
+        let inner = py
+            .allow_threads_checked(|| {
+                crate::lowrank_proto::LowRankProto::open(
+                    Path::new(&exact_path),
+                    logical_dim,
+                    padded_dim,
+                    b,
+                )
+            })
+            .map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+
+    #[getter]
+    fn c(&self) -> i64 {
+        self.inner.c()
+    }
+
+    #[getter]
+    fn bound_log2(&self) -> f64 {
+        self.inner.bound_log2()
+    }
+
+    #[getter]
+    fn bytes_per_doc(&self) -> usize {
+        self.inner.bytes_per_doc()
+    }
+
+    #[getter]
+    fn ram_bytes(&self) -> usize {
+        self.inner.ram_bytes()
+    }
+
+    /// `(indices, scores, survivors, timings_ns)`; timings use the same keys as
+    /// `VerifiedIndex.search_timed` (`refine_ns` is always 0).
+    #[pyo3(signature = (query, k=10, parallel=true))]
+    fn search_timed<'py>(
+        &self,
+        py: Python<'py>,
+        query: PyReadonlyArray1<'py, f32>,
+        k: usize,
+        parallel: bool,
+    ) -> PyResult<ProtoSearchOut<'py>> {
+        let q = query
+            .as_slice()
+            .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
+        let (res, t) = py
+            .allow_threads_checked(|| self.inner.search_timed(q, k, parallel))
+            .map_err(to_py_err)?;
+        let ids: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
+        let timings = std::collections::BTreeMap::from([
+            ("prepare_ns", t.prepare_ns),
+            ("scan_ns", t.scan_ns),
+            ("refine_ns", t.refine_ns),
+            ("exact_ns", t.exact_ns),
+            ("total_ns", t.total_ns),
+        ]);
+        Ok((
+            ids.into_pyarray(py),
+            res.scores.into_pyarray(py),
+            res.survivors,
+            timings,
+        ))
+    }
 }
