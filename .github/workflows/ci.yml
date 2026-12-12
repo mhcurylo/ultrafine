@@ -5,20 +5,32 @@ on:
     branches: [main]
 
 jobs:
-  verify-x86_64:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+  # One job definition for every release architecture: identical builds, tests, Lean,
+  # coverage gates and microbenchmarks. Roadmap 16: the golden corpora (`state_hash`,
+  # cross-arch search transcript, int-metric oracle) must pass bit-for-bit on each.
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    name: verify-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
-      - name: Inspect x86_64 CPU & SIMD flags
+      - name: Inspect CPU & SIMD flags
         run: |
           {
-            echo "### x86_64 Runner CPU Info"
+            echo "### ${{ matrix.arch }} Runner CPU Info"
             echo '```text'
             lscpu | grep -E 'Model name|Architecture|CPU\(s\)|Flags' || true
             echo -n "Detected SIMD targets: "
-            grep -oE '\b(avx2|avx512f|avx512bw|avx512_vnni|avx_vnni)\b' /proc/cpuinfo | sort -u | tr '\n' ' ' || true
+            grep -oE '\b(avx2|avx512f|avx512bw|avx512_vnni|avx_vnni|asimd|asimddp|sve|sve2|i8mm)\b' /proc/cpuinfo | sort -u | tr '\n' ' ' || true
             echo
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
@@ -28,8 +40,10 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
 
-      - name: Install cargo-nextest (prebuilt)
+      - name: Install cargo-nextest & cargo-llvm-cov (prebuilt)
         uses: taiki-e/install-action@v2
         with:
           tool: nextest, cargo-llvm-cov
@@ -53,35 +67,13 @@ jobs:
       - name: Run cargo xtask verify --coverage (fmt, clippy, Lean 4, >=99% Rust & Python cov)
         run: cargo xtask verify --coverage
 
-      - name: Run x86_64 divan microbenchmarks
+      - name: Run divan microbenchmarks
         run: |
           set -o pipefail
-          cargo bench -p ultrafine-vec --bench microbench | tee microbench_x86_64.txt
+          cargo bench -p ultrafine-vec --bench microbench | tee microbench_${{ matrix.arch }}.txt
           {
-            echo "### x86_64 \`divan\` Microbenchmarks"
+            echo "### ${{ matrix.arch }} \`divan\` Microbenchmarks"
             echo '```text'
-            cat microbench_x86_64.txt
+            cat microbench_${{ matrix.arch }}.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-  # Roadmap 16 seed: the Rust suite (incl. the 16a golden `state_hash` corpus, which pins
-  # f32 -> i16 / Q20.20 ingest bit-for-bit) on ARM, next to the x86_64 job above.
-  test-aarch64:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
-      # `differential_lean` replays WAL scripts through the Lean `ultrafine-guard` binary.
-      - name: Install elan & build Lean (aarch64)
-        run: |
-          TOOLCHAIN="$(tr -d '[:space:]' < lean/lean-toolchain)"
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$TOOLCHAIN"
-          export PATH="$HOME/.elan/bin:$PATH"
-          cd lean && lake build
-      - name: Rust tests (aarch64)
-        run: cargo nextest run --workspace --release
