@@ -19,6 +19,9 @@ compaction, `UpdatePayload`, `Clear`; 122 zero-axiom symbols); `UFV3` vertical t
 `SDOT` / VNNI; `open_readonly`, `flush` / `close`, manifest metadata, storage docs.
 
 Housekeeping: `rust/Cargo.toml` says `0.2.0` while `FEATURES.md` calls `v0.3.0` complete — reconcile at release time.
+Release: no publishing to PyPI / crates.io from this plan; the maintainer sets up registries.
+
+Order: finish v0.3.x (4 → 6) before any v0.4 index-format change; in v0.4 do step 9 (centering) first.
 
 ---
 
@@ -35,11 +38,14 @@ Housekeeping: `rust/Cargo.toml` says `0.2.0` while `FEATURES.md` calls `v0.3.0` 
 
 ## v0.4 — Beat the DRAM ceiling (three independent levers)
 
+//my override - I love this, try it first:
+
+
 | # | Step | Design | Proof / kill test | Status |
 |---|---|---|---|---|
 | 7 | **Batched queries (GEMM)** | Score Q queries per pass over each doc tile: compute-bound INT8 GEMM on `SDOT` register tiles, Arm SME2, Intel AMX-INT8. | Per-query bound unchanged; exit ≥3× throughput/GB at Q=8. | ⏳ |
 | 8 | **PCA prefix pruning, integer bounds** | Prefix/suffix split + `u32` suffix norm; `q·d ≤ q_p·d_p + ⌈‖q_s‖⌉·⌈‖d_s‖⌉` via ceil integer sqrt; INT16 basis; unrotated delta tail refit on `compact()`. | Lean: `isqrt_ceil(n)² ≥ n`, split bound over `Int`. Kill: first-128-dim energy on arxiv/dbpedia. | ⏳ |
-| 9 | **Hadamard-INT4 cascade** (gated) | Integer ±1 Walsh–Hadamard spreads outliers before INT4; INT4 → INT8 → INT16. | Lean: `H·Hᵀ = n·I`. Kill: arxiv INT4 survivors must drop ≥10×. | ⏳ |
+| 9 | **Two-sided integer centering** (INT8 first, then INT4) | Integer corpus mean `μ` frozen per generation (recomputed at `compact()`); codes quantize `d − μ` (i32 before quantizing); exact i64 `μ·r'` per doc; `q·d = q·dq' + λ·μ·r' + const`, radius `min over λ∈{0,1} of ‖q − λμ‖·‖r'‖`. INT4 → INT16 behind an engine gate. | Lean: shift identity `q·d = (q−μ)·(d−μ) + μ·d + q·μ − ‖μ‖²` and ranking invariance under per-query constants. Kill test passed (below); engine gate: INT4 latency/RAM vs INT8 on arxiv. | ⏳ |
 | 10 | **Tile bounds / zone maps** (gated) | Locality-sorted tiles at compaction with per-dim `[lo, hi]`; `q·d ≤ Σ max(qᵢloᵢ, qᵢhiᵢ)`; skip tiles with empty filter bitmap. | Kill: box tightness on normalized embeddings. | ⏳ |
 | 11 | **Exact-read I/O hygiene** | Sort surviving slots before INT16 reads, `madvise(WILLNEED)`, huge pages for codes. | Bench only. | ⏳ |
 
@@ -60,6 +66,7 @@ Housekeeping: `rust/Cargo.toml` says `0.2.0` while `FEATURES.md` calls `v0.3.0` 
 
 ## Parked
 
+**Hadamard / randomized rotations before INT4** — killed by measurement (see the step-9 kill test in the progress log): block-32 scales already contain the outliers, embedding outliers are mild (max/rms 5–10), and a rotation preserves ‖r‖. Revisit only for an LLM KV-cache / activation product where 100× channel outliers are real (a zero-axiom `H·Hᵀ = n·I` proof would carry over).
 GPU / Metal (batched queries cover ≤2M); HNSW / approximate fallbacks (conflict with exactness);
 built-in tokenization / BM25; distributed clustering.
 
@@ -68,6 +75,31 @@ built-in tokenization / BM25; distributed clustering.
 ## Progress log
 
 _Each entry: step, executor (me / subagent), commits, review notes, deviations._
+
+### Step 9 kill test — Hadamard ✗, two-sided centering ✓ (run early, Dec 2026)
+- **Executor:** me. A numpy simulation only (`bench/kill_hadamard_centering.py`), no engine code.
+- **Setup:** INT16 unit codes, block-32 asymmetric INT4/INT8, whole-vector Cauchy–Schwarz radius, k = 10, 100 queries. A survivor is a doc whose upper bound reaches the k-th best lower bound.
+- **Is the sim honest?** On arxiv the INT8 survivors are 28 against 26.2 engine reads in the README. On dbpedia they are 13 against 5.7, because survivor counts include the top-k themselves, so the sim is pessimistic when counts are small.
+
+| Survivors | arxiv 768d | scifact 384d | dbpedia 1536d |
+|---|---|---|---|
+| INT4 plain | 50,213 | 4,118 | 895 |
+| INT4 + Hadamard (sign flip, block-diagonal) | 49,555 | 2,809 | 865 |
+| INT4 one-sided centering (`d − μ`) | 6,173 | 734 | 717 |
+| **INT4 two-sided centering** (`‖q − μ‖·‖r'‖`) | **644** | **273** | **587** |
+| INT4 per-query optimal λ\* | 641 | 266 | 585 |
+| INT8 plain → two-sided | 28 → 13 | 18 → 12 | 13 → 13 |
+
+- **Findings:**
+  - Hadamard misses its ≥10× gate everywhere: at most 1.5×, and about 1.0× on arxiv and dbpedia. It also gives about 1.0× with a single scale per vector.
+  - Two-sided centering passes on arxiv: 644 survivors against a gate of ≤ 675 (78× fewer than plain).
+  - A per-query λ\* adds under 1% over λ = 1, so integer λ ∈ {0, 1} is enough.
+  - dbpedia is nearly isotropic (‖q − μ‖/‖q‖ = 0.96), so centering barely helps there.
+  - The earlier "93.25% pruned" figure for plain INT4 is not reproducible; with one-sided centering the sim gives 93.8%.
+- **Open before building:**
+  - Confirm with an engine benchmark whether INT4 (about 5 bits/dim in RAM) with roughly 640 exact reads beats INT8 (about 9 bits/dim) with roughly 26.
+  - Check the i32 range of `d − μ` and `q − μ` and the width of the block step.
+  - Records upserted between compactions use the old `μ`: still exact, just less tight.
 
 ### Step 1 — `verify()` + strict reads — ✅ done
 - **Executor:** me. It sets the shape of the `VerifyReport` that steps 2 and 6 build on, and it has to stay correct when files are damaged.
