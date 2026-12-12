@@ -1,0 +1,100 @@
+# divan microbench, CI x86_64 (GitHub ubuntu-latest, 2 vCPU), run on 8dedac7 or 1b933b3 (both carry
+# 6_scan_kernels; the M5 A/B showed them perf-equivalent). Runner CPU: AMD EPYC 7763 (Zen 3),
+# AVX2 only (no AVX-512): detect() = Avx2. First x86 6_scan_kernels numbers.
+# Compare only against the same CPU model (see microbench_x86_64_ci_10942a3.txt for EPYC 9V45).
+
+microbench                                        fastest       │ slowest       │ median        │ mean          │ samples │ iters
+├─ 1_simd_kernels                                               │               │               │               │         │
+│  ├─ dot_i16_i16_ref_scalar                                    │               │               │               │         │
+│  │  ├─ 384                                      184 ns        │ 644.9 ns      │ 184.6 ns      │ 189.2 ns      │ 100     │ 1600
+│  │  ├─ 768                                      367.4 ns      │ 570.4 ns      │ 431.4 ns      │ 436 ns        │ 100     │ 800
+│  │  ╰─ 1536                                     725.6 ns      │ 1.116 µs      │ 953.6 ns      │ 929.8 ns      │ 100     │ 400
+│  ├─ dot_i16_i16_simd                                          │               │               │               │         │
+│  │  ├─ 384                                      38.5 ns       │ 262.9 ns      │ 41.7 ns       │ 43.79 ns      │ 100     │ 6400
+│  │  ├─ 768                                      63.55 ns      │ 836.5 ns      │ 74.81 ns      │ 81.14 ns      │ 100     │ 3200
+│  │  ╰─ 1536                                     132.1 ns      │ 147.1 ns      │ 137.7 ns      │ 137.5 ns      │ 100     │ 1600
+│  ├─ dot_i16_u8_32_ref_scalar                    4.292 ns      │ 7.169 ns      │ 6.026 ns      │ 6.098 ns      │ 100     │ 51200
+│  ├─ dot_i16_u8_32_simd                          4.077 ns      │ 7.952 ns      │ 6.367 ns      │ 5.48 ns       │ 100     │ 51200
+│  ├─ score_doc_blocks_ref_scalar                               │               │               │               │         │
+│  │  ├─ 384                                      73.55 ns      │ 527.5 ns      │ 86.08 ns      │ 89.5 ns       │ 100     │ 3200
+│  │  ├─ 768                                      140.2 ns      │ 168.4 ns      │ 149.6 ns      │ 152.8 ns      │ 100     │ 1600
+│  │  ╰─ 1536                                     271.1 ns      │ 314.9 ns      │ 289.9 ns      │ 295.2 ns      │ 100     │ 800
+│  ├─ score_doc_blocks_simd                                     │               │               │               │         │
+│  │  ├─ 384                                      31.61 ns      │ 332.1 ns      │ 36.85 ns      │ 38.94 ns      │ 100     │ 6400
+│  │  ├─ 768                                      44.92 ns      │ 56.65 ns      │ 48.2 ns       │ 50.48 ns      │ 100     │ 6400
+│  │  ╰─ 1536                                     77.01 ns      │ 99.86 ns      │ 81.53 ns      │ 85.6 ns       │ 100     │ 3200
+│  ├─ score_tile_sdot_ref_scalar                                │               │               │               │         │
+│  │  ├─ 384                                      4.387 µs      │ 22.48 µs      │ 5.77 µs       │ 5.742 µs      │ 100     │ 100
+│  │  ├─ 768                                      8.745 µs      │ 27.38 µs      │ 8.776 µs      │ 9.948 µs      │ 100     │ 100
+│  │  ╰─ 1536                                     17.44 µs      │ 40.3 µs       │ 17.48 µs      │ 18.82 µs      │ 100     │ 100
+│  ╰─ score_tile_sdot_simd                                      │               │               │               │         │
+│     ├─ 384                                      210.3 ns      │ 318.7 ns      │ 262.6 ns      │ 254.4 ns      │ 100     │ 1600
+│     ├─ 768                                      407.6 ns      │ 2.234 µs      │ 486.4 ns      │ 492.4 ns      │ 100     │ 800
+│     ╰─ 1536                                     808.3 ns      │ 1.154 µs      │ 963.7 ns      │ 943.2 ns      │ 100     │ 400
+├─ 2_trichotomy                                                 │               │               │               │         │
+│  ├─ certify_topk_k10                                          │               │               │               │         │
+│  │  ├─ 5000                                     20.85 µs      │ 48.48 µs      │ 21.11 µs      │ 21.93 µs      │ 100     │ 100
+│  │  ╰─ 100000                                   362.6 µs      │ 408.5 µs      │ 364.2 µs      │ 368.7 µs      │ 100     │ 100
+│  ╰─ partition_with_thresholds_k10                             │               │               │               │         │
+│     ├─ 5000                                     9.036 µs      │ 31.54 µs      │ 9.066 µs      │ 9.524 µs      │ 100     │ 100
+│     ╰─ 100000                                   173.5 µs      │ 194.5 µs      │ 173.8 µs      │ 176.2 µs      │ 100     │ 100
+├─ 3_mmap_exact_rescore                                         │               │               │               │         │
+│  ├─ memory_13docs_exact                                       │               │               │               │         │
+│  │  ├─ 384                                      711.3 ns      │ 2.203 µs      │ 741.3 ns      │ 760.2 ns      │ 100     │ 100
+│  │  ├─ 768                                      870.3 ns      │ 2.123 µs      │ 1.231 µs      │ 1.099 µs      │ 100     │ 100
+│  │  ╰─ 1536                                     1.622 µs      │ 3.415 µs      │ 1.651 µs      │ 1.805 µs      │ 100     │ 100
+│  ├─ mmap_1doc_zero_copy                                       │               │               │               │         │
+│  │  ├─ 384                                      129.3 ns      │ 5.099 µs      │ 170.3 ns      │ 251.5 ns      │ 100     │ 100
+│  │  ├─ 768                                      169.3 ns      │ 4.828 µs      │ 174.8 ns      │ 226.5 ns      │ 100     │ 100
+│  │  ╰─ 1536                                     239.3 ns      │ 6.291 µs      │ 249.3 ns      │ 316.3 ns      │ 100     │ 100
+│  ╰─ mmap_13docs_zero_copy                                     │               │               │               │         │
+│     ├─ 384                                      520.3 ns      │ 6.501 µs      │ 531.3 ns      │ 641.3 ns      │ 100     │ 100
+│     ├─ 768                                      880.3 ns      │ 16.61 µs      │ 900.3 ns      │ 1.259 µs      │ 100     │ 100
+│     ╰─ 1536                                     1.612 µs      │ 12.91 µs      │ 1.632 µs      │ 1.755 µs      │ 100     │ 100
+├─ 4_meta_index_filter                                          │               │               │               │         │
+│  ├─ filtered_search_10k_roaring_btreemap        18 µs         │ 58.72 µs      │ 18.68 µs      │ 22.39 µs      │ 100     │ 100
+│  ╰─ filtered_search_10k_unindexed_disk_payload  9.819 ms      │ 12.53 ms      │ 9.971 ms      │ 10 ms         │ 100     │ 100
+├─ 5_wal_durability                                             │               │               │               │         │
+│  ├─ append_1op_policy_batched64                 6.94 µs       │ 12.63 µs      │ 7.715 µs      │ 7.966 µs      │ 100     │ 6400
+│  ├─ append_1op_policy_every_op                  171.3 µs      │ 4.997 ms      │ 209 µs        │ 277.3 µs      │ 100     │ 100
+│  ├─ append_1op_policy_none                      2.465 µs      │ 4.502 µs      │ 2.631 µs      │ 2.709 µs      │ 100     │ 1600
+│  ├─ append_batch64_policy_every_op              326.2 µs      │ 513.8 µs      │ 362.8 µs      │ 367.6 µs      │ 100     │ 100
+│  ├─ append_batch64_policy_none                  80.03 µs      │ 96.74 µs      │ 84.72 µs      │ 85.73 µs      │ 100     │ 400
+│  ├─ replay_wal_clean                                          │               │               │               │         │
+│  │  ├─ 1000                                     268.5 µs      │ 374.8 µs      │ 285.3 µs      │ 288.4 µs      │ 100     │ 100
+│  │  ╰─ 4096                                     1.179 ms      │ 1.452 ms      │ 1.269 ms      │ 1.271 ms      │ 100     │ 100
+│  ├─ replay_wal_torn_tail_1000                   561.4 µs      │ 1.09 ms       │ 593.8 µs      │ 632 µs        │ 50      │ 50
+│  ├─ store_10k_checkpoint_full                   24.31 ms      │ 109.9 ms      │ 53.44 ms      │ 61.01 ms      │ 30      │ 30
+│  ├─ store_10k_upsert_1op_wal_every_op           179.5 µs      │ 668.8 µs      │ 213.2 µs      │ 235.6 µs      │ 100     │ 100
+│  ├─ store_10k_upsert_1op_wal_none               7.179 µs      │ 34.95 µs      │ 7.494 µs      │ 7.878 µs      │ 100     │ 1600
+│  ├─ store_load_10k_ckpt_plus_1000_wal           27.74 ms      │ 29.4 ms       │ 28.11 ms      │ 28.22 ms      │ 30      │ 30
+│  ╰─ wal_append_none_by_dim                                    │               │               │               │         │
+│     ├─ 384                                      2.479 µs      │ 7.125 µs      │ 2.636 µs      │ 2.815 µs      │ 100     │ 1600
+│     ├─ 768                                      3.768 µs      │ 6.295 µs      │ 4.081 µs      │ 4.18 µs       │ 100     │ 1600
+│     ╰─ 1536                                     6.49 µs       │ 10.64 µs      │ 6.987 µs      │ 7.144 µs      │ 100     │ 1600
+╰─ 6_scan_kernels                                               │               │               │               │         │
+   ├─ batch_q4                                                  │               │               │               │         │
+   │  ├─ avx2                                     439.6 µs      │ 477.9 µs      │ 450 µs        │ 450.5 µs      │ 100     │ 100
+   │  │                                           37.26 Mitem/s │ 34.28 Mitem/s │ 36.4 Mitem/s  │ 36.36 Mitem/s │         │
+   │  ╰─ scalar                                   9.042 ms      │ 9.875 ms      │ 9.072 ms      │ 9.101 ms      │ 100     │ 100
+   │                                              1.811 Mitem/s │ 1.659 Mitem/s │ 1.805 Mitem/s │ 1.8 Mitem/s   │         │
+   ├─ batch_q8                                                  │               │               │               │         │
+   │  ├─ avx2                                     872.6 µs      │ 925.5 µs      │ 883.8 µs      │ 886.6 µs      │ 100     │ 100
+   │  │                                           37.54 Mitem/s │ 35.4 Mitem/s  │ 37.07 Mitem/s │ 36.95 Mitem/s │         │
+   │  ╰─ scalar                                   18.07 ms      │ 19.37 ms      │ 18.12 ms      │ 18.18 ms      │ 100     │ 100
+   │                                              1.812 Mitem/s │ 1.691 Mitem/s │ 1.808 Mitem/s │ 1.801 Mitem/s │         │
+   ├─ filtered_10pct                                            │               │               │               │         │
+   │  ├─ avx2                                     58.96 µs      │ 132.6 µs      │ 72.99 µs      │ 75.74 µs      │ 100     │ 100
+   │  │                                           7.173 Mitem/s │ 3.189 Mitem/s │ 5.795 Mitem/s │ 5.584 Mitem/s │         │
+   │  ╰─ scalar                                   334.1 µs      │ 354 µs        │ 336 µs        │ 339.4 µs      │ 100     │ 100
+   │                                              1.265 Mitem/s │ 1.194 Mitem/s │ 1.258 Mitem/s │ 1.246 Mitem/s │         │
+   ├─ filtered_50pct                                            │               │               │               │         │
+   │  ├─ avx2                                     115.5 µs      │ 180.3 µs      │ 118.5 µs      │ 122.9 µs      │ 100     │ 100
+   │  │                                           17.71 Mitem/s │ 11.35 Mitem/s │ 17.27 Mitem/s │ 16.64 Mitem/s │         │
+   │  ╰─ scalar                                   2.316 ms      │ 2.409 ms      │ 2.323 ms      │ 2.327 ms      │ 100     │ 100
+   │                                              883.8 Kitem/s │ 849.6 Kitem/s │ 881.1 Kitem/s │ 879.5 Kitem/s │         │
+   ╰─ tracked                                                   │               │               │               │         │
+      ├─ avx2                                     111 µs        │ 184.4 µs      │ 119.4 µs      │ 123.4 µs      │ 100     │ 100
+      │                                           36.87 Mitem/s │ 22.2 Mitem/s  │ 34.27 Mitem/s │ 33.18 Mitem/s │         │
+      ╰─ scalar                                   2.264 ms      │ 3.759 ms      │ 2.299 ms      │ 2.911 ms      │ 100     │ 100
+                                                  1.809 Mitem/s │ 1.089 Mitem/s │ 1.781 Mitem/s │ 1.407 Mitem/s │         │
