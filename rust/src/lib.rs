@@ -35,6 +35,7 @@ pub mod payload;
 pub mod simd;
 pub(crate) mod state_hash;
 pub mod store;
+pub(crate) mod threshold;
 pub mod ttl;
 pub mod wal;
 

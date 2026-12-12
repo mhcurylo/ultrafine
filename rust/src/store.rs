@@ -22,6 +22,7 @@ use crate::filter::FilterExpr;
 use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::state_hash::StateHasher;
+use crate::threshold;
 use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
 use crate::wal::{
     cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest,
@@ -765,6 +766,31 @@ struct RankedHit {
     doc_id: Option<String>,
     score: f64,
     raw_score: f64,
+    /// The exact integer behind `score` / `raw_score` (17.3 thresholds compare this).
+    exact: ExactScore,
+}
+
+/// What a presented score is a rounding of.
+#[derive(Clone, Copy)]
+enum ExactScore {
+    /// Cosine: the presented `f64` itself.
+    Float,
+    /// Dot: `P = N_q N_d D`, score `P / (S_REF^2 2^40)`.
+    Dot(i128),
+    /// L2: `num = S_REF^2 2^40 dist^2 >= 0`.
+    L2(u128),
+}
+
+impl RankedHit {
+    /// `score >= t` (or `raw_score >= t`), decided exactly for Dot / L2.
+    fn passes(&self, t: f64, on_raw: bool) -> bool {
+        match self.exact {
+            ExactScore::Float => (if on_raw { self.raw_score } else { self.score }) >= t,
+            ExactScore::Dot(p) => threshold::dot_at_least(p, t),
+            ExactScore::L2(num) if on_raw => threshold::l2_dist_at_least(num, t),
+            ExactScore::L2(num) => threshold::l2_score_at_least(num, t),
+        }
+    }
 }
 
 /// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`.
@@ -1462,14 +1488,9 @@ impl StoreInner {
             });
 
             let lowest_below_thresh = opts.score_threshold.is_some_and(|t| {
-                raw_hits.last().is_some_and(|h| {
-                    let v = if opts.threshold_on_raw {
-                        h.raw_score
-                    } else {
-                        h.score
-                    };
-                    v < t
-                })
+                raw_hits
+                    .last()
+                    .is_some_and(|h| !h.passes(t, opts.threshold_on_raw))
             });
 
             let mut ranked = if opts.dedup_by_doc_id {
@@ -1479,14 +1500,7 @@ impl StoreInner {
             };
 
             if let Some(thresh) = opts.score_threshold {
-                ranked.retain(|h| {
-                    let v = if opts.threshold_on_raw {
-                        h.raw_score
-                    } else {
-                        h.score
-                    };
-                    v >= thresh
-                });
+                ranked.retain(|h| h.passes(thresh, opts.threshold_on_raw));
             }
 
             if ranked.len() >= opts.k || target_fetch >= total_candidates || lowest_below_thresh {
@@ -1527,6 +1541,7 @@ impl StoreInner {
                 doc_id: self.slot_to_doc_id[slot].clone(),
                 score: cos.clamp(0.0, 1.0),
                 raw_score: cos,
+                exact: ExactScore::Float,
             });
         }
         (hits, res.cert)
@@ -1661,15 +1676,15 @@ impl StoreInner {
             let rec = self.doc_recs[slot];
             let nd = i128::from(rec.norm_q20);
             let cross = nq * nd * i128::from(dot);
-            let (score, raw_score) = if self.metric == Metric::Dot {
+            let (score, raw_score, exact) = if self.metric == Metric::Dot {
                 let d = cross as f64 / denom;
-                (d, d)
+                (d, d, ExactScore::Dot(cross))
             } else {
                 // Exactly `||N_q u_q - N_d u_d||^2 >= 0` for exact dots; a zero-read estimate
                 // (`ordered = false`) can dip below, hence the clamp.
-                let num = nq * nq * u_q + nd * nd * i128::from(rec.u_sq) - 2 * cross;
-                let dist = (num.max(0) as f64 / denom).sqrt();
-                (1.0 / (1.0 + dist), dist)
+                let num = (nq * nq * u_q + nd * nd * i128::from(rec.u_sq) - 2 * cross).max(0);
+                let dist = (num as f64 / denom).sqrt();
+                (1.0 / (1.0 + dist), dist, ExactScore::L2(num as u128))
             };
             hits.push(RankedHit {
                 slot,
@@ -1677,6 +1692,7 @@ impl StoreInner {
                 doc_id: self.slot_to_doc_id[slot].clone(),
                 score,
                 raw_score,
+                exact,
             });
         }
         (hits, res.cert)

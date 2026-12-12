@@ -246,3 +246,78 @@ fn integer_map_handles_extreme_norms() {
         );
     }
 }
+
+/// 17.3: `score_threshold` is decided on the exact integers. Dyadic `t = j / 2^10` gives an
+/// independent integer oracle: Dot `P 2^10 >= j Q`; L2 `1/(1+dist) >= t` <=> `num j^2 <= Q (2^10 - j)^2`.
+#[test]
+fn exact_score_threshold_matches_integer_oracle() {
+    let docs = corpus(700, 17);
+    let q_big = ((S_REF as i128) * (S_REF as i128)) << 40;
+    let mut seed = 41u64;
+    for metric in [Metric::Dot, Metric::L2] {
+        let store = store_of(metric, &docs);
+        let stored = ints(&store);
+        for qi in 0..6 {
+            let q: Vec<f32> = (0..DIM)
+                .map(|_| lcg(&mut seed) * [0.5f32, 3.0][qi % 2])
+                .collect();
+            let qint = query_ints(metric, &q);
+            let all = oracle(metric, &stored, &qint, |_| true, stored.len());
+            let nq = i128::from(qint.1);
+            let u_q = dot(&qint.0, &qint.0);
+            // Exact integer per doc: Dot P, L2 num.
+            let exact = |i: usize| -> i128 {
+                let (c, n) = &stored[i];
+                let nd = i128::from(*n);
+                let cross = nq * nd * dot(&qint.0, c);
+                if metric == Metric::Dot {
+                    cross
+                } else {
+                    nq * nq * u_q + nd * nd * dot(c, c) - 2 * cross
+                }
+            };
+            // Thresholds straddling actual scores: every 1/1024 step near the top hits' scores.
+            let mut ts: Vec<i128> = all[..20]
+                .iter()
+                .map(|&(_, sc)| (sc * 1024.0).floor() as i128)
+                .collect();
+            ts.extend([-3, 0, 1, 512, 1023, 1024, 4096]);
+            for j in ts {
+                let t = j as f64 / 1024.0;
+                let pass = |i: usize| {
+                    let x = exact(i);
+                    if metric == Metric::Dot {
+                        // Q is a multiple of 2^40, so `x 2^10 >= j Q` <=> `x >= j (Q / 2^10)`.
+                        x >= j * (q_big >> 10)
+                    } else if j <= 0 {
+                        true
+                    } else if j > 1024 {
+                        false
+                    } else {
+                        // `x j^2 <= R` <=> `x <= floor(R / j^2)` (R < 2^90).
+                        let r = (q_big as u128) * ((1024 - j) * (1024 - j)) as u128;
+                        (x as u128) <= r / (j * j) as u128
+                    }
+                };
+                let want: Vec<String> = all
+                    .iter()
+                    .filter(|&&(i, _)| pass(i))
+                    .take(25)
+                    .map(|&(i, _)| format!("r{i:04}"))
+                    .collect();
+                let got = store
+                    .search(
+                        &q,
+                        &SearchOptions {
+                            k: 25,
+                            score_threshold: Some(t),
+                            ..SearchOptions::default()
+                        },
+                    )
+                    .unwrap();
+                let got: Vec<String> = got.hits.into_iter().map(|h| h.id).collect();
+                assert_eq!(got, want, "{metric:?} q{qi} t={t}");
+            }
+        }
+    }
+}
