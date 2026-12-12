@@ -10,7 +10,9 @@ Reuses the mmap-backed indexes in `bench/cache/passsplit/<name>/` (built by
 
 `--store` runs the same comparison one level up, on an in-memory cosine `VerifiedStore` (hits,
 payloads and certificates must match): unfiltered, and with `--filter F` a payload filter
-(`{"op": "eq", "key": "g", "value": 0}` over `g = i % round(1 / F)`).
+(`{"op": "eq", "key": "g", "value": 0}` over `g = i % round(1 / F)`); `--index-payload` adds a
+payload index on `g`. Each run also prints the per-query split: filter (`count(filter)`) vs the
+rest (scan + rescore + hits).
 
 Usage (repo root):
   .venv-test/bin/python bench/bench_batch.py arxiv768_100k dbpedia1536_100k arxiv768_1m
@@ -102,6 +104,18 @@ def main_store(a) -> None:
             for parallel, label in ((False, "1T"), (True, f"{a.threads}T")):
                 store_run(store, Q[:20], a.k, parallel, 0, filt)  # warm
                 t_s, res_s = store_run(store, Q, a.k, parallel, 0, filt)
+                # `count(filter)` resolves the same candidate set without scoring: filter time.
+                n_f = 20
+                t0 = time.perf_counter()
+                for _ in range(n_f if filt else 0):
+                    store.count(filt)
+                filter_ms = (time.perf_counter() - t0) / n_f * 1e3
+                total_ms = t_s / a.queries * 1e3
+                print(
+                    f"  {label:>3} per query: total {total_ms:.3f} ms = filter {filter_ms:.3f}"
+                    f" + scan/rest {total_ms - filter_ms:.3f}",
+                    flush=True,
+                )
                 line = f"  {label:>3} single {a.queries / t_s:7.1f} QPS |"
                 for bq in BATCHES:
                     t_b, res_b = store_run(store, Q, a.k, parallel, bq, filt)

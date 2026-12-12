@@ -861,6 +861,9 @@ fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout>
     })
 }
 
+/// Minimum candidate count for finishing a query batch (stages 2-3) across rayon workers.
+const FINISH_PAR_MIN_DOCS: usize = 4096;
+
 impl VerifiedIndex {
     /// Create an empty index for `logical_dim >= 1`.
     pub fn empty(logical_dim: usize) -> Result<Self> {
@@ -2429,7 +2432,9 @@ impl VerifiedIndex {
                 None,
             )
         };
-        if parallel {
+        // Finishing a query over a handful of candidates takes microseconds: below
+        // `FINISH_PAR_MIN_DOCS` a rayon fan-out costs more than it saves (0.6-0.7x at m = 107, 5T).
+        if parallel && m >= FINISH_PAR_MIN_DOCS {
             parts.into_par_iter().enumerate().map(finish).collect()
         } else {
             parts.into_iter().enumerate().map(finish).collect()
