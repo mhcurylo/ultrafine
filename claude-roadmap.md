@@ -307,5 +307,19 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
   - `e_d'` needs 12–13 bits (it fits i16, unlike the i32 worry for centering); the zero-point fits i16 and the step 9–10 bits (u16).
   - Exact bytes/doc: arxiv 560 (INT4 codes 384 + 96 block params + 64 `u_d` + 16 for `‖R‖`, `‖dq‖`) vs INT8 868 (−35%); dbpedia 1040 vs 1732 (−40%).
   - **Survivors grow with n:** at arxiv 1M it is 318 vs INT8's 34 (9.4×; 6.9× at 100k), so about 490 KB of exact INT16 reads per query from the mmap vs about 52 KB. The engine gate must measure at 1M, on a cold cache.
-- **Next:** the engine-gate prototype at S = 2^7, k = 16, INT4, i64 throughout.
+- **Next:** the engine-gate prototype at S = 2^7, k = 16, INT4, i64 throughout. (Superseded by the analytical bound below: S is chosen by a build-time check.)
+
+### Step 9 analytical i64 bound (Dec 2026) — ✓ for S ≤ 2^7; S = 2^8 is unsafe
+- **Executor:** me (`bench/kill_lowrank_projection.py --overflow`). The bits in the table above were *sampled*. This entry is a worst case over **all** int16 unit inputs, adversarial and collinear ones included, and over every prefix sum (Cauchy–Schwarz bounds prefixes too). It uses only the fixed `B` via `eig(M)`: `‖Bx‖ ≤ ‖B‖·X`, `‖(cI − BᵀB)x‖ ≤ max(c, λmax − c)·X`, `‖(2cI − M)u‖ ≤ max|2c − λ|·‖u‖`, plus the INT4 step and rounding terms. Here `X = 32767 + √d/2`.
+- **A naive bound fails.** With a generic `‖B‖ ≤ S + √(kd)/2` and no spectrum, S = 2^7 gives 62.1 / 63.0 / 64.1 bits at d = 768 / 1536 / 3072. The bound must therefore use the actual `B`.
+- **Bound on the i64 sum `w·u_d + c²·e_q'·dq`, k = 16** (arxiv / dbpedia PCA bases equal random orthonormal ones to within 0.1 bit):
+
+| S | d = 768 | d = 1536 | d = 3072 |
+|---|---|---|---|
+| 2^6 | 2^56.0 (7.0 b headroom) | 2^56.3 (6.7 b) | 2^56.7 (6.3 b) |
+| 2^7 | 2^60.0 (3.0 b) | 2^60.2 (2.8 b) | 2^60.6 (2.4 b) |
+| 2^8 | 2^64.0 (**overflows**) | 2^64.2 (**overflows**) | 2^64.5 (**overflows**) |
+
+- **Engine rule:** index build computes this bound from its own `B` and picks the largest S whose bound is ≤ 2^62 (S = 2^7 for d ≤ 3072 at k = 16). It stores S, and the kernel needs no runtime overflow checks. S = 2^6 is the fallback; it costs about 15% more survivors (arxiv 222 vs 192).
+- **Next:** per-pass timing (first pass vs exact second pass) in today's INT8 engine as the Rust baseline, then the prototype, measured head-to-head with INT8 at 1T / 10T, warm and cold (the maintainer runs the `sudo purge` cold pass).
 

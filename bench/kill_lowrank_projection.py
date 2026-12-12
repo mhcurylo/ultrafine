@@ -235,8 +235,49 @@ def integer_mode(name: str) -> None:
     s8 = float((ub_all >= top.min(1, keepdims=True)).sum(1).mean())
     print(f"  plain INT8 reference  survivors {s8:8.0f}   B/doc {d + (d // 32) * 4 + 4:5d}")
 
+def overflow_bound(B: np.ndarray, d: int) -> tuple[float, float]:
+    """Worst-case log2 |.| over ALL int16 unit inputs (adversarial/collinear) for the i64 sums
+    w.u_d and c^2 e_q'.dq, including every prefix sum (Cauchy-Schwarz bounds prefixes too).
+
+    Uses only the fixed B: eig(M) gives ||B||^2, ||cI - B^T B|| and ||2cI - M||. Inputs enter
+    through X = max ||round(32767 x)|| <= 32767 + sqrt(d)/2.
+    """
+    k = len(B)
+    M = B @ B.T
+    c = int(round(np.trace(M) / k))
+    ev = np.linalg.eigvalsh(M.astype(np.float64))
+    X = S_REF + np.sqrt(d) / 2
+    u2 = np.sqrt(ev.max()) * X  # ||B x||
+    e2 = max(c, ev.max() - c) * X  # ||(cI - B^T B) x||; eig(B^T B) = eig(M) U {0}
+    ep2, ep_inf = e2 / c + np.sqrt(d) / 2, e2 / c + 0.5  # e' = round(e / c)
+    step = 2 * ep_inf / 15 + 1  # INT4: step = ceil(range / 15), range <= 2 |e'|_inf
+    dq2 = ep2 + np.sqrt(d) * step / 2  # nearest grid point, |dq - e'| <= step / 2
+    t1 = np.abs(2 * c - ev).max() * u2 * u2  # ||(2cI - M) u_q|| ||u_d||
+    t2 = float(c) * c * ep2 * dq2
+    return float(np.log2(t1 + t2)), float(np.log2(float(c) * c * X * X))
+
+
+def overflow_mode(names: list[str]) -> None:
+    rng = np.random.default_rng(0)
+    bases: list[tuple[str, np.ndarray]] = []
+    for name in names:
+        z = np.load(f"bench/cache/{name}.npz")
+        D = z["D_fp32"][rng.choice(len(z["D_fp32"]), 20000, replace=False)].astype(np.float64)
+        D /= np.linalg.norm(D, axis=1, keepdims=True)
+        bases.append((name, np.linalg.svd(D, full_matrices=False)[2]))
+    for d in (768, 1536, 3072):
+        bases.append((f"random orthonormal d={d}", np.linalg.qr(rng.standard_normal((d, 16)))[0].T))
+    for name, vt in bases:
+        d = vt.shape[1]
+        for S in (1 << 6, 1 << 7, 1 << 8):
+            sb, qd = overflow_bound(np.round(vt[:16] * S).astype(np.int64), d)
+            print(f"{name:<28} k=16 S=2^{bits(S) - 1}: i64 sum <= 2^{sb:.1f} (c2qd 2^{qd:.1f})  headroom {63 - sb:4.1f} b")
+
+
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--integer"]:
+    if sys.argv[1:2] == ["--overflow"]:
+        overflow_mode(sys.argv[2:])
+    elif sys.argv[1:2] == ["--integer"]:
         for ds in sys.argv[2:]:
             integer_mode(ds)
     else:
