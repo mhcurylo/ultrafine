@@ -659,9 +659,11 @@ impl PyVerifiedIndex {
                     let mut all_idx = Vec::with_capacity(n_q * eff_k);
                     let mut all_scores = Vec::with_capacity(n_q * eff_k);
                     let mut certs = Vec::with_capacity(n_q);
-                    for qi in 0..n_q {
-                        let q = &q_slice[qi * dim..(qi + 1) * dim];
-                        let res = self.inner.search_f32(q, eff_k, ordered, parallel)?;
+                    // One batched pass-1 scan over the codes (identical to per-query search).
+                    for res in self
+                        .inner
+                        .search_batch_f32(q_slice, eff_k, ordered, parallel)?
+                    {
                         for i in res.indices {
                             all_idx.push(i as i64);
                         }

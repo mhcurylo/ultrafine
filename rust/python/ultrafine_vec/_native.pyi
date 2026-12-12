@@ -235,7 +235,10 @@ class VerifiedIndex:
         ordered: bool = True,
         parallel: bool = True,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
-        """Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`."""
+        """Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`.
+
+        Pass 1 scans each code tile once for up to 8 queries; every row equals `search`.
+        """
     def search_filtered(
         self,
         query: NDArray[np.float32],

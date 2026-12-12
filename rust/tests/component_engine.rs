@@ -612,3 +612,78 @@ fn mmap_many_survivor_query_hints_in_windows_and_stays_exact() {
         assert_eq!(a.raw_scores_i64, b.raw_scores_i64);
     }
 }
+
+/// Step 7: `search_batch_*` must equal per-query `search_*` bit-for-bit (ids, score bits, raw
+/// scores, certificate) for every batch size, ordered/unordered, serial/parallel, filtered or not.
+#[test]
+fn search_batch_matches_single_query_search_bit_for_bit() {
+    let dim = 200; // padded to 224: not a multiple of the 768-d fast path
+    let n = 12_000; // above the 8192-doc parallel threshold, ragged final tile
+    let docs = gen_unit_f32(n, dim, 41);
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+    let (bq, bdocs) = build_bimodal_stage15_corpus(9000, 64);
+    let wide = VerifiedIndex::from_f32_in_memory(64, &bdocs).unwrap();
+    let allowed: Vec<usize> = (0..n).filter(|i| i % 3 != 1).collect();
+
+    let check = |idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize| {
+        let nq = queries.len() / d;
+        for ordered in [true, false] {
+            for parallel in [true, false] {
+                let got = idx.search_batch_f32(queries, k, ordered, parallel).unwrap();
+                let gotf = idx.search_batch_filtered_f32(
+                    queries,
+                    &allowed[..allowed.len().min(idx.len())],
+                    k,
+                    ordered,
+                    parallel,
+                );
+                assert_eq!(got.len(), nq);
+                for (i, g) in got.iter().enumerate() {
+                    let q = &queries[i * d..(i + 1) * d];
+                    let w = idx.search_f32(q, k, ordered, parallel).unwrap();
+                    assert_eq!(
+                        g.indices, w.indices,
+                        "q{i} ordered={ordered} parallel={parallel}"
+                    );
+                    assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
+                    let gb: Vec<u32> = g.scores.iter().map(|s| s.to_bits()).collect();
+                    let wb: Vec<u32> = w.scores.iter().map(|s| s.to_bits()).collect();
+                    assert_eq!(gb, wb);
+                    assert_eq!(g.cert, w.cert);
+                }
+                if idx.len() == n {
+                    let gotf = gotf.unwrap();
+                    for (i, g) in gotf.iter().enumerate() {
+                        let q = &queries[i * d..(i + 1) * d];
+                        let w = idx
+                            .search_filtered_f32(q, &allowed, k, ordered, parallel)
+                            .unwrap();
+                        assert_eq!(g.indices, w.indices);
+                        assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
+                        assert_eq!(g.cert, w.cert);
+                    }
+                }
+            }
+        }
+    };
+
+    for nq in [0usize, 1, 3, 7, 8, 9, 17] {
+        let queries = gen_unit_f32(nq, dim, 1000 + nq as u64);
+        for k in [1usize, 10] {
+            check(&idx, &queries, dim, k);
+        }
+    }
+    // k > n, and a wide-boundary corpus that triggers the Stage-1.5 refine.
+    check(&idx, &gen_unit_f32(9, dim, 5), dim, n + 5);
+    let mut wq = Vec::new();
+    for _ in 0..9 {
+        wq.extend_from_slice(&bq);
+    }
+    check(&wide, &wq, 64, 10);
+
+    // Shape errors.
+    assert!(idx.search_batch_f32(&[0.0; 7], 10, true, true).is_err());
+    assert!(idx
+        .search_batch_filtered_f32(&vec![0.0; dim], &[n], 10, true, true)
+        .is_err());
+}

@@ -2082,7 +2082,6 @@ impl VerifiedIndex {
             }
         };
         let m = allowed_ids.map_or(self.n_docs, <[usize]>::len);
-        let doc_at = |pos: usize| allowed_ids.map_or(pos, |ids| ids[pos]);
 
         if m == 0 || k == 0 {
             return SearchResult {
@@ -2108,6 +2107,30 @@ impl VerifiedIndex {
         let tier = SimdTier::detect();
         mark(|t| &mut t.prepare_ns);
 
+        let part = self.scan_partition(&prepared, tier, allowed_ids, eff_k, m, parallel);
+        mark(|t| &mut t.scan_ns);
+        self.finish_search(
+            q_padded,
+            &prepared,
+            allowed_ids,
+            eff_k,
+            m,
+            ordered,
+            part,
+            timing,
+        )
+    }
+
+    /// Stage 1: stream every candidate's tracked score into a certified partition (single query).
+    fn scan_partition(
+        &self,
+        prepared: &PreparedQuery,
+        tier: SimdTier,
+        allowed_ids: Option<&[usize]>,
+        eff_k: usize,
+        m: usize,
+        parallel: bool,
+    ) -> StreamingPartition {
         let part_acc = if parallel && m >= 8192 {
             let n_threads = rayon::current_num_threads().max(1);
             let chunk_size = ((m / (n_threads * 4)).clamp(1024, 4096)).next_multiple_of(TILE_DOCS);
@@ -2125,7 +2148,7 @@ impl VerifiedIndex {
                             let count = (chunk_end - pos).min(STREAM_BATCH_DOCS);
                             self.score_candidates_into(
                                 tier,
-                                &prepared,
+                                prepared,
                                 allowed_ids,
                                 pos,
                                 count,
@@ -2154,7 +2177,7 @@ impl VerifiedIndex {
                 let count = (m - pos).min(STREAM_BATCH_DOCS);
                 self.score_candidates_into(
                     tier,
-                    &prepared,
+                    prepared,
                     allowed_ids,
                     pos,
                     count,
@@ -2168,14 +2191,37 @@ impl VerifiedIndex {
             acc
         };
 
+        part_acc.finalize(m)
+    }
+
+    /// Stage 1.5 (in-RAM `i16` refine) and Stage 2 (exact reads) for one query's partition.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_search(
+        &self,
+        q_padded: &[i16],
+        prepared: &PreparedQuery,
+        allowed_ids: Option<&[usize]>,
+        eff_k: usize,
+        m: usize,
+        ordered: bool,
+        part: StreamingPartition,
+        mut timing: Option<(&mut PassTimings, Instant)>,
+    ) -> SearchResult {
+        let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
+            if let Some((t, last)) = timing.as_mut() {
+                let now = Instant::now();
+                *field(t) = now.duration_since(*last).as_nanos() as u64;
+                *last = now;
+            }
+        };
+        let doc_at = |pos: usize| allowed_ids.map_or(pos, |ids| ids[pos]);
         let StreamingPartition {
             mut sure_winners,
             mut boundary,
             mut tau,
             mut sigma,
             mut pruned_count,
-        } = part_acc.finalize(m);
-        mark(|t| &mut t.scan_ns);
+        } = part;
 
         // Stage-1.5: In-RAM exact-`q_i16` refinement when Stage-1 `q_i8` leaves > 64 boundary docs.
         if boundary.len() > STAGE15_REFINE_THRESHOLD {
@@ -2188,7 +2234,7 @@ impl VerifiedIndex {
             let mut refined: Vec<(i64, u64)> = Vec::with_capacity(survivors_pos.len());
             for &pos in &survivors_pos {
                 let doc_idx = doc_at(pos);
-                refined.push(self.score_doc_i16_tracked(doc_idx, q_padded, &prepared));
+                refined.push(self.score_doc_i16_tracked(doc_idx, q_padded, prepared));
             }
 
             let part2 = certify_topk_scores(eff_k, &refined);
@@ -2294,6 +2340,171 @@ impl VerifiedIndex {
             raw_scores_i64,
             cert,
         }
+    }
+
+    /// Batched certified search: `queries` holds `Q` row-major `f32` queries of `dim()` values.
+    /// Pass 1 scores up to [`crate::simd::MAX_BATCH_Q`] queries per read of each code tile; each
+    /// result (ids, score bits, certificate) is identical to [`Self::search_f32`] on that query.
+    pub fn search_batch_f32(
+        &self,
+        queries: &[f32],
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> Result<Vec<SearchResult>> {
+        let padded = self.pad_f32_batch(queries)?;
+        Ok(self.search_batch_indexed_i16(&padded, None, k, ordered, parallel))
+    }
+
+    /// [`Self::search_batch_f32`] restricted to `allowed_ids` (shared by every query); identical to
+    /// [`Self::search_filtered_f32`] per query.
+    pub fn search_batch_filtered_f32(
+        &self,
+        queries: &[f32],
+        allowed_ids: &[usize],
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> Result<Vec<SearchResult>> {
+        let padded = self.pad_f32_batch(queries)?;
+        self.validate_allowed_ids(allowed_ids)?;
+        Ok(self.search_batch_indexed_i16(&padded, Some(allowed_ids), k, ordered, parallel))
+    }
+
+    fn pad_f32_batch(&self, queries: &[f32]) -> Result<Vec<Vec<i16>>> {
+        if self.logical_dim == 0 || !queries.len().is_multiple_of(self.logical_dim) {
+            return Err(UltrafineError::DimMismatch {
+                expected: self.logical_dim,
+                got: queries.len(),
+            });
+        }
+        queries
+            .chunks_exact(self.logical_dim)
+            .map(|q| self.pad_f32_query(q))
+            .collect()
+    }
+
+    fn search_batch_indexed_i16(
+        &self,
+        queries: &[Vec<i16>],
+        allowed_ids: Option<&[usize]>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> Vec<SearchResult> {
+        let m = allowed_ids.map_or(self.n_docs, <[usize]>::len);
+        if m == 0 || k == 0 || queries.len() <= 1 || allowed_ids.is_some() {
+            // Nothing to share (or the filtered path: per-query sparse gathers): single-query
+            // searches, which the batch must match exactly anyway.
+            return queries
+                .iter()
+                .map(|q| self.search_indexed_i16(q, allowed_ids, k, ordered, parallel))
+                .collect();
+        }
+        let eff_k = k.min(m);
+        let tier = SimdTier::detect();
+        let prepared: Vec<PreparedQuery> = queries.iter().map(|q| self.prepare_query(q)).collect();
+        let parts = self.scan_partitions_batch(&prepared, tier, eff_k, m, parallel);
+        let finish = |(i, part): (usize, StreamingPartition)| {
+            self.finish_search(
+                &queries[i],
+                &prepared[i],
+                None,
+                eff_k,
+                m,
+                ordered,
+                part,
+                None,
+            )
+        };
+        if parallel {
+            parts.into_par_iter().enumerate().map(finish).collect()
+        } else {
+            parts.into_iter().enumerate().map(finish).collect()
+        }
+    }
+
+    /// Stage 1 for many queries over the full corpus: the same chunking as [`Self::scan_partition`],
+    /// but each `STREAM_BATCH_DOCS` slice of codes is scored for every query (in kernel groups of
+    /// `MAX_BATCH_Q`) while it is cache-resident.
+    fn scan_partitions_batch(
+        &self,
+        prepared: &[PreparedQuery],
+        tier: SimdTier,
+        eff_k: usize,
+        m: usize,
+        parallel: bool,
+    ) -> Vec<StreamingPartition> {
+        use crate::simd::{score_tiles_batch_tracked_with_tier, BatchQuery, MAX_BATCH_Q};
+        let nq = prepared.len();
+        let views: Vec<BatchQuery<'_>> = prepared
+            .iter()
+            .map(|p| BatchQuery {
+                q_i8: &p.q_i8,
+                q_quads: &p.q_quads,
+                q_scales: &p.q_scales,
+                qhat_sums: &p.qhat_sums,
+                bias_128: &p.bias_128,
+                q_l2: p.q_l2,
+                q_res_l2: p.q_res_l2,
+            })
+            .collect();
+        let new_accs =
+            || -> Vec<StreamingTopK> { (0..nq).map(|_| StreamingTopK::new(eff_k, m)).collect() };
+        let scan_range = |accs: &mut Vec<StreamingTopK>, start: usize, end: usize| {
+            let mut bufs = vec![[(0i64, 0u64); STREAM_BATCH_DOCS]; MAX_BATCH_Q];
+            let mut pos = start;
+            while pos < end {
+                let count = (end - pos).min(STREAM_BATCH_DOCS);
+                for g0 in (0..nq).step_by(MAX_BATCH_Q) {
+                    let g = (nq - g0).min(MAX_BATCH_Q);
+                    let mut outs: Vec<&mut [(i64, u64)]> =
+                        bufs[..g].iter_mut().map(|b| &mut b[..count]).collect();
+                    score_tiles_batch_tracked_with_tier(
+                        tier,
+                        pos / TILE_DOCS,
+                        count.div_ceil(TILE_DOCS),
+                        count,
+                        self.n_blocks,
+                        &self.tile_codes,
+                        &self.tile_zps,
+                        &self.tile_steps,
+                        &self.r_l2,
+                        &self.d_hat_l2,
+                        &views[g0..g0 + g],
+                        &mut outs,
+                    );
+                    for (acc, buf) in accs[g0..g0 + g].iter_mut().zip(&bufs[..g]) {
+                        for (j, &(v, e)) in buf[..count].iter().enumerate() {
+                            acc.push(pos + j, v, e);
+                        }
+                    }
+                }
+                pos += count;
+            }
+        };
+        let accs = if parallel && m >= 8192 {
+            let n_threads = rayon::current_num_threads().max(1);
+            let chunk_size = ((m / (n_threads * 4)).clamp(1024, 4096)).next_multiple_of(TILE_DOCS);
+            (0..m.div_ceil(chunk_size))
+                .into_par_iter()
+                .fold(new_accs, |mut accs, ci| {
+                    let start = ci * chunk_size;
+                    scan_range(&mut accs, start, (start + chunk_size).min(m));
+                    accs
+                })
+                .reduce(new_accs, |mut a, b| {
+                    for (x, y) in a.iter_mut().zip(b) {
+                        x.merge(y);
+                    }
+                    a
+                })
+        } else {
+            let mut accs = new_accs();
+            scan_range(&mut accs, 0, m);
+            accs
+        };
+        accs.into_iter().map(|a| a.finalize(m)).collect()
     }
 
     /// Certified 100%-exact Top-k search from an exact `i16` query vector (`len == logical_dim`).
