@@ -4,6 +4,7 @@ import Ultrafine.PhaseTransition
 import Ultrafine.DyadicAdd
 import Ultrafine.IntervalOrder
 import Ultrafine.ShiftEnclosure
+import Ultrafine.MetricGuardrail
 import Ultrafine.DotGuardrail
 import Ultrafine.TopKGuardrail
 import Ultrafine.VerticalGuardrail
@@ -187,6 +188,16 @@ open Ultrafine
 #print axioms shift_floor_strict_mono
 #print axioms intervalLt_of_contains
 #print axioms shifted_intervalLt_sound
+
+-- Step 17.4 `MetricGuardrail` (integer Dot / L2 maps; lazy ub-only pruning):
+#print axioms tvContains_scale
+#print axioms tvContains_add_const
+#print axioms dot_map_encloses
+#print axioms l2_map_encloses
+#print axioms l2_key_mono
+#print axioms lazy_prune_sound
+#print axioms l2_lazy_prune_sound
+#print axioms dot_lazy_prune_sound
 
 #eval decide (blurLt 4 2 3)             -- true
 #eval decide (blurOrder.indiff 4 3 4)   -- true

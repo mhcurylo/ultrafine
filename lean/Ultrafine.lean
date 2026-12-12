@@ -8,6 +8,7 @@ import Ultrafine.IntervalOrder
 import Ultrafine.DotGuardrail
 import Ultrafine.TopKGuardrail
 import Ultrafine.ShiftEnclosure
+import Ultrafine.MetricGuardrail
 import Ultrafine.VerticalGuardrail
 import Ultrafine.WalModel
 import Ultrafine.AxiomCheck
