@@ -1,7 +1,8 @@
-//! Step 17.2: integer Dot / L2 in the unified engine scan. Every hit list must equal a brute-force
+//! Integer Dot / L2 in the unified engine scan. Every hit list must equal a brute-force
 //! oracle over the stored integers (`i16` codes + Q20.20 norms), ranked by the exact `i128` key
 //! (Dot `N_d D`, L2 `2 N_q N_d D - N_d^2 U_d`), ties by slot; batches equal single queries.
 
+#![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
 use serde_json::json;
 use ultrafine_vec::{FilterExpr, Metric, SearchOptions, UpsertRecord, VerifiedStore, S_REF};
 

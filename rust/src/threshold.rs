@@ -168,6 +168,7 @@ pub(crate) fn l2_dist_at_least(num: u128, t: f64) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // powers of two: exact
 mod tests {
     use super::*;
 

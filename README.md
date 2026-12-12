@@ -27,7 +27,7 @@ The fallback is rare: in our benchmarks it reads well under 1% of documents (99.
 
 ## Determinism
 
-Floats are converted once, at ingest and query preparation, into unit INT16 codes and a fixed-point norm, using only correctly rounded IEEE operations. Everything after that is integer arithmetic:
+Floats are converted once, at ingest and query preparation, into integers (unit INT16 codes plus a Q20.20 norm; u16 sparse weights; score thresholds decoded exactly from their bits) using only correctly rounded IEEE operations. Everything after that is integer arithmetic:
 
 - scores, certificates, ranking, thresholds, WAL replay, checkpoints and `state_hash` (BLAKE3 over the stored state);
 - ties on the exact score are broken by id ascending: in `VerifiedStore` the string id in UTF-8 byte order, so results do not depend on insertion order, updates or compaction; in `VerifiedIndex`, which has no external ids, the row index;

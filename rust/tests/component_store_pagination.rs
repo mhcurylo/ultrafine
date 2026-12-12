@@ -1,6 +1,7 @@
 //! Cursor pagination (`VerifiedStore::list_page`) and lossless exact-vector export/import
 //! (`ExactVector` + `VerifiedStore::upsert_exact`).
 
+#![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
 use std::path::Path;
 
 use serde_json::json;

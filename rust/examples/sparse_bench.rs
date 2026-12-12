@@ -1,8 +1,9 @@
-//! Roadmap 12: sparse search timing on synthetic SPLADE-like data (Zipfian vocabulary).
+//! Sparse search timing on synthetic SPLADE-like data (Zipfian vocabulary).
 //!
 //! `sparse_bench <n_docs> <doc_nnz> <query_nnz> <k>`; prints median query latency, pruning stats
 //! and the brute-force (no pruning) time for comparison.
 
+#![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
 use std::time::Instant;
 use ultrafine_vec::sparse::{SparseIndex, SparseVector};
 
