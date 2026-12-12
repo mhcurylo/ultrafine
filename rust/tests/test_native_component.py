@@ -692,3 +692,34 @@ def _walk(
         cursor = page["next"]
         if cursor is None:
             return records, np.concatenate(codes), np.concatenate(norms)
+
+
+def test_store_ttl_hides_expired_and_purges(tmp_path: Path) -> None:
+    rng = np.random.default_rng(5)
+    vecs = rng.standard_normal((10, 8)).astype(np.float32)
+    ids = [f"r{i}" for i in range(10)]
+    payloads: list[dict[str, object]] = [
+        {"i": i, "expires_at_ms": 100 * i} if i % 2 else {"i": i} for i in range(10)
+    ]
+    with VerifiedStore.open_or_create("ttl", str(tmp_path / "s"), dim=8) as store:
+        store.set_clock(250)
+        assert store.now_ms() == 250
+        store.upsert(vecs, payloads=payloads, ids=ids)
+        visible = ["r0", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"]
+        assert [r["id"] for r in store.list()] == visible
+        assert store.get("r1") is None and store.count() == len(store) == 9
+        hits, _ = store.search(vecs[1], k=10)
+        assert sorted(h["id"] for h in hits) == sorted(visible)
+        st = store.stats()
+        assert st["ttl_records"] == 5 and st["expired_unpurged"] == 1
+        assert not store.patch_payload("r1", {"i": -1})
+
+        store.set_clock(500)
+        assert store.count() == 7 and store.stats()["expired_unpurged"] == 3
+        assert store.purge_expired() == 3
+        assert store.stats()["tombstones"] == 3 and store.count() == 7
+        with pytest.raises(UltrafineValueError, match="expires_at_ms"):
+            store.upsert(vecs[:1], payloads=[{"expires_at_ms": "soon"}], ids=["bad"])
+        store.set_clock()
+        assert store.now_ms() > 1_600_000_000_000
+        assert store.count() == 5

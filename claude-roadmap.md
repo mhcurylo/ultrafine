@@ -15,7 +15,7 @@ updated (status + progress log) before the next step starts.
 `UFW1` WAL + atomic manifest generations + `FsyncPolicy`; `UFP1` disk payloads (crc32);
 `.lock` writer exclusion; streaming compaction; roaring/range metadata indexes;
 `patch_payload` / `count` / `stats` / `snapshot`; Lean `WalModel` (checkpoint, crash-prefix,
-compaction, `UpdatePayload`, `Clear`; 122 zero-axiom symbols); `UFV3` vertical tiles with
+compaction, `UpdatePayload`, `Clear`; 122 zero-axiom symbols before step 4); `UFV3` vertical tiles with
 `SDOT` / VNNI; `open_readonly`, `flush` / `close`, manifest metadata, storage docs.
 
 Housekeeping: `rust/Cargo.toml` says `0.2.0` while `FEATURES.md` calls `v0.3.0` complete — reconcile at release time.
@@ -32,20 +32,18 @@ Order: finish v0.3.x (4 → 6) before any v0.4 index-format change; in v0.4 do s
 | 1 | **`verify()` + stop masking payload corruption** | Offline report re-checking `UFW1` + `UFP1` CRCs and `UFV3` / `exact_i16.bin` structure; `list()` must not turn a CRC failure into `null`. | Bit-flip tests: every corruption detected; regression for `list()`. | ✅ |
 | 2 | **Block checksums for vectors** | `checksums.bin` per generation: CRC32 per 64 KiB block of every generation file, written at checkpoint; `verify()` uses it; budgeted, resumable `scrub()` on a read-only handle. | Bit-flip in any block detected; old generations without the sidecar report "unchecked". | ✅ |
 | 3 | **Cursor pagination + vector export** | `list_page(filter, limit, cursor, with_vectors)`; cursor = `(layout_epoch, slot)`, invalidated by compaction / clear / reopen; exact INT16 codes + norm exported and re-imported via `upsert_exact`. | Concatenated pages == full `list()`; export → import round-trip bit-identical. | ✅ |
-| 4 | **TTL as data** | Reserved `expires_at_ms`; reads hide expired records *inside* the filter (before top-k); `purge_expired(now)` emits ordinary `Delete` frames; injected clock. | Lean: `lookupAt t (purge t s) = lookupAt t s`; no new WAL op. | ⏳ |
+| 4 | **TTL as data** | Reserved `expires_at_ms`; reads hide expired records *inside* the filter (before top-k); `purge_expired(now)` emits ordinary `Delete` frames; injected clock. | Lean: `lookupAt t (purge t s) = lookupAt t s`; no new WAL op. | ✅ |
 | 5 | **Point-in-time read + live backup** | `open_readonly(dir, at_seq=N)` replays the WAL prefix (sound by `crash_prefix_split`); `backup(dest)` hard-links the immutable generation + copies the WAL up to `last_seq`. | Differential: Rust replay at N == Lean replay of first N ops. | ⏳ |
 | 6 | **`in_memory()` + `python -m ultrafine_vec inspect`** | Thin wrappers over `stats()` / `verify()`. | Python tests. | ⏳ |
 
 ## v0.4 — Beat the DRAM ceiling (three independent levers)
 
-//my override - I love this, try it first:
-
 
 | # | Step | Design | Proof / kill test | Status |
 |---|---|---|---|---|
+| 9 | **Two-sided integer centering** (INT8 first, then INT4) | Integer corpus mean `μ` frozen per generation (recomputed at `compact()`); codes quantize `d − μ` (i32 before quantizing); exact i64 `μ·r'` per doc; `q·d = q·dq' + λ·μ·r' + const`, radius `min over λ∈{0,1} of ‖q − λμ‖·‖r'‖`. INT4 → INT16 behind an engine gate. | Lean: shift identity `q·d = (q−μ)·(d−μ) + μ·d + q·μ − ‖μ‖²` and ranking invariance under per-query constants. Kill test passed (below); engine gate: INT4 latency/RAM vs INT8 on arxiv. | ⏳ |
 | 7 | **Batched queries (GEMM)** | Score Q queries per pass over each doc tile: compute-bound INT8 GEMM on `SDOT` register tiles, Arm SME2, Intel AMX-INT8. | Per-query bound unchanged; exit ≥3× throughput/GB at Q=8. | ⏳ |
 | 8 | **PCA prefix pruning, integer bounds** | Prefix/suffix split + `u32` suffix norm; `q·d ≤ q_p·d_p + ⌈‖q_s‖⌉·⌈‖d_s‖⌉` via ceil integer sqrt; INT16 basis; unrotated delta tail refit on `compact()`. | Lean: `isqrt_ceil(n)² ≥ n`, split bound over `Int`. Kill: first-128-dim energy on arxiv/dbpedia. | ⏳ |
-| 9 | **Two-sided integer centering** (INT8 first, then INT4) | Integer corpus mean `μ` frozen per generation (recomputed at `compact()`); codes quantize `d − μ` (i32 before quantizing); exact i64 `μ·r'` per doc; `q·d = q·dq' + λ·μ·r' + const`, radius `min over λ∈{0,1} of ‖q − λμ‖·‖r'‖`. INT4 → INT16 behind an engine gate. | Lean: shift identity `q·d = (q−μ)·(d−μ) + μ·d + q·μ − ‖μ‖²` and ranking invariance under per-query constants. Kill test passed (below); engine gate: INT4 latency/RAM vs INT8 on arxiv. | ⏳ |
 | 10 | **Tile bounds / zone maps** (gated) | Locality-sorted tiles at compaction with per-dim `[lo, hi]`; `q·d ≤ Σ max(qᵢloᵢ, qᵢhiᵢ)`; skip tiles with empty filter bitmap. | Kill: box tightness on normalized embeddings. | ⏳ |
 | 11 | **Exact-read I/O hygiene** | Sort surviving slots before INT16 reads, `madvise(WILLNEED)`, huge pages for codes. | Bench only. | ⏳ |
 
@@ -167,3 +165,47 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
   - Vector kind 2 makes WALs written by `upsert_exact` unreadable to older builds, which reject them with an "unknown WAL vector kind" error. Generation files are unchanged.
   - Exporting holds the read lock for one page at a time, so writers interleave between pages. That is why re-upserted records can show up twice in one walk.
 - **Next:** step 4 (TTL as data). Executor: me. It adds a Lean lemma and changes the filter and search path.
+
+### Step 4 — TTL as data — ✅ done
+- **Executor:** me. It changes the search and filter path and adds Lean theorems.
+- **Delivered:**
+  - New module `rust/src/ttl.rs`:
+    - the reserved top-level payload key `EXPIRES_AT_KEY = "expires_at_ms"` (Unix ms);
+    - a `Clock` trait with `SystemClock` (the default) and `ManualClock`;
+    - `ExpiryIndex`: a slot → expiry `HashMap` plus a `(expiry, slot)` `BTreeSet`. "Anything expired?" costs `O(log n)`, and the expired bitmap costs `O(expired)`.
+  - The index is kept in step with every slot mutation: `insert_slot`, `tombstone_slot`, `update`, `patch_payload`, replayed `UpdatePayload` / `Clear`, `clear()`, and compaction (`remapped`).
+  - It is persisted as `expiries: [(slot, ms)]` in `store_state.json` (`serde(default)`). A pre-TTL state has no `expiries` and is rebuilt by a single payload scan at load. An entry pointing at a dead slot is `CorruptIndex`.
+  - **Reads hide expired records:**
+    - `candidate_slots` subtracts the expired bitmap *before* top-k, which covers `search` / `search_f64` / `search_batch` / `search_mmr`;
+    - `get` / `get_many` / `try_*`, `list` / `try_list` / `list_page`, `count`, `len`, `info().count` and `stats().count` also hide them;
+    - `update` / `patch_payload` treat an expired record as absent (they return `false`); `upsert` replaces it and `delete` removes it.
+  - `purge_expired()` writes plain `WalOp::Delete` frames, so there is no new WAL op and no format change for older readers. It refuses on read-only handles.
+  - `set_clock(Arc<dyn Clock>)` and `now_ms()`. `stats()` gains `ttl_records` and `expired_unpurged`, and `count + tombstones + expired_unpurged == total_slots`.
+  - Writes reject an `expires_at_ms` that is neither absent, `null`, nor a `u64`, with `InvalidParameter` and before anything is written. This applies to `upsert`, `upsert_f64`, `upsert_exact`, `update`, and `patch_payload` (checked after the merge, so a merge-patch `null` clears the TTL).
+  - Python: `purge_expired()`, `set_clock(now_ms=None)` (a frozen `ManualClock`, or the system clock when `None`), `now_ms()`, and the new `stats` keys. Stubs and README updated.
+- **Lean** (`WalModel`, 19 new zero-axiom symbols, gate raised 122 → 141 in `xtask`):
+  - `lookupAt alive t s q` is the timed read. `expiresAlive` is the Rust rule (alive iff no expiry, or `t < e`), with `expiresAlive_antitone`.
+  - `purgeLog = (expiredIds … (liveIds s)).map delete` and `purge = replay s purgeLog`.
+  - `purge_sound_now`: `lookupAt t (purge t s) = lookupAt t s` (the roadmap statement).
+  - `purge_sound`: for every `t' ≥ t` under antitone `alive` (via `purge_sound_at` and `deletes_preserve_at`).
+  - `purge_complete`: every record expired at `t` is physically gone afterwards.
+  - Time is only a read parameter, and `WalOp` is unchanged.
+- **Tests:**
+  - `rust/tests/component_store_ttl.rs` (8 tests):
+    - every read path at 7 clock values against a brute-force oracle;
+    - search with expired records removed before top-k: identical ids and score bits to a store that only ever held the visible records, for k ∈ {1, 5, 25, 100} plus filter, allowed-ids, batch and MMR;
+    - update / patch / upsert / delete semantics on expired records;
+    - validation for all five write paths, with nothing written on failure;
+    - the purge WAL holding only `Delete` ops, replayed on reopen, and refused on read-only handles;
+    - a differential form of `purge_sound` (12 random histories, purge at `t`, reads at `t' ∈ {t, t+1, t+17, 200}` compared bit for bit);
+    - expiries surviving checkpoint, compaction and reopen, the legacy-state scan with and without metadata indexes, and a dead-slot expiry reported as corruption;
+    - WAL replay of `patch` / `update` / `Clear`.
+  - Three unit tests in `ttl.rs` and one Python test.
+  - Rust tests pass 116/116, Python 130 (plus `test_local_st`, which needs `sentence_transformers`), clippy, fmt and mypy are clean, and every new line in `store.rs` and `ttl.rs` is covered.
+- **Review notes and limits:**
+  - Hiding follows the clock, while purging is permanent. If the wall clock steps backwards past a purge time, purged records stay gone although unpurged ones would reappear; this is the antitonicity assumption in `purge_sound`.
+  - Each read samples the clock once, so a `list_page` walk can lose records that expire between pages.
+  - `delete` / `delete_by_*` also count expired-but-unpurged records they remove.
+  - Only a top-level `expires_at_ms` is recognized, not a nested one.
+- **Next:** step 5 (point-in-time read + live backup). Executor: me. It touches WAL replay and the file layout, and needs a Rust ↔ Lean replay differential.
+

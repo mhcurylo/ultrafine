@@ -13,6 +13,8 @@ no-op on a missing id) and `Clear`. Proves:
 4. `lookup_applyOp_updatePayload`, `updatePayload_absent_noop` (payload updates keep the
    vector, replace only the payload, and ignore missing ids)
 5. `lookup_applyOp_clear` & `clear_resets` (a `Clear` makes all earlier history irrelevant)
+6. `purge_sound` & `purge_complete` (TTL as data: purging expired records with plain
+   `delete`s is invisible to reads at any later time, and removes every expired record)
 
 Scope / assumptions: a single writer appends one linear log (enforced in Rust by the
 exclusive `.lock`); persisted state = checkpoint base + WAL tail. `doc_id`, `dim`, payload
@@ -441,5 +443,226 @@ theorem compact_replay_sound {Id Vec Pl : Type} [DecidableEq Id]
     lookup (replay (compact (replay s head)) tail) id =
       lookup (replay s (head ++ tail)) id :=
   checkpoint_sound compact compact_preserves_live s head tail id
+
+/-! ## TTL as data (`expires_at_ms`, `purge_expired`)
+
+Expiry is a predicate on the payload, not a new op: `alive t pl` says whether a record with
+payload `pl` is visible at time `t`, and reads go through `lookupAt`. `purge alive t s` replays
+plain `delete`s for every live id whose current record is expired at `t` (Rust
+`purge_expired`). For any `alive` that is antitone in time (once expired, always expired —
+`expiresAlive` is the Rust rule), a purge at `t` is unobservable to every read at `t' ≥ t`
+(`purge_sound`), and it physically removes every record expired at `t` (`purge_complete`).
+-/
+
+/-- Visibility at time `t`: the latest record for `q`, hidden once `alive t` rejects its payload. -/
+def lookupAt {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool) (t : Nat)
+    (s : WalStore Id Vec Pl) (q : Id) : Option (Vec × Pl) :=
+  match lookup s q with
+  | some r => match alive t r.2 with
+    | true => some r
+    | false => none
+  | none => none
+
+/-- Once expired, always expired. -/
+def AliveAntitone {Pl : Type} (alive : Nat → Pl → Bool) : Prop :=
+  ∀ (t t' : Nat) (p : Pl), t ≤ t' → alive t' p = true → alive t p = true
+
+/-- The Rust rule: no `expires_at_ms` ⇒ always alive; otherwise alive iff `t < e`
+(expired iff `e ≤ t`). -/
+def expiresAlive {Pl : Type} (exp : Pl → Option Nat) (t : Nat) (p : Pl) : Bool :=
+  match exp p with
+  | none => true
+  | some e => decide (t < e)
+
+theorem expiresAlive_antitone {Pl : Type} (exp : Pl → Option Nat) :
+    AliveAntitone (expiresAlive exp) := by
+  intro t t' p hle h
+  unfold expiresAlive at h ⊢
+  cases hp : exp p with
+  | none => rfl
+  | some e =>
+    rw [hp] at h
+    exact decide_eq_true (Nat.lt_of_le_of_lt hle (of_decide_eq_true h))
+
+/-- Ids of live slots in slot order (the candidates Rust walks). -/
+def liveIds {Id Vec Pl : Type} : WalStore Id Vec Pl → List Id
+  | [] => []
+  | .tombstone :: rest => liveIds rest
+  | .live k _ _ :: rest => k :: liveIds rest
+
+/-- The candidates whose current record is expired at `t`. -/
+def expiredIds {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool) (t : Nat)
+    (s : WalStore Id Vec Pl) : List Id → List Id
+  | [] => []
+  | k :: ks => match lookup s k with
+    | some r => match alive t r.2 with
+      | true => expiredIds alive t s ks
+      | false => k :: expiredIds alive t s ks
+    | none => expiredIds alive t s ks
+
+/-- `purge_expired` writes only ordinary `delete` ops. -/
+def purgeLog {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool) (t : Nat)
+    (s : WalStore Id Vec Pl) : List (WalOp Id Vec Pl) :=
+  (expiredIds alive t s (liveIds s)).map WalOp.delete
+
+def purge {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool) (t : Nat)
+    (s : WalStore Id Vec Pl) : WalStore Id Vec Pl :=
+  replay s (purgeLog alive t s)
+
+theorem expiredIds_sound {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
+    (t : Nat) (s : WalStore Id Vec Pl) (k : Id) :
+    ∀ ks : List Id, k ∈ expiredIds alive t s ks →
+      ∃ r : Vec × Pl, lookup s k = some r ∧ alive t r.2 = false := by
+  intro ks
+  induction ks with
+  | nil => intro h; cases h
+  | cons k' ks ih =>
+    intro h
+    unfold expiredIds at h
+    cases hl : lookup s k' with
+    | none => rw [hl] at h; exact ih h
+    | some r =>
+      rw [hl] at h
+      dsimp only at h
+      cases ha : alive t r.2 with
+      | true => rw [ha] at h; exact ih h
+      | false =>
+        rw [ha] at h
+        cases h with
+        | head => exact ⟨r, hl, ha⟩
+        | tail _ h' => exact ih h'
+
+theorem expiredIds_complete {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
+    (t : Nat) (s : WalStore Id Vec Pl) (k : Id) (r : Vec × Pl)
+    (hl : lookup s k = some r) (ha : alive t r.2 = false) :
+    ∀ ks : List Id, k ∈ ks → k ∈ expiredIds alive t s ks := by
+  intro ks
+  induction ks with
+  | nil => intro h; cases h
+  | cons k' ks ih =>
+    intro h
+    unfold expiredIds
+    cases h with
+    | head => rw [hl]; dsimp only; rw [ha]; exact List.Mem.head _
+    | tail _ h' =>
+      cases hl' : lookup s k' with
+      | none => exact ih h'
+      | some r' =>
+        dsimp only
+        cases ha' : alive t r'.2 with
+        | true => exact ih h'
+        | false => exact List.Mem.tail _ (ih h')
+
+theorem lookup_some_mem_liveIds {Id Vec Pl : Type} [DecidableEq Id]
+    (s : WalStore Id Vec Pl) (q : Id) (r : Vec × Pl) :
+    lookup s q = some r → q ∈ liveIds s := by
+  induction s generalizing r with
+  | nil => intro h; cases h
+  | cons hd rest ih =>
+    cases hd with
+    | tombstone => intro h; exact ih r h
+    | live k v p =>
+      intro h
+      change (match lookup rest q with
+        | some r => some r
+        | none => if _ : k = q then some (v, p) else none) = some r at h
+      cases hr : lookup rest q with
+      | some r' => exact List.Mem.tail _ (ih r' hr)
+      | none =>
+        rw [hr] at h
+        cases (inferInstance : Decidable (k = q)) with
+        | isTrue hkq => subst hkq; exact List.Mem.head _
+        | isFalse hkq => rw [dite_eq_right hkq] at h; cases h
+
+/-- Deleting an id that is already hidden at `t` changes no read at `t`. -/
+theorem lookupAt_delete_hidden {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
+    (t : Nat) (s : WalStore Id Vec Pl) (k : Id) (hk : lookupAt alive t s k = none) (q : Id) :
+    lookupAt alive t (applyOp s (.delete k)) q = lookupAt alive t s q := by
+  unfold lookupAt
+  rw [lookup_applyOp_delete]
+  cases (inferInstance : Decidable (k = q)) with
+  | isTrue hkq =>
+    rw [dite_eq_left hkq]
+    subst hkq
+    exact Eq.symm hk
+  | isFalse hkq => rw [dite_eq_right hkq]
+
+theorem deletes_preserve_at {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
+    (t : Nat) (ids : List Id) :
+    ∀ s : WalStore Id Vec Pl, (∀ k : Id, k ∈ ids → lookupAt alive t s k = none) →
+      ∀ q : Id, lookupAt alive t (replay s (ids.map WalOp.delete)) q = lookupAt alive t s q := by
+  induction ids with
+  | nil => intro s _ q; rfl
+  | cons k ks ih =>
+    intro s hids q
+    have hk : lookupAt alive t s k = none := hids k (List.Mem.head _)
+    have hstep := lookupAt_delete_hidden alive t s k hk
+    have hrest : ∀ k' : Id, k' ∈ ks → lookupAt alive t (applyOp s (.delete k)) k' = none :=
+      fun k' hm => Eq.trans (hstep k') (hids k' (List.Mem.tail _ hm))
+    exact Eq.trans (ih (applyOp s (.delete k)) hrest q) (hstep q)
+
+/-- Purging at `t` is invisible at `t'` whenever everything alive at `t'` was alive at `t`. -/
+theorem purge_sound_at {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
+    {t t' : Nat} (hback : ∀ p : Pl, alive t' p = true → alive t p = true)
+    (s : WalStore Id Vec Pl) (q : Id) :
+    lookupAt alive t' (purge alive t s) q = lookupAt alive t' s q := by
+  apply deletes_preserve_at alive t' (expiredIds alive t s (liveIds s)) s
+  intro k hk
+  match expiredIds_sound alive t s k (liveIds s) hk with
+  | ⟨r, hl, ha⟩ =>
+    unfold lookupAt
+    rw [hl]
+    dsimp only
+    cases ha' : alive t' r.2 with
+    | false => rfl
+    | true =>
+      have := hback r.2 ha'
+      rw [ha] at this
+      cases this
+
+/-- The roadmap form: `lookupAt t (purge t s) = lookupAt t s`. -/
+theorem purge_sound_now {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
+    (t : Nat) (s : WalStore Id Vec Pl) (q : Id) :
+    lookupAt alive t (purge alive t s) q = lookupAt alive t s q :=
+  purge_sound_at alive (fun _ h => h) s q
+
+/-- **TTL soundness.** For an antitone `alive` (e.g. `expiresAlive`), purging at `t` is
+invisible to every read at `t' ≥ t`. -/
+theorem purge_sound {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
+    (hanti : AliveAntitone alive) {t t' : Nat} (hle : t ≤ t') (s : WalStore Id Vec Pl)
+    (q : Id) : lookupAt alive t' (purge alive t s) q = lookupAt alive t' s q :=
+  purge_sound_at alive (fun p h => hanti t t' p hle h) s q
+
+theorem lookup_deletes_absent {Id Vec Pl : Type} [DecidableEq Id] (q : Id) (ids : List Id) :
+    ∀ s : WalStore Id Vec Pl, lookup s q = none →
+      lookup (replay s (ids.map WalOp.delete)) q = none := by
+  induction ids with
+  | nil => intro s h; exact h
+  | cons k ks ih =>
+    intro s h
+    apply ih
+    change lookup (applyOp s (.delete k)) q = none
+    rw [lookup_applyOp_delete]
+    cases (inferInstance : Decidable (k = q)) with
+    | isTrue hkq => rw [dite_eq_left hkq]
+    | isFalse hkq => rw [dite_eq_right hkq]; exact h
+
+theorem lookup_deletes_mem {Id Vec Pl : Type} [DecidableEq Id] (q : Id) (ids : List Id) :
+    ∀ s : WalStore Id Vec Pl, q ∈ ids → lookup (replay s (ids.map WalOp.delete)) q = none := by
+  induction ids with
+  | nil => intro s h; cases h
+  | cons k ks ih =>
+    intro s h
+    cases h with
+    | head => exact lookup_deletes_absent q ks (applyOp s (.delete q)) (lookup_tombstoneId_eq q s)
+    | tail _ h' => exact ih (applyOp s (.delete k)) h'
+
+/-- **Purge is complete**: every record expired at `t` is physically gone afterwards. -/
+theorem purge_complete {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
+    (t : Nat) (s : WalStore Id Vec Pl) (k : Id) (r : Vec × Pl)
+    (hl : lookup s k = some r) (ha : alive t r.2 = false) :
+    lookup (purge alive t s) k = none :=
+  lookup_deletes_mem k _ s
+    (expiredIds_complete alive t s k r hl ha (liveIds s) (lookup_some_mem_liveIds s k r hl))
 
 end Ultrafine

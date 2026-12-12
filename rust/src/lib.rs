@@ -34,6 +34,7 @@ pub mod meta_index;
 pub mod payload;
 pub mod simd;
 pub mod store;
+pub mod ttl;
 pub mod wal;
 
 #[cfg(feature = "python")]
@@ -53,4 +54,5 @@ pub use store::{
     StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
     VerifyReport,
 };
+pub use ttl::{Clock, ManualClock, SystemClock, EXPIRES_AT_KEY};
 pub use wal::{FsyncPolicy, Manifest, StoreConfig};

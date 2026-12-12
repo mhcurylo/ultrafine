@@ -23,6 +23,7 @@ use crate::filter::FilterExpr;
 use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::simd::{SimdTier, TILE_DOCS};
+use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
 use crate::wal::{
     cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest,
     replay_wal_with, sync_dir, wal_file_name, write_manifest_atomic, DirLock, Manifest,
@@ -248,6 +249,12 @@ pub struct StoreStats {
     pub total_exact_reads: u64,
     pub total_pruned: u64,
     pub overall_pruning_ratio: f64,
+    /// Live records carrying an `expires_at_ms` key.
+    pub ttl_records: usize,
+    /// Records expired at the store clock's `now` but not yet purged: hidden from every read
+    /// and excluded from `count`, but still occupying slots (`count + tombstones +
+    /// expired_unpurged == total_slots`).
+    pub expired_unpurged: usize,
 }
 
 /// Outcome of one on-disk check in a [`VerifyReport`].
@@ -644,6 +651,7 @@ struct PersistedStoreStateRef<'a> {
     doc_norms: &'a [f64],
     tombstones: &'a [bool],
     indexed_fields: &'a [(String, FieldIndexType)],
+    expiries: &'a [(u32, u64)],
 }
 
 #[derive(Deserialize)]
@@ -661,6 +669,9 @@ struct PersistedStoreState {
     tombstones: Vec<bool>,
     #[serde(default)]
     indexed_fields: Vec<(String, FieldIndexType)>,
+    /// `(slot, expires_at_ms)` for live slots; `None` in pre-TTL states (rebuilt by a scan).
+    #[serde(default)]
+    expiries: Option<Vec<(u32, u64)>>,
 }
 
 struct StoreInner {
@@ -692,6 +703,9 @@ struct StoreInner {
     /// Slot-layout identity for [`ListCursor`]: fresh at construction/open and re-drawn
     /// whenever slots are renumbered (`compact`, `clear`).
     layout_epoch: u64,
+    /// Records carrying the reserved `expires_at_ms` payload key (TTL as data).
+    expiry: ExpiryIndex,
+    clock: Arc<dyn Clock>,
 }
 
 struct RankedHit {
@@ -770,6 +784,21 @@ impl StoreInner {
 
     /// Single choke point for every mutation: rejects writes once the store is closed.
     /// Also rejects writes on stores opened with [`VerifiedStore::open_readonly`].
+    /// Slot of `id` if it is live and not expired at the store clock's `now`.
+    fn visible_slot(&self, id: &str) -> Option<usize> {
+        let &slot = self.id_to_slot.get(id)?;
+        (!self.expiry.is_expired(slot, self.clock.now_ms())).then_some(slot)
+    }
+
+    fn visible_count(&self) -> usize {
+        self.live_count - self.expiry.expired_count(self.clock.now_ms())
+    }
+
+    /// Expired-but-unpurged slots at `now`, or `None` when none (the fast path).
+    fn expired_now(&self) -> Option<RoaringBitmap> {
+        self.expiry.expired_bitmap(self.clock.now_ms())
+    }
+
     fn ensure_writable(&self) -> Result<()> {
         if self.closed {
             return Err(UltrafineError::StoreClosed {
@@ -812,6 +841,7 @@ impl StoreInner {
             None
         };
         self.meta_index.remove_slot(slot, old_payload.as_ref());
+        self.expiry.remove(slot);
         self.tombstones[slot] = true;
         self.live_count -= 1;
         self.payloads.clear_slot(slot);
@@ -855,6 +885,7 @@ impl StoreInner {
             self.doc_id_to_slots.entry(did).or_default().push(slot);
         }
         self.meta_index.insert_slot(slot, &payload);
+        self.expiry.set(slot, expiry_of(&payload));
         self.payloads.push(payload);
         if norm > self.max_doc_norm {
             self.max_doc_norm = norm;
@@ -888,6 +919,7 @@ impl StoreInner {
             &self.doc_norms,
             &self.tombstones,
             &indexed_fields,
+            &self.expiry.entries(),
         )?;
         checksum::write_checksums(gen_dir)?;
         sync_dir(gen_dir)?;
@@ -1055,6 +1087,7 @@ impl StoreInner {
                         let old_payload = self.payloads.read_value(slot)?;
                         self.meta_index.update_slot(slot, &old_payload, &payload);
                     }
+                    self.expiry.set(slot, expiry_of(&payload));
                     self.payloads.set(slot, payload);
                 }
             }
@@ -1067,6 +1100,7 @@ impl StoreInner {
                 self.doc_id_to_slots.clear();
                 self.payloads.clear();
                 self.meta_index.clear_data();
+                self.expiry.clear();
                 self.doc_norms.clear();
                 self.max_doc_norm = 0.0;
                 self.tombstones.clear();
@@ -1118,6 +1152,7 @@ impl StoreInner {
 
         let new_tombstones = vec![false; self.live_count];
         let indexed_fields = self.meta_index.schema();
+        let new_expiry = self.expiry.remapped(&live_slots);
         if let Some(dir) = self
             .persist_dir
             .clone()
@@ -1143,6 +1178,7 @@ impl StoreInner {
                 &new_norms,
                 &new_tombstones,
                 &indexed_fields,
+                &new_expiry.entries(),
             )?;
             checksum::write_checksums(&gen_dir)?;
             sync_dir(&gen_dir)?;
@@ -1176,6 +1212,7 @@ impl StoreInner {
             self.max_doc_norm = new_norms.iter().copied().fold(0.0f64, f64::max);
             self.doc_norms = new_norms;
             self.tombstones = new_tombstones;
+            self.expiry = new_expiry;
             self.gen_id = next_gen;
             self.wal = Some(new_wal);
 
@@ -1197,6 +1234,7 @@ impl StoreInner {
             self.max_doc_norm = new_norms.iter().copied().fold(0.0f64, f64::max);
             self.doc_norms = new_norms;
             self.tombstones = new_tombstones;
+            self.expiry = new_expiry;
         }
         Ok(())
     }
@@ -1223,7 +1261,25 @@ impl StoreInner {
         Ok(definite)
     }
 
+    /// Candidate slots for a search: the filter / id scopes, minus records expired at `now`
+    /// (TTL hides them *before* top-k, so `k` hits are still returned when enough remain).
     fn candidate_slots(&self, opts: &SearchOptions) -> Result<Option<Vec<usize>>> {
+        let Some(expired) = self.expired_now() else {
+            return self.candidate_slots_unexpired(opts);
+        };
+        let slots = match self.candidate_slots_unexpired(opts)? {
+            Some(slots) => slots,
+            None => (0..self.tombstones.len()).collect(),
+        };
+        Ok(Some(
+            slots
+                .into_iter()
+                .filter(|&s| !expired.contains(s as u32))
+                .collect(),
+        ))
+    }
+
+    fn candidate_slots_unexpired(&self, opts: &SearchOptions) -> Result<Option<Vec<usize>>> {
         let n = self.tombstones.len();
         if self.live_count == n
             && opts.filter.is_none()
@@ -1712,6 +1768,7 @@ fn write_store_state_json(
     doc_norms: &[f64],
     tombstones: &[bool],
     indexed_fields: &[(String, FieldIndexType)],
+    expiries: &[(u32, u64)],
 ) -> Result<()> {
     let state = PersistedStoreStateRef {
         name,
@@ -1723,6 +1780,7 @@ fn write_store_state_json(
         doc_norms,
         tombstones,
         indexed_fields,
+        expiries,
     };
     let state_path = gen_dir.join("store_state.json");
     let tmp_path = temp_state_path(&state_path);
@@ -1823,6 +1881,7 @@ type LoadedSlotMaps = (
     HashMap<String, Vec<usize>>,
     MetadataIndex,
     usize,
+    ExpiryIndex,
 );
 
 fn build_loaded_slot_maps(
@@ -1836,6 +1895,22 @@ fn build_loaded_slot_maps(
         meta_index.create_empty_field(field.clone(), *kind);
     }
     let has_indexed = meta_index.has_fields();
+    let n_slots = state.slot_to_id.len();
+    let mut expiry = match state.expiries {
+        Some(ref entries) => {
+            if entries
+                .iter()
+                .any(|&(slot, _)| slot as usize >= n_slots || state.tombstones[slot as usize])
+            {
+                return Err(UltrafineError::CorruptIndex(
+                    "store_state.json expiries reference a dead slot".to_string(),
+                ));
+            }
+            ExpiryIndex::from_entries(entries)
+        }
+        None => ExpiryIndex::default(),
+    };
+    let scan_expiry = state.expiries.is_none();
     let mut live_count = 0usize;
     for slot in 0..state.slot_to_id.len() {
         if state.tombstones[slot] {
@@ -1848,14 +1923,19 @@ fn build_loaded_slot_maps(
         if let Some(ref did) = state.slot_to_doc_id[slot] {
             doc_id_to_slots.entry(did.clone()).or_default().push(slot);
         }
-        if has_indexed {
+        if has_indexed || scan_expiry {
             let payload = payloads.read_value(slot)?;
-            meta_index.insert_slot(slot, &payload);
+            if has_indexed {
+                meta_index.insert_slot(slot, &payload);
+            } else {
+                meta_index.mark_live_only(slot);
+            }
+            expiry.set(slot, expiry_of(&payload));
         } else {
             meta_index.mark_live_only(slot);
         }
     }
-    Ok((id_to_slot, doc_id_to_slots, meta_index, live_count))
+    Ok((id_to_slot, doc_id_to_slots, meta_index, live_count, expiry))
 }
 
 impl VerifiedStore {
@@ -1924,6 +2004,8 @@ impl VerifiedStore {
             read_only: false,
             metadata: BTreeMap::new(),
             layout_epoch: fresh_layout_epoch(),
+            expiry: ExpiryIndex::default(),
+            clock: Arc::new(SystemClock),
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
@@ -2064,7 +2146,7 @@ impl VerifiedStore {
             }
             let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
             let (state, index, payloads) = load_state_and_index(&gen_dir, use_mmap)?;
-            let (id_to_slot, doc_id_to_slots, meta_index, live_count) =
+            let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
                 build_loaded_slot_maps(&state, &payloads)?;
 
             let wal_path = dir_path.join(&manifest.wal_file);
@@ -2100,6 +2182,8 @@ impl VerifiedStore {
                 read_only,
                 metadata: manifest.metadata.clone(),
                 layout_epoch: fresh_layout_epoch(),
+                expiry,
+                clock: Arc::new(SystemClock),
             };
             for op in replay.ops {
                 inner.apply_wal_op(op)?;
@@ -2120,7 +2204,7 @@ impl VerifiedStore {
         } else {
             // Legacy v0.2.0 root layout (upgrades to gen_000001 + manifest.json on next checkpoint)
             let (state, index, payloads) = load_state_and_index(dir_path, use_mmap)?;
-            let (id_to_slot, doc_id_to_slots, meta_index, live_count) =
+            let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
                 build_loaded_slot_maps(&state, &payloads)?;
             let max_doc_norm = state.doc_norms.iter().copied().fold(0.0f64, f64::max);
             Ok(Self {
@@ -2151,6 +2235,8 @@ impl VerifiedStore {
                     read_only,
                     metadata: BTreeMap::new(),
                     layout_epoch: fresh_layout_epoch(),
+                    expiry,
+                    clock: Arc::new(SystemClock),
                 }),
                 telemetry: SearchTelemetry::default(),
             })
@@ -2315,6 +2401,7 @@ impl VerifiedStore {
                     got: rec.vector.len(),
                 });
             }
+            validate_expiry(&rec.payload)?;
             let (padded_i16, norm) = prepare_unit_f32_padded(&rec.vector, padded_dim)?;
             let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
             if need_wal {
@@ -2363,6 +2450,7 @@ impl VerifiedStore {
                 });
             }
             validate_exact_vector(&rec.vector.codes, rec.vector.norm)?;
+            validate_expiry(&rec.payload)?;
         }
         let wal_ops: Vec<WalOp> = if need_wal {
             records
@@ -2417,6 +2505,7 @@ impl VerifiedStore {
                     got: rec.vector.len(),
                 });
             }
+            validate_expiry(&rec.payload)?;
             let (padded_i16, norm) = prepare_unit_f64_padded(&rec.vector, padded_dim)?;
             let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
             if need_wal {
@@ -2446,9 +2535,12 @@ impl VerifiedStore {
     pub fn update(&self, id: &str, vector: Option<&[f32]>, payload: Option<Value>) -> Result<bool> {
         let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
-        let Some(&slot) = guard.id_to_slot.get(id) else {
+        let Some(slot) = guard.visible_slot(id) else {
             return Ok(false);
         };
+        if let Some(ref p) = payload {
+            validate_expiry(p)?;
+        }
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
         let mut wal_ops = Vec::new();
         if let Some(vec) = vector {
@@ -2490,6 +2582,7 @@ impl VerifiedStore {
                     .meta_index
                     .update_slot(slot, &old_payload, &new_payload);
             }
+            guard.expiry.set(slot, expiry_of(&new_payload));
             guard.payloads.set(slot, new_payload);
             guard.record_wal_ops(&wal_ops)?;
         }
@@ -2506,11 +2599,12 @@ impl VerifiedStore {
         }
         let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
-        let Some(&slot) = guard.id_to_slot.get(id) else {
+        let Some(slot) = guard.visible_slot(id) else {
             return Ok(false);
         };
         let old_payload = guard.payloads.read_value(slot)?;
         let new_payload = merge_json_patch(&old_payload, &patch);
+        validate_expiry(&new_payload)?;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
         let wal_ops = if need_wal {
             vec![WalOp::UpdatePayload {
@@ -2525,6 +2619,7 @@ impl VerifiedStore {
                 .meta_index
                 .update_slot(slot, &old_payload, &new_payload);
         }
+        guard.expiry.set(slot, expiry_of(&new_payload));
         guard.payloads.set(slot, new_payload);
         guard.record_wal_ops(&wal_ops)?;
         Ok(true)
@@ -2655,7 +2750,7 @@ impl VerifiedStore {
     /// Fetch one record by ID (`None` if missing or deleted), propagating disk payload errors.
     pub fn try_get(&self, id: &str) -> Result<Option<StoredRecord>> {
         let guard = self.inner.read().expect("store lock poisoned");
-        let Some(&slot) = guard.id_to_slot.get(id) else {
+        let Some(slot) = guard.visible_slot(id) else {
             return Ok(None);
         };
         let payload = guard.payloads.read_value(slot)?;
@@ -2692,7 +2787,7 @@ impl VerifiedStore {
         let guard = self.inner.read().expect("store lock poisoned");
         let mut out = Vec::new();
         for id in ids {
-            if let Some(&slot) = guard.id_to_slot.get(id) {
+            if let Some(slot) = guard.visible_slot(id) {
                 let payload = read_payload(&guard.payloads, slot, strict)?;
                 out.push(StoredRecord {
                     id: id.clone(),
@@ -2763,9 +2858,11 @@ impl VerifiedStore {
             }
         };
         let mut picked: Vec<(usize, Value)> = Vec::new();
+        let expired = guard.expired_now().unwrap_or_default();
         let next_slot = if let Some(f) = filter {
             let plan = guard.meta_index.evaluate(f);
             let mut candidates = &plan.definite | &plan.uncertain;
+            candidates -= &expired;
             candidates.remove_range(..u32::try_from(start).unwrap_or(u32::MAX));
             let mut it = candidates.iter();
             while picked.len() < limit {
@@ -2778,7 +2875,8 @@ impl VerifiedStore {
             }
             it.next().map(|s| s as usize)
         } else {
-            let mut live = (start..n_slots).filter(|&slot| !guard.tombstones[slot]);
+            let mut live = (start..n_slots)
+                .filter(|&slot| !guard.tombstones[slot] && !expired.contains(slot as u32));
             while picked.len() < limit {
                 let Some(slot) = live.next() else { break };
                 picked.push((slot, guard.payloads.read_value(slot)?));
@@ -2822,9 +2920,10 @@ impl VerifiedStore {
         if cap == 0 {
             return Ok(out);
         }
+        let expired = guard.expired_now().unwrap_or_default();
         if let Some(f) = filter {
             let plan = guard.meta_index.evaluate(f);
-            for slot_u32 in &plan.definite | &plan.uncertain {
+            for slot_u32 in &(&plan.definite | &plan.uncertain) - &expired {
                 let slot = slot_u32 as usize;
                 let payload = read_payload(&guard.payloads, slot, strict)?;
                 if !plan.definite.contains(slot_u32) && !f.matches(&payload) {
@@ -2841,6 +2940,9 @@ impl VerifiedStore {
             }
         } else {
             for slot in guard.meta_index.live_slots_vec() {
+                if expired.contains(slot as u32) {
+                    continue;
+                }
                 let payload = read_payload(&guard.payloads, slot, strict)?;
                 out.push(StoredRecord {
                     id: guard.slot_to_id[slot].clone().unwrap_or_default(),
@@ -2855,14 +2957,66 @@ impl VerifiedStore {
         Ok(out)
     }
 
-    /// Count live records, optionally matching `filter` (zero disk payload reads when covered by
-    /// opt-in metadata indexes).
+    /// Count live, unexpired records, optionally matching `filter` (zero disk payload reads when
+    /// covered by opt-in metadata indexes).
     pub fn count(&self, filter: Option<&FilterExpr>) -> Result<usize> {
         let guard = self.inner.read().expect("store lock poisoned");
+        let expired = guard.expired_now();
         match filter {
-            None => Ok(guard.live_count),
-            Some(expr) => Ok(guard.eval_filter_bitmap(expr, None)?.len() as usize),
+            None => Ok(guard.visible_count()),
+            Some(expr) => {
+                let mut matching = guard.eval_filter_bitmap(expr, None)?;
+                if let Some(e) = expired {
+                    matching -= e;
+                }
+                Ok(matching.len() as usize)
+            }
         }
+    }
+
+    /// Replace the clock used for TTL reads and [`Self::purge_expired`] (default:
+    /// [`crate::ttl::SystemClock`]). Inject a [`crate::ttl::ManualClock`] in tests.
+    pub fn set_clock(&self, clock: Arc<dyn Clock>) {
+        self.inner.write().expect("store lock poisoned").clock = clock;
+    }
+
+    /// The store clock's current time (Unix ms).
+    #[must_use]
+    pub fn now_ms(&self) -> u64 {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .clock
+            .now_ms()
+    }
+
+    /// Physically delete every record whose `expires_at_ms <= now` (store clock), as ordinary
+    /// `Delete` WAL ops. Returns the number purged.
+    ///
+    /// Reads already hide expired records, so a purge at `t` is unobservable to any read at
+    /// `t' >= t` (Lean `WalModel.purge_sound`); it only reclaims space. If the wall clock steps
+    /// backwards past `t`, records purged at `t` stay gone although they would be visible again.
+    pub fn purge_expired(&self) -> Result<usize> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
+        let Some(expired) = guard.expired_now() else {
+            return Ok(0);
+        };
+        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+        let mut wal_ops = Vec::with_capacity(if need_wal { expired.len() as usize } else { 0 });
+        for slot_u32 in &expired {
+            let slot = slot_u32 as usize;
+            if need_wal {
+                let id = guard.slot_to_id[slot]
+                    .clone()
+                    .expect("live slot must have id");
+                wal_ops.push(WalOp::Delete { id });
+            }
+            guard.tombstone_slot(slot)?;
+        }
+        guard.record_wal_ops(&wal_ops)?;
+        guard.maybe_auto_compact()?;
+        Ok(expired.len() as usize)
     }
 
     /// Remove all records from the store (retaining configured `dim`, `metric`, and payload indexes).
@@ -2877,6 +3031,7 @@ impl VerifiedStore {
         guard.doc_id_to_slots.clear();
         guard.payloads.clear();
         guard.meta_index.clear_data();
+        guard.expiry.clear();
         guard.doc_norms.clear();
         guard.max_doc_norm = 0.0;
         guard.tombstones.clear();
@@ -3056,7 +3211,7 @@ impl VerifiedStore {
         let guard = self.inner.read().expect("store lock poisoned");
         CollectionInfo {
             name: guard.name.clone(),
-            count: guard.live_count,
+            count: guard.visible_count(),
             dim: guard.dim,
             metric: guard.metric,
             tombstones: guard.tombstones.len().saturating_sub(guard.live_count),
@@ -3198,6 +3353,7 @@ impl VerifiedStore {
         let guard = self.inner.read().expect("store lock poisoned");
         let total_slots = guard.tombstones.len();
         let tombstones = total_slots.saturating_sub(guard.live_count);
+        let expired_unpurged = guard.expiry.expired_count(guard.clock.now_ms());
         let tombstone_ratio = if total_slots == 0 {
             0.0
         } else {
@@ -3217,7 +3373,7 @@ impl VerifiedStore {
         };
         StoreStats {
             name: guard.name.clone(),
-            count: guard.live_count,
+            count: guard.live_count - expired_unpurged,
             total_slots,
             tombstones,
             tombstone_ratio,
@@ -3244,12 +3400,18 @@ impl VerifiedStore {
             total_exact_reads,
             total_pruned,
             overall_pruning_ratio,
+            ttl_records: guard.expiry.len(),
+            expired_unpurged,
         }
     }
 
     #[must_use]
+    /// Number of live records visible now (expired-but-unpurged records excluded).
     pub fn len(&self) -> usize {
-        self.inner.read().expect("store lock poisoned").live_count
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .visible_count()
     }
 
     #[must_use]

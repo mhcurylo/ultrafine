@@ -1014,6 +1014,25 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
+    fn purge_expired(&self, py: Python<'_>) -> PyResult<usize> {
+        py.allow_threads_checked(|| self.inner.purge_expired())
+            .map_err(to_py_err)
+    }
+
+    /// Freeze the TTL clock at `now_ms` (Unix ms), or restore the system clock with `None`.
+    #[pyo3(signature = (now_ms=None))]
+    fn set_clock(&self, now_ms: Option<u64>) {
+        let clock: std::sync::Arc<dyn crate::ttl::Clock> = match now_ms {
+            Some(ms) => std::sync::Arc::new(crate::ttl::ManualClock::new(ms)),
+            None => std::sync::Arc::new(crate::ttl::SystemClock),
+        };
+        self.inner.set_clock(clock);
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.inner.now_ms()
+    }
+
     fn delete_by_doc_id(&self, py: Python<'_>, doc_id: String) -> PyResult<usize> {
         py.allow_threads_checked(|| self.inner.delete_by_doc_id(&doc_id))
             .map_err(to_py_err)
@@ -1383,6 +1402,8 @@ impl PyVerifiedStore {
         d.set_item("total_exact_reads", st.total_exact_reads)?;
         d.set_item("total_pruned", st.total_pruned)?;
         d.set_item("overall_pruning_ratio", st.overall_pruning_ratio)?;
+        d.set_item("ttl_records", st.ttl_records)?;
+        d.set_item("expired_unpurged", st.expired_unpurged)?;
         Ok(d.into_any().unbind())
     }
 

@@ -143,6 +143,27 @@ open Ultrafine
 #print axioms compact_no_tombstones
 #print axioms compact_replay_sound
 
+-- v0.3.x step 4: TTL as data (`lookupAt`, `purge_expired` as plain deletes)
+#print axioms lookupAt
+#print axioms AliveAntitone
+#print axioms expiresAlive
+#print axioms expiresAlive_antitone
+#print axioms liveIds
+#print axioms expiredIds
+#print axioms purgeLog
+#print axioms purge
+#print axioms expiredIds_sound
+#print axioms expiredIds_complete
+#print axioms lookup_some_mem_liveIds
+#print axioms lookupAt_delete_hidden
+#print axioms deletes_preserve_at
+#print axioms purge_sound_at
+#print axioms purge_sound_now
+#print axioms purge_sound
+#print axioms lookup_deletes_absent
+#print axioms lookup_deletes_mem
+#print axioms purge_complete
+
 -- v0.4.0 Workstream 1: Shifted SDOT Vertical Micro-Blocks & Two-Sided Cauchy-Schwarz (`VerticalGuardrail`)
 #print axioms scaleVec
 #print axioms shiftVec
@@ -200,6 +221,8 @@ open Ultrafine
 -- (some (3, "p3"), none, true, [("a", 3, "p3")])
 #eval let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "p1", .updatePayload "a" "q1", .updatePayload "zz" "q2", .upsert "b" 2 "p2", .clear, .upsert "c" 4 "p4", .updatePayload "c" "q4"]; (lookup s "a", lookup s "zz", liveEntries s)
 -- (none, none, [("c", 4, "q4")])
+#eval let ex : String → Option Nat := fun p => if p = "t5" then some 5 else none; let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "t5", .upsert "b" 2 "p"]; (lookupAt (expiresAlive ex) 4 s "a", lookupAt (expiresAlive ex) 5 s "a", purgeLog (expiresAlive ex) 5 s, liveEntries (purge (expiresAlive ex) 5 s))
+-- (some (1, "t5"), none, [WalOp.delete "a"], [("b", 2, "p")])
 
 -- v0.4.0 `VerticalGuardrail` concrete boundary tests:
 #eval asymBlockDotShifted [2, -3, 5] [-128, 0, 127] 4 (-100) 3

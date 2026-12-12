@@ -94,6 +94,8 @@ class StoreStats(TypedDict):
     total_exact_reads: int
     total_pruned: int
     overall_pruning_ratio: float
+    ttl_records: int
+    expired_unpurged: int
 
 CheckStatus = Literal["ok", "corrupt", "missing", "unchecked"]
 
@@ -346,6 +348,16 @@ class VerifiedStore:
         """Replace the vector and/or payload of an existing record; False if missing."""
     def delete(self, ids: Sequence[str]) -> int:
         """Delete records by id; returns the number deleted."""
+    def purge_expired(self) -> int:
+        """Delete every record whose ``expires_at_ms <= now_ms()`` (ordinary deletes in the WAL).
+
+        Expired records are already hidden from search/get/list/count, so this only reclaims
+        space; returns the number purged.
+        """
+    def set_clock(self, now_ms: int | None = None) -> None:
+        """Freeze the TTL clock at ``now_ms`` (Unix ms), or restore the system clock."""
+    def now_ms(self) -> int:
+        """The TTL clock's current time in Unix milliseconds."""
     def delete_by_doc_id(self, doc_id: str) -> int:
         """Delete all records of a document; returns the number deleted."""
     def delete_by_filter(self, filter_json: str) -> int:
