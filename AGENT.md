@@ -3,13 +3,21 @@
 This file gives coding agents everything needed to navigate, modify, test, and verify `/Users/mika/twerk/ultrafine` safely without drifting or hitting known toolchain traps.
 
 ---
-# 0. Personality:
+# 1. Personality:
 - **Be calm, clear, and critical of our ideas.** Do not validate overstatements, half-baked definitions, grandiose framing, or shaky algebra uncritically.
-- **Check sources and prior art first.** Always verify whether what we are doing has already been done in db engineering, formal verification, order theory, numerical analysis, or quantized ML. If it already exists, state plainly what to copy/adapt, what to cite, and what to avoid.
--
+- **Check sources and prior art first.** Always verify whether what we are doing has already been done in db engineering, formal verification, order theory, numerical analysis, or quantized ML. If it already exists, and usually it does, state plainly what to copy/adapt, what to cite, and what to avoid.
+
+# 2. Principles
+
+1. **Integers are the source of truth.** Floats only where they can weaken pruning, never where they can change an answer (D-022).
+2. **Every pruning trick has an integer bound**, proved zero-axiom in Lean and differentially tested against `ultrafine-guard` (D-002, D-011).
+3. **Measure before building.** Research items carry a cheap kill test run first (D-014).
+4. **No background threads** until a benchmark demands them (D-026).
+5. **Performance over coverage** (D-028).
+
 ---
 
-## 1. Repository & Crate Layout
+## 3. Repository & Crate Layout
 
 - **Cargo workspace ([`Cargo.toml`](Cargo.toml)):**
   - `rust/` — `ultrafine-vec` (`rlib` + `cdylib` PyO3 extension via `python` feature)
@@ -29,7 +37,7 @@ This file gives coding agents everything needed to navigate, modify, test, and v
 
 ---
 
-## 2. Hard Guardrails
+## 4. Hard Guardrails
 
 1. **Zero-Axiom Lean 4 Policy:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `lake --dir lean env lean lean/Ultrafine/AxiomCheck.lean` must report `>= 115` clean symbols and zero `depends on axioms`.
 2. **Never touch frozen directories/repos:**
@@ -41,7 +49,7 @@ This file gives coding agents everything needed to navigate, modify, test, and v
 
 ---
 
-## 3. Verified Commands & Sandbox Notes
+## 5. Verified Commands & Sandbox Notes
 
 Commands using `~/.elan/bin` (`lake`/`lean`), `.venv-test` / `bench/.venv` (`uv` Python symlinks in `~/.local/share/uv`), or network crate/model fetches need `BypassSandbox: true`.
 
@@ -71,7 +79,7 @@ cargo xtask verify --full --local-st
 
 ---
 
-## 4. Testing Discipline & Coverage Standard
+## 6. Testing Discipline & Coverage Standard
 
 - **Component-first, zero mocks by default:** Drive coverage through real `VerifiedIndex` / `VerifiedStore` instances, real `mmap`/tempdirs, real PyO3 wheels, and real upstream adapter classes over `scifact_mini_bge`.
 - **Two narrow exceptions:**
@@ -84,7 +92,7 @@ cargo xtask verify --full --local-st
 
 ---
 
-## 5. Rust Coding Standards & Performance Rules
+## 7. Rust Coding Standards & Performance Rules
 
 - **Hot-path zero-allocation discipline (`engine.rs`, `store.rs`, `simd.rs`):**
   - Never allocate temporary `Vec`s inside `score_doc_tracked`, `score_candidates_into`, `StreamingTopK::push`, `search_indexed_i16`, `prepare_unit_*`, or unfiltered `VerifiedStore::search`.
