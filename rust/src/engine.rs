@@ -435,11 +435,22 @@ pub(crate) trait ScoreMap: Sync {
     fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64);
     /// The exact ranking key of doc `doc` given its exact dot `D = <u_q, u_d>`.
     fn exact(&self, doc: usize, dot: i64) -> i128;
-    /// [`Self::stage`] in place over the contiguous docs `doc0 .. doc0 + buf.len()`.
+    /// Map and push one scored slice: `buf[j]` is position `pos0 + j`, doc `doc_of(j)`.
     #[inline(always)]
-    fn stage_range(&self, doc0: usize, buf: &mut [(i64, u64)]) {
-        for (j, x) in buf.iter_mut().enumerate() {
-            *x = self.stage(doc0 + j, x.0, x.1);
+    fn push_range(
+        &self,
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        doc_of: impl Fn(usize) -> usize,
+        buf: &[(i64, u64)],
+    ) {
+        for (j, &(v, e)) in buf.iter().enumerate() {
+            let (v, e) = if Self::IDENTITY {
+                (v, e)
+            } else {
+                self.stage(doc_of(j), v, e)
+            };
+            acc.push(pos0 + j, v, e);
         }
     }
 }
@@ -534,27 +545,64 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
     fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64) {
         self.stage_rec(self.recs[doc], v, e)
     }
+    /// Lazy upper-bound pruning: the exact key is monotone non-decreasing in `D` (`a, N_d >= 0`),
+    /// so `ub = key(v + e)` is its exact upper bound. A doc with `ub < cutoff * 2^s`, i.e.
+    /// `floor(ub / 2^s) < cutoff`, is skipped before the full `(c, r)` map and both shifts; this
+    /// prunes a superset of what the shifted `hi < cutoff` test in `push` would (`floor(ub/2^s)
+    /// <= (c >> s) + (r >> s) + 1`) and is sound for the same reason: `cutoff * 2^s` is at most
+    /// the exact key of a doc already held. Results are unchanged (exact); prune counts can only
+    /// rise. `cutoff << s` is recomputed only when the running cutoff moves.
     #[inline(always)]
-    fn stage_range(&self, doc0: usize, buf: &mut [(i64, u64)]) {
-        // One bounds check per slice instead of per doc.
-        let recs = &self.recs[doc0..doc0 + buf.len()];
-        for (x, &rec) in buf.iter_mut().zip(recs) {
-            *x = self.stage_rec(rec, x.0, x.1);
+    fn push_range(
+        &self,
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        doc_of: impl Fn(usize) -> usize,
+        buf: &[(i64, u64)],
+    ) {
+        // Live cutoffs are Stage-1 values (`|x| < 2^61 + 3`), so `x << s` stays below the `u128`
+        // bound `M`; the not-yet-pruning sentinel maps to `i128::MIN`.
+        let shl = |c: i64| {
+            if c == i64::MIN {
+                i128::MIN
+            } else {
+                i128::from(c) << self.shift
+            }
+        };
+        let mut cut = acc.running_cutoff();
+        let mut tau = shl(cut);
+        for (j, &(v, e)) in buf.iter().enumerate() {
+            let c = acc.running_cutoff();
+            if c != cut {
+                cut = c;
+                tau = shl(c);
+            }
+            let rec = self.recs[doc_of(j)];
+            if self.key(rec, v + e as i64) < tau {
+                continue;
+            }
+            let (v, e) = self.stage_rec(rec, v, e);
+            acc.push(pos0 + j, v, e);
         }
     }
     #[inline(always)]
     fn exact(&self, doc: usize, dot: i64) -> i128 {
-        let rec = self.recs[doc];
-        let n = i128::from(rec.norm_q20);
-        if L2 {
-            (i128::from(self.a) * i128::from(dot) - n * i128::from(rec.u_sq)) * n
-        } else {
-            n * i128::from(dot)
-        }
+        self.key(self.recs[doc], dot)
     }
 }
 
 impl<const L2: bool> IntMap<'_, L2> {
+    /// The exact key at dot `d` (`|d| < 2^37`): Dot `N_d d`, L2 `N_d (a d - N_d U_d)`.
+    #[inline(always)]
+    fn key(&self, rec: DocRec, d: i64) -> i128 {
+        let n = i128::from(rec.norm_q20);
+        if L2 {
+            (i128::from(self.a) * i128::from(d) - n * i128::from(rec.u_sq)) * n
+        } else {
+            n * i128::from(d)
+        }
+    }
+
     #[inline(always)]
     fn stage_rec(&self, rec: DocRec, v: i64, e: u64) -> (i64, u64) {
         let n = i128::from(rec.norm_q20);
@@ -604,6 +652,12 @@ impl StreamingTopK {
             running_cutoff: i64::MIN,
             survivors: Vec::with_capacity((eff_k * 8).clamp(64, 1024)),
         }
+    }
+
+    /// `hi < running_cutoff` is pruned by [`Self::push`] (`i64::MIN` until pruning starts).
+    #[inline(always)]
+    pub(crate) fn running_cutoff(&self) -> i64 {
+        self.running_cutoff
     }
 
     #[inline(always)]
@@ -2444,20 +2498,11 @@ impl VerifiedIndex {
         parallel: bool,
         map: &M,
     ) -> StreamingPartition {
-        // Map one scored slice in place (a no-op for cosine).
-        let map_slice = |pos: usize, buf: &mut [(i64, u64)]| {
-            if M::IDENTITY {
-                return;
-            }
-            match allowed_ids {
-                None => map.stage_range(pos, buf),
-                Some(ids) => {
-                    let docs = &ids[pos..pos + buf.len()];
-                    for (x, &doc) in buf.iter_mut().zip(docs) {
-                        *x = map.stage(doc, x.0, x.1);
-                    }
-                }
-            }
+        // Map and push one scored slice (positions `pos ..`; docs via `allowed_ids`).
+        let push_slice = |acc: &mut StreamingTopK, pos: usize, buf: &[(i64, u64)]| match allowed_ids
+        {
+            None => map.push_range(acc, pos, |j| pos + j, buf),
+            Some(ids) => map.push_range(acc, pos, |j| ids[pos + j], buf),
         };
         let part_acc = if parallel && m >= 8192 {
             let n_threads = rayon::current_num_threads().max(1);
@@ -2482,10 +2527,7 @@ impl VerifiedIndex {
                                 count,
                                 &mut batch[..count],
                             );
-                            map_slice(pos, &mut batch[..count]);
-                            for (j, &(v, e)) in batch[..count].iter().enumerate() {
-                                acc.push(pos + j, v, e);
-                            }
+                            push_slice(&mut acc, pos, &batch[..count]);
                             pos += count;
                         }
                         acc
@@ -2512,10 +2554,7 @@ impl VerifiedIndex {
                     count,
                     &mut batch[..count],
                 );
-                map_slice(pos, &mut batch[..count]);
-                for (j, &(v, e)) in batch[..count].iter().enumerate() {
-                    acc.push(pos + j, v, e);
-                }
+                push_slice(&mut acc, pos, &batch[..count]);
                 pos += count;
             }
             acc
@@ -2932,16 +2971,11 @@ impl VerifiedIndex {
                     );
                     for ((acc, buf), map) in accs[g0..g0 + g]
                         .iter_mut()
-                        .zip(bufs[..g].iter_mut())
+                        .zip(&bufs[..g])
                         .zip(&maps[g0..g0 + g])
                     {
-                        if !M::IDENTITY {
-                            // Unfiltered: position == doc.
-                            map.stage_range(pos, &mut buf[..count]);
-                        }
-                        for (j, &(v, e)) in buf[..count].iter().enumerate() {
-                            acc.push(pos + j, v, e);
-                        }
+                        // Unfiltered: position == doc.
+                        map.push_range(acc, pos, |j| pos + j, &buf[..count]);
                     }
                 }
                 pos += count;
