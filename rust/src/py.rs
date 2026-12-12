@@ -684,6 +684,70 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
+    /// Batched [`Self::search_filtered`]: `(Q, dim)` float32 queries sharing one `allowed_ids`.
+    #[pyo3(signature = (queries, allowed_ids, k=10, ordered=true, parallel=true))]
+    fn search_batch_filtered<'py>(
+        &self,
+        py: Python<'py>,
+        queries: PyReadonlyArray2<'py, f32>,
+        allowed_ids: PyReadonlyArray1<'py, i64>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> PyResult<(
+        Bound<'py, PyArray2<i64>>,
+        Bound<'py, PyArray2<f32>>,
+        Vec<PySearchCertificate>,
+    )> {
+        let shape = queries.shape();
+        let (n_q, dim) = (shape[0], shape[1]);
+        if dim != self.inner.dim() {
+            return Err(value_err(format!(
+                "query dim {dim} does not match index dim {}",
+                self.inner.dim()
+            )));
+        }
+        let q_slice = queries
+            .as_slice()
+            .map_err(|_| value_err("queries must be a C-contiguous float32 2D array"))?;
+        let ids_i64 = allowed_ids
+            .as_slice()
+            .map_err(|_| value_err("allowed_ids must be a contiguous 1D int64 array"))?;
+        let n_docs = self.inner.len();
+        let mut ids_usize = Vec::with_capacity(ids_i64.len());
+        for &id in ids_i64 {
+            if id < 0 || (id as usize) >= n_docs {
+                return Err(raise(
+                    ultrafine_index_error,
+                    format!("allowed_id {id} out of range [0, {n_docs})"),
+                ));
+            }
+            ids_usize.push(id as usize);
+        }
+        let results = py
+            .allow_threads_checked(|| {
+                self.inner
+                    .search_batch_filtered_f32(q_slice, &ids_usize, k, ordered, parallel)
+            })
+            .map_err(to_py_err)?;
+        let eff_k = results.first().map_or(0, |r| r.indices.len());
+        let mut all_idx = Vec::with_capacity(n_q * eff_k);
+        let mut all_scores = Vec::with_capacity(n_q * eff_k);
+        let mut certs = Vec::with_capacity(n_q);
+        for res in results {
+            all_idx.extend(res.indices.into_iter().map(|i| i as i64));
+            all_scores.extend_from_slice(&res.scores);
+            certs.push(PySearchCertificate::from(res.cert));
+        }
+        let idx_arr = PyArray1::from_vec(py, all_idx)
+            .reshape([n_q, eff_k])
+            .map_err(|e| value_err(e.to_string()))?;
+        let sc_arr = PyArray1::from_vec(py, all_scores)
+            .reshape([n_q, eff_k])
+            .map_err(|e| value_err(e.to_string()))?;
+        Ok((idx_arr, sc_arr, certs))
+    }
+
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` (1D int64 array).
     #[pyo3(signature = (query, allowed_ids, k=10, ordered=true, parallel=true))]
     fn search_filtered<'py>(

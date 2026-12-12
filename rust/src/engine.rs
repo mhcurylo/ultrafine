@@ -2393,9 +2393,8 @@ impl VerifiedIndex {
         parallel: bool,
     ) -> Vec<SearchResult> {
         let m = allowed_ids.map_or(self.n_docs, <[usize]>::len);
-        if m == 0 || k == 0 || queries.len() <= 1 || allowed_ids.is_some() {
-            // Nothing to share (or the filtered path: per-query sparse gathers): single-query
-            // searches, which the batch must match exactly anyway.
+        if m == 0 || k == 0 || queries.len() <= 1 {
+            // Nothing to share: single-query searches, which the batch must match exactly anyway.
             return queries
                 .iter()
                 .map(|q| self.search_indexed_i16(q, allowed_ids, k, ordered, parallel))
@@ -2404,12 +2403,12 @@ impl VerifiedIndex {
         let eff_k = k.min(m);
         let tier = SimdTier::detect();
         let prepared: Vec<PreparedQuery> = queries.iter().map(|q| self.prepare_query(q)).collect();
-        let parts = self.scan_partitions_batch(&prepared, tier, eff_k, m, parallel);
+        let parts = self.scan_partitions_batch(&prepared, tier, allowed_ids, eff_k, m, parallel);
         let finish = |(i, part): (usize, StreamingPartition)| {
             self.finish_search(
                 &queries[i],
                 &prepared[i],
-                None,
+                allowed_ids,
                 eff_k,
                 m,
                 ordered,
@@ -2424,13 +2423,17 @@ impl VerifiedIndex {
         }
     }
 
-    /// Stage 1 for many queries over the full corpus: the same chunking as [`Self::scan_partition`],
-    /// but each `STREAM_BATCH_DOCS` slice of codes is scored for every query (in kernel groups of
-    /// `MAX_BATCH_Q`) while it is cache-resident.
+    /// Stage 1 for many queries: the same chunking as [`Self::scan_partition`], but each
+    /// `STREAM_BATCH_DOCS` slice of candidates is scored for every query while its codes are
+    /// cache-resident. Unfiltered slices use the batch tile kernel (kernel groups of
+    /// `MAX_BATCH_Q`); filtered slices (`allowed_ids`) run the single-query filtered kernel per
+    /// query on the shared slice, so later queries gather the same codes from cache.
+    #[allow(clippy::too_many_arguments)]
     fn scan_partitions_batch(
         &self,
         prepared: &[PreparedQuery],
         tier: SimdTier,
+        allowed_ids: Option<&[usize]>,
         eff_k: usize,
         m: usize,
         parallel: bool,
@@ -2456,6 +2459,17 @@ impl VerifiedIndex {
             let mut pos = start;
             while pos < end {
                 let count = (end - pos).min(STREAM_BATCH_DOCS);
+                if allowed_ids.is_some() {
+                    let buf = &mut bufs[0][..count];
+                    for (p, acc) in prepared.iter().zip(accs.iter_mut()) {
+                        self.score_candidates_into(tier, p, allowed_ids, pos, count, buf);
+                        for (j, &(v, e)) in buf.iter().enumerate() {
+                            acc.push(pos + j, v, e);
+                        }
+                    }
+                    pos += count;
+                    continue;
+                }
                 for g0 in (0..nq).step_by(MAX_BATCH_Q) {
                     let g = (nq - g0).min(MAX_BATCH_Q);
                     let mut outs: Vec<&mut [(i64, u64)]> =

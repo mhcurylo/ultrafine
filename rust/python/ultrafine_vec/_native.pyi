@@ -239,6 +239,19 @@ class VerifiedIndex:
 
         Pass 1 scans each code tile once for up to 8 queries; every row equals `search`.
         """
+    def search_batch_filtered(
+        self,
+        queries: NDArray[np.float32],
+        allowed_ids: NDArray[np.int64],
+        k: int = 10,
+        ordered: bool = True,
+        parallel: bool = True,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
+        """Batched `search_filtered` over `(Q, dim)` queries sharing one `allowed_ids`.
+
+        Each 128-candidate slice is scored for every query while its codes are cached;
+        every row equals `search_filtered` on that query.
+        """
     def search_filtered(
         self,
         query: NDArray[np.float32],

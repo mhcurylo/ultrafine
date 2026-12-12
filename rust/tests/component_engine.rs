@@ -623,20 +623,22 @@ fn search_batch_matches_single_query_search_bit_for_bit() {
     let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
     let (bq, bdocs) = build_bimodal_stage15_corpus(9000, 64);
     let wide = VerifiedIndex::from_f32_in_memory(64, &bdocs).unwrap();
-    let allowed: Vec<usize> = (0..n).filter(|i| i % 3 != 1).collect();
+    // Filters: dense below the 8192 parallel threshold, dense above it (parallel chunks), sparse
+    // (sub-stripe / lone-doc gathers), and clustered runs (whole tiles next to partial ones).
+    let filters: Vec<Vec<usize>> = vec![
+        (0..n).filter(|i| i % 3 != 1).collect(),
+        (0..n).filter(|i| i % 7 != 3).collect(),
+        (0..n).filter(|i| i % 29 == 0).collect(),
+        (0..n)
+            .filter(|i| (i / 40) % 3 == 0 || i % 11 == 0)
+            .collect(),
+    ];
 
     let check = |idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize| {
         let nq = queries.len() / d;
         for ordered in [true, false] {
             for parallel in [true, false] {
                 let got = idx.search_batch_f32(queries, k, ordered, parallel).unwrap();
-                let gotf = idx.search_batch_filtered_f32(
-                    queries,
-                    &allowed[..allowed.len().min(idx.len())],
-                    k,
-                    ordered,
-                    parallel,
-                );
                 assert_eq!(got.len(), nq);
                 for (i, g) in got.iter().enumerate() {
                     let q = &queries[i * d..(i + 1) * d];
@@ -651,15 +653,26 @@ fn search_batch_matches_single_query_search_bit_for_bit() {
                     assert_eq!(gb, wb);
                     assert_eq!(g.cert, w.cert);
                 }
-                if idx.len() == n {
-                    let gotf = gotf.unwrap();
+                for (fi, allowed) in filters.iter().enumerate() {
+                    let allowed: Vec<usize> =
+                        allowed.iter().copied().filter(|&i| i < idx.len()).collect();
+                    let gotf = idx
+                        .search_batch_filtered_f32(queries, &allowed, k, ordered, parallel)
+                        .unwrap();
+                    assert_eq!(gotf.len(), nq);
                     for (i, g) in gotf.iter().enumerate() {
                         let q = &queries[i * d..(i + 1) * d];
                         let w = idx
                             .search_filtered_f32(q, &allowed, k, ordered, parallel)
                             .unwrap();
-                        assert_eq!(g.indices, w.indices);
+                        assert_eq!(
+                            g.indices, w.indices,
+                            "filter {fi} q{i} ordered={ordered} parallel={parallel}"
+                        );
                         assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
+                        let gb: Vec<u32> = g.scores.iter().map(|s| s.to_bits()).collect();
+                        let wb: Vec<u32> = w.scores.iter().map(|s| s.to_bits()).collect();
+                        assert_eq!(gb, wb);
                         assert_eq!(g.cert, w.cert);
                     }
                 }
