@@ -109,7 +109,7 @@ reloaded = VerifiedIndex.load("/path/to/saved_index", mmap=True)
 ```
 
 ### Consumer Framework Integrations
-See [`README.md`](README.md) and [`FEATURES.md`](FEATURES.md) for complete examples across:
+See [`README.md`](README.md) for complete examples across:
 - **LangChain:** `ultrafine_vec.integrations.langchain.{UltrafineVectorStore, UltrafineRetriever}` (`pip install "ultrafine-vec[langchain]"`) — passes **4/4** `RetrieversIntegrationTests` and **24/24** `VectorStoreIntegrationTests`.
 - **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`.
 - **Mem0:** `ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore` (`pip install "ultrafine-vec[mem0]"`) — full 11-method `VectorStoreBase` + `search_batch`, strict no-upsert `update`, auto-persist, enhanced filter dict, and `[0, 1]` score normalization.

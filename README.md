@@ -4,7 +4,7 @@
 
 `ultrafine-vec` stores asymmetric block-32 `INT8` vectors plus a single whole-vector `L2` residual norm in RAM (**~3.52× smaller** than `FP32`), keeps exact `INT16` reference vectors memory-mapped (`mmap`) on disk, and uses a machine-checked Fishburn interval-order trichotomy (`W_sure / B / L_sure`) to guarantee **100.00% exact Top-`k` recall against the `INT16` reference** (`S_REF = 32767`) while pruning **99.45%–99.999%** of exact reads.
 
-- **Features:** [`FEATURES.md`](FEATURES.md)
+- **Decisions:** [`DECISIONS.md`](DECISIONS.md) (what we chose, killed and tabled, and why)
 - **Python API:** [`PYTHON_LIBRARY.md`](PYTHON_LIBRARY.md)
 - **Agent guide:** [`AGENT.md`](AGENT.md)
 - **Benchmarks & analysis:** [`bench/results.md`](bench/results.md)

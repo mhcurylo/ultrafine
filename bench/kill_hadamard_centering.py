@@ -14,7 +14,7 @@ Variants:
   optimal        same with per-query lambda* = q.mu / |mu|^2  radius |q - lambda* mu|.|r'|
 
 Result (Dec 2026, 100 queries, k=10): Hadamard <= 1.6x and ~1.0x on arxiv/dbpedia (parked);
-two-sided centering takes arxiv INT4 from 50,213 to 644 survivors. See claude-roadmap.md.
+two-sided centering takes arxiv INT4 from 50,213 to 644 survivors. See DECISIONS.md D-016 / D-017.
 
 Usage (repo root):
   python bench/kill_hadamard_centering.py arxiv768_100k dbpedia1536_100k \
