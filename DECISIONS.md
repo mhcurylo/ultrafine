@@ -184,3 +184,26 @@ prints the core setup in its results. Dev runs use 4, CI uses 2. Placement is ch
 **Why:** Only 3 of 27 scripts pinned; the rest mixed P and E cores, so their numbers are
 not comparable with each other or across runs.
 **Refs:** `bench/_cores.py`, `bench/check_cores.py`.
+
+## D-033 ACCEPTED: Add Qdrant Edge, pgvector and a real sparse baseline to the comparison (2026-12-12)
+Amends D-009
+**Decision:** Add three comparisons, each one query per call, inside the `--cores` budget and at
+matched durability (D-032): Qdrant Edge (in-process, `qdrant-edge-py`) for dense, filtered and
+sparse search; pgvector (exact sequential scan with parallel workers capped at the budget, plus
+HNSW) on a local Postgres; and a real SPLADE slice of scifact/nfcorpus against Qdrant's exact
+sparse search and its server-side RRF hybrid, next to our sparse + RRF (D-025). Drop hnswlib from
+the suite.
+**Why:** Qdrant Edge is the one competitor built for our embedded positioning (D-013), and it
+removes the "you paid for gRPC" objection. "Why not just use Postgres?" is the first question
+anyone asks, and Postgres is the precedent for our group commit (D-026) and `WITH TIES` (D-024).
+The sparse/hybrid claim has so far been checked only against our own brute force on synthetic
+Zipf data.
+**Rejected:** Seismic (approximate learned-sparse search; our claim is exactness, so the peer is
+an exact engine). Revive if: it gains an exact mode, or users compare us with it.
+DuckDB vss (sqlite-vec already fills the embedded-SQL exact-scan slot, and HNSW persistence is
+experimental). Revive if: HNSW persistence becomes stable, or users ask for DuckDB.
+pgvectorscale (DiskANN is approximate, and the build is Linux-centric; plain pgvector answers the
+Postgres question). Revive if: pgvector rows draw "but pgvectorscale" replies.
+hnswlib (Chroma runs it underneath, and FAISS HNSW + USearch cover standalone HNSW, so it only
+added runtime). Revive if: Chroma moves off hnswlib.
+**Refs:** `bench/_competitors.py`, `bench/durability_probe.py`.

@@ -15,3 +15,4 @@ this file only holds the principles and the queue. History lives in git and `DEC
 ## Queue
 
 1. **D-032: every benchmark takes `--cores`** and pins to real cores (4 on dev, 2 in CI).
+2. **D-033: Qdrant Edge, pgvector, real SPLADE sparse/hybrid baseline**; drop hnswlib.
