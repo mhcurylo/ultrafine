@@ -898,11 +898,35 @@ impl Drop for VerifiedStore {
     }
 }
 
+/// `0` for a subnormal, else `x`. Decided on the bits, so a thread whose FPU flushes or ignores
+/// subnormals (FTZ / DAZ, set by a `-ffast-math` library in the same process) computes the same
+/// operands as a default thread. Every other value on the boundary path is normal or rounds to
+/// code `0` in both modes (`tests/component_ftz.rs`).
+#[inline]
+fn flush_subnormal_f32(x: f32) -> f32 {
+    if x.is_subnormal() {
+        0.0
+    } else {
+        x
+    }
+}
+
+/// [`flush_subnormal_f32`] for `f64`.
+#[inline]
+fn flush_subnormal_f64(x: f64) -> f64 {
+    if x.is_subnormal() {
+        0.0
+    } else {
+        x
+    }
+}
+
 fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
     validate_finite_f32(v)?;
     let mut sq = 0.0f64;
     for &x in v {
-        let xd = x as f64;
+        // A normal f32 squared is a normal f64 (>= 2^-252): no flush needed after the product.
+        let xd = flush_subnormal_f32(x) as f64;
         sq += xd * xd;
     }
     let norm = sq.sqrt();
@@ -913,7 +937,7 @@ fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, u6
     }
     let scale = S_REF as f64;
     for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
-        let unit = ((x as f64) / norm) as f32;
+        let unit = ((flush_subnormal_f32(x) as f64) / norm) as f32;
         let scaled = (unit.clamp(-1.0, 1.0) as f64 * scale).round_ties_even() as i64;
         *dst = scaled.clamp(-S_REF, S_REF) as i16;
     }
@@ -924,7 +948,8 @@ fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, u6
     validate_finite_f64(v)?;
     let mut sq = 0.0f64;
     for &x in v {
-        sq += x * x;
+        let x = flush_subnormal_f64(x);
+        sq += flush_subnormal_f64(x * x);
     }
     let norm = sq.sqrt();
     let norm_q20 = norm_to_q20(norm)?;
@@ -934,7 +959,7 @@ fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, u6
     }
     let scale = S_REF as f64;
     for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
-        let unit = (x / norm).clamp(-1.0, 1.0);
+        let unit = (flush_subnormal_f64(x) / norm).clamp(-1.0, 1.0);
         let scaled = (unit * scale).round_ties_even() as i64;
         *dst = scaled.clamp(-S_REF, S_REF) as i16;
     }
