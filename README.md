@@ -62,6 +62,25 @@ Full v0.2 standalone Pareto curves, systems stress tests, consumer integrations,
 - **Hardware & OS cache:** Macro-benchmark tables ran on Apple Silicon M5 (where `faiss-cpu` lacks x86 AVX2/AVX-512 kernels and `FAISS SQ8` falls back to scalar dequantization). Our `x86_64` SIMD kernels (`AVX-512BW`/`AVX2`, 4× unrolled `score_doc_blocks`) pass `x86_64` `clippy` and run full `cargo xtask verify` + `divan` microbenchmarks natively on `ubuntu-latest` `x86_64` CI (see [`bench/results.md`](bench/results.md) §12.3), while end-to-end FAISS/Qdrant/USearch corpus comparisons on `x86_64` have not yet been run. `mmap` fallback timings ran with a warm OS page cache; cold NVMe reads (~15–26 random pages) add roughly `1–2 ms`.
 - **Single-node scope:** `main` (`v0.3.0`-dev) includes single-process OS `.lock` mutual exclusion, append-only `UFW1` WAL crash recovery, atomic `manifest.json` generation swapping, `UFP1` disk-backed payloads, streaming compaction, opt-in `roaring`/`BTreeMap` metadata indexes, `patch_payload`, `count`, `stats()`, and hot read-locked `snapshot()`; distributed sharding, replication, and sparse/BM25 hybrid search remain out of scope.
 
+### Determinism: the stabilization boundary
+We do not try to make embedding inference deterministic: GPU float math differs between drivers, batch sizes and kernels. Instead there is one type and data boundary. Floats are frozen into exact integers there, once, and everything after it is integer arithmetic, so it replays bit-identically on any machine. (The separation of non-deterministic float inference from a bit-exact fixed-point memory layer with cryptographic state hashing follows Valori, [arXiv:2512.22280](https://arxiv.org/abs/2512.22280), *Valori: A Deterministic Memory Substrate for AI Systems*. "Stabilization boundary" is our name for it.)
+
+- **Outside:** the embedding model and the `f32` vectors it emits. Two machines that disagree on the floats will disagree on the store. That is expected, not a bug.
+- **The boundary (ingest and query preparation):** `prepare_unit_f32_padded` (`rust/src/store.rs`) turns `x` into unit `INT16` codes `round_ties_even(clamp(x/‖x‖, −1, 1)·S_REF)` and a Q20.20 norm `norm_q20 = round_ties_even(‖x‖·2^20)` (`norm_to_q20`). It uses only IEEE-754 `+ × ÷ √`, which are correctly rounded on every platform (no libm, and Rust never fuses into FMA), in a fixed scalar order. The WAL records the input `f32`, and replay calls the same function. `upsert_exact` imports `(codes, norm_q20)` directly. The 16a golden `state_hash` (`tests/component_state_hash.rs::golden_state_hash`) pins this step.
+- **Inside (all integer):**
+  - Stage-1 scores are exact `i64` intervals: SIMD `INT8` block dots plus integer `L2` residual bounds, bit-identical across the NEON, NEON+SDOT, AVX2, AVX-512 and scalar tiers (`tests/simd_parity.rs`).
+  - Dot and `L2` rank by the exact `i128` keys `N_d·D` and `2N_qN_dD − N_d²U_d` (`IntMap`, `rust/src/engine.rs`).
+  - Top-`k` certificates, exact rescoring and tie-breaks by slot are integer as well.
+  - Score thresholds compare the exact integers against the decoded dyadic threshold (`rust/src/threshold.rs`).
+  - WAL replay, checkpoints, snapshots and `state_hash` (BLAKE3 over integer rows and canonical payloads) are integer too.
+- **Presentation only:** the `score` / `raw_score` floats in results are computed *from* the exact integers after ranking (`RankedHit.exact` keeps the integer). They never feed back into a decision.
+- **Exception:** `search_mmr`'s diversity re-rank (`λ·sim − (1−λ)·max_sim`) is `f64`. It uses the same correctly rounded operations, so it is reproducible, but it is not integer.
+- **Proved (zero-axiom Lean 4):**
+  - `TopKGuardrail`: the interval trichotomy certifies top-`k`.
+  - `ShiftEnclosure` and `MetricGuardrail`: the Dot / `L2` maps and per-query shift preserve containment, lazy pruning is sound, and the shifted values fit `i64` (`shift_range`).
+  - `WalModel`: crash-prefix replay is deterministic (`crash_prefix_split`).
+- **Tested across architectures:** `tests/component_cross_arch.rs::golden_search_transcript` hashes the full search transcript per metric (ids, score bits, every certificate field; serial = parallel). It passes on x86_64 and aarch64 Linux CI, Apple M5 and x86_64 under Rosetta.
+
 ### On-disk compatibility & storage caveats
 - **Index files (`index.ufv`):** `UFV1` and `UFV2` files are still read and repacked in memory into `UFV3` vertical tiles; the next checkpoint/save writes `UFV3`. A `UFV3` file with any version other than the one this build writes fails with `CorruptIndex("unsupported UFV3 version N")`, and an unrecognized magic fails with `CorruptIndex("invalid index.ufv magic")`.
 - **Manifest (`manifest.json`):** only `format_version = 1` is accepted; any other value is rejected with a `CorruptIndex` error that reports the version found. The optional `metadata` string map (`VerifiedStore.metadata` / `set_metadata()`; at most 64 keys, keys 1–128 bytes, values up to 4096 bytes) is omitted when empty, and manifests without it load normally.
