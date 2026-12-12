@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
@@ -27,8 +27,8 @@ use crate::threshold;
 use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
 use crate::wal::{
     cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest,
-    replay_wal_with, sync_dir, wal_file_name, write_manifest_atomic, DirLock, Manifest,
-    StoreConfig, WalOp, WalVector, WalWriter, MANIFEST_FORMAT_VERSION,
+    replay_wal_with, sync_dir, wal_file_name, write_manifest_atomic, DirLock, FsyncPolicy,
+    Manifest, StoreConfig, WalOp, WalSync, WalVector, WalWriter, MANIFEST_FORMAT_VERSION,
 };
 
 static STATE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -807,6 +807,10 @@ struct StoreInner {
     sparse: SparseIndex,
     /// The collection's float → `u16` sparse weight scale, persisted in the manifest.
     sparse_scale: Option<u32>,
+    /// WAL durability shared outside the lock: group-commit leader sync and poisoning.
+    wal_sync: Arc<WalSync>,
+    /// `GroupCommit`: the last seq this call appended, to be made durable after unlocking.
+    pending_sync: Option<u64>,
 }
 
 struct RankedHit {
@@ -846,6 +850,25 @@ impl RankedHit {
 pub struct VerifiedStore {
     inner: RwLock<StoreInner>,
     telemetry: SearchTelemetry,
+    /// Process that opened the handle: a forked child never syncs an inherited WAL on drop.
+    owner_pid: u32,
+}
+
+impl Drop for VerifiedStore {
+    /// Best-effort sync of a still-open writer's WAL (`Batched` / `None` / `GroupCommit` tails),
+    /// skipped in a forked child and on a poisoned store. Errors are ignored: call
+    /// [`VerifiedStore::close`] to observe them.
+    fn drop(&mut self) {
+        if std::process::id() != self.owner_pid {
+            return;
+        }
+        let inner = self.inner.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if inner.wal_sync.check().is_ok() {
+            if let Some(wal) = inner.wal.as_mut() {
+                let _ = wal.flush();
+            }
+        }
+    }
 }
 
 fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
@@ -956,6 +979,7 @@ impl StoreInner {
     }
 
     fn ensure_writable(&self) -> Result<()> {
+        self.wal_sync.check()?;
         if self.closed {
             return Err(UltrafineError::StoreClosed {
                 name: self.name.clone(),
@@ -1132,7 +1156,7 @@ impl StoreInner {
             }
             self.payloads = PayloadStore::open_disk(&gen_dir.join("payloads.bin"), spans)?;
             self.gen_id = next_gen;
-            self.wal = Some(new_wal);
+            self.install_wal(new_wal)?;
         }
 
         cleanup_previous_gen(dir, old_gen);
@@ -1144,7 +1168,33 @@ impl StoreInner {
         let Some(dir) = self.persist_dir.clone() else {
             return Ok(());
         };
+        // A failed checkpoint may have switched the manifest but not the writer: poison.
         self.checkpoint_to_dir(&dir, true)
+            .map_err(|e| self.wal_sync.poison(e))
+    }
+
+    /// Sync the WAL now (any policy), poisoning the store on failure.
+    fn sync_wal(&mut self) -> Result<()> {
+        let Some(wal) = self.wal.as_mut() else {
+            return Ok(());
+        };
+        if let Err(e) = wal.flush() {
+            return Err(self.wal_sync.poison(e));
+        }
+        self.wal_sync.mark_durable(self.last_seq);
+        Ok(())
+    }
+
+    /// Start appending to `wal` (everything up to `last_seq` is durable: a fresh generation
+    /// or a synced replay). `GroupCommit` keeps a second handle for syncing outside the lock.
+    fn install_wal(&mut self, wal: WalWriter) -> Result<()> {
+        let file = match self.config.fsync_policy {
+            FsyncPolicy::GroupCommit => Some(wal.try_clone_file()?),
+            _ => None,
+        };
+        self.wal_sync.reset(file, self.last_seq);
+        self.wal = Some(wal);
+        Ok(())
     }
 
     /// Persist `self.metadata` per the rule documented on `VerifiedStore::set_metadata`.
@@ -1172,12 +1222,17 @@ impl StoreInner {
         if self.wal.is_none() {
             return self.checkpoint_inner();
         }
-        let (last_seq, should_ckpt) = {
+        let (appended, should_ckpt) = {
             let wal = self.wal.as_mut().expect("wal checked above");
-            let last_seq = wal.append_batch(ops)?;
-            (last_seq, wal.should_checkpoint(&self.config))
+            (wal.append_batch(ops), wal.should_checkpoint(&self.config))
         };
+        // Memory is already mutated: a failed write or sync leaves it ahead of the disk.
+        let last_seq = appended.map_err(|e| self.wal_sync.poison(e))?;
         self.last_seq = last_seq;
+        if self.config.fsync_policy == FsyncPolicy::GroupCommit {
+            self.wal_sync.note_appended(last_seq);
+            self.pending_sync = Some(last_seq);
+        }
         if should_ckpt {
             self.checkpoint_inner()?;
         }
@@ -1280,6 +1335,12 @@ impl StoreInner {
     }
 
     fn compact_inner(&mut self) -> Result<()> {
+        // A failure part-way leaves the slot maps half-rebuilt (and maybe a new manifest).
+        self.compact_unpoisoned()
+            .map_err(|e| self.wal_sync.poison(e))
+    }
+
+    fn compact_unpoisoned(&mut self) -> Result<()> {
         let Some(old_idx) = self.index.take() else {
             return Ok(());
         };
@@ -1381,7 +1442,7 @@ impl StoreInner {
             self.expiry = new_expiry;
             self.sparse = new_sparse;
             self.gen_id = next_gen;
-            self.wal = Some(new_wal);
+            self.install_wal(new_wal)?;
 
             cleanup_previous_gen(&dir, old_gen);
         } else {
@@ -2155,6 +2216,8 @@ impl VerifiedStore {
             applied_wal_len: None,
             sparse: SparseIndex::with_empty_rows(0),
             sparse_scale: config.sparse_scale,
+            wal_sync: Arc::default(),
+            pending_sync: None,
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
@@ -2162,6 +2225,7 @@ impl VerifiedStore {
         Ok(Self {
             inner: RwLock::new(inner),
             telemetry: SearchTelemetry::default(),
+            owner_pid: std::process::id(),
         })
     }
 
@@ -2342,6 +2406,12 @@ impl VerifiedStore {
                     )));
                 }
                 let keep = replay.seqs.partition_point(|&s| s <= n);
+                if keep > 0 && !replay.call_ends[keep - 1] {
+                    return Err(UltrafineError::InvalidParameter(format!(
+                        "at_seq {n} is inside a multi-record call; use a seq that ends a call \
+                         (as returned by last_seq())"
+                    )));
+                }
                 replay.ops.truncate(keep);
                 replay.seqs.truncate(keep);
                 replay.frame_ends.truncate(keep);
@@ -2390,6 +2460,8 @@ impl VerifiedStore {
                 applied_wal_len,
                 sparse,
                 sparse_scale,
+                wal_sync: Arc::default(),
+                pending_sync: None,
             };
             if !read_only && manifest.sparse_scale != inner.sparse_scale {
                 // Adopt a newly requested scale durably before any weight is quantized with it.
@@ -2402,16 +2474,23 @@ impl VerifiedStore {
             }
             inner.last_seq = replay.last_seq;
             if !read_only {
-                inner.wal = Some(WalWriter::open_existing(
+                let mut wal = WalWriter::open_existing(
                     &wal_path,
                     replay.last_seq,
                     replayed_ops,
                     config.fsync_policy,
-                )?);
+                )?;
+                // Replayed frames are visible now: make them durable first (a previous
+                // `Batched` / `None` / crashed run may have left them only in the page cache).
+                if replayed_ops > 0 {
+                    wal.flush()?;
+                }
+                inner.install_wal(wal)?;
             }
             Ok(Self {
                 inner: RwLock::new(inner),
                 telemetry: SearchTelemetry::default(),
+                owner_pid: std::process::id(),
             })
         } else {
             // Legacy v0.2.0 root layout (upgrades to gen_000001 + manifest.json on next checkpoint)
@@ -2459,8 +2538,11 @@ impl VerifiedStore {
                     applied_wal_len: None,
                     sparse,
                     sparse_scale: config.sparse_scale,
+                    wal_sync: Arc::default(),
+                    pending_sync: None,
                 }),
                 telemetry: SearchTelemetry::default(),
+                owner_pid: std::process::id(),
             })
         }
     }
@@ -2478,10 +2560,30 @@ impl VerifiedStore {
         if guard.closed {
             return Ok(());
         }
-        if let Some(ref mut wal) = guard.wal {
-            wal.flush()?;
-        }
-        Ok(())
+        guard.wal_sync.check()?;
+        guard.sync_wal()
+    }
+
+    /// The read lock, refused (`StorePoisoned`) once a WAL write / sync / checkpoint failed.
+    fn read_healthy(&self) -> Result<std::sync::RwLockReadGuard<'_, StoreInner>> {
+        let guard = self.inner.read().expect("store lock poisoned");
+        guard.wal_sync.check()?;
+        Ok(guard)
+    }
+
+    /// The durability barrier: run `f` under the write lock, then (`GroupCommit`) wait outside
+    /// the lock until the frames it appended are durable. A sync failure poisons the store.
+    fn mutate<T>(&self, f: impl FnOnce(&mut StoreInner) -> Result<T>) -> Result<T> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        let res = f(&mut guard);
+        let Some(seq) = guard.pending_sync.take() else {
+            return res;
+        };
+        let sync = Arc::clone(&guard.wal_sync);
+        drop(guard);
+        let synced = sync.wait_durable(seq);
+        let out = res?;
+        synced.map(|()| out)
     }
 
     /// Flush WAL, deterministically release the exclusive directory lock, and mark the store
@@ -2494,13 +2596,17 @@ impl VerifiedStore {
         if guard.closed {
             return Ok(());
         }
-        if let Some(ref mut wal) = guard.wal {
-            wal.flush()?;
-        }
+        // A poisoned store closes without syncing (so it can be reopened); a failing final
+        // sync poisons it, and it is closed anyway with the error returned.
+        let synced = match guard.wal_sync.check() {
+            Ok(()) => guard.sync_wal(),
+            Err(_) => Ok(()),
+        };
+        guard.wal_sync.reset(None, 0);
         guard.wal = None;
         guard.dir_lock = None;
         guard.closed = true;
-        Ok(())
+        synced
     }
 
     /// Whether this store was opened with [`open_readonly`](Self::open_readonly).
@@ -2566,6 +2672,7 @@ impl VerifiedStore {
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir_path = dir.as_ref();
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.wal_sync.check()?;
         if is_same_dir(guard.persist_dir.as_deref(), dir_path) {
             guard.checkpoint_inner()
         } else {
@@ -2579,7 +2686,7 @@ impl VerifiedStore {
     /// (allowing concurrent searches without write-lock stalls).
     pub fn snapshot(&self, dst_dir: impl AsRef<Path>) -> Result<()> {
         let dst_path = dst_dir.as_ref();
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         fs::create_dir_all(dst_path)?;
         if is_same_dir(guard.persist_dir.as_deref(), dst_path) {
             return Err(UltrafineError::InvalidParameter(
@@ -2617,6 +2724,7 @@ impl VerifiedStore {
     pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
         let dest = dest.as_ref();
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.wal_sync.check()?;
         if guard.closed {
             return Err(UltrafineError::StoreClosed {
                 name: guard.name.clone(),
@@ -2702,53 +2810,54 @@ impl VerifiedStore {
     /// Idempotent upsert (`f32` vectors): creates new records (auto-UUID if `id` is `None`) and
     /// overwrites existing IDs.
     pub fn upsert(&self, records: Vec<UpsertRecord>) -> Result<Vec<String>> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        if records.is_empty() {
-            return Ok(Vec::new());
-        }
-        let first_dim = guard.dim.unwrap_or(records[0].vector.len());
-        let padded_dim = padded_dim_for(first_dim)?;
-        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-
-        let mut prepared = Vec::with_capacity(records.len());
-        let mut wal_ops = if need_wal {
-            Vec::with_capacity(records.len())
-        } else {
-            Vec::new()
-        };
-        for rec in records {
-            if rec.vector.len() != first_dim {
-                return Err(UltrafineError::DimMismatch {
-                    expected: first_dim,
-                    got: rec.vector.len(),
-                });
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            if records.is_empty() {
+                return Ok(Vec::new());
             }
-            validate_expiry(&rec.payload)?;
-            let (padded_i16, norm) = prepare_unit_f32_padded(&rec.vector, padded_dim)?;
-            let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
-            let sparse = rec.sparse.filter(|v| v.nnz() > 0);
-            if need_wal {
-                wal_ops.push(WalOp::Upsert {
-                    id: id.clone(),
-                    doc_id: rec.doc_id.clone(),
-                    vec: WalVector::F32(rec.vector),
-                    payload_json: encode_payload_json(&rec.payload),
-                    sparse: sparse.clone(),
-                });
-            }
-            prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
-        }
+            let first_dim = guard.dim.unwrap_or(records[0].vector.len());
+            let padded_dim = padded_dim_for(first_dim)?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
 
-        guard.ensure_dim_and_index(first_dim)?;
-        let mut ids = Vec::with_capacity(prepared.len());
-        for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
-            ids.push(id.clone());
-            guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
-        }
-        guard.record_wal_ops(&wal_ops)?;
-        guard.maybe_auto_compact()?;
-        Ok(ids)
+            let mut prepared = Vec::with_capacity(records.len());
+            let mut wal_ops = if need_wal {
+                Vec::with_capacity(records.len())
+            } else {
+                Vec::new()
+            };
+            for rec in records {
+                if rec.vector.len() != first_dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: first_dim,
+                        got: rec.vector.len(),
+                    });
+                }
+                validate_expiry(&rec.payload)?;
+                let (padded_i16, norm) = prepare_unit_f32_padded(&rec.vector, padded_dim)?;
+                let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+                let sparse = rec.sparse.filter(|v| v.nnz() > 0);
+                if need_wal {
+                    wal_ops.push(WalOp::Upsert {
+                        id: id.clone(),
+                        doc_id: rec.doc_id.clone(),
+                        vec: WalVector::F32(rec.vector),
+                        payload_json: encode_payload_json(&rec.payload),
+                        sparse: sparse.clone(),
+                    });
+                }
+                prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
+            }
+
+            guard.ensure_dim_and_index(first_dim)?;
+            let mut ids = Vec::with_capacity(prepared.len());
+            for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
+                ids.push(id.clone());
+                guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
+            }
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(ids)
+        })
     }
 
     /// Idempotent upsert of already-quantized [`ExactVector`]s (the lossless import side of
@@ -2759,178 +2868,181 @@ impl VerifiedStore {
     /// `DimMismatch`; `InvalidParameter` for a code outside `[-S_REF, S_REF]` or a negative /
     /// non-finite norm (nothing is written then).
     pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<String>> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        if records.is_empty() {
-            return Ok(Vec::new());
-        }
-        let first_dim = guard.dim.unwrap_or(records[0].vector.codes.len());
-        let padded_dim = padded_dim_for(first_dim)?;
-        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-        for rec in &records {
-            if rec.vector.codes.len() != first_dim {
-                return Err(UltrafineError::DimMismatch {
-                    expected: first_dim,
-                    got: rec.vector.codes.len(),
-                });
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            if records.is_empty() {
+                return Ok(Vec::new());
             }
-            validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
-            validate_expiry(&rec.payload)?;
-        }
-        let wal_ops: Vec<WalOp> = if need_wal {
-            records
-                .iter()
-                .map(|rec| WalOp::Upsert {
-                    id: rec.id.clone(),
-                    doc_id: rec.doc_id.clone(),
-                    vec: WalVector::ExactI16 {
-                        codes: rec.vector.codes.clone(),
-                        norm_q20: rec.vector.norm_q20,
-                    },
-                    payload_json: encode_payload_json(&rec.payload),
-                    sparse: rec.sparse.clone().filter(|v| v.nnz() > 0),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        guard.ensure_dim_and_index(first_dim)?;
-        let mut ids = Vec::with_capacity(records.len());
-        let mut padded = vec![0i16; padded_dim];
-        for rec in records {
-            padded[..first_dim].copy_from_slice(&rec.vector.codes);
-            ids.push(rec.id.clone());
-            guard.insert_slot(
-                rec.id,
-                rec.doc_id,
-                &padded,
-                rec.vector.norm_q20,
-                rec.payload,
-                rec.sparse.as_ref().filter(|v| v.nnz() > 0),
-            )?;
-        }
-        guard.record_wal_ops(&wal_ops)?;
-        guard.maybe_auto_compact()?;
-        Ok(ids)
+            let first_dim = guard.dim.unwrap_or(records[0].vector.codes.len());
+            let padded_dim = padded_dim_for(first_dim)?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            for rec in &records {
+                if rec.vector.codes.len() != first_dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: first_dim,
+                        got: rec.vector.codes.len(),
+                    });
+                }
+                validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
+                validate_expiry(&rec.payload)?;
+            }
+            let wal_ops: Vec<WalOp> = if need_wal {
+                records
+                    .iter()
+                    .map(|rec| WalOp::Upsert {
+                        id: rec.id.clone(),
+                        doc_id: rec.doc_id.clone(),
+                        vec: WalVector::ExactI16 {
+                            codes: rec.vector.codes.clone(),
+                            norm_q20: rec.vector.norm_q20,
+                        },
+                        payload_json: encode_payload_json(&rec.payload),
+                        sparse: rec.sparse.clone().filter(|v| v.nnz() > 0),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            guard.ensure_dim_and_index(first_dim)?;
+            let mut ids = Vec::with_capacity(records.len());
+            let mut padded = vec![0i16; padded_dim];
+            for rec in records {
+                padded[..first_dim].copy_from_slice(&rec.vector.codes);
+                ids.push(rec.id.clone());
+                guard.insert_slot(
+                    rec.id,
+                    rec.doc_id,
+                    &padded,
+                    rec.vector.norm_q20,
+                    rec.payload,
+                    rec.sparse.as_ref().filter(|v| v.nnz() > 0),
+                )?;
+            }
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(ids)
+        })
     }
 
     /// Idempotent upsert (`f64` vectors).
     pub fn upsert_f64(&self, records: Vec<UpsertRecordF64>) -> Result<Vec<String>> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        if records.is_empty() {
-            return Ok(Vec::new());
-        }
-        let first_dim = guard.dim.unwrap_or(records[0].vector.len());
-        let padded_dim = padded_dim_for(first_dim)?;
-        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-
-        let mut prepared = Vec::with_capacity(records.len());
-        let mut wal_ops = if need_wal {
-            Vec::with_capacity(records.len())
-        } else {
-            Vec::new()
-        };
-        for rec in records {
-            if rec.vector.len() != first_dim {
-                return Err(UltrafineError::DimMismatch {
-                    expected: first_dim,
-                    got: rec.vector.len(),
-                });
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            if records.is_empty() {
+                return Ok(Vec::new());
             }
-            validate_expiry(&rec.payload)?;
-            let (padded_i16, norm) = prepare_unit_f64_padded(&rec.vector, padded_dim)?;
-            let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
-            let sparse = rec.sparse.filter(|v| v.nnz() > 0);
-            if need_wal {
-                wal_ops.push(WalOp::Upsert {
-                    id: id.clone(),
-                    doc_id: rec.doc_id.clone(),
-                    vec: WalVector::F64(rec.vector),
-                    payload_json: encode_payload_json(&rec.payload),
-                    sparse: sparse.clone(),
-                });
-            }
-            prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
-        }
+            let first_dim = guard.dim.unwrap_or(records[0].vector.len());
+            let padded_dim = padded_dim_for(first_dim)?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
 
-        guard.ensure_dim_and_index(first_dim)?;
-        let mut ids = Vec::with_capacity(prepared.len());
-        for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
-            ids.push(id.clone());
-            guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
-        }
-        guard.record_wal_ops(&wal_ops)?;
-        guard.maybe_auto_compact()?;
-        Ok(ids)
+            let mut prepared = Vec::with_capacity(records.len());
+            let mut wal_ops = if need_wal {
+                Vec::with_capacity(records.len())
+            } else {
+                Vec::new()
+            };
+            for rec in records {
+                if rec.vector.len() != first_dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: first_dim,
+                        got: rec.vector.len(),
+                    });
+                }
+                validate_expiry(&rec.payload)?;
+                let (padded_i16, norm) = prepare_unit_f64_padded(&rec.vector, padded_dim)?;
+                let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+                let sparse = rec.sparse.filter(|v| v.nnz() > 0);
+                if need_wal {
+                    wal_ops.push(WalOp::Upsert {
+                        id: id.clone(),
+                        doc_id: rec.doc_id.clone(),
+                        vec: WalVector::F64(rec.vector),
+                        payload_json: encode_payload_json(&rec.payload),
+                        sparse: sparse.clone(),
+                    });
+                }
+                prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
+            }
+
+            guard.ensure_dim_and_index(first_dim)?;
+            let mut ids = Vec::with_capacity(prepared.len());
+            for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
+                ids.push(id.clone());
+                guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
+            }
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(ids)
+        })
     }
 
     /// Strict update-only (`f32`): returns `Ok(false)` if `id` does not exist or was deleted.
     /// Never creates or resurrects a record.
     pub fn update(&self, id: &str, vector: Option<&[f32]>, payload: Option<Value>) -> Result<bool> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        let Some(slot) = guard.visible_slot(id) else {
-            return Ok(false);
-        };
-        if let Some(ref p) = payload {
-            validate_expiry(p)?;
-        }
-        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-        let mut wal_ops = Vec::new();
-        if let Some(vec) = vector {
-            let dim = guard.dim.expect("dim set for existing record");
-            if vec.len() != dim {
-                return Err(UltrafineError::DimMismatch {
-                    expected: dim,
-                    got: vec.len(),
-                });
-            }
-            let padded_dim = guard.index.as_ref().unwrap().padded_dim();
-            let (padded_i16, norm) = prepare_unit_f32_padded(vec, padded_dim)?;
-            let doc_id = guard.slot_to_doc_id[slot].clone();
-            let new_payload = match payload {
-                Some(p) => p,
-                None => guard.payloads.read_value(slot)?,
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let Some(slot) = guard.visible_slot(id) else {
+                return Ok(false);
             };
-            let sparse = guard.sparse.row(slot);
-            if need_wal {
-                wal_ops.push(WalOp::Upsert {
-                    id: id.to_string(),
-                    doc_id: doc_id.clone(),
-                    vec: WalVector::F32(vec.to_vec()),
-                    payload_json: encode_payload_json(&new_payload),
-                    sparse: sparse.clone(),
-                });
+            if let Some(ref p) = payload {
+                validate_expiry(p)?;
             }
-            guard.insert_slot(
-                id.to_string(),
-                doc_id,
-                &padded_i16,
-                norm,
-                new_payload,
-                sparse.as_ref(),
-            )?;
-            guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact()?;
-        } else if let Some(new_payload) = payload {
-            if need_wal {
-                wal_ops.push(WalOp::UpdatePayload {
-                    id: id.to_string(),
-                    payload_json: encode_payload_json(&new_payload),
-                });
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = Vec::new();
+            if let Some(vec) = vector {
+                let dim = guard.dim.expect("dim set for existing record");
+                if vec.len() != dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: dim,
+                        got: vec.len(),
+                    });
+                }
+                let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+                let (padded_i16, norm) = prepare_unit_f32_padded(vec, padded_dim)?;
+                let doc_id = guard.slot_to_doc_id[slot].clone();
+                let new_payload = match payload {
+                    Some(p) => p,
+                    None => guard.payloads.read_value(slot)?,
+                };
+                let sparse = guard.sparse.row(slot);
+                if need_wal {
+                    wal_ops.push(WalOp::Upsert {
+                        id: id.to_string(),
+                        doc_id: doc_id.clone(),
+                        vec: WalVector::F32(vec.to_vec()),
+                        payload_json: encode_payload_json(&new_payload),
+                        sparse: sparse.clone(),
+                    });
+                }
+                guard.insert_slot(
+                    id.to_string(),
+                    doc_id,
+                    &padded_i16,
+                    norm,
+                    new_payload,
+                    sparse.as_ref(),
+                )?;
+                guard.record_wal_ops(&wal_ops)?;
+                guard.maybe_auto_compact()?;
+            } else if let Some(new_payload) = payload {
+                if need_wal {
+                    wal_ops.push(WalOp::UpdatePayload {
+                        id: id.to_string(),
+                        payload_json: encode_payload_json(&new_payload),
+                    });
+                }
+                if guard.meta_index.has_fields() {
+                    let old_payload = guard.payloads.read_value(slot)?;
+                    guard
+                        .meta_index
+                        .update_slot(slot, &old_payload, &new_payload);
+                }
+                guard.expiry.set(slot, expiry_of(&new_payload));
+                guard.payloads.set(slot, new_payload);
+                guard.record_wal_ops(&wal_ops)?;
             }
-            if guard.meta_index.has_fields() {
-                let old_payload = guard.payloads.read_value(slot)?;
-                guard
-                    .meta_index
-                    .update_slot(slot, &old_payload, &new_payload);
-            }
-            guard.expiry.set(slot, expiry_of(&new_payload));
-            guard.payloads.set(slot, new_payload);
-            guard.record_wal_ops(&wal_ops)?;
-        }
-        Ok(true)
+            Ok(true)
+        })
     }
 
     /// Strict partial payload merge (`patch` must be a JSON object): deep-merges keys into the
@@ -2941,32 +3053,33 @@ impl VerifiedStore {
                 "patch_payload requires a JSON object".to_string(),
             ));
         }
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        let Some(slot) = guard.visible_slot(id) else {
-            return Ok(false);
-        };
-        let old_payload = guard.payloads.read_value(slot)?;
-        let new_payload = merge_json_patch(&old_payload, &patch);
-        validate_expiry(&new_payload)?;
-        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-        let wal_ops = if need_wal {
-            vec![WalOp::UpdatePayload {
-                id: id.to_string(),
-                payload_json: encode_payload_json(&new_payload),
-            }]
-        } else {
-            Vec::new()
-        };
-        if guard.meta_index.has_fields() {
-            guard
-                .meta_index
-                .update_slot(slot, &old_payload, &new_payload);
-        }
-        guard.expiry.set(slot, expiry_of(&new_payload));
-        guard.payloads.set(slot, new_payload);
-        guard.record_wal_ops(&wal_ops)?;
-        Ok(true)
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let Some(slot) = guard.visible_slot(id) else {
+                return Ok(false);
+            };
+            let old_payload = guard.payloads.read_value(slot)?;
+            let new_payload = merge_json_patch(&old_payload, &patch);
+            validate_expiry(&new_payload)?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let wal_ops = if need_wal {
+                vec![WalOp::UpdatePayload {
+                    id: id.to_string(),
+                    payload_json: encode_payload_json(&new_payload),
+                }]
+            } else {
+                Vec::new()
+            };
+            if guard.meta_index.has_fields() {
+                guard
+                    .meta_index
+                    .update_slot(slot, &old_payload, &new_payload);
+            }
+            guard.expiry.set(slot, expiry_of(&new_payload));
+            guard.payloads.set(slot, new_payload);
+            guard.record_wal_ops(&wal_ops)?;
+            Ok(true)
+        })
     }
 
     /// Create (or rebuild) an opt-in metadata index on `field` (supports dotted nested keys).
@@ -3013,87 +3126,90 @@ impl VerifiedStore {
 
     /// Delete records by external ID (silent on missing IDs). Returns count deleted.
     pub fn delete(&self, ids: &[String]) -> Result<usize> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-        let mut wal_ops = Vec::new();
-        let mut deleted = 0usize;
-        for id in ids {
-            if let Some(&slot) = guard.id_to_slot.get(id) {
-                guard.tombstone_slot(slot)?;
-                deleted += 1;
-                if need_wal {
-                    wal_ops.push(WalOp::Delete { id: id.clone() });
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = Vec::new();
+            let mut deleted = 0usize;
+            for id in ids {
+                if let Some(&slot) = guard.id_to_slot.get(id) {
+                    guard.tombstone_slot(slot)?;
+                    deleted += 1;
+                    if need_wal {
+                        wal_ops.push(WalOp::Delete { id: id.clone() });
+                    }
                 }
             }
-        }
-        if deleted > 0 {
-            guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact()?;
-        }
-        Ok(deleted)
+            if deleted > 0 {
+                guard.record_wal_ops(&wal_ops)?;
+                guard.maybe_auto_compact()?;
+            }
+            Ok(deleted)
+        })
     }
 
     /// Cascade delete all slots sharing `doc_id`. Returns count deleted.
     pub fn delete_by_doc_id(&self, doc_id: &str) -> Result<usize> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        let Some(slots) = guard.doc_id_to_slots.get(doc_id).cloned() else {
-            return Ok(0);
-        };
-        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-        let mut wal_ops = if need_wal {
-            Vec::with_capacity(slots.len())
-        } else {
-            Vec::new()
-        };
-        let count = slots.len();
-        for slot in slots {
-            if need_wal {
-                let id = guard.slot_to_id[slot]
-                    .clone()
-                    .expect("live slot must have id");
-                wal_ops.push(WalOp::Delete { id });
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let Some(slots) = guard.doc_id_to_slots.get(doc_id).cloned() else {
+                return Ok(0);
+            };
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = if need_wal {
+                Vec::with_capacity(slots.len())
+            } else {
+                Vec::new()
+            };
+            let count = slots.len();
+            for slot in slots {
+                if need_wal {
+                    let id = guard.slot_to_id[slot]
+                        .clone()
+                        .expect("live slot must have id");
+                    wal_ops.push(WalOp::Delete { id });
+                }
+                guard.tombstone_slot(slot)?;
             }
-            guard.tombstone_slot(slot)?;
-        }
-        guard.record_wal_ops(&wal_ops)?;
-        guard.maybe_auto_compact()?;
-        Ok(count)
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(count)
+        })
     }
 
     /// Delete all live records matching `filter`. Returns count deleted.
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        let matching = guard.eval_filter_bitmap(filter, None)?;
-        let count = matching.len() as usize;
-        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-        let mut wal_ops = if need_wal {
-            Vec::with_capacity(count)
-        } else {
-            Vec::new()
-        };
-        for slot_u32 in matching {
-            let slot = slot_u32 as usize;
-            if need_wal {
-                let id = guard.slot_to_id[slot]
-                    .clone()
-                    .expect("live slot must have id");
-                wal_ops.push(WalOp::Delete { id });
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let matching = guard.eval_filter_bitmap(filter, None)?;
+            let count = matching.len() as usize;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = if need_wal {
+                Vec::with_capacity(count)
+            } else {
+                Vec::new()
+            };
+            for slot_u32 in matching {
+                let slot = slot_u32 as usize;
+                if need_wal {
+                    let id = guard.slot_to_id[slot]
+                        .clone()
+                        .expect("live slot must have id");
+                    wal_ops.push(WalOp::Delete { id });
+                }
+                guard.tombstone_slot(slot)?;
             }
-            guard.tombstone_slot(slot)?;
-        }
-        if count > 0 {
-            guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact()?;
-        }
-        Ok(count)
+            if count > 0 {
+                guard.record_wal_ops(&wal_ops)?;
+                guard.maybe_auto_compact()?;
+            }
+            Ok(count)
+        })
     }
 
     /// Fetch one record by ID (`None` if missing or deleted), propagating disk payload errors.
     pub fn try_get(&self, id: &str) -> Result<Option<StoredRecord>> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let Some(slot) = guard.visible_slot(id) else {
             return Ok(None);
         };
@@ -3118,8 +3234,8 @@ impl VerifiedStore {
     /// [`Self::try_get_many`] to surface the corruption instead.
     #[must_use]
     pub fn get_many(&self, ids: &[String]) -> Vec<StoredRecord> {
-        self.get_many_impl(ids, false)
-            .expect("lenient get_many never fails")
+        // Lenient: only a poisoned store errors here, and it yields nothing (see `try_get_many`).
+        self.get_many_impl(ids, false).unwrap_or_default()
     }
 
     /// Like [`Self::get_many`], but a corrupt on-disk payload is an error, not `null`.
@@ -3128,7 +3244,7 @@ impl VerifiedStore {
     }
 
     fn get_many_impl(&self, ids: &[String], strict: bool) -> Result<Vec<StoredRecord>> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let mut out = Vec::new();
         for id in ids {
             if let Some(slot) = guard.visible_slot(id) {
@@ -3149,8 +3265,8 @@ impl VerifiedStore {
     /// fail to match a filter); use [`Self::try_list`] to surface the corruption instead.
     #[must_use]
     pub fn list(&self, filter: Option<&FilterExpr>, limit: Option<usize>) -> Vec<StoredRecord> {
-        self.list_impl(filter, limit, false)
-            .expect("lenient list never fails")
+        // Lenient: only a poisoned store errors here, and it yields nothing (see `try_list`).
+        self.list_impl(filter, limit, false).unwrap_or_default()
     }
 
     /// Like [`Self::list`], but a corrupt on-disk payload is an error, not `null`.
@@ -3186,7 +3302,7 @@ impl VerifiedStore {
                 "list_page limit must be > 0".to_string(),
             ));
         }
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let n_slots = guard.tombstones.len();
         let start = match cursor {
             None => 0,
@@ -3265,7 +3381,7 @@ impl VerifiedStore {
         limit: Option<usize>,
         strict: bool,
     ) -> Result<Vec<StoredRecord>> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let mut out = Vec::new();
         let cap = limit.unwrap_or(usize::MAX);
         if cap == 0 {
@@ -3311,7 +3427,7 @@ impl VerifiedStore {
     /// Count live, unexpired records, optionally matching `filter` (zero disk payload reads when
     /// covered by opt-in metadata indexes).
     pub fn count(&self, filter: Option<&FilterExpr>) -> Result<usize> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let expired = guard.expired_now();
         match filter {
             None => Ok(guard.visible_count()),
@@ -3335,7 +3451,7 @@ impl VerifiedStore {
     /// exact `i16` reference row at logical `dim`, the Q20.20 norm, and the canonical payload
     /// (see [`crate::state_hash`]). Payload indexes are access paths, not state, so excluded.
     pub fn state_hash(&self, now_ms: Option<u64>) -> Result<[u8; 32]> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let now = now_ms.unwrap_or_else(|| guard.clock.now_ms());
         let expired = guard.expiry.expired_bitmap(now).unwrap_or_default();
         let mut live: Vec<(&str, usize)> = guard
@@ -3404,35 +3520,37 @@ impl VerifiedStore {
     /// `t' >= t` (Lean `WalModel.purge_sound`); it only reclaims space. If the wall clock steps
     /// backwards past `t`, records purged at `t` stay gone although they would be visible again.
     pub fn purge_expired(&self) -> Result<usize> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        let Some(expired) = guard.expired_now() else {
-            return Ok(0);
-        };
-        let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-        let mut wal_ops = Vec::with_capacity(if need_wal { expired.len() as usize } else { 0 });
-        for slot_u32 in &expired {
-            let slot = slot_u32 as usize;
-            if need_wal {
-                let id = guard.slot_to_id[slot]
-                    .clone()
-                    .expect("live slot must have id");
-                wal_ops.push(WalOp::Delete { id });
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let Some(expired) = guard.expired_now() else {
+                return Ok(0);
+            };
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = Vec::with_capacity(if need_wal { expired.len() as usize } else { 0 });
+            for slot_u32 in &expired {
+                let slot = slot_u32 as usize;
+                if need_wal {
+                    let id = guard.slot_to_id[slot]
+                        .clone()
+                        .expect("live slot must have id");
+                    wal_ops.push(WalOp::Delete { id });
+                }
+                guard.tombstone_slot(slot)?;
             }
-            guard.tombstone_slot(slot)?;
-        }
-        guard.record_wal_ops(&wal_ops)?;
-        guard.maybe_auto_compact()?;
-        Ok(expired.len() as usize)
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(expired.len() as usize)
+        })
     }
 
     /// Remove all records from the store (retaining configured `dim`, `metric`, and payload indexes).
     pub fn clear(&self) -> Result<()> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        guard.clear_state()?;
-        guard.record_wal_ops(&[WalOp::Clear])?;
-        Ok(())
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            guard.clear_state()?;
+            guard.record_wal_ops(&[WalOp::Clear])?;
+            Ok(())
+        })
     }
 
     /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
@@ -3444,7 +3562,7 @@ impl VerifiedStore {
 
     /// Single-query certified exact Top-k search (`f32`).
     pub fn search(&self, query: &[f32], opts: &SearchOptions) -> Result<StoreSearchResult> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let Some(dim) = guard.dim else {
             validate_finite_f32(query)?;
             let res = StoreSearchResult {
@@ -3482,7 +3600,7 @@ impl VerifiedStore {
                     .to_string(),
             ));
         }
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let slots = guard.candidate_slots(opts)?;
         let tombstones = &guard.tombstones;
         let (top, stats) = guard.sparse.search(query, opts.k, |slot| {
@@ -3533,7 +3651,7 @@ impl VerifiedStore {
 
     /// Single-query certified exact Top-k search (`f64`).
     pub fn search_f64(&self, query: &[f64], opts: &SearchOptions) -> Result<StoreSearchResult> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let Some(dim) = guard.dim else {
             validate_finite_f64(query)?;
             let res = StoreSearchResult {
@@ -3562,7 +3680,7 @@ impl VerifiedStore {
         queries: &[Vec<f32>],
         opts: &SearchOptions,
     ) -> Result<Vec<StoreSearchResult>> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let Some(dim) = guard.dim else {
             for q in queries {
                 validate_finite_f32(q)?;
@@ -3610,7 +3728,7 @@ impl VerifiedStore {
         lambda_mult: f32,
         opts: &SearchOptions,
     ) -> Result<StoreSearchResult> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let Some(dim) = guard.dim else {
             validate_finite_f32(query)?;
             let res = StoreSearchResult {
@@ -3691,7 +3809,7 @@ impl VerifiedStore {
     /// [`UltrafineError::InvalidParameter`] for an in-memory store; I/O errors reaching the
     /// directory. Damage is reported in the [`VerifyReport`], not as an error.
     pub fn verify(&self) -> Result<VerifyReport> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let Some(dir) = guard.persist_dir.clone() else {
             return Err(UltrafineError::InvalidParameter(
                 "verify() requires a persisted store".to_string(),
@@ -3724,7 +3842,7 @@ impl VerifiedStore {
     /// [`UltrafineError::InvalidParameter`] for an in-memory store; `CorruptIndex` when
     /// `checksums.bin` itself is damaged (see [`Self::verify`] for a full report).
     pub fn scrub(&self, cursor: Option<ScrubCursor>, max_bytes: u64) -> Result<ScrubProgress> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_healthy()?;
         let Some(dir) = guard.persist_dir.clone() else {
             return Err(UltrafineError::InvalidParameter(
                 "scrub() requires a persisted store".to_string(),

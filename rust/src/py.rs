@@ -1,6 +1,7 @@
 //! PyO3 + NumPy Python bindings for `ultrafine-vec`.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
@@ -97,6 +98,13 @@ mixed_exception!(
     "ReadOnlyStoreError",
     "PermissionError",
     "Mutation attempted on a read-only store; also a `PermissionError`."
+);
+mixed_exception!(
+    POISONED_ERROR_TY,
+    store_poisoned_error,
+    "StorePoisonedError",
+    "OSError",
+    "An earlier WAL write, sync or checkpoint failed; reopen the store. Also an `OSError`."
 );
 mixed_exception!(
     CORRUPT_ERROR_TY,
@@ -215,6 +223,7 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         E::StoreClosed { .. } => raise(store_closed_error, msg),
         E::ReadOnlyStore { .. } => raise(read_only_store_error, msg),
         E::CorruptIndex(_) | E::CorruptWal(_) => raise(corrupt_index_error, msg),
+        E::StorePoisoned { .. } => raise(store_poisoned_error, msg),
         E::Internal(_) => PyErr::new::<exc::UltrafineError, _>(msg),
         E::Io(e) => match e.raw_os_error() {
             Some(code) => PyOSError::new_err((code, e.to_string())),
@@ -226,12 +235,14 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
 fn build_store_config(
     fsync_policy: &str,
     fsync_batch_size: usize,
+    fsync_batch_ms: Option<u64>,
     wal_max_bytes: u64,
     wal_max_ops: usize,
     auto_compact_tombstone_ratio: Option<f64>,
     sparse_scale: Option<u32>,
 ) -> PyResult<StoreConfig> {
-    let policy = FsyncPolicy::from_str_name(fsync_policy, fsync_batch_size).map_err(to_py_err)?;
+    let policy = FsyncPolicy::from_str_name(fsync_policy, fsync_batch_size, fsync_batch_ms)
+        .map_err(to_py_err)?;
     let cfg = StoreConfig {
         fsync_policy: policy,
         wal_max_bytes,
@@ -870,7 +881,44 @@ impl PyVerifiedIndex {
 
 #[pyclass(name = "VerifiedStore")]
 pub struct PyVerifiedStore {
-    inner: RustStore,
+    inner: Arc<RustStore>,
+}
+
+/// Open stores of this process, closed (synced) by an `atexit` hook: CPython does not promise to
+/// finalize objects at interpreter exit, so `Drop`'s best-effort sync alone could be skipped.
+/// Each entry records the opening pid, so a `fork()`ed child never closes its parent's stores.
+static OPEN_STORES: Mutex<Vec<(u32, Weak<RustStore>)>> = Mutex::new(Vec::new());
+
+impl PyVerifiedStore {
+    fn registered(store: RustStore) -> Self {
+        let inner = Arc::new(store);
+        let mut reg = OPEN_STORES.lock().unwrap_or_else(PoisonError::into_inner);
+        reg.retain(|(_, w)| w.strong_count() > 0);
+        reg.push((std::process::id(), Arc::downgrade(&inner)));
+        Self { inner }
+    }
+}
+
+/// `atexit` hook: close every still-open store this process opened (errors are ignored; a
+/// poisoned store closes without syncing). `try_lock`: a child forked while another thread held
+/// the registry must not deadlock at exit.
+#[pyfunction]
+fn _close_open_stores(py: Python<'_>) {
+    let Ok(mut reg) = OPEN_STORES.try_lock() else {
+        return;
+    };
+    let pid = std::process::id();
+    let stores: Vec<Arc<RustStore>> = reg
+        .drain(..)
+        .filter(|(p, _)| *p == pid)
+        .filter_map(|(_, w)| w.upgrade())
+        .collect();
+    drop(reg);
+    py.allow_threads(|| {
+        for s in stores {
+            let _ = s.close();
+        }
+    });
 }
 
 /// A sparse vector from Python: `(indices, weights)`.
@@ -942,6 +990,7 @@ impl PyVerifiedStore {
         use_mmap=false,
         fsync_policy="every_op",
         fsync_batch_size=64,
+        fsync_batch_ms=None,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
         auto_compact_tombstone_ratio=None,
@@ -957,6 +1006,7 @@ impl PyVerifiedStore {
         use_mmap: bool,
         fsync_policy: &str,
         fsync_batch_size: usize,
+        fsync_batch_ms: Option<u64>,
         wal_max_bytes: u64,
         wal_max_ops: usize,
         auto_compact_tombstone_ratio: Option<f64>,
@@ -966,6 +1016,7 @@ impl PyVerifiedStore {
         let cfg = build_store_config(
             fsync_policy,
             fsync_batch_size,
+            fsync_batch_ms,
             wal_max_bytes,
             wal_max_ops,
             auto_compact_tombstone_ratio,
@@ -974,7 +1025,7 @@ impl PyVerifiedStore {
         let p = persist_dir.map(PathBuf::from);
         let inner = RustStore::new_with_config(name, dim, m, p, auto_persist, use_mmap, cfg)
             .map_err(to_py_err)?;
-        Ok(Self { inner })
+        Ok(Self::registered(inner))
     }
 
     #[staticmethod]
@@ -984,6 +1035,7 @@ impl PyVerifiedStore {
         auto_persist=false,
         fsync_policy="every_op",
         fsync_batch_size=64,
+        fsync_batch_ms=None,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
         auto_compact_tombstone_ratio=None,
@@ -997,6 +1049,7 @@ impl PyVerifiedStore {
         auto_persist: bool,
         fsync_policy: &str,
         fsync_batch_size: usize,
+        fsync_batch_ms: Option<u64>,
         wal_max_bytes: u64,
         wal_max_ops: usize,
         auto_compact_tombstone_ratio: Option<f64>,
@@ -1005,6 +1058,7 @@ impl PyVerifiedStore {
         let cfg = build_store_config(
             fsync_policy,
             fsync_batch_size,
+            fsync_batch_ms,
             wal_max_bytes,
             wal_max_ops,
             auto_compact_tombstone_ratio,
@@ -1015,7 +1069,7 @@ impl PyVerifiedStore {
                 RustStore::load_with_config(Path::new(&dir_path), mmap, auto_persist, cfg)
             })
             .map_err(to_py_err)?;
-        Ok(Self { inner })
+        Ok(Self::registered(inner))
     }
 
     #[staticmethod]
@@ -1023,7 +1077,7 @@ impl PyVerifiedStore {
     fn in_memory(dim: Option<usize>, metric: &str, name: &str) -> PyResult<Self> {
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
         let inner = RustStore::new(name, dim, m, None, false, false).map_err(to_py_err)?;
-        Ok(Self { inner })
+        Ok(Self::registered(inner))
     }
 
     #[staticmethod]
@@ -1040,7 +1094,7 @@ impl PyVerifiedStore {
                 None => RustStore::open_readonly(Path::new(&dir_path), mmap),
             })
             .map_err(to_py_err)?;
-        Ok(Self { inner })
+        Ok(Self::registered(inner))
     }
 
     #[staticmethod]
@@ -1053,6 +1107,7 @@ impl PyVerifiedStore {
         use_mmap=false,
         fsync_policy="every_op",
         fsync_batch_size=64,
+        fsync_batch_ms=None,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
         auto_compact_tombstone_ratio=None,
@@ -1069,6 +1124,7 @@ impl PyVerifiedStore {
         use_mmap: bool,
         fsync_policy: &str,
         fsync_batch_size: usize,
+        fsync_batch_ms: Option<u64>,
         wal_max_bytes: u64,
         wal_max_ops: usize,
         auto_compact_tombstone_ratio: Option<f64>,
@@ -1078,6 +1134,7 @@ impl PyVerifiedStore {
         let cfg = build_store_config(
             fsync_policy,
             fsync_batch_size,
+            fsync_batch_ms,
             wal_max_bytes,
             wal_max_ops,
             auto_compact_tombstone_ratio,
@@ -1096,7 +1153,7 @@ impl PyVerifiedStore {
                 )
             })
             .map_err(to_py_err)?;
-        Ok(Self { inner })
+        Ok(Self::registered(inner))
     }
 
     #[pyo3(signature = (vectors, payloads=None, ids=None, doc_ids=None, sparse=None))]
@@ -1936,6 +1993,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("UltrafineIndexError", ultrafine_index_error(py)?)?;
     m.add("StoreLockedError", store_locked_error(py)?)?;
     m.add("StoreClosedError", store_closed_error(py)?)?;
+    m.add("StorePoisonedError", store_poisoned_error(py)?)?;
+    let close_hook = wrap_pyfunction!(_close_open_stores, m)?;
+    m.add_function(close_hook.clone())?;
+    py.import("atexit")?
+        .call_method1("register", (close_hook,))?;
     m.add("ReadOnlyStoreError", read_only_store_error(py)?)?;
     m.add("CorruptIndexError", corrupt_index_error(py)?)?;
     m.add_class::<PyVerifiedIndex>()?;

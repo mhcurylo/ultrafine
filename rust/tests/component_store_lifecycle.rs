@@ -145,7 +145,13 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
 
 #[test]
 fn ops_before_close_survive_with_relaxed_fsync() {
-    for policy in [FsyncPolicy::Batched { max_ops: 1000 }, FsyncPolicy::None] {
+    for policy in [
+        FsyncPolicy::Batched {
+            max_ops: 1000,
+            max_ms: None,
+        },
+        FsyncPolicy::None,
+    ] {
         let tmp = TempDir::new().unwrap();
         let cfg = StoreConfig::default().with_fsync_policy(policy);
         let store = open(tmp.path(), true, cfg);

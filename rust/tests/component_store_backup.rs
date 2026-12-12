@@ -119,20 +119,22 @@ fn open_readonly_at_reproduces_every_prefix() {
     let base = seen[0].0;
     let last = seen.last().unwrap().0;
     assert!(last > base + 8, "one frame per record op");
-    // Every recorded seq, plus every seq in between (a batch upsert spans several frames).
-    for n in base..=last {
-        let ro = VerifiedStore::open_readonly_at(tmp.path(), n % 2 == 0, n).unwrap();
-        assert_eq!(ro.last_seq(), n);
-        let want = &seen.iter().rev().find(|(s, _)| *s <= n).unwrap().1;
-        if seen.iter().any(|(s, _)| *s == n) {
-            assert_eq!(&state(&ro), want, "at_seq={n}");
-        }
+    // Every call-ending seq reproduces the state after that call.
+    for (n, want) in &seen {
+        let ro = VerifiedStore::open_readonly_at(tmp.path(), n % 2 == 0, *n).unwrap();
+        assert_eq!(ro.last_seq(), *n);
+        assert_eq!(&state(&ro), want, "at_seq={n}");
         assert!(ro.is_read_only());
     }
-    // Inside the two-record batch: exactly one of r7/r8 is visible.
+    // Inside the two-record batch: calls are atomic, so a mid-call seq is rejected.
     let batch_end = seen[6].0;
-    let mid = VerifiedStore::open_readonly_at(tmp.path(), true, batch_end - 1).unwrap();
-    assert!(mid.get("r7").is_some() && mid.get("r8").is_none());
+    let err = VerifiedStore::open_readonly_at(tmp.path(), true, batch_end - 1)
+        .err()
+        .expect("mid-call seq must fail");
+    assert!(
+        matches!(err, UltrafineError::InvalidParameter(ref m) if m.contains("multi-record call")),
+        "{err}"
+    );
     // Full replay == open_readonly.
     let full = VerifiedStore::open_readonly(tmp.path(), true).unwrap();
     assert_eq!(state(&full), seen.last().unwrap().1);

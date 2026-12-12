@@ -11,6 +11,7 @@ import Ultrafine.VerticalGuardrail
 import Ultrafine.WalModel
 import Ultrafine.SparseGuardrail
 import Ultrafine.RrfOrder
+import Ultrafine.WalCalls
 
 open Ultrafine
 
@@ -227,6 +228,14 @@ open Ultrafine
 #print axioms gt_scale_right
 #print axioms eqv_scale_left
 
+-- Roadmap 14 `WalCalls`: crash recovery keeps whole API calls only
+#print axioms list_append_assoc
+#print axioms recover_markCall
+#print axioms recover_encode
+#print axioms recover_cut_markCall
+#print axioms torn_call_dropped
+#print axioms torn_call_replay
+
 #eval decide (blurLt 4 2 3)             -- true
 #eval decide (blurOrder.indiff 4 3 4)   -- true
 #eval decide (blurOrder.indiff 4 4 5)   -- true
@@ -283,3 +292,8 @@ open Ultrafine
 -- Roadmap 12 `SparseGuardrail` concrete checks: block max, bound, prune.
 #eval blockMax [3, 9, 4]                               -- 9
 #eval (sparseDot [2, 5] [3, 0], sparseDot [2, 5] [9, 4]) -- (6, 38)
+
+-- Roadmap 14 `WalCalls` concrete checks: whole calls only.
+#eval recoverWhole (encodeCalls [[1], [2, 3, 4], [5]]) []               -- [1, 2, 3, 4, 5]
+#eval recoverWhole ((encodeCalls [[1], [2, 3, 4], [5]]).take 3) []      -- [1]
+#eval recoverWhole ((encodeCalls [[1], [2, 3, 4], [5]]).take 4) []      -- [1, 2, 3, 4]

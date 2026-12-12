@@ -46,6 +46,8 @@ pub mod wal;
 #[cfg(feature = "python")]
 mod py;
 
+#[cfg(feature = "test-nosync")]
+pub use durable::inject_sync_failure;
 pub use durable::{fsync_enabled, set_fsync_enabled};
 pub use engine::{
     ceilsqrt_u64, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,

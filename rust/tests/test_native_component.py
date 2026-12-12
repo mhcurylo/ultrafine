@@ -21,6 +21,7 @@ from ultrafine_vec import (
     SearchCertificate,
     StoreClosedError,
     StoreLockedError,
+    StorePoisonedError,
     UltrafineError,
     UltrafineIndexError,
     UltrafineRAGStore,
@@ -960,3 +961,34 @@ def test_rrf_fuse_exact_ties_weights_and_hybrid_lists() -> None:
     ):
         with pytest.raises(UltrafineValueError):
             bad()
+
+
+def test_group_commit_batched_ms_poison_type_and_exit_hook(tmp_path: Path) -> None:
+    from ultrafine_vec import _native
+
+    d = str(tmp_path / "gc")
+    store = VerifiedStore.open_or_create("gc", d, dim=8, fsync_policy="group_commit")
+    vecs = np.eye(8, dtype=np.float32)
+
+    def put(i: int) -> list[str]:
+        return store.upsert(vecs[i : i + 1], ids=[f"t{i}"])
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sorted(sum(pool.map(put, range(8)), [])) == [f"t{i}" for i in range(8)]
+    store.close()
+    with VerifiedStore.load(d, mmap=False, auto_persist=True) as re:
+        assert len(re) == 8
+
+    b = VerifiedStore.open_or_create(
+        "b", str(tmp_path / "b"), dim=8, fsync_policy="batched", fsync_batch_size=4, fsync_batch_ms=50
+    )
+    b.upsert(vecs[:2], ids=["x", "y"])
+    assert issubclass(StorePoisonedError, (UltrafineError, OSError))
+    with pytest.raises(UltrafineValueError, match="group_commit"):
+        VerifiedStore(fsync_policy="sometimes")
+
+    # The atexit hook closes (and syncs) every store this process still has open.
+    assert not b.closed
+    _native._close_open_stores()
+    assert b.closed
+

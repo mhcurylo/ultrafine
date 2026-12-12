@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +26,9 @@ const OP_UPSERT: u8 = 1;
 const OP_DELETE: u8 = 2;
 const OP_UPDATE_PAYLOAD: u8 = 3;
 const OP_CLEAR: u8 = 4;
+/// High bit of `op_tag`: this frame is the last of one API call's batch (roadmap 14). Replay
+/// keeps whole calls only, so a crash never recovers a torn multi-record call.
+const CALL_END: u8 = 0x80;
 
 const VEC_F32: u8 = 0;
 const VEC_F64: u8 = 1;
@@ -35,20 +40,30 @@ static MANIFEST_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FsyncPolicy {
-    /// Sync after every appended WAL operation or batch (safest durability).
+    /// Sync each call's frames before releasing the store lock: an acknowledged write is
+    /// durable, and a write is durable before any reader can see it (the default).
     #[default]
     EveryOp,
-    /// Sync every `max_ops` appended frames or on explicit `flush()`.
-    Batched { max_ops: usize },
-    /// Write to OS page cache only (fastest; syncs on checkpoint/flush).
+    /// Roadmap 14: append under the store lock, sync after releasing it; concurrent writers
+    /// share one `sync_data`. An acknowledged write is durable, but a concurrent reader may see
+    /// a write before it is synced (and a power loss may then drop it; never an acked write).
+    GroupCommit,
+    /// Sync once `max_ops` frames are pending, or (checked at the next write) once the oldest
+    /// pending frame is `max_ms` old, and on `flush()` / `close()` / drop / checkpoint. Survives
+    /// a process crash (frames are in the OS page cache); a power loss may drop the pending tail.
+    Batched { max_ops: usize, max_ms: Option<u64> },
+    /// Write to the OS page cache only; syncs on checkpoint / `flush()` / `close()` / drop.
+    /// Survives a process crash, not a power loss.
     None,
 }
 
 impl FsyncPolicy {
-    /// Parse a policy name (`"every_op"`, `"batched"`, `"none"`).
-    pub fn from_str_name(name: &str, batch_size: usize) -> Result<Self> {
+    /// Parse a policy name (`"every_op"`, `"group_commit"`, `"batched"`, `"none"`);
+    /// `batch_size` / `batch_ms` configure `batched`.
+    pub fn from_str_name(name: &str, batch_size: usize, batch_ms: Option<u64>) -> Result<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "every_op" => Ok(Self::EveryOp),
+            "group_commit" => Ok(Self::GroupCommit),
             "batched" => {
                 if batch_size == 0 {
                     return Err(UltrafineError::InvalidParameter(
@@ -57,11 +72,12 @@ impl FsyncPolicy {
                 }
                 Ok(Self::Batched {
                     max_ops: batch_size,
+                    max_ms: batch_ms,
                 })
             }
             "none" => Ok(Self::None),
             other => Err(UltrafineError::InvalidParameter(format!(
-                "unsupported fsync_policy '{other}' (expected every_op, batched, or none)"
+                "unsupported fsync_policy '{other}' (expected every_op, group_commit, batched, or none)"
             ))),
         }
     }
@@ -169,7 +185,8 @@ pub struct Manifest {
 
 /// Exclusive OS writer lock held on `<persist_dir>/.lock` for the lifetime of `VerifiedStore`.
 pub struct DirLock {
-    file: File,
+    /// Held only for its lock; dropping it closes the fd (see the note below `impl DirLock`).
+    _file: File,
 }
 
 impl DirLock {
@@ -184,7 +201,7 @@ impl DirLock {
             Err(e) => return Err(UltrafineError::Io(e)),
         };
         match file.try_lock_shared() {
-            Ok(()) => Ok(Some(Self { file })),
+            Ok(()) => Ok(Some(Self { _file: file })),
             Err(TryLockError::WouldBlock) => Err(UltrafineError::StoreLocked {
                 path: dir.display().to_string(),
             }),
@@ -202,7 +219,7 @@ impl DirLock {
             .truncate(false)
             .open(&lock_path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { file }),
+            Ok(()) => Ok(Self { _file: file }),
             Err(TryLockError::WouldBlock) => Err(UltrafineError::StoreLocked {
                 path: dir.display().to_string(),
             }),
@@ -211,11 +228,9 @@ impl DirLock {
     }
 }
 
-impl Drop for DirLock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
-    }
-}
+// No `Drop` that unlocks: `flock` belongs to the open file description, which a `fork()`ed child
+// shares, so an explicit unlock in a child dropping an inherited handle would release the
+// parent's lock. Closing the fd releases it once every process holding it has closed it.
 
 /// Vector precision variant stored inside a `WalOp::Upsert` frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -274,6 +289,8 @@ pub struct WalReplayResult {
     pub seqs: Vec<u64>,
     /// Byte offset just past each op's frame (the WAL prefix holding `ops[..=i]`).
     pub frame_ends: Vec<u64>,
+    /// Whether each op's frame ends one API call (the last op always does after replay).
+    pub call_ends: Vec<bool>,
 }
 
 #[must_use]
@@ -335,7 +352,7 @@ fn estimate_frame_len(op: &WalOp) -> usize {
     }
 }
 
-fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp) {
+fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp, call_end: bool) {
     let expected_len = estimate_frame_len(op);
     dst.reserve(expected_len);
     let start = dst.len();
@@ -348,7 +365,7 @@ fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp) {
         WalOp::UpdatePayload { .. } => OP_UPDATE_PAYLOAD,
         WalOp::Clear => OP_CLEAR,
     };
-    dst.push(tag);
+    dst.push(if call_end { tag | CALL_END } else { tag });
     dst.extend_from_slice(&seq.to_le_bytes());
 
     match op {
@@ -583,6 +600,8 @@ pub struct WalWriter {
     bytes_written: u64,
     ops_written: usize,
     ops_since_sync: usize,
+    /// When the oldest not-yet-synced frame was appended (`Batched { max_ms }` only).
+    oldest_unsynced: Option<Instant>,
 }
 
 impl WalWriter {
@@ -608,6 +627,7 @@ impl WalWriter {
             bytes_written: WAL_HEADER_LEN as u64,
             ops_written: 0,
             ops_since_sync: 0,
+            oldest_unsynced: None,
         })
     }
 
@@ -627,7 +647,13 @@ impl WalWriter {
             bytes_written,
             ops_written,
             ops_since_sync: 0,
+            oldest_unsynced: None,
         })
+    }
+
+    /// A second handle on the WAL file, for syncing outside the store lock (`GroupCommit`).
+    pub(crate) fn try_clone_file(&self) -> Result<File> {
+        Ok(self.file.try_clone()?)
     }
 
     #[must_use]
@@ -645,7 +671,9 @@ impl WalWriter {
         self.append_batch(std::slice::from_ref(op))
     }
 
-    /// Append a batch of operation frames in a single write + group-commit sync according to `FsyncPolicy`.
+    /// Append one API call's frames in a single write (the last frame carries the call-end
+    /// flag), then sync according to the `FsyncPolicy` (`GroupCommit` syncs later, outside the
+    /// store lock, through [`WalSync`]).
     pub fn append_batch(&mut self, ops: &[WalOp]) -> Result<u64> {
         if ops.is_empty() {
             return Ok(self.next_seq.saturating_sub(1));
@@ -654,8 +682,8 @@ impl WalWriter {
         let mut buf = Vec::with_capacity(total_bytes);
         let mut seq = self.next_seq;
         let mut last_seq = seq;
-        for op in ops {
-            encode_frame_into(&mut buf, seq, op);
+        for (i, op) in ops.iter().enumerate() {
+            encode_frame_into(&mut buf, seq, op, i + 1 == ops.len());
             last_seq = seq;
             seq += 1;
         }
@@ -666,17 +694,15 @@ impl WalWriter {
         self.ops_since_sync += ops.len();
 
         match self.policy {
-            FsyncPolicy::EveryOp => {
-                crate::durable::sync_data(&self.file)?;
-                self.ops_since_sync = 0;
-            }
-            FsyncPolicy::Batched { max_ops } => {
-                if self.ops_since_sync >= max_ops.max(1) {
-                    crate::durable::sync_data(&self.file)?;
-                    self.ops_since_sync = 0;
+            FsyncPolicy::EveryOp => self.flush()?,
+            FsyncPolicy::Batched { max_ops, max_ms } => {
+                let oldest = *self.oldest_unsynced.get_or_insert_with(Instant::now);
+                let aged = max_ms.is_some_and(|ms| oldest.elapsed() >= Duration::from_millis(ms));
+                if aged || self.ops_since_sync >= max_ops.max(1) {
+                    self.flush()?;
                 }
             }
-            FsyncPolicy::None => {}
+            FsyncPolicy::GroupCommit | FsyncPolicy::None => {}
         }
         Ok(last_seq)
     }
@@ -685,12 +711,160 @@ impl WalWriter {
     pub fn flush(&mut self) -> Result<()> {
         crate::durable::sync_data(&self.file)?;
         self.ops_since_sync = 0;
+        self.oldest_unsynced = None;
         Ok(())
     }
 
     #[must_use]
     pub fn should_checkpoint(&self, cfg: &StoreConfig) -> bool {
         self.bytes_written >= cfg.wal_max_bytes || self.ops_written >= cfg.wal_max_ops
+    }
+}
+
+/// Roadmap 14: one store's WAL durability state, shared outside the store lock.
+///
+/// * `GroupCommit`: writers append under the store lock (recording `appended`), release it,
+///   then call [`Self::wait_durable`]. If no sync is in flight the caller becomes the leader:
+///   it reads `appended` (every frame fully written so far, by the store-lock happens-before),
+///   releases `state`, syncs a second handle on the WAL file, then raises `durable` and wakes
+///   every waiter. Frames appended during that sync are covered by the next leader.
+/// * Rotation (checkpoint / compaction) swaps the handle and raises `durable` to the snapshot's
+///   `last_seq` under `state`, while holding the store lock (lock order: store lock → `state`;
+///   a leader never takes the store lock). A leader still syncing the previous handle is
+///   harmless: its `target` frames are inside that snapshot, already durable.
+/// * Any failed WAL write or sync (any policy) or failed checkpoint poisons the store: RAM may
+///   then be ahead of the disk (and after a failed `fsync` the kernel may have dropped the dirty
+///   pages), so every later write, read and checkpoint fails until the store is reopened.
+#[derive(Debug, Default)]
+pub(crate) struct WalSync {
+    poisoned: AtomicBool,
+    appended: AtomicU64,
+    state: Mutex<SyncState>,
+    synced: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct SyncState {
+    durable: u64,
+    file: Option<Arc<File>>,
+    syncing: bool,
+    reason: Option<String>,
+    /// Threads inside `wait_durable` (leader included).
+    inside: usize,
+    /// `inside` when the last sync finished: the size of the current writer cohort.
+    cohort: usize,
+    /// Duration of the last sync (bounds the cohort wait).
+    last_sync: Duration,
+}
+
+impl WalSync {
+    fn state(&self) -> MutexGuard<'_, SyncState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `Err(StorePoisoned)` once any WAL write / sync / checkpoint has failed.
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.poisoned.load(Ordering::Acquire) {
+            let reason = self.state().reason.clone().unwrap_or_default();
+            return Err(UltrafineError::StorePoisoned { reason });
+        }
+        Ok(())
+    }
+
+    /// Poison the store with `err` as the reason; returns `err` for the failing call.
+    pub(crate) fn poison(&self, err: UltrafineError) -> UltrafineError {
+        let mut st = self.state();
+        st.reason.get_or_insert_with(|| err.to_string());
+        self.poisoned.store(true, Ordering::Release);
+        self.synced.notify_all();
+        err
+    }
+
+    /// Frames up to `seq` are fully written to the WAL file (called under the store lock).
+    pub(crate) fn note_appended(&self, seq: u64) {
+        self.appended.store(seq, Ordering::Release);
+    }
+
+    /// Everything up to `durable` is on stable storage; sync `file` from now on (`None`: no
+    /// `GroupCommit` file). Called under the store lock.
+    pub(crate) fn reset(&self, file: Option<File>, durable: u64) {
+        let mut st = self.state();
+        st.file = file.map(Arc::new);
+        st.durable = st.durable.max(durable);
+        self.appended.fetch_max(durable, Ordering::AcqRel);
+        self.synced.notify_all();
+    }
+
+    /// Everything up to `seq` was synced by the caller (under the store lock).
+    pub(crate) fn mark_durable(&self, seq: u64) {
+        let mut st = self.state();
+        st.durable = st.durable.max(seq);
+        self.synced.notify_all();
+    }
+
+    /// Return once every frame up to `seq` is durable, syncing as the leader if none is.
+    pub(crate) fn wait_durable(&self, seq: u64) -> Result<()> {
+        let mut st = self.state();
+        st.inside += 1;
+        self.synced.notify_all();
+        let res = self.wait_durable_inner(st, seq);
+        self.state().inside -= 1;
+        res
+    }
+
+    fn wait_durable_inner<'a>(&'a self, mut st: MutexGuard<'a, SyncState>, seq: u64) -> Result<()> {
+        loop {
+            if let Some(reason) = &st.reason {
+                return Err(UltrafineError::StorePoisoned {
+                    reason: reason.clone(),
+                });
+            }
+            if st.durable >= seq {
+                return Ok(());
+            }
+            if st.syncing {
+                st = self.synced.wait(st).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            // Leader. `durable < seq <= appended` and a `GroupCommit` append always has a file.
+            st.syncing = true;
+            // Writers covered by the last sync are on their way back with their next frames
+            // (a few µs each): wait (bounded) until that cohort is inside again, so one sync
+            // covers all of them instead of alternating half-cohorts. Single writer: no wait.
+            if st.cohort > 1 {
+                let cap = (st.last_sync / 4).min(Duration::from_micros(200));
+                let deadline = Instant::now() + cap;
+                while st.inside < st.cohort && st.reason.is_none() {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    st = self
+                        .synced
+                        .wait_timeout(st, deadline - now)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                }
+            }
+            let target = self.appended.load(Ordering::Acquire);
+            let file = st.file.clone();
+            drop(st);
+            let started = Instant::now();
+            let res = file.as_deref().map_or(Ok(()), crate::durable::sync_data);
+            let took = started.elapsed();
+            st = self.state();
+            st.syncing = false;
+            st.cohort = st.inside;
+            st.last_sync = took;
+            self.synced.notify_all();
+            if let Err(e) = res {
+                let err = UltrafineError::Io(e);
+                st.reason.get_or_insert_with(|| err.to_string());
+                self.poisoned.store(true, Ordering::Release);
+                return Err(err);
+            }
+            st.durable = st.durable.max(target);
+        }
     }
 }
 
@@ -744,6 +918,7 @@ pub fn replay_wal_with(
                 truncated_tail: true,
                 seqs: Vec::new(),
                 frame_ends: Vec::new(),
+                call_ends: Vec::new(),
             });
         }
         return Err(UltrafineError::CorruptWal(
@@ -760,6 +935,7 @@ pub fn replay_wal_with(
     let mut ops = Vec::new();
     let mut seqs = Vec::new();
     let mut frame_ends = Vec::new();
+    let mut call_ends = Vec::new();
     let mut last_seq = base_last_seq;
     let mut offset = WAL_HEADER_LEN;
     let mut truncated_tail = false;
@@ -810,12 +986,34 @@ pub fn replay_wal_with(
                 "non-monotonic WAL sequence {seq} <= {last_seq}"
             )));
         }
-        let op = decode_op(op_tag, &bytes[offset + 13..crc_start])?;
+        let op = decode_op(op_tag & !CALL_END, &bytes[offset + 13..crc_start])?;
         ops.push(op);
         last_seq = seq;
         offset += frame_len;
         seqs.push(seq);
         frame_ends.push(offset as u64);
+        call_ends.push(op_tag & CALL_END != 0);
+    }
+
+    // Keep whole calls only: frames after the last call-end flag are a torn call (its batch
+    // was cut by a crash, and nobody acknowledged it). The writer never appends after a failed
+    // write (the store is poisoned), so this can only be the tail. Lean `WalModel.torn_call_*`.
+    let whole = call_ends.iter().rposition(|&e| e).map_or(0, |i| i + 1);
+    if whole < ops.len() {
+        let cut = if whole == 0 {
+            WAL_HEADER_LEN as u64
+        } else {
+            frame_ends[whole - 1]
+        };
+        if repair {
+            truncate_wal(&mut file, cut as usize)?;
+        }
+        ops.truncate(whole);
+        seqs.truncate(whole);
+        frame_ends.truncate(whole);
+        call_ends.truncate(whole);
+        last_seq = seqs.last().copied().unwrap_or(base_last_seq);
+        truncated_tail = true;
     }
 
     Ok(WalReplayResult {
@@ -824,6 +1022,7 @@ pub fn replay_wal_with(
         truncated_tail,
         seqs,
         frame_ends,
+        call_ends,
     })
 }
 

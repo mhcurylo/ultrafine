@@ -55,6 +55,11 @@ pub enum UltrafineError {
     #[error("store '{name}' was opened read-only")]
     ReadOnlyStore { name: String },
 
+    /// A WAL write / sync or a checkpoint failed earlier: memory may be ahead of the disk, so
+    /// the handle refuses reads and writes until the store is reopened (roadmap 14).
+    #[error("store is poisoned by an earlier failed WAL write, sync or checkpoint ({reason}); reopen the store")]
+    StorePoisoned { reason: String },
+
     #[error("corrupt WAL: {0}")]
     CorruptWal(String),
 

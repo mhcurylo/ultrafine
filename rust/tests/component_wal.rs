@@ -13,7 +13,8 @@ use proptest::prelude::*;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use ultrafine_vec::wal::{
-    read_manifest, replay_wal, wal_file_name, WalOp, WalVector, WalWriter, WAL_HEADER_LEN,
+    read_manifest, replay_wal, replay_wal_with, wal_file_name, WalOp, WalVector, WalWriter,
+    WAL_HEADER_LEN,
 };
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, StoreError, StoreManager,
@@ -76,7 +77,10 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
 
     // 1. Auto-checkpoint by wal_max_ops=3 and Batched fsync policy
     let cfg = StoreConfig::default()
-        .with_fsync_policy(FsyncPolicy::Batched { max_ops: 2 })
+        .with_fsync_policy(FsyncPolicy::Batched {
+            max_ops: 2,
+            max_ms: None,
+        })
         .with_wal_max_bytes(16 * 1024 * 1024)
         .with_wal_max_ops(3);
     let store = VerifiedStore::open_or_create_with_config(
@@ -246,15 +250,18 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
 
     // Valid FsyncPolicy::from_str_name variants + in-memory checkpoint/flush no-ops
     assert_eq!(
-        FsyncPolicy::from_str_name("every_op", 1).unwrap(),
+        FsyncPolicy::from_str_name("every_op", 1, None).unwrap(),
         FsyncPolicy::EveryOp
     );
     assert_eq!(
-        FsyncPolicy::from_str_name("batched", 4).unwrap(),
-        FsyncPolicy::Batched { max_ops: 4 }
+        FsyncPolicy::from_str_name("batched", 4, None).unwrap(),
+        FsyncPolicy::Batched {
+            max_ops: 4,
+            max_ms: None
+        }
     );
     assert_eq!(
-        FsyncPolicy::from_str_name("none", 1).unwrap(),
+        FsyncPolicy::from_str_name("none", 1, None).unwrap(),
         FsyncPolicy::None
     );
     let mem = VerifiedStore::new("mem_noop", Some(4), Metric::Cosine, None, true, false).unwrap();
@@ -354,8 +361,8 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let tmp = TempDir::new().unwrap();
 
     // FsyncPolicy::from_str_name error cases
-    assert!(FsyncPolicy::from_str_name("batched", 0).is_err());
-    assert!(FsyncPolicy::from_str_name("unknown", 1).is_err());
+    assert!(FsyncPolicy::from_str_name("batched", 0, None).is_err());
+    assert!(FsyncPolicy::from_str_name("unknown", 1, None).is_err());
 
     // Load on nonexistent dir and empty dir (no manifest.json or store_state.json) -> Io(NotFound)
     assert!(matches!(
@@ -558,7 +565,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let hdr = &wal_bytes[..WAL_HEADER_LEN];
     let craft_wal = |tag: u8, seq: u64, payload: &[u8]| -> Vec<u8> {
         let mut body = Vec::with_capacity(9 + payload.len());
-        body.push(tag);
+        body.push(tag | 0x80); // a one-frame call
         body.extend_from_slice(&seq.to_le_bytes());
         body.extend_from_slice(payload);
         let mut out = hdr.to_vec();
@@ -682,7 +689,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     p_dim_bad.extend_from_slice(&len_bytes(b"{}"));
     let mut wal_dm = wal_header_for(2);
     let mut frame_dm = Vec::new();
-    let mut body_dm = vec![1u8];
+    let mut body_dm = vec![1u8 | 0x80];
     body_dm.extend_from_slice(&2u64.to_le_bytes());
     body_dm.extend_from_slice(&p_dim_bad);
     frame_dm.extend_from_slice(&(body_dm.len() as u32).to_le_bytes());
@@ -705,7 +712,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let mut wal_noop = wal_header_for(1);
     let append_crafted = |dst: &mut Vec<u8>, tag: u8, seq: u64, payload: &[u8]| {
         let mut body = Vec::with_capacity(9 + payload.len());
-        body.push(tag);
+        body.push(tag | 0x80); // a one-frame call
         body.extend_from_slice(&seq.to_le_bytes());
         body.extend_from_slice(payload);
         let mut frame = Vec::with_capacity(4 + body.len() + 4);
@@ -780,7 +787,10 @@ fn component_wal_append_batch_parity_and_empty_noop() {
 
     for policy in [
         FsyncPolicy::EveryOp,
-        FsyncPolicy::Batched { max_ops: 2 },
+        FsyncPolicy::Batched {
+            max_ops: 2,
+            max_ms: None,
+        },
         FsyncPolicy::None,
     ] {
         let p_seq = tmp.path().join("wal_seq.bin");
@@ -806,22 +816,42 @@ fn component_wal_append_batch_parity_and_empty_noop() {
         assert_eq!(w_batch.bytes_written(), w_seq.bytes_written());
         assert_eq!(w_batch.ops_written(), w_seq.ops_written());
 
+        // Same frames except the call-end flag: one call vs five one-op calls.
         let bytes_seq = fs::read(&p_seq).unwrap();
         let bytes_batch = fs::read(&p_batch).unwrap();
-        assert_eq!(bytes_batch, bytes_seq);
+        assert_eq!(bytes_batch.len(), bytes_seq.len());
+        for (p, calls) in [
+            (&p_seq, vec![true; 5]),
+            (&p_batch, vec![false, false, false, false, true]),
+        ] {
+            let replayed = replay_wal(p, 7, 10).unwrap();
+            assert_eq!(replayed.last_seq, 15);
+            assert!(!replayed.truncated_tail);
+            assert_eq!(replayed.ops, ops);
+            assert_eq!(replayed.call_ends, calls);
+        }
 
-        let replayed = replay_wal(&p_batch, 7, 10).unwrap();
-        assert_eq!(replayed.last_seq, 15);
-        assert!(!replayed.truncated_tail);
-        assert_eq!(replayed.ops, ops);
-
-        // Truncate mid-last-frame and verify clean prefix recovery of the first 4 ops
-        let p_trunc = tmp.path().join("wal_batch_trunc.bin");
-        fs::write(&p_trunc, &bytes_batch[..bytes_batch.len() - 5]).unwrap();
-        let replayed_trunc = replay_wal(&p_trunc, 7, 10).unwrap();
-        assert!(replayed_trunc.truncated_tail);
-        assert_eq!(replayed_trunc.last_seq, 14);
-        assert_eq!(replayed_trunc.ops, ops[..4]);
+        // A torn last frame: one-op calls recover the first 4; the single 5-op call is
+        // dropped whole (and the file is repaired back to the header).
+        for (bytes, keep) in [(&bytes_seq, 4usize), (&bytes_batch, 0)] {
+            let p_trunc = tmp.path().join("wal_trunc.bin");
+            fs::write(&p_trunc, &bytes[..bytes.len() - 5]).unwrap();
+            let replayed_trunc = replay_wal(&p_trunc, 7, 10).unwrap();
+            assert!(replayed_trunc.truncated_tail);
+            assert_eq!(replayed_trunc.last_seq, 10 + keep as u64);
+            assert_eq!(replayed_trunc.ops, ops[..keep]);
+            if keep == 0 {
+                assert_eq!(fs::metadata(&p_trunc).unwrap().len(), WAL_HEADER_LEN as u64);
+                // Read-only replay drops it too, without touching the file.
+                fs::write(&p_trunc, &bytes[..bytes.len() - 5]).unwrap();
+                let ro = replay_wal_with(&p_trunc, 7, 10, false).unwrap();
+                assert!(ro.ops.is_empty() && ro.truncated_tail);
+                assert_eq!(
+                    fs::metadata(&p_trunc).unwrap().len(),
+                    bytes.len() as u64 - 5
+                );
+            }
+        }
     }
 }
 

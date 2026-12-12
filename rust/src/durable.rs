@@ -28,9 +28,50 @@ pub fn fsync_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// Test builds only: let the next `ok_before` barriers succeed, then fail exactly one with an
+/// injected I/O error (`None` disarms). Returns the previous setting (`None` once an armed
+/// failure fired). Exercises the poisoning paths (roadmap 14).
+#[cfg(feature = "test-nosync")]
+pub fn inject_sync_failure(ok_before: Option<u64>) -> Option<u64> {
+    std::mem::replace(
+        &mut *INJECT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ok_before,
+    )
+}
+
+#[cfg(feature = "test-nosync")]
+static INJECT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "test-nosync")]
+fn injected() -> io::Result<()> {
+    let mut g = INJECT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match *g {
+        Some(0) => {
+            *g = None;
+            Err(io::Error::other("injected sync failure"))
+        }
+        Some(n) => {
+            *g = Some(n - 1);
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(feature = "test-nosync"))]
+#[inline(always)]
+fn injected() -> io::Result<()> {
+    Ok(())
+}
+
 /// `File::sync_all` (data + metadata), unless barriers are disabled.
 #[inline]
 pub(crate) fn sync_all(f: &File) -> io::Result<()> {
+    injected()?;
     if fsync_enabled() {
         f.sync_all()
     } else {
@@ -41,6 +82,7 @@ pub(crate) fn sync_all(f: &File) -> io::Result<()> {
 /// `File::sync_data` (data only), unless barriers are disabled.
 #[inline]
 pub(crate) fn sync_data(f: &File) -> io::Result<()> {
+    injected()?;
     if fsync_enabled() {
         f.sync_data()
     } else {

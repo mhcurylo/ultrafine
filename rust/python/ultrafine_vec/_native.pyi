@@ -28,6 +28,10 @@ class StoreLockedError(UltrafineError, builtins.BlockingIOError):
 class StoreClosedError(UltrafineError, builtins.ValueError):
     """A mutation was attempted on a closed store."""
 
+class StorePoisonedError(UltrafineError, builtins.OSError):
+    """An earlier WAL write, sync or checkpoint failed: memory may be ahead of the disk, so the
+    handle refuses reads and writes. Close and reopen the store."""
+
 class ReadOnlyStoreError(UltrafineError, builtins.PermissionError):
     """A mutation was attempted on a store opened with ``open_readonly``."""
 
@@ -48,7 +52,7 @@ S_REF: int
 Metric = Literal["cosine", "dot", "l2"]
 """Canonical metric names. Aliases ``ip``/``inner_product`` (dot) and ``euclidean`` (l2) are also accepted at runtime."""
 
-FsyncPolicy = Literal["every_op", "batched", "none"]
+FsyncPolicy = Literal["every_op", "group_commit", "batched", "none"]
 PayloadIndexKind = Literal["keyword", "integer", "float", "bool", "datetime"]
 
 class StoredRecord(TypedDict):
@@ -324,6 +328,7 @@ class VerifiedStore:
         use_mmap: bool = False,
         fsync_policy: FsyncPolicy = "every_op",
         fsync_batch_size: int = 64,
+        fsync_batch_ms: int | None = None,
         wal_max_bytes: int = ...,
         wal_max_ops: int = ...,
         auto_compact_tombstone_ratio: float | None = None,
@@ -336,6 +341,7 @@ class VerifiedStore:
         auto_persist: bool = False,
         fsync_policy: FsyncPolicy = "every_op",
         fsync_batch_size: int = 64,
+        fsync_batch_ms: int | None = None,
         wal_max_bytes: int = ...,
         wal_max_ops: int = ...,
         auto_compact_tombstone_ratio: float | None = None,
@@ -372,6 +378,7 @@ class VerifiedStore:
         use_mmap: bool = False,
         fsync_policy: FsyncPolicy = "every_op",
         fsync_batch_size: int = 64,
+        fsync_batch_ms: int | None = None,
         wal_max_bytes: int = ...,
         wal_max_ops: int = ...,
         auto_compact_tombstone_ratio: float | None = None,

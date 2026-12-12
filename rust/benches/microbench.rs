@@ -431,7 +431,10 @@ mod wal_durability {
             &tmp.path().join("wal_000001.bin"),
             1,
             0,
-            FsyncPolicy::Batched { max_ops: 64 },
+            FsyncPolicy::Batched {
+                max_ops: 64,
+                max_ms: None,
+            },
         )
         .unwrap();
         let vec = gen_unit_f32(1, 384, 0x2222_3333);

@@ -1,0 +1,400 @@
+//! Roadmap 14: group-commit WAL, crash-atomic calls, poisoning, lossy-policy syncs.
+//!
+//! nextest runs every test in its own process, so the process-wide sync-failure injector
+//! (`inject_sync_failure`, test builds only) is isolated per test.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::json;
+use tempfile::TempDir;
+use ultrafine_vec::wal::{read_manifest, wal_file_name};
+use ultrafine_vec::{
+    inject_sync_failure, FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError,
+    UpsertRecord, VerifiedStore,
+};
+
+const DIM: usize = 8;
+
+fn rec(id: &str, i: usize) -> UpsertRecord {
+    let mut v = vec![0.25f32; DIM];
+    v[i % DIM] = 1.0;
+    UpsertRecord {
+        id: Some(id.to_string()),
+        doc_id: None,
+        vector: v,
+        payload: json!({ "i": i }),
+        sparse: None,
+    }
+}
+
+fn open(dir: &Path, cfg: StoreConfig) -> VerifiedStore {
+    VerifiedStore::open_or_create_with_config("g", dir, Some(DIM), Metric::Cosine, true, false, cfg)
+        .unwrap()
+}
+
+fn ids(s: &VerifiedStore) -> BTreeSet<String> {
+    s.list(None, None).into_iter().map(|r| r.id).collect()
+}
+
+fn poisoned<T: std::fmt::Debug>(r: ultrafine_vec::Result<T>) -> bool {
+    matches!(r, Err(UltrafineError::StorePoisoned { .. }))
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == ".lock" {
+            continue;
+        }
+        let out = dst.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &out);
+        } else {
+            fs::copy(entry.path(), &out).unwrap();
+        }
+    }
+}
+
+#[test]
+fn policy_names_parse() {
+    assert_eq!(
+        FsyncPolicy::from_str_name(" Group_Commit ", 1, None).unwrap(),
+        FsyncPolicy::GroupCommit
+    );
+    assert_eq!(
+        FsyncPolicy::from_str_name("batched", 8, Some(250)).unwrap(),
+        FsyncPolicy::Batched {
+            max_ops: 8,
+            max_ms: Some(250)
+        }
+    );
+    let err = FsyncPolicy::from_str_name("sometimes", 1, None).unwrap_err();
+    assert!(err.to_string().contains("group_commit"), "{err}");
+}
+
+/// 8 writers × mixed single-record calls under `GroupCommit`, with a tiny `wal_max_ops` so
+/// rotations race the leader syncs. Every acknowledged call survives a reopen, and the replayed
+/// state hashes equal to the live one.
+#[test]
+fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = StoreConfig::default()
+        .with_fsync_policy(FsyncPolicy::GroupCommit)
+        .with_wal_max_ops(37);
+    let store = Arc::new(open(tmp.path(), cfg));
+    const THREADS: usize = 8;
+    const PER: usize = 60;
+    std::thread::scope(|s| {
+        for t in 0..THREADS {
+            let store = Arc::clone(&store);
+            s.spawn(move || {
+                for i in 0..PER {
+                    let id = format!("t{t}_{i}");
+                    store.upsert(vec![rec(&id, t * PER + i)]).unwrap();
+                    if i % 3 == 0 {
+                        assert!(store.patch_payload(&id, json!({ "p": i })).unwrap());
+                    }
+                    if i % 5 == 4 {
+                        assert_eq!(store.delete(&[format!("t{t}_{}", i - 1)]).unwrap(), 1);
+                    }
+                }
+            });
+        }
+    });
+    let want: BTreeSet<String> = (0..THREADS)
+        .flat_map(|t| {
+            (0..PER)
+                .filter(|i| i % 5 != 3)
+                .map(move |i| format!("t{t}_{i}"))
+        })
+        .collect();
+    assert_eq!(ids(&store), want);
+    let live_hash = store.state_hash(Some(0)).unwrap();
+    let seq = store.last_seq();
+    store.close().unwrap();
+    drop(store);
+
+    let re = open(tmp.path(), StoreConfig::default());
+    assert_eq!(ids(&re), want);
+    assert_eq!(re.state_hash(Some(0)).unwrap(), live_hash);
+    assert_eq!(re.last_seq(), seq);
+    let hit = re.get("t0_0").unwrap();
+    assert_eq!(hit.payload, json!({ "i": 0, "p": 0 }));
+}
+
+/// A WAL with a whole call torn off its end recovers the calls before it, never part of it.
+#[test]
+fn torn_multi_record_call_is_dropped_whole() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = StoreConfig::default().with_fsync_policy(FsyncPolicy::GroupCommit);
+    let s = open(tmp.path(), cfg);
+    s.upsert(vec![rec("first", 0)]).unwrap();
+    s.upsert(vec![rec("solo", 1)]).unwrap();
+    s.upsert(vec![rec("a", 2), rec("b", 3), rec("c", 4)])
+        .unwrap();
+    let gen = s.gen_id();
+    s.close().unwrap();
+    drop(s);
+
+    let wal = tmp.path().join(wal_file_name(gen));
+    let bytes = fs::read(&wal).unwrap();
+    fs::write(&wal, &bytes[..bytes.len() - 3]).unwrap(); // tear c's frame
+    let re = open(tmp.path(), StoreConfig::default());
+    assert_eq!(
+        ids(&re),
+        ["first", "solo"].iter().map(|s| s.to_string()).collect()
+    );
+    // The repaired WAL is appendable and the next call lands after "solo".
+    re.upsert(vec![rec("d", 5)]).unwrap();
+    re.close().unwrap();
+    drop(re);
+    let re2 = open(tmp.path(), StoreConfig::default());
+    assert_eq!(
+        ids(&re2),
+        ["d", "first", "solo"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    );
+}
+
+/// Opening a brand-new directory checkpoints at once: `wal_000001.bin` is created (and
+/// synced) before `write_manifest_atomic` renames in the manifest naming it and syncs the
+/// directory, never lazily on the first write.
+#[test]
+fn fresh_store_creates_wal_before_the_manifest_names_it() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(
+        tmp.path(),
+        StoreConfig::default().with_fsync_policy(FsyncPolicy::GroupCommit),
+    );
+    let m = read_manifest(tmp.path()).unwrap();
+    assert_eq!(
+        (m.gen_id, m.wal_file.as_str()),
+        (1, wal_file_name(1).as_str())
+    );
+    let wal = tmp.path().join(&m.wal_file);
+    assert_eq!(
+        fs::metadata(&wal).unwrap().len(),
+        16,
+        "header only, before any write"
+    );
+    s.upsert(vec![rec("x", 0)]).unwrap();
+    assert_eq!(read_manifest(tmp.path()).unwrap().gen_id, 1);
+    assert!(
+        fs::metadata(&wal).unwrap().len() > 16,
+        "the first write appends to it"
+    );
+}
+
+fn assert_fully_poisoned(s: &VerifiedStore, dest: &Path) {
+    assert!(poisoned(s.upsert(vec![rec("later", 9)])));
+    assert!(poisoned(s.delete(&["x".to_string()])));
+    assert!(poisoned(s.try_get("x")));
+    assert!(poisoned(s.search(&[1.0; DIM], &SearchOptions::default())));
+    assert!(poisoned(s.count(None)));
+    assert!(poisoned(s.state_hash(Some(0))));
+    assert!(poisoned(s.checkpoint()));
+    assert!(poisoned(s.flush()));
+    assert!(poisoned(s.backup(dest)));
+    assert!(poisoned(s.snapshot(dest)));
+    assert!(poisoned(s.save(dest)));
+    assert!(poisoned(s.verify()));
+    assert!(s.get("x").is_none() && s.list(None, None).is_empty());
+    assert!(s.get_many(&["x".to_string()]).is_empty());
+    let err = s.try_get("x").unwrap_err().to_string();
+    assert!(
+        err.contains("injected sync failure") && err.contains("reopen"),
+        "{err}"
+    );
+}
+
+/// The first failed WAL sync poisons the whole handle (`EveryOp` and `GroupCommit`); `close`
+/// still succeeds and releases the lock, so the same process can reopen.
+#[test]
+fn failed_wal_sync_poisons_the_handle_for_every_policy() {
+    for policy in [FsyncPolicy::EveryOp, FsyncPolicy::GroupCommit] {
+        let tmp = TempDir::new().unwrap();
+        let s = open(tmp.path(), StoreConfig::default().with_fsync_policy(policy));
+        s.upsert(vec![rec("x", 0)]).unwrap();
+        s.upsert(vec![rec("y", 1)]).unwrap();
+        inject_sync_failure(Some(0));
+        let err = s.upsert(vec![rec("z", 2)]).unwrap_err();
+        assert!(matches!(err, UltrafineError::Io(_)), "{policy:?}: {err}");
+        assert_fully_poisoned(&s, &tmp.path().join("dest"));
+        // Drop / close skip the sync on a poisoned store; close still releases the lock.
+        inject_sync_failure(Some(0));
+        s.close().unwrap();
+        assert!(s.is_closed());
+        assert_eq!(
+            inject_sync_failure(None),
+            Some(0),
+            "no sync after poisoning"
+        );
+        drop(s);
+        // "z" reached the page cache (no real fsync in tests): an unacked write may survive.
+        let re = open(tmp.path(), StoreConfig::default());
+        assert!(ids(&re).is_superset(&["x", "y"].iter().map(|s| s.to_string()).collect()));
+    }
+}
+
+#[test]
+fn failed_checkpoint_poisons_and_failed_close_still_closes() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(
+        tmp.path(),
+        StoreConfig::default().with_fsync_policy(FsyncPolicy::None),
+    );
+    s.upsert(vec![rec("x", 0)]).unwrap();
+    inject_sync_failure(Some(0));
+    assert!(matches!(s.checkpoint(), Err(UltrafineError::Io(_))));
+    assert_fully_poisoned(&s, &tmp.path().join("dest"));
+    s.close().unwrap();
+    drop(s);
+
+    // A failing final sync in close(): the error is returned, the store is closed anyway.
+    let s = open(
+        tmp.path(),
+        StoreConfig::default().with_fsync_policy(FsyncPolicy::None),
+    );
+    s.upsert(vec![rec("y", 1)]).unwrap();
+    inject_sync_failure(Some(0));
+    assert!(matches!(s.close(), Err(UltrafineError::Io(_))));
+    assert!(s.is_closed());
+    assert!(s.close().is_ok());
+    drop(s);
+    let re = open(tmp.path(), StoreConfig::default());
+    assert!(re.get("y").is_some());
+}
+
+/// A failed compaction poisons (it may have half-rebuilt the slot maps).
+#[test]
+fn failed_compaction_poisons() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(tmp.path(), StoreConfig::default());
+    s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
+    s.delete(&["y".to_string()]).unwrap();
+    inject_sync_failure(Some(0));
+    assert!(matches!(s.compact(), Err(UltrafineError::Io(_))));
+    assert_fully_poisoned(&s, &tmp.path().join("dest"));
+}
+
+/// A `GroupCommit` follower whose frames the failed leader sync did not cover gets the poison.
+#[test]
+fn group_commit_waiter_after_failed_leader_is_poisoned() {
+    let tmp = TempDir::new().unwrap();
+    let s = Arc::new(open(
+        tmp.path(),
+        StoreConfig::default().with_fsync_policy(FsyncPolicy::GroupCommit),
+    ));
+    s.upsert(vec![rec("x", 0)]).unwrap();
+    inject_sync_failure(Some(0));
+    let results: Vec<_> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..4)
+            .map(|t| {
+                let s = Arc::clone(&s);
+                sc.spawn(move || s.upsert(vec![rec(&format!("w{t}"), t)]))
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    // Exactly one call saw the I/O error; every other failed call saw the poison (a call
+    // covered by an earlier successful leader may have returned Ok before the failure).
+    let io = results
+        .iter()
+        .filter(|r| matches!(r, Err(UltrafineError::Io(_))))
+        .count();
+    assert_eq!(io, 1);
+    assert!(results.iter().all(|r| r.is_ok()
+        || matches!(
+            r,
+            Err(UltrafineError::Io(_) | UltrafineError::StorePoisoned { .. })
+        )));
+    assert!(poisoned(s.try_get("x")));
+}
+
+/// `Batched { max_ms }` syncs at the next write once the oldest pending frame is that old;
+/// without it, `max_ops` alone decides. Drop syncs a still-open writer.
+#[test]
+fn batched_max_ms_and_drop_sync() {
+    let tmp = TempDir::new().unwrap();
+    let lazy = FsyncPolicy::Batched {
+        max_ops: 1_000_000,
+        max_ms: None,
+    };
+    let s = open(tmp.path(), StoreConfig::default().with_fsync_policy(lazy));
+    s.upsert(vec![rec("x", 0)]).unwrap();
+    inject_sync_failure(Some(0));
+    s.upsert(vec![rec("y", 1)]).unwrap(); // no sync due
+    assert_eq!(inject_sync_failure(Some(0)), Some(0), "still armed");
+    drop(s); // Drop syncs: the armed failure fires (and is ignored)
+    assert_eq!(inject_sync_failure(None), None, "drop synced");
+
+    let aged = FsyncPolicy::Batched {
+        max_ops: 1_000_000,
+        max_ms: Some(0),
+    };
+    let s = open(tmp.path(), StoreConfig::default().with_fsync_policy(aged));
+    assert_eq!(ids(&s).len(), 2);
+    s.upsert(vec![rec("z", 2)]).unwrap(); // pending since now: age 0 >= 0, sync
+    inject_sync_failure(Some(0));
+    assert!(matches!(
+        s.upsert(vec![rec("w", 3)]),
+        Err(UltrafineError::Io(_))
+    ));
+    assert!(poisoned(s.flush()));
+}
+
+/// Open syncs a replayed WAL tail before serving it (a crashed `None` run may have left the
+/// frames only in the page cache).
+#[test]
+fn open_syncs_a_replayed_tail() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(
+        tmp.path(),
+        StoreConfig::default().with_fsync_policy(FsyncPolicy::None),
+    );
+    s.upsert(vec![rec("x", 0)]).unwrap();
+    s.upsert(vec![rec("y", 1)]).unwrap();
+    let crashed_tmp = TempDir::new().unwrap();
+    let crashed = crashed_tmp.path().to_path_buf();
+    copy_dir(tmp.path(), &crashed); // as if the process died here
+    inject_sync_failure(Some(0));
+    let err = VerifiedStore::open_or_create_with_config(
+        "g",
+        &crashed,
+        Some(DIM),
+        Metric::Cosine,
+        true,
+        false,
+        StoreConfig::default(),
+    )
+    .err()
+    .expect("open must sync the replayed tail");
+    assert!(matches!(err, UltrafineError::Io(_)), "{err}");
+    let re = open(&crashed, StoreConfig::default());
+    assert_eq!(ids(&re).len(), 2);
+    drop(s);
+}
+
+/// Mid-call `at_seq` is rejected; a call-ending seq works.
+#[test]
+fn at_seq_respects_call_boundaries() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(tmp.path(), StoreConfig::default());
+    s.upsert(vec![rec("x", 0)]).unwrap();
+    s.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
+    let end = s.last_seq();
+    s.close().unwrap();
+    drop(s);
+    let ro = VerifiedStore::open_readonly_at(tmp.path(), false, end).unwrap();
+    assert_eq!(ids(&ro).len(), 3);
+    let err = VerifiedStore::open_readonly_at(tmp.path(), false, end - 1)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("multi-record call"), "{err}");
+}
