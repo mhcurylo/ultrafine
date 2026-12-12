@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use rayon::prelude::*;
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,14 +14,13 @@ use uuid::Uuid;
 
 use crate::checksum;
 use crate::engine::{
-    certify_topk_scores, padded_dim_for, u_sq_bound, validate_finite_f32, validate_finite_f64,
-    SearchCertificate, StreamingPartition, StreamingTopK, VerifiedIndex, STREAM_BATCH_DOCS, S_REF,
+    padded_dim_for, u_sq_bound, validate_finite_f32, validate_finite_f64, DocRec, IntMapSpec,
+    SearchCertificate, VerifiedIndex, S_REF,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
-use crate::simd::{SimdTier, TILE_DOCS};
 use crate::state_hash::StateHasher;
 use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
 use crate::wal::{
@@ -731,10 +729,11 @@ struct StoreInner {
     meta_index: MetadataIndex,
     /// Q20.20 norms: the persisted integer truth.
     doc_norms_q20: Vec<u64>,
-    /// `q20_to_f64(doc_norms_q20)`: runtime-only cache for the `f64` Dot / L2 map (step 17.2
-    /// replaces it with the integer map).
-    doc_norms: Vec<f64>,
-    max_doc_norm: f64,
+    /// Runtime `{N_d, U_d}` stream of the integer Dot / L2 map (built from `doc_norms_q20` and
+    /// the index's persisted `u_sq`; never persisted itself).
+    doc_recs: Vec<DocRec>,
+    /// Running maximum of `doc_norms_q20` (an upper bound after deletes; exact after reloads).
+    max_norm_q20: u64,
     tombstones: Vec<bool>,
     live_count: usize,
     persist_dir: Option<PathBuf>,
@@ -817,11 +816,26 @@ fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, u6
     Ok((padded_i16, norm_q20))
 }
 
-/// Runtime `f64` norm cache and its maximum, derived from the Q20.20 truth.
-fn norm_cache(q20: &[u64]) -> (Vec<f64>, f64) {
-    let norms: Vec<f64> = q20.iter().map(|&q| q20_to_f64(q)).collect();
-    let max = norms.iter().copied().fold(0.0f64, f64::max);
-    (norms, max)
+/// One store slot's map record. Store rows are quantized unit vectors, so
+/// `U_d <= u_sq_bound(dim) < 2^32` (ingest guarantees it, `upsert_exact` enforces it).
+fn doc_rec(norm_q20: u64, u_sq: u64) -> DocRec {
+    DocRec {
+        norm_q20,
+        u_sq: u32::try_from(u_sq).expect("store rows obey u_sq_bound(dim) < 2^32"),
+    }
+}
+
+/// The runtime `DocRec` stream and norm maximum for persisted norms over `index`.
+fn doc_recs(q20: &[u64], index: Option<&VerifiedIndex>) -> (Vec<DocRec>, u64) {
+    let recs = match index {
+        Some(idx) => q20
+            .iter()
+            .enumerate()
+            .map(|(slot, &n)| doc_rec(n, idx.u_sq(slot)))
+            .collect(),
+        None => Vec::new(),
+    };
+    (recs, q20.iter().copied().max().unwrap_or(0))
 }
 
 fn temp_state_path(target: &Path) -> PathBuf {
@@ -831,8 +845,9 @@ fn temp_state_path(target: &Path) -> PathBuf {
 }
 
 impl StoreInner {
+    /// Install compacted norms; `self.index` must already be the matching index.
     fn set_norms(&mut self, q20: Vec<u64>) {
-        (self.doc_norms, self.max_doc_norm) = norm_cache(&q20);
+        (self.doc_recs, self.max_norm_q20) = doc_recs(&q20, self.index.as_ref());
         self.doc_norms_q20 = q20;
     }
 
@@ -939,11 +954,9 @@ impl StoreInner {
         if let Some(&old_slot) = self.id_to_slot.get(&id) {
             self.tombstone_slot(old_slot)?;
         }
-        let slot = self
-            .index
-            .as_mut()
-            .expect("index initialized")
-            .push_i16_padded(padded_i16);
+        let index = self.index.as_mut().expect("index initialized");
+        let slot = index.push_i16_padded(padded_i16);
+        let rec = doc_rec(norm_q20, index.u_sq(slot));
         self.slot_to_id.push(Some(id.clone()));
         self.slot_to_doc_id.push(doc_id.clone());
         self.id_to_slot.insert(id, slot);
@@ -953,12 +966,9 @@ impl StoreInner {
         self.meta_index.insert_slot(slot, &payload);
         self.expiry.set(slot, expiry_of(&payload));
         self.payloads.push(payload);
-        let norm = q20_to_f64(norm_q20);
-        if norm > self.max_doc_norm {
-            self.max_doc_norm = norm;
-        }
+        self.max_norm_q20 = self.max_norm_q20.max(norm_q20);
         self.doc_norms_q20.push(norm_q20);
-        self.doc_norms.push(norm);
+        self.doc_recs.push(rec);
         self.tombstones.push(false);
         self.live_count += 1;
         Ok(())
@@ -1169,9 +1179,9 @@ impl StoreInner {
                 self.payloads.clear();
                 self.meta_index.clear_data();
                 self.expiry.clear();
-                self.doc_norms.clear();
+                self.doc_recs.clear();
                 self.doc_norms_q20.clear();
-                self.max_doc_norm = 0.0;
+                self.max_norm_q20 = 0;
                 self.tombstones.clear();
                 self.layout_epoch = fresh_layout_epoch();
                 self.live_count = 0;
@@ -1396,11 +1406,11 @@ impl StoreInner {
     fn search_padded(
         &self,
         q_padded: &[i16],
-        q_norm: f64,
+        n_q: u64,
         opts: &SearchOptions,
     ) -> Result<StoreSearchResult> {
         let slots = self.candidate_slots(opts)?;
-        self.search_padded_in(q_padded, q_norm, opts, slots.as_deref(), None)
+        self.search_padded_in(q_padded, n_q, opts, slots.as_deref(), None)
     }
 
     /// First raw fetch size: with `dedup_by_doc_id` / `score_threshold` we may need > k slots.
@@ -1419,7 +1429,7 @@ impl StoreInner {
     fn search_padded_in(
         &self,
         q_padded: &[i16],
-        q_norm: f64,
+        n_q: u64,
         opts: &SearchOptions,
         slots: Option<&[usize]>,
         mut first: Option<(Vec<RankedHit>, SearchCertificate)>,
@@ -1443,7 +1453,7 @@ impl StoreInner {
                 self.run_metric_topk(
                     index,
                     q_padded,
-                    q_norm,
+                    n_q,
                     slots,
                     target_fetch,
                     opts.ordered,
@@ -1501,12 +1511,12 @@ impl StoreInner {
     /// Map an engine cosine result onto store hits (ids, clamped scores).
     fn cosine_hits(
         &self,
-        q_norm: f64,
+        n_q: u64,
         res: crate::SearchResult,
     ) -> (Vec<RankedHit>, SearchCertificate) {
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {
-            let cos = if q_norm == 0.0 || self.doc_norms[slot] == 0.0 {
+            let cos = if n_q == 0 || self.doc_norms_q20[slot] == 0 {
                 0.0
             } else {
                 (raw_sc as f64).clamp(-1.0, 1.0)
@@ -1528,7 +1538,7 @@ impl StoreInner {
     fn search_batch_padded(
         &self,
         queries: &[Vec<i16>],
-        q_norms: &[f64],
+        q_norms: &[u64],
         opts: &SearchOptions,
     ) -> Result<Vec<StoreSearchResult>> {
         debug_assert_eq!(queries.len(), q_norms.len());
@@ -1539,36 +1549,61 @@ impl StoreInner {
         let slots = self.candidate_slots(opts)?;
         let slots = slots.as_deref();
         let total_candidates = slots.map_or(index.len(), <[usize]>::len);
-        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> = if self.metric
-            == Metric::Cosine
-            && queries.len() > 1
-            && total_candidates > 0
-            && opts.k > 0
-        {
-            index
-                .search_batch_padded_i16_unchecked(
-                    queries,
-                    slots,
-                    Self::initial_fetch(opts, total_candidates),
-                    opts.ordered,
-                    opts.parallel,
-                )
-                .into_iter()
-                .zip(q_norms)
-                .map(|(res, &q_norm)| Some(self.cosine_hits(q_norm, res)))
-                .collect()
-        } else {
-            std::iter::repeat_with(|| None)
-                .take(queries.len())
-                .collect()
-        };
+        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> =
+            if queries.len() > 1 && total_candidates > 0 && opts.k > 0 {
+                let fetch = Self::initial_fetch(opts, total_candidates);
+                let results = if self.metric == Metric::Cosine {
+                    index.search_batch_padded_i16_unchecked(
+                        queries,
+                        slots,
+                        fetch,
+                        opts.ordered,
+                        opts.parallel,
+                    )
+                } else if self.metric == Metric::L2 {
+                    let spec = self.int_spec::<true>();
+                    index.search_batch_mapped(
+                        queries,
+                        q_norms,
+                        slots,
+                        fetch,
+                        opts.ordered,
+                        opts.parallel,
+                        &spec,
+                    )
+                } else {
+                    let spec = self.int_spec::<false>();
+                    index.search_batch_mapped(
+                        queries,
+                        q_norms,
+                        slots,
+                        fetch,
+                        opts.ordered,
+                        opts.parallel,
+                        &spec,
+                    )
+                };
+                results
+                    .into_iter()
+                    .zip(queries.iter().zip(q_norms))
+                    .map(|(res, (q, &n_q))| {
+                        Some(if self.metric == Metric::Cosine {
+                            self.cosine_hits(n_q, res)
+                        } else {
+                            self.metric_hits(q, n_q, res)
+                        })
+                    })
+                    .collect()
+            } else {
+                std::iter::repeat_with(|| None)
+                    .take(queries.len())
+                    .collect()
+            };
         queries
             .iter()
             .zip(q_norms)
             .zip(firsts.iter_mut())
-            .map(|((q, &q_norm), first)| {
-                self.search_padded_in(q, q_norm, opts, slots, first.take())
-            })
+            .map(|((q, &n_q), first)| self.search_padded_in(q, n_q, opts, slots, first.take()))
             .collect()
     }
 
@@ -1577,236 +1612,74 @@ impl StoreInner {
         &self,
         index: &VerifiedIndex,
         q_padded: &[i16],
-        q_norm: f64,
+        n_q: u64,
         slots: Option<&[usize]>,
         k: usize,
         ordered: bool,
         parallel: bool,
     ) -> (Vec<RankedHit>, SearchCertificate) {
-        let inv_s_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
         if self.metric == Metric::Cosine {
             let res = index.search_padded_i16_unchecked(q_padded, slots, k, ordered, parallel);
-            return self.cosine_hits(q_norm, res);
+            return self.cosine_hits(n_q, res);
         }
-
-        // Dot or L2: compute tracked intervals using VerifiedIndex + StreamingTopK!
-        let total_candidates = slots.map_or(index.len(), <[usize]>::len);
-        let slot_at = |pos: usize| slots.map_or(pos, |s| s[pos]);
-        let eff_k = k.min(total_candidates);
-        let prepared = index.prepare_query(q_padded);
-        let tier = SimdTier::detect();
-
-        let max_dn = if slots.is_none() || total_candidates >= 4096 {
-            self.max_doc_norm
+        let res = if self.metric == Metric::L2 {
+            let spec = self.int_spec::<true>();
+            index.search_padded_mapped(q_padded, n_q, slots, k, ordered, parallel, &spec)
         } else {
-            let mut m = 0.0f64;
-            for pos in 0..total_candidates {
-                let dn = self.doc_norms[slot_at(pos)];
-                if dn > m {
-                    m = dn;
-                }
-            }
-            m
+            let spec = self.int_spec::<false>();
+            index.search_padded_mapped(q_padded, n_q, slots, k, ordered, parallel, &spec)
         };
-        let mut max_scale = (q_norm * max_dn).max(1e-12);
-        if self.metric == Metric::L2 {
-            max_scale = max_scale.max(max_dn * max_dn);
-        }
-        let scale = (1e8 / max_scale).clamp(1.0, 1e6);
+        self.metric_hits(q_padded, n_q, res)
+    }
 
-        let to_metric_interval = |slot: usize, v: i64, e: u64| -> (i64, u64) {
-            let dn = self.doc_norms[slot];
-            let (lo_f, hi_f) = if self.metric == Metric::Dot {
-                let alpha = scale * q_norm * dn * inv_s_sq;
-                ((v as f64 - e as f64) * alpha, (v as f64 + e as f64) * alpha)
+    /// The integer Dot (`L2 = false`) / L2 map spec over this store's `DocRec` stream.
+    fn int_spec<const L2: bool>(&self) -> IntMapSpec<'_, L2> {
+        IntMapSpec {
+            recs: &self.doc_recs,
+            max_norm_q20: self.max_norm_q20,
+        }
+    }
+
+    /// Map an engine Dot / L2 result (already ranked by the exact integer key) onto store hits.
+    /// Scores are presentations of exact integers: with `x = N u / (2^20 S_REF)`,
+    /// `<x_q, x_d> = N_q N_d D / (S_REF^2 2^40)` and
+    /// `||x_q - x_d||^2 = (N_q^2 U_q + N_d^2 U_d - 2 N_q N_d D) / (S_REF^2 2^40)`.
+    fn metric_hits(
+        &self,
+        q_padded: &[i16],
+        n_q: u64,
+        res: crate::SearchResult,
+    ) -> (Vec<RankedHit>, SearchCertificate) {
+        let denom = (S_REF as f64) * (S_REF as f64) * ((1u64 << 40) as f64);
+        let nq = i128::from(n_q);
+        let u_q: i128 = q_padded
+            .iter()
+            .map(|&x| i128::from(x) * i128::from(x))
+            .sum();
+        let mut hits = Vec::with_capacity(res.indices.len());
+        for (slot, dot) in res.indices.into_iter().zip(res.raw_scores_i64) {
+            let rec = self.doc_recs[slot];
+            let nd = i128::from(rec.norm_q20);
+            let cross = nq * nd * i128::from(dot);
+            let (score, raw_score) = if self.metric == Metric::Dot {
+                let d = cross as f64 / denom;
+                (d, d)
             } else {
-                let alpha = scale * 2.0 * q_norm * dn * inv_s_sq;
-                let offset = scale * dn * dn;
-                (
-                    (v as f64 - e as f64) * alpha - offset,
-                    (v as f64 + e as f64) * alpha - offset,
-                )
+                // Exactly `||N_q u_q - N_d u_d||^2 >= 0` for exact dots; a zero-read estimate
+                // (`ordered = false`) can dip below, hence the clamp.
+                let num = nq * nq * u_q + nd * nd * i128::from(rec.u_sq) - 2 * cross;
+                let dist = (num.max(0) as f64 / denom).sqrt();
+                (1.0 / (1.0 + dist), dist)
             };
-            let lo_int = lo_f.floor() as i64 - 1;
-            let hi_int = hi_f.ceil() as i64 + 1;
-            let err_int = ((hi_int - lo_int + 1) / 2) as u64;
-            let v_int = lo_int + err_int as i64;
-            (v_int, err_int)
-        };
-
-        let part_acc = if parallel && total_candidates >= 8192 {
-            let n_threads = rayon::current_num_threads().max(1);
-            let chunk_size = ((total_candidates / (n_threads * 4)).clamp(1024, 4096))
-                .next_multiple_of(TILE_DOCS);
-            let n_chunks = total_candidates.div_ceil(chunk_size);
-            (0..n_chunks)
-                .into_par_iter()
-                .fold(
-                    || StreamingTopK::new(eff_k, total_candidates),
-                    |mut acc, ci| {
-                        let chunk_start = ci * chunk_size;
-                        let chunk_end = (chunk_start + chunk_size).min(total_candidates);
-                        let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
-                        let mut pos = chunk_start;
-                        while pos < chunk_end {
-                            let count = (chunk_end - pos).min(STREAM_BATCH_DOCS);
-                            index.score_candidates_into(
-                                tier,
-                                &prepared,
-                                slots,
-                                pos,
-                                count,
-                                &mut batch[..count],
-                            );
-                            for (j, &(v, e)) in batch[..count].iter().enumerate() {
-                                let p = pos + j;
-                                let (v_int, err_int) = to_metric_interval(slot_at(p), v, e);
-                                acc.push(p, v_int, err_int);
-                            }
-                            pos += count;
-                        }
-                        acc
-                    },
-                )
-                .reduce(
-                    || StreamingTopK::new(eff_k, total_candidates),
-                    |mut a, b| {
-                        a.merge(b);
-                        a
-                    },
-                )
-        } else {
-            let mut acc = StreamingTopK::new(eff_k, total_candidates);
-            let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
-            let mut pos = 0usize;
-            while pos < total_candidates {
-                let count = (total_candidates - pos).min(STREAM_BATCH_DOCS);
-                index.score_candidates_into(
-                    tier,
-                    &prepared,
-                    slots,
-                    pos,
-                    count,
-                    &mut batch[..count],
-                );
-                for (j, &(v, e)) in batch[..count].iter().enumerate() {
-                    let p = pos + j;
-                    let (v_int, err_int) = to_metric_interval(slot_at(p), v, e);
-                    acc.push(p, v_int, err_int);
-                }
-                pos += count;
-            }
-            acc
-        };
-
-        let StreamingPartition {
-            mut sure_winners,
-            mut boundary,
-            mut tau,
-            mut sigma,
-            mut pruned_count,
-        } = part_acc.finalize(total_candidates);
-
-        if boundary.len() > 64 {
-            let mut survivors = Vec::with_capacity(sure_winners.len() + boundary.len());
-            for &(pos, _) in &sure_winners {
-                survivors.push(pos);
-            }
-            survivors.extend_from_slice(&boundary);
-
-            let mut refined = Vec::with_capacity(survivors.len());
-            for &pos in &survivors {
-                let slot = slot_at(pos);
-                let (v16, e16) = index.score_doc_i16_tracked(slot, q_padded, &prepared);
-                refined.push(to_metric_interval(slot, v16, e16));
-            }
-
-            let part2 = certify_topk_scores(eff_k, &refined);
-            sure_winners = part2
-                .sure_winners
-                .into_iter()
-                .map(|ri| (survivors[ri], refined[ri].0))
-                .collect();
-            boundary = part2.boundary.into_iter().map(|ri| survivors[ri]).collect();
-            pruned_count += part2.pruned_count;
-            tau = part2.tau;
-            sigma = part2.sigma;
-        }
-        let mut exact_reads = 0usize;
-
-        let compute_exact = |pos: usize| -> (usize, f64, f64, f64) {
-            let slot = slot_at(pos);
-            let dn = self.doc_norms[slot];
-            let dot_i = index.exact_dot_i16_direct(q_padded, slot);
-            let dot = (dot_i as f64) * inv_s_sq * q_norm * dn;
-            if self.metric == Metric::Dot {
-                (slot, dot, dot, dot)
-            } else {
-                let dist_sq = (q_norm * q_norm + dn * dn - 2.0 * dot).max(0.0);
-                let dist = dist_sq.sqrt();
-                let sim = 1.0 / (1.0 + dist);
-                (slot, -dist, sim, dist)
-            }
-        };
-
-        // Exact INT16 reads in ascending slot order (candidate slot lists are ascending, so
-        // position order is slot order): monotone forward I/O. The final ranking is by
-        // (score, slot), so the read order cannot change any result.
-        boundary.sort_unstable();
-        let mut boundary_scored = Vec::with_capacity(boundary.len());
-        for &pos in &boundary {
-            boundary_scored.push(compute_exact(pos));
-            exact_reads += 1;
-        }
-        boundary_scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-
-        let need = eff_k.saturating_sub(sure_winners.len());
-        let mut final_items = Vec::with_capacity(eff_k);
-        if ordered {
-            let mut winner_pos: Vec<usize> = sure_winners.iter().map(|&(pos, _)| pos).collect();
-            winner_pos.sort_unstable();
-            for pos in winner_pos {
-                final_items.push(compute_exact(pos));
-                exact_reads += 1;
-            }
-        } else {
-            for &(pos, v_int) in &sure_winners {
-                let slot = slot_at(pos);
-                let approx = (v_int as f64) / scale;
-                if self.metric == Metric::Dot {
-                    final_items.push((slot, approx, approx, approx));
-                } else {
-                    let dist = (q_norm * q_norm - approx).max(0.0).sqrt();
-                    final_items.push((slot, -dist, 1.0 / (1.0 + dist), dist));
-                }
-            }
-        }
-        final_items.extend(boundary_scored.into_iter().take(need));
-        final_items.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-
-        let hits = final_items
-            .into_iter()
-            .map(|(slot, _rank, score, raw_score)| RankedHit {
+            hits.push(RankedHit {
                 slot,
                 id: self.slot_to_id[slot].clone().unwrap_or_default(),
                 doc_id: self.slot_to_doc_id[slot].clone(),
                 score,
                 raw_score,
-            })
-            .collect();
-
-        let cert = SearchCertificate {
-            k: eff_k,
-            total_docs: total_candidates,
-            sure_winners_count: sure_winners.len(),
-            boundary_rescore_count: boundary.len(),
-            exact_reads_performed: exact_reads,
-            pruned_count,
-            certified_zero_read: boundary.is_empty(),
-            tau,
-            sigma,
-        };
-        (hits, cert)
+            });
+        }
+        (hits, res.cert)
     }
 }
 
@@ -2154,8 +2027,8 @@ impl VerifiedStore {
             payloads: PayloadStore::new_memory(),
             meta_index: MetadataIndex::new(),
             doc_norms_q20: Vec::new(),
-            doc_norms: Vec::new(),
-            max_doc_norm: 0.0,
+            doc_recs: Vec::new(),
+            max_norm_q20: 0,
             tombstones: Vec::new(),
             live_count: 0,
             persist_dir,
@@ -2372,7 +2245,7 @@ impl VerifiedStore {
                     .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
             });
 
-            let (doc_norms, max_doc_norm) = norm_cache(&state.doc_norms_q20);
+            let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref());
             let mut inner = StoreInner {
                 name: state.name,
                 metric: state.metric,
@@ -2385,8 +2258,8 @@ impl VerifiedStore {
                 payloads,
                 meta_index,
                 doc_norms_q20: state.doc_norms_q20,
-                doc_norms,
-                max_doc_norm,
+                doc_recs,
+                max_norm_q20,
                 tombstones: state.tombstones,
                 live_count,
                 persist_dir: Some(dir_path.to_path_buf()),
@@ -2432,7 +2305,7 @@ impl VerifiedStore {
             let (state, index, payloads) = load_state_and_index(dir_path, use_mmap)?;
             let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
                 build_loaded_slot_maps(&state, &payloads)?;
-            let (doc_norms, max_doc_norm) = norm_cache(&state.doc_norms_q20);
+            let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref());
             Ok(Self {
                 inner: RwLock::new(StoreInner {
                     name: state.name,
@@ -2446,8 +2319,8 @@ impl VerifiedStore {
                     payloads,
                     meta_index,
                     doc_norms_q20: state.doc_norms_q20,
-                    doc_norms,
-                    max_doc_norm,
+                    doc_recs,
+                    max_norm_q20,
                     tombstones: state.tombstones,
                     live_count,
                     persist_dir: Some(dir_path.to_path_buf()),
@@ -3410,9 +3283,9 @@ impl VerifiedStore {
         guard.payloads.clear();
         guard.meta_index.clear_data();
         guard.expiry.clear();
-        guard.doc_norms.clear();
+        guard.doc_recs.clear();
         guard.doc_norms_q20.clear();
-        guard.max_doc_norm = 0.0;
+        guard.max_norm_q20 = 0;
         guard.tombstones.clear();
         guard.layout_epoch = fresh_layout_epoch();
         guard.live_count = 0;
@@ -3451,7 +3324,7 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f32_padded(query, padded_dim)?;
-        let res = guard.search_padded(&q_padded, q20_to_f64(q_norm), opts)?;
+        let res = guard.search_padded(&q_padded, q_norm, opts)?;
         self.telemetry.record(&res.cert);
         Ok(res)
     }
@@ -3476,7 +3349,7 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f64_padded(query, padded_dim)?;
-        let res = guard.search_padded(&q_padded, q20_to_f64(q_norm), opts)?;
+        let res = guard.search_padded(&q_padded, q_norm, opts)?;
         self.telemetry.record(&res.cert);
         Ok(res)
     }
@@ -3506,7 +3379,7 @@ impl VerifiedStore {
             return Ok(out);
         };
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
-        let (padded, q_norms): (Vec<Vec<i16>>, Vec<f64>) = queries
+        let (padded, q_norms): (Vec<Vec<i16>>, Vec<u64>) = queries
             .iter()
             .map(|q| {
                 if q.len() != dim {
@@ -3515,7 +3388,7 @@ impl VerifiedStore {
                         got: q.len(),
                     });
                 }
-                prepare_unit_f32_padded(q, padded_dim).map(|(p, n)| (p, q20_to_f64(n)))
+                prepare_unit_f32_padded(q, padded_dim)
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()

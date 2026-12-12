@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use memmap2::Mmap;
@@ -373,6 +374,9 @@ pub struct VerifiedIndex {
     /// integer Dot / L2 map of step 17.2 needs it; persisted so an mmap open never scans
     /// `exact_i16.bin`).
     u_sq: Vec<u64>,
+    /// `(max r_l2, max d_hat_l2)` over all docs: bounds every Stage-1 error term, so the
+    /// integer Dot / L2 map can size its per-query shift soundly. Computed on first use.
+    max_rd: OnceLock<(u32, u32)>,
     /// Exact reference `i16` vectors (`mmap`, `mmap+delta`, or in-memory).
     exact: ExactStore,
 }
@@ -407,6 +411,166 @@ fn insert_top_desc(buf: &mut Vec<i64>, cap: usize, v: i64) {
 fn merge_top_desc(dst: &mut Vec<i64>, src: &[i64], cap: usize) {
     for &v in src {
         insert_top_desc(dst, cap, v);
+    }
+}
+
+/// Per-doc record of the integer Dot / L2 map (roadmap 17.2): one 16-byte stream per doc, so
+/// Stage 1 touches one extra cache line per 4 docs, not two separate columns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DocRec {
+    /// Q20.20 norm `N_d` (`< 2^40`).
+    pub(crate) norm_q20: u64,
+    /// `U_d = ||u_d||^2` of the reference `i16` row (`<= u_sq_bound(dim) < 2^32`).
+    pub(crate) u_sq: u32,
+}
+
+/// How Stage-1 dot intervals and exact dots become ranking keys. Cosine is the identity; Dot
+/// and L2 are the exact integer maps of [`IntMap`]. Monomorphized, so the cosine scan compiles
+/// to exactly the code it had before 17.2.
+pub(crate) trait ScoreMap: Sync {
+    /// `true` only for [`Identity`]: Stage-1 centres are then dot estimates themselves.
+    const IDENTITY: bool;
+    /// Map a tracked dot interval `D in [v - e, v + e]` of doc `doc` to a tracked `i64` key
+    /// interval that encloses (a monotone image of) the doc's exact key.
+    fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64);
+    /// The exact ranking key of doc `doc` given its exact dot `D = <u_q, u_d>`.
+    fn exact(&self, doc: usize, dot: i64) -> i128;
+    /// [`Self::stage`] in place over the contiguous docs `doc0 .. doc0 + buf.len()`.
+    #[inline(always)]
+    fn stage_range(&self, doc0: usize, buf: &mut [(i64, u64)]) {
+        for (j, x) in buf.iter_mut().enumerate() {
+            *x = self.stage(doc0 + j, x.0, x.1);
+        }
+    }
+}
+
+/// Cosine: the key is the dot itself.
+pub(crate) struct Identity;
+
+impl ScoreMap for Identity {
+    const IDENTITY: bool = true;
+    #[inline(always)]
+    fn stage(&self, _doc: usize, v: i64, e: u64) -> (i64, u64) {
+        (v, e)
+    }
+    #[inline(always)]
+    fn exact(&self, _doc: usize, dot: i64) -> i128 {
+        i128::from(dot)
+    }
+}
+
+/// Exact integer Dot / L2 keys over Q20.20 norms (no floats).
+///
+/// With `D = <u_q, u_d>` the exact `i16` dot, the keys are
+/// - Dot: `K = N_d * D` (the query factor `N_q >= 0` is common to every doc),
+/// - L2:  `K = 2 N_q N_d D - N_d^2 U_d` (`= -(||N_q u_q - N_d u_d||^2) + N_q^2 U_q`, so larger is
+///   nearer),
+///
+/// both exact in `i128`. Stage 1 maps `D in [v - e, v + e]` to the exact interval
+/// `[c - r, c + r]` and then shifts it by one per-query `s` so it fits the `i64`
+/// `StreamingTopK`: centre `c >> s` (floor), radius `(r >> s) + 2`. Since
+/// `floor(c / 2^s) - floor(r / 2^s) - 1 <= floor((c - r) / 2^s)` (and symmetrically above), the
+/// shifted interval encloses `K >> s`, and `K_a >> s > K_b >> s` implies `K_a > K_b`: the
+/// enclosure is exact, only coarser. Pass 2 ranks by the full `i128` `K`.
+pub(crate) struct IntMap<'a, const L2: bool> {
+    recs: &'a [DocRec],
+    /// L2 only: `2 N_q` (`< 2^41`).
+    a: i64,
+    shift: u32,
+}
+
+/// What a store passes to build a per-query [`IntMap`] (`L2 = false`: Dot).
+#[derive(Clone, Copy)]
+pub(crate) struct IntMapSpec<'a, const L2: bool> {
+    pub(crate) recs: &'a [DocRec],
+    /// Upper bound on `N_d` over every doc (a running maximum is fine).
+    pub(crate) max_norm_q20: u64,
+}
+
+/// Builds the per-query map once the query is prepared (the shift depends on its error terms).
+pub(crate) trait MapSpec: Sync {
+    type Map: ScoreMap;
+    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, n_q: u64) -> Self::Map;
+}
+
+impl MapSpec for Identity {
+    type Map = Identity;
+    fn build(&self, _idx: &VerifiedIndex, _p: &PreparedQuery, _n_q: u64) -> Identity {
+        Identity
+    }
+}
+
+impl<'a, const L2: bool> MapSpec for IntMapSpec<'a, L2> {
+    type Map = IntMap<'a, L2>;
+    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, n_q: u64) -> IntMap<'a, L2> {
+        // |D| <= sqrt(U_q U_d) <= U (both rows are quantized unit vectors), and every Stage-1 /
+        // Stage-1.5 error is `e <= q_res_l2 * max d_hat_l2 + q_l2 * max r_l2`; soundness gives
+        // |v| <= |D| + e, so |v| + e <= B = U + 2 e_max.
+        let (max_r, max_dh) = idx.max_rd();
+        let u = u128::from(u_sq_bound(idx.logical_dim));
+        let e_max =
+            u128::from(p.q_res_l2) * u128::from(max_dh) + u128::from(p.q_l2) * u128::from(max_r);
+        let b = u + 2 * e_max;
+        let n = u128::from(self.max_norm_q20);
+        let a: u128 = if L2 { 2 * u128::from(n_q) } else { 1 };
+        // |c| + r <= a n B + (L2) n^2 U = M  (~2^115 at the extremes: N < 2^40, B < 2^34).
+        let m = a
+            .checked_mul(n)
+            .and_then(|x| x.checked_mul(b))
+            .and_then(|x| x.checked_add(if L2 { n * n * u } else { 0 }))
+            .expect("integer map bound fits u128");
+        let shift = (128 - m.leading_zeros()).saturating_sub(61);
+        IntMap {
+            recs: self.recs,
+            a: i64::try_from(a).expect("2 N_q < 2^41"),
+            shift,
+        }
+    }
+}
+
+impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
+    const IDENTITY: bool = false;
+    #[inline(always)]
+    fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64) {
+        self.stage_rec(self.recs[doc], v, e)
+    }
+    #[inline(always)]
+    fn stage_range(&self, doc0: usize, buf: &mut [(i64, u64)]) {
+        // One bounds check per slice instead of per doc.
+        let recs = &self.recs[doc0..doc0 + buf.len()];
+        for (x, &rec) in buf.iter_mut().zip(recs) {
+            *x = self.stage_rec(rec, x.0, x.1);
+        }
+    }
+    #[inline(always)]
+    fn exact(&self, doc: usize, dot: i64) -> i128 {
+        let rec = self.recs[doc];
+        let n = i128::from(rec.norm_q20);
+        if L2 {
+            (i128::from(self.a) * i128::from(dot) - n * i128::from(rec.u_sq)) * n
+        } else {
+            n * i128::from(dot)
+        }
+    }
+}
+
+impl<const L2: bool> IntMap<'_, L2> {
+    #[inline(always)]
+    fn stage_rec(&self, rec: DocRec, v: i64, e: u64) -> (i64, u64) {
+        let n = i128::from(rec.norm_q20);
+        let (c, r) = if L2 {
+            // `c = N_d (a v - N_d U_d)`, `r = N_d (a e)`: the inner terms are widening 64 x 64
+            // products (`a < 2^41`, `|v|, e < 2^36`, `N_d < 2^40`, `U_d < 2^32`), leaving two
+            // 128 x 64 products per doc. Same exact integers as `a N_d v - N_d^2 U_d`, `a N_d e`.
+            let t = i128::from(self.a) * i128::from(v) - n * i128::from(rec.u_sq);
+            let ae = i128::from(self.a) * i128::from(e);
+            (t * n, ae * n)
+        } else {
+            // Widening 64 x 64 -> 128 products.
+            (n * i128::from(v), n * i128::from(e))
+        };
+        // `|c >> s| + (r >> s) + 2 < 2^61 + 3` by the choice of `s`.
+        ((c >> self.shift) as i64, ((r >> self.shift) as u64) + 2)
     }
 }
 
@@ -913,6 +1077,7 @@ impl VerifiedIndex {
             r_l2: Vec::new(),
             d_hat_l2: Vec::new(),
             u_sq: Vec::new(),
+            max_rd: OnceLock::new(),
             exact: ExactStore::Memory(Vec::new()),
         })
     }
@@ -999,6 +1164,7 @@ impl VerifiedIndex {
             r_l2,
             d_hat_l2,
             u_sq,
+            max_rd: OnceLock::new(),
             exact: ExactStore::Memory(padded_exact),
         })
     }
@@ -1168,6 +1334,7 @@ impl VerifiedIndex {
             r_l2,
             d_hat_l2,
             u_sq,
+            max_rd: OnceLock::new(),
             exact: ExactStore::Mmap {
                 mmap,
                 path: exact_path.to_path_buf(),
@@ -1211,6 +1378,9 @@ impl VerifiedIndex {
         self.r_l2.push(r);
         self.d_hat_l2.push(dh);
         self.u_sq.push(u);
+        if let Some(m) = self.max_rd.get_mut() {
+            *m = (m.0.max(r), m.1.max(dh));
+        }
 
         match &mut self.exact {
             ExactStore::Memory(buf) => {
@@ -1375,6 +1545,7 @@ impl VerifiedIndex {
             r_l2: c.r_l2,
             d_hat_l2: c.d_hat_l2,
             u_sq: c.u_sq,
+            max_rd: OnceLock::new(),
             exact: ExactStore::Memory(exact_buf),
         })
     }
@@ -1442,6 +1613,7 @@ impl VerifiedIndex {
             r_l2: c.r_l2,
             d_hat_l2: c.d_hat_l2,
             u_sq: c.u_sq,
+            max_rd: OnceLock::new(),
             exact,
         })
     }
@@ -1591,6 +1763,7 @@ impl VerifiedIndex {
                 r_l2,
                 d_hat_l2,
                 u_sq,
+                max_rd: OnceLock::new(),
                 exact,
             });
         }
@@ -1723,6 +1896,7 @@ impl VerifiedIndex {
             r_l2,
             d_hat_l2,
             u_sq,
+            max_rd: OnceLock::new(),
             exact,
         })
     }
@@ -1770,6 +1944,16 @@ impl VerifiedIndex {
     }
 
     #[inline]
+    /// `(max r_l2, max d_hat_l2)` over all docs (cached; `push` keeps it current).
+    pub(crate) fn max_rd(&self) -> (u32, u32) {
+        *self.max_rd.get_or_init(|| {
+            (
+                self.r_l2.iter().copied().max().unwrap_or(0),
+                self.d_hat_l2.iter().copied().max().unwrap_or(0),
+            )
+        })
+    }
+
     /// Exact `||u_d||_2^2` of doc `doc_idx`'s reference `i16` row (persisted, no exact read).
     #[must_use]
     pub fn u_sq(&self, doc_idx: usize) -> u64 {
@@ -1782,11 +1966,6 @@ impl VerifiedIndex {
         scratch: &'a mut [i16],
     ) -> &'a [i16] {
         self.exact.doc_slice(doc_idx, self.padded_dim, scratch)
-    }
-
-    #[inline]
-    pub(crate) fn exact_dot_i16_direct(&self, q_padded: &[i16], doc_idx: usize) -> i64 {
-        self.exact.dot_i16(doc_idx, self.padded_dim, q_padded)
     }
 
     /// Exact `INT16`-ref dot products for a batch of document indices (used for exact rescoring).
@@ -2091,6 +2270,22 @@ impl VerifiedIndex {
         self.search_indexed_i16(q_padded, allowed_ids, k, ordered, parallel)
     }
 
+    /// [`Self::search_padded_i16_unchecked`] under a [`MapSpec`] (`n_q`: the query's Q20.20 norm).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn search_padded_mapped<S: MapSpec>(
+        &self,
+        q_padded: &[i16],
+        n_q: u64,
+        allowed_ids: Option<&[usize]>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+        spec: &S,
+    ) -> SearchResult {
+        debug_assert_eq!(q_padded.len(), self.padded_dim);
+        self.search_indexed_i16_timed(q_padded, allowed_ids, k, ordered, parallel, None, spec, n_q)
+    }
+
     /// Batched [`Self::search_padded_i16_unchecked`]: one shared scan for every padded query.
     pub(crate) fn search_batch_padded_i16_unchecked(
         &self,
@@ -2147,6 +2342,8 @@ impl VerifiedIndex {
             ordered,
             parallel,
             Some((&mut t, t0)),
+            &Identity,
+            0,
         );
         t.total_ns = elapsed_ns(t0);
         Ok((res, t))
@@ -2161,10 +2358,20 @@ impl VerifiedIndex {
         ordered: bool,
         parallel: bool,
     ) -> SearchResult {
-        self.search_indexed_i16_timed(q_padded, allowed_ids, k, ordered, parallel, None)
+        self.search_indexed_i16_timed(
+            q_padded,
+            allowed_ids,
+            k,
+            ordered,
+            parallel,
+            None,
+            &Identity,
+            0,
+        )
     }
 
-    fn search_indexed_i16_timed(
+    #[allow(clippy::too_many_arguments)]
+    fn search_indexed_i16_timed<S: MapSpec>(
         &self,
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
@@ -2172,6 +2379,8 @@ impl VerifiedIndex {
         ordered: bool,
         parallel: bool,
         mut timing: Option<(&mut PassTimings, Instant)>,
+        spec: &S,
+        n_q: u64,
     ) -> SearchResult {
         // Records the time since the previous mark into one `PassTimings` field.
         let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
@@ -2207,7 +2416,8 @@ impl VerifiedIndex {
         let tier = SimdTier::detect();
         mark(|t| &mut t.prepare_ns);
 
-        let part = self.scan_partition(&prepared, tier, allowed_ids, eff_k, m, parallel);
+        let map = spec.build(self, &prepared, n_q);
+        let part = self.scan_partition(&prepared, tier, allowed_ids, eff_k, m, parallel, &map);
         mark(|t| &mut t.scan_ns);
         self.finish_search(
             q_padded,
@@ -2218,11 +2428,13 @@ impl VerifiedIndex {
             ordered,
             part,
             timing,
+            &map,
         )
     }
 
     /// Stage 1: stream every candidate's tracked score into a certified partition (single query).
-    fn scan_partition(
+    #[allow(clippy::too_many_arguments)]
+    fn scan_partition<M: ScoreMap>(
         &self,
         prepared: &PreparedQuery,
         tier: SimdTier,
@@ -2230,7 +2442,23 @@ impl VerifiedIndex {
         eff_k: usize,
         m: usize,
         parallel: bool,
+        map: &M,
     ) -> StreamingPartition {
+        // Map one scored slice in place (a no-op for cosine).
+        let map_slice = |pos: usize, buf: &mut [(i64, u64)]| {
+            if M::IDENTITY {
+                return;
+            }
+            match allowed_ids {
+                None => map.stage_range(pos, buf),
+                Some(ids) => {
+                    let docs = &ids[pos..pos + buf.len()];
+                    for (x, &doc) in buf.iter_mut().zip(docs) {
+                        *x = map.stage(doc, x.0, x.1);
+                    }
+                }
+            }
+        };
         let part_acc = if parallel && m >= 8192 {
             let n_threads = rayon::current_num_threads().max(1);
             let chunk_size = ((m / (n_threads * 4)).clamp(1024, 4096)).next_multiple_of(TILE_DOCS);
@@ -2254,6 +2482,7 @@ impl VerifiedIndex {
                                 count,
                                 &mut batch[..count],
                             );
+                            map_slice(pos, &mut batch[..count]);
                             for (j, &(v, e)) in batch[..count].iter().enumerate() {
                                 acc.push(pos + j, v, e);
                             }
@@ -2283,6 +2512,7 @@ impl VerifiedIndex {
                     count,
                     &mut batch[..count],
                 );
+                map_slice(pos, &mut batch[..count]);
                 for (j, &(v, e)) in batch[..count].iter().enumerate() {
                     acc.push(pos + j, v, e);
                 }
@@ -2296,7 +2526,7 @@ impl VerifiedIndex {
 
     /// Stage 1.5 (in-RAM `i16` refine) and Stage 2 (exact reads) for one query's partition.
     #[allow(clippy::too_many_arguments)]
-    fn finish_search(
+    fn finish_search<M: ScoreMap>(
         &self,
         q_padded: &[i16],
         prepared: &PreparedQuery,
@@ -2306,6 +2536,7 @@ impl VerifiedIndex {
         ordered: bool,
         part: StreamingPartition,
         mut timing: Option<(&mut PassTimings, Instant)>,
+        map: &M,
     ) -> SearchResult {
         let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
             if let Some((t, last)) = timing.as_mut() {
@@ -2334,7 +2565,8 @@ impl VerifiedIndex {
             let mut refined: Vec<(i64, u64)> = Vec::with_capacity(survivors_pos.len());
             for &pos in &survivors_pos {
                 let doc_idx = doc_at(pos);
-                refined.push(self.score_doc_i16_tracked(doc_idx, q_padded, prepared));
+                let (v, e) = self.score_doc_i16_tracked(doc_idx, q_padded, prepared);
+                refined.push(map.stage(doc_idx, v, e));
             }
 
             let part2 = certify_topk_scores(eff_k, &refined);
@@ -2379,44 +2611,51 @@ impl VerifiedIndex {
                 hinted = upto;
             }
         };
-        let mut boundary_scored: Vec<(usize, i64)> = Vec::with_capacity(boundary_docs.len());
+        // `(doc, dot, key)`: ranked by the exact key, reported by the dot.
+        let keyed = |doc_idx: usize, dot: i64| (doc_idx, dot, map.exact(doc_idx, dot));
+        let by_key = |a: &(usize, i64, i128), b: &(usize, i64, i128)| {
+            b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0))
+        };
+        let mut boundary_scored: Vec<(usize, i64, i128)> = Vec::with_capacity(boundary_docs.len());
         for (i, &doc_idx) in boundary_docs.iter().enumerate() {
             hint_ahead(i);
             let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
-            boundary_scored.push((doc_idx, exact_dot));
+            boundary_scored.push(keyed(doc_idx, exact_dot));
             exact_reads += 1;
         }
-        boundary_scored.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        boundary_scored.sort_unstable_by(by_key);
 
         let need = eff_k.saturating_sub(sure_winners.len());
-        let mut final_pairs: Vec<(usize, i64)> = Vec::with_capacity(eff_k);
+        let mut final_pairs: Vec<(usize, i64, i128)> = Vec::with_capacity(eff_k);
 
         if ordered {
             let nb = boundary_docs.len();
             for (i, &doc_idx) in winner_docs.iter().enumerate() {
                 hint_ahead(nb + i);
                 let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
-                final_pairs.push((doc_idx, exact_dot));
+                final_pairs.push(keyed(doc_idx, exact_dot));
                 exact_reads += 1;
             }
-            for &(doc_idx, sc) in boundary_scored.iter().take(need) {
-                final_pairs.push((doc_idx, sc));
-            }
-            final_pairs.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         } else {
             for &(pos, v) in &sure_winners {
-                final_pairs.push((doc_at(pos), v));
+                let doc_idx = doc_at(pos);
+                // Zero-read winners report a dot estimate: the Stage-1 centre for cosine (it is
+                // one), the in-RAM `q_i16` centre for mapped metrics (their centres are keys).
+                let dot = if M::IDENTITY {
+                    v
+                } else {
+                    self.score_doc_i16_tracked(doc_idx, q_padded, prepared).0
+                };
+                final_pairs.push(keyed(doc_idx, dot));
             }
-            for &(doc_idx, sc) in boundary_scored.iter().take(need) {
-                final_pairs.push((doc_idx, sc));
-            }
-            final_pairs.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         }
+        final_pairs.extend(boundary_scored.iter().take(need).copied());
+        final_pairs.sort_unstable_by(by_key);
         mark(|t| &mut t.exact_ns);
 
         let inv_scale_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
-        let indices: Vec<usize> = final_pairs.iter().map(|&(i, _)| i).collect();
-        let raw_scores_i64: Vec<i64> = final_pairs.iter().map(|&(_, s)| s).collect();
+        let indices: Vec<usize> = final_pairs.iter().map(|&(i, _, _)| i).collect();
+        let raw_scores_i64: Vec<i64> = final_pairs.iter().map(|&(_, s, _)| s).collect();
         let scores: Vec<f32> = raw_scores_i64
             .iter()
             .map(|&s| (s as f64 * inv_scale_sq) as f32)
@@ -2492,18 +2731,55 @@ impl VerifiedIndex {
         ordered: bool,
         parallel: bool,
     ) -> Vec<SearchResult> {
+        let n_q = vec![0u64; queries.len()];
+        self.search_batch_mapped(queries, &n_q, allowed_ids, k, ordered, parallel, &Identity)
+    }
+
+    /// Batch search under a [`MapSpec`] (`n_q[i]`: query `i`'s Q20.20 norm). Each result is
+    /// identical to the single-query search of that query under the same spec.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn search_batch_mapped<S: MapSpec>(
+        &self,
+        queries: &[Vec<i16>],
+        n_q: &[u64],
+        allowed_ids: Option<&[usize]>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+        spec: &S,
+    ) -> Vec<SearchResult> {
+        debug_assert!(queries.iter().all(|q| q.len() == self.padded_dim));
+        debug_assert_eq!(queries.len(), n_q.len());
         let m = allowed_ids.map_or(self.n_docs, <[usize]>::len);
         if m == 0 || k == 0 || queries.len() <= 1 {
             // Nothing to share: single-query searches, which the batch must match exactly anyway.
             return queries
                 .iter()
-                .map(|q| self.search_indexed_i16(q, allowed_ids, k, ordered, parallel))
+                .zip(n_q)
+                .map(|(q, &n)| {
+                    self.search_indexed_i16_timed(
+                        q,
+                        allowed_ids,
+                        k,
+                        ordered,
+                        parallel,
+                        None,
+                        spec,
+                        n,
+                    )
+                })
                 .collect();
         }
         let eff_k = k.min(m);
         let tier = SimdTier::detect();
         let prepared: Vec<PreparedQuery> = queries.iter().map(|q| self.prepare_query(q)).collect();
-        let parts = self.scan_partitions_batch(&prepared, tier, allowed_ids, eff_k, m, parallel);
+        let maps: Vec<S::Map> = prepared
+            .iter()
+            .zip(n_q)
+            .map(|(p, &n)| spec.build(self, p, n))
+            .collect();
+        let parts =
+            self.scan_partitions_batch(&prepared, tier, allowed_ids, eff_k, m, parallel, &maps);
         let finish = |(i, part): (usize, StreamingPartition)| {
             self.finish_search(
                 &queries[i],
@@ -2514,6 +2790,7 @@ impl VerifiedIndex {
                 ordered,
                 part,
                 None,
+                &maps[i],
             )
         };
         // Finishing a query over a handful of candidates takes microseconds: below
@@ -2531,7 +2808,7 @@ impl VerifiedIndex {
     /// `MAX_BATCH_Q`); filtered slices (`allowed_ids`) run the single-query filtered kernel per
     /// query on the shared slice, so later queries gather the same codes from cache.
     #[allow(clippy::too_many_arguments)]
-    fn scan_partitions_batch(
+    fn scan_partitions_batch<M: ScoreMap>(
         &self,
         prepared: &[PreparedQuery],
         tier: SimdTier,
@@ -2539,7 +2816,9 @@ impl VerifiedIndex {
         eff_k: usize,
         m: usize,
         parallel: bool,
+        maps: &[M],
     ) -> Vec<StreamingPartition> {
+        let doc_at = |pos: usize| allowed_ids.map_or(pos, |ids| ids[pos]);
         use crate::simd::{score_tiles_batch_tracked_with_tier, BatchQuery, MAX_BATCH_Q};
         let nq = prepared.len();
         let views: Vec<BatchQuery<'_>> = prepared
@@ -2594,9 +2873,18 @@ impl VerifiedIndex {
                             &views[g0..g0 + g],
                             &mut outs,
                         );
-                        for (acc, buf) in accs[g0..g0 + g].iter_mut().zip(&bufs[..g]) {
+                        for ((acc, buf), map) in accs[g0..g0 + g]
+                            .iter_mut()
+                            .zip(&bufs[..g])
+                            .zip(&maps[g0..g0 + g])
+                        {
                             for (pp, &id) in (p..q).zip(&ids[p..q]) {
                                 let (v, e) = buf[id - doc0];
+                                let (v, e) = if M::IDENTITY {
+                                    (v, e)
+                                } else {
+                                    map.stage(id, v, e)
+                                };
                                 acc.push(pp, v, e);
                             }
                         }
@@ -2610,9 +2898,14 @@ impl VerifiedIndex {
                 let count = (end - pos).min(STREAM_BATCH_DOCS);
                 if allowed_ids.is_some() {
                     let buf = &mut bufs[0][..count];
-                    for (p, acc) in prepared.iter().zip(accs.iter_mut()) {
+                    for ((p, acc), map) in prepared.iter().zip(accs.iter_mut()).zip(maps) {
                         self.score_candidates_into(tier, p, allowed_ids, pos, count, buf);
                         for (j, &(v, e)) in buf.iter().enumerate() {
+                            let (v, e) = if M::IDENTITY {
+                                (v, e)
+                            } else {
+                                map.stage(doc_at(pos + j), v, e)
+                            };
                             acc.push(pos + j, v, e);
                         }
                     }
@@ -2637,7 +2930,15 @@ impl VerifiedIndex {
                         &views[g0..g0 + g],
                         &mut outs,
                     );
-                    for (acc, buf) in accs[g0..g0 + g].iter_mut().zip(&bufs[..g]) {
+                    for ((acc, buf), map) in accs[g0..g0 + g]
+                        .iter_mut()
+                        .zip(bufs[..g].iter_mut())
+                        .zip(&maps[g0..g0 + g])
+                    {
+                        if !M::IDENTITY {
+                            // Unfiltered: position == doc.
+                            map.stage_range(pos, &mut buf[..count]);
+                        }
                         for (j, &(v, e)) in buf[..count].iter().enumerate() {
                             acc.push(pos + j, v, e);
                         }
