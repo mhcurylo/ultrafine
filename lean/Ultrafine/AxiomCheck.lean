@@ -9,6 +9,7 @@ import Ultrafine.DotGuardrail
 import Ultrafine.TopKGuardrail
 import Ultrafine.VerticalGuardrail
 import Ultrafine.WalModel
+import Ultrafine.SparseGuardrail
 
 open Ultrafine
 
@@ -201,6 +202,16 @@ open Ultrafine
 #print axioms int_ofNat_le_ofNat
 #print axioms shift_range
 
+-- Roadmap 12: sparse block-max pruning (`SparseGuardrail`)
+#print axioms natMax_ge_left
+#print axioms natMax_ge_right
+#print axioms le_blockMax
+#print axioms sparseDot
+#print axioms PointwiseLe
+#print axioms block_bound_sound
+#print axioms window_prune_sound
+#print axioms descending_prune_sound
+
 #eval decide (blurLt 4 2 3)             -- true
 #eval decide (blurOrder.indiff 4 3 4)   -- true
 #eval decide (blurOrder.indiff 4 4 5)   -- true
@@ -253,3 +264,7 @@ open Ultrafine
 -- v0.4.0 `VerticalGuardrail` concrete boundary tests:
 #eval asymBlockDotShifted [2, -3, 5] [-128, 0, 127] 4 (-100) 3
 #eval exactDot (scaleVec 4 [2, -3, 5]) (reconstructAsym (-100) 3 (shiftVec 128 [-128, 0, 127]))
+
+-- Roadmap 12 `SparseGuardrail` concrete checks: block max, bound, prune.
+#eval blockMax [3, 9, 4]                               -- 9
+#eval (sparseDot [2, 5] [3, 0], sparseDot [2, 5] [9, 4]) -- (6, 38)

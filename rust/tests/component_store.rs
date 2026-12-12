@@ -48,18 +48,21 @@ fn component_store_crud_strict_update_and_compact() {
                 doc_id: Some("parent_1".into()),
                 vector: vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 payload: json!({"text": "alpha", "k": 1}),
+                sparse: None,
             },
             UpsertRecord {
                 id: Some("b".into()),
                 doc_id: Some("parent_1".into()),
                 vector: vec![0.9, 0.1, 0.0, 0.0, 0.0, 0.0],
                 payload: json!({"text": "beta", "k": 2}),
+                sparse: None,
             },
             UpsertRecord {
                 id: None,
                 doc_id: Some("parent_2".into()),
                 vector: vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
                 payload: json!({"text": "gamma", "k": 3}),
+                sparse: None,
             },
         ])
         .unwrap();
@@ -74,6 +77,7 @@ fn component_store_crud_strict_update_and_compact() {
             doc_id: Some("parent_1".into()),
             vector: vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
             payload: json!({"text": "alpha-updated", "k": 10}),
+            sparse: None,
         }])
         .unwrap();
     assert_eq!(store.len(), 3);
@@ -142,6 +146,7 @@ fn component_store_crud_strict_update_and_compact() {
             doc_id: None,
             vector: vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             payload: json!({}),
+            sparse: None,
         }])
         .unwrap();
     reloaded.clear().unwrap();
@@ -166,24 +171,28 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
                     doc_id: None,
                     vector: close.clone(),
                     payload: json!({"lbl": "close"}),
+                    sparse: None,
                 },
                 UpsertRecord {
                     id: Some("mid".into()),
                     doc_id: None,
                     vector: mid.clone(),
                     payload: json!({"lbl": "mid"}),
+                    sparse: None,
                 },
                 UpsertRecord {
                     id: Some("far".into()),
                     doc_id: None,
                     vector: far.clone(),
                     payload: json!({"lbl": "far"}),
+                    sparse: None,
                 },
                 UpsertRecord {
                     id: Some("zero".into()),
                     doc_id: None,
                     vector: zero.clone(),
                     payload: json!({"lbl": "zero"}),
+                    sparse: None,
                 },
             ])
             .unwrap();
@@ -244,18 +253,21 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
                 doc_id: Some("p1".into()),
                 vector: vec![1.0, 0.0, 0.0, 0.0],
                 payload: json!({}),
+                sparse: None,
             },
             UpsertRecordF64 {
                 id: Some("d2".into()),
                 doc_id: Some("p2".into()),
                 vector: vec![0.8, 0.6, 0.0, 0.0],
                 payload: json!({}),
+                sparse: None,
             },
             UpsertRecordF64 {
                 id: Some("d3".into()),
                 doc_id: Some("p3".into()),
                 vector: vec![0.0, 1.0, 0.0, 0.0],
                 payload: json!({}),
+                sparse: None,
             },
         ])
         .unwrap();
@@ -356,6 +368,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
             doc_id: Some("same_parent".into()),
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: json!({}),
+            sparse: None,
         });
     }
     expand_recs.push(UpsertRecord {
@@ -363,6 +376,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         doc_id: Some("other_parent".into()),
         vector: vec![0.0, 1.0, 0.0, 0.0],
         payload: json!({}),
+        sparse: None,
     });
     dedup_expand.upsert(expand_recs).unwrap();
     let d_res = dedup_expand
@@ -417,7 +431,8 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
             id: None,
             doc_id: None,
             vector: vec![1.0, 0.0],
-            payload: json!({})
+            payload: json!({}),
+            sparse: None,
         }]),
         Err(UltrafineError::DimMismatch {
             expected: 4,
@@ -429,7 +444,8 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
             id: None,
             doc_id: None,
             vector: vec![1.0, 0.0],
-            payload: json!({})
+            payload: json!({}),
+            sparse: None,
         }]),
         Err(UltrafineError::DimMismatch {
             expected: 4,
@@ -458,6 +474,7 @@ fn component_store_manager_and_concurrent_rw_stress() {
                 doc_id: None,
                 vector: make_vec(32, 100 + i, 1.0),
                 payload: json!({"i": i}),
+                sparse: None,
             })
             .collect(),
     )
@@ -478,6 +495,7 @@ fn component_store_manager_and_concurrent_rw_stress() {
                                 doc_id: None,
                                 vector: make_vec(32, 900 + r as u64, 1.0),
                                 payload: json!({"w": r}),
+                                sparse: None,
                             }])
                             .unwrap();
                     } else {
@@ -558,18 +576,21 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
             doc_id: Some("shared".into()),
             vector: vec![0.0, 0.0, 0.0, 0.0],
             payload: json!({"k": 1}),
+            sparse: None,
         },
         UpsertRecordF64 {
             id: Some("u1".into()),
             doc_id: Some("shared".into()),
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: json!({"k": 2}),
+            sparse: None,
         },
         UpsertRecordF64 {
             id: Some("no_doc".into()),
             doc_id: None,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: json!({"k": 3}),
+            sparse: None,
         },
     ])
     .unwrap();
@@ -617,6 +638,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
             doc_id: Some("p1".into()),
             vector: vec![1.0, 0.01 * (i as f32), 0.0, 0.0],
             payload: json!({}),
+            sparse: None,
         });
     }
     batch.push(UpsertRecord {
@@ -624,6 +646,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         doc_id: Some("p2".into()),
         vector: vec![0.0, 1.0, 0.0, 0.0],
         payload: json!({}),
+        sparse: None,
     });
     dedup_store.upsert(batch).unwrap();
     let d_res = dedup_store
@@ -652,6 +675,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
                     doc_id: None,
                     vector: v,
                     payload: json!({}),
+                    sparse: None,
                 }
             })
             .collect();
@@ -690,6 +714,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
                 doc_id: None,
                 vector: make_vec(32, i as u64 + 1, 1.0 + (i % 7) as f32 * 0.1),
                 payload: json!({}),
+                sparse: None,
             })
             .collect();
         pstore.upsert(recs).unwrap();
@@ -732,12 +757,14 @@ fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
                 doc_id: None,
                 vector: vec![1.0, 0.0, 0.0, 0.0],
                 payload: json!({}),
+                sparse: None,
             },
             UpsertRecord {
                 id: Some("b".into()),
                 doc_id: None,
                 vector: vec![0.9, 0.1, 0.0, 0.0],
                 payload: json!({}),
+                sparse: None,
             },
         ])
         .unwrap();
@@ -763,12 +790,14 @@ fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
                 doc_id: None,
                 vector: vec![1.0, 0.0, 0.0, 0.0],
                 payload: json!({}),
+                sparse: None,
             },
             UpsertRecordF64 {
                 id: None,
                 doc_id: None,
                 vector: vec![0.0, 1.0, 0.0, 0.0],
                 payload: json!({}),
+                sparse: None,
             },
         ])
         .unwrap();
@@ -791,6 +820,7 @@ fn store_search_batch_matches_single_query_search() {
                 doc_id: Some(format!("doc{}", i / 3)),
                 vector: make_vec(dim, i as u64 + 1, 1.0 + (i % 5) as f32),
                 payload: json!({"g": i % 4}),
+                sparse: None,
             })
             .collect();
         store.upsert(records).unwrap();

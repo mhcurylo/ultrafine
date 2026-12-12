@@ -549,6 +549,7 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_store_metrics() {
                 doc_id: None,
                 vector: docs[i * dim..(i + 1) * dim].to_vec(),
                 payload: json!({}),
+                sparse: None,
             })
             .collect();
         store.upsert(recs).unwrap();

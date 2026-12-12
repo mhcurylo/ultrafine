@@ -31,6 +31,7 @@ fn rec(id: &str, seed: u64) -> UpsertRecord {
         doc_id: None,
         vector: vec_for(seed),
         payload: json!({"k": seed}),
+        sparse: None,
     }
 }
 
@@ -172,6 +173,7 @@ fn rejects_every_mutator_then_closed() {
                 doc_id: None,
                 vector: vec![0.5; DIM],
                 payload: json!({}),
+                sparse: None,
             }])));
             assert!($pred(r.update("b", Some(&vec_for(9)), None)));
             assert!($pred(r.update("missing", None, None)));

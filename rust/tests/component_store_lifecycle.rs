@@ -30,6 +30,7 @@ fn rec(id: &str, seed: u64) -> UpsertRecord {
         doc_id: None,
         vector: vec_for(seed),
         payload: json!({"k": seed}),
+        sparse: None,
     }
 }
 
@@ -110,6 +111,7 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
             doc_id: None,
             vector: vec![0.5; DIM],
             payload: json!({}),
+            sparse: None,
         }])));
         assert!(is_closed(store.update("a", Some(&vec_for(9)), None)));
         assert!(is_closed(store.update("missing", None, None)));

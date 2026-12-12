@@ -343,6 +343,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
             doc_id: None,
             vector: docs[i * 384..(i + 1) * 384].to_vec(),
             payload: json!({"i": i}),
+            sparse: None,
         })
         .collect();
     store.upsert(initial).unwrap();
@@ -359,12 +360,14 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
                 doc_id: None,
                 vector: docs[12 * 384..13 * 384].to_vec(),
                 payload: json!({"i": 12}),
+                sparse: None,
             },
             UpsertRecord {
                 id: Some("id_13".into()),
                 doc_id: None,
                 vector: docs[13 * 384..14 * 384].to_vec(),
                 payload: json!({"i": 13}),
+                sparse: None,
             },
         ])
         .unwrap();

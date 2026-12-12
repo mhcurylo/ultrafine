@@ -46,6 +46,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
             doc_id: Some(d["doc_id"].as_str().unwrap().to_string()),
             vector: docs_vec[i * 384..(i + 1) * 384].to_vec(),
             payload: d.clone(),
+            sparse: None,
         })
         .collect();
     store.upsert(records).unwrap();

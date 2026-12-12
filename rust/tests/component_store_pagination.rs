@@ -33,6 +33,7 @@ fn rec(i: usize, dim: usize) -> UpsertRecord {
             .map(|x| x * scale)
             .collect(),
         payload: json!({"i": i, "even": i.is_multiple_of(2)}),
+        sparse: None,
     }
 }
 
@@ -140,6 +141,7 @@ fn exact_export_import_is_bit_identical() {
             doc_id: None,
             vector: vec![0.0; 40],
             payload: json!(null),
+            sparse: None,
         }])
         .unwrap();
         let (recs, vecs) = walk(&src, None, 37);
@@ -172,6 +174,7 @@ fn exact_export_import_is_bit_identical() {
                 doc_id: r.doc_id.clone(),
                 vector: v.clone(),
                 payload: r.payload.clone(),
+                sparse: None,
             })
             .collect();
 
@@ -283,6 +286,7 @@ fn upsert_exact_validates_before_writing() {
         doc_id: None,
         vector: ExactVector { codes, norm_q20 },
         payload: json!({}),
+        sparse: None,
     };
     assert!(store.upsert_exact(Vec::new()).unwrap().is_empty());
     for (codes, norm) in [
@@ -357,6 +361,7 @@ fn invalid_exact_codes_in_wal_are_corruption() {
             norm_q20: 1 << 20,
         },
         payload_json: b"{}".to_vec(),
+        sparse: None,
     })
     .unwrap();
     drop(w);
@@ -397,6 +402,7 @@ fn out_of_range_exact_norm_in_wal_is_corruption() {
             norm_q20: 1 << 40,
         },
         payload_json: b"{}".to_vec(),
+        sparse: None,
     })
     .unwrap();
     drop(w);
@@ -423,6 +429,7 @@ fn ingest_norms_are_q20_and_range_checked() {
             doc_id: None,
             vector: v,
             payload: json!(null),
+            sparse: None,
         }])
     };
     // Exact Q20.20 values: 3-4-5 triangle, the zero vector, a tiny nonzero vector (clamped to
@@ -481,6 +488,7 @@ fn ingested_rows_obey_u_sq_bound() {
                     _ => (0..dim).map(|i| 1.0 + (i % 3) as f32 / 1024.0).collect(),
                 },
                 payload: json!({}),
+                sparse: None,
             })
             .collect();
         store.upsert(recs).unwrap();

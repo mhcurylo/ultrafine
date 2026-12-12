@@ -42,6 +42,7 @@ fn rec(i: usize) -> UpsertRecord {
             "w": (i as f64) / 8.0,
             "expires_at_ms": if i.is_multiple_of(7) { json!(1_000 + i as u64) } else { Value::Null },
         }),
+        sparse: None,
     }
 }
 
@@ -171,6 +172,7 @@ fn hash_canonicalizes_payload_and_separates_norms() {
             doc_id: None,
             vector: v,
             payload,
+            sparse: None,
         }])
         .unwrap();
         s.state_hash(NOW).unwrap()
@@ -226,6 +228,7 @@ fn empty_store_hashes_its_dim_and_metric() {
         doc_id: None,
         vector: vec![0.0; 4],
         payload: json!({}),
+        sparse: None,
     }])
     .unwrap();
     s.delete(&["a".into()]).unwrap();

@@ -189,6 +189,7 @@ impl InsertDocuments for UltrafineVectorStore {
                     doc_id: Some(doc_id.clone()),
                     vector: emb.vec,
                     payload: json_doc.clone(),
+                    sparse: None,
                 });
             }
         }

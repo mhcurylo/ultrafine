@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, UltrafineError};
+use crate::sparse::SparseVector;
 use crate::store::Metric;
 
 pub const WAL_MAGIC: &[u8; 4] = b"UFW1";
@@ -77,6 +78,10 @@ pub struct StoreConfig {
     pub wal_max_bytes: u64,
     pub wal_max_ops: usize,
     pub auto_compact_tombstone_ratio: Option<f64>,
+    /// Integer scale of float sparse weights (`round_ties_even(w·scale)` → `u16`), fixed for the
+    /// collection's lifetime once persisted in the manifest. `None` keeps the stored one (or
+    /// leaves the store integer-only).
+    pub sparse_scale: Option<u32>,
 }
 
 impl Default for StoreConfig {
@@ -86,6 +91,7 @@ impl Default for StoreConfig {
             wal_max_bytes: DEFAULT_WAL_MAX_BYTES,
             wal_max_ops: DEFAULT_WAL_MAX_OPS,
             auto_compact_tombstone_ratio: None,
+            sparse_scale: None,
         }
     }
 }
@@ -95,6 +101,13 @@ impl StoreConfig {
     #[must_use]
     pub fn with_fsync_policy(mut self, policy: FsyncPolicy) -> Self {
         self.fsync_policy = policy;
+        self
+    }
+
+    /// Set the collection's sparse weight scale (see [`crate::VerifiedStore::quantize_sparse`]).
+    #[must_use]
+    pub fn with_sparse_scale(mut self, scale: u32) -> Self {
+        self.sparse_scale = Some(scale);
         self
     }
 
@@ -128,6 +141,11 @@ impl StoreConfig {
                 )));
             }
         }
+        if self.sparse_scale == Some(0) {
+            return Err(UltrafineError::InvalidParameter(
+                "sparse_scale must be positive".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -144,6 +162,9 @@ pub struct Manifest {
     /// Free-form user metadata (see `VerifiedStore::set_metadata`). Absent in older manifests.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
+    /// The collection's sparse weight scale, if one was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparse_scale: Option<u32>,
 }
 
 /// Exclusive OS writer lock held on `<persist_dir>/.lock` for the lifetime of `VerifiedStore`.
@@ -229,6 +250,9 @@ pub enum WalOp {
         doc_id: Option<String>,
         vec: WalVector,
         payload_json: Vec<u8>,
+        /// Optional tail `(u32 nnz ≥ 1, nnz × u32 dim, nnz × u16 weight)`; frames without it
+        /// are byte-identical to the sparse-free format.
+        sparse: Option<SparseVector>,
     },
     Delete {
         id: String,
@@ -285,14 +309,25 @@ fn estimate_frame_len(op: &WalOp) -> usize {
             doc_id,
             vec,
             payload_json,
+            sparse,
         } => {
+            let sparse_len = sparse.as_ref().map_or(0, |v| 4 + v.nnz() * 6);
             let doc_id_len = doc_id.as_ref().map_or(0, |d| 4 + d.len());
             let vec_bytes = match vec {
                 WalVector::F32(v) => v.len() * 4,
                 WalVector::F64(v) => v.len() * 8,
                 WalVector::ExactI16 { codes, .. } => 8 + codes.len() * 2,
             };
-            BASE + 4 + id.len() + 1 + doc_id_len + 1 + 4 + vec_bytes + 4 + payload_json.len()
+            BASE + 4
+                + id.len()
+                + 1
+                + doc_id_len
+                + 1
+                + 4
+                + vec_bytes
+                + 4
+                + payload_json.len()
+                + sparse_len
         }
         WalOp::Delete { id } => BASE + 4 + id.len(),
         WalOp::UpdatePayload { id, payload_json } => BASE + 4 + id.len() + 4 + payload_json.len(),
@@ -322,6 +357,7 @@ fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp) {
             doc_id,
             vec,
             payload_json,
+            sparse,
         } => {
             push_len_bytes(dst, id.as_bytes());
             match doc_id {
@@ -359,6 +395,15 @@ fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp) {
                 }
             }
             push_len_bytes(dst, payload_json);
+            if let Some(v) = sparse {
+                dst.extend_from_slice(&(v.nnz() as u32).to_le_bytes());
+                for &d in v.indices() {
+                    dst.extend_from_slice(&d.to_le_bytes());
+                }
+                for &w in v.weights() {
+                    dst.extend_from_slice(&w.to_le_bytes());
+                }
+            }
         }
         WalOp::Delete { id } => {
             push_len_bytes(dst, id.as_bytes());
@@ -475,11 +520,37 @@ fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
                 }
             };
             let payload_json = c.read_len_bytes()?.to_vec();
+            let sparse = if c.pos < payload.len() {
+                let nnz = c.read_u32()? as usize;
+                let dims_raw = c.read_exact(nnz.saturating_mul(4))?;
+                let ws_raw = c.read_exact(nnz.saturating_mul(2))?;
+                let dims: Vec<u32> = dims_raw
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| u32::from_le_bytes(*b))
+                    .collect();
+                let ws: Vec<u16> = ws_raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| u16::from_le_bytes(*b))
+                    .collect();
+                if nnz == 0 || !SparseVector::check_canonical(&dims, &ws) {
+                    return Err(UltrafineError::CorruptWal(
+                        "non-canonical sparse vector in WAL upsert".to_string(),
+                    ));
+                }
+                Some(SparseVector::from_canonical(dims, ws))
+            } else {
+                None
+            };
             WalOp::Upsert {
                 id,
                 doc_id,
                 vec,
                 payload_json,
+                sparse,
             }
         }
         OP_DELETE => WalOp::Delete {

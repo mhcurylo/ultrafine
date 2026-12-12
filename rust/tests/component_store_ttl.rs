@@ -32,6 +32,7 @@ fn rec(i: usize, payload: Value) -> UpsertRecord {
         doc_id: None,
         vector: vec_for(i as u64),
         payload,
+        sparse: None,
     }
 }
 
@@ -270,6 +271,7 @@ fn invalid_expiry_is_rejected_before_writing() {
             doc_id: None,
             vector: vec![1.0; DIM],
             payload: bad.clone(),
+            sparse: None,
         }])
         .is_err());
     let page = store.list_page(None, 10, None, true).unwrap();
@@ -278,6 +280,7 @@ fn invalid_expiry_is_rejected_before_writing() {
         doc_id: None,
         vector: page.vectors.unwrap()[0].clone(),
         payload: bad,
+        sparse: None,
     };
     assert!(store.upsert_exact(vec![exact]).is_err());
     assert_eq!(store.try_get("r0").unwrap().unwrap().payload, json!({}));

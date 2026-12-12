@@ -19,6 +19,7 @@
 //!     doc_id: None,
 //!     vector: vec![1.0, 0.0, 0.0, 0.0],
 //!     payload: serde_json::json!({}),
+//!     sparse: None,
 //! }])?;
 //! let res = store.search(&[1.0, 0.0, 0.0, 0.0], &SearchOptions::default())?;
 //! assert_eq!(res.hits.len(), 1);
@@ -34,6 +35,7 @@ pub mod filter;
 pub mod meta_index;
 pub mod payload;
 pub mod simd;
+pub mod sparse;
 pub(crate) mod state_hash;
 pub mod store;
 pub(crate) mod threshold;
@@ -53,6 +55,7 @@ pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;
 pub use meta_index::FieldIndexType;
 pub use payload::PayloadSpan;
+pub use sparse::{SparseSearchStats, SparseVector};
 pub use store::{
     CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, ListCursor, ListPage, Metric,
     ScrubCursor, ScrubIssue, ScrubProgress, SearchOptions, StoreManager, StoreSearchHit,

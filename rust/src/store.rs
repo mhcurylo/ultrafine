@@ -21,6 +21,7 @@ use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
+use crate::sparse::{SparseIndex, SparseSearchStats, SparseVector, SPARSE_FILE};
 use crate::state_hash::StateHasher;
 use crate::threshold;
 use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
@@ -71,6 +72,8 @@ pub struct UpsertRecord {
     pub doc_id: Option<String>,
     pub vector: Vec<f32>,
     pub payload: Value,
+    /// Optional sparse part (integer weights; see [`VerifiedStore::quantize_sparse`]).
+    pub sparse: Option<SparseVector>,
 }
 
 /// Input record for `VerifiedStore::upsert_f64` (`f64`).
@@ -80,6 +83,7 @@ pub struct UpsertRecordF64 {
     pub doc_id: Option<String>,
     pub vector: Vec<f64>,
     pub payload: Value,
+    pub sparse: Option<SparseVector>,
 }
 
 /// Stored metadata record returned by `get` / `list`.
@@ -121,6 +125,7 @@ pub struct ExactRecord {
     pub doc_id: Option<String>,
     pub vector: ExactVector,
     pub payload: Value,
+    pub sparse: Option<SparseVector>,
 }
 
 /// Opaque resume point for [`VerifiedStore::list_page`]: `(layout epoch, next slot)`.
@@ -140,6 +145,8 @@ pub struct ListPage {
     pub records: Vec<StoredRecord>,
     /// Parallel to `records` when vectors were requested, else `None`.
     pub vectors: Option<Vec<ExactVector>>,
+    /// Parallel to `records` when vectors were requested (each record's sparse part, if any).
+    pub sparse: Option<Vec<Option<SparseVector>>>,
     /// `None` once the slot range is exhausted.
     pub next: Option<ListCursor>,
 }
@@ -247,6 +254,23 @@ pub struct StoreSearchHit {
     /// Raw metric value (`cosine` in `[-1, 1]`, `dot` inner product, or `l2` Euclidean distance `>= 0`).
     pub raw_score: f64,
     pub payload: Value,
+}
+
+/// One hit of [`VerifiedStore::search_sparse`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SparseSearchHit {
+    pub id: String,
+    pub doc_id: Option<String>,
+    /// Exact integer score `Σ q_j·w_j` (> 0).
+    pub score: u64,
+    pub payload: Value,
+}
+
+/// Response of [`VerifiedStore::search_sparse`]: hits ordered by (score desc, slot asc).
+#[derive(Debug, Clone)]
+pub struct SparseSearchResult {
+    pub hits: Vec<SparseSearchHit>,
+    pub stats: SparseSearchStats,
 }
 
 /// Search response from `VerifiedStore`.
@@ -695,6 +719,9 @@ struct PersistedStoreStateRef<'a> {
     tombstones: &'a [bool],
     indexed_fields: &'a [(String, FieldIndexType)],
     expiries: &'a [(u32, u64)],
+    /// Terms in `sparse.bin` (absent file and field when 0).
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    sparse_nnz: u64,
 }
 
 #[derive(Deserialize)]
@@ -715,6 +742,24 @@ struct PersistedStoreState {
     /// `(slot, expires_at_ms)` for live slots; `None` in pre-TTL states (rebuilt by a scan).
     #[serde(default)]
     expiries: Option<Vec<(u32, u64)>>,
+    #[serde(default)]
+    sparse_nnz: u64,
+}
+
+/// The stored scale wins; a different requested one is an error (it would silently change the
+/// meaning of every stored weight). A store without one adopts the requested scale.
+fn resolve_sparse_scale(stored: Option<u32>, requested: Option<u32>) -> Result<Option<u32>> {
+    match (stored, requested) {
+        (Some(a), Some(b)) if a != b => Err(UltrafineError::InvalidParameter(format!(
+            "sparse_scale {b} conflicts with the store's persisted scale {a}"
+        ))),
+        (Some(a), _) => Ok(Some(a)),
+        (None, r) => Ok(r),
+    }
+}
+
+fn is_zero_u64(x: &u64) -> bool {
+    *x == 0
 }
 
 struct StoreInner {
@@ -758,6 +803,10 @@ struct StoreInner {
     /// frames), i.e. the prefix `backup` copies. `None` for writers (they flush and copy the
     /// whole file) and for the legacy layout.
     applied_wal_len: Option<u64>,
+    /// Per-slot sparse rows (empty rows for slots without one) and their postings.
+    sparse: SparseIndex,
+    /// The collection's float → `u16` sparse weight scale, persisted in the manifest.
+    sparse_scale: Option<u32>,
 }
 
 struct RankedHit {
@@ -976,6 +1025,7 @@ impl StoreInner {
         padded_i16: &[i16],
         norm_q20: u64,
         payload: Value,
+        sparse: Option<&SparseVector>,
     ) -> Result<()> {
         if let Some(&old_slot) = self.id_to_slot.get(&id) {
             self.tombstone_slot(old_slot)?;
@@ -996,6 +1046,7 @@ impl StoreInner {
         self.doc_norms_q20.push(norm_q20);
         self.doc_recs.push(rec);
         self.tombstones.push(false);
+        self.sparse.push_row(sparse);
         self.live_count += 1;
         Ok(())
     }
@@ -1024,6 +1075,7 @@ impl StoreInner {
             &self.tombstones,
             &indexed_fields,
             &self.expiry.entries(),
+            &self.sparse,
         )?;
         checksum::write_checksums(gen_dir)?;
         sync_dir(gen_dir)?;
@@ -1056,6 +1108,7 @@ impl StoreInner {
             metric: self.metric,
             last_seq: self.last_seq,
             metadata: self.metadata.clone(),
+            sparse_scale: self.sparse_scale,
         };
         write_manifest_atomic(dir, &manifest)?;
         Ok((next_gen, spans, new_wal))
@@ -1150,6 +1203,7 @@ impl StoreInner {
                 doc_id,
                 vec,
                 payload_json,
+                sparse,
             } => {
                 let payload: Value = serde_json::from_slice(&payload_json).map_err(|e| {
                     UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
@@ -1175,7 +1229,7 @@ impl StoreInner {
                     }
                 };
                 self.ensure_dim_and_index(raw_dim)?;
-                self.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
+                self.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
             }
             WalOp::Delete { id } => {
                 if let Some(&slot) = self.id_to_slot.get(&id) {
@@ -1195,27 +1249,32 @@ impl StoreInner {
                     self.payloads.set(slot, payload);
                 }
             }
-            WalOp::Clear => {
-                let dim = self.dim;
-                self.index = None;
-                self.slot_to_id.clear();
-                self.slot_to_doc_id.clear();
-                self.id_to_slot.clear();
-                self.doc_id_to_slots.clear();
-                self.payloads.clear();
-                self.meta_index.clear_data();
-                self.expiry.clear();
-                self.doc_recs.clear();
-                self.doc_norms_q20.clear();
-                self.max_norm_q20 = 0;
-                self.tombstones.clear();
-                self.layout_epoch = fresh_layout_epoch();
-                self.live_count = 0;
-                self.dim = None;
-                if let Some(d) = dim {
-                    self.ensure_dim_and_index(d)?;
-                }
-            }
+            WalOp::Clear => self.clear_state()?,
+        }
+        Ok(())
+    }
+
+    /// Drop every record (keeping `dim`, metric, schema and metadata).
+    fn clear_state(&mut self) -> Result<()> {
+        let dim = self.dim;
+        self.index = None;
+        self.slot_to_id.clear();
+        self.slot_to_doc_id.clear();
+        self.id_to_slot.clear();
+        self.doc_id_to_slots.clear();
+        self.payloads.clear();
+        self.meta_index.clear_data();
+        self.expiry.clear();
+        self.doc_recs.clear();
+        self.doc_norms_q20.clear();
+        self.max_norm_q20 = 0;
+        self.tombstones.clear();
+        self.sparse.clear();
+        self.layout_epoch = fresh_layout_epoch();
+        self.live_count = 0;
+        self.dim = None;
+        if let Some(d) = dim {
+            self.ensure_dim_and_index(d)?;
         }
         Ok(())
     }
@@ -1258,6 +1317,7 @@ impl StoreInner {
         let new_tombstones = vec![false; self.live_count];
         let indexed_fields = self.meta_index.schema();
         let new_expiry = self.expiry.remapped(&live_slots);
+        let new_sparse = self.sparse.compacted(&live_slots);
         if let Some(dir) = self
             .persist_dir
             .clone()
@@ -1284,6 +1344,7 @@ impl StoreInner {
                 &new_tombstones,
                 &indexed_fields,
                 &new_expiry.entries(),
+                &new_sparse,
             )?;
             checksum::write_checksums(&gen_dir)?;
             sync_dir(&gen_dir)?;
@@ -1303,6 +1364,7 @@ impl StoreInner {
                 metric: self.metric,
                 last_seq: self.last_seq,
                 metadata: self.metadata.clone(),
+                sparse_scale: self.sparse_scale,
             };
             write_manifest_atomic(&dir, &manifest)?;
 
@@ -1317,6 +1379,7 @@ impl StoreInner {
             self.set_norms(new_norms);
             self.tombstones = new_tombstones;
             self.expiry = new_expiry;
+            self.sparse = new_sparse;
             self.gen_id = next_gen;
             self.wal = Some(new_wal);
 
@@ -1338,6 +1401,7 @@ impl StoreInner {
             self.set_norms(new_norms);
             self.tombstones = new_tombstones;
             self.expiry = new_expiry;
+            self.sparse = new_sparse;
         }
         Ok(())
     }
@@ -1811,7 +1875,14 @@ fn write_store_state_json(
     tombstones: &[bool],
     indexed_fields: &[(String, FieldIndexType)],
     expiries: &[(u32, u64)],
+    sparse: &SparseIndex,
 ) -> Result<()> {
+    let sparse_path = gen_dir.join(SPARSE_FILE);
+    if sparse.nnz() > 0 {
+        sparse.write(&sparse_path)?;
+    } else if sparse_path.exists() {
+        fs::remove_file(&sparse_path)?;
+    }
     let state = PersistedStoreStateRef {
         name,
         metric,
@@ -1823,6 +1894,7 @@ fn write_store_state_json(
         tombstones,
         indexed_fields,
         expiries,
+        sparse_nnz: sparse.nnz() as u64,
     };
     let state_path = gen_dir.join("store_state.json");
     let tmp_path = temp_state_path(&state_path);
@@ -1882,7 +1954,12 @@ fn read_store_state(state_dir: &Path) -> Result<PersistedStoreState> {
 fn load_state_and_index(
     state_dir: &Path,
     use_mmap: bool,
-) -> Result<(PersistedStoreState, Option<VerifiedIndex>, PayloadStore)> {
+) -> Result<(
+    PersistedStoreState,
+    Option<VerifiedIndex>,
+    PayloadStore,
+    SparseIndex,
+)> {
     let state = read_store_state(state_dir)?;
     let n_slots = state.slot_to_id.len();
 
@@ -1916,7 +1993,21 @@ fn load_state_and_index(
         None
     };
 
-    Ok((state, index, payloads))
+    let sparse = if state.sparse_nnz > 0 {
+        let sp = SparseIndex::read(&state_dir.join(SPARSE_FILE), n_slots)?;
+        if sp.nnz() as u64 != state.sparse_nnz {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "store_state sparse_nnz {} != sparse.bin nnz {}",
+                state.sparse_nnz,
+                sp.nnz()
+            )));
+        }
+        sp
+    } else {
+        SparseIndex::with_empty_rows(n_slots)
+    };
+
+    Ok((state, index, payloads, sparse))
 }
 
 fn encode_payload_json(payload: &Value) -> Vec<u8> {
@@ -2062,6 +2153,8 @@ impl VerifiedStore {
             expiry: ExpiryIndex::default(),
             clock: Arc::new(SystemClock),
             applied_wal_len: None,
+            sparse: SparseIndex::with_empty_rows(0),
+            sparse_scale: config.sparse_scale,
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
@@ -2087,6 +2180,7 @@ impl VerifiedStore {
     ///     doc_id: None,
     ///     vector: vec![1.0, 0.0, 0.0, 0.0],
     ///     payload: serde_json::json!({}),
+    ///     sparse: None,
     /// }])?;
     /// drop(store);
     ///
@@ -2230,8 +2324,9 @@ impl VerifiedStore {
             if !read_only {
                 cleanup_orphaned_files(dir_path, manifest.gen_id)?;
             }
+            let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
             let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
-            let (state, index, payloads) = load_state_and_index(&gen_dir, use_mmap)?;
+            let (state, index, payloads, sparse) = load_state_and_index(&gen_dir, use_mmap)?;
             let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
                 build_loaded_slot_maps(&state, &payloads)?;
 
@@ -2293,7 +2388,15 @@ impl VerifiedStore {
                 expiry,
                 clock: Arc::new(SystemClock),
                 applied_wal_len,
+                sparse,
+                sparse_scale,
             };
+            if !read_only && manifest.sparse_scale != inner.sparse_scale {
+                // Adopt a newly requested scale durably before any weight is quantized with it.
+                let mut m = manifest.clone();
+                m.sparse_scale = inner.sparse_scale;
+                write_manifest_atomic(dir_path, &m)?;
+            }
             for op in replay.ops {
                 inner.apply_wal_op(op)?;
             }
@@ -2318,7 +2421,7 @@ impl VerifiedStore {
                         .to_string(),
                 ));
             }
-            let (state, index, payloads) = load_state_and_index(dir_path, use_mmap)?;
+            let (state, index, payloads, sparse) = load_state_and_index(dir_path, use_mmap)?;
             let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
                 build_loaded_slot_maps(&state, &payloads)?;
             let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref());
@@ -2354,6 +2457,8 @@ impl VerifiedStore {
                     expiry,
                     clock: Arc::new(SystemClock),
                     applied_wal_len: None,
+                    sparse,
+                    sparse_scale: config.sparse_scale,
                 }),
                 telemetry: SearchTelemetry::default(),
             })
@@ -2622,22 +2727,24 @@ impl VerifiedStore {
             validate_expiry(&rec.payload)?;
             let (padded_i16, norm) = prepare_unit_f32_padded(&rec.vector, padded_dim)?;
             let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+            let sparse = rec.sparse.filter(|v| v.nnz() > 0);
             if need_wal {
                 wal_ops.push(WalOp::Upsert {
                     id: id.clone(),
                     doc_id: rec.doc_id.clone(),
                     vec: WalVector::F32(rec.vector),
                     payload_json: encode_payload_json(&rec.payload),
+                    sparse: sparse.clone(),
                 });
             }
-            prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload));
+            prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
         }
 
         guard.ensure_dim_and_index(first_dim)?;
         let mut ids = Vec::with_capacity(prepared.len());
-        for (id, doc_id, padded_i16, norm, payload) in prepared {
+        for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
             ids.push(id.clone());
-            guard.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
+            guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
         }
         guard.record_wal_ops(&wal_ops)?;
         guard.maybe_auto_compact()?;
@@ -2681,6 +2788,7 @@ impl VerifiedStore {
                         norm_q20: rec.vector.norm_q20,
                     },
                     payload_json: encode_payload_json(&rec.payload),
+                    sparse: rec.sparse.clone().filter(|v| v.nnz() > 0),
                 })
                 .collect()
         } else {
@@ -2698,6 +2806,7 @@ impl VerifiedStore {
                 &padded,
                 rec.vector.norm_q20,
                 rec.payload,
+                rec.sparse.as_ref().filter(|v| v.nnz() > 0),
             )?;
         }
         guard.record_wal_ops(&wal_ops)?;
@@ -2732,22 +2841,24 @@ impl VerifiedStore {
             validate_expiry(&rec.payload)?;
             let (padded_i16, norm) = prepare_unit_f64_padded(&rec.vector, padded_dim)?;
             let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+            let sparse = rec.sparse.filter(|v| v.nnz() > 0);
             if need_wal {
                 wal_ops.push(WalOp::Upsert {
                     id: id.clone(),
                     doc_id: rec.doc_id.clone(),
                     vec: WalVector::F64(rec.vector),
                     payload_json: encode_payload_json(&rec.payload),
+                    sparse: sparse.clone(),
                 });
             }
-            prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload));
+            prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
         }
 
         guard.ensure_dim_and_index(first_dim)?;
         let mut ids = Vec::with_capacity(prepared.len());
-        for (id, doc_id, padded_i16, norm, payload) in prepared {
+        for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
             ids.push(id.clone());
-            guard.insert_slot(id, doc_id, &padded_i16, norm, payload)?;
+            guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
         }
         guard.record_wal_ops(&wal_ops)?;
         guard.maybe_auto_compact()?;
@@ -2782,15 +2893,24 @@ impl VerifiedStore {
                 Some(p) => p,
                 None => guard.payloads.read_value(slot)?,
             };
+            let sparse = guard.sparse.row(slot);
             if need_wal {
                 wal_ops.push(WalOp::Upsert {
                     id: id.to_string(),
                     doc_id: doc_id.clone(),
                     vec: WalVector::F32(vec.to_vec()),
                     payload_json: encode_payload_json(&new_payload),
+                    sparse: sparse.clone(),
                 });
             }
-            guard.insert_slot(id.to_string(), doc_id, &padded_i16, norm, new_payload)?;
+            guard.insert_slot(
+                id.to_string(),
+                doc_id,
+                &padded_i16,
+                norm,
+                new_payload,
+                sparse.as_ref(),
+            )?;
             guard.record_wal_ops(&wal_ops)?;
             guard.maybe_auto_compact()?;
         } else if let Some(new_payload) = payload {
@@ -3114,6 +3234,12 @@ impl VerifiedStore {
                 .map(|&(slot, _)| guard.exact_vector(slot, &mut scratch))
                 .collect()
         });
+        let sparse = with_vectors.then(|| {
+            picked
+                .iter()
+                .map(|&(slot, _)| guard.sparse.row(slot))
+                .collect()
+        });
         let records = picked
             .into_iter()
             .map(|(slot, payload)| StoredRecord {
@@ -3125,6 +3251,7 @@ impl VerifiedStore {
         Ok(ListPage {
             records,
             vectors,
+            sparse,
             next: next_slot.map(|slot| ListCursor {
                 epoch: guard.layout_epoch,
                 slot: slot as u64,
@@ -3230,13 +3357,26 @@ impl VerifiedStore {
         }
         h.u64(live.len() as u64);
         let mut scratch = Vec::new();
-        for (id, slot) in live {
+        for &(id, slot) in &live {
             h.bytes(id.as_bytes());
             h.opt_str(guard.slot_to_doc_id[slot].as_deref());
             let v = guard.exact_vector(slot, &mut scratch);
             h.i16s(&v.codes);
             h.u64(v.norm_q20);
             h.json(&guard.payloads.read_value(slot)?);
+        }
+        // Sparse section, appended (after the length-prefixed record section) only when a
+        // visible record has a sparse part, so sparse-free states hash as before. Rows are
+        // canonical, hence history-independent.
+        if live.iter().any(|&(_, s)| guard.sparse.row_nnz(s) > 0) {
+            h.u8(b'S');
+            for &(_, slot) in &live {
+                let (dims, ws) = guard.sparse.row_parts(slot);
+                h.u64(dims.len() as u64);
+                for (&d, &w) in dims.iter().zip(ws) {
+                    h.u64((u64::from(d) << 16) | u64::from(w));
+                }
+            }
         }
         Ok(h.finalize())
     }
@@ -3290,25 +3430,7 @@ impl VerifiedStore {
     pub fn clear(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
-        let dim = guard.dim;
-        guard.index = None;
-        guard.slot_to_id.clear();
-        guard.slot_to_doc_id.clear();
-        guard.id_to_slot.clear();
-        guard.doc_id_to_slots.clear();
-        guard.payloads.clear();
-        guard.meta_index.clear_data();
-        guard.expiry.clear();
-        guard.doc_recs.clear();
-        guard.doc_norms_q20.clear();
-        guard.max_norm_q20 = 0;
-        guard.tombstones.clear();
-        guard.layout_epoch = fresh_layout_epoch();
-        guard.live_count = 0;
-        guard.dim = None;
-        if let Some(d) = dim {
-            guard.ensure_dim_and_index(d)?;
-        }
+        guard.clear_state()?;
         guard.record_wal_ops(&[WalOp::Clear])?;
         Ok(())
     }
@@ -3343,6 +3465,70 @@ impl VerifiedStore {
         let res = guard.search_padded(&q_padded, q_norm, opts)?;
         self.telemetry.record(&res.cert);
         Ok(res)
+    }
+
+    /// Exact sparse top-`k` (roadmap 12): `Σ q_j·w_j` over the records' sparse parts, only
+    /// records scoring > 0 (so fewer than `k` may come back), ordered by (score desc, slot asc)
+    /// and equal to brute force. Honours `k`, `filter`, `allowed_ids`, `allowed_doc_ids` and
+    /// TTL; the dense-only options `score_threshold` and `dedup_by_doc_id` are rejected.
+    pub fn search_sparse(
+        &self,
+        query: &SparseVector,
+        opts: &SearchOptions,
+    ) -> Result<SparseSearchResult> {
+        if opts.score_threshold.is_some() || opts.dedup_by_doc_id {
+            return Err(UltrafineError::InvalidParameter(
+                "search_sparse supports k, filter, allowed_ids and allowed_doc_ids only"
+                    .to_string(),
+            ));
+        }
+        let guard = self.inner.read().expect("store lock poisoned");
+        let slots = guard.candidate_slots(opts)?;
+        let tombstones = &guard.tombstones;
+        let (top, stats) = guard.sparse.search(query, opts.k, |slot| {
+            !tombstones[slot]
+                && slots
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.binary_search(&slot).is_ok())
+        });
+        let mut hits = Vec::with_capacity(top.len());
+        for (slot, score) in top {
+            hits.push(SparseSearchHit {
+                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                doc_id: guard.slot_to_doc_id[slot].clone(),
+                score,
+                payload: guard.payloads.read_value(slot)?,
+            });
+        }
+        Ok(SparseSearchResult { hits, stats })
+    }
+
+    /// The sparse part of a visible record (`None` if absent, expired or without one).
+    #[must_use]
+    pub fn get_sparse(&self, id: &str) -> Option<SparseVector> {
+        let guard = self.inner.read().expect("store lock poisoned");
+        let slot = guard.visible_slot(id)?;
+        guard.sparse.row(slot)
+    }
+
+    /// The collection's sparse weight scale (set by [`StoreConfig::with_sparse_scale`]).
+    #[must_use]
+    pub fn sparse_scale(&self) -> Option<u32> {
+        self.inner.read().expect("store lock poisoned").sparse_scale
+    }
+
+    /// Quantize float sparse weights with the collection's scale (documents and queries alike):
+    /// `round_ties_even(w·scale)` → `u16`, rejecting non-finite, negative or overflowing weights.
+    ///
+    /// # Errors
+    /// `InvalidParameter` when the store has no `sparse_scale`, or on a bad weight.
+    pub fn quantize_sparse(&self, indices: Vec<u32>, weights: &[f64]) -> Result<SparseVector> {
+        let scale = self.sparse_scale().ok_or_else(|| {
+            UltrafineError::InvalidParameter(
+                "the store has no sparse_scale (StoreConfig::with_sparse_scale)".to_string(),
+            )
+        })?;
+        crate::sparse::quantize_weights(indices, weights, scale)
     }
 
     /// Single-query certified exact Top-k search (`f64`).

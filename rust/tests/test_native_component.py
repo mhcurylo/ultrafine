@@ -883,3 +883,60 @@ def test_fsync_switch_round_trips_a_persistent_store(tmp_path: Path) -> None:
         set_fsync_enabled(True)
     assert fsync_enabled()
 
+
+
+def test_sparse_upsert_search_scale_and_export_round_trip(tmp_path: Path) -> None:
+    s = VerifiedStore.open_or_create("sp", str(tmp_path), dim=3, sparse_scale=100)
+    assert s.sparse_scale == 100
+    vecs = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+    s.upsert(
+        vecs,
+        ids=["a", "b", "c"],
+        payloads=[{"g": 1}, {"g": 2}, {"g": 1}],
+        sparse=[([5, 1], [0.5, 0.125]), None, ([1], [2.0])],
+    )
+    # 0.125 * 100 = 12.5 -> 12 (half to even); 0.5 * 100 = 50.
+    assert s.get_sparse("a") == ([1, 5], [12, 50])
+    assert s.get_sparse("b") is None and s.get_sparse("zz") is None
+    hits, stats = s.search_sparse([1, 5], [1.0, 0.01])
+    # c: 200*100 = 20000; a: 12*100 + 50*1 = 1250; b has no sparse part.
+    assert [(h["id"], h["score"]) for h in hits] == [("c", 20000), ("a", 1250)]
+    assert stats["windows_scored"] >= 1
+    f = json.dumps({"op": "eq", "key": "g", "value": 1})
+    assert [h["id"] for h in s.search_sparse([5], [1.0], filter_json=f)[0]] == ["a"]
+    assert [h["id"] for h in s.search_sparse([1], [1.0], allowed_ids=["a"])[0]] == ["a"]
+    assert s.search_sparse([1], [1.0], allowed_doc_ids=["none"])[0] == []
+    with pytest.raises(UltrafineValueError):
+        s.upsert(vecs[:1], sparse=[([1], [-1.0])])
+    with pytest.raises(UltrafineValueError):
+        s.upsert(vecs[:1], sparse=[])
+    page = s.list_page(with_vectors=True)
+    want = s.state_hash(0)
+    s.close()
+
+    # Scale persists; a conflicting one is refused.
+    with pytest.raises(UltrafineValueError):
+        VerifiedStore.open_or_create("sp", str(tmp_path), dim=3, sparse_scale=7)
+    r = VerifiedStore.open_or_create("sp", str(tmp_path), dim=3)
+    assert r.sparse_scale == 100 and r.state_hash(0) == want
+    r.close()
+
+    # Export -> upsert_exact (integer rows, never rescaled) reproduces the state.
+    codes, norms, rows = page["codes"], page["norms_q20"], page["sparse"]
+    assert codes is not None and norms is not None and rows is not None
+    t = VerifiedStore.in_memory(dim=3)
+    assert t.sparse_scale is None
+    t.upsert_exact(
+        codes,
+        norms,
+        [rec["id"] for rec in page["records"]],
+        payloads=[rec["payload"] for rec in page["records"]],
+        sparse=rows,
+    )
+    assert t.state_hash(0) == want
+    # Without a scale, weights must be integers in 0..=65535.
+    t.upsert(vecs[:1], ids=["x"], sparse=[([3], [7])])
+    assert t.get_sparse("x") == ([3], [7])
+    for bad in ([0.5], [70000], [-1]):
+        with pytest.raises(UltrafineValueError):
+            t.upsert(vecs[:1], sparse=[([3], bad)])

@@ -31,6 +31,7 @@ fn rec(id: &str, seed: u64) -> UpsertRecord {
         doc_id: None,
         vector: vec_for(seed),
         payload: json!({"seed": seed}),
+        sparse: None,
     }
 }
 

@@ -361,6 +361,7 @@ proptest! {
                 doc_id: Some(format!("doc_{}", i / 3)),
                 vector: v,
                 payload: gen_rich_payload(seed),
+                sparse: None,
             });
         }
         oracle.upsert(init_recs.clone()).unwrap();
@@ -377,6 +378,7 @@ proptest! {
                         doc_id: Some(format!("doc_{}", i / 3)),
                         vector: v,
                         payload: gen_rich_payload((doc_idx as u64) * 31 + gen_tag as u64),
+                        sparse: None,
                     };
                     oracle.upsert(vec![rec.clone()]).unwrap();
                     indexed.upsert(vec![rec]).unwrap();
@@ -527,6 +529,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
                 },
                 "nested": { "tier": if i < 10 { "gold" } else { "silver" } },
             }),
+            sparse: None,
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -753,6 +756,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
         doc_id: None,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: json!({"k": "v"}),
+        sparse: None,
     }])
     .unwrap();
     mem.create_payload_index("k", FieldIndexType::Keyword)
@@ -798,6 +802,7 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
                     "tag": if i % 2 == 0 { "even" } else { "odd" },
                 })
             },
+            sparse: None,
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -837,6 +842,7 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         doc_id: None,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: json!({"a": 1}),
+        sparse: None,
     }])
     .unwrap();
     assert!(mem.patch_payload("x", json!({"b": 2})).unwrap());

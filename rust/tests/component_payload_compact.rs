@@ -57,6 +57,7 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
                 "tenant": if i % 2 == 0 { "acme" } else { "beta" },
                 "text": format!("chunk_{i:02}: {big_body}"),
             }),
+            sparse: None,
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -83,6 +84,7 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
             doc_id: Some("parent_x".into()),
             vector: docs[20 * 384..21 * 384].to_vec(),
             payload: json!({"idx": 20, "tenant": "acme", "text": "delta_new_20"}),
+            sparse: None,
         }])
         .unwrap();
     assert_eq!(
@@ -170,6 +172,7 @@ fn component_payload_corruption_failures_caught() {
             doc_id: None,
             vector: docs[..384].to_vec(),
             payload: json!({"msg": "hello_world"}),
+            sparse: None,
         }])
         .unwrap();
     store.checkpoint().unwrap();
@@ -325,6 +328,7 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
                 doc_id: Some(format!("p_{}", i / 3)),
                 vector: docs[i * 384..(i + 1) * 384].to_vec(),
                 payload: json!({"i": i, "keep": i >= 10}),
+                sparse: None,
             })
             .collect();
         store.upsert(recs).unwrap();
@@ -336,6 +340,7 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
                     doc_id: Some(format!("p_{}", i / 3)),
                     vector: docs[(i + 20) * 384..(i + 21) * 384].to_vec(),
                     payload: json!({"i": i, "keep": true, "overwritten": true}),
+                    sparse: None,
                 }])
                 .unwrap();
         }
@@ -412,6 +417,7 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
             doc_id: None,
             vector: docs[i * 384..(i + 1) * 384].to_vec(),
             payload: json!({"i": i}),
+            sparse: None,
         })
         .collect();
     auto_store.upsert(recs).unwrap();
@@ -442,6 +448,7 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
             doc_id: Some(format!("doc_{}", i % 4)),
             vector: docs[i * 384..(i + 1) * 384].to_vec(),
             payload: json!({"even": i % 2 == 0, "i": i}),
+            sparse: None,
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -530,6 +537,7 @@ proptest! {
                 doc_id: Some(format!("grp_{}", i % 4)),
                 vector: docs[i * 384..(i + 1) * 384].to_vec(),
                 payload: json!({"bucket": i % 3, "i": i}),
+                sparse: None,
             })
             .collect();
         store.upsert(recs).unwrap();

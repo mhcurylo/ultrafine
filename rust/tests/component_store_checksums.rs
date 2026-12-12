@@ -7,8 +7,8 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::checksum::{read_checksums, BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES};
 use ultrafine_vec::{
-    CheckStatus, Metric, ScrubCursor, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
-    VerifyReport,
+    CheckStatus, Metric, ScrubCursor, SparseVector, StoreConfig, UltrafineError, UpsertRecord,
+    VerifiedStore, VerifyReport,
 };
 
 fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
@@ -46,6 +46,9 @@ fn build(n: usize, dim: usize) -> TempDir {
             doc_id: None,
             vector: vec_for(i as u64, dim),
             payload: json!({"i": i, "text": format!("chunk number {i}")}),
+            sparse: (i % 2 == 0).then(|| {
+                SparseVector::new(vec![i as u32, 100_000], vec![1 + i as u16, 7]).unwrap()
+            }),
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -95,7 +98,7 @@ fn checkpoint_writes_sidecar_covering_every_generation_file() {
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert!(rep.is_ok(), "{rep:#?}");
     assert_eq!(check(&rep, CHECKSUMS_FILE).status, CheckStatus::Ok);
-    assert_eq!(rep.blocks_checked, 4);
+    assert_eq!(rep.blocks_checked, COVERED_FILES.len());
     for name in COVERED_FILES {
         assert_eq!(
             check(&rep, &format!("{name}#blocks")).status,
@@ -254,8 +257,8 @@ fn scrub_reports_unreadable_or_resized_files_and_continues() {
     assert!(p.issues[0].file.ends_with("exact_i16.bin"));
     assert!(p.issues[1].file.ends_with("payloads.bin"));
     assert!(p.issues.iter().all(|i| i.block.is_none()));
-    // The other two files were still scrubbed.
-    assert_eq!(p.blocks_checked, 2);
+    // The other files were still scrubbed.
+    assert_eq!(p.blocks_checked, COVERED_FILES.len() - 2);
     assert!(p.next.is_none());
 }
 

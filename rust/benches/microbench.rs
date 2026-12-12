@@ -262,6 +262,7 @@ mod meta_index_filter {
                     "category": format!("cat_{}", i % 50),
                     "year": 2015 + (i % 10) as i64,
                 }),
+                sparse: None,
             })
             .collect();
         store.upsert(recs).unwrap();
@@ -328,6 +329,7 @@ mod wal_durability {
             doc_id: None,
             vec: WalVector::F32(vec.to_vec()),
             payload_json: br#"{"category":"cat_0","year":2024}"#.to_vec(),
+            sparse: None,
         }
     }
 
@@ -363,6 +365,7 @@ mod wal_durability {
                     "category": format!("cat_{}", i % 50),
                     "year": 2015 + (i % 10) as i64,
                 }),
+                sparse: None,
             })
             .collect();
         store.upsert(recs).unwrap();
@@ -489,6 +492,7 @@ mod wal_durability {
             doc_id: None,
             vector: q,
             payload: json!({"category": "cat_0", "year": 2024}),
+            sparse: None,
         };
         bencher
             .with_inputs(|| vec![rec.clone()])
@@ -503,6 +507,7 @@ mod wal_durability {
             doc_id: None,
             vector: q,
             payload: json!({"category": "cat_0", "year": 2024}),
+            sparse: None,
         };
         bencher
             .with_inputs(|| vec![rec.clone()])
@@ -563,6 +568,7 @@ mod wal_durability {
                         "category": format!("cat_{}", i % 50),
                         "year": 2015 + (i % 10) as i64,
                     }),
+                    sparse: None,
                 }
             })
             .collect();

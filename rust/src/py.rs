@@ -19,6 +19,7 @@ use crate::engine::{
 use crate::error::UltrafineError;
 use crate::filter::FilterExpr;
 use crate::meta_index::FieldIndexType;
+use crate::sparse::SparseVector;
 use crate::store::{
     CheckStatus, ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions,
     StoreSearchHit, UpsertRecord, UpsertRecordF64, VerifiedStore as RustStore, VerifyReport,
@@ -228,6 +229,7 @@ fn build_store_config(
     wal_max_bytes: u64,
     wal_max_ops: usize,
     auto_compact_tombstone_ratio: Option<f64>,
+    sparse_scale: Option<u32>,
 ) -> PyResult<StoreConfig> {
     let policy = FsyncPolicy::from_str_name(fsync_policy, fsync_batch_size).map_err(to_py_err)?;
     let cfg = StoreConfig {
@@ -235,6 +237,7 @@ fn build_store_config(
         wal_max_bytes,
         wal_max_ops,
         auto_compact_tombstone_ratio,
+        sparse_scale,
     };
     cfg.validate().map_err(to_py_err)?;
     Ok(cfg)
@@ -870,6 +873,63 @@ pub struct PyVerifiedStore {
     inner: RustStore,
 }
 
+/// A sparse vector from Python: `(indices, weights)`.
+type PySparse = (Vec<u32>, Vec<f64>);
+
+fn sparse_to_py(v: &SparseVector) -> (Vec<u32>, Vec<u16>) {
+    (v.indices().to_vec(), v.weights().to_vec())
+}
+
+impl PyVerifiedStore {
+    /// Float weights are quantized with the store's `sparse_scale`; without one (or for
+    /// `raw` = already-stored integers, as `list_page` exports them) each weight must be an
+    /// integer in `0..=65535`.
+    fn sparse_vector(
+        &self,
+        indices: Vec<u32>,
+        weights: &[f64],
+        raw: bool,
+    ) -> PyResult<SparseVector> {
+        match self.inner.sparse_scale().filter(|_| !raw) {
+            Some(scale) => crate::sparse::quantize_weights(indices, weights, scale),
+            None => {
+                let mut ws = Vec::with_capacity(weights.len());
+                for &w in weights {
+                    if !(0.0..=65535.0).contains(&w) || w.fract() != 0.0 {
+                        return Err(value_err(format!(
+                            "sparse weight {w} must be an integer in 0..=65535 (set sparse_scale \
+                             to pass float weights)"
+                        )));
+                    }
+                    ws.push(w as u16);
+                }
+                SparseVector::new(indices, ws)
+            }
+        }
+        .map_err(to_py_err)
+    }
+
+    fn sparse_rows(
+        &self,
+        rows: Option<Vec<Option<PySparse>>>,
+        n: usize,
+        raw: bool,
+    ) -> PyResult<Vec<Option<SparseVector>>> {
+        let Some(rows) = rows else {
+            return Ok(vec![None; n]);
+        };
+        if rows.len() != n {
+            return Err(value_err(format!(
+                "sparse length ({}) != number of records ({n})",
+                rows.len()
+            )));
+        }
+        rows.into_iter()
+            .map(|r| r.map(|(i, w)| self.sparse_vector(i, &w, raw)).transpose())
+            .collect()
+    }
+}
+
 #[pymethods]
 impl PyVerifiedStore {
     #[new]
@@ -884,7 +944,8 @@ impl PyVerifiedStore {
         fsync_batch_size=64,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
-        auto_compact_tombstone_ratio=None
+        auto_compact_tombstone_ratio=None,
+        sparse_scale=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -899,6 +960,7 @@ impl PyVerifiedStore {
         wal_max_bytes: u64,
         wal_max_ops: usize,
         auto_compact_tombstone_ratio: Option<f64>,
+        sparse_scale: Option<u32>,
     ) -> PyResult<Self> {
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
         let cfg = build_store_config(
@@ -907,6 +969,7 @@ impl PyVerifiedStore {
             wal_max_bytes,
             wal_max_ops,
             auto_compact_tombstone_ratio,
+            sparse_scale,
         )?;
         let p = persist_dir.map(PathBuf::from);
         let inner = RustStore::new_with_config(name, dim, m, p, auto_persist, use_mmap, cfg)
@@ -923,7 +986,8 @@ impl PyVerifiedStore {
         fsync_batch_size=64,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
-        auto_compact_tombstone_ratio=None
+        auto_compact_tombstone_ratio=None,
+        sparse_scale=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn load(
@@ -936,6 +1000,7 @@ impl PyVerifiedStore {
         wal_max_bytes: u64,
         wal_max_ops: usize,
         auto_compact_tombstone_ratio: Option<f64>,
+        sparse_scale: Option<u32>,
     ) -> PyResult<Self> {
         let cfg = build_store_config(
             fsync_policy,
@@ -943,6 +1008,7 @@ impl PyVerifiedStore {
             wal_max_bytes,
             wal_max_ops,
             auto_compact_tombstone_ratio,
+            sparse_scale,
         )?;
         let inner = py
             .allow_threads_checked(|| {
@@ -989,7 +1055,8 @@ impl PyVerifiedStore {
         fsync_batch_size=64,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
-        auto_compact_tombstone_ratio=None
+        auto_compact_tombstone_ratio=None,
+        sparse_scale=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn open_or_create(
@@ -1005,6 +1072,7 @@ impl PyVerifiedStore {
         wal_max_bytes: u64,
         wal_max_ops: usize,
         auto_compact_tombstone_ratio: Option<f64>,
+        sparse_scale: Option<u32>,
     ) -> PyResult<Self> {
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
         let cfg = build_store_config(
@@ -1013,6 +1081,7 @@ impl PyVerifiedStore {
             wal_max_bytes,
             wal_max_ops,
             auto_compact_tombstone_ratio,
+            sparse_scale,
         )?;
         let inner = py
             .allow_threads_checked(|| {
@@ -1030,7 +1099,7 @@ impl PyVerifiedStore {
         Ok(Self { inner })
     }
 
-    #[pyo3(signature = (vectors, payloads=None, ids=None, doc_ids=None))]
+    #[pyo3(signature = (vectors, payloads=None, ids=None, doc_ids=None, sparse=None))]
     fn upsert(
         &self,
         py: Python<'_>,
@@ -1038,9 +1107,11 @@ impl PyVerifiedStore {
         payloads: Option<&Bound<'_, PyList>>,
         ids: Option<Vec<Option<String>>>,
         doc_ids: Option<Vec<Option<String>>>,
+        sparse: Option<Vec<Option<PySparse>>>,
     ) -> PyResult<Vec<String>> {
         let (rows, is_f32) = extract_vectors_2d(vectors)?;
         let n = rows.len();
+        let sparse_list = self.sparse_rows(sparse, n, false)?;
 
         let json_payloads = payloads_from_py(payloads, n)?;
 
@@ -1077,11 +1148,13 @@ impl PyVerifiedStore {
                     .zip(json_payloads)
                     .zip(id_list)
                     .zip(doc_id_list)
-                    .map(|(((vec, payload), id), doc_id)| UpsertRecord {
+                    .zip(sparse_list)
+                    .map(|((((vec, payload), id), doc_id), sparse)| UpsertRecord {
                         id,
                         doc_id,
                         vector: vec.into_iter().map(|x| x as f32).collect(),
                         payload,
+                        sparse,
                     })
                     .collect();
                 self.inner.upsert(records)
@@ -1091,12 +1164,16 @@ impl PyVerifiedStore {
                     .zip(json_payloads)
                     .zip(id_list)
                     .zip(doc_id_list)
-                    .map(|(((vector, payload), id), doc_id)| UpsertRecordF64 {
-                        id,
-                        doc_id,
-                        vector,
-                        payload,
-                    })
+                    .zip(sparse_list)
+                    .map(
+                        |((((vector, payload), id), doc_id), sparse)| UpsertRecordF64 {
+                            id,
+                            doc_id,
+                            vector,
+                            payload,
+                            sparse,
+                        },
+                    )
                     .collect();
                 self.inner.upsert_f64(records)
             }
@@ -1265,11 +1342,20 @@ impl PyVerifiedStore {
                 d.set_item("norms_q20", py.None())?;
             }
         }
+        d.set_item(
+            "sparse",
+            page.sparse.map(|rows| {
+                rows.iter()
+                    .map(|r| r.as_ref().map(sparse_to_py))
+                    .collect::<Vec<_>>()
+            }),
+        )?;
         d.set_item("next", page.next.map(|c| (c.epoch, c.slot)))?;
         Ok(d.into_any().unbind())
     }
 
-    #[pyo3(signature = (codes, norms_q20, ids, payloads=None, doc_ids=None))]
+    #[pyo3(signature = (codes, norms_q20, ids, payloads=None, doc_ids=None, sparse=None))]
+    #[allow(clippy::too_many_arguments)]
     fn upsert_exact(
         &self,
         py: Python<'_>,
@@ -1278,6 +1364,7 @@ impl PyVerifiedStore {
         ids: Vec<String>,
         payloads: Option<&Bound<'_, PyList>>,
         doc_ids: Option<Vec<Option<String>>>,
+        sparse: Option<Vec<Option<PySparse>>>,
     ) -> PyResult<Vec<String>> {
         let codes = codes.as_array();
         let norms = norms_q20.as_slice().map_err(|e| value_err(e.to_string()))?;
@@ -1300,21 +1387,26 @@ impl PyVerifiedStore {
             Some(v) => v,
             None => vec![None; n],
         };
+        let sparse = self.sparse_rows(sparse, n, true)?;
         let records: Vec<ExactRecord> = codes
             .outer_iter()
             .zip(norms)
             .zip(ids)
             .zip(payloads)
             .zip(doc_ids)
-            .map(|((((row, &norm_q20), id), payload), doc_id)| ExactRecord {
-                id,
-                doc_id,
-                vector: ExactVector {
-                    codes: row.to_vec(),
-                    norm_q20,
+            .zip(sparse)
+            .map(
+                |(((((row, &norm_q20), id), payload), doc_id), sparse)| ExactRecord {
+                    id,
+                    doc_id,
+                    vector: ExactVector {
+                        codes: row.to_vec(),
+                        norm_q20,
+                    },
+                    payload,
+                    sparse,
                 },
-                payload,
-            })
+            )
             .collect();
         py.allow_threads_checked(|| self.inner.upsert_exact(records))
             .map_err(to_py_err)
@@ -1496,6 +1588,57 @@ impl PyVerifiedStore {
         let filter = parse_filter_opt(filter_json.as_deref())?;
         py.allow_threads_checked(|| self.inner.count(filter.as_ref()))
             .map_err(to_py_err)
+    }
+
+    /// The collection's float → integer sparse weight scale (`None`: integer weights only).
+    #[getter]
+    fn sparse_scale(&self) -> Option<u32> {
+        self.inner.sparse_scale()
+    }
+
+    /// Exact sparse top-k: `(hits, stats)`, hits ordered by (score desc, slot asc).
+    #[pyo3(signature = (indices, weights, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn search_sparse(
+        &self,
+        py: Python<'_>,
+        indices: Vec<u32>,
+        weights: Vec<f64>,
+        k: usize,
+        filter_json: Option<String>,
+        allowed_ids: Option<Vec<String>>,
+        allowed_doc_ids: Option<Vec<String>>,
+    ) -> PyResult<(Vec<PyObject>, PyObject)> {
+        let q = self.sparse_vector(indices, &weights, false)?;
+        let opts = SearchOptions {
+            k,
+            filter: parse_filter_opt(filter_json.as_deref())?,
+            allowed_ids,
+            allowed_doc_ids,
+            ..SearchOptions::default()
+        };
+        let res = py
+            .allow_threads_checked(|| self.inner.search_sparse(&q, &opts))
+            .map_err(to_py_err)?;
+        let mut hits = Vec::with_capacity(res.hits.len());
+        for h in &res.hits {
+            let d = PyDict::new(py);
+            d.set_item("id", &h.id)?;
+            d.set_item("doc_id", h.doc_id.as_deref())?;
+            d.set_item("score", h.score)?;
+            d.set_item("payload", json_to_py(py, &h.payload)?)?;
+            hits.push(d.into_any().unbind());
+        }
+        let st = PyDict::new(py);
+        st.set_item("windows_touched", res.stats.windows_touched)?;
+        st.set_item("windows_scored", res.stats.windows_scored)?;
+        st.set_item("postings_scored", res.stats.postings_scored)?;
+        Ok((hits, st.into_any().unbind()))
+    }
+
+    /// The stored (integer) sparse part of a visible record, or `None`.
+    fn get_sparse(&self, id: &str) -> Option<(Vec<u32>, Vec<u16>)> {
+        self.inner.get_sparse(id).as_ref().map(sparse_to_py)
     }
 
     #[pyo3(signature = (now_ms=None))]

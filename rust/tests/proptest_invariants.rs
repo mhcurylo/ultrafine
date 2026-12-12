@@ -309,6 +309,7 @@ proptest! {
                 doc_id: None,
                 vector: v,
                 payload: json!({"i": i}),
+                sparse: None,
             });
         }
         store.upsert(recs).unwrap();
@@ -346,6 +347,7 @@ proptest! {
             doc_id: None,
             vector: q.clone(),
             payload: json!({}),
+            sparse: None,
         }])
         .unwrap();
         let (_, q_i16, n_q) = ints_of(&qs).pop().unwrap();
@@ -743,6 +745,7 @@ fn test_stage15_boundary_refinement_exactness() {
                 doc_id: Some(format!("doc_{}", i % 10)),
                 vector: docs[i * dim..(i + 1) * dim].to_vec(),
                 payload: json!({}),
+                sparse: None,
             })
             .collect();
         store.upsert(recs).unwrap();

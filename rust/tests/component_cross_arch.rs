@@ -58,6 +58,7 @@ fn store(metric: Metric) -> VerifiedStore {
                 doc_id: None,
                 vector: v,
                 payload: json!({"g": i % 7}),
+                sparse: None,
             })
             .collect(),
     )

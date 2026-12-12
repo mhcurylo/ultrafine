@@ -1,0 +1,414 @@
+//! Roadmap 12: sparse vectors in the store. `search_sparse` equals brute force over the
+//! visible records across WAL replay, checkpoints, compaction, overwrites, `update`, filters,
+//! TTL and `clear`; the scale is fixed per collection; `state_hash` covers the sparse part.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use ultrafine_vec::{
+    ExactRecord, FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, StoreConfig,
+    UltrafineError, UpsertRecord, VerifiedStore,
+};
+
+const DIM: usize = 4;
+
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+}
+
+/// A random sparse vector over a small vocabulary (so terms collide and windows prune).
+fn sparse_for(rng: &mut Lcg, vocab: u64, max_nnz: u64, max_w: u64) -> SparseVector {
+    let nnz = rng.next() % (max_nnz + 1);
+    let mut idx: Vec<u32> = (0..nnz).map(|_| (rng.next() % vocab) as u32).collect();
+    idx.sort_unstable();
+    idx.dedup();
+    let ws = idx.iter().map(|_| (rng.next() % max_w) as u16).collect();
+    SparseVector::new(idx, ws).unwrap()
+}
+
+fn rec(i: usize, sparse: Option<SparseVector>, payload: Value) -> UpsertRecord {
+    UpsertRecord {
+        id: Some(format!("r{i}")),
+        doc_id: Some(format!("d{}", i % 5)),
+        vector: vec![1.0 + i as f32, 0.5, -0.25, (i % 3) as f32],
+        payload,
+        sparse,
+    }
+}
+
+/// Brute force: every visible record's exact dot with `q`, score > 0, (score desc, id order of
+/// the store's slot order) — slot order is recovered from `list_page` order.
+fn brute(
+    store: &VerifiedStore,
+    q: &SparseVector,
+    k: usize,
+    keep: impl Fn(&Value) -> bool,
+) -> Vec<(String, u64)> {
+    let page = store.list_page(None, 1 << 20, None, true).unwrap();
+    let sparse = page.sparse.unwrap();
+    let mut all: Vec<(usize, String, u64)> = page
+        .records
+        .into_iter()
+        .zip(sparse)
+        .enumerate()
+        .filter(|(_, (r, _))| keep(&r.payload))
+        .filter_map(|(pos, (r, sv))| {
+            let s = sv.map_or(0, |v| v.dot(q));
+            (s > 0).then_some((pos, r.id, s))
+        })
+        .collect();
+    all.sort_by_key(|&(pos, _, s)| (std::cmp::Reverse(s), pos));
+    all.into_iter().take(k).map(|(_, id, s)| (id, s)).collect()
+}
+
+fn got(store: &VerifiedStore, q: &SparseVector, opts: &SearchOptions) -> Vec<(String, u64)> {
+    store
+        .search_sparse(q, opts)
+        .unwrap()
+        .hits
+        .into_iter()
+        .map(|h| (h.id, h.score))
+        .collect()
+}
+
+fn check_all(store: &VerifiedStore, rng: &mut Lcg, label: &str) {
+    for qi in 0..25 {
+        let q = sparse_for(rng, 40, 12, 300);
+        for k in [1, 3, 10, 1000] {
+            let opts = SearchOptions {
+                k,
+                ..SearchOptions::default()
+            };
+            assert_eq!(
+                got(store, &q, &opts),
+                brute(store, &q, k, |_| true),
+                "{label} q{qi} k{k}"
+            );
+            let filt = SearchOptions {
+                k,
+                filter: Some(
+                    FilterExpr::from_json(r#"{"op":"eq","key":"even","value":true}"#).unwrap(),
+                ),
+                ..SearchOptions::default()
+            };
+            assert_eq!(
+                got(store, &q, &filt),
+                brute(store, &q, k, |p| p["even"] == json!(true)),
+                "{label} filtered q{qi} k{k}"
+            );
+        }
+    }
+}
+
+fn open(dir: &Path, config: StoreConfig) -> ultrafine_vec::Result<VerifiedStore> {
+    VerifiedStore::open_or_create_with_config(
+        "s",
+        dir,
+        Some(DIM),
+        Metric::Cosine,
+        true,
+        false,
+        config,
+    )
+}
+
+#[test]
+fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
+    let tmp = TempDir::new().unwrap();
+    let mut rng = Lcg(11);
+    let store = open(tmp.path(), StoreConfig::default().with_wal_max_ops(1 << 20)).unwrap();
+    // ~600 records (several 128-slot windows), a third without a sparse part.
+    let recs: Vec<UpsertRecord> = (0..600)
+        .map(|i| {
+            let sv = (i % 3 != 0).then(|| sparse_for(&mut rng, 40, 10, 200));
+            rec(i, sv, json!({"even": i % 2 == 0}))
+        })
+        .collect();
+    store.upsert(recs).unwrap();
+    check_all(&store, &mut rng, "fresh");
+
+    // Overwrites (new slot, new sparse), deletes, an update that keeps the sparse part.
+    let before = store.get_sparse("r7");
+    assert!(before.is_some());
+    store
+        .update("r7", Some(&[0.0, 1.0, 0.0, 0.0]), None)
+        .unwrap();
+    assert_eq!(
+        store.get_sparse("r7"),
+        before,
+        "update keeps the sparse part"
+    );
+    store
+        .upsert(
+            (0..100)
+                .map(|i| {
+                    rec(
+                        i * 5,
+                        Some(sparse_for(&mut rng, 40, 10, 200)),
+                        json!({"even": true}),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+    store
+        .delete(
+            &(0..60)
+                .map(|i| format!("r{}", i * 7 + 1))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    check_all(&store, &mut rng, "mutated");
+    let hash = store.state_hash(None).unwrap();
+
+    // WAL replay.
+    drop(store);
+    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    assert_eq!(store.state_hash(None).unwrap(), hash, "WAL replay");
+    check_all(&store, &mut rng, "replayed");
+
+    // Checkpoint → generation `sparse.bin`.
+    store.checkpoint().unwrap();
+    drop(store);
+    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    assert_eq!(store.state_hash(None).unwrap(), hash, "checkpoint reload");
+    check_all(&store, &mut rng, "checkpointed");
+
+    // Compaction renumbers slots; hash and results (by id) are unchanged.
+    store.compact().unwrap();
+    assert_eq!(store.state_hash(None).unwrap(), hash, "compact");
+    check_all(&store, &mut rng, "compacted");
+    drop(store);
+    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    assert_eq!(store.state_hash(None).unwrap(), hash, "compact reload");
+
+    // clear() drops the sparse rows too.
+    store.clear().unwrap();
+    let q = SparseVector::new(vec![1, 2, 3], vec![1, 1, 1]).unwrap();
+    assert!(store
+        .search_sparse(&q, &SearchOptions::default())
+        .unwrap()
+        .hits
+        .is_empty());
+    drop(store);
+    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    assert_eq!(store.len(), 0);
+}
+
+#[test]
+fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
+    let store = VerifiedStore::new("m", Some(DIM), Metric::Dot, None, false, false).unwrap();
+    let clock = Arc::new(ManualClock::new(0));
+    store.set_clock(clock.clone());
+    let sv = |w: u16| Some(SparseVector::new(vec![3], vec![w]).unwrap());
+    store
+        .upsert(vec![
+            rec(0, sv(5), json!({})),
+            rec(1, sv(9), json!({"expires_at_ms": 100})),
+            rec(2, sv(9), json!({})),
+            rec(3, None, json!({})),
+            rec(4, sv(1), json!({})),
+        ])
+        .unwrap();
+    let q = SparseVector::new(vec![3, 8], vec![2, 7]).unwrap();
+    let ids = |o: &SearchOptions| {
+        got(&store, &q, o)
+            .into_iter()
+            .map(|h| h.0)
+            .collect::<Vec<_>>()
+    };
+    // Ties by slot; r3 (no sparse part) never scores.
+    assert_eq!(ids(&SearchOptions::default()), ["r1", "r2", "r0", "r4"]);
+    clock.set(100);
+    assert_eq!(
+        ids(&SearchOptions::default()),
+        ["r2", "r0", "r4"],
+        "TTL hides r1"
+    );
+    let o = SearchOptions {
+        allowed_ids: Some(vec!["r4".into(), "r0".into(), "r3".into()]),
+        ..SearchOptions::default()
+    };
+    assert_eq!(ids(&o), ["r0", "r4"]);
+    let o = SearchOptions {
+        allowed_doc_ids: Some(vec!["d4".into()]),
+        ..SearchOptions::default()
+    };
+    assert_eq!(ids(&o), ["r4"]);
+    for bad in [
+        SearchOptions {
+            score_threshold: Some(0.5),
+            ..SearchOptions::default()
+        },
+        SearchOptions {
+            dedup_by_doc_id: true,
+            ..SearchOptions::default()
+        },
+    ] {
+        assert!(matches!(
+            store.search_sparse(&q, &bad),
+            Err(UltrafineError::InvalidParameter(_))
+        ));
+    }
+    // An empty sparse part is stored as none.
+    store
+        .upsert(vec![rec(9, Some(SparseVector::default()), json!({}))])
+        .unwrap();
+    assert_eq!(store.get_sparse("r9"), None);
+    assert_eq!(store.get_sparse("missing"), None);
+}
+
+#[test]
+fn sparse_scale_is_fixed_per_collection_and_quantizes_at_the_boundary() {
+    let tmp = TempDir::new().unwrap();
+    let store = open(tmp.path(), StoreConfig::default().with_sparse_scale(100)).unwrap();
+    assert_eq!(store.sparse_scale(), Some(100));
+    let v = store
+        .quantize_sparse(vec![7, 2, 5], &[0.125, 1.0, 0.004])
+        .unwrap();
+    // 0.125·100 = 12.5 → 12 (ties to even); 0.004·100 = 0.4 → 0 (dropped).
+    assert_eq!(
+        (v.indices(), v.weights()),
+        (&[2u32, 7][..], &[100u16, 12][..])
+    );
+    for bad in [f64::NAN, f64::INFINITY, -0.5, 655.36] {
+        assert!(store.quantize_sparse(vec![1], &[bad]).is_err(), "{bad}");
+    }
+    assert!(store.quantize_sparse(vec![1], &[655.35]).is_ok());
+    store.upsert(vec![rec(0, Some(v), json!({}))]).unwrap();
+    drop(store);
+
+    // Persisted (through the first WAL write's checkpoint): reopening without a scale keeps it,
+    // a different one is refused, the same one is accepted.
+    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    assert_eq!(store.sparse_scale(), Some(100));
+    drop(store);
+    assert!(matches!(
+        open(tmp.path(), StoreConfig::default().with_sparse_scale(10)),
+        Err(UltrafineError::InvalidParameter(_))
+    ));
+    assert!(open(tmp.path(), StoreConfig::default().with_sparse_scale(100)).is_ok());
+    assert!(StoreConfig::default()
+        .with_sparse_scale(0)
+        .validate()
+        .is_err());
+
+    // A store without a scale adopts one on open, durably.
+    let tmp2 = TempDir::new().unwrap();
+    let store = open(tmp2.path(), StoreConfig::default()).unwrap();
+    assert!(
+        store.quantize_sparse(vec![1], &[1.0]).is_err(),
+        "no scale yet"
+    );
+    store.upsert(vec![rec(0, None, json!({}))]).unwrap();
+    drop(store);
+    drop(open(tmp2.path(), StoreConfig::default().with_sparse_scale(7)).unwrap());
+    assert_eq!(
+        open(tmp2.path(), StoreConfig::default())
+            .unwrap()
+            .sparse_scale(),
+        Some(7)
+    );
+}
+
+#[test]
+fn sparse_state_hash_is_history_independent_and_export_round_trips() {
+    let mk = || VerifiedStore::new("m", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let sv = |a: u32| Some(SparseVector::new(vec![a, a + 1], vec![3, 4]).unwrap());
+    let a = mk();
+    a.upsert(vec![rec(0, sv(1), json!({})), rec(1, None, json!({}))])
+        .unwrap();
+    let b = mk();
+    b.upsert(vec![rec(1, sv(9), json!({}))]).unwrap();
+    b.upsert(vec![rec(0, sv(1), json!({})), rec(1, None, json!({}))])
+        .unwrap();
+    b.compact().unwrap();
+    assert_eq!(a.state_hash(None).unwrap(), b.state_hash(None).unwrap());
+    // The sparse part is hashed; a sparse-free state keeps the sparse-free encoding.
+    let c = mk();
+    c.upsert(vec![rec(0, sv(2), json!({})), rec(1, None, json!({}))])
+        .unwrap();
+    assert_ne!(a.state_hash(None).unwrap(), c.state_hash(None).unwrap());
+    let d = mk();
+    d.upsert(vec![rec(0, None, json!({})), rec(1, None, json!({}))])
+        .unwrap();
+    let e = mk();
+    e.upsert(vec![rec(0, sv(2), json!({})), rec(1, None, json!({}))])
+        .unwrap();
+    e.upsert(vec![rec(0, None, json!({}))]).unwrap();
+    assert_eq!(d.state_hash(None).unwrap(), e.state_hash(None).unwrap());
+
+    // Export → upsert_exact is lossless, sparse part included.
+    let page = a.list_page(None, 100, None, true).unwrap();
+    let f = mk();
+    f.upsert_exact(
+        page.records
+            .into_iter()
+            .zip(page.vectors.unwrap())
+            .zip(page.sparse.unwrap())
+            .map(|((r, vector), sparse)| ExactRecord {
+                id: r.id,
+                doc_id: r.doc_id,
+                vector,
+                payload: r.payload,
+                sparse,
+            })
+            .collect(),
+    )
+    .unwrap();
+    assert_eq!(a.state_hash(None).unwrap(), f.state_hash(None).unwrap());
+}
+
+#[test]
+fn missing_or_corrupt_sparse_file_is_detected() {
+    let tmp = TempDir::new().unwrap();
+    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    store
+        .upsert(vec![rec(
+            0,
+            Some(SparseVector::new(vec![1], vec![2]).unwrap()),
+            json!({}),
+        )])
+        .unwrap();
+    store.checkpoint().unwrap();
+    drop(store);
+    let m = ultrafine_vec::wal::read_manifest(tmp.path()).unwrap();
+    let gen = tmp.path().join(ultrafine_vec::wal::gen_dir_name(m.gen_id));
+    let file = gen.join("sparse.bin");
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(gen.join("checksums.bin").exists());
+    assert!(store_verify_covers(&gen));
+    std::fs::remove_file(&file).unwrap();
+    assert!(
+        open(tmp.path(), StoreConfig::default()).is_err(),
+        "missing sparse.bin"
+    );
+    let mut bad = bytes.clone();
+    let n = bad.len();
+    bad[n - 2..].fill(0); // a zero weight is not canonical
+    std::fs::write(&file, &bad).unwrap();
+    assert!(
+        open(tmp.path(), StoreConfig::default()).is_err(),
+        "corrupt sparse.bin"
+    );
+    std::fs::write(&file, &bytes).unwrap();
+    assert!(open(tmp.path(), StoreConfig::default()).is_ok());
+}
+
+fn store_verify_covers(gen: &Path) -> bool {
+    ultrafine_vec::checksum::read_checksums(gen)
+        .unwrap()
+        .expect("checksum sidecar")
+        .files
+        .iter()
+        .any(|f| f.name == "sparse.bin")
+}

@@ -16,8 +16,8 @@ use ultrafine_vec::wal::{
     read_manifest, replay_wal, wal_file_name, WalOp, WalVector, WalWriter, WAL_HEADER_LEN,
 };
 use ultrafine_vec::{
-    FsyncPolicy, Metric, SearchOptions, StoreConfig, StoreError, StoreManager, UpsertRecord,
-    UpsertRecordF64, VerifiedIndex, VerifiedStore,
+    FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, StoreError, StoreManager,
+    UpsertRecord, UpsertRecordF64, VerifiedIndex, VerifiedStore,
 };
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
@@ -46,6 +46,7 @@ fn component_lock_contention_and_release() {
         doc_id: None,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: json!({"v": 1}),
+        sparse: None,
     }])
     .unwrap();
 
@@ -99,6 +100,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
                 doc_id: Some(format!("doc_{}", i / 2)),
                 vector: docs[i * 384..(i + 1) * 384].to_vec(),
                 payload: json!({"i": i}),
+                sparse: None,
             }])
             .unwrap();
     }
@@ -142,6 +144,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
             doc_id: None,
             vector: docs[4 * 384..5 * 384].iter().map(|&x| x as f64).collect(),
             payload: json!({"i": 4}),
+            sparse: None,
         }])
         .unwrap();
     assert_eq!(reloaded.gen_id(), 3);
@@ -161,6 +164,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
             doc_id: None,
             vector: docs[..384].to_vec(),
             payload: json!({"ok": true}),
+            sparse: None,
         }])
         .unwrap();
     let export_dir = tmp.path().join("exported_snapshot");
@@ -216,6 +220,7 @@ fn component_legacy_v020_auto_upgrade_and_store_manager() {
         doc_id: None,
         vector: docs[4 * 384..5 * 384].to_vec(),
         payload: json!({"i": 4}),
+        sparse: None,
     }])
     .unwrap();
     assert_eq!(col.gen_id(), 1);
@@ -270,12 +275,14 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
                 doc_id: Some("grp_1".into()),
                 vector: docs[..384].to_vec(),
                 payload: json!({"tag": "keep", "n": 1}),
+                sparse: None,
             },
             UpsertRecord {
                 id: Some("f32_b".into()),
                 doc_id: Some("grp_2".into()),
                 vector: docs[384..2 * 384].to_vec(),
                 payload: json!({"tag": "drop_filter", "n": 2}),
+                sparse: None,
             },
         ])
         .unwrap();
@@ -285,6 +292,7 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
             doc_id: Some("grp_3".into()),
             vector: docs[2 * 384..3 * 384].iter().map(|&x| x as f64).collect(),
             payload: json!({"tag": "keep", "n": 3}),
+            sparse: None,
         }])
         .unwrap();
     store
@@ -304,6 +312,7 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
             doc_id: None,
             vector: docs[4 * 384..5 * 384].to_vec(),
             payload: json!({"tag": "drop_filter", "n": 4}),
+            sparse: None,
         }])
         .unwrap();
     assert_eq!(
@@ -378,12 +387,14 @@ fn component_wal_and_manifest_corruption_error_paths() {
                 doc_id: None,
                 vector: vec![1.0, 0.0, 0.0, 0.0],
                 payload: json!({"k": 1}),
+                sparse: None,
             },
             UpsertRecord {
                 id: Some("b".into()),
                 doc_id: None,
                 vector: vec![0.0, 1.0, 0.0, 0.0],
                 payload: json!({"k": 2}),
+                sparse: None,
             },
         ])
         .unwrap();
@@ -393,6 +404,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             doc_id: None,
             vector: vec![0.0, 0.0, 1.0, 0.0],
             payload: json!({"k": 3}),
+            sparse: None,
         }])
         .unwrap();
     store.close().unwrap();
@@ -655,6 +667,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         doc_id: None,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: json!({}),
+        sparse: None,
     }])
     .unwrap();
     cs.checkpoint().unwrap();
@@ -748,12 +761,14 @@ fn component_wal_append_batch_parity_and_empty_noop() {
             doc_id: Some("doc_a".into()),
             vec: WalVector::F32(vec![1.0, 2.0, -3.5, 4.25]),
             payload_json: br#"{"k":1}"#.to_vec(),
+            sparse: Some(SparseVector::new(vec![9, 2, 70000], vec![5, 1, 65535]).unwrap()),
         },
         WalOp::Upsert {
             id: "b".into(),
             doc_id: None,
             vec: WalVector::F64(vec![0.5, -1.5, 2.5, 3.5]),
             payload_json: br#"{"k":2,"tag":"f64"}"#.to_vec(),
+            sparse: None,
         },
         WalOp::UpdatePayload {
             id: "a".into(),
@@ -913,6 +928,7 @@ proptest! {
                         doc_id: None,
                         vector: docs[vec_i * 384..(vec_i + 1) * 384].to_vec(),
                         payload: json!({"v": v}),
+                        sparse: None,
                     }]).unwrap();
                 }
                 PropAction::UpdatePayload(id_i, v) => {
@@ -975,6 +991,7 @@ proptest! {
             doc_id: None,
             vector: docs[..384].to_vec(),
             payload: json!({"v": 777}),
+            sparse: None,
         }]).unwrap();
         recovered.close().unwrap();
         drop(recovered);

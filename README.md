@@ -132,6 +132,12 @@ with VerifiedStore.open_or_create("docs", "./db", metric="cosine", auto_persist=
 # Or raw NumPy exact-index API:
 idx = VerifiedIndex.from_numpy(vecs, mmap_path="./exact_i16.bin")
 ids, scores, cert = idx.search(vecs[0], k=2, ordered=True)
+
+# Sparse vectors (SPLADE / BGE-M3 / BM25 weights) next to the dense one: exact integer scores.
+# One scale per collection, persisted: float weights become round_half_even(w * scale) as u16.
+with VerifiedStore.open_or_create("hyb", "./hyb", dim=384, sparse_scale=1000) as store:
+    store.upsert(vecs[:2], ids=["a", "b"], sparse=[([17, 4051], [0.8, 0.31]), ([17], [0.2])])
+    hits, stats = store.search_sparse([17, 4051], [1.0, 0.5], k=10)  # score = exact sum q_j * w_j
 ~~~
 
 ### 2. LangChain, LlamaIndex & Mem0

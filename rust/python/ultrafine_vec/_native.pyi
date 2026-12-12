@@ -120,6 +120,25 @@ class VerifyReport(TypedDict):
 ListCursor = tuple[int, int]
 """Opaque ``(layout_epoch, slot)`` resume point returned by ``list_page``."""
 
+SparseInput = tuple[Sequence[int], Sequence[float]]
+"""``(indices, weights)``: float weights are quantized with the store's ``sparse_scale``
+(``round_half_even(w * scale)``); without one they must be integers in ``0..=65535``."""
+
+SparseRow = tuple[list[int], list[int]]
+"""A stored sparse part: strictly increasing term ids and their nonzero integer weights."""
+
+class SparseHit(TypedDict):
+    id: str
+    doc_id: str | None
+    score: int
+    """Exact integer ``sum(q_j * w_j)`` (always > 0)."""
+    payload: dict[str, object]
+
+class SparseStats(TypedDict):
+    windows_touched: int
+    windows_scored: int
+    postings_scored: int
+
 class ListPage(TypedDict):
     records: list[StoredRecord]
     codes: NDArray[np.int16] | None
@@ -127,6 +146,8 @@ class ListPage(TypedDict):
     norms_q20: NDArray[np.uint64] | None
     """``(n,)`` L2 norms in Q20.20 fixed point (``round(‖x‖ · 2**20)``, ``>= 1`` for a nonzero
     vector); ``codes / S_REF * (norms_q20 / 2**20)[:, None]`` reconstructs the vectors."""
+    sparse: list[SparseRow | None] | None
+    """Each record's stored sparse part (``with_vectors=True``); feed back to ``upsert_exact``."""
     next: ListCursor | None
     """Cursor for the next page; ``None`` once exhausted (a filtered last page can be empty)."""
 
@@ -306,6 +327,7 @@ class VerifiedStore:
         wal_max_bytes: int = ...,
         wal_max_ops: int = ...,
         auto_compact_tombstone_ratio: float | None = None,
+        sparse_scale: int | None = None,
     ) -> None: ...
     @staticmethod
     def load(
@@ -317,6 +339,7 @@ class VerifiedStore:
         wal_max_bytes: int = ...,
         wal_max_ops: int = ...,
         auto_compact_tombstone_ratio: float | None = None,
+        sparse_scale: int | None = None,
     ) -> VerifiedStore:
         """Load a persisted store from `dir_path`, replaying its WAL."""
     @staticmethod
@@ -352,6 +375,7 @@ class VerifiedStore:
         wal_max_bytes: int = ...,
         wal_max_ops: int = ...,
         auto_compact_tombstone_ratio: float | None = None,
+        sparse_scale: int | None = None,
     ) -> VerifiedStore:
         """Open the store at `dir_path` if it exists, otherwise create it."""
     def upsert(
@@ -360,8 +384,12 @@ class VerifiedStore:
         payloads: Sequence[Mapping[str, object] | None] | None = None,
         ids: Sequence[str | None] | None = None,
         doc_ids: Sequence[str | None] | None = None,
+        sparse: Sequence[SparseInput | None] | None = None,
     ) -> list[str]:
-        """Insert or replace records; returns the record ids (generated when not given)."""
+        """Insert or replace records; returns the record ids (generated when not given).
+
+        ``sparse`` optionally gives each record a sparse part (see ``search_sparse``).
+        """
     def upsert_exact(
         self,
         codes: NDArray[np.int16],
@@ -369,11 +397,13 @@ class VerifiedStore:
         ids: Sequence[str],
         payloads: Sequence[Mapping[str, object] | None] | None = None,
         doc_ids: Sequence[str | None] | None = None,
+        sparse: Sequence[SparseInput | None] | None = None,
     ) -> list[str]:
         """Insert or replace records from exact INT16 codes + Q20.20 norms (as exported by
         ``list_page(with_vectors=True)``); the round trip is bit-identical, scores included.
 
         Codes must lie in ``[-S_REF, S_REF]`` and ``norms_q20`` below ``2**40`` (``‖x‖ < 2**20``).
+        ``sparse`` rows are the stored integer weights (``list_page``'s ``sparse``), never rescaled.
         """
     def update(
         self,
@@ -465,6 +495,23 @@ class VerifiedStore:
         """Map of indexed field name to index kind."""
     def count(self, filter_json: str | None = None) -> int:
         """Count records, optionally restricted by a JSON filter."""
+    @property
+    def sparse_scale(self) -> int | None:
+        """Float → integer sparse weight scale, fixed per collection once persisted."""
+    def search_sparse(
+        self,
+        indices: Sequence[int],
+        weights: Sequence[float],
+        k: int = 10,
+        filter_json: str | None = None,
+        allowed_ids: Sequence[str] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+    ) -> tuple[list[SparseHit], SparseStats]:
+        """Exact sparse top-k by integer dot product; only records scoring > 0 are returned,
+        ordered by (score desc, insertion slot asc). Equal to brute force (block-max pruning
+        is lossless)."""
+    def get_sparse(self, id: str) -> SparseRow | None:
+        """The stored sparse part of a visible record, or ``None``."""
     def state_hash(self, now_ms: int | None = None) -> bytes:
         """32-byte BLAKE3 fingerprint of the logical live state.
 

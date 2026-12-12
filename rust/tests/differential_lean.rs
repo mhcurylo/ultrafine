@@ -271,6 +271,7 @@ fn differential_rust_vs_lean_post_tombstone_store() {
             doc_id: None,
             vector: docs[i * 384..(i + 1) * 384].to_vec(),
             payload: serde_json::json!({"i": i}),
+            sparse: None,
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -406,6 +407,7 @@ fn run_rust_wal_steps(docs: &[f32], dir: &std::path::Path, steps: &[DiffWalStep]
                         doc_id: None,
                         vector: docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec(),
                         payload: serde_json::json!({ "vidx": vidx, "ptag": ptag }),
+                        sparse: None,
                     }])
                     .unwrap();
             }
@@ -502,6 +504,7 @@ fn differential_rust_vs_lean_wal_replay_and_search_parity() {
             doc_id: None,
             vector: docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec(),
             payload: serde_json::json!({ "vidx": vidx, "ptag": ptag }),
+            sparse: None,
         })
         .collect();
     oracle_store.upsert(oracle_recs).unwrap();

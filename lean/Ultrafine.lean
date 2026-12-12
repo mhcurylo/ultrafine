@@ -11,4 +11,5 @@ import Ultrafine.ShiftEnclosure
 import Ultrafine.MetricGuardrail
 import Ultrafine.VerticalGuardrail
 import Ultrafine.WalModel
+import Ultrafine.SparseGuardrail
 import Ultrafine.AxiomCheck

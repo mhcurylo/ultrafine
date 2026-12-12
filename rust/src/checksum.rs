@@ -26,11 +26,12 @@ pub const CHECKSUMS_FILE: &str = "checksums.bin";
 /// Checksummed block size in bytes.
 pub const BLOCK_BYTES: usize = 64 * 1024;
 /// Generation files covered by the sidecar, in scrub order (absent files are skipped).
-pub const COVERED_FILES: [&str; 4] = [
+pub const COVERED_FILES: [&str; 5] = [
     "store_state.json",
     "index.ufv",
     "exact_i16.bin",
     "payloads.bin",
+    "sparse.bin",
 ];
 
 const MAGIC: &[u8; 4] = b"UFC1";

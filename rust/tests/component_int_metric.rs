@@ -43,6 +43,7 @@ fn store_of(metric: Metric, docs: &[Vec<f32>]) -> VerifiedStore {
                 doc_id: None,
                 vector: v.clone(),
                 payload: json!({"g": i % 5}),
+                sparse: None,
             })
             .collect(),
     )
