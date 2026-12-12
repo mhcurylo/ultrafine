@@ -32,6 +32,10 @@ numpy = { version = "0.24", optional = true }
 # state_hash (16a): pinned, the golden hash depends on BLAKE3 output only, but keep it fixed.
 blake3 = "=1.8.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# madvise(MADV_HUGEPAGE) on the in-RAM code arrays (already in the lock via memmap2).
+libc = "0.2"
+
 [dev-dependencies]
 # Enables `test-nosync` for this crate's own tests / benches only (never in release builds).
 ultrafine-vec = { path = ".", features = ["test-nosync"] }

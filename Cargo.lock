@@ -3200,6 +3200,7 @@ dependencies = [
  "blake3",
  "crc32fast",
  "divan",
+ "libc",
  "memmap2",
  "numpy",
  "proptest",

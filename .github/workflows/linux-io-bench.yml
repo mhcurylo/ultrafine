@@ -37,7 +37,7 @@ jobs:
             echo "### ${{ matrix.arch }}: $(lscpu | grep 'Model name' | sed 's/.*: *//'), THP default: $(cat $THP)"
             echo '```text'
             $B $D 1000000 768 5 warm >/dev/null   # build the index once
-            for mode in never always never always; do
+            for mode in never madvise always never madvise always; do
               echo $mode | sudo tee $THP >/dev/null
               echo "THP=$mode  $($B $D 1000000 768 300 warm | tr '\n' ' ')"
             done
