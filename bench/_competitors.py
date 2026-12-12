@@ -17,8 +17,10 @@ Import after `_cores.cores_from_argv()`. Settings that matter and why:
 
 from __future__ import annotations
 
+import atexit
 import os
 import platform
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -57,11 +59,17 @@ def start_qdrant(storage_dir: Path, http_port: int, grpc_port: int, cores: int, 
 
     if not QDRANT_BIN.exists():
         raise FileNotFoundError(f"Qdrant binary not found at {QDRANT_BIN}")
+    for port in (http_port, grpc_port):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                # A leftover server would answer instead of ours, outside the core budget.
+                raise RuntimeError(f"port {port} already in use (stale Qdrant?)")
     env = qdrant_env(cores)
     env["QDRANT__STORAGE__STORAGE_PATH"] = str(storage_dir)
     env["QDRANT__SERVICE__HTTP_PORT"] = str(http_port)
     env["QDRANT__SERVICE__GRPC_PORT"] = str(grpc_port)
     proc = subprocess.Popen([str(QDRANT_BIN)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    atexit.register(lambda: proc.poll() is None and proc.kill())  # no orphan if the benchmark dies
     client = QdrantClient(
         host="127.0.0.1", port=http_port, grpc_port=grpc_port, prefer_grpc=prefer_grpc, timeout=180
     )

@@ -573,7 +573,7 @@ def run_dataset_suite(
                 collection_name=col_name,
                 vectors=D[start:end],
                 ids=list(range(start, end)),
-                parallel=4,
+                parallel=1,  # client worker processes would sit outside the core budget
             )
         wait_qdrant_green(qdrant_client, col_name)
         q_build = time.perf_counter() - t0

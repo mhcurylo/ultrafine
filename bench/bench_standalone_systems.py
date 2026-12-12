@@ -292,7 +292,7 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
     q_client.create_payload_index(col_name, "category", models.PayloadSchemaType.KEYWORD)
     for s in range(0, n_d, 2000):
         e = min(n_d, s + 2000)
-        q_client.upload_collection(col_name, vectors=D[s:e], payload=meta[s:e], ids=list(range(s, e)), parallel=4)
+        q_client.upload_collection(col_name, vectors=D[s:e], payload=meta[s:e], ids=list(range(s, e)), parallel=1)
     wait_qdrant_green(q_client, col_name)
 
     for lbl, sp in [
@@ -752,7 +752,7 @@ def bench_churn_compact(D_50k: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_clien
     q_client.create_collection(col, vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE))
     for s in range(0, n_d, 2500):
         e = min(n_d, s + 2500)
-        q_client.upload_collection(col, vectors=D_50k[s:e], ids=list(range(s, e)), parallel=4)
+        q_client.upload_collection(col, vectors=D_50k[s:e], ids=list(range(s, e)), parallel=1)
     wait_qdrant_green(q_client, col)
     q_del_lats = []
     for i in range(100):

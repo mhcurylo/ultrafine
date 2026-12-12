@@ -86,6 +86,11 @@ def cores_from_argv(default: int = 4) -> tuple[int, str]:
         n = int(sys.argv[i + 1])
         del sys.argv[i : i + 2]
     desc = pin_cores(n)
+    # A process already inside a budgeted tree (a `--cores` worker or a multiprocessing child that
+    # re-runs the script's top level) is sampled by the root's monitor: no second report.
+    if os.environ.get("ULTRAFINE_CORE_BUDGET"):
+        return n, desc
+    os.environ["ULTRAFINE_CORE_BUDGET"] = str(n)
     print(f"[cores] {desc}", file=sys.stderr, flush=True)
     start_monitor(n)
     return n, desc
