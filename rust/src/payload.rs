@@ -241,6 +241,40 @@ impl PayloadStore {
         }
     }
 
+    /// Re-read every on-disk base frame (length prefix, CRC32, JSON). Returns the number of
+    /// frames checked and up to `max_errors` messages (`(frames_checked, errors, total_errors)`).
+    /// In-memory stores and in-RAM deltas have nothing on disk to check.
+    #[must_use]
+    pub fn verify_disk_frames(&self, max_errors: usize) -> (usize, Vec<String>, usize) {
+        let Self::DiskBacked {
+            base_file,
+            base_spans,
+            ..
+        } = self
+        else {
+            return (0, Vec::new(), 0);
+        };
+        let mut checked = 0usize;
+        let mut errors = Vec::new();
+        let mut total_errors = 0usize;
+        for (slot, span) in base_spans.iter().enumerate() {
+            let Some(span) = *span else { continue };
+            checked += 1;
+            let outcome = read_raw_frame(base_file, span).and_then(|bytes| {
+                serde_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+                    .map(|_| ())
+                    .map_err(|e| UltrafineError::CorruptIndex(format!("corrupt JSON: {e}")))
+            });
+            if let Err(e) = outcome {
+                total_errors += 1;
+                if errors.len() < max_errors {
+                    errors.push(format!("slot {slot}: {e}"));
+                }
+            }
+        }
+        (checked, errors, total_errors)
+    }
+
     /// Stream payloads for `slots_to_write` (`None` = tombstone) into `out_path` atomically,
     /// copying untouched disk frames raw without JSON re-parse/re-serialize.
     pub fn write_generation(

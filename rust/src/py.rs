@@ -20,8 +20,8 @@ use crate::error::UltrafineError;
 use crate::filter::FilterExpr;
 use crate::meta_index::FieldIndexType;
 use crate::store::{
-    Metric, SearchOptions, StoreSearchHit, UpsertRecord, UpsertRecordF64,
-    VerifiedStore as RustStore,
+    CheckStatus, Metric, SearchOptions, StoreSearchHit, UpsertRecord, UpsertRecordF64,
+    VerifiedStore as RustStore, VerifyReport,
 };
 use crate::wal::{FsyncPolicy, StoreConfig, DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 
@@ -133,6 +133,34 @@ trait AllowThreadsChecked {
     where
         F: FnOnce() -> T + Send,
         T: Send;
+}
+
+fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResult<PyObject> {
+    let d = PyDict::new(py);
+    d.set_item("ok", rep.is_ok())?;
+    d.set_item("format_version", rep.format_version)?;
+    d.set_item("gen_id", rep.gen_id)?;
+    d.set_item("payload_frames_checked", rep.payload_frames_checked)?;
+    d.set_item("wal_frames", rep.wal_frames)?;
+    d.set_item("wal_torn_tail", rep.wal_torn_tail)?;
+    let checks = PyList::empty(py);
+    for c in &rep.checks {
+        let cd = PyDict::new(py);
+        cd.set_item("file", &c.file)?;
+        cd.set_item(
+            "status",
+            match c.status {
+                CheckStatus::Ok => "ok",
+                CheckStatus::Corrupt => "corrupt",
+                CheckStatus::Missing => "missing",
+                CheckStatus::Unchecked => "unchecked",
+            },
+        )?;
+        cd.set_item("detail", &c.detail)?;
+        checks.append(cd)?;
+    }
+    d.set_item("checks", checks)?;
+    Ok(d.into_any().unbind())
 }
 
 fn panic_to_error(payload: Box<dyn std::any::Any + Send>) -> UltrafineError {
@@ -994,7 +1022,9 @@ impl PyVerifiedStore {
     }
 
     fn get(&self, py: Python<'_>, id: String) -> PyResult<Option<PyObject>> {
-        let rec = py.allow_threads_infallible(|| self.inner.get(&id))?;
+        let rec = py
+            .allow_threads_checked(|| self.inner.try_get(&id))
+            .map_err(to_py_err)?;
         match rec {
             Some(r) => {
                 let d = PyDict::new(py);
@@ -1008,7 +1038,9 @@ impl PyVerifiedStore {
     }
 
     fn get_many(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<Vec<PyObject>> {
-        let recs = py.allow_threads_infallible(|| self.inner.get_many(&ids))?;
+        let recs = py
+            .allow_threads_checked(|| self.inner.try_get_many(&ids))
+            .map_err(to_py_err)?;
         let mut out = Vec::with_capacity(recs.len());
         for r in recs {
             let d = PyDict::new(py);
@@ -1028,7 +1060,9 @@ impl PyVerifiedStore {
         limit: Option<usize>,
     ) -> PyResult<Vec<PyObject>> {
         let filter = parse_filter_opt(filter_json.as_deref())?;
-        let recs = py.allow_threads_infallible(|| self.inner.list(filter.as_ref(), limit))?;
+        let recs = py
+            .allow_threads_checked(|| self.inner.try_list(filter.as_ref(), limit))
+            .map_err(to_py_err)?;
         let mut out = Vec::with_capacity(recs.len());
         for r in recs {
             let d = PyDict::new(py);
@@ -1243,6 +1277,21 @@ impl PyVerifiedStore {
         d.set_item("total_pruned", st.total_pruned)?;
         d.set_item("overall_pruning_ratio", st.overall_pruning_ratio)?;
         Ok(d.into_any().unbind())
+    }
+
+    fn verify(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let rep = py
+            .allow_threads_checked(|| self.inner.verify())
+            .map_err(to_py_err)?;
+        verify_report_to_py(py, &rep)
+    }
+
+    #[staticmethod]
+    fn verify_dir(py: Python<'_>, dir_path: String) -> PyResult<PyObject> {
+        let rep = py
+            .allow_threads_checked(|| RustStore::verify_dir(&dir_path))
+            .map_err(to_py_err)?;
+        verify_report_to_py(py, &rep)
     }
 
     fn checkpoint(&self, py: Python<'_>) -> PyResult<()> {

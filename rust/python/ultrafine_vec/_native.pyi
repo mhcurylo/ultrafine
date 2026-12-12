@@ -95,6 +95,24 @@ class StoreStats(TypedDict):
     total_pruned: int
     overall_pruning_ratio: float
 
+CheckStatus = Literal["ok", "corrupt", "missing", "unchecked"]
+
+class FileCheck(TypedDict):
+    file: str
+    """Path relative to the store directory, e.g. ``gen_000002/payloads.bin``."""
+    status: CheckStatus
+    detail: str
+
+class VerifyReport(TypedDict):
+    ok: bool
+    """``True`` when no check is ``"corrupt"`` or ``"missing"``."""
+    format_version: int | None
+    gen_id: int | None
+    payload_frames_checked: int
+    wal_frames: int
+    wal_torn_tail: bool
+    checks: list[FileCheck]
+
 class SearchCertificate:
     """Immutable proof-carrying record describing how a Top-k result was certified."""
 
@@ -345,6 +363,20 @@ class VerifiedStore:
         """Count records, optionally restricted by a JSON filter."""
     def stats(self) -> StoreStats:
         """Detailed storage and query statistics."""
+    def verify(self) -> VerifyReport:
+        """Read-only integrity scan of this store's directory.
+
+        Re-checks every ``payloads.bin`` frame (CRC32 + JSON), every WAL frame (CRC32,
+        sequence, decoding) and the ``index.ufv`` / ``exact_i16.bin`` header and layout
+        sizes (vector data itself carries no checksum yet). Damage is reported, not raised.
+        Only flushed WAL frames are seen. Raises ``UltrafineValueError`` for in-memory stores.
+        """
+    @staticmethod
+    def verify_dir(dir_path: str) -> VerifyReport:
+        """Like ``verify()`` without opening the store (works on stores too damaged to open).
+
+        Takes a shared lock, so raises ``StoreLockedError`` while a writer is open.
+        """
     def checkpoint(self) -> None:
         """Write a checkpoint and truncate the WAL."""
     def flush(self) -> None:

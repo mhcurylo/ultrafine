@@ -175,6 +175,251 @@ pub struct StoreStats {
     pub overall_pruning_ratio: f64,
 }
 
+/// Outcome of one on-disk check in a [`VerifyReport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    /// Checked and intact.
+    Ok,
+    /// Checked and found damaged (checksum, framing, structure or JSON).
+    Corrupt,
+    /// A file the store needs is absent.
+    Missing,
+    /// Not checked (nothing persisted yet, or an earlier failure made it impossible).
+    Unchecked,
+}
+
+/// One file-level result of [`VerifiedStore::verify`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCheck {
+    /// Path relative to the store directory (e.g. `gen_000002/payloads.bin`).
+    pub file: String,
+    pub status: CheckStatus,
+    /// Human-readable detail: what was checked, or the first errors found.
+    pub detail: String,
+}
+
+/// Offline integrity report over a store directory (see [`VerifiedStore::verify`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyReport {
+    /// Manifest `format_version` (`None` for legacy root layouts or an unreadable manifest).
+    pub format_version: Option<u32>,
+    /// Active generation (`None` for legacy root layouts or an unreadable manifest).
+    pub gen_id: Option<u64>,
+    pub checks: Vec<FileCheck>,
+    /// Payload frames whose length, CRC32 and JSON were re-checked.
+    pub payload_frames_checked: usize,
+    /// Intact WAL frames after the checkpoint.
+    pub wal_frames: usize,
+    /// The WAL ends in a torn frame (a crash artifact; truncated on the next writable open).
+    pub wal_torn_tail: bool,
+}
+
+impl VerifyReport {
+    /// `true` when no check reported [`CheckStatus::Corrupt`] or [`CheckStatus::Missing`].
+    #[must_use]
+    pub fn is_ok(&self) -> bool {
+        self.checks
+            .iter()
+            .all(|c| matches!(c.status, CheckStatus::Ok | CheckStatus::Unchecked))
+    }
+}
+
+/// Error messages kept per file in a [`VerifyReport`] (the total count is always reported).
+const VERIFY_MAX_ERRORS: usize = 8;
+
+fn check_from_err(file: String, err: &UltrafineError) -> FileCheck {
+    let status = match err {
+        UltrafineError::Io(e) if e.kind() == io::ErrorKind::NotFound => CheckStatus::Missing,
+        _ => CheckStatus::Corrupt,
+    };
+    FileCheck {
+        file,
+        status,
+        detail: err.to_string(),
+    }
+}
+
+/// Read-only integrity scan of a store directory. Never writes, never repairs, and keeps
+/// going past failures so every damaged file is reported. The caller provides exclusion
+/// against concurrent checkpoints (a shared `.lock` or the store's own read guard).
+fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
+    if !dir.is_dir() {
+        return Err(UltrafineError::Io(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("store directory '{}' does not exist", dir.display()),
+        )));
+    }
+    let mut report = VerifyReport {
+        format_version: None,
+        gen_id: None,
+        checks: Vec::new(),
+        payload_frames_checked: 0,
+        wal_frames: 0,
+        wal_torn_tail: false,
+    };
+
+    let has_manifest = dir.join("manifest.json").exists();
+    let (state_dir, prefix, manifest) = if has_manifest {
+        match read_manifest(dir) {
+            Ok(m) => {
+                report.format_version = Some(m.format_version);
+                report.gen_id = Some(m.gen_id);
+                report.checks.push(FileCheck {
+                    file: "manifest.json".to_string(),
+                    status: CheckStatus::Ok,
+                    detail: format!(
+                        "format_version {}, gen {}, last_seq {}",
+                        m.format_version, m.gen_id, m.last_seq
+                    ),
+                });
+                let gen = gen_dir_name(m.gen_id);
+                (dir.join(&gen), format!("{gen}/"), Some(m))
+            }
+            Err(e) => {
+                report
+                    .checks
+                    .push(check_from_err("manifest.json".to_string(), &e));
+                return Ok(report);
+            }
+        }
+    } else if dir.join("store_state.json").exists() {
+        (dir.to_path_buf(), String::new(), None)
+    } else {
+        report.checks.push(FileCheck {
+            file: "manifest.json".to_string(),
+            status: CheckStatus::Unchecked,
+            detail: "nothing persisted yet".to_string(),
+        });
+        return Ok(report);
+    };
+
+    let unchecked = |file: &str, why: &str| FileCheck {
+        file: format!("{prefix}{file}"),
+        status: CheckStatus::Unchecked,
+        detail: why.to_string(),
+    };
+
+    match read_store_state(&state_dir) {
+        Err(e) => {
+            report
+                .checks
+                .push(check_from_err(format!("{prefix}store_state.json"), &e));
+            let why = "store_state.json unreadable";
+            report.checks.push(unchecked("payloads.bin", why));
+            report.checks.push(unchecked("index.ufv", why));
+        }
+        Ok(state) => {
+            let n_slots = state.slot_to_id.len();
+            let live = state.tombstones.iter().filter(|t| !**t).count();
+            report.checks.push(FileCheck {
+                file: format!("{prefix}store_state.json"),
+                status: CheckStatus::Ok,
+                detail: format!("{n_slots} slots, {live} live"),
+            });
+
+            // Payload log: every frame's length prefix, CRC32 and JSON.
+            let payload_file = format!("{prefix}payloads.bin");
+            match state.payload_spans {
+                None => report.checks.push(FileCheck {
+                    file: format!("{prefix}store_state.json#payloads"),
+                    status: CheckStatus::Ok,
+                    detail: "payloads inline in store_state.json (legacy)".to_string(),
+                }),
+                Some(spans) => {
+                    match PayloadStore::open_disk(&state_dir.join("payloads.bin"), spans) {
+                        Err(e) => report.checks.push(check_from_err(payload_file, &e)),
+                        Ok(store) => {
+                            let (checked, errors, total) =
+                                store.verify_disk_frames(VERIFY_MAX_ERRORS);
+                            report.payload_frames_checked = checked;
+                            report.checks.push(if total == 0 {
+                                FileCheck {
+                                    file: payload_file,
+                                    status: CheckStatus::Ok,
+                                    detail: format!("{checked} frames, CRC32 + JSON verified"),
+                                }
+                            } else {
+                                FileCheck {
+                                    file: payload_file,
+                                    status: CheckStatus::Corrupt,
+                                    detail: format!(
+                                        "{total} of {checked} frames corrupt: {}",
+                                        errors.join("; ")
+                                    ),
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Vector index: header, layout sizes and slot count (UFV3 carries no checksum).
+            let index_file = format!("{prefix}index.ufv");
+            if state.dim.is_some() && state_dir.join("index.ufv").exists() {
+                match VerifiedIndex::load(&state_dir, true) {
+                    Err(e) => report.checks.push(check_from_err(index_file, &e)),
+                    Ok(idx) if idx.len() != n_slots => report.checks.push(FileCheck {
+                        file: index_file,
+                        status: CheckStatus::Corrupt,
+                        detail: format!(
+                            "index has {} docs, store_state.json has {n_slots} slots",
+                            idx.len()
+                        ),
+                    }),
+                    Ok(idx) => report.checks.push(FileCheck {
+                        file: index_file,
+                        status: CheckStatus::Ok,
+                        detail: format!(
+                            "{} docs; header and layout sizes verified (vector data has no checksum)",
+                            idx.len()
+                        ),
+                    }),
+                }
+            } else if n_slots > 0 {
+                report.checks.push(FileCheck {
+                    file: index_file,
+                    status: CheckStatus::Missing,
+                    detail: format!("store_state.json has {n_slots} slots but no index.ufv"),
+                });
+            }
+        }
+    }
+
+    // WAL tail: header, every frame's CRC32, sequence monotonicity and op decoding.
+    if let Some(m) = manifest {
+        let wal_path = dir.join(&m.wal_file);
+        match replay_wal_with(&wal_path, m.gen_id, m.last_seq, false) {
+            Ok(r) => {
+                report.wal_frames = r.ops.len();
+                report.wal_torn_tail = r.truncated_tail;
+                report.checks.push(FileCheck {
+                    file: m.wal_file.clone(),
+                    status: CheckStatus::Ok,
+                    detail: if r.truncated_tail {
+                        format!(
+                            "{} frames, last_seq {}; torn tail (truncated on next writable open)",
+                            r.ops.len(),
+                            r.last_seq
+                        )
+                    } else {
+                        format!("{} frames, last_seq {}", r.ops.len(), r.last_seq)
+                    },
+                });
+            }
+            Err(UltrafineError::CorruptWal(msg)) if !wal_path.exists() => {
+                report.checks.push(FileCheck {
+                    file: m.wal_file.clone(),
+                    status: CheckStatus::Missing,
+                    detail: msg,
+                });
+            }
+            Err(e) => report.checks.push(check_from_err(m.wal_file.clone(), &e)),
+        }
+    }
+    Ok(report)
+}
+
 #[derive(Default)]
 struct SearchTelemetry {
     total_queries: AtomicU64,
@@ -1281,37 +1526,48 @@ fn write_store_state_json(
     Ok(())
 }
 
-fn load_state_and_index(
-    state_dir: &Path,
-    use_mmap: bool,
-) -> Result<(PersistedStoreState, Option<VerifiedIndex>, PayloadStore)> {
+/// Read one payload; `strict == false` maps a corrupt frame to `null` (legacy lenient reads).
+fn read_payload(payloads: &PayloadStore, slot: usize, strict: bool) -> Result<Value> {
+    match payloads.read_value(slot) {
+        Ok(v) => Ok(v),
+        Err(e) if strict => Err(e),
+        Err(_) => Ok(Value::Null),
+    }
+}
+
+/// Parse `store_state.json` and check that its per-slot arrays agree in length.
+fn read_store_state(state_dir: &Path) -> Result<PersistedStoreState> {
     let state_file = File::open(state_dir.join("store_state.json"))?;
     let state: PersistedStoreState = serde_json::from_reader(BufReader::new(state_file))
         .map_err(|e| UltrafineError::CorruptIndex(format!("corrupt store_state.json: {e}")))?;
 
     let n_slots = state.slot_to_id.len();
+    let payloads_len_ok = match state.payload_spans {
+        Some(ref spans) => spans.len() == n_slots,
+        None => state.payloads.len() == n_slots,
+    };
     if state.slot_to_doc_id.len() != n_slots
         || state.doc_norms.len() != n_slots
         || state.tombstones.len() != n_slots
+        || !payloads_len_ok
     {
         return Err(UltrafineError::CorruptIndex(
             "store_state.json array length mismatch".to_string(),
         ));
     }
+    Ok(state)
+}
+
+fn load_state_and_index(
+    state_dir: &Path,
+    use_mmap: bool,
+) -> Result<(PersistedStoreState, Option<VerifiedIndex>, PayloadStore)> {
+    let state = read_store_state(state_dir)?;
+    let n_slots = state.slot_to_id.len();
 
     let payloads = if let Some(ref spans) = state.payload_spans {
-        if spans.len() != n_slots {
-            return Err(UltrafineError::CorruptIndex(
-                "store_state.json array length mismatch".to_string(),
-            ));
-        }
         PayloadStore::open_disk(&state_dir.join("payloads.bin"), spans.clone())?
     } else {
-        if state.payloads.len() != n_slots {
-            return Err(UltrafineError::CorruptIndex(
-                "store_state.json array length mismatch".to_string(),
-            ));
-        }
         let vals: Vec<Option<Value>> = state
             .payloads
             .iter()
@@ -2137,20 +2393,34 @@ impl VerifiedStore {
         }))
     }
 
-    /// Fetch one record by ID (`None` if missing or deleted).
+    /// Fetch one record by ID (`None` if missing or deleted). A corrupt on-disk payload also
+    /// yields `None`; use [`Self::try_get`] to surface it.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<StoredRecord> {
         self.try_get(id).ok().flatten()
     }
 
     /// Fetch multiple records by ID (silent on missing IDs, preserves found input order).
+    ///
+    /// A payload that fails its on-disk CRC32/JSON check is returned as `null`; use
+    /// [`Self::try_get_many`] to surface the corruption instead.
     #[must_use]
     pub fn get_many(&self, ids: &[String]) -> Vec<StoredRecord> {
+        self.get_many_impl(ids, false)
+            .expect("lenient get_many never fails")
+    }
+
+    /// Like [`Self::get_many`], but a corrupt on-disk payload is an error, not `null`.
+    pub fn try_get_many(&self, ids: &[String]) -> Result<Vec<StoredRecord>> {
+        self.get_many_impl(ids, true)
+    }
+
+    fn get_many_impl(&self, ids: &[String], strict: bool) -> Result<Vec<StoredRecord>> {
         let guard = self.inner.read().expect("store lock poisoned");
         let mut out = Vec::new();
         for id in ids {
             if let Some(&slot) = guard.id_to_slot.get(id) {
-                let payload = guard.payloads.read_value(slot).unwrap_or(Value::Null);
+                let payload = read_payload(&guard.payloads, slot, strict)?;
                 out.push(StoredRecord {
                     id: id.clone(),
                     doc_id: guard.slot_to_doc_id[slot].clone(),
@@ -2158,23 +2428,45 @@ impl VerifiedStore {
                 });
             }
         }
-        out
+        Ok(out)
     }
 
     /// List live records matching optional `filter`, capped at optional `limit`.
+    ///
+    /// A payload that fails its on-disk CRC32/JSON check is returned as `null` (and can then
+    /// fail to match a filter); use [`Self::try_list`] to surface the corruption instead.
     #[must_use]
     pub fn list(&self, filter: Option<&FilterExpr>, limit: Option<usize>) -> Vec<StoredRecord> {
+        self.list_impl(filter, limit, false)
+            .expect("lenient list never fails")
+    }
+
+    /// Like [`Self::list`], but a corrupt on-disk payload is an error, not `null`.
+    pub fn try_list(
+        &self,
+        filter: Option<&FilterExpr>,
+        limit: Option<usize>,
+    ) -> Result<Vec<StoredRecord>> {
+        self.list_impl(filter, limit, true)
+    }
+
+    fn list_impl(
+        &self,
+        filter: Option<&FilterExpr>,
+        limit: Option<usize>,
+        strict: bool,
+    ) -> Result<Vec<StoredRecord>> {
         let guard = self.inner.read().expect("store lock poisoned");
         let mut out = Vec::new();
         let cap = limit.unwrap_or(usize::MAX);
         if cap == 0 {
-            return out;
+            return Ok(out);
         }
         if let Some(f) = filter {
             let plan = guard.meta_index.evaluate(f);
             for slot_u32 in &plan.definite | &plan.uncertain {
                 let slot = slot_u32 as usize;
-                let payload = guard.payloads.read_value(slot).unwrap_or(Value::Null);
+                let payload = read_payload(&guard.payloads, slot, strict)?;
                 if !plan.definite.contains(slot_u32) && !f.matches(&payload) {
                     continue;
                 }
@@ -2189,7 +2481,7 @@ impl VerifiedStore {
             }
         } else {
             for slot in guard.meta_index.live_slots_vec() {
-                let payload = guard.payloads.read_value(slot).unwrap_or(Value::Null);
+                let payload = read_payload(&guard.payloads, slot, strict)?;
                 out.push(StoredRecord {
                     id: guard.slot_to_id[slot].clone().unwrap_or_default(),
                     doc_id: guard.slot_to_doc_id[slot].clone(),
@@ -2200,7 +2492,7 @@ impl VerifiedStore {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// Count live records, optionally matching `filter` (zero disk payload reads when covered by
@@ -2409,6 +2701,40 @@ impl VerifiedStore {
             tombstones: guard.tombstones.len().saturating_sub(guard.live_count),
             is_mmap: guard.index.as_ref().is_some_and(|i| i.is_mmap_backed()),
         }
+    }
+
+    /// Offline integrity scan of this store's persisted directory: manifest, `store_state.json`,
+    /// every `payloads.bin` frame (length, CRC32, JSON), `index.ufv` / `exact_i16.bin` header
+    /// and layout sizes, and every WAL frame (CRC32, sequence, op decoding). Read-only: nothing
+    /// is repaired. Holds the store's read lock for the duration, so writers wait.
+    ///
+    /// Only what is on disk is checked: WAL frames still buffered under
+    /// [`FsyncPolicy::Batched`](crate::FsyncPolicy) / `None` are not seen until [`Self::flush`].
+    ///
+    /// # Errors
+    /// [`UltrafineError::InvalidParameter`] for an in-memory store; I/O errors reaching the
+    /// directory. Damage is reported in the [`VerifyReport`], not as an error.
+    pub fn verify(&self) -> Result<VerifyReport> {
+        let guard = self.inner.read().expect("store lock poisoned");
+        let Some(dir) = guard.persist_dir.clone() else {
+            return Err(UltrafineError::InvalidParameter(
+                "verify() requires a persisted store".to_string(),
+            ));
+        };
+        verify_dir_unlocked(&dir)
+    }
+
+    /// [`Self::verify`] a store directory without opening it, under a shared `.lock` (fails
+    /// with [`UltrafineError::StoreLocked`] while a writer holds it). Works on stores too
+    /// damaged to open.
+    pub fn verify_dir(dir: impl AsRef<Path>) -> Result<VerifyReport> {
+        let dir = dir.as_ref();
+        let _lock = if dir.is_dir() {
+            DirLock::acquire_shared(dir)?
+        } else {
+            None
+        };
+        verify_dir_unlocked(dir)
     }
 
     /// Detailed runtime observability metrics, storage sizes, and cumulative search telemetry.

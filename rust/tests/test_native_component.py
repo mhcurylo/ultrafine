@@ -536,3 +536,38 @@ def test_store_repr_reflects_state(tmp_path: Path) -> None:
         assert "count=5" in text and "mmap=True" in text
         assert text.endswith(", read_only=True)")
     assert repr(reader).endswith(", read_only=True, closed=True)")
+
+
+def test_store_verify_reports_and_strict_reads_raise(tmp_path: Path) -> None:
+    with pytest.raises(UltrafineValueError):
+        VerifiedStore(dim=8).verify()
+
+    store_dir = tmp_path / "verify_store"
+    vecs = np.random.default_rng(4).standard_normal((4, 8)).astype(np.float32)
+    with VerifiedStore.open_or_create("kb", str(store_dir), dim=8) as store:
+        store.upsert(vecs, ids=["a", "b", "c", "d"], payloads=[{"i": i} for i in range(4)])
+        store.checkpoint()
+        report = store.verify()
+        assert report["ok"] and report["payload_frames_checked"] == 4
+        with pytest.raises(StoreLockedError):
+            VerifiedStore.verify_dir(str(store_dir))
+
+    report = VerifiedStore.verify_dir(str(store_dir))
+    assert report["ok"] and report["gen_id"] is not None and report["wal_frames"] == 0
+    assert {c["status"] for c in report["checks"]} == {"ok"}
+
+    payloads = store_dir / f"gen_{report['gen_id']:06d}" / "payloads.bin"
+    raw = bytearray(payloads.read_bytes())
+    raw[-6] ^= 0x5A
+    payloads.write_bytes(bytes(raw))
+
+    bad = VerifiedStore.verify_dir(str(store_dir))
+    assert not bad["ok"]
+    [pcheck] = [c for c in bad["checks"] if c["file"].endswith("payloads.bin")]
+    assert pcheck["status"] == "corrupt" and "1 of 4 frames corrupt" in pcheck["detail"]
+
+    with VerifiedStore.load(str(store_dir), mmap=False) as reopened:
+        with pytest.raises(CorruptIndexError):
+            reopened.list()
+        with pytest.raises(CorruptIndexError):
+            reopened.get_many(["a", "b", "c", "d"])
