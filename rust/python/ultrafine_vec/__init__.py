@@ -19,6 +19,8 @@ from ._native import (
     UltrafineValueError,
     VerifiedIndex,
     VerifiedStore,
+    fsync_enabled,
+    set_fsync_enabled,
 )
 from .rag import RetrievedDocument, UltrafineRAGStore
 
@@ -34,6 +36,8 @@ __all__ = [
     "SearchCertificate",
     "VerifiedIndex",
     "VerifiedStore",
+    "fsync_enabled",
+    "set_fsync_enabled",
     "UltrafineError",
     "UltrafineValueError",
     "UltrafineIndexError",

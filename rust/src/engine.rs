@@ -1287,7 +1287,7 @@ impl VerifiedIndex {
                 .write(true)
                 .truncate(true)
                 .open(exact_path)?;
-            file.sync_all()?;
+            crate::durable::sync_all(&file)?;
             return Self::empty(logical_dim);
         }
 
@@ -1369,7 +1369,7 @@ impl VerifiedIndex {
             offset += count;
         }
         writer.flush()?;
-        writer.into_inner().expect("flushed BufWriter").sync_all()?;
+        crate::durable::sync_all(&writer.into_inner().expect("flushed BufWriter"))?;
 
         let ro_file = File::open(exact_path)?;
         // SAFETY: file is read-only and owned by this index for its lifetime.
@@ -1528,7 +1528,7 @@ impl VerifiedIndex {
                     }
                 }
                 ew.flush()?;
-                ew.into_inner().expect("flushed BufWriter").sync_all()?;
+                crate::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;
             }
             fs::rename(&exact_tmp, &exact_path)?;
         }
@@ -1648,7 +1648,7 @@ impl VerifiedIndex {
                 ew.write_all(&row_bytes)?;
             }
             ew.flush()?;
-            ew.into_inner().expect("flushed BufWriter").sync_all()?;
+            crate::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;
         }
         fs::rename(&exact_tmp, &exact_path)?;
 
@@ -3325,7 +3325,7 @@ fn write_ufv3_file(
             w.write_all(&buf)?;
         }
         w.flush()?;
-        w.into_inner().expect("flushed BufWriter").sync_all()?;
+        crate::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
     fs::rename(&ufv_tmp, ufv_path)?;
     Ok(())

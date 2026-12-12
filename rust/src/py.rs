@@ -1733,6 +1733,18 @@ impl PyVerifiedStore {
     }
 }
 
+/// Enable (default) or disable every fsync / fdatasync barrier, process-wide.
+#[pyfunction]
+fn set_fsync_enabled(enabled: bool) {
+    crate::durable::set_fsync_enabled(enabled);
+}
+
+/// Whether durability barriers are currently issued.
+#[pyfunction]
+fn fsync_enabled() -> bool {
+    crate::durable::fsync_enabled()
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -1748,5 +1760,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySearchCertificate>()?;
     m.add("BLOCK_SIZE", BLOCK_SIZE)?;
     m.add("S_REF", S_REF)?;
+    m.add_function(wrap_pyfunction!(set_fsync_enabled, m)?)?;
+    m.add_function(wrap_pyfunction!(fsync_enabled, m)?)?;
     Ok(())
 }

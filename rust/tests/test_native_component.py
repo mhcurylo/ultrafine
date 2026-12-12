@@ -27,6 +27,8 @@ from ultrafine_vec import (
     UltrafineValueError,
     VerifiedIndex,
     VerifiedStore,
+    fsync_enabled,
+    set_fsync_enabled,
 )
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -861,3 +863,23 @@ def test_store_state_hash(tmp_path: Path) -> None:
         b.delete(["r2"])
         assert b.state_hash(0) == a.state_hash(50)
         assert len(a.state_hash()) == 32
+
+
+def test_fsync_switch_round_trips_a_persistent_store(tmp_path: Path) -> None:
+    assert fsync_enabled()
+    set_fsync_enabled(False)
+    try:
+        assert not fsync_enabled()
+        s = VerifiedStore.open_or_create("f", str(tmp_path), dim=3)
+        s.upsert(np.array([[1.0, 0.0, 2.0], [0.0, 3.0, 1.0]], dtype=np.float32), ids=["a", "b"])
+        s.checkpoint()
+        s.upsert(np.array([[2.0, 2.0, 0.0]], dtype=np.float32), ids=["c"])
+        want = s.state_hash(0)
+        s.close()
+        r = VerifiedStore.open_or_create("f", str(tmp_path), dim=3)
+        assert r.state_hash(0) == want and r.count() == 3
+        r.close()
+    finally:
+        set_fsync_enabled(True)
+    assert fsync_enabled()
+

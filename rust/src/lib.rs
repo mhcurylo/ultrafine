@@ -27,6 +27,7 @@
 //! ```
 
 pub mod checksum;
+pub mod durable;
 pub mod engine;
 pub mod error;
 pub mod filter;
@@ -42,6 +43,7 @@ pub mod wal;
 #[cfg(feature = "python")]
 mod py;
 
+pub use durable::{fsync_enabled, set_fsync_enabled};
 pub use engine::{
     ceilsqrt_u64, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
     u_sq_bound, ExactStore, PassTimings, SearchCertificate, SearchResult, TopKPartition,

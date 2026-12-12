@@ -529,7 +529,7 @@ impl WalWriter {
             .truncate(true)
             .open(path)?;
         file.write_all(&wal_header(gen_id))?;
-        file.sync_all()?;
+        crate::durable::sync_all(&file)?;
         Ok(Self {
             file,
             policy,
@@ -596,12 +596,12 @@ impl WalWriter {
 
         match self.policy {
             FsyncPolicy::EveryOp => {
-                self.file.sync_data()?;
+                crate::durable::sync_data(&self.file)?;
                 self.ops_since_sync = 0;
             }
             FsyncPolicy::Batched { max_ops } => {
                 if self.ops_since_sync >= max_ops.max(1) {
-                    self.file.sync_data()?;
+                    crate::durable::sync_data(&self.file)?;
                     self.ops_since_sync = 0;
                 }
             }
@@ -612,7 +612,7 @@ impl WalWriter {
 
     /// Flush buffered WAL writes via `sync_data()`.
     pub fn flush(&mut self) -> Result<()> {
-        self.file.sync_data()?;
+        crate::durable::sync_data(&self.file)?;
         self.ops_since_sync = 0;
         Ok(())
     }
@@ -665,7 +665,7 @@ pub fn replay_wal_with(
                 use std::io::Seek;
                 file.seek(std::io::SeekFrom::Start(0))?;
                 file.write_all(&expected_hdr)?;
-                file.sync_data()?;
+                crate::durable::sync_data(&file)?;
             }
             return Ok(WalReplayResult {
                 ops: Vec::new(),
@@ -758,7 +758,7 @@ pub fn replay_wal_with(
 
 fn truncate_wal(file: &mut File, len: usize) -> Result<()> {
     file.set_len(len as u64)?;
-    file.sync_data()?;
+    crate::durable::sync_data(file)?;
     Ok(())
 }
 
@@ -766,7 +766,7 @@ fn truncate_wal(file: &mut File, len: usize) -> Result<()> {
 pub fn sync_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        File::open(dir)?.sync_all()?;
+        crate::durable::sync_all(&File::open(dir)?)?;
     }
     #[cfg(not(unix))]
     {
@@ -811,7 +811,7 @@ pub fn write_manifest_atomic(dir: &Path, manifest: &Manifest) -> Result<()> {
         // A serde_json error here can only come from the writer (I/O); keep it an I/O error.
         serde_json::to_writer(&mut w, manifest).map_err(std::io::Error::from)?;
         w.flush()?;
-        w.into_inner().expect("flushed BufWriter").sync_all()?;
+        crate::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
     fs::rename(&tmp_path, &dst_path)?;
     sync_dir(dir)?;

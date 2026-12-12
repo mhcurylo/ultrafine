@@ -574,3 +574,16 @@ class VerifiedStore:
                 if (cursor := page["next"]) is None:
                     break
         """
+
+def set_fsync_enabled(enabled: bool) -> None:
+    """Enable (default) or disable every fsync / fdatasync barrier, process-wide.
+
+    Disabled, nothing is synced: not WAL appends, checkpoints, index / payload / manifest
+    writes or directories (stronger than ``fsync_policy="none"``, which still syncs on
+    checkpoint). Files stay crash-consistent (checksums, atomic renames) but not crash-durable:
+    an OS crash or power loss can lose recent writes. For test suites and throwaway runs.
+    """
+
+def fsync_enabled() -> bool:
+    """Whether durability barriers are currently issued."""
+

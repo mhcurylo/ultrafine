@@ -1836,7 +1836,7 @@ fn write_store_state_json(
         // A serde_json error here can only come from the writer (I/O); keep it an I/O error.
         serde_json::to_writer(&mut w, &state).map_err(std::io::Error::from)?;
         w.flush()?;
-        w.into_inner().expect("flushed BufWriter").sync_all()?;
+        crate::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
     fs::rename(&tmp_path, &state_path)?;
     Ok(())
@@ -2572,7 +2572,7 @@ impl VerifiedStore {
             let to = dest_gen.join(entry.file_name());
             if fs::hard_link(entry.path(), &to).is_err() {
                 fs::copy(entry.path(), &to)?;
-                File::open(&to)?.sync_all()?;
+                crate::durable::sync_all(&File::open(&to)?)?;
             }
         }
         sync_dir(&dest_gen)?;
@@ -2586,7 +2586,7 @@ impl VerifiedStore {
                 "WAL shorter than its replayed prefix ({copied} < {wal_len} bytes)"
             )));
         }
-        out.sync_all()?;
+        crate::durable::sync_all(&out)?;
         drop(out);
 
         write_manifest_atomic(dest, &manifest)?;
