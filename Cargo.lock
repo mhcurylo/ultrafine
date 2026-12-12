@@ -3210,6 +3210,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "ultrafine-vec",
  "uuid",
 ]
 
