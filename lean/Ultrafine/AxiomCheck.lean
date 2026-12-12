@@ -10,6 +10,7 @@ import Ultrafine.TopKGuardrail
 import Ultrafine.VerticalGuardrail
 import Ultrafine.WalModel
 import Ultrafine.SparseGuardrail
+import Ultrafine.RrfOrder
 
 open Ultrafine
 
@@ -211,6 +212,20 @@ open Ultrafine
 #print axioms block_bound_sound
 #print axioms window_prune_sound
 #print axioms descending_prune_sound
+
+-- Roadmap 13: exact RRF order (`RrfOrder`)
+#print axioms nat_lt_of_mul_lt_mul_right
+#print axioms nat_mul_right_comm
+#print axioms before_irrefl
+#print axioms gt_trans
+#print axioms eqv_trans
+#print axioms gt_eqv_trans
+#print axioms eqv_gt_trans
+#print axioms before_trans
+#print axioms before_total
+#print axioms gt_scale_left
+#print axioms gt_scale_right
+#print axioms eqv_scale_left
 
 #eval decide (blurLt 4 2 3)             -- true
 #eval decide (blurOrder.indiff 4 3 4)   -- true

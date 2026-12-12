@@ -34,6 +34,7 @@ pub mod error;
 pub mod filter;
 pub mod meta_index;
 pub mod payload;
+pub mod rrf;
 pub mod simd;
 pub mod sparse;
 pub(crate) mod state_hash;
@@ -55,6 +56,7 @@ pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;
 pub use meta_index::FieldIndexType;
 pub use payload::PayloadSpan;
+pub use rrf::{rrf_fuse, FusedHit, RankedList};
 pub use sparse::{SparseSearchStats, SparseVector};
 pub use store::{
     CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, ListCursor, ListPage, Metric,

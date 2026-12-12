@@ -634,3 +634,24 @@ def set_fsync_enabled(enabled: bool) -> None:
 def fsync_enabled() -> bool:
     """Whether durability barriers are currently issued."""
 
+
+class FusedHit(TypedDict):
+    id: str
+    num: int
+    den: int
+    """The exact fused score is ``num / den`` (reduced); order and ties use the fraction."""
+    score: float
+    """``num / den`` as a float, for display only."""
+    ranks: list[int | None]
+    """1-based rank in each input list, ``None`` where absent."""
+
+def rrf_fuse(
+    lists: Sequence[Sequence[str]],
+    k: int = 60,
+    weights: Sequence[int] | None = None,
+    limit: int | None = None,
+) -> list[FusedHit]:
+    """Exact weighted Reciprocal Rank Fusion: ``sum_m w_m / (k + rank_m)`` over the lists
+    holding each id, compared by exact integer cross-multiplication, ties by id. The result is
+    independent of the order of ``lists``. Raises ``UltrafineValueError`` on a repeated id
+    within a list or inputs that could overflow the exact comparison (e.g. many long lists)."""

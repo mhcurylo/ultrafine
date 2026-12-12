@@ -125,6 +125,6 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
    - Hierarchical `INT4 → INT8 → INT16` cascade for wide-margin high-dim corpora (avoiding direct `INT4 → INT16` where `93.25%` pruning still triggers `6.7k–67k` `mmap` reads on tight margins).
 
 ### `v0.5.0+` — Retrieval & Platform Breadth
-- **Hybrid Lexical (BM25) + Dense Retrieval:** ✅ exact sparse vectors (`search_sparse`: integer `u16` weights with one persisted collection scale, block-max pruned, equal to brute force; Lean `SparseGuardrail`). Next: exact Reciprocal Rank Fusion (RRF) of sparse + dense lists (roadmap 13).
+- **Hybrid Lexical (BM25) + Dense Retrieval:** ✅ exact sparse vectors (`search_sparse`: integer `u16` weights with one persisted collection scale, block-max pruned, equal to brute force; Lean `SparseGuardrail`). ✅ exact weighted Reciprocal Rank Fusion (`rrf_fuse`: exact fractions, ties by id, list-order independent; Lean `RrfOrder`).
 - **End-to-End Linux `x86_64` Macro-Benchmarks:** Full `100k–1M` head-to-head runs vs. FAISS AVX-512, Qdrant, USearch, and `cwida/PDX` on Linux `x86_64` hardware.
 - **Reduced-Lock Group-Commit WAL Path:** Decouple slow `sync_data()` calls from `StoreInner`'s `RwLock` if high-concurrency multi-writer workloads hit lock contention.

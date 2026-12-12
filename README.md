@@ -105,7 +105,7 @@ We do not try to make embedding inference deterministic: GPU float math differs 
 ~~~python
 import json
 import numpy as np
-from ultrafine_vec import VerifiedIndex, VerifiedStore
+from ultrafine_vec import VerifiedIndex, VerifiedStore, rrf_fuse
 
 # Arbitrary dim >= 1 (block-32 zero-padding), WAL + disk payloads + opt-in payload indexes
 with VerifiedStore.open_or_create("docs", "./db", metric="cosine", auto_persist=True, use_mmap=True) as store:
@@ -138,6 +138,9 @@ ids, scores, cert = idx.search(vecs[0], k=2, ordered=True)
 with VerifiedStore.open_or_create("hyb", "./hyb", dim=384, sparse_scale=1000) as store:
     store.upsert(vecs[:2], ids=["a", "b"], sparse=[([17, 4051], [0.8, 0.31]), ([17], [0.2])])
     hits, stats = store.search_sparse([17, 4051], [1.0, 0.5], k=10)  # score = exact sum q_j * w_j
+    dense, _ = store.search(vecs[0], k=10)
+    # Exact RRF: fractions compared by integer cross-multiplication, ties by id, order-independent.
+    fused = rrf_fuse([[h["id"] for h in dense], [h["id"] for h in hits]], k=60)
 ~~~
 
 ### 2. LangChain, LlamaIndex & Mem0

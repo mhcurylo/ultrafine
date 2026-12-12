@@ -940,3 +940,23 @@ def test_sparse_upsert_search_scale_and_export_round_trip(tmp_path: Path) -> Non
     for bad in ([0.5], [70000], [-1]):
         with pytest.raises(UltrafineValueError):
             t.upsert(vecs[:1], sparse=[([3], bad)])
+
+
+def test_rrf_fuse_exact_ties_weights_and_hybrid_lists() -> None:
+    from ultrafine_vec import rrf_fuse
+
+    f = rrf_fuse([["a", "x", "b"], ["b", "y", "a"]])
+    assert [h["id"] for h in f] == ["a", "b", "x", "y"]
+    assert (f[0]["num"], f[0]["den"]) == (f[1]["num"], f[1]["den"]) == (124, 3843)
+    assert f[0]["ranks"] == [1, 3] and f[2]["ranks"] == [2, None]
+    assert f[0]["score"] == pytest.approx(124 / 3843)
+    assert [h["id"] for h in rrf_fuse([["b", "y", "a"], ["a", "x", "b"]])] == ["a", "b", "x", "y"]
+    w = rrf_fuse([["a"], ["b"]], k=1, weights=[1, 3], limit=1)
+    assert [(h["id"], h["num"], h["den"]) for h in w] == [("b", 3, 2)]
+    for bad in (
+        lambda: rrf_fuse([["a", "a"]]),
+        lambda: rrf_fuse([["a"]], k=0),
+        lambda: rrf_fuse([["a"]], weights=[1, 2]),
+    ):
+        with pytest.raises(UltrafineValueError):
+            bad()
