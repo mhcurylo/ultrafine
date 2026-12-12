@@ -1,0 +1,54 @@
+name: Linux I/O bench (roadmap 11, manual)
+
+# Manual only: kill tests for MADV_HUGEPAGE (THP never vs always on the in-RAM code arrays) and
+# madvise(WILLNEED) on a cold page cache (drop_caches before every query, current build vs the
+# hint patched out). Synthetic clustered data, n = 1M x 768d, 1 thread, k = 10, ordered.
+on:
+  workflow_dispatch:
+
+jobs:
+  io-bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    name: io-bench-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: iobench-${{ matrix.arch }}
+      - name: Build
+        run: cargo build --release -p ultrafine-vec --example linux_io_bench
+      - name: Run
+        run: |
+          set -euo pipefail
+          B=target/release/examples/linux_io_bench
+          D=$RUNNER_TEMP/iobench
+          THP=/sys/kernel/mm/transparent_hugepage/enabled
+          {
+            echo "### ${{ matrix.arch }}: $(lscpu | grep 'Model name' | sed 's/.*: *//'), THP default: $(cat $THP)"
+            echo '```text'
+            $B $D 1000000 768 5 warm >/dev/null   # build the index once
+            for mode in never always never always; do
+              echo $mode | sudo tee $THP >/dev/null
+              echo "THP=$mode  $($B $D 1000000 768 300 warm | tr '\n' ' ')"
+            done
+            echo madvise | sudo tee $THP >/dev/null
+            echo "WILLNEED on:  $($B $D 1000000 768 60 cold)"
+            sed -i 's/let _ = mmap.advise_range(memmap2::Advice::WillNeed, start, end - start);/let _ = (mmap, start, end);/' rust/src/engine.rs
+            if git diff --quiet rust/src/engine.rs; then echo 'WILLNEED patch did not apply'; exit 1; fi
+            cargo build --release -q -p ultrafine-vec --example linux_io_bench
+            echo "WILLNEED off: $($B $D 1000000 768 60 cold)"
+            git checkout rust/src/engine.rs
+            cargo build --release -q -p ultrafine-vec --example linux_io_bench
+            echo "WILLNEED on:  $($B $D 1000000 768 60 cold)"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
