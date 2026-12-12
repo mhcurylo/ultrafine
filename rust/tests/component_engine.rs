@@ -288,6 +288,26 @@ fn component_error_variants_and_zero_vectors() {
         idx.search_filtered_f32(&[1.0; 6], &[1, 2, 1], 2, true, false),
         Err(UltrafineError::DuplicateAllowedId { id: 1 })
     ));
+    // Sorted inputs take the no-bitmap fast path only when strictly increasing and in range.
+    assert!(matches!(
+        idx.search_filtered_f32(&[1.0; 6], &[0, 2, 4], 2, true, false),
+        Err(UltrafineError::OutOfBoundsId { id: 4, n_docs: 4 })
+    ));
+    assert!(matches!(
+        idx.search_filtered_f32(&[1.0; 6], &[0, 2, 2, 3], 2, true, false),
+        Err(UltrafineError::DuplicateAllowedId { id: 2 })
+    ));
+    let sorted = idx
+        .search_filtered_f32(&[1.0; 6], &[0, 2, 3], 2, true, false)
+        .unwrap();
+    let unsorted = idx
+        .search_filtered_f32(&[1.0; 6], &[3, 0, 2], 2, true, false)
+        .unwrap();
+    let mut a = sorted.indices.clone();
+    let mut b = unsorted.indices.clone();
+    a.sort_unstable();
+    b.sort_unstable();
+    assert_eq!(a, b);
     assert!(matches!(
         idx.search_filtered_mask_f32(&[1.0; 6], &[true, false], 2, true, false),
         Err(UltrafineError::MaskLengthMismatch {

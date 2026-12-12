@@ -1738,6 +1738,14 @@ impl VerifiedIndex {
 
     /// Validate that every `id` in `allowed_ids` is `< self.n_docs` and appears at most once.
     fn validate_allowed_ids(&self, allowed_ids: &[usize]) -> Result<()> {
+        // Fast path: strictly increasing ids below `n_docs` are in range and duplicate-free (one
+        // sequential pass; filters from a bitmap or `np.flatnonzero` are sorted). The bitmap
+        // check below costs ~1.7 ms at m = 1M.
+        if allowed_ids.windows(2).all(|w| w[0] < w[1])
+            && allowed_ids.last().is_none_or(|&last| last < self.n_docs)
+        {
+            return Ok(());
+        }
         let words = self.n_docs.div_ceil(64);
         let mut seen = vec![0u64; words];
         for &id in allowed_ids {
