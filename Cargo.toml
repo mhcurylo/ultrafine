@@ -6,3 +6,12 @@ members = ["rust", "crates/rig-ultrafine", "xtask"]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# The Python test extension built by `cargo xtask verify` (`maturin develop`): optimized like
+# release (tests run real-size inputs) but without LTO / single codegen unit, which only cost
+# link and compile time. Release wheels (`release.yml`) keep `[profile.release]`.
+[profile.pytest]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

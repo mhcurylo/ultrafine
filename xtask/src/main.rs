@@ -118,7 +118,13 @@ fn has_rig_crate(root: &Path) -> bool {
 fn maturin_develop(root: &Path, venv: &Path) {
     let maturin = resolve_bin(root, Path::new(".venv-test/bin/maturin"), "maturin");
     let venv_str = venv.to_string_lossy().into_owned();
-    let mut args = vec!["develop", "--release", "--manifest-path", "rust/Cargo.toml"];
+    let mut args = vec![
+        "develop",
+        "--profile",
+        "pytest",
+        "--manifest-path",
+        "rust/Cargo.toml",
+    ];
     // Prefer --uv if running inside a uv-managed venv without pip
     if !venv.join("bin/pip").exists() {
         args.insert(1, "--uv");

@@ -168,33 +168,11 @@ pub fn dot_i16_i16_scalar(a: &[i16], b: &[i16]) -> i64 {
 }
 
 /// Exact `i16 · i16 -> i64` dot product (NEON on `aarch64`, runtime AVX-512BW / AVX2 on `x86_64`).
+/// One dispatch path: [`dot_i16_i16_with_tier`] at the detected tier (the feature checks are
+/// cached atomic loads in `std`).
 #[inline]
 pub fn dot_i16_i16(a: &[i16], b: &[i16]) -> i64 {
-    assert_eq!(a.len(), b.len());
-    #[cfg(target_arch = "aarch64")]
-    {
-        // SAFETY: NEON is mandatory on all aarch64 targets; lengths match.
-        unsafe { dot_i16_i16_neon(a, b) }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        avx512::try_dot_i16_i16(a, b).unwrap_or_else(|| {
-            let avx2 = std::is_x86_feature_detected!("avx2");
-            dot_i16_i16_with_tier(
-                if avx2 {
-                    SimdTier(TierKind::Avx2)
-                } else {
-                    SimdTier::scalar()
-                },
-                a,
-                b,
-            )
-        })
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    {
-        dot_i16_i16_scalar(a, b)
-    }
+    dot_i16_i16_with_tier(SimdTier::detect(), a, b)
 }
 
 /// [`dot_i16_i16`] with an explicit tier.
@@ -341,34 +319,11 @@ pub fn dot_i16_le_bytes_scalar(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
     acc
 }
 
-/// Zero-copy exact dot product between `q: &[i16]` and raw little-endian `i16` bytes (`mmap`).
+/// Zero-copy exact dot product between `q: &[i16]` and raw little-endian `i16` bytes (`mmap`),
+/// at the detected tier ([`dot_i16_le_bytes_with_tier`]).
 #[inline]
 pub fn dot_i16_le_bytes(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
-    assert_eq!(doc_le_bytes.len(), q.len() * 2);
-    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-    {
-        // SAFETY: NEON mandatory on aarch64, target is little-endian, and byte len == 2 * q.len().
-        unsafe { dot_i16_le_bytes_neon(q, doc_le_bytes) }
-    }
-    #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
-    {
-        avx512::try_dot_i16_le_bytes(q, doc_le_bytes).unwrap_or_else(|| {
-            let avx2 = std::is_x86_feature_detected!("avx2");
-            let tier = if avx2 {
-                SimdTier(TierKind::Avx2)
-            } else {
-                SimdTier::scalar()
-            };
-            dot_i16_le_bytes_with_tier(tier, q, doc_le_bytes)
-        })
-    }
-    #[cfg(not(all(
-        target_endian = "little",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    )))]
-    {
-        dot_i16_le_bytes_scalar(q, doc_le_bytes)
-    }
+    dot_i16_le_bytes_with_tier(SimdTier::detect(), q, doc_le_bytes)
 }
 
 /// [`dot_i16_le_bytes`] with an explicit tier.

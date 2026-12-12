@@ -79,21 +79,17 @@ proptest! {
 
     #[test]
     fn prop_dot_i16_i16_and_le_bytes_parity(
-        len in vec_len_strategy(),
-        a_base in proptest::collection::vec(extreme_i16_strategy(), 400),
-        b_base in proptest::collection::vec(extreme_i16_strategy(), 400),
+        // Draw exactly `len` values (same distribution as slicing a 400-long draw, ~5x fewer
+        // strategy draws: this test was a CI long pole under coverage).
+        (len, a_base, b_base) in vec_len_strategy().prop_flat_map(|len| (
+            Just(len),
+            proptest::collection::vec(extreme_i16_strategy(), len),
+            proptest::collection::vec(extreme_i16_strategy(), len),
+        )),
         all_min in any::<bool>(),
     ) {
-        let a = if all_min {
-            vec![i16::MIN; len]
-        } else {
-            a_base[..len].to_vec()
-        };
-        let b = if all_min {
-            vec![i16::MIN; len]
-        } else {
-            b_base[..len].to_vec()
-        };
+        let a = if all_min { vec![i16::MIN; len] } else { a_base };
+        let b = if all_min { vec![i16::MIN; len] } else { b_base };
 
         let scalar = dot_i16_i16_scalar(&a, &b);
         prop_assert_eq!(dot_i16_i16(&a, &b), scalar);
@@ -108,14 +104,16 @@ proptest! {
 
     #[test]
     fn prop_cauchy_schwarz_bound_sound(
-        dim in dim_strategy(),
-        n_docs in 1usize..=16,
-        raw_docs in proptest::collection::vec(ref_i16_strategy(), 16 * 385),
-        raw_q in proptest::collection::vec(ref_i16_strategy(), 385),
+        // Exactly `n_docs * dim` / `dim` values (was a 16 x 385 draw, sliced: ~10x more draws).
+        (dim, n_docs, mut docs, raw_q) in (dim_strategy(), 1usize..=16).prop_flat_map(|(dim, n)| (
+            Just(dim),
+            Just(n),
+            proptest::collection::vec(ref_i16_strategy(), n * dim),
+            proptest::collection::vec(ref_i16_strategy(), dim),
+        )),
         zero_doc0 in any::<bool>(),
         spike_doc1 in any::<bool>(),
     ) {
-        let mut docs = raw_docs[..n_docs * dim].to_vec();
         if zero_doc0 {
             docs[..dim].fill(0);
         }
@@ -124,7 +122,7 @@ proptest! {
             docs[dim] = 32767;
             docs[dim + dim - 1] = -32767;
         }
-        let q = &raw_q[..dim];
+        let q = &raw_q[..];
 
         let idx = VerifiedIndex::from_i16_in_memory(dim, docs.clone()).unwrap();
         let tracked = idx.tracked_scores_i16(q).unwrap();

@@ -3,6 +3,17 @@ name: CI (x86_64 + aarch64 Build, Test & Microbench)
 on:
   push:
     branches: [main]
+    # Docs-only pushes (roadmap, RFCs, README, FEATURES) build nothing new.
+    paths-ignore:
+      - '**/*.md'
+      - 'bench/docs/**'
+      - 'LICENSE*'
+  workflow_dispatch:
+
+# A newer push to the same ref supersedes a run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   # One job definition for every release architecture: identical builds, tests, Lean,
@@ -47,6 +58,21 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: nextest, cargo-llvm-cov
+
+      # Lake rebuilds only modules whose trace changed, so a partial (restore-key) hit is sound.
+      - name: Cache Lean build (.lake)
+        uses: actions/cache@v4
+        with:
+          path: lean/.lake
+          key: lean-${{ matrix.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json', 'lean/lakefile.lean', 'lean/**/*.lean') }}
+          restore-keys: lean-${{ matrix.arch }}-
+
+      - name: Cache mypy
+        uses: actions/cache@v4
+        with:
+          path: .mypy_cache
+          key: mypy-${{ matrix.arch }}-${{ hashFiles('rust/uv.lock', 'rust/pyproject.toml', 'rust/python/**') }}
+          restore-keys: mypy-${{ matrix.arch }}-
 
       - name: Install elan & Lean 4 toolchain
         run: |

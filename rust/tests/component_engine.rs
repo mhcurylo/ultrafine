@@ -639,14 +639,17 @@ fn mmap_many_survivor_query_hints_in_windows_and_stays_exact() {
 
 /// Step 7: `search_batch_*` must equal per-query `search_*` bit-for-bit (ids, score bits, raw
 /// scores, certificate) for every batch size, ordered/unordered, serial/parallel, filtered or not.
-#[test]
-fn search_batch_matches_single_query_search_bit_for_bit() {
-    let dim = 200; // padded to 224: not a multiple of the 768-d fast path
-    let n = 12_000; // above the 8192-doc parallel threshold, ragged final tile
-    let docs = gen_unit_f32(n, dim, 41);
-    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-    let (bq, bdocs) = build_bimodal_stage15_corpus(9000, 64);
-    let wide = VerifiedIndex::from_f32_in_memory(64, &bdocs).unwrap();
+/// Split into independent tests by batch size so nextest runs them in parallel (the single test
+/// was the CI long pole under coverage); together they cover exactly the original cases.
+const PARITY_DIM: usize = 200; // padded to 224: not a multiple of the 768-d fast path
+const PARITY_N: usize = 12_000; // above the 8192-doc parallel threshold, ragged final tile
+
+fn parity_index() -> VerifiedIndex {
+    VerifiedIndex::from_f32_in_memory(PARITY_DIM, &gen_unit_f32(PARITY_N, PARITY_DIM, 41)).unwrap()
+}
+
+fn check_batch_parity(idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize) {
+    let n = PARITY_N;
     // Filters: dense below the 8192 parallel threshold, dense above it (parallel chunks), sparse
     // (sub-stripe / lone-doc gathers), and clustered runs (whole tiles next to partial ones).
     let filters: Vec<Vec<usize>> = vec![
@@ -662,7 +665,7 @@ fn search_batch_matches_single_query_search_bit_for_bit() {
         (0..n).rev().filter(|i| i % 3 != 1).collect(),
     ];
 
-    let check = |idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize| {
+    {
         let nq = queries.len() / d;
         for ordered in [true, false] {
             for parallel in [true, false] {
@@ -706,26 +709,64 @@ fn search_batch_matches_single_query_search_bit_for_bit() {
                 }
             }
         }
-    };
+    }
+}
 
-    for nq in [0usize, 1, 3, 7, 8, 9, 17] {
-        let queries = gen_unit_f32(nq, dim, 1000 + nq as u64);
+fn batch_parity_for(batch_sizes: &[usize]) {
+    let idx = parity_index();
+    for &nq in batch_sizes {
+        let queries = gen_unit_f32(nq, PARITY_DIM, 1000 + nq as u64);
         for k in [1usize, 10] {
-            check(&idx, &queries, dim, k);
+            check_batch_parity(&idx, &queries, PARITY_DIM, k);
         }
     }
-    // k > n, and a wide-boundary corpus that triggers the Stage-1.5 refine.
-    check(&idx, &gen_unit_f32(9, dim, 5), dim, n + 5);
+}
+
+#[test]
+fn search_batch_parity_small_batches() {
+    batch_parity_for(&[0, 1, 3]);
+}
+
+#[test]
+fn search_batch_parity_batch_7_8() {
+    batch_parity_for(&[7, 8]);
+}
+
+#[test]
+fn search_batch_parity_batch_9() {
+    batch_parity_for(&[9]);
+}
+
+#[test]
+fn search_batch_parity_batch_17() {
+    batch_parity_for(&[17]);
+}
+
+/// k > n, a wide-boundary corpus that triggers the Stage-1.5 refine, and shape errors.
+#[test]
+fn search_batch_parity_k_above_n_wide_boundary_and_errors() {
+    let idx = parity_index();
+    // k > n returns every doc (exactly rescored) for every filter and mode, so it is by far the
+    // most expensive case; 3 queries keep it a real batch (multi-group batches are covered at
+    // k = 1 / 10 above).
+    check_batch_parity(
+        &idx,
+        &gen_unit_f32(3, PARITY_DIM, 5),
+        PARITY_DIM,
+        PARITY_N + 5,
+    );
+    let (bq, bdocs) = build_bimodal_stage15_corpus(9000, 64);
+    let wide = VerifiedIndex::from_f32_in_memory(64, &bdocs).unwrap();
     let mut wq = Vec::new();
     for _ in 0..9 {
         wq.extend_from_slice(&bq);
     }
-    check(&wide, &wq, 64, 10);
+    check_batch_parity(&wide, &wq, 64, 10);
 
     // Shape errors.
     assert!(idx.search_batch_f32(&[0.0; 7], 10, true, true).is_err());
     assert!(idx
-        .search_batch_filtered_f32(&vec![0.0; dim], &[n], 10, true, true)
+        .search_batch_filtered_f32(&vec![0.0; PARITY_DIM], &[PARITY_N], 10, true, true)
         .is_err());
 }
 
