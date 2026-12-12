@@ -3,6 +3,7 @@ import Ultrafine.Semiorder
 import Ultrafine.PhaseTransition
 import Ultrafine.DyadicAdd
 import Ultrafine.IntervalOrder
+import Ultrafine.ShiftEnclosure
 import Ultrafine.DotGuardrail
 import Ultrafine.TopKGuardrail
 import Ultrafine.VerticalGuardrail
@@ -175,6 +176,18 @@ open Ultrafine
 /-! ## Concrete Boundary Smoke Tests -/
 
 -- M2/M3 boundary at `k = 4`:
+-- Step 17.2 `ShiftEnclosure` (per-query floor shift of the integer Dot / L2 map):
+#print axioms tvContains
+#print axioms int_ofNat_lt_ofNat
+#print axioms int_le_of_lt
+#print axioms int_ofNat_mul_le_mul
+#print axioms int_lt_of_ofNat_mul_lt_mul
+#print axioms shift_side
+#print axioms shift_encloses
+#print axioms shift_floor_strict_mono
+#print axioms intervalLt_of_contains
+#print axioms shifted_intervalLt_sound
+
 #eval decide (blurLt 4 2 3)             -- true
 #eval decide (blurOrder.indiff 4 3 4)   -- true
 #eval decide (blurOrder.indiff 4 4 5)   -- true
