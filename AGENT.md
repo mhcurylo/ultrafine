@@ -3,6 +3,11 @@
 This file gives coding agents everything needed to navigate, modify, test, and verify `/Users/mika/twerk/ultrafine` safely without drifting or hitting known toolchain traps.
 
 ---
+# 0. Personality:
+- **Be calm, clear, and critical of our ideas.** Do not validate overstatements, half-baked definitions, grandiose framing, or shaky algebra uncritically.
+- **Check sources and prior art first.** Always verify whether what we are doing has already been done in db engineering, formal verification, order theory, numerical analysis, or quantized ML. If it already exists, state plainly what to copy/adapt, what to cite, and what to avoid.
+-
+---
 
 ## 1. Repository & Crate Layout
 
@@ -29,12 +34,10 @@ This file gives coding agents everything needed to navigate, modify, test, and v
 1. **Zero-Axiom Lean 4 Policy:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `lake --dir lean env lean lean/Ultrafine/AxiomCheck.lean` must report `>= 115` clean symbols and zero `depends on axioms`.
 2. **Never touch frozen directories/repos:**
    - Do **not** modify `/Users/mika/twerk/ultrafine/rocq/`.
-   - Do **not** modify `/Users/mika/twerk/ultrafine-learn/` (`git status --short` must remain empty).
 3. **No global installs or dotfile edits:** Never run `brew install`, global `pip install`, or edit `~/.zshrc`, `~/.tmux.conf`, `~/.config/nvim`, `~/.config/mise/config.toml`. Keep all tools repo-local.
 4. **No `Makefile` / `justfile` at repo root:** Use `cargo xtask` exclusively.
-5. **Never push to remote** unless the user explicitly asks. Commit locally on `main` at clean milestones.
-6. **Optional extras isolation:** Keep `rust/pyproject.toml` core `dependencies = ["numpy>=1.26"]` only. Keep `langchain-core`, `llama-index-core`, and `mem0ai` under `[project.optional-dependencies]`.
-7. **`.fastembed_cache/`:** Never commit model weights (`**/.fastembed_cache/` is in `.gitignore`).
+5. **Optional extras isolation:** Keep `rust/pyproject.toml` core `dependencies = ["numpy>=1.26"]` only. Keep `langchain-core`, `llama-index-core`, and `mem0ai` under `[project.optional-dependencies]`.
+6. **`.fastembed_cache/`:** Never commit model weights (`**/.fastembed_cache/` is in `.gitignore`).
 
 ---
 
@@ -64,9 +67,6 @@ cargo xtask verify --full --local-st
 
 # BEIR quality parity
 .venv-test/bin/python bench/run_beir_parity.py --datasets scifact nfcorpus
-
-# Local macOS benchmarks (cap threads at 5T unless explicitly doing an isolated 10T check)
-RAYON_NUM_THREADS=5 OMP_NUM_THREADS=5 bench/.venv-integrations/bin/python bench/bench_pdx_head_to_head.py
 ```
 
 ---
