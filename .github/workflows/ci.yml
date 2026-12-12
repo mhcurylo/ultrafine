@@ -76,5 +76,12 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
+      # `differential_lean` replays WAL scripts through the Lean `ultrafine-guard` binary.
+      - name: Install elan & build Lean (aarch64)
+        run: |
+          TOOLCHAIN="$(tr -d '[:space:]' < lean/lean-toolchain)"
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$TOOLCHAIN"
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd lean && lake build
       - name: Rust tests (aarch64)
         run: cargo nextest run --workspace --release
