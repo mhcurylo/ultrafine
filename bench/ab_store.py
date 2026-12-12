@@ -3,7 +3,7 @@ same corpus and queries, base and head processes interleaved round by round, med
 Hits (ids) must be identical between the builds for every query (`Cut`, the default).
 
 Each build is a Python interpreter whose venv has that build of `ultrafine_vec` installed.
-Every child calls `_cores.pin_cores(--threads)` first (P cores on macOS, CPU affinity on Linux).
+Every child calls `_cores.pin_cores(--cores)` first (P cores on macOS, CPU affinity on Linux).
 
 Scenarios (k = 10 unless named): `1T` (`parallel=False`), `NT` (`parallel=True`), `k100`,
 `dedup` (doc_id = i // 4), `filter10` (payload `eq` on 10% of docs). Head only: `ties` on a
@@ -11,7 +11,7 @@ duplicate-heavy corpus, `Cut` vs `with_ties=True` (q/s and mean hits), the paylo
 
 Usage (repo root):
   python bench/ab_store.py --base .venv-base/bin/python --head .venv-test/bin/python \
-      --data arxiv768_100k --threads 4 --rounds 5
+      --data arxiv768_100k --cores 4 --rounds 5
   python bench/ab_store.py ... --data synthetic   # 100k x 768 seeded clusters (CI)
 """
 
@@ -24,13 +24,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cores import start_monitor  # noqa: E402
+
 BENCH = Path(__file__).resolve().parent
 
 CHILD = r"""
 import json, sys, time, hashlib
 sys.path.insert(0, {bench!r})
 from _cores import pin_cores
-desc = pin_cores({threads})
+desc = pin_cores({cores})
 import numpy as np
 import ultrafine_vec as uf
 
@@ -99,7 +102,7 @@ print("RESULT " + json.dumps(out))
 
 def run(py: str, a: argparse.Namespace, ties: bool) -> dict:
     code = CHILD.format(
-        bench=str(BENCH), threads=a.threads, n=a.n, data=a.data, cache=str(BENCH / "cache"), ties=ties
+        bench=str(BENCH), cores=a.cores, n=a.n, data=a.data, cache=str(BENCH / "cache"), ties=ties
     )
     p = subprocess.run([py, "-c", code], capture_output=True, text=True)
     if p.returncode != 0:
@@ -114,10 +117,11 @@ def main() -> None:
     ap.add_argument("--head", required=True, help="python of the head build")
     ap.add_argument("--data", default="synthetic")
     ap.add_argument("--n", type=int, default=100_000)
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--cores", type=int, default=4)
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--summary", default=None, help="append a markdown table here")
     a = ap.parse_args()
+    start_monitor(a.cores)  # budget report for the whole A/B tree
 
     res: dict[str, list[dict]] = {"base": [], "head": []}
     for r in range(a.rounds):

@@ -1,5 +1,5 @@
 """Batched-query throughput (roadmap step 7): `VerifiedIndex.search_batch` in micro-batches of Q
-against a loop of single-query `search`, warm, at 1 thread (`parallel=False`) and `--threads`
+against a loop of single-query `search`, warm, at 1 thread (`parallel=False`) and `--cores`
 (default 5) with `parallel=True`. Results must be identical (checked on every query).
 
 Reuses the mmap-backed indexes in `bench/cache/passsplit/<name>/` (built by
@@ -30,10 +30,10 @@ import time
 
 import numpy as np
 
-_threads = sys.argv[sys.argv.index("--threads") + 1] if "--threads" in sys.argv else "5"
-os.environ["RAYON_NUM_THREADS"] = _threads
-
 sys.path.insert(0, os.path.dirname(__file__))
+from _cores import cores_from_argv  # noqa: E402
+
+CORES, CORES_DESC = cores_from_argv()  # before the engine import
 from bench_pass_split import CACHE, open_index  # noqa: E402
 
 BATCHES = (1, 4, 8, 32, 100)
@@ -101,7 +101,7 @@ def main_store(a) -> None:
             filt = None if mod == 1 else json.dumps({"op": "eq", "key": "g", "value": 0})
             print(f"{name} store: n={len(D)} d={D.shape[1]} queries={a.queries} filter=1/{mod}"
                 f"{' (g indexed)' if a.index_payload else ''}", flush=True)
-            for parallel, label in ((False, "1T"), (True, f"{a.threads}T")):
+            for parallel, label in ((False, "1T"), (True, f"{CORES}T")):
                 store_run(store, Q[:20], a.k, parallel, 0, filt)  # warm
                 t_s, res_s = store_run(store, Q, a.k, parallel, 0, filt)
                 # `count(filter)` resolves the same candidate set without scoring: filter time.
@@ -130,7 +130,6 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("names", nargs="+")
     ap.add_argument("--queries", type=int, default=200)
-    ap.add_argument("--threads", type=int, default=5)
     ap.add_argument("-k", type=int, default=10)
     ap.add_argument("--filter", type=float, nargs="+", default=None, metavar="F")
     ap.add_argument("--store", action="store_true")
@@ -153,7 +152,7 @@ def main() -> None:
                 allowed = np.flatnonzero(keep).astype(np.int64)
                 tag = f" filter={frac:g} (m={len(allowed)})"
             print(f"{name}: n={len(idx)} d={idx.dim} queries={n}{tag}", flush=True)
-            for parallel, label in ((False, "1T"), (True, f"{a.threads}T")):
+            for parallel, label in ((False, "1T"), (True, f"{CORES}T")):
                 single(idx, Q[: min(n, 20)], a.k, parallel, allowed)  # warm cache and pool
                 t_s, ids_s = single(idx, Q, a.k, parallel, allowed)
                 line = f"  {label:>3} single {n / t_s:7.1f} QPS |"

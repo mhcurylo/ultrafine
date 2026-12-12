@@ -2,9 +2,9 @@
 """Stage 4.1: Real High-Dimensional Corpora Benchmark (768-dim arXiv InstructorXL & 1536-dim DBpedia OpenAI-3-large).
 
 Evaluates:
-  - ultrafine_vec (INT8-block32-asym + L2-whole, mmap) for k in {1, 5, 10}, 1T & 10T, set & ord
-  - FAISS IndexFlatIP (FP32 exact, 1T & 10T)
-  - FAISS IndexScalarQuantizer(QT_8bit) raw, +3x rescore, +5x rescore (1T & 10T)
+  - ultrafine_vec (INT8-block32-asym + L2-whole, mmap) for k in {1, 5, 10}, 1T & NT (`--cores`), set & ord
+  - FAISS IndexFlatIP (FP32 exact, 1T & NT (`--cores`))
+  - FAISS IndexScalarQuantizer(QT_8bit) raw, +3x rescore, +5x rescore (1T & NT)
   - sqrt(D) geometric diagnostic at k=10 comparing INT8-block32+L2-whole vs INT8-block32+L2-block32 vs INT8-block16+L2-whole
 """
 
@@ -16,6 +16,10 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
 
 import faiss
 import numpy as np
@@ -208,7 +212,7 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
     f_flat_build = time.perf_counter() - t0
     f_flat_ram = D.nbytes / 1e6
 
-    faiss.omp_set_num_threads(10)
+    faiss.omp_set_num_threads(CORES)
     t0 = time.perf_counter()
     f_sq8 = faiss.IndexScalarQuantizer(dim, faiss.ScalarQuantizer.QT_8bit, faiss.METRIC_INNER_PRODUCT)
     f_sq8.train(D)
@@ -271,12 +275,13 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
                 f"reads={mean_reads:6.1f} (med {med_reads:5.1f}) | zero={100*zero_read_rate:4.1f}%"
             )
 
-        for par, n_t in [(False, 1), (True, 10)]:
+        for par, n_t in [(False, 1), (True, CORES)]:
             for ordered, tag in [(True, "ord")]:
                 _ = uf.search(Q[0], k=k, parallel=par)
-                t0 = time.perf_counter()
-                all_ids, _, certs = uf.search_batch(Q, k=k, parallel=par)
+                t0 = time.perf_counter()  # one query per call, like the competitors
+                res = [uf.search(Q[qi], k=k, parallel=par) for qi in range(n_q)]
                 ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
+                all_ids, certs = [r[0] for r in res], [r[2] for r in res]
                 reads_arr = [c.exact_reads_performed for c in certs]
                 mean_r = float(np.mean(reads_arr))
                 med_r = float(np.median(reads_arr))
@@ -299,7 +304,7 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
                 )
 
         # FAISS IndexFlatIP
-        for n_t in (1, 10):
+        for n_t in (1, CORES):
             faiss.omp_set_num_threads(n_t)
             _ = f_flat.search(Q[0:1], k)
             t0 = time.perf_counter()
@@ -311,7 +316,7 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
             record("FAISS IndexFlatIP (FP32 exact)", n_t, f_flat_ram, f_flat_build, ms_q, preds, float(n_d), float(n_d), 0.0, 0.0, "Exact FP32")
 
         # FAISS SQ8 raw + 3x + 5x rescore
-        for n_t in (1, 10):
+        for n_t in (1, CORES):
             faiss.omp_set_num_threads(n_t)
             _ = f_sq8.search(Q[0:1], k)
             t0 = time.perf_counter()

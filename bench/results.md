@@ -18,6 +18,15 @@
   - **Fishburn Interval Order (`--mode scores`):** Heterogeneous per-document error radii (`TrackedVal`), certified by `certifyTop1_sound` and `certifyTop1_fallback_sound`.
   - **Uniform Semiorder (`--mode scores --uniform`):** Corpus-wide worst-case error radius `maxErr scores` per query (`uniformizeErr`), reducing the comparison to a uniform-`ε` Luce semiorder.
 
+### 1.1 Timing Protocol (D-032, applies to every benchmark)
+
+- **Cores:** every script takes `--cores N` (default `4`; CI uses `2`) and calls [`_cores.cores_from_argv`](_cores.py) before importing any engine. Linux pins the process tree with `sched_setaffinity`; macOS has no affinity API, so the tree runs at QoS `USER_INTERACTIVE` (P cores, `N` must not exceed the P-core count) and every thread pool is capped at `N` (`RAYON`/`OMP`/BLAS/`LANCE_CPU_THREADS`/`TOKIO` env vars, FAISS `omp_set_num_threads`, Chroma `hnsw:num_threads`, USearch `threads`, Qdrant search/optimizer/worker limits). Rust binaries run through [`run_pinned.py`](run_pinned.py).
+- **Budget check:** a separate `psutil` process samples the CPU time of the benchmark and all its children (Qdrant server included) in 1-s windows and prints the peak in cores and the peak thread count per process; a window above `N + 0.3` is reported as `OVER BUDGET`.
+- **Same settings for every system:** Qdrant server start-up, thread limits and its exact mode live in [`_competitors.py`](_competitors.py). Qdrant `exact` is FP32 brute force (`exact=True` plus `quantization.ignore`). `sqlite-vec` filters with `vec0` metadata columns inside the KNN query.
+- **Durability:** [`durability_probe.py`](durability_probe.py) measures each system's per-write latency against this disk's raw `fsync` / `F_FULLFSYNC` cost, and the rows surviving `kill -9`. No competitor issues a full barrier per write, so write benchmarks run `ultrafine` with `fsync_policy="batched"` and show `every_op` (full barrier per write) as a separate, stricter row.
+- **Latency** is one query per call for every engine; batch APIs get their own labelled rows. "Fresh-process open" runs with a warm page cache unless `--cold` (`sudo purge`) is given.
+- Tables below §1.1 marked `10T` predate this protocol and will be replaced by the pinned rerun.
+
 ---
 
 ## 2. BEIR `scifact` Results (300 Queries × 5,183 Docs)
@@ -392,11 +401,11 @@ All v0.2 benchmarks ran on **Apple M5 (10 cores, 16 GB RAM, macOS arm64)** again
 3. **`INT16-ref` Exactness Boundary (Not Unbounded IEEE-754 `FP32`):**
    - Lean 4 guarantees `100.00%` Top-`k` fidelity **relative to the quantized `INT16` reference (`S_REF = 32767`)**. Against raw `FP32`, rare tie flips give `99.0%–100.0%` `ExactSet@10` on cosine datasets and `98.2%` `ExactSet@10` (`99.82%` `Recall@10`) on `SIFT-1M` (`L2`).
 4. **Warm OS Page Cache on `mmap` Subprocess Runs:**
-   - The `cold_start_mmap` subprocess runs load newly persisted indexes after clearing process memory, **not** after flushing the macOS kernel page cache (`purge`). `mmap` page faults hit warm RAM rather than cold NVMe/EBS flash.
+   - The `cold_start_mmap` subprocess runs load newly persisted indexes after clearing process memory, **not** after flushing the macOS kernel page cache (`purge`). `mmap` page faults hit warm RAM rather than cold NVMe/EBS flash. The suite now labels this "fresh-process open (warm page cache)"; `--cold` purges the cache first.
 5. **Harness & Integration Wrapper Caveats:**
    - **LangChain `Qdrant (local)` (`198 ms`)** used `QdrantClient(path=...)` — Qdrant's pure-Python prototyping simulator, **not** the Rust Qdrant server binary.
    - **LangChain `FAISS` (`2%` recall)** reflects `langchain_community.FAISS`'s default `fetch_k=20` Python post-filter wrapper, **not** raw FAISS (`IndexFlatIP + IDSelector` gets `100%` recall in `0.043 ms` standalone).
-   - **`sqlite-vec` (`0%–0.8%` recall at 0.1%–1%)** reflects executing a SQL `JOIN ... WHERE` post-filter against a `vec0` KNN query (`k=10`), not an inability to model pre-filtered tables.
+   - **`sqlite-vec` (`0%–0.8%` recall at 0.1%–1%)** reflects executing a SQL `JOIN ... WHERE` post-filter against a `vec0` KNN query (`k=10`), not an inability to model pre-filtered tables. Fixed in the harness: the filter now runs on `vec0` metadata columns inside the KNN query.
    - **Mem0 `Qdrant (server)` (`2` errors out of `800` ops):** Both errors were client-side `httpx` `[Errno 9] Bad file descriptor` exceptions from sharing a single Python `QdrantClient` instance across 8 threads in our harness — not Qdrant server crashes — and Mem0 Qdrant's temporal filter test ran without payload indexes (unlike standalone §13.2).
 6. **What Genuinely Works Well:**
    - Zero-axiom Lean 4 certificate pruning really does eliminate **`99.45%–99.999%`** of exact reads across real `5k–1M` datasets; vector RAM drops **`3.5×–6.9×`** vs `FP32`/`f64`; builds finish in **milliseconds**; tight filters never suffer HNSW graph-trapping recall collapse; and single-node exact queries stay sub-millisecond to multi-millisecond up to `~100k–1M` with clean native Python/Rust/agent-framework APIs.

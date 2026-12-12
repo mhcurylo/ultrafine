@@ -3,7 +3,7 @@
 vs `mem0.vector_stores.{faiss.FAISS, chroma.ChromaDB, qdrant.Qdrant}`.
 
 Covers:
-  1. Concurrent Agent Memory Churn (`ThreadPoolExecutor`, 8 threads over 10k memories)
+  1. Concurrent Agent Memory Churn (`ThreadPoolExecutor`, one agent thread per core over 10k memories)
   2. Score Normalization & Threshold Accuracy (Mem0 Issue #4453 across cosine/euclidean/inner_product)
   3. Temporal + Multi-Tenant Memory Filtering (`10k` & `50k` memories, ISO-8601 + `$or`)
   4. `search_batch` Throughput (100 user memory lookups)
@@ -24,18 +24,24 @@ import time
 from typing import Any
 import uuid
 
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
 from mem0.vector_stores.chroma import ChromaDB as Mem0Chroma
 from mem0.vector_stores.faiss import FAISS as Mem0FAISS
 from mem0.vector_stores.qdrant import Qdrant as Mem0Qdrant
 import numpy as np
 from qdrant_client import QdrantClient
 
+import ultrafine_vec
 from ultrafine_vec.integrations.mem0 import UltrafineMem0VectorStore
+
+import _competitors as comp
 
 
 BENCH_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BENCH_DIR / "cache"
-QDRANT_BIN = CACHE_DIR / "bin" / "qdrant"
 QDRANT_HTTP_PORT = 16337
 QDRANT_GRPC_PORT = 16338
 
@@ -53,22 +59,8 @@ def latency_stats(lats_ms: list[float]) -> dict[str, float]:
 
 
 def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient]:
-    env = os.environ.copy()
-    env["QDRANT__STORAGE__STORAGE_PATH"] = str(storage_dir)
-    env["QDRANT__SERVICE__HTTP_PORT"] = str(QDRANT_HTTP_PORT)
-    env["QDRANT__SERVICE__GRPC_PORT"] = str(QDRANT_GRPC_PORT)
-    env["QDRANT__TELEMETRY_DISABLED"] = "true"
-    proc = subprocess.Popen([str(QDRANT_BIN)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    client = QdrantClient(host="127.0.0.1", port=QDRANT_HTTP_PORT, grpc_port=QDRANT_GRPC_PORT, prefer_grpc=False, timeout=120)
-    deadline = time.perf_counter() + 30.0
-    while time.perf_counter() < deadline:
-        try:
-            client.get_collections()
-            return proc, client
-        except Exception:
-            time.sleep(0.1)
-    proc.terminate()
-    raise RuntimeError("Qdrant failed to start")
+    proc, client, _ = comp.start_qdrant(storage_dir, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, CORES, prefer_grpc=False)
+    return proc, client
 
 
 def make_payloads(meta_docs: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
@@ -92,7 +84,7 @@ def make_payloads(meta_docs: list[dict[str, Any]], n: int) -> list[dict[str, Any
 def bench_concurrent_churn(
     D_10k: np.ndarray, Q: np.ndarray, payloads_10k: list[dict[str, Any]], tmp_dir: Path, q_client: QdrantClient
 ) -> list[dict[str, Any]]:
-    print("\n==================== Mem0 Concurrent Agent Churn (8 threads, 10k base memories) ====================")
+    print(f"\n==================== Mem0 Concurrent Agent Churn ({CORES} threads, 10k base memories) ====================")
     n_base = len(D_10k)
     dim = D_10k.shape[1]
     base_ids = [str(uuid.uuid5(uuid.NAMESPACE_DNS, f"mem_base_{i}")) for i in range(n_base)]
@@ -102,7 +94,7 @@ def bench_concurrent_churn(
         name: str,
         store: Any,
         n_ops: int,
-        n_threads: int = 8,
+        n_threads: int = CORES,
         op_lock: threading.Lock | None = None,
     ) -> dict[str, Any]:
         # Pre-populate 10k
@@ -207,21 +199,31 @@ def bench_concurrent_churn(
         return res
 
     rows: list[dict[str, Any]] = []
-    # 1. UltrafineMem0VectorStore (800 ops)
-    uf = UltrafineMem0VectorStore(collection_name="mem0_churn", embedding_model_dims=dim, distance_strategy="cosine")
-    rows.append(run_churn_for("UltrafineMem0VectorStore", uf, n_ops=800))
-    del uf
+    # 1. UltrafineMem0VectorStore (800 ops), persisted like every competitor here. Default
+    # `every_op` is a full barrier per write (stricter than all of them); with barriers off it is
+    # kill -9 safe, which is what the competitors measured (bench/durability_probe.py).
+    for label, sync in (("UltrafineMem0VectorStore (every_op)", True), ("UltrafineMem0VectorStore (no barrier)", False)):
+        ultrafine_vec.set_fsync_enabled(sync)
+        uf_dir = tmp_dir / f"mem0_uf_{sync}"
+        uf = UltrafineMem0VectorStore(collection_name="mem0_churn", embedding_model_dims=dim, distance_strategy="cosine", path=str(uf_dir))
+        rows.append(run_churn_for(label, uf, n_ops=800))
+        rows[-1]["durability"] = comp.DURABILITY["ultrafine every_op"] if sync else "page cache per write, no barrier: kill -9 safe"
+        del uf
+        shutil.rmtree(uf_dir, ignore_errors=True)
+    ultrafine_vec.set_fsync_enabled(True)
 
     # 2. Mem0 ChromaDB (800 ops)
     ch_dir = tmp_dir / "mem0_ch"
     ch = Mem0Chroma(collection_name="mem0_churn", path=str(ch_dir))
     rows.append(run_churn_for("Mem0 ChromaDB", ch, n_ops=800))
+    rows[-1]["durability"] = comp.DURABILITY["chroma"]
     del ch
     shutil.rmtree(ch_dir, ignore_errors=True)
 
     # 3. Mem0 Qdrant (HTTP localhost server, 800 ops)
     qd = Mem0Qdrant(collection_name="mem0_churn_qd", embedding_model_dims=dim, client=q_client)
     rows.append(run_churn_for("Mem0 Qdrant (server)", qd, n_ops=800))
+    rows[-1]["durability"] = comp.DURABILITY["qdrant"]
     q_client.delete_collection("mem0_churn_qd")
     del qd
 
@@ -415,6 +417,7 @@ def main() -> None:
     with out_path.open("w") as f:
         json.dump(
             {
+                "hardware": comp.hardware(CORES_DESC),
                 "concurrent_churn": churn_rows,
                 "score_normalization": norm_res,
                 **temporal_res,

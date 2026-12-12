@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Stage 4.2: Head-to-head comparison against production Rust-backed vector databases.
 
-Engines compared on the exact same real vectors (Apple M5, 10 cores, 16 GB RAM, k = 10):
-  1. ultrafine_vec (INT8-block32-asym + L2-whole, mmap, 1T & 10T, set & ord)
+Engines compared on the exact same real vectors (k = 10, `--cores N` budget, default 4):
+  1. ultrafine_vec (INT8-block32-asym + L2-whole, mmap, 1T & NT, one query per call + batch API)
   2. FAISS IndexFlatIP & HNSW-f32
   3. LanceDB 0.42.x (in-process Rust core via PyO3: Flat exact + IVF_PQ + IVF_HNSW_SQ)
   4. Chroma 1.5.x (Rust local HNSW persistent engine, space="ip")
@@ -26,6 +26,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
 import chromadb
 import faiss
 import lancedb
@@ -35,8 +39,9 @@ from qdrant_client import QdrantClient, models
 
 from ultrafine_vec import VerifiedIndex
 
+import _competitors as comp
 
-QDRANT_BIN = Path(__file__).resolve().parent / "cache" / "bin" / "qdrant"
+MT_LABEL = f"{CORES}T"
 QDRANT_HTTP_PORT = 16333
 QDRANT_GRPC_PORT = 16334
 
@@ -80,52 +85,11 @@ def compute_gt(D: np.ndarray, Q: np.ndarray, uf: VerifiedIndex, k: int) -> tuple
 
 
 def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient, dict[str, float]]:
-    if not QDRANT_BIN.exists():
-        raise FileNotFoundError(f"Qdrant binary not found at {QDRANT_BIN}")
-    env = os.environ.copy()
-    env["QDRANT__STORAGE__STORAGE_PATH"] = str(storage_dir)
-    env["QDRANT__SERVICE__HTTP_PORT"] = str(QDRANT_HTTP_PORT)
-    env["QDRANT__SERVICE__GRPC_PORT"] = str(QDRANT_GRPC_PORT)
-    env["QDRANT__TELEMETRY_DISABLED"] = "true"
-    proc = subprocess.Popen(
-        [str(QDRANT_BIN)],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    client = QdrantClient(host="127.0.0.1", port=QDRANT_HTTP_PORT, grpc_port=QDRANT_GRPC_PORT, prefer_grpc=True, timeout=120)
-    deadline = time.perf_counter() + 30.0
-    while time.perf_counter() < deadline:
-        try:
-            client.get_collections()
-            break
-        except Exception:
-            time.sleep(0.1)
-    else:
-        proc.terminate()
-        raise RuntimeError("Qdrant failed to start within 30s")
-
-    # Measure empty gRPC RPC round-trip overhead
-    for _ in range(5):
-        client.get_collections()
-    pings: list[float] = []
-    for _ in range(50):
-        t0 = time.perf_counter()
-        client.get_collections()
-        pings.append((time.perf_counter() - t0) * 1000.0)
-    ping_stats = {
-        "grpc_ping_mean_ms": float(np.mean(pings)),
-        "grpc_ping_median_ms": float(np.median(pings)),
-    }
-    return proc, client, ping_stats
+    proc, client, ping = comp.start_qdrant(storage_dir, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, CORES)
+    return proc, client, {"grpc_ping_mean_ms": ping["ping_mean_ms"], "grpc_ping_median_ms": ping["ping_median_ms"]}
 
 
-def wait_qdrant_green(client: QdrantClient, collection_name: str) -> None:
-    while True:
-        info = client.get_collection(collection_name)
-        if info.status == models.CollectionStatus.GREEN:
-            return
-        time.sleep(0.05)
+wait_qdrant_green = comp.wait_qdrant_green
 
 
 def run_suite(
@@ -190,26 +154,22 @@ def run_suite(
             f"Rec@{k}={100*rec_fp:6.2f}% | ExSet={100*ex_fp:6.2f}% | {guarantee}"
         )
 
-    # 1. ultrafine_vec
-    for par, t_lbl in [(False, "1T"), (True, "10T")]:
+    # 1. ultrafine_vec: one query per call, like every competitor below; the batch API gets
+    # its own rows, next to FAISS's batch API.
+    for par, t_lbl in [(False, "1T"), (True, MT_LABEL)]:
         if n_d < 8192 and par:
             continue
-        for ordered, tag in [(True, "ord")]:
-            _ = uf.search(Q[0], k=k, parallel=par)
-            t0 = time.perf_counter()
-            all_ids, _, _ = uf.search_batch(Q, k=k, parallel=par)
-            ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
-            record(
-                f"ultrafine_vec INT8+L2 ({tag}, mmap)",
-                t_lbl,
-                uf_ram_mb,
-                "RAM",
-                uf_build,
-                ms_q,
-                [all_ids[i].tolist() for i in range(n_q)],
-                "YES (Lean 0-ax)",
-                verify_ref=True,
-            )
+        _ = uf.search(Q[0], k=k, parallel=par)
+        t0 = time.perf_counter()
+        preds_uf = [uf.search(Q[qi], k=k, parallel=par)[0].tolist() for qi in range(n_q)]
+        ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
+        record("ultrafine_vec (mmap)", t_lbl, uf_ram_mb, "RAM", uf_build, ms_q, preds_uf, "YES (Lean 0-ax)", verify_ref=True)
+    if n_d >= 8192:
+        t0 = time.perf_counter()
+        all_ids, _, _ = uf.search_batch(Q, k=k, parallel=True)
+        ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
+        record("ultrafine_vec (mmap, batch API)", MT_LABEL, uf_ram_mb, "RAM", uf_build, ms_q,
+               [all_ids[i].tolist() for i in range(n_q)], "YES (Lean 0-ax)", verify_ref=True)
     del uf
     uf_mmap.unlink(missing_ok=True)
 
@@ -218,8 +178,8 @@ def run_suite(
     f_flat = faiss.IndexFlatIP(dim)
     f_flat.add(D)
     f_flat_build = time.perf_counter() - t0
-    for n_t, t_lbl in [(1, "1T"), (10, "10T")]:
-        if n_d < 8192 and n_t == 10:
+    for n_t, t_lbl in [(1, "1T"), (CORES, MT_LABEL)]:
+        if n_d < 8192 and n_t == CORES:
             continue
         faiss.omp_set_num_threads(n_t)
         _ = f_flat.search(Q[0:1], k)
@@ -227,9 +187,16 @@ def run_suite(
         preds = [f_flat.search(Q[qi : qi + 1], k)[1][0].astype(int).tolist() for qi in range(n_q)]
         ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
         record("FAISS IndexFlatIP (FP32 exact)", t_lbl, D.nbytes / 1e6, "RAM", f_flat_build, ms_q, preds, "Exact FP32")
+    if n_d >= 8192:
+        faiss.omp_set_num_threads(CORES)
+        t0 = time.perf_counter()
+        ids_b = f_flat.search(Q, k)[1]
+        ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
+        record("FAISS IndexFlatIP (FP32 exact, batch API)", MT_LABEL, D.nbytes / 1e6, "RAM", f_flat_build, ms_q,
+               [r.astype(int).tolist() for r in ids_b], "Exact FP32")
     del f_flat
 
-    faiss.omp_set_num_threads(10)
+    faiss.omp_set_num_threads(CORES)
     t0 = time.perf_counter()
     f_hnsw = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
     f_hnsw.hnsw.efConstruction = 128
@@ -340,7 +307,7 @@ def run_suite(
     c_col = c_client.create_collection(
         name=f"col_{name}",
         embedding_function=None,
-        configuration={"hnsw": {"space": "ip", "ef_construction": 128, "ef_search": 128, "max_neighbors": 32}},
+        configuration={"hnsw": {"space": "ip", "ef_construction": 128, "ef_search": 128, "max_neighbors": 32, "num_threads": CORES}},
     )
     batch = 5000
     for s in range(0, n_d, batch):
@@ -486,7 +453,7 @@ def main() -> None:
         qdrant_storage.mkdir(parents=True, exist_ok=True)
         q_proc, q_client, ping_stats = start_qdrant(qdrant_storage)
         print(
-            f"[qdrant] started native binary {QDRANT_BIN} | "
+            f"[qdrant] started native binary {comp.QDRANT_BIN} | "
             f"empty gRPC ping: mean={ping_stats['grpc_ping_mean_ms']:.3f} ms, "
             f"median={ping_stats['grpc_ping_median_ms']:.3f} ms"
         )
@@ -504,7 +471,7 @@ def main() -> None:
             print("[qdrant] cleanly shut down")
 
     out_path = cache_dir / "rust_dbs_comparison.json"
-    out_path.write_text(json.dumps({"ping": ping_stats, "rows": all_rows}, indent=2), encoding="utf-8")
+    out_path.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "ping": ping_stats, "rows": all_rows}, indent=2), encoding="utf-8")
     print(f"\n[saved] {out_path}")
 
 

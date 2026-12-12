@@ -33,6 +33,8 @@ ultrafine-vec = "0.2.0"
 
 Full v0.2 standalone Pareto curves, systems stress tests, consumer integrations, `divan` microbenchmarks, `proptest` suites, and charts are in [`bench/results.md`](bench/results.md) and [`bench/docs/charts/`](bench/docs/charts/).
 
+> **These numbers predate D-032** (10 unpinned threads, `10T`). Every benchmark now takes `--cores N` (default 4 locally, 2 in CI), pins every engine and competitor to `N` real cores and reports the process tree's measured peak (see [`bench/results.md`](bench/results.md) §1.1). The tables will be replaced by the pinned rerun.
+
 | Workload (`k = 10`, real embeddings) | `ultrafine` (`10T / 1T`) | FAISS `IndexFlat` (`10T`) | FAISS `SQ8 + 3×` (`10T`) | Qdrant `HNSW+INT8 (3×)` / `exact` | USearch / `hnswlib` (`efS=64`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **BEIR `scifact`** (`5,183 × 384d`) | **0.067 ms/q** (`1T`, 2.3 MB, **13.4** reads, `100%` ExRef) | 0.092 ms/q (8.0 MB) | 0.211 ms/q | 0.256 / 0.260 ms/q | 0.169 (`89%`) / 0.145 ms/q (`94%`) |
@@ -198,7 +200,7 @@ let hits = store.top_n::<MyDoc>(req).await?;
 | `rust/tests/` | Rust component, persistence, filter, SIMD parity, `proptest` invariants, and Lean differential tests + Python PyO3 & consumer contract suites. |
 | `crates/rig-ultrafine/` | Rig workspace crate (`InsertDocuments`, `VectorStoreIndex<Filter = Filter<Value>>`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`). |
 | `xtask/` | Workspace verification runner (`cargo xtask verify [--coverage] [--full] [--local-st]`). |
-| `bench/` | BEIR parity (`run_beir_parity.py`), v0.2 standalone/integration suites, chart generator (`plot_presentation.py` -> `docs/charts/`), and `results.md`. |
+| `bench/` | BEIR parity (`run_beir_parity.py`), v0.2 standalone/integration suites, core pinning (`_cores.py`, `run_pinned.py`), shared competitor settings (`_competitors.py`), `durability_probe.py`, chart generator (`plot_presentation.py` -> `docs/charts/`), and `results.md`. |
 
 ---
 

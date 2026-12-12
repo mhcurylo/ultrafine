@@ -8,6 +8,10 @@ runs `rust/tests/test_langchain_contract.py` for live contract conformance metri
 
 from __future__ import annotations
 
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
 import argparse
 import gc
 import json
@@ -259,7 +263,7 @@ def bench_scale(
         qd_vs.add_documents(docs[s:e], ids=qd_ids)
     qd_build = time.perf_counter() - t0
     run_store(
-        "Qdrant (LangChain local)",
+        "Qdrant (LangChain, qdrant-client local mode: pure Python, not the Qdrant engine)",
         qd_vs,
         models.Filter(must=[models.FieldCondition(key="metadata.bucket", match=models.MatchValue(value=0))]),
         models.Filter(must=[models.FieldCondition(key="metadata.tenant", match=models.MatchValue(value="acme"))]),
@@ -295,6 +299,7 @@ def bench_scale(
             "--worker-query", q_slice[0],
             "--meta-path", str(meta_path),
             "--npz-path", str(npz_path),
+            "--cores", str(CORES),
         ]
         out = subprocess.check_output(cmd, text=True).strip().splitlines()[-1]
         cres = json.loads(out)

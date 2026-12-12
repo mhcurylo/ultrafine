@@ -2,8 +2,8 @@
 """Stage 4.3: Metadata-Filtered RAG Benchmark (100k x 768-dim real arXiv InstructorXL, k = 10).
 
 Tests multi-tenant / metadata-filtered selectivities S in {1%, 5%, 10%, 25%, 50%} (bucket < S) across:
-  1. ultrafine_vec.search_filtered (1T & 10T, set & ord) — 100% exact vs filtered INT16-ref
-  2. FAISS IndexFlatIP + IDSelectorBatch (1T & 10T)
+  1. ultrafine_vec.search_filtered (1T & NT, set & ord) — 100% exact vs filtered INT16-ref
+  2. FAISS IndexFlatIP + IDSelectorBatch (1T & NT)
   3. FAISS IndexHNSWFlat (M=32, efC=128) + IDSelectorBatch (efSearch in {64, 128})
   4. LanceDB Flat & IVF_PQ with prefilter=True vs prefilter=False
   5. Qdrant 1.20 native server (integer payload index on bucket): exact=True & HNSW+INT8 (rescore=3x)
@@ -20,6 +20,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
 import faiss
 import lancedb
 import numpy as np
@@ -28,8 +32,9 @@ from qdrant_client import QdrantClient, models
 
 from ultrafine_vec import VerifiedIndex
 
+import _competitors as comp
 
-QDRANT_BIN = Path(__file__).resolve().parent / "cache" / "bin" / "qdrant"
+MT_LABEL = f"{CORES}T"
 QDRANT_HTTP_PORT = 16335
 QDRANT_GRPC_PORT = 16336
 
@@ -80,22 +85,8 @@ def compute_filtered_gt(
 
 
 def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient]:
-    env = os.environ.copy()
-    env["QDRANT__STORAGE__STORAGE_PATH"] = str(storage_dir)
-    env["QDRANT__SERVICE__HTTP_PORT"] = str(QDRANT_HTTP_PORT)
-    env["QDRANT__SERVICE__GRPC_PORT"] = str(QDRANT_GRPC_PORT)
-    env["QDRANT__TELEMETRY_DISABLED"] = "true"
-    proc = subprocess.Popen([str(QDRANT_BIN)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    client = QdrantClient(host="127.0.0.1", port=QDRANT_HTTP_PORT, grpc_port=QDRANT_GRPC_PORT, prefer_grpc=True, timeout=120)
-    deadline = time.perf_counter() + 30.0
-    while time.perf_counter() < deadline:
-        try:
-            client.get_collections()
-            return proc, client
-        except Exception:
-            time.sleep(0.1)
-    proc.terminate()
-    raise RuntimeError("Qdrant failed to start")
+    proc, client, _ = comp.start_qdrant(storage_dir, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, CORES)
+    return proc, client
 
 
 def wait_green(client: QdrantClient, name: str) -> None:
@@ -126,7 +117,7 @@ def main() -> None:
         # Build FAISS Flat & HNSW
         f_flat = faiss.IndexFlatIP(dim)
         f_flat.add(D)
-        faiss.omp_set_num_threads(10)
+        faiss.omp_set_num_threads(CORES)
         f_hnsw = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
         f_hnsw.hnsw.efConstruction = 128
         f_hnsw.add(D)
@@ -221,7 +212,7 @@ def main() -> None:
                     )
 
                 # 1. ultrafine_vec.search_filtered
-                for par, t_lbl in [(False, "1T"), (True, "10T")]:
+                for par, t_lbl in [(False, "1T"), (True, MT_LABEL)]:
                     for ordered, tag in [(True, "ord")]:
                         _ = uf.search_filtered(Q[0], allowed_ids, k=k, parallel=par)
                         t0 = time.perf_counter()
@@ -237,7 +228,7 @@ def main() -> None:
                 # 2. FAISS IndexFlatIP + IDSelectorBatch
                 sel_obj = faiss.IDSelectorBatch(allowed_ids)
                 sp_flat = faiss.SearchParameters(sel=sel_obj)
-                for n_t, t_lbl in [(1, "1T"), (10, "10T")]:
+                for n_t, t_lbl in [(1, "1T"), (CORES, MT_LABEL)]:
                     faiss.omp_set_num_threads(n_t)
                     _ = f_flat.search(Q[0:1], k, params=sp_flat)
                     t0 = time.perf_counter()
@@ -283,7 +274,7 @@ def main() -> None:
                 # 5. Qdrant payload-filtered
                 q_filt = models.Filter(must=[models.FieldCondition(key="bucket", range=models.Range(lt=sel_pct))])
                 for label, col, sp_q in [
-                    ("Qdrant 1.20 exact=True + Filter (gRPC)", q_col_fp, models.SearchParams(exact=True)),
+                    ("Qdrant 1.20 exact=True + Filter (gRPC)", q_col_fp, comp.qdrant_exact()),
                     (
                         "Qdrant 1.20 HNSW+INT8 (rescore=3x) + Filter",
                         q_col_sq,
@@ -320,7 +311,7 @@ def main() -> None:
             shutil.rmtree(q_storage, ignore_errors=True)
 
     out_path = cache_dir / "filtered_results.json"
-    out_path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    out_path.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "rows": rows}, indent=2), encoding="utf-8")
     print(f"\n[saved] {out_path}")
 
 

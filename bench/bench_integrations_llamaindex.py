@@ -12,6 +12,10 @@ Covers:
 
 from __future__ import annotations
 
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
 import argparse
 import gc
 import json
@@ -217,9 +221,9 @@ def bench_beir(tmp_dir: Path) -> list[dict[str, Any]]:
         st = latency_stats(lats)
         ex_set = sum(1 for p, g in zip(preds, gt_sets) if set(p[:k]) == g) / n_q
         ndcg10, rec10 = eval_beir_ir(preds, query_ids, qrels, k)
-        rows.append({"dataset": ds, "engine": "QdrantVectorStore (local)", **st, "exact_set_fp32": ex_set, "beir_ndcg10": ndcg10, "beir_recall10": rec10})
+        rows.append({"dataset": ds, "engine": "QdrantVectorStore (qdrant-client local mode, pure Python)", **st, "exact_set_fp32": ex_set, "beir_ndcg10": ndcg10, "beir_recall10": rec10})
         print(
-            f"  {ds:8s} | {'QdrantVectorStore (local)':30s} | p50={st['p50_ms']:6.3f}ms ({st['qps']:6.0f} QPS) | "
+            f"  {ds:8s} | {'QdrantVectorStore (local mode)':30s} | p50={st['p50_ms']:6.3f}ms ({st['qps']:6.0f} QPS) | "
             f"ExSet={100*ex_set:5.1f}% | nDCG@10={ndcg10:.4f} Rec@10={rec10:.4f}"
         )
         qc.close()
@@ -358,7 +362,7 @@ def bench_cold_start_scales(nodes_all: list[TextNode], Q: np.ndarray, tmp_dir: P
             ("faiss", fa_dir, fa_disk_mb, fa_persist_s),
             ("chroma", ch_dir, ch_disk_mb, ch_persist_s),
         ]:
-            cmd = [sys.executable, __file__, "--cold-worker", eng, "--worker-path", str(p), "--worker-q-json", q_json]
+            cmd = [sys.executable, __file__, "--cold-worker", eng, "--worker-path", str(p), "--worker-q-json", q_json, "--cores", str(CORES)]
             out = subprocess.check_output(cmd, text=True).strip().splitlines()[-1]
             res = json.loads(out)
             res.update({"n_docs": n_docs, "disk_mb": disk_mb, "build_persist_s": p_s})

@@ -33,19 +33,21 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
           uv venv --python 3.12 .venv-bench-smoke
-          uv pip install --python .venv-bench-smoke/bin/python maturin numpy
+          uv pip install --python .venv-bench-smoke/bin/python maturin numpy psutil
           VIRTUAL_ENV="$PWD/.venv-bench-smoke" .venv-bench-smoke/bin/maturin develop --uv --release --manifest-path rust/Cargo.toml
 
       - name: Run Python Tier-1 CI Smoke Benchmark
         run: |
-          .venv-bench-smoke/bin/python bench/ci_smoke_bench.py \
+          .venv-bench-smoke/bin/python bench/ci_smoke_bench.py --cores 2 \
             --out bench/cache/ci_smoke_results.json \
             --summary bench/cache/ci_smoke_summary.md
           cat bench/cache/ci_smoke_summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run Rig Tier-1 CI Smoke Benchmark
         run: |
-          cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory -- \
+          cargo build --release -p rig-ultrafine --example bench_rig_vs_inmemory
+          .venv-bench-smoke/bin/python bench/run_pinned.py --cores 2 -- \
+            cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory -- \
             --ci-smoke --out bench/cache/v2_integration_rig_smoke.json
 
       - uses: actions/upload-artifact@v4
@@ -110,15 +112,17 @@ jobs:
       - name: Run Standalone & Integration Suites
         run: |
           if [ "${{ inputs.scale }}" = "1M" ]; then
-            bench/.venv-integrations/bin/python bench/bench_standalone_pareto.py
+            bench/.venv-integrations/bin/python bench/bench_standalone_pareto.py --cores 2
           else
-            bench/.venv-integrations/bin/python bench/bench_standalone_pareto.py --skip-1m
+            bench/.venv-integrations/bin/python bench/bench_standalone_pareto.py --cores 2 --skip-1m
           fi
-          bench/.venv-integrations/bin/python bench/bench_standalone_systems.py
-          bench/.venv-integrations/bin/python bench/bench_integrations_langchain.py
-          bench/.venv-integrations/bin/python bench/bench_integrations_llamaindex.py
-          bench/.venv-integrations/bin/python bench/bench_integrations_mem0.py
-          cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory
+          bench/.venv-integrations/bin/python bench/bench_standalone_systems.py --cores 2
+          bench/.venv-integrations/bin/python bench/bench_integrations_langchain.py --cores 2
+          bench/.venv-integrations/bin/python bench/bench_integrations_llamaindex.py --cores 2
+          bench/.venv-integrations/bin/python bench/bench_integrations_mem0.py --cores 2
+          cargo build --release -p rig-ultrafine --example bench_rig_vs_inmemory
+          bench/.venv-integrations/bin/python bench/run_pinned.py --cores 2 -- \
+            cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory
           bench/.venv-integrations/bin/python bench/plot_presentation.py
 
       - uses: actions/upload-artifact@v4

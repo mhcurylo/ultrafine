@@ -255,7 +255,7 @@ def chart3_integrations_head_to_head() -> Path:
         ("UltrafineVectorStore", "Ultrafine"),
         ("FAISS (LangChain)", "FAISS\n(LC fetch_k=20)"),
         ("Chroma (LangChain)", "Chroma"),
-        ("Qdrant (LangChain local)", "Qdrant\n(Python sim)"),
+        ("Qdrant (LangChain, qdrant-client local mode: pure Python, not the Qdrant engine)", "Qdrant\n(Python sim)"),
         ("InMemoryVectorStore", "InMemory"),
     ]
     x = np.arange(len(eng_order))

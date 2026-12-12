@@ -11,6 +11,10 @@ Compares ONLY `ultrafine-vec` and `pdxearch` across the cached datasets:
 
 from __future__ import annotations
 
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
 import argparse
 import gc
 import json
@@ -32,11 +36,13 @@ from pdxearch import (
 
 from ultrafine_vec import VerifiedIndex, VerifiedStore
 
+import _competitors as comp
+
 
 BENCH_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BENCH_DIR / "cache"
 PROC = psutil.Process(os.getpid())
-MT_THREADS = int(os.environ.get("RAYON_NUM_THREADS", os.cpu_count() or 1))
+MT_THREADS = CORES
 MT_LABEL = f"{MT_THREADS}T"
 
 
@@ -260,7 +266,7 @@ def run_suite(
         gc.collect()
 
     # --- 2. cwida/PDX (pdxearch) ---
-    # Note: PDXIndex::Search executes on 1 thread per query; n_threads=0 uses all cores for build.
+    # Note: PDXIndex::Search executes on 1 thread per query; builds use the core budget.
     pdx_metric = "cosine" if metric == "cosine" else "l2sq"
     pdx_norm = metric == "cosine"
 
@@ -272,7 +278,7 @@ def run_suite(
         num_dimensions=dim,
         distance_metric=pdx_metric,
         normalize=pdx_norm,
-        n_threads=0,
+        n_threads=CORES,
     )
     pdx_f32.build(D)
     f32_build = time.perf_counter() - t0
@@ -302,7 +308,7 @@ def run_suite(
         num_dimensions=dim,
         distance_metric=pdx_metric,
         normalize=pdx_norm,
-        n_threads=0,
+        n_threads=CORES,
     )
     pdx_u8.build(D)
     u8_build = time.perf_counter() - t0
@@ -332,7 +338,7 @@ def run_suite(
         num_dimensions=dim,
         distance_metric=pdx_metric,
         normalize=pdx_norm,
-        n_threads=0,
+        n_threads=CORES,
     )
     pdx_tree_u8.build(D)
     tree_build = time.perf_counter() - t0
@@ -373,7 +379,7 @@ def run_suite(
             bits=4,
             distance_metric=pdx_metric,
             normalize=True,
-            n_threads=0,
+            n_threads=CORES,
         )
         pdx_saq4.build(D)
         saq_build = time.perf_counter() - t0
@@ -465,7 +471,7 @@ def main() -> None:
             gc.collect()
 
     payload = {
-        "hardware": "Apple M5 (10 cores, 16 GB RAM, macOS arm64)",
+        "hardware": comp.hardware(CORES_DESC),
         "pdx_commit": "cwida/PDX (v0.5)",
         "rows": all_rows,
     }

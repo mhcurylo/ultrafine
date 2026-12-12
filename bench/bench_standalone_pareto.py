@@ -8,9 +8,9 @@ Apples-to-apples comparison matching upstream benchmark conventions:
   - DBpedia OpenAI-3-large (`100k` & `500k` x 1536d, Cosine, VectorDBBench Performance1536D500K scale)
 
 Engines compared sequentially (with explicit memory cleanup between runs):
-  - `ultrafine_vec.VerifiedIndex` (1T & 10T, mmap)
-  - `ultrafine_vec.VerifiedStore` (`cosine` / `l2` / `dot`, 1T & 10T, mmap)
-  - `FAISS IndexFlatIP` / `IndexFlatL2` (FP32 exact baseline, 1T & 10T)
+  - `ultrafine_vec.VerifiedIndex` (1T & NT, mmap)
+  - `ultrafine_vec.VerifiedStore` (`cosine` / `l2` / `dot`, 1T & NT (`--cores`), mmap)
+  - `FAISS IndexFlatIP` / `IndexFlatL2` (FP32 exact baseline, 1T & NT (`--cores`))
   - `FAISS IndexScalarQuantizer(QT_8bit)` raw & +3x/+5x FP32 rescore
   - `USearch` (`f32` and `i8` HNSW, `ef_search` in {16, 64, 128}) + exact scan
   - `hnswlib` (`M=32, ef_construction=128, ef_search` in {16, 64, 128})
@@ -30,6 +30,10 @@ import tempfile
 import time
 from typing import Any
 
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
 import faiss
 import h5py
 import hnswlib
@@ -42,14 +46,15 @@ from usearch.index import search as usearch_search
 
 from ultrafine_vec import VerifiedIndex, VerifiedStore
 
+import _competitors as comp
+
 
 BENCH_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BENCH_DIR / "cache"
-QDRANT_BIN = CACHE_DIR / "bin" / "qdrant"
 QDRANT_HTTP_PORT = 16333
 QDRANT_GRPC_PORT = 16334
 PROC = psutil.Process(os.getpid())
-MT_THREADS = os.cpu_count() or 1
+MT_THREADS = CORES
 MT_LABEL = f"{MT_THREADS}T"
 
 
@@ -186,48 +191,8 @@ def rescore_candidates_fp32(
 
 
 def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient, dict[str, float]]:
-    if not QDRANT_BIN.exists():
-        raise FileNotFoundError(f"Qdrant binary not found at {QDRANT_BIN}")
-    env = os.environ.copy()
-    env["QDRANT__STORAGE__STORAGE_PATH"] = str(storage_dir)
-    env["QDRANT__SERVICE__HTTP_PORT"] = str(QDRANT_HTTP_PORT)
-    env["QDRANT__SERVICE__GRPC_PORT"] = str(QDRANT_GRPC_PORT)
-    env["QDRANT__TELEMETRY_DISABLED"] = "true"
-    proc = subprocess.Popen(
-        [str(QDRANT_BIN)],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    client = QdrantClient(
-        host="127.0.0.1",
-        port=QDRANT_HTTP_PORT,
-        grpc_port=QDRANT_GRPC_PORT,
-        prefer_grpc=True,
-        timeout=180,
-    )
-    deadline = time.perf_counter() + 30.0
-    while time.perf_counter() < deadline:
-        try:
-            client.get_collections()
-            break
-        except Exception:
-            time.sleep(0.1)
-    else:
-        proc.terminate()
-        raise RuntimeError("Qdrant failed to start within 30s")
-
-    for _ in range(5):
-        client.get_collections()
-    pings: list[float] = []
-    for _ in range(50):
-        t0 = time.perf_counter()
-        client.get_collections()
-        pings.append((time.perf_counter() - t0) * 1000.0)
-    return proc, client, {
-        "grpc_ping_mean_ms": float(np.mean(pings)),
-        "grpc_ping_median_ms": float(np.median(pings)),
-    }
+    proc, client, ping = comp.start_qdrant(storage_dir, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, CORES)
+    return proc, client, {"grpc_ping_mean_ms": ping["ping_mean_ms"], "grpc_ping_median_ms": ping["ping_median_ms"]}
 
 
 def wait_qdrant_green(client: QdrantClient, col_name: str) -> None:
@@ -619,7 +584,7 @@ def run_dataset_suite(
             ("Qdrant 1.20 HNSW+INT8 (rescore=3x)", models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0)), float(min(n_d, k * 3)), "No (heuristic)"),
         ]
         if n_d <= 100_000:
-            configs.insert(0, ("Qdrant 1.20 exact=True (FP32, gRPC)", models.SearchParams(exact=True), float(n_d), "Exact FP32"))
+            configs.insert(0, ("Qdrant 1.20 exact=True (FP32, gRPC)", comp.qdrant_exact(), float(n_d), "Exact FP32"))
 
         for eng_lbl, sp, reads_est, guar in configs:
             q0_list = Q[0].tolist()
@@ -754,7 +719,7 @@ def main() -> None:
                 q_proc.kill()
 
     payload = {
-        "hardware": "Apple M5 (10 cores, 16 GB RAM, macOS arm64)",
+        "hardware": comp.hardware(CORES_DESC),
         "qdrant_grpc_ping": ping,
         "rows": all_rows,
     }

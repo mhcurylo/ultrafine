@@ -3,7 +3,7 @@ same CPU-bound batch search, queries/s per thread. `ecores` runs the child under
 `taskpolicy -b` (Darwin background band: E cores only, the reference a stray E-core thread would
 show). QoS `utility` is not such a reference: macOS still runs it on idle P cores.
 
-Usage: .venv-test/bin/python bench/check_cores.py [name] [--threads 1 4]
+Usage: .venv-test/bin/python bench/check_cores.py [name] [--cores 1 4]
 """
 
 from __future__ import annotations
@@ -37,11 +37,11 @@ print(json.dumps({{"desc": desc, "qps": best}}))
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("name", nargs="?", default="arxiv768_100k")
-    ap.add_argument("--threads", type=int, nargs="+", default=[1, 4])
+    ap.add_argument("--cores", type=int, nargs="+", default=[1, 4])
     ap.add_argument("--modes", nargs="+", default=["interactive", "default", "ecores"])
     a = ap.parse_args()
     bench = os.path.dirname(os.path.abspath(__file__))
-    for n in a.threads:
+    for n in a.cores:
         for qos in a.modes:
             q = "default" if qos == "ecores" else qos
             code = CHILD.format(bench=bench, n=n, qos=q, name=a.name)

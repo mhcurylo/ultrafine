@@ -14,6 +14,10 @@ Covers:
 
 from __future__ import annotations
 
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
 import json
 import tempfile
 import time
@@ -105,7 +109,7 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
                 f"reads={mean_reads:5.2f} (med {med_reads:4.0f}) | prune={100*mean_prune:6.2f}%"
             )
 
-    # Smoke-test UltrafineRAGStore + LangChain + LlamaIndex duck-typed adapters on scifact
+    # Smoke-test UltrafineRAGStore + LangChain adapter on scifact (the LlamaIndex one moved to integrations.llamaindex)
     if dataset == "scifact":
         texts = [f"scifact_doc_{i}" for i in range(n_d)]
         store = UltrafineRAGStore(
@@ -120,10 +124,7 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
         lc_ret = store.as_langchain_retriever(k=5)
         lc_out = lc_ret.invoke("0")
         assert len(lc_out) == 5
-        li_ret = store.as_llamaindex_retriever(k=5)
-        li_out = li_ret.retrieve("0")
-        assert len(li_out) == 5
-        print(f"  [adapters] UltrafineRAGStore + LangChain + LlamaIndex smoke test PASS ({cert})")
+        print(f"  [adapters] UltrafineRAGStore + LangChain smoke test PASS ({cert})")
 
     mmap_path.unlink(missing_ok=True)
     return {
@@ -242,7 +243,7 @@ def bench_scale(
                 }
                 if (k in (1, 10) and ordered) or (k == 10 and parallel):
                     print(
-                        f"  k={k:2d} [{'10-core' if parallel else ' 1-core'} {'ord' if ordered else 'set'}]: "
+                        f"  k={k:2d} [{f'{CORES}-core' if parallel else ' 1-core'} {'ord' if ordered else 'set'}]: "
                         f"{ms_per_q:6.2f} ms/q ({1000.0/ms_per_q:6.0f} QPS) | "
                         f"reads={mean_reads:6.1f} (med {med_reads:5.0f}) | "
                         f"prune={100*prune:6.3f}% | zero_read={100*zero_read:5.1f}%"

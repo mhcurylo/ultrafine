@@ -9,6 +9,10 @@ outputs `bench_results.json` + GitHub Job Summary markdown.
 
 from __future__ import annotations
 
+from _cores import cores_from_argv
+
+CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
 import argparse
 import json
 import os
@@ -38,7 +42,8 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     # 1. Checked-in scifact_mini_bge exactness & zero-read certificate check
     idx_mini = VerifiedIndex.from_numpy(D_mini)
     bytes_per_doc_mini = idx_mini.quantized_ram_bytes / len(D_mini)
-    assert bytes_per_doc_mini <= 440.0, f"RAM regression: {bytes_per_doc_mini} B/doc"
+    # 384-d: 384 B codes + 12 blocks x (2 B zero point + 2 B step) + r_l2 4 + d_hat_l2 4 + u_sq 8
+    assert bytes_per_doc_mini <= 448.0, f"RAM regression: {bytes_per_doc_mini} B/doc"
 
     mini_lats: list[float] = []
     mini_reads: list[int] = []
@@ -69,7 +74,7 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     idx_10k = VerifiedIndex.from_numpy(D_10k)
     build_10k_ms = (time.perf_counter() - t0) * 1000.0
 
-    # Unfiltered 10k (10T & 1T) + exact check on all queries
+    # Unfiltered 10k (NT & 1T) + exact check on all queries
     _ = idx_10k.search(Q_mini[0], k=10, parallel=True)
     lats_10t, lats_1t, reads_10k, prune_10k = [], [], [], []
     exact_10k = 0
