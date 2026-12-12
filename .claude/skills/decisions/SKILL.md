@@ -1,51 +1,52 @@
 ---
 name: decisions
-description: Record, update or look up architecture/product decisions in DECISIONS.md (one-file MADR-lite log). Use when something is decided, parked, killed, reversed or deliberately deviates from an RFC; when a roadmap kill test fires; when a handover or RFC explains a choice that should outlive it; or before re-proposing an idea (check whether it was already rejected and what would revive it).
+description: Append to or consult DECISIONS.md, the project's append-only decision log (MADR-lite, one file). Use when something is decided, implemented, accepted as a TODO, proposed, tabled, killed by a kill test or prototype, or rejected after deliberation; before deleting a handover / RFC / plan whose choices should outlive it; or before proposing an idea (check whether it was already rejected and what would revive it).
 ---
 
-# DECISIONS.md — one-file MADR-lite
+# DECISIONS.md: append-only decision log
 
-All decisions live in `DECISIONS.md` at the repo root (next to the roadmap and RFCs). One file,
-short entries. Never create per-decision files: they become doc bloat and drift.
+`DECISIONS.md` (repo root) is the project's long-term memory. Implementation docs (handovers,
+RFCs, progress logs) get deleted; forgetting is deliberate. Only what should change a future
+choice survives here, succinctly.
+
+## What gets an entry (six statuses)
+
+- **IMPLEMENTED**: decided and built; a choice with real alternatives that shaped the project.
+- **ACCEPTED**: decided, not built yet (the TODO list).
+- **TABLED**: parked on purpose, with the condition that would bring it back.
+- **KILLED**: killed after hard work (a kill test, a prototype).
+- **REJECTED**: killed after deliberation.
+- **PROPOSED**: on the table, not decided; needs the user.
+
+Not: implementation details, how something was built, numbers that do not decide anything,
+small TODOs, or temporary working rules that expire on their own (e.g. "no format
+compatibility until we release"); those belong in the roadmap or agent memory.
 
 ## Before proposing anything
 
-`grep -n -i '<topic>' DECISIONS.md`. If an entry rejected or parked it, do not re-propose it
+`grep -n -i '<topic>' DECISIONS.md`. If an entry killed, rejected or tabled it, do not re-propose it
 unless its **Revive if** condition now holds; say which one and why.
 
-## Entry format (5–15 lines, newest at the bottom, ids never reused)
+## Entry format (5–12 lines)
 
 ```markdown
-## D-NNN <Short title: the decision, not the problem> — <status>, YYYY-MM-DD
-**Context:** 1–2 lines: the forcing problem or question.
-**Decision:** what we do (imperative, concrete: names of types, flags, files).
-**Why:** the deciding reasons — measurements, proofs, constraints. Numbers beat adjectives.
-**Rejected:** alternative — one-line reason; alternative — reason.
-**Revive if:** the observable condition that would reopen this (a benchmark result, a user
-request, a dependency change). "Never" only for hard guardrails.
-**Refs:** commit hashes, RFC §, roadmap item, Lean gate, bench script.
+## D-NNN <STATUS>: <the decision, not the problem> (YYYY-MM-DD)
+**Decision:** what we do or don't do, concretely.
+**Why:** the deciding reasons. Numbers beat adjectives.
+**Rejected:** alternative, with a one-line reason; another alternative, with its reason.
+**Revive if:** the observable condition that reopens it ("never" only for hard guardrails).
+**Refs:** commits, branches, scripts, Lean modules (things that still exist).
 ```
 
-Status: `accepted` | `parked` | `killed` | `superseded by D-NNN`. Drop **Context** if the
-title says it all. Dates are absolute (convert "yesterday" etc.).
+Drop lines that do not apply (ACCEPTED / PROPOSED often need only Decision and Refs). Use absolute dates.
 
 ## Rules
 
-- **Decided, not done.** Record choices with real alternatives. Implementation logs belong in
-  the roadmap; code structure belongs in the code.
-- **Edit status in place, keep history.** Reversals get a new entry; the old one becomes
-  `superseded by D-NNN` with its text unchanged.
-- **Unknowns stay unknown.** When recovering decisions from old notes, write what the source
-  says and mark gaps `(not recorded)`; never invent a rationale or a rejected alternative.
-  Cite the source in **Refs** (e.g. `../handover-3.md`).
-- **Roadmap and RFCs point here** (`see D-NNN`) instead of repeating the rationale.
-- If the user explains a reason in chat, it goes into the entry in their terms.
-
-## File header (create once if missing)
-
-```markdown
-# Decisions
-
-One-file decision log (MADR-lite). Format and rules: `.claude/skills/decisions/SKILL.md`.
-Grep before proposing; respect **Revive if**.
-```
+- **Append-only.** Never edit or delete an entry. A status change (ACCEPTED → IMPLEMENTED,
+  PROPOSED → REJECTED / KILLED, a revived TABLED idea, a change of mind) is a new entry whose
+  first line is `Supersedes D-NNN`, `Closes D-NNN` or `Amends D-NNN`. Ids grow by one and are
+  never reused.
+- **Unknowns stay unknown.** Write `(not recorded)` instead of inventing a reason or an
+  alternative. A reason the user gives in chat goes in, in their terms.
+- **Refs point at what survives** (git hashes, branches, code, Lean modules), never at docs
+  that are about to be deleted.

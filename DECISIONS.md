@@ -1,0 +1,177 @@
+# Decisions
+
+Append-only decision log (MADR-lite). Statuses: IMPLEMENTED, ACCEPTED, PROPOSED, TABLED, KILLED, REJECTED. 
+Format and rules: `.claude/skills/decisions/SKILL.md`. Grep before proposing; respect **Revive if**. 
+
+## D-001 IMPLEMENTED: Start as an ultrafinitist toy: finite-resolution orders (`blurLt`) in Rocq and Lean (2026-12-08)
+**Decision:** Formalize finite-resolution order theory: `blurLt k` (a Luce semiorder whose classical laws break at exact thresholds `k`, `k+1`), dyadic snapped addition, tracked-error `(val : Int, err : Nat)` pairs (a Fishburn interval order). Resolution lives in the operations, numbers stay plain `Nat`/`Int`. Dual Rocq 9 + Lean 4 through M3, to separate type theory from surface syntax.
+**Why:** An ultrafinitist reading (numerals as finite inscriptions, no completed infinities) made concrete and machine-checked.
+**Rejected:** `Fin N` capping (overflow obligations on every line); Mathlib / ℝ representation theory (already done classically, see D-004).
+**Refs:** `ultrafine-learn` `eff1026`, `c9fb8ce`; `rocq/` (frozen), `lean/Ultrafine/{BlurCore,Semiorder,PhaseTransition,DyadicAdd,IntervalOrder}.lean`.
+
+## D-002 IMPLEMENTED: Zero-axiom proof gate (2026-12-08)
+**Decision:** No `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool` or Mathlib anywhere in `lean/`. `AxiomCheck.lean` must show every symbol axiom-free; the minimum symbol count is enforced by `xtask` (204 as of 16d).
+**Why:** The cleanest audit badge ("does not depend on any axioms", matching Rocq's "Closed under the global context"). Not because `propext`/`omega` break finitism: they add no non-computable objects.
+**Rejected:** Allowing `[propext, Quot.sound]` in Lean. It would delete most of the ~1,050 lines of hand-written `NatArith`/`IntArith`, at the cost of the badge.
+**Revive if:** proof boilerplate becomes prohibitive for a needed theorem (the original Stage 2 escape hatch).
+**Refs:** `lean/Ultrafine/AxiomCheck.lean`, `xtask/src/main.rs`.
+
+## D-003 IMPLEMENTED: Lean 4 is the primary prover after M3; Rocq frozen (2026-12-09)
+**Decision:** Continue only in Lean 4; keep `rocq/` as a frozen M1–M3 archive (never modified).
+**Why:** Proof and executable in one toolchain (`ultrafine-guard` binary used as a differential oracle, zero spec-to-code gap). Larger 2026 Lean community. Direct comparability with DeepMind's `FishburnSemiorder.lean`.
+**Rejected:** Rocq + Rust/Python. `lia` is genuinely axiom-free, so the proofs would be ~5× shorter, but a separate mirror of the code would have to be audited.
+**Refs:** `rocq/`, `lean/Main.lean` (`ultrafine-guard`).
+
+## D-004 IMPLEMENTED: Application: certified exact top-k for quantized vector retrieval (RAG) (2026-12-09)
+**Decision:** Retrieval is the showcase for integer Fishburn interval orders in real programs. A query is a depth-1 dot product over quantized embeddings. Each candidate's score is an integer interval; a top-k is certified when the intervals separate, and the boundary falls back to exact INT16.
+**Why:** Precedent: Zhou et al. (arXiv:2609.24322) showed with a semiorder over ℝ that quantization flips top-1 retrieval. Their bound is empirical, FP-calibrated and probabilistic. Ours is deterministic, oracle-free and machine-checked over integers. Depth 1 avoids Moore's wrapping effect.
+**Rejected:** Certifying deep networks / LLM layers (errors blow up through the layers). An academic workshop paper first (a runnable artifact first; a paper only if engineers engage).
+**Claims policy:** Cite prior art. Never claim we found the quantization ↔ semiorder link, interval arithmetic (Moore), Galois connections (Cousot), or non-associative snapped addition (Burgin, Flocq). Never claim `Nat` was removed from the metatheory; it is our model, and still better than the reals.
+**Refs:** `lean/Ultrafine/{DotGuardrail,TopKGuardrail}.lean`.
+
+## D-005 IMPLEMENTED: Product in Rust with Python bindings; Lean stays the kernel and oracle (2026-12-09)
+**Decision:** `ultrafine-vec` is a Rust crate (exact integer widths, SIMD) with PyO3/NumPy bindings that release the GIL. The core Python wheel depends only on `numpy`; framework adapters are optional extras. The Rust code matches Lean via bit-for-bit differential tests against `ultrafine-guard`.
+**Why:** Performance and popularity: Rust for speed and safety, Python because that is where RAG users are.
+**Rejected:** Building retrieval inside the proof assistant. Go (weaker fit for numeric code and Python bindings).
+**Refs:** `rust/`, `rust/tests/differential_lean.rs`, `rust/pyproject.toml`.
+
+## D-006 IMPLEMENTED: Consumers' own contracts define correctness: LangChain, LlamaIndex, Mem0, Rig (2026-12-10)
+**Decision:** One core (`VerifiedStore` with a unified `FilterExpr`), thin adapters for 4 frameworks, each tested with the framework's own suites. LangChain `VectorStoreIntegrationTests` 24/24 and `RetrieversIntegrationTests` 4/4 with no overrides or xfails. Mem0's score-normalization and threshold suites. Full interface suites for LlamaIndex and Rig, which ship no shared suite. Core features came from their traps: any `dim ≥ 1` (LangChain tests use 6), `upsert` vs strict `update -> bool`, `[0, 1]` scores with no implicit threshold, LlamaIndex missing-key filter semantics, 1:N `doc_id`.
+**Why:** Users test against what they already use; an upstream contract is an external definition of "works". One filter engine instead of four.
+**Rejected:** The duck-typed shims in `rag.py` (untested); separate filter code per framework.
+**Refs:** `rust/python/ultrafine_vec/integrations/`, `crates/rig-ultrafine/`, `rust/tests/test_*_contract.py`.
+
+## D-007 IMPLEMENTED: Component and consumer tests, no unit tests, almost no mocks (2026-12-10)
+**Decision:** Test real `VerifiedIndex`/`VerifiedStore`, real tempdirs and mmap, real wheels and real upstream classes, on a near-real fixture (64 real bge-small vectors, `scifact_mini_bge`). Unit tests only for integer-math boundaries and SIMD-vs-scalar parity. Stubs only for faults that cannot be triggered naturally (a failing embedder, corrupted files). High coverage gate (95%, later 99%, Rust lines and Python branches) reached through component tests. Property tests (`proptest`) were added for invariants.
+**Why:** AI-written unit tests risk hallucinating the behaviour they test and have low leverage; real components catch real bugs.
+**Rejected:** Mocked unit tests of internals.
+**Refs:** `rust/tests/`, `rust/tests/fixtures/`, `xtask/src/main.rs` (coverage gate). See D-028 for coverage vs speed.
+
+## D-008 IMPLEMENTED: Tooling: `cargo xtask verify` + nextest, repo-local tools only (2026-12-10)
+**Decision:** One entry point, `cargo xtask verify [--coverage|--full]` (fmt, clippy `-D warnings`, the Lean gate, nextest, maturin, pytest). Tools live in `.tools/`, `.venv-test/` and `mise.toml`.
+**Why:** User rejects Makefile/justfile; global installs and dotfile edits are off limits.
+**Rejected:** Makefile, justfile, brew / global pip installs.
+**Refs:** `xtask/`, `.config/nextest.toml`, `mise.toml`.
+
+## D-009 IMPLEMENTED: Benchmark against quantized ANN and the frameworks' default stores (2026-12-10)
+**Decision:** Compare against FAISS (Flat, SQ8 ± rescore), Qdrant (HNSW+INT8, exact), USearch, hnswlib, LanceDB, Chroma, cwida/PDX (from 2026-12-11), and the frameworks' built-ins (LangChain InMemory, LlamaIndex SimpleVectorStore, Mem0 FAISS, Rig InMemory). Metrics: ExactSet@10 vs INT16-ref, latency at 1T and NT, RSS, BEIR NDCG parity (scifact, nfcorpus) with 0 false-safe certificates.
+**Why:** Show the corner nobody else holds: 100% exact top-k at ~3.5× less RAM than FP32, while raw INT8 ANN drops to 44–89% ExactSet@10.
+**Refs:** `bench/`, `refs/competition/`.
+
+## D-010 TABLED: GPU / Metal compute (2026-12-10)
+**Decision:** No GPU.
+**Why:** None of the 4 consumers expects one. NEON integer scans (0.56 ms/q at 100k) are already below GPU dispatch latency (0.1–0.3 ms per query) on unified memory.
+**Revive if:** 10M+ batch or unfiltered scans are needed. Even then only Pass 1 on the GPU (Metal/wgpu, zero-copy shared buffers); certification and the exact fallback stay on the CPU.
+
+## D-011 TABLED: Verifying the Rust code directly (Anneal / Aeneas) (2026-12-10)
+**Decision:** We wanted Google's Anneal (Lean 4 / Aeneas verifier for Rust, incl. unsafe) instead of testing. We settled on differential testing: Rust vs the compiled Lean oracle `ultrafine-guard`, plus `proptest` invariants (SIMD parity, Cauchy–Schwarz bound soundness, top-k vs brute force, persistence round trip).
+**Why:** Anneal did not support our architecture.
+**Revive if:** Anneal supports our platform.
+**Refs:** `19a995b`, `rust/tests/proptest_invariants.rs`.
+
+## D-012 IMPLEMENTED: Crash-safe storage from standard patterns and crates (v0.3) (2026-12-11)
+**Decision:** An append-only checksummed WAL (`UFW1`), immutable generations swapped by an atomic `manifest.json` rename, an exclusive `.lock` (`std::fs::File::try_lock`), a durability knob (`FsyncPolicy`), disk-backed payloads read only for final hits (`UFP1`), streaming compaction, opt-in roaring/BTreeMap payload indexes. Lean models only the logical algebra (replay, checkpoint, crash prefix, compaction). Rust `proptest` covers bytes, CRCs and torn writes. Recovery: a torn or bad-CRC *tail* frame is a crash, so truncate to the last valid frame and continue; a header mismatch or corruption before the tail is a hard `CorruptWal` error. A new generation is live only after the manifest rename and directory sync, and old files are deleted after that.
+**Why:** Rewriting everything on each mutation was slow and had a crash window; two processes could corrupt one directory; JSON payloads in RAM ate the memory savings. All of these are solved problems.
+**Rejected:** Hand-rolled checksums or lock FFI (use `crc32fast` and std). Modelling fsync or page caches in Lean. Background compaction threads. `redb` (embedded transactional key-value store) for payloads: keep it simple and inside our own commit domain (one WAL + manifest, covered by `WalModel`) instead of a second storage engine with its own transactions that our proofs do not cover.
+**Refs:** `rust/src/{wal,payload,meta_index}.rs`, `lean/Ultrafine/WalModel.lean`, `a9ee3b9`, `27d0937`, `36c1aa3`.
+
+## D-013 IMPLEMENTED: Positioning: own certified embedded search up to ~1–2M vectors (2026-12-11)
+**Decision:** Do not chase 10M+ approximate HNSW. Be the best exact, certified, embedded engine up to ~1–2M vectors per collection; close the single-thread scan gap to PDX instead.
+**Why:** Fighting HNSW on unfiltered 10M+ corpora is a losing battle against geometry; exactness plus low RAM is defensible.
+**Rejected:** ANN graph indexes.
+
+## D-014 KILLED: IVF cluster pruning (2026-12-11)
+**Decision:** No exact IVF: k-means clusters where a whole cluster is skipped when `q·c + ‖q‖·r` (centroid score plus radius) cannot reach the k-th score. Killed by measuring intra-cluster radii before writing any proof or code.
+**Why:** On high-dimensional embeddings the radii were too large for the bound to skip clusters (numbers not recorded; D-018 hit the same geometry: 0% of tile boxes skippable). This started the rule: every research item gets a cheap kill test first.
+**Rejected:** Approximate IVF with `nprobe` (gives up exactness, see D-013).
+**Revive if:** a corpus with tight clusters where a radius kill test shows real skipping.
+
+## D-015 IMPLEMENTED: Vertical micro-block tiles (`UFV3`) with SDOT / VNNI `i8×u8` kernels (2026-12-11)
+**Decision:** Transposed 16-doc tiles of shifted `i8` codes, scanned with `vdotq_s32` (NEON dotprod), `_mm512_dpbusd_epi32` (AVX-512 VNNI) and AVX2, with a quantized query and its own Lean bound. Results stream through a top-k structure with no allocation.
+**Why:** About 2× faster single-thread scans at the same RAM and the same exactness.
+**Rejected:** The horizontal `i16×u8` widening layout (half the multiply-adds per cycle, plus per-doc reductions).
+**Refs:** `e363a77`, `rust/src/simd/`, `lean/Ultrafine/VerticalGuardrail.lean`.
+
+## D-016 KILLED: Hadamard / randomized rotations before INT4 (2026-12-11)
+**Decision:** Killed by measurement.
+**Why:** At most 1.5× fewer survivors (≈1.0× on arxiv and dbpedia) against a gate of ≥10×. Block-32 scales already absorb the outliers, embedding outliers are mild (max/rms 5–10), and a rotation preserves the residual norm.
+**Revive if:** an LLM KV-cache / activation product with real 100× channel outliers.
+**Refs:** `bench/kill_hadamard_centering.py`.
+
+## D-017 KILLED: INT4 tier: low-rank integer projection + certified residual (absorbs PCA prefix pruning, centering and the INT4→INT8→INT16 cascade) (2026-12-12)
+**Decision:** Killed by its engine gate after a working prototype.
+**Why:** The prototype was exact and certified (integer Gershgorin, i64): 16–31% faster warm at 5–10T with 36–40% less RAM. But it was 33–49% slower at 1T, and cold it had 9× INT8's survivors (377 vs 42), so it tied or lost (dbpedia 1.9× slower). Prefix-only pruning died outright (arxiv k=128: 47k survivors). Plain INT4: "93% pruned" still means ~6,750 exact reads per query at 100k.
+**Revive if:** a kill test shows ~5× fewer survivors, or exact rows are RAM-resident.
+**Refs:** branch `v0.4-int4-proto`, `bench/kill_lowrank_projection.py`, `bench/bench_pass_split.py`.
+
+## D-018 KILLED: Tile bounding boxes / zone maps (2026-12-12)
+**Decision:** Killed by measurement.
+**Why:** 0% of tiles skippable even with an oracle τ (k-means-sorted 16-doc tiles on 768–1536d: box bounds ≥ 1.18 > any cosine). Filtered search already visits only candidates.
+**Refs:** `bench/kill_tile_boxes.py`.
+
+## D-019 IMPLEMENTED: Batched multi-query scan (GEMM-style) on NEON (2026-12-12)
+**Decision:** Score up to 8 queries per pass over each tile; masked batch tiles for dense sorted filters (≥30% of docs).
+**Why:** 3.2–3.6× throughput at Q=8 multi-thread, bit-identical results. Capped at ~1.7× at 1T by the per-block i64 epilogue. An SMMLA (i8mm) batch tier: +3–5% on Neoverse V3, −10% on M5, so it is auto-selected only off Apple.
+**Refs:** `rust/tests/batch_kernel.rs`, `bench/bench_batch.py`.
+
+## D-020 KILLED: Further SIMD candidates (2026-12-12)
+**Decision:** Closed by measurement or bound. x86 batch kernels (0.98–1.03×: the shared epilogue dominates, so no hoist can win). NEON without dotprod (ARMv8.0 cores are obsolete; dotprod is ~16×). A faster NEON `dot_i16_i16` (<0.3% of a query). Masked dense-tile crossover by tiles hit (≈3% in a narrow band, losses elsewhere).
+**Revive if:** a new CPU model in CI shows a win on the microbench baselines.
+**Refs:** `bench/baselines/`, `rust/benches/microbench.rs`.
+
+## D-021 TABLED: SME2 / AMX-INT8 / SVE2 kernels (2026-12-12)
+**Why:** Nightly-only Rust intrinsics and no CI hardware (SME2, AMX). SVE2 vector length is 128 on Neoverse V2/V3, the same as NEON.
+**Revive if:** the intrinsics stabilize and CI has the hardware (SVE2: wider vector length).
+
+## D-022 IMPLEMENTED: Integers are the truth: no floats inside the "stabilization boundary" (2026-12-12)
+**Decision:** f32 is frozen once at ingest into an exact INT16 row and a Q20.20 integer norm. Cosine, Dot and L2 scoring, pruning, ranking, thresholds, persistence and the WAL are exact integer arithmetic (i64/i128, u256 for thresholds); floats appear only when results are presented. The one exception: MMR re-ranks in f64.
+**Why:** Determinism (bit-identical across machines and replays) and a Lean proof that runs end to end into `TopKGuardrail`. The kill test showed integer Dot/L2 costs nothing (0.98–1.02×).
+**Rejected:** The f64 score map (probably sound, but unproven and outside Lean). Parallel per-doc columns (+4.5% cost; one 16-byte record instead). Deriving norms per query (+13%).
+**Refs:** `lean/Ultrafine/{MetricGuardrail,ShiftEnclosure}.lean`, `rust/src/threshold.rs`, README "Determinism".
+
+## D-023 IMPLEMENTED: Determinism is tested across architectures (2026-12-12)
+**Decision:** `state_hash()` (BLAKE3 of the logical live state), plus a golden search transcript hashed per metric (ids, score bits, every certificate field; serial == parallel), checked on x86_64 and aarch64 CI. Golden corpora use only integer or dyadic inputs (no libm).
+**Refs:** `rust/src/state_hash.rs`, `rust/tests/component_cross_arch.rs`.
+
+## D-024 IMPLEMENTED: Ties are history-independent, and returning them is a policy (2026-12-12)
+**Decision:** Exact-score ties break by `id` ascending, never by slot (16c). `ordered` was removed everywhere. `with_ties` / `max_results` (`TiePolicy::{Cut, IncludeAll, IncludeUpTo}`) return the whole tied class at rank k, and `cert.ties_beyond_k` always reports what `Cut` dropped (16d).
+**Why:** Results must not depend on insertion or compaction history. Unordered results had no consumer. Cost: within noise (0.996–1.005×).
+**Rejected:** Slot tie-break; the `ordered` flag.
+**Refs:** `0ceb8d7`, `35305d1`, `lean/Ultrafine/TieClass.lean`, `bench/ab_store.py`.
+
+## D-025 IMPLEMENTED: Hybrid search without NLP: bring-your-own sparse vectors and exact RRF (2026-12-12)
+**Decision:** Sparse `(u32 dim, u16 w)` with one fixed scale per collection, column-oriented posting lists with block-max pruning (exact scores). `rrf_fuse` compares exact fractions, ties by id. Fusing dense + sparse in one call is left to the caller.
+**Why:** Keep the crate to exact math; tokenizing and BM25 are solved elsewhere.
+**Rejected:** Hand-rolled BM25; wrapping tantivy; sparse weights in roaring + `UFP1` (random reads for common terms); per-doc sparse scales (scores incomparable across docs); f64 RRF (order-dependent ties).
+**Revive if:** real SPLADE queries show block ordering dominating (then consider MaxScore / DAAT block-max WAND).
+**Refs:** `rust/src/{sparse,rrf}.rs`, `lean/Ultrafine/{SparseGuardrail,RrfOrder}.lean`.
+
+## D-026 IMPLEMENTED: Group-commit WAL is opt-in; `EveryOp` stays the default; no background threads (2026-12-12)
+**Decision:** `FsyncPolicy::GroupCommit`: one leader syncs outside the store lock for a whole cohort of writers. Calls are crash-atomic. Any failed sync poisons the handle.
+**Why:** `EveryOp` is flat at ~257 ops/s whatever the thread count; group commit scales to ~5.9× at 8T. The default stays "visible ⇒ durable".
+**Rejected:** Background flush threads (fork hazard; the roadmap rule is no background threads until a benchmark demands them).
+**Refs:** `lean/Ultrafine/WalCalls.lean`, `rust/tests/component_group_commit.rs`.
+
+## D-027 TABLED: Log-shipping read replicas (2026-12-12)
+**Decision:** Not building it; single-node embedded store with one writer per directory.
+**Why:** Our biggest advantage for now is embedded use; we do not need to build a distributed system.
+**Revive if:** users ask for it. Then do it, and do it well.
+
+## D-028 IMPLEMENTED: Performance over coverage (2026-12-12)
+**Decision:** Never trade runtime speed for coverage metrics. Hard-to-cover kernels are split into `#[inline]` wrappers rather than restructured.
+**Amends:** D-007.
+
+## D-029 IMPLEMENTED: CI is minimal and identical across architectures (2026-12-12)
+**Decision:** One matrix job (x86_64, aarch64) with identical steps (`xtask verify --coverage`, microbench). GitHub minutes are limited: push only when a Linux x86/ARM confirmation is needed, otherwise commit without pushing. Heavy benches are manual workflows (`perf-ab.yml`, `linux-io-bench.yml`).
+**Refs:** `.github/workflows/`.
+
+## D-030 IMPLEMENTED: Benchmark methodology (2026-12-12)
+**Decision:** Local runs use 4 threads on P cores only. macOS has no affinity API, so threads get QoS `USER_INTERACTIVE`, which rayon workers inherit. Remote runners have 2 CPUs pinned with `sched_setaffinity`. A/Bs interleave base and head processes and fail if the hits differ.
+**Why:** Mixing P and E cores (an E core ≈ 1/6 of a P core) makes runs not comparable.
+**Refs:** `bench/_cores.py`, `bench/check_cores.py`, `bench/ab_store.py`.
+
+## D-031 TABLED: WebAssembly target (2026-12-12)
+**Decision:** `wasm32` + `simd128` behind a `native` feature gate, single-threaded, no relaxed-simd. Design done, not built.
+**Why:** User: "no WASM for now".
+**Revive if:** the user asks.
+
