@@ -1732,6 +1732,16 @@ impl VerifiedStore {
         self.inner.read().expect("store lock poisoned").closed
     }
 
+    /// Directory this store persists to (`None` for an in-memory store).
+    #[must_use]
+    pub fn persist_dir(&self) -> Option<PathBuf> {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .persist_dir
+            .clone()
+    }
+
     /// User metadata stored in `manifest.json` (empty if none was set).
     #[must_use]
     pub fn metadata(&self) -> BTreeMap<String, String> {

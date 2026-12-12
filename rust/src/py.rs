@@ -1316,6 +1316,44 @@ impl PyVerifiedStore {
         self.inner.len()
     }
 
+    /// `VerifiedStore('name', path='/dir', count=N, dim=D, metric='cosine', mmap=False)`,
+    /// with `read_only=True` / `closed=True` appended only when set. Strings use Python
+    /// `repr()` quoting.
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let (info, path, read_only, closed) = py.allow_threads_infallible(|| {
+            (
+                self.inner.info(),
+                self.inner.persist_dir(),
+                self.inner.is_read_only(),
+                self.inner.is_closed(),
+            )
+        })?;
+        let py_repr =
+            |s: &str| -> PyResult<String> { Ok(PyString::new(py, s).repr()?.to_string()) };
+        let path = match path {
+            Some(p) => py_repr(&p.to_string_lossy())?,
+            None => "None".to_string(),
+        };
+        let dim = info
+            .dim
+            .map_or_else(|| "None".to_string(), |d| d.to_string());
+        let mut out = format!(
+            "VerifiedStore({}, path={path}, count={}, dim={dim}, metric={}, mmap={}",
+            py_repr(&info.name)?,
+            info.count,
+            py_repr(info.metric.as_str())?,
+            if info.is_mmap { "True" } else { "False" },
+        );
+        if read_only {
+            out.push_str(", read_only=True");
+        }
+        if closed {
+            out.push_str(", closed=True");
+        }
+        out.push(')');
+        Ok(out)
+    }
+
     #[getter]
     fn dim(&self) -> Option<usize> {
         self.inner.dim()

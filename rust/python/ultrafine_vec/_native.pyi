@@ -376,6 +376,9 @@ class VerifiedStore:
     def info(self) -> StoreInfo:
         """Brief store summary."""
     def __len__(self) -> int: ...
+    def __repr__(self) -> str:
+        """``VerifiedStore('name', path=..., count=..., dim=..., metric=..., mmap=...)``; appends
+        ``read_only=True`` / ``closed=True`` when set."""
     @property
     def dim(self) -> int | None: ...
     @property

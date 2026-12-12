@@ -512,3 +512,27 @@ def test_verified_store_open_readonly(tmp_path):
         w.upsert(vec, ids=["c"])
         with pytest.raises(StoreLockedError):
             VerifiedStore.open_readonly(str(store_dir))
+
+
+def test_store_repr_reflects_state(tmp_path: Path) -> None:
+    mem = VerifiedStore(name="café", dim=8)
+    assert repr(mem) == (
+        "VerifiedStore('café', path=None, count=0, dim=8, metric='cosine', mmap=False)"
+    )
+
+    store_dir = tmp_path / "repr_store"
+    vecs = np.random.default_rng(3).standard_normal((5, 8)).astype(np.float32)
+    with VerifiedStore.open_or_create("kb", str(store_dir), dim=8) as store:
+        store.upsert(vecs)
+        assert repr(store) == (
+            f"VerifiedStore('kb', path={str(store_dir)!r}, count=5, dim=8, "
+            "metric='cosine', mmap=False)"
+        )
+        store.checkpoint()  # so the reader below mmaps the generation instead of replaying a WAL
+    assert repr(store).endswith(", closed=True)")
+
+    with VerifiedStore.open_readonly(str(store_dir), mmap=True) as reader:
+        text = repr(reader)
+        assert "count=5" in text and "mmap=True" in text
+        assert text.endswith(", read_only=True)")
+    assert repr(reader).endswith(", read_only=True, closed=True)")
