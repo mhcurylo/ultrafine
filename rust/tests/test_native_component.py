@@ -723,3 +723,33 @@ def test_store_ttl_hides_expired_and_purges(tmp_path: Path) -> None:
         store.set_clock()
         assert store.now_ms() > 1_600_000_000_000
         assert store.count() == 5
+
+
+def test_store_point_in_time_and_backup(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    vecs = np.eye(8, dtype=np.float32)
+    with VerifiedStore.open_or_create("pit", str(src), dim=8) as store:
+        store.upsert(vecs[:3], ids=["a", "b", "c"])
+        store.checkpoint()
+        base = store.stats()["last_seq"]
+        store.delete(["a"])
+        store.upsert(vecs[3:4], ids=["d"])
+        bak_seq = store.backup(str(tmp_path / "bak"))
+        assert bak_seq == base + 2
+        store.upsert(vecs[4:5], ids=["e"])
+    ids_at = {}
+    for n in range(base, base + 4):
+        with VerifiedStore.open_readonly(str(src), at_seq=n) as ro:
+            ids_at[n] = sorted(r["id"] for r in ro.list())
+    assert ids_at == {
+        base: ["a", "b", "c"],
+        base + 1: ["b", "c"],
+        base + 2: ["b", "c", "d"],
+        base + 3: ["b", "c", "d", "e"],
+    }
+    with pytest.raises(UltrafineValueError, match="not reachable"):
+        VerifiedStore.open_readonly(str(src), at_seq=base + 4)
+    with VerifiedStore.open_readonly(str(tmp_path / "bak")) as bak:
+        assert sorted(r["id"] for r in bak.list()) == ["b", "c", "d"]
+    with pytest.raises(UltrafineValueError, match="snapshot"):
+        VerifiedStore(dim=8).backup(str(tmp_path / "mem"))

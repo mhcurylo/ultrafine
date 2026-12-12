@@ -33,7 +33,7 @@ Order: finish v0.3.x (4 → 6) before any v0.4 index-format change; in v0.4 do s
 | 2 | **Block checksums for vectors** | `checksums.bin` per generation: CRC32 per 64 KiB block of every generation file, written at checkpoint; `verify()` uses it; budgeted, resumable `scrub()` on a read-only handle. | Bit-flip in any block detected; old generations without the sidecar report "unchecked". | ✅ |
 | 3 | **Cursor pagination + vector export** | `list_page(filter, limit, cursor, with_vectors)`; cursor = `(layout_epoch, slot)`, invalidated by compaction / clear / reopen; exact INT16 codes + norm exported and re-imported via `upsert_exact`. | Concatenated pages == full `list()`; export → import round-trip bit-identical. | ✅ |
 | 4 | **TTL as data** | Reserved `expires_at_ms`; reads hide expired records *inside* the filter (before top-k); `purge_expired(now)` emits ordinary `Delete` frames; injected clock. | Lean: `lookupAt t (purge t s) = lookupAt t s`; no new WAL op. | ✅ |
-| 5 | **Point-in-time read + live backup** | `open_readonly(dir, at_seq=N)` replays the WAL prefix (sound by `crash_prefix_split`); `backup(dest)` hard-links the immutable generation + copies the WAL up to `last_seq`. | Differential: Rust replay at N == Lean replay of first N ops. | ⏳ |
+| 5 | **Point-in-time read + live backup** | `open_readonly(dir, at_seq=N)` replays the WAL prefix (sound by `crash_prefix_split`); `backup(dest)` hard-links the immutable generation + copies the WAL up to `last_seq`. | Differential: Rust replay at N == Lean replay of first N ops. | ✅ |
 | 6 | **`in_memory()` + `python -m ultrafine_vec inspect`** | Thin wrappers over `stats()` / `verify()`. | Python tests. | ⏳ |
 
 ## v0.4 — Beat the DRAM ceiling (three independent levers)
@@ -49,6 +49,8 @@ Order: finish v0.3.x (4 → 6) before any v0.4 index-format change; in v0.4 do s
 
 ## v0.5 — Hybrid retrieval without NLP
 
+-- some notes
+Step 12: Sparse Vectors — Right Boundary, Wrong Storage SketchTaking (u32 dim, i16 w) pairs (SPLADE, BGE-M3, or externally scored BM25) is the right product boundary. The problem is the storage design Opus wrote down: roaring + UFP1.The random-I/O trap: RoaringBitmap only stores document presence (which slots contain dimension j), not the i16 weights. If the actual (dim, weight) vectors live row-oriented inside UFP1 (payloads.bin), any query containing a common term (which matches 10%–50% of the corpus in BM25 or SPLADE) forces thousands of random disk reads just to fetch weights. That would turn a sub-millisecond engine into a 20 ms disk thrasher.Prior art to copy instead (Posting Lists + Block-Max WAND): Every fast sparse engine (Tantivy, Lucene, Qdrant's sparse index, Seismic, BMP) stores column-oriented posting lists per dimension—dim -> [(doc_id, weight)]—grouped into fixed blocks with a single max_weight scalar per block. At query time, WAND (Broder et al., 2003) or Block-Max WAND (Ding & Suel, 2011; Mallia et al., 2019) scans only the query's posting lists and skips entire blocks whenever $\sum_j q_j \cdot \text{max\_weight}_{\text{block}, j} \le \tau_k$.A much better Lean proof target: Opus wrote "Reuse exact integer dot proofs," which undersells what happens here. If you store exact (u32, i16) sparse vectors and scan them directly, there is no quantization error to bound—your Cauchy–Schwarz error bar is literally 0. Where your zero-axiom Lean kernel actually shines is proving Block-Max WAND pruning soundness: if a block's exact integer upper bound $\sum_j q_j \cdot M_{b,j}$ is strictly below the $k$-th score, no document in that block can enter Top-$k$. That is the exact sparse twin of your dense interval pruning, with zero floats and zero axioms.Watch signed vs. unsigned weights and scaling: SPLADE, BGE-M3, and BM25 produce non-negative weights, where u16 gives you twice the resolution of i16 (only use i16 if you explicitly expect negative sparse weights from learned models). Also, make sure callers know that sparse i16/u16 weights must share a global fixed scale across documents—if you auto-quantize each vector with its own per-doc scale like dense UFV3, raw posting-list dot products stop being comparable across documents.Step 13: Exact RRF Fusion — Clean, Cute, and Honest About Its LimitsReciprocal Rank Fusion (Cormack, Clarke & Buettcher, 2009)—scoring each candidate by $\sum_{m=1}^{M} \frac{1}{k + r_m(d)}$—is standard everywhere (Qdrant, Elasticsearch, Weaviate). Doing it by exact integer cross-multiplication fits your Tarskian "no-ℝ, no floating-point drift" discipline nicely, with three practical catches:The u128 overflow cliff: For $M$ ranked lists with maximum denominator $D = k + L$ (where $L$ is the depth of each list), cross-multiplying two sums of unit fractions reaches roughly $M \cdot D^{2M - 1}$:$M = 2$ (dense + sparse): $2 D^3$. Even at $D = 10^9$, that is $2 \times 10^{27} \ll 2^{128} \approx 3.4 \times 10^{38}$. Completely overflow-proof.$M = 3$: $3 D^5$. Safe up to $D \approx 10^7$ (and effortless if fusing top-$L$ candidates with $L \le 10{,}000$).$M \ge 4$: Overflows u128 once $D > 200{,}000$ (or much sooner at $M = 5$). Either explicitly restrict u128 cross-multiplication to $M \le 2$ (or enforce a checked (M, L) precondition), or use exact multi-word integer arithmetic for arbitrary $M$.Don't botch absent documents: A document ranked in dense search but missing from the sparse top-$L$ contributes 0 to the sum, not $\frac{1}{k + L + 1}$. In cross-multiplication terms, a missing list simply drops that fraction from the sum (making the denominator smaller, not larger).What the Lean proof buys you—and what it doesn't: Lean's core library has no built-in rational type ℚ, so you define a tiny 3-line constructive PosRat (num : Nat, den : Nat, 0 < den) with zero axioms and prove that cross-multiplication + id tie-breaking forms a strict total order. That does buy you one real property floats can violate when fusing 3+ lists: list-order-independent deterministic tie-breaking (since float (a + b) + c can differ from a + (b + c) by 1 ULP and flip tied ranks). Just keep the framing honest: RRF itself is an empirical heuristic (k = 60 throws away score magnitudes), so Lean proves exact deterministic aggregation, not retrieval optimality.
 | # | Step | Design | Proof | Status |
 |---|---|---|---|---|
 | 12 | **Sparse vectors** | `(u32 dim, i16 w)` inverted index on roaring + `UFP1`; bring your own SPLADE / BGE-M3 / BM25 weights. | Reuse exact integer dot proofs. | ⏳ |
@@ -208,4 +210,35 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
   - `delete` / `delete_by_*` also count expired-but-unpurged records they remove.
   - Only a top-level `expires_at_ms` is recognized, not a nested one.
 - **Next:** step 5 (point-in-time read + live backup). Executor: me. It touches WAL replay and the file layout, and needs a Rust ↔ Lean replay differential.
+
+### Step 5 — Point-in-time read + live backup — ✅ done
+- **Executor:** me. It touches WAL replay and the on-disk layout.
+- **Delivered:**
+  - `WalReplayResult` gains `seqs` and `frame_ends`: the seq and end byte offset of each replayed frame.
+  - `VerifiedStore::open_readonly_at(dir, use_mmap, at_seq)` replays only frames with `seq ≤ at_seq` (`partition_point` over `seqs`), and `last_seq()` reports `at_seq`.
+    - Reachable seqs run from `manifest.last_seq` (the generation base) to the last intact frame; anything else, and the legacy layout, gives `InvalidParameter`.
+  - `VerifiedStore::backup(dest) -> last_seq`, for a new or empty `dest` outside the store directory:
+    - hard-links every file of the current generation, copying (with fsync) if linking fails;
+    - copies exactly the applied WAL prefix: writers sync and copy the whole file under the write lock, while read-only handles copy `applied_wal_len`, so a backup from `open_readonly_at(N)` restores the state at `N`;
+    - writes the manifest last via `write_manifest_atomic`, so an interrupted backup cannot be opened.
+    - It refuses in-memory or `auto_persist=False` stores (pointing to `snapshot()`), closed handles, a non-empty or nested `dest`, a manifest whose generation changed under a read-only handle, and a WAL shorter than its replayed prefix.
+  - Python: `open_readonly(dir, mmap, at_seq=None)` and `backup(dest)`. Stubs and README updated.
+- **Tests:**
+  - `rust/tests/component_store_backup.rs` (5 tests):
+    - every seq from base to last, opened at that seq, matches the writer's state (records, exact vectors, search score bits) recorded after each op, including Clear and a point mid-batch;
+    - out-of-range seqs and the legacy layout are rejected;
+    - a live backup has hard-linked inodes, survives the source checkpointing, compacting and deleting the old generation, passes `verify_dir`, and opens read-only and as a writer;
+    - backups from point-in-time handles restore that prefix;
+    - every refusal case above.
+  - `differential_lean.rs`: for each prefix of a 15-step script (upsert / overwrite / delete / missing delete / payload updates / Clear after a checkpoint), `open_readonly_at` at that step's seq equals Lean `replay` of the same prefix (`ultrafine-guard --mode wal-replay`).
+  - One Python test.
+  - Rust tests pass 122/122, Python 131 (plus `test_local_st`), clippy, fmt and mypy are clean. Every new line is covered except the copy-on-link-failure fallback (2 lines), which needs a cross-filesystem destination.
+- **Deviations from the plan:**
+  - No new Lean theorem: point-in-time soundness is the existing `crash_prefix_split`, and the step adds the planned Rust ↔ Lean differential.
+  - `open_readonly_at` is a separate constructor rather than an `at_seq` parameter on `open_readonly`, to keep the Rust API backward compatible; Python uses a keyword argument.
+- **Review notes and limits:**
+  - Only the current generation's WAL tail can be replayed to a point, because checkpoints and compaction discard older history (reported clearly as "not reachable"). Older restore points need backups taken earlier.
+  - A backup is only as independent as its storage, since hard links share inodes.
+  - Writers are blocked while the WAL prefix is copied; this is bounded by `wal_max_bytes`.
+- **Next:** step 6 (`in_memory()` + `python -m ultrafine_vec inspect`). Executor: a simple agent could do it, but it is small and touches the Python package entry points, so I'll do it inline.
 

@@ -849,10 +849,18 @@ impl PyVerifiedStore {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (dir_path, mmap=true))]
-    fn open_readonly(py: Python<'_>, dir_path: String, mmap: bool) -> PyResult<Self> {
+    #[pyo3(signature = (dir_path, mmap=true, at_seq=None))]
+    fn open_readonly(
+        py: Python<'_>,
+        dir_path: String,
+        mmap: bool,
+        at_seq: Option<u64>,
+    ) -> PyResult<Self> {
         let inner = py
-            .allow_threads_checked(|| RustStore::open_readonly(Path::new(&dir_path), mmap))
+            .allow_threads_checked(|| match at_seq {
+                Some(n) => RustStore::open_readonly_at(Path::new(&dir_path), mmap, n),
+                None => RustStore::open_readonly(Path::new(&dir_path), mmap),
+            })
             .map_err(to_py_err)?;
         Ok(Self { inner })
     }
@@ -1332,6 +1340,11 @@ impl PyVerifiedStore {
 
     fn snapshot(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
         py.allow_threads_checked(|| self.inner.snapshot(Path::new(&dir_path)))
+            .map_err(to_py_err)
+    }
+
+    fn backup(&self, py: Python<'_>, dest: String) -> PyResult<u64> {
+        py.allow_threads_checked(|| self.inner.backup(Path::new(&dest)))
             .map_err(to_py_err)
     }
 

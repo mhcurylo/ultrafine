@@ -295,8 +295,14 @@ class VerifiedStore:
     ) -> VerifiedStore:
         """Load a persisted store from `dir_path`, replaying its WAL."""
     @staticmethod
-    def open_readonly(dir_path: str, mmap: bool = True) -> VerifiedStore:
+    def open_readonly(
+        dir_path: str, mmap: bool = True, at_seq: int | None = None
+    ) -> VerifiedStore:
         """Open a persisted store read-only under a shared lock.
+
+        With ``at_seq``, replay only WAL ops with ``seq <= at_seq`` (a point-in-time view);
+        reachable seqs run from the last checkpoint's ``last_seq`` to the final WAL frame,
+        anything else raises ``UltrafineValueError``.
 
         Any number of read-only handles may coexist, but they exclude (and are excluded by) a
         writer: ``StoreLockedError`` is raised on conflict. Never modifies the directory (a
@@ -410,6 +416,11 @@ class VerifiedStore:
         """Persist the store to `dir_path`."""
     def snapshot(self, dir_path: str) -> None:
         """Write a consistent snapshot to `dir_path`."""
+    def backup(self, dest: str) -> int:
+        """Fast backup into a new/empty directory: hard-link the current generation and copy
+        the WAL up to this handle's ``last_seq`` (returned). Needs a WAL-persisted store; use
+        ``snapshot`` otherwise. On ``open_readonly(dir, at_seq=N)`` it backs up the state at N.
+        """
     def patch_payload(self, id: str, patch: Mapping[str, object]) -> bool:
         """Merge `patch` into a record's payload; False if the record is missing."""
     def create_payload_index(self, field: str, kind: PayloadIndexKind) -> None:

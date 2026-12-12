@@ -624,3 +624,46 @@ mod wal_proptest {
         }
     }
 }
+
+/// Point-in-time reads: for every prefix of a WAL script, `open_readonly_at(dir, seq)` at the
+/// seq recorded after that step equals the Lean `replay` of the same prefix
+/// (`crash_prefix_split`), including payload updates, deletes of missing ids and `Clear`.
+#[test]
+fn differential_rust_open_readonly_at_vs_lean_prefix_replay() {
+    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+    let steps = vec![
+        upsert_step("d0", 0, 0),
+        upsert_step("d1", 1, 1),
+        DiffWalStep::Checkpoint,
+        upsert_step("d2", 2, 2),
+        upsert_step("d0", 3, 3),
+        DiffWalStep::Delete("d1".into()),
+        DiffWalStep::Delete("missing".into()),
+        DiffWalStep::UpdatePayload("d2".into(), 4),
+        DiffWalStep::UpdatePayload("d0".into(), 5),
+        DiffWalStep::UpdatePayload("d1".into(), 6),
+        upsert_step("d1", 7, 7),
+        DiffWalStep::Clear,
+        upsert_step("d3", 8, 8),
+        DiffWalStep::UpdatePayload("d3".into(), 9),
+        upsert_step("d0", 9, 10),
+    ];
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().join("pit");
+    // The writer's last_seq after each step, from deterministic rebuilds of every prefix; the
+    // final rebuild leaves the full script on disk.
+    let seqs: Vec<u64> = (0..steps.len())
+        .map(|i| {
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+            run_rust_wal_steps(&docs, &dir, &steps[..=i]).last_seq()
+        })
+        .collect();
+    let base_step = 2; // index of the Checkpoint
+    for i in base_step..steps.len() {
+        let lean_live = run_lean_wal_replay(&steps[..=i]);
+        let ro = VerifiedStore::open_readonly_at(&dir, true, seqs[i]).unwrap();
+        assert_rust_matches_lean(&ro, &lean_live);
+    }
+}

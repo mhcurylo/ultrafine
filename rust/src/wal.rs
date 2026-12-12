@@ -246,6 +246,10 @@ pub struct WalReplayResult {
     pub ops: Vec<WalOp>,
     pub last_seq: u64,
     pub truncated_tail: bool,
+    /// Sequence number of each op in `ops`.
+    pub seqs: Vec<u64>,
+    /// Byte offset just past each op's frame (the WAL prefix holding `ops[..=i]`).
+    pub frame_ends: Vec<u64>,
 }
 
 #[must_use]
@@ -667,6 +671,8 @@ pub fn replay_wal_with(
                 ops: Vec::new(),
                 last_seq: base_last_seq,
                 truncated_tail: true,
+                seqs: Vec::new(),
+                frame_ends: Vec::new(),
             });
         }
         return Err(UltrafineError::CorruptWal(
@@ -681,6 +687,8 @@ pub fn replay_wal_with(
     }
 
     let mut ops = Vec::new();
+    let mut seqs = Vec::new();
+    let mut frame_ends = Vec::new();
     let mut last_seq = base_last_seq;
     let mut offset = WAL_HEADER_LEN;
     let mut truncated_tail = false;
@@ -735,12 +743,16 @@ pub fn replay_wal_with(
         ops.push(op);
         last_seq = seq;
         offset += frame_len;
+        seqs.push(seq);
+        frame_ends.push(offset as u64);
     }
 
     Ok(WalReplayResult {
         ops,
         last_seq,
         truncated_tail,
+        seqs,
+        frame_ends,
     })
 }
 

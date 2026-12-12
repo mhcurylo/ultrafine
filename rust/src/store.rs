@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -706,6 +706,10 @@ struct StoreInner {
     /// Records carrying the reserved `expires_at_ms` payload key (TTL as data).
     expiry: ExpiryIndex,
     clock: Arc<dyn Clock>,
+    /// Read-only handles: bytes of the generation WAL reflected in memory (header + applied
+    /// frames), i.e. the prefix `backup` copies. `None` for writers (they flush and copy the
+    /// whole file) and for the legacy layout.
+    applied_wal_len: Option<u64>,
 }
 
 struct RankedHit {
@@ -2006,6 +2010,7 @@ impl VerifiedStore {
             layout_epoch: fresh_layout_epoch(),
             expiry: ExpiryIndex::default(),
             clock: Arc::new(SystemClock),
+            applied_wal_len: None,
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
@@ -2102,7 +2107,7 @@ impl VerifiedStore {
         auto_persist: bool,
         config: StoreConfig,
     ) -> Result<Self> {
-        Self::open_dir(dir.as_ref(), use_mmap, auto_persist, config, false)
+        Self::open_dir(dir.as_ref(), use_mmap, auto_persist, config, false, None)
     }
 
     /// Open a persisted store strictly read-only (shared lock, no repair, no writes).
@@ -2115,7 +2120,36 @@ impl VerifiedStore {
     /// taken at all, which is best-effort: a writer may appear later, so the store is a
     /// point-in-time view. All mutators fail with `ReadOnlyStore`.
     pub fn open_readonly(dir: impl AsRef<Path>, use_mmap: bool) -> Result<Self> {
-        Self::open_dir(dir.as_ref(), use_mmap, false, StoreConfig::default(), true)
+        Self::open_dir(
+            dir.as_ref(),
+            use_mmap,
+            false,
+            StoreConfig::default(),
+            true,
+            None,
+        )
+    }
+
+    /// Point-in-time read: open read-only and replay only the WAL frames with `seq <= at_seq`
+    /// on top of the current generation, i.e. the state right after op `at_seq` was applied
+    /// (sound by the Lean `crash_prefix_split` theorem: a log prefix is a valid state).
+    ///
+    /// Reachable sequence numbers are `[base, last]`: `base` is the generation's checkpoint
+    /// seq (history before the last checkpoint/compaction is not retained) and `last` the
+    /// final intact WAL frame. `last_seq()` of the handle reports the applied seq.
+    ///
+    /// # Errors
+    /// `InvalidParameter` if `at_seq` is outside `[base, last]` or the store uses the legacy
+    /// (manifest-less) layout; plus every error of [`Self::open_readonly`].
+    pub fn open_readonly_at(dir: impl AsRef<Path>, use_mmap: bool, at_seq: u64) -> Result<Self> {
+        Self::open_dir(
+            dir.as_ref(),
+            use_mmap,
+            false,
+            StoreConfig::default(),
+            true,
+            Some(at_seq),
+        )
     }
 
     fn open_dir(
@@ -2124,6 +2158,7 @@ impl VerifiedStore {
         auto_persist: bool,
         config: StoreConfig,
         read_only: bool,
+        at_seq: Option<u64>,
     ) -> Result<Self> {
         config.validate()?;
         if !dir_path.exists() {
@@ -2150,9 +2185,30 @@ impl VerifiedStore {
                 build_loaded_slot_maps(&state, &payloads)?;
 
             let wal_path = dir_path.join(&manifest.wal_file);
-            let replay =
+            let mut replay =
                 replay_wal_with(&wal_path, manifest.gen_id, manifest.last_seq, !read_only)?;
+            if let Some(n) = at_seq {
+                if n < manifest.last_seq || n > replay.last_seq {
+                    return Err(UltrafineError::InvalidParameter(format!(
+                        "at_seq {n} is not reachable: this generation covers seq {}..={} \
+                         (history before the last checkpoint is not retained)",
+                        manifest.last_seq, replay.last_seq
+                    )));
+                }
+                let keep = replay.seqs.partition_point(|&s| s <= n);
+                replay.ops.truncate(keep);
+                replay.seqs.truncate(keep);
+                replay.frame_ends.truncate(keep);
+                replay.last_seq = n;
+            }
             let replayed_ops = replay.ops.len();
+            let applied_wal_len = read_only.then(|| {
+                replay
+                    .frame_ends
+                    .last()
+                    .copied()
+                    .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
+            });
 
             let max_doc_norm = state.doc_norms.iter().copied().fold(0.0f64, f64::max);
             let mut inner = StoreInner {
@@ -2184,6 +2240,7 @@ impl VerifiedStore {
                 layout_epoch: fresh_layout_epoch(),
                 expiry,
                 clock: Arc::new(SystemClock),
+                applied_wal_len,
             };
             for op in replay.ops {
                 inner.apply_wal_op(op)?;
@@ -2203,6 +2260,12 @@ impl VerifiedStore {
             })
         } else {
             // Legacy v0.2.0 root layout (upgrades to gen_000001 + manifest.json on next checkpoint)
+            if at_seq.is_some() {
+                return Err(UltrafineError::InvalidParameter(
+                    "at_seq needs the manifest layout (open and checkpoint the store once)"
+                        .to_string(),
+                ));
+            }
             let (state, index, payloads) = load_state_and_index(dir_path, use_mmap)?;
             let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
                 build_loaded_slot_maps(&state, &payloads)?;
@@ -2237,6 +2300,7 @@ impl VerifiedStore {
                     layout_epoch: fresh_layout_epoch(),
                     expiry,
                     clock: Arc::new(SystemClock),
+                    applied_wal_len: None,
                 }),
                 telemetry: SearchTelemetry::default(),
             })
@@ -2374,6 +2438,107 @@ impl VerifiedStore {
         guard.write_generation_snapshot(dst_path, old_gen)?;
         cleanup_previous_gen(dst_path, old_gen);
         Ok(())
+    }
+
+    /// Fast live backup into a new (or empty) directory `dest`: the immutable current
+    /// generation is hard-linked (copied when linking fails, e.g. across filesystems) and the
+    /// WAL is copied up to this handle's `last_seq`; `manifest.json` is written last, so a
+    /// crash mid-backup leaves no openable half-store. Returns the backup's `last_seq`.
+    ///
+    /// Cost is `O(WAL tail)` bytes instead of a full rewrite ([`Self::snapshot`]). Writers are
+    /// blocked for the duration (the WAL is synced first). On a read-only handle (including
+    /// [`Self::open_readonly_at`]) exactly the replayed WAL prefix is copied, so
+    /// `open_readonly_at(dir, at_seq=N).backup(dest)` restores the state at `N`.
+    ///
+    /// Hard links share inodes with the source: media rot then affects both copies — copy
+    /// `dest` to other storage (or run `verify`/`scrub` on it) for an independent backup.
+    ///
+    /// # Errors
+    /// `InvalidParameter` for an in-memory / non-WAL-persisted store (use `snapshot`), a
+    /// non-empty `dest`, or `dest` inside / equal to the store directory; I/O errors.
+    pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
+        let dest = dest.as_ref();
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        if guard.closed {
+            return Err(UltrafineError::StoreClosed {
+                name: guard.name.clone(),
+            });
+        }
+        let authoritative = guard.read_only || (guard.auto_persist && guard.wal.is_some());
+        let src = match guard.persist_dir.clone() {
+            Some(dir) if authoritative && guard.gen_id > 0 => dir,
+            _ => {
+                return Err(UltrafineError::InvalidParameter(
+                    "backup() needs a WAL-persisted store in the manifest layout; use \
+                     snapshot() for in-memory or auto_persist=False stores"
+                        .to_string(),
+                ));
+            }
+        };
+        if dest.exists() {
+            if fs::read_dir(dest)?.next().is_some() {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "backup destination '{}' is not empty",
+                    dest.display()
+                )));
+            }
+        } else {
+            fs::create_dir_all(dest)?;
+        }
+        let (src_abs, dest_abs) = (fs::canonicalize(&src)?, fs::canonicalize(dest)?);
+        if dest_abs.starts_with(&src_abs) {
+            return Err(UltrafineError::InvalidParameter(
+                "backup destination must be outside the store directory".to_string(),
+            ));
+        }
+
+        let manifest = read_manifest(&src)?;
+        if manifest.gen_id != guard.gen_id {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "manifest gen {} != open generation {}",
+                manifest.gen_id, guard.gen_id
+            )));
+        }
+        let wal_len = match guard.applied_wal_len {
+            Some(len) => len,
+            None => {
+                let wal = guard.wal.as_mut().expect("authoritative writer has a WAL");
+                wal.flush()?;
+                fs::metadata(src.join(&manifest.wal_file))?.len()
+            }
+        };
+
+        let gen_name = gen_dir_name(manifest.gen_id);
+        let (src_gen, dest_gen) = (src.join(&gen_name), dest.join(&gen_name));
+        fs::create_dir(&dest_gen)?;
+        for entry in fs::read_dir(&src_gen)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let to = dest_gen.join(entry.file_name());
+            if fs::hard_link(entry.path(), &to).is_err() {
+                fs::copy(entry.path(), &to)?;
+                File::open(&to)?.sync_all()?;
+            }
+        }
+        sync_dir(&dest_gen)?;
+
+        let mut reader = File::open(src.join(&manifest.wal_file))?.take(wal_len);
+        let wal_dest = dest.join(&manifest.wal_file);
+        let mut out = File::create(&wal_dest)?;
+        let copied = io::copy(&mut reader, &mut out)?;
+        if copied != wal_len {
+            return Err(UltrafineError::CorruptWal(format!(
+                "WAL shorter than its replayed prefix ({copied} < {wal_len} bytes)"
+            )));
+        }
+        out.sync_all()?;
+        drop(out);
+
+        write_manifest_atomic(dest, &manifest)?;
+        sync_dir(dest)?;
+        Ok(guard.last_seq)
     }
 
     /// Idempotent upsert (`f32` vectors): creates new records (auto-UUID if `id` is `None`) and
