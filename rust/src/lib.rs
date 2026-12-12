@@ -42,7 +42,8 @@ mod py;
 
 pub use engine::{
     ceilsqrt_u64, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
-    ExactStore, SearchCertificate, SearchResult, TopKPartition, VerifiedIndex, BLOCK_SIZE, S_REF,
+    ExactStore, PassTimings, SearchCertificate, SearchResult, TopKPartition, VerifiedIndex,
+    BLOCK_SIZE, S_REF,
 };
 pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;

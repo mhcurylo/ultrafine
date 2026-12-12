@@ -558,3 +558,29 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_store_metrics() {
         }
     }
 }
+
+#[test]
+fn search_f32_timed_matches_search_and_reports_passes() {
+    let dim = 96;
+    let docs = gen_unit_f32(20_000, dim, 7);
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+    let qs = gen_unit_f32(4, dim, 99);
+    for q in qs.chunks(dim) {
+        for (ordered, parallel) in [(true, true), (false, false)] {
+            let plain = idx.search_f32(q, 10, ordered, parallel).unwrap();
+            let (res, t) = idx.search_f32_timed(q, 10, ordered, parallel).unwrap();
+            assert_eq!(res.indices, plain.indices);
+            assert_eq!(res.raw_scores_i64, plain.raw_scores_i64);
+            assert_eq!(
+                res.cert.exact_reads_performed,
+                plain.cert.exact_reads_performed
+            );
+            assert!(t.scan_ns > 0);
+            assert!(t.prepare_ns + t.scan_ns + t.refine_ns + t.exact_ns <= t.total_ns);
+        }
+    }
+    // k = 0 returns before any pass: only the total is set.
+    let (res, t) = idx.search_f32_timed(&qs[..dim], 0, true, true).unwrap();
+    assert!(res.indices.is_empty() && t.scan_ns == 0 && t.exact_ns == 0);
+    assert!(idx.search_f32_timed(&qs[..3], 10, true, true).is_err());
+}

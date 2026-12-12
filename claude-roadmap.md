@@ -320,6 +320,31 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
 | 2^7 | 2^60.0 (3.0 b) | 2^60.2 (2.8 b) | 2^60.6 (2.4 b) |
 | 2^8 | 2^64.0 (**overflows**) | 2^64.2 (**overflows**) | 2^64.5 (**overflows**) |
 
-- **Engine rule:** index build computes this bound from its own `B` and picks the largest S whose bound is ≤ 2^62 (S = 2^7 for d ≤ 3072 at k = 16). It stores S, and the kernel needs no runtime overflow checks. S = 2^6 is the fallback; it costs about 15% more survivors (arxiv 222 vs 192).
-- **Next:** per-pass timing (first pass vs exact second pass) in today's INT8 engine as the Rust baseline, then the prototype, measured head-to-head with INT8 at 1T / 10T, warm and cold (the maintainer runs the `sudo purge` cold pass).
+- **Exact integer spectrum (no floats):** the engine replaces `eig(M)` with the Gershgorin interval on the integer 16×16 Gram `M`, `[min_i M_ii − Σ_{j≠i}|M_ij|, max_i Σ_j |M_ij|]`. Every eigenvalue lies inside it, and it can be certified in zero-axiom Lean. Because B is nearly orthonormal, it matches the float eigenvalues to within 0.1 bit in every row above (`--overflow` prints both).
+- **Engine rule:**
+  - Index build evaluates the Gershgorin bound with integer arithmetic (`isqrt`-ceil for the √d terms) on its own `B`, and requires it to be < 2^63.
+  - **S = 2^7 is the default** whenever that check passes; with about 2.5 bits of *proven* headroom, no extra margin is needed. S = 2^6 is used only if a given `B` fails (it costs about 15% more survivors: arxiv 222 vs 192).
+  - S is stored in the index, and the kernel needs no runtime overflow checks.
+- **Next:** see the per-pass timing below, then the prototype.
+
+### Step 9 baseline: per-pass timing of today's INT8 engine (Dec 2026)
+- **Executor:** me. Added `VerifiedIndex::search_f32_timed` / Python `search_timed`, which returns prepare / scan / refine / exact / total ns with a result identical to `search` (both a Rust and a Python test assert this). The normal search path has no clock calls. Script: `bench/bench_pass_split.py` (k = 10, ordered, mmap-backed exact store; `--cold` runs `sudo purge` before each pass).
+- **Warm, M-series, 10 cores (4P + 6E):**
+
+| dataset | threads | total µs | scan (pass 1) | refine | exact (pass 2) | exact reads/q |
+|---|---|---|---|---|---|---|
+| arxiv 100k | 1T | 1172 | 1119 (95%) | 22 | 26 | 38.1 |
+| arxiv 100k | 10T | 722 | 686 (95%) | 22 | 8 | 38.1 |
+| dbpedia 100k | 1T | 2313 | 2284 (99%) | 0 | 18 | 18.0 |
+| dbpedia 100k | 10T | 1353 | 1336 (99%) | 0 | 6 | 18.0 |
+| arxiv 1M | 1T | 11693 | 11603 (99%) | 42 | 42 | 41.8 |
+| arxiv 1M | 10T | 6785 | 6726 (99%) | 42 | 10 | 41.8 |
+
+  - Exact reads/q include the 10 ordered winner reads, so they exceed the kill test's survivor counts.
+- **Findings:**
+  - **Warm, pass 1 is everything** (95–99%), and it is **memory-bandwidth bound**: 832 MiB of codes in 11.6 ms ≈ 75 GB/s on one core, about 130 GB/s on all cores. That is why 10T is only 1.7× faster than 1T.
+  - So shrinking bytes/doc is the right lever: the −35% from step 9 should translate almost directly into a faster first pass.
+  - Warm exact reads cost about 1 µs each. Even 318 survivors at 1M would add only about 0.3 ms to a 7.5 ms projected scan.
+  - **Cold is the open risk:** 318 vs 42 page faults on a serial read path. This needs the maintainer's `--cold` run; if it hurts, issue the survivor reads in parallel or with `madvise(WILLNEED)` (step 11 part 2).
+- **Next:** the maintainer runs `.venv-test/bin/python bench/bench_pass_split.py --cold arxiv768_1m dbpedia1536_100k`. Then the prototype: S = 2^7 (Gershgorin-gated), k = 16, INT4, head-to-head with INT8 using the same timing hooks.
 

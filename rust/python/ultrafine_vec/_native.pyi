@@ -220,6 +220,14 @@ class VerifiedIndex:
         parallel: bool = True,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
         """Certified 100%-exact Top-k search for a single float32 query vector `(dim,)`."""
+    def search_timed(
+        self,
+        query: NDArray[np.float32],
+        k: int = 10,
+        ordered: bool = True,
+        parallel: bool = True,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate, dict[str, int]]:
+        """`search` plus wall time per pass in ns: prepare / scan / refine / exact / total."""
     def search_batch(
         self,
         queries: NDArray[np.float32],

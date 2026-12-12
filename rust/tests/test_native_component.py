@@ -72,6 +72,17 @@ def test_verified_index_scifact_mini_exact_and_props(tmp_path: Path) -> None:
                     assert ids.tolist() == gt_ids.tolist()
                     np.testing.assert_allclose(sc, gt_sc, atol=1e-6)
 
+    for ordered in (False, True):
+        ids, sc, cert = idx_mmap.search(Q[0], k=10, ordered=ordered)
+        t_ids, t_sc, t_cert, t = idx_mmap.search_timed(Q[0], k=10, ordered=ordered)
+        assert t_ids.tolist() == ids.tolist() and t_sc.tolist() == sc.tolist()
+        assert t_cert.exact_reads_performed == cert.exact_reads_performed
+        assert set(t) == {"prepare_ns", "scan_ns", "refine_ns", "exact_ns", "total_ns"}
+        parts = t["prepare_ns"] + t["scan_ns"] + t["refine_ns"] + t["exact_ns"]
+        assert 0 < parts <= t["total_ns"]
+    with pytest.raises(UltrafineValueError):
+        idx_mmap.search_timed(Q[0][:10])
+
     batch_ids, batch_sc, certs = idx_mmap.search_batch(Q, k=5, ordered=True, parallel=True)
     assert batch_ids.shape == (8, 5)
     assert batch_sc.shape == (8, 5)

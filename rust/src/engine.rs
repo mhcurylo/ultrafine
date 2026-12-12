@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use memmap2::Mmap;
 use rayon::prelude::*;
@@ -272,6 +273,25 @@ pub struct SearchCertificate {
     pub certified_zero_read: bool,
     pub tau: i64,
     pub sigma: i64,
+}
+
+/// Wall time per search pass, from [`VerifiedIndex::search_f32_timed`] (nanoseconds).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PassTimings {
+    /// Query padding/quantization and per-query precomputation.
+    pub prepare_ns: u64,
+    /// Pass 1: the streaming quantized scan over all candidates (in-RAM codes).
+    pub scan_ns: u64,
+    /// Stage 1.5: in-RAM exact-query refinement of survivors (0 when it does not trigger).
+    pub refine_ns: u64,
+    /// Pass 2: exact `INT16` reads of boundary (and, when ordered, winner) rows.
+    pub exact_ns: u64,
+    /// End to end, including result assembly.
+    pub total_ns: u64,
+}
+
+fn elapsed_ns(t0: Instant) -> u64 {
+    t0.elapsed().as_nanos() as u64
 }
 
 /// Search output: exact Top-k indices, exact (or lower-bound) scores, and mathematical certificate.
@@ -1963,6 +1983,30 @@ impl VerifiedIndex {
         Ok(self.search_indexed_i16(&q_padded, None, k, ordered, parallel))
     }
 
+    /// [`Self::search_f32`] that also reports wall time per pass (benchmarking aid; the result
+    /// is identical to `search_f32`).
+    pub fn search_f32_timed(
+        &self,
+        query_f32: &[f32],
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> Result<(SearchResult, PassTimings)> {
+        let t0 = Instant::now();
+        let q_padded = self.pad_f32_query(query_f32)?;
+        let mut t = PassTimings::default();
+        let res = self.search_indexed_i16_timed(
+            &q_padded,
+            None,
+            k,
+            ordered,
+            parallel,
+            Some((&mut t, t0)),
+        );
+        t.total_ns = elapsed_ns(t0);
+        Ok((res, t))
+    }
+
     /// Core certified Top-k search shared across full-corpus and subset-filtered scans.
     fn search_indexed_i16(
         &self,
@@ -1972,6 +2016,26 @@ impl VerifiedIndex {
         ordered: bool,
         parallel: bool,
     ) -> SearchResult {
+        self.search_indexed_i16_timed(q_padded, allowed_ids, k, ordered, parallel, None)
+    }
+
+    fn search_indexed_i16_timed(
+        &self,
+        q_padded: &[i16],
+        allowed_ids: Option<&[usize]>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+        mut timing: Option<(&mut PassTimings, Instant)>,
+    ) -> SearchResult {
+        // Records the time since the previous mark into one `PassTimings` field.
+        let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
+            if let Some((t, last)) = timing.as_mut() {
+                let now = Instant::now();
+                *field(t) = now.duration_since(*last).as_nanos() as u64;
+                *last = now;
+            }
+        };
         let m = allowed_ids.map_or(self.n_docs, <[usize]>::len);
         let doc_at = |pos: usize| allowed_ids.map_or(pos, |ids| ids[pos]);
 
@@ -1997,6 +2061,7 @@ impl VerifiedIndex {
         let eff_k = k.min(m);
         let prepared = self.prepare_query(q_padded);
         let tier = SimdTier::detect();
+        mark(|t| &mut t.prepare_ns);
 
         let part_acc = if parallel && m >= 8192 {
             let n_threads = rayon::current_num_threads().max(1);
@@ -2065,6 +2130,7 @@ impl VerifiedIndex {
             mut sigma,
             mut pruned_count,
         } = part_acc.finalize(m);
+        mark(|t| &mut t.scan_ns);
 
         // Stage-1.5: In-RAM exact-`q_i16` refinement when Stage-1 `q_i8` leaves > 64 boundary docs.
         if boundary.len() > STAGE15_REFINE_THRESHOLD {
@@ -2095,6 +2161,7 @@ impl VerifiedIndex {
             tau = part2.tau;
             sigma = part2.sigma;
         }
+        mark(|t| &mut t.refine_ns);
 
         let mut exact_reads = 0usize;
 
@@ -2136,6 +2203,7 @@ impl VerifiedIndex {
             }
             final_pairs.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         }
+        mark(|t| &mut t.exact_ns);
 
         let inv_scale_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
         let indices: Vec<usize> = final_pairs.iter().map(|&(i, _)| i).collect();

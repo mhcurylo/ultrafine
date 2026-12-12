@@ -588,6 +588,43 @@ impl PyVerifiedIndex {
         ))
     }
 
+    /// `search` plus wall time per pass in nanoseconds (benchmarking aid; same result).
+    #[pyo3(signature = (query, k=10, ordered=true, parallel=true))]
+    fn search_timed<'py>(
+        &self,
+        py: Python<'py>,
+        query: PyReadonlyArray1<'py, f32>,
+        k: usize,
+        ordered: bool,
+        parallel: bool,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<i64>>,
+        Bound<'py, PyArray1<f32>>,
+        PySearchCertificate,
+        std::collections::BTreeMap<&'static str, u64>,
+    )> {
+        let q_slice = query
+            .as_slice()
+            .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
+        let (res, t) = py
+            .allow_threads_checked(|| self.inner.search_f32_timed(q_slice, k, ordered, parallel))
+            .map_err(to_py_err)?;
+        let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
+        let timings = std::collections::BTreeMap::from([
+            ("prepare_ns", t.prepare_ns),
+            ("scan_ns", t.scan_ns),
+            ("refine_ns", t.refine_ns),
+            ("exact_ns", t.exact_ns),
+            ("total_ns", t.total_ns),
+        ]);
+        Ok((
+            idx_i64.into_pyarray(py),
+            res.scores.into_pyarray(py),
+            PySearchCertificate::from(res.cert),
+            timings,
+        ))
+    }
+
     /// Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`.
     #[pyo3(signature = (queries, k=10, ordered=true, parallel=true))]
     fn search_batch<'py>(

@@ -235,17 +235,24 @@ def integer_mode(name: str) -> None:
     s8 = float((ub_all >= top.min(1, keepdims=True)).sum(1).mean())
     print(f"  plain INT8 reference  survivors {s8:8.0f}   B/doc {d + (d // 32) * 4 + 4:5d}")
 
-def overflow_bound(B: np.ndarray, d: int) -> tuple[float, float]:
+def overflow_bound(B: np.ndarray, d: int, exact: bool = False) -> tuple[float, float]:
     """Worst-case log2 |.| over ALL int16 unit inputs (adversarial/collinear) for the i64 sums
     w.u_d and c^2 e_q'.dq, including every prefix sum (Cauchy-Schwarz bounds prefixes too).
 
-    Uses only the fixed B: eig(M) gives ||B||^2, ||cI - B^T B|| and ||2cI - M||. Inputs enter
-    through X = max ||round(32767 x)|| <= 32767 + sqrt(d)/2.
+    Uses only the fixed B through the spectrum of M = B B^T: ||B||^2, ||cI - B^T B|| and
+    ||2cI - M||. Inputs enter through X = max ||round(32767 x)|| <= 32767 + sqrt(d)/2.
+    `exact=False`: float eigvalsh. `exact=True`: integer Gershgorin interval
+    [min_i M_ii - sum_{j!=i} |M_ij|, max_i sum_j |M_ij|], which contains every eigenvalue and
+    is certifiable without floats (the engine's build-time check).
     """
     k = len(B)
     M = B @ B.T
     c = int(round(np.trace(M) / k))
-    ev = np.linalg.eigvalsh(M.astype(np.float64))
+    if exact:
+        off = np.abs(M).sum(1) - np.abs(np.diag(M))
+        ev = np.array([int((np.diag(M) - off).min()), int((np.diag(M) + off).max())], dtype=np.float64)
+    else:
+        ev = np.linalg.eigvalsh(M.astype(np.float64))
     X = S_REF + np.sqrt(d) / 2
     u2 = np.sqrt(ev.max()) * X  # ||B x||
     e2 = max(c, ev.max() - c) * X  # ||(cI - B^T B) x||; eig(B^T B) = eig(M) U {0}
@@ -270,8 +277,13 @@ def overflow_mode(names: list[str]) -> None:
     for name, vt in bases:
         d = vt.shape[1]
         for S in (1 << 6, 1 << 7, 1 << 8):
-            sb, qd = overflow_bound(np.round(vt[:16] * S).astype(np.int64), d)
-            print(f"{name:<28} k=16 S=2^{bits(S) - 1}: i64 sum <= 2^{sb:.1f} (c2qd 2^{qd:.1f})  headroom {63 - sb:4.1f} b")
+            B = np.round(vt[:16] * S).astype(np.int64)
+            sb, qd = overflow_bound(B, d)
+            sg, _ = overflow_bound(B, d, exact=True)
+            print(
+                f"{name:<28} k=16 S=2^{bits(S) - 1}: i64 sum <= 2^{sb:.1f} eig / 2^{sg:.1f} Gershgorin"
+                f" (c2qd 2^{qd:.1f})  headroom {63 - sb:4.1f} / {63 - sg:4.1f} b"
+            )
 
 
 if __name__ == "__main__":
