@@ -682,7 +682,7 @@ pub(super) fn try_score_doc_blocks_avx512(
     steps: &[u16],
     q_sums: &[i32],
 ) -> Option<i64> {
-    if matches!(tier, SimdTier::Avx512Vnni | SimdTier::Avx512) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni | TierKind::Avx512) {
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         Some(unsafe { score_doc_blocks_avx512(q_padded, codes, zps, steps, q_sums) })
@@ -713,7 +713,7 @@ pub(super) fn try_score_docs_tracked_avx512<F>(
 where
     F: Fn(usize) -> usize,
 {
-    if matches!(tier, SimdTier::Avx512Vnni | SimdTier::Avx512) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni | TierKind::Avx512) {
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
@@ -742,7 +742,7 @@ pub(super) fn try_score_tile_sdot_avx512vnni(
     qhat_sums: &[i32],
     out: &mut [i64; TILE_DOCS],
 ) -> bool {
-    if matches!(tier, SimdTier::Avx512Vnni) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni) {
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
@@ -771,7 +771,7 @@ pub(super) fn try_score_subtile4_sdot_avx512vnni(
     qhat_sums: &[i32],
     out: &mut [i64; SUBTILE_DOCS],
 ) -> bool {
-    if matches!(tier, SimdTier::Avx512Vnni) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni) {
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
@@ -799,7 +799,7 @@ pub(super) fn try_score_doc_in_tile_sdot_avx512vnni(
     q_scales: &[i32],
     qhat_sums: &[i32],
 ) -> Option<i64> {
-    if matches!(tier, SimdTier::Avx512Vnni) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni) {
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         Some(unsafe {
@@ -825,7 +825,7 @@ pub(super) fn try_score_doc_in_tile_i16_avx512(
     q_padded: &[i16],
     q_sums: &[i32],
 ) -> Option<i64> {
-    if matches!(tier, SimdTier::Avx512Vnni | SimdTier::Avx512) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni | TierKind::Avx512) {
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         Some(unsafe {
@@ -861,7 +861,7 @@ pub(super) fn try_score_tiles_tracked_avx512vnni(
     q_res_l2: u64,
     out: &mut [(i64, u64)],
 ) -> bool {
-    if matches!(tier, SimdTier::Avx512Vnni) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni) {
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
@@ -913,7 +913,7 @@ pub(super) fn try_score_filtered_tracked_avx512vnni(
     q_res_l2: u64,
     out: &mut [(i64, u64)],
 ) -> bool {
-    if matches!(tier, SimdTier::Avx512Vnni) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni) {
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
@@ -959,7 +959,7 @@ pub(super) fn try_score_tiles_batch_avx512vnni(
     queries: &[BatchQuery<'_>],
     outs: &mut [&mut [(i64, u64)]],
 ) -> bool {
-    if matches!(tier, SimdTier::Avx512Vnni) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni) {
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
@@ -977,18 +977,27 @@ pub(super) fn try_score_tiles_batch_avx512vnni(
 /// `Some(Avx512Vnni | Avx512)` when the CPU has those features, `None` otherwise.
 #[inline]
 pub(super) fn detect_tier() -> Option<SimdTier> {
-    let f_bw =
-        std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw");
+    // The AVX-512 kernels also call `#[target_feature(enable = "avx2")]` helpers, so AVX2 is
+    // checked explicitly instead of relying on the compiler's feature-implication table.
+    let f_bw = std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("avx512f")
+        && std::is_x86_feature_detected!("avx512bw");
     if f_bw
         && std::is_x86_feature_detected!("avx512vl")
         && std::is_x86_feature_detected!("avx512vnni")
     {
-        Some(SimdTier::Avx512Vnni)
+        Some(SimdTier(TierKind::Avx512Vnni))
     } else if f_bw {
-        Some(SimdTier::Avx512)
+        Some(SimdTier(TierKind::Avx512))
     } else {
         None
     }
+}
+
+/// `kind` (`Avx512` or `Avx512Vnni`) as a tier if this CPU can run it.
+pub(super) fn try_new_tier(kind: TierKind) -> Option<SimdTier> {
+    let best = detect_tier()?.kind();
+    (kind == TierKind::Avx512 || best == TierKind::Avx512Vnni).then_some(SimdTier(kind))
 }
 
 /// [`dot_i16_u8_32_avx512`] when AVX-512F+BW is available (compile time or run time).
@@ -1029,7 +1038,7 @@ pub(super) fn try_dot_i16_le_bytes(q: &[i16], doc_le_bytes: &[u8]) -> Option<i64
 /// [`try_dot_i16_u8_32`] only when `tier` asks for AVX-512 (the CPU is still re-checked).
 #[inline]
 pub(super) fn try_dot_i16_u8_32_tier(tier: SimdTier, q: &[i16], dq: &[u8]) -> Option<i32> {
-    if matches!(tier, SimdTier::Avx512Vnni | SimdTier::Avx512) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni | TierKind::Avx512) {
         try_dot_i16_u8_32(q, dq)
     } else {
         None
@@ -1039,7 +1048,7 @@ pub(super) fn try_dot_i16_u8_32_tier(tier: SimdTier, q: &[i16], dq: &[u8]) -> Op
 /// [`try_dot_i16_i16`] only when `tier` asks for AVX-512 (the CPU is still re-checked).
 #[inline]
 pub(super) fn try_dot_i16_i16_tier(tier: SimdTier, a: &[i16], b: &[i16]) -> Option<i64> {
-    if matches!(tier, SimdTier::Avx512Vnni | SimdTier::Avx512) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni | TierKind::Avx512) {
         try_dot_i16_i16(a, b)
     } else {
         None
@@ -1053,7 +1062,7 @@ pub(super) fn try_dot_i16_le_bytes_tier(
     q: &[i16],
     doc_le_bytes: &[u8],
 ) -> Option<i64> {
-    if matches!(tier, SimdTier::Avx512Vnni | SimdTier::Avx512) {
+    if matches!(tier.kind(), TierKind::Avx512Vnni | TierKind::Avx512) {
         try_dot_i16_le_bytes(q, doc_le_bytes)
     } else {
         None

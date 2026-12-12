@@ -188,7 +188,7 @@ proptest! {
         if std::is_x86_feature_detected!("avx2") {
             let mut out_avx2 = [(0i64, 0u64)];
             score_docs_tracked_with_tier(
-                SimdTier::Avx2,
+                SimdTier::try_new(ultrafine_vec::simd::TierKind::Avx2).unwrap(),
                 0,
                 1,
                 padded_dim,
@@ -206,7 +206,7 @@ proptest! {
             prop_assert_eq!(out_avx2, [(expected, 77u64)]);
         }
         score_docs_tracked_with_tier(
-            SimdTier::Scalar,
+            SimdTier::scalar(),
             0,
             1,
             padded_dim,
@@ -642,7 +642,7 @@ proptest! {
             &mut out_simd,
         );
         score_tiles_tracked_with_tier(
-            SimdTier::Scalar,
+            SimdTier::scalar(),
             0,
             eff_tiles,
             valid_docs,
@@ -667,7 +667,7 @@ proptest! {
         if std::is_x86_feature_detected!("avx2") {
             let mut out_avx2 = vec![(0i64, 0u64); valid_docs];
             score_tiles_tracked_with_tier(
-                SimdTier::Avx2,
+                SimdTier::try_new(ultrafine_vec::simd::TierKind::Avx2).unwrap(),
                 0,
                 eff_tiles,
                 valid_docs,
@@ -725,7 +725,7 @@ proptest! {
             &mut f_simd,
         );
         score_filtered_tracked_with_tier(
-            SimdTier::Scalar,
+            SimdTier::scalar(),
             &allowed_ids,
             0,
             allowed_ids.len(),
@@ -749,7 +749,7 @@ proptest! {
         if std::is_x86_feature_detected!("avx2") {
             let mut f_avx2 = vec![(0i64, 0u64); allowed_ids.len()];
             score_filtered_tracked_with_tier(
-                SimdTier::Avx2,
+                SimdTier::try_new(ultrafine_vec::simd::TierKind::Avx2).unwrap(),
                 &allowed_ids,
                 0,
                 allowed_ids.len(),

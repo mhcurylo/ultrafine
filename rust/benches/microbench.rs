@@ -638,7 +638,7 @@ mod scan_kernels {
     use divan::counter::ItemsCount;
     use ultrafine_vec::simd::{
         score_filtered_tracked_with_tier, score_tiles_batch_tracked_with_tier,
-        score_tiles_tracked_with_tier, BatchQuery, SimdTier, QUADS_PER_BLOCK,
+        score_tiles_tracked_with_tier, BatchQuery, SimdTier, TierKind, QUADS_PER_BLOCK,
     };
 
     const DIM: usize = 768;
@@ -648,38 +648,31 @@ mod scan_kernels {
 
     /// Every tier this CPU can run, by name (AVX-512 hosts also time the AVX2 kernels).
     fn tiers() -> Vec<&'static str> {
-        #[allow(unused_mut)]
-        let mut t = vec!["scalar"];
-        #[cfg(target_arch = "aarch64")]
-        t.push("neon");
-        #[cfg(target_arch = "x86_64")]
-        {
-            if std::is_x86_feature_detected!("avx2") {
-                t.push("avx2");
-            }
-            if std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw")
-            {
-                t.push("avx512");
-            }
-            if SimdTier::detect() == SimdTier::Avx512Vnni {
-                t.push("avx512vnni");
-            }
+        SimdTier::supported()
+            .into_iter()
+            .map(|t| name_of(t.kind()))
+            .collect()
+    }
+
+    fn name_of(kind: TierKind) -> &'static str {
+        match kind {
+            TierKind::Scalar => "scalar",
+            #[cfg(target_arch = "aarch64")]
+            TierKind::Neon => "neon",
+            #[cfg(target_arch = "x86_64")]
+            TierKind::Avx2 => "avx2",
+            #[cfg(target_arch = "x86_64")]
+            TierKind::Avx512 => "avx512",
+            #[cfg(target_arch = "x86_64")]
+            TierKind::Avx512Vnni => "avx512vnni",
         }
-        t
     }
 
     fn tier(name: &str) -> SimdTier {
-        match name {
-            #[cfg(target_arch = "aarch64")]
-            "neon" => SimdTier::Neon,
-            #[cfg(target_arch = "x86_64")]
-            "avx2" => SimdTier::Avx2,
-            #[cfg(target_arch = "x86_64")]
-            "avx512" => SimdTier::Avx512,
-            #[cfg(target_arch = "x86_64")]
-            "avx512vnni" => SimdTier::Avx512Vnni,
-            _ => SimdTier::Scalar,
-        }
+        SimdTier::supported()
+            .into_iter()
+            .find(|t| name_of(t.kind()) == name)
+            .expect("bench arg is a supported tier")
     }
 
     struct Corpus {

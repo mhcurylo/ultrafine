@@ -155,30 +155,9 @@ fn batch(
     outs
 }
 
-/// Every tier this CPU supports (an AVX-512 VNNI runner also checks the AVX2 kernels).
-fn supported_tiers() -> Vec<SimdTier> {
-    #[allow(unused_mut)]
-    let mut tiers = vec![SimdTier::Scalar];
-    #[cfg(target_arch = "aarch64")]
-    tiers.push(SimdTier::Neon);
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::is_x86_feature_detected!("avx2") {
-            tiers.push(SimdTier::Avx2);
-        }
-        if std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw") {
-            tiers.push(SimdTier::Avx512);
-        }
-        if SimdTier::detect() == SimdTier::Avx512Vnni {
-            tiers.push(SimdTier::Avx512Vnni);
-        }
-    }
-    tiers
-}
-
 #[test]
 fn batch_kernel_is_bit_identical_to_single_query_kernel() {
-    let tiers = supported_tiers();
+    let tiers = SimdTier::supported();
     eprintln!("batch parity tiers: {tiers:?}");
     let mut rng = Lcg(7);
     for &n_blocks in &[1usize, 3, 24] {
@@ -194,7 +173,7 @@ fn batch_kernel_is_bit_identical_to_single_query_kernel() {
                     for (q, g) in qs.iter().zip(&got) {
                         assert_eq!(
                             *g,
-                            single(SimdTier::Scalar, &t, start, nt, valid, q),
+                            single(SimdTier::scalar(), &t, start, nt, valid, q),
                             "{tier:?}"
                         );
                         assert_eq!(*g, single(tier, &t, start, nt, valid, q), "{tier:?}");

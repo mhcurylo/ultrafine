@@ -19,19 +19,28 @@ pub const SUBTILE_BLOCK_BYTES: usize = 128;
 /// Byte size of one 16-doc × 32-dim tile (`512` bytes).
 pub const TILE_BLOCK_BYTES: usize = 512;
 
-/// Runtime-detected SIMD execution tier for inner scoring loops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SimdTier {
+/// Which kernel family a [`SimdTier`] selects (plain data: naming a kind grants nothing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TierKind {
+    Scalar,
     #[cfg(target_arch = "aarch64")]
     Neon,
     #[cfg(target_arch = "x86_64")]
-    Avx512Vnni,
+    Avx2,
     #[cfg(target_arch = "x86_64")]
     Avx512,
     #[cfg(target_arch = "x86_64")]
-    Avx2,
-    Scalar,
+    Avx512Vnni,
 }
+
+/// Runtime-verified SIMD execution tier for inner scoring loops.
+///
+/// A sealed capability witness: the field is private, so a `SimdTier` can only come from
+/// [`SimdTier::detect`], [`SimdTier::scalar`], [`SimdTier::try_new`] or [`SimdTier::supported`],
+/// all of which verify the CPU. That makes every `*_with_tier` entry point sound to call from
+/// safe code with any tier value (the `unsafe` kernel calls behind it rely on this).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimdTier(TierKind);
 
 impl SimdTier {
     /// Detect the highest supported exact integer SIMD tier on the current CPU.
@@ -40,22 +49,62 @@ impl SimdTier {
     pub fn detect() -> Self {
         #[cfg(target_arch = "aarch64")]
         {
-            Self::Neon
+            Self(TierKind::Neon)
         }
         #[cfg(target_arch = "x86_64")]
         {
             if let Some(t) = avx512::detect_tier() {
                 t
             } else if std::is_x86_feature_detected!("avx2") {
-                Self::Avx2
+                Self(TierKind::Avx2)
             } else {
-                Self::Scalar
+                Self(TierKind::Scalar)
             }
         }
         #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
-            Self::Scalar
+            Self(TierKind::Scalar)
         }
+    }
+
+    /// The portable scalar tier (always available).
+    #[inline]
+    #[must_use]
+    pub const fn scalar() -> Self {
+        Self(TierKind::Scalar)
+    }
+
+    /// `kind` as a tier if this CPU can run it (for pinning a lower tier in tests / benches).
+    #[must_use]
+    pub fn try_new(kind: TierKind) -> Option<Self> {
+        match kind {
+            TierKind::Scalar => Some(Self(kind)),
+            // NEON is mandatory on aarch64.
+            #[cfg(target_arch = "aarch64")]
+            TierKind::Neon => Some(Self(kind)),
+            #[cfg(target_arch = "x86_64")]
+            TierKind::Avx2 => std::is_x86_feature_detected!("avx2").then_some(Self(kind)),
+            #[cfg(target_arch = "x86_64")]
+            TierKind::Avx512 | TierKind::Avx512Vnni => avx512::try_new_tier(kind),
+        }
+    }
+
+    /// Every tier this CPU can run, lowest first (`Scalar` .. [`SimdTier::detect`]).
+    #[must_use]
+    pub fn supported() -> Vec<Self> {
+        let mut kinds = vec![TierKind::Scalar];
+        #[cfg(target_arch = "aarch64")]
+        kinds.push(TierKind::Neon);
+        #[cfg(target_arch = "x86_64")]
+        kinds.extend([TierKind::Avx2, TierKind::Avx512, TierKind::Avx512Vnni]);
+        kinds.into_iter().filter_map(Self::try_new).collect()
+    }
+
+    /// The kernel family this tier selects.
+    #[inline]
+    #[must_use]
+    pub const fn kind(self) -> TierKind {
+        self.0
     }
 }
 
@@ -87,9 +136,9 @@ pub fn dot_i16_u8_32(q: &[i16], dq: &[u8]) -> i32 {
             let avx2 = std::is_x86_feature_detected!("avx2");
             dot_i16_u8_32_with_tier(
                 if avx2 {
-                    SimdTier::Avx2
+                    SimdTier(TierKind::Avx2)
                 } else {
-                    SimdTier::Scalar
+                    SimdTier::scalar()
                 },
                 q,
                 dq,
@@ -111,13 +160,13 @@ pub fn dot_i16_u8_32_with_tier(tier: SimdTier, q: &[i16], dq: &[u8]) -> i32 {
     if let Some(v) = avx512::try_dot_i16_u8_32_tier(tier, q, dq) {
         return v;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
         // SAFETY: NEON is mandatory on aarch64; slice lengths >= 32.
-        SimdTier::Neon => unsafe { dot_i16_u8_32_neon(q.as_ptr(), dq.as_ptr()) },
+        TierKind::Neon => unsafe { dot_i16_u8_32_neon(q.as_ptr(), dq.as_ptr()) },
         #[cfg(target_arch = "x86_64")]
-        // SAFETY: the caller guarantees the tier (AVX2 is implied by every x86 SIMD tier).
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        // SAFETY: x86 SIMD tiers are only minted when AVX2 is present (sealed `SimdTier`).
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             dot_i16_u8_32_avx2(q.as_ptr(), dq.as_ptr())
         },
         _ => dot_i16_u8_32_scalar(q, dq),
@@ -259,13 +308,13 @@ pub fn score_doc_blocks_with_tier(
     {
         return v;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
         // SAFETY: NEON is mandatory on aarch64; lengths checked above.
-        SimdTier::Neon => unsafe { score_doc_blocks_neon(q_padded, codes, zps, steps, q_sums) },
+        TierKind::Neon => unsafe { score_doc_blocks_neon(q_padded, codes, zps, steps, q_sums) },
         #[cfg(target_arch = "x86_64")]
-        // SAFETY: the caller guarantees the tier (AVX2 is implied by every x86 SIMD tier).
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        // SAFETY: x86 SIMD tiers are only minted when AVX2 is present (sealed `SimdTier`).
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             score_doc_blocks_avx2(q_padded, codes, zps, steps, q_sums)
         },
         _ => score_doc_blocks_scalar(q_padded, codes, zps, steps, q_sums),
@@ -422,9 +471,9 @@ pub fn score_docs_tracked_with_tier<F>(
     ) {
         return;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        SimdTier::Neon => {
+        TierKind::Neon => {
             for (j, slot) in out[..count].iter_mut().enumerate() {
                 let doc_idx = doc_at(base + j);
                 let code_base = doc_idx * padded_dim;
@@ -442,13 +491,13 @@ pub fn score_docs_tracked_with_tier<F>(
             }
         }
         #[cfg(target_arch = "x86_64")]
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             score_docs_tracked_avx2(
                 base, count, padded_dim, n_blocks, codes, zps, steps, r_l2, q_padded, q_sums, q_l2,
                 doc_at, out,
             );
         },
-        SimdTier::Scalar => {
+        TierKind::Scalar => {
             for (j, slot) in out[..count].iter_mut().enumerate() {
                 let doc_idx = doc_at(base + j);
                 let code_base = doc_idx * padded_dim;
@@ -527,9 +576,9 @@ pub fn dot_i16_i16(a: &[i16], b: &[i16]) -> i64 {
             let avx2 = std::is_x86_feature_detected!("avx2");
             dot_i16_i16_with_tier(
                 if avx2 {
-                    SimdTier::Avx2
+                    SimdTier(TierKind::Avx2)
                 } else {
-                    SimdTier::Scalar
+                    SimdTier::scalar()
                 },
                 a,
                 b,
@@ -551,13 +600,13 @@ pub fn dot_i16_i16_with_tier(tier: SimdTier, a: &[i16], b: &[i16]) -> i64 {
     if let Some(v) = avx512::try_dot_i16_i16_tier(tier, a, b) {
         return v;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
         // SAFETY: NEON is mandatory on aarch64; lengths match.
-        SimdTier::Neon => unsafe { dot_i16_i16_neon(a, b) },
+        TierKind::Neon => unsafe { dot_i16_i16_neon(a, b) },
         #[cfg(target_arch = "x86_64")]
-        // SAFETY: the caller guarantees the tier (AVX2 is implied by every x86 SIMD tier).
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        // SAFETY: x86 SIMD tiers are only minted when AVX2 is present (sealed `SimdTier`).
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             dot_i16_i16_avx2(a, b)
         },
         _ => dot_i16_i16_scalar(a, b),
@@ -700,9 +749,9 @@ pub fn dot_i16_le_bytes(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
         avx512::try_dot_i16_le_bytes(q, doc_le_bytes).unwrap_or_else(|| {
             let avx2 = std::is_x86_feature_detected!("avx2");
             let tier = if avx2 {
-                SimdTier::Avx2
+                SimdTier(TierKind::Avx2)
             } else {
-                SimdTier::Scalar
+                SimdTier::scalar()
             };
             dot_i16_le_bytes_with_tier(tier, q, doc_le_bytes)
         })
@@ -725,13 +774,13 @@ pub fn dot_i16_le_bytes_with_tier(tier: SimdTier, q: &[i16], doc_le_bytes: &[u8]
     if let Some(v) = avx512::try_dot_i16_le_bytes_tier(tier, q, doc_le_bytes) {
         return v;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         // SAFETY: NEON mandatory on aarch64, little-endian, byte len == 2 * q.len().
-        SimdTier::Neon => unsafe { dot_i16_le_bytes_neon(q, doc_le_bytes) },
+        TierKind::Neon => unsafe { dot_i16_le_bytes_neon(q, doc_le_bytes) },
         #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
-        // SAFETY: the caller guarantees the tier (AVX2 is implied by every x86 SIMD tier).
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        // SAFETY: x86 SIMD tiers are only minted when AVX2 is present (sealed `SimdTier`).
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             dot_i16_le_bytes_avx2(q, doc_le_bytes)
         },
         _ => dot_i16_le_bytes_scalar(q, doc_le_bytes),
@@ -975,22 +1024,22 @@ pub fn score_tile_sdot_with_tier(
     ) {
         return;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        SimdTier::Neon => unsafe {
+        TierKind::Neon => unsafe {
             score_tile_sdot_neon_dispatch(
                 n_blocks, tile_codes, tile_zps, tile_steps, q_i8, q_quads, q_scales, qhat_sums,
                 bias_128, out,
             );
         },
         #[cfg(target_arch = "x86_64")]
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             score_tile_sdot_avx2(
                 n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, bias_128,
                 out,
             );
         },
-        SimdTier::Scalar => score_tile_sdot_scalar(
+        TierKind::Scalar => score_tile_sdot_scalar(
             n_blocks, tile_codes, tile_zps, tile_steps, q_i8, q_scales, qhat_sums, bias_128, out,
         ),
     }
@@ -1112,22 +1161,22 @@ pub fn score_subtile4_sdot_with_tier(
     ) {
         return;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        SimdTier::Neon => unsafe {
+        TierKind::Neon => unsafe {
             score_subtile4_sdot_neon_dispatch(
                 n_blocks, tile_codes, tile_zps, tile_steps, sub, q_i8, q_quads, q_scales,
                 qhat_sums, bias_128, out,
             );
         },
         #[cfg(target_arch = "x86_64")]
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             score_subtile4_sdot_avx2(
                 n_blocks, tile_codes, tile_zps, tile_steps, sub, q_quads, q_scales, qhat_sums,
                 bias_128, out,
             );
         },
-        SimdTier::Scalar => score_subtile4_sdot_scalar(
+        TierKind::Scalar => score_subtile4_sdot_scalar(
             n_blocks, tile_codes, tile_zps, tile_steps, sub, q_i8, q_scales, qhat_sums, bias_128,
             out,
         ),
@@ -1239,22 +1288,22 @@ pub fn score_doc_in_tile_sdot_with_tier(
     ) {
         return v;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        SimdTier::Neon => unsafe {
+        TierKind::Neon => unsafe {
             score_doc_in_tile_sdot_neon_dispatch(
                 n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums,
                 bias_128,
             )
         },
         #[cfg(target_arch = "x86_64")]
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             score_doc_in_tile_sdot_avx2(
                 n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums,
                 bias_128,
             )
         },
-        SimdTier::Scalar => score_doc_in_tile_sdot_scalar(
+        TierKind::Scalar => score_doc_in_tile_sdot_scalar(
             n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums, bias_128,
         ),
     }
@@ -1351,20 +1400,20 @@ pub fn score_doc_in_tile_i16_with_tier(
     ) {
         return v;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        SimdTier::Neon => unsafe {
+        TierKind::Neon => unsafe {
             score_doc_in_tile_i16_neon(
                 n_blocks, tile_codes, tile_zps, tile_steps, lane, q_padded, q_sums,
             )
         },
         #[cfg(target_arch = "x86_64")]
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             score_doc_in_tile_i16_avx2(
                 n_blocks, tile_codes, tile_zps, tile_steps, lane, q_padded, q_sums,
             )
         },
-        SimdTier::Scalar => score_doc_in_tile_i16_scalar(
+        TierKind::Scalar => score_doc_in_tile_i16_scalar(
             n_blocks, tile_codes, tile_zps, tile_steps, lane, q_padded, q_sums,
         ),
     }
@@ -1395,6 +1444,10 @@ pub fn score_tiles_tracked_with_tier(
 ) {
     assert_eq!(out.len(), valid_docs);
     assert!(valid_docs <= n_tiles * TILE_DOCS);
+    // The NEON kernel reads `r_l2` / `d_hat_l2` unchecked per doc: bound them here (O(1)).
+    assert!(start_tile * TILE_DOCS + valid_docs <= r_l2.len().min(d_hat_l2.len()));
+    assert!((start_tile + n_tiles) * n_blocks * TILE_BLOCK_BYTES <= tile_codes.len());
+    assert!((start_tile + n_tiles) * n_blocks * TILE_DOCS <= tile_zps.len().min(tile_steps.len()));
     assert_eq!(q_i8.len(), n_blocks * 32);
     assert_eq!(q_quads.len(), n_blocks * QUADS_PER_BLOCK);
     assert_eq!(q_scales.len(), n_blocks);
@@ -1430,9 +1483,9 @@ pub fn score_tiles_tracked_with_tier(
     ) {
         return;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        SimdTier::Neon => unsafe {
+        TierKind::Neon => unsafe {
             score_tiles_tracked_neon_dispatch(
                 start_tile,
                 n_tiles,
@@ -1456,7 +1509,7 @@ pub fn score_tiles_tracked_with_tier(
             );
         },
         #[cfg(target_arch = "x86_64")]
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             score_tiles_tracked_avx2(
                 start_tile,
                 n_tiles,
@@ -1478,7 +1531,7 @@ pub fn score_tiles_tracked_with_tier(
                 out,
             );
         },
-        SimdTier::Scalar => {
+        TierKind::Scalar => {
             let mut tile_vals = [0i64; TILE_DOCS];
             for t in 0..n_tiles {
                 let tile = start_tile + t;
@@ -1569,9 +1622,9 @@ pub fn score_filtered_tracked_with_tier(
     ) {
         return;
     }
-    match tier {
+    match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        SimdTier::Neon => unsafe {
+        TierKind::Neon => unsafe {
             score_filtered_tracked_neon_dispatch(
                 ids,
                 n_blocks,
@@ -1593,7 +1646,7 @@ pub fn score_filtered_tracked_with_tier(
             );
         },
         #[cfg(target_arch = "x86_64")]
-        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+        TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             score_filtered_tracked_avx2(
                 ids,
                 n_blocks,
@@ -1614,7 +1667,7 @@ pub fn score_filtered_tracked_with_tier(
                 &mut out[..count],
             );
         },
-        SimdTier::Scalar => {
+        TierKind::Scalar => {
             let mut tile_vals = [0i64; TILE_DOCS];
             let mut sub_vals = [0i64; SUBTILE_DOCS];
             let mut pos = 0usize;
@@ -2107,8 +2160,7 @@ unsafe fn score_filtered_tracked_neon_dotprod(
             );
             for r in 0..run {
                 let id = ids[pos + r];
-                let err = q_res_l2 * (*d_hat_l2.get_unchecked(id) as u64)
-                    + q_l2 * (*r_l2.get_unchecked(id) as u64);
+                let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
                 out[pos + r] = (tile_vals[id % TILE_DOCS], err);
             }
             pos += run;
@@ -2134,8 +2186,7 @@ unsafe fn score_filtered_tracked_neon_dotprod(
                 );
                 for r in 0..sub_run {
                     let id = ids[pos + r];
-                    let err = q_res_l2 * (*d_hat_l2.get_unchecked(id) as u64)
-                        + q_l2 * (*r_l2.get_unchecked(id) as u64);
+                    let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
                     out[pos + r] = (sub_vals[id % SUBTILE_DOCS], err);
                 }
                 pos += sub_run;
@@ -2144,8 +2195,7 @@ unsafe fn score_filtered_tracked_neon_dotprod(
                 let v = score_doc_in_tile_sdot_neon_dotprod(
                     n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
                 );
-                let err = q_res_l2 * (*d_hat_l2.get_unchecked(first_id) as u64)
-                    + q_l2 * (*r_l2.get_unchecked(first_id) as u64);
+                let err = q_res_l2 * (d_hat_l2[first_id] as u64) + q_l2 * (r_l2[first_id] as u64);
                 out[pos] = (v, err);
                 pos += 1;
             }
@@ -2952,7 +3002,7 @@ pub fn score_tiles_batch_tracked_with_tier(
     }
 
     #[cfg(target_arch = "aarch64")]
-    if tier == SimdTier::Neon && queries.len() > 1 && neon_dotprod_available() {
+    if tier.kind() == TierKind::Neon && queries.len() > 1 && neon_dotprod_available() {
         // SAFETY: dotprod is available; every slice bound used by the kernel is asserted above.
         unsafe {
             score_tiles_batch_neon_dotprod(
@@ -2965,22 +3015,24 @@ pub fn score_tiles_batch_tracked_with_tier(
 
     #[cfg(target_arch = "x86_64")]
     if queries.len() > 1 {
-        let vnni = avx512::try_score_tiles_batch_avx512vnni(
+        if avx512::try_score_tiles_batch_avx512vnni(
             tier, start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
             r_l2, d_hat_l2, queries, outs,
-        );
-        let avx2 = !vnni && matches!(tier, SimdTier::Avx512 | SimdTier::Avx2);
-        if avx2 {
-            // SAFETY: `tier` came from `SimdTier::detect()`, so AVX2 is present; every slice bound
-            // used by the kernel is asserted above.
+        ) {
+            return;
+        }
+        if matches!(
+            tier.kind(),
+            TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2
+        ) {
+            // SAFETY: a `SimdTier` of any x86 SIMD kind is only minted when AVX2 is present
+            // (sealed witness); every slice bound used by the kernel is asserted above.
             unsafe {
                 score_tiles_batch_avx2(
                     start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
                     r_l2, d_hat_l2, queries, outs,
                 );
             }
-        }
-        if vnni || avx2 {
             return;
         }
     }

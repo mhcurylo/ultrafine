@@ -13,31 +13,9 @@ use ultrafine_vec::simd::{
     SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, TILE_BLOCK_BYTES, TILE_DOCS,
 };
 
-/// Every SIMD tier this CPU can run (plus `Scalar`), so each kernel is checked even where
-/// [`SimdTier::detect`] would pick a higher tier (e.g. AVX2 kernels on an AVX-512 host).
-fn supported_tiers() -> Vec<SimdTier> {
-    #[allow(unused_mut)]
-    let mut tiers = vec![SimdTier::Scalar];
-    #[cfg(target_arch = "aarch64")]
-    tiers.push(SimdTier::Neon);
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::is_x86_feature_detected!("avx2") {
-            tiers.push(SimdTier::Avx2);
-        }
-        if std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw") {
-            tiers.push(SimdTier::Avx512);
-        }
-        if SimdTier::detect() == SimdTier::Avx512Vnni {
-            tiers.push(SimdTier::Avx512Vnni);
-        }
-    }
-    tiers
-}
-
 #[test]
 fn test_dot_i16_u8_32_extreme_and_random() {
-    let tiers = supported_tiers();
+    let tiers = SimdTier::supported();
     eprintln!("simd parity tiers: {tiers:?}");
     let q_max = [32767i16; 32];
     let q_min = [-32767i16; 32];
@@ -112,7 +90,7 @@ fn test_dot_i16_i16_extreme_and_tails() {
         assert_eq!(dot_i16_i16(&x, &y), want);
         let y_le: Vec<u8> = y.iter().flat_map(|v| v.to_le_bytes()).collect();
         assert_eq!(dot_i16_le_bytes(&x, &y_le), want);
-        for &t in &supported_tiers() {
+        for &t in &SimdTier::supported() {
             assert_eq!(dot_i16_i16_with_tier(t, &x, &y), want, "{t:?} len={len}");
             assert_eq!(
                 dot_i16_le_bytes_with_tier(t, &x, &y_le),
@@ -142,7 +120,7 @@ fn test_ceilsqrt_u64_boundaries() {
 
 #[test]
 fn test_vertical_tile_sdot_and_i16_parity() {
-    let tiers = supported_tiers();
+    let tiers = SimdTier::supported();
     fn pack_q_quads(q_i8: &[i8]) -> Vec<i32> {
         q_i8.as_chunks::<4>()
             .0
@@ -452,7 +430,7 @@ fn test_vertical_tile_sdot_and_i16_parity() {
         // Empty-batch early returns
         let mut empty_out: [(i64, u64); 0] = [];
         score_tiles_tracked_with_tier(
-            SimdTier::Scalar,
+            SimdTier::scalar(),
             0,
             0,
             0,
@@ -472,7 +450,7 @@ fn test_vertical_tile_sdot_and_i16_parity() {
             &mut empty_out,
         );
         score_filtered_tracked_with_tier(
-            SimdTier::Scalar,
+            SimdTier::scalar(),
             &[],
             0,
             0,
@@ -491,5 +469,101 @@ fn test_vertical_tile_sdot_and_i16_parity() {
             0,
             &mut empty_out,
         );
+    }
+}
+
+#[test]
+fn simd_tier_is_a_verified_capability() {
+    let all = SimdTier::supported();
+    assert_eq!(all.first(), Some(&SimdTier::scalar()));
+    assert_eq!(all.last(), Some(&SimdTier::detect()));
+    assert!(all.windows(2).all(|w| w[0].kind() < w[1].kind()));
+    for t in &all {
+        assert_eq!(SimdTier::try_new(t.kind()), Some(*t));
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let vnni = SimdTier::detect().kind() == ultrafine_vec::simd::TierKind::Avx512Vnni;
+        assert_eq!(
+            SimdTier::try_new(ultrafine_vec::simd::TierKind::Avx512Vnni).is_some(),
+            vnni
+        );
+        assert_eq!(
+            SimdTier::try_new(ultrafine_vec::simd::TierKind::Avx2).is_some(),
+            std::is_x86_feature_detected!("avx2")
+        );
+    }
+}
+
+/// One-block tiles + a matching query: (codes, zps, steps, q_i8, q_quads, q_scales, sums, bias).
+#[allow(clippy::type_complexity)]
+fn tiny_tiles(
+    n_tiles: usize,
+) -> (
+    Vec<i8>,
+    Vec<i16>,
+    Vec<u16>,
+    Vec<i8>,
+    Vec<i32>,
+    Vec<i32>,
+    Vec<i32>,
+    Vec<i32>,
+) {
+    let q_i8 = vec![3i8; 32];
+    let q_quads = vec![i32::from_ne_bytes([3, 3, 3, 3]); QUADS_PER_BLOCK];
+    (
+        vec![5i8; n_tiles * TILE_BLOCK_BYTES],
+        vec![7i16; n_tiles * TILE_DOCS],
+        vec![9u16; n_tiles * TILE_DOCS],
+        q_i8,
+        q_quads,
+        vec![2],
+        vec![2 * 96],
+        vec![128 * 96],
+    )
+}
+
+#[test]
+fn tracked_kernels_reject_out_of_bounds_inputs_on_every_tier() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let (codes, zps, steps, q_i8, q_quads, q_scales, sums, bias) = tiny_tiles(2);
+    for tier in SimdTier::supported() {
+        // r_l2 / d_hat_l2 one doc short of the 16 scored docs.
+        let short = vec![1u32; TILE_DOCS - 1];
+        let full = vec![1u32; 2 * TILE_DOCS];
+        let mut out = vec![(0i64, 0u64); TILE_DOCS];
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            score_tiles_tracked_with_tier(
+                tier, 0, 1, TILE_DOCS, 1, &codes, &zps, &steps, &short, &full, &q_i8, &q_quads,
+                &q_scales, &sums, &bias, 1, 1, &mut out,
+            )
+        }));
+        assert!(r.is_err(), "{tier:?}: short r_l2 accepted");
+        // Filtered id 17 sits inside the code tiles but past r_l2 / d_hat_l2 (len 16).
+        let one_tile = vec![1u32; TILE_DOCS];
+        let mut fout = vec![(0i64, 0u64); 1];
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            score_filtered_tracked_with_tier(
+                tier,
+                &[17],
+                0,
+                1,
+                1,
+                &codes,
+                &zps,
+                &steps,
+                &one_tile,
+                &one_tile,
+                &q_i8,
+                &q_quads,
+                &q_scales,
+                &sums,
+                &bias,
+                1,
+                1,
+                &mut fout,
+            )
+        }));
+        assert!(r.is_err(), "{tier:?}: out-of-range filtered id accepted");
     }
 }
