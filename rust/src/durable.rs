@@ -30,7 +30,7 @@ pub fn fsync_enabled() -> bool {
 
 /// Test builds only: let the next `ok_before` barriers succeed, then fail exactly one with an
 /// injected I/O error (`None` disarms). Returns the previous setting (`None` once an armed
-/// failure fired). Exercises the poisoning paths (roadmap 14).
+/// failure fired). Exercises the poisoning paths.
 #[cfg(feature = "test-nosync")]
 pub fn inject_sync_failure(ok_before: Option<u64>) -> Option<u64> {
     std::mem::replace(

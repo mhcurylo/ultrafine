@@ -28,12 +28,12 @@ const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
 const STAGE15_REFINE_THRESHOLD: usize = 64;
 /// Exact rows hinted (`madvise(WILLNEED)`) ahead of the second-pass reads.
 const PREFETCH_WINDOW: usize = 256;
-/// Order of two candidates whose exact keys are equal (roadmap 16c), applied only in Pass 2
+/// Order of two candidates whose exact keys are equal, applied only in Pass 2
 /// (the boundary cut and the final sort). Pass 1 never decides a tie at the `k`-th key (a pruned
 /// doc has `k` keys strictly above it, a sure winner at most `k` keys `≥` its own), so any
 /// strict order here yields an exact top-`k` under `(key desc, tie)`.
 ///
-/// It also carries the [`TiePolicy`] for the `k`-th key's tie class (16d), so every Pass-2 entry
+/// It also carries the [`TiePolicy`] for the `k`-th key's tie class, so every Pass-2 entry
 /// point that takes a tie order takes the policy with it.
 pub(crate) trait TieOrder: Sync {
     fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering;
@@ -43,7 +43,7 @@ pub(crate) trait TieOrder: Sync {
     }
 }
 
-/// What a top-`k` search does with the tie class of the `k`-th exact key (roadmap 16d). Parsed
+/// What a top-`k` search does with the tie class of the `k`-th exact key. Parsed
 /// once at the boundary (`SearchOptions::tie_policy`); invalid combinations never get here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TiePolicy {
@@ -357,8 +357,8 @@ pub struct SearchCertificate {
     pub certified_zero_read: bool,
     pub tau: i64,
     pub sigma: i64,
-    /// Candidates whose exact key equals the `k`-th returned key but that were not returned
-    /// (16d). `0` when fewer than `k` candidates exist or under `TiePolicy::IncludeAll`.
+    /// Candidates whose exact key equals the `k`-th returned key but that were not returned;
+    /// `0` when fewer than `k` candidates exist or under `TiePolicy::IncludeAll`.
     pub ties_beyond_k: usize,
 }
 
@@ -411,7 +411,7 @@ pub struct VerifiedIndex {
     /// Whole-vector integer L2 norm `ceilsqrt(||d_hat||_2^2)` per doc `[n_docs]`.
     d_hat_l2: Vec<u32>,
     /// Exact squared norm `||u_d||_2^2` of the reference `i16` row per doc `[n_docs]` (the
-    /// integer Dot / L2 map of step 17.2 needs it; persisted so an mmap open never scans
+    /// integer Dot / L2 map needs it; persisted so an mmap open never scans
     /// `exact_i16.bin`).
     u_sq: Vec<u64>,
     /// `(max r_l2, max d_hat_l2)` over all docs: bounds every Stage-1 error term, so the
@@ -454,7 +454,7 @@ fn merge_top_desc(dst: &mut Vec<i64>, src: &[i64], cap: usize) {
     }
 }
 
-/// Per-doc record of the integer Dot / L2 map (roadmap 17.2): one 16-byte stream per doc, so
+/// Per-doc record of the integer Dot / L2 map: one 16-byte stream per doc, so
 /// Stage 1 touches one extra cache line per 4 docs, not two separate columns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DocRec {
@@ -465,8 +465,8 @@ pub(crate) struct DocRec {
 }
 
 /// How Stage-1 dot intervals and exact dots become ranking keys. Cosine is the identity; Dot
-/// and L2 are the exact integer maps of [`IntMap`]. Monomorphized, so the cosine scan compiles
-/// to exactly the code it had before 17.2.
+/// and L2 are the exact integer maps of [`IntMap`]. Monomorphized, so the cosine scan pays
+/// nothing for the Dot / L2 maps.
 pub(crate) trait ScoreMap: Sync {
     /// `true` only for [`Identity`]: Stage-1 centres are then dot estimates themselves.
     const IDENTITY: bool;
@@ -948,7 +948,7 @@ fn quantize_doc_i16(
 /// Each coordinate is `round(S_REF * x_i)` of an `f64` unit vector, so it is off by at most
 /// `1/2 + eps`, giving `||u|| <= S_REF + sqrt(dim)/2 + eps`. With `h = ceil((isqrt(dim)+1)/2)`
 /// (> `sqrt(dim)/2`) and one unit for `eps`, the bound is `(S_REF + h + 1)^2`. This is slightly
-/// above `S_REF^2`, so the step 17.2 shift must use it (or the actual max), never `S_REF^2`.
+/// above `S_REF^2`, so the Dot / L2 map's shift must use it (or the actual max), never `S_REF^2`.
 #[must_use]
 pub fn u_sq_bound(dim: usize) -> u64 {
     let h = ((dim as u64).isqrt() + 1).div_ceil(2);
@@ -2699,7 +2699,7 @@ impl VerifiedIndex {
 
         // Read the exact INT16 rows in ascending doc order: monotone forward I/O for the mmap
         // (readahead / NVMe queues / prefetchers). The ranking below is by (score, doc_idx),
-        // so the read order cannot change any result. Equal keys are ordered by `tie` (16c).
+        // so the read order cannot change any result. Equal keys are ordered by `tie`.
         let mut boundary_docs: Vec<usize> = boundary.iter().map(|&pos| doc_at(pos)).collect();
         boundary_docs.sort_unstable();
         let mut winner_docs: Vec<usize> =
@@ -2734,8 +2734,7 @@ impl VerifiedIndex {
         let need = eff_k.saturating_sub(sure_winners.len());
         let mut final_pairs: Vec<(usize, i64, i128)> = Vec::with_capacity(eff_k);
 
-        // Sure winners are read exactly too: every returned score is exact (16d removed the
-        // zero-read set mode; it measured as noise warm).
+        // Sure winners are read exactly too, so every returned score is exact.
         let nb = boundary_docs.len();
         for (i, &doc_idx) in winner_docs.iter().enumerate() {
             hint_ahead(nb + i);
@@ -2746,7 +2745,7 @@ impl VerifiedIndex {
         final_pairs.extend(boundary_scored.iter().take(need).copied());
         final_pairs.sort_unstable_by(by_key);
 
-        // 16d: the rest of the `k`-th key's tie class. A pruned doc has `k` keys strictly above
+        // The rest of the `k`-th key's tie class. A pruned doc has `k` keys strictly above
         // it and a sure winner at `key_k` makes the class fit inside the top `k` (Lean
         // `tie_class_survives` / `tie_class_complete`), so the class beyond the cut is exactly
         // the equal-key prefix of the boundary after `need`, already read and in tie order.
@@ -3294,7 +3293,7 @@ impl VerifiedIndex {
             raw_scores_i64,
             cert: SearchCertificate {
                 k: out_k,
-                // MMR re-ranks with its own `k` and has no score cut (16d).
+                // MMR re-ranks with its own `k` and has no score cut.
                 ties_beyond_k: 0,
                 ..base_res.cert
             },

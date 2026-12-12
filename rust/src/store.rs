@@ -1,4 +1,4 @@
-//! Unified mutable `VerifiedStore` and `StoreManager` (`F3`–`F9`).
+//! Unified mutable `VerifiedStore` and `StoreManager`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -192,7 +192,7 @@ fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> {
         )));
     }
     // Ingest contract: the row is a quantized unit vector, so its squared norm obeys the same
-    // bound as ingest (step 17.2 sizes its shift and its 32-bit record field from it).
+    // bound as ingest (the integer Dot / L2 map sizes its shift and its 32-bit record field from it).
     let u_sq: u64 = codes
         .iter()
         .map(|&c| (i64::from(c) * i64::from(c)) as u64)
@@ -225,14 +225,14 @@ pub struct SearchOptions {
     pub threshold_on_raw: bool,
     pub dedup_by_doc_id: bool,
     pub parallel: bool,
-    /// Also return the rest of the `k`-th exact key's tie class (roadmap 16d).
+    /// Also return the rest of the `k`-th exact key's tie class.
     pub with_ties: bool,
     /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
     pub max_results: Option<usize>,
 }
 
 impl SearchOptions {
-    /// Parse `with_ties` / `max_results` into a [`TiePolicy`] (16d, the only place it happens).
+    /// Parse `with_ties` / `max_results` into a [`TiePolicy`] (the only place it happens).
     ///
     /// # Errors
     /// `InvalidParameter` for `max_results` without `with_ties`, or `max_results <= k`.
@@ -844,11 +844,11 @@ struct RankedHit {
     doc_id: Option<String>,
     score: f64,
     raw_score: f64,
-    /// The exact integer behind `score` / `raw_score` (17.3 thresholds compare this).
+    /// The exact integer behind `score` / `raw_score` (`score_threshold` compares this).
     exact: ExactScore,
 }
 
-/// What a presented score is a rounding of. Equal values are an exact tie (16d).
+/// What a presented score is a rounding of. Equal values are an exact tie.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExactScore {
     /// Cosine: the exact `INT16`-ref dot `D` (value `D / S_REF^2`; `0` for a zero vector).
@@ -1598,8 +1598,8 @@ impl StoreInner {
 
     /// The engine's policy for a fetch. With post-filters it is `IncludeAll`: the fetch then
     /// holds every candidate whose key is `>=` its last key (key-closed), so dedup / threshold
-    /// leave an exact prefix of the final ranking that contains the whole `k`-th tie class
-    /// (16d). A dedup representative is its doc's best `(key desc, id asc)` record, which a
+    /// leave an exact prefix of the final ranking that contains the whole `k`-th tie class.
+    /// A dedup representative is its doc's best `(key desc, id asc)` record, which a
     /// key-closed fetch contains whenever the representative's key is in range.
     fn fetch_policy(opts: &SearchOptions, policy: TiePolicy) -> TiePolicy {
         if Self::post_filters(opts) {
@@ -1896,10 +1896,10 @@ fn empty_cert(k: usize, total_docs: usize) -> SearchCertificate {
     }
 }
 
-/// Store tie order (roadmap 16c): equal exact keys rank by record id (`str` byte order), never by
+/// Store tie order: equal exact keys rank by record id (`str` byte order), never by
 /// slot, so results do not depend on insertion order, re-upserts or compaction. Candidates are
 /// live slots, so both ids are present.
-/// It also carries the search's [`TiePolicy`] into Pass 2 (16d).
+/// It also carries the search's [`TiePolicy`] into Pass 2.
 struct ById<'a> {
     ids: &'a [Option<String>],
     policy: TiePolicy,
@@ -1923,7 +1923,7 @@ impl TieOrder for ById<'_> {
     }
 }
 
-/// Apply `policy` to an exact ranking that holds the whole `k`-th tie class (16d): keep the
+/// Apply `policy` to an exact ranking that holds the whole `k`-th tie class: keep the
 /// top `k`, then the class members the policy admits (already in id order). Returns
 /// `ties_beyond_k`, the class members left out.
 fn cut_tie_class(ranked: &mut Vec<RankedHit>, k: usize, policy: TiePolicy) -> usize {
@@ -3544,7 +3544,7 @@ impl VerifiedStore {
         }
     }
 
-    /// BLAKE3 fingerprint of the logical live state (roadmap 16a): equal iff the stores hold
+    /// BLAKE3 fingerprint of the logical live state: equal iff the stores hold
     /// the same visible records, independent of upsert order, tombstones, `compact()`,
     /// generations, WAL vs checkpoint and mmap vs memory. Records expired at `now_ms`
     /// (default: the store clock) are excluded, so replicas compare at one shared instant.
@@ -3689,7 +3689,7 @@ impl VerifiedStore {
         Ok(res)
     }
 
-    /// Exact sparse top-`k` (roadmap 12): `Σ q_j·w_j` over the records' sparse parts, only
+    /// Exact sparse top-`k`: `Σ q_j·w_j` over the records' sparse parts, only
     /// records scoring > 0 (so fewer than `k` may come back), ordered by (score desc, id asc)
     /// and equal to brute force. Honours `k`, `filter`, `allowed_ids`, `allowed_doc_ids` and
     /// TTL; the dense-only options `score_threshold` and `dedup_by_doc_id` are rejected.

@@ -2490,7 +2490,7 @@ unsafe fn score_filtered_tracked_avx2(
 }
 
 // ----------------------------------------------------------------------------
-// Batched (multi-query) full-corpus tile scoring (roadmap step 7)
+// Batched (multi-query) full-corpus tile scoring
 // ----------------------------------------------------------------------------
 
 /// Maximum number of queries scored together per pass over a doc tile (register budget of the

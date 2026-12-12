@@ -26,7 +26,7 @@ const OP_UPSERT: u8 = 1;
 const OP_DELETE: u8 = 2;
 const OP_UPDATE_PAYLOAD: u8 = 3;
 const OP_CLEAR: u8 = 4;
-/// High bit of `op_tag`: this frame is the last of one API call's batch (roadmap 14). Replay
+/// High bit of `op_tag`: this frame is the last of one API call's batch. Replay
 /// keeps whole calls only, so a crash never recovers a torn multi-record call.
 const CALL_END: u8 = 0x80;
 

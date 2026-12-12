@@ -1,4 +1,4 @@
-//! `state_hash` (roadmap 16a): a BLAKE3 fingerprint of a store's *logical* live state.
+//! `state_hash`: a BLAKE3 fingerprint of a store's *logical* live state.
 //!
 //! The encoding is integer-only and self-delimiting (every variable-length field is
 //! length-prefixed, every optional or variant field is tagged), so two states hash equal

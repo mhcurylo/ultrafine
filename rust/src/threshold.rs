@@ -1,4 +1,4 @@
-//! Step 17.3: exact `score_threshold` for all three metrics.
+//! Exact `score_threshold` for all three metrics.
 //!
 //! Hits carry exact integers: Dot `P = N_q N_d D` with score `P / Q`; L2 `num = Q dist^2 >= 0`
 //! with score `1 / (1 + dist)`; cosine the exact `INT16`-ref dot `D` with value `D / S_REF^2`

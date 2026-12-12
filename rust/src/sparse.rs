@@ -183,7 +183,7 @@ pub struct SparseSearchStats {
     pub windows_scored: usize,
     /// Postings read while scoring.
     pub postings_scored: usize,
-    /// Records scoring exactly the `k`-th returned score that were not returned (16d).
+    /// Records scoring exactly the `k`-th returned score that were not returned.
     pub ties_beyond_k: usize,
 }
 
@@ -280,10 +280,10 @@ impl SparseIndex {
     }
 
     /// [`Self::search`] with equal scores ranked by `tie_key(slot)` ascending instead of the slot
-    /// (roadmap 16c: the store passes the record id). Window stopping is strict, so a window
+    /// (the store passes the record id). Window stopping is strict, so a window
     /// bounded *at* the `k`-th score is still scored whatever the keys (`window_prune_sound`).
     ///
-    /// `policy` (16d) decides what happens to the rest of the `k`-th score's tie class; the
+    /// `policy` decides what happens to the rest of the `k`-th score's tie class; the
     /// count left out is `stats.ties_beyond_k`.
     pub fn search_by<K: Ord>(
         &self,
@@ -327,7 +327,7 @@ impl SparseIndex {
         // (lowest score, then largest key), i.e. the k-th under (score desc, key asc). The slot
         // rides along last; keys are unique per slot, so it never decides an order.
         let mut heap: BinaryHeap<Reverse<(u64, Reverse<K>, usize)>> = BinaryHeap::with_capacity(k);
-        // 16d: the scored candidates outside the heap whose score equals the root's (`kth`).
+        // The scored candidates outside the heap whose score equals the root's (`kth`).
         // Under `Cut` only their count is needed, so no tie key is built for them.
         let keep_tied = policy != TiePolicy::Cut;
         let mut tied: Vec<(u64, Reverse<K>, usize)> = Vec::new();
@@ -522,7 +522,7 @@ mod tests {
         )
     }
 
-    /// The review's heap cases (16d): an eviction that keeps `kth` moves the old root to the tie
+    /// Heap cases: an eviction that keeps `kth` moves the old root to the tie
     /// store; one that raises `kth` clears it.
     #[test]
     fn tie_store_follows_evictions() {
