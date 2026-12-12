@@ -1,5 +1,9 @@
 # ultrafine
 
+> The syntax is correct; the semantics is irrelevant. So it is with mathematics. It works.
+>
+> — Edward Nelson
+
 An embedded vector database for exact, deterministic top-k search. Rust core, Python bindings.
 
 Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF), and their results drift with thread scheduling, insertion order and CPU. ultrafine returns the exact top-k, and the same store gives the same answer, bit for bit, on every machine.
