@@ -1,156 +1,227 @@
 # RFC 16d: `with_ties` — return the whole tie class at the `k`-th score
 
-Status: **draft for review (2026-12-12).** It builds on 16c (`rfc-16c-id-tiebreak.md`): 16c
-makes the choice inside a tie deterministic, and 16d lets the caller ask for no choice at all.
+Status: **approved with revisions (review 2026-12-12), ready to implement.** It builds on 16c
+(`rfc-16c-id-tiebreak.md`, implemented): 16c makes the choice inside a tie deterministic, and
+16d lets the caller ask for no choice at all. Section 0 records the review and what was checked;
+sections 1–7 are the revised design.
 
-## 0. Opinion and summary
+## 0. Review outcome
 
-**Recommendation: yes. Build it as an opt-in `with_ties: bool = False`, together with a
-zero-cost, always-on tie counter in the certificate.** Three reasons:
+**Accepted:**
+1. **Drop `ordered` from the store API** (`VerifiedStore` `search` / `search_batch`, Python, the
+   LangChain integration). Every store search returns exact scores ordered by
+   `(exact key desc, id asc)`.
+   - *Checked before accepting*, on arxiv 100k × 768d, warm, release build: set mode vs ordered
+     is **0.995× / 0.999×** (k = 10, 1T / 5T) and **0.996× / 0.993×** (k = 100). So it is
+     noise. The `W_sure` exact reads it skips are ~k INT16 dots (sub-µs) in a ≈1 ms query.
+   - That removes the set-mode carve-outs from 16c (unspecified order, estimated scores) and
+     halves every test matrix.
+   - A cold-disk, zero-read mode would come back as a separately typed `search_ids(...)`, and
+     only if measured.
+   - `VerifiedIndex` (engine) keeps `ordered`: benches and the raw index API use it.
+2. **Tie control is `with_ties` + `max_results`.** `max_results` is a **total** cap, which
+   answers a context budget more directly than counting extras. There is no `max_ties`, no
+   `-1` sentinel and no unbounded flag.
+3. **`with_ties=True` with no `max_results` means unbounded** (SQL `WITH TIES`,
+   `rrf_fuse(limit=None)`). This replaces my "default cap `k`". Callers that want a RAG safety
+   cap pass `max_results`, and `ties_beyond_k` makes any truncation visible.
+4. **Parse at the boundary** into `TiePolicy` (§2). Invalid combinations are rejected and never
+   defaulted.
+5. **Sparse heap fix.** My §2 said "when the root is evicted, `kth` rises". That is wrong: an
+   eviction can keep `kth` equal, for example `(10, "a")` evicting `(10, "d")`. The exact
+   invariant is in §3.
+6. **Dedup / threshold:** `ties_beyond_k` counts distinct post-dedup, post-threshold records.
+   Under `dedup_by_doc_id` it can cost an extra fetch, so it is not strictly zero-cost there
+   (§3).
+7. **Wording:** `StoreSearchHit.score` is `f64`, not `f32` (checked: `store.rs`).
 
-1. **It is the only completely history-free answer.** With 16c, "the top `k`" is a function of
-   the logical map, but at a tie it still picks by an id order that means nothing to the
-   caller. `with_ties` removes the arbitrary choice: the result is
-   `{ d : key(d) ≥ key_k }`, defined by scores alone (SQL `FETCH FIRST k ROWS WITH TIES`).
-2. **It fits RAG.** A tie at the cut means the index cannot rank those chunks apart. For an LLM
-   context it is better to see all of them, or to learn that the cut was contested, than to have
-   one silently dropped. In practice exact-key ties are mostly duplicate or boilerplate chunks,
-   which is why the counter matters as much as the opt-in.
-3. **It is nearly free in the engine.** Pass 1 already keeps every tied candidate (16c §0.1),
-   and in the cases that matter Pass 2 already reads them exactly. The cost the user expects is
-   real, but it sits downstream:
-   - more hits;
-   - more payload reads (`read_value` per hit);
-   - in the worst case an unbounded result, for example 10k identical chunks.
+**Sequencing:** the review asked for 16c, 17.4 and RFC 14 first. All three are on main:
+- 16c: `ae54dbd`;
+- 17.4: `be3201f`;
+- 14: `64b34fb`.
 
-   That is what the cap in §3 handles.
+So 16d is unblocked.
 
-**Also always on (no opt-in): `cert.ties_beyond_k: usize`.** It is the number of candidates
-tied with the `k`-th key that were *not* returned. It costs nothing (see §2), and it tells a RAG
-caller when to retry with `with_ties=True` or `dedup_by_doc_id=True`.
+## 1. Why build it
 
-## 1. Contract
+- **It is completely history-free.** The result is `{ d : key(d) ≥ key_k }`, defined by scores
+  alone: no id order, no choice.
+- **It fits RAG.** A tie at the cut means the index cannot rank those chunks apart. An LLM
+  context should see all of them, or at least learn that the cut was contested.
+  - Exact-key ties are mostly duplicate or boilerplate chunks, so the always-on counter matters
+    as much as the opt-in.
+- **The engine cost is nil.** Pass 1 already keeps every straddling tied candidate (16c,
+  `tie_class_survives`), and Pass 2 already reads them exactly. The cost is downstream:
+  - more hits;
+  - more payload reads;
+  - an unbounded result when the caller asked for one.
 
-- **`with_ties = false` (default):** unchanged, `k` hits under `(key desc, id asc)` (16c).
-- **`with_ties = true`:** let `key_k` be the `k`-th largest exact key among the candidates
-  (after filter, TTL, `allowed_*`, `score_threshold` and `dedup_by_doc_id`). The result is every
-  candidate with `key ≥ key_k`, ordered by `(key desc, id asc)`.
-  - The result length is `≥ k`, or less than `k` if fewer candidates exist.
-  - "Tie" means equal **exact integer key**: the cosine `i64` dot, the Dot / L2 `i128` key, the
-    sparse `u64` dot. Two hits may show the same rounded `f32` score without being tied; that is
-    not a tie.
-  - Near ties (within ε) are out of scope. They are a ranking policy, not an exactness property.
-- **`ordered = false` with `with_ties`:** the returned **set** is exact, as in 16c; the order
-  and the sure winners' scores stay unspecified.
-- **Batches:** `search_batch` applies the rule per query.
-- **`search_sparse`:** the same rule over the `u64` scores (only scores `> 0`, as today).
-- **Rejected combinations:**
-  - `search_mmr`: MMR is a re-ranking with its own `k` and no score cut;
-  - `rrf_fuse`: has its own `limit`. Fusion inputs can each be fetched `with_ties`, but the
-    fused list keeps its exact-fraction order and its `limit`.
-
-## 2. Why the engine needs no new pass
-
-**Pass 1.** The proved soundness theorems already give:
-- A **pruned** doc has `k ≤ countTrueGt key` (`*_pruned_sound`): at least `k` keys are strictly
-  above it, so `key < key_k`. **No member of the tie class is ever pruned.**
-- A **sure winner** `i` has `countTrueGe key_i ≤ k` (`*_winners_sound`). If `key_i = key_k`, the
-  whole tie class fits inside the top `k`: nothing is tied beyond `k`.
-
-So `W_sure ∪ B ⊇ { d : key(d) ≥ key_k }`. A candidate tied *beyond* `k` exists only if the
-`k`-th key is not held by a sure winner. In that case `key_k` and every tied doc are in `B`,
-which Pass 2 already reads exactly. The lemma is `tie_class_complete`, a corollary in the same
-file as 16c's `tie_class_survives`.
-
-**Pass 2 change.** Replace the boundary cut `take(need)` with
-"`take(need)`, then keep taking while `key == key of the need-th`". The same pass yields
-`ties_beyond_k`: it is the extra count, computed whether `with_ties` is on or off.
-
-**Sparse.** Window stopping is strict (`bound < kth`, `window_prune_sound`), so every window
-that could hold a key equal to `kth` is scored. The bounded heap gains a side list:
-- A candidate with `score == root score` arriving when the heap is full goes to `tied`, instead
-  of being dropped (with ties) or counted (without).
-- When the root is evicted and `kth` rises, `tied` entries below the new `kth` are discarded.
-
-The cost is one comparison per equal-score push. The heap stays size `k`, so the hot path is
-unchanged.
-
-**Store layer.** The over-fetch loop for `score_threshold` / `dedup_by_doc_id` asks the engine
-for `m` hits *with ties*. The fetched set is then key-closed (`key ≥ key_m`), so after dedup and
-threshold the final cut `key_k ≥ key_m` is always answerable from what was fetched. The
-existing "top-`m` ⊂ top-`2m`" argument carries over unchanged.
-
-## 3. The cap (the real cost)
-
-An unbounded tie class is a footgun for LLM context budgets: a corpus of 10k identical
-disclaimers, queried near them, would return 10k hits. Proposal:
-
-- **`max_ties: Optional[int] = None`.** At most this many hits beyond `k`.
-  - When the cap bites, the extras are cut by `id asc` (deterministic by 16c).
-  - `cert.ties_beyond_k` still reports the full count, so the caller knows the class was cut.
-- **Default when `with_ties=True` and `max_ties` is unset: `k`**, so at most `2k` hits.
-  - `max_ties=-1`, or a separate `max_ties_unbounded` (bikeshed), means no cap, for audit and
-    evaluation use.
-  - **Open question for review:** is the default `k` or unbounded? I recommend `k`, because the
-    safe default for the RAG use case matters more than purity, and the counter makes the
-    truncation visible.
-
-Engine cost is unchanged by the cap: ties are already read exactly. The cap only bounds
-payload reads and result size.
-
-## 4. API
-
-**Rust:**
-- `SearchOptions { with_ties: bool, max_ties: Option<usize>, .. }`;
-- `SearchCertificate { ties_beyond_k: usize, .. }`.
+## 2. Contract and API
 
 **Python:**
-- `search(..., with_ties=False, max_ties=None)`, likewise on `search_batch` and
-  `search_sparse`;
-- `cert.ties_beyond_k`;
-- the `.pyi` stubs updated.
 
-**Integrations** (LangChain, LlamaIndex, mem0): no change in v1. They pass `k` and expect `k`.
-A later opt-in can forward the kwargs.
+```python
+search(q, k=10, ..., with_ties=False, max_results=None)        # same on search_batch
+search_sparse(q, k=10, ..., with_ties=False, max_results=None)
+```
 
-The certificate field also lands on `VerifiedIndex` results (with slot order at that layer).
+The parameter `ordered` is removed from these methods.
+
+**Rust:**
+- `SearchOptions { with_ties: bool, max_results: Option<usize>, .. }`, with `ordered`
+  removed;
+- `SearchCertificate { ties_beyond_k: usize, .. }`.
+
+**Boundary parse.** It happens once, in `SearchOptions::tie_policy()`, which is called by every
+store search before any work:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TiePolicy {
+    #[default]
+    Cut,                // exact top-k under (key desc, id asc)
+    IncludeAll,         // the whole k-th tie class, unbounded
+    IncludeUpTo(usize), // invariant: m > k
+}
+```
+
+| `with_ties` | `max_results` | result |
+|---|---|---|
+| false | None | `Cut` |
+| false | Some(_) | **`InvalidParameter`** (a cap without ties is just `k`) |
+| true | None | `IncludeAll` |
+| true | Some(m), m > k | `IncludeUpTo(m)` |
+| true | Some(m), m ≤ k | **`InvalidParameter`** (cannot include any tie) |
+
+`k = 0` returns no hits and `ties_beyond_k = 0`, under any policy that parses.
+
+**Semantics.** Let `key_k` be the `k`-th largest exact key among the candidates, after filter,
+TTL, `allowed_*`, `score_threshold` and `dedup_by_doc_id`.
+- **`Cut`:** the first `k` under `(key desc, id asc)`.
+- **`IncludeAll`:** every candidate with `key ≥ key_k`, in the same order.
+- **`IncludeUpTo(m)`:** that list cut to `m`. The tie class is cut by `id asc`.
+- **`ties_beyond_k`:** the number of candidates with `key = key_k` that were **not** returned.
+  - It is 0 when fewer than `k` candidates exist (no `k`-th key).
+  - It is 0 under `IncludeAll`.
+  - It is the full unreturned count under `Cut` and `IncludeUpTo`.
+- **"Tie"** means an equal exact integer key: the cosine `i64` dot, the Dot / L2 `i128` key, the
+  sparse `u64` dot. Two hits can show the same `f64` `score` without being tied (rounding);
+  that is not a tie. Near ties (within ε) are a ranking policy and are out of scope.
+- **`score_threshold`** cannot cut through a tie class: a class passes or fails as a whole.
+- **Not available:**
+  - `search_mmr`: MMR re-ranks with its own `k` and has no score cut. It keeps the 16c order
+    and rejects `with_ties`.
+  - `rrf_fuse`: it has its own `limit`. Inputs may each be fetched `with_ties`.
+
+## 3. Implementation
+
+**Dense Pass 2** (`finish_search`, engine). With `ordered` gone from the store, the store path
+always runs the ordered branch. The boundary cut `take(need)` becomes:
+- take `need`;
+- then, if the policy includes ties, keep taking while `key == key of the need-th`, up to the
+  cap;
+- then count the rest of the run that has that key: that is `ties_beyond_k`.
+
+All of these candidates are already exactly scored in `boundary_scored`, so this adds no reads.
+When the `k`-th key is held by a sure winner, the class is complete inside the top `k`
+(`countTrueGe key_k ≤ k`), so there is nothing beyond it and `ties_beyond_k = 0`. Lean
+`tie_class_complete` (§5) states this.
+
+**Sparse heap** (`search_by`, review fix). The heap holds the top `k` by
+`(score, Reverse(id))`; `kth` is the root's score. A side store `tied` holds candidates with
+`score = kth` that are not in the heap. Under `Cut` a counter is enough; under the include
+policies it is a list. The rules for a full heap:
+- **The incoming candidate loses to the root:**
+  - if `score == kth`, push it to `tied`;
+  - otherwise drop it.
+- **The incoming candidate beats the root and evicts `old_root`:**
+  - if the new root's score is greater than `old_kth`, clear `tied` and drop `old_root`;
+  - if it equals `old_kth`, push `old_root` to `tied`.
+
+At the end, `tied` holds exactly the candidates with `score = kth` outside the heap. They go
+through the final `(score desc, id asc)` sort and then the policy cut. Window stopping stays
+strict (`bound < kth`), so every window that could hold a `kth` score is scored
+(`window_prune_sound`).
+
+**Store over-fetch** (`score_threshold` / `dedup_by_doc_id`).
+- Fetch `m` candidates with an include-ties fetch from the engine, which makes the fetched set
+  key-closed: it holds every candidate with key `≥ key_m`.
+- After dedup and threshold, the final `key_k ≥ key_m`.
+  - If `key_k > key_m`, the whole `key_k` class is already inside the fetch.
+  - Only when `key_k == key_m` can the class (after dedup) extend past the fetch. Then double
+    `m` and retry, as the loop already does for "fewer than k".
+- With `with_ties=false` the same check is still needed to compute `ties_beyond_k` exactly
+  under dedup. On a huge duplicate cluster that is real work, not free; without dedup or
+  threshold it is free (the engine count).
+
+**Batches:** the same policy applies per query. Each `search_batch` result equals the single
+search of that query (the existing parity tests, extended).
+
+## 4. Removing `ordered`
+
+- **Rust store:**
+  - `SearchOptions.ordered` is removed;
+  - `run_metric_topk` / `search_batch_padded` always call the engine with `ordered = true`.
+- **Python:**
+  - the `ordered` kwarg is removed from `VerifiedStore.search` and `search_batch` and from the
+    `.pyi` stubs;
+  - LangChain `UltrafineVectorStore.ordered` is removed.
+
+  `rag.py` uses the raw `VerifiedIndex` and keeps its `ordered` argument.
+- **Tests:**
+  - every store-level set-mode case collapses into the ordered case;
+  - the 16c tests drop their `ordered=false` legs;
+  - the cross-arch golden transcript drops its unordered entries. **The golden hashes change
+    deliberately**; that change is reviewed in the transcript diff (no format compat).
+- **16c RFC:** the set-mode paragraph becomes historical. The store contract is simply "ordered,
+  exact, `id asc` on ties".
 
 ## 5. Lean
 
-- **`tie_class_complete`** (zero axioms), in the dense and the `FloorOf` metric forms:
+- **`tie_class_complete`** (zero axioms), in the dense and the `FloorOf` metric forms, as
+  corollaries next to `tie_class_survives` in `TieClass.lean`:
   - every index with true key `≥ key_k` is in `sureWinners ∪ boundary`;
-  - if a sure winner has key `key_k`, then `countTrueGe key_k ≤ k`.
-
-  It is two applications of the existing `*_sound` theorems.
-- **Sparse:** `window_complete`. A window whose bound is `≥ kth` is never skipped. This is the
-  contrapositive of the strict stop rule, stated once.
-- Both are registered in `AxiomCheck.lean`, and the gate is bumped.
+  - a sure winner with key `key_k` implies `countTrueGe key_k ≤ k`.
+- **`window_complete`** (sparse): a window whose bound is `≥ kth` is never skipped. This is the
+  contrapositive of the strict stop rule.
+- The sparse heap invariant above is checked by tests against a brute-force oracle, not proved.
+  It is bookkeeping, not pruning.
+- The new theorems are registered in `AxiomCheck.lean`, and the gate is bumped.
 
 ## 6. Tests
 
-- **Brute-force oracles:** `{ d : key ≥ key_k }`, ordered `(key desc, id asc)`, against
-  `search` / `search_batch` / `search_sparse`. Cover:
+- **Policy parse:** every row of the table, including `m == k` and `m < k` (rejected),
+  `max_results` without ties (rejected) and `k = 0`. Covered in both the Rust and Python APIs.
+- **Brute-force oracles:** `{ d : key ≥ key_k }` ordered `(key desc, id asc)`, with the policy
+  cut and `ties_beyond_k`, against `search` / `search_batch` / `search_sparse`. Cover:
   - cosine / Dot / L2;
-  - filtered and unfiltered, ordered and set, serial and parallel;
+  - filtered and unfiltered, serial and parallel;
   - tie classes before, straddling and after `k`;
-  - tie classes larger than the cap;
-  - `k ≥ n`.
-- **`ties_beyond_k`** equals the oracle count with `with_ties` both on and off. It is 0 when
-  there is no straddle, including when the whole tie class is in `W_sure`.
+  - classes larger than `m`;
+  - `k ≥ n`;
+  - the whole class inside `W_sure` (`ties_beyond_k = 0`).
+- **Sparse heap:** the review's cases as unit tests:
+  - `(10, "a")` evicting `(10, "d")`;
+  - `(20, "x")` evicting `(10, "c")` while `(10, "a")` stays root;
+  - a randomized oracle over many equal scores.
 - **Interactions:**
-  - `score_threshold` cutting through a tie class: impossible, a class passes or fails as a
-    whole, and a test pins it;
-  - `dedup_by_doc_id` with tied duplicates;
-  - the over-fetch loop with ties at the fetch edge;
-  - `search_mmr` and `rrf_fuse` reject or ignore the option, as specified.
-- **Mutation kills:** off-by-one in the extended cut, `>=` vs `>` in the sparse side list, and
-  the cap applied before the id order.
-- **Perf:** `bench_pass_split` / `bench_batch`. Measure `with_ties=False` against the parent
-  commit (expect no change), and `with_ties=True` on a duplicate-heavy corpus (records only the
-  payload-read cost).
+  - `score_threshold` at a tie class;
+  - `dedup_by_doc_id` with tied duplicates and with a tied class spanning the fetch edge
+    (`key_k == key_m`);
+  - `search_mmr` rejects `with_ties`.
+- **Mutation kills:**
+  - off-by-one in the extended cut;
+  - `>` vs `≥` in the sparse `kth` comparison;
+  - not moving `old_root` to `tied` on an equal-key eviction;
+  - applying the cap before the id order.
+- **Perf:** `bench_batch.py --store`, parent vs new. Expect no change with `with_ties=False`
+  (the store now always reads the ≤ k sure winners, measured as noise above). Also record the
+  payload-read cost of `with_ties=True` on a duplicate-heavy corpus.
 
-## 7. Order
+## 7. Order of work
 
-After 16c lands: 16d reuses 16c's `TieOrder` and its Pass-2 cut. Estimate: a small engine
-diff in the boundary cut and the sparse side list, a larger store / Python / docs diff, and
-two Lean corollaries.
+1. Remove `ordered` from the store API and the Python API, update the golden, then commit.
+2. Add `TiePolicy`, the parse, `ties_beyond_k`, the dense cut and the over-fetch.
+3. Add the sparse heap with `tied`.
+4. Add Lean `tie_class_complete` / `window_complete`, then docs (README, `.pyi`, 16b
+   paragraph).
