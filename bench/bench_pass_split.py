@@ -25,8 +25,10 @@ import numpy as np
 
 # Rayon reads RAYON_NUM_THREADS when its pool starts, so set it before importing the engine.
 # Default 5: on a MacBook Air more threads mostly add E-cores and thermal throttling.
-_threads = sys.argv[sys.argv.index("--threads") + 1] if "--threads" in sys.argv else "5"
-os.environ["RAYON_NUM_THREADS"] = _threads
+# A caller that already pinned the process (`_cores.pin_cores`) keeps its thread count.
+if "--threads" in sys.argv:
+    os.environ["RAYON_NUM_THREADS"] = sys.argv[sys.argv.index("--threads") + 1]
+os.environ.setdefault("RAYON_NUM_THREADS", "5")
 
 from ultrafine_vec import VerifiedIndex  # noqa: E402
 

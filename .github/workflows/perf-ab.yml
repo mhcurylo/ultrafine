@@ -1,0 +1,57 @@
+name: Store perf A/B (manual)
+
+# Manual only (CI minutes): base vs head `VerifiedStore.search` throughput with
+# `bench/ab_store.py` on a seeded synthetic corpus (100k x 768), base and head processes
+# interleaved. Runners have 2 CPUs: 2 threads pinned with `sched_setaffinity` (`bench/_cores.py`).
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: base commit / ref
+        required: true
+        default: 6801ca6
+      rounds:
+        description: interleaved rounds
+        required: true
+        default: "3"
+
+jobs:
+  ab:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    name: perf-ab-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: perfab-${{ matrix.arch }}
+      - name: Build head and base wheels
+        run: |
+          set -euo pipefail
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          git worktree add "$RUNNER_TEMP/base" "${{ inputs.base }}"
+          for who in head base; do
+            uv venv --python 3.12 "$RUNNER_TEMP/venv-$who"
+            uv pip install --python "$RUNNER_TEMP/venv-$who/bin/python" maturin numpy
+          done
+          (cd rust && VIRTUAL_ENV="$RUNNER_TEMP/venv-head" "$RUNNER_TEMP/venv-head/bin/maturin" develop --uv --release)
+          (cd "$RUNNER_TEMP/base/rust" && VIRTUAL_ENV="$RUNNER_TEMP/venv-base" "$RUNNER_TEMP/venv-base/bin/maturin" develop --uv --release)
+      - name: A/B
+        run: |
+          set -euo pipefail
+          echo "${{ matrix.arch }}: $(lscpu | grep 'Model name' | sed 's/.*: *//'), $(nproc) CPUs" >> "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/venv-head/bin/python" bench/ab_store.py \
+            --base "$RUNNER_TEMP/venv-base/bin/python" --head "$RUNNER_TEMP/venv-head/bin/python" \
+            --data synthetic --threads 2 --rounds "${{ inputs.rounds }}" --summary "$GITHUB_STEP_SUMMARY"
