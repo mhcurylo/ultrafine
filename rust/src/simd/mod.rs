@@ -29,6 +29,10 @@ pub enum TierKind {
     /// NEON + `dotprod` (SDOT; ARMv8.2+: Apple M, Neoverse, Graviton 2+, Cortex-A76+).
     #[cfg(target_arch = "aarch64")]
     NeonDotprod,
+    /// `NeonDotprod` + `i8mm` (SMMLA; ARMv8.6+: Neoverse V1+ / N2+, Graviton 3+, Apple M2+).
+    /// Batches use the SMMLA kernel; single-query kernels are the SDOT ones.
+    #[cfg(target_arch = "aarch64")]
+    NeonI8mm,
     #[cfg(target_arch = "x86_64")]
     Avx2,
     #[cfg(target_arch = "x86_64")]
@@ -53,6 +57,8 @@ impl SimdTier {
     pub fn detect() -> Self {
         #[cfg(target_arch = "aarch64")]
         {
+            // `NeonI8mm` is not auto-selected: its SMMLA batch kernel measured 0.90x of SDOT
+            // on Apple M5 (kill test, 7b); it stays a pinned tier until a CPU shows a win.
             if std::arch::is_aarch64_feature_detected!("dotprod") {
                 Self(TierKind::NeonDotprod)
             } else {
@@ -94,6 +100,10 @@ impl SimdTier {
             TierKind::NeonDotprod => {
                 std::arch::is_aarch64_feature_detected!("dotprod").then_some(Self(kind))
             }
+            #[cfg(target_arch = "aarch64")]
+            TierKind::NeonI8mm => (std::arch::is_aarch64_feature_detected!("dotprod")
+                && std::arch::is_aarch64_feature_detected!("i8mm"))
+            .then_some(Self(kind)),
             #[cfg(target_arch = "x86_64")]
             TierKind::Avx2 => std::is_x86_feature_detected!("avx2").then_some(Self(kind)),
             #[cfg(target_arch = "x86_64")]
@@ -106,10 +116,18 @@ impl SimdTier {
     pub fn supported() -> Vec<Self> {
         let mut kinds = vec![TierKind::Scalar];
         #[cfg(target_arch = "aarch64")]
-        kinds.extend([TierKind::Neon, TierKind::NeonDotprod]);
+        kinds.extend([TierKind::Neon, TierKind::NeonDotprod, TierKind::NeonI8mm]);
         #[cfg(target_arch = "x86_64")]
         kinds.extend([TierKind::Avx2, TierKind::Avx512, TierKind::Avx512Vnni]);
         kinds.into_iter().filter_map(Self::try_new).collect()
+    }
+
+    /// SDOT is available (`NeonDotprod` or `NeonI8mm`, both minted only after detection).
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    #[must_use]
+    pub const fn has_dotprod(self) -> bool {
+        matches!(self.0, TierKind::NeonDotprod | TierKind::NeonI8mm)
     }
 
     /// The kernel family this tier selects.
@@ -187,7 +205,9 @@ pub fn dot_i16_i16_with_tier(tier: SimdTier, a: &[i16], b: &[i16]) -> i64 {
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
         // SAFETY: NEON is mandatory on aarch64; lengths match.
-        TierKind::Neon | TierKind::NeonDotprod => unsafe { dot_i16_i16_neon(a, b) },
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
+            dot_i16_i16_neon(a, b)
+        },
         #[cfg(target_arch = "x86_64")]
         // SAFETY: x86 SIMD tiers are only minted when AVX2 is present (sealed `SimdTier`).
         TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
@@ -338,7 +358,9 @@ pub fn dot_i16_le_bytes_with_tier(tier: SimdTier, q: &[i16], doc_le_bytes: &[u8]
     match tier.kind() {
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         // SAFETY: NEON mandatory on aarch64, little-endian, byte len == 2 * q.len().
-        TierKind::Neon | TierKind::NeonDotprod => unsafe { dot_i16_le_bytes_neon(q, doc_le_bytes) },
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
+            dot_i16_le_bytes_neon(q, doc_le_bytes)
+        },
         #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
         // SAFETY: x86 SIMD tiers are only minted when AVX2 is present (sealed `SimdTier`).
         TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
@@ -587,9 +609,9 @@ pub fn score_tile_sdot_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon | TierKind::NeonDotprod => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
             score_tile_sdot_neon_dispatch(
-                tier.kind() == TierKind::NeonDotprod,
+                tier.has_dotprod(),
                 n_blocks,
                 tile_codes,
                 tile_zps,
@@ -733,9 +755,9 @@ pub fn score_subtile4_sdot_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon | TierKind::NeonDotprod => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
             score_subtile4_sdot_neon_dispatch(
-                tier.kind() == TierKind::NeonDotprod,
+                tier.has_dotprod(),
                 n_blocks,
                 tile_codes,
                 tile_zps,
@@ -870,9 +892,9 @@ pub fn score_doc_in_tile_sdot_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon | TierKind::NeonDotprod => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
             score_doc_in_tile_sdot_neon_dispatch(
-                tier.kind() == TierKind::NeonDotprod,
+                tier.has_dotprod(),
                 n_blocks,
                 tile_codes,
                 tile_zps,
@@ -990,7 +1012,7 @@ pub fn score_doc_in_tile_i16_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon | TierKind::NeonDotprod => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
             score_doc_in_tile_i16_neon(
                 n_blocks, tile_codes, tile_zps, tile_steps, lane, q_padded, q_sums,
             )
@@ -1073,9 +1095,9 @@ pub fn score_tiles_tracked_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon | TierKind::NeonDotprod => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
             score_tiles_tracked_neon_dispatch(
-                tier.kind() == TierKind::NeonDotprod,
+                tier.has_dotprod(),
                 start_tile,
                 n_tiles,
                 valid_docs,
@@ -1213,9 +1235,9 @@ pub fn score_filtered_tracked_with_tier(
     }
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        TierKind::Neon | TierKind::NeonDotprod => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
             score_filtered_tracked_neon_dispatch(
-                tier.kind() == TierKind::NeonDotprod,
+                tier.has_dotprod(),
                 ids,
                 n_blocks,
                 tile_code_stride,
@@ -1795,7 +1817,7 @@ unsafe fn score_filtered_tracked_neon_dotprod(
 
 /// # Safety
 /// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
-/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
+/// `tier.has_dotprod()`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -1826,7 +1848,7 @@ unsafe fn score_tile_sdot_neon_dispatch(
 
 /// # Safety
 /// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
-/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
+/// `tier.has_dotprod()`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -1860,7 +1882,7 @@ unsafe fn score_subtile4_sdot_neon_dispatch(
 
 /// # Safety
 /// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
-/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
+/// `tier.has_dotprod()`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -1889,7 +1911,7 @@ unsafe fn score_doc_in_tile_sdot_neon_dispatch(
 
 /// # Safety
 /// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
-/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
+/// `tier.has_dotprod()`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -1969,7 +1991,7 @@ unsafe fn score_tiles_tracked_neon_dispatch(
 
 /// # Safety
 /// `dotprod` must only be `true` on a CPU with `dotprod` (callers pass
-/// `tier.kind() == TierKind::NeonDotprod`, which `SimdTier` only mints after detection).
+/// `tier.has_dotprod()`, which `SimdTier` only mints after detection).
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -2526,7 +2548,20 @@ pub fn score_tiles_batch_tracked_with_tier(
     }
 
     #[cfg(target_arch = "aarch64")]
-    if tier.kind() == TierKind::NeonDotprod && queries.len() > 1 {
+    if tier.kind() == TierKind::NeonI8mm && queries.len() > 1 {
+        // SAFETY: the `NeonI8mm` tier is only minted when dotprod and i8mm are detected; every
+        // slice bound used by the kernel is asserted above.
+        unsafe {
+            score_tiles_batch_neon_i8mm(
+                start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps, r_l2,
+                d_hat_l2, queries, outs,
+            );
+        }
+        return;
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if tier.has_dotprod() && queries.len() > 1 {
         // SAFETY: the `NeonDotprod` tier is only constructed when dotprod is detected; every slice bound used by the kernel is asserted above.
         unsafe {
             score_tiles_batch_neon_dotprod(
@@ -2705,6 +2740,186 @@ unsafe fn subtile_batch_neon<const Q: usize>(
         }
     }
     for i in 0..Q {
+        let op = out.get_unchecked_mut(i).as_mut_ptr();
+        vst1q_s64(op, lo[i]);
+        vst1q_s64(op.add(2), hi[i]);
+    }
+}
+
+/// `acc += smmla(a, b)`: the 2x2 `i32` block `acc[2i + j] += Σ_k a[8i + k]·b[8j + k]` (one
+/// ARMv8.6 `SMMLA`). Inline `asm!` because `vmmlaq_s32` is still unstable (rust#117223).
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,i8mm")]
+#[inline]
+unsafe fn smmla(
+    mut acc: core::arch::aarch64::int32x4_t,
+    a: core::arch::aarch64::int8x16_t,
+    b: core::arch::aarch64::int8x16_t,
+) -> core::arch::aarch64::int32x4_t {
+    core::arch::asm!(
+        "smmla {acc:v}.4s, {a:v}.16b, {b:v}.16b",
+        acc = inout(vreg) acc,
+        a = in(vreg) a,
+        b = in(vreg) b,
+        options(pure, nomem, nostack, preserves_flags),
+    );
+    acc
+}
+
+/// Batch kernel on `i8mm`: queries go in pairs, and one `SMMLA` scores 2 docs x 2 queries x 8
+/// dims (32 MACs, twice an `SDOT`). Per (block, 4-doc sub-stripe) the 8 code quads are zipped
+/// once into 2-doc x 8-dim rows shared by every pair. The `i64` epilogue is the SDOT batch
+/// kernel's, so results are bit-identical (exact integers; only the summation grouping inside
+/// one block's `i32` dot differs, and `i32` addition is associative).
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod,i8mm")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn score_tiles_batch_neon_i8mm(
+    start_tile: usize,
+    n_tiles: usize,
+    valid_docs: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    queries: &[BatchQuery<'_>],
+    outs: &mut [&mut [(i64, u64)]],
+) {
+    let nq = queries.len();
+    let np = nq.div_ceil(2);
+    // Pair table, `PAIR_ROW` bytes per (pair p, block b): 4 octets (dims 8k..8k+8) as 16 bytes
+    // `[q_2p | q_2p+1]`, then `[bias_a, bias_b] x 2`, `[scale_a, scale_b] x 2` and
+    // `[qsum_a, qsum_b] x 2` as `i32` (the layout of an SMMLA 2x2 result: doc-major, query
+    // minor). An odd last query is paired with itself (the duplicate's values are dropped).
+    let mut qtab = vec![0i8; np * n_blocks * PAIR_ROW];
+    for p in 0..np {
+        let qa = queries.get_unchecked(2 * p);
+        let qb = queries.get_unchecked((2 * p + 1).min(nq - 1));
+        for b in 0..n_blocks {
+            let row = (p * n_blocks + b) * PAIR_ROW;
+            for k in 0..4 {
+                let dst = row + k * 16;
+                let src = b * 32 + k * 8;
+                qtab[dst..dst + 8].copy_from_slice(&qa.q_i8[src..src + 8]);
+                qtab[dst + 8..dst + 16].copy_from_slice(&qb.q_i8[src..src + 8]);
+            }
+            let words = [
+                (qa.bias_128[b], qb.bias_128[b]),
+                (qa.q_scales[b], qb.q_scales[b]),
+                (qa.qhat_sums[b], qb.qhat_sums[b]),
+            ];
+            for (w, &(x, y)) in words.iter().enumerate() {
+                for (j, v) in [x, y, x, y].into_iter().enumerate() {
+                    let dst = row + 64 + w * 16 + j * 4;
+                    for (o, byte) in v.to_ne_bytes().into_iter().enumerate() {
+                        qtab[dst + o] = byte as i8;
+                    }
+                }
+            }
+        }
+    }
+    let mut vals = [[0i64; SUBTILE_DOCS]; MAX_BATCH_Q + 1];
+    for t in 0..n_tiles {
+        let tile = start_tile + t;
+        let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
+        let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+        let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+        let out_off = t * TILE_DOCS;
+        let take = (valid_docs - out_off).min(TILE_DOCS);
+        for sub in 0..take.div_ceil(SUBTILE_DOCS) {
+            // Groups of <= 2 pairs (4 queries) keep the accumulators in registers.
+            let mut p0 = 0usize;
+            while p0 < np {
+                let g = (np - p0).min(2);
+                let vg = &mut vals[2 * p0..2 * (p0 + g)];
+                match g {
+                    1 => subtile_batch_i8mm::<1>(n_blocks, tc, tz, ts, sub, &qtab, p0, vg),
+                    _ => subtile_batch_i8mm::<2>(n_blocks, tc, tz, ts, sub, &qtab, p0, vg),
+                }
+                p0 += g;
+            }
+            let lane0 = sub * SUBTILE_DOCS;
+            let lanes = (take - lane0).min(SUBTILE_DOCS);
+            for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
+                for (l, &v) in vals[qi].iter().enumerate().take(lanes) {
+                    let doc_idx = tile * TILE_DOCS + lane0 + l;
+                    let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
+                        + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
+                    *o.get_unchecked_mut(out_off + lane0 + l) = (v, err);
+                }
+            }
+        }
+    }
+}
+
+/// Bytes per (query pair, block) row of the `i8mm` pair table: 64 code-dim bytes + 3 x 16.
+#[cfg(target_arch = "aarch64")]
+const PAIR_ROW: usize = 112;
+
+/// One 4-doc sub-stripe x `P` query pairs (starting at pair `p0`) over all blocks.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod,i8mm")]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+unsafe fn subtile_batch_i8mm<const P: usize>(
+    n_blocks: usize,
+    tc: *const i8,
+    tz: *const i16,
+    ts: *const u16,
+    sub: usize,
+    qtab: &[i8],
+    p0: usize,
+    out: &mut [[i64; SUBTILE_DOCS]],
+) {
+    use core::arch::aarch64::*;
+    let mut lo = [vdupq_n_s64(0); 4];
+    let mut hi = [vdupq_n_s64(0); 4];
+    let qt = qtab.as_ptr();
+    for b in 0..n_blocks {
+        let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
+        // Quad j (dims 4j..4j+4) of docs 0..4; zip adjacent quads into 8-dim rows of 2 docs.
+        let mut d01 = [vdupq_n_s8(0); 4];
+        let mut d23 = [vdupq_n_s8(0); 4];
+        for k in 0..4 {
+            let ce = vreinterpretq_s32_s8(vld1q_s8(p.add(32 * k)));
+            let co = vreinterpretq_s32_s8(vld1q_s8(p.add(32 * k + 16)));
+            d01[k] = vreinterpretq_s8_s32(vzip1q_s32(ce, co));
+            d23[k] = vreinterpretq_s8_s32(vzip2q_s32(ce, co));
+        }
+        let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
+        let zp = vmovl_s16(vld1_s16(tz.add(meta)));
+        let st = vreinterpretq_s32_u32(vmovl_u16(vld1_u16(ts.add(meta))));
+        for pp in 0..P {
+            let row = qt.add(((p0 + pp) * n_blocks + b) * PAIR_ROW);
+            // Seeded with the zero-point bias, as the SDOT kernel seeds its accumulator.
+            let bias = vld1q_s32(row.add(64).cast::<i32>());
+            let mut r01 = bias;
+            let mut r23 = bias;
+            for k in 0..4 {
+                let qk = vld1q_s8(row.add(16 * k));
+                r01 = smmla(r01, d01[k], qk);
+                r23 = smmla(r23, d23[k], qk);
+            }
+            let sc = vld1q_s32(row.add(80).cast::<i32>());
+            r01 = vmulq_s32(r01, sc);
+            r23 = vmulq_s32(r23, sc);
+            let qh = vld1q_s32(row.add(96).cast::<i32>());
+            // r01 = [d0 qa, d0 qb, d1 qa, d1 qb] (likewise r23): de-interleave per query.
+            let (da, db) = (vuzp1q_s32(r01, r23), vuzp2q_s32(r01, r23));
+            let (ia, ib) = (2 * pp, 2 * pp + 1);
+            lo[ia] = vmlal_laneq_s32::<0>(lo[ia], vget_low_s32(zp), qh);
+            hi[ia] = vmlal_high_laneq_s32::<0>(hi[ia], zp, qh);
+            lo[ia] = vmlal_s32(lo[ia], vget_low_s32(st), vget_low_s32(da));
+            hi[ia] = vmlal_high_s32(hi[ia], st, da);
+            lo[ib] = vmlal_laneq_s32::<1>(lo[ib], vget_low_s32(zp), qh);
+            hi[ib] = vmlal_high_laneq_s32::<1>(hi[ib], zp, qh);
+            lo[ib] = vmlal_s32(lo[ib], vget_low_s32(st), vget_low_s32(db));
+            hi[ib] = vmlal_high_s32(hi[ib], st, db);
+        }
+    }
+    for i in 0..2 * P {
         let op = out.get_unchecked_mut(i).as_mut_ptr();
         vst1q_s64(op, lo[i]);
         vst1q_s64(op.add(2), hi[i]);

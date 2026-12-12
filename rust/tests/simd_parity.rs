@@ -407,7 +407,13 @@ fn test_vertical_tile_sdot_and_i16_parity() {
 fn simd_tier_is_a_verified_capability() {
     let all = SimdTier::supported();
     assert_eq!(all.first(), Some(&SimdTier::scalar()));
-    assert_eq!(all.last(), Some(&SimdTier::detect()));
+    // `detect()` is the highest tier, except the opt-in `NeonI8mm` (pinned only, not auto-selected).
+    let auto: Vec<SimdTier> = all
+        .iter()
+        .copied()
+        .filter(|t| format!("{:?}", t.kind()) != "NeonI8mm")
+        .collect();
+    assert_eq!(auto.last(), Some(&SimdTier::detect()));
     assert!(all.windows(2).all(|w| w[0].kind() < w[1].kind()));
     for t in &all {
         assert_eq!(SimdTier::try_new(t.kind()), Some(*t));
