@@ -322,3 +322,74 @@ fn exact_score_threshold_matches_integer_oracle() {
         }
     }
 }
+
+/// 17.3 for cosine: `score_threshold` is decided on the exact `INT16`-ref dot `D` (value
+/// `D / S_REF^2`), not on the rounded `f32` presentation. Dyadic `t = j / 2^20` gives an integer
+/// oracle `D 2^20 >= j S^2` (canonical score clamps to `[0, 1]`, raw to `[-1, 1]`).
+#[test]
+fn exact_cosine_threshold_matches_integer_oracle() {
+    let docs = corpus(700, 23);
+    let s2 = i128::from(S_REF) * i128::from(S_REF);
+    let store = store_of(Metric::Cosine, &docs);
+    let stored = ints(&store);
+    let mut seed = 5u64;
+    for qi in 0..6 {
+        let q: Vec<f32> = (0..DIM).map(|_| lcg(&mut seed)).collect();
+        let qint = query_ints(Metric::Cosine, &q);
+        let d_of = |id: &str| -> i128 {
+            let i: usize = id[1..].parse().unwrap();
+            dot(&qint.0, &stored[i].0)
+        };
+        let full = store
+            .search(
+                &q,
+                &SearchOptions {
+                    k: stored.len(),
+                    ..SearchOptions::default()
+                },
+            )
+            .unwrap();
+        for on_raw in [false, true] {
+            let lo: i128 = if on_raw { -(1 << 20) } else { 0 };
+            // Thresholds at the 2^-20 grid just below / at / above real top scores, plus edges.
+            let mut ts: Vec<i128> = Vec::new();
+            for h in &full.hits[..15] {
+                let c = (d_of(&h.id) << 20) / s2;
+                ts.extend([c - 1, c, c + 1]);
+            }
+            ts.extend([-(2 << 20), lo, 0, 1, 1 << 19, 1 << 20, (1 << 20) + 1]);
+            for j in ts {
+                let t = j as f64 / f64::from(1u32 << 20);
+                let pass = |id: &str| {
+                    if j <= lo {
+                        true
+                    } else if j > 1 << 20 {
+                        false
+                    } else {
+                        (d_of(id) << 20) >= j * s2
+                    }
+                };
+                let want: Vec<&str> = full
+                    .hits
+                    .iter()
+                    .filter(|h| pass(&h.id))
+                    .take(25)
+                    .map(|h| h.id.as_str())
+                    .collect();
+                let got = store
+                    .search(
+                        &q,
+                        &SearchOptions {
+                            k: 25,
+                            score_threshold: Some(t),
+                            threshold_on_raw: on_raw,
+                            ..SearchOptions::default()
+                        },
+                    )
+                    .unwrap();
+                let got: Vec<&str> = got.hits.iter().map(|h| h.id.as_str()).collect();
+                assert_eq!(got, want, "q{qi} raw={on_raw} t={t}");
+            }
+        }
+    }
+}

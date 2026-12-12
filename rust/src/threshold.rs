@@ -1,7 +1,8 @@
-//! Step 17.3: exact `score_threshold` for integer Dot / L2.
+//! Step 17.3: exact `score_threshold` for all three metrics.
 //!
 //! Hits carry exact integers: Dot `P = N_q N_d D` with score `P / Q`; L2 `num = Q dist^2 >= 0`
-//! with score `1 / (1 + dist)`; `Q = S_REF^2 2^40`. A finite `f64` threshold is exactly
+//! with score `1 / (1 + dist)`; cosine the exact `INT16`-ref dot `D` with value `D / S_REF^2`
+//! (clamped to `[-1, 1]` raw, `[0, 1]` canonical); `Q = S_REF^2 2^40`. A finite `f64` threshold is exactly
 //! `t = ±m 2^e` (`m < 2^53`), so every comparison below is decided in integers with no rounding
 //! rule: the presented `f64` score never takes part. Every width is bounded by the operand
 //! *types* (`|P| < 2^127`, `num < 2^128`), not by the norm contract.
@@ -90,6 +91,22 @@ pub(crate) fn dot_at_least(p: i128, t: f64) -> bool {
         -((-x) >> k)
     };
     p >= cutoff
+}
+
+/// Cosine: `clamp(D / S_REF^2, lo, 1) >= t`, with `lo = -1` (raw) or `0` (canonical score).
+/// For `lo < t <= 1` the clamp does not change the answer, and `D / S_REF^2 = (D 2^40) / Q`
+/// (`|D 2^40| < 2^104`), so the test is [`dot_at_least`] on `D 2^40`.
+pub(crate) fn cosine_at_least(d: i64, t: f64, lo: f64) -> bool {
+    if t.is_nan() {
+        return false;
+    }
+    if t <= lo {
+        return true; // value >= lo (and -inf)
+    }
+    if t > 1.0 {
+        return false; // value <= 1 (and +inf)
+    }
+    dot_at_least(i128::from(d) << 40, t)
 }
 
 /// L2 score: `1 / (1 + dist) >= t` with `dist^2 = num / Q`.
@@ -201,6 +218,39 @@ mod tests {
         // Large positive shift that still fits: t = 2^40 -> cutoff S^2 2^80.
         let big = (i128::from(S_REF) * i128::from(S_REF)) << 80;
         assert!(dot_at_least(big, 2f64.powi(40)) && !dot_at_least(big - 1, 2f64.powi(40)));
+    }
+
+    #[test]
+    fn cosine_boundaries_are_exact() {
+        let s2 = S_REF * S_REF;
+        // t = 1/2: D >= S^2 / 2 (S^2 odd, so the cutoff is (S^2 + 1) / 2).
+        assert!(cosine_at_least((s2 + 1) / 2, 0.5, -1.0));
+        assert!(!cosine_at_least(s2 / 2, 0.5, -1.0));
+        // Non-dyadic t: the exact cutoff is ceil(t S^2), checked by an independent i128 compare
+        // (t = m 2^-k: D 2^k >= m S^2).
+        for t in [0.3, std::f64::consts::FRAC_1_SQRT_2, 0.999_999, -0.3, 1e-9] {
+            let (neg, m, e) = decompose(t);
+            let k = (-e) as u32;
+            let rhs = i128::from(m) * i128::from(s2) * if neg { -1 } else { 1 };
+            let exact = |d: i64| (i128::from(d) << k) >= rhs;
+            let c = (t * s2 as f64).round() as i64;
+            for d in c - 2..=c + 2 {
+                assert_eq!(cosine_at_least(d, t, -1.0), exact(d), "t={t} d={d}");
+            }
+        }
+        // The rounded presentation is not the contract: f32(D / S^2) can round up onto t.
+        let d = s2 - 1; // value 1 - 1/S^2, which f32 rounds to 1.0
+        assert_eq!((d as f64 / s2 as f64) as f32, 1.0);
+        assert!(!cosine_at_least(d, 1.0, -1.0) && cosine_at_least(s2, 1.0, -1.0));
+        // Clamps: raw in [-1, 1], canonical in [0, 1]; D beyond S^2 (estimate) clamps to 1.
+        assert!(cosine_at_least(-s2 * 2, -1.0, -1.0) && !cosine_at_least(-s2 * 2, -0.5, -1.0));
+        assert!(cosine_at_least(-5, 0.0, 0.0) && cosine_at_least(-5, -0.0, 0.0));
+        assert!(!cosine_at_least(-5, 5e-324, 0.0) && cosine_at_least(1, 5e-324, 0.0));
+        assert!(
+            cosine_at_least(2 * s2, 1.0, 0.0) && !cosine_at_least(2 * s2, 1.0000000000000002, 0.0)
+        );
+        assert!(!cosine_at_least(0, f64::NAN, -1.0) && !cosine_at_least(s2, f64::INFINITY, 0.0));
+        assert!(cosine_at_least(-s2, f64::NEG_INFINITY, -1.0));
     }
 
     #[test]

@@ -826,8 +826,8 @@ struct RankedHit {
 /// What a presented score is a rounding of.
 #[derive(Clone, Copy)]
 enum ExactScore {
-    /// Cosine: the presented `f64` itself.
-    Float,
+    /// Cosine: the exact `INT16`-ref dot `D` (value `D / S_REF^2`; `0` for a zero vector).
+    Cosine(i64),
     /// Dot: `P = N_q N_d D`, score `P / (S_REF^2 2^40)`.
     Dot(i128),
     /// L2: `num = S_REF^2 2^40 dist^2 >= 0`.
@@ -838,7 +838,9 @@ impl RankedHit {
     /// `score >= t` (or `raw_score >= t`), decided exactly for Dot / L2.
     fn passes(&self, t: f64, on_raw: bool) -> bool {
         match self.exact {
-            ExactScore::Float => (if on_raw { self.raw_score } else { self.score }) >= t,
+            ExactScore::Cosine(d) => {
+                threshold::cosine_at_least(d, t, if on_raw { -1.0 } else { 0.0 })
+            }
             ExactScore::Dot(p) => threshold::dot_at_least(p, t),
             ExactScore::L2(num) if on_raw => threshold::l2_dist_at_least(num, t),
             ExactScore::L2(num) => threshold::l2_score_at_least(num, t),
@@ -1654,11 +1656,17 @@ impl StoreInner {
         res: crate::SearchResult,
     ) -> (Vec<RankedHit>, SearchCertificate) {
         let mut hits = Vec::with_capacity(res.indices.len());
-        for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {
-            let cos = if n_q == 0 || self.doc_norms_q20[slot] == 0 {
-                0.0
+        for ((slot, raw_sc), d) in res
+            .indices
+            .into_iter()
+            .zip(res.scores)
+            .zip(res.raw_scores_i64)
+        {
+            let zero = n_q == 0 || self.doc_norms_q20[slot] == 0;
+            let (cos, d) = if zero {
+                (0.0, 0)
             } else {
-                (raw_sc as f64).clamp(-1.0, 1.0)
+                ((raw_sc as f64).clamp(-1.0, 1.0), d)
             };
             hits.push(RankedHit {
                 slot,
@@ -1666,7 +1674,7 @@ impl StoreInner {
                 doc_id: self.slot_to_doc_id[slot].clone(),
                 score: cos.clamp(0.0, 1.0),
                 raw_score: cos,
-                exact: ExactScore::Float,
+                exact: ExactScore::Cosine(d),
             });
         }
         (hits, res.cert)

@@ -1,6 +1,7 @@
 import Ultrafine.IntArith
 import Ultrafine.IntervalOrder
 import Ultrafine.ShiftEnclosure
+import Ultrafine.TopKGuardrail
 
 /-!
 # Step 17.4: the integer Dot / L2 maps preserve containment
@@ -19,6 +20,15 @@ Since `N, a ≥ 0` both maps are monotone in `D`, and:
   exactly as it certifies cosine;
 * `lazy_prune_sound`: the hot-path test `key(v + e) < cutoff·2^s` (lazy upper-bound pruning)
   only discards docs whose exact key is strictly below a key already held.
+
+* `lazy_prune_floor_iff`: the hot-path test on the unshifted bound, `ub < cutoff·2^s`, is
+  exactly the shifted test `⌊ub / 2^s⌋ < cutoff`, so the Rust inner-loop skip is the shifted
+  prune, not only something implied by it.
+* `metric_pruned_sound` / `metric_winners_sound`: end to end into `TopKGuardrail`. Run the
+  trichotomy on the shifted intervals (`dot_shifted_contains` / `l2_shifted_contains` give the
+  containment of the floored keys). Then a pruned doc has at least `k` docs with a strictly
+  larger **exact** key, and a sure winner has at most `k` docs (itself included) with an exact
+  key at least its own.
 
 * `shift_range`: with `|c| + r ≤ M < 2^s·2^61` (the engine's choice of `s`), the shifted
   interval `⟨c >> s, (r >> s) + 2⟩` has both endpoints in `(−2^61 − 4, 2^61 + 2)`, so the `i64`
@@ -122,5 +132,148 @@ theorem shift_range (P B : Nat) (hP : 0 < P) (c cq : Int) (cr r rq rr : Nat)
   · have h : Int.ofNat P * Int.ofNat rq + Int.ofNat rr ≤
         Int.ofNat P * cq + Int.ofNat cr + Int.ofNat (P * B + 0) := hlo
     exact shift_side P (Int.ofNat rq) cq rr cr B 0 hcr hP h
+
+/-! ## Floor form of the lazy prune, and the end-to-end certificate -/
+
+/-- With `ub = P·uq + ur` (`0 ≤ ur < P`, so `uq = ⌊ub / P⌋`), `ub < P·cut ↔ uq < cut`: the
+    engine's `ub < cutoff << s` is exactly `⌊ub / 2^s⌋ < cutoff`. -/
+theorem lazy_prune_floor_iff (P : Nat) (ub uq cut : Int) (ur : Nat)
+    (hub : ub = Int.ofNat P * uq + Int.ofNat ur) (hur : ur < P) :
+    ub < Int.ofNat P * cut ↔ uq < cut := by
+  constructor
+  · intro h
+    cases int_lt_or_ge uq cut with
+    | inl hlt => exact hlt
+    | inr hge =>
+      rw [hub] at h
+      exact absurd (int_lt_of_le_of_lt (int_le_trans (int_ofNat_mul_le_mul P hge)
+        (int_le_add_ofNat_right _ ur)) h) (int_lt_irrefl _)
+  · intro h
+    have h1 := shift_floor_strict_mono P (Int.ofNat P * cut + Int.ofNat 0) ub cut uq 0 ur rfl
+      hub hur h
+    have h0 : Int.ofNat P * cut + Int.ofNat 0 = Int.ofNat P * cut := int_add_zero _
+    rw [h0] at h1
+    exact h1
+
+/-- Dot, shifted: `⟨⌊N·v / P⌋, ⌊N·e / P⌋ + 2⟩` contains `⌊N·D / P⌋`. -/
+theorem dot_shifted_contains (P N : Nat) (v D : Int) (e : Nat) (hD : tvContains ⟨v, e⟩ D)
+    (cq kq : Int) (cr kr rq rr : Nat)
+    (hc : Int.ofNat N * v = Int.ofNat P * cq + Int.ofNat cr) (hcr : cr < P)
+    (hk : Int.ofNat N * D = Int.ofNat P * kq + Int.ofNat kr) (hkr : kr < P)
+    (hr : N * e = P * rq + rr) (hrr : rr < P) :
+    TrackedVal.contains ⟨cq, rq + 2⟩ kq :=
+  have h := dot_map_encloses N v D e hD
+  shift_encloses P _ _ cq kq cr kr (N * e) rq rr hc hcr hk hkr hr hrr h.2 h.1
+
+/-- L2, shifted: the same for `c = (a·v − N·U)·N`, `r = (a·e)·N`, `K = (a·D − N·U)·N`. -/
+theorem l2_shifted_contains (P a N U : Nat) (v D : Int) (e : Nat) (hD : tvContains ⟨v, e⟩ D)
+    (cq kq : Int) (cr kr rq rr : Nat)
+    (hc : (Int.ofNat a * v - Int.ofNat N * Int.ofNat U) * Int.ofNat N =
+      Int.ofNat P * cq + Int.ofNat cr) (hcr : cr < P)
+    (hk : (Int.ofNat a * D - Int.ofNat N * Int.ofNat U) * Int.ofNat N =
+      Int.ofNat P * kq + Int.ofNat kr) (hkr : kr < P)
+    (hr : (a * e) * N = P * rq + rr) (hrr : rr < P) :
+    TrackedVal.contains ⟨cq, rq + 2⟩ kq :=
+  have h := l2_map_encloses a N U v D e hD
+  shift_encloses P _ _ cq kq cr kr ((a * e) * N) rq rr hc hcr hk hkr hr hrr h.2 h.1
+
+/-- `floors` are the floor quotients of the exact `keys` by `P`: `K = P·kq + kr`, `kr < P`. -/
+inductive FloorOf (P : Nat) : List Int → List Int → Prop
+  | nil : FloorOf P [] []
+  | cons {K kq : Int} {kr : Nat} {ks qs : List Int} :
+      K = Int.ofNat P * kq + Int.ofNat kr → kr < P → FloorOf P ks qs →
+      FloorOf P (K :: ks) (kq :: qs)
+
+/-- The floor of the key at index `j` sits at index `j` of `floors`. -/
+theorem floorOf_at (P : Nat) {keys floors : List Int} (hf : FloorOf P keys floors) :
+    ∀ {j : Nat} {K : Int}, AtIdx keys j K →
+      ∃ q r, AtIdx floors j q ∧ K = Int.ofNat P * q + Int.ofNat r ∧ r < P := by
+  induction hf with
+  | nil => intro j K h; cases h
+  | @cons K0 kq kr ks qs hK hkr hrest ih =>
+    intro j K h
+    cases h with
+    | zero => exact ⟨kq, kr, AtIdx.zero, hK, hkr⟩
+    | succ h' =>
+      cases ih h' with
+      | intro q hq =>
+        cases hq with
+        | intro r hr => exact ⟨q, r, AtIdx.succ hr.1, hr.2⟩
+
+/-- A floored key above `⌊Kj / P⌋` comes from an exact key above `Kj`. -/
+theorem countTrueGt_floor_le (P : Nat) {keys floors : List Int} (hf : FloorOf P keys floors)
+    {Kj qj : Int} {rj : Nat} (hj : Kj = Int.ofNat P * qj + Int.ofNat rj) (hrj : rj < P) :
+    countTrueGt qj floors ≤ countTrueGt Kj keys := by
+  induction hf with
+  | nil => exact Nat.le_refl 0
+  | @cons K kq kr ks qs hK hkr hrest ih =>
+    unfold countTrueGt
+    cases (inferInstance : Decidable (qj < kq)) with
+    | isTrue hlt =>
+      rw [dite_eq_left hlt, dite_eq_left (shift_floor_strict_mono P K Kj kq qj kr rj hK hj hrj hlt)]
+      exact Nat.succ_le_succ ih
+    | isFalse hn =>
+      rw [dite_eq_right hn]
+      cases (inferInstance : Decidable (Kj < K)) with
+      | isTrue hlt =>
+        rw [dite_eq_left hlt]
+        exact Nat.le_trans ih (Nat.le_succ _)
+      | isFalse hn2 =>
+        rw [dite_eq_right hn2]
+        exact ih
+
+/-- An exact key at least `Ki` has a floor at least `⌊Ki / P⌋`. -/
+theorem countTrueGe_le_floor (P : Nat) {keys floors : List Int} (hf : FloorOf P keys floors)
+    {Ki qi : Int} {ri : Nat} (hi : Ki = Int.ofNat P * qi + Int.ofNat ri) :
+    countTrueGe Ki keys ≤ countTrueGe qi floors := by
+  induction hf with
+  | nil => exact Nat.le_refl 0
+  | @cons K kq kr ks qs hK hkr hrest ih =>
+    unfold countTrueGe
+    cases (inferInstance : Decidable (Ki ≤ K)) with
+    | isTrue hge =>
+      have hq : qi ≤ kq := by
+        cases int_lt_or_ge kq qi with
+        | inl hlt =>
+          exact absurd (int_lt_of_lt_of_le
+            (shift_floor_strict_mono P Ki K qi kq ri kr hi hK hkr hlt) hge) (int_lt_irrefl _)
+        | inr h => exact h
+      rw [dite_eq_left hge, dite_eq_left hq]
+      exact Nat.succ_le_succ ih
+    | isFalse hn =>
+      rw [dite_eq_right hn]
+      cases (inferInstance : Decidable (qi ≤ kq)) with
+      | isTrue h =>
+        rw [dite_eq_left h]
+        exact Nat.le_trans ih (Nat.le_succ _)
+      | isFalse h =>
+        rw [dite_eq_right h]
+        exact ih
+
+/-- **17.4 end to end (prune).** The `i64` trichotomy runs on the shifted intervals `scores`,
+    which contain the floored keys. A doc it prunes is beaten, strictly on the exact `i128`
+    keys, by at least `k` docs. -/
+theorem metric_pruned_sound (P k : Nat) (scores : List TrackedVal) (keys floors : List Int)
+    (hpw : PointwiseContains scores floors) (hf : FloorOf P keys floors)
+    (j : Nat) (Kj : Int) (hat : AtIdx keys j Kj)
+    (hnw : ¬ Mem j (certifyTopK k scores).sureWinners)
+    (hnb : ¬ Mem j (certifyTopK k scores).boundary) :
+    k ≤ countTrueGt Kj keys :=
+  match floorOf_at P hf hat with
+  | ⟨q, _, hq, hK, hr⟩ =>
+    Nat.le_trans (certifyTopK_pruned_sound k scores floors hpw j q hq hnw hnb)
+      (countTrueGt_floor_le P hf hK hr)
+
+/-- **17.4 end to end (sure winner).** At most `k` docs (itself included) have an exact key
+    at least a sure winner's. -/
+theorem metric_winners_sound (P k : Nat) (scores : List TrackedVal) (keys floors : List Int)
+    (hpw : PointwiseContains scores floors) (hf : FloorOf P keys floors)
+    (i : Nat) (Ki : Int) (hat : AtIdx keys i Ki)
+    (hmem : Mem i (certifyTopK k scores).sureWinners) :
+    countTrueGe Ki keys ≤ k :=
+  match floorOf_at P hf hat with
+  | ⟨q, _, hq, hK, _⟩ =>
+    Nat.le_trans (countTrueGe_le_floor P hf hK)
+      (certifyTopK_winners_sound k scores floors hpw i q hq hmem)
 
 end Ultrafine

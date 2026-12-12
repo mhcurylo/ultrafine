@@ -203,6 +203,15 @@ open Ultrafine
 #print axioms dot_lazy_prune_sound
 #print axioms int_ofNat_le_ofNat
 #print axioms shift_range
+#print axioms lazy_prune_floor_iff
+#print axioms dot_shifted_contains
+#print axioms l2_shifted_contains
+#print axioms FloorOf
+#print axioms floorOf_at
+#print axioms countTrueGt_floor_le
+#print axioms countTrueGe_le_floor
+#print axioms metric_pruned_sound
+#print axioms metric_winners_sound
 
 -- Roadmap 12: sparse block-max pruning (`SparseGuardrail`)
 #print axioms natMax_ge_left
