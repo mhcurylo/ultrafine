@@ -32,6 +32,16 @@ Modes:
       Evaluates every block directly with `trackedDotScaled`, combines via `sumTracked`,
       and runs `certifyTop1`. With `--emit-scores`, writes `S\t<qid>\t<v0>:<e0> ...`
       before each verdict line for bit-for-bit differential audits.
+
+  --mode wal-replay
+      Replays a WAL script from stdin through `WalModel.applyOp` / `compact`:
+        U\t<id>\t<vecTag>\t<plTag>   upsert
+        D\t<id>                      delete
+        P\t<id>\t<plTag>             update payload (no-op on missing id)
+        X                           clear
+        C                           checkpoint (observationally identity, `checkpoint_sound`)
+        K                           compact
+      Emits the surviving live entries in slot order: `L\t<id>\t<vecTag>\t<plTag>`.
 -/
 
 private structure QuantBlock where
@@ -247,7 +257,7 @@ private def runWalReplayMode : IO UInt32 := do
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
   let stderr ← IO.getStderr
-  let mut state : WalStore String String := []
+  let mut state : WalStore String String String := []
   let mut lineNo : Nat := 0
   while true do
     let raw ← stdin.getLine
@@ -258,20 +268,24 @@ private def runWalReplayMode : IO UInt32 := do
     if line.isEmpty then
       continue
     match line.splitOn "\t" with
-    | ["U", id, vecTag] =>
-        state := applyOp state (.upsert id vecTag)
+    | ["U", id, vecTag, plTag] =>
+        state := applyOp state (.upsert id vecTag plTag)
     | ["D", id] =>
         state := applyOp state (.delete id)
+    | ["P", id, plTag] =>
+        state := applyOp state (.updatePayload id plTag)
+    | ["X"] =>
+        state := applyOp state .clear
     | ["C"] =>
         -- Checkpoint preserves live observational state (`checkpoint_sound`)
         state := state
     | ["K"] =>
         state := compact state
     | _ =>
-        stderr.putStrLn s!"error on line {lineNo}: expected 'U\\t<id>\\t<vecTag>', 'D\\t<id>', 'C', or 'K'"
+        stderr.putStrLn s!"error on line {lineNo}: expected 'U\\t<id>\\t<vecTag>\\t<plTag>', 'D\\t<id>', 'P\\t<id>\\t<plTag>', 'X', 'C', or 'K'"
         return 1
-  for (id, vecTag) in liveEntries state do
-    stdout.putStrLn s!"L\t{id}\t{vecTag}"
+  for (id, vecTag, plTag) in liveEntries state do
+    stdout.putStrLn s!"L\t{id}\t{vecTag}\t{plTag}"
   stdout.flush
   return 0
 
@@ -380,9 +394,10 @@ private def runSelfTest : IO UInt32 := do
   ok := ok && (← checkEq "topk_margin_boundary" rMargin.boundary [])
 
   -- 12. WalModel replay, checkpoint homomorphism, crash prefix split, & compact equivalence
-  let walHead : List (WalOp String String) := [.upsert "a" "v1", .upsert "b" "v2", .upsert "a" "v3"]
-  let walTail : List (WalOp String String) := [.delete "b", .upsert "c" "v4"]
-  let sFull := replay ([] : WalStore String String) (walHead ++ walTail)
+  let walHead : List (WalOp String String String) :=
+    [.upsert "a" "v1" "p1", .upsert "b" "v2" "p2", .upsert "a" "v3" "p3"]
+  let walTail : List (WalOp String String String) := [.delete "b", .upsert "c" "v4" "p4"]
+  let sFull := replay ([] : WalStore String String String) (walHead ++ walTail)
   let sCkpt := replay (compact (replay [] walHead)) walTail
   ok := ok && (← checkEq "wal_compact_replay_a" (lookup sCkpt "a") (lookup sFull "a"))
   ok := ok && (← checkEq "wal_compact_replay_b" (lookup sCkpt "b") none)
@@ -391,8 +406,19 @@ private def runSelfTest : IO UInt32 := do
     (liveEntries sFull))
   ok := ok && (← checkEq "wal_compact_no_tombstones" (noTombstones (compact sFull)) true)
 
+  -- 13. WalModel UpdatePayload (keeps vector, missing id no-op) & Clear (resets history)
+  let sUpd := replay sFull [.updatePayload "a" "q3", .updatePayload "b" "qb", .updatePayload "zz" "qz"]
+  ok := ok && (← checkEq "wal_update_payload_keeps_vec" (lookup sUpd "a") (some ("v3", "q3")))
+  ok := ok && (← checkEq "wal_update_payload_deleted_noop" (lookup sUpd "b") none)
+  ok := ok && (← checkEq "wal_update_payload_missing_noop" (lookup sUpd "zz") none)
+  ok := ok && (← checkEq "wal_update_payload_compact"
+    (liveEntries (compact sUpd)) [("a", "v3", "q3"), ("c", "v4", "p4")])
+  let sClr := replay sUpd [.clear, .upsert "a" "v9" "p9", .updatePayload "c" "qc"]
+  ok := ok && (← checkEq "wal_clear_resets" (liveEntries sClr) [("a", "v9", "p9")])
+  ok := ok && (← checkEq "wal_clear_reupsert" (lookup sClr "a") (some ("v9", "p9")))
+
   if ok then
-    IO.println "ultrafine-guard self-test: PASS (25/25 assertions)"
+    IO.println "ultrafine-guard self-test: PASS (31/31 assertions)"
     return 0
   else
     IO.eprintln "ultrafine-guard self-test: FAIL"

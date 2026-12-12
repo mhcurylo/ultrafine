@@ -114,6 +114,7 @@ open Ultrafine
 
 -- v0.3.0 PR 1: Logical WAL, Checkpoint & Compaction Algebra (`WalModel`)
 #print axioms tombstoneId
+#print axioms setPayload
 #print axioms applyOp
 #print axioms replay
 #print axioms lookup
@@ -123,12 +124,18 @@ open Ultrafine
 #print axioms liveEntries
 #print axioms lookup_tombstoneId_eq
 #print axioms lookup_tombstoneId_ne
+#print axioms lookup_setPayload_ne
+#print axioms lookup_setPayload_eq
 #print axioms lookup_append
 #print axioms lookup_applyOp_upsert
 #print axioms lookup_applyOp_delete
+#print axioms lookup_applyOp_updatePayload
+#print axioms updatePayload_absent_noop
+#print axioms lookup_applyOp_clear
 #print axioms applyOp_respects_equiv
 #print axioms replay_respects_equiv
 #print axioms replay_append
+#print axioms clear_resets
 #print axioms checkpoint_sound
 #print axioms crash_prefix_split
 #print axioms crash_prefix_sound
@@ -189,8 +196,10 @@ open Ultrafine
 -- ([0, 1], []) 1-unit safe margin: 49+5 = 54 < 55 = 60-5
 
 -- v0.3.0 `WalModel` concrete boundary tests:
-#eval let s := replay ([] : WalStore String Nat) [.upsert "a" 1, .upsert "b" 2, .upsert "a" 3, .delete "b"]; (lookup s "a", lookup s "b", noTombstones (compact s), liveEntries (compact s))
--- (some 3, none, true, [("a", 3)])
+#eval let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "p1", .upsert "b" 2 "p2", .upsert "a" 3 "p3", .delete "b"]; (lookup s "a", lookup s "b", noTombstones (compact s), liveEntries (compact s))
+-- (some (3, "p3"), none, true, [("a", 3, "p3")])
+#eval let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "p1", .updatePayload "a" "q1", .updatePayload "zz" "q2", .upsert "b" 2 "p2", .clear, .upsert "c" 4 "p4", .updatePayload "c" "q4"]; (lookup s "a", lookup s "zz", liveEntries s)
+-- (none, none, [("c", 4, "q4")])
 
 -- v0.4.0 `VerticalGuardrail` concrete boundary tests:
 #eval asymBlockDotShifted [2, -3, 5] [-128, 0, 127] 4 (-100) 3

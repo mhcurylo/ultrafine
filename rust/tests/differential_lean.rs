@@ -310,24 +310,46 @@ fn differential_rust_vs_lean_post_tombstone_store() {
     }
 }
 
-#[derive(Clone, Copy)]
+const WAL_DIM: usize = 384;
+
+/// One step of a WAL differential script. Every variant except `Reopen` maps 1:1 onto a
+/// Rust `wal::WalOp` / store maintenance call and onto a Lean `WalModel` op.
+#[derive(Clone, Debug)]
 enum DiffWalStep {
-    Upsert(&'static str, usize),
-    Delete(&'static str),
+    /// `upsert(id, docs[vidx], {"vidx", "ptag"})` ↔ Lean `.upsert id "v<vidx>" "p<ptag>"`.
+    Upsert(String, usize, usize),
+    Delete(String),
+    /// Payload-only update (`WalOp::UpdatePayload`) ↔ Lean `.updatePayload id "p<ptag>"`.
+    /// Even tags go through `patch_payload`, odd tags through `update(id, None, Some(..))`.
+    UpdatePayload(String, usize),
+    /// `clear()` (`WalOp::Clear`) ↔ Lean `.clear`.
+    Clear,
     Checkpoint,
     Compact,
+    /// Rust-only: drop + `load` (forces WAL replay of the current tail); Lean: identity.
+    Reopen,
 }
 
-fn run_lean_wal_replay(steps: &[DiffWalStep]) -> Vec<(String, usize)> {
+fn upsert_step(id: &str, vidx: usize, ptag: usize) -> DiffWalStep {
+    DiffWalStep::Upsert(id.to_string(), vidx, ptag)
+}
+
+fn run_lean_wal_replay(steps: &[DiffWalStep]) -> Vec<(String, usize, usize)> {
     let bin = lean_bin_path();
     assert!(bin.exists(), "Lean binary not found at {}", bin.display());
 
     let mut script = String::new();
     for step in steps {
-        match *step {
-            DiffWalStep::Upsert(id, vidx) => script.push_str(&format!("U\t{id}\tv{vidx}\n")),
+        match step {
+            DiffWalStep::Upsert(id, vidx, ptag) => {
+                script.push_str(&format!("U\t{id}\tv{vidx}\tp{ptag}\n"));
+            }
             DiffWalStep::Delete(id) => script.push_str(&format!("D\t{id}\n")),
-            DiffWalStep::Checkpoint => script.push_str("C\n"),
+            DiffWalStep::UpdatePayload(id, ptag) => {
+                script.push_str(&format!("P\t{id}\tp{ptag}\n"));
+            }
+            DiffWalStep::Clear => script.push_str("X\n"),
+            DiffWalStep::Checkpoint | DiffWalStep::Reopen => script.push_str("C\n"),
             DiffWalStep::Compact => script.push_str("K\n"),
         }
     }
@@ -357,12 +379,87 @@ fn run_lean_wal_replay(steps: &[DiffWalStep]) -> Vec<(String, usize)> {
         .lines()
         .map(|line| {
             let cols: Vec<&str> = line.split('\t').collect();
-            assert_eq!(cols.len(), 3);
+            assert_eq!(cols.len(), 4, "unexpected Lean wal-replay line: {line:?}");
             assert_eq!(cols[0], "L");
             let vidx: usize = cols[2].strip_prefix('v').unwrap().parse().unwrap();
-            (cols[1].to_string(), vidx)
+            let ptag: usize = cols[3].strip_prefix('p').unwrap().parse().unwrap();
+            (cols[1].to_string(), vidx, ptag)
         })
         .collect()
+}
+
+fn open_wal_store(dir: &std::path::Path) -> VerifiedStore {
+    VerifiedStore::open_or_create("diff_wal", dir, Some(WAL_DIM), Metric::Cosine, true, true)
+        .unwrap()
+}
+
+/// Apply `steps` to a persisted Rust store, then drop it and reload from disk so the final
+/// state is reconstructed from checkpoint + WAL replay.
+fn run_rust_wal_steps(docs: &[f32], dir: &std::path::Path, steps: &[DiffWalStep]) -> VerifiedStore {
+    let mut store = open_wal_store(dir);
+    for step in steps {
+        match step {
+            DiffWalStep::Upsert(id, vidx, ptag) => {
+                store
+                    .upsert(vec![UpsertRecord {
+                        id: Some(id.clone()),
+                        doc_id: None,
+                        vector: docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec(),
+                        payload: serde_json::json!({ "vidx": vidx, "ptag": ptag }),
+                    }])
+                    .unwrap();
+            }
+            DiffWalStep::Delete(id) => {
+                store.delete(std::slice::from_ref(id)).unwrap();
+            }
+            DiffWalStep::UpdatePayload(id, ptag) => {
+                if ptag % 2 == 0 {
+                    store
+                        .patch_payload(id, serde_json::json!({ "ptag": ptag }))
+                        .unwrap();
+                } else {
+                    // Full replacement payload, preserving the stored `vidx` when present.
+                    let mut full = store
+                        .get(id)
+                        .map_or_else(|| serde_json::json!({}), |r| r.payload);
+                    full["ptag"] = serde_json::json!(ptag);
+                    store.update(id, None, Some(full)).unwrap();
+                }
+            }
+            DiffWalStep::Clear => store.clear().unwrap(),
+            DiffWalStep::Checkpoint => store.checkpoint().unwrap(),
+            DiffWalStep::Compact => store.compact().unwrap(),
+            DiffWalStep::Reopen => {
+                drop(store);
+                store = VerifiedStore::load(dir, true, true).unwrap();
+            }
+        }
+    }
+    drop(store);
+    VerifiedStore::load(dir, true, true).unwrap()
+}
+
+fn assert_rust_matches_lean(reloaded: &VerifiedStore, lean_live: &[(String, usize, usize)]) {
+    assert_eq!(
+        reloaded.len(),
+        lean_live.len(),
+        "live count mismatch (Lean live set: {lean_live:?})"
+    );
+    for (id, vidx, ptag) in lean_live {
+        let rec = reloaded
+            .get(id)
+            .unwrap_or_else(|| panic!("Lean live ID {id} missing in Rust store"));
+        assert_eq!(
+            rec.payload["vidx"].as_u64().map(|v| v as usize),
+            Some(*vidx),
+            "vector tag mismatch for {id}"
+        );
+        assert_eq!(
+            rec.payload["ptag"].as_u64().map(|v| v as usize),
+            Some(*ptag),
+            "payload tag mismatch for {id}"
+        );
+    }
 }
 
 #[test]
@@ -371,82 +468,46 @@ fn differential_rust_vs_lean_wal_replay_and_search_parity() {
     let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
 
     let steps = vec![
-        DiffWalStep::Upsert("d0", 0),
-        DiffWalStep::Upsert("d1", 1),
-        DiffWalStep::Upsert("d2", 2),
-        DiffWalStep::Upsert("d0", 3),
+        upsert_step("d0", 0, 0),
+        upsert_step("d1", 1, 1),
+        upsert_step("d2", 2, 2),
+        upsert_step("d0", 3, 3),
         DiffWalStep::Checkpoint,
-        DiffWalStep::Upsert("d3", 4),
-        DiffWalStep::Delete("d1"),
-        DiffWalStep::Upsert("d4", 5),
+        upsert_step("d3", 4, 4),
+        DiffWalStep::Delete("d1".into()),
+        upsert_step("d4", 5, 5),
         DiffWalStep::Compact,
-        DiffWalStep::Upsert("d1", 6),
-        DiffWalStep::Upsert("d2", 7),
-        DiffWalStep::Delete("d3"),
+        upsert_step("d1", 6, 6),
+        upsert_step("d2", 7, 7),
+        DiffWalStep::Delete("d3".into()),
         DiffWalStep::Checkpoint,
-        DiffWalStep::Upsert("d5", 8),
-        DiffWalStep::Delete("missing"),
+        upsert_step("d5", 8, 8),
+        DiffWalStep::Delete("missing".into()),
     ];
 
     let lean_live = run_lean_wal_replay(&steps);
 
     let tmp = tempfile::TempDir::new().unwrap();
     let store_dir = tmp.path().join("diff_wal_store");
-    let store = VerifiedStore::open_or_create(
-        "diff_wal",
-        &store_dir,
-        Some(384),
-        Metric::Cosine,
-        true,
-        true,
-    )
-    .unwrap();
-    for step in &steps {
-        match *step {
-            DiffWalStep::Upsert(id, vidx) => {
-                store
-                    .upsert(vec![UpsertRecord {
-                        id: Some(id.to_string()),
-                        doc_id: None,
-                        vector: docs[vidx * 384..(vidx + 1) * 384].to_vec(),
-                        payload: serde_json::json!({ "vidx": vidx }),
-                    }])
-                    .unwrap();
-            }
-            DiffWalStep::Delete(id) => {
-                store.delete(&[id.to_string()]).unwrap();
-            }
-            DiffWalStep::Checkpoint => store.checkpoint().unwrap(),
-            DiffWalStep::Compact => store.compact().unwrap(),
-        }
-    }
-    drop(store);
-
-    let reloaded = VerifiedStore::load(&store_dir, true, true).unwrap();
-    assert_eq!(reloaded.len(), lean_live.len());
-    for (id, vidx) in &lean_live {
-        let rec = reloaded
-            .get(id)
-            .expect("Lean live ID missing in Rust store");
-        assert_eq!(rec.payload["vidx"].as_u64().unwrap() as usize, *vidx);
-    }
+    let reloaded = run_rust_wal_steps(&docs, &store_dir, &steps);
+    assert_rust_matches_lean(&reloaded, &lean_live);
 
     // Build clean reference store directly from Lean's surviving (id, vidx) pairs and compare Top-k search
     let oracle_store =
-        VerifiedStore::new("oracle", Some(384), Metric::Cosine, None, false, false).unwrap();
+        VerifiedStore::new("oracle", Some(WAL_DIM), Metric::Cosine, None, false, false).unwrap();
     let oracle_recs: Vec<UpsertRecord> = lean_live
         .iter()
-        .map(|(id, vidx)| UpsertRecord {
+        .map(|(id, vidx, ptag)| UpsertRecord {
             id: Some(id.clone()),
             doc_id: None,
-            vector: docs[vidx * 384..(vidx + 1) * 384].to_vec(),
-            payload: serde_json::json!({ "vidx": vidx }),
+            vector: docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec(),
+            payload: serde_json::json!({ "vidx": vidx, "ptag": ptag }),
         })
         .collect();
     oracle_store.upsert(oracle_recs).unwrap();
 
     for qi in 0..8 {
-        let q = &queries[qi * 384..(qi + 1) * 384];
+        let q = &queries[qi * WAL_DIM..(qi + 1) * WAL_DIM];
         let opts = SearchOptions {
             k: 4,
             ordered: true,
@@ -457,5 +518,109 @@ fn differential_rust_vs_lean_wal_replay_and_search_parity() {
         let got_ids: Vec<&str> = got.hits.iter().map(|h| h.id.as_str()).collect();
         let exp_ids: Vec<&str> = exp.hits.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(got_ids, exp_ids, "search parity mismatch on query {qi}");
+    }
+}
+
+/// `UpdatePayload` and `Clear` WAL ops, each exercised both in the WAL tail (replayed on
+/// reload) and across checkpoint / compaction / reopen boundaries.
+#[test]
+fn differential_rust_vs_lean_wal_update_payload_and_clear() {
+    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+
+    let steps = vec![
+        upsert_step("d0", 0, 0),
+        upsert_step("d1", 1, 1),
+        upsert_step("d2", 2, 2),
+        // payload-only updates: patch (even tag) and full replacement (odd tag)
+        DiffWalStep::UpdatePayload("d0".into(), 10),
+        DiffWalStep::UpdatePayload("d1".into(), 11),
+        // missing and deleted ids are no-ops
+        DiffWalStep::UpdatePayload("missing".into(), 12),
+        DiffWalStep::Delete("d2".into()),
+        DiffWalStep::UpdatePayload("d2".into(), 13),
+        DiffWalStep::Reopen,
+        // update after checkpoint, then compaction keeps the updated payload
+        DiffWalStep::Checkpoint,
+        DiffWalStep::UpdatePayload("d0".into(), 14),
+        DiffWalStep::Compact,
+        DiffWalStep::UpdatePayload("d1".into(), 15),
+        // re-upsert after a payload update replaces both vector and payload
+        upsert_step("d1", 3, 16),
+        DiffWalStep::Reopen,
+        // clear mid-log, then re-use cleared ids
+        DiffWalStep::Clear,
+        DiffWalStep::UpdatePayload("d0".into(), 17),
+        upsert_step("d0", 4, 18),
+        upsert_step("d5", 5, 19),
+        DiffWalStep::Reopen,
+        DiffWalStep::UpdatePayload("d5".into(), 20),
+        // clear in the WAL tail just before the final reload
+        DiffWalStep::Checkpoint,
+        upsert_step("d6", 6, 21),
+        DiffWalStep::Clear,
+        upsert_step("d7", 7, 22),
+        DiffWalStep::UpdatePayload("d7".into(), 23),
+    ];
+
+    let lean_live = run_lean_wal_replay(&steps);
+    assert_eq!(
+        lean_live,
+        vec![("d7".to_string(), 7, 23)],
+        "Lean model sanity check"
+    );
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let reloaded = run_rust_wal_steps(&docs, &tmp.path().join("diff_wal_upd"), &steps);
+    assert_rust_matches_lean(&reloaded, &lean_live);
+
+    // Same script without the trailing clear: several survivors with updated payloads.
+    let prefix = &steps[..steps.len() - 4];
+    let lean_prefix = run_lean_wal_replay(prefix);
+    assert_eq!(
+        lean_prefix,
+        vec![("d0".to_string(), 4, 18), ("d5".to_string(), 5, 20)],
+        "Lean model sanity check (prefix)"
+    );
+    let tmp2 = tempfile::TempDir::new().unwrap();
+    let reloaded2 = run_rust_wal_steps(&docs, &tmp2.path().join("diff_wal_upd_prefix"), prefix);
+    assert_rust_matches_lean(&reloaded2, &lean_prefix);
+}
+
+mod wal_proptest {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn step_strategy() -> impl Strategy<Value = DiffWalStep> {
+        let id = prop_oneof![
+            (0usize..6).prop_map(|i| format!("d{i}")),
+            Just("missing".to_string()),
+        ];
+        prop_oneof![
+            6 => (id.clone(), 0usize..64, 0usize..1000)
+                .prop_map(|(id, v, p)| DiffWalStep::Upsert(id, v, p)),
+            2 => id.clone().prop_map(DiffWalStep::Delete),
+            3 => (id, 0usize..1000).prop_map(|(id, p)| DiffWalStep::UpdatePayload(id, p)),
+            1 => Just(DiffWalStep::Clear),
+            1 => Just(DiffWalStep::Checkpoint),
+            1 => Just(DiffWalStep::Compact),
+            1 => Just(DiffWalStep::Reopen),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// Random WAL scripts over all four `WalOp` kinds: the Rust store reloaded from
+        /// checkpoint + WAL must hold exactly Lean `WalModel`'s live (id, vector, payload) set.
+        #[test]
+        fn differential_rust_vs_lean_wal_random_scripts(
+            steps in proptest::collection::vec(step_strategy(), 1..40)
+        ) {
+            let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+            let lean_live = run_lean_wal_replay(&steps);
+            let tmp = tempfile::TempDir::new().unwrap();
+            let reloaded = run_rust_wal_steps(&docs, &tmp.path().join("diff_wal_prop"), &steps);
+            assert_rust_matches_lean(&reloaded, &lean_live);
+        }
     }
 }
