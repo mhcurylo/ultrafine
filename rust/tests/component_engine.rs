@@ -652,6 +652,10 @@ fn search_batch_matches_single_query_search_bit_for_bit() {
         (0..n)
             .filter(|i| (i / 40) % 3 == 0 || i % 11 == 0)
             .collect(),
+        // Dense (>= 0.3, masked batch tiles) with long runs of empty 128-doc windows.
+        (0..n).filter(|i| (i / 600) % 3 == 0).collect(),
+        // Dense but unsorted: must take the per-query gather and still match.
+        (0..n).rev().filter(|i| i % 3 != 1).collect(),
     ];
 
     let check = |idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize| {

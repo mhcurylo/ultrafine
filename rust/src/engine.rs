@@ -864,6 +864,10 @@ fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout>
 /// Minimum candidate count for finishing a query batch (stages 2-3) across rayon workers.
 const FINISH_PAR_MIN_DOCS: usize = 4096;
 
+/// Filtered batches switch to masked tile scoring at `m / n_docs >= .0 / .1` (see
+/// `scan_partitions_batch`).
+const DENSE_BATCH_MIN_FRAC: (usize, usize) = (3, 10);
+
 impl VerifiedIndex {
     /// Create an empty index for `logical_dim >= 1`.
     pub fn empty(logical_dim: usize) -> Result<Self> {
@@ -2478,10 +2482,57 @@ impl VerifiedIndex {
                 q_res_l2: p.q_res_l2,
             })
             .collect();
+        // Dense sorted filters: score each `STREAM_BATCH_DOCS` window holding candidates with the
+        // batch tile kernel and keep the candidate lanes. Above `DENSE_BATCH_MIN_FRAC` that beats
+        // the per-query gather (1M x 768d, 5T Q = 100: F = 0.35 328 -> 393 QPS, F = 0.5 325 -> 390;
+        // F = 0.25 loses, 404 -> 395).
+        let dense_ids = allowed_ids.filter(|ids| {
+            ids.len() * DENSE_BATCH_MIN_FRAC.1 >= self.n_docs * DENSE_BATCH_MIN_FRAC.0
+                && ids.windows(2).all(|w| w[0] < w[1])
+        });
         let new_accs =
             || -> Vec<StreamingTopK> { (0..nq).map(|_| StreamingTopK::new(eff_k, m)).collect() };
         let scan_range = |accs: &mut Vec<StreamingTopK>, start: usize, end: usize| {
             let mut bufs = vec![[(0i64, 0u64); STREAM_BATCH_DOCS]; MAX_BATCH_Q];
+            if let Some(ids) = dense_ids {
+                let mut p = start;
+                while p < end {
+                    let doc0 = ids[p] / TILE_DOCS * TILE_DOCS;
+                    let count = (self.n_docs - doc0).min(STREAM_BATCH_DOCS);
+                    let doc_end = doc0 + count;
+                    let mut q = p;
+                    while q < end && ids[q] < doc_end {
+                        q += 1;
+                    }
+                    for g0 in (0..nq).step_by(MAX_BATCH_Q) {
+                        let g = (nq - g0).min(MAX_BATCH_Q);
+                        let mut outs: Vec<&mut [(i64, u64)]> =
+                            bufs[..g].iter_mut().map(|b| &mut b[..count]).collect();
+                        score_tiles_batch_tracked_with_tier(
+                            tier,
+                            doc0 / TILE_DOCS,
+                            count.div_ceil(TILE_DOCS),
+                            count,
+                            self.n_blocks,
+                            &self.tile_codes,
+                            &self.tile_zps,
+                            &self.tile_steps,
+                            &self.r_l2,
+                            &self.d_hat_l2,
+                            &views[g0..g0 + g],
+                            &mut outs,
+                        );
+                        for (acc, buf) in accs[g0..g0 + g].iter_mut().zip(&bufs[..g]) {
+                            for (pp, &id) in (p..q).zip(&ids[p..q]) {
+                                let (v, e) = buf[id - doc0];
+                                acc.push(pp, v, e);
+                            }
+                        }
+                    }
+                    p = q;
+                }
+                return;
+            }
             let mut pos = start;
             while pos < end {
                 let count = (end - pos).min(STREAM_BATCH_DOCS);
