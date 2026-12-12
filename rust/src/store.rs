@@ -1606,6 +1606,10 @@ impl StoreInner {
             }
         };
 
+        // Exact INT16 reads in ascending slot order (candidate slot lists are ascending, so
+        // position order is slot order): monotone forward I/O. The final ranking is by
+        // (score, slot), so the read order cannot change any result.
+        boundary.sort_unstable();
         let mut boundary_scored = Vec::with_capacity(boundary.len());
         for &pos in &boundary {
             boundary_scored.push(compute_exact(pos));
@@ -1616,7 +1620,9 @@ impl StoreInner {
         let need = eff_k.saturating_sub(sure_winners.len());
         let mut final_items = Vec::with_capacity(eff_k);
         if ordered {
-            for &(pos, _) in &sure_winners {
+            let mut winner_pos: Vec<usize> = sure_winners.iter().map(|&(pos, _)| pos).collect();
+            winner_pos.sort_unstable();
+            for pos in winner_pos {
                 final_items.push(compute_exact(pos));
                 exact_reads += 1;
             }

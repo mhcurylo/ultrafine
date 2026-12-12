@@ -2098,9 +2098,13 @@ impl VerifiedIndex {
 
         let mut exact_reads = 0usize;
 
-        let mut boundary_scored: Vec<(usize, i64)> = Vec::with_capacity(boundary.len());
-        for &pos in &boundary {
-            let doc_idx = doc_at(pos);
+        // Read the exact INT16 rows in ascending doc order: monotone forward I/O for the mmap
+        // (readahead / NVMe queues / prefetchers). The ranking below is by (score, doc_idx),
+        // so the read order cannot change any result.
+        let mut boundary_docs: Vec<usize> = boundary.iter().map(|&pos| doc_at(pos)).collect();
+        boundary_docs.sort_unstable();
+        let mut boundary_scored: Vec<(usize, i64)> = Vec::with_capacity(boundary_docs.len());
+        for doc_idx in boundary_docs {
             let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
             boundary_scored.push((doc_idx, exact_dot));
             exact_reads += 1;
@@ -2111,8 +2115,10 @@ impl VerifiedIndex {
         let mut final_pairs: Vec<(usize, i64)> = Vec::with_capacity(eff_k);
 
         if ordered {
-            for &(pos, _) in &sure_winners {
-                let doc_idx = doc_at(pos);
+            let mut winner_docs: Vec<usize> =
+                sure_winners.iter().map(|&(pos, _)| doc_at(pos)).collect();
+            winner_docs.sort_unstable();
+            for doc_idx in winner_docs {
                 let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
                 final_pairs.push((doc_idx, exact_dot));
                 exact_reads += 1;
