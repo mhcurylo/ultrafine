@@ -940,6 +940,50 @@ def test_sparse_upsert_search_scale_and_export_round_trip(tmp_path: Path) -> Non
             t.upsert(vecs[:1], sparse=[([3], bad)])
 
 
+def test_with_ties_policies_and_ties_beyond_k() -> None:
+    s = VerifiedStore.in_memory(dim=3)
+    top = [1.0, 0.0, 0.0]
+    tied = [0.6, 0.8, 0.0]
+    ids = ["top", "t4", "t1", "t3", "t2", "low"]
+    s.upsert(
+        np.array([top, tied, tied, tied, tied, [0.0, 0.0, 1.0]], dtype=np.float32),
+        ids=ids,
+        payloads=[{"d": i} for i in ["a", "b", "b", "c", "d", "e"]],
+    )
+    q = np.array(top, dtype=np.float32)
+
+    def got(**kw):
+        hits, cert = s.search(q, **kw)
+        return [h["id"] for h in hits], cert.ties_beyond_k
+
+    assert got(k=2) == (["top", "t1"], 3)
+    assert got(k=2, with_ties=True) == (["top", "t1", "t2", "t3", "t4"], 0)
+    assert got(k=2, with_ties=True, max_results=4) == (["top", "t1", "t2", "t3"], 1)
+    assert got(k=5) == (["top", "t1", "t2", "t3", "t4"], 0)
+    assert got(k=1, with_ties=True) == (["top"], 0)
+    assert "ties_beyond_k=3" in repr(s.search(q, k=2)[1])
+    rows = s.search_batch(np.array([top, top], dtype=np.float32), k=2, with_ties=True)
+    assert [[h["id"] for h in hits] for hits, _ in rows] == [["top", "t1", "t2", "t3", "t4"]] * 2
+    for bad in ({"max_results": 9}, {"with_ties": True, "max_results": 2}):
+        with pytest.raises(UltrafineValueError):
+            s.search(q, k=2, **bad)
+        with pytest.raises(UltrafineValueError):
+            s.search_batch(np.array([top], dtype=np.float32), k=2, **bad)
+    with pytest.raises(TypeError):  # MMR has no tie policy (16d)
+        s.search_mmr(q, k=2, with_ties=True)
+
+    sp = VerifiedStore.in_memory(dim=3)
+    sp.upsert(
+        np.array([top] * 4, dtype=np.float32),
+        ids=["c", "a", "d", "b"],
+        sparse=[([1], [2]), ([1], [1]), ([1], [1]), ([1], [1])],
+    )
+    hits, stats = sp.search_sparse([1], [1.0], k=2)
+    assert [h["id"] for h in hits] == ["c", "a"] and stats["ties_beyond_k"] == 2
+    hits, stats = sp.search_sparse([1], [1.0], k=2, with_ties=True, max_results=3)
+    assert [h["id"] for h in hits] == ["c", "a", "b"] and stats["ties_beyond_k"] == 1
+
+
 def test_rrf_fuse_exact_ties_weights_and_hybrid_lists() -> None:
     from ultrafine_vec import rrf_fuse
 

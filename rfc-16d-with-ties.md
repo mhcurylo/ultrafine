@@ -1,6 +1,22 @@
 # RFC 16d: `with_ties` — return the whole tie class at the `k`-th score
 
-Status: **approved with revisions (review 2026-12-12), ready to implement.** It builds on 16c
+Status: **implemented 2026-12-12** (steps 1–4 of §7). Notes against the design:
+- The policy rides on the engine's `TieOrder` value (`fn policy()`, default `Cut`), so no
+  engine signature grew a parameter; `BySlot` stays `Cut`, the store's `ById` carries it.
+- Store over-fetch (§3) is simpler than written: with dedup / threshold the engine fetch is
+  `IncludeAll`, i.e. key-closed. Every record with key `≥ key_m` is then fetched, so the
+  post-dedup / post-threshold ranking is exact down to `key_m` *including* the `key_m` class,
+  and the extra "refetch when `key_k == key_m`" case cannot arise. Only the existing
+  "fewer than `k`" doubling remains. Killing the key-closed fetch is a tested mutant.
+- Python `search_mmr` has no `with_ties` kwarg (a `TypeError`); Rust `search_mmr` returns
+  `InvalidParameter`.
+- Lean: `tie_class_complete`, `winner_class_fits` and their `metric_` forms, plus
+  `window_complete`; gate 199 → 204.
+- Tests: `tests/component_with_ties.rs` (parse table, dense oracle over 3 metrics × filters ×
+  serial / parallel × batch, dedup and threshold oracles, sparse oracle) and the review's heap
+  cases in `sparse.rs`. 8 / 8 mutants killed (§6 list plus the store cut and fetch).
+
+Original status: approved with revisions (review 2026-12-12), ready to implement. It builds on 16c
 (`rfc-16c-id-tiebreak.md`, implemented): 16c makes the choice inside a tie deterministic, and
 16d lets the caller ask for no choice at all. Section 0 records the review and what was checked;
 sections 1–7 are the revised design.

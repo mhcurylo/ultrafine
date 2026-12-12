@@ -24,6 +24,7 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+use crate::engine::TiePolicy;
 use crate::error::{Result, UltrafineError};
 
 /// Slots per posting block (one bound per window and term).
@@ -182,6 +183,8 @@ pub struct SparseSearchStats {
     pub windows_scored: usize,
     /// Postings read while scoring.
     pub postings_scored: usize,
+    /// Records scoring exactly the `k`-th returned score that were not returned (16d).
+    pub ties_beyond_k: usize,
 }
 
 /// Per-slot sparse rows plus the derived posting lists.
@@ -273,18 +276,22 @@ impl SparseIndex {
         k: usize,
         allowed: impl Fn(usize) -> bool,
     ) -> (Vec<(usize, u64)>, SparseSearchStats) {
-        self.search_by(query, k, allowed, |slot| slot)
+        self.search_by(query, k, allowed, |slot| slot, TiePolicy::Cut)
     }
 
     /// [`Self::search`] with equal scores ranked by `tie_key(slot)` ascending instead of the slot
     /// (roadmap 16c: the store passes the record id). Window stopping is strict, so a window
     /// bounded *at* the `k`-th score is still scored whatever the keys (`window_prune_sound`).
+    ///
+    /// `policy` (16d) decides what happens to the rest of the `k`-th score's tie class; the
+    /// count left out is `stats.ties_beyond_k`.
     pub fn search_by<K: Ord>(
         &self,
         query: &SparseVector,
         k: usize,
         allowed: impl Fn(usize) -> bool,
         tie_key: impl Fn(usize) -> K,
+        policy: TiePolicy,
     ) -> (Vec<(usize, u64)>, SparseSearchStats) {
         let mut stats = SparseSearchStats::default();
         if k == 0 {
@@ -320,6 +327,11 @@ impl SparseIndex {
         // (lowest score, then largest key), i.e. the k-th under (score desc, key asc). The slot
         // rides along last; keys are unique per slot, so it never decides an order.
         let mut heap: BinaryHeap<Reverse<(u64, Reverse<K>, usize)>> = BinaryHeap::with_capacity(k);
+        // 16d: the scored candidates outside the heap whose score equals the root's (`kth`).
+        // Under `Cut` only their count is needed, so no tie key is built for them.
+        let keep_tied = policy != TiePolicy::Cut;
+        let mut tied: Vec<(u64, Reverse<K>, usize)> = Vec::new();
+        let mut tied_count = 0usize;
         let mut acc = [0u64; WINDOW];
         while let Some((bound, Reverse(w))) = order.pop() {
             // Strict: a window bounded *at* the k-th score may still hold an equal score with
@@ -356,20 +368,48 @@ impl SparseIndex {
                     heap.push(Reverse((score, Reverse(tie_key(slot)), slot)));
                 } else {
                     // Score first: the tie key is built only when the score could enter.
-                    let root = &heap.peek().expect("k > 0").0;
-                    if score < root.0 {
+                    let kth = heap.peek().expect("k > 0").0 .0;
+                    if score < kth {
                         continue;
                     }
                     let key = (score, Reverse(tie_key(slot)), slot);
                     if key > heap.peek().expect("k > 0").0 {
-                        heap.pop();
+                        let Reverse(old_root) = heap.pop().expect("k > 0");
                         heap.push(Reverse(key));
+                        // An eviction can keep `kth` (an equal score with a smaller key): the
+                        // evicted root then joins the tie class outside the heap. If `kth`
+                        // rose, every tied candidate (at the old `kth`) drops out.
+                        if heap.peek().expect("k > 0").0 .0 > kth {
+                            tied.clear();
+                            tied_count = 0;
+                        } else {
+                            tied_count += 1;
+                            if keep_tied {
+                                tied.push(old_root);
+                            }
+                        }
+                    } else {
+                        // `score == kth` with a larger key: tied, outside the heap.
+                        tied_count += 1;
+                        if keep_tied {
+                            tied.push(key);
+                        }
                     }
                 }
             }
         }
         let mut out: Vec<(u64, Reverse<K>, usize)> = heap.into_iter().map(|Reverse(e)| e).collect();
         out.sort_unstable_by(|a, b| b.cmp(a));
+        let take = match policy {
+            TiePolicy::Cut => 0,
+            TiePolicy::IncludeAll => tied_count,
+            TiePolicy::IncludeUpTo(cap) => tied_count.min(cap.saturating_sub(k)),
+        };
+        if take > 0 {
+            tied.sort_unstable_by(|a, b| b.cmp(a));
+            out.extend(tied.into_iter().take(take));
+        }
+        stats.ties_beyond_k = tied_count - take;
         (
             out.into_iter().map(|(s, _, slot)| (slot, s)).collect(),
             stats,
@@ -464,6 +504,63 @@ mod tests {
             t.iter().map(|x| x.1).collect(),
         )
         .unwrap()
+    }
+
+    /// One row per `(weight, id)` in slot (scan) order, all on dim 0; the query `(0, 1)` scores
+    /// each row its weight. Returns `(ids, ties_beyond_k)` under `policy`.
+    fn heap_case(rows: &[(u16, &str)], k: usize, policy: TiePolicy) -> (Vec<String>, usize) {
+        let mut ix = SparseIndex::with_empty_rows(0);
+        for &(w, _) in rows {
+            ix.push_row(Some(&sv(&[(0, w)])));
+        }
+        let (got, st) = ix.search_by(&sv(&[(0, 1)]), k, |_| true, |slot| rows[slot].1, policy);
+        (
+            got.iter()
+                .map(|&(slot, _)| rows[slot].1.to_string())
+                .collect(),
+            st.ties_beyond_k,
+        )
+    }
+
+    /// The review's heap cases (16d): an eviction that keeps `kth` moves the old root to the tie
+    /// store; one that raises `kth` clears it.
+    #[test]
+    fn tie_store_follows_evictions() {
+        let all = TiePolicy::IncludeAll;
+        // (10, "a") evicts (10, "d"): kth stays 10, so "d" is a tie beyond k.
+        let rows = [(10, "c"), (10, "d"), (10, "a")];
+        assert_eq!(
+            heap_case(&rows, 2, TiePolicy::Cut),
+            (vec!["a".into(), "c".into()], 1)
+        );
+        assert_eq!(heap_case(&rows, 2, all).0, ["a", "c", "d"]);
+        // (20, "x") evicts (10, "c") while (10, "a") stays root: "c" is still tied with kth.
+        let rows = [(10, "a"), (10, "c"), (20, "x")];
+        assert_eq!(
+            heap_case(&rows, 2, TiePolicy::Cut),
+            (vec!["x".into(), "a".into()], 1)
+        );
+        assert_eq!(heap_case(&rows, 2, all).0, ["x", "a", "c"]);
+        assert_eq!(
+            heap_case(&rows, 2, TiePolicy::IncludeUpTo(3)),
+            (vec!["x".into(), "a".into(), "c".into()], 0)
+        );
+        // kth rises from 10 to 20: the tied (10, "b") and the evicted (10, "a") both drop out.
+        let rows = [(10, "a"), (10, "b"), (20, "x")];
+        assert_eq!(heap_case(&rows, 1, all), (vec!["x".into()], 0));
+        // A late equal score with a larger key goes straight to the tie store.
+        let rows = [(20, "x"), (10, "a"), (10, "z"), (10, "m")];
+        assert_eq!(
+            heap_case(&rows, 2, TiePolicy::Cut),
+            (vec!["x".into(), "a".into()], 2)
+        );
+        assert_eq!(
+            heap_case(&rows, 2, TiePolicy::IncludeUpTo(3)),
+            (vec!["x".into(), "a".into(), "m".into()], 1)
+        );
+        assert_eq!(heap_case(&rows, 2, all).0, ["x", "a", "m", "z"]);
+        // Fewer than k candidates: no k-th score, no ties.
+        assert_eq!(heap_case(&rows, 9, TiePolicy::Cut).1, 0);
     }
 
     #[test]

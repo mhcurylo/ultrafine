@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::checksum;
 use crate::engine::{
     padded_dim_for, u_sq_bound, validate_finite_f32, validate_finite_f64, DocRec, IntMapSpec,
-    SearchCertificate, TieOrder, VerifiedIndex, S_REF,
+    SearchCertificate, TieOrder, TiePolicy, VerifiedIndex, S_REF,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -225,6 +225,31 @@ pub struct SearchOptions {
     pub threshold_on_raw: bool,
     pub dedup_by_doc_id: bool,
     pub parallel: bool,
+    /// Also return the rest of the `k`-th exact key's tie class (roadmap 16d).
+    pub with_ties: bool,
+    /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
+    pub max_results: Option<usize>,
+}
+
+impl SearchOptions {
+    /// Parse `with_ties` / `max_results` into a [`TiePolicy`] (16d, the only place it happens).
+    ///
+    /// # Errors
+    /// `InvalidParameter` for `max_results` without `with_ties`, or `max_results <= k`.
+    pub fn tie_policy(&self) -> Result<TiePolicy> {
+        match (self.with_ties, self.max_results) {
+            (false, None) => Ok(TiePolicy::Cut),
+            (false, Some(_)) => Err(UltrafineError::InvalidParameter(
+                "max_results requires with_ties=true (without ties the cap is k)".to_string(),
+            )),
+            (true, None) => Ok(TiePolicy::IncludeAll),
+            (true, Some(m)) if m > self.k => Ok(TiePolicy::IncludeUpTo(m)),
+            (true, Some(m)) => Err(UltrafineError::InvalidParameter(format!(
+                "max_results ({m}) must be greater than k ({}) to include any tie",
+                self.k
+            ))),
+        }
+    }
 }
 
 impl Default for SearchOptions {
@@ -238,6 +263,8 @@ impl Default for SearchOptions {
             threshold_on_raw: false,
             dedup_by_doc_id: false,
             parallel: true,
+            with_ties: false,
+            max_results: None,
         }
     }
 }
@@ -821,8 +848,8 @@ struct RankedHit {
     exact: ExactScore,
 }
 
-/// What a presented score is a rounding of.
-#[derive(Clone, Copy)]
+/// What a presented score is a rounding of. Equal values are an exact tie (16d).
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ExactScore {
     /// Cosine: the exact `INT16`-ref dot `D` (value `D / S_REF^2`; `0` for a zero vector).
     Cosine(i64),
@@ -1564,9 +1591,27 @@ impl StoreInner {
         self.search_padded_in(q_padded, n_q, opts, slots.as_deref(), None)
     }
 
+    /// `dedup_by_doc_id` / `score_threshold`: hits are dropped after the engine fetch.
+    fn post_filters(opts: &SearchOptions) -> bool {
+        opts.dedup_by_doc_id || opts.score_threshold.is_some()
+    }
+
+    /// The engine's policy for a fetch. With post-filters it is `IncludeAll`: the fetch then
+    /// holds every candidate whose key is `>=` its last key (key-closed), so dedup / threshold
+    /// leave an exact prefix of the final ranking that contains the whole `k`-th tie class
+    /// (16d). A dedup representative is its doc's best `(key desc, id asc)` record, which a
+    /// key-closed fetch contains whenever the representative's key is in range.
+    fn fetch_policy(opts: &SearchOptions, policy: TiePolicy) -> TiePolicy {
+        if Self::post_filters(opts) {
+            TiePolicy::IncludeAll
+        } else {
+            policy
+        }
+    }
+
     /// First raw fetch size: with `dedup_by_doc_id` / `score_threshold` we may need > k slots.
     fn initial_fetch(opts: &SearchOptions, total_candidates: usize) -> usize {
-        if opts.dedup_by_doc_id || opts.score_threshold.is_some() {
+        if Self::post_filters(opts) {
             (opts.k.saturating_mul(4))
                 .min(total_candidates)
                 .max(opts.k.min(total_candidates))
@@ -1589,6 +1634,7 @@ impl StoreInner {
             .index
             .as_ref()
             .expect("index initialized when dim is set");
+        let policy = opts.tie_policy()?;
         let total_candidates = slots.map_or(index.len(), <[usize]>::len);
         if total_candidates == 0 || opts.k == 0 {
             return Ok(StoreSearchResult {
@@ -1597,11 +1643,21 @@ impl StoreInner {
             });
         }
 
+        let post = Self::post_filters(opts);
+        let fetch_policy = Self::fetch_policy(opts, policy);
         let mut target_fetch = Self::initial_fetch(opts, total_candidates);
 
         loop {
-            let (raw_hits, cert) = first.take().unwrap_or_else(|| {
-                self.run_metric_topk(index, q_padded, n_q, slots, target_fetch, opts.parallel)
+            let (raw_hits, mut cert) = first.take().unwrap_or_else(|| {
+                self.run_metric_topk(
+                    index,
+                    q_padded,
+                    n_q,
+                    slots,
+                    target_fetch,
+                    opts.parallel,
+                    fetch_policy,
+                )
             });
 
             let lowest_below_thresh = opts.score_threshold.is_some_and(|t| {
@@ -1621,7 +1677,12 @@ impl StoreInner {
             }
 
             if ranked.len() >= opts.k || target_fetch >= total_candidates || lowest_below_thresh {
-                ranked.truncate(opts.k);
+                // Without post-filters the engine already applied the policy. With them the
+                // fetch is key-closed, so `ranked` is exact down to its last key and holds the
+                // whole `k`-th tie class: cut it here.
+                if post {
+                    cert.ties_beyond_k = cut_tie_class(&mut ranked, opts.k, policy);
+                }
                 let mut hits = Vec::with_capacity(ranked.len());
                 for r in ranked {
                     let payload = self.payloads.read_value(r.slot)?;
@@ -1684,59 +1745,57 @@ impl StoreInner {
             .index
             .as_ref()
             .expect("index initialized when dim is set");
+        let fetch_policy = Self::fetch_policy(opts, opts.tie_policy()?);
         let slots = self.candidate_slots(opts)?;
         let slots = slots.as_deref();
         let total_candidates = slots.map_or(index.len(), <[usize]>::len);
-        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> =
-            if queries.len() > 1 && total_candidates > 0 && opts.k > 0 {
-                let fetch = Self::initial_fetch(opts, total_candidates);
-                let results = if self.metric == Metric::Cosine {
-                    index.search_batch_padded_i16_unchecked(
-                        queries,
-                        slots,
-                        fetch,
-                        opts.parallel,
-                        &ById(&self.slot_to_id),
-                    )
-                } else if self.metric == Metric::L2 {
-                    let spec = self.int_spec::<true>();
-                    index.search_batch_mapped(
-                        queries,
-                        q_norms,
-                        slots,
-                        fetch,
-                        opts.parallel,
-                        &spec,
-                        &ById(&self.slot_to_id),
-                    )
-                } else {
-                    let spec = self.int_spec::<false>();
-                    index.search_batch_mapped(
-                        queries,
-                        q_norms,
-                        slots,
-                        fetch,
-                        opts.parallel,
-                        &spec,
-                        &ById(&self.slot_to_id),
-                    )
-                };
-                results
-                    .into_iter()
-                    .zip(queries.iter().zip(q_norms))
-                    .map(|(res, (q, &n_q))| {
-                        Some(if self.metric == Metric::Cosine {
-                            self.cosine_hits(n_q, res)
-                        } else {
-                            self.metric_hits(q, n_q, res)
-                        })
-                    })
-                    .collect()
+        let tie = ById::new(&self.slot_to_id, fetch_policy);
+        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> = if queries.len() > 1
+            && total_candidates > 0
+            && opts.k > 0
+        {
+            let fetch = Self::initial_fetch(opts, total_candidates);
+            let results = if self.metric == Metric::Cosine {
+                index.search_batch_padded_i16_unchecked(queries, slots, fetch, opts.parallel, &tie)
+            } else if self.metric == Metric::L2 {
+                let spec = self.int_spec::<true>();
+                index.search_batch_mapped(
+                    queries,
+                    q_norms,
+                    slots,
+                    fetch,
+                    opts.parallel,
+                    &spec,
+                    &tie,
+                )
             } else {
-                std::iter::repeat_with(|| None)
-                    .take(queries.len())
-                    .collect()
+                let spec = self.int_spec::<false>();
+                index.search_batch_mapped(
+                    queries,
+                    q_norms,
+                    slots,
+                    fetch,
+                    opts.parallel,
+                    &spec,
+                    &tie,
+                )
             };
+            results
+                .into_iter()
+                .zip(queries.iter().zip(q_norms))
+                .map(|(res, (q, &n_q))| {
+                    Some(if self.metric == Metric::Cosine {
+                        self.cosine_hits(n_q, res)
+                    } else {
+                        self.metric_hits(q, n_q, res)
+                    })
+                })
+                .collect()
+        } else {
+            std::iter::repeat_with(|| None)
+                .take(queries.len())
+                .collect()
+        };
         queries
             .iter()
             .zip(q_norms)
@@ -1754,34 +1813,19 @@ impl StoreInner {
         slots: Option<&[usize]>,
         k: usize,
         parallel: bool,
+        policy: TiePolicy,
     ) -> (Vec<RankedHit>, SearchCertificate) {
+        let tie = ById::new(&self.slot_to_id, policy);
         if self.metric == Metric::Cosine {
-            let tie = ById(&self.slot_to_id);
             let res = index.search_padded_i16_unchecked(q_padded, slots, k, parallel, &tie);
             return self.cosine_hits(n_q, res);
         }
         let res = if self.metric == Metric::L2 {
             let spec = self.int_spec::<true>();
-            index.search_padded_mapped(
-                q_padded,
-                n_q,
-                slots,
-                k,
-                parallel,
-                &spec,
-                &ById(&self.slot_to_id),
-            )
+            index.search_padded_mapped(q_padded, n_q, slots, k, parallel, &spec, &tie)
         } else {
             let spec = self.int_spec::<false>();
-            index.search_padded_mapped(
-                q_padded,
-                n_q,
-                slots,
-                k,
-                parallel,
-                &spec,
-                &ById(&self.slot_to_id),
-            )
+            index.search_padded_mapped(q_padded, n_q, slots, k, parallel, &spec, &tie)
         };
         self.metric_hits(q_padded, n_q, res)
     }
@@ -1848,19 +1892,53 @@ fn empty_cert(k: usize, total_docs: usize) -> SearchCertificate {
         certified_zero_read: true,
         tau: 0,
         sigma: 0,
+        ties_beyond_k: 0,
     }
 }
 
 /// Store tie order (roadmap 16c): equal exact keys rank by record id (`str` byte order), never by
 /// slot, so results do not depend on insertion order, re-upserts or compaction. Candidates are
 /// live slots, so both ids are present.
-struct ById<'a>(&'a [Option<String>]);
+/// It also carries the search's [`TiePolicy`] into Pass 2 (16d).
+struct ById<'a> {
+    ids: &'a [Option<String>],
+    policy: TiePolicy,
+}
+
+impl<'a> ById<'a> {
+    fn new(ids: &'a [Option<String>], policy: TiePolicy) -> Self {
+        Self { ids, policy }
+    }
+}
 
 impl TieOrder for ById<'_> {
     #[inline]
     fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering {
-        self.0[a].as_deref().cmp(&self.0[b].as_deref())
+        self.ids[a].as_deref().cmp(&self.ids[b].as_deref())
     }
+
+    #[inline]
+    fn policy(&self) -> TiePolicy {
+        self.policy
+    }
+}
+
+/// Apply `policy` to an exact ranking that holds the whole `k`-th tie class (16d): keep the
+/// top `k`, then the class members the policy admits (already in id order). Returns
+/// `ties_beyond_k`, the class members left out.
+fn cut_tie_class(ranked: &mut Vec<RankedHit>, k: usize, policy: TiePolicy) -> usize {
+    if k == 0 || ranked.len() <= k {
+        return 0;
+    }
+    let key_k = ranked[k - 1].exact;
+    let run = ranked[k..].iter().take_while(|h| h.exact == key_k).count();
+    let take = match policy {
+        TiePolicy::Cut => 0,
+        TiePolicy::IncludeAll => run,
+        TiePolicy::IncludeUpTo(cap) => run.min(cap.saturating_sub(k)),
+    };
+    ranked.truncate(k + take);
+    run - take
 }
 
 fn dedup_ranked_by_doc_id(hits: Vec<RankedHit>) -> Vec<RankedHit> {
@@ -3587,6 +3665,7 @@ impl VerifiedStore {
 
     /// Single-query certified exact Top-k search (`f32`).
     pub fn search(&self, query: &[f32], opts: &SearchOptions) -> Result<StoreSearchResult> {
+        opts.tie_policy()?;
         let guard = self.read_healthy()?;
         let Some(dim) = guard.dim else {
             validate_finite_f32(query)?;
@@ -3625,6 +3704,7 @@ impl VerifiedStore {
                     .to_string(),
             ));
         }
+        let policy = opts.tie_policy()?;
         let guard = self.read_healthy()?;
         let slots = guard.candidate_slots(opts)?;
         let tombstones = &guard.tombstones;
@@ -3639,6 +3719,7 @@ impl VerifiedStore {
                         .is_none_or(|allowed| allowed.binary_search(&slot).is_ok())
             },
             |slot| ids[slot].as_deref(),
+            policy,
         );
         let mut hits = Vec::with_capacity(top.len());
         for (slot, score) in top {
@@ -3682,6 +3763,7 @@ impl VerifiedStore {
 
     /// Single-query certified exact Top-k search (`f64`).
     pub fn search_f64(&self, query: &[f64], opts: &SearchOptions) -> Result<StoreSearchResult> {
+        opts.tie_policy()?;
         let guard = self.read_healthy()?;
         let Some(dim) = guard.dim else {
             validate_finite_f64(query)?;
@@ -3711,6 +3793,7 @@ impl VerifiedStore {
         queries: &[Vec<f32>],
         opts: &SearchOptions,
     ) -> Result<Vec<StoreSearchResult>> {
+        opts.tie_policy()?;
         let guard = self.read_healthy()?;
         let Some(dim) = guard.dim else {
             for q in queries {
@@ -3759,6 +3842,12 @@ impl VerifiedStore {
         lambda_mult: f32,
         opts: &SearchOptions,
     ) -> Result<StoreSearchResult> {
+        if opts.with_ties || opts.max_results.is_some() {
+            return Err(UltrafineError::InvalidParameter(
+                "search_mmr re-ranks with its own k: with_ties / max_results are not supported"
+                    .to_string(),
+            ));
+        }
         let guard = self.read_healthy()?;
         let Some(dim) = guard.dim else {
             validate_finite_f32(query)?;
@@ -3794,7 +3883,7 @@ impl VerifiedStore {
             fetch_k,
             lambda_mult,
             opts.parallel,
-            &ById(&guard.slot_to_id),
+            &ById::new(&guard.slot_to_id, TiePolicy::Cut),
         )?;
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {

@@ -32,8 +32,28 @@ const PREFETCH_WINDOW: usize = 256;
 /// (the boundary cut and the final sort). Pass 1 never decides a tie at the `k`-th key (a pruned
 /// doc has `k` keys strictly above it, a sure winner at most `k` keys `≥` its own), so any
 /// strict order here yields an exact top-`k` under `(key desc, tie)`.
+///
+/// It also carries the [`TiePolicy`] for the `k`-th key's tie class (16d), so every Pass-2 entry
+/// point that takes a tie order takes the policy with it.
 pub(crate) trait TieOrder: Sync {
     fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering;
+    #[inline]
+    fn policy(&self) -> TiePolicy {
+        TiePolicy::Cut
+    }
+}
+
+/// What a top-`k` search does with the tie class of the `k`-th exact key (roadmap 16d). Parsed
+/// once at the boundary (`SearchOptions::tie_policy`); invalid combinations never get here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TiePolicy {
+    /// Exactly `k` hits under `(key desc, tie order)`.
+    #[default]
+    Cut,
+    /// Every candidate whose key is `>= key_k`, unbounded.
+    IncludeAll,
+    /// [`TiePolicy::IncludeAll`] cut to this many hits in total (invariant: `> k`).
+    IncludeUpTo(usize),
 }
 
 /// `VerifiedIndex` order: the slot is the identifier at this layer.
@@ -337,6 +357,9 @@ pub struct SearchCertificate {
     pub certified_zero_read: bool,
     pub tau: i64,
     pub sigma: i64,
+    /// Candidates whose exact key equals the `k`-th returned key but that were not returned
+    /// (16d). `0` when fewer than `k` candidates exist or under `TiePolicy::IncludeAll`.
+    pub ties_beyond_k: usize,
 }
 
 /// Wall time per search pass, from [`VerifiedIndex::search_f32_timed`] (nanoseconds).
@@ -2507,6 +2530,7 @@ impl VerifiedIndex {
                     certified_zero_read: true,
                     tau: 0,
                     sigma: 0,
+                    ties_beyond_k: 0,
                 },
             };
         }
@@ -2721,6 +2745,24 @@ impl VerifiedIndex {
         }
         final_pairs.extend(boundary_scored.iter().take(need).copied());
         final_pairs.sort_unstable_by(by_key);
+
+        // 16d: the rest of the `k`-th key's tie class. A pruned doc has `k` keys strictly above
+        // it and a sure winner at `key_k` makes the class fit inside the top `k` (Lean
+        // `tie_class_survives` / `tie_class_complete`), so the class beyond the cut is exactly
+        // the equal-key prefix of the boundary after `need`, already read and in tie order.
+        let mut ties_beyond_k = 0usize;
+        if eff_k > 0 && final_pairs.len() == eff_k {
+            let key_k = final_pairs[eff_k - 1].2;
+            let rest = boundary_scored.get(need..).unwrap_or(&[]);
+            let run = rest.iter().take_while(|p| p.2 == key_k).count();
+            let take = match tie.policy() {
+                TiePolicy::Cut => 0,
+                TiePolicy::IncludeAll => run,
+                TiePolicy::IncludeUpTo(cap) => run.min(cap.saturating_sub(eff_k)),
+            };
+            final_pairs.extend_from_slice(&rest[..take]);
+            ties_beyond_k = run - take;
+        }
         mark(|t| &mut t.exact_ns);
 
         let inv_scale_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
@@ -2741,6 +2783,7 @@ impl VerifiedIndex {
             certified_zero_read: boundary.is_empty(),
             tau,
             sigma,
+            ties_beyond_k,
         };
 
         SearchResult {
@@ -3178,6 +3221,7 @@ impl VerifiedIndex {
                 raw_scores_i64: Vec::new(),
                 cert: SearchCertificate {
                     k: 0,
+                    ties_beyond_k: 0,
                     ..base_res.cert
                 },
             });
@@ -3250,6 +3294,8 @@ impl VerifiedIndex {
             raw_scores_i64,
             cert: SearchCertificate {
                 k: out_k,
+                // MMR re-ranks with its own `k` and has no score cut (16d).
+                ties_beyond_k: 0,
                 ..base_res.cert
             },
         })

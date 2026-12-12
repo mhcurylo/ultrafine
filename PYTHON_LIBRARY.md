@@ -81,6 +81,9 @@ with VerifiedStore.open_or_create(
     flt = json.dumps({"op": "eq", "key": "tenant", "value": "acme"})
     assert store.count(flt) >= 1
     hits, cert = store.search(vecs[0], k=2, filter_json=flt, dedup_by_doc_id=True)
+    # Ties at the k-th exact score: cert.ties_beyond_k says how many were left out;
+    # with_ties=True returns them all (max_results=N caps the total, N > k).
+    hits, cert = store.search(vecs[0], k=2, with_ties=True, max_results=8)
     mmr_hits, _ = store.search_mmr(vecs[0], k=2, fetch_k=4, lambda_mult=0.5)
     print(store.stats()["total_pruned"], store.stats()["payload_disk_bytes"])
     store.snapshot("./db_backup")

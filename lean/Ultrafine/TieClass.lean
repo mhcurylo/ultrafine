@@ -63,4 +63,49 @@ theorem metric_tie_class_survives (P k : Nat) (scores : List TrackedVal) (keys f
     exact absurd (Nat.lt_of_le_of_lt
       (metric_pruned_sound P k scores keys floors hpw hf i Ki hat hnw hnb) hgt) (Nat.lt_irrefl k)
 
+/-- 16d, cosine: every doc whose true key is at least the `k`-th key (fewer than `k` keys
+strictly above it) reaches Pass 2, as a sure winner or a boundary doc. So the whole `k`-th tie
+class is exactly scored and `with_ties` / `ties_beyond_k` need no extra reads. -/
+theorem tie_class_complete (k : Nat) (scores : List TrackedVal) (trues : List Int)
+    (hpw : PointwiseContains scores trues)
+    (i : Nat) (ti : Int) (hat : AtIdx trues i ti) (hgt : countTrueGt ti trues < k) :
+    Mem i (certifyTopK k scores).sureWinners ∨ Mem i (certifyTopK k scores).boundary := by
+  cases mem_or_not i (certifyTopK k scores).sureWinners with
+  | inl hw => exact Or.inl hw
+  | inr hnw =>
+    cases mem_or_not i (certifyTopK k scores).boundary with
+    | inl hb => exact Or.inr hb
+    | inr hnb =>
+      exact absurd (Nat.lt_of_le_of_lt
+        (certifyTopK_pruned_sound k scores trues hpw i ti hat hnw hnb) hgt) (Nat.lt_irrefl k)
+
+/-- 16d, cosine: a sure winner's whole tie class fits inside the top `k` (`countTrueGe ≤ k`), so
+when a sure winner holds the `k`-th key nothing ties beyond the cut. -/
+theorem winner_class_fits (k : Nat) (scores : List TrackedVal) (trues : List Int)
+    (hpw : PointwiseContains scores trues)
+    (i : Nat) (ti : Int) (hat : AtIdx trues i ti) (hw : Mem i (certifyTopK k scores).sureWinners) :
+    countTrueGe ti trues ≤ k :=
+  certifyTopK_winners_sound k scores trues hpw i ti hat hw
+
+/-- 16d, Dot / L2: [`tie_class_complete`] for exact keys certified through floored intervals. -/
+theorem metric_tie_class_complete (P k : Nat) (scores : List TrackedVal) (keys floors : List Int)
+    (hpw : PointwiseContains scores floors) (hf : FloorOf P keys floors)
+    (i : Nat) (Ki : Int) (hat : AtIdx keys i Ki) (hgt : countTrueGt Ki keys < k) :
+    Mem i (certifyTopK k scores).sureWinners ∨ Mem i (certifyTopK k scores).boundary := by
+  cases mem_or_not i (certifyTopK k scores).sureWinners with
+  | inl hw => exact Or.inl hw
+  | inr hnw =>
+    cases mem_or_not i (certifyTopK k scores).boundary with
+    | inl hb => exact Or.inr hb
+    | inr hnb =>
+      exact absurd (Nat.lt_of_le_of_lt
+        (metric_pruned_sound P k scores keys floors hpw hf i Ki hat hnw hnb) hgt) (Nat.lt_irrefl k)
+
+/-- 16d, Dot / L2: [`winner_class_fits`] for exact keys. -/
+theorem metric_winner_class_fits (P k : Nat) (scores : List TrackedVal) (keys floors : List Int)
+    (hpw : PointwiseContains scores floors) (hf : FloorOf P keys floors)
+    (i : Nat) (Ki : Int) (hat : AtIdx keys i Ki) (hw : Mem i (certifyTopK k scores).sureWinners) :
+    countTrueGe Ki keys ≤ k :=
+  metric_winners_sound P k scores keys floors hpw hf i Ki hat hw
+
 end Ultrafine

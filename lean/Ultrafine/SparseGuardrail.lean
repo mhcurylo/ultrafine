@@ -77,6 +77,13 @@ theorem window_prune_sound {κ : Type} {lt : κ → κ → Prop} {q w m : List N
   | inl hlt => exact Nat.lt_asymm hs hlt
   | inr heq => exact Nat.lt_irrefl kth (heq.1 ▸ hs)
 
+/-- 16d: a window holding any score `≥ kth` (a member of the `k`-th score's tie class, or
+better) has a bound `≥ kth`, so the strict stop rule (`bound < kth`) never skips it: the heap and
+its tie store see the whole class. -/
+theorem window_complete {q w m : List Nat} {kth : Nat} (h : PointwiseLe w m)
+    (hs : kth ≤ sparseDot q w) : ¬ sparseDot q m < kth :=
+  Nat.not_lt_of_le (Nat.le_trans hs (block_bound_sound q w m h))
+
 /-- Bounds popped in non-increasing order: once `b < kth`, every later `b' ≤ b` prunes too. -/
 theorem descending_prune_sound {b b' kth : Nat} (hle : b' ≤ b) (hb : b < kth) : b' < kth :=
   Nat.lt_of_le_of_lt hle hb

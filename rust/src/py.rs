@@ -444,6 +444,9 @@ pub struct PySearchCertificate {
     pub tau: i64,
     #[pyo3(get)]
     pub sigma: i64,
+    /// Candidates tied with the `k`-th returned key but not returned (16d).
+    #[pyo3(get)]
+    pub ties_beyond_k: usize,
 }
 
 impl From<RustCert> for PySearchCertificate {
@@ -458,6 +461,7 @@ impl From<RustCert> for PySearchCertificate {
             certified_zero_read: c.certified_zero_read,
             tau: c.tau,
             sigma: c.sigma,
+            ties_beyond_k: c.ties_beyond_k,
         }
     }
 }
@@ -484,7 +488,7 @@ impl PySearchCertificate {
 
     fn __repr__(&self) -> String {
         format!(
-            "SearchCertificate(k={}, total={}, sure_winners={}, boundary={}, exact_reads={}, pruned={} [{:.2}%], zero_read={})",
+            "SearchCertificate(k={}, total={}, sure_winners={}, boundary={}, exact_reads={}, pruned={} [{:.2}%], zero_read={}, ties_beyond_k={})",
             self.k,
             self.total_docs,
             self.sure_winners_count,
@@ -492,7 +496,8 @@ impl PySearchCertificate {
             self.exact_reads_performed,
             self.pruned_count,
             self.pruning_rate() * 100.0,
-            self.certified_zero_read
+            self.certified_zero_read,
+            self.ties_beyond_k
         )
     }
 }
@@ -1460,7 +1465,7 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, parallel=true))]
+    #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, parallel=true, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
@@ -1474,6 +1479,8 @@ impl PyVerifiedStore {
         threshold_on_raw: bool,
         dedup_by_doc_id: bool,
         parallel: bool,
+        with_ties: bool,
+        max_results: Option<usize>,
     ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
         let q = extract_vector_f32_or_f64(query)?;
         let filter = parse_filter_opt(filter_json.as_deref())?;
@@ -1486,6 +1493,8 @@ impl PyVerifiedStore {
             threshold_on_raw,
             dedup_by_doc_id,
             parallel,
+            with_ties,
+            max_results,
         };
         let res = py
             .allow_threads_checked(|| self.inner.search_f64(&q, &opts))
@@ -1497,7 +1506,8 @@ impl PyVerifiedStore {
         Ok((py_hits, PySearchCertificate::from(res.cert)))
     }
 
-    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, parallel=true))]
+    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, parallel=true, with_ties=false, max_results=None))]
+    #[allow(clippy::too_many_arguments)]
     fn search_batch(
         &self,
         py: Python<'_>,
@@ -1506,6 +1516,8 @@ impl PyVerifiedStore {
         filter_json: Option<String>,
         score_threshold: Option<f64>,
         parallel: bool,
+        with_ties: bool,
+        max_results: Option<usize>,
     ) -> PyResult<Vec<(Vec<PyObject>, PySearchCertificate)>> {
         let (rows, _) = extract_vectors_2d(queries)?;
         let rows_f32: Vec<Vec<f32>> = rows
@@ -1518,6 +1530,8 @@ impl PyVerifiedStore {
             filter,
             score_threshold,
             parallel,
+            with_ties,
+            max_results,
             ..Default::default()
         };
         let results = py
@@ -1641,7 +1655,7 @@ impl PyVerifiedStore {
     }
 
     /// Exact sparse top-k: `(hits, stats)`, hits ordered by (score desc, id asc).
-    #[pyo3(signature = (indices, weights, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None))]
+    #[pyo3(signature = (indices, weights, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_sparse(
         &self,
@@ -1652,6 +1666,8 @@ impl PyVerifiedStore {
         filter_json: Option<String>,
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
+        with_ties: bool,
+        max_results: Option<usize>,
     ) -> PyResult<(Vec<PyObject>, PyObject)> {
         let q = self.sparse_vector(indices, &weights, false)?;
         let opts = SearchOptions {
@@ -1659,6 +1675,8 @@ impl PyVerifiedStore {
             filter: parse_filter_opt(filter_json.as_deref())?,
             allowed_ids,
             allowed_doc_ids,
+            with_ties,
+            max_results,
             ..SearchOptions::default()
         };
         let res = py
@@ -1677,6 +1695,7 @@ impl PyVerifiedStore {
         st.set_item("windows_touched", res.stats.windows_touched)?;
         st.set_item("windows_scored", res.stats.windows_scored)?;
         st.set_item("postings_scored", res.stats.postings_scored)?;
+        st.set_item("ties_beyond_k", res.stats.ties_beyond_k)?;
         Ok((hits, st.into_any().unbind()))
     }
 

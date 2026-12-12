@@ -51,7 +51,7 @@ pub use durable::inject_sync_failure;
 pub use durable::{fsync_enabled, set_fsync_enabled};
 pub use engine::{
     ceilsqrt_u64, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
-    u_sq_bound, ExactStore, PassTimings, SearchCertificate, SearchResult, TopKPartition,
+    u_sq_bound, ExactStore, PassTimings, SearchCertificate, SearchResult, TiePolicy, TopKPartition,
     VerifiedIndex, BLOCK_SIZE, S_REF,
 };
 pub use error::{Result, StoreError, UltrafineError};

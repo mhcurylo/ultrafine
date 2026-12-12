@@ -142,6 +142,7 @@ class SparseStats(TypedDict):
     windows_touched: int
     windows_scored: int
     postings_scored: int
+    ties_beyond_k: int
 
 class ListPage(TypedDict):
     records: list[StoredRecord]
@@ -205,6 +206,12 @@ class SearchCertificate:
     @property
     def sigma(self) -> int:
         """Integer residual error bound used for certification."""
+    @property
+    def ties_beyond_k(self) -> int:
+        """Candidates tied with the k-th returned exact key but not returned.
+
+        ``0`` when fewer than ``k`` candidates exist or with ``with_ties=True`` and no cap.
+        """
     @property
     def pruning_rate(self) -> float:
         """Fraction of documents pruned (``1.0`` when there are no documents)."""
@@ -444,8 +451,15 @@ class VerifiedStore:
         threshold_on_raw: bool = False,
         dedup_by_doc_id: bool = False,
         parallel: bool = True,
+        with_ties: bool = False,
+        max_results: int | None = None,
     ) -> tuple[list[SearchHit], SearchCertificate]:
-        """Certified exact Top-k search with optional filters."""
+        """Certified exact Top-k search with optional filters.
+
+        Hits are ordered by (exact score desc, id asc). ``with_ties=True`` also returns every
+        candidate whose exact key equals the k-th hit's (all of them, or up to ``max_results``
+        hits in total, which must be ``> k``). ``max_results`` without ``with_ties`` is rejected.
+        """
     def search_batch(
         self,
         queries: ArrayLike | Sequence[Sequence[float]],
@@ -453,6 +467,8 @@ class VerifiedStore:
         filter_json: str | None = None,
         score_threshold: float | None = None,
         parallel: bool = True,
+        with_ties: bool = False,
+        max_results: int | None = None,
     ) -> list[tuple[list[SearchHit], SearchCertificate]]:
         """`search` for each row of `queries`, with one shared scan.
 
@@ -505,10 +521,13 @@ class VerifiedStore:
         filter_json: str | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
+        with_ties: bool = False,
+        max_results: int | None = None,
     ) -> tuple[list[SparseHit], SparseStats]:
         """Exact sparse top-k by integer dot product; only records scoring > 0 are returned,
         ordered by (score desc, id asc). Equal to brute force (block-max pruning
-        is lossless)."""
+        is lossless). ``with_ties`` / ``max_results`` as in ``search``; the count of k-th-score
+        ties left out is ``stats["ties_beyond_k"]``."""
     def get_sparse(self, id: str) -> SparseRow | None:
         """The stored sparse part of a visible record, or ``None``."""
     def state_hash(self, now_ms: int | None = None) -> bytes:

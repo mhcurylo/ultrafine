@@ -216,6 +216,10 @@ open Ultrafine
 #print axioms mem_or_not
 #print axioms tie_class_survives
 #print axioms metric_tie_class_survives
+#print axioms tie_class_complete
+#print axioms winner_class_fits
+#print axioms metric_tie_class_complete
+#print axioms metric_winner_class_fits
 
 -- Roadmap 12: sparse block-max pruning (`SparseGuardrail`)
 #print axioms natMax_ge_left
@@ -225,6 +229,7 @@ open Ultrafine
 #print axioms PointwiseLe
 #print axioms block_bound_sound
 #print axioms window_prune_sound
+#print axioms window_complete
 #print axioms descending_prune_sound
 
 -- Roadmap 13: exact RRF order (`RrfOrder`)
