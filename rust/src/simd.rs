@@ -3248,3 +3248,242 @@ unsafe fn score_filtered_tracked_avx2(
         }
     }
 }
+
+// ----------------------------------------------------------------------------
+// Batched (multi-query) full-corpus tile scoring (roadmap step 7)
+// ----------------------------------------------------------------------------
+
+/// Maximum number of queries scored together per pass over a doc tile (register budget of the
+/// NEON micro-kernel: 2 `i64x2` accumulators per query + 8 code registers).
+pub const MAX_BATCH_Q: usize = 8;
+/// Queries per register-resident group inside the NEON micro-kernel.
+#[cfg(target_arch = "aarch64")]
+const BATCH_GROUP_Q: usize = 4;
+
+/// Borrowed per-query Stage-1 inputs for [`score_tiles_batch_tracked_with_tier`] (the same slices
+/// the single-query kernels take).
+#[derive(Clone, Copy)]
+pub struct BatchQuery<'a> {
+    pub q_i8: &'a [i8],
+    pub q_quads: &'a [i32],
+    pub q_scales: &'a [i32],
+    pub qhat_sums: &'a [i32],
+    pub bias_128: &'a [i32],
+    pub q_l2: u64,
+    pub q_res_l2: u64,
+}
+
+/// Score full-corpus tiles `[start_tile .. start_tile + n_tiles)` for up to [`MAX_BATCH_Q`] queries
+/// in one pass over the codes. `outs[i]` receives query `i`'s `(val, err)` pairs and is
+/// bit-identical to [`score_tiles_tracked_with_tier`] for that query alone (exact integer
+/// arithmetic; only the loop order differs).
+#[allow(clippy::too_many_arguments)]
+pub fn score_tiles_batch_tracked_with_tier(
+    tier: SimdTier,
+    start_tile: usize,
+    n_tiles: usize,
+    valid_docs: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    queries: &[BatchQuery<'_>],
+    outs: &mut [&mut [(i64, u64)]],
+) {
+    assert_eq!(queries.len(), outs.len());
+    assert!(queries.len() <= MAX_BATCH_Q);
+    assert!(valid_docs <= n_tiles * TILE_DOCS);
+    let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
+    let tile_meta_stride = n_blocks * TILE_DOCS;
+    assert!((start_tile + n_tiles) * tile_code_stride <= tile_codes.len());
+    assert!((start_tile + n_tiles) * tile_meta_stride <= tile_zps.len());
+    assert!((start_tile + n_tiles) * tile_meta_stride <= tile_steps.len());
+    assert!(start_tile * TILE_DOCS + valid_docs <= r_l2.len().min(d_hat_l2.len()));
+    for (q, o) in queries.iter().zip(outs.iter()) {
+        assert_eq!(o.len(), valid_docs);
+        assert_eq!(q.q_i8.len(), n_blocks * 32);
+        assert_eq!(q.q_quads.len(), n_blocks * QUADS_PER_BLOCK);
+        assert_eq!(q.q_scales.len(), n_blocks);
+        assert_eq!(q.qhat_sums.len(), n_blocks);
+        assert_eq!(q.bias_128.len(), n_blocks);
+    }
+    if valid_docs == 0 || queries.is_empty() {
+        return;
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if tier == SimdTier::Neon && queries.len() > 1 && neon_dotprod_available() {
+        // SAFETY: dotprod is available; every slice bound used by the kernel is asserted above.
+        unsafe {
+            score_tiles_batch_neon_dotprod(
+                start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps, r_l2,
+                d_hat_l2, queries, outs,
+            );
+        }
+        return;
+    }
+
+    // One query (the single-query kernel is faster there) or other tiers: one pass per query
+    // (identical results, no bandwidth sharing).
+    for (q, o) in queries.iter().zip(outs.iter_mut()) {
+        score_tiles_tracked_with_tier(
+            tier,
+            start_tile,
+            n_tiles,
+            valid_docs,
+            n_blocks,
+            tile_codes,
+            tile_zps,
+            tile_steps,
+            r_l2,
+            d_hat_l2,
+            q.q_i8,
+            q.q_quads,
+            q.q_scales,
+            q.qhat_sums,
+            q.bias_128,
+            q.q_l2,
+            q.q_res_l2,
+            o,
+        );
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn neon_dotprod_available() -> bool {
+    #[cfg(target_feature = "dotprod")]
+    {
+        true
+    }
+    #[cfg(not(target_feature = "dotprod"))]
+    {
+        std::arch::is_aarch64_feature_detected!("dotprod")
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod")]
+#[allow(clippy::too_many_arguments, clippy::incompatible_msrv)]
+unsafe fn score_tiles_batch_neon_dotprod(
+    start_tile: usize,
+    n_tiles: usize,
+    valid_docs: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    queries: &[BatchQuery<'_>],
+    outs: &mut [&mut [(i64, u64)]],
+) {
+    let mut vals = [[0i64; SUBTILE_DOCS]; MAX_BATCH_Q];
+    let nq = queries.len();
+    for t in 0..n_tiles {
+        let tile = start_tile + t;
+        let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
+        let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+        let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+        let out_off = t * TILE_DOCS;
+        let take = (valid_docs - out_off).min(TILE_DOCS);
+        for sub in 0..take.div_ceil(SUBTILE_DOCS) {
+            // Groups of <= 4 queries keep the accumulators in registers; later groups re-read
+            // the sub-stripe's codes from L1, so DRAM traffic is still one pass per batch.
+            let mut g0 = 0usize;
+            while g0 < nq {
+                let g = (nq - g0).min(BATCH_GROUP_Q);
+                let qg = &queries[g0..g0 + g];
+                let vg = &mut vals[g0..g0 + g];
+                match g {
+                    1 => subtile_batch_neon::<1>(n_blocks, tc, tz, ts, sub, qg, vg),
+                    2 => subtile_batch_neon::<2>(n_blocks, tc, tz, ts, sub, qg, vg),
+                    3 => subtile_batch_neon::<3>(n_blocks, tc, tz, ts, sub, qg, vg),
+                    _ => subtile_batch_neon::<4>(n_blocks, tc, tz, ts, sub, qg, vg),
+                }
+                g0 += g;
+            }
+            let lane0 = sub * SUBTILE_DOCS;
+            let lanes = (take - lane0).min(SUBTILE_DOCS);
+            for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
+                for l in 0..lanes {
+                    let doc_idx = tile * TILE_DOCS + lane0 + l;
+                    let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
+                        + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
+                    *o.get_unchecked_mut(out_off + lane0 + l) = (vals[qi][l], err);
+                }
+            }
+        }
+    }
+}
+
+/// One 4-doc sub-stripe × `Q` queries over all blocks: each 128-byte code block is loaded once
+/// and reused by every query (`vdotq_laneq_s32` broadcasts the query quads from 2 registers).
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod")]
+#[allow(clippy::incompatible_msrv)]
+#[inline]
+unsafe fn subtile_batch_neon<const Q: usize>(
+    n_blocks: usize,
+    tc: *const i8,
+    tz: *const i16,
+    ts: *const u16,
+    sub: usize,
+    queries: &[BatchQuery<'_>],
+    out: &mut [[i64; SUBTILE_DOCS]],
+) {
+    use core::arch::aarch64::*;
+    let mut lo = [vdupq_n_s64(0); Q];
+    let mut hi = [vdupq_n_s64(0); Q];
+    let mut qq = [core::ptr::null::<i32>(); Q];
+    let mut qsc = [core::ptr::null::<i32>(); Q];
+    let mut qhs = [core::ptr::null::<i32>(); Q];
+    let mut qbs = [core::ptr::null::<i32>(); Q];
+    for i in 0..Q {
+        let q = queries.get_unchecked(i);
+        qq[i] = q.q_quads.as_ptr();
+        qsc[i] = q.q_scales.as_ptr();
+        qhs[i] = q.qhat_sums.as_ptr();
+        qbs[i] = q.bias_128.as_ptr();
+    }
+    for b in 0..n_blocks {
+        let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
+        let c0 = vld1q_s8(p);
+        let c1 = vld1q_s8(p.add(16));
+        let c2 = vld1q_s8(p.add(32));
+        let c3 = vld1q_s8(p.add(48));
+        let c4 = vld1q_s8(p.add(64));
+        let c5 = vld1q_s8(p.add(80));
+        let c6 = vld1q_s8(p.add(96));
+        let c7 = vld1q_s8(p.add(112));
+        let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
+        let zp = vmovl_s16(vld1_s16(tz.add(meta)));
+        let st = vreinterpretq_s32_u32(vmovl_u16(vld1_u16(ts.add(meta))));
+        for i in 0..Q {
+            let qv0 = vreinterpretq_s8_s32(vld1q_s32(qq[i].add(b * QUADS_PER_BLOCK)));
+            let qv1 = vreinterpretq_s8_s32(vld1q_s32(qq[i].add(b * QUADS_PER_BLOCK + 4)));
+            // Seed one accumulator with the zero-point bias (saves an add).
+            let mut a = vdotq_laneq_s32::<0>(vdupq_n_s32(*qbs[i].add(b)), c0, qv0);
+            let mut e = vdotq_laneq_s32::<1>(vdupq_n_s32(0), c1, qv0);
+            a = vdotq_laneq_s32::<2>(a, c2, qv0);
+            e = vdotq_laneq_s32::<3>(e, c3, qv0);
+            a = vdotq_laneq_s32::<0>(a, c4, qv1);
+            e = vdotq_laneq_s32::<1>(e, c5, qv1);
+            a = vdotq_laneq_s32::<2>(a, c6, qv1);
+            e = vdotq_laneq_s32::<3>(e, c7, qv1);
+            let d = vmulq_n_s32(vaddq_s32(a, e), *qsc[i].add(b));
+            let qh = vdupq_n_s32(*qhs[i].add(b));
+            lo[i] = vmlal_s32(lo[i], vget_low_s32(zp), vget_low_s32(qh));
+            hi[i] = vmlal_high_s32(hi[i], zp, qh);
+            lo[i] = vmlal_s32(lo[i], vget_low_s32(st), vget_low_s32(d));
+            hi[i] = vmlal_high_s32(hi[i], st, d);
+        }
+    }
+    for i in 0..Q {
+        let op = out.get_unchecked_mut(i).as_mut_ptr();
+        vst1q_s64(op, lo[i]);
+        vst1q_s64(op.add(2), hi[i]);
+    }
+}

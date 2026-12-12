@@ -46,7 +46,7 @@ settled before the batched kernels are written, so the SIMD register tiles are w
 | 11 | **Exact-read I/O hygiene** | Sort surviving slots before the INT16 exact reads (monotone forward I/O). `madvise(WILLNEED)` only behind a cold-cache benchmark on macOS *and* Linux (`purge` / `drop_caches`). `MADV_HUGEPAGE` on the RAM-resident code arrays, Linux only. | Bench only; no format change. | ◐ slot sort + `WILLNEED` done (macOS cold bench); Linux cold run and hugepages pending |
 | 9 | **Low-rank integer projection + certified residual** (merges old 8 "PCA prefix" and 9 "two-sided centering") | Integer matrix `B` (k × n), frozen per generation and refit at `compact()`. No orthogonality is needed, and the INT16 reference stays unrotated. With `M = B·Bᵀ`, `e_q = c·q − BᵀB·q`, `e_d = c·d − BᵀB·d`: **`c²(q·d) = (2c·Bq − M·Bq)·(Bd) + e_q·e_d`**, exact in integers for *any* `B` (the final check in i128). Bound: `\|e_q·e_d\| ≤ ‖e_q‖·‖e_d‖` (ceil isqrt), or quantize `e_d` and bound its error. Non-orthogonal rounding only loosens the bound, never the answer. Centering is the special case `k = 1`, `B = μᵀ`. Layout: the projected block and the residual live in separate contiguous arrays (PDX-style 4-dim chunks so 8-bit SDOT / VPDPBUSD stay full speed). | Lean: the symmetric identity over `Int` plus `isqrt_ceil(n)² ≥ n` and the Cauchy–Schwarz residual bound. **Kill test, two modes kept separate:** (A) prefix-only pruning, skipping the tail (`k ∈ {64, 128, 256}`), against (B) low-rank removal plus an INT4/INT8-quantized residual (`k ∈ {1, 8, 16}`), on arxiv / dbpedia / scifact, extending `bench/kill_hadamard_centering.py` (the rank-1 centering result is below). Then an engine gate for the winner: latency and RAM against plain INT8. | ✗ parked: exact, wins warm multi-thread, loses cold (9× survivors) and 1T; branch `v0.4-int4-proto` |
 | — | **Index-format bump (UFV4)** | Once, for the step-9 winner: code layout plus per-doc residual scalars and the per-generation `B`. | Bit-identical exact-reference round trip (`upsert_exact`) across the bump. | ⏳ |
-| 7 | **Batched queries (GEMM)** | Score Q queries per pass over each doc tile: BLIS-style register micro-kernels (outer loop over doc tiles, inner loop accumulating Q query accumulators against one loaded code block) on stable-Rust NEON `SDOT` / AVX2 / AVX-512 VNNI. SME2 / AMX parked (nightly-only intrinsics, no CI hardware). Helps throughput (evals, multi-query RAG, micro-batched servers), not Q = 1 latency. | Per-query bound unchanged (no Lean change); exit ≥ 3× throughput/GB at Q = 8. | ⏳ |
+| 7 | **Batched queries (GEMM)** | Score Q queries per pass over each doc tile: BLIS-style register micro-kernels (outer loop over doc tiles, inner loop accumulating Q query accumulators against one loaded code block) on stable-Rust NEON `SDOT` / AVX2 / AVX-512 VNNI. SME2 / AMX parked (nightly-only intrinsics, no CI hardware). Helps throughput (evals, multi-query RAG, micro-batched servers), not Q = 1 latency. | Per-query bound unchanged (no Lean change); exit ≥ 3× throughput/GB at Q = 8. | ◐ kill test ✓ (5T Q = 8: 3.7–4.0×; 1T 1.5–1.7×); engine API next |
 | 10 | **Tile bounds / zone maps** | — | **Killed** (see the step 10 kill test): 0% of tiles skippable even with an oracle τ; the empty-bitmap skip is already implicit. Moved to Parked. | ✗ |
 
 ## v0.5 — Hybrid retrieval without NLP
@@ -371,3 +371,18 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
 - **Cold:** survivors are 9× INT8's (377 vs 42); even with `WILLNEED` they cost about 2.5 ms vs 0.5 ms, so arxiv 1M 10T ties (7.23 vs 7.27 ms, p99 21 vs 8 ms) and dbpedia loses 1.9×.
 - **Revive only if** a kill test shows about 5× fewer survivors, or for RAM-resident exact rows.
 - **Next:** step 7.
+
+### Step 7 kill test — ✓ (Dec 2026)
+- Kernel: `simd::score_tiles_batch_tracked_with_tier`. Each 4-doc sub-stripe's 128-byte code block is loaded once per block for up to 8 queries. Query quads are broadcast with `vdotq_laneq_s32` from 2 registers. Accumulators are per-query i64. Queries run in register groups of 4 (Q = 8 in one group spilled: 1.38× vs 1.59× at Q = 4), and later groups re-read the codes from L1. x86 and scalar fall back to one single-query pass per query (identical results, no speedup yet). Q = 1 uses the single kernel.
+- Parity (`tests/batch_kernel.rs`): bit-identical to the single-query NEON and scalar kernels for Q = 0..8, n_blocks ∈ {1, 3, 24}, ragged tails and offset starts.
+- Throughput, synthetic 768-d codes, ms per query:
+
+| | single | Q = 2 | Q = 4 | Q = 8 |
+|---|---|---|---|---|
+| 100k, 1T | 1.12 | 0.89 (1.25×) | 0.76 (1.47×) | 0.74 (1.51×) |
+| 100k, 5T | 0.81 | 0.48 (1.69×) | 0.27 (2.98×) | **0.22 (3.66×)** |
+| 1M, 1T | 11.80 | 9.89 (1.19×) | 7.20 (1.64×) | 7.02 (1.68×) |
+| 1M, 5T | 7.99 | 4.76 (1.68×) | 2.56 (3.12×) | **2.01 (3.97×)** |
+
+- At 5T, single-query is bandwidth-bound and batching removes ~Q× bytes, so the 3× gate is met at Q = 8. At 1T, batching is NEON-compute-bound (~3.6 ops/cycle; the per-block i64 step/zero-point epilogue is ~6 ops against 8 SDOTs), so it is capped at ~1.7×.
+- **Next:** engine API (`search_batch`), parity tests (Q ∈ {0, 1, 3, 7, 8, 9, 17}, filtered and unfiltered), and the real-data bench.
