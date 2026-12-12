@@ -44,10 +44,10 @@ settled before the batched kernels are written, so the SIMD register tiles are w
 | # | Step | Design | Proof / kill test | Status |
 |---|---|---|---|---|
 | 11 | **Exact-read I/O hygiene** | Sort surviving slots before the INT16 exact reads (monotone forward I/O). `madvise(WILLNEED)` only behind a cold-cache benchmark on macOS *and* Linux (`purge` / `drop_caches`). `MADV_HUGEPAGE` on the RAM-resident code arrays, Linux only. | Bench only; no format change. | ◐ slot sort done; hints wait on a cold-cache bench |
-| 9 | **Low-rank integer projection + certified residual** (merges old 8 "PCA prefix" and 9 "two-sided centering") | Integer matrix `B` (k × n), frozen per generation and refit at `compact()`. No orthogonality is needed, and the INT16 reference stays unrotated. With `M = B·Bᵀ`, `e_q = c·q − BᵀB·q`, `e_d = c·d − BᵀB·d`: **`c²(q·d) = (2c·Bq − M·Bq)·(Bd) + e_q·e_d`**, exact in integers for *any* `B` (the final check in i128). Bound: `\|e_q·e_d\| ≤ ‖e_q‖·‖e_d‖` (ceil isqrt), or quantize `e_d` and bound its error. Non-orthogonal rounding only loosens the bound, never the answer. Centering is the special case `k = 1`, `B = μᵀ`. Layout: the projected block and the residual live in separate contiguous arrays (PDX-style 4-dim chunks so 8-bit SDOT / VPDPBUSD stay full speed). | Lean: the symmetric identity over `Int` plus `isqrt_ceil(n)² ≥ n` and the Cauchy–Schwarz residual bound. **Kill test, two modes kept separate:** (A) prefix-only pruning, skipping the tail (`k ∈ {64, 128, 256}`), against (B) low-rank removal plus an INT4/INT8-quantized residual (`k ∈ {1, 8, 16}`), on arxiv / dbpedia / scifact, extending `bench/kill_hadamard_centering.py` (the rank-1 centering result is below). Then an engine gate for the winner: latency and RAM against plain INT8. | ⏳ |
+| 9 | **Low-rank integer projection + certified residual** (merges old 8 "PCA prefix" and 9 "two-sided centering") | Integer matrix `B` (k × n), frozen per generation and refit at `compact()`. No orthogonality is needed, and the INT16 reference stays unrotated. With `M = B·Bᵀ`, `e_q = c·q − BᵀB·q`, `e_d = c·d − BᵀB·d`: **`c²(q·d) = (2c·Bq − M·Bq)·(Bd) + e_q·e_d`**, exact in integers for *any* `B` (the final check in i128). Bound: `\|e_q·e_d\| ≤ ‖e_q‖·‖e_d‖` (ceil isqrt), or quantize `e_d` and bound its error. Non-orthogonal rounding only loosens the bound, never the answer. Centering is the special case `k = 1`, `B = μᵀ`. Layout: the projected block and the residual live in separate contiguous arrays (PDX-style 4-dim chunks so 8-bit SDOT / VPDPBUSD stay full speed). | Lean: the symmetric identity over `Int` plus `isqrt_ceil(n)² ≥ n` and the Cauchy–Schwarz residual bound. **Kill test, two modes kept separate:** (A) prefix-only pruning, skipping the tail (`k ∈ {64, 128, 256}`), against (B) low-rank removal plus an INT4/INT8-quantized residual (`k ∈ {1, 8, 16}`), on arxiv / dbpedia / scifact, extending `bench/kill_hadamard_centering.py` (the rank-1 centering result is below). Then an engine gate for the winner: latency and RAM against plain INT8. | ◐ kill test: A ✗, B ✓ (k = 16 INT4); engine gate next |
 | — | **Index-format bump (UFV4)** | Once, for the step-9 winner: code layout plus per-doc residual scalars and the per-generation `B`. | Bit-identical exact-reference round trip (`upsert_exact`) across the bump. | ⏳ |
 | 7 | **Batched queries (GEMM)** | Score Q queries per pass over each doc tile: BLIS-style register micro-kernels (outer loop over doc tiles, inner loop accumulating Q query accumulators against one loaded code block) on stable-Rust NEON `SDOT` / AVX2 / AVX-512 VNNI. SME2 / AMX parked (nightly-only intrinsics, no CI hardware). Helps throughput (evals, multi-query RAG, micro-batched servers), not Q = 1 latency. | Per-query bound unchanged (no Lean change); exit ≥ 3× throughput/GB at Q = 8. | ⏳ |
-| 10 | **Tile bounds / zone maps** (expected to die) | Per-dim `[lo, hi]` boxes per locality-sorted tile; `q·d ≤ Σ max(qᵢloᵢ, qᵢhiᵢ)`. A box is looser than the spherical IVF radii that already failed. Salvage: skip tiles whose filter bitmap is empty, but first check whether the filtered path already visits only candidate tiles. | Kill: 15-line numpy box-bound test. | ⏳ |
+| 10 | **Tile bounds / zone maps** | — | **Killed** (see the step 10 kill test): 0% of tiles skippable even with an oracle τ; the empty-bitmap skip is already implicit. Moved to Parked. | ✗ |
 
 ## v0.5 — Hybrid retrieval without NLP
 
@@ -68,6 +68,7 @@ Step 12: Sparse Vectors — Right Boundary, Wrong Storage SketchTaking (u32 dim,
 
 ## Parked
 
+**Tile bounding boxes (old step 10)**: on normalized 768–1536d embeddings even 16-doc tiles of k-means-sorted docs have box bounds ≥ 1.18 > any cosine, so no τ can skip them. A filtered scan already visits only candidate positions, so "skip empty-bitmap tiles" has nothing to add.
 **Arm SME2 / Intel AMX-INT8 kernels** for step 7: nightly-only Rust intrinsics and no CI hardware; revisit when they stabilize.
 **Hadamard / randomized rotations before INT4** — killed by measurement (see the step-9 kill test in the progress log): block-32 scales already contain the outliers, embedding outliers are mild (max/rms 5–10), and a rotation preserves ‖r‖. Revisit only for an LLM KV-cache / activation product where 100× channel outliers are real (a zero-axiom `H·Hᵀ = n·I` proof would carry over).
 GPU / Metal (batched queries cover ≤2M); HNSW / approximate fallbacks (conflict with exactness);
@@ -263,4 +264,24 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
 - **Delivered:** the survivors' exact INT16 rows are read in ascending slot order, for both the boundary and the ordered sure-winner rescoring, in `engine.rs` (Cosine) and `store.rs` (Dot / L2). The ranking is by (score, slot), so results are bit-identical; all 122 Rust tests pass unchanged.
 - **Deferred:** `madvise(WILLNEED)` and `MADV_HUGEPAGE` need a cold-cache benchmark on macOS (`sudo purge`) and Linux (`echo 3 > /proc/sys/vm/drop_caches`), which the maintainer runs. I didn't benchmark the sort itself: on a warm page cache it is noise, since about 26 reads per query fit in a single small sort.
 - **Next:** step 9 kill test, modes A and B.
+
+### Step 9 kill test (modes A / B) — A ✗, B ✓ (Dec 2026)
+- **Executor:** me; numpy only (`bench/kill_lowrank_projection.py`). Same setup as the rank-1 test: INT16 unit codes, block-32 asymmetric codes, certified radii, k = 10, 100 queries, and an uncentered PCA basis fitted on a 20k sample.
+- **Mode A (prefix-only, INT8 prefix, tail bounded by `‖e_q‖·‖e_d‖`) dies.** Survivors at k = 64 / 128 / 256: arxiv 92,859 / 47,189 / 2,587 (energy 0.88 / 0.93 / 0.97); dbpedia 100,000 / 100,000 / 95,246; scifact 5,183 / 4,829 / 629. Plain INT8 has 28 / 13 / 18. The certified tail term swamps the prefix, so the earlier "96% pruned at 128/768" does not survive exact bounds.
+- **Mode B (exact `Bd` plus quantized full-dimension residual) passes, and rank k beats rank 1.** INT4 survivors (B/doc):
+
+| INT4 | plain | mean (k = 1) | k = 8 | k = 16 |
+|---|---|---|---|---|
+| arxiv 768d | 50,213 (480) | 632 (484) | 253 (512) | **178 (544)** |
+| dbpedia 1536d | 895 (960) | 578 (964) | 366 (992) | **286 (1024)** |
+| scifact 384d | 4,118 (240) | 265 (244) | 148 (272) | **113 (304)** |
+
+  - INT8 + residual only goes from 28 → 12 (arxiv), which is not worth a format change on its own.
+  - The top eigenvector at k = 1 matches the mean (628 vs 632), confirming centering is the rank-1 case.
+- **Engine gate (next):** k = 16 INT4 at 544 B/doc against INT8 at 864 B/doc (−37% RAM) plus about 180 exact INT16 reads per query (≈ 140 KB from the mmap at 768d) instead of about 26. That needs an INT4 kernel prototype measured on arxiv: latency and QPS, warm and cold cache. An integer `B` (rounded PCA) is still exact but slightly looser; measure that in the prototype too.
+
+### Step 10 kill test — ✗ (Dec 2026)
+- **Executor:** me (`bench/kill_tile_boxes.py`). Docs are sorted by nearest of 256 / 4096 k-means centroids (5 Lloyd steps) and cut into 16- and 256-doc tiles; per-dimension `[lo, hi]` boxes; an oracle τ = the true 10th score.
+- **Result:** 0.00% of tiles skippable on arxiv and on dbpedia in every configuration. Sanity check on arxiv: median τ is 0.846, the median tile true maximum 0.759, and the median box bound 1.379, with the *minimum* box bound at 1.18, above any cosine. The bound is valid but useless in 768d.
+- **Bitmap-skip salvage:** not needed. Filtered search already scores only candidate positions (`score_candidates_into` over the slot list).
 
