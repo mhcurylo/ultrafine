@@ -23,7 +23,6 @@ impl Lcg {
 
 struct Tiles {
     n_blocks: usize,
-    n_tiles: usize,
     codes: Vec<i8>,
     zps: Vec<i16>,
     steps: Vec<u16>,
@@ -35,7 +34,6 @@ fn tiles(rng: &mut Lcg, n_tiles: usize, n_blocks: usize) -> Tiles {
     let n = n_tiles * TILE_DOCS;
     Tiles {
         n_blocks,
-        n_tiles,
         codes: (0..n_tiles * n_blocks * TILE_BLOCK_BYTES)
             .map(|_| rng.range(-128, 127) as i8)
             .collect(),

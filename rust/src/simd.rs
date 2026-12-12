@@ -3408,11 +3408,11 @@ unsafe fn score_tiles_batch_neon_dotprod(
             let lane0 = sub * SUBTILE_DOCS;
             let lanes = (take - lane0).min(SUBTILE_DOCS);
             for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
-                for l in 0..lanes {
+                for (l, &v) in vals[qi].iter().enumerate().take(lanes) {
                     let doc_idx = tile * TILE_DOCS + lane0 + l;
                     let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
                         + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
-                    *o.get_unchecked_mut(out_off + lane0 + l) = (vals[qi][l], err);
+                    *o.get_unchecked_mut(out_off + lane0 + l) = (v, err);
                 }
             }
         }
