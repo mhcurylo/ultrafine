@@ -84,6 +84,13 @@ mixed_exception!(
     "Store directory is locked by another writer; also a `BlockingIOError`."
 );
 mixed_exception!(
+    CLOSED_ERROR_TY,
+    store_closed_error,
+    "StoreClosedError",
+    "ValueError",
+    "Mutation attempted on a closed store; also a `ValueError`."
+);
+mixed_exception!(
     CORRUPT_ERROR_TY,
     corrupt_index_error,
     "CorruptIndexError",
@@ -167,6 +174,7 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         | E::CollectionError(_) => value_err(msg),
         E::OutOfBoundsId { .. } => raise(ultrafine_index_error, msg),
         E::StoreLocked { .. } => raise(store_locked_error, msg),
+        E::StoreClosed { .. } => raise(store_closed_error, msg),
         E::CorruptIndex(_) | E::CorruptWal(_) => raise(corrupt_index_error, msg),
         E::Internal(_) => PyErr::new::<exc::UltrafineError, _>(msg),
         E::Io(e) => match e.raw_os_error() {
@@ -1235,6 +1243,11 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
+    #[getter]
+    fn closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
     }
@@ -1305,6 +1318,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("UltrafineValueError", ultrafine_value_error(py)?)?;
     m.add("UltrafineIndexError", ultrafine_index_error(py)?)?;
     m.add("StoreLockedError", store_locked_error(py)?)?;
+    m.add("StoreClosedError", store_closed_error(py)?)?;
     m.add("CorruptIndexError", corrupt_index_error(py)?)?;
     m.add_class::<PyVerifiedIndex>()?;
     m.add_class::<PyVerifiedStore>()?;

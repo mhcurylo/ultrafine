@@ -46,6 +46,9 @@ pub enum UltrafineError {
     #[error("store directory '{path}' is already locked by another writer")]
     StoreLocked { path: String },
 
+    #[error("store '{name}' is closed")]
+    StoreClosed { name: String },
+
     #[error("corrupt WAL: {0}")]
     CorruptWal(String),
 

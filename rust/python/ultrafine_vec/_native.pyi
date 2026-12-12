@@ -25,6 +25,9 @@ class UltrafineIndexError(UltrafineError, builtins.IndexError):
 class StoreLockedError(UltrafineError, builtins.BlockingIOError):
     """The store directory is locked by another writer."""
 
+class StoreClosedError(UltrafineError, builtins.ValueError):
+    """A mutation was attempted on a closed store."""
+
 class CorruptIndexError(UltrafineError, builtins.OSError):
     """Index or WAL data on disk is corrupt or unsupported (not merely missing)."""
 
@@ -337,6 +340,9 @@ class VerifiedStore:
     def close(self) -> None:
         """Flush and release the store."""
     def __enter__(self) -> VerifiedStore: ...
+    @property
+    def closed(self) -> bool:
+        """True once ``close()`` (or leaving a ``with`` block) has completed."""
     def __exit__(
         self,
         _exc_type: type[BaseException] | None = None,

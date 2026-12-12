@@ -14,6 +14,7 @@ from ultrafine_vec import (
     S_REF,
     CorruptIndexError,
     SearchCertificate,
+    StoreClosedError,
     StoreLockedError,
     UltrafineError,
     UltrafineIndexError,
@@ -430,3 +431,27 @@ def test_exception_hierarchy(tmp_path: Path) -> None:
     with pytest.raises(OSError) as missing:
         VerifiedIndex.load(str(tmp_path / "missing_dir"), mmap=True)
     assert not isinstance(missing.value, UltrafineError)
+
+
+def test_verified_store_closed_state_and_exception(tmp_path):
+    store_dir = tmp_path / "closed_store"
+    vec = np.ones((1, 8), dtype=np.float32)
+    with VerifiedStore.open_or_create(
+        "py_closed", str(store_dir), dim=8, metric="cosine", auto_persist=True
+    ) as store:
+        store.upsert(vec, ids=["a"])
+        assert store.closed is False
+    assert store.closed is True
+    store.close()  # idempotent
+    assert len(store) == 1
+
+    with pytest.raises(StoreClosedError, match="closed") as closed:
+        store.upsert(vec, ids=["b"])
+    assert isinstance(closed.value, ValueError)
+    assert isinstance(closed.value, UltrafineError)
+    assert issubclass(StoreClosedError, (UltrafineError, ValueError))
+    with pytest.raises(StoreClosedError):
+        store.checkpoint()
+
+    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as reloaded:
+        assert len(reloaded) == 1

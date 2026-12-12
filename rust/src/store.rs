@@ -248,6 +248,7 @@ struct StoreInner {
     last_seq: u64,
     wal: Option<WalWriter>,
     dir_lock: Option<DirLock>,
+    closed: bool,
 }
 
 struct RankedHit {
@@ -312,6 +313,17 @@ fn temp_state_path(target: &Path) -> PathBuf {
 }
 
 impl StoreInner {
+    /// Single choke point for every mutation: rejects writes once the store is closed.
+    /// (A future read-only mode should also be checked here.)
+    fn ensure_writable(&self) -> Result<()> {
+        if self.closed {
+            return Err(UltrafineError::StoreClosed {
+                name: self.name.clone(),
+            });
+        }
+        Ok(())
+    }
+
     fn ensure_dim_and_index(&mut self, dim: usize) -> Result<()> {
         if self.dim.is_some() {
             return Ok(());
@@ -477,6 +489,7 @@ impl StoreInner {
     }
 
     fn checkpoint_inner(&mut self) -> Result<()> {
+        self.ensure_writable()?;
         let Some(dir) = self.persist_dir.clone() else {
             return Ok(());
         };
@@ -484,6 +497,7 @@ impl StoreInner {
     }
 
     fn record_wal_ops(&mut self, ops: &[WalOp]) -> Result<()> {
+        self.ensure_writable()?;
         if !self.auto_persist || self.persist_dir.is_none() {
             return Ok(());
         }
@@ -1380,6 +1394,7 @@ impl VerifiedStore {
             last_seq: 0,
             wal: None,
             dir_lock,
+            closed: false,
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
@@ -1523,6 +1538,7 @@ impl VerifiedStore {
                 last_seq: manifest.last_seq,
                 wal: None,
                 dir_lock: Some(dir_lock),
+                closed: false,
             };
             for op in replay.ops {
                 inner.apply_wal_op(op)?;
@@ -1568,6 +1584,7 @@ impl VerifiedStore {
                     last_seq: 0,
                     wal: None,
                     dir_lock: Some(dir_lock),
+                    closed: false,
                 }),
                 telemetry: SearchTelemetry::default(),
             })
@@ -1577,27 +1594,45 @@ impl VerifiedStore {
     /// Checkpoint current state atomically into a new generation directory and reset the WAL.
     pub fn checkpoint(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         guard.checkpoint_inner()
     }
 
     /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
     pub fn flush(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        if guard.closed {
+            return Ok(());
+        }
         if let Some(ref mut wal) = guard.wal {
             wal.flush()?;
         }
         Ok(())
     }
 
-    /// Flush WAL and deterministically release the exclusive directory lock.
+    /// Flush WAL, deterministically release the exclusive directory lock, and mark the store
+    /// closed. Idempotent. If the final flush fails the error is returned and the store stays
+    /// open so the caller can retry. After close, mutations fail with
+    /// [`UltrafineError::StoreClosed`]; reads, `snapshot()` and `save()` to another directory
+    /// keep working.
     pub fn close(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        if guard.closed {
+            return Ok(());
+        }
         if let Some(ref mut wal) = guard.wal {
             wal.flush()?;
         }
         guard.wal = None;
         guard.dir_lock = None;
+        guard.closed = true;
         Ok(())
+    }
+
+    /// Whether [`close`](Self::close) has completed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.inner.read().expect("store lock poisoned").closed
     }
 
     /// Save a crash-safe checkpointed snapshot to `dir` (reusing `checkpoint()` if `dir` is the
@@ -1640,10 +1675,11 @@ impl VerifiedStore {
     /// Idempotent upsert (`f32` vectors): creates new records (auto-UUID if `id` is `None`) and
     /// overwrites existing IDs.
     pub fn upsert(&self, records: Vec<UpsertRecord>) -> Result<Vec<String>> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         if records.is_empty() {
             return Ok(Vec::new());
         }
-        let mut guard = self.inner.write().expect("store lock poisoned");
         let first_dim = guard.dim.unwrap_or(records[0].vector.len());
         let padded_dim = padded_dim_for(first_dim)?;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
@@ -1687,10 +1723,11 @@ impl VerifiedStore {
 
     /// Idempotent upsert (`f64` vectors).
     pub fn upsert_f64(&self, records: Vec<UpsertRecordF64>) -> Result<Vec<String>> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         if records.is_empty() {
             return Ok(Vec::new());
         }
-        let mut guard = self.inner.write().expect("store lock poisoned");
         let first_dim = guard.dim.unwrap_or(records[0].vector.len());
         let padded_dim = padded_dim_for(first_dim)?;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
@@ -1736,6 +1773,7 @@ impl VerifiedStore {
     /// Never creates or resurrects a record.
     pub fn update(&self, id: &str, vector: Option<&[f32]>, payload: Option<Value>) -> Result<bool> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let Some(&slot) = guard.id_to_slot.get(id) else {
             return Ok(false);
         };
@@ -1795,6 +1833,7 @@ impl VerifiedStore {
             ));
         }
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let Some(&slot) = guard.id_to_slot.get(id) else {
             return Ok(false);
         };
@@ -1827,6 +1866,7 @@ impl VerifiedStore {
             ));
         }
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         guard.meta_index.create_empty_field(field.to_string(), kind);
         let live_slots = guard.meta_index.live_slots_vec();
         for slot in live_slots {
@@ -1842,6 +1882,7 @@ impl VerifiedStore {
     /// Drop an opt-in metadata index by field name, returning `true` if it existed.
     pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let removed = guard.meta_index.drop_field(field);
         if removed && guard.auto_persist && guard.persist_dir.is_some() {
             guard.checkpoint_inner()?;
@@ -1862,6 +1903,7 @@ impl VerifiedStore {
     /// Delete records by external ID (silent on missing IDs). Returns count deleted.
     pub fn delete(&self, ids: &[String]) -> Result<usize> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
         let mut wal_ops = Vec::new();
         let mut deleted = 0usize;
@@ -1884,6 +1926,7 @@ impl VerifiedStore {
     /// Cascade delete all slots sharing `doc_id`. Returns count deleted.
     pub fn delete_by_doc_id(&self, doc_id: &str) -> Result<usize> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let Some(slots) = guard.doc_id_to_slots.get(doc_id).cloned() else {
             return Ok(0);
         };
@@ -1911,6 +1954,7 @@ impl VerifiedStore {
     /// Delete all live records matching `filter`. Returns count deleted.
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let matching = guard.eval_filter_bitmap(filter, None)?;
         let count = matching.len() as usize;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
@@ -2029,6 +2073,7 @@ impl VerifiedStore {
     /// Remove all records from the store (retaining configured `dim`, `metric`, and payload indexes).
     pub fn clear(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let dim = guard.dim;
         guard.index = None;
         guard.slot_to_id.clear();
@@ -2052,6 +2097,7 @@ impl VerifiedStore {
     /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
     pub fn compact(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         guard.compact_inner()
     }
 
