@@ -3,8 +3,7 @@
 use ultrafine_vec::engine::ceilsqrt_u64;
 use ultrafine_vec::simd::{
     dot_i16_i16, dot_i16_i16_scalar, dot_i16_i16_with_tier, dot_i16_le_bytes,
-    dot_i16_le_bytes_with_tier, dot_i16_u8_32, dot_i16_u8_32_scalar, dot_i16_u8_32_with_tier,
-    score_doc_blocks, score_doc_blocks_scalar, score_doc_blocks_with_tier, score_doc_in_tile_i16,
+    dot_i16_le_bytes_with_tier, score_doc_blocks_scalar, score_doc_in_tile_i16,
     score_doc_in_tile_i16_scalar, score_doc_in_tile_i16_with_tier, score_doc_in_tile_sdot,
     score_doc_in_tile_sdot_scalar, score_doc_in_tile_sdot_with_tier,
     score_filtered_tracked_with_tier, score_subtile4_sdot, score_subtile4_sdot_scalar,
@@ -12,58 +11,6 @@ use ultrafine_vec::simd::{
     score_tile_sdot_with_tier, score_tiles_tracked_with_tier, SimdTier, QUADS_PER_BLOCK,
     SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, TILE_BLOCK_BYTES, TILE_DOCS,
 };
-
-#[test]
-fn test_dot_i16_u8_32_extreme_and_random() {
-    let tiers = SimdTier::supported();
-    eprintln!("simd parity tiers: {tiers:?}");
-    let q_max = [32767i16; 32];
-    let q_min = [-32767i16; 32];
-    let q_zero = [0i16; 32];
-    let dq_max = [255u8; 32];
-    let dq_zero = [0u8; 32];
-
-    assert_eq!(
-        dot_i16_u8_32(&q_max, &dq_max),
-        dot_i16_u8_32_scalar(&q_max, &dq_max)
-    );
-    assert_eq!(
-        dot_i16_u8_32(&q_min, &dq_max),
-        dot_i16_u8_32_scalar(&q_min, &dq_max)
-    );
-    assert_eq!(dot_i16_u8_32(&q_zero, &dq_max), 0);
-    assert_eq!(dot_i16_u8_32(&q_max, &dq_zero), 0);
-    assert_eq!(dot_i16_u8_32(&q_max, &dq_max), 32 * 32767 * 255);
-    assert_eq!(dot_i16_u8_32(&q_min, &dq_max), -32 * 32767 * 255);
-
-    let mut state: u64 = 0x1234_5678_9abc_def0;
-    for _ in 0..300 {
-        let mut q = [0i16; 32];
-        let mut dq = [0u8; 32];
-        for j in 0..32 {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            q[j] = ((state >> 32) as i16).clamp(-32767, 32767);
-            dq[j] = ((state >> 24) & 0xff) as u8;
-        }
-        let want = dot_i16_u8_32_scalar(&q, &dq);
-        assert_eq!(dot_i16_u8_32(&q, &dq), want);
-        for &t in &tiers {
-            assert_eq!(dot_i16_u8_32_with_tier(t, &q, &dq), want, "{t:?}");
-        }
-    }
-    for &t in &tiers {
-        assert_eq!(
-            dot_i16_u8_32_with_tier(t, &q_max, &dq_max),
-            32 * 32767 * 255
-        );
-        assert_eq!(
-            dot_i16_u8_32_with_tier(t, &q_min, &dq_max),
-            -32 * 32767 * 255
-        );
-    }
-}
 
 #[test]
 fn test_dot_i16_i16_extreme_and_tails() {
@@ -408,23 +355,7 @@ fn test_vertical_tile_sdot_and_i16_parity() {
                     expected_i16,
                     "{tier:?}"
                 );
-                assert_eq!(
-                    score_doc_blocks_with_tier(
-                        tier,
-                        &q_i16,
-                        &row_codes,
-                        &row_zps,
-                        &row_steps,
-                        &q_sums_i16
-                    ),
-                    expected_i16,
-                    "{tier:?}"
-                );
             }
-            assert_eq!(
-                score_doc_blocks(&q_i16, &row_codes, &row_zps, &row_steps, &q_sums_i16),
-                expected_i16
-            );
         }
 
         // Empty-batch early returns

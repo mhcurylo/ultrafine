@@ -1,8 +1,8 @@
 //! Property-based invariant tests (`proptest`) for `ultrafine-vec`.
 //!
 //! Verifies four core mathematical & engineering invariants:
-//! 1. SIMD vs scalar bit-for-bit parity (`dot_i16_u8_32`, `dot_i16_i16`, `dot_i16_le_bytes`,
-//!    `score_doc_blocks`) across arbitrary dims (esp. non-multiples of 32) & extreme values.
+//! 1. SIMD vs scalar bit-for-bit parity (`dot_i16_i16`, `dot_i16_le_bytes`, tile kernels)
+//!    across arbitrary dims (esp. non-multiples of 32) & extreme values.
 //! 2. Cauchy–Schwarz bound soundness: `|exact_i16_dot - approx_i8_dot| <= err_bound`
 //!    (runtime bridge to Lean 4's `trackedDotL2_sound`).
 //! 3. Top-k & filtered exactness vs brute-force `INT16`-ref (`k > N`, empty filters, ties).
@@ -15,8 +15,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::simd::{
-    dot_i16_i16, dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar, dot_i16_u8_32,
-    dot_i16_u8_32_scalar, score_doc_blocks, score_doc_blocks_scalar, score_docs_tracked_with_tier,
+    dot_i16_i16, dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar,
     score_filtered_tracked_with_tier, score_tiles_tracked_with_tier, SimdTier, QUADS_PER_BLOCK,
     SUBTILE_BLOCK_BYTES, TILE_BLOCK_BYTES, TILE_DOCS,
 };
@@ -39,14 +38,6 @@ fn ref_i16_strategy() -> impl Strategy<Value = i16> {
         1 => Just(-32767i16),
         1 => Just(32767i16),
         1 => Just(0i16),
-    ]
-}
-
-fn u8_edge_strategy() -> impl Strategy<Value = u8> {
-    prop_oneof![
-        5 => any::<u8>(),
-        1 => Just(0u8),
-        1 => Just(255u8),
     ]
 }
 
@@ -87,27 +78,6 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
-    fn prop_dot_i16_u8_32_simd_parity(
-        q in proptest::collection::vec(extreme_i16_strategy(), 32),
-        dq in proptest::collection::vec(u8_edge_strategy(), 32),
-        spike_pos in 0usize..32,
-        spike_q in extreme_i16_strategy(),
-        spike_d in u8_edge_strategy(),
-    ) {
-        prop_assert_eq!(dot_i16_u8_32(&q, &dq), dot_i16_u8_32_scalar(&q, &dq));
-
-        // Single-spike outlier against zero background
-        let mut q_spike = [0i16; 32];
-        let mut dq_spike = [0u8; 32];
-        q_spike[spike_pos] = spike_q;
-        dq_spike[spike_pos] = spike_d;
-        prop_assert_eq!(
-            dot_i16_u8_32(&q_spike, &dq_spike),
-            dot_i16_u8_32_scalar(&q_spike, &dq_spike)
-        );
-    }
-
-    #[test]
     fn prop_dot_i16_i16_and_le_bytes_parity(
         len in vec_len_strategy(),
         a_base in proptest::collection::vec(extreme_i16_strategy(), 400),
@@ -134,95 +104,6 @@ proptest! {
         }
         prop_assert_eq!(dot_i16_le_bytes_scalar(&a, &le_bytes), scalar);
         prop_assert_eq!(dot_i16_le_bytes(&a, &le_bytes), scalar);
-    }
-
-    #[test]
-    fn prop_score_doc_blocks_simd_parity(
-        n_blocks in 1usize..=16,
-        q_seed in proptest::collection::vec(ref_i16_strategy(), 512),
-        c_seed in proptest::collection::vec(u8_edge_strategy(), 512),
-        z_seed in proptest::collection::vec(ref_i16_strategy(), 16),
-        s_seed in proptest::collection::vec(
-            prop_oneof![
-                5 => 1u16..=512,
-                1 => Just(0u16),
-                1 => Just(u16::MAX),
-            ],
-            16,
-        ),
-    ) {
-        let padded_dim = n_blocks * 32;
-        let q = &q_seed[..padded_dim];
-        let codes = &c_seed[..padded_dim];
-        let zps = &z_seed[..n_blocks];
-        let steps = &s_seed[..n_blocks];
-        let q_sums: Vec<i32> = (0..n_blocks)
-            .map(|b| q[b * 32..(b + 1) * 32].iter().map(|&x| x as i32).sum())
-            .collect();
-
-        let expected = score_doc_blocks_scalar(q, codes, zps, steps, &q_sums);
-        prop_assert_eq!(score_doc_blocks(q, codes, zps, steps, &q_sums), expected);
-
-        let r_l2 = [7u32];
-        let q_l2 = 11u64;
-        let mut out_simd = [(0i64, 0u64)];
-        let mut out_scalar = [(0i64, 0u64)];
-        let id_fn = |pos: usize| pos;
-        score_docs_tracked_with_tier(
-            SimdTier::detect(),
-            0,
-            1,
-            padded_dim,
-            n_blocks,
-            codes,
-            zps,
-            steps,
-            &r_l2,
-            q,
-            &q_sums,
-            q_l2,
-            &id_fn,
-            &mut out_simd,
-        );
-        #[cfg(target_arch = "x86_64")]
-        if std::is_x86_feature_detected!("avx2") {
-            let mut out_avx2 = [(0i64, 0u64)];
-            score_docs_tracked_with_tier(
-                SimdTier::try_new(ultrafine_vec::simd::TierKind::Avx2).unwrap(),
-                0,
-                1,
-                padded_dim,
-                n_blocks,
-                codes,
-                zps,
-                steps,
-                &r_l2,
-                q,
-                &q_sums,
-                q_l2,
-                &id_fn,
-                &mut out_avx2,
-            );
-            prop_assert_eq!(out_avx2, [(expected, 77u64)]);
-        }
-        score_docs_tracked_with_tier(
-            SimdTier::scalar(),
-            0,
-            1,
-            padded_dim,
-            n_blocks,
-            codes,
-            zps,
-            steps,
-            &r_l2,
-            q,
-            &q_sums,
-            q_l2,
-            &id_fn,
-            &mut out_scalar,
-        );
-        prop_assert_eq!(out_simd, [(expected, 77u64)]);
-        prop_assert_eq!(out_scalar, [(expected, 77u64)]);
     }
 
     #[test]

@@ -11,8 +11,8 @@ use divan::{black_box, Bencher};
 use tempfile::TempDir;
 use ultrafine_vec::engine::{certify_topk_scores, partition_with_thresholds, VerifiedIndex};
 use ultrafine_vec::simd::{
-    dot_i16_i16, dot_i16_i16_scalar, dot_i16_u8_32, dot_i16_u8_32_scalar, score_doc_blocks,
-    score_doc_blocks_scalar, score_tile_sdot, score_tile_sdot_scalar, TILE_BLOCK_BYTES, TILE_DOCS,
+    dot_i16_i16, dot_i16_i16_scalar, score_tile_sdot, score_tile_sdot_scalar, TILE_BLOCK_BYTES,
+    TILE_DOCS,
 };
 
 fn main() {
@@ -67,62 +67,6 @@ fn gen_u8(len: usize, seed: u64) -> Vec<u8> {
 #[divan::bench_group(name = "1_simd_kernels")]
 mod simd_kernels {
     use super::*;
-
-    #[divan::bench]
-    fn dot_i16_u8_32_simd(bencher: Bencher) {
-        let q = gen_i16(32, 0x1111);
-        let dq = gen_u8(32, 0x2222);
-        bencher.bench_local(|| dot_i16_u8_32(black_box(&q), black_box(&dq)));
-    }
-
-    #[divan::bench]
-    fn dot_i16_u8_32_ref_scalar(bencher: Bencher) {
-        let q = gen_i16(32, 0x1111);
-        let dq = gen_u8(32, 0x2222);
-        bencher.bench_local(|| dot_i16_u8_32_scalar(black_box(&q), black_box(&dq)));
-    }
-
-    #[divan::bench(args = [384, 768, 1536])]
-    fn score_doc_blocks_simd(bencher: Bencher, dim: usize) {
-        let n_blocks = dim / 32;
-        let q = gen_i16(dim, 0x3333);
-        let codes = gen_u8(dim, 0x4444);
-        let zps = gen_i16(n_blocks, 0x5555);
-        let steps = vec![257u16; n_blocks];
-        let q_sums: Vec<i32> = (0..n_blocks)
-            .map(|b| q[b * 32..(b + 1) * 32].iter().map(|&x| x as i32).sum())
-            .collect();
-        bencher.bench_local(|| {
-            score_doc_blocks(
-                black_box(&q),
-                black_box(&codes),
-                black_box(&zps),
-                black_box(&steps),
-                black_box(&q_sums),
-            )
-        });
-    }
-
-    #[divan::bench(args = [384, 768, 1536])]
-    fn score_doc_blocks_ref_scalar(bencher: Bencher, dim: usize) {
-        let n_blocks = dim / 32;
-        let q = gen_i16(dim, 0x3333);
-        let codes = gen_u8(dim, 0x4444);
-        let zps = gen_i16(n_blocks, 0x5555);
-        let steps = vec![257u16; n_blocks];
-        let q_sums: Vec<i32> = (0..n_blocks)
-            .map(|b| q[b * 32..(b + 1) * 32].iter().map(|&x| x as i32).sum())
-            .collect();
-        bencher.bench_local(|| {
-            score_doc_blocks_scalar(
-                black_box(&q),
-                black_box(&codes),
-                black_box(&zps),
-                black_box(&steps),
-                black_box(&q_sums),
-            )
-        });
-    }
 
     #[divan::bench(args = [384, 768, 1536])]
     fn dot_i16_i16_simd(bencher: Bencher, dim: usize) {

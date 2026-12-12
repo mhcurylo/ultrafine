@@ -6,113 +6,6 @@
 use super::*;
 
 #[target_feature(enable = "avx512f,avx512bw")]
-#[inline]
-pub(super) unsafe fn dot_i16_u8_32_avx512(q: *const i16, dq: *const u8) -> i32 {
-    use core::arch::x86_64::*;
-
-    let d_u8 = _mm256_loadu_si256(dq as *const __m256i);
-    let d_i16 = _mm512_cvtepu8_epi16(d_u8);
-    let q_i16 = _mm512_loadu_si512(q as *const __m512i);
-    let prod = _mm512_madd_epi16(q_i16, d_i16);
-    _mm512_reduce_add_epi32(prod)
-}
-
-#[target_feature(enable = "avx512f,avx512bw")]
-#[inline]
-pub(super) unsafe fn score_doc_blocks_avx512(
-    q_padded: &[i16],
-    codes: &[u8],
-    zps: &[i16],
-    steps: &[u16],
-    q_sums: &[i32],
-) -> i64 {
-    use core::arch::x86_64::*;
-
-    let n_blocks = zps.len();
-    let qp = q_padded.as_ptr();
-    let cp = codes.as_ptr();
-    let zp = zps.as_ptr();
-    let sp = steps.as_ptr();
-    let qsp = q_sums.as_ptr();
-
-    let mut acc = _mm256_setzero_si256();
-    let mut b = 0usize;
-    while b + 4 <= n_blocks {
-        let off = b * 32;
-        let p0 = _mm512_madd_epi16(
-            _mm512_loadu_si512(qp.add(off) as *const __m512i),
-            _mm512_cvtepu8_epi16(_mm256_loadu_si256(cp.add(off) as *const __m256i)),
-        );
-        let p1 = _mm512_madd_epi16(
-            _mm512_loadu_si512(qp.add(off + 32) as *const __m512i),
-            _mm512_cvtepu8_epi16(_mm256_loadu_si256(cp.add(off + 32) as *const __m256i)),
-        );
-        let p2 = _mm512_madd_epi16(
-            _mm512_loadu_si512(qp.add(off + 64) as *const __m512i),
-            _mm512_cvtepu8_epi16(_mm256_loadu_si256(cp.add(off + 64) as *const __m256i)),
-        );
-        let p3 = _mm512_madd_epi16(
-            _mm512_loadu_si512(qp.add(off + 96) as *const __m512i),
-            _mm512_cvtepu8_epi16(_mm256_loadu_si256(cp.add(off + 96) as *const __m256i)),
-        );
-
-        let s0 = _mm256_add_epi32(_mm512_castsi512_si256(p0), _mm512_extracti64x4_epi64(p0, 1));
-        let s1 = _mm256_add_epi32(_mm512_castsi512_si256(p1), _mm512_extracti64x4_epi64(p1, 1));
-        let s2 = _mm256_add_epi32(_mm512_castsi512_si256(p2), _mm512_extracti64x4_epi64(p2, 1));
-        let s3 = _mm256_add_epi32(_mm512_castsi512_si256(p3), _mm512_extracti64x4_epi64(p3, 1));
-
-        acc = reduce4_and_madd_avx2([s0, s1, s2, s3], zp.add(b), sp.add(b), qsp.add(b), acc);
-        b += 4;
-    }
-
-    let mut lanes = [0i64; 4];
-    _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc);
-    let mut val = lanes[0] + lanes[1] + lanes[2] + lanes[3];
-
-    while b < n_blocks {
-        let off = b * 32;
-        let dot_b = dot_i16_u8_32_avx512(qp.add(off), cp.add(off));
-        val += (zps[b] as i64) * (q_sums[b] as i64) + (steps[b] as i64) * (dot_b as i64);
-        b += 1;
-    }
-    val
-}
-
-#[target_feature(enable = "avx512f,avx512bw")]
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn score_docs_tracked_avx512<F>(
-    base: usize,
-    count: usize,
-    padded_dim: usize,
-    n_blocks: usize,
-    codes: &[u8],
-    zps: &[i16],
-    steps: &[u16],
-    r_l2: &[u32],
-    q_padded: &[i16],
-    q_sums: &[i32],
-    q_l2: u64,
-    doc_at: &F,
-    out: &mut [(i64, u64)],
-) where
-    F: Fn(usize) -> usize,
-{
-    for (j, slot) in out[..count].iter_mut().enumerate() {
-        let doc_idx = doc_at(base + j);
-        let code_base = doc_idx * padded_dim;
-        let blk_base = doc_idx * n_blocks;
-        let v = score_doc_blocks_avx512(
-            q_padded,
-            &codes[code_base..code_base + padded_dim],
-            &zps[blk_base..blk_base + n_blocks],
-            &steps[blk_base..blk_base + n_blocks],
-            q_sums,
-        );
-        *slot = (v, q_l2 * (r_l2[doc_idx] as u64));
-    }
-}
-
-#[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_i16_avx512(a: &[i16], b: &[i16]) -> i64 {
     use core::arch::x86_64::*;
 
@@ -671,63 +564,6 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
     }
 }
 
-/// Runs [`score_doc_blocks_avx512`] when `tier` is Avx512Vnni or Avx512; `None` otherwise (the caller falls through
-/// to its AVX2 / scalar arms, so on CPUs without AVX-512 every line of the caller still runs).
-#[inline]
-pub(super) fn try_score_doc_blocks_avx512(
-    tier: SimdTier,
-    q_padded: &[i16],
-    codes: &[u8],
-    zps: &[i16],
-    steps: &[u16],
-    q_sums: &[i32],
-) -> Option<i64> {
-    if matches!(tier.kind(), TierKind::Avx512Vnni | TierKind::Avx512) {
-        // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
-        // features this kernel enables; argument invariants are asserted by the callers.
-        Some(unsafe { score_doc_blocks_avx512(q_padded, codes, zps, steps, q_sums) })
-    } else {
-        None
-    }
-}
-
-/// Runs [`score_docs_tracked_avx512`] when `tier` is Avx512Vnni or Avx512; `false` otherwise (the caller falls through
-/// to its AVX2 / scalar arms, so on CPUs without AVX-512 every line of the caller still runs).
-#[inline]
-pub(super) fn try_score_docs_tracked_avx512<F>(
-    tier: SimdTier,
-    base: usize,
-    count: usize,
-    padded_dim: usize,
-    n_blocks: usize,
-    codes: &[u8],
-    zps: &[i16],
-    steps: &[u16],
-    r_l2: &[u32],
-    q_padded: &[i16],
-    q_sums: &[i32],
-    q_l2: u64,
-    doc_at: &F,
-    out: &mut [(i64, u64)],
-) -> bool
-where
-    F: Fn(usize) -> usize,
-{
-    if matches!(tier.kind(), TierKind::Avx512Vnni | TierKind::Avx512) {
-        // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
-        // features this kernel enables; argument invariants are asserted by the callers.
-        unsafe {
-            score_docs_tracked_avx512(
-                base, count, padded_dim, n_blocks, codes, zps, steps, r_l2, q_padded, q_sums, q_l2,
-                doc_at, out,
-            )
-        }
-        true
-    } else {
-        false
-    }
-}
-
 /// Runs [`score_tile_sdot_avx512vnni`] when `tier` is Avx512Vnni; `false` otherwise (the caller falls through
 /// to its AVX2 / scalar arms, so on CPUs without AVX-512 every line of the caller still runs).
 #[inline]
@@ -1000,19 +836,6 @@ pub(super) fn try_new_tier(kind: TierKind) -> Option<SimdTier> {
     (kind == TierKind::Avx512 || best == TierKind::Avx512Vnni).then_some(SimdTier(kind))
 }
 
-/// [`dot_i16_u8_32_avx512`] when AVX-512F+BW is available (compile time or run time).
-#[inline]
-pub(super) fn try_dot_i16_u8_32(q: &[i16], dq: &[u8]) -> Option<i32> {
-    if cfg!(all(target_feature = "avx512f", target_feature = "avx512bw"))
-        || (std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw"))
-    {
-        // SAFETY: AVX-512F+BW verified above; the caller asserted both slices hold >= 32 values.
-        Some(unsafe { dot_i16_u8_32_avx512(q.as_ptr(), dq.as_ptr()) })
-    } else {
-        None
-    }
-}
-
 /// [`dot_i16_i16_avx512`] when AVX-512F+BW is available.
 #[inline]
 pub(super) fn try_dot_i16_i16(a: &[i16], b: &[i16]) -> Option<i64> {
@@ -1030,16 +853,6 @@ pub(super) fn try_dot_i16_le_bytes(q: &[i16], doc_le_bytes: &[u8]) -> Option<i64
     if std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw") {
         // SAFETY: AVX-512F+BW verified at run time; the caller asserted the byte length.
         Some(unsafe { dot_i16_le_bytes_avx512(q, doc_le_bytes) })
-    } else {
-        None
-    }
-}
-
-/// [`try_dot_i16_u8_32`] only when `tier` asks for AVX-512 (the CPU is still re-checked).
-#[inline]
-pub(super) fn try_dot_i16_u8_32_tier(tier: SimdTier, q: &[i16], dq: &[u8]) -> Option<i32> {
-    if matches!(tier.kind(), TierKind::Avx512Vnni | TierKind::Avx512) {
-        try_dot_i16_u8_32(q, dq)
     } else {
         None
     }
