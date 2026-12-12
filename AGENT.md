@@ -105,3 +105,14 @@ cargo xtask verify --full --local-st
 - **`rig-core` specifics:** `VectorStoreError` is 176 bytes, so `crates/rig-ultrafine/src/lib.rs` uses `#![allow(clippy::result_large_err)]`. Keep `#[cfg(feature = "real-embed")] pub use rig_fastembed;` so `--features real-embed` triggers zero `unused_dependencies` warnings.
 - **macOS `0`-byte `mmap` trap:** `Mmap::map` returns `EINVAL` on 0-byte files on macOS; `VerifiedIndex` always uses `ExactStore::Memory(Vec::new())` when `n_docs == 0`.
 - **In-place `save` / `compact`:** Never truncate an active `mmap` backing file in place. Write to temp sibling + `sync_all()` + `fs::rename`, and `drop(old_idx)` before replacing on disk during `compact()`.
+
+---
+
+## 8. Writing (comments and docs)
+
+1. A comment states what the code cannot show: an invariant, a bound, a reason, a hazard.
+2. No history. No roadmap or decision tags, no "now", "new", "previously". History lives in git and `DECISIONS.md`.
+3. No selling. No bold for emphasis, no "blazing", "robust", "seamless".
+4. Public API docs say what holds: inputs, outputs, errors, guarantees.
+5. Precise language. Name the exact quantity, type, unit and condition ("exact relative to INT16 brute force", not "exact"; "p50 over 1k queries, 4 P cores", not "fast").
+6. Shorter wins. Delete a sentence that the reader would not miss.
