@@ -51,7 +51,7 @@ def run(idx: VerifiedIndex, Q: np.ndarray, parallel: bool) -> dict[str, float]:
     rows = []
     reads = []
     for q in Q:
-        _, _, cert, t = idx.search_timed(q, k=10, ordered=True, parallel=parallel)
+        _, _, cert, t = idx.search_timed(q, k=10, parallel=parallel)
         rows.append([t[p] for p in PASSES])
         reads.append(cert.exact_reads_performed)
     a = np.asarray(rows, dtype=np.float64) / 1e3  # us

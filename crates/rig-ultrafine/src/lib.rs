@@ -147,7 +147,6 @@ impl UltrafineVectorStore {
             score_threshold: req.threshold(),
             threshold_on_raw: use_raw,
             dedup_by_doc_id: true,
-            ordered: true,
             parallel: true,
             ..Default::default()
         };

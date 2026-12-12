@@ -98,7 +98,7 @@ def evaluate_dataset(ds: str, cache_dir: Path, k: int = 10) -> dict[str, float]:
     t0 = time.perf_counter()
     for qi in range(Q_fp32.shape[0]):
         q = Q_fp32[qi]
-        got_ids, _, cert = idx.search(q, k=k, ordered=True)
+        got_ids, _, cert = idx.search(q, k=k)
         ref_ids, _ = idx.exact_brute_force(q, k=k)
         store_hits, _ = store.search(q, k=k)
 

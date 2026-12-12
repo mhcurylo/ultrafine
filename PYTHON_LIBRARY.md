@@ -93,15 +93,12 @@ from ultrafine_vec import VerifiedIndex
 # embeddings: float32 array of shape (N, dim) for any dim >= 1
 index = VerifiedIndex.from_numpy(embeddings, mmap_path="/path/to/corpus_exact.bin")
 
-# Exact Top-10 set for an LLM prompt (minimum disk reads; skips reading W_sure docs)
-indices, scores, cert = index.search(query_vec, k=10, ordered=False, parallel=True)
-
-# Exact ranked Top-10 with exact INT16-ref scores
-indices, scores, cert = index.search(query_vec, k=10, ordered=True, parallel=True)
+# Exact ranked Top-10 with exact INT16-ref scores (ties by id / slot asc)
+indices, scores, cert = index.search(query_vec, k=10, parallel=True)
 
 # Metadata-filtered certified exact search (by ID list or boolean mask)
 allowed = np.array([0, 42, 107, 999], dtype=np.int64)
-f_ids, f_scores, f_cert = index.search_filtered(query_vec, allowed, k=10, ordered=False)
+f_ids, f_scores, f_cert = index.search_filtered(query_vec, allowed, k=10)
 
 # Persist compressed index (`index.ufv` in UFV2 format) + exact fallback (`exact_i16.bin`)
 index.save("/path/to/saved_index")

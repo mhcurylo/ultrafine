@@ -241,11 +241,11 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
     for par, lbl in [(False, "1T"), (True, MT_LABEL)]:
         for pct in selectivities:
             spec = filter_specs(pct)
-            _ = st.search(Q[0], k=k, filter_json=spec["uf"], ordered=False, parallel=par)
+            _ = st.search(Q[0], k=k, filter_json=spec["uf"], parallel=par)
             lats, preds, rds = [], [], []
             for qi in range(n_q):
                 t0 = time.perf_counter()
-                hits, cert = st.search(Q[qi], k=k, filter_json=spec["uf"], ordered=False, parallel=par)
+                hits, cert = st.search(Q[qi], k=k, filter_json=spec["uf"], parallel=par)
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([int(h["id"]) for h in hits])
                 rds.append(cert.exact_reads_performed)
@@ -469,20 +469,20 @@ def _cold_worker(engine: str, path: str, query_path: str, dim: int, metric: str,
         load_ms = (time.perf_counter() - t0) * 1000.0
         rss_load = rss_mb()
         t1 = time.perf_counter()
-        _ = obj.search(Q[0], k=10, ordered=False, parallel=True)
+        _ = obj.search(Q[0], k=10, parallel=True)
         first_q_ms = (time.perf_counter() - t1) * 1000.0
         for i in range(n_queries):
-            _ = obj.search(Q[i % len(Q)], k=10, ordered=False, parallel=True)
+            _ = obj.search(Q[i % len(Q)], k=10, parallel=True)
         rss_after = rss_mb()
     elif engine == "ultrafine_index_mmap":
         obj = VerifiedIndex.load(path, mmap=True)
         load_ms = (time.perf_counter() - t0) * 1000.0
         rss_load = rss_mb()
         t1 = time.perf_counter()
-        _ = obj.search(Q[0], k=10, ordered=False, parallel=True)
+        _ = obj.search(Q[0], k=10, parallel=True)
         first_q_ms = (time.perf_counter() - t1) * 1000.0
         for i in range(n_queries):
-            _ = obj.search(Q[i % len(Q)], k=10, ordered=False, parallel=True)
+            _ = obj.search(Q[i % len(Q)], k=10, parallel=True)
         rss_after = rss_mb()
     elif engine == "faiss_mmap":
         idx = faiss.read_index(path, faiss.IO_FLAG_MMAP | faiss.IO_FLAG_READ_ONLY)
@@ -674,7 +674,7 @@ def bench_churn_compact(D_50k: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_clien
         lats = []
         for qi in range(50):
             t0 = time.perf_counter()
-            _, _ = st.search(Q[qi % len(Q)], k=10, ordered=False, parallel=True)
+            _, _ = st.search(Q[qi % len(Q)], k=10, parallel=True)
             lats.append((time.perf_counter() - t0) * 1000.0)
         info = st.info()
         s = latency_stats(lats)
@@ -690,7 +690,7 @@ def bench_churn_compact(D_50k: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_clien
             r = op_idx % 20
             if r < 10:  # 50% search
                 t0 = time.perf_counter()
-                _, _ = st.search(Q[(wave * 2000 + op_idx) % len(Q)], k=10, ordered=False, parallel=True)
+                _, _ = st.search(Q[(wave * 2000 + op_idx) % len(Q)], k=10, parallel=True)
                 op_latencies["search"].append((time.perf_counter() - t0) * 1000.0)
             elif r < 15:  # 25% upsert overwrite
                 target = str(int(rng.integers(0, n_d)))
@@ -810,8 +810,8 @@ def bench_certificate_histogram(tmp_dir: Path) -> list[dict[str, Any]]:
         n_d, dim = D.shape
         padded_dim = ((dim + 31) // 32) * 32
         uf = VerifiedIndex.from_numpy(D, mmap_path=str(tmp_dir / f"hist_{name}.bin"))
-        for ordered in (False, True):
-            _, _, certs = uf.search_batch(Q, k=10, ordered=ordered, parallel=True)
+        for ordered in (True,):
+            _, _, certs = uf.search_batch(Q, k=10, parallel=True)
             sure = np.array([c.sure_winners_count for c in certs])
             bound = np.array([c.boundary_rescore_count for c in certs])
             reads = np.array([c.exact_reads_performed for c in certs])
@@ -866,11 +866,11 @@ def bench_dims_and_mmr(D_768: np.ndarray, Q_768: np.ndarray) -> dict[str, Any]:
         t0 = time.perf_counter()
         idx = VerifiedIndex.from_numpy(D_d)
         build_ms = (time.perf_counter() - t0) * 1000.0
-        _ = idx.search(Q_d[0], k=10, ordered=False, parallel=True)
+        _ = idx.search(Q_d[0], k=10, parallel=True)
         lats = []
         for qi in range(n_q):
             t0 = time.perf_counter()
-            _ = idx.search(Q_d[qi], k=10, ordered=False, parallel=True)
+            _ = idx.search(Q_d[qi], k=10, parallel=True)
             lats.append((time.perf_counter() - t0) * 1000.0)
         st = latency_stats(lats)
         row = {
@@ -903,7 +903,7 @@ def bench_dims_and_mmr(D_768: np.ndarray, Q_768: np.ndarray) -> dict[str, Any]:
 
     # Python/NumPy post-hoc MMR (matching LangChain's maximal_marginal_relevance loop over fetch_k=40)
     def python_mmr(q: np.ndarray, k: int = 10, fetch_k: int = 40, lam: float = 0.5) -> list[str]:
-        hits, _ = st_mmr.search(q, k=fetch_k, ordered=True, parallel=True)
+        hits, _ = st_mmr.search(q, k=fetch_k, parallel=True)
         ids = [h["id"] for h in hits]
         idx_arr = np.array([int(i) for i in ids], dtype=np.int64)
         embs = D_50k[idx_arr]

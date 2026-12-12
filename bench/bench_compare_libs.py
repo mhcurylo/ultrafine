@@ -175,10 +175,10 @@ def bench_suite(
     for par, n_t in [(False, 1), (True, 10)]:
         if n_d < 8192 and par:
             continue
-        for ordered, tag in [(False, "set"), (True, "ord")]:
-            _ = uf.search(Q[0], k=k, ordered=ordered, parallel=par)
+        for ordered, tag in [(True, "ord")]:
+            _ = uf.search(Q[0], k=k, parallel=par)
             t0 = time.perf_counter()
-            all_ids, _, certs = uf.search_batch(Q, k=k, ordered=ordered, parallel=par)
+            all_ids, _, certs = uf.search_batch(Q, k=k, parallel=par)
             ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
             mean_reads = float(np.mean([c.exact_reads_performed for c in certs]))
             preds = [all_ids[i].tolist() for i in range(n_q)]

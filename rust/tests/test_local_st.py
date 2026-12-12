@@ -34,7 +34,7 @@ def test_sentence_transformers_end_to_end() -> None:
 
     # 1. VerifiedIndex exact Top-k
     idx = VerifiedIndex.from_numpy(doc_vecs)
-    ids, _, cert = idx.search(q_vec, k=2, ordered=True)
+    ids, _, cert = idx.search(q_vec, k=2)
     assert int(ids[0]) == 2 and cert.total_docs == 4
 
     # 2. VerifiedStore Cosine + L2 + filter

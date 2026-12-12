@@ -137,7 +137,6 @@ fn integer_dot_and_l2_match_brute_force() {
                     let opts = SearchOptions {
                         k,
                         filter: filter.clone(),
-                        ordered: true,
                         ..SearchOptions::default()
                     };
                     let got = store.search(&q, &opts).unwrap();
@@ -148,21 +147,6 @@ fn integer_dot_and_l2_match_brute_force() {
                     for (h, &(_, sc)) in got.hits.iter().zip(&want) {
                         assert_eq!(h.score.to_bits(), sc.to_bits(), "{metric:?} q{qi}");
                     }
-                    // Unordered: the same set (zero-read winners only change score precision).
-                    let un = store
-                        .search(
-                            &q,
-                            &SearchOptions {
-                                ordered: false,
-                                ..opts.clone()
-                            },
-                        )
-                        .unwrap();
-                    let mut a: Vec<String> = un.hits.iter().map(|h| h.id.clone()).collect();
-                    let mut b = want_ids.clone();
-                    a.sort();
-                    b.sort();
-                    assert_eq!(a, b, "{metric:?} unordered q{qi} k{k}");
                 }
             }
         }

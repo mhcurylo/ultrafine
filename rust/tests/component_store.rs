@@ -202,7 +202,6 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
                 &q,
                 &SearchOptions {
                     k: 4,
-                    ordered: true,
                     ..Default::default()
                 },
             )
@@ -214,19 +213,6 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
             assert!(res.hits.iter().all(|h| h.score > 0.0 && h.score <= 1.0));
             assert!(res.hits[0].raw_score < res.hits[1].raw_score);
         }
-
-        // Unordered zero-read path also works for Dot/L2/Cosine
-        let res_unord = store
-            .search(
-                &q,
-                &SearchOptions {
-                    k: 2,
-                    ordered: false,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(res_unord.hits.len(), 2);
 
         // Threshold filtering
         let thresh = (res.hits[0].score + res.hits[2].score) * 0.5;
@@ -663,7 +649,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
     assert_eq!(d_res.hits[0].doc_id.as_deref(), Some("p1"));
     assert_eq!(d_res.hits[1].doc_id.as_deref(), Some("p2"));
 
-    // 3. Dot & L2 near-tie boundary rescore (both ordered=true and ordered=false)
+    // 3. Dot & L2 near-tie boundary rescore
     for metric in [Metric::Dot, Metric::L2] {
         let mstore = VerifiedStore::new("tie", Some(32), metric, None, false, false).unwrap();
         let recs: Vec<UpsertRecord> = (0..16)
@@ -686,23 +672,11 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
                 &q,
                 &SearchOptions {
                     k: 4,
-                    ordered: true,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let r_unord = mstore
-            .search(
-                &q,
-                &SearchOptions {
-                    k: 4,
-                    ordered: false,
                     ..Default::default()
                 },
             )
             .unwrap();
         assert_eq!(r_ord.hits.len(), 4);
-        assert_eq!(r_unord.hits.len(), 4);
     }
 
     // 4. Parallel Dot & L2 path (>= 8192 candidates) parity with sequential
@@ -724,7 +698,6 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
                 &q,
                 &SearchOptions {
                     k: 5,
-                    ordered: true,
                     parallel: true,
                     ..Default::default()
                 },
@@ -735,7 +708,6 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
                 &q,
                 &SearchOptions {
                     k: 5,
-                    ordered: true,
                     parallel: false,
                     ..Default::default()
                 },
@@ -845,13 +817,11 @@ fn store_search_batch_matches_single_query_search() {
             SearchOptions {
                 k: 8,
                 dedup_by_doc_id: true,
-                ordered: true,
                 ..Default::default()
             },
             SearchOptions {
                 k: 20,
                 score_threshold: Some(0.1),
-                ordered: true,
                 parallel: true,
                 ..Default::default()
             },

@@ -1,6 +1,9 @@
 # RFC 16c: history-independent tie-breaking (`id asc`)
 
 Status: **implemented 2026-12-12.** As designed (§1–§3), with these notes:
+- **Historical (16d):** `ordered` and the unordered (`set`) mode were later removed everywhere
+  (`rfc-16d-with-ties.md` §4). Every search is now ranked with exact scores, so the set-mode
+  text below (§1.4, §2 `ordered = false`, §5) describes the pre-16d API only.
 - `TieOrder::tie_cmp` (`BySlot` in the engine, `ById` in the store) threads through every
   store-facing engine entry point, `search_mmr` included. The public `VerifiedIndex` API is
   unchanged.

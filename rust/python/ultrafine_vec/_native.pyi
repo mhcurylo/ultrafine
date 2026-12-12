@@ -242,7 +242,6 @@ class VerifiedIndex:
         self,
         query: NDArray[np.float32],
         k: int = 10,
-        ordered: bool = True,
         parallel: bool = True,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
         """Certified 100%-exact Top-k search for a single float32 query vector `(dim,)`."""
@@ -250,7 +249,6 @@ class VerifiedIndex:
         self,
         query: NDArray[np.float32],
         k: int = 10,
-        ordered: bool = True,
         parallel: bool = True,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate, dict[str, int]]:
         """`search` plus wall time per pass in ns: prepare / scan / refine / exact / total."""
@@ -258,7 +256,6 @@ class VerifiedIndex:
         self,
         queries: NDArray[np.float32],
         k: int = 10,
-        ordered: bool = True,
         parallel: bool = True,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
         """Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`.
@@ -270,7 +267,6 @@ class VerifiedIndex:
         queries: NDArray[np.float32],
         allowed_ids: NDArray[np.int64],
         k: int = 10,
-        ordered: bool = True,
         parallel: bool = True,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
         """Batched `search_filtered` over `(Q, dim)` queries sharing one `allowed_ids`.
@@ -283,7 +279,6 @@ class VerifiedIndex:
         query: NDArray[np.float32],
         allowed_ids: NDArray[np.int64],
         k: int = 10,
-        ordered: bool = True,
         parallel: bool = True,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
         """Certified 100%-exact Top-k search restricted to `allowed_ids` (1D int64 array).
@@ -297,7 +292,6 @@ class VerifiedIndex:
         query: NDArray[np.float32],
         mask: NDArray[np.bool_],
         k: int = 10,
-        ordered: bool = True,
         parallel: bool = True,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
         """Certified 100%-exact Top-k search restricted to a 1D boolean mask of length `len(index)`."""
@@ -449,7 +443,6 @@ class VerifiedStore:
         score_threshold: float | None = None,
         threshold_on_raw: bool = False,
         dedup_by_doc_id: bool = False,
-        ordered: bool = True,
         parallel: bool = True,
     ) -> tuple[list[SearchHit], SearchCertificate]:
         """Certified exact Top-k search with optional filters."""
@@ -459,7 +452,6 @@ class VerifiedStore:
         k: int = 10,
         filter_json: str | None = None,
         score_threshold: float | None = None,
-        ordered: bool = True,
         parallel: bool = True,
     ) -> list[tuple[list[SearchHit], SearchCertificate]]:
         """`search` for each row of `queries`, with one shared scan.

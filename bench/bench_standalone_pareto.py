@@ -8,7 +8,7 @@ Apples-to-apples comparison matching upstream benchmark conventions:
   - DBpedia OpenAI-3-large (`100k` & `500k` x 1536d, Cosine, VectorDBBench Performance1536D500K scale)
 
 Engines compared sequentially (with explicit memory cleanup between runs):
-  - `ultrafine_vec.VerifiedIndex` (`ordered=False` & `ordered=True`, 1T & 10T, mmap)
+  - `ultrafine_vec.VerifiedIndex` (1T & 10T, mmap)
   - `ultrafine_vec.VerifiedStore` (`cosine` / `l2` / `dot`, 1T & 10T, mmap)
   - `FAISS IndexFlatIP` / `IndexFlatL2` (FP32 exact baseline, 1T & 10T)
   - `FAISS IndexScalarQuantizer(QT_8bit)` raw & +3x/+5x FP32 rescore
@@ -316,14 +316,14 @@ def run_dataset_suite(
                 gt_ref_sets.append(set(int(x) for x in ref_i.tolist()))
 
         for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
-            for ordered, tag in [(False, "set"), (True, "ord")]:
-                _ = uf_idx.search(Q[0], k=k, ordered=ordered, parallel=par)
+            for ordered, tag in [(True, "ord")]:
+                _ = uf_idx.search(Q[0], k=k, parallel=par)
                 lats: list[float] = []
                 preds: list[list[int]] = []
                 reads: list[int] = []
                 for qi in range(n_q):
                     t0 = time.perf_counter()
-                    ids_arr, _, cert = uf_idx.search(Q[qi], k=k, ordered=ordered, parallel=par)
+                    ids_arr, _, cert = uf_idx.search(Q[qi], k=k, parallel=par)
                     lats.append((time.perf_counter() - t0) * 1000.0)
                     preds.append(ids_arr.tolist())
                     reads.append(cert.exact_reads_performed)
@@ -354,13 +354,13 @@ def run_dataset_suite(
             store = VerifiedStore.load(str(store_dir), mmap=True)
             st_build = time.perf_counter() - t0
             for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(True, MT_LABEL)]):
-                _ = store.search(Q[0], k=k, ordered=False, parallel=par)
+                _ = store.search(Q[0], k=k, parallel=par)
                 lats = []
                 preds = []
                 reads = []
                 for qi in range(n_q):
                     t0 = time.perf_counter()
-                    hits, cert = store.search(Q[qi], k=k, ordered=False, parallel=par)
+                    hits, cert = store.search(Q[qi], k=k, parallel=par)
                     lats.append((time.perf_counter() - t0) * 1000.0)
                     preds.append([int(h["id"]) for h in hits])
                     reads.append(cert.exact_reads_performed)
@@ -402,13 +402,13 @@ def run_dataset_suite(
         uf_l2_ram_mb = n_d * (padded_dim + 4 * n_blocks + 4 + 8) / 1e6
 
         for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
-            _ = store.search(Q[0], k=k, ordered=False, parallel=par)
+            _ = store.search(Q[0], k=k, parallel=par)
             lats = []
             preds = []
             reads = []
             for qi in range(n_q):
                 t0 = time.perf_counter()
-                hits, cert = store.search(Q[qi], k=k, ordered=False, parallel=par)
+                hits, cert = store.search(Q[qi], k=k, parallel=par)
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([int(h["id"]) for h in hits])
                 reads.append(cert.exact_reads_performed)

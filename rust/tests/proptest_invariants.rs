@@ -8,8 +8,6 @@
 //! 3. Top-k & filtered exactness vs brute-force `INT16`-ref (`k > N`, empty filters, ties).
 //! 4. `UFV2` + `mmap` persistence round-trip exactness (identical results & certificates).
 
-use std::collections::HashSet;
-
 use proptest::prelude::*;
 use serde_json::json;
 use tempfile::TempDir;
@@ -150,7 +148,6 @@ proptest! {
         dim in prop_oneof![Just(1usize), Just(17usize), Just(33usize), Just(65usize)],
         n_docs in 1usize..=200,
         k in 0usize..=25,
-        ordered in any::<bool>(),
         parallel in any::<bool>(),
         dup_mode in 0u8..=3,
         filter_mode in 0u8..=3,
@@ -194,7 +191,7 @@ proptest! {
 
         // Unfiltered check
         let gt_all = idx.exact_brute_force_i16(&q, k).unwrap();
-        let res_all = idx.search_i16(&q, k, ordered, parallel).unwrap();
+        let res_all = idx.search_i16(&q, k, parallel).unwrap();
         let eff_k = k.min(n_docs);
         prop_assert_eq!(res_all.indices.len(), eff_k);
         prop_assert_eq!(
@@ -212,23 +209,13 @@ proptest! {
             .map(|i| dot_i16_i16_scalar(&q, &docs[i * dim..(i + 1) * dim]))
             .collect();
 
-        if ordered {
-            let gt_ids: Vec<usize> = gt_all.iter().map(|&(i, _)| i).collect();
-            let gt_scores: Vec<i64> = gt_all.iter().map(|&(_, s)| s).collect();
-            prop_assert_eq!(&res_all.indices, &gt_ids);
-            prop_assert_eq!(&res_all.raw_scores_i64, &gt_scores);
-        } else if eff_k > 0 {
-            let kth_score = gt_all[eff_k - 1].1;
-            let returned: HashSet<usize> = res_all.indices.iter().copied().collect();
-            prop_assert_eq!(returned.len(), eff_k);
-            for (i, &sc) in all_exact.iter().enumerate() {
-                if returned.contains(&i) {
-                    prop_assert!(sc >= kth_score);
-                } else {
-                    prop_assert!(sc <= kth_score);
-                }
-            }
+        for &(i, sc) in &gt_all {
+            prop_assert_eq!(sc, all_exact[i]);
         }
+        let gt_ids: Vec<usize> = gt_all.iter().map(|&(i, _)| i).collect();
+        let gt_scores: Vec<i64> = gt_all.iter().map(|&(_, s)| s).collect();
+        prop_assert_eq!(&res_all.indices, &gt_ids);
+        prop_assert_eq!(&res_all.raw_scores_i64, &gt_scores);
 
         // Filtered check (including empty allowed_ids)
         let allowed_ids: Vec<usize> = match filter_mode {
@@ -249,7 +236,7 @@ proptest! {
             .exact_brute_force_filtered_i16(&q, &allowed_ids, k)
             .unwrap();
         let res_filt = idx
-            .search_filtered_i16(&q, &allowed_ids, k, ordered, parallel)
+            .search_filtered_i16(&q, &allowed_ids, k, parallel)
             .unwrap();
         let eff_kf = k.min(allowed_ids.len());
         prop_assert_eq!(res_filt.indices.len(), eff_kf);
@@ -259,24 +246,13 @@ proptest! {
                 + res_filt.cert.pruned_count,
             allowed_ids.len()
         );
-        if ordered {
-            let gt_ids: Vec<usize> = gt_filt.iter().map(|&(i, _)| i).collect();
-            let gt_scores: Vec<i64> = gt_filt.iter().map(|&(_, s)| s).collect();
-            prop_assert_eq!(&res_filt.indices, &gt_ids);
-            prop_assert_eq!(&res_filt.raw_scores_i64, &gt_scores);
-        } else if eff_kf > 0 {
-            let kth_score = gt_filt[eff_kf - 1].1;
-            let returned: HashSet<usize> = res_filt.indices.iter().copied().collect();
-            prop_assert_eq!(returned.len(), eff_kf);
-            for &id in &allowed_ids {
-                let sc = all_exact[id];
-                if returned.contains(&id) {
-                    prop_assert!(sc >= kth_score);
-                } else {
-                    prop_assert!(sc <= kth_score);
-                }
-            }
+        for &(i, sc) in &gt_filt {
+            prop_assert_eq!(sc, all_exact[i]);
         }
+        let gt_ids: Vec<usize> = gt_filt.iter().map(|&(i, _)| i).collect();
+        let gt_scores: Vec<i64> = gt_filt.iter().map(|&(_, s)| s).collect();
+        prop_assert_eq!(&res_filt.indices, &gt_ids);
+        prop_assert_eq!(&res_filt.raw_scores_i64, &gt_scores);
     }
 
     #[test]
@@ -318,7 +294,6 @@ proptest! {
                 &q,
                 &SearchOptions {
                     k,
-                    ordered: true,
                     parallel: false,
                     ..Default::default()
                 },
@@ -384,7 +359,6 @@ proptest! {
         dim in prop_oneof![Just(1usize), Just(17usize), Just(33usize), Just(65usize)],
         n_docs in 0usize..=64,
         k in 1usize..=12,
-        ordered in any::<bool>(),
         seed in any::<u64>(),
     ) {
         let mut state = seed ^ 0xa24b_aed4_963e_e407;
@@ -410,9 +384,9 @@ proptest! {
         prop_assert_eq!(loaded_mmap.is_mmap_backed(), n_docs > 0);
         prop_assert!(!loaded_mem.is_mmap_backed());
 
-        let orig = idx.search_i16(&q, k, ordered, false).unwrap();
-        let r_mmap = loaded_mmap.search_i16(&q, k, ordered, false).unwrap();
-        let r_mem = loaded_mem.search_i16(&q, k, ordered, false).unwrap();
+        let orig = idx.search_i16(&q, k, false).unwrap();
+        let r_mmap = loaded_mmap.search_i16(&q, k, false).unwrap();
+        let r_mem = loaded_mem.search_i16(&q, k, false).unwrap();
 
         prop_assert_eq!(&orig.indices, &r_mmap.indices);
         prop_assert_eq!(&orig.indices, &r_mem.indices);
@@ -425,9 +399,9 @@ proptest! {
 
         // Also verify filtered + rescore_exact_i16 round-trip
         let allowed: Vec<usize> = (0..n_docs).step_by(2).collect();
-        let orig_f = idx.search_filtered_i16(&q, &allowed, k, ordered, false).unwrap();
+        let orig_f = idx.search_filtered_i16(&q, &allowed, k, false).unwrap();
         let mmap_f = loaded_mmap
-            .search_filtered_i16(&q, &allowed, k, ordered, false)
+            .search_filtered_i16(&q, &allowed, k, false)
             .unwrap();
         prop_assert_eq!(&orig_f.indices, &mmap_f.indices);
         prop_assert_eq!(&orig_f.raw_scores_i64, &mmap_f.raw_scores_i64);
@@ -710,27 +684,19 @@ fn test_stage15_boundary_refinement_exactness() {
     let gt_scores: Vec<i64> = gt.iter().map(|&(_, sc)| sc).collect();
 
     for idx in [&idx_mem, &idx_mmap] {
-        for ordered in [false, true] {
-            let res = idx.search_f32(&q, 10, ordered, false).unwrap();
+        {
+            let res = idx.search_f32(&q, 10, false).unwrap();
             assert_eq!(
                 res.cert.sure_winners_count
                     + res.cert.boundary_rescore_count
                     + res.cert.pruned_count,
                 n_docs
             );
-            if ordered {
-                assert_eq!(res.indices, gt_ids);
-                assert_eq!(res.raw_scores_i64, gt_scores);
-            } else {
-                let s_res: HashSet<usize> = res.indices.iter().copied().collect();
-                let s_gt: HashSet<usize> = gt_ids.iter().copied().collect();
-                assert_eq!(s_res, s_gt);
-            }
+            assert_eq!(res.indices, gt_ids);
+            assert_eq!(res.raw_scores_i64, gt_scores);
         }
         let all_ids: Vec<usize> = (0..n_docs).collect();
-        let res_filt = idx
-            .search_filtered_f32(&q, &all_ids, 10, true, false)
-            .unwrap();
+        let res_filt = idx.search_filtered_f32(&q, &all_ids, 10, false).unwrap();
         assert_eq!(res_filt.indices, gt_ids);
         assert_eq!(res_filt.raw_scores_i64, gt_scores);
     }
@@ -747,13 +713,12 @@ fn test_stage15_boundary_refinement_exactness() {
             })
             .collect();
         store.upsert(recs).unwrap();
-        for ordered in [true, false] {
+        {
             let res = store
                 .search(
                     &q,
                     &SearchOptions {
                         k: 10,
-                        ordered,
                         ..Default::default()
                     },
                 )
@@ -771,7 +736,6 @@ fn test_stage15_boundary_refinement_exactness() {
                 &q,
                 &SearchOptions {
                     k: 5,
-                    ordered: false,
                     allowed_doc_ids: Some(vec!["doc_0".to_string(), "doc_1".to_string()]),
                     ..Default::default()
                 },

@@ -348,7 +348,7 @@ pub struct PassTimings {
     pub scan_ns: u64,
     /// Stage 1.5: in-RAM exact-query refinement of survivors (0 when it does not trigger).
     pub refine_ns: u64,
-    /// Pass 2: exact `INT16` reads of boundary (and, when ordered, winner) rows.
+    /// Pass 2: exact `INT16` reads of boundary and winner rows.
     pub exact_ns: u64,
     /// End to end, including result assembly.
     pub total_ns: u64,
@@ -362,10 +362,9 @@ fn elapsed_ns(t0: Instant) -> u64 {
 #[derive(Debug, Clone)]
 pub struct SearchResult {
     pub indices: Vec<usize>,
-    /// Exact `INT16`-ref cosine scores (`dot_i64 / S_REF^2`) when `ordered = true` (or for
-    /// re-scored docs); quantized midpoint cosine for zero-read `W_sure` docs when `ordered = false`.
+    /// Exact `INT16`-ref cosine scores (`dot_i64 / S_REF^2`), best first.
     pub scores: Vec<f32>,
-    /// Raw exact integer dot products when available (for `ordered = true`, all exact!).
+    /// Exact integer dot products, parallel to `indices`.
     pub raw_scores_i64: Vec<i64>,
     pub cert: SearchCertificate,
 }
@@ -2377,22 +2376,11 @@ impl VerifiedIndex {
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        ordered: bool,
         parallel: bool,
         tie: &T,
     ) -> SearchResult {
         debug_assert_eq!(q_padded.len(), self.padded_dim);
-        self.search_indexed_i16_timed(
-            q_padded,
-            allowed_ids,
-            k,
-            ordered,
-            parallel,
-            None,
-            &Identity,
-            0,
-            tie,
-        )
+        self.search_indexed_i16_timed(q_padded, allowed_ids, k, parallel, None, &Identity, 0, tie)
     }
 
     /// [`Self::search_padded_i16_unchecked`] under a [`MapSpec`] (`n_q`: the query's Q20.20 norm).
@@ -2403,23 +2391,12 @@ impl VerifiedIndex {
         n_q: u64,
         allowed_ids: Option<&[usize]>,
         k: usize,
-        ordered: bool,
         parallel: bool,
         spec: &S,
         tie: &T,
     ) -> SearchResult {
         debug_assert_eq!(q_padded.len(), self.padded_dim);
-        self.search_indexed_i16_timed(
-            q_padded,
-            allowed_ids,
-            k,
-            ordered,
-            parallel,
-            None,
-            spec,
-            n_q,
-            tie,
-        )
+        self.search_indexed_i16_timed(q_padded, allowed_ids, k, parallel, None, spec, n_q, tie)
     }
 
     /// Batched [`Self::search_padded_i16_unchecked`]: one shared scan for every padded query.
@@ -2428,46 +2405,24 @@ impl VerifiedIndex {
         queries: &[Vec<i16>],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        ordered: bool,
         parallel: bool,
         tie: &T,
     ) -> Vec<SearchResult> {
         debug_assert!(queries.iter().all(|q| q.len() == self.padded_dim));
         let n_q = vec![0u64; queries.len()];
-        self.search_batch_mapped(
-            queries,
-            &n_q,
-            allowed_ids,
-            k,
-            ordered,
-            parallel,
-            &Identity,
-            tie,
-        )
+        self.search_batch_mapped(queries, &n_q, allowed_ids, k, parallel, &Identity, tie)
     }
 
     /// Certified 100%-exact Top-k search from an `f32` query vector.
-    pub fn search_f32(
-        &self,
-        query_f32: &[f32],
-        k: usize,
-        ordered: bool,
-        parallel: bool,
-    ) -> Result<SearchResult> {
+    pub fn search_f32(&self, query_f32: &[f32], k: usize, parallel: bool) -> Result<SearchResult> {
         let q_padded = self.pad_f32_query(query_f32)?;
-        Ok(self.search_indexed_i16(&q_padded, None, k, ordered, parallel))
+        Ok(self.search_indexed_i16(&q_padded, None, k, parallel))
     }
 
     /// Certified 100%-exact Top-k search from an `f64` query vector.
-    pub fn search_f64(
-        &self,
-        query_f64: &[f64],
-        k: usize,
-        ordered: bool,
-        parallel: bool,
-    ) -> Result<SearchResult> {
+    pub fn search_f64(&self, query_f64: &[f64], k: usize, parallel: bool) -> Result<SearchResult> {
         let q_padded = self.pad_f64_query(query_f64)?;
-        Ok(self.search_indexed_i16(&q_padded, None, k, ordered, parallel))
+        Ok(self.search_indexed_i16(&q_padded, None, k, parallel))
     }
 
     /// [`Self::search_f32`] that also reports wall time per pass (benchmarking aid; the result
@@ -2476,7 +2431,6 @@ impl VerifiedIndex {
         &self,
         query_f32: &[f32],
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> Result<(SearchResult, PassTimings)> {
         let t0 = Instant::now();
@@ -2486,7 +2440,6 @@ impl VerifiedIndex {
             &q_padded,
             None,
             k,
-            ordered,
             parallel,
             Some((&mut t, t0)),
             &Identity,
@@ -2503,14 +2456,12 @@ impl VerifiedIndex {
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> SearchResult {
         self.search_indexed_i16_timed(
             q_padded,
             allowed_ids,
             k,
-            ordered,
             parallel,
             None,
             &Identity,
@@ -2525,7 +2476,6 @@ impl VerifiedIndex {
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        ordered: bool,
         parallel: bool,
         mut timing: Option<(&mut PassTimings, Instant)>,
         spec: &S,
@@ -2575,7 +2525,6 @@ impl VerifiedIndex {
             allowed_ids,
             eff_k,
             m,
-            ordered,
             part,
             timing,
             &map,
@@ -2669,7 +2618,6 @@ impl VerifiedIndex {
         allowed_ids: Option<&[usize]>,
         eff_k: usize,
         m: usize,
-        ordered: bool,
         part: StreamingPartition,
         mut timing: Option<(&mut PassTimings, Instant)>,
         map: &M,
@@ -2730,11 +2678,8 @@ impl VerifiedIndex {
         // so the read order cannot change any result. Equal keys are ordered by `tie` (16c).
         let mut boundary_docs: Vec<usize> = boundary.iter().map(|&pos| doc_at(pos)).collect();
         boundary_docs.sort_unstable();
-        let mut winner_docs: Vec<usize> = if ordered {
-            sure_winners.iter().map(|&(pos, _)| doc_at(pos)).collect()
-        } else {
-            Vec::new()
-        };
+        let mut winner_docs: Vec<usize> =
+            sure_winners.iter().map(|&(pos, _)| doc_at(pos)).collect();
         winner_docs.sort_unstable();
         // Every exact row in read order; page-ins are hinted a rolling window ahead of the reads
         // so a degenerate many-survivor query never issues thousands of hints up front.
@@ -2765,26 +2710,14 @@ impl VerifiedIndex {
         let need = eff_k.saturating_sub(sure_winners.len());
         let mut final_pairs: Vec<(usize, i64, i128)> = Vec::with_capacity(eff_k);
 
-        if ordered {
-            let nb = boundary_docs.len();
-            for (i, &doc_idx) in winner_docs.iter().enumerate() {
-                hint_ahead(nb + i);
-                let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
-                final_pairs.push(keyed(doc_idx, exact_dot));
-                exact_reads += 1;
-            }
-        } else {
-            for &(pos, v) in &sure_winners {
-                let doc_idx = doc_at(pos);
-                // Zero-read winners report a dot estimate: the Stage-1 centre for cosine (it is
-                // one), the in-RAM `q_i16` centre for mapped metrics (their centres are keys).
-                let dot = if M::IDENTITY {
-                    v
-                } else {
-                    self.score_doc_i16_tracked(doc_idx, q_padded, prepared).0
-                };
-                final_pairs.push(keyed(doc_idx, dot));
-            }
+        // Sure winners are read exactly too: every returned score is exact (16d removed the
+        // zero-read set mode; it measured as noise warm).
+        let nb = boundary_docs.len();
+        for (i, &doc_idx) in winner_docs.iter().enumerate() {
+            hint_ahead(nb + i);
+            let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
+            final_pairs.push(keyed(doc_idx, exact_dot));
+            exact_reads += 1;
         }
         final_pairs.extend(boundary_scored.iter().take(need).copied());
         final_pairs.sort_unstable_by(by_key);
@@ -2825,11 +2758,10 @@ impl VerifiedIndex {
         &self,
         queries: &[f32],
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> Result<Vec<SearchResult>> {
         let padded = self.pad_f32_batch(queries)?;
-        Ok(self.search_batch_indexed_i16(&padded, None, k, ordered, parallel))
+        Ok(self.search_batch_indexed_i16(&padded, None, k, parallel))
     }
 
     /// [`Self::search_batch_f32`] restricted to `allowed_ids` (shared by every query); identical to
@@ -2839,12 +2771,11 @@ impl VerifiedIndex {
         queries: &[f32],
         allowed_ids: &[usize],
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> Result<Vec<SearchResult>> {
         let padded = self.pad_f32_batch(queries)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(self.search_batch_indexed_i16(&padded, Some(allowed_ids), k, ordered, parallel))
+        Ok(self.search_batch_indexed_i16(&padded, Some(allowed_ids), k, parallel))
     }
 
     fn pad_f32_batch(&self, queries: &[f32]) -> Result<Vec<Vec<i16>>> {
@@ -2865,20 +2796,10 @@ impl VerifiedIndex {
         queries: &[Vec<i16>],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> Vec<SearchResult> {
         let n_q = vec![0u64; queries.len()];
-        self.search_batch_mapped(
-            queries,
-            &n_q,
-            allowed_ids,
-            k,
-            ordered,
-            parallel,
-            &Identity,
-            &BySlot,
-        )
+        self.search_batch_mapped(queries, &n_q, allowed_ids, k, parallel, &Identity, &BySlot)
     }
 
     /// Batch search under a [`MapSpec`] (`n_q[i]`: query `i`'s Q20.20 norm). Each result is
@@ -2890,7 +2811,6 @@ impl VerifiedIndex {
         n_q: &[u64],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        ordered: bool,
         parallel: bool,
         spec: &S,
         tie: &T,
@@ -2904,17 +2824,7 @@ impl VerifiedIndex {
                 .iter()
                 .zip(n_q)
                 .map(|(q, &n)| {
-                    self.search_indexed_i16_timed(
-                        q,
-                        allowed_ids,
-                        k,
-                        ordered,
-                        parallel,
-                        None,
-                        spec,
-                        n,
-                        tie,
-                    )
+                    self.search_indexed_i16_timed(q, allowed_ids, k, parallel, None, spec, n, tie)
                 })
                 .collect();
         }
@@ -2935,7 +2845,6 @@ impl VerifiedIndex {
                 allowed_ids,
                 eff_k,
                 m,
-                ordered,
                 part,
                 None,
                 &maps[i],
@@ -3116,15 +3025,9 @@ impl VerifiedIndex {
     }
 
     /// Certified 100%-exact Top-k search from an exact `i16` query vector (`len == logical_dim`).
-    pub fn search_i16(
-        &self,
-        q_i16: &[i16],
-        k: usize,
-        ordered: bool,
-        parallel: bool,
-    ) -> Result<SearchResult> {
+    pub fn search_i16(&self, q_i16: &[i16], k: usize, parallel: bool) -> Result<SearchResult> {
         let q_padded = self.pad_i16_query(q_i16)?;
-        Ok(self.search_indexed_i16(&q_padded, None, k, ordered, parallel))
+        Ok(self.search_indexed_i16(&q_padded, None, k, parallel))
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an `f32` query vector.
@@ -3133,12 +3036,11 @@ impl VerifiedIndex {
         query_f32: &[f32],
         allowed_ids: &[usize],
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f32_query(query_f32)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, ordered, parallel))
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, parallel))
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an `f64` query vector.
@@ -3147,12 +3049,11 @@ impl VerifiedIndex {
         query_f64: &[f64],
         allowed_ids: &[usize],
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f64_query(query_f64)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, ordered, parallel))
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, parallel))
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an exact `i16` query.
@@ -3161,12 +3062,11 @@ impl VerifiedIndex {
         q_i16: &[i16],
         allowed_ids: &[usize],
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_i16_query(q_i16)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, ordered, parallel))
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, parallel))
     }
 
     /// Certified 100%-exact Top-k search restricted to a boolean mask `[n_docs]`.
@@ -3175,7 +3075,6 @@ impl VerifiedIndex {
         query_f32: &[f32],
         allowed_mask: &[bool],
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> Result<SearchResult> {
         if allowed_mask.len() != self.n_docs {
@@ -3190,7 +3089,7 @@ impl VerifiedIndex {
             .enumerate()
             .filter_map(|(i, &keep)| if keep { Some(i) } else { None })
             .collect();
-        Ok(self.search_indexed_i16(&q_padded, Some(&allowed_ids), k, ordered, parallel))
+        Ok(self.search_indexed_i16(&q_padded, Some(&allowed_ids), k, parallel))
     }
 
     /// Maximal Marginal Relevance (MMR) search over `fetch_k` exact `i16`-rescored candidates.
@@ -3261,7 +3160,6 @@ impl VerifiedIndex {
                     q_padded,
                     Some(ids),
                     eff_fetch,
-                    true,
                     parallel,
                     None,
                     &Identity,
@@ -3270,7 +3168,7 @@ impl VerifiedIndex {
                 )
             }
             None => self.search_indexed_i16_timed(
-                q_padded, None, eff_fetch, true, parallel, None, &Identity, 0, tie,
+                q_padded, None, eff_fetch, parallel, None, &Identity, 0, tie,
             ),
         };
         if k == 0 || base_res.indices.is_empty() {

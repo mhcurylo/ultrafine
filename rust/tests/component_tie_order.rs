@@ -96,38 +96,28 @@ fn metric_store(metric: Metric, order: &[usize]) -> VerifiedStore {
     s
 }
 
-/// Ordered mode: ids plus score bits. Set mode: the sorted id set.
-fn key(r: &StoreSearchResult, ordered: bool) -> Vec<String> {
-    let mut v: Vec<String> = r
-        .hits
+/// Ids plus score bits, in result order.
+fn key(r: &StoreSearchResult) -> Vec<String> {
+    r.hits
         .iter()
         .map(|h| {
-            if ordered {
-                format!(
-                    "{} {:x} {:x}",
-                    h.id,
-                    h.score.to_bits(),
-                    h.raw_score.to_bits()
-                )
-            } else {
-                h.id.clone()
-            }
+            format!(
+                "{} {:x} {:x}",
+                h.id,
+                h.score.to_bits(),
+                h.raw_score.to_bits()
+            )
         })
-        .collect();
-    if !ordered {
-        v.sort();
-    }
-    v
+        .collect()
 }
 
 fn ids(r: &StoreSearchResult) -> Vec<&str> {
     r.hits.iter().map(|h| h.id.as_str()).collect()
 }
 
-fn opts(k: usize, ordered: bool, parallel: bool, filter: Option<FilterExpr>) -> SearchOptions {
+fn opts(k: usize, parallel: bool, filter: Option<FilterExpr>) -> SearchOptions {
     SearchOptions {
         k,
-        ordered,
         parallel,
         filter,
         ..SearchOptions::default()
@@ -155,38 +145,17 @@ fn boundary_ties_go_to_the_smallest_id_for_every_metric_and_mode() {
                     for k in 1..=6 {
                         let want: Vec<&str> =
                             std::iter::once("top").chain(TIES_SORTED).take(k).collect();
-                        let r = s
-                            .search(&q, &opts(k, true, parallel, filter.clone()))
-                            .unwrap();
-                        assert_eq!(ids(&r), want, "{metric:?} k={k} ordered");
-                        let u = s
-                            .search(&q, &opts(k, false, parallel, filter.clone()))
-                            .unwrap();
-                        let mut got = ids(&u);
-                        got.sort_unstable();
-                        let mut want_set = want.clone();
-                        want_set.sort_unstable();
-                        assert_eq!(got, want_set, "{metric:?} k={k} set");
+                        let r = s.search(&q, &opts(k, parallel, filter.clone())).unwrap();
+                        assert_eq!(ids(&r), want, "{metric:?} k={k}");
                     }
                     // Batch: each result equals the single search.
                     let qs = vec![q.clone(), unit(1), q.clone()];
-                    for ordered in [true, false] {
-                        let o = opts(3, ordered, parallel, filter.clone());
-                        let b = s.search_batch(&qs, &o).unwrap();
-                        for (qq, rb) in qs.iter().zip(&b) {
-                            assert_eq!(key(rb, ordered), key(&s.search(qq, &o).unwrap(), ordered));
-                        }
-                        assert_eq!(
-                            key(&b[0], ordered),
-                            if ordered {
-                                key(&s.search(&q, &o).unwrap(), true)
-                            } else {
-                                let mut w = vec!["B".to_string(), "m".into(), "top".into()];
-                                w.sort();
-                                w
-                            }
-                        );
+                    let o = opts(3, parallel, filter.clone());
+                    let b = s.search_batch(&qs, &o).unwrap();
+                    for (qq, rb) in qs.iter().zip(&b) {
+                        assert_eq!(key(rb), key(&s.search(qq, &o).unwrap()));
                     }
+                    assert_eq!(ids(&b[0]), ["top", "B", "m"]);
                 }
             }
         }
@@ -209,9 +178,9 @@ fn cosine_quantization_collisions_are_decided_by_id() {
     for (id, sc) in [("c", 1.0f32), ("b", 4.0), ("a", 0.5)] {
         s.upsert(vec![mk(id, sc)]).unwrap();
     }
-    let r = s.search(&unit(0), &opts(1, true, false, None)).unwrap();
+    let r = s.search(&unit(0), &opts(1, false, None)).unwrap();
     assert_eq!(ids(&r), ["a"]);
-    let r = s.search(&unit(0), &opts(2, true, true, None)).unwrap();
+    let r = s.search(&unit(0), &opts(2, true, None)).unwrap();
     assert_eq!(ids(&r), ["a", "b"]);
 }
 
@@ -236,12 +205,10 @@ fn insert_order_does_not_change_state_hash_or_results() {
         for q in &qs {
             for filter in filters() {
                 for k in [1usize, 3, 7, 40] {
-                    for ordered in [true, false] {
-                        let o = opts(k, ordered, true, filter.clone());
-                        let first = key(&stores[0].search(q, &o).unwrap(), ordered);
-                        for s in &stores[1..] {
-                            assert_eq!(key(&s.search(q, &o).unwrap(), ordered), first);
-                        }
+                    let o = opts(k, true, filter.clone());
+                    let first = key(&stores[0].search(q, &o).unwrap());
+                    for s in &stores[1..] {
+                        assert_eq!(key(&s.search(q, &o).unwrap()), first);
                     }
                 }
             }
@@ -266,15 +233,9 @@ fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
             .unwrap();
         b.payload = json!({"g": 1, "v": 2});
         s.upsert(vec![b]).unwrap();
-        assert_eq!(
-            ids(&s.search(&q, &opts(2, true, false, None)).unwrap()),
-            want2
-        );
+        assert_eq!(ids(&s.search(&q, &opts(2, false, None)).unwrap()), want2);
         s.compact().unwrap();
-        assert_eq!(
-            ids(&s.search(&q, &opts(2, true, false, None)).unwrap()),
-            want2
-        );
+        assert_eq!(ids(&s.search(&q, &opts(2, false, None)).unwrap()), want2);
         s.checkpoint().unwrap();
         // A post-checkpoint re-upsert of "m" lives only in the WAL: replayed on reopen.
         let mut m = records()
@@ -284,20 +245,17 @@ fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
         m.payload = json!({"g": 1, "v": 3});
         s.upsert(vec![m]).unwrap();
         assert_eq!(
-            ids(&s.search(&q, &opts(3, true, false, None)).unwrap()),
+            ids(&s.search(&q, &opts(3, false, None)).unwrap()),
             ["top", "B", "m"]
         );
     }
     let s = VerifiedStore::open_or_create("t", tmp.path(), Some(DIM), Metric::Cosine, true, false)
         .unwrap();
     assert_eq!(
-        ids(&s.search(&q, &opts(3, true, true, None)).unwrap()),
+        ids(&s.search(&q, &opts(3, true, None)).unwrap()),
         ["top", "B", "m"]
     );
-    assert_eq!(
-        ids(&s.search(&q, &opts(2, false, true, None)).unwrap()).len(),
-        2
-    );
+    assert_eq!(ids(&s.search(&q, &opts(2, true, None)).unwrap()).len(), 2);
 }
 
 #[test]
@@ -332,10 +290,8 @@ fn dedup_threshold_and_mmr_follow_the_id_order() {
                 )
                 .unwrap();
             assert_eq!(ids(&th), ["top", "B", "m"]);
-            let mmr = s
-                .search_mmr(&q, 6, 1.0, &opts(3, true, false, None))
-                .unwrap();
-            (key(&dd, true), key(&th, true), key(&mmr, true))
+            let mmr = s.search_mmr(&q, 6, 1.0, &opts(3, false, None)).unwrap();
+            (key(&dd), key(&th), key(&mmr))
         })
         .collect();
     for r in &results[1..] {

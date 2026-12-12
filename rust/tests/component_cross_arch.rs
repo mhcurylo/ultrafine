@@ -92,7 +92,7 @@ fn line(r: &StoreSearchResult) -> String {
 }
 
 /// The full transcript for one metric: single queries and batches, filtered and unfiltered,
-/// k in {1, 10, 50}, ordered and unordered. Serial and parallel must agree, so only one copy
+/// k in {1, 10, 50}. Serial and parallel must agree, so only one copy
 /// is kept.
 fn transcript(metric: Metric) -> String {
     let s = store(metric);
@@ -106,37 +106,34 @@ fn transcript(metric: Metric) -> String {
         }),
     ] {
         for k in [1usize, 10, 50] {
-            for ordered in [true, false] {
-                let opts = |parallel| SearchOptions {
-                    k,
-                    filter: filter.clone(),
-                    ordered,
-                    parallel,
-                    ..SearchOptions::default()
-                };
-                out += &format!("== {filter:?} k={k} ordered={ordered}\n");
-                for q in &qs {
-                    let a = line(&s.search(q, &opts(false)).unwrap());
-                    let b = line(&s.search(q, &opts(true)).unwrap());
-                    assert_eq!(a, b, "{metric:?}: parallel differs from serial");
-                    out += &a;
-                }
-                let batch: Vec<String> = s
-                    .search_batch(&qs, &opts(true))
-                    .unwrap()
-                    .iter()
-                    .map(line)
-                    .collect();
-                let serial: Vec<String> = s
-                    .search_batch(&qs, &opts(false))
-                    .unwrap()
-                    .iter()
-                    .map(line)
-                    .collect();
-                assert_eq!(batch, serial, "{metric:?}: parallel batch differs");
-                out += "batch\n";
-                out += &batch.concat();
+            let opts = |parallel| SearchOptions {
+                k,
+                filter: filter.clone(),
+                parallel,
+                ..SearchOptions::default()
+            };
+            out += &format!("== {filter:?} k={k}\n");
+            for q in &qs {
+                let a = line(&s.search(q, &opts(false)).unwrap());
+                let b = line(&s.search(q, &opts(true)).unwrap());
+                assert_eq!(a, b, "{metric:?}: parallel differs from serial");
+                out += &a;
             }
+            let batch: Vec<String> = s
+                .search_batch(&qs, &opts(true))
+                .unwrap()
+                .iter()
+                .map(line)
+                .collect();
+            let serial: Vec<String> = s
+                .search_batch(&qs, &opts(false))
+                .unwrap()
+                .iter()
+                .map(line)
+                .collect();
+            assert_eq!(batch, serial, "{metric:?}: parallel batch differs");
+            out += "batch\n";
+            out += &batch.concat();
         }
     }
     out
@@ -161,7 +158,7 @@ fn golden_search_transcript() {
 }
 
 const GOLDEN: [&str; 3] = [
-    "d03a036aa480cf26695071ccf878b646df7422112ff37a746f91c07b33344743",
-    "03da45ac8c0b8b258434247baa27ca86006615ca4d251b9ec68f70a6663fa628",
-    "971c38d33336849cd8d072089d4dd1486453d627dd07a4f46101252b7523ce88",
+    "2d88a843430ea6821f653aadcff5b8a088e54569b098878124e53abf9dc68c68",
+    "c41992a8528209b65376233e9d4470106a9d5acc2a11e1730700e2ebffeb3c0c",
+    "7fda1eabdc6559233230b0ac81b0dd9c786b6384be525af517c28383709b1227",
 ];

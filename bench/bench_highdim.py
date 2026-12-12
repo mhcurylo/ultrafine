@@ -272,10 +272,10 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
             )
 
         for par, n_t in [(False, 1), (True, 10)]:
-            for ordered, tag in [(False, "set"), (True, "ord")]:
-                _ = uf.search(Q[0], k=k, ordered=ordered, parallel=par)
+            for ordered, tag in [(True, "ord")]:
+                _ = uf.search(Q[0], k=k, parallel=par)
                 t0 = time.perf_counter()
-                all_ids, _, certs = uf.search_batch(Q, k=k, ordered=ordered, parallel=par)
+                all_ids, _, certs = uf.search_batch(Q, k=k, parallel=par)
                 ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
                 reads_arr = [c.exact_reads_performed for c in certs]
                 mean_r = float(np.mean(reads_arr))

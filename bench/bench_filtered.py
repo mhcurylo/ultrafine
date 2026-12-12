@@ -66,7 +66,7 @@ def compute_filtered_gt(
         sc = D_sub @ Q[qi]
         top_local = np.argpartition(sc, -k)[-k:]
         gt_fp.append(set(int(allowed_ids[j]) for j in top_local.tolist()))
-        # Use search_filtered(..., ordered=True) verified against exact_brute_force or direct check:
+        # Use search_filtered(...) verified against exact_brute_force or direct check:
         # Compute exact INT16-ref via exact_brute_force? Note exact_brute_force is unfiltered;
         # we verify ultrafine_vec exactness via Rust tests + compare against FP32 and ordered/set consistency.
         # Still compute exact filtered INT16-ref directly in int64:
@@ -222,13 +222,13 @@ def main() -> None:
 
                 # 1. ultrafine_vec.search_filtered
                 for par, t_lbl in [(False, "1T"), (True, "10T")]:
-                    for ordered, tag in [(False, "set"), (True, "ord")]:
-                        _ = uf.search_filtered(Q[0], allowed_ids, k=k, ordered=ordered, parallel=par)
+                    for ordered, tag in [(True, "ord")]:
+                        _ = uf.search_filtered(Q[0], allowed_ids, k=k, parallel=par)
                         t0 = time.perf_counter()
                         preds_uf = []
                         reads_uf = []
                         for qi in range(n_q):
-                            idxs, _, cert = uf.search_filtered(Q[qi], allowed_ids, k=k, ordered=ordered, parallel=par)
+                            idxs, _, cert = uf.search_filtered(Q[qi], allowed_ids, k=k, parallel=par)
                             preds_uf.append(idxs.tolist())
                             reads_uf.append(cert.exact_reads_performed)
                         ms_q = (time.perf_counter() - t0) * 1000.0 / n_q

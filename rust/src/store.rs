@@ -224,7 +224,6 @@ pub struct SearchOptions {
     pub score_threshold: Option<f64>,
     pub threshold_on_raw: bool,
     pub dedup_by_doc_id: bool,
-    pub ordered: bool,
     pub parallel: bool,
 }
 
@@ -238,7 +237,6 @@ impl Default for SearchOptions {
             score_threshold: None,
             threshold_on_raw: false,
             dedup_by_doc_id: false,
-            ordered: true,
             parallel: true,
         }
     }
@@ -1603,15 +1601,7 @@ impl StoreInner {
 
         loop {
             let (raw_hits, cert) = first.take().unwrap_or_else(|| {
-                self.run_metric_topk(
-                    index,
-                    q_padded,
-                    n_q,
-                    slots,
-                    target_fetch,
-                    opts.ordered,
-                    opts.parallel,
-                )
+                self.run_metric_topk(index, q_padded, n_q, slots, target_fetch, opts.parallel)
             });
 
             let lowest_below_thresh = opts.score_threshold.is_some_and(|t| {
@@ -1705,7 +1695,6 @@ impl StoreInner {
                         queries,
                         slots,
                         fetch,
-                        opts.ordered,
                         opts.parallel,
                         &ById(&self.slot_to_id),
                     )
@@ -1716,7 +1705,6 @@ impl StoreInner {
                         q_norms,
                         slots,
                         fetch,
-                        opts.ordered,
                         opts.parallel,
                         &spec,
                         &ById(&self.slot_to_id),
@@ -1728,7 +1716,6 @@ impl StoreInner {
                         q_norms,
                         slots,
                         fetch,
-                        opts.ordered,
                         opts.parallel,
                         &spec,
                         &ById(&self.slot_to_id),
@@ -1766,13 +1753,11 @@ impl StoreInner {
         n_q: u64,
         slots: Option<&[usize]>,
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> (Vec<RankedHit>, SearchCertificate) {
         if self.metric == Metric::Cosine {
             let tie = ById(&self.slot_to_id);
-            let res =
-                index.search_padded_i16_unchecked(q_padded, slots, k, ordered, parallel, &tie);
+            let res = index.search_padded_i16_unchecked(q_padded, slots, k, parallel, &tie);
             return self.cosine_hits(n_q, res);
         }
         let res = if self.metric == Metric::L2 {
@@ -1782,7 +1767,6 @@ impl StoreInner {
                 n_q,
                 slots,
                 k,
-                ordered,
                 parallel,
                 &spec,
                 &ById(&self.slot_to_id),
@@ -1794,7 +1778,6 @@ impl StoreInner {
                 n_q,
                 slots,
                 k,
-                ordered,
                 parallel,
                 &spec,
                 &ById(&self.slot_to_id),
@@ -1836,8 +1819,7 @@ impl StoreInner {
                 let d = cross as f64 / denom;
                 (d, d, ExactScore::Dot(cross))
             } else {
-                // Exactly `||N_q u_q - N_d u_d||^2 >= 0` for exact dots; a zero-read estimate
-                // (`ordered = false`) can dip below, hence the clamp.
+                // Exactly `||N_q u_q - N_d u_d||^2 >= 0`: every returned dot is exact.
                 let num = (nq * nq * u_q + nd * nd * i128::from(rec.u_sq) - 2 * cross).max(0);
                 let dist = (num as f64 / denom).sqrt();
                 (1.0 / (1.0 + dist), dist, ExactScore::L2(num as u128))

@@ -3,7 +3,7 @@
 //! `linux_io_bench <dir> <n> <dim> <n_queries> warm|cold`
 //!
 //! Builds (once) a clustered synthetic index with an mmap-backed exact store, then runs
-//! single-threaded `k = 10` ordered queries and prints median pass timings. `cold` drops the
+//! single-threaded `k = 10` queries and prints median pass timings. `cold` drops the
 //! page cache before every query (`sudo`), so the exact reads (`exact_ns`) hit the disk; the
 //! in-RAM code arrays (`scan_ns`) are unaffected. Hugepages are toggled outside, via
 //! `/sys/kernel/mm/transparent_hugepage/enabled`.
@@ -58,7 +58,7 @@ fn main() {
         .collect();
     // Warm-up (also faults the code arrays in).
     for q in queries.iter().take(5) {
-        idx.search_f32(q, 10, true, false).unwrap();
+        idx.search_f32(q, 10, false).unwrap();
     }
     let (mut scan, mut exact, mut total, mut reads) = (vec![], vec![], vec![], vec![]);
     for q in &queries {
@@ -70,7 +70,7 @@ fn main() {
                 .unwrap_or(false);
             assert!(ok, "drop_caches failed");
         }
-        let (r, t) = idx.search_f32_timed(q, 10, true, false).unwrap();
+        let (r, t) = idx.search_f32_timed(q, 10, false).unwrap();
         scan.push(t.scan_ns);
         exact.push(t.exact_ns);
         total.push(t.total_ns);

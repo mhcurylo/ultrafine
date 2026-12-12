@@ -576,13 +576,12 @@ impl PyVerifiedIndex {
     }
 
     /// Certified 100%-exact Top-k search for a single float32 query vector `(dim,)`.
-    #[pyo3(signature = (query, k=10, ordered=true, parallel=true))]
+    #[pyo3(signature = (query, k=10, parallel=true))]
     fn search<'py>(
         &self,
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> PyResult<(
         Bound<'py, PyArray1<i64>>,
@@ -593,7 +592,7 @@ impl PyVerifiedIndex {
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
         let res = py
-            .allow_threads_checked(|| self.inner.search_f32(q_slice, k, ordered, parallel))
+            .allow_threads_checked(|| self.inner.search_f32(q_slice, k, parallel))
             .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
         Ok((
@@ -604,13 +603,12 @@ impl PyVerifiedIndex {
     }
 
     /// `search` plus wall time per pass in nanoseconds (benchmarking aid; same result).
-    #[pyo3(signature = (query, k=10, ordered=true, parallel=true))]
+    #[pyo3(signature = (query, k=10, parallel=true))]
     fn search_timed<'py>(
         &self,
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> PyResult<(
         Bound<'py, PyArray1<i64>>,
@@ -622,7 +620,7 @@ impl PyVerifiedIndex {
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
         let (res, t) = py
-            .allow_threads_checked(|| self.inner.search_f32_timed(q_slice, k, ordered, parallel))
+            .allow_threads_checked(|| self.inner.search_f32_timed(q_slice, k, parallel))
             .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
         let timings = std::collections::BTreeMap::from([
@@ -641,13 +639,12 @@ impl PyVerifiedIndex {
     }
 
     /// Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`.
-    #[pyo3(signature = (queries, k=10, ordered=true, parallel=true))]
+    #[pyo3(signature = (queries, k=10, parallel=true))]
     fn search_batch<'py>(
         &self,
         py: Python<'py>,
         queries: PyReadonlyArray2<'py, f32>,
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> PyResult<(
         Bound<'py, PyArray2<i64>>,
@@ -675,10 +672,7 @@ impl PyVerifiedIndex {
                     let mut all_scores = Vec::with_capacity(n_q * eff_k);
                     let mut certs = Vec::with_capacity(n_q);
                     // One batched pass-1 scan over the codes (identical to per-query search).
-                    for res in self
-                        .inner
-                        .search_batch_f32(q_slice, eff_k, ordered, parallel)?
-                    {
+                    for res in self.inner.search_batch_f32(q_slice, eff_k, parallel)? {
                         for i in res.indices {
                             all_idx.push(i as i64);
                         }
@@ -700,14 +694,13 @@ impl PyVerifiedIndex {
     }
 
     /// Batched [`Self::search_filtered`]: `(Q, dim)` float32 queries sharing one `allowed_ids`.
-    #[pyo3(signature = (queries, allowed_ids, k=10, ordered=true, parallel=true))]
+    #[pyo3(signature = (queries, allowed_ids, k=10, parallel=true))]
     fn search_batch_filtered<'py>(
         &self,
         py: Python<'py>,
         queries: PyReadonlyArray2<'py, f32>,
         allowed_ids: PyReadonlyArray1<'py, i64>,
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> PyResult<(
         Bound<'py, PyArray2<i64>>,
@@ -742,7 +735,7 @@ impl PyVerifiedIndex {
         let results = py
             .allow_threads_checked(|| {
                 self.inner
-                    .search_batch_filtered_f32(q_slice, &ids_usize, k, ordered, parallel)
+                    .search_batch_filtered_f32(q_slice, &ids_usize, k, parallel)
             })
             .map_err(to_py_err)?;
         let eff_k = results.first().map_or(0, |r| r.indices.len());
@@ -764,14 +757,13 @@ impl PyVerifiedIndex {
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` (1D int64 array).
-    #[pyo3(signature = (query, allowed_ids, k=10, ordered=true, parallel=true))]
+    #[pyo3(signature = (query, allowed_ids, k=10, parallel=true))]
     fn search_filtered<'py>(
         &self,
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
         allowed_ids: PyReadonlyArray1<'py, i64>,
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> PyResult<(
         Bound<'py, PyArray1<i64>>,
@@ -798,7 +790,7 @@ impl PyVerifiedIndex {
         let res = py
             .allow_threads_checked(|| {
                 self.inner
-                    .search_filtered_f32(q_slice, &ids_usize, k, ordered, parallel)
+                    .search_filtered_f32(q_slice, &ids_usize, k, parallel)
             })
             .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
@@ -810,14 +802,13 @@ impl PyVerifiedIndex {
     }
 
     /// Certified 100%-exact Top-k search restricted to a 1D boolean mask of length `len(index)`.
-    #[pyo3(signature = (query, mask, k=10, ordered=true, parallel=true))]
+    #[pyo3(signature = (query, mask, k=10, parallel=true))]
     fn search_filtered_mask<'py>(
         &self,
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
         mask: PyReadonlyArray1<'py, bool>,
         k: usize,
-        ordered: bool,
         parallel: bool,
     ) -> PyResult<(
         Bound<'py, PyArray1<i64>>,
@@ -833,7 +824,7 @@ impl PyVerifiedIndex {
         let res = py
             .allow_threads_checked(|| {
                 self.inner
-                    .search_filtered_mask_f32(q_slice, mask_slice, k, ordered, parallel)
+                    .search_filtered_mask_f32(q_slice, mask_slice, k, parallel)
             })
             .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
@@ -1469,7 +1460,7 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, ordered=true, parallel=true))]
+    #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, parallel=true))]
     #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
@@ -1482,7 +1473,6 @@ impl PyVerifiedStore {
         score_threshold: Option<f64>,
         threshold_on_raw: bool,
         dedup_by_doc_id: bool,
-        ordered: bool,
         parallel: bool,
     ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
         let q = extract_vector_f32_or_f64(query)?;
@@ -1495,7 +1485,6 @@ impl PyVerifiedStore {
             score_threshold,
             threshold_on_raw,
             dedup_by_doc_id,
-            ordered,
             parallel,
         };
         let res = py
@@ -1508,7 +1497,7 @@ impl PyVerifiedStore {
         Ok((py_hits, PySearchCertificate::from(res.cert)))
     }
 
-    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, ordered=true, parallel=true))]
+    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, parallel=true))]
     fn search_batch(
         &self,
         py: Python<'_>,
@@ -1516,7 +1505,6 @@ impl PyVerifiedStore {
         k: usize,
         filter_json: Option<String>,
         score_threshold: Option<f64>,
-        ordered: bool,
         parallel: bool,
     ) -> PyResult<Vec<(Vec<PyObject>, PySearchCertificate)>> {
         let (rows, _) = extract_vectors_2d(queries)?;
@@ -1529,7 +1517,6 @@ impl PyVerifiedStore {
             k,
             filter,
             score_threshold,
-            ordered,
             parallel,
             ..Default::default()
         };

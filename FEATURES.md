@@ -23,7 +23,7 @@ Complete inventory of implemented capabilities in `ultrafine-vec` and `rig-ultra
 - **Typed Error API (`F2`, `UltrafineError`):**
   - Eliminates user-input `assert!` panics (`InvalidDim`, `DimMismatch`, `BufferLengthMismatch`, `MaskLengthMismatch`, `OutOfBoundsId`, `DuplicateAllowedId`, `NonFiniteVector`, `CorruptIndex`, `FilterError`, `CollectionError`, `InvalidParameter`, `Io`).
 - **Search Modes & Certification:**
-  - Unfiltered, ID-allowlist (`search_filtered_*`), boolean mask (`search_filtered_mask_f32`), `ordered` vs zero-read `W_sure` (`ordered=false`), automatic Rayon parallelism (`m >= 8192`), `f32`/`f64`/`i16` inputs, and exact `i16` Maximal Marginal Relevance (`search_mmr_*`).
+  - Unfiltered, ID-allowlist (`search_filtered_*`), boolean mask (`search_filtered_mask_f32`), always ranked with exact scores (sure winners are read too), automatic Rayon parallelism (`m >= 8192`), `f32`/`f64`/`i16` inputs, and exact `i16` Maximal Marginal Relevance (`search_mmr_*`).
   - Every search emits a `SearchCertificate` (`k`, `total_docs`, `sure_winners_count`, `boundary_rescore_count`, `exact_reads_performed`, `pruned_count`, `certified_zero_read`, `tau`, `sigma`).
 
 ---

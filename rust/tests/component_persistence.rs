@@ -63,9 +63,9 @@ fn component_golden_ufv1_backward_compatibility() {
 
     for qi in 0..8 {
         let q = &queries[qi * 384..(qi + 1) * 384];
-        let rf = fresh.search_f32(q, 10, true, false).unwrap();
-        let r1 = v1_mmap.search_f32(q, 10, true, false).unwrap();
-        let r2 = v1_mem.search_f32(q, 10, true, false).unwrap();
+        let rf = fresh.search_f32(q, 10, false).unwrap();
+        let r1 = v1_mmap.search_f32(q, 10, false).unwrap();
+        let r2 = v1_mem.search_f32(q, 10, false).unwrap();
         assert_eq!(rf.indices, r1.indices);
         assert_eq!(rf.raw_scores_i64, r1.raw_scores_i64);
         assert_eq!(rf.cert, r1.cert);
@@ -146,9 +146,9 @@ fn component_ufv2_backward_compatibility_and_corrupt() {
         let v2_mmap = VerifiedIndex::load(&dir, true).unwrap();
         let v2_mem = VerifiedIndex::load(&dir, false).unwrap();
 
-        let rf = fresh.search_f32(&q, 5, true, false).unwrap();
-        let r1 = v2_mmap.search_f32(&q, 5, true, false).unwrap();
-        let r2 = v2_mem.search_f32(&q, 5, true, false).unwrap();
+        let rf = fresh.search_f32(&q, 5, false).unwrap();
+        let r1 = v2_mmap.search_f32(&q, 5, false).unwrap();
+        let r2 = v2_mem.search_f32(&q, 5, false).unwrap();
         assert_eq!(rf.indices, r1.indices);
         assert_eq!(rf.raw_scores_i64, r1.raw_scores_i64);
         assert_eq!(rf.cert, r1.cert);
@@ -209,9 +209,9 @@ fn component_ufv2_save_load_roundtrip_and_inplace() {
             loaded_mmap.save(&dir).unwrap();
             let reloaded = VerifiedIndex::load(&dir, true).unwrap();
 
-            let r0 = idx.search_f32(&q, 5, true, false).unwrap();
+            let r0 = idx.search_f32(&q, 5, false).unwrap();
             for other in [&loaded_mmap, &loaded_mem, &reloaded] {
-                let r1 = other.search_f32(&q, 5, true, false).unwrap();
+                let r1 = other.search_f32(&q, 5, false).unwrap();
                 assert_eq!(r0.indices, r1.indices);
                 assert_eq!(r0.raw_scores_i64, r1.raw_scores_i64);
             }
@@ -377,7 +377,6 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
             &queries[..384],
             &SearchOptions {
                 k: 12,
-                ordered: true,
                 ..Default::default()
             },
         )

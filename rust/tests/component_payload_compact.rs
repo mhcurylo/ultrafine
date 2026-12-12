@@ -352,7 +352,6 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
                 &queries[..384],
                 &SearchOptions {
                     k: 8,
-                    ordered: true,
                     ..Default::default()
                 },
             )
@@ -371,7 +370,6 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
                 &queries[..384],
                 &SearchOptions {
                     k: 8,
-                    ordered: true,
                     ..Default::default()
                 },
             )
@@ -387,7 +385,6 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
                     &queries[..384],
                     &SearchOptions {
                         k: 8,
-                        ordered: true,
                         ..Default::default()
                     },
                 )
@@ -562,7 +559,6 @@ proptest! {
             allowed_ids: allowed_ids.clone(),
             allowed_doc_ids: allowed_doc_ids.clone(),
             filter: filter.clone(),
-            ordered: true,
             ..Default::default()
         };
         let got = store.search(&queries[query_idx * 384..(query_idx + 1) * 384], &opts).unwrap();
@@ -570,7 +566,7 @@ proptest! {
         // Ground truth: unfiltered search over all live records, then filter in test
         let all = store.search(
             &queries[query_idx * 384..(query_idx + 1) * 384],
-            &SearchOptions { k: 100, ordered: true, ..Default::default() },
+            &SearchOptions { k: 100, ..Default::default() },
         ).unwrap();
         let id_set: Option<HashSet<String>> = allowed_ids.map(|v| v.into_iter().collect());
         let doc_set: Option<HashSet<String>> = allowed_doc_ids.map(|v| v.into_iter().collect());

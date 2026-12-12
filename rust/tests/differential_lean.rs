@@ -181,7 +181,7 @@ fn differential_rust_vs_lean_filtered_topk_exact_match() {
         let mut q_i16 = vec![0i16; dim];
         quantize_f32_to_i16(&queries[qi * dim..(qi + 1) * dim], &mut q_i16).unwrap();
         let r_empty = idx
-            .search_filtered_i16(&q_i16, &sub_empty, 10, true, false)
+            .search_filtered_i16(&q_i16, &sub_empty, 10, false)
             .unwrap();
         assert!(r_empty.indices.is_empty());
         assert_eq!(r_empty.cert.total_docs, 0);
@@ -241,9 +241,7 @@ fn differential_rust_vs_lean_filtered_topk_exact_match() {
 
             let mut q_i16 = vec![0i16; dim];
             quantize_f32_to_i16(&queries[qi * dim..(qi + 1) * dim], &mut q_i16).unwrap();
-            let res = idx
-                .search_filtered_i16(&q_i16, subset, k, true, false)
-                .unwrap();
+            let res = idx.search_filtered_i16(&q_i16, subset, k, false).unwrap();
             assert_eq!(res.cert.tau, lean.0);
             assert_eq!(res.cert.sigma, lean.1);
             assert_eq!(res.cert.pruned_count, lean.2);
@@ -297,7 +295,6 @@ fn differential_rust_vs_lean_post_tombstone_store() {
                 q,
                 &SearchOptions {
                     k: 5,
-                    ordered: true,
                     ..Default::default()
                 },
             )
@@ -513,7 +510,6 @@ fn differential_rust_vs_lean_wal_replay_and_search_parity() {
         let q = &queries[qi * WAL_DIM..(qi + 1) * WAL_DIM];
         let opts = SearchOptions {
             k: 4,
-            ordered: true,
             ..Default::default()
         };
         let got = reloaded.search(q, &opts).unwrap();

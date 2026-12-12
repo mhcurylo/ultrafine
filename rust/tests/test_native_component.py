@@ -62,22 +62,19 @@ def test_verified_index_scifact_mini_exact_and_props(tmp_path: Path) -> None:
 
     for qi in range(Q.shape[0]):
         gt_ids, gt_sc = idx_mmap.exact_brute_force(Q[qi], k=10)
-        for ordered in (False, True):
-            for par in (False, True):
-                ids, sc, cert = idx_mmap.search(Q[qi], k=10, ordered=ordered, parallel=par)
-                assert isinstance(cert, SearchCertificate)
-                assert set(ids.tolist()) == set(gt_ids.tolist())
-                assert cert.total_docs == 64
-                assert 0.0 <= cert.pruning_rate <= 1.0
-                assert 0.0 <= cert.exact_read_savings <= 1.0
-                assert "SearchCertificate(" in repr(cert)
-                if ordered:
-                    assert ids.tolist() == gt_ids.tolist()
-                    np.testing.assert_allclose(sc, gt_sc, atol=1e-6)
+        for par in (False, True):
+            ids, sc, cert = idx_mmap.search(Q[qi], k=10, parallel=par)
+            assert isinstance(cert, SearchCertificate)
+            assert cert.total_docs == 64
+            assert 0.0 <= cert.pruning_rate <= 1.0
+            assert 0.0 <= cert.exact_read_savings <= 1.0
+            assert "SearchCertificate(" in repr(cert)
+            assert ids.tolist() == gt_ids.tolist()
+            np.testing.assert_allclose(sc, gt_sc, atol=1e-6)
 
-    for ordered in (False, True):
-        ids, sc, cert = idx_mmap.search(Q[0], k=10, ordered=ordered)
-        t_ids, t_sc, t_cert, t = idx_mmap.search_timed(Q[0], k=10, ordered=ordered)
+    for par in (False, True):
+        ids, sc, cert = idx_mmap.search(Q[0], k=10, parallel=par)
+        t_ids, t_sc, t_cert, t = idx_mmap.search_timed(Q[0], k=10, parallel=par)
         assert t_ids.tolist() == ids.tolist() and t_sc.tolist() == sc.tolist()
         assert t_cert.exact_reads_performed == cert.exact_reads_performed
         assert set(t) == {"prepare_ns", "scan_ns", "refine_ns", "exact_ns", "total_ns"}
@@ -86,7 +83,7 @@ def test_verified_index_scifact_mini_exact_and_props(tmp_path: Path) -> None:
     with pytest.raises(UltrafineValueError):
         idx_mmap.search_timed(Q[0][:10])
 
-    batch_ids, batch_sc, certs = idx_mmap.search_batch(Q, k=5, ordered=True, parallel=True)
+    batch_ids, batch_sc, certs = idx_mmap.search_batch(Q, k=5, parallel=True)
     assert batch_ids.shape == (8, 5)
     assert batch_sc.shape == (8, 5)
     assert len(certs) == 8
@@ -104,13 +101,13 @@ def test_arbitrary_dims_and_empty_index(tmp_path: Path) -> None:
         assert idx.dim == dim
         assert idx.padded_dim == ((dim + 31) // 32) * 32
         gt_ids, _ = idx.exact_brute_force(q, k=5)
-        ids, _, _ = idx.search(q, k=5, ordered=True)
+        ids, _, _ = idx.search(q, k=5)
         assert ids.tolist() == gt_ids.tolist()
 
         save_dir = tmp_path / f"d{dim}"
         idx.save(str(save_dir))
         loaded = VerifiedIndex.load(str(save_dir), mmap=True)
-        ids_l, _, _ = loaded.search(q, k=5, ordered=True)
+        ids_l, _, _ = loaded.search(q, k=5)
         assert ids_l.tolist() == gt_ids.tolist()
 
     # Empty N=0 index
@@ -137,13 +134,13 @@ def test_filtered_and_input_validation_errors(tmp_path: Path) -> None:
     gt_local, _ = sub_idx.exact_brute_force(q, k=5)
     gt_global = [int(subset[j]) for j in gt_local.tolist()]
 
-    ids_f, _, cert_f = idx.search_filtered(q, subset, k=5, ordered=True)
+    ids_f, _, cert_f = idx.search_filtered(q, subset, k=5)
     assert ids_f.tolist() == gt_global
     assert cert_f.total_docs == len(subset)
 
     mask = np.zeros(len(idx), dtype=bool)
     mask[subset] = True
-    ids_m, _, _ = idx.search_filtered_mask(q, mask, k=5, ordered=True)
+    ids_m, _, _ = idx.search_filtered_mask(q, mask, k=5)
     assert ids_m.tolist() == gt_global
 
     # Reject non-contiguous, wrong dtype, dim=0, dim mismatch, OOB/negative/duplicate allowed_ids, NaN
@@ -205,17 +202,17 @@ def test_rag_store_and_gil_release_concurrency(tmp_path: Path) -> None:
     loaded = UltrafineRAGStore.load(save_dir, embed_query=embed_query, mmap=True)
     assert loaded.index.is_mmap_backed
 
-    docs0, cert0 = store.retrieve("q 2", k=4, ordered=True, filter_fn=lambda m: m["tenant"] == "alpha")
-    docs1, cert1 = loaded.retrieve("q 2", k=4, ordered=True, filter_fn=lambda m: m["tenant"] == "alpha")
+    docs0, cert0 = store.retrieve("q 2", k=4, filter_fn=lambda m: m["tenant"] == "alpha")
+    docs1, cert1 = loaded.retrieve("q 2", k=4, filter_fn=lambda m: m["tenant"] == "alpha")
     assert [d.doc_index for d in docs0] == [d.doc_index for d in docs1]
     assert cert0.total_docs == cert1.total_docs
     assert all(d.metadata["tenant"] == "alpha" for d in docs1)
 
     # GIL-release multi-threaded read check
-    expected = [loaded.index.search(Q[qi], k=5, ordered=True)[0].tolist() for qi in range(8)]
+    expected = [loaded.index.search(Q[qi], k=5)[0].tolist() for qi in range(8)]
 
     def worker(qi: int) -> list[int]:
-        ids, _, _ = loaded.index.search(Q[qi], k=5, ordered=True)
+        ids, _, _ = loaded.index.search(Q[qi], k=5)
         return ids.tolist()
 
     with ThreadPoolExecutor(max_workers=4) as pool:

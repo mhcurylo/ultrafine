@@ -194,10 +194,10 @@ def run_suite(
     for par, t_lbl in [(False, "1T"), (True, "10T")]:
         if n_d < 8192 and par:
             continue
-        for ordered, tag in [(False, "set"), (True, "ord")]:
-            _ = uf.search(Q[0], k=k, ordered=ordered, parallel=par)
+        for ordered, tag in [(True, "ord")]:
+            _ = uf.search(Q[0], k=k, parallel=par)
             t0 = time.perf_counter()
-            all_ids, _, _ = uf.search_batch(Q, k=k, ordered=ordered, parallel=par)
+            all_ids, _, _ = uf.search_batch(Q, k=k, parallel=par)
             ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
             record(
                 f"ultrafine_vec INT8+L2 ({tag}, mmap)",

@@ -47,7 +47,7 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     for qi in range(len(Q_mini)):
         gt_ids, _ = idx_mini.exact_brute_force(Q_mini[qi], k=10)
         t0 = time.perf_counter()
-        pred_ids, _, cert = idx_mini.search(Q_mini[qi], k=10, ordered=True, parallel=False)
+        pred_ids, _, cert = idx_mini.search(Q_mini[qi], k=10, parallel=False)
         mini_lats.append((time.perf_counter() - t0) * 1000.0)
         mini_reads.append(cert.exact_reads_performed)
         mini_prune.append(cert.pruning_rate)
@@ -70,13 +70,13 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     build_10k_ms = (time.perf_counter() - t0) * 1000.0
 
     # Unfiltered 10k (10T & 1T) + exact check on all queries
-    _ = idx_10k.search(Q_mini[0], k=10, ordered=False, parallel=True)
+    _ = idx_10k.search(Q_mini[0], k=10, parallel=True)
     lats_10t, lats_1t, reads_10k, prune_10k = [], [], [], []
     exact_10k = 0
     for qi in range(len(Q_mini)):
         gt_ids, _ = idx_10k.exact_brute_force(Q_mini[qi], k=10)
         t0 = time.perf_counter()
-        pred_ids, _, cert = idx_10k.search(Q_mini[qi], k=10, ordered=False, parallel=True)
+        pred_ids, _, cert = idx_10k.search(Q_mini[qi], k=10, parallel=True)
         lats_10t.append((time.perf_counter() - t0) * 1000.0)
         reads_10k.append(cert.exact_reads_performed)
         prune_10k.append(cert.pruning_rate)
@@ -84,7 +84,7 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
             exact_10k += 1
 
         t0 = time.perf_counter()
-        _, _, _ = idx_10k.search(Q_mini[qi], k=10, ordered=False, parallel=False)
+        _, _, _ = idx_10k.search(Q_mini[qi], k=10, parallel=False)
         lats_1t.append((time.perf_counter() - t0) * 1000.0)
 
     assert exact_10k == len(Q_mini), f"10k exactness failed: {exact_10k}/{len(Q_mini)}"
@@ -103,7 +103,7 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     filt_lats, mmr_lats = [], []
     for qi in range(len(Q_mini)):
         t0 = time.perf_counter()
-        hits, _ = store.search(Q_mini[qi], k=10, filter_json=filt, ordered=False, parallel=True)
+        hits, _ = store.search(Q_mini[qi], k=10, filter_json=filt, parallel=True)
         filt_lats.append((time.perf_counter() - t0) * 1000.0)
         assert len(hits) == 10
 

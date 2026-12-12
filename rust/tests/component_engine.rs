@@ -86,21 +86,19 @@ fn component_scifact_mini_exact_and_mmr() {
             let gt = idx_mem.exact_brute_force_i16(&q_i16, k).unwrap();
             let gt_set: HashSet<usize> = gt.iter().map(|&(i, _)| i).collect();
 
-            for (ordered, parallel) in [(false, false), (true, false), (true, true)] {
-                let r_mem = idx_mem.search_f32(q, k, ordered, parallel).unwrap();
-                let r_mmap = idx_mmap.search_f32(q, k, ordered, parallel).unwrap();
-                let r_f64 = idx_f64.search_f64(&q_f64, k, ordered, parallel).unwrap();
+            for parallel in [false, true] {
+                let r_mem = idx_mem.search_f32(q, k, parallel).unwrap();
+                let r_mmap = idx_mmap.search_f32(q, k, parallel).unwrap();
+                let r_f64 = idx_f64.search_f64(&q_f64, k, parallel).unwrap();
                 assert_eq!(r_mem.indices, r_mmap.indices);
                 assert_eq!(r_mem.indices, r_f64.indices);
                 assert_eq!(r_mem.cert, r_mmap.cert);
                 let pred_set: HashSet<usize> = r_mem.indices.iter().copied().collect();
                 assert_eq!(pred_set, gt_set);
-                if ordered {
-                    let gt_ids: Vec<usize> = gt.iter().map(|&(i, _)| i).collect();
-                    let gt_raw: Vec<i64> = gt.iter().map(|&(_, s)| s).collect();
-                    assert_eq!(r_mem.indices, gt_ids);
-                    assert_eq!(r_mem.raw_scores_i64, gt_raw);
-                }
+                let gt_ids: Vec<usize> = gt.iter().map(|&(i, _)| i).collect();
+                let gt_raw: Vec<i64> = gt.iter().map(|&(_, s)| s).collect();
+                assert_eq!(r_mem.indices, gt_ids);
+                assert_eq!(r_mem.raw_scores_i64, gt_raw);
             }
         }
 
@@ -117,7 +115,7 @@ fn component_scifact_mini_exact_and_mmr() {
             .search_mmr_f64(&q_f64, Some(&[0, 2, 4, 6, 8, 10]), 3, 6, 0.7, false)
             .unwrap();
         assert_eq!(mmr_f64.indices.len(), 3);
-        let top1 = idx_mem.search_f32(q, 1, true, false).unwrap();
+        let top1 = idx_mem.search_f32(q, 1, false).unwrap();
         assert_eq!(mmr_5.indices[0], top1.indices[0]);
     }
 }
@@ -149,7 +147,7 @@ fn component_arbitrary_dims_and_i16_construction() {
             let gt_ids: Vec<usize> = gt.iter().map(|&(i, _)| i).collect();
 
             for idx in [&idx_mem, &idx_mmap, &idx_i16] {
-                let r = idx.search_f32(q, 5, true, false).unwrap();
+                let r = idx.search_f32(q, 5, false).unwrap();
                 assert_eq!(r.indices, gt_ids, "dim={dim} q={qi}");
             }
         }
@@ -173,17 +171,11 @@ fn component_rayon_threshold_and_filtered_scans() {
         let gt = idx_mem.exact_brute_force_i16(&q_i16, 10).unwrap();
         let gt_ids: Vec<usize> = gt.iter().map(|&(i, _)| i).collect();
 
-        for (ordered, parallel) in [(false, false), (true, false), (true, true)] {
-            let r_mem = idx_mem.search_f32(&q, 10, ordered, parallel).unwrap();
-            let r_mmap = idx_mmap.search_f32(&q, 10, ordered, parallel).unwrap();
+        for parallel in [false, true] {
+            let r_mem = idx_mem.search_f32(&q, 10, parallel).unwrap();
+            let r_mmap = idx_mmap.search_f32(&q, 10, parallel).unwrap();
             assert_eq!(r_mem.indices, r_mmap.indices);
-            if ordered {
-                assert_eq!(r_mem.indices, gt_ids);
-            } else {
-                let s_pred: HashSet<_> = r_mem.indices.iter().copied().collect();
-                let s_gt: HashSet<_> = gt_ids.iter().copied().collect();
-                assert_eq!(s_pred, s_gt);
-            }
+            assert_eq!(r_mem.indices, gt_ids);
         }
 
         if n_docs >= 10 {
@@ -192,18 +184,16 @@ fn component_rayon_threshold_and_filtered_scans() {
             for &id in &subset {
                 mask[id] = true;
             }
-            let rf = idx_mmap
-                .search_filtered_f32(&q, &subset, 5, true, true)
-                .unwrap();
+            let rf = idx_mmap.search_filtered_f32(&q, &subset, 5, true).unwrap();
             let rm = idx_mmap
-                .search_filtered_mask_f32(&q, &mask, 5, true, true)
+                .search_filtered_mask_f32(&q, &mask, 5, true)
                 .unwrap();
             assert_eq!(rf.indices, rm.indices);
             assert_eq!(rf.cert, rm.cert);
 
             let q_f64: Vec<f64> = q.iter().map(|&x| x as f64).collect();
             let rf64 = idx_mem
-                .search_filtered_f64(&q_f64, &subset, 5, true, false)
+                .search_filtered_f64(&q_f64, &subset, 5, false)
                 .unwrap();
             assert_eq!(rf.indices, rf64.indices);
         }
@@ -247,64 +237,59 @@ fn component_error_variants_and_zero_vectors() {
     // All-zero vectors are valid and yield exact 0 scores
     let docs = vec![0.0f32; 4 * 6];
     let idx = VerifiedIndex::from_f32_in_memory(6, &docs).unwrap();
-    let res = idx.search_f32(&[0.0f32; 6], 3, true, false).unwrap();
+    let res = idx.search_f32(&[0.0f32; 6], 3, false).unwrap();
     assert_eq!(res.indices, vec![0, 1, 2]);
     assert_eq!(res.raw_scores_i64, vec![0, 0, 0]);
     assert_eq!(res.scores, vec![0.0, 0.0, 0.0]);
 
     // Dim mismatch, OOB allowed_ids, duplicate allowed_ids, mask mismatch, invalid lambda
     assert!(matches!(
-        idx.search_f32(&[1.0f32; 5], 2, true, false),
+        idx.search_f32(&[1.0f32; 5], 2, false),
         Err(UltrafineError::DimMismatch {
             expected: 6,
             got: 5
         })
     ));
     assert!(matches!(
-        idx.search_f64(&[1.0f64; 5], 2, true, false),
+        idx.search_f64(&[1.0f64; 5], 2, false),
         Err(UltrafineError::DimMismatch {
             expected: 6,
             got: 5
         })
     ));
     assert!(matches!(
-        idx.search_i16(&[1i16; 5], 2, true, false),
+        idx.search_i16(&[1i16; 5], 2, false),
         Err(UltrafineError::DimMismatch {
             expected: 6,
             got: 5
         })
     ));
     assert!(matches!(
-        idx.search_f32(
-            &[1.0, f32::NEG_INFINITY, 0.0, 0.0, 0.0, 0.0],
-            2,
-            true,
-            false
-        ),
+        idx.search_f32(&[1.0, f32::NEG_INFINITY, 0.0, 0.0, 0.0, 0.0], 2, false),
         Err(UltrafineError::NonFiniteVector { index: 1 })
     ));
     assert!(matches!(
-        idx.search_filtered_f32(&[1.0; 6], &[4], 2, true, false),
+        idx.search_filtered_f32(&[1.0; 6], &[4], 2, false),
         Err(UltrafineError::OutOfBoundsId { id: 4, n_docs: 4 })
     ));
     assert!(matches!(
-        idx.search_filtered_f32(&[1.0; 6], &[1, 2, 1], 2, true, false),
+        idx.search_filtered_f32(&[1.0; 6], &[1, 2, 1], 2, false),
         Err(UltrafineError::DuplicateAllowedId { id: 1 })
     ));
     // Sorted inputs take the no-bitmap fast path only when strictly increasing and in range.
     assert!(matches!(
-        idx.search_filtered_f32(&[1.0; 6], &[0, 2, 4], 2, true, false),
+        idx.search_filtered_f32(&[1.0; 6], &[0, 2, 4], 2, false),
         Err(UltrafineError::OutOfBoundsId { id: 4, n_docs: 4 })
     ));
     assert!(matches!(
-        idx.search_filtered_f32(&[1.0; 6], &[0, 2, 2, 3], 2, true, false),
+        idx.search_filtered_f32(&[1.0; 6], &[0, 2, 2, 3], 2, false),
         Err(UltrafineError::DuplicateAllowedId { id: 2 })
     ));
     let sorted = idx
-        .search_filtered_f32(&[1.0; 6], &[0, 2, 3], 2, true, false)
+        .search_filtered_f32(&[1.0; 6], &[0, 2, 3], 2, false)
         .unwrap();
     let unsorted = idx
-        .search_filtered_f32(&[1.0; 6], &[3, 0, 2], 2, true, false)
+        .search_filtered_f32(&[1.0; 6], &[3, 0, 2], 2, false)
         .unwrap();
     let mut a = sorted.indices.clone();
     let mut b = unsorted.indices.clone();
@@ -312,7 +297,7 @@ fn component_error_variants_and_zero_vectors() {
     b.sort_unstable();
     assert_eq!(a, b);
     assert!(matches!(
-        idx.search_filtered_mask_f32(&[1.0; 6], &[true, false], 2, true, false),
+        idx.search_filtered_mask_f32(&[1.0; 6], &[true, false], 2, false),
         Err(UltrafineError::MaskLengthMismatch {
             expected: 4,
             got: 2
@@ -380,7 +365,7 @@ fn component_multithread_concurrent_reads() {
 
     let expected: Vec<Vec<usize>> = (0..8)
         .map(|qi| {
-            idx.search_f32(&queries[qi * 384..(qi + 1) * 384], 5, true, false)
+            idx.search_f32(&queries[qi * 384..(qi + 1) * 384], 5, false)
                 .unwrap()
                 .indices
         })
@@ -395,7 +380,7 @@ fn component_multithread_concurrent_reads() {
                 for round in 0..10 {
                     let qi = (t + round) % 8;
                     let r = idx_ref
-                        .search_f32(&q_ref[qi * 384..(qi + 1) * 384], 5, true, false)
+                        .search_f32(&q_ref[qi * 384..(qi + 1) * 384], 5, false)
                         .unwrap();
                     assert_eq!(r.indices, exp_ref[qi]);
                 }
@@ -435,16 +420,14 @@ fn component_engine_boundary_branches_and_exact_store_bytes() {
     // 3. search_i16 direct call
     let mut q_i16 = [0i16; 384];
     quantize_f32_to_i16(&queries[..384], &mut q_i16).unwrap();
-    let r_i16 = mem_idx.search_i16(&q_i16, 5, true, false).unwrap();
-    let r_f32 = mem_idx.search_f32(&queries[..384], 5, true, false).unwrap();
+    let r_i16 = mem_idx.search_i16(&q_i16, 5, false).unwrap();
+    let r_f32 = mem_idx.search_f32(&queries[..384], 5, false).unwrap();
     assert_eq!(r_i16.indices, r_f32.indices);
 
     // 4. Parallel search with k >= m (hits m <= eff_k -> min_lo - 1 branch)
     let large = gen_unit_f32(8192, 32, 77);
     let large_idx = VerifiedIndex::from_f32_in_memory(32, &large).unwrap();
-    let res_all = large_idx
-        .search_f32(&large[..32], 9000, false, true)
-        .unwrap();
+    let res_all = large_idx.search_f32(&large[..32], 9000, true).unwrap();
     assert_eq!(res_all.indices.len(), 8192);
 
     // 5. MMR with an all-zero vector in the corpus (denom == 0.0 branch)
@@ -504,8 +487,8 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_index() {
     let (q, docs) = build_bimodal_stage15_corpus(n_docs, dim);
     let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
 
-    for ordered in [false, true] {
-        let res = idx.search_f32(&q, 10, ordered, false).unwrap();
+    {
+        let res = idx.search_f32(&q, 10, false).unwrap();
         assert_eq!(res.indices.len(), 10);
         assert!(
             res.cert.sure_winners_count >= 3,
@@ -524,13 +507,8 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_index() {
         let gt = idx.exact_brute_force_i16(&q_i16, 10).unwrap();
         let gt_ids: Vec<usize> = gt.iter().map(|&(i, _)| i).collect();
         let gt_scores: Vec<i64> = gt.iter().map(|&(_, s)| s).collect();
-        if ordered {
-            assert_eq!(res.indices, gt_ids);
-            assert_eq!(res.raw_scores_i64, gt_scores);
-        } else {
-            let gt_set: HashSet<usize> = gt_ids.into_iter().collect();
-            assert_eq!(top_set, gt_set);
-        }
+        assert_eq!(res.indices, gt_ids);
+        assert_eq!(res.raw_scores_i64, gt_scores);
     }
 }
 
@@ -554,13 +532,12 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_store_metrics() {
             .collect();
         store.upsert(recs).unwrap();
 
-        for ordered in [false, true] {
+        {
             let res = store
                 .search(
                     &q,
                     &SearchOptions {
                         k: 10,
-                        ordered,
                         ..Default::default()
                     },
                 )
@@ -590,9 +567,9 @@ fn search_f32_timed_matches_search_and_reports_passes() {
     let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
     let qs = gen_unit_f32(4, dim, 99);
     for q in qs.chunks(dim) {
-        for (ordered, parallel) in [(true, true), (false, false)] {
-            let plain = idx.search_f32(q, 10, ordered, parallel).unwrap();
-            let (res, t) = idx.search_f32_timed(q, 10, ordered, parallel).unwrap();
+        for parallel in [true, false] {
+            let plain = idx.search_f32(q, 10, parallel).unwrap();
+            let (res, t) = idx.search_f32_timed(q, 10, parallel).unwrap();
             assert_eq!(res.indices, plain.indices);
             assert_eq!(res.raw_scores_i64, plain.raw_scores_i64);
             assert_eq!(
@@ -604,9 +581,9 @@ fn search_f32_timed_matches_search_and_reports_passes() {
         }
     }
     // k = 0 returns before any pass: only the total is set.
-    let (res, t) = idx.search_f32_timed(&qs[..dim], 0, true, true).unwrap();
+    let (res, t) = idx.search_f32_timed(&qs[..dim], 0, true).unwrap();
     assert!(res.indices.is_empty() && t.scan_ns == 0 && t.exact_ns == 0);
-    assert!(idx.search_f32_timed(&qs[..3], 10, true, true).is_err());
+    assert!(idx.search_f32_timed(&qs[..3], 10, true).is_err());
 }
 
 #[test]
@@ -624,9 +601,9 @@ fn mmap_many_survivor_query_hints_in_windows_and_stays_exact() {
     let tmp = TempDir::new().unwrap();
     let idx = VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("x.bin")).unwrap();
     let mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-    for ordered in [true, false] {
-        let a = idx.search_f32(&base, 10, ordered, false).unwrap();
-        let b = mem.search_f32(&base, 10, ordered, false).unwrap();
+    {
+        let a = idx.search_f32(&base, 10, false).unwrap();
+        let b = mem.search_f32(&base, 10, false).unwrap();
         assert!(
             a.cert.exact_reads_performed > 600,
             "{}",
@@ -638,7 +615,7 @@ fn mmap_many_survivor_query_hints_in_windows_and_stays_exact() {
 }
 
 /// Step 7: `search_batch_*` must equal per-query `search_*` bit-for-bit (ids, score bits, raw
-/// scores, certificate) for every batch size, ordered/unordered, serial/parallel, filtered or not.
+/// scores, certificate) for every batch size, serial/parallel, filtered or not.
 /// Split into independent tests by batch size so nextest runs them in parallel (the single test
 /// was the CI long pole under coverage); together they cover exactly the original cases.
 const PARITY_DIM: usize = 200; // padded to 224: not a multiple of the 768-d fast path
@@ -667,17 +644,14 @@ fn check_batch_parity(idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize) 
 
     {
         let nq = queries.len() / d;
-        for ordered in [true, false] {
+        {
             for parallel in [true, false] {
-                let got = idx.search_batch_f32(queries, k, ordered, parallel).unwrap();
+                let got = idx.search_batch_f32(queries, k, parallel).unwrap();
                 assert_eq!(got.len(), nq);
                 for (i, g) in got.iter().enumerate() {
                     let q = &queries[i * d..(i + 1) * d];
-                    let w = idx.search_f32(q, k, ordered, parallel).unwrap();
-                    assert_eq!(
-                        g.indices, w.indices,
-                        "q{i} ordered={ordered} parallel={parallel}"
-                    );
+                    let w = idx.search_f32(q, k, parallel).unwrap();
+                    assert_eq!(g.indices, w.indices, "q{i} parallel={parallel}");
                     assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
                     let gb: Vec<u32> = g.scores.iter().map(|s| s.to_bits()).collect();
                     let wb: Vec<u32> = w.scores.iter().map(|s| s.to_bits()).collect();
@@ -688,18 +662,13 @@ fn check_batch_parity(idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize) 
                     let allowed: Vec<usize> =
                         allowed.iter().copied().filter(|&i| i < idx.len()).collect();
                     let gotf = idx
-                        .search_batch_filtered_f32(queries, &allowed, k, ordered, parallel)
+                        .search_batch_filtered_f32(queries, &allowed, k, parallel)
                         .unwrap();
                     assert_eq!(gotf.len(), nq);
                     for (i, g) in gotf.iter().enumerate() {
                         let q = &queries[i * d..(i + 1) * d];
-                        let w = idx
-                            .search_filtered_f32(q, &allowed, k, ordered, parallel)
-                            .unwrap();
-                        assert_eq!(
-                            g.indices, w.indices,
-                            "filter {fi} q{i} ordered={ordered} parallel={parallel}"
-                        );
+                        let w = idx.search_filtered_f32(q, &allowed, k, parallel).unwrap();
+                        assert_eq!(g.indices, w.indices, "filter {fi} q{i} parallel={parallel}");
                         assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
                         let gb: Vec<u32> = g.scores.iter().map(|s| s.to_bits()).collect();
                         let wb: Vec<u32> = w.scores.iter().map(|s| s.to_bits()).collect();
@@ -764,9 +733,9 @@ fn search_batch_parity_k_above_n_wide_boundary_and_errors() {
     check_batch_parity(&wide, &wq, 64, 10);
 
     // Shape errors.
-    assert!(idx.search_batch_f32(&[0.0; 7], 10, true, true).is_err());
+    assert!(idx.search_batch_f32(&[0.0; 7], 10, true).is_err());
     assert!(idx
-        .search_batch_filtered_f32(&vec![0.0; PARITY_DIM], &[PARITY_N], 10, true, true)
+        .search_batch_filtered_f32(&vec![0.0; PARITY_DIM], &[PARITY_N], 10, true)
         .is_err());
 }
 

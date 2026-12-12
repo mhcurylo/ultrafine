@@ -115,7 +115,6 @@ class UltrafineRAGStore:
         self,
         query: str,
         k: int = 10,
-        ordered: bool = False,
         parallel: bool = True,
         filter_fn: Callable[[dict[str, Any]], bool] | None = None,
     ) -> tuple[list[RetrievedDocument], SearchCertificate]:
@@ -128,10 +127,10 @@ class UltrafineRAGStore:
                 dtype=np.int64,
             )
             idxs, scores, cert = self.index.search_filtered(
-                q_emb, allowed_ids, k=k, ordered=ordered, parallel=parallel
+                q_emb, allowed_ids, k=k, parallel=parallel
             )
         else:
-            idxs, scores, cert = self.index.search(q_emb, k=k, ordered=ordered, parallel=parallel)
+            idxs, scores, cert = self.index.search(q_emb, k=k, parallel=parallel)
         docs = [
             RetrievedDocument(
                 doc_index=int(idx),
@@ -146,7 +145,6 @@ class UltrafineRAGStore:
     def as_langchain_retriever(
         self,
         k: int = 10,
-        ordered: bool = True,
         parallel: bool = True,
         filter_fn: Callable[[dict[str, Any]], bool] | None = None,
     ) -> Any:
@@ -156,7 +154,6 @@ class UltrafineRAGStore:
         return UltrafineRetriever(
             store=self,
             k=k,
-            ordered=ordered,
             parallel=parallel,
             filter_fn=filter_fn,
         )

@@ -60,7 +60,6 @@ class UltrafineRetriever(BaseRetriever):
 
     store: Any
     k: int = 4
-    ordered: bool = True
     parallel: bool = True
     filter_fn: Callable[[dict[str, Any]], bool] | None = None
 
@@ -77,7 +76,6 @@ class UltrafineRetriever(BaseRetriever):
         docs, cert = self.store.retrieve(
             query,
             k=eff_k,
-            ordered=self.ordered,
             parallel=self.parallel,
             filter_fn=eff_filter,
         )
@@ -239,7 +237,6 @@ class UltrafineVectorStore(VectorStore):
             allowed_ids=allowed_ids,
             score_threshold=kwargs.get("score_threshold"),
             threshold_on_raw=True,
-            ordered=True,
             parallel=True,
         )
         return [(_record_to_document(h), float(h["raw_score"])) for h in hits]

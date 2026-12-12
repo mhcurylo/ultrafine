@@ -65,11 +65,11 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
             gt_lists.append(lst)
             gt_sets.append(set(lst))
 
-        for ordered in (False, True):
+        for ordered in (True,):
             # Warmup
-            _ = idx.search(Q[0], k=k, ordered=ordered, parallel=False)
+            _ = idx.search(Q[0], k=k, parallel=False)
             t0 = time.perf_counter()
-            all_idx, _, certs = idx.search_batch(Q, k=k, ordered=ordered, parallel=False)
+            all_idx, _, certs = idx.search_batch(Q, k=k, parallel=False)
             us_per_q = (time.perf_counter() - t0) * 1e6 / n_q
 
             exact_set_ok = 0
@@ -115,12 +115,12 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
             metadatas=[{"id": i} for i in range(n_d)],
             normalize=False,
         )
-        docs, cert = store.retrieve("0", k=5, ordered=True)
+        docs, cert = store.retrieve("0", k=5)
         assert len(docs) == 5 and cert.k == 5
-        lc_ret = store.as_langchain_retriever(k=5, ordered=False)
+        lc_ret = store.as_langchain_retriever(k=5)
         lc_out = lc_ret.invoke("0")
         assert len(lc_out) == 5
-        li_ret = store.as_llamaindex_retriever(k=5, ordered=False)
+        li_ret = store.as_llamaindex_retriever(k=5)
         li_out = li_ret.retrieve("0")
         assert len(li_out) == 5
         print(f"  [adapters] UltrafineRAGStore + LangChain + LlamaIndex smoke test PASS ({cert})")
@@ -213,18 +213,18 @@ def bench_scale(
     # Verify 100% exact Top-10 against exact_brute_force on `n_verify_q` queries
     for qi in range(n_verify_q):
         gt_i, _ = idx.exact_brute_force(Q[qi], k=10)
-        pred_i, _, _ = idx.search(Q[qi], k=10, ordered=True, parallel=True)
+        pred_i, _, _ = idx.search(Q[qi], k=10, parallel=True)
         assert pred_i.tolist() == gt_i.tolist(), f"Scale N={target_n} exact mismatch on q={qi}!"
     print(f"  [verify] 100% exact ordered Top-10 verified against brute-force on {n_verify_q}/{n_verify_q} queries")
 
     scale_stats: dict[str, Any] = {}
     for k in (1, 5, 10):
         for parallel in (False, True):
-            for ordered in (False, True):
+            for ordered in (True,):
                 # Warmup
-                _ = idx.search(Q[0], k=k, ordered=ordered, parallel=parallel)
+                _ = idx.search(Q[0], k=k, parallel=parallel)
                 t0 = time.perf_counter()
-                _, _, certs = idx.search_batch(Q, k=k, ordered=ordered, parallel=parallel)
+                _, _, certs = idx.search_batch(Q, k=k, parallel=parallel)
                 ms_per_q = (time.perf_counter() - t0) * 1000.0 / n_bench_q
                 mean_reads = float(np.mean([c.exact_reads_performed for c in certs]))
                 med_reads = float(np.median([c.exact_reads_performed for c in certs]))
@@ -240,7 +240,7 @@ def bench_scale(
                     "zero_read_rate": zero_read,
                     "pruning_rate": prune,
                 }
-                if (k in (1, 10) and ordered is False) or (k == 10 and parallel):
+                if (k in (1, 10) and ordered) or (k == 10 and parallel):
                     print(
                         f"  k={k:2d} [{'10-core' if parallel else ' 1-core'} {'ord' if ordered else 'set'}]: "
                         f"{ms_per_q:6.2f} ms/q ({1000.0/ms_per_q:6.0f} QPS) | "
