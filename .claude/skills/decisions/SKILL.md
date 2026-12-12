@@ -20,7 +20,7 @@ choice survives here, succinctly.
 
 Not: implementation details, how something was built, numbers that do not decide anything,
 small TODOs, or temporary working rules that expire on their own (e.g. "no format
-compatibility until we release"); those belong in the roadmap or agent memory.
+compatibility until we release"); those belong in agent memory.
 
 ## Before proposing anything
 

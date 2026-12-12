@@ -3,7 +3,7 @@ name: CI (x86_64 + aarch64 Build, Test & Microbench)
 on:
   push:
     branches: [main]
-    # Docs-only pushes (roadmap, RFCs, README, FEATURES) build nothing new.
+    # Docs-only pushes (README, DECISIONS, AGENT) build nothing new.
     paths-ignore:
       - '**/*.md'
       - 'bench/docs/**'
