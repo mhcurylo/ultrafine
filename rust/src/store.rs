@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::checksum;
 use crate::engine::{
-    certify_topk_scores, padded_dim_for, validate_finite_f32, validate_finite_f64,
+    certify_topk_scores, padded_dim_for, u_sq_bound, validate_finite_f32, validate_finite_f64,
     SearchCertificate, StreamingPartition, StreamingTopK, VerifiedIndex, STREAM_BATCH_DOCS, S_REF,
 };
 use crate::error::{Result, UltrafineError};
@@ -183,6 +183,19 @@ fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> {
     if let Some(&c) = codes.iter().find(|&&c| i64::from(c).abs() > S_REF) {
         return Err(UltrafineError::InvalidParameter(format!(
             "exact vector code {c} outside [-{S_REF}, {S_REF}]"
+        )));
+    }
+    // Ingest contract: the row is a quantized unit vector, so its squared norm obeys the same
+    // bound as ingest (step 17.2 sizes its shift and its 32-bit record field from it).
+    let u_sq: u64 = codes
+        .iter()
+        .map(|&c| (i64::from(c) * i64::from(c)) as u64)
+        .sum();
+    if u_sq > u_sq_bound(codes.len()) {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "exact vector squared norm {u_sq} exceeds the unit-vector bound {} for dim {}",
+            u_sq_bound(codes.len()),
+            codes.len()
         )));
     }
     // Ingest contract: `norm_q20 == 0` exactly for the zero vector, whose codes are all zero

@@ -369,6 +369,10 @@ pub struct VerifiedIndex {
     r_l2: Vec<u32>,
     /// Whole-vector integer L2 norm `ceilsqrt(||d_hat||_2^2)` per doc `[n_docs]`.
     d_hat_l2: Vec<u32>,
+    /// Exact squared norm `||u_d||_2^2` of the reference `i16` row per doc `[n_docs]` (the
+    /// integer Dot / L2 map of step 17.2 needs it; persisted so an mmap open never scans
+    /// `exact_i16.bin`).
+    u_sq: Vec<u64>,
     /// Exact reference `i16` vectors (`mmap`, `mmap+delta`, or in-memory).
     exact: ExactStore,
 }
@@ -627,16 +631,17 @@ pub fn partition_with_thresholds(
     }
 }
 
-/// Quantize one exact `i16` document vector into `INT8-block32-asym` + `(r_l2, d_hat_l2)`.
+/// Quantize one exact `i16` document vector into `INT8-block32-asym` + `(r_l2, d_hat_l2, u_sq)`.
 fn quantize_doc_i16(
     doc: &[i16],
     n_blocks: usize,
     codes_out: &mut [u8],
     zps_out: &mut [i16],
     steps_out: &mut [u16],
-) -> (u32, u32) {
+) -> (u32, u32, u64) {
     let mut res_sq_sum: u64 = 0;
     let mut d_hat_sq_sum: u64 = 0;
+    let mut u_sq: u64 = 0;
     for b in 0..n_blocks {
         let off = b * BLOCK_SIZE;
         let blk = &doc[off..off + BLOCK_SIZE];
@@ -661,6 +666,7 @@ fn quantize_doc_i16(
         let c_out = &mut codes_out[off..off + BLOCK_SIZE];
         for j in 0..BLOCK_SIZE {
             let x = blk[j] as i32;
+            u_sq += (i64::from(x) * i64::from(x)) as u64;
             let dq = (x - zp + half) / step;
             debug_assert!((0..=255).contains(&dq));
             c_out[j] = dq as u8;
@@ -674,7 +680,28 @@ fn quantize_doc_i16(
     (
         ceilsqrt_u64(res_sq_sum) as u32,
         ceilsqrt_u64(d_hat_sq_sum) as u32,
+        u_sq,
     )
+}
+
+/// Upper bound on `||u||_2^2` for a unit vector quantized to `i16` at `dim` coordinates.
+///
+/// Each coordinate is `round(S_REF * x_i)` of an `f64` unit vector, so it is off by at most
+/// `1/2 + eps`, giving `||u|| <= S_REF + sqrt(dim)/2 + eps`. With `h = ceil((isqrt(dim)+1)/2)`
+/// (> `sqrt(dim)/2`) and one unit for `eps`, the bound is `(S_REF + h + 1)^2`. This is slightly
+/// above `S_REF^2`, so the step 17.2 shift must use it (or the actual max), never `S_REF^2`.
+#[must_use]
+pub fn u_sq_bound(dim: usize) -> u64 {
+    let h = ((dim as u64).isqrt() + 1).div_ceil(2);
+    let n = S_REF as u64 + h + 1;
+    n * n
+}
+
+/// Exact `||u||_2^2` of one `i16` row.
+fn row_u_sq(row: &[i16]) -> u64 {
+    row.iter()
+        .map(|&x| (i64::from(x) * i64::from(x)) as u64)
+        .sum()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -821,6 +848,7 @@ struct CompactedTiles {
     tile_steps: Vec<u16>,
     r_l2: Vec<u32>,
     d_hat_l2: Vec<u32>,
+    u_sq: Vec<u64>,
 }
 
 struct Ufv3Layout {
@@ -846,7 +874,7 @@ fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout>
     let expected_ufv_len = (UFV3_HEADER_LEN as u64)
         + tile_codes_bytes as u64
         + (tile_meta_bytes as u64) * 2
-        + (r_bytes as u64) * 2;
+        + (r_bytes as u64) * 4;
     let expected_exact_bytes = n_docs * padded_dim * 2;
     Ok(Ufv3Layout {
         n_docs,
@@ -884,6 +912,7 @@ impl VerifiedIndex {
             tile_steps: Vec::new(),
             r_l2: Vec::new(),
             d_hat_l2: Vec::new(),
+            u_sq: Vec::new(),
             exact: ExactStore::Memory(Vec::new()),
         })
     }
@@ -928,6 +957,7 @@ impl VerifiedIndex {
         let mut tile_steps = vec![1u16; n_tiles * n_blocks * TILE_DOCS];
         let mut r_l2 = vec![0u32; n_docs];
         let mut d_hat_l2 = vec![0u32; n_docs];
+        let mut u_sq = vec![0u64; n_docs];
 
         if n_docs > 0 {
             let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
@@ -938,18 +968,20 @@ impl VerifiedIndex {
                 .zip(tile_steps.par_chunks_mut(tile_meta_stride))
                 .zip(r_l2.par_chunks_mut(TILE_DOCS))
                 .zip(d_hat_l2.par_chunks_mut(TILE_DOCS))
+                .zip(u_sq.par_chunks_mut(TILE_DOCS))
                 .zip(padded_exact.par_chunks(TILE_DOCS * padded_dim))
-                .for_each(|(((((tc, tz), ts), r_out), dh_out), docs_chunk)| {
+                .for_each(|((((((tc, tz), ts), r_out), dh_out), u_out), docs_chunk)| {
                     let lane_count = r_out.len();
                     let mut c_u8 = vec![0u8; padded_dim];
                     let mut z_loc = vec![0i16; n_blocks];
                     let mut s_loc = vec![0u16; n_blocks];
                     for lane in 0..lane_count {
                         let doc = &docs_chunk[lane * padded_dim..(lane + 1) * padded_dim];
-                        let (r, dh) =
+                        let (r, dh, u) =
                             quantize_doc_i16(doc, n_blocks, &mut c_u8, &mut z_loc, &mut s_loc);
                         r_out[lane] = r;
                         dh_out[lane] = dh;
+                        u_out[lane] = u;
                         write_doc_to_tile(tc, tz, ts, n_blocks, 0, lane, &c_u8, &z_loc, &s_loc);
                     }
                 });
@@ -966,6 +998,7 @@ impl VerifiedIndex {
             tile_steps,
             r_l2,
             d_hat_l2,
+            u_sq,
             exact: ExactStore::Memory(padded_exact),
         })
     }
@@ -1045,6 +1078,7 @@ impl VerifiedIndex {
         let mut tile_steps = vec![1u16; n_tiles * tile_meta_stride];
         let mut r_l2 = vec![0u32; n_docs];
         let mut d_hat_l2 = vec![0u32; n_docs];
+        let mut u_sq = vec![0u64; n_docs];
 
         create_parent_dir(exact_path)?;
         let file = OpenOptions::new()
@@ -1083,22 +1117,27 @@ impl VerifiedIndex {
                 )
                 .zip(r_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
                 .zip(d_hat_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
-                .for_each(|((((((i16_blk, f32_blk), tc), tz), ts), r_out), dh_out)| {
-                    let lane_count = r_out.len();
-                    let mut c_u8 = vec![0u8; padded_dim];
-                    let mut z_loc = vec![0i16; n_blocks];
-                    let mut s_loc = vec![0u16; n_blocks];
-                    for lane in 0..lane_count {
-                        let doc_i16 = &mut i16_blk[lane * padded_dim..(lane + 1) * padded_dim];
-                        let doc_f32 = &f32_blk[lane * logical_dim..(lane + 1) * logical_dim];
-                        let _ = quantize_f32_to_i16_padded(doc_f32, doc_i16);
-                        let (r, dh) =
-                            quantize_doc_i16(doc_i16, n_blocks, &mut c_u8, &mut z_loc, &mut s_loc);
-                        r_out[lane] = r;
-                        dh_out[lane] = dh;
-                        write_doc_to_tile(tc, tz, ts, n_blocks, 0, lane, &c_u8, &z_loc, &s_loc);
-                    }
-                });
+                .zip(u_sq[offset..offset + count].par_chunks_mut(TILE_DOCS))
+                .for_each(
+                    |(((((((i16_blk, f32_blk), tc), tz), ts), r_out), dh_out), u_out)| {
+                        let lane_count = r_out.len();
+                        let mut c_u8 = vec![0u8; padded_dim];
+                        let mut z_loc = vec![0i16; n_blocks];
+                        let mut s_loc = vec![0u16; n_blocks];
+                        for lane in 0..lane_count {
+                            let doc_i16 = &mut i16_blk[lane * padded_dim..(lane + 1) * padded_dim];
+                            let doc_f32 = &f32_blk[lane * logical_dim..(lane + 1) * logical_dim];
+                            let _ = quantize_f32_to_i16_padded(doc_f32, doc_i16);
+                            let (r, dh, u) = quantize_doc_i16(
+                                doc_i16, n_blocks, &mut c_u8, &mut z_loc, &mut s_loc,
+                            );
+                            r_out[lane] = r;
+                            dh_out[lane] = dh;
+                            u_out[lane] = u;
+                            write_doc_to_tile(tc, tz, ts, n_blocks, 0, lane, &c_u8, &z_loc, &s_loc);
+                        }
+                    },
+                );
 
             let bytes_out = &mut chunk_bytes[..count * padded_dim * 2];
             for (k, &v) in i16_slice.iter().enumerate() {
@@ -1128,6 +1167,7 @@ impl VerifiedIndex {
             tile_steps,
             r_l2,
             d_hat_l2,
+            u_sq,
             exact: ExactStore::Mmap {
                 mmap,
                 path: exact_path.to_path_buf(),
@@ -1155,7 +1195,7 @@ impl VerifiedIndex {
         let mut c_u8 = vec![0u8; self.padded_dim];
         let mut z_loc = vec![0i16; self.n_blocks];
         let mut s_loc = vec![0u16; self.n_blocks];
-        let (r, dh) =
+        let (r, dh, u) =
             quantize_doc_i16(padded_doc, self.n_blocks, &mut c_u8, &mut z_loc, &mut s_loc);
         write_doc_to_tile(
             &mut self.tile_codes,
@@ -1170,6 +1210,7 @@ impl VerifiedIndex {
         );
         self.r_l2.push(r);
         self.d_hat_l2.push(dh);
+        self.u_sq.push(u);
 
         match &mut self.exact {
             ExactStore::Memory(buf) => {
@@ -1209,6 +1250,7 @@ impl VerifiedIndex {
             &self.tile_steps,
             &self.r_l2,
             &self.d_hat_l2,
+            &self.u_sq,
         )?;
         let exact_path = dir.join("exact_i16.bin");
 
@@ -1278,6 +1320,7 @@ impl VerifiedIndex {
         let mut tile_steps = vec![1u16; n_tiles * self.n_blocks * TILE_DOCS];
         let mut r_l2 = Vec::with_capacity(n_live);
         let mut d_hat_l2 = Vec::with_capacity(n_live);
+        let mut u_sq = Vec::with_capacity(n_live);
 
         for (new_slot, &old_slot) in live_slots.iter().enumerate() {
             let old_tile = old_slot / TILE_DOCS;
@@ -1298,6 +1341,7 @@ impl VerifiedIndex {
             }
             r_l2.push(self.r_l2[old_slot]);
             d_hat_l2.push(self.d_hat_l2[old_slot]);
+            u_sq.push(self.u_sq[old_slot]);
         }
         CompactedTiles {
             n_tiles,
@@ -1306,6 +1350,7 @@ impl VerifiedIndex {
             tile_steps,
             r_l2,
             d_hat_l2,
+            u_sq,
         }
     }
 
@@ -1329,6 +1374,7 @@ impl VerifiedIndex {
             tile_steps: c.tile_steps,
             r_l2: c.r_l2,
             d_hat_l2: c.d_hat_l2,
+            u_sq: c.u_sq,
             exact: ExactStore::Memory(exact_buf),
         })
     }
@@ -1354,6 +1400,7 @@ impl VerifiedIndex {
             &c.tile_steps,
             &c.r_l2,
             &c.d_hat_l2,
+            &c.u_sq,
         )?;
 
         let exact_path = out_dir.join("exact_i16.bin");
@@ -1394,6 +1441,7 @@ impl VerifiedIndex {
             tile_steps: c.tile_steps,
             r_l2: c.r_l2,
             d_hat_l2: c.d_hat_l2,
+            u_sq: c.u_sq,
             exact,
         })
     }
@@ -1515,6 +1563,15 @@ impl VerifiedIndex {
                 .map(|c| u32::from_le_bytes(*c))
                 .collect();
 
+            let mut raw_u = vec![0u8; layout.r_bytes * 2];
+            reader.read_exact(&mut raw_u)?;
+            let u_sq: Vec<u64> = raw_u
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| u64::from_le_bytes(*c))
+                .collect();
+
             let exact = open_exact_file(
                 exact_path,
                 layout.n_docs,
@@ -1533,6 +1590,7 @@ impl VerifiedIndex {
                 tile_steps,
                 r_l2,
                 d_hat_l2,
+                u_sq,
                 exact,
             });
         }
@@ -1646,6 +1704,12 @@ impl VerifiedIndex {
         let (n_tiles, tile_codes, tile_zps, tile_steps, d_hat_l2) =
             pack_horizontal_to_tiles(n_docs, padded_dim, n_blocks, &codes, &zps, &steps);
         let exact = open_exact_file(exact_path, n_docs, layout.expected_exact_bytes, use_mmap)?;
+        // Legacy files carry no `u_sq`; this open already re-packs every tile, so one pass
+        // over the exact rows is in character.
+        let mut scratch = vec![0i16; padded_dim];
+        let u_sq = (0..n_docs)
+            .map(|d| row_u_sq(exact.doc_slice(d, padded_dim, &mut scratch)))
+            .collect();
 
         Ok(Self {
             logical_dim,
@@ -1658,6 +1722,7 @@ impl VerifiedIndex {
             tile_steps,
             r_l2,
             d_hat_l2,
+            u_sq,
             exact,
         })
     }
@@ -1682,7 +1747,7 @@ impl VerifiedIndex {
         self.n_docs == 0
     }
 
-    /// Resident RAM bytes used by the compressed quantized index (`tile_codes + tile_zps + tile_steps + r_l2 + d_hat_l2`).
+    /// Resident RAM bytes used by the compressed quantized index (`tile_codes + tile_zps + tile_steps + r_l2 + d_hat_l2 + u_sq`).
     #[must_use]
     pub fn quantized_ram_bytes(&self) -> usize {
         self.tile_codes.len()
@@ -1690,6 +1755,7 @@ impl VerifiedIndex {
             + self.tile_steps.len() * 2
             + self.r_l2.len() * 4
             + self.d_hat_l2.len() * 4
+            + self.u_sq.len() * 8
     }
 
     /// Size of the exact `i16` fallback store (on disk if `mmap`, in RAM if `Memory`).
@@ -1704,6 +1770,12 @@ impl VerifiedIndex {
     }
 
     #[inline]
+    /// Exact `||u_d||_2^2` of doc `doc_idx`'s reference `i16` row (persisted, no exact read).
+    #[must_use]
+    pub fn u_sq(&self, doc_idx: usize) -> u64 {
+        self.u_sq[doc_idx]
+    }
+
     pub(crate) fn exact_doc_slice<'a>(
         &'a self,
         doc_idx: usize,
@@ -2856,6 +2928,7 @@ fn write_ufv3_file(
     tile_steps: &[u16],
     r_l2: &[u32],
     d_hat_l2: &[u32],
+    u_sq: &[u64],
 ) -> Result<()> {
     let ufv_tmp = temp_sibling_path(ufv_path);
     {
@@ -2903,6 +2976,13 @@ fn write_ufv3_file(
             w.write_all(&buf)?;
         }
         for chunk in d_hat_l2.chunks(16384) {
+            buf.clear();
+            for &v in chunk {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            w.write_all(&buf)?;
+        }
+        for chunk in u_sq.chunks(8192) {
             buf.clear();
             for &v in chunk {
                 buf.extend_from_slice(&v.to_le_bytes());

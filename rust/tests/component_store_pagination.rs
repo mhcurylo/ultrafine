@@ -292,6 +292,8 @@ fn upsert_exact_validates_before_writing() {
         // norm_q20 == 0 exactly for all-zero codes, both ways round
         (vec![1, 2, 3], 0),
         (vec![0, 0, 0], 1 << 20),
+        // not a quantized unit vector: ||u||^2 = 2 S_REF^2 > u_sq_bound(3)
+        (vec![32767, -32767, 0], 1 << 20),
     ] {
         assert!(matches!(
             store.upsert_exact(vec![ok(vec![1, 2, 3], 1 << 20), ok(codes, norm)]),
@@ -303,7 +305,7 @@ fn upsert_exact_validates_before_writing() {
     store.clear().unwrap();
     assert_eq!(
         store
-            .upsert_exact(vec![ok(vec![32767, -32767, 0], (1 << 40) - 1)])
+            .upsert_exact(vec![ok(vec![32767, 1, -1], (1 << 40) - 1)])
             .unwrap(),
         vec!["x".to_string()]
     );
@@ -318,7 +320,7 @@ fn upsert_exact_validates_before_writing() {
     assert_eq!(
         page.vectors.unwrap(),
         vec![ExactVector {
-            codes: vec![32767, -32767, 0],
+            codes: vec![32767, 1, -1],
             norm_q20: (1 << 40) - 1
         }]
     );
@@ -458,4 +460,39 @@ fn ingest_norms_are_q20_and_range_checked() {
         store.search(&[3.0, 4.0, 0.0], &opts).unwrap().hits[0].id,
         "a"
     );
+}
+
+/// Every ingested row obeys `u_sq_bound(dim)`, including the worst case of equal coordinates
+/// (every one rounded up by almost 1/2), which `upsert_exact` then accepts back unchanged.
+#[test]
+fn ingested_rows_obey_u_sq_bound() {
+    for dim in [1usize, 2, 3, 4, 7, 16, 100, 384, 1536, 4096] {
+        let store = mem(Metric::L2);
+        let recs: Vec<UpsertRecord> = (0..4)
+            .map(|k| UpsertRecord {
+                id: Some(format!("{k}")),
+                doc_id: None,
+                vector: match k {
+                    0 => vec![1.0; dim],
+                    1 => (0..dim)
+                        .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+                        .collect(),
+                    2 => vec_for(dim as u64, dim),
+                    _ => (0..dim).map(|i| 1.0 + (i % 3) as f32 / 1024.0).collect(),
+                },
+                payload: json!({}),
+            })
+            .collect();
+        store.upsert(recs).unwrap();
+        let page = store.list_page(None, 10, None, true).unwrap();
+        for v in page.vectors.unwrap() {
+            let u_sq: u64 = v
+                .codes
+                .iter()
+                .map(|&c| (i64::from(c) * i64::from(c)) as u64)
+                .sum();
+            assert!(u_sq <= ultrafine_vec::u_sq_bound(dim), "dim {dim}: {u_sq}");
+            assert!(u_sq > (ultrafine_vec::S_REF as u64 - dim as u64).pow(2));
+        }
+    }
 }

@@ -66,7 +66,10 @@ fn component_scifact_mini_exact_and_mmr() {
     assert!(!idx_mem.is_empty());
     assert!(!idx_mem.is_mmap_backed());
     assert!(idx_mmap.is_mmap_backed());
-    assert_eq!(idx_mmap.quantized_ram_bytes(), n_docs * (384 + 12 * 4 + 8));
+    assert_eq!(
+        idx_mmap.quantized_ram_bytes(),
+        n_docs * (384 + 12 * 4 + 8 + 8)
+    );
     assert_eq!(idx_mmap.exact_store_bytes(), n_docs * 384 * 2);
 
     // f64 index parity
@@ -723,4 +726,36 @@ fn search_batch_matches_single_query_search_bit_for_bit() {
     assert!(idx
         .search_batch_filtered_f32(&vec![0.0; dim], &[n], 10, true, true)
         .is_err());
+}
+
+/// `u_sq` (`||u_d||^2` of the exact `i16` row) is computed at build, persisted in `index.ufv`
+/// and read back on open, so an mmap open needs no pass over `exact_i16.bin`.
+#[test]
+fn u_sq_is_exact_and_persisted() {
+    let dim = 40;
+    let n_docs = 37;
+    let docs: Vec<f32> = (0..n_docs * dim)
+        .map(|i| ((i * 2_654_435_761usize % 4096) as f32) / 2048.0 - 1.0)
+        .collect();
+    let mut row = vec![0i16; 64];
+    let want: Vec<u64> = docs
+        .chunks(dim)
+        .map(|d| {
+            ultrafine_vec::quantize_f32_to_i16_padded(d, &mut row).unwrap();
+            row.iter()
+                .map(|&x| (i64::from(x) * i64::from(x)) as u64)
+                .sum()
+        })
+        .collect();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let idx = VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("exact_i16.bin")).unwrap();
+    idx.save(tmp.path()).unwrap();
+    for (name, idx) in [
+        ("built", idx),
+        ("mmap", VerifiedIndex::load(tmp.path(), true).unwrap()),
+        ("memory", VerifiedIndex::load(tmp.path(), false).unwrap()),
+    ] {
+        let got: Vec<u64> = (0..n_docs).map(|d| idx.u_sq(d)).collect();
+        assert_eq!(got, want, "{name}");
+    }
 }
