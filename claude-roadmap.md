@@ -36,7 +36,7 @@ Floats out of the kernel come first once the current work is done; determinism (
 7. ✅ **12 → 13** (sparse vectors, exact RRF).
 8. ✅ **14** (group-commit WAL).
 9. ✅ **16c — history-independent ties** (2026-12-12; golden unchanged, perf within noise) (`rfc-16c-id-tiebreak.md`): store search breaks exact-key ties by `id asc` in Pass 2 (dense `finish_search`, sparse heap), never by slot; Lean corollary `tie_class_survives` + sparse `RanksBefore` over an abstract tie key; permutation / churn invariance tests.
-10. ✅ **16d — `with_ties`** (`rfc-16d-with-ties.md`, approved with revisions): implemented 2026-12-12 (`ordered` removed, `TiePolicy`, `ties_beyond_k`, sparse tie store, Lean gate 204); drop store `ordered`; `with_ties` + `max_results` parsed into `TiePolicy`; always-on `cert.ties_beyond_k`; unblocked (16c, 17.4, 14 on main).
+10. ✅ **16d — `with_ties`** (`rfc-16d-with-ties.md`, approved with revisions): implemented 2026-12-12 (`ordered` removed, `TiePolicy`, `ties_beyond_k`, sparse tie store, Lean gate 204; perf A/B vs `6801ca6` with `bench/ab_store.py`: M5 4 P cores 0.996–1.005× on arxiv 100k and synthetic, hits identical, `with_ties` on 8× duplicates 16 hits at 0.995×; GitHub 2-CPU runners 0.95–1.11× both directions over 3 rounds, i.e. VM noise); drop store `ordered`; `with_ties` + `max_results` parsed into `TiePolicy`; always-on `cert.ties_beyond_k`; unblocked (16c, 17.4, 14 on main).
 11. **18 — WASM**: parked (2026-12-12, user: "no WASM for now"). The RFC and design stay in the row.
 
 15 (log-shipping replicas) is parked permanently.
