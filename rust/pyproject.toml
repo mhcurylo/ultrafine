@@ -17,6 +17,26 @@ all = ["langchain-core>=0.3", "llama-index-core>=0.12", "mem0ai>=0.1"]
 
 dev = ["mypy>=1.10"]
 
+[dependency-groups]
+# Test / dev tooling for `.venv-test` (`mise run venv`; CI syncs `test` only). Pinned in uv.lock.
+test = [
+  "maturin",
+  "mypy",
+  "numpy",
+  "pytest",
+  "pytest-asyncio",
+  "pytest-cov",
+  "langchain-core",
+  "langchain-tests",
+  "langchain-community",
+  "llama-index-core",
+  "mem0ai",
+]
+# Real ONNX embedding tests (`-m real_embed`, `cargo xtask verify --full`).
+real-embed = ["fastembed"]
+# Local-only PyTorch end-to-end tests (`-m local_st`, `cargo xtask verify --local-st`).
+local-st = ["sentence-transformers"]
+
 [tool.maturin]
 python-source = "python"
 module-name = "ultrafine_vec._native"

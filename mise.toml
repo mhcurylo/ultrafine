@@ -3,3 +3,14 @@ uv = "0.13.13"
 
 [env]
 _.path = [".tools/bin", "{{env.HOME}}/.elan/bin"]
+
+[tasks.venv]
+description = "Create/refresh the repo-local .venv-test from rust/uv.lock (all groups) and build the extension into it"
+run = [
+  "cd rust && UV_PROJECT_ENVIRONMENT=../.venv-test uv sync --frozen --no-install-project --python 3.12 --group test --group real-embed --group local-st",
+  "VIRTUAL_ENV=$PWD/.venv-test .venv-test/bin/maturin develop --uv --release --manifest-path rust/Cargo.toml",
+]
+
+[tasks.lock]
+description = "Re-resolve rust/uv.lock after editing the dependency groups in rust/pyproject.toml"
+run = "cd rust && uv lock"

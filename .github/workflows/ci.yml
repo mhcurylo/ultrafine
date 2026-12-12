@@ -45,11 +45,10 @@ jobs:
           curl -LsSf https://astral.sh/uv/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
-          uv venv --python 3.12 .venv-test
-          uv pip install --python .venv-test/bin/python \
-            maturin mypy numpy pytest pytest-asyncio pytest-cov \
-            langchain-core langchain-tests langchain-community \
-            llama-index-core mem0ai
+          # Pinned by rust/uv.lock (dependency group `test`; local `mise run venv` adds the
+          # real-embed / local-st groups on top of the same lock).
+          cd rust && UV_PROJECT_ENVIRONMENT=../.venv-test \
+            uv sync --frozen --no-install-project --python 3.12 --group test
 
       - name: Run cargo xtask verify --coverage (fmt, clippy, Lean 4, >=99% Rust & Python cov)
         run: cargo xtask verify --coverage
