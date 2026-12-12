@@ -14,4 +14,5 @@ import Ultrafine.WalModel
 import Ultrafine.WalCalls
 import Ultrafine.SparseGuardrail
 import Ultrafine.RrfOrder
+import Ultrafine.TieClass
 import Ultrafine.AxiomCheck

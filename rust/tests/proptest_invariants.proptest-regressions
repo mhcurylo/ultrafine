@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 9e95c4c0ffdf2ee72ccbc998579075c1a69c930068f2fb697eed09e5f9434844 # shrinks to dim = 1, n_docs = 2, k = 1, metric_idx = 1, seed = 0
+cc 54a6caba9888a98845ddedaf5f903ab87ec61d223900c34e3ed899674408c4f6 # shrinks to dim = 1, n_docs = 11, k = 3, metric_idx = 0, seed = 4335061117896983254

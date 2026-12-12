@@ -35,7 +35,7 @@ Floats out of the kernel come first once the current work is done; determinism (
 6. ✅ **11 remainder** (Linux cold run, `MADV_HUGEPAGE`).
 7. ✅ **12 → 13** (sparse vectors, exact RRF).
 8. ✅ **14** (group-commit WAL).
-9. ⏳ **16c — history-independent ties** (`rfc-16c-id-tiebreak.md`): store search breaks exact-key ties by `id asc` in Pass 2 (dense `finish_search`, sparse heap), never by slot; Lean corollary `tie_class_survives` + sparse `RanksBefore` over an abstract tie key; permutation / churn invariance tests.
+9. ✅ **16c — history-independent ties** (2026-12-12; golden unchanged, perf within noise) (`rfc-16c-id-tiebreak.md`): store search breaks exact-key ties by `id asc` in Pass 2 (dense `finish_search`, sparse heap), never by slot; Lean corollary `tie_class_survives` + sparse `RanksBefore` over an abstract tie key; permutation / churn invariance tests.
 10. **16d — `with_ties` opt-in** (`rfc-16d-with-ties.md`, draft for review): return the whole tie class at the `k`-th exact key (+ always-on `cert.ties_beyond_k`, cap `max_ties`); after 16c.
 11. **18 — WASM**: parked (2026-12-12, user: "no WASM for now"). The RFC and design stay in the row.
 

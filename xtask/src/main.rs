@@ -100,8 +100,8 @@ fn verify_lean(root: &Path) {
         .lines()
         .filter(|line| line.contains("does not depend on any axioms"))
         .count();
-    if clean_count < 196 {
-        eprintln!("ERROR: Expected >= 196 clean axiom checks, found {clean_count}");
+    if clean_count < 199 {
+        eprintln!("ERROR: Expected >= 199 clean axiom checks, found {clean_count}");
         std::process::exit(1);
     }
     eprintln!(">> Lean 4 zero-axiom gate passed ({clean_count} clean symbols).");

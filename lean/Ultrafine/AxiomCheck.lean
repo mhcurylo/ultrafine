@@ -11,6 +11,7 @@ import Ultrafine.VerticalGuardrail
 import Ultrafine.WalModel
 import Ultrafine.SparseGuardrail
 import Ultrafine.RrfOrder
+import Ultrafine.TieClass
 import Ultrafine.WalCalls
 
 open Ultrafine
@@ -212,6 +213,9 @@ open Ultrafine
 #print axioms countTrueGe_le_floor
 #print axioms metric_pruned_sound
 #print axioms metric_winners_sound
+#print axioms mem_or_not
+#print axioms tie_class_survives
+#print axioms metric_tie_class_survives
 
 -- Roadmap 12: sparse block-max pruning (`SparseGuardrail`)
 #print axioms natMax_ge_left

@@ -70,7 +70,7 @@ We do not try to make embedding inference deterministic: GPU float math differs 
 - **Inside (all integer):**
   - Stage-1 scores are exact `i64` intervals: SIMD `INT8` block dots plus integer `L2` residual bounds, bit-identical across the NEON, NEON+SDOT, AVX2, AVX-512 and scalar tiers (`tests/simd_parity.rs`).
   - Dot and `L2` rank by the exact `i128` keys `N_d·D` and `2N_qN_dD − N_d²U_d` (`IntMap`, `rust/src/engine.rs`).
-  - Top-`k` certificates, exact rescoring and tie-breaks by slot are integer as well.
+  - Top-`k` certificates and exact rescoring are integer as well. Exact-key ties are broken by record `id` in UTF-8 byte order (`id asc`), never by internal storage slot, across dense search, sparse search and `rrf_fuse`. With `state_hash()` this makes stored state and ordered search results invariant to insertion order, updates, WAL replay and compaction; unordered search guarantees the same id set (roadmap 16c, Lean `TieClass`). `list` / `scroll` return storage order.
   - Score thresholds compare the exact integers against the decoded dyadic threshold (`rust/src/threshold.rs`).
   - WAL replay, checkpoints, snapshots and `state_hash` (BLAKE3 over integer rows and canonical payloads) are integer too.
 - **Presentation only:** the `score` / `raw_score` floats in results are computed *from* the exact integers after ranking (`RankedHit.exact` keeps the integer). They never feed back into a decision.

@@ -515,7 +515,7 @@ class VerifiedStore:
         allowed_doc_ids: Sequence[str] | None = None,
     ) -> tuple[list[SparseHit], SparseStats]:
         """Exact sparse top-k by integer dot product; only records scoring > 0 are returned,
-        ordered by (score desc, insertion slot asc). Equal to brute force (block-max pruning
+        ordered by (score desc, id asc). Equal to brute force (block-max pruning
         is lossless)."""
     def get_sparse(self, id: str) -> SparseRow | None:
         """The stored sparse part of a visible record, or ``None``."""

@@ -9,8 +9,9 @@ window's docs, built incrementally (`Postings::push`: `b.max_w = max(b.max_w, w)
 * `le_blockMax`: every weight pushed into a block is `≤` the block's running maximum.
 * `block_bound_sound`: `w ≤ m` pointwise ⇒ `Σ q_j·w_j ≤ Σ q_j·m_j` (the window bound).
 * `window_prune_sound`: a window whose bound is strictly below the current k-th score holds
-  no doc that can displace the k-th under (score desc, slot asc), whatever its slot; a tie on
-  the bound is *not* pruned, because an equal score with a smaller slot would win.
+  no doc that can displace the k-th under (score desc, tie key asc), whatever its key (slot or
+  record id); a tie on the bound is *not* pruned, because an equal score with a smaller key would
+  win.
 * `descending_prune_sound`: windows are visited in non-increasing bound order, so once one is
   pruned every later one is too (the scan may stop).
 -/
@@ -62,12 +63,14 @@ theorem block_bound_sound :
   | q :: qs, _ :: ws, _ :: ms, ⟨h, hs⟩ =>
     Nat.add_le_add (Nat.mul_le_mul_left q h) (block_bound_sound qs ws ms hs)
 
-/-- `(s, i)` ranks strictly before `(t, j)` under (score desc, slot asc). -/
-def RanksBefore (s i t j : Nat) : Prop := t < s ∨ (s = t ∧ i < j)
+/-- `(s, i)` ranks strictly before `(t, j)` under (score desc, tie key asc), for any strict
+order `lt` on tie keys: the slot in `SparseIndex::search`, the record id in the store (16c). -/
+def RanksBefore {κ : Type} (lt : κ → κ → Prop) (s : Nat) (i : κ) (t : Nat) (j : κ) : Prop :=
+  t < s ∨ (s = t ∧ lt i j)
 
-theorem window_prune_sound {q w m : List Nat} {kth slot kslot : Nat}
-    (h : PointwiseLe w m) (hb : sparseDot q m < kth) :
-    ¬ RanksBefore (sparseDot q w) slot kth kslot := by
+theorem window_prune_sound {κ : Type} {lt : κ → κ → Prop} {q w m : List Nat} {kth : Nat}
+    {key kkey : κ} (h : PointwiseLe w m) (hb : sparseDot q m < kth) :
+    ¬ RanksBefore lt (sparseDot q w) key kth kkey := by
   have hs : sparseDot q w < kth := Nat.lt_of_le_of_lt (block_bound_sound q w m h) hb
   intro hr
   cases hr with

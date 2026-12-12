@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::checksum;
 use crate::engine::{
     padded_dim_for, u_sq_bound, validate_finite_f32, validate_finite_f64, DocRec, IntMapSpec,
-    SearchCertificate, VerifiedIndex, S_REF,
+    SearchCertificate, TieOrder, VerifiedIndex, S_REF,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -266,7 +266,7 @@ pub struct SparseSearchHit {
     pub payload: Value,
 }
 
-/// Response of [`VerifiedStore::search_sparse`]: hits ordered by (score desc, slot asc).
+/// Response of [`VerifiedStore::search_sparse`]: hits ordered by (score desc, id asc).
 #[derive(Debug, Clone)]
 pub struct SparseSearchResult {
     pub hits: Vec<SparseSearchHit>,
@@ -1707,6 +1707,7 @@ impl StoreInner {
                         fetch,
                         opts.ordered,
                         opts.parallel,
+                        &ById(&self.slot_to_id),
                     )
                 } else if self.metric == Metric::L2 {
                     let spec = self.int_spec::<true>();
@@ -1718,6 +1719,7 @@ impl StoreInner {
                         opts.ordered,
                         opts.parallel,
                         &spec,
+                        &ById(&self.slot_to_id),
                     )
                 } else {
                     let spec = self.int_spec::<false>();
@@ -1729,6 +1731,7 @@ impl StoreInner {
                         opts.ordered,
                         opts.parallel,
                         &spec,
+                        &ById(&self.slot_to_id),
                     )
                 };
                 results
@@ -1767,15 +1770,35 @@ impl StoreInner {
         parallel: bool,
     ) -> (Vec<RankedHit>, SearchCertificate) {
         if self.metric == Metric::Cosine {
-            let res = index.search_padded_i16_unchecked(q_padded, slots, k, ordered, parallel);
+            let tie = ById(&self.slot_to_id);
+            let res =
+                index.search_padded_i16_unchecked(q_padded, slots, k, ordered, parallel, &tie);
             return self.cosine_hits(n_q, res);
         }
         let res = if self.metric == Metric::L2 {
             let spec = self.int_spec::<true>();
-            index.search_padded_mapped(q_padded, n_q, slots, k, ordered, parallel, &spec)
+            index.search_padded_mapped(
+                q_padded,
+                n_q,
+                slots,
+                k,
+                ordered,
+                parallel,
+                &spec,
+                &ById(&self.slot_to_id),
+            )
         } else {
             let spec = self.int_spec::<false>();
-            index.search_padded_mapped(q_padded, n_q, slots, k, ordered, parallel, &spec)
+            index.search_padded_mapped(
+                q_padded,
+                n_q,
+                slots,
+                k,
+                ordered,
+                parallel,
+                &spec,
+                &ById(&self.slot_to_id),
+            )
         };
         self.metric_hits(q_padded, n_q, res)
     }
@@ -1843,6 +1866,18 @@ fn empty_cert(k: usize, total_docs: usize) -> SearchCertificate {
         certified_zero_read: true,
         tau: 0,
         sigma: 0,
+    }
+}
+
+/// Store tie order (roadmap 16c): equal exact keys rank by record id (`str` byte order), never by
+/// slot, so results do not depend on insertion order, re-upserts or compaction. Candidates are
+/// live slots, so both ids are present.
+struct ById<'a>(&'a [Option<String>]);
+
+impl TieOrder for ById<'_> {
+    #[inline]
+    fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering {
+        self.0[a].as_deref().cmp(&self.0[b].as_deref())
     }
 }
 
@@ -3594,7 +3629,7 @@ impl VerifiedStore {
     }
 
     /// Exact sparse top-`k` (roadmap 12): `Σ q_j·w_j` over the records' sparse parts, only
-    /// records scoring > 0 (so fewer than `k` may come back), ordered by (score desc, slot asc)
+    /// records scoring > 0 (so fewer than `k` may come back), ordered by (score desc, id asc)
     /// and equal to brute force. Honours `k`, `filter`, `allowed_ids`, `allowed_doc_ids` and
     /// TTL; the dense-only options `score_threshold` and `dedup_by_doc_id` are rejected.
     pub fn search_sparse(
@@ -3611,12 +3646,18 @@ impl VerifiedStore {
         let guard = self.read_healthy()?;
         let slots = guard.candidate_slots(opts)?;
         let tombstones = &guard.tombstones;
-        let (top, stats) = guard.sparse.search(query, opts.k, |slot| {
-            !tombstones[slot]
-                && slots
-                    .as_ref()
-                    .is_none_or(|allowed| allowed.binary_search(&slot).is_ok())
-        });
+        let ids = &guard.slot_to_id;
+        let (top, stats) = guard.sparse.search_by(
+            query,
+            opts.k,
+            |slot| {
+                !tombstones[slot]
+                    && slots
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.binary_search(&slot).is_ok())
+            },
+            |slot| ids[slot].as_deref(),
+        );
         let mut hits = Vec::with_capacity(top.len());
         for (slot, score) in top {
             hits.push(SparseSearchHit {
@@ -3771,6 +3812,7 @@ impl VerifiedStore {
             fetch_k,
             lambda_mult,
             opts.parallel,
+            &ById(&guard.slot_to_id),
         )?;
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {

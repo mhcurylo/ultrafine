@@ -350,10 +350,9 @@ proptest! {
         .unwrap();
         let (_, q_i16, n_q) = ints_of(&qs).pop().unwrap();
         let n_q = i128::from(n_q);
-        let mut gt: Vec<(usize, i128)> = ints_of(&store)
+        let mut gt: Vec<(String, i128)> = ints_of(&store)
             .into_iter()
             .map(|(id, c, n)| {
-                let i: usize = id[1..].parse().unwrap();
                 let d = idot(&q_i16, &c);
                 let n = i128::from(n);
                 let key = match metric {
@@ -367,15 +366,16 @@ proptest! {
                     Metric::Dot => n * d,
                     Metric::L2 => 2 * n_q * n * d - n * n * idot(&c, &c),
                 };
-                (i, key)
+                (id, key)
             })
             .collect();
+        // Store tie order (16c): equal keys by id ("d10" < "d2"), not by slot.
         gt.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let eff_k = k.min(n_docs);
         gt.truncate(eff_k);
 
         let pred_ids: Vec<String> = res.hits.iter().map(|h| h.id.clone()).collect();
-        let gt_ids: Vec<String> = gt.iter().map(|&(i, _)| format!("d{i}")).collect();
+        let gt_ids: Vec<String> = gt.into_iter().map(|(id, _)| id).collect();
         prop_assert_eq!(pred_ids, gt_ids);
     }
 

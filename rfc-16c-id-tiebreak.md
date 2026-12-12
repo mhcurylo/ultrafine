@@ -1,11 +1,28 @@
 # RFC 16c: history-independent tie-breaking (`id asc`)
 
-Status: **ready for implementation (draft from the neon discussion, checked against the code
-2026-12-12).** Section 0 records what the code check changed or added; sections 1–6 are the
-design as it will be built.
+Status: **implemented 2026-12-12.** As designed (§1–§3), with these notes:
+- `TieOrder::tie_cmp` (`BySlot` in the engine, `ById` in the store) threads through every
+  store-facing engine entry point, `search_mmr` included. The public `VerifiedIndex` API is
+  unchanged.
+- Sparse uses `SparseIndex::search_by(.., tie_key)`. The heap skips on the score before building
+  the key, so ids are touched only on an equal or higher score.
+- Lean `TieClass.lean` (zero axioms): `tie_class_survives`, `metric_tie_class_survives` and
+  `mem_or_not`. `SparseGuardrail.RanksBefore` now takes any strict order on tie keys. The gate
+  went from 196 to 199.
+- Tests: `tests/component_tie_order.rs` (6 tests: all metrics, single / batch, filtered,
+  ordered / set, serial / parallel, sparse, the cosine quantization collision, re-upsert /
+  compact / checkpoint / WAL replay, dedup / threshold / MMR). Three mutants are killed:
+  - store tie order back to slot (5 tests fail);
+  - sparse key back to slot;
+  - sparse early skip `<` → `<=`.
 
-Roadmap: a determinism close-out next to 16a (`state_hash`) and 16b (stabilization boundary),
-before 18 (parked) is picked up again.
+  Two oracles that ranked ties by slot were moved to id order: the `component_sparse` brute
+  force and `prop_store_metrics_exact_vs_bruteforce`.
+- The cross-arch golden hashes are **unchanged**: in that corpus the ids (`d00000`…) are already
+  in slot order.
+- Perf: `bench_batch.py arxiv768_100k --store --filter 1 0.1`, release, parent vs new, M5 5T
+  cap. Every cell is within noise (±3 %, both signs). For example, unfiltered 5T single was
+  1078.6 vs 1125.0 QPS and Q=100 3771 vs 3766.
 
 ## 0. Review against the code
 

@@ -28,6 +28,24 @@ const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
 const STAGE15_REFINE_THRESHOLD: usize = 64;
 /// Exact rows hinted (`madvise(WILLNEED)`) ahead of the second-pass reads.
 const PREFETCH_WINDOW: usize = 256;
+/// Order of two candidates whose exact keys are equal (roadmap 16c), applied only in Pass 2
+/// (the boundary cut and the final sort). Pass 1 never decides a tie at the `k`-th key (a pruned
+/// doc has `k` keys strictly above it, a sure winner at most `k` keys `≥` its own), so any
+/// strict order here yields an exact top-`k` under `(key desc, tie)`.
+pub(crate) trait TieOrder: Sync {
+    fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering;
+}
+
+/// `VerifiedIndex` order: the slot is the identifier at this layer.
+pub(crate) struct BySlot;
+
+impl TieOrder for BySlot {
+    #[inline]
+    fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering {
+        a.cmp(&b)
+    }
+}
+
 pub(crate) const STREAM_BATCH_DOCS: usize = TILE_DOCS * 8;
 const UFV1_MAGIC: &[u8; 8] = b"UFV1\0\0\0\0";
 const UFV2_MAGIC: &[u8; 8] = b"UFV2\0\0\0\0";
@@ -2354,21 +2372,32 @@ impl VerifiedIndex {
     }
 
     /// Fast pre-padded search used by `VerifiedStore` when `allowed_ids` are pre-validated slots.
-    pub(crate) fn search_padded_i16_unchecked(
+    pub(crate) fn search_padded_i16_unchecked<T: TieOrder>(
         &self,
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
         k: usize,
         ordered: bool,
         parallel: bool,
+        tie: &T,
     ) -> SearchResult {
         debug_assert_eq!(q_padded.len(), self.padded_dim);
-        self.search_indexed_i16(q_padded, allowed_ids, k, ordered, parallel)
+        self.search_indexed_i16_timed(
+            q_padded,
+            allowed_ids,
+            k,
+            ordered,
+            parallel,
+            None,
+            &Identity,
+            0,
+            tie,
+        )
     }
 
     /// [`Self::search_padded_i16_unchecked`] under a [`MapSpec`] (`n_q`: the query's Q20.20 norm).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn search_padded_mapped<S: MapSpec>(
+    pub(crate) fn search_padded_mapped<S: MapSpec, T: TieOrder>(
         &self,
         q_padded: &[i16],
         n_q: u64,
@@ -2377,22 +2406,44 @@ impl VerifiedIndex {
         ordered: bool,
         parallel: bool,
         spec: &S,
+        tie: &T,
     ) -> SearchResult {
         debug_assert_eq!(q_padded.len(), self.padded_dim);
-        self.search_indexed_i16_timed(q_padded, allowed_ids, k, ordered, parallel, None, spec, n_q)
+        self.search_indexed_i16_timed(
+            q_padded,
+            allowed_ids,
+            k,
+            ordered,
+            parallel,
+            None,
+            spec,
+            n_q,
+            tie,
+        )
     }
 
     /// Batched [`Self::search_padded_i16_unchecked`]: one shared scan for every padded query.
-    pub(crate) fn search_batch_padded_i16_unchecked(
+    pub(crate) fn search_batch_padded_i16_unchecked<T: TieOrder>(
         &self,
         queries: &[Vec<i16>],
         allowed_ids: Option<&[usize]>,
         k: usize,
         ordered: bool,
         parallel: bool,
+        tie: &T,
     ) -> Vec<SearchResult> {
         debug_assert!(queries.iter().all(|q| q.len() == self.padded_dim));
-        self.search_batch_indexed_i16(queries, allowed_ids, k, ordered, parallel)
+        let n_q = vec![0u64; queries.len()];
+        self.search_batch_mapped(
+            queries,
+            &n_q,
+            allowed_ids,
+            k,
+            ordered,
+            parallel,
+            &Identity,
+            tie,
+        )
     }
 
     /// Certified 100%-exact Top-k search from an `f32` query vector.
@@ -2440,6 +2491,7 @@ impl VerifiedIndex {
             Some((&mut t, t0)),
             &Identity,
             0,
+            &BySlot,
         );
         t.total_ns = elapsed_ns(t0);
         Ok((res, t))
@@ -2463,11 +2515,12 @@ impl VerifiedIndex {
             None,
             &Identity,
             0,
+            &BySlot,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn search_indexed_i16_timed<S: MapSpec>(
+    fn search_indexed_i16_timed<S: MapSpec, T: TieOrder>(
         &self,
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
@@ -2477,6 +2530,7 @@ impl VerifiedIndex {
         mut timing: Option<(&mut PassTimings, Instant)>,
         spec: &S,
         n_q: u64,
+        tie: &T,
     ) -> SearchResult {
         // Records the time since the previous mark into one `PassTimings` field.
         let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
@@ -2525,6 +2579,7 @@ impl VerifiedIndex {
             part,
             timing,
             &map,
+            tie,
         )
     }
 
@@ -2607,7 +2662,7 @@ impl VerifiedIndex {
 
     /// Stage 1.5 (in-RAM `i16` refine) and Stage 2 (exact reads) for one query's partition.
     #[allow(clippy::too_many_arguments)]
-    fn finish_search<M: ScoreMap>(
+    fn finish_search<M: ScoreMap, T: TieOrder>(
         &self,
         q_padded: &[i16],
         prepared: &PreparedQuery,
@@ -2618,6 +2673,7 @@ impl VerifiedIndex {
         part: StreamingPartition,
         mut timing: Option<(&mut PassTimings, Instant)>,
         map: &M,
+        tie: &T,
     ) -> SearchResult {
         let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
             if let Some((t, last)) = timing.as_mut() {
@@ -2671,7 +2727,7 @@ impl VerifiedIndex {
 
         // Read the exact INT16 rows in ascending doc order: monotone forward I/O for the mmap
         // (readahead / NVMe queues / prefetchers). The ranking below is by (score, doc_idx),
-        // so the read order cannot change any result.
+        // so the read order cannot change any result. Equal keys are ordered by `tie` (16c).
         let mut boundary_docs: Vec<usize> = boundary.iter().map(|&pos| doc_at(pos)).collect();
         boundary_docs.sort_unstable();
         let mut winner_docs: Vec<usize> = if ordered {
@@ -2695,7 +2751,7 @@ impl VerifiedIndex {
         // `(doc, dot, key)`: ranked by the exact key, reported by the dot.
         let keyed = |doc_idx: usize, dot: i64| (doc_idx, dot, map.exact(doc_idx, dot));
         let by_key = |a: &(usize, i64, i128), b: &(usize, i64, i128)| {
-            b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0))
+            b.2.cmp(&a.2).then_with(|| tie.tie_cmp(a.0, b.0))
         };
         let mut boundary_scored: Vec<(usize, i64, i128)> = Vec::with_capacity(boundary_docs.len());
         for (i, &doc_idx) in boundary_docs.iter().enumerate() {
@@ -2813,13 +2869,22 @@ impl VerifiedIndex {
         parallel: bool,
     ) -> Vec<SearchResult> {
         let n_q = vec![0u64; queries.len()];
-        self.search_batch_mapped(queries, &n_q, allowed_ids, k, ordered, parallel, &Identity)
+        self.search_batch_mapped(
+            queries,
+            &n_q,
+            allowed_ids,
+            k,
+            ordered,
+            parallel,
+            &Identity,
+            &BySlot,
+        )
     }
 
     /// Batch search under a [`MapSpec`] (`n_q[i]`: query `i`'s Q20.20 norm). Each result is
     /// identical to the single-query search of that query under the same spec.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn search_batch_mapped<S: MapSpec>(
+    pub(crate) fn search_batch_mapped<S: MapSpec, T: TieOrder>(
         &self,
         queries: &[Vec<i16>],
         n_q: &[u64],
@@ -2828,6 +2893,7 @@ impl VerifiedIndex {
         ordered: bool,
         parallel: bool,
         spec: &S,
+        tie: &T,
     ) -> Vec<SearchResult> {
         debug_assert!(queries.iter().all(|q| q.len() == self.padded_dim));
         debug_assert_eq!(queries.len(), n_q.len());
@@ -2847,6 +2913,7 @@ impl VerifiedIndex {
                         None,
                         spec,
                         n,
+                        tie,
                     )
                 })
                 .collect();
@@ -2872,6 +2939,7 @@ impl VerifiedIndex {
                 part,
                 None,
                 &maps[i],
+                tie,
             )
         };
         // Finishing a query over a handful of candidates takes microseconds: below
@@ -3136,7 +3204,15 @@ impl VerifiedIndex {
         parallel: bool,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f32_query(query_f32)?;
-        self.search_mmr_padded_i16(&q_padded, allowed_ids, k, fetch_k, lambda_mult, parallel)
+        self.search_mmr_padded_i16(
+            &q_padded,
+            allowed_ids,
+            k,
+            fetch_k,
+            lambda_mult,
+            parallel,
+            &BySlot,
+        )
     }
 
     /// MMR search from `f64` query vector.
@@ -3150,10 +3226,19 @@ impl VerifiedIndex {
         parallel: bool,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f64_query(query_f64)?;
-        self.search_mmr_padded_i16(&q_padded, allowed_ids, k, fetch_k, lambda_mult, parallel)
+        self.search_mmr_padded_i16(
+            &q_padded,
+            allowed_ids,
+            k,
+            fetch_k,
+            lambda_mult,
+            parallel,
+            &BySlot,
+        )
     }
 
-    pub(crate) fn search_mmr_padded_i16(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn search_mmr_padded_i16<T: TieOrder>(
         &self,
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
@@ -3161,6 +3246,7 @@ impl VerifiedIndex {
         fetch_k: usize,
         lambda_mult: f32,
         parallel: bool,
+        tie: &T,
     ) -> Result<SearchResult> {
         if !lambda_mult.is_finite() || !(0.0..=1.0).contains(&lambda_mult) {
             return Err(UltrafineError::InvalidParameter(format!(
@@ -3171,9 +3257,21 @@ impl VerifiedIndex {
         let base_res = match allowed_ids {
             Some(ids) => {
                 self.validate_allowed_ids(ids)?;
-                self.search_indexed_i16(q_padded, Some(ids), eff_fetch, true, parallel)
+                self.search_indexed_i16_timed(
+                    q_padded,
+                    Some(ids),
+                    eff_fetch,
+                    true,
+                    parallel,
+                    None,
+                    &Identity,
+                    0,
+                    tie,
+                )
             }
-            None => self.search_indexed_i16(q_padded, None, eff_fetch, true, parallel),
+            None => self.search_indexed_i16_timed(
+                q_padded, None, eff_fetch, true, parallel, None, &Identity, 0, tie,
+            ),
         };
         if k == 0 || base_res.indices.is_empty() {
             return Ok(SearchResult {

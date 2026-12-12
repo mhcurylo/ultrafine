@@ -273,6 +273,19 @@ impl SparseIndex {
         k: usize,
         allowed: impl Fn(usize) -> bool,
     ) -> (Vec<(usize, u64)>, SparseSearchStats) {
+        self.search_by(query, k, allowed, |slot| slot)
+    }
+
+    /// [`Self::search`] with equal scores ranked by `tie_key(slot)` ascending instead of the slot
+    /// (roadmap 16c: the store passes the record id). Window stopping is strict, so a window
+    /// bounded *at* the `k`-th score is still scored whatever the keys (`window_prune_sound`).
+    pub fn search_by<K: Ord>(
+        &self,
+        query: &SparseVector,
+        k: usize,
+        allowed: impl Fn(usize) -> bool,
+        tie_key: impl Fn(usize) -> K,
+    ) -> (Vec<(usize, u64)>, SparseSearchStats) {
         let mut stats = SparseSearchStats::default();
         if k == 0 {
             return (Vec::new(), stats);
@@ -303,13 +316,14 @@ impl SparseIndex {
             .map(|w| (ub[w as usize], Reverse(w)))
             .collect();
 
-        // Min-heap of the current top-k by (score, Reverse(slot)): the root is the worst kept
-        // (lowest score, then largest slot), i.e. the k-th under (score desc, slot asc).
-        let mut heap: BinaryHeap<Reverse<(u64, Reverse<usize>)>> = BinaryHeap::with_capacity(k);
+        // Min-heap of the current top-k by (score, Reverse(key)): the root is the worst kept
+        // (lowest score, then largest key), i.e. the k-th under (score desc, key asc). The slot
+        // rides along last; keys are unique per slot, so it never decides an order.
+        let mut heap: BinaryHeap<Reverse<(u64, Reverse<K>, usize)>> = BinaryHeap::with_capacity(k);
         let mut acc = [0u64; WINDOW];
         while let Some((bound, Reverse(w))) = order.pop() {
             // Strict: a window bounded *at* the k-th score may still hold an equal score with
-            // a smaller slot. Every window left in `order` is bounded by `bound` too.
+            // a smaller key. Every window left in `order` is bounded by `bound` too.
             if heap.len() == k && bound < heap.peek().expect("k > 0").0 .0 {
                 break;
             }
@@ -338,21 +352,28 @@ impl SparseIndex {
                 if !allowed(slot) {
                     continue;
                 }
-                let key = (score, Reverse(slot));
                 if heap.len() < k {
-                    heap.push(Reverse(key));
-                } else if key > heap.peek().expect("k > 0").0 {
-                    heap.pop();
-                    heap.push(Reverse(key));
+                    heap.push(Reverse((score, Reverse(tie_key(slot)), slot)));
+                } else {
+                    // Score first: the tie key is built only when the score could enter.
+                    let root = &heap.peek().expect("k > 0").0;
+                    if score < root.0 {
+                        continue;
+                    }
+                    let key = (score, Reverse(tie_key(slot)), slot);
+                    if key > heap.peek().expect("k > 0").0 {
+                        heap.pop();
+                        heap.push(Reverse(key));
+                    }
                 }
             }
         }
-        let mut out: Vec<(usize, u64)> = heap
-            .into_iter()
-            .map(|Reverse((s, Reverse(slot)))| (slot, s))
-            .collect();
-        out.sort_unstable_by_key(|&(slot, s)| (Reverse(s), slot));
-        (out, stats)
+        let mut out: Vec<(u64, Reverse<K>, usize)> = heap.into_iter().map(|Reverse(e)| e).collect();
+        out.sort_unstable_by(|a, b| b.cmp(a));
+        (
+            out.into_iter().map(|(s, _, slot)| (slot, s)).collect(),
+            stats,
+        )
     }
 
     /// Persist the rows (`UFS1`): magic, version, `n_slots`, `nnz` (u64 LE), the `n_slots + 1`

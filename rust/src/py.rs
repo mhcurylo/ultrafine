@@ -1653,7 +1653,7 @@ impl PyVerifiedStore {
         self.inner.sparse_scale()
     }
 
-    /// Exact sparse top-k: `(hits, stats)`, hits ordered by (score desc, slot asc).
+    /// Exact sparse top-k: `(hits, stats)`, hits ordered by (score desc, id asc).
     #[pyo3(signature = (indices, weights, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_sparse(

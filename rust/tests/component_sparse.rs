@@ -45,8 +45,8 @@ fn rec(i: usize, sparse: Option<SparseVector>, payload: Value) -> UpsertRecord {
     }
 }
 
-/// Brute force: every visible record's exact dot with `q`, score > 0, (score desc, id order of
-/// the store's slot order) — slot order is recovered from `list_page` order.
+/// Brute force: every visible record's exact dot with `q`, score > 0, (score desc, id asc) — the
+/// store's tie order (16c), whatever the slots.
 fn brute(
     store: &VerifiedStore,
     q: &SparseVector,
@@ -55,19 +55,19 @@ fn brute(
 ) -> Vec<(String, u64)> {
     let page = store.list_page(None, 1 << 20, None, true).unwrap();
     let sparse = page.sparse.unwrap();
-    let mut all: Vec<(usize, String, u64)> = page
+    let mut all: Vec<(String, u64)> = page
         .records
         .into_iter()
         .zip(sparse)
-        .enumerate()
-        .filter(|(_, (r, _))| keep(&r.payload))
-        .filter_map(|(pos, (r, sv))| {
+        .filter(|(r, _)| keep(&r.payload))
+        .filter_map(|(r, sv)| {
             let s = sv.map_or(0, |v| v.dot(q));
-            (s > 0).then_some((pos, r.id, s))
+            (s > 0).then_some((r.id, s))
         })
         .collect();
-    all.sort_by_key(|&(pos, _, s)| (std::cmp::Reverse(s), pos));
-    all.into_iter().take(k).map(|(_, id, s)| (id, s)).collect()
+    all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    all.truncate(k);
+    all
 }
 
 fn got(store: &VerifiedStore, q: &SparseVector, opts: &SearchOptions) -> Vec<(String, u64)> {
@@ -226,7 +226,7 @@ fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
             .map(|h| h.0)
             .collect::<Vec<_>>()
     };
-    // Ties by slot; r3 (no sparse part) never scores.
+    // r1 / r2 tie (id order); r3 (no sparse part) never scores.
     assert_eq!(ids(&SearchOptions::default()), ["r1", "r2", "r0", "r4"]);
     clock.set(100);
     assert_eq!(
