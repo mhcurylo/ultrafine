@@ -808,8 +808,8 @@ pub fn write_manifest_atomic(dir: &Path, manifest: &Manifest) -> Result<()> {
             .truncate(true)
             .open(&tmp_path)?;
         let mut w = BufWriter::new(file);
-        serde_json::to_writer(&mut w, manifest)
-            .map_err(|e| UltrafineError::CorruptIndex(format!("serialize manifest failed: {e}")))?;
+        // A serde_json error here can only come from the writer (I/O); keep it an I/O error.
+        serde_json::to_writer(&mut w, manifest).map_err(std::io::Error::from)?;
         w.flush()?;
         w.into_inner().expect("flushed BufWriter").sync_all()?;
     }

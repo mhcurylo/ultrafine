@@ -4,10 +4,11 @@ use ultrafine_vec::engine::ceilsqrt_u64;
 use ultrafine_vec::simd::{
     dot_i16_i16, dot_i16_i16_scalar, dot_i16_u8_32, dot_i16_u8_32_scalar, score_doc_blocks,
     score_doc_blocks_scalar, score_doc_in_tile_i16, score_doc_in_tile_i16_scalar,
-    score_doc_in_tile_sdot, score_doc_in_tile_sdot_scalar, score_filtered_tracked_with_tier,
-    score_subtile4_sdot, score_subtile4_sdot_scalar, score_tile_sdot, score_tile_sdot_scalar,
-    score_tiles_tracked_with_tier, SimdTier, QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SUBTILE_DOCS,
-    TILE_BLOCK_BYTES, TILE_DOCS,
+    score_doc_in_tile_i16_with_tier, score_doc_in_tile_sdot, score_doc_in_tile_sdot_scalar,
+    score_doc_in_tile_sdot_with_tier, score_filtered_tracked_with_tier, score_subtile4_sdot,
+    score_subtile4_sdot_scalar, score_subtile4_sdot_with_tier, score_tile_sdot,
+    score_tile_sdot_scalar, score_tile_sdot_with_tier, score_tiles_tracked_with_tier, SimdTier,
+    QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, TILE_BLOCK_BYTES, TILE_DOCS,
 };
 
 #[test]
@@ -212,6 +213,21 @@ fn test_vertical_tile_sdot_and_i16_parity() {
             &mut out_simd,
         );
         assert_eq!(out_simd, out_scalar, "tile sdot mismatch at dim={dim}");
+        let mut out_tier = [0i64; TILE_DOCS];
+        score_tile_sdot_with_tier(
+            SimdTier::Scalar,
+            n_blocks,
+            &tile_codes,
+            &tile_zps,
+            &tile_steps,
+            &q_i8,
+            &q_quads,
+            &q_scales,
+            &qhat_sums,
+            &bias_128,
+            &mut out_tier,
+        );
+        assert_eq!(out_tier, out_scalar);
 
         for sub in 0..4 {
             let mut sub_scalar = [0i64; SUBTILE_DOCS];
@@ -242,6 +258,22 @@ fn test_vertical_tile_sdot_and_i16_parity() {
                 &mut sub_simd,
             );
             assert_eq!(sub_simd, sub_scalar);
+            let mut sub_tier = [0i64; SUBTILE_DOCS];
+            score_subtile4_sdot_with_tier(
+                SimdTier::Scalar,
+                n_blocks,
+                &tile_codes,
+                &tile_zps,
+                &tile_steps,
+                sub,
+                &q_i8,
+                &q_quads,
+                &q_scales,
+                &qhat_sums,
+                &bias_128,
+                &mut sub_tier,
+            );
+            assert_eq!(sub_tier, sub_scalar);
             assert_eq!(&sub_simd[..], &out_scalar[sub * 4..(sub + 1) * 4]);
         }
 
@@ -270,6 +302,21 @@ fn test_vertical_tile_sdot_and_i16_parity() {
             );
             assert_eq!(doc_scalar, out_scalar[lane]);
             assert_eq!(doc_simd, out_scalar[lane]);
+            assert_eq!(
+                score_doc_in_tile_sdot_with_tier(
+                    SimdTier::Scalar,
+                    n_blocks,
+                    &tile_codes,
+                    &tile_zps,
+                    &tile_steps,
+                    lane,
+                    &q_i8,
+                    &q_scales,
+                    &qhat_sums,
+                    &bias_128,
+                ),
+                out_scalar[lane]
+            );
 
             // Exact-q_i16 tile scoring vs row-major score_doc_blocks_scalar
             let sub = lane >> 2;
@@ -309,6 +356,19 @@ fn test_vertical_tile_sdot_and_i16_parity() {
             );
             assert_eq!(tile_i16_scalar, expected_i16);
             assert_eq!(tile_i16_simd, expected_i16);
+            assert_eq!(
+                score_doc_in_tile_i16_with_tier(
+                    SimdTier::Scalar,
+                    n_blocks,
+                    &tile_codes,
+                    &tile_zps,
+                    &tile_steps,
+                    lane,
+                    &q_i16,
+                    &q_sums_i16,
+                ),
+                expected_i16
+            );
             assert_eq!(
                 score_doc_blocks(&q_i16, &row_codes, &row_zps, &row_steps, &q_sums_i16),
                 expected_i16

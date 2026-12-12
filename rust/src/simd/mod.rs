@@ -73,7 +73,7 @@ pub fn dot_i16_u8_32_scalar(q: &[i16], dq: &[u8]) -> i32 {
 /// Exact 32-element `i16 · u8` dot product (NEON on `aarch64`, runtime AVX-512BW / AVX2 on `x86_64`).
 ///
 /// Max magnitude: `32 * 32768 * 255 = 267_386_880 < i32::MAX` (guaranteed overflow-free).
-#[inline(always)]
+#[inline]
 pub fn dot_i16_u8_32(q: &[i16], dq: &[u8]) -> i32 {
     assert!(q.len() >= 32 && dq.len() >= 32);
     #[cfg(target_arch = "aarch64")]
@@ -128,7 +128,7 @@ unsafe fn dot_i16_u8_32_avx2(q: *const i16, dq: *const u8) -> i32 {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[inline(always)]
+#[inline]
 unsafe fn dot_i16_u8_32_neon(q: *const i16, dq: *const u8) -> i32 {
     use core::arch::aarch64::*;
 
@@ -831,6 +831,38 @@ pub fn score_tile_sdot(
     bias_128: &[i32],
     out: &mut [i64; TILE_DOCS],
 ) {
+    score_tile_sdot_with_tier(
+        SimdTier::detect(),
+        n_blocks,
+        tile_codes,
+        tile_zps,
+        tile_steps,
+        q_i8,
+        q_quads,
+        q_scales,
+        qhat_sums,
+        bias_128,
+        out,
+    )
+}
+
+/// [`score_tile_sdot`] with an explicit tier (tests pin `Scalar` / every supported SIMD tier);
+/// `tier` must be supported by this CPU (see [`SimdTier::detect`]).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn score_tile_sdot_with_tier(
+    tier: SimdTier,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    q_i8: &[i8],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+    out: &mut [i64; TILE_DOCS],
+) {
     assert!(tile_codes.len() >= n_blocks * TILE_BLOCK_BYTES);
     assert!(tile_zps.len() >= n_blocks * TILE_DOCS);
     assert!(tile_steps.len() >= n_blocks * TILE_DOCS);
@@ -840,7 +872,6 @@ pub fn score_tile_sdot(
     assert_eq!(qhat_sums.len(), n_blocks);
     assert_eq!(bias_128.len(), n_blocks);
 
-    let tier = SimdTier::detect();
     #[cfg(target_arch = "x86_64")]
     if avx512::try_score_tile_sdot_avx512vnni(
         tier, n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, out,
@@ -934,6 +965,40 @@ pub fn score_subtile4_sdot(
     bias_128: &[i32],
     out: &mut [i64; SUBTILE_DOCS],
 ) {
+    score_subtile4_sdot_with_tier(
+        SimdTier::detect(),
+        n_blocks,
+        tile_codes,
+        tile_zps,
+        tile_steps,
+        sub,
+        q_i8,
+        q_quads,
+        q_scales,
+        qhat_sums,
+        bias_128,
+        out,
+    )
+}
+
+/// [`score_subtile4_sdot`] with an explicit tier (tests pin `Scalar` / every supported SIMD tier);
+/// `tier` must be supported by this CPU (see [`SimdTier::detect`]).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn score_subtile4_sdot_with_tier(
+    tier: SimdTier,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    sub: usize,
+    q_i8: &[i8],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+    out: &mut [i64; SUBTILE_DOCS],
+) {
     assert!(sub < 4);
     assert!(tile_codes.len() >= n_blocks * TILE_BLOCK_BYTES);
     assert!(tile_zps.len() >= n_blocks * TILE_DOCS);
@@ -944,7 +1009,6 @@ pub fn score_subtile4_sdot(
     assert_eq!(qhat_sums.len(), n_blocks);
     assert_eq!(bias_128.len(), n_blocks);
 
-    let tier = SimdTier::detect();
     #[cfg(target_arch = "x86_64")]
     if avx512::try_score_subtile4_sdot_avx512vnni(
         tier, n_blocks, tile_codes, tile_zps, tile_steps, sub, q_quads, q_scales, qhat_sums, out,
@@ -1033,6 +1097,36 @@ pub fn score_doc_in_tile_sdot(
     qhat_sums: &[i32],
     bias_128: &[i32],
 ) -> i64 {
+    score_doc_in_tile_sdot_with_tier(
+        SimdTier::detect(),
+        n_blocks,
+        tile_codes,
+        tile_zps,
+        tile_steps,
+        lane,
+        q_i8,
+        q_scales,
+        qhat_sums,
+        bias_128,
+    )
+}
+
+/// [`score_doc_in_tile_sdot`] with an explicit tier (tests pin `Scalar` / every supported SIMD tier);
+/// `tier` must be supported by this CPU (see [`SimdTier::detect`]).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn score_doc_in_tile_sdot_with_tier(
+    tier: SimdTier,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    lane: usize,
+    q_i8: &[i8],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+) -> i64 {
     assert!(lane < TILE_DOCS);
     assert!(tile_codes.len() >= n_blocks * TILE_BLOCK_BYTES);
     assert!(tile_zps.len() >= n_blocks * TILE_DOCS);
@@ -1042,7 +1136,6 @@ pub fn score_doc_in_tile_sdot(
     assert_eq!(qhat_sums.len(), n_blocks);
     assert_eq!(bias_128.len(), n_blocks);
 
-    let tier = SimdTier::detect();
     #[cfg(target_arch = "x86_64")]
     if let Some(v) = avx512::try_score_doc_in_tile_sdot_avx512vnni(
         tier, n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums,
@@ -1122,6 +1215,32 @@ pub fn score_doc_in_tile_i16(
     q_padded: &[i16],
     q_sums: &[i32],
 ) -> i64 {
+    score_doc_in_tile_i16_with_tier(
+        SimdTier::detect(),
+        n_blocks,
+        tile_codes,
+        tile_zps,
+        tile_steps,
+        lane,
+        q_padded,
+        q_sums,
+    )
+}
+
+/// [`score_doc_in_tile_i16`] with an explicit tier (tests pin `Scalar` / every supported SIMD tier);
+/// `tier` must be supported by this CPU (see [`SimdTier::detect`]).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn score_doc_in_tile_i16_with_tier(
+    tier: SimdTier,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    lane: usize,
+    q_padded: &[i16],
+    q_sums: &[i32],
+) -> i64 {
     assert!(lane < TILE_DOCS);
     assert!(tile_codes.len() >= n_blocks * TILE_BLOCK_BYTES);
     assert!(tile_zps.len() >= n_blocks * TILE_DOCS);
@@ -1129,7 +1248,6 @@ pub fn score_doc_in_tile_i16(
     assert_eq!(q_padded.len(), n_blocks * 32);
     assert_eq!(q_sums.len(), n_blocks);
 
-    let tier = SimdTier::detect();
     #[cfg(target_arch = "x86_64")]
     if let Some(v) = avx512::try_score_doc_in_tile_i16_avx512(
         tier, n_blocks, tile_codes, tile_zps, tile_steps, lane, q_padded, q_sums,

@@ -1801,8 +1801,8 @@ fn write_store_state_json(
             .truncate(true)
             .open(&tmp_path)?;
         let mut w = BufWriter::new(file);
-        serde_json::to_writer(&mut w, &state)
-            .map_err(|e| UltrafineError::CorruptIndex(format!("serialize state failed: {e}")))?;
+        // A serde_json error here can only come from the writer (I/O); keep it an I/O error.
+        serde_json::to_writer(&mut w, &state).map_err(std::io::Error::from)?;
         w.flush()?;
         w.into_inner().expect("flushed BufWriter").sync_all()?;
     }

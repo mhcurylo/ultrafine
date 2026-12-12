@@ -720,3 +720,59 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         assert_eq!(r_par.cert, r_seq.cert);
     }
 }
+
+#[test]
+fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
+    // Records without a doc_id dedup on their own id (all distinct, none dropped).
+    let store = VerifiedStore::new("nodoc", None, Metric::Cosine, None, false, false).unwrap();
+    store
+        .upsert(vec![
+            UpsertRecord {
+                id: Some("a".into()),
+                doc_id: None,
+                vector: vec![1.0, 0.0, 0.0, 0.0],
+                payload: json!({}),
+            },
+            UpsertRecord {
+                id: Some("b".into()),
+                doc_id: None,
+                vector: vec![0.9, 0.1, 0.0, 0.0],
+                payload: json!({}),
+            },
+        ])
+        .unwrap();
+    let res = store
+        .search(
+            &[1.0, 0.0, 0.0, 0.0],
+            &SearchOptions {
+                k: 2,
+                dedup_by_doc_id: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let ids: Vec<&str> = res.hits.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+
+    // upsert_f64 without an id assigns a fresh, distinct, retrievable id per record.
+    let f64_store = VerifiedStore::new("autoid", None, Metric::Cosine, None, false, false).unwrap();
+    let assigned = f64_store
+        .upsert_f64(vec![
+            UpsertRecordF64 {
+                id: None,
+                doc_id: None,
+                vector: vec![1.0, 0.0, 0.0, 0.0],
+                payload: json!({}),
+            },
+            UpsertRecordF64 {
+                id: None,
+                doc_id: None,
+                vector: vec![0.0, 1.0, 0.0, 0.0],
+                payload: json!({}),
+            },
+        ])
+        .unwrap();
+    assert_eq!(assigned.len(), 2);
+    assert_ne!(assigned[0], assigned[1]);
+    assert!(assigned.iter().all(|id| f64_store.get(id).is_some()));
+}
