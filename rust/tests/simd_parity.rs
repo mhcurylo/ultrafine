@@ -525,7 +525,12 @@ fn filtered_tracked_matches_scalar_on_every_tier() {
         .collect();
     let r_l2: Vec<u32> = (0..n_docs).map(|_| next() % 10_000).collect();
     let d_hat_l2: Vec<u32> = (0..n_docs).map(|_| next() % 10_000).collect();
-    let q_i8: Vec<i8> = (0..n_blocks * 32).map(|_| next() as i8).collect();
+    // Query blocks as `prepare_query` builds them: `q_i8` in [-127, 127] and, per block,
+    // `qhat_sums = scale * sum(q)` and `bias_128 = 128 * sum(q)` (the VNNI kernels rely on the
+    // latter to undo their unsigned code offset).
+    let q_i8: Vec<i8> = (0..n_blocks * 32)
+        .map(|_| ((next() % 255) as i32 - 127) as i8)
+        .collect();
     let q_quads: Vec<i32> = q_i8
         .as_chunks::<4>()
         .0
@@ -534,10 +539,12 @@ fn filtered_tracked_matches_scalar_on_every_tier() {
         .collect();
     assert_eq!(q_quads.len(), n_blocks * QUADS_PER_BLOCK);
     let q_scales: Vec<i32> = (0..n_blocks).map(|_| (next() % 500) as i32 + 1).collect();
-    let qhat_sums: Vec<i32> = (0..n_blocks)
-        .map(|_| (next() % 4001) as i32 - 2000)
+    let q_sums: Vec<i32> = q_i8
+        .chunks(32)
+        .map(|b| b.iter().map(|&x| i32::from(x)).sum())
         .collect();
-    let bias: Vec<i32> = (0..n_blocks).map(|_| (next() % 9000) as i32).collect();
+    let qhat_sums: Vec<i32> = q_sums.iter().zip(&q_scales).map(|(s, c)| s * c).collect();
+    let bias: Vec<i32> = q_sums.iter().map(|s| 128 * s).collect();
     let ids: Vec<usize> = vec![0, 15, 16, 17, 33, 33, 47, 48, 63, 5, 62, 31];
     let run = |tier: SimdTier, base: usize, count: usize| {
         let mut out = vec![(0i64, 0u64); count];

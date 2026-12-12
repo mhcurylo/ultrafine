@@ -19,7 +19,7 @@ use ultrafine_vec::simd::{
     score_filtered_tracked_with_tier, score_tiles_tracked_with_tier, SimdTier, QUADS_PER_BLOCK,
     SUBTILE_BLOCK_BYTES, TILE_BLOCK_BYTES, TILE_DOCS,
 };
-use ultrafine_vec::{Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore, S_REF};
+use ultrafine_vec::{Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore};
 
 fn extreme_i16_strategy() -> impl Strategy<Value = i16> {
     prop_oneof![
@@ -326,53 +326,51 @@ proptest! {
             )
             .unwrap();
 
-        // Compute exact INT16-ref metric scores matching VerifiedStore
-        let quantize_unit = |v: &[f32]| -> (Vec<i16>, f64) {
-            let norm = v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
-            if norm == 0.0 {
-                return (vec![0i16; dim], 0.0);
-            }
-            let scale = S_REF as f64;
-            let qv = v
-                .iter()
-                .map(|&x| {
-                    let u = ((x as f64) / norm) as f32;
-                    ((u.clamp(-1.0, 1.0) as f64 * scale).round_ties_even() as i64)
-                        .clamp(-S_REF, S_REF) as i16
-                })
-                .collect();
-            (qv, norm)
+        // Exact oracle. Cosine: the INT16 dot of unit-quantized rows. Dot / L2 (17.2): the
+        // engine's exact integer key over the stored codes and Q20.20 norms,
+        // `N_d D` and `2 N_q N_d D - N_d^2 U_d` (an f64 distance would flip near-ties).
+        let ints_of = |s: &VerifiedStore| -> Vec<(String, Vec<i16>, u64)> {
+            let page = s.list_page(None, 1 << 20, None, true).unwrap();
+            page.records
+                .into_iter()
+                .zip(page.vectors.unwrap())
+                .map(|(r, v)| (r.id, v.codes, v.norm_q20))
+                .collect()
         };
-
-        let (q_i16, q_norm) = quantize_unit(&q);
-        let inv_s_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
-        let mut gt: Vec<(usize, f64)> = raw_vecs
-            .iter()
-            .enumerate()
-            .map(|(i, dv)| {
-                let (d_i16, d_norm) = quantize_unit(dv);
-                let dot_i = dot_i16_i16_scalar(&q_i16, &d_i16);
-                let rank = match metric {
+        let idot = |a: &[i16], b: &[i16]| -> i128 {
+            a.iter().zip(b).map(|(&x, &y)| i128::from(x) * i128::from(y)).sum()
+        };
+        let qs = VerifiedStore::new("q", Some(dim), metric, None, false, false).unwrap();
+        qs.upsert(vec![UpsertRecord {
+            id: Some("q".into()),
+            doc_id: None,
+            vector: q.clone(),
+            payload: json!({}),
+        }])
+        .unwrap();
+        let (_, q_i16, n_q) = ints_of(&qs).pop().unwrap();
+        let n_q = i128::from(n_q);
+        let mut gt: Vec<(usize, i128)> = ints_of(&store)
+            .into_iter()
+            .map(|(id, c, n)| {
+                let i: usize = id[1..].parse().unwrap();
+                let d = idot(&q_i16, &c);
+                let n = i128::from(n);
+                let key = match metric {
                     Metric::Cosine => {
-                        if q_norm == 0.0 || d_norm == 0.0 {
-                            0.0
+                        if n_q == 0 || n == 0 {
+                            0
                         } else {
-                            ((dot_i as f64) * inv_s_sq).clamp(-1.0, 1.0)
+                            d
                         }
                     }
-                    Metric::Dot => (dot_i as f64) * inv_s_sq * q_norm * d_norm,
-                    Metric::L2 => {
-                        let dot = (dot_i as f64) * inv_s_sq * q_norm * d_norm;
-                        let dist = (q_norm * q_norm + d_norm * d_norm - 2.0 * dot)
-                            .max(0.0)
-                            .sqrt();
-                        -dist
-                    }
+                    Metric::Dot => n * d,
+                    Metric::L2 => 2 * n_q * n * d - n * n * idot(&c, &c),
                 };
-                (i, rank)
+                (i, key)
             })
             .collect();
-        gt.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        gt.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let eff_k = k.min(n_docs);
         gt.truncate(eff_k);
 
