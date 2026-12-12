@@ -13,7 +13,9 @@ Engines compared sequentially (with explicit memory cleanup between runs):
   - `FAISS IndexFlatIP` / `IndexFlatL2` (FP32 exact baseline, 1T & NT (`--cores`))
   - `FAISS IndexScalarQuantizer(QT_8bit)` raw & +3x/+5x FP32 rescore
   - `USearch` (`f32` and `i8` HNSW, `ef_search` in {16, 64, 128}) + exact scan
-  - `hnswlib` (`M=32, ef_construction=128, ef_search` in {16, 64, 128})
+  - `Qdrant Edge` (in-process, same HNSW m=32 / INT8 settings as the server; exact <= 100k)
+  - `pgvector 1.0.0` on Postgres 18.7 (exact parallel seq scan <= 100k; HNSW m=32, efC=128, efS in {64, 128};
+    corpora up to 512 MB of FP32 vectors)
   - `Qdrant 1.20.3` native Rust binary over localhost gRPC (`exact=True`, `HNSW+INT8` `rescore=False` & `rescore=True oversampling=3.0`)
 """
 
@@ -36,7 +38,6 @@ CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
 
 import faiss
 import h5py
-import hnswlib
 import numpy as np
 import psutil
 from qdrant_client import QdrantClient, models
@@ -215,6 +216,7 @@ def run_dataset_suite(
     beir_info: tuple[list[str], list[str], dict[str, dict[str, int]]] | None = None,
     run_qdrant: bool = True,
     run_usearch_exact: bool = False,
+    pg_conn=None,
 ) -> list[dict[str, Any]]:
     n_d, dim = D.shape
     n_q = Q.shape[0]
@@ -521,31 +523,50 @@ def run_dataset_suite(
         del u_hnsw
         gc.collect()
 
-    # --- 5. hnswlib ---
-    hl_space = "cosine" if metric == "cosine" else "l2"
-    t0 = time.perf_counter()
-    hl = hnswlib.Index(space=hl_space, dim=dim)
-    hl.init_index(max_elements=n_d, ef_construction=128, M=32)
-    hl.set_num_threads(MT_THREADS)
-    hl.add_items(D, np.arange(n_d))
-    hl_build = time.perf_counter() - t0
-    hl_ram = (D.nbytes + n_d * 32 * 8) / 1e6
-    hl.set_num_threads(1)
-    for efs in (16, 64, 128):
-        hl.set_ef(efs)
-        _ = hl.knn_query(Q[0:1], k=k)
-        lats = []
-        preds = []
+    def timed(fn) -> tuple[list[float], list[list[int]]]:
+        fn(Q[0])
+        lats, preds = [], []
         for qi in range(n_q):
             t0 = time.perf_counter()
-            lbls, _ = hl.knn_query(Q[qi : qi + 1], k=k)
+            preds.append(fn(Q[qi]))
             lats.append((time.perf_counter() - t0) * 1000.0)
-            preds.append([int(x) for x in lbls[0].tolist()])
-        record(f"hnswlib (M=32, efS={efs})", "1T", hl_ram, "RAM", hl_build, lats, preds, 0.0, "No (ANN)")
-    del hl
+        return lats, preds
+
+    # --- 5. Qdrant Edge (in-process, same HNSW/INT8 settings as the server) ---
+    edge, e_build = comp.edge_shard(tmp_dir / f"{name}_edge", dim, metric, MT_THREADS, D)
+    e_ram = (D.nbytes + n_d * dim) / 1e6
+    e_configs = [
+        ("Qdrant Edge HNSW+INT8 (rescore=False)", comp.edge_params(rescore=None), 0.0, "No (ANN+INT8)"),
+        ("Qdrant Edge HNSW+INT8 (rescore=3x)", comp.edge_params(), float(min(n_d, k * 3)), "No (heuristic)"),
+    ]
+    if n_d <= 100_000:
+        e_configs.insert(0, ("Qdrant Edge exact (FP32)", comp.edge_params(exact=True), float(n_d), "Exact FP32"))
+    for eng_lbl, sp, reads_est, guar in e_configs:
+        lats, preds = timed(lambda q, sp=sp: comp.edge_search(edge, q, k, sp))
+        record(eng_lbl, MT_LABEL, e_ram, "EST", e_build, lats, preds, reads_est, guar)
+    edge.close()
+    del edge
     gc.collect()
 
-    # --- 6. Qdrant 1.20.3 (gRPC) ---
+    # --- 6. pgvector (Postgres 18.7 + pgvector 1.0.0, local socket, 1 + (cores-1) workers) ---
+    if pg_conn is not None and D.nbytes <= 512e6:
+        _, op = comp.PG_OPS[metric]
+        sql = f"SELECT id FROM items ORDER BY embedding {op} %s LIMIT {k}"
+        pg_fn = lambda q: [r[0] for r in pg_conn.execute(sql, (q,)).fetchall()]  # noqa: E731
+        p_load = comp.pg_load(pg_conn, "items", D)
+        if n_d <= 100_000:
+            lats, preds = timed(pg_fn)
+            record("pgvector exact (seq scan)", "srv", D.nbytes / 1e6, "EST", p_load, lats, preds, float(n_d), "Exact FP32")
+        p_build = p_load + comp.pg_hnsw(pg_conn, "items", metric)
+        p_ram = pg_conn.execute("SELECT pg_total_relation_size('items')").fetchone()[0] / 1e6
+        for efs in (64, 128):
+            pg_conn.execute(f"SET hnsw.ef_search = {efs}")
+            lats, preds = timed(pg_fn)
+            record(f"pgvector HNSW (m=32, efS={efs})", "srv", p_ram, "DISK", p_build, lats, preds, 0.0, "No (ANN)")
+        pg_conn.execute("DROP TABLE items")
+        gc.collect()
+
+    # --- 7. Qdrant 1.20.3 server (gRPC) ---
     if run_qdrant and qdrant_client is not None:
         q_dist = models.Distance.COSINE if metric == "cosine" else models.Distance.EUCLID
         on_disk_vecs = n_d >= 500_000
@@ -627,6 +648,7 @@ def main() -> None:
         q_dir = tmp_dir / "qdrant_storage"
         q_dir.mkdir(parents=True, exist_ok=True)
         q_proc, q_client, ping = start_qdrant(q_dir)
+        pg_proc, pg_conn = comp.start_postgres(tmp_dir / "pg", CORES)
         print(f"Qdrant 1.20.3 started (gRPC ping mean={ping['grpc_ping_mean_ms']:.3f} ms)")
 
         try:
@@ -638,7 +660,7 @@ def main() -> None:
             beir_info = ([str(x) for x in sci["doc_ids"]], [str(x) for x in sci["query_ids"]], qrels)
             all_rows.extend(
                 run_dataset_suite(
-                    "scifact_384d", D_sci, Q_sci, "cosine", 10, tmp_dir, q_client,
+                    "scifact_384d", D_sci, Q_sci, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
                     beir_info=beir_info, run_usearch_exact=True,
                 )
             )
@@ -651,7 +673,7 @@ def main() -> None:
             Q_ax100 = np.ascontiguousarray(ax100["Q_fp32"], dtype=np.float32)
             all_rows.extend(
                 run_dataset_suite(
-                    "arxiv_100k_768d", D_ax100, Q_ax100, "cosine", 10, tmp_dir, q_client,
+                    "arxiv_100k_768d", D_ax100, Q_ax100, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
                     run_usearch_exact=False,
                 )
             )
@@ -664,7 +686,7 @@ def main() -> None:
             Q_db100 = np.ascontiguousarray(db100["Q_fp32"], dtype=np.float32)
             all_rows.extend(
                 run_dataset_suite(
-                    "dbpedia_100k_1536d", D_db100, Q_db100, "cosine", 10, tmp_dir, q_client,
+                    "dbpedia_100k_1536d", D_db100, Q_db100, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
                     run_usearch_exact=False,
                 )
             )
@@ -679,7 +701,7 @@ def main() -> None:
                     gt_sift = [[int(x) for x in row[:10]] for row in f["neighbors"][:500]]
                 all_rows.extend(
                     run_dataset_suite(
-                        "sift_1m_128d_l2", D_sift, Q_sift, "l2", 10, tmp_dir, q_client,
+                        "sift_1m_128d_l2", D_sift, Q_sift, "l2", 10, tmp_dir, q_client, pg_conn=pg_conn,
                         gt_fp_override=gt_sift, run_qdrant=True,
                     )
                 )
@@ -692,7 +714,7 @@ def main() -> None:
                 Q_ax1m = np.ascontiguousarray(ax1m["Q_fp32"][:200], dtype=np.float32)
                 all_rows.extend(
                     run_dataset_suite(
-                        "arxiv_1m_768d", D_ax1m, Q_ax1m, "cosine", 10, tmp_dir, q_client,
+                        "arxiv_1m_768d", D_ax1m, Q_ax1m, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
                         run_qdrant=True,
                     )
                 )
@@ -705,13 +727,14 @@ def main() -> None:
                 Q_db500 = np.ascontiguousarray(db500["Q_fp32"][:200], dtype=np.float32)
                 all_rows.extend(
                     run_dataset_suite(
-                        "dbpedia_500k_1536d", D_db500, Q_db500, "cosine", 10, tmp_dir, q_client,
+                        "dbpedia_500k_1536d", D_db500, Q_db500, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
                         run_qdrant=True,
                     )
                 )
                 del db500, D_db500, Q_db500
                 gc.collect()
         finally:
+            comp.stop_postgres(pg_proc, pg_conn)
             q_proc.terminate()
             try:
                 q_proc.wait(timeout=10)

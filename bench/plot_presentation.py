@@ -55,12 +55,15 @@ def short_pareto_label(engine: str, threads: str) -> str:
         return engine.replace("USearch HNSW-i8 ", "USearch i8 ").replace("M=32, ", "")
     if "USearch HNSW-f32" in engine:
         return engine.replace("USearch HNSW-f32 ", "USearch f32 ").replace("M=32, ", "")
-    if "hnswlib" in engine:
-        return engine.replace("M=32, ", "")
+    if "pgvector HNSW" in engine:
+        return engine.replace("m=32, ", "")
+    if "pgvector exact" in engine:
+        return "pgvector exact"
+    q = "Qdrant Edge" if "Edge" in engine else "Qdrant"
     if "Qdrant" in engine and "rescore=False" in engine:
-        return "Qdrant INT8 (no rescore)"
+        return f"{q} INT8 (no rescore)"
     if "Qdrant" in engine and "rescore=3x" in engine:
-        return "Qdrant INT8 (3x rescore)"
+        return f"{q} INT8 (3x rescore)"
     return f"{engine} ({threads})"
 
 
@@ -87,9 +90,9 @@ def chart1_pareto_exact_island() -> Path:
         for r in sub:
             eng = r["engine"]
             thr = r["threads"]
-            if "ultrafine VerifiedIndex (set" in eng and thr != "1T":
+            if "ultrafine VerifiedIndex (" in eng and thr != "1T":
                 keep.append(r)
-            elif "ultrafine VerifiedIndex (set" in eng and thr == "1T" and "1m" not in suite_key:
+            elif "ultrafine VerifiedIndex (" in eng and thr == "1T" and "1m" not in suite_key:
                 keep.append(r)
             elif "IndexFlat" in eng and thr != "1T":
                 keep.append(r)
@@ -101,9 +104,11 @@ def chart1_pareto_exact_island() -> Path:
                 keep.append(r)
             elif "USearch HNSW-f32" in eng and "efS=64" in eng:
                 keep.append(r)
-            elif "hnswlib" in eng and "efS=64" in eng:
+            elif "pgvector HNSW" in eng and "efS=64" in eng:
                 keep.append(r)
-            elif "Qdrant" in eng and ("rescore=False" in eng or "rescore=3x" in eng):
+            elif "Qdrant" in eng and "Edge" not in eng and ("rescore=False" in eng or "rescore=3x" in eng):
+                keep.append(r)
+            elif "Qdrant Edge" in eng and "rescore=3x" in eng:
                 keep.append(r)
 
         ax.axhspan(99.0, 102.0, color="#e6f7ee", alpha=0.85, zorder=0)
@@ -124,6 +129,8 @@ def chart1_pareto_exact_island() -> Path:
                 color, marker, size, z = "#d95f02", "^", 75, 3
             elif "Qdrant" in eng:
                 color, marker, size, z = "#7570b3", "P", 80, 3
+            elif "pgvector" in eng:
+                color, marker, size, z = "#336791", "v", 70, 3
             else:
                 color, marker, size, z = "#555555", "o", 65, 2
 
@@ -144,7 +151,7 @@ def chart1_pareto_exact_island() -> Path:
                 offset, va, ha = (-4, -8) if suite_key == "arxiv_100k_768d" else (6, -6), "top", ("right" if suite_key == "arxiv_100k_768d" else "left")
             elif "Qdrant" in eng:
                 offset, va, ha = (0, -9), "top", "center"
-            elif "hnswlib" in eng:
+            elif "pgvector" in eng:
                 offset, va, ha = (6, -6) if suite_key == "arxiv_100k_768d" else (6, 4), ("top" if suite_key == "arxiv_100k_768d" else "bottom"), "left"
             elif "USearch HNSW-f32" in eng:
                 offset, va, ha = (6, 4) if suite_key == "arxiv_100k_768d" else (6, -10), ("bottom" if suite_key == "arxiv_100k_768d" else "top"), "left"
@@ -380,7 +387,7 @@ def chart4_exact_reads_scaling() -> Path:
     for key, label in targets:
         match = [
             r for r in pareto
-            if r["suite"] == key and "ultrafine" in r["engine"] and ("set" in r["engine"] or "l2" in r["engine"])
+            if r["suite"] == key and "ultrafine" in r["engine"] and r["exact_reads"] > 0
         ]
         if match:
             r = match[0]

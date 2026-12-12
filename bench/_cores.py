@@ -45,6 +45,7 @@ THREAD_VARS = (
     "NUMEXPR_NUM_THREADS",
     "LANCE_CPU_THREADS",
     "TOKIO_WORKER_THREADS",
+    "CARGO_BUILD_JOBS",  # a `cargo run` inside a pinned run compiles within the budget too
 )
 
 
@@ -99,11 +100,13 @@ def cores_from_argv(default: int = 4) -> tuple[int, str]:
 def qdrant_env(n: int, base: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for a Qdrant server inside an `n`-core budget (search, optimizer, HTTP workers)."""
     env = dict(os.environ if base is None else base)
+    # Background indexing runs while the client is still sending points: leave it one core.
+    bg = str(max(1, n - 1))
     env.update(
         {
             "QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS": str(n),
-            "QDRANT__STORAGE__PERFORMANCE__MAX_OPTIMIZATION_THREADS": str(n),
-            "QDRANT__STORAGE__PERFORMANCE__OPTIMIZER_CPU_BUDGET": str(n),
+            "QDRANT__STORAGE__PERFORMANCE__MAX_OPTIMIZATION_THREADS": bg,
+            "QDRANT__STORAGE__PERFORMANCE__OPTIMIZER_CPU_BUDGET": bg,
             "QDRANT__SERVICE__MAX_WORKERS": str(n),
             "QDRANT__TELEMETRY_DISABLED": "true",
         }

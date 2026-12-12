@@ -29,6 +29,7 @@ import lancedb
 import numpy as np
 import psutil
 import pyarrow as pa
+import qdrant_edge as qe
 from qdrant_client import QdrantClient, models
 import sqlite_vec
 
@@ -95,7 +96,7 @@ def build_filter_metadata(n_d: int) -> list[dict[str, Any]]:
 def filter_specs(selectivity_pct: float) -> dict[str, Any]:
     """Return equivalent compound filter representations across all engines."""
     if selectivity_pct >= 100.0:
-        return {"pct": 100.0, "uf": None, "qdrant": None, "lance": None, "chroma": None, "sql": ("1=1", ())}
+        return {"pct": 100.0, "uf": None, "qdrant": None, "edge": None, "pg": "TRUE", "lance": None, "chroma": None, "sql": ("1=1", ())}
 
     cutoff = int(round(selectivity_pct * 10))  # out of 1000 buckets
     tenants_allowed = ["acme", "globex", "initech", "umbrella", "soylent"]
@@ -126,6 +127,20 @@ def filter_specs(selectivity_pct: float) -> dict[str, Any]:
             models.FieldCondition(key="category", match=models.MatchAny(any=cats_allowed)),
         ],
     )
+    edge_filter = qe.Filter(
+        must=[
+            qe.FieldCondition(key="bucket", range=qe.RangeFloat(lt=cutoff)),
+            qe.FieldCondition(key="created_ts", range=qe.RangeFloat(gte=20240101)),
+        ],
+        should=[
+            qe.FieldCondition(key="tenant", match=qe.MatchAny(any=tenants_allowed[:3])),
+            qe.FieldCondition(key="category", match=qe.MatchAny(any=cats_allowed)),
+        ],
+    )
+    pg_sql = (
+        f"bucket < {cutoff} AND created_ts >= 20240101 "
+        f"AND (tenant IN ('acme','globex','initech') OR category IN ('cs.LG','cs.CL','cs.CV','stat.ML'))"
+    )
     lance_sql = (
         f"bucket < {cutoff} AND created_at >= '2024-01-01T00:00:00Z' "
         f"AND (tenant IN ('acme','globex','initech') OR category IN ('cs.LG','cs.CL','cs.CV','stat.ML'))"
@@ -147,13 +162,15 @@ def filter_specs(selectivity_pct: float) -> dict[str, Any]:
         "cutoff": cutoff,
         "uf": json.dumps(uf_expr),
         "qdrant": qdrant_filter,
+        "edge": edge_filter,
+        "pg": pg_sql,
         "lance": lance_sql,
         "chroma": chroma_where,
         "sql": sqlite_sql,
     }
 
 
-def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: QdrantClient) -> list[dict[str, Any]]:
+def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: QdrantClient, pg_conn=None) -> list[dict[str, Any]]:
     print("\n==================== §2.2 Filter Selectivity Cliff (100k x 768d, 100q, k=10) ====================")
     n_d, dim = D.shape
     n_q = Q.shape[0]
@@ -312,6 +329,50 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
             rec_row(pct, lbl, lats, preds, float(len(gt_by_pct[pct][0])) if "exact" in lbl else 0.0)
     q_client.delete_collection(col_name)
     gc.collect()
+
+    # 3b. Qdrant Edge (in-process, same payload indexes and HNSW/INT8 settings)
+    idx = {"bucket": "integer", "created_ts": "integer", "tenant": "keyword", "category": "keyword"}
+    edge, _ = comp.edge_shard(tmp_dir / "edge_filter", dim, "cosine", CORES, D, payloads=meta, indexes=idx)
+    for lbl, sp in [("Qdrant Edge HNSW+INT8 (3x)", comp.edge_params()), ("Qdrant Edge exact (FP32)", comp.edge_params(exact=True))]:
+        for pct in selectivities:
+            ef = filter_specs(pct)["edge"]
+            _ = comp.edge_search(edge, Q[0], k, sp, ef)
+            lats, preds = [], []
+            for qi in range(n_q):
+                t0 = time.perf_counter()
+                preds.append(comp.edge_search(edge, Q[qi], k, sp, ef))
+                lats.append((time.perf_counter() - t0) * 1000.0)
+            rec_row(pct, lbl, lats, preds, float(len(gt_by_pct[pct][0])) if "exact" in lbl else 0.0)
+    edge.close()
+    del edge
+    gc.collect()
+
+    # 3c. pgvector: B-tree indexes on the filter columns; exact (planner's choice: index/bitmap
+    # scan + sort) before the HNSW index exists, then HNSW with iterative scans (pgvector >= 0.8)
+    if pg_conn is not None:
+        cols = {c: [m[c] for m in meta] for c in ("bucket", "created_ts", "tenant", "category")}
+        comp.pg_load(pg_conn, "items", D, cols)
+        for c in cols:
+            pg_conn.execute(f"CREATE INDEX ON items ({c})")
+        pg_conn.execute("ANALYZE items")
+
+        def pg_rows(lbl: str) -> None:
+            for pct in selectivities:
+                sql = f"SELECT id FROM items WHERE {filter_specs(pct)['pg']} ORDER BY embedding <=> %s LIMIT {k}"
+                pg_conn.execute(sql, (Q[0],)).fetchall()
+                lats, preds = [], []
+                for qi in range(n_q):
+                    t0 = time.perf_counter()
+                    preds.append([r[0] for r in pg_conn.execute(sql, (Q[qi],)).fetchall()])
+                    lats.append((time.perf_counter() - t0) * 1000.0)
+                rec_row(pct, lbl, lats, preds, float(len(gt_by_pct[pct][0])) if "exact" in lbl else 0.0)
+
+        pg_rows("pgvector exact (FP32)")
+        comp.pg_hnsw(pg_conn, "items", "cosine")
+        pg_conn.execute("SET hnsw.ef_search = 128")
+        pg_conn.execute("SET hnsw.iterative_scan = strict_order")
+        pg_rows("pgvector HNSW (efS=128, iterative)")
+        pg_conn.execute("DROP TABLE items")
 
     # 4. LanceDB (Flat & IVF_HNSW_SQ)
     lance_dir = tmp_dir / "lance_filter"
@@ -975,9 +1036,11 @@ def main() -> None:
             q_dir = tmp_dir / "qdrant"
             q_dir.mkdir(parents=True, exist_ok=True)
             q_proc, q_client = start_qdrant(q_dir)
+            pg_proc, pg_conn = comp.start_postgres(tmp_dir / "pg", CORES)
             try:
-                filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client)
+                filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client, pg_conn)
             finally:
+                comp.stop_postgres(pg_proc, pg_conn)
                 q_proc.terminate()
                 try:
                     q_proc.wait(timeout=10)
@@ -1013,8 +1076,10 @@ def main() -> None:
         q_dir = tmp_dir / "qdrant"
         q_dir.mkdir(parents=True, exist_ok=True)
         q_proc, q_client = start_qdrant(q_dir)
+        pg_proc, pg_conn = comp.start_postgres(tmp_dir / "pg", CORES)
         try:
-            filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client)
+            filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client, pg_conn)
+            comp.stop_postgres(pg_proc, pg_conn)
             cold_rows = bench_cold_start(tmp_dir, cold=args.cold)
             churn_res = bench_churn_compact(D_50k_384, Q_sci, tmp_dir, q_client)
             hist_rows = bench_certificate_histogram(tmp_dir)

@@ -117,3 +117,149 @@ def qdrant_exact():
     from qdrant_client import models
 
     return models.SearchParams(exact=True, quantization=models.QuantizationSearchParams(ignore=True))
+
+
+# --- Qdrant Edge (in-process, D-033) -------------------------------------------------------------
+
+
+def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, indexes=None, batch: int = 4000):
+    """Build an in-process Qdrant Edge shard with the server's settings (HNSW m=32,
+    ef_construct=128, INT8 quantile 0.99 in RAM), `cores` search and indexing threads, and run
+    its optimizer to completion. `indexes` maps payload field -> "integer" | "keyword".
+    Returns `(shard, build_s)`."""
+    import qdrant_edge as qe
+
+    dist = {"cosine": qe.Distance.Cosine, "l2": qe.Distance.Euclid, "dot": qe.Distance.Dot}[metric]
+    cfg = qe.EdgeConfig(
+        vectors=qe.EdgeVectorParams(size=dim, distance=dist),
+        hnsw_config=qe.HnswIndexConfig(m=32, ef_construct=128, full_scan_threshold=10_000, max_indexing_threads=cores),
+        quantization_config=qe.ScalarQuantizationConfig(type=qe.ScalarType.Int8, quantile=0.99, always_ram=True),
+        max_search_threads=cores,
+    )
+    t0 = time.perf_counter()
+    shard = qe.EdgeShard.create(str(path), cfg)
+    kinds = {"integer": qe.PayloadSchemaType.Integer, "keyword": qe.PayloadSchemaType.Keyword}
+    for field, kind in (indexes or {}).items():
+        shard.update(qe.UpdateOperation.create_field_index(field, kinds[kind]))
+    for s in range(0, len(D), batch):
+        pts = [
+            qe.Point(id=i, vector=D[i].tolist(), payload=None if payloads is None else payloads[i])
+            for i in range(s, min(len(D), s + batch))
+        ]
+        shard.update(qe.UpdateOperation.upsert_points(pts))
+    shard.optimize()
+    return shard, time.perf_counter() - t0
+
+
+def edge_params(exact: bool = False, rescore: float | None = 3.0, hnsw_ef: int = 128):
+    """Search params matching the server rows: exact FP32, or HNSW+INT8 with/without rescore."""
+    import qdrant_edge as qe
+
+    if exact:
+        return qe.SearchParams(exact=True, quantization=qe.QuantizationSearchParams(ignore=True))
+    q = (
+        qe.QuantizationSearchParams(rescore=True, oversampling=rescore)
+        if rescore
+        else qe.QuantizationSearchParams(rescore=False)
+    )
+    return qe.SearchParams(hnsw_ef=hnsw_ef, quantization=q)
+
+
+def edge_search(shard, q, k: int, params, flt=None) -> list[int]:
+    import qdrant_edge as qe
+
+    req = qe.SearchRequest(query=qe.Query.Nearest(q.tolist()), limit=k, params=params, filter=flt)
+    return [int(p.id) for p in shard.search(req)]
+
+
+# --- pgvector (D-033) --------------------------------------------------------------------------
+
+PG_DIR = Path(__file__).resolve().parent / "cache" / "pg"  # Postgres 18.7 + pgvector 1.0.0, built locally
+
+
+def start_postgres(data_dir: Path, cores: int, shared_buffers: str = "4GB"):
+    """initdb + start a local Postgres with pgvector inside the core budget: one backend plus
+    `cores - 1` parallel workers per query / index build, JIT off, default durability (WAL fsync
+    per commit). Unix socket only (no TCP). Returns `(proc, conn)`; conn is autocommit with the
+    pgvector types registered."""
+    import tempfile
+
+    import psycopg
+    from pgvector.psycopg import register_vector
+
+    pg_bin = PG_DIR / "bin"
+    if not (pg_bin / "postgres").exists():
+        raise FileNotFoundError(f"Postgres not built at {PG_DIR} (see bench/results.md §1.1)")
+    sock = Path(tempfile.mkdtemp(prefix="pg", dir="/tmp"))  # socket paths are limited to ~100 bytes
+    subprocess.run(
+        [pg_bin / "initdb", "-D", data_dir, "-U", "bench", "-A", "trust", "-E", "UTF8", "--locale=C", "-N"],
+        check=True, capture_output=True,
+    )
+    w = str(max(0, cores - 1))
+    conf = {
+        "listen_addresses": "", "unix_socket_directories": str(sock), "shared_buffers": shared_buffers,
+        "maintenance_work_mem": "4GB", "work_mem": "256MB", "jit": "off",
+        "max_worker_processes": str(cores + 4), "max_parallel_workers": w,
+        "max_parallel_workers_per_gather": w, "max_parallel_maintenance_workers": w,
+    }
+    args = [str(pg_bin / "postgres"), "-D", str(data_dir)]
+    for kk, v in conf.items():
+        args += ["-c", f"{kk}={v}"]
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    atexit.register(lambda: proc.poll() is None and proc.kill())
+    deadline = time.perf_counter() + 30.0
+    while True:
+        try:
+            conn = psycopg.connect(host=str(sock), user="bench", dbname="postgres", autocommit=True)
+            break
+        except psycopg.OperationalError:
+            if time.perf_counter() > deadline:
+                proc.kill()
+                raise RuntimeError("Postgres failed to start within 30s") from None
+            time.sleep(0.1)
+    conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    register_vector(conn)
+    return proc, conn
+
+
+def stop_postgres(proc, conn) -> None:
+    conn.close()
+    proc.terminate()
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+PG_OPS = {"cosine": ("vector_cosine_ops", "<=>"), "l2": ("vector_l2_ops", "<->"), "dot": ("vector_ip_ops", "<#>")}
+
+
+def pg_load(conn, table: str, D, extra_cols: dict[str, list] | None = None) -> float:
+    """CREATE TABLE + binary COPY of `D` (ids 0..n-1) and optional extra integer/text columns."""
+    from pgvector import Vector  # noqa: F401  (binary dumper registered by register_vector)
+
+    extra_cols = extra_cols or {}
+    cols = "".join(
+        f", {c} {'bigint' if isinstance(v[0], (int,)) else 'text'}" for c, v in extra_cols.items()
+    )
+    conn.execute(f"DROP TABLE IF EXISTS {table}")
+    conn.execute(f"CREATE TABLE {table} (id bigint PRIMARY KEY, embedding vector({D.shape[1]}){cols})")
+    # pgvector's guidance for exact search: keep vectors inline (no TOAST decode per row). At 768d
+    # this takes the 100k exact scan from 170 ms to 35 ms and lets the planner go parallel.
+    conn.execute(f"ALTER TABLE {table} ALTER COLUMN embedding SET STORAGE PLAIN")
+    t0 = time.perf_counter()
+    names = ", ".join(["id", "embedding", *extra_cols])
+    with conn.cursor().copy(f"COPY {table} ({names}) FROM STDIN WITH (FORMAT BINARY)") as cp:
+        cp.set_types(["int8", "vector", *("int8" if isinstance(v[0], int) else "text" for v in extra_cols.values())])
+        for i in range(len(D)):
+            cp.write_row((i, D[i], *(v[i] for v in extra_cols.values())))
+    conn.execute(f"VACUUM ANALYZE {table}")
+    return time.perf_counter() - t0
+
+
+def pg_hnsw(conn, table: str, metric: str) -> float:
+    """HNSW index with the other engines' graph settings (m=32, ef_construction=128)."""
+    ops, _ = PG_OPS[metric]
+    t0 = time.perf_counter()
+    conn.execute(f"CREATE INDEX ON {table} USING hnsw (embedding {ops}) WITH (m = 32, ef_construction = 128)")
+    return time.perf_counter() - t0

@@ -145,7 +145,7 @@ def encode_texts(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", default="scifact", choices=["scifact", "nfcorpus"])
+    parser.add_argument("--dataset", default="scifact", choices=["scifact", "nfcorpus", "fiqa"])
     parser.add_argument("--model", default="BAAI/bge-small-en-v1.5")
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--max-length", type=int, default=512)
