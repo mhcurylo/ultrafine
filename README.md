@@ -8,7 +8,7 @@ An embedded vector database for exact, deterministic top-k search. Rust core, Py
 
 ultrafine internal engine uses integer representation and algebra to return the exact same top-k, bit for bit, for the same store, on every machine.
 
-Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF) and floats, their results drifting with thread scheduling, insertion order and CPU. 
+Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF), their results drifting with thread scheduling, insertion order and CPU. 
 
 ## How it works
 
@@ -30,7 +30,7 @@ The fallback is rare: in our benchmarks it reads well under 1% of documents (99.
 Floats are converted once, at ingest and query preparation, into unit INT16 codes and a fixed-point norm, using only correctly rounded IEEE operations. Everything after that is integer arithmetic:
 
 - scores, certificates, ranking, thresholds, WAL replay, checkpoints and `state_hash` (BLAKE3 over the stored state);
-- ties on the exact score are broken by id, so results do not depend on insertion order, updates or compaction;
+- ties on the exact score are broken by id ascending: in `VerifiedStore` the string id in UTF-8 byte order, so results do not depend on insertion order, updates or compaction; in `VerifiedIndex`, which has no external ids, the row index;
 - every search reports `ties_beyond_k`, and `with_ties=True` returns the whole tie class at the k-th score.
 
 SIMD tiers (NEON, SDOT, i8mm, AVX2, AVX-512, scalar) give identical results, and a golden transcript test checks x86_64 and aarch64 against the same hash. The point is testability: a failing query replays exactly, an evaluation does not move between runs, and two replicas fed the same operations have the same hash.
