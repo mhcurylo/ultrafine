@@ -849,6 +849,14 @@ impl PyVerifiedStore {
     }
 
     #[staticmethod]
+    #[pyo3(signature = (dim=None, metric="cosine", name="memory"))]
+    fn in_memory(dim: Option<usize>, metric: &str, name: &str) -> PyResult<Self> {
+        let m = Metric::from_str_name(metric).map_err(to_py_err)?;
+        let inner = RustStore::new(name, dim, m, None, false, false).map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
     #[pyo3(signature = (dir_path, mmap=true, at_seq=None))]
     fn open_readonly(
         py: Python<'_>,

@@ -34,7 +34,7 @@ Order: finish v0.3.x (4 → 6) before any v0.4 index-format change; in v0.4 do s
 | 3 | **Cursor pagination + vector export** | `list_page(filter, limit, cursor, with_vectors)`; cursor = `(layout_epoch, slot)`, invalidated by compaction / clear / reopen; exact INT16 codes + norm exported and re-imported via `upsert_exact`. | Concatenated pages == full `list()`; export → import round-trip bit-identical. | ✅ |
 | 4 | **TTL as data** | Reserved `expires_at_ms`; reads hide expired records *inside* the filter (before top-k); `purge_expired(now)` emits ordinary `Delete` frames; injected clock. | Lean: `lookupAt t (purge t s) = lookupAt t s`; no new WAL op. | ✅ |
 | 5 | **Point-in-time read + live backup** | `open_readonly(dir, at_seq=N)` replays the WAL prefix (sound by `crash_prefix_split`); `backup(dest)` hard-links the immutable generation + copies the WAL up to `last_seq`. | Differential: Rust replay at N == Lean replay of first N ops. | ✅ |
-| 6 | **`in_memory()` + `python -m ultrafine_vec inspect`** | Thin wrappers over `stats()` / `verify()`. | Python tests. | ⏳ |
+| 6 | **`in_memory()` + `python -m ultrafine_vec inspect`** | Thin wrappers over `stats()` / `verify()`. | Python tests. | ✅ |
 
 ## v0.4 — Beat the DRAM ceiling (three independent levers)
 
@@ -241,4 +241,17 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
   - A backup is only as independent as its storage, since hard links share inodes.
   - Writers are blocked while the WAL prefix is copied; this is bounded by `wal_max_bytes`.
 - **Next:** step 6 (`in_memory()` + `python -m ultrafine_vec inspect`). Executor: a simple agent could do it, but it is small and touches the Python package entry points, so I'll do it inline.
+
+### Step 6 — `in_memory()` + `python -m ultrafine_vec inspect` — ✅ done
+- **Executor:** me, inline. It was small enough that handing it to an agent would have cost more than it saved.
+- **Delivered:**
+  - Rust `VerifiedStore::in_memory(dim, metric)` and Python `VerifiedStore.in_memory(dim=None, metric="cosine", name="memory")`.
+  - New `ultrafine_vec/__main__.py` with `inspect DIR [--verify] [--json] [--at-seq N]`:
+    - opens the store read-only (optionally at a point in time) and prints `stats()` and metadata;
+    - `--verify` runs `verify_dir` first, so it also reports on stores that can no longer be opened.
+    - Exit codes are `0` OK, `1` integrity problems found (this wins over a resulting open failure), `2` cannot open or inspect (`OSError` / `UltrafineError`, e.g. a writer holding the lock).
+  - Stubs and README updated.
+- **Tests:** two Python tests: text, JSON, verify and at-seq output; a corrupt payload; an unreachable seq; a locked store; a missing directory; one real `python -m` subprocess run. Python line and branch coverage stays at 100%, Rust tests pass 122/122, clippy, fmt and mypy are clean.
+- **v0.3.x complete.** Before v0.4, run `cargo xtask verify --coverage` (maintainer), and reconcile the `0.2.0` crate version with `FEATURES.md`'s v0.3.0 at release time (no publishing from this plan).
+- **Next:** v0.4, starting with step 9 (two-sided integer centering): first the open engine gate (INT4 with roughly 640 exact reads against INT8 with roughly 26 on arxiv), and the i32-range check.
 

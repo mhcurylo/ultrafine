@@ -1943,6 +1943,12 @@ fn build_loaded_slot_maps(
 }
 
 impl VerifiedStore {
+    /// A purely in-memory store (no directory, no WAL); `dim` may be `None` to infer it on the
+    /// first upsert. Shorthand for `new("memory", dim, metric, None, false, false)`.
+    pub fn in_memory(dim: Option<usize>, metric: Metric) -> Result<Self> {
+        Self::new("memory", dim, metric, None, false, false)
+    }
+
     /// Create a new `VerifiedStore` (`dim` may be `None` to infer on first upsert).
     pub fn new(
         name: impl Into<String>,

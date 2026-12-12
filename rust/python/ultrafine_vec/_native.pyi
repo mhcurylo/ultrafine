@@ -295,6 +295,11 @@ class VerifiedStore:
     ) -> VerifiedStore:
         """Load a persisted store from `dir_path`, replaying its WAL."""
     @staticmethod
+    def in_memory(
+        dim: int | None = None, metric: str = "cosine", name: str = "memory"
+    ) -> VerifiedStore:
+        """A purely in-memory store (no directory, no WAL); ``dim=None`` infers it on first upsert."""
+    @staticmethod
     def open_readonly(
         dir_path: str, mmap: bool = True, at_seq: int | None = None
     ) -> VerifiedStore:

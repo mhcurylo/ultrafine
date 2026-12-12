@@ -753,3 +753,70 @@ def test_store_point_in_time_and_backup(tmp_path: Path) -> None:
         assert sorted(r["id"] for r in bak.list()) == ["b", "c", "d"]
     with pytest.raises(UltrafineValueError, match="snapshot"):
         VerifiedStore(dim=8).backup(str(tmp_path / "mem"))
+
+
+def test_in_memory_constructor() -> None:
+    store = VerifiedStore.in_memory(dim=4, metric="dot")
+    assert store.dim == 4 and not store.read_only
+    assert repr(store).startswith("VerifiedStore('memory', path=None")
+    store.upsert(np.eye(4, dtype=np.float32), ids=list("abcd"))
+    assert len(store) == 4
+    with pytest.raises(UltrafineValueError):
+        VerifiedStore.in_memory(metric="nope")
+
+
+def test_cli_inspect(tmp_path: Path) -> None:
+    import io
+    import subprocess
+    import sys
+
+    from ultrafine_vec.__main__ import main
+
+    d = tmp_path / "s"
+    with VerifiedStore.open_or_create("cli", str(d), dim=8) as store:
+        store.upsert(np.eye(8, dtype=np.float32)[:5], payloads=[{"g": i} for i in range(5)])
+        store.create_payload_index("g", "integer")
+        store.set_metadata({"owner": "tests"})
+        store.checkpoint()
+        store.delete([store.list()[0]["id"]])
+
+    def run(*args: str) -> tuple[int, str]:
+        buf = io.StringIO()
+        code = main(["inspect", str(d), *args], out=buf)
+        return code, buf.getvalue()
+
+    code, text = run()
+    assert code == 0
+    assert "live records           4" in text and "index g" in text and "meta owner" in text
+    code, text = run("--verify")
+    assert code == 0 and "verify OK" in text
+    code, text = run("--json", "--verify", "--at-seq", "5")
+    doc = json.loads(text)
+    assert code == 0 and doc["stats"]["count"] == 5 and doc["verify"]["ok"]
+
+    code, text = run("--at-seq", "999")
+    assert code == 2 and "error:" in text and "not reachable" in text
+    with VerifiedStore.load(str(d)):
+        code, text = run("--verify")  # a live writer holds the exclusive lock
+        assert code == 2 and "verify error:" in text and "error:" in text
+
+    payloads = next(d.glob("gen_*")) / "payloads.bin"
+    raw = bytearray(payloads.read_bytes())
+    raw[-3] ^= 0xFF
+    payloads.write_bytes(bytes(raw))
+    code, text = run("--verify")
+    assert code == 1 and "verify FAILED" in text and "corrupt" in text
+
+
+    missing = str(tmp_path / "nope")
+    buf = io.StringIO()
+    assert main(["inspect", missing, "--verify"], out=buf) == 2
+    assert "verify error:" in buf.getvalue() and "does not exist" in buf.getvalue()
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "ultrafine_vec", "inspect", str(tmp_path / "nope"), "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2 and "error" in json.loads(proc.stdout)

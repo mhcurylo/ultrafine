@@ -252,7 +252,8 @@ fn backup_of_point_in_time_handle_restores_that_prefix() {
 #[test]
 fn backup_rejects_bad_sources_and_destinations() {
     let tmp = TempDir::new().unwrap();
-    let mem = VerifiedStore::new("m", Some(DIM), Metric::Dot, None, false, false).unwrap();
+    let mem = VerifiedStore::in_memory(Some(DIM), Metric::Dot).unwrap();
+    assert!(mem.persist_dir().is_none() && mem.dim() == Some(DIM));
     assert!(matches!(
         mem.backup(tmp.path().join("a")),
         Err(UltrafineError::InvalidParameter(_))
