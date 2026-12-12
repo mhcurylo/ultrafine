@@ -57,8 +57,14 @@ impl SimdTier {
     pub fn detect() -> Self {
         #[cfg(target_arch = "aarch64")]
         {
-            // `NeonI8mm` is not auto-selected: its SMMLA batch kernel measured 0.90x of SDOT
-            // on Apple M5 (kill test, 7b); it stays a pinned tier until a CPU shows a win.
+            // `NeonI8mm` (SMMLA batch kernel, bit-identical to SDOT) is auto-selected only off
+            // Apple: Neoverse V3 1.03x / 1.05x SDOT at Q = 4 / 8, Apple M5 0.90x (7b).
+            #[cfg(not(target_vendor = "apple"))]
+            if std::arch::is_aarch64_feature_detected!("dotprod")
+                && std::arch::is_aarch64_feature_detected!("i8mm")
+            {
+                return Self(TierKind::NeonI8mm);
+            }
             if std::arch::is_aarch64_feature_detected!("dotprod") {
                 Self(TierKind::NeonDotprod)
             } else {
