@@ -1,6 +1,7 @@
 # divan microbench, CI x86_64 (GitHub ubuntu-latest, 2 vCPU), green run on commit 10942a3
-# (`cargo bench -p ultrafine-vec --bench microbench`). Runner CPU model: see that run's
-# "x86_64 Runner CPU Info" summary (pool mixes AMD EPYC 7763 AVX2-only and Intel Xeon 6 AVX-512).
+# (`cargo bench -p ultrafine-vec --bench microbench`). Runner CPU: AMD EPYC 9V45 (Zen 5),
+# 2 vCPU, AVX-512 F/BW/VL/VNNI (detect() = Avx512Vnni). The pool also serves EPYC 7763 (Zen 3,
+# AVX2 only) and Intel Xeon 6973P-C (AVX-512 VNNI): compare only against the same model.
 # Baseline for any change to the SIMD / dispatch / scan paths: compare medians, same CPU model only.
 
 microbench                                        fastest       │ slowest       │ median        │ mean          │ samples │ iters

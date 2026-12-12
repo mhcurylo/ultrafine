@@ -73,3 +73,33 @@ microbench                                        fastest       │ slowest     
       ├─ 768                                      2.718 µs      │ 8.885 µs      │ 2.773 µs      │ 2.9 µs        │ 100     │ 1600
       ╰─ 1536                                     3.4 µs        │ 10.57 µs      │ 3.46 µs       │ 3.663 µs      │ 100     │ 1600
 
+
+# 6_scan_kernels (added after the run above; same machine, same code)
+microbench            fastest       │ slowest       │ median        │ mean          │ samples │ iters
+╰─ 6_scan_kernels                   │               │               │               │         │
+   ├─ batch_q4                      │               │               │               │         │
+   │  ├─ neon         104.7 µs      │ 117.1 µs      │ 105.4 µs      │ 106.4 µs      │ 100     │ 100
+   │  │               156.4 Mitem/s │ 139.8 Mitem/s │ 155.2 Mitem/s │ 153.9 Mitem/s │         │
+   │  ╰─ scalar       2.83 ms       │ 2.946 ms      │ 2.881 ms      │ 2.879 ms      │ 100     │ 100
+   │                  5.787 Mitem/s │ 5.559 Mitem/s │ 5.685 Mitem/s │ 5.689 Mitem/s │         │
+   ├─ batch_q8                      │               │               │               │         │
+   │  ├─ neon         210.1 µs      │ 237.2 µs      │ 212.5 µs      │ 214.4 µs      │ 100     │ 100
+   │  │               155.9 Mitem/s │ 138 Mitem/s   │ 154.1 Mitem/s │ 152.7 Mitem/s │         │
+   │  ╰─ scalar       5.685 ms      │ 5.908 ms      │ 5.791 ms      │ 5.794 ms      │ 100     │ 100
+   │                  5.763 Mitem/s │ 5.545 Mitem/s │ 5.657 Mitem/s │ 5.654 Mitem/s │         │
+   ├─ filtered_10pct                │               │               │               │         │
+   │  ├─ neon         19.08 µs      │ 22.16 µs      │ 19.41 µs      │ 19.49 µs      │ 100     │ 100
+   │  │               22.16 Mitem/s │ 19.08 Mitem/s │ 21.78 Mitem/s │ 21.69 Mitem/s │         │
+   │  ╰─ scalar       81.87 µs      │ 107.2 µs      │ 82.16 µs      │ 83.3 µs       │ 100     │ 100
+   │                  5.166 Mitem/s │ 3.942 Mitem/s │ 5.148 Mitem/s │ 5.077 Mitem/s │         │
+   ├─ filtered_50pct                │               │               │               │         │
+   │  ├─ neon         34.58 µs      │ 40.62 µs      │ 35.06 µs      │ 35.42 µs      │ 100     │ 100
+   │  │               59.18 Mitem/s │ 50.38 Mitem/s │ 58.38 Mitem/s │ 57.78 Mitem/s │         │
+   │  ╰─ scalar       722.9 µs      │ 786.6 µs      │ 741.5 µs      │ 741.8 µs      │ 100     │ 100
+   │                  2.831 Mitem/s │ 2.602 Mitem/s │ 2.76 Mitem/s  │ 2.759 Mitem/s │         │
+   ╰─ tracked                       │               │               │               │         │
+      ├─ neon         33.7 µs       │ 40.16 µs      │ 34.6 µs       │ 34.57 µs      │ 100     │ 100
+      │               121.5 Mitem/s │ 101.9 Mitem/s │ 118.3 Mitem/s │ 118.4 Mitem/s │         │
+      ╰─ scalar       707.2 µs      │ 767 µs        │ 726.1 µs      │ 725.5 µs      │ 100     │ 100
+                      5.791 Mitem/s │ 5.34 Mitem/s  │ 5.64 Mitem/s  │ 5.645 Mitem/s │         │
+
