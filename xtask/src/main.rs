@@ -329,6 +329,18 @@ fn main() {
 
             // 3. Rust test suite (with or without llvm-cov)
             if coverage {
+                // `rust/src/simd/avx512.rs` holds exactly the kernels that cannot execute without
+                // AVX-512 (F/BW/VL/VNNI). On a host that lacks them those lines are unreachable,
+                // so they are excluded there (loudly); on AVX-512 hosts they count like any other.
+                let ignore = if host_has_avx512_vnni() {
+                    "xtask/"
+                } else {
+                    eprintln!(
+                        "xtask: NOTE host CPU lacks AVX-512 VNNI: rust/src/simd/avx512.rs is \
+                         excluded from the coverage gate on this run (it cannot execute here)"
+                    );
+                    "xtask/|rust/src/simd/avx512\\.rs"
+                };
                 run_cmd(
                     &root,
                     &llvm_cov,
@@ -337,7 +349,7 @@ fn main() {
                         "nextest",
                         "--workspace",
                         "--ignore-filename-regex",
-                        "xtask/",
+                        ignore,
                         "--fail-under-lines",
                         "99",
                     ],
@@ -440,5 +452,21 @@ fn main() {
             eprintln!("Unknown subcommand: {other}");
             std::process::exit(2);
         }
+    }
+}
+
+/// Whether this machine can execute every kernel in `rust/src/simd/avx512.rs`. Non-x86 hosts
+/// never compile that file, so excluding it there is a no-op.
+fn host_has_avx512_vnni() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512bw")
+            && std::is_x86_feature_detected!("avx512vl")
+            && std::is_x86_feature_detected!("avx512vnni")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
     }
 }
