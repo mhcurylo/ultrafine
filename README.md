@@ -58,6 +58,8 @@ cd rust && maturin develop --release
 # adapters: pip install -e "rust[langchain,llamaindex,mem0]"
 ```
 
+Rust: depend on the crate by path, `ultrafine-vec = { path = "<checkout>/rust" }`.
+
 ## Quickstart
 
 ```python
@@ -90,7 +92,26 @@ with VerifiedStore.open_or_create("hyb", "./hyb", dim=384, sparse_scale=1000) as
     fused = rrf_fuse([[h["id"] for h in dense], [h["id"] for h in sparse]], k=60)
 ```
 
-More examples, including the framework adapters: [`PYTHON_LIBRARY.md`](PYTHON_LIBRARY.md).
+More examples, including the framework adapters: [`PYTHON_LIBRARY.md`](https://github.com/mhcurylo/ultrafine/blob/main/PYTHON_LIBRARY.md).
+
+### Rust
+
+```rust
+use serde_json::json;
+use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
+
+let store = VerifiedStore::in_memory(Some(3), Metric::Cosine)?;
+let rec = |id: &str, v: Vec<f32>| UpsertRecord {
+    id: Some(id.into()), doc_id: None, vector: v, payload: json!({}), sparse: None,
+};
+store.upsert(vec![rec("a", vec![1.0, 0.0, 0.0]), rec("b", vec![0.6, 0.8, 0.0])])?;
+let res = store.search(&[1.0, 0.1, 0.0], &SearchOptions { k: 1, ..Default::default() })?;
+assert_eq!(res.hits[0].id, "a");
+println!("ties_beyond_k = {}", res.cert.ties_beyond_k);
+```
+
+Runnable as `cargo run --example readme_quickstart` in `rust/`.
+
 
 ## Limits
 
@@ -107,7 +128,7 @@ More examples, including the framework adapters: [`PYTHON_LIBRARY.md`](PYTHON_LI
 | `crates/rig-ultrafine/` | Rig adapter |
 | `lean/` | Lean 4 proofs and the `ultrafine-guard` reference checker |
 | `rocq/` | Frozen earlier Rocq formalization |
-| `bench/` | Benchmarks against other engines; results in [`bench/results.md`](bench/results.md) |
+| `bench/` | Benchmarks against other engines; results in [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md) |
 | `xtask/` | `cargo xtask verify` (lint, proofs, tests; `--coverage`, `--full`) |
 
-Design decisions and the reasons for them: [`DECISIONS.md`](DECISIONS.md). Working rules for contributors and agents: [`AGENT.md`](AGENT.md).
+Design decisions and the reasons for them: [`DECISIONS.md`](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md). Working rules for contributors and agents: [`AGENT.md`](https://github.com/mhcurylo/ultrafine/blob/main/AGENT.md).
