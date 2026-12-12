@@ -151,6 +151,25 @@ pub struct DirLock {
 }
 
 impl DirLock {
+    /// Acquire a shared (reader) non-blocking OS lock on `<dir>/.lock` without creating or
+    /// writing anything. Returns `Ok(None)` when `.lock` does not exist (no writer ever used
+    /// the directory, e.g. read-only media); that case is best-effort because a writer could
+    /// appear afterwards. Fails with `StoreLocked` while a writer holds the exclusive lock.
+    pub fn acquire_shared(dir: &Path) -> Result<Option<Self>> {
+        let file = match File::open(dir.join(".lock")) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(UltrafineError::Io(e)),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(Some(Self { file })),
+            Err(TryLockError::WouldBlock) => Err(UltrafineError::StoreLocked {
+                path: dir.display().to_string(),
+            }),
+            Err(TryLockError::Error(e)) => Err(UltrafineError::Io(e)),
+        }
+    }
+
     /// Acquire an exclusive non-blocking OS lock on `<dir>/.lock`.
     pub fn acquire(dir: &Path) -> Result<Self> {
         let lock_path = dir.join(".lock");
@@ -567,24 +586,43 @@ pub fn replay_wal(
     expected_gen_id: u64,
     base_last_seq: u64,
 ) -> Result<WalReplayResult> {
+    replay_wal_with(path, expected_gen_id, base_last_seq, true)
+}
+
+/// Shared WAL replay parser. With `repair == true` the file is opened read-write and a torn
+/// tail (or short valid-prefix header) is truncated/rewritten on disk. With `repair == false`
+/// the file is opened read-only and never modified: the intact prefix is returned with
+/// `truncated_tail: true` exactly as the repairing path would have computed it.
+pub fn replay_wal_with(
+    path: &Path,
+    expected_gen_id: u64,
+    base_last_seq: u64,
+    repair: bool,
+) -> Result<WalReplayResult> {
     if !path.exists() {
         return Err(UltrafineError::CorruptWal(format!(
             "missing WAL file {}",
             path.display()
         )));
     }
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let mut file = if repair {
+        OpenOptions::new().read(true).write(true).open(path)?
+    } else {
+        File::open(path)?
+    };
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let expected_hdr = wal_header(expected_gen_id);
 
     if bytes.len() < WAL_HEADER_LEN {
         if bytes == expected_hdr[..bytes.len()] {
-            file.set_len(0)?;
-            use std::io::Seek;
-            file.seek(std::io::SeekFrom::Start(0))?;
-            file.write_all(&expected_hdr)?;
-            file.sync_data()?;
+            if repair {
+                file.set_len(0)?;
+                use std::io::Seek;
+                file.seek(std::io::SeekFrom::Start(0))?;
+                file.write_all(&expected_hdr)?;
+                file.sync_data()?;
+            }
             return Ok(WalReplayResult {
                 ops: Vec::new(),
                 last_seq: base_last_seq,
@@ -610,7 +648,9 @@ pub fn replay_wal(
     while offset < bytes.len() {
         let rem = bytes.len() - offset;
         if rem < 4 {
-            truncate_wal(&mut file, offset)?;
+            if repair {
+                truncate_wal(&mut file, offset)?;
+            }
             truncated_tail = true;
             break;
         }
@@ -622,7 +662,9 @@ pub fn replay_wal(
         }
         let frame_len = 4 + body_len + 4;
         if rem < frame_len {
-            truncate_wal(&mut file, offset)?;
+            if repair {
+                truncate_wal(&mut file, offset)?;
+            }
             truncated_tail = true;
             break;
         }
@@ -631,7 +673,9 @@ pub fn replay_wal(
         let stored_crc = u32::from_le_bytes(bytes[crc_start..crc_start + 4].try_into().unwrap());
         if expected_crc != stored_crc {
             if offset + frame_len == bytes.len() {
-                truncate_wal(&mut file, offset)?;
+                if repair {
+                    truncate_wal(&mut file, offset)?;
+                }
                 truncated_tail = true;
                 break;
             }

@@ -13,6 +13,7 @@ from ultrafine_vec import (
     BLOCK_SIZE,
     S_REF,
     CorruptIndexError,
+    ReadOnlyStoreError,
     SearchCertificate,
     StoreClosedError,
     StoreLockedError,
@@ -481,3 +482,33 @@ def test_verified_store_manifest_metadata_roundtrip(tmp_path):
     with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as again:
         assert again.metadata == {}
         assert len(again) == 1
+
+
+def test_verified_store_open_readonly(tmp_path):
+    store_dir = tmp_path / "ro_store"
+    vec = np.ones((1, 8), dtype=np.float32)
+    with VerifiedStore.open_or_create(
+        "py_ro", str(store_dir), dim=8, metric="cosine", auto_persist=True
+    ) as store:
+        store.upsert(vec, ids=["a"])
+        assert store.read_only is False
+
+    ro = VerifiedStore.open_readonly(str(store_dir))
+    assert ro.read_only is True
+    assert len(ro) == 1
+    with pytest.raises(ReadOnlyStoreError, match="read-only") as err:
+        ro.upsert(vec, ids=["b"])
+    assert isinstance(err.value, PermissionError)
+    assert isinstance(err.value, UltrafineError)
+    with pytest.raises(StoreLockedError):
+        VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True)
+    ro.close()
+    with pytest.raises(StoreClosedError):
+        ro.upsert(vec, ids=["b"])
+
+    with VerifiedStore.open_readonly(str(store_dir), mmap=False) as ro2:
+        assert len(ro2) == 1
+    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as w:
+        w.upsert(vec, ids=["c"])
+        with pytest.raises(StoreLockedError):
+            VerifiedStore.open_readonly(str(store_dir))

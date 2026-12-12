@@ -91,6 +91,13 @@ mixed_exception!(
     "Mutation attempted on a closed store; also a `ValueError`."
 );
 mixed_exception!(
+    READONLY_ERROR_TY,
+    read_only_store_error,
+    "ReadOnlyStoreError",
+    "PermissionError",
+    "Mutation attempted on a read-only store; also a `PermissionError`."
+);
+mixed_exception!(
     CORRUPT_ERROR_TY,
     corrupt_index_error,
     "CorruptIndexError",
@@ -175,6 +182,7 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         E::OutOfBoundsId { .. } => raise(ultrafine_index_error, msg),
         E::StoreLocked { .. } => raise(store_locked_error, msg),
         E::StoreClosed { .. } => raise(store_closed_error, msg),
+        E::ReadOnlyStore { .. } => raise(read_only_store_error, msg),
         E::CorruptIndex(_) | E::CorruptWal(_) => raise(corrupt_index_error, msg),
         E::Internal(_) => PyErr::new::<exc::UltrafineError, _>(msg),
         E::Io(e) => match e.raw_os_error() {
@@ -790,6 +798,15 @@ impl PyVerifiedStore {
     }
 
     #[staticmethod]
+    #[pyo3(signature = (dir_path, mmap=true))]
+    fn open_readonly(py: Python<'_>, dir_path: String, mmap: bool) -> PyResult<Self> {
+        let inner = py
+            .allow_threads_checked(|| RustStore::open_readonly(Path::new(&dir_path), mmap))
+            .map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
     #[pyo3(signature = (
         name,
         dir_path,
@@ -1249,6 +1266,11 @@ impl PyVerifiedStore {
     }
 
     #[getter]
+    fn read_only(&self) -> bool {
+        self.inner.is_read_only()
+    }
+
+    #[getter]
     fn metadata(&self) -> std::collections::BTreeMap<String, String> {
         self.inner.metadata()
     }
@@ -1333,6 +1355,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("UltrafineIndexError", ultrafine_index_error(py)?)?;
     m.add("StoreLockedError", store_locked_error(py)?)?;
     m.add("StoreClosedError", store_closed_error(py)?)?;
+    m.add("ReadOnlyStoreError", read_only_store_error(py)?)?;
     m.add("CorruptIndexError", corrupt_index_error(py)?)?;
     m.add_class::<PyVerifiedIndex>()?;
     m.add_class::<PyVerifiedStore>()?;

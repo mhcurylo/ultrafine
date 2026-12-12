@@ -23,9 +23,9 @@ use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::simd::{SimdTier, TILE_DOCS};
 use crate::wal::{
-    cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest, replay_wal,
-    sync_dir, wal_file_name, write_manifest_atomic, DirLock, Manifest, StoreConfig, WalOp,
-    WalVector, WalWriter, MANIFEST_FORMAT_VERSION,
+    cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest,
+    replay_wal_with, sync_dir, wal_file_name, write_manifest_atomic, DirLock, Manifest,
+    StoreConfig, WalOp, WalVector, WalWriter, MANIFEST_FORMAT_VERSION,
 };
 
 static STATE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -249,6 +249,7 @@ struct StoreInner {
     wal: Option<WalWriter>,
     dir_lock: Option<DirLock>,
     closed: bool,
+    read_only: bool,
     metadata: BTreeMap<String, String>,
 }
 
@@ -315,10 +316,15 @@ fn temp_state_path(target: &Path) -> PathBuf {
 
 impl StoreInner {
     /// Single choke point for every mutation: rejects writes once the store is closed.
-    /// (A future read-only mode should also be checked here.)
+    /// Also rejects writes on stores opened with [`VerifiedStore::open_readonly`].
     fn ensure_writable(&self) -> Result<()> {
         if self.closed {
             return Err(UltrafineError::StoreClosed {
+                name: self.name.clone(),
+            });
+        }
+        if self.read_only {
+            return Err(UltrafineError::ReadOnlyStore {
                 name: self.name.clone(),
             });
         }
@@ -330,7 +336,7 @@ impl StoreInner {
             return Ok(());
         }
         let _ = padded_dim_for(dim)?;
-        let idx = if self.use_mmap {
+        let idx = if self.use_mmap && !self.read_only {
             if let Some(ref dir) = self.persist_dir {
                 fs::create_dir_all(dir)?;
                 VerifiedIndex::from_f32_mmap(dim, &[], &dir.join("exact_i16.bin"))?
@@ -1443,6 +1449,7 @@ impl VerifiedStore {
             wal: None,
             dir_lock,
             closed: false,
+            read_only: false,
             metadata: BTreeMap::new(),
         };
         if let Some(d) = dim {
@@ -1540,27 +1547,56 @@ impl VerifiedStore {
         auto_persist: bool,
         config: StoreConfig,
     ) -> Result<Self> {
+        Self::open_dir(dir.as_ref(), use_mmap, auto_persist, config, false)
+    }
+
+    /// Open a persisted store strictly read-only (shared lock, no repair, no writes).
+    ///
+    /// Many read-only handles may coexist, but they exclude (and are excluded by) a writer:
+    /// a writer's `load` fails with `StoreLocked` while any reader is open, and vice versa.
+    /// Opening never modifies the directory: orphaned generations are not cleaned up, a torn
+    /// WAL tail is skipped in memory rather than truncated, and `.lock` is neither created
+    /// nor written. If `.lock` does not exist (no writer ever opened the directory) no lock is
+    /// taken at all, which is best-effort: a writer may appear later, so the store is a
+    /// point-in-time view. All mutators fail with `ReadOnlyStore`.
+    pub fn open_readonly(dir: impl AsRef<Path>, use_mmap: bool) -> Result<Self> {
+        Self::open_dir(dir.as_ref(), use_mmap, false, StoreConfig::default(), true)
+    }
+
+    fn open_dir(
+        dir_path: &Path,
+        use_mmap: bool,
+        auto_persist: bool,
+        config: StoreConfig,
+        read_only: bool,
+    ) -> Result<Self> {
         config.validate()?;
-        let dir_path = dir.as_ref();
         if !dir_path.exists() {
             return Err(UltrafineError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("store directory '{}' does not exist", dir_path.display()),
             )));
         }
-        let dir_lock = DirLock::acquire(dir_path)?;
+        let dir_lock = if read_only {
+            DirLock::acquire_shared(dir_path)?
+        } else {
+            Some(DirLock::acquire(dir_path)?)
+        };
         let has_manifest = dir_path.join("manifest.json").exists();
 
         if has_manifest {
             let manifest = read_manifest(dir_path)?;
-            cleanup_orphaned_files(dir_path, manifest.gen_id)?;
+            if !read_only {
+                cleanup_orphaned_files(dir_path, manifest.gen_id)?;
+            }
             let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
             let (state, index, payloads) = load_state_and_index(&gen_dir, use_mmap)?;
             let (id_to_slot, doc_id_to_slots, meta_index, live_count) =
                 build_loaded_slot_maps(&state, &payloads)?;
 
             let wal_path = dir_path.join(&manifest.wal_file);
-            let replay = replay_wal(&wal_path, manifest.gen_id, manifest.last_seq)?;
+            let replay =
+                replay_wal_with(&wal_path, manifest.gen_id, manifest.last_seq, !read_only)?;
             let replayed_ops = replay.ops.len();
 
             let max_doc_norm = state.doc_norms.iter().copied().fold(0.0f64, f64::max);
@@ -1586,20 +1622,23 @@ impl VerifiedStore {
                 gen_id: manifest.gen_id,
                 last_seq: manifest.last_seq,
                 wal: None,
-                dir_lock: Some(dir_lock),
+                dir_lock,
                 closed: false,
+                read_only,
                 metadata: manifest.metadata.clone(),
             };
             for op in replay.ops {
                 inner.apply_wal_op(op)?;
             }
             inner.last_seq = replay.last_seq;
-            inner.wal = Some(WalWriter::open_existing(
-                &wal_path,
-                replay.last_seq,
-                replayed_ops,
-                config.fsync_policy,
-            )?);
+            if !read_only {
+                inner.wal = Some(WalWriter::open_existing(
+                    &wal_path,
+                    replay.last_seq,
+                    replayed_ops,
+                    config.fsync_policy,
+                )?);
+            }
             Ok(Self {
                 inner: RwLock::new(inner),
                 telemetry: SearchTelemetry::default(),
@@ -1633,8 +1672,9 @@ impl VerifiedStore {
                     gen_id: 0,
                     last_seq: 0,
                     wal: None,
-                    dir_lock: Some(dir_lock),
+                    dir_lock,
                     closed: false,
+                    read_only,
                     metadata: BTreeMap::new(),
                 }),
                 telemetry: SearchTelemetry::default(),
@@ -1678,6 +1718,12 @@ impl VerifiedStore {
         guard.dir_lock = None;
         guard.closed = true;
         Ok(())
+    }
+
+    /// Whether this store was opened with [`open_readonly`](Self::open_readonly).
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.inner.read().expect("store lock poisoned").read_only
     }
 
     /// Whether [`close`](Self::close) has completed.

@@ -49,6 +49,9 @@ pub enum UltrafineError {
     #[error("store '{name}' is closed")]
     StoreClosed { name: String },
 
+    #[error("store '{name}' was opened read-only")]
+    ReadOnlyStore { name: String },
+
     #[error("corrupt WAL: {0}")]
     CorruptWal(String),
 
