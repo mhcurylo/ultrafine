@@ -603,7 +603,11 @@ fn mmap_many_survivor_query_hints_in_windows_and_stays_exact() {
     for ordered in [true, false] {
         let a = idx.search_f32(&base, 10, ordered, false).unwrap();
         let b = mem.search_f32(&base, 10, ordered, false).unwrap();
-        assert!(a.cert.exact_reads_performed > 600, "{}", a.cert.exact_reads_performed);
+        assert!(
+            a.cert.exact_reads_performed > 600,
+            "{}",
+            a.cert.exact_reads_performed
+        );
         assert_eq!(a.indices, b.indices);
         assert_eq!(a.raw_scores_i64, b.raw_scores_i64);
     }
