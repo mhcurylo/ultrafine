@@ -1,4 +1,4 @@
-name: CI (x86_64 Build, Test & Microbench)
+name: CI (x86_64 + aarch64 Build, Test & Microbench)
 
 on:
   push:
@@ -63,3 +63,18 @@ jobs:
             cat microbench_x86_64.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Roadmap 16 seed: the Rust suite (incl. the 16a golden `state_hash` corpus, which pins
+  # f32 -> i16 / Q20.20 ingest bit-for-bit) on ARM, next to the x86_64 job above.
+  test-aarch64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Rust tests (aarch64)
+        run: cargo nextest run --workspace --release

@@ -465,6 +465,15 @@ class VerifiedStore:
         """Map of indexed field name to index kind."""
     def count(self, filter_json: str | None = None) -> int:
         """Count records, optionally restricted by a JSON filter."""
+    def state_hash(self, now_ms: int | None = None) -> bytes:
+        """32-byte BLAKE3 fingerprint of the logical live state.
+
+        Equal iff two stores hold the same visible records (id, doc_id, exact vector, norm,
+        payload), regardless of upsert order, deletes, ``compact()``, checkpoints, reopen or
+        mmap. Payload key order and ``-0.0`` vs ``0.0`` do not matter; payload indexes are not
+        state. Records expired at ``now_ms`` (default: the store clock) are excluded, so
+        replicas should pass one shared instant.
+        """
     def stats(self) -> StoreStats:
         """Detailed storage and query statistics."""
     def verify(self) -> VerifyReport:

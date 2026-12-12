@@ -666,6 +666,8 @@ def test_store_list_page_export_import_round_trip(tmp_path: Path) -> None:
         assert r2 == records and np.array_equal(c2, codes) and np.array_equal(n2, norms)
         q = rng.standard_normal(24).astype(np.float32)
         assert dst.search(q, k=20)[0] == src.search(q, k=20)[0]
+        # Lossless export/import preserves the logical state exactly.
+        assert dst.state_hash(0) == src.state_hash(0)
 
     empty = VerifiedStore(dim=4)
     page = empty.list_page(with_vectors=True)
@@ -840,3 +842,22 @@ def test_cli_inspect(tmp_path: Path) -> None:
         check=False,
     )
     assert proc.returncode == 2 and "error" in json.loads(proc.stdout)
+
+
+def test_store_state_hash(tmp_path: Path) -> None:
+    vecs = np.array([[1.0, 0.0, 2.0], [0.5, 3.0, 0.0], [100.0, 0.0, 0.0]], dtype=np.float32)
+    payloads = [{"a": 1, "b": [0.0]}, {"b": [-0.0], "a": 1}, {"expires_at_ms": 50}]
+
+    def build(name: str, order: list[int]) -> VerifiedStore:
+        st = VerifiedStore.open_or_create(name, str(tmp_path / name), metric="dot")
+        st.upsert(vecs[order], payloads=[payloads[i] for i in order], ids=[f"r{i}" for i in order])
+        return st
+
+    with build("a", [0, 1, 2]) as a, build("b", [2, 0, 1]) as b:
+        h = a.state_hash(0)
+        assert isinstance(h, bytes) and len(h) == 32
+        assert b.state_hash(0) == h
+        assert a.state_hash(50) != h  # r2 expired
+        b.delete(["r2"])
+        assert b.state_hash(0) == a.state_hash(50)
+        assert len(a.state_hash()) == 32

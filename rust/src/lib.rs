@@ -33,6 +33,7 @@ pub mod filter;
 pub mod meta_index;
 pub mod payload;
 pub mod simd;
+pub(crate) mod state_hash;
 pub mod store;
 pub mod ttl;
 pub mod wal;

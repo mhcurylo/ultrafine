@@ -23,6 +23,7 @@ use crate::filter::FilterExpr;
 use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::simd::{SimdTier, TILE_DOCS};
+use crate::state_hash::StateHasher;
 use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
 use crate::wal::{
     cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest,
@@ -3293,6 +3294,49 @@ impl VerifiedStore {
                 Ok(matching.len() as usize)
             }
         }
+    }
+
+    /// BLAKE3 fingerprint of the logical live state (roadmap 16a): equal iff the stores hold
+    /// the same visible records, independent of upsert order, tombstones, `compact()`,
+    /// generations, WAL vs checkpoint and mmap vs memory. Records expired at `now_ms`
+    /// (default: the store clock) are excluded, so replicas compare at one shared instant.
+    ///
+    /// Encoding (all integers LE, variable fields length-prefixed): domain tag, `metric`,
+    /// tagged `dim`, record count, then per record sorted by `id`: `id`, tagged `doc_id`, the
+    /// exact `i16` reference row at logical `dim`, the Q20.20 norm, and the canonical payload
+    /// (see [`crate::state_hash`]). Payload indexes are access paths, not state, so excluded.
+    pub fn state_hash(&self, now_ms: Option<u64>) -> Result<[u8; 32]> {
+        let guard = self.inner.read().expect("store lock poisoned");
+        let now = now_ms.unwrap_or_else(|| guard.clock.now_ms());
+        let expired = guard.expiry.expired_bitmap(now).unwrap_or_default();
+        let mut live: Vec<(&str, usize)> = guard
+            .id_to_slot
+            .iter()
+            .filter(|&(_, &slot)| !expired.contains(slot as u32))
+            .map(|(id, &slot)| (id.as_str(), slot))
+            .collect();
+        live.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut h = StateHasher::new();
+        h.bytes(guard.metric.as_str().as_bytes());
+        match guard.dim {
+            None => h.u8(0),
+            Some(d) => {
+                h.u8(1);
+                h.u64(d as u64);
+            }
+        }
+        h.u64(live.len() as u64);
+        let mut scratch = Vec::new();
+        for (id, slot) in live {
+            h.bytes(id.as_bytes());
+            h.opt_str(guard.slot_to_doc_id[slot].as_deref());
+            let v = guard.exact_vector(slot, &mut scratch);
+            h.i16s(&v.codes);
+            h.u64(v.norm_q20);
+            h.json(&guard.payloads.read_value(slot)?);
+        }
+        Ok(h.finalize())
     }
 
     /// Replace the clock used for TTL reads and [`Self::purge_expired`] (default:

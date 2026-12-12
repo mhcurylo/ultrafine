@@ -9,7 +9,7 @@ use numpy::{
 use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
 use pyo3::sync::GILOnceCell;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 use serde_json::{Map, Number, Value};
 
 use crate::engine::{
@@ -1496,6 +1496,18 @@ impl PyVerifiedStore {
         let filter = parse_filter_opt(filter_json.as_deref())?;
         py.allow_threads_checked(|| self.inner.count(filter.as_ref()))
             .map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (now_ms=None))]
+    fn state_hash<'py>(
+        &self,
+        py: Python<'py>,
+        now_ms: Option<u64>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let h = py
+            .allow_threads_checked(|| self.inner.state_hash(now_ms))
+            .map_err(to_py_err)?;
+        Ok(PyBytes::new(py, &h))
     }
 
     fn stats(&self, py: Python<'_>) -> PyResult<PyObject> {
