@@ -175,3 +175,12 @@ Format and rules: `.claude/skills/decisions/SKILL.md`. Grep before proposing; re
 **Why:** User: "no WASM for now".
 **Revive if:** the user asks.
 
+## D-032 ACCEPTED: Every benchmark takes `--cores` and pins to real cores (2026-12-12)
+Amends D-030
+**Decision:** Every timing benchmark (Python scripts, Rust microbench and examples) takes
+`--cores N`, pins before the engine loads (P cores via QoS on macOS, affinity on Linux) and
+prints the core setup in its results. Dev runs use 4, CI uses 2. Placement is checked with
+`bench/check_cores.py`, including competitor servers run as separate processes.
+**Why:** Only 3 of 27 scripts pinned; the rest mixed P and E cores, so their numbers are
+not comparable with each other or across runs.
+**Refs:** `bench/_cores.py`, `bench/check_cores.py`.
