@@ -12,9 +12,20 @@ Mode B, low-rank removal + quantized residual: keep Bd exact (k int32 per doc) a
 A survivor is a doc whose upper bound reaches the k-th best lower bound (exact INT16 re-reads).
 Float64 sim with orthonormal PCA; an integer B in the engine is slightly looser (exact, larger e).
 
+Integer mode (`--integer`): B = round(S * U_k) as integers, c = round(tr(B B^T) / k), all
+per-doc quantities exact integers as the engine would store them:
+    u_d = B d (i32), e_d = c d - B^T u_d (exact), e_d' = round(e_d / c) (INT16 range),
+    dq = INT4 block-32 of e_d' with integer zero-point / step, R = e_d - c dq (exact remainder),
+    query: u_q = B q, w = 2c u_q - M u_q (i128), e_q exact, e_q' = round(e_q / c), s = e_q - c e_q'.
+    c^2 (q.d) = w.u_d + c^2 e_q'.dq + c s.dq + e_q.R
+    estimate = w.u_d + c^2 e_q'.dq,  radius = |e_q| |R| + c |s| |dq|
+Bytes/doc = INT4 codes + 4 B per block (i16 zero-point, u16 step) + 4k (u_d) + 8 (|R|) + 8 (|dq|).
+A bigint spot check asserts |c^2 q.d - estimate| <= radius exactly on sampled pairs.
+
 Usage (repo root):
   python bench/kill_lowrank_projection.py arxiv768_100k dbpedia1536_100k \
       scifact__BAAI__bge-small-en-v1.5
+  python bench/kill_lowrank_projection.py --integer arxiv768_100k arxiv768_1m dbpedia1536_100k
 """
 
 from __future__ import annotations
@@ -109,5 +120,124 @@ def main() -> None:
                 )
 
 
+CHUNK = 50_000
+
+
+def unit_int16_chunked(x: np.ndarray) -> np.ndarray:
+    out = np.empty(x.shape, dtype=np.int16)
+    for i in range(0, len(x), CHUNK):
+        out[i : i + CHUNK] = unit_int16(x[i : i + CHUNK].astype(np.float64))
+    return out
+
+
+def exact_mat_b(u: np.ndarray, B: np.ndarray) -> np.ndarray:
+    """Exact int64 u @ B for |u| < 2^40, |B| < 2^15 (float64 halves, each sum < 2^53)."""
+    hi, lo = np.divmod(u, 1 << 24)
+    bf = B.astype(np.float64)
+    return (hi.astype(np.float64) @ bf).astype(np.int64) * (1 << 24) + (
+        lo.astype(np.float64) @ bf
+    ).astype(np.int64)
+
+
+def round_div(x: np.ndarray, c: int) -> np.ndarray:
+    return np.floor_divide(x + c // 2, c)
+
+
+def quant_int(x: np.ndarray, bits: int, qb: int = 32) -> tuple[np.ndarray, int, int]:
+    """Integer block quantization: zero-point = block min, step = ceil(range / levels)."""
+    n, d = x.shape
+    xb = x.reshape(n, d // qb, qb)
+    lo = xb.min(2, keepdims=True)
+    step = np.maximum(-(-(xb.max(2, keepdims=True) - lo) // (2**bits - 1)), 1)
+    code = np.clip(np.floor_divide(2 * (xb - lo) + step, 2 * step), 0, 2**bits - 1)  # round half up
+    dq = (lo + code * step).reshape(n, d)
+    return dq, int(np.abs(lo).max()), int(step.max())
+
+
+def bits(v: float) -> int:
+    return int(np.ceil(np.log2(max(abs(v), 1) + 1)))
+
+
+def integer_mode(name: str) -> None:
+    z = np.load(f"bench/cache/{name}.npz")
+    D = unit_int16_chunked(z["D_fp32"])
+    Q = unit_int16(z["Q_fp32"][:N_QUERIES].astype(np.float64)).astype(np.int64)
+    n, d = D.shape
+    rng = np.random.default_rng(0)
+    sample = D[rng.choice(n, min(n, 20000), replace=False)].astype(np.float64)
+    _, _, vt = np.linalg.svd(sample, full_matrices=False)
+    print(f"{name}: n={n} d={d}  (integer B, INT4 residual)")
+    configs = [(8, 1 << 12), (16, 1 << 6), (16, 1 << 7), (16, 1 << 8), (16, 1 << 12), (16, 1 << 15)]
+    for k, S in configs:
+        U = vt[:k]
+        B = np.round(U * S).astype(np.int64)
+        M = B @ B.T
+        c = int(round(np.trace(M) / k))
+        uq = Q @ B.T
+        eq = c * Q - exact_mat_b(uq, B)
+        eqp = round_div(eq, c)
+        sig = eq - c * eqp
+        w = 2.0 * c * uq.astype(np.float64) - uq.astype(np.float64) @ M.astype(np.float64)
+        eqn = np.linalg.norm(eq.astype(np.float64), axis=1)
+        sign = np.linalg.norm(sig.astype(np.float64), axis=1)
+        c2 = float(c) * c
+        top = np.full((len(Q), K), -np.inf)
+        ub_all = np.empty((len(Q), n))
+        mx = {"u_d": 0, "edp": 0, "zp": 0, "step": 0}
+        spot = None
+        for i in range(0, n, CHUNK):
+            Dc = D[i : i + CHUNK].astype(np.int64)
+            ud = (Dc.astype(np.float64) @ B.T.astype(np.float64)).astype(np.int64)
+            ed = c * Dc - exact_mat_b(ud, B)
+            edp = round_div(ed, c)
+            dq, zp, st = quant_int(edp, 4)
+            R = ed - c * dq
+            Rn = np.linalg.norm(R.astype(np.float64), axis=1)
+            dqn = np.linalg.norm(dq.astype(np.float64), axis=1)
+            est = (w @ ud.T.astype(np.float64)) / c2 + eqp.astype(np.float64) @ dq.T.astype(np.float64)
+            rad = (eqn[:, None] * Rn[None, :] + c * sign[:, None] * dqn[None, :]) / c2
+            lb = est - rad
+            top = -np.partition(-np.concatenate([top, lb], 1), K - 1, axis=1)[:, :K]
+            ub_all[:, i : i + len(Dc)] = est + rad
+            for key, v in (("u_d", np.abs(ud).max()), ("edp", np.abs(edp).max()), ("zp", zp), ("step", st)):
+                mx[key] = max(mx[key], int(v))
+            if spot is None:
+                spot = (Dc[:40], ud[:40], dq[:40], R[:40], est[:5, :40], rad[:5, :40])
+        tau = top.min(1, keepdims=True)
+        surv = float((ub_all >= tau).sum(1).mean())
+        # Exact bigint check of the identity / bound on sampled (query, doc) pairs.
+        Dc, ud, dq, R, est_s, rad_s = spot
+        for qi in range(5):
+            for di in range(40):
+                qd = sum(int(a) * int(b) for a, b in zip(Q[qi], Dc[di]))
+                P = sum((2 * c * int(uq[qi, j]) - sum(int(uq[qi, l]) * int(M[l, j]) for l in range(k))) * int(ud[di, j]) for j in range(k))
+                main_ = P + c * c * sum(int(a) * int(b) for a, b in zip(eqp[qi], dq[di]))
+                err = c * c * qd - main_
+                assert err == c * sum(int(a) * int(b) for a, b in zip(sig[qi], dq[di])) + sum(int(a) * int(b) for a, b in zip(eq[qi], R[di]))
+                assert abs(err) <= rad_s[qi, di] * c2 * (1 + 1e-9) + 1
+        wmax = float(np.abs(w).max())
+        nbytes = d // 2 + (d // 32) * 4 + 4 * k + 16
+        print(
+            f"  k={k:<3} S=2^{bits(S) - 1:<3} c={c:<11} survivors {surv:8.0f}   B/doc {nbytes:5d}   "
+            f"bits: B {bits(np.abs(B).max())} u_d {bits(mx['u_d'])} e_d' {bits(mx['edp'])} "
+            f"zp {bits(mx['zp'])} step {bits(mx['step'])} M {bits(np.abs(M).max())} w {bits(wmax)} "
+            f"c2qd {bits(c2 * float(S_REF) ** 2)}"
+        )
+    qn = np.linalg.norm(Q, axis=1)[:, None].astype(np.float64)
+    top = np.full((len(Q), K), -np.inf)
+    ub_all = np.empty((len(Q), n))
+    for i in range(0, n, CHUNK):
+        dq8, r8 = quant(D[i : i + CHUNK].astype(np.float64), 8)
+        est = Q @ dq8.T
+        rad = qn * r8[None, :]
+        top = -np.partition(-np.concatenate([top, est - rad], 1), K - 1, axis=1)[:, :K]
+        ub_all[:, i : i + len(dq8)] = est + rad
+    s8 = float((ub_all >= top.min(1, keepdims=True)).sum(1).mean())
+    print(f"  plain INT8 reference  survivors {s8:8.0f}   B/doc {d + (d // 32) * 4 + 4:5d}")
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--integer"]:
+        for ds in sys.argv[2:]:
+            integer_mode(ds)
+    else:
+        main()

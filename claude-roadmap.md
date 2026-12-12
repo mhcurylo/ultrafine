@@ -285,3 +285,27 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
 - **Result:** 0.00% of tiles skippable on arxiv and on dbpedia in every configuration. Sanity check on arxiv: median τ is 0.846, the median tile true maximum 0.759, and the median box bound 1.379, with the *minimum* box bound at 1.18, above any cosine. The bound is valid but useless in 768d.
 - **Bitmap-skip salvage:** not needed. Filtered search already scores only candidate positions (`score_candidates_into` over the slot list).
 
+### Step 9 kill test, integer B (Dec 2026) — ✓, everything fits i64 at S = 2^7
+- **Executor:** me (`bench/kill_lowrank_projection.py --integer`). Every per-doc quantity is an exact integer, computed the way the engine would store it: `B = round(S·U_k)`, `c = round(tr(BBᵀ)/k)`, `u_d = B·d`, `e_d = c·d − Bᵀu_d`, `e_d' = round(e_d/c)`, INT4 block-32 with integer zero-point and step, `R = e_d − c·dq`.
+  - Query side: `w = 2c·u_q − M·u_q` and `σ = e_q − c·e_q'`.
+  - Bound: `c²(q·d) = w·u_d + c²·e_q'·dq + c·σ·dq + e_q·R`, with radius `‖e_q‖·‖R‖ + c·‖σ‖·‖dq‖`.
+  - A Python bigint spot check asserts the identity and the bound exactly on 200 sampled (q, d) pairs per configuration.
+- **Survivors, k = 16, INT4 residual** (float B was 178 / 286 on arxiv / dbpedia 100k):
+
+| S | arxiv 100k | dbpedia 100k | arxiv 1M | max bits: B / u_d / M / w / c²·q·d |
+|---|---|---|---|---|
+| 2^6 | 222 | 304 | 379 | 4 / 21 / 13 / 33 / 55 |
+| **2^7** | **192** | **298** | **318** | **5 / 22 / 15 / 36 / 59** |
+| 2^8 | 185 | 296 | 304 | 6 / 23 / 17 / 39 / 63 |
+| 2^12 | 182 | 293 | 304 | 10 / 27 / 25 / 51 / 78 |
+| plain INT8 | 28 | 13 | 34 | — |
+
+  - k = 8 at S = 2^12 gives 260 / 377 / 454.
+- **Findings:**
+  - Rounding B to integers costs nothing for S ≥ 2^8 and about 5% at 2^7.
+  - At **S = 2^7 the whole exact check fits i64** (59-bit magnitude; `B` fits i8, `u_d` i32, `M` i16), so no i128 is needed. At S = 2^8 the magnitude reaches 63 bits, too tight for i64 once terms are summed.
+  - `e_d'` needs 12–13 bits (it fits i16, unlike the i32 worry for centering); the zero-point fits i16 and the step 9–10 bits (u16).
+  - Exact bytes/doc: arxiv 560 (INT4 codes 384 + 96 block params + 64 `u_d` + 16 for `‖R‖`, `‖dq‖`) vs INT8 868 (−35%); dbpedia 1040 vs 1732 (−40%).
+  - **Survivors grow with n:** at arxiv 1M it is 318 vs INT8's 34 (9.4×; 6.9× at 100k), so about 490 KB of exact INT16 reads per query from the mmap vs about 52 KB. The engine gate must measure at 1M, on a cold cache.
+- **Next:** the engine-gate prototype at S = 2^7, k = 16, INT4, i64 throughout.
+
