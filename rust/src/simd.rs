@@ -3325,7 +3325,32 @@ pub fn score_tiles_batch_tracked_with_tier(
         return;
     }
 
-    // One query (the single-query kernel is faster there) or other tiers: one pass per query
+    #[cfg(target_arch = "x86_64")]
+    if queries.len() > 1
+        && matches!(
+            tier,
+            SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2
+        )
+    {
+        // SAFETY: `tier` came from `SimdTier::detect()`, so its features are present; every slice
+        // bound used by the kernels is asserted above.
+        unsafe {
+            if tier == SimdTier::Avx512Vnni {
+                score_tiles_batch_avx512vnni(
+                    start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
+                    r_l2, d_hat_l2, queries, outs,
+                );
+            } else {
+                score_tiles_batch_avx2(
+                    start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
+                    r_l2, d_hat_l2, queries, outs,
+                );
+            }
+        }
+        return;
+    }
+
+    // One query (the single-query kernel is faster there) or the scalar tier: one pass per query
     // (identical results, no bandwidth sharing).
     for (q, o) in queries.iter().zip(outs.iter_mut()) {
         score_tiles_tracked_with_tier(
@@ -3485,5 +3510,166 @@ unsafe fn subtile_batch_neon<const Q: usize>(
         let op = out.get_unchecked_mut(i).as_mut_ptr();
         vst1q_s64(op, lo[i]);
         vst1q_s64(op.add(2), hi[i]);
+    }
+}
+
+/// Writes one 4-doc sub-stripe's values for one query into its output slice (with `err`).
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn store_subtile_batch(
+    vals: &[i64; SUBTILE_DOCS],
+    lanes: usize,
+    doc0: usize,
+    out_pos: usize,
+    q: &BatchQuery<'_>,
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    o: &mut [(i64, u64)],
+) {
+    for (l, &v) in vals.iter().enumerate().take(lanes) {
+        let doc_idx = doc0 + l;
+        let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
+            + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
+        *o.get_unchecked_mut(out_pos + l) = (v, err);
+    }
+}
+
+/// AVX2 batch: the single-query sub-stripe arithmetic (`subtile_dot_s_avx2` +
+/// `accum_subtile4_avx2`), reordered tile → sub-stripe → query → block so each 4-doc sub-stripe
+/// is read from DRAM once and from L1 for every further query.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn score_tiles_batch_avx2(
+    start_tile: usize,
+    n_tiles: usize,
+    valid_docs: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    queries: &[BatchQuery<'_>],
+    outs: &mut [&mut [(i64, u64)]],
+) {
+    use core::arch::x86_64::*;
+    let mut vals = [0i64; SUBTILE_DOCS];
+    for t in 0..n_tiles {
+        let tile = start_tile + t;
+        let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
+        let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+        let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+        let out_off = t * TILE_DOCS;
+        let take = (valid_docs - out_off).min(TILE_DOCS);
+        for sub in 0..take.div_ceil(SUBTILE_DOCS) {
+            let lane0 = sub * SUBTILE_DOCS;
+            let lanes = (take - lane0).min(SUBTILE_DOCS);
+            for (q, o) in queries.iter().zip(outs.iter_mut()) {
+                let mut acc = _mm256_setzero_si256();
+                for b in 0..n_blocks {
+                    let qq = q
+                        .q_quads
+                        .get_unchecked(b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK);
+                    let d = subtile_dot_s_avx2(
+                        tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES),
+                        qq,
+                        *q.bias_128.get_unchecked(b),
+                        *q.q_scales.get_unchecked(b),
+                    );
+                    let meta = b * TILE_DOCS + lane0;
+                    acc = accum_subtile4_avx2(
+                        acc,
+                        d,
+                        tz.add(meta),
+                        ts.add(meta),
+                        _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64),
+                    );
+                }
+                _mm256_storeu_si256(vals.as_mut_ptr() as *mut __m256i, acc);
+                store_subtile_batch(
+                    &vals,
+                    lanes,
+                    tile * TILE_DOCS + lane0,
+                    out_off + lane0,
+                    q,
+                    r_l2,
+                    d_hat_l2,
+                    o,
+                );
+            }
+        }
+    }
+}
+
+/// AVX-512 VNNI batch: the single-query `subtile_dpbusd_avx512vnni` arithmetic in the same
+/// tile → sub-stripe → query → block order as [`score_tiles_batch_avx2`].
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn score_tiles_batch_avx512vnni(
+    start_tile: usize,
+    n_tiles: usize,
+    valid_docs: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    queries: &[BatchQuery<'_>],
+    outs: &mut [&mut [(i64, u64)]],
+) {
+    use core::arch::x86_64::*;
+    let mask_80 = _mm512_set1_epi8(-128);
+    let mut vals = [0i64; SUBTILE_DOCS];
+    for t in 0..n_tiles {
+        let tile = start_tile + t;
+        let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
+        let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+        let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+        let out_off = t * TILE_DOCS;
+        let take = (valid_docs - out_off).min(TILE_DOCS);
+        for sub in 0..take.div_ceil(SUBTILE_DOCS) {
+            let lane0 = sub * SUBTILE_DOCS;
+            let lanes = (take - lane0).min(SUBTILE_DOCS);
+            for (q, o) in queries.iter().zip(outs.iter_mut()) {
+                let mut acc = _mm256_setzero_si256();
+                for b in 0..n_blocks {
+                    let qq = q
+                        .q_quads
+                        .get_unchecked(b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK);
+                    let q_lo = m512_q_quads(qq[0], qq[1], qq[2], qq[3]);
+                    let q_hi = m512_q_quads(qq[4], qq[5], qq[6], qq[7]);
+                    let d = subtile_dpbusd_avx512vnni(
+                        tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES),
+                        q_lo,
+                        q_hi,
+                        mask_80,
+                    );
+                    let sd = _mm_mullo_epi32(d, _mm_set1_epi32(*q.q_scales.get_unchecked(b)));
+                    let meta = b * TILE_DOCS + lane0;
+                    acc = accum_subtile4_avx2(
+                        acc,
+                        sd,
+                        tz.add(meta),
+                        ts.add(meta),
+                        _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64),
+                    );
+                }
+                _mm256_storeu_si256(vals.as_mut_ptr() as *mut __m256i, acc);
+                store_subtile_batch(
+                    &vals,
+                    lanes,
+                    tile * TILE_DOCS + lane0,
+                    out_off + lane0,
+                    q,
+                    r_l2,
+                    d_hat_l2,
+                    o,
+                );
+            }
+        }
     }
 }

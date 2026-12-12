@@ -404,3 +404,6 @@ _Each entry: step, executor (me / subagent), commits, review notes, deviations._
 
 - Gate: ≥ 3× at Q = 8 multi-thread ✓ (3.2–3.6×), no Q = 1 regression ✓. At 1T it is capped at ~1.8× by NEON compute (the per-block i64 step/zero-point epilogue).
 - **Open:** AVX2 / AVX-512 VNNI batch kernels (x86 is correct, via the per-query fallback, but has no speedup; needs x86 hardware to tune and verify); a filtered-batch kernel; store-level batching.
+- **x86 batch kernels (unverified at run time; CI verifies):** `score_tiles_batch_avx2` (Avx2 and Avx512 tiers) and `score_tiles_batch_avx512vnni` reuse the CI-tested single-query sub-stripe helpers (`subtile_dot_s_avx2` / `subtile_dpbusd_avx512vnni` + `accum_subtile4_avx2`) in tile → sub-stripe → query → block order. Each 4-doc sub-stripe (3–6 KB) comes from DRAM once and from L1 for the other queries, so bandwidth is shared but per-query compute is unchanged (no register-blocked x86 micro-kernel yet).
+  - The kernel parity test now runs every tier the CPU supports, so an AVX-512 VNNI runner (Zen 4) also checks the AVX2 kernel; a Zen 3 runner (EPYC 7763, AVX2 only) checks AVX2. The engine parity test uses the detected tier.
+  - Locally: x86_64-linux `cargo clippy --all-targets` is clean and the code compiles (no Linux linker here, so nothing runs). No x86 speedup measured yet.
