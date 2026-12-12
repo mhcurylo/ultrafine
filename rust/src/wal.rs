@@ -1124,3 +1124,53 @@ pub fn cleanup_legacy_root_files(dir: &Path) {
         }
     }
 }
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    /// The group-commit paths the multi-writer tests hit only by timing, driven
+    /// deterministically: the bounded cohort wait, a follower woken by another sync, and a
+    /// waiter on a poisoned store.
+    #[test]
+    fn cohort_wait_follower_and_poisoned_waiter() {
+        let s = WalSync::default();
+        s.note_appended(3);
+        {
+            // The last sync covered two writers; only one comes back, so the leader waits the
+            // capped min(last_sync / 4, 200 µs) and then syncs alone (no file: nothing to do).
+            let mut st = s.state();
+            st.cohort = 2;
+            st.last_sync = Duration::from_millis(1);
+        }
+        let t0 = Instant::now();
+        s.wait_durable(3).unwrap();
+        assert!(t0.elapsed() >= Duration::from_micros(200));
+        assert_eq!(s.state().cohort, 1);
+
+        // A sync is in flight: the caller waits as a follower until it is marked durable.
+        s.state().syncing = true;
+        std::thread::scope(|sc| {
+            let h = sc.spawn(|| s.wait_durable(5));
+            // `inside` is raised under the same guard the follower then waits on, so once it is
+            // visible the follower is parked on the condvar.
+            while s.state().inside == 0 {
+                std::thread::yield_now();
+            }
+            s.state().syncing = false;
+            s.mark_durable(5);
+            h.join().unwrap().unwrap();
+        });
+
+        s.check().unwrap();
+        let _ = s.poison(UltrafineError::InvalidParameter("sync failed".into()));
+        assert!(matches!(
+            s.wait_durable(9),
+            Err(UltrafineError::StorePoisoned { .. })
+        ));
+        assert!(matches!(
+            s.check(),
+            Err(UltrafineError::StorePoisoned { .. })
+        ));
+    }
+}

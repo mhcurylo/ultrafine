@@ -358,6 +358,8 @@ fn main() {
                         ignore,
                         "--fail-under-lines",
                         "99",
+                        // CI runners differ per arch / CPU: print what is missed where.
+                        "--show-missing-lines",
                     ],
                     &[],
                 );
