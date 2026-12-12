@@ -18,7 +18,7 @@ jobs:
             echo '```text'
             lscpu | grep -E 'Model name|Architecture|CPU\(s\)|Flags' || true
             echo -n "Detected SIMD targets: "
-            grep -oE '\b(avx2|avx512f|avx512bw|avx512vnni)\b' /proc/cpuinfo | sort -u | tr '\n' ' ' || true
+            grep -oE '\b(avx2|avx512f|avx512bw|avx512_vnni|avx_vnni)\b' /proc/cpuinfo | sort -u | tr '\n' ' ' || true
             echo
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"

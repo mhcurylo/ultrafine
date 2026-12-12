@@ -745,6 +745,31 @@ proptest! {
             &mut f_scalar,
         );
         prop_assert_eq!(&f_simd, &f_scalar);
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") {
+            let mut f_avx2 = vec![(0i64, 0u64); allowed_ids.len()];
+            score_filtered_tracked_with_tier(
+                SimdTier::Avx2,
+                &allowed_ids,
+                0,
+                allowed_ids.len(),
+                n_blocks,
+                &tile_codes,
+                &tile_zps,
+                &tile_steps,
+                &r_l2,
+                &d_hat_l2,
+                &q_i8,
+                &q_quads,
+                &q_scales,
+                &qhat_sums,
+                &bias_128,
+                q_l2,
+                q_res_l2,
+                &mut f_avx2,
+            );
+            prop_assert_eq!(&f_avx2, &f_scalar);
+        }
         for (pos, &id) in allowed_ids.iter().enumerate() {
             prop_assert_eq!(f_simd[pos], out_scalar[id]);
         }

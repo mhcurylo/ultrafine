@@ -1025,3 +1025,37 @@ pub(super) fn try_dot_i16_le_bytes(q: &[i16], doc_le_bytes: &[u8]) -> Option<i64
         None
     }
 }
+
+/// [`try_dot_i16_u8_32`] only when `tier` asks for AVX-512 (the CPU is still re-checked).
+#[inline]
+pub(super) fn try_dot_i16_u8_32_tier(tier: SimdTier, q: &[i16], dq: &[u8]) -> Option<i32> {
+    if matches!(tier, SimdTier::Avx512Vnni | SimdTier::Avx512) {
+        try_dot_i16_u8_32(q, dq)
+    } else {
+        None
+    }
+}
+
+/// [`try_dot_i16_i16`] only when `tier` asks for AVX-512 (the CPU is still re-checked).
+#[inline]
+pub(super) fn try_dot_i16_i16_tier(tier: SimdTier, a: &[i16], b: &[i16]) -> Option<i64> {
+    if matches!(tier, SimdTier::Avx512Vnni | SimdTier::Avx512) {
+        try_dot_i16_i16(a, b)
+    } else {
+        None
+    }
+}
+
+/// [`try_dot_i16_le_bytes`] only when `tier` asks for AVX-512 (the CPU is still re-checked).
+#[inline]
+pub(super) fn try_dot_i16_le_bytes_tier(
+    tier: SimdTier,
+    q: &[i16],
+    doc_le_bytes: &[u8],
+) -> Option<i64> {
+    if matches!(tier, SimdTier::Avx512Vnni | SimdTier::Avx512) {
+        try_dot_i16_le_bytes(q, doc_le_bytes)
+    } else {
+        None
+    }
+}

@@ -84,17 +84,43 @@ pub fn dot_i16_u8_32(q: &[i16], dq: &[u8]) -> i32 {
     #[cfg(target_arch = "x86_64")]
     {
         avx512::try_dot_i16_u8_32(q, dq).unwrap_or_else(|| {
-            if std::is_x86_feature_detected!("avx2") {
-                // SAFETY: AVX2 availability verified at runtime and slice lengths >= 32.
-                unsafe { dot_i16_u8_32_avx2(q.as_ptr(), dq.as_ptr()) }
-            } else {
-                dot_i16_u8_32_scalar(q, dq)
-            }
+            let avx2 = std::is_x86_feature_detected!("avx2");
+            dot_i16_u8_32_with_tier(
+                if avx2 {
+                    SimdTier::Avx2
+                } else {
+                    SimdTier::Scalar
+                },
+                q,
+                dq,
+            )
         })
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {
         dot_i16_u8_32_scalar(q, dq)
+    }
+}
+
+/// [`dot_i16_u8_32`] with an explicit tier.
+/// `tier` must be supported by this CPU (see [`SimdTier::detect`]); tests pin every supported tier.
+#[inline]
+pub fn dot_i16_u8_32_with_tier(tier: SimdTier, q: &[i16], dq: &[u8]) -> i32 {
+    assert!(q.len() >= 32 && dq.len() >= 32);
+    #[cfg(target_arch = "x86_64")]
+    if let Some(v) = avx512::try_dot_i16_u8_32_tier(tier, q, dq) {
+        return v;
+    }
+    match tier {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: NEON is mandatory on aarch64; slice lengths >= 32.
+        SimdTier::Neon => unsafe { dot_i16_u8_32_neon(q.as_ptr(), dq.as_ptr()) },
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: the caller guarantees the tier (AVX2 is implied by every x86 SIMD tier).
+        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+            dot_i16_u8_32_avx2(q.as_ptr(), dq.as_ptr())
+        },
+        _ => dot_i16_u8_32_scalar(q, dq),
     }
 }
 
@@ -204,23 +230,45 @@ pub fn score_doc_blocks(
     }
     #[cfg(target_arch = "x86_64")]
     {
-        let tier = SimdTier::detect();
-        #[cfg(target_arch = "x86_64")]
-        if let Some(v) =
-            avx512::try_score_doc_blocks_avx512(tier, q_padded, codes, zps, steps, q_sums)
-        {
-            return v;
-        }
-        match tier {
-            SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
-                score_doc_blocks_avx2(q_padded, codes, zps, steps, q_sums)
-            },
-            SimdTier::Scalar => score_doc_blocks_scalar(q_padded, codes, zps, steps, q_sums),
-        }
+        score_doc_blocks_with_tier(SimdTier::detect(), q_padded, codes, zps, steps, q_sums)
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {
         score_doc_blocks_scalar(q_padded, codes, zps, steps, q_sums)
+    }
+}
+
+/// [`score_doc_blocks`] with an explicit tier.
+/// `tier` must be supported by this CPU (see [`SimdTier::detect`]); tests pin every supported tier.
+#[inline]
+pub fn score_doc_blocks_with_tier(
+    tier: SimdTier,
+    q_padded: &[i16],
+    codes: &[u8],
+    zps: &[i16],
+    steps: &[u16],
+    q_sums: &[i32],
+) -> i64 {
+    let n_blocks = zps.len();
+    assert_eq!(steps.len(), n_blocks);
+    assert_eq!(q_sums.len(), n_blocks);
+    assert_eq!(q_padded.len(), n_blocks * 32);
+    assert_eq!(codes.len(), n_blocks * 32);
+    #[cfg(target_arch = "x86_64")]
+    if let Some(v) = avx512::try_score_doc_blocks_avx512(tier, q_padded, codes, zps, steps, q_sums)
+    {
+        return v;
+    }
+    match tier {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: NEON is mandatory on aarch64; lengths checked above.
+        SimdTier::Neon => unsafe { score_doc_blocks_neon(q_padded, codes, zps, steps, q_sums) },
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: the caller guarantees the tier (AVX2 is implied by every x86 SIMD tier).
+        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+            score_doc_blocks_avx2(q_padded, codes, zps, steps, q_sums)
+        },
+        _ => score_doc_blocks_scalar(q_padded, codes, zps, steps, q_sums),
     }
 }
 
@@ -476,17 +524,43 @@ pub fn dot_i16_i16(a: &[i16], b: &[i16]) -> i64 {
     #[cfg(target_arch = "x86_64")]
     {
         avx512::try_dot_i16_i16(a, b).unwrap_or_else(|| {
-            if std::is_x86_feature_detected!("avx2") {
-                // SAFETY: AVX2 verified at runtime; lengths match.
-                unsafe { dot_i16_i16_avx2(a, b) }
-            } else {
-                dot_i16_i16_scalar(a, b)
-            }
+            let avx2 = std::is_x86_feature_detected!("avx2");
+            dot_i16_i16_with_tier(
+                if avx2 {
+                    SimdTier::Avx2
+                } else {
+                    SimdTier::Scalar
+                },
+                a,
+                b,
+            )
         })
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {
         dot_i16_i16_scalar(a, b)
+    }
+}
+
+/// [`dot_i16_i16`] with an explicit tier.
+/// `tier` must be supported by this CPU (see [`SimdTier::detect`]); tests pin every supported tier.
+#[inline]
+pub fn dot_i16_i16_with_tier(tier: SimdTier, a: &[i16], b: &[i16]) -> i64 {
+    assert_eq!(a.len(), b.len());
+    #[cfg(target_arch = "x86_64")]
+    if let Some(v) = avx512::try_dot_i16_i16_tier(tier, a, b) {
+        return v;
+    }
+    match tier {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: NEON is mandatory on aarch64; lengths match.
+        SimdTier::Neon => unsafe { dot_i16_i16_neon(a, b) },
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: the caller guarantees the tier (AVX2 is implied by every x86 SIMD tier).
+        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+            dot_i16_i16_avx2(a, b)
+        },
+        _ => dot_i16_i16_scalar(a, b),
     }
 }
 
@@ -624,12 +698,13 @@ pub fn dot_i16_le_bytes(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
     #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
     {
         avx512::try_dot_i16_le_bytes(q, doc_le_bytes).unwrap_or_else(|| {
-            if std::is_x86_feature_detected!("avx2") {
-                // SAFETY: AVX2 verified at runtime; byte len == 2 * q.len().
-                unsafe { dot_i16_le_bytes_avx2(q, doc_le_bytes) }
+            let avx2 = std::is_x86_feature_detected!("avx2");
+            let tier = if avx2 {
+                SimdTier::Avx2
             } else {
-                dot_i16_le_bytes_scalar(q, doc_le_bytes)
-            }
+                SimdTier::Scalar
+            };
+            dot_i16_le_bytes_with_tier(tier, q, doc_le_bytes)
         })
     }
     #[cfg(not(all(
@@ -638,6 +713,28 @@ pub fn dot_i16_le_bytes(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
     )))]
     {
         dot_i16_le_bytes_scalar(q, doc_le_bytes)
+    }
+}
+
+/// [`dot_i16_le_bytes`] with an explicit tier.
+/// `tier` must be supported by this CPU (see [`SimdTier::detect`]); tests pin every supported tier.
+#[inline]
+pub fn dot_i16_le_bytes_with_tier(tier: SimdTier, q: &[i16], doc_le_bytes: &[u8]) -> i64 {
+    assert_eq!(doc_le_bytes.len(), q.len() * 2);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+    if let Some(v) = avx512::try_dot_i16_le_bytes_tier(tier, q, doc_le_bytes) {
+        return v;
+    }
+    match tier {
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        // SAFETY: NEON mandatory on aarch64, little-endian, byte len == 2 * q.len().
+        SimdTier::Neon => unsafe { dot_i16_le_bytes_neon(q, doc_le_bytes) },
+        #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+        // SAFETY: the caller guarantees the tier (AVX2 is implied by every x86 SIMD tier).
+        SimdTier::Avx512Vnni | SimdTier::Avx512 | SimdTier::Avx2 => unsafe {
+            dot_i16_le_bytes_avx2(q, doc_le_bytes)
+        },
+        _ => dot_i16_le_bytes_scalar(q, doc_le_bytes),
     }
 }
 
