@@ -198,6 +198,8 @@ open Ultrafine
 #print axioms lazy_prune_sound
 #print axioms l2_lazy_prune_sound
 #print axioms dot_lazy_prune_sound
+#print axioms int_ofNat_le_ofNat
+#print axioms shift_range
 
 #eval decide (blurLt 4 2 3)             -- true
 #eval decide (blurOrder.indiff 4 3 4)   -- true

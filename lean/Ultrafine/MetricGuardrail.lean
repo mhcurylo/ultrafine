@@ -20,6 +20,10 @@ Since `N, a ≥ 0` both maps are monotone in `D`, and:
 * `lazy_prune_sound`: the hot-path test `key(v + e) < cutoff·2^s` (lazy upper-bound pruning)
   only discards docs whose exact key is strictly below a key already held.
 
+* `shift_range`: with `|c| + r ≤ M < 2^s·2^61` (the engine's choice of `s`), the shifted
+  interval `⟨c >> s, (r >> s) + 2⟩` has both endpoints in `(−2^61 − 4, 2^61 + 2)`, so the `i64`
+  `StreamingTopK` never overflows.
+
 Zero axioms; no `omega` / `simp`.
 -/
 
@@ -91,5 +95,32 @@ theorem dot_lazy_prune_sound (P N : Nat) (v D : Int) (e : Nat) (cut kq : Int) (k
     (hcut : cut ≤ kq) (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) :
     Int.ofNat N * D < Kheld :=
   lazy_prune_sound P _ _ cut kq kr Kheld (int_ofNat_mul_le_mul N hD.1) hub hcut hK
+
+theorem int_ofNat_le_ofNat {m n : Nat} (h : m ≤ n) : Int.ofNat m ≤ Int.ofNat n :=
+  (int_le_iff _ _).mpr h
+
+/-- **The 17.2 shift fits `i64`.** With floor decompositions `c = P·cq + cr`, `r = P·rq + rr`
+    and the engine's bound `|c| + r ≤ M < P·B` (as `c + r < P·B` and `r ≤ c + P·B`), the
+    shifted interval satisfies `cq + rq < B` and `rq < cq + (B + 2)`: its upper end
+    `cq + (rq + 2)` is at most `B + 1` and its lower end `cq − (rq + 2)` above `−(B + 4)`.
+    The engine takes `P = 2^s`, `B = 2^61` (`s = bitlen(M) − 61`), well inside `i64`. -/
+theorem shift_range (P B : Nat) (hP : 0 < P) (c cq : Int) (cr r rq rr : Nat)
+    (hc : c = Int.ofNat P * cq + Int.ofNat cr) (hcr : cr < P) (hr : r = P * rq + rr)
+    (hhi : c + Int.ofNat r < Int.ofNat (P * B)) (hlo : Int.ofNat r ≤ c + Int.ofNat (P * B)) :
+    cq + Int.ofNat rq < Int.ofNat B ∧ Int.ofNat rq < cq + Int.ofNat (B + 2) := by
+  subst hc hr
+  constructor
+  · have h1 : Int.ofNat P * (cq + Int.ofNat rq) ≤
+        Int.ofNat P * cq + Int.ofNat cr + Int.ofNat (P * rq + rr) := by
+      rw [int_mul_add, int_add_assoc, int_ofNat_add]
+      have hn : P * rq ≤ cr + (P * rq + rr) :=
+        Nat.le_trans (Nat.le_add_right (P * rq) rr) (Nat.le_add_left _ cr)
+      exact int_add_le_add_left (int_ofNat_le_ofNat hn) _
+    have h2 : Int.ofNat P * (cq + Int.ofNat rq) < Int.ofNat P * Int.ofNat B :=
+      int_lt_of_le_of_lt h1 hhi
+    exact int_lt_of_ofNat_mul_lt_mul P h2
+  · have h : Int.ofNat P * Int.ofNat rq + Int.ofNat rr ≤
+        Int.ofNat P * cq + Int.ofNat cr + Int.ofNat (P * B + 0) := hlo
+    exact shift_side P (Int.ofNat rq) cq rr cr B 0 hcr hP h
 
 end Ultrafine

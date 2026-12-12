@@ -617,7 +617,8 @@ impl<const L2: bool> IntMap<'_, L2> {
             // Widening 64 x 64 -> 128 products.
             (n * i128::from(v), n * i128::from(e))
         };
-        // `|c >> s| + (r >> s) + 2 < 2^61 + 3` by the choice of `s`.
+        // `|c| + r <= M < 2^s 2^61`, so both ends `(c >> s) -+ ((r >> s) + 2)` lie in
+        // `(-2^61 - 4, 2^61 + 2)`: Lean `MetricGuardrail.shift_range`.
         ((c >> self.shift) as i64, ((r >> self.shift) as u64) + 2)
     }
 }
