@@ -25,6 +25,12 @@ class UltrafineIndexError(UltrafineError, builtins.IndexError):
 class StoreLockedError(UltrafineError, builtins.BlockingIOError):
     """The store directory is locked by another writer."""
 
+class StoreClosedError(UltrafineError, builtins.ValueError):
+    """A mutation was attempted on a closed store."""
+
+class ReadOnlyStoreError(UltrafineError, builtins.PermissionError):
+    """A mutation was attempted on a store opened with ``open_readonly``."""
+
 class CorruptIndexError(UltrafineError, builtins.OSError):
     """Index or WAL data on disk is corrupt or unsupported (not merely missing)."""
 
@@ -235,6 +241,15 @@ class VerifiedStore:
     ) -> VerifiedStore:
         """Load a persisted store from `dir_path`, replaying its WAL."""
     @staticmethod
+    def open_readonly(dir_path: str, mmap: bool = True) -> VerifiedStore:
+        """Open a persisted store read-only under a shared lock.
+
+        Any number of read-only handles may coexist, but they exclude (and are excluded by) a
+        writer: ``StoreLockedError`` is raised on conflict. Never modifies the directory (a
+        torn WAL tail is skipped in memory, not repaired). All mutations raise
+        ``ReadOnlyStoreError``. If the directory has no ``.lock`` file, no lock is taken.
+        """
+    @staticmethod
     def open_or_create(
         name: str,
         dir_path: str,
@@ -337,6 +352,21 @@ class VerifiedStore:
     def close(self) -> None:
         """Flush and release the store."""
     def __enter__(self) -> VerifiedStore: ...
+    @property
+    def closed(self) -> bool:
+        """True once ``close()`` (or leaving a ``with`` block) has completed."""
+    @property
+    def read_only(self) -> bool:
+        """True if opened via ``open_readonly``; mutations raise ``ReadOnlyStoreError``."""
+    @property
+    def metadata(self) -> dict[str, str]:
+        """User metadata stored in ``manifest.json`` (a copy; empty if unset)."""
+    def set_metadata(self, mapping: dict[str, str]) -> None:
+        """Replace all user metadata (<=64 keys, keys 1..=128 bytes, values <=4096 bytes).
+
+        Persisted by rewriting only the manifest's metadata when a manifest exists; a fresh
+        ``auto_persist`` store checkpoints instead. Raises ``StoreClosedError`` after close.
+        """
     def __exit__(
         self,
         _exc_type: type[BaseException] | None = None,

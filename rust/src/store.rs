@@ -1,6 +1,6 @@
 //! Unified mutable `VerifiedStore` and `StoreManager` (`F3`–`F9`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -23,9 +23,9 @@ use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::simd::{SimdTier, TILE_DOCS};
 use crate::wal::{
-    cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest, replay_wal,
-    sync_dir, wal_file_name, write_manifest_atomic, DirLock, Manifest, StoreConfig, WalOp,
-    WalVector, WalWriter, MANIFEST_FORMAT_VERSION,
+    cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest,
+    replay_wal_with, sync_dir, wal_file_name, write_manifest_atomic, DirLock, Manifest,
+    StoreConfig, WalOp, WalVector, WalWriter, MANIFEST_FORMAT_VERSION,
 };
 
 static STATE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -248,6 +248,9 @@ struct StoreInner {
     last_seq: u64,
     wal: Option<WalWriter>,
     dir_lock: Option<DirLock>,
+    closed: bool,
+    read_only: bool,
+    metadata: BTreeMap<String, String>,
 }
 
 struct RankedHit {
@@ -312,12 +315,28 @@ fn temp_state_path(target: &Path) -> PathBuf {
 }
 
 impl StoreInner {
+    /// Single choke point for every mutation: rejects writes once the store is closed.
+    /// Also rejects writes on stores opened with [`VerifiedStore::open_readonly`].
+    fn ensure_writable(&self) -> Result<()> {
+        if self.closed {
+            return Err(UltrafineError::StoreClosed {
+                name: self.name.clone(),
+            });
+        }
+        if self.read_only {
+            return Err(UltrafineError::ReadOnlyStore {
+                name: self.name.clone(),
+            });
+        }
+        Ok(())
+    }
+
     fn ensure_dim_and_index(&mut self, dim: usize) -> Result<()> {
         if self.dim.is_some() {
             return Ok(());
         }
         let _ = padded_dim_for(dim)?;
-        let idx = if self.use_mmap {
+        let idx = if self.use_mmap && !self.read_only {
             if let Some(ref dir) = self.persist_dir {
                 fs::create_dir_all(dir)?;
                 VerifiedIndex::from_f32_mmap(dim, &[], &dir.join("exact_i16.bin"))?
@@ -446,6 +465,7 @@ impl StoreInner {
             dim: self.dim,
             metric: self.metric,
             last_seq: self.last_seq,
+            metadata: self.metadata.clone(),
         };
         write_manifest_atomic(dir, &manifest)?;
         Ok((next_gen, spans, new_wal))
@@ -477,13 +497,32 @@ impl StoreInner {
     }
 
     fn checkpoint_inner(&mut self) -> Result<()> {
+        self.ensure_writable()?;
         let Some(dir) = self.persist_dir.clone() else {
             return Ok(());
         };
         self.checkpoint_to_dir(&dir, true)
     }
 
+    /// Persist `self.metadata` per the rule documented on `VerifiedStore::set_metadata`.
+    fn persist_metadata(&mut self) -> Result<()> {
+        let Some(dir) = self.persist_dir.clone() else {
+            return Ok(());
+        };
+        if dir.join("manifest.json").exists() {
+            let mut manifest = read_manifest(&dir)?;
+            manifest.metadata = self.metadata.clone();
+            return write_manifest_atomic(&dir, &manifest);
+        }
+        if self.auto_persist {
+            self.checkpoint_inner()
+        } else {
+            Ok(())
+        }
+    }
+
     fn record_wal_ops(&mut self, ops: &[WalOp]) -> Result<()> {
+        self.ensure_writable()?;
         if !self.auto_persist || self.persist_dir.is_none() {
             return Ok(());
         }
@@ -661,6 +700,7 @@ impl StoreInner {
                 dim: self.dim,
                 metric: self.metric,
                 last_seq: self.last_seq,
+                metadata: self.metadata.clone(),
             };
             write_manifest_atomic(&dir, &manifest)?;
 
@@ -1158,6 +1198,34 @@ fn merge_json_patch(existing: &Value, patch: &Value) -> Value {
     }
 }
 
+const METADATA_MAX_KEYS: usize = 64;
+const METADATA_MAX_KEY_BYTES: usize = 128;
+const METADATA_MAX_VALUE_BYTES: usize = 4096;
+
+fn validate_metadata(map: &BTreeMap<String, String>) -> Result<()> {
+    if map.len() > METADATA_MAX_KEYS {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "metadata may have at most {METADATA_MAX_KEYS} keys (got {})",
+            map.len()
+        )));
+    }
+    for (k, v) in map {
+        if k.is_empty() || k.len() > METADATA_MAX_KEY_BYTES {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "metadata keys must be 1..={METADATA_MAX_KEY_BYTES} bytes (got {})",
+                k.len()
+            )));
+        }
+        if v.len() > METADATA_MAX_VALUE_BYTES {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "metadata value for key '{k}' exceeds {METADATA_MAX_VALUE_BYTES} bytes (got {})",
+                v.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
     let Some(p) = persist_dir else {
         return false;
@@ -1380,6 +1448,9 @@ impl VerifiedStore {
             last_seq: 0,
             wal: None,
             dir_lock,
+            closed: false,
+            read_only: false,
+            metadata: BTreeMap::new(),
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
@@ -1476,27 +1547,56 @@ impl VerifiedStore {
         auto_persist: bool,
         config: StoreConfig,
     ) -> Result<Self> {
+        Self::open_dir(dir.as_ref(), use_mmap, auto_persist, config, false)
+    }
+
+    /// Open a persisted store strictly read-only (shared lock, no repair, no writes).
+    ///
+    /// Many read-only handles may coexist, but they exclude (and are excluded by) a writer:
+    /// a writer's `load` fails with `StoreLocked` while any reader is open, and vice versa.
+    /// Opening never modifies the directory: orphaned generations are not cleaned up, a torn
+    /// WAL tail is skipped in memory rather than truncated, and `.lock` is neither created
+    /// nor written. If `.lock` does not exist (no writer ever opened the directory) no lock is
+    /// taken at all, which is best-effort: a writer may appear later, so the store is a
+    /// point-in-time view. All mutators fail with `ReadOnlyStore`.
+    pub fn open_readonly(dir: impl AsRef<Path>, use_mmap: bool) -> Result<Self> {
+        Self::open_dir(dir.as_ref(), use_mmap, false, StoreConfig::default(), true)
+    }
+
+    fn open_dir(
+        dir_path: &Path,
+        use_mmap: bool,
+        auto_persist: bool,
+        config: StoreConfig,
+        read_only: bool,
+    ) -> Result<Self> {
         config.validate()?;
-        let dir_path = dir.as_ref();
         if !dir_path.exists() {
             return Err(UltrafineError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("store directory '{}' does not exist", dir_path.display()),
             )));
         }
-        let dir_lock = DirLock::acquire(dir_path)?;
+        let dir_lock = if read_only {
+            DirLock::acquire_shared(dir_path)?
+        } else {
+            Some(DirLock::acquire(dir_path)?)
+        };
         let has_manifest = dir_path.join("manifest.json").exists();
 
         if has_manifest {
             let manifest = read_manifest(dir_path)?;
-            cleanup_orphaned_files(dir_path, manifest.gen_id)?;
+            if !read_only {
+                cleanup_orphaned_files(dir_path, manifest.gen_id)?;
+            }
             let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
             let (state, index, payloads) = load_state_and_index(&gen_dir, use_mmap)?;
             let (id_to_slot, doc_id_to_slots, meta_index, live_count) =
                 build_loaded_slot_maps(&state, &payloads)?;
 
             let wal_path = dir_path.join(&manifest.wal_file);
-            let replay = replay_wal(&wal_path, manifest.gen_id, manifest.last_seq)?;
+            let replay =
+                replay_wal_with(&wal_path, manifest.gen_id, manifest.last_seq, !read_only)?;
             let replayed_ops = replay.ops.len();
 
             let max_doc_norm = state.doc_norms.iter().copied().fold(0.0f64, f64::max);
@@ -1522,18 +1622,23 @@ impl VerifiedStore {
                 gen_id: manifest.gen_id,
                 last_seq: manifest.last_seq,
                 wal: None,
-                dir_lock: Some(dir_lock),
+                dir_lock,
+                closed: false,
+                read_only,
+                metadata: manifest.metadata.clone(),
             };
             for op in replay.ops {
                 inner.apply_wal_op(op)?;
             }
             inner.last_seq = replay.last_seq;
-            inner.wal = Some(WalWriter::open_existing(
-                &wal_path,
-                replay.last_seq,
-                replayed_ops,
-                config.fsync_policy,
-            )?);
+            if !read_only {
+                inner.wal = Some(WalWriter::open_existing(
+                    &wal_path,
+                    replay.last_seq,
+                    replayed_ops,
+                    config.fsync_policy,
+                )?);
+            }
             Ok(Self {
                 inner: RwLock::new(inner),
                 telemetry: SearchTelemetry::default(),
@@ -1567,7 +1672,10 @@ impl VerifiedStore {
                     gen_id: 0,
                     last_seq: 0,
                     wal: None,
-                    dir_lock: Some(dir_lock),
+                    dir_lock,
+                    closed: false,
+                    read_only,
+                    metadata: BTreeMap::new(),
                 }),
                 telemetry: SearchTelemetry::default(),
             })
@@ -1577,27 +1685,87 @@ impl VerifiedStore {
     /// Checkpoint current state atomically into a new generation directory and reset the WAL.
     pub fn checkpoint(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         guard.checkpoint_inner()
     }
 
     /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
     pub fn flush(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        if guard.closed {
+            return Ok(());
+        }
         if let Some(ref mut wal) = guard.wal {
             wal.flush()?;
         }
         Ok(())
     }
 
-    /// Flush WAL and deterministically release the exclusive directory lock.
+    /// Flush WAL, deterministically release the exclusive directory lock, and mark the store
+    /// closed. Idempotent. If the final flush fails the error is returned and the store stays
+    /// open so the caller can retry. After close, mutations fail with
+    /// [`UltrafineError::StoreClosed`]; reads, `snapshot()` and `save()` to another directory
+    /// keep working.
     pub fn close(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        if guard.closed {
+            return Ok(());
+        }
         if let Some(ref mut wal) = guard.wal {
             wal.flush()?;
         }
         guard.wal = None;
         guard.dir_lock = None;
+        guard.closed = true;
         Ok(())
+    }
+
+    /// Whether this store was opened with [`open_readonly`](Self::open_readonly).
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.inner.read().expect("store lock poisoned").read_only
+    }
+
+    /// Whether [`close`](Self::close) has completed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.inner.read().expect("store lock poisoned").closed
+    }
+
+    /// User metadata stored in `manifest.json` (empty if none was set).
+    #[must_use]
+    pub fn metadata(&self) -> BTreeMap<String, String> {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .metadata
+            .clone()
+    }
+
+    /// Replace the whole user metadata map (at most 64 keys; keys 1..=128 bytes; values at most
+    /// 4096 bytes).
+    ///
+    /// Metadata is not a WAL operation; it lives in `manifest.json`. Persistence rule:
+    /// * no `persist_dir`: in-memory only;
+    /// * `persist_dir` with an existing `manifest.json`: the current on-disk manifest is
+    ///   re-read, only its `metadata` field is replaced, and it is atomically rewritten
+    ///   (regardless of `auto_persist`; `gen_id`, `wal_file` and `last_seq` are untouched so the
+    ///   WAL tail stays valid);
+    /// * `persist_dir` without a manifest yet (fresh store, or legacy v0.2.0 layout): with
+    ///   `auto_persist` a checkpoint is written (which records the metadata); without
+    ///   `auto_persist` the metadata stays in memory until the next explicit `checkpoint()`/`save()`.
+    ///
+    /// Fails with [`UltrafineError::StoreClosed`] after `close()`.
+    pub fn set_metadata(&self, map: BTreeMap<String, String>) -> Result<()> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
+        validate_metadata(&map)?;
+        let old = std::mem::replace(&mut guard.metadata, map);
+        let res = guard.persist_metadata();
+        if res.is_err() {
+            guard.metadata = old;
+        }
+        res
     }
 
     /// Save a crash-safe checkpointed snapshot to `dir` (reusing `checkpoint()` if `dir` is the
@@ -1640,10 +1808,11 @@ impl VerifiedStore {
     /// Idempotent upsert (`f32` vectors): creates new records (auto-UUID if `id` is `None`) and
     /// overwrites existing IDs.
     pub fn upsert(&self, records: Vec<UpsertRecord>) -> Result<Vec<String>> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         if records.is_empty() {
             return Ok(Vec::new());
         }
-        let mut guard = self.inner.write().expect("store lock poisoned");
         let first_dim = guard.dim.unwrap_or(records[0].vector.len());
         let padded_dim = padded_dim_for(first_dim)?;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
@@ -1687,10 +1856,11 @@ impl VerifiedStore {
 
     /// Idempotent upsert (`f64` vectors).
     pub fn upsert_f64(&self, records: Vec<UpsertRecordF64>) -> Result<Vec<String>> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         if records.is_empty() {
             return Ok(Vec::new());
         }
-        let mut guard = self.inner.write().expect("store lock poisoned");
         let first_dim = guard.dim.unwrap_or(records[0].vector.len());
         let padded_dim = padded_dim_for(first_dim)?;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
@@ -1736,6 +1906,7 @@ impl VerifiedStore {
     /// Never creates or resurrects a record.
     pub fn update(&self, id: &str, vector: Option<&[f32]>, payload: Option<Value>) -> Result<bool> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let Some(&slot) = guard.id_to_slot.get(id) else {
             return Ok(false);
         };
@@ -1795,6 +1966,7 @@ impl VerifiedStore {
             ));
         }
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let Some(&slot) = guard.id_to_slot.get(id) else {
             return Ok(false);
         };
@@ -1827,6 +1999,7 @@ impl VerifiedStore {
             ));
         }
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         guard.meta_index.create_empty_field(field.to_string(), kind);
         let live_slots = guard.meta_index.live_slots_vec();
         for slot in live_slots {
@@ -1842,6 +2015,7 @@ impl VerifiedStore {
     /// Drop an opt-in metadata index by field name, returning `true` if it existed.
     pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let removed = guard.meta_index.drop_field(field);
         if removed && guard.auto_persist && guard.persist_dir.is_some() {
             guard.checkpoint_inner()?;
@@ -1862,6 +2036,7 @@ impl VerifiedStore {
     /// Delete records by external ID (silent on missing IDs). Returns count deleted.
     pub fn delete(&self, ids: &[String]) -> Result<usize> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
         let mut wal_ops = Vec::new();
         let mut deleted = 0usize;
@@ -1884,6 +2059,7 @@ impl VerifiedStore {
     /// Cascade delete all slots sharing `doc_id`. Returns count deleted.
     pub fn delete_by_doc_id(&self, doc_id: &str) -> Result<usize> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let Some(slots) = guard.doc_id_to_slots.get(doc_id).cloned() else {
             return Ok(0);
         };
@@ -1911,6 +2087,7 @@ impl VerifiedStore {
     /// Delete all live records matching `filter`. Returns count deleted.
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let matching = guard.eval_filter_bitmap(filter, None)?;
         let count = matching.len() as usize;
         let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
@@ -2029,6 +2206,7 @@ impl VerifiedStore {
     /// Remove all records from the store (retaining configured `dim`, `metric`, and payload indexes).
     pub fn clear(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         let dim = guard.dim;
         guard.index = None;
         guard.slot_to_id.clear();
@@ -2052,6 +2230,7 @@ impl VerifiedStore {
     /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
     pub fn compact(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
         guard.compact_inner()
     }
 

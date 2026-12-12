@@ -84,6 +84,20 @@ mixed_exception!(
     "Store directory is locked by another writer; also a `BlockingIOError`."
 );
 mixed_exception!(
+    CLOSED_ERROR_TY,
+    store_closed_error,
+    "StoreClosedError",
+    "ValueError",
+    "Mutation attempted on a closed store; also a `ValueError`."
+);
+mixed_exception!(
+    READONLY_ERROR_TY,
+    read_only_store_error,
+    "ReadOnlyStoreError",
+    "PermissionError",
+    "Mutation attempted on a read-only store; also a `PermissionError`."
+);
+mixed_exception!(
     CORRUPT_ERROR_TY,
     corrupt_index_error,
     "CorruptIndexError",
@@ -167,6 +181,8 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         | E::CollectionError(_) => value_err(msg),
         E::OutOfBoundsId { .. } => raise(ultrafine_index_error, msg),
         E::StoreLocked { .. } => raise(store_locked_error, msg),
+        E::StoreClosed { .. } => raise(store_closed_error, msg),
+        E::ReadOnlyStore { .. } => raise(read_only_store_error, msg),
         E::CorruptIndex(_) | E::CorruptWal(_) => raise(corrupt_index_error, msg),
         E::Internal(_) => PyErr::new::<exc::UltrafineError, _>(msg),
         E::Io(e) => match e.raw_os_error() {
@@ -782,6 +798,15 @@ impl PyVerifiedStore {
     }
 
     #[staticmethod]
+    #[pyo3(signature = (dir_path, mmap=true))]
+    fn open_readonly(py: Python<'_>, dir_path: String, mmap: bool) -> PyResult<Self> {
+        let inner = py
+            .allow_threads_checked(|| RustStore::open_readonly(Path::new(&dir_path), mmap))
+            .map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
     #[pyo3(signature = (
         name,
         dir_path,
@@ -1235,6 +1260,30 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
+    #[getter]
+    fn closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+
+    #[getter]
+    fn read_only(&self) -> bool {
+        self.inner.is_read_only()
+    }
+
+    #[getter]
+    fn metadata(&self) -> std::collections::BTreeMap<String, String> {
+        self.inner.metadata()
+    }
+
+    fn set_metadata(
+        &self,
+        py: Python<'_>,
+        mapping: std::collections::BTreeMap<String, String>,
+    ) -> PyResult<()> {
+        py.allow_threads_checked(|| self.inner.set_metadata(mapping))
+            .map_err(to_py_err)
+    }
+
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
     }
@@ -1305,6 +1354,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("UltrafineValueError", ultrafine_value_error(py)?)?;
     m.add("UltrafineIndexError", ultrafine_index_error(py)?)?;
     m.add("StoreLockedError", store_locked_error(py)?)?;
+    m.add("StoreClosedError", store_closed_error(py)?)?;
+    m.add("ReadOnlyStoreError", read_only_store_error(py)?)?;
     m.add("CorruptIndexError", corrupt_index_error(py)?)?;
     m.add_class::<PyVerifiedIndex>()?;
     m.add_class::<PyVerifiedStore>()?;
