@@ -20,10 +20,10 @@ Each vector is stored twice:
 Search computes the error, it does not guess it:
 
 1. Every document is scored on its INT8 codes. The stored error bound turns that score into an integer interval guaranteed to contain the exact INT16 score.
-2. If the intervals already separate the top-k from the rest, the answer is decided without reading the disk.
-3. Otherwise, only the documents whose intervals straddle the k-th boundary fall back to an exact INT16 rescore.
+2. A document whose interval lies entirely below the k-th best lower bound cannot be in the top-k and is never read again.
+3. The remaining candidates, the boundary set, are rescored exactly on their INT16 codes.
 
-The fallback is rare: in our benchmarks it reads well under 1% of documents (99.45–99.999% pruned). The result is always the exact top-k relative to INT16 brute force; the interval rule is proved in Lean 4 with zero axioms.
+The boundary set is small and does not grow with the corpus. At k=10, the benchmarks read 18–38 INT16 rows per query on average (at most 70), whether the corpus has 5 thousand or 1 million documents. That leaves 99.07–99.98% of documents never read exactly. At k=1, about half the queries read nothing. The result is always the exact top-k relative to INT16 brute force. The interval rule is proved in Lean 4 with zero axioms.
 
 ## Determinism
 
@@ -116,7 +116,7 @@ Runnable as `cargo run --example readme_quickstart` in `rust/`.
 ## Limits
 
 - Single node, single writer, local filesystems only (the writer lock is an advisory file lock).
-- Search is an exact scan: cost grows linearly with the corpus. Around a million vectors and beyond, an HNSW index is faster, at the price of approximate and non-deterministic results.
+- Search is an exact scan: cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are already several times faster, and at 1M vectors 5–40× faster, at the price of approximate and non-deterministic results.
 - Exact means exact relative to the INT16 reference vectors, not to the original FP32 floats.
 - Sparse search is exact but not faster than other engines.
 

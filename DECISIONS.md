@@ -207,3 +207,9 @@ Postgres question). Revive if: pgvector rows draw "but pgvectorscale" replies.
 hnswlib (Chroma runs it underneath, and FAISS HNSW + USearch cover standalone HNSW, so it only
 added runtime). Revive if: Chroma moves off hnswlib.
 **Refs:** `bench/_competitors.py`, `bench/durability_probe.py`.
+
+## D-034 IMPLEMENTED: Pinned 4-core benchmark round (2026-12-13)
+Closes D-032. Closes D-033.
+**Decision:** Every benchmark in `bench/results.md` comes from one round run with `--cores 4` and the CPU-budget sampler. Qdrant Edge, pgvector (exact and HNSW, only for corpora of 512 MB or less) and an exact SPLADE baseline (Qdrant server and Edge, with their RRF hybrid) are in the suite, and hnswlib is not. `results.md` was rewritten from that round alone. Three runs exceeded the budget in a few windows during competitor index builds (peak 4.89 cores). They are reported as measured, not rerun.
+**Why:** Earlier tables mixed 10-thread and unpinned runs, which are not comparable. The round also corrected a claim: at k=10 every query rescores 18–38 boundary rows on average, so the INT8 certificate alone almost never decides the top-k. The README said the exact fallback was rare.
+**Refs:** `bench/results.md`, `bench/cache/*.json` (2026-12-12/13), `bench/plot_presentation.py`.

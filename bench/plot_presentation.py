@@ -235,7 +235,7 @@ def chart2_filter_selectivity_cliff() -> Path:
     ax2.legend(loc="upper left", fontsize=8, frameon=True, framealpha=0.92)
 
     fig.suptitle(
-        "Compound Metadata Filter Selectivity Cliff (100k × 768d arXiv, k = 10, v0.3.0 Indexed)",
+        "Compound Metadata Filter Selectivity Cliff (100k × 768d arXiv, k = 10)",
         fontsize=13.5,
         fontweight="bold",
         y=1.01,
@@ -401,8 +401,8 @@ def chart4_exact_reads_scaling() -> Path:
     heur_3x = [30.0 for _ in pts]
     full_scan = [p[1] for p in pts]
 
-    b1 = ax1.bar(x - w, uf_reads, width=w, color="#0b875b", label="Ultrafine Certified Boundary Reads (100% INT16-ref)")
-    b2 = ax1.bar(x, heur_3x, width=w, color="#d95f02", label="Heuristic 3× Oversampling (Unproven)")
+    b1 = ax1.bar(x - w, uf_reads, width=w, color="#0b875b", label="ultrafine exact INT16 reads per query")
+    b2 = ax1.bar(x, heur_3x, width=w, color="#d95f02", label="3× oversampling (no bound)")
     b3 = ax1.bar(x + w, full_scan, width=w, color="#94a3b8", label="Exact FP32 Full Scan (N reads)")
 
     ax1.set_yscale("log")
@@ -413,7 +413,7 @@ def chart4_exact_reads_scaling() -> Path:
     ax1.legend(fontsize=7.8, loc="upper left")
     for bar, (_, n_d, rds) in zip(b1, pts):
         pruned = 100.0 * (1.0 - rds / n_d)
-        ax1.annotate(f"{rds:.1f}\n({pruned:.2f}%)", (bar.get_x() + bar.get_width() / 2, bar.get_height()),
+        ax1.annotate(f"{rds:.1f}\n({pruned:.3f}%)", (bar.get_x() + bar.get_width() / 2, bar.get_height()),
                      xytext=(0, 3), textcoords="offset points", ha="center", fontsize=6.8, color="#0b875b", fontweight="bold")
 
     # Right panel: Disk bytes read per query (ordered=False vs ordered=True vs 3x FP32)
@@ -424,22 +424,21 @@ def chart4_exact_reads_scaling() -> Path:
         ("dbpedia_100k_1536d", "DBpedia 100k\n1536d"),
     ]
     xh = np.arange(len(ds_order))
-    uf_set_kb = [next(r["disk_bytes_per_q_uf"] / 1024.0 for r in hist if r["dataset"] == k and not r["ordered"]) for k, _ in ds_order]
-    uf_ord_kb = [next(r["disk_bytes_per_q_uf"] / 1024.0 for r in hist if r["dataset"] == k and r["ordered"]) for k, _ in ds_order]
-    fp32_3x_kb = [next(r["disk_bytes_per_q_3x_fp32"] / 1024.0 for r in hist if r["dataset"] == k and not r["ordered"]) for k, _ in ds_order]
+    rows = [next(r for r in hist if r["dataset"] == k) for k, _ in ds_order]
+    uf_kb = [r["disk_bytes_per_q_uf"] / 1024.0 for r in rows]
+    fp32_3x_kb = [r["disk_bytes_per_q_3x_fp32"] / 1024.0 for r in rows]
+    prune = [r["pruning_rate_pct"] for r in rows]
 
-    ax2.bar(xh - w, uf_set_kb, width=w, color="#0b875b", label="Ultrafine ordered=False (zero-read W_sure)")
-    ax2.bar(xh, uf_ord_kb, width=w, color="#2b6cb0", label="Ultrafine ordered=True (exact scores)")
-    ax2.bar(xh + w, fp32_3x_kb, width=w, color="#d95f02", label="3× FP32 Oversampling (no proof)")
+    ax2.bar(xh - w / 2, uf_kb, width=w, color="#2b6cb0", label="ultrafine: INT16 rows read (sure winners + boundary)")
+    ax2.bar(xh + w / 2, fp32_3x_kb, width=w, color="#d95f02", label="3× FP32 oversampling (no bound)")
     ax2.set_xticks(xh)
     ax2.set_xticklabels([lbl for _, lbl in ds_order], fontsize=8.5)
     ax2.set_ylabel("Exact Disk Bytes Read per Query (KiB)")
-    ax2.set_title("Per-Query Disk I/O Footprint (99.45%–99.994% Pruned)")
+    ax2.set_title(f"Per-Query Exact Reads ({min(prune):.2f}%–{max(prune):.2f}% of Docs Never Read)")
     ax2.legend(fontsize=7.8)
-    for idx_b, (vs, vo, v3) in enumerate(zip(uf_set_kb, uf_ord_kb, fp32_3x_kb)):
-        ax2.annotate(f"{vs:.1f}", (xh[idx_b] - w, vs), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.2)
-        ax2.annotate(f"{vo:.1f}", (xh[idx_b], vo), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.2)
-        ax2.annotate(f"{v3:.0f}", (xh[idx_b] + w, v3), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.2)
+    for idx_b, (vo, v3) in enumerate(zip(uf_kb, fp32_3x_kb)):
+        ax2.annotate(f"{vo:.1f}", (xh[idx_b] - w / 2, vo), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.2)
+        ax2.annotate(f"{v3:.0f}", (xh[idx_b] + w / 2, v3), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.2)
 
     fig.suptitle("Formal Certificate Pruning & Exact-Read Discipline (k = 10)", fontsize=13.5, fontweight="bold", y=1.01)
     fig.tight_layout()
