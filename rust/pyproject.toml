@@ -58,6 +58,11 @@ strict = true
 module = ["mem0.*", "fsspec.*"]
 ignore_missing_imports = true
 
+# Optional embedding backends (`real-embed` group); absent from the CI test venv.
+[[tool.mypy.overrides]]
+module = ["fastembed.*", "sentence_transformers.*"]
+ignore_missing_imports = true
+
 # mem0 ships no type information, so `VectorStoreBase` is `Any`.
 [[tool.mypy.overrides]]
 module = ["ultrafine_vec.integrations.mem0"]
