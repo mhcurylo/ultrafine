@@ -290,3 +290,8 @@ Supersedes D-035.
 **Open:** bytes, not latency (128 B cache lines on 76 B level-2 slices, per-level bound checks; 3–5× wall-clock is an unmeasured estimate); integer-exact bounds under the rotation (rotate the INT16 reference at compaction, or the residual identity); keeping the basis current under upserts.
 **Prior art:** FEXIPRO (Li, Chan, Yiu, Mamoulis, SIGMOD 2017, 10.1145/3035918.3064009); PDX / PDX-BOND (Kuffo, Krippner, Boncz, SIGMOD 2025, arXiv:2503.04422); Panorama (Ramani et al., arXiv:2510.00566).
 **Refs:** `bench/kill_progressive_levels.py`, `bench/kill_lowrank_projection.py` (mode A).
+
+## D-047 IMPLEMENTED: Qdrant Edge, pgvector and a SPLADE sparse baseline in the comparison (2026-12-13)
+Closes D-033.
+**Decision:** Built as accepted: Qdrant Edge (dense, filtered, sparse, hybrid), pgvector (exact parallel scan and HNSW, corpora up to 512 MB) and Qdrant server and Edge exact sparse search plus server-side RRF hybrid against our sparse + `rrf_fuse`. The SPLADE slice is scifact and fiqa (58k docs) instead of nfcorpus, for a corpus where sparse search costs real time. hnswlib is gone.
+**Refs:** `42f2049`, `bench/bench_sparse_hybrid.py`, `bench/results.md` §2, §4, §7.
