@@ -762,6 +762,15 @@ mod tests {
     }
 
     #[test]
+    fn default_index_grows_from_no_rows() {
+        let mut idx = SparseIndex::default();
+        idx.push_row(None);
+        idx.push_row(Some(&sv(&[(4, 2)])));
+        assert_eq!(idx.n_slots(), 2);
+        assert_eq!(idx.scores_all(&sv(&[(4, 3), (9, 1)])), (vec![0, 6], 6, 1));
+    }
+
+    #[test]
     fn persist_compact_clear() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join(SPARSE_FILE);

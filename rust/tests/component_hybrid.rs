@@ -319,6 +319,17 @@ fn hybrid_scopes_ttl_and_rejections() {
             Err(UltrafineError::InvalidParameter(_))
         ));
     }
+    // f64 queries, and a query term no record has.
+    let sq2 = SparseVector::new(vec![3, 999], vec![1, 5]).unwrap();
+    let f64_ids: Vec<String> = store
+        .search_hybrid_f64(&[1.0, 0.0], &sq2, 1, 1, &all)
+        .unwrap()
+        .hits
+        .into_iter()
+        .map(|h| h.id)
+        .collect();
+    assert_eq!(f64_ids, ["r0", "r3", "r2"]);
+
     let empty = VerifiedStore::new("e", None, Metric::Cosine, None, false, false).unwrap();
     assert!(empty
         .search_hybrid(&q, &sq, 1, 1, &all)

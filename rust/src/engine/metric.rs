@@ -33,11 +33,7 @@ pub(crate) trait ScoreMap: Sync {
         buf: &[(i64, u64)],
     ) {
         for (j, &(v, e)) in buf.iter().enumerate() {
-            let (v, e) = if Self::IDENTITY {
-                (v, e)
-            } else {
-                self.stage(doc_of(j), v, e)
-            };
+            let (v, e) = self.stage(doc_of(j), v, e);
             acc.push(pos0 + j, v, e);
         }
     }
