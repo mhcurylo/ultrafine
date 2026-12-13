@@ -2,6 +2,30 @@
 
 use super::*;
 
+/// `(ids, scores)` of one query.
+type Ranked<'py> = (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f32>>);
+/// `(ids, scores, certificate)` of one query.
+type Search1<'py> = (
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<f32>>,
+    PySearchCertificate,
+);
+/// [`Search1`] plus per-pass counters.
+type SearchWithStats<'py> = (
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<f32>>,
+    PySearchCertificate,
+    std::collections::BTreeMap<&'static str, u64>,
+);
+/// `(ids, scores, certificates)` of a query batch, one row per query.
+type SearchBatch<'py> = (
+    Bound<'py, PyArray2<i64>>,
+    Bound<'py, PyArray2<f32>>,
+    Vec<PySearchCertificate>,
+);
+/// Row-major ids, scores and certificates of a batch before conversion to NumPy.
+type BatchRaw = (Vec<i64>, Vec<f32>, Vec<PySearchCertificate>);
+
 #[pyclass(name = "VerifiedIndex")]
 pub struct PyVerifiedIndex {
     inner: RustIndex,
@@ -88,11 +112,7 @@ impl PyVerifiedIndex {
         query: PyReadonlyArray1<'py, f32>,
         k: usize,
         parallel: bool,
-    ) -> PyResult<(
-        Bound<'py, PyArray1<i64>>,
-        Bound<'py, PyArray1<f32>>,
-        PySearchCertificate,
-    )> {
+    ) -> PyResult<Search1<'py>> {
         let q_slice = query
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
@@ -115,12 +135,7 @@ impl PyVerifiedIndex {
         query: PyReadonlyArray1<'py, f32>,
         k: usize,
         parallel: bool,
-    ) -> PyResult<(
-        Bound<'py, PyArray1<i64>>,
-        Bound<'py, PyArray1<f32>>,
-        PySearchCertificate,
-        std::collections::BTreeMap<&'static str, u64>,
-    )> {
+    ) -> PyResult<SearchWithStats<'py>> {
         let q_slice = query
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
@@ -151,11 +166,7 @@ impl PyVerifiedIndex {
         queries: PyReadonlyArray2<'py, f32>,
         k: usize,
         parallel: bool,
-    ) -> PyResult<(
-        Bound<'py, PyArray2<i64>>,
-        Bound<'py, PyArray2<f32>>,
-        Vec<PySearchCertificate>,
-    )> {
+    ) -> PyResult<SearchBatch<'py>> {
         let shape = queries.shape();
         let n_q = shape[0];
         let dim = shape[1];
@@ -171,22 +182,20 @@ impl PyVerifiedIndex {
         let eff_k = k.min(self.inner.len());
 
         let (all_idx, all_scores, certs) = py
-            .allow_threads_checked(
-                || -> Result<(Vec<i64>, Vec<f32>, Vec<PySearchCertificate>), UltrafineError> {
-                    let mut all_idx = Vec::with_capacity(n_q * eff_k);
-                    let mut all_scores = Vec::with_capacity(n_q * eff_k);
-                    let mut certs = Vec::with_capacity(n_q);
-                    // One batched pass-1 scan over the codes (identical to per-query search).
-                    for res in self.inner.search_batch_f32(q_slice, eff_k, parallel)? {
-                        for i in res.indices {
-                            all_idx.push(i as i64);
-                        }
-                        all_scores.extend_from_slice(&res.scores);
-                        certs.push(PySearchCertificate::from(res.cert));
+            .allow_threads_checked(|| -> Result<BatchRaw, UltrafineError> {
+                let mut all_idx = Vec::with_capacity(n_q * eff_k);
+                let mut all_scores = Vec::with_capacity(n_q * eff_k);
+                let mut certs = Vec::with_capacity(n_q);
+                // One batched pass-1 scan over the codes (identical to per-query search).
+                for res in self.inner.search_batch_f32(q_slice, eff_k, parallel)? {
+                    for i in res.indices {
+                        all_idx.push(i as i64);
                     }
-                    Ok((all_idx, all_scores, certs))
-                },
-            )
+                    all_scores.extend_from_slice(&res.scores);
+                    certs.push(PySearchCertificate::from(res.cert));
+                }
+                Ok((all_idx, all_scores, certs))
+            })
             .map_err(to_py_err)?;
 
         let idx_arr = PyArray1::from_vec(py, all_idx)
@@ -207,11 +216,7 @@ impl PyVerifiedIndex {
         allowed_ids: PyReadonlyArray1<'py, i64>,
         k: usize,
         parallel: bool,
-    ) -> PyResult<(
-        Bound<'py, PyArray2<i64>>,
-        Bound<'py, PyArray2<f32>>,
-        Vec<PySearchCertificate>,
-    )> {
+    ) -> PyResult<SearchBatch<'py>> {
         let shape = queries.shape();
         let (n_q, dim) = (shape[0], shape[1]);
         if dim != self.inner.dim() {
@@ -270,11 +275,7 @@ impl PyVerifiedIndex {
         allowed_ids: PyReadonlyArray1<'py, i64>,
         k: usize,
         parallel: bool,
-    ) -> PyResult<(
-        Bound<'py, PyArray1<i64>>,
-        Bound<'py, PyArray1<f32>>,
-        PySearchCertificate,
-    )> {
+    ) -> PyResult<Search1<'py>> {
         let q_slice = query
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
@@ -315,11 +316,7 @@ impl PyVerifiedIndex {
         mask: PyReadonlyArray1<'py, bool>,
         k: usize,
         parallel: bool,
-    ) -> PyResult<(
-        Bound<'py, PyArray1<i64>>,
-        Bound<'py, PyArray1<f32>>,
-        PySearchCertificate,
-    )> {
+    ) -> PyResult<Search1<'py>> {
         let q_slice = query
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
@@ -347,7 +344,7 @@ impl PyVerifiedIndex {
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
         k: usize,
-    ) -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f32>>)> {
+    ) -> PyResult<Ranked<'py>> {
         let q_slice = query
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;

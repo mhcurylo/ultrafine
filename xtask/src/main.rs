@@ -325,6 +325,22 @@ fn main() {
                 ],
                 &[],
             );
+            run_cmd(
+                &root,
+                &cargo,
+                &[
+                    "clippy",
+                    "-p",
+                    "ultrafine-vec",
+                    "--features",
+                    "python",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+                &[],
+            );
 
             // 2. Lean 4 kernel + zero-axiom check
             verify_lean(&root);

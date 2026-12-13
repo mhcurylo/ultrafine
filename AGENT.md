@@ -29,7 +29,7 @@ This file gives coding agents everything needed to navigate, modify, test, and v
     `Ultrafine/Wal` (replay model), `Ultrafine/Blur` (the `blurLt` toy model), `AxiomCheck.lean`
 - **Python package & tests:**
   - `rust/python/ultrafine_vec/` — Python exports, `rag.py`, `integrations/{langchain,llamaindex,mem0}.py`
-  - `rust/tests/` — Rust integration tests (`*.rs`), Python component & contract tests (`test_*.py`), checked-in `fixtures/{scifact_mini_bge.*,ufv_v1_golden/}`
+  - `rust/tests/` — Rust integration tests (`*.rs`), Python component & contract tests (`test_*.py`), checked-in `fixtures/scifact_mini_bge.*`
 - **Tooling & virtualenvs (repo-local):**
   - `.tools/bin/{cargo-nextest,cargo-llvm-cov}`
   - `.venv-test/` — lean PyTorch-free Python 3.12 test env (`maturin`, `numpy`, `pytest`, `pytest-cov`, `pytest-asyncio`, `langchain-*`, `llama-index-core`, `mem0ai`, `fastembed`)
