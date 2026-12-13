@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,6 @@ mod inner;
 mod integrity;
 mod manager;
 mod persist;
-mod receipt;
 mod search;
 mod types;
 
@@ -26,7 +25,6 @@ use persist::*;
 use search::*;
 
 pub use manager::StoreManager;
-pub use receipt::{ReceiptHit, ReceiptOptions, ReceiptVerdict, SearchReceipt};
 pub use types::{
     CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
     HybridSearchResult, ListCursor, ListPage, Metric, ScrubCursor, ScrubIssue, ScrubProgress,
@@ -102,8 +100,6 @@ pub struct VerifiedStore {
     threads: ThreadBudget,
     /// Process that opened the handle: a forked child never syncs an inherited WAL on drop.
     owner_pid: u32,
-    /// `(version, expired count, state_hash)` of the last receipt (D-053).
-    receipt_state: Mutex<Option<(u64, usize, [u8; 32])>>,
 }
 
 impl Drop for VerifiedStore {
@@ -275,7 +271,6 @@ impl VerifiedStore {
             config,
             gen_id: 0,
             last_seq: 0,
-            version: 0,
             wal: None,
             dir_lock,
             closed: false,
@@ -298,7 +293,6 @@ impl VerifiedStore {
             telemetry: SearchTelemetry::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
-            receipt_state: Mutex::default(),
         })
     }
 
@@ -518,7 +512,6 @@ impl VerifiedStore {
             config,
             gen_id: manifest.gen_id,
             last_seq: manifest.last_seq,
-            version: 0,
             wal: None,
             dir_lock,
             closed: false,
@@ -562,20 +555,19 @@ impl VerifiedStore {
             telemetry: SearchTelemetry::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
-            receipt_state: Mutex::default(),
         })
     }
 
     /// Checkpoint current state atomically into a new generation directory and reset the WAL.
     pub fn checkpoint(&self) -> Result<()> {
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
         guard.checkpoint_inner()
     }
 
     /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
     pub fn flush(&self) -> Result<()> {
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         if guard.closed {
             return Ok(());
         }
@@ -584,13 +576,6 @@ impl VerifiedStore {
     }
 
     /// The read lock, refused (`StorePoisoned`) once a WAL write / sync / checkpoint failed.
-    /// The write lock; every acquisition bumps `version`, invalidating cached receipt state.
-    fn write_inner(&self) -> RwLockWriteGuard<'_, StoreInner> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.version = guard.version.wrapping_add(1);
-        guard
-    }
-
     fn read_healthy(&self) -> Result<std::sync::RwLockReadGuard<'_, StoreInner>> {
         let guard = self.inner.read().expect("store lock poisoned");
         guard.wal_sync.check()?;
@@ -613,14 +598,17 @@ impl VerifiedStore {
             return Ok(guard);
         }
         drop(guard);
-        self.write_inner().build_missing_indexes(expr)?;
+        self.inner
+            .write()
+            .expect("store lock poisoned")
+            .build_missing_indexes(expr)?;
         self.read_healthy()
     }
 
     /// The durability barrier: run `f` under the write lock, then (`GroupCommit`) wait outside
     /// the lock until the frames it appended are durable. A sync failure poisons the store.
     fn mutate<T>(&self, f: impl FnOnce(&mut StoreInner) -> Result<T>) -> Result<T> {
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         let res = f(&mut guard);
         let Some(seq) = guard.pending_sync.take() else {
             return res;
@@ -638,7 +626,7 @@ impl VerifiedStore {
     /// [`UltrafineError::StoreClosed`]; reads, `snapshot()` and `save()` to another directory
     /// keep working.
     pub fn close(&self) -> Result<()> {
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         if guard.closed {
             return Ok(());
         }
@@ -702,7 +690,7 @@ impl VerifiedStore {
     ///
     /// Fails with [`UltrafineError::StoreClosed`] after `close()`.
     pub fn set_metadata(&self, map: BTreeMap<String, String>) -> Result<()> {
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
         validate_metadata(&map)?;
         let old = std::mem::replace(&mut guard.metadata, map);
@@ -717,7 +705,7 @@ impl VerifiedStore {
     /// active `persist_dir`).
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir_path = dir.as_ref();
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         guard.wal_sync.check()?;
         if is_same_dir(guard.persist_dir.as_deref(), dir_path) {
             guard.checkpoint_inner()
@@ -769,7 +757,7 @@ impl VerifiedStore {
     /// non-empty `dest`, or `dest` inside / equal to the store directory; I/O errors.
     pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
         let dest = dest.as_ref();
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         guard.wal_sync.check()?;
         if guard.closed {
             return Err(UltrafineError::StoreClosed {
@@ -1135,7 +1123,7 @@ impl VerifiedStore {
                 "indexed field name must be non-empty".to_string(),
             ));
         }
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
         guard.build_payload_index(field, kind)?;
         if guard.auto_persist && guard.persist_dir.is_some() {
@@ -1146,7 +1134,7 @@ impl VerifiedStore {
 
     /// Drop an opt-in metadata index by field name, returning `true` if it existed.
     pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
         let removed = guard.meta_index.drop_field(field);
         if removed && guard.auto_persist && guard.persist_dir.is_some() {
@@ -1495,10 +1483,6 @@ impl VerifiedStore {
     pub fn state_hash(&self, now_ms: Option<u64>) -> Result<[u8; 32]> {
         let guard = self.read_healthy()?;
         let now = now_ms.unwrap_or_else(|| guard.clock.now_ms());
-        Self::state_hash_locked(&guard, now)
-    }
-
-    fn state_hash_locked(guard: &StoreInner, now: u64) -> Result<[u8; 32]> {
         let expired = guard.expiry.expired_bitmap(now).unwrap_or_default();
         let mut live: Vec<(&str, usize)> = guard
             .id_to_slot
@@ -1546,7 +1530,7 @@ impl VerifiedStore {
     /// Replace the clock used for TTL reads and [`Self::purge_expired`] (default:
     /// [`crate::ttl::SystemClock`]). Inject a [`crate::ttl::ManualClock`] in tests.
     pub fn set_clock(&self, clock: Arc<dyn Clock>) {
-        self.write_inner().clock = clock;
+        self.inner.write().expect("store lock poisoned").clock = clock;
     }
 
     /// The store clock's current time (Unix ms).
@@ -1601,7 +1585,7 @@ impl VerifiedStore {
 
     /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
     pub fn compact(&self) -> Result<()> {
-        let mut guard = self.write_inner();
+        let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
         guard.compact_inner()
     }
