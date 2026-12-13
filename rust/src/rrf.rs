@@ -5,7 +5,7 @@
 //! `num / den` with `den = Π_m (k + r_m)` over the lists containing `d`, and two docs are
 //! compared by cross-multiplication in `u128`, ties broken by id. So the fused order is exact
 //! (ranks (1, 3) and (3, 1) tie exactly instead of by float luck) and independent of the order
-//! of the input lists. Lean `RrfOrder`: cross-multiplication plus the id tie-break is a strict
+//! of the input lists. Lean `Guard/Rrf.lean`: cross-multiplication plus the id tie-break is a strict
 //! total order. RRF itself remains a heuristic: this fixes the arithmetic, not the quality.
 //!
 //! Overflow is ruled out up front: with `M` lists, `D = k + L` (`L` the longest list) and `W`

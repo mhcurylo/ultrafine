@@ -1,4 +1,4 @@
-import Ultrafine.IntArith
+import Ultrafine.Arith.Int
 
 namespace Ultrafine
 

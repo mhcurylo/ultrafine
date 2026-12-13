@@ -1,4 +1,4 @@
-import Ultrafine.MetricGuardrail
+import Ultrafine.Guard.Metric
 
 /-!
 # Roadmap 16c: Pass 1 never decides a tie at the `k`-th key (zero axioms)

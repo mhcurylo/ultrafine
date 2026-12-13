@@ -9,6 +9,11 @@ package ultrafine where
 lean_lib Ultrafine where
   roots := #[`Ultrafine]
 
+/-- The `blurLt` toy model; not part of the engine proofs. -/
+@[default_target]
+lean_lib Blur where
+  roots := #[`Blur]
+
 @[default_target]
 lean_exe «ultrafine-guard» where
   root := `Main

@@ -24,8 +24,9 @@ This file gives coding agents everything needed to navigate, modify, test, and v
   - `crates/rig-ultrafine/` — Rig integration (`InsertDocuments`, `VectorStoreIndex`)
   - `xtask/` — verification orchestrator (`cargo xtask ...`, aliased in `.cargo/config.toml`)
 - **Formal verification:**
-  - `lean/` — active Lean 4.36.0 zero-axiom proof kernel & `ultrafine-guard` binary
-  - `rocq/` — frozen Stage 1 M1–M3 Rocq archive (**never modify**)
+  - `lean/` — Lean 4.36.0 zero-axiom proofs and the `ultrafine-guard` binary (`Main.lean`):
+    `Ultrafine/Arith` (shared `Nat`/`Int` lemmas), `Ultrafine/Guard` (engine soundness),
+    `Ultrafine/Wal` (replay model), `Ultrafine/Blur` (the `blurLt` toy model), `AxiomCheck.lean`
 - **Python package & tests:**
   - `rust/python/ultrafine_vec/` — Python exports, `rag.py`, `integrations/{langchain,llamaindex,mem0}.py`
   - `rust/tests/` — Rust integration tests (`*.rs`), Python component & contract tests (`test_*.py`), checked-in `fixtures/{scifact_mini_bge.*,ufv_v1_golden/}`
@@ -39,13 +40,11 @@ This file gives coding agents everything needed to navigate, modify, test, and v
 
 ## 4. Hard Guardrails
 
-1. **Zero-Axiom Lean 4 Policy:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `lake --dir lean env lean lean/Ultrafine/AxiomCheck.lean` must report `>= 115` clean symbols and zero `depends on axioms`.
-2. **Never touch frozen directories/repos:**
-   - Do **not** modify `/Users/mika/twerk/ultrafine/rocq/`.
-3. **No global installs or dotfile edits:** Never run `brew install`, global `pip install`, or edit `~/.zshrc`, `~/.tmux.conf`, `~/.config/nvim`, `~/.config/mise/config.toml`. Keep all tools repo-local.
-4. **No `Makefile` / `justfile` at repo root:** Use `cargo xtask` exclusively.
-5. **Optional extras isolation:** Keep `rust/pyproject.toml` core `dependencies = ["numpy>=1.26"]` only. Keep `langchain-core`, `llama-index-core`, and `mem0ai` under `[project.optional-dependencies]`.
-6. **`.fastembed_cache/`:** Never commit model weights (`**/.fastembed_cache/` is in `.gitignore`).
+1. **Zero-Axiom Lean 4 Policy:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `lake --dir lean env lean lean/AxiomCheck.lean` must report `>= 204` clean symbols and zero `depends on axioms`.
+2. **No global installs or dotfile edits:** Never run `brew install`, global `pip install`, or edit `~/.zshrc`, `~/.tmux.conf`, `~/.config/nvim`, `~/.config/mise/config.toml`. Keep all tools repo-local.
+3. **No `Makefile` / `justfile` at repo root:** Use `cargo xtask` exclusively.
+4. **Optional extras isolation:** Keep `rust/pyproject.toml` core `dependencies = ["numpy>=1.26"]` only. Keep `langchain-core`, `llama-index-core`, and `mem0ai` under `[project.optional-dependencies]`.
+5. **`.fastembed_cache/`:** Never commit model weights (`**/.fastembed_cache/` is in `.gitignore`).
 
 ---
 

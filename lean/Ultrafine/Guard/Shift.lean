@@ -1,5 +1,5 @@
-import Ultrafine.IntArith
-import Ultrafine.IntervalOrder
+import Ultrafine.Arith.Int
+import Ultrafine.Guard.Interval
 
 /-!
 # Step 17.2: the per-query floor shift is an exact enclosure
@@ -20,10 +20,10 @@ below are division-free over those decompositions.
 * `shift_floor_strict_mono`: `kq_b < kq_a → K_b < K_a`: floor is monotone, so every strict
   comparison certified in the shifted space holds between the exact keys.
 * `shifted_intervalLt_sound`: end to end, `intervalLt` on two shifted intervals (what the
-  `TopKGuardrail` trichotomy decides) implies the strict order of the exact `i128` keys.
+  `Guard/TopK.lean` trichotomy decides) implies the strict order of the exact `i128` keys.
 
 Constructive and zero-axiom: no `omega`, `simp` or `decide`; core `Int` order lemmas depend on
-`propext`, so only `IntArith` helpers and axiom-free `Nat` lemmas are used.
+`propext`, so only `Arith/Int.lean` helpers and axiom-free `Nat` lemmas are used.
 -/
 
 namespace Ultrafine

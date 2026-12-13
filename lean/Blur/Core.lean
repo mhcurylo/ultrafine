@@ -1,6 +1,8 @@
-import Ultrafine.NatArith
+import Ultrafine.Arith.Nat
 
-namespace Ultrafine
+namespace Blur
+
+open Ultrafine
 
 /-- Minimal interface for a resolution-parameterized degrading order.
     Irreflexivity is derived from asymmetry via `DegradingOrder.irrefl`. -/
@@ -86,4 +88,4 @@ def blurOrder : DegradingOrder Nat := {
 instance instDecidableBlurOrderLt (k a b : Nat) : Decidable (blurOrder.lt k a b) :=
   instDecidableBlurLt k a b
 
-end Ultrafine
+end Blur

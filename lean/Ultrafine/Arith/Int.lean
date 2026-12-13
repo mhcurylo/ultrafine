@@ -1,4 +1,4 @@
-import Ultrafine.NatArith
+import Ultrafine.Arith.Nat
 
 namespace Ultrafine
 

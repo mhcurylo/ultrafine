@@ -1,6 +1,6 @@
-import Ultrafine.DotGuardrail
-import Ultrafine.TopKGuardrail
-import Ultrafine.WalModel
+import Ultrafine.Guard.Dot
+import Ultrafine.Guard.TopK
+import Ultrafine.Wal.Model
 
 open Ultrafine
 
@@ -34,7 +34,7 @@ Modes:
       before each verdict line for bit-for-bit differential audits.
 
   --mode wal-replay
-      Replays a WAL script from stdin through `WalModel.applyOp` / `compact`:
+      Replays a WAL script from stdin through `applyOp` (`Wal/Model.lean`) / `compact`:
         U\t<id>\t<vecTag>\t<plTag>   upsert
         D\t<id>                      delete
         P\t<id>\t<plTag>             update payload (no-op on missing id)
@@ -393,7 +393,7 @@ private def runSelfTest : IO UInt32 := do
   ok := ok && (← checkEq "topk_margin_winners" rMargin.sureWinners [0, 1])
   ok := ok && (← checkEq "topk_margin_boundary" rMargin.boundary [])
 
-  -- 12. WalModel replay, checkpoint homomorphism, crash prefix split, & compact equivalence
+  -- 12. Wal.Model replay, checkpoint homomorphism, crash prefix split, & compact equivalence
   let walHead : List (WalOp String String String) :=
     [.upsert "a" "v1" "p1", .upsert "b" "v2" "p2", .upsert "a" "v3" "p3"]
   let walTail : List (WalOp String String String) := [.delete "b", .upsert "c" "v4" "p4"]
@@ -406,7 +406,7 @@ private def runSelfTest : IO UInt32 := do
     (liveEntries sFull))
   ok := ok && (← checkEq "wal_compact_no_tombstones" (noTombstones (compact sFull)) true)
 
-  -- 13. WalModel UpdatePayload (keeps vector, missing id no-op) & Clear (resets history)
+  -- 13. Wal.Model UpdatePayload (keeps vector, missing id no-op) & Clear (resets history)
   let sUpd := replay sFull [.updatePayload "a" "q3", .updatePayload "b" "qb", .updatePayload "zz" "qz"]
   ok := ok && (← checkEq "wal_update_payload_keeps_vec" (lookup sUpd "a") (some ("v3", "q3")))
   ok := ok && (← checkEq "wal_update_payload_deleted_noop" (lookup sUpd "b") none)

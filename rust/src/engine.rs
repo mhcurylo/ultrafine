@@ -335,7 +335,7 @@ impl ExactStore {
     }
 }
 
-/// Low-level Top-k trichotomy partition mirroring `Ultrafine.TopKGuardrail.TopKResult`.
+/// Low-level Top-k trichotomy partition mirroring `TopKResult` (`Guard/TopK.lean`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopKPartition {
     pub sure_winners: Vec<usize>,
@@ -658,7 +658,7 @@ impl<const L2: bool> IntMap<'_, L2> {
             (n * i128::from(v), n * i128::from(e))
         };
         // `|c| + r <= M < 2^s 2^61`, so both ends `(c >> s) -+ ((r >> s) + 2)` lie in
-        // `(-2^61 - 4, 2^61 + 2)`: Lean `MetricGuardrail.shift_range`.
+        // `(-2^61 - 4, 2^61 + 2)`: Lean `shift_range` (`Guard/Metric.lean`).
         ((c >> self.shift) as i64, ((r >> self.shift) as u64) + 2)
     }
 }
@@ -800,7 +800,7 @@ impl StreamingTopK {
     }
 }
 
-/// Verified Top-k trichotomy matching `Ultrafine.TopKGuardrail.certifyTopK` bit-for-bit.
+/// Verified Top-k trichotomy matching `certifyTopK` (`Guard/TopK.lean`) bit-for-bit.
 ///
 /// Validates `count(lo >= tau) >= k` and `count(hi > sigma) <= k` directly before classifying
 /// any index as `sure_winners` (`W_sure`) or pruned (`L_sure`).
@@ -842,7 +842,7 @@ pub fn certify_topk_scores(k: usize, scores: &[(i64, u64)]) -> TopKPartition {
     partition_with_thresholds(k, tau, sigma, scores)
 }
 
-/// Threshold-validated partitioner matching `Ultrafine.TopKGuardrail.certifyTopKWithThresholds`.
+/// Threshold-validated partitioner matching `certifyTopKWithThresholds` (`Guard/TopK.lean`).
 #[must_use]
 pub fn partition_with_thresholds(
     k: usize,

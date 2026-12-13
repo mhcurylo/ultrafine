@@ -2,7 +2,7 @@
 
 ## 1. Setup & Protocol
 
-- **Verified Kernel & Binary:** Compiled native Lean 4.36.0 executable [`ultrafine-guard`](../lean/Main.lean) backed by the strictly zero-axiom kernel [`Ultrafine.DotGuardrail`](../lean/Ultrafine/DotGuardrail.lean) (all 62 audited definitions, instances, and theorems in [`AxiomCheck.lean`](../lean/Ultrafine/AxiomCheck.lean) report `does not depend on any axioms`).
+- **Verified Kernel & Binary:** Compiled native Lean 4.36.0 executable [`ultrafine-guard`](../lean/Main.lean) backed by the strictly zero-axiom kernel [`Guard/Dot.lean`](../lean/Ultrafine/Guard/Dot.lean) (all 62 audited definitions, instances, and theorems in [`AxiomCheck.lean`](../lean/AxiomCheck.lean) report `does not depend on any axioms`).
 - **Encoder:** `BAAI/bge-small-en-v1.5` (384-dim, CLS pooling, L2-normalized FP32 embeddings, standard BGE v1.5 retrieval query prompt).
 - **Datasets (BEIR official test splits):**
   - **`scifact`:** 300 test queries × 5,183 corpus documents (`FP32` Top-1 qrel Precision@1 = `60.67%`; Top-1 vs Top-2 cosine margin: median `0.0261`, p25 `0.0089`, p75 `0.0618`; mean query L1 norm `14.12`, mean doc max|x| `0.3803`).
@@ -109,7 +109,7 @@
 ```sh
 # 1. Build & verify Lean 4 library, axiom audit (62 zero-axiom symbols), and CLI
 lake --dir /Users/mika/twerk/ultrafine/lean build
-lake --dir /Users/mika/twerk/ultrafine/lean env lean /Users/mika/twerk/ultrafine/lean/Ultrafine/AxiomCheck.lean
+lake --dir /Users/mika/twerk/ultrafine/lean env lean /Users/mika/twerk/ultrafine/lean/AxiomCheck.lean
 /Users/mika/twerk/ultrafine/lean/.lake/build/bin/ultrafine-guard --self-test
 
 # 2. Cache BEIR embeddings (downloads BeIR/scifact, BeIR/nfcorpus, BAAI/bge-small-en-v1.5)
@@ -125,7 +125,7 @@ lake --dir /Users/mika/twerk/ultrafine/lean env lean /Users/mika/twerk/ultrafine
 ## 7. Stage 3 Results: Verified Top-`k` + Integer `L2` Residual Bounds + SIMD Rust (`ultrafine-vec`)
 
 Stage 3 adds three verified upgrades:
-1. **Zero-axiom Lean 4 proofs ([`TopKGuardrail.lean`](../lean/Ultrafine/TopKGuardrail.lean)):** Integer Cauchy–Schwarz via Lagrange's identity (`cauchy_schwarz_int`, `cauchy_schwarz_nat`, `trackedDotL2_sound`), exact asymmetric block dot product (`asymBlockDot_eq`), and the Top-`k` trichotomy `W_sure / B / L_sure` (`certifyTopK_winners_sound`, `certifyTopK_pruned_sound`). All **87** audited symbols in [`AxiomCheck.lean`](../lean/Ultrafine/AxiomCheck.lean) remain strictly zero-axiom.
+1. **Zero-axiom Lean 4 proofs ([`lean` (`Guard/TopK.lean`)](../lean/Ultrafine/Guard/TopK.lean)):** Integer Cauchy–Schwarz via Lagrange's identity (`cauchy_schwarz_int`, `cauchy_schwarz_nat`, `trackedDotL2_sound`), exact asymmetric block dot product (`asymBlockDot_eq`), and the Top-`k` trichotomy `W_sure / B / L_sure` (`certifyTopK_winners_sound`, `certifyTopK_pruned_sound`). All **87** audited symbols in [`AxiomCheck.lean`](../lean/AxiomCheck.lean) remain strictly zero-axiom.
 2. **SIMD Rust + `mmap` engine ([`rust/`](../rust/)):** `aarch64` NEON exact `i16 × u8 → i32` and `i16 × i16 → i64` kernels, `INT8-block32-asym` + 1-scalar whole-vector `L2` residual norm (`u32`, `436 bytes/doc` vs `1,536 bytes` FP32 = **`3.52×` less RAM**), `mmap`-backed exact `i16` fallback (`S_REF = 32767`), Rayon parallelism, and bit-for-bit differential testing against compiled Lean `ultrafine-guard --mode topk` (**0 mismatches** across 34 queries × 400 docs × `k ∈ {1, 2, 5, 10}`).
 3. **Python PyO3 extension & RAG adapters (`ultrafine_vec`):** Zero-copy NumPy bindings + `UltrafineRAGStore` and LangChain/LlamaIndex retriever adapters ([`rag.py`](../rust/python/ultrafine_vec/rag.py)).
 
@@ -290,7 +290,7 @@ Measured on the exact same machine (Apple M5, 10 cores, 16 GB RAM, `k = 10`, `10
 
 ## 11. Metadata-Filtered RAG (`search_filtered` vs FAISS `IDSelector`/HNSW, LanceDB, Qdrant)
 
-Measured on real `arxiv768_100k` (`100,000 × 768-dim`, `100` queries, `k = 10`) via [`bench_filtered.py`](bench_filtered.py) with deterministic bucket metadata `bucket ∈ [0, 99]` and filter `bucket < S` across selectivities `S ∈ {1%, 5%, 10%, 25%, 50%}`. Because `Ultrafine.TopKGuardrail.certifyTopKWithThresholds` holds for any `List TrackedVal`, running the exact same `(tau, sigma)` trichotomy over `allowed_ids` inherits the **exact same zero-axiom Lean 4 proof** with zero graph rebuilds.
+Measured on real `arxiv768_100k` (`100,000 × 768-dim`, `100` queries, `k = 10`) via [`bench_filtered.py`](bench_filtered.py) with deterministic bucket metadata `bucket ∈ [0, 99]` and filter `bucket < S` across selectivities `S ∈ {1%, 5%, 10%, 25%, 50%}`. Because `certifyTopKWithThresholds` (`Guard/TopK.lean`) holds for any `List TrackedVal`, running the exact same `(tau, sigma)` trichotomy over `allowed_ids` inherits the **exact same zero-axiom Lean 4 proof** with zero graph rebuilds.
 
 ### 11.1 Latency (`ms/q`), Exact Reads, and Recall / ExactSet@10 Across Selectivities
 
@@ -334,7 +334,7 @@ Measured on real `arxiv768_100k` (`100,000 × 768-dim`, `100` queries, `k = 10`)
 ## 12. Handover-3: Verification, `proptest` Invariants, `divan` Microbenchmarks & `x86_64` CI (v0.2)
 
 ### 12.1 Multi-Layer Formal & Property-Based Verification
-1. **Lean 4 Core & WAL Model (`lean/` + `rust/tests/differential_lean.rs`):** `cargo xtask verify` checks **109 zero-axiom symbols** (`87` guardrail + `22` `WalModel` WAL/checkpoint/compaction theorems) and **25/25 self-tests**, plus differential parity between Rust integer/WAL execution and the Lean reference oracle.
+1. **Lean 4 Core & WAL Model (`lean/` + `rust/tests/differential_lean.rs`):** `cargo xtask verify` checks **109 zero-axiom symbols** (`87` guardrail + `22` `Wal/Model.lean` WAL/checkpoint/compaction theorems) and **25/25 self-tests**, plus differential parity between Rust integer/WAL execution and the Lean reference oracle.
 2. **Rust Property-Based Invariants (`rust/tests/`):** 10 `proptest` suites (`7` in `proptest_invariants.rs` + WAL crash-truncation recovery in `component_wal.rs` + disk-payload/streaming-compaction parity in `component_payload_compact.rs` + `roaring`/`BTreeMap` metadata-index parity in `component_meta_index.rs`) covering 4 core mathematical invariants plus storage/filter parity (verified across arbitrary dimensions `1, 17, 33, 63, 64, 65, 385` and adversarial inputs `i16::MIN`, `i16::MAX`, zeros, spikes):
    - **Invariant 1 (SIMD vs Scalar Parity):** Exact bit-for-bit equality across `score_doc_blocks`, `dot_i16`, `exact_dot_i16_direct`, and `dot_i16_le_bytes` for NEON (host), AVX-512BW, AVX2, and scalar fallbacks. (Fixed an `i16::MIN * i16::MIN` signed 32-bit overflow edge case in `dot_i16_i16_avx2`.)
    - **Invariant 2 (Cauchy–Schwarz Interval Soundness):** Every live document satisfies `|exact - approx| <= err`, guaranteeing certified bounds `[lb, ub]` strictly enclose the true `i16` dot product.

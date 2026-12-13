@@ -85,12 +85,7 @@ fn verify_lean(root: &Path) {
     let lean_dir = root.join("lean");
     run_cmd_in(root, &lean_dir, &lake, &["build"], &[]);
 
-    let axiom_out = run_cmd_capture(
-        root,
-        &lean_dir,
-        &lake,
-        &["env", "lean", "Ultrafine/AxiomCheck.lean"],
-    );
+    let axiom_out = run_cmd_capture(root, &lean_dir, &lake, &["env", "lean", "AxiomCheck.lean"]);
     print!("{axiom_out}");
     if axiom_out.contains("depends on axioms") {
         eprintln!("ERROR: Zero-axiom Lean 4 policy violated!");

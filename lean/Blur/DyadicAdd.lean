@@ -1,6 +1,8 @@
-import Ultrafine.NatArith
+import Ultrafine.Arith.Nat
 
-namespace Ultrafine
+namespace Blur
+
+open Ultrafine
 
 /-- Octave step size helper: doubles `bound` and `step` until `x < bound`,
     bounded structurally by `fuel`. -/
@@ -202,4 +204,4 @@ theorem dyadicAdd_not_assoc (p : Nat) (hp : 2 ≤ p) :
   conv at hlt => rhs; rw [← h]
   exact Nat.lt_irrefl (2 ^ p) hlt
 
-end Ultrafine
+end Blur

@@ -997,7 +997,7 @@ pub fn replay_wal_with(
 
     // Keep whole calls only: frames after the last call-end flag are a torn call (its batch
     // was cut by a crash, and nobody acknowledged it). The writer never appends after a failed
-    // write (the store is poisoned), so this can only be the tail. Lean `WalModel.torn_call_*`.
+    // write (the store is poisoned), so this can only be the tail. Lean `torn_call_*` (`Wal/Model.lean`).
     let whole = call_ends.iter().rposition(|&e| e).map_or(0, |i| i + 1);
     if whole < ops.len() {
         let cut = if whole == 0 {

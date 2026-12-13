@@ -1,25 +1,14 @@
-import Ultrafine.BlurCore
-import Ultrafine.Semiorder
-import Ultrafine.PhaseTransition
-import Ultrafine.DyadicAdd
-import Ultrafine.IntervalOrder
-import Ultrafine.ShiftEnclosure
-import Ultrafine.MetricGuardrail
-import Ultrafine.DotGuardrail
-import Ultrafine.TopKGuardrail
-import Ultrafine.VerticalGuardrail
-import Ultrafine.WalModel
-import Ultrafine.SparseGuardrail
-import Ultrafine.RrfOrder
-import Ultrafine.TieClass
-import Ultrafine.WalCalls
+import Ultrafine.Arith
+import Blur
+import Ultrafine.Guard
+import Ultrafine.Wal
 
-open Ultrafine
+open Ultrafine Blur
 
 /-! ## Constructive Zero-Axiom Audit Across Stage 1 (M1–M4)
     Every symbol below must print `does not depend on any axioms`. -/
 
--- M2: Core & Regime 0 (`BlurCore`)
+-- M2: Core & Regime 0 (`Blur/Core.lean`)
 #print axioms DegradingOrder.irrefl
 #print axioms blurLt
 #print axioms instDecidableBlurLt
@@ -50,7 +39,7 @@ open Ultrafine
 #print axioms dyadicAdd_assoc_local
 #print axioms dyadicAdd_not_assoc
 
--- M4 Part 2: Regime 2 Tracked-Error Interval Order & Stage 1.5 Soundness (`IntervalOrder`)
+-- M4 Part 2: Regime 2 Tracked-Error Interval Order & Stage 1.5 Soundness (`Guard/Interval.lean`)
 #print axioms instDecidableEqTrackedVal
 #print axioms instReprTrackedVal
 #print axioms intervalLt
@@ -66,7 +55,7 @@ open Ultrafine
 #print axioms TrackedVal.contains_addError
 #print axioms intervalLt_sound
 
--- Stage 2.1: Verified Dot-Product & Top-1 Guardrail (`DotGuardrail`)
+-- Stage 2.1: Verified Dot-Product & Top-1 Guardrail (`Guard/Dot.lean`)
 #print axioms TrackedVal.contains_mono
 #print axioms exactDot
 #print axioms l1Norm
@@ -91,7 +80,7 @@ open Ultrafine
 #print axioms certifyTop1_fallback_sound
 #print axioms uniformizeErr_sound
 
--- Stage 3: Integer Cauchy-Schwarz (`L2`), Asymmetric Block Dot, and Top-k Trichotomy (`TopKGuardrail`)
+-- Stage 3: Integer Cauchy-Schwarz (`L2`), Asymmetric Block Dot, and Top-k Trichotomy (`Guard/TopK.lean`)
 #print axioms vecSub
 #print axioms normSqInt
 #print axioms normSqNat
@@ -118,7 +107,7 @@ open Ultrafine
 #print axioms certifyTopK_winners_sound
 #print axioms certifyTopK_pruned_sound
 
--- v0.3.0 PR 1: Logical WAL, Checkpoint & Compaction Algebra (`WalModel`)
+-- v0.3.0 PR 1: Logical WAL, Checkpoint & Compaction Algebra (`Wal/Model.lean`)
 #print axioms tombstoneId
 #print axioms setPayload
 #print axioms applyOp
@@ -170,7 +159,7 @@ open Ultrafine
 #print axioms lookup_deletes_mem
 #print axioms purge_complete
 
--- v0.4.0 Workstream 1: Shifted SDOT Vertical Micro-Blocks & Two-Sided Cauchy-Schwarz (`VerticalGuardrail`)
+-- v0.4.0 Workstream 1: Shifted SDOT Vertical Micro-Blocks & Two-Sided Cauchy-Schwarz (`Guard/Vertical.lean`)
 #print axioms scaleVec
 #print axioms shiftVec
 #print axioms asymBlockDotShifted
@@ -181,7 +170,7 @@ open Ultrafine
 /-! ## Concrete Boundary Smoke Tests -/
 
 -- M2/M3 boundary at `k = 4`:
--- Step 17.2 `ShiftEnclosure` (per-query floor shift of the integer Dot / L2 map):
+-- Step 17.2 `Guard/Shift.lean` (per-query floor shift of the integer Dot / L2 map):
 #print axioms tvContains
 #print axioms int_ofNat_lt_ofNat
 #print axioms int_le_of_lt
@@ -193,7 +182,7 @@ open Ultrafine
 #print axioms intervalLt_of_contains
 #print axioms shifted_intervalLt_sound
 
--- Step 17.4 `MetricGuardrail` (integer Dot / L2 maps; lazy ub-only pruning):
+-- Step 17.4 `Guard/Metric.lean` (integer Dot / L2 maps; lazy ub-only pruning):
 #print axioms tvContains_scale
 #print axioms tvContains_add_const
 #print axioms dot_map_encloses
@@ -221,7 +210,7 @@ open Ultrafine
 #print axioms metric_tie_class_complete
 #print axioms metric_winner_class_fits
 
--- Roadmap 12: sparse block-max pruning (`SparseGuardrail`)
+-- Roadmap 12: sparse block-max pruning (`Guard/Sparse.lean`)
 #print axioms natMax_ge_left
 #print axioms natMax_ge_right
 #print axioms le_blockMax
@@ -232,7 +221,7 @@ open Ultrafine
 #print axioms window_complete
 #print axioms descending_prune_sound
 
--- Roadmap 13: exact RRF order (`RrfOrder`)
+-- Roadmap 13: exact RRF order (`Guard/Rrf.lean`)
 #print axioms nat_lt_of_mul_lt_mul_right
 #print axioms nat_mul_right_comm
 #print axioms before_irrefl
@@ -246,7 +235,7 @@ open Ultrafine
 #print axioms gt_scale_right
 #print axioms eqv_scale_left
 
--- Roadmap 14 `WalCalls`: crash recovery keeps whole API calls only
+-- Roadmap 14 `Wal/Calls.lean`: crash recovery keeps whole API calls only
 #print axioms list_append_assoc
 #print axioms recover_markCall
 #print axioms recover_encode
@@ -295,7 +284,7 @@ open Ultrafine
 #eval let r := certifyTopK 2 [⟨100, 2⟩, ⟨60, 5⟩, ⟨49, 5⟩, ⟨10, 2⟩]; (r.sureWinners, r.boundary)
 -- ([0, 1], []) 1-unit safe margin: 49+5 = 54 < 55 = 60-5
 
--- v0.3.0 `WalModel` concrete boundary tests:
+-- v0.3.0 `Wal/Model.lean` concrete boundary tests:
 #eval let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "p1", .upsert "b" 2 "p2", .upsert "a" 3 "p3", .delete "b"]; (lookup s "a", lookup s "b", noTombstones (compact s), liveEntries (compact s))
 -- (some (3, "p3"), none, true, [("a", 3, "p3")])
 #eval let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "p1", .updatePayload "a" "q1", .updatePayload "zz" "q2", .upsert "b" 2 "p2", .clear, .upsert "c" 4 "p4", .updatePayload "c" "q4"]; (lookup s "a", lookup s "zz", liveEntries s)
@@ -303,15 +292,15 @@ open Ultrafine
 #eval let ex : String → Option Nat := fun p => if p = "t5" then some 5 else none; let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "t5", .upsert "b" 2 "p"]; (lookupAt (expiresAlive ex) 4 s "a", lookupAt (expiresAlive ex) 5 s "a", purgeLog (expiresAlive ex) 5 s, liveEntries (purge (expiresAlive ex) 5 s))
 -- (some (1, "t5"), none, [WalOp.delete "a"], [("b", 2, "p")])
 
--- v0.4.0 `VerticalGuardrail` concrete boundary tests:
+-- v0.4.0 `Guard/Vertical.lean` concrete boundary tests:
 #eval asymBlockDotShifted [2, -3, 5] [-128, 0, 127] 4 (-100) 3
 #eval exactDot (scaleVec 4 [2, -3, 5]) (reconstructAsym (-100) 3 (shiftVec 128 [-128, 0, 127]))
 
--- Roadmap 12 `SparseGuardrail` concrete checks: block max, bound, prune.
+-- Roadmap 12 `Guard/Sparse.lean` concrete checks: block max, bound, prune.
 #eval blockMax [3, 9, 4]                               -- 9
 #eval (sparseDot [2, 5] [3, 0], sparseDot [2, 5] [9, 4]) -- (6, 38)
 
--- Roadmap 14 `WalCalls` concrete checks: whole calls only.
+-- Roadmap 14 `Wal/Calls.lean` concrete checks: whole calls only.
 #eval recoverWhole (encodeCalls [[1], [2, 3, 4], [5]]) []               -- [1, 2, 3, 4, 5]
 #eval recoverWhole ((encodeCalls [[1], [2, 3, 4], [5]]).take 3) []      -- [1]
 #eval recoverWhole ((encodeCalls [[1], [2, 3, 4], [5]]).take 4) []      -- [1, 2, 3, 4]

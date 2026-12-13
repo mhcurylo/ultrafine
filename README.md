@@ -126,8 +126,7 @@ Runnable as `cargo run --example readme_quickstart` in `rust/`.
 | :--- | :--- |
 | `rust/` | Core crate `ultrafine-vec`, PyO3 bindings, Python package and tests |
 | `crates/rig-ultrafine/` | Rig adapter |
-| `lean/` | Lean 4 proofs and the `ultrafine-guard` reference checker |
-| `rocq/` | Frozen earlier Rocq formalization |
+| `lean/` | Lean 4 proofs (`Guard`: engine soundness, `Wal`: replay, `Arith`: shared lemmas, `Blur`: toy model) and the `ultrafine-guard` reference checker |
 | `bench/` | Benchmarks against other engines; results in [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md) |
 | `xtask/` | `cargo xtask verify` (lint, proofs, tests; `--coverage`, `--full`) |
 

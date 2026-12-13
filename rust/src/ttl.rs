@@ -4,7 +4,7 @@
 //! Expiry needs no new WAL op: a record is *expired at `now`* iff its payload holds an integer
 //! `expires_at_ms <= now`; reads hide expired records inside the candidate filter (before
 //! top-k), and `purge_expired` removes them with ordinary `Delete` ops. The Lean model
-//! (`Ultrafine.WalModel.purge_sound`) proves a purge at `t` is invisible to every read at
+//! (`purge_sound` (`Wal/Model.lean`)) proves a purge at `t` is invisible to every read at
 //! `t' >= t`.
 
 use std::collections::{BTreeSet, HashMap};

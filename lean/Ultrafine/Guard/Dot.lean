@@ -1,4 +1,4 @@
-import Ultrafine.IntervalOrder
+import Ultrafine.Guard.Interval
 
 namespace Ultrafine
 

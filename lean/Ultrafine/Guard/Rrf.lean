@@ -14,7 +14,7 @@ The accumulation of `num / den` itself is checked in Rust against an independent
 denominator oracle (`rrf::tests::exact_order_matches_rational_brute_force`).
 -/
 
-import Ultrafine.NatArith
+import Ultrafine.Arith.Nat
 
 namespace Ultrafine
 

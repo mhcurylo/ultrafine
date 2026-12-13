@@ -9,13 +9,13 @@ drops the rest (`replay_wal_with`: the `whole` cut).
 
 * `recover_encode`: with no crash, recovery returns every op of every call, in order.
 * `torn_call_dropped`: after any crash cut `k`, recovery returns exactly the ops of the first
-  `n` whole calls for some `n`, never part of a call. With `WalModel.replay_append`, the
+  `n` whole calls for some `n`, never part of a call. With `replay_append` (`Wal/Model.lean`), the
   recovered state is the sequential application of those `n` calls.
 * `GroupCommit` acknowledges a call only once `durable ≥` its last seq, and durable frames
   are a prefix of the file, so every acknowledged call is among the `n` recovered ones.
 -/
 
-import Ultrafine.WalModel
+import Ultrafine.Wal.Model
 
 namespace Ultrafine
 

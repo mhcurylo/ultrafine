@@ -1,6 +1,8 @@
-import Ultrafine.BlurCore
+import Blur.Core
 
-namespace Ultrafine
+namespace Blur
+
+open Ultrafine
 
 /-- A Luce semiorder bundles the five strict-order axioms over a relation `R`. -/
 structure LuceSemiorder {α : Type} (R : α → α → Prop) where
@@ -49,4 +51,4 @@ theorem blurLt_semiorder (k : Nat) : LuceSemiorder (blurLt k) := {
   semitrans := blurLt_semitrans k
 }
 
-end Ultrafine
+end Blur

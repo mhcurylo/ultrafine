@@ -1,4 +1,4 @@
-import Ultrafine.DotGuardrail
+import Ultrafine.Guard.Dot
 
 namespace Ultrafine
 

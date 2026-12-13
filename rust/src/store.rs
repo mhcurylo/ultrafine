@@ -3645,7 +3645,7 @@ impl VerifiedStore {
     /// `Delete` WAL ops. Returns the number purged.
     ///
     /// Reads already hide expired records, so a purge at `t` is unobservable to any read at
-    /// `t' >= t` (Lean `WalModel.purge_sound`); it only reclaims space. If the wall clock steps
+    /// `t' >= t` (Lean `purge_sound` (`Wal/Model.lean`)); it only reclaims space. If the wall clock steps
     /// backwards past `t`, records purged at `t` stay gone although they would be visible again.
     pub fn purge_expired(&self) -> Result<usize> {
         self.mutate(|guard| {

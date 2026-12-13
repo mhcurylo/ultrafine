@@ -15,7 +15,7 @@
 //! bound `Σ_j q_j·max_w[window, j]`; windows are scored exactly in descending-bound order and the
 //! scan stops at the first window whose bound is strictly below the current k-th score. That
 //! is sound because `w_dj ≤ max_w[window, j]` for every doc of the window (Lean
-//! `SparseGuardrail.block_bound_sound`), and ties on the k-th score are still examined, so the
+//! `block_bound_sound` (`Guard/Sparse.lean`)), and ties on the k-th score are still examined, so the
 //! result (score desc, slot asc) equals brute force exactly.
 
 use std::cmp::Reverse;

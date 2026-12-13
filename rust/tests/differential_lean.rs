@@ -311,7 +311,7 @@ fn differential_rust_vs_lean_post_tombstone_store() {
 const WAL_DIM: usize = 384;
 
 /// One step of a WAL differential script. Every variant except `Reopen` maps 1:1 onto a
-/// Rust `wal::WalOp` / store maintenance call and onto a Lean `WalModel` op.
+/// Rust `wal::WalOp` / store maintenance call and onto a Lean `Wal/Model.lean` op.
 #[derive(Clone, Debug)]
 enum DiffWalStep {
     /// `upsert(id, docs[vidx], {"vidx", "ptag"})` ↔ Lean `.upsert id "v<vidx>" "p<ptag>"`.
@@ -610,7 +610,7 @@ mod wal_proptest {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
         /// Random WAL scripts over all four `WalOp` kinds: the Rust store reloaded from
-        /// checkpoint + WAL must hold exactly Lean `WalModel`'s live (id, vector, payload) set.
+        /// checkpoint + WAL must hold exactly Lean `Wal/Model.lean`'s live (id, vector, payload) set.
         #[test]
         fn differential_rust_vs_lean_wal_random_scripts(
             steps in proptest::collection::vec(step_strategy(), 1..40)

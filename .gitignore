@@ -4,18 +4,6 @@
 lean/.lake/
 lean/build/
 
-# Rocq
-rocq/Makefile.rocq
-rocq/Makefile.rocq.conf
-rocq/.Makefile.rocq.d
-rocq/**/*.vo
-rocq/**/*.vos
-rocq/**/*.vok
-rocq/**/*.glob
-rocq/**/.*.aux
-rocq/**/*.lia.cache
-rocq/**/*.nia.cache
-
 # Stage 2.2 Benchmark
 bench/.venv/
 bench/.venv-dbs/

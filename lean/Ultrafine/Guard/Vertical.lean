@@ -1,4 +1,4 @@
-import Ultrafine.TopKGuardrail
+import Ultrafine.Guard.TopK
 
 namespace Ultrafine
 

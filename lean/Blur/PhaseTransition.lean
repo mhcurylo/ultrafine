@@ -1,6 +1,8 @@
-import Ultrafine.Semiorder
+import Blur.Semiorder
 
-namespace Ultrafine
+namespace Blur
+
+open Ultrafine
 
 theorem indiff_refl {α : Type} (D : DegradingOrder α) (k : Nat) (x : α) :
     D.indiff k x x :=
@@ -205,4 +207,4 @@ theorem indiff_trans_threshold (k n : Nat) (hk : 2 ≤ k) :
           exact Nat.lt_irrefl k hlt
         exact absurd hbad hne
 
-end Ultrafine
+end Blur

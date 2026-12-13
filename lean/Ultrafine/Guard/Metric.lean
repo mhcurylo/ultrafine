@@ -1,7 +1,7 @@
-import Ultrafine.IntArith
-import Ultrafine.IntervalOrder
-import Ultrafine.ShiftEnclosure
-import Ultrafine.TopKGuardrail
+import Ultrafine.Arith.Int
+import Ultrafine.Guard.Interval
+import Ultrafine.Guard.Shift
+import Ultrafine.Guard.TopK
 
 /-!
 # Step 17.4: the integer Dot / L2 maps preserve containment
@@ -16,7 +16,7 @@ Stage 1 certifies the exact dot `D = ⟨u_q, u_d⟩` inside `⟨v, e⟩`. The en
 Since `N, a ≥ 0` both maps are monotone in `D`, and:
 
 * `dot_map_encloses` / `l2_map_encloses`: the mapped interval contains the mapped key, so with
-  `ShiftEnclosure.shifted_intervalLt_sound` the `TopKGuardrail` trichotomy certifies Dot / L2
+  `shifted_intervalLt_sound` (`Guard/Shift.lean`) the `Guard/TopK.lean` trichotomy certifies Dot / L2
   exactly as it certifies cosine;
 * `lazy_prune_sound`: the hot-path test `key(v + e) < cutoff·2^s` (lazy upper-bound pruning)
   only discards docs whose exact key is strictly below a key already held.
@@ -24,7 +24,7 @@ Since `N, a ≥ 0` both maps are monotone in `D`, and:
 * `lazy_prune_floor_iff`: the hot-path test on the unshifted bound, `ub < cutoff·2^s`, is
   exactly the shifted test `⌊ub / 2^s⌋ < cutoff`, so the Rust inner-loop skip is the shifted
   prune, not only something implied by it.
-* `metric_pruned_sound` / `metric_winners_sound`: end to end into `TopKGuardrail`. Run the
+* `metric_pruned_sound` / `metric_winners_sound`: end to end into `Guard/TopK.lean`. Run the
   trichotomy on the shifted intervals (`dot_shifted_contains` / `l2_shifted_contains` give the
   containment of the floored keys). Then a pruned doc has at least `k` docs with a strictly
   larger **exact** key, and a sure winner has at most `k` docs (itself included) with an exact
@@ -80,7 +80,7 @@ theorem l2_key_mono (a N U : Nat) {D D' : Int} (h : D ≤ D') :
 
 /-- Lazy pruning, generic form: if a doc's exact key is at most `ub`, `ub < P·cut`, and
     `cut ≤ ⌊K_held / P⌋` for some held key (the running cutoff is a shifted lower bound of a
-    held doc, `ShiftEnclosure.shift_encloses`), the doc's key is strictly below `K_held`. -/
+    held doc, `shift_encloses` (`Guard/Shift.lean`)), the doc's key is strictly below `K_held`. -/
 theorem lazy_prune_sound (P : Nat) (k ub cut kq : Int) (kr : Nat) (Kheld : Int)
     (hk : k ≤ ub) (hub : ub < Int.ofNat P * cut) (hcut : cut ≤ kq)
     (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) : k < Kheld := by

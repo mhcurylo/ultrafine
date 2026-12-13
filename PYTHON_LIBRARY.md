@@ -25,14 +25,14 @@ Most RAG systems face an awkward trade-off when indexing embeddings (`384`–`15
    - **One** `u32` whole-vector integer `L2` residual norm per document: `R_i = ceil(‖d_i - d̂_i‖₂)`.
 3. **Pure-integer SIMD scan + Cauchy–Schwarz interval bounds:**
    - On Apple Silicon (`aarch64` NEON), widening `i16 × u8 → i32` MACs compute each document's midpoint score `val_i` without decoding `u8 → f32` (**~3× faster per core than `FAISS SQ8` on macOS ARM64**, where `FAISS SQ8` dequantizes `u8 -> f32`); on Linux `x86_64` (`ubuntu-latest` CI), the 4×-unrolled AVX-512BW/AVX2 kernels pass full SIMD parity + Lean differential tests and deliver **2.62×–2.75×** median `score_doc_blocks` (**1.94×–4.56×** `dot_i16_i16`) speedup over scalar in `divan` microbenchmarks.
-   - One integer multiply `err_i = Q_l2 · R_i` gives a guaranteed interval `[val_i - err_i, val_i + err_i]` containing the true exact inner product (proved via Lagrange's identity in [`TopKGuardrail.lean`](lean/Ultrafine/TopKGuardrail.lean)).
+   - One integer multiply `err_i = Q_l2 · R_i` gives a guaranteed interval `[val_i - err_i, val_i + err_i]` containing the true exact inner product (proved via Lagrange's identity in [`lean` (`Guard/TopK.lean`)](lean/Ultrafine/Guard/TopK.lean)).
 4. **Verified Fishburn Interval-Order Top-`k` Trichotomy (`W_sure / B / L_sure`):**
    - Computes two thresholds: `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound), validating `count(lo >= tau) >= k` and `count(hi > sigma) <= k`.
    - **`W_sure` (`lo_i > sigma`):** Provably *inside* the true Top-`k` (**0 exact disk reads** needed when you only need the Top-`k` set for an LLM prompt!).
    - **`L_sure` (`hi_i < tau`):** Provably *outside* the true Top-`k` (**pruned** — ~99.4%–99.998% of the corpus!).
    - **`B` (boundary):** Only the ~13 straddling documents are read from the `mmap` file and re-scored in exact `i16` arithmetic.
 5. **Formal Verification Chain (Zero Axioms):**
-   - Every core mathematical and durability claim (`trackedDotL2_sound`, `asymBlockDot_eq`, `certifyTopK_winners_sound`, `certifyTopK_pruned_sound`, `checkpoint_sound`, `crash_prefix_sound`, `compact_replay_sound`) is proved in Lean 4 with **zero axioms** (no `propext`, no `Quot.sound`, no `Classical.choice`, no `Real`, no Mathlib — 109 audited symbols in [`AxiomCheck.lean`](lean/Ultrafine/AxiomCheck.lean)).
+   - Every core mathematical and durability claim (`trackedDotL2_sound`, `asymBlockDot_eq`, `certifyTopK_winners_sound`, `certifyTopK_pruned_sound`, `checkpoint_sound`, `crash_prefix_sound`, `compact_replay_sound`) is proved in Lean 4 with **zero axioms** (no `propext`, no `Quot.sound`, no `Classical.choice`, no `Real`, no Mathlib — 109 audited symbols in [`AxiomCheck.lean`](lean/AxiomCheck.lean)).
    - The Rust engine is differential-tested bit-for-bit against the compiled Lean verifier (`ultrafine-guard --mode topk` and `--mode wal-replay`) in [`differential_lean.rs`](rust/tests/differential_lean.rs).
 
 ---
