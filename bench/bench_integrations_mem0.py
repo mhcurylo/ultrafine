@@ -44,6 +44,8 @@ BENCH_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BENCH_DIR / "cache"
 QDRANT_HTTP_PORT = 16337
 QDRANT_GRPC_PORT = 16338
+# Churn runs are sized to last about 3 s each (a sub-second burst is not a throughput number).
+MAX_CHURN_OPS = 40_000
 
 
 def latency_stats(lats_ms: list[float]) -> dict[str, float]:
@@ -88,7 +90,7 @@ def bench_concurrent_churn(
     n_base = len(D_10k)
     dim = D_10k.shape[1]
     base_ids = [str(uuid.uuid5(uuid.NAMESPACE_DNS, f"mem_base_{i}")) for i in range(n_base)]
-    extra_ids = [str(uuid.uuid5(uuid.NAMESPACE_DNS, f"mem_extra_{i}")) for i in range(2000)]
+    extra_ids = [str(uuid.uuid5(uuid.NAMESPACE_DNS, f"mem_extra_{i}")) for i in range(MAX_CHURN_OPS)]
 
     def run_churn_for(
         name: str,
@@ -119,6 +121,7 @@ def bench_concurrent_churn(
             local_lats: dict[str, list[float]] = {"search": [], "insert": [], "update": [], "delete": []}
             local_del: list[str] = []
             ops_per_t = n_ops // n_threads
+            assert ops_per_t % 10 == 0 and n_ops <= MAX_CHURN_OPS, n_ops
             for j in range(ops_per_t):
                 g_idx = tid * ops_per_t + j
                 kind = j % 10
@@ -129,7 +132,7 @@ def bench_concurrent_churn(
                         _ = _exec_op(lambda: store.search("agent memory", qv, top_k=5, filters={"user_id": "alice", "agent_id": "planner"}))
                         local_lats["search"].append((time.perf_counter() - t0) * 1000.0)
                     elif kind < 7:  # 20% insert
-                        idx_e = g_idx % len(extra_ids)
+                        idx_e = g_idx
                         uid = extra_ids[idx_e]
                         vec = D_10k[idx_e % n_base].tolist()
                         pl = {"data": f"extra {g_idx}", "user_id": "alice", "agent_id": "planner", "created_at": "2024-06-01T00:00:00Z"}
@@ -145,7 +148,8 @@ def bench_concurrent_churn(
                         _ = _exec_op(lambda: store.update(uid, vector=vec, payload=pl))
                         local_lats["update"].append((time.perf_counter() - t0) * 1000.0)
                     else:  # 10% delete (disjoint second half)
-                        slot = (n_base // 2) + (g_idx % (n_base // 2))
+                        # Distinct per delete while n_ops <= MAX_CHURN_OPS (one delete per 10 ops).
+                        slot = (n_base // 2) + g_idx // 10
                         uid = base_ids[slot]
                         t0 = time.perf_counter()
                         _ = _exec_op(lambda: store.delete(uid))
@@ -192,27 +196,34 @@ def bench_concurrent_churn(
         upd_p50 = res["op_latencies"]["update"].get("p50_ms", 0.0)
         sch_p50 = res["op_latencies"]["search"].get("p50_ms", 0.0)
         print(
-            f"  {name:26s} | ops={n_ops:4d} ({res['ops_per_sec']:7.1f} ops/s) | "
+            f"  {name:26s} | ops={n_ops:5d} ({res['ops_per_sec']:7.1f} ops/s) | "
             f"search p50={sch_p50:6.3f}ms | update p50={upd_p50:6.3f}ms | delete p50={del_p50:6.3f}ms | "
             f"err={len(errors)} res={resurrected}"
         )
         return res
 
     rows: list[dict[str, Any]] = []
-    # 1. UltrafineMem0VectorStore (800 ops), persisted like every competitor here. Default
+    # 1. UltrafineMem0VectorStore, persisted like every competitor here. Default
     # `every_op` is a full barrier per write (stricter than all of them); with barriers off it is
     # kill -9 safe, which is what the competitors measured (bench/durability_probe.py).
     uf_modes = (
-        ("UltrafineMem0VectorStore (every_op)", True, "every_op", comp.DURABILITY["ultrafine every_op"]),
+        ("UltrafineMem0VectorStore (every_op)", True, "every_op", comp.DURABILITY["ultrafine every_op"], 1600),
         (
             "UltrafineMem0VectorStore (group_commit)",
             True,
             "group_commit",
             "acked write synced (F_FULLFSYNC), concurrent writers share one sync: power-loss safe",
+            4000,
         ),
-        ("UltrafineMem0VectorStore (no barrier)", False, "every_op", "page cache per write, no barrier: kill -9 safe"),
+        (
+            "UltrafineMem0VectorStore (every_op, fsync off)",
+            False,
+            "every_op",
+            "set_fsync_enabled(False): page cache per write, no barrier: kill -9 safe",
+            MAX_CHURN_OPS,
+        ),
     )
-    for label, sync, policy, durability in uf_modes:
+    for label, sync, policy, durability, n_ops in uf_modes:
         ultrafine_vec.set_fsync_enabled(sync)
         uf_dir = tmp_dir / f"mem0_uf_{policy}_{sync}"
         uf = UltrafineMem0VectorStore(
@@ -222,13 +233,13 @@ def bench_concurrent_churn(
             path=str(uf_dir),
             fsync_policy=policy,
         )
-        rows.append(run_churn_for(label, uf, n_ops=800))
+        rows.append(run_churn_for(label, uf, n_ops=n_ops))
         rows[-1]["durability"] = durability
         del uf
         shutil.rmtree(uf_dir, ignore_errors=True)
     ultrafine_vec.set_fsync_enabled(True)
 
-    # 2. Mem0 ChromaDB (800 ops)
+    # 2. Mem0 ChromaDB
     ch_dir = tmp_dir / "mem0_ch"
     ch = Mem0Chroma(collection_name="mem0_churn", path=str(ch_dir))
     rows.append(run_churn_for("Mem0 ChromaDB", ch, n_ops=800))
@@ -236,9 +247,9 @@ def bench_concurrent_churn(
     del ch
     shutil.rmtree(ch_dir, ignore_errors=True)
 
-    # 3. Mem0 Qdrant (HTTP localhost server, 800 ops)
+    # 3. Mem0 Qdrant (HTTP localhost server)
     qd = Mem0Qdrant(collection_name="mem0_churn_qd", embedding_model_dims=dim, client=q_client)
-    rows.append(run_churn_for("Mem0 Qdrant (server)", qd, n_ops=800))
+    rows.append(run_churn_for("Mem0 Qdrant (server)", qd, n_ops=6000))
     rows[-1]["durability"] = comp.DURABILITY["qdrant"]
     q_client.delete_collection("mem0_churn_qd")
     del qd

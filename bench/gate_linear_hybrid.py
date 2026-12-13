@@ -8,7 +8,8 @@ Reports mean / p95 exact reads (certificate), p50 latency on one thread, and nDC
 dense-only `search` and `search_sparse` (k = 10).
 Gate: hybrid reads <= dense-only reads, and hybrid p50 <= dense p50 + sparse p50.
 
-Usage (repo root): bench/.venv-integrations/bin/python bench/gate_linear_hybrid.py --cores 1
+Usage (repo root): bench/.venv-integrations/bin/python bench/gate_linear_hybrid.py --cores 4
+Writes `bench/cache/v4_linear_hybrid.json`.
 """
 
 from __future__ import annotations
@@ -18,13 +19,15 @@ import sys
 sys.path.insert(0, __import__("os").path.dirname(__file__))
 from _cores import cores_from_argv  # noqa: E402
 
-CORES, _ = cores_from_argv()
+CORES, CORES_DESC = cores_from_argv()
 
+import json  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import numpy as np  # noqa: E402
+import _competitors as comp  # noqa: E402
 import ultrafine_vec as uf  # noqa: E402
 from bench_sparse_hybrid import CACHE, K, SPARSE_SCALE, load_qrels, ndcg10, rows_of  # noqa: E402
 from kill_linear_hybrid import sparse_scores  # noqa: E402
@@ -42,7 +45,7 @@ def timed(fn, n_q):
     return float(np.median(lats)), outs
 
 
-def run(ds: str, tmp: Path) -> None:
+def run(ds: str, tmp: Path) -> list[dict]:
     dense = np.load(CACHE / f"{ds}__BAAI__bge-small-en-v1.5.npz")
     sp = dict(np.load(CACHE / f"{ds}__splade.npz"))
     D = np.ascontiguousarray(dense["D_fp32"], dtype=np.float32)
@@ -70,6 +73,11 @@ def run(ds: str, tmp: Path) -> None:
     print(f"  dense  search         reads mean {np.mean(d_reads):6.1f} p95 {np.percentile(d_reads, 95):6.1f}  p50 {d_ms:.3f} ms  "
           f"nDCG@10 {nd([[int(h['id']) for h in hs] for hs, _ in d_out]):.4f}")
     print(f"  sparse search_sparse                                   p50 {s_ms:.3f} ms")
+    rows = [
+        {"corpus": ds, "mode": "dense", "reads_mean": float(np.mean(d_reads)), "p50_ms": d_ms,
+         "ndcg10": nd([[int(h['id']) for h in hs] for hs, _ in d_out])},
+        {"corpus": ds, "mode": "sparse", "p50_ms": s_ms},
+    ]
 
     for w in WEIGHTS:
         if w == 1.0:
@@ -87,13 +95,19 @@ def run(ds: str, tmp: Path) -> None:
         ])
         print(f"  w={w:.1f} hybrid (wd={wd}, ws={ws})  reads mean {np.mean(reads):6.1f} p95 {np.percentile(reads, 95):6.1f}  "
               f"p50 {h_ms:.3f} ms  nDCG@10 {nd(preds):.4f}  set= float {100 * agree:.1f}%")
+        rows.append({"corpus": ds, "mode": "hybrid", "w": w, "w_dense": wd, "w_sparse": ws,
+                     "reads_mean": float(np.mean(reads)), "reads_p95": float(np.percentile(reads, 95)),
+                     "p50_ms": h_ms, "ndcg10": nd(preds), "set_eq_float": float(agree)})
     st.close()
+    return rows
 
 
 def main() -> None:
     with tempfile.TemporaryDirectory() as t:
-        for ds in ("scifact", "fiqa"):
-            run(ds, Path(t))
+        rows = [r for ds in ("scifact", "fiqa") for r in run(ds, Path(t))]
+    out = CACHE / "v4_linear_hybrid.json"
+    out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "k": K, "rows": rows}, indent=2))
+    print(f"[saved] {out}")
 
 
 if __name__ == "__main__":
