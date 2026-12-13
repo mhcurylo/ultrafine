@@ -268,3 +268,17 @@ Closes D-042.
 **Why:** The gate passed in the engine. Exact reads were never above dense-only: scifact 35.1 → 28.1 / 17.2 / 13.3 and fiqa 37.2 → 31.2 / 18.1 / 13.7 at w = 0.9 / 0.7 / 0.5. p50 latency was at most dense plus sparse: scifact 0.073–0.078 ms vs 0.089 ms, fiqa 0.617–0.633 ms vs 0.677 ms. nDCG@10 at w = 0.9 is the kill test's (scifact 0.7300, fiqa 0.4175).
 **Rejected:** an overflow precondition on the weights (unreachable, see above).
 **Refs:** `bench/gate_linear_hybrid.py`, `rust/tests/component_hybrid.rs`, `rust/src/engine/metric.rs`.
+
+## D-044 IMPLEMENTED: A filter indexes the keys it uses (2026-12-13)
+**Decision:** Before evaluating a filter, the store builds a payload index for every key the filter uses that has none. The index kind comes from the filter value: integer, float, bool (not for ranges), ISO datetime string, or other string as keyword (not for ranges). `contains`, `icontains`, `is_empty`, wildcards, null and empty `in` imply no index. Read-only stores build the index in memory only. Values of another type go to each index's fallback bitmap, so results equal a payload scan.
+**Why:** Callers filter on whatever keys they like and adapters never call `create_payload_index`. On the LangChain bench at 50k, filters on unindexed keys took 3.4–3.7 ms, evaluating every JSON payload; indexed, they take 0.089 ms (1%) and 0.557 ms (20%).
+**Rejected:** requiring `create_payload_index` up front, because frameworks have no hook for it and the slow path is silent; a scan with no index, because its cost grows with the corpus on every query.
+**Revive if:** index memory for rarely used keys becomes a problem; then drop unused auto-built indexes rather than stop building them.
+**Refs:** `8c9abd0`, `MetadataIndex::missing_indexes`, `rust/tests/component_auto_index.rs`.
+
+## D-045 IMPLEMENTED: Adapters reject keyword options they do not honour (2026-12-13)
+**Decision:** The LangChain and LlamaIndex adapters raise `TypeError` naming each keyword argument they do not support, instead of accepting and ignoring it.
+**Why:** An ignored option is a silent behaviour change for the caller (for example a filter or threshold given under another framework's name). Failing early surfaces it. The frameworks' own test suites pass no such options.
+**Rejected:** a warning, because it is easy to miss and the call still returns wrong results.
+**Revive if:** a framework starts passing internal kwargs through `**kwargs`; then allow-list those names.
+**Refs:** `971e5e3`, `ultrafine_vec/integrations/_kwargs.py`.
