@@ -134,14 +134,16 @@ All opens below are fresh-process opens with a warm page cache.
 
 | | ultrafine | Qdrant server | Qdrant Edge |
 | :--- | ---: | ---: | ---: |
-| scifact sparse, p50 ms | 0.122 (ExSet 100%) | 0.216 | 0.055 |
-| fiqa 58k sparse, p50 ms | 1.42 (ExSet 99.23%) | 0.336 (100%) | 0.287 (100%) |
-| scifact hybrid ExSet | 99.67% | 98.33–98.67% | |
-| fiqa hybrid ExSet | 97.84% | 93.98–97.07% | Edge HNSW 87.35% |
+| scifact sparse, p50 ms | 0.042 (ExSet 100%) | 0.216 | 0.058 |
+| fiqa 58k sparse, p50 ms | 0.324 (ExSet 99.23%) | 0.319 (100%) | 0.256 (100%) |
+| scifact hybrid, p50 ms (ExSet) | 0.169 (99.67%) | 0.43 (98.33–98.67%) | 0.15–0.20 (97.67–98.33%) |
+| fiqa hybrid, p50 ms (ExSet) | 0.80 (97.84%) | 0.57–1.63 (94.14–97.53%) | 0.40–1.61 (86.57–97.22%) |
 
-- Sparse search is exact but 4–5× slower than Qdrant on fiqa.
+- Sparse search scores every posting of every query term term-at-a-time into one integer accumulator per document. On fiqa that is about 465k postings per query.
+- On fiqa, sparse search ties Qdrant server and is 1.3× slower than Qdrant Edge. On scifact it is the fastest.
 - The 0.77% sparse ExSet loss on fiqa comes from rounding the weights to u16. It is exact relative to the stored weights, not to the float weights.
-- nDCG@10 is the same within noise for all engines: about 0.72 on scifact and 0.405 on fiqa.
+- nDCG@10 is the same within noise for all engines: about 0.70–0.72 on scifact and 0.40–0.41 on fiqa.
+- ultrafine hybrid is dense search plus sparse search plus `rrf_fuse`, all exact. Qdrant fuses its prefetched lists server-side.
 
 ## 8. Embedded Rust databases
 

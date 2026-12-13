@@ -40,7 +40,7 @@ This file gives coding agents everything needed to navigate, modify, test, and v
 
 ## 4. Hard Guardrails
 
-1. **Zero-Axiom Lean 4 Policy:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `lake --dir lean env lean lean/AxiomCheck.lean` must report `>= 204` clean symbols and zero `depends on axioms`.
+1. **Zero-Axiom Lean 4 Policy:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `lake --dir lean env lean lean/AxiomCheck.lean` must report `>= 195` clean symbols and zero `depends on axioms`.
 2. **Strict typing:** `mypy --strict` (config `rust/pyproject.toml`, `strict = true`) must pass on `rust/python/ultrafine_vec` and `rust/tests`; `cargo xtask verify` runs it. `# type: ignore[code]` only with an exact code, for arguments that are invalid on purpose inside `pytest.raises`. `_native.pyi` covers every public native member (`tests/test_typing_packaging.py`).
 3. **No global installs or dotfile edits:** Never run `brew install`, global `pip install`, or edit `~/.zshrc`, `~/.tmux.conf`, `~/.config/nvim`, `~/.config/mise/config.toml`. Keep all tools repo-local.
 4. **No `Makefile` / `justfile` at repo root:** Use `cargo xtask` exclusively.

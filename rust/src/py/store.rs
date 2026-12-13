@@ -819,8 +819,6 @@ impl PyVerifiedStore {
             hits.push(d.into_any().unbind());
         }
         let st = PyDict::new(py);
-        st.set_item("windows_touched", res.stats.windows_touched)?;
-        st.set_item("windows_scored", res.stats.windows_scored)?;
         st.set_item("postings_scored", res.stats.postings_scored)?;
         st.set_item("ties_beyond_k", res.stats.ties_beyond_k)?;
         Ok((hits, st.into_any().unbind()))

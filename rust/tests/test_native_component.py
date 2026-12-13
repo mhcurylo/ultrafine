@@ -888,7 +888,7 @@ def test_sparse_upsert_search_scale_and_export_round_trip(tmp_path: Path) -> Non
     hits, stats = s.search_sparse([1, 5], [1.0, 0.01])
     # c: 200*100 = 20000; a: 12*100 + 50*1 = 1250; b has no sparse part.
     assert [(h["id"], h["score"]) for h in hits] == [("c", 20000), ("a", 1250)]
-    assert stats["windows_scored"] >= 1
+    assert stats["postings_scored"] == 3 and stats["ties_beyond_k"] == 0
     f = json.dumps({"op": "eq", "key": "g", "value": 1})
     assert [h["id"] for h in s.search_sparse([5], [1.0], filter_json=f)[0]] == ["a"]
     assert [h["id"] for h in s.search_sparse([1], [1.0], allowed_ids=["a"])[0]] == ["a"]

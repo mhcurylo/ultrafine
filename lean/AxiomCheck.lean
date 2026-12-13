@@ -210,17 +210,6 @@ open Ultrafine Blur
 #print axioms metric_tie_class_complete
 #print axioms metric_winner_class_fits
 
--- Roadmap 12: sparse block-max pruning (`Guard/Sparse.lean`)
-#print axioms natMax_ge_left
-#print axioms natMax_ge_right
-#print axioms le_blockMax
-#print axioms sparseDot
-#print axioms PointwiseLe
-#print axioms block_bound_sound
-#print axioms window_prune_sound
-#print axioms window_complete
-#print axioms descending_prune_sound
-
 -- Roadmap 13: exact RRF order (`Guard/Rrf.lean`)
 #print axioms nat_lt_of_mul_lt_mul_right
 #print axioms nat_mul_right_comm
@@ -295,10 +284,6 @@ open Ultrafine Blur
 -- v0.4.0 `Guard/Vertical.lean` concrete boundary tests:
 #eval asymBlockDotShifted [2, -3, 5] [-128, 0, 127] 4 (-100) 3
 #eval exactDot (scaleVec 4 [2, -3, 5]) (reconstructAsym (-100) 3 (shiftVec 128 [-128, 0, 127]))
-
--- Roadmap 12 `Guard/Sparse.lean` concrete checks: block max, bound, prune.
-#eval blockMax [3, 9, 4]                               -- 9
-#eval (sparseDot [2, 5] [3, 0], sparseDot [2, 5] [9, 4]) -- (6, 38)
 
 -- Roadmap 14 `Wal/Calls.lean` concrete checks: whole calls only.
 #eval recoverWhole (encodeCalls [[1], [2, 3, 4], [5]]) []               -- [1, 2, 3, 4, 5]

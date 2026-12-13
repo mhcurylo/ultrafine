@@ -248,3 +248,10 @@ Closes D-036.
 **Decision:** Killed by its profile.
 **Why:** arXiv 100k at the bench's 0.1% filter (58 allowed docs, mmap store) takes 34.5 µs: 7.5 µs filter evaluation, about 10 µs engine call (8.4 µs at k=1), and about 15 µs building the hits (ids, doc_ids, payloads). Forcing exact INT16 over all 58 rows (k=58) takes 12.4 µs, more than the interval path at k=10. FAISS IDSelector's 7 µs returns ids only.
 **Revive if:** an engine profile at under 1% selectivity shows the INT8 pass at over 30% of query time.
+
+## D-041 IMPLEMENTED: Sparse search is term-at-a-time; block-max pruning removed (2026-12-13)
+Closes D-037. Amends D-025.
+**Decision:** `search_sparse` adds every posting of every query term into one accumulator per slot: `u32` when `Σ q_j·max_w_j` fits, `u64` otherwise. Each term keeps one `max_w`, which deletes never lower. The window tables, the window bound heap, the `windows_*` stats and `Guard/Sparse.lean` are gone. Slot reordering at `compact()` is dropped, because it only served block-max.
+**Why:** block-max scored 448 of 451 windows on fiqa and 41 of 41 on scifact, so it pruned nothing and added a per-window binary search per term. TAAT returns identical results on all 948 queries. p50 went from 1.42 to 0.324 ms on fiqa (Qdrant server 0.319, Edge 0.256) and from 0.122 to 0.042 ms on scifact (Edge 0.058).
+**Revive if:** a sparse corpus of 1M+ docs where TAAT's linear posting cost dominates. Then test block-max together with slot reordering.
+**Refs:** `rust/src/sparse.rs`, `bench/cache/v4_sparse_hybrid.json`.

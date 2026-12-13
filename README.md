@@ -118,7 +118,7 @@ Runnable as `cargo run --example readme_quickstart` in `rust/`.
 - Single node, single writer, local filesystems only (the writer lock is an advisory file lock).
 - Search is an exact scan: cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are already several times faster, and at 1M vectors 5–40× faster, at the price of approximate and non-deterministic results.
 - Exact means exact relative to the INT16 reference vectors, not to the original FP32 floats.
-- Sparse search is exact but not faster than other engines.
+- Sparse search reads every posting of every query term, so its cost grows linearly with the posting lists it touches.
 
 ## Repository
 

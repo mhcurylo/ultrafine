@@ -46,14 +46,13 @@ fn main() {
         t0.elapsed().as_secs_f64(),
         idx.nnz()
     );
-    let (mut lat, mut brute, mut scored, mut touched) = (vec![], vec![], 0usize, 0usize);
+    let (mut lat, mut brute, mut postings) = (vec![], vec![], 0usize);
     for _ in 0..50 {
         let q = sv(&mut s, qnnz);
         let t = Instant::now();
         let (r, st) = idx.search(&q, k, |_| true);
         lat.push(t.elapsed().as_secs_f64() * 1e3);
-        scored += st.windows_scored;
-        touched += st.windows_touched;
+        postings += st.postings_scored;
         let t = Instant::now();
         let mut all: Vec<(u64, usize)> = docs
             .iter()
@@ -73,9 +72,9 @@ fn main() {
     lat.sort_by(f64::total_cmp);
     brute.sort_by(f64::total_cmp);
     println!(
-        "n={n} doc_nnz={dnnz} q_nnz={qnnz} k={k}: median {:.3} ms (brute {:.1} ms), windows scored {:.1}% of touched",
+        "n={n} doc_nnz={dnnz} q_nnz={qnnz} k={k}: median {:.3} ms (brute {:.1} ms), {} postings/query",
         lat[25],
         brute[25],
-        100.0 * scored as f64 / touched as f64
+        postings / 50
     );
 }

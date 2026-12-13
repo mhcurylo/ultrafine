@@ -139,8 +139,6 @@ class SparseHit(TypedDict):
     payload: dict[str, object]
 
 class SparseStats(TypedDict):
-    windows_touched: int
-    windows_scored: int
     postings_scored: int
     ties_beyond_k: int
 
@@ -526,8 +524,7 @@ class VerifiedStore:
         max_results: int | None = None,
     ) -> tuple[list[SparseHit], SparseStats]:
         """Exact sparse top-k by integer dot product; only records scoring > 0 are returned,
-        ordered by (score desc, id asc). Equal to brute force (block-max pruning
-        is lossless). ``with_ties`` / ``max_results`` as in ``search``; the count of k-th-score
+        ordered by (score desc, id asc). Equal to brute force. ``with_ties`` / ``max_results`` as in ``search``; the count of k-th-score
         ties left out is ``stats["ties_beyond_k"]``."""
     def get_sparse(self, id: str) -> SparseRow | None:
         """The stored sparse part of a visible record, or ``None``."""
