@@ -669,7 +669,6 @@ mod tests {
         assert_eq!((e.n_slots(), e.nnz()), (0, 0));
         SparseIndex::default().write(&p).unwrap();
         assert_eq!(SparseIndex::read(&p, 0).unwrap().n_slots(), 0);
-        // Corruptions.
         let good = fs::read(&p).unwrap();
         for (i, bad) in [
             b"XXXX".to_vec(),

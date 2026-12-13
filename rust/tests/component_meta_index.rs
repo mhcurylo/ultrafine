@@ -558,7 +558,6 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
 
     assert_eq!(store.list_payload_indexes().len(), 7);
 
-    // Exercise ordered In / Nin / Any / All / Contains / type-mismatch edge paths
     let extra_filters = vec![
         FilterExpr::In {
             key: "weight".into(),
@@ -647,7 +646,6 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
         let _ = store.count(Some(ef)).unwrap();
     }
 
-    // Search + MMR + limited list + delete_by_filter with indexed fields active
     let f = FilterExpr::And {
         filters: vec![
             FilterExpr::Eq {
@@ -728,13 +726,11 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     store.close().unwrap();
     drop(store);
 
-    // Reload replays WAL updates & deletes into rebuilt metadata index
     store = VerifiedStore::load(&dir, true, true).unwrap();
     assert_eq!(store.list_payload_indexes().len(), 7);
     assert_eq!(store.count(None).unwrap(), pre_reload_all);
     assert_eq!(store.count(Some(&f)).unwrap(), pre_reload_cnt);
 
-    // Compact remaps RoaringBitmaps across new generation
     store.compact().unwrap();
     assert_eq!(store.count(Some(&f)).unwrap(), pre_reload_cnt);
     assert_eq!(store.info().tombstones, 0);
@@ -744,12 +740,10 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     assert!(!store.drop_payload_index("nested.tier").unwrap());
     assert_eq!(store.list_payload_indexes().len(), 6);
 
-    // Clear retains configured index schema
     store.clear().unwrap();
     assert_eq!(store.count(None).unwrap(), 0);
     assert_eq!(store.list_payload_indexes().len(), 6);
 
-    // Non-persisted store create/drop index path
     let mem = VerifiedStore::new("mem", Some(4), Metric::Cosine, None, false, false).unwrap();
     mem.upsert(vec![UpsertRecord {
         id: Some("m1".into()),
@@ -776,7 +770,6 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         VerifiedStore::open_or_create("obs", &live_dir, None, Metric::Cosine, true, true).unwrap(),
     );
 
-    // Empty-store stats & search telemetry
     let empty_stats = store.stats();
     assert_eq!(empty_stats.count, 0);
     assert_eq!(empty_stats.tombstone_ratio, 0.0);
@@ -810,16 +803,13 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         .create_payload_index("tag", FieldIndexType::Keyword)
         .unwrap();
 
-    // Non-object patch fails
     assert!(matches!(
         store.patch_payload("p_00", json!([1, 2])),
         Err(UltrafineError::InvalidParameter(_))
     ));
-    // Missing ID returns false
     assert!(!store
         .patch_payload("does_not_exist", json!({"a": 1}))
         .unwrap());
-    // Deep merge nested object while preserving sibling keys + overwrite non-object payload
     assert!(store
         .patch_payload(
             "p_00",
@@ -835,7 +825,6 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     assert_eq!(rec0.payload["nested"]["c"], true);
     assert_eq!(store.get("p_15").unwrap().payload["tag"], "converted");
 
-    // In-memory store patch_payload path too
     let mem = VerifiedStore::new("mem_patch", Some(4), Metric::Cosine, None, false, false).unwrap();
     mem.upsert(vec![UpsertRecord {
         id: Some("x".into()),
@@ -857,7 +846,6 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         1
     );
 
-    // Run queries and check stats() telemetry
     let q = &queries[0..384];
     let q64: Vec<f64> = q.iter().map(|&x| x as f64).collect();
     let _ = store.search(q, &SearchOptions::default()).unwrap();
@@ -886,7 +874,6 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         Err(UltrafineError::InvalidParameter(_))
     ));
 
-    // Hot snapshot concurrently while reader threads are actively searching
     thread::scope(|s| {
         for _ in 0..3 {
             let st_ref = Arc::clone(&store);
@@ -898,12 +885,10 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
             });
         }
         store.snapshot(&snap_dir).unwrap();
-        // Second snapshot overwrites previous snapshot gen cleanly
         store.snapshot(&snap_dir).unwrap();
     });
 
-    // Drop live store check? No — snapshot dir is independent and can be loaded immediately even
-    // while live store is open!
+    // The snapshot dir is independent: loadable while the live store is open.
     let snap_loaded = VerifiedStore::load(&snap_dir, true, false).unwrap();
     assert_eq!(snap_loaded.count(None).unwrap(), 16);
     assert_eq!(snap_loaded.get("p_00").unwrap().payload["nested"]["a"], 99);
@@ -913,7 +898,6 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     );
     snap_loaded.close().unwrap();
 
-    // Reload live store to confirm patched payload persisted through WAL
     Arc::try_unwrap(store).ok().unwrap().close().unwrap();
     let live_reloaded = VerifiedStore::load(&live_dir, true, false).unwrap();
     assert_eq!(

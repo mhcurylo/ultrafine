@@ -2621,7 +2621,7 @@ impl VerifiedStore {
                 owner_pid: std::process::id(),
             })
         } else {
-            // Legacy v0.2.0 root layout (upgrades to gen_000001 + manifest.json on next checkpoint)
+            // Legacy root layout (upgrades to gen_000001 + manifest.json on next checkpoint)
             if at_seq.is_some() {
                 return Err(UltrafineError::InvalidParameter(
                     "at_seq needs the manifest layout (open and checkpoint the store once)"

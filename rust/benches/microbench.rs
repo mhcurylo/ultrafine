@@ -549,7 +549,7 @@ mod wal_durability {
         torn_bytes.truncate(torn_bytes.len().saturating_sub(17));
         // A fresh file per sample. Rewriting one path truncates it to 0, and ext4's
         // `auto_da_alloc` then starts writeback on close, so the timed tail `set_len` waited
-        // on the disk (bimodal 0.3 / 9 ms on both CI arches; 7b f). A new file has no such
+        // on the disk (bimodal 0.3 / 9 ms on both CI arches). A new file has no such
         // writeback in flight, so this measures replay + truncate only.
         let mut n = 0u64;
         bencher

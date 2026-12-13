@@ -77,8 +77,7 @@ proptest! {
 
     #[test]
     fn prop_dot_i16_i16_and_le_bytes_parity(
-        // Draw exactly `len` values (same distribution as slicing a 400-long draw, ~5x fewer
-        // strategy draws: this test was a CI long pole under coverage).
+        // Draw exactly `len` values (same distribution as slicing a 400-long draw, ~5x fewer draws).
         (len, a_base, b_base) in vec_len_strategy().prop_flat_map(|len| (
             Just(len),
             proptest::collection::vec(extreme_i16_strategy(), len),
@@ -102,7 +101,7 @@ proptest! {
 
     #[test]
     fn prop_cauchy_schwarz_bound_sound(
-        // Exactly `n_docs * dim` / `dim` values (was a 16 x 385 draw, sliced: ~10x more draws).
+        // Exactly `n_docs * dim` / `dim` values.
         (dim, n_docs, mut docs, raw_q) in (dim_strategy(), 1usize..=16).prop_flat_map(|(dim, n)| (
             Just(dim),
             Just(n),
@@ -164,7 +163,6 @@ proptest! {
         let mut docs = vec![0i16; n_docs * dim];
         for i in 0..n_docs {
             if dup_mode == 1 {
-                // Force identical duplicate vectors across all docs (tie handling)
                 if i == 0 {
                     for x in &mut docs[..dim] {
                         *x = next_i16();
@@ -174,9 +172,7 @@ proptest! {
                     docs[i * dim..(i + 1) * dim].copy_from_slice(&first);
                 }
             } else if dup_mode == 2 {
-                // All-zeros docs
             } else if dup_mode == 3 && i > 0 && i % 3 == 0 {
-                // Frequent ties every 3rd vector
                 let prev = docs[(i - 1) * dim..i * dim].to_vec();
                 docs[i * dim..(i + 1) * dim].copy_from_slice(&prev);
             } else {
@@ -189,7 +185,6 @@ proptest! {
 
         let idx = VerifiedIndex::from_i16_in_memory(dim, docs.clone()).unwrap();
 
-        // Unfiltered check
         let gt_all = idx.exact_brute_force_i16(&q, k).unwrap();
         let res_all = idx.search_i16(&q, k, parallel).unwrap();
         let eff_k = k.min(n_docs);
@@ -217,7 +212,6 @@ proptest! {
         prop_assert_eq!(&res_all.indices, &gt_ids);
         prop_assert_eq!(&res_all.raw_scores_i64, &gt_scores);
 
-        // Filtered check (including empty allowed_ids)
         let allowed_ids: Vec<usize> = match filter_mode {
             0 => Vec::new(),
             1 => vec![0],
@@ -300,7 +294,7 @@ proptest! {
             )
             .unwrap();
 
-        // Exact oracle. Cosine: the INT16 dot of unit-quantized rows. Dot / L2 (17.2): the
+        // Exact oracle. Cosine: the INT16 dot of unit-quantized rows. Dot / L2: the
         // engine's exact integer key over the stored codes and Q20.20 norms,
         // `N_d D` and `2 N_q N_d D - N_d^2 U_d` (an f64 distance would flip near-ties).
         let ints_of = |s: &VerifiedStore| -> Vec<(String, Vec<i16>, u64)> {
@@ -344,7 +338,7 @@ proptest! {
                 (id, key)
             })
             .collect();
-        // Store tie order (16c): equal keys by id ("d10" < "d2"), not by slot.
+        // Store tie order: equal keys by id ("d10" < "d2"), not by slot.
         gt.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let eff_k = k.min(n_docs);
         gt.truncate(eff_k);
@@ -397,7 +391,6 @@ proptest! {
         prop_assert_eq!(&orig.cert, &r_mmap.cert);
         prop_assert_eq!(&orig.cert, &r_mem.cert);
 
-        // Also verify filtered + rescore_exact_i16 round-trip
         let allowed: Vec<usize> = (0..n_docs).step_by(2).collect();
         let orig_f = idx.search_filtered_i16(&q, &allowed, k, false).unwrap();
         let mmap_f = loaded_mmap

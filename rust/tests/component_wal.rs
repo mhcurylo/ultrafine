@@ -51,7 +51,6 @@ fn component_lock_contention_and_release() {
     }])
     .unwrap();
 
-    // Second concurrent opener must fail immediately with StoreLocked
     let err = match VerifiedStore::load(&dir, false, true) {
         Ok(_) => panic!("expected StoreLocked error"),
         Err(e) => e,
@@ -59,7 +58,6 @@ fn component_lock_contention_and_release() {
     assert!(matches!(err, StoreError::StoreLocked { .. }));
     assert!(err.to_string().contains("already locked"));
 
-    // Close deterministically releases lock so a second handle opens cleanly
     s1.close().unwrap();
     drop(s1);
 
@@ -75,7 +73,6 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("wal_ckpt_store");
 
-    // 1. Auto-checkpoint by wal_max_ops=3 and Batched fsync policy
     let cfg = StoreConfig::default()
         .with_fsync_policy(FsyncPolicy::Batched {
             max_ops: 2,
@@ -114,13 +111,12 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     assert!(dir.join("gen_000002").exists());
     assert!(dir.join("wal_000002.bin").exists());
 
-    // Add payload-only update, clear, and FsyncPolicy::None write
     assert!(store.update("d0", None, Some(json!({"i": 99}))).unwrap());
     store.flush().unwrap();
     store.close().unwrap();
     drop(store);
 
-    // 2. Simulate crash mid-checkpoint: orphaned manifest.json.tmp, gen_000003/, wal_000003.bin
+    // Simulate crash mid-checkpoint: orphaned manifest.json.tmp, gen_000003/, wal_000003.bin
     fs::write(dir.join("manifest.json.tmp"), b"{partial").unwrap();
     fs::write(dir.join(".manifest.json.tmp.999.0"), b"{partial").unwrap();
     fs::create_dir_all(dir.join("gen_000003")).unwrap();
@@ -141,7 +137,6 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     assert!(!dir.join("gen_000003").exists());
     assert!(!dir.join("wal_000003.bin").exists());
 
-    // Upsert f64 vector -> triggers byte-threshold checkpoint to gen 3
     reloaded
         .upsert_f64(vec![UpsertRecordF64 {
             id: Some("d4".into()),
@@ -154,13 +149,11 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     assert_eq!(reloaded.gen_id(), 3);
     assert_eq!(reloaded.len(), 5);
 
-    // Search still works cleanly across reloaded mmap
     let res = reloaded
         .search(&queries[..384], &SearchOptions::default())
         .unwrap();
     assert_eq!(res.hits.len(), 5);
 
-    // Clear + upsert + save to an external snapshot directory (different from persist_dir)
     reloaded.clear().unwrap();
     reloaded
         .upsert(vec![UpsertRecord {
@@ -190,7 +183,7 @@ fn component_legacy_v020_auto_upgrade_and_store_manager() {
     let legacy_dir = tmp.path().join("col_legacy");
     fs::create_dir_all(&legacy_dir).unwrap();
 
-    // Synthesize a legacy v0.2.0 root directory (store_state.json + index.ufv + exact_i16.bin, no manifest.json)
+    // Synthesize a legacy root directory (store_state.json + index.ufv + exact_i16.bin, no manifest.json)
     let idx =
         VerifiedIndex::from_f32_mmap(384, &docs[..4 * 384], &legacy_dir.join("exact_i16.bin"))
             .unwrap();
@@ -212,7 +205,6 @@ fn component_legacy_v020_auto_upgrade_and_store_manager() {
     )
     .unwrap();
 
-    // StoreManager discovers legacy collection and upgrades on first mutation
     let mgr = StoreManager::open(Some(tmp.path().to_path_buf()), true, true).unwrap();
     assert_eq!(mgr.list_collections(), vec!["col_legacy"]);
     let col = mgr.get_collection("col_legacy").unwrap();
@@ -346,7 +338,6 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
         .unwrap();
     assert_eq!(hits.hits.len(), 2);
 
-    // Clear + reload verifies WalOp::Clear replay
     replayed.clear().unwrap();
     replayed.close().unwrap();
     drop(replayed);
@@ -360,11 +351,9 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
 fn component_wal_and_manifest_corruption_error_paths() {
     let tmp = TempDir::new().unwrap();
 
-    // FsyncPolicy::from_str_name error cases
     assert!(FsyncPolicy::from_str_name("batched", 0, None).is_err());
     assert!(FsyncPolicy::from_str_name("unknown", 1, None).is_err());
 
-    // Load on nonexistent dir and empty dir (no manifest.json or store_state.json) -> Io(NotFound)
     assert!(matches!(
         VerifiedStore::load(tmp.path().join("does_not_exist"), false, false),
         Err(StoreError::Io(_))
@@ -419,7 +408,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
 
     let wal_bytes = fs::read(base_dir.join("wal_000001.bin")).unwrap();
 
-    // 1. Missing WAL file -> CorruptWal
+    // Missing WAL file -> CorruptWal
     let missing_wal = tmp.path().join("missing_wal");
     copy_dir(&base_dir, &missing_wal);
     fs::remove_file(missing_wal.join("wal_000001.bin")).unwrap();
@@ -428,7 +417,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 2. Bad header magic / gen_id mismatch -> CorruptWal
+    // Bad header magic / gen_id mismatch -> CorruptWal
     let bad_hdr = tmp.path().join("bad_hdr");
     copy_dir(&base_dir, &bad_hdr);
     let mut bytes_hdr = wal_bytes.clone();
@@ -439,7 +428,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 3. Truncated mid-header (valid prefix vs invalid prefix)
+    // Truncated mid-header (valid prefix vs invalid prefix)
     let trunc_hdr_ok = tmp.path().join("trunc_hdr_ok");
     copy_dir(&base_dir, &trunc_hdr_ok);
     fs::write(trunc_hdr_ok.join("wal_000001.bin"), &wal_bytes[..7]).unwrap();
@@ -455,7 +444,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 4. Non-tail CRC32 mismatch -> CorruptWal (whereas tail CRC mismatch truncates cleanly)
+    // Non-tail CRC32 mismatch -> CorruptWal (whereas tail CRC mismatch truncates cleanly)
     let non_tail_crc = tmp.path().join("non_tail_crc");
     copy_dir(&base_dir, &non_tail_crc);
     let mut bytes_mid = wal_bytes.clone();
@@ -500,7 +489,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     assert_eq!(s_tm.len(), 2);
     s_tm.close().unwrap();
 
-    // 5. Corrupt body_len (< 9) -> CorruptWal
+    // Corrupt body_len (< 9) -> CorruptWal
     let bad_blen = tmp.path().join("bad_blen");
     copy_dir(&base_dir, &bad_blen);
     let mut bytes_blen = wal_bytes[..WAL_HEADER_LEN].to_vec();
@@ -512,7 +501,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 6. Craft frame with valid CRC but invalid seq (seq == 0 <= base_last_seq), unknown op_tag, and bad JSON
+    // Craft frame with valid CRC but invalid seq (seq == 0 <= base_last_seq), unknown op_tag, and bad JSON
     let craft_dir = tmp.path().join("craft");
     copy_dir(&base_dir, &craft_dir);
     let mut bad_seq_frame = Vec::new();
@@ -583,7 +572,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         v
     };
 
-    // 6a. Truncated Op payload (OP_DELETE with u32 len=10 but 0 bytes)
+    // Truncated Op payload (OP_DELETE with u32 len=10 but 0 bytes)
     fs::write(
         craft_dir.join("wal_000001.bin"),
         craft_wal(2, 1, &10u32.to_le_bytes()),
@@ -594,7 +583,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 6b. Invalid UTF-8 in OP_DELETE id
+    // Invalid UTF-8 in OP_DELETE id
     fs::write(
         craft_dir.join("wal_000001.bin"),
         craft_wal(2, 1, &len_bytes(&[0xFF, 0xFE])),
@@ -605,7 +594,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 6c. OP_UPSERT invalid doc_id flag (2)
+    // OP_UPSERT invalid doc_id flag (2)
     let mut p_doc_flag = len_bytes(b"id1");
     p_doc_flag.push(2);
     fs::write(
@@ -618,7 +607,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 6d. OP_UPSERT unknown vec_kind (9)
+    // OP_UPSERT unknown vec_kind (9)
     let mut p_vec_kind = len_bytes(b"id1");
     p_vec_kind.push(0); // doc_id = None
     p_vec_kind.push(9); // bad vec_kind
@@ -633,7 +622,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 6e. OP_UPSERT with invalid payload JSON -> apply_wal_op CorruptWal on VerifiedStore::load
+    // OP_UPSERT with invalid payload JSON -> apply_wal_op CorruptWal on VerifiedStore::load
     let bad_json_dir = tmp.path().join("bad_wal_json");
     copy_dir(&base_dir, &bad_json_dir);
     let mut p_bad_json = len_bytes(b"id1");
@@ -652,7 +641,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 6f. OP_UPDATE_PAYLOAD with invalid JSON -> apply_wal_op CorruptWal on VerifiedStore::load
+    // OP_UPDATE_PAYLOAD with invalid JSON -> apply_wal_op CorruptWal on VerifiedStore::load
     let mut p_upd_bad = len_bytes(b"a");
     p_upd_bad.extend_from_slice(&len_bytes(b"{bad_json"));
     fs::write(
@@ -665,7 +654,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 6g. OP_UPSERT with wrong dim after checkpoint (store dim=4, WAL upsert dim=2) -> CorruptWal
+    // OP_UPSERT with wrong dim after checkpoint (store dim=4, WAL upsert dim=2) -> CorruptWal
     let ckpt_dir = tmp.path().join("ckpt_dim_mismatch");
     let cs = VerifiedStore::open_or_create("dm", &ckpt_dir, Some(4), Metric::Cosine, true, false)
         .unwrap();
@@ -703,7 +692,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // 6h. Valid WAL Delete and UpdatePayload targeting missing IDs during replay (idempotent no-ops)
+    // Valid WAL Delete and UpdatePayload targeting missing IDs during replay (idempotent no-ops)
     let noop_dir = tmp.path().join("wal_noop_replay");
     let ns = VerifiedStore::open_or_create("noop", &noop_dir, Some(4), Metric::Cosine, true, false)
         .unwrap();
@@ -730,7 +719,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let reloaded_noop = VerifiedStore::load(&noop_dir, false, false).unwrap();
     assert!(reloaded_noop.is_empty());
 
-    // 7. Corrupt manifest.json variants
+    // Corrupt manifest.json variants
     let bad_manifest = tmp.path().join("bad_manifest");
     copy_dir(&base_dir, &bad_manifest);
     fs::write(bad_manifest.join("manifest.json"), b"{bad").unwrap();

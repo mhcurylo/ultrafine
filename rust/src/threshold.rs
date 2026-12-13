@@ -285,7 +285,6 @@ mod tests {
         let (h1, l1) = mul_wide(l, Q);
         let rhs = (h1 + h * Q, l1);
         assert!(mul_wide(lo, m2) <= rhs && mul_wide(lo + 1, m2) > rhs);
-        // Edges.
         assert!(l2_score_at_least(u128::MAX, 0.0) && l2_score_at_least(u128::MAX, -1.0));
         assert!(l2_score_at_least(u128::MAX, 1e-10)); // k >= 83 short-circuit
         assert!(l2_score_at_least(0, 1.0) && !l2_score_at_least(1, 1.0));

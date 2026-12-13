@@ -307,7 +307,7 @@ fn verify_missing_wal_bad_payload_header_and_legacy_layout() {
     assert_eq!(status_of(&rep, "payloads.bin"), CheckStatus::Corrupt);
     assert_eq!(rep.payload_frames_checked, 0);
 
-    // Legacy v0.2.0 root layout: inline payloads, no manifest, no WAL; index slot mismatch.
+    // Legacy root layout: inline payloads, no manifest, no WAL; index slot mismatch.
     let legacy = TempDir::new().unwrap();
     for f in ["index.ufv", "exact_i16.bin"] {
         fs::copy(gen.join(f), legacy.path().join(f)).unwrap();

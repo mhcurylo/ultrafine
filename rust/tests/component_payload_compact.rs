@@ -37,7 +37,7 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("disk_payload_store");
 
-    // 1. In-memory store is memory-backed; persisted store is disk-backed after checkpoint
+    // In-memory store is memory-backed; persisted store is disk-backed after checkpoint
     let mem_only =
         VerifiedStore::new("mem", Some(384), Metric::Cosine, None, false, false).unwrap();
     assert!(!mem_only.is_payload_disk_backed());
@@ -70,7 +70,7 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     assert!(!state_text.contains("ultrafine certified exact vector search payload chunk"));
     assert!(state_text.contains("payload_spans"));
 
-    // 2. Mutate on top of DiskBacked (delta payload update, new upsert, overwrite, delete) then checkpoint gen 2
+    // Mutate on top of DiskBacked (delta payload update, new upsert, overwrite, delete) then checkpoint gen 2
     assert!(store
         .update(
             "doc_00",
@@ -92,7 +92,6 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
         2
     );
 
-    // Search + MMR + try_get + get_many + list work across DiskBacked base + delta
     assert_eq!(
         store.try_get("doc_00").unwrap().unwrap().payload["text"],
         "patched_00"
@@ -183,7 +182,7 @@ fn component_payload_corruption_failures_caught() {
     let pbin = base.join(format!("{gen_name}/payloads.bin"));
     let orig_bytes = fs::read(&pbin).unwrap();
 
-    // 1. Corrupt payload byte -> CRC32 mismatch caught on try_get and search
+    // Corrupt payload byte -> CRC32 mismatch caught on try_get and search
     let crc_dir = tmp.path().join("crc_bad");
     copy_dir_all(&base, &crc_dir);
     let mut bad_crc = orig_bytes.clone();
@@ -200,7 +199,7 @@ fn component_payload_corruption_failures_caught() {
     ));
     s_crc.close().unwrap();
 
-    // 2. Truncated header / bad magic / bad version / out-of-bounds span / length mismatch
+    // Truncated header / bad magic / bad version / out-of-bounds span / length mismatch
     for bad_hdr in [
         &orig_bytes[..4][..],
         b"BAD1\x01\x00\x00\x00",
@@ -228,7 +227,6 @@ fn component_payload_corruption_failures_caught() {
         Err(StoreError::CorruptIndex(_))
     ));
 
-    // Span len mismatch with stored frame u32 len
     let len_mis = tmp.path().join("len_mis");
     copy_dir_all(&base, &len_mis);
     let mut bad_len = orig_bytes.clone();
@@ -241,7 +239,7 @@ fn component_payload_corruption_failures_caught() {
     ));
     s_lm.close().unwrap();
 
-    // 3. Valid CRC32 frame containing invalid JSON bytes -> CorruptIndex on try_get
+    // Valid CRC32 frame containing invalid JSON bytes -> CorruptIndex on try_get
     let json_dir = tmp.path().join("bad_json_frame");
     copy_dir_all(&base, &json_dir);
     let mut crafted = Vec::new();
@@ -271,7 +269,7 @@ fn component_payload_corruption_failures_caught() {
     ));
     s_badj.close().unwrap();
 
-    // 4. store_state.json payload_spans length mismatch -> CorruptIndex
+    // store_state.json payload_spans length mismatch -> CorruptIndex
     let span_mis = tmp.path().join("span_mis");
     copy_dir_all(&base, &span_mis);
     spans_file["payload_spans"] = json!([]);
@@ -285,7 +283,7 @@ fn component_payload_corruption_failures_caught() {
         Err(StoreError::CorruptIndex(_))
     ));
 
-    // 5. PayloadStore::open_disk with None span in live slot -> writes null cleanly on write_generation
+    // PayloadStore::open_disk with None span in live slot -> writes null cleanly on write_generation
     let mut ps = PayloadStore::open_disk(&pbin, vec![None]).unwrap();
     assert_eq!(ps.read_value(0).unwrap(), Value::Null);
     let out_p = tmp.path().join("null_out.bin");
@@ -302,7 +300,6 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
     let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
     let tmp = TempDir::new().unwrap();
 
-    // 1. Invalid auto_compact_tombstone_ratio rejected
     for bad in [0.0, -0.2, 1.01, f64::NAN, f64::INFINITY] {
         let cfg = StoreConfig::default().with_auto_compact(bad);
         assert!(matches!(
@@ -311,7 +308,6 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
         ));
     }
 
-    // 2. Streaming compaction across mmap=true, mmap=false persisted, and pure in-memory stores
     for &(use_mmap, persist) in &[(true, true), (false, true), (false, false)] {
         let dir = tmp.path().join(format!("compact_{use_mmap}_{persist}"));
         let persist_dir = persist.then_some(dir.clone());
@@ -332,7 +328,6 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
             })
             .collect();
         store.upsert(recs).unwrap();
-        // Overwrite 5 records and delete 10 records to create tombstones + MmapPlusDelta
         for i in 10..15 {
             store
                 .upsert(vec![UpsertRecord {
@@ -393,7 +388,6 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
         }
     }
 
-    // 3. Auto-compaction trigger when tombstone ratio >= 0.25
     let auto_dir = tmp.path().join("auto_compact");
     let cfg = StoreConfig::default()
         .with_fsync_policy(FsyncPolicy::None)
@@ -451,7 +445,6 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
     store.upsert(recs).unwrap();
     store.checkpoint().unwrap();
 
-    // allowed_ids with duplicates, missing IDs, + allowed_doc_ids + FilterExpr
     let res1 = store
         .search(
             &queries[..384],
@@ -477,7 +470,6 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
     let ids1: HashSet<&str> = res1.hits.iter().map(|h| h.id.as_str()).collect();
     assert_eq!(ids1, HashSet::from(["s_00", "s_02", "s_04"]));
 
-    // allowed_doc_ids only + FilterExpr
     let res2 = store
         .search(
             &queries[..384],
@@ -495,7 +487,6 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
     let ids2: HashSet<&str> = res2.hits.iter().map(|h| h.id.as_str()).collect();
     assert_eq!(ids2, HashSet::from(["s_05", "s_09", "s_13"]));
 
-    // allowed_doc_ids without FilterExpr
     let res3 = store
         .search(
             &queries[..384],
@@ -539,7 +530,6 @@ proptest! {
             .collect();
         store.upsert(recs).unwrap();
         store.checkpoint().unwrap();
-        // Add delta mutations on top of DiskBacked base
         store.delete(&["id_01".into(), "id_07".into()]).unwrap();
         store.update("id_02", None, Some(json!({"bucket": 0, "i": 2}))).unwrap();
 

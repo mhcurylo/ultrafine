@@ -59,7 +59,6 @@ fn component_filter_all_14_ops_on_scifact_mini() {
             .collect()
     };
 
-    // 1. Eq & Ne (including missing-key rule: doc_02 has missing "tags")
     let eq_alpha = list_ids(FilterExpr::Eq {
         key: "tenant".into(),
         value: json!("alpha"),
@@ -86,7 +85,6 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     });
     assert_eq!(eq_num, vec!["doc_05"]);
 
-    // 2. Gt, Gte, Lt, Lte
     assert_eq!(
         list_ids(FilterExpr::Gt {
             key: "score_rank".into(),
@@ -120,7 +118,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
         4
     );
 
-    // 3. In & Nin (missing key returns false for In, true for Nin)
+    // In & Nin (missing key returns false for In, true for Nin)
     let in_res = list_ids(FilterExpr::In {
         key: "tenant".into(),
         values: vec![json!("alpha"), json!("gamma")],
@@ -133,7 +131,6 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     assert!(nin_res.contains(&"doc_02".to_string()));
     assert!(nin_res.contains(&"doc_00".to_string()));
 
-    // 4. Contains & IContains (substring & array)
     let contains_arr = list_ids(FilterExpr::Contains {
         key: "tags".into(),
         value: json!("clinical"),
@@ -149,7 +146,6 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     });
     assert!(icontains_title.len() >= contains_title.len());
 
-    // 5. Any & All
     let any_res = list_ids(FilterExpr::Any {
         key: "tags".into(),
         values: vec![json!("genetics"), json!("verified")],
@@ -162,7 +158,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     assert!(!all_res.is_empty());
     assert!(all_res.len() <= any_res.len());
 
-    // 6. IsEmpty (doc_00 has []/"", doc_01 has null, doc_02 is missing)
+    // IsEmpty (doc_00 has []/"", doc_01 has null, doc_02 is missing)
     let empty_note = list_ids(FilterExpr::IsEmpty {
         key: "optional_note".into(),
     });
@@ -170,7 +166,6 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     let empty_tags = list_ids(FilterExpr::IsEmpty { key: "tags".into() });
     assert_eq!(empty_tags, vec!["doc_00", "doc_01", "doc_02"]);
 
-    // 7. Wildcard
     assert_eq!(
         list_ids(FilterExpr::Wildcard {
             key: "optional_note".into()
@@ -179,7 +174,6 @@ fn component_filter_all_14_ops_on_scifact_mini() {
         64
     );
 
-    // 8. And / Or / Not + empty-match search against VerifiedStore
     let combined = FilterExpr::And {
         filters: vec![
             FilterExpr::Or {
@@ -219,7 +213,6 @@ fn component_filter_all_14_ops_on_scifact_mini() {
         assert!(h.payload["score_rank"].as_i64().unwrap() >= 30);
     }
 
-    // Empty match filter
     let none_res = store
         .search(
             &queries_vec[..384],
@@ -347,7 +340,6 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         value: json!("2024-02-29")
     }
     .matches(&payload));
-    // Array equality, missing nested path, u64 numbers, and malformed ISO string variants
     assert!(FilterExpr::Eq {
         key: "arr".into(),
         value: json!([1, 2, "Hi"])
@@ -423,8 +415,6 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         Err(UltrafineError::FilterError(_))
     ));
 
-    // Additional edge cases: IsEmpty on non-empty bool, In on missing key, naive datetime,
-    // malformed HMS, out-of-range tz, 30-day month, and non-leap February.
     let extra = json!({
         "flag": false,
         "naive": "2024-04-15T12:30:00",

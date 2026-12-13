@@ -27,20 +27,17 @@ fn component_store_crud_strict_update_and_compact() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("store_mmap");
 
-    // Open with auto_persist + mmap + lazy dim inference
     let store =
         VerifiedStore::open_or_create("docs", &dir, None, Metric::Cosine, true, true).unwrap();
     assert!(store.is_empty());
     assert_eq!(store.dim(), None);
     assert_eq!(store.metric(), Metric::Cosine);
 
-    // Search on empty store returns empty cleanly
     let empty_hit = store
         .search(&[1.0, 0.0, 0.0, 0.0], &SearchOptions::default())
         .unwrap();
     assert!(empty_hit.hits.is_empty());
 
-    // Upsert 4 records (auto-UUID on one, explicit IDs on others, shared doc_id)
     let ids = store
         .upsert(vec![
             UpsertRecord {
@@ -70,7 +67,6 @@ fn component_store_crud_strict_update_and_compact() {
     assert_eq!(store.len(), 3);
     assert_eq!(store.dim(), Some(6));
 
-    // Idempotent upsert overwrite on "a"
     store
         .upsert(vec![UpsertRecord {
             id: Some("a".into()),
@@ -83,7 +79,6 @@ fn component_store_crud_strict_update_and_compact() {
     assert_eq!(store.len(), 3);
     assert_eq!(store.get("a").unwrap().payload["text"], "alpha-updated");
 
-    // Strict update -> true on existing (payload only, then vector+payload), false on missing
     assert!(store
         .update("b", None, Some(json!({"text": "beta-2", "k": 2})))
         .unwrap());
@@ -93,13 +88,11 @@ fn component_store_crud_strict_update_and_compact() {
     assert!(!store.update("missing_id", None, Some(json!({}))).unwrap());
     assert!(store.get("missing_id").is_none());
 
-    // Get many & list
     let many = store.get_many(&["a".into(), "missing".into(), "b".into()]);
     assert_eq!(many.len(), 2);
     assert_eq!(store.list(None, Some(2)).len(), 2);
     assert_eq!(store.list(None, Some(0)).len(), 0);
 
-    // Dedup by doc_id
     let dedup_res = store
         .search(
             &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
@@ -112,7 +105,6 @@ fn component_store_crud_strict_update_and_compact() {
         .unwrap();
     assert_eq!(dedup_res.hits.len(), 2);
 
-    // Compact reclaims tombstones & MmapPlusDelta, then reload from disk
     assert!(store.info().tombstones > 0);
     store.compact().unwrap();
     assert_eq!(store.info().tombstones, 0);
@@ -124,7 +116,6 @@ fn component_store_crud_strict_update_and_compact() {
     assert_eq!(reloaded.len(), 3);
     assert_eq!(reloaded.get("a").unwrap().payload["text"], "alpha-updated");
 
-    // Delete by doc_id, delete by filter, delete missing (silent), strict update on deleted -> false
     assert_eq!(reloaded.delete_by_doc_id("parent_1").unwrap(), 2);
     assert!(!reloaded.update("a", None, Some(json!({"x": 1}))).unwrap());
     assert_eq!(reloaded.delete(&["nonexistent".into()]).unwrap(), 0);
@@ -139,7 +130,6 @@ fn component_store_crud_strict_update_and_compact() {
     );
     assert!(reloaded.is_empty());
 
-    // Clear on store with vectors
     reloaded
         .upsert(vec![UpsertRecord {
             id: Some("x".into()),
@@ -214,7 +204,6 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
             assert!(res.hits[0].raw_score < res.hits[1].raw_score);
         }
 
-        // Threshold filtering
         let thresh = (res.hits[0].score + res.hits[2].score) * 0.5;
         let thr_res = store
             .search(
@@ -230,7 +219,6 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         assert!(thr_res.hits.iter().all(|h| h.score >= thresh));
     }
 
-    // f64 upsert + search + search_batch + search_mmr + allowed_ids/allowed_doc_ids + errors
     let f64_store = VerifiedStore::new("f64", None, Metric::Cosine, None, false, false).unwrap();
     f64_store
         .upsert_f64(vec![
@@ -467,7 +455,6 @@ fn component_store_manager_and_concurrent_rw_stress() {
     .unwrap();
     assert_eq!(col.len(), 20);
 
-    // Concurrent RwLock reads + writes
     let shared: Arc<VerifiedStore> = col;
     std::thread::scope(|s| {
         for t in 0..4 {
@@ -501,7 +488,6 @@ fn component_store_manager_and_concurrent_rw_stress() {
         }
     });
 
-    // Reopen manager from disk & test reset/delete
     drop(shared);
     drop(mgr);
     let mgr2 = StoreManager::open(Some(tmp.path().to_path_buf()), false, true).unwrap();
@@ -517,8 +503,6 @@ fn component_store_manager_and_concurrent_rw_stress() {
         Err(UltrafineError::CollectionError(_))
     ));
 
-    // Additional coverage: StoreManager edge cases (idempotent create, stray dir ignored,
-    // delete missing, in-memory manager, delete already-removed dir)
     let _ = std::fs::create_dir_all(tmp.path().join("stray_not_a_store"));
     drop(reset_col);
     drop(mgr2);
@@ -550,8 +534,6 @@ fn component_store_manager_and_concurrent_rw_stress() {
 
 #[test]
 fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
-    // 1. auto_persist=true & use_mmap=true with persist_dir=None, plus clear on dim=None,
-    //    update(None, None), and partial doc_id delete.
     let s = VerifiedStore::new("mem_flags", None, Metric::Cosine, None, true, true).unwrap();
     s.clear().unwrap();
     s.compact().unwrap();
@@ -585,9 +567,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         .search_f64(&[0.0, 0.0, 0.0, 0.0], &SearchOptions::default())
         .unwrap();
     assert_eq!(zres.hits.len(), 3);
-    // Delete only one of two records sharing doc_id="shared"
     assert_eq!(s.delete(&["z0".into()]).unwrap(), 1);
-    // allowed_doc_ids skips record with doc_id=None ("no_doc")
     let doc_filtered = s
         .search(
             &[1.0, 0.0, 0.0, 0.0],
@@ -599,7 +579,6 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         .unwrap();
     assert_eq!(doc_filtered.hits.len(), 1);
     assert_eq!(doc_filtered.hits[0].id, "u1");
-    // MMR with k=0 & empty filter match
     let mmr0 = s
         .search_mmr(
             &[1.0, 0.0, 0.0, 0.0],
@@ -614,7 +593,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
     assert!(mmr0.hits.is_empty());
     s.compact().unwrap();
 
-    // 2. dedup_by_doc_id retry loop (target_fetch starts at 4*k = 8, doubles to 12)
+    // dedup_by_doc_id retry loop (target_fetch starts at 4*k = 8, doubles to 12)
     let dedup_store =
         VerifiedStore::new("dedup", Some(4), Metric::Cosine, None, false, false).unwrap();
     let mut batch = Vec::new();
@@ -649,7 +628,6 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
     assert_eq!(d_res.hits[0].doc_id.as_deref(), Some("p1"));
     assert_eq!(d_res.hits[1].doc_id.as_deref(), Some("p2"));
 
-    // 3. Dot & L2 near-tie boundary rescore
     for metric in [Metric::Dot, Metric::L2] {
         let mstore = VerifiedStore::new("tie", Some(32), metric, None, false, false).unwrap();
         let recs: Vec<UpsertRecord> = (0..16)
@@ -679,7 +657,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         assert_eq!(r_ord.hits.len(), 4);
     }
 
-    // 4. Parallel Dot & L2 path (>= 8192 candidates) parity with sequential
+    // Parallel Dot & L2 path (>= 8192 candidates) parity with sequential
     for metric in [Metric::Dot, Metric::L2] {
         let pstore = VerifiedStore::new("par", Some(32), metric, None, false, false).unwrap();
         let recs: Vec<UpsertRecord> = (0..8200)

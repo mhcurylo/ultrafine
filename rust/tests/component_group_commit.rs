@@ -142,7 +142,7 @@ fn torn_multi_record_call_is_dropped_whole() {
 
     let wal = tmp.path().join(wal_file_name(gen));
     let bytes = fs::read(&wal).unwrap();
-    fs::write(&wal, &bytes[..bytes.len() - 3]).unwrap(); // tear c's frame
+    fs::write(&wal, &bytes[..bytes.len() - 3]).unwrap();
     let re = open(tmp.path(), StoreConfig::default());
     assert_eq!(
         ids(&re),
@@ -362,7 +362,7 @@ fn open_syncs_a_replayed_tail() {
     s.upsert(vec![rec("y", 1)]).unwrap();
     let crashed_tmp = TempDir::new().unwrap();
     let crashed = crashed_tmp.path().to_path_buf();
-    copy_dir(tmp.path(), &crashed); // as if the process died here
+    copy_dir(tmp.path(), &crashed);
     inject_sync_failure(Some(0));
     let err = VerifiedStore::open_or_create_with_config(
         "g",

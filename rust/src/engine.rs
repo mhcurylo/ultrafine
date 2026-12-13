@@ -2505,7 +2505,6 @@ impl VerifiedIndex {
         n_q: u64,
         tie: &T,
     ) -> SearchResult {
-        // Records the time since the previous mark into one `PassTimings` field.
         let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
             if let Some((t, last)) = timing.as_mut() {
                 let now = Instant::now();
@@ -2568,7 +2567,6 @@ impl VerifiedIndex {
         parallel: bool,
         map: &M,
     ) -> StreamingPartition {
-        // Map and push one scored slice (positions `pos ..`; docs via `allowed_ids`).
         let push_slice = |acc: &mut StreamingTopK, pos: usize, buf: &[(i64, u64)]| match allowed_ids
         {
             None => map.push_range(acc, pos, |j| pos + j, buf),

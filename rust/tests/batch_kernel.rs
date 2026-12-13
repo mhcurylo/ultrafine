@@ -205,7 +205,6 @@ fn batch_kernel_throughput_kill_test() {
             }
         }
         let s = t0.elapsed().as_secs_f64() / (reps * qs.len()) as f64;
-        // Multi-thread: tiles split across rayon workers (the engine's chunked scan pattern).
         let par = |bq: usize| {
             use rayon::prelude::*;
             let chunk_tiles = 256usize;

@@ -186,7 +186,6 @@ fn md(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 #[test]
 fn metadata_roundtrip_and_interleaved_with_wal_ops() {
-    // set -> reload
     let tmp = TempDir::new().unwrap();
     let store = open(tmp.path(), true, StoreConfig::default());
     assert!(store.metadata().is_empty());
@@ -212,7 +211,6 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
     assert_eq!(r.metadata(), md(&[("k", "v")]));
     drop(r);
 
-    // upsert -> set -> upsert -> drop index -> reload, with metadata replaced wholesale
     let tmp = TempDir::new().unwrap();
     let store = open(tmp.path(), true, StoreConfig::default());
     store

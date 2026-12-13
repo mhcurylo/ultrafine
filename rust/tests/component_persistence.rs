@@ -241,49 +241,49 @@ fn component_hostile_corrupt_files_rejected() {
         assert!(res.is_err(), "corrupt case '{name}' unexpectedly succeeded");
     };
 
-    // 1. Truncated header
+    // Truncated header
     try_corrupt("trunc_hdr", &orig_ufv[..16], Some(&orig_exact));
-    // 2. Truncated UFV3 header (41 bytes)
+    // Truncated UFV3 header (41 bytes)
     try_corrupt("trunc_ufv3_hdr", &orig_ufv[..41], Some(&orig_exact));
-    // 3. Bad magic
+    // Bad magic
     let mut bad_magic = orig_ufv.clone();
     bad_magic[0] = b'X';
     try_corrupt("bad_magic", &bad_magic, Some(&orig_exact));
-    // 4. Bad UFV3 version
+    // Bad UFV3 version
     let mut bad_ver = orig_ufv.clone();
     bad_ver[8..12].copy_from_slice(&99u32.to_le_bytes());
     try_corrupt("bad_ver", &bad_ver, Some(&orig_exact));
-    // 5. Invalid logical_dim == 0
+    // Invalid logical_dim == 0
     let mut zero_dim = orig_ufv.clone();
     zero_dim[12..16].copy_from_slice(&0u32.to_le_bytes());
     try_corrupt("zero_dim", &zero_dim, Some(&orig_exact));
-    // 6. Padded dim mismatch
+    // Padded dim mismatch
     let mut bad_pad = orig_ufv.clone();
     bad_pad[16..20].copy_from_slice(&416u32.to_le_bytes());
     try_corrupt("bad_pad", &bad_pad, Some(&orig_exact));
-    // 7. Block size mismatch
+    // Block size mismatch
     let mut bad_blk = orig_ufv.clone();
     bad_blk[28..32].copy_from_slice(&16u32.to_le_bytes());
     try_corrupt("bad_blk", &bad_blk, Some(&orig_exact));
-    // 8. Tile docs mismatch
+    // Tile docs mismatch
     let mut bad_tile_docs = orig_ufv.clone();
     bad_tile_docs[32..36].copy_from_slice(&8u32.to_le_bytes());
     try_corrupt("bad_tile_docs", &bad_tile_docs, Some(&orig_exact));
-    // 9. S_REF mismatch
+    // S_REF mismatch
     let mut bad_sref = orig_ufv.clone();
     bad_sref[36..44].copy_from_slice(&1000i64.to_le_bytes());
     try_corrupt("bad_sref", &bad_sref, Some(&orig_exact));
-    // 10. Trailing byte in index.ufv
+    // Trailing byte in index.ufv
     let mut trailing = orig_ufv.clone();
     trailing.push(0);
     try_corrupt("trailing", &trailing, Some(&orig_exact));
-    // 11. Truncated body
+    // Truncated body
     try_corrupt(
         "trunc_body",
         &orig_ufv[..orig_ufv.len() - 4],
         Some(&orig_exact),
     );
-    // 12. Zero step inside index.ufv
+    // Zero step inside index.ufv
     let n_tiles = 1usize;
     let padded_dim = 384usize;
     let n_blocks = padded_dim / 32;
@@ -291,16 +291,16 @@ fn component_hostile_corrupt_files_rejected() {
     let mut zero_step = orig_ufv.clone();
     zero_step[steps_offset..steps_offset + 2].copy_from_slice(&0u16.to_le_bytes());
     try_corrupt("zero_step", &zero_step, Some(&orig_exact));
-    // 12. Missing exact_i16.bin
+    // Missing exact_i16.bin
     try_corrupt("missing_exact", &orig_ufv, None);
-    // 13. Mismatched exact_i16.bin size
+    // Mismatched exact_i16.bin size
     try_corrupt(
         "bad_exact_len",
         &orig_ufv,
         Some(&orig_exact[..orig_exact.len() - 2]),
     );
 
-    // 14. UFV1 corrupt version & invalid dim
+    // UFV1 corrupt version & invalid dim
     let v1_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
@@ -314,7 +314,6 @@ fn component_hostile_corrupt_files_rejected() {
     v1_bad_dim[12..16].copy_from_slice(&33u32.to_le_bytes());
     try_corrupt("v1_bad_dim", &v1_bad_dim, Some(&v1_exact));
 
-    // Verify missing directory returns UltrafineError::Io
     assert!(matches!(
         VerifiedIndex::load(&tmp.path().join("nonexistent"), true),
         Err(UltrafineError::Io(_))
@@ -350,7 +349,6 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     store.save(&dir).unwrap();
     drop(store);
 
-    // Load with mmap=true, then upsert two vectors into MmapPlusDelta and search BEFORE compact/save
     let loaded = VerifiedStore::load(&dir, true, false).unwrap();
     assert!(loaded.info().is_mmap);
     loaded
@@ -406,7 +404,6 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         .unwrap();
     assert_eq!(r.hits.len(), 3);
 
-    // Corrupt store_state.json cases
     let bad_json_dir = tmp.path().join("bad_json");
     std::fs::create_dir_all(&bad_json_dir).unwrap();
     std::fs::write(bad_json_dir.join("store_state.json"), b"{bad").unwrap();
@@ -437,7 +434,6 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         Err(UltrafineError::CorruptIndex(m)) if m.contains("2^40")
     ));
 
-    // Save mmap-backed VerifiedIndex to a brand-new directory + n_docs overflow header check
     let idx_dir_a = tmp.path().join("idx_a");
     let idx_dir_b = tmp.path().join("idx_b");
     let idx_a = ultrafine_vec::VerifiedIndex::from_f32_mmap(
@@ -462,7 +458,6 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         Err(UltrafineError::CorruptIndex(_))
     ));
 
-    // VerifiedStore::load slot count mismatch & missing index.ufv & empty dim=None roundtrip
     let slot_mismatch_dir = tmp.path().join("slot_mismatch");
     std::fs::create_dir_all(&slot_mismatch_dir).unwrap();
     idx_a.save(&slot_mismatch_dir).unwrap();

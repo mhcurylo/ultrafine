@@ -58,7 +58,7 @@ impl SimdTier {
         #[cfg(target_arch = "aarch64")]
         {
             // `NeonI8mm` (SMMLA batch kernel, bit-identical to SDOT) is auto-selected only off
-            // Apple: Neoverse V3 1.03x / 1.05x SDOT at Q = 4 / 8, Apple M5 0.90x (7b).
+            // Apple: Neoverse V3 1.03x / 1.05x SDOT at Q = 4 / 8, Apple M5 0.90x.
             #[cfg(not(target_vendor = "apple"))]
             if std::arch::is_aarch64_feature_detected!("dotprod")
                 && std::arch::is_aarch64_feature_detected!("i8mm")
@@ -478,10 +478,6 @@ unsafe fn dot_i16_le_bytes_avx2(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
     }
     total
 }
-
-// ============================================================================
-// UFV3 Vertical Micro-Block Kernels (TILE_DOCS = 16, SUBTILE_DOCS = 4)
-// ============================================================================
 
 #[inline(always)]
 pub(crate) fn tile_code_offset(
@@ -1359,10 +1355,6 @@ pub fn score_filtered_tracked_with_tier(
     }
 }
 
-// ----------------------------------------------------------------------------
-// aarch64 NEON (`dotprod` `vdotq_s32`) Vertical Tile Kernels
-// ----------------------------------------------------------------------------
-
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
 #[allow(clippy::too_many_arguments, clippy::incompatible_msrv)]
@@ -2058,10 +2050,6 @@ unsafe fn score_filtered_tracked_neon_dispatch(
     }
 }
 
-// ----------------------------------------------------------------------------
-// x86_64 AVX-512 VNNI (`_mm512_dpbusd_epi32`) & AVX2 Vertical Tile Kernels
-// ----------------------------------------------------------------------------
-
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -2488,10 +2476,6 @@ unsafe fn score_filtered_tracked_avx2(
         }
     }
 }
-
-// ----------------------------------------------------------------------------
-// Batched (multi-query) full-corpus tile scoring
-// ----------------------------------------------------------------------------
 
 /// Maximum number of queries scored together per pass over a doc tile (register budget of the
 /// NEON micro-kernel: 2 `i64x2` accumulators per query + 8 code registers).

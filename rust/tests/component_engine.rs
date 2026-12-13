@@ -72,7 +72,6 @@ fn component_scifact_mini_exact_and_mmr() {
     );
     assert_eq!(idx_mmap.exact_store_bytes(), n_docs * 384 * 2);
 
-    // f64 index parity
     let docs_f64: Vec<f64> = docs.iter().map(|&x| x as f64).collect();
     let idx_f64 = VerifiedIndex::from_f64_in_memory(dim, &docs_f64).unwrap();
 
@@ -102,7 +101,6 @@ fn component_scifact_mini_exact_and_mmr() {
             }
         }
 
-        // MMR test (ordered diverse subset)
         let mmr_0 = idx_mem.search_mmr_f32(q, None, 0, 10, 0.5, false).unwrap();
         assert!(mmr_0.indices.is_empty());
         let mmr_5 = idx_mem.search_mmr_f32(q, None, 5, 20, 0.5, false).unwrap();
@@ -224,7 +222,6 @@ fn component_error_variants_and_zero_vectors() {
         Err(UltrafineError::BufferLengthMismatch { len: 5, dim: 6 })
     ));
 
-    // NaN / +Inf / -Inf rejected on build and search
     assert!(matches!(
         VerifiedIndex::from_f32_in_memory(4, &[1.0, f32::NAN, 0.0, 0.0]),
         Err(UltrafineError::NonFiniteVector { index: 1 })
@@ -242,7 +239,6 @@ fn component_error_variants_and_zero_vectors() {
     assert_eq!(res.raw_scores_i64, vec![0, 0, 0]);
     assert_eq!(res.scores, vec![0.0, 0.0, 0.0]);
 
-    // Dim mismatch, OOB allowed_ids, duplicate allowed_ids, mask mismatch, invalid lambda
     assert!(matches!(
         idx.search_f32(&[1.0f32; 5], 2, false),
         Err(UltrafineError::DimMismatch {
@@ -393,14 +389,12 @@ fn component_multithread_concurrent_reads() {
 fn component_engine_boundary_branches_and_exact_store_bytes() {
     use ultrafine_vec::engine::certify_topk_scores;
 
-    // 1. certify_topk_scores(0, ..) and empty scores
     let p_zero_k = certify_topk_scores(0, &[(100, 5)]);
     assert_eq!(p_zero_k.pruned_count, 1);
     assert!(p_zero_k.sure_winners.is_empty());
     let p_empty = certify_topk_scores(5, &[]);
     assert_eq!(p_empty.pruned_count, 0);
 
-    // 2. from_f32_mmap creating nested parent directories for n_docs == 0 and n_docs > 0
     let tmp = TempDir::new().unwrap();
     let empty_nested = tmp.path().join("nested_empty/sub/exact.bin");
     let empty_idx = VerifiedIndex::from_f32_mmap(6, &[], &empty_nested).unwrap();
@@ -417,25 +411,23 @@ fn component_engine_boundary_branches_and_exact_store_bytes() {
     let mem_idx = VerifiedIndex::from_f32_in_memory(384, &docs).unwrap();
     assert_eq!(mem_idx.exact_store_bytes(), 64 * 384 * 2);
 
-    // 3. search_i16 direct call
     let mut q_i16 = [0i16; 384];
     quantize_f32_to_i16(&queries[..384], &mut q_i16).unwrap();
     let r_i16 = mem_idx.search_i16(&q_i16, 5, false).unwrap();
     let r_f32 = mem_idx.search_f32(&queries[..384], 5, false).unwrap();
     assert_eq!(r_i16.indices, r_f32.indices);
 
-    // 4. Parallel search with k >= m (hits m <= eff_k -> min_lo - 1 branch)
+    // Parallel search with k >= m (hits m <= eff_k -> min_lo - 1 branch)
     let large = gen_unit_f32(8192, 32, 77);
     let large_idx = VerifiedIndex::from_f32_in_memory(32, &large).unwrap();
     let res_all = large_idx.search_f32(&large[..32], 9000, true).unwrap();
     assert_eq!(res_all.indices.len(), 8192);
 
-    // 5. MMR with an all-zero vector in the corpus (denom == 0.0 branch)
+    // MMR with an all-zero vector in the corpus (denom == 0.0 branch)
     let mut with_zero = vec![0.0f32; 3 * 32];
     with_zero[0] = 1.0;
     with_zero[32] = 0.8;
     with_zero[33] = 0.6;
-    // row 2 stays all zeros
     let z_idx = VerifiedIndex::from_f32_in_memory(32, &with_zero).unwrap();
     let mmr = z_idx
         .search_mmr_f32(&with_zero[..32], None, 3, 3, 0.5, false)
@@ -732,7 +724,6 @@ fn search_batch_parity_k_above_n_wide_boundary_and_errors() {
     }
     check_batch_parity(&wide, &wq, 64, 10);
 
-    // Shape errors.
     assert!(idx.search_batch_f32(&[0.0; 7], 10, true).is_err());
     assert!(idx
         .search_batch_filtered_f32(&vec![0.0; PARITY_DIM], &[PARITY_N], 10, true)

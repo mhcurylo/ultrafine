@@ -170,13 +170,11 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     check_all(&store, &mut rng, "mutated");
     let hash = store.state_hash(None).unwrap();
 
-    // WAL replay.
     drop(store);
     let store = open(tmp.path(), StoreConfig::default()).unwrap();
     assert_eq!(store.state_hash(None).unwrap(), hash, "WAL replay");
     check_all(&store, &mut rng, "replayed");
 
-    // Checkpoint → generation `sparse.bin`.
     store.checkpoint().unwrap();
     drop(store);
     let store = open(tmp.path(), StoreConfig::default()).unwrap();
@@ -191,7 +189,6 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     let store = open(tmp.path(), StoreConfig::default()).unwrap();
     assert_eq!(store.state_hash(None).unwrap(), hash, "compact reload");
 
-    // clear() drops the sparse rows too.
     store.clear().unwrap();
     let q = SparseVector::new(vec![1, 2, 3], vec![1, 1, 1]).unwrap();
     assert!(store

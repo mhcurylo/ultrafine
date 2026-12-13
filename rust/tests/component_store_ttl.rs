@@ -221,7 +221,7 @@ fn expired_records_cannot_be_updated_but_can_be_replaced() {
     assert!(!store.patch_payload("r1", json!({"a": 1})).unwrap());
     assert!(!store.update("r1", None, Some(json!({}))).unwrap());
     assert!(!store.update("r1", Some(&vec_for(5)), None).unwrap());
-    // Upsert resurrects it (a new record), now without expiry.
+    // Upsert resurrects it (a new record), without expiry.
     store.upsert(vec![rec(1, json!({"v": 2}))]).unwrap();
     assert_eq!(
         store.try_get("r1").unwrap().unwrap().payload,
