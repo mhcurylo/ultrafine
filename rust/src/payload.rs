@@ -33,27 +33,11 @@ pub struct PayloadSpan {
 pub enum PayloadStore {
     Memory(Vec<Option<Value>>),
     DiskBacked {
-        base_file: File,
+        base: memmap2::Mmap,
         base_spans: Vec<Option<PayloadSpan>>,
         delta: HashMap<usize, Value>,
         total_slots: usize,
     },
-}
-
-fn read_at_exact(file: &File, offset: u64, buf: &mut [u8]) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileExt;
-        file.read_exact_at(buf, offset)?;
-    }
-    #[cfg(not(unix))]
-    {
-        use std::io::Seek;
-        let mut cloned = file.try_clone()?;
-        cloned.seek(std::io::SeekFrom::Start(offset))?;
-        cloned.read_exact(buf)?;
-    }
-    Ok(())
 }
 
 fn temp_payload_path(target: &Path) -> PathBufWrapper {
@@ -64,10 +48,10 @@ fn temp_payload_path(target: &Path) -> PathBufWrapper {
 
 struct PathBufWrapper(std::path::PathBuf);
 
-fn read_raw_frame(file: &File, span: PayloadSpan) -> Result<Vec<u8>> {
-    let total = 4usize + (span.len as usize) + 4usize;
-    let mut frame = vec![0u8; total];
-    read_at_exact(file, span.offset, &mut frame)?;
+/// The JSON bytes of the frame at `span`. Pre: `span` lies inside `base` (checked at open).
+fn read_raw_frame(base: &[u8], span: PayloadSpan) -> Result<&[u8]> {
+    let start = span.offset as usize;
+    let frame = &base[start..start + 4 + span.len as usize + 4];
 
     let stored_len = u32::from_le_bytes(frame[0..4].try_into().unwrap());
     if stored_len != span.len {
@@ -85,7 +69,7 @@ fn read_raw_frame(file: &File, span: PayloadSpan) -> Result<Vec<u8>> {
             span.offset
         )));
     }
-    Ok(frame[4..crc_start].to_vec())
+    Ok(&frame[4..crc_start])
 }
 
 fn write_frame<W: Write>(w: &mut W, json_bytes: &[u8]) -> Result<u32> {
@@ -151,8 +135,11 @@ impl PayloadStore {
         }
 
         let total_slots = spans.len();
+        // SAFETY: generation files are immutable once renamed into place; the store never
+        // writes or truncates an open generation's `payloads.bin`.
+        let base = unsafe { memmap2::Mmap::map(&base_file)? };
         Ok(Self::DiskBacked {
-            base_file,
+            base,
             base_spans: spans,
             delta: HashMap::new(),
             total_slots,
@@ -168,9 +155,7 @@ impl PayloadStore {
     pub fn disk_bytes(&self) -> u64 {
         match self {
             Self::Memory(_) => 0,
-            Self::DiskBacked { base_file, .. } => {
-                base_file.metadata().map(|m| m.len()).unwrap_or(0)
-            }
+            Self::DiskBacked { base, .. } => base.len() as u64,
         }
     }
 
@@ -231,7 +216,7 @@ impl PayloadStore {
         match self {
             Self::Memory(vec) => Ok(vec[slot].clone().unwrap_or(Value::Null)),
             Self::DiskBacked {
-                base_file,
+                base,
                 base_spans,
                 delta,
                 ..
@@ -242,8 +227,8 @@ impl PayloadStore {
                 let Some(span) = base_spans.get(slot).copied().flatten() else {
                     return Ok(Value::Null);
                 };
-                let json_bytes = read_raw_frame(base_file, span)?;
-                serde_json::from_slice(&json_bytes).map_err(|e| {
+                let json_bytes = read_raw_frame(base, span)?;
+                serde_json::from_slice(json_bytes).map_err(|e| {
                     UltrafineError::CorruptIndex(format!(
                         "corrupt JSON in payloads.bin at slot {slot}: {e}"
                     ))
@@ -258,9 +243,7 @@ impl PayloadStore {
     #[must_use]
     pub fn verify_disk_frames(&self, max_errors: usize) -> (usize, Vec<String>, usize) {
         let Self::DiskBacked {
-            base_file,
-            base_spans,
-            ..
+            base, base_spans, ..
         } = self
         else {
             return (0, Vec::new(), 0);
@@ -271,8 +254,8 @@ impl PayloadStore {
         for (slot, span) in base_spans.iter().enumerate() {
             let Some(span) = *span else { continue };
             checked += 1;
-            let outcome = read_raw_frame(base_file, span).and_then(|bytes| {
-                serde_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+            let outcome = read_raw_frame(base, span).and_then(|bytes| {
+                serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
                     .map(|_| ())
                     .map_err(|e| UltrafineError::CorruptIndex(format!("corrupt JSON: {e}")))
             });
@@ -325,7 +308,7 @@ impl PayloadStore {
                         offset += 4 + (len as u64) + 4;
                     }
                     Self::DiskBacked {
-                        base_file,
+                        base,
                         base_spans,
                         delta,
                         ..
@@ -338,8 +321,8 @@ impl PayloadStore {
                             offset += 4 + (len as u64) + 4;
                         } else if let Some(span) = base_spans.get(old_slot).copied().flatten() {
                             // Verify & stream untouched payload frame directly without JSON re-parse
-                            let raw_json = read_raw_frame(base_file, span)?;
-                            let len = write_frame(&mut w, &raw_json)?;
+                            let raw_json = read_raw_frame(base, span)?;
+                            let len = write_frame(&mut w, raw_json)?;
                             spans.push(Some(PayloadSpan { offset, len }));
                             offset += 4 + (len as u64) + 4;
                         } else {
