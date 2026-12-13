@@ -26,6 +26,7 @@ from llama_index.core.vector_stores.utils import (
 )
 
 from .._native import VerifiedStore
+from ._kwargs import reject_unknown_kwargs
 
 if TYPE_CHECKING:
     from .._native import SearchHit
@@ -161,6 +162,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
 
 
     def add(self, nodes: Sequence[BaseNode], **add_kwargs: Any) -> List[str]:
+        reject_unknown_kwargs("add", add_kwargs)
         if not nodes:
             return []
         vecs = np.ascontiguousarray([n.get_embedding() for n in nodes], dtype=np.float32)
@@ -173,6 +175,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         return self._store.upsert(vecs, payloads=payloads, ids=ids, doc_ids=doc_ids)
 
     def delete(self, ref_doc_id: str, **delete_kwargs: Any) -> None:
+        reject_unknown_kwargs("delete", delete_kwargs)
         self._store.delete_by_doc_id(ref_doc_id)
 
     def delete_nodes(
@@ -181,6 +184,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         filters: Optional[MetadataFilters] = None,
         **delete_kwargs: Any,
     ) -> None:
+        reject_unknown_kwargs("delete_nodes", delete_kwargs)
         node_ids = node_ids or None  # LlamaIndex convention: `[]` means "no restriction".
         filter_json = _filter_json(filters)
         if node_ids is None and filter_json is None:
@@ -223,6 +227,9 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
     def query(self, query: VectorStoreQuery, **kwargs: Any) -> VectorStoreQueryResult:
         if query.query_embedding is None:
             raise ValueError("UltrafineLlamaIndexVectorStore requires `query_embedding`")
+        reject_unknown_kwargs(
+            "query", kwargs, ("mmr_threshold", "mmr_prefetch_k", "mmr_prefetch_factor")
+        )
         q = np.ascontiguousarray(query.query_embedding, dtype=np.float32).reshape(-1)
         k = query.similarity_top_k
         common: dict[str, Any] = {

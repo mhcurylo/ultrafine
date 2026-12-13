@@ -527,3 +527,17 @@ def test_real_fastembed_vector_store_index() -> None:
     index = VectorStoreIndex([TextNode(text=t) for t in texts], storage_context=ctx, embed_model=FastEmbedLI())
     hits = index.as_retriever(similarity_top_k=2).retrieve("How do statins lower cholesterol?")
     assert "HMG-CoA reductase" in hits[0].node.get_content()
+
+
+def test_unsupported_kwargs_raise() -> None:
+    s = UltrafineLlamaIndexVectorStore()
+    s.add(_make_nodes())
+    calls: list[Callable[[], object]] = [
+        lambda: s.add(_make_nodes(), batch_size=4),
+        lambda: s.delete("doc", cascade=True),
+        lambda: s.delete_nodes(["n"], cascade=True),
+        lambda: s.query(VectorStoreQuery(query_embedding=Q[0].tolist(), similarity_top_k=1), ef=64),
+    ]
+    for call in calls:
+        with pytest.raises(TypeError, match="does not support"):
+            call()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any, Callable, Generator
 import warnings
 
 import numpy as np
@@ -211,3 +211,21 @@ def test_vectorstore_and_retriever_with_real_fastembed() -> None:
     )
     ret_res = rag_store.as_langchain_retriever(k=2).invoke("How do statins lower cholesterol?")
     assert "HMG-CoA reductase" in ret_res[0].page_content
+
+
+def test_unsupported_kwargs_raise() -> None:
+    emb = DeterministicFakeEmbedding(size=8)
+    vs = UltrafineVectorStore(embedding=emb)
+    vs.add_texts(["a", "b"], ids=["1", "2"])
+    q = emb.embed_query("a")
+    calls: list[Callable[[], object]] = [
+        lambda: vs.add_texts(["c"], batch_size=4),
+        lambda: vs.add_documents([Document(page_content="c")], batch_size=4),
+        lambda: vs.delete(["1"], cascade=True),
+        lambda: vs.similarity_search_with_score_by_vector(q, k=1, ef=64),
+        lambda: vs.max_marginal_relevance_search_by_vector(q, k=1, ef=64),
+    ]
+    for call in calls:
+        with pytest.raises(TypeError, match="does not support"):
+            call()
+    assert len(vs.similarity_search_with_score_by_vector(q, k=2)) == 2

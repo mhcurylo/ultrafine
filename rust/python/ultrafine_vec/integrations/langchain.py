@@ -17,6 +17,7 @@ from langchain_core.vectorstores import VectorStore
 from pydantic import ConfigDict
 
 from .._native import VerifiedStore
+from ._kwargs import reject_unknown_kwargs
 
 if TYPE_CHECKING:
     from .._native import SearchHit, StoredRecord
@@ -135,6 +136,7 @@ class UltrafineVectorStore(VectorStore):
         return self._embedding
 
     def add_documents(self, documents: list[Document], **kwargs: Any) -> list[str]:
+        reject_unknown_kwargs("add_documents", kwargs, ("ids",))
         if not documents:
             return []
         explicit_ids = kwargs.get("ids")
@@ -170,6 +172,7 @@ class UltrafineVectorStore(VectorStore):
         ids: list[str] | None = None,
         **kwargs: Any,
     ) -> list[str]:
+        reject_unknown_kwargs("add_texts", kwargs)
         texts_list = list(texts)
         if metadatas is not None and len(metadatas) != len(texts_list):
             raise ValueError(
@@ -188,6 +191,7 @@ class UltrafineVectorStore(VectorStore):
         return self.add_documents(docs, ids=ids)
 
     def delete(self, ids: list[str] | None = None, **kwargs: Any) -> bool:
+        reject_unknown_kwargs("delete", kwargs)
         if ids is None:
             self._store.clear()
             return True
@@ -226,6 +230,7 @@ class UltrafineVectorStore(VectorStore):
         filter: Any = None,
         **kwargs: Any,
     ) -> list[tuple[Document, float]]:
+        reject_unknown_kwargs("similarity_search", kwargs, ("score_threshold",))
         filter_json, allowed_ids, empty_pred = self._resolve_filter(filter)
         if empty_pred:
             return []
@@ -290,6 +295,7 @@ class UltrafineVectorStore(VectorStore):
         filter: Any = None,
         **kwargs: Any,
     ) -> list[Document]:
+        reject_unknown_kwargs("max_marginal_relevance_search", kwargs)
         filter_json, allowed_ids, empty_pred = self._resolve_filter(filter)
         if empty_pred:
             return []
