@@ -30,6 +30,10 @@ Since `N, a ≥ 0` both maps are monotone in `D`, and:
   larger **exact** key, and a sure winner has at most `k` docs (itself included) with an exact
   key at least its own.
 
+* `hybrid_map_encloses` / `hybrid_lazy_prune_sound` / `hybrid_shifted_contains`: the same for
+  the exact linear hybrid key `W·D + C·S` (`HybridMap`), whose per-doc offset `C·S ≥ 0` is
+  known before the scan.
+
 * `shift_range`: with `|c| + r ≤ M < 2^s·2^61` (the engine's choice of `s`), the shifted
   interval `⟨c >> s, (r >> s) + 2⟩` has both endpoints in `(−2^61 − 4, 2^61 + 2)`, so the `i64`
   `StreamingTopK` never overflows.
@@ -176,6 +180,41 @@ theorem l2_shifted_contains (P a N U : Nat) (v D : Int) (e : Nat) (hD : tvContai
     TrackedVal.contains ⟨cq, rq + 2⟩ kq :=
   have h := l2_map_encloses a N U v D e hD
   shift_encloses P _ _ cq kq cr kr ((a * e) * N) rq rr hc hcr hk hkr hr hrr h.2 h.1
+
+/-! ## The exact linear hybrid (`HybridMap`)
+
+Key `K = W·D + C·S` (`W = w_d`, `C = w_s·S_REF²`, `S ≥ 0` the doc's exact sparse score, known
+before the scan); interval `⟨W·v + C·S, W·e⟩`, the Rust expressions verbatim. -/
+
+/-- Hybrid: `⟨W·v + C·S, W·e⟩` contains `W·D + C·S`. -/
+theorem hybrid_map_encloses (W C S : Nat) (v D : Int) (e : Nat) (h : tvContains ⟨v, e⟩ D) :
+    tvContains ⟨Int.ofNat W * v + Int.ofNat C * Int.ofNat S, W * e⟩
+      (Int.ofNat W * D + Int.ofNat C * Int.ofNat S) :=
+  tvContains_add_const (Int.ofNat C * Int.ofNat S) (tvContains_scale W h)
+
+/-- The hybrid key is monotone in the dot. -/
+theorem hybrid_key_mono (W C S : Nat) {D D' : Int} (h : D ≤ D') :
+    Int.ofNat W * D + Int.ofNat C * Int.ofNat S ≤ Int.ofNat W * D' + Int.ofNat C * Int.ofNat S :=
+  int_add_le_add_right (int_ofNat_mul_le_mul W h) _
+
+/-- Lazy pruning for the hybrid as the engine runs it: `ub = W·(v + e) + C·S`. -/
+theorem hybrid_lazy_prune_sound (P W C S : Nat) (v D : Int) (e : Nat) (cut kq : Int) (kr : Nat)
+    (Kheld : Int) (hD : tvContains ⟨v, e⟩ D)
+    (hub : Int.ofNat W * (v + Int.ofNat e) + Int.ofNat C * Int.ofNat S < Int.ofNat P * cut)
+    (hcut : cut ≤ kq) (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) :
+    Int.ofNat W * D + Int.ofNat C * Int.ofNat S < Kheld :=
+  lazy_prune_sound P _ _ cut kq kr Kheld (hybrid_key_mono W C S hD.1) hub hcut hK
+
+/-- Hybrid, shifted: `⟨⌊(W·v + C·S) / P⌋, ⌊W·e / P⌋ + 2⟩` contains `⌊(W·D + C·S) / P⌋`. -/
+theorem hybrid_shifted_contains (P W C S : Nat) (v D : Int) (e : Nat)
+    (hD : tvContains ⟨v, e⟩ D) (cq kq : Int) (cr kr rq rr : Nat)
+    (hc : Int.ofNat W * v + Int.ofNat C * Int.ofNat S = Int.ofNat P * cq + Int.ofNat cr)
+    (hcr : cr < P)
+    (hk : Int.ofNat W * D + Int.ofNat C * Int.ofNat S = Int.ofNat P * kq + Int.ofNat kr)
+    (hkr : kr < P) (hr : W * e = P * rq + rr) (hrr : rr < P) :
+    TrackedVal.contains ⟨cq, rq + 2⟩ kq :=
+  have h := hybrid_map_encloses W C S v D e hD
+  shift_encloses P _ _ cq kq cr kr (W * e) rq rr hc hcr hk hkr hr hrr h.2 h.1
 
 /-- `floors` are the floor quotients of the exact `keys` by `P`: `K = P·kq + kr`, `kr < P`. -/
 inductive FloorOf (P : Nat) : List Int → List Int → Prop

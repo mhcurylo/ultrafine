@@ -211,6 +211,97 @@ impl<const L2: bool> IntMap<'_, L2> {
     }
 }
 
+/// Exact linear hybrid key `K = w_d D + c S_d` with `c = w_s S_REF^2` (cosine only): the
+/// presented `w_d cos + w_s S` times `S_REF^2`. `S_d >= 0` is doc `d`'s exact sparse score.
+/// Stage 1 maps `D in [v - e, v + e]` to `[w_d v + c S_d -+ w_d e]` and shifts it into `i64`
+/// exactly as [`IntMap`] does (`|centre| + radius <= M < 2^s 2^61`).
+pub(crate) struct HybridMap<'a> {
+    sparse: &'a [u64],
+    w_d: i128,
+    c: i128,
+    shift: u32,
+}
+
+/// What a store passes to build a per-query [`HybridMap`].
+#[derive(Clone, Copy)]
+pub(crate) struct HybridMapSpec<'a> {
+    /// `S_d` for every doc of the index.
+    pub(crate) sparse: &'a [u64],
+    /// `max_d S_d`.
+    pub(crate) sparse_max: u64,
+    pub(crate) w_dense: u32,
+    pub(crate) w_sparse: u32,
+}
+
+impl<'a> MapSpec for HybridMapSpec<'a> {
+    type Map = HybridMap<'a>;
+    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, _n_q: u64) -> HybridMap<'a> {
+        // `|v| + e <= B` as in `IntMapSpec::build`.
+        let (max_r, max_dh) = idx.max_rd();
+        let u = u128::from(u_sq_bound(idx.logical_dim));
+        let e_max =
+            u128::from(p.q_res_l2) * u128::from(max_dh) + u128::from(p.q_l2) * u128::from(max_r);
+        let b = u + 2 * e_max;
+        // `w_d B < 2^32 2^36` and `c max S < 2^62 2^64` (`S` is a `u64`), so `M < 2^127`:
+        // no overflow for any weights, and every exact key fits `i128`.
+        let c = u128::from(self.w_sparse) * (S_REF as u128) * (S_REF as u128);
+        let m = u128::from(self.w_dense) * b + c * u128::from(self.sparse_max);
+        let shift = (128 - m.leading_zeros()).saturating_sub(61);
+        HybridMap {
+            sparse: self.sparse,
+            w_d: i128::from(self.w_dense),
+            c: c as i128,
+            shift,
+        }
+    }
+}
+
+impl ScoreMap for HybridMap<'_> {
+    const IDENTITY: bool = false;
+    #[inline(always)]
+    fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64) {
+        let c = self.w_d * i128::from(v) + self.c * i128::from(self.sparse[doc]);
+        let r = self.w_d * i128::from(e);
+        ((c >> self.shift) as i64, ((r >> self.shift) as u64) + 2)
+    }
+    /// Lazy upper-bound pruning as in [`IntMap`]: the key is non-decreasing in `D` (`w_d >= 0`).
+    #[inline(always)]
+    fn push_range(
+        &self,
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        doc_of: impl Fn(usize) -> usize,
+        buf: &[(i64, u64)],
+    ) {
+        let shl = |c: i64| {
+            if c == i64::MIN {
+                i128::MIN
+            } else {
+                i128::from(c) << self.shift
+            }
+        };
+        let mut cut = acc.running_cutoff();
+        let mut tau = shl(cut);
+        for (j, &(v, e)) in buf.iter().enumerate() {
+            let c = acc.running_cutoff();
+            if c != cut {
+                cut = c;
+                tau = shl(c);
+            }
+            let doc = doc_of(j);
+            if self.exact(doc, v + e as i64) < tau {
+                continue;
+            }
+            let (v, e) = self.stage(doc, v, e);
+            acc.push(pos0 + j, v, e);
+        }
+    }
+    #[inline(always)]
+    fn exact(&self, doc: usize, dot: i64) -> i128 {
+        self.w_d * i128::from(dot) + self.c * i128::from(self.sparse[doc])
+    }
+}
+
 /// Upper bound on `||u||_2^2` for a unit vector quantized to `i16` at `dim` coordinates.
 ///
 /// Each coordinate is `round(S_REF * x_i)` of an `f64` unit vector, so it is off by at most

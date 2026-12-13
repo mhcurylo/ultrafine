@@ -26,16 +26,16 @@ use search::*;
 
 pub use manager::StoreManager;
 pub use types::{
-    CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, ListCursor, ListPage, Metric,
-    ScrubCursor, ScrubIssue, ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchResult,
-    StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64,
-    VerifyReport,
+    CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
+    HybridSearchResult, ListCursor, ListPage, Metric, ScrubCursor, ScrubIssue, ScrubProgress,
+    SearchOptions, SparseSearchHit, SparseSearchResult, StoreSearchHit, StoreSearchResult,
+    StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifyReport,
 };
 
 use crate::checksum;
 use crate::engine::{
-    padded_dim_for, u_sq_bound, DocRec, IntMapSpec, SearchCertificate, TieOrder, TiePolicy,
-    VerifiedIndex, S_REF,
+    padded_dim_for, u_sq_bound, DocRec, HybridMapSpec, IntMapSpec, SearchCertificate, TieOrder,
+    TiePolicy, VerifiedIndex, S_REF,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -1618,6 +1618,139 @@ impl VerifiedStore {
             });
         }
         Ok(SparseSearchResult { hits, stats })
+    }
+
+    /// Exact linear hybrid top-`k` (cosine stores only): records ranked by
+    /// `w_dense·cos + w_sparse·S`, where `cos` is the exact `INT16`-ref cosine `search` returns
+    /// and `S` the exact integer score `search_sparse` returns (`0` for a record without a
+    /// shared term). Computed as the exact integer key `w_dense·D + w_sparse·S_REF²·S` over the
+    /// whole candidate set, not by fusing two truncated lists; ties by id. Honours `k`,
+    /// `filter`, `allowed_ids`, `allowed_doc_ids`, TTL and `with_ties` / `max_results`.
+    ///
+    /// # Errors
+    /// `InvalidParameter` for a non-cosine store or `score_threshold` / `dedup_by_doc_id`;
+    /// `DimMismatch`. Every weight pair is valid: the exact key stays below `2^127`.
+    pub fn search_hybrid(
+        &self,
+        query: &[f32],
+        sparse: &SparseVector,
+        w_dense: u32,
+        w_sparse: u32,
+        opts: &SearchOptions,
+    ) -> Result<HybridSearchResult> {
+        self.search_hybrid_with(
+            query.len(),
+            || validate_finite_f32(query),
+            |pd| prepare_unit_f32_padded(query, pd),
+            sparse,
+            [w_dense, w_sparse],
+            opts,
+        )
+    }
+
+    /// [`Self::search_hybrid`] for an `f64` query.
+    pub fn search_hybrid_f64(
+        &self,
+        query: &[f64],
+        sparse: &SparseVector,
+        w_dense: u32,
+        w_sparse: u32,
+        opts: &SearchOptions,
+    ) -> Result<HybridSearchResult> {
+        self.search_hybrid_with(
+            query.len(),
+            || validate_finite_f64(query),
+            |pd| prepare_unit_f64_padded(query, pd),
+            sparse,
+            [w_dense, w_sparse],
+            opts,
+        )
+    }
+
+    fn search_hybrid_with(
+        &self,
+        query_len: usize,
+        validate: impl FnOnce() -> Result<()>,
+        prepare: impl FnOnce(usize) -> Result<(Vec<i16>, u64)>,
+        sparse: &SparseVector,
+        [w_dense, w_sparse]: [u32; 2],
+        opts: &SearchOptions,
+    ) -> Result<HybridSearchResult> {
+        let bad = |m: &str| Err(UltrafineError::InvalidParameter(m.to_string()));
+        if opts.score_threshold.is_some() || opts.dedup_by_doc_id {
+            return bad("search_hybrid does not support score_threshold or dedup_by_doc_id");
+        }
+        let policy = opts.tie_policy()?;
+        let guard = self.read_healthy()?;
+        if guard.metric != Metric::Cosine {
+            return bad("search_hybrid needs a cosine store");
+        }
+        let Some(dim) = guard.dim else {
+            validate()?;
+            return Ok(HybridSearchResult {
+                hits: Vec::new(),
+                cert: empty_cert(opts.k, 0),
+                postings_scored: 0,
+            });
+        };
+        if query_len != dim {
+            return Err(UltrafineError::DimMismatch {
+                expected: dim,
+                got: query_len,
+            });
+        }
+        let index = guard
+            .index
+            .as_ref()
+            .expect("index initialized when dim is set");
+        let (q_padded, n_q) = prepare(index.padded_dim())?;
+        let (scores, sparse_max, postings_scored) = guard.sparse.scores_all(sparse);
+        let slots = guard.candidate_slots(opts)?;
+        let total = slots.as_deref().map_or(index.len(), <[usize]>::len);
+        if total == 0 || opts.k == 0 {
+            return Ok(HybridSearchResult {
+                hits: Vec::new(),
+                cert: empty_cert(opts.k, total),
+                postings_scored,
+            });
+        }
+        let spec = HybridMapSpec {
+            sparse: &scores,
+            sparse_max,
+            w_dense,
+            w_sparse,
+        };
+        let tie = ById::new(&guard.slot_to_id, policy);
+        let res = index.search_padded_mapped(
+            &q_padded,
+            n_q,
+            slots.as_deref(),
+            opts.k.min(total),
+            opts.parallel,
+            &spec,
+            &tie,
+        );
+        let s_ref_sq = (S_REF as f64) * (S_REF as f64);
+        let mut hits = Vec::with_capacity(res.indices.len());
+        for (slot, dot) in res.indices.into_iter().zip(res.raw_scores_i64) {
+            let s = scores[slot];
+            let key = i128::from(w_dense) * i128::from(dot)
+                + i128::from(w_sparse) * i128::from(S_REF) * i128::from(S_REF) * i128::from(s);
+            hits.push(HybridSearchHit {
+                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                doc_id: guard.slot_to_doc_id[slot].clone(),
+                score: key as f64 / s_ref_sq,
+                dense_score: dot as f64 / s_ref_sq,
+                sparse_score: s,
+                payload: guard.payloads.read_value(slot)?,
+            });
+        }
+        self.telemetry.record(&res.cert);
+        Ok(HybridSearchResult {
+            hits,
+            cert: res.cert,
+            postings_scored,
+        })
     }
 
     /// The sparse part of a visible record (`None` if absent, expired or without one).

@@ -42,7 +42,7 @@ The embedding model is outside this boundary. If two machines produce different 
 - `VerifiedStore` (collection with ids, payloads and persistence) and `VerifiedIndex` (raw NumPy index).
 - Cosine, dot product and L2; any dimension.
 - Payload filters (`eq`, ranges, `in`, `and`/`or`/`not`) with keyword and integer indexes, applied before top-k.
-- Exact sparse search (SPLADE, BM25 weights) and exact reciprocal-rank fusion (`rrf_fuse`) for hybrid search; MMR.
+- Exact sparse search (SPLADE, BM25 weights). Hybrid search by exact reciprocal-rank fusion (`rrf_fuse`), or by an exact weighted sum `w_dense·cos + w_sparse·sparse` over every record (`search_hybrid`); MMR.
 - Write-ahead log with selectable fsync policy, crash recovery, checkpoints, snapshots and hard-link backups.
 - Read-only opens, point-in-time reads (`open_readonly(dir, at_seq=N)`), offline `verify_dir` and incremental `scrub`.
 - TTL via an `expires_at_ms` payload field; paged export and bit-exact import (`list_page`, `upsert_exact`).
@@ -90,6 +90,8 @@ with VerifiedStore.open_or_create("hyb", "./hyb", dim=384, sparse_scale=1000) as
     sparse, _ = store.search_sparse([17, 4051], [1.0, 0.5], k=10)
     dense, _ = store.search(vecs[0], k=10)
     fused = rrf_fuse([[h["id"] for h in dense], [h["id"] for h in sparse]], k=60)
+    # Or rank every record by an exact weighted sum (integer weights over cos and the sparse score).
+    hits, cert, _ = store.search_hybrid(vecs[0], [17, 4051], [1.0, 0.5], w_dense=1_000_000, w_sparse=1, k=10)
 ```
 
 More examples, including the framework adapters: [`PYTHON_LIBRARY.md`](https://github.com/mhcurylo/ultrafine/blob/main/PYTHON_LIBRARY.md).

@@ -261,3 +261,10 @@ Closes D-037. Amends D-025.
 **Why:** `bench/kill_linear_hybrid.py` found that the sparse offset lowers exact reads at every weight (scifact 18.4 → 10.1–15.2, fiqa 20.5 → 10.2–16.3). At `w = 0.9` nDCG@10 beats RRF on both corpora: scifact 0.7300 vs 0.7216, fiqa 0.4175 vs 0.4060. The weights were picked on the test qrels, and the best weight differs by corpus. Engines that fuse prefetched top-L lists (Qdrant, Weaviate, Elasticsearch) miss documents that rank below L on both sides.
 **Open:** the dense intervals in the kill test are a model, so measure exact reads in the engine. Dot and L2 are out of scope: the presented L2 score is not linear in the key.
 **Refs:** `bench/kill_linear_hybrid.py`, D-025, D-041.
+
+## D-043 IMPLEMENTED: Exact linear hybrid `search_hybrid` (2026-12-13)
+Closes D-042.
+**Decision:** `VerifiedStore::search_hybrid(query, sparse, w_dense, w_sparse, opts)` on cosine stores. Every record's sparse score is computed term-at-a-time first, then the dense scan carries it as a known per-document offset (`HybridMap` on the `MapSpec` hook). Any `u32` weight pair is valid: `w_d·D < 2^68` and `w_s·S_REF²·S < 2^126`, so the key stays below `2^127` and no overflow check is needed. Lean: `hybrid_map_encloses`, `hybrid_lazy_prune_sound`, `hybrid_shifted_contains` (`Guard/Metric.lean`).
+**Why:** The gate passed in the engine. Exact reads were never above dense-only: scifact 35.1 → 28.1 / 17.2 / 13.3 and fiqa 37.2 → 31.2 / 18.1 / 13.7 at w = 0.9 / 0.7 / 0.5. p50 latency was at most dense plus sparse: scifact 0.073–0.078 ms vs 0.089 ms, fiqa 0.617–0.633 ms vs 0.677 ms. nDCG@10 at w = 0.9 is the kill test's (scifact 0.7300, fiqa 0.4175).
+**Rejected:** an overflow precondition on the weights (unreachable, see above).
+**Refs:** `bench/gate_linear_hybrid.py`, `rust/tests/component_hybrid.rs`, `rust/src/engine/metric.rs`.

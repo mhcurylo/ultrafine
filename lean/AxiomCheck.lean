@@ -182,7 +182,7 @@ open Ultrafine Blur
 #print axioms intervalLt_of_contains
 #print axioms shifted_intervalLt_sound
 
--- Step 17.4 `Guard/Metric.lean` (integer Dot / L2 maps; lazy ub-only pruning):
+-- Step 17.4 `Guard/Metric.lean` (integer Dot / L2 / hybrid maps; lazy ub-only pruning):
 #print axioms tvContains_scale
 #print axioms tvContains_add_const
 #print axioms dot_map_encloses
@@ -196,6 +196,10 @@ open Ultrafine Blur
 #print axioms lazy_prune_floor_iff
 #print axioms dot_shifted_contains
 #print axioms l2_shifted_contains
+#print axioms hybrid_map_encloses
+#print axioms hybrid_key_mono
+#print axioms hybrid_lazy_prune_sound
+#print axioms hybrid_shifted_contains
 #print axioms FloorOf
 #print axioms floorOf_at
 #print axioms countTrueGt_floor_le

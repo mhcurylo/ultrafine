@@ -146,6 +146,23 @@ All opens below are fresh-process opens with a warm page cache.
 - nDCG@10 is the same within noise for all engines: about 0.70–0.72 on scifact and 0.40–0.41 on fiqa.
 - ultrafine hybrid is dense search plus sparse search plus `rrf_fuse`, all exact. Qdrant fuses its prefetched lists server-side.
 
+### Exact linear hybrid (`search_hybrid`)
+
+`search_hybrid` ranks every candidate by `w_dense·cos + w_sparse·sparse` as one exact integer key. It does not fuse two truncated lists. `bench/gate_linear_hybrid.py --cores 1`, k=10, one thread. `w` is the share of `w·cos + (1-w)·sparse/C`, where C is the median top-1 sparse score. The weights were tuned on the test qrels.
+
+| | exact reads, mean | p50 ms | nDCG@10 |
+| :--- | ---: | ---: | ---: |
+| scifact dense `search` | 35.1 | 0.046 | 0.7129 |
+| scifact sparse `search_sparse` | | 0.043 | |
+| scifact hybrid, w = 0.9 / 0.7 / 0.5 | 28.1 / 17.2 / 13.3 | 0.073–0.076 | 0.7300 / 0.7311 / 0.7233 |
+| fiqa dense `search` | 37.2 | 0.330 | 0.4035 |
+| fiqa sparse `search_sparse` | | 0.347 | |
+| fiqa hybrid, w = 0.9 / 0.7 / 0.5 | 31.2 / 18.1 / 13.7 | 0.617–0.626 | 0.4175 / 0.4047 / 0.3832 |
+
+- The sparse offset never adds exact reads. It removes up to 63% of them, because it separates documents the dense bounds could not.
+- The latency is about dense plus sparse. Every record's sparse score is computed once, then the dense scan carries it as a known offset.
+- RRF (dense top-50 + sparse top-50) on the same encoders scores nDCG@10 0.7216 on scifact and 0.4060 on fiqa. Linear wins only with tuned weights, and the best weight differs per corpus. RRF stays the default that needs no tuning.
+
 ## 8. Embedded Rust databases
 
 `rust_dbs_comparison.json`

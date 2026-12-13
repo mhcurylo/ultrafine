@@ -824,6 +824,62 @@ impl PyVerifiedStore {
         Ok((hits, st.into_any().unbind()))
     }
 
+    /// Exact linear hybrid top-k: `(hits, cert, postings_scored)`, hits ordered by
+    /// (`w_dense·cos + w_sparse·sparse` desc, id asc).
+    #[pyo3(signature = (query, indices, weights, w_dense=1, w_sparse=1, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, parallel=true, with_ties=false, max_results=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn search_hybrid(
+        &self,
+        py: Python<'_>,
+        query: &Bound<'_, PyAny>,
+        indices: Vec<u32>,
+        weights: Vec<f64>,
+        w_dense: u32,
+        w_sparse: u32,
+        k: usize,
+        filter_json: Option<String>,
+        allowed_ids: Option<Vec<String>>,
+        allowed_doc_ids: Option<Vec<String>>,
+        parallel: bool,
+        with_ties: bool,
+        max_results: Option<usize>,
+    ) -> PyResult<(Vec<PyObject>, PySearchCertificate, usize)> {
+        let q = extract_vector_f32_or_f64(query)?;
+        let sq = self.sparse_vector(indices, &weights, false)?;
+        let opts = SearchOptions {
+            k,
+            filter: parse_filter_opt(filter_json.as_deref())?,
+            allowed_ids,
+            allowed_doc_ids,
+            parallel,
+            with_ties,
+            max_results,
+            ..SearchOptions::default()
+        };
+        let res = py
+            .allow_threads_checked(|| {
+                self.inner
+                    .search_hybrid_f64(&q, &sq, w_dense, w_sparse, &opts)
+            })
+            .map_err(to_py_err)?;
+        let mut hits = Vec::with_capacity(res.hits.len());
+        for h in &res.hits {
+            let d = PyDict::new(py);
+            d.set_item("id", &h.id)?;
+            d.set_item("doc_id", h.doc_id.as_deref())?;
+            d.set_item("score", h.score)?;
+            d.set_item("dense_score", h.dense_score)?;
+            d.set_item("sparse_score", h.sparse_score)?;
+            d.set_item("payload", json_to_py(py, &h.payload)?)?;
+            hits.push(d.into_any().unbind());
+        }
+        Ok((
+            hits,
+            PySearchCertificate::from(res.cert),
+            res.postings_scored,
+        ))
+    }
+
     /// The stored (integer) sparse part of a visible record, or `None`.
     fn get_sparse(&self, id: &str) -> Option<(Vec<u32>, Vec<u16>)> {
         self.inner.get_sparse(id).as_ref().map(sparse_to_py)

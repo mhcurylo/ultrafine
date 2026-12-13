@@ -142,6 +142,17 @@ class SparseStats(TypedDict):
     postings_scored: int
     ties_beyond_k: int
 
+class HybridHit(TypedDict):
+    id: str
+    doc_id: str | None
+    score: float
+    """``w_dense * dense_score + w_sparse * sparse_score`` (a rounding of the exact key)."""
+    dense_score: float
+    """Exact INT16-ref cosine, as ``search`` returns it."""
+    sparse_score: int
+    """Exact integer ``sum(q_j * w_j)`` (``0`` without a shared term)."""
+    payload: dict[str, object]
+
 class ListPage(TypedDict):
     records: list[StoredRecord]
     codes: NDArray[np.int16] | None
@@ -526,6 +537,26 @@ class VerifiedStore:
         """Exact sparse top-k by integer dot product; only records scoring > 0 are returned,
         ordered by (score desc, id asc). Equal to brute force. ``with_ties`` / ``max_results`` as in ``search``; the count of k-th-score
         ties left out is ``stats["ties_beyond_k"]``."""
+    def search_hybrid(
+        self,
+        query: ArrayLike,
+        indices: Sequence[int],
+        weights: Sequence[float],
+        w_dense: int = 1,
+        w_sparse: int = 1,
+        k: int = 10,
+        filter_json: str | None = None,
+        allowed_ids: Sequence[str] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+        parallel: bool = True,
+        with_ties: bool = False,
+        max_results: int | None = None,
+    ) -> tuple[list[HybridHit], SearchCertificate, int]:
+        """Exact linear hybrid top-k (cosine stores): ``(hits, cert, postings_scored)``, ranked by
+        ``w_dense * cos + w_sparse * sparse`` over every candidate (not a fusion of two truncated
+        lists), ties by id. ``w_dense`` / ``w_sparse`` are integers in ``0..2**32`` over the
+        presented scores: ``cos`` in ``[-1, 1]``, ``sparse`` the integer ``search_sparse`` score.
+        Options as in ``search``; ``score_threshold`` and ``dedup_by_doc_id`` are not supported."""
     def get_sparse(self, id: str) -> SparseRow | None:
         """The stored sparse part of a visible record, or ``None``."""
     def state_hash(self, now_ms: int | None = None) -> bytes:

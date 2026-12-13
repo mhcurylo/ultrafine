@@ -872,6 +872,28 @@ def test_fsync_switch_round_trips_a_persistent_store(tmp_path: Path) -> None:
     assert fsync_enabled()
 
 
+def test_search_hybrid_ranks_by_the_weighted_sum() -> None:
+    s = VerifiedStore(name="h", dim=2, metric="cosine")
+    vecs = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]], dtype=np.float32)
+    s.upsert(vecs, ids=["a", "b", "c"], doc_ids=["x", "y", "x"], sparse=[([1], [1]), ([1], [9]), None])
+    q = np.array([1.0, 0.0], dtype=np.float32)
+    hits, cert, postings = s.search_hybrid(q, [1], [1.0])
+    # a: 1 + 1, b: 0 + 9, c: -1 + 0.
+    assert [(h["id"], h["dense_score"], h["sparse_score"], h["score"]) for h in hits] == [
+        ("b", 0.0, 9, 9.0),
+        ("a", 1.0, 1, 2.0),
+        ("c", -1.0, 0, -1.0),
+    ]
+    assert postings == 2 and cert.k == 3
+    assert [h["id"] for h in s.search_hybrid(q, [1], [1.0], w_sparse=0, k=1)[0]] == ["a"]
+    assert [h["id"] for h in s.search_hybrid(q, [1], [1.0], allowed_doc_ids=["x"], parallel=False)[0]] == ["a", "c"]
+    with pytest.raises(UltrafineValueError):
+        s.search_hybrid(q, [1], [-1.0])
+    d = VerifiedStore(name="d", dim=2, metric="dot")
+    with pytest.raises(UltrafineValueError):
+        d.search_hybrid(q, [1], [1.0])
+
+
 def test_sparse_upsert_search_scale_and_export_round_trip(tmp_path: Path) -> None:
     s = VerifiedStore.open_or_create("sp", str(tmp_path), dim=3, sparse_scale=100)
     assert s.sparse_scale == 100

@@ -33,7 +33,7 @@ pub(crate) use certify::{BySlot, StreamingPartition, StreamingTopK, TieOrder};
 use exact::open_exact_file;
 pub use exact::ExactStore;
 pub use metric::u_sq_bound;
-pub(crate) use metric::{DocRec, Identity, IntMapSpec, MapSpec, ScoreMap};
+pub(crate) use metric::{DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec, ScoreMap};
 use ufv::{create_parent_dir, temp_sibling_path, write_ufv3_file};
 
 /// Fixed block size for asymmetric blockwise INT8 quantization (`32` dims/block).

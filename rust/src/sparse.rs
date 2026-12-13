@@ -299,6 +299,25 @@ impl SparseIndex {
         (out, stats)
     }
 
+    /// The exact score `Σ q_j·w_j` of every slot (`0` without a shared term), its maximum, and
+    /// the postings read.
+    #[must_use]
+    pub fn scores_all(&self, query: &SparseVector) -> (Vec<u64>, u64, usize) {
+        let mut acc = vec![0u64; self.n_slots()];
+        let mut postings = 0;
+        for (d, &q) in query.indices.iter().zip(&query.weights) {
+            if let Some(p) = self.postings.get(d) {
+                postings += p.slots.len();
+                let q = u64::from(q);
+                for (&s, &w) in p.slots.iter().zip(&p.weights) {
+                    acc[s as usize] += q * u64::from(w);
+                }
+            }
+        }
+        let max = acc.iter().copied().max().unwrap_or(0);
+        (acc, max, postings)
+    }
+
     /// A merge step over a candidate's row costs about 3 accumulator adds (fiqa: 1.9 vs 0.7 ns).
     fn forward_is_cheaper(&self, query: &SparseVector, cands: &[usize], postings: usize) -> bool {
         let rows: usize = cands.iter().map(|&s| self.row_nnz(s)).sum();

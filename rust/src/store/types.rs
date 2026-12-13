@@ -204,6 +204,29 @@ pub struct SparseSearchResult {
     pub stats: SparseSearchStats,
 }
 
+/// One hit of [`VerifiedStore::search_hybrid`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct HybridSearchHit {
+    pub id: String,
+    pub doc_id: Option<String>,
+    /// `w_dense·dense_score + w_sparse·sparse_score`, a rounding of the exact key.
+    pub score: f64,
+    /// Exact `INT16`-ref cosine (`D / S_REF^2`).
+    pub dense_score: f64,
+    /// Exact integer sparse score (`0` without a shared term).
+    pub sparse_score: u64,
+    pub payload: Value,
+}
+
+/// Response of [`VerifiedStore::search_hybrid`]: hits ordered by (exact key desc, id asc).
+#[derive(Debug, Clone)]
+pub struct HybridSearchResult {
+    pub hits: Vec<HybridSearchHit>,
+    pub cert: SearchCertificate,
+    /// Postings read to score every record's sparse part.
+    pub postings_scored: usize,
+}
+
 /// Search response from `VerifiedStore`.
 #[derive(Debug, Clone)]
 pub struct StoreSearchResult {
