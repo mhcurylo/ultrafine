@@ -295,3 +295,11 @@ Supersedes D-035.
 Closes D-033.
 **Decision:** Built as accepted: Qdrant Edge (dense, filtered, sparse, hybrid), pgvector (exact parallel scan and HNSW, corpora up to 512 MB) and Qdrant server and Edge exact sparse search plus server-side RRF hybrid against our sparse + `rrf_fuse`. The SPLADE slice is scifact and fiqa (58k docs) instead of nfcorpus, for a corpus where sparse search costs real time. hnswlib is gone.
 **Refs:** `42f2049`, `bench/bench_sparse_hybrid.py`, `bench/results.md` §2, §4, §7.
+
+## D-048 KILLED: Progressive INT8 levels over an integer PCA basis (2026-12-13)
+Closes D-046.
+**Decision:** No basis rotation or progressive-level scan in the engine. The prototype stays on branch `d-046-progressive-levels`, unmerged.
+**Why:** Built opt-in in the engine (integer basis with exact defect γ, per-level bounds, windowed NEON level scan); results identical on and off. Dense 1T 1.3–1.8× only where the pruned work fraction W < ~0.45 (DBpedia 100k–500k, arXiv 1M); 0.54–0.92× on scifact, fiqa and arXiv 100k. On basis indexes batch got 8–22% slower and filtered 6% to 2× slower, and build went from ~1 s to 12–24 s at 500k–1M. Fast builds and uniform speed are worth more to the niche than a 1.5× gain at its upper edge.
+**Rejected:** auto-enabling by corpus size (W depends on the data, not on n); a level-major code copy (+5–10% speed, 2× code RAM).
+**Revive if:** users run 1M+ dense corpora with single-query latency as the bottleneck and accept an opt-in slow build.
+**Refs:** branch `d-046-progressive-levels` (`19137f7`; prototype `aacd06f`, `1e4142c`), `bench/d046_proto/regress.py` on that branch.
