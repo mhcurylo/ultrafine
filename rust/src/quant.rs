@@ -127,6 +127,20 @@ pub(crate) fn flush_subnormal_f64(x: f64) -> f64 {
     }
 }
 
+/// `0` for `|x| < 2^-511` (biased exponent below 512), else `x`. Every surviving nonzero square
+/// is then `>= 2^-1022`, a normal `f64`, so `sum x_i^2 >= x_j^2` holds in every FTZ / DAZ mode and
+/// `|x_j / ‖x‖| <= 1` keeps `U_d <= u_sq_bound(d)`. Flushing only subnormal squares would drop
+/// `x_j^2` from the norm while `x_j / ‖x‖` stays near `1`.
+#[inline]
+pub(crate) fn flush_tiny_f64(x: f64) -> f64 {
+    const EXP_MASK: u64 = 0x7ff0_0000_0000_0000;
+    if x.to_bits() & EXP_MASK < 512 << 52 {
+        0.0
+    } else {
+        x
+    }
+}
+
 pub(crate) fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
     validate_finite_f32(v)?;
     let mut sq = 0.0f64;
@@ -154,8 +168,8 @@ pub(crate) fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(V
     validate_finite_f64(v)?;
     let mut sq = 0.0f64;
     for &x in v {
-        let x = flush_subnormal_f64(x);
-        sq += flush_subnormal_f64(x * x);
+        let x = flush_tiny_f64(x);
+        sq += x * x;
     }
     let norm = sq.sqrt();
     let norm_q20 = norm_to_q20(norm)?;
@@ -165,7 +179,7 @@ pub(crate) fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(V
     }
     let scale = S_REF as f64;
     for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
-        let unit = (flush_subnormal_f64(x) / norm).clamp(-1.0, 1.0);
+        let unit = (flush_tiny_f64(x) / norm).clamp(-1.0, 1.0);
         let scaled = (unit * scale).round_ties_even() as i64;
         *dst = scaled.clamp(-S_REF, S_REF) as i16;
     }

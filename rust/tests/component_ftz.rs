@@ -6,7 +6,8 @@
 use std::hint::black_box;
 
 use serde_json::json;
-use ultrafine_vec::{Metric, UpsertRecord, UpsertRecordF64, VerifiedStore};
+use ultrafine_vec::sparse::quantize_weights;
+use ultrafine_vec::{u_sq_bound, Metric, UpsertRecord, UpsertRecordF64, VerifiedStore};
 
 /// Set or clear FTZ+DAZ (x86) / FZ (aarch64) on the current thread.
 ///
@@ -28,6 +29,11 @@ fn set_flush_to_zero(on: bool) {
     }
 }
 
+/// `2^-511`: its square is `f64::MIN_POSITIVE`, the smallest normal.
+const TWO_POW_M511: f64 = f64::from_bits(512 << 52);
+/// The next `f64` below `2^-511`: normal, but its square rounds to a subnormal.
+const BELOW_TWO_POW_M511: f64 = f64::from_bits((512 << 52) - 1);
+
 fn state(dim: usize) -> [u8; 32] {
     let tiny32 = f32::from_bits(1); // smallest subnormal f32
     let f32_rows: Vec<Vec<f32>> = vec![
@@ -39,6 +45,7 @@ fn state(dim: usize) -> [u8; 32] {
         vec![1.0e-160; dim], // squares underflow into f64 subnormals
         vec![f64::from_bits(3); dim],
         [vec![1.0e-150], vec![1.0e-170; dim - 1]].concat(),
+        [vec![TWO_POW_M511], vec![BELOW_TWO_POW_M511; dim - 1]].concat(),
     ];
     let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
     let recs = black_box(f32_rows)
@@ -73,6 +80,44 @@ fn ingest_is_independent_of_flush_to_zero() {
     let default_mode = state(8);
     set_flush_to_zero(true);
     let ftz = state(8);
+    set_flush_to_zero(false);
+    assert_eq!(default_mode, ftz);
+}
+
+/// A coordinate whose square would be subnormal is dropped from the norm and from the codes
+/// alike; dropping it from the norm only would give `[a, b, b, b, b]` five codes of `32767`.
+#[test]
+fn tiny_f64_coordinates_keep_unit_length() {
+    for dim in [2, 5] {
+        let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
+        let vector = [vec![TWO_POW_M511], vec![BELOW_TWO_POW_M511; dim - 1]].concat();
+        store
+            .upsert_f64(vec![UpsertRecordF64 {
+                id: Some("x".into()),
+                doc_id: None,
+                vector,
+                payload: json!({}),
+                sparse: None,
+            }])
+            .unwrap();
+        let page = store.list_page(None, 1, None, true).unwrap();
+        let codes = &page.vectors.unwrap()[0].codes;
+        let u_sq: u64 = codes
+            .iter()
+            .map(|&c| (i64::from(c) * i64::from(c)) as u64)
+            .sum();
+        assert!(u_sq <= u_sq_bound(dim), "dim {dim}: U_d = {u_sq}");
+        assert_eq!(codes[0], 32767);
+        assert!(codes[1..].iter().all(|&c| c == 0));
+    }
+}
+
+#[test]
+fn negative_subnormal_sparse_weight_is_independent_of_flush_to_zero() {
+    let w = [-f64::from_bits(1), 0.5];
+    let default_mode = quantize_weights(vec![1, 2], black_box(&w), 100).map_err(|e| e.to_string());
+    set_flush_to_zero(true);
+    let ftz = quantize_weights(vec![1, 2], black_box(&w), 100).map_err(|e| e.to_string());
     set_flush_to_zero(false);
     assert_eq!(default_mode, ftz);
 }

@@ -123,11 +123,13 @@ impl SparseVector {
 
 /// Quantize float weights at the ingest boundary: `round_ties_even(w · scale)`, one IEEE `f64`
 /// multiply and round (deterministic on every platform; `f32` inputs widen losslessly).
-/// Non-finite, negative or overflowing (`> 65535` after rounding) weights are rejected; terms that
-/// round to 0 are dropped by canonicalization.
+/// Subnormal weights count as `0`. Non-finite, negative or overflowing (`> 65535` after rounding)
+/// weights are rejected; terms that round to 0 are dropped by canonicalization.
 pub fn quantize_weights(indices: Vec<u32>, weights: &[f64], scale: u32) -> Result<SparseVector> {
     let mut q = Vec::with_capacity(weights.len());
     for &w in weights {
+        // A negative subnormal compares `< 0.0` only when DAZ is off.
+        let w = crate::quant::flush_subnormal_f64(w);
         if !w.is_finite() || w < 0.0 {
             return Err(UltrafineError::InvalidParameter(format!(
                 "sparse weight {w} must be finite and non-negative"
