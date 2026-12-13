@@ -337,39 +337,3 @@ fn mmap_store_whose_first_upsert_is_wal_only_stays_in_memory() {
     drop(r);
     assert_eq!(tree(&dir), before);
 }
-
-#[test]
-fn legacy_root_layout() {
-    let tmp = TempDir::new().unwrap();
-    let dir = tmp.path().join("s");
-    let w = open(&dir, Some(DIM), false);
-    w.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
-    w.checkpoint().unwrap();
-    w.close().unwrap();
-    drop(w);
-    // Rebuild a legacy root layout from the generation directory.
-    let wal = active_wal(&dir);
-    let gen = dir.join(format!(
-        "gen_{}",
-        &wal.file_name().unwrap().to_string_lossy()[4..10]
-    ));
-    for e in std::fs::read_dir(&gen).unwrap() {
-        let e = e.unwrap();
-        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
-    }
-    std::fs::remove_dir_all(&gen).unwrap();
-    std::fs::remove_file(dir.join("manifest.json")).unwrap();
-    std::fs::remove_file(wal).unwrap();
-    let before = tree(&dir);
-    let r = VerifiedStore::open_readonly(&dir, true).unwrap();
-    assert_eq!(r.len(), 2);
-    assert!(r.get("a").is_some());
-    assert!(is_ro(r.upsert(vec![rec("z", 5)])));
-    assert!(is_ro(r.checkpoint()));
-    drop(r);
-    assert_eq!(tree(&dir), before, "legacy layout must not be upgraded");
-    // a writer upgrades it as before
-    let w = VerifiedStore::load(&dir, false, true).unwrap();
-    w.upsert(vec![rec("z", 5)]).unwrap();
-    assert!(dir.join("manifest.json").exists());
-}

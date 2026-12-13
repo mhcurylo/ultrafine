@@ -1115,16 +1115,6 @@ pub fn cleanup_orphaned_files(dir: &Path, active_gen_id: u64) -> Result<()> {
     Ok(())
 }
 
-/// Remove legacy v0.2.0 root snapshot files once `manifest.json` is durably active.
-pub fn cleanup_legacy_root_files(dir: &Path) {
-    for name in ["store_state.json", "index.ufv", "exact_i16.bin"] {
-        let p = dir.join(name);
-        if p.exists() {
-            let _ = fs::remove_file(p);
-        }
-    }
-}
-
 #[cfg(test)]
 mod sync_tests {
     use super::*;

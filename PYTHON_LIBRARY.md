@@ -103,7 +103,7 @@ indices, scores, cert = index.search(query_vec, k=10, parallel=True)
 allowed = np.array([0, 42, 107, 999], dtype=np.int64)
 f_ids, f_scores, f_cert = index.search_filtered(query_vec, allowed, k=10)
 
-# Persist compressed index (`index.ufv` in UFV2 format) + exact fallback (`exact_i16.bin`)
+# Persist compressed index (`index.ufv` in UFV3 format) + exact fallback (`exact_i16.bin`)
 index.save("/path/to/saved_index")
 reloaded = VerifiedIndex.load("/path/to/saved_index", mmap=True)
 ```

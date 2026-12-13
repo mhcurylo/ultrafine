@@ -2,7 +2,6 @@
 //! - Multi-process exclusive directory locking (`std::fs::File::try_lock`)
 //! - Append-only binary WAL (`UFW1`), `crc32fast`, `FsyncPolicy`, auto-checkpointing
 //! - Atomic `manifest.json` generation swap & mid-checkpoint crash recovery
-//! - Legacy v0.2.0 root-layout upgrade
 //! - Crash-truncation `proptest` across arbitrary byte offsets
 
 use std::collections::BTreeMap;
@@ -17,8 +16,8 @@ use ultrafine_vec::wal::{
     WAL_HEADER_LEN,
 };
 use ultrafine_vec::{
-    FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, StoreError, StoreManager,
-    UpsertRecord, UpsertRecordF64, VerifiedIndex, VerifiedStore,
+    FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, StoreError, UpsertRecord,
+    UpsertRecordF64, VerifiedStore,
 };
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
@@ -174,64 +173,6 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     let exported = VerifiedStore::load(&export_dir, true, false).unwrap();
     assert_eq!(exported.len(), 1);
     assert!(exported.get("post_clear").is_some());
-}
-
-#[test]
-fn component_legacy_v020_auto_upgrade_and_store_manager() {
-    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
-    let tmp = TempDir::new().unwrap();
-    let legacy_dir = tmp.path().join("col_legacy");
-    fs::create_dir_all(&legacy_dir).unwrap();
-
-    // Synthesize a legacy root directory (store_state.json + index.ufv + exact_i16.bin, no manifest.json)
-    let idx =
-        VerifiedIndex::from_f32_mmap(384, &docs[..4 * 384], &legacy_dir.join("exact_i16.bin"))
-            .unwrap();
-    idx.save(&legacy_dir).unwrap();
-    drop(idx);
-    let legacy_state = json!({
-        "name": "col_legacy",
-        "metric": "cosine",
-        "dim": 384,
-        "slot_to_id": ["leg_0", "leg_1", "leg_2", null],
-        "slot_to_doc_id": ["p0", "p0", null, null],
-        "payloads": [{"i": 0}, {"i": 1}, {"i": 2}, {}],
-        "doc_norms_q20": [1048576, 1048576, 1048576, 1048576],
-        "tombstones": [false, false, false, true]
-    });
-    fs::write(
-        legacy_dir.join("store_state.json"),
-        serde_json::to_vec(&legacy_state).unwrap(),
-    )
-    .unwrap();
-
-    let mgr = StoreManager::open(Some(tmp.path().to_path_buf()), true, true).unwrap();
-    assert_eq!(mgr.list_collections(), vec!["col_legacy"]);
-    let col = mgr.get_collection("col_legacy").unwrap();
-    assert_eq!(col.gen_id(), 0);
-    assert_eq!(col.len(), 3);
-
-    col.upsert(vec![UpsertRecord {
-        id: Some("leg_4".into()),
-        doc_id: None,
-        vector: docs[4 * 384..5 * 384].to_vec(),
-        payload: json!({"i": 4}),
-        sparse: None,
-    }])
-    .unwrap();
-    assert_eq!(col.gen_id(), 1);
-    assert!(legacy_dir.join("manifest.json").exists());
-    assert!(legacy_dir.join("gen_000001").exists());
-    assert!(legacy_dir.join("wal_000001.bin").exists());
-    assert!(!legacy_dir.join("store_state.json").exists());
-    assert!(!legacy_dir.join("index.ufv").exists());
-    assert!(!legacy_dir.join("exact_i16.bin").exists());
-
-    drop(col);
-    drop(mgr);
-
-    let mgr2 = StoreManager::open(Some(tmp.path().to_path_buf()), true, true).unwrap();
-    assert_eq!(mgr2.get_collection("col_legacy").unwrap().len(), 4);
 }
 
 #[test]

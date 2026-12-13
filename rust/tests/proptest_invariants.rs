@@ -6,7 +6,7 @@
 //! 2. Cauchy–Schwarz bound soundness: `|exact_i16_dot - approx_i8_dot| <= err_bound`
 //!    (runtime bridge to Lean 4's `trackedDotL2_sound`).
 //! 3. Top-k & filtered exactness vs brute-force `INT16`-ref (`k > N`, empty filters, ties).
-//! 4. `UFV2` + `mmap` persistence round-trip exactness (identical results & certificates).
+//! 4. `UFV3` + `mmap` persistence round-trip exactness (identical results & certificates).
 
 use proptest::prelude::*;
 use serde_json::json;
@@ -349,7 +349,7 @@ proptest! {
     }
 
     #[test]
-    fn prop_ufv2_persistence_roundtrip(
+    fn prop_ufv_persistence_roundtrip(
         dim in prop_oneof![Just(1usize), Just(17usize), Just(33usize), Just(65usize)],
         n_docs in 0usize..=64,
         k in 1usize..=12,

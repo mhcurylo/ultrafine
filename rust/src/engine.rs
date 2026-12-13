@@ -71,14 +71,8 @@ impl TieOrder for BySlot {
 }
 
 pub(crate) const STREAM_BATCH_DOCS: usize = TILE_DOCS * 8;
-const UFV1_MAGIC: &[u8; 8] = b"UFV1\0\0\0\0";
-const UFV2_MAGIC: &[u8; 8] = b"UFV2\0\0\0\0";
 const UFV3_MAGIC: &[u8; 8] = b"UFV3\0\0\0\0";
-const UFV1_VERSION: u32 = 1;
-const UFV2_VERSION: u32 = 2;
 const UFV3_VERSION: u32 = 3;
-const UFV1_HEADER_LEN: usize = 36;
-const UFV2_HEADER_LEN: usize = 40;
 const UFV3_HEADER_LEN: usize = 44;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -881,13 +875,6 @@ pub fn u_sq_bound(dim: usize) -> u64 {
     n * n
 }
 
-/// Exact `||u||_2^2` of one `i16` row.
-fn row_u_sq(row: &[i16]) -> u64 {
-    row.iter()
-        .map(|&x| (i64::from(x) * i64::from(x)) as u64)
-        .sum()
-}
-
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn write_doc_to_tile(
@@ -916,54 +903,6 @@ fn write_doc_to_tile(
     }
 }
 
-fn pack_horizontal_to_tiles(
-    n_docs: usize,
-    padded_dim: usize,
-    n_blocks: usize,
-    codes_u8: &[u8],
-    zps: &[i16],
-    steps: &[u16],
-) -> (usize, Vec<i8>, Vec<i16>, Vec<u16>, Vec<u32>) {
-    let n_tiles = n_docs.div_ceil(TILE_DOCS);
-    let mut tile_codes = huge_vec(n_tiles * n_blocks * TILE_BLOCK_BYTES, 0i8);
-    let mut tile_zps = huge_vec(n_tiles * n_blocks * TILE_DOCS, 0i16);
-    let mut tile_steps = huge_vec(n_tiles * n_blocks * TILE_DOCS, 1u16);
-    let mut d_hat_l2 = vec![0u32; n_docs];
-
-    for (doc_idx, dhat_out) in d_hat_l2.iter_mut().enumerate() {
-        let code_base = doc_idx * padded_dim;
-        let blk_base = doc_idx * n_blocks;
-        let doc_codes = &codes_u8[code_base..code_base + padded_dim];
-        let doc_zps = &zps[blk_base..blk_base + n_blocks];
-        let doc_steps = &steps[blk_base..blk_base + n_blocks];
-
-        let mut d_hat_sq_sum: u64 = 0;
-        for b in 0..n_blocks {
-            let zp = doc_zps[b] as i64;
-            let step = doc_steps[b] as i64;
-            let blk = &doc_codes[b * BLOCK_SIZE..(b + 1) * BLOCK_SIZE];
-            for &c in blk {
-                let recon = zp + step * (c as i64);
-                d_hat_sq_sum += (recon * recon) as u64;
-            }
-        }
-        *dhat_out = ceilsqrt_u64(d_hat_sq_sum) as u32;
-        write_doc_to_tile(
-            &mut tile_codes,
-            &mut tile_zps,
-            &mut tile_steps,
-            n_blocks,
-            doc_idx / TILE_DOCS,
-            doc_idx % TILE_DOCS,
-            doc_codes,
-            doc_zps,
-            doc_steps,
-        );
-    }
-
-    (n_tiles, tile_codes, tile_zps, tile_steps, d_hat_l2)
-}
-
 fn create_parent_dir(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
@@ -981,17 +920,6 @@ fn temp_sibling_path(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{name}.tmp.{pid}.{id}"))
 }
 
-struct UfvLayout {
-    n_docs: usize,
-    n_blocks: usize,
-    codes_bytes: usize,
-    blk_elems: usize,
-    zps_bytes: usize,
-    r_bytes: usize,
-    expected_ufv_len: u64,
-    expected_exact_bytes: usize,
-}
-
 fn checked_n_docs(n_docs_u64: u64, padded_dim: usize) -> Result<usize> {
     let max_docs = (usize::MAX / (padded_dim * 2)).min((u64::MAX as usize) / padded_dim.max(1));
     if n_docs_u64 > max_docs as u64 {
@@ -1000,29 +928,6 @@ fn checked_n_docs(n_docs_u64: u64, padded_dim: usize) -> Result<usize> {
         ));
     }
     Ok(n_docs_u64 as usize)
-}
-
-fn checked_ufv_layout(header_len: usize, n_docs_u64: u64, padded_dim: usize) -> Result<UfvLayout> {
-    let n_blocks = padded_dim / BLOCK_SIZE;
-    let n_docs = checked_n_docs(n_docs_u64, padded_dim)?;
-    let codes_bytes = n_docs * padded_dim;
-    let blk_elems = n_docs * n_blocks;
-    let zps_bytes = blk_elems * 2;
-    let r_bytes = n_docs * 4;
-    let expected_ufv_len = (header_len as u64)
-        .checked_add(codes_bytes as u64 + (zps_bytes as u64) * 2 + r_bytes as u64)
-        .ok_or_else(|| UltrafineError::CorruptIndex("ufv file size overflow".to_string()))?;
-    let expected_exact_bytes = codes_bytes * 2;
-    Ok(UfvLayout {
-        n_docs,
-        n_blocks,
-        codes_bytes,
-        blk_elems,
-        zps_bytes,
-        r_bytes,
-        expected_ufv_len,
-        expected_exact_bytes,
-    })
 }
 
 struct CompactedTiles {
@@ -1679,15 +1584,15 @@ impl VerifiedIndex {
         })
     }
 
-    /// Load a persisted index from `dir` (`index.ufv` + `exact_i16.bin`) supporting `UFV1`,
-    /// `UFV2`, and `UFV3` with strict header and body validation.
+    /// Load a persisted index from `dir` (`index.ufv` + `exact_i16.bin`, `UFV3`) with strict
+    /// header and body validation.
     pub fn load(dir: &Path, use_mmap: bool) -> Result<Self> {
         let ufv_path = dir.join("index.ufv");
         let exact_path = dir.join("exact_i16.bin");
 
         let ufv_file = File::open(&ufv_path)?;
         let ufv_len = ufv_file.metadata()?.len();
-        if ufv_len < UFV1_HEADER_LEN as u64 {
+        if ufv_len < UFV3_HEADER_LEN as u64 {
             return Err(UltrafineError::CorruptIndex(
                 "index.ufv truncated header".to_string(),
             ));
@@ -1829,137 +1734,9 @@ impl VerifiedIndex {
             });
         }
 
-        let (header_len, logical_dim, padded_dim, n_docs_u64, block_size, s_ref) =
-            if &magic == UFV1_MAGIC {
-                let mut rest = [0u8; UFV1_HEADER_LEN - 8];
-                reader.read_exact(&mut rest)?;
-                let version = u32::from_le_bytes(rest[0..4].try_into().unwrap());
-                if version != UFV1_VERSION {
-                    return Err(UltrafineError::CorruptIndex(format!(
-                        "unsupported UFV1 version {version}"
-                    )));
-                }
-                let dim = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as usize;
-                let n_docs = u64::from_le_bytes(rest[8..16].try_into().unwrap());
-                let blk = u32::from_le_bytes(rest[16..20].try_into().unwrap()) as usize;
-                let s_ref = i64::from_le_bytes(rest[20..28].try_into().unwrap());
-                if dim == 0 || !dim.is_multiple_of(BLOCK_SIZE) {
-                    return Err(UltrafineError::CorruptIndex(format!(
-                        "invalid UFV1 dim {dim}"
-                    )));
-                }
-                (UFV1_HEADER_LEN, dim, dim, n_docs, blk, s_ref)
-            } else if &magic == UFV2_MAGIC {
-                if ufv_len < UFV2_HEADER_LEN as u64 {
-                    return Err(UltrafineError::CorruptIndex(
-                        "index.ufv truncated UFV2 header".to_string(),
-                    ));
-                }
-                let mut rest = [0u8; UFV2_HEADER_LEN - 8];
-                reader.read_exact(&mut rest)?;
-                let version = u32::from_le_bytes(rest[0..4].try_into().unwrap());
-                if version != UFV2_VERSION {
-                    return Err(UltrafineError::CorruptIndex(format!(
-                        "unsupported UFV2 version {version}"
-                    )));
-                }
-                let logical_dim = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as usize;
-                let padded_dim = u32::from_le_bytes(rest[8..12].try_into().unwrap()) as usize;
-                let n_docs = u64::from_le_bytes(rest[12..20].try_into().unwrap());
-                let blk = u32::from_le_bytes(rest[20..24].try_into().unwrap()) as usize;
-                let s_ref = i64::from_le_bytes(rest[24..32].try_into().unwrap());
-                if logical_dim == 0 || padded_dim != logical_dim.next_multiple_of(BLOCK_SIZE) {
-                    return Err(UltrafineError::CorruptIndex(format!(
-                        "invalid UFV2 dims logical={logical_dim}, padded={padded_dim}"
-                    )));
-                }
-                (UFV2_HEADER_LEN, logical_dim, padded_dim, n_docs, blk, s_ref)
-            } else {
-                return Err(UltrafineError::CorruptIndex(
-                    "invalid index.ufv magic".to_string(),
-                ));
-            };
-
-        if block_size != BLOCK_SIZE {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "block_size mismatch: got {block_size}, expected {BLOCK_SIZE}"
-            )));
-        }
-        if s_ref != S_REF {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "S_REF mismatch: got {s_ref}, expected {S_REF}"
-            )));
-        }
-
-        let layout = checked_ufv_layout(header_len, n_docs_u64, padded_dim)?;
-        if ufv_len != layout.expected_ufv_len {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "index.ufv size mismatch: got {ufv_len}, expected {}",
-                layout.expected_ufv_len
-            )));
-        }
-
-        let mut codes = vec![0u8; layout.codes_bytes];
-        reader.read_exact(&mut codes)?;
-
-        let mut raw_zps = vec![0u8; layout.zps_bytes];
-        reader.read_exact(&mut raw_zps)?;
-        let zps: Vec<i16> = raw_zps
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| i16::from_le_bytes(*c))
-            .collect();
-
-        let mut raw_steps = vec![0u8; layout.zps_bytes];
-        reader.read_exact(&mut raw_steps)?;
-        let mut steps = Vec::with_capacity(layout.blk_elems);
-        for c in raw_steps.as_chunks::<2>().0 {
-            let s = u16::from_le_bytes(*c);
-            if s == 0 {
-                return Err(UltrafineError::CorruptIndex(
-                    "invalid zero step in index.ufv".to_string(),
-                ));
-            }
-            steps.push(s);
-        }
-
-        let mut raw_r = vec![0u8; layout.r_bytes];
-        reader.read_exact(&mut raw_r)?;
-        let r_l2: Vec<u32> = raw_r
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| u32::from_le_bytes(*c))
-            .collect();
-
-        let n_docs = layout.n_docs;
-        let n_blocks = layout.n_blocks;
-        let (n_tiles, tile_codes, tile_zps, tile_steps, d_hat_l2) =
-            pack_horizontal_to_tiles(n_docs, padded_dim, n_blocks, &codes, &zps, &steps);
-        let exact = open_exact_file(exact_path, n_docs, layout.expected_exact_bytes, use_mmap)?;
-        // Legacy files carry no `u_sq`; this open already re-packs every tile, so one pass
-        // over the exact rows is in character.
-        let mut scratch = vec![0i16; padded_dim];
-        let u_sq = (0..n_docs)
-            .map(|d| row_u_sq(exact.doc_slice(d, padded_dim, &mut scratch)))
-            .collect();
-
-        Ok(Self {
-            logical_dim,
-            padded_dim,
-            n_blocks,
-            n_docs,
-            n_tiles,
-            tile_codes,
-            tile_zps,
-            tile_steps,
-            r_l2,
-            d_hat_l2,
-            u_sq,
-            max_rd: OnceLock::new(),
-            exact,
-        })
+        Err(UltrafineError::CorruptIndex(
+            "invalid index.ufv magic".to_string(),
+        ))
     }
 
     #[must_use]

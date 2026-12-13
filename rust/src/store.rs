@@ -31,9 +31,9 @@ use crate::state_hash::StateHasher;
 use crate::threshold;
 use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
 use crate::wal::{
-    cleanup_legacy_root_files, cleanup_orphaned_files, gen_dir_name, read_manifest,
-    replay_wal_with, sync_dir, wal_file_name, write_manifest_atomic, DirLock, FsyncPolicy,
-    Manifest, StoreConfig, WalOp, WalSync, WalVector, WalWriter, MANIFEST_FORMAT_VERSION,
+    cleanup_orphaned_files, gen_dir_name, read_manifest, replay_wal_with, sync_dir, wal_file_name,
+    write_manifest_atomic, DirLock, FsyncPolicy, Manifest, StoreConfig, WalOp, WalSync, WalVector,
+    WalWriter, MANIFEST_FORMAT_VERSION,
 };
 
 static STATE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -360,9 +360,9 @@ pub struct FileCheck {
 /// Offline integrity report over a store directory (see [`VerifiedStore::verify`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyReport {
-    /// Manifest `format_version` (`None` for legacy root layouts or an unreadable manifest).
+    /// Manifest `format_version` (`None` for an unreadable manifest).
     pub format_version: Option<u32>,
-    /// Active generation (`None` for legacy root layouts or an unreadable manifest).
+    /// Active generation (`None` for an unreadable manifest).
     pub gen_id: Option<u64>,
     pub checks: Vec<FileCheck>,
     /// Payload frames whose length, CRC32 and JSON were re-checked.
@@ -554,8 +554,6 @@ fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                 return Ok(report);
             }
         }
-    } else if dir.join("store_state.json").exists() {
-        (dir.to_path_buf(), String::new(), None)
     } else {
         report.checks.push(FileCheck {
             file: "manifest.json".to_string(),
@@ -591,37 +589,27 @@ fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
 
             // Payload log: every frame's length prefix, CRC32 and JSON.
             let payload_file = format!("{prefix}payloads.bin");
-            match state.payload_spans {
-                None => report.checks.push(FileCheck {
-                    file: format!("{prefix}store_state.json#payloads"),
-                    status: CheckStatus::Ok,
-                    detail: "payloads inline in store_state.json (legacy)".to_string(),
-                }),
-                Some(spans) => {
-                    match PayloadStore::open_disk(&state_dir.join("payloads.bin"), spans) {
-                        Err(e) => report.checks.push(check_from_err(payload_file, &e)),
-                        Ok(store) => {
-                            let (checked, errors, total) =
-                                store.verify_disk_frames(VERIFY_MAX_ERRORS);
-                            report.payload_frames_checked = checked;
-                            report.checks.push(if total == 0 {
-                                FileCheck {
-                                    file: payload_file,
-                                    status: CheckStatus::Ok,
-                                    detail: format!("{checked} frames, CRC32 + JSON verified"),
-                                }
-                            } else {
-                                FileCheck {
-                                    file: payload_file,
-                                    status: CheckStatus::Corrupt,
-                                    detail: format!(
-                                        "{total} of {checked} frames corrupt: {}",
-                                        errors.join("; ")
-                                    ),
-                                }
-                            });
+            match PayloadStore::open_disk(&state_dir.join("payloads.bin"), state.payload_spans) {
+                Err(e) => report.checks.push(check_from_err(payload_file, &e)),
+                Ok(store) => {
+                    let (checked, errors, total) = store.verify_disk_frames(VERIFY_MAX_ERRORS);
+                    report.payload_frames_checked = checked;
+                    report.checks.push(if total == 0 {
+                        FileCheck {
+                            file: payload_file,
+                            status: CheckStatus::Ok,
+                            detail: format!("{checked} frames, CRC32 + JSON verified"),
                         }
-                    }
+                    } else {
+                        FileCheck {
+                            file: payload_file,
+                            status: CheckStatus::Corrupt,
+                            detail: format!(
+                                "{total} of {checked} frames corrupt: {}",
+                                errors.join("; ")
+                            ),
+                        }
+                    });
                 }
             }
 
@@ -740,10 +728,7 @@ struct PersistedStoreState {
     dim: Option<usize>,
     slot_to_id: Vec<Option<String>>,
     slot_to_doc_id: Vec<Option<String>>,
-    #[serde(default)]
-    payload_spans: Option<Vec<Option<PayloadSpan>>>,
-    #[serde(default)]
-    payloads: Vec<Value>,
+    payload_spans: Vec<Option<PayloadSpan>>,
     doc_norms_q20: Vec<u64>,
     tombstones: Vec<bool>,
     #[serde(default)]
@@ -810,7 +795,7 @@ struct StoreInner {
     clock: Arc<dyn Clock>,
     /// Read-only handles: bytes of the generation WAL reflected in memory (header + applied
     /// frames), i.e. the prefix `backup` copies. `None` for writers (they flush and copy the
-    /// whole file) and for the legacy layout.
+    /// whole file).
     applied_wal_len: Option<u64>,
     /// Per-slot sparse rows (empty rows for slots without one) and their postings.
     sparse: SparseIndex,
@@ -1904,8 +1889,6 @@ fn cleanup_previous_gen(dir: &Path, old_gen: u64) {
         if old_wal.exists() {
             let _ = fs::remove_file(old_wal);
         }
-    } else {
-        cleanup_legacy_root_files(dir);
     }
 }
 
@@ -2035,14 +2018,10 @@ fn read_store_state(state_dir: &Path) -> Result<PersistedStoreState> {
         .map_err(|e| UltrafineError::CorruptIndex(format!("corrupt store_state.json: {e}")))?;
 
     let n_slots = state.slot_to_id.len();
-    let payloads_len_ok = match state.payload_spans {
-        Some(ref spans) => spans.len() == n_slots,
-        None => state.payloads.len() == n_slots,
-    };
     if state.slot_to_doc_id.len() != n_slots
         || state.doc_norms_q20.len() != n_slots
         || state.tombstones.len() != n_slots
-        || !payloads_len_ok
+        || state.payload_spans.len() != n_slots
     {
         return Err(UltrafineError::CorruptIndex(
             "store_state.json array length mismatch".to_string(),
@@ -2068,17 +2047,8 @@ fn load_state_and_index(
     let state = read_store_state(state_dir)?;
     let n_slots = state.slot_to_id.len();
 
-    let payloads = if let Some(ref spans) = state.payload_spans {
-        PayloadStore::open_disk(&state_dir.join("payloads.bin"), spans.clone())?
-    } else {
-        let vals: Vec<Option<Value>> = state
-            .payloads
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (!state.tombstones[i]).then(|| v.clone()))
-            .collect();
-        PayloadStore::from_memory_values(vals)
-    };
+    let payloads =
+        PayloadStore::open_disk(&state_dir.join("payloads.bin"), state.payload_spans.clone())?;
 
     let index = if state.dim.is_some() && state_dir.join("index.ufv").exists() {
         let idx = VerifiedIndex::load(state_dir, use_mmap)?;
@@ -2273,7 +2243,7 @@ impl VerifiedStore {
         })
     }
 
-    /// Open an existing directory (`manifest.json` or legacy `store_state.json`), or create a new store there.
+    /// Open an existing directory (`manifest.json`), or create a new store there.
     ///
     /// # Example
     ///
@@ -2329,7 +2299,7 @@ impl VerifiedStore {
     ) -> Result<Self> {
         config.validate()?;
         let dir_path = dir.as_ref();
-        if dir_path.join("manifest.json").exists() || dir_path.join("store_state.json").exists() {
+        if dir_path.join("manifest.json").exists() {
             Self::load_with_config(dir_path, use_mmap, auto_persist, config)
         } else {
             let store = Self::new_with_config(
@@ -2392,8 +2362,7 @@ impl VerifiedStore {
     /// final intact WAL frame. `last_seq()` of the handle reports the applied seq.
     ///
     /// # Errors
-    /// `InvalidParameter` if `at_seq` is outside `[base, last]` or the store uses the legacy
-    /// (manifest-less) layout; plus every error of [`Self::open_readonly`].
+    /// `InvalidParameter` if `at_seq` is outside `[base, last]`; plus every error of [`Self::open_readonly`].
     pub fn open_readonly_at(dir: impl AsRef<Path>, use_mmap: bool, at_seq: u64) -> Result<Self> {
         Self::open_dir(
             dir.as_ref(),
@@ -2425,170 +2394,114 @@ impl VerifiedStore {
         } else {
             Some(DirLock::acquire(dir_path)?)
         };
-        let has_manifest = dir_path.join("manifest.json").exists();
-
-        if has_manifest {
-            let manifest = read_manifest(dir_path)?;
-            if !read_only {
-                cleanup_orphaned_files(dir_path, manifest.gen_id)?;
-            }
-            let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
-            let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
-            let (state, index, payloads, sparse) = load_state_and_index(&gen_dir, use_mmap)?;
-            let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
-                build_loaded_slot_maps(&state, &payloads)?;
-
-            let wal_path = dir_path.join(&manifest.wal_file);
-            let mut replay =
-                replay_wal_with(&wal_path, manifest.gen_id, manifest.last_seq, !read_only)?;
-            if let Some(n) = at_seq {
-                if n < manifest.last_seq || n > replay.last_seq {
-                    return Err(UltrafineError::InvalidParameter(format!(
-                        "at_seq {n} is not reachable: this generation covers seq {}..={} \
-                         (history before the last checkpoint is not retained)",
-                        manifest.last_seq, replay.last_seq
-                    )));
-                }
-                let keep = replay.seqs.partition_point(|&s| s <= n);
-                if keep > 0 && !replay.call_ends[keep - 1] {
-                    return Err(UltrafineError::InvalidParameter(format!(
-                        "at_seq {n} is inside a multi-record call; use a seq that ends a call \
-                         (as returned by last_seq())"
-                    )));
-                }
-                replay.ops.truncate(keep);
-                replay.seqs.truncate(keep);
-                replay.frame_ends.truncate(keep);
-                replay.last_seq = n;
-            }
-            let replayed_ops = replay.ops.len();
-            let applied_wal_len = read_only.then(|| {
-                replay
-                    .frame_ends
-                    .last()
-                    .copied()
-                    .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
-            });
-
-            let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref());
-            let mut inner = StoreInner {
-                name: state.name,
-                metric: state.metric,
-                dim: state.dim,
-                index,
-                slot_to_id: state.slot_to_id,
-                slot_to_doc_id: state.slot_to_doc_id,
-                id_to_slot,
-                doc_id_to_slots,
-                payloads,
-                meta_index,
-                doc_norms_q20: state.doc_norms_q20,
-                doc_recs,
-                max_norm_q20,
-                tombstones: state.tombstones,
-                live_count,
-                persist_dir: Some(dir_path.to_path_buf()),
-                auto_persist,
-                use_mmap,
-                config,
-                gen_id: manifest.gen_id,
-                last_seq: manifest.last_seq,
-                wal: None,
-                dir_lock,
-                closed: false,
-                read_only,
-                metadata: manifest.metadata.clone(),
-                layout_epoch: fresh_layout_epoch(),
-                expiry,
-                clock: Arc::new(SystemClock),
-                applied_wal_len,
-                sparse,
-                sparse_scale,
-                wal_sync: Arc::default(),
-                pending_sync: None,
-            };
-            if !read_only && manifest.sparse_scale != inner.sparse_scale {
-                // Adopt a newly requested scale durably before any weight is quantized with it.
-                let mut m = manifest.clone();
-                m.sparse_scale = inner.sparse_scale;
-                write_manifest_atomic(dir_path, &m)?;
-            }
-            for op in replay.ops {
-                inner.apply_wal_op(op)?;
-            }
-            inner.last_seq = replay.last_seq;
-            if !read_only {
-                let mut wal = WalWriter::open_existing(
-                    &wal_path,
-                    replay.last_seq,
-                    replayed_ops,
-                    config.fsync_policy,
-                )?;
-                // Replayed frames are visible now: make them durable first (a previous
-                // `Batched` / `None` / crashed run may have left them only in the page cache).
-                if replayed_ops > 0 {
-                    wal.flush()?;
-                }
-                inner.install_wal(wal)?;
-            }
-            Ok(Self {
-                inner: RwLock::new(inner),
-                telemetry: SearchTelemetry::default(),
-                owner_pid: std::process::id(),
-            })
-        } else {
-            // Legacy root layout (upgrades to gen_000001 + manifest.json on next checkpoint)
-            if at_seq.is_some() {
-                return Err(UltrafineError::InvalidParameter(
-                    "at_seq needs the manifest layout (open and checkpoint the store once)"
-                        .to_string(),
-                ));
-            }
-            let (state, index, payloads, sparse) = load_state_and_index(dir_path, use_mmap)?;
-            let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
-                build_loaded_slot_maps(&state, &payloads)?;
-            let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref());
-            Ok(Self {
-                inner: RwLock::new(StoreInner {
-                    name: state.name,
-                    metric: state.metric,
-                    dim: state.dim,
-                    index,
-                    slot_to_id: state.slot_to_id,
-                    slot_to_doc_id: state.slot_to_doc_id,
-                    id_to_slot,
-                    doc_id_to_slots,
-                    payloads,
-                    meta_index,
-                    doc_norms_q20: state.doc_norms_q20,
-                    doc_recs,
-                    max_norm_q20,
-                    tombstones: state.tombstones,
-                    live_count,
-                    persist_dir: Some(dir_path.to_path_buf()),
-                    auto_persist,
-                    use_mmap,
-                    config,
-                    gen_id: 0,
-                    last_seq: 0,
-                    wal: None,
-                    dir_lock,
-                    closed: false,
-                    read_only,
-                    metadata: BTreeMap::new(),
-                    layout_epoch: fresh_layout_epoch(),
-                    expiry,
-                    clock: Arc::new(SystemClock),
-                    applied_wal_len: None,
-                    sparse,
-                    sparse_scale: config.sparse_scale,
-                    wal_sync: Arc::default(),
-                    pending_sync: None,
-                }),
-                telemetry: SearchTelemetry::default(),
-                owner_pid: std::process::id(),
-            })
+        let manifest = read_manifest(dir_path)?;
+        if !read_only {
+            cleanup_orphaned_files(dir_path, manifest.gen_id)?;
         }
+        let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
+        let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
+        let (state, index, payloads, sparse) = load_state_and_index(&gen_dir, use_mmap)?;
+        let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
+            build_loaded_slot_maps(&state, &payloads)?;
+
+        let wal_path = dir_path.join(&manifest.wal_file);
+        let mut replay =
+            replay_wal_with(&wal_path, manifest.gen_id, manifest.last_seq, !read_only)?;
+        if let Some(n) = at_seq {
+            if n < manifest.last_seq || n > replay.last_seq {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "at_seq {n} is not reachable: this generation covers seq {}..={} \
+                     (history before the last checkpoint is not retained)",
+                    manifest.last_seq, replay.last_seq
+                )));
+            }
+            let keep = replay.seqs.partition_point(|&s| s <= n);
+            if keep > 0 && !replay.call_ends[keep - 1] {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "at_seq {n} is inside a multi-record call; use a seq that ends a call \
+                     (as returned by last_seq())"
+                )));
+            }
+            replay.ops.truncate(keep);
+            replay.seqs.truncate(keep);
+            replay.frame_ends.truncate(keep);
+            replay.last_seq = n;
+        }
+        let replayed_ops = replay.ops.len();
+        let applied_wal_len = read_only.then(|| {
+            replay
+                .frame_ends
+                .last()
+                .copied()
+                .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
+        });
+
+        let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref());
+        let mut inner = StoreInner {
+            name: state.name,
+            metric: state.metric,
+            dim: state.dim,
+            index,
+            slot_to_id: state.slot_to_id,
+            slot_to_doc_id: state.slot_to_doc_id,
+            id_to_slot,
+            doc_id_to_slots,
+            payloads,
+            meta_index,
+            doc_norms_q20: state.doc_norms_q20,
+            doc_recs,
+            max_norm_q20,
+            tombstones: state.tombstones,
+            live_count,
+            persist_dir: Some(dir_path.to_path_buf()),
+            auto_persist,
+            use_mmap,
+            config,
+            gen_id: manifest.gen_id,
+            last_seq: manifest.last_seq,
+            wal: None,
+            dir_lock,
+            closed: false,
+            read_only,
+            metadata: manifest.metadata.clone(),
+            layout_epoch: fresh_layout_epoch(),
+            expiry,
+            clock: Arc::new(SystemClock),
+            applied_wal_len,
+            sparse,
+            sparse_scale,
+            wal_sync: Arc::default(),
+            pending_sync: None,
+        };
+        if !read_only && manifest.sparse_scale != inner.sparse_scale {
+            // Adopt a newly requested scale durably before any weight is quantized with it.
+            let mut m = manifest.clone();
+            m.sparse_scale = inner.sparse_scale;
+            write_manifest_atomic(dir_path, &m)?;
+        }
+        for op in replay.ops {
+            inner.apply_wal_op(op)?;
+        }
+        inner.last_seq = replay.last_seq;
+        if !read_only {
+            let mut wal = WalWriter::open_existing(
+                &wal_path,
+                replay.last_seq,
+                replayed_ops,
+                config.fsync_policy,
+            )?;
+            // Replayed frames are visible now: make them durable first (a previous
+            // `Batched` / `None` / crashed run may have left them only in the page cache).
+            if replayed_ops > 0 {
+                wal.flush()?;
+            }
+            inner.install_wal(wal)?;
+        }
+        Ok(Self {
+            inner: RwLock::new(inner),
+            telemetry: SearchTelemetry::default(),
+            owner_pid: std::process::id(),
+        })
     }
 
     /// Checkpoint current state atomically into a new generation directory and reset the WAL.
@@ -2694,7 +2607,7 @@ impl VerifiedStore {
     ///   re-read, only its `metadata` field is replaced, and it is atomically rewritten
     ///   (regardless of `auto_persist`; `gen_id`, `wal_file` and `last_seq` are untouched so the
     ///   WAL tail stays valid);
-    /// * `persist_dir` without a manifest yet (fresh store, or legacy v0.2.0 layout): with
+    /// * `persist_dir` without a manifest yet (fresh store): with
     ///   `auto_persist` a checkpoint is written (which records the metadata); without
     ///   `auto_persist` the metadata stays in memory until the next explicit `checkpoint()`/`save()`.
     ///
@@ -4103,10 +4016,7 @@ impl StoreManager {
                 for entry in fs::read_dir(dir)? {
                     let entry = entry?;
                     let path = entry.path();
-                    if path.is_dir()
-                        && (path.join("manifest.json").exists()
-                            || path.join("store_state.json").exists())
-                    {
+                    if path.is_dir() && path.join("manifest.json").exists() {
                         let store = VerifiedStore::load(&path, use_mmap, auto_persist)?;
                         let name = store.info().name;
                         collections.insert(name, Arc::new(store));

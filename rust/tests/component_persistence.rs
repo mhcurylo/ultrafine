@@ -1,9 +1,10 @@
-//! Persistence roundtrip, golden UFV1 backward-compatibility, and hostile/corrupt file matrix.
+//! Persistence roundtrip, and hostile/corrupt file matrix.
 
 use std::path::PathBuf;
 
 use serde_json::json;
 use tempfile::TempDir;
+use ultrafine_vec::wal::read_manifest;
 use ultrafine_vec::{
     Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore,
 };
@@ -44,151 +45,7 @@ fn gen_unit_f32(n: usize, dim: usize, seed: u64) -> Vec<f32> {
 }
 
 #[test]
-fn component_golden_ufv1_backward_compatibility() {
-    let golden_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("ufv_v1_golden");
-    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
-    let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
-
-    let fresh = VerifiedIndex::from_f32_in_memory(384, &docs).unwrap();
-    let v1_mmap = VerifiedIndex::load(&golden_dir, true).unwrap();
-    let v1_mem = VerifiedIndex::load(&golden_dir, false).unwrap();
-
-    assert_eq!(v1_mmap.dim(), 384);
-    assert_eq!(v1_mmap.len(), 64);
-    assert!(v1_mmap.is_mmap_backed());
-    assert!(!v1_mem.is_mmap_backed());
-
-    for qi in 0..8 {
-        let q = &queries[qi * 384..(qi + 1) * 384];
-        let rf = fresh.search_f32(q, 10, false).unwrap();
-        let r1 = v1_mmap.search_f32(q, 10, false).unwrap();
-        let r2 = v1_mem.search_f32(q, 10, false).unwrap();
-        assert_eq!(rf.indices, r1.indices);
-        assert_eq!(rf.raw_scores_i64, r1.raw_scores_i64);
-        assert_eq!(rf.cert, r1.cert);
-        assert_eq!(rf.indices, r2.indices);
-    }
-}
-
-#[test]
-fn component_ufv2_backward_compatibility_and_corrupt() {
-    use ultrafine_vec::engine::{ceilsqrt_u64, quantize_f32_to_i16_padded};
-    use ultrafine_vec::{BLOCK_SIZE, S_REF};
-
-    let tmp = TempDir::new().unwrap();
-    for &(dim, n_docs) in &[(384usize, 20usize), (33usize, 18usize)] {
-        let padded_dim = dim.next_multiple_of(BLOCK_SIZE);
-        let n_blocks = padded_dim / BLOCK_SIZE;
-        let docs = gen_unit_f32(n_docs, dim, 777 + dim as u64);
-        let q = gen_unit_f32(1, dim, 888 + dim as u64);
-
-        let mut codes = vec![0u8; n_docs * padded_dim];
-        let mut zps = vec![0i16; n_docs * n_blocks];
-        let mut steps = vec![1u16; n_docs * n_blocks];
-        let mut r_l2 = vec![0u32; n_docs];
-        let mut exact_bytes = Vec::with_capacity(n_docs * padded_dim * 2);
-
-        for i in 0..n_docs {
-            let mut doc_i16 = vec![0i16; padded_dim];
-            quantize_f32_to_i16_padded(&docs[i * dim..(i + 1) * dim], &mut doc_i16).unwrap();
-            for &v in &doc_i16 {
-                exact_bytes.extend_from_slice(&v.to_le_bytes());
-            }
-            let mut res_sq: u64 = 0;
-            for b in 0..n_blocks {
-                let blk = &doc_i16[b * 32..(b + 1) * 32];
-                let mn = *blk.iter().min().unwrap();
-                let mx = *blk.iter().max().unwrap();
-                let zp = mn as i32;
-                let step = (((mx as i32) - zp + 254) / 255).max(1);
-                let half = step / 2;
-                zps[i * n_blocks + b] = mn;
-                steps[i * n_blocks + b] = step as u16;
-                for j in 0..32 {
-                    let x = blk[j] as i32;
-                    let dq = (x - zp + half) / step;
-                    codes[i * padded_dim + b * 32 + j] = dq as u8;
-                    let r = (x - (zp + dq * step)) as i64;
-                    res_sq += (r * r) as u64;
-                }
-            }
-            r_l2[i] = ceilsqrt_u64(res_sq) as u32;
-        }
-
-        let mut ufv2 = Vec::new();
-        ufv2.extend_from_slice(b"UFV2\0\0\0\0");
-        ufv2.extend_from_slice(&2u32.to_le_bytes());
-        ufv2.extend_from_slice(&(dim as u32).to_le_bytes());
-        ufv2.extend_from_slice(&(padded_dim as u32).to_le_bytes());
-        ufv2.extend_from_slice(&(n_docs as u64).to_le_bytes());
-        ufv2.extend_from_slice(&(BLOCK_SIZE as u32).to_le_bytes());
-        ufv2.extend_from_slice(&S_REF.to_le_bytes());
-        ufv2.extend_from_slice(&codes);
-        for &z in &zps {
-            ufv2.extend_from_slice(&z.to_le_bytes());
-        }
-        for &s in &steps {
-            ufv2.extend_from_slice(&s.to_le_bytes());
-        }
-        for &r in &r_l2 {
-            ufv2.extend_from_slice(&r.to_le_bytes());
-        }
-
-        let dir = tmp.path().join(format!("ufv2_d{dim}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("index.ufv"), &ufv2).unwrap();
-        std::fs::write(dir.join("exact_i16.bin"), &exact_bytes).unwrap();
-
-        let fresh = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-        let v2_mmap = VerifiedIndex::load(&dir, true).unwrap();
-        let v2_mem = VerifiedIndex::load(&dir, false).unwrap();
-
-        let rf = fresh.search_f32(&q, 5, false).unwrap();
-        let r1 = v2_mmap.search_f32(&q, 5, false).unwrap();
-        let r2 = v2_mem.search_f32(&q, 5, false).unwrap();
-        assert_eq!(rf.indices, r1.indices);
-        assert_eq!(rf.raw_scores_i64, r1.raw_scores_i64);
-        assert_eq!(rf.cert, r1.cert);
-        assert_eq!(rf.indices, r2.indices);
-
-        if dim == 384 {
-            let try_bad = |name: &str, bytes: &[u8]| {
-                let d = tmp.path().join(name);
-                std::fs::create_dir_all(&d).unwrap();
-                std::fs::write(d.join("index.ufv"), bytes).unwrap();
-                std::fs::write(d.join("exact_i16.bin"), &exact_bytes).unwrap();
-                assert!(
-                    VerifiedIndex::load(&d, false).is_err(),
-                    "{name} should fail"
-                );
-            };
-            try_bad("v2_trunc_hdr", &ufv2[..37]);
-            let mut bad_ver = ufv2.clone();
-            bad_ver[8..12].copy_from_slice(&99u32.to_le_bytes());
-            try_bad("v2_bad_ver", &bad_ver);
-            let mut bad_dims = ufv2.clone();
-            bad_dims[16..20].copy_from_slice(&416u32.to_le_bytes());
-            try_bad("v2_bad_dims", &bad_dims);
-            let mut bad_blk = ufv2.clone();
-            bad_blk[28..32].copy_from_slice(&16u32.to_le_bytes());
-            try_bad("v2_bad_blk", &bad_blk);
-            let mut bad_sref = ufv2.clone();
-            bad_sref[32..40].copy_from_slice(&1i64.to_le_bytes());
-            try_bad("v2_bad_sref", &bad_sref);
-            try_bad("v2_trunc_body", &ufv2[..ufv2.len() - 4]);
-            let mut zero_step = ufv2.clone();
-            let s_off = 40 + n_docs * padded_dim + n_docs * n_blocks * 2;
-            zero_step[s_off..s_off + 2].copy_from_slice(&0u16.to_le_bytes());
-            try_bad("v2_zero_step", &zero_step);
-        }
-    }
-}
-
-#[test]
-fn component_ufv2_save_load_roundtrip_and_inplace() {
+fn component_ufv_save_load_roundtrip_and_inplace() {
     let base = TempDir::new().unwrap();
 
     for &dim in &[1usize, 6, 33, 384] {
@@ -300,20 +157,6 @@ fn component_hostile_corrupt_files_rejected() {
         Some(&orig_exact[..orig_exact.len() - 2]),
     );
 
-    // UFV1 corrupt version & invalid dim
-    let v1_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("ufv_v1_golden");
-    let v1_ufv = std::fs::read(v1_dir.join("index.ufv")).unwrap();
-    let v1_exact = std::fs::read(v1_dir.join("exact_i16.bin")).unwrap();
-    let mut v1_bad_ver = v1_ufv.clone();
-    v1_bad_ver[8..12].copy_from_slice(&7u32.to_le_bytes());
-    try_corrupt("v1_bad_ver", &v1_bad_ver, Some(&v1_exact));
-    let mut v1_bad_dim = v1_ufv;
-    v1_bad_dim[12..16].copy_from_slice(&33u32.to_le_bytes());
-    try_corrupt("v1_bad_dim", &v1_bad_dim, Some(&v1_exact));
-
     assert!(matches!(
         VerifiedIndex::load(&tmp.path().join("nonexistent"), true),
         Err(UltrafineError::Io(_))
@@ -404,33 +247,55 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         .unwrap();
     assert_eq!(r.hits.len(), 3);
 
-    let bad_json_dir = tmp.path().join("bad_json");
-    std::fs::create_dir_all(&bad_json_dir).unwrap();
-    std::fs::write(bad_json_dir.join("store_state.json"), b"{bad").unwrap();
+    // A fresh persisted store (`n_docs` rows of dimension `dim`) whose active generation's
+    // `store_state.json` is then replaced.
+    let corrupt_state = |name: &str, dim: usize, n_docs: usize, state: &[u8]| {
+        let d = tmp.path().join(name);
+        let s =
+            VerifiedStore::open_or_create("x", &d, Some(dim), Metric::Cosine, true, false).unwrap();
+        if n_docs > 0 {
+            s.upsert(
+                (0..n_docs)
+                    .map(|i| UpsertRecord {
+                        id: Some(format!("d{i}")),
+                        doc_id: None,
+                        vector: docs[i * 384..(i + 1) * 384].to_vec(),
+                        payload: json!({}),
+                        sparse: None,
+                    })
+                    .collect(),
+            )
+            .unwrap();
+            s.checkpoint().unwrap();
+        }
+        s.close().unwrap();
+        drop(s);
+        let gen = d.join(format!("gen_{:06}", read_manifest(&d).unwrap().gen_id));
+        std::fs::write(gen.join("store_state.json"), state).unwrap();
+        (d, gen)
+    };
+    let load = |(d, _): (PathBuf, PathBuf)| VerifiedStore::load(&d, false, false);
     assert!(matches!(
-        VerifiedStore::load(&bad_json_dir, true, false),
+        load(corrupt_state("bad_json", 4, 0, b"{bad")),
         Err(UltrafineError::CorruptIndex(_))
     ));
-
-    let mismatch_dir = tmp.path().join("mismatch_state");
-    std::fs::create_dir_all(&mismatch_dir).unwrap();
-    std::fs::write(
-        mismatch_dir.join("store_state.json"),
-        br#"{"name":"x","metric":"cosine","dim":4,"slot_to_id":["a"],"slot_to_doc_id":[],"payloads":[{}],"doc_norms_q20":[1048576],"tombstones":[false]}"#,
-    )
-    .unwrap();
     assert!(matches!(
-        VerifiedStore::load(&mismatch_dir, false, false),
+        load(corrupt_state(
+            "mismatch_state",
+            4,
+            0,
+            br#"{"name":"x","metric":"cosine","dim":4,"slot_to_id":["a"],"slot_to_doc_id":[],"payload_spans":[null],"doc_norms_q20":[1048576],"tombstones":[false]}"#,
+        )),
         Err(UltrafineError::CorruptIndex(_))
     ));
     // A Q20.20 norm at or above 2^40 (‖x‖ >= 2^20) is corruption, not a value to load.
-    std::fs::write(
-        mismatch_dir.join("store_state.json"),
-        br#"{"name":"x","metric":"dot","dim":4,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms_q20":[1099511627776],"tombstones":[false]}"#,
-    )
-    .unwrap();
     assert!(matches!(
-        VerifiedStore::load(&mismatch_dir, false, false),
+        load(corrupt_state(
+            "norm_state",
+            4,
+            0,
+            br#"{"name":"x","metric":"dot","dim":4,"slot_to_id":["a"],"slot_to_doc_id":[null],"payload_spans":[null],"doc_norms_q20":[1099511627776],"tombstones":[false]}"#,
+        )),
         Err(UltrafineError::CorruptIndex(m)) if m.contains("2^40")
     ));
 
@@ -458,26 +323,14 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         Err(UltrafineError::CorruptIndex(_))
     ));
 
-    let slot_mismatch_dir = tmp.path().join("slot_mismatch");
-    std::fs::create_dir_all(&slot_mismatch_dir).unwrap();
-    idx_a.save(&slot_mismatch_dir).unwrap();
-    std::fs::write(
-        slot_mismatch_dir.join("store_state.json"),
-        br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms_q20":[1048576],"tombstones":[false]}"#,
-    )
-    .unwrap();
+    let one_slot = br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payload_spans":[null],"doc_norms_q20":[1048576],"tombstones":[false]}"#;
     assert!(matches!(
-        VerifiedStore::load(&slot_mismatch_dir, false, false),
+        load(corrupt_state("slot_mismatch", 384, 8, one_slot)),
         Err(UltrafineError::CorruptIndex(_))
     ));
 
-    let missing_ufv_dir = tmp.path().join("missing_ufv");
-    std::fs::create_dir_all(&missing_ufv_dir).unwrap();
-    std::fs::write(
-        missing_ufv_dir.join("store_state.json"),
-        br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{}],"doc_norms_q20":[1048576],"tombstones":[false]}"#,
-    )
-    .unwrap();
+    let (missing_ufv_dir, missing_ufv_gen) = corrupt_state("missing_ufv", 384, 0, one_slot);
+    let _ = std::fs::remove_file(missing_ufv_gen.join("index.ufv"));
     assert!(matches!(
         VerifiedStore::load(&missing_ufv_dir, false, false),
         Err(UltrafineError::CorruptIndex(_))

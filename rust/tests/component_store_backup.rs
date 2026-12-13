@@ -150,26 +150,6 @@ fn open_readonly_at_reproduces_every_prefix() {
     }
 }
 
-#[test]
-fn open_readonly_at_rejects_legacy_layout() {
-    let legacy = TempDir::new().unwrap();
-    fs::write(
-        legacy.path().join("store_state.json"),
-        r#"{"name":"x","metric":"cosine","dim":null,"slot_to_id":[],"slot_to_doc_id":[],"payloads":[],"doc_norms_q20":[],"tombstones":[]}"#,
-    )
-    .unwrap();
-    let err = VerifiedStore::open_readonly_at(legacy.path(), true, 0)
-        .err()
-        .unwrap();
-    assert!(matches!(err, UltrafineError::InvalidParameter(_)), "{err}");
-    let ro = VerifiedStore::open_readonly(legacy.path(), true).unwrap();
-    let dest = TempDir::new().unwrap();
-    assert!(matches!(
-        ro.backup(dest.path().join("b")),
-        Err(UltrafineError::InvalidParameter(_))
-    ));
-}
-
 #[cfg(unix)]
 fn inode(p: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;

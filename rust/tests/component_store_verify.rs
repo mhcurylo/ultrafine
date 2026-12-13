@@ -288,7 +288,7 @@ fn strict_reads_surface_payload_corruption() {
 }
 
 #[test]
-fn verify_missing_wal_bad_payload_header_and_legacy_layout() {
+fn verify_missing_wal_and_bad_payload_header() {
     let tmp = build_store();
     let gen = gen_dir(tmp.path());
 
@@ -306,27 +306,6 @@ fn verify_missing_wal_bad_payload_header_and_legacy_layout() {
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert_eq!(status_of(&rep, "payloads.bin"), CheckStatus::Corrupt);
     assert_eq!(rep.payload_frames_checked, 0);
-
-    // Legacy root layout: inline payloads, no manifest, no WAL; index slot mismatch.
-    let legacy = TempDir::new().unwrap();
-    for f in ["index.ufv", "exact_i16.bin"] {
-        fs::copy(gen.join(f), legacy.path().join(f)).unwrap();
-    }
-    fs::write(
-        legacy.path().join("store_state.json"),
-        format!(
-            r#"{{"name":"x","metric":"cosine","dim":{DIM},"slot_to_id":["a"],"slot_to_doc_id":[null],"payloads":[{{}}],"doc_norms_q20":[1048576],"tombstones":[false]}}"#
-        ),
-    )
-    .unwrap();
-    let rep = VerifiedStore::verify_dir(legacy.path()).unwrap();
-    assert_eq!(rep.gen_id, None);
-    assert_eq!(
-        status_of(&rep, "store_state.json#payloads"),
-        CheckStatus::Ok
-    );
-    assert_eq!(status_of(&rep, "index.ufv"), CheckStatus::Corrupt);
-    assert!(rep.checks.iter().all(|c| !c.file.starts_with("wal_")));
 }
 
 #[test]
