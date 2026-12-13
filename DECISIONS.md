@@ -213,3 +213,25 @@ Closes D-032. Closes D-033.
 **Decision:** Every benchmark in `bench/results.md` comes from one round run with `--cores 4` and the CPU-budget sampler. Qdrant Edge, pgvector (exact and HNSW, only for corpora of 512 MB or less) and an exact SPLADE baseline (Qdrant server and Edge, with their RRF hybrid) are in the suite, and hnswlib is not. `results.md` was rewritten from that round alone. Three runs exceeded the budget in a few windows during competitor index builds (peak 4.89 cores). They are reported as measured, not rerun.
 **Why:** Earlier tables mixed 10-thread and unpinned runs, which are not comparable. The round also corrected a claim: at k=10 every query rescores 18–38 boundary rows on average, so the INT8 certificate alone almost never decides the top-k. The README said the exact fallback was rare.
 **Refs:** `bench/results.md`, `bench/cache/*.json` (2026-12-12/13), `bench/plot_presentation.py`.
+
+## D-035 PROPOSED: INT8 prefix/suffix split over a principal-component prefix (2026-12-13)
+Amends D-017.
+**Decision:** Pass 1a scans an INT8 prefix of the top principal components and bounds the tail by Cauchy–Schwarz. Pass 1b finishes the INT8 bound for the survivors from a separate RAM-resident suffix. Each collection turns the split on only when its prefix holds enough energy.
+**Why:** D-017 cited only k=128 (47,189 survivors on arXiv 100k). The same kill test at k=256 leaves 2,587 survivors at 292 B/doc against 864 B/doc for full INT8. DBpedia 100k × 1536 stays dead (95,246 survivors, 75% of the energy in 256 dims).
+**Open:** the rotation either changes the INT16 reference at compaction or needs the residual identity; arXiv 1M; gather cost at 1T. Gate: at least 2× at 1T on arXiv 1M and no loss on any other corpus.
+**Refs:** `bench/kill_lowrank_projection.py` (mode A), branch `v0.4-int4-proto`.
+
+## D-036 PROPOSED: Score allowed rows directly in INT16 under tight filters (2026-12-13)
+**Decision:** Below a small allowed-set size, skip the INT8 pass and compute the exact INT16 dot product for each allowed slot. This needs no new proof.
+**Why:** at 0.1% of arXiv 100k (100 docs), ultrafine takes 0.033 ms p50 against 0.007 ms for FAISS IDSelector.
+**Open:** profile first to find where the ~26 µs goes; cold storage needs a gate on the allowed-set size or residency.
+
+## D-037 PROPOSED: Sparse search with windowed TAAT and compaction-time slot reordering (2026-12-13)
+**Decision:** Accumulate exact integer scores term-at-a-time over wide windows, in u32 when the query's maximum score fits and u64 otherwise, without the block-max heap. At `compact()`, reorder slots so documents that share terms share windows.
+**Why:** fiqa 58k takes 1.42 ms against 0.287 ms for Qdrant Edge, a 4.9× gap. D-025's revive condition assumed the cost is in block ordering; a profile decides which.
+**Open:** reordering leaves results unchanged only if ties break by doc_id, not by slot.
+**Refs:** `rust/src/sparse.rs`, D-025.
+
+## D-038 PROPOSED: Norm-sorted early exit for dot and L2 (2026-12-13)
+**Decision:** Order tiles by norm. For dot, stop once ‖q‖ · max tile norm < τ. For L2, walk outward from the query's norm bucket using the reverse triangle inequality. Cosine gains nothing.
+**Open:** kill test first: on SIFT-1M and the dot corpora, at least 20% of tiles must be skippable. Related: the tile-box kill test found 0% skippable (`16d2acb`).
