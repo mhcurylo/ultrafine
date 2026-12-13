@@ -724,6 +724,22 @@ mod tests {
                 }
             }
         }
+        // `search_by` takes the forward path for a few candidates of a common term, scores a
+        // candidate sharing no term as absent, and returns nothing for an empty candidate set.
+        let mut tied = SparseIndex::with_empty_rows(0);
+        for slot in 0..3000usize {
+            tied.push_row(Some(&sv(&[(1, 2), (2 + (slot % 5) as u32, 1)])));
+        }
+        let q = sv(&[(1, 3), (9, 1)]);
+        let cands = [4usize, 10, 11, 2999];
+        assert!(tied.forward_is_cheaper(&q, &cands, 3000));
+        let all = |_: usize| true;
+        let (got, st) = tied.search_by(&q, 2, Some(&cands), all, Reverse, TiePolicy::Cut);
+        assert_eq!((got, st.ties_beyond_k), (vec![(2999, 6), (11, 6)], 2));
+        let (got, _) = tied.search_by(&sv(&[(9, 1)]), 2, Some(&cands), all, |s| s, TiePolicy::Cut);
+        assert!(got.is_empty());
+        let (got, st) = tied.search_by(&q, 2, Some(&[]), |_| false, |s| s, TiePolicy::IncludeAll);
+        assert!(got.is_empty() && st.ties_beyond_k == 0);
     }
 
     #[test]
