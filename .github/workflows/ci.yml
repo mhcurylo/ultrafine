@@ -91,6 +91,9 @@ jobs:
             uv sync --frozen --no-install-project --python 3.12 --group test
 
       - name: Run cargo xtask verify --coverage (fmt, clippy, Lean 4, >=99% Rust & Python cov)
+        # pyo3's build script must see the pinned 3.12 venv, not the runner's newest Python.
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/.venv-test/bin/python
         run: cargo xtask verify --coverage
 
       - name: Run divan microbenchmarks
