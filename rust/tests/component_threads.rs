@@ -238,3 +238,33 @@ fn inline_store_spawns_no_threads() {
     }
     assert_eq!(count(), before);
 }
+
+#[test]
+fn search_batch_f64_equals_search_f64() {
+    let mut rng = Lcg(5);
+    let qs: Vec<Vec<f64>> = (0..6)
+        .map(|_| rng.vec().into_iter().map(f64::from).collect())
+        .collect();
+    for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+        let s = store(metric, NonZeroUsize::new(2));
+        let opts = SearchOptions {
+            k: 10,
+            dedup_by_doc_id: true,
+            ..SearchOptions::default()
+        };
+        let batch = s.search_batch_f64(&qs, &opts).unwrap();
+        for (q, b) in qs.iter().zip(batch) {
+            let one = s.search_f64(q, &opts).unwrap();
+            assert_eq!(b.hits, one.hits, "{metric:?}");
+            assert_eq!(b.cert, one.cert, "{metric:?}");
+        }
+    }
+    let empty = VerifiedStore::in_memory(None, Metric::Cosine).unwrap();
+    let r = empty
+        .search_batch_f64(&qs, &SearchOptions::default())
+        .unwrap();
+    assert!(r.iter().all(|r| r.hits.is_empty()));
+    assert!(empty
+        .search_batch_f64(&[vec![f64::NAN]], &SearchOptions::default())
+        .is_err());
+}

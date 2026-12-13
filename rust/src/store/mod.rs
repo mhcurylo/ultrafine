@@ -89,6 +89,9 @@ fn resolve_sparse_scale(stored: Option<u32>, requested: Option<u32>) -> Result<O
     }
 }
 
+/// A unit query padded to the index width, with its integer norm.
+type PaddedQuery = (Vec<i16>, u64);
+
 /// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`.
 pub struct VerifiedStore {
     inner: RwLock<StoreInner>,
@@ -1862,11 +1865,30 @@ impl VerifiedStore {
         queries: &[Vec<f32>],
         opts: &SearchOptions,
     ) -> Result<Vec<StoreSearchResult>> {
+        self.search_batch_with(queries, opts, validate_finite_f32, prepare_unit_f32_padded)
+    }
+
+    /// Batch search across multiple `f64` queries: each result equals [`Self::search_f64`].
+    pub fn search_batch_f64(
+        &self,
+        queries: &[Vec<f64>],
+        opts: &SearchOptions,
+    ) -> Result<Vec<StoreSearchResult>> {
+        self.search_batch_with(queries, opts, validate_finite_f64, prepare_unit_f64_padded)
+    }
+
+    fn search_batch_with<T>(
+        &self,
+        queries: &[Vec<T>],
+        opts: &SearchOptions,
+        validate: fn(&[T]) -> Result<()>,
+        prepare: fn(&[T], usize) -> Result<PaddedQuery>,
+    ) -> Result<Vec<StoreSearchResult>> {
         opts.tie_policy()?;
         let guard = self.read_filtered(opts.filter.as_ref())?;
         let Some(dim) = guard.dim else {
             for q in queries {
-                validate_finite_f32(q)?;
+                validate(q)?;
             }
             let out: Vec<StoreSearchResult> = queries
                 .iter()
@@ -1891,7 +1913,7 @@ impl VerifiedStore {
                         got: q.len(),
                     });
                 }
-                prepare_unit_f32_padded(q, padded_dim)
+                prepare(q, padded_dim)
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
