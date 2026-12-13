@@ -323,3 +323,29 @@ Closes D-049.
 **Decision:** Built as accepted. `ThreadBudget::{Global, Inline, Pool}` is the store's budget (`VerifiedStore::with_threads`, `StoreManager::open_with_threads` shares one pool across collections; Python `threads=` on every constructor). `SearchOptions.threads` / Python `threads=` replaces `parallel` on every search; a cap `k` below the pool size scans exactly `k` contiguous chunks; `1` never touches rayon. Threads are spawned only in `ThreadBudget::new(n > 1)`.
 **Why:** Gate held: bit-identical ids, score bits, certificates and `state_hash` across every `(store, query)` pair in `{None, 1, 2, 4}` for cosine, dot and L2 (search, batch, hybrid, MMR, dedup, filtered). Store A/B against the previous build, arXiv 100k on 4 P cores: 0.988–1.013×, hits identical.
 **Refs:** `141dfe4`, `rust/src/threads.rs`, `rust/tests/component_threads.rs`.
+
+## D-052 ACCEPTED: Binary store state with a fast id table, profiled first (2026-12-13)
+**Decision:** Replace `store_state.json` with a flat binary state file. First split cold open at SIFT-1M into JSON parse, id-map rebuild (1M `String` inserts into `id_to_slot` / `doc_id_to_slots`) and the rest. If the rebuild is a large share, also replace the maps with a sorted id table searched in place (or maps built lazily on the first id lookup). Target: SIFT-1M open under ~80 ms.
+**Why:** SIFT-1M opens in 292 ms against FAISS's 51–73 ms, and the gap is all state loading, not the index (`bench/results.md` §cold start).
+**Refs:** `rust/src/store/persist.rs` (`PersistedStoreState`).
+
+## D-053 ACCEPTED: Verifiable search receipts (2026-12-13)
+**Decision:** A search can return a receipt `{seq, state_hash, query_hash, options and filter, certificate, top-k ids and score bits}`. It is verified by reopening the store at `seq` (`open_readonly_at`) and re-running the search bit for bit. `query_hash` is over the quantized `i16` query, not the floats. `state_hash` is cached per `seq`, never recomputed per query.
+**Why:** Turns the determinism guarantees (D-023, D-024) into an artifact a third party can check, for regulated retrieval. Almost every piece exists: `state_hash`, `SearchCertificate`, point-in-time open.
+**Prior art:** Valori (state-hash receipts); cite it, per D-004's claims policy.
+**Refs:** `rust/src/state_hash.rs`, `VerifiedStore::open_readonly_at`.
+
+## D-054 PROPOSED: Arrow / Parquet ingest and export (2026-12-13)
+**Decision:** Bulk `upsert` from Arrow record batches (`FixedSizeList<f32>` vectors, id / doc_id / payload columns) and `list_page` export to Arrow, for Polars / DuckDB / Parquet pipelines.
+**Kill test:** profile a 1M upsert with payloads through the current NumPy + dict API. Kill if building Python dicts and lists is under ~30% of wall time. Vectors are already zero-copy through NumPy and quantized on ingest anyway, and payloads become JSON in `UFP1` either way.
+
+## D-055 PROPOSED: Named dense vectors per record (2026-12-13)
+**Decision:** A small fixed map of named dense indexes (e.g. `title`, `body`) sharing one slot, payload, filter and TTL domain; `search(..., using=name)`.
+**Open:** WAL record format, RAM accounting, hybrid across names, the D-050 batch key.
+**Rejected:** multi-vector late interaction (ColBERT): RAM grows with tokens per doc.
+**Revive if:** after release, users ask for it; until then two stores sharing `doc_id`, fused with `rrf_fuse`, cover it.
+
+## D-056 TABLED: Native Node / TypeScript bindings (napi-rs) (2026-12-13)
+**Decision:** Not before release. A third binding surface (tests, coverage gate, typings, release matrix) before the first two ship.
+**Rejected:** browser WASM as the JS route (D-031: no threads, mmap or durable WAL).
+**Revive if:** users ask for in-process use from JS. Cheaper first: an `ultrafine-mcp` stdio server binary, which reaches TypeScript agents and MCP tooling with no bindings.
