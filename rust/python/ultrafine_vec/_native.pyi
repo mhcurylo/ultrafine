@@ -485,6 +485,43 @@ class VerifiedStore:
         candidate whose exact key equals the k-th hit's (all of them, or up to ``max_results``
         hits in total, which must be ``> k``). ``max_results`` without ``with_ties`` is rejected.
         """
+    def search_with_receipt(
+        self,
+        query: ArrayLike,
+        k: int = 10,
+        filter_json: str | None = None,
+        allowed_ids: Sequence[str] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+        score_threshold: float | None = None,
+        threshold_on_raw: bool = False,
+        dedup_by_doc_id: bool = False,
+        threads: int | None = None,
+        with_ties: bool = False,
+        max_results: int | None = None,
+    ) -> tuple[list[SearchHit], SearchCertificate, str]:
+        """`search` plus a verifiable receipt, as canonical JSON.
+
+        The receipt binds the search to its state: ``seq`` (last WAL op), ``now_ms`` (TTL
+        instant), ``state_hash``, a hash of the quantized query, the options, every hit's id and
+        score bits, the certificate, and a BLAKE3 ``digest`` over all of it. Threads do not
+        enter it. Check it with `verify_receipt` or `VerifiedStore.verify_receipt_at`.
+        """
+    def verify_receipt(self, receipt_json: str, query: ArrayLike) -> str:
+        """Re-run a receipt's search for ``query`` on this store and compare every bit.
+
+        Returns ``"valid"``, ``"digest_mismatch"`` (edited receipt), ``"state_differs"``,
+        ``"query_differs"`` or ``"results_differ"``. Raises ``UltrafineValueError`` if a record
+        expired between the receipt's ``now_ms`` and this store's clock (use
+        `verify_receipt_at`).
+        """
+    @staticmethod
+    def verify_receipt_at(
+        dir_path: str, receipt_json: str, query: ArrayLike, mmap: bool = True
+    ) -> str:
+        """`verify_receipt` on ``dir_path`` reopened read-only at the receipt's ``seq``, with the
+        clock frozen at its ``now_ms``. Needs the writer closed; raises
+        ``UltrafineValueError`` if ``seq`` predates the last checkpoint or compaction.
+        """
     def search_batch(
         self,
         queries: ArrayLike | Sequence[Sequence[float]],

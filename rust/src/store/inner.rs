@@ -28,6 +28,9 @@ pub(super) struct StoreInner {
     pub(super) config: StoreConfig,
     pub(super) gen_id: u64,
     pub(super) last_seq: u64,
+    /// Bumped on every write-lock acquisition: keys the receipt `state_hash` cache (in-memory
+    /// stores have no WAL, so `last_seq` does not move).
+    pub(super) version: u64,
     pub(super) wal: Option<WalWriter>,
     pub(super) dir_lock: Option<DirLock>,
     pub(super) closed: bool,

@@ -15,8 +15,13 @@ pub(crate) struct StateHasher(blake3::Hasher);
 
 impl StateHasher {
     pub(crate) fn new() -> Self {
+        Self::with_domain(STATE_HASH_DOMAIN)
+    }
+
+    /// The same encoding helpers under another format tag (receipts, D-053).
+    pub(crate) fn with_domain(domain: &[u8]) -> Self {
         let mut h = Self(blake3::Hasher::new());
-        h.bytes(STATE_HASH_DOMAIN);
+        h.bytes(domain);
         h
     }
 

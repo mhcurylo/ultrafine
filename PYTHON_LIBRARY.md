@@ -96,6 +96,24 @@ rayon's global pool, `1` runs every scan on the calling thread and never starts 
 inline, e.g. one query per worker thread). Results are bit-identical for every combination.
 The GIL is released during every search.
 
+**Receipts.** `search_with_receipt` returns `(hits, cert, receipt)`, where `receipt` is a JSON
+string binding the search to the exact state it ran on: `seq` (last WAL op), `now_ms` (the TTL
+instant), `state_hash`, a hash of the quantized query, the options, every hit's id and score
+bits, the certificate, and a BLAKE3 `digest`. Anyone with the store directory and the query can
+check it bit for bit, even after later writes:
+
+```python
+hits, cert, receipt = store.search_with_receipt(q, k=10)
+# ... later, on a closed store or a copy of its directory:
+assert VerifiedStore.verify_receipt_at("./db", receipt, q) == "valid"
+```
+
+`verify_receipt_at` reopens the store read-only at the receipt's `seq` with the clock frozen at
+`now_ms`; history before the last checkpoint or compaction is gone, so keep a copy of the
+directory for receipts you must verify later. `store.verify_receipt(receipt, q)` checks against
+a live store that still holds the same state. The digest catches edits, not forgery: what a
+receipt proves comes from re-running it against a `state_hash` you trust.
+
 ### Low-Level NumPy API (`VerifiedIndex`)
 ```python
 from ultrafine_vec import VerifiedIndex

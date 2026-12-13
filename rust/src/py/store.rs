@@ -632,19 +632,18 @@ impl PyVerifiedStore {
         max_results: Option<usize>,
     ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
         let q = extract_vector_f32_or_f64(query)?;
-        let filter = parse_filter_opt(filter_json.as_deref())?;
-        let opts = SearchOptions {
+        let opts = search_opts(
             k,
-            filter,
+            filter_json,
             allowed_ids,
             allowed_doc_ids,
             score_threshold,
             threshold_on_raw,
             dedup_by_doc_id,
-            threads: threads_from(threads).map_err(to_py_err)?,
+            threads,
             with_ties,
             max_results,
-        };
+        )?;
         let res = py
             .allow_threads_checked(|| self.inner.search_f64(&q, &opts))
             .map_err(to_py_err)?;
@@ -653,6 +652,82 @@ impl PyVerifiedStore {
             py_hits.push(hit_to_py_dict(py, hit)?);
         }
         Ok((py_hits, PySearchCertificate::from(res.cert)))
+    }
+
+    /// `search` plus a verifiable receipt (canonical JSON, D-053).
+    #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn search_with_receipt(
+        &self,
+        py: Python<'_>,
+        query: &Bound<'_, PyAny>,
+        k: usize,
+        filter_json: Option<String>,
+        allowed_ids: Option<Vec<String>>,
+        allowed_doc_ids: Option<Vec<String>>,
+        score_threshold: Option<f64>,
+        threshold_on_raw: bool,
+        dedup_by_doc_id: bool,
+        threads: Option<usize>,
+        with_ties: bool,
+        max_results: Option<usize>,
+    ) -> PyResult<(Vec<PyObject>, PySearchCertificate, String)> {
+        let q = extract_vector_f32_or_f64(query)?;
+        let opts = search_opts(
+            k,
+            filter_json,
+            allowed_ids,
+            allowed_doc_ids,
+            score_threshold,
+            threshold_on_raw,
+            dedup_by_doc_id,
+            threads,
+            with_ties,
+            max_results,
+        )?;
+        let (res, receipt) = py
+            .allow_threads_checked(|| self.inner.search_f64_with_receipt(&q, &opts))
+            .map_err(to_py_err)?;
+        let mut py_hits = Vec::with_capacity(res.hits.len());
+        for hit in &res.hits {
+            py_hits.push(hit_to_py_dict(py, hit)?);
+        }
+        Ok((
+            py_hits,
+            PySearchCertificate::from(res.cert),
+            receipt.to_json(),
+        ))
+    }
+
+    /// Re-run a receipt's search on this store; returns the verdict name.
+    fn verify_receipt(
+        &self,
+        py: Python<'_>,
+        receipt_json: &str,
+        query: &Bound<'_, PyAny>,
+    ) -> PyResult<&'static str> {
+        let q = extract_vector_f32_or_f64(query)?;
+        let receipt = SearchReceipt::from_json(receipt_json).map_err(to_py_err)?;
+        py.allow_threads_checked(|| self.inner.verify_receipt(&receipt, &q))
+            .map(ReceiptVerdict::as_str)
+            .map_err(to_py_err)
+    }
+
+    /// Verify a receipt against `dir_path` reopened read-only at the receipt's `seq`.
+    #[staticmethod]
+    #[pyo3(signature = (dir_path, receipt_json, query, mmap=true))]
+    fn verify_receipt_at(
+        py: Python<'_>,
+        dir_path: String,
+        receipt_json: &str,
+        query: &Bound<'_, PyAny>,
+        mmap: bool,
+    ) -> PyResult<&'static str> {
+        let q = extract_vector_f32_or_f64(query)?;
+        let receipt = SearchReceipt::from_json(receipt_json).map_err(to_py_err)?;
+        py.allow_threads_checked(|| RustStore::verify_receipt_at(&dir_path, mmap, &receipt, &q))
+            .map(ReceiptVerdict::as_str)
+            .map_err(to_py_err)
     }
 
     #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, threads=None, with_ties=false, max_results=None))]
@@ -1140,4 +1215,32 @@ impl PyVerifiedStore {
     fn is_payload_disk_backed(&self) -> bool {
         self.inner.is_payload_disk_backed()
     }
+}
+
+/// The dense search options of `search` / `search_with_receipt`.
+#[allow(clippy::too_many_arguments)]
+fn search_opts(
+    k: usize,
+    filter_json: Option<String>,
+    allowed_ids: Option<Vec<String>>,
+    allowed_doc_ids: Option<Vec<String>>,
+    score_threshold: Option<f64>,
+    threshold_on_raw: bool,
+    dedup_by_doc_id: bool,
+    threads: Option<usize>,
+    with_ties: bool,
+    max_results: Option<usize>,
+) -> PyResult<SearchOptions> {
+    Ok(SearchOptions {
+        k,
+        filter: parse_filter_opt(filter_json.as_deref())?,
+        allowed_ids,
+        allowed_doc_ids,
+        score_threshold,
+        threshold_on_raw,
+        dedup_by_doc_id,
+        threads: threads_from(threads).map_err(to_py_err)?,
+        with_ties,
+        max_results,
+    })
 }

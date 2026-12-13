@@ -34,8 +34,9 @@ use crate::filter::FilterExpr;
 use crate::meta_index::FieldIndexType;
 use crate::sparse::SparseVector;
 use crate::store::{
-    CheckStatus, ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions,
-    StoreSearchHit, UpsertRecord, UpsertRecordF64, VerifiedStore as RustStore, VerifyReport,
+    CheckStatus, ExactRecord, ExactVector, ListCursor, Metric, ReceiptVerdict, ScrubCursor,
+    SearchOptions, SearchReceipt, StoreSearchHit, UpsertRecord, UpsertRecordF64,
+    VerifiedStore as RustStore, VerifyReport,
 };
 use crate::threads::{threads_from, ThreadBudget};
 use crate::wal::{FsyncPolicy, StoreConfig, DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};

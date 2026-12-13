@@ -519,6 +519,34 @@ def test_verified_store_open_readonly(tmp_path: Path) -> None:
             VerifiedStore.open_readonly(str(store_dir))
 
 
+def test_search_receipts_verify_now_and_at_their_seq(tmp_path: Path) -> None:
+    store_dir = str(tmp_path / "receipts")
+    rng = np.random.default_rng(3)
+    vecs = rng.standard_normal((200, 16)).astype(np.float32)
+    q = vecs[7]
+    with VerifiedStore.open_or_create("rc", store_dir, dim=16, auto_persist=True) as store:
+        store.upsert(vecs[:100], ids=[f"r{i}" for i in range(100)])
+        hits, cert, receipt = store.search_with_receipt(q, k=5, threads=1)
+        plain, plain_cert = store.search(q, k=5)
+        assert hits == plain
+        assert cert.exact_reads_performed == plain_cert.exact_reads_performed
+        r = json.loads(receipt)
+        assert r["seq"] == store.stats()["last_seq"]
+        assert bytes.fromhex(r["state_hash"]) == store.state_hash(r["now_ms"])
+        assert [h["id"] for h in r["hits"]] == [h["id"] for h in hits]
+        assert store.verify_receipt(receipt, q) == "valid"
+        assert store.verify_receipt(receipt, q.astype(np.float64)) == "valid"
+        assert store.verify_receipt(receipt, vecs[8]) == "query_differs"
+        r["hits"][0]["score_bits"] ^= 1
+        assert store.verify_receipt(json.dumps(r), q) == "digest_mismatch"
+        store.upsert(vecs[100:], ids=[f"r{i}" for i in range(100, 200)])
+        assert store.verify_receipt(receipt, q) == "state_differs"
+        with pytest.raises(UltrafineValueError, match="receipt"):
+            store.verify_receipt("{}", q)
+    assert VerifiedStore.verify_receipt_at(store_dir, receipt, q) == "valid"
+    assert VerifiedStore.verify_receipt_at(store_dir, receipt, q, mmap=False) == "valid"
+
+
 def test_store_repr_reflects_state(tmp_path: Path) -> None:
     mem = VerifiedStore(name="café", dim=8)
     assert repr(mem) == (

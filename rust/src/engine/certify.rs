@@ -49,7 +49,7 @@ pub struct TopKPartition {
 }
 
 /// Per-query mathematical certificate emitted with every `search` call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SearchCertificate {
     pub k: usize,
     pub total_docs: usize,
