@@ -33,13 +33,16 @@ pub struct PyVerifiedIndex {
 
 #[pymethods]
 impl PyVerifiedIndex {
-    /// Build a verified index from a 2D float32 NumPy array `(N, dim)`.
+    /// Build a verified index from a 2D float32 NumPy array `(N, dim)`. `progressive=True`
+    /// opts in to D-046 progressive levels: a PCA basis is fitted and the INT8 filter codes are
+    /// rotated (slower build, identical results; check `estimate_progressive()`).
     #[staticmethod]
-    #[pyo3(signature = (embeddings, mmap_path=None))]
+    #[pyo3(signature = (embeddings, mmap_path=None, progressive=false))]
     fn from_numpy(
         py: Python<'_>,
         embeddings: PyReadonlyArray2<'_, f32>,
         mmap_path: Option<String>,
+        progressive: bool,
     ) -> PyResult<Self> {
         let shape = embeddings.shape();
         let dim = shape[1];
@@ -54,9 +57,38 @@ impl PyVerifiedIndex {
             .allow_threads_checked(|| match mmap_path {
                 Some(ref p) => RustIndex::from_f32_mmap(dim, slice, Path::new(p)),
                 None => RustIndex::from_f32_in_memory(dim, slice),
-            })
+            }
+            .map(|idx| if progressive { idx.with_fitted_basis() } else { idx }))
             .map_err(to_py_err)?;
         Ok(Self { inner })
+    }
+
+    /// Whether the index uses D-046 progressive levels (`from_numpy(..., progressive=True)`).
+    #[getter]
+    fn progressive(&self) -> bool {
+        self.inner.basis().is_some()
+    }
+
+    /// Measure the progressive-level scan on this index (`None` unless `progressive`):
+    /// `n_queries` evenly spaced docs as queries, top-`k`, one thread. Returns a dict with
+    /// `work_fraction`, `prep_us`, `levels_us`, `flat_us` and `speedup` (flat over prep + levels).
+    #[pyo3(signature = (k=10, n_queries=32))]
+    fn estimate_progressive(
+        &self,
+        py: Python<'_>,
+        k: usize,
+        n_queries: usize,
+    ) -> PyResult<Option<std::collections::BTreeMap<&'static str, f64>>> {
+        let est = py.allow_threads_infallible(|| self.inner.estimate_levels(k, n_queries))?;
+        Ok(est.map(|e| {
+            std::collections::BTreeMap::from([
+                ("work_fraction", e.work_fraction),
+                ("prep_us", e.prep_us),
+                ("levels_us", e.levels_us),
+                ("flat_us", e.flat_us),
+                ("speedup", e.speedup()),
+            ])
+        }))
     }
 
     /// Persist `index.ufv` and `exact_i16.bin` to `dir_path`.

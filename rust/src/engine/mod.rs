@@ -17,15 +17,19 @@ pub use crate::quant::{
 };
 use crate::simd::{
     dot_i16_i16, dot_i16_le_bytes, score_doc_in_tile_i16, score_filtered_tracked_with_tier,
-    score_tiles_tracked_with_tier, tile_code_offset, SimdTier, QUADS_PER_BLOCK, TILE_BLOCK_BYTES,
-    TILE_DOCS,
+    score_tile_sdot_with_tier, score_tiles_tracked_with_tier, tile_code_offset, SimdTier,
+    QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS,
 };
 
+mod basis;
 mod certify;
 mod exact;
+mod levels;
 mod metric;
 mod ufv;
 
+use basis::scaled_norm;
+pub use basis::{Basis, BASIS_SHIFT};
 pub use certify::{
     certify_topk_scores, partition_with_thresholds, SearchCertificate, TiePolicy, TopKPartition,
 };
@@ -72,6 +76,29 @@ pub fn ceilsqrt_u64(n: u64) -> u64 {
     debug_assert!((s as u128) * (s as u128) >= n as u128);
     debug_assert!(((s - 1) as u128) * ((s - 1) as u128) < n as u128);
     s
+}
+
+/// Measured progressive-level scan of one index, from [`VerifiedIndex::estimate_levels`]
+/// (per query, one thread).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelEstimate {
+    /// Tile-levels scored over all tile-levels (`1.0`: nothing pruned).
+    pub work_fraction: f64,
+    /// Query preparation with the rotation, microseconds.
+    pub prep_us: f64,
+    /// Progressive-level Stage-1 scan, microseconds.
+    pub levels_us: f64,
+    /// Flat Stage-1 scan of the same codes, microseconds (what the index costs without a basis,
+    /// less the unrotated query preparation).
+    pub flat_us: f64,
+}
+
+impl LevelEstimate {
+    /// Predicted Stage-1 speedup of the basis: `flat / (prep + levels)`.
+    #[must_use]
+    pub fn speedup(&self) -> f64 {
+        self.flat_us / (self.prep_us + self.levels_us)
+    }
 }
 
 /// Wall time per search pass, from [`VerifiedIndex::search_f32_timed`] (nanoseconds).
@@ -131,7 +158,22 @@ pub struct VerifiedIndex {
     max_rd: OnceLock<(u32, u32)>,
     /// Exact reference `i16` vectors (`mmap`, `mmap+delta`, or in-memory).
     exact: ExactStore,
+    /// D-046 integer PCA basis of the Stage-1 codes (`None`: codes of the rows themselves).
+    /// The exact rows are never rotated; only the INT8 filter and its error terms change.
+    basis: Option<std::sync::Arc<Basis>>,
+    /// Per-level norms for progressive pruning (only with a basis), `[tile][level][2][16]`:
+    /// `ceil(||R_d,<e|| / 2^S)` (prefix residual) then `ceil(||h_d,>=e|| / 2^S)` (suffix).
+    lvl_norms: Vec<u32>,
+    /// `max ||u_d||^2` (cached): sizes the basis defect term `gamma_err`.
+    max_u_sq: OnceLock<u64>,
 }
+
+/// Blocks per progressive level (64 dims).
+pub(crate) const LEVEL_BLOCKS: usize = 2;
+/// Tiles per window of the progressive-level scan (see `scan_levels_range`).
+const LEVEL_WINDOW: usize = 8;
+/// Padded dimension from which a parallel search splits the query rotation across threads.
+const PAR_ROTATE_MIN_DIM: usize = 512;
 
 /// Precomputed `i8` + `i16` query state for Stage-1 `SDOT` and Stage-1.5 exact-`q_i16` scoring.
 pub(crate) struct PreparedQuery {
@@ -141,8 +183,135 @@ pub(crate) struct PreparedQuery {
     pub(crate) q_scales: Vec<i32>,
     pub(crate) qhat_sums: Vec<i32>,
     pub(crate) bias_128: Vec<i32>,
+    /// `ceil(||h_q|| / 2^S)` (`||q||` without a basis).
     pub(crate) q_l2: u64,
+    /// `ceil(||h_q - 2^S q_hat|| / 2^S)` (`||q - q_hat||` without a basis).
     pub(crate) q_res_l2: u64,
+    /// The `i16` query in code space (`round(h_q / 2^S)`; the query itself without a basis).
+    pub(crate) g_q: Vec<i16>,
+    /// `ceil(||h_q - 2^S g_q|| / 2^S)`: Stage-1.5 rounding term (0 without a basis).
+    pub(crate) refine_res: u64,
+    /// `ceil(gamma ||q|| max||u|| / 2^(2S))`: the basis defect (0 without a basis).
+    pub(crate) gamma_err: u64,
+    /// Per level `(q_res prefix, h_q prefix, h_q suffix)` norms (only with a basis).
+    pub(crate) lvl: Vec<[u64; 3]>,
+}
+
+impl PreparedQuery {
+    /// Upper bound on every Stage-1 / Stage-1.5 error for docs with `r_l2 <= max_r` and
+    /// `d_hat_l2 <= max_dh`.
+    pub(crate) fn err_bound(&self, max_r: u32, max_dh: u32) -> u128 {
+        let (r, dh) = (u128::from(max_r), u128::from(max_dh));
+        let scan = u128::from(self.q_res_l2) * dh + u128::from(self.q_l2) * r;
+        let refine = u128::from(self.q_l2) * r + u128::from(self.refine_res) * dh;
+        scan.max(refine) + u128::from(self.gamma_err)
+    }
+}
+
+/// Reusable per-thread buffers for [`quantize_doc`].
+/// Software prefetch of one cache line into L2 (advisory; no-op off aarch64 / x86_64).
+#[inline(always)]
+fn prefetch_read(p: *const u8) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: `prfm` is a hint; it never faults, even on an invalid address.
+    unsafe {
+        std::arch::asm!("prfm pldl2keep, [{x}]", x = in(reg) p, options(nostack, readonly, preserves_flags));
+    }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: `prefetcht1` is a hint; it never faults.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T1 }>(p.cast());
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let _ = p;
+}
+
+/// Add each query's basis defect `gamma_err` to its batch-kernel errors (no-op without a basis).
+fn add_gamma(outs: &mut [&mut [(i64, u64)]], prepared: &[PreparedQuery]) {
+    for (o, p) in outs.iter_mut().zip(prepared) {
+        if p.gamma_err > 0 {
+            for x in o.iter_mut() {
+                x.1 += p.gamma_err;
+            }
+        }
+    }
+}
+
+struct DocScratch {
+    h: Vec<i64>,
+    g: Vec<i16>,
+    codes: Vec<u8>,
+    zps: Vec<i16>,
+    steps: Vec<u16>,
+}
+
+impl DocScratch {
+    fn new(padded_dim: usize, n_blocks: usize) -> Self {
+        Self {
+            h: vec![0; padded_dim],
+            g: vec![0; padded_dim],
+            codes: vec![0; padded_dim],
+            zps: vec![0; n_blocks],
+            steps: vec![0; n_blocks],
+        }
+    }
+}
+
+/// `round(h / 2^S)` clamped to the `i16` code range (any value is sound: the residual against
+/// `h` is computed exactly afterwards).
+#[inline]
+fn shift_round_i16(h: i64) -> i16 {
+    let half = 1i64 << (BASIS_SHIFT - 1);
+    ((h + half) >> BASIS_SHIFT).clamp(-32767, 32767) as i16
+}
+
+/// Quantize one exact padded row into `sc.{codes, zps, steps}`. Without a basis this is
+/// [`quantize_doc_i16`] (`lvl` is ignored). With one, the codes quantize `g = round(M u / 2^S)`
+/// and `r_l2 = ceil(||M u - 2^S w_hat|| / 2^S)`; `lvl` (`2 * n_levels`) receives the per-level
+/// prefix-residual and suffix norms. Returns `(r_l2, d_hat_l2, u_sq)`.
+fn quantize_doc(
+    doc: &[i16],
+    basis: Option<&Basis>,
+    n_blocks: usize,
+    sc: &mut DocScratch,
+    lvl: &mut [u32],
+) -> (u32, u32, u64) {
+    let Some(basis) = basis else {
+        return quantize_doc_i16(doc, n_blocks, &mut sc.codes, &mut sc.zps, &mut sc.steps);
+    };
+    basis.apply(doc, &mut sc.h);
+    for (g, &h) in sc.g.iter_mut().zip(&sc.h) {
+        *g = shift_round_i16(h);
+    }
+    let (_, dh, _) = quantize_doc_i16(&sc.g, n_blocks, &mut sc.codes, &mut sc.zps, &mut sc.steps);
+    let u_sq: u64 = doc
+        .iter()
+        .map(|&x| (i64::from(x) * i64::from(x)) as u64)
+        .sum();
+    let h_tot: u128 =
+        sc.h.iter()
+            .map(|&h| (h.unsigned_abs() as u128).pow(2))
+            .sum();
+    let n_levels = n_blocks.div_ceil(LEVEL_BLOCKS);
+    let (mut r_pre, mut h_pre) = (0u128, 0u128);
+    for l in 0..n_levels {
+        let b_end = ((l + 1) * LEVEL_BLOCKS).min(n_blocks);
+        for b in l * LEVEL_BLOCKS..b_end {
+            let (zp, step) = (i64::from(sc.zps[b]), i64::from(sc.steps[b]));
+            for j in b * BLOCK_SIZE..(b + 1) * BLOCK_SIZE {
+                let w = zp + i64::from(sc.codes[j]) * step;
+                let r = sc.h[j] - (w << BASIS_SHIFT);
+                r_pre += (r.unsigned_abs() as u128).pow(2);
+                h_pre += (sc.h[j].unsigned_abs() as u128).pow(2);
+            }
+        }
+        lvl[2 * l] = scaled_norm(r_pre, BASIS_SHIFT).min(u64::from(u32::MAX)) as u32;
+        lvl[2 * l + 1] = scaled_norm(h_tot - h_pre, BASIS_SHIFT).min(u64::from(u32::MAX)) as u32;
+    }
+    // A saturated u32 would be an unsound *lower* bound for `r_l2`: refuse such rows upstream.
+    // ||h|| / 2^S <= ||u|| (1 + 2^-10) < 2^15 sqrt(dim): far below u32::MAX for any dim.
+    let r = u32::try_from(scaled_norm(r_pre, BASIS_SHIFT)).expect("r_l2 < 2^32");
+    (r, dh, u_sq)
 }
 
 /// Quantize one exact `i16` document vector into `INT8-block32-asym` + `(r_l2, d_hat_l2, u_sq)`.
@@ -227,6 +396,7 @@ fn write_doc_to_tile(
 }
 
 struct CompactedTiles {
+    lvl_norms: Vec<u32>,
     n_tiles: usize,
     tile_codes: Vec<i8>,
     tile_zps: Vec<i16>,
@@ -295,6 +465,9 @@ impl VerifiedIndex {
             d_hat_l2: Vec::new(),
             u_sq: Vec::new(),
             max_rd: OnceLock::new(),
+            basis: None,
+            lvl_norms: Vec::new(),
+            max_u_sq: OnceLock::new(),
             exact: ExactStore::Memory(Vec::new()),
         })
     }
@@ -382,8 +555,138 @@ impl VerifiedIndex {
             d_hat_l2,
             u_sq,
             max_rd: OnceLock::new(),
+            basis: None,
+            lvl_norms: Vec::new(),
+            max_u_sq: OnceLock::new(),
             exact: ExactStore::Memory(padded_exact),
         })
+    }
+
+    /// Opt in to D-046 progressive levels: fit the basis and requantize the codes under it
+    /// (unchanged when the fit is rejected). Results are identical either way; see
+    /// [`Self::estimate_levels`] for whether it pays on this index.
+    #[must_use]
+    pub fn with_fitted_basis(self) -> Self {
+        let basis = self.fit_basis();
+        self.with_basis(basis)
+    }
+
+    /// Measure the progressive-level scan on this index: `n_queries` evenly spaced docs as
+    /// queries, top-`k`, one thread. `None` without a basis. The level scan wins when
+    /// `prep_us + levels_us < flat_us`; `levels_us` is about `rho * work_fraction * flat_us`, with
+    /// `rho` the per-tile-level overhead of the level kernel over the flat one.
+    #[must_use]
+    pub fn estimate_levels(&self, k: usize, n_queries: usize) -> Option<LevelEstimate> {
+        if self.basis.is_none() || self.n_docs == 0 || k == 0 || n_queries == 0 {
+            return None;
+        }
+        let (n, tier) = (self.n_docs, SimdTier::detect());
+        let eff_k = k.min(n);
+        let nq = n_queries.min(n);
+        let mut scratch = vec![0i16; self.padded_dim];
+        let (mut prep, mut lv, mut flat, mut work) = (0u128, 0u128, 0u128, 0u64);
+        // Warm-up pass, then one timed pass per query.
+        for pass in 0..2 {
+            for j in 0..nq {
+                let q = self.exact_doc_slice(j * n / nq, &mut scratch).to_vec();
+                let t0 = Instant::now();
+                let p = self.prepare_query(&q);
+                let t1 = Instant::now();
+                let mut acc = StreamingTopK::new(eff_k, n);
+                let w = self.scan_levels_range(&p, tier, &mut acc, None, 0, n);
+                std::hint::black_box(acc.finalize(n));
+                let t2 = Instant::now();
+                let part = self.scan_partition_flat(&p, tier, None, eff_k, n, false, &Identity.build(self, &p, 0));
+                std::hint::black_box(part);
+                let t3 = Instant::now();
+                if pass == 1 {
+                    prep += (t1 - t0).as_nanos();
+                    lv += (t2 - t1).as_nanos();
+                    flat += (t3 - t2).as_nanos();
+                    work += w;
+                }
+            }
+        }
+        let per = |ns: u128| ns as f64 / 1e3 / nq as f64;
+        Some(LevelEstimate {
+            work_fraction: work as f64 / (nq * self.n_tiles * self.n_levels()) as f64,
+            prep_us: per(prep),
+            levels_us: per(lv),
+            flat_us: per(flat),
+        })
+    }
+
+    /// Fit the integer PCA basis of the exact rows (deterministic sample).
+    #[must_use]
+    pub fn fit_basis(&self) -> Option<Basis> {
+        Basis::fit(self.padded_dim, self.n_docs, |i| {
+            let mut scratch = vec![0i16; self.padded_dim];
+            self.exact_doc_slice(i, &mut scratch).to_vec()
+        })
+    }
+
+    /// Requantize every Stage-1 code under `basis` (`None`: the unrotated codes). The exact
+    /// rows, and therefore every result, are unchanged.
+    #[must_use]
+    pub fn with_basis(mut self, basis: Option<Basis>) -> Self {
+        if let Some(b) = &basis {
+            assert_eq!(b.dim(), self.padded_dim, "basis dimension mismatch");
+        }
+        let basis = basis.map(std::sync::Arc::new);
+        let (nb, pd) = (self.n_blocks, self.padded_dim);
+        let nl = nb.div_ceil(LEVEL_BLOCKS);
+        let lvl_stride = if basis.is_some() {
+            nl * 2 * TILE_DOCS
+        } else {
+            0
+        };
+        let mut lvl_norms = vec![0u32; self.n_tiles * lvl_stride];
+        let code_stride = nb * TILE_BLOCK_BYTES;
+        let meta_stride = nb * TILE_DOCS;
+        let this = &self;
+        let bref = basis.as_deref();
+        let per_tile: Vec<_> = (0..self.n_tiles)
+            .into_par_iter()
+            .map(|t| {
+                let mut tc = vec![0i8; code_stride];
+                let mut tz = vec![0i16; meta_stride];
+                let mut ts = vec![1u16; meta_stride];
+                let mut lv = vec![0u32; lvl_stride];
+                let mut rdu = Vec::with_capacity(TILE_DOCS);
+                let mut sc = DocScratch::new(pd, nb);
+                let mut doc_lvl = vec![0u32; 2 * nl];
+                let mut scratch = vec![0i16; pd];
+                for lane in 0..(this.n_docs - t * TILE_DOCS).min(TILE_DOCS) {
+                    let row = this.exact_doc_slice(t * TILE_DOCS + lane, &mut scratch);
+                    let x = quantize_doc(row, bref, nb, &mut sc, &mut doc_lvl);
+                    rdu.push(x);
+                    write_doc_to_tile(
+                        &mut tc, &mut tz, &mut ts, nb, 0, lane, &sc.codes, &sc.zps, &sc.steps,
+                    );
+                    if bref.is_some() {
+                        for l in 0..nl {
+                            lv[(l * 2) * TILE_DOCS + lane] = doc_lvl[2 * l];
+                            lv[(l * 2 + 1) * TILE_DOCS + lane] = doc_lvl[2 * l + 1];
+                        }
+                    }
+                }
+                (tc, tz, ts, lv, rdu)
+            })
+            .collect();
+        for (t, (tc, tz, ts, lv, rdu)) in per_tile.into_iter().enumerate() {
+            self.tile_codes[t * code_stride..(t + 1) * code_stride].copy_from_slice(&tc);
+            self.tile_zps[t * meta_stride..(t + 1) * meta_stride].copy_from_slice(&tz);
+            self.tile_steps[t * meta_stride..(t + 1) * meta_stride].copy_from_slice(&ts);
+            lvl_norms[t * lvl_stride..(t + 1) * lvl_stride].copy_from_slice(&lv);
+            for (lane, (r, dh, _)) in rdu.into_iter().enumerate() {
+                self.r_l2[t * TILE_DOCS + lane] = r;
+                self.d_hat_l2[t * TILE_DOCS + lane] = dh;
+            }
+        }
+        self.basis = basis;
+        self.lvl_norms = lvl_norms;
+        self.max_rd = OnceLock::new();
+        self
     }
 
     /// Build an in-memory index from `f32` vectors (`[n_docs * logical_dim]`).
@@ -552,6 +855,9 @@ impl VerifiedIndex {
             d_hat_l2,
             u_sq,
             max_rd: OnceLock::new(),
+            basis: None,
+            lvl_norms: Vec::new(),
+            max_u_sq: OnceLock::new(),
             exact: ExactStore::Mmap {
                 mmap,
                 path: exact_path.to_path_buf(),
@@ -583,11 +889,16 @@ impl VerifiedIndex {
             self.n_tiles = new_tiles;
         }
 
-        let mut c_u8 = vec![0u8; self.padded_dim];
-        let mut z_loc = vec![0i16; self.n_blocks];
-        let mut s_loc = vec![0u16; self.n_blocks];
-        let (r, dh, u) =
-            quantize_doc_i16(padded_doc, self.n_blocks, &mut c_u8, &mut z_loc, &mut s_loc);
+        let nl = self.n_levels();
+        let mut sc = DocScratch::new(self.padded_dim, self.n_blocks);
+        let mut doc_lvl = vec![0u32; 2 * nl];
+        let (r, dh, u) = quantize_doc(
+            padded_doc,
+            self.basis.as_deref(),
+            self.n_blocks,
+            &mut sc,
+            &mut doc_lvl,
+        );
         write_doc_to_tile(
             &mut self.tile_codes,
             &mut self.tile_zps,
@@ -595,10 +906,21 @@ impl VerifiedIndex {
             self.n_blocks,
             tile,
             lane,
-            &c_u8,
-            &z_loc,
-            &s_loc,
+            &sc.codes,
+            &sc.zps,
+            &sc.steps,
         );
+        if self.basis.is_some() {
+            let stride = nl * 2 * TILE_DOCS;
+            self.lvl_norms.resize(self.n_tiles * stride, 0);
+            for l in 0..nl {
+                self.lvl_norms[tile * stride + (l * 2) * TILE_DOCS + lane] = doc_lvl[2 * l];
+                self.lvl_norms[tile * stride + (l * 2 + 1) * TILE_DOCS + lane] = doc_lvl[2 * l + 1];
+            }
+        }
+        if let Some(m) = self.max_u_sq.get_mut() {
+            *m = (*m).max(u);
+        }
         self.r_l2.push(r);
         self.d_hat_l2.push(dh);
         self.u_sq.push(u);
@@ -639,6 +961,12 @@ impl VerifiedIndex {
         let mut r_l2 = Vec::with_capacity(n_live);
         let mut d_hat_l2 = Vec::with_capacity(n_live);
         let mut u_sq = Vec::with_capacity(n_live);
+        let lvl_stride = if self.basis.is_some() {
+            self.n_levels() * 2 * TILE_DOCS
+        } else {
+            0
+        };
+        let mut lvl_norms = vec![0u32; n_tiles * lvl_stride];
 
         for (new_slot, &old_slot) in live_slots.iter().enumerate() {
             let old_tile = old_slot / TILE_DOCS;
@@ -660,8 +988,15 @@ impl VerifiedIndex {
             r_l2.push(self.r_l2[old_slot]);
             d_hat_l2.push(self.d_hat_l2[old_slot]);
             u_sq.push(self.u_sq[old_slot]);
+            if lvl_stride > 0 {
+                for i in 0..lvl_stride / TILE_DOCS {
+                    lvl_norms[new_tile * lvl_stride + i * TILE_DOCS + new_lane] =
+                        self.lvl_norms[old_tile * lvl_stride + i * TILE_DOCS + old_lane];
+                }
+            }
         }
         CompactedTiles {
+            lvl_norms,
             n_tiles,
             tile_codes,
             tile_zps,
@@ -694,6 +1029,9 @@ impl VerifiedIndex {
             d_hat_l2: c.d_hat_l2,
             u_sq: c.u_sq,
             max_rd: OnceLock::new(),
+            basis: self.basis.clone(),
+            lvl_norms: c.lvl_norms,
+            max_u_sq: OnceLock::new(),
             exact: ExactStore::Memory(exact_buf),
         })
     }
@@ -720,6 +1058,8 @@ impl VerifiedIndex {
             &c.r_l2,
             &c.d_hat_l2,
             &c.u_sq,
+            self.basis.as_deref(),
+            &c.lvl_norms,
         )?;
 
         let exact_path = out_dir.join("exact_i16.bin");
@@ -762,6 +1102,9 @@ impl VerifiedIndex {
             d_hat_l2: c.d_hat_l2,
             u_sq: c.u_sq,
             max_rd: OnceLock::new(),
+            basis: self.basis.clone(),
+            lvl_norms: c.lvl_norms,
+            max_u_sq: OnceLock::new(),
             exact,
         })
     }
@@ -795,6 +1138,8 @@ impl VerifiedIndex {
             + self.r_l2.len() * 4
             + self.d_hat_l2.len() * 4
             + self.u_sq.len() * 8
+            + self.lvl_norms.len() * 4
+            + self.basis.as_ref().map_or(0, |b| b.matrix().len() * 4)
     }
 
     /// Size of the exact `i16` fallback store (on disk if `mmap`, in RAM if `Memory`).
@@ -942,10 +1287,15 @@ impl VerifiedIndex {
             tz,
             ts,
             lane,
-            q_padded,
+            &prepared.g_q,
             &prepared.q_sums_i16,
         );
-        let err = prepared.q_l2 * (self.r_l2[doc_idx] as u64);
+        // h_q.h_d - 2^2S g_q.w_hat = h_q.R_d + 2^S (h_q - 2^S g_q).w_hat (D-046 bridge; without
+        // a basis `refine_res` and `gamma_err` are 0 and this is `||q|| ||u - w_hat||`).
+        let err = prepared.q_l2 * (self.r_l2[doc_idx] as u64)
+            + prepared.refine_res * (self.d_hat_l2[doc_idx] as u64)
+            + prepared.gamma_err;
+        let _ = q_padded;
         (val, err)
     }
 
@@ -1009,6 +1359,11 @@ impl VerifiedIndex {
                 );
             }
         }
+        if prepared.gamma_err > 0 {
+            for x in out.iter_mut() {
+                x.1 += prepared.gamma_err;
+            }
+        }
     }
 
     /// Compute all Stage-1 `(val, err)` scores for an exact `i16` query (used for Lean differential tests).
@@ -1050,25 +1405,112 @@ impl VerifiedIndex {
 
     #[inline]
     pub(crate) fn prepare_query(&self, q_padded: &[i16]) -> PreparedQuery {
+        self.prepare_query_with(q_padded, false)
+    }
+
+    /// [`Self::prepare_query`]; `par_rotate` splits the basis rotation across rayon threads
+    /// (worth it from ~512d, where the cold `4 d^2`-byte matrix read dominates preparation).
+    pub(crate) fn prepare_query_with(&self, q_padded: &[i16], par_rotate: bool) -> PreparedQuery {
+        let q_sq: u64 = q_padded
+            .iter()
+            .map(|&v| (i64::from(v) * i64::from(v)) as u64)
+            .sum();
+        let Some(basis) = self.basis.as_deref() else {
+            return self.quantize_query(q_padded.to_vec(), q_sq);
+        };
+        let mut h = vec![0i64; self.padded_dim];
+        if par_rotate {
+            basis.apply_par(q_padded, &mut h);
+        } else {
+            basis.apply(q_padded, &mut h);
+        }
+        let g_q: Vec<i16> = h.iter().map(|&x| shift_round_i16(x)).collect();
+        let mut p = self.quantize_query(g_q, q_sq);
+        let sq = |x: i64| (x.unsigned_abs() as u128).pow(2);
+        let (mut h_tot, mut rq_tot, mut rho_tot) = (0u128, 0u128, 0u128);
+        let mut q_hat = vec![0i64; self.padded_dim];
+        for b in 0..self.n_blocks {
+            for j in b * BLOCK_SIZE..(b + 1) * BLOCK_SIZE {
+                q_hat[j] = i64::from(p.q_i8[j]) * i64::from(p.q_scales[b]);
+            }
+        }
+        for j in 0..self.padded_dim {
+            h_tot += sq(h[j]);
+            rq_tot += sq(h[j] - (q_hat[j] << BASIS_SHIFT));
+            rho_tot += sq(h[j] - (i64::from(p.g_q[j]) << BASIS_SHIFT));
+        }
+        let n_levels = self.n_levels();
+        let (mut rq_pre, mut h_pre) = (0u128, 0u128);
+        p.lvl = Vec::with_capacity(n_levels);
+        for l in 0..n_levels {
+            let d_end = ((l + 1) * LEVEL_BLOCKS * BLOCK_SIZE).min(self.padded_dim);
+            for j in l * LEVEL_BLOCKS * BLOCK_SIZE..d_end {
+                rq_pre += sq(h[j] - (q_hat[j] << BASIS_SHIFT));
+                h_pre += sq(h[j]);
+            }
+            let lv = [
+                scaled_norm(rq_pre, BASIS_SHIFT),
+                scaled_norm(h_pre, BASIS_SHIFT),
+                scaled_norm(h_tot - h_pre, BASIS_SHIFT),
+            ];
+            // The NEON level bound multiplies these as `u32`. Each is at most about
+            // `||M q|| / 2^S <= ||q|| (1 + gamma / 2^(2S)) < 2^15 sqrt(dim) < 2^22`; a violation
+            // would make the bound unsound, so it is checked, never truncated.
+            assert!(
+                lv.iter().all(|&x| x <= u64::from(u32::MAX)),
+                "level norm exceeds u32"
+            );
+            p.lvl.push(lv);
+        }
+        p.q_l2 = scaled_norm(h_tot, BASIS_SHIFT);
+        p.q_res_l2 = scaled_norm(rq_tot, BASIS_SHIFT);
+        p.refine_res = scaled_norm(rho_tot, BASIS_SHIFT);
+        // gamma ||q|| ||u|| / 2^(2S) <= gamma ceil||q|| ceil(max||u||) / 2^(2S).
+        let un = ceilsqrt_u64(self.max_u_sq());
+        let num = u128::from(basis.gamma()) * u128::from(ceilsqrt_u64(q_sq)) * u128::from(un);
+        p.gamma_err = u64::try_from(num.div_ceil(1u128 << (2 * BASIS_SHIFT)))
+            .expect("gamma <= 2^(2S-10) keeps the defect term small");
+        p
+    }
+
+    /// Number of progressive levels (`LEVEL_BLOCKS` blocks each, the last may be shorter).
+    #[inline]
+    pub(crate) fn n_levels(&self) -> usize {
+        self.n_blocks.div_ceil(LEVEL_BLOCKS)
+    }
+
+    /// `max ||u_d||^2` over all docs (cached; `push` keeps it current).
+    pub(crate) fn max_u_sq(&self) -> u64 {
+        *self
+            .max_u_sq
+            .get_or_init(|| self.u_sq.iter().copied().max().unwrap_or(0))
+    }
+
+    /// The fitted basis, if the Stage-1 codes are rotated (D-046).
+    #[must_use]
+    pub fn basis(&self) -> Option<&Basis> {
+        self.basis.as_deref()
+    }
+
+    /// Per-block `i8` quantization of the code-space query `g_q` (`q_sq`: `||q||^2` of the
+    /// original query). Without a basis this is the whole preparation.
+    fn quantize_query(&self, g_q: Vec<i16>, q_sq: u64) -> PreparedQuery {
         let mut q_sums_i16 = vec![0i32; self.n_blocks];
         let mut q_i8 = vec![0i8; self.padded_dim];
         let mut q_quads = Vec::with_capacity(self.n_blocks * QUADS_PER_BLOCK);
         let mut q_scales = vec![1i32; self.n_blocks];
         let mut qhat_sums = vec![0i32; self.n_blocks];
         let mut bias_128 = vec![0i32; self.n_blocks];
-        let mut q_sq: u64 = 0;
         let mut q_res_sq: u64 = 0;
 
         for b in 0..self.n_blocks {
             let off = b * BLOCK_SIZE;
-            let q_blk = &q_padded[off..off + BLOCK_SIZE];
+            let q_blk = &g_q[off..off + BLOCK_SIZE];
             let mut s_i16: i32 = 0;
             let mut max_abs: i32 = 0;
             for &v in q_blk {
                 let vi = v as i32;
                 s_i16 += vi;
-                let vl = vi as i64;
-                q_sq += (vl * vl) as u64;
                 let a = vi.abs();
                 if a > max_abs {
                     max_abs = a;
@@ -1119,6 +1561,10 @@ impl VerifiedIndex {
             bias_128,
             q_l2: ceilsqrt_u64(q_sq),
             q_res_l2: ceilsqrt_u64(q_res_sq),
+            g_q,
+            refine_res: 0,
+            gamma_err: 0,
+            lvl: Vec::new(),
         }
     }
 
@@ -1264,7 +1710,8 @@ impl VerifiedIndex {
         }
 
         let eff_k = k.min(m);
-        let prepared = self.prepare_query(q_padded);
+        let prepared =
+            self.prepare_query_with(q_padded, parallel && self.padded_dim >= PAR_ROTATE_MIN_DIM);
         let tier = SimdTier::detect();
         mark(|t| &mut t.prepare_ns);
 
@@ -1287,6 +1734,25 @@ impl VerifiedIndex {
     /// Stage 1: stream every candidate's tracked score into a certified partition (single query).
     #[allow(clippy::too_many_arguments)]
     fn scan_partition<M: ScoreMap>(
+        &self,
+        prepared: &PreparedQuery,
+        tier: SimdTier,
+        allowed_ids: Option<&[usize]>,
+        eff_k: usize,
+        m: usize,
+        parallel: bool,
+        map: &M,
+    ) -> StreamingPartition {
+        if M::IDENTITY && allowed_ids.is_none() && self.basis.is_some() && m > 0 {
+            return self.scan_levels(prepared, tier, eff_k, m, parallel);
+        }
+        self.scan_partition_flat(prepared, tier, allowed_ids, eff_k, m, parallel, map)
+    }
+
+    /// [`Self::scan_partition`] without the progressive-level path: every candidate's Stage-1
+    /// score in full.
+    #[allow(clippy::too_many_arguments)]
+    fn scan_partition_flat<M: ScoreMap>(
         &self,
         prepared: &PreparedQuery,
         tier: SimdTier,
@@ -1358,6 +1824,242 @@ impl VerifiedIndex {
         };
 
         part_acc.finalize(m)
+    }
+
+    /// D-046 progressive Stage 1 (cosine, unfiltered, rotated codes): score each tile one level
+    /// (`LEVEL_BLOCKS` blocks, leading PCA directions first) at a time and drop a lane as soon as
+    /// `V_l + rad_l < cutoff`, where `rad_l` bounds the unscored suffix and the prefix
+    /// quantization error (see `PreparedQuery::lvl`). A dropped doc has a sound upper bound below
+    /// a cutoff that never exceeds the final one, so skipping it is the same as `push`'s own
+    /// `hi < cutoff` skip. Survivors are pushed with the flat Stage-1 error.
+    fn scan_levels(
+        &self,
+        prepared: &PreparedQuery,
+        tier: SimdTier,
+        eff_k: usize,
+        m: usize,
+        parallel: bool,
+    ) -> StreamingPartition {
+        use std::sync::atomic::AtomicI64;
+        let shared = AtomicI64::new(i64::MIN);
+        let acc = if parallel && m >= 8192 {
+            let n_threads = rayon::current_num_threads().max(1);
+            let chunk_size = ((m / (n_threads * 4)).clamp(1024, 4096)).next_multiple_of(TILE_DOCS);
+            (0..m.div_ceil(chunk_size))
+                .into_par_iter()
+                .fold(
+                    || StreamingTopK::new(eff_k, m),
+                    |mut acc, ci| {
+                        let start = ci * chunk_size;
+                        self.scan_levels_range(
+                            prepared,
+                            tier,
+                            &mut acc,
+                            Some(&shared),
+                            start,
+                            (start + chunk_size).min(m),
+                        );
+                        acc
+                    },
+                )
+                .reduce(
+                    || StreamingTopK::new(eff_k, m),
+                    |mut a, b| {
+                        a.merge(b);
+                        a
+                    },
+                )
+        } else {
+            let mut acc = StreamingTopK::new(eff_k, m);
+            self.scan_levels_range(prepared, tier, &mut acc, None, 0, m);
+            acc
+        };
+        acc.finalize(m)
+    }
+
+    /// Progressive-level scan of docs `start..end` (a tile multiple). Tiles are visited
+    /// level-major inside a window of `LEVEL_WINDOW` tiles, so a lane whose upper bound
+    /// `V_l + rad_l` falls below the cutoff never has its later levels read, while the window's
+    /// next level is prefetched. Survivors are pushed with their full Stage-1 `(val, err)`.
+    /// Returns the tile-levels scored (the work [`Self::estimate_levels`] counts).
+    fn scan_levels_range(
+        &self,
+        p: &PreparedQuery,
+        tier: SimdTier,
+        acc: &mut StreamingTopK,
+        shared: Option<&std::sync::atomic::AtomicI64>,
+        start: usize,
+        end: usize,
+    ) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        const W: usize = LEVEL_WINDOW;
+        debug_assert!(start.is_multiple_of(TILE_DOCS));
+        let (nb, nl) = (self.n_blocks, self.n_levels());
+        let code_stride = nb * TILE_BLOCK_BYTES;
+        let meta_stride = nb * TILE_DOCS;
+        let lvl_stride = nl * 2 * TILE_DOCS;
+        let gamma = p.gamma_err;
+        let (t_start, t_end) = (start / TILE_DOCS, end.div_ceil(TILE_DOCS));
+        let pf = |t: usize, l: usize| {
+            let c = t * code_stride + l * LEVEL_BLOCKS * TILE_BLOCK_BYTES;
+            for o in (0..LEVEL_BLOCKS * TILE_BLOCK_BYTES).step_by(128) {
+                prefetch_read(self.tile_codes.as_ptr().wrapping_add(c + o).cast());
+            }
+            let m = t * meta_stride + l * LEVEL_BLOCKS * TILE_DOCS;
+            prefetch_read(self.tile_zps.as_ptr().wrapping_add(m).cast());
+            prefetch_read(self.tile_steps.as_ptr().wrapping_add(m).cast());
+            let n = t * lvl_stride + l * 2 * TILE_DOCS;
+            prefetch_read(self.lvl_norms.as_ptr().wrapping_add(n).cast());
+        };
+        let mut work = 0u64;
+        let mut vals = [[0i64; TILE_DOCS]; W];
+        let mut alive = [0u32; W];
+        let mut dhs = [[0u32; TILE_DOCS]; W];
+        for t in t_start..(t_start + W).min(t_end) {
+            pf(t, 0);
+        }
+        let mut w0 = t_start;
+        while w0 < t_end {
+            let w1 = (w0 + W).min(t_end);
+            let nw = w1 - w0;
+            for t in w1..(w1 + W).min(t_end) {
+                pf(t, 0);
+            }
+            for i in 0..nw {
+                let doc0 = (w0 + i) * TILE_DOCS;
+                let valid = (end - doc0).min(TILE_DOCS);
+                alive[i] = (1u32 << valid) - 1;
+                vals[i] = [0; TILE_DOCS];
+                dhs[i] = [0; TILE_DOCS];
+                dhs[i][..valid].copy_from_slice(&self.d_hat_l2[doc0..doc0 + valid]);
+            }
+            for l in 0..nl {
+                if l + 1 < nl {
+                    for i in 0..nw {
+                        if alive[i] != 0 {
+                            pf(w0 + i, l + 1);
+                        }
+                    }
+                }
+                let cut = shared.map_or(acc.running_cutoff(), |s| {
+                    acc.running_cutoff().max(s.load(Relaxed))
+                });
+                let mut any = 0u32;
+                for i in 0..nw {
+                    if alive[i] == 0 {
+                        continue;
+                    }
+                    work += 1;
+                    let t = w0 + i;
+                    let ln = &self.lvl_norms[t * lvl_stride..(t + 1) * lvl_stride];
+                    alive[i] =
+                        self.score_level(p, tier, t, l, ln, &dhs[i], cut, alive[i], &mut vals[i]);
+                    any |= alive[i];
+                }
+                if any == 0 {
+                    break;
+                }
+            }
+            for i in 0..nw {
+                let mut a = alive[i];
+                while a != 0 {
+                    let lane = a.trailing_zeros() as usize;
+                    a &= a - 1;
+                    let d = (w0 + i) * TILE_DOCS + lane;
+                    let e = p.q_res_l2 * u64::from(self.d_hat_l2[d])
+                        + p.q_l2 * u64::from(self.r_l2[d])
+                        + gamma;
+                    acc.push(d, vals[i][lane], e);
+                }
+            }
+            if let Some(s) = shared {
+                let c = acc.running_cutoff();
+                if c != i64::MIN {
+                    s.fetch_max(c, Relaxed);
+                }
+            }
+            w0 = w1;
+        }
+        work
+    }
+
+    /// Level `l` of tile `t`: `vals += ` the level's Stage-1 dot; then, unless `l` is the last
+    /// level or there is no cutoff yet, drop the lanes whose upper bound `vals + rad_l` is below
+    /// `cut`. `ln`: the tile's `[level][2][16]` norms, `dh`: its `d_hat_l2`. Returns the lanes
+    /// still alive.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn score_level(
+        &self,
+        p: &PreparedQuery,
+        tier: SimdTier,
+        t: usize,
+        l: usize,
+        ln: &[u32],
+        dh: &[u32; TILE_DOCS],
+        cut: i64,
+        mut alive: u32,
+        vals: &mut [i64; TILE_DOCS],
+    ) -> u32 {
+        let (nb, nl) = (self.n_blocks, self.n_levels());
+        let (b0, b1) = (l * LEVEL_BLOCKS, ((l + 1) * LEVEL_BLOCKS).min(nb));
+        let c0 = t * nb * TILE_BLOCK_BYTES + b0 * TILE_BLOCK_BYTES;
+        let m0 = t * nb * TILE_DOCS + b0 * TILE_DOCS;
+        #[cfg(target_arch = "aarch64")]
+        if tier.has_dotprod() {
+            let args = levels::LevelArgs {
+                codes: &self.tile_codes[c0..],
+                zps: &self.tile_zps[m0..],
+                steps: &self.tile_steps[m0..],
+                n_blocks: b1 - b0,
+                last: l + 1 == nl,
+                q_quads: &p.q_quads[b0 * QUADS_PER_BLOCK..b1 * QUADS_PER_BLOCK],
+                q_scales: &p.q_scales[b0..b1],
+                qhat_sums: &p.qhat_sums[b0..b1],
+                bias_128: &p.bias_128[b0..b1],
+                lvl: p.lvl[l],
+                gamma: p.gamma_err,
+            };
+            let ln = &ln[l * 2 * TILE_DOCS..(l + 1) * 2 * TILE_DOCS];
+            // SAFETY: NEON + dotprod checked via `tier`; `args` slices cover the level's blocks.
+            return unsafe { levels::level_neon(&args, ln, dh, cut, alive, vals) };
+        }
+        let mut part = [0i64; TILE_DOCS];
+        score_tile_sdot_with_tier(
+            tier,
+            b1 - b0,
+            &self.tile_codes[c0..],
+            &self.tile_zps[m0..],
+            &self.tile_steps[m0..],
+            &p.q_i8[b0 * BLOCK_SIZE..b1 * BLOCK_SIZE],
+            &p.q_quads[b0 * QUADS_PER_BLOCK..b1 * QUADS_PER_BLOCK],
+            &p.q_scales[b0..b1],
+            &p.qhat_sums[b0..b1],
+            &p.bias_128[b0..b1],
+            &mut part,
+        );
+        for (x, y) in vals.iter_mut().zip(&part) {
+            *x += y;
+        }
+        if l + 1 == nl || cut == i64::MIN {
+            return alive;
+        }
+        let [rq, hp, hs] = p.lvl[l];
+        let nr = &ln[(l * 2) * TILE_DOCS..(l * 2 + 1) * TILE_DOCS];
+        let nh = &ln[(l * 2 + 1) * TILE_DOCS..(l * 2 + 2) * TILE_DOCS];
+        let mut a = alive;
+        while a != 0 {
+            let lane = a.trailing_zeros() as usize;
+            a &= a - 1;
+            let rad = rq * u64::from(dh[lane])
+                + hp * u64::from(nr[lane])
+                + hs * u64::from(nh[lane])
+                + p.gamma_err;
+            if vals[lane] + (rad as i64) < cut {
+                alive &= !(1 << lane);
+            }
+        }
+        alive
     }
 
     /// Stage 1.5 (in-RAM `i16` refine) and Stage 2 (exact reads) for one query's partition.
@@ -1599,7 +2301,12 @@ impl VerifiedIndex {
         }
         let eff_k = k.min(m);
         let tier = SimdTier::detect();
-        let prepared: Vec<PreparedQuery> = queries.iter().map(|q| self.prepare_query(q)).collect();
+        // With a basis each preparation is a `d x d` rotation (~100 us at 1536d): spread it.
+        let prepared: Vec<PreparedQuery> = if parallel && self.basis.is_some() {
+            queries.par_iter().map(|q| self.prepare_query(q)).collect()
+        } else {
+            queries.iter().map(|q| self.prepare_query(q)).collect()
+        };
         let maps: Vec<S::Map> = prepared
             .iter()
             .zip(n_q)
@@ -1700,6 +2407,7 @@ impl VerifiedIndex {
                             &views[g0..g0 + g],
                             &mut outs,
                         );
+                        add_gamma(&mut outs, &prepared[g0..g0 + g]);
                         for ((acc, buf), map) in accs[g0..g0 + g]
                             .iter_mut()
                             .zip(&bufs[..g])
@@ -1757,6 +2465,7 @@ impl VerifiedIndex {
                         &views[g0..g0 + g],
                         &mut outs,
                     );
+                    add_gamma(&mut outs, &prepared[g0..g0 + g]);
                     for ((acc, buf), map) in accs[g0..g0 + g]
                         .iter_mut()
                         .zip(&bufs[..g])

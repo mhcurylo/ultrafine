@@ -1,5 +1,7 @@
 //! `UFV3` index file format: header, layout and (de)serialization.
 
+use std::io::Seek as _;
+
 use super::exact::open_exact_file;
 use super::*;
 
@@ -48,9 +50,11 @@ struct Ufv3Layout {
     r_bytes: usize,
     expected_ufv_len: u64,
     expected_exact_bytes: usize,
+    basis_bytes: usize,
+    lvl_elems: usize,
 }
 
-fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout> {
+fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize, has_basis: bool) -> Result<Ufv3Layout> {
     let n_blocks = padded_dim / BLOCK_SIZE;
     let n_docs = checked_n_docs(n_docs_u64, padded_dim)?;
     let n_tiles = n_docs.div_ceil(TILE_DOCS);
@@ -58,10 +62,23 @@ fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout>
     let tile_meta_elems = n_tiles * n_blocks * TILE_DOCS;
     let tile_meta_bytes = tile_meta_elems * 2;
     let r_bytes = n_docs * 4;
+    let basis_bytes = if has_basis {
+        padded_dim * padded_dim * 4
+    } else {
+        0
+    };
+    let lvl_elems = if has_basis {
+        n_tiles * n_blocks.div_ceil(LEVEL_BLOCKS) * 2 * TILE_DOCS
+    } else {
+        0
+    };
     let expected_ufv_len = (UFV3_HEADER_LEN as u64)
         + tile_codes_bytes as u64
         + (tile_meta_bytes as u64) * 2
-        + (r_bytes as u64) * 4;
+        + (r_bytes as u64) * 4
+        + 4
+        + basis_bytes as u64
+        + (lvl_elems as u64) * 4;
     let expected_exact_bytes = n_docs * padded_dim * 2;
     Ok(Ufv3Layout {
         n_docs,
@@ -73,6 +90,8 @@ fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout>
         r_bytes,
         expected_ufv_len,
         expected_exact_bytes,
+        basis_bytes,
+        lvl_elems,
     })
 }
 
@@ -88,6 +107,8 @@ pub(super) fn write_ufv3_file(
     r_l2: &[u32],
     d_hat_l2: &[u32],
     u_sq: &[u64],
+    basis: Option<&Basis>,
+    lvl_norms: &[u32],
 ) -> Result<()> {
     let ufv_tmp = temp_sibling_path(ufv_path);
     {
@@ -148,6 +169,24 @@ pub(super) fn write_ufv3_file(
             }
             w.write_all(&buf)?;
         }
+        // D-046 trailer: basis flag, then the integer matrix and the per-level norms.
+        w.write_all(&u32::from(basis.is_some()).to_le_bytes())?;
+        if let Some(b) = basis {
+            for chunk in b.matrix().chunks(16384) {
+                buf.clear();
+                for &v in chunk {
+                    buf.extend_from_slice(&v.to_le_bytes());
+                }
+                w.write_all(&buf)?;
+            }
+            for chunk in lvl_norms.chunks(16384) {
+                buf.clear();
+                for &v in chunk {
+                    buf.extend_from_slice(&v.to_le_bytes());
+                }
+                w.write_all(&buf)?;
+            }
+        }
         w.flush()?;
         crate::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
@@ -171,6 +210,8 @@ impl VerifiedIndex {
             &self.r_l2,
             &self.d_hat_l2,
             &self.u_sq,
+            self.basis.as_deref(),
+            &self.lvl_norms,
         )?;
         let exact_path = dir.join("exact_i16.bin");
 
@@ -291,7 +332,15 @@ impl VerifiedIndex {
                 )));
             }
 
-            let layout = checked_ufv3_layout(n_docs_u64, padded_dim)?;
+            let base = checked_ufv3_layout(n_docs_u64, padded_dim, false)?;
+            let has_basis = ufv_len > base.expected_ufv_len && {
+                let mut flag = [0u8; 4];
+                let mut f = File::open(&ufv_path)?;
+                f.seek(std::io::SeekFrom::Start(base.expected_ufv_len - 4))?;
+                f.read_exact(&mut flag)?;
+                u32::from_le_bytes(flag) == 1
+            };
+            let layout = checked_ufv3_layout(n_docs_u64, padded_dim, has_basis)?;
             if ufv_len != layout.expected_ufv_len {
                 return Err(UltrafineError::CorruptIndex(format!(
                     "index.ufv size mismatch: got {ufv_len}, expected {}",
@@ -358,6 +407,39 @@ impl VerifiedIndex {
                 .map(|c| u64::from_le_bytes(*c))
                 .collect();
 
+            let mut flag = [0u8; 4];
+            reader.read_exact(&mut flag)?;
+            if u32::from_le_bytes(flag) != u32::from(has_basis) {
+                return Err(UltrafineError::CorruptIndex(
+                    "invalid basis flag in index.ufv".to_string(),
+                ));
+            }
+            let (basis, lvl_norms) = if has_basis {
+                let mut raw_m = vec![0u8; layout.basis_bytes];
+                reader.read_exact(&mut raw_m)?;
+                let m: Vec<i32> = raw_m
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| i32::from_le_bytes(*c))
+                    .collect();
+                let mut raw_l = vec![0u8; layout.lvl_elems * 4];
+                reader.read_exact(&mut raw_l)?;
+                let lvl: Vec<u32> = raw_l
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_le_bytes(*c))
+                    .collect();
+                // The defect bound is recomputed, never trusted from the file.
+                let b = Basis::from_matrix(padded_dim, m).ok_or_else(|| {
+                    UltrafineError::CorruptIndex("invalid basis in index.ufv".to_string())
+                })?;
+                (Some(std::sync::Arc::new(b)), lvl)
+            } else {
+                (None, Vec::new())
+            };
+
             let exact = open_exact_file(
                 exact_path,
                 layout.n_docs,
@@ -365,7 +447,7 @@ impl VerifiedIndex {
                 use_mmap,
             )?;
 
-            return Ok(Self {
+            let out = Self {
                 logical_dim,
                 padded_dim,
                 n_blocks: layout.n_blocks,
@@ -378,8 +460,12 @@ impl VerifiedIndex {
                 d_hat_l2,
                 u_sq,
                 max_rd: OnceLock::new(),
+                basis,
+                lvl_norms,
+                max_u_sq: OnceLock::new(),
                 exact,
-            });
+            };
+            return Ok(out);
         }
 
         Err(UltrafineError::CorruptIndex(

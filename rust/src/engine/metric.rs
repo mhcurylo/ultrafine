@@ -99,12 +99,11 @@ impl<'a, const L2: bool> MapSpec for IntMapSpec<'a, L2> {
     type Map = IntMap<'a, L2>;
     fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, n_q: u64) -> IntMap<'a, L2> {
         // |D| <= sqrt(U_q U_d) <= U (both rows are quantized unit vectors), and every Stage-1 /
-        // Stage-1.5 error is `e <= q_res_l2 * max d_hat_l2 + q_l2 * max r_l2`; soundness gives
+        // Stage-1.5 error is at most `PreparedQuery::err_bound`; soundness gives
         // |v| <= |D| + e, so |v| + e <= B = U + 2 e_max.
         let (max_r, max_dh) = idx.max_rd();
         let u = u128::from(u_sq_bound(idx.logical_dim));
-        let e_max =
-            u128::from(p.q_res_l2) * u128::from(max_dh) + u128::from(p.q_l2) * u128::from(max_r);
+        let e_max = p.err_bound(max_r, max_dh);
         let b = u + 2 * e_max;
         let n = u128::from(self.max_norm_q20);
         let a: u128 = if L2 { 2 * u128::from(n_q) } else { 1 };
@@ -235,8 +234,7 @@ impl<'a, A: Copy + Into<u64> + Sync> MapSpec for HybridMapSpec<'a, A> {
         // `|v| + e <= B` as in `IntMapSpec::build`.
         let (max_r, max_dh) = idx.max_rd();
         let u = u128::from(u_sq_bound(idx.logical_dim));
-        let e_max =
-            u128::from(p.q_res_l2) * u128::from(max_dh) + u128::from(p.q_l2) * u128::from(max_r);
+        let e_max = p.err_bound(max_r, max_dh);
         let b = u + 2 * e_max;
         // `w_d B < 2^32 2^36` and `c max S < 2^62 2^64` (`S` is a `u64`), so `M < 2^127`:
         // no overflow for any weights, and every exact key fits `i128`.
