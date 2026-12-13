@@ -5,7 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 import pytest
@@ -35,7 +35,7 @@ from ultrafine_vec import (
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
-def _load_scifact_mini() -> tuple[np.ndarray, np.ndarray, dict]:
+def _load_scifact_mini() -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     npz = np.load(FIXTURES_DIR / "scifact_mini_bge.npz", allow_pickle=False)
     meta = json.loads((FIXTURES_DIR / "scifact_mini_bge.json").read_text(encoding="utf-8"))
     return np.ascontiguousarray(npz["D_fp32"], dtype=np.float32), np.ascontiguousarray(
@@ -110,7 +110,6 @@ def test_arbitrary_dims_and_empty_index(tmp_path: Path) -> None:
         ids_l, _, _ = loaded.search(q, k=5)
         assert ids_l.tolist() == gt_ids.tolist()
 
-    # Empty N=0 index
     empty_D = np.zeros((0, 6), dtype=np.float32)
     empty_idx = VerifiedIndex.from_numpy(empty_D, mmap_path=str(tmp_path / "empty.bin"))
     assert len(empty_idx) == 0
@@ -125,7 +124,6 @@ def test_filtered_and_input_validation_errors(tmp_path: Path) -> None:
     idx = VerifiedIndex.from_numpy(D)
     q = Q[0]
 
-    # Empty filter
     ids_e, sc_e, cert_e = idx.search_filtered(q, np.array([], dtype=np.int64), k=10)
     assert ids_e.size == 0 and sc_e.size == 0 and cert_e.certified_zero_read
 
@@ -143,7 +141,6 @@ def test_filtered_and_input_validation_errors(tmp_path: Path) -> None:
     ids_m, _, _ = idx.search_filtered_mask(q, mask, k=5)
     assert ids_m.tolist() == gt_global
 
-    # Reject non-contiguous, wrong dtype, dim=0, dim mismatch, OOB/negative/duplicate allowed_ids, NaN
     with pytest.raises(ValueError):
         VerifiedIndex.from_numpy(np.zeros((2, 0), dtype=np.float32))
     with pytest.raises(ValueError):
@@ -185,7 +182,7 @@ def test_rag_store_and_gil_release_concurrency(tmp_path: Path) -> None:
         return D
 
     def embed_query(q: str) -> np.ndarray:
-        return Q[int(q.split()[-1])]
+        return np.asarray(Q[int(q.split()[-1])])
 
     store = UltrafineRAGStore.from_texts(
         texts=texts,
@@ -208,19 +205,17 @@ def test_rag_store_and_gil_release_concurrency(tmp_path: Path) -> None:
     assert cert0.total_docs == cert1.total_docs
     assert all(d.metadata["tenant"] == "alpha" for d in docs1)
 
-    # GIL-release multi-threaded read check
     expected = [loaded.index.search(Q[qi], k=5)[0].tolist() for qi in range(8)]
 
     def worker(qi: int) -> list[int]:
         ids, _, _ = loaded.index.search(Q[qi], k=5)
-        return ids.tolist()
+        return [int(i) for i in ids]
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         got = list(pool.map(worker, [i % 8 for i in range(32)]))
     for i, res in enumerate(got):
         assert res == expected[i % 8]
 
-    # normalize=False path
     unnorm = UltrafineRAGStore.from_texts(
         texts=texts[:4],
         embed_docs=lambda _ts: D[:4],
@@ -241,7 +236,6 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     assert store.dim is None
     assert store.metric == "cosine"
 
-    # Upsert f32 slice with mixed IDs, doc_ids, and rich payloads
     payloads = [
         {
             "tenant": d["tenant"],
@@ -260,14 +254,12 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     assert len(store) == 20
     assert store.dim == 384
 
-    # Strict update vs missing
     assert store.update("doc_00", payload={"tenant": "updated", "score_rank": 999, "active": True})
     assert not store.update("missing_id", payload={"tenant": "x"})
     got_00 = store.get("doc_00")
     assert got_00 is not None and got_00["payload"]["tenant"] == "updated"
     assert len(store.get_many(["doc_00", "nope", "doc_01"])) == 2
 
-    # Filter search + dedup + MMR + search_batch
     filt = json.dumps({"op": "eq", "key": "tenant", "value": "alpha"})
     hits, cert = store.search(Q[0], k=3, filter_json=filt, dedup_by_doc_id=True)
     assert len(hits) <= 3
@@ -280,7 +272,6 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     batch_res = store.search_batch(Q[:3], k=2, filter_json=filt)
     assert len(batch_res) == 3
 
-    # Compact & reload
     store.delete(["doc_01", "doc_02"])
     assert store.delete_by_doc_id("parent_01") == 4
     assert store.delete_by_filter(json.dumps({"op": "eq", "key": "score_rank", "value": 999})) == 1
@@ -312,7 +303,6 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
         reloaded.upsert(D[20:22], ids=["extra_0", "extra_1"])
         reloaded.flush()
 
-        # Float64 + Python list + Dot & L2 metrics
         for metric in ("dot", "l2"):
             mstore = VerifiedStore(name=f"m_{metric}", metric=metric)
             vecs_f64 = np.ascontiguousarray(D[:4], dtype=np.float64) * 2.0
@@ -322,7 +312,6 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
             if metric == "l2":
                 assert all(0.0 < h["score"] <= 1.0 for h in res)
 
-        # Validation errors & clear
         with pytest.raises(ValueError):
             reloaded.upsert(D[:2], payloads=[{}])
         with pytest.raises(ValueError):
@@ -334,7 +323,7 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             VerifiedStore(metric="invalid_metric")
         with pytest.raises(ValueError):
-            VerifiedStore(fsync_policy="bad_policy")
+            VerifiedStore(fsync_policy="bad_policy")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
             VerifiedStore(fsync_policy="batched", fsync_batch_size=0)
         with pytest.raises(ValueError):
@@ -344,7 +333,6 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
         reloaded.clear()
     assert len(reloaded) == 0
 
-    # Concurrent ThreadPoolExecutor read/write stress on VerifiedStore
     cstore = VerifiedStore(dim=384, metric="cosine")
     cstore.upsert(D[:32], ids=[f"c_{i}" for i in range(32)])
 
@@ -360,7 +348,7 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     assert all(c >= 1 for c in counts)
 
 
-def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path):
+def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path: Path) -> None:
     D, Q, meta = _load_scifact_mini()
     store_dir = tmp_path / "live_meta_store"
     snap_dir = tmp_path / "snap_meta_store"
@@ -398,8 +386,10 @@ def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path):
         assert store.patch_payload("doc_00", {"meta": {"tier": "platinum"}, "tenant": "patched"})
         assert not store.patch_payload("missing_id", {"tenant": "none"})
         rec0 = store.get("doc_00")
-        assert rec0["payload"]["meta"]["tier"] == "platinum"
-        assert rec0["payload"]["tenant"] == "patched"
+        assert rec0 is not None
+        payload = rec0["payload"]
+        assert isinstance(payload, dict) and payload["meta"] == {"tier": "platinum"}
+        assert payload["tenant"] == "patched"
 
         flt = json.dumps({"op": "eq", "key": "tenant", "value": "patched"})
         assert store.count() == 15
@@ -418,9 +408,9 @@ def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path):
 
         store.snapshot(str(snap_dir))
         with pytest.raises(ValueError):
-            store.create_payload_index("tenant", "bad_kind")
+            store.create_payload_index("tenant", "bad_kind")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
-            store.patch_payload("doc_00", [1, 2])
+            store.patch_payload("doc_00", [1, 2])  # type: ignore[arg-type]
 
     with VerifiedStore.load(str(snap_dir), mmap=True, auto_persist=False) as snap:
         assert snap.count() == 15
@@ -449,7 +439,7 @@ def test_exception_hierarchy(tmp_path: Path) -> None:
     assert not isinstance(missing.value, UltrafineError)
 
 
-def test_verified_store_closed_state_and_exception(tmp_path):
+def test_verified_store_closed_state_and_exception(tmp_path: Path) -> None:
     store_dir = tmp_path / "closed_store"
     vec = np.ones((1, 8), dtype=np.float32)
     with VerifiedStore.open_or_create(
@@ -473,7 +463,7 @@ def test_verified_store_closed_state_and_exception(tmp_path):
         assert len(reloaded) == 1
 
 
-def test_verified_store_manifest_metadata_roundtrip(tmp_path):
+def test_verified_store_manifest_metadata_roundtrip(tmp_path: Path) -> None:
     store_dir = tmp_path / "meta_store"
     vec = np.ones((1, 8), dtype=np.float32)
     with VerifiedStore.open_or_create(
@@ -499,7 +489,7 @@ def test_verified_store_manifest_metadata_roundtrip(tmp_path):
         assert len(again) == 1
 
 
-def test_verified_store_open_readonly(tmp_path):
+def test_verified_store_open_readonly(tmp_path: Path) -> None:
     store_dir = tmp_path / "ro_store"
     vec = np.ones((1, 8), dtype=np.float32)
     with VerifiedStore.open_or_create(
@@ -598,7 +588,7 @@ def test_store_scrub_resumes_and_locates_bit_rot(tmp_path: Path) -> None:
         store.upsert(vecs)
         store.checkpoint()
         gen_id = store.verify()["gen_id"]
-        assert gen_id is not None
+    assert gen_id is not None
     exact = store_dir / f"gen_{gen_id:06d}" / "exact_i16.bin"
     raw = bytearray(exact.read_bytes())
     raw[2 * 65536 + 7] ^= 1
@@ -846,7 +836,7 @@ def test_cli_inspect(tmp_path: Path) -> None:
 
 def test_store_state_hash(tmp_path: Path) -> None:
     vecs = np.array([[1.0, 0.0, 2.0], [0.5, 3.0, 0.0], [100.0, 0.0, 0.0]], dtype=np.float32)
-    payloads = [{"a": 1, "b": [0.0]}, {"b": [-0.0], "a": 1}, {"expires_at_ms": 50}]
+    payloads: list[dict[str, object]] = [{"a": 1, "b": [0.0]}, {"b": [-0.0], "a": 1}, {"expires_at_ms": 50}]
 
     def build(name: str, order: list[int]) -> VerifiedStore:
         st = VerifiedStore.open_or_create(name, str(tmp_path / name), metric="dot")
@@ -880,7 +870,6 @@ def test_fsync_switch_round_trips_a_persistent_store(tmp_path: Path) -> None:
     finally:
         set_fsync_enabled(True)
     assert fsync_enabled()
-
 
 
 def test_sparse_upsert_search_scale_and_export_round_trip(tmp_path: Path) -> None:
@@ -952,7 +941,7 @@ def test_with_ties_policies_and_ties_beyond_k() -> None:
     )
     q = np.array(top, dtype=np.float32)
 
-    def got(**kw):
+    def got(**kw: Any) -> tuple[list[str], int]:
         hits, cert = s.search(q, **kw)
         return [h["id"] for h in hits], cert.ties_beyond_k
 
@@ -964,13 +953,14 @@ def test_with_ties_policies_and_ties_beyond_k() -> None:
     assert "ties_beyond_k=3" in repr(s.search(q, k=2)[1])
     rows = s.search_batch(np.array([top, top], dtype=np.float32), k=2, with_ties=True)
     assert [[h["id"] for h in hits] for hits, _ in rows] == [["top", "t1", "t2", "t3", "t4"]] * 2
-    for bad in ({"max_results": 9}, {"with_ties": True, "max_results": 2}):
+    bads: list[dict[str, Any]] = [{"max_results": 9}, {"with_ties": True, "max_results": 2}]
+    for bad in bads:
         with pytest.raises(UltrafineValueError):
             s.search(q, k=2, **bad)
         with pytest.raises(UltrafineValueError):
             s.search_batch(np.array([top], dtype=np.float32), k=2, **bad)
     with pytest.raises(TypeError):  # MMR has no tie policy (16d)
-        s.search_mmr(q, k=2, with_ties=True)
+        s.search_mmr(q, k=2, with_ties=True)  # type: ignore[call-arg]
 
     sp = VerifiedStore.in_memory(dim=3)
     sp.upsert(
@@ -995,11 +985,12 @@ def test_rrf_fuse_exact_ties_weights_and_hybrid_lists() -> None:
     assert [h["id"] for h in rrf_fuse([["b", "y", "a"], ["a", "x", "b"]])] == ["a", "b", "x", "y"]
     w = rrf_fuse([["a"], ["b"]], k=1, weights=[1, 3], limit=1)
     assert [(h["id"], h["num"], h["den"]) for h in w] == [("b", 3, 2)]
-    for bad in (
+    bad_calls: list[Callable[[], object]] = [
         lambda: rrf_fuse([["a", "a"]]),
         lambda: rrf_fuse([["a"]], k=0),
         lambda: rrf_fuse([["a"]], weights=[1, 2]),
-    ):
+    ]
+    for bad in bad_calls:
         with pytest.raises(UltrafineValueError):
             bad()
 
@@ -1026,7 +1017,7 @@ def test_group_commit_batched_ms_poison_type_and_exit_hook(tmp_path: Path) -> No
     b.upsert(vecs[:2], ids=["x", "y"])
     assert issubclass(StorePoisonedError, (UltrafineError, OSError))
     with pytest.raises(UltrafineValueError, match="group_commit"):
-        VerifiedStore(fsync_policy="sometimes")
+        VerifiedStore(fsync_policy="sometimes")  # type: ignore[arg-type]
 
     # The atexit hook closes (and syncs) every store this process still has open.
     assert not b.closed

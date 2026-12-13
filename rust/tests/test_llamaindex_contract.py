@@ -92,10 +92,10 @@ class FixtureEmbedding(BaseEmbedding):
             body = raw.strip()
             for i, q in enumerate(QUERIES):
                 if q["text"].strip() == body:
-                    return Q[i].tolist()
+                    return list(map(float, Q[i]))
             for i, d in enumerate(DOCS):
                 if d["text"].strip() == body:
-                    return D[i].tolist()
+                    return list(map(float, D[i]))
         raise KeyError(text)
 
     def _get_query_embedding(self, query: str) -> list[float]:
@@ -106,9 +106,6 @@ class FixtureEmbedding(BaseEmbedding):
 
     def _get_text_embedding(self, text: str) -> list[float]:
         return self._lookup(text)
-
-
-# --------------------------------------------------------------------------- contract shape
 
 
 def test_contract_shape_and_client() -> None:
@@ -150,12 +147,10 @@ def test_add_without_embedding_raises() -> None:
         s.add([TextNode(id_="x", text="no embedding")])
 
 
-# ------------------------------------------------------------------------------ query modes
-
-
 @pytest.mark.parametrize("qi", range(len(QUERIES)))
 def test_default_query_matches_brute_force(store: UltrafineLlamaIndexVectorStore, qi: int) -> None:
     res = store.query(VectorStoreQuery(query_embedding=Q[qi].tolist(), similarity_top_k=10))
+    assert res.ids is not None and res.nodes is not None and res.similarities is not None
     assert res.ids == _brute_force(Q[qi], 10)
     assert [n.node_id for n in res.nodes] == res.ids
     expected = [_cos(Q[qi], int(i[4:])) for i in res.ids]
@@ -171,6 +166,7 @@ def test_query_node_ids_and_doc_ids(store: UltrafineLlamaIndexVectorStore) -> No
     parents = ["parent_01", "parent_05"]
     res = store.query(VectorStoreQuery(query_embedding=Q[1].tolist(), similarity_top_k=10, doc_ids=parents))
     assert res.ids == _brute_force(Q[1], 10, lambda d: d["doc_id"] in parents)
+    assert res.nodes is not None
     assert all(n.ref_doc_id in parents for n in res.nodes)
 
     # LlamaIndex convention (`as_retriever()` on text-storing stores passes `node_ids=[]`).
@@ -188,40 +184,44 @@ def test_mmr_query(store: UltrafineLlamaIndexVectorStore) -> None:
     q = Q[2].tolist()
     top = _brute_force(Q[2], 5)
     res = store.query(VectorStoreQuery(query_embedding=q, similarity_top_k=5, mode=VectorStoreQueryMode.MMR))
+    assert res.ids is not None and res.similarities is not None
     assert len(res.ids) == 5 and len(set(res.ids)) == 5
     assert res.ids[0] == top[0]
     assert len(res.similarities) == 5
 
     # lambda = 1.0 => pure relevance => identical to dense Top-k.
     pure = store.query(
-        VectorStoreQuery(query_embedding=q, similarity_top_k=5, mode="mmr", mmr_threshold=1.0)
+        VectorStoreQuery(query_embedding=q, similarity_top_k=5, mode=VectorStoreQueryMode.MMR, mmr_threshold=1.0)
     )
+    assert pure.ids is not None
     assert pure.ids == top
     via_kwargs = store.query(
-        VectorStoreQuery(query_embedding=q, similarity_top_k=5, mode="mmr"),
+        VectorStoreQuery(query_embedding=q, similarity_top_k=5, mode=VectorStoreQueryMode.MMR),
         mmr_threshold=1.0,
         mmr_prefetch_k=64,
     )
     assert via_kwargs.ids == top
     factor = store.query(
-        VectorStoreQuery(query_embedding=q, similarity_top_k=3, mode="mmr"), mmr_prefetch_factor=2.0
+        VectorStoreQuery(query_embedding=q, similarity_top_k=3, mode=VectorStoreQueryMode.MMR), mmr_prefetch_factor=2.0
     )
+    assert factor.ids is not None
     assert len(factor.ids) == 3
 
     filtered = store.query(
         VectorStoreQuery(
             query_embedding=q,
             similarity_top_k=4,
-            mode="mmr",
+            mode=VectorStoreQueryMode.MMR,
             filters=MetadataFilters(filters=[MetadataFilter(key="tenant", value="beta")]),
         )
     )
+    assert filtered.ids is not None and filtered.nodes is not None
     assert len(filtered.ids) == 4 and all(n.metadata["tenant"] == "beta" for n in filtered.nodes)
 
     with pytest.raises(ValueError, match="mmr_threshold"):
-        store.query(VectorStoreQuery(query_embedding=q, mode="mmr"), mmr_threshold=1.5)
+        store.query(VectorStoreQuery(query_embedding=q, mode=VectorStoreQueryMode.MMR), mmr_threshold=1.5)
     with pytest.raises(ValueError, match="mutually exclusive"):
-        store.query(VectorStoreQuery(query_embedding=q, mode="mmr"), mmr_prefetch_k=8, mmr_prefetch_factor=2.0)
+        store.query(VectorStoreQuery(query_embedding=q, mode=VectorStoreQueryMode.MMR), mmr_prefetch_k=8, mmr_prefetch_factor=2.0)
 
 
 def test_query_errors(store: UltrafineLlamaIndexVectorStore) -> None:
@@ -244,6 +244,7 @@ def test_l2_and_dot_similarity_semantics(metric: str) -> None:
     s = UltrafineLlamaIndexVectorStore(metric=metric)
     s.add(_make_nodes())
     res = s.query(VectorStoreQuery(query_embedding=Q[0].tolist(), similarity_top_k=8))
+    assert res.ids is not None and res.similarities is not None
     assert len(res.ids) == 8
     assert res.similarities == sorted(res.similarities, reverse=True)
     if metric == "l2":
@@ -255,9 +256,6 @@ def test_l2_and_dot_similarity_semantics(metric: str) -> None:
         dots = D @ Q[0]
         expected = [DOCS[i]["id"] for i in np.argsort(-dots, kind="stable")[:8]]
         assert res.ids == expected
-
-
-# -------------------------------------------------------------------------------- filters
 
 
 def _f(key: str, value: Any, op: FilterOperator) -> MetadataFilters:
@@ -328,7 +326,7 @@ FILTER_CASES: list[tuple[str, MetadataFilters, Callable[[dict[str, Any]], bool]]
     ),
     (
         "not_single",
-        MetadataFilters(filters=[MetadataFilter(key="tenant", value="alpha")], condition="not"),
+        MetadataFilters(filters=[MetadataFilter(key="tenant", value="alpha")], condition=FilterCondition.NOT),
         lambda d: d["tenant"] != "alpha",
     ),
     (
@@ -381,9 +379,6 @@ def test_get_nodes_with_ids_and_filters(store: UltrafineLlamaIndexVectorStore) -
     assert sorted(n.node_id for n in got) == ["doc_00", "doc_03"]
 
 
-# --------------------------------------------------------------------------------- deletes
-
-
 def test_delete_ref_doc_cascade(store: UltrafineLlamaIndexVectorStore) -> None:
     children = {d["id"] for d in DOCS if d["doc_id"] == "parent_00"}
     assert len(children) > 1
@@ -412,9 +407,6 @@ def test_delete_nodes_variants(store: UltrafineLlamaIndexVectorStore) -> None:
 
     store.clear()
     assert len(store.client) == 0 and store.get_nodes() == []
-
-
-# ----------------------------------------------------------------------------- persistence
 
 
 def test_persist_and_from_persist_dir(store: UltrafineLlamaIndexVectorStore, tmp_path: Path) -> None:
@@ -460,9 +452,6 @@ def test_auto_persist_reopen(tmp_path: Path) -> None:
     assert reopened.client.info()["name"] == "li"
 
 
-# ---------------------------------------------------------------------------------- async
-
-
 async def test_async_crud_and_query() -> None:
     s = UltrafineLlamaIndexVectorStore()
     ids = await s.async_add(_make_nodes())
@@ -478,12 +467,9 @@ async def test_async_crud_and_query() -> None:
     results = await asyncio.gather(
         *(s.aquery(VectorStoreQuery(query_embedding=Q[i].tolist(), similarity_top_k=2)) for i in range(4))
     )
-    assert all(len(r.ids) == 2 for r in results)
+    assert all(r.ids is not None and len(r.ids) == 2 for r in results)
     await s.aclear()
     assert len(s.client) == 0
-
-
-# ------------------------------------------------------------------ VectorStoreIndex e2e
 
 
 def test_vector_store_index_as_retriever(store: UltrafineLlamaIndexVectorStore) -> None:
@@ -500,7 +486,7 @@ def test_vector_store_index_as_retriever(store: UltrafineLlamaIndexVectorStore) 
     ).retrieve(QUERIES[1]["text"])
     assert [h.node.node_id for h in filtered] == _brute_force(Q[1], 3, lambda d: d["tenant"] == "gamma")
 
-    mmr = index.as_retriever(similarity_top_k=3, vector_store_query_mode="mmr").retrieve(QUERIES[2]["text"])
+    mmr = index.as_retriever(similarity_top_k=3, vector_store_query_mode=VectorStoreQueryMode.MMR).retrieve(QUERIES[2]["text"])
     assert len(mmr) == 3
 
 
@@ -514,9 +500,6 @@ def test_vector_store_index_insert_path() -> None:
     assert hits[0].node.node_id == DOCS[7]["id"]
 
 
-# -------------------------------------------------------------------- real embeddings
-
-
 @pytest.mark.real_embed
 def test_real_fastembed_vector_store_index() -> None:
     from fastembed import TextEmbedding
@@ -525,13 +508,13 @@ def test_real_fastembed_vector_store_index() -> None:
 
     class FastEmbedLI(BaseEmbedding):
         def _get_query_embedding(self, query: str) -> list[float]:
-            return next(iter(model.query_embed([query]))).tolist()
+            return list(map(float, next(iter(model.query_embed([query])))))
 
         async def _aget_query_embedding(self, query: str) -> list[float]:
             return self._get_query_embedding(query)
 
         def _get_text_embedding(self, text: str) -> list[float]:
-            return next(iter(model.embed([text]))).tolist()
+            return list(map(float, next(iter(model.embed([text])))))
 
     texts = [
         "mRNA vaccines elicit strong neutralizing antibody responses against viral spike proteins.",

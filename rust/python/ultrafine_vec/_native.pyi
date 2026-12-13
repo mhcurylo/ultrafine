@@ -640,6 +640,9 @@ class VerifiedStore:
                     break
         """
 
+def _close_open_stores() -> None:
+    """Close every store this process still has open (registered with ``atexit``)."""
+
 def set_fsync_enabled(enabled: bool) -> None:
     """Enable (default) or disable every fsync / fdatasync barrier, process-wide.
 

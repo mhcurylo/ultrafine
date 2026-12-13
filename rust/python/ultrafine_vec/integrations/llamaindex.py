@@ -159,7 +159,6 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
     def client(self) -> VerifiedStore:
         return self._store
 
-    # ------------------------------------------------------------------ writes
 
     def add(self, nodes: Sequence[BaseNode], **add_kwargs: Any) -> List[str]:
         if not nodes:
@@ -200,7 +199,6 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
     def clear(self) -> None:
         self._store.clear()
 
-    # ------------------------------------------------------------------- reads
 
     def get_nodes(
         self,
@@ -269,7 +267,6 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             prefetch_k = int(k * factor)
         return float(threshold), max(k, int(prefetch_k))
 
-    # ------------------------------------------------------------ persistence
 
     def persist(self, persist_path: str, fs: Optional[Any] = None) -> None:
         """Atomically save the store as a directory at `persist_path` (local filesystem only)."""
@@ -309,7 +306,6 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         )
         return cls.from_persist_path(persist_path, fs=fs, **kwargs)
 
-    # ------------------------------------------------------------------ async
 
     async def async_add(self, nodes: Sequence[BaseNode], **kwargs: Any) -> List[str]:
         return await asyncio.to_thread(self.add, nodes, **kwargs)

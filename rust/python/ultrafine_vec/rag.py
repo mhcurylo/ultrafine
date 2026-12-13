@@ -59,13 +59,13 @@ class UltrafineRAGStore:
     def from_texts(
         cls,
         texts: Sequence[str],
-        embed_docs: Callable[[Sequence[str]], np.ndarray],
+        embed_docs: Callable[[list[str]], np.ndarray],
         embed_query: Callable[[str], np.ndarray],
         metadatas: Sequence[dict[str, Any]] | None = None,
         mmap_path: str | Path | None = None,
         normalize: bool = True,
     ) -> "UltrafineRAGStore":
-        emb = np.ascontiguousarray(embed_docs(texts), dtype=np.float32)
+        emb = np.ascontiguousarray(embed_docs(list(texts)), dtype=np.float32)
         if normalize:
             emb = _l2_normalize(emb)
         mp = str(mmap_path) if mmap_path is not None else None

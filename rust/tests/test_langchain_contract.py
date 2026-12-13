@@ -34,7 +34,7 @@ def _build_scifact_rag_store() -> tuple[UltrafineRAGStore, str]:
         return D
 
     def embed_query(q: str) -> np.ndarray:
-        return query_map.get(q, Q[0])
+        return np.asarray(query_map.get(q, Q[0]))
 
     store = UltrafineRAGStore.from_texts(
         texts=texts,
@@ -134,7 +134,6 @@ def test_vectorstore_metrics_mmr_filter_retriever_and_persist(tmp_path: Path) ->
         auto_persist=True,
     )
 
-    # Filter dict, FilterExpr JSON dict, callable filter, empty callable filter
     f_dict = vs.similarity_search("trial", k=4, filter={"tenant": "alpha"})
     assert len(f_dict) == 2 and all(d.metadata["tenant"] == "alpha" for d in f_dict)
     f_list = vs.similarity_search("trial", k=4, filter={"tenant": ["beta", "gamma"]})
@@ -150,7 +149,6 @@ def test_vectorstore_metrics_mmr_filter_retriever_and_persist(tmp_path: Path) ->
     assert vs.similarity_search("trial", k=4, filter=lambda _m: False) == []
     assert vs.max_marginal_relevance_search("trial", k=2, filter=lambda _m: False) == []
 
-    # By vector + MMR + as_retriever modes
     q_vec = emb.embed_query("Alpha clinical vaccine trial")
     by_vec = vs.similarity_search_by_vector(q_vec, k=2)
     assert len(by_vec) == 2 and by_vec[0].id == "d0"
@@ -166,13 +164,11 @@ def test_vectorstore_metrics_mmr_filter_retriever_and_persist(tmp_path: Path) ->
         out = r.invoke("Alpha clinical vaccine trial")
         assert len(out) >= 1
 
-    # Save & load persistence roundtrip
     save_dir = tmp_path / "manual_save"
     vs.save(save_dir)
     loaded = UltrafineVectorStore.load(save_dir, embedding=emb, mmap=True)
     assert loaded.get_by_ids(["d0"])[0].page_content == texts[0]
 
-    # Input length validation
     with pytest.raises(ValueError):
         vs.add_documents([Document(page_content="x")], ids=["a", "b"])
     with pytest.raises(ValueError):

@@ -143,6 +143,7 @@ fn typecheck(root: &Path, venv: &Path) {
             "--config-file",
             "rust/pyproject.toml",
             "rust/python/ultrafine_vec",
+            "rust/tests",
         ],
         &[],
     );

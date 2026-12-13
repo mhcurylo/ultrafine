@@ -32,12 +32,10 @@ def test_sentence_transformers_end_to_end() -> None:
     q_text = "Represent this sentence for searching relevant passages: How do statins lower cholesterol?"
     q_vec = np.ascontiguousarray(model.encode([q_text], normalize_embeddings=True)[0], dtype=np.float32)
 
-    # 1. VerifiedIndex exact Top-k
     idx = VerifiedIndex.from_numpy(doc_vecs)
     ids, _, cert = idx.search(q_vec, k=2)
     assert int(ids[0]) == 2 and cert.total_docs == 4
 
-    # 2. VerifiedStore Cosine + L2 + filter
     for metric in ("cosine", "l2"):
         store = VerifiedStore(name=f"st_{metric}", dim=doc_vecs.shape[1], metric=metric)
         store.upsert(doc_vecs, payloads=metas, ids=[f"d{i}" for i in range(len(texts))])
@@ -48,7 +46,6 @@ def test_sentence_transformers_end_to_end() -> None:
         )
         assert len(hits) == 1 and hits[0]["id"] == "d2"
 
-    # 3. UltrafineRAGStore
     rag = UltrafineRAGStore.from_texts(
         texts=texts,
         embed_docs=lambda ts: np.ascontiguousarray(

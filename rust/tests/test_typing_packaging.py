@@ -13,9 +13,11 @@ PKG_DIR = RUST_DIR / "python" / "ultrafine_vec"
 STUB = PKG_DIR / "_native.pyi"
 
 
-def test_version_matches_pyproject_and_metadata():
+def test_version_matches_pyproject_and_metadata() -> None:
     text = (RUST_DIR / "pyproject.toml").read_text()
-    declared = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M).group(1)
+    m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+    assert m is not None
+    declared = m.group(1)
     assert ultrafine_vec.__version__ == declared
     assert ultrafine_vec.__version__ == importlib.metadata.version("ultrafine-vec")
     assert "__version__" in ultrafine_vec.__all__
@@ -23,13 +25,13 @@ def test_version_matches_pyproject_and_metadata():
         assert hasattr(ultrafine_vec, name)
 
 
-def test_marker_and_stub_in_source_tree():
+def test_marker_and_stub_in_source_tree() -> None:
     assert (PKG_DIR / "py.typed").is_file()
     assert (PKG_DIR / "py.typed").read_text() == ""
     assert STUB.is_file()
 
 
-def test_stub_covers_native_module():
+def test_stub_covers_native_module() -> None:
     import ast
 
     from ultrafine_vec import _native
@@ -44,6 +46,6 @@ def test_stub_covers_native_module():
         public = {m for m in dir(native_cls) if not m.startswith("_")}
         assert public <= stub_members, (cls_name, public - stub_members)
     assigned = {
-        n.target.id for n in tree.body if isinstance(n, ast.AnnAssign)
+        n.target.id for n in tree.body if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)
     }
     assert {"BLOCK_SIZE", "S_REF"} <= assigned

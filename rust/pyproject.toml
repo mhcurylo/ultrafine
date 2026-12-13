@@ -52,7 +52,13 @@ markers = [
 
 [tool.mypy]
 python_version = "3.10"
+strict = true
 
 [[tool.mypy.overrides]]
-module = ["mem0.*"]
+module = ["mem0.*", "fsspec.*"]
 ignore_missing_imports = true
+
+# mem0 ships no type information, so `VectorStoreBase` is `Any`.
+[[tool.mypy.overrides]]
+module = ["ultrafine_vec.integrations.mem0"]
+disallow_subclassing_any = false

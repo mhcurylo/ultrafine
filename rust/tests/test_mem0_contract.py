@@ -53,6 +53,14 @@ def _brute_force(
     return [DOCS[i]["id"] for i in order if keep(DOCS[i])][:k]
 
 
+def _scores(results: list[OutputData]) -> list[float]:
+    out: list[float] = []
+    for r in results:
+        assert r.score is not None
+        out.append(r.score)
+    return out
+
+
 def _ts(s: str) -> datetime:
     return datetime.fromisoformat(s)
 
@@ -64,9 +72,6 @@ def store() -> UltrafineMem0VectorStore:
     )
     s.insert(vectors=D.tolist(), payloads=_payloads(), ids=_ids())
     return s
-
-
-# ----------------------------------------------------------------- VectorStoreBase contract
 
 
 def test_contract_shape_insert_get_delete_and_list(store: UltrafineMem0VectorStore) -> None:
@@ -84,6 +89,7 @@ def test_contract_shape_insert_get_delete_and_list(store: UltrafineMem0VectorSto
     rec = store.get("doc_03")
     assert isinstance(rec, OutputData)
     assert rec.id == "doc_03" and rec.score is None
+    assert rec.payload is not None
     assert rec.payload["tenant"] == DOCS[3]["tenant"]
     assert store.get("does_not_exist") is None
 
@@ -96,12 +102,13 @@ def test_contract_shape_insert_get_delete_and_list(store: UltrafineMem0VectorSto
     store.delete("does_not_exist")  # silent no-op
     assert store.col_info()["count"] == len(DOCS) - 1
 
-    # Auto-UUID and None payloads on insert, plus empty insert no-op.
     assert store.insert([]) == []
     auto_ids = store.insert([D[0].tolist()])
     assert len(auto_ids) == 1
     assert uuid.UUID(auto_ids[0])
-    assert store.get(auto_ids[0]).payload == {}
+    auto_rec = store.get(auto_ids[0])
+    assert auto_rec is not None
+    assert auto_rec.payload == {}
 
     with pytest.raises(ValueError):
         store.insert([D[0].tolist()], payloads=[{}, {}])
@@ -113,7 +120,8 @@ def test_search_and_search_batch_accuracy(store: UltrafineMem0VectorStore) -> No
     for qi in range(len(QUERIES)):
         hits = store.search(query=QUERIES[qi]["text"], vectors=Q[qi].tolist(), top_k=10)
         assert [h.id for h in hits] == _brute_force(Q[qi], 10)
-        assert all(isinstance(h, OutputData) and 0.0 <= h.score <= 1.0 for h in hits)
+        assert all(isinstance(h, OutputData) for h in hits)
+        assert all(0.0 <= sc <= 1.0 for sc in _scores(hits))
 
     assert store.search_batch([], []) == []
     batch = store.search_batch(
@@ -134,13 +142,15 @@ def test_strict_no_upsert_update_and_concurrency() -> None:
     assert s.update("missing", vector=D[2].tolist(), payload={"v": 2}) is False
     assert s.get("missing") is None
 
-    # Payload-only, vector-only, and combined updates all succeed on existing ID.
     assert s.update("id0", payload={"v": 10}) is True
-    assert s.get("id0").payload == {"v": 10}
+    rec0 = s.get("id0")
+    assert rec0 is not None and rec0.payload == {"v": 10}
     assert s.update("id0", vector=D[5].tolist()) is True
-    assert s.get("id0").payload == {"v": 10}
+    rec0 = s.get("id0")
+    assert rec0 is not None and rec0.payload == {"v": 10}
     assert s.update("id1", vector=D[2].tolist(), payload={"v": 20}) is True
-    assert s.get("id1").payload == {"v": 20}
+    rec1 = s.get("id1")
+    assert rec1 is not None and rec1.payload == {"v": 20}
 
     # Deleted record must never be resurrected by update.
     s.delete("id0")
@@ -168,7 +178,8 @@ def test_strict_no_upsert_update_and_concurrency() -> None:
         if idx % 2 == 0:
             assert rec is None
         else:
-            assert rec is not None and rec.payload["ok"] is True
+            assert rec is not None and rec.payload is not None
+            assert rec.payload["ok"] is True
 
 
 def test_collection_lifecycle_and_auto_persist(tmp_path: Path) -> None:
@@ -183,7 +194,6 @@ def test_collection_lifecycle_and_auto_persist(tmp_path: Path) -> None:
     s.delete("doc_01")
     assert s.list_cols() == ["col_a"]
 
-    # Create second collection under same base path (distance=None) and verify discovery.
     s2 = UltrafineMem0VectorStore(
         collection_name="col_b", embedding_model_dims=384, path=str(tmp_path)
     )
@@ -191,16 +201,17 @@ def test_collection_lifecycle_and_auto_persist(tmp_path: Path) -> None:
     s2.insert(D[8:10].tolist(), _payloads()[8:10], _ids()[8:10])
     assert s.list_cols() == ["col_a", "col_b"]
 
-    # Reopen col_a from disk in a fresh instance.
     orig_top = [h.id for h in s.search("", Q[0].tolist(), top_k=3)]
+    assert s._store is not None
     s._store.close()
     reopened = UltrafineMem0VectorStore(collection_name="col_a", path=str(tmp_path))
     assert reopened.col_info()["count"] == 7
-    assert reopened.get("doc_00").payload["tenant"] == "updated"
+    reopened_rec = reopened.get("doc_00")
+    assert reopened_rec is not None and reopened_rec.payload is not None
+    assert reopened_rec.payload["tenant"] == "updated"
     assert reopened.get("doc_01") is None
     assert [h.id for h in reopened.search("", Q[0].tolist(), top_k=3)] == orig_top
 
-    # Reset wipes records and recreates empty collection.
     reopened.reset()
     assert reopened.col_info()["count"] == 0
     assert reopened.list() == [[]]
@@ -215,14 +226,10 @@ def test_collection_lifecycle_and_auto_persist(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="not initialized"):
         reopened.search("", Q[0].tolist())
 
-    # In-memory delete_col also transitions cleanly.
     mem = UltrafineMem0VectorStore(collection_name="mem", embedding_model_dims=4)
     mem.delete_col()
     assert mem.list_cols() == []
     assert mem.col_info() == {"name": "mem", "count": 0}
-
-
-# ------------------------------------------------------------------ Mem0 enhanced filters
 
 
 FILTER_CASES: list[tuple[str, dict[str, Any], Callable[[dict[str, Any]], bool]]] = [
@@ -298,7 +305,6 @@ def test_filter_wildcards_dedup_and_validation_errors(store: UltrafineMem0Vector
     assert mem0_filters_to_expr({}) is None
     assert mem0_filters_to_expr({"AND": [{}]}) is None
 
-    # Wildcard matches all records.
     assert len(store.list(filters={"tenant": "*"})[0]) == len(DOCS)
 
     # $or + OR dedup keeps the first key without duplicating clauses.
@@ -319,9 +325,6 @@ def test_filter_wildcards_dedup_and_validation_errors(store: UltrafineMem0Vector
     for bad in bad_filters:
         with pytest.raises(ValueError):
             mem0_filters_to_expr(bad)
-
-
-# ----------------------------------------- Mem0 upstream score normalization & e2e threshold
 
 
 def _score_norm_vectors() -> dict[str, Any]:
@@ -348,15 +351,18 @@ def _score_norm_vectors() -> dict[str, Any]:
 
 
 def _assert_similarity_scores(results: list[OutputData], *, allow_negative: bool = False) -> None:
-    scores = [r.score for r in results]
-    labels = [r.payload["label"] for r in results]
+    scores = _scores(results)
+    labels = []
+    for r in results:
+        assert r.payload is not None
+        labels.append(r.payload["label"])
     assert len(results) == 3
     if not allow_negative:
         assert all(0.0 <= s <= 1.0 for s in scores), f"Scores out of [0, 1]: {scores}"
     assert scores[0] >= scores[1] >= scores[2]
     assert labels[0] == "close"
     threshold = scores[1]
-    assert len([r for r in results if r.score >= threshold]) >= 2
+    assert len([sc for sc in scores if sc >= threshold]) >= 2
 
 
 @pytest.mark.parametrize(
@@ -376,7 +382,7 @@ def test_mem0_score_normalization_and_e2e_threshold(
     results = s.search(query="", vectors=data["query"], top_k=3)
     _assert_similarity_scores(results, allow_negative=allow_negative)
     if distance == "euclidean":
-        assert all(0.0 < r.score <= 1.0 for r in results)
+        assert all(0.0 < sc <= 1.0 for sc in _scores(results))
 
     # Mirror Mem0's `test_e2e_threshold.py` 5-vector spread & non-inverted threshold check.
     rng = np.random.default_rng(7)
@@ -399,20 +405,17 @@ def test_mem0_score_normalization_and_e2e_threshold(
         ids=[f"id_{i}" for i in range(5)],
     )
     thr_results = s_thr.search(query="", vectors=q.tolist(), top_k=5)
-    scores = [r.score for r in thr_results]
+    scores = _scores(thr_results)
     assert scores[0] > scores[-1]
     assert len({round(sc, 6) for sc in scores}) > 1
 
     if not allow_negative:
         assert all(sc >= 0.0 for sc in scores)
         mid_thresh = (scores[0] + scores[-1]) / 2.0
-        kept = [r for r in thr_results if r.score >= mid_thresh]
+        kept = [sc for sc in scores if sc >= mid_thresh]
         assert 0 < len(kept) < len(thr_results)
-        assert all(r.score >= mid_thresh for r in kept)
-        assert len([r for r in thr_results if r.score >= 0.99]) < len(thr_results)
-
-
-# -------------------------------------------------------------------- real embeddings
+        assert all(sc >= mid_thresh for sc in kept)
+        assert len([sc for sc in scores if sc >= 0.99]) < len(thr_results)
 
 
 @pytest.mark.real_embed
@@ -441,4 +444,5 @@ def test_real_fastembed_mem0_roundtrip(tmp_path: Path) -> None:
     q_vec = next(iter(model.query_embed(["How do statins lower cholesterol?"]))).tolist()
     hits = s.search(query="statins", vectors=q_vec, top_k=2, filters={"user_id": "alice"})
     assert len(hits) == 2
+    assert hits[0].payload is not None
     assert "HMG-CoA reductase" in hits[0].payload["data"]
