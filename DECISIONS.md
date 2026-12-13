@@ -349,3 +349,17 @@ Closes D-049.
 **Decision:** Not before release. A third binding surface (tests, coverage gate, typings, release matrix) before the first two ship.
 **Rejected:** browser WASM as the JS route (D-031: no threads, mmap or durable WAL).
 **Revive if:** users ask for in-process use from JS. Cheaper first: an `ultrafine-mcp` stdio server binary, which reaches TypeScript agents and MCP tooling with no bindings.
+
+## D-057 IMPLEMENTED: Async rig search always batches; threads are set only on the store (2026-12-13)
+Closes D-050, whose kill test this replaces.
+**Decision:** Store work runs in `spawn_blocking`. Concurrent unfiltered `top_n` calls always share `search_batch_f64` scans of up to 8 queries, on the store's whole thread budget. Filtered queries bypass the batcher and take one thread while a batch holds the pool. The adapter constructors take `threads` for the store. The adapter offers no batching switch, batch size or per-query threads.
+**Kill test, amended:** the goal is to stop exhausting memory bandwidth (the bus a local LLM shares on unified memory), not peak QPS. Pass: at C ≥ 4, at least 4× fewer bytes scanned per query than unbatched offloading, with QPS ≥ and p99 ≤ unbatched, and C = 1 within noise. D-050's 1.5×-QPS bar is unreachable where one scan is already at the bus limit: an M5 core reads 78 GB/s of the 90 GB/s all four can.
+**Why:** On arXiv 100k on 4 M5 P cores, against unbatched offloading: C=4 gives 2224 vs 1982 QPS at 3.98 queries per scan. C=16 gives 2624 vs 2132 QPS, p99 6.5 vs 29.8 ms, at 1/8 of the bytes per query. Filtered p99 in the storm is 0.80 vs 14.3 ms. Tokio heartbeat lag is ~2 ms, vs ~650 ms for the old synchronous adapter. A batch of 8 on 4 threads costs 2.1 ms per scan vs 1.1 ms for one query, so 8 beats 4 at C ≥ 8. After a wave of w, the drain waits up to 1/4 of a scan for w callers, which breaks the 1/3/1/3 wave rhythm that cost 24% at C=4.
+**Rejected:** a 4-thread single-query scan (it runs at 1T speed on M5: bandwidth-bound). One drain slot per core (1559 vs 2079 QPS at C=8 on M5; see D-058). User-set batch size or query threads (the adapter knows the right policy).
+**Refs:** `bfd16b0`, `crates/rig-ultrafine/src/coalesce.rs`, `crates/rig-ultrafine/examples/bench_rig_concurrent.rs`, `tests/component_concurrent.rs`.
+
+## D-058 ACCEPTED: Several concurrent batches when one batch stops scaling, gated on x86 results (2026-12-13)
+**Decision:** Split a large store budget into drain slots, each running its own batch on budget/slots threads. Slots = budget / the thread count at which one batch of 8 stops getting faster. This is an adapter policy derived from measurement, not a user knob.
+**Kill test:** in the Linux x86 and arm64 bench runs, measure a batch of 8's scan time over 1..N threads. Kill if it scales to the full budget on every target (one slot is then optimal, as on M5).
+**Why:** Servers with many memory channels may plateau one batch at 4-8 threads; side-by-side batches could then multiply throughput.
+**Refs:** D-057; `bench/cloud`.
