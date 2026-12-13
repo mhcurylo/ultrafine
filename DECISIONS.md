@@ -317,3 +317,9 @@ Closes D-046.
 **Rejected:** a sleep/timer batching window (latency at low load); a permanent batcher thread (D-026); applying thresholds after the batch (exactness questions for no gain); late arrivals joining the scan in flight, cooperative-scan style (Blink, QPipe): it would cut follower latency from ~2 scans to ~1, but `search_batch` fixes Q before the scan, so it needs a new kernel and per-query wrap-around bounds.
 **Revive if:** (joining in flight) the kill-test bench shows follower p99 (~2× scan time), not throughput, is the binding problem.
 **Refs:** `crates/rig-ultrafine/src/lib.rs`, D-019, D-026.
+
+## D-051 IMPLEMENTED: Two-level thread control (2026-12-13)
+Closes D-049.
+**Decision:** Built as accepted. `ThreadBudget::{Global, Inline, Pool}` is the store's budget (`VerifiedStore::with_threads`, `StoreManager::open_with_threads` shares one pool across collections; Python `threads=` on every constructor). `SearchOptions.threads` / Python `threads=` replaces `parallel` on every search; a cap `k` below the pool size scans exactly `k` contiguous chunks; `1` never touches rayon. Threads are spawned only in `ThreadBudget::new(n > 1)`.
+**Why:** Gate held: bit-identical ids, score bits, certificates and `state_hash` across every `(store, query)` pair in `{None, 1, 2, 4}` for cosine, dot and L2 (search, batch, hybrid, MMR, dedup, filtered). Store A/B against the previous build, arXiv 100k on 4 P cores: 0.988–1.013×, hits identical.
+**Refs:** `141dfe4`, `rust/src/threads.rs`, `rust/tests/component_threads.rs`.
