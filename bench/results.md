@@ -157,7 +157,7 @@ All opens below are single fresh-process opens with a warm page cache, one timin
 | scifact dense `search` | 35.1 | 0.045 | 0.7129 |
 | scifact sparse `search_sparse` | | 0.040 | |
 | scifact hybrid, w = 0.9 / 0.7 / 0.5 | 28.1 / 17.2 / 13.3 | 0.067–0.071 | 0.7300 / 0.7311 / 0.7233 |
-| fiqa dense `search` | 37.2 | 0.328 | 0.4035 |
+| fiqa dense `search` | 37.2 | 0.331 | 0.4035 |
 | fiqa sparse `search_sparse` | | 0.346 | |
 | fiqa hybrid, w = 0.9 / 0.7 / 0.5 | 31.2 / 18.1 / 13.7 | 0.573–0.588 | 0.4175 / 0.4047 / 0.3832 |
 
