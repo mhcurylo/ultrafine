@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
 
-use roaring::RoaringBitmap;
+use roaring::{MultiOps, RoaringBitmap};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -241,6 +241,9 @@ struct FieldIndex {
     kind: FieldIndexType,
     non_empty: RoaringBitmap,
     fallback: RoaringBitmap,
+    /// Ordered kinds: slots holding a key in the map (each holds exactly one). Lets a range be
+    /// evaluated as `keyed - (keys outside)` when the outside has fewer keys.
+    keyed: RoaringBitmap,
     data: FieldIndexData,
 }
 
@@ -261,6 +264,7 @@ impl FieldIndex {
             kind,
             non_empty: RoaringBitmap::new(),
             fallback: RoaringBitmap::new(),
+            keyed: RoaringBitmap::new(),
             data,
         }
     }
@@ -268,6 +272,7 @@ impl FieldIndex {
     fn clear_data(&mut self) {
         self.non_empty.clear();
         self.fallback.clear();
+        self.keyed.clear();
         match &mut self.data {
             FieldIndexData::Keyword {
                 scalar,
@@ -325,6 +330,7 @@ impl FieldIndex {
             FieldIndexData::Integer(map) => match exact_i128_key(val) {
                 Some(k) => {
                     map.entry(k).or_default().insert(slot);
+                    self.keyed.insert(slot);
                 }
                 None => {
                     self.fallback.insert(slot);
@@ -333,6 +339,7 @@ impl FieldIndex {
             FieldIndexData::Float(map) => match exact_f64_key(val) {
                 Some(k) => {
                     map.entry(k).or_default().insert(slot);
+                    self.keyed.insert(slot);
                 }
                 None => {
                     self.fallback.insert(slot);
@@ -341,6 +348,7 @@ impl FieldIndex {
             FieldIndexData::Bool(map) => match exact_bool_key(val) {
                 Some(k) => {
                     map.entry(k).or_default().insert(slot);
+                    self.keyed.insert(slot);
                 }
                 None => {
                     self.fallback.insert(slot);
@@ -349,6 +357,7 @@ impl FieldIndex {
             FieldIndexData::Datetime(map) => match exact_datetime_key(val) {
                 Some(k) => {
                     map.entry(k).or_default().insert(slot);
+                    self.keyed.insert(slot);
                 }
                 None => {
                     self.fallback.insert(slot);
@@ -368,6 +377,7 @@ impl FieldIndex {
         if self.fallback.remove(slot) {
             return;
         }
+        self.keyed.remove(slot);
         match &mut self.data {
             FieldIndexData::Keyword {
                 scalar,
@@ -411,6 +421,7 @@ impl FieldIndex {
     fn remap(&mut self, old_to_new: &[u32]) {
         self.non_empty = remap_bitmap(&self.non_empty, old_to_new);
         self.fallback = remap_bitmap(&self.fallback, old_to_new);
+        self.keyed = remap_bitmap(&self.keyed, old_to_new);
         match &mut self.data {
             FieldIndexData::Keyword {
                 scalar,
@@ -458,16 +469,16 @@ impl FieldIndex {
         };
         match &self.data {
             FieldIndexData::Integer(m) => {
-                evaluate_ordered_map(op, live, &self.fallback, m, exact_i128_key)
+                evaluate_ordered_map(op, live, &self.fallback, &self.keyed, m, exact_i128_key)
             }
             FieldIndexData::Float(m) => {
-                evaluate_ordered_map(op, live, &self.fallback, m, exact_f64_key)
+                evaluate_ordered_map(op, live, &self.fallback, &self.keyed, m, exact_f64_key)
             }
             FieldIndexData::Bool(m) => {
-                evaluate_ordered_map(op, live, &self.fallback, m, exact_bool_key)
+                evaluate_ordered_map(op, live, &self.fallback, &self.keyed, m, exact_bool_key)
             }
             FieldIndexData::Datetime(m) => {
-                evaluate_ordered_map(op, live, &self.fallback, m, exact_datetime_key)
+                evaluate_ordered_map(op, live, &self.fallback, &self.keyed, m, exact_datetime_key)
             }
             FieldIndexData::Keyword { .. } => unreachable!("handled above"),
         }
@@ -599,17 +610,30 @@ fn evaluate_ordered_map<K: Ord + Copy>(
     op: OrderedOp<'_>,
     live: &RoaringBitmap,
     fallback: &RoaringBitmap,
+    keyed: &RoaringBitmap,
     map: &BTreeMap<K, RoaringBitmap>,
     extract: fn(&Value) -> Option<K>,
 ) -> EvalPlan {
     let unc = fallback.clone();
-    let collect_range = |lo: Bound<K>, hi: Bound<K>| -> RoaringBitmap {
-        let mut def = RoaringBitmap::new();
-        for (_, bm) in map.range((lo, hi)) {
-            def |= bm;
-        }
-        def
-    };
+    // Slots keyed inside `(lo, hi)`; `outside` is the complementary key range. Walks both in
+    // lockstep and unions the one that ends first: cost O(min(keys inside, keys outside)).
+    let collect_range =
+        |lo: Bound<K>, hi: Bound<K>, outside: (Bound<K>, Bound<K>)| -> RoaringBitmap {
+            let mut inside_it = map.range((lo, hi)).map(|(_, bm)| bm);
+            let mut outside_it = map.range(outside).map(|(_, bm)| bm);
+            let mut inside = Vec::new();
+            let mut out = Vec::new();
+            loop {
+                match inside_it.next() {
+                    None => return inside.union(),
+                    Some(bm) => inside.push(bm),
+                }
+                match outside_it.next() {
+                    None => return keyed - out.union(),
+                    Some(bm) => out.push(bm),
+                }
+            }
+        };
 
     match op {
         OrderedOp::Eq(value) => {
@@ -639,7 +663,11 @@ fn evaluate_ordered_map<K: Ord + Copy>(
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
-                definite: collect_range(Bound::Excluded(k), Bound::Unbounded),
+                definite: collect_range(
+                    Bound::Excluded(k),
+                    Bound::Unbounded,
+                    (Bound::Unbounded, Bound::Included(k)),
+                ),
                 uncertain: unc,
             }
         }
@@ -648,7 +676,11 @@ fn evaluate_ordered_map<K: Ord + Copy>(
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
-                definite: collect_range(Bound::Included(k), Bound::Unbounded),
+                definite: collect_range(
+                    Bound::Included(k),
+                    Bound::Unbounded,
+                    (Bound::Unbounded, Bound::Excluded(k)),
+                ),
                 uncertain: unc,
             }
         }
@@ -657,7 +689,11 @@ fn evaluate_ordered_map<K: Ord + Copy>(
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
-                definite: collect_range(Bound::Unbounded, Bound::Excluded(k)),
+                definite: collect_range(
+                    Bound::Unbounded,
+                    Bound::Excluded(k),
+                    (Bound::Included(k), Bound::Unbounded),
+                ),
                 uncertain: unc,
             }
         }
@@ -666,7 +702,11 @@ fn evaluate_ordered_map<K: Ord + Copy>(
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
-                definite: collect_range(Bound::Unbounded, Bound::Included(k)),
+                definite: collect_range(
+                    Bound::Unbounded,
+                    Bound::Included(k),
+                    (Bound::Excluded(k), Bound::Unbounded),
+                ),
                 uncertain: unc,
             }
         }

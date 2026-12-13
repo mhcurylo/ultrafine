@@ -185,7 +185,7 @@ fn differential_rust_vs_lean_filtered_topk_exact_match() {
             .unwrap();
         assert!(r_empty.indices.is_empty());
         assert_eq!(r_empty.cert.total_docs, 0);
-        assert!(r_empty.cert.certified_zero_read);
+        assert!(r_empty.cert.boundary_empty);
     }
 
     for &k in &[1usize, 5, 10] {

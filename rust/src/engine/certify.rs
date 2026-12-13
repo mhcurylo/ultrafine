@@ -55,9 +55,12 @@ pub struct SearchCertificate {
     pub total_docs: usize,
     pub sure_winners_count: usize,
     pub boundary_rescore_count: usize,
+    /// INT16 rows read: the boundary set plus the sure winners, which are rescored for their
+    /// exact scores.
     pub exact_reads_performed: usize,
     pub pruned_count: usize,
-    pub certified_zero_read: bool,
+    /// The intervals alone decided the top-k set (`boundary_rescore_count == 0`).
+    pub boundary_empty: bool,
     pub tau: i64,
     pub sigma: i64,
     /// Candidates whose exact key equals the `k`-th returned key but that were not returned;

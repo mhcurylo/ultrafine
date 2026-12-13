@@ -312,12 +312,12 @@ def chart3_integrations_head_to_head() -> Path:
         ax.annotate(f"{h:.0f}", (bar.get_x() + bar.get_width() / 2, h),
                     xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.5)
 
-    # Panel C: Mem0 8-Thread Concurrent Agent Churn (ops/s)
+    # Panel C: Mem0 4-thread concurrent churn (ops/s)
     ax = axes[1, 0]
     churn = m0["concurrent_churn"]
     names = [
         r["engine"]
-        .replace("UltrafineMem0VectorStore", "Ultrafine\nMem0")
+        .replace("UltrafineMem0VectorStore (", "Ultrafine\n(")
         .replace("Mem0 Qdrant (server)", "Mem0 Qdrant\n(server)")
         .replace("Mem0 ChromaDB", "Mem0\nChromaDB")
         .replace("Mem0 FAISS (mutex O(N) rebuild)", "Mem0 FAISS\n(mutex O(N))")
@@ -331,7 +331,7 @@ def chart3_integrations_head_to_head() -> Path:
     ax.set_xticks(np.arange(len(names)))
     ax.set_xticklabels(names, fontsize=8.5)
     ax.set_ylabel("Throughput (ops/sec, log scale)")
-    ax.set_title("Mem0 (8 Threads, 10k Memories): Concurrent Mixed Churn")
+    ax.set_title("Mem0 (4 threads, 10k memories): concurrent mixed churn")
     for bar in bars:
         h = bar.get_height()
         ax.annotate(f"{h:,.0f}/s", (bar.get_x() + bar.get_width() / 2, h),

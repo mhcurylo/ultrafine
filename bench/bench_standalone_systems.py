@@ -874,7 +874,7 @@ def bench_certificate_histogram(tmp_dir: Path) -> list[dict[str, Any]]:
             sure = np.array([c.sure_winners_count for c in certs])
             bound = np.array([c.boundary_rescore_count for c in certs])
             reads = np.array([c.exact_reads_performed for c in certs])
-            zero = np.array([c.certified_zero_read for c in certs], dtype=bool)
+            zero = np.array([c.boundary_empty for c in certs], dtype=bool)
             bytes_uf = float(np.mean(reads)) * padded_dim * 2.0
             bytes_3x = 30.0 * dim * 4.0
             bytes_fp32 = float(n_d) * dim * 4.0
@@ -890,7 +890,7 @@ def bench_certificate_histogram(tmp_dir: Path) -> list[dict[str, Any]]:
                 "exact_reads_median": float(np.median(reads)),
                 "exact_reads_p95": float(np.percentile(reads, 95)),
                 "exact_reads_max": int(reads.max()),
-                "zero_read_pct": float(zero.mean() * 100.0),
+                "boundary_empty_pct": float(zero.mean() * 100.0),
                 "pruning_rate_pct": float((1.0 - reads.mean() / n_d) * 100.0),
                 "disk_bytes_per_q_uf": bytes_uf,
                 "disk_bytes_per_q_3x_fp32": bytes_3x,
@@ -900,7 +900,7 @@ def bench_certificate_histogram(tmp_dir: Path) -> list[dict[str, Any]]:
             print(
                 f"  {name:18s} | ord={str(ordered):5s} | sure={sure.mean():5.2f} | "
                 f"reads mean={reads.mean():5.2f} med={np.median(reads):4.1f} p95={np.percentile(reads,95):5.1f} | "
-                f"zero_read={100*zero.mean():5.1f}% | bytes/q={bytes_uf:8.0f}B (vs 3x={bytes_3x:8.0f}B)"
+                f"boundary_empty={100*zero.mean():5.1f}% | bytes/q={bytes_uf:8.0f}B (vs 3x={bytes_3x:8.0f}B)"
             )
         del uf
         gc.collect()

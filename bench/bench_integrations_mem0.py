@@ -202,12 +202,28 @@ def bench_concurrent_churn(
     # 1. UltrafineMem0VectorStore (800 ops), persisted like every competitor here. Default
     # `every_op` is a full barrier per write (stricter than all of them); with barriers off it is
     # kill -9 safe, which is what the competitors measured (bench/durability_probe.py).
-    for label, sync in (("UltrafineMem0VectorStore (every_op)", True), ("UltrafineMem0VectorStore (no barrier)", False)):
+    uf_modes = (
+        ("UltrafineMem0VectorStore (every_op)", True, "every_op", comp.DURABILITY["ultrafine every_op"]),
+        (
+            "UltrafineMem0VectorStore (group_commit)",
+            True,
+            "group_commit",
+            "acked write synced (F_FULLFSYNC), concurrent writers share one sync: power-loss safe",
+        ),
+        ("UltrafineMem0VectorStore (no barrier)", False, "every_op", "page cache per write, no barrier: kill -9 safe"),
+    )
+    for label, sync, policy, durability in uf_modes:
         ultrafine_vec.set_fsync_enabled(sync)
-        uf_dir = tmp_dir / f"mem0_uf_{sync}"
-        uf = UltrafineMem0VectorStore(collection_name="mem0_churn", embedding_model_dims=dim, distance_strategy="cosine", path=str(uf_dir))
+        uf_dir = tmp_dir / f"mem0_uf_{policy}_{sync}"
+        uf = UltrafineMem0VectorStore(
+            collection_name="mem0_churn",
+            embedding_model_dims=dim,
+            distance_strategy="cosine",
+            path=str(uf_dir),
+            fsync_policy=policy,
+        )
         rows.append(run_churn_for(label, uf, n_ops=800))
-        rows[-1]["durability"] = comp.DURABILITY["ultrafine every_op"] if sync else "page cache per write, no barrier: kill -9 safe"
+        rows[-1]["durability"] = durability
         del uf
         shutil.rmtree(uf_dir, ignore_errors=True)
     ultrafine_vec.set_fsync_enabled(True)

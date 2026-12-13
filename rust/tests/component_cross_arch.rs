@@ -1,7 +1,7 @@
 //! Roadmap 16: cross-architecture golden search fixture. Every CI architecture (x86_64 with
 //! its AVX2 / AVX-512 tiers, aarch64 NEON) must produce bit-identical search results: hit ids,
 //! score and raw-score bits, and every certificate field (sure winners, boundary, exact reads,
-//! pruned, zero-read flag, tau, sigma). The input is exact dyadic floats from integer PRNG bits
+//! pruned, boundary-empty flag, tau, sigma). The input is exact dyadic floats from integer PRNG bits
 //! (no libm), so ingest is identical everywhere; the 16a golden `state_hash` pins that part.
 //! Changing a golden value means search semantics changed: update deliberately.
 
@@ -76,7 +76,7 @@ fn line(r: &StoreSearchResult) -> String {
         c.boundary_rescore_count,
         c.exact_reads_performed,
         c.pruned_count,
-        c.certified_zero_read,
+        c.boundary_empty,
         c.tau,
         c.sigma
     );

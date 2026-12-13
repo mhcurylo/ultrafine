@@ -45,7 +45,7 @@ pub(super) fn empty_cert(k: usize, total_docs: usize) -> SearchCertificate {
         boundary_rescore_count: 0,
         exact_reads_performed: 0,
         pruned_count: total_docs,
-        certified_zero_read: true,
+        boundary_empty: true,
         tau: 0,
         sigma: 0,
         ties_beyond_k: 0,

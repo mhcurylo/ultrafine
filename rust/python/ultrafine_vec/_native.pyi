@@ -198,8 +198,9 @@ class SearchCertificate:
     def pruned_count(self) -> int:
         """Documents pruned without an exact read."""
     @property
-    def certified_zero_read(self) -> bool:
-        """True if the result was certified without any exact read."""
+    def boundary_empty(self) -> bool:
+        """True if the INT8 intervals alone decided the top-k set (no boundary rescore).
+        The sure winners are still read to report exact scores."""
     @property
     def tau(self) -> int:
         """Integer score threshold separating winners from pruned documents."""

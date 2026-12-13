@@ -196,7 +196,7 @@ proptest! {
             n_docs
         );
         prop_assert_eq!(
-            res_all.cert.certified_zero_read,
+            res_all.cert.boundary_empty,
             res_all.cert.boundary_rescore_count == 0
         );
 

@@ -91,7 +91,7 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
 
             mean_reads = float(np.mean([c.exact_reads_performed for c in certs]))
             med_reads = float(np.median([c.exact_reads_performed for c in certs]))
-            zero_read_rate = float(np.mean([c.certified_zero_read for c in certs]))
+            boundary_empty_rate = float(np.mean([c.boundary_empty for c in certs]))
             mean_prune = float(np.mean([c.pruning_rate for c in certs]))
             mode_tag = "ordered" if ordered else "set"
             k_stats[f"k{k}_{mode_tag}"] = {
@@ -100,12 +100,12 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
                 "exact_ord_agree": exact_ord_ok / n_q,
                 "mean_exact_reads": mean_reads,
                 "median_exact_reads": med_reads,
-                "zero_read_rate": zero_read_rate,
+                "boundary_empty_rate": boundary_empty_rate,
                 "pruning_rate": mean_prune,
             }
             print(
                 f"  k={k:2d} [{mode_tag:7s}]: {us_per_q:6.1f} us/q | "
-                f"exact={100*exact_set_ok/n_q:.1f}% | zero_read={100*zero_read_rate:5.1f}% | "
+                f"exact={100*exact_set_ok/n_q:.1f}% | boundary_empty={100*boundary_empty_rate:5.1f}% | "
                 f"reads={mean_reads:5.2f} (med {med_reads:4.0f}) | prune={100*mean_prune:6.2f}%"
             )
 
@@ -229,7 +229,7 @@ def bench_scale(
                 ms_per_q = (time.perf_counter() - t0) * 1000.0 / n_bench_q
                 mean_reads = float(np.mean([c.exact_reads_performed for c in certs]))
                 med_reads = float(np.median([c.exact_reads_performed for c in certs]))
-                zero_read = float(np.mean([c.certified_zero_read for c in certs]))
+                boundary_empty = float(np.mean([c.boundary_empty for c in certs]))
                 prune = float(np.mean([c.pruning_rate for c in certs]))
 
                 tag = f"k{k}_{'par' if parallel else 'ser'}_{'ord' if ordered else 'set'}"
@@ -238,7 +238,7 @@ def bench_scale(
                     "qps": 1000.0 / ms_per_q,
                     "mean_exact_reads": mean_reads,
                     "median_exact_reads": med_reads,
-                    "zero_read_rate": zero_read,
+                    "boundary_empty_rate": boundary_empty,
                     "pruning_rate": prune,
                 }
                 if (k in (1, 10) and ordered) or (k == 10 and parallel):
@@ -246,7 +246,7 @@ def bench_scale(
                         f"  k={k:2d} [{f'{CORES}-core' if parallel else ' 1-core'} {'ord' if ordered else 'set'}]: "
                         f"{ms_per_q:6.2f} ms/q ({1000.0/ms_per_q:6.0f} QPS) | "
                         f"reads={mean_reads:6.1f} (med {med_reads:5.0f}) | "
-                        f"prune={100*prune:6.3f}% | zero_read={100*zero_read:5.1f}%"
+                        f"prune={100*prune:6.3f}% | boundary_empty={100*boundary_empty:5.1f}%"
                     )
 
     mmap_path.unlink(missing_ok=True)

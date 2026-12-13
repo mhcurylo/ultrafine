@@ -23,7 +23,7 @@ Search computes the error, it does not guess it:
 2. A document whose interval lies entirely below the k-th best lower bound cannot be in the top-k and is never read again.
 3. The remaining candidates, the boundary set, are rescored exactly on their INT16 codes.
 
-The boundary set is small and does not grow with the corpus. At k=10, the benchmarks read 18–38 INT16 rows per query on average (at most 70), whether the corpus has 5 thousand or 1 million documents. That leaves 99.07–99.98% of documents never read exactly. At k=1, about half the queries read nothing. The result is always the exact top-k relative to INT16 brute force. The interval rule is proved in Lean 4 with zero axioms.
+The boundary set is small and does not grow with the corpus. At k=10, the benchmarks read 18–38 INT16 rows per query on average (at most 70), whether the corpus has 5 thousand or 1 million documents. That leaves 99.07–99.98% of documents never read exactly. At k=1, about half the queries have an empty boundary and read only the winner. The result is always the exact top-k relative to INT16 brute force. The interval rule is proved in Lean 4 with zero axioms.
 
 ## Determinism
 

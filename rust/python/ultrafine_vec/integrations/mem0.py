@@ -6,7 +6,7 @@ import json
 import shutil
 import threading
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import numpy as np
 from mem0.vector_stores.base import VectorStoreBase
@@ -14,7 +14,12 @@ from pydantic import BaseModel
 
 from .._native import VerifiedStore
 
+if TYPE_CHECKING:
+    from .._native import FsyncPolicy
+
 _LOGICAL_KEY_MAP = {"$and": "AND", "$or": "OR", "$not": "NOT"}
+# Mem0 scopes every call by these keys; without an index a filter reads and parses each payload.
+_SESSION_KEYS = ("user_id", "agent_id", "run_id")
 _RANGE_OPS = frozenset({"gt", "gte", "lt", "lte"})
 _SUPPORTED_DICT_OPS = _RANGE_OPS | {"eq", "ne", "in", "nin", "contains", "icontains"}
 
@@ -147,22 +152,28 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         path: Optional[str] = None,
         distance_strategy: str = "cosine",
         use_mmap: bool = False,
+        fsync_policy: FsyncPolicy = "every_op",
     ) -> None:
         self.collection_name = collection_name
         self.embedding_model_dims = embedding_model_dims
         self.path = None if path is None else str(path)
         self.distance_strategy = distance_strategy
         self.use_mmap = use_mmap
+        self.fsync_policy: FsyncPolicy = fsync_policy
         self._lock = threading.RLock()
         self._store: Optional[VerifiedStore] = None
         self.create_col(collection_name, embedding_model_dims, distance_strategy)
 
     def _require_store(self) -> VerifiedStore:
-        if self._store is None:
-            raise ValueError(
-                f"Collection '{self.collection_name}' is not initialized. Call create_col first."
-            )
-        return self._store
+        """The open store. Calls on it run outside `_lock` (the store is thread-safe), so
+        concurrent searches and group-commit writes overlap; a call racing `create_col` /
+        `delete_col` on another thread may see the old store closed (`StoreClosedError`)."""
+        with self._lock:
+            if self._store is None:
+                raise ValueError(
+                    f"Collection '{self.collection_name}' is not initialized. Call create_col first."
+                )
+            return self._store
 
     def _col_dir(self, name: str) -> Path:
         assert self.path is not None
@@ -193,6 +204,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
                     metric=self.distance_strategy,
                     auto_persist=True,
                     use_mmap=self.use_mmap,
+                    fsync_policy=self.fsync_policy,
                 )
             else:
                 self._store = VerifiedStore(
@@ -201,6 +213,10 @@ class UltrafineMem0VectorStore(VectorStoreBase):
                     metric=self.distance_strategy,
                     use_mmap=self.use_mmap,
                 )
+            indexed = self._store.list_payload_indexes()
+            for key in _SESSION_KEYS:
+                if key not in indexed:
+                    self._store.create_payload_index(key, "keyword")
             return self
 
     def insert(
@@ -209,23 +225,22 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         payloads: Optional[Sequence[Optional[dict[str, Any]]]] = None,
         ids: Optional[Sequence[Optional[str]]] = None,
     ) -> list[str]:
-        with self._lock:
-            store = self._require_store()
-            n = len(vectors)
-            if payloads is not None and len(payloads) != n:
-                raise ValueError("Vectors and payloads must have the same length")
-            if ids is not None and len(ids) != n:
-                raise ValueError("Vectors and ids must have the same length")
-            if n == 0:
-                return []
-            vecs = np.ascontiguousarray(vectors, dtype=np.float32)
-            norm_payloads = (
-                [dict(p) if p is not None else {} for p in payloads]
-                if payloads is not None
-                else None
-            )
-            norm_ids = [None if vid is None else str(vid) for vid in ids] if ids is not None else None
-            return store.upsert(vecs, payloads=norm_payloads, ids=norm_ids)
+        store = self._require_store()
+        n = len(vectors)
+        if payloads is not None and len(payloads) != n:
+            raise ValueError("Vectors and payloads must have the same length")
+        if ids is not None and len(ids) != n:
+            raise ValueError("Vectors and ids must have the same length")
+        if n == 0:
+            return []
+        vecs = np.ascontiguousarray(vectors, dtype=np.float32)
+        norm_payloads = (
+            [dict(p) if p is not None else {} for p in payloads]
+            if payloads is not None
+            else None
+        )
+        norm_ids = [None if vid is None else str(vid) for vid in ids] if ids is not None else None
+        return store.upsert(vecs, payloads=norm_payloads, ids=norm_ids)
 
     def search(
         self,
@@ -235,14 +250,13 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         filters: Optional[dict[str, Any]] = None,
     ) -> list[OutputData]:
         del query
-        with self._lock:
-            store = self._require_store()
-            q = np.ascontiguousarray(vectors, dtype=np.float32).reshape(-1)
-            hits, _ = store.search(q, k=top_k, filter_json=_filter_json(filters))
-            return [
-                OutputData(id=h["id"], score=float(h["score"]), payload=dict(h["payload"]))
-                for h in hits
-            ]
+        store = self._require_store()
+        q = np.ascontiguousarray(vectors, dtype=np.float32).reshape(-1)
+        hits, _ = store.search(q, k=top_k, filter_json=_filter_json(filters))
+        return [
+            OutputData(id=h["id"], score=float(h["score"]), payload=dict(h["payload"]))
+            for h in hits
+        ]
 
     def search_batch(
         self,
@@ -252,24 +266,22 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         filters: Optional[dict[str, Any]] = None,
     ) -> list[list[OutputData]]:
         del queries
-        with self._lock:
-            store = self._require_store()
-            if not vectors_list:
-                return []
-            vecs = np.ascontiguousarray(vectors_list, dtype=np.float32)
-            batch_hits = store.search_batch(vecs, k=top_k, filter_json=_filter_json(filters))
-            return [
-                [
-                    OutputData(id=h["id"], score=float(h["score"]), payload=dict(h["payload"]))
-                    for h in hits
-                ]
-                for hits, _ in batch_hits
+        store = self._require_store()
+        if not vectors_list:
+            return []
+        vecs = np.ascontiguousarray(vectors_list, dtype=np.float32)
+        batch_hits = store.search_batch(vecs, k=top_k, filter_json=_filter_json(filters))
+        return [
+            [
+                OutputData(id=h["id"], score=float(h["score"]), payload=dict(h["payload"]))
+                for h in hits
             ]
+            for hits, _ in batch_hits
+        ]
 
     def delete(self, vector_id: str) -> None:
-        with self._lock:
-            store = self._require_store()
-            store.delete([str(vector_id)])
+        store = self._require_store()
+        store.delete([str(vector_id)])
 
     def update(
         self,
@@ -277,23 +289,21 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         vector: Optional[Sequence[float]] = None,
         payload: Optional[dict[str, Any]] = None,
     ) -> bool:
-        with self._lock:
-            store = self._require_store()
-            vec = (
-                None
-                if vector is None
-                else np.ascontiguousarray(vector, dtype=np.float32).reshape(-1)
-            )
-            payload_dict = None if payload is None else dict(payload)
-            return bool(store.update(str(vector_id), vector=vec, payload=payload_dict))
+        store = self._require_store()
+        vec = (
+            None
+            if vector is None
+            else np.ascontiguousarray(vector, dtype=np.float32).reshape(-1)
+        )
+        payload_dict = None if payload is None else dict(payload)
+        return bool(store.update(str(vector_id), vector=vec, payload=payload_dict))
 
     def get(self, vector_id: str) -> Optional[OutputData]:
-        with self._lock:
-            store = self._require_store()
-            rec = store.get(str(vector_id))
-            if rec is None:
-                return None
-            return OutputData(id=rec["id"], score=None, payload=dict(rec["payload"]))
+        store = self._require_store()
+        rec = store.get(str(vector_id))
+        if rec is None:
+            return None
+        return OutputData(id=rec["id"], score=None, payload=dict(rec["payload"]))
 
     def list_cols(self) -> list[str]:
         with self._lock:
@@ -304,7 +314,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
                 entry.name
                 for entry in base.iterdir()
                 if entry.is_dir()
-                and ((entry / "manifest.json").exists() or (entry / "store_state.json").exists())
+                and (entry / "manifest.json").exists()
             }
             if self._store is not None:
                 cols.add(self.collection_name)

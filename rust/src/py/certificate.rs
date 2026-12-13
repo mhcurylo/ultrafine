@@ -18,7 +18,7 @@ pub struct PySearchCertificate {
     #[pyo3(get)]
     pub pruned_count: usize,
     #[pyo3(get)]
-    pub certified_zero_read: bool,
+    pub boundary_empty: bool,
     #[pyo3(get)]
     pub tau: i64,
     #[pyo3(get)]
@@ -37,7 +37,7 @@ impl From<RustCert> for PySearchCertificate {
             boundary_rescore_count: c.boundary_rescore_count,
             exact_reads_performed: c.exact_reads_performed,
             pruned_count: c.pruned_count,
-            certified_zero_read: c.certified_zero_read,
+            boundary_empty: c.boundary_empty,
             tau: c.tau,
             sigma: c.sigma,
             ties_beyond_k: c.ties_beyond_k,
@@ -67,7 +67,7 @@ impl PySearchCertificate {
 
     fn __repr__(&self) -> String {
         format!(
-            "SearchCertificate(k={}, total={}, sure_winners={}, boundary={}, exact_reads={}, pruned={} [{:.2}%], zero_read={}, ties_beyond_k={})",
+            "SearchCertificate(k={}, total={}, sure_winners={}, boundary={}, exact_reads={}, pruned={} [{:.2}%], boundary_empty={}, ties_beyond_k={})",
             self.k,
             self.total_docs,
             self.sure_winners_count,
@@ -75,7 +75,7 @@ impl PySearchCertificate {
             self.exact_reads_performed,
             self.pruned_count,
             self.pruning_rate() * 100.0,
-            self.certified_zero_read,
+            self.boundary_empty,
             self.ties_beyond_k
         )
     }

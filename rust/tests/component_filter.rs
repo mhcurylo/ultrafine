@@ -227,7 +227,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
         )
         .unwrap();
     assert!(none_res.hits.is_empty());
-    assert!(none_res.cert.certified_zero_read);
+    assert!(none_res.cert.boundary_empty);
 }
 
 #[test]

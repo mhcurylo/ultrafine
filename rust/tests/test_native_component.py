@@ -125,7 +125,7 @@ def test_filtered_and_input_validation_errors(tmp_path: Path) -> None:
     q = Q[0]
 
     ids_e, sc_e, cert_e = idx.search_filtered(q, np.array([], dtype=np.int64), k=10)
-    assert ids_e.size == 0 and sc_e.size == 0 and cert_e.certified_zero_read
+    assert ids_e.size == 0 and sc_e.size == 0 and cert_e.boundary_empty
 
     subset = np.array([0, 7, 15, 23, 31, 47, 63], dtype=np.int64)
     sub_idx = VerifiedIndex.from_numpy(np.ascontiguousarray(D[subset]))

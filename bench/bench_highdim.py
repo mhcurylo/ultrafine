@@ -152,7 +152,7 @@ def sqrt_d_diagnostic(D: np.ndarray, Q: np.ndarray, k: int = 10) -> list[dict[st
         hi = val_all + err_all
         b_counts: list[int] = []
         w_counts: list[int] = []
-        zero_reads = 0
+        boundary_empty_n = 0
         for qi in range(n_q):
             lo_q = lo[qi]
             hi_q = hi[qi]
@@ -164,7 +164,7 @@ def sqrt_d_diagnostic(D: np.ndarray, Q: np.ndarray, k: int = 10) -> list[dict[st
             w_counts.append(w_cnt)
             b_counts.append(b_cnt)
             if b_cnt == 0:
-                zero_reads += 1
+                boundary_empty_n += 1
 
         row = {
             "dim": dim,
@@ -177,13 +177,13 @@ def sqrt_d_diagnostic(D: np.ndarray, Q: np.ndarray, k: int = 10) -> list[dict[st
             "median_boundary_reads": float(np.median(b_counts)),
             "p95_boundary_reads": float(np.percentile(b_counts, 95)),
             "mean_sure_winners": float(np.mean(w_counts)),
-            "zero_read_rate": zero_reads / n_q,
+            "boundary_empty_rate": boundary_empty_n / n_q,
         }
         out.append(row)
         print(
             f"  [diag {dim}d k={k}] {label:38s} | {bytes_per_doc:4d} B/doc ({row['fp32_ratio']:.2f}x) | "
             f"mean |B|={row['mean_boundary_reads']:6.2f} (med {row['median_boundary_reads']:5.1f}, "
-            f"p95 {row['p95_boundary_reads']:6.1f}) | zero_read={100*row['zero_read_rate']:5.1f}%"
+            f"p95 {row['p95_boundary_reads']:6.1f}) | boundary_empty={100*row['boundary_empty_rate']:5.1f}%"
         )
     return out
 
@@ -236,7 +236,7 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
             preds: list[list[int]],
             mean_reads: float,
             med_reads: float,
-            zero_read_rate: float,
+            boundary_empty_rate: float,
             prune_rate: float,
             guaranteed: str,
             verify_ref: bool = False,
@@ -264,7 +264,7 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
                 "exact_set_ref": ex_ref,
                 "mean_exact_reads": mean_reads,
                 "median_exact_reads": med_reads,
-                "zero_read_rate": zero_read_rate,
+                "boundary_empty_rate": boundary_empty_rate,
                 "pruning_rate": prune_rate,
                 "guaranteed": guaranteed,
             }
@@ -272,7 +272,7 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
             print(
                 f"    {engine:36s} | {threads:2d}T | {ms_q:7.3f} ms/q ({row['qps']:6.0f} QPS) | "
                 f"Rec@{k}={100*rec_fp:6.2f}% | ExSet={100*ex_fp:6.2f}% (ref {100*ex_ref:6.2f}%) | "
-                f"reads={mean_reads:6.1f} (med {med_reads:5.1f}) | zero={100*zero_read_rate:4.1f}%"
+                f"reads={mean_reads:6.1f} (med {med_reads:5.1f}) | boundary_empty={100*boundary_empty_rate:4.1f}%"
             )
 
         for par, n_t in [(False, 1), (True, CORES)]:
@@ -285,7 +285,7 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
                 reads_arr = [c.exact_reads_performed for c in certs]
                 mean_r = float(np.mean(reads_arr))
                 med_r = float(np.median(reads_arr))
-                zero_r = float(np.mean([1.0 if c.certified_zero_read else 0.0 for c in certs]))
+                zero_r = float(np.mean([1.0 if c.boundary_empty else 0.0 for c in certs]))
                 prune_r = float(np.mean([c.pruning_rate for c in certs]))
                 preds = [all_ids[i].tolist() for i in range(n_q)]
                 record(

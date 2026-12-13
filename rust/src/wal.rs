@@ -44,7 +44,7 @@ pub enum FsyncPolicy {
     /// durable, and a write is durable before any reader can see it (the default).
     #[default]
     EveryOp,
-    /// Roadmap 14: append under the store lock, sync after releasing it; concurrent writers
+    /// Append under the store lock, sync after releasing it; concurrent writers
     /// share one `sync_data`. An acknowledged write is durable, but a concurrent reader may see
     /// a write before it is synced (and a power loss may then drop it; never an acked write).
     GroupCommit,

@@ -39,7 +39,7 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     Q_mini = np.ascontiguousarray(npz["Q_fp32"], dtype=np.float32)
     meta = json.loads((FIXTURES_DIR / "scifact_mini_bge.json").read_text(encoding="utf-8"))
 
-    # 1. Checked-in scifact_mini_bge exactness & zero-read certificate check
+    # 1. Checked-in scifact_mini_bge exactness & boundary-empty certificate check
     idx_mini = VerifiedIndex.from_numpy(D_mini)
     bytes_per_doc_mini = idx_mini.quantized_ram_bytes / len(D_mini)
     # 384-d: 384 B codes + 12 blocks x (2 B zero point + 2 B step) + r_l2 4 + d_hat_l2 4 + u_sq 8
