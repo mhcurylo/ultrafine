@@ -157,6 +157,24 @@ impl Postings {
     }
 }
 
+/// Per-slot sparse scores, in the narrowest accumulator that holds every score.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotScores {
+    U32(Vec<u32>),
+    U64(Vec<u64>),
+}
+
+impl SlotScores {
+    /// The score of `slot`.
+    #[must_use]
+    pub fn get(&self, slot: usize) -> u64 {
+        match self {
+            Self::U32(v) => u64::from(v[slot]),
+            Self::U64(v) => v[slot],
+        }
+    }
+}
+
 /// Counters of one sparse query.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SparseSearchStats {
@@ -300,22 +318,42 @@ impl SparseIndex {
     }
 
     /// The exact score `Σ q_j·w_j` of every slot (`0` without a shared term), its maximum, and
-    /// the postings read.
+    /// the postings read. Scores are `u32` when `Σ q_j·max_w_j` fits, else `u64`.
     #[must_use]
-    pub fn scores_all(&self, query: &SparseVector) -> (Vec<u64>, u64, usize) {
-        let mut acc = vec![0u64; self.n_slots()];
-        let mut postings = 0;
-        for (d, &q) in query.indices.iter().zip(&query.weights) {
-            if let Some(p) = self.postings.get(d) {
-                postings += p.slots.len();
+    pub fn scores_all(&self, query: &SparseVector) -> (SlotScores, u64, usize) {
+        let terms: Vec<(u16, &Postings)> = query
+            .indices
+            .iter()
+            .zip(&query.weights)
+            .filter_map(|(d, &q)| self.postings.get(d).map(|p| (q, p)))
+            .collect();
+        let postings = terms.iter().map(|(_, p)| p.slots.len()).sum();
+        let bound: u64 = terms
+            .iter()
+            .map(|&(q, p)| u64::from(q) * u64::from(p.max_w))
+            .sum();
+        let n = self.n_slots();
+        if u32::try_from(bound).is_ok() {
+            let mut acc = vec![0u32; n];
+            for &(q, p) in &terms {
+                let q = u32::from(q);
+                for (&s, &w) in p.slots.iter().zip(&p.weights) {
+                    acc[s as usize] += q * u32::from(w);
+                }
+            }
+            let max = acc.iter().copied().max().map_or(0, u64::from);
+            (SlotScores::U32(acc), max, postings)
+        } else {
+            let mut acc = vec![0u64; n];
+            for &(q, p) in &terms {
                 let q = u64::from(q);
                 for (&s, &w) in p.slots.iter().zip(&p.weights) {
                     acc[s as usize] += q * u64::from(w);
                 }
             }
+            let max = acc.iter().copied().max().unwrap_or(0);
+            (SlotScores::U64(acc), max, postings)
         }
-        let max = acc.iter().copied().max().unwrap_or(0);
-        (acc, max, postings)
     }
 
     /// A merge step over a candidate's row costs about 3 accumulator adds (fiqa: 1.9 vs 0.7 ns).
@@ -767,7 +805,10 @@ mod tests {
         idx.push_row(None);
         idx.push_row(Some(&sv(&[(4, 2)])));
         assert_eq!(idx.n_slots(), 2);
-        assert_eq!(idx.scores_all(&sv(&[(4, 3), (9, 1)])), (vec![0, 6], 6, 1));
+        assert_eq!(
+            idx.scores_all(&sv(&[(4, 3), (9, 1)])),
+            (SlotScores::U32(vec![0, 6]), 6, 1)
+        );
     }
 
     #[test]

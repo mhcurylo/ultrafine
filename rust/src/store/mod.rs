@@ -46,7 +46,7 @@ use crate::quant::{
     prepare_unit_f32_padded, prepare_unit_f64_padded, q20_to_f64, validate_finite_f32,
     validate_finite_f64,
 };
-use crate::sparse::{SparseIndex, SparseSearchStats, SparseVector, SPARSE_FILE};
+use crate::sparse::{SlotScores, SparseIndex, SparseSearchStats, SparseVector, SPARSE_FILE};
 use crate::state_hash::StateHasher;
 use crate::threshold;
 use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
@@ -1733,26 +1733,33 @@ impl VerifiedStore {
                 postings_scored,
             });
         }
-        let spec = HybridMapSpec {
-            sparse: &scores,
-            sparse_max,
-            w_dense,
-            w_sparse,
-        };
         let tie = ById::new(&guard.slot_to_id, policy);
-        let res = index.search_padded_mapped(
-            &q_padded,
-            n_q,
-            slots.as_deref(),
-            opts.k.min(total),
-            opts.parallel,
-            &spec,
-            &tie,
-        );
+        let k = opts.k.min(total);
+        let (q, cands, par) = (&q_padded, slots.as_deref(), opts.parallel);
+        let res = match &scores {
+            SlotScores::U32(v) => {
+                let spec = HybridMapSpec {
+                    sparse: v.as_slice(),
+                    sparse_max,
+                    w_dense,
+                    w_sparse,
+                };
+                index.search_padded_mapped(q, n_q, cands, k, par, &spec, &tie)
+            }
+            SlotScores::U64(v) => {
+                let spec = HybridMapSpec {
+                    sparse: v.as_slice(),
+                    sparse_max,
+                    w_dense,
+                    w_sparse,
+                };
+                index.search_padded_mapped(q, n_q, cands, k, par, &spec, &tie)
+            }
+        };
         let s_ref_sq = (S_REF as f64) * (S_REF as f64);
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, dot) in res.indices.into_iter().zip(res.raw_scores_i64) {
-            let s = scores[slot];
+            let s = scores.get(slot);
             let key = i128::from(w_dense) * i128::from(dot)
                 + i128::from(w_sparse) * i128::from(S_REF) * i128::from(S_REF) * i128::from(s);
             hits.push(HybridSearchHit {

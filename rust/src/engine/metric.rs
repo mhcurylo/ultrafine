@@ -211,8 +211,8 @@ impl<const L2: bool> IntMap<'_, L2> {
 /// presented `w_d cos + w_s S` times `S_REF^2`. `S_d >= 0` is doc `d`'s exact sparse score.
 /// Stage 1 maps `D in [v - e, v + e]` to `[w_d v + c S_d -+ w_d e]` and shifts it into `i64`
 /// exactly as [`IntMap`] does (`|centre| + radius <= M < 2^s 2^61`).
-pub(crate) struct HybridMap<'a> {
-    sparse: &'a [u64],
+pub(crate) struct HybridMap<'a, A> {
+    sparse: &'a [A],
     w_d: i128,
     c: i128,
     shift: u32,
@@ -220,18 +220,18 @@ pub(crate) struct HybridMap<'a> {
 
 /// What a store passes to build a per-query [`HybridMap`].
 #[derive(Clone, Copy)]
-pub(crate) struct HybridMapSpec<'a> {
-    /// `S_d` for every doc of the index.
-    pub(crate) sparse: &'a [u64],
+pub(crate) struct HybridMapSpec<'a, A> {
+    /// `S_d` for every doc of the index (`u32` when every score fits, else `u64`).
+    pub(crate) sparse: &'a [A],
     /// `max_d S_d`.
     pub(crate) sparse_max: u64,
     pub(crate) w_dense: u32,
     pub(crate) w_sparse: u32,
 }
 
-impl<'a> MapSpec for HybridMapSpec<'a> {
-    type Map = HybridMap<'a>;
-    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, _n_q: u64) -> HybridMap<'a> {
+impl<'a, A: Copy + Into<u64> + Sync> MapSpec for HybridMapSpec<'a, A> {
+    type Map = HybridMap<'a, A>;
+    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, _n_q: u64) -> HybridMap<'a, A> {
         // `|v| + e <= B` as in `IntMapSpec::build`.
         let (max_r, max_dh) = idx.max_rd();
         let u = u128::from(u_sq_bound(idx.logical_dim));
@@ -252,11 +252,11 @@ impl<'a> MapSpec for HybridMapSpec<'a> {
     }
 }
 
-impl ScoreMap for HybridMap<'_> {
+impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
     const IDENTITY: bool = false;
     #[inline(always)]
     fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64) {
-        let c = self.w_d * i128::from(v) + self.c * i128::from(self.sparse[doc]);
+        let c = self.w_d * i128::from(v) + self.c * i128::from(self.sparse[doc].into());
         let r = self.w_d * i128::from(e);
         ((c >> self.shift) as i64, ((r >> self.shift) as u64) + 2)
     }
@@ -294,7 +294,7 @@ impl ScoreMap for HybridMap<'_> {
     }
     #[inline(always)]
     fn exact(&self, doc: usize, dot: i64) -> i128 {
-        self.w_d * i128::from(dot) + self.c * i128::from(self.sparse[doc])
+        self.w_d * i128::from(dot) + self.c * i128::from(self.sparse[doc].into())
     }
 }
 
