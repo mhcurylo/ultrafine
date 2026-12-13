@@ -1,0 +1,314 @@
+//! Top-k trichotomy: certification, tie policy and streaming partitions.
+
+/// Order of two candidates whose exact keys are equal, applied only in Pass 2
+/// (the boundary cut and the final sort). Pass 1 never decides a tie at the `k`-th key (a pruned
+/// doc has `k` keys strictly above it, a sure winner at most `k` keys `≥` its own), so any
+/// strict order here yields an exact top-`k` under `(key desc, tie)`.
+///
+/// It also carries the [`TiePolicy`] for the `k`-th key's tie class, so every Pass-2 entry
+/// point that takes a tie order takes the policy with it.
+pub(crate) trait TieOrder: Sync {
+    fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering;
+    #[inline]
+    fn policy(&self) -> TiePolicy {
+        TiePolicy::Cut
+    }
+}
+
+/// What a top-`k` search does with the tie class of the `k`-th exact key. Parsed
+/// once at the boundary (`SearchOptions::tie_policy`); invalid combinations never get here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TiePolicy {
+    /// Exactly `k` hits under `(key desc, tie order)`.
+    #[default]
+    Cut,
+    /// Every candidate whose key is `>= key_k`, unbounded.
+    IncludeAll,
+    /// [`TiePolicy::IncludeAll`] cut to this many hits in total (invariant: `> k`).
+    IncludeUpTo(usize),
+}
+
+/// `VerifiedIndex` order: the slot is the identifier at this layer.
+pub(crate) struct BySlot;
+
+impl TieOrder for BySlot {
+    #[inline]
+    fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering {
+        a.cmp(&b)
+    }
+}
+
+/// Low-level Top-k trichotomy partition mirroring `TopKResult` (`Guard/TopK.lean`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopKPartition {
+    pub sure_winners: Vec<usize>,
+    pub boundary: Vec<usize>,
+    pub tau: i64,
+    pub sigma: i64,
+    pub pruned_count: usize,
+}
+
+/// Per-query mathematical certificate emitted with every `search` call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchCertificate {
+    pub k: usize,
+    pub total_docs: usize,
+    pub sure_winners_count: usize,
+    pub boundary_rescore_count: usize,
+    pub exact_reads_performed: usize,
+    pub pruned_count: usize,
+    pub certified_zero_read: bool,
+    pub tau: i64,
+    pub sigma: i64,
+    /// Candidates whose exact key equals the `k`-th returned key but that were not returned;
+    /// `0` when fewer than `k` candidates exist or under `TiePolicy::IncludeAll`.
+    pub ties_beyond_k: usize,
+}
+
+/// Maintain a small descending top-`cap` buffer of `i64` values (matches Lean `insertTopDesc`).
+#[inline]
+fn insert_top_desc(buf: &mut Vec<i64>, cap: usize, v: i64) {
+    debug_assert!(cap > 0);
+    if buf.len() == cap && v <= *buf.last().unwrap() {
+        return;
+    }
+    let pos = buf.partition_point(|&x| x >= v);
+    if buf.len() == cap {
+        buf.pop();
+    }
+    buf.insert(pos, v);
+}
+
+#[inline]
+fn merge_top_desc(dst: &mut Vec<i64>, src: &[i64], cap: usize) {
+    for &v in src {
+        insert_top_desc(dst, cap, v);
+    }
+}
+
+pub(crate) struct StreamingPartition {
+    pub(crate) sure_winners: Vec<(usize, i64)>,
+    pub(crate) boundary: Vec<usize>,
+    pub(crate) tau: i64,
+    pub(crate) sigma: i64,
+    pub(crate) pruned_count: usize,
+}
+
+pub(crate) struct StreamingTopK {
+    eff_k: usize,
+    allow_prune: bool,
+    top_lo: Vec<i64>,
+    top_hi: Vec<i64>,
+    min_lo: i64,
+    running_cutoff: i64,
+    survivors: Vec<(usize, i64, u64)>,
+}
+
+impl StreamingTopK {
+    #[inline]
+    pub(crate) fn new(eff_k: usize, total_m: usize) -> Self {
+        Self {
+            eff_k,
+            allow_prune: total_m > eff_k,
+            top_lo: Vec::with_capacity(eff_k),
+            top_hi: Vec::with_capacity(eff_k + 1),
+            min_lo: i64::MAX,
+            running_cutoff: i64::MIN,
+            survivors: Vec::with_capacity((eff_k * 8).clamp(64, 1024)),
+        }
+    }
+
+    /// `hi < running_cutoff` is pruned by [`Self::push`] (`i64::MIN` until pruning starts).
+    #[inline(always)]
+    pub(crate) fn running_cutoff(&self) -> i64 {
+        self.running_cutoff
+    }
+
+    #[inline(always)]
+    pub(crate) fn push(&mut self, pos: usize, v: i64, e: u64) {
+        let e_i = e as i64;
+        let lo = v - e_i;
+        let hi = v + e_i;
+        if hi < self.running_cutoff {
+            return;
+        }
+        if lo < self.min_lo {
+            self.min_lo = lo;
+        }
+        let mut updated = false;
+        if self.top_lo.len() < self.eff_k || lo > *self.top_lo.last().unwrap() {
+            insert_top_desc(&mut self.top_lo, self.eff_k, lo);
+            updated = true;
+        }
+        if self.top_hi.len() < self.eff_k + 1 || hi > *self.top_hi.last().unwrap() {
+            insert_top_desc(&mut self.top_hi, self.eff_k + 1, hi);
+            updated = true;
+        }
+        if updated
+            && self.allow_prune
+            && self.top_lo.len() == self.eff_k
+            && self.top_hi.len() == self.eff_k + 1
+        {
+            self.running_cutoff = (*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap());
+        }
+        self.survivors.push((pos, v, e));
+    }
+
+    #[inline]
+    pub(crate) fn merge(&mut self, other: Self) {
+        merge_top_desc(&mut self.top_lo, &other.top_lo, self.eff_k);
+        merge_top_desc(&mut self.top_hi, &other.top_hi, self.eff_k + 1);
+        if other.min_lo < self.min_lo {
+            self.min_lo = other.min_lo;
+        }
+        if self.allow_prune
+            && self.top_lo.len() == self.eff_k
+            && self.top_hi.len() == self.eff_k + 1
+        {
+            self.running_cutoff = (*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap());
+        }
+        let cutoff = self.running_cutoff;
+        self.survivors.retain(|&(_, v, e)| v + e as i64 >= cutoff);
+        self.survivors.extend(
+            other
+                .survivors
+                .into_iter()
+                .filter(|&(_, v, e)| v + e as i64 >= cutoff),
+        );
+    }
+
+    #[inline]
+    pub(crate) fn finalize(self, total_m: usize) -> StreamingPartition {
+        let tau = *self.top_lo.last().unwrap_or(&0);
+        let sigma = if total_m <= self.eff_k {
+            self.min_lo - 1
+        } else {
+            *self.top_hi.last().unwrap_or(&0)
+        };
+
+        let mut count_lo_ge = 0usize;
+        let mut count_hi_gt = 0usize;
+        for &(_, v, e) in &self.survivors {
+            let e_i = e as i64;
+            if v - e_i >= tau {
+                count_lo_ge += 1;
+            }
+            if v + e_i > sigma {
+                count_hi_gt += 1;
+            }
+        }
+        let use_tau = count_lo_ge >= self.eff_k;
+        let use_sigma = count_hi_gt <= self.eff_k;
+
+        let mut sure_winners = Vec::with_capacity(self.eff_k);
+        let mut boundary = Vec::new();
+        for &(pos, v, e) in &self.survivors {
+            let e_i = e as i64;
+            let lo = v - e_i;
+            let hi = v + e_i;
+            if use_sigma && lo > sigma {
+                sure_winners.push((pos, v));
+            } else if !(use_tau && hi < tau) {
+                boundary.push(pos);
+            }
+        }
+        let pruned_count = total_m - sure_winners.len() - boundary.len();
+        StreamingPartition {
+            sure_winners,
+            boundary,
+            tau,
+            sigma,
+            pruned_count,
+        }
+    }
+}
+
+/// Verified Top-k trichotomy matching `certifyTopK` (`Guard/TopK.lean`) bit-for-bit.
+///
+/// Validates `count(lo >= tau) >= k` and `count(hi > sigma) <= k` directly before classifying
+/// any index as `sure_winners` (`W_sure`) or pruned (`L_sure`).
+#[must_use]
+pub fn certify_topk_scores(k: usize, scores: &[(i64, u64)]) -> TopKPartition {
+    let n = scores.len();
+    if n == 0 || k == 0 {
+        return TopKPartition {
+            sure_winners: Vec::new(),
+            boundary: Vec::new(),
+            tau: 0,
+            sigma: 0,
+            pruned_count: n,
+        };
+    }
+
+    let mut top_lo: Vec<i64> = Vec::with_capacity(k);
+    let mut top_hi: Vec<i64> = Vec::with_capacity(k + 1);
+    let mut min_lo: i64 = i64::MAX;
+
+    for &(v, e) in scores {
+        let e_i = e as i64;
+        let lo = v - e_i;
+        let hi = v + e_i;
+        if lo < min_lo {
+            min_lo = lo;
+        }
+        insert_top_desc(&mut top_lo, k, lo);
+        insert_top_desc(&mut top_hi, k + 1, hi);
+    }
+
+    let tau = *top_lo.last().unwrap_or(&0);
+    let sigma = if n <= k {
+        min_lo - 1
+    } else {
+        *top_hi.last().unwrap_or(&0)
+    };
+
+    partition_with_thresholds(k, tau, sigma, scores)
+}
+
+/// Threshold-validated partitioner matching `certifyTopKWithThresholds` (`Guard/TopK.lean`).
+#[must_use]
+pub fn partition_with_thresholds(
+    k: usize,
+    tau: i64,
+    sigma: i64,
+    scores: &[(i64, u64)],
+) -> TopKPartition {
+    let mut count_lo_ge: usize = 0;
+    let mut count_hi_gt: usize = 0;
+    for &(v, e) in scores {
+        let e_i = e as i64;
+        if v - e_i >= tau {
+            count_lo_ge += 1;
+        }
+        if v + e_i > sigma {
+            count_hi_gt += 1;
+        }
+    }
+    let use_tau = count_lo_ge >= k;
+    let use_sigma = count_hi_gt <= k;
+
+    let mut sure_winners = Vec::with_capacity(k);
+    let mut boundary = Vec::new();
+    let mut pruned_count = 0usize;
+
+    for (idx, &(v, e)) in scores.iter().enumerate() {
+        let e_i = e as i64;
+        let lo = v - e_i;
+        let hi = v + e_i;
+        if use_sigma && lo > sigma {
+            sure_winners.push(idx);
+        } else if use_tau && hi < tau {
+            pruned_count += 1;
+        } else {
+            boundary.push(idx);
+        }
+    }
+
+    TopKPartition {
+        sure_winners,
+        boundary,
+        tau,
+        sigma,
+        pruned_count,
+    }
+}

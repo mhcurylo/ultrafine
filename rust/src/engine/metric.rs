@@ -1,0 +1,225 @@
+//! Score maps: how Stage-1 dot intervals and exact dots become ranking keys.
+
+use super::{PreparedQuery, StreamingTopK, VerifiedIndex, S_REF};
+
+/// Per-doc record of the integer Dot / L2 map: one 16-byte stream per doc, so
+/// Stage 1 touches one extra cache line per 4 docs, not two separate columns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DocRec {
+    /// Q20.20 norm `N_d` (`< 2^40`).
+    pub(crate) norm_q20: u64,
+    /// `U_d = ||u_d||^2` of the reference `i16` row (`<= u_sq_bound(dim) < 2^32`).
+    pub(crate) u_sq: u32,
+}
+
+/// How Stage-1 dot intervals and exact dots become ranking keys. Cosine is the identity; Dot
+/// and L2 are the exact integer maps of [`IntMap`]. Monomorphized, so the cosine scan pays
+/// nothing for the Dot / L2 maps.
+pub(crate) trait ScoreMap: Sync {
+    /// `true` only for [`Identity`]: Stage-1 centres are then dot estimates themselves.
+    const IDENTITY: bool;
+    /// Map a tracked dot interval `D in [v - e, v + e]` of doc `doc` to a tracked `i64` key
+    /// interval that encloses (a monotone image of) the doc's exact key.
+    fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64);
+    /// The exact ranking key of doc `doc` given its exact dot `D = <u_q, u_d>`.
+    fn exact(&self, doc: usize, dot: i64) -> i128;
+    /// Map and push one scored slice: `buf[j]` is position `pos0 + j`, doc `doc_of(j)`.
+    #[inline(always)]
+    fn push_range(
+        &self,
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        doc_of: impl Fn(usize) -> usize,
+        buf: &[(i64, u64)],
+    ) {
+        for (j, &(v, e)) in buf.iter().enumerate() {
+            let (v, e) = if Self::IDENTITY {
+                (v, e)
+            } else {
+                self.stage(doc_of(j), v, e)
+            };
+            acc.push(pos0 + j, v, e);
+        }
+    }
+}
+
+/// Cosine: the key is the dot itself.
+pub(crate) struct Identity;
+
+impl ScoreMap for Identity {
+    const IDENTITY: bool = true;
+    #[inline(always)]
+    fn stage(&self, _doc: usize, v: i64, e: u64) -> (i64, u64) {
+        (v, e)
+    }
+    #[inline(always)]
+    fn exact(&self, _doc: usize, dot: i64) -> i128 {
+        i128::from(dot)
+    }
+}
+
+/// Exact integer Dot / L2 keys over Q20.20 norms (no floats).
+///
+/// With `D = <u_q, u_d>` the exact `i16` dot, the keys are
+/// - Dot: `K = N_d * D` (the query factor `N_q >= 0` is common to every doc),
+/// - L2:  `K = 2 N_q N_d D - N_d^2 U_d` (`= -(||N_q u_q - N_d u_d||^2) + N_q^2 U_q`, so larger is
+///   nearer),
+///
+/// both exact in `i128`. Stage 1 maps `D in [v - e, v + e]` to the exact interval
+/// `[c - r, c + r]` and then shifts it by one per-query `s` so it fits the `i64`
+/// `StreamingTopK`: centre `c >> s` (floor), radius `(r >> s) + 2`. Since
+/// `floor(c / 2^s) - floor(r / 2^s) - 1 <= floor((c - r) / 2^s)` (and symmetrically above), the
+/// shifted interval encloses `K >> s`, and `K_a >> s > K_b >> s` implies `K_a > K_b`: the
+/// enclosure is exact, only coarser. Pass 2 ranks by the full `i128` `K`.
+pub(crate) struct IntMap<'a, const L2: bool> {
+    recs: &'a [DocRec],
+    /// L2 only: `2 N_q` (`< 2^41`).
+    a: i64,
+    shift: u32,
+}
+
+/// What a store passes to build a per-query [`IntMap`] (`L2 = false`: Dot).
+#[derive(Clone, Copy)]
+pub(crate) struct IntMapSpec<'a, const L2: bool> {
+    pub(crate) recs: &'a [DocRec],
+    /// Upper bound on `N_d` over every doc (a running maximum is fine).
+    pub(crate) max_norm_q20: u64,
+}
+
+/// Builds the per-query map once the query is prepared (the shift depends on its error terms).
+pub(crate) trait MapSpec: Sync {
+    type Map: ScoreMap;
+    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, n_q: u64) -> Self::Map;
+}
+
+impl MapSpec for Identity {
+    type Map = Identity;
+    fn build(&self, _idx: &VerifiedIndex, _p: &PreparedQuery, _n_q: u64) -> Identity {
+        Identity
+    }
+}
+
+impl<'a, const L2: bool> MapSpec for IntMapSpec<'a, L2> {
+    type Map = IntMap<'a, L2>;
+    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, n_q: u64) -> IntMap<'a, L2> {
+        // |D| <= sqrt(U_q U_d) <= U (both rows are quantized unit vectors), and every Stage-1 /
+        // Stage-1.5 error is `e <= q_res_l2 * max d_hat_l2 + q_l2 * max r_l2`; soundness gives
+        // |v| <= |D| + e, so |v| + e <= B = U + 2 e_max.
+        let (max_r, max_dh) = idx.max_rd();
+        let u = u128::from(u_sq_bound(idx.logical_dim));
+        let e_max =
+            u128::from(p.q_res_l2) * u128::from(max_dh) + u128::from(p.q_l2) * u128::from(max_r);
+        let b = u + 2 * e_max;
+        let n = u128::from(self.max_norm_q20);
+        let a: u128 = if L2 { 2 * u128::from(n_q) } else { 1 };
+        // |c| + r <= a n B + (L2) n^2 U = M  (~2^115 at the extremes: N < 2^40, B < 2^34).
+        let m = a
+            .checked_mul(n)
+            .and_then(|x| x.checked_mul(b))
+            .and_then(|x| x.checked_add(if L2 { n * n * u } else { 0 }))
+            .expect("integer map bound fits u128");
+        let shift = (128 - m.leading_zeros()).saturating_sub(61);
+        IntMap {
+            recs: self.recs,
+            a: i64::try_from(a).expect("2 N_q < 2^41"),
+            shift,
+        }
+    }
+}
+
+impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
+    const IDENTITY: bool = false;
+    #[inline(always)]
+    fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64) {
+        self.stage_rec(self.recs[doc], v, e)
+    }
+    /// Lazy upper-bound pruning: the exact key is monotone non-decreasing in `D` (`a, N_d >= 0`),
+    /// so `ub = key(v + e)` is its exact upper bound. A doc with `ub < cutoff * 2^s`, i.e.
+    /// `floor(ub / 2^s) < cutoff`, is skipped before the full `(c, r)` map and both shifts; this
+    /// prunes a superset of what the shifted `hi < cutoff` test in `push` would (`floor(ub/2^s)
+    /// <= (c >> s) + (r >> s) + 1`) and is sound for the same reason: `cutoff * 2^s` is at most
+    /// the exact key of a doc already held. Results are unchanged (exact); prune counts can only
+    /// rise. `cutoff << s` is recomputed only when the running cutoff moves.
+    #[inline(always)]
+    fn push_range(
+        &self,
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        doc_of: impl Fn(usize) -> usize,
+        buf: &[(i64, u64)],
+    ) {
+        // Live cutoffs are Stage-1 values (`|x| < 2^61 + 3`), so `x << s` stays below the `u128`
+        // bound `M`; the not-yet-pruning sentinel maps to `i128::MIN`.
+        let shl = |c: i64| {
+            if c == i64::MIN {
+                i128::MIN
+            } else {
+                i128::from(c) << self.shift
+            }
+        };
+        let mut cut = acc.running_cutoff();
+        let mut tau = shl(cut);
+        for (j, &(v, e)) in buf.iter().enumerate() {
+            let c = acc.running_cutoff();
+            if c != cut {
+                cut = c;
+                tau = shl(c);
+            }
+            let rec = self.recs[doc_of(j)];
+            if self.key(rec, v + e as i64) < tau {
+                continue;
+            }
+            let (v, e) = self.stage_rec(rec, v, e);
+            acc.push(pos0 + j, v, e);
+        }
+    }
+    #[inline(always)]
+    fn exact(&self, doc: usize, dot: i64) -> i128 {
+        self.key(self.recs[doc], dot)
+    }
+}
+
+impl<const L2: bool> IntMap<'_, L2> {
+    /// The exact key at dot `d` (`|d| < 2^37`): Dot `N_d d`, L2 `N_d (a d - N_d U_d)`.
+    #[inline(always)]
+    fn key(&self, rec: DocRec, d: i64) -> i128 {
+        let n = i128::from(rec.norm_q20);
+        if L2 {
+            (i128::from(self.a) * i128::from(d) - n * i128::from(rec.u_sq)) * n
+        } else {
+            n * i128::from(d)
+        }
+    }
+
+    #[inline(always)]
+    fn stage_rec(&self, rec: DocRec, v: i64, e: u64) -> (i64, u64) {
+        let n = i128::from(rec.norm_q20);
+        let (c, r) = if L2 {
+            // `c = N_d (a v - N_d U_d)`, `r = N_d (a e)`: the inner terms are widening 64 x 64
+            // products (`a < 2^41`, `|v|, e < 2^36`, `N_d < 2^40`, `U_d < 2^32`), leaving two
+            // 128 x 64 products per doc. Same exact integers as `a N_d v - N_d^2 U_d`, `a N_d e`.
+            let t = i128::from(self.a) * i128::from(v) - n * i128::from(rec.u_sq);
+            let ae = i128::from(self.a) * i128::from(e);
+            (t * n, ae * n)
+        } else {
+            // Widening 64 x 64 -> 128 products.
+            (n * i128::from(v), n * i128::from(e))
+        };
+        // `|c| + r <= M < 2^s 2^61`, so both ends `(c >> s) -+ ((r >> s) + 2)` lie in
+        // `(-2^61 - 4, 2^61 + 2)`: Lean `shift_range` (`Guard/Metric.lean`).
+        ((c >> self.shift) as i64, ((r >> self.shift) as u64) + 2)
+    }
+}
+
+/// Upper bound on `||u||_2^2` for a unit vector quantized to `i16` at `dim` coordinates.
+///
+/// Each coordinate is `round(S_REF * x_i)` of an `f64` unit vector, so it is off by at most
+/// `1/2 + eps`, giving `||u|| <= S_REF + sqrt(dim)/2 + eps`. With `h = ceil((isqrt(dim)+1)/2)`
+/// (> `sqrt(dim)/2`) and one unit for `eps`, the bound is `(S_REF + h + 1)^2`. This is slightly
+/// above `S_REF^2`, so the Dot / L2 map's shift must use it (or the actual max), never `S_REF^2`.
+#[must_use]
+pub fn u_sq_bound(dim: usize) -> u64 {
+    let h = ((dim as u64).isqrt() + 1).div_ceil(2);
+    let n = S_REF as u64 + h + 1;
+    n * n
+}
