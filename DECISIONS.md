@@ -235,3 +235,10 @@ Amends D-017.
 ## D-038 PROPOSED: Norm-sorted early exit for dot and L2 (2026-12-13)
 **Decision:** Order tiles by norm. For dot, stop once ‖q‖ · max tile norm < τ. For L2, walk outward from the query's norm bucket using the reverse triangle inequality. Cosine gains nothing.
 **Open:** kill test first: on SIFT-1M and the dot corpora, at least 20% of tiles must be skippable. Related: the tile-box kill test found 0% skippable (`16d2acb`).
+
+## D-039 KILLED: Norm-sorted early exit for dot and L2 (2026-12-13)
+Closes D-038.
+**Decision:** Killed by its kill test.
+**Why:** even with the exact k-th threshold from an oracle, 0.00% of 16-doc tiles are skippable on SIFT-1M (L2), arXiv 100k, DBpedia 100k and scifact (dot). SIFT norms span 507–510 from p1 to p99, and the embedding corpora are unit-norm.
+**Revive if:** a real dot-product corpus whose doc norms span at least 2× from p1 to p99.
+**Refs:** `bench/kill_norm_sorted.py`.
