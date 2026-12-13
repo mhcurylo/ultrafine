@@ -282,3 +282,11 @@ Closes D-042.
 **Rejected:** a warning, because it is easy to miss and the call still returns wrong results.
 **Revive if:** a framework starts passing internal kwargs through `**kwargs`; then allow-list those names.
 **Refs:** `971e5e3`, `ultrafine_vec/integrations/_kwargs.py`.
+
+## D-046 PROPOSED: Progressive INT8 levels over a principal-component rotation, for v2 (2026-12-13)
+Supersedes D-035.
+**Decision:** v2 layout candidate. Rotate by the collection's PCA basis and store INT8 codes in levels of 64 dims, with a suffix norm at each level boundary. A doc is dropped at the first level where its upper bound falls below the running k-th lower bound. Level 1 stays in the 16-doc vertical tiles. Levels 2+ are per-doc horizontal slices: with arXiv 1M survival rates, 98.8% of 16-doc tiles hold an active doc at level 2 and 48.0% at level 3, so tiled storage would read nearly everything. The running threshold is seeded on a small start block (256 docs).
+**Why:** Cutting dimensions in the PCA basis prunes far better than cutting bits (contrast D-017). Simulated bytes read per doc against flat INT8: arXiv 1M 100 vs 864 (24% of docs reach level 2, 4% level 3, 0.9% level 4); arXiv 100k 123 vs 864; DBpedia 100k 288 vs 1,728 (dead under D-035's single k=320 split); scifact 5k 241 vs 432. A single split prunes against prefix-only lower bounds; progressive levels prune against full-INT8 lower bounds of docs already finished.
+**Open:** bytes, not latency (128 B cache lines on 76 B level-2 slices, per-level bound checks; 3–5× wall-clock is an unmeasured estimate); integer-exact bounds under the rotation (rotate the INT16 reference at compaction, or the residual identity); keeping the basis current under upserts.
+**Prior art:** FEXIPRO (Li, Chan, Yiu, Mamoulis, SIGMOD 2017, 10.1145/3035918.3064009); PDX / PDX-BOND (Kuffo, Krippner, Boncz, SIGMOD 2025, arXiv:2503.04422); Panorama (Ramani et al., arXiv:2510.00566).
+**Refs:** `bench/kill_progressive_levels.py`, `bench/kill_lowrank_projection.py` (mode A).
