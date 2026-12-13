@@ -213,23 +213,3 @@ Closes D-032. Closes D-033.
 **Decision:** Every benchmark in `bench/results.md` comes from one round run with `--cores 4` and the CPU-budget sampler. Qdrant Edge, pgvector (exact and HNSW, only for corpora of 512 MB or less) and an exact SPLADE baseline (Qdrant server and Edge, with their RRF hybrid) are in the suite, and hnswlib is not. `results.md` was rewritten from that round alone. Three runs exceeded the budget in a few windows during competitor index builds (peak 4.89 cores). They are reported as measured, not rerun.
 **Why:** Earlier tables mixed 10-thread and unpinned runs, which are not comparable. The round also corrected a claim: at k=10 every query rescores 18–38 boundary rows on average, so the INT8 certificate alone almost never decides the top-k. The README said the exact fallback was rare.
 **Refs:** `bench/results.md`, `bench/cache/*.json` (2026-12-12/13), `bench/plot_presentation.py`.
-
-## D-035 IMPLEMENTED: Ordered range filters evaluate the side of the bound with fewer keys (2026-12-13)
-**Decision:** Each ordered payload index (integer, float, bool, datetime) keeps a `keyed` bitmap of slots that hold a key. A range filter walks the keys inside and outside the bound in lockstep. Whichever side ends first is unioned, and if that side is the outside, the result is `keyed - outside`.
-**Why:** a tight range over a field with many distinct values (timestamps) unioned one bitmap per key on the wide side. On arXiv 100k a `gte` datetime filter took 3.84 ms, against 0.023 ms after the change. The 0.1% filter point went from 0.118 to 0.033 ms p50.
-**Rejected:** the review's diagnosis that the floor came from a dense candidate-mask pass. Profiling put the cost in the range union, not the scan.
-**Refs:** `rust/src/meta_index.rs` (`evaluate_ordered_map`), `bench/cache/v2_standalone_systems.json` (`filter_selectivity_cliff`).
-
-## D-036 IMPLEMENTED: Mem0 adapter indexes session keys, locks only to fetch the store, exposes `fsync_policy` (2026-12-13)
-**Decision:** `UltrafineMem0VectorStore.create_col` creates keyword payload indexes for `user_id`, `agent_id` and `run_id`. The adapter lock guards only the store lookup, so operations run concurrently under the store's own locking. A call that races `delete_col` may raise `StoreClosedError`. The constructor takes `fsync_policy`, which defaults to `every_op`.
-**Why:** Mem0 filters every search by session keys. Unindexed, each search cost 5 ms at 10k docs and was serialized behind the adapter-wide lock. 4-thread churn ran at 177–251 ops/s; after the change it runs at 490 (`every_op`), 1,307 (`group_commit`) and 21,156 (no barrier), against Qdrant server at 2,151.
-**Refs:** `rust/python/ultrafine_vec/integrations/mem0.py`, `bench/bench_integrations_mem0.py`.
-
-## D-037 IMPLEMENTED: Certificate field `certified_zero_read` renamed to `boundary_empty` (2026-12-13)
-**Decision:** The flag means `boundary_rescore_count == 0`. Benchmark keys follow: `boundary_empty_rate` and `boundary_empty_pct`.
-**Why:** in ordered mode the sure winners are always read to report exact scores, so a "zero-read" query still reads k rows. The old name contradicted `exact_reads_performed`, which a review pointed out.
-**Refs:** `rust/src/engine/certify.rs`, `rust/python/ultrafine_vec/_native.pyi`.
-
-## D-038 ACCEPTED: Measure the benchmark round on Linux x86_64 and aarch64 (2026-12-13)
-**Decision:** Every number in `bench/results.md` comes from one Apple M5. Rerun the pinned 4-core round on Linux x86_64 and aarch64 before citing cross-platform performance. Sparse search being 4–5× slower than Qdrant on fiqa, and HNSW being 5–40× faster at 1M, stay as the measured boundaries. Neither is a bug.
-**Refs:** `bench/results.md` §1, `bench/_cores.py`.
