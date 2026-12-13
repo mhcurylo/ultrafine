@@ -11,6 +11,10 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 
 use crate::error::{Result, UltrafineError};
+pub use crate::quant::{
+    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
+    validate_finite_f32, validate_finite_f64,
+};
 use crate::simd::{
     dot_i16_i16, dot_i16_le_bytes, score_doc_in_tile_i16, score_filtered_tracked_with_tier,
     score_tiles_tracked_with_tier, tile_code_offset, SimdTier, QUADS_PER_BLOCK, TILE_BLOCK_BYTES,
@@ -101,85 +105,6 @@ pub fn ceilsqrt_u64(n: u64) -> u64 {
     debug_assert!((s as u128) * (s as u128) >= n as u128);
     debug_assert!(((s - 1) as u128) * ((s - 1) as u128) < n as u128);
     s
-}
-
-/// Validate that all `f32` coordinates are finite.
-#[inline]
-pub fn validate_finite_f32(src: &[f32]) -> Result<()> {
-    for (idx, &x) in src.iter().enumerate() {
-        if !x.is_finite() {
-            return Err(UltrafineError::NonFiniteVector { index: idx });
-        }
-    }
-    Ok(())
-}
-
-/// Validate that all `f64` coordinates are finite.
-#[inline]
-pub fn validate_finite_f64(src: &[f64]) -> Result<()> {
-    for (idx, &x) in src.iter().enumerate() {
-        if !x.is_finite() {
-            return Err(UltrafineError::NonFiniteVector { index: idx });
-        }
-    }
-    Ok(())
-}
-
-/// Quantize `src` (`logical_dim`) into `dst` (`padded_dim >= logical_dim`), zero-padding trailing
-/// elements. Rejects any `NaN`/`Inf` coordinate.
-#[inline]
-pub fn quantize_f32_to_i16_padded(src: &[f32], dst: &mut [i16]) -> Result<()> {
-    if dst.len() < src.len() {
-        return Err(UltrafineError::DimMismatch {
-            expected: src.len(),
-            got: dst.len(),
-        });
-    }
-    for (idx, &x) in src.iter().enumerate() {
-        if !x.is_finite() {
-            return Err(UltrafineError::NonFiniteVector { index: idx });
-        }
-        let clamped = x.clamp(-1.0, 1.0);
-        let scaled = (clamped as f64 * (S_REF as f64)).round_ties_even() as i64;
-        dst[idx] = scaled.clamp(-S_REF, S_REF) as i16;
-    }
-    dst[src.len()..].fill(0);
-    Ok(())
-}
-
-/// Quantize `f64` `src` (`logical_dim`) into `dst` (`padded_dim >= logical_dim`), zero-padding
-/// trailing elements. Rejects any `NaN`/`Inf` coordinate.
-#[inline]
-pub fn quantize_f64_to_i16_padded(src: &[f64], dst: &mut [i16]) -> Result<()> {
-    if dst.len() < src.len() {
-        return Err(UltrafineError::DimMismatch {
-            expected: src.len(),
-            got: dst.len(),
-        });
-    }
-    for (idx, &x) in src.iter().enumerate() {
-        if !x.is_finite() {
-            return Err(UltrafineError::NonFiniteVector { index: idx });
-        }
-        let clamped = x.clamp(-1.0, 1.0);
-        let scaled = (clamped * (S_REF as f64)).round_ties_even() as i64;
-        dst[idx] = scaled.clamp(-S_REF, S_REF) as i16;
-    }
-    dst[src.len()..].fill(0);
-    Ok(())
-}
-
-/// Convert a single `f32` vector (typically L2-normalized in `[-1, 1]`) to exact `i16` reference.
-/// Uses `round_ties_even` (`f32::round_ties_even` matches NumPy `np.rint`).
-#[inline]
-pub fn quantize_f32_to_i16(src: &[f32], dst: &mut [i16]) -> Result<()> {
-    if src.len() != dst.len() {
-        return Err(UltrafineError::DimMismatch {
-            expected: src.len(),
-            got: dst.len(),
-        });
-    }
-    quantize_f32_to_i16_padded(src, dst)
 }
 
 /// Exact reference vector backing store (in-memory, disk-backed `mmap`, or hybrid `mmap + delta`).

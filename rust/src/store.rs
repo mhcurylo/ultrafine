@@ -14,13 +14,18 @@ use uuid::Uuid;
 
 use crate::checksum;
 use crate::engine::{
-    padded_dim_for, u_sq_bound, validate_finite_f32, validate_finite_f64, DocRec, IntMapSpec,
-    SearchCertificate, TieOrder, TiePolicy, VerifiedIndex, S_REF,
+    padded_dim_for, u_sq_bound, DocRec, IntMapSpec, SearchCertificate, TieOrder, TiePolicy,
+    VerifiedIndex, S_REF,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
+pub use crate::quant::NORM_Q20_LIMIT;
+use crate::quant::{
+    prepare_unit_f32_padded, prepare_unit_f64_padded, q20_to_f64, validate_finite_f32,
+    validate_finite_f64,
+};
 use crate::sparse::{SparseIndex, SparseSearchStats, SparseVector, SPARSE_FILE};
 use crate::state_hash::StateHasher;
 use crate::threshold;
@@ -157,27 +162,6 @@ fn fresh_layout_epoch() -> u64 {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
     h.finish()
-}
-
-/// Exclusive upper bound of a Q20.20 norm (`‖x‖ < 2^20`).
-pub const NORM_Q20_LIMIT: u64 = 1 << 40;
-
-/// `‖x‖` → Q20.20 at the ingest boundary: `0` only for the zero vector, else
-/// `max(1, round_ties_even(‖x‖ · 2^20))`; `NormOutOfRange` unless `0 <= ‖x‖ < 2^20`.
-fn norm_to_q20(norm: f64) -> Result<u64> {
-    if !(0.0..(1u64 << 20) as f64).contains(&norm) {
-        return Err(UltrafineError::NormOutOfRange { norm });
-    }
-    if norm == 0.0 {
-        return Ok(0);
-    }
-    Ok(((norm * (1u64 << 20) as f64).round_ties_even() as u64).clamp(1, NORM_Q20_LIMIT - 1))
-}
-
-/// Exact `f64` value of a Q20.20 norm (`q < 2^40` fits the 53-bit mantissa).
-#[inline]
-fn q20_to_f64(q: u64) -> f64 {
-    q as f64 / (1u64 << 20) as f64
 }
 
 fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> {
@@ -896,74 +880,6 @@ impl Drop for VerifiedStore {
             }
         }
     }
-}
-
-/// `0` for a subnormal, else `x`. Decided on the bits, so a thread whose FPU flushes or ignores
-/// subnormals (FTZ / DAZ, set by a `-ffast-math` library in the same process) computes the same
-/// operands as a default thread. Every other value on the boundary path is normal or rounds to
-/// code `0` in both modes (`tests/component_ftz.rs`).
-#[inline]
-fn flush_subnormal_f32(x: f32) -> f32 {
-    if x.is_subnormal() {
-        0.0
-    } else {
-        x
-    }
-}
-
-/// [`flush_subnormal_f32`] for `f64`.
-#[inline]
-fn flush_subnormal_f64(x: f64) -> f64 {
-    if x.is_subnormal() {
-        0.0
-    } else {
-        x
-    }
-}
-
-fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
-    validate_finite_f32(v)?;
-    let mut sq = 0.0f64;
-    for &x in v {
-        // A normal f32 squared is a normal f64 (>= 2^-252): no flush needed after the product.
-        let xd = flush_subnormal_f32(x) as f64;
-        sq += xd * xd;
-    }
-    let norm = sq.sqrt();
-    let norm_q20 = norm_to_q20(norm)?;
-    let mut padded_i16 = vec![0i16; padded_dim];
-    if norm == 0.0 {
-        return Ok((padded_i16, 0));
-    }
-    let scale = S_REF as f64;
-    for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
-        let unit = ((flush_subnormal_f32(x) as f64) / norm) as f32;
-        let scaled = (unit.clamp(-1.0, 1.0) as f64 * scale).round_ties_even() as i64;
-        *dst = scaled.clamp(-S_REF, S_REF) as i16;
-    }
-    Ok((padded_i16, norm_q20))
-}
-
-fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
-    validate_finite_f64(v)?;
-    let mut sq = 0.0f64;
-    for &x in v {
-        let x = flush_subnormal_f64(x);
-        sq += flush_subnormal_f64(x * x);
-    }
-    let norm = sq.sqrt();
-    let norm_q20 = norm_to_q20(norm)?;
-    let mut padded_i16 = vec![0i16; padded_dim];
-    if norm == 0.0 {
-        return Ok((padded_i16, 0));
-    }
-    let scale = S_REF as f64;
-    for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
-        let unit = (flush_subnormal_f64(x) / norm).clamp(-1.0, 1.0);
-        let scaled = (unit * scale).round_ties_even() as i64;
-        *dst = scaled.clamp(-S_REF, S_REF) as i16;
-    }
-    Ok((padded_i16, norm_q20))
 }
 
 /// One store slot's map record. Store rows are quantized unit vectors, so

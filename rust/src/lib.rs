@@ -34,6 +34,7 @@ pub mod error;
 pub mod filter;
 pub mod meta_index;
 pub mod payload;
+pub mod quant;
 pub mod rrf;
 pub mod simd;
 pub mod sparse;
@@ -50,14 +51,14 @@ mod py;
 pub use durable::inject_sync_failure;
 pub use durable::{fsync_enabled, set_fsync_enabled};
 pub use engine::{
-    ceilsqrt_u64, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
-    u_sq_bound, ExactStore, PassTimings, SearchCertificate, SearchResult, TiePolicy, TopKPartition,
-    VerifiedIndex, BLOCK_SIZE, S_REF,
+    ceilsqrt_u64, u_sq_bound, ExactStore, PassTimings, SearchCertificate, SearchResult, TiePolicy,
+    TopKPartition, VerifiedIndex, BLOCK_SIZE, S_REF,
 };
 pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;
 pub use meta_index::FieldIndexType;
 pub use payload::PayloadSpan;
+pub use quant::{quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded};
 pub use rrf::{rrf_fuse, FusedHit, RankedList};
 pub use sparse::{SparseSearchStats, SparseVector};
 pub use store::{
