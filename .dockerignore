@@ -1,0 +1,11 @@
+# Build context for bench/cloud/Dockerfile: sources only; datasets are mounted at /data.
+target
+**/target
+.venv*
+**/.venv*
+bench/cache
+bench-out
+lean/.lake
+snapshots
+.git
+**/__pycache__
