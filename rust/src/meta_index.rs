@@ -802,6 +802,55 @@ impl MetadataIndex {
         !self.fields.is_empty()
     }
 
+    /// Leaf keys of `expr` without an index, each with the index kind its filter value implies
+    /// (first occurrence wins). Leaves no index can serve (`contains`, `icontains`, `wildcard`,
+    /// `is_empty`, a range over a non-datetime string, a null or composite value) imply none.
+    pub fn missing_indexes(&self, expr: &FilterExpr) -> Vec<(String, FieldIndexType)> {
+        let mut out: Vec<(String, FieldIndexType)> = Vec::new();
+        self.collect_missing(expr, &mut out);
+        out
+    }
+
+    fn collect_missing(&self, expr: &FilterExpr, out: &mut Vec<(String, FieldIndexType)>) {
+        let (key, value, range) = match expr {
+            FilterExpr::And { filters } | FilterExpr::Or { filters } => {
+                for f in filters {
+                    self.collect_missing(f, out);
+                }
+                return;
+            }
+            FilterExpr::Not { filter } => return self.collect_missing(filter, out),
+            FilterExpr::Eq { key, value } | FilterExpr::Ne { key, value } => (key, value, false),
+            FilterExpr::Gt { key, value }
+            | FilterExpr::Gte { key, value }
+            | FilterExpr::Lt { key, value }
+            | FilterExpr::Lte { key, value } => (key, value, true),
+            FilterExpr::In { key, values }
+            | FilterExpr::Nin { key, values }
+            | FilterExpr::Any { key, values }
+            | FilterExpr::All { key, values } => match values.first() {
+                Some(v) => (key, v, false),
+                None => return,
+            },
+            FilterExpr::Contains { .. }
+            | FilterExpr::IContains { .. }
+            | FilterExpr::IsEmpty { .. }
+            | FilterExpr::Wildcard { .. } => return,
+        };
+        if self.fields.contains_key(key) || out.iter().any(|(k, _)| k == key) {
+            return;
+        }
+        let kind = match value {
+            Value::Number(n) if number_as_i128(n).is_some() => FieldIndexType::Integer,
+            Value::Number(_) => FieldIndexType::Float,
+            Value::Bool(_) if !range => FieldIndexType::Bool,
+            Value::String(s) if parse_iso_datetime_nanos(s).is_some() => FieldIndexType::Datetime,
+            Value::String(_) if !range => FieldIndexType::Keyword,
+            _ => return,
+        };
+        out.push((key.clone(), kind));
+    }
+
     pub fn schema(&self) -> Vec<(String, FieldIndexType)> {
         self.fields
             .iter()

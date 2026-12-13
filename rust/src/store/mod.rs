@@ -560,6 +560,29 @@ impl VerifiedStore {
         Ok(guard)
     }
 
+    /// [`Self::read_healthy`] after indexing every key `filter` uses that has no payload index
+    /// yet (kind implied by the filter value, [`MetadataIndex::missing_indexes`]), so every filter
+    /// is served from indexes. Indexes are access paths, not state:
+    /// results are unchanged, and a read-only store indexes in memory only.
+    fn read_filtered(
+        &self,
+        filter: Option<&FilterExpr>,
+    ) -> Result<std::sync::RwLockReadGuard<'_, StoreInner>> {
+        let guard = self.read_healthy()?;
+        let Some(expr) = filter else {
+            return Ok(guard);
+        };
+        if guard.meta_index.missing_indexes(expr).is_empty() {
+            return Ok(guard);
+        }
+        drop(guard);
+        self.inner
+            .write()
+            .expect("store lock poisoned")
+            .build_missing_indexes(expr)?;
+        self.read_healthy()
+    }
+
     /// The durability barrier: run `f` under the write lock, then (`GroupCommit`) wait outside
     /// the lock until the frames it appended are durable. A sync failure poisons the store.
     fn mutate<T>(&self, f: impl FnOnce(&mut StoreInner) -> Result<T>) -> Result<T> {
@@ -1080,12 +1103,7 @@ impl VerifiedStore {
         }
         let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
-        guard.meta_index.create_empty_field(field.to_string(), kind);
-        let live_slots = guard.meta_index.live_slots_vec();
-        for slot in live_slots {
-            let payload = guard.payloads.read_value(slot)?;
-            guard.meta_index.index_slot_for_field(field, slot, &payload);
-        }
+        guard.build_payload_index(field, kind)?;
         if guard.auto_persist && guard.persist_dir.is_some() {
             guard.checkpoint_inner()?;
         }
@@ -1170,6 +1188,7 @@ impl VerifiedStore {
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
         self.mutate(|guard| {
             guard.ensure_writable()?;
+            guard.build_missing_indexes(filter)?;
             let matching = guard.eval_filter_bitmap(filter, None)?;
             let count = matching.len() as usize;
             let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
@@ -1291,7 +1310,7 @@ impl VerifiedStore {
                 "list_page limit must be > 0".to_string(),
             ));
         }
-        let guard = self.read_healthy()?;
+        let guard = self.read_filtered(filter)?;
         let n_slots = guard.tombstones.len();
         let start = match cursor {
             None => 0,
@@ -1370,7 +1389,7 @@ impl VerifiedStore {
         limit: Option<usize>,
         strict: bool,
     ) -> Result<Vec<StoredRecord>> {
-        let guard = self.read_healthy()?;
+        let guard = self.read_filtered(filter)?;
         let mut out = Vec::new();
         let cap = limit.unwrap_or(usize::MAX);
         if cap == 0 {
@@ -1416,7 +1435,7 @@ impl VerifiedStore {
     /// Count live, unexpired records, optionally matching `filter` (zero disk payload reads when
     /// covered by opt-in metadata indexes).
     pub fn count(&self, filter: Option<&FilterExpr>) -> Result<usize> {
-        let guard = self.read_healthy()?;
+        let guard = self.read_filtered(filter)?;
         let expired = guard.expired_now();
         match filter {
             None => Ok(guard.visible_count()),
@@ -1552,7 +1571,7 @@ impl VerifiedStore {
     /// Single-query certified exact Top-k search (`f32`).
     pub fn search(&self, query: &[f32], opts: &SearchOptions) -> Result<StoreSearchResult> {
         opts.tie_policy()?;
-        let guard = self.read_healthy()?;
+        let guard = self.read_filtered(opts.filter.as_ref())?;
         let Some(dim) = guard.dim else {
             validate_finite_f32(query)?;
             let res = StoreSearchResult {
@@ -1591,7 +1610,7 @@ impl VerifiedStore {
             ));
         }
         let policy = opts.tie_policy()?;
-        let guard = self.read_healthy()?;
+        let guard = self.read_filtered(opts.filter.as_ref())?;
         let slots = guard.candidate_slots(opts)?;
         let tombstones = &guard.tombstones;
         let ids = &guard.slot_to_id;
@@ -1681,7 +1700,7 @@ impl VerifiedStore {
             return bad("search_hybrid does not support score_threshold or dedup_by_doc_id");
         }
         let policy = opts.tie_policy()?;
-        let guard = self.read_healthy()?;
+        let guard = self.read_filtered(opts.filter.as_ref())?;
         if guard.metric != Metric::Cosine {
             return bad("search_hybrid needs a cosine store");
         }
@@ -1784,7 +1803,7 @@ impl VerifiedStore {
     /// Single-query certified exact Top-k search (`f64`).
     pub fn search_f64(&self, query: &[f64], opts: &SearchOptions) -> Result<StoreSearchResult> {
         opts.tie_policy()?;
-        let guard = self.read_healthy()?;
+        let guard = self.read_filtered(opts.filter.as_ref())?;
         let Some(dim) = guard.dim else {
             validate_finite_f64(query)?;
             let res = StoreSearchResult {
@@ -1814,7 +1833,7 @@ impl VerifiedStore {
         opts: &SearchOptions,
     ) -> Result<Vec<StoreSearchResult>> {
         opts.tie_policy()?;
-        let guard = self.read_healthy()?;
+        let guard = self.read_filtered(opts.filter.as_ref())?;
         let Some(dim) = guard.dim else {
             for q in queries {
                 validate_finite_f32(q)?;
@@ -1868,7 +1887,7 @@ impl VerifiedStore {
                     .to_string(),
             ));
         }
-        let guard = self.read_healthy()?;
+        let guard = self.read_filtered(opts.filter.as_ref())?;
         let Some(dim) = guard.dim else {
             validate_finite_f32(query)?;
             let res = StoreSearchResult {

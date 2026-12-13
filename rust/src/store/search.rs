@@ -110,6 +110,25 @@ pub(super) fn dedup_ranked_by_doc_id(hits: Vec<RankedHit>) -> Vec<RankedHit> {
 }
 
 impl StoreInner {
+    /// Create and fill the payload index `field` of `kind` over every live slot.
+    pub(super) fn build_payload_index(&mut self, field: &str, kind: FieldIndexType) -> Result<()> {
+        self.meta_index.create_empty_field(field.to_string(), kind);
+        for slot in self.meta_index.live_slots_vec() {
+            let meta = &mut self.meta_index;
+            self.payloads
+                .with_value(slot, |p| meta.index_slot_for_field(field, slot, p))?;
+        }
+        Ok(())
+    }
+
+    /// Index every key `expr` uses that has no payload index ([`MetadataIndex::missing_indexes`]).
+    pub(super) fn build_missing_indexes(&mut self, expr: &FilterExpr) -> Result<()> {
+        for (field, kind) in self.meta_index.missing_indexes(expr) {
+            self.build_payload_index(&field, kind)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn eval_filter_bitmap(
         &self,
         expr: &FilterExpr,

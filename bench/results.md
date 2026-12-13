@@ -182,8 +182,8 @@ All opens below are fresh-process opens with a warm page cache.
 
 These rows measure each framework's default adapter, not the underlying engine.
 
-- **LangChain, 10k:** ultrafine filters at 0.29 ms (1%) and 0.66 ms (20%) with ExSet 1.0. The FAISS adapter's default `fetch_k=20` post-filter returns 0.2–3.9 of 10 hits. Chroma takes 8–11 ms. Qdrant "local mode" is the pure-Python client simulator, not the Qdrant engine, and takes 64 ms. MMR (k=10, fetch 50) takes 0.31 ms against FAISS 2.2 ms.
-- **LangChain, 50k:** filtered queries take 3.4–3.7 ms. Here the adapter's payload handling, not the scan, sets the cost, which is open work.
+- **LangChain, 10k:** ultrafine filters at 0.057 ms (1%) and 0.159 ms (20%) with ExSet 1.0. The FAISS adapter's default `fetch_k=20` post-filter returns 0.2–3.9 of 10 hits. Chroma takes 8–11 ms. Qdrant "local mode" is the pure-Python client simulator, not the Qdrant engine, and takes 64 ms. MMR (k=10, fetch 50) takes 0.31 ms against FAISS 2.2 ms.
+- **LangChain, 50k:** ultrafine filters at 0.089 ms (1%) and 0.557 ms (20%) with ExSet 1.0, against FAISS 3.0 ms (ExSet 0) and Chroma 11.8–20.5 ms. The bench filters on keys with no payload index. The first filter on such a key builds its index, so later queries read bitmaps instead of evaluating 50k JSON payloads (3.4–3.7 ms before).
 - **LlamaIndex, scifact / nfcorpus:** p50 is 0.137 / 0.124 ms vs FAISS 0.171 / 0.141 ms. nDCG@10 is equal. All 14 filter operators agree with SimpleVectorStore. `ANY` agrees on 96% of queries, the rest differing in list-membership semantics. Filtered queries are 16–91× faster than SimpleVectorStore's Python filter.
 - **Rig:** at 50k, ultrafine takes 0.285 ms vs brute force 14.4 ms, both with ExSet 1.0. The LSH store reaches ExSet 0.52–0.58 at 0.45 ms. Vector RAM is 22 MB vs 154 MB.
 - **Mem0 temporal filters (p50):** at 10k, ultrafine takes 0.30 ms vs Qdrant 2.87 ms and Chroma 12.3 ms. At 50k it takes 1.59 ms vs 18.4 ms and 61.8 ms. All have ExSet 1.0.
