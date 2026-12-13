@@ -29,6 +29,8 @@ struct Data {
     tcodes: Mmap,
     tmeta: Mmap,
     vlev: usize,
+    pf_dist: usize,
+    pf_levels: usize,
 }
 
 struct QPrep {
@@ -94,8 +96,8 @@ struct Stats {
 
 #[inline(always)]
 fn rad(qp: &QPrep, l: usize, errpre: f32, suf: f32) -> f32 {
-    let dpre = (1.0 - suf * suf).max(0.0).sqrt();
-    qp.qh[l] * errpre + qp.qr[l] * dpre + qp.qs[l] * suf + EPS
+    // |d_<e| <= |d| = 1: drops a sqrt; qr (query rounding residual) is small, so little tightness is lost
+    qp.qh[l] * errpre + qp.qs[l] * suf + (qp.qr[l] + EPS)
 }
 
 struct TopK {
@@ -165,6 +167,79 @@ unsafe fn tile_l0(c: *const i8, quads: &[i32]) -> [[i32; T]; 2] {
     }
 }
 
+/// One level of one 16-doc tile, fused: SDOT, f32 estimate, radius, alive mask. Returns any-alive.
+#[target_feature(enable = "dotprod")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn tile_level(
+    c: *const i8,
+    quads: &[i32],
+    m: *const f32,
+    k: &[f32; 8],
+    tau: f32,
+    est: &mut [float32x4_t; 4],
+    rad: &mut [float32x4_t; 4],
+    alive: &mut [uint32x4_t; 4],
+) -> bool {
+    unsafe {
+        let mut acc = [[vdupq_n_s32(0); 4]; 2];
+        for b in 0..2 {
+            for g in 0..8 {
+                let qv = vreinterpretq_s8_s32(vdupq_n_s32(*quads.get_unchecked(b * 8 + g)));
+                let p = c.add((b * 8 + g) * 64);
+                for s in 0..4 {
+                    acc[b][s] = vdotq_s32(acc[b][s], vld1q_s8(p.add(s * 16)), qv);
+                }
+            }
+        }
+        // k = [a0, b0, b0*c0, a1, b1, b1*c1, qh, qs]; k-th entry of rad constant passed in rad0 below
+        let tv = vdupq_n_f32(tau);
+        let mut any = vdupq_n_u32(0);
+        for s in 0..4 {
+            let lo0 = vld1q_f32(m.add(s * 4));
+            let lo1 = vld1q_f32(m.add(T + s * 4));
+            let st0 = vld1q_f32(m.add(2 * T + s * 4));
+            let st1 = vld1q_f32(m.add(3 * T + s * 4));
+            let ep = vld1q_f32(m.add(4 * T + s * 4));
+            let sf = vld1q_f32(m.add(5 * T + s * 4));
+            let r0 = vfmaq_n_f32(vdupq_n_f32(k[2]), vcvtq_f32_s32(acc[0][s]), k[1]);
+            let r1 = vfmaq_n_f32(vdupq_n_f32(k[5]), vcvtq_f32_s32(acc[1][s]), k[4]);
+            let mut e = vfmaq_n_f32(est[s], lo0, k[0]);
+            e = vfmaq_f32(e, st0, r0);
+            e = vfmaq_n_f32(e, lo1, k[3]);
+            e = vfmaq_f32(e, st1, r1);
+            est[s] = e;
+            let r = vfmaq_n_f32(vfmaq_n_f32(rad[s], ep, k[6]), sf, k[7]);
+            rad[s] = r;
+            alive[s] = vandq_u32(alive[s], vcgeq_f32(vaddq_f32(e, r), tv));
+            any = vorrq_u32(any, alive[s]);
+        }
+        vmaxvq_u32(any) != 0
+    }
+}
+
+/// Rescoring dot: 8 NEON f32 accumulators (each sums d/32 products), combined in f64.
+fn dot_f32(a: &[f32], b: &[f32]) -> f64 {
+    unsafe {
+        let mut acc = [vdupq_n_f32(0.0); 8];
+        let (pa, pb) = (a.as_ptr(), b.as_ptr());
+        for i in (0..a.len()).step_by(32) {
+            for j in 0..8 {
+                acc[j] = vfmaq_f32(acc[j], vld1q_f32(pa.add(i + 4 * j)), vld1q_f32(pb.add(i + 4 * j)));
+            }
+        }
+        let mut s = 0f64;
+        for v in acc {
+            s += vgetq_lane_f32(v, 0) as f64 + vgetq_lane_f32(v, 1) as f64 + vgetq_lane_f32(v, 2) as f64 + vgetq_lane_f32(v, 3) as f64;
+        }
+        s
+    }
+}
+
+#[inline(always)]
+fn prefetch(p: *const u8) {
+    unsafe { std::arch::asm!("prfm pldl2keep, [{x}]", x = in(reg) p, options(nostack, readonly, preserves_flags)) };
+}
+
 fn search(dt: &Data, q: &[f32], st: &mut Stats) -> Vec<u32> {
     let (n, d, nl) = (dt.n, dt.d, dt.nl);
     let qp = prep(q, nl);
@@ -178,30 +253,61 @@ fn search(dt: &Data, q: &[f32], st: &mut Stats) -> Vec<u32> {
     let vl = dt.vlev;
     for t in 0..nt {
         let take = (n - t * T).min(T);
-        let mut est = [0f32; T];
-        let mut r = [0f32; T];
-        let mut alive = [true; T];
-        for j in take..T {
-            alive[j] = false;
-        }
-        for l in 0..vl {
-            let tau = top.tau();
-            let raw = unsafe { tile_l0(tc.as_ptr().add((l * nt + t) * 1024), &qp.quads[l * 16..l * 16 + 16]) };
-            let m = &tm[(l * nt + t) * 6 * T..(l * nt + t + 1) * 6 * T];
-            let b0 = 2 * l;
-            let mut any = false;
-            for j in 0..T {
-                est[j] += m[j] * qp.a[b0] + m[2 * T + j] * qp.b[b0] * (raw[0][j] as f32 + qp.c[b0])
-                    + m[T + j] * qp.a[b0 + 1] + m[3 * T + j] * qp.b[b0 + 1] * (raw[1][j] as f32 + qp.c[b0 + 1]);
-                r[j] = rad(&qp, l, m[4 * T + j], m[5 * T + j]);
-                alive[j] &= est[j] + r[j] >= tau;
-                any |= alive[j];
+        let pf = t + dt.pf_dist;
+        if pf < nt {
+            for l in 0..vl.min(dt.pf_levels) {
+                let cp = unsafe { tc.as_ptr().add((l * nt + pf) * 1024) } as *const u8;
+                for o in (0..1024).step_by(128) {
+                    prefetch(unsafe { cp.add(o) });
+                }
+                let mp = unsafe { tm.as_ptr().add((l * nt + pf) * 6 * T) } as *const u8;
+                for o in (0..384).step_by(128) {
+                    prefetch(unsafe { mp.add(o) });
+                }
             }
+        }
+        let mut ev = [unsafe { vdupq_n_f32(0.0) }; 4];
+        let mut rv = [unsafe { vdupq_n_f32(0.0) }; 4];
+        let mut av = [unsafe { vdupq_n_u32(u32::MAX) }; 4];
+        if take < T {
+            let mut lanes = [0u32; T];
+            for j in 0..take {
+                lanes[j] = u32::MAX;
+            }
+            for s in 0..4 {
+                av[s] = unsafe { vld1q_u32(lanes.as_ptr().add(s * 4)) };
+            }
+        }
+        let mut lv = 0;
+        for l in 0..vl {
+            let b0 = 2 * l;
+            let kk = [qp.a[b0], qp.b[b0], qp.b[b0] * qp.c[b0], qp.a[b0 + 1], qp.b[b0 + 1], qp.b[b0 + 1] * qp.c[b0 + 1], qp.qh[l], qp.qs[l]];
+            // radius resets per level: it is recomputed from the level's own norms
+            let r0 = qp.qr[l] + EPS;
+            for s in 0..4 {
+                rv[s] = unsafe { vdupq_n_f32(r0) };
+            }
+            let any = unsafe {
+                tile_level(tc.as_ptr().add((l * nt + t) * 1024), &qp.quads[l * 16..l * 16 + 16], tm.as_ptr().add((l * nt + t) * 6 * T), &kk, top.tau(), &mut ev, &mut rv, &mut av)
+            };
             st.level_reads += T;
+            lv = l;
             if !any {
                 break;
             }
         }
+        let _ = lv;
+        let mut est = [0f32; T];
+        let mut r = [0f32; T];
+        let mut am = [0u32; T];
+        for s in 0..4 {
+            unsafe {
+                vst1q_f32(est.as_mut_ptr().add(s * 4), ev[s]);
+                vst1q_f32(r.as_mut_ptr().add(s * 4), rv[s]);
+                vst1q_u32(am.as_mut_ptr().add(s * 4), av[s]);
+            }
+        }
+        let alive: [bool; T] = std::array::from_fn(|j| am[j] != 0);
         for j in 0..take {
             if !alive[j] {
                 continue;
@@ -242,13 +348,28 @@ fn search(dt: &Data, q: &[f32], st: &mut Stats) -> Vec<u32> {
         }
         st.rescored += 1;
         let row = &rot[doc as usize * d..doc as usize * d + d];
-        let s: f64 = row.iter().zip(q).map(|(a, b)| *a as f64 * *b as f64).sum();
-        scored.push((s, doc));
+        scored.push((dot_f32(row, q), doc));
     }
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
     scored.truncate(K);
     scored.into_iter().map(|x| x.1).collect()
 }
+
+/// Floor: every level of every tile through SDOT, no bounds, no epilogue (bandwidth + SDOT only).
+fn floor_scan(dt: &Data, q: &[f32]) -> i32 {
+    let qp = prep(q, dt.nl);
+    let tc: &[i8] = as_slice(&dt.tcodes);
+    let nt = dt.n.div_ceil(T);
+    let mut sink = vdupq_n_s32_safe();
+    for l in 0..dt.nl {
+        for t in 0..nt {
+            let raw = unsafe { tile_l0(tc.as_ptr().add((l * nt + t) * 1024), &qp.quads[l * 16..l * 16 + 16]) };
+            sink ^= raw[0][t & 15] ^ raw[1][(t + 3) & 15];
+        }
+    }
+    sink
+}
+fn vdupq_n_s32_safe() -> i32 { 0 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -257,12 +378,24 @@ fn main() {
     let info = std::fs::read_to_string(format!("{dir}/info.txt")).unwrap();
     let v: Vec<usize> = info.split_whitespace().map(|s| s.parse().unwrap()).collect();
     let (n, d, nq, nl) = (v[0], v[1], v[2], v[3]);
-    let dt = Data { n, d, nl, rot: map(dir, "rot.bin"), l0c: map(dir, "l0codes.bin"), l0m: map(dir, "l0meta.bin"), codes: map(dir, "codes.bin"), meta: map(dir, "meta.bin"), tcodes: map(dir, "tcodes.bin"), tmeta: map(dir, "tmeta.bin"), vlev: args.get(3).map_or(1, |s| s.parse::<usize>().unwrap().min(nl)) };
+    let dt = Data { n, d, nl, rot: map(dir, "rot.bin"), l0c: map(dir, "l0codes.bin"), l0m: map(dir, "l0meta.bin"), codes: map(dir, "codes.bin"), meta: map(dir, "meta.bin"), tcodes: map(dir, "tcodes.bin"), tmeta: map(dir, "tmeta.bin"), vlev: args.get(3).map_or(1, |s| s.parse::<usize>().unwrap().min(nl)), pf_dist: std::env::var("PF_DIST").map_or(8, |s| s.parse().unwrap()), pf_levels: std::env::var("PF_LEVELS").map_or(4, |s| s.parse().unwrap()) };
     let qm = map(dir, "q.bin");
     let qs: &[f32] = as_slice(&qm);
     let gm = map(dir, "gt.bin");
     let gt: &[u32] = as_slice(&gm);
     let rot: &[f32] = as_slice(&dt.rot);
+    if args.get(4).is_some_and(|a| a == "floor") {
+        let mut xs = Vec::new();
+        let mut sink = 0;
+        for qi in 0..nq.min(50) {
+            let t0 = Instant::now();
+            sink ^= floor_scan(&dt, &qs[qi * d..(qi + 1) * d]);
+            xs.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("floor (all levels, SDOT only, {:.0} MB codes): p50 {:.3} ms sink {sink}", (dt.nl * n) as f64 * 64.0 / 1e6, xs[xs.len() / 2]);
+        return;
+    }
     // warm the page cache / TLB
     let mut st = Stats::default();
     for qi in 0..nq.min(5) {
