@@ -141,6 +141,7 @@ All opens below are fresh-process opens with a warm page cache.
 
 - Sparse search scores every posting of every query term term-at-a-time into one integer accumulator per document. On fiqa that is about 465k postings per query.
 - On fiqa, sparse search ties Qdrant server and is 1.3× slower than Qdrant Edge. On scifact it is the fastest.
+- Under a filter, sparse search scores the allowed documents' stored rows by a merge with the query when that reads less than the posting lists. On fiqa with an integer filter the p50 is 0.029 ms at 0.1%, 0.275 ms at 1% and 0.49–0.70 ms from 5% to 50% (scratch run, not in the JSON).
 - The 0.77% sparse ExSet loss on fiqa comes from rounding the weights to u16. It is exact relative to the stored weights, not to the float weights.
 - nDCG@10 is the same within noise for all engines: about 0.70–0.72 on scifact and 0.40–0.41 on fiqa.
 - ultrafine hybrid is dense search plus sparse search plus `rrf_fuse`, all exact. Qdrant fuses its prefetched lists server-side.

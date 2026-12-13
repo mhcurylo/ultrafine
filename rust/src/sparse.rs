@@ -255,18 +255,20 @@ impl SparseIndex {
         k: usize,
         allowed: impl Fn(usize) -> bool,
     ) -> (Vec<(usize, u64)>, SparseSearchStats) {
-        self.search_by(query, k, allowed, |slot| slot, TiePolicy::Cut)
+        self.search_by(query, k, None, allowed, |slot| slot, TiePolicy::Cut)
     }
 
     /// [`Self::search`] with equal scores ranked by `tie_key(slot)` ascending instead of the slot
     /// (the store passes the record id).
     ///
-    /// `policy` decides what happens to the rest of the `k`-th score's tie class; the
-    /// count left out is `stats.ties_beyond_k`.
+    /// `candidates` (ascending slots), when given, restricts the search to those slots; `allowed`
+    /// must then accept only candidates. `policy` decides what happens to the rest of the
+    /// `k`-th score's tie class; the count left out is `stats.ties_beyond_k`.
     pub fn search_by<K: Ord>(
         &self,
         query: &SparseVector,
         k: usize,
+        candidates: Option<&[usize]>,
         allowed: impl Fn(usize) -> bool,
         tie_key: impl Fn(usize) -> K,
         policy: TiePolicy,
@@ -281,34 +283,76 @@ impl SparseIndex {
             .zip(&query.weights)
             .filter_map(|(d, &q)| self.postings.get(d).map(|p| (q, p)))
             .collect();
-        stats.postings_scored = terms.iter().map(|(_, p)| p.slots.len()).sum();
+        let postings: usize = terms.iter().map(|(_, p)| p.slots.len()).sum();
+        let scored = match candidates {
+            Some(cands) if self.forward_is_cheaper(query, cands, postings) => {
+                stats.postings_scored = cands.iter().map(|&s| self.row_nnz(s)).sum();
+                self.score_forward(query, cands, &allowed)
+            }
+            _ => {
+                stats.postings_scored = postings;
+                self.score_taat(&terms, &allowed)
+            }
+        };
+        let (out, ties_beyond_k) = top_k_with_ties(scored, k, tie_key, policy);
+        stats.ties_beyond_k = ties_beyond_k;
+        (out, stats)
+    }
+
+    /// A merge step over a candidate's row costs about 3 accumulator adds (fiqa: 1.9 vs 0.7 ns).
+    fn forward_is_cheaper(&self, query: &SparseVector, cands: &[usize], postings: usize) -> bool {
+        let rows: usize = cands.iter().map(|&s| self.row_nnz(s)).sum();
+        3 * (rows + cands.len() * query.nnz()) < postings
+    }
+
+    /// `(score, slot)` of every allowed candidate with a positive score, from its stored row.
+    fn score_forward(
+        &self,
+        query: &SparseVector,
+        cands: &[usize],
+        allowed: &impl Fn(usize) -> bool,
+    ) -> Vec<(u64, usize)> {
+        cands
+            .iter()
+            .filter(|&&s| allowed(s))
+            .filter_map(|&s| {
+                let (d, w) = self.row_parts(s);
+                let sc = dot_merge(&query.indices, &query.weights, d, w);
+                (sc > 0).then_some((sc, s))
+            })
+            .collect()
+    }
+
+    /// `(score, slot)` of every allowed slot with a positive score, term-at-a-time.
+    fn score_taat(
+        &self,
+        terms: &[(u16, &Postings)],
+        allowed: &impl Fn(usize) -> bool,
+    ) -> Vec<(u64, usize)> {
         let max_score: u64 = terms
             .iter()
             .map(|&(q, p)| u64::from(q) * u64::from(p.max_w))
             .sum();
         let n = self.n_slots();
-        let scored = if u32::try_from(max_score).is_ok() {
+        if u32::try_from(max_score).is_ok() {
             let mut acc = vec![0u32; n];
-            for &(q, p) in &terms {
+            for &(q, p) in terms {
                 let q = u32::from(q);
                 for (&s, &w) in p.slots.iter().zip(&p.weights) {
                     acc[s as usize] += q * u32::from(w);
                 }
             }
-            positive(&acc, &allowed)
+            positive(&acc, allowed)
         } else {
             let mut acc = vec![0u64; n];
-            for &(q, p) in &terms {
+            for &(q, p) in terms {
                 let q = u64::from(q);
                 for (&s, &w) in p.slots.iter().zip(&p.weights) {
                     acc[s as usize] += q * u64::from(w);
                 }
             }
-            positive(&acc, &allowed)
-        };
-        let (out, ties_beyond_k) = top_k_with_ties(scored, k, tie_key, policy);
-        stats.ties_beyond_k = ties_beyond_k;
-        (out, stats)
+            positive(&acc, allowed)
+        }
     }
 
     /// Persist the rows (`UFS1`): magic, version, `n_slots`, `nnz` (u64 LE), the `n_slots + 1`
@@ -389,6 +433,23 @@ impl SparseIndex {
     }
 }
 
+/// `Σ q_j·w_j` over the terms two sorted sparse vectors share, by a merge.
+fn dot_merge(qi: &[u32], qw: &[u16], di: &[u32], dw: &[u16]) -> u64 {
+    let (mut i, mut j, mut acc) = (0, 0, 0u64);
+    while i < qi.len() && j < di.len() {
+        match qi[i].cmp(&di[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                acc += u64::from(qw[i]) * u64::from(dw[j]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    acc
+}
+
 /// `(score, slot)` of every allowed slot with a positive score.
 fn positive<T: Copy + Into<u64>>(acc: &[T], allowed: &impl Fn(usize) -> bool) -> Vec<(u64, usize)> {
     acc.iter()
@@ -450,7 +511,14 @@ mod tests {
         for &(w, _) in rows {
             ix.push_row(Some(&sv(&[(0, w)])));
         }
-        let (got, st) = ix.search_by(&sv(&[(0, 1)]), k, |_| true, |slot| rows[slot].1, policy);
+        let (got, st) = ix.search_by(
+            &sv(&[(0, 1)]),
+            k,
+            None,
+            |_| true,
+            |slot| rows[slot].1,
+            policy,
+        );
         (
             got.iter()
                 .map(|&(slot, _)| rows[slot].1.to_string())
@@ -575,6 +643,87 @@ mod tests {
         let (got, _) = tie.search(&sv(&[(5, 1)]), 2, |_| true);
         assert_eq!(got, vec![(0, 2), (1, 2)]);
         assert!(tie.search(&sv(&[(5, 1)]), 0, |_| true).0.is_empty());
+    }
+
+    /// The forward (row) and term-at-a-time paths score the same slots identically, so every
+    /// tie policy cuts them the same way.
+    #[test]
+    fn forward_and_taat_agree() {
+        let mut s = 7u64;
+        let mut next = |m: u64| {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 33) % m
+        };
+        let mut ix = SparseIndex::with_empty_rows(0);
+        for slot in 0..2000usize {
+            if slot % 13 == 0 {
+                ix.push_row(None);
+                continue;
+            }
+            let t: Vec<(u32, u16)> = (0..1 + next(20))
+                .map(|_| {
+                    (
+                        next(300) as u32,
+                        1 + next(if slot % 7 == 0 { 65535 } else { 4 }) as u16,
+                    )
+                })
+                .collect::<HashMap<_, _>>()
+                .into_iter()
+                .collect();
+            ix.push_row(Some(&sv(&t)));
+        }
+        let policies = [
+            TiePolicy::Cut,
+            TiePolicy::IncludeAll,
+            TiePolicy::IncludeUpTo(12),
+        ];
+        for qi in 0..80 {
+            let t: Vec<(u32, u16)> = (0..1 + qi % 9)
+                .map(|_| {
+                    (
+                        next(300) as u32,
+                        1 + next(if qi % 4 == 0 { 65535 } else { 3 }) as u16,
+                    )
+                })
+                .collect::<HashMap<_, _>>()
+                .into_iter()
+                .collect();
+            let q = sv(&t);
+            let stride = 1 + next(40) as usize;
+            let cands: Vec<usize> = (0..ix.n_slots())
+                .filter(|s| s % stride == qi % stride)
+                .collect();
+            let dead = |s: usize| s % 11 == 3;
+            let allowed = |s: usize| !dead(s) && cands.binary_search(&s).is_ok();
+            let terms: Vec<(u16, &Postings)> = q
+                .indices()
+                .iter()
+                .zip(q.weights())
+                .filter_map(|(d, &w)| ix.postings.get(d).map(|p| (w, p)))
+                .collect();
+            let mut fwd = ix.score_forward(&q, &cands, &allowed);
+            let mut taat = ix.score_taat(&terms, &allowed);
+            fwd.sort_unstable();
+            taat.sort_unstable();
+            assert_eq!(fwd, taat, "q={qi}");
+            for k in [1usize, 5, 10] {
+                for &p in &policies {
+                    let key = |slot: usize| (slot * 31) % 97;
+                    assert_eq!(
+                        top_k_with_ties(fwd.clone(), k, key, p),
+                        top_k_with_ties(taat.clone(), k, key, p),
+                        "q={qi} k={k}"
+                    );
+                    assert_eq!(
+                        ix.search_by(&q, k, Some(&cands), allowed, key, p).0,
+                        top_k_with_ties(taat.clone(), k, key, p).0,
+                        "q={qi} k={k}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

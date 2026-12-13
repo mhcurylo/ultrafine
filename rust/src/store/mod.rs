@@ -1598,6 +1598,7 @@ impl VerifiedStore {
         let (top, stats) = guard.sparse.search_by(
             query,
             opts.k,
+            slots.as_deref(),
             |slot| {
                 !tombstones[slot]
                     && slots
