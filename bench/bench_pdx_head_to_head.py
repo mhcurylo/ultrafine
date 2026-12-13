@@ -196,11 +196,11 @@ def run_suite(
         rss_uf = uf_ram
         for par, thr_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
             for ordered in (True,):
-                _ = uf.search(Q[0], k=k, parallel=par)
+                _ = uf.search(Q[0], k=k, threads=None if par else 1)
                 lats, preds, rds = [], [], []
                 for qi in range(n_q):
                     t0 = time.perf_counter()
-                    ids_u, _, cert = uf.search(Q[qi], k=k, parallel=par)
+                    ids_u, _, cert = uf.search(Q[qi], k=k, threads=None if par else 1)
                     lats.append((time.perf_counter() - t0) * 1000.0)
                     preds.append([int(x) for x in ids_u.tolist()])
                     rds.append(cert.exact_reads_performed)
@@ -240,11 +240,11 @@ def run_suite(
         rss_uf = max(0.0, rss_mb() - rss_before)
         for par, thr_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
             for ordered in (True,):
-                _ = st.search(Q[0], k=k, parallel=par)
+                _ = st.search(Q[0], k=k, threads=None if par else 1)
                 lats, preds, rds = [], [], []
                 for qi in range(n_q):
                     t0 = time.perf_counter()
-                    hits, cert = st.search(Q[qi], k=k, parallel=par)
+                    hits, cert = st.search(Q[qi], k=k, threads=None if par else 1)
                     lats.append((time.perf_counter() - t0) * 1000.0)
                     preds.append([int(h["id"]) for h in hits])
                     rds.append(cert.exact_reads_performed)

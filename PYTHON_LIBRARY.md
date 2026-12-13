@@ -89,6 +89,13 @@ with VerifiedStore.open_or_create(
     store.snapshot("./db_backup")
 ```
 
+**Threads.** A store's `threads=` (on every constructor) is its budget: `None` (default) uses
+rayon's global pool, `1` runs every scan on the calling thread and never starts a thread
+(safe to `fork()`), `n > 1` starts one pool of `n` threads for that store, once. `threads=` on
+`search` / `search_batch` / `search_hybrid` / `search_mmr` caps one query's share (`1`:
+inline, e.g. one query per worker thread). Results are bit-identical for every combination.
+The GIL is released during every search.
+
 ### Low-Level NumPy API (`VerifiedIndex`)
 ```python
 from ultrafine_vec import VerifiedIndex
@@ -97,7 +104,8 @@ from ultrafine_vec import VerifiedIndex
 index = VerifiedIndex.from_numpy(embeddings, mmap_path="/path/to/corpus_exact.bin")
 
 # Exact ranked Top-10 with exact INT16-ref scores (ties by id / slot asc)
-indices, scores, cert = index.search(query_vec, k=10, parallel=True)
+# threads=None uses rayon's global pool; threads=1 runs on the calling thread
+indices, scores, cert = index.search(query_vec, k=10, threads=None)
 
 # Metadata-filtered certified exact search (by ID list or boolean mask)
 allowed = np.array([0, 42, 107, 999], dtype=np.int64)

@@ -23,12 +23,12 @@ import numpy as np
 from bench_pass_split import open_index
 idx, Q = open_index({name!r})
 Q = np.ascontiguousarray(Q[:100])
-idx.search_batch(Q, k=10, parallel=True)  # warm
+idx.search_batch(Q, k=10, threads=None)  # warm
 best = 0.0
 for _ in range(5):
     t0 = time.perf_counter(); r = 0
     while time.perf_counter() - t0 < 1.0:
-        idx.search_batch(Q, k=10, parallel=True); r += 1
+        idx.search_batch(Q, k=10, threads=None); r += 1
     best = max(best, r * len(Q) / (time.perf_counter() - t0))
 print(json.dumps({{"desc": desc, "qps": best}}))
 """

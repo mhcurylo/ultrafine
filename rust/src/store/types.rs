@@ -130,7 +130,11 @@ pub struct SearchOptions {
     pub score_threshold: Option<f64>,
     pub threshold_on_raw: bool,
     pub dedup_by_doc_id: bool,
-    pub parallel: bool,
+    /// Cap on the threads this query's scan may use, clamped to the store's [`ThreadBudget`]:
+    /// `None` uses the whole budget, `Some(1)` runs inline on the calling thread.
+    ///
+    /// [`ThreadBudget`]: crate::ThreadBudget
+    pub threads: crate::Threads,
     /// Also return the rest of the `k`-th exact key's tie class.
     pub with_ties: bool,
     /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
@@ -168,7 +172,7 @@ impl Default for SearchOptions {
             score_threshold: None,
             threshold_on_raw: false,
             dedup_by_doc_id: false,
-            parallel: true,
+            threads: None,
             with_ties: false,
             max_results: None,
         }

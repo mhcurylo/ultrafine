@@ -10,6 +10,16 @@ use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, TiePolicy, UltrafineError, UpsertRecord, VerifiedStore,
 };
+use ultrafine_vec::{Threads, INLINE};
+
+/// `parallel` as a thread cap: the whole pool, or inline.
+fn threads(parallel: bool) -> Threads {
+    if parallel {
+        None
+    } else {
+        INLINE
+    }
+}
 
 const DIM: usize = 24;
 const N: usize = 160;
@@ -176,7 +186,7 @@ fn opts(k: usize, policy: TiePolicy, parallel: bool, filter: Option<FilterExpr>)
     SearchOptions {
         k,
         filter,
-        parallel,
+        threads: threads(parallel),
         with_ties,
         max_results,
         ..SearchOptions::default()

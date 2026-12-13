@@ -224,9 +224,10 @@ impl StoreInner {
         q_padded: &[i16],
         n_q: u64,
         opts: &SearchOptions,
+        threads: Threads,
     ) -> Result<StoreSearchResult> {
         let slots = self.candidate_slots(opts)?;
-        self.search_padded_in(q_padded, n_q, opts, slots.as_deref(), None)
+        self.search_padded_in(q_padded, n_q, opts, threads, slots.as_deref(), None)
     }
 
     /// `dedup_by_doc_id` / `score_threshold`: hits are dropped after the engine fetch.
@@ -265,6 +266,7 @@ impl StoreInner {
         q_padded: &[i16],
         n_q: u64,
         opts: &SearchOptions,
+        threads: Threads,
         slots: Option<&[usize]>,
         mut first: Option<(Vec<RankedHit>, SearchCertificate)>,
     ) -> Result<StoreSearchResult> {
@@ -293,7 +295,7 @@ impl StoreInner {
                     n_q,
                     slots,
                     target_fetch,
-                    opts.parallel,
+                    threads,
                     fetch_policy,
                 )
             });
@@ -377,6 +379,7 @@ impl StoreInner {
         queries: &[Vec<i16>],
         q_norms: &[u64],
         opts: &SearchOptions,
+        threads: Threads,
     ) -> Result<Vec<StoreSearchResult>> {
         debug_assert_eq!(queries.len(), q_norms.len());
         let index = self
@@ -388,57 +391,41 @@ impl StoreInner {
         let slots = slots.as_deref();
         let total_candidates = slots.map_or(index.len(), <[usize]>::len);
         let tie = ById::new(&self.slot_to_id, fetch_policy);
-        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> = if queries.len() > 1
-            && total_candidates > 0
-            && opts.k > 0
-        {
-            let fetch = Self::initial_fetch(opts, total_candidates);
-            let results = if self.metric == Metric::Cosine {
-                index.search_batch_padded_i16_unchecked(queries, slots, fetch, opts.parallel, &tie)
-            } else if self.metric == Metric::L2 {
-                let spec = self.int_spec::<true>();
-                index.search_batch_mapped(
-                    queries,
-                    q_norms,
-                    slots,
-                    fetch,
-                    opts.parallel,
-                    &spec,
-                    &tie,
-                )
-            } else {
-                let spec = self.int_spec::<false>();
-                index.search_batch_mapped(
-                    queries,
-                    q_norms,
-                    slots,
-                    fetch,
-                    opts.parallel,
-                    &spec,
-                    &tie,
-                )
-            };
-            results
-                .into_iter()
-                .zip(queries.iter().zip(q_norms))
-                .map(|(res, (q, &n_q))| {
-                    Some(if self.metric == Metric::Cosine {
-                        self.cosine_hits(n_q, res)
-                    } else {
-                        self.metric_hits(q, n_q, res)
+        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> =
+            if queries.len() > 1 && total_candidates > 0 && opts.k > 0 {
+                let fetch = Self::initial_fetch(opts, total_candidates);
+                let results = if self.metric == Metric::Cosine {
+                    index.search_batch_padded_i16_unchecked(queries, slots, fetch, threads, &tie)
+                } else if self.metric == Metric::L2 {
+                    let spec = self.int_spec::<true>();
+                    index.search_batch_mapped(queries, q_norms, slots, fetch, threads, &spec, &tie)
+                } else {
+                    let spec = self.int_spec::<false>();
+                    index.search_batch_mapped(queries, q_norms, slots, fetch, threads, &spec, &tie)
+                };
+                results
+                    .into_iter()
+                    .zip(queries.iter().zip(q_norms))
+                    .map(|(res, (q, &n_q))| {
+                        Some(if self.metric == Metric::Cosine {
+                            self.cosine_hits(n_q, res)
+                        } else {
+                            self.metric_hits(q, n_q, res)
+                        })
                     })
-                })
-                .collect()
-        } else {
-            std::iter::repeat_with(|| None)
-                .take(queries.len())
-                .collect()
-        };
+                    .collect()
+            } else {
+                std::iter::repeat_with(|| None)
+                    .take(queries.len())
+                    .collect()
+            };
         queries
             .iter()
             .zip(q_norms)
             .zip(firsts.iter_mut())
-            .map(|((q, &n_q), first)| self.search_padded_in(q, n_q, opts, slots, first.take()))
+            .map(|((q, &n_q), first)| {
+                self.search_padded_in(q, n_q, opts, threads, slots, first.take())
+            })
             .collect()
     }
 
@@ -450,20 +437,20 @@ impl StoreInner {
         n_q: u64,
         slots: Option<&[usize]>,
         k: usize,
-        parallel: bool,
+        threads: Threads,
         policy: TiePolicy,
     ) -> (Vec<RankedHit>, SearchCertificate) {
         let tie = ById::new(&self.slot_to_id, policy);
         if self.metric == Metric::Cosine {
-            let res = index.search_padded_i16_unchecked(q_padded, slots, k, parallel, &tie);
+            let res = index.search_padded_i16_unchecked(q_padded, slots, k, threads, &tie);
             return self.cosine_hits(n_q, res);
         }
         let res = if self.metric == Metric::L2 {
             let spec = self.int_spec::<true>();
-            index.search_padded_mapped(q_padded, n_q, slots, k, parallel, &spec, &tie)
+            index.search_padded_mapped(q_padded, n_q, slots, k, threads, &spec, &tie)
         } else {
             let spec = self.int_spec::<false>();
-            index.search_padded_mapped(q_padded, n_q, slots, k, parallel, &spec, &tie)
+            index.search_padded_mapped(q_padded, n_q, slots, k, threads, &spec, &tie)
         };
         self.metric_hits(q_padded, n_q, res)
     }

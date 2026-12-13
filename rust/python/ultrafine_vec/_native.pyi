@@ -259,21 +259,21 @@ class VerifiedIndex:
         self,
         query: NDArray[np.float32],
         k: int = 10,
-        parallel: bool = True,
+        threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
         """Certified 100%-exact Top-k search for a single float32 query vector `(dim,)`."""
     def search_timed(
         self,
         query: NDArray[np.float32],
         k: int = 10,
-        parallel: bool = True,
+        threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate, dict[str, int]]:
         """`search` plus wall time per pass in ns: prepare / scan / refine / exact / total."""
     def search_batch(
         self,
         queries: NDArray[np.float32],
         k: int = 10,
-        parallel: bool = True,
+        threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
         """Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`.
 
@@ -284,7 +284,7 @@ class VerifiedIndex:
         queries: NDArray[np.float32],
         allowed_ids: NDArray[np.int64],
         k: int = 10,
-        parallel: bool = True,
+        threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
         """Batched `search_filtered` over `(Q, dim)` queries sharing one `allowed_ids`.
 
@@ -296,7 +296,7 @@ class VerifiedIndex:
         query: NDArray[np.float32],
         allowed_ids: NDArray[np.int64],
         k: int = 10,
-        parallel: bool = True,
+        threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
         """Certified 100%-exact Top-k search restricted to `allowed_ids` (1D int64 array).
 
@@ -309,7 +309,7 @@ class VerifiedIndex:
         query: NDArray[np.float32],
         mask: NDArray[np.bool_],
         k: int = 10,
-        parallel: bool = True,
+        threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
         """Certified 100%-exact Top-k search restricted to a 1D boolean mask of length `len(index)`."""
     def exact_brute_force(
@@ -321,6 +321,12 @@ class VerifiedIndex:
 
 class VerifiedStore:
     """Mutable, optionally persistent vector store with payloads, filters and a WAL.
+
+    ``threads`` (constructors) is the store's thread budget: ``None`` uses rayon's global
+    pool, ``1`` runs every scan on the calling thread and never starts a thread (fork-safe),
+    ``n > 1`` starts one pool of ``n`` threads for this store (not fork-safe). ``threads`` on a
+    search caps that query's share of the budget (``1``: inline). ``0`` raises
+    ``UltrafineValueError``.
 
     Raises:
         StoreLockedError: (constructor / ``load``) another writer holds the directory.
@@ -344,6 +350,7 @@ class VerifiedStore:
         wal_max_ops: int = ...,
         auto_compact_tombstone_ratio: float | None = None,
         sparse_scale: int | None = None,
+        threads: int | None = None,
     ) -> None: ...
     @staticmethod
     def load(
@@ -357,16 +364,23 @@ class VerifiedStore:
         wal_max_ops: int = ...,
         auto_compact_tombstone_ratio: float | None = None,
         sparse_scale: int | None = None,
+        threads: int | None = None,
     ) -> VerifiedStore:
         """Load a persisted store from `dir_path`, replaying its WAL."""
     @staticmethod
     def in_memory(
-        dim: int | None = None, metric: str = "cosine", name: str = "memory"
+        dim: int | None = None,
+        metric: str = "cosine",
+        name: str = "memory",
+        threads: int | None = None,
     ) -> VerifiedStore:
         """A purely in-memory store (no directory, no WAL); ``dim=None`` infers it on first upsert."""
     @staticmethod
     def open_readonly(
-        dir_path: str, mmap: bool = True, at_seq: int | None = None
+        dir_path: str,
+        mmap: bool = True,
+        at_seq: int | None = None,
+        threads: int | None = None,
     ) -> VerifiedStore:
         """Open a persisted store read-only under a shared lock.
 
@@ -394,6 +408,7 @@ class VerifiedStore:
         wal_max_ops: int = ...,
         auto_compact_tombstone_ratio: float | None = None,
         sparse_scale: int | None = None,
+        threads: int | None = None,
     ) -> VerifiedStore:
         """Open the store at `dir_path` if it exists, otherwise create it."""
     def upsert(
@@ -460,7 +475,7 @@ class VerifiedStore:
         score_threshold: float | None = None,
         threshold_on_raw: bool = False,
         dedup_by_doc_id: bool = False,
-        parallel: bool = True,
+        threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
     ) -> tuple[list[SearchHit], SearchCertificate]:
@@ -476,7 +491,7 @@ class VerifiedStore:
         k: int = 10,
         filter_json: str | None = None,
         score_threshold: float | None = None,
-        parallel: bool = True,
+        threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
     ) -> list[tuple[list[SearchHit], SearchCertificate]]:
@@ -494,7 +509,7 @@ class VerifiedStore:
         filter_json: str | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
-        parallel: bool = True,
+        threads: int | None = None,
     ) -> tuple[list[SearchHit], SearchCertificate]:
         """Maximal-marginal-relevance search over the `fetch_k` nearest candidates."""
     def clear(self) -> None:
@@ -548,7 +563,7 @@ class VerifiedStore:
         filter_json: str | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
-        parallel: bool = True,
+        threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
     ) -> tuple[list[HybridHit], SearchCertificate, int]:

@@ -61,7 +61,7 @@ class UltrafineRetriever(BaseRetriever):
 
     store: Any
     k: int = 4
-    parallel: bool = True
+    threads: int | None = None
     filter_fn: Callable[[dict[str, Any]], bool] | None = None
 
     def _get_relevant_documents(
@@ -77,7 +77,7 @@ class UltrafineRetriever(BaseRetriever):
         docs, cert = self.store.retrieve(
             query,
             k=eff_k,
-            parallel=self.parallel,
+            threads=self.threads,
             filter_fn=eff_filter,
         )
         return [
@@ -242,7 +242,6 @@ class UltrafineVectorStore(VectorStore):
             allowed_ids=allowed_ids,
             score_threshold=kwargs.get("score_threshold"),
             threshold_on_raw=True,
-            parallel=True,
         )
         return [(_record_to_document(h), float(h["raw_score"])) for h in hits]
 
@@ -307,7 +306,6 @@ class UltrafineVectorStore(VectorStore):
             lambda_mult=lambda_mult,
             filter_json=filter_json,
             allowed_ids=allowed_ids,
-            parallel=True,
         )
         return [_record_to_document(h) for h in hits]
 

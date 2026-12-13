@@ -11,6 +11,16 @@ use tempfile::TempDir;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, SparseVector, StoreSearchResult, UpsertRecord, VerifiedStore,
 };
+use ultrafine_vec::{Threads, INLINE};
+
+/// `parallel` as a thread cap: the whole pool, or inline.
+fn threads(parallel: bool) -> Threads {
+    if parallel {
+        None
+    } else {
+        INLINE
+    }
+}
 
 const DIM: usize = 8;
 const N_FILL: usize = 300;
@@ -118,7 +128,7 @@ fn ids(r: &StoreSearchResult) -> Vec<&str> {
 fn opts(k: usize, parallel: bool, filter: Option<FilterExpr>) -> SearchOptions {
     SearchOptions {
         k,
-        parallel,
+        threads: threads(parallel),
         filter,
         ..SearchOptions::default()
     }

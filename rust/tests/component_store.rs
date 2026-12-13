@@ -1,6 +1,7 @@
 //! Component tests for `VerifiedStore` and `StoreManager` (`F3`–`F9`).
 
 use std::sync::Arc;
+use ultrafine_vec::INLINE;
 
 use serde_json::json;
 use tempfile::TempDir;
@@ -676,7 +677,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
                 &q,
                 &SearchOptions {
                     k: 5,
-                    parallel: true,
+                    threads: None,
                     ..Default::default()
                 },
             )
@@ -686,7 +687,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
                 &q,
                 &SearchOptions {
                     k: 5,
-                    parallel: false,
+                    threads: INLINE,
                     ..Default::default()
                 },
             )
@@ -800,7 +801,7 @@ fn store_search_batch_matches_single_query_search() {
             SearchOptions {
                 k: 20,
                 score_threshold: Some(0.1),
-                parallel: true,
+                threads: None,
                 ..Default::default()
             },
             SearchOptions {

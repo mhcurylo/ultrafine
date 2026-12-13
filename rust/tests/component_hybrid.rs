@@ -3,12 +3,22 @@
 //! TTL, deletes, overwrites, compaction, tie policies and extreme weights.
 
 use std::sync::Arc;
+use ultrafine_vec::{Threads, INLINE};
 
 use serde_json::{json, Value};
 use ultrafine_vec::{
     FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, UltrafineError, UpsertRecord,
     VerifiedStore, S_REF,
 };
+
+/// `parallel` as a thread cap: the whole pool, or inline.
+fn threads(parallel: bool) -> Threads {
+    if parallel {
+        None
+    } else {
+        INLINE
+    }
+}
 
 const DIM: usize = 8;
 
@@ -164,7 +174,7 @@ fn check_all(store: &VerifiedStore, rng: &mut Lcg, label: &str) {
                         let opts = SearchOptions {
                             k,
                             with_ties,
-                            parallel,
+                            threads: threads(parallel),
                             ..SearchOptions::default()
                         };
                         let (want, beyond) = cut(&all, k, with_ties);

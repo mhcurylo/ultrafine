@@ -18,6 +18,16 @@ use ultrafine_vec::simd::{
     SUBTILE_BLOCK_BYTES, TILE_BLOCK_BYTES, TILE_DOCS,
 };
 use ultrafine_vec::{Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Threads, INLINE};
+
+/// `parallel` as a thread cap: the whole pool, or inline.
+fn threads(parallel: bool) -> Threads {
+    if parallel {
+        None
+    } else {
+        INLINE
+    }
+}
 
 fn extreme_i16_strategy() -> impl Strategy<Value = i16> {
     prop_oneof![
@@ -186,7 +196,7 @@ proptest! {
         let idx = VerifiedIndex::from_i16_in_memory(dim, docs.clone()).unwrap();
 
         let gt_all = idx.exact_brute_force_i16(&q, k).unwrap();
-        let res_all = idx.search_i16(&q, k, parallel).unwrap();
+        let res_all = idx.search_i16(&q, k, threads(parallel)).unwrap();
         let eff_k = k.min(n_docs);
         prop_assert_eq!(res_all.indices.len(), eff_k);
         prop_assert_eq!(
@@ -230,7 +240,7 @@ proptest! {
             .exact_brute_force_filtered_i16(&q, &allowed_ids, k)
             .unwrap();
         let res_filt = idx
-            .search_filtered_i16(&q, &allowed_ids, k, parallel)
+            .search_filtered_i16(&q, &allowed_ids, k, threads(parallel))
             .unwrap();
         let eff_kf = k.min(allowed_ids.len());
         prop_assert_eq!(res_filt.indices.len(), eff_kf);
@@ -288,7 +298,7 @@ proptest! {
                 &q,
                 &SearchOptions {
                     k,
-                    parallel: false,
+                    threads: INLINE,
                     ..Default::default()
                 },
             )
@@ -378,9 +388,9 @@ proptest! {
         prop_assert_eq!(loaded_mmap.is_mmap_backed(), n_docs > 0);
         prop_assert!(!loaded_mem.is_mmap_backed());
 
-        let orig = idx.search_i16(&q, k, false).unwrap();
-        let r_mmap = loaded_mmap.search_i16(&q, k, false).unwrap();
-        let r_mem = loaded_mem.search_i16(&q, k, false).unwrap();
+        let orig = idx.search_i16(&q, k, INLINE).unwrap();
+        let r_mmap = loaded_mmap.search_i16(&q, k, INLINE).unwrap();
+        let r_mem = loaded_mem.search_i16(&q, k, INLINE).unwrap();
 
         prop_assert_eq!(&orig.indices, &r_mmap.indices);
         prop_assert_eq!(&orig.indices, &r_mem.indices);
@@ -392,9 +402,9 @@ proptest! {
         prop_assert_eq!(&orig.cert, &r_mem.cert);
 
         let allowed: Vec<usize> = (0..n_docs).step_by(2).collect();
-        let orig_f = idx.search_filtered_i16(&q, &allowed, k, false).unwrap();
+        let orig_f = idx.search_filtered_i16(&q, &allowed, k, INLINE).unwrap();
         let mmap_f = loaded_mmap
-            .search_filtered_i16(&q, &allowed, k, false)
+            .search_filtered_i16(&q, &allowed, k, INLINE)
             .unwrap();
         prop_assert_eq!(&orig_f.indices, &mmap_f.indices);
         prop_assert_eq!(&orig_f.raw_scores_i64, &mmap_f.raw_scores_i64);
@@ -678,7 +688,7 @@ fn test_stage15_boundary_refinement_exactness() {
 
     for idx in [&idx_mem, &idx_mmap] {
         {
-            let res = idx.search_f32(&q, 10, false).unwrap();
+            let res = idx.search_f32(&q, 10, INLINE).unwrap();
             assert_eq!(
                 res.cert.sure_winners_count
                     + res.cert.boundary_rescore_count
@@ -689,7 +699,7 @@ fn test_stage15_boundary_refinement_exactness() {
             assert_eq!(res.raw_scores_i64, gt_scores);
         }
         let all_ids: Vec<usize> = (0..n_docs).collect();
-        let res_filt = idx.search_filtered_f32(&q, &all_ids, 10, false).unwrap();
+        let res_filt = idx.search_filtered_f32(&q, &all_ids, 10, INLINE).unwrap();
         assert_eq!(res_filt.indices, gt_ids);
         assert_eq!(res_filt.raw_scores_i64, gt_scores);
     }

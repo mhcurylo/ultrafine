@@ -40,6 +40,7 @@ pub mod simd;
 pub mod sparse;
 pub(crate) mod state_hash;
 pub mod store;
+pub mod threads;
 pub(crate) mod threshold;
 pub mod ttl;
 pub mod wal;
@@ -67,5 +68,6 @@ pub use store::{
     StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
     VerifyReport,
 };
+pub use threads::{threads_from, ThreadBudget, Threads, INLINE};
 pub use ttl::{Clock, ManualClock, SystemClock, EXPIRES_AT_KEY};
 pub use wal::{FsyncPolicy, Manifest, StoreConfig};

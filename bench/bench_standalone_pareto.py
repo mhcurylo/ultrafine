@@ -284,13 +284,13 @@ def run_dataset_suite(
 
         for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
             for ordered, tag in [(True, "ord")]:
-                _ = uf_idx.search(Q[0], k=k, parallel=par)
+                _ = uf_idx.search(Q[0], k=k, threads=None if par else 1)
                 lats: list[float] = []
                 preds: list[list[int]] = []
                 reads: list[int] = []
                 for qi in range(n_q):
                     t0 = time.perf_counter()
-                    ids_arr, _, cert = uf_idx.search(Q[qi], k=k, parallel=par)
+                    ids_arr, _, cert = uf_idx.search(Q[qi], k=k, threads=None if par else 1)
                     lats.append((time.perf_counter() - t0) * 1000.0)
                     preds.append(ids_arr.tolist())
                     reads.append(cert.exact_reads_performed)
@@ -321,13 +321,13 @@ def run_dataset_suite(
             store = VerifiedStore.load(str(store_dir), mmap=True)
             st_build = time.perf_counter() - t0
             for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(True, MT_LABEL)]):
-                _ = store.search(Q[0], k=k, parallel=par)
+                _ = store.search(Q[0], k=k, threads=None if par else 1)
                 lats = []
                 preds = []
                 reads = []
                 for qi in range(n_q):
                     t0 = time.perf_counter()
-                    hits, cert = store.search(Q[qi], k=k, parallel=par)
+                    hits, cert = store.search(Q[qi], k=k, threads=None if par else 1)
                     lats.append((time.perf_counter() - t0) * 1000.0)
                     preds.append([int(h["id"]) for h in hits])
                     reads.append(cert.exact_reads_performed)
@@ -369,13 +369,13 @@ def run_dataset_suite(
         uf_l2_ram_mb = n_d * (padded_dim + 4 * n_blocks + 4 + 8) / 1e6
 
         for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
-            _ = store.search(Q[0], k=k, parallel=par)
+            _ = store.search(Q[0], k=k, threads=None if par else 1)
             lats = []
             preds = []
             reads = []
             for qi in range(n_q):
                 t0 = time.perf_counter()
-                hits, cert = store.search(Q[qi], k=k, parallel=par)
+                hits, cert = store.search(Q[qi], k=k, threads=None if par else 1)
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([int(h["id"]) for h in hits])
                 reads.append(cert.exact_reads_performed)

@@ -1,6 +1,6 @@
 """Per-pass timing of today's INT8 engine (roadmap step 9 baseline): where does a query spend
 its time? First-pass in-RAM quantized scan vs stage-1.5 refine vs second-pass exact INT16 reads
-from the mmap, at 1 thread (`parallel=False`) and `--cores` (default 4) with `parallel=True`,
+from the mmap, at 1 thread (`threads=1`) and `--cores` (default 4) with `threads=None`,
 warm and cold.
 
 Indexes are built once into `bench/cache/passsplit/<name>/` and reopened mmap-backed.
@@ -60,7 +60,7 @@ def run(idx: VerifiedIndex, Q: np.ndarray, parallel: bool) -> dict[str, float]:
     rows = []
     reads = []
     for q in Q:
-        _, _, cert, t = idx.search_timed(q, k=10, parallel=parallel)
+        _, _, cert, t = idx.search_timed(q, k=10, threads=None if parallel else 1)
         rows.append([t[p] for p in PASSES])
         reads.append(cert.exact_reads_performed)
     a = np.asarray(rows, dtype=np.float64) / 1e3  # us

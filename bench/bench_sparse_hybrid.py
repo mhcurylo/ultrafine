@@ -155,7 +155,7 @@ def run(ds: str, tmp: Path, q_client) -> list[dict]:
         return [int(h["id"]) for h in hits]
 
     def uf_hybrid(qi, parallel):
-        dh, _ = st.search(Q[qi], k=H, parallel=parallel)
+        dh, _ = st.search(Q[qi], k=H, threads=None if parallel else 1)
         sh, _ = st.search_sparse(qsp[qi][0].tolist(), qsp[qi][1].tolist(), k=H)
         fused = uf.rrf_fuse([[h["id"] for h in dh], [h["id"] for h in sh]], k=RRF_K, limit=K)
         return [int(f["id"]) for f in fused]

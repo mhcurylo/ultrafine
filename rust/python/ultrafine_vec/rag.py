@@ -115,7 +115,7 @@ class UltrafineRAGStore:
         self,
         query: str,
         k: int = 10,
-        parallel: bool = True,
+        threads: int | None = None,
         filter_fn: Callable[[dict[str, Any]], bool] | None = None,
     ) -> tuple[list[RetrievedDocument], SearchCertificate]:
         q_emb = np.ascontiguousarray(self.embed_query(query), dtype=np.float32).reshape(-1)
@@ -127,10 +127,10 @@ class UltrafineRAGStore:
                 dtype=np.int64,
             )
             idxs, scores, cert = self.index.search_filtered(
-                q_emb, allowed_ids, k=k, parallel=parallel
+                q_emb, allowed_ids, k=k, threads=threads
             )
         else:
-            idxs, scores, cert = self.index.search(q_emb, k=k, parallel=parallel)
+            idxs, scores, cert = self.index.search(q_emb, k=k, threads=threads)
         docs = [
             RetrievedDocument(
                 doc_index=int(idx),
@@ -145,7 +145,7 @@ class UltrafineRAGStore:
     def as_langchain_retriever(
         self,
         k: int = 10,
-        parallel: bool = True,
+        threads: int | None = None,
         filter_fn: Callable[[dict[str, Any]], bool] | None = None,
     ) -> Any:
         """Return a real LangChain `BaseRetriever` (`UltrafineRetriever`)."""
@@ -154,6 +154,6 @@ class UltrafineRAGStore:
         return UltrafineRetriever(
             store=self,
             k=k,
-            parallel=parallel,
+            threads=threads,
             filter_fn=filter_fn,
         )

@@ -4,6 +4,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use ultrafine_vec::INLINE;
 
 use ultrafine_vec::engine::{certify_topk_scores, quantize_f32_to_i16, VerifiedIndex};
 use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
@@ -181,7 +182,7 @@ fn differential_rust_vs_lean_filtered_topk_exact_match() {
         let mut q_i16 = vec![0i16; dim];
         quantize_f32_to_i16(&queries[qi * dim..(qi + 1) * dim], &mut q_i16).unwrap();
         let r_empty = idx
-            .search_filtered_i16(&q_i16, &sub_empty, 10, false)
+            .search_filtered_i16(&q_i16, &sub_empty, 10, INLINE)
             .unwrap();
         assert!(r_empty.indices.is_empty());
         assert_eq!(r_empty.cert.total_docs, 0);
@@ -241,7 +242,7 @@ fn differential_rust_vs_lean_filtered_topk_exact_match() {
 
             let mut q_i16 = vec![0i16; dim];
             quantize_f32_to_i16(&queries[qi * dim..(qi + 1) * dim], &mut q_i16).unwrap();
-            let res = idx.search_filtered_i16(&q_i16, subset, k, false).unwrap();
+            let res = idx.search_filtered_i16(&q_i16, subset, k, INLINE).unwrap();
             assert_eq!(res.cert.tau, lean.0);
             assert_eq!(res.cert.sigma, lean.1);
             assert_eq!(res.cert.pruned_count, lean.2);

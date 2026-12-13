@@ -1,6 +1,7 @@
 //! Persistence roundtrip, and hostile/corrupt file matrix.
 
 use std::path::PathBuf;
+use ultrafine_vec::INLINE;
 
 use serde_json::json;
 use tempfile::TempDir;
@@ -66,9 +67,9 @@ fn component_ufv_save_load_roundtrip_and_inplace() {
             loaded_mmap.save(&dir).unwrap();
             let reloaded = VerifiedIndex::load(&dir, true).unwrap();
 
-            let r0 = idx.search_f32(&q, 5, false).unwrap();
+            let r0 = idx.search_f32(&q, 5, INLINE).unwrap();
             for other in [&loaded_mmap, &loaded_mem, &reloaded] {
-                let r1 = other.search_f32(&q, 5, false).unwrap();
+                let r1 = other.search_f32(&q, 5, INLINE).unwrap();
                 assert_eq!(r0.indices, r1.indices);
                 assert_eq!(r0.raw_scores_i64, r1.raw_scores_i64);
             }

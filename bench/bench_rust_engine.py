@@ -71,9 +71,9 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
 
         for ordered in (True,):
             # Warmup
-            _ = idx.search(Q[0], k=k, parallel=False)
+            _ = idx.search(Q[0], k=k, threads=1)
             t0 = time.perf_counter()
-            all_idx, _, certs = idx.search_batch(Q, k=k, parallel=False)
+            all_idx, _, certs = idx.search_batch(Q, k=k, threads=1)
             us_per_q = (time.perf_counter() - t0) * 1e6 / n_q
 
             exact_set_ok = 0
@@ -214,7 +214,7 @@ def bench_scale(
     # Verify 100% exact Top-10 against exact_brute_force on `n_verify_q` queries
     for qi in range(n_verify_q):
         gt_i, _ = idx.exact_brute_force(Q[qi], k=10)
-        pred_i, _, _ = idx.search(Q[qi], k=10, parallel=True)
+        pred_i, _, _ = idx.search(Q[qi], k=10, threads=None)
         assert pred_i.tolist() == gt_i.tolist(), f"Scale N={target_n} exact mismatch on q={qi}!"
     print(f"  [verify] 100% exact ordered Top-10 verified against brute-force on {n_verify_q}/{n_verify_q} queries")
 
@@ -223,9 +223,9 @@ def bench_scale(
         for parallel in (False, True):
             for ordered in (True,):
                 # Warmup
-                _ = idx.search(Q[0], k=k, parallel=parallel)
+                _ = idx.search(Q[0], k=k, threads=None if parallel else 1)
                 t0 = time.perf_counter()
-                _, _, certs = idx.search_batch(Q, k=k, parallel=parallel)
+                _, _, certs = idx.search_batch(Q, k=k, threads=None if parallel else 1)
                 ms_per_q = (time.perf_counter() - t0) * 1000.0 / n_bench_q
                 mean_reads = float(np.mean([c.exact_reads_performed for c in certs]))
                 med_reads = float(np.median([c.exact_reads_performed for c in certs]))

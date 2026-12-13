@@ -5,6 +5,16 @@
 #![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
 use serde_json::json;
 use ultrafine_vec::{FilterExpr, Metric, SearchOptions, UpsertRecord, VerifiedStore, S_REF};
+use ultrafine_vec::{Threads, INLINE};
+
+/// `parallel` as a thread cap: the whole pool, or inline.
+fn threads(parallel: bool) -> Threads {
+    if parallel {
+        None
+    } else {
+        INLINE
+    }
+}
 
 const DIM: usize = 48;
 
@@ -177,7 +187,7 @@ fn integer_metric_batches_equal_single_queries() {
                 let opts = SearchOptions {
                     k: 15,
                     filter: filter.clone(),
-                    parallel,
+                    threads: threads(parallel),
                     ..SearchOptions::default()
                 };
                 let batch = store.search_batch(&queries, &opts).unwrap();

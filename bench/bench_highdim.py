@@ -277,9 +277,9 @@ def bench_dataset(name: str, npz_path: Path, tmp_dir: Path) -> dict[str, Any]:
 
         for par, n_t in [(False, 1), (True, CORES)]:
             for ordered, tag in [(True, "ord")]:
-                _ = uf.search(Q[0], k=k, parallel=par)
+                _ = uf.search(Q[0], k=k, threads=None if par else 1)
                 t0 = time.perf_counter()  # one query per call, like the competitors
-                res = [uf.search(Q[qi], k=k, parallel=par) for qi in range(n_q)]
+                res = [uf.search(Q[qi], k=k, threads=None if par else 1) for qi in range(n_q)]
                 ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
                 all_ids, certs = [r[0] for r in res], [r[2] for r in res]
                 reads_arr = [c.exact_reads_performed for c in certs]

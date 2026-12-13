@@ -37,6 +37,7 @@ use crate::store::{
     CheckStatus, ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions,
     StoreSearchHit, UpsertRecord, UpsertRecordF64, VerifiedStore as RustStore, VerifyReport,
 };
+use crate::threads::{threads_from, ThreadBudget};
 use crate::wal::{FsyncPolicy, StoreConfig, DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 
 /// Enable (default) or disable every fsync / fdatasync barrier, process-wide.

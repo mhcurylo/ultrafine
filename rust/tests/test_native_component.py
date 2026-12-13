@@ -63,7 +63,7 @@ def test_verified_index_scifact_mini_exact_and_props(tmp_path: Path) -> None:
     for qi in range(Q.shape[0]):
         gt_ids, gt_sc = idx_mmap.exact_brute_force(Q[qi], k=10)
         for par in (False, True):
-            ids, sc, cert = idx_mmap.search(Q[qi], k=10, parallel=par)
+            ids, sc, cert = idx_mmap.search(Q[qi], k=10, threads=None if par else 1)
             assert isinstance(cert, SearchCertificate)
             assert cert.total_docs == 64
             assert 0.0 <= cert.pruning_rate <= 1.0
@@ -73,8 +73,8 @@ def test_verified_index_scifact_mini_exact_and_props(tmp_path: Path) -> None:
             np.testing.assert_allclose(sc, gt_sc, atol=1e-6)
 
     for par in (False, True):
-        ids, sc, cert = idx_mmap.search(Q[0], k=10, parallel=par)
-        t_ids, t_sc, t_cert, t = idx_mmap.search_timed(Q[0], k=10, parallel=par)
+        ids, sc, cert = idx_mmap.search(Q[0], k=10, threads=None if par else 1)
+        t_ids, t_sc, t_cert, t = idx_mmap.search_timed(Q[0], k=10, threads=None if par else 1)
         assert t_ids.tolist() == ids.tolist() and t_sc.tolist() == sc.tolist()
         assert t_cert.exact_reads_performed == cert.exact_reads_performed
         assert set(t) == {"prepare_ns", "scan_ns", "refine_ns", "exact_ns", "total_ns"}
@@ -83,7 +83,7 @@ def test_verified_index_scifact_mini_exact_and_props(tmp_path: Path) -> None:
     with pytest.raises(UltrafineValueError):
         idx_mmap.search_timed(Q[0][:10])
 
-    batch_ids, batch_sc, certs = idx_mmap.search_batch(Q, k=5, parallel=True)
+    batch_ids, batch_sc, certs = idx_mmap.search_batch(Q, k=5, threads=None)
     assert batch_ids.shape == (8, 5)
     assert batch_sc.shape == (8, 5)
     assert len(certs) == 8
@@ -886,7 +886,7 @@ def test_search_hybrid_ranks_by_the_weighted_sum() -> None:
     ]
     assert postings == 2 and cert.k == 3
     assert [h["id"] for h in s.search_hybrid(q, [1], [1.0], w_sparse=0, k=1)[0]] == ["a"]
-    assert [h["id"] for h in s.search_hybrid(q, [1], [1.0], allowed_doc_ids=["x"], parallel=False)[0]] == ["a", "c"]
+    assert [h["id"] for h in s.search_hybrid(q, [1], [1.0], allowed_doc_ids=["x"], threads=1)[0]] == ["a", "c"]
     with pytest.raises(UltrafineValueError):
         s.search_hybrid(q, [1], [-1.0])
     d = VerifiedStore(name="d", dim=2, metric="dot")

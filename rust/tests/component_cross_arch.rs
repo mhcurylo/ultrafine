@@ -9,6 +9,16 @@ use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, StoreSearchResult, UpsertRecord, VerifiedStore,
 };
+use ultrafine_vec::{Threads, INLINE};
+
+/// `parallel` as a thread cap: the whole pool, or inline.
+fn threads(parallel: bool) -> Threads {
+    if parallel {
+        None
+    } else {
+        INLINE
+    }
+}
 
 const DIM: usize = 40;
 const N: usize = 9_000;
@@ -109,7 +119,7 @@ fn transcript(metric: Metric) -> String {
             let opts = |parallel| SearchOptions {
                 k,
                 filter: filter.clone(),
-                parallel,
+                threads: threads(parallel),
                 ..SearchOptions::default()
             };
             out += &format!("== {filter:?} k={k}\n");

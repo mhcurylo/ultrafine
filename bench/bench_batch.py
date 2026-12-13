@@ -1,6 +1,6 @@
 """Batched-query throughput (roadmap step 7): `VerifiedIndex.search_batch` in micro-batches of Q
-against a loop of single-query `search`, warm, at 1 thread (`parallel=False`) and `--cores`
-(default 5) with `parallel=True`. Results must be identical (checked on every query).
+against a loop of single-query `search`, warm, at 1 thread (`threads=1`) and `--cores`
+(default 5) with `threads=None`. Results must be identical (checked on every query).
 
 Reuses the mmap-backed indexes in `bench/cache/passsplit/<name>/` (built by
 `bench_pass_split.py` on first use).
@@ -42,9 +42,9 @@ BATCHES = (1, 4, 8, 32, 100)
 def single(idx, Q: np.ndarray, k: int, parallel: bool, allowed=None) -> tuple[float, np.ndarray]:
     t0 = time.perf_counter()
     if allowed is None:
-        ids = np.stack([idx.search(q, k=k, parallel=parallel)[0] for q in Q])
+        ids = np.stack([idx.search(q, k=k, threads=None if parallel else 1)[0] for q in Q])
     else:
-        ids = np.stack([idx.search_filtered(q, allowed, k=k, parallel=parallel)[0] for q in Q])
+        ids = np.stack([idx.search_filtered(q, allowed, k=k, threads=None if parallel else 1)[0] for q in Q])
     return time.perf_counter() - t0, ids
 
 
@@ -53,10 +53,10 @@ def batched(
 ) -> tuple[float, np.ndarray]:
     t0 = time.perf_counter()
     if allowed is None:
-        parts = [idx.search_batch(Q[i : i + bq], k=k, parallel=parallel)[0] for i in range(0, len(Q), bq)]
+        parts = [idx.search_batch(Q[i : i + bq], k=k, threads=None if parallel else 1)[0] for i in range(0, len(Q), bq)]
     else:
         parts = [
-            idx.search_batch_filtered(Q[i : i + bq], allowed, k=k, parallel=parallel)[0]
+            idx.search_batch_filtered(Q[i : i + bq], allowed, k=k, threads=None if parallel else 1)[0]
             for i in range(0, len(Q), bq)
         ]
     ids = np.concatenate(parts)
@@ -66,11 +66,11 @@ def batched(
 def store_run(store, Q: np.ndarray, k: int, parallel: bool, bq: int, filt: str | None):
     t0 = time.perf_counter()
     if bq == 0:
-        out = [store.search(q, k=k, filter_json=filt, parallel=parallel) for q in Q]
+        out = [store.search(q, k=k, filter_json=filt, threads=None if parallel else 1) for q in Q]
     else:
         out = []
         for i in range(0, len(Q), bq):
-            out += store.search_batch(Q[i : i + bq], k=k, filter_json=filt, parallel=parallel)
+            out += store.search_batch(Q[i : i + bq], k=k, filter_json=filt, threads=None if parallel else 1)
     return time.perf_counter() - t0, out
 
 

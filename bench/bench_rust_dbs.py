@@ -159,14 +159,14 @@ def run_suite(
     for par, t_lbl in [(False, "1T"), (True, MT_LABEL)]:
         if n_d < 8192 and par:
             continue
-        _ = uf.search(Q[0], k=k, parallel=par)
+        _ = uf.search(Q[0], k=k, threads=None if par else 1)
         t0 = time.perf_counter()
-        preds_uf = [uf.search(Q[qi], k=k, parallel=par)[0].tolist() for qi in range(n_q)]
+        preds_uf = [uf.search(Q[qi], k=k, threads=None if par else 1)[0].tolist() for qi in range(n_q)]
         ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
         record("ultrafine_vec (mmap)", t_lbl, uf_ram_mb, "RAM", uf_build, ms_q, preds_uf, "YES (Lean 0-ax)", verify_ref=True)
     if n_d >= 8192:
         t0 = time.perf_counter()
-        all_ids, _, _ = uf.search_batch(Q, k=k, parallel=True)
+        all_ids, _, _ = uf.search_batch(Q, k=k, threads=None)
         ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
         record("ultrafine_vec (mmap, batch API)", MT_LABEL, uf_ram_mb, "RAM", uf_build, ms_q,
                [all_ids[i].tolist() for i in range(n_q)], "YES (Lean 0-ax)", verify_ref=True)

@@ -214,12 +214,12 @@ def main() -> None:
                 # 1. ultrafine_vec.search_filtered
                 for par, t_lbl in [(False, "1T"), (True, MT_LABEL)]:
                     for ordered, tag in [(True, "ord")]:
-                        _ = uf.search_filtered(Q[0], allowed_ids, k=k, parallel=par)
+                        _ = uf.search_filtered(Q[0], allowed_ids, k=k, threads=None if par else 1)
                         t0 = time.perf_counter()
                         preds_uf = []
                         reads_uf = []
                         for qi in range(n_q):
-                            idxs, _, cert = uf.search_filtered(Q[qi], allowed_ids, k=k, parallel=par)
+                            idxs, _, cert = uf.search_filtered(Q[qi], allowed_ids, k=k, threads=None if par else 1)
                             preds_uf.append(idxs.tolist())
                             reads_uf.append(cert.exact_reads_performed)
                         ms_q = (time.perf_counter() - t0) * 1000.0 / n_q

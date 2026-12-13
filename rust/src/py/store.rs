@@ -101,6 +101,11 @@ impl PyVerifiedStore {
     }
 }
 
+/// A store's thread budget from Python's `threads=` (`None`, or `>= 1`; `0` is a `ValueError`).
+fn thread_budget(threads: Option<usize>) -> PyResult<ThreadBudget> {
+    ThreadBudget::new(threads_from(threads).map_err(to_py_err)?).map_err(to_py_err)
+}
+
 #[pymethods]
 impl PyVerifiedStore {
     #[new]
@@ -117,7 +122,8 @@ impl PyVerifiedStore {
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
         auto_compact_tombstone_ratio=None,
-        sparse_scale=None
+        sparse_scale=None,
+        threads=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -134,7 +140,9 @@ impl PyVerifiedStore {
         wal_max_ops: usize,
         auto_compact_tombstone_ratio: Option<f64>,
         sparse_scale: Option<u32>,
+        threads: Option<usize>,
     ) -> PyResult<Self> {
+        let budget = thread_budget(threads)?;
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
         let cfg = build_store_config(
             fsync_policy,
@@ -148,7 +156,7 @@ impl PyVerifiedStore {
         let p = persist_dir.map(PathBuf::from);
         let inner = RustStore::new_with_config(name, dim, m, p, auto_persist, use_mmap, cfg)
             .map_err(to_py_err)?;
-        Ok(Self::registered(inner))
+        Ok(Self::registered(inner.with_threads(budget)))
     }
 
     #[staticmethod]
@@ -162,7 +170,8 @@ impl PyVerifiedStore {
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
         auto_compact_tombstone_ratio=None,
-        sparse_scale=None
+        sparse_scale=None,
+        threads=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn load(
@@ -177,7 +186,9 @@ impl PyVerifiedStore {
         wal_max_ops: usize,
         auto_compact_tombstone_ratio: Option<f64>,
         sparse_scale: Option<u32>,
+        threads: Option<usize>,
     ) -> PyResult<Self> {
+        let budget = thread_budget(threads)?;
         let cfg = build_store_config(
             fsync_policy,
             fsync_batch_size,
@@ -192,32 +203,40 @@ impl PyVerifiedStore {
                 RustStore::load_with_config(Path::new(&dir_path), mmap, auto_persist, cfg)
             })
             .map_err(to_py_err)?;
-        Ok(Self::registered(inner))
+        Ok(Self::registered(inner.with_threads(budget)))
     }
 
     #[staticmethod]
-    #[pyo3(signature = (dim=None, metric="cosine", name="memory"))]
-    fn in_memory(dim: Option<usize>, metric: &str, name: &str) -> PyResult<Self> {
+    #[pyo3(signature = (dim=None, metric="cosine", name="memory", threads=None))]
+    fn in_memory(
+        dim: Option<usize>,
+        metric: &str,
+        name: &str,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
+        let budget = thread_budget(threads)?;
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
         let inner = RustStore::new(name, dim, m, None, false, false).map_err(to_py_err)?;
-        Ok(Self::registered(inner))
+        Ok(Self::registered(inner.with_threads(budget)))
     }
 
     #[staticmethod]
-    #[pyo3(signature = (dir_path, mmap=true, at_seq=None))]
+    #[pyo3(signature = (dir_path, mmap=true, at_seq=None, threads=None))]
     fn open_readonly(
         py: Python<'_>,
         dir_path: String,
         mmap: bool,
         at_seq: Option<u64>,
+        threads: Option<usize>,
     ) -> PyResult<Self> {
+        let budget = thread_budget(threads)?;
         let inner = py
             .allow_threads_checked(|| match at_seq {
                 Some(n) => RustStore::open_readonly_at(Path::new(&dir_path), mmap, n),
                 None => RustStore::open_readonly(Path::new(&dir_path), mmap),
             })
             .map_err(to_py_err)?;
-        Ok(Self::registered(inner))
+        Ok(Self::registered(inner.with_threads(budget)))
     }
 
     #[staticmethod]
@@ -234,7 +253,8 @@ impl PyVerifiedStore {
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
         auto_compact_tombstone_ratio=None,
-        sparse_scale=None
+        sparse_scale=None,
+        threads=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn open_or_create(
@@ -252,7 +272,9 @@ impl PyVerifiedStore {
         wal_max_ops: usize,
         auto_compact_tombstone_ratio: Option<f64>,
         sparse_scale: Option<u32>,
+        threads: Option<usize>,
     ) -> PyResult<Self> {
+        let budget = thread_budget(threads)?;
         let m = Metric::from_str_name(metric).map_err(to_py_err)?;
         let cfg = build_store_config(
             fsync_policy,
@@ -276,7 +298,7 @@ impl PyVerifiedStore {
                 )
             })
             .map_err(to_py_err)?;
-        Ok(Self::registered(inner))
+        Ok(Self::registered(inner.with_threads(budget)))
     }
 
     #[pyo3(signature = (vectors, payloads=None, ids=None, doc_ids=None, sparse=None))]
@@ -592,7 +614,7 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, parallel=true, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
@@ -605,7 +627,7 @@ impl PyVerifiedStore {
         score_threshold: Option<f64>,
         threshold_on_raw: bool,
         dedup_by_doc_id: bool,
-        parallel: bool,
+        threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
     ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
@@ -619,7 +641,7 @@ impl PyVerifiedStore {
             score_threshold,
             threshold_on_raw,
             dedup_by_doc_id,
-            parallel,
+            threads: threads_from(threads).map_err(to_py_err)?,
             with_ties,
             max_results,
         };
@@ -633,7 +655,7 @@ impl PyVerifiedStore {
         Ok((py_hits, PySearchCertificate::from(res.cert)))
     }
 
-    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, parallel=true, with_ties=false, max_results=None))]
+    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_batch(
         &self,
@@ -642,7 +664,7 @@ impl PyVerifiedStore {
         k: usize,
         filter_json: Option<String>,
         score_threshold: Option<f64>,
-        parallel: bool,
+        threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
     ) -> PyResult<Vec<(Vec<PyObject>, PySearchCertificate)>> {
@@ -656,7 +678,7 @@ impl PyVerifiedStore {
             k,
             filter,
             score_threshold,
-            parallel,
+            threads: threads_from(threads).map_err(to_py_err)?,
             with_ties,
             max_results,
             ..Default::default()
@@ -675,7 +697,7 @@ impl PyVerifiedStore {
         Ok(out)
     }
 
-    #[pyo3(signature = (query, k=10, fetch_k=20, lambda_mult=0.5, filter_json=None, allowed_ids=None, allowed_doc_ids=None, parallel=true))]
+    #[pyo3(signature = (query, k=10, fetch_k=20, lambda_mult=0.5, filter_json=None, allowed_ids=None, allowed_doc_ids=None, threads=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_mmr(
         &self,
@@ -687,7 +709,7 @@ impl PyVerifiedStore {
         filter_json: Option<String>,
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
-        parallel: bool,
+        threads: Option<usize>,
     ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
         let q: Vec<f32> = extract_vector_f32_or_f64(query)?
             .into_iter()
@@ -699,7 +721,7 @@ impl PyVerifiedStore {
             filter,
             allowed_ids,
             allowed_doc_ids,
-            parallel,
+            threads: threads_from(threads).map_err(to_py_err)?,
             ..Default::default()
         };
         let res = py
@@ -826,7 +848,7 @@ impl PyVerifiedStore {
 
     /// Exact linear hybrid top-k: `(hits, cert, postings_scored)`, hits ordered by
     /// (`w_dense·cos + w_sparse·sparse` desc, id asc).
-    #[pyo3(signature = (query, indices, weights, w_dense=1, w_sparse=1, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, parallel=true, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, indices, weights, w_dense=1, w_sparse=1, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_hybrid(
         &self,
@@ -840,7 +862,7 @@ impl PyVerifiedStore {
         filter_json: Option<String>,
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
-        parallel: bool,
+        threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
     ) -> PyResult<(Vec<PyObject>, PySearchCertificate, usize)> {
@@ -851,7 +873,7 @@ impl PyVerifiedStore {
             filter: parse_filter_opt(filter_json.as_deref())?,
             allowed_ids,
             allowed_doc_ids,
-            parallel,
+            threads: threads_from(threads).map_err(to_py_err)?,
             with_ties,
             max_results,
             ..SearchOptions::default()

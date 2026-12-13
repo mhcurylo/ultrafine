@@ -20,6 +20,7 @@ use crate::simd::{
     score_tiles_tracked_with_tier, tile_code_offset, SimdTier, QUADS_PER_BLOCK, TILE_BLOCK_BYTES,
     TILE_DOCS,
 };
+use crate::threads::{Threads, INLINE};
 
 mod certify;
 mod exact;
@@ -272,6 +273,36 @@ fn advise_hugepages<T>(v: &Vec<T>) {
 
 /// Minimum candidate count for finishing a query batch (stages 2-3) across rayon workers.
 const FINISH_PAR_MIN_DOCS: usize = 4096;
+/// Pass 1 runs inline below this many candidates.
+const SCAN_PAR_MIN_DOCS: usize = 8192;
+
+/// Workers for a fan-out, or `None` to run inline: `threads` caps the current rayon pool, and
+/// `Some(1)` returns before rayon is touched (so it never creates the global pool).
+fn fan_out(threads: Threads) -> Option<usize> {
+    if threads == INLINE {
+        return None;
+    }
+    let pool = rayon::current_num_threads();
+    let n = threads.map_or(pool, |k| k.get().min(pool));
+    (n > 1).then_some(n)
+}
+
+/// Pass-1 chunk size over `m` candidates, or `None` to scan inline. With the whole pool the
+/// chunks are fine-grained (~4 per thread) for work stealing across asymmetric cores; with a
+/// cap `k` below the pool size there are exactly `k` contiguous chunks, so at most `k` threads
+/// work. Results do not depend on the chunking (ties break by slot).
+fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
+    if m < SCAN_PAR_MIN_DOCS {
+        return None;
+    }
+    let n = fan_out(threads)?;
+    let size = if n < rayon::current_num_threads() {
+        m.div_ceil(n)
+    } else {
+        (m / (n * 4)).clamp(1024, 4096)
+    };
+    Some(size.next_multiple_of(TILE_DOCS))
+}
 
 /// Filtered batches switch to masked tile scoring at `m / n_docs >= .0 / .1` (see
 /// `scan_partitions_batch`).
@@ -1128,11 +1159,11 @@ impl VerifiedIndex {
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        parallel: bool,
+        threads: Threads,
         tie: &T,
     ) -> SearchResult {
         debug_assert_eq!(q_padded.len(), self.padded_dim);
-        self.search_indexed_i16_timed(q_padded, allowed_ids, k, parallel, None, &Identity, 0, tie)
+        self.search_indexed_i16_timed(q_padded, allowed_ids, k, threads, None, &Identity, 0, tie)
     }
 
     /// [`Self::search_padded_i16_unchecked`] under a [`MapSpec`] (`n_q`: the query's Q20.20 norm).
@@ -1143,12 +1174,12 @@ impl VerifiedIndex {
         n_q: u64,
         allowed_ids: Option<&[usize]>,
         k: usize,
-        parallel: bool,
+        threads: Threads,
         spec: &S,
         tie: &T,
     ) -> SearchResult {
         debug_assert_eq!(q_padded.len(), self.padded_dim);
-        self.search_indexed_i16_timed(q_padded, allowed_ids, k, parallel, None, spec, n_q, tie)
+        self.search_indexed_i16_timed(q_padded, allowed_ids, k, threads, None, spec, n_q, tie)
     }
 
     /// Batched [`Self::search_padded_i16_unchecked`]: one shared scan for every padded query.
@@ -1157,24 +1188,34 @@ impl VerifiedIndex {
         queries: &[Vec<i16>],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        parallel: bool,
+        threads: Threads,
         tie: &T,
     ) -> Vec<SearchResult> {
         debug_assert!(queries.iter().all(|q| q.len() == self.padded_dim));
         let n_q = vec![0u64; queries.len()];
-        self.search_batch_mapped(queries, &n_q, allowed_ids, k, parallel, &Identity, tie)
+        self.search_batch_mapped(queries, &n_q, allowed_ids, k, threads, &Identity, tie)
     }
 
     /// Certified 100%-exact Top-k search from an `f32` query vector.
-    pub fn search_f32(&self, query_f32: &[f32], k: usize, parallel: bool) -> Result<SearchResult> {
+    pub fn search_f32(
+        &self,
+        query_f32: &[f32],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
         let q_padded = self.pad_f32_query(query_f32)?;
-        Ok(self.search_indexed_i16(&q_padded, None, k, parallel))
+        Ok(self.search_indexed_i16(&q_padded, None, k, threads))
     }
 
     /// Certified 100%-exact Top-k search from an `f64` query vector.
-    pub fn search_f64(&self, query_f64: &[f64], k: usize, parallel: bool) -> Result<SearchResult> {
+    pub fn search_f64(
+        &self,
+        query_f64: &[f64],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
         let q_padded = self.pad_f64_query(query_f64)?;
-        Ok(self.search_indexed_i16(&q_padded, None, k, parallel))
+        Ok(self.search_indexed_i16(&q_padded, None, k, threads))
     }
 
     /// [`Self::search_f32`] that also reports wall time per pass (benchmarking aid; the result
@@ -1183,7 +1224,7 @@ impl VerifiedIndex {
         &self,
         query_f32: &[f32],
         k: usize,
-        parallel: bool,
+        threads: Threads,
     ) -> Result<(SearchResult, PassTimings)> {
         let t0 = Instant::now();
         let q_padded = self.pad_f32_query(query_f32)?;
@@ -1192,7 +1233,7 @@ impl VerifiedIndex {
             &q_padded,
             None,
             k,
-            parallel,
+            threads,
             Some((&mut t, t0)),
             &Identity,
             0,
@@ -1208,13 +1249,13 @@ impl VerifiedIndex {
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        parallel: bool,
+        threads: Threads,
     ) -> SearchResult {
         self.search_indexed_i16_timed(
             q_padded,
             allowed_ids,
             k,
-            parallel,
+            threads,
             None,
             &Identity,
             0,
@@ -1228,7 +1269,7 @@ impl VerifiedIndex {
         q_padded: &[i16],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        parallel: bool,
+        threads: Threads,
         mut timing: Option<(&mut PassTimings, Instant)>,
         spec: &S,
         n_q: u64,
@@ -1269,7 +1310,7 @@ impl VerifiedIndex {
         mark(|t| &mut t.prepare_ns);
 
         let map = spec.build(self, &prepared, n_q);
-        let part = self.scan_partition(&prepared, tier, allowed_ids, eff_k, m, parallel, &map);
+        let part = self.scan_partition(&prepared, tier, allowed_ids, eff_k, m, threads, &map);
         mark(|t| &mut t.scan_ns);
         self.finish_search(
             q_padded,
@@ -1293,7 +1334,7 @@ impl VerifiedIndex {
         allowed_ids: Option<&[usize]>,
         eff_k: usize,
         m: usize,
-        parallel: bool,
+        threads: Threads,
         map: &M,
     ) -> StreamingPartition {
         let push_slice = |acc: &mut StreamingTopK, pos: usize, buf: &[(i64, u64)]| match allowed_ids
@@ -1301,9 +1342,7 @@ impl VerifiedIndex {
             None => map.push_range(acc, pos, |j| pos + j, buf),
             Some(ids) => map.push_range(acc, pos, |j| ids[pos + j], buf),
         };
-        let part_acc = if parallel && m >= 8192 {
-            let n_threads = rayon::current_num_threads().max(1);
-            let chunk_size = ((m / (n_threads * 4)).clamp(1024, 4096)).next_multiple_of(TILE_DOCS);
+        let part_acc = if let Some(chunk_size) = scan_chunk_size(threads, m) {
             let n_chunks = m.div_ceil(chunk_size);
             (0..n_chunks)
                 .into_par_iter()
@@ -1527,10 +1566,10 @@ impl VerifiedIndex {
         &self,
         queries: &[f32],
         k: usize,
-        parallel: bool,
+        threads: Threads,
     ) -> Result<Vec<SearchResult>> {
         let padded = self.pad_f32_batch(queries)?;
-        Ok(self.search_batch_indexed_i16(&padded, None, k, parallel))
+        Ok(self.search_batch_indexed_i16(&padded, None, k, threads))
     }
 
     /// [`Self::search_batch_f32`] restricted to `allowed_ids` (shared by every query); identical to
@@ -1540,11 +1579,11 @@ impl VerifiedIndex {
         queries: &[f32],
         allowed_ids: &[usize],
         k: usize,
-        parallel: bool,
+        threads: Threads,
     ) -> Result<Vec<SearchResult>> {
         let padded = self.pad_f32_batch(queries)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(self.search_batch_indexed_i16(&padded, Some(allowed_ids), k, parallel))
+        Ok(self.search_batch_indexed_i16(&padded, Some(allowed_ids), k, threads))
     }
 
     fn pad_f32_batch(&self, queries: &[f32]) -> Result<Vec<Vec<i16>>> {
@@ -1565,10 +1604,10 @@ impl VerifiedIndex {
         queries: &[Vec<i16>],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        parallel: bool,
+        threads: Threads,
     ) -> Vec<SearchResult> {
         let n_q = vec![0u64; queries.len()];
-        self.search_batch_mapped(queries, &n_q, allowed_ids, k, parallel, &Identity, &BySlot)
+        self.search_batch_mapped(queries, &n_q, allowed_ids, k, threads, &Identity, &BySlot)
     }
 
     /// Batch search under a [`MapSpec`] (`n_q[i]`: query `i`'s Q20.20 norm). Each result is
@@ -1580,7 +1619,7 @@ impl VerifiedIndex {
         n_q: &[u64],
         allowed_ids: Option<&[usize]>,
         k: usize,
-        parallel: bool,
+        threads: Threads,
         spec: &S,
         tie: &T,
     ) -> Vec<SearchResult> {
@@ -1593,7 +1632,7 @@ impl VerifiedIndex {
                 .iter()
                 .zip(n_q)
                 .map(|(q, &n)| {
-                    self.search_indexed_i16_timed(q, allowed_ids, k, parallel, None, spec, n, tie)
+                    self.search_indexed_i16_timed(q, allowed_ids, k, threads, None, spec, n, tie)
                 })
                 .collect();
         }
@@ -1606,7 +1645,7 @@ impl VerifiedIndex {
             .map(|(p, &n)| spec.build(self, p, n))
             .collect();
         let parts =
-            self.scan_partitions_batch(&prepared, tier, allowed_ids, eff_k, m, parallel, &maps);
+            self.scan_partitions_batch(&prepared, tier, allowed_ids, eff_k, m, threads, &maps);
         let finish = |(i, part): (usize, StreamingPartition)| {
             self.finish_search(
                 &queries[i],
@@ -1622,8 +1661,18 @@ impl VerifiedIndex {
         };
         // Finishing a query over a handful of candidates takes microseconds: below
         // `FINISH_PAR_MIN_DOCS` a rayon fan-out costs more than it saves (0.6-0.7x at m = 107, 5T).
-        if parallel && m >= FINISH_PAR_MIN_DOCS {
-            parts.into_par_iter().enumerate().map(finish).collect()
+        let workers = (m >= FINISH_PAR_MIN_DOCS)
+            .then(|| fan_out(threads))
+            .flatten();
+        if let Some(n) = workers {
+            // At most `n` pieces, so at most `n` threads.
+            let min_len = parts.len().div_ceil(n);
+            parts
+                .into_par_iter()
+                .enumerate()
+                .with_min_len(min_len)
+                .map(finish)
+                .collect()
         } else {
             parts.into_iter().enumerate().map(finish).collect()
         }
@@ -1642,7 +1691,7 @@ impl VerifiedIndex {
         allowed_ids: Option<&[usize]>,
         eff_k: usize,
         m: usize,
-        parallel: bool,
+        threads: Threads,
         maps: &[M],
     ) -> Vec<StreamingPartition> {
         let doc_at = |pos: usize| allowed_ids.map_or(pos, |ids| ids[pos]);
@@ -1769,9 +1818,7 @@ impl VerifiedIndex {
                 pos += count;
             }
         };
-        let accs = if parallel && m >= 8192 {
-            let n_threads = rayon::current_num_threads().max(1);
-            let chunk_size = ((m / (n_threads * 4)).clamp(1024, 4096)).next_multiple_of(TILE_DOCS);
+        let accs = if let Some(chunk_size) = scan_chunk_size(threads, m) {
             (0..m.div_ceil(chunk_size))
                 .into_par_iter()
                 .fold(new_accs, |mut accs, ci| {
@@ -1794,9 +1841,9 @@ impl VerifiedIndex {
     }
 
     /// Certified 100%-exact Top-k search from an exact `i16` query vector (`len == logical_dim`).
-    pub fn search_i16(&self, q_i16: &[i16], k: usize, parallel: bool) -> Result<SearchResult> {
+    pub fn search_i16(&self, q_i16: &[i16], k: usize, threads: Threads) -> Result<SearchResult> {
         let q_padded = self.pad_i16_query(q_i16)?;
-        Ok(self.search_indexed_i16(&q_padded, None, k, parallel))
+        Ok(self.search_indexed_i16(&q_padded, None, k, threads))
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an `f32` query vector.
@@ -1805,11 +1852,11 @@ impl VerifiedIndex {
         query_f32: &[f32],
         allowed_ids: &[usize],
         k: usize,
-        parallel: bool,
+        threads: Threads,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f32_query(query_f32)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, parallel))
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an `f64` query vector.
@@ -1818,11 +1865,11 @@ impl VerifiedIndex {
         query_f64: &[f64],
         allowed_ids: &[usize],
         k: usize,
-        parallel: bool,
+        threads: Threads,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f64_query(query_f64)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, parallel))
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
     }
 
     /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an exact `i16` query.
@@ -1831,11 +1878,11 @@ impl VerifiedIndex {
         q_i16: &[i16],
         allowed_ids: &[usize],
         k: usize,
-        parallel: bool,
+        threads: Threads,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_i16_query(q_i16)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, parallel))
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
     }
 
     /// Certified 100%-exact Top-k search restricted to a boolean mask `[n_docs]`.
@@ -1844,7 +1891,7 @@ impl VerifiedIndex {
         query_f32: &[f32],
         allowed_mask: &[bool],
         k: usize,
-        parallel: bool,
+        threads: Threads,
     ) -> Result<SearchResult> {
         if allowed_mask.len() != self.n_docs {
             return Err(UltrafineError::MaskLengthMismatch {
@@ -1858,7 +1905,7 @@ impl VerifiedIndex {
             .enumerate()
             .filter_map(|(i, &keep)| if keep { Some(i) } else { None })
             .collect();
-        Ok(self.search_indexed_i16(&q_padded, Some(&allowed_ids), k, parallel))
+        Ok(self.search_indexed_i16(&q_padded, Some(&allowed_ids), k, threads))
     }
 
     /// Maximal Marginal Relevance (MMR) search over `fetch_k` exact `i16`-rescored candidates.
@@ -1869,7 +1916,7 @@ impl VerifiedIndex {
         k: usize,
         fetch_k: usize,
         lambda_mult: f32,
-        parallel: bool,
+        threads: Threads,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f32_query(query_f32)?;
         self.search_mmr_padded_i16(
@@ -1878,7 +1925,7 @@ impl VerifiedIndex {
             k,
             fetch_k,
             lambda_mult,
-            parallel,
+            threads,
             &BySlot,
         )
     }
@@ -1891,7 +1938,7 @@ impl VerifiedIndex {
         k: usize,
         fetch_k: usize,
         lambda_mult: f32,
-        parallel: bool,
+        threads: Threads,
     ) -> Result<SearchResult> {
         let q_padded = self.pad_f64_query(query_f64)?;
         self.search_mmr_padded_i16(
@@ -1900,7 +1947,7 @@ impl VerifiedIndex {
             k,
             fetch_k,
             lambda_mult,
-            parallel,
+            threads,
             &BySlot,
         )
     }
@@ -1913,7 +1960,7 @@ impl VerifiedIndex {
         k: usize,
         fetch_k: usize,
         lambda_mult: f32,
-        parallel: bool,
+        threads: Threads,
         tie: &T,
     ) -> Result<SearchResult> {
         if !lambda_mult.is_finite() || !(0.0..=1.0).contains(&lambda_mult) {
@@ -1929,7 +1976,7 @@ impl VerifiedIndex {
                     q_padded,
                     Some(ids),
                     eff_fetch,
-                    parallel,
+                    threads,
                     None,
                     &Identity,
                     0,
@@ -1937,7 +1984,7 @@ impl VerifiedIndex {
                 )
             }
             None => self.search_indexed_i16_timed(
-                q_padded, None, eff_fetch, parallel, None, &Identity, 0, tie,
+                q_padded, None, eff_fetch, threads, None, &Identity, 0, tie,
             ),
         };
         if k == 0 || base_res.indices.is_empty() {

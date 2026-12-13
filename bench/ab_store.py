@@ -5,7 +5,7 @@ Hits (ids) must be identical between the builds for every query (`Cut`, the defa
 Each build is a Python interpreter whose venv has that build of `ultrafine_vec` installed.
 Every child calls `_cores.pin_cores(--cores)` first (P cores on macOS, CPU affinity on Linux).
 
-Scenarios (k = 10 unless named): `1T` (`parallel=False`), `NT` (`parallel=True`), `k100`,
+Scenarios (k = 10 unless named): `1T` (`threads=1`), `NT` (`threads=None`), `k100`,
 `dedup` (doc_id = i // 4), `filter10` (payload `eq` on 10% of docs). Head only: `ties` on a
 duplicate-heavy corpus, `Cut` vs `with_ties=True` (q/s and mean hits), the payload-read cost.
 
@@ -58,11 +58,11 @@ for i in range(0, n, 20000):
              doc_ids=[f"d{{x // 4}}" for x in range(i, j)])
 flt = json.dumps({{"op": "eq", "key": "g", "value": 0}})
 SC = {{
-    "1T": dict(k=10, parallel=False),
-    "NT": dict(k=10, parallel=True),
-    "k100": dict(k=100, parallel=True),
-    "dedup": dict(k=10, parallel=True, dedup_by_doc_id=True),
-    "filter10": dict(k=10, parallel=True, filter_json=flt),
+    "1T": dict(k=10, threads=1),
+    "NT": dict(k=10, threads=None),
+    "k100": dict(k=100, threads=None),
+    "dedup": dict(k=10, threads=None, dedup_by_doc_id=True),
+    "filter10": dict(k=10, threads=None, filter_json=flt),
 }}
 out = {{"desc": desc, "qps": {{}}, "digest": {{}}}}
 for name, kw in SC.items():
@@ -92,7 +92,7 @@ if {ties}:
         for _ in range(3):
             t0 = time.perf_counter(); hits_n = 0
             for q in Q:
-                hits, _ = t.search(q, k=10, parallel=True, **kw); hits_n += len(hits)
+                hits, _ = t.search(q, k=10, threads=None, **kw); hits_n += len(hits)
             best = max(best, len(Q) / (time.perf_counter() - t0))
         out["qps"]["ties_" + name] = best
         out["hits_" + name] = hits_n / len(Q)

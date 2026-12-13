@@ -6,11 +6,23 @@ use super::*;
 pub struct StoreManager {
     base_dir: Option<PathBuf>,
     collections: RwLock<HashMap<String, Arc<VerifiedStore>>>,
+    /// Shared by every collection (D-049): one pool for the manager, not one per collection.
+    threads: ThreadBudget,
 }
 
 impl StoreManager {
     /// Open a manager (loading existing persisted collections under `base_dir` if present).
     pub fn open(base_dir: Option<PathBuf>, use_mmap: bool, auto_persist: bool) -> Result<Self> {
+        Self::open_with_threads(base_dir, use_mmap, auto_persist, ThreadBudget::Global)
+    }
+
+    /// [`Self::open`] with every collection, loaded or created later, scanning on `threads`.
+    pub fn open_with_threads(
+        base_dir: Option<PathBuf>,
+        use_mmap: bool,
+        auto_persist: bool,
+        threads: ThreadBudget,
+    ) -> Result<Self> {
         let mut collections = HashMap::new();
         if let Some(ref dir) = base_dir {
             if dir.exists() {
@@ -18,7 +30,8 @@ impl StoreManager {
                     let entry = entry?;
                     let path = entry.path();
                     if path.is_dir() && path.join("manifest.json").exists() {
-                        let store = VerifiedStore::load(&path, use_mmap, auto_persist)?;
+                        let store = VerifiedStore::load(&path, use_mmap, auto_persist)?
+                            .with_threads(threads.clone());
                         let name = store.info().name;
                         collections.insert(name, Arc::new(store));
                     }
@@ -28,6 +41,7 @@ impl StoreManager {
         Ok(Self {
             base_dir,
             collections: RwLock::new(collections),
+            threads,
         })
     }
 
@@ -44,12 +58,15 @@ impl StoreManager {
             return Ok(Arc::clone(existing));
         }
         let col_dir = self.base_dir.as_ref().map(|b| b.join(name));
-        let store = Arc::new(match col_dir {
-            Some(ref d) => {
-                VerifiedStore::open_or_create(name, d, dim, metric, auto_persist, use_mmap)?
+        let store = Arc::new(
+            match col_dir {
+                Some(ref d) => {
+                    VerifiedStore::open_or_create(name, d, dim, metric, auto_persist, use_mmap)?
+                }
+                None => VerifiedStore::new(name, dim, metric, None, auto_persist, use_mmap)?,
             }
-            None => VerifiedStore::new(name, dim, metric, None, auto_persist, use_mmap)?,
-        });
+            .with_threads(self.threads.clone()),
+        );
         guard.insert(name.to_string(), Arc::clone(&store));
         Ok(store)
     }

@@ -11,6 +11,7 @@
 use std::path::Path;
 use std::process::Command;
 use ultrafine_vec::engine::VerifiedIndex;
+use ultrafine_vec::INLINE;
 
 fn lcg(s: &mut u64) -> f32 {
     *s = s
@@ -58,7 +59,7 @@ fn main() {
         .collect();
     // Warm-up (also faults the code arrays in).
     for q in queries.iter().take(5) {
-        idx.search_f32(q, 10, false).unwrap();
+        idx.search_f32(q, 10, INLINE).unwrap();
     }
     let (mut scan, mut exact, mut total, mut reads) = (vec![], vec![], vec![], vec![]);
     for q in &queries {
@@ -70,7 +71,7 @@ fn main() {
                 .unwrap_or(false);
             assert!(ok, "drop_caches failed");
         }
-        let (r, t) = idx.search_f32_timed(q, 10, false).unwrap();
+        let (r, t) = idx.search_f32_timed(q, 10, INLINE).unwrap();
         scan.push(t.scan_ns);
         exact.push(t.exact_ns);
         total.push(t.total_ns);

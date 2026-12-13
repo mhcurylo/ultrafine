@@ -48,6 +48,7 @@ use crate::quant::{
 };
 use crate::sparse::{SlotScores, SparseIndex, SparseSearchStats, SparseVector, SPARSE_FILE};
 use crate::state_hash::StateHasher;
+use crate::threads::{ThreadBudget, Threads};
 use crate::threshold;
 use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
 use crate::wal::{
@@ -92,6 +93,8 @@ fn resolve_sparse_scale(stored: Option<u32>, requested: Option<u32>) -> Result<O
 pub struct VerifiedStore {
     inner: RwLock<StoreInner>,
     telemetry: SearchTelemetry,
+    /// Where scans run (D-049); queries cap their share with `SearchOptions::threads`.
+    threads: ThreadBudget,
     /// Process that opened the handle: a forked child never syncs an inherited WAL on drop.
     owner_pid: u32,
 }
@@ -191,6 +194,20 @@ impl VerifiedStore {
         Self::new("memory", dim, metric, None, false, false)
     }
 
+    /// Run this store's scans on `budget` (D-049). Clones of one budget share its pool, so many
+    /// stores can split one set of threads.
+    #[must_use]
+    pub fn with_threads(mut self, budget: ThreadBudget) -> Self {
+        self.threads = budget;
+        self
+    }
+
+    /// The store's thread budget.
+    #[must_use]
+    pub fn thread_budget(&self) -> &ThreadBudget {
+        &self.threads
+    }
+
     /// Create a new `VerifiedStore` (`dim` may be `None` to infer on first upsert).
     pub fn new(
         name: impl Into<String>,
@@ -271,6 +288,7 @@ impl VerifiedStore {
         Ok(Self {
             inner: RwLock::new(inner),
             telemetry: SearchTelemetry::default(),
+            threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
         })
     }
@@ -532,6 +550,7 @@ impl VerifiedStore {
         Ok(Self {
             inner: RwLock::new(inner),
             telemetry: SearchTelemetry::default(),
+            threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
         })
     }
@@ -1589,7 +1608,9 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f32_padded(query, padded_dim)?;
-        let res = guard.search_padded(&q_padded, q_norm, opts)?;
+        let res = self.threads.run(opts.threads, |t| {
+            guard.search_padded(&q_padded, q_norm, opts, t)
+        })?;
         self.telemetry.record(&res.cert);
         Ok(res)
     }
@@ -1735,8 +1756,8 @@ impl VerifiedStore {
         }
         let tie = ById::new(&guard.slot_to_id, policy);
         let k = opts.k.min(total);
-        let (q, cands, par) = (&q_padded, slots.as_deref(), opts.parallel);
-        let res = match &scores {
+        let (q, cands) = (&q_padded, slots.as_deref());
+        let res = self.threads.run(opts.threads, |par| match &scores {
             SlotScores::U32(v) => {
                 let spec = HybridMapSpec {
                     sparse: v.as_slice(),
@@ -1755,7 +1776,7 @@ impl VerifiedStore {
                 };
                 index.search_padded_mapped(q, n_q, cands, k, par, &spec, &tie)
             }
-        };
+        });
         let s_ref_sq = (S_REF as f64) * (S_REF as f64);
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, dot) in res.indices.into_iter().zip(res.raw_scores_i64) {
@@ -1828,7 +1849,9 @@ impl VerifiedStore {
         }
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f64_padded(query, padded_dim)?;
-        let res = guard.search_padded(&q_padded, q_norm, opts)?;
+        let res = self.threads.run(opts.threads, |t| {
+            guard.search_padded(&q_padded, q_norm, opts, t)
+        })?;
         self.telemetry.record(&res.cert);
         Ok(res)
     }
@@ -1873,7 +1896,9 @@ impl VerifiedStore {
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .unzip();
-        let results = guard.search_batch_padded(&padded, &q_norms, opts)?;
+        let results = self.threads.run(opts.threads, |t| {
+            guard.search_batch_padded(&padded, &q_norms, opts, t)
+        })?;
         for res in &results {
             self.telemetry.record(&res.cert);
         }
@@ -1922,15 +1947,18 @@ impl VerifiedStore {
             self.telemetry.record(&res.cert);
             return Ok(res);
         }
-        let res = index.search_mmr_padded_i16(
-            &q_padded,
-            slots.as_deref(),
-            opts.k,
-            fetch_k,
-            lambda_mult,
-            opts.parallel,
-            &ById::new(&guard.slot_to_id, TiePolicy::Cut),
-        )?;
+        let tie = ById::new(&guard.slot_to_id, TiePolicy::Cut);
+        let res = self.threads.run(opts.threads, |t| {
+            index.search_mmr_padded_i16(
+                &q_padded,
+                slots.as_deref(),
+                opts.k,
+                fetch_k,
+                lambda_mult,
+                t,
+                &tie,
+            )
+        })?;
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {
             let cos = (raw_sc as f64).clamp(-1.0, 1.0);

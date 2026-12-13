@@ -67,7 +67,7 @@ def run(ds: str, tmp: Path) -> list[dict]:
     st = uf.VerifiedStore.load(str(tmp / ds), mmap=True)
     print(f"\n{ds}: n={n_d} queries={n_q} C={C:.2f}")
 
-    d_ms, d_out = timed(lambda qi: st.search(Q[qi], k=K, parallel=False), n_q)
+    d_ms, d_out = timed(lambda qi: st.search(Q[qi], k=K, threads=1), n_q)
     d_reads = [c.exact_reads_performed for _, c in d_out]
     s_ms, _ = timed(lambda qi: st.search_sparse(*qsp[qi], k=K), n_q)
     print(f"  dense  search         reads mean {np.mean(d_reads):6.1f} p95 {np.percentile(d_reads, 95):6.1f}  p50 {d_ms:.3f} ms  "
@@ -84,7 +84,7 @@ def run(ds: str, tmp: Path) -> list[dict]:
             wd, ws = 1, 0
         else:
             wd, ws = round(w * C * SPARSE_SCALE**2 / (1 - w)), 1
-        h_ms, h_out = timed(lambda qi: st.search_hybrid(Q[qi], *qsp[qi], w_dense=wd, w_sparse=ws, k=K, parallel=False), n_q)
+        h_ms, h_out = timed(lambda qi: st.search_hybrid(Q[qi], *qsp[qi], w_dense=wd, w_sparse=ws, k=K, threads=1), n_q)
         reads = [c.exact_reads_performed for _, c, _ in h_out]
         preds = [[int(h["id"]) for h in hs] for hs, _, _ in h_out]
         Qn = Q / np.linalg.norm(Q, axis=1, keepdims=True)
