@@ -242,3 +242,9 @@ Closes D-038.
 **Why:** even with the exact k-th threshold from an oracle, 0.00% of 16-doc tiles are skippable on SIFT-1M (L2), arXiv 100k, DBpedia 100k and scifact (dot). SIFT norms span 507–510 from p1 to p99, and the embedding corpora are unit-norm.
 **Revive if:** a real dot-product corpus whose doc norms span at least 2× from p1 to p99.
 **Refs:** `bench/kill_norm_sorted.py`.
+
+## D-040 KILLED: Direct INT16 scoring under tight filters (2026-12-13)
+Closes D-036.
+**Decision:** Killed by its profile.
+**Why:** arXiv 100k at the bench's 0.1% filter (58 allowed docs, mmap store) takes 34.5 µs: 7.5 µs filter evaluation, about 10 µs engine call (8.4 µs at k=1), and about 15 µs building the hits (ids, doc_ids, payloads). Forcing exact INT16 over all 58 rows (k=58) takes 12.4 µs, more than the interval path at k=10. FAISS IDSelector's 7 µs returns ids only.
+**Revive if:** an engine profile at under 1% selectivity shows the INT8 pass at over 30% of query time.
