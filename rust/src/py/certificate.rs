@@ -1,0 +1,82 @@
+//! `SearchCertificate` Python class.
+
+use super::*;
+
+#[pyclass(name = "SearchCertificate", frozen)]
+#[derive(Clone)]
+pub struct PySearchCertificate {
+    #[pyo3(get)]
+    pub k: usize,
+    #[pyo3(get)]
+    pub total_docs: usize,
+    #[pyo3(get)]
+    pub sure_winners_count: usize,
+    #[pyo3(get)]
+    pub boundary_rescore_count: usize,
+    #[pyo3(get)]
+    pub exact_reads_performed: usize,
+    #[pyo3(get)]
+    pub pruned_count: usize,
+    #[pyo3(get)]
+    pub certified_zero_read: bool,
+    #[pyo3(get)]
+    pub tau: i64,
+    #[pyo3(get)]
+    pub sigma: i64,
+    /// Candidates tied with the `k`-th returned key but not returned.
+    #[pyo3(get)]
+    pub ties_beyond_k: usize,
+}
+
+impl From<RustCert> for PySearchCertificate {
+    fn from(c: RustCert) -> Self {
+        Self {
+            k: c.k,
+            total_docs: c.total_docs,
+            sure_winners_count: c.sure_winners_count,
+            boundary_rescore_count: c.boundary_rescore_count,
+            exact_reads_performed: c.exact_reads_performed,
+            pruned_count: c.pruned_count,
+            certified_zero_read: c.certified_zero_read,
+            tau: c.tau,
+            sigma: c.sigma,
+            ties_beyond_k: c.ties_beyond_k,
+        }
+    }
+}
+
+#[pymethods]
+impl PySearchCertificate {
+    #[getter]
+    fn pruning_rate(&self) -> f64 {
+        if self.total_docs == 0 {
+            1.0
+        } else {
+            self.pruned_count as f64 / self.total_docs as f64
+        }
+    }
+
+    #[getter]
+    fn exact_read_savings(&self) -> f64 {
+        if self.total_docs == 0 {
+            1.0
+        } else {
+            1.0 - (self.exact_reads_performed as f64 / self.total_docs as f64)
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "SearchCertificate(k={}, total={}, sure_winners={}, boundary={}, exact_reads={}, pruned={} [{:.2}%], zero_read={}, ties_beyond_k={})",
+            self.k,
+            self.total_docs,
+            self.sure_winners_count,
+            self.boundary_rescore_count,
+            self.exact_reads_performed,
+            self.pruned_count,
+            self.pruning_rate() * 100.0,
+            self.certified_zero_read,
+            self.ties_beyond_k
+        )
+    }
+}
