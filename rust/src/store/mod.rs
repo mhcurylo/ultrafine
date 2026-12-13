@@ -1,0 +1,2034 @@
+//! Unified mutable `VerifiedStore` and `StoreManager`.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+
+use roaring::RoaringBitmap;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+mod inner;
+mod integrity;
+mod manager;
+mod persist;
+mod search;
+mod types;
+
+use inner::*;
+use integrity::*;
+use persist::*;
+use search::*;
+
+pub use manager::StoreManager;
+pub use types::{
+    CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, ListCursor, ListPage, Metric,
+    ScrubCursor, ScrubIssue, ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchResult,
+    StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64,
+    VerifyReport,
+};
+
+use crate::checksum;
+use crate::engine::{
+    padded_dim_for, u_sq_bound, DocRec, IntMapSpec, SearchCertificate, TieOrder, TiePolicy,
+    VerifiedIndex, S_REF,
+};
+use crate::error::{Result, UltrafineError};
+use crate::filter::FilterExpr;
+use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
+use crate::payload::{PayloadSpan, PayloadStore};
+pub use crate::quant::NORM_Q20_LIMIT;
+use crate::quant::{
+    prepare_unit_f32_padded, prepare_unit_f64_padded, q20_to_f64, validate_finite_f32,
+    validate_finite_f64,
+};
+use crate::sparse::{SparseIndex, SparseSearchStats, SparseVector, SPARSE_FILE};
+use crate::state_hash::StateHasher;
+use crate::threshold;
+use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
+use crate::wal::{
+    cleanup_orphaned_files, gen_dir_name, read_manifest, replay_wal_with, sync_dir, wal_file_name,
+    write_manifest_atomic, DirLock, FsyncPolicy, Manifest, StoreConfig, WalOp, WalSync, WalVector,
+    WalWriter, MANIFEST_FORMAT_VERSION,
+};
+
+#[derive(Default)]
+struct SearchTelemetry {
+    total_queries: AtomicU64,
+    total_candidates_scanned: AtomicU64,
+    total_exact_reads: AtomicU64,
+    total_pruned: AtomicU64,
+}
+
+impl SearchTelemetry {
+    fn record(&self, cert: &SearchCertificate) {
+        self.total_queries.fetch_add(1, Ordering::Relaxed);
+        self.total_candidates_scanned
+            .fetch_add(cert.total_docs as u64, Ordering::Relaxed);
+        self.total_exact_reads
+            .fetch_add(cert.exact_reads_performed as u64, Ordering::Relaxed);
+        self.total_pruned
+            .fetch_add(cert.pruned_count as u64, Ordering::Relaxed);
+    }
+}
+
+/// The stored scale wins; a different requested one is an error (it would silently change the
+/// meaning of every stored weight). A store without one adopts the requested scale.
+fn resolve_sparse_scale(stored: Option<u32>, requested: Option<u32>) -> Result<Option<u32>> {
+    match (stored, requested) {
+        (Some(a), Some(b)) if a != b => Err(UltrafineError::InvalidParameter(format!(
+            "sparse_scale {b} conflicts with the store's persisted scale {a}"
+        ))),
+        (Some(a), _) => Ok(Some(a)),
+        (None, r) => Ok(r),
+    }
+}
+
+/// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`.
+pub struct VerifiedStore {
+    inner: RwLock<StoreInner>,
+    telemetry: SearchTelemetry,
+    /// Process that opened the handle: a forked child never syncs an inherited WAL on drop.
+    owner_pid: u32,
+}
+
+impl Drop for VerifiedStore {
+    /// Best-effort sync of a still-open writer's WAL (`Batched` / `None` / `GroupCommit` tails),
+    /// skipped in a forked child and on a poisoned store. Errors are ignored: call
+    /// [`VerifiedStore::close`] to observe them.
+    fn drop(&mut self) {
+        if std::process::id() != self.owner_pid {
+            return;
+        }
+        let inner = self.inner.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if inner.wal_sync.check().is_ok() {
+            if let Some(wal) = inner.wal.as_mut() {
+                let _ = wal.flush();
+            }
+        }
+    }
+}
+
+fn merge_json_patch(existing: &Value, patch: &Value) -> Value {
+    match (existing, patch) {
+        (Value::Object(dst), Value::Object(src)) => {
+            let mut merged = dst.clone();
+            for (k, v) in src {
+                let next = match merged.get(k) {
+                    Some(prev @ Value::Object(_)) if v.is_object() => merge_json_patch(prev, v),
+                    _ => v.clone(),
+                };
+                merged.insert(k.clone(), next);
+            }
+            Value::Object(merged)
+        }
+        _ => patch.clone(),
+    }
+}
+
+const METADATA_MAX_KEYS: usize = 64;
+const METADATA_MAX_KEY_BYTES: usize = 128;
+const METADATA_MAX_VALUE_BYTES: usize = 4096;
+
+fn validate_metadata(map: &BTreeMap<String, String>) -> Result<()> {
+    if map.len() > METADATA_MAX_KEYS {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "metadata may have at most {METADATA_MAX_KEYS} keys (got {})",
+            map.len()
+        )));
+    }
+    for (k, v) in map {
+        if k.is_empty() || k.len() > METADATA_MAX_KEY_BYTES {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "metadata keys must be 1..={METADATA_MAX_KEY_BYTES} bytes (got {})",
+                k.len()
+            )));
+        }
+        if v.len() > METADATA_MAX_VALUE_BYTES {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "metadata value for key '{k}' exceeds {METADATA_MAX_VALUE_BYTES} bytes (got {})",
+                v.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
+    let Some(p) = persist_dir else {
+        return false;
+    };
+    if p == dst {
+        return true;
+    }
+    matches!(
+        (fs::canonicalize(p), fs::canonicalize(dst)),
+        (Ok(a), Ok(b)) if a == b
+    )
+}
+
+/// Read one payload; `strict == false` maps a corrupt frame to `null` (legacy lenient reads).
+fn read_payload(payloads: &PayloadStore, slot: usize, strict: bool) -> Result<Value> {
+    match payloads.read_value(slot) {
+        Ok(v) => Ok(v),
+        Err(e) if strict => Err(e),
+        Err(_) => Ok(Value::Null),
+    }
+}
+
+fn encode_payload_json(payload: &Value) -> Vec<u8> {
+    serde_json::to_vec(payload).expect("serde_json::Value serialization is infallible")
+}
+
+impl VerifiedStore {
+    /// A purely in-memory store (no directory, no WAL); `dim` may be `None` to infer it on the
+    /// first upsert. Shorthand for `new("memory", dim, metric, None, false, false)`.
+    pub fn in_memory(dim: Option<usize>, metric: Metric) -> Result<Self> {
+        Self::new("memory", dim, metric, None, false, false)
+    }
+
+    /// Create a new `VerifiedStore` (`dim` may be `None` to infer on first upsert).
+    pub fn new(
+        name: impl Into<String>,
+        dim: Option<usize>,
+        metric: Metric,
+        persist_dir: Option<PathBuf>,
+        auto_persist: bool,
+        use_mmap: bool,
+    ) -> Result<Self> {
+        Self::new_with_config(
+            name,
+            dim,
+            metric,
+            persist_dir,
+            auto_persist,
+            use_mmap,
+            StoreConfig::default(),
+        )
+    }
+
+    /// Create a new `VerifiedStore` with explicit WAL & durability configuration.
+    pub fn new_with_config(
+        name: impl Into<String>,
+        dim: Option<usize>,
+        metric: Metric,
+        persist_dir: Option<PathBuf>,
+        auto_persist: bool,
+        use_mmap: bool,
+        config: StoreConfig,
+    ) -> Result<Self> {
+        config.validate()?;
+        let dir_lock = match persist_dir {
+            Some(ref dir) => {
+                fs::create_dir_all(dir)?;
+                Some(DirLock::acquire(dir)?)
+            }
+            None => None,
+        };
+        let mut inner = StoreInner {
+            name: name.into(),
+            metric,
+            dim: None,
+            index: None,
+            slot_to_id: Vec::new(),
+            slot_to_doc_id: Vec::new(),
+            id_to_slot: HashMap::new(),
+            doc_id_to_slots: HashMap::new(),
+            payloads: PayloadStore::new_memory(),
+            meta_index: MetadataIndex::new(),
+            doc_norms_q20: Vec::new(),
+            doc_recs: Vec::new(),
+            max_norm_q20: 0,
+            tombstones: Vec::new(),
+            live_count: 0,
+            persist_dir,
+            auto_persist,
+            use_mmap,
+            config,
+            gen_id: 0,
+            last_seq: 0,
+            wal: None,
+            dir_lock,
+            closed: false,
+            read_only: false,
+            metadata: BTreeMap::new(),
+            layout_epoch: fresh_layout_epoch(),
+            expiry: ExpiryIndex::default(),
+            clock: Arc::new(SystemClock),
+            applied_wal_len: None,
+            sparse: SparseIndex::with_empty_rows(0),
+            sparse_scale: config.sparse_scale,
+            wal_sync: Arc::default(),
+            pending_sync: None,
+        };
+        if let Some(d) = dim {
+            inner.ensure_dim_and_index(d)?;
+        }
+        Ok(Self {
+            inner: RwLock::new(inner),
+            telemetry: SearchTelemetry::default(),
+            owner_pid: std::process::id(),
+        })
+    }
+
+    /// Open an existing directory (`manifest.json`), or create a new store there.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore};
+    ///
+    /// # fn main() -> ultrafine_vec::Result<()> {
+    /// let dir = tempfile::tempdir().unwrap();
+    /// let store = VerifiedStore::open_or_create("docs", dir.path(), Some(4), Metric::Cosine, true, false)?;
+    /// store.upsert(vec![UpsertRecord {
+    ///     id: Some("a".into()),
+    ///     doc_id: None,
+    ///     vector: vec![1.0, 0.0, 0.0, 0.0],
+    ///     payload: serde_json::json!({}),
+    ///     sparse: None,
+    /// }])?;
+    /// drop(store);
+    ///
+    /// // Reopening the same directory recovers the data.
+    /// let store = VerifiedStore::open_or_create("docs", dir.path(), Some(4), Metric::Cosine, true, false)?;
+    /// assert_eq!(store.len(), 1);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn open_or_create(
+        name: impl Into<String>,
+        dir: impl AsRef<Path>,
+        dim: Option<usize>,
+        metric: Metric,
+        auto_persist: bool,
+        use_mmap: bool,
+    ) -> Result<Self> {
+        Self::open_or_create_with_config(
+            name,
+            dir,
+            dim,
+            metric,
+            auto_persist,
+            use_mmap,
+            StoreConfig::default(),
+        )
+    }
+
+    /// Open or create a store with explicit WAL & durability configuration.
+    pub fn open_or_create_with_config(
+        name: impl Into<String>,
+        dir: impl AsRef<Path>,
+        dim: Option<usize>,
+        metric: Metric,
+        auto_persist: bool,
+        use_mmap: bool,
+        config: StoreConfig,
+    ) -> Result<Self> {
+        config.validate()?;
+        let dir_path = dir.as_ref();
+        if dir_path.join("manifest.json").exists() {
+            Self::load_with_config(dir_path, use_mmap, auto_persist, config)
+        } else {
+            let store = Self::new_with_config(
+                name,
+                dim,
+                metric,
+                Some(dir_path.to_path_buf()),
+                auto_persist,
+                use_mmap,
+                config,
+            )?;
+            if auto_persist {
+                store.checkpoint()?;
+            }
+            Ok(store)
+        }
+    }
+
+    /// Load a persisted `VerifiedStore` from `dir` (with WAL replay and crash-tail recovery).
+    pub fn load(dir: impl AsRef<Path>, use_mmap: bool, auto_persist: bool) -> Result<Self> {
+        Self::load_with_config(dir, use_mmap, auto_persist, StoreConfig::default())
+    }
+
+    /// Load a persisted `VerifiedStore` from `dir` with explicit WAL & durability configuration.
+    pub fn load_with_config(
+        dir: impl AsRef<Path>,
+        use_mmap: bool,
+        auto_persist: bool,
+        config: StoreConfig,
+    ) -> Result<Self> {
+        Self::open_dir(dir.as_ref(), use_mmap, auto_persist, config, false, None)
+    }
+
+    /// Open a persisted store strictly read-only (shared lock, no repair, no writes).
+    ///
+    /// Many read-only handles may coexist, but they exclude (and are excluded by) a writer:
+    /// a writer's `load` fails with `StoreLocked` while any reader is open, and vice versa.
+    /// Opening never modifies the directory: orphaned generations are not cleaned up, a torn
+    /// WAL tail is skipped in memory rather than truncated, and `.lock` is neither created
+    /// nor written. If `.lock` does not exist (no writer ever opened the directory) no lock is
+    /// taken at all, which is best-effort: a writer may appear later, so the store is a
+    /// point-in-time view. All mutators fail with `ReadOnlyStore`.
+    pub fn open_readonly(dir: impl AsRef<Path>, use_mmap: bool) -> Result<Self> {
+        Self::open_dir(
+            dir.as_ref(),
+            use_mmap,
+            false,
+            StoreConfig::default(),
+            true,
+            None,
+        )
+    }
+
+    /// Point-in-time read: open read-only and replay only the WAL frames with `seq <= at_seq`
+    /// on top of the current generation, i.e. the state right after op `at_seq` was applied
+    /// (sound by the Lean `crash_prefix_split` theorem: a log prefix is a valid state).
+    ///
+    /// Reachable sequence numbers are `[base, last]`: `base` is the generation's checkpoint
+    /// seq (history before the last checkpoint/compaction is not retained) and `last` the
+    /// final intact WAL frame. `last_seq()` of the handle reports the applied seq.
+    ///
+    /// # Errors
+    /// `InvalidParameter` if `at_seq` is outside `[base, last]`; plus every error of [`Self::open_readonly`].
+    pub fn open_readonly_at(dir: impl AsRef<Path>, use_mmap: bool, at_seq: u64) -> Result<Self> {
+        Self::open_dir(
+            dir.as_ref(),
+            use_mmap,
+            false,
+            StoreConfig::default(),
+            true,
+            Some(at_seq),
+        )
+    }
+
+    fn open_dir(
+        dir_path: &Path,
+        use_mmap: bool,
+        auto_persist: bool,
+        config: StoreConfig,
+        read_only: bool,
+        at_seq: Option<u64>,
+    ) -> Result<Self> {
+        config.validate()?;
+        if !dir_path.exists() {
+            return Err(UltrafineError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("store directory '{}' does not exist", dir_path.display()),
+            )));
+        }
+        let dir_lock = if read_only {
+            DirLock::acquire_shared(dir_path)?
+        } else {
+            Some(DirLock::acquire(dir_path)?)
+        };
+        let manifest = read_manifest(dir_path)?;
+        if !read_only {
+            cleanup_orphaned_files(dir_path, manifest.gen_id)?;
+        }
+        let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
+        let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
+        let (state, index, payloads, sparse) = load_state_and_index(&gen_dir, use_mmap)?;
+        let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
+            build_loaded_slot_maps(&state, &payloads)?;
+
+        let wal_path = dir_path.join(&manifest.wal_file);
+        let mut replay =
+            replay_wal_with(&wal_path, manifest.gen_id, manifest.last_seq, !read_only)?;
+        if let Some(n) = at_seq {
+            if n < manifest.last_seq || n > replay.last_seq {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "at_seq {n} is not reachable: this generation covers seq {}..={} \
+                     (history before the last checkpoint is not retained)",
+                    manifest.last_seq, replay.last_seq
+                )));
+            }
+            let keep = replay.seqs.partition_point(|&s| s <= n);
+            if keep > 0 && !replay.call_ends[keep - 1] {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "at_seq {n} is inside a multi-record call; use a seq that ends a call \
+                     (as returned by last_seq())"
+                )));
+            }
+            replay.ops.truncate(keep);
+            replay.seqs.truncate(keep);
+            replay.frame_ends.truncate(keep);
+            replay.last_seq = n;
+        }
+        let replayed_ops = replay.ops.len();
+        let applied_wal_len = read_only.then(|| {
+            replay
+                .frame_ends
+                .last()
+                .copied()
+                .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
+        });
+
+        let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref());
+        let mut inner = StoreInner {
+            name: state.name,
+            metric: state.metric,
+            dim: state.dim,
+            index,
+            slot_to_id: state.slot_to_id,
+            slot_to_doc_id: state.slot_to_doc_id,
+            id_to_slot,
+            doc_id_to_slots,
+            payloads,
+            meta_index,
+            doc_norms_q20: state.doc_norms_q20,
+            doc_recs,
+            max_norm_q20,
+            tombstones: state.tombstones,
+            live_count,
+            persist_dir: Some(dir_path.to_path_buf()),
+            auto_persist,
+            use_mmap,
+            config,
+            gen_id: manifest.gen_id,
+            last_seq: manifest.last_seq,
+            wal: None,
+            dir_lock,
+            closed: false,
+            read_only,
+            metadata: manifest.metadata.clone(),
+            layout_epoch: fresh_layout_epoch(),
+            expiry,
+            clock: Arc::new(SystemClock),
+            applied_wal_len,
+            sparse,
+            sparse_scale,
+            wal_sync: Arc::default(),
+            pending_sync: None,
+        };
+        if !read_only && manifest.sparse_scale != inner.sparse_scale {
+            // Adopt a newly requested scale durably before any weight is quantized with it.
+            let mut m = manifest.clone();
+            m.sparse_scale = inner.sparse_scale;
+            write_manifest_atomic(dir_path, &m)?;
+        }
+        for op in replay.ops {
+            inner.apply_wal_op(op)?;
+        }
+        inner.last_seq = replay.last_seq;
+        if !read_only {
+            let mut wal = WalWriter::open_existing(
+                &wal_path,
+                replay.last_seq,
+                replayed_ops,
+                config.fsync_policy,
+            )?;
+            // Replayed frames are visible now: make them durable first (a previous
+            // `Batched` / `None` / crashed run may have left them only in the page cache).
+            if replayed_ops > 0 {
+                wal.flush()?;
+            }
+            inner.install_wal(wal)?;
+        }
+        Ok(Self {
+            inner: RwLock::new(inner),
+            telemetry: SearchTelemetry::default(),
+            owner_pid: std::process::id(),
+        })
+    }
+
+    /// Checkpoint current state atomically into a new generation directory and reset the WAL.
+    pub fn checkpoint(&self) -> Result<()> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
+        guard.checkpoint_inner()
+    }
+
+    /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
+    pub fn flush(&self) -> Result<()> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        if guard.closed {
+            return Ok(());
+        }
+        guard.wal_sync.check()?;
+        guard.sync_wal()
+    }
+
+    /// The read lock, refused (`StorePoisoned`) once a WAL write / sync / checkpoint failed.
+    fn read_healthy(&self) -> Result<std::sync::RwLockReadGuard<'_, StoreInner>> {
+        let guard = self.inner.read().expect("store lock poisoned");
+        guard.wal_sync.check()?;
+        Ok(guard)
+    }
+
+    /// The durability barrier: run `f` under the write lock, then (`GroupCommit`) wait outside
+    /// the lock until the frames it appended are durable. A sync failure poisons the store.
+    fn mutate<T>(&self, f: impl FnOnce(&mut StoreInner) -> Result<T>) -> Result<T> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        let res = f(&mut guard);
+        let Some(seq) = guard.pending_sync.take() else {
+            return res;
+        };
+        let sync = Arc::clone(&guard.wal_sync);
+        drop(guard);
+        let synced = sync.wait_durable(seq);
+        let out = res?;
+        synced.map(|()| out)
+    }
+
+    /// Flush WAL, deterministically release the exclusive directory lock, and mark the store
+    /// closed. Idempotent. If the final flush fails the error is returned and the store stays
+    /// open so the caller can retry. After close, mutations fail with
+    /// [`UltrafineError::StoreClosed`]; reads, `snapshot()` and `save()` to another directory
+    /// keep working.
+    pub fn close(&self) -> Result<()> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        if guard.closed {
+            return Ok(());
+        }
+        // A poisoned store closes without syncing (so it can be reopened); a failing final
+        // sync poisons it, and it is closed anyway with the error returned.
+        let synced = match guard.wal_sync.check() {
+            Ok(()) => guard.sync_wal(),
+            Err(_) => Ok(()),
+        };
+        guard.wal_sync.reset(None, 0);
+        guard.wal = None;
+        guard.dir_lock = None;
+        guard.closed = true;
+        synced
+    }
+
+    /// Whether this store was opened with [`open_readonly`](Self::open_readonly).
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.inner.read().expect("store lock poisoned").read_only
+    }
+
+    /// Whether [`close`](Self::close) has completed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.inner.read().expect("store lock poisoned").closed
+    }
+
+    /// Directory this store persists to (`None` for an in-memory store).
+    #[must_use]
+    pub fn persist_dir(&self) -> Option<PathBuf> {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .persist_dir
+            .clone()
+    }
+
+    /// User metadata stored in `manifest.json` (empty if none was set).
+    #[must_use]
+    pub fn metadata(&self) -> BTreeMap<String, String> {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .metadata
+            .clone()
+    }
+
+    /// Replace the whole user metadata map (at most 64 keys; keys 1..=128 bytes; values at most
+    /// 4096 bytes).
+    ///
+    /// Metadata is not a WAL operation; it lives in `manifest.json`. Persistence rule:
+    /// * no `persist_dir`: in-memory only;
+    /// * `persist_dir` with an existing `manifest.json`: the current on-disk manifest is
+    ///   re-read, only its `metadata` field is replaced, and it is atomically rewritten
+    ///   (regardless of `auto_persist`; `gen_id`, `wal_file` and `last_seq` are untouched so the
+    ///   WAL tail stays valid);
+    /// * `persist_dir` without a manifest yet (fresh store): with
+    ///   `auto_persist` a checkpoint is written (which records the metadata); without
+    ///   `auto_persist` the metadata stays in memory until the next explicit `checkpoint()`/`save()`.
+    ///
+    /// Fails with [`UltrafineError::StoreClosed`] after `close()`.
+    pub fn set_metadata(&self, map: BTreeMap<String, String>) -> Result<()> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
+        validate_metadata(&map)?;
+        let old = std::mem::replace(&mut guard.metadata, map);
+        let res = guard.persist_metadata();
+        if res.is_err() {
+            guard.metadata = old;
+        }
+        res
+    }
+
+    /// Save a crash-safe checkpointed snapshot to `dir` (reusing `checkpoint()` if `dir` is the
+    /// active `persist_dir`).
+    pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
+        let dir_path = dir.as_ref();
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.wal_sync.check()?;
+        if is_same_dir(guard.persist_dir.as_deref(), dir_path) {
+            guard.checkpoint_inner()
+        } else {
+            fs::create_dir_all(dir_path)?;
+            let _temp_lock = DirLock::acquire(dir_path)?;
+            guard.checkpoint_to_dir(dir_path, false)
+        }
+    }
+
+    /// Export a hot, crash-safe read-only snapshot to `dst_dir` under a shared read lock
+    /// (allowing concurrent searches without write-lock stalls).
+    pub fn snapshot(&self, dst_dir: impl AsRef<Path>) -> Result<()> {
+        let dst_path = dst_dir.as_ref();
+        let guard = self.read_healthy()?;
+        fs::create_dir_all(dst_path)?;
+        if is_same_dir(guard.persist_dir.as_deref(), dst_path) {
+            return Err(UltrafineError::InvalidParameter(
+                "snapshot destination must differ from active persist_dir; use checkpoint() instead"
+                    .to_string(),
+            ));
+        }
+        let _snap_lock = DirLock::acquire(dst_path)?;
+        let old_gen = if dst_path.join("manifest.json").exists() {
+            read_manifest(dst_path)?.gen_id
+        } else {
+            0
+        };
+        guard.write_generation_snapshot(dst_path, old_gen)?;
+        cleanup_previous_gen(dst_path, old_gen);
+        Ok(())
+    }
+
+    /// Fast live backup into a new (or empty) directory `dest`: the immutable current
+    /// generation is hard-linked (copied when linking fails, e.g. across filesystems) and the
+    /// WAL is copied up to this handle's `last_seq`; `manifest.json` is written last, so a
+    /// crash mid-backup leaves no openable half-store. Returns the backup's `last_seq`.
+    ///
+    /// Cost is `O(WAL tail)` bytes instead of a full rewrite ([`Self::snapshot`]). Writers are
+    /// blocked for the duration (the WAL is synced first). On a read-only handle (including
+    /// [`Self::open_readonly_at`]) exactly the replayed WAL prefix is copied, so
+    /// `open_readonly_at(dir, at_seq=N).backup(dest)` restores the state at `N`.
+    ///
+    /// Hard links share inodes with the source: media rot then affects both copies — copy
+    /// `dest` to other storage (or run `verify`/`scrub` on it) for an independent backup.
+    ///
+    /// # Errors
+    /// `InvalidParameter` for an in-memory / non-WAL-persisted store (use `snapshot`), a
+    /// non-empty `dest`, or `dest` inside / equal to the store directory; I/O errors.
+    pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
+        let dest = dest.as_ref();
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.wal_sync.check()?;
+        if guard.closed {
+            return Err(UltrafineError::StoreClosed {
+                name: guard.name.clone(),
+            });
+        }
+        let authoritative = guard.read_only || (guard.auto_persist && guard.wal.is_some());
+        let src = match guard.persist_dir.clone() {
+            Some(dir) if authoritative && guard.gen_id > 0 => dir,
+            _ => {
+                return Err(UltrafineError::InvalidParameter(
+                    "backup() needs a WAL-persisted store in the manifest layout; use \
+                     snapshot() for in-memory or auto_persist=False stores"
+                        .to_string(),
+                ));
+            }
+        };
+        if dest.exists() {
+            if fs::read_dir(dest)?.next().is_some() {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "backup destination '{}' is not empty",
+                    dest.display()
+                )));
+            }
+        } else {
+            fs::create_dir_all(dest)?;
+        }
+        let (src_abs, dest_abs) = (fs::canonicalize(&src)?, fs::canonicalize(dest)?);
+        if dest_abs.starts_with(&src_abs) {
+            return Err(UltrafineError::InvalidParameter(
+                "backup destination must be outside the store directory".to_string(),
+            ));
+        }
+
+        let manifest = read_manifest(&src)?;
+        if manifest.gen_id != guard.gen_id {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "manifest gen {} != open generation {}",
+                manifest.gen_id, guard.gen_id
+            )));
+        }
+        let wal_len = match guard.applied_wal_len {
+            Some(len) => len,
+            None => {
+                let wal = guard.wal.as_mut().expect("authoritative writer has a WAL");
+                wal.flush()?;
+                fs::metadata(src.join(&manifest.wal_file))?.len()
+            }
+        };
+
+        let gen_name = gen_dir_name(manifest.gen_id);
+        let (src_gen, dest_gen) = (src.join(&gen_name), dest.join(&gen_name));
+        fs::create_dir(&dest_gen)?;
+        for entry in fs::read_dir(&src_gen)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let to = dest_gen.join(entry.file_name());
+            if fs::hard_link(entry.path(), &to).is_err() {
+                fs::copy(entry.path(), &to)?;
+                crate::durable::sync_all(&File::open(&to)?)?;
+            }
+        }
+        sync_dir(&dest_gen)?;
+
+        let mut reader = File::open(src.join(&manifest.wal_file))?.take(wal_len);
+        let wal_dest = dest.join(&manifest.wal_file);
+        let mut out = File::create(&wal_dest)?;
+        let copied = io::copy(&mut reader, &mut out)?;
+        if copied != wal_len {
+            return Err(UltrafineError::CorruptWal(format!(
+                "WAL shorter than its replayed prefix ({copied} < {wal_len} bytes)"
+            )));
+        }
+        crate::durable::sync_all(&out)?;
+        drop(out);
+
+        write_manifest_atomic(dest, &manifest)?;
+        sync_dir(dest)?;
+        Ok(guard.last_seq)
+    }
+
+    /// Idempotent upsert (`f32` vectors): creates new records (auto-UUID if `id` is `None`) and
+    /// overwrites existing IDs.
+    pub fn upsert(&self, records: Vec<UpsertRecord>) -> Result<Vec<String>> {
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            if records.is_empty() {
+                return Ok(Vec::new());
+            }
+            let first_dim = guard.dim.unwrap_or(records[0].vector.len());
+            let padded_dim = padded_dim_for(first_dim)?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+
+            let mut prepared = Vec::with_capacity(records.len());
+            let mut wal_ops = if need_wal {
+                Vec::with_capacity(records.len())
+            } else {
+                Vec::new()
+            };
+            for rec in records {
+                if rec.vector.len() != first_dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: first_dim,
+                        got: rec.vector.len(),
+                    });
+                }
+                validate_expiry(&rec.payload)?;
+                let (padded_i16, norm) = prepare_unit_f32_padded(&rec.vector, padded_dim)?;
+                let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+                let sparse = rec.sparse.filter(|v| v.nnz() > 0);
+                if need_wal {
+                    wal_ops.push(WalOp::Upsert {
+                        id: id.clone(),
+                        doc_id: rec.doc_id.clone(),
+                        vec: WalVector::F32(rec.vector),
+                        payload_json: encode_payload_json(&rec.payload),
+                        sparse: sparse.clone(),
+                    });
+                }
+                prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
+            }
+
+            guard.ensure_dim_and_index(first_dim)?;
+            let mut ids = Vec::with_capacity(prepared.len());
+            for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
+                ids.push(id.clone());
+                guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
+            }
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(ids)
+        })
+    }
+
+    /// Idempotent upsert of already-quantized [`ExactVector`]s (the lossless import side of
+    /// [`Self::list_page`] with vectors): the codes and norm are stored as given, so an export →
+    /// `upsert_exact` round trip is bit-identical, including search scores and certificates.
+    ///
+    /// # Errors
+    /// `DimMismatch`; `InvalidParameter` for a code outside `[-S_REF, S_REF]` or a negative /
+    /// non-finite norm (nothing is written then).
+    pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<String>> {
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            if records.is_empty() {
+                return Ok(Vec::new());
+            }
+            let first_dim = guard.dim.unwrap_or(records[0].vector.codes.len());
+            let padded_dim = padded_dim_for(first_dim)?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            for rec in &records {
+                if rec.vector.codes.len() != first_dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: first_dim,
+                        got: rec.vector.codes.len(),
+                    });
+                }
+                validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
+                validate_expiry(&rec.payload)?;
+            }
+            let wal_ops: Vec<WalOp> = if need_wal {
+                records
+                    .iter()
+                    .map(|rec| WalOp::Upsert {
+                        id: rec.id.clone(),
+                        doc_id: rec.doc_id.clone(),
+                        vec: WalVector::ExactI16 {
+                            codes: rec.vector.codes.clone(),
+                            norm_q20: rec.vector.norm_q20,
+                        },
+                        payload_json: encode_payload_json(&rec.payload),
+                        sparse: rec.sparse.clone().filter(|v| v.nnz() > 0),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            guard.ensure_dim_and_index(first_dim)?;
+            let mut ids = Vec::with_capacity(records.len());
+            let mut padded = vec![0i16; padded_dim];
+            for rec in records {
+                padded[..first_dim].copy_from_slice(&rec.vector.codes);
+                ids.push(rec.id.clone());
+                guard.insert_slot(
+                    rec.id,
+                    rec.doc_id,
+                    &padded,
+                    rec.vector.norm_q20,
+                    rec.payload,
+                    rec.sparse.as_ref().filter(|v| v.nnz() > 0),
+                )?;
+            }
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(ids)
+        })
+    }
+
+    /// Idempotent upsert (`f64` vectors).
+    pub fn upsert_f64(&self, records: Vec<UpsertRecordF64>) -> Result<Vec<String>> {
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            if records.is_empty() {
+                return Ok(Vec::new());
+            }
+            let first_dim = guard.dim.unwrap_or(records[0].vector.len());
+            let padded_dim = padded_dim_for(first_dim)?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+
+            let mut prepared = Vec::with_capacity(records.len());
+            let mut wal_ops = if need_wal {
+                Vec::with_capacity(records.len())
+            } else {
+                Vec::new()
+            };
+            for rec in records {
+                if rec.vector.len() != first_dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: first_dim,
+                        got: rec.vector.len(),
+                    });
+                }
+                validate_expiry(&rec.payload)?;
+                let (padded_i16, norm) = prepare_unit_f64_padded(&rec.vector, padded_dim)?;
+                let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+                let sparse = rec.sparse.filter(|v| v.nnz() > 0);
+                if need_wal {
+                    wal_ops.push(WalOp::Upsert {
+                        id: id.clone(),
+                        doc_id: rec.doc_id.clone(),
+                        vec: WalVector::F64(rec.vector),
+                        payload_json: encode_payload_json(&rec.payload),
+                        sparse: sparse.clone(),
+                    });
+                }
+                prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
+            }
+
+            guard.ensure_dim_and_index(first_dim)?;
+            let mut ids = Vec::with_capacity(prepared.len());
+            for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
+                ids.push(id.clone());
+                guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
+            }
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(ids)
+        })
+    }
+
+    /// Strict update-only (`f32`): returns `Ok(false)` if `id` does not exist or was deleted.
+    /// Never creates or resurrects a record.
+    pub fn update(&self, id: &str, vector: Option<&[f32]>, payload: Option<Value>) -> Result<bool> {
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let Some(slot) = guard.visible_slot(id) else {
+                return Ok(false);
+            };
+            if let Some(ref p) = payload {
+                validate_expiry(p)?;
+            }
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = Vec::new();
+            if let Some(vec) = vector {
+                let dim = guard.dim.expect("dim set for existing record");
+                if vec.len() != dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: dim,
+                        got: vec.len(),
+                    });
+                }
+                let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+                let (padded_i16, norm) = prepare_unit_f32_padded(vec, padded_dim)?;
+                let doc_id = guard.slot_to_doc_id[slot].clone();
+                let new_payload = match payload {
+                    Some(p) => p,
+                    None => guard.payloads.read_value(slot)?,
+                };
+                let sparse = guard.sparse.row(slot);
+                if need_wal {
+                    wal_ops.push(WalOp::Upsert {
+                        id: id.to_string(),
+                        doc_id: doc_id.clone(),
+                        vec: WalVector::F32(vec.to_vec()),
+                        payload_json: encode_payload_json(&new_payload),
+                        sparse: sparse.clone(),
+                    });
+                }
+                guard.insert_slot(
+                    id.to_string(),
+                    doc_id,
+                    &padded_i16,
+                    norm,
+                    new_payload,
+                    sparse.as_ref(),
+                )?;
+                guard.record_wal_ops(&wal_ops)?;
+                guard.maybe_auto_compact()?;
+            } else if let Some(new_payload) = payload {
+                if need_wal {
+                    wal_ops.push(WalOp::UpdatePayload {
+                        id: id.to_string(),
+                        payload_json: encode_payload_json(&new_payload),
+                    });
+                }
+                if guard.meta_index.has_fields() {
+                    let old_payload = guard.payloads.read_value(slot)?;
+                    guard
+                        .meta_index
+                        .update_slot(slot, &old_payload, &new_payload);
+                }
+                guard.expiry.set(slot, expiry_of(&new_payload));
+                guard.payloads.set(slot, new_payload);
+                guard.record_wal_ops(&wal_ops)?;
+            }
+            Ok(true)
+        })
+    }
+
+    /// Strict partial payload merge (`patch` must be a JSON object): deep-merges keys into the
+    /// existing payload for `id`. Returns `Ok(false)` if `id` is missing or deleted.
+    pub fn patch_payload(&self, id: &str, patch: Value) -> Result<bool> {
+        if !patch.is_object() {
+            return Err(UltrafineError::InvalidParameter(
+                "patch_payload requires a JSON object".to_string(),
+            ));
+        }
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let Some(slot) = guard.visible_slot(id) else {
+                return Ok(false);
+            };
+            let old_payload = guard.payloads.read_value(slot)?;
+            let new_payload = merge_json_patch(&old_payload, &patch);
+            validate_expiry(&new_payload)?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let wal_ops = if need_wal {
+                vec![WalOp::UpdatePayload {
+                    id: id.to_string(),
+                    payload_json: encode_payload_json(&new_payload),
+                }]
+            } else {
+                Vec::new()
+            };
+            if guard.meta_index.has_fields() {
+                guard
+                    .meta_index
+                    .update_slot(slot, &old_payload, &new_payload);
+            }
+            guard.expiry.set(slot, expiry_of(&new_payload));
+            guard.payloads.set(slot, new_payload);
+            guard.record_wal_ops(&wal_ops)?;
+            Ok(true)
+        })
+    }
+
+    /// Create (or rebuild) an opt-in metadata index on `field` (supports dotted nested keys).
+    pub fn create_payload_index(&self, field: &str, kind: FieldIndexType) -> Result<()> {
+        if field.is_empty() {
+            return Err(UltrafineError::InvalidParameter(
+                "indexed field name must be non-empty".to_string(),
+            ));
+        }
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
+        guard.meta_index.create_empty_field(field.to_string(), kind);
+        let live_slots = guard.meta_index.live_slots_vec();
+        for slot in live_slots {
+            let payload = guard.payloads.read_value(slot)?;
+            guard.meta_index.index_slot_for_field(field, slot, &payload);
+        }
+        if guard.auto_persist && guard.persist_dir.is_some() {
+            guard.checkpoint_inner()?;
+        }
+        Ok(())
+    }
+
+    /// Drop an opt-in metadata index by field name, returning `true` if it existed.
+    pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
+        let removed = guard.meta_index.drop_field(field);
+        if removed && guard.auto_persist && guard.persist_dir.is_some() {
+            guard.checkpoint_inner()?;
+        }
+        Ok(removed)
+    }
+
+    /// List configured opt-in metadata indexes (`(field, FieldIndexType)` sorted by field name).
+    #[must_use]
+    pub fn list_payload_indexes(&self) -> Vec<(String, FieldIndexType)> {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .meta_index
+            .schema()
+    }
+
+    /// Delete records by external ID (silent on missing IDs). Returns count deleted.
+    pub fn delete(&self, ids: &[String]) -> Result<usize> {
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = Vec::new();
+            let mut deleted = 0usize;
+            for id in ids {
+                if let Some(&slot) = guard.id_to_slot.get(id) {
+                    guard.tombstone_slot(slot)?;
+                    deleted += 1;
+                    if need_wal {
+                        wal_ops.push(WalOp::Delete { id: id.clone() });
+                    }
+                }
+            }
+            if deleted > 0 {
+                guard.record_wal_ops(&wal_ops)?;
+                guard.maybe_auto_compact()?;
+            }
+            Ok(deleted)
+        })
+    }
+
+    /// Cascade delete all slots sharing `doc_id`. Returns count deleted.
+    pub fn delete_by_doc_id(&self, doc_id: &str) -> Result<usize> {
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let Some(slots) = guard.doc_id_to_slots.get(doc_id).cloned() else {
+                return Ok(0);
+            };
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = if need_wal {
+                Vec::with_capacity(slots.len())
+            } else {
+                Vec::new()
+            };
+            let count = slots.len();
+            for slot in slots {
+                if need_wal {
+                    let id = guard.slot_to_id[slot]
+                        .clone()
+                        .expect("live slot must have id");
+                    wal_ops.push(WalOp::Delete { id });
+                }
+                guard.tombstone_slot(slot)?;
+            }
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(count)
+        })
+    }
+
+    /// Delete all live records matching `filter`. Returns count deleted.
+    pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let matching = guard.eval_filter_bitmap(filter, None)?;
+            let count = matching.len() as usize;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = if need_wal {
+                Vec::with_capacity(count)
+            } else {
+                Vec::new()
+            };
+            for slot_u32 in matching {
+                let slot = slot_u32 as usize;
+                if need_wal {
+                    let id = guard.slot_to_id[slot]
+                        .clone()
+                        .expect("live slot must have id");
+                    wal_ops.push(WalOp::Delete { id });
+                }
+                guard.tombstone_slot(slot)?;
+            }
+            if count > 0 {
+                guard.record_wal_ops(&wal_ops)?;
+                guard.maybe_auto_compact()?;
+            }
+            Ok(count)
+        })
+    }
+
+    /// Fetch one record by ID (`None` if missing or deleted), propagating disk payload errors.
+    pub fn try_get(&self, id: &str) -> Result<Option<StoredRecord>> {
+        let guard = self.read_healthy()?;
+        let Some(slot) = guard.visible_slot(id) else {
+            return Ok(None);
+        };
+        let payload = guard.payloads.read_value(slot)?;
+        Ok(Some(StoredRecord {
+            id: id.to_string(),
+            doc_id: guard.slot_to_doc_id[slot].clone(),
+            payload,
+        }))
+    }
+
+    /// Fetch one record by ID (`None` if missing or deleted). A corrupt on-disk payload also
+    /// yields `None`; use [`Self::try_get`] to surface it.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<StoredRecord> {
+        self.try_get(id).ok().flatten()
+    }
+
+    /// Fetch multiple records by ID (silent on missing IDs, preserves found input order).
+    ///
+    /// A payload that fails its on-disk CRC32/JSON check is returned as `null`; use
+    /// [`Self::try_get_many`] to surface the corruption instead.
+    #[must_use]
+    pub fn get_many(&self, ids: &[String]) -> Vec<StoredRecord> {
+        // Lenient: only a poisoned store errors here, and it yields nothing (see `try_get_many`).
+        self.get_many_impl(ids, false).unwrap_or_default()
+    }
+
+    /// Like [`Self::get_many`], but a corrupt on-disk payload is an error, not `null`.
+    pub fn try_get_many(&self, ids: &[String]) -> Result<Vec<StoredRecord>> {
+        self.get_many_impl(ids, true)
+    }
+
+    fn get_many_impl(&self, ids: &[String], strict: bool) -> Result<Vec<StoredRecord>> {
+        let guard = self.read_healthy()?;
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(slot) = guard.visible_slot(id) {
+                let payload = read_payload(&guard.payloads, slot, strict)?;
+                out.push(StoredRecord {
+                    id: id.clone(),
+                    doc_id: guard.slot_to_doc_id[slot].clone(),
+                    payload,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// List live records matching optional `filter`, capped at optional `limit`.
+    ///
+    /// A payload that fails its on-disk CRC32/JSON check is returned as `null` (and can then
+    /// fail to match a filter); use [`Self::try_list`] to surface the corruption instead.
+    #[must_use]
+    pub fn list(&self, filter: Option<&FilterExpr>, limit: Option<usize>) -> Vec<StoredRecord> {
+        // Lenient: only a poisoned store errors here, and it yields nothing (see `try_list`).
+        self.list_impl(filter, limit, false).unwrap_or_default()
+    }
+
+    /// Like [`Self::list`], but a corrupt on-disk payload is an error, not `null`.
+    pub fn try_list(
+        &self,
+        filter: Option<&FilterExpr>,
+        limit: Option<usize>,
+    ) -> Result<Vec<StoredRecord>> {
+        self.list_impl(filter, limit, true)
+    }
+
+    /// Cursor-paginated listing in slot order, optionally with each record's [`ExactVector`].
+    ///
+    /// Pass `cursor = None` for the first page and the returned `next` for the following ones.
+    /// Every page costs `O(limit)` work plus skipped tombstones/non-matches, not `O(n)`.
+    /// Within one layout epoch, records alive and unmodified for the whole walk appear exactly
+    /// once, in the same order as [`Self::list`]; a record re-upserted mid-walk moves to a
+    /// new, later slot and may appear again. With a filter, `next` points at the next
+    /// candidate slot, so the final page can be empty. Corrupt payloads are errors (strict).
+    ///
+    /// # Errors
+    /// `InvalidParameter` for `limit == 0` or a stale cursor (see [`ListCursor`]); disk payload
+    /// read errors.
+    pub fn list_page(
+        &self,
+        filter: Option<&FilterExpr>,
+        limit: usize,
+        cursor: Option<ListCursor>,
+        with_vectors: bool,
+    ) -> Result<ListPage> {
+        if limit == 0 {
+            return Err(UltrafineError::InvalidParameter(
+                "list_page limit must be > 0".to_string(),
+            ));
+        }
+        let guard = self.read_healthy()?;
+        let n_slots = guard.tombstones.len();
+        let start = match cursor {
+            None => 0,
+            Some(c) if c.epoch == guard.layout_epoch => {
+                usize::try_from(c.slot).unwrap_or(usize::MAX).min(n_slots)
+            }
+            Some(_) => {
+                return Err(UltrafineError::InvalidParameter(
+                    "stale list cursor: slots were renumbered by compact()/clear() or the store \
+                     was reopened; restart from the first page"
+                        .to_string(),
+                ));
+            }
+        };
+        let mut picked: Vec<(usize, Value)> = Vec::new();
+        let expired = guard.expired_now().unwrap_or_default();
+        let next_slot = if let Some(f) = filter {
+            let plan = guard.meta_index.evaluate(f);
+            let mut candidates = &plan.definite | &plan.uncertain;
+            candidates -= &expired;
+            candidates.remove_range(..u32::try_from(start).unwrap_or(u32::MAX));
+            let mut it = candidates.iter();
+            while picked.len() < limit {
+                let Some(slot_u32) = it.next() else { break };
+                let slot = slot_u32 as usize;
+                let payload = guard.payloads.read_value(slot)?;
+                if plan.definite.contains(slot_u32) || f.matches(&payload) {
+                    picked.push((slot, payload));
+                }
+            }
+            it.next().map(|s| s as usize)
+        } else {
+            let mut live = (start..n_slots)
+                .filter(|&slot| !guard.tombstones[slot] && !expired.contains(slot as u32));
+            while picked.len() < limit {
+                let Some(slot) = live.next() else { break };
+                picked.push((slot, guard.payloads.read_value(slot)?));
+            }
+            live.next()
+        };
+        let mut scratch = Vec::new();
+        let vectors = with_vectors.then(|| {
+            picked
+                .iter()
+                .map(|&(slot, _)| guard.exact_vector(slot, &mut scratch))
+                .collect()
+        });
+        let sparse = with_vectors.then(|| {
+            picked
+                .iter()
+                .map(|&(slot, _)| guard.sparse.row(slot))
+                .collect()
+        });
+        let records = picked
+            .into_iter()
+            .map(|(slot, payload)| StoredRecord {
+                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                doc_id: guard.slot_to_doc_id[slot].clone(),
+                payload,
+            })
+            .collect();
+        Ok(ListPage {
+            records,
+            vectors,
+            sparse,
+            next: next_slot.map(|slot| ListCursor {
+                epoch: guard.layout_epoch,
+                slot: slot as u64,
+            }),
+        })
+    }
+
+    fn list_impl(
+        &self,
+        filter: Option<&FilterExpr>,
+        limit: Option<usize>,
+        strict: bool,
+    ) -> Result<Vec<StoredRecord>> {
+        let guard = self.read_healthy()?;
+        let mut out = Vec::new();
+        let cap = limit.unwrap_or(usize::MAX);
+        if cap == 0 {
+            return Ok(out);
+        }
+        let expired = guard.expired_now().unwrap_or_default();
+        if let Some(f) = filter {
+            let plan = guard.meta_index.evaluate(f);
+            for slot_u32 in &(&plan.definite | &plan.uncertain) - &expired {
+                let slot = slot_u32 as usize;
+                let payload = read_payload(&guard.payloads, slot, strict)?;
+                if !plan.definite.contains(slot_u32) && !f.matches(&payload) {
+                    continue;
+                }
+                out.push(StoredRecord {
+                    id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                    doc_id: guard.slot_to_doc_id[slot].clone(),
+                    payload,
+                });
+                if out.len() >= cap {
+                    break;
+                }
+            }
+        } else {
+            for slot in guard.meta_index.live_slots_vec() {
+                if expired.contains(slot as u32) {
+                    continue;
+                }
+                let payload = read_payload(&guard.payloads, slot, strict)?;
+                out.push(StoredRecord {
+                    id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                    doc_id: guard.slot_to_doc_id[slot].clone(),
+                    payload,
+                });
+                if out.len() >= cap {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Count live, unexpired records, optionally matching `filter` (zero disk payload reads when
+    /// covered by opt-in metadata indexes).
+    pub fn count(&self, filter: Option<&FilterExpr>) -> Result<usize> {
+        let guard = self.read_healthy()?;
+        let expired = guard.expired_now();
+        match filter {
+            None => Ok(guard.visible_count()),
+            Some(expr) => {
+                let mut matching = guard.eval_filter_bitmap(expr, None)?;
+                if let Some(e) = expired {
+                    matching -= e;
+                }
+                Ok(matching.len() as usize)
+            }
+        }
+    }
+
+    /// BLAKE3 fingerprint of the logical live state: equal iff the stores hold
+    /// the same visible records, independent of upsert order, tombstones, `compact()`,
+    /// generations, WAL vs checkpoint and mmap vs memory. Records expired at `now_ms`
+    /// (default: the store clock) are excluded, so replicas compare at one shared instant.
+    ///
+    /// Encoding (all integers LE, variable fields length-prefixed): domain tag, `metric`,
+    /// tagged `dim`, record count, then per record sorted by `id`: `id`, tagged `doc_id`, the
+    /// exact `i16` reference row at logical `dim`, the Q20.20 norm, and the canonical payload
+    /// (see [`crate::state_hash`]). Payload indexes are access paths, not state, so excluded.
+    pub fn state_hash(&self, now_ms: Option<u64>) -> Result<[u8; 32]> {
+        let guard = self.read_healthy()?;
+        let now = now_ms.unwrap_or_else(|| guard.clock.now_ms());
+        let expired = guard.expiry.expired_bitmap(now).unwrap_or_default();
+        let mut live: Vec<(&str, usize)> = guard
+            .id_to_slot
+            .iter()
+            .filter(|&(_, &slot)| !expired.contains(slot as u32))
+            .map(|(id, &slot)| (id.as_str(), slot))
+            .collect();
+        live.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut h = StateHasher::new();
+        h.bytes(guard.metric.as_str().as_bytes());
+        match guard.dim {
+            None => h.u8(0),
+            Some(d) => {
+                h.u8(1);
+                h.u64(d as u64);
+            }
+        }
+        h.u64(live.len() as u64);
+        let mut scratch = Vec::new();
+        for &(id, slot) in &live {
+            h.bytes(id.as_bytes());
+            h.opt_str(guard.slot_to_doc_id[slot].as_deref());
+            let v = guard.exact_vector(slot, &mut scratch);
+            h.i16s(&v.codes);
+            h.u64(v.norm_q20);
+            h.json(&guard.payloads.read_value(slot)?);
+        }
+        // Sparse section, appended (after the length-prefixed record section) only when a
+        // visible record has a sparse part, so sparse-free states hash as before. Rows are
+        // canonical, hence history-independent.
+        if live.iter().any(|&(_, s)| guard.sparse.row_nnz(s) > 0) {
+            h.u8(b'S');
+            for &(_, slot) in &live {
+                let (dims, ws) = guard.sparse.row_parts(slot);
+                h.u64(dims.len() as u64);
+                for (&d, &w) in dims.iter().zip(ws) {
+                    h.u64((u64::from(d) << 16) | u64::from(w));
+                }
+            }
+        }
+        Ok(h.finalize())
+    }
+
+    /// Replace the clock used for TTL reads and [`Self::purge_expired`] (default:
+    /// [`crate::ttl::SystemClock`]). Inject a [`crate::ttl::ManualClock`] in tests.
+    pub fn set_clock(&self, clock: Arc<dyn Clock>) {
+        self.inner.write().expect("store lock poisoned").clock = clock;
+    }
+
+    /// The store clock's current time (Unix ms).
+    #[must_use]
+    pub fn now_ms(&self) -> u64 {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .clock
+            .now_ms()
+    }
+
+    /// Physically delete every record whose `expires_at_ms <= now` (store clock), as ordinary
+    /// `Delete` WAL ops. Returns the number purged.
+    ///
+    /// Reads already hide expired records, so a purge at `t` is unobservable to any read at
+    /// `t' >= t` (Lean `purge_sound` (`Wal/Model.lean`)); it only reclaims space. If the wall clock steps
+    /// backwards past `t`, records purged at `t` stay gone although they would be visible again.
+    pub fn purge_expired(&self) -> Result<usize> {
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            let Some(expired) = guard.expired_now() else {
+                return Ok(0);
+            };
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let mut wal_ops = Vec::with_capacity(if need_wal { expired.len() as usize } else { 0 });
+            for slot_u32 in &expired {
+                let slot = slot_u32 as usize;
+                if need_wal {
+                    let id = guard.slot_to_id[slot]
+                        .clone()
+                        .expect("live slot must have id");
+                    wal_ops.push(WalOp::Delete { id });
+                }
+                guard.tombstone_slot(slot)?;
+            }
+            guard.record_wal_ops(&wal_ops)?;
+            guard.maybe_auto_compact()?;
+            Ok(expired.len() as usize)
+        })
+    }
+
+    /// Remove all records from the store (retaining configured `dim`, `metric`, and payload indexes).
+    pub fn clear(&self) -> Result<()> {
+        self.mutate(|guard| {
+            guard.ensure_writable()?;
+            guard.clear_state()?;
+            guard.record_wal_ops(&[WalOp::Clear])?;
+            Ok(())
+        })
+    }
+
+    /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
+    pub fn compact(&self) -> Result<()> {
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard.ensure_writable()?;
+        guard.compact_inner()
+    }
+
+    /// Single-query certified exact Top-k search (`f32`).
+    pub fn search(&self, query: &[f32], opts: &SearchOptions) -> Result<StoreSearchResult> {
+        opts.tie_policy()?;
+        let guard = self.read_healthy()?;
+        let Some(dim) = guard.dim else {
+            validate_finite_f32(query)?;
+            let res = StoreSearchResult {
+                hits: Vec::new(),
+                cert: empty_cert(opts.k, 0),
+            };
+            self.telemetry.record(&res.cert);
+            return Ok(res);
+        };
+        if query.len() != dim {
+            return Err(UltrafineError::DimMismatch {
+                expected: dim,
+                got: query.len(),
+            });
+        }
+        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let (q_padded, q_norm) = prepare_unit_f32_padded(query, padded_dim)?;
+        let res = guard.search_padded(&q_padded, q_norm, opts)?;
+        self.telemetry.record(&res.cert);
+        Ok(res)
+    }
+
+    /// Exact sparse top-`k`: `Σ q_j·w_j` over the records' sparse parts, only
+    /// records scoring > 0 (so fewer than `k` may come back), ordered by (score desc, id asc)
+    /// and equal to brute force. Honours `k`, `filter`, `allowed_ids`, `allowed_doc_ids` and
+    /// TTL; the dense-only options `score_threshold` and `dedup_by_doc_id` are rejected.
+    pub fn search_sparse(
+        &self,
+        query: &SparseVector,
+        opts: &SearchOptions,
+    ) -> Result<SparseSearchResult> {
+        if opts.score_threshold.is_some() || opts.dedup_by_doc_id {
+            return Err(UltrafineError::InvalidParameter(
+                "search_sparse supports k, filter, allowed_ids and allowed_doc_ids only"
+                    .to_string(),
+            ));
+        }
+        let policy = opts.tie_policy()?;
+        let guard = self.read_healthy()?;
+        let slots = guard.candidate_slots(opts)?;
+        let tombstones = &guard.tombstones;
+        let ids = &guard.slot_to_id;
+        let (top, stats) = guard.sparse.search_by(
+            query,
+            opts.k,
+            |slot| {
+                !tombstones[slot]
+                    && slots
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.binary_search(&slot).is_ok())
+            },
+            |slot| ids[slot].as_deref(),
+            policy,
+        );
+        let mut hits = Vec::with_capacity(top.len());
+        for (slot, score) in top {
+            hits.push(SparseSearchHit {
+                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                doc_id: guard.slot_to_doc_id[slot].clone(),
+                score,
+                payload: guard.payloads.read_value(slot)?,
+            });
+        }
+        Ok(SparseSearchResult { hits, stats })
+    }
+
+    /// The sparse part of a visible record (`None` if absent, expired or without one).
+    #[must_use]
+    pub fn get_sparse(&self, id: &str) -> Option<SparseVector> {
+        let guard = self.inner.read().expect("store lock poisoned");
+        let slot = guard.visible_slot(id)?;
+        guard.sparse.row(slot)
+    }
+
+    /// The collection's sparse weight scale (set by [`StoreConfig::with_sparse_scale`]).
+    #[must_use]
+    pub fn sparse_scale(&self) -> Option<u32> {
+        self.inner.read().expect("store lock poisoned").sparse_scale
+    }
+
+    /// Quantize float sparse weights with the collection's scale (documents and queries alike):
+    /// `round_ties_even(w·scale)` → `u16`, rejecting non-finite, negative or overflowing weights.
+    ///
+    /// # Errors
+    /// `InvalidParameter` when the store has no `sparse_scale`, or on a bad weight.
+    pub fn quantize_sparse(&self, indices: Vec<u32>, weights: &[f64]) -> Result<SparseVector> {
+        let scale = self.sparse_scale().ok_or_else(|| {
+            UltrafineError::InvalidParameter(
+                "the store has no sparse_scale (StoreConfig::with_sparse_scale)".to_string(),
+            )
+        })?;
+        crate::sparse::quantize_weights(indices, weights, scale)
+    }
+
+    /// Single-query certified exact Top-k search (`f64`).
+    pub fn search_f64(&self, query: &[f64], opts: &SearchOptions) -> Result<StoreSearchResult> {
+        opts.tie_policy()?;
+        let guard = self.read_healthy()?;
+        let Some(dim) = guard.dim else {
+            validate_finite_f64(query)?;
+            let res = StoreSearchResult {
+                hits: Vec::new(),
+                cert: empty_cert(opts.k, 0),
+            };
+            self.telemetry.record(&res.cert);
+            return Ok(res);
+        };
+        if query.len() != dim {
+            return Err(UltrafineError::DimMismatch {
+                expected: dim,
+                got: query.len(),
+            });
+        }
+        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let (q_padded, q_norm) = prepare_unit_f64_padded(query, padded_dim)?;
+        let res = guard.search_padded(&q_padded, q_norm, opts)?;
+        self.telemetry.record(&res.cert);
+        Ok(res)
+    }
+
+    /// Batch search across multiple `f32` queries.
+    pub fn search_batch(
+        &self,
+        queries: &[Vec<f32>],
+        opts: &SearchOptions,
+    ) -> Result<Vec<StoreSearchResult>> {
+        opts.tie_policy()?;
+        let guard = self.read_healthy()?;
+        let Some(dim) = guard.dim else {
+            for q in queries {
+                validate_finite_f32(q)?;
+            }
+            let out: Vec<StoreSearchResult> = queries
+                .iter()
+                .map(|_| {
+                    let res = StoreSearchResult {
+                        hits: Vec::new(),
+                        cert: empty_cert(opts.k, 0),
+                    };
+                    self.telemetry.record(&res.cert);
+                    res
+                })
+                .collect();
+            return Ok(out);
+        };
+        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let (padded, q_norms): (Vec<Vec<i16>>, Vec<u64>) = queries
+            .iter()
+            .map(|q| {
+                if q.len() != dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: dim,
+                        got: q.len(),
+                    });
+                }
+                prepare_unit_f32_padded(q, padded_dim)
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .unzip();
+        let results = guard.search_batch_padded(&padded, &q_norms, opts)?;
+        for res in &results {
+            self.telemetry.record(&res.cert);
+        }
+        Ok(results)
+    }
+
+    /// Exact `i16` Maximal Marginal Relevance (MMR) search.
+    pub fn search_mmr(
+        &self,
+        query: &[f32],
+        fetch_k: usize,
+        lambda_mult: f32,
+        opts: &SearchOptions,
+    ) -> Result<StoreSearchResult> {
+        if opts.with_ties || opts.max_results.is_some() {
+            return Err(UltrafineError::InvalidParameter(
+                "search_mmr re-ranks with its own k: with_ties / max_results are not supported"
+                    .to_string(),
+            ));
+        }
+        let guard = self.read_healthy()?;
+        let Some(dim) = guard.dim else {
+            validate_finite_f32(query)?;
+            let res = StoreSearchResult {
+                hits: Vec::new(),
+                cert: empty_cert(opts.k, 0),
+            };
+            self.telemetry.record(&res.cert);
+            return Ok(res);
+        };
+        if query.len() != dim {
+            return Err(UltrafineError::DimMismatch {
+                expected: dim,
+                got: query.len(),
+            });
+        }
+        let index = guard.index.as_ref().unwrap();
+        let (q_padded, _) = prepare_unit_f32_padded(query, index.padded_dim())?;
+        let slots = guard.candidate_slots(opts)?;
+        let total_candidates = slots.as_deref().map_or(index.len(), <[usize]>::len);
+        if total_candidates == 0 || opts.k == 0 {
+            let res = StoreSearchResult {
+                hits: Vec::new(),
+                cert: empty_cert(opts.k, total_candidates),
+            };
+            self.telemetry.record(&res.cert);
+            return Ok(res);
+        }
+        let res = index.search_mmr_padded_i16(
+            &q_padded,
+            slots.as_deref(),
+            opts.k,
+            fetch_k,
+            lambda_mult,
+            opts.parallel,
+            &ById::new(&guard.slot_to_id, TiePolicy::Cut),
+        )?;
+        let mut hits = Vec::with_capacity(res.indices.len());
+        for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {
+            let cos = (raw_sc as f64).clamp(-1.0, 1.0);
+            let payload = guard.payloads.read_value(slot)?;
+            hits.push(StoreSearchHit {
+                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                doc_id: guard.slot_to_doc_id[slot].clone(),
+                score: cos.clamp(0.0, 1.0),
+                raw_score: cos,
+                payload,
+            });
+        }
+        self.telemetry.record(&res.cert);
+        Ok(StoreSearchResult {
+            hits,
+            cert: res.cert,
+        })
+    }
+
+    #[must_use]
+    pub fn info(&self) -> CollectionInfo {
+        let guard = self.inner.read().expect("store lock poisoned");
+        CollectionInfo {
+            name: guard.name.clone(),
+            count: guard.visible_count(),
+            dim: guard.dim,
+            metric: guard.metric,
+            tombstones: guard.tombstones.len().saturating_sub(guard.live_count),
+            is_mmap: guard.index.as_ref().is_some_and(|i| i.is_mmap_backed()),
+        }
+    }
+
+    /// Offline integrity scan of this store's persisted directory: manifest, `store_state.json`,
+    /// every `payloads.bin` frame (length, CRC32, JSON), `index.ufv` / `exact_i16.bin` header
+    /// and layout sizes, every 64 KiB block of every generation file against `checksums.bin`
+    /// (see [`crate::checksum`]), and every WAL frame (CRC32, sequence, op decoding). Read-only: nothing
+    /// is repaired. Holds the store's read lock for the duration, so writers wait.
+    ///
+    /// Only what is on disk is checked: WAL frames still buffered under
+    /// [`FsyncPolicy::Batched`](crate::FsyncPolicy) / `None` are not seen until [`Self::flush`].
+    ///
+    /// # Errors
+    /// [`UltrafineError::InvalidParameter`] for an in-memory store; I/O errors reaching the
+    /// directory. Damage is reported in the [`VerifyReport`], not as an error.
+    pub fn verify(&self) -> Result<VerifyReport> {
+        let guard = self.read_healthy()?;
+        let Some(dir) = guard.persist_dir.clone() else {
+            return Err(UltrafineError::InvalidParameter(
+                "verify() requires a persisted store".to_string(),
+            ));
+        };
+        verify_dir_unlocked(&dir)
+    }
+
+    /// [`Self::verify`] a store directory without opening it, under a shared `.lock` (fails
+    /// with [`UltrafineError::StoreLocked`] while a writer holds it). Works on stores too
+    /// damaged to open.
+    pub fn verify_dir(dir: impl AsRef<Path>) -> Result<VerifyReport> {
+        let dir = dir.as_ref();
+        let _lock = if dir.is_dir() {
+            DirLock::acquire_shared(dir)?
+        } else {
+            None
+        };
+        verify_dir_unlocked(dir)
+    }
+
+    /// Re-hash up to `max_bytes` (at least one block) of the active generation against its
+    /// `checksums.bin`, starting at `cursor` (`None` = from the beginning), and return where to
+    /// resume. Call repeatedly until `next` is `None` to scrub a whole generation in small,
+    /// bounded steps; each step holds the store's read lock only for its own budget. Works on
+    /// writable and read-only stores. A cursor from an older generation restarts the scrub
+    /// (`restarted = true`), since a checkpoint replaced every file.
+    ///
+    /// # Errors
+    /// [`UltrafineError::InvalidParameter`] for an in-memory store; `CorruptIndex` when
+    /// `checksums.bin` itself is damaged (see [`Self::verify`] for a full report).
+    pub fn scrub(&self, cursor: Option<ScrubCursor>, max_bytes: u64) -> Result<ScrubProgress> {
+        let guard = self.read_healthy()?;
+        let Some(dir) = guard.persist_dir.clone() else {
+            return Err(UltrafineError::InvalidParameter(
+                "scrub() requires a persisted store".to_string(),
+            ));
+        };
+        let gen_id = guard.gen_id;
+        let mut progress = ScrubProgress {
+            gen_id,
+            has_checksums: false,
+            restarted: false,
+            blocks_checked: 0,
+            bytes_checked: 0,
+            issues: Vec::new(),
+            next: None,
+        };
+        if gen_id == 0 {
+            return Ok(progress);
+        }
+        let gen = gen_dir_name(gen_id);
+        let gen_dir = dir.join(&gen);
+        let Some(table) = checksum::read_checksums(&gen_dir)? else {
+            return Ok(progress);
+        };
+        progress.has_checksums = true;
+        let (mut file_idx, mut block) = match cursor {
+            Some(c) if c.gen_id == gen_id => (c.file, c.block),
+            Some(_) => {
+                progress.restarted = true;
+                (0, 0)
+            }
+            None => (0, 0),
+        };
+        let bs = table.block_bytes;
+        let mut budget = usize::try_from(max_bytes / bs as u64)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        while let Some(f) = table.files.get(file_idx) {
+            if budget == 0 {
+                progress.next = Some(ScrubCursor {
+                    gen_id,
+                    file: file_idx,
+                    block,
+                });
+                break;
+            }
+            let file = format!("{gen}/{}", f.name);
+            match checksum::check_blocks(&gen_dir.join(&f.name), f, bs, block, budget) {
+                Err(e) => {
+                    progress.issues.push(ScrubIssue {
+                        file,
+                        block: None,
+                        detail: e.to_string(),
+                    });
+                    file_idx += 1;
+                    block = 0;
+                }
+                Ok(bc) => {
+                    budget -= bc.blocks_checked;
+                    progress.blocks_checked += bc.blocks_checked;
+                    progress.bytes_checked += bc.bytes_checked;
+                    for b in bc.bad_blocks {
+                        progress.issues.push(ScrubIssue {
+                            file: file.clone(),
+                            block: Some(b),
+                            detail: format!(
+                                "CRC32 mismatch in block {b} (byte {})",
+                                b as u64 * bs as u64
+                            ),
+                        });
+                    }
+                    block += bc.blocks_checked;
+                    if block >= f.block_crcs.len() {
+                        file_idx += 1;
+                        block = 0;
+                    }
+                }
+            }
+        }
+        Ok(progress)
+    }
+
+    /// Detailed runtime observability metrics, storage sizes, and cumulative search telemetry.
+    #[must_use]
+    pub fn stats(&self) -> StoreStats {
+        let guard = self.inner.read().expect("store lock poisoned");
+        let total_slots = guard.tombstones.len();
+        let tombstones = total_slots.saturating_sub(guard.live_count);
+        let expired_unpurged = guard.expiry.expired_count(guard.clock.now_ms());
+        let tombstone_ratio = if total_slots == 0 {
+            0.0
+        } else {
+            tombstones as f64 / total_slots as f64
+        };
+        let total_queries = self.telemetry.total_queries.load(Ordering::Relaxed);
+        let total_candidates_scanned = self
+            .telemetry
+            .total_candidates_scanned
+            .load(Ordering::Relaxed);
+        let total_exact_reads = self.telemetry.total_exact_reads.load(Ordering::Relaxed);
+        let total_pruned = self.telemetry.total_pruned.load(Ordering::Relaxed);
+        let overall_pruning_ratio = if total_candidates_scanned == 0 {
+            0.0
+        } else {
+            total_pruned as f64 / total_candidates_scanned as f64
+        };
+        StoreStats {
+            name: guard.name.clone(),
+            count: guard.live_count - expired_unpurged,
+            total_slots,
+            tombstones,
+            tombstone_ratio,
+            dim: guard.dim,
+            metric: guard.metric,
+            gen_id: guard.gen_id,
+            last_seq: guard.last_seq,
+            wal_bytes: guard.wal.as_ref().map_or(0, WalWriter::bytes_written),
+            wal_ops: guard.wal.as_ref().map_or(0, WalWriter::ops_written),
+            is_mmap: guard.index.as_ref().is_some_and(|i| i.is_mmap_backed()),
+            is_payload_disk_backed: guard.payloads.is_disk_backed(),
+            quantized_ram_bytes: guard
+                .index
+                .as_ref()
+                .map_or(0, VerifiedIndex::quantized_ram_bytes),
+            exact_store_bytes: guard
+                .index
+                .as_ref()
+                .map_or(0, VerifiedIndex::exact_store_bytes),
+            payload_disk_bytes: guard.payloads.disk_bytes(),
+            indexed_fields: guard.meta_index.schema(),
+            total_queries,
+            total_candidates_scanned,
+            total_exact_reads,
+            total_pruned,
+            overall_pruning_ratio,
+            ttl_records: guard.expiry.len(),
+            expired_unpurged,
+        }
+    }
+
+    #[must_use]
+    /// Number of live records visible now (expired-but-unpurged records excluded).
+    pub fn len(&self) -> usize {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .visible_count()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[must_use]
+    pub fn dim(&self) -> Option<usize> {
+        self.inner.read().expect("store lock poisoned").dim
+    }
+
+    #[must_use]
+    pub fn metric(&self) -> Metric {
+        self.inner.read().expect("store lock poisoned").metric
+    }
+
+    #[must_use]
+    pub fn gen_id(&self) -> u64 {
+        self.inner.read().expect("store lock poisoned").gen_id
+    }
+
+    #[must_use]
+    pub fn last_seq(&self) -> u64 {
+        self.inner.read().expect("store lock poisoned").last_seq
+    }
+
+    #[must_use]
+    pub fn is_payload_disk_backed(&self) -> bool {
+        self.inner
+            .read()
+            .expect("store lock poisoned")
+            .payloads
+            .is_disk_backed()
+    }
+}

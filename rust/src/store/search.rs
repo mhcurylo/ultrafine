@@ -1,0 +1,501 @@
+//! Store search: ranked-hit types, tie handling and the `StoreInner` search path.
+
+use super::*;
+
+pub(super) struct RankedHit {
+    pub(super) slot: usize,
+    pub(super) id: String,
+    pub(super) doc_id: Option<String>,
+    pub(super) score: f64,
+    pub(super) raw_score: f64,
+    /// The exact integer behind `score` / `raw_score` (`score_threshold` compares this).
+    pub(super) exact: ExactScore,
+}
+
+/// What a presented score is a rounding of. Equal values are an exact tie.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExactScore {
+    /// Cosine: the exact `INT16`-ref dot `D` (value `D / S_REF^2`; `0` for a zero vector).
+    Cosine(i64),
+    /// Dot: `P = N_q N_d D`, score `P / (S_REF^2 2^40)`.
+    Dot(i128),
+    /// L2: `num = S_REF^2 2^40 dist^2 >= 0`.
+    L2(u128),
+}
+
+impl RankedHit {
+    /// `score >= t` (or `raw_score >= t`), decided exactly for Dot / L2.
+    pub(super) fn passes(&self, t: f64, on_raw: bool) -> bool {
+        match self.exact {
+            ExactScore::Cosine(d) => {
+                threshold::cosine_at_least(d, t, if on_raw { -1.0 } else { 0.0 })
+            }
+            ExactScore::Dot(p) => threshold::dot_at_least(p, t),
+            ExactScore::L2(num) if on_raw => threshold::l2_dist_at_least(num, t),
+            ExactScore::L2(num) => threshold::l2_score_at_least(num, t),
+        }
+    }
+}
+
+pub(super) fn empty_cert(k: usize, total_docs: usize) -> SearchCertificate {
+    SearchCertificate {
+        k,
+        total_docs,
+        sure_winners_count: 0,
+        boundary_rescore_count: 0,
+        exact_reads_performed: 0,
+        pruned_count: total_docs,
+        certified_zero_read: true,
+        tau: 0,
+        sigma: 0,
+        ties_beyond_k: 0,
+    }
+}
+
+/// Store tie order: equal exact keys rank by record id (`str` byte order), never by
+/// slot, so results do not depend on insertion order, re-upserts or compaction. Candidates are
+/// live slots, so both ids are present.
+/// It also carries the search's [`TiePolicy`] into Pass 2.
+pub(super) struct ById<'a> {
+    pub(super) ids: &'a [Option<String>],
+    pub(super) policy: TiePolicy,
+}
+
+impl<'a> ById<'a> {
+    pub(super) fn new(ids: &'a [Option<String>], policy: TiePolicy) -> Self {
+        Self { ids, policy }
+    }
+}
+
+impl TieOrder for ById<'_> {
+    #[inline]
+    fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering {
+        self.ids[a].as_deref().cmp(&self.ids[b].as_deref())
+    }
+
+    #[inline]
+    fn policy(&self) -> TiePolicy {
+        self.policy
+    }
+}
+
+/// Apply `policy` to an exact ranking that holds the whole `k`-th tie class: keep the
+/// top `k`, then the class members the policy admits (already in id order). Returns
+/// `ties_beyond_k`, the class members left out.
+pub(super) fn cut_tie_class(ranked: &mut Vec<RankedHit>, k: usize, policy: TiePolicy) -> usize {
+    if k == 0 || ranked.len() <= k {
+        return 0;
+    }
+    let key_k = ranked[k - 1].exact;
+    let run = ranked[k..].iter().take_while(|h| h.exact == key_k).count();
+    let take = match policy {
+        TiePolicy::Cut => 0,
+        TiePolicy::IncludeAll => run,
+        TiePolicy::IncludeUpTo(cap) => run.min(cap.saturating_sub(k)),
+    };
+    ranked.truncate(k + take);
+    run - take
+}
+
+pub(super) fn dedup_ranked_by_doc_id(hits: Vec<RankedHit>) -> Vec<RankedHit> {
+    let mut seen: HashSet<String> = HashSet::with_capacity(hits.len());
+    let mut out = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let key = hit.doc_id.clone().unwrap_or_else(|| hit.id.clone());
+        if seen.insert(key) {
+            out.push(hit);
+        }
+    }
+    out
+}
+
+impl StoreInner {
+    pub(super) fn eval_filter_bitmap(
+        &self,
+        expr: &FilterExpr,
+        scope: Option<&RoaringBitmap>,
+    ) -> Result<RoaringBitmap> {
+        let EvalPlan {
+            mut definite,
+            mut uncertain,
+        } = self.meta_index.evaluate(expr);
+        if let Some(mask) = scope {
+            definite &= mask;
+            uncertain &= mask;
+        }
+        for slot_u32 in uncertain {
+            if self
+                .payloads
+                .with_value(slot_u32 as usize, |p| expr.matches(p))?
+            {
+                definite.insert(slot_u32);
+            }
+        }
+        Ok(definite)
+    }
+
+    /// Candidate slots for a search: the filter / id scopes, minus records expired at `now`
+    /// (TTL hides them *before* top-k, so `k` hits are still returned when enough remain).
+    pub(super) fn candidate_slots(&self, opts: &SearchOptions) -> Result<Option<Vec<usize>>> {
+        let Some(expired) = self.expired_now() else {
+            return self.candidate_slots_unexpired(opts);
+        };
+        let slots = match self.candidate_slots_unexpired(opts)? {
+            Some(slots) => slots,
+            None => (0..self.tombstones.len()).collect(),
+        };
+        Ok(Some(
+            slots
+                .into_iter()
+                .filter(|&s| !expired.contains(s as u32))
+                .collect(),
+        ))
+    }
+
+    pub(super) fn candidate_slots_unexpired(
+        &self,
+        opts: &SearchOptions,
+    ) -> Result<Option<Vec<usize>>> {
+        let n = self.tombstones.len();
+        if self.live_count == n
+            && opts.filter.is_none()
+            && opts.allowed_ids.is_none()
+            && opts.allowed_doc_ids.is_none()
+        {
+            return Ok(None);
+        }
+
+        let mut scope: Option<RoaringBitmap> = None;
+        if let Some(ref ids) = opts.allowed_ids {
+            let mut bm = RoaringBitmap::new();
+            for id in ids {
+                if let Some(&slot) = self.id_to_slot.get(id) {
+                    bm.insert(slot as u32);
+                }
+            }
+            scope = Some(bm);
+        }
+        if let Some(ref doc_ids) = opts.allowed_doc_ids {
+            let mut bm = RoaringBitmap::new();
+            for doc_id in doc_ids {
+                if let Some(doc_slots) = self.doc_id_to_slots.get(doc_id) {
+                    for &slot in doc_slots {
+                        bm.insert(slot as u32);
+                    }
+                }
+            }
+            scope = Some(match scope {
+                Some(prev) => prev & bm,
+                None => bm,
+            });
+        }
+
+        if let Some(ref expr) = opts.filter {
+            let matching = self.eval_filter_bitmap(expr, scope.as_ref())?;
+            return Ok(Some(matching.iter().map(|s| s as usize).collect()));
+        }
+        if let Some(bm) = scope {
+            return Ok(Some(bm.iter().map(|s| s as usize).collect()));
+        }
+        Ok(Some(self.meta_index.live_slots_vec()))
+    }
+
+    pub(super) fn search_padded(
+        &self,
+        q_padded: &[i16],
+        n_q: u64,
+        opts: &SearchOptions,
+    ) -> Result<StoreSearchResult> {
+        let slots = self.candidate_slots(opts)?;
+        self.search_padded_in(q_padded, n_q, opts, slots.as_deref(), None)
+    }
+
+    /// `dedup_by_doc_id` / `score_threshold`: hits are dropped after the engine fetch.
+    pub(super) fn post_filters(opts: &SearchOptions) -> bool {
+        opts.dedup_by_doc_id || opts.score_threshold.is_some()
+    }
+
+    /// The engine's policy for a fetch. With post-filters it is `IncludeAll`: the fetch then
+    /// holds every candidate whose key is `>=` its last key (key-closed), so dedup / threshold
+    /// leave an exact prefix of the final ranking that contains the whole `k`-th tie class.
+    /// A dedup representative is its doc's best `(key desc, id asc)` record, which a
+    /// key-closed fetch contains whenever the representative's key is in range.
+    pub(super) fn fetch_policy(opts: &SearchOptions, policy: TiePolicy) -> TiePolicy {
+        if Self::post_filters(opts) {
+            TiePolicy::IncludeAll
+        } else {
+            policy
+        }
+    }
+
+    /// First raw fetch size: with `dedup_by_doc_id` / `score_threshold` we may need > k slots.
+    pub(super) fn initial_fetch(opts: &SearchOptions, total_candidates: usize) -> usize {
+        if Self::post_filters(opts) {
+            (opts.k.saturating_mul(4))
+                .min(total_candidates)
+                .max(opts.k.min(total_candidates))
+        } else {
+            opts.k.min(total_candidates)
+        }
+    }
+
+    /// [`Self::search_padded`] over pre-resolved candidate `slots`. `first`, when given, is the
+    /// `run_metric_topk` result for [`Self::initial_fetch`] (computed by a shared batch scan).
+    pub(super) fn search_padded_in(
+        &self,
+        q_padded: &[i16],
+        n_q: u64,
+        opts: &SearchOptions,
+        slots: Option<&[usize]>,
+        mut first: Option<(Vec<RankedHit>, SearchCertificate)>,
+    ) -> Result<StoreSearchResult> {
+        let index = self
+            .index
+            .as_ref()
+            .expect("index initialized when dim is set");
+        let policy = opts.tie_policy()?;
+        let total_candidates = slots.map_or(index.len(), <[usize]>::len);
+        if total_candidates == 0 || opts.k == 0 {
+            return Ok(StoreSearchResult {
+                hits: Vec::new(),
+                cert: empty_cert(opts.k, total_candidates),
+            });
+        }
+
+        let post = Self::post_filters(opts);
+        let fetch_policy = Self::fetch_policy(opts, policy);
+        let mut target_fetch = Self::initial_fetch(opts, total_candidates);
+
+        loop {
+            let (raw_hits, mut cert) = first.take().unwrap_or_else(|| {
+                self.run_metric_topk(
+                    index,
+                    q_padded,
+                    n_q,
+                    slots,
+                    target_fetch,
+                    opts.parallel,
+                    fetch_policy,
+                )
+            });
+
+            let lowest_below_thresh = opts.score_threshold.is_some_and(|t| {
+                raw_hits
+                    .last()
+                    .is_some_and(|h| !h.passes(t, opts.threshold_on_raw))
+            });
+
+            let mut ranked = if opts.dedup_by_doc_id {
+                dedup_ranked_by_doc_id(raw_hits)
+            } else {
+                raw_hits
+            };
+
+            if let Some(thresh) = opts.score_threshold {
+                ranked.retain(|h| h.passes(thresh, opts.threshold_on_raw));
+            }
+
+            if ranked.len() >= opts.k || target_fetch >= total_candidates || lowest_below_thresh {
+                // Without post-filters the engine already applied the policy. With them the
+                // fetch is key-closed, so `ranked` is exact down to its last key and holds the
+                // whole `k`-th tie class: cut it here.
+                if post {
+                    cert.ties_beyond_k = cut_tie_class(&mut ranked, opts.k, policy);
+                }
+                let mut hits = Vec::with_capacity(ranked.len());
+                for r in ranked {
+                    let payload = self.payloads.read_value(r.slot)?;
+                    hits.push(StoreSearchHit {
+                        id: r.id,
+                        doc_id: r.doc_id,
+                        score: r.score,
+                        raw_score: r.raw_score,
+                        payload,
+                    });
+                }
+                return Ok(StoreSearchResult { hits, cert });
+            }
+            target_fetch = (target_fetch * 2).min(total_candidates);
+        }
+    }
+
+    /// Map an engine cosine result onto store hits (ids, clamped scores).
+    pub(super) fn cosine_hits(
+        &self,
+        n_q: u64,
+        res: crate::SearchResult,
+    ) -> (Vec<RankedHit>, SearchCertificate) {
+        let mut hits = Vec::with_capacity(res.indices.len());
+        for ((slot, raw_sc), d) in res
+            .indices
+            .into_iter()
+            .zip(res.scores)
+            .zip(res.raw_scores_i64)
+        {
+            let zero = n_q == 0 || self.doc_norms_q20[slot] == 0;
+            let (cos, d) = if zero {
+                (0.0, 0)
+            } else {
+                ((raw_sc as f64).clamp(-1.0, 1.0), d)
+            };
+            hits.push(RankedHit {
+                slot,
+                id: self.slot_to_id[slot].clone().unwrap_or_default(),
+                doc_id: self.slot_to_doc_id[slot].clone(),
+                score: cos.clamp(0.0, 1.0),
+                raw_score: cos,
+                exact: ExactScore::Cosine(d),
+            });
+        }
+        (hits, res.cert)
+    }
+
+    /// Batch [`Self::search_padded`]: candidate slots are resolved once (one filter / TTL
+    /// snapshot for the whole batch) and, for cosine, the first fetch of every query comes from
+    /// one shared engine batch scan. Each result is identical to `search_padded` on that query.
+    pub(super) fn search_batch_padded(
+        &self,
+        queries: &[Vec<i16>],
+        q_norms: &[u64],
+        opts: &SearchOptions,
+    ) -> Result<Vec<StoreSearchResult>> {
+        debug_assert_eq!(queries.len(), q_norms.len());
+        let index = self
+            .index
+            .as_ref()
+            .expect("index initialized when dim is set");
+        let fetch_policy = Self::fetch_policy(opts, opts.tie_policy()?);
+        let slots = self.candidate_slots(opts)?;
+        let slots = slots.as_deref();
+        let total_candidates = slots.map_or(index.len(), <[usize]>::len);
+        let tie = ById::new(&self.slot_to_id, fetch_policy);
+        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> = if queries.len() > 1
+            && total_candidates > 0
+            && opts.k > 0
+        {
+            let fetch = Self::initial_fetch(opts, total_candidates);
+            let results = if self.metric == Metric::Cosine {
+                index.search_batch_padded_i16_unchecked(queries, slots, fetch, opts.parallel, &tie)
+            } else if self.metric == Metric::L2 {
+                let spec = self.int_spec::<true>();
+                index.search_batch_mapped(
+                    queries,
+                    q_norms,
+                    slots,
+                    fetch,
+                    opts.parallel,
+                    &spec,
+                    &tie,
+                )
+            } else {
+                let spec = self.int_spec::<false>();
+                index.search_batch_mapped(
+                    queries,
+                    q_norms,
+                    slots,
+                    fetch,
+                    opts.parallel,
+                    &spec,
+                    &tie,
+                )
+            };
+            results
+                .into_iter()
+                .zip(queries.iter().zip(q_norms))
+                .map(|(res, (q, &n_q))| {
+                    Some(if self.metric == Metric::Cosine {
+                        self.cosine_hits(n_q, res)
+                    } else {
+                        self.metric_hits(q, n_q, res)
+                    })
+                })
+                .collect()
+        } else {
+            std::iter::repeat_with(|| None)
+                .take(queries.len())
+                .collect()
+        };
+        queries
+            .iter()
+            .zip(q_norms)
+            .zip(firsts.iter_mut())
+            .map(|((q, &n_q), first)| self.search_padded_in(q, n_q, opts, slots, first.take()))
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_metric_topk(
+        &self,
+        index: &VerifiedIndex,
+        q_padded: &[i16],
+        n_q: u64,
+        slots: Option<&[usize]>,
+        k: usize,
+        parallel: bool,
+        policy: TiePolicy,
+    ) -> (Vec<RankedHit>, SearchCertificate) {
+        let tie = ById::new(&self.slot_to_id, policy);
+        if self.metric == Metric::Cosine {
+            let res = index.search_padded_i16_unchecked(q_padded, slots, k, parallel, &tie);
+            return self.cosine_hits(n_q, res);
+        }
+        let res = if self.metric == Metric::L2 {
+            let spec = self.int_spec::<true>();
+            index.search_padded_mapped(q_padded, n_q, slots, k, parallel, &spec, &tie)
+        } else {
+            let spec = self.int_spec::<false>();
+            index.search_padded_mapped(q_padded, n_q, slots, k, parallel, &spec, &tie)
+        };
+        self.metric_hits(q_padded, n_q, res)
+    }
+
+    /// The integer Dot (`L2 = false`) / L2 map spec over this store's `DocRec` stream.
+    pub(super) fn int_spec<const L2: bool>(&self) -> IntMapSpec<'_, L2> {
+        IntMapSpec {
+            recs: &self.doc_recs,
+            max_norm_q20: self.max_norm_q20,
+        }
+    }
+
+    /// Map an engine Dot / L2 result (already ranked by the exact integer key) onto store hits.
+    /// Scores are presentations of exact integers: with `x = N u / (2^20 S_REF)`,
+    /// `<x_q, x_d> = N_q N_d D / (S_REF^2 2^40)` and
+    /// `||x_q - x_d||^2 = (N_q^2 U_q + N_d^2 U_d - 2 N_q N_d D) / (S_REF^2 2^40)`.
+    pub(super) fn metric_hits(
+        &self,
+        q_padded: &[i16],
+        n_q: u64,
+        res: crate::SearchResult,
+    ) -> (Vec<RankedHit>, SearchCertificate) {
+        let denom = (S_REF as f64) * (S_REF as f64) * ((1u64 << 40) as f64);
+        let nq = i128::from(n_q);
+        let u_q: i128 = q_padded
+            .iter()
+            .map(|&x| i128::from(x) * i128::from(x))
+            .sum();
+        let mut hits = Vec::with_capacity(res.indices.len());
+        for (slot, dot) in res.indices.into_iter().zip(res.raw_scores_i64) {
+            let rec = self.doc_recs[slot];
+            let nd = i128::from(rec.norm_q20);
+            let cross = nq * nd * i128::from(dot);
+            let (score, raw_score, exact) = if self.metric == Metric::Dot {
+                let d = cross as f64 / denom;
+                (d, d, ExactScore::Dot(cross))
+            } else {
+                // Exactly `||N_q u_q - N_d u_d||^2 >= 0`: every returned dot is exact.
+                let num = (nq * nq * u_q + nd * nd * i128::from(rec.u_sq) - 2 * cross).max(0);
+                let dist = (num as f64 / denom).sqrt();
+                (1.0 / (1.0 + dist), dist, ExactScore::L2(num as u128))
+            };
+            hits.push(RankedHit {
+                slot,
+                id: self.slot_to_id[slot].clone().unwrap_or_default(),
+                doc_id: self.slot_to_doc_id[slot].clone(),
+                score,
+                raw_score,
+                exact,
+            });
+        }
+        (hits, res.cert)
+    }
+}

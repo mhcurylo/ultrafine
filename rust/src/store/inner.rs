@@ -1,0 +1,636 @@
+//! `StoreInner`: the state behind the store lock, and its mutation / persistence path.
+
+use super::*;
+
+pub(super) struct StoreInner {
+    pub(super) name: String,
+    pub(super) metric: Metric,
+    pub(super) dim: Option<usize>,
+    pub(super) index: Option<VerifiedIndex>,
+    pub(super) slot_to_id: Vec<Option<String>>,
+    pub(super) slot_to_doc_id: Vec<Option<String>>,
+    pub(super) id_to_slot: HashMap<String, usize>,
+    pub(super) doc_id_to_slots: HashMap<String, Vec<usize>>,
+    pub(super) payloads: PayloadStore,
+    pub(super) meta_index: MetadataIndex,
+    /// Q20.20 norms: the persisted integer truth.
+    pub(super) doc_norms_q20: Vec<u64>,
+    /// Runtime `{N_d, U_d}` stream of the integer Dot / L2 map (built from `doc_norms_q20` and
+    /// the index's persisted `u_sq`; never persisted itself).
+    pub(super) doc_recs: Vec<DocRec>,
+    /// Running maximum of `doc_norms_q20` (an upper bound after deletes; exact after reloads).
+    pub(super) max_norm_q20: u64,
+    pub(super) tombstones: Vec<bool>,
+    pub(super) live_count: usize,
+    pub(super) persist_dir: Option<PathBuf>,
+    pub(super) auto_persist: bool,
+    pub(super) use_mmap: bool,
+    pub(super) config: StoreConfig,
+    pub(super) gen_id: u64,
+    pub(super) last_seq: u64,
+    pub(super) wal: Option<WalWriter>,
+    pub(super) dir_lock: Option<DirLock>,
+    pub(super) closed: bool,
+    pub(super) read_only: bool,
+    pub(super) metadata: BTreeMap<String, String>,
+    /// Slot-layout identity for [`ListCursor`]: fresh at construction/open and re-drawn
+    /// whenever slots are renumbered (`compact`, `clear`).
+    pub(super) layout_epoch: u64,
+    /// Records carrying the reserved `expires_at_ms` payload key (TTL as data).
+    pub(super) expiry: ExpiryIndex,
+    pub(super) clock: Arc<dyn Clock>,
+    /// Read-only handles: bytes of the generation WAL reflected in memory (header + applied
+    /// frames), i.e. the prefix `backup` copies. `None` for writers (they flush and copy the
+    /// whole file).
+    pub(super) applied_wal_len: Option<u64>,
+    /// Per-slot sparse rows (empty rows for slots without one) and their postings.
+    pub(super) sparse: SparseIndex,
+    /// The collection's float → `u16` sparse weight scale, persisted in the manifest.
+    pub(super) sparse_scale: Option<u32>,
+    /// WAL durability shared outside the lock: group-commit leader sync and poisoning.
+    pub(super) wal_sync: Arc<WalSync>,
+    /// `GroupCommit`: the last seq this call appended, to be made durable after unlocking.
+    pub(super) pending_sync: Option<u64>,
+}
+
+/// One store slot's map record. Store rows are quantized unit vectors, so
+/// `U_d <= u_sq_bound(dim) < 2^32` (ingest guarantees it, `upsert_exact` enforces it).
+pub(super) fn doc_rec(norm_q20: u64, u_sq: u64) -> DocRec {
+    DocRec {
+        norm_q20,
+        u_sq: u32::try_from(u_sq).expect("store rows obey u_sq_bound(dim) < 2^32"),
+    }
+}
+
+/// The runtime `DocRec` stream and norm maximum for persisted norms over `index`.
+pub(super) fn doc_recs(q20: &[u64], index: Option<&VerifiedIndex>) -> (Vec<DocRec>, u64) {
+    let recs = match index {
+        Some(idx) => q20
+            .iter()
+            .enumerate()
+            .map(|(slot, &n)| doc_rec(n, idx.u_sq(slot)))
+            .collect(),
+        None => Vec::new(),
+    };
+    (recs, q20.iter().copied().max().unwrap_or(0))
+}
+
+pub(super) fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> {
+    if norm_q20 >= NORM_Q20_LIMIT {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "exact vector norm_q20 must be < 2^40, got {norm_q20}"
+        )));
+    }
+    if let Some(&c) = codes.iter().find(|&&c| i64::from(c).abs() > S_REF) {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "exact vector code {c} outside [-{S_REF}, {S_REF}]"
+        )));
+    }
+    // Ingest contract: the row is a quantized unit vector, so its squared norm obeys the same
+    // bound as ingest (the integer Dot / L2 map sizes its shift and its 32-bit record field from it).
+    let u_sq: u64 = codes
+        .iter()
+        .map(|&c| (i64::from(c) * i64::from(c)) as u64)
+        .sum();
+    if u_sq > u_sq_bound(codes.len()) {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "exact vector squared norm {u_sq} exceeds the unit-vector bound {} for dim {}",
+            u_sq_bound(codes.len()),
+            codes.len()
+        )));
+    }
+    // Ingest contract: `norm_q20 == 0` exactly for the zero vector, whose codes are all zero
+    // (a nonzero vector always has a code of magnitude >= S_REF / sqrt(dim) > 0.5).
+    if (norm_q20 == 0) != codes.iter().all(|&c| c == 0) {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "exact vector norm_q20 must be 0 exactly when all codes are 0, got norm_q20 {norm_q20}"
+        )));
+    }
+    Ok(())
+}
+
+impl StoreInner {
+    /// Install compacted norms; `self.index` must already be the matching index.
+    pub(super) fn set_norms(&mut self, q20: Vec<u64>) {
+        (self.doc_recs, self.max_norm_q20) = doc_recs(&q20, self.index.as_ref());
+        self.doc_norms_q20 = q20;
+    }
+
+    /// Exact stored vector of a live `slot` (unpadded codes + norm).
+    pub(super) fn exact_vector(&self, slot: usize, scratch: &mut Vec<i16>) -> ExactVector {
+        let idx = self.index.as_ref().expect("live slot implies an index");
+        let dim = self.dim.expect("live slot implies a dimension");
+        scratch.resize(idx.padded_dim(), 0);
+        let codes = idx.exact_doc_slice(slot, scratch)[..dim].to_vec();
+        ExactVector {
+            codes,
+            norm_q20: self.doc_norms_q20[slot],
+        }
+    }
+
+    /// Single choke point for every mutation: rejects writes once the store is closed.
+    /// Also rejects writes on stores opened with [`VerifiedStore::open_readonly`].
+    /// Slot of `id` if it is live and not expired at the store clock's `now`.
+    pub(super) fn visible_slot(&self, id: &str) -> Option<usize> {
+        let &slot = self.id_to_slot.get(id)?;
+        (!self.expiry.is_expired(slot, self.clock.now_ms())).then_some(slot)
+    }
+
+    pub(super) fn visible_count(&self) -> usize {
+        self.live_count - self.expiry.expired_count(self.clock.now_ms())
+    }
+
+    /// Expired-but-unpurged slots at `now`, or `None` when none (the fast path).
+    pub(super) fn expired_now(&self) -> Option<RoaringBitmap> {
+        self.expiry.expired_bitmap(self.clock.now_ms())
+    }
+
+    pub(super) fn ensure_writable(&self) -> Result<()> {
+        self.wal_sync.check()?;
+        if self.closed {
+            return Err(UltrafineError::StoreClosed {
+                name: self.name.clone(),
+            });
+        }
+        if self.read_only {
+            return Err(UltrafineError::ReadOnlyStore {
+                name: self.name.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn ensure_dim_and_index(&mut self, dim: usize) -> Result<()> {
+        if self.dim.is_some() {
+            return Ok(());
+        }
+        let _ = padded_dim_for(dim)?;
+        let idx = if self.use_mmap && !self.read_only {
+            if let Some(ref dir) = self.persist_dir {
+                fs::create_dir_all(dir)?;
+                VerifiedIndex::from_f32_mmap(dim, &[], &dir.join("exact_i16.bin"))?
+            } else {
+                VerifiedIndex::empty(dim)?
+            }
+        } else {
+            VerifiedIndex::empty(dim)?
+        };
+        self.dim = Some(dim);
+        self.index = Some(idx);
+        Ok(())
+    }
+
+    pub(super) fn tombstone_slot(&mut self, slot: usize) -> Result<()> {
+        debug_assert!(!self.tombstones[slot]);
+        let old_payload = if self.meta_index.has_fields() {
+            Some(self.payloads.read_value(slot)?)
+        } else {
+            None
+        };
+        self.meta_index.remove_slot(slot, old_payload.as_ref());
+        self.expiry.remove(slot);
+        self.tombstones[slot] = true;
+        self.live_count -= 1;
+        self.payloads.clear_slot(slot);
+        let id = self.slot_to_id[slot]
+            .take()
+            .expect("live slot must have external id");
+        self.id_to_slot.remove(&id);
+        if let Some(doc_id) = self.slot_to_doc_id[slot].take() {
+            let slots = self
+                .doc_id_to_slots
+                .get_mut(&doc_id)
+                .expect("doc_id_to_slots out of sync");
+            slots.retain(|&s| s != slot);
+            if slots.is_empty() {
+                self.doc_id_to_slots.remove(&doc_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn insert_slot(
+        &mut self,
+        id: String,
+        doc_id: Option<String>,
+        padded_i16: &[i16],
+        norm_q20: u64,
+        payload: Value,
+        sparse: Option<&SparseVector>,
+    ) -> Result<()> {
+        if let Some(&old_slot) = self.id_to_slot.get(&id) {
+            self.tombstone_slot(old_slot)?;
+        }
+        let index = self.index.as_mut().expect("index initialized");
+        let slot = index.push_i16_padded(padded_i16);
+        let rec = doc_rec(norm_q20, index.u_sq(slot));
+        self.slot_to_id.push(Some(id.clone()));
+        self.slot_to_doc_id.push(doc_id.clone());
+        self.id_to_slot.insert(id, slot);
+        if let Some(did) = doc_id {
+            self.doc_id_to_slots.entry(did).or_default().push(slot);
+        }
+        self.meta_index.insert_slot(slot, &payload);
+        self.expiry.set(slot, expiry_of(&payload));
+        self.payloads.push(payload);
+        self.max_norm_q20 = self.max_norm_q20.max(norm_q20);
+        self.doc_norms_q20.push(norm_q20);
+        self.doc_recs.push(rec);
+        self.tombstones.push(false);
+        self.sparse.push_row(sparse);
+        self.live_count += 1;
+        Ok(())
+    }
+
+    pub(super) fn save_gen_files(&self, gen_dir: &Path) -> Result<Vec<Option<PayloadSpan>>> {
+        fs::create_dir_all(gen_dir)?;
+        if let Some(ref idx) = self.index {
+            idx.save(gen_dir)?;
+        }
+        let slots_to_write: Vec<Option<usize>> = (0..self.tombstones.len())
+            .map(|s| (!self.tombstones[s]).then_some(s))
+            .collect();
+        let spans = self
+            .payloads
+            .write_generation(&slots_to_write, &gen_dir.join("payloads.bin"))?;
+        let indexed_fields = self.meta_index.schema();
+        write_store_state_json(
+            gen_dir,
+            &self.name,
+            self.metric,
+            self.dim,
+            &self.slot_to_id,
+            &self.slot_to_doc_id,
+            &spans,
+            &self.doc_norms_q20,
+            &self.tombstones,
+            &indexed_fields,
+            &self.expiry.entries(),
+            &self.sparse,
+        )?;
+        checksum::write_checksums(gen_dir)?;
+        sync_dir(gen_dir)?;
+        Ok(spans)
+    }
+
+    pub(super) fn write_generation_snapshot(
+        &self,
+        dir: &Path,
+        old_gen: u64,
+    ) -> Result<(u64, Vec<Option<PayloadSpan>>, WalWriter)> {
+        fs::create_dir_all(dir)?;
+        let next_gen = old_gen + 1;
+        let gen_dir = dir.join(gen_dir_name(next_gen));
+        let spans = self.save_gen_files(&gen_dir)?;
+
+        let wal_name = wal_file_name(next_gen);
+        let new_wal = WalWriter::create_new(
+            &dir.join(&wal_name),
+            next_gen,
+            self.last_seq,
+            self.config.fsync_policy,
+        )?;
+
+        let manifest = Manifest {
+            format_version: MANIFEST_FORMAT_VERSION,
+            gen_id: next_gen,
+            wal_file: wal_name,
+            dim: self.dim,
+            metric: self.metric,
+            last_seq: self.last_seq,
+            metadata: self.metadata.clone(),
+            sparse_scale: self.sparse_scale,
+        };
+        write_manifest_atomic(dir, &manifest)?;
+        Ok((next_gen, spans, new_wal))
+    }
+
+    pub(super) fn checkpoint_to_dir(&mut self, dir: &Path, is_primary_dir: bool) -> Result<()> {
+        let old_gen = if is_primary_dir {
+            self.gen_id
+        } else if dir.join("manifest.json").exists() {
+            read_manifest(dir)?.gen_id
+        } else {
+            0
+        };
+        let (next_gen, spans, new_wal) = self.write_generation_snapshot(dir, old_gen)?;
+        let gen_dir = dir.join(gen_dir_name(next_gen));
+
+        if is_primary_dir {
+            if self.use_mmap && self.index.is_some() {
+                drop(self.index.take());
+                self.index = Some(VerifiedIndex::load(&gen_dir, true)?);
+            }
+            self.payloads = PayloadStore::open_disk(&gen_dir.join("payloads.bin"), spans)?;
+            self.gen_id = next_gen;
+            self.install_wal(new_wal)?;
+        }
+
+        cleanup_previous_gen(dir, old_gen);
+        Ok(())
+    }
+
+    pub(super) fn checkpoint_inner(&mut self) -> Result<()> {
+        self.ensure_writable()?;
+        let Some(dir) = self.persist_dir.clone() else {
+            return Ok(());
+        };
+        // A failed checkpoint may have switched the manifest but not the writer: poison.
+        self.checkpoint_to_dir(&dir, true)
+            .map_err(|e| self.wal_sync.poison(e))
+    }
+
+    /// Sync the WAL now (any policy), poisoning the store on failure.
+    pub(super) fn sync_wal(&mut self) -> Result<()> {
+        let Some(wal) = self.wal.as_mut() else {
+            return Ok(());
+        };
+        if let Err(e) = wal.flush() {
+            return Err(self.wal_sync.poison(e));
+        }
+        self.wal_sync.mark_durable(self.last_seq);
+        Ok(())
+    }
+
+    /// Start appending to `wal` (everything up to `last_seq` is durable: a fresh generation
+    /// or a synced replay). `GroupCommit` keeps a second handle for syncing outside the lock.
+    pub(super) fn install_wal(&mut self, wal: WalWriter) -> Result<()> {
+        let file = match self.config.fsync_policy {
+            FsyncPolicy::GroupCommit => Some(wal.try_clone_file()?),
+            _ => None,
+        };
+        self.wal_sync.reset(file, self.last_seq);
+        self.wal = Some(wal);
+        Ok(())
+    }
+
+    /// Persist `self.metadata` per the rule documented on `VerifiedStore::set_metadata`.
+    pub(super) fn persist_metadata(&mut self) -> Result<()> {
+        let Some(dir) = self.persist_dir.clone() else {
+            return Ok(());
+        };
+        if dir.join("manifest.json").exists() {
+            let mut manifest = read_manifest(&dir)?;
+            manifest.metadata = self.metadata.clone();
+            return write_manifest_atomic(&dir, &manifest);
+        }
+        if self.auto_persist {
+            self.checkpoint_inner()
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn record_wal_ops(&mut self, ops: &[WalOp]) -> Result<()> {
+        self.ensure_writable()?;
+        if !self.auto_persist || self.persist_dir.is_none() {
+            return Ok(());
+        }
+        if self.wal.is_none() {
+            return self.checkpoint_inner();
+        }
+        let (appended, should_ckpt) = {
+            let wal = self.wal.as_mut().expect("wal checked above");
+            (wal.append_batch(ops), wal.should_checkpoint(&self.config))
+        };
+        // Memory is already mutated: a failed write or sync leaves it ahead of the disk.
+        let last_seq = appended.map_err(|e| self.wal_sync.poison(e))?;
+        self.last_seq = last_seq;
+        if self.config.fsync_policy == FsyncPolicy::GroupCommit {
+            self.wal_sync.note_appended(last_seq);
+            self.pending_sync = Some(last_seq);
+        }
+        if should_ckpt {
+            self.checkpoint_inner()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn maybe_auto_compact(&mut self) -> Result<()> {
+        let Some(ratio) = self.config.auto_compact_tombstone_ratio else {
+            return Ok(());
+        };
+        let total = self.tombstones.len();
+        let dead = total.saturating_sub(self.live_count);
+        if total > 0 && (dead as f64 / total as f64) >= ratio {
+            self.compact_inner()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_wal_op(&mut self, op: WalOp) -> Result<()> {
+        match op {
+            WalOp::Upsert {
+                id,
+                doc_id,
+                vec,
+                payload_json,
+                sparse,
+            } => {
+                let payload: Value = serde_json::from_slice(&payload_json).map_err(|e| {
+                    UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
+                })?;
+                let raw_dim = vec.dim();
+                if let Some(d) = self.dim {
+                    if raw_dim != d {
+                        return Err(UltrafineError::CorruptWal(format!(
+                            "WAL upsert dim mismatch: expected {d}, got {raw_dim}"
+                        )));
+                    }
+                }
+                let padded_dim = padded_dim_for(raw_dim)?;
+                let (padded_i16, norm) = match &vec {
+                    WalVector::F32(v) => prepare_unit_f32_padded(v, padded_dim)?,
+                    WalVector::F64(v) => prepare_unit_f64_padded(v, padded_dim)?,
+                    WalVector::ExactI16 { codes, norm_q20 } => {
+                        validate_exact_vector(codes, *norm_q20)
+                            .map_err(|e| UltrafineError::CorruptWal(e.to_string()))?;
+                        let mut padded = vec![0i16; padded_dim];
+                        padded[..codes.len()].copy_from_slice(codes);
+                        (padded, *norm_q20)
+                    }
+                };
+                self.ensure_dim_and_index(raw_dim)?;
+                self.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
+            }
+            WalOp::Delete { id } => {
+                if let Some(&slot) = self.id_to_slot.get(&id) {
+                    self.tombstone_slot(slot)?;
+                }
+            }
+            WalOp::UpdatePayload { id, payload_json } => {
+                let payload: Value = serde_json::from_slice(&payload_json).map_err(|e| {
+                    UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
+                })?;
+                if let Some(&slot) = self.id_to_slot.get(&id) {
+                    if self.meta_index.has_fields() {
+                        let old_payload = self.payloads.read_value(slot)?;
+                        self.meta_index.update_slot(slot, &old_payload, &payload);
+                    }
+                    self.expiry.set(slot, expiry_of(&payload));
+                    self.payloads.set(slot, payload);
+                }
+            }
+            WalOp::Clear => self.clear_state()?,
+        }
+        Ok(())
+    }
+
+    /// Drop every record (keeping `dim`, metric, schema and metadata).
+    pub(super) fn clear_state(&mut self) -> Result<()> {
+        let dim = self.dim;
+        self.index = None;
+        self.slot_to_id.clear();
+        self.slot_to_doc_id.clear();
+        self.id_to_slot.clear();
+        self.doc_id_to_slots.clear();
+        self.payloads.clear();
+        self.meta_index.clear_data();
+        self.expiry.clear();
+        self.doc_recs.clear();
+        self.doc_norms_q20.clear();
+        self.max_norm_q20 = 0;
+        self.tombstones.clear();
+        self.sparse.clear();
+        self.layout_epoch = fresh_layout_epoch();
+        self.live_count = 0;
+        self.dim = None;
+        if let Some(d) = dim {
+            self.ensure_dim_and_index(d)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn compact_inner(&mut self) -> Result<()> {
+        // A failure part-way leaves the slot maps half-rebuilt (and maybe a new manifest).
+        self.compact_unpoisoned()
+            .map_err(|e| self.wal_sync.poison(e))
+    }
+
+    pub(super) fn compact_unpoisoned(&mut self) -> Result<()> {
+        let Some(old_idx) = self.index.take() else {
+            return Ok(());
+        };
+        self.layout_epoch = fresh_layout_epoch();
+        let n_slots = old_idx.len();
+        let mut live_slots = Vec::with_capacity(self.live_count);
+        let mut new_slot_to_id = Vec::with_capacity(self.live_count);
+        let mut new_slot_to_doc_id = Vec::with_capacity(self.live_count);
+        let mut new_id_to_slot = HashMap::with_capacity(self.live_count);
+        let mut new_doc_id_to_slots: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut new_norms = Vec::with_capacity(self.live_count);
+
+        for old_slot in 0..n_slots {
+            if self.tombstones[old_slot] {
+                continue;
+            }
+            let new_slot = live_slots.len();
+            live_slots.push(old_slot);
+            let id = self.slot_to_id[old_slot]
+                .clone()
+                .expect("live slot must have id");
+            let doc_id = self.slot_to_doc_id[old_slot].clone();
+            new_id_to_slot.insert(id.clone(), new_slot);
+            if let Some(ref did) = doc_id {
+                new_doc_id_to_slots
+                    .entry(did.clone())
+                    .or_default()
+                    .push(new_slot);
+            }
+            new_slot_to_id.push(Some(id));
+            new_slot_to_doc_id.push(doc_id);
+            new_norms.push(self.doc_norms_q20[old_slot]);
+        }
+
+        let new_tombstones = vec![false; self.live_count];
+        let indexed_fields = self.meta_index.schema();
+        let new_expiry = self.expiry.remapped(&live_slots);
+        let new_sparse = self.sparse.compacted(&live_slots);
+        if let Some(dir) = self
+            .persist_dir
+            .clone()
+            .filter(|_| self.use_mmap || self.auto_persist)
+        {
+            let old_gen = self.gen_id;
+            let next_gen = old_gen + 1;
+            let gen_dir = dir.join(gen_dir_name(next_gen));
+
+            let new_idx = old_idx.compact_streaming_to_dir(&live_slots, &gen_dir, self.use_mmap)?;
+            let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
+            let new_spans = self
+                .payloads
+                .write_generation(&opt_slots, &gen_dir.join("payloads.bin"))?;
+            write_store_state_json(
+                &gen_dir,
+                &self.name,
+                self.metric,
+                self.dim,
+                &new_slot_to_id,
+                &new_slot_to_doc_id,
+                &new_spans,
+                &new_norms,
+                &new_tombstones,
+                &indexed_fields,
+                &new_expiry.entries(),
+                &new_sparse,
+            )?;
+            checksum::write_checksums(&gen_dir)?;
+            sync_dir(&gen_dir)?;
+
+            let wal_name = wal_file_name(next_gen);
+            let new_wal = WalWriter::create_new(
+                &dir.join(&wal_name),
+                next_gen,
+                self.last_seq,
+                self.config.fsync_policy,
+            )?;
+            let manifest = Manifest {
+                format_version: MANIFEST_FORMAT_VERSION,
+                gen_id: next_gen,
+                wal_file: wal_name,
+                dim: self.dim,
+                metric: self.metric,
+                last_seq: self.last_seq,
+                metadata: self.metadata.clone(),
+                sparse_scale: self.sparse_scale,
+            };
+            write_manifest_atomic(&dir, &manifest)?;
+
+            drop(old_idx);
+            self.index = Some(new_idx);
+            self.payloads = PayloadStore::open_disk(&gen_dir.join("payloads.bin"), new_spans)?;
+            self.meta_index.remap(&live_slots, n_slots);
+            self.slot_to_id = new_slot_to_id;
+            self.slot_to_doc_id = new_slot_to_doc_id;
+            self.id_to_slot = new_id_to_slot;
+            self.doc_id_to_slots = new_doc_id_to_slots;
+            self.set_norms(new_norms);
+            self.tombstones = new_tombstones;
+            self.expiry = new_expiry;
+            self.sparse = new_sparse;
+            self.gen_id = next_gen;
+            self.install_wal(new_wal)?;
+
+            cleanup_previous_gen(&dir, old_gen);
+        } else {
+            let new_idx = old_idx.compact_in_memory(&live_slots)?;
+            let mut new_vals = Vec::with_capacity(self.live_count);
+            for &old_slot in &live_slots {
+                new_vals.push(Some(self.payloads.read_value(old_slot)?));
+            }
+            drop(old_idx);
+            self.index = Some(new_idx);
+            self.payloads = PayloadStore::from_memory_values(new_vals);
+            self.meta_index.remap(&live_slots, n_slots);
+            self.slot_to_id = new_slot_to_id;
+            self.slot_to_doc_id = new_slot_to_doc_id;
+            self.id_to_slot = new_id_to_slot;
+            self.doc_id_to_slots = new_doc_id_to_slots;
+            self.set_norms(new_norms);
+            self.tombstones = new_tombstones;
+            self.expiry = new_expiry;
+            self.sparse = new_sparse;
+        }
+        Ok(())
+    }
+}
