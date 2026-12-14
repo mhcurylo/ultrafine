@@ -511,7 +511,10 @@ class VerifiedStore:
         allowed_doc_ids: Sequence[str] | None = None,
         threads: int | None = None,
     ) -> tuple[list[SearchHit], SearchCertificate]:
-        """Maximal-marginal-relevance search over the `fetch_k` nearest candidates."""
+        """Maximal-marginal-relevance search over the `fetch_k` nearest candidates (cosine stores).
+
+        Relevance and redundancy are both cosine. Dot and L2 stores raise ``ValueError``.
+        """
     def clear(self) -> None:
         """Remove all records."""
     def compact(self) -> None:

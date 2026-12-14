@@ -1961,7 +1961,14 @@ impl VerifiedStore {
         Ok(results)
     }
 
-    /// Exact `i16` Maximal Marginal Relevance (MMR) search.
+    /// Exact `i16` Maximal Marginal Relevance (MMR) search, on cosine stores only.
+    ///
+    /// Relevance and redundancy are both cosine, so `lambda_mult` weighs two quantities on the
+    /// same [-1, 1] scale. Dot / L2 stores are rejected rather than silently ranked by cosine.
+    ///
+    /// # Errors
+    /// `InvalidParameter` on a Dot or L2 store, with `with_ties` / `max_results`, or for
+    /// `lambda_mult` outside `[0, 1]`; `DimMismatch` for a query of the wrong length.
     pub fn search_mmr(
         &self,
         query: &[f32],
@@ -2013,6 +2020,11 @@ impl VerifiedStore {
             ));
         }
         let guard = self.read_filtered(opts.filter.as_ref())?;
+        if guard.metric != Metric::Cosine {
+            return Err(UltrafineError::InvalidParameter(
+                "search_mmr needs a cosine store".to_string(),
+            ));
+        }
         let Some(dim) = guard.dim else {
             validate(query)?;
             let res = StoreSearchResult {

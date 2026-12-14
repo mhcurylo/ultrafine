@@ -13,7 +13,7 @@ use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, StoreSearchResult, UpsertRecord, VerifiedStore,
 };
-use ultrafine_vec::{Threads, INLINE};
+use ultrafine_vec::{Threads, UltrafineError, INLINE};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
@@ -177,10 +177,10 @@ const GOLDEN: [&str; 3] = [
     "6a1ab25589a20215bef064ce25fdb063fadc711e28ed76853845f23d7daab954",
 ];
 
-/// MMR transcript for one metric: filtered and unfiltered, several `lambda_mult` values
+/// MMR transcript (cosine stores only): filtered and unfiltered, several `lambda_mult` values
 /// (including the pure-relevance and pure-diversity ends) and `fetch_k` pool sizes.
-fn mmr_transcript(metric: Metric) -> String {
-    let s = store(metric);
+fn mmr_transcript() -> String {
+    let s = store(Metric::Cosine);
     let qs = queries();
     let mut out = String::new();
     for filter in [
@@ -202,7 +202,7 @@ fn mmr_transcript(metric: Metric) -> String {
                 for q in &qs {
                     let a = line(&s.search_mmr(q, fetch_k, lambda, &opts(false)).unwrap());
                     let b = line(&s.search_mmr(q, fetch_k, lambda, &opts(true)).unwrap());
-                    assert_eq!(a, b, "{metric:?}: parallel MMR differs from serial");
+                    assert_eq!(a, b, "parallel MMR differs from serial");
                     out += &a;
                 }
             }
@@ -213,26 +213,26 @@ fn mmr_transcript(metric: Metric) -> String {
 
 #[test]
 fn golden_mmr_transcript() {
-    let got: Vec<String> = [Metric::Cosine, Metric::Dot, Metric::L2]
-        .into_iter()
-        .map(|m| {
-            blake3::hash(mmr_transcript(m).as_bytes())
-                .to_hex()
-                .to_string()
-        })
-        .collect();
+    let t = mmr_transcript();
+    let got = blake3::hash(t.as_bytes()).to_hex().to_string();
     if got != GOLDEN_MMR {
-        for m in [Metric::Cosine, Metric::Dot, Metric::L2] {
-            eprintln!("---- {m:?}\n{}", mmr_transcript(m));
-        }
+        eprintln!("---- MMR\n{t}");
     }
-    assert_eq!(got, GOLDEN_MMR, "golden MMR transcript changed: {got:#?}");
+    assert_eq!(got, GOLDEN_MMR, "golden MMR transcript changed");
 }
 
-/// The three are equal: MMR ranks its candidate pool by cosine on the unit codes (`Identity`)
-/// whatever the store's metric, so Dot and L2 stores give the cosine transcript.
-const GOLDEN_MMR: [&str; 3] = [
-    "4db6b1ccb8ef5ac19f6673d3aadbe245bd956d2ea9b934f33f4423c56ca60cef",
-    "4db6b1ccb8ef5ac19f6673d3aadbe245bd956d2ea9b934f33f4423c56ca60cef",
-    "4db6b1ccb8ef5ac19f6673d3aadbe245bd956d2ea9b934f33f4423c56ca60cef",
-];
+#[test]
+fn mmr_rejects_dot_and_l2_stores() {
+    for metric in [Metric::Dot, Metric::L2] {
+        let s = VerifiedStore::new("x", Some(DIM), metric, None, false, false).unwrap();
+        let err = s
+            .search_mmr(&queries()[0], 20, 0.5, &SearchOptions::default())
+            .unwrap_err();
+        assert!(
+            matches!(&err, UltrafineError::InvalidParameter(m) if m.contains("cosine store")),
+            "{metric:?}: {err:?}"
+        );
+    }
+}
+
+const GOLDEN_MMR: &str = "4db6b1ccb8ef5ac19f6673d3aadbe245bd956d2ea9b934f33f4423c56ca60cef";

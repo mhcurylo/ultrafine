@@ -121,6 +121,10 @@ def test_vectorstore_metrics_mmr_filter_retriever_and_persist(tmp_path: Path) ->
             assert len(rel) == 3
             assert all(0.0 <= sc <= 1.0 for _, sc in rel)
             assert not any("Relevance scores must be between" in str(w.message) for w in caught)
+        if metric != "cosine":
+            # MMR mixes relevance and redundancy, both cosine: Dot / L2 stores refuse it.
+            with pytest.raises(ValueError, match="cosine store"):
+                vs.max_marginal_relevance_search("Alpha clinical vaccine trial", k=2, fetch_k=4)
 
     vs = UltrafineVectorStore.from_documents(
         [
