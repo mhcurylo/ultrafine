@@ -24,3 +24,6 @@ futures = "0.3"
 rig-core = { version = "0.47.2", default-features = false, features = ["derive"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"

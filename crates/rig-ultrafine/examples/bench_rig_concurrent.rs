@@ -75,6 +75,31 @@ const K: usize = 10;
 const PER_CONFIG: usize = 640;
 /// Open loop: a row whose sender p99 lag exceeds this is flagged as a machine stall.
 const SENDER_LATE_MS: f64 = 0.25;
+/// `--hold-frac F`: the emulated drains' coalescing wait, as a fraction of the last scan (the
+/// adapter's is 1/4, D-057). Lets a run test whether the wait itself costs latency.
+static HOLD_FRAC: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+/// `--sender-cpu N` (Linux): pin the open-loop sender to a CPU outside the server's set, so it
+/// never waits behind a scan.
+static SENDER_CPU: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+fn hold(scan: Duration) -> Duration {
+    scan.mul_f64(*HOLD_FRAC.get().unwrap_or(&0.25))
+}
+
+#[cfg(target_os = "linux")]
+fn pin_sender() {
+    if let Some(&cpu) = SENDER_CPU.get() {
+        // SAFETY: a zeroed cpu_set_t is valid; pid 0 is the calling thread.
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(cpu, &mut set);
+            let rc = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+            assert_eq!(rc, 0, "--sender-cpu {cpu}: sched_setaffinity failed");
+        }
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn pin_sender() {}
 /// The widest wave the coalescer runs.
 const MAX_WAVE: usize = rig_ultrafine::MAX_BATCH_SIZE;
 
@@ -383,7 +408,7 @@ impl SlotServer {
                                 if g.0.len() < w {
                                     g = shared
                                         .arrived
-                                        .wait_timeout_while(g, scan / 4, |g| g.0.len() < w && !g.1)
+                                        .wait_timeout_while(g, hold(scan), |g| g.0.len() < w && !g.1)
                                         .unwrap()
                                         .0;
                                 }
@@ -500,7 +525,7 @@ impl AutoServer {
                                     g.base_waiting = true;
                                     g = shared
                                         .cv
-                                        .wait_timeout_while(g, scan / 4, |g| {
+                                        .wait_timeout_while(g, hold(scan), |g| {
                                             g.pending.len() < w && !g.closed
                                         })
                                         .unwrap()
@@ -616,6 +641,7 @@ async fn open_loop(
     let gap = Duration::from_secs_f64(1.0 / rate);
     let t0 = Instant::now() + Duration::from_millis(5);
     let sender = std::thread::spawn(move || {
+        pin_sender();
         let mut tasks = Vec::with_capacity(total);
         let mut send_lag = Vec::with_capacity(total);
         for i in 0..total {
@@ -687,6 +713,8 @@ fn parse_args() -> Args {
             "--direct" => a.direct = true,
             "--load" => a.load = Some(flist(&val())),
             "--rate" => a.rate = Some(flist(&val())),
+            "--hold-frac" => HOLD_FRAC.set(val().parse().expect("--hold-frac F")).unwrap(),
+            "--sender-cpu" => SENDER_CPU.set(val().parse().expect("--sender-cpu N")).unwrap(),
             "--auto-slots" => a.auto_slots = Some(val().parse().expect("--auto-slots MAX")),
             "--modes" => {
                 a.modes = val()

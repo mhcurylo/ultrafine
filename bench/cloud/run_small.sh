@@ -22,17 +22,7 @@ run() { "$@" || echo "!! FAILED ($?): $*"; }
 
 if [[ -z "${SKIP_SETUP:-}" ]]; then
     stage setup
-    sudo apt-get update -q && sudo apt-get install -y -q build-essential git sysbench numactl pkg-config python3.12-dev
-    curl -LsSf https://astral.sh/uv/0.13.13/install.sh | sh
-    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-    (cd bench && uv sync --frozen --python 3.12)
-    VIRTUAL_ENV=$PWD/bench/.venv bench/.venv/bin/maturin develop --uv --release --manifest-path rust/Cargo.toml
-    cargo build --release -p rig-ultrafine --examples
-    stage data
-    $PY bench/fetch_datasets_v2.py --only arxiv768_1m
-    $PY bench/fetch_highdim.py
-    $PY bench/cloud/prepare.py
+    bench/cloud/setup.sh || { echo "!! setup failed"; exit 1; }
 fi
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 { lscpu; numactl --hardware; uname -a; git rev-parse HEAD; echo "RUSTFLAGS=${RUSTFLAGS:-<none>}"; } > "$OUT/machine.txt"
