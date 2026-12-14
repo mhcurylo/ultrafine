@@ -265,6 +265,8 @@ fn dir_size_mb(dir: &std::path::Path) -> f64 {
 async fn main() {
     let args: Vec<String> = env::args().collect();
     let ci_smoke = args.iter().any(|a| a == "--ci-smoke");
+    // Rerun only scenario 3 and update `cold_start` in the existing report.
+    let only_cold = args.iter().any(|a| a == "--only-cold-start");
     let out_path = args
         .windows(2)
         .find(|w| w[0] == "--out")
@@ -274,7 +276,9 @@ async fn main() {
                 .join("../../bench/cache/v2_integration_rig.json")
         });
 
-    let scales: &[usize] = if ci_smoke {
+    let scales: &[usize] = if only_cold {
+        &[]
+    } else if ci_smoke {
         &[1_000, 10_000]
     } else {
         &[1_000, 10_000, 50_000]
@@ -398,187 +402,196 @@ async fn main() {
     }
 
     // Scenario 2: 1:N Multi-Chunk Dedup (10,000 docs x 3 embeddings = 30,000 vectors) + Filter + Tool::call
-    println!(
+    let mc_rows: Vec<MultiChunkRow> = if only_cold {
+        Vec::new()
+    } else {
+        println!(
         "\n=== Scenario 2: 1:N Multi-Chunk Dedup (10k docs x 3 chunks = 30k vectors) & Filter ==="
     );
-    let n_mc_docs = if ci_smoke { 2_000 } else { 10_000 };
-    let mut rng = Rng::with_seed(0x5eed);
-    let centers: Vec<Vec<f64>> = (0..CLUSTERS)
-        .map(|_| unit((0..DIM).map(|_| rng.f64() * 2.0 - 1.0).collect()))
-        .collect();
-    let mc_queries: Vec<Vec<f64>> = (0..QUERIES)
-        .map(|i| near(&mut rng, &centers[(i * 7) % CLUSTERS], SPREAD))
-        .collect();
-    let wire = Local::new("mc").with_capabilities(Capabilities::embedding(1, DIM));
-    let mc_model = Model::new(wire, QueryTransport(Arc::new(mc_queries)));
-
-    let tenants = ["acme", "globex", "initech", "umbrella", "soylent"];
-    let mut mc_docs = Vec::with_capacity(n_mc_docs);
-    for i in 0..n_mc_docs {
-        let doc = BenchDoc {
-            id: format!("mc_{i:05}"),
-            tenant: tenants[i % tenants.len()].to_string(),
-            score_rank: (i % 100) as i64,
-            text: format!("Document {i}"),
-        };
-        let embs = (0..3)
-            .map(|c| Embedding {
-                document: format!("chunk {i}#{c}"),
-                vec: near(&mut rng, &centers[(i + c) % CLUSTERS], SPREAD),
-            })
+        let n_mc_docs = if ci_smoke { 2_000 } else { 10_000 };
+        let mut rng = Rng::with_seed(0x5eed);
+        let centers: Vec<Vec<f64>> = (0..CLUSTERS)
+            .map(|_| unit((0..DIM).map(|_| rng.f64() * 2.0 - 1.0).collect()))
             .collect();
-        mc_docs.push((doc, embs));
-    }
+        let mc_queries: Vec<Vec<f64>> = (0..QUERIES)
+            .map(|i| near(&mut rng, &centers[(i * 7) % CLUSTERS], SPREAD))
+            .collect();
+        let wire = Local::new("mc").with_capabilities(Capabilities::embedding(1, DIM));
+        let mc_model = Model::new(wire, QueryTransport(Arc::new(mc_queries)));
 
-    let im_mc =
-        InMemoryVectorStore::from_documents_with_id_f(mc_docs.clone(), |d: &BenchDoc| d.id.clone());
-    let im_mc_idx = im_mc.index(mc_model.clone());
-    let im_lsh_mc = InMemoryVectorStore::builder()
-        .index_strategy(LSH)
-        .documents_with_ids(
-            mc_docs
-                .iter()
-                .map(|(d, e)| (d.id.clone(), d.clone(), e.clone())),
-        )
-        .build();
-    let im_lsh_idx = im_lsh_mc.index(mc_model.clone());
+        let tenants = ["acme", "globex", "initech", "umbrella", "soylent"];
+        let mut mc_docs = Vec::with_capacity(n_mc_docs);
+        for i in 0..n_mc_docs {
+            let doc = BenchDoc {
+                id: format!("mc_{i:05}"),
+                tenant: tenants[i % tenants.len()].to_string(),
+                score_rank: (i % 100) as i64,
+                text: format!("Document {i}"),
+            };
+            let embs = (0..3)
+                .map(|c| Embedding {
+                    document: format!("chunk {i}#{c}"),
+                    vec: near(&mut rng, &centers[(i + c) % CLUSTERS], SPREAD),
+                })
+                .collect();
+            mc_docs.push((doc, embs));
+        }
 
-    let uf_mc = UltrafineVectorStore::in_memory("rig_mc", Metric::Cosine, None, mc_model.clone())
-        .expect("mc");
-    uf_mc.insert_documents(mc_docs).await.expect("insert mc");
-
-    let mut mc_rows = Vec::new();
-    let mut gt_mc_sets = Vec::with_capacity(QUERIES);
-    let mut im_topn_lats = Vec::with_capacity(QUERIES);
-    for qi in 0..QUERIES {
-        let req = VectorSearchRequest::builder()
-            .query(qi.to_string())
-            .samples(SAMPLES)
+        let im_mc =
+            InMemoryVectorStore::from_documents_with_id_f(mc_docs.clone(), |d: &BenchDoc| {
+                d.id.clone()
+            });
+        let im_mc_idx = im_mc.index(mc_model.clone());
+        let im_lsh_mc = InMemoryVectorStore::builder()
+            .index_strategy(LSH)
+            .documents_with_ids(
+                mc_docs
+                    .iter()
+                    .map(|(d, e)| (d.id.clone(), d.clone(), e.clone())),
+            )
             .build();
-        let t0 = Instant::now();
-        let res = im_mc_idx.top_n::<BenchDoc>(req).await.expect("im top_n");
-        im_topn_lats.push(t0.elapsed().as_secs_f64() * 1e6);
-        gt_mc_sets.push(res.into_iter().map(|r| r.id).collect::<HashSet<_>>());
-    }
-    mc_rows.push(MultiChunkRow {
-        engine: "InMemoryVectorStore (BruteForce)".to_string(),
-        op: "top_n::<BenchDoc>".to_string(),
-        latency: summarize_us(im_topn_lats),
-        recall_at_10: 1.0,
-        exact_set_at_10: 1.0,
-    });
+        let im_lsh_idx = im_lsh_mc.index(mc_model.clone());
 
-    let mut lsh_preds = Vec::with_capacity(QUERIES);
-    let mut lsh_lats = Vec::with_capacity(QUERIES);
-    for qi in 0..QUERIES {
-        let req = VectorSearchRequest::builder()
-            .query(qi.to_string())
-            .samples(SAMPLES)
-            .build();
-        let t0 = Instant::now();
-        let res = im_lsh_idx.top_n::<BenchDoc>(req).await.expect("lsh top_n");
-        lsh_lats.push(t0.elapsed().as_secs_f64() * 1e6);
-        lsh_preds.push(res.into_iter().map(|r| r.id).collect::<Vec<_>>());
-    }
-    let (lr, le) = eval_recall(&lsh_preds, &gt_mc_sets, SAMPLES as usize);
-    mc_rows.push(MultiChunkRow {
-        engine: "InMemoryVectorStore (LSH)".to_string(),
-        op: "top_n::<BenchDoc>".to_string(),
-        latency: summarize_us(lsh_lats),
-        recall_at_10: lr,
-        exact_set_at_10: le,
-    });
+        let uf_mc =
+            UltrafineVectorStore::in_memory("rig_mc", Metric::Cosine, None, mc_model.clone())
+                .expect("mc");
+        uf_mc.insert_documents(mc_docs).await.expect("insert mc");
 
-    // Ultrafine top_n::<BenchDoc>, top_n_ids, SearchFilter, Tool::call
-    let mut uf_topn_preds = Vec::with_capacity(QUERIES);
-    let mut uf_topn_lats = Vec::with_capacity(QUERIES);
-    let mut uf_ids_lats = Vec::with_capacity(QUERIES);
-    let mut uf_filt_lats = Vec::with_capacity(QUERIES);
-    let mut uf_tool_lats = Vec::with_capacity(QUERIES);
+        let mut mc_rows = Vec::new();
+        let mut gt_mc_sets = Vec::with_capacity(QUERIES);
+        let mut im_topn_lats = Vec::with_capacity(QUERIES);
+        for qi in 0..QUERIES {
+            let req = VectorSearchRequest::builder()
+                .query(qi.to_string())
+                .samples(SAMPLES)
+                .build();
+            let t0 = Instant::now();
+            let res = im_mc_idx.top_n::<BenchDoc>(req).await.expect("im top_n");
+            im_topn_lats.push(t0.elapsed().as_secs_f64() * 1e6);
+            gt_mc_sets.push(res.into_iter().map(|r| r.id).collect::<HashSet<_>>());
+        }
+        mc_rows.push(MultiChunkRow {
+            engine: "InMemoryVectorStore (BruteForce)".to_string(),
+            op: "top_n::<BenchDoc>".to_string(),
+            latency: summarize_us(im_topn_lats),
+            recall_at_10: 1.0,
+            exact_set_at_10: 1.0,
+        });
 
-    let filt = Filter::and(
-        Filter::eq("tenant", json!("acme")),
-        Filter::gt("score_rank", json!(80)),
-    );
-    for qi in 0..QUERIES {
-        let q_str = qi.to_string();
-        let req = VectorSearchRequest::builder()
-            .query(&q_str)
-            .samples(SAMPLES)
-            .build();
-        let t0 = Instant::now();
-        let res = uf_mc.top_n::<BenchDoc>(req).await.expect("uf top_n");
-        uf_topn_lats.push(t0.elapsed().as_secs_f64() * 1e6);
-        uf_topn_preds.push(res.into_iter().map(|r| r.id).collect());
+        let mut lsh_preds = Vec::with_capacity(QUERIES);
+        let mut lsh_lats = Vec::with_capacity(QUERIES);
+        for qi in 0..QUERIES {
+            let req = VectorSearchRequest::builder()
+                .query(qi.to_string())
+                .samples(SAMPLES)
+                .build();
+            let t0 = Instant::now();
+            let res = im_lsh_idx.top_n::<BenchDoc>(req).await.expect("lsh top_n");
+            lsh_lats.push(t0.elapsed().as_secs_f64() * 1e6);
+            lsh_preds.push(res.into_iter().map(|r| r.id).collect::<Vec<_>>());
+        }
+        let (lr, le) = eval_recall(&lsh_preds, &gt_mc_sets, SAMPLES as usize);
+        mc_rows.push(MultiChunkRow {
+            engine: "InMemoryVectorStore (LSH)".to_string(),
+            op: "top_n::<BenchDoc>".to_string(),
+            latency: summarize_us(lsh_lats),
+            recall_at_10: lr,
+            exact_set_at_10: le,
+        });
 
-        let req_id = VectorSearchRequest::builder()
-            .query(&q_str)
-            .samples(SAMPLES)
-            .build();
-        let t0 = Instant::now();
-        let _ = uf_mc.top_n_ids(req_id).await.expect("uf top_n_ids");
-        uf_ids_lats.push(t0.elapsed().as_secs_f64() * 1e6);
+        // Ultrafine top_n::<BenchDoc>, top_n_ids, SearchFilter, Tool::call
+        let mut uf_topn_preds = Vec::with_capacity(QUERIES);
+        let mut uf_topn_lats = Vec::with_capacity(QUERIES);
+        let mut uf_ids_lats = Vec::with_capacity(QUERIES);
+        let mut uf_filt_lats = Vec::with_capacity(QUERIES);
+        let mut uf_tool_lats = Vec::with_capacity(QUERIES);
 
-        let req_f = VectorSearchRequest::builder()
-            .query(&q_str)
-            .samples(SAMPLES)
-            .filter(filt.clone())
-            .build();
-        let t0 = Instant::now();
-        let _ = uf_mc.top_n::<BenchDoc>(req_f).await.expect("uf filter");
-        uf_filt_lats.push(t0.elapsed().as_secs_f64() * 1e6);
-
-        let tool_req = VectorSearchRequest::builder()
-            .query(&q_str)
-            .samples(SAMPLES)
-            .build();
-        let t0 = Instant::now();
-        let _ = Tool::call(&uf_mc, &mut ToolContext::default(), tool_req)
-            .await
-            .expect("tool");
-        uf_tool_lats.push(t0.elapsed().as_secs_f64() * 1e6);
-    }
-    let (ur, ue) = eval_recall(&uf_topn_preds, &gt_mc_sets, SAMPLES as usize);
-    mc_rows.push(MultiChunkRow {
-        engine: "UltrafineVectorStore".to_string(),
-        op: "top_n::<BenchDoc>".to_string(),
-        latency: summarize_us(uf_topn_lats),
-        recall_at_10: ur,
-        exact_set_at_10: ue,
-    });
-    mc_rows.push(MultiChunkRow {
-        engine: "UltrafineVectorStore".to_string(),
-        op: "top_n_ids".to_string(),
-        latency: summarize_us(uf_ids_lats),
-        recall_at_10: ur,
-        exact_set_at_10: ue,
-    });
-    mc_rows.push(MultiChunkRow {
-        engine: "UltrafineVectorStore".to_string(),
-        op: "top_n + SearchFilter (4%)".to_string(),
-        latency: summarize_us(uf_filt_lats),
-        recall_at_10: 1.0,
-        exact_set_at_10: 1.0,
-    });
-    mc_rows.push(MultiChunkRow {
-        engine: "UltrafineVectorStore".to_string(),
-        op: "Tool::call".to_string(),
-        latency: summarize_us(uf_tool_lats),
-        recall_at_10: ur,
-        exact_set_at_10: ue,
-    });
-
-    for r in &mc_rows {
-        println!(
-            "  {:34} | {:26} | p50={:8.1}us ({:7.0} QPS) | Rec={:5.1}% ExSet={:5.1}%",
-            r.engine,
-            r.op,
-            r.latency.p50_us,
-            r.latency.qps,
-            r.recall_at_10 * 100.0,
-            r.exact_set_at_10 * 100.0,
+        let filt = Filter::and(
+            Filter::eq("tenant", json!("acme")),
+            Filter::gt("score_rank", json!(80)),
         );
-    }
+        for qi in 0..QUERIES {
+            let q_str = qi.to_string();
+            let req = VectorSearchRequest::builder()
+                .query(&q_str)
+                .samples(SAMPLES)
+                .build();
+            let t0 = Instant::now();
+            let res = uf_mc.top_n::<BenchDoc>(req).await.expect("uf top_n");
+            uf_topn_lats.push(t0.elapsed().as_secs_f64() * 1e6);
+            uf_topn_preds.push(res.into_iter().map(|r| r.id).collect());
+
+            let req_id = VectorSearchRequest::builder()
+                .query(&q_str)
+                .samples(SAMPLES)
+                .build();
+            let t0 = Instant::now();
+            let _ = uf_mc.top_n_ids(req_id).await.expect("uf top_n_ids");
+            uf_ids_lats.push(t0.elapsed().as_secs_f64() * 1e6);
+
+            let req_f = VectorSearchRequest::builder()
+                .query(&q_str)
+                .samples(SAMPLES)
+                .filter(filt.clone())
+                .build();
+            let t0 = Instant::now();
+            let _ = uf_mc.top_n::<BenchDoc>(req_f).await.expect("uf filter");
+            uf_filt_lats.push(t0.elapsed().as_secs_f64() * 1e6);
+
+            let tool_req = VectorSearchRequest::builder()
+                .query(&q_str)
+                .samples(SAMPLES)
+                .build();
+            let t0 = Instant::now();
+            let _ = Tool::call(&uf_mc, &mut ToolContext::default(), tool_req)
+                .await
+                .expect("tool");
+            uf_tool_lats.push(t0.elapsed().as_secs_f64() * 1e6);
+        }
+        let (ur, ue) = eval_recall(&uf_topn_preds, &gt_mc_sets, SAMPLES as usize);
+        mc_rows.push(MultiChunkRow {
+            engine: "UltrafineVectorStore".to_string(),
+            op: "top_n::<BenchDoc>".to_string(),
+            latency: summarize_us(uf_topn_lats),
+            recall_at_10: ur,
+            exact_set_at_10: ue,
+        });
+        mc_rows.push(MultiChunkRow {
+            engine: "UltrafineVectorStore".to_string(),
+            op: "top_n_ids".to_string(),
+            latency: summarize_us(uf_ids_lats),
+            recall_at_10: ur,
+            exact_set_at_10: ue,
+        });
+        mc_rows.push(MultiChunkRow {
+            engine: "UltrafineVectorStore".to_string(),
+            op: "top_n + SearchFilter (4%)".to_string(),
+            latency: summarize_us(uf_filt_lats),
+            recall_at_10: 1.0,
+            exact_set_at_10: 1.0,
+        });
+        mc_rows.push(MultiChunkRow {
+            engine: "UltrafineVectorStore".to_string(),
+            op: "Tool::call".to_string(),
+            latency: summarize_us(uf_tool_lats),
+            recall_at_10: ur,
+            exact_set_at_10: ue,
+        });
+
+        for r in &mc_rows {
+            println!(
+                "  {:34} | {:26} | p50={:8.1}us ({:7.0} QPS) | Rec={:5.1}% ExSet={:5.1}%",
+                r.engine,
+                r.op,
+                r.latency.p50_us,
+                r.latency.qps,
+                r.recall_at_10 * 100.0,
+                r.exact_set_at_10 * 100.0,
+            );
+        }
+
+        mc_rows
+    };
 
     // Scenario 3: Cold-start mmap load vs JSON reload
     let n_cold = if ci_smoke { 5_000 } else { 50_000 };
@@ -665,15 +678,24 @@ async fn main() {
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent).expect("create out dir");
     }
-    let report = BenchReport {
-        ci_smoke,
-        scale_sweep: scale_rows,
-        multichunk_and_filter: mc_rows,
-        cold_start: cold_rows,
+    let json = if only_cold {
+        let mut existing: serde_json::Value =
+            serde_json::from_slice(&fs::read(&out_path).expect("read existing report"))
+                .expect("parse existing report");
+        existing["cold_start"] = serde_json::to_value(&cold_rows).expect("json");
+        existing
+    } else {
+        serde_json::to_value(BenchReport {
+            ci_smoke,
+            scale_sweep: scale_rows,
+            multichunk_and_filter: mc_rows,
+            cold_start: cold_rows,
+        })
+        .expect("json")
     };
     fs::write(
         &out_path,
-        serde_json::to_string_pretty(&report).expect("json"),
+        serde_json::to_string_pretty(&json).expect("json"),
     )
     .expect("write report");
     println!("\n[saved] {}", out_path.display());
