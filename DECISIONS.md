@@ -476,3 +476,17 @@ Closes D-058.
 **Why tabled:** At ≤90% load it opens no slots and matches the adapter (arm 1M p99 15.1/25.4/35.8 ms vs 15.8/24.2/34.4). Its only gain is draining a backlog ~10% faster during a burst past capacity (arm 1M at 110%: p99 186 vs 529 ms). Under the ≤95% operating assumption that is a transient, and on arXiv 1M at 100–110% it is 2–3× worse than 2 static slots, which misses D-058's 1.5× bar.
 **Revive if:** users report p99 spikes during load bursts, or a clean 3b rerun (sender on a spare CPU) shows `auto` within 1.5× of the best static slot count at 100–110%.
 **Refs:** `bench_rig_concurrent.rs` (`AutoServer`, `--auto-slots`); D-072.
+
+## D-074 IMPLEMENTED: The Rig drain starts each wave at once, without a coalescing wait (2026-12-14)
+Amends D-057.
+**Decision:** After a wave, the adapter's drain takes whatever is queued and scans right away. Dropped: the wait of up to a quarter of the last scan for as many callers as the last wave had.
+**Why:** Open loop with the sender on its own CPU (`bench/cloud/run_diag.sh`, each setting run twice). On x86 (c4d, 4 cores) at arXiv 100k, 80% load, p99 was 6.9–7.0 ms with the wait and 5.0–5.3 ms without it; at 90% it was 7.4 vs 6.8 ms. On arm64 (c4a, 7 cores) 100k and on both machines at 1M, the difference was within noise. The wait never helped p99 at any load we measured. The earlier arm p50 gap (adapter 1.70 vs `auto` 0.785 ms at 50% load) came from the sender sharing the server's CPUs, not from the wait.
+**Rejected:** a shorter wait (not measured; zero was already at least as good everywhere).
+**Revive if:** a load with bursty, synchronised callers shows waves of 1 followed by a short batch, and p99 gets worse without the wait.
+**Refs:** `crates/rig-ultrafine/src/coalesce.rs` (`Coalescer::drain`), `bench_rig_concurrent --hold-frac`; results in `bench/cache/cloud/{x86-4,arm-8}/diag/` (gitignored); D-057, D-072.
+
+## D-075 PROPOSED: Scan threads share each query's top-k cutoff (2026-12-14)
+**Decision:** In `scan_partitions_batch` (and the single-query parallel scan), keep one atomic cutoff per query for the whole scan. Each Rayon fold piece raises it (`fetch_max`) when its own `StreamingTopK::running_cutoff` rises. Before each 128-doc window it raises its local cutoff to the shared one. Pruning stays `hi < cutoff`.
+**Why:** A batch of 8 at arXiv 1M fits T(t) = 7.2 + 121.7/t ms on arm (6.2 + 70.6/t on x86): about 30% of a full-width batch does not shrink with threads. Cores stay busy (6.59 of 7), so it is extra work, not idle time. In the profile, the per-piece bookkeeping (`scan_partitions_batch::{closure#4}`) grows from 1.25% of samples at 1 thread to 9.2% at 7 (about 1.6 → 15 ms CPU per batch), plus about 2% in top-k merges. Every fold piece starts with its cutoff at minus infinity and keeps survivors until its own top 40 (4×k for the adapter's dedup) fills, so survivors and merge work grow with the piece count. Any piece's cutoff is a valid bound for the whole scan: `merge` would prune the same rows later, so results stay bit-identical.
+**Kill test:** Rig-path batch of 8 (`bench_rig_concurrent --sweep 1,8`), arXiv 1M and 100k, 1 and 7–8 threads on c4a, plus 4 threads on c4d, old and new binaries interleaved. Keep if a batch of 8 at full width is ≥5% faster on either dataset, with no regression at 1 thread or for Q = 1; kill otherwise.
+**Refs:** `rust/src/engine/mod.rs` (`scan_partitions_batch`, `scan_chunk_size`), `rust/src/engine/certify.rs` (`StreamingTopK::push`, `merge`); profile in `bench/cache/cloud/arm-8/diag/profile_batch.txt`; D-063.

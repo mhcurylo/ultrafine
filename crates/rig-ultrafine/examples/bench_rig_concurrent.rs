@@ -75,15 +75,15 @@ const K: usize = 10;
 const PER_CONFIG: usize = 640;
 /// Open loop: a row whose sender p99 lag exceeds this is flagged as a machine stall.
 const SENDER_LATE_MS: f64 = 0.25;
-/// `--hold-frac F`: the emulated drains' coalescing wait, as a fraction of the last scan (the
-/// adapter's is 1/4, D-057). Lets a run test whether the wait itself costs latency.
+/// `--hold-frac F`: the emulated drains' coalescing wait, as a fraction of the last scan. The
+/// adapter has none since D-074 (it had 1/4, D-057); a nonzero value replays the old policy.
 static HOLD_FRAC: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 /// `--sender-cpu N` (Linux): pin the open-loop sender to a CPU outside the server's set, so it
 /// never waits behind a scan.
 static SENDER_CPU: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 fn hold(scan: Duration) -> Duration {
-    scan.mul_f64(*HOLD_FRAC.get().unwrap_or(&0.25))
+    scan.mul_f64(*HOLD_FRAC.get().unwrap_or(&0.0))
 }
 
 #[cfg(target_os = "linux")]

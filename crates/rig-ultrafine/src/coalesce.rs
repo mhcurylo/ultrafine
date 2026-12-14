@@ -10,8 +10,7 @@
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use tokio::sync::oneshot;
 use ultrafine_vec::store::{SearchOptions, StoreSearchHit, VerifiedStore};
@@ -50,8 +49,6 @@ pub struct BatchStats {
 
 pub(crate) struct Coalescer {
     queue: Mutex<Queue>,
-    /// Signalled when a query is queued behind a running drain.
-    arrived: Condvar,
     max_batch: usize,
     scans: AtomicU64,
     queries: AtomicU64,
@@ -61,7 +58,6 @@ impl Coalescer {
     pub(crate) fn new(max_batch: usize) -> Self {
         Self {
             queue: Mutex::default(),
-            arrived: Condvar::new(),
             max_batch: max_batch.max(1),
             scans: AtomicU64::new(0),
             queries: AtomicU64::new(0),
@@ -97,9 +93,6 @@ impl Coalescer {
             q.pending.push_back(Pending { query, opts, tx });
             !std::mem::replace(&mut q.active, true)
         };
-        if !lead {
-            self.arrived.notify_one();
-        }
         if lead {
             let (this, store) = (Arc::clone(self), Arc::downgrade(store));
             // Detached: the drain must finish even if the leader's future is dropped.
@@ -115,24 +108,11 @@ impl Coalescer {
     /// reopening the directory cannot race it).
     fn drain(&self, store: &Weak<VerifiedStore>) {
         let _idle_on_unwind = IdleOnUnwind(self);
-        // The last wave's size and scan time.
-        let mut last: Option<(usize, Duration)> = None;
         loop {
+            // No wait for stragglers: a wave starts as soon as the last one ends, with whatever
+            // is queued (a quarter-scan wait cost ~25% p99 at 80% load on x86, D-074).
             let group = {
                 let mut q = self.lock();
-                // The callers just answered are likely about to ask again: wait briefly for as
-                // many as the last wave had, so waves stay full instead of settling into a
-                // lone scan followed by a short batch. Bounded by a quarter of a scan.
-                if let Some((w, scan)) = last {
-                    let want = w.min(self.max_batch);
-                    if q.pending.len() < want {
-                        q = self
-                            .arrived
-                            .wait_timeout_while(q, scan / 4, |q| q.pending.len() < want)
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .0;
-                    }
-                }
                 q.pending.retain(|p| !p.tx.is_closed());
                 if q.pending.is_empty() {
                     q.active = false;
@@ -143,7 +123,6 @@ impl Coalescer {
             self.scans.fetch_add(1, Ordering::Relaxed);
             self.queries
                 .fetch_add(group.len() as u64, Ordering::Relaxed);
-            let (n, t0) = (group.len(), Instant::now());
             // Callers waiting keep the adapter, and so the store, alive; a group whose store
             // is gone is dropped (its callers see an error).
             let Some(strong) = store.upgrade() else {
@@ -152,7 +131,6 @@ impl Coalescer {
             // A panicking search drops its senders (callers see an error); the loop goes on.
             let answers = catch_unwind(AssertUnwindSafe(|| run_group(&strong, group)));
             drop(strong);
-            last = Some((n, t0.elapsed()));
             for (tx, r) in answers.into_iter().flatten() {
                 let _ = tx.send(r);
             }
