@@ -12,7 +12,7 @@ Readers new to the codebase: start with **Appendix A**. It explains the engine, 
 
 ### Architectural Boundaries
 * **Engine boundary:** Dynamic request coalescing stays in `rig-ultrafine` (D-057); `ultrafine-vec` remains synchronous, queue-free, and free of async runtimes.
-* **No pre-v1 multi-slot implementation:** D-058 is evaluated experimentally in this run and recorded as `KILLED` or `TABLED` (with measured numbers) rather than implemented before v1. Multi-slot behaviour is *emulated in the benchmark harness* (§4, Stage 2b), not added to the adapter.
+* **No pre-v1 multi-slot implementation:** D-058 is evaluated experimentally in this run, judged by open-loop p99 (Stage 3b), rather than implemented before v1. Multi-slot behaviour is *emulated in the benchmark harness* (Stages 2b and 3b), not added to the adapter.
 * **Core engine freeze:** `rust/src/` and `crates/rig-ultrafine/src/` remain unmodified during cross-machine benchmarking; unexpected hardware variance is diagnosed in the harness or scheduling layer first. Harness changes live in `bench/` and `crates/rig-ultrafine/examples/` only (§5).
 * **Measure the Rig path, not a proxy:** Every batch number that feeds D-058 is measured the way `rig-ultrafine` runs a batch in production: on a Tokio runtime, offloaded with `spawn_blocking`, calling `VerifiedStore::search_batch_f64` on a store wrapped with a `ThreadBudget`, with the `SearchOptions` the coalescer builds. Earlier synchronous measurements behaved differently from the async adapter (Tokio workers blocked by scans, wave rhythms at C = 4; see D-050 and D-057), so Python or synchronous Rust timings are cross-checks only, never the decision input.
 * **User-equivalent build:** Build without `target-cpu=native` (generic release build, SIMD tier chosen at run time), exactly as a `pip install` / `cargo add` user gets it.
@@ -179,7 +179,7 @@ mkdir -p bench/cache/cloud && { lscpu; numactl --hardware; uname -a; git rev-par
 
 All timing runs pin with `--cores t` (D-032: `sched_setaffinity` to the first `t` CPUs, thread pools sized to `t`). Do not combine it with `taskset` or `RAYON_NUM_THREADS`. Warm the page cache before each dataset's first timed run (one untimed pass). Every configuration: 3 runs, median reported.
 
-Priority on the large tier: Stages 0 → 1 → 2 → 2b decide D-058 and are mandatory; Stage 3 next; then delete the large VMs. Stage 4 runs on the 8-core tier in parallel.
+Priority on the large tier: Stages 0 → 1 → 2 → 2b → 3b are mandatory (3b decides D-058 by open-loop p99; also run 3b on the 8-core tier); Stage 3 next; then delete the large VMs. Stage 4 runs on the 8-core tier in parallel.
 
 ### Stage 0 — Hardware Topology & Memory Roof ($b_1, B_{\text{sock}}$)
 * **Parameters:** $C = t$ independent single-thread readers (no Rayon, no barriers), $t \in \{1, 2, 4, 8, 16\}$. Working set ≥ 2 GiB **per thread**, so reads come from DRAM, not cache.
@@ -233,9 +233,7 @@ Multi-slot is emulated in the harness, so no adapter or engine code changes. One
     --cores 8 --store bench/cache/cloud/arxiv768_1m --slots 1,2,4 --out bench/cache/cloud/stage2b_8.json
   ~~~
 * **Outputs:** aggregate QPS, batch p50/p99, achieved aggregate bandwidth $s \cdot B / T_{\text{scan}}$, per $s$.
-* **Decision rule (per machine; D-058 survives only if it wins on at least one):**
-  * **Kill:** $\text{QPS}(s) < 1.15 \times \text{QPS}(1)$ for every $s > 1$. Report which bound explains it: Case A (one batch scales to $N$, Stage 2) or Case B (bus saturated: $\text{BW}(8, t_{\text{knee}}) \ge 0.75\,B_{\text{sock}}$).
-  * **Table with numbers:** some $s > 1$ gives $\ge 1.15\times$ QPS with p99 at most $2\times$ that of $s = 1$. Record $s$, the QPS gain, the p99 cost, and $\text{BW}/B_{\text{sock}}$.
+* **These closed-loop numbers are capacity only.** p99 is the target (web serving), and a closed loop hides queueing, so D-058 is decided in Stage 3b under open-loop load. Keep the closed-loop table for the model: the capacity ratio $\text{QPS}(s)/\text{QPS}(1)$ and $\text{BW}/B_{\text{sock}}$ per $s$.
 
 ### Stage 3 — Concurrency Policy Showdown (`rig-ultrafine`)
 * **Parameters:** $C \in \{1, 4, 8, 16\}$ concurrent async callers (`bench_rig_concurrent`, Tokio workers = store budget = $N$) on `arXiv 1M` (DRAM regime) and `arXiv 100k` (L3/overhead regime):
@@ -250,6 +248,31 @@ Multi-slot is emulated in the harness, so no adapter or engine code changes. One
   done
   ~~~
 * **Outputs:** QPS, p50/p99, ExSet@10, queries per scan, Tokio heartbeat lag, filtered-query p99 in the C = 16 storm (as on M5 in D-057).
+
+### Stage 3b — Open Loop: p99 under constant arrivals (decides D-058)
+Requests are due at fixed intervals (request $i$ at $t_0 + i/R$, no randomness) and each latency is counted from its due time, so a server that falls behind pays for every request it delays. Servers at the same offered rates: the real adapter, and emulated slots $s \in \{1, 2, 4\}$ (one shared queue, $s$ drain threads that mirror the adapter's drain, each wave on $N/s$ threads; the $s = 1$ row must match the adapter row, which checks the emulation). Rates are fractions of capacity (back-to-back waves of 8 on the whole budget, measured first). A row marked `sender late: rerun` means the machine stalled the sender (sender p99 lag > 0.25 ms); rerun it.
+* **Command** (per machine, per dataset; 8 and 16 cores):
+  ~~~bash
+  for d in arxiv768_1m arxiv768_100k; do
+    bench/.venv/bin/python bench/run_pinned.py --cores 16 -- target/release/examples/bench_rig_concurrent \
+      --cores 16 --store "bench/cache/cloud/$d" --load 0.5,0.8,0.9,1.0,1.1 --slots 1,2,4 \
+      --seconds 5 --repeats 3 --out "bench/cache/cloud/stage3b_$d.json"
+  done
+  ~~~
+* **Outputs:** per server and load: offered and achieved QPS, p50 / p99 / p99.9 / max, ExSet@10, sender lag.
+* **Decision rule for D-058 (per machine):**
+  * **Kill:** no $s > 1$ improves p99 at any load $\le 90\%$, and none sustains a higher achieved QPS at 100–110%.
+  * **Trade-off (table with numbers, a candidate for an opt-in or load-adaptive policy):** $s > 1$ worsens p99 at $\le 90\%$ but keeps p99 bounded at $\ge 100\%$ where $s = 1$ diverges. Record the p99 cost at 50/80/90% and the extra sustained QPS.
+  * **Win:** some $s > 1$ improves p99 at 80–90% load without a cost at 50%.
+* **M5 (4 cores, arXiv 100k, a fanless laptop whose capacity drifts 2,430 → ~2,040 QPS within a session, so treat the load fractions as approximate):**
+
+  | p99 ms at load | 50% | 80% | 90% | 100% | 110% |
+  |---|---:|---:|---:|---:|---:|
+  | adapter (1 slot × 4T) | 2.5 | 3.8 | 7.3 | 445 | 1,210 |
+  | 2 slots × 2T | 5.7 | 9.5 | 9.9 | 51 | 442 |
+  | 4 slots × 1T | 8.4 | 14.7 | 17.2 | 18.7 | 179 |
+
+  Trade-off: below 90% one batch has the best p99 (2–4× better); at and past the 1-slot capacity, slots keep p99 bounded because they sustain ~1.2× the throughput.
 
 ### Stage 4 — Canonical Linux Headline Tables (`results.md`, 8-core tier, `--cores 8`)
 Columns: `1T`, `4T` and `8T` on both 8-core machines, each run with `--cores 1`, `--cores 4`, `--cores 8` (every engine and every competitor server capped at that many threads, D-032). The `4T` runs pin 4 of the 8 cores; a cloud VM's memory bandwidth is not partitioned per vCPU, so a separate 4-core VM would measure the same and cost a second setup. The MacBook Air's `1T` / `4T` numbers sit next to them as the laptop column.

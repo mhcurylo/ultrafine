@@ -21,6 +21,19 @@
 //! loops, each running batches of 8 with `SearchOptions.threads = cores / s` on the one store
 //! pool, as drain slots inside the adapter would. Aggregate QPS and batch p50 / p99.
 //!
+//! **`--load 0.5,0.8,0.95`** / **`--rate 100,300`**: open loop through the real adapter
+//! (`top_n_ids`, the coalescer forms the waves). Requests are due at fixed intervals, request `i`
+//! at `t0 + i / R`, no randomness; each latency is counted from when the request was *due*, so a
+//! server (or sender) that falls behind pays for every request it delays (no coordinated
+//! omission). `--load` is a fraction of capacity = the QPS of back-to-back waves of 8 on the whole
+//! budget, measured first. Per point: offered and achieved QPS, p50 / p99 / p99.9 / max latency,
+//! and the sender's lag p99 / max (how late it sent; a row whose p99 exceeds 0.25 ms is marked
+//! `sender late: rerun`: the machine stalled, so the tail is not the engine's).
+//! At least 1,000 requests per point (`--seconds` is stretched for low rates). With `--slots`,
+//! the same rates are also served by emulated drain slots (D-058 under live load): one shared
+//! queue, `s` drain loops each taking up to 8 waiting requests as one wave on `cores / s`
+//! threads; the `1 slot` row checks the emulation against the real adapter row.
+//!
 //! Options: `--cores N` (store budget and Tokio workers; default 4; pin with `run_pinned.py`),
 //! `--store DIR` (open `DIR/store` mmap-backed with queries from `DIR/queries.f32`, as written by
 //! `bench/cloud/prepare.py`), `--queries N` (default 200), `--repeats N` (default 3, medians
@@ -58,6 +71,8 @@ use ultrafine_vec::{FilterExpr, ThreadBudget, INLINE};
 const DIM: usize = 768;
 const K: usize = 10;
 const PER_CONFIG: usize = 640;
+/// Open loop: a row whose sender p99 lag exceeds this is flagged as a machine stall.
+const SENDER_LATE_MS: f64 = 0.25;
 /// The widest wave the coalescer runs.
 const MAX_WAVE: usize = rig_ultrafine::MAX_BATCH_SIZE;
 
@@ -139,6 +154,7 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
     v[((v.len() - 1) as f64 * p).round() as usize]
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     mode: Mode,
     conc: usize,
@@ -147,6 +163,7 @@ async fn run(
     rig: &UltrafineVectorStore,
     queries: &Arc<Vec<Vec<f64>>>,
     want: &Arc<Vec<Vec<String>>>,
+    want_doc: &Arc<Vec<Vec<String>>>,
 ) -> Row {
     // Heartbeat: a 1 ms tick on the same runtime; its worst lateness is the worker stall.
     let stop = Arc::new(AtomicBool::new(false));
@@ -173,11 +190,12 @@ async fn run(
     let mut set = tokio::task::JoinSet::new();
     for t in 0..conc + filtered_tasks {
         let filtered = t >= conc;
+        // The adapter answers with doc ids; direct store calls with record ids.
         let (rig, store, queries, want) = (
             rig.clone(),
             Arc::clone(store),
             Arc::clone(queries),
-            Arc::clone(want),
+            Arc::clone(if mode == Mode::C { want_doc } else { want }),
         );
         set.spawn(async move {
             let mut lat = Vec::with_capacity(per_task);
@@ -275,12 +293,202 @@ struct Args {
     conc: Vec<usize>,
     out: Option<PathBuf>,
     direct: bool,
+    load: Option<Vec<f64>>,
+    rate: Option<Vec<f64>>,
 }
 
 fn list(v: &str) -> Vec<usize> {
     v.split(',')
         .map(|x| x.trim().parse().expect("a list of integers"))
         .collect()
+}
+
+fn flist(v: &str) -> Vec<f64> {
+    v.split(',')
+        .map(|x| x.trim().parse().expect("a list of numbers"))
+        .collect()
+}
+
+/// One open-loop request in flight: `(latency ms from its due time, exact, completion instant)`.
+type Done = tokio::task::JoinHandle<(f64, bool, Instant)>;
+/// Starts query `qi`, due at the given instant, on the runtime.
+type Submit = Arc<dyn Fn(usize, Instant) -> Done + Send + Sync>;
+
+/// The adapter as the server: `top_n_ids` (its coalescer forms the waves), checked against the
+/// doc-level reference.
+fn submit_adapter(rig: &UltrafineVectorStore, want_doc: &Arc<Vec<Vec<String>>>) -> Submit {
+    let (rig, want) = (rig.clone(), Arc::clone(want_doc));
+    let handle = tokio::runtime::Handle::current();
+    Arc::new(move |qi, due| {
+        let (rig, want) = (rig.clone(), Arc::clone(&want));
+        handle.spawn(async move {
+            let req = VectorSearchRequest::builder()
+                .query(format!("q{qi}"))
+                .samples(K as u64)
+                .build();
+            let ids: Vec<String> = rig
+                .top_n_ids(req)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            let done = Instant::now();
+            (
+                done.duration_since(due).as_secs_f64() * 1e3,
+                ids == want[qi],
+                done,
+            )
+        })
+    })
+}
+
+/// D-058 emulated under live load, mirroring the adapter's drain (`coalesce.rs`) per slot:
+/// one shared queue, `slots` drain threads; each waits briefly (at most a quarter of its last
+/// scan) for as many requests as its last wave had, takes up to `MAX_WAVE`, and runs them as
+/// one wave with the adapter's options and a `threads` cap. With `slots = 1` and no cap it is
+/// the adapter's coalescer, which the `1 slot` row checks against the `adapter` row.
+struct SlotServer {
+    shared: Arc<SlotQueue>,
+    drains: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// A queued request: query index and where its answer goes.
+type Pending = (usize, tokio::sync::oneshot::Sender<Vec<String>>);
+
+struct SlotQueue {
+    q: std::sync::Mutex<(std::collections::VecDeque<Pending>, bool)>,
+    arrived: std::sync::Condvar,
+}
+
+impl SlotServer {
+    fn start(ctx: &Ctx, slots: usize, threads: ultrafine_vec::Threads) -> Self {
+        let shared = Arc::new(SlotQueue {
+            q: std::sync::Mutex::new((std::collections::VecDeque::new(), false)),
+            arrived: std::sync::Condvar::new(),
+        });
+        let drains = (0..slots)
+            .map(|_| {
+                let shared = Arc::clone(&shared);
+                let (store, queries) = (Arc::clone(&ctx.store), Arc::clone(&ctx.queries));
+                std::thread::spawn(move || {
+                    let mut last: Option<(usize, Duration)> = None;
+                    loop {
+                        let group: Vec<Pending> = {
+                            let mut g = shared.q.lock().unwrap();
+                            if let Some((w, scan)) = last {
+                                if g.0.len() < w {
+                                    g = shared
+                                        .arrived
+                                        .wait_timeout_while(g, scan / 4, |g| g.0.len() < w && !g.1)
+                                        .unwrap()
+                                        .0;
+                                }
+                            }
+                            g = shared
+                                .arrived
+                                .wait_while(g, |g| g.0.is_empty() && !g.1)
+                                .unwrap();
+                            if g.0.is_empty() {
+                                return; // closed and drained
+                            }
+                            let n = g.0.len().min(MAX_WAVE);
+                            g.0.drain(..n).collect()
+                        };
+                        let qs: Vec<Vec<f64>> =
+                            group.iter().map(|(qi, _)| queries[*qi].clone()).collect();
+                        let t0 = Instant::now();
+                        let got = wave(&store, &qs, &adapter_opts(threads));
+                        last = Some((group.len(), t0.elapsed()));
+                        for ((_, tx), ids) in group.into_iter().zip(got) {
+                            let _ = tx.send(ids);
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self { shared, drains }
+    }
+
+    fn submit(&self, want: &Arc<Vec<Vec<String>>>) -> Submit {
+        let (shared, want) = (Arc::clone(&self.shared), Arc::clone(want));
+        let handle = tokio::runtime::Handle::current();
+        Arc::new(move |qi, due| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            shared.q.lock().unwrap().0.push_back((qi, tx));
+            shared.arrived.notify_one();
+            let want = Arc::clone(&want);
+            handle.spawn(async move {
+                let ids = rx.await.unwrap();
+                let done = Instant::now();
+                (
+                    done.duration_since(due).as_secs_f64() * 1e3,
+                    ids == want[qi],
+                    done,
+                )
+            })
+        })
+    }
+
+    fn stop(self) {
+        self.shared.q.lock().unwrap().1 = true;
+        self.shared.arrived.notify_all();
+        for d in self.drains {
+            d.join().unwrap();
+        }
+    }
+}
+
+/// One open-loop point at `rate` requests / s, constant spacing, served by `submit`.
+/// A dedicated OS thread sends: it sleeps in slices of at most 500 µs to ~60 µs before each due
+/// time, then spins (at most ~15% of one core at 2,500 QPS, inside the pinned set), and starts
+/// the request on the runtime (Tokio's own timer ticks at 1 ms, which would bunch arrivals).
+/// `(answered, exact, latencies ms from the due time, wall seconds, send lag p99 / max ms)`.
+async fn open_loop(
+    submit: Submit,
+    nq: usize,
+    rate: f64,
+    seconds: f64,
+) -> (usize, usize, Vec<f64>, f64, (f64, f64)) {
+    let total = ((rate * seconds).ceil() as usize).max(1000);
+    let gap = Duration::from_secs_f64(1.0 / rate);
+    let t0 = Instant::now() + Duration::from_millis(5);
+    let sender = std::thread::spawn(move || {
+        let mut tasks = Vec::with_capacity(total);
+        let mut send_lag = Vec::with_capacity(total);
+        for i in 0..total {
+            let due = t0 + gap.mul_f64(i as f64);
+            // Short sleeps: macOS lets a sleep overrun in proportion to its length (~20%).
+            loop {
+                let left = due.saturating_duration_since(Instant::now());
+                if left <= Duration::from_micros(60) {
+                    break;
+                }
+                std::thread::sleep(
+                    (left - Duration::from_micros(60)).min(Duration::from_micros(500)),
+                );
+            }
+            while Instant::now() < due {
+                std::hint::spin_loop();
+            }
+            send_lag.push(Instant::now().saturating_duration_since(due).as_secs_f64() * 1e3);
+            tasks.push(submit(i % nq, due));
+        }
+        (tasks, send_lag)
+    });
+    let (tasks, mut send_lag) = tokio::task::spawn_blocking(move || sender.join().unwrap())
+        .await
+        .unwrap();
+    let (mut lat, mut exact, mut last) = (Vec::with_capacity(total), 0, t0);
+    for t in tasks {
+        let (l, ok, done) = t.await.unwrap();
+        lat.push(l);
+        exact += usize::from(ok);
+        last = last.max(done);
+    }
+    let secs = last.duration_since(t0).as_secs_f64();
+    let lag = (pct(&mut send_lag, 0.99), pct(&mut send_lag, 1.0));
+    (total, exact, lat, secs, lag)
 }
 
 fn parse_args() -> Args {
@@ -297,6 +505,8 @@ fn parse_args() -> Args {
         conc: vec![1, 4, 8, 16],
         out: None,
         direct: false,
+        load: None,
+        rate: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -312,6 +522,8 @@ fn parse_args() -> Args {
             "--conc" => a.conc = list(&val()),
             "--out" => a.out = Some(PathBuf::from(val())),
             "--direct" => a.direct = true,
+            "--load" => a.load = Some(flist(&val())),
+            "--rate" => a.rate = Some(flist(&val())),
             "--modes" => {
                 a.modes = val()
                     .split(',')
@@ -434,6 +646,10 @@ fn summarize(runs: &[Value]) -> Value {
         "qps",
         "p50_ms",
         "p99_ms",
+        "p999_ms",
+        "max_ms",
+        "send_lag_ms",
+        "send_lag_p99_ms",
         "ms_per_query",
         "pass1_gb_s",
         "exset",
@@ -496,6 +712,17 @@ fn main() {
         .iter()
         .map(|q| wave(&store, std::slice::from_ref(q), &adapter_opts(INLINE)).remove(0))
         .collect();
+    // What the adapter returns for the same queries: each hit's doc id, else its id.
+    let want_doc: Vec<Vec<String>> = queries
+        .iter()
+        .map(|q| {
+            let r = store.search_f64(q, &adapter_opts(INLINE)).unwrap();
+            r.hits
+                .into_iter()
+                .map(|h| h.doc_id.unwrap_or(h.id))
+                .collect()
+        })
+        .collect();
     let map = queries
         .iter()
         .enumerate()
@@ -507,7 +734,7 @@ fn main() {
     )
     .erase();
     let rig = UltrafineVectorStore::new(Arc::clone(&store), model);
-    let (queries, want) = (Arc::new(queries), Arc::new(want));
+    let (queries, want, want_doc) = (Arc::new(queries), Arc::new(want), Arc::new(want_doc));
     let ctx = Ctx {
         store: Arc::clone(&store),
         queries: Arc::clone(&queries),
@@ -574,7 +801,7 @@ fn main() {
             report["sweep"] = json!(rows_out);
         }
 
-        if let Some(slots) = &args.slots {
+        if let Some(slots) = args.slots.as_ref().filter(|_| args.load.is_none() && args.rate.is_none()) {
             println!("\n| slots | threads / slot | QPS | batch p50 ms | batch p99 ms | ExSet@10 |");
             println!("|---:|---:|---:|---:|---:|---:|");
             let mut rows_out = Vec::new();
@@ -608,7 +835,80 @@ fn main() {
             report["slots"] = json!(rows_out);
         }
 
-        if args.sweep.is_none() && args.slots.is_none() {
+        if args.load.is_some() || args.rate.is_some() {
+            let mut cap = Vec::new();
+            for _ in 0..args.repeats {
+                let (done, _, _, secs) = waves(&ctx, MAX_WAVE, 1, None, args.seconds, false).await;
+                cap.push(done as f64 / secs);
+            }
+            let capacity = median(&mut cap);
+            let mut rates: Vec<(Option<f64>, f64)> = args
+                .load
+                .iter()
+                .flatten()
+                .map(|&f| (Some(f), f * capacity))
+                .collect();
+            rates.extend(args.rate.iter().flatten().map(|&r| (None, r)));
+            // Servers: the real adapter, then emulated slots (`--slots`), all at the same rates.
+            let mut servers: Vec<(String, Option<(usize, ultrafine_vec::Threads)>)> =
+                vec![("adapter".to_owned(), None)];
+            for &sl in args.slots.iter().flatten() {
+                assert!(sl >= 1 && cores.is_multiple_of(sl), "--slots {sl} must divide --cores {cores}");
+                let threads = if sl == 1 { None } else { NonZeroUsize::new(cores / sl) };
+                servers.push((format!("{sl} slot x {}T", cores / sl), Some((sl, threads))));
+            }
+            println!("\nOpen loop: constant arrivals, latency from the due time; capacity (waves of {MAX_WAVE} back to back, whole budget) {capacity:.0} QPS\n");
+            println!("| server | load | offered QPS | achieved QPS | p50 ms | p99 ms | p99.9 ms | max ms | ExSet@10 | send lag p99 / max ms |");
+            println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+            let mut rows_out = Vec::new();
+            for (name, slot) in &servers {
+            for &(frac, rate) in &rates {
+                let mut runs = Vec::new();
+                for _ in 0..args.repeats {
+                    let (server, submit) = match slot {
+                        None => (None, submit_adapter(&rig, &want_doc)),
+                        Some((sl, threads)) => {
+                            let srv = SlotServer::start(&ctx, *sl, *threads);
+                            let sub = srv.submit(&want);
+                            (Some(srv), sub)
+                        }
+                    };
+                    let (done, exact, mut lat, secs, lag) =
+                        open_loop(submit, queries.len(), rate, args.seconds).await;
+                    if let Some(srv) = server {
+                        srv.stop();
+                    }
+                    runs.push(json!({
+                        "server": name, "load": frac, "offered_qps": rate, "qps": done as f64 / secs,
+                        "p50_ms": pct(&mut lat, 0.5), "p99_ms": pct(&mut lat, 0.99),
+                        "p999_ms": pct(&mut lat, 0.999), "max_ms": pct(&mut lat, 1.0),
+                        "exset": exact as f64 / done as f64, "send_lag_p99_ms": lag.0, "send_lag_ms": lag.1,
+                    }));
+                }
+                let r = summarize(&runs);
+                let mut load = frac.map_or_else(|| "-".to_owned(), |f| format!("{:.0}%", f * 100.0));
+                // The sender itself ran late: the machine stalled, the row is not the engine's.
+                if r["send_lag_p99_ms"].as_f64().unwrap() > SENDER_LATE_MS {
+                    load.push_str(" (sender late: rerun)");
+                }
+                println!(
+                    "| {name} | {load} | {rate:.0} | {:.0} | {:.3} | {:.3} | {:.3} | {:.3} | {:.1}% | {:.3} / {:.2} |",
+                    r["qps"].as_f64().unwrap(),
+                    r["p50_ms"].as_f64().unwrap(),
+                    r["p99_ms"].as_f64().unwrap(),
+                    r["p999_ms"].as_f64().unwrap(),
+                    r["max_ms"].as_f64().unwrap(),
+                    r["exset"].as_f64().unwrap() * 100.0,
+                    r["send_lag_p99_ms"].as_f64().unwrap(),
+                    r["send_lag_ms"].as_f64().unwrap(),
+                );
+                rows_out.push(r);
+            }
+            }
+            report["open_loop"] = json!({"capacity_qps": capacity, "rows": rows_out});
+        }
+
+        if args.sweep.is_none() && args.slots.is_none() && args.load.is_none() && args.rate.is_none() {
             println!("| mode | C | QPS | p50 ms | p99 ms | ExSet@10 | heartbeat max lag ms | queries / scan | MB scanned / query |");
             println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
             let mut rows_out = Vec::new();
@@ -621,7 +921,7 @@ fn main() {
                 for &conc in &args.conc {
                     let mut runs = Vec::new();
                     for _ in 0..args.repeats {
-                        let r = run(mode, conc, false, &store, &rig, &queries, &want).await;
+                        let r = run(mode, conc, false, &store, &rig, &queries, &want, &want_doc).await;
                         runs.push(json!({
                             "mode": name, "c": conc, "qps": r.qps, "p50_ms": r.p50, "p99_ms": r.p99,
                             "exset": r.exact, "lag_ms": r.lag_ms, "per_scan": r.per_scan,
@@ -650,7 +950,7 @@ fn main() {
                 if !args.modes.contains(&mode) {
                     continue;
                 }
-                let r = run(mode, 16, true, &store, &rig, &queries, &want).await;
+                let r = run(mode, 16, true, &store, &rig, &queries, &want, &want_doc).await;
                 let (f50, f99) = r.filtered.unwrap();
                 println!("| {name} | {:.0} | {:.3} | {f50:.3} | {f99:.3} |", r.qps, r.p99);
                 mixed.push(json!({"mode": name, "qps": r.qps, "p99_ms": r.p99, "filtered_p50_ms": f50, "filtered_p99_ms": f99}));
