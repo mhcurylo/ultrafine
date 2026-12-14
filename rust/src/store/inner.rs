@@ -9,8 +9,8 @@ pub(super) struct StoreInner {
     pub(super) index: Option<VerifiedIndex>,
     pub(super) slot_to_id: Vec<Option<String>>,
     pub(super) slot_to_doc_id: Vec<Option<String>>,
-    pub(super) id_to_slot: HashMap<String, usize>,
-    pub(super) doc_id_to_slots: HashMap<String, Vec<usize>>,
+    /// id / doc id → slots, built on first use.
+    pub(super) ids: LazyIds,
     pub(super) payloads: PayloadStore,
     pub(super) meta_index: MetadataIndex,
     /// Q20.20 norms: the persisted integer truth.
@@ -132,7 +132,7 @@ impl StoreInner {
     /// Also rejects writes on stores opened with [`VerifiedStore::open_readonly`].
     /// Slot of `id` if it is live and not expired at the store clock's `now`.
     pub(super) fn visible_slot(&self, id: &str) -> Option<usize> {
-        let &slot = self.id_to_slot.get(id)?;
+        let slot = self.slot_of(id)?;
         (!self.expiry.is_expired(slot, self.clock.now_ms())).then_some(slot)
     }
 
@@ -180,8 +180,28 @@ impl StoreInner {
         Ok(())
     }
 
+    fn id_index(&self) -> &IdIndex {
+        self.ids
+            .get(&self.slot_to_id, &self.slot_to_doc_id, &self.tombstones)
+    }
+
+    /// Live slot of `id` (expired or not).
+    pub(super) fn slot_of(&self, id: &str) -> Option<usize> {
+        self.id_index().slot(id, &self.slot_to_id)
+    }
+
+    /// Live slots sharing `doc_id`, in insertion order.
+    pub(super) fn doc_slots_of(&self, doc_id: &str) -> &[u32] {
+        self.id_index()
+            .doc_slots(doc_id, &self.slot_to_doc_id)
+            .unwrap_or_default()
+    }
+
     pub(super) fn tombstone_slot(&mut self, slot: usize) -> Result<()> {
         debug_assert!(!self.tombstones[slot]);
+        self.ids
+            .get_mut(&self.slot_to_id, &self.slot_to_doc_id, &self.tombstones)
+            .remove(slot, &self.slot_to_id, &self.slot_to_doc_id);
         let old_payload = if self.meta_index.has_fields() {
             Some(self.payloads.read_value(slot)?)
         } else {
@@ -192,20 +212,8 @@ impl StoreInner {
         self.tombstones[slot] = true;
         self.live_count -= 1;
         self.payloads.clear_slot(slot);
-        let id = self.slot_to_id[slot]
-            .take()
-            .expect("live slot must have external id");
-        self.id_to_slot.remove(&id);
-        if let Some(doc_id) = self.slot_to_doc_id[slot].take() {
-            let slots = self
-                .doc_id_to_slots
-                .get_mut(&doc_id)
-                .expect("doc_id_to_slots out of sync");
-            slots.retain(|&s| s != slot);
-            if slots.is_empty() {
-                self.doc_id_to_slots.remove(&doc_id);
-            }
-        }
+        self.slot_to_id[slot] = None;
+        self.slot_to_doc_id[slot] = None;
         Ok(())
     }
 
@@ -218,18 +226,25 @@ impl StoreInner {
         payload: Value,
         sparse: Option<&SparseVector>,
     ) -> Result<()> {
-        if let Some(&old_slot) = self.id_to_slot.get(&id) {
+        // Slots are u32 throughout (id index, payload and expiry bitmaps).
+        if self.slot_to_id.len() >= u32::MAX as usize {
+            return Err(UltrafineError::InvalidParameter(
+                "store is full: at most 2^32 - 1 slots (compact to reclaim deleted ones)".into(),
+            ));
+        }
+        // Also builds the index before this slot exists (an insert into a build that already
+        // saw the slot would be a no-op anyway).
+        if let Some(old_slot) = self.slot_of(&id) {
             self.tombstone_slot(old_slot)?;
         }
         let index = self.index.as_mut().expect("index initialized");
         let slot = index.push_i16_padded(padded_i16);
         let rec = doc_rec(norm_q20, index.u_sq(slot));
-        self.slot_to_id.push(Some(id.clone()));
-        self.slot_to_doc_id.push(doc_id.clone());
-        self.id_to_slot.insert(id, slot);
-        if let Some(did) = doc_id {
-            self.doc_id_to_slots.entry(did).or_default().push(slot);
-        }
+        self.slot_to_id.push(Some(id));
+        self.slot_to_doc_id.push(doc_id);
+        self.ids
+            .get_mut(&self.slot_to_id, &self.slot_to_doc_id, &self.tombstones)
+            .insert(slot, &self.slot_to_id, &self.slot_to_doc_id);
         self.meta_index.insert_slot(slot, &payload);
         self.expiry.set(slot, expiry_of(&payload));
         self.payloads.push(payload);
@@ -454,7 +469,7 @@ impl StoreInner {
                 self.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
             }
             WalOp::Delete { id } => {
-                if let Some(&slot) = self.id_to_slot.get(&id) {
+                if let Some(slot) = self.slot_of(&id) {
                     self.tombstone_slot(slot)?;
                 }
             }
@@ -462,7 +477,7 @@ impl StoreInner {
                 let payload: Value = serde_json::from_slice(&payload_json).map_err(|e| {
                     UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
                 })?;
-                if let Some(&slot) = self.id_to_slot.get(&id) {
+                if let Some(slot) = self.slot_of(&id) {
                     if self.meta_index.has_fields() {
                         let old_payload = self.payloads.read_value(slot)?;
                         self.meta_index.update_slot(slot, &old_payload, &payload);
@@ -482,8 +497,7 @@ impl StoreInner {
         self.index = None;
         self.slot_to_id.clear();
         self.slot_to_doc_id.clear();
-        self.id_to_slot.clear();
-        self.doc_id_to_slots.clear();
+        self.ids.reset();
         self.payloads.clear();
         self.meta_index.clear_data();
         self.expiry.clear();
@@ -516,27 +530,17 @@ impl StoreInner {
         let mut live_slots = Vec::with_capacity(self.live_count);
         let mut new_slot_to_id = Vec::with_capacity(self.live_count);
         let mut new_slot_to_doc_id = Vec::with_capacity(self.live_count);
-        let mut new_id_to_slot = HashMap::with_capacity(self.live_count);
-        let mut new_doc_id_to_slots: HashMap<String, Vec<usize>> = HashMap::new();
         let mut new_norms = Vec::with_capacity(self.live_count);
 
         for old_slot in 0..n_slots {
             if self.tombstones[old_slot] {
                 continue;
             }
-            let new_slot = live_slots.len();
             live_slots.push(old_slot);
             let id = self.slot_to_id[old_slot]
                 .clone()
                 .expect("live slot must have id");
             let doc_id = self.slot_to_doc_id[old_slot].clone();
-            new_id_to_slot.insert(id.clone(), new_slot);
-            if let Some(ref did) = doc_id {
-                new_doc_id_to_slots
-                    .entry(did.clone())
-                    .or_default()
-                    .push(new_slot);
-            }
             new_slot_to_id.push(Some(id));
             new_slot_to_doc_id.push(doc_id);
             new_norms.push(self.doc_norms_q20[old_slot]);
@@ -602,8 +606,8 @@ impl StoreInner {
             self.meta_index.remap(&live_slots, n_slots);
             self.slot_to_id = new_slot_to_id;
             self.slot_to_doc_id = new_slot_to_doc_id;
-            self.id_to_slot = new_id_to_slot;
-            self.doc_id_to_slots = new_doc_id_to_slots;
+            // Slots are renumbered: rebuild on the next id use.
+            self.ids.reset();
             self.set_norms(new_norms);
             self.tombstones = new_tombstones;
             self.expiry = new_expiry;
@@ -624,8 +628,8 @@ impl StoreInner {
             self.meta_index.remap(&live_slots, n_slots);
             self.slot_to_id = new_slot_to_id;
             self.slot_to_doc_id = new_slot_to_doc_id;
-            self.id_to_slot = new_id_to_slot;
-            self.doc_id_to_slots = new_doc_id_to_slots;
+            // Slots are renumbered: rebuild on the next id use.
+            self.ids.reset();
             self.set_norms(new_norms);
             self.tombstones = new_tombstones;
             self.expiry = new_expiry;

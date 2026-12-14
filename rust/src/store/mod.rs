@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+mod ids;
 mod inner;
 mod integrity;
 mod manager;
@@ -19,6 +20,7 @@ mod persist;
 mod search;
 mod types;
 
+use ids::{IdIndex, LazyIds};
 use inner::*;
 use integrity::*;
 use persist::*;
@@ -256,8 +258,7 @@ impl VerifiedStore {
             index: None,
             slot_to_id: Vec::new(),
             slot_to_doc_id: Vec::new(),
-            id_to_slot: HashMap::new(),
-            doc_id_to_slots: HashMap::new(),
+            ids: LazyIds::default(),
             payloads: PayloadStore::new_memory(),
             meta_index: MetadataIndex::new(),
             doc_norms_q20: Vec::new(),
@@ -454,8 +455,7 @@ impl VerifiedStore {
         let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
         let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
         let (state, index, payloads, sparse) = load_state_and_index(&gen_dir, use_mmap)?;
-        let (id_to_slot, doc_id_to_slots, meta_index, live_count, expiry) =
-            build_loaded_slot_maps(&state, &payloads)?;
+        let (meta_index, live_count, expiry) = build_loaded_slot_maps(&state, &payloads)?;
 
         let wal_path = dir_path.join(&manifest.wal_file);
         let mut replay =
@@ -497,8 +497,7 @@ impl VerifiedStore {
             index,
             slot_to_id: state.slot_to_id,
             slot_to_doc_id: state.slot_to_doc_id,
-            id_to_slot,
-            doc_id_to_slots,
+            ids: LazyIds::default(),
             payloads,
             meta_index,
             doc_norms_q20: state.doc_norms_q20,
@@ -1161,7 +1160,7 @@ impl VerifiedStore {
             let mut wal_ops = Vec::new();
             let mut deleted = 0usize;
             for id in ids {
-                if let Some(&slot) = guard.id_to_slot.get(id) {
+                if let Some(slot) = guard.slot_of(id) {
                     guard.tombstone_slot(slot)?;
                     deleted += 1;
                     if need_wal {
@@ -1181,9 +1180,14 @@ impl VerifiedStore {
     pub fn delete_by_doc_id(&self, doc_id: &str) -> Result<usize> {
         self.mutate(|guard| {
             guard.ensure_writable()?;
-            let Some(slots) = guard.doc_id_to_slots.get(doc_id).cloned() else {
+            let slots: Vec<usize> = guard
+                .doc_slots_of(doc_id)
+                .iter()
+                .map(|&s| s as usize)
+                .collect();
+            if slots.is_empty() {
                 return Ok(0);
-            };
+            }
             let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
             let mut wal_ops = if need_wal {
                 Vec::with_capacity(slots.len())
@@ -1485,10 +1489,11 @@ impl VerifiedStore {
         let now = now_ms.unwrap_or_else(|| guard.clock.now_ms());
         let expired = guard.expiry.expired_bitmap(now).unwrap_or_default();
         let mut live: Vec<(&str, usize)> = guard
-            .id_to_slot
+            .slot_to_id
             .iter()
-            .filter(|&(_, &slot)| !expired.contains(slot as u32))
-            .map(|(id, &slot)| (id.as_str(), slot))
+            .enumerate()
+            .filter(|&(slot, _)| !guard.tombstones[slot] && !expired.contains(slot as u32))
+            .map(|(slot, id)| (id.as_deref().expect("live slot has an id"), slot))
             .collect();
         live.sort_unstable_by(|a, b| a.0.cmp(b.0));
 

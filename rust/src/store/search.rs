@@ -188,7 +188,7 @@ impl StoreInner {
         if let Some(ref ids) = opts.allowed_ids {
             let mut bm = RoaringBitmap::new();
             for id in ids {
-                if let Some(&slot) = self.id_to_slot.get(id) {
+                if let Some(slot) = self.slot_of(id) {
                     bm.insert(slot as u32);
                 }
             }
@@ -197,11 +197,7 @@ impl StoreInner {
         if let Some(ref doc_ids) = opts.allowed_doc_ids {
             let mut bm = RoaringBitmap::new();
             for doc_id in doc_ids {
-                if let Some(doc_slots) = self.doc_id_to_slots.get(doc_id) {
-                    for &slot in doc_slots {
-                        bm.insert(slot as u32);
-                    }
-                }
+                bm.extend(self.doc_slots_of(doc_id).iter().copied());
             }
             scope = Some(match scope {
                 Some(prev) => prev & bm,

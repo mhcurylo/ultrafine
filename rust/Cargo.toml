@@ -19,6 +19,8 @@ test-nosync = []
 
 [dependencies]
 crc32fast = "1.5"
+# Id index: a table of slot numbers keyed by the ids already in `slot_to_id` (no copies).
+hashbrown = { version = "0.17", default-features = false }
 memmap2 = "0.9"
 rayon = "1.10"
 roaring = "0.12"

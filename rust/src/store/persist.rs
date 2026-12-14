@@ -113,29 +113,13 @@ pub(super) fn load_state_and_index(
     Ok((state, index, payloads, sparse))
 }
 
-pub(super) type LoadedSlotMaps = (
-    HashMap<String, usize>,
-    HashMap<String, Vec<usize>>,
-    MetadataIndex,
-    usize,
-    ExpiryIndex,
-);
-
+/// Payload metadata index, live count and expiries of a loaded generation. The id index is
+/// not built here: it is built on first use (`StoreInner::ids`).
 pub(super) fn build_loaded_slot_maps(
     state: &PersistedStoreState,
     payloads: &PayloadStore,
-) -> Result<LoadedSlotMaps> {
+) -> Result<(MetadataIndex, usize, ExpiryIndex)> {
     let n_slots = state.slot_to_id.len();
-    let live = state.tombstones.iter().filter(|&&t| !t).count();
-    let mut id_to_slot = HashMap::with_capacity(live);
-    let mut doc_id_to_slots: HashMap<String, Vec<usize>> = HashMap::with_capacity(
-        state
-            .slot_to_doc_id
-            .iter()
-            .zip(&state.tombstones)
-            .filter(|(d, &t)| d.is_some() && !t)
-            .count(),
-    );
     let mut meta_index = MetadataIndex::new();
     for (field, kind) in &state.indexed_fields {
         meta_index.create_empty_field(field.clone(), *kind);
@@ -152,24 +136,20 @@ pub(super) fn build_loaded_slot_maps(
     }
     let expiry = ExpiryIndex::from_entries(&state.expiries);
     let mut live_count = 0usize;
-    for slot in 0..state.slot_to_id.len() {
-        if state.tombstones[slot] {
-            continue;
-        }
+    for (slot, _) in state
+        .tombstones
+        .iter()
+        .enumerate()
+        .filter(|(_, &dead)| !dead)
+    {
         live_count += 1;
-        if let Some(ref id) = state.slot_to_id[slot] {
-            id_to_slot.insert(id.clone(), slot);
-        }
-        if let Some(ref did) = state.slot_to_doc_id[slot] {
-            doc_id_to_slots.entry(did.clone()).or_default().push(slot);
-        }
         if has_indexed {
             payloads.with_value(slot, |payload| meta_index.insert_slot(slot, payload))?;
         } else {
             meta_index.mark_live_only(slot);
         }
     }
-    Ok((id_to_slot, doc_id_to_slots, meta_index, live_count, expiry))
+    Ok((meta_index, live_count, expiry))
 }
 
 pub(super) fn cleanup_previous_gen(dir: &Path, old_gen: u64) {
