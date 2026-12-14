@@ -254,7 +254,7 @@ impl StoreInner {
             .payloads
             .write_generation(&slots_to_write, &gen_dir.join("payloads.bin"))?;
         let indexed_fields = self.meta_index.schema();
-        write_store_state_json(
+        write_store_state(
             gen_dir,
             &self.name,
             self.metric,
@@ -560,7 +560,7 @@ impl StoreInner {
             let new_spans = self
                 .payloads
                 .write_generation(&opt_slots, &gen_dir.join("payloads.bin"))?;
-            write_store_state_json(
+            write_store_state(
                 &gen_dir,
                 &self.name,
                 self.metric,

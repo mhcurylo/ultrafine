@@ -119,7 +119,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     fs::write(dir.join("manifest.json.tmp"), b"{partial").unwrap();
     fs::write(dir.join(".manifest.json.tmp.999.0"), b"{partial").unwrap();
     fs::create_dir_all(dir.join("gen_000003")).unwrap();
-    fs::write(dir.join("gen_000003/store_state.json"), b"{half").unwrap();
+    fs::write(dir.join("gen_000003/store_state.bin"), b"{half").unwrap();
     fs::write(dir.join("wal_000003.bin"), b"UFW1").unwrap();
 
     // Reload with FsyncPolicy::None and verify recovery from gen_000002 + wal_000002.bin + orphan cleanup

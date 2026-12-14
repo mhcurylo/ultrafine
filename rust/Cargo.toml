@@ -23,7 +23,7 @@ memmap2 = "0.9"
 rayon = "1.10"
 roaring = "0.12"
 serde = { version = "1", features = ["derive"] }
-# float_roundtrip: f64 values in user payloads (store_state.json / WAL) must reload bit-exactly.
+# float_roundtrip: f64 values in user payloads (payloads.bin / WAL) must reload bit-exactly.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }

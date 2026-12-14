@@ -153,8 +153,8 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
         Err(e) => {
             report
                 .checks
-                .push(check_from_err(format!("{prefix}store_state.json"), &e));
-            let why = "store_state.json unreadable";
+                .push(check_from_err(format!("{prefix}store_state.bin"), &e));
+            let why = "store_state.bin unreadable";
             report.checks.push(unchecked("payloads.bin", why));
             report.checks.push(unchecked("index.ufv", why));
         }
@@ -162,7 +162,7 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
             let n_slots = state.slot_to_id.len();
             let live = state.tombstones.iter().filter(|t| !**t).count();
             report.checks.push(FileCheck {
-                file: format!("{prefix}store_state.json"),
+                file: format!("{prefix}store_state.bin"),
                 status: CheckStatus::Ok,
                 detail: format!("{n_slots} slots, {live} live"),
             });
@@ -202,7 +202,7 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                         file: index_file,
                         status: CheckStatus::Corrupt,
                         detail: format!(
-                            "index has {} docs, store_state.json has {n_slots} slots",
+                            "index has {} docs, store_state.bin has {n_slots} slots",
                             idx.len()
                         ),
                     }),
@@ -219,7 +219,7 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                 report.checks.push(FileCheck {
                     file: index_file,
                     status: CheckStatus::Missing,
-                    detail: format!("store_state.json has {n_slots} slots but no index.ufv"),
+                    detail: format!("store_state.bin has {n_slots} slots but no index.ufv"),
                 });
             }
         }

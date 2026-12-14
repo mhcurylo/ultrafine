@@ -38,6 +38,7 @@ pub mod quant;
 pub mod rrf;
 pub mod simd;
 pub mod sparse;
+pub mod state_file;
 pub(crate) mod state_hash;
 pub mod store;
 pub mod threads;

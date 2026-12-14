@@ -10,6 +10,26 @@ use ultrafine_vec::{
     Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore,
 };
 
+/// An encoded `store_state.bin` with one live slot `"a"` (no payload, no index file).
+fn one_slot_state(metric: Metric, dim: usize, norm_q20: u64) -> Vec<u8> {
+    let state = ultrafine_vec::state_file::StoreState {
+        name: "x".into(),
+        metric,
+        dim: Some(dim),
+        slot_to_id: vec![Some("a".into())],
+        slot_to_doc_id: vec![None],
+        payload_spans: vec![None],
+        doc_norms_q20: vec![norm_q20],
+        tombstones: vec![false],
+        indexed_fields: vec![],
+        expiries: vec![],
+        sparse_nnz: 0,
+    };
+    let mut out = Vec::new();
+    ultrafine_vec::state_file::encode(&state.as_ref(), &mut out).unwrap();
+    out
+}
+
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -249,7 +269,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     assert_eq!(r.hits.len(), 3);
 
     // A fresh persisted store (`n_docs` rows of dimension `dim`) whose active generation's
-    // `store_state.json` is then replaced.
+    // `store_state.bin` is then replaced.
     let corrupt_state = |name: &str, dim: usize, n_docs: usize, state: &[u8]| {
         let d = tmp.path().join(name);
         let s =
@@ -272,20 +292,20 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         s.close().unwrap();
         drop(s);
         let gen = d.join(format!("gen_{:06}", read_manifest(&d).unwrap().gen_id));
-        std::fs::write(gen.join("store_state.json"), state).unwrap();
+        std::fs::write(gen.join("store_state.bin"), state).unwrap();
         (d, gen)
     };
     let load = |(d, _): (PathBuf, PathBuf)| VerifiedStore::load(&d, false, false);
     assert!(matches!(
-        load(corrupt_state("bad_json", 4, 0, b"{bad")),
+        load(corrupt_state("bad_state", 4, 0, b"{bad")),
         Err(UltrafineError::CorruptIndex(_))
     ));
     assert!(matches!(
         load(corrupt_state(
-            "mismatch_state",
+            "slots_without_index",
             4,
             0,
-            br#"{"name":"x","metric":"cosine","dim":4,"slot_to_id":["a"],"slot_to_doc_id":[],"payload_spans":[null],"doc_norms_q20":[1048576],"tombstones":[false]}"#,
+            &one_slot_state(Metric::Cosine, 4, 1 << 20),
         )),
         Err(UltrafineError::CorruptIndex(_))
     ));
@@ -295,7 +315,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
             "norm_state",
             4,
             0,
-            br#"{"name":"x","metric":"dot","dim":4,"slot_to_id":["a"],"slot_to_doc_id":[null],"payload_spans":[null],"doc_norms_q20":[1099511627776],"tombstones":[false]}"#,
+            &one_slot_state(Metric::Dot, 4, 1 << 40),
         )),
         Err(UltrafineError::CorruptIndex(m)) if m.contains("2^40")
     ));
@@ -324,7 +344,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         Err(UltrafineError::CorruptIndex(_))
     ));
 
-    let one_slot = br#"{"name":"x","metric":"cosine","dim":384,"slot_to_id":["a"],"slot_to_doc_id":[null],"payload_spans":[null],"doc_norms_q20":[1048576],"tombstones":[false]}"#;
+    let one_slot = &one_slot_state(Metric::Cosine, 384, 1 << 20);
     assert!(matches!(
         load(corrupt_state("slot_mismatch", 384, 8, one_slot)),
         Err(UltrafineError::CorruptIndex(_))

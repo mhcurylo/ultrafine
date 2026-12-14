@@ -102,7 +102,7 @@ fn clean_store_verifies_every_file() {
     assert!(!rep.wal_torn_tail);
     for f in [
         "manifest.json",
-        "store_state.json",
+        "store_state.bin",
         "payloads.bin",
         "index.ufv",
         "wal_",
@@ -208,11 +208,11 @@ fn index_damage_is_reported_without_masking_other_files() {
 #[test]
 fn verify_dir_reports_on_stores_too_damaged_to_open() {
     let tmp = build_store();
-    fs::write(gen_dir(tmp.path()).join("store_state.json"), b"{not json").unwrap();
+    fs::write(gen_dir(tmp.path()).join("store_state.bin"), b"{not json").unwrap();
     assert!(VerifiedStore::load(tmp.path(), false, false).is_err());
 
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
-    assert_eq!(status_of(&rep, "store_state.json"), CheckStatus::Corrupt);
+    assert_eq!(status_of(&rep, "store_state.bin"), CheckStatus::Corrupt);
     assert_eq!(status_of(&rep, "payloads.bin"), CheckStatus::Unchecked);
     assert_eq!(status_of(&rep, "index.ufv"), CheckStatus::Unchecked);
     // The WAL is still checked independently.
@@ -340,10 +340,7 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     assert!(check.detail.contains("corrupt JSON"), "{}", check.detail);
 
     // Error messages are capped while the total keeps counting.
-    let state: serde_json::Value =
-        serde_json::from_slice(&fs::read(gen.join("store_state.json")).unwrap()).unwrap();
-    let spans: Vec<Option<ultrafine_vec::PayloadSpan>> =
-        serde_json::from_value(state["payload_spans"].clone()).unwrap();
+    let spans = ultrafine_vec::state_file::read(&gen).unwrap().payload_spans;
     let disk = ultrafine_vec::payload::PayloadStore::open_disk(&payloads, spans).unwrap();
     let (checked, errors, total) = disk.verify_disk_frames(0);
     assert_eq!((checked, errors.len(), total), (CHECKPOINTED, 0, 1));
@@ -364,10 +361,10 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     );
     drop(store);
 
-    // A generation missing store_state.json reports Missing, not Corrupt.
-    fs::remove_file(gen.join("store_state.json")).unwrap();
+    // A generation missing store_state.bin reports Missing, not Corrupt.
+    fs::remove_file(gen.join("store_state.bin")).unwrap();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
-    assert_eq!(status_of(&rep, "store_state.json"), CheckStatus::Missing);
+    assert_eq!(status_of(&rep, "store_state.bin"), CheckStatus::Missing);
 
     // In-memory payload stores have no frames on disk.
     let mem = ultrafine_vec::payload::PayloadStore::new_memory();

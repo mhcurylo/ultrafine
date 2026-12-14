@@ -295,7 +295,7 @@ fn damaged_sidecar_is_reported_by_verify_and_fails_scrub() {
     let mut bad_block = body.to_vec();
     bad_block[8..12].copy_from_slice(&0u32.to_le_bytes());
     let mut bad_name = body.to_vec();
-    bad_name[18] = b'X'; // first byte of the first file name ("store_state.json")
+    bad_name[18] = b'X'; // first byte of the first file name ("store_state.bin")
     let mut non_utf8 = body.to_vec();
     non_utf8[18] = 0xFF;
     let mut trailing = body.to_vec();

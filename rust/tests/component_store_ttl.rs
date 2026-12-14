@@ -423,7 +423,7 @@ fn purge_at_t_is_invisible_at_every_later_time() {
 }
 
 #[test]
-fn expiries_survive_checkpoint_compaction_and_legacy_state() {
+fn expiries_survive_checkpoint_and_compaction() {
     let tmp = TempDir::new().unwrap();
     let clock = Arc::new(ManualClock::new(0));
     let n = 24;
@@ -458,38 +458,18 @@ fn expiries_survive_checkpoint_compaction_and_legacy_state() {
         .create_payload_index("i", FieldIndexType::Integer)
         .unwrap();
     store.close().unwrap();
-
-    // A pre-TTL `store_state.json` has no `expiries`: the loader rebuilds them by scanning
-    // payloads, with and without an opt-in metadata index (which already scans).
-    for drop_index in [false, true] {
-        let manifest = read_manifest(tmp.path()).unwrap();
-        let state_path = tmp
-            .path()
-            .join(format!("gen_{:06}", manifest.gen_id))
-            .join("store_state.json");
-        let mut state: Value =
-            serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
-        state.as_object_mut().unwrap().remove("expiries");
-        if drop_index {
-            state["indexed_fields"] = json!([]);
-        }
-        std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
-        let store = open(tmp.path(), &clock);
-        assert_eq!(ids(&store, None), want(130), "drop_index={drop_index}");
-        assert_eq!(store.stats().ttl_records, 11);
-        store.checkpoint().unwrap();
-    }
+    // Reopen with a metadata index (the loader scans payloads for it): expiries unchanged.
+    let store = open(tmp.path(), &clock);
+    assert_eq!(ids(&store, None), want(130));
+    assert_eq!(store.stats().ttl_records, 11);
+    store.close().unwrap();
 
     // A persisted expiry pointing at a dead slot is corruption.
     let manifest = read_manifest(tmp.path()).unwrap();
-    let state_path = tmp
-        .path()
-        .join(format!("gen_{:06}", manifest.gen_id))
-        .join("store_state.json");
-    let mut state: Value =
-        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
-    state["expiries"] = json!([[9999, 1]]);
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let gen = tmp.path().join(format!("gen_{:06}", manifest.gen_id));
+    let mut state = ultrafine_vec::state_file::read(&gen).unwrap();
+    state.expiries = vec![(9999, 1)];
+    ultrafine_vec::state_file::write(&gen, &state.as_ref()).unwrap();
     let err = VerifiedStore::open_readonly(tmp.path(), true)
         .err()
         .expect("dead-slot expiry must fail to load");

@@ -1,8 +1,8 @@
 //! Unified mutable `VerifiedStore` and `StoreManager`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -2013,7 +2013,7 @@ impl VerifiedStore {
         }
     }
 
-    /// Offline integrity scan of this store's persisted directory: manifest, `store_state.json`,
+    /// Offline integrity scan of this store's persisted directory: manifest, `store_state.bin`,
     /// every `payloads.bin` frame (length, CRC32, JSON), `index.ufv` / `exact_i16.bin` header
     /// and layout sizes, every 64 KiB block of every generation file against `checksums.bin`
     /// (see [`crate::checksum`]), and every WAL frame (CRC32, sequence, op decoding). Read-only: nothing

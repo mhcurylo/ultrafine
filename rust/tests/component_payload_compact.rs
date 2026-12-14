@@ -66,9 +66,12 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     assert!(store.is_payload_disk_backed());
     let gen_cur = dir.join(format!("gen_{:06}", store.gen_id()));
     assert!(gen_cur.join("payloads.bin").exists());
-    let state_text = fs::read_to_string(gen_cur.join("store_state.json")).unwrap();
-    assert!(!state_text.contains("ultrafine certified exact vector search payload chunk"));
-    assert!(state_text.contains("payload_spans"));
+    // Payloads live in payloads.bin; the state file only points at them.
+    let state_bytes = fs::read(gen_cur.join("store_state.bin")).unwrap();
+    let needle = b"ultrafine certified exact vector search payload chunk";
+    assert!(!state_bytes.windows(needle.len()).any(|w| w == needle));
+    let state = ultrafine_vec::state_file::read(&gen_cur).unwrap();
+    assert!(state.payload_spans.iter().all(Option::is_some));
 
     // Mutate on top of DiskBacked (delta payload update, new upsert, overwrite, delete) then checkpoint gen 2
     assert!(store
@@ -251,16 +254,13 @@ fn component_payload_corruption_failures_caught() {
     let crc = crc32fast::hash(&fpart);
     crafted.extend_from_slice(&fpart);
     crafted.extend_from_slice(&crc.to_le_bytes());
-    let mut spans_file: Value = serde_json::from_slice(
-        &fs::read(json_dir.join(format!("{gen_name}/store_state.json"))).unwrap(),
-    )
-    .unwrap();
-    spans_file["payload_spans"][0]["len"] = json!(raw_bad.len());
-    fs::write(
-        json_dir.join(format!("{gen_name}/store_state.json")),
-        serde_json::to_vec(&spans_file).unwrap(),
-    )
-    .unwrap();
+    let json_gen = json_dir.join(&gen_name);
+    let mut state = ultrafine_vec::state_file::read(&json_gen).unwrap();
+    state.payload_spans[0] = Some(PayloadSpan {
+        offset: PAYLOAD_HEADER_LEN,
+        len: raw_bad.len() as u32,
+    });
+    ultrafine_vec::state_file::write(&json_gen, &state.as_ref()).unwrap();
     fs::write(json_dir.join(format!("{gen_name}/payloads.bin")), &crafted).unwrap();
     let s_badj = VerifiedStore::load(&json_dir, false, false).unwrap();
     assert!(matches!(
@@ -269,15 +269,12 @@ fn component_payload_corruption_failures_caught() {
     ));
     s_badj.close().unwrap();
 
-    // store_state.json payload_spans length mismatch -> CorruptIndex
+    // A truncated store_state.bin -> CorruptIndex
     let span_mis = tmp.path().join("span_mis");
     copy_dir_all(&base, &span_mis);
-    spans_file["payload_spans"] = json!([]);
-    fs::write(
-        span_mis.join(format!("{gen_name}/store_state.json")),
-        serde_json::to_vec(&spans_file).unwrap(),
-    )
-    .unwrap();
+    let state_path = span_mis.join(&gen_name).join("store_state.bin");
+    let bytes = fs::read(&state_path).unwrap();
+    fs::write(&state_path, &bytes[..bytes.len() / 2]).unwrap();
     assert!(matches!(
         VerifiedStore::load(&span_mis, false, false),
         Err(StoreError::CorruptIndex(_))

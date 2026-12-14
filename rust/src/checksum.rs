@@ -27,7 +27,7 @@ pub const CHECKSUMS_FILE: &str = "checksums.bin";
 pub const BLOCK_BYTES: usize = 64 * 1024;
 /// Generation files covered by the sidecar, in scrub order (absent files are skipped).
 pub const COVERED_FILES: [&str; 5] = [
-    "store_state.json",
+    "store_state.bin",
     "index.ufv",
     "exact_i16.bin",
     "payloads.bin",

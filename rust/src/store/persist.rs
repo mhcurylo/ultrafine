@@ -1,8 +1,6 @@
-//! Persisted generation state: `store_state.json`, loading and generation cleanup.
+//! Persisted generation state: `store_state.bin`, loading and generation cleanup.
 
 use super::*;
-
-pub(super) static STATE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn fresh_layout_epoch() -> u64 {
     use std::hash::{BuildHasher, Hasher};
@@ -12,54 +10,11 @@ pub(super) fn fresh_layout_epoch() -> u64 {
     h.finish()
 }
 
-#[derive(Serialize)]
-pub(super) struct PersistedStoreStateRef<'a> {
-    pub(super) name: &'a str,
-    pub(super) metric: Metric,
-    pub(super) dim: Option<usize>,
-    pub(super) slot_to_id: &'a [Option<String>],
-    pub(super) slot_to_doc_id: &'a [Option<String>],
-    pub(super) payload_spans: &'a [Option<PayloadSpan>],
-    pub(super) doc_norms_q20: &'a [u64],
-    pub(super) tombstones: &'a [bool],
-    pub(super) indexed_fields: &'a [(String, FieldIndexType)],
-    pub(super) expiries: &'a [(u32, u64)],
-    /// Terms in `sparse.bin` (absent file and field when 0).
-    #[serde(skip_serializing_if = "is_zero_u64")]
-    pub(super) sparse_nnz: u64,
-}
+pub(super) use crate::state_file::StoreState as PersistedStoreState;
 
-#[derive(Deserialize)]
-pub(super) struct PersistedStoreState {
-    pub(super) name: String,
-    pub(super) metric: Metric,
-    pub(super) dim: Option<usize>,
-    pub(super) slot_to_id: Vec<Option<String>>,
-    pub(super) slot_to_doc_id: Vec<Option<String>>,
-    pub(super) payload_spans: Vec<Option<PayloadSpan>>,
-    pub(super) doc_norms_q20: Vec<u64>,
-    pub(super) tombstones: Vec<bool>,
-    #[serde(default)]
-    pub(super) indexed_fields: Vec<(String, FieldIndexType)>,
-    /// `(slot, expires_at_ms)` for live slots; `None` in pre-TTL states (rebuilt by a scan).
-    #[serde(default)]
-    pub(super) expiries: Option<Vec<(u32, u64)>>,
-    #[serde(default)]
-    pub(super) sparse_nnz: u64,
-}
-
-pub(super) fn is_zero_u64(x: &u64) -> bool {
-    *x == 0
-}
-
-pub(super) fn temp_state_path(target: &Path) -> PathBuf {
-    let id = STATE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    target.with_file_name(format!(".store_state.json.tmp.{pid}.{id}"))
-}
-
+/// Write a generation's `sparse.bin` (or remove it when empty), then its `store_state.bin`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn write_store_state_json(
+pub(super) fn write_store_state(
     gen_dir: &Path,
     name: &str,
     metric: Metric,
@@ -79,56 +34,30 @@ pub(super) fn write_store_state_json(
     } else if sparse_path.exists() {
         fs::remove_file(&sparse_path)?;
     }
-    let state = PersistedStoreStateRef {
-        name,
-        metric,
-        dim,
-        slot_to_id,
-        slot_to_doc_id,
-        payload_spans,
-        doc_norms_q20,
-        tombstones,
-        indexed_fields,
-        expiries,
-        sparse_nnz: sparse.nnz() as u64,
-    };
-    let state_path = gen_dir.join("store_state.json");
-    let tmp_path = temp_state_path(&state_path);
-    {
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp_path)?;
-        let mut w = BufWriter::new(file);
-        // A serde_json error here can only come from the writer (I/O); keep it an I/O error.
-        serde_json::to_writer(&mut w, &state).map_err(std::io::Error::from)?;
-        w.flush()?;
-        crate::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
-    }
-    fs::rename(&tmp_path, &state_path)?;
-    Ok(())
+    crate::state_file::write(
+        gen_dir,
+        &crate::state_file::StoreStateRef {
+            name,
+            metric,
+            dim,
+            slot_to_id,
+            slot_to_doc_id,
+            payload_spans,
+            doc_norms_q20,
+            tombstones,
+            indexed_fields,
+            expiries,
+            sparse_nnz: sparse.nnz() as u64,
+        },
+    )
 }
 
-/// Parse `store_state.json` and check that its per-slot arrays agree in length.
+/// Read `store_state.bin` (columns agree in length by construction) and check its norms.
 pub(super) fn read_store_state(state_dir: &Path) -> Result<PersistedStoreState> {
-    let state_file = File::open(state_dir.join("store_state.json"))?;
-    let state: PersistedStoreState = serde_json::from_reader(BufReader::new(state_file))
-        .map_err(|e| UltrafineError::CorruptIndex(format!("corrupt store_state.json: {e}")))?;
-
-    let n_slots = state.slot_to_id.len();
-    if state.slot_to_doc_id.len() != n_slots
-        || state.doc_norms_q20.len() != n_slots
-        || state.tombstones.len() != n_slots
-        || state.payload_spans.len() != n_slots
-    {
-        return Err(UltrafineError::CorruptIndex(
-            "store_state.json array length mismatch".to_string(),
-        ));
-    }
+    let state = crate::state_file::read(state_dir)?;
     if let Some(q) = state.doc_norms_q20.iter().find(|&&q| q >= NORM_Q20_LIMIT) {
         return Err(UltrafineError::CorruptIndex(format!(
-            "store_state.json norm_q20 {q} is not below 2^40"
+            "store_state.bin norm_q20 {q} is not below 2^40"
         )));
     }
     Ok(state)
@@ -196,29 +125,32 @@ pub(super) fn build_loaded_slot_maps(
     state: &PersistedStoreState,
     payloads: &PayloadStore,
 ) -> Result<LoadedSlotMaps> {
-    let mut id_to_slot = HashMap::new();
-    let mut doc_id_to_slots: HashMap<String, Vec<usize>> = HashMap::new();
+    let n_slots = state.slot_to_id.len();
+    let live = state.tombstones.iter().filter(|&&t| !t).count();
+    let mut id_to_slot = HashMap::with_capacity(live);
+    let mut doc_id_to_slots: HashMap<String, Vec<usize>> = HashMap::with_capacity(
+        state
+            .slot_to_doc_id
+            .iter()
+            .zip(&state.tombstones)
+            .filter(|(d, &t)| d.is_some() && !t)
+            .count(),
+    );
     let mut meta_index = MetadataIndex::new();
     for (field, kind) in &state.indexed_fields {
         meta_index.create_empty_field(field.clone(), *kind);
     }
     let has_indexed = meta_index.has_fields();
-    let n_slots = state.slot_to_id.len();
-    let mut expiry = match state.expiries {
-        Some(ref entries) => {
-            if entries
-                .iter()
-                .any(|&(slot, _)| slot as usize >= n_slots || state.tombstones[slot as usize])
-            {
-                return Err(UltrafineError::CorruptIndex(
-                    "store_state.json expiries reference a dead slot".to_string(),
-                ));
-            }
-            ExpiryIndex::from_entries(entries)
-        }
-        None => ExpiryIndex::default(),
-    };
-    let scan_expiry = state.expiries.is_none();
+    if state
+        .expiries
+        .iter()
+        .any(|&(slot, _)| slot as usize >= n_slots || state.tombstones[slot as usize])
+    {
+        return Err(UltrafineError::CorruptIndex(
+            "store_state.bin expiries reference a dead slot".to_string(),
+        ));
+    }
+    let expiry = ExpiryIndex::from_entries(&state.expiries);
     let mut live_count = 0usize;
     for slot in 0..state.slot_to_id.len() {
         if state.tombstones[slot] {
@@ -231,15 +163,8 @@ pub(super) fn build_loaded_slot_maps(
         if let Some(ref did) = state.slot_to_doc_id[slot] {
             doc_id_to_slots.entry(did.clone()).or_default().push(slot);
         }
-        if has_indexed || scan_expiry {
-            payloads.with_value(slot, |payload| {
-                if has_indexed {
-                    meta_index.insert_slot(slot, payload);
-                } else {
-                    meta_index.mark_live_only(slot);
-                }
-                expiry.set(slot, expiry_of(payload));
-            })?;
+        if has_indexed {
+            payloads.with_value(slot, |payload| meta_index.insert_slot(slot, payload))?;
         } else {
             meta_index.mark_live_only(slot);
         }

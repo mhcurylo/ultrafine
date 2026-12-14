@@ -96,7 +96,7 @@ impl PayloadStore {
         Self::Memory(values)
     }
 
-    /// Open and validate a persisted `payloads.bin` against its `store_state.json` spans.
+    /// Open and validate a persisted `payloads.bin` against its `store_state.bin` spans.
     pub fn open_disk(path: &Path, spans: Vec<Option<PayloadSpan>>) -> Result<Self> {
         let mut base_file = File::open(path)?;
         let file_len = base_file.metadata()?.len();

@@ -438,7 +438,7 @@ def test_non_local_fs_rejected(store: UltrafineLlamaIndexVectorStore, tmp_path: 
         UltrafineLlamaIndexVectorStore.from_persist_path("/vs", fs=mem_fs)
     store.persist(str(tmp_path / "local"), fs=fsspec.filesystem("file"))
     assert (tmp_path / "local" / "manifest.json").exists()
-    assert (tmp_path / "local" / "gen_000001" / "store_state.json").exists()
+    assert (tmp_path / "local" / "gen_000001" / "store_state.bin").exists()
 
 
 def test_auto_persist_reopen(tmp_path: Path) -> None:
