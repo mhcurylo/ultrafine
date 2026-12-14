@@ -7,6 +7,7 @@ This specification defines the analytical performance model, hardware caveats, c
 2. **Final test (today):** Stage 4 on the 8-core machines, built from the release candidate commit, plus the MacBook Air `1T` / `4T` columns locally. Every table is read for irregularities (numbers that disagree with each other or with earlier runs, ExSet below 1.0 for ultrafine, crashes, timeouts, budget overruns) before anything is released. A bug found here is fixed and its tables rerun.
 3. **Release:** the maintainer publishes the packages.
 4. **Rerun on the release:** the same Stage 4 tables, built from the published version (`bench/cloud/Dockerfile`, `SOURCE=pypi`, or `cargo add` of the published crate). These replace the final-test numbers in `results.md` and name the version.
+5. **After the release:** Stage 5 (filter–query correlation, 5M row). Not a release gate.
 
 Readers new to the codebase: start with **Appendix A**. It explains the engine, the Rig adapter, the vocabulary (Q, C, t, slots, scan, thread budget) and every file this run touches.
 
@@ -284,14 +285,34 @@ Columns: `1T`, `4T` and `8T` on both 8-core machines, each run with `--cores 1`,
 3. **Operational & Durability Tables (8 cores):**
    * **Cold open & RSS:** fresh-process `VerifiedStore` open latency and RSS on `SIFT-1M` and `arXiv 100k/1M` (`bench_standalone_systems.py --only-cold-start`).
    * **Filtered search:** `arXiv 100k` at 1% and 10% selectivity (`bench_filtered.py`).
-   * **Linux durability:** WAL write throughput and p50/p99 under `batched` (no fsync barrier), `group_commit` (`fdatasync`), and `every_op` (`fdatasync`) (`durability_probe.py`).
+   * **Linux durability:** WAL write throughput and p50/p99 under `none` (page cache only), `batched` (one `fdatasync` per `max_ops` / `max_ms`), `group_commit` (`fdatasync`, shared by concurrent writers), and `every_op` (`fdatasync`) (`durability_probe.py`).
+   * **Mem0 churn:** rows labelled only by the public `fsync_policy` (`none`, `group_commit`, `every_op`). The `none` row replaces today's "`every_op`, `set_fsync_enabled(False)`" row (`bench_integrations_mem0.py`); `none` still syncs on checkpoint and close, so it is the stricter comparison.
+   * **Disk caveat, stated under every write table:** both VMs write to network-attached `hyperdisk-balanced` (§3.2), so `fdatasync` cost is Hyperdisk round-trip latency, not local NVMe; the M5 column uses `F_FULLFSYNC` on internal NVMe.
 4. **Laptop column:** the MacBook Air (M5) `1T` and `4T` rows of tables 1 and 2, rerun locally with the same scripts and the same commit, labelled as a developer laptop. Remove the other laptop tables from `results.md`.
+5. **Retrieval quality with confidence intervals (machine-independent; run locally):** `run_beir_parity.py`, `bench_sparse_hybrid.py` and `gate_linear_hybrid.py` save per-query nDCG@10 (today they keep only the mean) and report:
+   * paired bootstrap 95% CIs (1,000 resamples over per-query ΔnDCG@10) for ultrafine vs the FP32 exact oracle, dense vs RRF hybrid, and dense vs linear hybrid;
+   * the oracle gap $\text{nDCG}_{\text{FP32}} - \text{nDCG}_{\text{ultrafine}}$ next to ExSet@10;
+   * a disagreement count: queries where hybrid brought a relevant document into the top 10, vs queries where it only reordered.
+   The linear-hybrid weights are tuned on the test qrels today: tune them on a held-out split of the queries, or label those rows as an upper bound.
+6. **Hygiene before `results.md` is frozen:**
+   * Every number comes from a JSON in `bench/cache/`; no scratch runs (today: filtered sparse search in §7, the DBpedia 100k 1T reruns in §2).
+   * Integration cold-start rows: median of 3 fresh processes (the standalone rows already are).
+   * LangChain and Mem0 filtered rows: the first-query payload-index build latency in parentheses (D-044 builds the index on first use).
+   * §7 states that `rrf_fuse` is exact over the dense and sparse top-50 lists, while `search_hybrid` is exact over the whole corpus.
+
+### Stage 5 — After the release (not a release gate)
+Runs on the 8-core tier after the rerun on the published version; none of it blocks the release.
+
+1. **Filter–query correlation:** `arXiv 100k`, k-means cluster id as a payload field (100 clusters for ~1% selectivity, 20 for ~5%). Each query runs three predicates at the same selectivity: **positive** (the cluster nearest the query), **uncorrelated** (the existing modulo `bucket`; every current predicate is a modulo, so today's sweep is this case only), **negative** (the cluster farthest from the query). Engines: ultrafine, FAISS Flat + IDSelector, Qdrant Edge HNSW+INT8, pgvector HNSW iterative, FAISS HNSW + IDSelector (`bench_standalone_systems.py` filter section). Outputs: p50/p99, ExSet@10 vs filtered FP32, and ultrafine's exact rows read. Hypothesis to test, not assume: ultrafine's scan time tracks the allowed count only, while its Pass-2 reads and the HNSW engines' recall move with correlation.
+2. **5M × 768 exact scaling row:** real vectors only, no perturbed copies of `arXiv 1M` (near-duplicates inflate the Pass-2 boundary set); if the source has fewer than 5M rows, use its largest real size and name it. `1T`, `4T`, `8T`, $Q = 1$ and $Q = 8$ (batch p50/p99 and amortized ms/query), against FAISS `IndexFlatIP` FP32 only, plus one 1% filtered exact row. No HNSW builds. Not on Spot (preemption breaks the 3-run medians). Memory: FAISS FP32 at 5M × 768 is 15.4 GB and `c4a-standard-8` has 32 GiB, so each engine runs in its own process and the source vectors are read through `mmap`, never held twice.
 
 ---
 
 ## 5. Harness (ready)
 
 All of it is in `bench/` and `crates/rig-ultrafine/examples/`; neither `rust/src/` nor `crates/rig-ultrafine/src/` changed. `cargo xtask verify` type-checks the Rig examples (`clippy --workspace --all-targets`), so a rig-core upgrade cannot silently break them; timing runs happen only on the VMs.
+
+Not ready yet (Stage 4 items 3, 5, 6 and Stage 5): the `none` Mem0 row, per-query nDCG output and the bootstrap, the cold-start repeats and index-build timing in the integration benches, and the correlated filter predicates. All are `bench/` changes.
 
 | Item | Where | Usage |
 | :--- | :--- | :--- |
