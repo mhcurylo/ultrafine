@@ -448,3 +448,17 @@ Amends D-012.
 **Rejected:** `fcntl` locks with an in-process table (the RocksDB / LevelDB pattern): the lock FFI D-012 rejected, two stores in one process no longer conflict without the table, closing any fd on `.lock` drops the lock, forked children run unlocked, and Windows needs separate code anyway. Serializing the tests: users who spawn processes from another thread hit the same race.
 **Revive if:** `StoreLocked` shows up in practice beyond the 50 ms grace.
 **Refs:** `d032a47`; `rust/src/wal.rs` (`lock_with_grace`), `rust/tests/component_wal.rs::component_wal_relock_survives_concurrent_spawns`.
+
+## D-070 TABLED: Read-only access to a store with a live writer (2026-12-14)
+**Decision:** Not building it; a live writer's exclusive `.lock` keeps every other open out, `open_readonly` and `inspect` included (D-012). If built: a reader opens the generation named by the last `manifest.json` as a snapshot and ignores the active WAL; the writer then must not delete a generation a reader still uses.
+**Why tabled:** Checkpointed generations never change and are swapped by an atomic rename, so snapshot reads are cheap to serve. Deleting old generations is the hard part: Windows cannot delete an open file, so the writer would have to know about readers or delay deletes. Nobody needs it yet; single-writer embedded use is the target (D-027). `inspect` on a live store failing with exit code 2 is the known cost.
+**Rejected:** an `inspect` fallback that reads `manifest.json` alone, because counts and index stats need the WAL replayed, so it would print a partial view; better solved together with snapshot reads.
+**Revive if:** a user needs a second process (a dashboard, a worker, a backup, `inspect`) to read a store while it is being written.
+**Refs:** `rust/src/wal.rs` (`DirLock::acquire_shared`), `VerifiedStore::open_readonly`, `rust/python/ultrafine_vec/__main__.py` (`inspect`); D-012, D-027.
+
+## D-071 TABLED: Compact auto-indexes for near-unique keys (2026-12-14)
+**Decision:** Not changing D-044 yet. A filter on a key with a different value on almost every record (uuid, url, timestamp) builds a keyword index with one `HashMap<String, RoaringBitmap>` entry per record and keeps it for the store's lifetime. If that proves large: give such keys a compact form (a sorted `(hash64, slot)` array, about 12 bytes per record, with a bitmap only for repeated values) instead of refusing or evicting the index.
+**Why tabled:** Not measured. Estimated at 100+ bytes per record, i.e. 100+ MB at 1M records, against compact i16 vectors. An `eq` on a uuid is the query the index helps most, so a cardinality cap or LRU eviction would bring back the per-query scan D-044 removed and hurt p99.
+**Rejected:** a cardinality ceiling or memory budget that skips or evicts the index (the scan returns on every query).
+**Revive if:** a measurement of index bytes for 1M distinct keys shows a large share of the store's RAM, or a user hits that memory.
+**Refs:** `rust/src/meta_index.rs` (`Keyword`, `MetadataIndex::missing_indexes`); D-044.
