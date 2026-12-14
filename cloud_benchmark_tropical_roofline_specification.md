@@ -253,12 +253,12 @@ Multi-slot is emulated in the harness, so no adapter or engine code changes. One
 * **Outputs:** QPS, p50/p99, ExSet@10, queries per scan, Tokio heartbeat lag, filtered-query p99 in the C = 16 storm (as on M5 in D-057).
 
 ### Stage 3b — Open Loop: p99 under constant arrivals (decides D-058)
-Requests are due at fixed intervals (request $i$ at $t_0 + i/R$, no randomness) and each latency is counted from its due time, so a server that falls behind pays for every request it delays. Servers at the same offered rates: the real adapter, and emulated slots $s \in \{1, 2, 4\}$ (one shared queue, $s$ drain threads that mirror the adapter's drain, each wave on $N/s$ threads; the $s = 1$ row must match the adapter row, which checks the emulation). Rates are fractions of capacity (back-to-back waves of 8 on the whole budget, measured first). A row marked `sender late: rerun` means the machine stalled the sender (sender p99 lag > 0.25 ms); rerun it.
+Requests are due at fixed intervals (request $i$ at $t_0 + i/R$, no randomness) and each latency is counted from its due time, so a server that falls behind pays for every request it delays. Servers at the same offered rates: the real adapter, and emulated slots $s \in \{1, 2, 4\}$ (one shared queue, $s$ drain threads that mirror the adapter's drain, each wave on $N/s$ threads; the $s = 1$ row must match the adapter row, which checks the emulation), and the load-adaptive server `auto <= 4 slots` (`--auto-slots 4`: the 1-slot coalescer at light load; a parked drain opens another slot only when $8(d+1)$ requests are queued for the $d$ waves running, so every slot gets a full wave, and a slot closes when fewer than 8 are queued; waves run on $N/d$ threads, or the whole budget alone; rows also report the mean and max slots per wave). Rates are fractions of capacity (back-to-back waves of 8 on the whole budget, measured first). A row marked `sender late: rerun` means the machine stalled the sender (sender p99 lag > 0.25 ms); rerun it.
 * **Command** (per machine, per dataset; 8 and 16 cores):
   ~~~bash
   for d in arxiv768_1m arxiv768_100k; do
     bench/.venv/bin/python bench/run_pinned.py --cores 16 -- target/release/examples/bench_rig_concurrent \
-      --cores 16 --store "bench/cache/cloud/$d" --load 0.5,0.8,0.9,1.0,1.1 --slots 1,2,4 \
+      --cores 16 --store "bench/cache/cloud/$d" --load 0.5,0.8,0.9,1.0,1.1 --slots 1,2,4 --auto-slots 4 \
       --seconds 5 --repeats 3 --out "bench/cache/cloud/stage3b_$d.json"
   done
   ~~~
@@ -267,6 +267,7 @@ Requests are due at fixed intervals (request $i$ at $t_0 + i/R$, no randomness) 
   * **Kill:** no $s > 1$ improves p99 at any load $\le 90\%$, and none sustains a higher achieved QPS at 100–110%.
   * **Trade-off (table with numbers, a candidate for an opt-in or load-adaptive policy):** $s > 1$ worsens p99 at $\le 90\%$ but keeps p99 bounded at $\ge 100\%$ where $s = 1$ diverges. Record the p99 cost at 50/80/90% and the extra sustained QPS.
   * **Win:** some $s > 1$ improves p99 at 80–90% load without a cost at 50%.
+  * **Adaptive:** `auto` p99 within noise of the adapter at 50/80/90% (it should open no slots there) and within ~1.5× of the best static $s$ at 100/110%, with achieved QPS at least the 1-slot row's. Then D-058 closes as load-adaptive slots in the adapter (opened only under backlog), not static slots. If some static $s > 1$ has lower capacity than $s = 1$ on a machine (one batch scales to the whole budget), `auto` must not lose achieved QPS to the adapter there either, or it is killed on that machine.
 * **M5 (4 cores, arXiv 100k, a fanless laptop whose capacity drifts 2,430 → ~2,040 QPS within a session, so treat the load fractions as approximate):**
 
   | p99 ms at load | 50% | 80% | 90% | 100% | 110% |
@@ -276,6 +277,8 @@ Requests are due at fixed intervals (request $i$ at $t_0 + i/R$, no randomness) 
   | 4 slots × 1T | 8.4 | 14.7 | 17.2 | 18.7 | 179 |
 
   Trade-off: below 90% one batch has the best p99 (2–4× better); at and past the 1-slot capacity, slots keep p99 bounded because they sustain ~1.2× the throughput.
+
+  Load-adaptive smoke run (same laptop, 1 repeat × 2 s, capacity 2,549 QPS; p99 ms): adapter 2.3 / 3.4 / 5.7 / 14.2 / 197 at 50/80/90/100/110%; `auto <= 4 slots` 2.7 / 3.5 / 5.3 / 13.0 / 17.3 (mean slots per wave 1.00 up to 90%, 1.53 at 100%, 2.27 at 110%; achieved 2,781 vs 2,551 QPS at 110%); 4 slots × 1T 6.2 / 8.7 / 9.2 / 10.6 / 11.9.
 
 ### Stage 4 — Canonical Linux Headline Tables (`results.md`, 8-core tier, `--cores 8`)
 Columns: `1T`, `4T` and `8T` on both 8-core machines, each run with `--cores 1`, `--cores 4`, `--cores 8` (every engine and every competitor server capped at that many threads, D-032). The `4T` runs pin 4 of the 8 cores; a cloud VM's memory bandwidth is not partitioned per vCPU, so a separate 4-core VM would measure the same and cost a second setup. The MacBook Air's `1T` / `4T` numbers sit next to them as the laptop column.
@@ -320,6 +323,7 @@ Not ready yet (Stage 4 items 3, 5, 6 and Stage 5): the `none` Mem0 row, per-quer
 | Prebuilt store | `bench_rig_concurrent.rs` | `--store DIR`: opens `DIR/store` mmap-backed, queries from `DIR/queries.f32` |
 | Sweep | `bench_rig_concurrent.rs` | `--sweep 1,2,8`: one caller, waves of Q exactly as the coalescer runs them (`spawn_blocking`; Q = 1 → `search_f64`, Q > 1 → `search_batch_f64`; adapter options) |
 | Slot emulation | `bench_rig_concurrent.rs` | `--slots 1,2,4`: $s$ concurrent wave loops of 8, each with `threads = cores / s` on the one pool ($s$ must divide `--cores`) |
+| Adaptive slots | `bench_rig_concurrent.rs` | `--auto-slots MAX` (open loop only): one more server, `auto <= MAX slots`, that opens up to `MAX` slots only while full waves queue (`AutoServer`); rows add `slots_mean` / `slots_max` |
 | Modes table | `bench_rig_concurrent.rs` | `--modes B,C --conc 1,4,8,16` (default: all of A, B, C) |
 | Repeats, output | `bench_rig_concurrent.rs` | `--repeats 3` (medians; QPS min/max kept), `--seconds 3` per sweep / slot point, `--queries 200`, `--out FILE.json`; every row reports ExSet@10 against a sequential reference |
 | Diagnostic | `bench_rig_concurrent.rs` | `--direct`: sweep / slot waves without `spawn_blocking`, to isolate the hand-off cost (on M5 it is within noise) |

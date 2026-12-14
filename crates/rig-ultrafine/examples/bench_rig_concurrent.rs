@@ -33,6 +33,8 @@
 //! the same rates are also served by emulated drain slots (D-058 under live load): one shared
 //! queue, `s` drain loops each taking up to 8 waiting requests as one wave on `cores / s`
 //! threads; the `1 slot` row checks the emulation against the real adapter row.
+//! **`--auto-slots MAX`** adds a load-adaptive server to the open loop: the 1-slot coalescer at
+//! light load, opening up to `MAX` slots only while full waves queue up (see `AutoServer`).
 //!
 //! Options: `--cores N` (store budget and Tokio workers; default 4; pin with `run_pinned.py`),
 //! `--store DIR` (open `DIR/store` mmap-backed with queries from `DIR/queries.f32`, as written by
@@ -295,6 +297,7 @@ struct Args {
     direct: bool,
     load: Option<Vec<f64>>,
     rate: Option<Vec<f64>>,
+    auto_slots: Option<usize>,
 }
 
 fn list(v: &str) -> Vec<usize> {
@@ -439,6 +442,165 @@ impl SlotServer {
     }
 }
 
+/// Load-adaptive slots (D-058 under overload only): one shared queue, up to `max` drain threads
+/// that open slots under backlog and close them when it clears. No timers: the queue depth
+/// decides. A drain may start a wave when
+/// - no other drain is scanning or holding the coalescing wait: it is the *base* drain, exactly
+///   the adapter's coalescer (including its wait of up to a quarter scan for as many requests as
+///   its last wave had);
+/// - it just finished a wave and a full wave (8) is still queued: its slot stays open;
+/// - it was parked and `8 × (running + 1)` are queued: a new slot opens only when every slot,
+///   the new one included, gets a full wave, so bytes per query stay at 1/8.
+///
+/// Opening at `8·(d+1)` queued and closing below 8 leaves a gap, so the slot count does not
+/// flap. A wave runs on the whole budget when it is the only one, else on `cores / d` threads
+/// for the `d` waves running when it starts (all on the one pool, so mixed caps share threads).
+/// At light load this is the 1-slot server; the `slots_mean` / `slots_max` columns show how
+/// often it opened more.
+struct AutoServer {
+    shared: Arc<AutoQueue>,
+    drains: Vec<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct AutoState {
+    pending: std::collections::VecDeque<Pending>,
+    closed: bool,
+    /// Waves scanning now.
+    running: usize,
+    /// A base drain is in its coalescing wait (it holds the base role).
+    base_waiting: bool,
+    waves: u64,
+    /// Sum over waves of the waves running when each started (itself included).
+    slot_sum: u64,
+    slot_max: usize,
+}
+
+#[derive(Default)]
+struct AutoQueue {
+    q: std::sync::Mutex<AutoState>,
+    cv: std::sync::Condvar,
+}
+
+impl AutoServer {
+    fn start(ctx: &Ctx, max: usize, cores: usize) -> Self {
+        let shared = Arc::new(AutoQueue::default());
+        let drains = (0..max)
+            .map(|_| {
+                let shared = Arc::clone(&shared);
+                let (store, queries) = (Arc::clone(&ctx.store), Arc::clone(&ctx.queries));
+                std::thread::spawn(move || {
+                    // The last wave's size and scan time, if this drain has just run one.
+                    let mut last: Option<(usize, Duration)> = None;
+                    loop {
+                        let (group, slots) = {
+                            let mut g = shared.q.lock().unwrap();
+                            if let Some((w, scan)) = last {
+                                if g.running == 0 && !g.base_waiting && g.pending.len() < w {
+                                    g.base_waiting = true;
+                                    g = shared
+                                        .cv
+                                        .wait_timeout_while(g, scan / 4, |g| {
+                                            g.pending.len() < w && !g.closed
+                                        })
+                                        .unwrap()
+                                        .0;
+                                    g.base_waiting = false;
+                                }
+                            }
+                            let mut keep_slot = last.is_some();
+                            g = shared
+                                .cv
+                                .wait_while(g, |g| {
+                                    let l = g.pending.len();
+                                    let base = g.running == 0 && !g.base_waiting;
+                                    let need = if keep_slot { 1 } else { g.running + 1 };
+                                    let go = l > 0 && (base || l >= MAX_WAVE * need);
+                                    // Parked: next time it needs the grow threshold.
+                                    keep_slot &= go;
+                                    !go && !g.closed
+                                })
+                                .unwrap();
+                            if g.pending.is_empty() {
+                                return; // closed and drained
+                            }
+                            let n = g.pending.len().min(MAX_WAVE);
+                            g.running += 1;
+                            let slots = g.running;
+                            g.waves += 1;
+                            g.slot_sum += slots as u64;
+                            g.slot_max = g.slot_max.max(slots);
+                            (g.pending.drain(..n).collect::<Vec<Pending>>(), slots)
+                        };
+                        let threads = if slots == 1 {
+                            None
+                        } else {
+                            NonZeroUsize::new((cores / slots).max(1))
+                        };
+                        let qs: Vec<Vec<f64>> =
+                            group.iter().map(|(qi, _)| queries[*qi].clone()).collect();
+                        let t0 = Instant::now();
+                        let got = wave(&store, &qs, &adapter_opts(threads));
+                        last = Some((group.len(), t0.elapsed()));
+                        shared.q.lock().unwrap().running -= 1;
+                        shared.cv.notify_all();
+                        for ((_, tx), ids) in group.into_iter().zip(got) {
+                            let _ = tx.send(ids);
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self { shared, drains }
+    }
+
+    fn submit(&self, want: &Arc<Vec<Vec<String>>>) -> Submit {
+        let (shared, want) = (Arc::clone(&self.shared), Arc::clone(want));
+        let handle = tokio::runtime::Handle::current();
+        Arc::new(move |qi, due| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            shared.q.lock().unwrap().pending.push_back((qi, tx));
+            // Every parked drain re-checks the grow threshold.
+            shared.cv.notify_all();
+            let want = Arc::clone(&want);
+            handle.spawn(async move {
+                let ids = rx.await.unwrap();
+                let done = Instant::now();
+                (
+                    done.duration_since(due).as_secs_f64() * 1e3,
+                    ids == want[qi],
+                    done,
+                )
+            })
+        })
+    }
+
+    /// Stop the drains; `(mean, max)` waves running when a wave started.
+    fn stop(self) -> (f64, usize) {
+        self.shared.q.lock().unwrap().closed = true;
+        self.shared.cv.notify_all();
+        for d in self.drains {
+            d.join().unwrap();
+        }
+        let g = self.shared.q.lock().unwrap();
+        (g.slot_sum as f64 / g.waves.max(1) as f64, g.slot_max)
+    }
+}
+
+/// An open-loop server, by kind.
+enum Server {
+    Adapter,
+    Slots(usize, ultrafine_vec::Threads),
+    Auto(usize),
+}
+
+/// A started emulated server, stopped after its point.
+enum Running {
+    None,
+    Slots(SlotServer),
+    Auto(AutoServer),
+}
+
 /// One open-loop point at `rate` requests / s, constant spacing, served by `submit`.
 /// A dedicated OS thread sends: it sleeps in slices of at most 500 µs to ~60 µs before each due
 /// time, then spins (at most ~15% of one core at 2,500 QPS, inside the pinned set), and starts
@@ -507,6 +669,7 @@ fn parse_args() -> Args {
         direct: false,
         load: None,
         rate: None,
+        auto_slots: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -524,6 +687,7 @@ fn parse_args() -> Args {
             "--direct" => a.direct = true,
             "--load" => a.load = Some(flist(&val())),
             "--rate" => a.rate = Some(flist(&val())),
+            "--auto-slots" => a.auto_slots = Some(val().parse().expect("--auto-slots MAX")),
             "--modes" => {
                 a.modes = val()
                     .split(',')
@@ -653,6 +817,7 @@ fn summarize(runs: &[Value]) -> Value {
         "ms_per_query",
         "pass1_gb_s",
         "exset",
+        "slots_mean",
     ] {
         let mut v: Vec<f64> = runs.iter().filter_map(|r| r[key].as_f64()).collect();
         if v.is_empty() {
@@ -850,12 +1015,15 @@ fn main() {
                 .collect();
             rates.extend(args.rate.iter().flatten().map(|&r| (None, r)));
             // Servers: the real adapter, then emulated slots (`--slots`), all at the same rates.
-            let mut servers: Vec<(String, Option<(usize, ultrafine_vec::Threads)>)> =
-                vec![("adapter".to_owned(), None)];
+            let mut servers: Vec<(String, Server)> = vec![("adapter".to_owned(), Server::Adapter)];
             for &sl in args.slots.iter().flatten() {
                 assert!(sl >= 1 && cores.is_multiple_of(sl), "--slots {sl} must divide --cores {cores}");
                 let threads = if sl == 1 { None } else { NonZeroUsize::new(cores / sl) };
-                servers.push((format!("{sl} slot x {}T", cores / sl), Some((sl, threads))));
+                servers.push((format!("{sl} slot x {}T", cores / sl), Server::Slots(sl, threads)));
+            }
+            if let Some(max) = args.auto_slots {
+                assert!((1..=cores).contains(&max), "--auto-slots {max} must be in 1..={cores}");
+                servers.push((format!("auto <= {max} slots"), Server::Auto(max)));
             }
             println!("\nOpen loop: constant arrivals, latency from the due time; capacity (waves of {MAX_WAVE} back to back, whole budget) {capacity:.0} QPS\n");
             println!("| server | load | offered QPS | achieved QPS | p50 ms | p99 ms | p99.9 ms | max ms | ExSet@10 | send lag p99 / max ms |");
@@ -865,25 +1033,40 @@ fn main() {
             for &(frac, rate) in &rates {
                 let mut runs = Vec::new();
                 for _ in 0..args.repeats {
-                    let (server, submit) = match slot {
-                        None => (None, submit_adapter(&rig, &want_doc)),
-                        Some((sl, threads)) => {
+                    let (running, submit) = match slot {
+                        Server::Adapter => (Running::None, submit_adapter(&rig, &want_doc)),
+                        Server::Slots(sl, threads) => {
                             let srv = SlotServer::start(&ctx, *sl, *threads);
                             let sub = srv.submit(&want);
-                            (Some(srv), sub)
+                            (Running::Slots(srv), sub)
+                        }
+                        Server::Auto(max) => {
+                            let srv = AutoServer::start(&ctx, *max, cores);
+                            let sub = srv.submit(&want);
+                            (Running::Auto(srv), sub)
                         }
                     };
                     let (done, exact, mut lat, secs, lag) =
                         open_loop(submit, queries.len(), rate, args.seconds).await;
-                    if let Some(srv) = server {
-                        srv.stop();
-                    }
-                    runs.push(json!({
+                    let slots_used = match running {
+                        Running::None => None,
+                        Running::Slots(srv) => {
+                            srv.stop();
+                            None
+                        }
+                        Running::Auto(srv) => Some(srv.stop()),
+                    };
+                    let mut row = json!({
                         "server": name, "load": frac, "offered_qps": rate, "qps": done as f64 / secs,
                         "p50_ms": pct(&mut lat, 0.5), "p99_ms": pct(&mut lat, 0.99),
                         "p999_ms": pct(&mut lat, 0.999), "max_ms": pct(&mut lat, 1.0),
                         "exset": exact as f64 / done as f64, "send_lag_p99_ms": lag.0, "send_lag_ms": lag.1,
-                    }));
+                    });
+                    if let Some((mean, max)) = slots_used {
+                        row["slots_mean"] = json!(mean);
+                        row["slots_max"] = json!(max);
+                    }
+                    runs.push(row);
                 }
                 let r = summarize(&runs);
                 let mut load = frac.map_or_else(|| "-".to_owned(), |f| format!("{:.0}%", f * 100.0));
@@ -902,6 +1085,9 @@ fn main() {
                     r["send_lag_p99_ms"].as_f64().unwrap(),
                     r["send_lag_ms"].as_f64().unwrap(),
                 );
+                if let Some(mean) = r["slots_mean"].as_f64() {
+                    println!("|   ↳ slots per wave: mean {mean:.2}, max {} (first repeat) | | | | | | | | | |", r["slots_max"]);
+                }
                 rows_out.push(r);
             }
             }
