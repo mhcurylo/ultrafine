@@ -150,7 +150,9 @@ gcloud compute disks list   # must show no ultrafine-* disks
 sudo apt-get update && sudo apt-get install -y build-essential git sysbench numactl
 curl -LsSf https://astral.sh/uv/install.sh | sh                  # uv; then pin with mise or use 0.13.13
 curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal   # toolchain from rust-toolchain / Dockerfile
-git clone <repo> ultrafine && cd ultrafine && git checkout <rev>
+# The repo is private: no GitHub credentials on the VMs. Ship it as a git bundle instead
+#   (laptop) git bundle create /tmp/ultrafine.bundle main && gcloud compute scp /tmp/ultrafine.bundle <vm>:~ --zone <zone>
+git clone ~/ultrafine.bundle ultrafine && cd ultrafine && git checkout <rev>
 
 # Bench venv WITHOUT the `embed` group (torch is not needed; datasets are pre-embedded)
 (cd bench && uv sync --frozen --python 3.12)
