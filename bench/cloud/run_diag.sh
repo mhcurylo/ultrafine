@@ -26,6 +26,8 @@ CORES=(); for t in 1 2 4 8; do (( t <= MAX )) && CORES+=("$t"); done
 echo "MAX=$MAX SENDER=$SENDER"
 
 if [[ $(uname -m) == x86_64 ]]; then
+    stage "x86 bandwidth: DRAM probe"
+    run bench/cloud/mem_probe.sh "$OUT" "$MAX"
     stage "x86 bandwidth: perf stat on the roof"
     sudo sysctl -w kernel.perf_event_paranoid=-1
     for t in "${CORES[@]}"; do
