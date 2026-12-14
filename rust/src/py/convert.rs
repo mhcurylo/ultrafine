@@ -1,6 +1,7 @@
 //! Python <-> Rust value conversion helpers.
 
 use super::*;
+use crate::quant::widen_f32;
 
 pub(super) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResult<PyObject> {
     let d = PyDict::new(py);
@@ -141,7 +142,7 @@ pub(super) fn extract_vector_f32_or_f64(obj: &Bound<'_, PyAny>) -> PyResult<Vec<
         let s = arr
             .as_slice()
             .map_err(|_| value_err("query/vector must be contiguous"))?;
-        return Ok(s.iter().map(|&x| x as f64).collect());
+        return Ok(s.iter().map(|&x| widen_f32(x)).collect());
     }
     if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f64>>() {
         let s = arr
@@ -162,7 +163,12 @@ pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<Vec<f6
             .map_err(|_| value_err("vectors must be C-contiguous float32"))?;
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
-            out.push(s[i * d..(i + 1) * d].iter().map(|&x| x as f64).collect());
+            out.push(
+                s[i * d..(i + 1) * d]
+                    .iter()
+                    .map(|&x| widen_f32(x))
+                    .collect(),
+            );
         }
         return Ok((out, true));
     }

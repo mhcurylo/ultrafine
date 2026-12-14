@@ -1012,6 +1012,31 @@ impl VerifiedStore {
     /// Strict update-only (`f32`): returns `Ok(false)` if `id` does not exist or was deleted.
     /// Never creates or resurrects a record.
     pub fn update(&self, id: &str, vector: Option<&[f32]>, payload: Option<Value>) -> Result<bool> {
+        self.update_with(id, vector, payload, prepare_unit_f32_padded, |v| {
+            WalVector::F32(v.to_vec())
+        })
+    }
+
+    /// [`Self::update`] with an `f64` vector (same codes as `f32` for the same values).
+    pub fn update_f64(
+        &self,
+        id: &str,
+        vector: Option<&[f64]>,
+        payload: Option<Value>,
+    ) -> Result<bool> {
+        self.update_with(id, vector, payload, prepare_unit_f64_padded, |v| {
+            WalVector::F64(v.to_vec())
+        })
+    }
+
+    fn update_with<T>(
+        &self,
+        id: &str,
+        vector: Option<&[T]>,
+        payload: Option<Value>,
+        prepare: fn(&[T], usize) -> Result<PaddedQuery>,
+        wal: fn(&[T]) -> WalVector,
+    ) -> Result<bool> {
         self.mutate(|guard| {
             guard.ensure_writable()?;
             let Some(slot) = guard.visible_slot(id) else {
@@ -1031,7 +1056,7 @@ impl VerifiedStore {
                     });
                 }
                 let padded_dim = guard.index.as_ref().unwrap().padded_dim();
-                let (padded_i16, norm) = prepare_unit_f32_padded(vec, padded_dim)?;
+                let (padded_i16, norm) = prepare(vec, padded_dim)?;
                 let doc_id = guard.slot_to_doc_id[slot].clone();
                 let new_payload = match payload {
                     Some(p) => p,
@@ -1042,7 +1067,7 @@ impl VerifiedStore {
                     wal_ops.push(WalOp::Upsert {
                         id: id.to_string(),
                         doc_id: doc_id.clone(),
-                        vec: WalVector::F32(vec.to_vec()),
+                        vec: wal(vec),
                         payload_json: encode_payload_json(&new_payload),
                         sparse: sparse.clone(),
                     });
@@ -1940,6 +1965,43 @@ impl VerifiedStore {
         lambda_mult: f32,
         opts: &SearchOptions,
     ) -> Result<StoreSearchResult> {
+        self.search_mmr_with(
+            query,
+            fetch_k,
+            lambda_mult,
+            opts,
+            validate_finite_f32,
+            prepare_unit_f32_padded,
+        )
+    }
+
+    /// [`Self::search_mmr`] with an `f64` query (same result as `f32` for the same values).
+    pub fn search_mmr_f64(
+        &self,
+        query: &[f64],
+        fetch_k: usize,
+        lambda_mult: f32,
+        opts: &SearchOptions,
+    ) -> Result<StoreSearchResult> {
+        self.search_mmr_with(
+            query,
+            fetch_k,
+            lambda_mult,
+            opts,
+            validate_finite_f64,
+            prepare_unit_f64_padded,
+        )
+    }
+
+    fn search_mmr_with<T>(
+        &self,
+        query: &[T],
+        fetch_k: usize,
+        lambda_mult: f32,
+        opts: &SearchOptions,
+        validate: fn(&[T]) -> Result<()>,
+        prepare: fn(&[T], usize) -> Result<PaddedQuery>,
+    ) -> Result<StoreSearchResult> {
         if opts.with_ties || opts.max_results.is_some() {
             return Err(UltrafineError::InvalidParameter(
                 "search_mmr re-ranks with its own k: with_ties / max_results are not supported"
@@ -1948,7 +2010,7 @@ impl VerifiedStore {
         }
         let guard = self.read_filtered(opts.filter.as_ref())?;
         let Some(dim) = guard.dim else {
-            validate_finite_f32(query)?;
+            validate(query)?;
             let res = StoreSearchResult {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, 0),
@@ -1963,7 +2025,7 @@ impl VerifiedStore {
             });
         }
         let index = guard.index.as_ref().unwrap();
-        let (q_padded, _) = prepare_unit_f32_padded(query, index.padded_dim())?;
+        let (q_padded, _) = prepare(query, index.padded_dim())?;
         let slots = guard.candidate_slots(opts)?;
         let total_candidates = slots.as_deref().map_or(index.len(), <[usize]>::len);
         if total_candidates == 0 || opts.k == 0 {

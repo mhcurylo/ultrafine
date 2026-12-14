@@ -22,7 +22,8 @@ const DIM: usize = 8;
 /// Serializes this file's tests under a thread-per-test runner (see the module doc).
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn rec(id: &str, i: usize) -> UpsertRecord {

@@ -391,20 +391,13 @@ impl PyVerifiedStore {
         vector: Option<&Bound<'_, PyAny>>,
         payload: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<bool> {
-        let vec_f32: Option<Vec<f32>> = match vector {
-            Some(obj) => Some(
-                extract_vector_f32_or_f64(obj)?
-                    .into_iter()
-                    .map(|x| x as f32)
-                    .collect(),
-            ),
-            None => None,
-        };
+        // Kept as `f64`: narrowing to `f32` would round the values a second time.
+        let vec: Option<Vec<f64>> = vector.map(extract_vector_f32_or_f64).transpose()?;
         let json_payload = match payload {
             Some(obj) if !obj.is_none() => Some(py_to_json(obj)?),
             _ => None,
         };
-        py.allow_threads_checked(|| self.inner.update(&id, vec_f32.as_deref(), json_payload))
+        py.allow_threads_checked(|| self.inner.update_f64(&id, vec.as_deref(), json_payload))
             .map_err(to_py_err)
     }
 
@@ -669,10 +662,6 @@ impl PyVerifiedStore {
         max_results: Option<usize>,
     ) -> PyResult<Vec<(Vec<PyObject>, PySearchCertificate)>> {
         let (rows, _) = extract_vectors_2d(queries)?;
-        let rows_f32: Vec<Vec<f32>> = rows
-            .into_iter()
-            .map(|r| r.into_iter().map(|x| x as f32).collect())
-            .collect();
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let opts = SearchOptions {
             k,
@@ -684,7 +673,7 @@ impl PyVerifiedStore {
             ..Default::default()
         };
         let results = py
-            .allow_threads_checked(|| self.inner.search_batch(&rows_f32, &opts))
+            .allow_threads_checked(|| self.inner.search_batch_f64(&rows, &opts))
             .map_err(to_py_err)?;
         let mut out = Vec::with_capacity(results.len());
         for res in results {
@@ -711,10 +700,7 @@ impl PyVerifiedStore {
         allowed_doc_ids: Option<Vec<String>>,
         threads: Option<usize>,
     ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
-        let q: Vec<f32> = extract_vector_f32_or_f64(query)?
-            .into_iter()
-            .map(|x| x as f32)
-            .collect();
+        let q = extract_vector_f32_or_f64(query)?;
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let opts = SearchOptions {
             k,
@@ -725,7 +711,7 @@ impl PyVerifiedStore {
             ..Default::default()
         };
         let res = py
-            .allow_threads_checked(|| self.inner.search_mmr(&q, fetch_k, lambda_mult, &opts))
+            .allow_threads_checked(|| self.inner.search_mmr_f64(&q, fetch_k, lambda_mult, &opts))
             .map_err(to_py_err)?;
         let mut py_hits = Vec::with_capacity(res.hits.len());
         for hit in &res.hits {

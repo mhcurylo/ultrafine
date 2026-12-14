@@ -104,20 +104,27 @@ pub(crate) fn q20_to_f64(q: u64) -> f64 {
     q as f64 / (1u64 << 20) as f64
 }
 
-/// `0` for a subnormal, else `x`. Decided on the bits, so a thread whose FPU flushes or ignores
-/// subnormals (FTZ / DAZ, set by a `-ffast-math` library in the same process) computes the same
-/// operands as a default thread. Every other value on the boundary path is normal or rounds to
-/// code `0` in both modes (`tests/component_ftz.rs`).
+/// `x` widened to `f64` exactly, independent of the FPU mode. A subnormal `f32` is rebuilt from
+/// its bits (`mantissa · 2^-149`, all operands normal), because a thread with denormals-are-zero
+/// set (by a `-ffast-math` library in the same process) would read it as `0` in a plain `as f64`.
+/// Every widened value is a normal `f64` above `2^-511`, so the `f64` boundary path below treats
+/// it like any other input (`tests/component_ftz.rs`).
 #[inline]
-pub(crate) fn flush_subnormal_f32(x: f32) -> f32 {
+pub(crate) fn widen_f32(x: f32) -> f64 {
     if x.is_subnormal() {
-        0.0
+        const TWO_POW_M149: f64 = f64::from_bits((1023 - 149) << 52);
+        let v = f64::from(x.to_bits() & 0x7f_ffff) * TWO_POW_M149;
+        if x.is_sign_negative() {
+            -v
+        } else {
+            v
+        }
     } else {
-        x
+        f64::from(x)
     }
 }
 
-/// [`flush_subnormal_f32`] for `f64`.
+/// `0` for a subnormal `f64`, else `x`; decided on the bits, so FTZ / DAZ cannot change it.
 #[inline]
 pub(crate) fn flush_subnormal_f64(x: f64) -> f64 {
     if x.is_subnormal() {
@@ -141,34 +148,30 @@ pub(crate) fn flush_tiny_f64(x: f64) -> f64 {
     }
 }
 
+/// Unit codes and Q20.20 norm of an `f32` vector: each value widened exactly to `f64`, then the
+/// [`prepare_unit_f64_padded`] rule. An `f32` vector and the same values as `f64` give identical
+/// codes, so every binding and adapter stores and queries the same integers.
 pub(crate) fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
     validate_finite_f32(v)?;
-    let mut sq = 0.0f64;
-    for &x in v {
-        // A normal f32 squared is a normal f64 (>= 2^-252): no flush needed after the product.
-        let xd = flush_subnormal_f32(x) as f64;
-        sq += xd * xd;
-    }
-    let norm = sq.sqrt();
-    let norm_q20 = norm_to_q20(norm)?;
-    let mut padded_i16 = vec![0i16; padded_dim];
-    if norm == 0.0 {
-        return Ok((padded_i16, 0));
-    }
-    let scale = S_REF as f64;
-    for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
-        let unit = ((flush_subnormal_f32(x) as f64) / norm) as f32;
-        let scaled = (unit.clamp(-1.0, 1.0) as f64 * scale).round_ties_even() as i64;
-        *dst = scaled.clamp(-S_REF, S_REF) as i16;
-    }
-    Ok((padded_i16, norm_q20))
+    prepare_unit_padded(v, padded_dim, widen_f32)
 }
 
+/// Unit codes and Q20.20 norm of an `f64` vector, the one float-to-integer rule for stored and
+/// query vectors: values with `|x| < 2^-511` count as `0`; `unit = x / ‖x‖` in `f64`, clamped to
+/// `[-1, 1]`; `code = round_ties_even(unit · 32767)`.
 pub(crate) fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
     validate_finite_f64(v)?;
+    prepare_unit_padded(v, padded_dim, |x| x)
+}
+
+fn prepare_unit_padded<T: Copy>(
+    v: &[T],
+    padded_dim: usize,
+    to_f64: impl Fn(T) -> f64,
+) -> Result<(Vec<i16>, u64)> {
     let mut sq = 0.0f64;
     for &x in v {
-        let x = flush_tiny_f64(x);
+        let x = flush_tiny_f64(to_f64(x));
         sq += x * x;
     }
     let norm = sq.sqrt();
@@ -179,9 +182,87 @@ pub(crate) fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(V
     }
     let scale = S_REF as f64;
     for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
-        let unit = (flush_tiny_f64(x) / norm).clamp(-1.0, 1.0);
+        let unit = (flush_tiny_f64(to_f64(x)) / norm).clamp(-1.0, 1.0);
         let scaled = (unit * scale).round_ties_even() as i64;
         *dst = scaled.clamp(-S_REF, S_REF) as i16;
     }
     Ok((padded_i16, norm_q20))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pre-fix `f32` rule: the unit value was rounded to `f32` before scaling.
+    fn old_f32_codes(v: &[f32]) -> Vec<i16> {
+        let norm = v
+            .iter()
+            .map(|&x| f64::from(x) * f64::from(x))
+            .sum::<f64>()
+            .sqrt();
+        v.iter()
+            .map(|&x| {
+                let unit = (f64::from(x) / norm) as f32;
+                (f64::from(unit.clamp(-1.0, 1.0)) * S_REF as f64).round_ties_even() as i16
+            })
+            .collect()
+    }
+
+    /// Deterministic normal-ish samples (sum of uniforms), no RNG dependency.
+    fn vectors(n: usize, dim: usize) -> Vec<Vec<f32>> {
+        let mut s = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut uniform = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        (0..n)
+            .map(|_| {
+                (0..dim)
+                    .map(|_| ((0..4).map(|_| uniform()).sum::<f64>() - 2.0) as f32)
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn f32_and_f64_inputs_give_identical_codes() {
+        let dim = 768;
+        let mut rows = vectors(1000, dim);
+        let tiny = f32::from_bits(1);
+        rows.push(vec![tiny; dim]); // all subnormal: a unit vector, not zero
+        rows.push([vec![-tiny; dim - 1], vec![0.5]].concat());
+        rows.push([vec![3.0e5_f32; 3], vec![1.0e-30; dim - 3]].concat());
+        let mut old_rule_differs = 0;
+        for v in &rows {
+            let wide: Vec<f64> = v.iter().map(|&x| f64::from(x)).collect();
+            let a = prepare_unit_f32_padded(v, dim).unwrap();
+            let b = prepare_unit_f64_padded(&wide, dim).unwrap();
+            assert_eq!(a, b);
+            old_rule_differs += usize::from(a.0 != old_f32_codes(v));
+        }
+        // The sample really exercises the old mismatch (~1.25% of random 768-d vectors).
+        assert!(
+            old_rule_differs >= 3,
+            "only {old_rule_differs} vectors hit the old rule"
+        );
+        let (codes, norm) = prepare_unit_f32_padded(&vec![tiny; dim], dim).unwrap();
+        assert!(norm == 0 || codes.iter().all(|&c| c != 0));
+    }
+
+    #[test]
+    fn widen_f32_is_exact() {
+        for bits in (0..0x0080_0000u32).step_by(4099).chain([
+            1,
+            0x7f_ffff,
+            0x0080_0000,
+            0x3f80_0000,
+            0x7f7f_ffff,
+        ]) {
+            for x in [f32::from_bits(bits), -f32::from_bits(bits)] {
+                assert_eq!(widen_f32(x).to_bits(), f64::from(x).to_bits(), "{x:e}");
+            }
+        }
+    }
 }

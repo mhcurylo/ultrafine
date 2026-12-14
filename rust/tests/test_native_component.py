@@ -1046,3 +1046,32 @@ def test_group_commit_batched_ms_poison_type_and_exit_hook(tmp_path: Path) -> No
     _native._close_open_stores()
     assert b.closed
 
+
+
+def test_float64_inputs_are_not_narrowed_to_float32() -> None:
+    """`search_batch` and `update` keep float64 input, as `search` and `upsert` do."""
+    rng = np.random.default_rng(7)
+    docs = rng.standard_normal((300, 384))
+    queries = rng.standard_normal((64, 384))
+    ids = [f"d{i}" for i in range(300)]
+
+    store = VerifiedStore.in_memory(dim=384, metric="cosine")
+    store.upsert(docs, ids=ids)
+
+    def key(hits: list[Any]) -> list[tuple[str, float]]:
+        return [(h["id"], h["raw_score"]) for h in hits]
+
+    single = [key(store.search(q, k=10)[0]) for q in queries]
+    batch = [key(hits) for hits, _ in store.search_batch(queries, k=10)]
+    assert batch == single
+    # The sample is sensitive: narrowing the queries to float32 changes some answers.
+    narrowed = [key(store.search(q.astype(np.float32), k=10)[0]) for q in queries]
+    assert narrowed != single
+
+    twin = VerifiedStore.in_memory(dim=384, metric="cosine")
+    twin.upsert(docs, ids=ids)
+    new = rng.standard_normal((20, 384))
+    for i, v in enumerate(new):
+        assert store.update(ids[i * 7], vector=v)
+    twin.upsert(new, ids=[ids[i * 7] for i in range(20)])
+    assert store.state_hash() == twin.state_hash()
