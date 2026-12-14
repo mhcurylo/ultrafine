@@ -94,7 +94,8 @@ pub(crate) fn sync_data(f: &File) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    // nextest runs every test in its own process, so toggling the global is isolated.
+    // The only test that toggles the global; the others only read it, and a brief window of
+    // real barriers changes no result, so it is safe under a thread-per-test runner too.
     #[test]
     fn switch_controls_barriers() {
         let f = tempfile::tempfile().unwrap();

@@ -1,7 +1,8 @@
 //! Roadmap 14: group-commit WAL, crash-atomic calls, poisoning, lossy-policy syncs.
 //!
-//! nextest runs every test in its own process, so the process-wide sync-failure injector
-//! (`inject_sync_failure`, test builds only) is isolated per test.
+//! The sync-failure injector (`inject_sync_failure`, test builds only) and the sync counter are
+//! process-wide. nextest runs every test in its own process; plain `cargo test` runs them as
+//! threads of one process, so every test here takes `serial()` first and they never overlap.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -17,6 +18,12 @@ use ultrafine_vec::{
 };
 
 const DIM: usize = 8;
+
+/// Serializes this file's tests under a thread-per-test runner (see the module doc).
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn rec(id: &str, i: usize) -> UpsertRecord {
     let mut v = vec![0.25f32; DIM];
@@ -61,6 +68,7 @@ fn copy_dir(src: &Path, dst: &Path) {
 
 #[test]
 fn policy_names_parse() {
+    let _serial = serial();
     assert_eq!(
         FsyncPolicy::from_str_name(" Group_Commit ", 1, None).unwrap(),
         FsyncPolicy::GroupCommit
@@ -81,6 +89,7 @@ fn policy_names_parse() {
 /// state hashes equal to the live one.
 #[test]
 fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
+    let _serial = serial();
     let tmp = TempDir::new().unwrap();
     let cfg = StoreConfig::default()
         .with_fsync_policy(FsyncPolicy::GroupCommit)
@@ -129,6 +138,7 @@ fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
 /// A WAL with a whole call torn off its end recovers the calls before it, never part of it.
 #[test]
 fn torn_multi_record_call_is_dropped_whole() {
+    let _serial = serial();
     let tmp = TempDir::new().unwrap();
     let cfg = StoreConfig::default().with_fsync_policy(FsyncPolicy::GroupCommit);
     let s = open(tmp.path(), cfg);
@@ -167,6 +177,7 @@ fn torn_multi_record_call_is_dropped_whole() {
 /// directory, never lazily on the first write.
 #[test]
 fn fresh_store_creates_wal_before_the_manifest_names_it() {
+    let _serial = serial();
     let tmp = TempDir::new().unwrap();
     let s = open(
         tmp.path(),
@@ -217,6 +228,7 @@ fn assert_fully_poisoned(s: &VerifiedStore, dest: &Path) {
 /// still succeeds and releases the lock, so the same process can reopen.
 #[test]
 fn failed_wal_sync_poisons_the_handle_for_every_policy() {
+    let _serial = serial();
     for policy in [FsyncPolicy::EveryOp, FsyncPolicy::GroupCommit] {
         let tmp = TempDir::new().unwrap();
         let s = open(tmp.path(), StoreConfig::default().with_fsync_policy(policy));
@@ -244,6 +256,7 @@ fn failed_wal_sync_poisons_the_handle_for_every_policy() {
 
 #[test]
 fn failed_checkpoint_poisons_and_failed_close_still_closes() {
+    let _serial = serial();
     let tmp = TempDir::new().unwrap();
     let s = open(
         tmp.path(),
@@ -274,6 +287,7 @@ fn failed_checkpoint_poisons_and_failed_close_still_closes() {
 /// A failed compaction poisons (it may have half-rebuilt the slot maps).
 #[test]
 fn failed_compaction_poisons() {
+    let _serial = serial();
     let tmp = TempDir::new().unwrap();
     let s = open(tmp.path(), StoreConfig::default());
     s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
@@ -286,6 +300,7 @@ fn failed_compaction_poisons() {
 /// A `GroupCommit` follower whose frames the failed leader sync did not cover gets the poison.
 #[test]
 fn group_commit_waiter_after_failed_leader_is_poisoned() {
+    let _serial = serial();
     let tmp = TempDir::new().unwrap();
     let s = Arc::new(open(
         tmp.path(),
@@ -321,6 +336,7 @@ fn group_commit_waiter_after_failed_leader_is_poisoned() {
 /// without it, `max_ops` alone decides. Drop syncs a still-open writer.
 #[test]
 fn batched_max_ms_and_drop_sync() {
+    let _serial = serial();
     let tmp = TempDir::new().unwrap();
     let lazy = FsyncPolicy::Batched {
         max_ops: 1_000_000,
@@ -353,6 +369,7 @@ fn batched_max_ms_and_drop_sync() {
 /// frames only in the page cache).
 #[test]
 fn open_syncs_a_replayed_tail() {
+    let _serial = serial();
     let tmp = TempDir::new().unwrap();
     let s = open(
         tmp.path(),
@@ -384,6 +401,7 @@ fn open_syncs_a_replayed_tail() {
 /// Mid-call `at_seq` is rejected; a call-ending seq works.
 #[test]
 fn at_seq_respects_call_boundaries() {
+    let _serial = serial();
     let tmp = TempDir::new().unwrap();
     let s = open(tmp.path(), StoreConfig::default());
     s.upsert(vec![rec("x", 0)]).unwrap();
