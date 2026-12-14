@@ -405,3 +405,10 @@ Closes D-062.
 **Rejected:** Keeping it anyway: no measurable gain for more code on the hot path.
 **Revive if:** a profile shows the store-level finish above ~10% of a batch (e.g. large payloads or a much larger dedup fetch).
 **Refs:** `fe3554c` (open-loop harness used next), `crates/rig-ultrafine/examples/bench_rig_concurrent.rs`; D-058 slots stay open, now judged by open-loop p99 (spec Stage 3b).
+
+## D-064 PROPOSED: Versioned slots with a retention cutoff; reads at a given `seq` (2026-12-14)
+**Decision:** Replace `tombstones: Vec<bool>` with per-slot `born_seq` / `died_seq` (`u64::MAX` while live). A slot is visible at `s` when `born_seq ≤ s < died_seq`, applied as one more candidate mask beside TTL. Compaction keeps slots with `died_seq > cutoff` (retention window by seq count or time). A search may carry `at_seq`: answered if `cutoff ≤ s ≤ head`, waits if ahead of the applied log, `SnapshotTooOld` below the cutoff; TTL takes a pinned `now` from the query. At head the check equals today's tombstone test.
+**Why:** Upsert already retires the old slot and appends a new one (`inner.rs`), so records are append-only versions. Gives stable snapshots across an agent's multi-step retrieval; consistent cross-shard reads at one global `s` without epochs or 2PC (if sharding ever happens, D-027); and re-runnable `(seq, now, query, options, hits)` within the window, answering D-059's "a checkpoint discards that history" (forgery still needs D-060's signed heads).
+**Open:** id lookups and id-scoped searches at an old `s` (`IdIndex` maps live slots only); every in-place mutation path (e.g. strict `update`) must become retire-and-append; RAM and disk held by dead versions under churn.
+**Kill test:** head-path search within noise of today (arXiv 100k and 1M, 1T/4T, filtered and unfiltered); report memory growth under Mem0-style churn for a 1 h window. Kill if the head path regresses or the window's growth is unbounded for realistic churn.
+**Refs:** `rust/src/store/inner.rs` (`tombstone_slot`, upsert), `rust/src/store/search.rs` (`candidate_slots`), D-027, D-059, D-060.
