@@ -408,7 +408,9 @@ impl SlotServer {
                                 if g.0.len() < w {
                                     g = shared
                                         .arrived
-                                        .wait_timeout_while(g, hold(scan), |g| g.0.len() < w && !g.1)
+                                        .wait_timeout_while(g, hold(scan), |g| {
+                                            g.0.len() < w && !g.1
+                                        })
                                         .unwrap()
                                         .0;
                                 }
@@ -713,8 +715,12 @@ fn parse_args() -> Args {
             "--direct" => a.direct = true,
             "--load" => a.load = Some(flist(&val())),
             "--rate" => a.rate = Some(flist(&val())),
-            "--hold-frac" => HOLD_FRAC.set(val().parse().expect("--hold-frac F")).unwrap(),
-            "--sender-cpu" => SENDER_CPU.set(val().parse().expect("--sender-cpu N")).unwrap(),
+            "--hold-frac" => HOLD_FRAC
+                .set(val().parse().expect("--hold-frac F"))
+                .unwrap(),
+            "--sender-cpu" => SENDER_CPU
+                .set(val().parse().expect("--sender-cpu N"))
+                .unwrap(),
             "--auto-slots" => a.auto_slots = Some(val().parse().expect("--auto-slots MAX")),
             "--modes" => {
                 a.modes = val()

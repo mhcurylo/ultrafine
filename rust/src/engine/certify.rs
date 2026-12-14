@@ -127,6 +127,24 @@ impl StreamingTopK {
         self.running_cutoff
     }
 
+    /// Shares the pruning cutoff with the other fold pieces scanning the same query (D-075):
+    /// raises `shared` to this piece's cutoff, or this piece's cutoff to `shared`. Every piece's
+    /// cutoff is `min(k-th lo, (k+1)-th hi)` of a subset of the docs, so it never exceeds the
+    /// final cutoff, and a doc it prunes is outside the global top-k lo and top-(k+1) hi, as
+    /// with a piece's own cutoff; the partition is unchanged.
+    #[inline]
+    pub(crate) fn sync_cutoff(&mut self, shared: &std::sync::atomic::AtomicI64) {
+        if !self.allow_prune {
+            return;
+        }
+        let s = shared.load(std::sync::atomic::Ordering::Relaxed);
+        if s > self.running_cutoff {
+            self.running_cutoff = s;
+        } else if self.running_cutoff > s {
+            shared.fetch_max(self.running_cutoff, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn push(&mut self, pos: usize, v: i64, e: u64) {
         let e_i = e as i64;
@@ -152,7 +170,9 @@ impl StreamingTopK {
             && self.top_lo.len() == self.eff_k
             && self.top_hi.len() == self.eff_k + 1
         {
-            self.running_cutoff = (*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap());
+            self.running_cutoff = self
+                .running_cutoff
+                .max((*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap()));
         }
         self.survivors.push((pos, v, e));
     }
@@ -168,7 +188,9 @@ impl StreamingTopK {
             && self.top_lo.len() == self.eff_k
             && self.top_hi.len() == self.eff_k + 1
         {
-            self.running_cutoff = (*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap());
+            self.running_cutoff = self
+                .running_cutoff
+                .max((*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap()));
         }
         let cutoff = self.running_cutoff;
         self.survivors.retain(|&(_, v, e)| v + e as i64 >= cutoff);

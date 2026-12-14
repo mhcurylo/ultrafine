@@ -3,7 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -1344,6 +1344,7 @@ impl VerifiedIndex {
         };
         let part_acc = if let Some(chunk_size) = scan_chunk_size(threads, m) {
             let n_chunks = m.div_ceil(chunk_size);
+            let shared = AtomicI64::new(i64::MIN);
             (0..n_chunks)
                 .into_par_iter()
                 .fold(
@@ -1354,6 +1355,7 @@ impl VerifiedIndex {
                         let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
                         let mut pos = chunk_start;
                         while pos < chunk_end {
+                            acc.sync_cutoff(&shared);
                             let count = (chunk_end - pos).min(STREAM_BATCH_DOCS);
                             self.score_candidates_into(
                                 tier,
@@ -1719,11 +1721,24 @@ impl VerifiedIndex {
         });
         let new_accs =
             || -> Vec<StreamingTopK> { (0..nq).map(|_| StreamingTopK::new(eff_k, m)).collect() };
-        let scan_range = |accs: &mut Vec<StreamingTopK>, start: usize, end: usize| {
+        // D-075: one cutoff per query shared by the fold pieces; `None` when the scan is serial.
+        let shared: Vec<AtomicI64> = (0..nq).map(|_| AtomicI64::new(i64::MIN)).collect();
+        let sync = |accs: &mut [StreamingTopK], shared: Option<&[AtomicI64]>| {
+            if let Some(shared) = shared {
+                for (acc, s) in accs.iter_mut().zip(shared) {
+                    acc.sync_cutoff(s);
+                }
+            }
+        };
+        let scan_range = |accs: &mut Vec<StreamingTopK>,
+                          start: usize,
+                          end: usize,
+                          shared: Option<&[AtomicI64]>| {
             let mut bufs = vec![[(0i64, 0u64); STREAM_BATCH_DOCS]; MAX_BATCH_Q];
             if let Some(ids) = dense_ids {
                 let mut p = start;
                 while p < end {
+                    sync(accs, shared);
                     let doc0 = ids[p] / TILE_DOCS * TILE_DOCS;
                     let count = (self.n_docs - doc0).min(STREAM_BATCH_DOCS);
                     let doc_end = doc0 + count;
@@ -1771,6 +1786,7 @@ impl VerifiedIndex {
             }
             let mut pos = start;
             while pos < end {
+                sync(accs, shared);
                 let count = (end - pos).min(STREAM_BATCH_DOCS);
                 if allowed_ids.is_some() {
                     let buf = &mut bufs[0][..count];
@@ -1823,7 +1839,7 @@ impl VerifiedIndex {
                 .into_par_iter()
                 .fold(new_accs, |mut accs, ci| {
                     let start = ci * chunk_size;
-                    scan_range(&mut accs, start, (start + chunk_size).min(m));
+                    scan_range(&mut accs, start, (start + chunk_size).min(m), Some(&shared));
                     accs
                 })
                 .reduce(new_accs, |mut a, b| {
@@ -1834,7 +1850,7 @@ impl VerifiedIndex {
                 })
         } else {
             let mut accs = new_accs();
-            scan_range(&mut accs, 0, m);
+            scan_range(&mut accs, 0, m, None);
             accs
         };
         accs.into_iter().map(|a| a.finalize(m)).collect()
