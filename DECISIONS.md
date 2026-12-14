@@ -425,3 +425,26 @@ Closes D-062.
 **Why:** The f32 path rounded the unit value to f32 before scaling and flushed f32 subnormals. About 1.25% of random 768-d vectors got one code off by 1 compared with the same values as f64, so one embedding stored or queried through Python (f32) and Rig (f64) gave different stores, `state_hash` values and occasionally different hits. That broke D-023's determinism across bindings, not just across architectures. D-065's "float query rounded to i16 by the fixed rule" needs one rule.
 **Rejected:** making f64 follow the f32 rule (rounds through f32 for no reason and loses precision Rig already has); flushing values below f32's smallest normal in both paths (changes the f64 path's tested FTZ guarantee).
 **Refs:** `12ed51e`; `rust/src/quant.rs` (`widen_f32`, `prepare_unit_padded`), `rust/tests/component_float_paths.rs`, `rust/tests/test_native_component.py::test_float64_inputs_are_not_narrowed_to_float32`; D-022, D-023, D-065.
+
+## D-067 IMPLEMENTED: The WAL logs quantized i16 codes and the Q20.20 norm, never floats (2026-12-14)
+Amends D-060. Amends D-022.
+**Decision:** Every upsert and update writes the codes and norm it stores into its `UFW1` frame. Replay is integer-only and never runs the float-to-integer rule. The f32 / f64 frame kinds and the kind byte are gone.
+**Why:** A quantizer change like D-066 can no longer make replay disagree with the run that wrote the WAL. The vector payload is 2 bytes per dim (from 4 for f32, 8 for f64). D-022's "the WAL is exact integer" now holds. D-060's "the WAL holds floats, so replay uses that segment's build" no longer applies: any build replays any WAL; pinning the engine still matters for re-running queries.
+**Rejected:** keeping floats so a better rule could re-quantize later, because checkpoints already drop them and they only lived until the next checkpoint.
+**Refs:** `4ec773a`; `rust/src/wal.rs` (`WalVector`), `rust/src/store/inner.rs` (`apply_wal_op`).
+
+## D-068 IMPLEMENTED: `search_mmr` works only on cosine stores (2026-12-14)
+Amends D-022. Amends D-023. Amends D-051.
+**Decision:** Dot and L2 stores get `InvalidParameter` from `search_mmr`, as `search_hybrid` does (D-043). MMR's f64 re-rank stays D-022's one float exception, pinned by a cross-arch golden transcript (D-023): ids, score bits and certificates over several `lambda_mult` and `fetch_k` values, filtered and unfiltered, serial == parallel.
+**Why:** MMR picked its pool, re-ranked and scored by cosine on the unit codes whatever the store's metric, so Dot and L2 stores silently got cosine results; three per-metric golden hashes came out identical. D-051's MMR parity "for cosine, dot and L2" only ever ran MMR on cosine.
+**Rejected:** metric-aware relevance with cosine redundancy, because the two terms of `λ·rel − (1−λ)·red` would be on different scales and λ would mean nothing; integer MMR with a rational λ, because the f64 path is already bit-identical (no FMA contraction, correctly rounded sqrt and division) and a golden test checks it.
+**Revive if:** a user needs L2 MMR; then use L2 for both terms over a metric-aware pool (OpenSearch-style).
+**Refs:** `871c259`, `55c40c1`; `rust/tests/component_cross_arch.rs` (`golden_mmr_transcript`, `mmr_rejects_dot_and_l2_stores`).
+
+## D-069 IMPLEMENTED: `DirLock` retries a busy `.lock` for 50 ms before `StoreLocked` (2026-12-14)
+Amends D-012.
+**Decision:** `DirLock::acquire` and `acquire_shared` retry a busy `flock` every 0.1 ms for up to 50 ms, then fail with `StoreLocked`.
+**Why:** `flock` belongs to the open file description, and a child forked by any thread shares it until `exec`. A lock this process just released stayed held by such a child for up to ~0.2 ms (macOS, 8 threads spawning), so drop-then-reopen failed in 9 of 12 runs of the parallel `differential_lean` suite (0 of 10 serially). A lock held for real still fails, 50 ms later.
+**Rejected:** `fcntl` locks with an in-process table (the RocksDB / LevelDB pattern): the lock FFI D-012 rejected, two stores in one process no longer conflict without the table, closing any fd on `.lock` drops the lock, forked children run unlocked, and Windows needs separate code anyway. Serializing the tests: users who spawn processes from another thread hit the same race.
+**Revive if:** `StoreLocked` shows up in practice beyond the 50 ms grace.
+**Refs:** `d032a47`; `rust/src/wal.rs` (`lock_with_grace`), `rust/tests/component_wal.rs::component_wal_relock_survives_concurrent_spawns`.
