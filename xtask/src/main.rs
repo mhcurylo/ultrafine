@@ -310,7 +310,10 @@ fn main() {
             let test_venv = root.join(".venv-test");
             let pytest = test_venv.join("bin/pytest");
 
-            // 1. Format + Clippy
+            // 1. Format + Clippy. `--all-targets` is also the compile-only gate for the benchmark
+            // code: it type-checks the `rig-ultrafine` examples (`bench_rig_concurrent`,
+            // `bench_rig_vs_inmemory`), so a rig-core upgrade that breaks them fails here. Timing
+            // runs happen on dedicated machines, never in verify.
             run_cmd(&root, &cargo, &["fmt", "--all", "--", "--check"], &[]);
             run_cmd(
                 &root,

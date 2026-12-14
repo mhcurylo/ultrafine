@@ -11,12 +11,16 @@ Datasets cached under `bench/cache/`:
   4. `arxiv_50k_docs.npz` + `arxiv_50k_meta.json` (50,000 real arXiv abstracts + DOIs + metadata
      + 768d vectors + 200 disjoint queries) for LangChain, LlamaIndex, and Mem0 integration benchmarks.
 
+`--only NAME ...` fetches a subset (sift, arxiv_50k, arxiv768_1m, dbpedia1536_500k). The 100k
+sets (`arxiv768_100k.npz`, `dbpedia1536_100k.npz`) come from `fetch_highdim.py`.
+
 Note: Existing `scifact__BAAI__bge-small-en-v1.5.npz`, `nfcorpus__BAAI__bge-small-en-v1.5.npz`,
 `arxiv768_100k.npz`, and `dbpedia1536_100k.npz` are preserved and reused.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import urllib.request
@@ -262,25 +266,33 @@ def fetch_arxiv_50k_docs() -> None:
     print(f"[saved] {npz_path} ({npz_path.stat().st_size / 1e6:.1f} MB) + {meta_path}")
 
 
-def main() -> None:
-    fetch_sift1m()
-    fetch_arxiv_50k_docs()
-    fetch_hf_embeddings(
+FETCHERS = {
+    "sift": fetch_sift1m,
+    "arxiv_50k": fetch_arxiv_50k_docs,
+    "arxiv768_1m": lambda: fetch_hf_embeddings(
         repo_id=ARXIV_REPO,
         preferred_emb_cols=["vector", "embedding"],
         expected_dim=768,
         out_path=CACHE_DIR / "arxiv768_1m.npz",
         n_docs=1_000_000,
         n_queries=1_000,
-    )
-    fetch_hf_embeddings(
+    ),
+    "dbpedia1536_500k": lambda: fetch_hf_embeddings(
         repo_id=DBPEDIA_REPO,
         preferred_emb_cols=["text-embedding-3-large-1536-embedding", "embedding"],
         expected_dim=1536,
         out_path=CACHE_DIR / "dbpedia1536_500k.npz",
         n_docs=500_000,
         n_queries=1_000,
-    )
+    ),
+}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", nargs="+", choices=sorted(FETCHERS), help="fetch only these datasets")
+    for name in ap.parse_args().only or FETCHERS:
+        FETCHERS[name]()
 
 
 if __name__ == "__main__":
