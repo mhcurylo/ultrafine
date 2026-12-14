@@ -196,13 +196,8 @@ impl DirLock {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(UltrafineError::Io(e)),
         };
-        match file.try_lock_shared() {
-            Ok(()) => Ok(Some(Self { _file: file })),
-            Err(TryLockError::WouldBlock) => Err(UltrafineError::StoreLocked {
-                path: dir.display().to_string(),
-            }),
-            Err(TryLockError::Error(e)) => Err(UltrafineError::Io(e)),
-        }
+        lock_with_grace(dir, || file.try_lock_shared())?;
+        Ok(Some(Self { _file: file }))
     }
 
     /// Acquire an exclusive non-blocking OS lock on `<dir>/.lock`.
@@ -214,12 +209,38 @@ impl DirLock {
             .write(true)
             .truncate(false)
             .open(&lock_path)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(TryLockError::WouldBlock) => Err(UltrafineError::StoreLocked {
-                path: dir.display().to_string(),
-            }),
-            Err(TryLockError::Error(e)) => Err(UltrafineError::Io(e)),
+        lock_with_grace(dir, || file.try_lock())?;
+        Ok(Self { _file: file })
+    }
+}
+
+/// How long a busy `.lock` is retried before `StoreLocked`.
+///
+/// `flock` belongs to the open file description, and a child forked by any thread of this
+/// process shares every description until its `exec` closes the `O_CLOEXEC` ones. A lock this
+/// process just released can therefore still be held by such a child for that window (up to
+/// ~0.2 ms measured with 8 threads spawning on macOS), so an immediate re-open would fail with
+/// `StoreLocked` although no one else uses the store. A lock held for real (another process,
+/// or a forked child that never execs) still fails, after this grace period.
+const LOCK_GRACE: Duration = Duration::from_millis(50);
+
+fn lock_with_grace(
+    dir: &Path,
+    mut try_lock: impl FnMut() -> std::result::Result<(), TryLockError>,
+) -> Result<()> {
+    let deadline = Instant::now() + LOCK_GRACE;
+    loop {
+        match try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(UltrafineError::Io(e)),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(UltrafineError::StoreLocked {
+                    path: dir.display().to_string(),
+                })
+            }
         }
     }
 }

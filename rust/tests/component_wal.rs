@@ -967,3 +967,44 @@ proptest! {
         prop_assert_eq!(reopened.get("after_crash").unwrap().payload["v"].clone(), json!(777));
     }
 }
+
+/// A child forked by another thread shares the `.lock` description until its `exec`, so a
+/// lock released just before a fork is briefly held by that child. Re-taking it right away
+/// must still succeed (the grace retry); without it this failed ~1 in 130 cycles.
+#[cfg(unix)]
+#[test]
+fn component_wal_relock_survives_concurrent_spawns() {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use ultrafine_vec::wal::DirLock;
+
+    let tmp = TempDir::new().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawners: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let child = Command::new("true")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    child.wait_with_output().unwrap();
+                }
+            })
+        })
+        .collect();
+    let mut failures = 0;
+    for _ in 0..3_000 {
+        drop(DirLock::acquire(tmp.path()).unwrap());
+        failures += usize::from(DirLock::acquire(tmp.path()).is_err());
+    }
+    stop.store(true, Ordering::Relaxed);
+    for h in spawners {
+        h.join().unwrap();
+    }
+    assert_eq!(failures, 0);
+}
