@@ -397,3 +397,11 @@ Closes D-052.
 **Why:** Profile of the Rig-path batch of 8 on 4 M5 threads: the finish is ~12–15% of CPU samples at arXiv 100k and ~4% at 1M, all of it serial. Emulated slots (4 batches × 1 thread) beat one batch on 4 threads by 1.43× at 100k and 1.20× at 1M, and part of that gap is this serial finish. Rig's `dedup_by_doc_id` makes the finish longer (4×k fetch: 3.1 vs 2.4 ms per batch of 8 at 100k).
 **Kill test:** Rig-path sweep (`bench_rig_concurrent --sweep 1,8`), arXiv 100k and 1M, 1/4/8 threads, M5 and the cloud VMs. Keep if a batch of 8 at ≥ 4 threads is ≥ 10% faster at 100k with no regression at 1M or at 1 thread; kill otherwise.
 **Refs:** D-057, D-058; `crates/rig-ultrafine/examples/bench_rig_concurrent.rs`, `cloud_benchmark_tropical_roofline_specification.md`.
+
+## D-063 KILLED: Finish a batch's queries in parallel (2026-12-14)
+Closes D-062.
+**Decision:** The store's per-query finish in `search_batch_padded` stays sequential.
+**Why:** Built and measured, old and new binaries interleaved (Rig path, batch of 8, 4 M5 threads): arXiv 100k 3.25–3.51 vs 3.34–3.50 ms, 1M 25.9–26.3 vs 26.1–26.3 ms, within ±1%. The engine already finishes each query of a batch in parallel (`search_batch_mapped` fans out `finish_search`); the store-level part (hits, dedup, payload reads) is too small to matter. The batch's sub-linear 1 → 4 thread scaling sits in the scan kernel.
+**Rejected:** Keeping it anyway: no measurable gain for more code on the hot path.
+**Revive if:** a profile shows the store-level finish above ~10% of a batch (e.g. large payloads or a much larger dedup fetch).
+**Refs:** `fe3554c` (open-loop harness used next), `crates/rig-ultrafine/examples/bench_rig_concurrent.rs`; D-058 slots stay open, now judged by open-loop p99 (spec Stage 3b).
