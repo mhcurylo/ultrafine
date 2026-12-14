@@ -462,3 +462,17 @@ Amends D-012.
 **Rejected:** a cardinality ceiling or memory budget that skips or evicts the index (the scan returns on every query).
 **Revive if:** a measurement of index bytes for 1M distinct keys shows a large share of the store's RAM, or a user hits that memory.
 **Refs:** `rust/src/meta_index.rs` (`Keyword`, `MetadataIndex::missing_indexes`); D-044.
+
+## D-072 KILLED: Several concurrent batches (static drain slots) (2026-12-14)
+Closes D-058.
+**Decision:** The Rig adapter keeps one drain slot: one batch of up to 8 at a time on the whole store budget (D-057). No static multi-slot policy.
+**Why:** Servers are assumed to run at ≤95% of capacity, with a load balancer scaling out above that, so 100–110% load is a brief transient. Open-loop p99 at 50/80/90% load (Stage 3b, arXiv 1M): arm64 8 cores, adapter 15.8/24.2/34.4 ms vs 2 slots 24.2/33.0/47.1; x86 4 cores, 38.6/41.7/44.4 vs 69/83/86. Slots are 1.4–3× worse on 1M and up to 3× on 100k. They add only ~10% capacity (arm 1M 355 → 390 QPS, x86 1M 327 → 362), visible only at sustained overload. One batch of 8 also scaled to the whole budget on both VMs (arm 1/2/4/8T 128.9/68.1/38.3/22.5 ms; x86 1/2/4T 76.8/41.5/24.2 ms).
+**Caveat:** c4a-standard-8 and c4d-standard-8 (4 cores) only, because of the 12-vCPU quota; most 3b rows had sender p99 lag up to 3.7 ms, which is small against these gaps.
+**Revive if:** a target has a sustained load near capacity that cannot scale out, or a ≥16-core machine where one batch of 8 stops scaling before the full budget.
+**Refs:** `bench/cloud/run_small.sh`, `crates/rig-ultrafine/examples/bench_rig_concurrent.rs` (`--slots`); results in `bench/cache/cloud/{arm-8,x86-4}/` (gitignored); D-057.
+
+## D-073 TABLED: Load-adaptive slots (`auto`) as a burst absorber (2026-12-14)
+**Decision:** Not adding them to the adapter. `auto` opens a second drain slot only when full waves queue up, and closes it when fewer than 8 queries are waiting.
+**Why tabled:** At ≤90% load it opens no slots and matches the adapter (arm 1M p99 15.1/25.4/35.8 ms vs 15.8/24.2/34.4). Its only gain is draining a backlog ~10% faster during a burst past capacity (arm 1M at 110%: p99 186 vs 529 ms). Under the ≤95% operating assumption that is a transient, and on arXiv 1M at 100–110% it is 2–3× worse than 2 static slots, which misses D-058's 1.5× bar.
+**Revive if:** users report p99 spikes during load bursts, or a clean 3b rerun (sender on a spare CPU) shows `auto` within 1.5× of the best static slot count at 100–110%.
+**Refs:** `bench_rig_concurrent.rs` (`AutoServer`, `--auto-slots`); D-072.
