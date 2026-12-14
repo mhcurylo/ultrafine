@@ -42,6 +42,9 @@ if [[ $(uname -m) == x86_64 ]]; then
     echo madvise | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
 fi
 
+stage "profile: batch of 8 at 1 and $MAX threads"
+run bench/cloud/profile_batch.sh "$OUT" "$MAX"
+
 pin() { run $PY bench/run_pinned.py --cores "$MAX" -- $BIN --cores "$MAX" --sender-cpu "$SENDER" "$@"; }
 stage "hold: arXiv 100k around the lone-scan knee"
 for pass in a b; do
