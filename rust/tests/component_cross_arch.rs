@@ -4,6 +4,10 @@
 //! pruned, boundary-empty flag, tau, sigma). The input is exact dyadic floats from integer PRNG bits
 //! (no libm), so ingest is identical everywhere; the 16a golden `state_hash` pins that part.
 //! Changing a golden value means search semantics changed: update deliberately.
+//!
+//! MMR re-ranks its candidate pool in f64 (D-022's one float exception). Rust never contracts
+//! float expressions into FMA and `sqrt` / `/` are correctly rounded, so it should be bit-identical
+//! too; `golden_mmr_transcript` checks that rather than assuming it.
 
 use serde_json::json;
 use ultrafine_vec::{
@@ -171,4 +175,64 @@ const GOLDEN: [&str; 3] = [
     "0dac6864c0c44b71685987f64975253319413cd5135cbf3f08e4a7dfdced2fcd",
     "13b5af8b3f9062f34684458974ff9d5f0b408cb69d7608e5627784fccc09289e",
     "6a1ab25589a20215bef064ce25fdb063fadc711e28ed76853845f23d7daab954",
+];
+
+/// MMR transcript for one metric: filtered and unfiltered, several `lambda_mult` values
+/// (including the pure-relevance and pure-diversity ends) and `fetch_k` pool sizes.
+fn mmr_transcript(metric: Metric) -> String {
+    let s = store(metric);
+    let qs = queries();
+    let mut out = String::new();
+    for filter in [
+        None,
+        Some(FilterExpr::Eq {
+            key: "g".into(),
+            value: json!(3),
+        }),
+    ] {
+        for (k, fetch_k) in [(5usize, 20usize), (10, 50), (20, 200)] {
+            for lambda in [0.0f32, 0.3, 0.5, 0.9, 1.0] {
+                let opts = |parallel| SearchOptions {
+                    k,
+                    filter: filter.clone(),
+                    threads: threads(parallel),
+                    ..SearchOptions::default()
+                };
+                out += &format!("== {filter:?} k={k} fetch_k={fetch_k} lambda={lambda}\n");
+                for q in &qs {
+                    let a = line(&s.search_mmr(q, fetch_k, lambda, &opts(false)).unwrap());
+                    let b = line(&s.search_mmr(q, fetch_k, lambda, &opts(true)).unwrap());
+                    assert_eq!(a, b, "{metric:?}: parallel MMR differs from serial");
+                    out += &a;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn golden_mmr_transcript() {
+    let got: Vec<String> = [Metric::Cosine, Metric::Dot, Metric::L2]
+        .into_iter()
+        .map(|m| {
+            blake3::hash(mmr_transcript(m).as_bytes())
+                .to_hex()
+                .to_string()
+        })
+        .collect();
+    if got != GOLDEN_MMR {
+        for m in [Metric::Cosine, Metric::Dot, Metric::L2] {
+            eprintln!("---- {m:?}\n{}", mmr_transcript(m));
+        }
+    }
+    assert_eq!(got, GOLDEN_MMR, "golden MMR transcript changed: {got:#?}");
+}
+
+/// The three are equal: MMR ranks its candidate pool by cosine on the unit codes (`Identity`)
+/// whatever the store's metric, so Dot and L2 stores give the cosine transcript.
+const GOLDEN_MMR: [&str; 3] = [
+    "4db6b1ccb8ef5ac19f6673d3aadbe245bd956d2ea9b934f33f4423c56ca60cef",
+    "4db6b1ccb8ef5ac19f6673d3aadbe245bd956d2ea9b934f33f4423c56ca60cef",
+    "4db6b1ccb8ef5ac19f6673d3aadbe245bd956d2ea9b934f33f4423c56ca60cef",
 ];
