@@ -102,11 +102,11 @@ ultrafine's ExSet is 98–100% here, against FP32.
 
 `v2_standalone_systems.json`, `v2_integration_*.json` (`cold_start`)
 
-All opens below are single fresh-process opens with a warm page cache, one timing each.
+All opens below are fresh-process opens with a warm page cache. The standalone rows are the median of 3 opens; the integration rows are one timing each and predate the binary state file (D-052).
 
-- **100k × 384:** the ultrafine index loads in 5.7 ms and the store in 24 ms, and both answer the first query in 0.8 ms. FAISS loads in 16–25 ms and answers its first query in 3.0–3.6 ms. LanceDB and Chroma load in 8–23 ms, but their first query takes 36–58 ms.
-- **100k × 1536:** the ultrafine index loads in 20 ms and the store in 49 ms, with a first query of 2.4–2.6 ms. FAISS loads in 61 ms with a first query of 8.8 ms. LanceDB and Chroma take 141–150 ms for their first query.
-- **SIFT-1M:** the ultrafine store is slower to open than FAISS: 292 ms against 51–73 ms. On open the store parses a JSON state file with per-slot ids, payload spans and norms for all 1M slots and rebuilds its id maps. A FAISS index has no ids or payloads to load. Its first query takes 4.2 ms against FAISS's 14–18 ms.
+- **100k × 384:** the ultrafine index loads in 5.1 ms and the store in 10 ms, and both answer the first query in 0.7 ms. FAISS loads in 14 ms and answers its first query in 3.0 ms. LanceDB and Chroma load in 1–21 ms, but their first query takes 22–54 ms.
+- **100k × 1536:** the ultrafine index loads in 21 ms and the store in 26 ms, with a first query of 2.4 ms. FAISS loads in 64–75 ms with a first query of 8.4–8.8 ms. LanceDB and Chroma take 108–140 ms for their first query.
+- **SIFT-1M:** the ultrafine store opens in 87 ms against FAISS's 51–52 ms. The difference is ids: on open the store decodes 1M string ids from its binary state file and builds its id maps, and a FAISS index has no ids or payloads to load. (With the earlier JSON state file the open took 292 ms.) Its first query takes 2.5 ms against FAISS's 14 ms.
 - **LangChain (10k / 50k):** ultrafine mmap opens in 4.3 / 21.5 ms. FAISS takes 155 / 369 ms, and Qdrant local mode 369 / 3,823 ms.
 - **LlamaIndex (10k / 50k):** ultrafine opens in 4.6 / 19 ms. FAISS takes 1.4 / 4.7 s, SimpleVectorStore 23 / 68 s, and Chroma 29 / 22 ms (but its first query takes 17 / 51 ms).
 - **Rig (50k):** ultrafine mmap opens in 22 ms with a first query of 0.48 ms. The in-memory store's JSON reload takes 623 ms with a first query of 15.7 ms.

@@ -678,10 +678,16 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False) -> list[dict[str, Any]]:
                 "--worker-n-queries", "1000",
                 "--cores", str(CORES),
             ]
-            if cold:
-                subprocess.run(["sudo", "purge"], check=True)
-            out = subprocess.check_output(cmd, text=True).strip().splitlines()[-1]
-            res = json.loads(out)
+            # Median of 3 fresh-process opens by load time: one open right after the build
+            # catches write-back of the files just written.
+            runs = []
+            for _ in range(3):
+                if cold:
+                    subprocess.run(["sudo", "purge"], check=True)
+                out = subprocess.check_output(cmd, text=True).strip().splitlines()[-1]
+                runs.append(json.loads(out))
+            runs.sort(key=lambda r: r["load_ms"])
+            res = runs[1]
             res["page_cache"] = cache
             res["corpus"] = label
             res["n_docs"] = n_d
@@ -1016,6 +1022,11 @@ def main() -> None:
         help="Run only §2.2 filter selectivity cliff (v0.3.0 payload-indexed) and refresh JSON caches.",
     )
     parser.add_argument("--cold", action="store_true", help="sudo purge before each §2.3 worker (macOS)")
+    parser.add_argument(
+        "--only-cold-start",
+        action="store_true",
+        help="Run only §2.3 cold start and update cold_start_mmap in the JSON cache.",
+    )
     args = parser.parse_args()
 
     if args.cold_worker is not None:
@@ -1026,6 +1037,16 @@ def main() -> None:
         return
 
     out_path = CACHE_DIR / "v2_standalone_systems.json"
+    if args.only_cold_start:
+        with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
+            cold_rows = bench_cold_start(Path(td), cold=args.cold)
+        with out_path.open() as f:
+            existing = json.load(f)
+        existing["cold_start_mmap"] = cold_rows
+        with out_path.open("w") as f:
+            json.dump(existing, f, indent=2)
+        print(f"[updated] {out_path}")
+        return
     ax100 = np.load(CACHE_DIR / "arxiv768_100k.npz", allow_pickle=False)
     D_ax = np.ascontiguousarray(ax100["D_fp32"], dtype=np.float32)
     Q_ax = np.ascontiguousarray(ax100["Q_fp32"], dtype=np.float32)

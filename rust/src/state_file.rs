@@ -1,7 +1,7 @@
 //! `store_state.bin`: a generation's per-slot state as flat little-endian columns.
 //!
 //! ```text
-//! "UFS1" | version u32
+//! "UFT1" | version u32
 //! name: str | metric u8 | dim u64 (u64::MAX = none) | n_slots u64 | sparse_nnz u64
 //! indexed_fields: u32 count, then (str, kind u8) each
 //! slot_to_id, slot_to_doc_id: n × u32 byte length (u32::MAX = none), then the bytes
@@ -26,7 +26,7 @@ use crate::store::Metric;
 
 /// File name inside a generation directory.
 pub const STATE_FILE: &str = "store_state.bin";
-const MAGIC: &[u8; 4] = b"UFS1";
+const MAGIC: &[u8; 4] = b"UFT1";
 const VERSION: u32 = 1;
 const NONE_STR: u32 = u32::MAX;
 const NONE_U64: u64 = u64::MAX;
