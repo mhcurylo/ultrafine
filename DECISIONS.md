@@ -363,3 +363,24 @@ Closes D-050, whose kill test this replaces.
 **Kill test:** in the Linux x86 and arm64 bench runs, measure a batch of 8's scan time over 1..N threads. Kill if it scales to the full budget on every target (one slot is then optimal, as on M5).
 **Why:** Servers with many memory channels may plateau one batch at 4-8 threads; side-by-side batches could then multiply throughput.
 **Refs:** D-057; `bench/cloud`.
+
+## D-059 KILLED: Search receipts as built (2026-12-14)
+Closes D-053.
+**Decision:** No per-query receipts of the form `{seq, now_ms, state_hash, query_hash, options, hits, certificate, digest}`. The implementation (`48998ef`) is reverted (`d12d095`).
+**Why:** Checking a receipt means re-running the search on the whole store at that `seq`. A checkpoint discards that history, so old receipts can't be checked unless the operator keeps a copy of the directory, and then a log line `(query, hit ids, seq)` gives the same evidence. The digest is unsigned, so anyone can forge a valid-looking receipt. TTL puts the wall clock into the hash. The first receipt after a write costs a full `state_hash` (140 ms at arXiv 100k).
+**Rejected:** Merkle tree over records: it proves the hits exist, not that they are the top-k (that still needs every other score). Zero-knowledge proof of the scan: orders of magnitude too expensive.
+**Revive if:** see D-060, the append-only design that answers these objections.
+**Refs:** `48998ef` (implementation), `d12d095` (revert).
+
+## D-060 TABLED: Append-only, hash-chained audit mode (2026-12-14)
+**Decision:** If built, auditability is a store mode, not a per-query artifact:
+- *Data chain:* `h_n = BLAKE3(h_{n-1} ‖ op_n)` over WAL ops; the store's identity is `(seq, h_seq)`, with no full rehash.
+- *Append-only:* checkpoints keep old segments, so any `seq` replays. Expiry is a logged op, so visibility depends on `seq`, never on the wall clock. Deletes are soft (hidden from search, kept for replay).
+- *Query log:* a separate chain of `(query hash, options, seq, h_seq, hit ids, score bits)`, appended in batches off the read path. Queries never enter the data hash, so reads don't write.
+- *Engine version:* each open records "opened by engine vX" in both chains. The WAL holds floats and quantization happens on apply, so replay uses that segment's build or refuses; never silently re-quantize.
+- *Signed heads:* the store periodically signs both heads with Ed25519 (key from the environment) and publishes `(seq, h_seq, signature)` somewhere the operator can't rewrite. Queries are covered by the next signed head.
+- *Verify:* check the signature, replay to `seq` with the named engine, re-run the query. Needs the data, which fits an audit where the auditor gets access.
+**Why tabled:** No user with an audit requirement yet. Erasure is not a blocker: audit records fall under GDPR Art. 17(3)(b), and soft delete is enough. Storage growth is a cost the operator chooses. Engine pinning needs releases first.
+**Rejected:** Hashing queries into the data chain: every read becomes a durable write. A secret salt (keyed BLAKE3, a MAC): the operator holds the key, and every verifier given the key can forge, while a signature is checked with a public key.
+**Revive if:** a user with a compliance or audit requirement asks for provable retrieval, and releases exist so an engine version can be pinned.
+**Refs:** `rust/src/state_hash.rs`, `rust/src/wal.rs`, `VerifiedStore::open_readonly_at`.
