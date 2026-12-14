@@ -384,3 +384,10 @@ Closes D-053.
 **Rejected:** Hashing queries into the data chain: every read becomes a durable write. A secret salt (keyed BLAKE3, a MAC): the operator holds the key, and every verifier given the key can forge, while a signature is checked with a public key.
 **Revive if:** a user with a compliance or audit requirement asks for provable retrieval, and releases exist so an engine version can be pinned.
 **Refs:** `rust/src/state_hash.rs`, `rust/src/wal.rs`, `VerifiedStore::open_readonly_at`.
+
+## D-061 IMPLEMENTED: Binary store state and a lazy id index of slot numbers (2026-12-14)
+Closes D-052.
+**Decision:** `store_state.json` is replaced by `store_state.bin`: flat little-endian columns with a CRC32 trailer, a hand-written codec (`state_file`), no serde. The id maps become one `IdIndex`: hashbrown tables of `u32` slots keyed through `slot_to_id` / `slot_to_doc_id`, SipHash (`std::hash::RandomState`), built on the first id lookup, write or id-scoped search. Plain and payload-filtered searches never build it.
+**Why:** Profiled at SIFT-1M: 115 of 189 ms was JSON parsing and 58 ms rebuilding the maps from cloned `String`s. The fresh-process open went from 292 ms to 51 ms (FAISS 53 ms), with 71 MB less memory at 1M ids. The first id use builds the index (14 ms at 1M).
+**Rejected:** A codec library (bincode, postcard): decoding is 14 ms, almost all of it allocating the ids, which any decoder does. Zero-copy formats (rkyv, Arrow IPC): pay off only if ids are never materialised. gzip on the strings: reading the file is 1.8 ms, and decompression would add about 20 ms. foldhash: twice as fast to build (7.8 ms), but ids are often user-controlled, and SipHash keeps the HashDoS resistance the old maps had. An eager index: 14 ms more on every open, for a single always-valid invariant that `LazyIds` already keeps in one place.
+**Refs:** `3513ee9`, `9902b25`, `3ce93a7`; `rust/src/state_file.rs`, `rust/src/store/ids.rs`.

@@ -102,13 +102,13 @@ ultrafine's ExSet is 98–100% here, against FP32.
 
 `v2_standalone_systems.json`, `v2_integration_*.json` (`cold_start`)
 
-All opens below are fresh-process opens with a warm page cache. The standalone rows are the median of 3 opens; the integration rows are one timing each and predate the binary state file (D-052).
+All opens below are fresh-process opens with a warm page cache. The standalone rows are the median of 3 opens; the integration rows are one timing each; LangChain and LlamaIndex are measured after the binary state file (D-052), Rig before it.
 
 - **100k × 384:** the ultrafine index loads in 5.3 ms and the store in 8.2 ms, and both answer the first query in 0.7–0.8 ms. FAISS loads in 16 ms and answers its first query in 3.0 ms. LanceDB and Chroma load in 1–21 ms, but their first query takes 22–54 ms.
 - **100k × 1536:** the ultrafine index loads in 20 ms and the store in 29 ms, with a first query of 2.2–2.4 ms. FAISS loads in 71–72 ms with a first query of 8.8–9.1 ms. LanceDB and Chroma take 108–140 ms for their first query.
 - **SIFT-1M:** the ultrafine store opens in 51 ms against FAISS's 53 ms, using 348 MB against 512 MB, and answers its first query in 2.7 ms against FAISS's 14 ms. (With the earlier JSON state file and eagerly built id maps the open took 292 ms.) The id index is built on the first id lookup, write or id-scoped search instead (14 ms at 1M ids); searches, including payload-filtered ones, never build it.
-- **LangChain (10k / 50k):** ultrafine mmap opens in 4.3 / 21.5 ms. FAISS takes 155 / 369 ms, and Qdrant local mode 369 / 3,823 ms.
-- **LlamaIndex (10k / 50k):** ultrafine opens in 4.6 / 19 ms. FAISS takes 1.4 / 4.7 s, SimpleVectorStore 23 / 68 s, and Chroma 29 / 22 ms (but its first query takes 17 / 51 ms).
+- **LangChain (10k / 50k):** ultrafine mmap opens in 2.4 / 17 ms. FAISS takes 149 / 470 ms, and Qdrant local mode 362 / 2,004 ms.
+- **LlamaIndex (10k / 50k):** ultrafine opens in 1.9 / 12 ms. FAISS takes 0.9 / 5.0 s, SimpleVectorStore 13 / 68 s, and Chroma 19 / 22 ms (but its first query takes 11 / 52 ms).
 - **Rig (50k):** ultrafine mmap opens in 22 ms with a first query of 0.48 ms. The in-memory store's JSON reload takes 623 ms with a first query of 15.7 ms.
 
 ## 6. What do writes and deletes cost?

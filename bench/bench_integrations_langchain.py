@@ -148,6 +148,7 @@ def bench_scale(
     tmp_dir: Path,
     meta_path: Path,
     npz_path: Path,
+    cold_only: bool = False,
 ) -> dict[str, Any]:
     print(f"\n==================== LangChain Scale N={n_docs:,} x 768d ====================")
     docs = docs_all[:n_docs]
@@ -198,6 +199,8 @@ def bench_scale(
         print(f"  {engine:24s} | {scenario:18s} | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms{acc_str}")
 
     def run_store(name: str, vs: Any, filt_1: Any, filt_20: Any, persist_dir: Path | None = None) -> None:
+        if cold_only:
+            return
         # 1% & 20% filtered retriever
         for sc_lbl, flt, gt in [("filter_1pct", filt_1, gt_1pct), ("filter_20pct", filt_20, gt_20pct)]:
             ret = vs.as_retriever(search_kwargs={"k": k, "filter": flt})
@@ -334,6 +337,11 @@ def main() -> None:
     parser.add_argument("--worker-query", type=str, default=None)
     parser.add_argument("--meta-path", type=str, default=None)
     parser.add_argument("--npz-path", type=str, default=None)
+    parser.add_argument(
+        "--only-cold-start",
+        action="store_true",
+        help="Build the stores, run only the cold-start workers and update cold_start in the JSON cache.",
+    )
     args = parser.parse_args()
 
     if args.cold_worker is not None:
@@ -381,6 +389,20 @@ def main() -> None:
     q_map = {qt: Q_all[i].tolist() for i, qt in enumerate(query_texts)}
     emb = PrecomputedEmbeddings(doc_map, q_map)
 
+    out_path = CACHE_DIR / "v2_integration_langchain.json"
+    if args.only_cold_start:
+        existing = json.loads(out_path.read_text())
+        with tempfile.TemporaryDirectory(prefix="uf_lc_") as td:
+            for scale in existing["scales"]:
+                fresh = bench_scale(
+                    scale["n_docs"], docs_all, D_all, Q_all, query_texts, emb, Path(td), meta_path, npz_path,
+                    cold_only=True,
+                )
+                scale["cold_start"] = fresh["cold_start"]
+        out_path.write_text(json.dumps(existing, indent=2))
+        print(f"[updated] {out_path}")
+        return
+
     print("=== LangChain Contract Scorecard ===")
     scorecard = run_contract_scorecard()
     print(f"  {scorecard['summary_line']} ({scorecard['duration_s']:.2f}s)")
@@ -391,7 +413,6 @@ def main() -> None:
         for n_docs in (10_000, 50_000):
             scales.append(bench_scale(n_docs, docs_all, D_all, Q_all, query_texts, emb, tmp_dir, meta_path, npz_path))
 
-    out_path = CACHE_DIR / "v2_integration_langchain.json"
     with out_path.open("w") as f:
         json.dump({"contract_scorecard": scorecard, "scales": scales}, f, indent=2)
     print(f"\n[saved] {out_path}")

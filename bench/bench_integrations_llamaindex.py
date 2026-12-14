@@ -568,6 +568,11 @@ def main() -> None:
     parser.add_argument("--cold-worker", type=str, default=None)
     parser.add_argument("--worker-path", type=str, default=None)
     parser.add_argument("--worker-q-json", type=str, default=None)
+    parser.add_argument(
+        "--only-cold-start",
+        action="store_true",
+        help="Run only the cold-start scales and update cold_start in the JSON cache.",
+    )
     args = parser.parse_args()
 
     if args.cold_worker is not None:
@@ -597,6 +602,15 @@ def main() -> None:
         for i, m in enumerate(meta["docs"])
     ]
 
+    out_path = CACHE_DIR / "v2_integration_llamaindex.json"
+    if args.only_cold_start:
+        existing = json.loads(out_path.read_text())
+        with tempfile.TemporaryDirectory(prefix="uf_li_") as td:
+            existing["cold_start"] = bench_cold_start_scales(nodes_all, Q_all, Path(td))
+        out_path.write_text(json.dumps(existing, indent=2))
+        print(f"[updated] {out_path}")
+        return
+
     with tempfile.TemporaryDirectory(prefix="uf_li_") as td:
         tmp_dir = Path(td)
         beir_rows = bench_beir(tmp_dir)
@@ -604,7 +618,6 @@ def main() -> None:
         filter_rows = bench_14op_filter_matrix(nodes_all[:10_000], Q_all)
         cascade_res = bench_ref_doc_cascade_and_mmr(D_all[:10_000], Q_all, tmp_dir)
 
-    out_path = CACHE_DIR / "v2_integration_llamaindex.json"
     with out_path.open("w") as f:
         json.dump(
             {
