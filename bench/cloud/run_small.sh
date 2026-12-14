@@ -22,7 +22,7 @@ run() { "$@" || echo "!! FAILED ($?): $*"; }
 
 if [[ -z "${SKIP_SETUP:-}" ]]; then
     stage setup
-    sudo apt-get update -q && sudo apt-get install -y -q build-essential git sysbench numactl pkg-config
+    sudo apt-get update -q && sudo apt-get install -y -q build-essential git sysbench numactl pkg-config python3.12-dev
     curl -LsSf https://astral.sh/uv/0.13.13/install.sh | sh
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
     export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
