@@ -357,7 +357,7 @@ fn invalid_exact_codes_in_wal_are_corruption() {
     w.append(&WalOp::Upsert {
         id: "bad".into(),
         doc_id: None,
-        vec: WalVector::ExactI16 {
+        vec: WalVector {
             codes: vec![i16::MIN, 0, 0, 0],
             norm_q20: 1 << 20,
         },
@@ -398,7 +398,7 @@ fn out_of_range_exact_norm_in_wal_is_corruption() {
     w.append(&WalOp::Upsert {
         id: "bad".into(),
         doc_id: None,
-        vec: WalVector::ExactI16 {
+        vec: WalVector {
             codes: vec![32767, 0, 0, 0],
             norm_q20: 1 << 40,
         },

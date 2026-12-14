@@ -696,15 +696,21 @@ fn component_wal_append_batch_parity_and_empty_noop() {
         WalOp::Upsert {
             id: "a".into(),
             doc_id: Some("doc_a".into()),
-            vec: WalVector::F32(vec![1.0, 2.0, -3.5, 4.25]),
+            vec: WalVector {
+                codes: vec![7000, 14000, -24500, 29750],
+                norm_q20: 6 << 20,
+            },
             payload_json: br#"{"k":1}"#.to_vec(),
             sparse: Some(SparseVector::new(vec![9, 2, 70000], vec![5, 1, 65535]).unwrap()),
         },
         WalOp::Upsert {
             id: "b".into(),
             doc_id: None,
-            vec: WalVector::F64(vec![0.5, -1.5, 2.5, 3.5]),
-            payload_json: br#"{"k":2,"tag":"f64"}"#.to_vec(),
+            vec: WalVector {
+                codes: vec![-32767, 0, 1, 2],
+                norm_q20: 1,
+            },
+            payload_json: br#"{"k":2,"tag":"i16"}"#.to_vec(),
             sparse: None,
         },
         WalOp::UpdatePayload {

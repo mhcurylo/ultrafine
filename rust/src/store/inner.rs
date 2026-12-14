@@ -454,17 +454,11 @@ impl StoreInner {
                     }
                 }
                 let padded_dim = padded_dim_for(raw_dim)?;
-                let (padded_i16, norm) = match &vec {
-                    WalVector::F32(v) => prepare_unit_f32_padded(v, padded_dim)?,
-                    WalVector::F64(v) => prepare_unit_f64_padded(v, padded_dim)?,
-                    WalVector::ExactI16 { codes, norm_q20 } => {
-                        validate_exact_vector(codes, *norm_q20)
-                            .map_err(|e| UltrafineError::CorruptWal(e.to_string()))?;
-                        let mut padded = vec![0i16; padded_dim];
-                        padded[..codes.len()].copy_from_slice(codes);
-                        (padded, *norm_q20)
-                    }
-                };
+                validate_exact_vector(&vec.codes, vec.norm_q20)
+                    .map_err(|e| UltrafineError::CorruptWal(e.to_string()))?;
+                let mut padded_i16 = vec![0i16; padded_dim];
+                padded_i16[..raw_dim].copy_from_slice(&vec.codes);
+                let norm = vec.norm_q20;
                 self.ensure_dim_and_index(raw_dim)?;
                 self.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
             }

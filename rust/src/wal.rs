@@ -30,10 +30,6 @@ const OP_CLEAR: u8 = 4;
 /// keeps whole calls only, so a crash never recovers a torn multi-record call.
 const CALL_END: u8 = 0x80;
 
-const VEC_F32: u8 = 0;
-const VEC_F64: u8 = 1;
-const VEC_I16: u8 = 2;
-
 static MANIFEST_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Durability policy controlling `sync_data()` frequency on WAL appends.
@@ -232,28 +228,21 @@ impl DirLock {
 // shares, so an explicit unlock in a child dropping an inherited handle would release the
 // parent's lock. Closing the fd releases it once every process holding it has closed it.
 
-/// Vector precision variant stored inside a `WalOp::Upsert` frame.
+/// The vector inside a `WalOp::Upsert` frame: the quantized unit codes (`i16` in
+/// `[-S_REF, S_REF]`, unpadded) and the Q20.20 `L2` norm, exactly as stored. Floats are
+/// quantized before they are logged, so replay is integer-only and never depends on the
+/// float-to-integer rule of the build that replays it.
 #[derive(Debug, Clone, PartialEq)]
-pub enum WalVector {
-    F32(Vec<f32>),
-    F64(Vec<f64>),
-    /// Already-quantized unit codes (`i16` in `[-S_REF, S_REF]`, unpadded) plus the original
-    /// `L2` norm — the lossless form written by `upsert_exact` (import of an exact export).
-    ExactI16 {
-        codes: Vec<i16>,
-        norm_q20: u64,
-    },
+pub struct WalVector {
+    pub codes: Vec<i16>,
+    pub norm_q20: u64,
 }
 
 impl WalVector {
     /// Unpadded vector dimension.
     #[must_use]
     pub fn dim(&self) -> usize {
-        match self {
-            WalVector::F32(v) => v.len(),
-            WalVector::F64(v) => v.len(),
-            WalVector::ExactI16 { codes, .. } => codes.len(),
-        }
+        self.codes.len()
     }
 }
 
@@ -330,21 +319,9 @@ fn estimate_frame_len(op: &WalOp) -> usize {
         } => {
             let sparse_len = sparse.as_ref().map_or(0, |v| 4 + v.nnz() * 6);
             let doc_id_len = doc_id.as_ref().map_or(0, |d| 4 + d.len());
-            let vec_bytes = match vec {
-                WalVector::F32(v) => v.len() * 4,
-                WalVector::F64(v) => v.len() * 8,
-                WalVector::ExactI16 { codes, .. } => 8 + codes.len() * 2,
-            };
-            BASE + 4
-                + id.len()
-                + 1
-                + doc_id_len
-                + 1
-                + 4
-                + vec_bytes
-                + 4
-                + payload_json.len()
-                + sparse_len
+            // u32 dim + u64 norm_q20 + i16 codes
+            let vec_bytes = 4 + 8 + vec.codes.len() * 2;
+            BASE + 4 + id.len() + 1 + doc_id_len + vec_bytes + 4 + payload_json.len() + sparse_len
         }
         WalOp::Delete { id } => BASE + 4 + id.len(),
         WalOp::UpdatePayload { id, payload_json } => BASE + 4 + id.len() + 4 + payload_json.len(),
@@ -384,32 +361,11 @@ fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp, call_end: bool) {
                 }
                 None => dst.push(0),
             }
-            match vec {
-                WalVector::F32(v) => {
-                    dst.push(VEC_F32);
-                    let dim = v.len() as u32;
-                    dst.extend_from_slice(&dim.to_le_bytes());
-                    for &x in v {
-                        dst.extend_from_slice(&x.to_le_bytes());
-                    }
-                }
-                WalVector::F64(v) => {
-                    dst.push(VEC_F64);
-                    let dim = v.len() as u32;
-                    dst.extend_from_slice(&dim.to_le_bytes());
-                    for &x in v {
-                        dst.extend_from_slice(&x.to_le_bytes());
-                    }
-                }
-                WalVector::ExactI16 { codes, norm_q20 } => {
-                    dst.push(VEC_I16);
-                    let dim = codes.len() as u32;
-                    dst.extend_from_slice(&dim.to_le_bytes());
-                    dst.extend_from_slice(&norm_q20.to_le_bytes());
-                    for &x in codes {
-                        dst.extend_from_slice(&x.to_le_bytes());
-                    }
-                }
+            let dim = vec.codes.len() as u32;
+            dst.extend_from_slice(&dim.to_le_bytes());
+            dst.extend_from_slice(&vec.norm_q20.to_le_bytes());
+            for &x in &vec.codes {
+                dst.extend_from_slice(&x.to_le_bytes());
             }
             push_len_bytes(dst, payload_json);
             if let Some(v) = sparse {
@@ -496,46 +452,16 @@ fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
                     )));
                 }
             };
-            let vec_kind = c.read_u8()?;
             let dim = c.read_u32()? as usize;
-            let vec = match vec_kind {
-                VEC_F32 => {
-                    let raw = c.read_exact(dim.saturating_mul(4))?;
-                    let vals = raw
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|b| f32::from_le_bytes(*b))
-                        .collect();
-                    WalVector::F32(vals)
-                }
-                VEC_F64 => {
-                    let raw = c.read_exact(dim.saturating_mul(8))?;
-                    let vals = raw
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|b| f64::from_le_bytes(*b))
-                        .collect();
-                    WalVector::F64(vals)
-                }
-                VEC_I16 => {
-                    let norm_q20 = u64::from_le_bytes(c.read_exact(8)?.try_into().unwrap());
-                    let raw = c.read_exact(dim.saturating_mul(2))?;
-                    let codes = raw
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|b| i16::from_le_bytes(*b))
-                        .collect();
-                    WalVector::ExactI16 { codes, norm_q20 }
-                }
-                other => {
-                    return Err(UltrafineError::CorruptWal(format!(
-                        "unknown WAL vector kind {other}"
-                    )));
-                }
-            };
+            let norm_q20 = u64::from_le_bytes(c.read_exact(8)?.try_into().unwrap());
+            let raw = c.read_exact(dim.saturating_mul(2))?;
+            let codes = raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b))
+                .collect();
+            let vec = WalVector { codes, norm_q20 };
             let payload_json = c.read_len_bytes()?.to_vec();
             let sparse = if c.pos < payload.len() {
                 let nnz = c.read_u32()? as usize;

@@ -873,7 +873,10 @@ impl VerifiedStore {
                     wal_ops.push(WalOp::Upsert {
                         id: id.clone(),
                         doc_id: rec.doc_id.clone(),
-                        vec: WalVector::F32(rec.vector),
+                        vec: WalVector {
+                            codes: padded_i16[..first_dim].to_vec(),
+                            norm_q20: norm,
+                        },
                         payload_json: encode_payload_json(&rec.payload),
                         sparse: sparse.clone(),
                     });
@@ -925,7 +928,7 @@ impl VerifiedStore {
                     .map(|rec| WalOp::Upsert {
                         id: rec.id.clone(),
                         doc_id: rec.doc_id.clone(),
-                        vec: WalVector::ExactI16 {
+                        vec: WalVector {
                             codes: rec.vector.codes.clone(),
                             norm_q20: rec.vector.norm_q20,
                         },
@@ -989,7 +992,10 @@ impl VerifiedStore {
                     wal_ops.push(WalOp::Upsert {
                         id: id.clone(),
                         doc_id: rec.doc_id.clone(),
-                        vec: WalVector::F64(rec.vector),
+                        vec: WalVector {
+                            codes: padded_i16[..first_dim].to_vec(),
+                            norm_q20: norm,
+                        },
                         payload_json: encode_payload_json(&rec.payload),
                         sparse: sparse.clone(),
                     });
@@ -1012,9 +1018,7 @@ impl VerifiedStore {
     /// Strict update-only (`f32`): returns `Ok(false)` if `id` does not exist or was deleted.
     /// Never creates or resurrects a record.
     pub fn update(&self, id: &str, vector: Option<&[f32]>, payload: Option<Value>) -> Result<bool> {
-        self.update_with(id, vector, payload, prepare_unit_f32_padded, |v| {
-            WalVector::F32(v.to_vec())
-        })
+        self.update_with(id, vector, payload, prepare_unit_f32_padded)
     }
 
     /// [`Self::update`] with an `f64` vector (same codes as `f32` for the same values).
@@ -1024,9 +1028,7 @@ impl VerifiedStore {
         vector: Option<&[f64]>,
         payload: Option<Value>,
     ) -> Result<bool> {
-        self.update_with(id, vector, payload, prepare_unit_f64_padded, |v| {
-            WalVector::F64(v.to_vec())
-        })
+        self.update_with(id, vector, payload, prepare_unit_f64_padded)
     }
 
     fn update_with<T>(
@@ -1035,7 +1037,6 @@ impl VerifiedStore {
         vector: Option<&[T]>,
         payload: Option<Value>,
         prepare: fn(&[T], usize) -> Result<PaddedQuery>,
-        wal: fn(&[T]) -> WalVector,
     ) -> Result<bool> {
         self.mutate(|guard| {
             guard.ensure_writable()?;
@@ -1067,7 +1068,10 @@ impl VerifiedStore {
                     wal_ops.push(WalOp::Upsert {
                         id: id.to_string(),
                         doc_id: doc_id.clone(),
-                        vec: wal(vec),
+                        vec: WalVector {
+                            codes: padded_i16[..dim].to_vec(),
+                            norm_q20: norm,
+                        },
                         payload_json: encode_payload_json(&new_payload),
                         sparse: sparse.clone(),
                     });

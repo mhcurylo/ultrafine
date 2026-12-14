@@ -327,7 +327,14 @@ mod wal_durability {
         WalOp::Upsert {
             id: id.to_string(),
             doc_id: None,
-            vec: WalVector::F32(vec.to_vec()),
+            vec: WalVector {
+                codes: {
+                    let mut codes = vec![0i16; vec.len()];
+                    ultrafine_vec::quantize_f32_to_i16(vec, &mut codes).unwrap();
+                    codes
+                },
+                norm_q20: 1 << 20,
+            },
             payload_json: br#"{"category":"cat_0","year":2024}"#.to_vec(),
             sparse: None,
         }
