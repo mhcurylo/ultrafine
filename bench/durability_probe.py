@@ -8,7 +8,7 @@ fresh process and counts rows. Per-write latency is compared with this disk's ra
     ~F_FULLFSYNC -> power-loss safe;  ~fsync -> OS-crash safe (macOS fsync skips the drive cache);
     far below fsync -> no barrier per write (process-crash safe at best; "survived" shows it).
 
-Usage: bench/.venv-integrations/bin/python bench/durability_probe.py [--n 200] [--cores 4]
+Usage: bench/.venv/bin/python bench/durability_probe.py [--n 200] [--cores 4]
 """
 
 from __future__ import annotations

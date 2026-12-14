@@ -12,7 +12,7 @@ Qdrant Edge on BEIR corpora encoded by `embed_beir.py` (bge-small, dense) and `e
 - nDCG@10 against BEIR qrels for every row. One query per call, `--cores` budget; ultrafine
   sparse runs on one thread, Qdrant with `cores` search threads.
 
-Usage: bench/.venv-integrations/bin/python bench/bench_sparse_hybrid.py [--datasets scifact fiqa] [--cores 4]
+Usage: bench/.venv/bin/python bench/bench_sparse_hybrid.py [--datasets scifact fiqa] [--cores 4]
 """
 
 from __future__ import annotations

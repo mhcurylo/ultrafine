@@ -6,8 +6,6 @@ lean/build/
 
 # Stage 2.2 Benchmark
 bench/.venv/
-bench/.venv-dbs/
-bench/.venv-integrations/
 bench/cache/
 bench/__pycache__/
 .qdrant-initialized

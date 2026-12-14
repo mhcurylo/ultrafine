@@ -74,26 +74,20 @@ jobs:
           path: bench/cache
           key: bench-datasets-${{ inputs.scale || '100k' }}-v2
 
-      - name: Setup isolated bench/.venv-integrations
+      - name: Sync bench/.venv from bench/uv.lock
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+          curl -LsSf https://astral.sh/uv/0.13.13/install.sh | sh  # the uv pinned in mise.toml
           export PATH="$HOME/.local/bin:$PATH"
-          uv venv --python 3.12 bench/.venv-integrations
-          uv pip install --python bench/.venv-integrations/bin/python \
-            maturin numpy h5py pyarrow huggingface_hub psutil matplotlib pytest \
-            faiss-cpu usearch hnswlib chromadb qdrant-client lancedb sqlite-vec \
-            langchain-core langchain-community langchain-chroma langchain-qdrant langchain-tests \
-            llama-index-core llama-index-vector-stores-faiss llama-index-vector-stores-chroma \
-            llama-index-vector-stores-qdrant mem0ai
-          VIRTUAL_ENV="$PWD/bench/.venv-integrations" bench/.venv-integrations/bin/maturin develop --uv --release --manifest-path rust/Cargo.toml
+          cd bench && uv sync --frozen --python 3.12 && cd ..
+          VIRTUAL_ENV="$PWD/bench/.venv" bench/.venv/bin/maturin develop --uv --release --manifest-path rust/Cargo.toml
 
       - name: Fetch cached BEIR & high-dim datasets
         run: |
-          bench/.venv-integrations/bin/python bench/embed_beir.py --dataset scifact || true
-          bench/.venv-integrations/bin/python bench/embed_beir.py --dataset nfcorpus || true
-          bench/.venv-integrations/bin/python bench/fetch_highdim.py
+          bench/.venv/bin/python bench/embed_beir.py --dataset scifact || true
+          bench/.venv/bin/python bench/embed_beir.py --dataset nfcorpus || true
+          bench/.venv/bin/python bench/fetch_highdim.py
           if [ "${{ inputs.scale }}" = "1M" ]; then
-            bench/.venv-integrations/bin/python bench/fetch_datasets_v2.py
+            bench/.venv/bin/python bench/fetch_datasets_v2.py
           fi
 
       - name: Download native Qdrant binary for apples-to-apples server baseline
@@ -112,18 +106,18 @@ jobs:
       - name: Run Standalone & Integration Suites
         run: |
           if [ "${{ inputs.scale }}" = "1M" ]; then
-            bench/.venv-integrations/bin/python bench/bench_standalone_pareto.py --cores 2
+            bench/.venv/bin/python bench/bench_standalone_pareto.py --cores 2
           else
-            bench/.venv-integrations/bin/python bench/bench_standalone_pareto.py --cores 2 --skip-1m
+            bench/.venv/bin/python bench/bench_standalone_pareto.py --cores 2 --skip-1m
           fi
-          bench/.venv-integrations/bin/python bench/bench_standalone_systems.py --cores 2
-          bench/.venv-integrations/bin/python bench/bench_integrations_langchain.py --cores 2
-          bench/.venv-integrations/bin/python bench/bench_integrations_llamaindex.py --cores 2
-          bench/.venv-integrations/bin/python bench/bench_integrations_mem0.py --cores 2
+          bench/.venv/bin/python bench/bench_standalone_systems.py --cores 2
+          bench/.venv/bin/python bench/bench_integrations_langchain.py --cores 2
+          bench/.venv/bin/python bench/bench_integrations_llamaindex.py --cores 2
+          bench/.venv/bin/python bench/bench_integrations_mem0.py --cores 2
           cargo build --release -p rig-ultrafine --example bench_rig_vs_inmemory
-          bench/.venv-integrations/bin/python bench/run_pinned.py --cores 2 -- \
+          bench/.venv/bin/python bench/run_pinned.py --cores 2 -- \
             cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory
-          bench/.venv-integrations/bin/python bench/plot_presentation.py
+          bench/.venv/bin/python bench/plot_presentation.py
 
       - uses: actions/upload-artifact@v4
         with:

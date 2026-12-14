@@ -32,9 +32,10 @@ This file gives coding agents everything needed to navigate, modify, test, and v
   - `rust/tests/` — Rust integration tests (`*.rs`), Python component & contract tests (`test_*.py`), checked-in `fixtures/scifact_mini_bge.*`
 - **Tooling & virtualenvs (repo-local):**
   - `.tools/bin/{cargo-nextest,cargo-llvm-cov}`
-  - `.venv-test/` — lean PyTorch-free Python 3.12 test env (`maturin`, `numpy`, `pytest`, `pytest-cov`, `pytest-asyncio`, `langchain-*`, `llama-index-core`, `mem0ai`, `fastembed`)
-  - `bench/.venv/` — PyTorch + `sentence-transformers` env (used **only** by `--local-st` on `rust/tests/test_local_st.py`, does **not** contain `langchain`/`llama-index`/`mem0`)
-  - `mise.toml` — configures `uv` and adds `.tools/bin` and `~/.elan/bin` to `PATH`
+  - `.venv-test/` — Python 3.12 test env synced from `rust/uv.lock` by `mise run venv` (groups `test`, `real-embed`, `local-st`: `maturin`, `mypy`, `pytest*`, `langchain-*`, `llama-index-core`, `mem0ai`, `fastembed`, `sentence-transformers`). Also runs `--local-st`.
+  - `bench/.venv/` — benchmark env synced from `bench/uv.lock` by `mise run bench-venv` (competitors, `h5py`, `matplotlib`, and the `embed` group: `torch`, `transformers`, `sentence-transformers`). Use it for every `bench/*.py`.
+  - `mise run develop` rebuilds `ultrafine_vec` into both after Rust changes; `mise run lock` re-resolves both lockfiles. Never `pip install` into either venv: add the dependency to the matching `pyproject.toml` and lock.
+  - `mise.toml` — pins `uv`, defines the tasks above, and adds `.tools/bin` and `~/.elan/bin` to `PATH`
 
 ---
 
@@ -88,7 +89,7 @@ cargo xtask verify --full --local-st
 - **Coverage target:** `>= 99%` Rust line coverage and `100%` Python statement+branch coverage (`--fail-under-lines 99` / `--cov-fail-under=99` enforced in `xtask verify --coverage`).
 - **Markers:**
   - `@pytest.mark.real_embed` — real ONNX `FastEmbed` inference (run by `--full`).
-  - `@pytest.mark.local_st` — isolated in `rust/tests/test_local_st.py` for `bench/.venv` (`--local-st`). Do not put `@pytest.mark.local_st` inside files that import `langchain_core`/`llama_index`/`mem0`.
+  - `@pytest.mark.local_st` — isolated in `rust/tests/test_local_st.py`, run by `--local-st` in `.venv-test`. Do not put `@pytest.mark.local_st` inside files that import `langchain_core`/`llama_index`/`mem0`.
 
 ---
 

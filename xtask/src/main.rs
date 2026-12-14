@@ -457,12 +457,11 @@ fn main() {
             }
 
             if local_st {
-                let bench_venv = root.join("bench/.venv");
-                maturin_develop(&root, &bench_venv);
-                let bench_pytest = bench_venv.join("bin/pytest");
+                // `.venv-test` carries the `local-st` group (sentence-transformers); the
+                // extension was built into it above.
                 run_cmd(
                     &root,
-                    &bench_pytest,
+                    &pytest,
                     &["-v", "-m", "local_st", "rust/tests/test_local_st.py"],
                     &[],
                 );

@@ -8,7 +8,7 @@ Reports mean / p95 exact reads (certificate), p50 latency on one thread, and nDC
 dense-only `search` and `search_sparse` (k = 10).
 Gate: hybrid reads <= dense-only reads, and hybrid p50 <= dense p50 + sparse p50.
 
-Usage (repo root): bench/.venv-integrations/bin/python bench/gate_linear_hybrid.py --cores 4
+Usage (repo root): bench/.venv/bin/python bench/gate_linear_hybrid.py --cores 4
 Writes `bench/cache/v4_linear_hybrid.json`.
 """
 
