@@ -27,17 +27,23 @@ Across the benchmarks (5 thousand to 1 million documents, k=10), queries average
 
 ## Determinism
 
-Determinism gives you testability and auditability.
+Determinism gives you testability and auditability, reducing uncertainty across the whole system. 
 
-Floats are converted once, at ingest and query preparation, into integers using only correctly rounded IEEE operations. Everything else is integer arithmetic:
+Floats are converted once, at ingest and query preparation, into integers using only correctly rounded IEEE operations. 
 
+Everything else is integer arithmetic, guaranteeing bit identical results including: 
+- ties on the exact score broken by id ascending and reported via `ties_beyond_k`;
 - scores, ranking, thresholds, WAL replay, checkpoints, certificates, and `state_hash`;
-- ties on the exact score break by id ascending;
-- every search reports `ties_beyond_k`, and `with_ties=True` returns the full tie class at the k-th score.
+- lists of results, `with_ties=True` includes the full tie class at the k-th score;
 
-All SIMD tiers (NEON, SDOT, i8mm, AVX2, AVX-512, scalar) produce identical results, verified across Linux (x86_64) and macOS (aarch64) against the same golden transcript hash.
+Across:
+- all SIMD tiers (NEON, SDOT, i8mm, AVX2, AVX-512, scalar);
+- batched, unbatched, filtered, single and multithreaded queries;
+- different CPU architectures and operating systems;
 
-The embedding model and LLM are outside this boundary.
+Certified on Linux (x86_64) and macOS (aarch64) using golden hash, differentially tested against Lean 4 oracle.
+
+IMPORTANT - The embedding model and LLM are outside this boundary - the scoring is guaranteed against Int16 representation.
 
 ## Features
 
@@ -112,7 +118,7 @@ Runnable as `cargo run --example readme_quickstart` in `rust/`.
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
-- Exact scan: search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 5–40× faster, trading away exactness and determinism.
+- Exact scan: O(n) - search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 5–40× faster, trading away exactness and determinism.
 - Exact means exact relative to the INT16 reference vectors, not the original FP32 floats.
 - Sparse search reads every posting of every query term, so cost grows linearly with the posting lists it touches.
 
