@@ -217,6 +217,71 @@ async fn concurrent_mixed_top_n_equals_sequential_and_survives_cancellation() {
     assert_eq!(one.unwrap(), want[0]);
 }
 
+/// Concurrent calls with the same filter share scans (one queue per filter) and still equal a
+/// lone single-thread search; calls with different filters never mix.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn same_filter_calls_coalesce_and_equal_sequential() {
+    let s = filled().await;
+    let req = |i: usize| {
+        VectorSearchRequest::builder()
+            .query(format!("q{}", i % 64))
+            .samples(10)
+            .filter(Filter::eq("g", json!((i % 2) as i64)))
+            .build()
+    };
+    let want: Vec<Ranked> = (0..64)
+        .map(|i| {
+            let opts = SearchOptions {
+                k: 10,
+                filter: Some(FilterExpr::Eq {
+                    key: "g".into(),
+                    value: json!((i % 2) as i64),
+                }),
+                threshold_on_raw: true,
+                dedup_by_doc_id: true,
+                threads: INLINE,
+                ..SearchOptions::default()
+            };
+            let q = &query_vectors()[&format!("q{}", i % 64)];
+            s.store()
+                .search_f64(q, &opts)
+                .unwrap()
+                .hits
+                .into_iter()
+                .map(|h| (h.doc_id.unwrap_or(h.id), h.raw_score.to_bits()))
+                .collect()
+        })
+        .collect();
+    for round in 0..4 {
+        let mut set = JoinSet::new();
+        for i in 0..64 {
+            let (s, r) = (s.clone(), req(i));
+            set.spawn(async move {
+                let hits: Ranked = s
+                    .top_n_ids(r)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| (r.id, r.score.to_bits()))
+                    .collect();
+                (i, hits)
+            });
+        }
+        while let Some(r) = set.join_next().await {
+            let (i, hits) = r.unwrap();
+            assert_eq!(hits, want[i], "round {round} query {i}");
+        }
+    }
+    let st = s.filtered_batch_stats();
+    assert_eq!(st.queries, 4 * 64);
+    assert!(st.queries > st.scans, "{st:?}");
+    assert_eq!(
+        s.batch_stats().queries,
+        0,
+        "filtered calls stay out of the unfiltered batcher"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clones_share_one_batcher() {
     let s = filled().await;

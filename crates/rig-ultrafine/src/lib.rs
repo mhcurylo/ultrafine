@@ -9,12 +9,14 @@
 //! traffic per query falls as load rises. The store's thread budget
 //! ([`ultrafine_vec::ThreadBudget`], set with [`VerifiedStore::with_threads`] before wrapping
 //! it) is the one knob: every scan runs on it, except a filtered query that arrives while a
-//! batch holds the pool, which takes one thread beside it.
+//! batch holds the pool, which takes one thread beside it. Filtered calls coalesce the same way
+//! among calls with an identical filter, in their own queue.
 
 #![allow(clippy::result_large_err)]
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rig_core::driver::DynModel;
 use rig_core::embeddings::Embedding;
@@ -88,7 +90,13 @@ pub struct UltrafineVectorStore {
     model: DynModel<EmbeddingOp>,
     max_samples: u64,
     batcher: Arc<Coalescer>,
+    /// One coalescer per distinct filter (keyed by its JSON): concurrent queries with the same
+    /// filter share a scan, and different filters never wait for each other.
+    filtered: Arc<Mutex<HashMap<String, Arc<Coalescer>>>>,
 }
+
+/// Idle per-filter coalescers are dropped once the map holds more than this many.
+const MAX_IDLE_FILTERS: usize = 64;
 
 impl UltrafineVectorStore {
     /// Wrap an existing [`VerifiedStore`] paired with a Rig embedding model; searches use the
@@ -99,6 +107,7 @@ impl UltrafineVectorStore {
             model: model.into(),
             max_samples: DEFAULT_MAX_SAMPLES,
             batcher: Arc::new(Coalescer::new(MAX_BATCH_SIZE)),
+            filtered: Arc::default(),
         }
     }
 
@@ -107,6 +116,20 @@ impl UltrafineVectorStore {
     #[must_use]
     pub fn batch_stats(&self) -> BatchStats {
         self.batcher.stats()
+    }
+
+    /// [`Self::batch_stats`] of the per-filter batchers, summed over the filters still held
+    /// (idle ones are dropped past [`MAX_IDLE_FILTERS`] distinct filters).
+    #[must_use]
+    pub fn filtered_batch_stats(&self) -> BatchStats {
+        let map = self.filtered.lock().unwrap_or_else(PoisonError::into_inner);
+        map.values().fold(BatchStats::default(), |acc, c| {
+            let st = c.stats();
+            BatchStats {
+                scans: acc.scans + st.scans,
+                queries: acc.queries + st.queries,
+            }
+        })
     }
 
     /// Wrap `store` with a thread budget of `threads` (`None`: rayon's global pool, `Some(1)`:
@@ -210,16 +233,31 @@ impl UltrafineVectorStore {
                 ))),
             };
         }
-        // A filtered scan touches few rows and gains nothing from sharing; it never waits
-        // behind the batch and takes one thread while a batch holds the pool.
+        // A filtered query never waits behind the unfiltered batch and takes one thread while
+        // a batch holds the pool. Queries with the same filter coalesce among themselves (one
+        // user's or tenant's concurrent calls usually share it).
         if self.batcher.is_active() {
             opts.threads = INLINE;
         }
-        let store = Arc::clone(&self.store);
-        blocking(move || store.search_f64(&query, &opts))
-            .await?
-            .map(|r| r.hits)
-            .map_err(VectorStoreError::datastore)
+        let key = serde_json::to_string(&opts.filter).map_err(VectorStoreError::JsonError)?;
+        let coalescer = self.filter_coalescer(key);
+        match coalescer.search(&self.store, query, opts).await {
+            Some(hits) => hits.map_err(VectorStoreError::datastore),
+            None => Err(VectorStoreError::datastore(std::io::Error::other(
+                "coalesced search dropped its result",
+            ))),
+        }
+    }
+
+    fn filter_coalescer(&self, key: String) -> Arc<Coalescer> {
+        let mut map = self.filtered.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.len() > MAX_IDLE_FILTERS && !map.contains_key(&key) {
+            map.retain(|_, c| c.is_active());
+        }
+        Arc::clone(
+            map.entry(key)
+                .or_insert_with(|| Arc::new(Coalescer::new(MAX_BATCH_SIZE))),
+        )
     }
 
     fn hit_score(&self, hit: &StoreSearchHit) -> f64 {

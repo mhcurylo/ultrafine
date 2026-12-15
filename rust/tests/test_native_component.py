@@ -271,6 +271,14 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
 
     batch_res = store.search_batch(Q[:3], k=2, filter_json=filt)
     assert len(batch_res) == 3
+    beta = json.dumps({"op": "eq", "key": "tenant", "value": "beta"})
+    per_query = [filt, None, beta, filt]
+    mixed = store.search_batch(Q[:4], k=2, filters_json=per_query)
+    for q, f, (hits_b, _) in zip(Q[:4], per_query, mixed, strict=True):
+        hits_s, _ = store.search(q, k=2, filter_json=f)
+        assert [h["id"] for h in hits_b] == [h["id"] for h in hits_s]
+    with pytest.raises(UltrafineValueError):
+        store.search_batch(Q[:2], k=2, filters_json=[None])
 
     store.delete(["doc_01", "doc_02"])
     assert store.delete_by_doc_id("parent_01") == 4

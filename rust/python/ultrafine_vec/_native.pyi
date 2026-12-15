@@ -494,11 +494,16 @@ class VerifiedStore:
         threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
+        filters_json: Sequence[str | None] | None = None,
     ) -> list[tuple[list[SearchHit], SearchCertificate]]:
         """`search` for each row of `queries`, with one shared scan.
 
         The filter is resolved once per batch (one TTL snapshot). Cosine stores score up to 8
         queries per read of each code tile. Every row equals `search` on that query.
+
+        ``filters_json`` gives each query its own filter (``None``: unfiltered) in place of
+        ``filter_json``: queries with equal filters share one scan, and groups whose filter
+        keeps few records run side by side on one thread each.
         """
     def search_mmr(
         self,

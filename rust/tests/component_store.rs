@@ -831,3 +831,98 @@ fn store_search_batch_matches_single_query_search() {
         assert!(store.search_batch(&bad, &option_sets[0]).is_err());
     }
 }
+
+/// `search_batch_filters`: queries grouped by filter (small groups side by side on one thread
+/// each, large and unfiltered groups on the whole budget) return exactly what `search` returns
+/// for each query with its own filter, in input order, on a pool and inline.
+#[test]
+fn search_batch_filters_equals_search_per_query() {
+    use std::num::NonZeroUsize;
+    use ultrafine_vec::{FieldIndexType, ThreadBudget};
+    let dim = 32;
+    let n = 30_000;
+    for budget in [
+        ThreadBudget::new(NonZeroUsize::new(4)).unwrap(),
+        ThreadBudget::Inline,
+    ] {
+        let store = VerifiedStore::new("f", Some(dim), Metric::Cosine, None, false, false)
+            .unwrap()
+            .with_threads(budget);
+        store
+            .create_payload_index("g", FieldIndexType::Integer)
+            .unwrap();
+        store
+            .create_payload_index("t", FieldIndexType::Integer)
+            .unwrap();
+        let recs: Vec<UpsertRecord> = (0..n)
+            .map(|i| UpsertRecord {
+                id: Some(format!("r{i}")),
+                doc_id: None,
+                vector: make_vec(dim, i as u64 + 1, 1.0),
+                payload: json!({"g": i % 100, "t": i % 2}),
+                sparse: None,
+            })
+            .collect();
+        store.upsert(recs).unwrap();
+        // 300 records per `g` value (small groups), 15,000 per `t` value (large), unfiltered.
+        let filter = |i: usize| match i % 5 {
+            0 => None,
+            1 | 2 => Some(FilterExpr::Eq {
+                key: "g".into(),
+                value: json!(i % 7),
+            }),
+            3 => Some(FilterExpr::Eq {
+                key: "t".into(),
+                value: json!(i % 2),
+            }),
+            _ => Some(FilterExpr::Eq {
+                key: "g".into(),
+                value: json!(50 + i % 3),
+            }),
+        };
+        for nq in [1, 7, 64, 256] {
+            let queries: Vec<Vec<f32>> = (0..nq)
+                .map(|i| make_vec(dim, 1_000_000 + i as u64, 1.0))
+                .collect();
+            let filters: Vec<Option<FilterExpr>> = (0..nq).map(filter).collect();
+            let opts = SearchOptions {
+                k: 10,
+                ..SearchOptions::default()
+            };
+            let got = store
+                .search_batch_filters(&queries, &filters, &opts)
+                .unwrap();
+            assert_eq!(got.len(), nq);
+            for (i, r) in got.iter().enumerate() {
+                let want = store
+                    .search(
+                        &queries[i],
+                        &SearchOptions {
+                            filter: filters[i].clone(),
+                            threads: INLINE,
+                            ..opts.clone()
+                        },
+                    )
+                    .unwrap();
+                let key = |h: &[ultrafine_vec::StoreSearchHit]| -> Vec<(String, u64)> {
+                    h.iter()
+                        .map(|h| (h.id.clone(), h.raw_score.to_bits()))
+                        .collect()
+                };
+                assert_eq!(key(&r.hits), key(&want.hits), "nq {nq} query {i}");
+                assert_eq!(r.hits.len(), 10, "nq {nq} query {i}");
+            }
+        }
+        let q = vec![make_vec(dim, 9, 1.0)];
+        assert!(store
+            .search_batch_filters(&q, &[], &SearchOptions::default())
+            .is_err());
+        let with_filter = SearchOptions {
+            filter: filter(1),
+            ..SearchOptions::default()
+        };
+        assert!(store
+            .search_batch_filters(&q, &[None], &with_filter)
+            .is_err());
+    }
+}

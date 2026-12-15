@@ -648,7 +648,7 @@ impl PyVerifiedStore {
         Ok((py_hits, PySearchCertificate::from(res.cert)))
     }
 
-    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, threads=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, threads=None, with_ties=false, max_results=None, filters_json=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_batch(
         &self,
@@ -660,9 +660,17 @@ impl PyVerifiedStore {
         threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
+        filters_json: Option<Vec<Option<String>>>,
     ) -> PyResult<Vec<(Vec<PyObject>, PySearchCertificate)>> {
         let (rows, _) = extract_vectors_2d(queries)?;
         let filter = parse_filter_opt(filter_json.as_deref())?;
+        let per_query = filters_json
+            .map(|fs| {
+                fs.iter()
+                    .map(|f| parse_filter_opt(f.as_deref()))
+                    .collect::<PyResult<Vec<_>>>()
+            })
+            .transpose()?;
         let opts = SearchOptions {
             k,
             filter,
@@ -673,7 +681,10 @@ impl PyVerifiedStore {
             ..Default::default()
         };
         let results = py
-            .allow_threads_checked(|| self.inner.search_batch_f64(&rows, &opts))
+            .allow_threads_checked(|| match &per_query {
+                Some(fs) => self.inner.search_batch_filters_f64(&rows, fs, &opts),
+                None => self.inner.search_batch_f64(&rows, &opts),
+            })
             .map_err(to_py_err)?;
         let mut out = Vec::with_capacity(results.len());
         for res in results {

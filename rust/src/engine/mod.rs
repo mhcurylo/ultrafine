@@ -274,7 +274,7 @@ fn advise_hugepages<T>(v: &Vec<T>) {
 /// Minimum candidate count for finishing a query batch (stages 2-3) across rayon workers.
 const FINISH_PAR_MIN_DOCS: usize = 4096;
 /// Pass 1 runs inline below this many candidates.
-const SCAN_PAR_MIN_DOCS: usize = 8192;
+pub(crate) const SCAN_PAR_MIN_DOCS: usize = 8192;
 
 /// Workers for a fan-out, or `None` to run inline: `threads` caps the current rayon pool, and
 /// `Some(1)` returns before rayon is touched (so it never creates the global pool).
