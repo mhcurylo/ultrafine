@@ -487,17 +487,18 @@ def run_dataset_suite(
 
     keys = np.arange(n_d, dtype=np.uint64)
     for dtype_lbl, skind in [("f32", ScalarKind.F32), ("i8", ScalarKind.I8)]:
-        t0 = time.perf_counter()
-        u_hnsw = UsearchIndex(
-            ndim=dim,
-            metric=us_metric,
-            dtype=skind,
-            connectivity=32,
-            expansion_add=128,
-            expansion_search=64,
+        u_hnsw, uh_build = comp.usearch_cached(
+            f"hnsw_{metric}_{dtype_lbl}_m32_efc128_{name}",
+            lambda skind=skind: UsearchIndex(
+                ndim=dim,
+                metric=us_metric,
+                dtype=skind,
+                connectivity=32,
+                expansion_add=128,
+                expansion_search=64,
+            ),
+            lambda i: i.add(keys, D, threads=MT_THREADS),
         )
-        u_hnsw.add(keys, D, threads=MT_THREADS)
-        uh_build = time.perf_counter() - t0
         uh_ram = u_hnsw.memory_usage / 1e6
         for efs in (16, 64, 128):
             u_hnsw.expansion_search = efs
@@ -533,7 +534,8 @@ def run_dataset_suite(
         return lats, preds
 
     # --- 5. Qdrant Edge (in-process, same HNSW/INT8 settings as the server) ---
-    edge, e_build = comp.edge_shard(tmp_dir / f"{name}_edge", dim, metric, MT_THREADS, D)
+    edge, e_build = comp.edge_shard(tmp_dir / f"{name}_edge", dim, metric, MT_THREADS, D,
+                                     cache_key=f"hnsw_{metric}_m32_efc128_int8_{name}")
     e_ram = (D.nbytes + n_d * dim) / 1e6
     e_configs = [
         ("Qdrant Edge HNSW+INT8 (rescore=False)", comp.edge_params(rescore=None), 0.0, "No (ANN+INT8)"),
@@ -571,33 +573,31 @@ def run_dataset_suite(
         q_dist = models.Distance.COSINE if metric == "cosine" else models.Distance.EUCLID
         on_disk_vecs = n_d >= 500_000
         col_name = f"pareto_{name}_int8"
-        if qdrant_client.collection_exists(col_name):
-            qdrant_client.delete_collection(col_name)
 
-        t0 = time.perf_counter()
-        qdrant_client.create_collection(
-            collection_name=col_name,
-            vectors_config=models.VectorParams(size=dim, distance=q_dist, on_disk=on_disk_vecs),
-            hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-            quantization_config=models.ScalarQuantization(
-                scalar=models.ScalarQuantizationConfig(
-                    type=models.ScalarType.INT8,
-                    quantile=0.99,
-                    always_ram=True,
-                )
-            ),
-        )
-        batch = 2000 if dim >= 768 else 4000
-        for start in range(0, n_d, batch):
-            end = min(n_d, start + batch)
-            qdrant_client.upload_collection(
+        def build_qdrant() -> None:
+            qdrant_client.create_collection(
                 collection_name=col_name,
-                vectors=D[start:end],
-                ids=list(range(start, end)),
-                parallel=1,  # client worker processes would sit outside the core budget
+                vectors_config=models.VectorParams(size=dim, distance=q_dist, on_disk=on_disk_vecs),
+                hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
+                quantization_config=models.ScalarQuantization(
+                    scalar=models.ScalarQuantizationConfig(
+                        type=models.ScalarType.INT8,
+                        quantile=0.99,
+                        always_ram=True,
+                    )
+                ),
             )
-        wait_qdrant_green(qdrant_client, col_name)
-        q_build = time.perf_counter() - t0
+            batch = 2000 if dim >= 768 else 4000
+            for start in range(0, n_d, batch):
+                end = min(n_d, start + batch)
+                qdrant_client.upload_collection(
+                    collection_name=col_name,
+                    vectors=D[start:end],
+                    ids=list(range(start, end)),
+                    parallel=1,  # client worker processes would sit outside the core budget
+                )
+
+        q_build = comp.qdrant_cached(qdrant_client, col_name, n_d, build_qdrant)
         q_ram = (n_d * dim) / 1e6 if on_disk_vecs else (D.nbytes + n_d * dim) / 1e6
 
         configs = [
@@ -629,7 +629,6 @@ def run_dataset_suite(
                 reads_est,
                 guar,
             )
-        qdrant_client.delete_collection(col_name)
         gc.collect()
 
     return rows
@@ -645,9 +644,7 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="uf_pareto_") as td:
         tmp_dir = Path(td)
-        q_dir = tmp_dir / "qdrant_storage"
-        q_dir.mkdir(parents=True, exist_ok=True)
-        q_proc, q_client, ping = start_qdrant(q_dir)
+        q_proc, q_client, ping = start_qdrant(comp.qdrant_storage())
         pg_proc, pg_conn = comp.start_postgres(tmp_dir / "pg", CORES)
         print(f"Qdrant 1.20.3 started (gRPC ping mean={ping['grpc_ping_mean_ms']:.3f} ms)")
 

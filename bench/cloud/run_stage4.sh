@@ -18,7 +18,7 @@ MAX=${MAX:-$(nproc)}
 STEP_TIMEOUT=${STEP_TIMEOUT:-3h}
 PY=bench/.venv/bin/python
 { lscpu; numactl --hardware; uname -a; git rev-parse HEAD; } > "$OUT/machine.txt"
-{ date -u +%F; git rev-parse HEAD; bench/cache/bin/qdrant --version; bench/cache/pg/bin/postgres --version
+{ date -u +%F; git rev-parse HEAD; echo "dirty: $(git status --porcelain | wc -l)"; bench/cache/bin/qdrant --version; bench/cache/pg/bin/postgres --version
   uv pip freeze --python "$PY" 2>/dev/null || "$PY" -m pip freeze; } > "$OUT/versions.txt" 2>&1
 THREADS=("$MAX"); for t in 4 1; do (( t < MAX )) && THREADS+=("$t"); done
 

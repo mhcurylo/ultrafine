@@ -1,9 +1,14 @@
 {
  "bench/bench_batch.py": {
-  "hash": "72a4f46ade71",
+  "sources": [
+   "bench/_cores.py",
+   "bench/bench_batch.py",
+   "bench/bench_pass_split.py"
+  ],
   "ultrafine": {
    "commit": "4b5cba81683c4bd8830aade1dba27c4260149beac4059ddce1ea4c045ee26881",
-   "version": "0.2.0"
+   "version": "0.2.0",
+   "dirty": null
   },
   "competitors": [],
   "steps": [
@@ -12,10 +17,13 @@
   ]
  },
  "crates/rig-ultrafine/examples/bench_rig_concurrent.rs": {
-  "hash": "259a02a8df57",
+  "sources": [
+   "crates/rig-ultrafine/examples/bench_rig_concurrent.rs"
+  ],
   "ultrafine": {
    "commit": "4b5cba81683c4bd8830aade1dba27c4260149beac4059ddce1ea4c045ee26881",
-   "version": "0.2.0"
+   "version": "0.2.0",
+   "dirty": null
   },
   "competitors": [],
   "steps": [
@@ -24,10 +32,15 @@
   ]
  },
  "bench/bench_batch_competitors.py": {
-  "hash": "f94fcf1c7b87",
+  "sources": [
+   "bench/_competitors.py",
+   "bench/_cores.py",
+   "bench/bench_batch_competitors.py"
+  ],
   "ultrafine": {
    "commit": "4b5cba81683c4bd8830aade1dba27c4260149beac4059ddce1ea4c045ee26881",
-   "version": "0.2.0"
+   "version": "0.2.0",
+   "dirty": null
   },
   "competitors": [
    {
@@ -60,10 +73,15 @@
   ]
  },
  "bench/bench_standalone_systems.py": {
-  "hash": "fe4ae13f5903",
+  "sources": [
+   "bench/_competitors.py",
+   "bench/_cores.py",
+   "bench/bench_standalone_systems.py"
+  ],
   "ultrafine": {
    "commit": "4b5cba81683c4bd8830aade1dba27c4260149beac4059ddce1ea4c045ee26881",
-   "version": "0.2.0"
+   "version": "0.2.0",
+   "dirty": null
   },
   "competitors": [
    {
@@ -105,10 +123,15 @@
   ]
  },
  "bench/bench_filtered.py": {
-  "hash": "f2899d5b7c69",
+  "sources": [
+   "bench/_competitors.py",
+   "bench/_cores.py",
+   "bench/bench_filtered.py"
+  ],
   "ultrafine": {
    "commit": "4b5cba81683c4bd8830aade1dba27c4260149beac4059ddce1ea4c045ee26881",
-   "version": "0.2.0"
+   "version": "0.2.0",
+   "dirty": null
   },
   "competitors": [
    {
@@ -141,10 +164,15 @@
   ]
  },
  "bench/durability_probe.py": {
-  "hash": "436a232a5f72",
+  "sources": [
+   "bench/_competitors.py",
+   "bench/_cores.py",
+   "bench/durability_probe.py"
+  ],
   "ultrafine": {
    "commit": "4b5cba81683c4bd8830aade1dba27c4260149beac4059ddce1ea4c045ee26881",
-   "version": "0.2.0"
+   "version": "0.2.0",
+   "dirty": null
   },
   "competitors": [
    {
@@ -177,10 +205,15 @@
   ]
  },
  "bench/bench_integrations_mem0.py": {
-  "hash": "4fb7d6a6e826",
+  "sources": [
+   "bench/_competitors.py",
+   "bench/_cores.py",
+   "bench/bench_integrations_mem0.py"
+  ],
   "ultrafine": {
    "commit": "4b5cba81683c4bd8830aade1dba27c4260149beac4059ddce1ea4c045ee26881",
-   "version": "0.2.0"
+   "version": "0.2.0",
+   "dirty": null
   },
   "competitors": [
    {
@@ -209,10 +242,15 @@
   ]
  },
  "bench/bench_standalone_pareto.py": {
-  "hash": "eefcb2c5b6e0",
+  "sources": [
+   "bench/_competitors.py",
+   "bench/_cores.py",
+   "bench/bench_standalone_pareto.py"
+  ],
   "ultrafine": {
    "commit": "4b5cba81683c4bd8830aade1dba27c4260149beac4059ddce1ea4c045ee26881",
-   "version": "0.2.0"
+   "version": "0.2.0",
+   "dirty": null
   },
   "competitors": [
    {

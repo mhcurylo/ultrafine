@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import shutil
 import platform
 import socket
 import subprocess
@@ -122,11 +123,13 @@ def qdrant_exact():
 # --- Qdrant Edge (in-process, D-033) -------------------------------------------------------------
 
 
-def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, indexes=None, batch: int = 4000):
+def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, indexes=None, batch: int = 4000,
+               cache_key: str | None = None):
     """Build an in-process Qdrant Edge shard with the server's settings (HNSW m=32,
     ef_construct=128, INT8 quantile 0.99 in RAM), `cores` search and indexing threads, and run
     its optimizer to completion. `indexes` maps payload field -> "integer" | "keyword".
-    Returns `(shard, build_s)`."""
+    With `cache_key`, the shard is kept in `INDEX_CACHE` (ignoring `path`) and reopened by later runs
+    with `cores` threads and the first build's time. Returns `(shard, build_s)`."""
     import qdrant_edge as qe
 
     dist = {"cosine": qe.Distance.Cosine, "l2": qe.Distance.Euclid, "dot": qe.Distance.Dot}[metric]
@@ -136,6 +139,16 @@ def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, 
         quantization_config=qe.ScalarQuantizationConfig(type=qe.ScalarType.Int8, quantile=0.99, always_ram=True),
         max_search_threads=cores,
     )
+    if cache_key is not None:
+        import json
+        from importlib.metadata import version
+
+        path = INDEX_CACHE / f"edge{version('qdrant-edge-py')}_{cache_key}"
+        meta = INDEX_CACHE / f"{path.name}.json"
+        if meta.exists():
+            return qe.EdgeShard.load(str(path), cfg), json.loads(meta.read_text())["build_s"]
+        shutil.rmtree(path, ignore_errors=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
     shard = qe.EdgeShard.create(str(path), cfg)
     kinds = {"integer": qe.PayloadSchemaType.Integer, "keyword": qe.PayloadSchemaType.Keyword}
@@ -148,7 +161,11 @@ def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, 
         ]
         shard.update(qe.UpdateOperation.upsert_points(pts))
     shard.optimize()
-    return shard, time.perf_counter() - t0
+    build_s = time.perf_counter() - t0
+    if cache_key is not None:
+        shard.flush()
+        meta.write_text(json.dumps({"build_s": build_s}))
+    return shard, build_s
 
 
 def edge_params(exact: bool = False, rescore: float | None = 3.0, hnsw_ef: int = 128):
@@ -263,3 +280,76 @@ def pg_hnsw(conn, table: str, metric: str) -> float:
     t0 = time.perf_counter()
     conn.execute(f"CREATE INDEX ON {table} USING hnsw (embedding {ops}) WITH (m = 32, ef_construction = 128)")
     return time.perf_counter() - t0
+
+
+# Built competitor indexes, kept across thread passes and steps: the first build (at the widest
+# thread count, which Stage 4 runs first) is saved with its build time; later runs load it and
+# report that build time. Keys name the dataset, engine, parameters and library version.
+INDEX_CACHE = Path(__file__).resolve().parent / "cache" / "idx"
+
+
+def cached_index(key: str, build, save, load):
+    """`(index, build_s)`: `load(dir)` when `key` was built before, else `build()` then `save(index, dir)`."""
+    import json
+
+    d = INDEX_CACHE / key
+    meta = d / "build.json"
+    if meta.exists():
+        return load(d), json.loads(meta.read_text())["build_s"]
+    t0 = time.perf_counter()
+    idx = build()
+    build_s = time.perf_counter() - t0
+    d.mkdir(parents=True, exist_ok=True)
+    save(idx, d)
+    meta.write_text(json.dumps({"build_s": build_s}))
+    return idx, build_s
+
+
+def faiss_cached(key: str, build):
+    import faiss
+
+    return cached_index(f"faiss{faiss.__version__}_{key}", build,
+                        lambda i, d: faiss.write_index(i, str(d / "index.faiss")),
+                        lambda d: faiss.read_index(str(d / "index.faiss")))
+
+
+def usearch_cached(key: str, make, build):
+    """`make()` returns an empty index with the search-time settings; `build(index)` fills it."""
+    import usearch
+
+    def b():
+        i = make()
+        build(i)
+        return i
+
+    def load(d):
+        i = make()
+        i.load(str(d / "index.usearch"))
+        return i
+
+    return cached_index(f"usearch{usearch.__version__}_{key}", b, lambda i, d: i.save(str(d / "index.usearch")), load)
+
+
+def qdrant_storage() -> Path:
+    """Persistent Qdrant storage shared by every bench, so built collections survive restarts."""
+    d = INDEX_CACHE / "qdrant"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def qdrant_cached(client, col: str, n: int, build) -> float:
+    """Build time of collection `col`: reused when a previous `build()` completed with `n` points."""
+    import json
+
+    meta = INDEX_CACHE / f"qdrant_{col}.json"
+    if meta.exists() and client.collection_exists(col) and client.count(col, exact=True).count == n:
+        return json.loads(meta.read_text())["build_s"]
+    if client.collection_exists(col):
+        client.delete_collection(col)
+    t0 = time.perf_counter()
+    build()
+    wait_qdrant_green(client, col)
+    build_s = time.perf_counter() - t0
+    INDEX_CACHE.mkdir(parents=True, exist_ok=True)
+    meta.write_text(json.dumps({"build_s": build_s}))
+    return build_s

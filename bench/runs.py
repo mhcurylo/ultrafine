@@ -4,16 +4,16 @@
   python3 bench/runs.py stale <arch>               # benches whose latest <arch> run no longer matches HEAD
 
 A run directory is bench/runs/<UTC start>-<arch>-<commit>/ with manifest.json:
-  {bench file: {"hash", "steps", "ultrafine": {"commit", "version"}, "competitors": [{"name", "version"}]}}
-"hash" is 12 hex of sha256 over the bench file and the local bench modules it imports, at the
-measured commit. A bench is stale when its hash or a competitor version differs at HEAD.
+  {bench file: {"steps", "sources", "ultrafine": {"commit", "version", "dirty"}, "competitors": [{"name", "version"}]}}
+"sources" are the bench file and the local bench modules it imports. A bench is stale when git
+shows a change to one of its sources between the run's commit and HEAD, or a competitor version
+differs at HEAD. comments.md holds the notes on the run (irregularities, failed steps).
 Standard library only.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
 import re
 import shutil
@@ -82,7 +82,6 @@ def steps(commit: str) -> dict[str, str]:
 
 def bench_entry(commit: str, path: str, servers: dict[str, str]) -> dict:
     srcs = sources(commit, path)
-    h = hashlib.sha256("".join(p + "\0" + s for p, s in sorted(srcs.items())).encode()).hexdigest()[:12]
     text = "".join(srcs.values())
     lock = lock_versions(commit)
     comps = []
@@ -96,7 +95,7 @@ def bench_entry(commit: str, path: str, servers: dict[str, str]) -> dict:
         if marker in text and server in servers:
             comps.append({"name": f"{server} (server)", "version": servers[server]})
     version = re.search(r'^version = "([^"]+)"', show(commit, "rust/Cargo.toml") or "", re.M)
-    return {"hash": h, "ultrafine": {"commit": commit, "version": version.group(1) if version else "?"},
+    return {"sources": sorted(srcs), "ultrafine": {"commit": commit, "version": version.group(1) if version else "?"},
             "competitors": comps}
 
 
@@ -107,12 +106,17 @@ def archive(src: Path, arch: str) -> None:
     shutil.copytree(src, dst, dirs_exist_ok=True)
     ran = {p.stem for p in dst.glob("t*/*.log")}
     servers = server_versions(dst)
+    vt = (dst / "versions.txt").read_text() if (dst / "versions.txt").exists() else ""
+    dirty = re.search(r"^dirty: (\d+)", vt, re.M)
     manifest: dict[str, dict] = {}
     for name, path in steps(commit).items():
         if name in ran and path:
             e = manifest.setdefault(path, {**bench_entry(commit, path, servers), "steps": []})
+            e["ultrafine"]["dirty"] = None if dirty is None else int(dirty.group(1)) > 0
             e["steps"].append(name)
     (dst / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    if not (dst / "comments.md").exists():
+        (dst / "comments.md").write_text(f"# {dst.name}\n\nNo irregularities noted.\n")
     print(dst.relative_to(ROOT))
 
 
@@ -125,8 +129,9 @@ def stale(arch: str) -> None:
     for path, (run, e) in sorted(latest.items()):
         now = bench_entry(head, path, {c["name"].split()[0]: c["version"] for c in e["competitors"] if "(server)" in c["name"]})
         why = []
-        if now["hash"] != e["hash"]:
-            why.append("bench changed")
+        changed = git("diff", "--name-only", e["ultrafine"]["commit"], "HEAD", "--", *e["sources"]).split()
+        if changed:
+            why.append("changed: " + ", ".join(changed))
         old = {c["name"]: c["version"] for c in e["competitors"]}
         why += [f"{c['name']} {old.get(c['name'])} -> {c['version']}" for c in now["competitors"]
                 if old.get(c["name"]) != c["version"]]
