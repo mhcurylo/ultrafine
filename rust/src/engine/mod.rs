@@ -1638,6 +1638,26 @@ impl VerifiedIndex {
                 })
                 .collect();
         }
+        // Below `SCAN_PAR_MIN_DOCS` the scan runs inline, so the fan-out goes over the queries:
+        // at most `n` inline sub-batches, each result identical to its single-query search.
+        if m < SCAN_PAR_MIN_DOCS && m * queries.len() >= FINISH_PAR_MIN_DOCS {
+            if let Some(n) = fan_out(threads) {
+                let mut chunk = queries.len().div_ceil(n);
+                if allowed_ids.is_none() {
+                    chunk = chunk.next_multiple_of(crate::simd::MAX_BATCH_Q);
+                }
+                if chunk < queries.len() {
+                    let parts: Vec<Vec<SearchResult>> = queries
+                        .par_chunks(chunk)
+                        .zip(n_q.par_chunks(chunk))
+                        .map(|(qs, ns)| {
+                            self.search_batch_mapped(qs, ns, allowed_ids, k, INLINE, spec, tie)
+                        })
+                        .collect();
+                    return parts.into_iter().flatten().collect();
+                }
+            }
+        }
         let eff_k = k.min(m);
         let tier = SimdTier::detect();
         let prepared: Vec<PreparedQuery> = queries.iter().map(|q| self.prepare_query(q)).collect();
