@@ -4,7 +4,7 @@
 # the headline columns. Scripts write fixed JSON names in bench/cache/, so after each run the
 # JSONs it touched and its log are moved to bench/cache/cloud/stage4/t<T>/. Every step runs even
 # if one fails (each capped by STEP_TIMEOUT); bench/cache/cloud/stage4/DONE marks the end.
-#   env: MAX (default nproc), STEP_TIMEOUT (default 3h), SKIP_SETUP=1
+#   env: MAX (default nproc), STEP_TIMEOUT (default 3h), SKIP_SETUP=1, ONLY=<step name> to run one step
 set -u
 cd "$(dirname "$0")/../.."
 OUT=bench/cache/cloud/stage4
@@ -22,6 +22,7 @@ THREADS=("$MAX"); for t in 4 1; do (( t < MAX )) && THREADS+=("$t"); done
 
 step() {  # step T NAME cmd...
     local t=$1 name=$2; shift 2
+    [[ -n ${ONLY:-} && $name != "$ONLY" ]] && return
     local d="$OUT/t$t"; mkdir -p "$d"
     touch "$OUT/.mark"
     echo "== $(date -u +%T) t=$t $name"
@@ -38,6 +39,7 @@ for t in "${THREADS[@]}"; do
         --cores "$t" --store bench/cache/cloud/arxiv768_1m --sweep 1,8 --out "$OUT/t$t/rig_sweep_1m.json"
     step "$t" rig_sweep_100k $PY bench/run_pinned.py --cores "$t" -- target/release/examples/bench_rig_concurrent \
         --cores "$t" --store bench/cache/cloud/arxiv768_100k --sweep 1,8 --out "$OUT/t$t/rig_sweep_100k.json"
+    step "$t" batch_competitors $PY bench/bench_batch_competitors.py --cores "$t" arxiv768_100k arxiv768_1m
     # 2-3. cross-engine, filtered, cold start (needs the systems JSON), durability, Mem0
     step "$t" standalone_systems $PY bench/bench_standalone_systems.py --cores "$t"
     step "$t" cold_start $PY bench/bench_standalone_systems.py --cores "$t" --only-cold-start
