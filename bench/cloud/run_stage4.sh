@@ -11,7 +11,7 @@ OUT=bench/cache/cloud/stage4
 mkdir -p "$OUT"
 exec > >(tee -a "$OUT/run.log") 2>&1
 if [[ -z "${SKIP_SETUP:-}" ]]; then
-    bench/cloud/setup.sh && bench/cloud/setup_stage4.sh || { echo "!! setup failed"; exit 1; }
+    bench/cloud/setup.sh && bench/cloud/setup_stage4.sh || { echo "!! setup failed"; date -u > "$OUT/DONE"; exit 1; }
 fi
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 MAX=${MAX:-$(nproc)}
