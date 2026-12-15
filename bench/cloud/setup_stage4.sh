@@ -13,7 +13,8 @@ if [[ ! -x bench/cache/bin/qdrant ]]; then
     arch=$(uname -m)
     for t in "$arch-unknown-linux-gnu" "$arch-unknown-linux-musl"; do
         curl -fsSL "https://github.com/qdrant/qdrant/releases/download/v1.20.3/qdrant-$t.tar.gz" \
-            | tar xz -C bench/cache/bin && break
+            | tar xz -C bench/cache/bin && bench/cache/bin/qdrant --version >/dev/null 2>&1 && break
+        rm -f bench/cache/bin/qdrant  # the gnu build needs a newer glibc than some images ship
     done
 fi
 bench/cache/bin/qdrant --version
