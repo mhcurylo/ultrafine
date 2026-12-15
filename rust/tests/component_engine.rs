@@ -696,6 +696,25 @@ fn batch_parity_for(batch_sizes: &[usize]) {
 }
 
 #[test]
+fn search_batch_parity_small_index_fans_out_over_queries() {
+    // 300 docs x 50 queries: below the scan threshold, above the query fan-out threshold.
+    let (n, nq, k) = (300, 50, 10);
+    let idx =
+        VerifiedIndex::from_f32_in_memory(PARITY_DIM, &gen_unit_f32(n, PARITY_DIM, 43)).unwrap();
+    let queries = gen_unit_f32(nq, PARITY_DIM, 44);
+    let got = idx.search_batch_f32(&queries, k, None).unwrap();
+    assert_eq!(got.len(), nq);
+    for (i, g) in got.iter().enumerate() {
+        let w = idx
+            .search_f32(&queries[i * PARITY_DIM..(i + 1) * PARITY_DIM], k, INLINE)
+            .unwrap();
+        assert_eq!(g.indices, w.indices, "q{i}");
+        assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
+        assert_eq!(g.cert, w.cert);
+    }
+}
+
+#[test]
 fn search_batch_parity_small_batches() {
     batch_parity_for(&[0, 1, 3]);
 }
