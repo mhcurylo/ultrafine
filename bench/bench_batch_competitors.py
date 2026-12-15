@@ -13,8 +13,10 @@ Rows, per dataset and filter:
   - Qdrant 1.20 server, exact FP32 and HNSW+INT8 with 3x rescore (the `standalone_systems`
     settings): `query_points` vs `query_batch_points` over gRPC
 Q=1 rows send the same queries one call at a time; Q=8 and Q=256 (`--batches`) send blocks of that
-size. Rows report per-call p50/p99 and the amortized ms per query. ExSet@10 is measured against filtered
-f64 brute force (`_competitors.topk_f64`).
+size. Rows report per-call p50/p99 and the amortized ms per query. `--queries` tiles the dataset's
+queries; ExSet@10 counts only the distinct ones (`exset_queries`) and is tie-safe: a result passes when
+it is k distinct allowed rows each scoring at least the k-th f64 score of the filtered f64 brute force
+(`_competitors.topk_f64`, `exset_tie_safe`).
 FAISS HNSW, USearch and Qdrant indexes are built once (`_competitors.cached_index`) and reused by
 later thread counts; build times are not measured here.
 
@@ -51,9 +53,8 @@ MOD = 100  # g = row % MOD, c = row * MOD // n; each filter keeps 1%
 QDRANT_HTTP_PORT, QDRANT_GRPC_PORT = 6343, 6344
 
 
-def stats(batch_lats_s: list[float], n_queries: int, preds: list[list[int]], gt: np.ndarray) -> dict:
+def stats(batch_lats_s: list[float], n_queries: int, exset: float) -> dict:
     lat = np.array(batch_lats_s) * 1e3
-    exset = float(np.mean([set(p) == set(g.tolist()) for p, g in zip(preds, gt, strict=True)]))
     total = float(lat.sum())
     return {
         "p50_ms": float(np.percentile(lat, 50)),
@@ -64,7 +65,7 @@ def stats(batch_lats_s: list[float], n_queries: int, preds: list[list[int]], gt:
     }
 
 
-def run(name: str, fn, Q: np.ndarray, gt: np.ndarray, rows: list, meta: dict) -> None:
+def run(name: str, fn, Q: np.ndarray, check, rows: list, meta: dict) -> None:
     """`fn(Qb) -> list[list[int]]` for a block of queries; Q = 1 sends one row at a time."""
     fn(Q[: max(BATCHES)])  # warm
     for bq in BATCHES:
@@ -74,7 +75,7 @@ def run(name: str, fn, Q: np.ndarray, gt: np.ndarray, rows: list, meta: dict) ->
             out = fn(Q[i : i + bq])
             lats.append(time.perf_counter() - t0)
             preds += out
-        r = {**meta, "engine": name, "q": bq, **stats(lats, len(Q), preds, gt)}
+        r = {**meta, "engine": name, "q": bq, **stats(lats, len(Q), check(preds))}
         rows.append(r)
         print(
             f"  {meta['filter']:>12} | {name:<34} | Q={bq:<3} | batch p50 {r['p50_ms']:8.3f} p99 {r['p99_ms']:8.3f} ms"
@@ -100,17 +101,19 @@ def main() -> None:
             z = np.load(CACHE / f"{name}.npz")
             D = np.ascontiguousarray(z["D_fp32"], dtype=np.float32)
             Q = np.ascontiguousarray(np.resize(z["Q_fp32"], (a.queries, D.shape[1])), dtype=np.float32)
+            n_distinct = min(len(z["Q_fp32"]), a.queries)  # np.resize tiles: rows [0, n_distinct) are distinct
             n, dim = D.shape
             rows_ = np.arange(n)
             g, c = rows_ % MOD, rows_ * MOD // n
             allowed = {"1%": np.flatnonzero(g == 0).astype(np.int64), "1% clustered": np.flatnonzero(c == 0).astype(np.int64)}
             payloads = [{"g": int(g[j]), "c": int(c[j])} for j in range(n)]
-            print(f"== {name}: n={n} d={dim} queries={len(Q)} k={k} cores={CORES_DESC}", flush=True)
+            print(f"== {name}: n={n} d={dim} queries={len(Q)} ({n_distinct} distinct, scored) k={k} cores={CORES_DESC}", flush=True)
 
             flat = faiss.IndexFlatIP(dim)
             flat.add(D)
             sels = {f: faiss.IDSelectorBatch(a) for f, a in allowed.items()}
-            gt = {"none": comp.topk_f64(D, Q, k)} | {f: comp.topk_f64(D, Q, k, rows=a) for f, a in allowed.items()}
+            Qd = Q[:n_distinct]
+            gt = {"none": comp.topk_f64(D, Qd, k)} | {f: comp.topk_f64(D, Qd, k, rows=a) for f, a in allowed.items()}
 
             store = VerifiedStore.in_memory(dim=dim)
             store.create_payload_index("g", "integer")
@@ -161,7 +164,7 @@ def main() -> None:
             q_hnsw = models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0))
             q_exact = comp.qdrant_exact()
             for fname in ("none", "1%", "1% clustered"):
-                meta = {"dataset": name, "filter": fname, "cores": CORES}
+                meta = {"dataset": name, "filter": fname, "cores": CORES, "exset_queries": n_distinct}
                 fkey = "g" if fname == "1%" else "c"
                 sel = sels.get(fname)
                 uf_f = None if fname == "none" else json.dumps({"op": "eq", "key": fkey, "value": 0})
@@ -182,7 +185,9 @@ def main() -> None:
                     reqs = [models.QueryRequest(query=q.tolist(), limit=k, params=params, filter=q_f) for q in Qb]
                     return [[int(p.id) for p in r.points] for r in q_client.query_batch_points(col, requests=reqs)]
 
-                gtf = gt[fname]
+                def gtf(preds, fname=fname):
+                    return comp.exset_tie_safe(D, Qd, preds[:n_distinct], gt[fname], allowed.get(fname))
+
                 run("ultrafine VerifiedStore", uf, Q, gtf, rows, meta)
                 run("FAISS Flat (exact FP32)", lambda Qb, fp=fp: flat.search(Qb, k, params=fp)[1].tolist(), Q, gtf, rows, meta)
                 run("FAISS HNSW efS128", lambda Qb, hp=hp: hnsw.search(Qb, k, params=hp)[1].tolist(), Q, gtf, rows, meta)

@@ -73,6 +73,24 @@ def topk_f64(D, Q, k: int, rows=None, metric: str = "ip"):
     return best_i
 
 
+def exset_tie_safe(D, Q, preds, gt, allowed=None) -> float:
+    """Share of queries whose prediction is a valid top-k under f64 inner product: k distinct rows,
+    all in `allowed` (when given), each scoring at least the k-th score of `gt` (rows from
+    `topk_f64`). Any tie-break order at the k-th score passes; scores are compared exactly, no epsilon."""
+    import numpy as np
+
+    ok = 0
+    allow = None if allowed is None else set(np.asarray(allowed).tolist())
+    for q, p, g in zip(Q, preds, gt, strict=True):
+        p = [int(x) for x in p]
+        if len(set(p)) != len(g) or min(p, default=-1) < 0 or (allow is not None and not allow.issuperset(p)):
+            continue
+        q64 = np.asarray(q, dtype=np.float64)
+        sc = lambda ids: np.asarray(D[np.asarray(ids)], dtype=np.float64) @ q64  # noqa: E731
+        ok += bool(sc(p).min() >= sc(g).min())
+    return ok / len(gt)
+
+
 def hardware(cores_desc: str) -> str:
     """One line for result files: machine + core budget (never a hard-coded string)."""
     chip = platform.processor() or platform.machine()
