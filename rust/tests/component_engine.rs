@@ -792,3 +792,84 @@ fn u_sq_is_exact_and_persisted() {
         assert_eq!(got, want, "{name}");
     }
 }
+
+/// Sparse scratch-tile packing, direct `run >= 4` tile streaks, and medium/large batch chunking
+/// stay bit-identical to single-query `search_filtered_f32` across ragged sizes, unsorted IDs,
+/// and thread budgets.
+#[test]
+fn search_batch_filtered_sparse_scratch_and_dense_streak_parity() {
+    use std::num::NonZeroUsize;
+
+    let dim = 48;
+    let n = 30_000;
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &gen_unit_f32(n, dim, 71)).unwrap();
+
+    // Mixed filter (< 30% of n, > SCAN_PAR_MIN_DOCS): sparse prefix, 10-tile dense streak
+    // (exceeds STREAM_BATCH_DOCS / TILE_DOCS = 8), sparse gap, and partial dense runs.
+    let mut mixed = Vec::new();
+    for i in 0..200 {
+        if i % 19 == 0 {
+            mixed.push(i);
+        }
+    }
+    mixed.extend(256..432); // 11 consecutive full tiles (176 docs)
+    mixed.extend([432, 433]); // adjacent tile with run < 4 breaks dense streak
+    mixed.extend([450, 466, 482, 483, 484, 485]); // sparse -> run=4 transition
+    for i in 600..n {
+        if i % 3 == 0 && (i < 2000 || i % 4 == 0) {
+            mixed.push(i);
+        }
+    }
+
+    // Sparse strided > SCAN_PAR_MIN_DOCS with < 30% selectivity (~8,500 docs across 30k).
+    let sparse_large: Vec<usize> = (0..n).step_by(3).take(8_500).collect();
+    // Unsorted IDs with consecutive same-tile runs and sparse jumps.
+    let unsorted_mixed: Vec<usize> = mixed.iter().copied().rev().collect();
+
+    let mut cases: Vec<(&str, Vec<usize>)> = vec![
+        ("mixed_large", mixed),
+        ("sparse_large", sparse_large),
+        ("unsorted_mixed", unsorted_mixed),
+        (
+            "medium_1000_strided",
+            (0..n).step_by(29).take(1_000).collect(),
+        ),
+        ("medium_600_clustered", (100..700).collect()),
+    ];
+    for m in [0usize, 1, 3, 4, 5, 15, 16, 17, 31, 32, 33] {
+        cases.push(("ragged", (0..n).step_by(17).take(m).collect()));
+    }
+
+    let queries = gen_unit_f32(20, dim, 73);
+    let q_counts = [1usize, 2, 7, 8, 9, 16, 20];
+    let budgets = [INLINE, NonZeroUsize::new(2), NonZeroUsize::new(4), None];
+
+    for (label, allowed) in &cases {
+        for &nq in &q_counts {
+            let qs = &queries[..nq * dim];
+            let wants: Vec<_> = (0..nq)
+                .map(|i| {
+                    idx.search_filtered_f32(&qs[i * dim..(i + 1) * dim], allowed, 10, INLINE)
+                        .unwrap()
+                })
+                .collect();
+            for &t in &budgets {
+                let got = idx.search_batch_filtered_f32(qs, allowed, 10, t).unwrap();
+                assert_eq!(got.len(), nq, "{label} m={} nq={nq}", allowed.len());
+                for (qi, (g, w)) in got.iter().zip(&wants).enumerate() {
+                    assert_eq!(
+                        g.indices,
+                        w.indices,
+                        "{label} m={} nq={nq} t={t:?} q={qi}",
+                        allowed.len()
+                    );
+                    assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
+                    let gb: Vec<u32> = g.scores.iter().map(|s| s.to_bits()).collect();
+                    let wb: Vec<u32> = w.scores.iter().map(|s| s.to_bits()).collect();
+                    assert_eq!(gb, wb);
+                    assert_eq!(g.cert, w.cert);
+                }
+            }
+        }
+    }
+}

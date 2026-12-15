@@ -258,6 +258,36 @@ fn search_batch_f64_equals_search_f64() {
             assert_eq!(b.hits, one.hits, "{metric:?}");
             assert_eq!(b.cert, one.cert, "{metric:?}");
         }
+        let filters = vec![
+            None,
+            Some(FilterExpr::Eq {
+                key: "g".into(),
+                value: json!(1),
+            }),
+            Some(FilterExpr::Eq {
+                key: "g".into(),
+                value: json!(99),
+            }),
+            Some(FilterExpr::Eq {
+                key: "g".into(),
+                value: json!(1),
+            }),
+            None,
+            Some(FilterExpr::Eq {
+                key: "g".into(),
+                value: json!(2),
+            }),
+        ];
+        let grouped = s.search_batch_filters_f64(&qs, &filters, &opts).unwrap();
+        for ((q, flt), g) in qs.iter().zip(filters).zip(grouped) {
+            let per_q = SearchOptions {
+                filter: flt,
+                ..opts.clone()
+            };
+            let one = s.search_f64(q, &per_q).unwrap();
+            assert_eq!(g.hits, one.hits, "{metric:?}");
+            assert_eq!(g.cert, one.cert, "{metric:?}");
+        }
     }
     let empty = VerifiedStore::in_memory(None, Metric::Cosine).unwrap();
     let r = empty
@@ -267,4 +297,82 @@ fn search_batch_f64_equals_search_f64() {
     assert!(empty
         .search_batch_f64(&[vec![f64::NAN]], &SearchOptions::default())
         .is_err());
+}
+
+#[test]
+fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threads() {
+    let mut rng = Lcg(17);
+    let qs: Vec<Vec<f32>> = (0..20).map(|_| rng.vec()).collect();
+    // Payload filter ~5% of N=12_000 (600 docs): exercises `m >= 512 && m * nq >= 4096`
+    // parallel batching as well as sparse scratch-tile packing across all 3 metrics.
+    let sparse_filter = FilterExpr::Eq {
+        key: "doc_id_mod".into(),
+        value: json!(0),
+    };
+    let clustered_filter = FilterExpr::Lt {
+        key: "slot".into(),
+        value: json!(600),
+    };
+    for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+        let mut r = Lcg(23);
+        let s = VerifiedStore::new("t", Some(DIM), metric, None, false, false)
+            .unwrap()
+            .with_threads(budget(NonZeroUsize::new(4)));
+        let recs = (0..N)
+            .map(|i| UpsertRecord {
+                id: Some(format!("r{i:05}")),
+                doc_id: Some(format!("d{}", i % 1000)),
+                vector: r.vec(),
+                payload: json!({"doc_id_mod": i % 20, "slot": i}),
+                sparse: None,
+            })
+            .collect();
+        s.upsert(recs).unwrap();
+
+        for (fname, flt) in [("sparse", &sparse_filter), ("clustered", &clustered_filter)] {
+            for &nq in &[2usize, 8, 9, 20] {
+                let want: Vec<_> = qs[..nq]
+                    .iter()
+                    .map(|q| {
+                        s.search(
+                            q,
+                            &SearchOptions {
+                                k: 10,
+                                filter: Some(flt.clone()),
+                                threads: INLINE,
+                                ..SearchOptions::default()
+                            },
+                        )
+                        .unwrap()
+                    })
+                    .collect();
+                for t in [INLINE, NonZeroUsize::new(2), NonZeroUsize::new(4), None] {
+                    let got = s
+                        .search_batch(
+                            &qs[..nq],
+                            &SearchOptions {
+                                k: 10,
+                                filter: Some(flt.clone()),
+                                threads: t,
+                                ..SearchOptions::default()
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(got.len(), nq);
+                    for (qi, (g, w)) in got.iter().zip(&want).enumerate() {
+                        assert_eq!(
+                            g.hits.len(),
+                            w.hits.len(),
+                            "{metric:?} {fname} nq={nq} t={t:?} q={qi}"
+                        );
+                        for (gh, wh) in g.hits.iter().zip(&w.hits) {
+                            assert_eq!(gh.id, wh.id);
+                            assert_eq!(gh.score.to_bits(), wh.score.to_bits());
+                        }
+                        assert_eq!(g.cert, w.cert);
+                    }
+                }
+            }
+        }
+    }
 }

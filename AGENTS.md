@@ -9,7 +9,7 @@ Operational rules for coding agents working in this repository.
 
 ## 2. Principles
 
-Read `DECISIONS.md` before proposing architectural changes or reviving parked ideas.
+Read `DECISIONS.md` before proposing architectural changes or reviving parked ideas. Never change `DECISIONS.md` without asking.
 
 1. **Integers are the source of truth.** Floats only where they can weaken pruning, never where they can change an answer (D-022).
 2. **Every pruning trick has an integer bound**, proved zero-axiom in Lean and differentially tested against `ultrafine-guard` (D-002, D-011).

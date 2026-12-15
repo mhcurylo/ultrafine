@@ -455,6 +455,18 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                 }
                 pos += sub_run;
             } else {
+                const PF: usize = 2;
+                if pos + PF < count {
+                    super::prefetch_doc_in_tile(
+                        n_blocks,
+                        tile_code_stride,
+                        tile_meta_stride,
+                        tile_codes,
+                        tile_zps,
+                        tile_steps,
+                        ids[pos + PF],
+                    );
+                }
                 let lane = first_id % TILE_DOCS;
                 let v = score_doc_in_tile_sdot_avx512vnni(
                     n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums,

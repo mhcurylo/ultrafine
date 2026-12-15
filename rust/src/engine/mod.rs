@@ -16,9 +16,9 @@ pub use crate::quant::{
     validate_finite_f32, validate_finite_f64,
 };
 use crate::simd::{
-    dot_i16_i16, dot_i16_le_bytes, score_doc_in_tile_i16, score_filtered_tracked_with_tier,
-    score_tiles_tracked_with_tier, tile_code_offset, SimdTier, QUADS_PER_BLOCK, TILE_BLOCK_BYTES,
-    TILE_DOCS,
+    dot_i16_i16, dot_i16_le_bytes, pack_doc_into_scratch_tile, prefetch_doc_in_tile,
+    score_doc_in_tile_i16, score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
+    tile_code_offset, SimdTier, QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS,
 };
 use crate::threads::{Threads, INLINE};
 
@@ -296,12 +296,26 @@ fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
         return None;
     }
     let n = fan_out(threads)?;
-    let size = if n < rayon::current_num_threads() {
+    let size = if n < rayon::current_num_threads() || m < n * 4 * 1024 {
         m.div_ceil(n)
     } else {
-        (m / (n * 4)).clamp(1024, 4096)
+        (m / (n * 4)).min(4096)
     };
     Some(size.next_multiple_of(TILE_DOCS))
+}
+
+/// Pass-1 chunk size for batched scans: matches [`scan_chunk_size`] above `SCAN_PAR_MIN_DOCS`,
+/// and splits medium batches (`m >= 512`, `m * nq >= FINISH_PAR_MIN_DOCS`) evenly across `n`
+/// threads so each thread packs its slice once and scores all queries together.
+fn scan_chunk_size_batch(threads: Threads, m: usize, nq: usize) -> Option<usize> {
+    if m >= SCAN_PAR_MIN_DOCS {
+        return scan_chunk_size(threads, m);
+    }
+    if m >= 512 && m * nq >= FINISH_PAR_MIN_DOCS {
+        let n = fan_out(threads)?;
+        return Some(m.div_ceil(n).next_multiple_of(TILE_DOCS));
+    }
+    None
 }
 
 /// Filtered batches switch to masked tile scoring at `m / n_docs >= .0 / .1` (see
@@ -1638,12 +1652,20 @@ impl VerifiedIndex {
                 })
                 .collect();
         }
-        // Below `SCAN_PAR_MIN_DOCS` the scan runs inline, so the fan-out goes over the queries:
-        // at most `n` inline sub-batches, each result identical to its single-query search.
+        // Below `SCAN_PAR_MIN_DOCS` the scan runs inline for small `m`, so large-`Q` batches fan
+        // out over query strips of at least `MAX_BATCH_Q` (preserving full-width batching per
+        // worker). Smaller `Q` batches on strided filters fall through to `scan_partitions_batch`
+        // to split across `m`, while small clustered filters keep zero-merge query fan-out.
         if m < SCAN_PAR_MIN_DOCS && m * queries.len() >= FINISH_PAR_MIN_DOCS {
             if let Some(n) = fan_out(threads) {
+                let clustered_filter = allowed_ids.is_some_and(|ids| {
+                    ids.len() >= 16
+                        && ids[0] < ids[ids.len() / 2]
+                        && ids[ids.len() / 2] < ids[ids.len() - 1]
+                        && ids[ids.len() - 1] - ids[0] < ids.len() * 4
+                });
                 let mut chunk = queries.len().div_ceil(n);
-                if allowed_ids.is_none() {
+                if !clustered_filter {
                     chunk = chunk.next_multiple_of(crate::simd::MAX_BATCH_Q);
                 }
                 if chunk < queries.len() {
@@ -1716,7 +1738,6 @@ impl VerifiedIndex {
         threads: Threads,
         maps: &[M],
     ) -> Vec<StreamingPartition> {
-        let doc_at = |pos: usize| allowed_ids.map_or(pos, |ids| ids[pos]);
         use crate::simd::{score_tiles_batch_tracked_with_tier, BatchQuery, MAX_BATCH_Q};
         let nq = prepared.len();
         let views: Vec<BatchQuery<'_>> = prepared
@@ -1733,7 +1754,7 @@ impl VerifiedIndex {
             .collect();
         // Dense sorted filters: score each `STREAM_BATCH_DOCS` window holding candidates with the
         // batch tile kernel and keep the candidate lanes. Above `DENSE_BATCH_MIN_FRAC` that beats
-        // the per-query gather (1M x 768d, 5T Q = 100: F = 0.35 328 -> 393 QPS, F = 0.5 325 -> 390;
+        // per-tile packing (1M x 768d, 5T Q = 100: F = 0.35 328 -> 393 QPS, F = 0.5 325 -> 390;
         // F = 0.25 loses, 404 -> 395).
         let dense_ids = allowed_ids.filter(|ids| {
             ids.len() * DENSE_BATCH_MIN_FRAC.1 >= self.n_docs * DENSE_BATCH_MIN_FRAC.0
@@ -1750,11 +1771,21 @@ impl VerifiedIndex {
                 }
             }
         };
+        let tile_run_len = |ids: &[usize], idx: usize, end: usize| -> usize {
+            let tile = ids[idx] / TILE_DOCS;
+            let mut r = 1usize;
+            while idx + r < end && (ids[idx + r] / TILE_DOCS) == tile {
+                r += 1;
+            }
+            r
+        };
+        let tile_code_stride = self.n_blocks * TILE_BLOCK_BYTES;
+        let tile_meta_stride = self.n_blocks * TILE_DOCS;
         let scan_range = |accs: &mut Vec<StreamingTopK>,
                           start: usize,
                           end: usize,
                           shared: Option<&[AtomicI64]>| {
-            let mut bufs = vec![[(0i64, 0u64); STREAM_BATCH_DOCS]; MAX_BATCH_Q];
+            let mut bufs = Box::new([[(0i64, 0u64); STREAM_BATCH_DOCS]; MAX_BATCH_Q]);
             if let Some(ids) = dense_ids {
                 let mut p = start;
                 while p < end {
@@ -1768,8 +1799,17 @@ impl VerifiedIndex {
                     }
                     for g0 in (0..nq).step_by(MAX_BATCH_Q) {
                         let g = (nq - g0).min(MAX_BATCH_Q);
-                        let mut outs: Vec<&mut [(i64, u64)]> =
-                            bufs[..g].iter_mut().map(|b| &mut b[..count]).collect();
+                        let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
+                        let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
+                            &mut b0[..count],
+                            &mut b1[..count],
+                            &mut b2[..count],
+                            &mut b3[..count],
+                            &mut b4[..count],
+                            &mut b5[..count],
+                            &mut b6[..count],
+                            &mut b7[..count],
+                        ];
                         score_tiles_batch_tracked_with_tier(
                             tier,
                             doc0 / TILE_DOCS,
@@ -1782,7 +1822,7 @@ impl VerifiedIndex {
                             &self.r_l2,
                             &self.d_hat_l2,
                             &views[g0..g0 + g],
-                            &mut outs,
+                            &mut outs[..g],
                         );
                         for ((acc, buf), map) in accs[g0..g0 + g]
                             .iter_mut()
@@ -1804,30 +1844,218 @@ impl VerifiedIndex {
                 }
                 return;
             }
+            if let Some(ids) = allowed_ids {
+                const SPARSE_PACK_MIN_Q: usize = 3;
+                struct ScratchTile {
+                    codes: Vec<i8>,
+                    zps: Vec<i16>,
+                    steps: Vec<u16>,
+                    r_l2: [u32; TILE_DOCS],
+                    d_hat_l2: [u32; TILE_DOCS],
+                }
+                let mut scratch: Option<ScratchTile> = None;
+                let mut p = start;
+                let mut next_sync = start;
+                while p < end {
+                    if p >= next_sync {
+                        sync(accs, shared);
+                        next_sync = p + STREAM_BATCH_DOCS;
+                    }
+                    let run = tile_run_len(ids, p, end);
+                    if run >= 4 {
+                        let tile0 = ids[p] / TILE_DOCS;
+                        let mut q = p + run;
+                        let mut n_tiles = 1usize;
+                        while q < end && n_tiles < STREAM_BATCH_DOCS / TILE_DOCS {
+                            let next_tile = ids[q] / TILE_DOCS;
+                            if next_tile != tile0 + n_tiles {
+                                break;
+                            }
+                            let next_run = tile_run_len(ids, q, end);
+                            if next_run < 4 {
+                                break;
+                            }
+                            q += next_run;
+                            n_tiles += 1;
+                        }
+                        let doc0 = tile0 * TILE_DOCS;
+                        let valid = (self.n_docs - doc0).min(n_tiles * TILE_DOCS);
+                        for g0 in (0..nq).step_by(MAX_BATCH_Q) {
+                            let g = (nq - g0).min(MAX_BATCH_Q);
+                            let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
+                            let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
+                                &mut b0[..valid],
+                                &mut b1[..valid],
+                                &mut b2[..valid],
+                                &mut b3[..valid],
+                                &mut b4[..valid],
+                                &mut b5[..valid],
+                                &mut b6[..valid],
+                                &mut b7[..valid],
+                            ];
+                            score_tiles_batch_tracked_with_tier(
+                                tier,
+                                tile0,
+                                n_tiles,
+                                valid,
+                                self.n_blocks,
+                                &self.tile_codes,
+                                &self.tile_zps,
+                                &self.tile_steps,
+                                &self.r_l2,
+                                &self.d_hat_l2,
+                                &views[g0..g0 + g],
+                                &mut outs[..g],
+                            );
+                            for ((acc, buf), map) in accs[g0..g0 + g]
+                                .iter_mut()
+                                .zip(&bufs[..g])
+                                .zip(&maps[g0..g0 + g])
+                            {
+                                for (pp, &id) in (p..q).zip(&ids[p..q]) {
+                                    let (v, e) = buf[id - doc0];
+                                    let (v, e) = if M::IDENTITY {
+                                        (v, e)
+                                    } else {
+                                        map.stage(id, v, e)
+                                    };
+                                    acc.push(pp, v, e);
+                                }
+                            }
+                        }
+                        p = q;
+                    } else if nq < SPARSE_PACK_MIN_Q {
+                        let max_sparse = (end - p).min(STREAM_BATCH_DOCS);
+                        let mut n_sparse = 0usize;
+                        while n_sparse < max_sparse {
+                            let r = tile_run_len(ids, p + n_sparse, end);
+                            if r >= 4 {
+                                break;
+                            }
+                            n_sparse += r;
+                        }
+                        n_sparse = n_sparse.min(max_sparse);
+                        let buf = &mut bufs[0][..n_sparse];
+                        for ((pq, acc), map) in prepared.iter().zip(accs.iter_mut()).zip(maps) {
+                            self.score_candidates_into(tier, pq, Some(ids), p, n_sparse, buf);
+                            for (j, &(v, e)) in buf.iter().enumerate() {
+                                let (v, e) = if M::IDENTITY {
+                                    (v, e)
+                                } else {
+                                    map.stage(ids[p + j], v, e)
+                                };
+                                acc.push(p + j, v, e);
+                            }
+                        }
+                        p += n_sparse;
+                    } else {
+                        let sc = scratch.get_or_insert_with(|| ScratchTile {
+                            codes: vec![0i8; tile_code_stride],
+                            zps: vec![0i16; tile_meta_stride],
+                            steps: vec![1u16; tile_meta_stride],
+                            r_l2: [0u32; TILE_DOCS],
+                            d_hat_l2: [0u32; TILE_DOCS],
+                        });
+                        const PF: usize = 2;
+                        let mut n_pack = 0usize;
+                        while p + n_pack < end && n_pack < TILE_DOCS {
+                            if n_pack > 0 && tile_run_len(ids, p + n_pack, end) >= 4 {
+                                break;
+                            }
+                            if p + n_pack + PF < end {
+                                prefetch_doc_in_tile(
+                                    self.n_blocks,
+                                    tile_code_stride,
+                                    tile_meta_stride,
+                                    &self.tile_codes,
+                                    &self.tile_zps,
+                                    &self.tile_steps,
+                                    ids[p + n_pack + PF],
+                                );
+                            }
+                            let id = ids[p + n_pack];
+                            pack_doc_into_scratch_tile(
+                                self.n_blocks,
+                                tile_code_stride,
+                                tile_meta_stride,
+                                &self.tile_codes,
+                                &self.tile_zps,
+                                &self.tile_steps,
+                                id,
+                                n_pack,
+                                &mut sc.codes,
+                                &mut sc.zps,
+                                &mut sc.steps,
+                            );
+                            sc.r_l2[n_pack] = self.r_l2[id];
+                            sc.d_hat_l2[n_pack] = self.d_hat_l2[id];
+                            n_pack += 1;
+                        }
+                        for g0 in (0..nq).step_by(MAX_BATCH_Q) {
+                            let g = (nq - g0).min(MAX_BATCH_Q);
+                            let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
+                            let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
+                                &mut b0[..n_pack],
+                                &mut b1[..n_pack],
+                                &mut b2[..n_pack],
+                                &mut b3[..n_pack],
+                                &mut b4[..n_pack],
+                                &mut b5[..n_pack],
+                                &mut b6[..n_pack],
+                                &mut b7[..n_pack],
+                            ];
+                            score_tiles_batch_tracked_with_tier(
+                                tier,
+                                0,
+                                1,
+                                n_pack,
+                                self.n_blocks,
+                                &sc.codes,
+                                &sc.zps,
+                                &sc.steps,
+                                &sc.r_l2,
+                                &sc.d_hat_l2,
+                                &views[g0..g0 + g],
+                                &mut outs[..g],
+                            );
+                            for ((acc, buf), map) in accs[g0..g0 + g]
+                                .iter_mut()
+                                .zip(&bufs[..g])
+                                .zip(&maps[g0..g0 + g])
+                            {
+                                for (j, &id) in ids[p..p + n_pack].iter().enumerate() {
+                                    let (v, e) = buf[j];
+                                    let (v, e) = if M::IDENTITY {
+                                        (v, e)
+                                    } else {
+                                        map.stage(id, v, e)
+                                    };
+                                    acc.push(p + j, v, e);
+                                }
+                            }
+                        }
+                        p += n_pack;
+                    }
+                }
+                return;
+            }
             let mut pos = start;
             while pos < end {
                 sync(accs, shared);
                 let count = (end - pos).min(STREAM_BATCH_DOCS);
-                if allowed_ids.is_some() {
-                    let buf = &mut bufs[0][..count];
-                    for ((p, acc), map) in prepared.iter().zip(accs.iter_mut()).zip(maps) {
-                        self.score_candidates_into(tier, p, allowed_ids, pos, count, buf);
-                        for (j, &(v, e)) in buf.iter().enumerate() {
-                            let (v, e) = if M::IDENTITY {
-                                (v, e)
-                            } else {
-                                map.stage(doc_at(pos + j), v, e)
-                            };
-                            acc.push(pos + j, v, e);
-                        }
-                    }
-                    pos += count;
-                    continue;
-                }
                 for g0 in (0..nq).step_by(MAX_BATCH_Q) {
                     let g = (nq - g0).min(MAX_BATCH_Q);
-                    let mut outs: Vec<&mut [(i64, u64)]> =
-                        bufs[..g].iter_mut().map(|b| &mut b[..count]).collect();
+                    let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
+                    let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
+                        &mut b0[..count],
+                        &mut b1[..count],
+                        &mut b2[..count],
+                        &mut b3[..count],
+                        &mut b4[..count],
+                        &mut b5[..count],
+                        &mut b6[..count],
+                        &mut b7[..count],
+                    ];
                     score_tiles_batch_tracked_with_tier(
                         tier,
                         pos / TILE_DOCS,
@@ -1840,7 +2068,7 @@ impl VerifiedIndex {
                         &self.r_l2,
                         &self.d_hat_l2,
                         &views[g0..g0 + g],
-                        &mut outs,
+                        &mut outs[..g],
                     );
                     for ((acc, buf), map) in accs[g0..g0 + g]
                         .iter_mut()
@@ -1854,7 +2082,7 @@ impl VerifiedIndex {
                 pos += count;
             }
         };
-        let accs = if let Some(chunk_size) = scan_chunk_size(threads, m) {
+        let accs = if let Some(chunk_size) = scan_chunk_size_batch(threads, m, nq) {
             (0..m.div_ceil(chunk_size))
                 .into_par_iter()
                 .fold(new_accs, |mut accs, ci| {

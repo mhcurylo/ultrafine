@@ -492,6 +492,117 @@ pub(crate) fn tile_code_offset(
     ((tile * n_blocks + b) * 4 + sub) * SUBTILE_BLOCK_BYTES + g * 16 + d * 4
 }
 
+/// Hint L1d read prefetch for `ptr` (no-op on targets without a prefetch intrinsic).
+#[inline(always)]
+fn prefetch_read_l1(ptr: *const u8) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: `prfm pldl1keep` is a non-faulting hint instruction; no memory is read by Rust.
+    unsafe {
+        core::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) ptr, options(nostack, readonly, preserves_flags));
+    }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: `_mm_prefetch` is a non-faulting hint available on all x86_64 CPUs (SSE).
+    unsafe {
+        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(ptr as *const i8);
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let _ = ptr;
+}
+
+/// Prefetch the leading blocks and quantization metadata of `doc_id` ahead of a sparse gather.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn prefetch_doc_in_tile(
+    n_blocks: usize,
+    tile_code_stride: usize,
+    tile_meta_stride: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    doc_id: usize,
+) {
+    let tile = doc_id / TILE_DOCS;
+    debug_assert!(n_blocks > 0);
+    debug_assert!((tile + 1) * tile_code_stride <= tile_codes.len());
+    debug_assert!((tile + 1) * tile_meta_stride <= tile_zps.len().min(tile_steps.len()));
+    let lane = doc_id % TILE_DOCS;
+    let sub = lane >> 2;
+    let base = tile * tile_code_stride + sub * SUBTILE_BLOCK_BYTES;
+    let meta = tile * tile_meta_stride + lane;
+    // SAFETY: `tile` bounds are checked above for all `b in 0..n_blocks` and `lane < TILE_DOCS`.
+    unsafe {
+        prefetch_read_l1(tile_zps.as_ptr().add(meta) as *const u8);
+        prefetch_read_l1(tile_steps.as_ptr().add(meta) as *const u8);
+        let cp = tile_codes.as_ptr().add(base);
+        for b in 0..n_blocks.min(4) {
+            prefetch_read_l1(cp.add(b * TILE_BLOCK_BYTES) as *const u8);
+        }
+    }
+}
+
+/// Copy one document (`src_id`) from `tile_codes`/`tile_zps`/`tile_steps` into `dst_lane` of a
+/// single-tile L1 scratch buffer (`UFV3` layout), so batched scans can score sparse filtered rows
+/// with the full vertical batch kernel.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn pack_doc_into_scratch_tile(
+    n_blocks: usize,
+    tile_code_stride: usize,
+    tile_meta_stride: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    src_id: usize,
+    dst_lane: usize,
+    sc_codes: &mut [i8],
+    sc_zps: &mut [i16],
+    sc_steps: &mut [u16],
+) {
+    debug_assert_eq!(tile_code_stride, n_blocks * TILE_BLOCK_BYTES);
+    debug_assert_eq!(tile_meta_stride, n_blocks * TILE_DOCS);
+    let src_tile = src_id / TILE_DOCS;
+    let src_lane = src_id % TILE_DOCS;
+    assert!(n_blocks > 0);
+    assert!(dst_lane < TILE_DOCS);
+    assert!((src_tile + 1) * tile_code_stride <= tile_codes.len());
+    assert!((src_tile + 1) * tile_meta_stride <= tile_zps.len().min(tile_steps.len()));
+    assert!(sc_codes.len() >= tile_code_stride);
+    assert!(sc_zps.len() >= tile_meta_stride);
+    assert!(sc_steps.len() >= tile_meta_stride);
+
+    let src_sub = src_lane >> 2;
+    let src_d = src_lane & 3;
+    let dst_sub = dst_lane >> 2;
+    let dst_d = dst_lane & 3;
+    let src_code_off = src_tile * tile_code_stride + src_sub * SUBTILE_BLOCK_BYTES + src_d * 4;
+    let dst_code_off = dst_sub * SUBTILE_BLOCK_BYTES + dst_d * 4;
+    let src_meta_off = src_tile * tile_meta_stride + src_lane;
+    let dst_meta_off = dst_lane;
+
+    // SAFETY: All bounds for `b in 0..n_blocks` and `g in 0..QUADS_PER_BLOCK` (4 bytes at
+    // `code_off + b * TILE_BLOCK_BYTES + g * 16`, strictly inside each tile's `tile_code_stride`)
+    // and meta offsets (`meta_off + b * TILE_DOCS < tile_meta_stride`) are asserted above.
+    unsafe {
+        let s_codes = tile_codes.as_ptr().add(src_code_off);
+        let d_codes = sc_codes.as_mut_ptr().add(dst_code_off);
+        let s_zps = tile_zps.as_ptr().add(src_meta_off);
+        let d_zps = sc_zps.as_mut_ptr().add(dst_meta_off);
+        let s_steps = tile_steps.as_ptr().add(src_meta_off);
+        let d_steps = sc_steps.as_mut_ptr().add(dst_meta_off);
+        for b in 0..n_blocks {
+            let sp = s_codes.add(b * TILE_BLOCK_BYTES);
+            let dp = d_codes.add(b * TILE_BLOCK_BYTES);
+            for g in 0..QUADS_PER_BLOCK {
+                let v = core::ptr::read_unaligned(sp.add(g * 16) as *const u32);
+                core::ptr::write_unaligned(dp.add(g * 16) as *mut u32, v);
+            }
+            let mo = b * TILE_DOCS;
+            *d_zps.add(mo) = *s_zps.add(mo);
+            *d_steps.add(mo) = *s_steps.add(mo);
+        }
+    }
+}
+
 /// Portable scalar reference for scoring one 16-doc vertical tile using shifted `i8` codes
 /// (`c_s = (c_u8 as i32 - 128) as i8`) and per-block symmetric `i8` query quantization.
 ///
@@ -1801,6 +1912,18 @@ unsafe fn score_filtered_tracked_neon_dotprod(
                 }
                 pos += sub_run;
             } else {
+                const PF: usize = 2;
+                if pos + PF < count {
+                    prefetch_doc_in_tile(
+                        n_blocks,
+                        tile_code_stride,
+                        tile_meta_stride,
+                        tile_codes,
+                        tile_zps,
+                        tile_steps,
+                        ids[pos + PF],
+                    );
+                }
                 let lane = first_id % TILE_DOCS;
                 let v = score_doc_in_tile_sdot_neon_dotprod(
                     n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
@@ -2465,6 +2588,18 @@ unsafe fn score_filtered_tracked_avx2(
                 }
                 pos += sub_run;
             } else {
+                const PF: usize = 2;
+                if pos + PF < count {
+                    prefetch_doc_in_tile(
+                        n_blocks,
+                        tile_code_stride,
+                        tile_meta_stride,
+                        tile_codes,
+                        tile_zps,
+                        tile_steps,
+                        ids[pos + PF],
+                    );
+                }
                 let lane = first_id % TILE_DOCS;
                 let v = score_doc_in_tile_sdot_avx2(
                     n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
