@@ -35,9 +35,9 @@ Floats are converted once, at ingest and query preparation, into integers using 
 - ties on the exact score break by id ascending;
 - every search reports `ties_beyond_k`, and `with_ties=True` returns the full tie class at the k-th score.
 
-All SIMD tiers (NEON, SDOT, i8mm, AVX2, AVX-512, scalar) produce identical results, verified across `x86_64` and `aarch64` against the same golden transcript hash.
+All SIMD tiers (NEON, SDOT, i8mm, AVX2, AVX-512, scalar) produce identical results, verified across Linux (x86_64) and macOS (aarch64) against the same golden transcript hash.
 
-The embedding model is outside this boundary.
+The embedding model and LLM are outside this boundary.
 
 ## Features
 
