@@ -1,0 +1,13 @@
+[cores] macOS: 4 threads at QoS interactive (4 P cores)
+raw 512-B append p50: write only 0.002 ms, fsync 0.024 ms, F_FULLFSYNC 3.990 ms
+system                 p50 ms   p90 ms  survived kill -9
+ultrafine:every_op      3.956    4.025  200/200 (acked 200)
+ultrafine:batched       0.004    0.006  200/200 (acked 200)
+ultrafine:none          0.003    0.005  200/200 (acked 200)
+sqlite                  0.173    0.207  200/200 (acked 200)
+chroma                  1.167    1.419  200/200 (acked 200)
+/Users/mika/twerk/ultrafine/bench/.venv/lib/python3.12/site-packages/qdrant_client/qdrant_remote.py:295: UserWarning: Failed to obtain server version. Unable to check client-server compatibility. Set check_compatibility=False to skip version check.
+  show_warning(
+qdrant                  0.284    0.405  200/200 (acked 200)
+lancedb                 0.959    1.111  200/200 (acked 199)
+[cores] budget 4: peak 0.35 cores at t=4s (1-s windows, whole process tree) -> ok; max threads: main 15, python3.12 15, qdrant 35

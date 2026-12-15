@@ -1,0 +1,16 @@
+[cores] macOS: 4 threads at QoS interactive (4 P cores)
+arxiv768_100k: n=100000 d=768 queries=200
+   1T single   743.6 QPS | Q=1   876.2 (1.18x) Q=4  1325.5 (1.78x) Q=8  1338.8 (1.80x) Q=32  1337.4 (1.80x) Q=100  1359.3 (1.83x)
+   4T single   883.7 QPS | Q=1   888.0 (1.00x) Q=4  2778.1 (3.14x) Q=8  3422.1 (3.87x) Q=32  3761.5 (4.26x) Q=100  3806.9 (4.31x)
+  ids identical to single-query search on every query
+arxiv768_1m: n=1000000 d=768 queries=200
+   1T single    82.2 QPS | Q=1    87.6 (1.07x) Q=4   140.4 (1.71x) Q=8   140.9 (1.71x) Q=32   140.3 (1.71x) Q=100   142.6 (1.73x)
+   4T single    92.8 QPS | Q=1    92.7 (1.00x) Q=4   336.6 (3.63x) Q=8   418.1 (4.50x) Q=32   429.6 (4.63x) Q=100   438.7 (4.73x)
+  ids identical to single-query search on every query
+dbpedia1536_100k: cached index is from an older format, rebuilding
+dbpedia1536_100k: building index (100000 docs) ...
+dbpedia1536_100k: n=100000 d=1536 queries=200
+   1T single   444.3 QPS | Q=1   450.7 (1.01x) Q=4   622.8 (1.40x) Q=8   680.0 (1.53x) Q=32   722.7 (1.63x) Q=100   739.8 (1.67x)
+   4T single   453.9 QPS | Q=1   453.5 (1.00x) Q=4  1439.1 (3.17x) Q=8  1882.2 (4.15x) Q=32  2124.9 (4.68x) Q=100  2181.6 (4.81x)
+  ids identical to single-query search on every query
+[cores] budget 4: peak 3.98 cores at t=16s (1-s windows, whole process tree) -> ok; max threads: main 5

@@ -1,0 +1,344 @@
+{
+  "hardware": "aarch64, Linux aarch64, 8 CPUs; Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7]",
+  "concurrent_churn": [
+    {
+      "engine": "UltrafineMem0VectorStore (every_op)",
+      "n_ops": 1600,
+      "n_threads": 8,
+      "wall_s": 0.9725192300002163,
+      "ops_per_sec": 1645.211683885823,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 5.18651366999336,
+          "p50_ms": 0.7596660000217526,
+          "p95_ms": 22.965824999891982,
+          "p99_ms": 30.578110630149233,
+          "qps": 192.80774401222783
+        },
+        "insert": {
+          "mean_ms": 3.997048046863938,
+          "p50_ms": 3.566239499832591,
+          "p95_ms": 6.092407699975411,
+          "p99_ms": 7.634699609939163,
+          "qps": 250.18463332823694
+        },
+        "update": {
+          "mean_ms": 4.554901934389477,
+          "p50_ms": 4.356304500333863,
+          "p95_ms": 6.568945700064433,
+          "p99_ms": 7.965571720169466,
+          "qps": 219.54369477200095
+        },
+        "delete": {
+          "mean_ms": 4.116281775017683,
+          "p50_ms": 4.242090500156337,
+          "p95_ms": 5.911186800017274,
+          "p99_ms": 6.554566210043048,
+          "qps": 242.93769344682536
+        }
+      },
+      "durability": "full barrier per write (macOS F_FULLFSYNC): power-loss safe"
+    },
+    {
+      "engine": "UltrafineMem0VectorStore (group_commit)",
+      "n_ops": 4000,
+      "n_threads": 8,
+      "wall_s": 0.6982170100000076,
+      "ops_per_sec": 5728.877902874289,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 0.2952744239994445,
+          "p50_ms": 0.2488805002940353,
+          "p95_ms": 0.5519796501175733,
+          "p99_ms": 0.7245156200451675,
+          "qps": 3386.6800464976313
+        },
+        "insert": {
+          "mean_ms": 2.3896085475030304,
+          "p50_ms": 2.148638499875233,
+          "p95_ms": 3.1544433500585,
+          "p99_ms": 3.9630213900773015,
+          "qps": 418.47858346712405
+        },
+        "update": {
+          "mean_ms": 2.4834557587450945,
+          "p50_ms": 2.2948530001940526,
+          "p95_ms": 3.32928735022051,
+          "p99_ms": 3.881772239701604,
+          "qps": 402.6647128617689
+        },
+        "delete": {
+          "mean_ms": 2.2223065025104916,
+          "p50_ms": 2.200005500071711,
+          "p95_ms": 3.3375413999920047,
+          "p99_ms": 3.8071190198934346,
+          "qps": 449.982933888877
+        }
+      },
+      "durability": "acked write synced (F_FULLFSYNC), concurrent writers share one sync: power-loss safe"
+    },
+    {
+      "engine": "UltrafineMem0VectorStore (every_op, fsync off)",
+      "n_ops": 40000,
+      "n_threads": 8,
+      "wall_s": 3.871295401000225,
+      "ops_per_sec": 10332.458739693493,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 0.7794277453013819,
+          "p50_ms": 0.772294999933365,
+          "p95_ms": 1.0716634000345946,
+          "p99_ms": 1.3769846999002744,
+          "qps": 1282.9925622077121
+        },
+        "insert": {
+          "mean_ms": 0.6905629783776703,
+          "p50_ms": 0.6636145001266414,
+          "p95_ms": 0.918946800038611,
+          "p99_ms": 1.2287887499633143,
+          "qps": 1448.0938470656008
+        },
+        "update": {
+          "mean_ms": 0.6626780111296284,
+          "p50_ms": 0.605463500278347,
+          "p95_ms": 0.8743113498667298,
+          "p99_ms": 1.146662429978279,
+          "qps": 1509.028492276903
+        },
+        "delete": {
+          "mean_ms": 0.6689800292537029,
+          "p50_ms": 0.585680000085631,
+          "p95_ms": 0.8844670997405041,
+          "p99_ms": 1.2563724898063808,
+          "qps": 1494.8129335274396
+        }
+      },
+      "durability": "set_fsync_enabled(False): page cache per write, no barrier: kill -9 safe"
+    },
+    {
+      "engine": "Mem0 ChromaDB",
+      "n_ops": 800,
+      "n_threads": 8,
+      "wall_s": 10.420241198999975,
+      "ops_per_sec": 76.77365472852736,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 110.79324188751,
+          "p50_ms": 89.07083949998196,
+          "p95_ms": 255.65169184985734,
+          "p99_ms": 451.21529679985963,
+          "qps": 9.025821277215758
+        },
+        "insert": {
+          "mean_ms": 84.06887233128089,
+          "p50_ms": 60.723464500142654,
+          "p95_ms": 204.2787780498201,
+          "p99_ms": 279.955900520049,
+          "qps": 11.895009083259865
+        },
+        "update": {
+          "mean_ms": 86.98643342500247,
+          "p50_ms": 79.38003850017594,
+          "p95_ms": 166.19177345003183,
+          "p99_ms": 227.51585568981676,
+          "qps": 11.496045539815988
+        },
+        "delete": {
+          "mean_ms": 98.85056102496605,
+          "p50_ms": 80.04110549995858,
+          "p95_ms": 236.37934309997488,
+          "p99_ms": 297.2581128698992,
+          "qps": 10.116280470552276
+        }
+      },
+      "durability": "no full barrier per write (1.15 ms): kill -9 safe"
+    },
+    {
+      "engine": "Mem0 Qdrant (server)",
+      "n_ops": 6000,
+      "n_threads": 8,
+      "wall_s": 5.950405070000215,
+      "ops_per_sec": 1008.3347149339168,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 7.47203876266758,
+          "p50_ms": 7.16270449993317,
+          "p95_ms": 10.65747395000471,
+          "p99_ms": 12.837313859777163,
+          "qps": 133.83228216056412
+        },
+        "insert": {
+          "mean_ms": 8.371369185830796,
+          "p50_ms": 8.024671499924807,
+          "p95_ms": 11.941136850123257,
+          "p99_ms": 13.479024790008225,
+          "qps": 119.4547723080448
+        },
+        "update": {
+          "mean_ms": 8.21215087416249,
+          "p50_ms": 8.000131000017063,
+          "p95_ms": 11.737582549881152,
+          "p99_ms": 13.532112999901074,
+          "qps": 121.77077787821139
+        },
+        "delete": {
+          "mean_ms": 7.9632338166637355,
+          "p50_ms": 7.680679000031887,
+          "p95_ms": 11.452628549773179,
+          "p99_ms": 13.498059349731193,
+          "qps": 125.57712394522638
+        }
+      },
+      "durability": "page cache per write, WAL flushed every 5 s: kill -9 safe"
+    },
+    {
+      "engine": "Mem0 FAISS (mutex O(N) rebuild)",
+      "n_ops": 160,
+      "n_threads": 8,
+      "wall_s": 8.583722759000011,
+      "ops_per_sec": 18.639931005721312,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": true,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 86.62674529998071,
+          "p50_ms": 6.211124500168808,
+          "p95_ms": 655.4241632001086,
+          "p99_ms": 1259.453651659967,
+          "qps": 11.543778962687435
+        },
+        "insert": {
+          "mean_ms": 447.14229665626704,
+          "p50_ms": 522.1761040002093,
+          "p95_ms": 688.1155342500506,
+          "p99_ms": 689.0750508102701,
+          "qps": 2.2364245285628455
+        },
+        "update": {
+          "mean_ms": 1144.9731308437947,
+          "p50_ms": 1071.273180999924,
+          "p95_ms": 1955.454824300159,
+          "p99_ms": 2012.0556459700674,
+          "qps": 0.8733829406660785
+        },
+        "delete": {
+          "mean_ms": 281.3192198750869,
+          "p50_ms": 86.1845045001246,
+          "p95_ms": 949.566314249978,
+          "p99_ms": 1133.5389844498877,
+          "qps": 3.5546806949202625
+        }
+      }
+    }
+  ],
+  "score_normalization": {
+    "cosine": {
+      "top1_score": 0.7954320907592773,
+      "top10_score": 0.7533887028694153,
+      "monotonic_desc": true,
+      "in_unit_0_1": true
+    },
+    "euclidean": {
+      "top1_score": 0.6098896368192656,
+      "top10_score": 0.5874372403519018,
+      "monotonic_desc": true,
+      "in_unit_0_1": true
+    },
+    "inner_product": {
+      "top1_score": 0.7954321192986687,
+      "top10_score": 0.7533887190089563,
+      "monotonic_desc": true,
+      "in_unit_0_1": true
+    }
+  },
+  "temporal_filters": [
+    {
+      "n_docs": 10000,
+      "engine": "UltrafineMem0VectorStore",
+      "mean_ms": 0.1871362749511718,
+      "p50_ms": 0.1855509999586502,
+      "p95_ms": 0.21359584980018553,
+      "p99_ms": 0.25484892004897114,
+      "qps": 5343.699399065858,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "n_docs": 10000,
+      "engine": "Mem0 Qdrant",
+      "mean_ms": 2.121678475009503,
+      "p50_ms": 2.0985550002023956,
+      "p95_ms": 2.315020899936826,
+      "p99_ms": 2.3654442899714923,
+      "qps": 471.3249494580092,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "n_docs": 10000,
+      "engine": "Mem0 ChromaDB",
+      "mean_ms": 25.885785425009544,
+      "p50_ms": 25.92946050003775,
+      "p95_ms": 26.6684880501316,
+      "p99_ms": 26.718712460160532,
+      "qps": 38.63124041173,
+      "exact_set_fp32": 0.975
+    },
+    {
+      "n_docs": 50000,
+      "engine": "UltrafineMem0VectorStore",
+      "mean_ms": 0.49492372504573723,
+      "p50_ms": 0.4787170000781771,
+      "p95_ms": 0.58712275013022,
+      "p99_ms": 0.672602769977857,
+      "qps": 2020.5133627562254,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "n_docs": 50000,
+      "engine": "Mem0 Qdrant",
+      "mean_ms": 8.628407400021842,
+      "p50_ms": 5.771398499973657,
+      "p95_ms": 6.0535800000934605,
+      "p99_ms": 75.18283916981994,
+      "qps": 115.89624291470852,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "n_docs": 50000,
+      "engine": "Mem0 ChromaDB",
+      "mean_ms": 137.856269124984,
+      "p50_ms": 125.11777400004576,
+      "p95_ms": 208.98099559985894,
+      "p99_ms": 212.36276479004118,
+      "qps": 7.253931985446193,
+      "exact_set_fp32": 1.0
+    }
+  ],
+  "search_batch": {
+    "n_queries": 100,
+    "sequential_ms": 47.61734800013073,
+    "search_batch_ms": 25.626616999943508,
+    "speedup": 1.8581207187915478
+  }
+}

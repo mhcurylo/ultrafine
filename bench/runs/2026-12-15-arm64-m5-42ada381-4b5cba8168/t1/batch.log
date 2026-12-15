@@ -1,0 +1,14 @@
+[cores] macOS: 1 threads at QoS interactive (4 P cores)
+arxiv768_100k: n=100000 d=768 queries=200
+   1T single   753.4 QPS | Q=1   860.1 (1.14x) Q=4  1238.3 (1.64x) Q=8  1259.2 (1.67x) Q=32  1254.9 (1.67x) Q=100  1322.9 (1.76x)
+   1T single   871.4 QPS | Q=1   867.2 (1.00x) Q=4  1232.5 (1.41x) Q=8  1261.2 (1.45x) Q=32  1257.2 (1.44x) Q=100  1281.9 (1.47x)
+  ids identical to single-query search on every query
+arxiv768_1m: n=1000000 d=768 queries=200
+   1T single    74.0 QPS | Q=1    72.2 (0.98x) Q=4   124.3 (1.68x) Q=8   128.0 (1.73x) Q=32   132.1 (1.79x) Q=100   134.1 (1.81x)
+   1T single    79.8 QPS | Q=1    77.3 (0.97x) Q=4   123.6 (1.55x) Q=8   131.2 (1.64x) Q=32   134.2 (1.68x) Q=100   134.5 (1.68x)
+  ids identical to single-query search on every query
+dbpedia1536_100k: n=100000 d=1536 queries=200
+   1T single   426.6 QPS | Q=1   444.5 (1.04x) Q=4   548.3 (1.29x) Q=8   617.0 (1.45x) Q=32   654.1 (1.53x) Q=100   665.7 (1.56x)
+   1T single   444.6 QPS | Q=1   379.2 (0.85x) Q=4   527.3 (1.19x) Q=8   614.2 (1.38x) Q=32   678.2 (1.53x) Q=100   704.8 (1.59x)
+  ids identical to single-query search on every query
+[cores] budget 1: peak 1.01 cores at t=21s (1-s windows, whole process tree) -> ok; max threads: main 2

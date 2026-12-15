@@ -1,0 +1,14 @@
+[cores] macOS: 4 threads at QoS interactive (4 P cores)
+arxiv768_100k store: n=100000 d=768 queries=200 filter=1/1
+   1T per query: total 1.146 ms = filter 0.000 + scan/rest 1.146
+   1T single   872.9 QPS | Q=1   876.2 (1.00x) Q=4  1320.5 (1.51x) Q=8  1332.6 (1.53x) Q=32  1340.9 (1.54x) Q=100  1360.0 (1.56x)
+   4T per query: total 1.115 ms = filter 0.000 + scan/rest 1.115
+   4T single   896.5 QPS | Q=1   900.3 (1.00x) Q=4  2749.2 (3.07x) Q=8  3354.5 (3.74x) Q=32  3685.0 (4.11x) Q=100  3750.5 (4.18x)
+  hits, payloads and certificates identical to single-query search
+arxiv768_1m store: n=1000000 d=768 queries=200 filter=1/1
+   1T per query: total 11.594 ms = filter 0.000 + scan/rest 11.594
+   1T single    86.3 QPS | Q=1    87.9 (1.02x) Q=4   140.0 (1.62x) Q=8   140.7 (1.63x) Q=32   139.8 (1.62x) Q=100   141.9 (1.64x)
+   4T per query: total 10.746 ms = filter 0.000 + scan/rest 10.746
+   4T single    93.1 QPS | Q=1    93.2 (1.00x) Q=4   333.5 (3.58x) Q=8   397.1 (4.27x) Q=32   413.2 (4.44x) Q=100   423.2 (4.55x)
+  hits, payloads and certificates identical to single-query search
+[cores] budget 4: peak 3.99 cores at t=20s (1-s windows, whole process tree) -> ok; max threads: main 5

@@ -1,0 +1,10 @@
+[cores] Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7]
+### Rig path: bench/cache/cloud/arxiv768_1m, n=1000000, k=10, 8 Tokio workers, store pool 8, code table 880 MB, 3 runs per row (medians)
+
+| Q | batch p50 ms | batch p99 ms | ms / query | QPS | Pass-1 GB/s | ExSet@10 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 5.686 | 6.457 | 5.686 | 175 | 154.8 | 100.0% |
+| 8 | 19.098 | 19.765 | 2.387 | 418 | 46.1 | 100.0% |
+
+[saved] bench/cache/cloud/stage4/t8/rig_sweep_1m.json
+[cores] budget 8: peak 7.58 cores at t=25s (1-s windows, whole process tree) -> ok; max threads: bench_rig_concurrent 19, main 1
