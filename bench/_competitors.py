@@ -253,7 +253,7 @@ def start_postgres(data_dir: Path, cores: int, shared_buffers: str = "4GB"):
 
     pg_bin = PG_DIR / "bin"
     if not (pg_bin / "postgres").exists():
-        raise FileNotFoundError(f"Postgres not built at {PG_DIR} (see bench/results.md §1.1)")
+        raise FileNotFoundError(f"Postgres not built at {PG_DIR} (bench/cloud/setup_stage4.sh builds it)")
     sock = Path(tempfile.mkdtemp(prefix="pg", dir="/tmp"))  # socket paths are limited to ~100 bytes
     subprocess.run(
         [pg_bin / "initdb", "-D", data_dir, "-U", "bench", "-A", "trust", "-E", "UTF8", "--locale=C", "-N"],

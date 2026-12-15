@@ -1,0 +1,73 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+== arxiv768_100k: n=100000 d=768 queries=1024 k=10 cores=Linux: 1 threads pinned to CPUs [0]
+  build s: ultrafine 1.8, faiss_hnsw 46.1, usearch 91.0, qdrant 40.1
+  none | ultrafine VerifiedStore            | Q=1   | batch p50    3.737 p99    6.499 ms |   3.900 ms/q      256 QPS | ExSet 1.000
+  none | ultrafine VerifiedStore            | Q=8   | batch p50   18.780 p99   20.717 ms |   2.362 ms/q      423 QPS | ExSet 1.000
+  none | ultrafine VerifiedStore            | Q=256 | batch p50  443.397 p99  453.517 ms |   1.738 ms/q      575 QPS | ExSet 1.000
+  none | FAISS Flat (exact FP32)            | Q=1   | batch p50   21.181 p99   23.075 ms |  21.234 ms/q       47 QPS | ExSet 1.000
+  none | FAISS Flat (exact FP32)            | Q=8   | batch p50  168.577 p99  173.160 ms |  21.098 ms/q       47 QPS | ExSet 1.000
+  none | FAISS Flat (exact FP32)            | Q=256 | batch p50  980.367 p99  986.931 ms |   3.830 ms/q      261 QPS | ExSet 1.000
+  none | FAISS HNSW efS128                  | Q=1   | batch p50    0.568 p99    0.777 ms |   0.578 ms/q     1729 QPS | ExSet 0.979
+  none | FAISS HNSW efS128                  | Q=8   | batch p50    4.513 p99    5.027 ms |   0.567 ms/q     1763 QPS | ExSet 0.979
+  none | FAISS HNSW efS128                  | Q=256 | batch p50  145.760 p99  147.303 ms |   0.570 ms/q     1753 QPS | ExSet 0.979
+  none | USearch HNSW f32 efS128            | Q=1   | batch p50    1.202 p99    1.739 ms |   1.238 ms/q      808 QPS | ExSet 0.960
+  none | USearch HNSW f32 efS128            | Q=8   | batch p50    9.546 p99   10.963 ms |   1.203 ms/q      831 QPS | ExSet 0.960
+  none | USearch HNSW f32 efS128            | Q=256 | batch p50  306.824 p99  308.186 ms |   1.195 ms/q      837 QPS | ExSet 0.960
+  none | Qdrant exact (FP32, gRPC)          | Q=1   | batch p50   27.097 p99   32.593 ms |  27.389 ms/q       37 QPS | ExSet 1.000
+  none | Qdrant exact (FP32, gRPC)          | Q=8   | batch p50   66.298 p99   70.628 ms |   8.301 ms/q      120 QPS | ExSet 1.000
+  none | Qdrant exact (FP32, gRPC)          | Q=256 | batch p50 1484.317 p99 1496.269 ms |   5.801 ms/q      172 QPS | ExSet 1.000
+  none | Qdrant HNSW+INT8 3x (gRPC)         | Q=1   | batch p50    1.347 p99    1.664 ms |   1.357 ms/q      737 QPS | ExSet 0.990
+  none | Qdrant HNSW+INT8 3x (gRPC)         | Q=8   | batch p50    7.534 p99    9.436 ms |   0.957 ms/q     1044 QPS | ExSet 0.990
+  none | Qdrant HNSW+INT8 3x (gRPC)         | Q=256 | batch p50  222.653 p99  251.867 ms |   0.896 ms/q     1117 QPS | ExSet 0.990
+    1% | ultrafine VerifiedStore            | Q=1   | batch p50    0.354 p99    0.437 ms |   0.361 ms/q     2773 QPS | ExSet 0.990
+    1% | ultrafine VerifiedStore            | Q=8   | batch p50    1.145 p99    1.220 ms |   0.145 ms/q     6900 QPS | ExSet 0.990
+    1% | ultrafine VerifiedStore            | Q=256 | batch p50   28.148 p99   29.291 ms |   0.109 ms/q     9200 QPS | ExSet 0.990
+    1% | FAISS Flat (exact FP32)            | Q=1   | batch p50    0.356 p99    0.424 ms |   0.363 ms/q     2751 QPS | ExSet 1.000
+    1% | FAISS Flat (exact FP32)            | Q=8   | batch p50    2.661 p99    3.031 ms |   0.337 ms/q     2968 QPS | ExSet 1.000
+    1% | FAISS Flat (exact FP32)            | Q=256 | batch p50   85.926 p99   88.960 ms |   0.338 ms/q     2958 QPS | ExSet 1.000
+    1% | FAISS HNSW efS128                  | Q=1   | batch p50    0.561 p99    0.769 ms |   0.570 ms/q     1755 QPS | ExSet 0.079
+    1% | FAISS HNSW efS128                  | Q=8   | batch p50    4.379 p99    4.922 ms |   0.549 ms/q     1820 QPS | ExSet 0.079
+    1% | FAISS HNSW efS128                  | Q=256 | batch p50  142.819 p99  144.815 ms |   0.558 ms/q     1792 QPS | ExSet 0.079
+    1% | Qdrant exact (FP32, gRPC)          | Q=1   | batch p50    0.869 p99    4.122 ms |   1.023 ms/q      977 QPS | ExSet 1.000
+    1% | Qdrant exact (FP32, gRPC)          | Q=8   | batch p50    3.365 p99    4.129 ms |   0.426 ms/q     2348 QPS | ExSet 1.000
+    1% | Qdrant exact (FP32, gRPC)          | Q=256 | batch p50   97.521 p99  144.124 ms |   0.424 ms/q     2361 QPS | ExSet 1.000
+    1% | Qdrant HNSW+INT8 3x (gRPC)         | Q=1   | batch p50    0.788 p99    0.944 ms |   0.798 ms/q     1253 QPS | ExSet 1.000
+    1% | Qdrant HNSW+INT8 3x (gRPC)         | Q=8   | batch p50    3.175 p99    3.604 ms |   0.396 ms/q     2523 QPS | ExSet 1.000
+    1% | Qdrant HNSW+INT8 3x (gRPC)         | Q=256 | batch p50   87.380 p99  126.042 ms |   0.377 ms/q     2650 QPS | ExSet 1.000
+== arxiv768_1m: n=1000000 d=768 queries=1024 k=10 cores=Linux: 1 threads pinned to CPUs [0]
+  build s: ultrafine 16.8, faiss_hnsw 830.3, usearch 1738.7, qdrant 395.6
+  none | ultrafine VerifiedStore            | Q=1   | batch p50   80.281 p99   82.699 ms |  80.501 ms/q       12 QPS | ExSet 0.993
+  none | ultrafine VerifiedStore            | Q=8   | batch p50  185.977 p99  188.798 ms |  23.257 ms/q       43 QPS | ExSet 0.993
+  none | ultrafine VerifiedStore            | Q=256 | batch p50 4046.363 p99 4057.797 ms |  15.802 ms/q       63 QPS | ExSet 0.993
+  none | FAISS Flat (exact FP32)            | Q=1   | batch p50  208.695 p99  216.493 ms | 206.655 ms/q        5 QPS | ExSet 1.000
+  none | FAISS Flat (exact FP32)            | Q=8   | batch p50 1679.671 p99 1731.165 ms | 209.669 ms/q        5 QPS | ExSet 1.000
+  none | FAISS Flat (exact FP32)            | Q=256 | batch p50 9411.303 p99 9460.972 ms |  36.799 ms/q       27 QPS | ExSet 1.000
+  none | FAISS HNSW efS128                  | Q=1   | batch p50    0.859 p99    1.262 ms |   0.867 ms/q     1154 QPS | ExSet 0.927
+  none | FAISS HNSW efS128                  | Q=8   | batch p50    6.784 p99    8.133 ms |   0.849 ms/q     1178 QPS | ExSet 0.927
+  none | FAISS HNSW efS128                  | Q=256 | batch p50  215.632 p99  218.906 ms |   0.842 ms/q     1188 QPS | ExSet 0.927
+  none | USearch HNSW f32 efS128            | Q=1   | batch p50    2.036 p99    3.223 ms |   2.059 ms/q      486 QPS | ExSet 0.944
+  none | USearch HNSW f32 efS128            | Q=8   | batch p50   16.177 p99   20.335 ms |   2.019 ms/q      495 QPS | ExSet 0.944
+  none | USearch HNSW f32 efS128            | Q=256 | batch p50  518.470 p99  546.619 ms |   2.050 ms/q      488 QPS | ExSet 0.944
+  none | Qdrant exact (FP32, gRPC)          | Q=1   | batch p50  257.757 p99  271.649 ms | 258.044 ms/q        4 QPS | ExSet 1.000
+  none | Qdrant exact (FP32, gRPC)          | Q=8   | batch p50  637.828 p99  656.930 ms |  79.814 ms/q       13 QPS | ExSet 1.000
+  none | Qdrant exact (FP32, gRPC)          | Q=256 | batch p50 14033.883 p99 14072.708 ms |  54.832 ms/q       18 QPS | ExSet 1.000
+  none | Qdrant HNSW+INT8 3x (gRPC)         | Q=1   | batch p50    8.209 p99   10.209 ms |   8.157 ms/q      123 QPS | ExSet 0.996
+  none | Qdrant HNSW+INT8 3x (gRPC)         | Q=8   | batch p50   60.147 p99   65.180 ms |   7.479 ms/q      134 QPS | ExSet 0.996
+  none | Qdrant HNSW+INT8 3x (gRPC)         | Q=256 | batch p50 1359.359 p99 1370.676 ms |   5.317 ms/q      188 QPS | ExSet 0.996
+    1% | ultrafine VerifiedStore            | Q=1   | batch p50    3.396 p99    3.988 ms |   3.425 ms/q      292 QPS | ExSet 0.995
+    1% | ultrafine VerifiedStore            | Q=8   | batch p50   10.344 p99   11.987 ms |   1.300 ms/q      769 QPS | ExSet 0.995
+    1% | ultrafine VerifiedStore            | Q=256 | batch p50  208.174 p99  210.173 ms |   0.813 ms/q     1230 QPS | ExSet 0.995
+    1% | FAISS Flat (exact FP32)            | Q=1   | batch p50    3.656 p99    4.083 ms |   3.664 ms/q      273 QPS | ExSet 1.000
+    1% | FAISS Flat (exact FP32)            | Q=8   | batch p50   28.990 p99   31.800 ms |   3.643 ms/q      275 QPS | ExSet 1.000
+    1% | FAISS Flat (exact FP32)            | Q=256 | batch p50  932.296 p99  967.134 ms |   3.674 ms/q      272 QPS | ExSet 1.000
+    1% | FAISS HNSW efS128                  | Q=1   | batch p50    0.849 p99    1.250 ms |   0.861 ms/q     1161 QPS | ExSet 0.047
+    1% | FAISS HNSW efS128                  | Q=8   | batch p50    6.773 p99    8.208 ms |   0.846 ms/q     1182 QPS | ExSet 0.047
+    1% | FAISS HNSW efS128                  | Q=256 | batch p50  215.603 p99  218.854 ms |   0.843 ms/q     1187 QPS | ExSet 0.047
+    1% | Qdrant exact (FP32, gRPC)          | Q=1   | batch p50    3.870 p99    7.031 ms |   4.040 ms/q      248 QPS | ExSet 1.000
+    1% | Qdrant exact (FP32, gRPC)          | Q=8   | batch p50    9.236 p99   11.177 ms |   1.168 ms/q      856 QPS | ExSet 1.000
+    1% | Qdrant exact (FP32, gRPC)          | Q=256 | batch p50  241.518 p99  243.812 ms |   0.942 ms/q     1061 QPS | ExSet 1.000
+    1% | Qdrant HNSW+INT8 3x (gRPC)         | Q=1   | batch p50    1.754 p99    2.063 ms |   1.759 ms/q      568 QPS | ExSet 1.000
+    1% | Qdrant HNSW+INT8 3x (gRPC)         | Q=8   | batch p50    6.753 p99    7.603 ms |   0.845 ms/q     1184 QPS | ExSet 1.000
+    1% | Qdrant HNSW+INT8 3x (gRPC)         | Q=256 | batch p50  174.619 p99  176.115 ms |   0.679 ms/q     1473 QPS | ExSet 1.000
+[saved] /home/mika/ultrafine/bench/cache/batch_competitors.json
+[cores] budget 1: peak 1.02 cores at t=2951s (1-s windows, whole process tree) -> ok; max threads: main 11, qdrant 26

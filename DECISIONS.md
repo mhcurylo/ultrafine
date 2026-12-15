@@ -155,7 +155,7 @@ Format and rules: `.claude/skills/decisions/SKILL.md`. Grep before proposing; re
 ## D-027 TABLED: Log-shipping read replicas (2026-12-12)
 **Decision:** Not building it; single-node embedded store with one writer per directory.
 **Why:** Our biggest advantage for now is embedded use; we do not need to build a distributed system.
-**Revive if:** users ask for it. Then do it, and do it well.
+**Revive if:** user asks for it. Then do it, and do it well.
 
 ## D-028 IMPLEMENTED: Performance over coverage (2026-12-12)
 **Decision:** Never trade runtime speed for coverage metrics. Hard-to-cover kernels are split into `#[inline]` wrappers rather than restructured.
@@ -173,7 +173,7 @@ Format and rules: `.claude/skills/decisions/SKILL.md`. Grep before proposing; re
 ## D-031 TABLED: WebAssembly target (2026-12-12)
 **Decision:** `wasm32` + `simd128` behind a `native` feature gate, single-threaded, no relaxed-simd. Design done, not built.
 **Why:** User: "no WASM for now".
-**Revive if:** the user asks.
+**Revive if:** user asks.
 
 ## D-032 ACCEPTED: Every benchmark takes `--cores` and pins to real cores (2026-12-12)
 Amends D-030
@@ -343,12 +343,12 @@ Closes D-049.
 **Decision:** A small fixed map of named dense indexes (e.g. `title`, `body`) sharing one slot, payload, filter and TTL domain; `search(..., using=name)`.
 **Open:** WAL record format, RAM accounting, hybrid across names, the D-050 batch key.
 **Rejected:** multi-vector late interaction (ColBERT): RAM grows with tokens per doc.
-**Revive if:** after release, users ask for it; until then two stores sharing `doc_id`, fused with `rrf_fuse`, cover it.
+**Revive if:** user asks for it; until then two stores sharing `doc_id`, fused with `rrf_fuse`, cover it.
 
 ## D-056 TABLED: Native Node / TypeScript bindings (napi-rs) (2026-12-13)
 **Decision:** Not before release. A third binding surface (tests, coverage gate, typings, release matrix) before the first two ship.
 **Rejected:** browser WASM as the JS route (D-031: no threads, mmap or durable WAL).
-**Revive if:** users ask for in-process use from JS. Cheaper first: an `ultrafine-mcp` stdio server binary, which reaches TypeScript agents and MCP tooling with no bindings.
+**Revive if:** user asks for in-process use from JS. Cheaper first: an `ultrafine-mcp` stdio server binary, which reaches TypeScript agents and MCP tooling with no bindings.
 
 ## D-057 IMPLEMENTED: Async rig search always batches; threads are set only on the store (2026-12-13)
 Closes D-050, whose kill test this replaces.
@@ -382,7 +382,7 @@ Closes D-053.
 - *Verify:* check the signature, replay to `seq` with the named engine, re-run the query. Needs the data, which fits an audit where the auditor gets access.
 **Why tabled:** No user with an audit requirement yet. Erasure is not a blocker: audit records fall under GDPR Art. 17(3)(b), and soft delete is enough. Storage growth is a cost the operator chooses. Engine pinning needs releases first.
 **Rejected:** Hashing queries into the data chain: every read becomes a durable write. A secret salt (keyed BLAKE3, a MAC): the operator holds the key, and every verifier given the key can forge, while a signature is checked with a public key.
-**Revive if:** a user with a compliance or audit requirement asks for provable retrieval, and releases exist so an engine version can be pinned.
+**Revive if:** user asks to meet a compliance or audit requirement for provable retrieval, and releases exist so an engine version can be pinned.
 **Refs:** `rust/src/state_hash.rs`, `rust/src/wal.rs`, `VerifiedStore::open_readonly_at`.
 
 ## D-061 IMPLEMENTED: Binary store state and a lazy id index of slot numbers (2026-12-14)
@@ -438,7 +438,7 @@ Amends D-022. Amends D-023. Amends D-051.
 **Decision:** Dot and L2 stores get `InvalidParameter` from `search_mmr`, as `search_hybrid` does (D-043). MMR's f64 re-rank stays D-022's one float exception, pinned by a cross-arch golden transcript (D-023): ids, score bits and certificates over several `lambda_mult` and `fetch_k` values, filtered and unfiltered, serial == parallel.
 **Why:** MMR picked its pool, re-ranked and scored by cosine on the unit codes whatever the store's metric, so Dot and L2 stores silently got cosine results; three per-metric golden hashes came out identical. D-051's MMR parity "for cosine, dot and L2" only ever ran MMR on cosine.
 **Rejected:** metric-aware relevance with cosine redundancy, because the two terms of `λ·rel − (1−λ)·red` would be on different scales and λ would mean nothing; integer MMR with a rational λ, because the f64 path is already bit-identical (no FMA contraction, correctly rounded sqrt and division) and a golden test checks it.
-**Revive if:** a user needs L2 MMR; then use L2 for both terms over a metric-aware pool (OpenSearch-style).
+**Revive if:** user asks for L2 MMR; then use L2 for both terms over a metric-aware pool (OpenSearch-style).
 **Refs:** `871c259`, `55c40c1`; `rust/tests/component_cross_arch.rs` (`golden_mmr_transcript`, `mmr_rejects_dot_and_l2_stores`).
 
 ## D-069 IMPLEMENTED: `DirLock` retries a busy `.lock` for 50 ms before `StoreLocked` (2026-12-14)
@@ -453,7 +453,7 @@ Amends D-012.
 **Decision:** Not building it; a live writer's exclusive `.lock` keeps every other open out, `open_readonly` and `inspect` included (D-012). If built: a reader opens the generation named by the last `manifest.json` as a snapshot and ignores the active WAL; the writer then must not delete a generation a reader still uses.
 **Why tabled:** Checkpointed generations never change and are swapped by an atomic rename, so snapshot reads are cheap to serve. Deleting old generations is the hard part: Windows cannot delete an open file, so the writer would have to know about readers or delay deletes. Nobody needs it yet; single-writer embedded use is the target (D-027). `inspect` on a live store failing with exit code 2 is the known cost.
 **Rejected:** an `inspect` fallback that reads `manifest.json` alone, because counts and index stats need the WAL replayed, so it would print a partial view; better solved together with snapshot reads.
-**Revive if:** a user needs a second process (a dashboard, a worker, a backup, `inspect`) to read a store while it is being written.
+**Revive if:** user asks for a second process (a dashboard, a worker, a backup, `inspect`) to read a store while it is being written.
 **Refs:** `rust/src/wal.rs` (`DirLock::acquire_shared`), `VerifiedStore::open_readonly`, `rust/python/ultrafine_vec/__main__.py` (`inspect`); D-012, D-027.
 
 ## D-071 TABLED: Compact auto-indexes for near-unique keys (2026-12-14)
@@ -474,7 +474,7 @@ Closes D-058.
 ## D-073 TABLED: Load-adaptive slots (`auto`) as a burst absorber (2026-12-14)
 **Decision:** Not adding them to the adapter. `auto` opens a second drain slot only when full waves queue up, and closes it when fewer than 8 queries are waiting.
 **Why tabled:** At ≤90% load it opens no slots and matches the adapter (arm 1M p99 15.1/25.4/35.8 ms vs 15.8/24.2/34.4). Its only gain is draining a backlog ~10% faster during a burst past capacity (arm 1M at 110%: p99 186 vs 529 ms). Under the ≤95% operating assumption that is a transient, and on arXiv 1M at 100–110% it is 2–3× worse than 2 static slots, which misses D-058's 1.5× bar.
-**Revive if:** users report p99 spikes during load bursts, or a clean 3b rerun (sender on a spare CPU) shows `auto` within 1.5× of the best static slot count at 100–110%.
+**Revive if:** user asks about p99 spikes during load bursts, or a clean 3b rerun (sender on a spare CPU) shows `auto` within 1.5× of the best static slot count at 100–110%.
 **Refs:** `bench_rig_concurrent.rs` (`AutoServer`, `--auto-slots`); D-072.
 
 ## D-074 IMPLEMENTED: The Rig drain starts each wave at once, without a coalescing wait (2026-12-14)

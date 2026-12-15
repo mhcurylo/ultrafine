@@ -1,5 +1,8 @@
 .DS_Store
 
+# Local agent
+handover.md
+
 # Lean 4
 lean/.lake/
 lean/build/

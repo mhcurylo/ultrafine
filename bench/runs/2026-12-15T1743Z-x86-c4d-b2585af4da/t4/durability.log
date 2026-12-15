@@ -1,0 +1,13 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+raw 512-B append p50: write only 0.000 ms, fsync 1.057 ms
+system                 p50 ms   p90 ms  survived kill -9
+ultrafine:every_op      1.091    1.387  200/200 (acked 200)
+ultrafine:batched       0.003    0.004  200/200 (acked 200)
+ultrafine:none          0.003    0.004  200/200 (acked 200)
+sqlite                  2.087    2.743  200/200 (acked 200)
+chroma                  8.077    9.329  200/200 (acked 200)
+/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/qdrant_client/qdrant_remote.py:295: UserWarning: Failed to obtain server version. Unable to check client-server compatibility. Set check_compatibility=False to skip version check.
+  show_warning(
+qdrant                  0.575    1.415  200/200 (acked 200)
+lancedb                 0.585    0.689  200/200 (acked 199)
+[cores] budget 4: peak 0.89 cores at t=5s (1-s windows, whole process tree) -> ok; max threads: main 10, python 16, qdrant 24

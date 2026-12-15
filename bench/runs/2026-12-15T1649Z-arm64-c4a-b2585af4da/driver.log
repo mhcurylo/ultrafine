@@ -1,0 +1,15 @@
+== Tue 15 Dec 2026 16:42:07 GMT ultrafine-arm-8: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP    STATUS
+ultrafine-arm-8  europe-west4-a  c4a-standard-8               10.164.0.11  35.234.171.76  RUNNING
+b2585af runs.py stale: only version changes of competitors the run recorded
+started
+== Tue 15 Dec 2026 17:33:34 GMT ultrafine-arm-8: copy
+copied
+== Tue 15 Dec 2026 17:33:37 GMT ultrafine-arm-8: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+Listed 0 items.
+ARM2-DONE

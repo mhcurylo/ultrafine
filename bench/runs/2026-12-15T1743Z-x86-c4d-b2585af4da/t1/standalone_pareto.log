@@ -1,0 +1,152 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/qdrant_client/qdrant_remote.py:295: UserWarning: Failed to obtain server version. Unable to check client-server compatibility. Set check_compatibility=False to skip version check.
+  show_warning(
+Qdrant 1.20.3 started (gRPC ping mean=0.139 ms)
+
+==================== scifact_384d (N=5,183 x 384d, metric=cosine, Q=300, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =    2.3MB | bld= 0.03s | p50= 0.052 p99= 0.063ms ( 19087 QPS) | Rec= 99.90% ExSet= 99.00% (ref 100.00%) | qrel_nDCG=0.7129 | reads=   35.1
+  ultrafine VerifiedStore (cosine, mmap)   | 1T  | RAM =    2.3MB | bld= 0.05s | p50= 0.057 p99= 0.068ms ( 17385 QPS) | Rec= 99.90% ExSet= 99.00% (ref 100.00%) | qrel_nDCG=0.7129 | reads=   35.0
+  FAISS IndexFlatIP (FP32)                 | 1T  | RAM =    8.0MB | bld= 0.00s | p50= 0.078 p99= 0.095ms ( 12568 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads= 5183.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =    2.0MB | bld= 0.00s | p50= 0.052 p99= 0.059ms ( 18939 QPS) | Rec= 99.27% ExSet= 92.67% (ref  93.00%) | qrel_nDCG=0.7128 | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =    2.0MB | bld= 0.00s | p50= 0.068 p99= 0.079ms ( 14497 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =    2.0MB | bld= 0.00s | p50= 0.075 p99= 0.083ms ( 13261 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads=   50.0
+  USearch exact f32                        | 1T  | RAM =    8.0MB | bld= 0.00s | p50= 0.690 p99= 0.708ms (  1449 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads= 5183.0
+  USearch HNSW-f32 (M=32, efS=16)          | 1T  | RAM =   16.8MB | bld= 0.16s | p50= 0.035 p99= 0.080ms ( 27294 QPS) | Rec= 94.20% ExSet= 66.00% (ref  65.33%) | qrel_nDCG=0.7040 | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=64)          | 1T  | RAM =   16.8MB | bld= 0.16s | p50= 0.086 p99= 0.113ms ( 11564 QPS) | Rec= 99.00% ExSet= 91.33% (ref  90.33%) | qrel_nDCG=0.7101 | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=128)         | 1T  | RAM =   16.8MB | bld= 0.16s | p50= 0.138 p99= 0.179ms (  7180 QPS) | Rec= 99.50% ExSet= 95.33% (ref  94.33%) | qrel_nDCG=0.7117 | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=16)           | 1T  | RAM =   16.8MB | bld= 0.08s | p50= 0.019 p99= 0.034ms ( 52059 QPS) | Rec= 88.97% ExSet= 30.33% (ref  30.33%) | qrel_nDCG=0.6897 | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=64)           | 1T  | RAM =   16.8MB | bld= 0.08s | p50= 0.047 p99= 0.065ms ( 21203 QPS) | Rec= 92.73% ExSet= 42.33% (ref  42.00%) | qrel_nDCG=0.7092 | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=128)          | 1T  | RAM =   16.8MB | bld= 0.08s | p50= 0.079 p99= 0.102ms ( 12628 QPS) | Rec= 92.97% ExSet= 42.67% (ref  42.33%) | qrel_nDCG=0.7109 | reads=    0.0
+  Qdrant Edge exact (FP32)                 | 1T  | EST =   10.0MB | bld= 0.08s | p50= 0.154 p99= 0.170ms (  6345 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads= 5183.0
+  Qdrant Edge HNSW+INT8 (rescore=False)    | 1T  | EST =   10.0MB | bld= 0.08s | p50= 0.158 p99= 0.169ms (  6338 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads=    0.0
+  Qdrant Edge HNSW+INT8 (rescore=3x)       | 1T  | EST =   10.0MB | bld= 0.08s | p50= 0.162 p99= 0.172ms (  6181 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads=   30.0
+  pgvector exact (seq scan)                | srv | EST =    8.0MB | bld= 0.05s | p50= 0.759 p99= 0.815ms (  1308 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads= 5183.0
+  pgvector HNSW (m=32, efS=64)             | srv | DISK=   20.1MB | bld= 2.00s | p50= 0.333 p99= 0.442ms (  2970 QPS) | Rec= 99.80% ExSet= 98.00% (ref  97.00%) | qrel_nDCG=0.7127 | reads=    0.0
+  pgvector HNSW (m=32, efS=128)            | srv | DISK=   20.1MB | bld= 2.00s | p50= 0.522 p99= 0.669ms (  1896 QPS) | Rec= 99.97% ExSet= 99.67% (ref  98.67%) | qrel_nDCG=0.7127 | reads=    0.0
+  Qdrant 1.20 exact=True (FP32, gRPC)      | srv | EST =   10.0MB | bld= 0.11s | p50= 0.530 p99= 4.072ms (  1362 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads= 5183.0
+  Qdrant 1.20 HNSW+INT8 (rescore=False)    | srv | EST =   10.0MB | bld= 0.11s | p50= 0.521 p99= 0.560ms (  1916 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads=    0.0
+  Qdrant 1.20 HNSW+INT8 (rescore=3x)       | srv | EST =   10.0MB | bld= 0.11s | p50= 0.521 p99= 0.553ms (  1920 QPS) | Rec=100.00% ExSet=100.00% (ref  99.00%) | qrel_nDCG=0.7127 | reads=   30.0
+
+==================== arxiv_100k_768d (N=100,000 x 768d, metric=cosine, Q=100, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =   88.0MB | bld= 0.96s | p50= 2.530 p99= 2.664ms (   395 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   38.1
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =   88.0MB | bld= 0.96s | p50= 2.547 p99= 2.957ms (   389 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   38.1
+  ultrafine VerifiedStore (cosine, mmap)   | 1T  | RAM =   88.0MB | bld= 1.68s | p50= 2.548 p99= 2.698ms (   391 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   38.1
+  FAISS IndexFlatIP (FP32)                 | 1T  | RAM =  307.2MB | bld= 0.06s | p50= 8.619 p99= 8.874ms (   116 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=100000.0
+  FAISS IndexFlatIP (FP32)                 | 1T  | RAM =  307.2MB | bld= 0.06s | p50= 8.648 p99= 9.014ms (   115 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=100000.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =   76.8MB | bld= 0.12s | p50= 2.854 p99= 2.996ms (   348 QPS) | Rec= 98.90% ExSet= 89.00% (ref  89.00%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =   76.8MB | bld= 0.12s | p50= 2.950 p99= 3.106ms (   340 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =   76.8MB | bld= 0.12s | p50= 2.997 p99= 3.146ms (   333 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   50.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =   76.8MB | bld= 0.12s | p50= 2.890 p99= 3.084ms (   346 QPS) | Rec= 98.90% ExSet= 89.00% (ref  89.00%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =   76.8MB | bld= 0.12s | p50= 2.938 p99= 3.189ms (   337 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =   76.8MB | bld= 0.12s | p50= 2.956 p99= 3.098ms (   338 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   50.0
+  USearch HNSW-f32 (M=32, efS=16)          | 1T  | RAM =  588.0MB | bld=20.35s | p50= 0.240 p99= 0.486ms (  4122 QPS) | Rec= 88.80% ExSet= 52.00% (ref  52.00%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=64)          | 1T  | RAM =  588.0MB | bld=20.35s | p50= 0.594 p99= 0.845ms (  1681 QPS) | Rec= 98.40% ExSet= 88.00% (ref  88.00%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=128)         | 1T  | RAM =  588.0MB | bld=20.35s | p50= 0.980 p99= 1.457ms (  1017 QPS) | Rec= 99.70% ExSet= 97.00% (ref  97.00%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=16)           | 1T  | RAM =  185.3MB | bld= 6.82s | p50= 0.109 p99= 0.184ms (  9091 QPS) | Rec= 82.90% ExSet= 15.00% (ref  15.00%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=64)           | 1T  | RAM =  185.3MB | bld= 6.82s | p50= 0.243 p99= 0.345ms (  4039 QPS) | Rec= 88.10% ExSet= 18.00% (ref  18.00%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=128)          | 1T  | RAM =  185.3MB | bld= 6.82s | p50= 0.421 p99= 0.569ms (  2383 QPS) | Rec= 88.50% ExSet= 20.00% (ref  20.00%) | reads=    0.0
+  Qdrant Edge exact (FP32)                 | 1T  | EST =  384.0MB | bld= 7.41s | p50= 7.188 p99= 8.815ms (   138 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=100000.0
+  Qdrant Edge HNSW+INT8 (rescore=False)    | 1T  | EST =  384.0MB | bld= 7.41s | p50= 0.208 p99= 0.261ms (  4735 QPS) | Rec= 94.90% ExSet= 53.00% (ref  53.00%) | reads=    0.0
+  Qdrant Edge HNSW+INT8 (rescore=3x)       | 1T  | EST =  384.0MB | bld= 7.41s | p50= 0.217 p99= 0.265ms (  4592 QPS) | Rec= 99.50% ExSet= 96.00% (ref  96.00%) | reads=   30.0
+  pgvector exact (seq scan)                | srv | EST =  307.2MB | bld= 1.70s | p50=49.488 p99=51.574ms (    20 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=100000.0
+  pgvector HNSW (m=32, efS=64)             | srv | DISK=  822.0MB | bld=103.94s | p50= 1.446 p99= 2.018ms (   687 QPS) | Rec= 99.40% ExSet= 95.00% (ref  95.00%) | reads=    0.0
+  pgvector HNSW (m=32, efS=128)            | srv | DISK=  822.0MB | bld=103.94s | p50= 2.435 p99= 3.546ms (   408 QPS) | Rec= 99.90% ExSet= 99.00% (ref  99.00%) | reads=    0.0
+  Qdrant 1.20 exact=True (FP32, gRPC)      | srv | EST =  384.0MB | bld= 9.68s | p50= 8.475 p99=10.345ms (   117 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=100000.0
+  Qdrant 1.20 HNSW+INT8 (rescore=False)    | srv | EST =  384.0MB | bld= 9.68s | p50= 0.614 p99= 0.820ms (  1620 QPS) | Rec= 94.70% ExSet= 52.00% (ref  52.00%) | reads=    0.0
+  Qdrant 1.20 HNSW+INT8 (rescore=3x)       | srv | EST =  384.0MB | bld= 9.68s | p50= 0.621 p99= 0.676ms (  1614 QPS) | Rec= 99.50% ExSet= 96.00% (ref  96.00%) | reads=   30.0
+
+==================== dbpedia_100k_1536d (N=100,000 x 1536d, metric=cosine, Q=100, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =  174.4MB | bld= 2.14s | p50= 4.816 p99= 5.004ms (   207 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   18.0
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =  174.4MB | bld= 2.14s | p50= 4.841 p99= 5.168ms (   206 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   18.0
+  ultrafine VerifiedStore (cosine, mmap)   | 1T  | RAM =  174.4MB | bld= 3.60s | p50= 4.946 p99= 5.504ms (   201 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   18.0
+  FAISS IndexFlatIP (FP32)                 | 1T  | RAM =  614.4MB | bld= 0.12s | p50=16.821 p99=18.782ms (    59 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=100000.0
+  FAISS IndexFlatIP (FP32)                 | 1T  | RAM =  614.4MB | bld= 0.12s | p50=16.613 p99=18.379ms (    60 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=100000.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =  153.6MB | bld= 0.25s | p50= 5.924 p99= 6.187ms (   169 QPS) | Rec= 99.40% ExSet= 94.00% (ref  94.00%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =  153.6MB | bld= 0.25s | p50= 6.038 p99= 6.448ms (   165 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =  153.6MB | bld= 0.25s | p50= 6.051 p99= 6.335ms (   165 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   50.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =  153.6MB | bld= 0.25s | p50= 5.951 p99= 6.246ms (   168 QPS) | Rec= 99.40% ExSet= 94.00% (ref  94.00%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =  153.6MB | bld= 0.25s | p50= 6.034 p99= 6.264ms (   165 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =  153.6MB | bld= 0.25s | p50= 6.065 p99= 6.275ms (   165 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   50.0
+  USearch HNSW-f32 (M=32, efS=16)          | 1T  | RAM = 1124.9MB | bld=50.55s | p50= 0.468 p99= 0.694ms (  2157 QPS) | Rec= 89.70% ExSet= 55.00% (ref  55.00%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=64)          | 1T  | RAM = 1124.9MB | bld=50.55s | p50= 1.287 p99= 1.724ms (   791 QPS) | Rec= 98.30% ExSet= 90.00% (ref  90.00%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=128)         | 1T  | RAM = 1124.9MB | bld=50.55s | p50= 2.302 p99= 3.029ms (   451 QPS) | Rec= 99.40% ExSet= 96.00% (ref  96.00%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=16)           | 1T  | RAM =  319.6MB | bld=15.68s | p50= 0.186 p99= 0.343ms (  5354 QPS) | Rec= 87.30% ExSet= 25.00% (ref  25.00%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=64)           | 1T  | RAM =  319.6MB | bld=15.68s | p50= 0.469 p99= 0.616ms (  2182 QPS) | Rec= 91.70% ExSet= 37.00% (ref  37.00%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=128)          | 1T  | RAM =  319.6MB | bld=15.68s | p50= 0.785 p99= 1.051ms (  1295 QPS) | Rec= 92.80% ExSet= 41.00% (ref  41.00%) | reads=    0.0
+  Qdrant Edge exact (FP32)                 | 1T  | EST =  768.0MB | bld=15.56s | p50=14.127 p99=16.273ms (    70 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=100000.0
+  Qdrant Edge HNSW+INT8 (rescore=False)    | 1T  | EST =  768.0MB | bld=15.56s | p50= 0.410 p99= 0.538ms (  2488 QPS) | Rec= 97.90% ExSet= 80.00% (ref  80.00%) | reads=    0.0
+  Qdrant Edge HNSW+INT8 (rescore=3x)       | 1T  | EST =  768.0MB | bld=15.56s | p50= 0.441 p99= 0.565ms (  2341 QPS) | Rec= 99.60% ExSet= 97.00% (ref  97.00%) | reads=   30.0
+  Qdrant 1.20 exact=True (FP32, gRPC)      | srv | EST =  768.0MB | bld=25.56s | p50=15.447 p99=17.243ms (    64 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=100000.0
+  Qdrant 1.20 HNSW+INT8 (rescore=False)    | srv | EST =  768.0MB | bld=25.56s | p50= 0.829 p99= 1.031ms (  1141 QPS) | Rec= 97.70% ExSet= 79.00% (ref  79.00%) | reads=    0.0
+  Qdrant 1.20 HNSW+INT8 (rescore=3x)       | srv | EST =  768.0MB | bld=25.56s | p50= 0.846 p99= 0.958ms (  1193 QPS) | Rec= 99.50% ExSet= 97.00% (ref  97.00%) | reads=   30.0
+
+==================== sift_1m_128d_l2 (N=1,000,000 x 128d, metric=l2, Q=500, k=10) ====================
+  ultrafine VerifiedStore (l2, mmap)       | 1T  | RAM =  156.0MB | bld= 3.22s | p50= 5.384 p99= 5.779ms (   185 QPS) | Rec= 99.92% ExSet= 99.20% (ref  99.20%) | reads=   37.4
+  ultrafine VerifiedStore (l2, mmap)       | 1T  | RAM =  156.0MB | bld= 3.22s | p50= 5.340 p99= 5.888ms (   187 QPS) | Rec= 99.92% ExSet= 99.20% (ref  99.20%) | reads=   37.4
+  FAISS IndexFlatL2 (FP32)                 | 1T  | RAM =  512.0MB | bld= 0.10s | p50=13.110 p99=15.189ms (    76 QPS) | Rec= 99.94% ExSet= 99.40% (ref  99.40%) | reads=1000000.0
+  FAISS IndexFlatL2 (FP32)                 | 1T  | RAM =  512.0MB | bld= 0.10s | p50=13.160 p99=15.426ms (    75 QPS) | Rec= 99.94% ExSet= 99.40% (ref  99.40%) | reads=1000000.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =  128.0MB | bld= 0.20s | p50= 5.158 p99= 5.469ms (   193 QPS) | Rec= 98.48% ExSet= 85.40% (ref  85.40%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =  128.0MB | bld= 0.20s | p50= 5.232 p99= 5.689ms (   190 QPS) | Rec= 99.94% ExSet= 99.40% (ref  99.40%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =  128.0MB | bld= 0.20s | p50= 5.246 p99= 5.551ms (   190 QPS) | Rec= 99.94% ExSet= 99.40% (ref  99.40%) | reads=   50.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =  128.0MB | bld= 0.20s | p50= 5.151 p99= 5.442ms (   193 QPS) | Rec= 98.48% ExSet= 85.40% (ref  85.40%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =  128.0MB | bld= 0.20s | p50= 5.240 p99= 5.633ms (   190 QPS) | Rec= 99.94% ExSet= 99.40% (ref  99.40%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =  128.0MB | bld= 0.20s | p50= 5.244 p99= 5.543ms (   190 QPS) | Rec= 99.94% ExSet= 99.40% (ref  99.40%) | reads=   50.0
+  USearch HNSW-f32 (M=32, efS=16)          | 1T  | RAM = 1065.0MB | bld=89.30s | p50= 0.104 p99= 0.181ms (  9100 QPS) | Rec= 81.16% ExSet= 28.20% (ref  28.20%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=64)          | 1T  | RAM = 1065.0MB | bld=89.30s | p50= 0.290 p99= 0.391ms (  3515 QPS) | Rec= 96.96% ExSet= 79.00% (ref  79.00%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=128)         | 1T  | RAM = 1065.0MB | bld=89.30s | p50= 0.495 p99= 0.648ms (  2084 QPS) | Rec= 99.28% ExSet= 93.80% (ref  93.80%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=16)           | 1T  | RAM =  796.5MB | bld=43.30s | p50= 0.059 p99= 0.093ms ( 16502 QPS) | Rec= 77.52% ExSet= 11.40% (ref  11.40%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=64)           | 1T  | RAM =  796.5MB | bld=43.30s | p50= 0.153 p99= 0.198ms (  6669 QPS) | Rec= 89.48% ExSet= 27.20% (ref  27.20%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=128)          | 1T  | RAM =  796.5MB | bld=43.30s | p50= 0.266 p99= 0.346ms (  3859 QPS) | Rec= 90.74% ExSet= 30.20% (ref  30.20%) | reads=    0.0
+  Qdrant Edge HNSW+INT8 (rescore=False)    | 1T  | EST =  640.0MB | bld=45.21s | p50= 0.157 p99= 0.196ms (  6475 QPS) | Rec= 96.94% ExSet= 70.20% (ref  70.20%) | reads=    0.0
+  Qdrant Edge HNSW+INT8 (rescore=3x)       | 1T  | EST =  640.0MB | bld=45.21s | p50= 0.161 p99= 0.190ms (  6317 QPS) | Rec= 99.24% ExSet= 92.80% (ref  92.80%) | reads=   30.0
+  pgvector HNSW (m=32, efS=64)             | srv | DISK= 1621.6MB | bld=795.32s | p50= 1.604 p99= 2.442ms (   619 QPS) | Rec= 98.68% ExSet= 90.20% (ref  90.20%) | reads=    0.0
+  pgvector HNSW (m=32, efS=128)            | srv | DISK= 1621.6MB | bld=795.32s | p50= 2.524 p99= 3.668ms (   406 QPS) | Rec= 99.68% ExSet= 97.00% (ref  97.00%) | reads=    0.0
+  Qdrant 1.20 HNSW+INT8 (rescore=False)    | srv | EST =  128.0MB | bld=65.80s | p50= 0.549 p99= 0.626ms (  1796 QPS) | Rec= 96.62% ExSet= 69.00% (ref  69.00%) | reads=    0.0
+  Qdrant 1.20 HNSW+INT8 (rescore=3x)       | srv | EST =  128.0MB | bld=65.80s | p50= 6.044 p99= 9.742ms (   162 QPS) | Rec= 99.18% ExSet= 92.60% (ref  92.60%) | reads=   30.0
+
+==================== arxiv_1m_768d (N=1,000,000 x 768d, metric=cosine, Q=200, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =  880.0MB | bld=11.07s | p50=25.521 p99=27.409ms (    39 QPS) | Rec= 99.90% ExSet= 99.00% (ref 100.00%) | reads=   41.8
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =  880.0MB | bld=11.07s | p50=25.681 p99=27.567ms (    39 QPS) | Rec= 99.90% ExSet= 99.00% (ref 100.00%) | reads=   41.8
+  FAISS IndexFlatIP (FP32)                 | 1T  | RAM = 3072.0MB | bld= 0.60s | p50=79.200 p99=81.486ms (    13 QPS) | Rec= 99.95% ExSet= 99.50% (ref  99.50%) | reads=1000000.0
+  FAISS IndexFlatIP (FP32)                 | 1T  | RAM = 3072.0MB | bld= 0.60s | p50=79.111 p99=82.302ms (    13 QPS) | Rec= 99.95% ExSet= 99.50% (ref  99.50%) | reads=1000000.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =  768.0MB | bld= 1.24s | p50=25.810 p99=27.980ms (    39 QPS) | Rec= 98.15% ExSet= 82.00% (ref  82.00%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =  768.0MB | bld= 1.24s | p50=25.890 p99=27.964ms (    39 QPS) | Rec= 99.95% ExSet= 99.50% (ref  99.50%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =  768.0MB | bld= 1.24s | p50=25.935 p99=27.865ms (    38 QPS) | Rec= 99.95% ExSet= 99.50% (ref  99.50%) | reads=   50.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =  768.0MB | bld= 1.24s | p50=25.874 p99=27.855ms (    39 QPS) | Rec= 98.15% ExSet= 82.00% (ref  82.00%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =  768.0MB | bld= 1.24s | p50=25.934 p99=28.101ms (    38 QPS) | Rec= 99.95% ExSet= 99.50% (ref  99.50%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =  768.0MB | bld= 1.24s | p50=25.924 p99=27.768ms (    38 QPS) | Rec= 99.95% ExSet= 99.50% (ref  99.50%) | reads=   50.0
+  USearch HNSW-f32 (M=32, efS=16)          | 1T  | RAM = 4823.1MB | bld=397.36s | p50= 0.389 p99= 0.743ms (  2577 QPS) | Rec= 87.90% ExSet= 47.50% (ref  47.00%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=64)          | 1T  | RAM = 4823.1MB | bld=397.36s | p50= 0.983 p99= 1.546ms (   989 QPS) | Rec= 97.00% ExSet= 82.50% (ref  82.00%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=128)         | 1T  | RAM = 4823.1MB | bld=397.36s | p50= 1.709 p99= 2.961ms (   562 QPS) | Rec= 98.95% ExSet= 93.00% (ref  92.50%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=16)           | 1T  | RAM = 1601.8MB | bld=174.36s | p50= 0.209 p99= 0.439ms (  4479 QPS) | Rec= 81.45% ExSet= 14.00% (ref  14.00%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=64)           | 1T  | RAM = 1601.8MB | bld=174.36s | p50= 0.532 p99= 0.857ms (  1833 QPS) | Rec= 87.25% ExSet= 19.50% (ref  19.50%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=128)          | 1T  | RAM = 1601.8MB | bld=174.36s | p50= 0.942 p99= 1.594ms (  1030 QPS) | Rec= 88.05% ExSet= 19.50% (ref  19.50%) | reads=    0.0
+  Qdrant Edge HNSW+INT8 (rescore=False)    | 1T  | EST = 3840.0MB | bld=121.29s | p50= 0.304 p99= 0.450ms (  3273 QPS) | Rec= 93.80% ExSet= 47.00% (ref  46.50%) | reads=    0.0
+  Qdrant Edge HNSW+INT8 (rescore=3x)       | 1T  | EST = 3840.0MB | bld=121.29s | p50= 0.288 p99= 0.386ms (  3462 QPS) | Rec= 98.80% ExSet= 92.50% (ref  92.00%) | reads=   30.0
+  Qdrant 1.20 HNSW+INT8 (rescore=False)    | srv | EST =  768.0MB | bld=100.41s | p50= 1.501 p99= 2.941ms (   652 QPS) | Rec= 93.60% ExSet= 43.50% (ref  43.00%) | reads=    0.0
+  Qdrant 1.20 HNSW+INT8 (rescore=3x)       | srv | EST =  768.0MB | bld=100.41s | p50=27.339 p99=32.246ms (    38 QPS) | Rec= 99.40% ExSet= 96.00% (ref  95.50%) | reads=   30.0
+
+==================== dbpedia_500k_1536d (N=500,000 x 1536d, metric=cosine, Q=200, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =  872.0MB | bld=11.13s | p50=25.042 p99=26.922ms (    40 QPS) | Rec= 99.95% ExSet= 99.50% (ref 100.00%) | reads=   18.5
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =  872.0MB | bld=11.13s | p50=25.017 p99=27.139ms (    40 QPS) | Rec= 99.95% ExSet= 99.50% (ref 100.00%) | reads=   18.5
+  FAISS IndexFlatIP (FP32)                 | 1T  | RAM = 3072.0MB | bld= 0.60s | p50=76.855 p99=79.989ms (    13 QPS) | Rec=100.00% ExSet=100.00% (ref  99.50%) | reads=500000.0
+  FAISS IndexFlatIP (FP32)                 | 1T  | RAM = 3072.0MB | bld= 0.60s | p50=76.756 p99=79.564ms (    13 QPS) | Rec=100.00% ExSet=100.00% (ref  99.50%) | reads=500000.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =  768.0MB | bld= 1.23s | p50=27.921 p99=30.813ms (    36 QPS) | Rec= 99.60% ExSet= 96.00% (ref  96.50%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =  768.0MB | bld= 1.23s | p50=28.290 p99=31.119ms (    35 QPS) | Rec=100.00% ExSet=100.00% (ref  99.50%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =  768.0MB | bld= 1.23s | p50=28.810 p99=32.250ms (    35 QPS) | Rec=100.00% ExSet=100.00% (ref  99.50%) | reads=   50.0
+  FAISS SQ8 (raw INT8)                     | 1T  | RAM =  768.0MB | bld= 1.23s | p50=28.390 p99=30.819ms (    35 QPS) | Rec= 99.60% ExSet= 96.00% (ref  96.50%) | reads=    0.0
+  FAISS SQ8 + 3x rescore (top-30)          | 1T  | RAM =  768.0MB | bld= 1.23s | p50=28.687 p99=31.163ms (    35 QPS) | Rec=100.00% ExSet=100.00% (ref  99.50%) | reads=   30.0
+  FAISS SQ8 + 5x rescore (top-50)          | 1T  | RAM =  768.0MB | bld= 1.23s | p50=28.211 p99=31.819ms (    35 QPS) | Rec=100.00% ExSet=100.00% (ref  99.50%) | reads=   50.0
+  USearch HNSW-f32 (M=32, efS=16)          | 1T  | RAM = 4550.6MB | bld=332.41s | p50= 0.512 p99= 0.866ms (  1923 QPS) | Rec= 87.40% ExSet= 47.00% (ref  46.50%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=64)          | 1T  | RAM = 4550.6MB | bld=332.41s | p50= 1.402 p99= 2.043ms (   717 QPS) | Rec= 97.15% ExSet= 84.00% (ref  83.50%) | reads=    0.0
+  USearch HNSW-f32 (M=32, efS=128)         | 1T  | RAM = 4550.6MB | bld=332.41s | p50= 2.485 p99= 3.813ms (   409 QPS) | Rec= 98.10% ExSet= 90.00% (ref  89.50%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=16)           | 1T  | RAM = 1329.4MB | bld=118.27s | p50= 0.233 p99= 0.465ms (  4166 QPS) | Rec= 84.15% ExSet= 26.50% (ref  26.50%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=64)           | 1T  | RAM = 1329.4MB | bld=118.27s | p50= 0.597 p99= 0.902ms (  1669 QPS) | Rec= 91.15% ExSet= 41.00% (ref  41.50%) | reads=    0.0
+  USearch HNSW-i8 (M=32, efS=128)          | 1T  | RAM = 1329.4MB | bld=118.27s | p50= 1.064 p99= 1.481ms (   961 QPS) | Rec= 91.95% ExSet= 42.00% (ref  42.50%) | reads=    0.0
+  Qdrant Edge HNSW+INT8 (rescore=False)    | 1T  | EST = 3840.0MB | bld=104.92s | p50= 0.471 p99= 0.649ms (  2166 QPS) | Rec= 97.05% ExSet= 77.00% (ref  77.50%) | reads=    0.0
+  Qdrant Edge HNSW+INT8 (rescore=3x)       | 1T  | EST = 3840.0MB | bld=104.92s | p50= 0.481 p99= 0.629ms (  2136 QPS) | Rec= 98.40% ExSet= 89.50% (ref  89.00%) | reads=   30.0
+  Qdrant 1.20 HNSW+INT8 (rescore=False)    | srv | EST =  768.0MB | bld=90.76s | p50= 1.747 p99= 2.166ms (   581 QPS) | Rec= 98.20% ExSet= 83.50% (ref  83.00%) | reads=    0.0
+  Qdrant 1.20 HNSW+INT8 (rescore=3x)       | srv | EST =  768.0MB | bld=90.76s | p50=21.501 p99=28.878ms (    50 QPS) | Rec= 99.40% ExSet= 95.00% (ref  94.50%) | reads=   30.0
+
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_pareto.json (133 rows)
+[cores] budget 1: peak 1.03 cores at t=293s (1-s windows, whole process tree) -> ok; max threads: initdb 1, main 9, postgres 1, qdrant 18, sh 1

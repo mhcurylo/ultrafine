@@ -1,211 +1,180 @@
 # Benchmark results
 
-This is a sketch from one round of runs on 2026-12-12/13 under the protocol in §1, made before the crate is published. The JSON for each section is in `bench/cache/` and is named under the section's heading. Rows not in a JSON are marked as scratch runs. The reference benchmark will be run against the published crate.
+All numbers come from three Google Cloud VMs in europe-west4-a, one VM at a time, run by
+[`cloud/run_stage4.sh`](cloud/run_stage4.sh). Protocol: [`benchmark.md`](benchmark.md).
 
-## 1. Setup
+| Machine | CPU | Cores | Run directory |
+| :--- | :--- | :--- | :--- |
+| Intel `c4-standard-8` | Xeon Platinum 8581C | 4 physical (SMT off) | `runs/2026-12-15T0840Z-x86-c4-3bf5de5b6d` |
+| AMD `c4d-standard-8` | EPYC 9B45 | 4 physical (SMT off) | `runs/2026-12-15T1743Z-x86-c4d-b2585af4da` |
+| arm `c4a-standard-8` | Axion (Neoverse V2) | 8 | `runs/2026-12-15T0049Z-arm64-c4a-bafc2938f5`, `batch_competitors` from `runs/2026-12-15T1649Z-arm64-c4a-b2585af4da` |
 
-- **Machine:** Apple M5, 16 GB RAM, macOS arm64, internal NVMe. Linux x86_64 and aarch64 end-to-end numbers have not been measured.
-- **Cores:** every script runs with `--cores 4` ([`_cores.py`](_cores.py), D-032). macOS has no affinity API, so the process tree runs at QoS `USER_INTERACTIVE` (P cores) and every thread pool is capped at 4: Rayon, OpenMP/BLAS, FAISS `omp_set_num_threads`, Lance, Tokio, Chroma `hnsw:num_threads`, USearch `threads`, and the Qdrant search/optimizer/worker limits. Competitor servers (Qdrant, Postgres) are capped the same way ([`_competitors.py`](_competitors.py)).
-- **Budget check:** a sampler measures the CPU time of the benchmark and all its children in 1 s windows. Most runs stayed within budget. Three went over in a few windows: `standalone_systems` peaked at 4.40 cores (5 of 645 windows), `standalone_pareto` at 4.89 (14 of 3062), and `integrations_mem0` at 4.35 (1 of 46). The overruns fall in Postgres and Qdrant index builds (autovacuum, parallel build, the Qdrant optimizer), not in query loops. The numbers are reported as measured.
-- **Latency:** one query per call for every engine. Batch APIs have their own labelled rows. `1T`/`4T` is the engine's thread count inside the 4-core budget. Each table states whether its cells are mean or p50 latency.
-- **Durability:** [`durability_probe.py`](durability_probe.py) measures what each system does per write. No competitor issues a full barrier (`F_FULLFSYNC`) per write. Write benchmarks therefore show ultrafine once per durability level: without a barrier (survives `kill -9`), and with `every_op` or `group_commit` (survive power loss).
-- **Exactness metric:** `ExSet@10` is the fraction of queries whose top-10 *set* equals the reference set. "vs FP32" uses FP32 brute force as the reference. "vs ref" uses ultrafine's INT16 reference vectors, against which ultrafine is exact by construction. For SIFT-1M the reference is the dataset's official ground truth.
-- **Datasets:** BEIR scifact (5,183 × 384) and nfcorpus (3,633 × 384) with `bge-small-en-v1.5`; arXiv 100k/1M × 768; DBpedia 100k/500k × 1536 (OpenAI embeddings); SIFT-1M × 128 (L2); SPLADE weights for scifact and fiqa (58k docs).
+- Cells read **Intel / AMD / arm**. `1T` is one engine thread; "wide" is 4T / 4T / 8T.
+- `ExSet` is the share of queries whose top-10 set equals FP32 brute force (FAISS/NumPy); a range spans the three machines.
+  ultrafine is exact relative to INT16 brute force; against an f64 reference on arXiv 1M it scores 0.993, and every miss is a near-tie (f64 gap 5e-7 to 4e-5).
+- RAM is the engine's own index size. Build times include ingest.
 
-## 2. How fast is an exact query, and where does HNSW win?
+## 1. Single query, 1M rows (`standalone_pareto`, p50 over 200 queries, 1T)
 
-`v2_standalone_pareto.json` · chart: [`docs/charts/chart1_pareto_exact_island.png`](docs/charts/chart1_pareto_exact_island.png)
+arXiv 1M × 768, cosine:
 
-Mean ms per query at k=10. ExSet is vs FP32 unless marked. RAM is the vector data each engine holds; for approximate rows it is given after the latency.
-
-| Corpus | ultrafine 1T / 4T | RAM | FAISS Flat FP32 1T / 4T | RAM | Fastest approximate row (ExSet) |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| scifact 5k × 384 | 0.041 (0.99; 1.0 vs ref) | 2.3 MB | 0.093 | 8 MB | Qdrant server 0.26; Edge exact 0.139; pgvector exact 0.459 |
-| arXiv 100k × 768 | 1.12 / 1.14 | 88 MB | 3.9 / 2.5 | 307 MB | Qdrant Edge HNSW+3× rescore 0.20, 384 MB (0.98); USearch HNSW efS128 1.23, 588 MB (0.97); pgvector HNSW efS128 1.26, 822 MB (0.99) |
-| DBpedia 100k × 1536 | 3.29* / 2.25 | 174 MB | 13.8 / 6.6 | 614 MB | Qdrant Edge HNSW+3× 0.68, 768 MB (0.97) |
-| DBpedia 500k × 1536 | 13.9 / 10.5 | 872 MB | 54 / 29 | 3 GB | Qdrant Edge HNSW+3× 0.92, 3.8 GB; USearch HNSW-i8 efS128 0.90, 1.3 GB |
-| SIFT 1M × 128, L2 | 3.78 / 2.70 (0.992 vs GT) | 156 MB | 8.8 / 10.7 (0.994 vs GT) | 512 MB | HNSW rows 0.1–1.35 ms at 0.93–0.97 |
-| arXiv 1M × 768 | 14.7 / 11.4 | 880 MB | 53 / 28.6 | 3 GB | HNSW rows 0.25–2.5 ms at 0.92–0.96; builds 94–642 s vs ultrafine 1.4 s |
-
-What the table shows:
-
-- Among exact scans, ultrafine is 2–4× faster than FAISS Flat at 3.5× less RAM. Qdrant exact and Qdrant Edge exact are 4–5× slower at 100k, and pgvector exact is about 15× slower. pgvector rows exist only for corpora of 512 MB or less.
-- Up to about 100k vectors, ultrafine's exact scan costs about the same as HNSW at efSearch 128 (1.1 ms vs 1.2 ms on arXiv 100k). Qdrant Edge HNSW is still 5× faster there, at ExSet 0.98.
-- At 1M vectors, HNSW is 5–40× faster than any exact scan. The price is ExSet 0.92–0.97 and builds of minutes instead of about a second.
-- At 100k rows, extra threads do not help ultrafine (arXiv 1.12 → 1.14 ms, DBpedia about 2.25 ms at both): the scan is memory-bound at that size. At 500k and 1M rows, 4 threads help 1.3–1.4×.
-- \* The DBpedia 100k 1T cell is slow in this run (p50 3.19 ms). The PDX run below measures the same `VerifiedIndex` at 2.24 ms. Two fresh builds in a scratch run gave 1T means of 2.27 and 3.20 ms with p50 2.26 and 2.35 ms, so a tail of slow queries, cause not identified, moves the 1T mean between runs.
-- FAISS SQ8 is slower than FP32 on this machine (7–80 ms), because `faiss-cpu` on arm64 dequantizes SQ8 with scalar code.
-- FAISS Flat FP32 is not deterministic across thread counts. On arXiv 1M it scores ExSet 1.0 at 1T and 0.995 at 4T, because the parallel reduction changes the float sums. ultrafine returns the same bytes at every thread count.
-
-### PDX (`v3_pdx_head_to_head.json`)
-
-A separate run, 1 thread per engine unless marked. Mean ms per query at k=10, ExSet vs FP32. PDX's "exhaustive" rows visit every IVF cluster but prune dimensions with ADSampling, a probabilistic test, so they are not exact scans. PDX RAM is its own `in_memory_size_bytes`. Its process RSS grew further (1.0 GB on arXiv 100k).
-
-| Corpus | ultrafine 1T | PDX F32 exhaustive | PDX SQ8 exhaustive | PDX SQ8 nprobe 64 |
+| Engine | p50 ms 1T | ExSet | RAM MB | build s 1T |
 | :--- | ---: | ---: | ---: | ---: |
-| scifact 5k × 384 | 0.041 (0.99), 2.3 MB | 0.076 (0.99), 57 MB | 0.040 (0.84), 15 MB | 0.024 (0.80) |
-| arXiv 100k × 768 | 1.13 (1.0), 88 MB | 0.94 (0.96), 525 MB | 0.39 (0.77), 134 MB | 0.11 (0.61) |
-| DBpedia 100k × 1536 | 2.24 (1.0), 174 MB | 1.49 (0.98), 1081 MB | 0.61 (0.89), 274 MB | 0.17 (0.72) |
-| SIFT 1M × 128, L2 | 3.53 (0.992), 156 MB | 3.73 (0.98), 695 MB | 1.70 (0.69), 186 MB | 0.088 (0.52) |
+| ultrafine VerifiedIndex (ord, mmap) | 81.3 / 25.5 / 35.6 | 0.990–0.995 | 880 | 13.2 / 11.1 / 4.80 |
+| FAISS IndexFlatIP (FP32) | 206 / 79.2 / 136 | 0.995–1.000 | 3072 | 1.44 / 0.605 / 0.756 |
+| FAISS SQ8 + 3x rescore (top-30) | 119 / 25.9 / 156 | 0.995 | 768 | 2.10 / 1.24 / 0.952 |
+| USearch HNSW-f32 (M=32, efS=128) | 2.28 / 1.71 / 2.19 | 0.930–0.940 | 4823 | 2033 / 397 / 535 |
+| USearch HNSW-i8 (M=32, efS=128) | 1.11 / 0.942 / 1.25 | 0.195 | 1602 | 957 / 174 / 245 |
+| Qdrant Edge HNSW+INT8 (rescore=3x) | 0.428 / 0.288 / — | 0.920–0.925 | 3840 | 410 / 121 / — |
+| Qdrant 1.20 HNSW+INT8 (rescore=3x) | 73.6 / 27.3 / 25.6 | 0.950–0.965 | 768 | 247 / 100 / 147 |
 
-- On the 100k corpora, PDX F32 is 1.2–1.5× faster than ultrafine at 3–6× the RAM, and misses the exact top-10 on 2–4% of queries.
-- On SIFT-1M at 1 thread the two tie (3.53 vs 3.73 ms). ultrafine at 4T takes 2.15 ms in this run, against 2.70 ms in the §2 run; the two runs differ by that much.
-- PDX SQ8 is 2–3× faster than ultrafine at similar RAM, at ExSet 0.69–0.89. Partial probing is 10–40× faster at ExSet 0.5–0.8.
+DBpedia 500k × 1536, cosine:
 
-## 3. How much exact work does a query do?
+| Engine | p50 ms 1T | ExSet | RAM MB | build s 1T |
+| :--- | ---: | ---: | ---: | ---: |
+| ultrafine VerifiedIndex (ord, mmap) | 79.5 / 25.0 / 34.9 | 0.995 | 872 | 13.0 / 11.1 / 4.82 |
+| FAISS IndexFlatIP (FP32) | 204 / 76.9 / 141 | 1.000 | 3072 | 1.42 / 0.596 / 0.748 |
+| FAISS SQ8 + 3x rescore (top-30) | 115 / 28.3 / 157 | 1.000 | 768 | 2.03 / 1.23 / 0.955 |
+| USearch HNSW-f32 (M=32, efS=128) | 3.47 / 2.49 / 3.48 | 0.900–0.915 | 4551 | 1872 / 332 / 475 |
+| USearch HNSW-i8 (M=32, efS=128) | 1.66 / 1.06 / 1.47 | 0.420–0.435 | 1329 | 729 / 118 / 155 |
+| Qdrant Edge HNSW+INT8 (rescore=3x) | 0.675 / 0.481 / — | 0.895–0.905 | 3840 | 325 / 105 / — |
+| Qdrant 1.20 HNSW+INT8 (rescore=3x) | 76.9 / 21.5 / 26.6 | 0.940–0.980 | 768 | 212 / 90.8 / 189 |
 
-`v2_standalone_systems.json` (`certificate_histogram`), `rust_engine_results.json` · chart: [`docs/charts/chart4_exact_reads_scaling.png`](docs/charts/chart4_exact_reads_scaling.png)
+SIFT 1M × 128, L2 (official ground truth):
 
-The INT8 intervals rarely settle the top-10 on their own. At k=10 the boundary set is non-empty for every query on three corpora and for 99% on DBpedia (`SearchCertificate.boundary_empty`). Only 2.6–5.7 of the 10 winners are certain from the intervals alone. The rest of the exact work is a small boundary set. Means over all queries:
+| Engine | p50 ms 1T | ExSet | RAM MB | build s 1T |
+| :--- | ---: | ---: | ---: | ---: |
+| ultrafine VerifiedStore (l2, mmap) | 15.1 / 5.38 / 7.97 | 0.992 | 156 | 4.22 / 3.22 / 3.53 |
+| FAISS IndexFlatL2 (FP32) | 40.0 / 13.1 / 22.8 | 0.994 | 512 | 0.240 / 0.100 / 0.132 |
+| FAISS SQ8 + 3x rescore (top-30) | 17.5 / 5.23 / 20.9 | 0.994–0.996 | 128 | 0.335 / 0.199 / 0.161 |
+| USearch HNSW-f32 (M=32, efS=128) | 0.607 / 0.495 / 1.32 | 0.930–0.938 | 1065 | 381 / 89.3 / 198 |
+| USearch HNSW-i8 (M=32, efS=128) | 0.319 / 0.266 / 0.468 | 0.302–0.304 | 797 | 178 / 43.3 / 63.2 |
+| Qdrant Edge HNSW+INT8 (rescore=3x) | 0.209 / 0.161 / — | 0.928–0.932 | 640 | 181 / 45.2 / — |
+| Qdrant 1.20 HNSW+INT8 (rescore=3x) | 11.5 / 6.04 / 1.81 | 0.914–0.962 | 128 | 172 / 65.8 / 99.8 |
+| pgvector HNSW (m=32, efS=128) | 3.41 / 2.52 / 4.25 | 0.970 | 1622 | 1014 / 795 / 313 |
 
-| Corpus | Mean INT16 rows read (p95 / max) | Sure winners of 10 | Docs never read |
-| :--- | ---: | ---: | ---: |
-| nfcorpus 3.6k | 33.9 (60 / 66) | 3.3 | 99.07% |
-| scifact 5.2k | 35.1 (60 / 69) | 3.3 | 99.32% |
-| arXiv 100k × 768 | 38.1 (62 / 70) | 2.6 | 99.96% |
-| DBpedia 100k × 1536 | 18.0 (25 / 35) | 5.7 | 99.98% |
+ultrafine p50 at wide threads: arXiv 1M 21.2 / 17.5 / 6.27 ms, DBpedia 500k 24.6 / 17.5 / 5.42 ms, SIFT 1M 2.98 / 3.25 / 1.34 ms.
 
-The rows read include the sure winners, which are always rescored to report exact scores, so even a query with an empty boundary reads k rows. The count depends on k, not on corpus size: on 384-dim synthetic corpora it is 36.3 at 100k and 35.1 at 1M. It also grows with k. At k=1, 44–48% of queries have an empty boundary and read only the winner, with a mean of 3–6 rows. At k=5 the mean is 21–24 rows.
+(*) arm: the 1T pass of this step hit its 3 h timeout, so arm cells are the single-thread rows of its 4T pass; Qdrant Edge has none.
+(*) Qdrant 1.20 server HNSW rows at 500k–1M (21–77 ms) disagree with the same collection settings in §2 (2–8 ms at Q=1); not trusted.
 
-## 4. What happens under metadata filters?
+## 2. Batches and filters, arXiv 1M (`batch_competitors`, ms per query, 1024 queries)
 
-`v2_standalone_systems.json` (`filter_selectivity_cliff`) · chart: [`docs/charts/chart2_filter_selectivity_cliff.png`](docs/charts/chart2_filter_selectivity_cliff.png)
+1% = every 100th row (strided); 1% clustered = the first 10,000 rows. 1T:
 
-arXiv 100k × 768, k=10, compound filter, payload indexes built. Columns are the fraction of the corpus that passes the filter. Cells are p50 ms; ExSet vs FP32 is given in parentheses where it falls below 98%.
+| Filter | Engine | Q=1 ms/q | Q=256 ms/q | ExSet |
+| :--- | :--- | ---: | ---: | ---: |
+| none | ultrafine VerifiedStore | 80.5 / 26.0 / 36.5 | 15.8 / 9.59 / 12.6 | 0.993 |
+| none | FAISS Flat (exact FP32) | 207 / 63.4 / 141 | 36.8 / 29.1 / 20.7 | 1.000 |
+| none | FAISS HNSW efS128 | 0.867 / 0.465 / 0.884 | 0.842 / 0.464 / 0.794 | 0.927 |
+| none | USearch HNSW f32 efS128 | 2.06 / 1.56 / 2.26 | 2.05 / 1.64 / 2.29 | 0.934–0.944 |
+| none | Qdrant exact (FP32, gRPC) | 258 / 99.9 / 145 | 54.8 / 38.9 / 82.8 | 0.999 |
+| none | Qdrant HNSW+INT8 3x (gRPC) | 8.16 / 2.15 / 4.95 | 5.32 / 1.73 / 3.43 | 0.987–0.996 |
+| 1% | ultrafine VerifiedStore | 3.43 / 3.23 / 3.39 | 0.813 / 0.758 / 1.20 | 0.995 |
+| 1% | FAISS Flat (exact FP32) | 3.66 / 2.90 / 3.82 | 3.67 / 3.42 / 3.82 | 1.000 |
+| 1% | FAISS HNSW efS128 | 0.861 / 0.483 / 0.898 | 0.843 / 0.474 / 0.805 | 0.047 |
+| 1% | Qdrant exact (FP32, gRPC) | 4.04 / 3.59 / 7.02 | 0.942 / 0.723 / 1.29 | 1.000 |
+| 1% | Qdrant HNSW+INT8 3x (gRPC) | 1.76 / 1.42 / 2.35 | 0.679 / 0.654 / 0.967 | 0.999 |
+| 1% clustered | ultrafine VerifiedStore | — / 0.189 / 0.341 | — / 0.146 / 0.214 | 0.996 |
+| 1% clustered | FAISS Flat (exact FP32) | — / 1.85 / 2.78 | — / 1.94 / 2.73 | 1.000 |
+| 1% clustered | FAISS HNSW efS128 | — / 0.473 / 0.880 | — / 0.466 / 0.821 | 0.040 |
+| 1% clustered | Qdrant exact (FP32, gRPC) | — / 1.36 / 2.52 | — / 0.647 / 1.22 | 1.000 |
+| 1% clustered | Qdrant HNSW+INT8 3x (gRPC) | — / 0.796 / 2.27 | — / 0.456 / 0.854 | 0.999 |
 
-| Engine | 0.1% | 1% | 5% | 10% | 25% | 50% | 100% |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| ultrafine 1T | 0.033 | 0.059 | 0.130 | 0.202 | 0.415 | 0.816 | 1.21 |
-| ultrafine 4T | 0.034 | 0.060 | 0.129 | 0.174 | 0.333 | 0.729 | 1.15 |
-| FAISS Flat + IDSelector | 0.007 | 0.041 | 0.192 | 0.383 | 0.991 | 2.03 | 4.06 |
-| Qdrant Edge exact | 0.040 | 0.107 | 0.428 | 1.03 | 3.26 | 5.81 | 4.58 |
-| Qdrant server exact | 0.354 | 0.393 | 0.683 | 1.11 | 7.08 | 8.84 | 4.24 |
-| pgvector exact | 0.046 | 0.237 | 1.17 | 2.64 | 6.80 | 13.5 | 13.3 |
-| Qdrant Edge HNSW+INT8 3× | 0.039 | 0.080 | 0.259 | 0.291 | 0.369 | 0.470 | 0.333 |
-| Qdrant server HNSW+INT8 3× | 0.378 | 0.404 | 0.520 | 0.605 | 0.886 | 0.834 | 0.682 |
-| pgvector HNSW efS128, iterative | 0.041 | 0.235 | 2.71 (92) | 1.75 (94) | 1.45 | 1.29 | 1.32 |
-| FAISS HNSW efS128 + IDSelector | 0.434 (0) | 0.956 (9) | 3.27 (64) | 6.16 (84) | 13.2 (84) | 22.3 (92) | 29.4 |
-| LanceDB IVF_HNSW_SQ | 1.56 (56) | 1.59 (82) | 1.82 (93) | 3.99 (93) | 4.93 (97) | 4.91 | 1.89 (97) |
-| LanceDB flat | 28.6 | 29.3 | 31.5 | 33.5 | 34.4 | 36.8 | 31.6 |
-| sqlite-vec | 60.9 | 61.8 | 63.3 | 65.3 | 71.3 | 81.1 | 73.9 |
-| Chroma | 197 | 185 | 170 | 169 | 184 | 215 | 1.86 (97) |
+Wide threads, Q=256:
 
-ultrafine's ExSet is 98–100% here, against FP32.
+| Filter | Engine | Q=256 ms/q | ExSet |
+| :--- | :--- | ---: | ---: |
+| none | ultrafine VerifiedStore | 4.13 / 2.46 / 1.68 | 0.992 |
+| none | FAISS Flat (exact FP32) | 9.41 / 7.31 / 2.62 | 1.000 |
+| none | FAISS HNSW efS128 | 0.215 / 0.209 / 0.108 | 0.927 |
+| none | USearch HNSW f32 efS128 | 0.493 / 0.400 / 0.271 | 0.934–0.939 |
+| none | Qdrant exact (FP32, gRPC) | 16.7 / 10.7 / 13.1 | 0.999 |
+| none | Qdrant HNSW+INT8 3x (gRPC) | 0.798 / 0.889 / 0.770 | 0.984–0.994 |
+| 1% | ultrafine VerifiedStore | 0.266 / 0.266 / 0.281 | 0.995 |
+| 1% | FAISS Flat (exact FP32) | 0.935 / 0.928 / 0.373 | 1.000 |
+| 1% | FAISS HNSW efS128 | 0.200 / 0.214 / 0.104 | 0.047 |
+| 1% | Qdrant exact (FP32, gRPC) | 0.490 / 0.454 / 0.538 | 1.000 |
+| 1% | Qdrant HNSW+INT8 3x (gRPC) | 0.417 / 0.376 / 0.445 | 0.999 |
+| 1% clustered | ultrafine VerifiedStore | — / 0.069 / 0.070 | 0.996 |
+| 1% clustered | FAISS Flat (exact FP32) | — / 0.520 / 0.338 | 1.000 |
+| 1% clustered | FAISS HNSW efS128 | — / 0.216 / 0.112 | 0.040 |
+| 1% clustered | Qdrant exact (FP32, gRPC) | — / 0.435 / 0.550 | 1.000 |
+| 1% clustered | Qdrant HNSW+INT8 3x (gRPC) | — / 0.327 / 0.413 | 0.999 |
 
-- The filter is resolved against payload indexes into an allowed-id bitmap, and the scan cost then tracks the number of allowed ids. Range filters on fields with many distinct values (timestamps) are evaluated over whichever side of the bound holds fewer keys, so a tight range costs as little as a tight equality.
-- At 0.1–1% selectivity, FAISS IDSelector is faster (0.007 and 0.041 ms). ultrafine is next, level with Qdrant Edge and pgvector at 0.1% and ahead of them at 1%.
-- From 5% up, ultrafine is the fastest exact engine, and 1.9–3.4× faster than FAISS IDSelector from 10% up. From 0.1% to 10% it is also faster than every approximate engine, and at 25% ultrafine 4T (0.333 ms) is ahead of Qdrant Edge HNSW (0.369 ms).
-- At 50% and 100%, Qdrant Edge HNSW is faster (0.47 and 0.33 ms) at ExSet 98–100%.
-- FAISS HNSW with an IDSelector loses the true neighbours under tight filters (ExSet 0% at 0.1%). Qdrant and pgvector's iterative scan avoid this, except pgvector at 5–10%.
+(*) Intel ran before the clustered filter existed.
 
-## 5. How fast does a store open?
+## 3. Filter selectivity, arXiv 100k × 768 (`standalone_systems`, p50 ms, 1T)
 
-`v2_standalone_systems.json`, `v2_integration_*.json` (`cold_start`)
+Share of rows allowed by the filter:
 
-All opens below are fresh-process opens with a warm page cache. The standalone rows are the median of 3 opens; the integration rows are one timing each; all three are measured after the binary state file (D-052).
+| Engine | 0.1% | 1% | 10% | 100% | ExSet (min) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| ultrafine VerifiedStore (1T) | 0.066 / 0.051 / 0.073 | 0.157 / 0.089 / 0.137 | 0.550 / 0.269 / 0.462 | 3.24 / 2.60 / 3.64 | 0.98 |
+| FAISS IndexFlatIP + IDSelector (1T) | 0.010 / 0.008 / 0.016 | 0.091 / 0.054 / 0.115 | 0.889 / 0.595 / 1.18 | 20.6 / 7.57 / 13.8 | 1.00 |
+| FAISS HNSW + IDSelector (efS=64) | 0.430 / 0.262 / 0.416 | 0.795 / 0.614 / 0.952 | 4.14 / 3.67 / 5.27 | 20.4 / 18.2 / 28.4 | 0.00 |
+| FAISS HNSW + IDSelector (efS=128) | 0.727 / 0.461 / 0.727 | 1.40 / 1.07 / 1.54 | 7.19 / 6.31 / 8.96 | 34.3 / 30.8 / 47.0 | 0.00 |
+| Qdrant 1.20 HNSW+INT8 (3x) | 0.841 / 0.597 / 0.939 | 0.936 / 0.645 / 1.05 | 1.88 / 1.51 / 2.45 | 3.34 / 2.76 / 3.77 | 0.99 |
+| Qdrant 1.20 exact=True (FP32) | 0.840 / 0.579 / 0.878 | 0.989 / 0.659 / 1.08 | 2.33 / 2.00 / 3.71 | 27.6 / 8.33 / 15.0 | 1.00 |
+| Qdrant Edge HNSW+INT8 (3x) | 0.057 / 0.040 / 0.064 | 0.122 / 0.089 / 0.159 | 0.533 / 0.368 / 0.665 | 0.581 / 0.450 / 0.754 | 0.98 |
+| Qdrant Edge exact (FP32) | 0.047 / 0.037 / 0.061 | 0.208 / 0.119 / 0.214 | 1.42 / 1.14 / 2.24 | 25.5 / 7.42 / 13.3 | 1.00 |
+| pgvector exact (FP32) | 0.085 / 0.064 / 0.145 | 0.585 / 0.364 / 0.684 | 5.43 / 6.02 / 7.72 | 79.3 / 49.1 / 56.8 | 1.00 |
+| pgvector HNSW (efS=128, iterative) | 0.090 / 0.064 / 0.152 | 0.577 / 0.364 / 0.696 | 3.23 / 2.32 / 4.34 | 2.94 / 2.06 / 3.83 | 0.94 |
+| LanceDB Flat (SQL prefilter) | 306 / 127 / 167 | 308 / 126 / 169 | 330 / 132 / 182 | 346 / 133 / 179 | 1.00 |
+| LanceDB IVF_HNSW_SQ (prefilter) | 4.04 / 2.96 / 5.07 | 4.16 / 3.12 / 5.32 | 16.4 / 14.0 / 14.0 | 5.81 / 5.53 / 9.49 | 0.56 |
+| Chroma 1.5 HNSW (where) | 232 / 179 / 233 | 230 / 194 / 234 | 232 / 205 / 238 | 1.85 / 1.06 / 2.73 | 0.96 |
+| sqlite-vec (vec0 metadata, exact) | 119 / 71.4 / 116 | 124 / 75.4 / 119 | 129 / 78.6 / 124 | 114 / 67.5 / 103 | 1.00 |
 
-- **100k × 384:** the ultrafine index loads in 5.3 ms and the store in 8.2 ms, and both answer the first query in 0.7–0.8 ms. FAISS loads in 16 ms and answers its first query in 3.0 ms. LanceDB and Chroma load in 1–21 ms, but their first query takes 22–54 ms.
-- **100k × 1536:** the ultrafine index loads in 20 ms and the store in 29 ms, with a first query of 2.2–2.4 ms. FAISS loads in 71–72 ms with a first query of 8.8–9.1 ms. LanceDB and Chroma take 108–140 ms for their first query.
-- **SIFT-1M:** the ultrafine store opens in 51 ms against FAISS's 53 ms, using 348 MB against 512 MB, and answers its first query in 2.7 ms against FAISS's 14 ms. (With the earlier JSON state file and eagerly built id maps the open took 292 ms.) The id index is built on the first id lookup, write or id-scoped search instead (14 ms at 1M ids); searches, including payload-filtered ones, never build it.
-- **LangChain (10k / 50k):** ultrafine mmap opens in 2.4 / 17 ms. FAISS takes 149 / 470 ms, and Qdrant local mode 362 / 2,004 ms.
-- **LlamaIndex (10k / 50k):** ultrafine opens in 1.9 / 12 ms. FAISS takes 0.9 / 5.0 s, SimpleVectorStore 13 / 68 s, and Chroma 19 / 22 ms (but its first query takes 11 / 52 ms).
-- **Rig (50k):** ultrafine mmap opens in 4.2 ms (in process, median of 3 runs) with a first query of 0.54 ms. The in-memory store's JSON reload takes 619 ms with a first query of 15.3 ms.
+## 4. Exact work per query (`standalone_systems`, k=10)
 
-## 6. What do writes and deletes cost?
+The INT8 intervals certify the "sure winners"; the boundary rows are read as exact INT16.
+Machine-independent; from the AMD run.
 
-`v2_standalone_systems.json` (`churn`), `v2_integration_mem0.json`
+| Corpus | sure winners | boundary | exact reads mean / p95 / max | pruned |
+| :--- | ---: | ---: | ---: | ---: |
+| scifact_384d (5,183) | 3.3 | 31.8 | 35.1 / 60 / 69 | 99.32% |
+| nfcorpus_384d (3,633) | 3.3 | 30.6 | 33.9 / 60 / 66 | 99.07% |
+| arxiv_100k_768d (100,000) | 2.6 | 35.5 | 38.1 / 62 / 70 | 99.96% |
+| dbpedia_100k_1536d (100,000) | 5.7 | 12.3 | 18.0 / 25 / 35 | 99.98% |
 
-- **Tombstones:** with `fsync_policy="batched"`, search p50 goes from 0.26 ms to 0.37 ms after 5,000 deletes. After `compact` (88 ms) it is 0.22 ms.
-- **Full barrier per write:** `every_op` with `F_FULLFSYNC` costs about 4 ms per write, about 256 writes/s on this disk. No competitor offers this mode. Qdrant, for example, flushes its WAL every 5 s.
-- **Mem0 concurrent churn:** 4 threads on 10k memories. Ops are 50% search filtered by `user_id` and `agent_id`, 20% insert, 20% update and 10% delete. Each run lasts 2.5–3.8 s (160–40,000 ops). Latencies are p50.
+## 5. Opening a store (`standalone_systems`, fresh process, warm page cache, 1T)
 
-| Engine | ops/s | search | insert | update | Survives |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| ultrafine `every_op`, fsync off (`set_fsync_enabled(False)`) | 16,097 | 0.23 ms | 0.17 ms | 0.19 ms | `kill -9` |
-| Qdrant server | 2,201 | 1.65 ms | 1.36 ms | 1.27 ms | `kill -9` (WAL flushed every 5 s) |
-| ultrafine `group_commit` | 1,048 | 0.57 ms | 6.9 ms | 4.8 ms | power loss |
-| ultrafine `every_op` | 490 | 0.52 ms | 14.2 ms | 15.9 ms | power loss |
-| Chroma | 228 | 23.1 ms | 3.5 ms | 7.5 ms | `kill -9` |
-| FAISS (Mem0 adapter) | 42 | 1.75 ms | 88 ms | 231 ms | not probed |
+| Corpus | Engine | open ms | first query ms | RSS after 1k q, MB (AMD) |
+| :--- | :--- | ---: | ---: | ---: |
+| 100k_384d | ultrafine_store_mmap | 31.3 / 14.8 / 17.2 | 3.78 / 1.70 / 2.23 | 141 |
+| 100k_384d | ultrafine_index_mmap | 21.6 / 8.51 / 9.02 | 5.43 / 1.71 / 2.09 | 124 |
+| 100k_384d | faiss_mmap | 83.9 / 33.1 / 40.3 | 10.3 / 4.18 / 6.88 | 155 |
+| 100k_384d | faiss_ram | 84.9 / 33.1 / 40.2 | 10.3 / 3.33 / 8.85 | 155 |
+| 100k_384d | lancedb | 1.98 / 1.71 / 1.90 | 220 / 104 / 129 | 308 |
+| 100k_384d | chromadb | 59.2 / 54.6 / 42.2 | 165 / 89.6 / 136 | 232 |
+| 100k_1536d | ultrafine_store_mmap | 81.5 / 34.9 / 35.6 | 15.6 / 5.26 / 7.45 | 498 |
+| 100k_1536d | ultrafine_index_mmap | 73.1 / 28.3 / 27.3 | 16.3 / 5.40 / 7.54 | 484 |
+| 100k_1536d | faiss_mmap | 327 / 130 / 153 | 39.9 / 19.7 / 28.0 | 615 |
+| 100k_1536d | faiss_ram | 327 / 130 / 154 | 40.4 / 14.2 / 28.1 | 615 |
+| 100k_1536d | lancedb | 1.99 / 1.70 / 1.87 | 1053 / 505 / 615 | 804 |
+| 100k_1536d | chromadb | 58.7 / 55.3 / 42.2 | 420 / 224 / 323 | 691 |
+| 1M_128d_sift | ultrafine_store_mmap | 190 / 101 / 117 | 18.3 / 6.51 / 8.64 | 592 |
+| 1M_128d_sift | faiss_mmap | 272 / 110 / 128 | 41.5 / 12.9 / 23.0 | 513 |
+| 1M_128d_sift | faiss_ram | 273 / 110 / 130 | 39.6 / 11.4 / 23.6 | 513 |
+| 1M_128d_sift | lancedb | 2.13 / 1.76 / 1.88 | 664 / 320 / 412 | 622 |
 
-  All rows had 0 errors and 0 resurrected deletes. Half the ops write, so `every_op` at 490 ops/s is 245 barriers/s, at the disk's limit. The ultrafine adapter indexes `user_id`, `agent_id` and `run_id` as keyword payloads, and holds its own lock only to look up the store, so searches do not wait behind writes. `group_commit` syncs after releasing the store lock, so concurrent writers share one `F_FULLFSYNC`. The Mem0 FAISS adapter rebuilds its index under a mutex on every write.
+## 6. Concurrent serving through Rig (`bench_rig_concurrent --sweep`, arXiv, mmap store)
 
-## 7. Sparse and hybrid search
+Q queries share one scan. ExSet is against ultrafine's sequential answers: batching never changes a result.
 
-`v4_sparse_hybrid.json`
+| Corpus | threads | Q=1 ms/q | Q=8 ms/q | ExSet vs sequential |
+| :--- | :--- | ---: | ---: | ---: |
+| arXiv 1m | 1T | 83.6 / 25.2 / 35.5 | 24.9 / 9.71 / 16.0 | 1.000 |
+| arXiv 1m | 4T / 4T / 8T | 21.4 / 17.8 / 5.69 | 6.37 / 2.72 / 2.39 | 1.000 |
+| arXiv 100k | 1T | 4.32 / 2.71 / 3.95 | 2.68 / 1.19 / 1.98 | 1.000 |
+| arXiv 100k | 4T / 4T / 8T | 0.983 / 1.48 / 0.777 | 0.594 / 0.406 / 0.368 | 1.000 |
 
-| | ultrafine | Qdrant server | Qdrant Edge |
-| :--- | ---: | ---: | ---: |
-| scifact sparse, p50 ms | 0.042 (ExSet 100%) | 0.216 | 0.058 |
-| fiqa 58k sparse, p50 ms | 0.324 (ExSet 99.23%) | 0.319 (100%) | 0.256 (100%) |
-| scifact hybrid, p50 ms (ExSet) | 0.169 (99.67%) | 0.43 (98.33–98.67%) | 0.15–0.20 (97.67–98.33%) |
-| fiqa hybrid, p50 ms (ExSet) | 0.80 (97.84%) | 0.57–1.63 (94.14–97.53%) | 0.40–1.61 (86.57–97.22%) |
-
-- Sparse search scores every posting of every query term term-at-a-time into one integer accumulator per document. On fiqa that is about 465k postings per query.
-- On fiqa, sparse search ties Qdrant server and is 1.3× slower than Qdrant Edge. On scifact it is the fastest.
-- Under a filter, sparse search scores the allowed documents' stored rows by a merge with the query when that reads less than the posting lists. On fiqa with an integer filter the p50 is 0.029 ms at 0.1%, 0.275 ms at 1% and 0.49–0.70 ms from 5% to 50% (scratch run).
-- The 0.77% sparse ExSet loss on fiqa comes from rounding the weights to u16. It is exact relative to the stored weights, not to the float weights.
-- nDCG@10 is the same within noise for all engines: about 0.70–0.72 on scifact and 0.40–0.41 on fiqa.
-- ultrafine hybrid is dense search plus sparse search plus `rrf_fuse`, each exact over its stored values. ExSet is below 100% because the reference uses FP32 dense and float sparse weights, while the store holds INT16 dense and u16 sparse weights. The fusion is not approximate. Qdrant fuses its prefetched lists server-side.
-
-### Exact linear hybrid (`search_hybrid`)
-
-`search_hybrid` ranks every candidate by `w_dense·cos + w_sparse·sparse` as one exact integer key. It does not fuse two truncated lists. `v4_linear_hybrid.json` (`bench/gate_linear_hybrid.py --cores 4`), k=10, p50 at one engine thread. `w` is the share of `w·cos + (1-w)·sparse/C`, where C is the median top-1 sparse score. The weights were tuned on the test qrels.
-
-| | exact reads, mean | p50 ms | nDCG@10 |
-| :--- | ---: | ---: | ---: |
-| scifact dense `search` | 35.1 | 0.045 | 0.7129 |
-| scifact sparse `search_sparse` | | 0.040 | |
-| scifact hybrid, w = 0.9 / 0.7 / 0.5 | 28.1 / 17.2 / 13.3 | 0.067–0.071 | 0.7300 / 0.7311 / 0.7233 |
-| fiqa dense `search` | 37.2 | 0.331 | 0.4035 |
-| fiqa sparse `search_sparse` | | 0.346 | |
-| fiqa hybrid, w = 0.9 / 0.7 / 0.5 | 31.2 / 18.1 / 13.7 | 0.573–0.588 | 0.4175 / 0.4047 / 0.3832 |
-
-- The sparse offset never adds exact reads. It removes up to 63% of them, because it separates documents the dense bounds could not.
-- The latency is about dense plus sparse. Every record's sparse score is computed once, then the dense scan carries it as a known offset.
-- RRF (dense top-50 + sparse top-50) on the same encoders scores nDCG@10 0.7216 on scifact and 0.4060 on fiqa. Linear wins only with tuned weights, and the best weight differs per corpus. RRF stays the default that needs no tuning.
-
-## 8. Batch API and more stores
-
-`rust_dbs_comparison.json` (`bench_rust_dbs.py`)
-
-A separate harness with 100 queries per corpus. It adds the batch APIs and the Chroma and LanceDB rows that §2 lacks. Mean ms per query at k=10. The single-query rows repeat §2 on fewer queries and differ from it by up to 0.5 ms; §2 is the reference for them.
-
-| | scifact 5k | arXiv 100k (ExSet vs FP32) |
-| :--- | ---: | :--- |
-| ultrafine | 0.056 | 1.14 (1.0); batch API 0.357/q |
-| FAISS Flat | 0.116 | 4.4 / 3.0 at 4T; batch API 0.150/q |
-| FAISS HNSW | | 0.636 (0.98) |
-| Qdrant server exact / HNSW+3× | 0.25–0.28 | 4.66 / 0.53 (1.0) |
-| Chroma | 0.57 | 2.05 (0.97) |
-| LanceDB flat / IVF_PQ | 0.93 | 32.7 / ExSet 0–0.22 |
-
-## 9. Framework adapters
-
-`v2_integration_langchain.json`, `v2_integration_llamaindex.json`, `v2_integration_rig.json` · chart: [`docs/charts/chart3_integrations_head_to_head.png`](docs/charts/chart3_integrations_head_to_head.png)
-
-These rows measure each framework's default adapter, not the underlying engine.
-
-- **LangChain, 10k (p50):** ultrafine filters at 0.057 ms (1%) and 0.159 ms (20%) with ExSet 1.0. The FAISS adapter's default `fetch_k=20` post-filter returns 0.2–3.9 of 10 hits. Chroma takes 3.2–4.9 ms. Qdrant "local mode" is the pure-Python client simulator, not the Qdrant engine, and takes 40 ms. MMR (k=10, fetch 50) takes 0.20 ms against FAISS 1.5 ms.
-- **LangChain, 50k (p50):** ultrafine filters at 0.089 ms (1%) and 0.557 ms (20%) with ExSet 1.0, against FAISS 3.0 ms (ExSet 0) and Chroma 11.8–20.5 ms. The bench filters on keys with no payload index. The first filter on such a key builds its index, so the timed queries read bitmaps.
-- **LlamaIndex, scifact / nfcorpus:** p50 is 0.137 / 0.124 ms vs FAISS 0.171 / 0.141 ms. nDCG@10 is equal. All 14 filter operators agree with SimpleVectorStore. `ANY` agrees on 96% of queries, the rest differing in list-membership semantics. Filtered queries are 16–91× faster than SimpleVectorStore's Python filter.
-- **Rig (p50):** at 50k, ultrafine takes 0.285 ms vs brute force 14.4 ms, both with ExSet 1.0. The LSH store reaches ExSet 0.52–0.58 at 0.45 ms. Vector RAM is 22 MB vs 154 MB.
-- **Mem0 temporal filters (p50):** at 10k, ultrafine takes 0.087 ms vs Qdrant 2.68 ms and Chroma 12.3 ms. At 50k it takes 0.185 ms vs 22.3 ms and 63.2 ms. All have ExSet 1.0.
-
-## 10. Reproducing
+## Reproducing
 
 ```sh
-python bench/fetch_datasets_v2.py && python bench/embed_beir.py && python bench/embed_splade.py
-python bench/bench_standalone_pareto.py --cores 4     # §2
-python bench/bench_pdx_head_to_head.py --cores 4      # §2 PDX
-python bench/bench_standalone_systems.py --cores 4    # §3–§6
-python bench/bench_sparse_hybrid.py --cores 4         # §7
-python bench/gate_linear_hybrid.py --cores 4          # §7 search_hybrid
-python bench/bench_rust_dbs.py --cores 4              # §8
-python bench/bench_rust_engine.py --cores 4           # §3 exact-read scaling
-python bench/bench_integrations_langchain.py --cores 4   # §5, §9; likewise _llamaindex and _mem0 (§6)
-python bench/run_pinned.py --cores 4 -- cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory   # §9 Rig
-uv run --no-project --with matplotlib --with numpy python bench/plot_presentation.py
+bench/cloud/drive.sh <vm> <machine type> <image> <label> stage4 bench/cloud/run_stage4.sh   # full run on a fresh VM
+ONLY=batch_competitors bench/cloud/run_stage4.sh                                              # one step
+python3 bench/runs.py archive bench/cache/cloud/<label>/stage4 <arch>
 ```
 
-Qdrant and Postgres are started by [`_competitors.py`](_competitors.py). [`check_cores.py`](check_cores.py) prints where every thread ran.
+Locally: `bench/.venv/bin/python bench/<bench>.py --cores 4`. Qdrant and Postgres are started by [`_competitors.py`](_competitors.py).

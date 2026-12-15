@@ -6,8 +6,12 @@
 
 An embedded vector database for exact, deterministic top-k search. Rust core, Python bindings.
 
-Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF). Results drift with thread scheduling, insertion order, and CPU. 
-ultrafine uses integer interval algebra to return the exact same top-k, bit for bit, for the same store on every machine.
+Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF). 
+Results drift with thread scheduling, insertion order, and CPU. 
+
+
+ultrafine uses integer interval arithmetic to return the exact same top-k - bit for bit, for the same store, on every machine.
+
 
 ## How it works
 
@@ -27,23 +31,25 @@ Across the benchmarks (5 thousand to 1 million documents, k=10), queries average
 
 ## Determinism
 
-Determinism gives you testability and auditability, reducing uncertainty across the whole system. 
+A deterministic retrieval engine gives you testability and auditability, confining uncertainty to other parts of the system.
 
-Floats are converted once, at ingest and query preparation, into integers using only correctly rounded IEEE operations. 
+Floats are converted once, at ingest and query preparation, into integers using only correctly rounded IEEE operations.
 
-Everything else is integer arithmetic, guaranteeing bit identical results including: 
-- ties on the exact score broken by id ascending and reported via `ties_beyond_k`;
+Everything else is integer arithmetic, guaranteeing bit-identical results for:
+
 - scores, ranking, thresholds, WAL replay, checkpoints, certificates, and `state_hash`;
-- lists of results, `with_ties=True` includes the full tie class at the k-th score;
+- tie-breaking: exact-score ties break by id ascending (never insertion order), with dropped ties reported via `ties_beyond_k`;
+- full tie classes: `with_ties=True` returns every document tied at the k-th INT16 score instead of cutting at `k`.
 
 Across:
+
 - all SIMD tiers (NEON, SDOT, i8mm, AVX2, AVX-512, scalar);
-- batched, unbatched, filtered, single and multithreaded queries;
-- different CPU architectures and operating systems;
+- batched, unbatched, filtered, single- and multithreaded queries;
+- different CPU architectures and operating systems.
 
-Certified on Linux (x86_64) and macOS (aarch64) using golden hash, differentially tested against Lean 4 oracle.
+Verified in CI on Linux (`x86_64`, `aarch64`) and macOS (`aarch64`) against a golden hash, and differentially tested against a Lean 4 oracle.
 
-IMPORTANT - The embedding model and LLM are outside this boundary - the scoring is guaranteed against Int16 representation.
+**Boundary:** The embedding model and LLM live outside the deterministic boundaries.
 
 ## Features
 
@@ -99,6 +105,8 @@ Sparse/hybrid search and framework adapters: [`PYTHON_LIBRARY.md`](https://githu
 
 ### Rust
 
+Install with `cargo install ultrafine`
+
 ```rust
 use serde_json::json;
 use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
@@ -119,7 +127,7 @@ Runnable as `cargo run --example readme_quickstart` in `rust/`.
 
 - Single node, single writer, local filesystems only (advisory file lock).
 - Exact scan: O(n) - search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 5–40× faster, trading away exactness and determinism.
-- Exact means exact relative to the INT16 reference vectors, not the original FP32 floats.
+- Results exact relative to the INT16 reference vectors, not the original FP32 floats.
 - Sparse search reads every posting of every query term, so cost grows linearly with the posting lists it touches.
 
 ## Repository
@@ -132,4 +140,4 @@ Runnable as `cargo run --example readme_quickstart` in `rust/`.
 | `bench/` | Benchmarks against other engines ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)) |
 | `xtask/` | `cargo xtask verify` (lint, proofs, tests; `--coverage`, `--full`) |
 
-Design decisions: [`DECISIONS.md`](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md). Contributor and agent rules: [`AGENTS.md`](https://github.com/mhcurylo/ultrafine/blob/main/AGENTS.md).
+Design decisions: [`DECISIONS.md`](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md). Contributing and agent rules: [`CONTRIBUTING.md`](https://github.com/mhcurylo/ultrafine/blob/main/CONTRIBUTING.md), [`AGENTS.md`](https://github.com/mhcurylo/ultrafine/blob/main/AGENTS.md).
