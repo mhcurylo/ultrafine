@@ -1,0 +1,251 @@
+{
+ "bench/bench_batch.py": {
+  "hash": "72a4f46ade71",
+  "ultrafine": {
+   "commit": "bafc2938f55f27555a81c5a06adb9b7b3958f5e0c1570eb500d15ab6d08d496a",
+   "version": "0.2.0"
+  },
+  "competitors": [],
+  "steps": [
+   "batch",
+   "batch_store"
+  ]
+ },
+ "crates/rig-ultrafine/examples/bench_rig_concurrent.rs": {
+  "hash": "259a02a8df57",
+  "ultrafine": {
+   "commit": "bafc2938f55f27555a81c5a06adb9b7b3958f5e0c1570eb500d15ab6d08d496a",
+   "version": "0.2.0"
+  },
+  "competitors": [],
+  "steps": [
+   "rig_sweep_1m",
+   "rig_sweep_100k"
+  ]
+ },
+ "bench/bench_standalone_systems.py": {
+  "hash": "fe4ae13f5903",
+  "ultrafine": {
+   "commit": "bafc2938f55f27555a81c5a06adb9b7b3958f5e0c1570eb500d15ab6d08d496a",
+   "version": "0.2.0"
+  },
+  "competitors": [
+   {
+    "name": "chromadb",
+    "version": "1.5.9"
+   },
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "lancedb",
+    "version": "0.42.1"
+   },
+   {
+    "name": "pgvector",
+    "version": "0.5.1"
+   },
+   {
+    "name": "psycopg",
+    "version": "3.3.10"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "sqlite-vec",
+    "version": "0.1.9"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "qdrant (server)",
+    "version": "1.20.3"
+   },
+   {
+    "name": "postgres (server)",
+    "version": "18.7"
+   }
+  ],
+  "steps": [
+   "standalone_systems",
+   "cold_start"
+  ]
+ },
+ "bench/bench_filtered.py": {
+  "hash": "f2899d5b7c69",
+  "ultrafine": {
+   "commit": "bafc2938f55f27555a81c5a06adb9b7b3958f5e0c1570eb500d15ab6d08d496a",
+   "version": "0.2.0"
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "lancedb",
+    "version": "0.42.1"
+   },
+   {
+    "name": "pgvector",
+    "version": "0.5.1"
+   },
+   {
+    "name": "psycopg",
+    "version": "3.3.10"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "qdrant (server)",
+    "version": "1.20.3"
+   },
+   {
+    "name": "postgres (server)",
+    "version": "18.7"
+   }
+  ],
+  "steps": [
+   "filtered"
+  ]
+ },
+ "bench/durability_probe.py": {
+  "hash": "436a232a5f72",
+  "ultrafine": {
+   "commit": "bafc2938f55f27555a81c5a06adb9b7b3958f5e0c1570eb500d15ab6d08d496a",
+   "version": "0.2.0"
+  },
+  "competitors": [
+   {
+    "name": "chromadb",
+    "version": "1.5.9"
+   },
+   {
+    "name": "lancedb",
+    "version": "0.42.1"
+   },
+   {
+    "name": "pgvector",
+    "version": "0.5.1"
+   },
+   {
+    "name": "psycopg",
+    "version": "3.3.10"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "qdrant (server)",
+    "version": "1.20.3"
+   },
+   {
+    "name": "postgres (server)",
+    "version": "18.7"
+   }
+  ],
+  "steps": [
+   "durability"
+  ]
+ },
+ "bench/bench_integrations_mem0.py": {
+  "hash": "4fb7d6a6e826",
+  "ultrafine": {
+   "commit": "bafc2938f55f27555a81c5a06adb9b7b3958f5e0c1570eb500d15ab6d08d496a",
+   "version": "0.2.0"
+  },
+  "competitors": [
+   {
+    "name": "mem0ai",
+    "version": "2.2.1"
+   },
+   {
+    "name": "pgvector",
+    "version": "0.5.1"
+   },
+   {
+    "name": "psycopg",
+    "version": "3.3.10"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "qdrant (server)",
+    "version": "1.20.3"
+   },
+   {
+    "name": "postgres (server)",
+    "version": "18.7"
+   }
+  ],
+  "steps": [
+   "mem0"
+  ]
+ },
+ "bench/bench_standalone_pareto.py": {
+  "hash": "eefcb2c5b6e0",
+  "ultrafine": {
+   "commit": "bafc2938f55f27555a81c5a06adb9b7b3958f5e0c1570eb500d15ab6d08d496a",
+   "version": "0.2.0"
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "pgvector",
+    "version": "0.5.1"
+   },
+   {
+    "name": "psycopg",
+    "version": "3.3.10"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "usearch",
+    "version": "2.26.6"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "qdrant (server)",
+    "version": "1.20.3"
+   },
+   {
+    "name": "postgres (server)",
+    "version": "18.7"
+   }
+  ],
+  "steps": [
+   "standalone_pareto"
+  ]
+ }
+}

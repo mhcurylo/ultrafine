@@ -5,17 +5,18 @@ every number there cites a run directory under `runs/`.
 
 ## Runs
 
-- Every published run is kept in `bench/runs/<date>-<arch>-<bench hash>-<commit>/`, written by
-  `bench/archive_run.sh <run dir> <arch>`. `bench/cache/` is scratch and is not committed.
-  - `<date>`: UTC start date. `<arch>`: ISA and machine, e.g. `arm64-c4a`, `x86-c4` (Intel),
-    `x86-c4d` (AMD), `arm64-m5` (Mac).
-  - `<bench hash>`: 8 hex of the git tree of the harness at the measured commit (`bench/*.py`,
-    `bench/cloud/`, `bench/pyproject.toml`, `bench/uv.lock`). Equal hashes mean the same harness,
-    datasets, metrics and pinned competitor versions.
-  - `<commit>`: the ultrafine commit measured.
-- Each run directory holds `machine.txt` (lscpu, NUMA, kernel, commit), `versions.txt` (Qdrant and
-  Postgres server versions, every Python package pinned in the bench venv), `run.log`, and one
+- Every published run is kept in `bench/runs/<UTC start>-<arch>-<commit>/`, written by
+  `python3 bench/runs.py archive <run dir> <arch>`. `bench/cache/` is scratch and is not committed.
+  `<arch>`: ISA and machine, e.g. `arm64-c4a`, `x86-c4` (Intel), `x86-c4d` (AMD), `arm64-m5` (Mac).
+- Each run directory holds `manifest.json`, `machine.txt` (lscpu, NUMA, kernel, commit),
+  `versions.txt` (server versions, every package pinned in the bench venv), `run.log`, and one
   `t<T>/` directory of JSON and logs per thread count.
+- `manifest.json` has one entry per bench file that ran:
+  `{bench file: {hash, steps, ultrafine: {commit, version}, competitors: [{name, version}]}}`.
+  `hash` covers the bench file and the local bench modules it imports. Competitor versions come
+  from `bench/uv.lock` at the measured commit and the server versions the run printed.
+- `python3 bench/runs.py stale <arch>` lists, per bench, the latest run on that machine and
+  whether it is stale at HEAD (bench hash changed, or a competitor version changed).
 - Every row in `results.md` states the run directory, machine type, thread count, and the
   statistic (p50/p99 over N queries, or amortized ms per query for batches).
 
@@ -41,7 +42,7 @@ ultrafine alone also runs the canary (`ONLY=batch_competitors`, or the FAISS row
 
 Only when one of these holds:
 
-1. The harness, a dataset, or a metric definition changed (the bench hash changed).
+1. The bench file, a helper it imports, a dataset, or a metric definition changed (its hash changed).
 2. A major ultrafine release, or a competitor's major version upgrade worth refreshing against.
 3. The canary drifted beyond 5%.
 
