@@ -7,6 +7,9 @@ Rows, per dataset and filter:
   - FAISS `IndexFlatIP` (exact FP32) and `IndexHNSWFlat` (M=32, efC=128, efS=128): one
     `search` call per query vs one per batch; filtered through `IDSelectorBatch`
   - USearch HNSW f32 (M=32, efC=128, efS=128): unfiltered only (no filtered batch API)
+  - cwida/PDX IVF F32 and SQ8 with nprobe = every cluster (ADSampling prunes dimensions, so not an
+    exact scan); filtered through `filtered_search(row_ids)`. PDX has no batch API: Q=8 and Q=256
+    call `search` once per query.
   - Qdrant 1.20 server, exact FP32 and HNSW+INT8 with 3x rescore (the `standalone_systems`
     settings): `query_points` vs `query_batch_points` over gRPC
 Q=1 rows send the same queries one call at a time; Q=8 and Q=256 (`--batches`) send blocks of that
@@ -35,6 +38,7 @@ from _cores import cores_from_argv  # noqa: E402
 CORES, CORES_DESC = cores_from_argv()  # before any engine import
 import _competitors as comp  # noqa: E402
 import faiss  # noqa: E402
+from pdxearch import IndexPDXIVF, IndexPDXIVFSQ8  # noqa: E402
 from qdrant_client import models  # noqa: E402
 from ultrafine_vec import VerifiedStore  # noqa: E402
 from usearch.index import Index as UsearchIndex  # noqa: E402
@@ -129,6 +133,12 @@ def main() -> None:
                 lambda i: i.add(np.arange(n, dtype=np.uint64), D, threads=CORES),
             )
 
+            pdx = {}
+            for label, cls in (("PDX IVF F32 all probes", IndexPDXIVF), ("PDX IVF SQ8 all probes", IndexPDXIVFSQ8)):
+                ix = cls(num_dimensions=dim, distance_metric="cosine", normalize=True, n_threads=CORES)
+                ix.build(D)
+                pdx[label] = ix
+
             col = f"bq_{name}_gc"
 
             def build_qdrant():
@@ -176,12 +186,22 @@ def main() -> None:
                 run("ultrafine VerifiedStore", uf, Q, gtf, rows, meta)
                 run("FAISS Flat (exact FP32)", lambda Qb, fp=fp: flat.search(Qb, k, params=fp)[1].tolist(), Q, gtf, rows, meta)
                 run("FAISS HNSW efS128", lambda Qb, hp=hp: hnsw.search(Qb, k, params=hp)[1].tolist(), Q, gtf, rows, meta)
+                for label, ix in pdx.items():
+                    allow = None if sel is None else allowed[fname].astype(np.uint64)
+
+                    def pd(Qb, ix=ix, allow=allow):
+                        npr = ix.num_clusters
+                        if allow is None:
+                            return [np.asarray(ix.search(q, k, nprobe=npr)[0]).astype(np.int64).tolist() for q in Qb]
+                        return [np.asarray(ix.filtered_search(q, k, allow, nprobe=npr)[0]).astype(np.int64).tolist() for q in Qb]
+
+                    run(label, pd, Q, gtf, rows, meta)
                 if fname == "none":
                     run("USearch HNSW f32 efS128",
                         lambda Qb: np.atleast_2d(us.search(Qb, k, threads=CORES).keys).astype(np.int64).tolist(), Q, gtf, rows, meta)
                 run("Qdrant exact (FP32, gRPC)", lambda Qb: qd(Qb, q_exact), Q, gtf, rows, meta)
                 run("Qdrant HNSW+INT8 3x (gRPC)", lambda Qb: qd(Qb, q_hnsw), Q, gtf, rows, meta)
-            del store, hnsw, us, flat
+            del store, hnsw, us, flat, pdx
     finally:
         comp.stop_qdrant(q_proc, q_client)
     out = CACHE / "batch_competitors.json"

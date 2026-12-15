@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-sudo apt-get install -y -q bison flex zlib1g-dev libreadline-dev libicu-dev curl
+sudo apt-get install -y -q build-essential cmake bison flex zlib1g-dev libreadline-dev libicu-dev curl
 bench/.venv/bin/python bench/fetch_datasets_v2.py
 bench/.venv/bin/python bench/fetch_highdim.py
 mkdir -p bench/cache/bin

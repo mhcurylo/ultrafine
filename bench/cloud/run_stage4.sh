@@ -51,5 +51,6 @@ for t in "${THREADS[@]}"; do
         step "$t" mem0 $PY bench/bench_integrations_mem0.py --cores "$t"
     fi
     step "$t" standalone_pareto $PY bench/bench_standalone_pareto.py --cores "$t"
+    step "$t" pdx_head_to_head $PY bench/bench_pdx_head_to_head.py --cores "$t" --include-large
 done
 date -u > "$OUT/DONE"

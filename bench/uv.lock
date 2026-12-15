@@ -2031,6 +2031,14 @@ wheels = [
 ]
 
 [[package]]
+name = "pdxearch"
+version = "0.5"
+source = { git = "https://github.com/cwida/PDX?rev=1b41ee4dbd99b135f80aae988d8c8de91eb6314b#1b41ee4dbd99b135f80aae988d8c8de91eb6314b" }
+dependencies = [
+    { name = "numpy" },
+]
+
+[[package]]
 name = "pgvector"
 version = "0.5.1"
 source = { registry = "https://pypi.org/simple" }
@@ -3063,6 +3071,7 @@ dependencies = [
     { name = "maturin" },
     { name = "mem0ai" },
     { name = "numpy" },
+    { name = "pdxearch" },
     { name = "pgvector" },
     { name = "psutil" },
     { name = "psycopg", extra = ["binary"] },
@@ -3102,6 +3111,7 @@ requires-dist = [
     { name = "maturin", specifier = "==1.16.0" },
     { name = "mem0ai", specifier = "==2.2.1" },
     { name = "numpy", specifier = "==2.5.5" },
+    { name = "pdxearch", git = "https://github.com/cwida/PDX?rev=1b41ee4dbd99b135f80aae988d8c8de91eb6314b" },
     { name = "pgvector", specifier = "==0.5.1" },
     { name = "psutil", specifier = "==7.2.2" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.10" },
