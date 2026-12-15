@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Stage 4 extras on top of setup.sh: every dataset, the Qdrant 1.20.3 server, and Postgres 18.7 +
+# pgvector 1.0.0 built into bench/cache/pg (where _competitors.py looks). The BEIR files
+# (bench/cache/{scifact,nfcorpus,fiqa}*) must be copied from the laptop first. Stops on the first error.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+sudo apt-get install -y -q bison flex zlib1g-dev libreadline-dev libicu-dev curl
+bench/.venv/bin/python bench/fetch_datasets_v2.py
+bench/.venv/bin/python bench/fetch_highdim.py
+mkdir -p bench/cache/bin
+if [[ ! -x bench/cache/bin/qdrant ]]; then
+    arch=$(uname -m)
+    for t in "$arch-unknown-linux-gnu" "$arch-unknown-linux-musl"; do
+        curl -fsSL "https://github.com/qdrant/qdrant/releases/download/v1.20.3/qdrant-$t.tar.gz" \
+            | tar xz -C bench/cache/bin && break
+    done
+fi
+bench/cache/bin/qdrant --version
+PG=$PWD/bench/cache/pg
+if [[ ! -x $PG/bin/postgres ]]; then
+    mkdir -p "$PG/src" && cd "$PG/src"
+    curl -fsSL https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2 | tar xj
+    (cd postgresql-18.7 && ./configure --prefix="$PG" -q && make -s -j"$(nproc)" && make -s install)
+    curl -fsSL https://github.com/pgvector/pgvector/archive/refs/tags/v1.0.0.tar.gz | tar xz
+    (cd pgvector-1.0.0 && make -s PG_CONFIG="$PG/bin/pg_config" && make -s PG_CONFIG="$PG/bin/pg_config" install)
+    cd - >/dev/null
+fi
+"$PG/bin/postgres" --version

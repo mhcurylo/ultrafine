@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Stage 4 of cloud_benchmark_tropical_roofline_specification.md on an 8-core-tier VM: every table
+# at the widest thread count first (8T, or MAX), then 4T, then 1T, so a run cut short still has
+# the headline columns. Scripts write fixed JSON names in bench/cache/, so after each run the
+# JSONs it touched and its log are moved to bench/cache/cloud/stage4/t<T>/. Every step runs even
+# if one fails (each capped by STEP_TIMEOUT); bench/cache/cloud/stage4/DONE marks the end.
+#   env: MAX (default nproc), STEP_TIMEOUT (default 3h), SKIP_SETUP=1
+set -u
+cd "$(dirname "$0")/../.."
+OUT=bench/cache/cloud/stage4
+mkdir -p "$OUT"
+exec > >(tee -a "$OUT/run.log") 2>&1
+if [[ -z "${SKIP_SETUP:-}" ]]; then
+    bench/cloud/setup.sh && bench/cloud/setup_stage4.sh || { echo "!! setup failed"; exit 1; }
+fi
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+MAX=${MAX:-$(nproc)}
+STEP_TIMEOUT=${STEP_TIMEOUT:-3h}
+PY=bench/.venv/bin/python
+{ lscpu; numactl --hardware; uname -a; git rev-parse HEAD; } > "$OUT/machine.txt"
+THREADS=("$MAX"); for t in 4 1; do (( t < MAX )) && THREADS+=("$t"); done
+
+step() {  # step T NAME cmd...
+    local t=$1 name=$2; shift 2
+    local d="$OUT/t$t"; mkdir -p "$d"
+    touch "$OUT/.mark"
+    echo "== $(date -u +%T) t=$t $name"
+    timeout "$STEP_TIMEOUT" "$@" > "$d/$name.log" 2>&1 || echo "!! FAILED ($?) t=$t $name"
+    find bench/cache -maxdepth 1 -name '*.json' -newer "$OUT/.mark" -exec cp {} "$d/" \;
+    tail -3 "$d/$name.log"
+}
+
+for t in "${THREADS[@]}"; do
+    # 1. batching table: Q = 1 vs Q = 8 (engine and store), plus the Rig path
+    step "$t" batch $PY bench/bench_batch.py --cores "$t" arxiv768_100k arxiv768_1m dbpedia1536_100k
+    step "$t" batch_store $PY bench/bench_batch.py --cores "$t" --store arxiv768_100k arxiv768_1m
+    step "$t" rig_sweep_1m $PY bench/run_pinned.py --cores "$t" -- target/release/examples/bench_rig_concurrent \
+        --cores "$t" --store bench/cache/cloud/arxiv768_1m --sweep 1,8 --out "$OUT/t$t/rig_sweep_1m.json"
+    step "$t" rig_sweep_100k $PY bench/run_pinned.py --cores "$t" -- target/release/examples/bench_rig_concurrent \
+        --cores "$t" --store bench/cache/cloud/arxiv768_100k --sweep 1,8 --out "$OUT/t$t/rig_sweep_100k.json"
+    # 2-3. cross-engine, filtered, cold start (needs the systems JSON), durability, Mem0
+    step "$t" standalone_systems $PY bench/bench_standalone_systems.py --cores "$t"
+    step "$t" cold_start $PY bench/bench_standalone_systems.py --cores "$t" --only-cold-start
+    step "$t" filtered $PY bench/bench_filtered.py --cores "$t"
+    if [[ $t == "${THREADS[0]}" ]]; then
+        step "$t" durability $PY bench/durability_probe.py --cores "$t"
+        step "$t" mem0 $PY bench/bench_integrations_mem0.py --cores "$t"
+    fi
+    step "$t" standalone_pareto $PY bench/bench_standalone_pareto.py --cores "$t"
+done
+date -u > "$OUT/DONE"
