@@ -134,7 +134,7 @@ def stale(arch: str) -> None:
             why.append("changed: " + ", ".join(changed))
         old = {c["name"]: c["version"] for c in e["competitors"]}
         why += [f"{c['name']} {old.get(c['name'])} -> {c['version']}" for c in now["competitors"]
-                if old.get(c["name"]) != c["version"]]
+                if c["name"] in old and old[c["name"]] != c["version"]]
         print(f"{'STALE' if why else 'ok   '}  {path:<45} {run}  {'; '.join(why)}")
 
 
