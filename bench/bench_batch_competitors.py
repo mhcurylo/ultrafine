@@ -1,5 +1,5 @@
-"""Batches of 8 against the competition: every engine through its own batch API, unfiltered and
-with a 1% payload filter (`g == 0`, g = row % 100), at `--cores` threads.
+"""Batches of 8 and 256 against the competition: every engine through its own batch API, unfiltered
+and with a 1% payload filter (`g == 0`, g = row % 100), at `--cores` threads.
 
 Rows, per dataset and filter:
   - ultrafine `VerifiedStore` (cosine, payload index on `g`): `search` vs `search_batch`
@@ -8,8 +8,8 @@ Rows, per dataset and filter:
   - USearch HNSW f32 (M=32, efC=128, efS=128): unfiltered only (no filtered batch API)
   - Qdrant 1.20 server, exact FP32 and HNSW+INT8 with 3x rescore (the `standalone_systems`
     settings): `query_points` vs `query_batch_points` over gRPC
-Single-query rows send the same queries one call at a time. Batch rows report the per-batch
-p50/p99 and the amortized ms per query. ExSet@10 is measured against filtered FP32 brute force.
+Q=1 rows send the same queries one call at a time; Q=8 and Q=256 (`--batches`) send blocks of that
+size. Rows report per-call p50/p99 and the amortized ms per query. ExSet@10 is measured against filtered FP32 brute force.
 
 Usage (repo root): bench/.venv/bin/python bench/bench_batch_competitors.py --cores 8 arxiv768_100k arxiv768_1m
 Writes bench/cache/batch_competitors.json.
@@ -39,7 +39,7 @@ from usearch.index import Index as UsearchIndex  # noqa: E402
 from usearch.index import MetricKind, ScalarKind  # noqa: E402
 
 CACHE = Path(__file__).resolve().parent / "cache"
-BQ = 8
+BATCHES = [1, 8, 256]
 MOD = 100  # g = row % MOD; the filter keeps g == 0 (1%)
 QDRANT_HTTP_PORT, QDRANT_GRPC_PORT = 6343, 6344
 
@@ -59,8 +59,8 @@ def stats(batch_lats_s: list[float], n_queries: int, preds: list[list[int]], gt:
 
 def run(name: str, fn, Q: np.ndarray, gt: np.ndarray, rows: list, meta: dict) -> None:
     """`fn(Qb) -> list[list[int]]` for a block of queries; Q = 1 sends one row at a time."""
-    fn(Q[:BQ])  # warm
-    for bq in (1, BQ):
+    fn(Q[: max(BATCHES)])  # warm
+    for bq in BATCHES:
         lats, preds = [], []
         for i in range(0, len(Q), bq):
             t0 = time.perf_counter()
@@ -70,7 +70,7 @@ def run(name: str, fn, Q: np.ndarray, gt: np.ndarray, rows: list, meta: dict) ->
         r = {**meta, "engine": name, "q": bq, **stats(lats, len(Q), preds, gt)}
         rows.append(r)
         print(
-            f"  {meta['filter']:>4} | {name:<34} | Q={bq} | batch p50 {r['p50_ms']:8.3f} p99 {r['p99_ms']:8.3f} ms"
+            f"  {meta['filter']:>4} | {name:<34} | Q={bq:<3} | batch p50 {r['p50_ms']:8.3f} p99 {r['p99_ms']:8.3f} ms"
             f" | {r['ms_per_query']:7.3f} ms/q {r['qps']:8.0f} QPS | ExSet {r['exset']:.3f}",
             flush=True,
         )
@@ -79,9 +79,11 @@ def run(name: str, fn, Q: np.ndarray, gt: np.ndarray, rows: list, meta: dict) ->
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("names", nargs="+")
-    ap.add_argument("--queries", type=int, default=200)
+    ap.add_argument("--queries", type=int, default=1024)
+    ap.add_argument("--batches", default="1,8,256")
     ap.add_argument("-k", type=int, default=10)
     a = ap.parse_args()
+    BATCHES[:] = [int(b) for b in a.batches.split(",")]
     k = a.k
     faiss.omp_set_num_threads(CORES)
     rows: list[dict] = []
@@ -181,7 +183,7 @@ def main() -> None:
         finally:
             comp.stop_qdrant(q_proc, q_client)
     out = CACHE / "batch_competitors.json"
-    out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "cores": CORES, "k": k, "rows": rows}, indent=2))
+    out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "cores": CORES, "k": k, "batches": BATCHES, "rows": rows}, indent=2))
     print(f"[saved] {out}")
 
 
