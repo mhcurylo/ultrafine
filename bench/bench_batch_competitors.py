@@ -13,7 +13,8 @@ Rows, per dataset and filter:
   - Qdrant 1.20 server, exact FP32 and HNSW+INT8 with 3x rescore (the `standalone_systems`
     settings): `query_points` vs `query_batch_points` over gRPC
 Q=1 rows send the same queries one call at a time; Q=8 and Q=256 (`--batches`) send blocks of that
-size. Rows report per-call p50/p99 and the amortized ms per query. ExSet@10 is measured against filtered FP32 brute force.
+size. Rows report per-call p50/p99 and the amortized ms per query. ExSet@10 is measured against filtered
+f64 brute force (`_competitors.topk_f64`).
 FAISS HNSW, USearch and Qdrant indexes are built once (`_competitors.cached_index`) and reused by
 later thread counts; build times are not measured here.
 
@@ -109,8 +110,7 @@ def main() -> None:
             flat = faiss.IndexFlatIP(dim)
             flat.add(D)
             sels = {f: faiss.IDSelectorBatch(a) for f, a in allowed.items()}
-            gt = {"none": flat.search(Q, k)[1]}
-            gt |= {f: flat.search(Q, k, params=faiss.SearchParameters(sel=sel))[1] for f, sel in sels.items()}
+            gt = {"none": comp.topk_f64(D, Q, k)} | {f: comp.topk_f64(D, Q, k, rows=a) for f, a in allowed.items()}
 
             store = VerifiedStore.in_memory(dim=dim)
             store.create_payload_index("g", "integer")

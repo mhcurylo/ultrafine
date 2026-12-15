@@ -179,7 +179,7 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
     selectivities = [0.1, 1.0, 5.0, 10.0, 25.0, 50.0, 100.0]
     rows: list[dict[str, Any]] = []
 
-    # Ground truth per selectivity (exact FP32 over matching slots)
+    # Ground truth per selectivity (f64 over matching slots)
     gt_by_pct: dict[float, tuple[np.ndarray, list[set[int]]]] = {}
     for pct in selectivities:
         if pct >= 100.0:
@@ -187,12 +187,7 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
         else:
             cutoff = int(round(pct * 10))
             allowed_idx = np.flatnonzero(np.array([m["bucket"] < cutoff for m in meta], dtype=bool)).astype(np.int64)
-        sub_D = D[allowed_idx]
-        scores = Q @ sub_D.T
-        gt_sets: list[set[int]] = []
-        for qi in range(n_q):
-            top = np.argpartition(scores[qi], -k)[-k:]
-            gt_sets.append({int(allowed_idx[j]) for j in top.tolist()})
+        gt_sets = [set(row.tolist()) for row in comp.topk_f64(D, Q, k, rows=allowed_idx)]
         gt_by_pct[pct] = (allowed_idx, gt_sets)
 
     def eval_pred(preds: list[list[int]], pct: float) -> tuple[float, float]:

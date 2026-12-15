@@ -44,6 +44,35 @@ DURABILITY = {
 }
 
 
+def topk_f64(D, Q, k: int, rows=None, metric: str = "ip"):
+    """Reference top-k of `Q` over `D[rows]` scored in f64 from the f32 inputs (each f32 product is
+    exact in f64; the sums round at 53 bits). `metric`: "ip" (largest dot) or "l2" (smallest squared
+    distance). Exact score ties break by row ascending, as ultrafine does. Returns (len(Q), k) int64 rows."""
+    import numpy as np
+
+    Q64 = np.asarray(Q, dtype=np.float64)
+    rows = np.arange(len(D), dtype=np.int64) if rows is None else np.asarray(rows, dtype=np.int64)
+    m = len(Q64)
+    best_s = np.empty((m, 0))
+    best_i = np.empty((m, 0), dtype=np.int64)
+    for s in range(0, len(rows), 50_000):
+        r = rows[s : s + 50_000]
+        B = np.asarray(D[r], dtype=np.float64)
+        sc = Q64 @ B.T
+        if metric == "l2":  # larger is better: -(|b|^2 - 2 q.b), |q|^2 is constant per query
+            sc = 2.0 * sc - np.einsum("ij,ij->i", B, B)[None, :]
+        cs = np.concatenate([best_s, sc], axis=1)
+        ci = np.concatenate([best_i, np.broadcast_to(r, sc.shape)], axis=1)
+        kk = min(k, cs.shape[1])
+        thr = -np.partition(-cs, kk - 1, axis=1)[:, kk - 1]
+        best_s, best_i = np.empty((m, kk)), np.empty((m, kk), dtype=np.int64)
+        for i in range(m):
+            c = np.flatnonzero(cs[i] >= thr[i])
+            o = c[np.lexsort((ci[i, c], -cs[i, c]))[:kk]]
+            best_s[i], best_i[i] = cs[i, o], ci[i, o]
+    return best_i
+
+
 def hardware(cores_desc: str) -> str:
     """One line for result files: machine + core budget (never a hard-coded string)."""
     chip = platform.processor() or platform.machine()

@@ -101,19 +101,8 @@ def eval_predictions(
 def compute_gt_cosine(
     D: np.ndarray, Q: np.ndarray, uf: VerifiedIndex, k: int
 ) -> tuple[list[list[int]], list[set[int]]]:
-    n_d = D.shape[0]
     n_q = Q.shape[0]
-    scores = np.empty((n_q, n_d), dtype=np.float32)
-    for start in range(0, n_d, 100_000):
-        end = min(n_d, start + 100_000)
-        scores[:, start:end] = Q @ D[start:end].T
-    gt_fp_ranked: list[list[int]] = []
-    for qi in range(n_q):
-        row = scores[qi]
-        top = np.argpartition(row, -k)[-k:]
-        top = top[np.argsort(-row[top])]
-        gt_fp_ranked.append([int(x) for x in top.tolist()])
-    del scores
+    gt_fp_ranked = [[int(x) for x in row] for row in comp.topk_f64(D, Q, k)]
 
     gt_ref_sets: list[set[int]] = []
     for qi in range(n_q):

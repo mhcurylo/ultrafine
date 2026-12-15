@@ -67,10 +67,9 @@ def compute_filtered_gt(
     D_sub = D[allowed_ids]
     gt_fp: list[set[int]] = []
     gt_ref: list[set[int]] = []
+    gt64 = comp.topk_f64(D, Q, k, rows=allowed_ids)
     for qi in range(Q.shape[0]):
-        sc = D_sub @ Q[qi]
-        top_local = np.argpartition(sc, -k)[-k:]
-        gt_fp.append(set(int(allowed_ids[j]) for j in top_local.tolist()))
+        gt_fp.append(set(int(j) for j in gt64[qi].tolist()))
         # Use search_filtered(...) verified against exact_brute_force or direct check:
         # Compute exact INT16-ref via exact_brute_force? Note exact_brute_force is unfiltered;
         # we verify ultrafine_vec exactness via Rust tests + compare against FP32 and ordered/set consistency.
