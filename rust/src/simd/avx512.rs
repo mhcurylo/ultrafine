@@ -479,6 +479,40 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
     }
 }
 
+/// Packed AVX-512 VNNI query quad broadcasts: `tbl[(q * n_blocks + b) * 2 + h]` holds
+/// query `q`'s quads `4h..4h+4` of block `b`, one quad per 128-bit lane.
+pub(super) struct Avx512BatchTable {
+    tbl: Vec<core::arch::x86_64::__m512i>,
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn pack_batch_avx512vnni(n_blocks: usize, queries: &[BatchQuery<'_>]) -> Avx512BatchTable {
+    let mut tbl = Vec::with_capacity(queries.len() * n_blocks * 2);
+    for q in queries {
+        for qq in q.q_quads.as_chunks::<QUADS_PER_BLOCK>().0 {
+            tbl.push(m512_q_quads(qq[0], qq[1], qq[2], qq[3]));
+            tbl.push(m512_q_quads(qq[4], qq[5], qq[6], qq[7]));
+        }
+    }
+    Avx512BatchTable { tbl }
+}
+
+/// Pack `queries` for [`score_tiles_batch_avx512vnni`] when `tier` is `Avx512Vnni`; `None`
+/// otherwise.
+#[inline]
+pub(super) fn try_pack_batch_avx512vnni(
+    tier: SimdTier,
+    n_blocks: usize,
+    queries: &[BatchQuery<'_>],
+) -> Option<Avx512BatchTable> {
+    if matches!(tier.kind(), TierKind::Avx512Vnni) {
+        // SAFETY: `tier` is a sealed `SimdTier`, so AVX-512F/BW/VL/VNNI are present on this CPU.
+        Some(unsafe { pack_batch_avx512vnni(n_blocks, queries) })
+    } else {
+        None
+    }
+}
+
 /// AVX-512 VNNI batch, register-blocked across queries. Per (block, 4-doc sub-stripe) the two
 /// 64-byte code halves are loaded and biased (`^ 0x80`) once and the zero-point / step lanes are
 /// widened once; each query then costs 2 `vpdpbusd` against its precomputed quad broadcasts plus
@@ -496,19 +530,13 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
     r_l2: &[u32],
     d_hat_l2: &[u32],
     queries: &[BatchQuery<'_>],
+    tbl: &[core::arch::x86_64::__m512i],
     outs: &mut [&mut [(i64, u64)]],
 ) {
     use core::arch::x86_64::*;
     let nq = queries.len();
+    debug_assert_eq!(tbl.len(), nq * n_blocks * 2);
     let mask_80 = _mm512_set1_epi8(-128);
-    // tbl[(q * n_blocks + b) * 2 + h]: query q's quads 4h..4h+4 of block b, one per 128-bit lane.
-    let mut tbl: Vec<__m512i> = Vec::with_capacity(nq * n_blocks * 2);
-    for q in queries {
-        for qq in q.q_quads.as_chunks::<QUADS_PER_BLOCK>().0 {
-            tbl.push(m512_q_quads(qq[0], qq[1], qq[2], qq[3]));
-            tbl.push(m512_q_quads(qq[4], qq[5], qq[6], qq[7]));
-        }
-    }
     let mut acc = [[_mm256_setzero_si256(); SUBTILE_DOCS]; MAX_BATCH_Q];
     let mut vals = [0i64; SUBTILE_DOCS];
     for t in 0..n_tiles {
@@ -790,11 +818,12 @@ pub(super) fn try_score_filtered_tracked_avx512vnni(
     }
 }
 
-/// Runs [`score_tiles_batch_avx512vnni`] when `tier` is Avx512Vnni; `false` otherwise (the caller falls through
-/// to its AVX2 / scalar arms, so on CPUs without AVX-512 every line of the caller still runs).
+/// Runs [`score_tiles_batch_avx512vnni`] when `table` is `Some`; `false` otherwise (the caller
+/// falls through to its AVX2 / scalar arms, so on CPUs without AVX-512 every line of the caller
+/// still runs).
 #[inline]
 pub(super) fn try_score_tiles_batch_avx512vnni(
-    tier: SimdTier,
+    table: Option<&Avx512BatchTable>,
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -807,13 +836,13 @@ pub(super) fn try_score_tiles_batch_avx512vnni(
     queries: &[BatchQuery<'_>],
     outs: &mut [&mut [(i64, u64)]],
 ) -> bool {
-    if matches!(tier.kind(), TierKind::Avx512Vnni) {
-        // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
-        // features this kernel enables; argument invariants are asserted by the callers.
+    if let Some(table) = table {
+        // SAFETY: `Avx512BatchTable` is only constructed by `try_pack_batch_avx512vnni` when
+        // `SimdTier` verified AVX-512F/BW/VL/VNNI; argument invariants are asserted by callers.
         unsafe {
             score_tiles_batch_avx512vnni(
                 start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps, r_l2,
-                d_hat_l2, queries, outs,
+                d_hat_l2, queries, &table.tbl, outs,
             )
         }
         true

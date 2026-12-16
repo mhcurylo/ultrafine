@@ -1,11 +1,43 @@
 //! Step 7: batched multi-query tile kernel — bit-parity with the single-query kernel, plus an
 //! `#[ignore]` throughput kill test (`cargo test --release --test batch_kernel -- --ignored --nocapture`).
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::time::Instant;
 use ultrafine_vec::simd::{
-    score_tiles_batch_tracked_with_tier, score_tiles_tracked_with_tier, BatchQuery, SimdTier,
-    MAX_BATCH_Q, QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS,
+    score_tiles_batch_tracked_with_tier, score_tiles_tracked_with_tier, BatchQuery, BatchQueryPack,
+    SimdTier, MAX_BATCH_Q, QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS,
 };
+
+struct CountingAlloc;
+
+thread_local! {
+    static THREAD_ALLOCS: Cell<usize> = const { Cell::new(0) };
+}
+
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get().saturating_add(1)));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get().saturating_add(1)));
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get().saturating_add(1)));
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: CountingAlloc = CountingAlloc;
 
 struct Lcg(u64);
 impl Lcg {
@@ -155,6 +187,31 @@ fn batch(
     outs
 }
 
+fn batch_packed(
+    pack: &BatchQueryPack<'_>,
+    t: &Tiles,
+    start: usize,
+    nt: usize,
+    valid: usize,
+) -> (Vec<Vec<(i64, u64)>>, usize) {
+    let mut outs: Vec<Vec<(i64, u64)>> = (0..pack.len()).map(|_| vec![(0, 0); valid]).collect();
+    let mut refs: Vec<&mut [(i64, u64)]> = outs.iter_mut().map(|o| o.as_mut_slice()).collect();
+    THREAD_ALLOCS.with(|c| c.set(0));
+    pack.score_tiles_tracked(
+        start,
+        nt,
+        valid,
+        &t.codes,
+        &t.zps,
+        &t.steps,
+        &t.r_l2,
+        &t.d_hat_l2,
+        &mut refs,
+    );
+    let allocs = THREAD_ALLOCS.with(|c| c.get());
+    (outs, allocs)
+}
+
 #[test]
 fn batch_kernel_is_bit_identical_to_single_query_kernel() {
     let tiers = SimdTier::supported();
@@ -164,12 +221,25 @@ fn batch_kernel_is_bit_identical_to_single_query_kernel() {
         let t = tiles(&mut rng, 5, n_blocks);
         for nq in 0..=MAX_BATCH_Q {
             let qs: Vec<Q> = (0..nq).map(|_| query(&mut rng, n_blocks)).collect();
-            // Full range, a ragged tail (valid not a multiple of 4 or 16), and an offset start.
-            for &(start, nt, valid) in
-                &[(0usize, 5usize, 80usize), (0, 5, 71), (2, 3, 33), (4, 1, 1)]
-            {
-                for &tier in &tiers {
-                    let got = batch(tier, &t, start, nt, valid, &qs);
+            let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
+            for &tier in &tiers {
+                let pack = BatchQueryPack::new(tier, t.n_blocks, &views);
+                assert_eq!(pack.len(), nq);
+                assert_eq!(pack.is_empty(), nq == 0);
+                // Full range, a ragged tail (valid not a multiple of 4 or 16), an offset start,
+                // and an empty valid slice.
+                for &(start, nt, valid) in &[
+                    (0usize, 5usize, 80usize),
+                    (0, 5, 71),
+                    (2, 3, 33),
+                    (4, 1, 1),
+                    (0, 0, 0),
+                ] {
+                    let (got, allocs) = batch_packed(&pack, &t, start, nt, valid);
+                    assert_eq!(
+                        allocs, 0,
+                        "BatchQueryPack::score_tiles_tracked allocated {allocs} times on {tier:?} (nq={nq}, valid={valid})"
+                    );
                     for (q, g) in qs.iter().zip(&got) {
                         assert_eq!(
                             *g,
@@ -179,9 +249,26 @@ fn batch_kernel_is_bit_identical_to_single_query_kernel() {
                         assert_eq!(*g, single(tier, &t, start, nt, valid, q), "{tier:?}");
                     }
                 }
+                if n_blocks == 24 && (nq == 0 || nq == 3 || nq == MAX_BATCH_Q) {
+                    assert_eq!(
+                        got_oneshot(tier, &t, 0, 5, 71, &qs),
+                        batch_packed(&pack, &t, 0, 5, 71).0
+                    );
+                }
             }
         }
     }
+}
+
+fn got_oneshot(
+    tier: SimdTier,
+    t: &Tiles,
+    start: usize,
+    nt: usize,
+    valid: usize,
+    qs: &[Q],
+) -> Vec<Vec<(i64, u64)>> {
+    batch(tier, t, start, nt, valid, qs)
 }
 
 #[test]
@@ -208,9 +295,14 @@ fn batch_kernel_throughput_kill_test() {
         let par = |bq: usize| {
             use rayon::prelude::*;
             let chunk_tiles = 256usize;
+            let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
+            let packs: Vec<BatchQueryPack<'_>> = views
+                .chunks(bq)
+                .map(|chunk| BatchQueryPack::new(tier, n_blocks, chunk))
+                .collect();
             let t0 = Instant::now();
             for _ in 0..reps {
-                for group in qs.chunks(bq) {
+                for (group, pack) in qs.chunks(bq).zip(&packs) {
                     (0..nt.div_ceil(chunk_tiles))
                         .into_par_iter()
                         .for_each(|ci| {
@@ -226,7 +318,23 @@ fn batch_kernel_throughput_kill_test() {
                                     &group[0],
                                 ));
                             } else {
-                                std::hint::black_box(batch(tier, &t, st, n, n * TILE_DOCS, group));
+                                let mut outs: Vec<Vec<(i64, u64)>> = (0..pack.len())
+                                    .map(|_| vec![(0, 0); n * TILE_DOCS])
+                                    .collect();
+                                let mut refs: Vec<&mut [(i64, u64)]> =
+                                    outs.iter_mut().map(|o| o.as_mut_slice()).collect();
+                                pack.score_tiles_tracked(
+                                    st,
+                                    n,
+                                    n * TILE_DOCS,
+                                    &t.codes,
+                                    &t.zps,
+                                    &t.steps,
+                                    &t.r_l2,
+                                    &t.d_hat_l2,
+                                    &mut refs,
+                                );
+                                std::hint::black_box(outs);
                             }
                         });
                 }
@@ -244,11 +352,16 @@ fn batch_kernel_throughput_kill_test() {
                 p1 / pb
             );
         }
+        let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
         for &bq in &[1usize, 2, 4, 8] {
+            let packs: Vec<BatchQueryPack<'_>> = views
+                .chunks(bq)
+                .map(|chunk| BatchQueryPack::new(tier, n_blocks, chunk))
+                .collect();
             let t0 = Instant::now();
             for _ in 0..reps {
-                for chunk in qs.chunks(bq) {
-                    std::hint::black_box(batch(tier, &t, 0, nt, n_docs, chunk));
+                for pack in &packs {
+                    std::hint::black_box(batch_packed(pack, &t, 0, nt, n_docs).0);
                 }
             }
             let b = t0.elapsed().as_secs_f64() / (reps * qs.len()) as f64;

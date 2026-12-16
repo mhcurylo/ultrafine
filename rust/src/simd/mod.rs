@@ -2632,6 +2632,230 @@ pub struct BatchQuery<'a> {
     pub q_res_l2: u64,
 }
 
+/// Pre-packed query broadcast/pair tables for scoring multiple tile ranges with
+/// [`BatchQueryPack::score_tiles_tracked`] without re-packing or allocating per tile range.
+pub struct BatchQueryPack<'a> {
+    tier: SimdTier,
+    n_blocks: usize,
+    queries: &'a [BatchQuery<'a>],
+    #[cfg(target_arch = "aarch64")]
+    i8mm_tbl: Vec<i8>,
+    #[cfg(target_arch = "x86_64")]
+    avx512_tbl: Option<avx512::Avx512BatchTable>,
+    #[cfg(target_arch = "x86_64")]
+    avx2_tbl: Vec<core::arch::x86_64::__m256i>,
+}
+
+impl<'a> BatchQueryPack<'a> {
+    /// Pack up to [`MAX_BATCH_Q`] queries once for repeated [`Self::score_tiles_tracked`] calls.
+    #[must_use]
+    pub fn new(tier: SimdTier, n_blocks: usize, queries: &'a [BatchQuery<'a>]) -> Self {
+        assert!(queries.len() <= MAX_BATCH_Q);
+        for q in queries {
+            assert_eq!(q.q_i8.len(), n_blocks * 32);
+            assert_eq!(q.q_quads.len(), n_blocks * QUADS_PER_BLOCK);
+            assert_eq!(q.q_scales.len(), n_blocks);
+            assert_eq!(q.qhat_sums.len(), n_blocks);
+            assert_eq!(q.bias_128.len(), n_blocks);
+        }
+        #[cfg(target_arch = "aarch64")]
+        let i8mm_tbl = if tier.kind() == TierKind::NeonI8mm && queries.len() > 1 {
+            pack_batch_neon_i8mm(n_blocks, queries)
+        } else {
+            Vec::new()
+        };
+        #[cfg(target_arch = "x86_64")]
+        let avx512_tbl = if queries.len() > 1 {
+            avx512::try_pack_batch_avx512vnni(tier, n_blocks, queries)
+        } else {
+            None
+        };
+        #[cfg(target_arch = "x86_64")]
+        let avx2_tbl = if queries.len() > 1
+            && avx512_tbl.is_none()
+            && matches!(
+                tier.kind(),
+                TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2
+            ) {
+            // SAFETY: `SimdTier` with an x86 SIMD kind is only minted when AVX2 is present.
+            unsafe { pack_batch_avx2(n_blocks, queries) }
+        } else {
+            Vec::new()
+        };
+        Self {
+            tier,
+            n_blocks,
+            queries,
+            #[cfg(target_arch = "aarch64")]
+            i8mm_tbl,
+            #[cfg(target_arch = "x86_64")]
+            avx512_tbl,
+            #[cfg(target_arch = "x86_64")]
+            avx2_tbl,
+        }
+    }
+
+    /// Number of queries in this packed group (`0..=MAX_BATCH_Q`).
+    #[inline]
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.queries.len()
+    }
+
+    /// Returns `true` when this group contains no queries.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.queries.is_empty()
+    }
+
+    /// Score full-corpus tiles `[start_tile .. start_tile + n_tiles)` for all queries in `self`
+    /// with zero heap allocations. `outs[i]` receives query `i`'s `(val, err)` pairs, bit-identical
+    /// to [`score_tiles_tracked_with_tier`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn score_tiles_tracked(
+        &self,
+        start_tile: usize,
+        n_tiles: usize,
+        valid_docs: usize,
+        tile_codes: &[i8],
+        tile_zps: &[i16],
+        tile_steps: &[u16],
+        r_l2: &[u32],
+        d_hat_l2: &[u32],
+        outs: &mut [&mut [(i64, u64)]],
+    ) {
+        assert_eq!(self.queries.len(), outs.len());
+        assert!(valid_docs <= n_tiles * TILE_DOCS);
+        let tile_code_stride = self.n_blocks * TILE_BLOCK_BYTES;
+        let tile_meta_stride = self.n_blocks * TILE_DOCS;
+        assert!((start_tile + n_tiles) * tile_code_stride <= tile_codes.len());
+        assert!((start_tile + n_tiles) * tile_meta_stride <= tile_zps.len());
+        assert!((start_tile + n_tiles) * tile_meta_stride <= tile_steps.len());
+        assert!(start_tile * TILE_DOCS + valid_docs <= r_l2.len().min(d_hat_l2.len()));
+        for o in outs.iter() {
+            assert_eq!(o.len(), valid_docs);
+        }
+        if valid_docs == 0 || self.queries.is_empty() {
+            return;
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        if self.tier.kind() == TierKind::NeonI8mm && self.queries.len() > 1 {
+            // SAFETY: `NeonI8mm` is only minted when dotprod + i8mm are detected; `i8mm_tbl` was
+            // packed for `self.n_blocks` and `self.queries`, and slice bounds are asserted above.
+            unsafe {
+                score_tiles_batch_neon_i8mm(
+                    start_tile,
+                    n_tiles,
+                    valid_docs,
+                    self.n_blocks,
+                    tile_codes,
+                    tile_zps,
+                    tile_steps,
+                    r_l2,
+                    d_hat_l2,
+                    self.queries,
+                    &self.i8mm_tbl,
+                    outs,
+                );
+            }
+            return;
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        if self.tier.has_dotprod() && self.queries.len() > 1 {
+            // SAFETY: `NeonDotprod` / `NeonI8mm` is only minted when dotprod is detected; slice
+            // bounds are asserted above.
+            unsafe {
+                score_tiles_batch_neon_dotprod(
+                    start_tile,
+                    n_tiles,
+                    valid_docs,
+                    self.n_blocks,
+                    tile_codes,
+                    tile_zps,
+                    tile_steps,
+                    r_l2,
+                    d_hat_l2,
+                    self.queries,
+                    outs,
+                );
+            }
+            return;
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        if self.queries.len() > 1 {
+            if avx512::try_score_tiles_batch_avx512vnni(
+                self.avx512_tbl.as_ref(),
+                start_tile,
+                n_tiles,
+                valid_docs,
+                self.n_blocks,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                r_l2,
+                d_hat_l2,
+                self.queries,
+                outs,
+            ) {
+                return;
+            }
+            if matches!(
+                self.tier.kind(),
+                TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2
+            ) {
+                // SAFETY: x86 SIMD tiers are only minted when AVX2 is present; `avx2_tbl` was
+                // packed for `self.n_blocks` and `self.queries`, and slice bounds are asserted.
+                unsafe {
+                    score_tiles_batch_avx2(
+                        start_tile,
+                        n_tiles,
+                        valid_docs,
+                        self.n_blocks,
+                        tile_codes,
+                        tile_zps,
+                        tile_steps,
+                        r_l2,
+                        d_hat_l2,
+                        self.queries,
+                        &self.avx2_tbl,
+                        outs,
+                    );
+                }
+                return;
+            }
+        }
+
+        // One query (the single-query kernel is faster there) or the scalar tier: one pass per
+        // query (identical results, no bandwidth sharing).
+        for (q, o) in self.queries.iter().zip(outs.iter_mut()) {
+            score_tiles_tracked_with_tier(
+                self.tier,
+                start_tile,
+                n_tiles,
+                valid_docs,
+                self.n_blocks,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                r_l2,
+                d_hat_l2,
+                q.q_i8,
+                q.q_quads,
+                q.q_scales,
+                q.qhat_sums,
+                q.bias_128,
+                q.q_l2,
+                q.q_res_l2,
+                o,
+            );
+        }
+    }
+}
+
 /// Score full-corpus tiles `[start_tile .. start_tile + n_tiles)` for up to [`MAX_BATCH_Q`] queries
 /// in one pass over the codes. `outs[i]` receives query `i`'s `(val, err)` pairs and is
 /// bit-identical to [`score_tiles_tracked_with_tier`] for that query alone (exact integer
@@ -2651,100 +2875,9 @@ pub fn score_tiles_batch_tracked_with_tier(
     queries: &[BatchQuery<'_>],
     outs: &mut [&mut [(i64, u64)]],
 ) {
-    assert_eq!(queries.len(), outs.len());
-    assert!(queries.len() <= MAX_BATCH_Q);
-    assert!(valid_docs <= n_tiles * TILE_DOCS);
-    let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
-    let tile_meta_stride = n_blocks * TILE_DOCS;
-    assert!((start_tile + n_tiles) * tile_code_stride <= tile_codes.len());
-    assert!((start_tile + n_tiles) * tile_meta_stride <= tile_zps.len());
-    assert!((start_tile + n_tiles) * tile_meta_stride <= tile_steps.len());
-    assert!(start_tile * TILE_DOCS + valid_docs <= r_l2.len().min(d_hat_l2.len()));
-    for (q, o) in queries.iter().zip(outs.iter()) {
-        assert_eq!(o.len(), valid_docs);
-        assert_eq!(q.q_i8.len(), n_blocks * 32);
-        assert_eq!(q.q_quads.len(), n_blocks * QUADS_PER_BLOCK);
-        assert_eq!(q.q_scales.len(), n_blocks);
-        assert_eq!(q.qhat_sums.len(), n_blocks);
-        assert_eq!(q.bias_128.len(), n_blocks);
-    }
-    if valid_docs == 0 || queries.is_empty() {
-        return;
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    if tier.kind() == TierKind::NeonI8mm && queries.len() > 1 {
-        // SAFETY: the `NeonI8mm` tier is only minted when dotprod and i8mm are detected; every
-        // slice bound used by the kernel is asserted above.
-        unsafe {
-            score_tiles_batch_neon_i8mm(
-                start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps, r_l2,
-                d_hat_l2, queries, outs,
-            );
-        }
-        return;
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    if tier.has_dotprod() && queries.len() > 1 {
-        // SAFETY: the `NeonDotprod` tier is only constructed when dotprod is detected; every slice bound used by the kernel is asserted above.
-        unsafe {
-            score_tiles_batch_neon_dotprod(
-                start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps, r_l2,
-                d_hat_l2, queries, outs,
-            );
-        }
-        return;
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    if queries.len() > 1 {
-        if avx512::try_score_tiles_batch_avx512vnni(
-            tier, start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
-            r_l2, d_hat_l2, queries, outs,
-        ) {
-            return;
-        }
-        if matches!(
-            tier.kind(),
-            TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2
-        ) {
-            // SAFETY: a `SimdTier` of any x86 SIMD kind is only minted when AVX2 is present
-            // (sealed witness); every slice bound used by the kernel is asserted above.
-            unsafe {
-                score_tiles_batch_avx2(
-                    start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
-                    r_l2, d_hat_l2, queries, outs,
-                );
-            }
-            return;
-        }
-    }
-
-    // One query (the single-query kernel is faster there) or the scalar tier: one pass per query
-    // (identical results, no bandwidth sharing).
-    for (q, o) in queries.iter().zip(outs.iter_mut()) {
-        score_tiles_tracked_with_tier(
-            tier,
-            start_tile,
-            n_tiles,
-            valid_docs,
-            n_blocks,
-            tile_codes,
-            tile_zps,
-            tile_steps,
-            r_l2,
-            d_hat_l2,
-            q.q_i8,
-            q.q_quads,
-            q.q_scales,
-            q.qhat_sums,
-            q.bias_128,
-            q.q_l2,
-            q.q_res_l2,
-            o,
-        );
-    }
+    BatchQueryPack::new(tier, n_blocks, queries).score_tiles_tracked(
+        start_tile, n_tiles, valid_docs, tile_codes, tile_zps, tile_steps, r_l2, d_hat_l2, outs,
+    );
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -2891,37 +3024,20 @@ unsafe fn smmla(
     acc
 }
 
-/// Batch kernel on `i8mm`: queries go in pairs, and one `SMMLA` scores 2 docs x 2 queries x 8
-/// dims (32 MACs, twice an `SDOT`). Per (block, 4-doc sub-stripe) the 8 code quads are zipped
-/// once into 2-doc x 8-dim rows shared by every pair. The `i64` epilogue is the SDOT batch
-/// kernel's, so results are bit-identical (exact integers; only the summation grouping inside
-/// one block's `i32` dot differs, and `i32` addition is associative).
+/// Pack query pairs for [`score_tiles_batch_neon_i8mm`].
+///
+/// Layout per `(pair p, block b)` (`PAIR_ROW` bytes): 4 octets (dims `8k..8k+8`) as 16 bytes
+/// `[q_2p | q_2p+1]`, then `[bias_a, bias_b] x 2`, `[scale_a, scale_b] x 2`, and
+/// `[qsum_a, qsum_b] x 2` as `i32` (matching the SMMLA 2x2 doc-major, query-minor output). An odd
+/// final query pairs with itself and its duplicate output is discarded.
 #[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "dotprod,i8mm")]
-#[allow(clippy::too_many_arguments)]
-unsafe fn score_tiles_batch_neon_i8mm(
-    start_tile: usize,
-    n_tiles: usize,
-    valid_docs: usize,
-    n_blocks: usize,
-    tile_codes: &[i8],
-    tile_zps: &[i16],
-    tile_steps: &[u16],
-    r_l2: &[u32],
-    d_hat_l2: &[u32],
-    queries: &[BatchQuery<'_>],
-    outs: &mut [&mut [(i64, u64)]],
-) {
+fn pack_batch_neon_i8mm(n_blocks: usize, queries: &[BatchQuery<'_>]) -> Vec<i8> {
     let nq = queries.len();
     let np = nq.div_ceil(2);
-    // Pair table, `PAIR_ROW` bytes per (pair p, block b): 4 octets (dims 8k..8k+8) as 16 bytes
-    // `[q_2p | q_2p+1]`, then `[bias_a, bias_b] x 2`, `[scale_a, scale_b] x 2` and
-    // `[qsum_a, qsum_b] x 2` as `i32` (the layout of an SMMLA 2x2 result: doc-major, query
-    // minor). An odd last query is paired with itself (the duplicate's values are dropped).
     let mut qtab = vec![0i8; np * n_blocks * PAIR_ROW];
     for p in 0..np {
-        let qa = queries.get_unchecked(2 * p);
-        let qb = queries.get_unchecked((2 * p + 1).min(nq - 1));
+        let qa = &queries[2 * p];
+        let qb = &queries[(2 * p + 1).min(nq - 1)];
         for b in 0..n_blocks {
             let row = (p * n_blocks + b) * PAIR_ROW;
             for k in 0..4 {
@@ -2945,6 +3061,34 @@ unsafe fn score_tiles_batch_neon_i8mm(
             }
         }
     }
+    qtab
+}
+
+/// Batch kernel on `i8mm`: queries go in pairs, and one `SMMLA` scores 2 docs x 2 queries x 8
+/// dims (32 MACs, twice an `SDOT`). Per (block, 4-doc sub-stripe) the 8 code quads are zipped
+/// once into 2-doc x 8-dim rows shared by every pair. The `i64` epilogue is the SDOT batch
+/// kernel's, so results are bit-identical (exact integers; only the summation grouping inside
+/// one block's `i32` dot differs, and `i32` addition is associative).
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod,i8mm")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn score_tiles_batch_neon_i8mm(
+    start_tile: usize,
+    n_tiles: usize,
+    valid_docs: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    queries: &[BatchQuery<'_>],
+    qtab: &[i8],
+    outs: &mut [&mut [(i64, u64)]],
+) {
+    let nq = queries.len();
+    let np = nq.div_ceil(2);
+    debug_assert_eq!(qtab.len(), np * n_blocks * PAIR_ROW);
     let mut vals = [[0i64; SUBTILE_DOCS]; MAX_BATCH_Q + 1];
     for t in 0..n_tiles {
         let tile = start_tile + t;
@@ -2960,8 +3104,8 @@ unsafe fn score_tiles_batch_neon_i8mm(
                 let g = (np - p0).min(2);
                 let vg = &mut vals[2 * p0..2 * (p0 + g)];
                 match g {
-                    1 => subtile_batch_i8mm::<1>(n_blocks, tc, tz, ts, sub, &qtab, p0, vg),
-                    _ => subtile_batch_i8mm::<2>(n_blocks, tc, tz, ts, sub, &qtab, p0, vg),
+                    1 => subtile_batch_i8mm::<1>(n_blocks, tc, tz, ts, sub, qtab, p0, vg),
+                    _ => subtile_batch_i8mm::<2>(n_blocks, tc, tz, ts, sub, qtab, p0, vg),
                 }
                 p0 += g;
             }
@@ -3073,6 +3217,24 @@ unsafe fn store_subtile_batch(
     }
 }
 
+/// Pack query quad broadcasts for [`score_tiles_batch_avx2`]: `tbl[(q * n_blocks + b) * 8 + g]`
+/// sign-extends query `q`'s quad `g` of block `b` to `i16` across the 4 docs of a sub-stripe.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn pack_batch_avx2(
+    n_blocks: usize,
+    queries: &[BatchQuery<'_>],
+) -> Vec<core::arch::x86_64::__m256i> {
+    use core::arch::x86_64::*;
+    let mut tbl = Vec::with_capacity(queries.len() * n_blocks * QUADS_PER_BLOCK);
+    for q in queries {
+        for &quad in q.q_quads {
+            tbl.push(_mm256_cvtepi8_epi16(_mm_set1_epi32(quad)));
+        }
+    }
+    tbl
+}
+
 /// AVX2 batch, register-blocked across queries. Per (block, 4-doc sub-stripe) the 8 code quads
 /// are widened to `i16` once and the zero-point / step lanes to `i64` once; each query then costs
 /// 8 `vpmaddwd` against its precomputed broadcast table plus the shared epilogue. The arithmetic
@@ -3091,18 +3253,12 @@ unsafe fn score_tiles_batch_avx2(
     r_l2: &[u32],
     d_hat_l2: &[u32],
     queries: &[BatchQuery<'_>],
+    tbl: &[core::arch::x86_64::__m256i],
     outs: &mut [&mut [(i64, u64)]],
 ) {
     use core::arch::x86_64::*;
     let nq = queries.len();
-    // tbl[(q * n_blocks + b) * 8 + g] = query q's quad g of block b, sign-extended to i16 and
-    // repeated for the 4 docs of a sub-stripe (what `subtile_dot_s_avx2` builds per call).
-    let mut tbl: Vec<__m256i> = Vec::with_capacity(nq * n_blocks * QUADS_PER_BLOCK);
-    for q in queries {
-        for &quad in q.q_quads {
-            tbl.push(_mm256_cvtepi8_epi16(_mm_set1_epi32(quad)));
-        }
-    }
+    debug_assert_eq!(tbl.len(), nq * n_blocks * QUADS_PER_BLOCK);
     let mut acc = [[_mm256_setzero_si256(); SUBTILE_DOCS]; MAX_BATCH_Q];
     let mut vals = [0i64; SUBTILE_DOCS];
     for t in 0..n_tiles {

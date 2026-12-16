@@ -1738,7 +1738,7 @@ impl VerifiedIndex {
         threads: Threads,
         maps: &[M],
     ) -> Vec<StreamingPartition> {
-        use crate::simd::{score_tiles_batch_tracked_with_tier, BatchQuery, MAX_BATCH_Q};
+        use crate::simd::{BatchQuery, BatchQueryPack, MAX_BATCH_Q};
         let nq = prepared.len();
         let views: Vec<BatchQuery<'_>> = prepared
             .iter()
@@ -1751,6 +1751,10 @@ impl VerifiedIndex {
                 q_l2: p.q_l2,
                 q_res_l2: p.q_res_l2,
             })
+            .collect();
+        let groups: Vec<BatchQueryPack<'_>> = views
+            .chunks(MAX_BATCH_Q)
+            .map(|chunk| BatchQueryPack::new(tier, self.n_blocks, chunk))
             .collect();
         // Dense sorted filters: score each `STREAM_BATCH_DOCS` window holding candidates with the
         // batch tile kernel and keep the candidate lanes. Above `DENSE_BATCH_MIN_FRAC` that beats
@@ -1797,8 +1801,9 @@ impl VerifiedIndex {
                     while q < end && ids[q] < doc_end {
                         q += 1;
                     }
-                    for g0 in (0..nq).step_by(MAX_BATCH_Q) {
-                        let g = (nq - g0).min(MAX_BATCH_Q);
+                    for (gi, group) in groups.iter().enumerate() {
+                        let g0 = gi * MAX_BATCH_Q;
+                        let g = group.len();
                         let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
                         let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
                             &mut b0[..count],
@@ -1810,18 +1815,15 @@ impl VerifiedIndex {
                             &mut b6[..count],
                             &mut b7[..count],
                         ];
-                        score_tiles_batch_tracked_with_tier(
-                            tier,
+                        group.score_tiles_tracked(
                             doc0 / TILE_DOCS,
                             count.div_ceil(TILE_DOCS),
                             count,
-                            self.n_blocks,
                             &self.tile_codes,
                             &self.tile_zps,
                             &self.tile_steps,
                             &self.r_l2,
                             &self.d_hat_l2,
-                            &views[g0..g0 + g],
                             &mut outs[..g],
                         );
                         for ((acc, buf), map) in accs[g0..g0 + g]
@@ -1880,8 +1882,9 @@ impl VerifiedIndex {
                         }
                         let doc0 = tile0 * TILE_DOCS;
                         let valid = (self.n_docs - doc0).min(n_tiles * TILE_DOCS);
-                        for g0 in (0..nq).step_by(MAX_BATCH_Q) {
-                            let g = (nq - g0).min(MAX_BATCH_Q);
+                        for (gi, group) in groups.iter().enumerate() {
+                            let g0 = gi * MAX_BATCH_Q;
+                            let g = group.len();
                             let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
                             let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
                                 &mut b0[..valid],
@@ -1893,18 +1896,15 @@ impl VerifiedIndex {
                                 &mut b6[..valid],
                                 &mut b7[..valid],
                             ];
-                            score_tiles_batch_tracked_with_tier(
-                                tier,
+                            group.score_tiles_tracked(
                                 tile0,
                                 n_tiles,
                                 valid,
-                                self.n_blocks,
                                 &self.tile_codes,
                                 &self.tile_zps,
                                 &self.tile_steps,
                                 &self.r_l2,
                                 &self.d_hat_l2,
-                                &views[g0..g0 + g],
                                 &mut outs[..g],
                             );
                             for ((acc, buf), map) in accs[g0..g0 + g]
@@ -1991,8 +1991,9 @@ impl VerifiedIndex {
                             sc.d_hat_l2[n_pack] = self.d_hat_l2[id];
                             n_pack += 1;
                         }
-                        for g0 in (0..nq).step_by(MAX_BATCH_Q) {
-                            let g = (nq - g0).min(MAX_BATCH_Q);
+                        for (gi, group) in groups.iter().enumerate() {
+                            let g0 = gi * MAX_BATCH_Q;
+                            let g = group.len();
                             let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
                             let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
                                 &mut b0[..n_pack],
@@ -2004,18 +2005,15 @@ impl VerifiedIndex {
                                 &mut b6[..n_pack],
                                 &mut b7[..n_pack],
                             ];
-                            score_tiles_batch_tracked_with_tier(
-                                tier,
+                            group.score_tiles_tracked(
                                 0,
                                 1,
                                 n_pack,
-                                self.n_blocks,
                                 &sc.codes,
                                 &sc.zps,
                                 &sc.steps,
                                 &sc.r_l2,
                                 &sc.d_hat_l2,
-                                &views[g0..g0 + g],
                                 &mut outs[..g],
                             );
                             for ((acc, buf), map) in accs[g0..g0 + g]
@@ -2043,8 +2041,9 @@ impl VerifiedIndex {
             while pos < end {
                 sync(accs, shared);
                 let count = (end - pos).min(STREAM_BATCH_DOCS);
-                for g0 in (0..nq).step_by(MAX_BATCH_Q) {
-                    let g = (nq - g0).min(MAX_BATCH_Q);
+                for (gi, group) in groups.iter().enumerate() {
+                    let g0 = gi * MAX_BATCH_Q;
+                    let g = group.len();
                     let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
                     let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
                         &mut b0[..count],
@@ -2056,18 +2055,15 @@ impl VerifiedIndex {
                         &mut b6[..count],
                         &mut b7[..count],
                     ];
-                    score_tiles_batch_tracked_with_tier(
-                        tier,
+                    group.score_tiles_tracked(
                         pos / TILE_DOCS,
                         count.div_ceil(TILE_DOCS),
                         count,
-                        self.n_blocks,
                         &self.tile_codes,
                         &self.tile_zps,
                         &self.tile_steps,
                         &self.r_l2,
                         &self.d_hat_l2,
-                        &views[g0..g0 + g],
                         &mut outs[..g],
                     );
                     for ((acc, buf), map) in accs[g0..g0 + g]

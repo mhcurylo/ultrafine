@@ -604,8 +604,8 @@ mod scan_kernels {
     use super::*;
     use divan::counter::ItemsCount;
     use ultrafine_vec::simd::{
-        score_filtered_tracked_with_tier, score_tiles_batch_tracked_with_tier,
-        score_tiles_tracked_with_tier, BatchQuery, SimdTier, TierKind, QUADS_PER_BLOCK,
+        score_filtered_tracked_with_tier, score_tiles_tracked_with_tier, BatchQuery,
+        BatchQueryPack, SimdTier, TierKind, QUADS_PER_BLOCK,
     };
 
     const DIM: usize = 768;
@@ -754,6 +754,7 @@ mod scan_kernels {
         let (t, c) = (tier(name), corpus());
         let qs: Vec<Query> = (0..nq as u64).map(|i| query(10 + i)).collect();
         let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
+        let pack = BatchQueryPack::new(t, N_BLOCKS, &views);
         let mut bufs = vec![vec![(0i64, 0u64); SLICE]; nq];
         bencher
             .counter(ItemsCount::new(N_DOCS * nq))
@@ -761,18 +762,15 @@ mod scan_kernels {
                 for start in (0..N_DOCS).step_by(SLICE) {
                     let mut outs: Vec<&mut [(i64, u64)]> =
                         bufs.iter_mut().map(|b| b.as_mut_slice()).collect();
-                    score_tiles_batch_tracked_with_tier(
-                        t,
+                    pack.score_tiles_tracked(
                         start / TILE_DOCS,
                         SLICE / TILE_DOCS,
                         SLICE,
-                        N_BLOCKS,
                         black_box(&c.codes),
                         &c.zps,
                         &c.steps,
                         &c.r_l2,
                         &c.d_hat_l2,
-                        &views,
                         &mut outs,
                     );
                 }
