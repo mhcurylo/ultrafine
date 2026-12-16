@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 sudo apt-get update -q
-sudo apt-get install -y -q build-essential cmake ninja-build clang-18 git sysbench numactl pkg-config python3.12-dev protobuf-compiler
+sudo apt-get install -y -q build-essential cmake ninja-build clang-18 libomp-dev git sysbench numactl pkg-config python3.12-dev protobuf-compiler
 sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" || echo "no perf for this kernel"
 curl -LsSf https://astral.sh/uv/0.13.13/install.sh | sh
 curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
