@@ -19,7 +19,7 @@ TAG=${TAG:-v${UF_VERSION//./}}
 
 export ZONE MAX_HOURS DISK_IOPS DISK_THROUGHPUT
 CMD="UF_PYPI_VERSION=$UF_VERSION UF_CRATES_VERSION=$UF_VERSION bench/cloud/run_stage4.sh"
-FAILED=()
+FAILED=""
 
 for m in $MACHINES; do
     EXTRA=()
@@ -49,14 +49,14 @@ for m in $MACHINES; do
             ;;
         *)
             echo "!! unknown machine key '$m' (expected arm, amd, or intel)"
-            FAILED+=("$m")
+            FAILED="${FAILED:+$FAILED }$m"
             continue
             ;;
     esac
 
     mkdir -p "bench/cache/cloud/$LABEL"
     echo "== $(date) fleet: starting $m ($TYPE / $ARCH -> $LABEL)"
-    bench/cloud/drive.sh "$NAME" "$TYPE" "$IMAGE" "$LABEL" stage4 "$CMD" "${EXTRA[@]}" \
+    bench/cloud/drive.sh "$NAME" "$TYPE" "$IMAGE" "$LABEL" stage4 "$CMD" ${EXTRA[@]+"${EXTRA[@]}"} \
         2>&1 | tee "bench/cache/cloud/$LABEL/driver.log"
     rc=${PIPESTATUS[0]}
 
@@ -66,7 +66,7 @@ for m in $MACHINES; do
         echo "== $(date) fleet: archived $m -> $dst"
     else
         echo "!! $(date) fleet: FAILED $m (rc=$rc)"
-        FAILED+=("$m")
+        FAILED="${FAILED:+$FAILED }$m"
         if [[ -f "bench/cache/cloud/$LABEL/stage4/machine.txt" ]]; then
             dst=$(python3 bench/runs.py archive "bench/cache/cloud/$LABEL/stage4" "$ARCH") || true
             [[ -n ${dst:-} && -d ${dst:-} ]] && cp "bench/cache/cloud/$LABEL/driver.log" "$dst/driver.log" || true
@@ -75,8 +75,8 @@ for m in $MACHINES; do
     fi
 done
 
-if (( ${#FAILED[@]} > 0 )); then
-    echo "== $(date) fleet finished with failures: ${FAILED[*]}"
+if [[ -n "$FAILED" ]]; then
+    echo "== $(date) fleet finished with failures: $FAILED"
     exit 1
 fi
 echo "== $(date) fleet finished cleanly for: $MACHINES"
