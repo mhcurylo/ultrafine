@@ -1040,3 +1040,277 @@ fn search_batch_filters_empty_unindexed_and_f64() {
         assert_eq!(ids(&res.hits), ids(&single.hits));
     }
 }
+
+#[test]
+fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
+    use std::num::NonZeroUsize;
+    use ultrafine_vec::{EXPIRES_AT_KEY, ManualClock, SparseVector, ThreadBudget};
+
+    let tmp = TempDir::new().unwrap();
+    let dim = 64;
+
+    let hit_sig = |r: &ultrafine_vec::StoreSearchResult| {
+        (
+            r.hits
+                .iter()
+                .map(|h| (h.id.clone(), h.score.to_bits(), h.raw_score.to_bits()))
+                .collect::<Vec<_>>(),
+            r.cert.clone(),
+        )
+    };
+
+    let hy_sig = |r: &ultrafine_vec::store::HybridSearchResult| {
+        (
+            r.hits
+                .iter()
+                .map(|h| (h.id.clone(), h.score.to_bits()))
+                .collect::<Vec<_>>(),
+            r.cert.clone(),
+        )
+    };
+
+    let make_rec = |i: usize, ttl: Option<u64>, with_sparse: bool| {
+        let mut payload = json!({"grp": if i.is_multiple_of(5) { "g0" } else { "g1" }});
+        if let Some(t) = ttl {
+            payload[EXPIRES_AT_KEY] = json!(t);
+        }
+        let sparse = with_sparse.then(|| {
+            SparseVector::new(
+                vec![(i % 7) as u32, ((i * 3) % 11 + 10) as u32],
+                vec![((i % 5) + 1) as u16, 3],
+            )
+            .unwrap()
+        });
+        UpsertRecord {
+            id: Some(format!("id_{i:05}")),
+            doc_id: Some(format!("doc_{:05}", i / 2)),
+            vector: make_vec(dim, i as u64 + 1, 1.0 + (i % 4) as f32 * 0.25),
+            payload,
+            sparse,
+        }
+    };
+
+    // Exercise Cosine (with sparse), Dot, and L2 across:
+    // - 5% tombstones (>= 50% live -> DeadMask, expired = None)
+    // - 5% tombstones + 10% expired (>= 50% live -> DeadMask, expired = Some)
+    // - exact 50% boundary (live + unexpired = n / 2 -> DeadMask)
+    // - < 50% visible (60% deleted/expired -> Slots fallback)
+    // - 0% visible (all expired -> empty result with total_docs = 0)
+    for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+        let n = 120usize;
+        let clock = Arc::new(ManualClock::new(50));
+        let store_dir = tmp.path().join(format!("live_{metric:?}"));
+        let store = VerifiedStore::open_or_create(
+            format!("live_{metric:?}"),
+            &store_dir,
+            Some(dim),
+            metric,
+            true,
+            true,
+        )
+        .unwrap()
+        .with_threads(ThreadBudget::new(NonZeroUsize::new(2)).unwrap());
+        store.set_clock(clock.clone());
+
+        let with_sparse = metric == Metric::Cosine;
+        let recs: Vec<_> = (0..n)
+            .map(|i| {
+                let ttl = if i % 10 == 3 {
+                    Some(100)
+                } else if i % 4 == 2 {
+                    Some(200)
+                } else {
+                    Some(1000)
+                };
+                make_rec(i, ttl, with_sparse)
+            })
+            .collect();
+        store.upsert(recs).unwrap();
+
+        let queries: Vec<Vec<f32>> = (0..4).map(|q| make_vec(dim, 9000 + q, 1.0)).collect();
+        let filters = vec![
+            None,
+            Some(FilterExpr::Eq {
+                key: "grp".into(),
+                value: json!("g0"),
+            }),
+            None,
+            None,
+        ];
+        let opts = SearchOptions {
+            k: 6,
+            ..SearchOptions::default()
+        };
+
+        let check_against_compacted = |tag: &str, snap_idx: usize| {
+            let ref_dir = tmp.path().join(format!("ref_{metric:?}_{snap_idx}"));
+            store.snapshot(&ref_dir).unwrap();
+            let ref_store = VerifiedStore::load(&ref_dir, true, true)
+                .unwrap()
+                .with_threads(ThreadBudget::Inline);
+            ref_store.set_clock(clock.clone());
+            ref_store.purge_expired().unwrap();
+            ref_store.compact().unwrap();
+            assert_eq!(store.len(), ref_store.len(), "{tag}");
+
+            assert_eq!(
+                hit_sig(&store.search(&queries[0], &opts).unwrap()),
+                hit_sig(&ref_store.search(&queries[0], &opts).unwrap()),
+                "single search {metric:?} {tag}"
+            );
+            let got_b: Vec<_> = store
+                .search_batch(&queries, &opts)
+                .unwrap()
+                .iter()
+                .map(hit_sig)
+                .collect();
+            let want_b: Vec<_> = ref_store
+                .search_batch(&queries, &opts)
+                .unwrap()
+                .iter()
+                .map(hit_sig)
+                .collect();
+            assert_eq!(got_b, want_b, "batch search {metric:?} {tag}");
+
+            let got_bf: Vec<_> = store
+                .search_batch_filters(&queries, &filters, &opts)
+                .unwrap()
+                .iter()
+                .map(hit_sig)
+                .collect();
+            let want_bf: Vec<_> = ref_store
+                .search_batch_filters(&queries, &filters, &opts)
+                .unwrap()
+                .iter()
+                .map(hit_sig)
+                .collect();
+            assert_eq!(got_bf, want_bf, "batch filters {metric:?} {tag}");
+
+            if metric == Metric::Cosine {
+                let sp_q = SparseVector::new(vec![0, 3, 12], vec![2, 4, 1]).unwrap();
+                let hy_got = store
+                    .search_hybrid(&queries[0], &sp_q, 2, 1, &opts)
+                    .unwrap();
+                let hy_want = ref_store
+                    .search_hybrid(&queries[0], &sp_q, 2, 1, &opts)
+                    .unwrap();
+                assert_eq!(hy_sig(&hy_got), hy_sig(&hy_want), "hybrid {tag}");
+
+                let mmr_got = store.search_mmr(&queries[0], 15, 0.5, &opts).unwrap();
+                let mmr_want = ref_store.search_mmr(&queries[0], 15, 0.5, &opts).unwrap();
+                assert_eq!(hit_sig(&mmr_got), hit_sig(&mmr_want), "mmr {tag}");
+
+                let sp_got = store.search_sparse(&sp_q, &opts).unwrap();
+                let sp_want = ref_store.search_sparse(&sp_q, &opts).unwrap();
+                assert_eq!(
+                    sp_got
+                        .hits
+                        .iter()
+                        .map(|h| (&h.id, h.score))
+                        .collect::<Vec<_>>(),
+                    sp_want
+                        .hits
+                        .iter()
+                        .map(|h| (&h.id, h.score))
+                        .collect::<Vec<_>>(),
+                    "sparse {tag}"
+                );
+                assert_eq!(sp_got.stats.ties_beyond_k, sp_want.stats.ties_beyond_k);
+            }
+        };
+
+        // 1) 5% tombstones, 0 expired
+        let del1: Vec<String> = (0..6).map(|i| format!("id_{:05}", i * 17)).collect();
+        store.delete(&del1).unwrap();
+        check_against_compacted("5pct_tombstones", 1);
+
+        // 2) Add TTL expiry (~10% expired alongside tombstones -> ~85% visible)
+        clock.set(150);
+        check_against_compacted("tombstones_plus_ttl", 2);
+
+        // 3) Exact 50% boundary (visible == 60 of 120)
+        let extra_need = store.len() - 60;
+        let del_exact: Vec<String> = (0..n)
+            .map(|i| format!("id_{i:05}"))
+            .filter(|id| store.get(id).is_some())
+            .take(extra_need)
+            .collect();
+        store.delete(&del_exact).unwrap();
+        assert_eq!(store.len(), 60);
+        check_against_compacted("exact_50pct", 3);
+
+        // 4) Below 50% visible via additional TTL expiration (~30 left -> Slots fallback)
+        clock.set(250);
+        assert!(store.len() * 2 < n);
+        check_against_compacted("below_50pct_ttl_slots", 4);
+
+        // 5) 0% visible when n > 0 (all remaining expired)
+        clock.set(2000);
+        assert_eq!(store.len(), 0);
+        check_against_compacted("zero_visible", 5);
+    }
+
+    // Parallel scan (> SCAN_PAR_MIN_DOCS = 8192) with an entire leading chunk dead (0..2500
+    // tombstoned plus sparse TTL expiry in the tail, > 50% visible overall).
+    let n_par = 9000usize;
+    let par_clock = Arc::new(ManualClock::new(10));
+    let par_dir = tmp.path().join("par_dead_lead");
+    let par_store =
+        VerifiedStore::open_or_create("par", &par_dir, Some(dim), Metric::Cosine, true, true)
+            .unwrap()
+            .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+    par_store.set_clock(par_clock.clone());
+    let par_recs: Vec<_> = (0..n_par)
+        .map(|i| make_rec(i, i.is_multiple_of(9).then_some(50), true))
+        .collect();
+    par_store.upsert(par_recs).unwrap();
+    let dead_lead: Vec<String> = (0..2500).map(|i| format!("id_{i:05}")).collect();
+    par_store.delete(&dead_lead).unwrap();
+    par_clock.set(60); // ~5778 visible (>= 50% of 9000)
+
+    let ref_par_dir = tmp.path().join("ref_par_dead_lead");
+    par_store.snapshot(&ref_par_dir).unwrap();
+    let ref_par = VerifiedStore::load(&ref_par_dir, true, true)
+        .unwrap()
+        .with_threads(ThreadBudget::Inline);
+    ref_par.set_clock(par_clock);
+    ref_par.purge_expired().unwrap();
+    ref_par.compact().unwrap();
+
+    let par_opts = SearchOptions {
+        k: 10,
+        ..SearchOptions::default()
+    };
+    let par_qs: Vec<Vec<f32>> = (0..3).map(|q| make_vec(dim, 4200 + q, 1.0)).collect();
+    assert_eq!(
+        hit_sig(&par_store.search(&par_qs[0], &par_opts).unwrap()),
+        hit_sig(&ref_par.search(&par_qs[0], &par_opts).unwrap()),
+        "parallel DeadMask single search"
+    );
+    let par_got: Vec<_> = par_store
+        .search_batch(&par_qs, &par_opts)
+        .unwrap()
+        .iter()
+        .map(hit_sig)
+        .collect();
+    let par_want: Vec<_> = ref_par
+        .search_batch(&par_qs, &par_opts)
+        .unwrap()
+        .iter()
+        .map(hit_sig)
+        .collect();
+    assert_eq!(par_got, par_want, "parallel DeadMask batch search");
+
+    let sp_q = SparseVector::new(vec![1, 5, 11], vec![1, 1, 2]).unwrap();
+    let hy_got = par_store
+        .search_hybrid(&par_qs[0], &sp_q, 1, 1, &par_opts)
+        .unwrap();
+    let hy_want = ref_par
+        .search_hybrid(&par_qs[0], &sp_q, 1, 1, &par_opts)
+        .unwrap();
+    assert_eq!(
+        hy_sig(&hy_got),
+        hy_sig(&hy_want),
+        "parallel DeadMask hybrid"
+    );
+}

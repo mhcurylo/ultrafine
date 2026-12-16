@@ -109,6 +109,41 @@ pub(super) fn dedup_ranked_by_doc_id(hits: Vec<RankedHit>) -> Vec<RankedHit> {
     out
 }
 
+/// Resolved search candidates: full scan, live-masked scan, or an explicit slot list.
+pub(super) enum OwnedCandidates {
+    All,
+    DeadMask {
+        expired: Option<RoaringBitmap>,
+        visible_count: usize,
+    },
+    Slots(Vec<usize>),
+}
+
+impl OwnedCandidates {
+    pub(super) fn as_mask<'a>(&'a self, tombstones: &'a [bool]) -> ScanMask<'a> {
+        match self {
+            Self::All => ScanMask::All,
+            Self::DeadMask {
+                expired,
+                visible_count,
+            } => ScanMask::DeadMask {
+                tombstones,
+                expired: expired.as_ref(),
+                visible_count: *visible_count,
+            },
+            Self::Slots(slots) => ScanMask::Slots(slots),
+        }
+    }
+
+    pub(super) fn len(&self, total_slots: usize) -> usize {
+        match self {
+            Self::All => total_slots,
+            Self::DeadMask { visible_count, .. } => *visible_count,
+            Self::Slots(slots) => slots.len(),
+        }
+    }
+}
+
 impl StoreInner {
     /// Create and fill the payload index `field` of `kind` over every live slot.
     pub(super) fn build_payload_index(&mut self, field: &str, kind: FieldIndexType) -> Result<()> {
@@ -153,35 +188,28 @@ impl StoreInner {
         Ok(definite)
     }
 
-    /// Candidate slots for a search: the filter / id scopes, minus records expired at `now`
-    /// (TTL hides them *before* top-k, so `k` hits are still returned when enough remain).
-    pub(super) fn candidate_slots(&self, opts: &SearchOptions) -> Result<Option<Vec<usize>>> {
-        let Some(expired) = self.expired_now() else {
-            return self.candidate_slots_unexpired(opts);
-        };
-        let slots = match self.candidate_slots_unexpired(opts)? {
-            Some(slots) => slots,
-            None => (0..self.tombstones.len()).collect(),
-        };
-        Ok(Some(
-            slots
-                .into_iter()
-                .filter(|&s| !expired.contains(s as u32))
-                .collect(),
-        ))
-    }
-
-    pub(super) fn candidate_slots_unexpired(
-        &self,
-        opts: &SearchOptions,
-    ) -> Result<Option<Vec<usize>>> {
-        let n = self.tombstones.len();
-        if self.live_count == n
-            && opts.filter.is_none()
-            && opts.allowed_ids.is_none()
-            && opts.allowed_doc_ids.is_none()
-        {
-            return Ok(None);
+    /// Candidate slots for a search: when unfiltered and `>= 50%` of slots are visible, keep the
+    /// scan on the contiguous masked tile path (`OwnedCandidates::DeadMask`) with zero slot-list
+    /// allocation; otherwise return sorted live, unexpired slot indices.
+    pub(super) fn scan_candidates(&self, opts: &SearchOptions) -> Result<OwnedCandidates> {
+        let expired = self.expired_now();
+        if opts.filter.is_none() && opts.allowed_ids.is_none() && opts.allowed_doc_ids.is_none() {
+            let n = self.tombstones.len();
+            let visible_count = self.live_count - expired.as_ref().map_or(0, |b| b.len() as usize);
+            if visible_count == n {
+                return Ok(OwnedCandidates::All);
+            }
+            if visible_count > 0 && visible_count * 2 >= n {
+                return Ok(OwnedCandidates::DeadMask {
+                    expired,
+                    visible_count,
+                });
+            }
+            let mut slots = self.meta_index.live_slots_vec();
+            if let Some(exp) = expired {
+                slots.retain(|&s| !exp.contains(s as u32));
+            }
+            return Ok(OwnedCandidates::Slots(slots));
         }
 
         let mut scope: Option<RoaringBitmap> = None;
@@ -205,14 +233,17 @@ impl StoreInner {
             });
         }
 
-        if let Some(ref expr) = opts.filter {
-            let matching = self.eval_filter_bitmap(expr, scope.as_ref())?;
-            return Ok(Some(matching.iter().map(|s| s as usize).collect()));
+        let mut matching = if let Some(ref expr) = opts.filter {
+            self.eval_filter_bitmap(expr, scope.as_ref())?
+        } else {
+            scope.expect("filter or id scope must be set")
+        };
+        if let Some(exp) = expired {
+            matching -= exp;
         }
-        if let Some(bm) = scope {
-            return Ok(Some(bm.iter().map(|s| s as usize).collect()));
-        }
-        Ok(Some(self.meta_index.live_slots_vec()))
+        Ok(OwnedCandidates::Slots(
+            matching.iter().map(|s| s as usize).collect(),
+        ))
     }
 
     pub(super) fn search_padded(
@@ -222,8 +253,15 @@ impl StoreInner {
         opts: &SearchOptions,
         threads: Threads,
     ) -> Result<StoreSearchResult> {
-        let slots = self.candidate_slots(opts)?;
-        self.search_padded_in(q_padded, n_q, opts, threads, slots.as_deref(), None)
+        let cands = self.scan_candidates(opts)?;
+        self.search_padded_in(
+            q_padded,
+            n_q,
+            opts,
+            threads,
+            cands.as_mask(&self.tombstones),
+            None,
+        )
     }
 
     /// `dedup_by_doc_id` / `score_threshold`: hits are dropped after the engine fetch.
@@ -255,7 +293,7 @@ impl StoreInner {
         }
     }
 
-    /// [`Self::search_padded`] over pre-resolved candidate `slots`. `first`, when given, is the
+    /// [`Self::search_padded`] over pre-resolved candidate `mask`. `first`, when given, is the
     /// `run_metric_topk` result for [`Self::initial_fetch`] (computed by a shared batch scan).
     pub(super) fn search_padded_in(
         &self,
@@ -263,7 +301,7 @@ impl StoreInner {
         n_q: u64,
         opts: &SearchOptions,
         threads: Threads,
-        slots: Option<&[usize]>,
+        mask: ScanMask<'_>,
         mut first: Option<(Vec<RankedHit>, SearchCertificate)>,
     ) -> Result<StoreSearchResult> {
         let index = self
@@ -271,7 +309,7 @@ impl StoreInner {
             .as_ref()
             .expect("index initialized when dim is set");
         let policy = opts.tie_policy()?;
-        let total_candidates = slots.map_or(index.len(), <[usize]>::len);
+        let total_candidates = mask.candidate_count(index.len());
         if total_candidates == 0 || opts.k == 0 {
             return Ok(StoreSearchResult {
                 hits: Vec::new(),
@@ -289,7 +327,7 @@ impl StoreInner {
                     index,
                     q_padded,
                     n_q,
-                    slots,
+                    mask,
                     target_fetch,
                     threads,
                     fetch_policy,
@@ -368,7 +406,7 @@ impl StoreInner {
     }
 
     /// Batch [`Self::search_padded`]: candidate slots are resolved once (one filter / TTL
-    /// snapshot for the whole batch) and, for cosine, the first fetch of every query comes from
+    /// snapshot for the whole batch) and the first fetch of every query comes from
     /// one shared engine batch scan. Each result is identical to `search_padded` on that query.
     pub(super) fn search_batch_padded(
         &self,
@@ -377,18 +415,24 @@ impl StoreInner {
         opts: &SearchOptions,
         threads: Threads,
     ) -> Result<Vec<StoreSearchResult>> {
-        let slots = self.candidate_slots(opts)?;
-        self.search_batch_padded_in(queries, q_norms, opts, threads, slots.as_deref())
+        let cands = self.scan_candidates(opts)?;
+        self.search_batch_padded_in(
+            queries,
+            q_norms,
+            opts,
+            threads,
+            cands.as_mask(&self.tombstones),
+        )
     }
 
-    /// [`Self::search_batch_padded`] over pre-resolved candidate `slots`.
+    /// [`Self::search_batch_padded`] over pre-resolved candidate `mask`.
     pub(super) fn search_batch_padded_in(
         &self,
         queries: &[Vec<i16>],
         q_norms: &[u64],
         opts: &SearchOptions,
         threads: Threads,
-        slots: Option<&[usize]>,
+        mask: ScanMask<'_>,
     ) -> Result<Vec<StoreSearchResult>> {
         debug_assert_eq!(queries.len(), q_norms.len());
         let index = self
@@ -396,19 +440,19 @@ impl StoreInner {
             .as_ref()
             .expect("index initialized when dim is set");
         let fetch_policy = Self::fetch_policy(opts, opts.tie_policy()?);
-        let total_candidates = slots.map_or(index.len(), <[usize]>::len);
+        let total_candidates = mask.candidate_count(index.len());
         let tie = ById::new(&self.slot_to_id, fetch_policy);
         let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> =
             if queries.len() > 1 && total_candidates > 0 && opts.k > 0 {
                 let fetch = Self::initial_fetch(opts, total_candidates);
                 let results = if self.metric == Metric::Cosine {
-                    index.search_batch_padded_i16_unchecked(queries, slots, fetch, threads, &tie)
+                    index.search_batch_padded_i16_unchecked(queries, mask, fetch, threads, &tie)
                 } else if self.metric == Metric::L2 {
                     let spec = self.int_spec::<true>();
-                    index.search_batch_mapped(queries, q_norms, slots, fetch, threads, &spec, &tie)
+                    index.search_batch_mapped(queries, q_norms, mask, fetch, threads, &spec, &tie)
                 } else {
                     let spec = self.int_spec::<false>();
-                    index.search_batch_mapped(queries, q_norms, slots, fetch, threads, &spec, &tie)
+                    index.search_batch_mapped(queries, q_norms, mask, fetch, threads, &spec, &tie)
                 };
                 results
                     .into_iter()
@@ -431,7 +475,7 @@ impl StoreInner {
             .zip(q_norms)
             .zip(firsts.iter_mut())
             .map(|((q, &n_q), first)| {
-                self.search_padded_in(q, n_q, opts, threads, slots, first.take())
+                self.search_padded_in(q, n_q, opts, threads, mask, first.take())
             })
             .collect()
     }
@@ -442,22 +486,22 @@ impl StoreInner {
         index: &VerifiedIndex,
         q_padded: &[i16],
         n_q: u64,
-        slots: Option<&[usize]>,
+        mask: ScanMask<'_>,
         k: usize,
         threads: Threads,
         policy: TiePolicy,
     ) -> (Vec<RankedHit>, SearchCertificate) {
         let tie = ById::new(&self.slot_to_id, policy);
         if self.metric == Metric::Cosine {
-            let res = index.search_padded_i16_unchecked(q_padded, slots, k, threads, &tie);
+            let res = index.search_padded_i16_unchecked(q_padded, mask, k, threads, &tie);
             return self.cosine_hits(n_q, res);
         }
         let res = if self.metric == Metric::L2 {
             let spec = self.int_spec::<true>();
-            index.search_padded_mapped(q_padded, n_q, slots, k, threads, &spec, &tie)
+            index.search_padded_mapped(q_padded, n_q, mask, k, threads, &spec, &tie)
         } else {
             let spec = self.int_spec::<false>();
-            index.search_padded_mapped(q_padded, n_q, slots, k, threads, &spec, &tie)
+            index.search_padded_mapped(q_padded, n_q, mask, k, threads, &spec, &tie)
         };
         self.metric_hits(q_padded, n_q, res)
     }

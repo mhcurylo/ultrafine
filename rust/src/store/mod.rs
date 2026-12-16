@@ -36,8 +36,8 @@ pub use types::{
 
 use crate::checksum;
 use crate::engine::{
-    DocRec, HybridMapSpec, IntMapSpec, S_REF, SCAN_PAR_MIN_DOCS, SearchCertificate, TieOrder,
-    TiePolicy, VerifiedIndex, padded_dim_for, u_sq_bound,
+    DocRec, HybridMapSpec, IntMapSpec, S_REF, SCAN_PAR_MIN_DOCS, ScanMask, SearchCertificate,
+    TieOrder, TiePolicy, VerifiedIndex, padded_dim_for, u_sq_bound,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -1725,13 +1725,22 @@ impl VerifiedStore {
         }
         let policy = opts.tie_policy()?;
         let guard = self.read_filtered(opts.filter.as_ref())?;
-        let slots = guard.candidate_slots(opts)?;
+        let cands = guard.scan_candidates(opts)?;
         let ids = &guard.slot_to_id;
+        let (cand_slots, expired) = match &cands {
+            OwnedCandidates::All => (None, None),
+            OwnedCandidates::DeadMask { expired, .. } => (None, expired.as_ref()),
+            OwnedCandidates::Slots(slots) => (Some(slots.as_slice()), None),
+        };
+        let mask_live = matches!(cands, OwnedCandidates::DeadMask { .. });
         let (top, stats) = guard.sparse.search_by(
             query,
             opts.k,
-            slots.as_deref(),
-            |_| true,
+            cand_slots,
+            |slot| {
+                !mask_live
+                    || (!guard.tombstones[slot] && expired.is_none_or(|e| !e.contains(slot as u32)))
+            },
             |slot| ids[slot].as_deref(),
             policy,
         );
@@ -1832,8 +1841,8 @@ impl VerifiedStore {
             .expect("index initialized when dim is set");
         let (q_padded, n_q) = prepare(index.padded_dim())?;
         let (scores, sparse_max, postings_scored) = guard.sparse.scores_all(sparse);
-        let slots = guard.candidate_slots(opts)?;
-        let total = slots.as_deref().map_or(index.len(), <[usize]>::len);
+        let cands = guard.scan_candidates(opts)?;
+        let total = cands.len(index.len());
         if total == 0 || opts.k == 0 {
             return Ok(HybridSearchResult {
                 hits: Vec::new(),
@@ -1843,7 +1852,7 @@ impl VerifiedStore {
         }
         let tie = ById::new(&guard.slot_to_id, policy);
         let k = opts.k.min(total);
-        let (q, cands) = (&q_padded, slots.as_deref());
+        let (q, mask) = (&q_padded, cands.as_mask(&guard.tombstones));
         let res = self.threads.run(opts.threads, |par| match &scores {
             SlotScores::U32(v) => {
                 let spec = HybridMapSpec {
@@ -1852,7 +1861,7 @@ impl VerifiedStore {
                     w_dense,
                     w_sparse,
                 };
-                index.search_padded_mapped(q, n_q, cands, k, par, &spec, &tie)
+                index.search_padded_mapped(q, n_q, mask, k, par, &spec, &tie)
             }
             SlotScores::U64(v) => {
                 let spec = HybridMapSpec {
@@ -1861,7 +1870,7 @@ impl VerifiedStore {
                     w_dense,
                     w_sparse,
                 };
-                index.search_padded_mapped(q, n_q, cands, k, par, &spec, &tie)
+                index.search_padded_mapped(q, n_q, mask, k, par, &spec, &tie)
             }
         });
         let s_ref_sq = (S_REF as f64) * (S_REF as f64);
@@ -2065,20 +2074,22 @@ impl VerifiedStore {
             padded: Vec<Vec<i16>>,
             q_norms: Vec<u64>,
             opts: SearchOptions,
-            slots: Option<Vec<usize>>,
+            cands: OwnedCandidates,
         }
 
-        // (m, work, group), work = allowed records x queries. A group more than its fair share of
-        // the total (and big enough for the engine to fan out) runs alone on the whole budget;
-        // the rest run side by side, one thread each.
+        // (scan_len, work, group), work = allowed records x queries. A group more than its fair
+        // share of the total (and big enough for the engine to fan out) runs alone on the whole
+        // budget; the rest run side by side, one thread each.
         let mut sized = Vec::with_capacity(groups.len());
         for (f, ix) in groups {
             let group_opts = SearchOptions {
                 filter: f.cloned(),
                 ..opts.clone()
             };
-            let slots = guard.candidate_slots(&group_opts)?;
-            let m = slots.as_deref().map_or(guard.live_count, <[usize]>::len);
+            let cands = guard.scan_candidates(&group_opts)?;
+            let mask = cands.as_mask(&guard.tombstones);
+            let m = mask.candidate_count(guard.tombstones.len());
+            let scan_len = mask.scan_len(guard.tombstones.len());
             let work = m.max(1) * ix.len();
             let group_padded = ix
                 .iter()
@@ -2086,21 +2097,27 @@ impl VerifiedStore {
                 .collect();
             let group_norms = ix.iter().map(|&i| q_norms[i]).collect();
             sized.push((
-                m,
+                scan_len,
                 work,
                 PreparedGroup {
                     ix,
                     padded: group_padded,
                     q_norms: group_norms,
                     opts: group_opts,
-                    slots,
+                    cands,
                 },
             ));
         }
 
         let run = |g: &PreparedGroup, threads: Threads| {
             guard
-                .search_batch_padded_in(&g.padded, &g.q_norms, &g.opts, threads, g.slots.as_deref())
+                .search_batch_padded_in(
+                    &g.padded,
+                    &g.q_norms,
+                    &g.opts,
+                    threads,
+                    g.cands.as_mask(&guard.tombstones),
+                )
                 .map(|rs| g.ix.iter().copied().zip(rs).collect::<Vec<_>>())
         };
 
@@ -2262,8 +2279,8 @@ impl VerifiedStore {
         }
         let index = guard.index.as_ref().unwrap();
         let (q_padded, _) = prepare(query, index.padded_dim())?;
-        let slots = guard.candidate_slots(opts)?;
-        let total_candidates = slots.as_deref().map_or(index.len(), <[usize]>::len);
+        let cands = guard.scan_candidates(opts)?;
+        let total_candidates = cands.len(index.len());
         if total_candidates == 0 || opts.k == 0 {
             let res = StoreSearchResult {
                 hits: Vec::new(),
@@ -2273,16 +2290,9 @@ impl VerifiedStore {
             return Ok(res);
         }
         let tie = ById::new(&guard.slot_to_id, TiePolicy::Cut);
+        let mask = cands.as_mask(&guard.tombstones);
         let res = self.threads.run(opts.threads, |t| {
-            index.search_mmr_padded_i16(
-                &q_padded,
-                slots.as_deref(),
-                opts.k,
-                fetch_k,
-                lambda_mult,
-                t,
-                &tie,
-            )
+            index.search_mmr_padded_i16(&q_padded, mask, opts.k, fetch_k, lambda_mult, t, &tie)
         })?;
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {

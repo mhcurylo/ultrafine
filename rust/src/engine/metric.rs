@@ -37,6 +37,35 @@ pub(crate) trait ScoreMap: Sync {
             acc.push(pos0 + j, v, e);
         }
     }
+    /// Map and push one contiguous tile window `pos0..pos0 + buf.len()`, skipping `dead[j]`.
+    #[inline(always)]
+    fn push_range_masked(
+        &self,
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        dead: &[bool],
+        buf: &[(i64, u64)],
+    ) {
+        debug_assert_eq!(dead.len(), buf.len());
+        for (j, (&is_dead, &(v, e))) in dead.iter().zip(buf.iter()).enumerate() {
+            if is_dead {
+                continue;
+            }
+            let (v, e) = self.stage(pos0 + j, v, e);
+            acc.push(pos0 + j, v, e);
+        }
+    }
+}
+
+/// Live cutoffs are Stage-1 values (`|x| < 2^61 + 3`), so `c << shift` fits in `i128` below `M`;
+/// the not-yet-pruning sentinel `i64::MIN` maps to `i128::MIN`.
+#[inline(always)]
+fn cutoff_threshold(c: i64, shift: u32) -> i128 {
+    if c == i64::MIN {
+        i128::MIN
+    } else {
+        i128::from(c) << shift
+    }
 }
 
 /// Cosine: the key is the dot itself.
@@ -144,24 +173,43 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
         doc_of: impl Fn(usize) -> usize,
         buf: &[(i64, u64)],
     ) {
-        // Live cutoffs are Stage-1 values (`|x| < 2^61 + 3`), so `x << s` stays below the `u128`
-        // bound `M`; the not-yet-pruning sentinel maps to `i128::MIN`.
-        let shl = |c: i64| {
-            if c == i64::MIN {
-                i128::MIN
-            } else {
-                i128::from(c) << self.shift
-            }
-        };
         let mut cut = acc.running_cutoff();
-        let mut tau = shl(cut);
+        let mut tau = cutoff_threshold(cut, self.shift);
         for (j, &(v, e)) in buf.iter().enumerate() {
             let c = acc.running_cutoff();
             if c != cut {
                 cut = c;
-                tau = shl(c);
+                tau = cutoff_threshold(c, self.shift);
             }
             let rec = self.recs[doc_of(j)];
+            if self.key(rec, v + e as i64) < tau {
+                continue;
+            }
+            let (v, e) = self.stage_rec(rec, v, e);
+            acc.push(pos0 + j, v, e);
+        }
+    }
+    #[inline(always)]
+    fn push_range_masked(
+        &self,
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        dead: &[bool],
+        buf: &[(i64, u64)],
+    ) {
+        debug_assert_eq!(dead.len(), buf.len());
+        let mut cut = acc.running_cutoff();
+        let mut tau = cutoff_threshold(cut, self.shift);
+        for (j, (&is_dead, &(v, e))) in dead.iter().zip(buf.iter()).enumerate() {
+            if is_dead {
+                continue;
+            }
+            let c = acc.running_cutoff();
+            if c != cut {
+                cut = c;
+                tau = cutoff_threshold(c, self.shift);
+            }
+            let rec = self.recs[pos0 + j];
             if self.key(rec, v + e as i64) < tau {
                 continue;
             }
@@ -269,20 +317,13 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
         doc_of: impl Fn(usize) -> usize,
         buf: &[(i64, u64)],
     ) {
-        let shl = |c: i64| {
-            if c == i64::MIN {
-                i128::MIN
-            } else {
-                i128::from(c) << self.shift
-            }
-        };
         let mut cut = acc.running_cutoff();
-        let mut tau = shl(cut);
+        let mut tau = cutoff_threshold(cut, self.shift);
         for (j, &(v, e)) in buf.iter().enumerate() {
             let c = acc.running_cutoff();
             if c != cut {
                 cut = c;
-                tau = shl(c);
+                tau = cutoff_threshold(c, self.shift);
             }
             let doc = doc_of(j);
             if self.exact(doc, v + e as i64) < tau {
@@ -290,6 +331,34 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
             }
             let (v, e) = self.stage(doc, v, e);
             acc.push(pos0 + j, v, e);
+        }
+    }
+    #[inline(always)]
+    fn push_range_masked(
+        &self,
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        dead: &[bool],
+        buf: &[(i64, u64)],
+    ) {
+        debug_assert_eq!(dead.len(), buf.len());
+        let mut cut = acc.running_cutoff();
+        let mut tau = cutoff_threshold(cut, self.shift);
+        for (j, (&is_dead, &(v, e))) in dead.iter().zip(buf.iter()).enumerate() {
+            if is_dead {
+                continue;
+            }
+            let c = acc.running_cutoff();
+            if c != cut {
+                cut = c;
+                tau = cutoff_threshold(c, self.shift);
+            }
+            let doc = pos0 + j;
+            if self.exact(doc, v + e as i64) < tau {
+                continue;
+            }
+            let (v, e) = self.stage(doc, v, e);
+            acc.push(doc, v, e);
         }
     }
     #[inline(always)]
