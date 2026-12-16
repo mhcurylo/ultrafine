@@ -1,0 +1,28 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+[cache] warning: building qdrant_sh_scifact at 1T on a 8-core host; run --cores 8 first to build at max threads
+[cache] warning: building edge0.9.0_sh_scifact at 1T on a 8-core host; run --cores 8 first to build at max threads
+[cache] warning: building qdrant_sh_fiqa at 1T on a 8-core host; run --cores 8 first to build at max threads
+[cache] warning: building edge0.9.0_sh_fiqa at 1T on a 8-core host; run --cores 8 first to build at max threads
+
+=== scifact: 5,183 docs x 384d + SPLADE (190 nnz/doc, 80 nnz/query), 300 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  0.27s | p50=  0.075 p99=  0.116 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  0.27s | p50=  0.361 p99=  0.449 ms | ExSet= 99.67% | nDCG@10=0.7193
+  sparse | Qdrant 1.20 sparse (inverted index)        | srv  | bld=  0.75s | p50=  0.675 p99=  0.774 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | Qdrant 1.20 RRF (dense exact FP32)         | srv  | bld=  0.75s | p50=  1.328 p99=  1.489 ms | ExSet= 97.67% | nDCG@10=0.7205
+  hybrid | Qdrant 1.20 RRF (dense HNSW+INT8 3x)       | srv  | bld=  0.75s | p50=  1.296 p99=  1.506 ms | ExSet= 98.33% | nDCG@10=0.7212
+  sparse | Qdrant Edge sparse (inverted index)        | 1T   | bld=  1.01s | p50=  0.100 p99=  0.164 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | Qdrant Edge RRF (dense exact FP32)         | 1T   | bld=  1.01s | p50=  0.467 p99=  0.569 ms | ExSet= 98.33% | nDCG@10=0.7181
+  hybrid | Qdrant Edge RRF (dense HNSW+INT8 3x)       | 1T   | bld=  1.01s | p50=  0.355 p99=  0.441 ms | ExSet= 98.67% | nDCG@10=0.7215
+
+=== fiqa: 57,638 docs x 384d + SPLADE (160 nnz/doc, 58 nnz/query), 648 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  2.28s | p50=  0.569 p99=  0.900 ms | ExSet= 99.23% | nDCG@10=0.3478
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  2.28s | p50=  1.735 p99=  2.146 ms | ExSet= 97.84% | nDCG@10=0.4075
+  sparse | Qdrant 1.20 sparse (inverted index)        | srv  | bld= 22.53s | p50=  1.179 p99=  1.601 ms | ExSet=100.00% | nDCG@10=0.3478
+  hybrid | Qdrant 1.20 RRF (dense exact FP32)         | srv  | bld= 22.53s | p50=  6.168 p99=  8.432 ms | ExSet= 98.15% | nDCG@10=0.4062
+  hybrid | Qdrant 1.20 RRF (dense HNSW+INT8 3x)       | srv  | bld= 22.53s | p50=  1.770 p99=  2.291 ms | ExSet= 85.34% | nDCG@10=0.4019
+  sparse | Qdrant Edge sparse (inverted index)        | 1T   | bld= 14.82s | p50=  0.609 p99=  1.016 ms | ExSet=100.00% | nDCG@10=0.3478
+  hybrid | Qdrant Edge RRF (dense exact FP32)         | 1T   | bld= 14.82s | p50=  4.759 p99=  5.272 ms | ExSet= 97.22% | nDCG@10=0.4075
+  hybrid | Qdrant Edge RRF (dense HNSW+INT8 3x)       | 1T   | bld= 14.82s | p50=  0.958 p99=  1.375 ms | ExSet= 85.03% | nDCG@10=0.3975
+
+[saved] /home/mika/ultrafine/bench/cache/v4_sparse_hybrid.json
+[cores] budget 1: peak 1.02 cores at t=82s (1-s windows, whole process tree) -> ok; max threads: main 13, qdrant 22

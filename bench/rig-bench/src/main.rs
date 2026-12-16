@@ -15,8 +15,8 @@ use std::net::TcpListener;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arrow_array::{ArrayRef, FixedSizeListArray, Int64Array, RecordBatch, StringArray, types::Float32Type};
@@ -42,8 +42,8 @@ use rig_core::vector_store::in_memory_store::{InMemoryVectorIndex, InMemoryVecto
 use rig_core::vector_store::request::{SearchFilter, VectorSearchRequest};
 use rig_core::vector_store::{IndexStrategy, VectorStoreIndex};
 use rig_core::wire::Capabilities;
-use rig_lancedb::{LanceDBFilter, LanceDbVectorIndex, SearchParams as LanceSearchParams, SearchType};
-use rig_qdrant::{QdrantFilter, QdrantVectorStore};
+use rig_lancedb::{LanceDbVectorIndex, SearchParams as LanceSearchParams, SearchType};
+use rig_qdrant::QdrantVectorStore;
 use rig_ultrafine::UltrafineVectorStore;
 use serde::Serialize;
 use serde_json::json;
@@ -53,6 +53,106 @@ use ultrafine_vec::store::{Metric, UpsertRecord, VerifiedStore};
 use zip::ZipArchive;
 
 const MOD_BUCKET: usize = 100;
+const SCHEDULE_LEN: usize = 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FilterKind {
+    None,
+    Pct10,
+    Pct1,
+}
+
+impl FilterKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Pct10 => "10%",
+            Self::Pct1 => "1%",
+        }
+    }
+
+    fn num_tenants(self) -> usize {
+        match self {
+            Self::None => 1,
+            Self::Pct10 => 10,
+            Self::Pct1 => MOD_BUCKET,
+        }
+    }
+
+    fn matches(self, doc_idx: usize, tenant: usize) -> bool {
+        match self {
+            Self::None => true,
+            Self::Pct10 => {
+                let b = doc_idx % MOD_BUCKET;
+                b >= tenant * 10 && b < (tenant + 1) * 10
+            }
+            Self::Pct1 => doc_idx % MOD_BUCKET == tenant,
+        }
+    }
+
+    fn capacity_hint(self, n_docs: usize) -> usize {
+        match self {
+            Self::None => n_docs,
+            Self::Pct10 => n_docs / 10 + 10,
+            Self::Pct1 => n_docs / MOD_BUCKET + 1,
+        }
+    }
+
+    fn build_filter<F>(self, tenant: usize) -> Option<F>
+    where
+        F: SearchFilter<Value = serde_json::Value>,
+    {
+        match self {
+            Self::None => None,
+            Self::Pct10 => Some(F::and(
+                F::gt("g", json!((tenant * 10) as i64 - 1)),
+                F::lt("g", json!(((tenant + 1) * 10) as i64)),
+            )),
+            Self::Pct1 => Some(F::eq("g", json!(tenant as i64))),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TenantMode {
+    Burst,
+    Random,
+    Fixed,
+}
+
+impl TenantMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Burst => "burst",
+            Self::Random => "random",
+            Self::Fixed => "fixed",
+        }
+    }
+}
+
+fn build_tenant_schedule(kind: FilterKind, mode: TenantMode) -> Vec<usize> {
+    let n_t = kind.num_tenants();
+    if n_t <= 1 || mode == TenantMode::Fixed {
+        return vec![0; SCHEDULE_LEN];
+    }
+    let mut rng = Rng::with_seed(0x7e4a_4701 ^ (n_t as u64));
+    match mode {
+        TenantMode::Fixed => vec![0; SCHEDULE_LEN],
+        TenantMode::Random => (0..SCHEDULE_LEN).map(|_| rng.usize(0..n_t)).collect(),
+        TenantMode::Burst => {
+            let mut out = Vec::with_capacity(SCHEDULE_LEN + 8);
+            while out.len() < SCHEDULE_LEN {
+                let t = rng.usize(0..n_t);
+                let burst_len = rng.usize(5..=8);
+                for _ in 0..burst_len {
+                    out.push(t);
+                }
+            }
+            out.truncate(SCHEDULE_LEN);
+            out
+        }
+    }
+}
 
 #[derive(Clone)]
 struct QueryTransport(Arc<Vec<Vec<f64>>>);
@@ -92,10 +192,58 @@ struct Cli {
     synthetic: Option<usize>,
     queries: usize,
     conc: Vec<usize>,
+    conc_explicit: bool,
+    max_throughput: bool,
+    stress_ramp: bool,
+    rates: Vec<f64>,
+    step_secs: f64,
+    slo_ms: f64,
+    timeout_ms: f64,
+    max_inflight: usize,
+    poisson: bool,
+    engines: Option<HashSet<String>>,
+    filters: Vec<String>,
+    tenant_mode: TenantMode,
     k: usize,
     qdrant_url: Option<String>,
     qdrant_bin: Option<PathBuf>,
     out: Option<PathBuf>,
+}
+
+impl Cli {
+    fn engine_enabled(&self, key: &str) -> bool {
+        self.engines.as_ref().is_none_or(|s| s.contains(key))
+    }
+
+    fn filter_enabled(&self, label: &str) -> bool {
+        self.filters.iter().any(|f| f == label)
+    }
+
+    fn max_throughput_conc(&self) -> Vec<usize> {
+        if self.conc_explicit {
+            self.conc.clone()
+        } else {
+            vec![1, 2, 4, 8, 16, 32, 64]
+        }
+    }
+}
+
+fn default_stress_rates() -> Vec<f64> {
+    vec![
+        10.0, 25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1600.0, 3200.0, 6400.0, 12800.0, 25600.0,
+    ]
+}
+
+fn parse_cores(raw: &str) -> Result<usize, String> {
+    if raw.eq_ignore_ascii_case("max") || raw == "0" {
+        Ok(std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4))
+    } else {
+        raw.parse::<usize>()
+            .map(|n| n.max(1))
+            .map_err(|e| format!("--cores: {e}"))
+    }
 }
 
 fn parse_cli() -> Result<Cli, String> {
@@ -107,6 +255,18 @@ fn parse_cli() -> Result<Cli, String> {
     let mut synthetic = None;
     let mut queries = 100usize;
     let mut conc = vec![1usize, 8usize];
+    let mut conc_explicit = false;
+    let mut max_throughput = false;
+    let mut stress_ramp = false;
+    let mut rates = default_stress_rates();
+    let mut step_secs = 3.0f64;
+    let mut slo_ms = 250.0f64;
+    let mut timeout_ms = 2000.0f64;
+    let mut max_inflight = 512usize;
+    let mut poisson = false;
+    let mut engines: Option<HashSet<String>> = None;
+    let mut filters: Vec<String> = vec!["none".into(), "10%".into(), "1%".into()];
+    let mut tenant_mode = TenantMode::Burst;
     let mut k = 10usize;
     let mut qdrant_url = None;
     let mut qdrant_bin = None;
@@ -122,7 +282,7 @@ fn parse_cli() -> Result<Cli, String> {
                 .ok_or_else(|| format!("missing value for {flag}"))
         };
         match flag {
-            "--cores" => cores = next(&mut i)?.parse().map_err(|e| format!("--cores: {e}"))?,
+            "--cores" => cores = parse_cores(&next(&mut i)?)?,
             "--store" => store = Some(PathBuf::from(next(&mut i)?)),
             "--cache-dir" => cache_dir = Some(PathBuf::from(next(&mut i)?)),
             "--npz" => npz = Some(PathBuf::from(next(&mut i)?)),
@@ -140,6 +300,109 @@ fn parse_cli() -> Result<Cli, String> {
                     .map(|s| s.trim().parse::<usize>())
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| format!("--conc: {e}"))?;
+                conc_explicit = true;
+            }
+            "--max-throughput" => max_throughput = true,
+            "--stress-ramp" => stress_ramp = true,
+            "--rates" => {
+                let parsed: Vec<f64> = next(&mut i)?
+                    .split(',')
+                    .map(|s| s.trim().parse::<f64>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("--rates: {e}"))?;
+                if parsed.is_empty() || parsed.iter().any(|&r| !r.is_finite() || r <= 0.0) {
+                    return Err("--rates values must be positive finite numbers".into());
+                }
+                rates = parsed;
+            }
+            "--step-secs" => {
+                let v: f64 = next(&mut i)?
+                    .parse()
+                    .map_err(|e| format!("--step-secs: {e}"))?;
+                if !v.is_finite() {
+                    return Err("--step-secs must be finite".into());
+                }
+                step_secs = v.max(0.5);
+            }
+            "--slo-ms" => {
+                let v: f64 = next(&mut i)?
+                    .parse()
+                    .map_err(|e| format!("--slo-ms: {e}"))?;
+                if !v.is_finite() || v <= 0.0 {
+                    return Err("--slo-ms must be positive".into());
+                }
+                slo_ms = v;
+            }
+            "--timeout-ms" => {
+                let v: f64 = next(&mut i)?
+                    .parse()
+                    .map_err(|e| format!("--timeout-ms: {e}"))?;
+                if !v.is_finite() || v <= 0.0 {
+                    return Err("--timeout-ms must be positive".into());
+                }
+                timeout_ms = v;
+            }
+            "--max-inflight" => {
+                max_inflight = next(&mut i)?
+                    .parse::<usize>()
+                    .map_err(|e| format!("--max-inflight: {e}"))?
+                    .max(1);
+            }
+            "--poisson" => poisson = true,
+            "--engines" => {
+                let valid = ["ultrafine", "lancedb", "qdrant", "inmemory"];
+                let mut set = HashSet::new();
+                for tok in next(&mut i)?.split(',') {
+                    let t = tok.trim().to_ascii_lowercase();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if !valid.contains(&t.as_str()) {
+                        return Err(format!(
+                            "unknown engine '{t}' in --engines (expected subset of ultrafine,lancedb,qdrant,inmemory)"
+                        ));
+                    }
+                    set.insert(t);
+                }
+                if set.is_empty() {
+                    return Err("--engines cannot be empty".into());
+                }
+                engines = Some(set);
+            }
+            "--filters" => {
+                let valid = ["none", "10%", "1%"];
+                let mut list = Vec::new();
+                for tok in next(&mut i)?.split(',') {
+                    let t = tok.trim().to_ascii_lowercase();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if !valid.contains(&t.as_str()) {
+                        return Err(format!(
+                            "unknown filter '{t}' in --filters (expected subset of none,10%,1%)"
+                        ));
+                    }
+                    if !list.contains(&t) {
+                        list.push(t);
+                    }
+                }
+                if list.is_empty() {
+                    return Err("--filters cannot be empty".into());
+                }
+                filters = list;
+            }
+            "--tenant-mode" => {
+                let raw = next(&mut i)?.trim().to_ascii_lowercase();
+                tenant_mode = match raw.as_str() {
+                    "burst" => TenantMode::Burst,
+                    "random" => TenantMode::Random,
+                    "fixed" => TenantMode::Fixed,
+                    _ => {
+                        return Err(format!(
+                            "unknown --tenant-mode '{raw}' (expected burst, random, or fixed)"
+                        ));
+                    }
+                };
             }
             "--k" => k = next(&mut i)?.parse().map_err(|e| format!("--k: {e}"))?,
             "--qdrant-url" => qdrant_url = Some(next(&mut i)?),
@@ -147,7 +410,7 @@ fn parse_cli() -> Result<Cli, String> {
             "--out" => out = Some(PathBuf::from(next(&mut i)?)),
             "-h" | "--help" => {
                 return Err(
-                    "Usage: bench_rig_competitors [--npz PATH | --synthetic N] [--store DIR] [--cache-dir DIR] [--cores N] [--queries N] [--conc 1,8] [--k N] [--qdrant-url URL | --qdrant-bin PATH] [--out FILE.json]".into(),
+                    "Usage: bench_rig_competitors [--npz PATH | --synthetic N] [--store DIR] [--cache-dir DIR] [--cores N|max] [--queries N] [--conc 1,8] [--max-throughput] [--stress-ramp] [--rates R1,R2,...] [--step-secs S] [--slo-ms MS] [--timeout-ms MS] [--max-inflight N] [--poisson] [--engines LIST] [--filters none,10%,1%] [--tenant-mode burst|random|fixed] [--k N] [--qdrant-url URL | --qdrant-bin PATH] [--out FILE.json]".into(),
                 );
             }
             other => return Err(format!("unknown argument: {other}")),
@@ -166,6 +429,18 @@ fn parse_cli() -> Result<Cli, String> {
         synthetic,
         queries: queries.max(1),
         conc,
+        conc_explicit,
+        max_throughput,
+        stress_ramp,
+        rates,
+        step_secs,
+        slo_ms,
+        timeout_ms,
+        max_inflight,
+        poisson,
+        engines,
+        filters,
+        tenant_mode,
         k: k.max(1),
         qdrant_url,
         qdrant_bin,
@@ -296,23 +571,18 @@ fn make_synthetic(n_docs: usize, dim: usize, n_q: usize) -> (Vec<f32>, Vec<f32>)
     (docs, queries)
 }
 
-fn topk_f64_threshold(
+fn topk_f64_scores(
     docs_flat: &[f32],
     n_docs: usize,
     dim: usize,
     query: &[f64],
     k: usize,
-    filter_mod: Option<usize>,
-) -> f64 {
-    let mut scores = Vec::with_capacity(if filter_mod.is_some() {
-        n_docs / MOD_BUCKET + 1
-    } else {
-        n_docs
-    });
+    kind: FilterKind,
+    tenant: usize,
+) -> Vec<f64> {
+    let mut scores = Vec::with_capacity(kind.capacity_hint(n_docs));
     for i in 0..n_docs {
-        if let Some(m) = filter_mod
-            && i % m != 0
-        {
+        if !kind.matches(i, tenant) {
             continue;
         }
         let row = &docs_flat[i * dim..(i + 1) * dim];
@@ -324,32 +594,34 @@ fn topk_f64_threshold(
         scores.push(dot);
     }
     scores.sort_by(|a, b| b.total_cmp(a));
-    scores[k - 1]
+    scores.truncate(k);
+    scores
 }
 
 fn tie_safe_exset(
     docs_flat: &[f32],
+    n_docs: usize,
     dim: usize,
     query: &[f64],
-    k: usize,
-    kth_score: f64,
-    filter_mod: Option<usize>,
+    gt_scores: &[f64],
+    kind: FilterKind,
+    tenant: usize,
     pred_ids: &[String],
 ) -> bool {
+    let k = gt_scores.len();
     let mut seen = HashSet::with_capacity(k);
     if pred_ids.len() != k {
         return false;
     }
+    let mut pred_scores = Vec::with_capacity(k);
     for id_s in pred_ids {
         let Ok(row_idx) = id_s.parse::<usize>() else {
             return false;
         };
-        if !seen.insert(row_idx) {
+        if row_idx >= n_docs || !seen.insert(row_idx) {
             return false;
         }
-        if let Some(m) = filter_mod
-            && row_idx % m != 0
-        {
+        if !kind.matches(row_idx, tenant) {
             return false;
         }
         let row = &docs_flat[row_idx * dim..(row_idx + 1) * dim];
@@ -358,11 +630,10 @@ fn tie_safe_exset(
             .zip(query.iter())
             .map(|(&d, &q)| (d as f64) * q)
             .sum();
-        if dot < kth_score {
-            return false;
-        }
+        pred_scores.push(dot);
     }
-    true
+    pred_scores.sort_by(|a, b| b.total_cmp(a));
+    pred_scores == gt_scores
 }
 
 fn free_port() -> u16 {
@@ -448,15 +719,69 @@ struct BenchRow {
 }
 
 #[derive(Serialize)]
+struct MaxThroughputRow {
+    engine: String,
+    filter: String,
+    peak_qps: f64,
+    peak_conc: usize,
+    p50_at_peak_ms: f64,
+    p99_at_peak_ms: f64,
+    exset_at_peak: f64,
+    heartbeat_max_at_peak_ms: f64,
+    stop_reason: String,
+}
+
+#[derive(Serialize)]
+struct StressStepRow {
+    engine: String,
+    filter: String,
+    offered_qps: f64,
+    achieved_qps: f64,
+    offered: usize,
+    completed: usize,
+    dropped: usize,
+    timeouts: usize,
+    errors: usize,
+    p50_ms: f64,
+    p99_ms: f64,
+    p999_ms: f64,
+    max_ms: f64,
+    send_lag_p99_ms: f64,
+    exset: f64,
+    heartbeat_max_ms: f64,
+    status: String,
+}
+
+#[derive(Serialize)]
+struct StressSummaryRow {
+    engine: String,
+    filter: String,
+    max_clean_qps: f64,
+    max_clean_achieved_qps: f64,
+    p99_at_max_clean_ms: f64,
+    first_mad_qps: Option<f64>,
+    mad_reason: String,
+    max_heartbeat_ms: f64,
+    runtime_stalled: bool,
+}
+
+#[derive(Serialize)]
 struct BenchReport {
     cores: usize,
     n_docs: usize,
     dim: usize,
     n_queries: usize,
     k: usize,
+    tenant_mode: String,
     build_s: HashMap<String, f64>,
     build_threads: HashMap<String, usize>,
     rows: Vec<BenchRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    max_throughput: Vec<MaxThroughputRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stress_ramp_steps: Vec<StressStepRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stress_ramp_summary: Vec<StressSummaryRow>,
 }
 
 #[derive(Serialize, serde::Deserialize)]
@@ -491,92 +816,208 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-async fn bench_index<I>(
-    name: &str,
-    index: Arc<I>,
-    filter_label: &str,
-    filter: Option<I::Filter>,
-    filter_mod: Option<usize>,
-    conc_list: &[usize],
+struct EvalData<'a> {
     n_queries: usize,
     k: usize,
-    docs_flat: &[f32],
+    docs_flat: &'a [f32],
     dim: usize,
-    queries: &[Vec<f64>],
-    kth_scores: &[f64],
-    rows: &mut Vec<BenchRow>,
+    queries: &'a [Vec<f64>],
+}
+
+#[derive(Default)]
+struct GtCache {
+    map: HashMap<(FilterKind, usize, usize), Vec<f64>>,
+}
+
+impl GtCache {
+    fn get_or_compute(
+        &mut self,
+        eval: &EvalData<'_>,
+        kind: FilterKind,
+        qi: usize,
+        tenant: usize,
+    ) -> &[f64] {
+        let key = (kind, qi, tenant);
+        let n_docs = eval.docs_flat.len() / eval.dim;
+        self.map.entry(key).or_insert_with(|| {
+            topk_f64_scores(
+                eval.docs_flat,
+                n_docs,
+                eval.dim,
+                &eval.queries[qi],
+                eval.k,
+                kind,
+                tenant,
+            )
+        })
+    }
+}
+
+#[derive(Default)]
+struct ReportAccum {
+    rows: Vec<BenchRow>,
+    max_throughput: Vec<MaxThroughputRow>,
+    stress_ramp_steps: Vec<StressStepRow>,
+    stress_ramp_summary: Vec<StressSummaryRow>,
+    gt_cache: GtCache,
+}
+
+fn run_heartbeat() -> (Arc<AtomicBool>, tokio::task::JoinHandle<f64>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_hb = Arc::clone(&stop);
+    let hb = tokio::spawn(async move {
+        let mut max_lag_ms = 0.0f64;
+        let mut prev = Instant::now();
+        while !stop_hb.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let now = Instant::now();
+            let lag = (now - prev).as_secs_f64() * 1000.0 - 1.0;
+            if lag > max_lag_ms {
+                max_lag_ms = lag;
+            }
+            prev = now;
+        }
+        max_lag_ms.max(0.0)
+    });
+    (stop, hb)
+}
+
+fn compute_exset(
+    eval: &EvalData<'_>,
+    kind: FilterKind,
+    per_pair: &HashMap<(usize, usize), Vec<String>>,
+    gt_cache: &mut GtCache,
+) -> f64 {
+    if per_pair.is_empty() {
+        return 0.0;
+    }
+    let n_docs = eval.docs_flat.len() / eval.dim;
+    let mut tested = 0usize;
+    let mut ok = 0usize;
+    for (&(qi, tenant), ids) in per_pair {
+        tested += 1;
+        let gt = gt_cache.get_or_compute(eval, kind, qi, tenant);
+        if tie_safe_exset(
+            eval.docs_flat,
+            n_docs,
+            eval.dim,
+            &eval.queries[qi],
+            gt,
+            kind,
+            tenant,
+            ids,
+        ) {
+            ok += 1;
+        }
+    }
+    ok as f64 / tested as f64
+}
+
+async fn warmup_index<I>(
+    name: &str,
+    index: &I,
+    filter: Option<&I::Filter>,
+    k: usize,
 ) -> Result<(), String>
 where
-    I: VectorStoreIndex + Send + Sync + 'static,
-    I::Filter: Clone + Send + Sync + 'static,
+    I: VectorStoreIndex + Send + Sync,
+    I::Filter: Clone + Send + Sync,
 {
-    let q_count = n_queries.min(queries.len());
-    // Warmup
     let mut warm_req = VectorSearchRequest::builder().query("0").samples(k as u64);
-    if let Some(ref f) = filter {
+    if let Some(f) = filter {
         warm_req = warm_req.filter(f.clone());
     }
     let _ = index
         .top_n_ids(warm_req.build())
         .await
         .map_err(|e| format!("{name} warmup failed: {e}"))?;
+    Ok(())
+}
 
+struct InflightGuard(Arc<AtomicUsize>);
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Default)]
+struct StepOutcomes {
+    lats_ms: Vec<f64>,
+    completed: usize,
+    dropped: usize,
+    timeouts: usize,
+    errors: usize,
+    per_pair: HashMap<(usize, usize), Vec<String>>,
+}
+
+async fn bench_index<I>(
+    name: &str,
+    index: Arc<I>,
+    kind: FilterKind,
+    filters: &Arc<Vec<Option<I::Filter>>>,
+    schedule: &Arc<Vec<usize>>,
+    conc_list: &[usize],
+    eval: &EvalData<'_>,
+    accum: &mut ReportAccum,
+) -> Result<(), String>
+where
+    I: VectorStoreIndex + Send + Sync + 'static,
+    I::Filter: Clone + Send + Sync + 'static,
+{
+    let q_count = eval.n_queries.min(eval.queries.len());
+    let filter_label = kind.label();
     for &conc in conc_list {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_hb = Arc::clone(&stop);
-        let hb = tokio::spawn(async move {
-            let mut max_lag_ms = 0.0f64;
-            let mut prev = Instant::now();
-            while !stop_hb.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-                let now = Instant::now();
-                let lag = (now - prev).as_secs_f64() * 1000.0 - 1.0;
-                if lag > max_lag_ms {
-                    max_lag_ms = lag;
-                }
-                prev = now;
-            }
-            max_lag_ms.max(0.0)
-        });
+        let (stop, hb) = run_heartbeat();
 
         let total_calls = q_count.max(conc * 8);
+        let seq = Arc::new(AtomicUsize::new(0));
         let t_all = Instant::now();
         let mut set = tokio::task::JoinSet::new();
-        for tid in 0..conc {
+        for _ in 0..conc {
             let idx = Arc::clone(&index);
-            let flt = filter.clone();
+            let flts = Arc::clone(filters);
+            let sched = Arc::clone(schedule);
+            let seq_ref = Arc::clone(&seq);
             let task_name = name.to_string();
+            let k = eval.k;
             set.spawn(async move {
                 let mut local = Vec::new();
-                for step in (tid..total_calls).step_by(conc) {
-                    let qi = step % q_count;
+                loop {
+                    let s = seq_ref.fetch_add(1, Ordering::Relaxed);
+                    if s >= total_calls {
+                        break;
+                    }
+                    let qi = s % q_count;
+                    let tenant = sched[s % sched.len()];
                     let mut req = VectorSearchRequest::builder()
                         .query(qi.to_string())
                         .samples(k as u64);
-                    if let Some(ref f) = flt {
+                    if let Some(ref f) = flts[tenant] {
                         req = req.filter(f.clone());
                     }
                     let t0 = Instant::now();
                     let res = idx
                         .top_n_ids(req.build())
                         .await
-                        .map_err(|e| format!("{task_name} query {qi} failed: {e}"))?;
+                        .map_err(|e| format!("{task_name} query {qi} tenant {tenant} failed: {e}"))?;
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     let ids: Vec<String> = res.into_iter().map(|r| r.id).collect();
-                    local.push((qi, ms, ids));
+                    local.push((qi, tenant, ms, ids));
                 }
                 Ok::<_, String>(local)
             });
         }
 
         let mut lats = Vec::with_capacity(total_calls);
-        let mut per_q: Vec<Option<Vec<String>>> = vec![None; q_count];
+        let mut per_pair: HashMap<(usize, usize), Vec<String>> = HashMap::with_capacity(q_count);
         while let Some(joined) = set.join_next().await {
             let entries = joined.map_err(|e| format!("{name} task join: {e}"))??;
-            for (qi, ms, ids) in entries {
+            for (qi, tenant, ms, ids) in entries {
                 lats.push(ms);
-                if per_q[qi].is_none() {
-                    per_q[qi] = Some(ids);
+                if per_pair.len() < q_count && !per_pair.contains_key(&(qi, tenant)) {
+                    per_pair.insert((qi, tenant), ids);
                 }
             }
         }
@@ -588,19 +1029,12 @@ where
         let p50 = percentile(&lats, 50.0);
         let p99 = percentile(&lats, 99.0);
         let qps = total_calls as f64 / elapsed_s;
-        let ok_cnt = (0..q_count)
-            .filter(|&qi| {
-                per_q[qi].as_deref().is_some_and(|ids| {
-                    tie_safe_exset(docs_flat, dim, &queries[qi], k, kth_scores[qi], filter_mod, ids)
-                })
-            })
-            .count();
-        let exset = ok_cnt as f64 / q_count as f64;
+        let exset = compute_exset(eval, kind, &per_pair, &mut accum.gt_cache);
 
         println!(
             "  {name:<30} | {filter_label:<4} | C={conc:<2} | p50={p50:7.3} p99={p99:7.3} ms | {qps:7.0} QPS | ExSet={exset:.3} | hb_max={hb_max:.2} ms"
         );
-        rows.push(BenchRow {
+        accum.rows.push(BenchRow {
             engine: name.to_string(),
             filter: filter_label.to_string(),
             concurrency: conc,
@@ -611,6 +1045,479 @@ where
             exset,
             heartbeat_max_ms: hb_max,
         });
+    }
+    Ok(())
+}
+
+async fn bench_max_throughput_index<I>(
+    name: &str,
+    index: Arc<I>,
+    kind: FilterKind,
+    filters: &Arc<Vec<Option<I::Filter>>>,
+    schedule: &Arc<Vec<usize>>,
+    cli: &Cli,
+    eval: &EvalData<'_>,
+    accum: &mut ReportAccum,
+) -> Result<(), String>
+where
+    I: VectorStoreIndex + Send + Sync + 'static,
+    I::Filter: Clone + Send + Sync + 'static,
+{
+    let q_count = eval.n_queries.min(eval.queries.len());
+    let filter_label = kind.label();
+    let conc_list = cli.max_throughput_conc();
+    let step_dur = Duration::from_secs_f64(cli.step_secs);
+
+    let mut peak_qps = 0.0f64;
+    let mut peak_conc = 0usize;
+    let mut peak_p50 = 0.0f64;
+    let mut peak_p99 = 0.0f64;
+    let mut peak_exset = 0.0f64;
+    let mut peak_hb = 0.0f64;
+    let mut stop_reason = "completed".to_string();
+
+    let mut has_prev = false;
+    let mut prev_best_qps = 0.0f64;
+    let mut stalled_steps = 0usize;
+
+    for &conc in &conc_list {
+        let (stop, hb) = run_heartbeat();
+        let seq = Arc::new(AtomicUsize::new(0));
+        let t_all = Instant::now();
+        let deadline = t_all + step_dur;
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..conc {
+            let idx = Arc::clone(&index);
+            let flts = Arc::clone(filters);
+            let sched = Arc::clone(schedule);
+            let seq_ref = Arc::clone(&seq);
+            let task_name = name.to_string();
+            let k = eval.k;
+            set.spawn(async move {
+                let mut local = Vec::new();
+                while Instant::now() < deadline || local.is_empty() {
+                    let s = seq_ref.fetch_add(1, Ordering::Relaxed);
+                    let qi = s % q_count;
+                    let tenant = sched[s % sched.len()];
+                    let mut req = VectorSearchRequest::builder()
+                        .query(qi.to_string())
+                        .samples(k as u64);
+                    if let Some(ref f) = flts[tenant] {
+                        req = req.filter(f.clone());
+                    }
+                    let t0 = Instant::now();
+                    let res = idx
+                        .top_n_ids(req.build())
+                        .await
+                        .map_err(|e| format!("{task_name} query {qi} tenant {tenant} failed: {e}"))?;
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    let ids: Vec<String> = res.into_iter().map(|r| r.id).collect();
+                    local.push((qi, tenant, ms, ids));
+                }
+                Ok::<_, String>(local)
+            });
+        }
+
+        let mut lats = Vec::new();
+        let mut per_pair: HashMap<(usize, usize), Vec<String>> = HashMap::with_capacity(q_count);
+        while let Some(joined) = set.join_next().await {
+            let entries = joined.map_err(|e| format!("{name} task join: {e}"))??;
+            for (qi, tenant, ms, ids) in entries {
+                lats.push(ms);
+                if per_pair.len() < q_count && !per_pair.contains_key(&(qi, tenant)) {
+                    per_pair.insert((qi, tenant), ids);
+                }
+            }
+        }
+        let elapsed_s = t_all.elapsed().as_secs_f64();
+        stop.store(true, Ordering::Relaxed);
+        let hb_max = hb.await.unwrap_or(0.0);
+
+        lats.sort_by(|a, b| a.total_cmp(b));
+        let p50 = percentile(&lats, 50.0);
+        let p99 = percentile(&lats, 99.0);
+        let qps = lats.len() as f64 / elapsed_s.max(1e-9);
+        let exset = compute_exset(eval, kind, &per_pair, &mut accum.gt_cache);
+
+        println!(
+            "  {name:<30} | {filter_label:<4} | C={conc:<2} | p50={p50:7.3} p99={p99:7.3} ms | {qps:7.0} QPS | ExSet={exset:.3} | hb_max={hb_max:.2} ms"
+        );
+        accum.rows.push(BenchRow {
+            engine: name.to_string(),
+            filter: filter_label.to_string(),
+            concurrency: conc,
+            queries: q_count,
+            p50_ms: p50,
+            p99_ms: p99,
+            qps,
+            exset,
+            heartbeat_max_ms: hb_max,
+        });
+
+        if qps > peak_qps {
+            peak_qps = qps;
+            peak_conc = conc;
+            peak_p50 = p50;
+            peak_p99 = p99;
+            peak_exset = exset;
+            peak_hb = hb_max;
+        }
+
+        if p99 > cli.timeout_ms {
+            stop_reason = "p99_cap".to_string();
+            break;
+        }
+        if has_prev && conc >= 4 && qps <= prev_best_qps * 1.05 {
+            stalled_steps += 1;
+        } else {
+            stalled_steps = 0;
+        }
+        prev_best_qps = prev_best_qps.max(qps);
+        has_prev = true;
+        if stalled_steps >= 2 {
+            stop_reason = "plateau".to_string();
+            break;
+        }
+    }
+
+    println!(
+        "  => PEAK {name} ({filter_label}): {peak_qps:.0} QPS @ C={peak_conc} (p50={peak_p50:.2} p99={peak_p99:.2} ms, ExSet={peak_exset:.3}, hb={peak_hb:.2} ms, stop={stop_reason})"
+    );
+    accum.max_throughput.push(MaxThroughputRow {
+        engine: name.to_string(),
+        filter: filter_label.to_string(),
+        peak_qps,
+        peak_conc,
+        p50_at_peak_ms: peak_p50,
+        p99_at_peak_ms: peak_p99,
+        exset_at_peak: peak_exset,
+        heartbeat_max_at_peak_ms: peak_hb,
+        stop_reason,
+    });
+    Ok(())
+}
+
+async fn bench_stress_ramp_index<I>(
+    name: &str,
+    index: Arc<I>,
+    kind: FilterKind,
+    filters: &Arc<Vec<Option<I::Filter>>>,
+    schedule: &Arc<Vec<usize>>,
+    cli: &Cli,
+    eval: &EvalData<'_>,
+    accum: &mut ReportAccum,
+) -> Result<(), String>
+where
+    I: VectorStoreIndex + Send + Sync + 'static,
+    I::Filter: Clone + Send + Sync + 'static,
+{
+    let q_count = eval.n_queries.min(eval.queries.len());
+    let filter_label = kind.label();
+    let timeout_dur = Duration::from_secs_f64(cli.timeout_ms / 1000.0);
+    let max_inflight = cli.max_inflight;
+    let step_secs = cli.step_secs;
+    let poisson = cli.poisson;
+    let k = eval.k;
+
+    let mut max_clean_qps = 0.0f64;
+    let mut max_clean_achieved_qps = 0.0f64;
+    let mut p99_at_max_clean_ms = 0.0f64;
+    let mut first_mad_qps: Option<f64> = None;
+    let mut mad_reason = "none".to_string();
+    let mut max_heartbeat_ms = 0.0f64;
+
+    for &rate in &cli.rates {
+        let (stop_hb, hb) = run_heartbeat();
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let outcomes = Arc::new(Mutex::new(StepOutcomes {
+            per_pair: HashMap::with_capacity(q_count),
+            ..StepOutcomes::default()
+        }));
+        let rt_handle = tokio::runtime::Handle::current();
+
+        let pacer_idx = Arc::clone(&index);
+        let pacer_flts = Arc::clone(filters);
+        let pacer_sched = Arc::clone(schedule);
+        let pacer_inflight = Arc::clone(&inflight);
+        let pacer_outcomes = Arc::clone(&outcomes);
+
+        let t_start = Instant::now();
+        let pacer = std::thread::spawn(move || {
+            let mut rng = Rng::with_seed(0x57ce_5501);
+            let mut offered = 0usize;
+            let mut send_lags = Vec::new();
+            let mut i = 0usize;
+            let mut due_offset_s = 0.0f64;
+            loop {
+                if poisson {
+                    if i > 0 {
+                        let u = rng.f64().min(1.0 - 1e-12);
+                        due_offset_s += -(1.0 - u).ln() / rate;
+                    }
+                } else {
+                    due_offset_s = (i as f64) / rate;
+                }
+                if due_offset_s >= step_secs {
+                    break;
+                }
+                let t_due = t_start + Duration::from_secs_f64(due_offset_s);
+                while let Some(rem) = t_due.checked_duration_since(Instant::now()) {
+                    if rem > Duration::from_millis(8) {
+                        std::thread::sleep(rem - Duration::from_millis(6));
+                    } else if rem > Duration::from_micros(250) {
+                        std::thread::yield_now();
+                    } else {
+                        std::hint::spin_loop();
+                    }
+                }
+                let send_lag_ms = Instant::now()
+                    .saturating_duration_since(t_due)
+                    .as_secs_f64()
+                    * 1000.0;
+                send_lags.push(send_lag_ms);
+                let qi = i % q_count;
+                let tenant = pacer_sched[i % pacer_sched.len()];
+                i += 1;
+                offered += 1;
+
+                let mut cur = pacer_inflight.load(Ordering::Acquire);
+                let acquired = loop {
+                    if cur >= max_inflight {
+                        break false;
+                    }
+                    match pacer_inflight.compare_exchange_weak(
+                        cur,
+                        cur + 1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break true,
+                        Err(actual) => cur = actual,
+                    }
+                };
+                if !acquired {
+                    let mut g = pacer_outcomes.lock().unwrap_or_else(|e| e.into_inner());
+                    g.dropped += 1;
+                    continue;
+                }
+
+                let guard = InflightGuard(Arc::clone(&pacer_inflight));
+                let idx = Arc::clone(&pacer_idx);
+                let flt = pacer_flts[tenant].clone();
+                let out = Arc::clone(&pacer_outcomes);
+                rt_handle.spawn(async move {
+                    let _guard = guard;
+                    let elapsed_since_due = t_due.elapsed();
+                    if elapsed_since_due >= timeout_dur {
+                        let mut g = out.lock().unwrap_or_else(|e| e.into_inner());
+                        g.timeouts += 1;
+                        return;
+                    }
+                    let remaining = timeout_dur.saturating_sub(elapsed_since_due);
+                    let mut req = VectorSearchRequest::builder()
+                        .query(qi.to_string())
+                        .samples(k as u64);
+                    if let Some(ref f) = flt {
+                        req = req.filter(f.clone());
+                    }
+                    match tokio::time::timeout(remaining, idx.top_n_ids(req.build())).await {
+                        Ok(Ok(res)) => {
+                            let lat_ms = t_due.elapsed().as_secs_f64() * 1000.0;
+                            let ids: Vec<String> = res.into_iter().map(|r| r.id).collect();
+                            let mut g = out.lock().unwrap_or_else(|e| e.into_inner());
+                            g.lats_ms.push(lat_ms);
+                            g.completed += 1;
+                            if g.per_pair.len() < q_count && !g.per_pair.contains_key(&(qi, tenant)) {
+                                g.per_pair.insert((qi, tenant), ids);
+                            }
+                        }
+                        Ok(Err(_)) => {
+                            let mut g = out.lock().unwrap_or_else(|e| e.into_inner());
+                            g.errors += 1;
+                        }
+                        Err(_) => {
+                            let mut g = out.lock().unwrap_or_else(|e| e.into_inner());
+                            g.timeouts += 1;
+                        }
+                    }
+                });
+            }
+            (offered, send_lags)
+        });
+
+        let (offered, mut send_lags) = tokio::task::spawn_blocking(move || pacer.join())
+            .await
+            .map_err(|e| format!("{name} pacer join task: {e}"))?
+            .map_err(|_| format!("{name} pacer thread panicked"))?;
+
+        let drain_deadline = Instant::now() + timeout_dur + Duration::from_secs(2);
+        while inflight.load(Ordering::Acquire) > 0 && Instant::now() < drain_deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let window_s = t_start.elapsed().as_secs_f64();
+        stop_hb.store(true, Ordering::Relaxed);
+        let hb_max = hb.await.unwrap_or(0.0);
+        if hb_max > max_heartbeat_ms {
+            max_heartbeat_ms = hb_max;
+        }
+
+        let (mut lats, completed, dropped, timeouts, errors, per_pair) = {
+            let g = outcomes.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                g.lats_ms.clone(),
+                g.completed,
+                g.dropped,
+                g.timeouts,
+                g.errors,
+                g.per_pair.clone(),
+            )
+        };
+
+        lats.sort_by(|a, b| a.total_cmp(b));
+        send_lags.sort_by(|a, b| a.total_cmp(b));
+        let achieved_qps = completed as f64 / window_s.max(1e-9);
+        let p50 = percentile(&lats, 50.0);
+        let p99 = percentile(&lats, 99.0);
+        let p999 = percentile(&lats, 99.9);
+        let max_ms = lats.last().copied().unwrap_or(0.0);
+        let send_lag_p99_ms = percentile(&send_lags, 99.0);
+        let exset = compute_exset(eval, kind, &per_pair, &mut accum.gt_cache);
+
+        let fail_frac = (dropped + timeouts + errors) as f64 / offered.max(1) as f64;
+        let status = if fail_frac > 0.01 {
+            "timeouts_or_drops"
+        } else if completed == 0 || p99 > cli.slo_ms {
+            "slo_breach"
+        } else if offered >= 10 && achieved_qps < 0.90 * rate {
+            "queue_diverged"
+        } else {
+            "ok"
+        };
+
+        let drop_pct = (dropped as f64 / offered.max(1) as f64) * 100.0;
+        let to_pct = (timeouts as f64 / offered.max(1) as f64) * 100.0;
+        let late_tag = if send_lag_p99_ms > 0.5 {
+            " [sender_late]"
+        } else {
+            ""
+        };
+        println!(
+            "  {name:<30} | {filter_label:<4} | R={rate:7.0} ach={achieved_qps:7.0} | p50={p50:6.2} p99={p99:7.2} p999={p999:7.2} ms | drop={drop_pct:4.1}% to={to_pct:4.1}% | hb={hb_max:6.2} send_p99={send_lag_p99_ms:5.2} | ExSet={exset:.3} | {status}{late_tag}"
+        );
+
+        accum.stress_ramp_steps.push(StressStepRow {
+            engine: name.to_string(),
+            filter: filter_label.to_string(),
+            offered_qps: rate,
+            achieved_qps,
+            offered,
+            completed,
+            dropped,
+            timeouts,
+            errors,
+            p50_ms: p50,
+            p99_ms: p99,
+            p999_ms: p999,
+            max_ms,
+            send_lag_p99_ms,
+            exset,
+            heartbeat_max_ms: hb_max,
+            status: status.to_string(),
+        });
+
+        if status == "ok" {
+            max_clean_qps = rate;
+            max_clean_achieved_qps = achieved_qps;
+            p99_at_max_clean_ms = p99;
+        } else {
+            first_mad_qps = Some(rate);
+            mad_reason = status.to_string();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let runtime_stalled = max_heartbeat_ms > 50.0;
+    println!(
+        "  => STRESS {name} ({filter_label}): clean<={max_clean_qps:.0} QPS (ach={max_clean_achieved_qps:.0}, p99={p99_at_max_clean_ms:.2} ms) | first_mad={first_mad_qps:?} ({mad_reason}) | hb_max={max_heartbeat_ms:.2} ms stalled={runtime_stalled}"
+    );
+    accum.stress_ramp_summary.push(StressSummaryRow {
+        engine: name.to_string(),
+        filter: filter_label.to_string(),
+        max_clean_qps,
+        max_clean_achieved_qps,
+        p99_at_max_clean_ms,
+        first_mad_qps,
+        mad_reason,
+        max_heartbeat_ms,
+        runtime_stalled,
+    });
+    Ok(())
+}
+
+async fn run_all_filters_for_index<I>(
+    name: &str,
+    index: Arc<I>,
+    cli: &Cli,
+    eval: &EvalData<'_>,
+    accum: &mut ReportAccum,
+) -> Result<(), String>
+where
+    I: VectorStoreIndex + Send + Sync + 'static,
+    I::Filter: SearchFilter<Value = serde_json::Value> + Clone + Send + Sync + 'static,
+{
+    for kind in [FilterKind::None, FilterKind::Pct10, FilterKind::Pct1] {
+        if !cli.filter_enabled(kind.label()) {
+            continue;
+        }
+        let filters: Arc<Vec<Option<I::Filter>>> = Arc::new(
+            (0..kind.num_tenants())
+                .map(|t| kind.build_filter(t))
+                .collect(),
+        );
+        let schedule = Arc::new(build_tenant_schedule(kind, cli.tenant_mode));
+        warmup_index(name, &*index, filters[0].as_ref(), eval.k).await?;
+
+        if !cli.max_throughput && !cli.stress_ramp {
+            bench_index(
+                name,
+                Arc::clone(&index),
+                kind,
+                &filters,
+                &schedule,
+                &cli.conc,
+                eval,
+                accum,
+            )
+            .await?;
+            continue;
+        }
+        if cli.max_throughput {
+            bench_max_throughput_index(
+                name,
+                Arc::clone(&index),
+                kind,
+                &filters,
+                &schedule,
+                cli,
+                eval,
+                accum,
+            )
+            .await?;
+        }
+        if cli.stress_ramp {
+            bench_stress_ramp_index(
+                name,
+                Arc::clone(&index),
+                kind,
+                &filters,
+                &schedule,
+                cli,
+                eval,
+                accum,
+            )
+            .await?;
+        }
     }
     Ok(())
 }
@@ -632,24 +1539,25 @@ async fn run(cli: Cli) -> Result<(), String> {
     let model = query_model(&queries, dim);
 
     println!(
-        "== rig_competitors: N={n_docs} dim={dim} queries={n_q} k={} cores={} conc={:?}",
-        cli.k, cli.cores, cli.conc
+        "== rig_competitors: N={n_docs} dim={dim} queries={n_q} k={} cores={} conc={:?} filters={:?} tenants={} max_tp={} stress={}",
+        cli.k, cli.cores, cli.conc, cli.filters, cli.tenant_mode.as_str(), cli.max_throughput, cli.stress_ramp
     );
 
-    let kth_none: Vec<f64> = (0..n_q)
-        .map(|qi| topk_f64_threshold(&docs_flat, n_docs, dim, &queries[qi], cli.k, None))
-        .collect();
-    let kth_1pct: Vec<f64> = (0..n_q)
-        .map(|qi| topk_f64_threshold(&docs_flat, n_docs, dim, &queries[qi], cli.k, Some(MOD_BUCKET)))
-        .collect();
+    let eval = EvalData {
+        n_queries: n_q,
+        k: cli.k,
+        docs_flat: &docs_flat,
+        dim,
+        queries: &queries,
+    };
 
     let mut build_s = HashMap::new();
     let mut build_threads = HashMap::new();
-    let mut rows = Vec::new();
+    let mut accum = ReportAccum::default();
     let work_dir = TempDir::new().map_err(|e| format!("tempdir: {e}"))?;
 
     // --- 1. rig-ultrafine (mmap VerifiedStore + Tokio coalescer) ---
-    {
+    if cli.engine_enabled("ultrafine") {
         let t0 = Instant::now();
         let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine)
             .map_err(|e| format!("uf create: {e}"))?;
@@ -681,42 +1589,12 @@ async fn run(cli: Cli) -> Result<(), String> {
         build_threads.insert("rig-ultrafine".to_string(), cli.cores);
 
         let uf_idx = Arc::new(UltrafineVectorStore::new(Arc::new(mmap_store), model.clone()));
-        bench_index(
-            "rig-ultrafine (mmap, coal)",
-            Arc::clone(&uf_idx),
-            "none",
-            None,
-            None,
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_none,
-            &mut rows,
-        )
-        .await?;
-        bench_index(
-            "rig-ultrafine (mmap, coal)",
-            uf_idx,
-            "1%",
-            Some(rig_core::vector_store::request::Filter::eq("g", json!(0))),
-            Some(MOD_BUCKET),
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_1pct,
-            &mut rows,
-        )
-        .await?;
+        run_all_filters_for_index("rig-ultrafine (mmap, coal)", uf_idx, &cli, &eval, &mut accum)
+            .await?;
     }
 
     // --- 2. rig-lancedb (Flat + IVF_HNSW_SQ, scalar BTree index on g) ---
-    {
+    if cli.engine_enabled("lancedb") {
         let lance_dir = if let Some(ref cache_dir) = cli.cache_dir {
             let d = cache_dir.join(format!("lancedb_{n_docs}_{dim}"));
             std::fs::create_dir_all(&d)
@@ -859,38 +1737,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("rig-lancedb flat new: {e}"))?,
         );
-        bench_index(
-            "rig-lancedb Flat",
-            Arc::clone(&lance_flat),
-            "none",
-            None,
-            None,
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_none,
-            &mut rows,
-        )
-        .await?;
-        bench_index(
-            "rig-lancedb Flat",
-            lance_flat,
-            "1%",
-            Some(LanceDBFilter::eq("g", json!(0))),
-            Some(MOD_BUCKET),
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_1pct,
-            &mut rows,
-        )
-        .await?;
+        run_all_filters_for_index("rig-lancedb Flat", lance_flat, &cli, &eval, &mut accum).await?;
 
         let ann_params = LanceSearchParams::default()
             .distance_type(DistanceType::Cosine)
@@ -902,44 +1749,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("rig-lancedb ann new: {e}"))?,
         );
-        bench_index(
-            "rig-lancedb IVF_HNSW_SQ",
-            Arc::clone(&lance_ann),
-            "none",
-            None,
-            None,
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_none,
-            &mut rows,
-        )
-        .await?;
-        bench_index(
-            "rig-lancedb IVF_HNSW_SQ",
-            lance_ann,
-            "1%",
-            Some(LanceDBFilter::eq("g", json!(0))),
-            Some(MOD_BUCKET),
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_1pct,
-            &mut rows,
-        )
-        .await?;
+        run_all_filters_for_index("rig-lancedb IVF_HNSW_SQ", lance_ann, &cli, &eval, &mut accum)
+            .await?;
     }
 
     // --- 3. rig-qdrant (HNSW+INT8 3x and exact=True FP32 over gRPC) ---
     let mut _qdrant_guard = None;
     let q_storage = cli.cache_dir.as_ref().map(|d| d.join("qdrant"));
-    let qdrant_url = if let Some(ref u) = cli.qdrant_url {
+    let qdrant_url = if !cli.engine_enabled("qdrant") {
+        None
+    } else if let Some(ref u) = cli.qdrant_url {
         Some(u.clone())
     } else if let Some(ref bin) = cli.qdrant_bin {
         let g = spawn_qdrant(bin, cli.cores, q_storage.as_deref()).await?;
@@ -1079,38 +1898,8 @@ async fn run(cli: Cli) -> Result<(), String> {
             model.clone(),
             q_hnsw_params.build(),
         ));
-        bench_index(
-            "rig-qdrant HNSW+INT8 (3x)",
-            Arc::clone(&qd_hnsw),
-            "none",
-            None,
-            None,
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_none,
-            &mut rows,
-        )
-        .await?;
-        bench_index(
-            "rig-qdrant HNSW+INT8 (3x)",
-            qd_hnsw,
-            "1%",
-            Some(QdrantFilter::eq("g", json!(0))),
-            Some(MOD_BUCKET),
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_1pct,
-            &mut rows,
-        )
-        .await?;
+        run_all_filters_for_index("rig-qdrant HNSW+INT8 (3x)", qd_hnsw, &cli, &eval, &mut accum)
+            .await?;
 
         let q_exact_params = QueryPointsBuilder::new(&col).params(
             SearchParamsBuilder::default()
@@ -1122,42 +1911,12 @@ async fn run(cli: Cli) -> Result<(), String> {
             model.clone(),
             q_exact_params.build(),
         ));
-        bench_index(
-            "rig-qdrant exact (FP32)",
-            Arc::clone(&qd_exact),
-            "none",
-            None,
-            None,
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_none,
-            &mut rows,
-        )
-        .await?;
-        bench_index(
-            "rig-qdrant exact (FP32)",
-            qd_exact,
-            "1%",
-            Some(QdrantFilter::eq("g", json!(0))),
-            Some(MOD_BUCKET),
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_1pct,
-            &mut rows,
-        )
-        .await?;
+        run_all_filters_for_index("rig-qdrant exact (FP32)", qd_exact, &cli, &eval, &mut accum)
+            .await?;
     }
 
     // --- 4. rig-core InMemoryVectorStore (BruteForce, N <= 100_000) ---
-    if n_docs <= 100_000 {
+    if n_docs <= 100_000 && cli.engine_enabled("inmemory") {
         let t0 = Instant::now();
         let store = InMemoryVectorStore::builder()
             .index_strategy(IndexStrategy::BruteForce)
@@ -1180,38 +1939,8 @@ async fn run(cli: Cli) -> Result<(), String> {
         build_threads.insert("rig-core InMemory".to_string(), 1);
 
         let mem_idx = Arc::new(InMemoryVectorIndex::new(model, store));
-        bench_index(
-            "rig-core InMemory (BF)",
-            Arc::clone(&mem_idx),
-            "none",
-            None,
-            None,
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_none,
-            &mut rows,
-        )
-        .await?;
-        bench_index(
-            "rig-core InMemory (BF)",
-            mem_idx,
-            "1%",
-            Some(rig_core::vector_store::request::Filter::eq("g", json!(0))),
-            Some(MOD_BUCKET),
-            &cli.conc,
-            n_q,
-            cli.k,
-            &docs_flat,
-            dim,
-            &queries,
-            &kth_1pct,
-            &mut rows,
-        )
-        .await?;
+        run_all_filters_for_index("rig-core InMemory (BF)", mem_idx, &cli, &eval, &mut accum)
+            .await?;
     }
 
     if let Some(ref out_path) = cli.out {
@@ -1224,9 +1953,13 @@ async fn run(cli: Cli) -> Result<(), String> {
             dim,
             n_queries: n_q,
             k: cli.k,
+            tenant_mode: cli.tenant_mode.as_str().to_string(),
             build_s,
             build_threads,
-            rows,
+            rows: accum.rows,
+            max_throughput: accum.max_throughput,
+            stress_ramp_steps: accum.stress_ramp_steps,
+            stress_ramp_summary: accum.stress_ramp_summary,
         };
         let body = serde_json::to_string_pretty(&report).map_err(|e| format!("json: {e}"))?;
         std::fs::write(out_path, body).map_err(|e| format!("write {}: {e}", out_path.display()))?;

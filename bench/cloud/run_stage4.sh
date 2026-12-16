@@ -4,7 +4,8 @@
 # the headline columns. Scripts write fixed JSON names in bench/cache/, so after each run the
 # JSONs it touched and its log are moved to bench/cache/cloud/stage4/t<T>/. Every step runs even
 # if one fails (each capped by STEP_TIMEOUT); bench/cache/cloud/stage4/DONE marks the end.
-#   env: MAX (default nproc), STEP_TIMEOUT (default 3h), SKIP_SETUP=1, ONLY=<step name> to run one step
+#   env: MAX (default nproc), THREAD_LIST (space-separated thread counts, e.g. "4 1"),
+#        STEP_TIMEOUT (default 3h), SKIP_SETUP=1, ONLY=<space-separated step names>
 set -u
 cd "$(dirname "$0")/../.."
 OUT=bench/cache/cloud/stage4
@@ -22,11 +23,15 @@ PY=bench/.venv/bin/python
   echo "UF_PYPI_VERSION=${UF_PYPI_VERSION:-local} UF_CRATES_VERSION=${UF_CRATES_VERSION:-local}"
   bench/cache/bin/qdrant --version; bench/cache/pg/bin/postgres --version
   uv pip freeze --python "$PY" 2>/dev/null || "$PY" -m pip freeze; } > "$OUT/versions.txt" 2>&1
-THREADS=("$MAX"); for t in 4 1; do (( t < MAX )) && THREADS+=("$t"); done
+if [[ -n "${THREAD_LIST:-}" ]]; then
+    read -r -a THREADS <<< "$THREAD_LIST"
+else
+    THREADS=("$MAX"); for t in 4 1; do (( t < MAX )) && THREADS+=("$t"); done
+fi
 
 step() {  # step T NAME cmd...
     local t=$1 name=$2; shift 2
-    [[ -n ${ONLY:-} && $name != "$ONLY" ]] && return
+    [[ -n ${ONLY:-} && " $ONLY " != *" $name "* ]] && return
     local d="$OUT/t$t"; mkdir -p "$d"
     touch "$OUT/.mark"
     echo "== $(date -u +%T) t=$t $name"

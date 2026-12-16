@@ -1,0 +1,13 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/qdrant_client/qdrant_remote.py:295: UserWarning: Failed to obtain server version. Unable to check client-server compatibility. Set check_compatibility=False to skip version check.
+  show_warning(
+Traceback (most recent call last):
+  File "/home/mika/ultrafine/bench/bench_batch_competitors.py", line 257, in <module>
+    main()
+  File "/home/mika/ultrafine/bench/bench_batch_competitors.py", line 103, in main
+    q_proc, q_client, _ = comp.start_qdrant(comp.qdrant_storage(), QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, CORES)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/_competitors.py", line 132, in start_qdrant
+    raise RuntimeError("Qdrant failed to start within 30s") from None
+RuntimeError: Qdrant failed to start within 30s
+[cores] budget 1: peak 0.63 cores at t=12s (1-s windows, whole process tree) -> ok; max threads: main 10, qdrant 15

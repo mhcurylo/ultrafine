@@ -225,6 +225,9 @@ def run_dataset_suite(
     ) -> None:
         st = latency_stats(lat_ms)
         ev = eval_predictions(preds, gt_fp_ranked, gt_ref_sets, k)
+        ev["exact_set_fp32"] = comp.exset_tie_safe(
+            D, Q, preds, gt_fp_ranked, metric="l2" if metric == "l2" else "ip"
+        )
         row: dict[str, Any] = {
             "suite": name,
             "n_docs": n_d,
@@ -756,11 +759,7 @@ def main() -> None:
                 gc.collect()
         finally:
             comp.stop_postgres(pg_proc, pg_conn)
-            q_proc.terminate()
-            try:
-                q_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                q_proc.kill()
+            comp.stop_qdrant(q_proc, q_client)
 
     payload = {
         "hardware": comp.hardware(CORES_DESC),

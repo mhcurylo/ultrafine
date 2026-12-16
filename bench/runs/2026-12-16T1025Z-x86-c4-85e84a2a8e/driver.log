@@ -1,0 +1,58 @@
+== Wed 16 Dec 2026 10:04:04 GMT ultrafine-intel-4: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-intel-4].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME               ZONE            MACHINE_TYPE   PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP     STATUS
+ultrafine-intel-4  europe-west4-a  c4-standard-8               10.164.0.17  34.178.163.241  RUNNING
+85e84a2 TABLED: Opt-in physcial clustering
+started
+== Wed 16 Dec 2026 10:10:11 GMT ultrafine-intel-4 poll 1: setup
+== Wed 16 Dec 2026 10:15:15 GMT ultrafine-intel-4 poll 2: setup
+== Wed 16 Dec 2026 10:20:19 GMT ultrafine-intel-4 poll 3: setup
+== Wed 16 Dec 2026 10:25:25 GMT ultrafine-intel-4 poll 4: == 10:25:04 t=4 batch
+== Wed 16 Dec 2026 10:30:28 GMT ultrafine-intel-4 poll 5: == 10:29:29 t=4 rig_competitors
+== Wed 16 Dec 2026 10:35:33 GMT ultrafine-intel-4 poll 6: == 10:31:14 t=4 batch_competitors
+== Wed 16 Dec 2026 10:40:40 GMT ultrafine-intel-4 poll 7: == 10:31:14 t=4 batch_competitors
+== Wed 16 Dec 2026 10:45:44 GMT ultrafine-intel-4 poll 8: == 10:31:14 t=4 batch_competitors
+== Wed 16 Dec 2026 10:50:48 GMT ultrafine-intel-4 poll 9: == 10:31:14 t=4 batch_competitors
+== Wed 16 Dec 2026 10:55:53 GMT ultrafine-intel-4 poll 10: == 10:31:14 t=4 batch_competitors
+== Wed 16 Dec 2026 11:00:58 GMT ultrafine-intel-4 poll 11: == 10:31:14 t=4 batch_competitors
+== Wed 16 Dec 2026 11:06:02 GMT ultrafine-intel-4 poll 12: == 10:31:14 t=4 batch_competitors
+== Wed 16 Dec 2026 11:11:06 GMT ultrafine-intel-4 poll 13: == 10:31:14 t=4 batch_competitors
+== Wed 16 Dec 2026 11:16:10 GMT ultrafine-intel-4 poll 14: == 10:31:14 t=4 batch_competitors
+== Wed 16 Dec 2026 11:21:14 GMT ultrafine-intel-4 poll 15: == 11:19:54 t=4 standalone_systems
+== Wed 16 Dec 2026 11:26:18 GMT ultrafine-intel-4 poll 16: == 11:19:54 t=4 standalone_systems
+== Wed 16 Dec 2026 11:31:22 GMT ultrafine-intel-4 poll 17: == 11:19:54 t=4 standalone_systems
+== Wed 16 Dec 2026 11:36:27 GMT ultrafine-intel-4 poll 18: == 11:19:54 t=4 standalone_systems
+== Wed 16 Dec 2026 11:41:31 GMT ultrafine-intel-4 poll 19: == 11:19:54 t=4 standalone_systems
+== Wed 16 Dec 2026 11:46:35 GMT ultrafine-intel-4 poll 20: == 11:19:54 t=4 standalone_systems
+== Wed 16 Dec 2026 11:51:39 GMT ultrafine-intel-4 poll 21: == 11:50:42 t=4 filtered
+== Wed 16 Dec 2026 11:56:43 GMT ultrafine-intel-4 poll 22: == 11:55:22 t=4 mem0
+== Wed 16 Dec 2026 12:01:47 GMT ultrafine-intel-4 poll 23: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:06:51 GMT ultrafine-intel-4 poll 24: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:11:56 GMT ultrafine-intel-4 poll 25: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:17:00 GMT ultrafine-intel-4 poll 26: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:22:05 GMT ultrafine-intel-4 poll 27: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:27:09 GMT ultrafine-intel-4 poll 28: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:32:13 GMT ultrafine-intel-4 poll 29: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:37:17 GMT ultrafine-intel-4 poll 30: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:42:22 GMT ultrafine-intel-4 poll 31: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:47:26 GMT ultrafine-intel-4 poll 32: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:52:30 GMT ultrafine-intel-4 poll 33: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 12:57:34 GMT ultrafine-intel-4 poll 34: == 11:57:13 t=4 standalone_pareto
+== Wed 16 Dec 2026 13:02:39 GMT ultrafine-intel-4 poll 35: == 13:01:43 t=4 pdx_head_to_head
+== Wed 16 Dec 2026 13:07:44 GMT ultrafine-intel-4 poll 36: == 13:07:11 t=1 rig_sweep_1m
+== Wed 16 Dec 2026 13:12:49 GMT ultrafine-intel-4 poll 37: == 13:11:30 t=1 standalone_systems
+== Wed 16 Dec 2026 13:17:53 GMT ultrafine-intel-4 poll 38: == 13:11:30 t=1 standalone_systems
+== Wed 16 Dec 2026 13:22:57 GMT ultrafine-intel-4 poll 39: == 13:11:30 t=1 standalone_systems
+== Wed 16 Dec 2026 13:28:02 GMT ultrafine-intel-4 poll 40: == 13:11:30 t=1 standalone_systems
+== Wed 16 Dec 2026 13:33:06 GMT ultrafine-intel-4 poll 41: == 13:11:30 t=1 standalone_systems
+== Wed 16 Dec 2026 13:38:10 GMT ultrafine-intel-4 poll 42: == 13:11:30 t=1 standalone_systems
+== Wed 16 Dec 2026 13:43:15 GMT ultrafine-intel-4 poll 43: == 13:11:30 t=1 standalone_systems
+== Wed 16 Dec 2026 13:48:20 GMT ultrafine-intel-4 poll 44: == 13:11:30 t=1 standalone_systems
+== Wed 16 Dec 2026 13:53:23 GMT ultrafine-intel-4: copy
+copied
+== Wed 16 Dec 2026 13:53:26 GMT ultrafine-intel-4: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-intel-4].
+Listed 0 items.

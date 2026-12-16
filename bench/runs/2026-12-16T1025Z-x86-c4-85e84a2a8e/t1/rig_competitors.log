@@ -1,0 +1,29 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+== rig_competitors: N=100000 dim=768 queries=100 k=10 cores=1 conc=[1, 8]
+  rig-ultrafine (mmap, coal)     | none | C=1  | p50=  5.403 p99=  8.246 ms |     178 QPS | ExSet=1.000 | hb_max=2.39 ms
+  rig-ultrafine (mmap, coal)     | none | C=8  | p50= 19.983 p99= 21.581 ms |     390 QPS | ExSet=1.000 | hb_max=2.77 ms
+  rig-ultrafine (mmap, coal)     | 1%   | C=1  | p50=  0.435 p99=  0.500 ms |    2277 QPS | ExSet=0.990 | hb_max=1.30 ms
+  rig-ultrafine (mmap, coal)     | 1%   | C=8  | p50=  1.310 p99=  2.285 ms |    5686 QPS | ExSet=0.990 | hb_max=1.72 ms
+  rig-lancedb Flat               | none | C=1  | p50=472.506 p99=522.085 ms |       2 QPS | ExSet=1.000 | hb_max=136.62 ms
+  rig-lancedb Flat               | none | C=8  | p50=3977.371 p99=4868.408 ms |       2 QPS | ExSet=1.000 | hb_max=359.91 ms
+  rig-lancedb Flat               | 1%   | C=1  | p50=  8.397 p99=  9.636 ms |     118 QPS | ExSet=1.000 | hb_max=5.39 ms
+  rig-lancedb Flat               | 1%   | C=8  | p50= 75.990 p99= 95.642 ms |     106 QPS | ExSet=1.000 | hb_max=9.42 ms
+  rig-lancedb IVF_HNSW_SQ        | none | C=1  | p50=  4.575 p99= 36.896 ms |     144 QPS | ExSet=0.820 | hb_max=9.32 ms
+  rig-lancedb IVF_HNSW_SQ        | none | C=8  | p50= 21.047 p99= 24.345 ms |     375 QPS | ExSet=0.820 | hb_max=3.15 ms
+  rig-lancedb IVF_HNSW_SQ        | 1%   | C=1  | p50=  3.161 p99=  4.638 ms |     306 QPS | ExSet=0.900 | hb_max=2.42 ms
+  rig-lancedb IVF_HNSW_SQ        | 1%   | C=8  | p50= 21.207 p99= 25.866 ms |     375 QPS | ExSet=0.900 | hb_max=3.90 ms
+Failed to obtain server version. Unable to check client-server compatibility. Set check_compatibility=false to skip version check.
+  rig-qdrant HNSW+INT8 (3x)      | none | C=1  | p50=  0.757 p99=  0.975 ms |    1323 QPS | ExSet=0.990 | hb_max=1.48 ms
+  rig-qdrant HNSW+INT8 (3x)      | none | C=8  | p50=  5.619 p99=  9.290 ms |    1425 QPS | ExSet=0.990 | hb_max=2.69 ms
+  rig-qdrant HNSW+INT8 (3x)      | 1%   | C=1  | p50=  0.262 p99=  0.317 ms |    3766 QPS | ExSet=1.000 | hb_max=1.20 ms
+  rig-qdrant HNSW+INT8 (3x)      | 1%   | C=8  | p50=  1.556 p99=  3.758 ms |    4400 QPS | ExSet=1.000 | hb_max=1.89 ms
+  rig-qdrant exact (FP32)        | none | C=1  | p50= 26.065 p99= 27.855 ms |      38 QPS | ExSet=1.000 | hb_max=4.55 ms
+  rig-qdrant exact (FP32)        | none | C=8  | p50=208.979 p99=239.898 ms |      38 QPS | ExSet=1.000 | hb_max=4.41 ms
+  rig-qdrant exact (FP32)        | 1%   | C=1  | p50=  0.341 p99=  0.488 ms |    2839 QPS | ExSet=1.000 | hb_max=1.19 ms
+  rig-qdrant exact (FP32)        | 1%   | C=8  | p50=  2.345 p99=  5.324 ms |    3088 QPS | ExSet=1.000 | hb_max=2.17 ms
+  rig-core InMemory (BF)         | none | C=1  | p50=125.034 p99=129.433 ms |       8 QPS | ExSet=1.000 | hb_max=12471.59 ms
+  rig-core InMemory (BF)         | none | C=8  | p50=126.053 p99=129.532 ms |       8 QPS | ExSet=1.000 | hb_max=12582.69 ms
+  rig-core InMemory (BF)         | 1%   | C=1  | p50= 32.583 p99= 34.153 ms |      31 QPS | ExSet=1.000 | hb_max=3263.24 ms
+  rig-core InMemory (BF)         | 1%   | C=8  | p50= 31.873 p99= 34.368 ms |      31 QPS | ExSet=1.000 | hb_max=3196.25 ms
+[saved] bench/cache/cloud/stage4/t1/rig_competitors.json
+[cores] budget 1: peak 1.01 cores at t=74s (1-s windows, whole process tree) -> ok; max threads: bench_rig_competitors 73, main 1, qdrant 17

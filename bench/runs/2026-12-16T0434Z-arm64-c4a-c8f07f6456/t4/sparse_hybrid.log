@@ -1,0 +1,28 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/qdrant_client/qdrant_remote.py:295: UserWarning: Failed to obtain server version. Unable to check client-server compatibility. Set check_compatibility=False to skip version check.
+  show_warning(
+
+=== scifact: 5,183 docs x 384d + SPLADE (190 nnz/doc, 80 nnz/query), 300 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  0.27s | p50=  0.078 p99=  0.121 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  0.27s | p50=  0.375 p99=  0.450 ms | ExSet= 99.67% | nDCG@10=0.7193
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 4T   | bld=  0.27s | p50=  0.371 p99=  0.447 ms | ExSet= 99.67% | nDCG@10=0.7193
+  sparse | Qdrant 1.20 sparse (inverted index)        | srv  | bld=  0.78s | p50=  0.650 p99=  3.614 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | Qdrant 1.20 RRF (dense exact FP32)         | srv  | bld=  0.78s | p50=  1.110 p99=  1.229 ms | ExSet= 99.00% | nDCG@10=0.7240
+  hybrid | Qdrant 1.20 RRF (dense HNSW+INT8 3x)       | srv  | bld=  0.78s | p50=  1.087 p99=  1.216 ms | ExSet= 98.00% | nDCG@10=0.7192
+  sparse | Qdrant Edge sparse (inverted index)        | 4T   | bld=  0.64s | p50=  0.109 p99=  0.179 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | Qdrant Edge RRF (dense exact FP32)         | 4T   | bld=  0.64s | p50=  0.482 p99=  0.560 ms | ExSet= 98.00% | nDCG@10=0.7227
+  hybrid | Qdrant Edge RRF (dense HNSW+INT8 3x)       | 4T   | bld=  0.64s | p50=  0.379 p99=  0.454 ms | ExSet= 98.67% | nDCG@10=0.7206
+
+=== fiqa: 57,638 docs x 384d + SPLADE (160 nnz/doc, 58 nnz/query), 648 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  2.51s | p50=  0.582 p99=  0.825 ms | ExSet= 99.23% | nDCG@10=0.3478
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  2.51s | p50=  1.929 p99=  2.269 ms | ExSet= 97.84% | nDCG@10=0.4075
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 4T   | bld=  2.51s | p50=  1.242 p99=  1.530 ms | ExSet= 97.84% | nDCG@10=0.4075
+  sparse | Qdrant 1.20 sparse (inverted index)        | srv  | bld=  8.48s | p50=  0.890 p99=  1.645 ms | ExSet=100.00% | nDCG@10=0.3478
+  hybrid | Qdrant 1.20 RRF (dense exact FP32)         | srv  | bld=  8.48s | p50=  3.342 p99=  3.607 ms | ExSet= 97.69% | nDCG@10=0.4067
+  hybrid | Qdrant 1.20 RRF (dense HNSW+INT8 3x)       | srv  | bld=  8.48s | p50=  1.611 p99=  1.795 ms | ExSet= 94.29% | nDCG@10=0.4039
+  sparse | Qdrant Edge sparse (inverted index)        | 4T   | bld=  6.32s | p50=  0.623 p99=  1.017 ms | ExSet=100.00% | nDCG@10=0.3478
+  hybrid | Qdrant Edge RRF (dense exact FP32)         | 4T   | bld=  6.32s | p50=  4.912 p99=  5.383 ms | ExSet= 97.53% | nDCG@10=0.4080
+  hybrid | Qdrant Edge RRF (dense HNSW+INT8 3x)       | 4T   | bld=  6.32s | p50=  0.985 p99=  1.390 ms | ExSet= 86.27% | nDCG@10=0.4011
+
+[saved] /home/mika/ultrafine/bench/cache/v4_sparse_hybrid.json
+[cores] budget 4: peak 4.00 cores at t=25s (1-s windows, whole process tree) -> ok; max threads: main 22, qdrant 33

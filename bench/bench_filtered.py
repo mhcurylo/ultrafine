@@ -318,13 +318,7 @@ def main() -> None:
                     ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
                     record(label, "srv", ms_q, preds_q, float(n_allowed) if col == q_col_fp else 0.0)
         finally:
-            q_client.close()
-            q_proc.terminate()
-            try:
-                q_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                q_proc.kill()
-                q_proc.wait()
+            comp.stop_qdrant(q_proc, q_client)
 
     out_path = cache_dir / "filtered_results.json"
     out_path.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "rows": rows}, indent=2), encoding="utf-8")

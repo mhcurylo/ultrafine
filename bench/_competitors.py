@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import atexit
 import os
-import shutil
 import platform
+import shutil
 import socket
 import subprocess
+import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 from _cores import max_cores, qdrant_env
@@ -73,21 +75,34 @@ def topk_f64(D, Q, k: int, rows=None, metric: str = "ip"):
     return best_i
 
 
-def exset_tie_safe(D, Q, preds, gt, allowed=None) -> float:
-    """Share of queries whose prediction is a valid top-k under f64 inner product: k distinct rows,
-    all in `allowed` (when given), each scoring at least the k-th score of `gt` (rows from
-    `topk_f64`). Any tie-break order at the k-th score passes; scores are compared exactly, no epsilon."""
+def exset_tie_safe(D, Q, preds, gt, allowed=None, metric: str = "ip") -> float:
+    """Share of queries whose prediction has k distinct allowed rows whose sorted exact-f64 score
+    multiset equals `gt`'s (`topk_f64`). Any tie-break at rank k passes; dropping a strict
+    winner (> k-th score) for extra tied rows fails. Zero epsilon."""
     import numpy as np
 
     ok = 0
     allow = None if allowed is None else set(np.asarray(allowed).tolist())
+    n_docs = len(D)
     for q, p, g in zip(Q, preds, gt, strict=True):
-        p = [int(x) for x in p]
-        if len(set(p)) != len(g) or min(p, default=-1) < 0 or (allow is not None and not allow.issuperset(p)):
+        p = [int(x) for x in p[: len(g)]]
+        if (
+            len(set(p)) != len(g)
+            or min(p, default=-1) < 0
+            or max(p, default=-1) >= n_docs
+            or (allow is not None and not allow.issuperset(p))
+        ):
             continue
         q64 = np.asarray(q, dtype=np.float64)
-        sc = lambda ids: np.asarray(D[np.asarray(ids)], dtype=np.float64) @ q64  # noqa: E731
-        ok += bool(sc(p).min() >= sc(g).min())
+
+        def sc(ids):
+            sub = np.asarray(D[np.asarray(ids)], dtype=np.float64)
+            if metric == "l2":
+                diff = sub - q64
+                return np.einsum("ij,ij->i", diff, diff)
+            return sub @ q64
+
+        ok += bool(np.array_equal(np.sort(sc(p)), np.sort(sc(g))))
     return ok / len(gt)
 
 
@@ -116,20 +131,54 @@ def start_qdrant(storage_dir: Path, http_port: int, grpc_port: int, cores: int, 
     env["QDRANT__STORAGE__STORAGE_PATH"] = str(storage_dir)
     env["QDRANT__SERVICE__HTTP_PORT"] = str(http_port)
     env["QDRANT__SERVICE__GRPC_PORT"] = str(grpc_port)
-    proc = subprocess.Popen([str(QDRANT_BIN)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    log_f = tempfile.TemporaryFile(mode="w+b")
+    proc = subprocess.Popen([str(QDRANT_BIN)], env=env, stdout=log_f, stderr=subprocess.STDOUT)
+    setattr(proc, "_uf_log_file", log_f)
     atexit.register(lambda: proc.poll() is None and proc.kill())  # no orphan if the benchmark dies
+
+    def _tail_log() -> str:
+        log_f.flush()
+        log_f.seek(0)
+        lines = log_f.read().decode("utf-8", errors="replace").splitlines()
+        return "\n".join(lines[-30:])
+
+    ready_url = f"http://127.0.0.1:{http_port}/readyz"
+    deadline = time.perf_counter() + 180.0
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            tail = _tail_log()
+            log_f.close()
+            raise RuntimeError(f"Qdrant exited early (rc={rc}):\n{tail}")
+        try:
+            with urllib.request.urlopen(ready_url, timeout=2.0) as resp:
+                if resp.status == 200:
+                    break
+        except Exception:
+            pass
+        if time.perf_counter() > deadline:
+            tail = _tail_log()
+            stop_qdrant(proc)
+            raise RuntimeError(f"Qdrant failed to start within 180s:\n{tail}") from None
+        time.sleep(0.1)
+
     client = QdrantClient(
         host="127.0.0.1", port=http_port, grpc_port=grpc_port, prefer_grpc=prefer_grpc, timeout=180
     )
-    deadline = time.perf_counter() + 30.0
     while True:
+        rc = proc.poll()
+        if rc is not None:
+            tail = _tail_log()
+            stop_qdrant(proc, client)
+            raise RuntimeError(f"Qdrant exited early (rc={rc}):\n{tail}")
         try:
             client.get_collections()
             break
         except Exception:
             if time.perf_counter() > deadline:
-                proc.terminate()
-                raise RuntimeError("Qdrant failed to start within 30s") from None
+                tail = _tail_log()
+                stop_qdrant(proc, client)
+                raise RuntimeError(f"Qdrant gRPC failed to become ready within 180s:\n{tail}") from None
             time.sleep(0.1)
     for _ in range(5):
         client.get_collections()
@@ -146,11 +195,16 @@ def start_qdrant(storage_dir: Path, http_port: int, grpc_port: int, cores: int, 
 def stop_qdrant(proc, client=None) -> None:
     if client is not None:
         client.close()
-    proc.terminate()
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    log_f = getattr(proc, "_uf_log_file", None)
+    if log_f is not None:
+        log_f.close()
 
 
 def wait_qdrant_green(client, col_name: str) -> None:

@@ -1120,11 +1120,7 @@ def main() -> None:
                 filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client, pg_conn)
             finally:
                 comp.stop_postgres(pg_proc, pg_conn)
-                q_proc.terminate()
-                try:
-                    q_proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    q_proc.kill()
+                comp.stop_qdrant(q_proc, q_client)
         fc_path = CACHE_DIR / "v3_filter_cliff.json"
         fc_payload = {
             "hardware": comp.hardware(CORES_DESC),
@@ -1162,11 +1158,7 @@ def main() -> None:
             hist_rows = bench_certificate_histogram(tmp_dir)
             dim_mmr_res = bench_dims_and_mmr(D_ax, Q_ax)
         finally:
-            q_proc.terminate()
-            try:
-                q_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                q_proc.kill()
+            comp.stop_qdrant(q_proc, q_client)
 
     payload = {
         "hardware": comp.hardware(CORES_DESC),
