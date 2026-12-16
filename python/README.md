@@ -1,5 +1,10 @@
 # ultrafine-vec
 
+[![PyPI](https://img.shields.io/pypi/v/ultrafine-vec.svg)](https://pypi.org/project/ultrafine-vec/)
+[![Python >=3.11](https://img.shields.io/badge/python-%3E%3D3.11-3776AB?logo=python&logoColor=white)](https://github.com/mhcurylo/ultrafine/blob/main/python/pyproject.toml)
+[![CI](https://img.shields.io/github/actions/workflow/status/mhcurylo/ultrafine/ci.yml?branch=main&label=CI)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/mhcurylo/ultrafine)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
+
 An embedded vector database for exact, deterministic top-k search in Python, backed by a SIMD Rust core and zero-axiom Lean 4 interval-order proofs.
 
 Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF), so results drift with thread scheduling, insertion order, and CPU. `ultrafine-vec` stores block-32 INT8 codes in RAM alongside exact INT16 vectors memory-mapped on disk, computes deterministic integer interval bounds, and returns the exact same top-k relative to INT16 brute force — bit for bit on every supported machine.

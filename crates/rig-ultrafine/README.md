@@ -1,5 +1,11 @@
 # rig-ultrafine
 
+[![crates.io](https://img.shields.io/crates/v/rig-ultrafine.svg)](https://crates.io/crates/rig-ultrafine)
+[![docs.rs](https://img.shields.io/docsrs/rig-ultrafine)](https://docs.rs/rig-ultrafine)
+[![Rust >=1.89](https://img.shields.io/badge/rust-%3E%3D1.89-orange?logo=rust)](https://github.com/mhcurylo/ultrafine/blob/main/Cargo.toml)
+[![CI](https://img.shields.io/github/actions/workflow/status/mhcurylo/ultrafine/ci.yml?branch=main&label=CI)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/mhcurylo/ultrafine)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
+
 [Rig](https://github.com/0xPlaygrounds/rig) `VectorStoreIndex` and `InsertDocuments` adapter for [`ultrafine-vec`](https://github.com/mhcurylo/ultrafine).
 
 Implementing `VectorStoreIndex<Filter = Filter<serde_json::Value>>` unlocks Rig's blanket `Tool`, `DynamicSearchFilter`, and `RetrieveAdapter` integrations. Blocking store operations run in `tokio::task::spawn_blocking`, and concurrent `top_n` / `top_n_ids` queries with matching filters are coalesced into shared `search_batch_f64` scans of up to 8 queries.
