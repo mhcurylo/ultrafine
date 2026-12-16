@@ -1,4 +1,4 @@
-# `ultrafine-vec` — Python Library Guide (`v0.2.5`)
+# `ultrafine-vec` — Python Library Guide (`v0.2.6`)
 
 An embedded Python + SIMD Rust exact vector search library that stores block-32 `INT8` codes in RAM (`~3.5×` less memory than `FP32`), keeps exact `INT16` reference vectors memory-mapped on disk, and uses a zero-axiom Lean 4–verified interval-order guardrail to guarantee exact top-`k` recall relative to `INT16` brute force.
 

@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.6] - 2026-12-16
+
+Performance and throughput release across the core engine, Python bindings, and `rig-ultrafine`. All search results, tie-breaking, and verification certificates remain bit-identical to `0.2.5`, with backward-compatible on-disk formats and no breaking API changes.
+
+### Performance & Engine
+- **Faster batch SIMD scans:** Improved `AVX-512 VNNI` batch scanning (`x86_64`) and single-pass `i8mm` batch scanning (Linux `aarch64`) for multi-query workloads.
+- **Parallel bulk ingest and compaction:** Bulk `VerifiedStore` upserts (`>= 256` records) and `compact()` now run in parallel under the store's `ThreadBudget`.
+- **Steady latency under deletes and TTL:** Unfiltered searches with sparse tombstones or TTL expirations (`>= 50%` live) now stay on the fast contiguous scan path with a dead-slot mask instead of falling back to sparse candidate lists before compaction.
+- **Unique `doc_id` fast path:** `dedup_by_doc_id` searches skip over-fetching and post-deduplication when all live documents have unique `doc_id`s, with an optional hint cached in `manifest.json`.
+- **Lower memory & filter overhead:** Eliminated redundant `f32`/`f64` copies in Python bulk `upsert`, cut peak RAM during index load/save (with transparent huge pages on Linux), avoided duplicate payload CRC checks on compaction, and sped up compound `AND` filters, `search_batch_filters`, and filtered sparse/hybrid search.
+
+### Rig Adapter (`rig-ultrafine`)
+- **Higher concurrent filtered throughput:** Increased the per-filter query coalescer cap (`MAX_FILTERED_BATCH_SIZE`) to `64` while keeping the unfiltered cap (`MAX_BATCH_SIZE`) at `8` to protect tail latency under moderate concurrency.
+
 ## [0.2.5] - 2026-12-16
 
 Initial public release of `ultrafine-vec` (crates.io and PyPI) and `rig-ultrafine` (crates.io).

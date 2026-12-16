@@ -1,6 +1,6 @@
 [package]
 name = "ultrafine-rig-bench"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 publish = false
 
@@ -18,12 +18,12 @@ qdrant-client = { version = "1.20.0", default-features = false, features = ["ser
 rig-core = { version = "0.47.2", default-features = false, features = ["derive"] }
 rig-lancedb = "0.47.2"
 rig-qdrant = "0.47.2"
-rig-ultrafine = "0.2.5"
+rig-ultrafine = "0.2.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "process"] }
-ultrafine-vec = "0.2.5"
+ultrafine-vec = "0.2.6"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
