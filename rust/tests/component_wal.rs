@@ -1008,3 +1008,133 @@ fn component_wal_relock_survives_concurrent_spawns() {
     }
     assert_eq!(failures, 0);
 }
+
+#[test]
+fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
+    let tmp1 = TempDir::new().unwrap();
+    let dir1 = tmp1.path().join("bad_json");
+    let s1 =
+        VerifiedStore::open_or_create("s", &dir1, Some(4), Metric::Cosine, true, false).unwrap();
+    s1.upsert(vec![UpsertRecord {
+        id: Some("ok".into()),
+        doc_id: None,
+        vector: vec![1.0, 0.0, 0.0, 0.0],
+        payload: json!({}),
+        sparse: None,
+    }])
+    .unwrap();
+    s1.checkpoint().unwrap();
+    s1.close().unwrap();
+
+    let m1 = read_manifest(&dir1).unwrap();
+    let mut w1 = WalWriter::open_existing(
+        &dir1.join(&m1.wal_file),
+        m1.last_seq,
+        0,
+        FsyncPolicy::EveryOp,
+    )
+    .unwrap();
+    w1.append_batch(&[WalOp::Upsert {
+        id: "bad".into(),
+        doc_id: None,
+        vec: WalVector {
+            codes: vec![16384, 0, 0, 0],
+            norm_q20: 1 << 20,
+        },
+        payload_json: b"{not json".to_vec(),
+        sparse: None,
+    }])
+    .unwrap();
+    drop(w1);
+    assert!(matches!(
+        VerifiedStore::load(&dir1, false, false),
+        Err(StoreError::CorruptWal(msg)) if msg.contains("invalid WAL payload JSON")
+    ));
+
+    let tmp2 = TempDir::new().unwrap();
+    let dir2 = tmp2.path().join("wrong_dim");
+    let s2 =
+        VerifiedStore::open_or_create("s", &dir2, Some(4), Metric::Cosine, true, false).unwrap();
+    s2.upsert(vec![UpsertRecord {
+        id: Some("ok".into()),
+        doc_id: None,
+        vector: vec![1.0, 0.0, 0.0, 0.0],
+        payload: json!({}),
+        sparse: None,
+    }])
+    .unwrap();
+    s2.checkpoint().unwrap();
+    s2.close().unwrap();
+
+    let m2 = read_manifest(&dir2).unwrap();
+    let mut w2 = WalWriter::open_existing(
+        &dir2.join(&m2.wal_file),
+        m2.last_seq,
+        0,
+        FsyncPolicy::EveryOp,
+    )
+    .unwrap();
+    w2.append_batch(&[WalOp::Upsert {
+        id: "wrong_dim".into(),
+        doc_id: None,
+        vec: WalVector {
+            codes: vec![16384, 0, 0, 0, 0],
+            norm_q20: 1 << 20,
+        },
+        payload_json: b"{}".to_vec(),
+        sparse: None,
+    }])
+    .unwrap();
+    drop(w2);
+    assert!(matches!(
+        VerifiedStore::load(&dir2, false, false),
+        Err(StoreError::CorruptWal(msg)) if msg.contains("WAL upsert dim mismatch")
+    ));
+}
+
+#[test]
+fn component_fresh_auto_persist_store_checkpoints_on_metadata_and_first_upsert() {
+    let tmp1 = TempDir::new().unwrap();
+    let dir1 = tmp1.path().join("fresh_meta");
+    let s1 = VerifiedStore::new(
+        "m",
+        Some(4),
+        Metric::Cosine,
+        Some(dir1.clone()),
+        true,
+        false,
+    )
+    .unwrap();
+    s1.set_metadata(BTreeMap::from([("k".into(), "v".into())]))
+        .unwrap();
+    assert!(dir1.join("manifest.json").exists());
+    s1.close().unwrap();
+    let reloaded1 = VerifiedStore::load(&dir1, false, false).unwrap();
+    assert_eq!(reloaded1.metadata().get("k").map(String::as_str), Some("v"));
+    reloaded1.close().unwrap();
+
+    let tmp2 = TempDir::new().unwrap();
+    let dir2 = tmp2.path().join("fresh_upsert");
+    let s2 = VerifiedStore::new(
+        "m",
+        Some(4),
+        Metric::Cosine,
+        Some(dir2.clone()),
+        true,
+        false,
+    )
+    .unwrap();
+    s2.upsert(vec![UpsertRecord {
+        id: Some("a".into()),
+        doc_id: None,
+        vector: vec![1.0, 0.0, 0.0, 0.0],
+        payload: json!({}),
+        sparse: None,
+    }])
+    .unwrap();
+    assert!(dir2.join("manifest.json").exists());
+    s2.close().unwrap();
+    let reloaded2 = VerifiedStore::load(&dir2, false, false).unwrap();
+    assert_eq!(reloaded2.len(), 1);
+    reloaded2.close().unwrap();
+}

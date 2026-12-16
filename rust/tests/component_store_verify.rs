@@ -383,3 +383,27 @@ fn verify_dimensionless_empty_store() {
     assert!(rep.is_ok(), "{rep:#?}");
     assert!(rep.checks.iter().all(|c| !c.file.ends_with("index.ufv")));
 }
+
+#[test]
+fn verify_dir_reports_index_slot_count_mismatch() {
+    let tmp_a = build_store();
+    let tmp_b = TempDir::new().unwrap();
+    let store_b = open(tmp_b.path());
+    store_b.upsert(vec![rec("only", 0)]).unwrap();
+    store_b.checkpoint().unwrap();
+    store_b.close().unwrap();
+
+    let gen_a = gen_dir(tmp_a.path());
+    let gen_b = gen_dir(tmp_b.path());
+    fs::copy(gen_b.join("index.ufv"), gen_a.join("index.ufv")).unwrap();
+    fs::copy(gen_b.join("exact_i16.bin"), gen_a.join("exact_i16.bin")).unwrap();
+
+    let rep = VerifiedStore::verify_dir(tmp_a.path()).unwrap();
+    assert!(!rep.is_ok(), "{rep:#?}");
+    assert_eq!(status_of(&rep, "index.ufv"), CheckStatus::Corrupt);
+    assert!(
+        rep.checks
+            .iter()
+            .any(|c| c.file.ends_with("index.ufv") && c.detail.contains("store_state.bin has"))
+    );
+}

@@ -413,3 +413,45 @@ fn store_verify_covers(gen_path: &Path) -> bool {
         .iter()
         .any(|f| f.name == "sparse.bin")
 }
+
+#[test]
+fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
+    let tmp_a = TempDir::new().unwrap();
+    let store_a = open(tmp_a.path(), StoreConfig::default()).unwrap();
+    store_a
+        .upsert(vec![rec(
+            0,
+            Some(SparseVector::new(vec![1, 2], vec![2, 3]).unwrap()),
+            json!({}),
+        )])
+        .unwrap();
+    store_a.checkpoint().unwrap();
+    drop(store_a);
+
+    let tmp_b = TempDir::new().unwrap();
+    let store_b = open(tmp_b.path(), StoreConfig::default()).unwrap();
+    store_b
+        .upsert(vec![rec(
+            0,
+            Some(SparseVector::new(vec![1], vec![2]).unwrap()),
+            json!({}),
+        )])
+        .unwrap();
+    store_b.checkpoint().unwrap();
+    drop(store_b);
+
+    let m_a = ultrafine_vec::wal::read_manifest(tmp_a.path()).unwrap();
+    let m_b = ultrafine_vec::wal::read_manifest(tmp_b.path()).unwrap();
+    let gen_a = tmp_a
+        .path()
+        .join(ultrafine_vec::wal::gen_dir_name(m_a.gen_id));
+    let gen_b = tmp_b
+        .path()
+        .join(ultrafine_vec::wal::gen_dir_name(m_b.gen_id));
+    std::fs::copy(gen_b.join("sparse.bin"), gen_a.join("sparse.bin")).unwrap();
+
+    assert!(matches!(
+        open(tmp_a.path(), StoreConfig::default()),
+        Err(UltrafineError::CorruptIndex(msg)) if msg.contains("sparse_nnz")
+    ));
+}

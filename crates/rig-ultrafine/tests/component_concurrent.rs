@@ -363,3 +363,21 @@ async fn readers_and_writers_both_finish() {
         .expect("readers or writers starved");
     assert_eq!(s.store().len(), N + 4 * 10 * 50);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_filter_coalescers_are_evicted_past_cap() {
+    let s = UltrafineVectorStore::in_memory("c", Metric::Cosine, NonZeroUsize::new(4), model())
+        .unwrap();
+    s.insert_documents(docs(0..100, 5)).await.unwrap();
+    for g in 0..70i64 {
+        let req = VectorSearchRequest::builder()
+            .query("q0")
+            .samples(10)
+            .filter(Filter::eq("g", json!(g)))
+            .build();
+        let hits = s.top_n_ids(req).await.unwrap();
+        assert_eq!(hits.len(), 1, "filter g={g}");
+    }
+    // Past MAX_IDLE_FILTERS (64), g = 65 evicts the first 65 idle coalescers, leaving g = 65..70.
+    assert_eq!(s.filtered_batch_stats().queries, 5);
+}
