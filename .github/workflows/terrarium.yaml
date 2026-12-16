@@ -1,0 +1,124 @@
+name: Terrarium
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "terrarium/**"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-specimens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gate 1 — Only newly added specimens in terrarium/tests/
+        id: diff
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+
+          rust_files=()
+          py_files=()
+
+          while IFS=$'\t' read -r status path _rest; do
+            [ -z "${status:-}" ] && continue
+            if [ "$status" != "A" ]; then
+              echo "::error::Terrarium PRs may only ADD new files (got '$status' on '$path')."
+              exit 1
+            fi
+            if [[ "$path" =~ ^terrarium/tests/[a-z][a-z0-9_]*\.rs$ ]]; then
+              rust_files+=("$path")
+            elif [[ "$path" =~ ^terrarium/tests/test_[a-z][a-z0-9_]*\.py$ ]]; then
+              py_files+=("$path")
+            else
+              echo "::error::Disallowed file '$path'. Add terrarium/tests/<name>.rs or terrarium/tests/test_<name>.py only."
+              exit 1
+            fi
+          done < <(git diff --no-renames --name-status "$BASE...$HEAD")
+
+          if [ "${#rust_files[@]}" -eq 0 ] && [ "${#py_files[@]}" -eq 0 ]; then
+            echo "::error::No new specimen files found in terrarium/tests/."
+            exit 1
+          fi
+
+          echo "rust_files=${rust_files[*]:-}" >> "$GITHUB_OUTPUT"
+          echo "py_files=${py_files[*]:-}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify Rust specimens (compile, non-empty, fail red)
+        if: steps.diff.outputs.rust_files != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in ${{ steps.diff.outputs.rust_files }}; do
+            stem="$(basename "$file" .rs)"
+            echo "::group::Rust specimen: $stem"
+
+            cargo test --manifest-path terrarium/Cargo.toml --test "$stem" --no-run
+
+            count="$(cargo test --manifest-path terrarium/Cargo.toml --test "$stem" -- --list | grep -c ': test$' || true)"
+            if [ "$count" -lt 1 ]; then
+              echo "::error::Specimen $file defines 0 #[test] functions."
+              exit 1
+            fi
+
+            set +e
+            cargo test --manifest-path terrarium/Cargo.toml --test "$stem"
+            rc=$?
+            set -e
+
+            echo "::endgroup::"
+            if [ "$rc" -eq 0 ]; then
+              echo "::error::Specimen $file PASSED; a terrarium bug must fail."
+              exit 1
+            fi
+            echo "Verified failing Rust specimen: $file ($count test(s), exit $rc)"
+          done
+
+      - name: Set up Python test environment
+        if: steps.diff.outputs.py_files != ''
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.13"
+
+      - name: Build Python extension for specimens
+        if: steps.diff.outputs.py_files != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd rust && UV_PROJECT_ENVIRONMENT=../.venv-test uv sync --frozen --no-install-project --python 3.12 --group test)
+          VIRTUAL_ENV="$PWD/.venv-test" .venv-test/bin/maturin develop --uv --profile pytest --manifest-path rust/Cargo.toml
+
+      - name: Verify Python specimens (collect, non-empty, fail red)
+        if: steps.diff.outputs.py_files != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in ${{ steps.diff.outputs.py_files }}; do
+            echo "::group::Python specimen: $file"
+
+            .venv-test/bin/pytest --collect-only -q --import-mode=importlib "$file"
+
+            set +e
+            .venv-test/bin/pytest -q --import-mode=importlib "$file"
+            rc=$?
+            set -e
+
+            echo "::endgroup::"
+            if [ "$rc" -ne 1 ]; then
+              echo "::error::Specimen $file exited with $rc (expected 1 = test failure)."
+              exit 1
+            fi
+            echo "Verified failing Python specimen: $file (exit 1)"
+          done

@@ -30,3 +30,7 @@ coverage.xml
 **/__pycache__/
 **/.fastembed_cache/
 junit.xml
+
+# terrarium
+terrarium/Cargo.lock
+terrarium/target/

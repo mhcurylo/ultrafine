@@ -2,26 +2,33 @@
 
 # CODE CONTRIBUTIONS
 
-Hey - when it comes to code contributions to production code - no, but thanks, it is just me and my agent.
+Hey - when it comes to code contributions to production code - no, but thanks, it is just me and my agents.
 
-You are welcome to - PUT A BUG IN THE TERRARIUM, request FEATURES, COMMENT.
+You are very welcome to **put a bug in the terrarium**, request **features**, or **comment**.
 
 # BUGS - LIVE IN THE TERRARIUM
 
-You are welcome to put a bug in the terrarium.
 
-To do that - fork the repo - a failing test in terrarium - and make a pull request.
+You are welcome to put a bug in the terrarium (or just open an issue if you do not want to write a test).
 
-The CI checks out the new bug to confirm it is red.
+To add a bug to the terrarium:
+1. Fork the repo.
+2. Create a minimal failing test (new file in `terrarium/tests/` only—no edits to production code):
+   - Rust: `cargo xtask bug new my_bug_name.rs` → edits `terrarium/tests/my_bug_name.rs`
+   - Python: `cargo xtask bug new --py my_bug_name` → edits `terrarium/tests/test_my_bug_name.py`
+3. Verify locally that it compiles/collects and fails red:
+   - `cargo xtask bug test my_bug_name` (or `cargo xtask bug test test_my_bug_name.py`)
+4. Open a pull request against `main`.
 
-I review, merge and domesticate the bug.
+CI confirms the new specimen compiles and fails red. I review it, pull the test into a fix on `main` with credit, and domesticate the bug.
 
 # FEATURES
 
-You are welcome to request features (via issues or discussions). We would like to meet your demands.
+You are welcome to request features (via Issues or Discussions). We would like to meet your demands.
 
-If you find something you want TABLED in the decision log - with `**Revive if:** user asks` - a request from YOU WILL UNTABLE it!
+If you find something marked `TABLED` in [`DECISIONS.md`](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md) with `**Revive if:** user asks`, a request from you will untable it.
 
 # COMMENT
 
-Your are welcome to comment - the API, the code, the process, the runtime - discussions are enabled and encouraged.
+You are welcome to comment - the API, the code, the process, the runtime - discussions are enabled and encouraged.
+
