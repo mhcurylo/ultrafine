@@ -205,6 +205,7 @@ def run_dataset_suite(
     run_qdrant: bool = True,
     run_usearch_exact: bool = False,
     pg_conn=None,
+    only_ultrafine: bool = False,
 ) -> list[dict[str, Any]]:
     n_d, dim = D.shape
     n_q = Q.shape[0]
@@ -389,6 +390,9 @@ def run_dataset_suite(
         del store
         shutil.rmtree(store_dir, ignore_errors=True)
         gc.collect()
+
+    if only_ultrafine:
+        return rows
 
     # --- 2. FAISS IndexFlat (FP32 exact) ---
     faiss_metric = faiss.METRIC_INNER_PRODUCT if metric == "cosine" else faiss.METRIC_L2
@@ -664,6 +668,7 @@ def run_dataset_suite(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-1m", action="store_true", help="Skip 500k/1M corpora for fast debugging.")
+    parser.add_argument("--only-ultrafine", action="store_true")
     args = parser.parse_args()
 
     out_path = CACHE_DIR / "v2_standalone_pareto.json"
@@ -671,9 +676,13 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="uf_pareto_") as td:
         tmp_dir = Path(td)
-        q_proc, q_client, ping = start_qdrant(comp.qdrant_storage())
-        pg_proc, pg_conn = comp.start_postgres(comp.pg_storage("pareto"), CORES)
-        print(f"Qdrant 1.20.3 started (gRPC ping mean={ping['grpc_ping_mean_ms']:.3f} ms)")
+        if args.only_ultrafine:
+            q_proc, q_client, ping = None, None, None
+            pg_proc, pg_conn = None, None
+        else:
+            q_proc, q_client, ping = start_qdrant(comp.qdrant_storage())
+            pg_proc, pg_conn = comp.start_postgres(comp.pg_storage("pareto"), CORES)
+            print(f"Qdrant 1.20.3 started (gRPC ping mean={ping['grpc_ping_mean_ms']:.3f} ms)")
 
         try:
             # 1. BEIR scifact (5,183 x 384d, Cosine, 300q)
@@ -685,7 +694,7 @@ def main() -> None:
             all_rows.extend(
                 run_dataset_suite(
                     "scifact_384d", D_sci, Q_sci, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
-                    beir_info=beir_info, run_usearch_exact=True,
+                    beir_info=beir_info, run_usearch_exact=True, only_ultrafine=args.only_ultrafine,
                 )
             )
             del sci, D_sci, Q_sci
@@ -698,7 +707,7 @@ def main() -> None:
             all_rows.extend(
                 run_dataset_suite(
                     "arxiv_100k_768d", D_ax100, Q_ax100, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
-                    run_usearch_exact=False,
+                    run_usearch_exact=False, only_ultrafine=args.only_ultrafine,
                 )
             )
             del ax100, D_ax100, Q_ax100
@@ -711,7 +720,7 @@ def main() -> None:
             all_rows.extend(
                 run_dataset_suite(
                     "dbpedia_100k_1536d", D_db100, Q_db100, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
-                    run_usearch_exact=False,
+                    run_usearch_exact=False, only_ultrafine=args.only_ultrafine,
                 )
             )
             del db100, D_db100, Q_db100
@@ -726,7 +735,7 @@ def main() -> None:
                 all_rows.extend(
                     run_dataset_suite(
                         "sift_1m_128d_l2", D_sift, Q_sift, "l2", 10, tmp_dir, q_client, pg_conn=pg_conn,
-                        gt_fp_override=gt_sift, run_qdrant=True,
+                        gt_fp_override=gt_sift, run_qdrant=True, only_ultrafine=args.only_ultrafine,
                     )
                 )
                 del D_sift, Q_sift, gt_sift
@@ -739,7 +748,7 @@ def main() -> None:
                 all_rows.extend(
                     run_dataset_suite(
                         "arxiv_1m_768d", D_ax1m, Q_ax1m, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
-                        run_qdrant=True,
+                        run_qdrant=True, only_ultrafine=args.only_ultrafine,
                     )
                 )
                 del ax1m, D_ax1m, Q_ax1m
@@ -752,14 +761,16 @@ def main() -> None:
                 all_rows.extend(
                     run_dataset_suite(
                         "dbpedia_500k_1536d", D_db500, Q_db500, "cosine", 10, tmp_dir, q_client, pg_conn=pg_conn,
-                        run_qdrant=True,
+                        run_qdrant=True, only_ultrafine=args.only_ultrafine,
                     )
                 )
                 del db500, D_db500, Q_db500
                 gc.collect()
         finally:
-            comp.stop_postgres(pg_proc, pg_conn)
-            comp.stop_qdrant(q_proc, q_client)
+            if pg_proc is not None:
+                comp.stop_postgres(pg_proc, pg_conn)
+            if q_proc is not None:
+                comp.stop_qdrant(q_proc, q_client)
 
     payload = {
         "hardware": comp.hardware(CORES_DESC),

@@ -11,6 +11,7 @@ Tests multi-tenant / metadata-filtered selectivities S in {1%, 5%, 10%, 25%, 50%
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -94,6 +95,10 @@ def wait_green(client: QdrantClient, name: str) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--only-ultrafine", action="store_true")
+    args = parser.parse_args()
+
     bench_dir = Path(__file__).resolve().parent
     cache_dir = bench_dir / "cache"
     ax = np.load(cache_dir / "arxiv768_100k.npz", allow_pickle=False)
@@ -113,82 +118,86 @@ def main() -> None:
         uf_mmap = tmp_dir / "uf_exact.bin"
         uf = VerifiedIndex.from_numpy(D, mmap_path=str(uf_mmap))
 
-        # Build FAISS Flat & cached HNSW
-        f_flat = faiss.IndexFlatIP(dim)
-        f_flat.add(D)
+        if not args.only_ultrafine:
+            # Build FAISS Flat & cached HNSW
+            f_flat = faiss.IndexFlatIP(dim)
+            f_flat.add(D)
 
-        def build_hnsw():
-            faiss.omp_set_num_threads(CORES)
-            h = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
-            h.hnsw.efConstruction = 128
-            h.add(D)
-            return h
+            def build_hnsw():
+                faiss.omp_set_num_threads(CORES)
+                h = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
+                h.hnsw.efConstruction = 128
+                h.add(D)
+                return h
 
-        f_hnsw, _ = comp.faiss_cached("hnsw_ip_m32_efc128_arxiv768_100k", build_hnsw, build_threads=CORES)
+            f_hnsw, _ = comp.faiss_cached("hnsw_ip_m32_efc128_arxiv768_100k", build_hnsw, build_threads=CORES)
 
-        # Build or load cached LanceDB Flat & IVF_PQ with BTree scalar index on `bucket`
-        def build_lance(d: Path) -> None:
-            vec_arr = pa.FixedSizeListArray.from_arrays(pa.array(D.ravel(), type=pa.float32()), dim)
-            pa_tbl = pa.table({
-                "id": pa.array(np.arange(n_d, dtype=np.int64)),
-                "bucket": pa.array(buckets),
-                "vector": vec_arr,
-            })
-            db_b = lancedb.connect(str(d))
-            tf = db_b.create_table("docs_flat", data=pa_tbl, mode="overwrite")
-            tf.create_scalar_index("bucket", index_type="BTREE")
-            tp = db_b.create_table("docs_pq", data=pa_tbl, mode="overwrite")
-            tp.create_scalar_index("bucket", index_type="BTREE")
-            tp.create_index(metric="dot", index_type="IVF_PQ", num_partitions=256, num_sub_vectors=dim // 8, replace=True)
+            # Build or load cached LanceDB Flat & IVF_PQ with BTree scalar index on `bucket`
+            def build_lance(d: Path) -> None:
+                vec_arr = pa.FixedSizeListArray.from_arrays(pa.array(D.ravel(), type=pa.float32()), dim)
+                pa_tbl = pa.table({
+                    "id": pa.array(np.arange(n_d, dtype=np.int64)),
+                    "bucket": pa.array(buckets),
+                    "vector": vec_arr,
+                })
+                db_b = lancedb.connect(str(d))
+                tf = db_b.create_table("docs_flat", data=pa_tbl, mode="overwrite")
+                tf.create_scalar_index("bucket", index_type="BTREE")
+                tp = db_b.create_table("docs_pq", data=pa_tbl, mode="overwrite")
+                tp.create_scalar_index("bucket", index_type="BTREE")
+                tp.create_index(metric="dot", index_type="IVF_PQ", num_partitions=256, num_sub_vectors=dim // 8, replace=True)
 
-        lance_dir, _ = comp.dir_cached(
-            f"lance{lancedb.__version__}_filtered_100k",
-            build_lance,
-            build_threads=CORES,
-        )
-        db_lance = lancedb.connect(str(lance_dir))
-        tbl_flat = db_lance.open_table("docs_flat")
-        tbl_pq = db_lance.open_table("docs_pq")
+            lance_dir, _ = comp.dir_cached(
+                f"lance{lancedb.__version__}_filtered_100k",
+                build_lance,
+                build_threads=CORES,
+            )
+            db_lance = lancedb.connect(str(lance_dir))
+            tbl_flat = db_lance.open_table("docs_flat")
+            tbl_pq = db_lance.open_table("docs_pq")
 
-        # Start persistent Qdrant & populate collections with payload index on `bucket`
-        q_proc, q_client = start_qdrant(comp.qdrant_storage())
+            # Start persistent Qdrant & populate collections with payload index on `bucket`
+            q_proc, q_client = start_qdrant(comp.qdrant_storage())
+        else:
+            q_proc, q_client = None, None
         try:
-            q_col_fp = "filt_fp32"
-            q_col_sq = "filt_sq8"
+            if not args.only_ultrafine:
+                q_col_fp = "filt_fp32"
+                q_col_sq = "filt_sq8"
 
-            def upload_points(col_name: str) -> None:
-                batch = 2000
-                for s in range(0, n_d, batch):
-                    e = min(s + batch, n_d)
-                    pts = models.Batch(
-                        ids=list(range(s, e)),
-                        vectors=D[s:e].tolist(),
-                        payloads=[{"bucket": int(b)} for b in buckets[s:e]],
+                def upload_points(col_name: str) -> None:
+                    batch = 2000
+                    for s in range(0, n_d, batch):
+                        e = min(s + batch, n_d)
+                        pts = models.Batch(
+                            ids=list(range(s, e)),
+                            vectors=D[s:e].tolist(),
+                            payloads=[{"bucket": int(b)} for b in buckets[s:e]],
+                        )
+                        q_client.upsert(collection_name=col_name, points=pts, wait=True)
+                    q_client.create_payload_index(col_name, field_name="bucket", field_schema=models.PayloadSchemaType.INTEGER, wait=True)
+
+                def build_fp():
+                    q_client.create_collection(
+                        collection_name=q_col_fp,
+                        vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT, on_disk=False),
+                        hnsw_config=models.HnswConfigDiff(m=0),
                     )
-                    q_client.upsert(collection_name=col_name, points=pts, wait=True)
-                q_client.create_payload_index(col_name, field_name="bucket", field_schema=models.PayloadSchemaType.INTEGER, wait=True)
+                    upload_points(q_col_fp)
 
-            def build_fp():
-                q_client.create_collection(
-                    collection_name=q_col_fp,
-                    vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT, on_disk=False),
-                    hnsw_config=models.HnswConfigDiff(m=0),
-                )
-                upload_points(q_col_fp)
+                def build_sq():
+                    q_client.create_collection(
+                        collection_name=q_col_sq,
+                        vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT, on_disk=False),
+                        hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
+                        quantization_config=models.ScalarQuantization(
+                            scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=True)
+                        ),
+                    )
+                    upload_points(q_col_sq)
 
-            def build_sq():
-                q_client.create_collection(
-                    collection_name=q_col_sq,
-                    vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT, on_disk=False),
-                    hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-                    quantization_config=models.ScalarQuantization(
-                        scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=True)
-                    ),
-                )
-                upload_points(q_col_sq)
-
-            comp.qdrant_cached(q_client, q_col_fp, n_d, build_fp, build_threads=CORES)
-            comp.qdrant_cached(q_client, q_col_sq, n_d, build_sq, build_threads=CORES)
+                comp.qdrant_cached(q_client, q_col_fp, n_d, build_fp, build_threads=CORES)
+                comp.qdrant_cached(q_client, q_col_sq, n_d, build_sq, build_threads=CORES)
 
             for sel_pct in selectivities:
                 allowed_ids = np.ascontiguousarray(np.flatnonzero(buckets < sel_pct), dtype=np.int64)
@@ -241,6 +250,9 @@ def main() -> None:
                             reads_uf.append(cert.exact_reads_performed)
                         ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
                         record(f"ultrafine_vec.search_filtered ({tag})", t_lbl, ms_q, preds_uf, float(np.mean(reads_uf)), verify_ref=True)
+
+                if args.only_ultrafine:
+                    continue
 
                 # 2. FAISS IndexFlatIP + IDSelectorBatch
                 sel_obj = faiss.IDSelectorBatch(allowed_ids)
@@ -318,7 +330,8 @@ def main() -> None:
                     ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
                     record(label, "srv", ms_q, preds_q, float(n_allowed) if col == q_col_fp else 0.0)
         finally:
-            comp.stop_qdrant(q_proc, q_client)
+            if q_proc is not None:
+                comp.stop_qdrant(q_proc, q_client)
 
     out_path = cache_dir / "filtered_results.json"
     out_path.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "rows": rows}, indent=2), encoding="utf-8")

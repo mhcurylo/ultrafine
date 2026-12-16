@@ -170,7 +170,9 @@ def filter_specs(selectivity_pct: float) -> dict[str, Any]:
     }
 
 
-def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: QdrantClient, pg_conn=None) -> list[dict[str, Any]]:
+def bench_filter_cliff(
+    D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: QdrantClient | None, pg_conn=None, only_ultrafine: bool = False
+) -> list[dict[str, Any]]:
     print("\n==================== §2.2 Filter Selectivity Cliff (100k x 768d, 100q, k=10) ====================")
     n_d, dim = D.shape
     n_q = Q.shape[0]
@@ -250,6 +252,8 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
     del st
     shutil.rmtree(uf_dir, ignore_errors=True)
     gc.collect()
+    if only_ultrafine:
+        return rows
 
     # 2. FAISS Flat + IDSelector & FAISS HNSW + IDSelector
     faiss.omp_set_num_threads(CORES)
@@ -636,7 +640,7 @@ def _cold_worker(engine: str, path: str, query_path: str, dim: int, metric: str,
     }
 
 
-def bench_cold_start(tmp_dir: Path, cold: bool = False) -> list[dict[str, Any]]:
+def bench_cold_start(tmp_dir: Path, cold: bool = False, only_ultrafine: bool = False) -> list[dict[str, Any]]:
     # Files were just written, so without `--cold` (sudo purge before each worker, macOS) this
     # measures a fresh-process open with a warm page cache, not a cold disk.
     cache = "cold: purged" if cold else "warm page cache"
@@ -691,14 +695,18 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False) -> list[dict[str, Any]]:
                     col.add(ids=[str(i) for i in range(s, e)], embeddings=D[s:e].tolist())
                 del col, cc
 
-        static_dir, _ = comp.dir_cached(
-            f"cold_{label}_l{lancedb.__version__}_c{chromadb.__version__}_f{faiss.__version__}",
-            build_static,
-            build_threads=CORES,
-        )
-        q_npy = static_dir / "queries.npy"
-        faiss_path = static_dir / "faiss.index"
-        lance_dir = static_dir / "lance"
+        if only_ultrafine:
+            q_npy = work / "queries.npy"
+            np.save(q_npy, Q)
+        else:
+            static_dir, _ = comp.dir_cached(
+                f"cold_{label}_l{lancedb.__version__}_c{chromadb.__version__}_f{faiss.__version__}",
+                build_static,
+                build_threads=CORES,
+            )
+            q_npy = static_dir / "queries.npy"
+            faiss_path = static_dir / "faiss.index"
+            lance_dir = static_dir / "lance"
 
         # Ultrafine artifacts built fresh in tmp_dir to measure the active build
         uf_store_dir = work / "uf_store"
@@ -718,13 +726,15 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False) -> list[dict[str, Any]]:
         engines = [
             ("ultrafine_store_mmap", uf_store_dir),
             *( [("ultrafine_index_mmap", uf_idx_dir)] if metric == "cosine" else [] ),
-            ("faiss_mmap", faiss_path),
-            ("faiss_ram", faiss_path),
-            ("lancedb", lance_dir),
         ]
-
-        if include_chroma:
-            engines.append(("chromadb", static_dir / "chroma"))
+        if not only_ultrafine:
+            engines.extend([
+                ("faiss_mmap", faiss_path),
+                ("faiss_ram", faiss_path),
+                ("lancedb", lance_dir),
+            ])
+            if include_chroma:
+                engines.append(("chromadb", static_dir / "chroma"))
 
         gc.collect()
         for eng_name, eng_path in engines:
@@ -766,7 +776,9 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False) -> list[dict[str, Any]]:
 # §2.4 Mutable Workload Lifecycle (Churn & compact())
 # ============================================================================
 
-def bench_churn_compact(D_50k: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: QdrantClient) -> dict[str, Any]:
+def bench_churn_compact(
+    D_50k: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: QdrantClient | None, only_ultrafine: bool = False
+) -> dict[str, Any]:
     print("\n==================== §2.4 Mutable Churn & compact() (50k x 384d, 10k mixed ops) ====================")
     n_d, dim = D_50k.shape
 
@@ -845,6 +857,13 @@ def bench_churn_compact(D_50k: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_clien
             "checkpoints": checkpoints,
             "compact_ms": compact_ms,
             "op_latencies": {k: latency_stats(v) for k, v in op_latencies.items()},
+        }
+
+    if only_ultrafine:
+        return {
+            "ultrafine": per_policy,
+            "competitor_deletes": [],
+            "durability": {},
         }
 
     # Competitor write/delete churn comparison on same 50k x 384d (100 delete/update ops)
@@ -1087,6 +1106,7 @@ def main() -> None:
         action="store_true",
         help="Run only §2.3 cold start and update cold_start_mmap in the JSON cache.",
     )
+    parser.add_argument("--only-ultrafine", action="store_true")
     args = parser.parse_args()
 
     if args.cold_worker is not None:
@@ -1099,7 +1119,7 @@ def main() -> None:
     out_path = CACHE_DIR / "v2_standalone_systems.json"
     if args.only_cold_start:
         with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
-            cold_rows = bench_cold_start(Path(td), cold=args.cold)
+            cold_rows = bench_cold_start(Path(td), cold=args.cold, only_ultrafine=args.only_ultrafine)
         with out_path.open() as f:
             existing = json.load(f)
         existing["cold_start_mmap"] = cold_rows
@@ -1114,13 +1134,16 @@ def main() -> None:
     if args.only_filter_cliff:
         with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
             tmp_dir = Path(td)
-            q_proc, q_client = start_qdrant(comp.qdrant_storage())
-            pg_proc, pg_conn = comp.start_postgres(comp.pg_storage("systems"), CORES)
-            try:
-                filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client, pg_conn)
-            finally:
-                comp.stop_postgres(pg_proc, pg_conn)
-                comp.stop_qdrant(q_proc, q_client)
+            if args.only_ultrafine:
+                filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, None, None, only_ultrafine=True)
+            else:
+                q_proc, q_client = start_qdrant(comp.qdrant_storage())
+                pg_proc, pg_conn = comp.start_postgres(comp.pg_storage("systems"), CORES)
+                try:
+                    filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client, pg_conn)
+                finally:
+                    comp.stop_postgres(pg_proc, pg_conn)
+                    comp.stop_qdrant(q_proc, q_client)
         fc_path = CACHE_DIR / "v3_filter_cliff.json"
         fc_payload = {
             "hardware": comp.hardware(CORES_DESC),
@@ -1148,17 +1171,24 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
         tmp_dir = Path(td)
-        q_proc, q_client = start_qdrant(comp.qdrant_storage())
-        pg_proc, pg_conn = comp.start_postgres(comp.pg_storage("systems"), CORES)
-        try:
-            filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client, pg_conn)
-            comp.stop_postgres(pg_proc, pg_conn)
-            cold_rows = bench_cold_start(tmp_dir, cold=args.cold)
-            churn_res = bench_churn_compact(D_50k_384, Q_sci, tmp_dir, q_client)
+        if args.only_ultrafine:
+            filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, None, None, only_ultrafine=True)
+            cold_rows = bench_cold_start(tmp_dir, cold=args.cold, only_ultrafine=True)
+            churn_res = bench_churn_compact(D_50k_384, Q_sci, tmp_dir, None, only_ultrafine=True)
             hist_rows = bench_certificate_histogram(tmp_dir)
             dim_mmr_res = bench_dims_and_mmr(D_ax, Q_ax)
-        finally:
-            comp.stop_qdrant(q_proc, q_client)
+        else:
+            q_proc, q_client = start_qdrant(comp.qdrant_storage())
+            pg_proc, pg_conn = comp.start_postgres(comp.pg_storage("systems"), CORES)
+            try:
+                filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client, pg_conn)
+                comp.stop_postgres(pg_proc, pg_conn)
+                cold_rows = bench_cold_start(tmp_dir, cold=args.cold)
+                churn_res = bench_churn_compact(D_50k_384, Q_sci, tmp_dir, q_client)
+                hist_rows = bench_certificate_histogram(tmp_dir)
+                dim_mmr_res = bench_dims_and_mmr(D_ax, Q_ax)
+            finally:
+                comp.stop_qdrant(q_proc, q_client)
 
     payload = {
         "hardware": comp.hardware(CORES_DESC),

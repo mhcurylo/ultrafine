@@ -100,7 +100,7 @@ def load_qrels(path: Path) -> dict[str, set[str]]:
     return q
 
 
-def run(ds: str, tmp: Path, q_client) -> list[dict]:
+def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict]:
     dense = np.load(CACHE / f"{ds}__BAAI__bge-small-en-v1.5.npz")
     sp = dict(np.load(CACHE / f"{ds}__splade.npz"))
     assert (dense["doc_ids"] == sp["doc_ids"]).all() and (dense["query_ids"] == sp["query_ids"]).all()
@@ -167,6 +167,8 @@ def run(ds: str, tmp: Path, q_client) -> list[dict]:
         record("hybrid", "ultrafine dense + sparse + rrf_fuse", f"{CORES}T", uf_build, lambda qi: uf_hybrid(qi, True), gt_hybrid)
     st.close()
     del st
+    if only_ultrafine:
+        return rows
 
     # --- Qdrant server: named dense (HNSW+INT8 like every other suite) + sparse vectors ---
     col = f"sh_{ds}"
@@ -275,16 +277,21 @@ def run(ds: str, tmp: Path, q_client) -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", nargs="+", default=["scifact", "fiqa"])
+    ap.add_argument("--only-ultrafine", action="store_true")
     a = ap.parse_args()
     rows: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="uf_sparse_", dir=CACHE) as td:
         tmp = Path(td)
-        proc, client, _ = comp.start_qdrant(comp.qdrant_storage(), QDRANT_HTTP, QDRANT_GRPC, CORES)
-        try:
+        if a.only_ultrafine:
             for ds in a.datasets:
-                rows += run(ds, tmp, client)
-        finally:
-            comp.stop_qdrant(proc, client)
+                rows += run(ds, tmp, None, only_ultrafine=True)
+        else:
+            proc, client, _ = comp.start_qdrant(comp.qdrant_storage(), QDRANT_HTTP, QDRANT_GRPC, CORES)
+            try:
+                for ds in a.datasets:
+                    rows += run(ds, tmp, client)
+            finally:
+                comp.stop_qdrant(proc, client)
     out = CACHE / "v4_sparse_hybrid.json"
     out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "rrf_k": RRF_K, "prefetch": H, "rows": rows}, indent=2))
     print(f"\n[saved] {out}")

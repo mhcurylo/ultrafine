@@ -5,12 +5,23 @@
 # JSONs it touched and its log are moved to bench/cache/cloud/stage4/t<T>/. Every step runs even
 # if one fails (each capped by STEP_TIMEOUT); bench/cache/cloud/stage4/DONE marks the end.
 #   env: MAX (default nproc), THREAD_LIST (space-separated thread counts, e.g. "4 1"),
-#        STEP_TIMEOUT (default 3h), SKIP_SETUP=1, ONLY=<space-separated step names>
+#        STEP_TIMEOUT (default 3h), SKIP_SETUP=1, ONLY=<space-separated step names>,
+#        ULTRA_ONLY=1 (skip Postgres/Qdrant setup + run Ultrafine-only on competitor scripts & rig_competitors Option A, keeping pdx_head_to_head full)
 set -u
 cd "$(dirname "$0")/../.."
 OUT=bench/cache/cloud/stage4
 mkdir -p "$OUT"
 exec > >(tee -a "$OUT/run.log") 2>&1
+if [[ -n "${ULTRA_ONLY:-}" ]]; then
+    export SKIP_POSTGRES=1 SKIP_QDRANT=1
+    UF_FLAG=(--only-ultrafine)
+    DUR_ARGS=(--systems ultrafine:every_op ultrafine:batched ultrafine:none)
+    RIG_ARGS=(--engines ultrafine --filters none,1% --tenant-mode fixed)
+else
+    UF_FLAG=()
+    DUR_ARGS=()
+    RIG_ARGS=()
+fi
 if [[ -z "${SKIP_SETUP:-}" ]]; then
     bench/cloud/setup.sh && bench/cloud/setup_stage4.sh || { echo "!! setup failed"; date -u > "$OUT/DONE"; exit 1; }
 fi
@@ -20,8 +31,9 @@ STEP_TIMEOUT=${STEP_TIMEOUT:-3h}
 PY=bench/.venv/bin/python
 { lscpu; numactl --hardware; uname -a; git rev-parse HEAD; } > "$OUT/machine.txt"
 { date -u +%F; git rev-parse HEAD; echo "dirty: $(git status --porcelain | wc -l)"
-  echo "UF_PYPI_VERSION=${UF_PYPI_VERSION:-local} UF_CRATES_VERSION=${UF_CRATES_VERSION:-local}"
-  bench/cache/bin/qdrant --version; bench/cache/pg/bin/postgres --version
+  echo "UF_PYPI_VERSION=${UF_PYPI_VERSION:-local} UF_CRATES_VERSION=${UF_CRATES_VERSION:-local} ULTRA_ONLY=${ULTRA_ONLY:-0}"
+  [[ -x bench/cache/bin/qdrant ]] && bench/cache/bin/qdrant --version || echo "qdrant: skipped"
+  [[ -x bench/cache/pg/bin/postgres ]] && bench/cache/pg/bin/postgres --version || echo "postgres: skipped"
   uv pip freeze --python "$PY" 2>/dev/null || "$PY" -m pip freeze; } > "$OUT/versions.txt" 2>&1
 if [[ -n "${THREAD_LIST:-}" ]]; then
     read -r -a THREADS <<< "$THREAD_LIST"
@@ -52,17 +64,18 @@ for t in "${THREADS[@]}"; do
         --cores "$t" --store bench/cache/cloud/arxiv768_100k --sweep 1,8 --out "$OUT/t$t/rig_sweep_100k.json"
     step "$t" rig_competitors $PY bench/run_pinned.py --cores "$t" -- bench/rig-bench/target/release/bench_rig_competitors \
         --cores "$t" --npz bench/cache/arxiv768_100k.npz --cache-dir bench/cache/idx/rig \
-        --qdrant-bin bench/cache/bin/qdrant --out "$OUT/t$t/rig_competitors.json"
-    step "$t" batch_competitors $PY bench/bench_batch_competitors.py --cores "$t" arxiv768_100k arxiv768_1m
+        --qdrant-bin bench/cache/bin/qdrant --out "$OUT/t$t/rig_competitors.json" \
+        ${RIG_ARGS[@]+"${RIG_ARGS[@]}"}
+    step "$t" batch_competitors $PY bench/bench_batch_competitors.py --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"} arxiv768_100k arxiv768_1m
     # 2-3. cross-engine (includes cold_start), filtered, sparse+hybrid, durability, Mem0
-    step "$t" standalone_systems $PY bench/bench_standalone_systems.py --cores "$t"
-    step "$t" filtered $PY bench/bench_filtered.py --cores "$t"
-    step "$t" sparse_hybrid $PY bench/bench_sparse_hybrid.py --cores "$t"
+    step "$t" standalone_systems $PY bench/bench_standalone_systems.py --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
+    step "$t" filtered $PY bench/bench_filtered.py --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
+    step "$t" sparse_hybrid $PY bench/bench_sparse_hybrid.py --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     if [[ $t == "${THREADS[0]}" ]]; then
-        step "$t" durability $PY bench/durability_probe.py --cores "$t"
-        step "$t" mem0 $PY bench/bench_integrations_mem0.py --cores "$t"
+        step "$t" durability $PY bench/durability_probe.py --cores "$t" ${DUR_ARGS[@]+"${DUR_ARGS[@]}"}
+        step "$t" mem0 $PY bench/bench_integrations_mem0.py --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     fi
-    step "$t" standalone_pareto $PY bench/bench_standalone_pareto.py --cores "$t"
+    step "$t" standalone_pareto $PY bench/bench_standalone_pareto.py --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     if (( t > 1 || MAX == 1 )); then
         step "$t" pdx_head_to_head $PY bench/bench_pdx_head_to_head.py --cores "$t" --include-large
     fi

@@ -5,7 +5,7 @@
 #   usage: bench/cloud/run_fleet.sh
 #   env: UF_VERSION (default 0.2.6), MACHINES (default "arm amd intel"), ZONE (default europe-west4-a),
 #        MAX_HOURS (default 14), DISK_IOPS (default 6000), DISK_THROUGHPUT (default 500),
-#        TAG (default v<UF_VERSION without dots>)
+#        TAG (default v<UF_VERSION without dots>), STAGE4_ENV (extra env prefix for run_stage4.sh)
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -18,7 +18,7 @@ DISK_THROUGHPUT=${DISK_THROUGHPUT:-500}
 TAG=${TAG:-v${UF_VERSION//./}}
 
 export ZONE MAX_HOURS DISK_IOPS DISK_THROUGHPUT
-CMD="UF_PYPI_VERSION=$UF_VERSION UF_CRATES_VERSION=$UF_VERSION bench/cloud/run_stage4.sh"
+CMD="${STAGE4_ENV:+$STAGE4_ENV }UF_PYPI_VERSION=$UF_VERSION UF_CRATES_VERSION=$UF_VERSION bench/cloud/run_stage4.sh"
 FAILED=""
 
 for m in $MACHINES; do

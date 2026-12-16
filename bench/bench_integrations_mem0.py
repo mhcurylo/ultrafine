@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import argparse
 import gc
 import json
 import os
@@ -84,7 +85,12 @@ def make_payloads(meta_docs: list[dict[str, Any]], n: int) -> list[dict[str, Any
 
 
 def bench_concurrent_churn(
-    D_10k: np.ndarray, Q: np.ndarray, payloads_10k: list[dict[str, Any]], tmp_dir: Path, q_client: QdrantClient
+    D_10k: np.ndarray,
+    Q: np.ndarray,
+    payloads_10k: list[dict[str, Any]],
+    tmp_dir: Path,
+    q_client: QdrantClient | None,
+    only_ultrafine: bool = False,
 ) -> list[dict[str, Any]]:
     print(f"\n==================== Mem0 Concurrent Agent Churn ({CORES} threads, 10k base memories) ====================")
     n_base = len(D_10k)
@@ -238,6 +244,9 @@ def bench_concurrent_churn(
         del uf
         shutil.rmtree(uf_dir, ignore_errors=True)
     ultrafine_vec.set_fsync_enabled(True)
+    if only_ultrafine:
+        gc.collect()
+        return rows
 
     # 2. Mem0 ChromaDB
     ch_dir = tmp_dir / "mem0_ch"
@@ -283,7 +292,12 @@ def bench_score_normalization(D_1k: np.ndarray, q: np.ndarray) -> dict[str, Any]
 
 
 def bench_temporal_and_batch(
-    D_all: np.ndarray, Q: np.ndarray, payloads_all: list[dict[str, Any]], tmp_dir: Path, q_client: QdrantClient
+    D_all: np.ndarray,
+    Q: np.ndarray,
+    payloads_all: list[dict[str, Any]],
+    tmp_dir: Path,
+    q_client: QdrantClient | None,
+    only_ultrafine: bool = False,
 ) -> dict[str, Any]:
     print("\n==================== Mem0 Temporal + Multi-Tenant Filtering (10k & 50k) & search_batch ====================")
     filter_rows: list[dict[str, Any]] = []
@@ -372,6 +386,9 @@ def bench_temporal_and_batch(
             })
             print(f"  [search_batch 100q @ 50k] {'UltrafineMem0VectorStore':26s}: seq={seq_ms:6.1f}ms vs batch={bat_ms:6.1f}ms ({bat_ms/100.0:.3f} ms/q, {seq_ms/bat_ms:.2f}x, ExSet={100*bat_ex:5.1f}%)")
         del uf
+        if only_ultrafine:
+            gc.collect()
+            continue
 
         # 2. Mem0 Qdrant (server, payload-indexed, numeric created_ts + $or)
         qd_col = f"mem0_filt_{n_docs}"
@@ -479,6 +496,10 @@ def bench_temporal_and_batch(
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--only-ultrafine", action="store_true")
+    args = parser.parse_args()
+
     meta = json.loads((CACHE_DIR / "arxiv_50k_meta.json").read_text())
     npz = np.load(CACHE_DIR / "arxiv_50k_docs.npz", allow_pickle=False)
     D_all = np.ascontiguousarray(npz["D_fp32"], dtype=np.float32)
@@ -487,19 +508,20 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="uf_mem0_") as td:
         tmp_dir = Path(td)
-        q_dir = tmp_dir / "qd_srv"
-        q_dir.mkdir(parents=True, exist_ok=True)
-        q_proc, q_client = start_qdrant(q_dir)
-        try:
-            churn_rows = bench_concurrent_churn(D_all[:10_000], Q_all, payloads_all[:10_000], tmp_dir, q_client)
+        if args.only_ultrafine:
+            churn_rows = bench_concurrent_churn(D_all[:10_000], Q_all, payloads_all[:10_000], tmp_dir, None, only_ultrafine=True)
             norm_res = bench_score_normalization(D_all[:1_000], Q_all[0])
-            temporal_res = bench_temporal_and_batch(D_all, Q_all, payloads_all, tmp_dir, q_client)
-        finally:
-            q_proc.terminate()
+            temporal_res = bench_temporal_and_batch(D_all, Q_all, payloads_all, tmp_dir, None, only_ultrafine=True)
+        else:
+            q_dir = tmp_dir / "qd_srv"
+            q_dir.mkdir(parents=True, exist_ok=True)
+            q_proc, q_client = start_qdrant(q_dir)
             try:
-                q_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                q_proc.kill()
+                churn_rows = bench_concurrent_churn(D_all[:10_000], Q_all, payloads_all[:10_000], tmp_dir, q_client)
+                norm_res = bench_score_normalization(D_all[:1_000], Q_all[0])
+                temporal_res = bench_temporal_and_batch(D_all, Q_all, payloads_all, tmp_dir, q_client)
+            finally:
+                comp.stop_qdrant(q_proc, q_client)
 
     out_path = CACHE_DIR / "v2_integration_mem0.json"
     with out_path.open("w") as f:
