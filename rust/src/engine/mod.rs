@@ -275,6 +275,8 @@ fn advise_hugepages<T>(v: &Vec<T>) {
 const FINISH_PAR_MIN_DOCS: usize = 4096;
 /// Pass 1 runs inline below this many candidates.
 pub(crate) const SCAN_PAR_MIN_DOCS: usize = 8192;
+/// Minimum candidate count for `m`-split parallelism in batched scans.
+const BATCH_SPLIT_MIN_DOCS: usize = 512;
 
 /// Workers for a fan-out, or `None` to run inline: `threads` caps the current rayon pool, and
 /// `Some(1)` returns before rayon is touched (so it never creates the global pool).
@@ -305,13 +307,13 @@ fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
 }
 
 /// Pass-1 chunk size for batched scans: matches [`scan_chunk_size`] above `SCAN_PAR_MIN_DOCS`,
-/// and splits medium batches (`m >= 512`, `m * nq >= FINISH_PAR_MIN_DOCS`) evenly across `n`
-/// threads so each thread packs its slice once and scores all queries together.
+/// and splits medium batches (`m >= BATCH_SPLIT_MIN_DOCS`, `m * nq >= FINISH_PAR_MIN_DOCS`) evenly
+/// across `n` threads so each thread packs its slice once and scores all queries together.
 fn scan_chunk_size_batch(threads: Threads, m: usize, nq: usize) -> Option<usize> {
     if m >= SCAN_PAR_MIN_DOCS {
         return scan_chunk_size(threads, m);
     }
-    if m >= 512 && m * nq >= FINISH_PAR_MIN_DOCS {
+    if m >= BATCH_SPLIT_MIN_DOCS && m * nq >= FINISH_PAR_MIN_DOCS {
         let n = fan_out(threads)?;
         return Some(m.div_ceil(n).next_multiple_of(TILE_DOCS));
     }
@@ -1652,10 +1654,10 @@ impl VerifiedIndex {
                 })
                 .collect();
         }
-        // Below `SCAN_PAR_MIN_DOCS` the scan runs inline for small `m`, so large-`Q` batches fan
-        // out over query strips of at least `MAX_BATCH_Q` (preserving full-width batching per
-        // worker). Smaller `Q` batches on strided filters fall through to `scan_partitions_batch`
-        // to split across `m`, while small clustered filters keep zero-merge query fan-out.
+        // Below `SCAN_PAR_MIN_DOCS` the scan runs inline for small `m`. Clustered filters use
+        // zero-merge query fan-out; non-clustered filters fan out over `MAX_BATCH_Q`-aligned query
+        // strips only when `m < BATCH_SPLIT_MIN_DOCS` or the strips use more than half the `n`
+        // workers, otherwise falling through to `scan_chunk_size_batch` (`m`-split).
         if m < SCAN_PAR_MIN_DOCS && m * queries.len() >= FINISH_PAR_MIN_DOCS {
             if let Some(n) = fan_out(threads) {
                 let clustered_filter = allowed_ids.is_some_and(|ids| {
@@ -1668,7 +1670,11 @@ impl VerifiedIndex {
                 if !clustered_filter {
                     chunk = chunk.next_multiple_of(crate::simd::MAX_BATCH_Q);
                 }
-                if chunk < queries.len() {
+                let use_query_fanout = chunk < queries.len()
+                    && (clustered_filter
+                        || m < BATCH_SPLIT_MIN_DOCS
+                        || queries.len().div_ceil(chunk) * 2 > n);
+                if use_query_fanout {
                     let parts: Vec<Vec<SearchResult>> = queries
                         .par_chunks(chunk)
                         .zip(n_q.par_chunks(chunk))
@@ -1962,6 +1968,7 @@ impl VerifiedIndex {
                             if n_pack > 0 && tile_run_len(ids, p + n_pack, end) >= 4 {
                                 break;
                             }
+                            let id = ids[p + n_pack];
                             if p + n_pack + PF < end {
                                 prefetch_doc_in_tile(
                                     self.n_blocks,
@@ -1970,10 +1977,10 @@ impl VerifiedIndex {
                                     &self.tile_codes,
                                     &self.tile_zps,
                                     &self.tile_steps,
+                                    id / TILE_DOCS,
                                     ids[p + n_pack + PF],
                                 );
                             }
-                            let id = ids[p + n_pack];
                             pack_doc_into_scratch_tile(
                                 self.n_blocks,
                                 tile_code_stride,

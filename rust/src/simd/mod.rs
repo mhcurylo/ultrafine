@@ -509,7 +509,9 @@ fn prefetch_read_l1(ptr: *const u8) {
     let _ = ptr;
 }
 
-/// Prefetch the leading blocks and quantization metadata of `doc_id` ahead of a sparse gather.
+/// Prefetch the leading blocks and quantization metadata of `doc_id` ahead of a sparse gather
+/// when its tile is more than 2 tiles from `cur_tile` (both 64 B halves per 128 B subtile on
+/// non-Apple targets).
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub(crate) fn prefetch_doc_in_tile(
@@ -519,9 +521,13 @@ pub(crate) fn prefetch_doc_in_tile(
     tile_codes: &[i8],
     tile_zps: &[i16],
     tile_steps: &[u16],
+    cur_tile: usize,
     doc_id: usize,
 ) {
     let tile = doc_id / TILE_DOCS;
+    if tile.abs_diff(cur_tile) <= 2 {
+        return;
+    }
     debug_assert!(n_blocks > 0);
     debug_assert!((tile + 1) * tile_code_stride <= tile_codes.len());
     debug_assert!((tile + 1) * tile_meta_stride <= tile_zps.len().min(tile_steps.len()));
@@ -535,7 +541,10 @@ pub(crate) fn prefetch_doc_in_tile(
         prefetch_read_l1(tile_steps.as_ptr().add(meta) as *const u8);
         let cp = tile_codes.as_ptr().add(base);
         for b in 0..n_blocks.min(4) {
-            prefetch_read_l1(cp.add(b * TILE_BLOCK_BYTES) as *const u8);
+            let p = cp.add(b * TILE_BLOCK_BYTES) as *const u8;
+            prefetch_read_l1(p);
+            #[cfg(not(target_vendor = "apple"))]
+            prefetch_read_l1(p.add(64));
         }
     }
 }
@@ -1921,6 +1930,7 @@ unsafe fn score_filtered_tracked_neon_dotprod(
                         tile_codes,
                         tile_zps,
                         tile_steps,
+                        tile,
                         ids[pos + PF],
                     );
                 }
@@ -2597,6 +2607,7 @@ unsafe fn score_filtered_tracked_avx2(
                         tile_codes,
                         tile_zps,
                         tile_steps,
+                        tile,
                         ids[pos + PF],
                     );
                 }

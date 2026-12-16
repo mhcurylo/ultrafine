@@ -97,8 +97,8 @@ SCENARIOS = {{
         ("10%", {{"op": "eq", "key": "t", "value": 0}}, [1, 8, 256]),
     ],
     "arxiv768_100k": [
-        ("1%", {{"op": "eq", "key": "g", "value": 0}}, [1, 8, 256]),
-        ("1% clustered", {{"op": "eq", "key": "c", "value": 0}}, [1, 8, 256]),
+        ("1%", {{"op": "eq", "key": "g", "value": 0}}, [1, 8, 16, 24, 256]),
+        ("1% clustered", {{"op": "eq", "key": "c", "value": 0}}, [1, 8, 16, 24, 256]),
     ],
 }}
 
@@ -117,8 +117,9 @@ for name in {datasets!r}:
             for bq in batches:
                 if bq <= 2:
                     nq = 256 if not (name == "arxiv768_1m" and fname == "none") else 64
-                elif bq == 8:
-                    nq = 256 if (name == "arxiv768_1m" and fname == "none") else 512
+                elif bq <= 24:
+                    target = 256 if (name == "arxiv768_1m" and fname == "none") else 512
+                    nq = (target // bq) * bq
                 else:
                     nq = 1024
                 Qs = Q_1024[:nq]

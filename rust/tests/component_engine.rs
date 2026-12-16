@@ -834,14 +834,15 @@ fn search_batch_filtered_sparse_scratch_and_dense_streak_parity() {
             "medium_1000_strided",
             (0..n).step_by(29).take(1_000).collect(),
         ),
+        ("small_300_strided", (0..n).step_by(97).take(300).collect()),
         ("medium_600_clustered", (100..700).collect()),
     ];
     for m in [0usize, 1, 3, 4, 5, 15, 16, 17, 31, 32, 33] {
         cases.push(("ragged", (0..n).step_by(17).take(m).collect()));
     }
 
-    let queries = gen_unit_f32(20, dim, 73);
-    let q_counts = [1usize, 2, 7, 8, 9, 16, 20];
+    let queries = gen_unit_f32(24, dim, 73);
+    let q_counts = [1usize, 2, 7, 8, 9, 16, 20, 24];
     let budgets = [INLINE, NonZeroUsize::new(2), NonZeroUsize::new(4), None];
 
     for (label, allowed) in &cases {

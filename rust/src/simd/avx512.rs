@@ -464,6 +464,7 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                         tile_codes,
                         tile_zps,
                         tile_steps,
+                        tile,
                         ids[pos + PF],
                     );
                 }
