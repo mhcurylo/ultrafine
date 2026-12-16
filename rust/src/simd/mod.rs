@@ -2232,26 +2232,6 @@ unsafe fn accum_subtile4_avx2(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn reduce_pair_acc_avx2(
-    pair_acc: core::arch::x86_64::__m256i,
-    bias: i32,
-    qscale: i32,
-) -> core::arch::x86_64::__m128i {
-    use core::arch::x86_64::*;
-    let shuf = _mm256_shuffle_epi32(pair_acc, 0b10_11_00_01);
-    let summed = _mm256_add_epi32(pair_acc, shuf);
-    let lo = _mm_castsi128_ps(_mm256_castsi256_si128(summed));
-    let hi = _mm_castsi128_ps(_mm256_extracti128_si256::<1>(summed));
-    let dot_s = _mm_castps_si128(_mm_shuffle_ps(lo, hi, 0b10_00_10_00));
-    _mm_mullo_epi32(
-        _mm_add_epi32(dot_s, _mm_set1_epi32(bias)),
-        _mm_set1_epi32(qscale),
-    )
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[inline]
 unsafe fn subtile_dot_s_avx2(
     sub_ptr: *const i8,
     qq: &[i32],
@@ -2267,7 +2247,15 @@ unsafe fn subtile_dot_s_avx2(
             let q_16 = _mm256_cvtepi8_epi16(_mm_set1_epi32(q_quad));
             pair_acc = _mm256_add_epi32(pair_acc, _mm256_madd_epi16(c_16, q_16));
         }
-        reduce_pair_acc_avx2(pair_acc, bias, qscale)
+        let shuf = _mm256_shuffle_epi32(pair_acc, 0b10_11_00_01);
+        let summed = _mm256_add_epi32(pair_acc, shuf);
+        let lo = _mm_castsi128_ps(_mm256_castsi256_si128(summed));
+        let hi = _mm_castsi128_ps(_mm256_extracti128_si256::<1>(summed));
+        let dot_s = _mm_castps_si128(_mm_shuffle_ps(lo, hi, 0b10_00_10_00));
+        _mm_mullo_epi32(
+            _mm_add_epi32(dot_s, _mm_set1_epi32(bias)),
+            _mm_set1_epi32(qscale),
+        )
     }
 }
 
@@ -2299,37 +2287,16 @@ unsafe fn score_tile_sdot_avx2(
 
         for b in 0..n_blocks {
             let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
-            let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
-            let p1 = p0.add(SUBTILE_BLOCK_BYTES);
-            let p2 = p0.add(2 * SUBTILE_BLOCK_BYTES);
-            let p3 = p0.add(3 * SUBTILE_BLOCK_BYTES);
-
-            // Hoist query quad widening across the four 4-doc sub-stripes of the tile.
-            let mut pa0 = _mm256_setzero_si256();
-            let mut pa1 = _mm256_setzero_si256();
-            let mut pa2 = _mm256_setzero_si256();
-            let mut pa3 = _mm256_setzero_si256();
-            for (g, &q_quad) in qq.iter().enumerate().take(QUADS_PER_BLOCK) {
-                let q_16 = _mm256_cvtepi8_epi16(_mm_set1_epi32(q_quad));
-                let off = g * 16;
-                let c0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(p0.add(off) as *const __m128i));
-                let c1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(p1.add(off) as *const __m128i));
-                let c2 = _mm256_cvtepi8_epi16(_mm_loadu_si128(p2.add(off) as *const __m128i));
-                let c3 = _mm256_cvtepi8_epi16(_mm_loadu_si128(p3.add(off) as *const __m128i));
-                pa0 = _mm256_add_epi32(pa0, _mm256_madd_epi16(c0, q_16));
-                pa1 = _mm256_add_epi32(pa1, _mm256_madd_epi16(c1, q_16));
-                pa2 = _mm256_add_epi32(pa2, _mm256_madd_epi16(c2, q_16));
-                pa3 = _mm256_add_epi32(pa3, _mm256_madd_epi16(c3, q_16));
-            }
-
             let bias = bias_128[b];
             let qscale = q_scales[b];
-            let d0 = reduce_pair_acc_avx2(pa0, bias, qscale);
-            let d1 = reduce_pair_acc_avx2(pa1, bias, qscale);
-            let d2 = reduce_pair_acc_avx2(pa2, bias, qscale);
-            let d3 = reduce_pair_acc_avx2(pa3, bias, qscale);
-
             let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
+            let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
+
+            let d0 = subtile_dot_s_avx2(p0, qq, bias, qscale);
+            let d1 = subtile_dot_s_avx2(p0.add(SUBTILE_BLOCK_BYTES), qq, bias, qscale);
+            let d2 = subtile_dot_s_avx2(p0.add(2 * SUBTILE_BLOCK_BYTES), qq, bias, qscale);
+            let d3 = subtile_dot_s_avx2(p0.add(3 * SUBTILE_BLOCK_BYTES), qq, bias, qscale);
+
             let meta_off = b * TILE_DOCS;
             acc0 = accum_subtile4_avx2(
                 acc0,
@@ -3315,8 +3282,8 @@ unsafe fn store_subtile_batch(
     }
 }
 
-/// Pack query quad broadcasts for [`score_tiles_batch_avx2`] in `(b, g, q)` order:
-/// `tbl[(b * 8 + g) * nq + q]` sign-extends query `q`'s quad `g` of block `b` to `i16`.
+/// Pack query quad broadcasts for [`score_tiles_batch_avx2`]: `tbl[(q * n_blocks + b) * 8 + g]`
+/// sign-extends query `q`'s quad `g` of block `b` to `i16` across the 4 docs of a sub-stripe.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn pack_batch_avx2(
@@ -3325,77 +3292,18 @@ unsafe fn pack_batch_avx2(
 ) -> Vec<core::arch::x86_64::__m256i> {
     use core::arch::x86_64::*;
     let mut tbl = Vec::with_capacity(queries.len() * n_blocks * QUADS_PER_BLOCK);
-    for b in 0..n_blocks {
-        for g in 0..QUADS_PER_BLOCK {
-            let idx = b * QUADS_PER_BLOCK + g;
-            for q in queries {
-                tbl.push(_mm256_cvtepi8_epi16(_mm_set1_epi32(q.q_quads[idx])));
-            }
+    for q in queries {
+        for &quad in q.q_quads {
+            tbl.push(_mm256_cvtepi8_epi16(_mm_set1_epi32(quad)));
         }
     }
     tbl
 }
 
-/// One 4-doc sub-stripe x `G` queries (`G <= 4`, starting at `q0`) over `n_blocks` in ~10 YMMs
-/// (zero YMM register spills).
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-#[inline]
-unsafe fn subtile_batch_avx2<const G: usize>(
-    n_blocks: usize,
-    tc: *const i8,
-    tz: *const i16,
-    ts: *const u16,
-    sub: usize,
-    queries: &[BatchQuery<'_>],
-    nq: usize,
-    q0: usize,
-    tbl: &[core::arch::x86_64::__m256i],
-    out: &mut [[i64; SUBTILE_DOCS]],
-) {
-    use core::arch::x86_64::*;
-    unsafe {
-        let mut acc = [_mm256_setzero_si256(); G];
-        let tb_ptr = tbl.as_ptr();
-        for b in 0..n_blocks {
-            let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
-            let mut pair_acc = [_mm256_setzero_si256(); G];
-            for g in 0..QUADS_PER_BLOCK {
-                let cg = _mm256_cvtepi8_epi16(_mm_loadu_si128(p.add(g * 16) as *const __m128i));
-                let qt = tb_ptr.add((b * QUADS_PER_BLOCK + g) * nq + q0);
-                for (qi, pa) in pair_acc.iter_mut().enumerate().take(G) {
-                    *pa = _mm256_add_epi32(*pa, _mm256_madd_epi16(cg, *qt.add(qi)));
-                }
-            }
-            let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
-            let steps_64 = _mm256_cvtepu16_epi64(_mm_loadl_epi64(ts.add(meta) as *const __m128i));
-            let zps_64 = _mm256_cvtepi16_epi64(_mm_loadl_epi64(tz.add(meta) as *const __m128i));
-            for qi in 0..G {
-                let q = queries.get_unchecked(q0 + qi);
-                let d = reduce_pair_acc_avx2(
-                    pair_acc[qi],
-                    *q.bias_128.get_unchecked(b),
-                    *q.q_scales.get_unchecked(b),
-                );
-                let qsum_64 = _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64);
-                let prod_step = _mm256_mul_epi32(_mm256_cvtepi32_epi64(d), steps_64);
-                let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
-                acc[qi] = _mm256_add_epi64(acc[qi], _mm256_add_epi64(prod_step, prod_zp));
-            }
-        }
-        for (qi, &acc_q) in acc.iter().enumerate().take(G) {
-            _mm256_storeu_si256(
-                out.get_unchecked_mut(qi).as_mut_ptr() as *mut __m256i,
-                acc_q,
-            );
-        }
-    }
-}
-
-/// AVX2 batch, register-blocked in groups of up to 4 queries with `sub` outside `b` so all
-/// accumulators stay in YMM registers (no spills). Arithmetic matches `subtile_dot_s_avx2` +
-/// `accum_subtile4_avx2` (bit-identical).
+/// AVX2 batch, register-blocked across queries. Per (block, 4-doc sub-stripe) the 8 code quads
+/// are widened to `i16` once and the zero-point / step lanes to `i64` once; each query then costs
+/// 8 `vpmaddwd` against its precomputed broadcast table plus the shared epilogue. The arithmetic
+/// is `subtile_dot_s_avx2` + `accum_subtile4_avx2` exactly (bit-identical), only regrouped.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
@@ -3413,11 +3321,12 @@ unsafe fn score_tiles_batch_avx2(
     tbl: &[core::arch::x86_64::__m256i],
     outs: &mut [&mut [(i64, u64)]],
 ) {
+    use core::arch::x86_64::*;
     unsafe {
         let nq = queries.len();
-        debug_assert!((2..=MAX_BATCH_Q).contains(&nq));
         debug_assert_eq!(tbl.len(), nq * n_blocks * QUADS_PER_BLOCK);
-        let mut vals = [[0i64; SUBTILE_DOCS]; MAX_BATCH_Q];
+        let mut acc = [[_mm256_setzero_si256(); SUBTILE_DOCS]; MAX_BATCH_Q];
+        let mut vals = [0i64; SUBTILE_DOCS];
         for t in 0..n_tiles {
             let tile = start_tile + t;
             let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
@@ -3425,32 +3334,61 @@ unsafe fn score_tiles_batch_avx2(
             let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
             let out_off = t * TILE_DOCS;
             let take = (valid_docs - out_off).min(TILE_DOCS);
-            for sub in 0..take.div_ceil(SUBTILE_DOCS) {
-                let mut q0 = 0usize;
-                while q0 < nq {
-                    let g = (nq - q0).min(4);
-                    let out_g = &mut vals[q0..q0 + g];
-                    match g {
-                        1 => subtile_batch_avx2::<1>(
-                            n_blocks, tc, tz, ts, sub, queries, nq, q0, tbl, out_g,
-                        ),
-                        2 => subtile_batch_avx2::<2>(
-                            n_blocks, tc, tz, ts, sub, queries, nq, q0, tbl, out_g,
-                        ),
-                        3 => subtile_batch_avx2::<3>(
-                            n_blocks, tc, tz, ts, sub, queries, nq, q0, tbl, out_g,
-                        ),
-                        _ => subtile_batch_avx2::<4>(
-                            n_blocks, tc, tz, ts, sub, queries, nq, q0, tbl, out_g,
-                        ),
+            let n_sub = take.div_ceil(SUBTILE_DOCS);
+            for a in acc.iter_mut().take(nq) {
+                *a = [_mm256_setzero_si256(); SUBTILE_DOCS];
+            }
+            for b in 0..n_blocks {
+                for sub in 0..n_sub {
+                    let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
+                    let mut c = [_mm256_setzero_si256(); QUADS_PER_BLOCK];
+                    for (g, cg) in c.iter_mut().enumerate() {
+                        *cg =
+                            _mm256_cvtepi8_epi16(_mm_loadu_si128(p.add(g * 16) as *const __m128i));
                     }
-                    q0 += g;
+                    let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
+                    let steps_64 =
+                        _mm256_cvtepu16_epi64(_mm_loadl_epi64(ts.add(meta) as *const __m128i));
+                    let zps_64 =
+                        _mm256_cvtepi16_epi64(_mm_loadl_epi64(tz.add(meta) as *const __m128i));
+                    for (qi, q) in queries.iter().enumerate() {
+                        let qt = tbl.as_ptr().add((qi * n_blocks + b) * QUADS_PER_BLOCK);
+                        let mut p0 = _mm256_madd_epi16(c[0], *qt);
+                        let mut p1 = _mm256_madd_epi16(c[1], *qt.add(1));
+                        p0 = _mm256_add_epi32(p0, _mm256_madd_epi16(c[2], *qt.add(2)));
+                        p1 = _mm256_add_epi32(p1, _mm256_madd_epi16(c[3], *qt.add(3)));
+                        p0 = _mm256_add_epi32(p0, _mm256_madd_epi16(c[4], *qt.add(4)));
+                        p1 = _mm256_add_epi32(p1, _mm256_madd_epi16(c[5], *qt.add(5)));
+                        p0 = _mm256_add_epi32(p0, _mm256_madd_epi16(c[6], *qt.add(6)));
+                        p1 = _mm256_add_epi32(p1, _mm256_madd_epi16(c[7], *qt.add(7)));
+                        let pair_acc = _mm256_add_epi32(p0, p1);
+                        let shuf = _mm256_shuffle_epi32(pair_acc, 0b10_11_00_01);
+                        let summed = _mm256_add_epi32(pair_acc, shuf);
+                        let lo = _mm_castsi128_ps(_mm256_castsi256_si128(summed));
+                        let hi = _mm_castsi128_ps(_mm256_extracti128_si256::<1>(summed));
+                        let dot_s = _mm_castps_si128(_mm_shuffle_ps(lo, hi, 0b10_00_10_00));
+                        let d = _mm_mullo_epi32(
+                            _mm_add_epi32(dot_s, _mm_set1_epi32(*q.bias_128.get_unchecked(b))),
+                            _mm_set1_epi32(*q.q_scales.get_unchecked(b)),
+                        );
+                        let qsum_64 = _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64);
+                        let prod_step = _mm256_mul_epi32(_mm256_cvtepi32_epi64(d), steps_64);
+                        let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
+                        let a = acc.get_unchecked_mut(qi).get_unchecked_mut(sub);
+                        *a = _mm256_add_epi64(*a, _mm256_add_epi64(prod_step, prod_zp));
+                    }
                 }
+            }
+            for sub in 0..n_sub {
                 let lane0 = sub * SUBTILE_DOCS;
                 let lanes = (take - lane0).min(SUBTILE_DOCS);
                 for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
+                    _mm256_storeu_si256(
+                        vals.as_mut_ptr() as *mut __m256i,
+                        *acc.get_unchecked(qi).get_unchecked(sub),
+                    );
                     store_subtile_batch(
-                        &vals[qi],
+                        &vals,
                         lanes,
                         tile * TILE_DOCS + lane0,
                         out_off + lane0,
