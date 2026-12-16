@@ -6,7 +6,7 @@ use super::*;
 pub struct StoreManager {
     base_dir: Option<PathBuf>,
     collections: RwLock<HashMap<String, Arc<VerifiedStore>>>,
-    /// Shared by every collection (D-049): one pool for the manager, not one per collection.
+    /// Shared by every collection: one pool for the manager, not one per collection.
     threads: ThreadBudget,
 }
 
@@ -24,17 +24,17 @@ impl StoreManager {
         threads: ThreadBudget,
     ) -> Result<Self> {
         let mut collections = HashMap::new();
-        if let Some(ref dir) = base_dir {
-            if dir.exists() {
-                for entry in fs::read_dir(dir)? {
-                    let entry = entry?;
-                    let path = entry.path();
-                    if path.is_dir() && path.join("manifest.json").exists() {
-                        let store = VerifiedStore::load(&path, use_mmap, auto_persist)?
-                            .with_threads(threads.clone());
-                        let name = store.info().name;
-                        collections.insert(name, Arc::new(store));
-                    }
+        if let Some(ref dir) = base_dir
+            && dir.exists()
+        {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if path.is_dir() && path.join("manifest.json").exists() {
+                    let store = VerifiedStore::load(&path, use_mmap, auto_persist)?
+                        .with_threads(threads.clone());
+                    let name = store.info().name;
+                    collections.insert(name, Arc::new(store));
                 }
             }
         }

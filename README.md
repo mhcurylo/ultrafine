@@ -6,12 +6,9 @@
 
 An embedded vector database for exact, deterministic top-k search. Rust core, Python bindings.
 
-Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF). 
-Results drift with thread scheduling, insertion order, and CPU. 
+Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF). Results drift with thread scheduling, insertion order, and CPU.
 
-
-ultrafine uses integer interval arithmetic to return the exact same top-k - bit for bit, for the same store, on every machine.
-
+ultrafine uses integer interval arithmetic to return the exact same top-k — bit for bit, for the same store, on every machine.
 
 ## How it works
 
@@ -27,7 +24,7 @@ Search computes the error; it does not guess it:
 3. Reject any document whose interval lies entirely below the k-th best lower bound.
 4. Rescore the survivors on their INT16 codes to get the exact top-k.
 
-Across the benchmarks (5 thousand to 1 million documents, k=10), queries average 18–38 INT16 row reads (at most 70), skipping 99.07–99.98% of the corpus ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)). The result always matches INT16 brute force; the pruning rule is proved in Lean 4 with zero axioms.
+Across the benchmarks (5 thousand to 1 million documents, k=10), queries average 18–38 INT16 row reads (at most 70), skipping 99.07–99.98% of the corpus ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)). The result matches INT16 brute force; the pruning rule is proved in Lean 4 with zero axioms.
 
 ## Determinism
 
@@ -47,34 +44,62 @@ Across:
 - batched, unbatched, filtered, single- and multithreaded queries;
 - different CPU architectures and operating systems.
 
-Verified in CI on Linux (`x86_64`, `aarch64`) and macOS (`aarch64`) against a golden hash, and differentially tested against a Lean 4 oracle.
+Verified in CI on Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`) against a golden hash, and differentially tested against a Lean 4 oracle.
 
-**Boundary:** The embedding model and LLM live outside the deterministic boundaries.
+Boundary: The embedding model and LLM live outside the deterministic boundary.
+
+## Supported platforms
+
+- Linux: `x86_64`, `aarch64`
+- macOS: Apple Silicon (`arm64`), Intel (`x86_64`)
+- Python: `>= 3.11` (prebuilt `abi3` wheels)
+- Rust: `>= 1.89`
+- Windows is not supported.
 
 ## Features
 
 - `VerifiedStore` (collection with ids, payloads, and persistence) and `VerifiedIndex` (raw NumPy index).
 - Cosine, dot product, and L2; any dimension; MMR.
-- Pre-filtered top-k (`eq`, ranges, `in`, `and`/`or`/`not`) with keyword and integer payload indexes.
+- Pre-filtered top-k (`eq`, ranges, `in`, `and`/`or`/`not`) with keyword, integer, float, bool, and ISO datetime payload indexes.
 - Exact sparse search (SPLADE, BM25 weights), exact reciprocal-rank fusion (`rrf_fuse`), and exact weighted hybrid scoring (`search_hybrid`: `w_dense·cos + w_sparse·sparse`).
 - Write-ahead log with selectable fsync policy, crash recovery, checkpoints, snapshots, and hard-link backups.
-- Read-only opens, point-in-time reads (`open_readonly(dir, at_seq=N)`), offline `verify_dir`, and incremental `scrub`.
+- Read-only opens, point-in-time reads (`open_readonly(dir, at_seq=N)`), offline `verify_dir`, incremental `scrub`, and `ultrafine inspect DIR --verify`.
 - TTL via `expires_at_ms`; paged export and bit-exact import (`list_page`, `upsert_exact`).
-- Adapters for LangChain, LlamaIndex, Mem0, and Rig.
+- Adapters for LangChain, LlamaIndex, Mem0, and Rig (`rig-ultrafine`).
 
 ## Install
 
-Not published yet. Build from source (stable Rust, Python 3.10+):
+### Python
 
 ```sh
-pip install maturin
-cd rust && maturin develop --release
-# adapters (from rust/): pip install -e ".[langchain,llamaindex,mem0]"
+pip install ultrafine-vec
+# Optional framework adapters:
+pip install "ultrafine-vec[langchain,llamaindex,mem0]"
 ```
 
-Rust: `ultrafine-vec = { path = "<checkout>/rust" }`.
+Inspect or verify a store from the CLI:
+
+```sh
+ultrafine inspect ./db --verify
+```
+
+### Rust
+
+```sh
+cargo add ultrafine-vec
+# Optional Rig integration:
+cargo add rig-ultrafine
+```
+
+Building from source in a checkout requires stable Rust `>= 1.89` and Python `>= 3.11`:
+
+```sh
+cd python && maturin develop --release
+```
 
 ## Quickstart
+
+### Python
 
 ```python
 import json
@@ -105,8 +130,6 @@ Sparse/hybrid search and framework adapters: [`PYTHON_LIBRARY.md`](https://githu
 
 ### Rust
 
-Install with `cargo install ultrafine`
-
 ```rust
 use serde_json::json;
 use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
@@ -123,21 +146,26 @@ println!("ties_beyond_k = {}", res.cert.ties_beyond_k);
 
 Runnable as `cargo run --example readme_quickstart` in `rust/`.
 
+## Format stability (`0.x`)
+
+During `0.x`, on-disk store formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `store_state.bin`, `UFS1`) may change between minor releases. Any release that changes an on-disk format will provide an explicit migration path API (see [`DECISIONS.md` D-084](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). Today, `list_page` and `upsert_exact` provide logical export and import.
+
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
-- Exact scan: O(n) - search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 5–40× faster, trading away exactness and determinism.
-- Results exact relative to the INT16 reference vectors, not the original FP32 floats.
+- Exact scan: O(n) — search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 5–40× faster, trading away exactness and determinism.
+- Results are exact relative to the INT16 reference vectors, not the original FP32 floats.
 - Sparse search reads every posting of every query term, so cost grows linearly with the posting lists it touches.
 
 ## Repository
 
 | Path | Contents |
 | :--- | :--- |
-| `rust/` | Core crate `ultrafine-vec`, PyO3 bindings, Python package, and tests |
-| `crates/rig-ultrafine/` | Rig adapter |
+| `rust/` | Pure Rust core crate `ultrafine-vec`, benchmarks, examples, and tests |
+| `python/` | PyPI package `ultrafine-vec`, PyO3 bindings, framework adapters, and Python tests |
+| `crates/rig-ultrafine/` | Rig adapter crate `rig-ultrafine` |
 | `lean/` | Lean 4 zero-axiom proofs and the `ultrafine-guard` reference checker |
 | `bench/` | Benchmarks against other engines ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)) |
 | `xtask/` | `cargo xtask verify` (lint, proofs, tests; `--coverage`, `--full`) |
 
-Design decisions: [`DECISIONS.md`](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md). Contributing and agent rules: [`CONTRIBUTING.md`](https://github.com/mhcurylo/ultrafine/blob/main/CONTRIBUTING.md), [`AGENTS.md`](https://github.com/mhcurylo/ultrafine/blob/main/AGENTS.md).
+Design decisions: [`DECISIONS.md`](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md). Changelog: [`CHANGELOG.md`](https://github.com/mhcurylo/ultrafine/blob/main/CHANGELOG.md). Security: [`SECURITY.md`](https://github.com/mhcurylo/ultrafine/blob/main/SECURITY.md). Contributing and agent rules: [`CONTRIBUTING.md`](https://github.com/mhcurylo/ultrafine/blob/main/CONTRIBUTING.md), [`AGENTS.md`](https://github.com/mhcurylo/ultrafine/blob/main/AGENTS.md).

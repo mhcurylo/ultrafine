@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
 };
@@ -245,111 +245,153 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         "null_val": null
     });
 
-    assert!(FilterExpr::Eq {
-        key: "ts_utc".into(),
-        value: json!("2024-02-29T12:00:00.5+02:00")
-    }
-    .matches(&payload));
-    assert!(FilterExpr::Lt {
-        key: "ts_utc".into(),
-        value: json!("2024-02-29T09:30-0100")
-    }
-    .matches(&payload));
-    assert!(FilterExpr::Gt {
-        key: "date_only".into(),
-        value: json!("2024-02-29T23:59:59Z")
-    }
-    .matches(&payload));
-    assert!(FilterExpr::Eq {
-        key: "nested.owner".into(),
-        value: json!("alice")
-    }
-    .matches(&payload));
-    assert!(FilterExpr::IsEmpty {
-        key: "nested.obj".into()
-    }
-    .matches(&payload));
-    assert!(FilterExpr::Eq {
-        key: "flag".into(),
-        value: json!(true)
-    }
-    .matches(&payload));
-    assert!(FilterExpr::Gt {
-        key: "flag".into(),
-        value: json!(false)
-    }
-    .matches(&payload));
-    assert!(FilterExpr::IContains {
-        key: "arr".into(),
-        value: "hi".into()
-    }
-    .matches(&payload));
-    assert!(FilterExpr::In {
-        key: "arr".into(),
-        values: vec![json!(2.0)]
-    }
-    .matches(&payload));
-    assert!(!FilterExpr::In {
-        key: "arr".into(),
-        values: vec![json!(99)]
-    }
-    .matches(&payload));
-    assert!(FilterExpr::Nin {
-        key: "arr".into(),
-        values: vec![json!(99)]
-    }
-    .matches(&payload));
-    assert!(FilterExpr::Eq {
-        key: "null_val".into(),
-        value: Value::Null
-    }
-    .matches(&payload));
-    assert!(!FilterExpr::Gt {
-        key: "null_val".into(),
-        value: json!(0)
-    }
-    .matches(&payload));
-    assert!(!FilterExpr::Any {
-        key: "null_val".into(),
-        values: vec![json!(1)]
-    }
-    .matches(&payload));
-    assert!(FilterExpr::Any {
-        key: "nested.owner".into(),
-        values: vec![json!("alice"), json!("bob")]
-    }
-    .matches(&payload));
-    assert!(FilterExpr::All {
-        key: "nested.owner".into(),
-        values: vec![json!("alice")]
-    }
-    .matches(&payload));
-    assert!(!FilterExpr::Contains {
-        key: "null_val".into(),
-        value: json!("a")
-    }
-    .matches(&payload));
-    assert!(!FilterExpr::IContains {
-        key: "null_val".into(),
-        value: "a".into()
-    }
-    .matches(&payload));
+    assert!(
+        FilterExpr::Eq {
+            key: "ts_utc".into(),
+            value: json!("2024-02-29T12:00:00.5+02:00")
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::Lt {
+            key: "ts_utc".into(),
+            value: json!("2024-02-29T09:30-0100")
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::Gt {
+            key: "date_only".into(),
+            value: json!("2024-02-29T23:59:59Z")
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::Eq {
+            key: "nested.owner".into(),
+            value: json!("alice")
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::IsEmpty {
+            key: "nested.obj".into()
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::Eq {
+            key: "flag".into(),
+            value: json!(true)
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::Gt {
+            key: "flag".into(),
+            value: json!(false)
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::IContains {
+            key: "arr".into(),
+            value: "hi".into()
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::In {
+            key: "arr".into(),
+            values: vec![json!(2.0)]
+        }
+        .matches(&payload)
+    );
+    assert!(
+        !FilterExpr::In {
+            key: "arr".into(),
+            values: vec![json!(99)]
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::Nin {
+            key: "arr".into(),
+            values: vec![json!(99)]
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::Eq {
+            key: "null_val".into(),
+            value: Value::Null
+        }
+        .matches(&payload)
+    );
+    assert!(
+        !FilterExpr::Gt {
+            key: "null_val".into(),
+            value: json!(0)
+        }
+        .matches(&payload)
+    );
+    assert!(
+        !FilterExpr::Any {
+            key: "null_val".into(),
+            values: vec![json!(1)]
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::Any {
+            key: "nested.owner".into(),
+            values: vec![json!("alice"), json!("bob")]
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::All {
+            key: "nested.owner".into(),
+            values: vec![json!("alice")]
+        }
+        .matches(&payload)
+    );
+    assert!(
+        !FilterExpr::Contains {
+            key: "null_val".into(),
+            value: json!("a")
+        }
+        .matches(&payload)
+    );
+    assert!(
+        !FilterExpr::IContains {
+            key: "null_val".into(),
+            value: "a".into()
+        }
+        .matches(&payload)
+    );
     // Non-date fallback lexical comparison (Feb 30 is invalid date -> string comparison)
-    assert!(FilterExpr::Gt {
-        key: "not_date".into(),
-        value: json!("2024-02-29")
-    }
-    .matches(&payload));
-    assert!(FilterExpr::Eq {
-        key: "arr".into(),
-        value: json!([1, 2, "Hi"])
-    }
-    .matches(&payload));
-    assert!(!FilterExpr::Eq {
-        key: "nested.missing.deep".into(),
-        value: json!(1)
-    }
-    .matches(&payload));
+    assert!(
+        FilterExpr::Gt {
+            key: "not_date".into(),
+            value: json!("2024-02-29")
+        }
+        .matches(&payload)
+    );
+    assert!(
+        FilterExpr::Eq {
+            key: "arr".into(),
+            value: json!([1, 2, "Hi"])
+        }
+        .matches(&payload)
+    );
+    assert!(
+        !FilterExpr::Eq {
+            key: "nested.missing.deep".into(),
+            value: json!(1)
+        }
+        .matches(&payload)
+    );
     let edge_payload = json!({
         "big": u64::MAX,
         "bad_m": "2024-13-01",
@@ -361,46 +403,62 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         "tz_utc": "2024-02-29T08:00:00Z",
         "bad_tz_fmt": "2024-02-29T10:00:00+1"
     });
-    assert!(FilterExpr::Gt {
-        key: "big".into(),
-        value: json!(1)
-    }
-    .matches(&edge_payload));
-    assert!(FilterExpr::Eq {
-        key: "tz_2digit".into(),
-        value: json!("2024-02-29T08:00:00Z")
-    }
-    .matches(&edge_payload));
-    assert!(!FilterExpr::Eq {
-        key: "bad_m".into(),
-        value: json!("2024-12-31")
-    }
-    .matches(&edge_payload));
-    assert!(!FilterExpr::Eq {
-        key: "bad_sep".into(),
-        value: json!("2024-02-29T10:00:00Z")
-    }
-    .matches(&edge_payload));
-    assert!(!FilterExpr::Eq {
-        key: "bad_hms".into(),
-        value: json!("2024-02-29T10:01:39Z")
-    }
-    .matches(&edge_payload));
-    assert!(!FilterExpr::Eq {
-        key: "bad_frac".into(),
-        value: json!("2024-02-29T10:00:00Z")
-    }
-    .matches(&edge_payload));
-    assert!(!FilterExpr::Eq {
-        key: "bad_tz".into(),
-        value: json!("2024-02-29T10:00:00Z")
-    }
-    .matches(&edge_payload));
-    assert!(!FilterExpr::Eq {
-        key: "bad_tz_fmt".into(),
-        value: json!("2024-02-29T10:00:00Z")
-    }
-    .matches(&edge_payload));
+    assert!(
+        FilterExpr::Gt {
+            key: "big".into(),
+            value: json!(1)
+        }
+        .matches(&edge_payload)
+    );
+    assert!(
+        FilterExpr::Eq {
+            key: "tz_2digit".into(),
+            value: json!("2024-02-29T08:00:00Z")
+        }
+        .matches(&edge_payload)
+    );
+    assert!(
+        !FilterExpr::Eq {
+            key: "bad_m".into(),
+            value: json!("2024-12-31")
+        }
+        .matches(&edge_payload)
+    );
+    assert!(
+        !FilterExpr::Eq {
+            key: "bad_sep".into(),
+            value: json!("2024-02-29T10:00:00Z")
+        }
+        .matches(&edge_payload)
+    );
+    assert!(
+        !FilterExpr::Eq {
+            key: "bad_hms".into(),
+            value: json!("2024-02-29T10:01:39Z")
+        }
+        .matches(&edge_payload)
+    );
+    assert!(
+        !FilterExpr::Eq {
+            key: "bad_frac".into(),
+            value: json!("2024-02-29T10:00:00Z")
+        }
+        .matches(&edge_payload)
+    );
+    assert!(
+        !FilterExpr::Eq {
+            key: "bad_tz".into(),
+            value: json!("2024-02-29T10:00:00Z")
+        }
+        .matches(&edge_payload)
+    );
+    assert!(
+        !FilterExpr::Eq {
+            key: "bad_tz_fmt".into(),
+            value: json!("2024-02-29T10:00:00Z")
+        }
+        .matches(&edge_payload)
+    );
 
     let parsed = FilterExpr::from_json(r#"{"op":"eq","key":"k","value":1}"#).unwrap();
     assert_eq!(
@@ -422,24 +480,32 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         "bad_tz_min": "2023-02-28T10:00:00+02:99"
     });
     assert!(!FilterExpr::IsEmpty { key: "flag".into() }.matches(&extra));
-    assert!(!FilterExpr::In {
-        key: "missing".into(),
-        values: vec![json!(1)]
-    }
-    .matches(&extra));
-    assert!(FilterExpr::Eq {
-        key: "naive".into(),
-        value: json!("2024-04-15T12:30:00Z")
-    }
-    .matches(&extra));
-    assert!(!FilterExpr::Eq {
-        key: "bad_hms_len".into(),
-        value: json!("2023-02-28T01:02:00Z")
-    }
-    .matches(&extra));
-    assert!(!FilterExpr::Eq {
-        key: "bad_tz_min".into(),
-        value: json!("2023-02-28T08:00:00Z")
-    }
-    .matches(&extra));
+    assert!(
+        !FilterExpr::In {
+            key: "missing".into(),
+            values: vec![json!(1)]
+        }
+        .matches(&extra)
+    );
+    assert!(
+        FilterExpr::Eq {
+            key: "naive".into(),
+            value: json!("2024-04-15T12:30:00Z")
+        }
+        .matches(&extra)
+    );
+    assert!(
+        !FilterExpr::Eq {
+            key: "bad_hms_len".into(),
+            value: json!("2023-02-28T01:02:00Z")
+        }
+        .matches(&extra)
+    );
+    assert!(
+        !FilterExpr::Eq {
+            key: "bad_tz_min".into(),
+            value: json!("2023-02-28T08:00:00Z")
+        }
+        .matches(&extra)
+    );
 }

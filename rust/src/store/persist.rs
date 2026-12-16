@@ -140,7 +140,7 @@ pub(super) fn build_loaded_slot_maps(
         .tombstones
         .iter()
         .enumerate()
-        .filter(|(_, &dead)| !dead)
+        .filter(|&(_, &dead)| !dead)
     {
         live_count += 1;
         if has_indexed {

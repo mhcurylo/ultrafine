@@ -6,6 +6,9 @@ name: Linux I/O bench (roadmap 11, manual)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   io-bench:
     strategy:
@@ -43,11 +46,11 @@ jobs:
             done
             echo madvise | sudo tee $THP >/dev/null
             echo "WILLNEED on:  $($B $D 1000000 768 60 cold)"
-            sed -i 's/let _ = mmap.advise_range(memmap2::Advice::WillNeed, start, end - start);/let _ = (mmap, start, end);/' rust/src/engine.rs
-            if git diff --quiet rust/src/engine.rs; then echo 'WILLNEED patch did not apply'; exit 1; fi
+            sed -i 's/let _ = mmap.advise_range(memmap2::Advice::WillNeed, start, end - start);/let _ = (mmap, start, end);/' rust/src/engine/exact.rs
+            if git diff --quiet rust/src/engine/exact.rs; then echo 'WILLNEED patch did not apply'; exit 1; fi
             cargo build --release -q -p ultrafine-vec --example linux_io_bench
             echo "WILLNEED off: $($B $D 1000000 768 60 cold)"
-            git checkout rust/src/engine.rs
+            git checkout rust/src/engine/exact.rs
             cargo build --release -q -p ultrafine-vec --example linux_io_bench
             echo "WILLNEED on:  $($B $D 1000000 768 60 cold)"
             echo '```'

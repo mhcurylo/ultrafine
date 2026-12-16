@@ -1,4 +1,4 @@
-//! Self-clocked read coalescer (D-050): the read-side mirror of group commit.
+//! Self-clocked read coalescer: the read-side mirror of group commit.
 //!
 //! A caller that finds the store idle becomes the leader: it starts one blocking task that
 //! runs its query at once (no wait, no timer). Callers arriving while that scan runs queue up.
@@ -8,13 +8,13 @@
 //! traffic per query falls as load rises. No thread outlives the queue.
 
 use std::collections::VecDeque;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use tokio::sync::oneshot;
-use ultrafine_vec::store::{SearchOptions, StoreSearchHit, VerifiedStore};
 use ultrafine_vec::UltrafineError;
+use ultrafine_vec::store::{SearchOptions, StoreSearchHit, VerifiedStore};
 
 /// One query's outcome; `Arc` so a whole-batch failure can reach every caller.
 pub(crate) type Hits = Result<Vec<StoreSearchHit>, Arc<UltrafineError>>;
@@ -110,7 +110,7 @@ impl Coalescer {
         let _idle_on_unwind = IdleOnUnwind(self);
         loop {
             // No wait for stragglers: a wave starts as soon as the last one ends, with whatever
-            // is queued (a quarter-scan wait cost ~25% p99 at 80% load on x86, D-074).
+            // is queued (a quarter-scan wait increased p99 at 80% load on x86).
             let group = {
                 let mut q = self.lock();
                 q.pending.retain(|p| !p.tx.is_closed());

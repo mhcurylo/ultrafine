@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::wal::{read_manifest, FsyncPolicy, WalOp, WalVector, WalWriter};
+use ultrafine_vec::wal::{FsyncPolicy, WalOp, WalVector, WalWriter, read_manifest};
 use ultrafine_vec::{
     ExactRecord, ExactVector, FieldIndexType, FilterExpr, ListCursor, Metric, SearchOptions,
     StoreConfig, StoredRecord, UltrafineError, UpsertRecord, VerifiedStore,

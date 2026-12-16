@@ -29,7 +29,7 @@ WORKDIR /src
 COPY . /src
 RUN if [ "$SOURCE" = "local" ]; then \
         curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain ${RUST_VERSION} \
-        && RUSTFLAGS="${RUSTFLAGS}" maturin build --release --manifest-path rust/Cargo.toml --out /wheels \
+        && RUSTFLAGS="${RUSTFLAGS}" maturin build --release --manifest-path python/Cargo.toml --out /wheels \
         && uv pip install --system --no-cache /wheels/*.whl; \
     elif [ "$SOURCE" = "pypi" ]; then \
         uv pip install --system --no-cache "ultrafine-vec==${VERSION:?set VERSION for SOURCE=pypi}"; \

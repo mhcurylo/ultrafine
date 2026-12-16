@@ -127,7 +127,7 @@ impl StreamingTopK {
         self.running_cutoff
     }
 
-    /// Shares the pruning cutoff with the other fold pieces scanning the same query (D-075):
+    /// Shares the pruning cutoff with the other fold pieces scanning the same query:
     /// raises `shared` to this piece's cutoff, or this piece's cutoff to `shared`. Every piece's
     /// cutoff is `min(k-th lo, (k+1)-th hi)` of a subset of the docs, so it never exceeds the
     /// final cutoff, and a doc it prunes is outside the global top-k lo and top-(k+1) hi, as

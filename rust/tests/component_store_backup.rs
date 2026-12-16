@@ -179,17 +179,17 @@ fn live_backup_links_generation_and_copies_wal_tail() {
     // The live store keeps working, rotates generations, and the backup is unaffected.
     store.upsert(vec![rec("after", 1)]).unwrap();
     let manifest = read_manifest(&dest).unwrap();
-    let gen = format!("gen_{:06}", manifest.gen_id);
+    let gen_name = format!("gen_{:06}", manifest.gen_id);
     #[cfg(unix)]
     assert_eq!(
-        inode(&dest.join(&gen).join("exact_i16.bin")),
-        inode(&src.join(&gen).join("exact_i16.bin")),
+        inode(&dest.join(&gen_name).join("exact_i16.bin")),
+        inode(&src.join(&gen_name).join("exact_i16.bin")),
         "generation files are hard-linked"
     );
     store.checkpoint().unwrap();
     store.compact().unwrap();
     assert!(
-        !src.join(&gen).exists(),
+        !src.join(&gen_name).exists(),
         "old generation cleaned up at the source"
     );
 

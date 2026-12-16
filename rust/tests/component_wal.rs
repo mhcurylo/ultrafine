@@ -9,11 +9,11 @@ use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 
 use proptest::prelude::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::wal::{
-    read_manifest, replay_wal, replay_wal_with, wal_file_name, WalOp, WalVector, WalWriter,
-    WAL_HEADER_LEN,
+    WAL_HEADER_LEN, WalOp, WalVector, WalWriter, read_manifest, replay_wal, replay_wal_with,
+    wal_file_name,
 };
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, StoreError, UpsertRecord,
@@ -975,8 +975,8 @@ proptest! {
 #[test]
 fn component_wal_relock_survives_concurrent_spawns() {
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use ultrafine_vec::wal::DirLock;
 
     let tmp = TempDir::new().unwrap();

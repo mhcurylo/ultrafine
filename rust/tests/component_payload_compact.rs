@@ -8,9 +8,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use proptest::prelude::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::payload::{PayloadSpan, PayloadStore, PAYLOAD_HEADER_LEN};
+use ultrafine_vec::payload::{PAYLOAD_HEADER_LEN, PayloadSpan, PayloadStore};
 use ultrafine_vec::{
     FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreConfig, StoreError, UpsertRecord,
     VerifiedStore,
@@ -74,13 +74,15 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     assert!(state.payload_spans.iter().all(Option::is_some));
 
     // Mutate on top of DiskBacked (delta payload update, new upsert, overwrite, delete) then checkpoint gen 2
-    assert!(store
-        .update(
-            "doc_00",
-            None,
-            Some(json!({"idx": 0, "tenant": "acme", "text": "patched_00"}))
-        )
-        .unwrap());
+    assert!(
+        store
+            .update(
+                "doc_00",
+                None,
+                Some(json!({"idx": 0, "tenant": "acme", "text": "patched_00"}))
+            )
+            .unwrap()
+    );
     store
         .upsert(vec![UpsertRecord {
             id: Some("doc_20".into()),
@@ -153,10 +155,12 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
         reloaded.try_get("doc_20").unwrap().unwrap().payload["text"],
         "delta_new_20"
     );
-    assert!(reloaded.try_get("doc_04").unwrap().unwrap().payload["text"]
-        .as_str()
-        .unwrap()
-        .starts_with("chunk_04:"));
+    assert!(
+        reloaded.try_get("doc_04").unwrap().unwrap().payload["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("chunk_04:")
+    );
 }
 
 #[test]

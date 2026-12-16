@@ -124,8 +124,8 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                         m.format_version, m.gen_id, m.last_seq
                     ),
                 });
-                let gen = gen_dir_name(m.gen_id);
-                (dir.join(&gen), format!("{gen}/"), Some(m))
+                let gen_name = gen_dir_name(m.gen_id);
+                (dir.join(&gen_name), format!("{gen_name}/"), Some(m))
             }
             Err(e) => {
                 report

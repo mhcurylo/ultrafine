@@ -50,8 +50,10 @@ fn store_config_builders_set_fields() {
     assert_eq!(cfg.wal_max_ops, 7);
     assert_eq!(cfg.auto_compact_tombstone_ratio, Some(0.5));
     assert!(cfg.validate().is_ok());
-    assert!(StoreConfig::default()
-        .with_auto_compact(0.0)
-        .validate()
-        .is_err());
+    assert!(
+        StoreConfig::default()
+            .with_auto_compact(0.0)
+            .validate()
+            .is_err()
+    );
 }

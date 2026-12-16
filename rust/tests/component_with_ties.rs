@@ -10,15 +10,11 @@ use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, TiePolicy, UltrafineError, UpsertRecord, VerifiedStore,
 };
-use ultrafine_vec::{Threads, INLINE};
+use ultrafine_vec::{INLINE, Threads};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
-    if parallel {
-        None
-    } else {
-        INLINE
-    }
+    if parallel { None } else { INLINE }
 }
 
 const DIM: usize = 24;
@@ -254,9 +250,10 @@ fn policy_parse_table() {
     // Rejected by every entry point, before any work (and on an empty store too).
     let bad = o(3, true, Some(3));
     assert!(s.search(q, &bad).is_err());
-    assert!(s
-        .search_f64(&q.iter().map(|&x| f64::from(x)).collect::<Vec<_>>(), &bad)
-        .is_err());
+    assert!(
+        s.search_f64(&q.iter().map(|&x| f64::from(x)).collect::<Vec<_>>(), &bad)
+            .is_err()
+    );
     assert!(s.search_batch(std::slice::from_ref(q), &bad).is_err());
     let empty = VerifiedStore::new("e", None, Metric::Cosine, None, false, false).unwrap();
     assert!(empty.search(q, &bad).is_err());

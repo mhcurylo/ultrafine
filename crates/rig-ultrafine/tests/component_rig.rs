@@ -10,20 +10,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::stream;
+use rig_core::Embed;
 use rig_core::driver::{DynModel, Exchange, Local, Model, Opened, Opening, Step, Transport};
 use rig_core::effect::{Answered, EffectKind, RetrieveQuery, RetrievedDocuments};
 use rig_core::embeddings::{Embedding, EmbeddingResponse};
 use rig_core::error::ProviderError;
 use rig_core::operation::Embedding as EmbeddingOp;
 use rig_core::serve::adapters::RetrieveAdapter;
-use rig_core::serve::{serve_inline, ErasedHandler};
+use rig_core::serve::{ErasedHandler, serve_inline};
 use rig_core::tool::{Tool, ToolContext};
 use rig_core::vector_store::request::{Filter, SearchFilter, VectorSearchRequest};
 use rig_core::vector_store::{InsertDocuments, VectorStoreError, VectorStoreIndex};
-use rig_core::Embed;
-use rig_ultrafine::{rig_filter_to_expr, UltrafineVectorStore};
+use rig_ultrafine::{UltrafineVectorStore, rig_filter_to_expr};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::store::{Metric, VerifiedStore};
 
@@ -349,9 +349,11 @@ async fn component_blanket_tool_and_dynamic_retrieve_adapter() {
         panic!("expected RetrievedDocuments::Scored");
     };
     assert!(!results.is_empty());
-    assert!(results
-        .iter()
-        .all(|(_, _, doc)| doc.get("tenant") == Some(&json!("beta"))));
+    assert!(
+        results
+            .iter()
+            .all(|(_, _, doc)| doc.get("tenant") == Some(&json!("beta")))
+    );
 }
 
 #[tokio::test]

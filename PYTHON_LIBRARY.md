@@ -1,55 +1,39 @@
-# `ultrafine-vec` — Python Library Guide & Community Release Plan (`v0.2.0`)
+# `ultrafine-vec` — Python Library Guide (`v0.2.5`)
 
-> **One-sentence pitch:** A drop-in Python + SIMD Rust exact vector search library that stores **INT8-quantized embeddings in RAM (3.5× less memory)**, keeps exact `INT16` vectors memory-mapped on disk, and uses a **zero-axiom Lean 4–verified interval-order guardrail** to guarantee **100.0% exact Top-`k` recall relative to `INT16` reference** while reading only **~6–32 exact vectors per query across real 100k–1M corpora** — with native LangChain, LlamaIndex, Mem0, and Rig integrations.
+An embedded Python + SIMD Rust exact vector search library that stores block-32 `INT8` codes in RAM (`~3.5×` less memory than `FP32`), keeps exact `INT16` reference vectors memory-mapped on disk, and uses a zero-axiom Lean 4–verified interval-order guardrail to guarantee exact top-`k` recall relative to `INT16` brute force.
 
 ---
 
-## 1. What `ultrafine-vec` Actually Is
+## 1. How `ultrafine-vec` Works
 
-Most RAG systems face an awkward trade-off when indexing embeddings (`384`–`1536` dims):
-
-| Approach | RAM (1M × 384) | Build Time | Top-10 Exact Fidelity | Catch |
-| :--- | :---: | :---: | :---: | :--- |
-| **Exact FP32 (`FAISS IndexFlatIP`)** | 1,536 MB | 0.17 s | 100% | Eats full FP32 RAM & memory bandwidth (`12.1 ms/q`) |
-| **Raw `INT8` (`FAISS SQ8` / `USearch i8`)** | 384 MB | 0.3–0.4 s | 45%–85% exact sets | Silent rank flips on 15%–55% of queries |
-| **`INT8` + heuristic oversample (`top-50`)** | 384 MB + disk | 0.3–0.4 s | ~99.5%–100% | Blind hyperparameter (`3×`? `5×`? `10×`?), zero guarantee, wastes exact reads |
-| **Approximate HNSW (`FAISS HNSW`)** | ~1,800 MB | Minutes at 1M | 78%–98% exact sets | Heavy RAM, slow build, breaks under metadata filters |
-| **`ultrafine-vec` (`INT8+L2`, `mmap`)** | **436 MB** (+ 768 MB disk) | **0.17 s** | **100.0% exact** *(vs `INT16-ref`)* | **4.71 ms/q** (10T Apple M5, `bge-small` pert.), ~13 reads, **Lean-verified** |
-
-*(Note: on real `1M × 768d` arXiv, `ultrafine-vec` runs in `13.48 ms/q` with `31.7` exact reads and `99.5%` FP32 `ExactSet@10`, while HNSW engines like `Qdrant` / `hnswlib` / `USearch` hit `0.85–3.15 ms/q` with `82%–96.5%` `ExactSet@10`.)*
-
-### How it works under the hood
-1. **Reference fixed-point integer bridge (`S_REF = 32767`):** Converts `float32`/`float64` vectors of **any dimension `dim >= 1`** (transparently zero-padded to a multiple of `32`) to exact 15-bit `i16` integers written to a read-only `mmap` file on disk (`ExactStore::{Memory, Mmap, MmapPlusDelta}`).
-2. **Compressed RAM layout (`436 bytes/doc` at 384-dim = `3.52×` smaller than `FP32`):**
+1. **Reference fixed-point integer bridge (`S_REF = 32767`):** Widens `float32` / `float64` vectors of any dimension `dim >= 1` (zero-padded to a multiple of `32`) to exact 15-bit `i16` integers stored in `exact_i16.bin` (`mmap` or memory).
+2. **Compressed RAM layout:**
    - Asymmetric blockwise `INT8` (`32` dims/block): `u8` codes + `i16` zero-point + `u16` step per block.
-   - **One** `u32` whole-vector integer `L2` residual norm per document: `R_i = ceil(‖d_i - d̂_i‖₂)`.
+   - Whole-vector integer `L2` residual norm per document: `R_i = ceil(‖d_i - d̂_i‖₂)`.
 3. **Pure-integer SIMD scan + Cauchy–Schwarz interval bounds:**
-   - On Apple Silicon (`aarch64` NEON), widening `i16 × u8 → i32` MACs compute each document's midpoint score `val_i` without decoding `u8 → f32` (**~3× faster per core than `FAISS SQ8` on macOS ARM64**, where `FAISS SQ8` dequantizes `u8 -> f32`); on Linux `x86_64` (`ubuntu-latest` CI), the 4×-unrolled AVX-512BW/AVX2 kernels pass full SIMD parity + Lean differential tests and deliver **2.62×–2.75×** median `score_doc_blocks` (**1.94×–4.56×** `dot_i16_i16`) speedup over scalar in `divan` microbenchmarks.
-   - One integer multiply `err_i = Q_l2 · R_i` gives a guaranteed interval `[val_i - err_i, val_i + err_i]` containing the true exact inner product (proved via Lagrange's identity in [`lean` (`Guard/TopK.lean`)](lean/Ultrafine/Guard/TopK.lean)).
-4. **Verified Fishburn Interval-Order Top-`k` Trichotomy (`W_sure / B / L_sure`):**
-   - Computes two thresholds: `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound), validating `count(lo >= tau) >= k` and `count(hi > sigma) <= k`.
-   - **`W_sure` (`lo_i > sigma`):** Provably *inside* the true Top-`k` (**0 exact disk reads** needed when you only need the Top-`k` set for an LLM prompt!).
-   - **`L_sure` (`hi_i < tau`):** Provably *outside* the true Top-`k` (**pruned** — ~99.4%–99.998% of the corpus!).
-   - **`B` (boundary):** Only the ~13 straddling documents are read from the `mmap` file and re-scored in exact `i16` arithmetic.
-5. **Formal Verification Chain (Zero Axioms):**
-   - Every core mathematical and durability claim (`trackedDotL2_sound`, `asymBlockDot_eq`, `certifyTopK_winners_sound`, `certifyTopK_pruned_sound`, `checkpoint_sound`, `crash_prefix_sound`, `compact_replay_sound`) is proved in Lean 4 with **zero axioms** (no `propext`, no `Quot.sound`, no `Classical.choice`, no `Real`, no Mathlib — 109 audited symbols in [`AxiomCheck.lean`](lean/AxiomCheck.lean)).
-   - The Rust engine is differential-tested bit-for-bit against the compiled Lean verifier (`ultrafine-guard --mode topk` and `--mode wal-replay`) in [`differential_lean.rs`](rust/tests/differential_lean.rs).
+   - Computes midpoint integer dot products using `NEON` / `SDOT` / `i8mm` on `aarch64` and `AVX2` / `AVX-512 VNNI` on `x86_64`, plus a single integer multiply `err_i = Q_l2 · R_i + Q_res_l2 · d̂_l2` for `[val_i - err_i, val_i + err_i]`.
+4. **Verified Fishburn interval-order top-`k` trichotomy (`W_sure / B / L_sure`):**
+   - Computes `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound).
+   - Documents with `hi_i < tau` are pruned; boundary documents straddling the cutoff are rescored in exact `i16` arithmetic.
+5. **Formal verification chain (zero axioms):**
+   - Core interval arithmetic, metric reductions, sparse/RRF ordering, and WAL algebra are proved in Lean 4 with zero axioms (`AxiomCheck.lean`, `>= 199` clean symbols) and differential-tested against `ultrafine-guard`.
 
 ---
 
-## 2. Honest Boundaries (What `ultrafine-vec` Is *Not*)
+## 2. Supported Platforms & Honest Boundaries
 
-- **Single-node embedded library vs. distributed databases:** `main` (`v0.3.0`-dev) adds single-writer OS `.lock` mutual exclusion, `UFW1` WAL crash recovery with atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and opt-in `roaring::RoaringBitmap` + `BTreeMap` metadata indexes — while remaining a single-process embedded library with no distributed sharding, replication, or sparse/BM25 hybrid search.
-- **Apple Silicon M5 macro-benchmark caveat:** Macro-benchmarks against FAISS/Qdrant/USearch were run on Apple M5 (high unified-memory bandwidth, wide caches, native widening NEON), which strongly favors bandwidth-bound `INT8` linear scans, while `faiss-cpu` on ARM64 lacks x86 AVX2/AVX-512 kernels. Our `x86_64` AVX-512BW/AVX2 kernels are natively verified and microbenchmarked in `ubuntu-latest` CI (see [`bench/results.md`](bench/results.md) §12.3), while end-to-end corpus comparisons against FAISS/Qdrant/USearch have not yet been run on `x86_64` servers. Cold-start `mmap` timings kept macOS page cache warm. The `10T` numbers predate D-032; benchmarks now pin every system to `--cores N` real cores (see [`bench/results.md`](bench/results.md) §1.1).
-- **Not "100% RAG answer accuracy":** It guarantees **100% exact Top-`k` rank fidelity relative to exact `INT16` brute-force search** (`S_REF = 32767`). Against `FP32`, `ExactSet@10` is `99.0%–100.0%` on cosine corpora and `98.2%` (`99.82%` Recall@10) on `SIFT-1M` (`L2`).
-- **Approximate HNSW & filtered search at `100k–1M+`:** On unfiltered `100k × 768d`, HNSW (`Qdrant`, `FAISS HNSW`) is ~`2×` faster than our 10-core exact scan (`0.46–0.51 ms` vs `0.86 ms`), and at `1M × 768d` HNSW is **`4×–15×` faster** (`0.85–3.15 ms` vs `13.48 ms`). In the historical `v0.2.0` macro-benchmark (`100k × 768d`, `1%` filter, prior to opt-in payload indexes), `VerifiedStore` evaluated unindexed JSON predicates on the fly in `1.173 ms/q` — slower than Qdrant's indexed payload filter (`0.41–0.46 ms/q`). On `main`, opt-in `create_payload_index` (`roaring` + `BTreeMap`) accelerates `10k × 384d` `1%`-filtered `VerifiedStore.search` from `3.704 ms` to **`23.29 µs` median** (**159.0× speedup**) with zero `payloads.bin` disk reads, while avoiding HNSW's tight-filter recall collapse (`56.1%` on `FAISS HNSW efS=64`).
-- **`INT8`, not `INT4`:** Worst-case deterministic bounds hit the `√D` wall at 4-bit quantization (see [`bench/results.md`](bench/results.md)). We focus on `INT8-block32-asym`, where worst-case bounds prune 99.45%–99.999% of the corpus.
+- **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.89`. Windows is not supported.
+- **Format stability (`0.x`):** During `0.x`, on-disk formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `store_state.bin`, `UFS1`) may change between minor releases. Any release that changes an on-disk format will provide an explicit migration path API (see [`DECISIONS.md` D-084](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)); `list_page` and `upsert_exact` provide logical export and import today.
+- **Single-node embedded library:** Single-writer advisory `.lock` (`File::try_lock`), checksummed `UFW1` WAL crash recovery, atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and `roaring` + `BTreeMap` payload indexes. No distributed sharding or replication.
+- **Reference precision:** Guarantees 100% exact top-`k` rank fidelity relative to exact `INT16` brute-force search (`S_REF = 32767`). Exact-score ties break deterministically by `id` ascending.
+- **Linear scan scaling:** Unfiltered exact scan is `O(n)`. Above ~100k–1M vectors, approximate HNSW indexes are faster at the cost of exactness and determinism (see [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)).
 
 ---
 
-## 3. Quickstart Usage (Python `v0.3`-dev / `v0.2` API)
+## 3. Quickstart Usage
 
-### Mutable `VerifiedStore` (WAL + `UFP1` Disk Payloads + Opt-In Payload Indexes + `FilterExpr`)
+### Mutable `VerifiedStore` (WAL + `UFP1` Disk Payloads + Payload Indexes + `FilterExpr`)
+
 ```python
 import json
 import numpy as np
@@ -73,7 +57,7 @@ with VerifiedStore.open_or_create(
         doc_ids=["doc_a", "doc_a", "doc_b", "doc_c"],
     )
 
-    # Opt-in roaring/BTreeMap payload indexes + partial object patch
+    # Opt-in roaring/BTreeMap payload indexes (missing keys are also auto-indexed on filter use)
     store.create_payload_index("tenant", "keyword")
     store.create_payload_index("rank", "integer")
     assert store.patch_payload("d0", {"rank": 99}) is True
@@ -89,44 +73,64 @@ with VerifiedStore.open_or_create(
     store.snapshot("./db_backup")
 ```
 
-**Threads.** A store's `threads=` (on every constructor) is its budget: `None` (default) uses
-rayon's global pool, `1` runs every scan on the calling thread and never starts a thread
-(safe to `fork()`), `n > 1` starts one pool of `n` threads for that store, once. `threads=` on
-`search` / `search_batch` / `search_hybrid` / `search_mmr` caps one query's share (`1`:
-inline, e.g. one query per worker thread). Results are bit-identical for every combination.
-The GIL is released during every search.
+**Threads.** `threads=` on every constructor sets the store's budget: `None` (default) uses rayon's global pool, `1` runs every scan on the calling thread and spawns no threads (`fork`-safe), `n > 1` starts one pool of `n` threads once. `threads=` on `search` / `search_batch` / `search_hybrid` / `search_mmr` caps a single call's share (`1`: inline). Results are bit-identical across all thread settings, and the GIL is released during every search.
+
+### Sparse & Exact Hybrid Search (`search_sparse`, `search_hybrid`, `rrf_fuse`)
+
+```python
+from ultrafine_vec import VerifiedStore, rrf_fuse
+
+with VerifiedStore.open_or_create(
+    "hybrid",
+    "./hybrid_db",
+    dim=384,
+    metric="cosine",
+    sparse_scale=1000,
+) as store:
+    store.upsert(
+        vecs,
+        ids=["d0", "d1", "d2", "d3"],
+        sparse=[([1, 7], [1.2, 0.5]), ([7], [2.0]), None, ([1], [0.9])],
+    )
+    sparse_hits, stats = store.search_sparse([1, 7], [1.0, 1.0], k=2)
+    hybrid_hits, cert, postings = store.search_hybrid(
+        vecs[0], [1, 7], [1.0, 1.0], w_dense=1, w_sparse=1, k=2
+    )
+    fused = rrf_fuse([["d0", "d1"], ["d1", "d0"]], k=60)
+```
 
 ### Low-Level NumPy API (`VerifiedIndex`)
+
 ```python
 from ultrafine_vec import VerifiedIndex
 
-# embeddings: float32 array of shape (N, dim) for any dim >= 1
 index = VerifiedIndex.from_numpy(embeddings, mmap_path="/path/to/corpus_exact.bin")
-
-# Exact ranked Top-10 with exact INT16-ref scores (ties by id / slot asc)
-# threads=None uses rayon's global pool; threads=1 runs on the calling thread
 indices, scores, cert = index.search(query_vec, k=10, threads=None)
 
-# Metadata-filtered certified exact search (by ID list or boolean mask)
 allowed = np.array([0, 42, 107, 999], dtype=np.int64)
 f_ids, f_scores, f_cert = index.search_filtered(query_vec, allowed, k=10)
 
-# Persist compressed index (`index.ufv` in UFV3 format) + exact fallback (`exact_i16.bin`)
 index.save("/path/to/saved_index")
 reloaded = VerifiedIndex.load("/path/to/saved_index", mmap=True)
 ```
 
+### CLI Inspection
+
+```sh
+ultrafine inspect ./db --verify
+python -m ultrafine_vec inspect ./db --verify --json
+```
+
 ### Consumer Framework Integrations
-See [`README.md`](README.md) for complete examples across:
-- **LangChain:** `ultrafine_vec.integrations.langchain.{UltrafineVectorStore, UltrafineRetriever}` (`pip install "ultrafine-vec[langchain]"`) — passes **4/4** `RetrieversIntegrationTests` and **24/24** `VectorStoreIntegrationTests`.
+
+- **LangChain:** `ultrafine_vec.integrations.langchain.{UltrafineVectorStore, UltrafineRetriever}` (`pip install "ultrafine-vec[langchain]"`) — passes `RetrieversIntegrationTests` and `VectorStoreIntegrationTests`.
 - **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`.
-- **Mem0:** `ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore` (`pip install "ultrafine-vec[mem0]"`) — full 11-method `VectorStoreBase` + `search_batch`, strict no-upsert `update`, auto-persist, enhanced filter dict, and `[0, 1]` score normalization.
-- **Rig (Rust):** workspace crate `crates/rig-ultrafine` (`InsertDocuments`, `VectorStoreIndex`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`).
+- **Mem0:** `ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore` (`pip install "ultrafine-vec[mem0]"`) — 11-method `VectorStoreBase` + `search_batch`, strict no-upsert `update`, auto-persist, enhanced filter dict, and `[0, 1]` score normalization.
+- **Rig (Rust):** `rig-ultrafine` (`cargo add rig-ultrafine`) — `InsertDocuments`, `VectorStoreIndex`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`.
 
 ---
 
-## 4. Verification & Community Checklist
+## 4. Verification & Releases
 
-- **Automated Workspace Gate:** `cargo xtask verify` runs `rustfmt`, `clippy -D warnings`, Lean 4 zero-axiom gate (109 symbols + 25 self-tests), `cargo-nextest` (including 10 `proptest` suites), `maturin develop --release`, and `pytest` (`115` offline contract tests; `4` network model tests run under `cargo xtask verify --full`). With `--coverage`, `cargo-llvm-cov` enforces `>= 99%` and measured **99.01%** Rust line coverage (`5,058` lines) and `pytest --cov-branch` measured **100.00%** Python stmt+branch coverage (`581` stmts / `188` branches); `cargo bench -p ultrafine-vec --bench microbench` runs `divan` kernel/trichotomy/`mmap`/metadata-index microbenchmarks.
-- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `cargo xtask verify` and `divan` microbenchmarks natively on `ubuntu-latest` (`x86_64`) on `main` pushes.
-- **Release Wheels:** [`.github/workflows/release.yml`](.github/workflows/release.yml) builds `manylinux` (`x86_64`, `aarch64`), `macos` (`arm64`), `windows` (`x86_64`), and `sdist` on `v*` tags.
+- **Automated workspace gate:** `cargo xtask verify --coverage` runs `rustfmt`, `clippy -D warnings`, `cargo doc -D warnings`, `cargo test --doc`, Lean 4 zero-axiom gate (`AxiomCheck.lean` + `ultrafine-guard --self-test`), `cargo-nextest` + `cargo-llvm-cov` (`>= 99%` Rust line coverage), `maturin develop`, `mypy --strict`, and `pytest --cov-branch` (`>= 99%` Python branch coverage).
+- **CI & Releases:** [`.github/workflows/ci.yml`](https://github.com/mhcurylo/ultrafine/blob/main/.github/workflows/ci.yml) and [`.github/workflows/release.yml`](https://github.com/mhcurylo/ultrafine/blob/main/.github/workflows/release.yml) share [`.github/workflows/_pipeline.yml`](https://github.com/mhcurylo/ultrafine/blob/main/.github/workflows/_pipeline.yml), building and testing `abi3-py311` wheels for Linux (`x86_64`, `aarch64`), macOS (`arm64`, `x86_64`), and `sdist` across Python `3.11+` before publishing on `v*` tags.

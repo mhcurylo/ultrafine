@@ -19,6 +19,7 @@ use std::time::Instant;
 
 use fastrand::Rng;
 use futures::stream;
+use rig_core::Embed;
 use rig_core::driver::{Exchange, Local, Model, Opened, Opening, Step, Transport};
 use rig_core::embeddings::{Embedding, EmbeddingResponse};
 use rig_core::error::ProviderError;
@@ -28,7 +29,6 @@ use rig_core::vector_store::in_memory_store::{InMemoryVectorIndex, InMemoryVecto
 use rig_core::vector_store::request::{Filter, SearchFilter, VectorSearchRequest};
 use rig_core::vector_store::{IndexStrategy, InsertDocuments, VectorStoreIndex};
 use rig_core::wire::Capabilities;
-use rig_core::Embed;
 use rig_ultrafine::UltrafineVectorStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -406,8 +406,8 @@ async fn main() {
         Vec::new()
     } else {
         println!(
-        "\n=== Scenario 2: 1:N Multi-Chunk Dedup (10k docs x 3 chunks = 30k vectors) & Filter ==="
-    );
+            "\n=== Scenario 2: 1:N Multi-Chunk Dedup (10k docs x 3 chunks = 30k vectors) & Filter ==="
+        );
         let n_mc_docs = if ci_smoke { 2_000 } else { 10_000 };
         let mut rng = Rng::with_seed(0x5eed);
         let centers: Vec<Vec<f64>> = (0..CLUSTERS)

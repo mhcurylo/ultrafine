@@ -1,6 +1,6 @@
 //! `store_state.bin`: every field round-trips, and every malformed byte is refused.
 
-use ultrafine_vec::state_file::{decode, encode, read, write, StoreState, STATE_FILE};
+use ultrafine_vec::state_file::{STATE_FILE, StoreState, decode, encode, read, write};
 use ultrafine_vec::{FieldIndexType, Metric, PayloadSpan, UltrafineError};
 
 fn sample(metric: Metric) -> StoreState {

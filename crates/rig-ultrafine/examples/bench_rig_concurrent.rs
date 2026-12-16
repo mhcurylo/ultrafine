@@ -55,20 +55,20 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::stream;
 use rig_core::driver::{DynModel, Exchange, Local, Model, Opened, Opening, Step, Transport};
 use rig_core::embeddings::{Embedding, EmbeddingResponse};
 use rig_core::operation::Embedding as EmbeddingOp;
-use rig_core::vector_store::request::{Filter, SearchFilter, VectorSearchRequest};
 use rig_core::vector_store::VectorStoreIndex;
+use rig_core::vector_store::request::{Filter, SearchFilter, VectorSearchRequest};
 use rig_ultrafine::UltrafineVectorStore;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use ultrafine_vec::store::{Metric, SearchOptions, UpsertRecordF64, VerifiedStore};
-use ultrafine_vec::{FilterExpr, ThreadBudget, INLINE};
+use ultrafine_vec::{FilterExpr, INLINE, ThreadBudget};
 
 const DIM: usize = 768;
 const K: usize = 10;
@@ -404,16 +404,14 @@ impl SlotServer {
                     loop {
                         let group: Vec<Pending> = {
                             let mut g = shared.q.lock().unwrap();
-                            if let Some((w, scan)) = last {
-                                if g.0.len() < w {
-                                    g = shared
-                                        .arrived
-                                        .wait_timeout_while(g, hold(scan), |g| {
-                                            g.0.len() < w && !g.1
-                                        })
-                                        .unwrap()
-                                        .0;
-                                }
+                            if let Some((w, scan)) = last
+                                && g.0.len() < w
+                            {
+                                g = shared
+                                    .arrived
+                                    .wait_timeout_while(g, hold(scan), |g| g.0.len() < w && !g.1)
+                                    .unwrap()
+                                    .0;
                             }
                             g = shared
                                 .arrived
@@ -522,18 +520,20 @@ impl AutoServer {
                     loop {
                         let (group, slots) = {
                             let mut g = shared.q.lock().unwrap();
-                            if let Some((w, scan)) = last {
-                                if g.running == 0 && !g.base_waiting && g.pending.len() < w {
-                                    g.base_waiting = true;
-                                    g = shared
-                                        .cv
-                                        .wait_timeout_while(g, hold(scan), |g| {
-                                            g.pending.len() < w && !g.closed
-                                        })
-                                        .unwrap()
-                                        .0;
-                                    g.base_waiting = false;
-                                }
+                            if let Some((w, scan)) = last
+                                && g.running == 0
+                                && !g.base_waiting
+                                && g.pending.len() < w
+                            {
+                                g.base_waiting = true;
+                                g = shared
+                                    .cv
+                                    .wait_timeout_while(g, hold(scan), |g| {
+                                        g.pending.len() < w && !g.closed
+                                    })
+                                    .unwrap()
+                                    .0;
+                                g.base_waiting = false;
                             }
                             let mut keep_slot = last.is_some();
                             g = shared
@@ -821,7 +821,7 @@ async fn waves(
                 exact += idx
                     .iter()
                     .zip(&got)
-                    .filter(|(&i, g)| **g == want[i])
+                    .filter(|&(&i, g)| *g == want[i])
                     .count();
             }
             (n, exact, lat)
@@ -903,7 +903,9 @@ fn main() {
     let table_mb = table_bytes / 1e6;
     let visible = std::thread::available_parallelism().map_or(0, NonZeroUsize::get);
     if cfg!(target_os = "linux") && visible > cores {
-        eprintln!("warning: {visible} CPUs visible for --cores {cores}: run under bench/run_pinned.py --cores {cores}");
+        eprintln!(
+            "warning: {visible} CPUs visible for --cores {cores}: run under bench/run_pinned.py --cores {cores}"
+        );
     }
 
     // The sequential reference every row is checked against.
@@ -956,7 +958,10 @@ fn main() {
         "queries": queries.len(),
         "repeats": args.repeats,
     });
-    println!("### Rig path: {label}, n={n}, k={K}, {cores} Tokio workers, store pool {cores}, code table {table_mb:.0} MB, {} runs per row (medians)\n", args.repeats);
+    println!(
+        "### Rig path: {label}, n={n}, k={K}, {cores} Tokio workers, store pool {cores}, code table {table_mb:.0} MB, {} runs per row (medians)\n",
+        args.repeats
+    );
     rt.block_on(async {
         // Warm the pool, the page cache and the code paths.
         waves(&ctx, 8, 1, None, 0.0, false).await;

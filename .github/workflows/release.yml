@@ -1,83 +1,148 @@
 name: Release
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run full build & wheel/sdist tests without publishing
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
 
 jobs:
-  linux:
-    runs-on: ${{ matrix.runs-on }}
-    strategy:
-      matrix:
-        include:
-          - runs-on: ubuntu-22.04
-            target: x86_64
-          - runs-on: ubuntu-22.04-arm
-            target: aarch64
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build manylinux wheels
-        uses: PyO3/maturin-action@v1
-        with:
-          target: ${{ matrix.target }}
-          args: --release --manifest-path rust/Cargo.toml --out dist
-          manylinux: auto
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheels-linux-${{ matrix.target }}
-          path: dist
+  pipeline:
+    uses: ./.github/workflows/_pipeline.yml
 
-  macos:
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build macOS arm64 wheel
-        uses: PyO3/maturin-action@v1
-        with:
-          target: aarch64-apple-darwin
-          args: --release --manifest-path rust/Cargo.toml --out dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheels-macos
-          path: dist
-
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build Windows x86_64 wheel
-        uses: PyO3/maturin-action@v1
-        with:
-          target: x86_64-pc-windows-msvc
-          args: --release --manifest-path rust/Cargo.toml --out dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheels-windows
-          path: dist
-
-  sdist:
+  check-tag:
+    if: github.event_name == 'push' || !inputs.dry_run
+    needs: [pipeline]
+    name: check-tag
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Build sdist
-        uses: PyO3/maturin-action@v1
-        with:
-          command: sdist
-          args: --manifest-path rust/Cargo.toml --out dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheels-sdist
-          path: dist
+      - name: Verify git tag matches workspace version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VER="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          if [ "$TAG" != "v$VER" ]; then
+            echo "::error::Tag '$TAG' does not match Cargo.toml workspace version 'v$VER'"
+            exit 1
+          fi
+          echo "Tag $TAG matches workspace version $VER"
 
-# PyPI publishing is intentionally disabled until public registries and identities are set up.
+  publish-pypi:
+    if: github.event_name == 'push' || !inputs.dry_run
+    needs: [check-tag]
+    name: publish-pypi
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
+      - run: ls -la dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-crates:
+    if: github.event_name == 'push' || !inputs.dry_run
+    needs: [check-tag]
+    name: publish-crates
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Exchange OIDC token for crates.io publish token
+        id: crates_auth
+        continue-on-error: true
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish ultrafine-vec and rig-ultrafine (skip if already published)
+        env:
+          OIDC_TOKEN: ${{ steps.crates_auth.outputs.token }}
+          FALLBACK_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          TOKEN="${OIDC_TOKEN:-$FALLBACK_TOKEN}"
+          if [ -z "$TOKEN" ]; then
+            echo "::error::No crates.io token (configure crates.io Trusted Publishing or CARGO_REGISTRY_TOKEN secret)"
+            exit 1
+          fi
+          export CARGO_REGISTRY_TOKEN="$TOKEN"
+          VER="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+
+          if curl -sf "https://crates.io/api/v1/crates/ultrafine-vec/$VER" >/dev/null; then
+            echo "ultrafine-vec $VER is already published on crates.io; skipping."
+          else
+            cargo publish -p ultrafine-vec
+            for i in $(seq 1 24); do
+              if cargo info "ultrafine-vec@$VER" >/dev/null 2>&1; then
+                break
+              fi
+              echo "Waiting for ultrafine-vec@$VER in crates.io index ($i/24)..."
+              sleep 5
+            done
+          fi
+
+          if curl -sf "https://crates.io/api/v1/crates/rig-ultrafine/$VER" >/dev/null; then
+            echo "rig-ultrafine $VER is already published on crates.io; skipping."
+          else
+            cargo publish -p rig-ultrafine
+          fi
+
+  github-release:
+    if: github.event_name == 'push' || !inputs.dry_run
+    needs: [publish-pypi, publish-crates]
+    name: github-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
+      - name: Generate SHA256SUMS.txt & release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          python3 - <<'PY' > release_notes.md
+          import os, re
+          tag = os.environ["TAG"].lstrip("v")
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          print(m.group(1).strip() if m else f"Release v{tag}")
+          PY
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --title "$TAG" \
+            --notes-file release_notes.md

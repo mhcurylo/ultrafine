@@ -1,9 +1,9 @@
 //! Python <-> Rust value conversion helpers.
 
 use super::*;
-use crate::quant::widen_f32;
+use ultrafine_vec::quant::widen_f32;
 
-pub(super) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResult<PyObject> {
+pub(super) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     d.set_item("ok", rep.is_ok())?;
     d.set_item("format_version", rep.format_version)?;
@@ -43,13 +43,16 @@ pub(super) fn build_store_config(
 ) -> PyResult<StoreConfig> {
     let policy = FsyncPolicy::from_str_name(fsync_policy, fsync_batch_size, fsync_batch_ms)
         .map_err(to_py_err)?;
-    let cfg = StoreConfig {
-        fsync_policy: policy,
-        wal_max_bytes,
-        wal_max_ops,
-        auto_compact_tombstone_ratio,
-        sparse_scale,
-    };
+    let mut cfg = StoreConfig::default()
+        .with_fsync_policy(policy)
+        .with_wal_max_bytes(wal_max_bytes)
+        .with_wal_max_ops(wal_max_ops);
+    if let Some(ratio) = auto_compact_tombstone_ratio {
+        cfg = cfg.with_auto_compact(ratio);
+    }
+    if let Some(scale) = sparse_scale {
+        cfg = cfg.with_sparse_scale(scale);
+    }
     cfg.validate().map_err(to_py_err)?;
     Ok(cfg)
 }
@@ -58,33 +61,33 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if obj.is_none() {
         return Ok(Value::Null);
     }
-    if let Ok(b) = obj.downcast::<PyBool>() {
+    if let Ok(b) = obj.cast::<PyBool>() {
         return Ok(Value::Bool(b.is_true()));
     }
-    if let Ok(i) = obj.downcast::<PyInt>() {
+    if let Ok(i) = obj.cast::<PyInt>() {
         if let Ok(v) = i.extract::<i64>() {
             return Ok(Value::Number(Number::from(v)));
         }
         let v = i.extract::<u64>()?;
         return Ok(Value::Number(Number::from(v)));
     }
-    if let Ok(f) = obj.downcast::<PyFloat>() {
+    if let Ok(f) = obj.cast::<PyFloat>() {
         let v = f.value();
         let n = Number::from_f64(v)
             .ok_or_else(|| value_err("non-finite float (NaN/Inf) not allowed in JSON payload"))?;
         return Ok(Value::Number(n));
     }
-    if let Ok(s) = obj.downcast::<PyString>() {
+    if let Ok(s) = obj.cast::<PyString>() {
         return Ok(Value::String(s.to_str()?.to_string()));
     }
-    if let Ok(list) = obj.downcast::<PyList>() {
+    if let Ok(list) = obj.cast::<PyList>() {
         let mut arr = Vec::with_capacity(list.len());
         for item in list.iter() {
             arr.push(py_to_json(&item)?);
         }
         return Ok(Value::Array(arr));
     }
-    if let Ok(dict) = obj.downcast::<PyDict>() {
+    if let Ok(dict) = obj.cast::<PyDict>() {
         let mut map = Map::with_capacity(dict.len());
         for (k, v) in dict.iter() {
             let ks = k.extract::<String>()?;
@@ -105,7 +108,7 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     )))
 }
 
-pub(super) fn json_to_py(py: Python<'_>, val: &Value) -> PyResult<PyObject> {
+pub(super) fn json_to_py(py: Python<'_>, val: &Value) -> PyResult<Py<PyAny>> {
     match val {
         Value::Null => Ok(py.None()),
         Value::Bool(b) => Ok(b.into_pyobject(py)?.to_owned().into_any().unbind()),
@@ -189,7 +192,7 @@ pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<Vec<f6
     Ok((rows, false))
 }
 
-pub(super) fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<PyObject> {
+pub(super) fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     d.set_item("id", &hit.id)?;
     d.set_item("doc_id", hit.doc_id.as_deref())?;

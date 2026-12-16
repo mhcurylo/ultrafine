@@ -3,7 +3,7 @@
 vs `FAISS`, `Chroma`, `QdrantVectorStore`, and `InMemoryVectorStore`.
 
 Uses real cached `arxiv_50k_docs` (768d InstructorXL embeddings + real abstracts) and
-runs `rust/tests/test_langchain_contract.py` for live contract conformance metrics.
+runs `python/tests/test_langchain_contract.py` for live contract conformance metrics.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ class PrecomputedEmbeddings(Embeddings):
 def run_contract_scorecard() -> dict[str, Any]:
     cmd = [
         sys.executable, "-m", "pytest",
-        str(REPO_ROOT / "rust" / "tests" / "test_langchain_contract.py"),
+        str(REPO_ROOT / "python" / "tests" / "test_langchain_contract.py"),
         "-m", "not real_embed",
         "-q", "--tb=short",
     ]

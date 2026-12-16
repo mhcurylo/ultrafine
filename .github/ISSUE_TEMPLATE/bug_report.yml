@@ -1,0 +1,41 @@
+name: Bug Report
+description: Report a bug (for failing reproduction PRs, use the terrarium workflow)
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Want to submit a runnable failing test instead? Follow the [terrarium guide](https://github.com/mhcurylo/ultrafine/blob/main/CONTRIBUTING.md) (`cargo xtask bug new`).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Expected vs. actual behavior, and whether it involves search results, persistence/WAL, Python bindings, or a framework adapter.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Rust or Python snippet (include metric, dim, and store options).
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "e.g. 0.2.5 (Python 3.12 / Rust 1.89+)"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux x86_64
+        - Linux aarch64
+        - macOS arm64 (Apple Silicon)
+        - macOS x86_64 (Intel)
+    validations:
+      required: true

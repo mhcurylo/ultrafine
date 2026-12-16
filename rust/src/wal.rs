@@ -146,12 +146,12 @@ impl StoreConfig {
 
     /// Validate configuration parameters (`auto_compact_tombstone_ratio` in `(0.0, 1.0]`).
     pub fn validate(&self) -> Result<()> {
-        if let Some(ratio) = self.auto_compact_tombstone_ratio {
-            if !ratio.is_finite() || ratio <= 0.0 || ratio > 1.0 {
-                return Err(UltrafineError::InvalidParameter(format!(
-                    "auto_compact_tombstone_ratio must be in (0.0, 1.0], got {ratio}"
-                )));
-            }
+        if let Some(ratio) = self.auto_compact_tombstone_ratio
+            && (!ratio.is_finite() || ratio <= 0.0 || ratio > 1.0)
+        {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "auto_compact_tombstone_ratio must be in (0.0, 1.0], got {ratio}"
+            )));
         }
         if self.sparse_scale == Some(0) {
             return Err(UltrafineError::InvalidParameter(
@@ -239,7 +239,7 @@ fn lock_with_grace(
             Err(TryLockError::WouldBlock) => {
                 return Err(UltrafineError::StoreLocked {
                     path: dir.display().to_string(),
-                })
+                });
             }
         }
     }
@@ -620,7 +620,7 @@ impl WalWriter {
 
     /// Append one API call's frames in a single write (the last frame carries the call-end
     /// flag), then sync according to the `FsyncPolicy` (`GroupCommit` syncs later, outside the
-    /// store lock, through [`WalSync`]).
+    /// store lock, through the internal sync coordinator).
     pub fn append_batch(&mut self, ops: &[WalOp]) -> Result<u64> {
         if ops.is_empty() {
             return Ok(self.next_seq.saturating_sub(1));

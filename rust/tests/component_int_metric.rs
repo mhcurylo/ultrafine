@@ -4,16 +4,12 @@
 
 #![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
 use serde_json::json;
-use ultrafine_vec::{FilterExpr, Metric, SearchOptions, UpsertRecord, VerifiedStore, S_REF};
-use ultrafine_vec::{Threads, INLINE};
+use ultrafine_vec::{FilterExpr, Metric, S_REF, SearchOptions, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{INLINE, Threads};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
-    if parallel {
-        None
-    } else {
-        INLINE
-    }
+    if parallel { None } else { INLINE }
 }
 
 const DIM: usize = 48;

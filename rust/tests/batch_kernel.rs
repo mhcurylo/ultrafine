@@ -5,8 +5,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::time::Instant;
 use ultrafine_vec::simd::{
-    score_tiles_batch_tracked_with_tier, score_tiles_tracked_with_tier, BatchQuery, BatchQueryPack,
-    SimdTier, MAX_BATCH_Q, QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS,
+    BatchQuery, BatchQueryPack, MAX_BATCH_Q, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES,
+    TILE_DOCS, score_tiles_batch_tracked_with_tier, score_tiles_tracked_with_tier,
 };
 
 struct CountingAlloc;

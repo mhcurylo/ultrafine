@@ -36,8 +36,8 @@ pub use types::{
 
 use crate::checksum;
 use crate::engine::{
-    padded_dim_for, u_sq_bound, DocRec, HybridMapSpec, IntMapSpec, SearchCertificate, TieOrder,
-    TiePolicy, VerifiedIndex, SCAN_PAR_MIN_DOCS, S_REF,
+    DocRec, HybridMapSpec, IntMapSpec, S_REF, SCAN_PAR_MIN_DOCS, SearchCertificate, TieOrder,
+    TiePolicy, VerifiedIndex, padded_dim_for, u_sq_bound,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -48,15 +48,15 @@ use crate::quant::{
     prepare_unit_f32_padded, prepare_unit_f64_padded, q20_to_f64, validate_finite_f32,
     validate_finite_f64,
 };
-use crate::sparse::{SlotScores, SparseIndex, SparseSearchStats, SparseVector, SPARSE_FILE};
+use crate::sparse::{SPARSE_FILE, SlotScores, SparseIndex, SparseSearchStats, SparseVector};
 use crate::state_hash::StateHasher;
-use crate::threads::{ThreadBudget, Threads, INLINE};
+use crate::threads::{INLINE, ThreadBudget, Threads};
 use crate::threshold;
-use crate::ttl::{expiry_of, validate_expiry, Clock, ExpiryIndex, SystemClock};
+use crate::ttl::{Clock, ExpiryIndex, SystemClock, expiry_of, validate_expiry};
 use crate::wal::{
-    cleanup_orphaned_files, gen_dir_name, read_manifest, replay_wal_with, sync_dir, wal_file_name,
-    write_manifest_atomic, DirLock, FsyncPolicy, Manifest, StoreConfig, WalOp, WalSync, WalVector,
-    WalWriter, MANIFEST_FORMAT_VERSION,
+    DirLock, FsyncPolicy, MANIFEST_FORMAT_VERSION, Manifest, StoreConfig, WalOp, WalSync,
+    WalVector, WalWriter, cleanup_orphaned_files, gen_dir_name, read_manifest, replay_wal_with,
+    sync_dir, wal_file_name, write_manifest_atomic,
 };
 
 #[derive(Default)]
@@ -103,7 +103,7 @@ type BatchFn<T> = fn(&VerifiedStore, &[Vec<T>], &SearchOptions) -> Result<Vec<St
 pub struct VerifiedStore {
     inner: RwLock<StoreInner>,
     telemetry: SearchTelemetry,
-    /// Where scans run (D-049); queries cap their share with `SearchOptions::threads`.
+    /// Where scans run; queries cap their share with `SearchOptions::threads`.
     threads: ThreadBudget,
     /// Process that opened the handle: a forked child never syncs an inherited WAL on drop.
     owner_pid: u32,
@@ -118,10 +118,10 @@ impl Drop for VerifiedStore {
             return;
         }
         let inner = self.inner.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if inner.wal_sync.check().is_ok() {
-            if let Some(wal) = inner.wal.as_mut() {
-                let _ = wal.flush();
-            }
+        if inner.wal_sync.check().is_ok()
+            && let Some(wal) = inner.wal.as_mut()
+        {
+            let _ = wal.flush();
         }
     }
 }
@@ -204,7 +204,7 @@ impl VerifiedStore {
         Self::new("memory", dim, metric, None, false, false)
     }
 
-    /// Run this store's scans on `budget` (D-049). Clones of one budget share its pool, so many
+    /// Run this store's scans on `budget`. Clones of one budget share its pool, so many
     /// stores can split one set of threads.
     #[must_use]
     pub fn with_threads(mut self, budget: ThreadBudget) -> Self {
@@ -1516,8 +1516,8 @@ impl VerifiedStore {
     ///
     /// Encoding (all integers LE, variable fields length-prefixed): domain tag, `metric`,
     /// tagged `dim`, record count, then per record sorted by `id`: `id`, tagged `doc_id`, the
-    /// exact `i16` reference row at logical `dim`, the Q20.20 norm, and the canonical payload
-    /// (see [`crate::state_hash`]). Payload indexes are access paths, not state, so excluded.
+    /// exact `i16` reference row at logical `dim`, the Q20.20 norm, and the canonical payload.
+    /// Payload indexes are access paths, not state, so they are excluded.
     pub fn state_hash(&self, now_ms: Option<u64>) -> Result<[u8; 32]> {
         let guard = self.read_healthy()?;
         let now = now_ms.unwrap_or_else(|| guard.clock.now_ms());
@@ -2299,8 +2299,8 @@ impl VerifiedStore {
         if gen_id == 0 {
             return Ok(progress);
         }
-        let gen = gen_dir_name(gen_id);
-        let gen_dir = dir.join(&gen);
+        let gen_name = gen_dir_name(gen_id);
+        let gen_dir = dir.join(&gen_name);
         let Some(table) = checksum::read_checksums(&gen_dir)? else {
             return Ok(progress);
         };
@@ -2326,7 +2326,7 @@ impl VerifiedStore {
                 });
                 break;
             }
-            let file = format!("{gen}/{}", f.name);
+            let file = format!("{gen_name}/{}", f.name);
             match checksum::check_blocks(&gen_dir.join(&f.name), f, bs, block, budget) {
                 Err(e) => {
                     progress.issues.push(ScrubIssue {

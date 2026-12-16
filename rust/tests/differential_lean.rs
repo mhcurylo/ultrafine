@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use ultrafine_vec::INLINE;
 
-use ultrafine_vec::engine::{certify_topk_scores, quantize_f32_to_i16, VerifiedIndex};
+use ultrafine_vec::engine::{VerifiedIndex, certify_topk_scores, quantize_f32_to_i16};
 use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
 
 fn lean_bin_path() -> PathBuf {

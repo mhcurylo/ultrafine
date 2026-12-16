@@ -1,108 +1,21 @@
-name: CI (x86_64 + aarch64 Build, Test & Microbench)
+name: CI
 
 on:
   push:
     branches: [main]
-    # Docs-only pushes (README, DECISIONS, AGENT) build nothing new.
     paths-ignore:
       - '**/*.md'
       - 'bench/docs/**'
       - 'LICENSE*'
   workflow_dispatch:
 
-# A newer push to the same ref supersedes a run still in progress.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  # One job definition for every release architecture: identical builds, tests, Lean,
-  # coverage gates and microbenchmarks. Roadmap 16: the golden corpora (`state_hash`,
-  # cross-arch search transcript, int-metric oracle) must pass bit-for-bit on each.
-  verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-latest
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    name: verify-${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Inspect CPU & SIMD flags
-        run: |
-          {
-            echo "### ${{ matrix.arch }} Runner CPU Info"
-            echo '```text'
-            lscpu | grep -E 'Model name|Architecture|CPU\(s\)|Flags' || true
-            echo -n "Detected SIMD targets: "
-            grep -oE '\b(avx2|avx512f|avx512bw|avx512_vnni|avx_vnni|asimd|asimddp|sve|sve2|i8mm)\b' /proc/cpuinfo | sort -u | tr '\n' ' ' || true
-            echo
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy, llvm-tools-preview
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.arch }}
-
-      - name: Install cargo-nextest & cargo-llvm-cov (prebuilt)
-        uses: taiki-e/install-action@v2
-        with:
-          tool: nextest, cargo-llvm-cov
-
-      # Lake rebuilds only modules whose trace changed, so a partial (restore-key) hit is sound.
-      - name: Cache Lean build (.lake)
-        uses: actions/cache@v4
-        with:
-          path: lean/.lake
-          key: lean-${{ matrix.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json', 'lean/lakefile.lean', 'lean/**/*.lean') }}
-          restore-keys: lean-${{ matrix.arch }}-
-
-      - name: Cache mypy
-        uses: actions/cache@v4
-        with:
-          path: .mypy_cache
-          key: mypy-${{ matrix.arch }}-${{ hashFiles('rust/uv.lock', 'rust/pyproject.toml', 'rust/python/**') }}
-          restore-keys: mypy-${{ matrix.arch }}-
-
-      - name: Install elan & Lean 4 toolchain
-        run: |
-          TOOLCHAIN="$(tr -d '[:space:]' < lean/lean-toolchain)"
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$TOOLCHAIN"
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
-      - name: Install uv & create offline test venv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$PATH"
-          # Pinned by rust/uv.lock (dependency group `test`; local `mise run venv` adds the
-          # real-embed / local-st groups on top of the same lock).
-          cd rust && UV_PROJECT_ENVIRONMENT=../.venv-test \
-            uv sync --frozen --no-install-project --python 3.12 --group test
-
-      - name: Run cargo xtask verify --coverage (fmt, clippy, Lean 4, >=99% Rust & Python cov)
-        # pyo3's build script must see the pinned 3.12 venv, not the runner's newest Python.
-        env:
-          PYO3_PYTHON: ${{ github.workspace }}/.venv-test/bin/python
-        run: cargo xtask verify --coverage
-
-      - name: Run divan microbenchmarks
-        run: |
-          set -o pipefail
-          cargo bench -p ultrafine-vec --bench microbench | tee microbench_${{ matrix.arch }}.txt
-          {
-            echo "### ${{ matrix.arch }} \`divan\` Microbenchmarks"
-            echo '```text'
-            cat microbench_${{ matrix.arch }}.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+  pipeline:
+    uses: ./.github/workflows/_pipeline.yml

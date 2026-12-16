@@ -1,4 +1,4 @@
-//! Thread control (D-049): a store-level [`ThreadBudget`] and a per-query [`Threads`] cap.
+//! Thread control: a store-level [`ThreadBudget`] and a per-query [`Threads`] cap.
 //!
 //! Threads are spawned in exactly one place: [`ThreadBudget::new`] with `n > 1` builds one rayon
 //! pool, once, for the store (or for every collection of a `StoreManager`). Queries never spawn

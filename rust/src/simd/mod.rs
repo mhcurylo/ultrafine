@@ -227,111 +227,113 @@ pub fn dot_i16_i16_with_tier(tier: SimdTier, a: &[i16], b: &[i16]) -> i64 {
 #[target_feature(enable = "avx2")]
 unsafe fn dot_i16_i16_avx2(a: &[i16], b: &[i16]) -> i64 {
     use core::arch::x86_64::*;
+    unsafe {
+        let n = a.len();
+        let mut i = 0usize;
+        let mut acc0 = _mm256_setzero_si256();
+        let mut acc1 = _mm256_setzero_si256();
+        let min_i32 = _mm256_set1_epi32(i32::MIN);
+        let mut ovf = _mm256_setzero_si256();
+        let pa = a.as_ptr();
+        let pb = b.as_ptr();
 
-    let n = a.len();
-    let mut i = 0usize;
-    let mut acc0 = _mm256_setzero_si256();
-    let mut acc1 = _mm256_setzero_si256();
-    let min_i32 = _mm256_set1_epi32(i32::MIN);
-    let mut ovf = _mm256_setzero_si256();
-    let pa = a.as_ptr();
-    let pb = b.as_ptr();
+        while i + 16 <= n {
+            let a0 = _mm256_loadu_si256(pa.add(i) as *const __m256i);
+            let b0 = _mm256_loadu_si256(pb.add(i) as *const __m256i);
+            let prod = _mm256_madd_epi16(a0, b0);
+            // Only (+2^31) overflows signed 32-bit madd_epi16, wrapping uniquely to i32::MIN.
+            let eq = _mm256_cmpeq_epi32(prod, min_i32);
+            ovf = _mm256_sub_epi32(ovf, eq);
+            let lo64 = _mm256_cvtepi32_epi64(_mm256_castsi256_si128(prod));
+            let hi64 = _mm256_cvtepi32_epi64(_mm256_extracti128_si256(prod, 1));
+            acc0 = _mm256_add_epi64(acc0, lo64);
+            acc1 = _mm256_add_epi64(acc1, hi64);
+            i += 16;
+        }
 
-    while i + 16 <= n {
-        let a0 = _mm256_loadu_si256(pa.add(i) as *const __m256i);
-        let b0 = _mm256_loadu_si256(pb.add(i) as *const __m256i);
-        let prod = _mm256_madd_epi16(a0, b0);
-        // Only (+2^31) overflows signed 32-bit madd_epi16, wrapping uniquely to i32::MIN.
-        let eq = _mm256_cmpeq_epi32(prod, min_i32);
-        ovf = _mm256_sub_epi32(ovf, eq);
-        let lo64 = _mm256_cvtepi32_epi64(_mm256_castsi256_si128(prod));
-        let hi64 = _mm256_cvtepi32_epi64(_mm256_extracti128_si256(prod, 1));
-        acc0 = _mm256_add_epi64(acc0, lo64);
-        acc1 = _mm256_add_epi64(acc1, hi64);
-        i += 16;
+        let acc = _mm256_add_epi64(acc0, acc1);
+        let mut tmp = [0i64; 4];
+        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc);
+        let mut ovf_lanes = [0u32; 8];
+        _mm256_storeu_si256(ovf_lanes.as_mut_ptr() as *mut __m256i, ovf);
+        let ovf_total: i64 = ovf_lanes.iter().map(|&x| x as i64).sum();
+        let mut total = tmp[0] + tmp[1] + tmp[2] + tmp[3] + (ovf_total << 32);
+        while i < n {
+            total += (a[i] as i64) * (b[i] as i64);
+            i += 1;
+        }
+        total
     }
-
-    let acc = _mm256_add_epi64(acc0, acc1);
-    let mut tmp = [0i64; 4];
-    _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc);
-    let mut ovf_lanes = [0u32; 8];
-    _mm256_storeu_si256(ovf_lanes.as_mut_ptr() as *mut __m256i, ovf);
-    let ovf_total: i64 = ovf_lanes.iter().map(|&x| x as i64).sum();
-    let mut total = tmp[0] + tmp[1] + tmp[2] + tmp[3] + (ovf_total << 32);
-    while i < n {
-        total += (a[i] as i64) * (b[i] as i64);
-        i += 1;
-    }
-    total
 }
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
 unsafe fn dot_i16_i16_neon(a: &[i16], b: &[i16]) -> i64 {
     use core::arch::aarch64::*;
+    unsafe {
+        let n = a.len();
+        let mut i = 0usize;
+        let mut acc0 = vdupq_n_s64(0);
+        let mut acc1 = vdupq_n_s64(0);
+        let mut acc2 = vdupq_n_s64(0);
+        let mut acc3 = vdupq_n_s64(0);
+        let pa = a.as_ptr();
+        let pb = b.as_ptr();
 
-    let n = a.len();
-    let mut i = 0usize;
-    let mut acc0 = vdupq_n_s64(0);
-    let mut acc1 = vdupq_n_s64(0);
-    let mut acc2 = vdupq_n_s64(0);
-    let mut acc3 = vdupq_n_s64(0);
-    let pa = a.as_ptr();
-    let pb = b.as_ptr();
+        while i + 32 <= n {
+            let a0 = vld1q_s16(pa.add(i));
+            let b0 = vld1q_s16(pb.add(i));
+            let a1 = vld1q_s16(pa.add(i + 8));
+            let b1 = vld1q_s16(pb.add(i + 8));
+            let a2 = vld1q_s16(pa.add(i + 16));
+            let b2 = vld1q_s16(pb.add(i + 16));
+            let a3 = vld1q_s16(pa.add(i + 24));
+            let b3 = vld1q_s16(pb.add(i + 24));
 
-    while i + 32 <= n {
-        let a0 = vld1q_s16(pa.add(i));
-        let b0 = vld1q_s16(pb.add(i));
-        let a1 = vld1q_s16(pa.add(i + 8));
-        let b1 = vld1q_s16(pb.add(i + 8));
-        let a2 = vld1q_s16(pa.add(i + 16));
-        let b2 = vld1q_s16(pb.add(i + 16));
-        let a3 = vld1q_s16(pa.add(i + 24));
-        let b3 = vld1q_s16(pb.add(i + 24));
+            let p0_lo = vmull_s16(vget_low_s16(a0), vget_low_s16(b0));
+            let p0_hi = vmull_high_s16(a0, b0);
+            let p1_lo = vmull_s16(vget_low_s16(a1), vget_low_s16(b1));
+            let p1_hi = vmull_high_s16(a1, b1);
+            let p2_lo = vmull_s16(vget_low_s16(a2), vget_low_s16(b2));
+            let p2_hi = vmull_high_s16(a2, b2);
+            let p3_lo = vmull_s16(vget_low_s16(a3), vget_low_s16(b3));
+            let p3_hi = vmull_high_s16(a3, b3);
 
-        let p0_lo = vmull_s16(vget_low_s16(a0), vget_low_s16(b0));
-        let p0_hi = vmull_high_s16(a0, b0);
-        let p1_lo = vmull_s16(vget_low_s16(a1), vget_low_s16(b1));
-        let p1_hi = vmull_high_s16(a1, b1);
-        let p2_lo = vmull_s16(vget_low_s16(a2), vget_low_s16(b2));
-        let p2_hi = vmull_high_s16(a2, b2);
-        let p3_lo = vmull_s16(vget_low_s16(a3), vget_low_s16(b3));
-        let p3_hi = vmull_high_s16(a3, b3);
+            acc0 = vpadalq_s32(acc0, p0_lo);
+            acc1 = vpadalq_s32(acc1, p0_hi);
+            acc2 = vpadalq_s32(acc2, p1_lo);
+            acc3 = vpadalq_s32(acc3, p1_hi);
+            acc0 = vpadalq_s32(acc0, p2_lo);
+            acc1 = vpadalq_s32(acc1, p2_hi);
+            acc2 = vpadalq_s32(acc2, p3_lo);
+            acc3 = vpadalq_s32(acc3, p3_hi);
 
-        acc0 = vpadalq_s32(acc0, p0_lo);
-        acc1 = vpadalq_s32(acc1, p0_hi);
-        acc2 = vpadalq_s32(acc2, p1_lo);
-        acc3 = vpadalq_s32(acc3, p1_hi);
-        acc0 = vpadalq_s32(acc0, p2_lo);
-        acc1 = vpadalq_s32(acc1, p2_hi);
-        acc2 = vpadalq_s32(acc2, p3_lo);
-        acc3 = vpadalq_s32(acc3, p3_hi);
+            i += 32;
+        }
 
-        i += 32;
+        while i + 16 <= n {
+            let a0 = vld1q_s16(pa.add(i));
+            let b0 = vld1q_s16(pb.add(i));
+            let a1 = vld1q_s16(pa.add(i + 8));
+            let b1 = vld1q_s16(pb.add(i + 8));
+
+            acc0 = vpadalq_s32(acc0, vmull_s16(vget_low_s16(a0), vget_low_s16(b0)));
+            acc1 = vpadalq_s32(acc1, vmull_high_s16(a0, b0));
+            acc2 = vpadalq_s32(acc2, vmull_s16(vget_low_s16(a1), vget_low_s16(b1)));
+            acc3 = vpadalq_s32(acc3, vmull_high_s16(a1, b1));
+
+            i += 16;
+        }
+
+        let sum01 = vaddq_s64(acc0, acc1);
+        let sum23 = vaddq_s64(acc2, acc3);
+        let mut total = vaddvq_s64(vaddq_s64(sum01, sum23));
+        while i < n {
+            total += (a[i] as i64) * (b[i] as i64);
+            i += 1;
+        }
+        total
     }
-
-    while i + 16 <= n {
-        let a0 = vld1q_s16(pa.add(i));
-        let b0 = vld1q_s16(pb.add(i));
-        let a1 = vld1q_s16(pa.add(i + 8));
-        let b1 = vld1q_s16(pb.add(i + 8));
-
-        acc0 = vpadalq_s32(acc0, vmull_s16(vget_low_s16(a0), vget_low_s16(b0)));
-        acc1 = vpadalq_s32(acc1, vmull_high_s16(a0, b0));
-        acc2 = vpadalq_s32(acc2, vmull_s16(vget_low_s16(a1), vget_low_s16(b1)));
-        acc3 = vpadalq_s32(acc3, vmull_high_s16(a1, b1));
-
-        i += 16;
-    }
-
-    let sum01 = vaddq_s64(acc0, acc1);
-    let sum23 = vaddq_s64(acc2, acc3);
-    let mut total = vaddvq_s64(vaddq_s64(sum01, sum23));
-    while i < n {
-        total += (a[i] as i64) * (b[i] as i64);
-        i += 1;
-    }
-    total
 }
 
 /// Portable scalar exact `i16 · le_bytes_i16 -> i64` dot product.
@@ -380,103 +382,105 @@ pub fn dot_i16_le_bytes_with_tier(tier: SimdTier, q: &[i16], doc_le_bytes: &[u8]
 #[inline]
 unsafe fn dot_i16_le_bytes_neon(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
     use core::arch::aarch64::*;
+    unsafe {
+        let n = q.len();
+        let mut i = 0usize;
+        let mut acc0 = vdupq_n_s64(0);
+        let mut acc1 = vdupq_n_s64(0);
+        let mut acc2 = vdupq_n_s64(0);
+        let mut acc3 = vdupq_n_s64(0);
+        let pq = q.as_ptr();
+        let pb = doc_le_bytes.as_ptr();
 
-    let n = q.len();
-    let mut i = 0usize;
-    let mut acc0 = vdupq_n_s64(0);
-    let mut acc1 = vdupq_n_s64(0);
-    let mut acc2 = vdupq_n_s64(0);
-    let mut acc3 = vdupq_n_s64(0);
-    let pq = q.as_ptr();
-    let pb = doc_le_bytes.as_ptr();
+        while i + 32 <= n {
+            let a0 = vld1q_s16(pq.add(i));
+            let b0 = vreinterpretq_s16_u8(vld1q_u8(pb.add(i * 2)));
+            let a1 = vld1q_s16(pq.add(i + 8));
+            let b1 = vreinterpretq_s16_u8(vld1q_u8(pb.add((i + 8) * 2)));
+            let a2 = vld1q_s16(pq.add(i + 16));
+            let b2 = vreinterpretq_s16_u8(vld1q_u8(pb.add((i + 16) * 2)));
+            let a3 = vld1q_s16(pq.add(i + 24));
+            let b3 = vreinterpretq_s16_u8(vld1q_u8(pb.add((i + 24) * 2)));
 
-    while i + 32 <= n {
-        let a0 = vld1q_s16(pq.add(i));
-        let b0 = vreinterpretq_s16_u8(vld1q_u8(pb.add(i * 2)));
-        let a1 = vld1q_s16(pq.add(i + 8));
-        let b1 = vreinterpretq_s16_u8(vld1q_u8(pb.add((i + 8) * 2)));
-        let a2 = vld1q_s16(pq.add(i + 16));
-        let b2 = vreinterpretq_s16_u8(vld1q_u8(pb.add((i + 16) * 2)));
-        let a3 = vld1q_s16(pq.add(i + 24));
-        let b3 = vreinterpretq_s16_u8(vld1q_u8(pb.add((i + 24) * 2)));
+            acc0 = vpadalq_s32(acc0, vmull_s16(vget_low_s16(a0), vget_low_s16(b0)));
+            acc1 = vpadalq_s32(acc1, vmull_high_s16(a0, b0));
+            acc2 = vpadalq_s32(acc2, vmull_s16(vget_low_s16(a1), vget_low_s16(b1)));
+            acc3 = vpadalq_s32(acc3, vmull_high_s16(a1, b1));
+            acc0 = vpadalq_s32(acc0, vmull_s16(vget_low_s16(a2), vget_low_s16(b2)));
+            acc1 = vpadalq_s32(acc1, vmull_high_s16(a2, b2));
+            acc2 = vpadalq_s32(acc2, vmull_s16(vget_low_s16(a3), vget_low_s16(b3)));
+            acc3 = vpadalq_s32(acc3, vmull_high_s16(a3, b3));
 
-        acc0 = vpadalq_s32(acc0, vmull_s16(vget_low_s16(a0), vget_low_s16(b0)));
-        acc1 = vpadalq_s32(acc1, vmull_high_s16(a0, b0));
-        acc2 = vpadalq_s32(acc2, vmull_s16(vget_low_s16(a1), vget_low_s16(b1)));
-        acc3 = vpadalq_s32(acc3, vmull_high_s16(a1, b1));
-        acc0 = vpadalq_s32(acc0, vmull_s16(vget_low_s16(a2), vget_low_s16(b2)));
-        acc1 = vpadalq_s32(acc1, vmull_high_s16(a2, b2));
-        acc2 = vpadalq_s32(acc2, vmull_s16(vget_low_s16(a3), vget_low_s16(b3)));
-        acc3 = vpadalq_s32(acc3, vmull_high_s16(a3, b3));
+            i += 32;
+        }
 
-        i += 32;
+        while i + 16 <= n {
+            let a0 = vld1q_s16(pq.add(i));
+            let b0 = vreinterpretq_s16_u8(vld1q_u8(pb.add(i * 2)));
+            let a1 = vld1q_s16(pq.add(i + 8));
+            let b1 = vreinterpretq_s16_u8(vld1q_u8(pb.add((i + 8) * 2)));
+
+            acc0 = vpadalq_s32(acc0, vmull_s16(vget_low_s16(a0), vget_low_s16(b0)));
+            acc1 = vpadalq_s32(acc1, vmull_high_s16(a0, b0));
+            acc2 = vpadalq_s32(acc2, vmull_s16(vget_low_s16(a1), vget_low_s16(b1)));
+            acc3 = vpadalq_s32(acc3, vmull_high_s16(a1, b1));
+
+            i += 16;
+        }
+
+        let sum01 = vaddq_s64(acc0, acc1);
+        let sum23 = vaddq_s64(acc2, acc3);
+        let mut total = vaddvq_s64(vaddq_s64(sum01, sum23));
+        while i < n {
+            let v = i16::from_le_bytes([doc_le_bytes[i * 2], doc_le_bytes[i * 2 + 1]]);
+            total += (q[i] as i64) * (v as i64);
+            i += 1;
+        }
+        total
     }
-
-    while i + 16 <= n {
-        let a0 = vld1q_s16(pq.add(i));
-        let b0 = vreinterpretq_s16_u8(vld1q_u8(pb.add(i * 2)));
-        let a1 = vld1q_s16(pq.add(i + 8));
-        let b1 = vreinterpretq_s16_u8(vld1q_u8(pb.add((i + 8) * 2)));
-
-        acc0 = vpadalq_s32(acc0, vmull_s16(vget_low_s16(a0), vget_low_s16(b0)));
-        acc1 = vpadalq_s32(acc1, vmull_high_s16(a0, b0));
-        acc2 = vpadalq_s32(acc2, vmull_s16(vget_low_s16(a1), vget_low_s16(b1)));
-        acc3 = vpadalq_s32(acc3, vmull_high_s16(a1, b1));
-
-        i += 16;
-    }
-
-    let sum01 = vaddq_s64(acc0, acc1);
-    let sum23 = vaddq_s64(acc2, acc3);
-    let mut total = vaddvq_s64(vaddq_s64(sum01, sum23));
-    while i < n {
-        let v = i16::from_le_bytes([doc_le_bytes[i * 2], doc_le_bytes[i * 2 + 1]]);
-        total += (q[i] as i64) * (v as i64);
-        i += 1;
-    }
-    total
 }
 
 #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
 #[target_feature(enable = "avx2")]
 unsafe fn dot_i16_le_bytes_avx2(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
     use core::arch::x86_64::*;
+    unsafe {
+        let n = q.len();
+        let mut i = 0usize;
+        let mut acc0 = _mm256_setzero_si256();
+        let mut acc1 = _mm256_setzero_si256();
+        let min_i32 = _mm256_set1_epi32(i32::MIN);
+        let mut ovf = _mm256_setzero_si256();
+        let pq = q.as_ptr();
+        let pb = doc_le_bytes.as_ptr();
 
-    let n = q.len();
-    let mut i = 0usize;
-    let mut acc0 = _mm256_setzero_si256();
-    let mut acc1 = _mm256_setzero_si256();
-    let min_i32 = _mm256_set1_epi32(i32::MIN);
-    let mut ovf = _mm256_setzero_si256();
-    let pq = q.as_ptr();
-    let pb = doc_le_bytes.as_ptr();
+        while i + 16 <= n {
+            let a0 = _mm256_loadu_si256(pq.add(i) as *const __m256i);
+            let b0 = _mm256_loadu_si256(pb.add(i * 2) as *const __m256i);
+            let prod = _mm256_madd_epi16(a0, b0);
+            let eq = _mm256_cmpeq_epi32(prod, min_i32);
+            ovf = _mm256_sub_epi32(ovf, eq);
+            let lo64 = _mm256_cvtepi32_epi64(_mm256_castsi256_si128(prod));
+            let hi64 = _mm256_cvtepi32_epi64(_mm256_extracti128_si256(prod, 1));
+            acc0 = _mm256_add_epi64(acc0, lo64);
+            acc1 = _mm256_add_epi64(acc1, hi64);
+            i += 16;
+        }
 
-    while i + 16 <= n {
-        let a0 = _mm256_loadu_si256(pq.add(i) as *const __m256i);
-        let b0 = _mm256_loadu_si256(pb.add(i * 2) as *const __m256i);
-        let prod = _mm256_madd_epi16(a0, b0);
-        let eq = _mm256_cmpeq_epi32(prod, min_i32);
-        ovf = _mm256_sub_epi32(ovf, eq);
-        let lo64 = _mm256_cvtepi32_epi64(_mm256_castsi256_si128(prod));
-        let hi64 = _mm256_cvtepi32_epi64(_mm256_extracti128_si256(prod, 1));
-        acc0 = _mm256_add_epi64(acc0, lo64);
-        acc1 = _mm256_add_epi64(acc1, hi64);
-        i += 16;
+        let acc = _mm256_add_epi64(acc0, acc1);
+        let mut tmp = [0i64; 4];
+        _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc);
+        let mut ovf_lanes = [0u32; 8];
+        _mm256_storeu_si256(ovf_lanes.as_mut_ptr() as *mut __m256i, ovf);
+        let ovf_total: i64 = ovf_lanes.iter().map(|&x| x as i64).sum();
+        let mut total = tmp[0] + tmp[1] + tmp[2] + tmp[3] + (ovf_total << 32);
+        while i < n {
+            let v = i16::from_le_bytes([doc_le_bytes[i * 2], doc_le_bytes[i * 2 + 1]]);
+            total += (q[i] as i64) * (v as i64);
+            i += 1;
+        }
+        total
     }
-
-    let acc = _mm256_add_epi64(acc0, acc1);
-    let mut tmp = [0i64; 4];
-    _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, acc);
-    let mut ovf_lanes = [0u32; 8];
-    _mm256_storeu_si256(ovf_lanes.as_mut_ptr() as *mut __m256i, ovf);
-    let ovf_total: i64 = ovf_lanes.iter().map(|&x| x as i64).sum();
-    let mut total = tmp[0] + tmp[1] + tmp[2] + tmp[3] + (ovf_total << 32);
-    while i < n {
-        let v = i16::from_le_bytes([doc_le_bytes[i * 2], doc_le_bytes[i * 2 + 1]]);
-        total += (q[i] as i64) * (v as i64);
-        i += 1;
-    }
-    total
 }
 
 #[inline(always)]
@@ -1491,112 +1495,113 @@ unsafe fn score_tile_sdot_neon_dotprod(
     out: &mut [i64; TILE_DOCS],
 ) {
     use core::arch::aarch64::*;
+    unsafe {
+        let mut acc00 = vdupq_n_s64(0);
+        let mut acc01 = vdupq_n_s64(0);
+        let mut acc10 = vdupq_n_s64(0);
+        let mut acc11 = vdupq_n_s64(0);
+        let mut acc20 = vdupq_n_s64(0);
+        let mut acc21 = vdupq_n_s64(0);
+        let mut acc30 = vdupq_n_s64(0);
+        let mut acc31 = vdupq_n_s64(0);
 
-    let mut acc00 = vdupq_n_s64(0);
-    let mut acc01 = vdupq_n_s64(0);
-    let mut acc10 = vdupq_n_s64(0);
-    let mut acc11 = vdupq_n_s64(0);
-    let mut acc20 = vdupq_n_s64(0);
-    let mut acc21 = vdupq_n_s64(0);
-    let mut acc30 = vdupq_n_s64(0);
-    let mut acc31 = vdupq_n_s64(0);
+        let cp_base = tile_codes.as_ptr();
+        let zp_base = tile_zps.as_ptr();
+        let sp_base = tile_steps.as_ptr();
+        let qq_base = q_quads.as_ptr();
 
-    let cp_base = tile_codes.as_ptr();
-    let zp_base = tile_zps.as_ptr();
-    let sp_base = tile_steps.as_ptr();
-    let qq_base = q_quads.as_ptr();
+        for b in 0..n_blocks {
+            let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
+            let p1 = p0.add(SUBTILE_BLOCK_BYTES);
+            let p2 = p0.add(2 * SUBTILE_BLOCK_BYTES);
+            let p3 = p0.add(3 * SUBTILE_BLOCK_BYTES);
+            let qq = qq_base.add(b * QUADS_PER_BLOCK);
 
-    for b in 0..n_blocks {
-        let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
-        let p1 = p0.add(SUBTILE_BLOCK_BYTES);
-        let p2 = p0.add(2 * SUBTILE_BLOCK_BYTES);
-        let p3 = p0.add(3 * SUBTILE_BLOCK_BYTES);
-        let qq = qq_base.add(b * QUADS_PER_BLOCK);
+            let mut a0 = vdupq_n_s32(0);
+            let mut a1 = vdupq_n_s32(0);
+            let mut a2 = vdupq_n_s32(0);
+            let mut a3 = vdupq_n_s32(0);
+            let mut b0 = vdupq_n_s32(0);
+            let mut b1 = vdupq_n_s32(0);
+            let mut b2 = vdupq_n_s32(0);
+            let mut b3 = vdupq_n_s32(0);
 
-        let mut a0 = vdupq_n_s32(0);
-        let mut a1 = vdupq_n_s32(0);
-        let mut a2 = vdupq_n_s32(0);
-        let mut a3 = vdupq_n_s32(0);
-        let mut b0 = vdupq_n_s32(0);
-        let mut b1 = vdupq_n_s32(0);
-        let mut b2 = vdupq_n_s32(0);
-        let mut b3 = vdupq_n_s32(0);
+            for g in 0..4usize {
+                let ge = g * 2;
+                let go = ge + 1;
+                let q_e = vreinterpretq_s8_s32(vdupq_n_s32(*qq.add(ge)));
+                let q_o = vreinterpretq_s8_s32(vdupq_n_s32(*qq.add(go)));
+                let off_e = ge * 16;
+                let off_o = go * 16;
 
-        for g in 0..4usize {
-            let ge = g * 2;
-            let go = ge + 1;
-            let q_e = vreinterpretq_s8_s32(vdupq_n_s32(*qq.add(ge)));
-            let q_o = vreinterpretq_s8_s32(vdupq_n_s32(*qq.add(go)));
-            let off_e = ge * 16;
-            let off_o = go * 16;
+                a0 = vdotq_s32(a0, vld1q_s8(p0.add(off_e)), q_e);
+                a1 = vdotq_s32(a1, vld1q_s8(p1.add(off_e)), q_e);
+                a2 = vdotq_s32(a2, vld1q_s8(p2.add(off_e)), q_e);
+                a3 = vdotq_s32(a3, vld1q_s8(p3.add(off_e)), q_e);
 
-            a0 = vdotq_s32(a0, vld1q_s8(p0.add(off_e)), q_e);
-            a1 = vdotq_s32(a1, vld1q_s8(p1.add(off_e)), q_e);
-            a2 = vdotq_s32(a2, vld1q_s8(p2.add(off_e)), q_e);
-            a3 = vdotq_s32(a3, vld1q_s8(p3.add(off_e)), q_e);
+                b0 = vdotq_s32(b0, vld1q_s8(p0.add(off_o)), q_o);
+                b1 = vdotq_s32(b1, vld1q_s8(p1.add(off_o)), q_o);
+                b2 = vdotq_s32(b2, vld1q_s8(p2.add(off_o)), q_o);
+                b3 = vdotq_s32(b3, vld1q_s8(p3.add(off_o)), q_o);
+            }
 
-            b0 = vdotq_s32(b0, vld1q_s8(p0.add(off_o)), q_o);
-            b1 = vdotq_s32(b1, vld1q_s8(p1.add(off_o)), q_o);
-            b2 = vdotq_s32(b2, vld1q_s8(p2.add(off_o)), q_o);
-            b3 = vdotq_s32(b3, vld1q_s8(p3.add(off_o)), q_o);
+            let bias_v = vdupq_n_s32(*bias_128.get_unchecked(b));
+            let qscale = *q_scales.get_unchecked(b);
+            let qsum_v = vdupq_n_s32(*qhat_sums.get_unchecked(b));
+            let qsum_lo = vget_low_s32(qsum_v);
+
+            let d0 = vmulq_n_s32(vaddq_s32(vaddq_s32(a0, b0), bias_v), qscale);
+            let d1 = vmulq_n_s32(vaddq_s32(vaddq_s32(a1, b1), bias_v), qscale);
+            let d2 = vmulq_n_s32(vaddq_s32(vaddq_s32(a2, b2), bias_v), qscale);
+            let d3 = vmulq_n_s32(vaddq_s32(vaddq_s32(a3, b3), bias_v), qscale);
+
+            let meta_off = b * TILE_DOCS;
+            let z01 = vld1q_s16(zp_base.add(meta_off));
+            let z23 = vld1q_s16(zp_base.add(meta_off + 8));
+            let s01 = vld1q_u16(sp_base.add(meta_off));
+            let s23 = vld1q_u16(sp_base.add(meta_off + 8));
+
+            let zp0 = vmovl_s16(vget_low_s16(z01));
+            let zp1 = vmovl_high_s16(z01);
+            let zp2 = vmovl_s16(vget_low_s16(z23));
+            let zp3 = vmovl_high_s16(z23);
+
+            let st0 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(s01)));
+            let st1 = vreinterpretq_s32_u32(vmovl_high_u16(s01));
+            let st2 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(s23)));
+            let st3 = vreinterpretq_s32_u32(vmovl_high_u16(s23));
+
+            acc00 = vmlal_s32(acc00, vget_low_s32(zp0), qsum_lo);
+            acc01 = vmlal_high_s32(acc01, zp0, qsum_v);
+            acc00 = vmlal_s32(acc00, vget_low_s32(st0), vget_low_s32(d0));
+            acc01 = vmlal_high_s32(acc01, st0, d0);
+
+            acc10 = vmlal_s32(acc10, vget_low_s32(zp1), qsum_lo);
+            acc11 = vmlal_high_s32(acc11, zp1, qsum_v);
+            acc10 = vmlal_s32(acc10, vget_low_s32(st1), vget_low_s32(d1));
+            acc11 = vmlal_high_s32(acc11, st1, d1);
+
+            acc20 = vmlal_s32(acc20, vget_low_s32(zp2), qsum_lo);
+            acc21 = vmlal_high_s32(acc21, zp2, qsum_v);
+            acc20 = vmlal_s32(acc20, vget_low_s32(st2), vget_low_s32(d2));
+            acc21 = vmlal_high_s32(acc21, st2, d2);
+
+            acc30 = vmlal_s32(acc30, vget_low_s32(zp3), qsum_lo);
+            acc31 = vmlal_high_s32(acc31, zp3, qsum_v);
+            acc30 = vmlal_s32(acc30, vget_low_s32(st3), vget_low_s32(d3));
+            acc31 = vmlal_high_s32(acc31, st3, d3);
         }
 
-        let bias_v = vdupq_n_s32(*bias_128.get_unchecked(b));
-        let qscale = *q_scales.get_unchecked(b);
-        let qsum_v = vdupq_n_s32(*qhat_sums.get_unchecked(b));
-        let qsum_lo = vget_low_s32(qsum_v);
-
-        let d0 = vmulq_n_s32(vaddq_s32(vaddq_s32(a0, b0), bias_v), qscale);
-        let d1 = vmulq_n_s32(vaddq_s32(vaddq_s32(a1, b1), bias_v), qscale);
-        let d2 = vmulq_n_s32(vaddq_s32(vaddq_s32(a2, b2), bias_v), qscale);
-        let d3 = vmulq_n_s32(vaddq_s32(vaddq_s32(a3, b3), bias_v), qscale);
-
-        let meta_off = b * TILE_DOCS;
-        let z01 = vld1q_s16(zp_base.add(meta_off));
-        let z23 = vld1q_s16(zp_base.add(meta_off + 8));
-        let s01 = vld1q_u16(sp_base.add(meta_off));
-        let s23 = vld1q_u16(sp_base.add(meta_off + 8));
-
-        let zp0 = vmovl_s16(vget_low_s16(z01));
-        let zp1 = vmovl_high_s16(z01);
-        let zp2 = vmovl_s16(vget_low_s16(z23));
-        let zp3 = vmovl_high_s16(z23);
-
-        let st0 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(s01)));
-        let st1 = vreinterpretq_s32_u32(vmovl_high_u16(s01));
-        let st2 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(s23)));
-        let st3 = vreinterpretq_s32_u32(vmovl_high_u16(s23));
-
-        acc00 = vmlal_s32(acc00, vget_low_s32(zp0), qsum_lo);
-        acc01 = vmlal_high_s32(acc01, zp0, qsum_v);
-        acc00 = vmlal_s32(acc00, vget_low_s32(st0), vget_low_s32(d0));
-        acc01 = vmlal_high_s32(acc01, st0, d0);
-
-        acc10 = vmlal_s32(acc10, vget_low_s32(zp1), qsum_lo);
-        acc11 = vmlal_high_s32(acc11, zp1, qsum_v);
-        acc10 = vmlal_s32(acc10, vget_low_s32(st1), vget_low_s32(d1));
-        acc11 = vmlal_high_s32(acc11, st1, d1);
-
-        acc20 = vmlal_s32(acc20, vget_low_s32(zp2), qsum_lo);
-        acc21 = vmlal_high_s32(acc21, zp2, qsum_v);
-        acc20 = vmlal_s32(acc20, vget_low_s32(st2), vget_low_s32(d2));
-        acc21 = vmlal_high_s32(acc21, st2, d2);
-
-        acc30 = vmlal_s32(acc30, vget_low_s32(zp3), qsum_lo);
-        acc31 = vmlal_high_s32(acc31, zp3, qsum_v);
-        acc30 = vmlal_s32(acc30, vget_low_s32(st3), vget_low_s32(d3));
-        acc31 = vmlal_high_s32(acc31, st3, d3);
+        let op = out.as_mut_ptr();
+        vst1q_s64(op, acc00);
+        vst1q_s64(op.add(2), acc01);
+        vst1q_s64(op.add(4), acc10);
+        vst1q_s64(op.add(6), acc11);
+        vst1q_s64(op.add(8), acc20);
+        vst1q_s64(op.add(10), acc21);
+        vst1q_s64(op.add(12), acc30);
+        vst1q_s64(op.add(14), acc31);
     }
-
-    let op = out.as_mut_ptr();
-    vst1q_s64(op, acc00);
-    vst1q_s64(op.add(2), acc01);
-    vst1q_s64(op.add(4), acc10);
-    vst1q_s64(op.add(6), acc11);
-    vst1q_s64(op.add(8), acc20);
-    vst1q_s64(op.add(10), acc21);
-    vst1q_s64(op.add(12), acc30);
-    vst1q_s64(op.add(14), acc31);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1616,50 +1621,51 @@ unsafe fn score_subtile4_sdot_neon_dotprod(
     out: &mut [i64; SUBTILE_DOCS],
 ) {
     use core::arch::aarch64::*;
+    unsafe {
+        let mut acc0 = vdupq_n_s64(0);
+        let mut acc1 = vdupq_n_s64(0);
+        let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES);
+        let zp_base = tile_zps.as_ptr().add(sub * SUBTILE_DOCS);
+        let sp_base = tile_steps.as_ptr().add(sub * SUBTILE_DOCS);
+        let qq_base = q_quads.as_ptr();
 
-    let mut acc0 = vdupq_n_s64(0);
-    let mut acc1 = vdupq_n_s64(0);
-    let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES);
-    let zp_base = tile_zps.as_ptr().add(sub * SUBTILE_DOCS);
-    let sp_base = tile_steps.as_ptr().add(sub * SUBTILE_DOCS);
-    let qq_base = q_quads.as_ptr();
+        for b in 0..n_blocks {
+            let p = cp_base.add(b * TILE_BLOCK_BYTES);
+            let qq = qq_base.add(b * QUADS_PER_BLOCK);
+            let mut a = vdupq_n_s32(0);
+            let mut c = vdupq_n_s32(0);
 
-    for b in 0..n_blocks {
-        let p = cp_base.add(b * TILE_BLOCK_BYTES);
-        let qq = qq_base.add(b * QUADS_PER_BLOCK);
-        let mut a = vdupq_n_s32(0);
-        let mut c = vdupq_n_s32(0);
+            for g in 0..4usize {
+                let ge = g * 2;
+                let go = ge + 1;
+                let q_e = vreinterpretq_s8_s32(vdupq_n_s32(*qq.add(ge)));
+                let q_o = vreinterpretq_s8_s32(vdupq_n_s32(*qq.add(go)));
+                a = vdotq_s32(a, vld1q_s8(p.add(ge * 16)), q_e);
+                c = vdotq_s32(c, vld1q_s8(p.add(go * 16)), q_o);
+            }
 
-        for g in 0..4usize {
-            let ge = g * 2;
-            let go = ge + 1;
-            let q_e = vreinterpretq_s8_s32(vdupq_n_s32(*qq.add(ge)));
-            let q_o = vreinterpretq_s8_s32(vdupq_n_s32(*qq.add(go)));
-            a = vdotq_s32(a, vld1q_s8(p.add(ge * 16)), q_e);
-            c = vdotq_s32(c, vld1q_s8(p.add(go * 16)), q_o);
+            let bias_v = vdupq_n_s32(*bias_128.get_unchecked(b));
+            let sd = vmulq_n_s32(
+                vaddq_s32(vaddq_s32(a, c), bias_v),
+                *q_scales.get_unchecked(b),
+            );
+            let qsum_v = vdupq_n_s32(*qhat_sums.get_unchecked(b));
+
+            let meta_off = b * TILE_DOCS;
+            let z4 = vld1_s16(zp_base.add(meta_off));
+            let s4 = vld1_u16(sp_base.add(meta_off));
+            let zp = vmovl_s16(z4);
+            let st = vreinterpretq_s32_u32(vmovl_u16(s4));
+
+            acc0 = vmlal_s32(acc0, vget_low_s32(zp), vget_low_s32(qsum_v));
+            acc1 = vmlal_high_s32(acc1, zp, qsum_v);
+            acc0 = vmlal_s32(acc0, vget_low_s32(st), vget_low_s32(sd));
+            acc1 = vmlal_high_s32(acc1, st, sd);
         }
 
-        let bias_v = vdupq_n_s32(*bias_128.get_unchecked(b));
-        let sd = vmulq_n_s32(
-            vaddq_s32(vaddq_s32(a, c), bias_v),
-            *q_scales.get_unchecked(b),
-        );
-        let qsum_v = vdupq_n_s32(*qhat_sums.get_unchecked(b));
-
-        let meta_off = b * TILE_DOCS;
-        let z4 = vld1_s16(zp_base.add(meta_off));
-        let s4 = vld1_u16(sp_base.add(meta_off));
-        let zp = vmovl_s16(z4);
-        let st = vreinterpretq_s32_u32(vmovl_u16(s4));
-
-        acc0 = vmlal_s32(acc0, vget_low_s32(zp), vget_low_s32(qsum_v));
-        acc1 = vmlal_high_s32(acc1, zp, qsum_v);
-        acc0 = vmlal_s32(acc0, vget_low_s32(st), vget_low_s32(sd));
-        acc1 = vmlal_high_s32(acc1, st, sd);
+        vst1q_s64(out.as_mut_ptr(), acc0);
+        vst1q_s64(out.as_mut_ptr().add(2), acc1);
     }
-
-    vst1q_s64(out.as_mut_ptr(), acc0);
-    vst1q_s64(out.as_mut_ptr().add(2), acc1);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1678,44 +1684,45 @@ unsafe fn score_doc_in_tile_sdot_neon_dotprod(
     bias_128: &[i32],
 ) -> i64 {
     use core::arch::aarch64::*;
+    unsafe {
+        let sub = lane >> 2;
+        let d = lane & 3;
+        let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
+        let zp_base = tile_zps.as_ptr().add(lane);
+        let sp_base = tile_steps.as_ptr().add(lane);
+        let qp_base = q_i8.as_ptr();
 
-    let sub = lane >> 2;
-    let d = lane & 3;
-    let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
-    let zp_base = tile_zps.as_ptr().add(lane);
-    let sp_base = tile_steps.as_ptr().add(lane);
-    let qp_base = q_i8.as_ptr();
+        let mut acc: i64 = 0;
+        for b in 0..n_blocks {
+            let p = cp_base.add(b * TILE_BLOCK_BYTES);
+            let c0 = core::ptr::read_unaligned(p as *const i32);
+            let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
+            let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
+            let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
+            let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
+            let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
+            let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
+            let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
 
-    let mut acc: i64 = 0;
-    for b in 0..n_blocks {
-        let p = cp_base.add(b * TILE_BLOCK_BYTES);
-        let c0 = core::ptr::read_unaligned(p as *const i32);
-        let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
-        let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
-        let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
-        let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
-        let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
-        let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
-        let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
+            let v_lo = vld1q_s32([c0, c1, c2, c3].as_ptr());
+            let v_hi = vld1q_s32([c4, c5, c6, c7].as_ptr());
+            let qp = qp_base.add(b * 32);
+            let q_lo = vld1q_s8(qp);
+            let q_hi = vld1q_s8(qp.add(16));
 
-        let v_lo = vld1q_s32([c0, c1, c2, c3].as_ptr());
-        let v_hi = vld1q_s32([c4, c5, c6, c7].as_ptr());
-        let qp = qp_base.add(b * 32);
-        let q_lo = vld1q_s8(qp);
-        let q_hi = vld1q_s8(qp.add(16));
-
-        let dot_v = vdotq_s32(
-            vdotq_s32(vdupq_n_s32(0), vreinterpretq_s8_s32(v_lo), q_lo),
-            vreinterpretq_s8_s32(v_hi),
-            q_hi,
-        );
-        let dot_s = vaddvq_s32(dot_v);
-        let scaled_dot = (dot_s + *bias_128.get_unchecked(b)) * *q_scales.get_unchecked(b);
-        let meta_off = b * TILE_DOCS;
-        acc += (*zp_base.add(meta_off) as i64) * (*qhat_sums.get_unchecked(b) as i64)
-            + (*sp_base.add(meta_off) as i64) * (scaled_dot as i64);
+            let dot_v = vdotq_s32(
+                vdotq_s32(vdupq_n_s32(0), vreinterpretq_s8_s32(v_lo), q_lo),
+                vreinterpretq_s8_s32(v_hi),
+                q_hi,
+            );
+            let dot_s = vaddvq_s32(dot_v);
+            let scaled_dot = (dot_s + *bias_128.get_unchecked(b)) * *q_scales.get_unchecked(b);
+            let meta_off = b * TILE_DOCS;
+            acc += (*zp_base.add(meta_off) as i64) * (*qhat_sums.get_unchecked(b) as i64)
+                + (*sp_base.add(meta_off) as i64) * (scaled_dot as i64);
+        }
+        acc
     }
-    acc
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1730,62 +1737,63 @@ unsafe fn score_doc_in_tile_i16_neon(
     q_sums: &[i32],
 ) -> i64 {
     use core::arch::aarch64::*;
+    unsafe {
+        let sub = lane >> 2;
+        let d = lane & 3;
+        let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
+        let zp_base = tile_zps.as_ptr().add(lane);
+        let sp_base = tile_steps.as_ptr().add(lane);
+        let qp_base = q_padded.as_ptr();
+        let mask_80 = vdupq_n_u8(0x80);
 
-    let sub = lane >> 2;
-    let d = lane & 3;
-    let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
-    let zp_base = tile_zps.as_ptr().add(lane);
-    let sp_base = tile_steps.as_ptr().add(lane);
-    let qp_base = q_padded.as_ptr();
-    let mask_80 = vdupq_n_u8(0x80);
+        let mut val: i64 = 0;
+        for b in 0..n_blocks {
+            let p = cp_base.add(b * TILE_BLOCK_BYTES);
+            let c0 = core::ptr::read_unaligned(p as *const i32);
+            let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
+            let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
+            let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
+            let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
+            let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
+            let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
+            let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
 
-    let mut val: i64 = 0;
-    for b in 0..n_blocks {
-        let p = cp_base.add(b * TILE_BLOCK_BYTES);
-        let c0 = core::ptr::read_unaligned(p as *const i32);
-        let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
-        let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
-        let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
-        let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
-        let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
-        let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
-        let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
+            let d0 = veorq_u8(
+                vreinterpretq_u8_s32(vld1q_s32([c0, c1, c2, c3].as_ptr())),
+                mask_80,
+            );
+            let d1 = veorq_u8(
+                vreinterpretq_u8_s32(vld1q_s32([c4, c5, c6, c7].as_ptr())),
+                mask_80,
+            );
 
-        let d0 = veorq_u8(
-            vreinterpretq_u8_s32(vld1q_s32([c0, c1, c2, c3].as_ptr())),
-            mask_80,
-        );
-        let d1 = veorq_u8(
-            vreinterpretq_u8_s32(vld1q_s32([c4, c5, c6, c7].as_ptr())),
-            mask_80,
-        );
+            let d0_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(d0)));
+            let d0_hi = vreinterpretq_s16_u16(vmovl_high_u8(d0));
+            let d1_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(d1)));
+            let d1_hi = vreinterpretq_s16_u16(vmovl_high_u8(d1));
 
-        let d0_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(d0)));
-        let d0_hi = vreinterpretq_s16_u16(vmovl_high_u8(d0));
-        let d1_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(d1)));
-        let d1_hi = vreinterpretq_s16_u16(vmovl_high_u8(d1));
+            let qp = qp_base.add(b * 32);
+            let q0 = vld1q_s16(qp);
+            let q1 = vld1q_s16(qp.add(8));
+            let q2 = vld1q_s16(qp.add(16));
+            let q3 = vld1q_s16(qp.add(24));
 
-        let qp = qp_base.add(b * 32);
-        let q0 = vld1q_s16(qp);
-        let q1 = vld1q_s16(qp.add(8));
-        let q2 = vld1q_s16(qp.add(16));
-        let q3 = vld1q_s16(qp.add(24));
+            let mut acc0 = vmull_s16(vget_low_s16(q0), vget_low_s16(d0_lo));
+            let mut acc1 = vmull_high_s16(q0, d0_lo);
+            acc0 = vmlal_s16(acc0, vget_low_s16(q1), vget_low_s16(d0_hi));
+            acc1 = vmlal_high_s16(acc1, q1, d0_hi);
+            acc0 = vmlal_s16(acc0, vget_low_s16(q2), vget_low_s16(d1_lo));
+            acc1 = vmlal_high_s16(acc1, q2, d1_lo);
+            acc0 = vmlal_s16(acc0, vget_low_s16(q3), vget_low_s16(d1_hi));
+            acc1 = vmlal_high_s16(acc1, q3, d1_hi);
 
-        let mut acc0 = vmull_s16(vget_low_s16(q0), vget_low_s16(d0_lo));
-        let mut acc1 = vmull_high_s16(q0, d0_lo);
-        acc0 = vmlal_s16(acc0, vget_low_s16(q1), vget_low_s16(d0_hi));
-        acc1 = vmlal_high_s16(acc1, q1, d0_hi);
-        acc0 = vmlal_s16(acc0, vget_low_s16(q2), vget_low_s16(d1_lo));
-        acc1 = vmlal_high_s16(acc1, q2, d1_lo);
-        acc0 = vmlal_s16(acc0, vget_low_s16(q3), vget_low_s16(d1_hi));
-        acc1 = vmlal_high_s16(acc1, q3, d1_hi);
-
-        let dot_b = vaddvq_s32(vaddq_s32(acc0, acc1));
-        let meta_off = b * TILE_DOCS;
-        val += (*zp_base.add(meta_off) as i64) * (*q_sums.get_unchecked(b) as i64)
-            + (*sp_base.add(meta_off) as i64) * (dot_b as i64);
+            let dot_b = vaddvq_s32(vaddq_s32(acc0, acc1));
+            let meta_off = b * TILE_DOCS;
+            val += (*zp_base.add(meta_off) as i64) * (*q_sums.get_unchecked(b) as i64)
+                + (*sp_base.add(meta_off) as i64) * (dot_b as i64);
+        }
+        val
     }
-    val
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1812,30 +1820,32 @@ unsafe fn score_tiles_tracked_neon_dotprod(
     out: &mut [(i64, u64)],
 ) {
     let mut tile_vals = [0i64; TILE_DOCS];
-    for t in 0..n_tiles {
-        let tile = start_tile + t;
-        let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
-        let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-        let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-        score_tile_sdot_neon_dotprod(
-            n_blocks,
-            tc,
-            tz,
-            ts,
-            q_quads,
-            q_scales,
-            qhat_sums,
-            bias_128,
-            &mut tile_vals,
-        );
-        let out_off = t * TILE_DOCS;
-        let doc_base = tile * TILE_DOCS;
-        let take = (valid_docs - out_off).min(TILE_DOCS);
-        for (lane, &tv) in tile_vals.iter().enumerate().take(take) {
-            let doc_idx = doc_base + lane;
-            let err = q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
-                + q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
-            *out.get_unchecked_mut(out_off + lane) = (tv, err);
+    unsafe {
+        for t in 0..n_tiles {
+            let tile = start_tile + t;
+            let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
+            let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+            let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+            score_tile_sdot_neon_dotprod(
+                n_blocks,
+                tc,
+                tz,
+                ts,
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                &mut tile_vals,
+            );
+            let out_off = t * TILE_DOCS;
+            let doc_base = tile * TILE_DOCS;
+            let take = (valid_docs - out_off).min(TILE_DOCS);
+            for (lane, &tv) in tile_vals.iter().enumerate().take(take) {
+                let doc_idx = doc_base + lane;
+                let err = q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
+                    + q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
+                *out.get_unchecked_mut(out_off + lane) = (tv, err);
+            }
         }
     }
 }
@@ -1866,81 +1876,84 @@ unsafe fn score_filtered_tracked_neon_dotprod(
     let mut tile_vals = [0i64; TILE_DOCS];
     let mut sub_vals = [0i64; SUBTILE_DOCS];
     let mut pos = 0usize;
-    while pos < count {
-        let first_id = ids[pos];
-        let tile = first_id / TILE_DOCS;
-        let mut run = 1usize;
-        while pos + run < count && (ids[pos + run] / TILE_DOCS) == tile {
-            run += 1;
-        }
-        let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
-        let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-        let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-        if run >= 4 {
-            score_tile_sdot_neon_dotprod(
-                n_blocks,
-                tc,
-                tz,
-                ts,
-                q_quads,
-                q_scales,
-                qhat_sums,
-                bias_128,
-                &mut tile_vals,
-            );
-            for r in 0..run {
-                let id = ids[pos + r];
-                let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-                out[pos + r] = (tile_vals[id % TILE_DOCS], err);
+    unsafe {
+        while pos < count {
+            let first_id = ids[pos];
+            let tile = first_id / TILE_DOCS;
+            let mut run = 1usize;
+            while pos + run < count && (ids[pos + run] / TILE_DOCS) == tile {
+                run += 1;
             }
-            pos += run;
-        } else {
-            let sub_id = first_id / SUBTILE_DOCS;
-            let mut sub_run = 1usize;
-            while pos + sub_run < count && (ids[pos + sub_run] / SUBTILE_DOCS) == sub_id {
-                sub_run += 1;
-            }
-            if sub_run >= 2 {
-                let sub = (first_id % TILE_DOCS) / SUBTILE_DOCS;
-                score_subtile4_sdot_neon_dotprod(
+            let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
+            let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+            let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+            if run >= 4 {
+                score_tile_sdot_neon_dotprod(
                     n_blocks,
                     tc,
                     tz,
                     ts,
-                    sub,
                     q_quads,
                     q_scales,
                     qhat_sums,
                     bias_128,
-                    &mut sub_vals,
+                    &mut tile_vals,
                 );
-                for r in 0..sub_run {
+                for r in 0..run {
                     let id = ids[pos + r];
                     let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-                    out[pos + r] = (sub_vals[id % SUBTILE_DOCS], err);
+                    out[pos + r] = (tile_vals[id % TILE_DOCS], err);
                 }
-                pos += sub_run;
+                pos += run;
             } else {
-                const PF: usize = 2;
-                if pos + PF < count {
-                    prefetch_doc_in_tile(
-                        n_blocks,
-                        tile_code_stride,
-                        tile_meta_stride,
-                        tile_codes,
-                        tile_zps,
-                        tile_steps,
-                        tile,
-                        ids[pos + PF],
-                    );
+                let sub_id = first_id / SUBTILE_DOCS;
+                let mut sub_run = 1usize;
+                while pos + sub_run < count && (ids[pos + sub_run] / SUBTILE_DOCS) == sub_id {
+                    sub_run += 1;
                 }
-                let lane = first_id % TILE_DOCS;
-                let v = score_doc_in_tile_sdot_neon_dotprod(
-                    n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
-                );
-                let err = q_res_l2 * (d_hat_l2[first_id] as u64) + q_l2 * (r_l2[first_id] as u64);
-                out[pos] = (v, err);
-                pos += 1;
+                if sub_run >= 2 {
+                    let sub = (first_id % TILE_DOCS) / SUBTILE_DOCS;
+                    score_subtile4_sdot_neon_dotprod(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        sub,
+                        q_quads,
+                        q_scales,
+                        qhat_sums,
+                        bias_128,
+                        &mut sub_vals,
+                    );
+                    for r in 0..sub_run {
+                        let id = ids[pos + r];
+                        let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
+                        out[pos + r] = (sub_vals[id % SUBTILE_DOCS], err);
+                    }
+                    pos += sub_run;
+                } else {
+                    const PF: usize = 2;
+                    if pos + PF < count {
+                        prefetch_doc_in_tile(
+                            n_blocks,
+                            tile_code_stride,
+                            tile_meta_stride,
+                            tile_codes,
+                            tile_zps,
+                            tile_steps,
+                            tile,
+                            ids[pos + PF],
+                        );
+                    }
+                    let lane = first_id % TILE_DOCS;
+                    let v = score_doc_in_tile_sdot_neon_dotprod(
+                        n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
+                    );
+                    let err =
+                        q_res_l2 * (d_hat_l2[first_id] as u64) + q_l2 * (r_l2[first_id] as u64);
+                    out[pos] = (v, err);
+                    pos += 1;
+                }
             }
         }
     }
@@ -1966,9 +1979,12 @@ unsafe fn score_tile_sdot_neon_dispatch(
     out: &mut [i64; TILE_DOCS],
 ) {
     if dotprod {
-        score_tile_sdot_neon_dotprod(
-            n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, bias_128, out,
-        );
+        unsafe {
+            score_tile_sdot_neon_dotprod(
+                n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, bias_128,
+                out,
+            );
+        }
     } else {
         let _ = q_quads;
         score_tile_sdot_scalar(
@@ -1998,10 +2014,12 @@ unsafe fn score_subtile4_sdot_neon_dispatch(
     out: &mut [i64; SUBTILE_DOCS],
 ) {
     if dotprod {
-        score_subtile4_sdot_neon_dotprod(
-            n_blocks, tile_codes, tile_zps, tile_steps, sub, q_quads, q_scales, qhat_sums,
-            bias_128, out,
-        );
+        unsafe {
+            score_subtile4_sdot_neon_dotprod(
+                n_blocks, tile_codes, tile_zps, tile_steps, sub, q_quads, q_scales, qhat_sums,
+                bias_128, out,
+            );
+        }
     } else {
         let _ = q_quads;
         score_subtile4_sdot_scalar(
@@ -2030,9 +2048,12 @@ unsafe fn score_doc_in_tile_sdot_neon_dispatch(
     bias_128: &[i32],
 ) -> i64 {
     if dotprod {
-        score_doc_in_tile_sdot_neon_dotprod(
-            n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums, bias_128,
-        )
+        unsafe {
+            score_doc_in_tile_sdot_neon_dotprod(
+                n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums,
+                bias_128,
+            )
+        }
     } else {
         score_doc_in_tile_sdot_scalar(
             n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums, bias_128,
@@ -2069,26 +2090,28 @@ unsafe fn score_tiles_tracked_neon_dispatch(
     out: &mut [(i64, u64)],
 ) {
     if dotprod {
-        score_tiles_tracked_neon_dotprod(
-            start_tile,
-            n_tiles,
-            valid_docs,
-            n_blocks,
-            tile_code_stride,
-            tile_meta_stride,
-            tile_codes,
-            tile_zps,
-            tile_steps,
-            r_l2,
-            d_hat_l2,
-            q_quads,
-            q_scales,
-            qhat_sums,
-            bias_128,
-            q_l2,
-            q_res_l2,
-            out,
-        );
+        unsafe {
+            score_tiles_tracked_neon_dotprod(
+                start_tile,
+                n_tiles,
+                valid_docs,
+                n_blocks,
+                tile_code_stride,
+                tile_meta_stride,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                r_l2,
+                d_hat_l2,
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                q_l2,
+                q_res_l2,
+                out,
+            );
+        }
     } else {
         let _ = q_quads;
         let mut tile_vals = [0i64; TILE_DOCS];
@@ -2147,25 +2170,27 @@ unsafe fn score_filtered_tracked_neon_dispatch(
     out: &mut [(i64, u64)],
 ) {
     if dotprod {
-        score_filtered_tracked_neon_dotprod(
-            ids,
-            n_blocks,
-            tile_code_stride,
-            tile_meta_stride,
-            tile_codes,
-            tile_zps,
-            tile_steps,
-            r_l2,
-            d_hat_l2,
-            q_i8,
-            q_quads,
-            q_scales,
-            qhat_sums,
-            bias_128,
-            q_l2,
-            q_res_l2,
-            out,
-        );
+        unsafe {
+            score_filtered_tracked_neon_dotprod(
+                ids,
+                n_blocks,
+                tile_code_stride,
+                tile_meta_stride,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                r_l2,
+                d_hat_l2,
+                q_i8,
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                q_l2,
+                q_res_l2,
+                out,
+            );
+        }
     } else {
         let _ = q_quads;
         for (pos, &id) in ids.iter().enumerate() {
@@ -2194,12 +2219,14 @@ unsafe fn accum_subtile4_avx2(
     qsum_64: core::arch::x86_64::__m256i,
 ) -> core::arch::x86_64::__m256i {
     use core::arch::x86_64::*;
-    let dots_64 = _mm256_cvtepi32_epi64(dot_128);
-    let steps_64 = _mm256_cvtepu16_epi64(_mm_loadl_epi64(sp_ptr as *const __m128i));
-    let zps_64 = _mm256_cvtepi16_epi64(_mm_loadl_epi64(zp_ptr as *const __m128i));
-    let prod_step = _mm256_mul_epi32(dots_64, steps_64);
-    let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
-    _mm256_add_epi64(acc, _mm256_add_epi64(prod_step, prod_zp))
+    unsafe {
+        let dots_64 = _mm256_cvtepi32_epi64(dot_128);
+        let steps_64 = _mm256_cvtepu16_epi64(_mm_loadl_epi64(sp_ptr as *const __m128i));
+        let zps_64 = _mm256_cvtepi16_epi64(_mm_loadl_epi64(zp_ptr as *const __m128i));
+        let prod_step = _mm256_mul_epi32(dots_64, steps_64);
+        let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
+        _mm256_add_epi64(acc, _mm256_add_epi64(prod_step, prod_zp))
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2212,23 +2239,24 @@ unsafe fn subtile_dot_s_avx2(
     qscale: i32,
 ) -> core::arch::x86_64::__m128i {
     use core::arch::x86_64::*;
-
-    let mut pair_acc = _mm256_setzero_si256();
-    for (g, &q_quad) in qq.iter().enumerate().take(QUADS_PER_BLOCK) {
-        let c_128 = _mm_loadu_si128(sub_ptr.add(g * 16) as *const __m128i);
-        let c_16 = _mm256_cvtepi8_epi16(c_128);
-        let q_16 = _mm256_cvtepi8_epi16(_mm_set1_epi32(q_quad));
-        pair_acc = _mm256_add_epi32(pair_acc, _mm256_madd_epi16(c_16, q_16));
+    unsafe {
+        let mut pair_acc = _mm256_setzero_si256();
+        for (g, &q_quad) in qq.iter().enumerate().take(QUADS_PER_BLOCK) {
+            let c_128 = _mm_loadu_si128(sub_ptr.add(g * 16) as *const __m128i);
+            let c_16 = _mm256_cvtepi8_epi16(c_128);
+            let q_16 = _mm256_cvtepi8_epi16(_mm_set1_epi32(q_quad));
+            pair_acc = _mm256_add_epi32(pair_acc, _mm256_madd_epi16(c_16, q_16));
+        }
+        let shuf = _mm256_shuffle_epi32(pair_acc, 0b10_11_00_01);
+        let summed = _mm256_add_epi32(pair_acc, shuf);
+        let lo = _mm_castsi128_ps(_mm256_castsi256_si128(summed));
+        let hi = _mm_castsi128_ps(_mm256_extracti128_si256::<1>(summed));
+        let dot_s = _mm_castps_si128(_mm_shuffle_ps(lo, hi, 0b10_00_10_00));
+        _mm_mullo_epi32(
+            _mm_add_epi32(dot_s, _mm_set1_epi32(bias)),
+            _mm_set1_epi32(qscale),
+        )
     }
-    let shuf = _mm256_shuffle_epi32(pair_acc, 0b10_11_00_01);
-    let summed = _mm256_add_epi32(pair_acc, shuf);
-    let lo = _mm_castsi128_ps(_mm256_castsi256_si128(summed));
-    let hi = _mm_castsi128_ps(_mm256_extracti128_si256::<1>(summed));
-    let dot_s = _mm_castps_si128(_mm_shuffle_ps(lo, hi, 0b10_00_10_00));
-    _mm_mullo_epi32(
-        _mm_add_epi32(dot_s, _mm_set1_epi32(bias)),
-        _mm_set1_epi32(qscale),
-    )
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2247,64 +2275,65 @@ unsafe fn score_tile_sdot_avx2(
     out: &mut [i64; TILE_DOCS],
 ) {
     use core::arch::x86_64::*;
+    unsafe {
+        let mut acc0 = _mm256_setzero_si256();
+        let mut acc1 = _mm256_setzero_si256();
+        let mut acc2 = _mm256_setzero_si256();
+        let mut acc3 = _mm256_setzero_si256();
 
-    let mut acc0 = _mm256_setzero_si256();
-    let mut acc1 = _mm256_setzero_si256();
-    let mut acc2 = _mm256_setzero_si256();
-    let mut acc3 = _mm256_setzero_si256();
+        let cp_base = tile_codes.as_ptr();
+        let zp_base = tile_zps.as_ptr();
+        let sp_base = tile_steps.as_ptr();
 
-    let cp_base = tile_codes.as_ptr();
-    let zp_base = tile_zps.as_ptr();
-    let sp_base = tile_steps.as_ptr();
+        for b in 0..n_blocks {
+            let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
+            let bias = bias_128[b];
+            let qscale = q_scales[b];
+            let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
+            let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
 
-    for b in 0..n_blocks {
-        let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
-        let bias = bias_128[b];
-        let qscale = q_scales[b];
-        let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
-        let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
+            let d0 = subtile_dot_s_avx2(p0, qq, bias, qscale);
+            let d1 = subtile_dot_s_avx2(p0.add(SUBTILE_BLOCK_BYTES), qq, bias, qscale);
+            let d2 = subtile_dot_s_avx2(p0.add(2 * SUBTILE_BLOCK_BYTES), qq, bias, qscale);
+            let d3 = subtile_dot_s_avx2(p0.add(3 * SUBTILE_BLOCK_BYTES), qq, bias, qscale);
 
-        let d0 = subtile_dot_s_avx2(p0, qq, bias, qscale);
-        let d1 = subtile_dot_s_avx2(p0.add(SUBTILE_BLOCK_BYTES), qq, bias, qscale);
-        let d2 = subtile_dot_s_avx2(p0.add(2 * SUBTILE_BLOCK_BYTES), qq, bias, qscale);
-        let d3 = subtile_dot_s_avx2(p0.add(3 * SUBTILE_BLOCK_BYTES), qq, bias, qscale);
+            let meta_off = b * TILE_DOCS;
+            acc0 = accum_subtile4_avx2(
+                acc0,
+                d0,
+                zp_base.add(meta_off),
+                sp_base.add(meta_off),
+                qsum_64,
+            );
+            acc1 = accum_subtile4_avx2(
+                acc1,
+                d1,
+                zp_base.add(meta_off + 4),
+                sp_base.add(meta_off + 4),
+                qsum_64,
+            );
+            acc2 = accum_subtile4_avx2(
+                acc2,
+                d2,
+                zp_base.add(meta_off + 8),
+                sp_base.add(meta_off + 8),
+                qsum_64,
+            );
+            acc3 = accum_subtile4_avx2(
+                acc3,
+                d3,
+                zp_base.add(meta_off + 12),
+                sp_base.add(meta_off + 12),
+                qsum_64,
+            );
+        }
 
-        let meta_off = b * TILE_DOCS;
-        acc0 = accum_subtile4_avx2(
-            acc0,
-            d0,
-            zp_base.add(meta_off),
-            sp_base.add(meta_off),
-            qsum_64,
-        );
-        acc1 = accum_subtile4_avx2(
-            acc1,
-            d1,
-            zp_base.add(meta_off + 4),
-            sp_base.add(meta_off + 4),
-            qsum_64,
-        );
-        acc2 = accum_subtile4_avx2(
-            acc2,
-            d2,
-            zp_base.add(meta_off + 8),
-            sp_base.add(meta_off + 8),
-            qsum_64,
-        );
-        acc3 = accum_subtile4_avx2(
-            acc3,
-            d3,
-            zp_base.add(meta_off + 12),
-            sp_base.add(meta_off + 12),
-            qsum_64,
-        );
+        let op = out.as_mut_ptr();
+        _mm256_storeu_si256(op as *mut __m256i, acc0);
+        _mm256_storeu_si256(op.add(4) as *mut __m256i, acc1);
+        _mm256_storeu_si256(op.add(8) as *mut __m256i, acc2);
+        _mm256_storeu_si256(op.add(12) as *mut __m256i, acc3);
     }
-
-    let op = out.as_mut_ptr();
-    _mm256_storeu_si256(op as *mut __m256i, acc0);
-    _mm256_storeu_si256(op.add(4) as *mut __m256i, acc1);
-    _mm256_storeu_si256(op.add(8) as *mut __m256i, acc2);
-    _mm256_storeu_si256(op.add(12) as *mut __m256i, acc3);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2324,31 +2353,32 @@ unsafe fn score_subtile4_sdot_avx2(
     out: &mut [i64; SUBTILE_DOCS],
 ) {
     use core::arch::x86_64::*;
+    unsafe {
+        let mut acc = _mm256_setzero_si256();
+        let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES);
+        let zp_base = tile_zps.as_ptr().add(sub * SUBTILE_DOCS);
+        let sp_base = tile_steps.as_ptr().add(sub * SUBTILE_DOCS);
 
-    let mut acc = _mm256_setzero_si256();
-    let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES);
-    let zp_base = tile_zps.as_ptr().add(sub * SUBTILE_DOCS);
-    let sp_base = tile_steps.as_ptr().add(sub * SUBTILE_DOCS);
-
-    for b in 0..n_blocks {
-        let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
-        let sd = subtile_dot_s_avx2(
-            cp_base.add(b * TILE_BLOCK_BYTES),
-            qq,
-            bias_128[b],
-            q_scales[b],
-        );
-        let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
-        let meta_off = b * TILE_DOCS;
-        acc = accum_subtile4_avx2(
-            acc,
-            sd,
-            zp_base.add(meta_off),
-            sp_base.add(meta_off),
-            qsum_64,
-        );
+        for b in 0..n_blocks {
+            let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
+            let sd = subtile_dot_s_avx2(
+                cp_base.add(b * TILE_BLOCK_BYTES),
+                qq,
+                bias_128[b],
+                q_scales[b],
+            );
+            let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
+            let meta_off = b * TILE_DOCS;
+            acc = accum_subtile4_avx2(
+                acc,
+                sd,
+                zp_base.add(meta_off),
+                sp_base.add(meta_off),
+                qsum_64,
+            );
+        }
+        _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, acc);
     }
-    _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, acc);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2367,47 +2397,49 @@ unsafe fn score_doc_in_tile_sdot_avx2(
     bias_128: &[i32],
 ) -> i64 {
     use core::arch::x86_64::*;
+    unsafe {
+        let sub = lane >> 2;
+        let d = lane & 3;
+        let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
+        let zp_base = tile_zps.as_ptr().add(lane);
+        let sp_base = tile_steps.as_ptr().add(lane);
+        let qp_base = q_i8.as_ptr();
 
-    let sub = lane >> 2;
-    let d = lane & 3;
-    let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
-    let zp_base = tile_zps.as_ptr().add(lane);
-    let sp_base = tile_steps.as_ptr().add(lane);
-    let qp_base = q_i8.as_ptr();
+        let mut acc: i64 = 0;
+        for b in 0..n_blocks {
+            let p = cp_base.add(b * TILE_BLOCK_BYTES);
+            let c0 = core::ptr::read_unaligned(p as *const i32);
+            let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
+            let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
+            let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
+            let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
+            let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
+            let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
+            let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
 
-    let mut acc: i64 = 0;
-    for b in 0..n_blocks {
-        let p = cp_base.add(b * TILE_BLOCK_BYTES);
-        let c0 = core::ptr::read_unaligned(p as *const i32);
-        let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
-        let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
-        let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
-        let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
-        let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
-        let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
-        let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
+            let c_lo = _mm256_cvtepi8_epi16(_mm_set_epi32(c3, c2, c1, c0));
+            let c_hi = _mm256_cvtepi8_epi16(_mm_set_epi32(c7, c6, c5, c4));
+            let qp = qp_base.add(b * 32);
+            let q_lo = _mm256_cvtepi8_epi16(_mm_loadu_si128(qp as *const __m128i));
+            let q_hi = _mm256_cvtepi8_epi16(_mm_loadu_si128(qp.add(16) as *const __m128i));
 
-        let c_lo = _mm256_cvtepi8_epi16(_mm_set_epi32(c3, c2, c1, c0));
-        let c_hi = _mm256_cvtepi8_epi16(_mm_set_epi32(c7, c6, c5, c4));
-        let qp = qp_base.add(b * 32);
-        let q_lo = _mm256_cvtepi8_epi16(_mm_loadu_si128(qp as *const __m128i));
-        let q_hi = _mm256_cvtepi8_epi16(_mm_loadu_si128(qp.add(16) as *const __m128i));
+            let sum =
+                _mm256_add_epi32(_mm256_madd_epi16(c_lo, q_lo), _mm256_madd_epi16(c_hi, q_hi));
+            let s128 = _mm_add_epi32(
+                _mm256_castsi256_si128(sum),
+                _mm256_extracti128_si256::<1>(sum),
+            );
+            let s64 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, 0b01_00_11_10));
+            let s32 = _mm_add_epi32(s64, _mm_shuffle_epi32(s64, 0b10_11_00_01));
+            let dot_s = _mm_cvtsi128_si32(s32);
 
-        let sum = _mm256_add_epi32(_mm256_madd_epi16(c_lo, q_lo), _mm256_madd_epi16(c_hi, q_hi));
-        let s128 = _mm_add_epi32(
-            _mm256_castsi256_si128(sum),
-            _mm256_extracti128_si256::<1>(sum),
-        );
-        let s64 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, 0b01_00_11_10));
-        let s32 = _mm_add_epi32(s64, _mm_shuffle_epi32(s64, 0b10_11_00_01));
-        let dot_s = _mm_cvtsi128_si32(s32);
-
-        let scaled_dot = (dot_s + bias_128[b]) * q_scales[b];
-        let meta_off = b * TILE_DOCS;
-        acc += (*zp_base.add(meta_off) as i64) * (qhat_sums[b] as i64)
-            + (*sp_base.add(meta_off) as i64) * (scaled_dot as i64);
+            let scaled_dot = (dot_s + bias_128[b]) * q_scales[b];
+            let meta_off = b * TILE_DOCS;
+            acc += (*zp_base.add(meta_off) as i64) * (qhat_sums[b] as i64)
+                + (*sp_base.add(meta_off) as i64) * (scaled_dot as i64);
+        }
+        acc
     }
-    acc
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2423,47 +2455,48 @@ unsafe fn score_doc_in_tile_i16_avx2(
     q_sums: &[i32],
 ) -> i64 {
     use core::arch::x86_64::*;
+    unsafe {
+        let sub = lane >> 2;
+        let d = lane & 3;
+        let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
+        let zp_base = tile_zps.as_ptr().add(lane);
+        let sp_base = tile_steps.as_ptr().add(lane);
+        let qp_base = q_padded.as_ptr();
+        let mask_80 = _mm_set1_epi8(-128);
 
-    let sub = lane >> 2;
-    let d = lane & 3;
-    let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
-    let zp_base = tile_zps.as_ptr().add(lane);
-    let sp_base = tile_steps.as_ptr().add(lane);
-    let qp_base = q_padded.as_ptr();
-    let mask_80 = _mm_set1_epi8(-128);
+        let mut val: i64 = 0;
+        for (b, &q_sum) in q_sums.iter().enumerate().take(n_blocks) {
+            let p = cp_base.add(b * TILE_BLOCK_BYTES);
+            let c0 = core::ptr::read_unaligned(p as *const i32);
+            let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
+            let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
+            let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
+            let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
+            let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
+            let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
+            let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
 
-    let mut val: i64 = 0;
-    for (b, &q_sum) in q_sums.iter().enumerate().take(n_blocks) {
-        let p = cp_base.add(b * TILE_BLOCK_BYTES);
-        let c0 = core::ptr::read_unaligned(p as *const i32);
-        let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
-        let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
-        let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
-        let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
-        let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
-        let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
-        let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
+            let d0 = _mm256_cvtepu8_epi16(_mm_xor_si128(_mm_set_epi32(c3, c2, c1, c0), mask_80));
+            let d1 = _mm256_cvtepu8_epi16(_mm_xor_si128(_mm_set_epi32(c7, c6, c5, c4), mask_80));
+            let qp = qp_base.add(b * 32);
+            let q0 = _mm256_loadu_si256(qp as *const __m256i);
+            let q1 = _mm256_loadu_si256(qp.add(16) as *const __m256i);
 
-        let d0 = _mm256_cvtepu8_epi16(_mm_xor_si128(_mm_set_epi32(c3, c2, c1, c0), mask_80));
-        let d1 = _mm256_cvtepu8_epi16(_mm_xor_si128(_mm_set_epi32(c7, c6, c5, c4), mask_80));
-        let qp = qp_base.add(b * 32);
-        let q0 = _mm256_loadu_si256(qp as *const __m256i);
-        let q1 = _mm256_loadu_si256(qp.add(16) as *const __m256i);
+            let sum = _mm256_add_epi32(_mm256_madd_epi16(q0, d0), _mm256_madd_epi16(q1, d1));
+            let s128 = _mm_add_epi32(
+                _mm256_castsi256_si128(sum),
+                _mm256_extracti128_si256::<1>(sum),
+            );
+            let s64 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, 0b01_00_11_10));
+            let s32 = _mm_add_epi32(s64, _mm_shuffle_epi32(s64, 0b10_11_00_01));
+            let dot_b = _mm_cvtsi128_si32(s32);
 
-        let sum = _mm256_add_epi32(_mm256_madd_epi16(q0, d0), _mm256_madd_epi16(q1, d1));
-        let s128 = _mm_add_epi32(
-            _mm256_castsi256_si128(sum),
-            _mm256_extracti128_si256::<1>(sum),
-        );
-        let s64 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, 0b01_00_11_10));
-        let s32 = _mm_add_epi32(s64, _mm_shuffle_epi32(s64, 0b10_11_00_01));
-        let dot_b = _mm_cvtsi128_si32(s32);
-
-        let meta_off = b * TILE_DOCS;
-        val += (*zp_base.add(meta_off) as i64) * (q_sum as i64)
-            + (*sp_base.add(meta_off) as i64) * (dot_b as i64);
+            let meta_off = b * TILE_DOCS;
+            val += (*zp_base.add(meta_off) as i64) * (q_sum as i64)
+                + (*sp_base.add(meta_off) as i64) * (dot_b as i64);
+        }
+        val
     }
-    val
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2495,17 +2528,19 @@ unsafe fn score_tiles_tracked_avx2(
         let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
         let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-        score_tile_sdot_avx2(
-            n_blocks,
-            tc,
-            tz,
-            ts,
-            q_quads,
-            q_scales,
-            qhat_sums,
-            bias_128,
-            &mut tile_vals,
-        );
+        unsafe {
+            score_tile_sdot_avx2(
+                n_blocks,
+                tc,
+                tz,
+                ts,
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                &mut tile_vals,
+            );
+        }
         let out_off = t * TILE_DOCS;
         let doc_base = tile * TILE_DOCS;
         let take = (valid_docs - out_off).min(TILE_DOCS);
@@ -2554,17 +2589,19 @@ unsafe fn score_filtered_tracked_avx2(
         let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         if run >= 4 {
-            score_tile_sdot_avx2(
-                n_blocks,
-                tc,
-                tz,
-                ts,
-                q_quads,
-                q_scales,
-                qhat_sums,
-                bias_128,
-                &mut tile_vals,
-            );
+            unsafe {
+                score_tile_sdot_avx2(
+                    n_blocks,
+                    tc,
+                    tz,
+                    ts,
+                    q_quads,
+                    q_scales,
+                    qhat_sums,
+                    bias_128,
+                    &mut tile_vals,
+                );
+            }
             for r in 0..run {
                 let id = ids[pos + r];
                 let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
@@ -2579,18 +2616,20 @@ unsafe fn score_filtered_tracked_avx2(
             }
             if sub_run >= 2 {
                 let sub = (first_id % TILE_DOCS) / SUBTILE_DOCS;
-                score_subtile4_sdot_avx2(
-                    n_blocks,
-                    tc,
-                    tz,
-                    ts,
-                    sub,
-                    q_quads,
-                    q_scales,
-                    qhat_sums,
-                    bias_128,
-                    &mut sub_vals,
-                );
+                unsafe {
+                    score_subtile4_sdot_avx2(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        sub,
+                        q_quads,
+                        q_scales,
+                        qhat_sums,
+                        bias_128,
+                        &mut sub_vals,
+                    );
+                }
                 for r in 0..sub_run {
                     let id = ids[pos + r];
                     let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
@@ -2612,9 +2651,11 @@ unsafe fn score_filtered_tracked_avx2(
                     );
                 }
                 let lane = first_id % TILE_DOCS;
-                let v = score_doc_in_tile_sdot_avx2(
-                    n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
-                );
+                let v = unsafe {
+                    score_doc_in_tile_sdot_avx2(
+                        n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
+                    )
+                };
                 let err = q_res_l2 * (d_hat_l2[first_id] as u64) + q_l2 * (r_l2[first_id] as u64);
                 out[pos] = (v, err);
                 pos += 1;
@@ -2909,37 +2950,39 @@ unsafe fn score_tiles_batch_neon_dotprod(
 ) {
     let mut vals = [[0i64; SUBTILE_DOCS]; MAX_BATCH_Q];
     let nq = queries.len();
-    for t in 0..n_tiles {
-        let tile = start_tile + t;
-        let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
-        let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
-        let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
-        let out_off = t * TILE_DOCS;
-        let take = (valid_docs - out_off).min(TILE_DOCS);
-        for sub in 0..take.div_ceil(SUBTILE_DOCS) {
-            // Groups of <= 4 queries keep the accumulators in registers; later groups re-read
-            // the sub-stripe's codes from L1, so DRAM traffic is still one pass per batch.
-            let mut g0 = 0usize;
-            while g0 < nq {
-                let g = (nq - g0).min(BATCH_GROUP_Q);
-                let qg = &queries[g0..g0 + g];
-                let vg = &mut vals[g0..g0 + g];
-                match g {
-                    1 => subtile_batch_neon::<1>(n_blocks, tc, tz, ts, sub, qg, vg),
-                    2 => subtile_batch_neon::<2>(n_blocks, tc, tz, ts, sub, qg, vg),
-                    3 => subtile_batch_neon::<3>(n_blocks, tc, tz, ts, sub, qg, vg),
-                    _ => subtile_batch_neon::<4>(n_blocks, tc, tz, ts, sub, qg, vg),
+    unsafe {
+        for t in 0..n_tiles {
+            let tile = start_tile + t;
+            let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
+            let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+            let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+            let out_off = t * TILE_DOCS;
+            let take = (valid_docs - out_off).min(TILE_DOCS);
+            for sub in 0..take.div_ceil(SUBTILE_DOCS) {
+                // Groups of <= 4 queries keep the accumulators in registers; later groups re-read
+                // the sub-stripe's codes from L1, so DRAM traffic is still one pass per batch.
+                let mut g0 = 0usize;
+                while g0 < nq {
+                    let g = (nq - g0).min(BATCH_GROUP_Q);
+                    let qg = &queries[g0..g0 + g];
+                    let vg = &mut vals[g0..g0 + g];
+                    match g {
+                        1 => subtile_batch_neon::<1>(n_blocks, tc, tz, ts, sub, qg, vg),
+                        2 => subtile_batch_neon::<2>(n_blocks, tc, tz, ts, sub, qg, vg),
+                        3 => subtile_batch_neon::<3>(n_blocks, tc, tz, ts, sub, qg, vg),
+                        _ => subtile_batch_neon::<4>(n_blocks, tc, tz, ts, sub, qg, vg),
+                    }
+                    g0 += g;
                 }
-                g0 += g;
-            }
-            let lane0 = sub * SUBTILE_DOCS;
-            let lanes = (take - lane0).min(SUBTILE_DOCS);
-            for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
-                for (l, &v) in vals[qi].iter().enumerate().take(lanes) {
-                    let doc_idx = tile * TILE_DOCS + lane0 + l;
-                    let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
-                        + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
-                    *o.get_unchecked_mut(out_off + lane0 + l) = (v, err);
+                let lane0 = sub * SUBTILE_DOCS;
+                let lanes = (take - lane0).min(SUBTILE_DOCS);
+                for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
+                    for (l, &v) in vals[qi].iter().enumerate().take(lanes) {
+                        let doc_idx = tile * TILE_DOCS + lane0 + l;
+                        let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
+                            + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
+                        *o.get_unchecked_mut(out_off + lane0 + l) = (v, err);
+                    }
                 }
             }
         }
@@ -2962,56 +3005,58 @@ unsafe fn subtile_batch_neon<const Q: usize>(
     out: &mut [[i64; SUBTILE_DOCS]],
 ) {
     use core::arch::aarch64::*;
-    let mut lo = [vdupq_n_s64(0); Q];
-    let mut hi = [vdupq_n_s64(0); Q];
-    let mut qq = [core::ptr::null::<i32>(); Q];
-    let mut qsc = [core::ptr::null::<i32>(); Q];
-    let mut qhs = [core::ptr::null::<i32>(); Q];
-    let mut qbs = [core::ptr::null::<i32>(); Q];
-    for i in 0..Q {
-        let q = queries.get_unchecked(i);
-        qq[i] = q.q_quads.as_ptr();
-        qsc[i] = q.q_scales.as_ptr();
-        qhs[i] = q.qhat_sums.as_ptr();
-        qbs[i] = q.bias_128.as_ptr();
-    }
-    for b in 0..n_blocks {
-        let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
-        let c0 = vld1q_s8(p);
-        let c1 = vld1q_s8(p.add(16));
-        let c2 = vld1q_s8(p.add(32));
-        let c3 = vld1q_s8(p.add(48));
-        let c4 = vld1q_s8(p.add(64));
-        let c5 = vld1q_s8(p.add(80));
-        let c6 = vld1q_s8(p.add(96));
-        let c7 = vld1q_s8(p.add(112));
-        let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
-        let zp = vmovl_s16(vld1_s16(tz.add(meta)));
-        let st = vreinterpretq_s32_u32(vmovl_u16(vld1_u16(ts.add(meta))));
+    unsafe {
+        let mut lo = [vdupq_n_s64(0); Q];
+        let mut hi = [vdupq_n_s64(0); Q];
+        let mut qq = [core::ptr::null::<i32>(); Q];
+        let mut qsc = [core::ptr::null::<i32>(); Q];
+        let mut qhs = [core::ptr::null::<i32>(); Q];
+        let mut qbs = [core::ptr::null::<i32>(); Q];
         for i in 0..Q {
-            let qv0 = vreinterpretq_s8_s32(vld1q_s32(qq[i].add(b * QUADS_PER_BLOCK)));
-            let qv1 = vreinterpretq_s8_s32(vld1q_s32(qq[i].add(b * QUADS_PER_BLOCK + 4)));
-            // Seed one accumulator with the zero-point bias (saves an add).
-            let mut a = vdotq_laneq_s32::<0>(vdupq_n_s32(*qbs[i].add(b)), c0, qv0);
-            let mut e = vdotq_laneq_s32::<1>(vdupq_n_s32(0), c1, qv0);
-            a = vdotq_laneq_s32::<2>(a, c2, qv0);
-            e = vdotq_laneq_s32::<3>(e, c3, qv0);
-            a = vdotq_laneq_s32::<0>(a, c4, qv1);
-            e = vdotq_laneq_s32::<1>(e, c5, qv1);
-            a = vdotq_laneq_s32::<2>(a, c6, qv1);
-            e = vdotq_laneq_s32::<3>(e, c7, qv1);
-            let d = vmulq_n_s32(vaddq_s32(a, e), *qsc[i].add(b));
-            let qh = vdupq_n_s32(*qhs[i].add(b));
-            lo[i] = vmlal_s32(lo[i], vget_low_s32(zp), vget_low_s32(qh));
-            hi[i] = vmlal_high_s32(hi[i], zp, qh);
-            lo[i] = vmlal_s32(lo[i], vget_low_s32(st), vget_low_s32(d));
-            hi[i] = vmlal_high_s32(hi[i], st, d);
+            let q = queries.get_unchecked(i);
+            qq[i] = q.q_quads.as_ptr();
+            qsc[i] = q.q_scales.as_ptr();
+            qhs[i] = q.qhat_sums.as_ptr();
+            qbs[i] = q.bias_128.as_ptr();
         }
-    }
-    for i in 0..Q {
-        let op = out.get_unchecked_mut(i).as_mut_ptr();
-        vst1q_s64(op, lo[i]);
-        vst1q_s64(op.add(2), hi[i]);
+        for b in 0..n_blocks {
+            let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
+            let c0 = vld1q_s8(p);
+            let c1 = vld1q_s8(p.add(16));
+            let c2 = vld1q_s8(p.add(32));
+            let c3 = vld1q_s8(p.add(48));
+            let c4 = vld1q_s8(p.add(64));
+            let c5 = vld1q_s8(p.add(80));
+            let c6 = vld1q_s8(p.add(96));
+            let c7 = vld1q_s8(p.add(112));
+            let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
+            let zp = vmovl_s16(vld1_s16(tz.add(meta)));
+            let st = vreinterpretq_s32_u32(vmovl_u16(vld1_u16(ts.add(meta))));
+            for i in 0..Q {
+                let qv0 = vreinterpretq_s8_s32(vld1q_s32(qq[i].add(b * QUADS_PER_BLOCK)));
+                let qv1 = vreinterpretq_s8_s32(vld1q_s32(qq[i].add(b * QUADS_PER_BLOCK + 4)));
+                // Seed one accumulator with the zero-point bias (saves an add).
+                let mut a = vdotq_laneq_s32::<0>(vdupq_n_s32(*qbs[i].add(b)), c0, qv0);
+                let mut e = vdotq_laneq_s32::<1>(vdupq_n_s32(0), c1, qv0);
+                a = vdotq_laneq_s32::<2>(a, c2, qv0);
+                e = vdotq_laneq_s32::<3>(e, c3, qv0);
+                a = vdotq_laneq_s32::<0>(a, c4, qv1);
+                e = vdotq_laneq_s32::<1>(e, c5, qv1);
+                a = vdotq_laneq_s32::<2>(a, c6, qv1);
+                e = vdotq_laneq_s32::<3>(e, c7, qv1);
+                let d = vmulq_n_s32(vaddq_s32(a, e), *qsc[i].add(b));
+                let qh = vdupq_n_s32(*qhs[i].add(b));
+                lo[i] = vmlal_s32(lo[i], vget_low_s32(zp), vget_low_s32(qh));
+                hi[i] = vmlal_high_s32(hi[i], zp, qh);
+                lo[i] = vmlal_s32(lo[i], vget_low_s32(st), vget_low_s32(d));
+                hi[i] = vmlal_high_s32(hi[i], st, d);
+            }
+        }
+        for i in 0..Q {
+            let op = out.get_unchecked_mut(i).as_mut_ptr();
+            vst1q_s64(op, lo[i]);
+            vst1q_s64(op.add(2), hi[i]);
+        }
     }
 }
 
@@ -3025,13 +3070,15 @@ unsafe fn smmla(
     a: core::arch::aarch64::int8x16_t,
     b: core::arch::aarch64::int8x16_t,
 ) -> core::arch::aarch64::int32x4_t {
-    core::arch::asm!(
-        "smmla {acc:v}.4s, {a:v}.16b, {b:v}.16b",
-        acc = inout(vreg) acc,
-        a = in(vreg) a,
-        b = in(vreg) b,
-        options(pure, nomem, nostack, preserves_flags),
-    );
+    unsafe {
+        core::arch::asm!(
+            "smmla {acc:v}.4s, {a:v}.16b, {b:v}.16b",
+            acc = inout(vreg) acc,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
     acc
 }
 
@@ -3101,33 +3148,35 @@ unsafe fn score_tiles_batch_neon_i8mm(
     let np = nq.div_ceil(2);
     debug_assert_eq!(qtab.len(), np * n_blocks * PAIR_ROW);
     let mut vals = [[0i64; SUBTILE_DOCS]; MAX_BATCH_Q + 1];
-    for t in 0..n_tiles {
-        let tile = start_tile + t;
-        let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
-        let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
-        let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
-        let out_off = t * TILE_DOCS;
-        let take = (valid_docs - out_off).min(TILE_DOCS);
-        for sub in 0..take.div_ceil(SUBTILE_DOCS) {
-            // Groups of <= 2 pairs (4 queries) keep the accumulators in registers.
-            let mut p0 = 0usize;
-            while p0 < np {
-                let g = (np - p0).min(2);
-                let vg = &mut vals[2 * p0..2 * (p0 + g)];
-                match g {
-                    1 => subtile_batch_i8mm::<1>(n_blocks, tc, tz, ts, sub, qtab, p0, vg),
-                    _ => subtile_batch_i8mm::<2>(n_blocks, tc, tz, ts, sub, qtab, p0, vg),
+    unsafe {
+        for t in 0..n_tiles {
+            let tile = start_tile + t;
+            let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
+            let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+            let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+            let out_off = t * TILE_DOCS;
+            let take = (valid_docs - out_off).min(TILE_DOCS);
+            for sub in 0..take.div_ceil(SUBTILE_DOCS) {
+                // Groups of <= 2 pairs (4 queries) keep the accumulators in registers.
+                let mut p0 = 0usize;
+                while p0 < np {
+                    let g = (np - p0).min(2);
+                    let vg = &mut vals[2 * p0..2 * (p0 + g)];
+                    match g {
+                        1 => subtile_batch_i8mm::<1>(n_blocks, tc, tz, ts, sub, qtab, p0, vg),
+                        _ => subtile_batch_i8mm::<2>(n_blocks, tc, tz, ts, sub, qtab, p0, vg),
+                    }
+                    p0 += g;
                 }
-                p0 += g;
-            }
-            let lane0 = sub * SUBTILE_DOCS;
-            let lanes = (take - lane0).min(SUBTILE_DOCS);
-            for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
-                for (l, &v) in vals[qi].iter().enumerate().take(lanes) {
-                    let doc_idx = tile * TILE_DOCS + lane0 + l;
-                    let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
-                        + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
-                    *o.get_unchecked_mut(out_off + lane0 + l) = (v, err);
+                let lane0 = sub * SUBTILE_DOCS;
+                let lanes = (take - lane0).min(SUBTILE_DOCS);
+                for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
+                    for (l, &v) in vals[qi].iter().enumerate().take(lanes) {
+                        let doc_idx = tile * TILE_DOCS + lane0 + l;
+                        let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
+                            + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
+                        *o.get_unchecked_mut(out_off + lane0 + l) = (v, err);
+                    }
                 }
             }
         }
@@ -3154,55 +3203,57 @@ unsafe fn subtile_batch_i8mm<const P: usize>(
     out: &mut [[i64; SUBTILE_DOCS]],
 ) {
     use core::arch::aarch64::*;
-    let mut lo = [vdupq_n_s64(0); 4];
-    let mut hi = [vdupq_n_s64(0); 4];
-    let qt = qtab.as_ptr();
-    for b in 0..n_blocks {
-        let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
-        // Quad j (dims 4j..4j+4) of docs 0..4; zip adjacent quads into 8-dim rows of 2 docs.
-        let mut d01 = [vdupq_n_s8(0); 4];
-        let mut d23 = [vdupq_n_s8(0); 4];
-        for k in 0..4 {
-            let ce = vreinterpretq_s32_s8(vld1q_s8(p.add(32 * k)));
-            let co = vreinterpretq_s32_s8(vld1q_s8(p.add(32 * k + 16)));
-            d01[k] = vreinterpretq_s8_s32(vzip1q_s32(ce, co));
-            d23[k] = vreinterpretq_s8_s32(vzip2q_s32(ce, co));
-        }
-        let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
-        let zp = vmovl_s16(vld1_s16(tz.add(meta)));
-        let st = vreinterpretq_s32_u32(vmovl_u16(vld1_u16(ts.add(meta))));
-        for pp in 0..P {
-            let row = qt.add(((p0 + pp) * n_blocks + b) * PAIR_ROW);
-            // Seeded with the zero-point bias, as the SDOT kernel seeds its accumulator.
-            let bias = vld1q_s32(row.add(64).cast::<i32>());
-            let mut r01 = bias;
-            let mut r23 = bias;
+    unsafe {
+        let mut lo = [vdupq_n_s64(0); 4];
+        let mut hi = [vdupq_n_s64(0); 4];
+        let qt = qtab.as_ptr();
+        for b in 0..n_blocks {
+            let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
+            // Quad j (dims 4j..4j+4) of docs 0..4; zip adjacent quads into 8-dim rows of 2 docs.
+            let mut d01 = [vdupq_n_s8(0); 4];
+            let mut d23 = [vdupq_n_s8(0); 4];
             for k in 0..4 {
-                let qk = vld1q_s8(row.add(16 * k));
-                r01 = smmla(r01, d01[k], qk);
-                r23 = smmla(r23, d23[k], qk);
+                let ce = vreinterpretq_s32_s8(vld1q_s8(p.add(32 * k)));
+                let co = vreinterpretq_s32_s8(vld1q_s8(p.add(32 * k + 16)));
+                d01[k] = vreinterpretq_s8_s32(vzip1q_s32(ce, co));
+                d23[k] = vreinterpretq_s8_s32(vzip2q_s32(ce, co));
             }
-            let sc = vld1q_s32(row.add(80).cast::<i32>());
-            r01 = vmulq_s32(r01, sc);
-            r23 = vmulq_s32(r23, sc);
-            let qh = vld1q_s32(row.add(96).cast::<i32>());
-            // r01 = [d0 qa, d0 qb, d1 qa, d1 qb] (likewise r23): de-interleave per query.
-            let (da, db) = (vuzp1q_s32(r01, r23), vuzp2q_s32(r01, r23));
-            let (ia, ib) = (2 * pp, 2 * pp + 1);
-            lo[ia] = vmlal_laneq_s32::<0>(lo[ia], vget_low_s32(zp), qh);
-            hi[ia] = vmlal_high_laneq_s32::<0>(hi[ia], zp, qh);
-            lo[ia] = vmlal_s32(lo[ia], vget_low_s32(st), vget_low_s32(da));
-            hi[ia] = vmlal_high_s32(hi[ia], st, da);
-            lo[ib] = vmlal_laneq_s32::<1>(lo[ib], vget_low_s32(zp), qh);
-            hi[ib] = vmlal_high_laneq_s32::<1>(hi[ib], zp, qh);
-            lo[ib] = vmlal_s32(lo[ib], vget_low_s32(st), vget_low_s32(db));
-            hi[ib] = vmlal_high_s32(hi[ib], st, db);
+            let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
+            let zp = vmovl_s16(vld1_s16(tz.add(meta)));
+            let st = vreinterpretq_s32_u32(vmovl_u16(vld1_u16(ts.add(meta))));
+            for pp in 0..P {
+                let row = qt.add(((p0 + pp) * n_blocks + b) * PAIR_ROW);
+                // Seeded with the zero-point bias, as the SDOT kernel seeds its accumulator.
+                let bias = vld1q_s32(row.add(64).cast::<i32>());
+                let mut r01 = bias;
+                let mut r23 = bias;
+                for k in 0..4 {
+                    let qk = vld1q_s8(row.add(16 * k));
+                    r01 = smmla(r01, d01[k], qk);
+                    r23 = smmla(r23, d23[k], qk);
+                }
+                let sc = vld1q_s32(row.add(80).cast::<i32>());
+                r01 = vmulq_s32(r01, sc);
+                r23 = vmulq_s32(r23, sc);
+                let qh = vld1q_s32(row.add(96).cast::<i32>());
+                // r01 = [d0 qa, d0 qb, d1 qa, d1 qb] (likewise r23): de-interleave per query.
+                let (da, db) = (vuzp1q_s32(r01, r23), vuzp2q_s32(r01, r23));
+                let (ia, ib) = (2 * pp, 2 * pp + 1);
+                lo[ia] = vmlal_laneq_s32::<0>(lo[ia], vget_low_s32(zp), qh);
+                hi[ia] = vmlal_high_laneq_s32::<0>(hi[ia], zp, qh);
+                lo[ia] = vmlal_s32(lo[ia], vget_low_s32(st), vget_low_s32(da));
+                hi[ia] = vmlal_high_s32(hi[ia], st, da);
+                lo[ib] = vmlal_laneq_s32::<1>(lo[ib], vget_low_s32(zp), qh);
+                hi[ib] = vmlal_high_laneq_s32::<1>(hi[ib], zp, qh);
+                lo[ib] = vmlal_s32(lo[ib], vget_low_s32(st), vget_low_s32(db));
+                hi[ib] = vmlal_high_s32(hi[ib], st, db);
+            }
         }
-    }
-    for i in 0..2 * P {
-        let op = out.get_unchecked_mut(i).as_mut_ptr();
-        vst1q_s64(op, lo[i]);
-        vst1q_s64(op.add(2), hi[i]);
+        for i in 0..2 * P {
+            let op = out.get_unchecked_mut(i).as_mut_ptr();
+            vst1q_s64(op, lo[i]);
+            vst1q_s64(op.add(2), hi[i]);
+        }
     }
 }
 
@@ -3220,11 +3271,13 @@ unsafe fn store_subtile_batch(
     d_hat_l2: &[u32],
     o: &mut [(i64, u64)],
 ) {
-    for (l, &v) in vals.iter().enumerate().take(lanes) {
-        let doc_idx = doc0 + l;
-        let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
-            + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
-        *o.get_unchecked_mut(out_pos + l) = (v, err);
+    unsafe {
+        for (l, &v) in vals.iter().enumerate().take(lanes) {
+            let doc_idx = doc0 + l;
+            let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
+                + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
+            *o.get_unchecked_mut(out_pos + l) = (v, err);
+        }
     }
 }
 
@@ -3268,78 +3321,82 @@ unsafe fn score_tiles_batch_avx2(
     outs: &mut [&mut [(i64, u64)]],
 ) {
     use core::arch::x86_64::*;
-    let nq = queries.len();
-    debug_assert_eq!(tbl.len(), nq * n_blocks * QUADS_PER_BLOCK);
-    let mut acc = [[_mm256_setzero_si256(); SUBTILE_DOCS]; MAX_BATCH_Q];
-    let mut vals = [0i64; SUBTILE_DOCS];
-    for t in 0..n_tiles {
-        let tile = start_tile + t;
-        let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
-        let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
-        let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
-        let out_off = t * TILE_DOCS;
-        let take = (valid_docs - out_off).min(TILE_DOCS);
-        let n_sub = take.div_ceil(SUBTILE_DOCS);
-        for a in acc.iter_mut().take(nq) {
-            *a = [_mm256_setzero_si256(); SUBTILE_DOCS];
-        }
-        for b in 0..n_blocks {
-            for sub in 0..n_sub {
-                let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
-                let mut c = [_mm256_setzero_si256(); QUADS_PER_BLOCK];
-                for (g, cg) in c.iter_mut().enumerate() {
-                    *cg = _mm256_cvtepi8_epi16(_mm_loadu_si128(p.add(g * 16) as *const __m128i));
-                }
-                let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
-                let steps_64 =
-                    _mm256_cvtepu16_epi64(_mm_loadl_epi64(ts.add(meta) as *const __m128i));
-                let zps_64 = _mm256_cvtepi16_epi64(_mm_loadl_epi64(tz.add(meta) as *const __m128i));
-                for (qi, q) in queries.iter().enumerate() {
-                    let qt = tbl.as_ptr().add((qi * n_blocks + b) * QUADS_PER_BLOCK);
-                    let mut p0 = _mm256_madd_epi16(c[0], *qt);
-                    let mut p1 = _mm256_madd_epi16(c[1], *qt.add(1));
-                    p0 = _mm256_add_epi32(p0, _mm256_madd_epi16(c[2], *qt.add(2)));
-                    p1 = _mm256_add_epi32(p1, _mm256_madd_epi16(c[3], *qt.add(3)));
-                    p0 = _mm256_add_epi32(p0, _mm256_madd_epi16(c[4], *qt.add(4)));
-                    p1 = _mm256_add_epi32(p1, _mm256_madd_epi16(c[5], *qt.add(5)));
-                    p0 = _mm256_add_epi32(p0, _mm256_madd_epi16(c[6], *qt.add(6)));
-                    p1 = _mm256_add_epi32(p1, _mm256_madd_epi16(c[7], *qt.add(7)));
-                    let pair_acc = _mm256_add_epi32(p0, p1);
-                    let shuf = _mm256_shuffle_epi32(pair_acc, 0b10_11_00_01);
-                    let summed = _mm256_add_epi32(pair_acc, shuf);
-                    let lo = _mm_castsi128_ps(_mm256_castsi256_si128(summed));
-                    let hi = _mm_castsi128_ps(_mm256_extracti128_si256::<1>(summed));
-                    let dot_s = _mm_castps_si128(_mm_shuffle_ps(lo, hi, 0b10_00_10_00));
-                    let d = _mm_mullo_epi32(
-                        _mm_add_epi32(dot_s, _mm_set1_epi32(*q.bias_128.get_unchecked(b))),
-                        _mm_set1_epi32(*q.q_scales.get_unchecked(b)),
-                    );
-                    let qsum_64 = _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64);
-                    let prod_step = _mm256_mul_epi32(_mm256_cvtepi32_epi64(d), steps_64);
-                    let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
-                    let a = acc.get_unchecked_mut(qi).get_unchecked_mut(sub);
-                    *a = _mm256_add_epi64(*a, _mm256_add_epi64(prod_step, prod_zp));
+    unsafe {
+        let nq = queries.len();
+        debug_assert_eq!(tbl.len(), nq * n_blocks * QUADS_PER_BLOCK);
+        let mut acc = [[_mm256_setzero_si256(); SUBTILE_DOCS]; MAX_BATCH_Q];
+        let mut vals = [0i64; SUBTILE_DOCS];
+        for t in 0..n_tiles {
+            let tile = start_tile + t;
+            let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
+            let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+            let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+            let out_off = t * TILE_DOCS;
+            let take = (valid_docs - out_off).min(TILE_DOCS);
+            let n_sub = take.div_ceil(SUBTILE_DOCS);
+            for a in acc.iter_mut().take(nq) {
+                *a = [_mm256_setzero_si256(); SUBTILE_DOCS];
+            }
+            for b in 0..n_blocks {
+                for sub in 0..n_sub {
+                    let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
+                    let mut c = [_mm256_setzero_si256(); QUADS_PER_BLOCK];
+                    for (g, cg) in c.iter_mut().enumerate() {
+                        *cg =
+                            _mm256_cvtepi8_epi16(_mm_loadu_si128(p.add(g * 16) as *const __m128i));
+                    }
+                    let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
+                    let steps_64 =
+                        _mm256_cvtepu16_epi64(_mm_loadl_epi64(ts.add(meta) as *const __m128i));
+                    let zps_64 =
+                        _mm256_cvtepi16_epi64(_mm_loadl_epi64(tz.add(meta) as *const __m128i));
+                    for (qi, q) in queries.iter().enumerate() {
+                        let qt = tbl.as_ptr().add((qi * n_blocks + b) * QUADS_PER_BLOCK);
+                        let mut p0 = _mm256_madd_epi16(c[0], *qt);
+                        let mut p1 = _mm256_madd_epi16(c[1], *qt.add(1));
+                        p0 = _mm256_add_epi32(p0, _mm256_madd_epi16(c[2], *qt.add(2)));
+                        p1 = _mm256_add_epi32(p1, _mm256_madd_epi16(c[3], *qt.add(3)));
+                        p0 = _mm256_add_epi32(p0, _mm256_madd_epi16(c[4], *qt.add(4)));
+                        p1 = _mm256_add_epi32(p1, _mm256_madd_epi16(c[5], *qt.add(5)));
+                        p0 = _mm256_add_epi32(p0, _mm256_madd_epi16(c[6], *qt.add(6)));
+                        p1 = _mm256_add_epi32(p1, _mm256_madd_epi16(c[7], *qt.add(7)));
+                        let pair_acc = _mm256_add_epi32(p0, p1);
+                        let shuf = _mm256_shuffle_epi32(pair_acc, 0b10_11_00_01);
+                        let summed = _mm256_add_epi32(pair_acc, shuf);
+                        let lo = _mm_castsi128_ps(_mm256_castsi256_si128(summed));
+                        let hi = _mm_castsi128_ps(_mm256_extracti128_si256::<1>(summed));
+                        let dot_s = _mm_castps_si128(_mm_shuffle_ps(lo, hi, 0b10_00_10_00));
+                        let d = _mm_mullo_epi32(
+                            _mm_add_epi32(dot_s, _mm_set1_epi32(*q.bias_128.get_unchecked(b))),
+                            _mm_set1_epi32(*q.q_scales.get_unchecked(b)),
+                        );
+                        let qsum_64 = _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64);
+                        let prod_step = _mm256_mul_epi32(_mm256_cvtepi32_epi64(d), steps_64);
+                        let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
+                        let a = acc.get_unchecked_mut(qi).get_unchecked_mut(sub);
+                        *a = _mm256_add_epi64(*a, _mm256_add_epi64(prod_step, prod_zp));
+                    }
                 }
             }
-        }
-        for sub in 0..n_sub {
-            let lane0 = sub * SUBTILE_DOCS;
-            let lanes = (take - lane0).min(SUBTILE_DOCS);
-            for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
-                _mm256_storeu_si256(
-                    vals.as_mut_ptr() as *mut __m256i,
-                    *acc.get_unchecked(qi).get_unchecked(sub),
-                );
-                store_subtile_batch(
-                    &vals,
-                    lanes,
-                    tile * TILE_DOCS + lane0,
-                    out_off + lane0,
-                    q,
-                    r_l2,
-                    d_hat_l2,
-                    o,
-                );
+            for sub in 0..n_sub {
+                let lane0 = sub * SUBTILE_DOCS;
+                let lanes = (take - lane0).min(SUBTILE_DOCS);
+                for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
+                    _mm256_storeu_si256(
+                        vals.as_mut_ptr() as *mut __m256i,
+                        *acc.get_unchecked(qi).get_unchecked(sub),
+                    );
+                    store_subtile_batch(
+                        &vals,
+                        lanes,
+                        tile * TILE_DOCS + lane0,
+                        out_off + lane0,
+                        q,
+                        r_l2,
+                        d_hat_l2,
+                        o,
+                    );
+                }
             }
         }
     }

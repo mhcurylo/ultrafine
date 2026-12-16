@@ -13,8 +13,8 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::wal::{read_manifest, wal_file_name};
 use ultrafine_vec::{
-    inject_sync_failure, FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError,
-    UpsertRecord, VerifiedStore,
+    FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
+    inject_sync_failure,
 };
 
 const DIM: usize = 8;
@@ -147,11 +147,11 @@ fn torn_multi_record_call_is_dropped_whole() {
     s.upsert(vec![rec("solo", 1)]).unwrap();
     s.upsert(vec![rec("a", 2), rec("b", 3), rec("c", 4)])
         .unwrap();
-    let gen = s.gen_id();
+    let gen_id = s.gen_id();
     s.close().unwrap();
     drop(s);
 
-    let wal = tmp.path().join(wal_file_name(gen));
+    let wal = tmp.path().join(wal_file_name(gen_id));
     let bytes = fs::read(&wal).unwrap();
     fs::write(&wal, &bytes[..bytes.len() - 3]).unwrap();
     let re = open(tmp.path(), StoreConfig::default());

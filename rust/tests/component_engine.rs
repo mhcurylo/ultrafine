@@ -3,22 +3,18 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use ultrafine_vec::{Threads, INLINE};
+use ultrafine_vec::{INLINE, Threads};
 
 use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
-    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, Metric,
-    SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore, BLOCK_SIZE, S_REF,
+    BLOCK_SIZE, Metric, S_REF, SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex,
+    VerifiedStore, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
 };
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
-    if parallel {
-        None
-    } else {
-        INLINE
-    }
+    if parallel { None } else { INLINE }
 }
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
@@ -756,9 +752,10 @@ fn search_batch_parity_k_above_n_wide_boundary_and_errors() {
     check_batch_parity(&wide, &wq, 64, 10);
 
     assert!(idx.search_batch_f32(&[0.0; 7], 10, None).is_err());
-    assert!(idx
-        .search_batch_filtered_f32(&vec![0.0; PARITY_DIM], &[PARITY_N], 10, None)
-        .is_err());
+    assert!(
+        idx.search_batch_filtered_f32(&vec![0.0; PARITY_DIM], &[PARITY_N], 10, None)
+            .is_err()
+    );
 }
 
 /// `u_sq` (`||u_d||^2` of the exact `i16` row) is computed at build, persisted in `index.ufv`

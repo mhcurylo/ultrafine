@@ -8,14 +8,17 @@ from pathlib import Path
 
 import ultrafine_vec
 
-RUST_DIR = Path(__file__).resolve().parent.parent
-PKG_DIR = RUST_DIR / "python" / "ultrafine_vec"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PY_DIR = Path(__file__).resolve().parent.parent
+PKG_DIR = PY_DIR / "ultrafine_vec"
 STUB = PKG_DIR / "_native.pyi"
 
 
 def test_version_matches_pyproject_and_metadata() -> None:
-    text = (RUST_DIR / "pyproject.toml").read_text()
-    m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+    pyproject_text = (PY_DIR / "pyproject.toml").read_text()
+    assert re.search(r'^dynamic\s*=\s*\[\s*"version"\s*\]', pyproject_text, re.M) is not None
+    cargo_text = (REPO_ROOT / "Cargo.toml").read_text()
+    m = re.search(r'^version\s*=\s*"([^"]+)"', cargo_text, re.M)
     assert m is not None
     declared = m.group(1)
     assert ultrafine_vec.__version__ == declared

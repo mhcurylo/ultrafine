@@ -110,15 +110,11 @@ pub(crate) fn q20_to_f64(q: u64) -> f64 {
 /// Every widened value is a normal `f64` above `2^-511`, so the `f64` boundary path below treats
 /// it like any other input (`tests/component_ftz.rs`).
 #[inline]
-pub(crate) fn widen_f32(x: f32) -> f64 {
+pub fn widen_f32(x: f32) -> f64 {
     if x.is_subnormal() {
         const TWO_POW_M149: f64 = f64::from_bits((1023 - 149) << 52);
         let v = f64::from(x.to_bits() & 0x7f_ffff) * TWO_POW_M149;
-        if x.is_sign_negative() {
-            -v
-        } else {
-            v
-        }
+        if x.is_sign_negative() { -v } else { v }
     } else {
         f64::from(x)
     }
@@ -127,11 +123,7 @@ pub(crate) fn widen_f32(x: f32) -> f64 {
 /// `0` for a subnormal `f64`, else `x`; decided on the bits, so FTZ / DAZ cannot change it.
 #[inline]
 pub(crate) fn flush_subnormal_f64(x: f64) -> f64 {
-    if x.is_subnormal() {
-        0.0
-    } else {
-        x
-    }
+    if x.is_subnormal() { 0.0 } else { x }
 }
 
 /// `0` for `|x| < 2^-511` (biased exponent below 512), else `x`. Every surviving nonzero square

@@ -10,7 +10,7 @@ curl -LsSf https://astral.sh/uv/0.13.13/install.sh | sh
 curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 (cd bench && uv sync --frozen --python 3.12)
-VIRTUAL_ENV=$PWD/bench/.venv bench/.venv/bin/maturin develop --uv --release --manifest-path rust/Cargo.toml
+VIRTUAL_ENV=$PWD/bench/.venv bench/.venv/bin/maturin develop --uv --release --manifest-path python/Cargo.toml
 cargo build --release -p rig-ultrafine --examples
 bench/.venv/bin/python bench/fetch_datasets_v2.py --only arxiv768_1m
 bench/.venv/bin/python bench/fetch_highdim.py

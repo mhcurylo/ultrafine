@@ -57,7 +57,9 @@ pub enum UltrafineError {
 
     /// A WAL write / sync or a checkpoint failed earlier: memory may be ahead of the disk, so
     /// the handle refuses reads and writes until the store is reopened.
-    #[error("store is poisoned by an earlier failed WAL write, sync or checkpoint ({reason}); reopen the store")]
+    #[error(
+        "store is poisoned by an earlier failed WAL write, sync or checkpoint ({reason}); reopen the store"
+    )]
     StorePoisoned { reason: String },
 
     #[error("corrupt WAL: {0}")]

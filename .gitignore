@@ -15,7 +15,12 @@ bench/__pycache__/
 
 # Stage 3 Rust + Python Engine
 rust/target/
-rust/python/**/__pycache__/
+python/target/
+python/ultrafine_vec/**/__pycache__/
+python/.pytest_cache/
+python/.mypy_cache/
+python/.coverage
+dist/
 
 # Repo-local tooling & test envs
 .tools/

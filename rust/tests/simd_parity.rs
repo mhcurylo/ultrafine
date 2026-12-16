@@ -2,14 +2,14 @@
 
 use ultrafine_vec::engine::ceilsqrt_u64;
 use ultrafine_vec::simd::{
+    QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
     dot_i16_i16, dot_i16_i16_scalar, dot_i16_i16_with_tier, dot_i16_le_bytes,
     dot_i16_le_bytes_with_tier, score_doc_blocks_scalar, score_doc_in_tile_i16,
     score_doc_in_tile_i16_scalar, score_doc_in_tile_i16_with_tier, score_doc_in_tile_sdot,
     score_doc_in_tile_sdot_scalar, score_doc_in_tile_sdot_with_tier,
     score_filtered_tracked_with_tier, score_subtile4_sdot, score_subtile4_sdot_scalar,
     score_subtile4_sdot_with_tier, score_tile_sdot, score_tile_sdot_scalar,
-    score_tile_sdot_with_tier, score_tiles_tracked_with_tier, SimdTier, QUADS_PER_BLOCK,
-    SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, TILE_BLOCK_BYTES, TILE_DOCS,
+    score_tile_sdot_with_tier, score_tiles_tracked_with_tier,
 };
 
 #[test]
@@ -99,21 +99,13 @@ fn test_vertical_tile_sdot_and_i16_parity() {
         for b in 0..n_blocks {
             for j in 0..32 {
                 let qi = if extreme {
-                    if j % 2 == 0 {
-                        127i8
-                    } else {
-                        -127i8
-                    }
+                    if j % 2 == 0 { 127i8 } else { -127i8 }
                 } else {
                     (((next_u64() >> 32) as i32) % 255 - 127) as i8
                 };
                 q_i8[b * 32 + j] = qi;
                 q_i16[b * 32 + j] = if extreme {
-                    if j % 2 == 0 {
-                        32767
-                    } else {
-                        -32767
-                    }
+                    if j % 2 == 0 { 32767 } else { -32767 }
                 } else {
                     ((next_u64() >> 32) as i16).clamp(-32767, 32767)
                 };
@@ -131,11 +123,7 @@ fn test_vertical_tile_sdot_and_i16_parity() {
 
             for lane in 0..TILE_DOCS {
                 tile_zps[b * TILE_DOCS + lane] = if extreme {
-                    if lane % 2 == 0 {
-                        32767
-                    } else {
-                        -32767
-                    }
+                    if lane % 2 == 0 { 32767 } else { -32767 }
                 } else {
                     ((next_u64() >> 32) as i16).clamp(-32767, 32767)
                 };
@@ -463,7 +451,7 @@ fn tiny_tiles(
 
 #[test]
 fn tracked_kernels_reject_out_of_bounds_inputs_on_every_tier() {
-    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     let (codes, zps, steps, q_i8, q_quads, q_scales, sums, bias) = tiny_tiles(2);
     for tier in SimdTier::supported() {
         // r_l2 / d_hat_l2 one doc short of the 16 scored docs.

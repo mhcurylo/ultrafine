@@ -11,15 +11,11 @@ use tempfile::TempDir;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, SparseVector, StoreSearchResult, UpsertRecord, VerifiedStore,
 };
-use ultrafine_vec::{Threads, INLINE};
+use ultrafine_vec::{INLINE, Threads};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
-    if parallel {
-        None
-    } else {
-        INLINE
-    }
+    if parallel { None } else { INLINE }
 }
 
 const DIM: usize = 8;

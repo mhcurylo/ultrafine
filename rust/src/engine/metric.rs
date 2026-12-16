@@ -1,6 +1,6 @@
 //! Score maps: how Stage-1 dot intervals and exact dots become ranking keys.
 
-use super::{PreparedQuery, StreamingTopK, VerifiedIndex, S_REF};
+use super::{PreparedQuery, S_REF, StreamingTopK, VerifiedIndex};
 
 /// Per-doc record of the integer Dot / L2 map: one 16-byte stream per doc, so
 /// Stage 1 touches one extra cache line per 4 docs, not two separate columns.

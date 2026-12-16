@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream;
+use rig_core::Embed;
 use rig_core::driver::{DynModel, Exchange, Local, Model, Opened, Opening, Step, Transport};
 use rig_core::embeddings::{Embedding, EmbeddingResponse};
 use rig_core::error::ProviderError;
 use rig_core::operation::Embedding as EmbeddingOp;
 use rig_core::vector_store::request::{Filter, SearchFilter, VectorSearchRequest};
 use rig_core::vector_store::{InsertDocuments, VectorStoreIndex};
-use rig_core::Embed;
 use rig_ultrafine::UltrafineVectorStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;

@@ -17,7 +17,7 @@ from langchain_tests.integration_tests.vectorstores import VectorStoreIntegratio
 from ultrafine_vec import UltrafineRAGStore
 from ultrafine_vec.integrations.langchain import UltrafineRetriever, UltrafineVectorStore
 
-FIXTURES_DIR = Path(__file__).parent / "fixtures"
+FIXTURES_DIR = Path(__file__).resolve().parents[2] / "rust" / "tests" / "fixtures"
 
 
 def _build_scifact_rag_store() -> tuple[UltrafineRAGStore, str]:

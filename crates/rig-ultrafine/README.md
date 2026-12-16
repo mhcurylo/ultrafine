@@ -1,0 +1,44 @@
+# rig-ultrafine
+
+[Rig](https://github.com/0xPlaygrounds/rig) `VectorStoreIndex` and `InsertDocuments` adapter for [`ultrafine-vec`](https://github.com/mhcurylo/ultrafine).
+
+Implementing `VectorStoreIndex<Filter = Filter<serde_json::Value>>` unlocks Rig's blanket `Tool`, `DynamicSearchFilter`, and `RetrieveAdapter` integrations. Blocking store operations run in `tokio::task::spawn_blocking`, and concurrent `top_n` / `top_n_ids` queries with matching filters are coalesced into shared `search_batch_f64` scans of up to 8 queries.
+
+## Supported platforms
+
+- Linux: `x86_64`, `aarch64`
+- macOS: Apple Silicon (`arm64`), Intel (`x86_64`)
+- Rust: `>= 1.89`
+- Windows is not supported.
+
+## Install
+
+```sh
+cargo add rig-ultrafine
+```
+
+## Usage
+
+```rust,no_run
+use rig_core::vector_store::{InsertDocuments, VectorStoreIndex};
+use rig_ultrafine::UltrafineVectorStore;
+use ultrafine_vec::{Metric, VerifiedStore};
+
+// Wrap an in-memory or persisted VerifiedStore with a Rig embedding model:
+let store = VerifiedStore::in_memory(None, Metric::Cosine)?;
+let vs = UltrafineVectorStore::from_store(store, embedding_model);
+vs.insert_documents(documents).await?;
+let hits = vs.top_n::<MyDoc>(request).await?;
+```
+
+See the runnable examples in [`crates/rig-ultrafine/examples/`](https://github.com/mhcurylo/ultrafine/tree/main/crates/rig-ultrafine/examples) and [`crates/rig-ultrafine/tests/`](https://github.com/mhcurylo/ultrafine/tree/main/crates/rig-ultrafine/tests).
+
+## Format stability (`0.x`)
+
+During `0.x`, on-disk store formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `store_state.bin`, `UFS1`) may change between minor releases. Any release that changes an on-disk format will provide an explicit migration path API (see [`DECISIONS.md` D-084](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). Today, `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.
+
+## Links
+
+- Repository: [github.com/mhcurylo/ultrafine](https://github.com/mhcurylo/ultrafine)
+- Core crate: [`ultrafine-vec`](https://crates.io/crates/ultrafine-vec)
+- Changelog: [`CHANGELOG.md`](https://github.com/mhcurylo/ultrafine/blob/main/CHANGELOG.md)

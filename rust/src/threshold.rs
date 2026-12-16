@@ -273,11 +273,7 @@ mod tests {
         assert!(pass(lo) && !pass(hi));
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
-            if pass(mid) {
-                lo = mid
-            } else {
-                hi = mid
-            }
+            if pass(mid) { lo = mid } else { hi = mid }
         }
         // `lo` is the exact largest passing num: lo m^2 <= Q a^2 < (lo + 1) m^2.
         let m2 = u128::from(m) * u128::from(m);

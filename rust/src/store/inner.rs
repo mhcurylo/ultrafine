@@ -446,12 +446,12 @@ impl StoreInner {
                     UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
                 })?;
                 let raw_dim = vec.dim();
-                if let Some(d) = self.dim {
-                    if raw_dim != d {
-                        return Err(UltrafineError::CorruptWal(format!(
-                            "WAL upsert dim mismatch: expected {d}, got {raw_dim}"
-                        )));
-                    }
+                if let Some(d) = self.dim
+                    && raw_dim != d
+                {
+                    return Err(UltrafineError::CorruptWal(format!(
+                        "WAL upsert dim mismatch: expected {d}, got {raw_dim}"
+                    )));
                 }
                 let padded_dim = padded_dim_for(raw_dim)?;
                 validate_exact_vector(&vec.codes, vec.norm_q20)

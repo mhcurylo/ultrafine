@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::{
     ExactRecord, FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, StoreConfig,
@@ -191,11 +191,13 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
 
     store.clear().unwrap();
     let q = SparseVector::new(vec![1, 2, 3], vec![1, 1, 1]).unwrap();
-    assert!(store
-        .search_sparse(&q, &SearchOptions::default())
-        .unwrap()
-        .hits
-        .is_empty());
+    assert!(
+        store
+            .search_sparse(&q, &SearchOptions::default())
+            .unwrap()
+            .hits
+            .is_empty()
+    );
     drop(store);
     let store = open(tmp.path(), StoreConfig::default()).unwrap();
     assert_eq!(store.len(), 0);
@@ -294,10 +296,12 @@ fn sparse_scale_is_fixed_per_collection_and_quantizes_at_the_boundary() {
         Err(UltrafineError::InvalidParameter(_))
     ));
     assert!(open(tmp.path(), StoreConfig::default().with_sparse_scale(100)).is_ok());
-    assert!(StoreConfig::default()
-        .with_sparse_scale(0)
-        .validate()
-        .is_err());
+    assert!(
+        StoreConfig::default()
+            .with_sparse_scale(0)
+            .validate()
+            .is_err()
+    );
 
     // A store without a scale adopts one on open, durably.
     let tmp2 = TempDir::new().unwrap();
@@ -379,11 +383,11 @@ fn missing_or_corrupt_sparse_file_is_detected() {
     store.checkpoint().unwrap();
     drop(store);
     let m = ultrafine_vec::wal::read_manifest(tmp.path()).unwrap();
-    let gen = tmp.path().join(ultrafine_vec::wal::gen_dir_name(m.gen_id));
-    let file = gen.join("sparse.bin");
+    let gen_path = tmp.path().join(ultrafine_vec::wal::gen_dir_name(m.gen_id));
+    let file = gen_path.join("sparse.bin");
     let bytes = std::fs::read(&file).unwrap();
-    assert!(gen.join("checksums.bin").exists());
-    assert!(store_verify_covers(&gen));
+    assert!(gen_path.join("checksums.bin").exists());
+    assert!(store_verify_covers(&gen_path));
     std::fs::remove_file(&file).unwrap();
     assert!(
         open(tmp.path(), StoreConfig::default()).is_err(),
@@ -401,8 +405,8 @@ fn missing_or_corrupt_sparse_file_is_detected() {
     assert!(open(tmp.path(), StoreConfig::default()).is_ok());
 }
 
-fn store_verify_covers(gen: &Path) -> bool {
-    ultrafine_vec::checksum::read_checksums(gen)
+fn store_verify_covers(gen_path: &Path) -> bool {
+    ultrafine_vec::checksum::read_checksums(gen_path)
         .unwrap()
         .expect("checksum sidecar")
         .files

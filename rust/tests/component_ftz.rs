@@ -7,7 +7,7 @@ use std::hint::black_box;
 
 use serde_json::json;
 use ultrafine_vec::sparse::quantize_weights;
-use ultrafine_vec::{u_sq_bound, Metric, UpsertRecord, UpsertRecordF64, VerifiedStore};
+use ultrafine_vec::{Metric, UpsertRecord, UpsertRecordF64, VerifiedStore, u_sq_bound};
 
 /// Set or clear FTZ+DAZ (x86) / FZ (aarch64) on the current thread.
 ///

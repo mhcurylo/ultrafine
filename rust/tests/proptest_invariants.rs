@@ -13,20 +13,16 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::simd::{
-    dot_i16_i16, dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar,
-    score_filtered_tracked_with_tier, score_tiles_tracked_with_tier, SimdTier, QUADS_PER_BLOCK,
-    SUBTILE_BLOCK_BYTES, TILE_BLOCK_BYTES, TILE_DOCS,
+    QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16,
+    dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar,
+    score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
 };
+use ultrafine_vec::{INLINE, Threads};
 use ultrafine_vec::{Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore};
-use ultrafine_vec::{Threads, INLINE};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
-    if parallel {
-        None
-    } else {
-        INLINE
-    }
+    if parallel { None } else { INLINE }
 }
 
 fn extreme_i16_strategy() -> impl Strategy<Value = i16> {

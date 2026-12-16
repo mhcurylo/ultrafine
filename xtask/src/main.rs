@@ -119,7 +119,7 @@ fn maturin_develop(root: &Path, venv: &Path) {
         "--profile",
         "pytest",
         "--manifest-path",
-        "rust/Cargo.toml",
+        "python/Cargo.toml",
     ];
     // Prefer --uv if running inside a uv-managed venv without pip
     if !venv.join("bin/pip").exists() {
@@ -142,9 +142,9 @@ fn typecheck(root: &Path, venv: &Path) {
         &mypy,
         &[
             "--config-file",
-            "rust/pyproject.toml",
-            "rust/python/ultrafine_vec",
-            "rust/tests",
+            "python/pyproject.toml",
+            "python/ultrafine_vec",
+            "python/tests",
         ],
         &[],
     );
@@ -155,7 +155,9 @@ fn check_wheel_typing_files(root: &Path, py: &Path, wheels_dir: &Path) {
 whl = glob.glob(sys.argv[1] + '/ultrafine_vec-*.whl')[0]\n\
 names = set(zipfile.ZipFile(whl).namelist())\n\
 missing = {'ultrafine_vec/py.typed', 'ultrafine_vec/_native.pyi'} - names\n\
-sys.exit(f'wheel missing: {sorted(missing)}' if missing else 0)";
+has_license = any(n.endswith('/licenses/LICENSE') for n in names)\n\
+if missing or not has_license:\n\
+    sys.exit(f'wheel check failed: missing={sorted(missing)}, has_license={has_license}')";
     let wheels_str = wheels_dir.to_string_lossy().into_owned();
     run_cmd(root, py, &["-c", script, &wheels_str], &[]);
 }
@@ -180,7 +182,7 @@ fn wheel_e2e(root: &Path) {
             "-i",
             &py_str,
             "--manifest-path",
-            "rust/Cargo.toml",
+            "python/Cargo.toml",
             "--out",
             &wheels_str,
         ],
@@ -255,7 +257,7 @@ emb = FastEmbedAdapter()
 vecs = np.ascontiguousarray(emb.embed_documents(["alpha vaccine trial", "beta genomic study"]), dtype=np.float32)
 idx = VerifiedIndex.from_numpy(vecs)
 q = np.ascontiguousarray(emb.embed_query("vaccine clinical"), dtype=np.float32)
-ids, scores, cert = idx.search(q, k=1, ordered=True)
+ids, scores, cert = idx.search(q, k=1)
 assert int(ids[0]) == 0 and cert.total_docs == 2
 
 vs = UltrafineVectorStore.from_texts(["alpha vaccine trial", "beta genomic study"], embedding=emb)
@@ -264,6 +266,8 @@ assert len(docs) == 1 and "vaccine" in docs[0].page_content
 print("WHEEL_E2E_OK")
 "#;
     run_cmd(root, &e2e_py, &["-c", smoke], &[]);
+    let cli = e2e_venv.join("bin/ultrafine");
+    run_cmd(root, &cli, &["inspect", "--help"], &[]);
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -318,18 +322,22 @@ fn main() {
             );
             let test_venv = root.join(".venv-test");
             let pytest = test_venv.join("bin/pytest");
+            let pyo3_python = test_venv.join("bin/python").to_string_lossy().into_owned();
 
-            // 1. Format + Clippy. `--all-targets` is also the compile-only gate for the benchmark
-            // code: it type-checks the `rig-ultrafine` examples (`bench_rig_concurrent`,
-            // `bench_rig_vs_inmemory`), so a rig-core upgrade that breaks them fails here. Timing
-            // runs happen on dedicated machines, never in verify.
+            // 1. Format + Clippy + Rustdoc + Doctests. `--all-targets` on the pure-Rust crates is
+            // also the compile-only gate for the `rig-ultrafine` examples.
             run_cmd(&root, &cargo, &["fmt", "--all", "--", "--check"], &[]);
             run_cmd(
                 &root,
                 &cargo,
                 &[
                     "clippy",
-                    "--workspace",
+                    "-p",
+                    "ultrafine-vec",
+                    "-p",
+                    "rig-ultrafine",
+                    "-p",
+                    "xtask",
                     "--all-targets",
                     "--",
                     "-D",
@@ -343,13 +351,30 @@ fn main() {
                 &[
                     "clippy",
                     "-p",
-                    "ultrafine-vec",
-                    "--features",
-                    "python",
-                    "--all-targets",
+                    "ultrafine-vec-py",
+                    "--lib",
                     "--",
                     "-D",
                     "warnings",
+                ],
+                &[("PYO3_PYTHON", &pyo3_python)],
+            );
+            run_cmd(
+                &root,
+                &cargo,
+                &["doc", "--workspace", "--no-deps"],
+                &[("RUSTDOCFLAGS", "-D warnings")],
+            );
+            run_cmd(
+                &root,
+                &cargo,
+                &[
+                    "test",
+                    "--doc",
+                    "-p",
+                    "ultrafine-vec",
+                    "-p",
+                    "rig-ultrafine",
                 ],
                 &[],
             );
@@ -363,13 +388,13 @@ fn main() {
                 // AVX-512 (F/BW/VL/VNNI). On a host that lacks them those lines are unreachable,
                 // so they are excluded there (loudly); on AVX-512 hosts they count like any other.
                 let ignore = if host_has_avx512_vnni() {
-                    "xtask/"
+                    "xtask/|python/"
                 } else {
                     eprintln!(
                         "xtask: NOTE host CPU lacks AVX-512 VNNI: rust/src/simd/avx512.rs is \
                          excluded from the coverage gate on this run (it cannot execute here)"
                     );
-                    "xtask/|rust/src/simd/avx512\\.rs"
+                    "xtask/|python/|rust/src/simd/avx512\\.rs"
                 };
                 run_cmd(
                     &root,
@@ -377,7 +402,10 @@ fn main() {
                     &[
                         "llvm-cov",
                         "nextest",
-                        "--workspace",
+                        "-p",
+                        "ultrafine-vec",
+                        "-p",
+                        "rig-ultrafine",
                         "--ignore-filename-regex",
                         ignore,
                         "--fail-under-lines",
@@ -391,7 +419,16 @@ fn main() {
                 run_cmd(
                     &root,
                     &nextest,
-                    &["nextest", "run", "--workspace", "--profile", "local"],
+                    &[
+                        "nextest",
+                        "run",
+                        "-p",
+                        "ultrafine-vec",
+                        "-p",
+                        "rig-ultrafine",
+                        "--profile",
+                        "local",
+                    ],
                     &[],
                 );
             }
@@ -411,7 +448,7 @@ fn main() {
                         "--cov-branch",
                         "--cov-report=term-missing",
                         "--cov-fail-under=99",
-                        "rust/tests",
+                        "python/tests",
                     ],
                     &[],
                 );
@@ -419,7 +456,12 @@ fn main() {
                 run_cmd(
                     &root,
                     &pytest,
-                    &["-v", "-m", "not real_embed and not local_st", "rust/tests"],
+                    &[
+                        "-v",
+                        "-m",
+                        "not real_embed and not local_st",
+                        "python/tests",
+                    ],
                     &[],
                 );
             }
@@ -429,7 +471,7 @@ fn main() {
                 run_cmd(
                     &root,
                     &pytest,
-                    &["-v", "-m", "real_embed", "rust/tests"],
+                    &["-v", "-m", "real_embed", "python/tests"],
                     &[],
                 );
                 if has_rig_crate(&root) {
@@ -457,6 +499,12 @@ fn main() {
                 run_cmd(
                     &root,
                     &cargo,
+                    &["package", "--list", "--allow-dirty", "-p", "rig-ultrafine"],
+                    &[],
+                );
+                run_cmd(
+                    &root,
+                    &cargo,
                     &[
                         "publish",
                         "--dry-run",
@@ -474,7 +522,7 @@ fn main() {
                 run_cmd(
                     &root,
                     &pytest,
-                    &["-v", "-m", "local_st", "rust/tests/test_local_st.py"],
+                    &["-v", "-m", "local_st", "python/tests/test_local_st.py"],
                     &[],
                 );
             }

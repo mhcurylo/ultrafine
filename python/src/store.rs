@@ -37,7 +37,7 @@ pub(super) fn _close_open_stores(py: Python<'_>) {
         .filter_map(|(_, w)| w.upgrade())
         .collect();
     drop(reg);
-    py.allow_threads(|| {
+    py.detach(|| {
         for s in stores {
             let _ = s.close();
         }
@@ -62,7 +62,7 @@ impl PyVerifiedStore {
         raw: bool,
     ) -> PyResult<SparseVector> {
         match self.inner.sparse_scale().filter(|_| !raw) {
-            Some(scale) => crate::sparse::quantize_weights(indices, weights, scale),
+            Some(scale) => ultrafine_vec::sparse::quantize_weights(indices, weights, scale),
             None => {
                 let mut ws = Vec::with_capacity(weights.len());
                 for &w in weights {
@@ -414,9 +414,9 @@ impl PyVerifiedStore {
     /// Freeze the TTL clock at `now_ms` (Unix ms), or restore the system clock with `None`.
     #[pyo3(signature = (now_ms=None))]
     fn set_clock(&self, now_ms: Option<u64>) {
-        let clock: std::sync::Arc<dyn crate::ttl::Clock> = match now_ms {
-            Some(ms) => std::sync::Arc::new(crate::ttl::ManualClock::new(ms)),
-            None => std::sync::Arc::new(crate::ttl::SystemClock),
+        let clock: std::sync::Arc<dyn ultrafine_vec::ttl::Clock> = match now_ms {
+            Some(ms) => std::sync::Arc::new(ultrafine_vec::ttl::ManualClock::new(ms)),
+            None => std::sync::Arc::new(ultrafine_vec::ttl::SystemClock),
         };
         self.inner.set_clock(clock);
     }
@@ -436,7 +436,7 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    fn get(&self, py: Python<'_>, id: String) -> PyResult<Option<PyObject>> {
+    fn get(&self, py: Python<'_>, id: String) -> PyResult<Option<Py<PyAny>>> {
         let rec = py
             .allow_threads_checked(|| self.inner.try_get(&id))
             .map_err(to_py_err)?;
@@ -452,7 +452,7 @@ impl PyVerifiedStore {
         }
     }
 
-    fn get_many(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<Vec<PyObject>> {
+    fn get_many(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<Vec<Py<PyAny>>> {
         let recs = py
             .allow_threads_checked(|| self.inner.try_get_many(&ids))
             .map_err(to_py_err)?;
@@ -473,7 +473,7 @@ impl PyVerifiedStore {
         py: Python<'_>,
         filter_json: Option<String>,
         limit: Option<usize>,
-    ) -> PyResult<Vec<PyObject>> {
+    ) -> PyResult<Vec<Py<PyAny>>> {
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let recs = py
             .allow_threads_checked(|| self.inner.try_list(filter.as_ref(), limit))
@@ -497,7 +497,7 @@ impl PyVerifiedStore {
         limit: usize,
         cursor: Option<(u64, u64)>,
         with_vectors: bool,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let cursor = cursor.map(|(epoch, slot)| ListCursor { epoch, slot });
         let page = py
@@ -623,7 +623,7 @@ impl PyVerifiedStore {
         threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
-    ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
+    ) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate)> {
         let q = extract_vector_f32_or_f64(query)?;
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let opts = SearchOptions {
@@ -661,7 +661,7 @@ impl PyVerifiedStore {
         with_ties: bool,
         max_results: Option<usize>,
         filters_json: Option<Vec<Option<String>>>,
-    ) -> PyResult<Vec<(Vec<PyObject>, PySearchCertificate)>> {
+    ) -> PyResult<Vec<(Vec<Py<PyAny>>, PySearchCertificate)>> {
         let (rows, _) = extract_vectors_2d(queries)?;
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let per_query = filters_json
@@ -710,7 +710,7 @@ impl PyVerifiedStore {
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
         threads: Option<usize>,
-    ) -> PyResult<(Vec<PyObject>, PySearchCertificate)> {
+    ) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate)> {
         let q = extract_vector_f32_or_f64(query)?;
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let opts = SearchOptions {
@@ -778,7 +778,7 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    fn list_payload_indexes(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn list_payload_indexes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let schema = py.allow_threads_infallible(|| self.inner.list_payload_indexes())?;
         let d = PyDict::new(py);
         for (field, kind) in schema {
@@ -814,7 +814,7 @@ impl PyVerifiedStore {
         allowed_doc_ids: Option<Vec<String>>,
         with_ties: bool,
         max_results: Option<usize>,
-    ) -> PyResult<(Vec<PyObject>, PyObject)> {
+    ) -> PyResult<(Vec<Py<PyAny>>, Py<PyAny>)> {
         let q = self.sparse_vector(indices, &weights, false)?;
         let opts = SearchOptions {
             k,
@@ -862,7 +862,7 @@ impl PyVerifiedStore {
         threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
-    ) -> PyResult<(Vec<PyObject>, PySearchCertificate, usize)> {
+    ) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate, usize)> {
         let q = extract_vector_f32_or_f64(query)?;
         let sq = self.sparse_vector(indices, &weights, false)?;
         let opts = SearchOptions {
@@ -916,7 +916,7 @@ impl PyVerifiedStore {
         Ok(PyBytes::new(py, &h))
     }
 
-    fn stats(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn stats(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let st = py.allow_threads_infallible(|| self.inner.stats())?;
         let d = PyDict::new(py);
         d.set_item("name", &st.name)?;
@@ -950,7 +950,7 @@ impl PyVerifiedStore {
         Ok(d.into_any().unbind())
     }
 
-    fn verify(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn verify(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let rep = py
             .allow_threads_checked(|| self.inner.verify())
             .map_err(to_py_err)?;
@@ -963,7 +963,7 @@ impl PyVerifiedStore {
         py: Python<'_>,
         cursor: Option<(u64, usize, usize)>,
         max_bytes: u64,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let cursor = cursor.map(|(gen_id, file, block)| ScrubCursor {
             gen_id,
             file,
@@ -992,7 +992,7 @@ impl PyVerifiedStore {
     }
 
     #[staticmethod]
-    fn verify_dir(py: Python<'_>, dir_path: String) -> PyResult<PyObject> {
+    fn verify_dir(py: Python<'_>, dir_path: String) -> PyResult<Py<PyAny>> {
         let rep = py
             .allow_threads_checked(|| RustStore::verify_dir(&dir_path))
             .map_err(to_py_err)?;
@@ -1054,7 +1054,7 @@ impl PyVerifiedStore {
         Ok(false)
     }
 
-    fn info(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn info(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let info = py.allow_threads_infallible(|| self.inner.info())?;
         let d = PyDict::new(py);
         d.set_item("name", &info.name)?;

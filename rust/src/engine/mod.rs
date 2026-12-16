@@ -3,8 +3,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Instant;
 
 use memmap2::Mmap;
@@ -16,23 +16,23 @@ pub use crate::quant::{
     validate_finite_f32, validate_finite_f64,
 };
 use crate::simd::{
-    dot_i16_i16, dot_i16_le_bytes, pack_doc_into_scratch_tile, prefetch_doc_in_tile,
-    score_doc_in_tile_i16, score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
-    tile_code_offset, SimdTier, QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS,
+    QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16, dot_i16_le_bytes,
+    pack_doc_into_scratch_tile, prefetch_doc_in_tile, score_doc_in_tile_i16,
+    score_filtered_tracked_with_tier, score_tiles_tracked_with_tier, tile_code_offset,
 };
-use crate::threads::{Threads, INLINE};
+use crate::threads::{INLINE, Threads};
 
 mod certify;
 mod exact;
 mod metric;
 mod ufv;
 
-pub use certify::{
-    certify_topk_scores, partition_with_thresholds, SearchCertificate, TiePolicy, TopKPartition,
-};
 pub(crate) use certify::{BySlot, StreamingPartition, StreamingTopK, TieOrder};
-use exact::open_exact_file;
+pub use certify::{
+    SearchCertificate, TiePolicy, TopKPartition, certify_topk_scores, partition_with_thresholds,
+};
 pub use exact::ExactStore;
+use exact::open_exact_file;
 pub use metric::u_sq_bound;
 pub(crate) use metric::{DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec, ScoreMap};
 use ufv::{create_parent_dir, temp_sibling_path, write_ufv3_file};
@@ -1658,32 +1658,33 @@ impl VerifiedIndex {
         // zero-merge query fan-out; non-clustered filters fan out over `MAX_BATCH_Q`-aligned query
         // strips only when `m < BATCH_SPLIT_MIN_DOCS` or the strips use more than half the `n`
         // workers, otherwise falling through to `scan_chunk_size_batch` (`m`-split).
-        if m < SCAN_PAR_MIN_DOCS && m * queries.len() >= FINISH_PAR_MIN_DOCS {
-            if let Some(n) = fan_out(threads) {
-                let clustered_filter = allowed_ids.is_some_and(|ids| {
-                    ids.len() >= 16
-                        && ids[0] < ids[ids.len() / 2]
-                        && ids[ids.len() / 2] < ids[ids.len() - 1]
-                        && ids[ids.len() - 1] - ids[0] < ids.len() * 4
-                });
-                let mut chunk = queries.len().div_ceil(n);
-                if !clustered_filter {
-                    chunk = chunk.next_multiple_of(crate::simd::MAX_BATCH_Q);
-                }
-                let use_query_fanout = chunk < queries.len()
-                    && (clustered_filter
-                        || m < BATCH_SPLIT_MIN_DOCS
-                        || queries.len().div_ceil(chunk) * 2 > n);
-                if use_query_fanout {
-                    let parts: Vec<Vec<SearchResult>> = queries
-                        .par_chunks(chunk)
-                        .zip(n_q.par_chunks(chunk))
-                        .map(|(qs, ns)| {
-                            self.search_batch_mapped(qs, ns, allowed_ids, k, INLINE, spec, tie)
-                        })
-                        .collect();
-                    return parts.into_iter().flatten().collect();
-                }
+        if m < SCAN_PAR_MIN_DOCS
+            && m * queries.len() >= FINISH_PAR_MIN_DOCS
+            && let Some(n) = fan_out(threads)
+        {
+            let clustered_filter = allowed_ids.is_some_and(|ids| {
+                ids.len() >= 16
+                    && ids[0] < ids[ids.len() / 2]
+                    && ids[ids.len() / 2] < ids[ids.len() - 1]
+                    && ids[ids.len() - 1] - ids[0] < ids.len() * 4
+            });
+            let mut chunk = queries.len().div_ceil(n);
+            if !clustered_filter {
+                chunk = chunk.next_multiple_of(crate::simd::MAX_BATCH_Q);
+            }
+            let use_query_fanout = chunk < queries.len()
+                && (clustered_filter
+                    || m < BATCH_SPLIT_MIN_DOCS
+                    || queries.len().div_ceil(chunk) * 2 > n);
+            if use_query_fanout {
+                let parts: Vec<Vec<SearchResult>> = queries
+                    .par_chunks(chunk)
+                    .zip(n_q.par_chunks(chunk))
+                    .map(|(qs, ns)| {
+                        self.search_batch_mapped(qs, ns, allowed_ids, k, INLINE, spec, tie)
+                    })
+                    .collect();
+                return parts.into_iter().flatten().collect();
             }
         }
         let eff_k = k.min(m);

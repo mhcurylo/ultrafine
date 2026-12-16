@@ -1,0 +1,22 @@
+name: Feature Request
+description: Request a feature or ask to untable a tabled item from DECISIONS.md
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [`DECISIONS.md`](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md) first—many ideas already have a design note or a `Revive if` trigger.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe your workload (corpus size, dimensions, filters, Python/Rust/adapter).
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior or API
+    validations:
+      required: false

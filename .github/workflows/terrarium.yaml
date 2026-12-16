@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -59,9 +59,11 @@ jobs:
       - name: Verify Rust specimens (compile, non-empty, fail red)
         if: steps.diff.outputs.rust_files != ''
         shell: bash
+        env:
+          RUST_FILES: ${{ steps.diff.outputs.rust_files }}
         run: |
           set -euo pipefail
-          for file in ${{ steps.diff.outputs.rust_files }}; do
+          for file in $RUST_FILES; do
             stem="$(basename "$file" .rs)"
             echo "::group::Rust specimen: $stem"
 
@@ -97,15 +99,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (cd rust && UV_PROJECT_ENVIRONMENT=../.venv-test uv sync --frozen --no-install-project --python 3.12 --group test)
-          VIRTUAL_ENV="$PWD/.venv-test" .venv-test/bin/maturin develop --uv --profile pytest --manifest-path rust/Cargo.toml
+          (cd python && UV_PROJECT_ENVIRONMENT=../.venv-test uv sync --frozen --no-install-project --python 3.12 --group test)
+          VIRTUAL_ENV="$PWD/.venv-test" .venv-test/bin/maturin develop --uv --profile pytest --manifest-path python/Cargo.toml
 
       - name: Verify Python specimens (collect, non-empty, fail red)
         if: steps.diff.outputs.py_files != ''
         shell: bash
+        env:
+          PY_FILES: ${{ steps.diff.outputs.py_files }}
         run: |
           set -euo pipefail
-          for file in ${{ steps.diff.outputs.py_files }}; do
+          for file in $PY_FILES; do
             echo "::group::Python specimen: $file"
 
             .venv-test/bin/pytest --collect-only -q --import-mode=importlib "$file"

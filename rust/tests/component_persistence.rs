@@ -291,9 +291,9 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         }
         s.close().unwrap();
         drop(s);
-        let gen = d.join(format!("gen_{:06}", read_manifest(&d).unwrap().gen_id));
-        std::fs::write(gen.join("store_state.bin"), state).unwrap();
-        (d, gen)
+        let gen_path = d.join(format!("gen_{:06}", read_manifest(&d).unwrap().gen_id));
+        std::fs::write(gen_path.join("store_state.bin"), state).unwrap();
+        (d, gen_path)
     };
     let load = |(d, _): (PathBuf, PathBuf)| VerifiedStore::load(&d, false, false);
     assert!(matches!(

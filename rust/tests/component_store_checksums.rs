@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::checksum::{read_checksums, BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES};
+use ultrafine_vec::checksum::{BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES, read_checksums};
 use ultrafine_vec::{
     CheckStatus, Metric, ScrubCursor, SparseVector, StoreConfig, UltrafineError, UpsertRecord,
     VerifiedStore, VerifyReport,
@@ -85,13 +85,13 @@ fn reseal(body: &[u8]) -> Vec<u8> {
 #[test]
 fn checkpoint_writes_sidecar_covering_every_generation_file() {
     let tmp = build(6, 8);
-    let gen = gen_dir(tmp.path());
-    let table = read_checksums(&gen).unwrap().expect("sidecar written");
+    let gen_path = gen_dir(tmp.path());
+    let table = read_checksums(&gen_path).unwrap().expect("sidecar written");
     assert_eq!(table.block_bytes, BLOCK_BYTES);
     let names: Vec<&str> = table.files.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, COVERED_FILES);
     for f in &table.files {
-        let len = fs::metadata(gen.join(&f.name)).unwrap().len();
+        let len = fs::metadata(gen_path.join(&f.name)).unwrap().len();
         assert_eq!(f.file_len, len);
         assert_eq!(f.block_crcs.len() as u64, len.div_ceil(BLOCK_BYTES as u64));
     }
@@ -110,9 +110,9 @@ fn checkpoint_writes_sidecar_covering_every_generation_file() {
 #[test]
 fn every_single_bit_flip_in_any_generation_file_is_detected() {
     let tmp = build(6, 8);
-    let gen = gen_dir(tmp.path());
+    let gen_path = gen_dir(tmp.path());
     for name in COVERED_FILES {
-        let path = gen.join(name);
+        let path = gen_path.join(name);
         let pristine = fs::read(&path).unwrap();
         for offset in 0..pristine.len() {
             flip(&path, offset);
@@ -133,8 +133,8 @@ fn every_single_bit_flip_in_any_generation_file_is_detected() {
 fn vector_bit_rot_invisible_to_structure_checks_is_caught_and_located() {
     // 1200 docs x 64 dims of i16 = 153_600 bytes of exact vectors -> 3 blocks.
     let tmp = build(1200, 64);
-    let gen = gen_dir(tmp.path());
-    let exact = gen.join("exact_i16.bin");
+    let gen_path = gen_dir(tmp.path());
+    let exact = gen_path.join("exact_i16.bin");
     let target = 2 * BLOCK_BYTES + 100;
     flip(&exact, target);
 
@@ -155,7 +155,7 @@ fn vector_bit_rot_invisible_to_structure_checks_is_caught_and_located() {
 
     // Scrub in one-block steps finds the same block and visits every block exactly once.
     let store = VerifiedStore::open_readonly(tmp.path(), true).unwrap();
-    let table = read_checksums(&gen).unwrap().unwrap();
+    let table = read_checksums(&gen_path).unwrap().unwrap();
     let total_blocks: usize = table.files.iter().map(|f| f.block_crcs.len()).sum();
     let mut cursor = None;
     let mut steps = 0;
@@ -231,11 +231,11 @@ fn scrub_restarts_when_a_checkpoint_replaces_the_generation() {
 #[test]
 fn scrub_reports_unreadable_or_resized_files_and_continues() {
     let tmp = build(6, 8);
-    let gen = gen_dir(tmp.path());
-    let mut exact = fs::read(gen.join("exact_i16.bin")).unwrap();
+    let gen_path = gen_dir(tmp.path());
+    let mut exact = fs::read(gen_path.join("exact_i16.bin")).unwrap();
     exact.push(0);
-    fs::write(gen.join("exact_i16.bin"), &exact).unwrap();
-    fs::remove_file(gen.join("payloads.bin")).unwrap();
+    fs::write(gen_path.join("exact_i16.bin"), &exact).unwrap();
+    fs::remove_file(gen_path.join("payloads.bin")).unwrap();
 
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     let ex = check(&rep, "exact_i16.bin#blocks");
@@ -265,8 +265,8 @@ fn scrub_reports_unreadable_or_resized_files_and_continues() {
 #[test]
 fn generations_without_sidecar_are_unchecked_until_next_checkpoint() {
     let tmp = build(6, 8);
-    let gen = gen_dir(tmp.path());
-    fs::remove_file(gen.join(CHECKSUMS_FILE)).unwrap();
+    let gen_path = gen_dir(tmp.path());
+    fs::remove_file(gen_path.join(CHECKSUMS_FILE)).unwrap();
 
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert!(rep.is_ok());
@@ -285,8 +285,8 @@ fn generations_without_sidecar_are_unchecked_until_next_checkpoint() {
 #[test]
 fn damaged_sidecar_is_reported_by_verify_and_fails_scrub() {
     let tmp = build(6, 8);
-    let gen = gen_dir(tmp.path());
-    let side = gen.join(CHECKSUMS_FILE);
+    let gen_path = gen_dir(tmp.path());
+    let side = gen_path.join(CHECKSUMS_FILE);
     let pristine = fs::read(&side).unwrap();
     let body = &pristine[..pristine.len() - 4];
 
@@ -335,9 +335,9 @@ fn uncovered_file_scrub_edge_cases() {
     let tmp = TempDir::new().unwrap();
     let store = open(tmp.path(), None);
     store.close().unwrap();
-    let gen = gen_dir(tmp.path());
-    assert!(!gen.join("index.ufv").exists());
-    fs::write(gen.join("index.ufv"), b"stray").unwrap();
+    let gen_path = gen_dir(tmp.path());
+    assert!(!gen_path.join("index.ufv").exists());
+    fs::write(gen_path.join("index.ufv"), b"stray").unwrap();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert_eq!(check(&rep, "index.ufv#blocks").status, CheckStatus::Corrupt);
 

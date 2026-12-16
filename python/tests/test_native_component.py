@@ -32,7 +32,7 @@ from ultrafine_vec import (
     set_fsync_enabled,
 )
 
-FIXTURES_DIR = Path(__file__).parent / "fixtures"
+FIXTURES_DIR = Path(__file__).resolve().parents[2] / "rust" / "tests" / "fixtures"
 
 
 def _load_scifact_mini() -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:

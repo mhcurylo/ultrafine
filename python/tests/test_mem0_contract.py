@@ -24,7 +24,7 @@ from ultrafine_vec.integrations.mem0 import (
     mem0_filters_to_expr,
 )
 
-FIXTURES_DIR = Path(__file__).parent / "fixtures"
+FIXTURES_DIR = Path(__file__).resolve().parents[2] / "rust" / "tests" / "fixtures"
 _META_KEYS = ("tenant", "score_rank", "weight", "title", "created_at", "tags", "optional_note")
 
 _NPZ = np.load(FIXTURES_DIR / "scifact_mini_bge.npz", allow_pickle=False)

@@ -10,8 +10,8 @@
 
 use std::path::Path;
 use std::process::Command;
-use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::INLINE;
+use ultrafine_vec::engine::VerifiedIndex;
 
 fn lcg(s: &mut u64) -> f32 {
     *s = s
@@ -89,9 +89,9 @@ fn main() {
         }
     );
     // Linux: how much of this process is backed by transparent hugepages.
-    if let Ok(r) = std::fs::read_to_string("/proc/self/smaps_rollup") {
-        if let Some(l) = r.lines().find(|l| l.starts_with("AnonHugePages")) {
-            println!("  {}", l.split_whitespace().collect::<Vec<_>>().join(" "));
-        }
+    if let Ok(r) = std::fs::read_to_string("/proc/self/smaps_rollup")
+        && let Some(l) = r.lines().find(|l| l.starts_with("AnonHugePages"))
+    {
+        println!("  {}", l.split_whitespace().collect::<Vec<_>>().join(" "));
     }
 }

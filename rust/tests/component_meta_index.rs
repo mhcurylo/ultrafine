@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::thread;
 
 use proptest::prelude::*;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
@@ -776,11 +776,13 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     assert_eq!(empty_stats.overall_pruning_ratio, 0.0);
     assert_eq!(empty_stats.quantized_ram_bytes, 0);
     assert_eq!(empty_stats.exact_store_bytes, 0);
-    assert!(store
-        .search(&queries[0..384], &SearchOptions::default())
-        .unwrap()
-        .hits
-        .is_empty());
+    assert!(
+        store
+            .search(&queries[0..384], &SearchOptions::default())
+            .unwrap()
+            .hits
+            .is_empty()
+    );
 
     let recs: Vec<UpsertRecord> = (0..16)
         .map(|i| UpsertRecord {
@@ -807,18 +809,24 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         store.patch_payload("p_00", json!([1, 2])),
         Err(UltrafineError::InvalidParameter(_))
     ));
-    assert!(!store
-        .patch_payload("does_not_exist", json!({"a": 1}))
-        .unwrap());
-    assert!(store
-        .patch_payload(
-            "p_00",
-            json!({"nested": {"a": 99, "c": true}, "tag": "odd"})
-        )
-        .unwrap());
-    assert!(store
-        .patch_payload("p_15", json!({"tag": "converted"}))
-        .unwrap());
+    assert!(
+        !store
+            .patch_payload("does_not_exist", json!({"a": 1}))
+            .unwrap()
+    );
+    assert!(
+        store
+            .patch_payload(
+                "p_00",
+                json!({"nested": {"a": 99, "c": true}, "tag": "odd"})
+            )
+            .unwrap()
+    );
+    assert!(
+        store
+            .patch_payload("p_15", json!({"tag": "converted"}))
+            .unwrap()
+    );
     let rec0 = store.get("p_00").unwrap();
     assert_eq!(rec0.payload["nested"]["a"], 99);
     assert_eq!(rec0.payload["nested"]["b"], "keep");

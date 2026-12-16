@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discussions
+    url: https://github.com/mhcurylo/ultrafine/discussions
+    about: Questions, design feedback, API comments, and benchmark discussion
+  - name: Terrarium Bug Specimens (PRs)
+    url: https://github.com/mhcurylo/ultrafine/blob/main/CONTRIBUTING.md
+    about: Submit a failing reproduction test in terrarium/tests/
+  - name: Security Advisories
+    url: https://github.com/mhcurylo/ultrafine/security/advisories/new
+    about: Report a security vulnerability privately

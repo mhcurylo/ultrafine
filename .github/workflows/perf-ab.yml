@@ -15,6 +15,9 @@ on:
         required: true
         default: "3"
 
+permissions:
+  contents: read
+
 jobs:
   ab:
     strategy:
@@ -36,18 +39,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: perfab-${{ matrix.arch }}
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.13"
+
       - name: Build head and base wheels
         run: |
           set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          export PATH="$HOME/.local/bin:$PATH"
           git worktree add "$RUNNER_TEMP/base" "${{ inputs.base }}"
           for who in head base; do
             uv venv --python 3.12 "$RUNNER_TEMP/venv-$who"
             uv pip install --python "$RUNNER_TEMP/venv-$who/bin/python" maturin numpy psutil
           done
-          (cd rust && VIRTUAL_ENV="$RUNNER_TEMP/venv-head" "$RUNNER_TEMP/venv-head/bin/maturin" develop --uv --release)
-          (cd "$RUNNER_TEMP/base/rust" && VIRTUAL_ENV="$RUNNER_TEMP/venv-base" "$RUNNER_TEMP/venv-base/bin/maturin" develop --uv --release)
+          (cd python && VIRTUAL_ENV="$RUNNER_TEMP/venv-head" "$RUNNER_TEMP/venv-head/bin/maturin" develop --uv --release)
+          if [ -f "$RUNNER_TEMP/base/python/Cargo.toml" ]; then
+            (cd "$RUNNER_TEMP/base/python" && VIRTUAL_ENV="$RUNNER_TEMP/venv-base" "$RUNNER_TEMP/venv-base/bin/maturin" develop --uv --release)
+          else
+            (cd "$RUNNER_TEMP/base/rust" && VIRTUAL_ENV="$RUNNER_TEMP/venv-base" "$RUNNER_TEMP/venv-base/bin/maturin" develop --uv --release)
+          fi
       - name: A/B
         run: |
           set -euo pipefail

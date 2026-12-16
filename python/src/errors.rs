@@ -15,7 +15,7 @@ pub(super) mod exc {
 /// `create_exception!` supports a single base only, so these are built with `type()`.
 macro_rules! mixed_exception {
     ($cell:ident, $getter:ident, $name:literal, $builtin:literal, $doc:literal) => {
-        static $cell: GILOnceCell<Py<PyType>> = GILOnceCell::new();
+        static $cell: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
         pub(super) fn $getter(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
             Ok($cell
@@ -32,7 +32,7 @@ macro_rules! mixed_exception {
                     ns.set_item("__module__", "ultrafine_vec")?;
                     ns.set_item("__doc__", $doc)?;
                     let ty = builtins.getattr("type")?.call1(($name, bases, ns))?;
-                    Ok(ty.downcast_into::<PyType>()?.unbind())
+                    Ok(ty.cast_into::<PyType>()?.unbind())
                 })?
                 .bind(py))
         }
@@ -93,7 +93,7 @@ pub(super) fn raise(
     getter: for<'py> fn(Python<'py>) -> PyResult<&'py Bound<'py, PyType>>,
     msg: String,
 ) -> PyErr {
-    Python::with_gil(|py| match getter(py) {
+    Python::attach(|py| match getter(py) {
         Ok(ty) => PyErr::from_type(ty.clone(), msg),
         Err(e) => e,
     })
@@ -104,7 +104,7 @@ pub(crate) fn value_err(msg: impl Into<String>) -> PyErr {
     raise(ultrafine_value_error, msg.into())
 }
 
-/// Releases the GIL like `Python::allow_threads`, but converts a panic in the closure
+/// Releases the GIL like `Python::detach`, but converts a panic in the closure
 /// into `UltrafineError::Internal` instead of a `PanicException`.
 /// `catch_unwind` costs nothing on the non-panicking path (table-based unwinding).
 pub(super) trait AllowThreadsChecked {
@@ -134,7 +134,7 @@ impl AllowThreadsChecked for Python<'_> {
         F: FnOnce() -> Result<T, UltrafineError> + Send,
         T: Send,
     {
-        self.allow_threads(|| {
+        self.detach(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
                 .unwrap_or_else(|p| Err(panic_to_error(p)))
         })
@@ -145,7 +145,7 @@ impl AllowThreadsChecked for Python<'_> {
         F: FnOnce() -> T + Send,
         T: Send,
     {
-        self.allow_threads(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)))
+        self.detach(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)))
             .map_err(|p| to_py_err(panic_to_error(p)))
     }
 }
@@ -175,5 +175,6 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
             Some(code) => PyOSError::new_err((code, e.to_string())),
             None => PyOSError::new_err(e.to_string()),
         },
+        _ => PyErr::new::<exc::UltrafineError, _>(msg),
     }
 }

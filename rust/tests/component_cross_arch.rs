@@ -13,15 +13,11 @@ use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, StoreSearchResult, UpsertRecord, VerifiedStore,
 };
-use ultrafine_vec::{Threads, UltrafineError, INLINE};
+use ultrafine_vec::{INLINE, Threads, UltrafineError};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
-    if parallel {
-        None
-    } else {
-        INLINE
-    }
+    if parallel { None } else { INLINE }
 }
 
 const DIM: usize = 40;

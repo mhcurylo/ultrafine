@@ -2,7 +2,7 @@
 //! index (kind implied by the filter value). Results equal a payload scan for every filter
 //! shape, including values whose type differs from the implied kind.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, Metric, SearchOptions, UpsertRecord, VerifiedStore,
@@ -144,8 +144,9 @@ fn delete_by_filter_and_read_only_stores_index_too() {
         .filter(|r| g.matches(&r.payload))
         .count();
     assert_eq!(ro.count(Some(&g)).unwrap(), want);
-    assert!(ro
-        .list_payload_indexes()
-        .iter()
-        .any(|(k, t)| k == "flag" && *t == FieldIndexType::Bool));
+    assert!(
+        ro.list_payload_indexes()
+            .iter()
+            .any(|(k, t)| k == "flag" && *t == FieldIndexType::Bool)
+    );
 }

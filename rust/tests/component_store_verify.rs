@@ -184,9 +184,9 @@ fn damaged_wal_middle_frame_is_corrupt_and_torn_tail_is_not() {
 #[test]
 fn index_damage_is_reported_without_masking_other_files() {
     let tmp = build_store();
-    let gen = gen_dir(tmp.path());
+    let gen_path = gen_dir(tmp.path());
 
-    let exact = gen.join("exact_i16.bin");
+    let exact = gen_path.join("exact_i16.bin");
     let pristine = fs::read(&exact).unwrap();
     fs::write(&exact, &pristine[..pristine.len() - 2]).unwrap();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
@@ -199,7 +199,7 @@ fn index_damage_is_reported_without_masking_other_files() {
     assert_eq!(rep.wal_frames, WAL_TAIL);
     fs::write(&exact, &pristine).unwrap();
 
-    fs::remove_file(gen.join("index.ufv")).unwrap();
+    fs::remove_file(gen_path.join("index.ufv")).unwrap();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert_eq!(status_of(&rep, "index.ufv"), CheckStatus::Missing);
     assert!(!rep.is_ok());
@@ -290,7 +290,7 @@ fn strict_reads_surface_payload_corruption() {
 #[test]
 fn verify_missing_wal_and_bad_payload_header() {
     let tmp = build_store();
-    let gen = gen_dir(tmp.path());
+    let gen_path = gen_dir(tmp.path());
 
     // Missing WAL file.
     let wal = wal_path(tmp.path());
@@ -301,7 +301,7 @@ fn verify_missing_wal_and_bad_payload_header() {
     fs::write(&wal, &wal_bytes).unwrap();
 
     // payloads.bin that cannot even be opened (truncated header).
-    let payloads = gen.join("payloads.bin");
+    let payloads = gen_path.join("payloads.bin");
     fs::write(&payloads, b"UF").unwrap();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert_eq!(status_of(&rep, "payloads.bin"), CheckStatus::Corrupt);
@@ -311,8 +311,8 @@ fn verify_missing_wal_and_bad_payload_header() {
 #[test]
 fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     let tmp = build_store();
-    let gen = gen_dir(tmp.path());
-    let payloads = gen.join("payloads.bin");
+    let gen_path = gen_dir(tmp.path());
+    let payloads = gen_path.join("payloads.bin");
     let pristine = fs::read(&payloads).unwrap();
 
     // Re-frame the last payload as same-length non-JSON with a *valid* CRC32: only the JSON
@@ -340,7 +340,9 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     assert!(check.detail.contains("corrupt JSON"), "{}", check.detail);
 
     // Error messages are capped while the total keeps counting.
-    let spans = ultrafine_vec::state_file::read(&gen).unwrap().payload_spans;
+    let spans = ultrafine_vec::state_file::read(&gen_path)
+        .unwrap()
+        .payload_spans;
     let disk = ultrafine_vec::payload::PayloadStore::open_disk(&payloads, spans).unwrap();
     let (checked, errors, total) = disk.verify_disk_frames(0);
     assert_eq!((checked, errors.len(), total), (CHECKPOINTED, 0, 1));
@@ -362,7 +364,7 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     drop(store);
 
     // A generation missing store_state.bin reports Missing, not Corrupt.
-    fs::remove_file(gen.join("store_state.bin")).unwrap();
+    fs::remove_file(gen_path.join("store_state.bin")).unwrap();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert_eq!(status_of(&rep, "store_state.bin"), CheckStatus::Missing);
 

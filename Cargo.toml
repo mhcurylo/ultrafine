@@ -1,7 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["rust", "crates/rig-ultrafine", "xtask"]
+members = ["rust", "python", "crates/rig-ultrafine", "xtask"]
 exclude = ["terrarium"]
+
+[workspace.package]
+version = "0.2.5"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+authors = ["Mika Curylo"]
+repository = "https://github.com/mhcurylo/ultrafine"
 
 [profile.release]
 opt-level = 3

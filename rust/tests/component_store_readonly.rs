@@ -329,11 +329,12 @@ fn mmap_store_whose_first_upsert_is_wal_only_stays_in_memory() {
     let before = tree(&dir);
     let r = VerifiedStore::open_readonly(&dir, true).unwrap();
     assert_eq!(r.len(), 1);
-    assert!(!r
-        .search(&vec_for(1), &SearchOptions::default())
-        .unwrap()
-        .hits
-        .is_empty());
+    assert!(
+        !r.search(&vec_for(1), &SearchOptions::default())
+            .unwrap()
+            .hits
+            .is_empty()
+    );
     drop(r);
     assert_eq!(tree(&dir), before);
 }

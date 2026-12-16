@@ -12,8 +12,8 @@
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
 
-use hashbrown::hash_table::Entry;
 use hashbrown::HashTable;
+use hashbrown::hash_table::Entry;
 
 /// `slot_to_id` / `slot_to_doc_id`: the strings the tables are keyed by.
 type Strs = [Option<String>];

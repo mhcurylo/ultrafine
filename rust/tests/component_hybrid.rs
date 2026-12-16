@@ -3,21 +3,17 @@
 //! TTL, deletes, overwrites, compaction, tie policies and extreme weights.
 
 use std::sync::Arc;
-use ultrafine_vec::{Threads, INLINE};
+use ultrafine_vec::{INLINE, Threads};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use ultrafine_vec::{
-    FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, UltrafineError, UpsertRecord,
-    VerifiedStore, S_REF,
+    FilterExpr, ManualClock, Metric, S_REF, SearchOptions, SparseVector, UltrafineError,
+    UpsertRecord, VerifiedStore,
 };
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
-    if parallel {
-        None
-    } else {
-        INLINE
-    }
+    if parallel { None } else { INLINE }
 }
 
 const DIM: usize = 8;
@@ -341,14 +337,18 @@ fn hybrid_scopes_ttl_and_rejections() {
     assert_eq!(f64_ids, ["r0", "r3", "r2"]);
 
     let empty = VerifiedStore::new("e", None, Metric::Cosine, None, false, false).unwrap();
-    assert!(empty
-        .search_hybrid(&q, &sq, 1, 1, &all)
-        .unwrap()
-        .hits
-        .is_empty());
-    assert!(empty
-        .search_hybrid_f64(&[1.0, 0.0], &sq, 1, 1, &all)
-        .unwrap()
-        .hits
-        .is_empty());
+    assert!(
+        empty
+            .search_hybrid(&q, &sq, 1, 1, &all)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    assert!(
+        empty
+            .search_hybrid_f64(&[1.0, 0.0], &sq, 1, 1, &all)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
 }

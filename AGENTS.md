@@ -30,9 +30,9 @@ Read `DECISIONS.md` before proposing architectural changes or reviving parked id
 ## 4. Guardrails
 
 - **Zero-axiom Lean 4:** Never introduce `propext`, `Quot.sound`, `Classical.choice`, `Real`, `Lean.ofReduceBool`, or Mathlib in `lean/`. `AxiomCheck.lean` must report zero `depends on axioms` and pass `xtask`'s clean-symbol gate.
-- **Strict Python typing:** `mypy --strict` must pass on `rust/python/ultrafine_vec` and `rust/tests`. Use `# type: ignore[code]` only with an exact code for intentional invalid-input tests. Keep `_native.pyi` covering every public native member.
-- **Optional extras isolation:** Keep `rust/pyproject.toml` core `dependencies = ["numpy>=1.26"]` only; keep `langchain-core`, `llama-index-core`, and `mem0ai` under `[project.optional-dependencies]`.
-- **Component-first tests, zero mocks:** Drive coverage through real indices, stores, `mmap`/tempdirs, wheels, and upstream adapters. Exceptions: pure integer/SIMD boundary tests and fault injection for impossible/external failures. Coverage gates (`xtask verify --coverage`): `>= 99%` Rust lines, `>= 99%` Python statement+branch (target 100%). Keep `@pytest.mark.local_st` isolated in `rust/tests/test_local_st.py` (no adapter imports).
+- **Strict Python typing:** `mypy --strict` must pass on `python/ultrafine_vec` and `python/tests`. Use `# type: ignore[code]` only with an exact code for intentional invalid-input tests. Keep `_native.pyi` covering every public native member.
+- **Optional extras isolation:** Keep `python/pyproject.toml` core `dependencies = ["numpy>=1.26"]` only; keep `langchain-core`, `llama-index-core`, and `mem0ai` under `[project.optional-dependencies]`.
+- **Component-first tests, zero mocks:** Drive coverage through real indices, stores, `mmap`/tempdirs, wheels, and upstream adapters. Exceptions: pure integer/SIMD boundary tests and fault injection for impossible/external failures. Coverage gates (`xtask verify --coverage`): `>= 99%` Rust lines, `>= 99%` Python statement+branch (target 100%). Keep `@pytest.mark.local_st` isolated in `python/tests/test_local_st.py` (no adapter imports).
 - **Hot-path & error discipline:**
   - Zero heap allocations on scoring, unfiltered search, and store serialization hot paths. Do not apply style refactors that risk inner-loop throughput.
   - Zero panics/unwraps on user-supplied dimensions, buffers, IDs, JSON filters, or disk files—always return `UltrafineError`.

@@ -7,12 +7,12 @@
 //! 6. Pass-1 scan kernels per supported SIMD tier (tracked tile scan, batch Q = 4 / 8, filtered),
 //!    called in the engine's 128-doc slices; counters are doc·query scores per second.
 
-use divan::{black_box, Bencher};
+use divan::{Bencher, black_box};
 use tempfile::TempDir;
-use ultrafine_vec::engine::{certify_topk_scores, partition_with_thresholds, VerifiedIndex};
+use ultrafine_vec::engine::{VerifiedIndex, certify_topk_scores, partition_with_thresholds};
 use ultrafine_vec::simd::{
-    dot_i16_i16, dot_i16_i16_scalar, score_tile_sdot, score_tile_sdot_scalar, TILE_BLOCK_BYTES,
-    TILE_DOCS,
+    TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16, dot_i16_i16_scalar, score_tile_sdot,
+    score_tile_sdot_scalar,
 };
 
 fn main() {
@@ -318,7 +318,7 @@ mod meta_index_filter {
 mod wal_durability {
     use super::*;
     use serde_json::json;
-    use ultrafine_vec::wal::{replay_wal, WalOp, WalVector, WalWriter};
+    use ultrafine_vec::wal::{WalOp, WalVector, WalWriter, replay_wal};
     use ultrafine_vec::{
         FieldIndexType, FsyncPolicy, Metric, StoreConfig, UpsertRecord, VerifiedStore,
     };
@@ -604,8 +604,8 @@ mod scan_kernels {
     use super::*;
     use divan::counter::ItemsCount;
     use ultrafine_vec::simd::{
-        score_filtered_tracked_with_tier, score_tiles_tracked_with_tier, BatchQuery,
-        BatchQueryPack, SimdTier, TierKind, QUADS_PER_BLOCK,
+        BatchQuery, BatchQueryPack, QUADS_PER_BLOCK, SimdTier, TierKind,
+        score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
     };
 
     const DIM: usize = 768;

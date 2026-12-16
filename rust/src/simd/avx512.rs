@@ -8,71 +8,73 @@ use super::*;
 #[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_i16_avx512(a: &[i16], b: &[i16]) -> i64 {
     use core::arch::x86_64::*;
+    unsafe {
+        let n = a.len();
+        let mut i = 0usize;
+        let mut acc0 = _mm512_setzero_si512();
+        let mut acc1 = _mm512_setzero_si512();
+        let min_i32 = _mm512_set1_epi32(i32::MIN);
+        let mut ovf_count: i64 = 0;
+        let pa = a.as_ptr();
+        let pb = b.as_ptr();
 
-    let n = a.len();
-    let mut i = 0usize;
-    let mut acc0 = _mm512_setzero_si512();
-    let mut acc1 = _mm512_setzero_si512();
-    let min_i32 = _mm512_set1_epi32(i32::MIN);
-    let mut ovf_count: i64 = 0;
-    let pa = a.as_ptr();
-    let pb = b.as_ptr();
+        while i + 32 <= n {
+            let a0 = _mm512_loadu_si512(pa.add(i) as *const __m512i);
+            let b0 = _mm512_loadu_si512(pb.add(i) as *const __m512i);
+            // Note: a_k*b_k + a_{k+1}*b_{k+1} overflows i32 iff both pairs are (-32768, -32768),
+            // wrapping +2^31 uniquely to i32::MIN. Counting i32::MIN lanes restores exact i64.
+            let prod = _mm512_madd_epi16(a0, b0);
+            ovf_count += _mm512_cmpeq_epi32_mask(prod, min_i32).count_ones() as i64;
+            let lo64 = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(prod));
+            let hi64 = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(prod, 1));
+            acc0 = _mm512_add_epi64(acc0, lo64);
+            acc1 = _mm512_add_epi64(acc1, hi64);
+            i += 32;
+        }
 
-    while i + 32 <= n {
-        let a0 = _mm512_loadu_si512(pa.add(i) as *const __m512i);
-        let b0 = _mm512_loadu_si512(pb.add(i) as *const __m512i);
-        // Note: a_k*b_k + a_{k+1}*b_{k+1} overflows i32 iff both pairs are (-32768, -32768),
-        // wrapping +2^31 uniquely to i32::MIN. Counting i32::MIN lanes restores exact i64.
-        let prod = _mm512_madd_epi16(a0, b0);
-        ovf_count += _mm512_cmpeq_epi32_mask(prod, min_i32).count_ones() as i64;
-        let lo64 = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(prod));
-        let hi64 = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(prod, 1));
-        acc0 = _mm512_add_epi64(acc0, lo64);
-        acc1 = _mm512_add_epi64(acc1, hi64);
-        i += 32;
+        let mut total = _mm512_reduce_add_epi64(_mm512_add_epi64(acc0, acc1)) + (ovf_count << 32);
+        while i < n {
+            total += (a[i] as i64) * (b[i] as i64);
+            i += 1;
+        }
+        total
     }
-
-    let mut total = _mm512_reduce_add_epi64(_mm512_add_epi64(acc0, acc1)) + (ovf_count << 32);
-    while i < n {
-        total += (a[i] as i64) * (b[i] as i64);
-        i += 1;
-    }
-    total
 }
 
 #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
 #[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_le_bytes_avx512(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
     use core::arch::x86_64::*;
+    unsafe {
+        let n = q.len();
+        let mut i = 0usize;
+        let mut acc0 = _mm512_setzero_si512();
+        let mut acc1 = _mm512_setzero_si512();
+        let min_i32 = _mm512_set1_epi32(i32::MIN);
+        let mut ovf_count: i64 = 0;
+        let pq = q.as_ptr();
+        let pb = doc_le_bytes.as_ptr();
 
-    let n = q.len();
-    let mut i = 0usize;
-    let mut acc0 = _mm512_setzero_si512();
-    let mut acc1 = _mm512_setzero_si512();
-    let min_i32 = _mm512_set1_epi32(i32::MIN);
-    let mut ovf_count: i64 = 0;
-    let pq = q.as_ptr();
-    let pb = doc_le_bytes.as_ptr();
+        while i + 32 <= n {
+            let a0 = _mm512_loadu_si512(pq.add(i) as *const __m512i);
+            let b0 = _mm512_loadu_si512(pb.add(i * 2) as *const __m512i);
+            let prod = _mm512_madd_epi16(a0, b0);
+            ovf_count += _mm512_cmpeq_epi32_mask(prod, min_i32).count_ones() as i64;
+            let lo64 = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(prod));
+            let hi64 = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(prod, 1));
+            acc0 = _mm512_add_epi64(acc0, lo64);
+            acc1 = _mm512_add_epi64(acc1, hi64);
+            i += 32;
+        }
 
-    while i + 32 <= n {
-        let a0 = _mm512_loadu_si512(pq.add(i) as *const __m512i);
-        let b0 = _mm512_loadu_si512(pb.add(i * 2) as *const __m512i);
-        let prod = _mm512_madd_epi16(a0, b0);
-        ovf_count += _mm512_cmpeq_epi32_mask(prod, min_i32).count_ones() as i64;
-        let lo64 = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(prod));
-        let hi64 = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(prod, 1));
-        acc0 = _mm512_add_epi64(acc0, lo64);
-        acc1 = _mm512_add_epi64(acc1, hi64);
-        i += 32;
+        let mut total = _mm512_reduce_add_epi64(_mm512_add_epi64(acc0, acc1)) + (ovf_count << 32);
+        while i < n {
+            let v = i16::from_le_bytes([doc_le_bytes[i * 2], doc_le_bytes[i * 2 + 1]]);
+            total += (q[i] as i64) * (v as i64);
+            i += 1;
+        }
+        total
     }
-
-    let mut total = _mm512_reduce_add_epi64(_mm512_add_epi64(acc0, acc1)) + (ovf_count << 32);
-    while i < n {
-        let v = i16::from_le_bytes([doc_le_bytes[i * 2], doc_le_bytes[i * 2 + 1]]);
-        total += (q[i] as i64) * (v as i64);
-        i += 1;
-    }
-    total
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
@@ -99,21 +101,23 @@ pub(super) unsafe fn subtile_dpbusd_avx512vnni(
     mask_80: core::arch::x86_64::__m512i,
 ) -> core::arch::x86_64::__m128i {
     use core::arch::x86_64::*;
-    let c_lo = _mm512_xor_si512(_mm512_loadu_si512(sub_ptr as *const __m512i), mask_80);
-    let c_hi = _mm512_xor_si512(
-        _mm512_loadu_si512(sub_ptr.add(64) as *const __m512i),
-        mask_80,
-    );
-    let acc = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c_lo, q_lo);
-    let acc = _mm512_dpbusd_epi32(acc, c_hi, q_hi);
-    let s256 = _mm256_add_epi32(
-        _mm512_castsi512_si256(acc),
-        _mm512_extracti64x4_epi64::<1>(acc),
-    );
-    _mm_add_epi32(
-        _mm256_castsi256_si128(s256),
-        _mm256_extracti128_si256::<1>(s256),
-    )
+    unsafe {
+        let c_lo = _mm512_xor_si512(_mm512_loadu_si512(sub_ptr as *const __m512i), mask_80);
+        let c_hi = _mm512_xor_si512(
+            _mm512_loadu_si512(sub_ptr.add(64) as *const __m512i),
+            mask_80,
+        );
+        let acc = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c_lo, q_lo);
+        let acc = _mm512_dpbusd_epi32(acc, c_hi, q_hi);
+        let s256 = _mm256_add_epi32(
+            _mm512_castsi512_si256(acc),
+            _mm512_extracti64x4_epi64::<1>(acc),
+        );
+        _mm_add_epi32(
+            _mm256_castsi256_si128(s256),
+            _mm256_extracti128_si256::<1>(s256),
+        )
+    }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
@@ -130,67 +134,70 @@ pub(super) unsafe fn score_tile_sdot_avx512vnni(
     out: &mut [i64; TILE_DOCS],
 ) {
     use core::arch::x86_64::*;
+    unsafe {
+        let mask_80 = _mm512_set1_epi8(-128);
+        let mut acc0 = _mm256_setzero_si256();
+        let mut acc1 = _mm256_setzero_si256();
+        let mut acc2 = _mm256_setzero_si256();
+        let mut acc3 = _mm256_setzero_si256();
 
-    let mask_80 = _mm512_set1_epi8(-128);
-    let mut acc0 = _mm256_setzero_si256();
-    let mut acc1 = _mm256_setzero_si256();
-    let mut acc2 = _mm256_setzero_si256();
-    let mut acc3 = _mm256_setzero_si256();
+        let cp_base = tile_codes.as_ptr();
+        let zp_base = tile_zps.as_ptr();
+        let sp_base = tile_steps.as_ptr();
 
-    let cp_base = tile_codes.as_ptr();
-    let zp_base = tile_zps.as_ptr();
-    let sp_base = tile_steps.as_ptr();
+        for b in 0..n_blocks {
+            let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
+            let q_lo = m512_q_quads(qq[0], qq[1], qq[2], qq[3]);
+            let q_hi = m512_q_quads(qq[4], qq[5], qq[6], qq[7]);
 
-    for b in 0..n_blocks {
-        let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
-        let q_lo = m512_q_quads(qq[0], qq[1], qq[2], qq[3]);
-        let q_hi = m512_q_quads(qq[4], qq[5], qq[6], qq[7]);
+            let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
+            let d0 = subtile_dpbusd_avx512vnni(p0, q_lo, q_hi, mask_80);
+            let d1 = subtile_dpbusd_avx512vnni(p0.add(SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
+            let d2 =
+                subtile_dpbusd_avx512vnni(p0.add(2 * SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
+            let d3 =
+                subtile_dpbusd_avx512vnni(p0.add(3 * SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
 
-        let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
-        let d0 = subtile_dpbusd_avx512vnni(p0, q_lo, q_hi, mask_80);
-        let d1 = subtile_dpbusd_avx512vnni(p0.add(SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
-        let d2 = subtile_dpbusd_avx512vnni(p0.add(2 * SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
-        let d3 = subtile_dpbusd_avx512vnni(p0.add(3 * SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
+            let qscale_v = _mm_set1_epi32(q_scales[b]);
+            let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
+            let meta_off = b * TILE_DOCS;
 
-        let qscale_v = _mm_set1_epi32(q_scales[b]);
-        let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
-        let meta_off = b * TILE_DOCS;
+            acc0 = accum_subtile4_avx2(
+                acc0,
+                _mm_mullo_epi32(d0, qscale_v),
+                zp_base.add(meta_off),
+                sp_base.add(meta_off),
+                qsum_64,
+            );
+            acc1 = accum_subtile4_avx2(
+                acc1,
+                _mm_mullo_epi32(d1, qscale_v),
+                zp_base.add(meta_off + 4),
+                sp_base.add(meta_off + 4),
+                qsum_64,
+            );
+            acc2 = accum_subtile4_avx2(
+                acc2,
+                _mm_mullo_epi32(d2, qscale_v),
+                zp_base.add(meta_off + 8),
+                sp_base.add(meta_off + 8),
+                qsum_64,
+            );
+            acc3 = accum_subtile4_avx2(
+                acc3,
+                _mm_mullo_epi32(d3, qscale_v),
+                zp_base.add(meta_off + 12),
+                sp_base.add(meta_off + 12),
+                qsum_64,
+            );
+        }
 
-        acc0 = accum_subtile4_avx2(
-            acc0,
-            _mm_mullo_epi32(d0, qscale_v),
-            zp_base.add(meta_off),
-            sp_base.add(meta_off),
-            qsum_64,
-        );
-        acc1 = accum_subtile4_avx2(
-            acc1,
-            _mm_mullo_epi32(d1, qscale_v),
-            zp_base.add(meta_off + 4),
-            sp_base.add(meta_off + 4),
-            qsum_64,
-        );
-        acc2 = accum_subtile4_avx2(
-            acc2,
-            _mm_mullo_epi32(d2, qscale_v),
-            zp_base.add(meta_off + 8),
-            sp_base.add(meta_off + 8),
-            qsum_64,
-        );
-        acc3 = accum_subtile4_avx2(
-            acc3,
-            _mm_mullo_epi32(d3, qscale_v),
-            zp_base.add(meta_off + 12),
-            sp_base.add(meta_off + 12),
-            qsum_64,
-        );
+        let op = out.as_mut_ptr();
+        _mm256_storeu_si256(op as *mut __m256i, acc0);
+        _mm256_storeu_si256(op.add(4) as *mut __m256i, acc1);
+        _mm256_storeu_si256(op.add(8) as *mut __m256i, acc2);
+        _mm256_storeu_si256(op.add(12) as *mut __m256i, acc3);
     }
-
-    let op = out.as_mut_ptr();
-    _mm256_storeu_si256(op as *mut __m256i, acc0);
-    _mm256_storeu_si256(op.add(4) as *mut __m256i, acc1);
-    _mm256_storeu_si256(op.add(8) as *mut __m256i, acc2);
-    _mm256_storeu_si256(op.add(12) as *mut __m256i, acc3);
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
@@ -208,30 +215,32 @@ pub(super) unsafe fn score_subtile4_sdot_avx512vnni(
     out: &mut [i64; SUBTILE_DOCS],
 ) {
     use core::arch::x86_64::*;
+    unsafe {
+        let mask_80 = _mm512_set1_epi8(-128);
+        let mut acc = _mm256_setzero_si256();
+        let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES);
+        let zp_base = tile_zps.as_ptr().add(sub * SUBTILE_DOCS);
+        let sp_base = tile_steps.as_ptr().add(sub * SUBTILE_DOCS);
 
-    let mask_80 = _mm512_set1_epi8(-128);
-    let mut acc = _mm256_setzero_si256();
-    let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES);
-    let zp_base = tile_zps.as_ptr().add(sub * SUBTILE_DOCS);
-    let sp_base = tile_steps.as_ptr().add(sub * SUBTILE_DOCS);
-
-    for b in 0..n_blocks {
-        let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
-        let q_lo = m512_q_quads(qq[0], qq[1], qq[2], qq[3]);
-        let q_hi = m512_q_quads(qq[4], qq[5], qq[6], qq[7]);
-        let d = subtile_dpbusd_avx512vnni(cp_base.add(b * TILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
-        let sd = _mm_mullo_epi32(d, _mm_set1_epi32(q_scales[b]));
-        let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
-        let meta_off = b * TILE_DOCS;
-        acc = accum_subtile4_avx2(
-            acc,
-            sd,
-            zp_base.add(meta_off),
-            sp_base.add(meta_off),
-            qsum_64,
-        );
+        for b in 0..n_blocks {
+            let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
+            let q_lo = m512_q_quads(qq[0], qq[1], qq[2], qq[3]);
+            let q_hi = m512_q_quads(qq[4], qq[5], qq[6], qq[7]);
+            let d =
+                subtile_dpbusd_avx512vnni(cp_base.add(b * TILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
+            let sd = _mm_mullo_epi32(d, _mm_set1_epi32(q_scales[b]));
+            let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
+            let meta_off = b * TILE_DOCS;
+            acc = accum_subtile4_avx2(
+                acc,
+                sd,
+                zp_base.add(meta_off),
+                sp_base.add(meta_off),
+                qsum_64,
+            );
+        }
+        _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, acc);
     }
-    _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, acc);
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
@@ -248,43 +257,44 @@ pub(super) unsafe fn score_doc_in_tile_sdot_avx512vnni(
     qhat_sums: &[i32],
 ) -> i64 {
     use core::arch::x86_64::*;
+    unsafe {
+        let sub = lane >> 2;
+        let d = lane & 3;
+        let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
+        let zp_base = tile_zps.as_ptr().add(lane);
+        let sp_base = tile_steps.as_ptr().add(lane);
+        let qp_base = q_i8.as_ptr();
+        let mask_80 = _mm256_set1_epi8(-128);
 
-    let sub = lane >> 2;
-    let d = lane & 3;
-    let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
-    let zp_base = tile_zps.as_ptr().add(lane);
-    let sp_base = tile_steps.as_ptr().add(lane);
-    let qp_base = q_i8.as_ptr();
-    let mask_80 = _mm256_set1_epi8(-128);
-
-    let mut acc: i64 = 0;
-    for b in 0..n_blocks {
-        let p = cp_base.add(b * TILE_BLOCK_BYTES);
-        let c0 = core::ptr::read_unaligned(p as *const i32);
-        let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
-        let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
-        let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
-        let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
-        let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
-        let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
-        let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
-        let c_s = _mm256_set_epi32(c7, c6, c5, c4, c3, c2, c1, c0);
-        let c_u8 = _mm256_xor_si256(c_s, mask_80);
-        let q_256 = _mm256_loadu_si256(qp_base.add(b * 32) as *const __m256i);
-        let dot_v = _mm256_dpbusd_epi32(_mm256_setzero_si256(), c_u8, q_256);
-        let s128 = _mm_add_epi32(
-            _mm256_castsi256_si128(dot_v),
-            _mm256_extracti128_si256::<1>(dot_v),
-        );
-        let s64 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, 0b01_00_11_10));
-        let s32 = _mm_add_epi32(s64, _mm_shuffle_epi32(s64, 0b10_11_00_01));
-        let dot_u8 = _mm_cvtsi128_si32(s32);
-        let scaled_dot = dot_u8 * q_scales[b];
-        let meta_off = b * TILE_DOCS;
-        acc += (*zp_base.add(meta_off) as i64) * (qhat_sums[b] as i64)
-            + (*sp_base.add(meta_off) as i64) * (scaled_dot as i64);
+        let mut acc: i64 = 0;
+        for b in 0..n_blocks {
+            let p = cp_base.add(b * TILE_BLOCK_BYTES);
+            let c0 = core::ptr::read_unaligned(p as *const i32);
+            let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
+            let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
+            let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
+            let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
+            let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
+            let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
+            let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
+            let c_s = _mm256_set_epi32(c7, c6, c5, c4, c3, c2, c1, c0);
+            let c_u8 = _mm256_xor_si256(c_s, mask_80);
+            let q_256 = _mm256_loadu_si256(qp_base.add(b * 32) as *const __m256i);
+            let dot_v = _mm256_dpbusd_epi32(_mm256_setzero_si256(), c_u8, q_256);
+            let s128 = _mm_add_epi32(
+                _mm256_castsi256_si128(dot_v),
+                _mm256_extracti128_si256::<1>(dot_v),
+            );
+            let s64 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, 0b01_00_11_10));
+            let s32 = _mm_add_epi32(s64, _mm_shuffle_epi32(s64, 0b10_11_00_01));
+            let dot_u8 = _mm_cvtsi128_si32(s32);
+            let scaled_dot = dot_u8 * q_scales[b];
+            let meta_off = b * TILE_DOCS;
+            acc += (*zp_base.add(meta_off) as i64) * (qhat_sums[b] as i64)
+                + (*sp_base.add(meta_off) as i64) * (scaled_dot as i64);
+        }
+        acc
     }
-    acc
 }
 
 #[target_feature(enable = "avx512f,avx512bw")]
@@ -299,35 +309,36 @@ pub(super) unsafe fn score_doc_in_tile_i16_avx512(
     q_sums: &[i32],
 ) -> i64 {
     use core::arch::x86_64::*;
+    unsafe {
+        let sub = lane >> 2;
+        let d = lane & 3;
+        let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
+        let zp_base = tile_zps.as_ptr().add(lane);
+        let sp_base = tile_steps.as_ptr().add(lane);
+        let qp_base = q_padded.as_ptr();
+        let mask_80 = _mm256_set1_epi8(-128);
 
-    let sub = lane >> 2;
-    let d = lane & 3;
-    let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
-    let zp_base = tile_zps.as_ptr().add(lane);
-    let sp_base = tile_steps.as_ptr().add(lane);
-    let qp_base = q_padded.as_ptr();
-    let mask_80 = _mm256_set1_epi8(-128);
-
-    let mut val: i64 = 0;
-    for (b, &q_sum) in q_sums.iter().enumerate().take(n_blocks) {
-        let p = cp_base.add(b * TILE_BLOCK_BYTES);
-        let c0 = core::ptr::read_unaligned(p as *const i32);
-        let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
-        let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
-        let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
-        let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
-        let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
-        let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
-        let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
-        let c_u8 = _mm256_xor_si256(_mm256_set_epi32(c7, c6, c5, c4, c3, c2, c1, c0), mask_80);
-        let d_i16 = _mm512_cvtepu8_epi16(c_u8);
-        let q_i16 = _mm512_loadu_si512(qp_base.add(b * 32) as *const __m512i);
-        let dot_b = _mm512_reduce_add_epi32(_mm512_madd_epi16(q_i16, d_i16));
-        let meta_off = b * TILE_DOCS;
-        val += (*zp_base.add(meta_off) as i64) * (q_sum as i64)
-            + (*sp_base.add(meta_off) as i64) * (dot_b as i64);
+        let mut val: i64 = 0;
+        for (b, &q_sum) in q_sums.iter().enumerate().take(n_blocks) {
+            let p = cp_base.add(b * TILE_BLOCK_BYTES);
+            let c0 = core::ptr::read_unaligned(p as *const i32);
+            let c1 = core::ptr::read_unaligned(p.add(16) as *const i32);
+            let c2 = core::ptr::read_unaligned(p.add(32) as *const i32);
+            let c3 = core::ptr::read_unaligned(p.add(48) as *const i32);
+            let c4 = core::ptr::read_unaligned(p.add(64) as *const i32);
+            let c5 = core::ptr::read_unaligned(p.add(80) as *const i32);
+            let c6 = core::ptr::read_unaligned(p.add(96) as *const i32);
+            let c7 = core::ptr::read_unaligned(p.add(112) as *const i32);
+            let c_u8 = _mm256_xor_si256(_mm256_set_epi32(c7, c6, c5, c4, c3, c2, c1, c0), mask_80);
+            let d_i16 = _mm512_cvtepu8_epi16(c_u8);
+            let q_i16 = _mm512_loadu_si512(qp_base.add(b * 32) as *const __m512i);
+            let dot_b = _mm512_reduce_add_epi32(_mm512_madd_epi16(q_i16, d_i16));
+            let meta_off = b * TILE_DOCS;
+            val += (*zp_base.add(meta_off) as i64) * (q_sum as i64)
+                + (*sp_base.add(meta_off) as i64) * (dot_b as i64);
+        }
+        val
     }
-    val
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
@@ -357,16 +368,18 @@ pub(super) unsafe fn score_tiles_tracked_avx512vnni(
         let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
         let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-        score_tile_sdot_avx512vnni(
-            n_blocks,
-            tc,
-            tz,
-            ts,
-            q_quads,
-            q_scales,
-            qhat_sums,
-            &mut tile_vals,
-        );
+        unsafe {
+            score_tile_sdot_avx512vnni(
+                n_blocks,
+                tc,
+                tz,
+                ts,
+                q_quads,
+                q_scales,
+                qhat_sums,
+                &mut tile_vals,
+            );
+        }
         let out_off = t * TILE_DOCS;
         let doc_base = tile * TILE_DOCS;
         let take = (valid_docs - out_off).min(TILE_DOCS);
@@ -413,16 +426,18 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
         let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         if run >= 4 {
-            score_tile_sdot_avx512vnni(
-                n_blocks,
-                tc,
-                tz,
-                ts,
-                q_quads,
-                q_scales,
-                qhat_sums,
-                &mut tile_vals,
-            );
+            unsafe {
+                score_tile_sdot_avx512vnni(
+                    n_blocks,
+                    tc,
+                    tz,
+                    ts,
+                    q_quads,
+                    q_scales,
+                    qhat_sums,
+                    &mut tile_vals,
+                );
+            }
             for r in 0..run {
                 let id = ids[pos + r];
                 let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
@@ -437,17 +452,19 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
             }
             if sub_run >= 2 {
                 let sub = (first_id % TILE_DOCS) / SUBTILE_DOCS;
-                score_subtile4_sdot_avx512vnni(
-                    n_blocks,
-                    tc,
-                    tz,
-                    ts,
-                    sub,
-                    q_quads,
-                    q_scales,
-                    qhat_sums,
-                    &mut sub_vals,
-                );
+                unsafe {
+                    score_subtile4_sdot_avx512vnni(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        sub,
+                        q_quads,
+                        q_scales,
+                        qhat_sums,
+                        &mut sub_vals,
+                    );
+                }
                 for r in 0..sub_run {
                     let id = ids[pos + r];
                     let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
@@ -469,9 +486,11 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                     );
                 }
                 let lane = first_id % TILE_DOCS;
-                let v = score_doc_in_tile_sdot_avx512vnni(
-                    n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums,
-                );
+                let v = unsafe {
+                    score_doc_in_tile_sdot_avx512vnni(
+                        n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums,
+                    )
+                };
                 let err = q_res_l2 * (d_hat_l2[first_id] as u64) + q_l2 * (r_l2[first_id] as u64);
                 out[pos] = (v, err);
                 pos += 1;
@@ -489,10 +508,12 @@ pub(super) struct Avx512BatchTable {
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 unsafe fn pack_batch_avx512vnni(n_blocks: usize, queries: &[BatchQuery<'_>]) -> Avx512BatchTable {
     let mut tbl = Vec::with_capacity(queries.len() * n_blocks * 2);
-    for q in queries {
-        for qq in q.q_quads.as_chunks::<QUADS_PER_BLOCK>().0 {
-            tbl.push(m512_q_quads(qq[0], qq[1], qq[2], qq[3]));
-            tbl.push(m512_q_quads(qq[4], qq[5], qq[6], qq[7]));
+    unsafe {
+        for q in queries {
+            for qq in q.q_quads.as_chunks::<QUADS_PER_BLOCK>().0 {
+                tbl.push(m512_q_quads(qq[0], qq[1], qq[2], qq[3]));
+                tbl.push(m512_q_quads(qq[4], qq[5], qq[6], qq[7]));
+            }
         }
     }
     Avx512BatchTable { tbl }
@@ -535,71 +556,74 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
     outs: &mut [&mut [(i64, u64)]],
 ) {
     use core::arch::x86_64::*;
-    let nq = queries.len();
-    debug_assert_eq!(tbl.len(), nq * n_blocks * 2);
-    let mask_80 = _mm512_set1_epi8(-128);
-    let mut acc = [[_mm256_setzero_si256(); SUBTILE_DOCS]; MAX_BATCH_Q];
-    let mut vals = [0i64; SUBTILE_DOCS];
-    for t in 0..n_tiles {
-        let tile = start_tile + t;
-        let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
-        let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
-        let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
-        let out_off = t * TILE_DOCS;
-        let take = (valid_docs - out_off).min(TILE_DOCS);
-        let n_sub = take.div_ceil(SUBTILE_DOCS);
-        for a in acc.iter_mut().take(nq) {
-            *a = [_mm256_setzero_si256(); SUBTILE_DOCS];
-        }
-        for b in 0..n_blocks {
-            for sub in 0..n_sub {
-                let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
-                let c_lo = _mm512_xor_si512(_mm512_loadu_si512(p as *const __m512i), mask_80);
-                let c_hi =
-                    _mm512_xor_si512(_mm512_loadu_si512(p.add(64) as *const __m512i), mask_80);
-                let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
-                let steps_64 =
-                    _mm256_cvtepu16_epi64(_mm_loadl_epi64(ts.add(meta) as *const __m128i));
-                let zps_64 = _mm256_cvtepi16_epi64(_mm_loadl_epi64(tz.add(meta) as *const __m128i));
-                for (qi, q) in queries.iter().enumerate() {
-                    let qt = tbl.as_ptr().add((qi * n_blocks + b) * 2);
-                    let dp = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c_lo, *qt);
-                    let dp = _mm512_dpbusd_epi32(dp, c_hi, *qt.add(1));
-                    let s256 = _mm256_add_epi32(
-                        _mm512_castsi512_si256(dp),
-                        _mm512_extracti64x4_epi64::<1>(dp),
-                    );
-                    let dot = _mm_add_epi32(
-                        _mm256_castsi256_si128(s256),
-                        _mm256_extracti128_si256::<1>(s256),
-                    );
-                    let d = _mm_mullo_epi32(dot, _mm_set1_epi32(*q.q_scales.get_unchecked(b)));
-                    let qsum_64 = _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64);
-                    let prod_step = _mm256_mul_epi32(_mm256_cvtepi32_epi64(d), steps_64);
-                    let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
-                    let a = acc.get_unchecked_mut(qi).get_unchecked_mut(sub);
-                    *a = _mm256_add_epi64(*a, _mm256_add_epi64(prod_step, prod_zp));
+    unsafe {
+        let nq = queries.len();
+        debug_assert_eq!(tbl.len(), nq * n_blocks * 2);
+        let mask_80 = _mm512_set1_epi8(-128);
+        let mut acc = [[_mm256_setzero_si256(); SUBTILE_DOCS]; MAX_BATCH_Q];
+        let mut vals = [0i64; SUBTILE_DOCS];
+        for t in 0..n_tiles {
+            let tile = start_tile + t;
+            let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
+            let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+            let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+            let out_off = t * TILE_DOCS;
+            let take = (valid_docs - out_off).min(TILE_DOCS);
+            let n_sub = take.div_ceil(SUBTILE_DOCS);
+            for a in acc.iter_mut().take(nq) {
+                *a = [_mm256_setzero_si256(); SUBTILE_DOCS];
+            }
+            for b in 0..n_blocks {
+                for sub in 0..n_sub {
+                    let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
+                    let c_lo = _mm512_xor_si512(_mm512_loadu_si512(p as *const __m512i), mask_80);
+                    let c_hi =
+                        _mm512_xor_si512(_mm512_loadu_si512(p.add(64) as *const __m512i), mask_80);
+                    let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
+                    let steps_64 =
+                        _mm256_cvtepu16_epi64(_mm_loadl_epi64(ts.add(meta) as *const __m128i));
+                    let zps_64 =
+                        _mm256_cvtepi16_epi64(_mm_loadl_epi64(tz.add(meta) as *const __m128i));
+                    for (qi, q) in queries.iter().enumerate() {
+                        let qt = tbl.as_ptr().add((qi * n_blocks + b) * 2);
+                        let dp = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c_lo, *qt);
+                        let dp = _mm512_dpbusd_epi32(dp, c_hi, *qt.add(1));
+                        let s256 = _mm256_add_epi32(
+                            _mm512_castsi512_si256(dp),
+                            _mm512_extracti64x4_epi64::<1>(dp),
+                        );
+                        let dot = _mm_add_epi32(
+                            _mm256_castsi256_si128(s256),
+                            _mm256_extracti128_si256::<1>(s256),
+                        );
+                        let d = _mm_mullo_epi32(dot, _mm_set1_epi32(*q.q_scales.get_unchecked(b)));
+                        let qsum_64 = _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64);
+                        let prod_step = _mm256_mul_epi32(_mm256_cvtepi32_epi64(d), steps_64);
+                        let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
+                        let a = acc.get_unchecked_mut(qi).get_unchecked_mut(sub);
+                        *a = _mm256_add_epi64(*a, _mm256_add_epi64(prod_step, prod_zp));
+                    }
                 }
             }
-        }
-        for sub in 0..n_sub {
-            let lane0 = sub * SUBTILE_DOCS;
-            let lanes = (take - lane0).min(SUBTILE_DOCS);
-            for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
-                _mm256_storeu_si256(
-                    vals.as_mut_ptr() as *mut __m256i,
-                    *acc.get_unchecked(qi).get_unchecked(sub),
-                );
-                store_subtile_batch(
-                    &vals,
-                    lanes,
-                    tile * TILE_DOCS + lane0,
-                    out_off + lane0,
-                    q,
-                    r_l2,
-                    d_hat_l2,
-                    o,
-                );
+            for sub in 0..n_sub {
+                let lane0 = sub * SUBTILE_DOCS;
+                let lanes = (take - lane0).min(SUBTILE_DOCS);
+                for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
+                    _mm256_storeu_si256(
+                        vals.as_mut_ptr() as *mut __m256i,
+                        *acc.get_unchecked(qi).get_unchecked(sub),
+                    );
+                    store_subtile_batch(
+                        &vals,
+                        lanes,
+                        tile * TILE_DOCS + lane0,
+                        out_off + lane0,
+                        q,
+                        r_l2,
+                        d_hat_l2,
+                        o,
+                    );
+                }
             }
         }
     }

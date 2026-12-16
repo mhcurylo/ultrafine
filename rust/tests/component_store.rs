@@ -80,12 +80,16 @@ fn component_store_crud_strict_update_and_compact() {
     assert_eq!(store.len(), 3);
     assert_eq!(store.get("a").unwrap().payload["text"], "alpha-updated");
 
-    assert!(store
-        .update("b", None, Some(json!({"text": "beta-2", "k": 2})))
-        .unwrap());
-    assert!(store
-        .update("b", Some(&[0.0, 0.0, 0.9, 0.1, 0.0, 0.0]), None)
-        .unwrap());
+    assert!(
+        store
+            .update("b", None, Some(json!({"text": "beta-2", "k": 2})))
+            .unwrap()
+    );
+    assert!(
+        store
+            .update("b", Some(&[0.0, 0.0, 0.9, 0.1, 0.0, 0.0]), None)
+            .unwrap()
+    );
     assert!(!store.update("missing_id", None, Some(json!({}))).unwrap());
     assert!(store.get("missing_id").is_none());
 
@@ -309,11 +313,13 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     empty.compact().unwrap();
     assert!(empty.upsert(vec![]).unwrap().is_empty());
     assert!(empty.upsert_f64(vec![]).unwrap().is_empty());
-    assert!(empty
-        .search_f64(&[1.0, 2.0], &SearchOptions::default())
-        .unwrap()
-        .hits
-        .is_empty());
+    assert!(
+        empty
+            .search_f64(&[1.0, 2.0], &SearchOptions::default())
+            .unwrap()
+            .hits
+            .is_empty()
+    );
     assert_eq!(
         empty
             .search_batch(&[vec![1.0, 2.0]], &SearchOptions::default())
@@ -321,11 +327,13 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
             .len(),
         1
     );
-    assert!(empty
-        .search_mmr(&[1.0, 2.0], 4, 0.5, &SearchOptions::default())
-        .unwrap()
-        .hits
-        .is_empty());
+    assert!(
+        empty
+            .search_mmr(&[1.0, 2.0], 4, 0.5, &SearchOptions::default())
+            .unwrap()
+            .hits
+            .is_empty()
+    );
     assert_eq!(empty.delete_by_doc_id("none").unwrap(), 0);
     assert_eq!(
         empty
@@ -914,15 +922,19 @@ fn search_batch_filters_equals_search_per_query() {
             }
         }
         let q = vec![make_vec(dim, 9, 1.0)];
-        assert!(store
-            .search_batch_filters(&q, &[], &SearchOptions::default())
-            .is_err());
+        assert!(
+            store
+                .search_batch_filters(&q, &[], &SearchOptions::default())
+                .is_err()
+        );
         let with_filter = SearchOptions {
             filter: filter(1),
             ..SearchOptions::default()
         };
-        assert!(store
-            .search_batch_filters(&q, &[None], &with_filter)
-            .is_err());
+        assert!(
+            store
+                .search_batch_filters(&q, &[None], &with_filter)
+                .is_err()
+        );
     }
 }

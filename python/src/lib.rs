@@ -21,29 +21,29 @@ use numpy::{
 };
 use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
-use pyo3::sync::GILOnceCell;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 use serde_json::{Map, Number, Value};
 
-use crate::engine::{
-    quantize_f32_to_i16_padded, SearchCertificate as RustCert, VerifiedIndex as RustIndex,
-    BLOCK_SIZE, S_REF,
+use ultrafine_vec::engine::{
+    BLOCK_SIZE, S_REF, SearchCertificate as RustCert, VerifiedIndex as RustIndex,
+    quantize_f32_to_i16_padded,
 };
-use crate::error::UltrafineError;
-use crate::filter::FilterExpr;
-use crate::meta_index::FieldIndexType;
-use crate::sparse::SparseVector;
-use crate::store::{
+use ultrafine_vec::error::UltrafineError;
+use ultrafine_vec::filter::FilterExpr;
+use ultrafine_vec::meta_index::FieldIndexType;
+use ultrafine_vec::sparse::SparseVector;
+use ultrafine_vec::store::{
     CheckStatus, ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions,
     StoreSearchHit, UpsertRecord, UpsertRecordF64, VerifiedStore as RustStore, VerifyReport,
 };
-use crate::threads::{threads_from, ThreadBudget};
-use crate::wal::{FsyncPolicy, StoreConfig, DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
+use ultrafine_vec::threads::{ThreadBudget, threads_from};
+use ultrafine_vec::wal::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy, StoreConfig};
 
 /// Enable (default) or disable every fsync / fdatasync barrier, process-wide.
 #[pyfunction]
 fn set_fsync_enabled(enabled: bool) {
-    crate::durable::set_fsync_enabled(enabled);
+    ultrafine_vec::durable::set_fsync_enabled(enabled);
 }
 
 /// Exact weighted Reciprocal Rank Fusion of ranked id lists (best first).
@@ -55,7 +55,7 @@ fn rrf_fuse(
     k: u32,
     weights: Option<Vec<u32>>,
     limit: Option<usize>,
-) -> PyResult<Vec<PyObject>> {
+) -> PyResult<Vec<Py<PyAny>>> {
     let weights = match weights {
         Some(w) if w.len() != lists.len() => {
             return Err(value_err(format!(
@@ -67,12 +67,13 @@ fn rrf_fuse(
         Some(w) => w,
         None => vec![1; lists.len()],
     };
-    let lists: Vec<crate::rrf::RankedList> = lists
+    let lists: Vec<ultrafine_vec::rrf::RankedList> = lists
         .into_iter()
         .zip(weights)
-        .map(|(ids, weight)| crate::rrf::RankedList { ids, weight })
+        .map(|(ids, weight)| ultrafine_vec::rrf::RankedList { ids, weight })
         .collect();
-    let hits = crate::rrf::rrf_fuse(&lists, k, limit.unwrap_or(usize::MAX)).map_err(to_py_err)?;
+    let hits =
+        ultrafine_vec::rrf::rrf_fuse(&lists, k, limit.unwrap_or(usize::MAX)).map_err(to_py_err)?;
     hits.iter()
         .map(|h| {
             let d = PyDict::new(py);
@@ -89,7 +90,7 @@ fn rrf_fuse(
 /// Whether durability barriers are currently issued.
 #[pyfunction]
 fn fsync_enabled() -> bool {
-    crate::durable::fsync_enabled()
+    ultrafine_vec::durable::fsync_enabled()
 }
 
 #[pymodule]

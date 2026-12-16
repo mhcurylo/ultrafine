@@ -9,8 +9,8 @@ use std::num::NonZeroUsize;
 
 use serde_json::json;
 use ultrafine_vec::{
-    threads_from, FilterExpr, Metric, SearchOptions, SparseVector, StoreManager, ThreadBudget,
-    Threads, UltrafineError, UpsertRecord, VerifiedStore, INLINE,
+    FilterExpr, INLINE, Metric, SearchOptions, SparseVector, StoreManager, ThreadBudget, Threads,
+    UltrafineError, UpsertRecord, VerifiedStore, threads_from,
 };
 
 const DIM: usize = 40;
@@ -294,9 +294,11 @@ fn search_batch_f64_equals_search_f64() {
         .search_batch_f64(&qs, &SearchOptions::default())
         .unwrap();
     assert!(r.iter().all(|r| r.hits.is_empty()));
-    assert!(empty
-        .search_batch_f64(&[vec![f64::NAN]], &SearchOptions::default())
-        .is_err());
+    assert!(
+        empty
+            .search_batch_f64(&[vec![f64::NAN]], &SearchOptions::default())
+            .is_err()
+    );
 }
 
 #[test]

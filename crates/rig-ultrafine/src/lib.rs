@@ -3,7 +3,7 @@
 //! Implementing `VectorStoreIndex<Filter = Filter<serde_json::Value>>` automatically unlocks
 //! `rig-core`'s blanket `Tool`, `DynamicSearchFilter`, and `RetrieveAdapter` integrations.
 //!
-//! Store work never runs on a Tokio worker (D-050): searches and inserts run in
+//! Store work never runs on a Tokio worker: searches and inserts run in
 //! `spawn_blocking` after the query is embedded. Concurrent unfiltered `top_n` calls are always
 //! coalesced into shared `search_batch` scans of up to [`MAX_BATCH_SIZE`] queries, so memory
 //! traffic per query falls as load rises. The store's thread budget
@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rig_core::Embed;
 use rig_core::driver::DynModel;
 use rig_core::embeddings::Embedding;
 use rig_core::operation::Embedding as EmbeddingOp;
@@ -26,13 +27,12 @@ use rig_core::vector_store::{
     InsertDocuments, VectorSearchIdResult, VectorSearchResult, VectorStoreError, VectorStoreIndex,
 };
 use rig_core::wasm_compat::WasmCompatSend;
-use rig_core::Embed;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ultrafine_vec::filter::FilterExpr;
 use ultrafine_vec::store::{Metric, SearchOptions, StoreSearchHit, UpsertRecordF64, VerifiedStore};
-use ultrafine_vec::{ThreadBudget, Threads, INLINE};
+use ultrafine_vec::{INLINE, ThreadBudget, Threads};
 use uuid::Uuid;
 
 mod coalesce;
@@ -119,7 +119,7 @@ impl UltrafineVectorStore {
     }
 
     /// [`Self::batch_stats`] of the per-filter batchers, summed over the filters still held
-    /// (idle ones are dropped past [`MAX_IDLE_FILTERS`] distinct filters).
+    /// (idle ones are dropped past 64 distinct filters).
     #[must_use]
     pub fn filtered_batch_stats(&self) -> BatchStats {
         let map = self.filtered.lock().unwrap_or_else(PoisonError::into_inner);

@@ -46,22 +46,19 @@ pub(crate) mod threshold;
 pub mod ttl;
 pub mod wal;
 
-#[cfg(feature = "python")]
-mod py;
-
 #[cfg(feature = "test-nosync")]
 pub use durable::inject_sync_failure;
 pub use durable::{fsync_enabled, set_fsync_enabled};
 pub use engine::{
-    ceilsqrt_u64, u_sq_bound, ExactStore, PassTimings, SearchCertificate, SearchResult, TiePolicy,
-    TopKPartition, VerifiedIndex, BLOCK_SIZE, S_REF,
+    BLOCK_SIZE, ExactStore, PassTimings, S_REF, SearchCertificate, SearchResult, TiePolicy,
+    TopKPartition, VerifiedIndex, ceilsqrt_u64, u_sq_bound,
 };
 pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;
 pub use meta_index::FieldIndexType;
 pub use payload::PayloadSpan;
 pub use quant::{quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded};
-pub use rrf::{rrf_fuse, FusedHit, RankedList};
+pub use rrf::{FusedHit, RankedList, rrf_fuse};
 pub use sparse::{SparseSearchStats, SparseVector};
 pub use store::{
     CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, ListCursor, ListPage, Metric,
@@ -69,6 +66,6 @@ pub use store::{
     StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
     VerifyReport,
 };
-pub use threads::{threads_from, ThreadBudget, Threads, INLINE};
-pub use ttl::{Clock, ManualClock, SystemClock, EXPIRES_AT_KEY};
+pub use threads::{INLINE, ThreadBudget, Threads, threads_from};
+pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};
 pub use wal::{FsyncPolicy, Manifest, StoreConfig};

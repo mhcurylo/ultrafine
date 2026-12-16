@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Result, UltrafineError};
-use crate::filter::{lookup_field, number_as_i128, parse_iso_datetime_nanos, FilterExpr};
+use crate::filter::{FilterExpr, lookup_field, number_as_i128, parse_iso_datetime_nanos};
 
 /// Field index type for opt-in payload metadata indexing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

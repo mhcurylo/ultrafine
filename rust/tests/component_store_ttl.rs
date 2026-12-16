@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::wal::{read_manifest, replay_wal, wal_file_name, WalOp};
+use ultrafine_vec::wal::{WalOp, read_manifest, replay_wal, wal_file_name};
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, StoreConfig, UltrafineError,
     UpsertRecord, VerifiedStore,
@@ -211,9 +211,11 @@ fn expired_records_cannot_be_updated_but_can_be_replaced() {
         .upsert(vec![rec(1, json!({"expires_at_ms": 100}))])
         .unwrap();
     // Extend the TTL while visible.
-    assert!(store
-        .patch_payload("r1", json!({"expires_at_ms": 200}))
-        .unwrap());
+    assert!(
+        store
+            .patch_payload("r1", json!({"expires_at_ms": 200}))
+            .unwrap()
+    );
     clock.set(150);
     assert!(store.try_get("r1").unwrap().is_some());
     clock.set(200);
@@ -265,15 +267,17 @@ fn invalid_expiry_is_rejected_before_writing() {
     let bad = json!({"expires_at_ms": "soon"});
     assert!(store.patch_payload("r0", bad.clone()).is_err());
     assert!(store.update("r0", None, Some(bad.clone())).is_err());
-    assert!(store
-        .upsert_f64(vec![ultrafine_vec::UpsertRecordF64 {
-            id: Some("f".into()),
-            doc_id: None,
-            vector: vec![1.0; DIM],
-            payload: bad.clone(),
-            sparse: None,
-        }])
-        .is_err());
+    assert!(
+        store
+            .upsert_f64(vec![ultrafine_vec::UpsertRecordF64 {
+                id: Some("f".into()),
+                doc_id: None,
+                vector: vec![1.0; DIM],
+                payload: bad.clone(),
+                sparse: None,
+            }])
+            .is_err()
+    );
     let page = store.list_page(None, 10, None, true).unwrap();
     let exact = ultrafine_vec::ExactRecord {
         id: "x".into(),
@@ -466,10 +470,10 @@ fn expiries_survive_checkpoint_and_compaction() {
 
     // A persisted expiry pointing at a dead slot is corruption.
     let manifest = read_manifest(tmp.path()).unwrap();
-    let gen = tmp.path().join(format!("gen_{:06}", manifest.gen_id));
-    let mut state = ultrafine_vec::state_file::read(&gen).unwrap();
+    let gen_path = tmp.path().join(format!("gen_{:06}", manifest.gen_id));
+    let mut state = ultrafine_vec::state_file::read(&gen_path).unwrap();
     state.expiries = vec![(9999, 1)];
-    ultrafine_vec::state_file::write(&gen, &state.as_ref()).unwrap();
+    ultrafine_vec::state_file::write(&gen_path, &state.as_ref()).unwrap();
     let err = VerifiedStore::open_readonly(tmp.path(), true)
         .err()
         .expect("dead-slot expiry must fail to load");

@@ -1,19 +1,20 @@
 [package]
 name = "ultrafine-vec"
-version = "0.2.0"
-edition = "2021"
-rust-version = "1.89"
-description = "Certified INT16-reference exact Top-k INT8 vector retrieval engine with integer L2 residual bounds and mmap fallback, backed by a zero-axiom Lean 4 proof kernel."
-license = "MIT"
-exclude = ["tests/fixtures/", ".venv*", "target/"]
-
-[lib]
-name = "ultrafine_vec"
-crate-type = ["rlib", "cdylib"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "../README.md"
+documentation = "https://docs.rs/ultrafine-vec"
+description = "Certified INT16-reference exact top-k INT8 vector retrieval engine with integer interval bounds and mmap fallback"
+keywords = ["vector-search", "embeddings", "quantization", "rag", "simd"]
+categories = ["algorithms", "database-implementations", "science"]
+exclude = ["tests/", "clippy.toml", ".venv*", "target/"]
 
 [features]
 default = []
-python = ["dep:pyo3", "dep:numpy"]
 # Test builds only (self dev-dependency below): fsync / fdatasync become no-ops. See `src/durable.rs`.
 test-nosync = []
 
@@ -29,10 +30,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
-pyo3 = { version = "0.24", features = ["extension-module"], optional = true }
-numpy = { version = "0.24", optional = true }
-# state_hash (16a): pinned, the golden hash depends on BLAKE3 output only, but keep it fixed.
-blake3 = "=1.8.2"
+# `state_hash` domain-separated BLAKE3 digest.
+blake3 = "1.8"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # madvise(MADV_HUGEPAGE) on the in-RAM code arrays (already in the lock via memmap2).
@@ -48,3 +47,11 @@ tempfile = "3"
 [[bench]]
 name = "microbench"
 harness = false
+
+[package.metadata.docs.rs]
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+]

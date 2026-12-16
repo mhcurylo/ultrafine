@@ -1,5 +1,5 @@
 # Benchmark environment (`bench/.venv`): the competitors and data tools, pinned in bench/uv.lock.
-# Kept apart from rust/uv.lock so competitor pins never constrain the package's test env.
+# Kept apart from python/uv.lock so competitor pins never constrain the package's test env.
 # `mise run bench-venv` syncs it and builds ultrafine_vec into it; `mise run lock` re-resolves.
 [project]
 name = "ultrafine-bench"
