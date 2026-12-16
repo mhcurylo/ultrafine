@@ -258,6 +258,23 @@ fn batch_kernel_is_bit_identical_to_single_query_kernel() {
             }
         }
     }
+    // Past the 64-block inline pack limit (heap fallback on AVX-512 hosts).
+    let t65 = tiles(&mut rng, 1, 65);
+    let qs65: Vec<Q> = (0..2).map(|_| query(&mut rng, 65)).collect();
+    let views65: Vec<BatchQuery<'_>> = qs65.iter().map(view).collect();
+    for &tier in &tiers {
+        let pack = BatchQueryPack::new(tier, t65.n_blocks, &views65);
+        let (got, allocs) = batch_packed(&pack, &t65, 0, 1, TILE_DOCS);
+        assert_eq!(allocs, 0, "65-block batch allocated on {tier:?}");
+        for (q, g) in qs65.iter().zip(&got) {
+            assert_eq!(
+                *g,
+                single(SimdTier::scalar(), &t65, 0, 1, TILE_DOCS, q),
+                "{tier:?}"
+            );
+            assert_eq!(*g, single(tier, &t65, 0, 1, TILE_DOCS, q), "{tier:?}");
+        }
+    }
 }
 
 fn got_oneshot(

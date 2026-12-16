@@ -120,10 +120,193 @@ pub(super) unsafe fn subtile_dpbusd_avx512vnni(
     }
 }
 
+/// Up to `2048` dimensions (`64` blocks x `2` ZMM vectors) fits inline without heap allocation.
+const STACK_PACK_BLOCKS: usize = 64;
+
+/// Pre-packed query quad broadcasts (`2 * n_blocks` `__m512i` entries) shared across tiles.
+pub(super) struct Avx512QueryPack {
+    n_blocks: usize,
+    inline: [core::mem::MaybeUninit<core::arch::x86_64::__m512i>; STACK_PACK_BLOCKS * 2],
+    heap: Vec<core::arch::x86_64::__m512i>,
+}
+
+// SAFETY: populated once in `Avx512QueryPack::new` and never mutated afterward; `__m512i` is `Copy + Send + Sync`.
+unsafe impl Sync for Avx512QueryPack {}
+
+impl Avx512QueryPack {
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+    unsafe fn new_inner(n_blocks: usize, q_quads: &[i32]) -> Self {
+        use core::mem::MaybeUninit;
+        let mut inline = [MaybeUninit::uninit(); STACK_PACK_BLOCKS * 2];
+        let mut heap = Vec::new();
+        if n_blocks <= STACK_PACK_BLOCKS {
+            for (b, qq) in q_quads.as_chunks::<QUADS_PER_BLOCK>().0.iter().enumerate() {
+                // SAFETY: `qq` has length 8 and AVX-512F/BW/VL/VNNI is active.
+                inline[2 * b].write(unsafe { m512_q_quads(qq[0], qq[1], qq[2], qq[3]) });
+                inline[2 * b + 1].write(unsafe { m512_q_quads(qq[4], qq[5], qq[6], qq[7]) });
+            }
+        } else {
+            heap.reserve_exact(n_blocks * 2);
+            for qq in q_quads.as_chunks::<QUADS_PER_BLOCK>().0 {
+                // SAFETY: `qq` has length 8 and AVX-512F/BW/VL/VNNI is active.
+                heap.push(unsafe { m512_q_quads(qq[0], qq[1], qq[2], qq[3]) });
+                heap.push(unsafe { m512_q_quads(qq[4], qq[5], qq[6], qq[7]) });
+            }
+        }
+        Self {
+            n_blocks,
+            inline,
+            heap,
+        }
+    }
+
+    #[inline]
+    pub(super) fn new(n_blocks: usize, q_quads: &[i32]) -> Self {
+        assert_eq!(q_quads.len(), n_blocks * QUADS_PER_BLOCK);
+        // SAFETY: only constructed when `SimdTier` verified AVX-512F/BW/VL/VNNI.
+        unsafe { Self::new_inner(n_blocks, q_quads) }
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *const core::arch::x86_64::__m512i {
+        if self.n_blocks <= STACK_PACK_BLOCKS {
+            self.inline.as_ptr().cast()
+        } else {
+            self.heap.as_ptr()
+        }
+    }
+}
+
+/// Pack `q_quads` once for AVX-512 VNNI single-query scoring when `tier` is `Avx512Vnni`.
+#[inline]
+pub(super) fn try_new_query_pack(
+    tier: SimdTier,
+    n_blocks: usize,
+    q_quads: &[i32],
+) -> Option<Avx512QueryPack> {
+    matches!(tier.kind(), TierKind::Avx512Vnni).then(|| Avx512QueryPack::new(n_blocks, q_quads))
+}
+
+/// Fold two 4-doc `dpbusd` accumulators into 8 `i32` dot sums `[d0..d7]`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[inline]
+unsafe fn dpbusd_pair_to_dot8(
+    dp0: core::arch::x86_64::__m512i,
+    dp1: core::arch::x86_64::__m512i,
+) -> core::arch::x86_64::__m256i {
+    use core::arch::x86_64::*;
+    let lo = _mm512_shuffle_i64x2::<0x88>(dp0, dp1);
+    let hi = _mm512_shuffle_i64x2::<0xDD>(dp0, dp1);
+    let sum = _mm512_add_epi32(lo, hi);
+    let ac = _mm512_castsi512_si256(_mm512_shuffle_i64x2::<0x88>(sum, sum));
+    let bd = _mm512_castsi512_si256(_mm512_shuffle_i64x2::<0xDD>(sum, sum));
+    _mm256_add_epi32(ac, bd)
+}
+
+/// Widen and accumulate 8 scaled `i32` dot products plus `zp * qhat_sum` at full 512-bit ZMM width.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[inline]
+unsafe fn accum_subtile8_avx512(
+    acc: core::arch::x86_64::__m512i,
+    scaled_dot8: core::arch::x86_64::__m256i,
+    zp_ptr: *const i16,
+    step_ptr: *const u16,
+    qsum_64: core::arch::x86_64::__m512i,
+) -> core::arch::x86_64::__m512i {
+    use core::arch::x86_64::*;
+    unsafe {
+        let dots_64 = _mm512_cvtepi32_epi64(scaled_dot8);
+        let steps_64 = _mm512_cvtepu16_epi64(_mm_loadu_si128(step_ptr as *const __m128i));
+        let zps_64 = _mm512_cvtepi16_epi64(_mm_loadu_si128(zp_ptr as *const __m128i));
+        let prod_step = _mm512_mul_epi32(dots_64, steps_64);
+        let prod_zp = _mm512_mul_epi32(zps_64, qsum_64);
+        _mm512_add_epi64(acc, _mm512_add_epi64(prod_step, prod_zp))
+    }
+}
+
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
-pub(super) unsafe fn score_tile_sdot_avx512vnni(
+unsafe fn score_tile_sdot_avx512vnni_packed(
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    q_packed: *const core::arch::x86_64::__m512i,
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    out: &mut [i64; TILE_DOCS],
+) {
+    use core::arch::x86_64::*;
+    unsafe {
+        let mask_80 = _mm512_set1_epi8(-128);
+        let mut acc01 = _mm512_setzero_si512();
+        let mut acc23 = _mm512_setzero_si512();
+
+        let cp_base = tile_codes.as_ptr();
+        let zp_base = tile_zps.as_ptr();
+        let sp_base = tile_steps.as_ptr();
+
+        for b in 0..n_blocks {
+            let q_lo = *q_packed.add(2 * b);
+            let q_hi = *q_packed.add(2 * b + 1);
+
+            let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
+            let c0_lo = _mm512_xor_si512(_mm512_loadu_si512(p0 as *const __m512i), mask_80);
+            let c0_hi = _mm512_xor_si512(_mm512_loadu_si512(p0.add(64) as *const __m512i), mask_80);
+            let dp0 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c0_lo, q_lo);
+            let dp0 = _mm512_dpbusd_epi32(dp0, c0_hi, q_hi);
+
+            let p1 = p0.add(SUBTILE_BLOCK_BYTES);
+            let c1_lo = _mm512_xor_si512(_mm512_loadu_si512(p1 as *const __m512i), mask_80);
+            let c1_hi = _mm512_xor_si512(_mm512_loadu_si512(p1.add(64) as *const __m512i), mask_80);
+            let dp1 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c1_lo, q_lo);
+            let dp1 = _mm512_dpbusd_epi32(dp1, c1_hi, q_hi);
+
+            let p2 = p0.add(2 * SUBTILE_BLOCK_BYTES);
+            let c2_lo = _mm512_xor_si512(_mm512_loadu_si512(p2 as *const __m512i), mask_80);
+            let c2_hi = _mm512_xor_si512(_mm512_loadu_si512(p2.add(64) as *const __m512i), mask_80);
+            let dp2 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c2_lo, q_lo);
+            let dp2 = _mm512_dpbusd_epi32(dp2, c2_hi, q_hi);
+
+            let p3 = p0.add(3 * SUBTILE_BLOCK_BYTES);
+            let c3_lo = _mm512_xor_si512(_mm512_loadu_si512(p3 as *const __m512i), mask_80);
+            let c3_hi = _mm512_xor_si512(_mm512_loadu_si512(p3.add(64) as *const __m512i), mask_80);
+            let dp3 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c3_lo, q_lo);
+            let dp3 = _mm512_dpbusd_epi32(dp3, c3_hi, q_hi);
+
+            let qscale_v = _mm256_set1_epi32(q_scales[b]);
+            let d01 = _mm256_mullo_epi32(dpbusd_pair_to_dot8(dp0, dp1), qscale_v);
+            let d23 = _mm256_mullo_epi32(dpbusd_pair_to_dot8(dp2, dp3), qscale_v);
+            let qsum_64 = _mm512_set1_epi64(qhat_sums[b] as i64);
+            let meta_off = b * TILE_DOCS;
+
+            acc01 = accum_subtile8_avx512(
+                acc01,
+                d01,
+                zp_base.add(meta_off),
+                sp_base.add(meta_off),
+                qsum_64,
+            );
+            acc23 = accum_subtile8_avx512(
+                acc23,
+                d23,
+                zp_base.add(meta_off + 8),
+                sp_base.add(meta_off + 8),
+                qsum_64,
+            );
+        }
+
+        let op = out.as_mut_ptr();
+        _mm512_storeu_si512(op as *mut __m512i, acc01);
+        _mm512_storeu_si512(op.add(8) as *mut __m512i, acc23);
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+unsafe fn score_tile_sdot_avx512vnni(
     n_blocks: usize,
     tile_codes: &[i8],
     tile_zps: &[i16],
@@ -133,83 +316,31 @@ pub(super) unsafe fn score_tile_sdot_avx512vnni(
     qhat_sums: &[i32],
     out: &mut [i64; TILE_DOCS],
 ) {
-    use core::arch::x86_64::*;
+    let pack = Avx512QueryPack::new(n_blocks, q_quads);
     unsafe {
-        let mask_80 = _mm512_set1_epi8(-128);
-        let mut acc0 = _mm256_setzero_si256();
-        let mut acc1 = _mm256_setzero_si256();
-        let mut acc2 = _mm256_setzero_si256();
-        let mut acc3 = _mm256_setzero_si256();
-
-        let cp_base = tile_codes.as_ptr();
-        let zp_base = tile_zps.as_ptr();
-        let sp_base = tile_steps.as_ptr();
-
-        for b in 0..n_blocks {
-            let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
-            let q_lo = m512_q_quads(qq[0], qq[1], qq[2], qq[3]);
-            let q_hi = m512_q_quads(qq[4], qq[5], qq[6], qq[7]);
-
-            let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
-            let d0 = subtile_dpbusd_avx512vnni(p0, q_lo, q_hi, mask_80);
-            let d1 = subtile_dpbusd_avx512vnni(p0.add(SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
-            let d2 =
-                subtile_dpbusd_avx512vnni(p0.add(2 * SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
-            let d3 =
-                subtile_dpbusd_avx512vnni(p0.add(3 * SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
-
-            let qscale_v = _mm_set1_epi32(q_scales[b]);
-            let qsum_64 = _mm256_set1_epi64x(qhat_sums[b] as i64);
-            let meta_off = b * TILE_DOCS;
-
-            acc0 = accum_subtile4_avx2(
-                acc0,
-                _mm_mullo_epi32(d0, qscale_v),
-                zp_base.add(meta_off),
-                sp_base.add(meta_off),
-                qsum_64,
-            );
-            acc1 = accum_subtile4_avx2(
-                acc1,
-                _mm_mullo_epi32(d1, qscale_v),
-                zp_base.add(meta_off + 4),
-                sp_base.add(meta_off + 4),
-                qsum_64,
-            );
-            acc2 = accum_subtile4_avx2(
-                acc2,
-                _mm_mullo_epi32(d2, qscale_v),
-                zp_base.add(meta_off + 8),
-                sp_base.add(meta_off + 8),
-                qsum_64,
-            );
-            acc3 = accum_subtile4_avx2(
-                acc3,
-                _mm_mullo_epi32(d3, qscale_v),
-                zp_base.add(meta_off + 12),
-                sp_base.add(meta_off + 12),
-                qsum_64,
-            );
-        }
-
-        let op = out.as_mut_ptr();
-        _mm256_storeu_si256(op as *mut __m256i, acc0);
-        _mm256_storeu_si256(op.add(4) as *mut __m256i, acc1);
-        _mm256_storeu_si256(op.add(8) as *mut __m256i, acc2);
-        _mm256_storeu_si256(op.add(12) as *mut __m256i, acc3);
+        score_tile_sdot_avx512vnni_packed(
+            n_blocks,
+            tile_codes,
+            tile_zps,
+            tile_steps,
+            pack.as_ptr(),
+            q_scales,
+            qhat_sums,
+            out,
+        );
     }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
-pub(super) unsafe fn score_subtile4_sdot_avx512vnni(
+unsafe fn score_subtile4_sdot_avx512vnni_packed(
     n_blocks: usize,
     tile_codes: &[i8],
     tile_zps: &[i16],
     tile_steps: &[u16],
     sub: usize,
-    q_quads: &[i32],
+    q_packed: *const core::arch::x86_64::__m512i,
     q_scales: &[i32],
     qhat_sums: &[i32],
     out: &mut [i64; SUBTILE_DOCS],
@@ -223,9 +354,8 @@ pub(super) unsafe fn score_subtile4_sdot_avx512vnni(
         let sp_base = tile_steps.as_ptr().add(sub * SUBTILE_DOCS);
 
         for b in 0..n_blocks {
-            let qq = &q_quads[b * QUADS_PER_BLOCK..(b + 1) * QUADS_PER_BLOCK];
-            let q_lo = m512_q_quads(qq[0], qq[1], qq[2], qq[3]);
-            let q_hi = m512_q_quads(qq[4], qq[5], qq[6], qq[7]);
+            let q_lo = *q_packed.add(2 * b);
+            let q_hi = *q_packed.add(2 * b + 1);
             let d =
                 subtile_dpbusd_avx512vnni(cp_base.add(b * TILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
             let sd = _mm_mullo_epi32(d, _mm_set1_epi32(q_scales[b]));
@@ -240,6 +370,36 @@ pub(super) unsafe fn score_subtile4_sdot_avx512vnni(
             );
         }
         _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, acc);
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+unsafe fn score_subtile4_sdot_avx512vnni(
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    sub: usize,
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    out: &mut [i64; SUBTILE_DOCS],
+) {
+    let pack = Avx512QueryPack::new(n_blocks, q_quads);
+    unsafe {
+        score_subtile4_sdot_avx512vnni_packed(
+            n_blocks,
+            tile_codes,
+            tile_zps,
+            tile_steps,
+            sub,
+            pack.as_ptr(),
+            q_scales,
+            qhat_sums,
+            out,
+        );
     }
 }
 
@@ -355,7 +515,7 @@ pub(super) unsafe fn score_tiles_tracked_avx512vnni(
     tile_steps: &[u16],
     r_l2: &[u32],
     d_hat_l2: &[u32],
-    q_quads: &[i32],
+    q_packed: *const core::arch::x86_64::__m512i,
     q_scales: &[i32],
     qhat_sums: &[i32],
     q_l2: u64,
@@ -369,12 +529,12 @@ pub(super) unsafe fn score_tiles_tracked_avx512vnni(
         let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         unsafe {
-            score_tile_sdot_avx512vnni(
+            score_tile_sdot_avx512vnni_packed(
                 n_blocks,
                 tc,
                 tz,
                 ts,
-                q_quads,
+                q_packed,
                 q_scales,
                 qhat_sums,
                 &mut tile_vals,
@@ -404,7 +564,7 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
     r_l2: &[u32],
     d_hat_l2: &[u32],
     q_i8: &[i8],
-    q_quads: &[i32],
+    q_packed: *const core::arch::x86_64::__m512i,
     q_scales: &[i32],
     qhat_sums: &[i32],
     q_l2: u64,
@@ -427,12 +587,12 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         if run >= 4 {
             unsafe {
-                score_tile_sdot_avx512vnni(
+                score_tile_sdot_avx512vnni_packed(
                     n_blocks,
                     tc,
                     tz,
                     ts,
-                    q_quads,
+                    q_packed,
                     q_scales,
                     qhat_sums,
                     &mut tile_vals,
@@ -453,13 +613,13 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
             if sub_run >= 2 {
                 let sub = (first_id % TILE_DOCS) / SUBTILE_DOCS;
                 unsafe {
-                    score_subtile4_sdot_avx512vnni(
+                    score_subtile4_sdot_avx512vnni_packed(
                         n_blocks,
                         tc,
                         tz,
                         ts,
                         sub,
-                        q_quads,
+                        q_packed,
                         q_scales,
                         qhat_sums,
                         &mut sub_vals,
@@ -499,8 +659,8 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
     }
 }
 
-/// Packed AVX-512 VNNI query quad broadcasts: `tbl[(q * n_blocks + b) * 2 + h]` holds
-/// query `q`'s quads `4h..4h+4` of block `b`, one quad per 128-bit lane.
+/// Packed AVX-512 VNNI query quad broadcasts in block-major order: `tbl[(b * nq + q) * 2 + h]`
+/// holds query `q`'s quads `4h..4h+4` of block `b`, one quad per 128-bit lane.
 pub(super) struct Avx512BatchTable {
     tbl: Vec<core::arch::x86_64::__m512i>,
 }
@@ -509,8 +669,10 @@ pub(super) struct Avx512BatchTable {
 unsafe fn pack_batch_avx512vnni(n_blocks: usize, queries: &[BatchQuery<'_>]) -> Avx512BatchTable {
     let mut tbl = Vec::with_capacity(queries.len() * n_blocks * 2);
     unsafe {
-        for q in queries {
-            for qq in q.q_quads.as_chunks::<QUADS_PER_BLOCK>().0 {
+        for b in 0..n_blocks {
+            let boff = b * QUADS_PER_BLOCK;
+            for q in queries {
+                let qq = &q.q_quads[boff..boff + QUADS_PER_BLOCK];
                 tbl.push(m512_q_quads(qq[0], qq[1], qq[2], qq[3]));
                 tbl.push(m512_q_quads(qq[4], qq[5], qq[6], qq[7]));
             }
@@ -535,10 +697,67 @@ pub(super) fn try_pack_batch_avx512vnni(
     }
 }
 
-/// AVX-512 VNNI batch, register-blocked across queries. Per (block, 4-doc sub-stripe) the two
-/// 64-byte code halves are loaded and biased (`^ 0x80`) once and the zero-point / step lanes are
-/// widened once; each query then costs 2 `vpdpbusd` against its precomputed quad broadcasts plus
-/// the shared epilogue. Same arithmetic as `subtile_dpbusd_avx512vnni` + `accum_subtile4_avx2`.
+/// One 8-doc half-tile (`half` in `0..2`, sub-stripes `2*half` and `2*half+1`) x all `Q` queries
+/// (`Q <= 8`) with `Q` ZMM accumulators kept live in registers over `n_blocks`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+unsafe fn half_tile_batch_avx512vnni<const Q: usize>(
+    n_blocks: usize,
+    tc: *const i8,
+    tz: *const i16,
+    ts: *const u16,
+    half: usize,
+    queries: &[BatchQuery<'_>],
+    tbl: &[core::arch::x86_64::__m512i],
+    out: &mut [[i64; 8]],
+) {
+    use core::arch::x86_64::*;
+    unsafe {
+        let mask_80 = _mm512_set1_epi8(-128);
+        let mut acc = [_mm512_setzero_si512(); Q];
+        let tbl_ptr = tbl.as_ptr();
+        for b in 0..n_blocks {
+            let p0 = tc.add(b * TILE_BLOCK_BYTES + half * 2 * SUBTILE_BLOCK_BYTES);
+            let p1 = p0.add(SUBTILE_BLOCK_BYTES);
+            let c0_lo = _mm512_xor_si512(_mm512_loadu_si512(p0 as *const __m512i), mask_80);
+            let c0_hi = _mm512_xor_si512(_mm512_loadu_si512(p0.add(64) as *const __m512i), mask_80);
+            let c1_lo = _mm512_xor_si512(_mm512_loadu_si512(p1 as *const __m512i), mask_80);
+            let c1_hi = _mm512_xor_si512(_mm512_loadu_si512(p1.add(64) as *const __m512i), mask_80);
+            let meta = b * TILE_DOCS + half * 8;
+            let steps_64 = _mm512_cvtepu16_epi64(_mm_loadu_si128(ts.add(meta) as *const __m128i));
+            let zps_64 = _mm512_cvtepi16_epi64(_mm_loadu_si128(tz.add(meta) as *const __m128i));
+            for (qi, acc_q) in acc.iter_mut().enumerate().take(Q) {
+                let q = queries.get_unchecked(qi);
+                let qt = tbl_ptr.add((b * Q + qi) * 2);
+                let q_lo = *qt;
+                let q_hi = *qt.add(1);
+                let dp0 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c0_lo, q_lo);
+                let dp0 = _mm512_dpbusd_epi32(dp0, c0_hi, q_hi);
+                let dp1 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c1_lo, q_lo);
+                let dp1 = _mm512_dpbusd_epi32(dp1, c1_hi, q_hi);
+                let dot8 = dpbusd_pair_to_dot8(dp0, dp1);
+                let scaled =
+                    _mm256_mullo_epi32(dot8, _mm256_set1_epi32(*q.q_scales.get_unchecked(b)));
+                let dots_64 = _mm512_cvtepi32_epi64(scaled);
+                let prod_step = _mm512_mul_epi32(dots_64, steps_64);
+                let qsum_64 = _mm512_set1_epi64(*q.qhat_sums.get_unchecked(b) as i64);
+                let prod_zp = _mm512_mul_epi32(zps_64, qsum_64);
+                *acc_q = _mm512_add_epi64(*acc_q, _mm512_add_epi64(prod_step, prod_zp));
+            }
+        }
+        for (qi, &acc_q) in acc.iter().enumerate().take(Q) {
+            _mm512_storeu_si512(
+                out.get_unchecked_mut(qi).as_mut_ptr() as *mut __m512i,
+                acc_q,
+            );
+        }
+    }
+}
+
+/// AVX-512 VNNI batch, register-blocked across queries at full 512-bit ZMM width. Each 8-doc
+/// half-tile walks `n_blocks` once with all `<= 8` query accumulators in `ZMM` registers,
+/// folding 8 docs at a time via [`dpbusd_pair_to_dot8`].
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn score_tiles_batch_avx512vnni(
@@ -555,13 +774,11 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
     tbl: &[core::arch::x86_64::__m512i],
     outs: &mut [&mut [(i64, u64)]],
 ) {
-    use core::arch::x86_64::*;
     unsafe {
         let nq = queries.len();
+        debug_assert!((2..=MAX_BATCH_Q).contains(&nq));
         debug_assert_eq!(tbl.len(), nq * n_blocks * 2);
-        let mask_80 = _mm512_set1_epi8(-128);
-        let mut acc = [[_mm256_setzero_si256(); SUBTILE_DOCS]; MAX_BATCH_Q];
-        let mut vals = [0i64; SUBTILE_DOCS];
+        let mut vals = [[0i64; 8]; MAX_BATCH_Q];
         for t in 0..n_tiles {
             let tile = start_tile + t;
             let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
@@ -569,52 +786,84 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
             let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
             let out_off = t * TILE_DOCS;
             let take = (valid_docs - out_off).min(TILE_DOCS);
-            let n_sub = take.div_ceil(SUBTILE_DOCS);
-            for a in acc.iter_mut().take(nq) {
-                *a = [_mm256_setzero_si256(); SUBTILE_DOCS];
-            }
-            for b in 0..n_blocks {
-                for sub in 0..n_sub {
-                    let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
-                    let c_lo = _mm512_xor_si512(_mm512_loadu_si512(p as *const __m512i), mask_80);
-                    let c_hi =
-                        _mm512_xor_si512(_mm512_loadu_si512(p.add(64) as *const __m512i), mask_80);
-                    let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
-                    let steps_64 =
-                        _mm256_cvtepu16_epi64(_mm_loadl_epi64(ts.add(meta) as *const __m128i));
-                    let zps_64 =
-                        _mm256_cvtepi16_epi64(_mm_loadl_epi64(tz.add(meta) as *const __m128i));
-                    for (qi, q) in queries.iter().enumerate() {
-                        let qt = tbl.as_ptr().add((qi * n_blocks + b) * 2);
-                        let dp = _mm512_dpbusd_epi32(_mm512_setzero_si512(), c_lo, *qt);
-                        let dp = _mm512_dpbusd_epi32(dp, c_hi, *qt.add(1));
-                        let s256 = _mm256_add_epi32(
-                            _mm512_castsi512_si256(dp),
-                            _mm512_extracti64x4_epi64::<1>(dp),
-                        );
-                        let dot = _mm_add_epi32(
-                            _mm256_castsi256_si128(s256),
-                            _mm256_extracti128_si256::<1>(s256),
-                        );
-                        let d = _mm_mullo_epi32(dot, _mm_set1_epi32(*q.q_scales.get_unchecked(b)));
-                        let qsum_64 = _mm256_set1_epi64x(*q.qhat_sums.get_unchecked(b) as i64);
-                        let prod_step = _mm256_mul_epi32(_mm256_cvtepi32_epi64(d), steps_64);
-                        let prod_zp = _mm256_mul_epi32(zps_64, qsum_64);
-                        let a = acc.get_unchecked_mut(qi).get_unchecked_mut(sub);
-                        *a = _mm256_add_epi64(*a, _mm256_add_epi64(prod_step, prod_zp));
-                    }
+            for half in 0..take.div_ceil(8) {
+                match nq {
+                    2 => half_tile_batch_avx512vnni::<2>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        half,
+                        queries,
+                        tbl,
+                        &mut vals[..2],
+                    ),
+                    3 => half_tile_batch_avx512vnni::<3>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        half,
+                        queries,
+                        tbl,
+                        &mut vals[..3],
+                    ),
+                    4 => half_tile_batch_avx512vnni::<4>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        half,
+                        queries,
+                        tbl,
+                        &mut vals[..4],
+                    ),
+                    5 => half_tile_batch_avx512vnni::<5>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        half,
+                        queries,
+                        tbl,
+                        &mut vals[..5],
+                    ),
+                    6 => half_tile_batch_avx512vnni::<6>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        half,
+                        queries,
+                        tbl,
+                        &mut vals[..6],
+                    ),
+                    7 => half_tile_batch_avx512vnni::<7>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        half,
+                        queries,
+                        tbl,
+                        &mut vals[..7],
+                    ),
+                    _ => half_tile_batch_avx512vnni::<8>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        half,
+                        queries,
+                        tbl,
+                        &mut vals[..8],
+                    ),
                 }
-            }
-            for sub in 0..n_sub {
-                let lane0 = sub * SUBTILE_DOCS;
-                let lanes = (take - lane0).min(SUBTILE_DOCS);
+                let lane0 = half * 8;
+                let lanes = (take - lane0).min(8);
                 for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
-                    _mm256_storeu_si256(
-                        vals.as_mut_ptr() as *mut __m256i,
-                        *acc.get_unchecked(qi).get_unchecked(sub),
-                    );
                     store_subtile_batch(
-                        &vals,
+                        &vals[qi][..8],
                         lanes,
                         tile * TILE_DOCS + lane0,
                         out_off + lane0,
@@ -744,6 +993,7 @@ pub(super) fn try_score_doc_in_tile_i16_avx512(
 #[inline]
 pub(super) fn try_score_tiles_tracked_avx512vnni(
     tier: SimdTier,
+    pack: Option<&Avx512QueryPack>,
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -763,6 +1013,17 @@ pub(super) fn try_score_tiles_tracked_avx512vnni(
     out: &mut [(i64, u64)],
 ) -> bool {
     if matches!(tier.kind(), TierKind::Avx512Vnni) {
+        let owned;
+        let pack = match pack {
+            Some(p) => {
+                assert_eq!(p.n_blocks, n_blocks);
+                p
+            }
+            None => {
+                owned = Avx512QueryPack::new(n_blocks, q_quads);
+                &owned
+            }
+        };
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
@@ -778,7 +1039,7 @@ pub(super) fn try_score_tiles_tracked_avx512vnni(
                 tile_steps,
                 r_l2,
                 d_hat_l2,
-                q_quads,
+                pack.as_ptr(),
                 q_scales,
                 qhat_sums,
                 q_l2,
@@ -797,6 +1058,7 @@ pub(super) fn try_score_tiles_tracked_avx512vnni(
 #[inline]
 pub(super) fn try_score_filtered_tracked_avx512vnni(
     tier: SimdTier,
+    pack: Option<&Avx512QueryPack>,
     ids: &[usize],
     n_blocks: usize,
     tile_code_stride: usize,
@@ -815,6 +1077,17 @@ pub(super) fn try_score_filtered_tracked_avx512vnni(
     out: &mut [(i64, u64)],
 ) -> bool {
     if matches!(tier.kind(), TierKind::Avx512Vnni) {
+        let owned;
+        let pack = match pack {
+            Some(p) => {
+                assert_eq!(p.n_blocks, n_blocks);
+                p
+            }
+            None => {
+                owned = Avx512QueryPack::new(n_blocks, q_quads);
+                &owned
+            }
+        };
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
@@ -829,7 +1102,7 @@ pub(super) fn try_score_filtered_tracked_avx512vnni(
                 r_l2,
                 d_hat_l2,
                 q_i8,
-                q_quads,
+                pack.as_ptr(),
                 q_scales,
                 qhat_sums,
                 q_l2,
