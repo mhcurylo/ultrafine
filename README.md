@@ -44,7 +44,7 @@ A deterministic retrieval engine gives you testability and auditability, confini
 
 Floats are converted once, at ingest and query preparation, into integers using only correctly rounded IEEE operations.
 
-Everything else is integer arithmetic, guaranteeing bit-identical results for:
+Everything else is integer arithmetic (except `search_mmr`, which reranks its candidate pool in deterministic `f64`), guaranteeing bit-identical results for:
 
 - scores, ranking, thresholds, WAL replay, checkpoints, certificates, and `state_hash`;
 - tie-breaking: exact-score ties break by id ascending (never insertion order), with dropped ties reported via `ties_beyond_k`;
@@ -70,10 +70,10 @@ Boundary: The embedding model and LLM live outside the deterministic boundary.
 
 ## Features
 
-- `VerifiedStore` (collection with ids, payloads, and persistence) and `VerifiedIndex` (raw NumPy index).
-- Cosine, dot product, and L2; any dimension; MMR.
+- `VerifiedStore` (collection with ids, payloads, and persistence) and `VerifiedIndex` (cosine-only raw index).
+- Fixed metric per `VerifiedStore` (cosine, dot product, or L2), set at creation; any dimension; cosine-only MMR (`search_mmr`, deterministic `f64` rerank over `fetch_k` exact candidates).
 - Pre-filtered top-k (`eq`, ranges, `in`, `and`/`or`/`not`) with keyword, integer, float, bool, and ISO datetime payload indexes.
-- Exact sparse search (SPLADE, BM25 weights), exact reciprocal-rank fusion (`rrf_fuse`), and exact weighted hybrid scoring (`search_hybrid`: `w_dense·cos + w_sparse·sparse`).
+- Exact sparse search (SPLADE, BM25 weights), exact reciprocal-rank fusion (`rrf_fuse`), and exact weighted hybrid scoring on cosine stores (`search_hybrid`: `w_dense·cos + w_sparse·sparse`).
 - Write-ahead log with selectable fsync policy, crash recovery, checkpoints, snapshots, and hard-link backups.
 - Read-only opens, point-in-time reads (`open_readonly(dir, at_seq=N)`), offline `verify_dir`, incremental `scrub`, and `ultrafine inspect DIR --verify`.
 - TTL via `expires_at_ms`; paged export and bit-exact import (`list_page`, `upsert_exact`).

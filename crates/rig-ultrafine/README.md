@@ -26,13 +26,14 @@ cargo add rig-ultrafine
 ## Usage
 
 ```rust,no_run
+use std::sync::Arc;
 use rig_core::vector_store::{InsertDocuments, VectorStoreIndex};
 use rig_ultrafine::UltrafineVectorStore;
 use ultrafine_vec::{Metric, VerifiedStore};
 
 // Wrap an in-memory or persisted VerifiedStore with a Rig embedding model:
-let store = VerifiedStore::in_memory(None, Metric::Cosine)?;
-let vs = UltrafineVectorStore::from_store(store, embedding_model);
+let store = Arc::new(VerifiedStore::in_memory(None, Metric::Cosine)?);
+let vs = UltrafineVectorStore::new(store, embedding_model);
 vs.insert_documents(documents).await?;
 let hits = vs.top_n::<MyDoc>(request).await?;
 ```
