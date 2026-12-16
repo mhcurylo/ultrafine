@@ -16,7 +16,7 @@
 //! The accumulator is `u32` when `Σ_j q_j·max_w_j` fits, `u64` otherwise.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BinaryHeap, HashMap};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -280,8 +280,8 @@ impl SparseIndex {
     /// (the store passes the record id).
     ///
     /// `candidates` (ascending slots), when given, restricts the search to those slots; `allowed`
-    /// must then accept only candidates. `policy` decides what happens to the rest of the
-    /// `k`-th score's tie class; the count left out is `stats.ties_beyond_k`.
+    /// may further filter them. `policy` decides what happens to the rest of the `k`-th score's
+    /// tie class; the count left out is `stats.ties_beyond_k`.
     pub fn search_by<K: Ord>(
         &self,
         query: &SparseVector,
@@ -309,7 +309,7 @@ impl SparseIndex {
             }
             _ => {
                 stats.postings_scored = postings;
-                self.score_taat(&terms, &allowed)
+                self.score_taat(&terms, candidates, k, &allowed)
             }
         };
         let (out, ties_beyond_k) = top_k_with_ties(scored, k, tie_key, policy);
@@ -380,10 +380,13 @@ impl SparseIndex {
             .collect()
     }
 
-    /// `(score, slot)` of every allowed slot with a positive score, term-at-a-time.
+    /// `(score, slot)` of allowed positive-scoring candidates covering top-`k` and ties,
+    /// term-at-a-time.
     fn score_taat(
         &self,
         terms: &[(u16, &Postings)],
+        candidates: Option<&[usize]>,
+        k: usize,
         allowed: &impl Fn(usize) -> bool,
     ) -> Vec<(u64, usize)> {
         let max_score: u64 = terms
@@ -399,7 +402,7 @@ impl SparseIndex {
                     acc[s as usize] += q * u32::from(w);
                 }
             }
-            positive(&acc, allowed)
+            collect_top_k(&acc, candidates, k, allowed)
         } else {
             let mut acc = vec![0u64; n];
             for &(q, p) in terms {
@@ -408,7 +411,7 @@ impl SparseIndex {
                     acc[s as usize] += q * u64::from(w);
                 }
             }
-            positive(&acc, allowed)
+            collect_top_k(&acc, candidates, k, allowed)
         }
     }
 
@@ -507,15 +510,81 @@ fn dot_merge(qi: &[u32], qw: &[u16], di: &[u32], dw: &[u16]) -> u64 {
     acc
 }
 
-/// `(score, slot)` of every allowed slot with a positive score.
-fn positive<T: Copy + Into<u64>>(acc: &[T], allowed: &impl Fn(usize) -> bool) -> Vec<(u64, usize)> {
-    acc.iter()
-        .enumerate()
-        .filter_map(|(slot, &a)| {
-            let a: u64 = a.into();
-            (a > 0 && allowed(slot)).then_some((a, slot))
-        })
-        .collect()
+/// Streaming collector that retains at least the top-`k` positive scores plus the entire tie
+/// class at the `k`-th score without keeping millions of lower-scoring entries.
+struct TopKCollector {
+    k: usize,
+    thresh: u64,
+    heap: BinaryHeap<Reverse<u64>>,
+    kept: Vec<(u64, usize)>,
+}
+
+impl TopKCollector {
+    fn new(k: usize) -> Self {
+        let cap = k.min(64);
+        Self {
+            k,
+            thresh: 1,
+            heap: BinaryHeap::with_capacity(cap),
+            kept: Vec::with_capacity(cap),
+        }
+    }
+
+    fn push(&mut self, score: u64, slot: usize) {
+        if self.heap.len() < self.k {
+            self.heap.push(Reverse(score));
+            self.kept.push((score, slot));
+            if self.heap.len() == self.k {
+                self.thresh = self.heap.peek().unwrap().0;
+            }
+        } else if score == self.thresh {
+            self.kept.push((score, slot));
+        } else {
+            *self.heap.peek_mut().unwrap() = Reverse(score);
+            self.thresh = self.heap.peek().unwrap().0;
+            self.kept.push((score, slot));
+            if self.kept.len() >= self.k.saturating_mul(8).max(64) {
+                self.kept.retain(|x| x.0 >= self.thresh);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<(u64, usize)> {
+        self.kept.retain(|x| x.0 >= self.thresh);
+        self.kept
+    }
+}
+
+/// `(score, slot)` covering top-`k` positive allowed candidates and the `k`-th score's tie class.
+fn collect_top_k<T: Copy + Into<u64>>(
+    acc: &[T],
+    candidates: Option<&[usize]>,
+    k: usize,
+    allowed: &impl Fn(usize) -> bool,
+) -> Vec<(u64, usize)> {
+    if k == 0 {
+        return Vec::new();
+    }
+    let mut top = TopKCollector::new(k);
+    match candidates {
+        Some(cands) => {
+            for &slot in cands {
+                let a: u64 = acc[slot].into();
+                if a >= top.thresh && allowed(slot) {
+                    top.push(a, slot);
+                }
+            }
+        }
+        None => {
+            for (slot, &a) in acc.iter().enumerate() {
+                let a: u64 = a.into();
+                if a >= top.thresh && allowed(slot) {
+                    top.push(a, slot);
+                }
+            }
+        }
+    }
+    top.finish()
 }
 
 /// The top `k` of `scored` by (score desc, `tie_key` asc), plus the `k`-th score's tie class
@@ -761,21 +830,22 @@ mod tests {
                 .filter_map(|(d, &w)| ix.postings.get(d).map(|p| (w, p)))
                 .collect();
             let mut fwd = ix.score_forward(&q, &cands, &allowed);
-            let mut taat = ix.score_taat(&terms, &allowed);
+            let mut taat = ix.score_taat(&terms, Some(&cands), ix.n_slots(), &allowed);
             fwd.sort_unstable();
             taat.sort_unstable();
             assert_eq!(fwd, taat, "q={qi}");
             for k in [1usize, 5, 10] {
+                let taat_k = ix.score_taat(&terms, Some(&cands), k, &allowed);
                 for &p in &policies {
                     let key = |slot: usize| (slot * 31) % 97;
                     assert_eq!(
                         top_k_with_ties(fwd.clone(), k, key, p),
-                        top_k_with_ties(taat.clone(), k, key, p),
+                        top_k_with_ties(taat_k.clone(), k, key, p),
                         "q={qi} k={k}"
                     );
                     assert_eq!(
                         ix.search_by(&q, k, Some(&cands), allowed, key, p).0,
-                        top_k_with_ties(taat.clone(), k, key, p).0,
+                        top_k_with_ties(fwd.clone(), k, key, p).0,
                         "q={qi} k={k}"
                     );
                 }
@@ -797,6 +867,32 @@ mod tests {
         assert!(got.is_empty());
         let (got, st) = tied.search_by(&q, 2, Some(&[]), |_| false, |s| s, TiePolicy::IncludeAll);
         assert!(got.is_empty() && st.ties_beyond_k == 0);
+
+        // Filtered TAAT (!forward_is_cheaper) with > 64 ascending scores and ties at kth threshold,
+        // plus k=0 fast return on collect_top_k.
+        let mut asc = SparseIndex::with_empty_rows(0);
+        for slot in 0..160usize {
+            let w = if slot >= 150 { 200 } else { (slot + 1) as u16 };
+            asc.push_row(Some(&sv(&[(1, w)])));
+        }
+        let q_taat = sv(&[(1, 1)]);
+        let cands_taat: Vec<usize> = (0..160usize).filter(|s| s % 2 == 0).collect();
+        assert!(!asc.forward_is_cheaper(&q_taat, &cands_taat, asc.postings[&1].slots.len()));
+        assert!(
+            asc.score_taat(&[(1, &asc.postings[&1])], Some(&cands_taat), 0, &|_| true)
+                .is_empty()
+        );
+        for p in policies {
+            let taat_res = asc.search_by(&q_taat, 3, Some(&cands_taat), |s| s < 158, |s| s, p);
+            let fwd_res = top_k_with_ties(
+                asc.score_forward(&q_taat, &cands_taat, &|s| s < 158),
+                3,
+                |s| s,
+                p,
+            );
+            assert_eq!(taat_res.0, fwd_res.0);
+            assert_eq!(taat_res.1.ties_beyond_k, fwd_res.1);
+        }
     }
 
     #[test]

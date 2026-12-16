@@ -938,3 +938,105 @@ fn search_batch_filters_equals_search_per_query() {
         );
     }
 }
+
+#[test]
+fn search_batch_filters_empty_unindexed_and_f64() {
+    use ultrafine_vec::FieldIndexType;
+
+    let empty = VerifiedStore::in_memory(None, Metric::Cosine).unwrap();
+    let q_f64 = vec![vec![1.0f64, 0.0, 0.0, 0.0], vec![0.0, 1.0, 0.0, 0.0]];
+    let f_pair = vec![
+        None,
+        Some(FilterExpr::Eq {
+            key: "tag".into(),
+            value: json!("a"),
+        }),
+    ];
+    let res_empty = empty
+        .search_batch_filters_f64(&q_f64, &f_pair, &SearchOptions::default())
+        .unwrap();
+    assert_eq!(res_empty.len(), 2);
+    assert!(res_empty.iter().all(|r| r.hits.is_empty()));
+
+    let store = VerifiedStore::in_memory(Some(8), Metric::Cosine).unwrap();
+    assert!(
+        store
+            .search_batch_filters_f64(&[], &[], &SearchOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+
+    let recs: Vec<UpsertRecordF64> = (0..60)
+        .map(|i| UpsertRecordF64 {
+            id: Some(format!("r{i}")),
+            doc_id: None,
+            vector: make_vec(8, i as u64 + 10, 1.0)
+                .into_iter()
+                .map(f64::from)
+                .collect(),
+            payload: json!({
+                "tag": if i % 2 == 0 { "a" } else { "b" },
+                "bucket": i % 5,
+            }),
+            sparse: None,
+        })
+        .collect();
+    store.upsert_f64(recs).unwrap();
+    assert!(store.list_payload_indexes().is_empty());
+
+    let queries: Vec<Vec<f64>> = (0..5)
+        .map(|i| {
+            make_vec(8, 500 + i, 1.0)
+                .into_iter()
+                .map(f64::from)
+                .collect()
+        })
+        .collect();
+    let filters = vec![
+        None,
+        Some(FilterExpr::Eq {
+            key: "tag".into(),
+            value: json!("a"),
+        }),
+        None,
+        Some(FilterExpr::Eq {
+            key: "tag".into(),
+            value: json!("a"),
+        }),
+        Some(FilterExpr::Eq {
+            key: "bucket".into(),
+            value: json!(3),
+        }),
+    ];
+    let opts = SearchOptions {
+        k: 5,
+        ..SearchOptions::default()
+    };
+    let batch = store
+        .search_batch_filters_f64(&queries, &filters, &opts)
+        .unwrap();
+    assert_eq!(
+        store.list_payload_indexes(),
+        vec![
+            ("bucket".to_string(), FieldIndexType::Integer),
+            ("tag".to_string(), FieldIndexType::Keyword),
+        ]
+    );
+    for (i, res) in batch.iter().enumerate() {
+        let single = store
+            .search_f64(
+                &queries[i],
+                &SearchOptions {
+                    filter: filters[i].clone(),
+                    ..opts.clone()
+                },
+            )
+            .unwrap();
+        let ids = |hits: &[ultrafine_vec::StoreSearchHit]| -> Vec<(String, u64)> {
+            hits.iter()
+                .map(|h| (h.id.clone(), h.raw_score.to_bits()))
+                .collect()
+        };
+        assert_eq!(ids(&res.hits), ids(&single.hits));
+    }
+}

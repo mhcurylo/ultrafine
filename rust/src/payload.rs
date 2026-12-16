@@ -48,8 +48,8 @@ fn temp_payload_path(target: &Path) -> PathBufWrapper {
 
 struct PathBufWrapper(std::path::PathBuf);
 
-/// The JSON bytes of the frame at `span`. Pre: `span` lies inside `base` (checked at open).
-fn read_raw_frame(base: &[u8], span: PayloadSpan) -> Result<&[u8]> {
+/// Verified `[len][json][crc]` frame at `span`. Pre: `span` lies inside `base` (checked at open).
+fn verify_full_frame(base: &[u8], span: PayloadSpan) -> Result<&[u8]> {
     let start = span.offset as usize;
     let frame = &base[start..start + 4 + span.len as usize + 4];
 
@@ -69,7 +69,13 @@ fn read_raw_frame(base: &[u8], span: PayloadSpan) -> Result<&[u8]> {
             span.offset
         )));
     }
-    Ok(&frame[4..crc_start])
+    Ok(frame)
+}
+
+/// The JSON bytes of the frame at `span`. Pre: `span` lies inside `base` (checked at open).
+fn read_raw_frame(base: &[u8], span: PayloadSpan) -> Result<&[u8]> {
+    let frame = verify_full_frame(base, span)?;
+    Ok(&frame[4..4 + span.len as usize])
 }
 
 fn write_frame<W: Write>(w: &mut W, json_bytes: &[u8]) -> Result<u32> {
@@ -320,11 +326,14 @@ impl PayloadStore {
                             spans.push(Some(PayloadSpan { offset, len }));
                             offset += 4 + (len as u64) + 4;
                         } else if let Some(span) = base_spans.get(old_slot).copied().flatten() {
-                            // Verify & stream untouched payload frame directly without JSON re-parse
-                            let raw_json = read_raw_frame(base, span)?;
-                            let len = write_frame(&mut w, raw_json)?;
-                            spans.push(Some(PayloadSpan { offset, len }));
-                            offset += 4 + (len as u64) + 4;
+                            // Verify & stream untouched payload frame verbatim without re-hashing
+                            let full_frame = verify_full_frame(base, span)?;
+                            w.write_all(full_frame)?;
+                            spans.push(Some(PayloadSpan {
+                                offset,
+                                len: span.len,
+                            }));
+                            offset += full_frame.len() as u64;
                         } else {
                             let bytes = b"null";
                             let len = write_frame(&mut w, bytes)?;

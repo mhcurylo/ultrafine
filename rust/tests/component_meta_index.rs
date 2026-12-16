@@ -917,3 +917,111 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         "converted"
     );
 }
+
+#[test]
+fn eval_plan_and_uncertain_and_empty_combinations() {
+    let store = VerifiedStore::in_memory(Some(8), Metric::Cosine).unwrap();
+    store
+        .create_payload_index("tenant", FieldIndexType::Keyword)
+        .unwrap();
+    store
+        .create_payload_index("year", FieldIndexType::Integer)
+        .unwrap();
+
+    // Build 12 records: 2 with year==2022 (only one has tenant=="acme" and note="hit"),
+    // 5 with tenant=="acme", so nested `And` plans exercise uncertain+definite,
+    // definite+uncertain, uncertain+uncertain, empty short-circuit, and empty `And`.
+    let recs: Vec<UpsertRecord> = (0..12)
+        .map(|i| UpsertRecord {
+            id: Some(format!("id_{i:02}")),
+            doc_id: None,
+            vector: vec![1.0, (i as f32) * 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            payload: json!({
+                "tenant": if i < 5 { "acme" } else { "beta" },
+                "year": if i == 4 || i == 9 { 2022 } else { 2020 },
+                "note": if i % 2 == 0 { "hit" } else { "miss" },
+            }),
+            sparse: None,
+        })
+        .collect();
+    store.upsert(recs).unwrap();
+
+    let small_unc = FilterExpr::And {
+        filters: vec![
+            FilterExpr::Eq {
+                key: "year".into(),
+                value: json!(2022),
+            },
+            FilterExpr::Contains {
+                key: "note".into(),
+                value: json!("hit"),
+            },
+        ],
+    };
+    let med_def = FilterExpr::Eq {
+        key: "tenant".into(),
+        value: json!("acme"),
+    };
+    let med_unc = FilterExpr::And {
+        filters: vec![
+            med_def.clone(),
+            FilterExpr::Contains {
+                key: "note".into(),
+                value: json!("hit"),
+            },
+        ],
+    };
+
+    // unc non-empty + p.uncertain empty
+    assert_eq!(
+        store
+            .count(Some(&FilterExpr::And {
+                filters: vec![med_def.clone(), small_unc.clone()],
+            }))
+            .unwrap(),
+        1
+    );
+    // unc non-empty + p.uncertain non-empty
+    assert_eq!(
+        store
+            .count(Some(&FilterExpr::And {
+                filters: vec![small_unc.clone(), med_unc.clone()],
+            }))
+            .unwrap(),
+        1
+    );
+    // unc empty + p.uncertain non-empty (indexed Eq sorted before uncovered Contains)
+    assert_eq!(
+        store
+            .count(Some(&FilterExpr::And {
+                filters: vec![
+                    FilterExpr::Contains {
+                        key: "note".into(),
+                        value: json!("hit"),
+                    },
+                    FilterExpr::Eq {
+                        key: "year".into(),
+                        value: json!(2022),
+                    },
+                ],
+            }))
+            .unwrap(),
+        1
+    );
+    // Early empty break after zero-cardinality first clause
+    assert_eq!(
+        store
+            .count(Some(&FilterExpr::And {
+                filters: vec![
+                    FilterExpr::Eq {
+                        key: "tenant".into(),
+                        value: json!("nobody"),
+                    },
+                    med_def,
+                    small_unc,
+                ],
+            }))
+            .unwrap(),
+        0
+    );
+}

@@ -276,7 +276,14 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     mixed = store.search_batch(Q[:4], k=2, filters_json=per_query)
     for q, f, (hits_b, _) in zip(Q[:4], per_query, mixed, strict=True):
         hits_s, _ = store.search(q, k=2, filter_json=f)
-        assert [h["id"] for h in hits_b] == [h["id"] for h in hits_s]
+        assert [(h["id"], h["raw_score"]) for h in hits_b] == [
+            (h["id"], h["raw_score"]) for h in hits_s
+        ]
+    mixed_f64 = store.search_batch(Q[:4].astype(np.float64), k=2, filters_json=per_query)
+    for (hb, _), (hb64, _) in zip(mixed, mixed_f64, strict=True):
+        assert [(h["id"], h["raw_score"]) for h in hb] == [
+            (h["id"], h["raw_score"]) for h in hb64
+        ]
     with pytest.raises(UltrafineValueError):
         store.search_batch(Q[:2], k=2, filters_json=[None])
 
@@ -1083,3 +1090,14 @@ def test_float64_inputs_are_not_narrowed_to_float32() -> None:
         assert store.update(ids[i * 7], vector=v)
     twin.upsert(new, ids=[ids[i * 7] for i in range(20)])
     assert store.state_hash() == twin.state_hash()
+
+    docs_f32 = docs[:120].astype(np.float32)
+    q_f32 = queries[:16].astype(np.float32)
+    s32 = VerifiedStore.in_memory(dim=384, metric="cosine")
+    s64 = VerifiedStore.in_memory(dim=384, metric="cosine")
+    s32.upsert(docs_f32, ids=ids[:120])
+    s64.upsert(docs_f32.astype(np.float64), ids=ids[:120])
+    assert s32.state_hash() == s64.state_hash()
+    assert [key(h) for h, _ in s32.search_batch(q_f32, k=10)] == [
+        key(h) for h, _ in s64.search_batch(q_f32.astype(np.float64), k=10)
+    ]

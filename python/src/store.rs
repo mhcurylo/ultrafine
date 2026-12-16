@@ -311,7 +311,7 @@ impl PyVerifiedStore {
         doc_ids: Option<Vec<Option<String>>>,
         sparse: Option<Vec<Option<PySparse>>>,
     ) -> PyResult<Vec<String>> {
-        let (rows, is_f32) = extract_vectors_2d(vectors)?;
+        let rows = extract_vectors_2d(vectors)?;
         let n = rows.len();
         let sparse_list = self.sparse_rows(sparse, n, false)?;
 
@@ -343,24 +343,25 @@ impl PyVerifiedStore {
             None => vec![None; n],
         };
 
-        py.allow_threads_checked(|| {
-            if is_f32 {
+        py.allow_threads_checked(|| match rows {
+            Vectors2D::F32(rows) => {
                 let records = rows
                     .into_iter()
                     .zip(json_payloads)
                     .zip(id_list)
                     .zip(doc_id_list)
                     .zip(sparse_list)
-                    .map(|((((vec, payload), id), doc_id), sparse)| UpsertRecord {
+                    .map(|((((vector, payload), id), doc_id), sparse)| UpsertRecord {
                         id,
                         doc_id,
-                        vector: vec.into_iter().map(|x| x as f32).collect(),
+                        vector,
                         payload,
                         sparse,
                     })
                     .collect();
                 self.inner.upsert(records)
-            } else {
+            }
+            Vectors2D::F64(rows) => {
                 let records = rows
                     .into_iter()
                     .zip(json_payloads)
@@ -662,7 +663,7 @@ impl PyVerifiedStore {
         max_results: Option<usize>,
         filters_json: Option<Vec<Option<String>>>,
     ) -> PyResult<Vec<(Vec<Py<PyAny>>, PySearchCertificate)>> {
-        let (rows, _) = extract_vectors_2d(queries)?;
+        let rows = extract_vectors_2d(queries)?;
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let per_query = filters_json
             .map(|fs| {
@@ -681,9 +682,13 @@ impl PyVerifiedStore {
             ..Default::default()
         };
         let results = py
-            .allow_threads_checked(|| match &per_query {
-                Some(fs) => self.inner.search_batch_filters_f64(&rows, fs, &opts),
-                None => self.inner.search_batch_f64(&rows, &opts),
+            .allow_threads_checked(|| match (&rows, &per_query) {
+                (Vectors2D::F32(qs), Some(fs)) => self.inner.search_batch_filters(qs, fs, &opts),
+                (Vectors2D::F32(qs), None) => self.inner.search_batch(qs, &opts),
+                (Vectors2D::F64(qs), Some(fs)) => {
+                    self.inner.search_batch_filters_f64(qs, fs, &opts)
+                }
+                (Vectors2D::F64(qs), None) => self.inner.search_batch_f64(qs, &opts),
             })
             .map_err(to_py_err)?;
         let mut out = Vec::with_capacity(results.len());

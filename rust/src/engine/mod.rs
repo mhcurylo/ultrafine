@@ -520,7 +520,6 @@ impl VerifiedIndex {
 
         const CHUNK_DOCS: usize = 4096; // Exact multiple of TILE_DOCS (256 * 16)
         let mut chunk_i16: Vec<i16> = vec![0i16; CHUNK_DOCS * padded_dim];
-        let mut chunk_bytes: Vec<u8> = vec![0u8; CHUNK_DOCS * padded_dim * 2];
 
         let mut offset = 0usize;
         while offset < n_docs {
@@ -569,13 +568,7 @@ impl VerifiedIndex {
                     },
                 );
 
-            let bytes_out = &mut chunk_bytes[..count * padded_dim * 2];
-            for (k, &v) in i16_slice.iter().enumerate() {
-                let le = v.to_le_bytes();
-                bytes_out[2 * k] = le[0];
-                bytes_out[2 * k + 1] = le[1];
-            }
-            writer.write_all(bytes_out)?;
+            ufv::write_le_slice(&mut writer, i16_slice)?;
             offset += count;
         }
         writer.flush()?;
@@ -779,14 +772,9 @@ impl VerifiedIndex {
                 .open(&exact_tmp)?;
             let mut ew = BufWriter::with_capacity(4 * 1024 * 1024, ef);
             let mut scratch = vec![0i16; self.padded_dim];
-            let mut row_bytes = Vec::with_capacity(self.padded_dim * 2);
             for &slot in live_slots {
                 let slice = self.exact_doc_slice(slot, &mut scratch);
-                row_bytes.clear();
-                for &v in slice {
-                    row_bytes.extend_from_slice(&v.to_le_bytes());
-                }
-                ew.write_all(&row_bytes)?;
+                ufv::write_le_slice(&mut ew, slice)?;
             }
             ew.flush()?;
             crate::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;

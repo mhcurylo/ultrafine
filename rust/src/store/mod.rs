@@ -96,8 +96,27 @@ type PaddedQuery = (Vec<i16>, u64);
 
 /// Queries sharing one filter: the filter and their positions in the batch.
 type FilterGroup<'a> = (Option<&'a FilterExpr>, Vec<usize>);
-/// `search_batch` or `search_batch_f64`.
-type BatchFn<T> = fn(&VerifiedStore, &[Vec<T>], &SearchOptions) -> Result<Vec<StoreSearchResult>>;
+
+fn prepare_batch_queries<T>(
+    queries: &[Vec<T>],
+    dim: usize,
+    padded_dim: usize,
+    prepare: fn(&[T], usize) -> Result<PaddedQuery>,
+) -> Result<(Vec<Vec<i16>>, Vec<u64>)> {
+    queries
+        .iter()
+        .map(|q| {
+            if q.len() != dim {
+                return Err(UltrafineError::DimMismatch {
+                    expected: dim,
+                    got: q.len(),
+                });
+            }
+            prepare(q, padded_dim)
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|pairs| pairs.into_iter().unzip())
+}
 
 /// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`.
 pub struct VerifiedStore {
@@ -594,19 +613,51 @@ impl VerifiedStore {
         &self,
         filter: Option<&FilterExpr>,
     ) -> Result<std::sync::RwLockReadGuard<'_, StoreInner>> {
+        self.read_filtered_many(filter.into_iter())
+    }
+
+    fn read_filtered_many<'a>(
+        &self,
+        filters: impl Iterator<Item = &'a FilterExpr> + Clone,
+    ) -> Result<std::sync::RwLockReadGuard<'_, StoreInner>> {
         let guard = self.read_healthy()?;
-        let Some(expr) = filter else {
-            return Ok(guard);
-        };
-        if guard.meta_index.missing_indexes(expr).is_empty() {
+        if filters
+            .clone()
+            .all(|expr| guard.meta_index.missing_indexes(expr).is_empty())
+        {
             return Ok(guard);
         }
         drop(guard);
-        self.inner
-            .write()
-            .expect("store lock poisoned")
-            .build_missing_indexes(expr)?;
+        {
+            let mut inner = self.inner.write().expect("store lock poisoned");
+            for expr in filters {
+                inner.build_missing_indexes(expr)?;
+            }
+        }
         self.read_healthy()
+    }
+
+    fn empty_batch_results<T>(
+        &self,
+        queries: &[Vec<T>],
+        opts: &SearchOptions,
+        validate: fn(&[T]) -> Result<()>,
+    ) -> Result<Vec<StoreSearchResult>> {
+        for q in queries {
+            validate(q)?;
+        }
+        let out: Vec<StoreSearchResult> = queries
+            .iter()
+            .map(|_| {
+                let res = StoreSearchResult {
+                    hits: Vec::new(),
+                    cert: empty_cert(opts.k, 0),
+                };
+                self.telemetry.record(&res.cert);
+                res
+            })
+            .collect();
+        Ok(out)
     }
 
     /// The durability barrier: run `f` under the write lock, then (`GroupCommit`) wait outside
@@ -1675,18 +1726,12 @@ impl VerifiedStore {
         let policy = opts.tie_policy()?;
         let guard = self.read_filtered(opts.filter.as_ref())?;
         let slots = guard.candidate_slots(opts)?;
-        let tombstones = &guard.tombstones;
         let ids = &guard.slot_to_id;
         let (top, stats) = guard.sparse.search_by(
             query,
             opts.k,
             slots.as_deref(),
-            |slot| {
-                !tombstones[slot]
-                    && slots
-                        .as_ref()
-                        .is_none_or(|allowed| allowed.binary_search(&slot).is_ok())
-            },
+            |_| true,
             |slot| ids[slot].as_deref(),
             policy,
         );
@@ -1921,7 +1966,7 @@ impl VerifiedStore {
     /// [`Self::search_batch`] scan. A group holding more than its share of the work (allowed
     /// records x queries, over the budget's threads) runs alone on the whole budget, if it is
     /// big enough to fan out; the other groups run side by side, one thread each. Each result equals [`Self::search`] with `opts` and that query's filter;
-    /// each group reads its own snapshot.
+    /// all groups read one snapshot.
     ///
     /// # Errors
     /// `InvalidParameter` if `filters` and `queries` differ in length or `opts.filter` is set;
@@ -1932,7 +1977,13 @@ impl VerifiedStore {
         filters: &[Option<FilterExpr>],
         opts: &SearchOptions,
     ) -> Result<Vec<StoreSearchResult>> {
-        self.search_batch_grouped(queries, filters, opts, Self::search_batch)
+        self.search_batch_grouped(
+            queries,
+            filters,
+            opts,
+            validate_finite_f32,
+            prepare_unit_f32_padded,
+        )
     }
 
     /// [`Self::search_batch_filters`] for `f64` queries.
@@ -1945,15 +1996,22 @@ impl VerifiedStore {
         filters: &[Option<FilterExpr>],
         opts: &SearchOptions,
     ) -> Result<Vec<StoreSearchResult>> {
-        self.search_batch_grouped(queries, filters, opts, Self::search_batch_f64)
+        self.search_batch_grouped(
+            queries,
+            filters,
+            opts,
+            validate_finite_f64,
+            prepare_unit_f64_padded,
+        )
     }
 
-    fn search_batch_grouped<T: Clone + Sync>(
+    fn search_batch_grouped<T>(
         &self,
         queries: &[Vec<T>],
         filters: &[Option<FilterExpr>],
         opts: &SearchOptions,
-        batch: BatchFn<T>,
+        validate: fn(&[T]) -> Result<()>,
+        prepare: fn(&[T], usize) -> Result<PaddedQuery>,
     ) -> Result<Vec<StoreSearchResult>> {
         if filters.len() != queries.len() {
             return Err(UltrafineError::InvalidParameter(format!(
@@ -1967,85 +2025,136 @@ impl VerifiedStore {
                 "per-query filters replace opts.filter".into(),
             ));
         }
+        opts.tie_policy()?;
+
         let mut groups: Vec<FilterGroup> = Vec::new();
+        let mut none_idx: Option<usize> = None;
+        let mut by_json: HashMap<String, usize> = HashMap::new();
         for (i, f) in filters.iter().enumerate() {
-            match groups.iter_mut().find(|(g, _)| *g == f.as_ref()) {
-                Some((_, ix)) => ix.push(i),
-                None => groups.push((f.as_ref(), vec![i])),
+            match f.as_ref() {
+                None => match none_idx {
+                    Some(g) => groups[g].1.push(i),
+                    None => {
+                        none_idx = Some(groups.len());
+                        groups.push((None, vec![i]));
+                    }
+                },
+                Some(expr) => {
+                    let key = serde_json::to_string(expr)
+                        .expect("FilterExpr serialization is infallible");
+                    if let Some(&g) = by_json.get(&key) {
+                        groups[g].1.push(i);
+                    } else {
+                        by_json.insert(key, groups.len());
+                        groups.push((Some(expr), vec![i]));
+                    }
+                }
             }
         }
-        // (work, group), work = allowed records x queries. A group more than its fair share of
+
+        let guard = self.read_filtered_many(groups.iter().filter_map(|(f, _)| *f))?;
+        let Some(dim) = guard.dim else {
+            return self.empty_batch_results(queries, opts, validate);
+        };
+        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim, prepare)?;
+        let mut query_slots: Vec<Option<Vec<i16>>> = padded.into_iter().map(Some).collect();
+
+        struct PreparedGroup {
+            ix: Vec<usize>,
+            padded: Vec<Vec<i16>>,
+            q_norms: Vec<u64>,
+            opts: SearchOptions,
+            slots: Option<Vec<usize>>,
+        }
+
+        // (m, work, group), work = allowed records x queries. A group more than its fair share of
         // the total (and big enough for the engine to fan out) runs alone on the whole budget;
         // the rest run side by side, one thread each.
         let mut sized = Vec::with_capacity(groups.len());
-        for g in groups {
-            let m = match g.0 {
-                Some(f) => self.count(Some(f))?,
-                None => self.len(),
-            };
-            sized.push((m, m.max(1) * g.1.len(), g));
-        }
-        let workers = self.threads.run(opts.threads, |t| {
-            let pool = rayon::current_num_threads();
-            t.map_or(pool, |n| n.get().min(pool))
-        });
-        let total: usize = sized.iter().map(|s| s.1).sum();
-        let (mut small, mut large) = (Vec::new(), Vec::new());
-        for (m, work, g) in sized {
-            if m >= SCAN_PAR_MIN_DOCS && work * workers > total {
-                large.push(g);
-            } else {
-                small.push((work, g));
-            }
-        }
-        // Longest work first onto the least-loaded worker.
-        small.sort_by_key(|g| std::cmp::Reverse(g.0));
-        let run = |(f, ix): &FilterGroup, threads: Threads| {
-            let qs: Vec<Vec<T>> = ix.iter().map(|&i| queries[i].clone()).collect();
-            let o = SearchOptions {
+        for (f, ix) in groups {
+            let group_opts = SearchOptions {
                 filter: f.cloned(),
-                threads,
                 ..opts.clone()
             };
-            batch(self, &qs, &o).map(|rs| ix.iter().copied().zip(rs).collect::<Vec<_>>())
+            let slots = guard.candidate_slots(&group_opts)?;
+            let m = slots.as_deref().map_or(guard.live_count, <[usize]>::len);
+            let work = m.max(1) * ix.len();
+            let group_padded = ix
+                .iter()
+                .map(|&i| query_slots[i].take().expect("every query is in one group"))
+                .collect();
+            let group_norms = ix.iter().map(|&i| q_norms[i]).collect();
+            sized.push((
+                m,
+                work,
+                PreparedGroup {
+                    ix,
+                    padded: group_padded,
+                    q_norms: group_norms,
+                    opts: group_opts,
+                    slots,
+                },
+            ));
+        }
+
+        let run = |g: &PreparedGroup, threads: Threads| {
+            guard
+                .search_batch_padded_in(&g.padded, &g.q_norms, &g.opts, threads, g.slots.as_deref())
+                .map(|rs| g.ix.iter().copied().zip(rs).collect::<Vec<_>>())
         };
-        // Small groups side by side on `n` threads, one thread per group.
-        let side = |n: usize| -> Result<Vec<Vec<(usize, StoreSearchResult)>>> {
-            let n = n.min(small.len()).max(1);
-            let mut buckets: Vec<(usize, Vec<&FilterGroup>)> =
+
+        let total: usize = sized.iter().map(|s| s.1).sum();
+        let (wide_done, small_done) = self.threads.run(opts.threads, |t| {
+            let pool = rayon::current_num_threads();
+            let workers = t.map_or(pool, |n| n.get().min(pool));
+            let (mut small, mut large) = (Vec::new(), Vec::new());
+            for (m, work, g) in &sized {
+                if *m >= SCAN_PAR_MIN_DOCS && *work * workers > total {
+                    large.push(g);
+                } else {
+                    small.push((*work, g));
+                }
+            }
+            // Longest work first onto the least-loaded worker.
+            small.sort_by_key(|g| std::cmp::Reverse(g.0));
+
+            let wide_done = large.iter().map(|g| run(g, t)).collect::<Result<Vec<_>>>();
+            let n = workers.min(small.len()).max(1);
+            let mut buckets: Vec<(usize, Vec<&PreparedGroup>)> =
                 (0..n).map(|_| (0, Vec::new())).collect();
             for (w, g) in &small {
                 let b = buckets.iter_mut().min_by_key(|b| b.0).unwrap();
-                b.0 += w;
-                b.1.push(g);
+                b.0 += *w;
+                b.1.push(*g);
             }
-            let per_bucket = |b: &(usize, Vec<&FilterGroup>)| -> Result<Vec<_>> {
+            let per_bucket = |b: &(usize, Vec<&PreparedGroup>)| -> Result<Vec<_>> {
                 let parts =
                     b.1.iter()
                         .map(|g| run(g, INLINE))
                         .collect::<Result<Vec<_>>>()?;
                 Ok(parts.into_iter().flatten().collect())
             };
-            if n == 1 {
+            let small_done: Result<Vec<Vec<(usize, StoreSearchResult)>>> = if n == 1 {
                 buckets.iter().map(per_bucket).collect()
             } else {
                 use rayon::prelude::*;
                 buckets.par_iter().map(per_bucket).collect()
-            }
-        };
-        let wide = |threads: Threads| -> Result<Vec<Vec<(usize, StoreSearchResult)>>> {
-            large.iter().map(|g| run(g, threads)).collect()
-        };
-        // Wide groups first on the whole budget, then the small ones side by side. Running both
-        // at once on a split budget lost up to 2x on arXiv 1M (memory bandwidth contention).
-        let (wide_done, small_done) = self.threads.run(opts.threads, |t| (wide(t), side(workers)));
+            };
+            (wide_done, small_done)
+        });
+
         let mut out: Vec<Option<StoreSearchResult>> = queries.iter().map(|_| None).collect();
         for (i, r) in wide_done?.into_iter().chain(small_done?).flatten() {
             out[i] = Some(r);
         }
         Ok(out
             .into_iter()
-            .map(|r| r.expect("every query is in one group"))
+            .map(|r| {
+                let res = r.expect("every query is in one group");
+                self.telemetry.record(&res.cert);
+                res
+            })
             .collect())
     }
 
@@ -2059,37 +2168,10 @@ impl VerifiedStore {
         opts.tie_policy()?;
         let guard = self.read_filtered(opts.filter.as_ref())?;
         let Some(dim) = guard.dim else {
-            for q in queries {
-                validate(q)?;
-            }
-            let out: Vec<StoreSearchResult> = queries
-                .iter()
-                .map(|_| {
-                    let res = StoreSearchResult {
-                        hits: Vec::new(),
-                        cert: empty_cert(opts.k, 0),
-                    };
-                    self.telemetry.record(&res.cert);
-                    res
-                })
-                .collect();
-            return Ok(out);
+            return self.empty_batch_results(queries, opts, validate);
         };
         let padded_dim = guard.index.as_ref().unwrap().padded_dim();
-        let (padded, q_norms): (Vec<Vec<i16>>, Vec<u64>) = queries
-            .iter()
-            .map(|q| {
-                if q.len() != dim {
-                    return Err(UltrafineError::DimMismatch {
-                        expected: dim,
-                        got: q.len(),
-                    });
-                }
-                prepare(q, padded_dim)
-            })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .unzip();
+        let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim, prepare)?;
         let results = self.threads.run(opts.threads, |t| {
             guard.search_batch_padded(&padded, &q_norms, opts, t)
         })?;

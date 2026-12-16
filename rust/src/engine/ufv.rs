@@ -44,8 +44,6 @@ struct Ufv3Layout {
     n_tiles: usize,
     tile_codes_bytes: usize,
     tile_meta_elems: usize,
-    tile_meta_bytes: usize,
-    r_bytes: usize,
     expected_ufv_len: u64,
     expected_exact_bytes: usize,
 }
@@ -69,11 +67,83 @@ fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout>
         n_tiles,
         tile_codes_bytes,
         tile_meta_elems,
-        tile_meta_bytes,
-        r_bytes,
         expected_ufv_len,
         expected_exact_bytes,
     })
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+pub(super) trait LeInt: sealed::Sealed + Copy {
+    #[cfg(not(target_endian = "little"))]
+    fn write_le<W: Write>(self, w: &mut W) -> std::io::Result<()>;
+    #[cfg(not(target_endian = "little"))]
+    fn read_le<R: Read>(r: &mut R) -> std::io::Result<Self>;
+}
+
+macro_rules! impl_le_int {
+    ($($t:ty),+ $(,)?) => {
+        $(
+            impl sealed::Sealed for $t {}
+            impl LeInt for $t {
+                #[cfg(not(target_endian = "little"))]
+                fn write_le<W: Write>(self, w: &mut W) -> std::io::Result<()> {
+                    w.write_all(&self.to_le_bytes())
+                }
+                #[cfg(not(target_endian = "little"))]
+                fn read_le<R: Read>(r: &mut R) -> std::io::Result<Self> {
+                    let mut b = [0u8; std::mem::size_of::<$t>()];
+                    r.read_exact(&mut b)?;
+                    Ok(Self::from_le_bytes(b))
+                }
+            }
+        )+
+    };
+}
+
+impl_le_int!(i16, u16, u32, u64);
+
+pub(super) fn write_le_slice<T: LeInt, W: Write>(w: &mut W, slice: &[T]) -> std::io::Result<()> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: `T` is a fixed-width integer (`i16`/`u16`/`u32`/`u64`) with no padding bytes;
+        // alignment 1 for `&[u8]` is always satisfied.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice))
+        };
+        w.write_all(bytes)
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for &v in slice {
+            v.write_le(w)?;
+        }
+        Ok(())
+    }
+}
+
+fn read_le_slice<T: LeInt, R: Read>(r: &mut R, slice: &mut [T]) -> std::io::Result<()> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: `T` is a fixed-width integer (`i16`/`u16`/`u32`/`u64`) with no padding bytes,
+        // populated directly from disk in little-endian order.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(
+                slice.as_mut_ptr().cast::<u8>(),
+                std::mem::size_of_val(slice),
+            )
+        };
+        r.read_exact(bytes)
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for slot in slice {
+            *slot = T::read_le(r)?;
+        }
+        Ok(())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -112,42 +182,11 @@ pub(super) fn write_ufv3_file(
             std::slice::from_raw_parts(tile_codes.as_ptr().cast::<u8>(), tile_codes.len())
         };
         w.write_all(raw_codes)?;
-        let mut buf = Vec::with_capacity(65536);
-        for chunk in tile_zps.chunks(16384) {
-            buf.clear();
-            for &v in chunk {
-                buf.extend_from_slice(&v.to_le_bytes());
-            }
-            w.write_all(&buf)?;
-        }
-        for chunk in tile_steps.chunks(16384) {
-            buf.clear();
-            for &v in chunk {
-                buf.extend_from_slice(&v.to_le_bytes());
-            }
-            w.write_all(&buf)?;
-        }
-        for chunk in r_l2.chunks(16384) {
-            buf.clear();
-            for &v in chunk {
-                buf.extend_from_slice(&v.to_le_bytes());
-            }
-            w.write_all(&buf)?;
-        }
-        for chunk in d_hat_l2.chunks(16384) {
-            buf.clear();
-            for &v in chunk {
-                buf.extend_from_slice(&v.to_le_bytes());
-            }
-            w.write_all(&buf)?;
-        }
-        for chunk in u_sq.chunks(8192) {
-            buf.clear();
-            for &v in chunk {
-                buf.extend_from_slice(&v.to_le_bytes());
-            }
-            w.write_all(&buf)?;
-        }
+        write_le_slice(&mut w, tile_zps)?;
+        write_le_slice(&mut w, tile_steps)?;
+        write_le_slice(&mut w, r_l2)?;
+        write_le_slice(&mut w, d_hat_l2)?;
+        write_le_slice(&mut w, u_sq)?;
         w.flush()?;
         crate::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
@@ -194,7 +233,6 @@ impl VerifiedIndex {
                     .truncate(true)
                     .open(&exact_tmp)?;
                 let mut ew = BufWriter::with_capacity(4 * 1024 * 1024, ef);
-                let mut buf = Vec::with_capacity(65536);
                 match &self.exact {
                     ExactStore::Mmap { mmap, .. } => {
                         ew.write_all(&mmap[..])?;
@@ -205,22 +243,10 @@ impl VerifiedIndex {
                         ..
                     } => {
                         ew.write_all(&base_mmap[..])?;
-                        for chunk in delta_i16.chunks(32768) {
-                            buf.clear();
-                            for &v in chunk {
-                                buf.extend_from_slice(&v.to_le_bytes());
-                            }
-                            ew.write_all(&buf)?;
-                        }
+                        write_le_slice(&mut ew, delta_i16)?;
                     }
                     ExactStore::Memory(vec) => {
-                        for chunk in vec.chunks(32768) {
-                            buf.clear();
-                            for &v in chunk {
-                                buf.extend_from_slice(&v.to_le_bytes());
-                            }
-                            ew.write_all(&buf)?;
-                        }
+                        write_le_slice(&mut ew, vec)?;
                     }
                 }
                 ew.flush()?;
@@ -309,54 +335,25 @@ impl VerifiedIndex {
             };
             reader.read_exact(raw_codes)?;
 
-            let mut raw_zps = vec![0u8; layout.tile_meta_bytes];
-            reader.read_exact(&mut raw_zps)?;
-            let tile_zps: Vec<i16> = raw_zps
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| i16::from_le_bytes(*c))
-                .collect();
+            let mut tile_zps = huge_vec(layout.tile_meta_elems, 0i16);
+            read_le_slice(&mut reader, &mut tile_zps)?;
 
-            let mut raw_steps = vec![0u8; layout.tile_meta_bytes];
-            reader.read_exact(&mut raw_steps)?;
-            let mut tile_steps = Vec::with_capacity(layout.tile_meta_elems);
-            for c in raw_steps.as_chunks::<2>().0 {
-                let s = u16::from_le_bytes(*c);
-                if s == 0 {
-                    return Err(UltrafineError::CorruptIndex(
-                        "invalid zero step in index.ufv".to_string(),
-                    ));
-                }
-                tile_steps.push(s);
+            let mut tile_steps = huge_vec(layout.tile_meta_elems, 0u16);
+            read_le_slice(&mut reader, &mut tile_steps)?;
+            if tile_steps.contains(&0) {
+                return Err(UltrafineError::CorruptIndex(
+                    "invalid zero step in index.ufv".to_string(),
+                ));
             }
 
-            let mut raw_r = vec![0u8; layout.r_bytes];
-            reader.read_exact(&mut raw_r)?;
-            let r_l2: Vec<u32> = raw_r
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| u32::from_le_bytes(*c))
-                .collect();
+            let mut r_l2 = vec![0u32; layout.n_docs];
+            read_le_slice(&mut reader, &mut r_l2)?;
 
-            let mut raw_dh = vec![0u8; layout.r_bytes];
-            reader.read_exact(&mut raw_dh)?;
-            let d_hat_l2: Vec<u32> = raw_dh
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| u32::from_le_bytes(*c))
-                .collect();
+            let mut d_hat_l2 = vec![0u32; layout.n_docs];
+            read_le_slice(&mut reader, &mut d_hat_l2)?;
 
-            let mut raw_u = vec![0u8; layout.r_bytes * 2];
-            reader.read_exact(&mut raw_u)?;
-            let u_sq: Vec<u64> = raw_u
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|c| u64::from_le_bytes(*c))
-                .collect();
+            let mut u_sq = vec![0u64; layout.n_docs];
+            read_le_slice(&mut reader, &mut u_sq)?;
 
             let exact = open_exact_file(
                 exact_path,

@@ -377,14 +377,25 @@ impl StoreInner {
         opts: &SearchOptions,
         threads: Threads,
     ) -> Result<Vec<StoreSearchResult>> {
+        let slots = self.candidate_slots(opts)?;
+        self.search_batch_padded_in(queries, q_norms, opts, threads, slots.as_deref())
+    }
+
+    /// [`Self::search_batch_padded`] over pre-resolved candidate `slots`.
+    pub(super) fn search_batch_padded_in(
+        &self,
+        queries: &[Vec<i16>],
+        q_norms: &[u64],
+        opts: &SearchOptions,
+        threads: Threads,
+        slots: Option<&[usize]>,
+    ) -> Result<Vec<StoreSearchResult>> {
         debug_assert_eq!(queries.len(), q_norms.len());
         let index = self
             .index
             .as_ref()
             .expect("index initialized when dim is set");
         let fetch_policy = Self::fetch_policy(opts, opts.tie_policy()?);
-        let slots = self.candidate_slots(opts)?;
-        let slots = slots.as_deref();
         let total_candidates = slots.map_or(index.len(), <[usize]>::len);
         let tie = ById::new(&self.slot_to_id, fetch_policy);
         let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> =

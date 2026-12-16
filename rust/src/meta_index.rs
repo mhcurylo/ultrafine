@@ -84,15 +84,33 @@ impl EvalPlan {
     }
 
     fn and(plans: impl IntoIterator<Item = Self>, live: &RoaringBitmap) -> Self {
-        let mut def = live.clone();
-        let mut unc = RoaringBitmap::new();
-        for p in plans {
-            let next_def = &def & &p.definite;
-            let next_poss = (&def | &unc) & (&p.definite | &p.uncertain);
-            def = next_def;
-            unc = next_poss - &def;
+        let mut items: Vec<Self> = plans.into_iter().collect();
+        if items.is_empty() {
+            return Self::all_live(live);
+        }
+        items.sort_unstable_by_key(|p| p.definite.len() + p.uncertain.len());
+        let mut iter = items.into_iter();
+        let first = iter.next().expect("non-empty");
+        let (mut def, mut unc) = (first.definite, first.uncertain);
+        for p in iter {
             if def.is_empty() && unc.is_empty() {
                 break;
+            }
+            if unc.is_empty() && p.uncertain.is_empty() {
+                def &= &p.definite;
+            } else {
+                let next_def = &def & &p.definite;
+                if !unc.is_empty() {
+                    def |= &unc;
+                }
+                if p.uncertain.is_empty() {
+                    def &= &p.definite;
+                } else {
+                    def &= &p.definite | &p.uncertain;
+                }
+                def -= &next_def;
+                unc = def;
+                def = next_def;
             }
         }
         Self {

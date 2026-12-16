@@ -156,40 +156,50 @@ pub(super) fn extract_vector_f32_or_f64(obj: &Bound<'_, PyAny>) -> PyResult<Vec<
     obj.extract::<Vec<f64>>()
 }
 
-pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<Vec<f64>>, bool)> {
-    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f32>>() {
-        let shape = arr.shape();
-        let n = shape[0];
-        let d = shape[1];
-        let s = arr
-            .as_slice()
-            .map_err(|_| value_err("vectors must be C-contiguous float32"))?;
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            out.push(
-                s[i * d..(i + 1) * d]
-                    .iter()
-                    .map(|&x| widen_f32(x))
-                    .collect(),
-            );
+pub(super) enum Vectors2D {
+    F32(Vec<Vec<f32>>),
+    F64(Vec<Vec<f64>>),
+}
+
+impl Vectors2D {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::F32(v) => v.len(),
+            Self::F64(v) => v.len(),
         }
-        return Ok((out, true));
+    }
+}
+
+fn extract_rows_contiguous<T: Copy + numpy::Element>(
+    arr: &PyReadonlyArray2<'_, T>,
+    err_msg: &str,
+) -> PyResult<Vec<Vec<T>>> {
+    let shape = arr.shape();
+    let n = shape[0];
+    let d = shape[1];
+    let s = arr.as_slice().map_err(|_| value_err(err_msg))?;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        out.push(s[i * d..(i + 1) * d].to_vec());
+    }
+    Ok(out)
+}
+
+pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<Vectors2D> {
+    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f32>>() {
+        return Ok(Vectors2D::F32(extract_rows_contiguous(
+            &arr,
+            "vectors must be C-contiguous float32",
+        )?));
     }
     if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f64>>() {
-        let shape = arr.shape();
-        let n = shape[0];
-        let d = shape[1];
-        let s = arr
-            .as_slice()
-            .map_err(|_| value_err("vectors must be C-contiguous float64"))?;
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            out.push(s[i * d..(i + 1) * d].to_vec());
-        }
-        return Ok((out, false));
+        return Ok(Vectors2D::F64(extract_rows_contiguous(
+            &arr,
+            "vectors must be C-contiguous float64",
+        )?));
     }
     let rows = obj.extract::<Vec<Vec<f64>>>()?;
-    Ok((rows, false))
+    Ok(Vectors2D::F64(rows))
 }
 
 pub(super) fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<Py<PyAny>> {
