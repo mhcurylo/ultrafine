@@ -151,13 +151,13 @@ fn typecheck(root: &Path, venv: &Path) {
 }
 
 fn check_wheel_typing_files(root: &Path, py: &Path, wheels_dir: &Path) {
-    let script = "import glob, sys, zipfile\n\
-whl = glob.glob(sys.argv[1] + '/ultrafine_vec-*.whl')[0]\n\
-names = set(zipfile.ZipFile(whl).namelist())\n\
-missing = {'ultrafine_vec/py.typed', 'ultrafine_vec/_native.pyi'} - names\n\
-has_license = any(n.endswith('/licenses/LICENSE') for n in names)\n\
-if missing or not has_license:\n\
-    sys.exit(f'wheel check failed: missing={sorted(missing)}, has_license={has_license}')";
+    let script = r#"import glob, sys, zipfile
+whl = glob.glob(sys.argv[1] + '/ultrafine_vec-*.whl')[0]
+names = set(zipfile.ZipFile(whl).namelist())
+missing = {'ultrafine_vec/py.typed', 'ultrafine_vec/_native.pyi'} - names
+has_license = any(n.endswith('/licenses/LICENSE') for n in names)
+if missing or not has_license:
+    sys.exit(f'wheel check failed: missing={sorted(missing)}, has_license={has_license}')"#;
     let wheels_str = wheels_dir.to_string_lossy().into_owned();
     run_cmd(root, py, &["-c", script, &wheels_str], &[]);
 }
