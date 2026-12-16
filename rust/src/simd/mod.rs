@@ -1155,31 +1155,6 @@ pub fn score_doc_in_tile_i16_with_tier(
     }
 }
 
-/// Pre-packed per-query SIMD state shared across worker partitions of a single query.
-pub(crate) struct QueryPack {
-    #[cfg(target_arch = "x86_64")]
-    avx512: Option<avx512::Avx512QueryPack>,
-}
-
-impl QueryPack {
-    /// Pre-pack `q_quads` for `tier` once before parallel or windowed tile scans.
-    #[inline]
-    #[must_use]
-    pub(crate) fn new(tier: SimdTier, n_blocks: usize, q_quads: &[i32]) -> Self {
-        #[cfg(target_arch = "x86_64")]
-        {
-            Self {
-                avx512: avx512::try_new_query_pack(tier, n_blocks, q_quads),
-            }
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            let _ = (tier, n_blocks, q_quads);
-            Self {}
-        }
-    }
-}
-
 /// Score a contiguous range of full-corpus tiles `[start_tile .. start_tile + n_tiles)` into `out`
 /// (`valid_docs <= n_tiles * TILE_DOCS`) with a pre-detected `SimdTier`.
 #[allow(clippy::too_many_arguments)]
@@ -1203,36 +1178,6 @@ pub fn score_tiles_tracked_with_tier(
     q_res_l2: u64,
     out: &mut [(i64, u64)],
 ) {
-    score_tiles_tracked_with_pack(
-        tier, None, start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
-        r_l2, d_hat_l2, q_i8, q_quads, q_scales, qhat_sums, bias_128, q_l2, q_res_l2, out,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn score_tiles_tracked_with_pack(
-    tier: SimdTier,
-    pack: Option<&QueryPack>,
-    start_tile: usize,
-    n_tiles: usize,
-    valid_docs: usize,
-    n_blocks: usize,
-    tile_codes: &[i8],
-    tile_zps: &[i16],
-    tile_steps: &[u16],
-    r_l2: &[u32],
-    d_hat_l2: &[u32],
-    q_i8: &[i8],
-    q_quads: &[i32],
-    q_scales: &[i32],
-    qhat_sums: &[i32],
-    bias_128: &[i32],
-    q_l2: u64,
-    q_res_l2: u64,
-    out: &mut [(i64, u64)],
-) {
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = pack;
     assert_eq!(out.len(), valid_docs);
     assert!(valid_docs <= n_tiles * TILE_DOCS);
     // The NEON kernel reads `r_l2` / `d_hat_l2` unchecked per doc: bound them here (O(1)).
@@ -1254,7 +1199,6 @@ pub(crate) fn score_tiles_tracked_with_pack(
     #[cfg(target_arch = "x86_64")]
     if avx512::try_score_tiles_tracked_avx512vnni(
         tier,
-        pack.and_then(|p| p.avx512.as_ref()),
         start_tile,
         n_tiles,
         valid_docs,
@@ -1378,53 +1322,6 @@ pub fn score_filtered_tracked_with_tier(
     q_res_l2: u64,
     out: &mut [(i64, u64)],
 ) {
-    score_filtered_tracked_with_pack(
-        tier,
-        None,
-        allowed_ids,
-        base,
-        count,
-        n_blocks,
-        tile_codes,
-        tile_zps,
-        tile_steps,
-        r_l2,
-        d_hat_l2,
-        q_i8,
-        q_quads,
-        q_scales,
-        qhat_sums,
-        bias_128,
-        q_l2,
-        q_res_l2,
-        out,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn score_filtered_tracked_with_pack(
-    tier: SimdTier,
-    pack: Option<&QueryPack>,
-    allowed_ids: &[usize],
-    base: usize,
-    count: usize,
-    n_blocks: usize,
-    tile_codes: &[i8],
-    tile_zps: &[i16],
-    tile_steps: &[u16],
-    r_l2: &[u32],
-    d_hat_l2: &[u32],
-    q_i8: &[i8],
-    q_quads: &[i32],
-    q_scales: &[i32],
-    qhat_sums: &[i32],
-    bias_128: &[i32],
-    q_l2: u64,
-    q_res_l2: u64,
-    out: &mut [(i64, u64)],
-) {
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = pack;
     assert!(out.len() >= count);
     assert!(base + count <= allowed_ids.len());
     assert_eq!(q_i8.len(), n_blocks * 32);
@@ -1443,7 +1340,6 @@ pub(crate) fn score_filtered_tracked_with_pack(
     #[cfg(target_arch = "x86_64")]
     if avx512::try_score_filtered_tracked_avx512vnni(
         tier,
-        pack.and_then(|p| p.avx512.as_ref()),
         ids,
         n_blocks,
         tile_code_stride,

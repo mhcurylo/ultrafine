@@ -17,9 +17,9 @@ pub use crate::quant::{
     validate_finite_f32, validate_finite_f64,
 };
 use crate::simd::{
-    QUADS_PER_BLOCK, QueryPack, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16,
-    dot_i16_le_bytes, pack_doc_into_scratch_tile, prefetch_doc_in_tile, score_doc_in_tile_i16,
-    score_filtered_tracked_with_pack, score_tiles_tracked_with_pack, tile_code_offset,
+    QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16, dot_i16_le_bytes,
+    pack_doc_into_scratch_tile, prefetch_doc_in_tile, score_doc_in_tile_i16,
+    score_filtered_tracked_with_tier, score_tiles_tracked_with_tier, tile_code_offset,
 };
 use crate::threads::{INLINE, Threads, fan_out};
 
@@ -1233,7 +1233,6 @@ impl VerifiedIndex {
     pub(crate) fn score_candidates_into(
         &self,
         tier: SimdTier,
-        pack: Option<&QueryPack>,
         prepared: &PreparedQuery,
         allowed_ids: Option<&[usize]>,
         base: usize,
@@ -1245,9 +1244,8 @@ impl VerifiedIndex {
                 debug_assert!(base.is_multiple_of(TILE_DOCS));
                 let start_tile = base / TILE_DOCS;
                 let n_tiles = count.div_ceil(TILE_DOCS);
-                score_tiles_tracked_with_pack(
+                score_tiles_tracked_with_tier(
                     tier,
-                    pack,
                     start_tile,
                     n_tiles,
                     count,
@@ -1268,9 +1266,8 @@ impl VerifiedIndex {
                 );
             }
             Some(ids) => {
-                score_filtered_tracked_with_pack(
+                score_filtered_tracked_with_tier(
                     tier,
-                    pack,
                     ids,
                     base,
                     count,
@@ -1297,10 +1294,15 @@ impl VerifiedIndex {
     pub fn tracked_scores_i16(&self, q_i16: &[i16]) -> Result<Vec<(i64, u64)>> {
         let q_padded = self.pad_i16_query(q_i16)?;
         let prepared = self.prepare_query(&q_padded);
-        let tier = SimdTier::detect();
-        let pack = QueryPack::new(tier, self.n_blocks, &prepared.q_quads);
         let mut out = vec![(0i64, 0u64); self.n_docs];
-        self.score_candidates_into(tier, Some(&pack), &prepared, None, 0, self.n_docs, &mut out);
+        self.score_candidates_into(
+            SimdTier::detect(),
+            &prepared,
+            None,
+            0,
+            self.n_docs,
+            &mut out,
+        );
         Ok(out)
     }
 
@@ -1313,12 +1315,9 @@ impl VerifiedIndex {
         let q_padded = self.pad_i16_query(q_i16)?;
         self.validate_allowed_ids(allowed_ids)?;
         let prepared = self.prepare_query(&q_padded);
-        let tier = SimdTier::detect();
-        let pack = QueryPack::new(tier, self.n_blocks, &prepared.q_quads);
         let mut out = vec![(0i64, 0u64); allowed_ids.len()];
         self.score_candidates_into(
-            tier,
-            Some(&pack),
+            SimdTier::detect(),
             &prepared,
             Some(allowed_ids),
             0,
@@ -1578,7 +1577,6 @@ impl VerifiedIndex {
     ) -> StreamingPartition {
         let allowed_ids = mask.allowed_ids();
         let scan_len = mask.scan_len(self.n_docs);
-        let pack = QueryPack::new(tier, self.n_blocks, &prepared.q_quads);
         let push_slice =
             |acc: &mut StreamingTopK,
              pos: usize,
@@ -1613,7 +1611,6 @@ impl VerifiedIndex {
                             let count = (chunk_end - pos).min(STREAM_BATCH_DOCS);
                             self.score_candidates_into(
                                 tier,
-                                Some(&pack),
                                 prepared,
                                 allowed_ids,
                                 pos,
@@ -1642,7 +1639,6 @@ impl VerifiedIndex {
                 let count = (scan_len - pos).min(STREAM_BATCH_DOCS);
                 self.score_candidates_into(
                     tier,
-                    Some(&pack),
                     prepared,
                     allowed_ids,
                     pos,
@@ -2195,7 +2191,7 @@ impl VerifiedIndex {
                         n_sparse = n_sparse.min(max_sparse);
                         let buf = &mut bufs[0][..n_sparse];
                         for ((pq, acc), map) in prepared.iter().zip(accs.iter_mut()).zip(maps) {
-                            self.score_candidates_into(tier, None, pq, Some(ids), p, n_sparse, buf);
+                            self.score_candidates_into(tier, pq, Some(ids), p, n_sparse, buf);
                             for (j, &(v, e)) in buf.iter().enumerate() {
                                 let (v, e) = if M::IDENTITY {
                                     (v, e)

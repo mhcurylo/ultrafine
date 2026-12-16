@@ -258,7 +258,7 @@ fn batch_kernel_is_bit_identical_to_single_query_kernel() {
             }
         }
     }
-    // Past the 64-block inline pack limit (heap fallback on AVX-512 hosts).
+    // Above MAX_BLOCKS_INLINE (64) to exercise 65-block batch parity across tiers.
     let t65 = tiles(&mut rng, 1, 65);
     let qs65: Vec<Q> = (0..2).map(|_| query(&mut rng, 65)).collect();
     let views65: Vec<BatchQuery<'_>> = qs65.iter().map(view).collect();
