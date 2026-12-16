@@ -27,17 +27,27 @@ fn key(strs: &Strs, slot: u32) -> &str {
 /// The id index, built on first use. A store that only searches never builds it; once built,
 /// every mutation keeps it current (each reaches it before changing a slot, so a build inside a
 /// mutation always sees a consistent store), and renumbering slots resets it.
-#[derive(Default)]
-pub(super) struct LazyIds(OnceLock<IdIndex>);
+pub(super) struct LazyIds {
+    index: OnceLock<IdIndex>,
+    /// Cached `IdIndex::doc_ids_unique()` valid while `index` is unbuilt.
+    cached_unique_doc_ids: Option<bool>,
+}
 
 impl LazyIds {
+    pub(super) fn with_unique_hint(cached_unique_doc_ids: Option<bool>) -> Self {
+        Self {
+            index: OnceLock::new(),
+            cached_unique_doc_ids,
+        }
+    }
+
     pub(super) fn get(
         &self,
         slot_to_id: &Strs,
         slot_to_doc_id: &Strs,
         tombstones: &[bool],
     ) -> &IdIndex {
-        self.0
+        self.index
             .get_or_init(|| IdIndex::build(slot_to_id, slot_to_doc_id, tombstones))
     }
 
@@ -48,17 +58,44 @@ impl LazyIds {
         tombstones: &[bool],
     ) -> &mut IdIndex {
         self.get(slot_to_id, slot_to_doc_id, tombstones);
-        self.0.get_mut().expect("id index built")
+        self.index.get_mut().expect("id index built")
+    }
+
+    /// True when every live slot has a distinct dedup key (`doc_id.unwrap_or(id)`),
+    /// conservatively false if both `Some` and `None` `doc_id`s are live.
+    pub(super) fn doc_ids_unique(
+        &self,
+        slot_to_id: &Strs,
+        slot_to_doc_id: &Strs,
+        tombstones: &[bool],
+    ) -> bool {
+        if let Some(ix) = self.index.get() {
+            return ix.doc_ids_unique();
+        }
+        if let Some(unique) = self.cached_unique_doc_ids {
+            return unique;
+        }
+        self.get(slot_to_id, slot_to_doc_id, tombstones)
+            .doc_ids_unique()
+    }
+
+    /// Cached uniqueness if already known without triggering a lazy `IdIndex::build`.
+    pub(super) fn doc_ids_unique_if_known(&self) -> Option<bool> {
+        self.index
+            .get()
+            .map(IdIndex::doc_ids_unique)
+            .or(self.cached_unique_doc_ids)
     }
 
     /// Drop the index (slots were renumbered or cleared); the next use rebuilds it.
-    pub(super) fn reset(&mut self) {
-        self.0 = OnceLock::new();
+    pub(super) fn reset(&mut self, cached_unique_doc_ids: Option<bool>) {
+        self.index = OnceLock::new();
+        self.cached_unique_doc_ids = cached_unique_doc_ids;
     }
 
     #[cfg(test)]
     pub(super) fn is_built(&self) -> bool {
-        self.0.get().is_some()
+        self.index.get().is_some()
     }
 }
 
@@ -68,6 +105,10 @@ pub(super) struct IdIndex {
     ids: HashTable<u32>,
     /// Live slots of each doc id, in insertion order; keyed by the first slot's doc id.
     docs: HashTable<Vec<u32>>,
+    /// Number of distinct `doc_id`s currently owning more than one live slot.
+    multi_slot_docs: usize,
+    /// Number of live slots with `slot_to_doc_id[slot].is_some()`.
+    some_doc_id_count: usize,
 }
 
 impl IdIndex {
@@ -78,6 +119,8 @@ impl IdIndex {
             hasher: RandomState::new(),
             ids: HashTable::with_capacity(live),
             docs: HashTable::new(),
+            multi_slot_docs: 0,
+            some_doc_id_count: 0,
         };
         for (slot, &dead) in tombstones.iter().enumerate() {
             if !dead {
@@ -85,6 +128,13 @@ impl IdIndex {
             }
         }
         ix
+    }
+
+    /// True when every live slot has a distinct dedup key (`doc_id.unwrap_or(id)`),
+    /// conservatively false when both `Some` and `None` `doc_id`s are live.
+    pub(super) fn doc_ids_unique(&self) -> bool {
+        self.multi_slot_docs == 0
+            && (self.some_doc_id_count == 0 || self.some_doc_id_count == self.ids.len())
     }
 
     fn hash(&self, s: &str) -> u64 {
@@ -113,22 +163,30 @@ impl IdIndex {
             |&o| key(slot_to_id, o) == id,
             |&o| self.hasher.hash_one(key(slot_to_id, o)),
         ) {
-            Entry::Occupied(e) => debug_assert_eq!(*e.get(), s, "id indexed at another slot"),
+            Entry::Occupied(e) => {
+                // A lazy build inside the caller's insert may already hold `s`.
+                debug_assert_eq!(*e.get(), s, "id indexed at another slot");
+                return;
+            }
             Entry::Vacant(e) => {
                 e.insert(s);
             }
         }
         if let Some(doc_id) = slot_to_doc_id[slot].as_deref() {
+            self.some_doc_id_count += 1;
             let h = self.hash(doc_id);
             match self.docs.entry(
                 h,
                 |v| key(slot_to_doc_id, v[0]) == doc_id,
                 |v| self.hasher.hash_one(key(slot_to_doc_id, v[0])),
             ) {
-                // A lazy build inside the caller's insert may already hold `s` (it is the
-                // newest slot, so it would be last).
-                Entry::Occupied(mut e) if e.get().last() != Some(&s) => e.get_mut().push(s),
-                Entry::Occupied(_) => {}
+                Entry::Occupied(mut e) => {
+                    let v = e.get_mut();
+                    if v.len() == 1 {
+                        self.multi_slot_docs += 1;
+                    }
+                    v.push(s);
+                }
                 Entry::Vacant(e) => {
                     e.insert(vec![s]);
                 }
@@ -144,6 +202,7 @@ impl IdIndex {
             e.remove();
         }
         if let Some(doc_id) = slot_to_doc_id[slot].as_deref() {
+            self.some_doc_id_count -= 1;
             let h = self.hash(doc_id);
             let e = self
                 .docs
@@ -155,7 +214,11 @@ impl IdIndex {
                 // A doc's key is read through its first slot, which must stay valid: the
                 // remaining slots carry the same doc id, so dropping any one keeps the key.
                 let mut e = e;
-                e.get_mut().retain(|&o| o != s);
+                let v = e.get_mut();
+                v.retain(|&o| o != s);
+                if v.len() == 1 {
+                    self.multi_slot_docs -= 1;
+                }
             }
         }
     }
@@ -212,23 +275,25 @@ mod tests {
             ix.insert(slot, &self.ids, &self.docs);
         }
 
-        /// What a scan of the arrays says: id → slot, doc → slots in order.
-        fn truth(&self) -> (HashMap<&str, usize>, HashMap<&str, Vec<u32>>) {
+        /// What a scan of the arrays says: id → slot, doc → slots in order, some-doc count.
+        fn truth(&self) -> (HashMap<&str, usize>, HashMap<&str, Vec<u32>>, usize) {
             let mut ids = HashMap::new();
             let mut docs: HashMap<&str, Vec<u32>> = HashMap::new();
+            let mut some_doc_count = 0usize;
             for slot in (0..self.ids.len()).filter(|&s| !self.dead[s]) {
                 ids.insert(self.ids[slot].as_deref().unwrap(), slot);
                 if let Some(d) = self.docs[slot].as_deref() {
                     docs.entry(d).or_default().push(slot as u32);
+                    some_doc_count += 1;
                 }
             }
-            (ids, docs)
+            (ids, docs, some_doc_count)
         }
 
         fn check(&mut self) {
             self.index();
             let ix = self.index.as_ref().unwrap();
-            let (ids, docs) = self.truth();
+            let (ids, docs, some_doc_count) = self.truth();
             for (id, &slot) in &ids {
                 assert_eq!(ix.slot(id, &self.ids), Some(slot), "id {id}");
             }
@@ -241,6 +306,9 @@ mod tests {
             }
             assert_eq!(ix.ids.len(), ids.len());
             assert_eq!(ix.docs.len(), docs.len());
+            let want_unique = docs.values().all(|v| v.len() == 1)
+                && (some_doc_count == 0 || some_doc_count == ids.len());
+            assert_eq!(ix.doc_ids_unique(), want_unique);
             for k in 0..8 {
                 let (id, d) = (format!("i{k}"), format!("d{k}"));
                 assert_eq!(ix.slot(&id, &self.ids), ids.get(id.as_str()).copied());
@@ -286,11 +354,14 @@ mod tests {
                 m.check();
                 // A fresh build agrees with the incrementally maintained index.
                 let fresh = IdIndex::build(&m.ids, &m.docs, &m.dead);
-                let (ids, docs) = m.truth();
+                let (ids, docs, some_doc_count) = m.truth();
                 for (d, slots) in &docs {
                     prop_assert_eq!(fresh.doc_slots(d, &m.docs), Some(slots.as_slice()));
                 }
                 prop_assert_eq!(fresh.ids.len(), ids.len());
+                let want_unique = docs.values().all(|v| v.len() == 1)
+                    && (some_doc_count == 0 || some_doc_count == ids.len());
+                prop_assert_eq!(fresh.doc_ids_unique(), want_unique);
             }
         }
     }
@@ -303,6 +374,7 @@ mod tests {
         ix.insert(0, &ids, &docs);
         assert_eq!(ix.slot("a", &ids), Some(0));
         assert_eq!(ix.doc_slots("d", &docs), Some(&[0u32][..]));
+        assert!(ix.doc_ids_unique());
     }
 
     mod store {
@@ -376,6 +448,92 @@ mod tests {
             assert!(!built(&s));
             assert_eq!(s.delete_by_doc_id("d1").unwrap(), 10);
             assert!(s.get("r1").is_none() && s.get("r2").is_some());
+        }
+
+        #[test]
+        fn persisted_unique_doc_id_fast_path_skips_id_index_build_until_legacy_manifest() {
+            let dir = tempfile::tempdir().unwrap();
+            let s = VerifiedStore::open_or_create(
+                "u",
+                dir.path(),
+                Some(3),
+                Metric::Cosine,
+                true,
+                false,
+            )
+            .unwrap();
+            let recs: Vec<UpsertRecord> = (0..20)
+                .map(|i| UpsertRecord {
+                    id: Some(format!("r{i}")),
+                    doc_id: Some(format!("doc{i}")),
+                    vector: vec![1.0, i as f32, 0.5],
+                    payload: json!({}),
+                    sparse: None,
+                })
+                .collect();
+            s.upsert(recs).unwrap();
+            s.checkpoint().unwrap();
+            s.close().unwrap();
+            drop(s);
+
+            let s = VerifiedStore::load(dir.path(), true, true).unwrap();
+            assert!(!built(&s));
+            let res = s
+                .search(
+                    &[1.0, 2.0, 0.5],
+                    &SearchOptions {
+                        k: 3,
+                        dedup_by_doc_id: true,
+                        ..SearchOptions::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(res.cert.k, 3, "fast-path active without overfetch");
+            assert!(!built(&s), "manifest unique_doc_ids avoids IdIndex build");
+
+            // After compact, reopened or in-session search still skips IdIndex build.
+            s.delete(&["r0".to_string()]).unwrap();
+            s.compact().unwrap();
+            assert!(!built(&s));
+            let res2 = s
+                .search(
+                    &[1.0, 2.0, 0.5],
+                    &SearchOptions {
+                        k: 3,
+                        dedup_by_doc_id: true,
+                        ..SearchOptions::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(res2.cert.k, 3);
+            assert!(!built(&s), "compaction preserved unique_doc_ids hint");
+            s.close().unwrap();
+            drop(s);
+
+            // Legacy manifest without `unique_doc_ids` triggers one lazy build on dedup search.
+            let manifest_path = dir.path().join("manifest.json");
+            let mut m: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+            m.as_object_mut().unwrap().remove("unique_doc_ids");
+            std::fs::write(&manifest_path, serde_json::to_vec(&m).unwrap()).unwrap();
+
+            let s = VerifiedStore::load(dir.path(), true, true).unwrap();
+            assert!(!built(&s));
+            let res3 = s
+                .search(
+                    &[1.0, 2.0, 0.5],
+                    &SearchOptions {
+                        k: 3,
+                        dedup_by_doc_id: true,
+                        ..SearchOptions::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(res3.cert.k, 3);
+            assert!(
+                built(&s),
+                "legacy all-Some manifest lazily builds IdIndex to prove uniqueness"
+            );
         }
     }
 }

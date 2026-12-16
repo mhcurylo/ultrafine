@@ -341,7 +341,7 @@ impl VerifiedStore {
             index: None,
             slot_to_id: Vec::new(),
             slot_to_doc_id: Vec::new(),
-            ids: LazyIds::default(),
+            ids: LazyIds::with_unique_hint(Some(true)),
             payloads: PayloadStore::new_memory(),
             meta_index: MetadataIndex::new(),
             doc_norms_q20: Vec::new(),
@@ -538,7 +538,15 @@ impl VerifiedStore {
         let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
         let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
         let (state, index, payloads, sparse) = load_state_and_index(&gen_dir, use_mmap)?;
-        let (meta_index, live_count, expiry) = build_loaded_slot_maps(&state, &payloads)?;
+        let (meta_index, live_count, some_doc_id_count, expiry) =
+            build_loaded_slot_maps(&state, &payloads)?;
+        let unique_hint = if some_doc_id_count == 0 {
+            Some(true)
+        } else if some_doc_id_count < live_count {
+            Some(false)
+        } else {
+            manifest.unique_doc_ids
+        };
 
         let wal_path = dir_path.join(&manifest.wal_file);
         let mut replay =
@@ -580,7 +588,7 @@ impl VerifiedStore {
             index,
             slot_to_id: state.slot_to_id,
             slot_to_doc_id: state.slot_to_doc_id,
-            ids: LazyIds::default(),
+            ids: LazyIds::with_unique_hint(unique_hint),
             payloads,
             meta_index,
             doc_norms_q20: state.doc_norms_q20,

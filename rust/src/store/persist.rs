@@ -113,12 +113,12 @@ pub(super) fn load_state_and_index(
     Ok((state, index, payloads, sparse))
 }
 
-/// Payload metadata index, live count and expiries of a loaded generation. The id index is
-/// not built here: it is built on first use (`StoreInner::ids`).
+/// Payload metadata index, live count, `Some(doc_id)` count and expiries of a loaded generation.
+/// The id index is not built here: it is built on first use (`StoreInner::ids`).
 pub(super) fn build_loaded_slot_maps(
     state: &PersistedStoreState,
     payloads: &PayloadStore,
-) -> Result<(MetadataIndex, usize, ExpiryIndex)> {
+) -> Result<(MetadataIndex, usize, usize, ExpiryIndex)> {
     let n_slots = state.slot_to_id.len();
     let mut meta_index = MetadataIndex::new();
     for (field, kind) in &state.indexed_fields {
@@ -136,6 +136,7 @@ pub(super) fn build_loaded_slot_maps(
     }
     let expiry = ExpiryIndex::from_entries(&state.expiries);
     let mut live_count = 0usize;
+    let mut some_doc_id_count = 0usize;
     for (slot, _) in state
         .tombstones
         .iter()
@@ -143,13 +144,16 @@ pub(super) fn build_loaded_slot_maps(
         .filter(|&(_, &dead)| !dead)
     {
         live_count += 1;
+        if state.slot_to_doc_id[slot].is_some() {
+            some_doc_id_count += 1;
+        }
         if has_indexed {
             payloads.with_value(slot, |payload| meta_index.insert_slot(slot, payload))?;
         } else {
             meta_index.mark_live_only(slot);
         }
     }
-    Ok((meta_index, live_count, expiry))
+    Ok((meta_index, live_count, some_doc_id_count, expiry))
 }
 
 pub(super) fn cleanup_previous_gen(dir: &Path, old_gen: u64) {

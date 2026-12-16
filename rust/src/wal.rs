@@ -177,6 +177,9 @@ pub struct Manifest {
     /// The collection's sparse weight scale, if one was set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sparse_scale: Option<u32>,
+    /// Cached uniqueness of live dedup keys (`doc_id.unwrap_or(id)`) at this checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique_doc_ids: Option<bool>,
 }
 
 /// Exclusive OS writer lock held on `<persist_dir>/.lock` for the lifetime of `VerifiedStore`.

@@ -1638,3 +1638,292 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
     assert_eq!(cmp_mem.len(), live.len());
     assert_eq!(cmp_dir.len(), live.len());
 }
+
+/// D-091: When every live record has a unique dedup key (`doc_id.unwrap_or(id)`),
+/// `dedup_by_doc_id: true` skips `4*k` overfetch (`cert.k == opts.k`) and matches
+/// `dedup_by_doc_id: false` bit-for-bit; duplicates, mixed `Some`/`None` collisions,
+/// and legacy manifests remain exact across updates, deletes, WAL replay, and compaction.
+#[test]
+fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
+    use std::num::NonZeroUsize;
+    use ultrafine_vec::ThreadBudget;
+
+    let dim = 24;
+    let q = make_vec(dim, 999, 1.0);
+    let q2 = make_vec(dim, 1000, 1.0);
+
+    // 1. All-None and all-unique-Some across Cosine, Dot, L2 and TiePolicy variants.
+    for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+        for all_some in [false, true] {
+            let store = VerifiedStore::in_memory(Some(dim), metric)
+                .unwrap()
+                .with_threads(ThreadBudget::new(NonZeroUsize::new(2)).unwrap());
+            let mut recs: Vec<UpsertRecord> = (0..32)
+                .map(|i| {
+                    // Create ties by repeating vectors on i = 0,1,2.
+                    let seed = if i < 3 { 7 } else { 100 + i as u64 };
+                    UpsertRecord {
+                        id: Some(format!("rec_{i:02}")),
+                        doc_id: all_some.then(|| format!("doc_{i:02}")),
+                        vector: make_vec(dim, seed, 1.0 + ((i % 4) as f32) * 0.1),
+                        payload: json!({"g": i % 2}),
+                        sparse: None,
+                    }
+                })
+                .collect();
+            recs[1].vector = recs[0].vector.clone();
+            recs[2].vector = recs[0].vector.clone();
+            store.upsert(recs).unwrap();
+
+            for (with_ties, max_results) in [(false, None), (true, None), (true, Some(5))] {
+                let off = SearchOptions {
+                    k: 3,
+                    with_ties,
+                    max_results,
+                    dedup_by_doc_id: false,
+                    ..Default::default()
+                };
+                let on = SearchOptions {
+                    dedup_by_doc_id: true,
+                    ..off.clone()
+                };
+                let r_off = store.search(&q, &off).unwrap();
+                let r_on = store.search(&q, &on).unwrap();
+                assert_eq!(
+                    r_on.cert.k, 3,
+                    "{metric:?} all_some={all_some} with_ties={with_ties} max={max_results:?}"
+                );
+                assert_eq!(r_on.cert.ties_beyond_k, r_off.cert.ties_beyond_k);
+                let ids_off: Vec<_> = r_off
+                    .hits
+                    .iter()
+                    .map(|h| (&h.id, h.score.to_bits(), h.raw_score.to_bits()))
+                    .collect();
+                let ids_on: Vec<_> = r_on
+                    .hits
+                    .iter()
+                    .map(|h| (&h.id, h.score.to_bits(), h.raw_score.to_bits()))
+                    .collect();
+                assert_eq!(ids_on, ids_off);
+
+                // Batch & batch_filters parity.
+                let b_off = store.search_batch(&[q.clone(), q2.clone()], &off).unwrap();
+                let b_on = store.search_batch(&[q.clone(), q2.clone()], &on).unwrap();
+                assert_eq!(b_on.len(), 2);
+                for (a, b) in b_on.iter().zip(b_off.iter()) {
+                    assert_eq!(a.cert.k, 3);
+                    assert_eq!(a.cert.ties_beyond_k, b.cert.ties_beyond_k);
+                    let ha: Vec<_> = a.hits.iter().map(|h| (&h.id, h.score.to_bits())).collect();
+                    let hb: Vec<_> = b.hits.iter().map(|h| (&h.id, h.score.to_bits())).collect();
+                    assert_eq!(ha, hb);
+                }
+            }
+
+            let filter = FilterExpr::Eq {
+                key: "g".into(),
+                value: json!(1),
+            };
+            let bf_off = store
+                .search_batch_filters(
+                    &[q.clone(), q2.clone()],
+                    &[Some(filter.clone()), None],
+                    &SearchOptions {
+                        k: 4,
+                        dedup_by_doc_id: false,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let bf_on = store
+                .search_batch_filters(
+                    &[q.clone(), q2.clone()],
+                    &[Some(filter), None],
+                    &SearchOptions {
+                        k: 4,
+                        dedup_by_doc_id: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            for (a, b) in bf_on.iter().zip(bf_off.iter()) {
+                assert_eq!(a.cert.k, 4);
+                let ha: Vec<_> = a.hits.iter().map(|h| (&h.id, h.score.to_bits())).collect();
+                let hb: Vec<_> = b.hits.iter().map(|h| (&h.id, h.score.to_bits())).collect();
+                assert_eq!(ha, hb);
+            }
+
+            // score_threshold + dedup_by_doc_id still enforces threshold and ties accurately.
+            let thresh = store.search(&q, &SearchOptions::default()).unwrap().hits[2].score;
+            let t_off = store
+                .search(
+                    &q,
+                    &SearchOptions {
+                        k: 5,
+                        score_threshold: Some(thresh),
+                        dedup_by_doc_id: false,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let t_on = store
+                .search(
+                    &q,
+                    &SearchOptions {
+                        k: 5,
+                        score_threshold: Some(thresh),
+                        dedup_by_doc_id: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                t_on.hits
+                    .iter()
+                    .map(|h| (&h.id, h.score.to_bits()))
+                    .collect::<Vec<_>>(),
+                t_off
+                    .hits
+                    .iter()
+                    .map(|h| (&h.id, h.score.to_bits()))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(t_on.cert.ties_beyond_k, t_off.cert.ties_beyond_k);
+        }
+    }
+
+    // 2. Dynamic transitions: unique -> duplicate -> deleted duplicate -> mixed Some/None -> clear.
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("transitions");
+    let store =
+        VerifiedStore::open_or_create("trans", &dir, Some(4), Metric::Cosine, true, false).unwrap();
+    let recs: Vec<UpsertRecord> = (0..12)
+        .map(|i| UpsertRecord {
+            id: Some(format!("id_{i}")),
+            doc_id: Some(format!("doc_{i}")),
+            vector: if i == 0 {
+                vec![1.0, 0.0, 0.0, 0.0]
+            } else {
+                vec![0.1, (i as f32) * 0.1, 1.0, 0.0]
+            },
+            payload: json!({}),
+            sparse: None,
+        })
+        .collect();
+    store.upsert(recs).unwrap();
+
+    let dd_opts = SearchOptions {
+        k: 2,
+        dedup_by_doc_id: true,
+        ..Default::default()
+    };
+    let q4 = [1.0f32, 0.0, 0.0, 0.0];
+    let unique_res = store.search(&q4, &dd_opts).unwrap();
+    assert_eq!(unique_res.cert.k, 2, "fast-path before duplicates");
+
+    // Insert a second chunk for doc_0.
+    store
+        .upsert(vec![UpsertRecord {
+            id: Some("id_0_chunk2".into()),
+            doc_id: Some("doc_0".into()),
+            vector: vec![0.99, 0.1, 0.0, 0.0],
+            payload: json!({}),
+            sparse: None,
+        }])
+        .unwrap();
+    let dup_res = store.search(&q4, &dd_opts).unwrap();
+    assert_eq!(
+        dup_res.cert.k, 8,
+        "duplicate disables fast-path (4 * k = 8)"
+    );
+    assert_eq!(dup_res.hits.len(), 2);
+    assert_eq!(dup_res.hits[0].doc_id.as_deref(), Some("doc_0"));
+    assert_ne!(dup_res.hits[1].doc_id.as_deref(), Some("doc_0"));
+
+    // Overwrite-delete removes the extra chunk -> fast-path restores.
+    store.delete(&["id_0_chunk2".to_string()]).unwrap();
+    let restored = store.search(&q4, &dd_opts).unwrap();
+    assert_eq!(
+        restored.cert.k, 2,
+        "fast-path restores after removing duplicate"
+    );
+
+    // Mixed Some/None collision: (id: "doc_0", doc_id: None) collides with doc_id: Some("doc_0").
+    store
+        .upsert(vec![UpsertRecord {
+            id: Some("doc_0".into()),
+            doc_id: None,
+            vector: vec![0.99, 0.1, 0.0, 0.0],
+            payload: json!({}),
+            sparse: None,
+        }])
+        .unwrap();
+    let mixed_res = store.search(&q4, &dd_opts).unwrap();
+    assert_eq!(mixed_res.cert.k, 8, "mixed Some/None disables fast-path");
+    assert_eq!(mixed_res.hits.len(), 2);
+    let keys: Vec<_> = mixed_res
+        .hits
+        .iter()
+        .map(|h| h.doc_id.as_deref().unwrap_or(&h.id))
+        .collect();
+    assert_eq!(keys[0], "doc_0");
+    assert_ne!(keys[1], "doc_0", "colliding None/Some doc_0 deduplicated");
+
+    // Compacting keeps mixed state accurate; deleting the None record restores fast-path.
+    store.compact().unwrap();
+    assert_eq!(store.search(&q4, &dd_opts).unwrap().cert.k, 8);
+    store.delete(&["doc_0".to_string()]).unwrap();
+    assert_eq!(store.search(&q4, &dd_opts).unwrap().cert.k, 2);
+
+    // 3. Persisted legacy manifest (no unique_doc_ids) on a multi-chunk store still deduplicates.
+    store
+        .upsert(vec![UpsertRecord {
+            id: Some("id_0_chunk3".into()),
+            doc_id: Some("doc_0".into()),
+            vector: vec![0.98, 0.1, 0.0, 0.0],
+            payload: json!({}),
+            sparse: None,
+        }])
+        .unwrap();
+    store.checkpoint().unwrap();
+    store.close().unwrap();
+    drop(store);
+
+    let manifest_path = dir.join("manifest.json");
+    let mut m: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    m.as_object_mut().unwrap().remove("unique_doc_ids");
+    std::fs::write(&manifest_path, serde_json::to_vec(&m).unwrap()).unwrap();
+
+    let ro = VerifiedStore::open_readonly(&dir, false).unwrap();
+    let ro_res = ro.search(&q4, &dd_opts).unwrap();
+    assert_eq!(
+        ro_res.cert.k, 8,
+        "legacy multi-chunk manifest disables fast-path"
+    );
+    assert_eq!(ro_res.hits[0].doc_id.as_deref(), Some("doc_0"));
+    assert_ne!(ro_res.hits[1].doc_id.as_deref(), Some("doc_0"));
+    drop(ro);
+
+    // WAL replay restores mixed/duplicate state; clear() restores fast-path.
+    let rw = VerifiedStore::load(&dir, false, true).unwrap();
+    assert_eq!(rw.search(&q4, &dd_opts).unwrap().cert.k, 8);
+    rw.clear().unwrap();
+    rw.upsert(vec![
+        UpsertRecord {
+            id: Some("x0".into()),
+            doc_id: Some("dx0".into()),
+            vector: vec![1.0, 0.0, 0.0, 0.0],
+            payload: json!({}),
+            sparse: None,
+        },
+        UpsertRecord {
+            id: Some("x1".into()),
+            doc_id: Some("dx1".into()),
+            vector: vec![0.0, 1.0, 0.0, 0.0],
+            payload: json!({}),
+            sparse: None,
+        },
+    ])
+    .unwrap();
+    assert_eq!(rw.search(&q4, &dd_opts).unwrap().cert.k, 2);
+}

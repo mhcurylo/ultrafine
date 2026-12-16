@@ -355,6 +355,7 @@ impl StoreInner {
             last_seq: self.last_seq,
             metadata: self.metadata.clone(),
             sparse_scale: self.sparse_scale,
+            unique_doc_ids: self.ids.doc_ids_unique_if_known(),
         };
         write_manifest_atomic(dir, &manifest)?;
         Ok((next_gen, spans, new_wal))
@@ -531,7 +532,7 @@ impl StoreInner {
         self.index = None;
         self.slot_to_id.clear();
         self.slot_to_doc_id.clear();
-        self.ids.reset();
+        self.ids.reset(Some(true));
         self.payloads.clear();
         self.meta_index.clear_data();
         self.expiry.clear();
@@ -584,6 +585,7 @@ impl StoreInner {
         let indexed_fields = self.meta_index.schema();
         let new_expiry = self.expiry.remapped(&live_slots);
         let new_sparse = self.sparse.compacted(&live_slots);
+        let unique_doc_ids = self.ids.doc_ids_unique_if_known();
         if let Some(dir) = self
             .persist_dir
             .clone()
@@ -633,6 +635,7 @@ impl StoreInner {
                 last_seq: self.last_seq,
                 metadata: self.metadata.clone(),
                 sparse_scale: self.sparse_scale,
+                unique_doc_ids,
             };
             write_manifest_atomic(&dir, &manifest)?;
 
@@ -643,7 +646,7 @@ impl StoreInner {
             self.slot_to_id = new_slot_to_id;
             self.slot_to_doc_id = new_slot_to_doc_id;
             // Slots are renumbered: rebuild on the next id use.
-            self.ids.reset();
+            self.ids.reset(unique_doc_ids);
             self.set_norms(new_norms);
             self.tombstones = new_tombstones;
             self.expiry = new_expiry;
@@ -665,7 +668,7 @@ impl StoreInner {
             self.slot_to_id = new_slot_to_id;
             self.slot_to_doc_id = new_slot_to_doc_id;
             // Slots are renumbered: rebuild on the next id use.
-            self.ids.reset();
+            self.ids.reset(unique_doc_ids);
             self.set_norms(new_norms);
             self.tombstones = new_tombstones;
             self.expiry = new_expiry;

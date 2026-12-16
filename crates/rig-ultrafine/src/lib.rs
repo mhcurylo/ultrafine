@@ -10,7 +10,8 @@
 //! ([`ultrafine_vec::ThreadBudget`], set with [`VerifiedStore::with_threads`] before wrapping
 //! it) is the one knob: every scan runs on it, except a filtered query that arrives while a
 //! batch holds the pool, which takes one thread beside it. Filtered calls coalesce the same way
-//! among calls with an identical filter, in their own queue.
+//! among calls with an identical filter, in their own queue of up to [`MAX_FILTERED_BATCH_SIZE`]
+//! queries.
 
 #![allow(clippy::result_large_err)]
 
@@ -48,6 +49,10 @@ pub const DEFAULT_MAX_SAMPLES: u64 = u32::MAX as u64;
 /// Queries per coalesced scan, at most. On 4 threads a scan of 8 queries costs 2.1 ms against
 /// 1.1 ms for one (arXiv 100k x 768, Apple M5): nearly free, at an eighth of the traffic.
 pub const MAX_BATCH_SIZE: usize = 8;
+
+/// Queries per coalesced filtered scan, at most. Filtered waves amortize filter bitmap
+/// evaluation and gather/pack overhead across up to 64 concurrent queries sharing one filter.
+pub const MAX_FILTERED_BATCH_SIZE: usize = 64;
 
 /// Run blocking store work off the Tokio workers.
 async fn blocking<R: Send + 'static>(
@@ -256,7 +261,7 @@ impl UltrafineVectorStore {
         }
         Arc::clone(
             map.entry(key)
-                .or_insert_with(|| Arc::new(Coalescer::new(MAX_BATCH_SIZE))),
+                .or_insert_with(|| Arc::new(Coalescer::new(MAX_FILTERED_BATCH_SIZE))),
         )
     }
 

@@ -144,6 +144,13 @@ impl OwnedCandidates {
     }
 }
 
+pub(super) struct FetchPlan {
+    needs_dedup: bool,
+    post_filters: bool,
+    policy: TiePolicy,
+    initial_fetch: usize,
+}
+
 impl StoreInner {
     /// Create and fill the payload index `field` of `kind` over every live slot.
     pub(super) fn build_payload_index(&mut self, field: &str, kind: FieldIndexType) -> Result<()> {
@@ -264,37 +271,45 @@ impl StoreInner {
         )
     }
 
-    /// `dedup_by_doc_id` / `score_threshold`: hits are dropped after the engine fetch.
-    pub(super) fn post_filters(opts: &SearchOptions) -> bool {
-        opts.dedup_by_doc_id || opts.score_threshold.is_some()
-    }
-
-    /// The engine's policy for a fetch. With post-filters it is `IncludeAll`: the fetch then
-    /// holds every candidate whose key is `>=` its last key (key-closed), so dedup / threshold
-    /// leave an exact prefix of the final ranking that contains the whole `k`-th tie class.
-    /// A dedup representative is its doc's best `(key desc, id asc)` record, which a
-    /// key-closed fetch contains whenever the representative's key is in range.
-    pub(super) fn fetch_policy(opts: &SearchOptions, policy: TiePolicy) -> TiePolicy {
-        if Self::post_filters(opts) {
+    /// Resolve post-filtering and the engine fetch policy/size for a query.
+    ///
+    /// When `dedup_by_doc_id` is set and every live slot has a unique dedup key (`doc_id` or `id`
+    /// when all `doc_id`s are `None`), dedup is the identity, so we bypass `4×k` overfetch and
+    /// `IncludeAll` expansion for dedup. `score_threshold` still uses `IncludeAll` so the fetch
+    /// stays key-closed down to its last key and holds the whole `k`-th tie class.
+    pub(super) fn fetch_plan(
+        &self,
+        opts: &SearchOptions,
+        policy: TiePolicy,
+        total_candidates: usize,
+    ) -> FetchPlan {
+        let needs_dedup = opts.dedup_by_doc_id
+            && !self
+                .ids
+                .doc_ids_unique(&self.slot_to_id, &self.slot_to_doc_id, &self.tombstones);
+        let post_filters = needs_dedup || opts.score_threshold.is_some();
+        let policy = if post_filters {
             TiePolicy::IncludeAll
         } else {
             policy
-        }
-    }
-
-    /// First raw fetch size: with `dedup_by_doc_id` / `score_threshold` we may need > k slots.
-    pub(super) fn initial_fetch(opts: &SearchOptions, total_candidates: usize) -> usize {
-        if Self::post_filters(opts) {
+        };
+        let initial_fetch = if post_filters {
             (opts.k.saturating_mul(4))
                 .min(total_candidates)
                 .max(opts.k.min(total_candidates))
         } else {
             opts.k.min(total_candidates)
+        };
+        FetchPlan {
+            needs_dedup,
+            post_filters,
+            policy,
+            initial_fetch,
         }
     }
 
     /// [`Self::search_padded`] over pre-resolved candidate `mask`. `first`, when given, is the
-    /// `run_metric_topk` result for [`Self::initial_fetch`] (computed by a shared batch scan).
+    /// `run_metric_topk` result for `fetch_plan.initial_fetch` (computed by a shared batch scan).
     pub(super) fn search_padded_in(
         &self,
         q_padded: &[i16],
@@ -317,9 +332,8 @@ impl StoreInner {
             });
         }
 
-        let post = Self::post_filters(opts);
-        let fetch_policy = Self::fetch_policy(opts, policy);
-        let mut target_fetch = Self::initial_fetch(opts, total_candidates);
+        let plan = self.fetch_plan(opts, policy, total_candidates);
+        let mut target_fetch = plan.initial_fetch;
 
         loop {
             let (raw_hits, mut cert) = first.take().unwrap_or_else(|| {
@@ -330,7 +344,7 @@ impl StoreInner {
                     mask,
                     target_fetch,
                     threads,
-                    fetch_policy,
+                    plan.policy,
                 )
             });
 
@@ -340,7 +354,7 @@ impl StoreInner {
                     .is_some_and(|h| !h.passes(t, opts.threshold_on_raw))
             });
 
-            let mut ranked = if opts.dedup_by_doc_id {
+            let mut ranked = if plan.needs_dedup {
                 dedup_ranked_by_doc_id(raw_hits)
             } else {
                 raw_hits
@@ -354,7 +368,7 @@ impl StoreInner {
                 // Without post-filters the engine already applied the policy. With them the
                 // fetch is key-closed, so `ranked` is exact down to its last key and holds the
                 // whole `k`-th tie class: cut it here.
-                if post {
+                if plan.post_filters {
                     cert.ties_beyond_k = cut_tie_class(&mut ranked, opts.k, policy);
                 }
                 let mut hits = Vec::with_capacity(ranked.len());
@@ -439,12 +453,12 @@ impl StoreInner {
             .index
             .as_ref()
             .expect("index initialized when dim is set");
-        let fetch_policy = Self::fetch_policy(opts, opts.tie_policy()?);
         let total_candidates = mask.candidate_count(index.len());
-        let tie = ById::new(&self.slot_to_id, fetch_policy);
+        let plan = self.fetch_plan(opts, opts.tie_policy()?, total_candidates);
+        let tie = ById::new(&self.slot_to_id, plan.policy);
         let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> =
             if queries.len() > 1 && total_candidates > 0 && opts.k > 0 {
-                let fetch = Self::initial_fetch(opts, total_candidates);
+                let fetch = plan.initial_fetch;
                 let results = if self.metric == Metric::Cosine {
                     index.search_batch_padded_i16_unchecked(queries, mask, fetch, threads, &tie)
                 } else if self.metric == Metric::L2 {
