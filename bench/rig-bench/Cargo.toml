@@ -1,0 +1,30 @@
+[package]
+name = "ultrafine-rig-bench"
+version = "0.2.5"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "bench_rig_competitors"
+path = "src/main.rs"
+
+[dependencies]
+arrow-array = "58"
+arrow-schema = "58"
+fastrand = "2"
+futures = "0.3"
+lancedb = { version = "0.30.0", default-features = false }
+qdrant-client = { version = "1.20.0", default-features = false, features = ["serde"] }
+rig-core = { version = "0.47.2", default-features = false, features = ["derive"] }
+rig-lancedb = "0.47.2"
+rig-qdrant = "0.47.2"
+rig-ultrafine = "0.2.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "process"] }
+ultrafine-vec = "0.2.5"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

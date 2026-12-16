@@ -150,6 +150,7 @@ def run_suite(
         preds: list[list[int]],
         exact_reads: float,
         guarantee: str,
+        build_threads: int | None = None,
     ) -> None:
         st = latency_stats(lats)
         ev = eval_predictions(preds, gt_fp_ranked, gt_ref_sets, k)
@@ -165,6 +166,7 @@ def run_suite(
             "ram_kind": ram_kind,
             "rss_delta_mb": rss_delta_mb,
             "build_s": build_s,
+            "build_threads": build_threads,
             **st,
             **ev,
             "exact_reads": exact_reads,
@@ -183,7 +185,7 @@ def run_suite(
         assert uf is not None
         uf_ram = uf.quantized_ram_bytes / 1e6
         rss_uf = uf_ram
-        for par, thr_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
+        for par, thr_lbl in ([(False, "1T")] if (n_d < 8192 or MT_THREADS == 1) else [(False, "1T"), (True, MT_LABEL)]):
             for ordered in (True,):
                 _ = uf.search(Q[0], k=k, threads=None if par else 1)
                 lats, preds, rds = [], [], []
@@ -205,6 +207,7 @@ def run_suite(
                     preds,
                     float(np.mean(rds)),
                     "YES (Lean 0-ax)",
+                    build_threads=MT_THREADS,
                 )
         del uf
         uf_mmap_path.unlink(missing_ok=True)
@@ -227,7 +230,7 @@ def run_suite(
         n_blocks = padded_dim // 32
         uf_ram = n_d * (padded_dim + 4 * n_blocks + 4 + 8) / 1e6
         rss_uf = max(0.0, rss_mb() - rss_before)
-        for par, thr_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
+        for par, thr_lbl in ([(False, "1T")] if (n_d < 8192 or MT_THREADS == 1) else [(False, "1T"), (True, MT_LABEL)]):
             for ordered in (True,):
                 _ = st.search(Q[0], k=k, threads=None if par else 1)
                 lats, preds, rds = [], [], []
@@ -249,6 +252,7 @@ def run_suite(
                     preds,
                     float(np.mean(rds)),
                     "YES (Lean 0-ax)",
+                    build_threads=MT_THREADS,
                 )
         st.close()
         del st
@@ -262,15 +266,14 @@ def run_suite(
     # (a) PDX F32 (exhaustive nprobe=0 with ADSampling pruning, plus IVF nprobe=64)
     gc.collect()
     rss_before = rss_mb()
-    t0 = time.perf_counter()
-    pdx_f32 = IndexPDXIVF(
-        num_dimensions=dim,
-        distance_metric=pdx_metric,
-        normalize=pdx_norm,
-        n_threads=CORES,
+    pdx_f32, f32_build = comp.pdx_cached(
+        f"ivf_f32_{metric}_{name}",
+        IndexPDXIVF,
+        {"num_dimensions": dim, "distance_metric": pdx_metric, "normalize": pdx_norm, "n_threads": CORES},
+        D,
+        build_threads=CORES,
     )
-    pdx_f32.build(D)
-    f32_build = time.perf_counter() - t0
+    f32_bt = comp.last_build_threads()
     f32_ram = pdx_f32.in_memory_size_bytes / 1e6
     f32_rss = max(0.0, rss_mb() - rss_before)
     n_clusters = pdx_f32.num_clusters
@@ -286,21 +289,20 @@ def run_suite(
             ids_p, _ = pdx_f32.search(qv, k, nprobe=nprobe)
             lats.append((time.perf_counter() - t0) * 1000.0)
             preds.append([int(x) for x in ids_p.tolist()])
-        record(lbl, "1T", f32_ram, "RAM", f32_rss, f32_build, lats, preds, 0.0, guar)
+        record(lbl, "1T", f32_ram, "RAM", f32_rss, f32_build, lats, preds, 0.0, guar, build_threads=f32_bt)
     del pdx_f32
     gc.collect()
 
     # (b) PDX SQ8 (U8 quantization + NEON UDOT/SDOT; exhaustive nprobe=0 & IVF nprobe=64)
     rss_before = rss_mb()
-    t0 = time.perf_counter()
-    pdx_u8 = IndexPDXIVFSQ8(
-        num_dimensions=dim,
-        distance_metric=pdx_metric,
-        normalize=pdx_norm,
-        n_threads=CORES,
+    pdx_u8, u8_build = comp.pdx_cached(
+        f"ivf_sq8_{metric}_{name}",
+        IndexPDXIVFSQ8,
+        {"num_dimensions": dim, "distance_metric": pdx_metric, "normalize": pdx_norm, "n_threads": CORES},
+        D,
+        build_threads=CORES,
     )
-    pdx_u8.build(D)
-    u8_build = time.perf_counter() - t0
+    u8_bt = comp.last_build_threads()
     u8_ram = pdx_u8.in_memory_size_bytes / 1e6
     u8_rss = max(0.0, rss_mb() - rss_before)
     n_clusters_u8 = pdx_u8.num_clusters
@@ -316,21 +318,20 @@ def run_suite(
             ids_p, _ = pdx_u8.search(qv, k, nprobe=nprobe)
             lats.append((time.perf_counter() - t0) * 1000.0)
             preds.append([int(x) for x in ids_p.tolist()])
-        record(lbl, "1T", u8_ram, "RAM", u8_rss, u8_build, lats, preds, 0.0, guar)
+        record(lbl, "1T", u8_ram, "RAM", u8_rss, u8_build, lats, preds, 0.0, guar, build_threads=u8_bt)
     del pdx_u8
     gc.collect()
 
     # (c) PDX Two-Level Tree SQ8 (PDX's fastest ANN configuration)
     rss_before = rss_mb()
-    t0 = time.perf_counter()
-    pdx_tree_u8 = IndexPDXIVFTreeSQ8(
-        num_dimensions=dim,
-        distance_metric=pdx_metric,
-        normalize=pdx_norm,
-        n_threads=CORES,
+    pdx_tree_u8, tree_build = comp.pdx_cached(
+        f"ivftree_sq8_{metric}_{name}",
+        IndexPDXIVFTreeSQ8,
+        {"num_dimensions": dim, "distance_metric": pdx_metric, "normalize": pdx_norm, "n_threads": CORES},
+        D,
+        build_threads=CORES,
     )
-    pdx_tree_u8.build(D)
-    tree_build = time.perf_counter() - t0
+    tree_bt = comp.last_build_threads()
     tree_ram = pdx_tree_u8.in_memory_size_bytes / 1e6
     tree_rss = max(0.0, rss_mb() - rss_before)
     n_clusters_tree = pdx_tree_u8.num_clusters
@@ -355,6 +356,7 @@ def run_suite(
             preds,
             0.0,
             "No (IVF2-SQ8)",
+            build_threads=tree_bt,
         )
     del pdx_tree_u8
     gc.collect()
@@ -362,16 +364,14 @@ def run_suite(
     # (d) PDX SAQ 4-bit (smallest footprint / 4-bit comparison)
     if metric == "cosine":
         rss_before = rss_mb()
-        t0 = time.perf_counter()
-        pdx_saq4 = IndexPDXIVFSAQ(
-            num_dimensions=dim,
-            bits=4,
-            distance_metric=pdx_metric,
-            normalize=True,
-            n_threads=CORES,
+        pdx_saq4, saq_build = comp.pdx_cached(
+            f"ivf_saq4_{metric}_{name}",
+            IndexPDXIVFSAQ,
+            {"num_dimensions": dim, "bits": 4, "distance_metric": pdx_metric, "normalize": True, "n_threads": CORES},
+            D,
+            build_threads=CORES,
         )
-        pdx_saq4.build(D)
-        saq_build = time.perf_counter() - t0
+        saq_bt = comp.last_build_threads()
         saq_ram = pdx_saq4.in_memory_size_bytes / 1e6
         saq_rss = max(0.0, rss_mb() - rss_before)
         n_clusters_saq = pdx_saq4.num_clusters
@@ -387,7 +387,7 @@ def run_suite(
                 ids_p, _ = pdx_saq4.search(qv, k, nprobe=nprobe)
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([int(x) for x in ids_p.tolist()])
-            record(lbl, "1T", saq_ram, "RAM", saq_rss, saq_build, lats, preds, 0.0, "No (SAQ4)")
+            record(lbl, "1T", saq_ram, "RAM", saq_rss, saq_build, lats, preds, 0.0, "No (SAQ4)", build_threads=saq_bt)
         del pdx_saq4
         gc.collect()
 

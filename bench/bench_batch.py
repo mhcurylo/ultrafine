@@ -101,7 +101,7 @@ def main_store(a) -> None:
             filt = None if mod == 1 else json.dumps({"op": "eq", "key": "g", "value": 0})
             print(f"{name} store: n={len(D)} d={D.shape[1]} queries={a.queries} filter=1/{mod}"
                 f"{' (g indexed)' if a.index_payload else ''}", flush=True)
-            for parallel, label in ((False, "1T"), (True, f"{CORES}T")):
+            for parallel, label in (((False, "1T"),) if CORES == 1 else ((False, "1T"), (True, f"{CORES}T"))):
                 store_run(store, Q[:20], a.k, parallel, 0, filt)  # warm
                 t_s, res_s = store_run(store, Q, a.k, parallel, 0, filt)
                 # `count(filter)` resolves the same candidate set without scoring: filter time.
@@ -152,7 +152,7 @@ def main() -> None:
                 allowed = np.flatnonzero(keep).astype(np.int64)
                 tag = f" filter={frac:g} (m={len(allowed)})"
             print(f"{name}: n={len(idx)} d={idx.dim} queries={n}{tag}", flush=True)
-            for parallel, label in ((False, "1T"), (True, f"{CORES}T")):
+            for parallel, label in (((False, "1T"),) if CORES == 1 else ((False, "1T"), (True, f"{CORES}T"))):
                 single(idx, Q[: min(n, 20)], a.k, parallel, allowed)  # warm cache and pool
                 t_s, ids_s = single(idx, Q, a.k, parallel, allowed)
                 line = f"  {label:>3} single {n / t_s:7.1f} QPS |"

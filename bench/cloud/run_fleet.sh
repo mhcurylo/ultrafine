@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Sequential cloud benchmark fleet: one VM at a time in ZONE via bench/cloud/drive.sh.
+# Each VM builds/fetches, runs Stage 4 against published artifacts, copies results back, deletes
+# the VM and verifies no orphan disks remain, and archives the run via bench/runs.py archive.
+#   usage: bench/cloud/run_fleet.sh
+#   env: UF_VERSION (default 0.2.5), MACHINES (default "arm amd intel"), ZONE (default europe-west4-a),
+#        MAX_HOURS (default 14), DISK_IOPS (default 6000), DISK_THROUGHPUT (default 500),
+#        TAG (default v<UF_VERSION without dots>)
+set -u
+cd "$(dirname "$0")/../.."
+
+UF_VERSION=${UF_VERSION:-0.2.5}
+MACHINES=${MACHINES:-"arm amd intel"}
+ZONE=${ZONE:-europe-west4-a}
+MAX_HOURS=${MAX_HOURS:-14}
+DISK_IOPS=${DISK_IOPS:-6000}
+DISK_THROUGHPUT=${DISK_THROUGHPUT:-500}
+TAG=${TAG:-v${UF_VERSION//./}}
+
+export ZONE MAX_HOURS DISK_IOPS DISK_THROUGHPUT
+CMD="UF_PYPI_VERSION=$UF_VERSION UF_CRATES_VERSION=$UF_VERSION bench/cloud/run_stage4.sh"
+FAILED=()
+
+for m in $MACHINES; do
+    EXTRA=()
+    case "$m" in
+        arm)
+            NAME=ultrafine-arm-8
+            TYPE=c4a-standard-8
+            IMAGE=ubuntu-2404-lts-arm64
+            LABEL=${TAG}-arm-8
+            ARCH=arm64-c4a
+            ;;
+        amd)
+            NAME=ultrafine-amd-4
+            TYPE=c4d-standard-8
+            IMAGE=ubuntu-2404-lts-amd64
+            LABEL=${TAG}-amd-4
+            ARCH=x86-c4d
+            EXTRA=(--threads-per-core=1)
+            ;;
+        intel)
+            NAME=ultrafine-intel-4
+            TYPE=c4-standard-8
+            IMAGE=ubuntu-2404-lts-amd64
+            LABEL=${TAG}-intel-4
+            ARCH=x86-c4
+            EXTRA=(--threads-per-core=1)
+            ;;
+        *)
+            echo "!! unknown machine key '$m' (expected arm, amd, or intel)"
+            FAILED+=("$m")
+            continue
+            ;;
+    esac
+
+    mkdir -p "bench/cache/cloud/$LABEL"
+    echo "== $(date) fleet: starting $m ($TYPE / $ARCH -> $LABEL)"
+    bench/cloud/drive.sh "$NAME" "$TYPE" "$IMAGE" "$LABEL" stage4 "$CMD" "${EXTRA[@]}" \
+        2>&1 | tee "bench/cache/cloud/$LABEL/driver.log"
+    rc=${PIPESTATUS[0]}
+
+    if (( rc == 0 )) && [[ -f "bench/cache/cloud/$LABEL/stage4/machine.txt" ]]; then
+        dst=$(python3 bench/runs.py archive "bench/cache/cloud/$LABEL/stage4" "$ARCH")
+        cp "bench/cache/cloud/$LABEL/driver.log" "$dst/driver.log"
+        echo "== $(date) fleet: archived $m -> $dst"
+    else
+        echo "!! $(date) fleet: FAILED $m (rc=$rc)"
+        FAILED+=("$m")
+        if [[ -f "bench/cache/cloud/$LABEL/stage4/machine.txt" ]]; then
+            dst=$(python3 bench/runs.py archive "bench/cache/cloud/$LABEL/stage4" "$ARCH") || true
+            [[ -n ${dst:-} && -d ${dst:-} ]] && cp "bench/cache/cloud/$LABEL/driver.log" "$dst/driver.log" || true
+            echo "== $(date) fleet: archived partial $m -> ${dst:-none}"
+        fi
+    fi
+done
+
+if (( ${#FAILED[@]} > 0 )); then
+    echo "== $(date) fleet finished with failures: ${FAILED[*]}"
+    exit 1
+fi
+echo "== $(date) fleet finished cleanly for: $MACHINES"

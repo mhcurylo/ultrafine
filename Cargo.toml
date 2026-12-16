@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["rust", "python", "crates/rig-ultrafine", "xtask"]
-exclude = ["terrarium"]
+exclude = ["terrarium", "bench/rig-bench"]
 
 [workspace.package]
 version = "0.2.5"

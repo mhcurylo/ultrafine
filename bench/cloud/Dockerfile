@@ -2,8 +2,8 @@
 #
 #   docker build -f bench/cloud/Dockerfile --build-arg GIT_REV=$(git rev-parse --short HEAD) \
 #       -t ultrafine-bench .                                                            # this checkout
-#   docker build -f bench/cloud/Dockerfile --build-arg SOURCE=pypi --build-arg VERSION=0.2.0 \
-#       -t ultrafine-bench:0.2.0 .                                                      # a release
+#   docker build -f bench/cloud/Dockerfile --build-arg SOURCE=pypi --build-arg VERSION=0.2.5 \
+#       -t ultrafine-bench:0.2.5 .                                                      # a release
 #   docker run --rm -v $PWD/bench/cache:/data:ro -v $PWD/bench-out:/out ultrafine-bench
 #
 # SOURCE=local builds the wheel from the checkout the way a user gets it from pip: a generic
@@ -15,7 +15,7 @@ ARG VERSION=
 ARG RUSTFLAGS=
 # Commit the image was built from (`.git` is not in the context): --build-arg GIT_REV=$(git rev-parse --short HEAD)
 ARG GIT_REV=unknown
-ARG RUST_VERSION=1.100.1
+ARG RUST_VERSION=stable
 ARG UV_VERSION=0.13.13
 
 RUN apt-get update \

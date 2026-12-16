@@ -25,6 +25,7 @@ from _cores import cores_from_argv  # noqa: E402
 CORES, CORES_DESC = cores_from_argv()
 
 import argparse  # noqa: E402
+from importlib.metadata import version  # noqa: E402
 import json  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
@@ -162,38 +163,38 @@ def run(ds: str, tmp: Path, q_client) -> list[dict]:
 
     record("sparse", "ultrafine search_sparse (exact int)", "1T", uf_build, uf_sparse, gt_sparse)
     record("hybrid", "ultrafine dense + sparse + rrf_fuse", "1T", uf_build, lambda qi: uf_hybrid(qi, False), gt_hybrid)
-    record("hybrid", "ultrafine dense + sparse + rrf_fuse", f"{CORES}T", uf_build, lambda qi: uf_hybrid(qi, True), gt_hybrid)
+    if CORES > 1:
+        record("hybrid", "ultrafine dense + sparse + rrf_fuse", f"{CORES}T", uf_build, lambda qi: uf_hybrid(qi, True), gt_hybrid)
     st.close()
     del st
 
     # --- Qdrant server: named dense (HNSW+INT8 like every other suite) + sparse vectors ---
     col = f"sh_{ds}"
-    if q_client.collection_exists(col):
-        q_client.delete_collection(col)
-    t0 = time.perf_counter()
-    q_client.create_collection(
-        col,
-        vectors_config={"dense": models.VectorParams(size=dim, distance=models.Distance.COSINE)},
-        sparse_vectors_config={"splade": models.SparseVectorParams(index=models.SparseIndexParams(on_disk=False))},
-        hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-        quantization_config=models.ScalarQuantization(
-            scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
-        ),
-    )
-    for s in range(0, n_d, 1000):
-        pts = [
-            models.PointStruct(
-                id=i,
-                vector={
-                    "dense": D[i].tolist(),
-                    "splade": models.SparseVector(indices=dsp[i][0].tolist(), values=dsp[i][1].tolist()),
-                },
-            )
-            for i in range(s, min(n_d, s + 1000))
-        ]
-        q_client.upsert(col, points=pts, wait=True)
-    comp.wait_qdrant_green(q_client, col)
-    q_build = time.perf_counter() - t0
+
+    def build_qdrant() -> None:
+        q_client.create_collection(
+            col,
+            vectors_config={"dense": models.VectorParams(size=dim, distance=models.Distance.COSINE)},
+            sparse_vectors_config={"splade": models.SparseVectorParams(index=models.SparseIndexParams(on_disk=False))},
+            hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
+            quantization_config=models.ScalarQuantization(
+                scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
+            ),
+        )
+        for s in range(0, n_d, 1000):
+            pts = [
+                models.PointStruct(
+                    id=i,
+                    vector={
+                        "dense": D[i].tolist(),
+                        "splade": models.SparseVector(indices=dsp[i][0].tolist(), values=dsp[i][1].tolist()),
+                    },
+                )
+                for i in range(s, min(n_d, s + 1000))
+            ]
+            q_client.upsert(col, points=pts, wait=True)
+
+    q_build = comp.qdrant_cached(q_client, col, n_d, build_qdrant, build_threads=CORES)
     qs = [models.SparseVector(indices=a.tolist(), values=b.tolist()) for a, b in qsp]
     fusion = models.RrfQuery(rrf=models.Rrf(k=RRF_K))
 
@@ -217,10 +218,8 @@ def run(ds: str, tmp: Path, q_client) -> list[dict]:
     record("sparse", "Qdrant 1.20 sparse (inverted index)", "srv", q_build, q_sparse, gt_sparse)
     record("hybrid", "Qdrant 1.20 RRF (dense exact FP32)", "srv", q_build, lambda qi: q_hybrid(qi, comp.qdrant_exact()), gt_hybrid)
     record("hybrid", "Qdrant 1.20 RRF (dense HNSW+INT8 3x)", "srv", q_build, lambda qi: q_hybrid(qi, hnsw), gt_hybrid)
-    q_client.delete_collection(col)
 
     # --- Qdrant Edge (in-process), same layout ---
-    t0 = time.perf_counter()
     cfg = qe.EdgeConfig(
         vectors={"dense": qe.EdgeVectorParams(size=dim, distance=qe.Distance.Cosine)},
         sparse_vectors={"splade": qe.EdgeSparseVectorParams()},
@@ -228,15 +227,25 @@ def run(ds: str, tmp: Path, q_client) -> list[dict]:
         quantization_config=qe.ScalarQuantizationConfig(type=qe.ScalarType.Int8, quantile=0.99, always_ram=True),
         max_search_threads=CORES,
     )
-    edge = qe.EdgeShard.create(str(tmp / f"{ds}_edge"), cfg)
-    for s in range(0, n_d, 4000):
-        pts = [
-            qe.Point(id=i, vector={"dense": D[i].tolist(), "splade": qe.SparseVector(dsp[i][0].tolist(), dsp[i][1].tolist())})
-            for i in range(s, min(n_d, s + 4000))
-        ]
-        edge.update(qe.UpdateOperation.upsert_points(pts))
-    edge.optimize()
-    e_build = time.perf_counter() - t0
+
+    def build_edge(d: Path) -> None:
+        sh = qe.EdgeShard.create(str(d), cfg)
+        for s in range(0, n_d, 4000):
+            pts = [
+                qe.Point(id=i, vector={"dense": D[i].tolist(), "splade": qe.SparseVector(dsp[i][0].tolist(), dsp[i][1].tolist())})
+                for i in range(s, min(n_d, s + 4000))
+            ]
+            sh.update(qe.UpdateOperation.upsert_points(pts))
+        sh.optimize()
+        sh.flush()
+        sh.close()
+
+    edge_dir, e_build = comp.dir_cached(
+        f"edge{version('qdrant-edge-py')}_sh_{ds}",
+        build_edge,
+        build_threads=CORES,
+    )
+    edge = qe.EdgeShard.load(str(edge_dir), cfg)
     es = [qe.SparseVector(a.tolist(), b.tolist()) for a, b in qsp]
 
     def e_sparse(qi):
@@ -270,8 +279,7 @@ def main() -> None:
     rows: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="uf_sparse_", dir=CACHE) as td:
         tmp = Path(td)
-        (tmp / "qdrant").mkdir()
-        proc, client, _ = comp.start_qdrant(tmp / "qdrant", QDRANT_HTTP, QDRANT_GRPC, CORES)
+        proc, client, _ = comp.start_qdrant(comp.qdrant_storage(), QDRANT_HTTP, QDRANT_GRPC, CORES)
         try:
             for ds in a.datasets:
                 rows += run(ds, tmp, client)

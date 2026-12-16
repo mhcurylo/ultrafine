@@ -3,13 +3,15 @@ and with two 1% payload filters at `--cores` threads: strided `g == 0` (g = row 
 row in every 100) and clustered `c == 0` (c = row * 100 // n, the first n/100 rows).
 
 Rows, per dataset and filter:
-  - ultrafine `VerifiedStore` (cosine, payload index on `g`): `search` vs `search_batch`
+  - ultrafine `VerifiedStore` (cosine, mmap, payload indexes on `g` and `c`): `search` vs `search_batch`
   - FAISS `IndexFlatIP` (exact FP32) and `IndexHNSWFlat` (M=32, efC=128, efS=128): one
     `search` call per query vs one per batch; filtered through `IDSelectorBatch`
   - USearch HNSW f32 (M=32, efC=128, efS=128): unfiltered only (no filtered batch API)
   - cwida/PDX IVF F32 and SQ8 with nprobe = every cluster (ADSampling prunes dimensions, so not an
-    exact scan); filtered through `filtered_search(row_ids)`. PDX has no batch API: Q=8 and Q=256
-    call `search` once per query.
+    exact scan); filtered through `filtered_search(row_ids)`. `pdxearch` accepts 1D queries only, so
+    Q=8 and Q=256 call `search` once per query.
+  - Qdrant Edge (in-process, exact FP32 and HNSW+INT8 with 3x rescore): `search` (Q=1) vs native
+    `query_batch` (`QueryBatchRequest`)
   - Qdrant 1.20 server, exact FP32 and HNSW+INT8 with 3x rescore (the `standalone_systems`
     settings): `query_points` vs `query_batch_points` over gRPC
 Q=1 rows send the same queries one call at a time; Q=8 and Q=256 (`--batches`) send blocks of that
@@ -29,7 +31,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -41,6 +45,7 @@ from _cores import cores_from_argv  # noqa: E402
 CORES, CORES_DESC = cores_from_argv()  # before any engine import
 import _competitors as comp  # noqa: E402
 import faiss  # noqa: E402
+import qdrant_edge as qe  # noqa: E402
 from pdxearch import IndexPDXIVF, IndexPDXIVFSQ8  # noqa: E402
 from qdrant_client import models  # noqa: E402
 from ultrafine_vec import VerifiedStore  # noqa: E402
@@ -115,98 +120,132 @@ def main() -> None:
             Qd = Q[:n_distinct]
             gt = {"none": comp.topk_f64(D, Qd, k)} | {f: comp.topk_f64(D, Qd, k, rows=a) for f, a in allowed.items()}
 
-            store = VerifiedStore.in_memory(dim=dim)
-            store.create_payload_index("g", "integer")
-            store.create_payload_index("c", "integer")
+            mem_store = VerifiedStore.in_memory(dim=dim)
+            mem_store.create_payload_index("g", "integer")
+            mem_store.create_payload_index("c", "integer")
             for s in range(0, n, 50_000):
                 e = min(n, s + 50_000)
-                store.upsert(D[s:e], payloads=payloads[s:e], ids=[str(j) for j in range(s, e)])
+                mem_store.upsert(D[s:e], payloads=payloads[s:e], ids=[str(j) for j in range(s, e)])
+            uf_dir = Path(tempfile.mkdtemp(prefix=f"uf_batch_{name}_"))
+            try:
+                mem_store.save(str(uf_dir))
+                mem_store.close()
+                del mem_store
+                store = VerifiedStore.load(str(uf_dir), mmap=True)
 
-            def build_hnsw():
-                h = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
-                h.hnsw.efConstruction = 128
-                h.add(D)
-                return h
+                def build_hnsw():
+                    h = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
+                    h.hnsw.efConstruction = 128
+                    h.add(D)
+                    return h
 
-            hnsw, _ = comp.faiss_cached(f"hnsw_ip_m32_efc128_{name}", build_hnsw)
-            us, _ = comp.usearch_cached(
-                f"hnsw_ip_f32_m32_efc128_{name}",
-                lambda: UsearchIndex(ndim=dim, metric=MetricKind.IP, dtype=ScalarKind.F32, connectivity=32,
-                                     expansion_add=128, expansion_search=128),
-                lambda i: i.add(np.arange(n, dtype=np.uint64), D, threads=CORES),
-            )
-
-            pdx = {}
-            for label, cls in (("PDX IVF F32 all probes", IndexPDXIVF), ("PDX IVF SQ8 all probes", IndexPDXIVFSQ8)):
-                ix = cls(num_dimensions=dim, distance_metric="cosine", normalize=True, n_threads=CORES)
-                ix.build(D)
-                pdx[label] = ix
-
-            col = f"bq_{name}_gc"
-
-            def build_qdrant():
-                q_client.create_collection(
-                    col,
-                    vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
-                    hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-                    quantization_config=models.ScalarQuantization(
-                        scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
-                    ),
+                hnsw, _ = comp.faiss_cached(f"hnsw_ip_m32_efc128_{name}", build_hnsw, build_threads=CORES)
+                us, _ = comp.usearch_cached(
+                    f"hnsw_ip_f32_m32_efc128_{name}",
+                    lambda: UsearchIndex(ndim=dim, metric=MetricKind.IP, dtype=ScalarKind.F32, connectivity=32,
+                                         expansion_add=128, expansion_search=128),
+                    lambda i: i.add(np.arange(n, dtype=np.uint64), D, threads=CORES),
+                    build_threads=CORES,
                 )
-                for key in ("g", "c"):
-                    q_client.create_payload_index(col, key, models.PayloadSchemaType.INTEGER)
-                for s in range(0, n, 10_000):
-                    e = min(n, s + 10_000)
-                    q_client.upload_collection(col, vectors=D[s:e], payload=payloads[s:e], ids=list(range(s, e)), parallel=1)
+                edge, _ = comp.edge_shard(
+                    uf_dir / "edge", dim, "cosine", CORES, D,
+                    payloads=payloads, indexes={"g": "integer", "c": "integer"},
+                    cache_key=f"bq_edge_{name}_gc", build_threads=CORES,
+                )
 
-            comp.qdrant_cached(q_client, col, n, build_qdrant)
+                pdx = {}
+                for label, pdx_key, cls in (
+                    ("PDX IVF F32 all probes", f"ivf_f32_cosine_{name}", IndexPDXIVF),
+                    ("PDX IVF SQ8 all probes", f"ivf_sq8_cosine_{name}", IndexPDXIVFSQ8),
+                ):
+                    ix, _ = comp.pdx_cached(
+                        pdx_key,
+                        cls,
+                        {"num_dimensions": dim, "distance_metric": "cosine", "normalize": True, "n_threads": CORES},
+                        D,
+                        build_threads=CORES,
+                    )
+                    pdx[label] = ix
 
-            q_hnsw = models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0))
-            q_exact = comp.qdrant_exact()
-            for fname in ("none", "1%", "1% clustered"):
-                meta = {"dataset": name, "filter": fname, "cores": CORES, "exset_queries": n_distinct}
-                fkey = "g" if fname == "1%" else "c"
-                sel = sels.get(fname)
-                uf_f = None if fname == "none" else json.dumps({"op": "eq", "key": fkey, "value": 0})
-                q_f = None if fname == "none" else models.Filter(must=[models.FieldCondition(key=fkey, match=models.MatchValue(value=0))])
-                fp = None if fname == "none" else faiss.SearchParameters(sel=sel)
-                hp = faiss.SearchParametersHNSW(efSearch=128) if fname == "none" else faiss.SearchParametersHNSW(sel=sel, efSearch=128)
+                col = f"bq_{name}_gc"
 
-                def uf(Qb, uf_f=uf_f):
-                    if len(Qb) == 1:
-                        hits, _ = store.search(Qb[0], k=k, filter_json=uf_f)
-                        return [[int(h["id"]) for h in hits]]
-                    return [[int(h["id"]) for h in hits] for hits, _ in store.search_batch(Qb, k=k, filter_json=uf_f)]
+                def build_qdrant():
+                    q_client.create_collection(
+                        col,
+                        vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
+                        hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
+                        quantization_config=models.ScalarQuantization(
+                            scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
+                        ),
+                    )
+                    for key in ("g", "c"):
+                        q_client.create_payload_index(col, key, models.PayloadSchemaType.INTEGER)
+                    for s in range(0, n, 10_000):
+                        e = min(n, s + 10_000)
+                        q_client.upload_collection(col, vectors=D[s:e], payload=payloads[s:e], ids=list(range(s, e)), parallel=1)
 
-                def qd(Qb, params, q_f=q_f):
-                    if len(Qb) == 1:
-                        return [[int(p.id) for p in q_client.query_points(col, query=Qb[0].tolist(), limit=k,
-                                                                          search_params=params, query_filter=q_f).points]]
-                    reqs = [models.QueryRequest(query=q.tolist(), limit=k, params=params, filter=q_f) for q in Qb]
-                    return [[int(p.id) for p in r.points] for r in q_client.query_batch_points(col, requests=reqs)]
+                comp.qdrant_cached(q_client, col, n, build_qdrant, build_threads=CORES)
 
-                def gtf(preds, fname=fname):
-                    return comp.exset_tie_safe(D, Qd, preds[:n_distinct], gt[fname], allowed.get(fname))
+                q_hnsw = models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0))
+                q_exact = comp.qdrant_exact()
+                edge_exact_p = comp.edge_params(exact=True)
+                edge_hnsw_p = comp.edge_params()
+                for fname in ("none", "1%", "1% clustered"):
+                    meta = {"dataset": name, "filter": fname, "cores": CORES, "exset_queries": n_distinct}
+                    fkey = "g" if fname == "1%" else "c"
+                    sel = sels.get(fname)
+                    uf_f = None if fname == "none" else json.dumps({"op": "eq", "key": fkey, "value": 0})
+                    edge_f = None if fname == "none" else qe.Filter(must=[qe.FieldCondition(key=fkey, match=qe.MatchValue(value=0))])
+                    q_f = None if fname == "none" else models.Filter(must=[models.FieldCondition(key=fkey, match=models.MatchValue(value=0))])
+                    fp = None if fname == "none" else faiss.SearchParameters(sel=sel)
+                    hp = faiss.SearchParametersHNSW(efSearch=128) if fname == "none" else faiss.SearchParametersHNSW(sel=sel, efSearch=128)
 
-                run("ultrafine VerifiedStore", uf, Q, gtf, rows, meta)
-                run("FAISS Flat (exact FP32)", lambda Qb, fp=fp: flat.search(Qb, k, params=fp)[1].tolist(), Q, gtf, rows, meta)
-                run("FAISS HNSW efS128", lambda Qb, hp=hp: hnsw.search(Qb, k, params=hp)[1].tolist(), Q, gtf, rows, meta)
-                for label, ix in pdx.items():
-                    allow = None if sel is None else allowed[fname].astype(np.uint64)
+                    def uf(Qb, uf_f=uf_f):
+                        if len(Qb) == 1:
+                            hits, _ = store.search(Qb[0], k=k, filter_json=uf_f)
+                            return [[int(h["id"]) for h in hits]]
+                        return [[int(h["id"]) for h in hits] for hits, _ in store.search_batch(Qb, k=k, filter_json=uf_f)]
 
-                    def pd(Qb, ix=ix, allow=allow):
-                        npr = ix.num_clusters
-                        if allow is None:
-                            return [np.asarray(ix.search(q, k, nprobe=npr)[0]).astype(np.int64).tolist() for q in Qb]
-                        return [np.asarray(ix.filtered_search(q, k, allow, nprobe=npr)[0]).astype(np.int64).tolist() for q in Qb]
+                    def qedge(Qb, params, edge_f=edge_f):
+                        if len(Qb) == 1:
+                            return [comp.edge_search(edge, Qb[0], k, params, edge_f)]
+                        return comp.edge_query_batch(edge, Qb, k, params, edge_f)
 
-                    run(label, pd, Q, gtf, rows, meta)
-                if fname == "none":
-                    run("USearch HNSW f32 efS128",
-                        lambda Qb: np.atleast_2d(us.search(Qb, k, threads=CORES).keys).astype(np.int64).tolist(), Q, gtf, rows, meta)
-                run("Qdrant exact (FP32, gRPC)", lambda Qb: qd(Qb, q_exact), Q, gtf, rows, meta)
-                run("Qdrant HNSW+INT8 3x (gRPC)", lambda Qb: qd(Qb, q_hnsw), Q, gtf, rows, meta)
-            del store, hnsw, us, flat, pdx
+                    def qd(Qb, params, q_f=q_f):
+                        if len(Qb) == 1:
+                            return [[int(p.id) for p in q_client.query_points(col, query=Qb[0].tolist(), limit=k,
+                                                                              search_params=params, query_filter=q_f).points]]
+                        reqs = [models.QueryRequest(query=q.tolist(), limit=k, params=params, filter=q_f) for q in Qb]
+                        return [[int(p.id) for p in r.points] for r in q_client.query_batch_points(col, requests=reqs)]
+
+                    def gtf(preds, fname=fname):
+                        return comp.exset_tie_safe(D, Qd, preds[:n_distinct], gt[fname], allowed.get(fname))
+
+                    run("ultrafine VerifiedStore (mmap)", uf, Q, gtf, rows, meta)
+                    run("FAISS Flat (exact FP32)", lambda Qb, fp=fp: flat.search(Qb, k, params=fp)[1].tolist(), Q, gtf, rows, meta)
+                    run("FAISS HNSW efS128", lambda Qb, hp=hp: hnsw.search(Qb, k, params=hp)[1].tolist(), Q, gtf, rows, meta)
+                    for label, ix in pdx.items():
+                        allow = None if sel is None else allowed[fname].astype(np.uint64)
+
+                        def pd(Qb, ix=ix, allow=allow):
+                            npr = ix.num_clusters
+                            if allow is None:
+                                return [np.asarray(ix.search(q, k, nprobe=npr)[0]).astype(np.int64).tolist() for q in Qb]
+                            return [np.asarray(ix.filtered_search(q, k, allow, nprobe=npr)[0]).astype(np.int64).tolist() for q in Qb]
+
+                        run(label, pd, Q, gtf, rows, meta)
+                    if fname == "none":
+                        run("USearch HNSW f32 efS128",
+                            lambda Qb: np.atleast_2d(us.search(Qb, k, threads=CORES).keys).astype(np.int64).tolist(), Q, gtf, rows, meta)
+                    run("Qdrant Edge exact (FP32)", lambda Qb: qedge(Qb, edge_exact_p), Q, gtf, rows, meta)
+                    run("Qdrant Edge HNSW+INT8 3x", lambda Qb: qedge(Qb, edge_hnsw_p), Q, gtf, rows, meta)
+                    run("Qdrant exact (FP32, gRPC)", lambda Qb: qd(Qb, q_exact), Q, gtf, rows, meta)
+                    run("Qdrant HNSW+INT8 3x (gRPC)", lambda Qb: qd(Qb, q_hnsw), Q, gtf, rows, meta)
+                edge.close()
+                store.close()
+                del store, hnsw, us, flat, pdx, edge
+            finally:
+                shutil.rmtree(uf_dir, ignore_errors=True)
     finally:
         comp.stop_qdrant(q_proc, q_client)
     out = CACHE / "batch_competitors.json"

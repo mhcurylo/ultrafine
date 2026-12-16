@@ -113,64 +113,82 @@ def main() -> None:
         uf_mmap = tmp_dir / "uf_exact.bin"
         uf = VerifiedIndex.from_numpy(D, mmap_path=str(uf_mmap))
 
-        # Build FAISS Flat & HNSW
+        # Build FAISS Flat & cached HNSW
         f_flat = faiss.IndexFlatIP(dim)
         f_flat.add(D)
-        faiss.omp_set_num_threads(CORES)
-        f_hnsw = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
-        f_hnsw.hnsw.efConstruction = 128
-        f_hnsw.add(D)
 
-        # Build LanceDB Flat & IVF_PQ with bucket column
-        lance_flat_dir = tmp_dir / "lance_flat"
-        db_flat = lancedb.connect(str(lance_flat_dir))
-        vec_arr = pa.FixedSizeListArray.from_arrays(pa.array(D.ravel(), type=pa.float32()), dim)
-        pa_tbl = pa.table({
-            "id": pa.array(np.arange(n_d, dtype=np.int64)),
-            "bucket": pa.array(buckets),
-            "vector": vec_arr,
-        })
-        tbl_flat = db_flat.create_table("docs", data=pa_tbl, mode="overwrite")
+        def build_hnsw():
+            faiss.omp_set_num_threads(CORES)
+            h = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
+            h.hnsw.efConstruction = 128
+            h.add(D)
+            return h
 
-        lance_pq_dir = tmp_dir / "lance_pq"
-        db_pq = lancedb.connect(str(lance_pq_dir))
-        tbl_pq = db_pq.create_table("docs", data=pa_tbl, mode="overwrite")
-        tbl_pq.create_index(metric="dot", index_type="IVF_PQ", num_partitions=256, num_sub_vectors=dim // 8, replace=True)
+        f_hnsw, _ = comp.faiss_cached("hnsw_ip_m32_efc128_arxiv768_100k", build_hnsw, build_threads=CORES)
 
-        # Start Qdrant & populate collections with payload index on `bucket`
-        q_storage = tmp_dir / "qdrant_storage"
-        q_storage.mkdir(parents=True, exist_ok=True)
-        q_proc, q_client = start_qdrant(q_storage)
+        # Build or load cached LanceDB Flat & IVF_PQ with BTree scalar index on `bucket`
+        def build_lance(d: Path) -> None:
+            vec_arr = pa.FixedSizeListArray.from_arrays(pa.array(D.ravel(), type=pa.float32()), dim)
+            pa_tbl = pa.table({
+                "id": pa.array(np.arange(n_d, dtype=np.int64)),
+                "bucket": pa.array(buckets),
+                "vector": vec_arr,
+            })
+            db_b = lancedb.connect(str(d))
+            tf = db_b.create_table("docs_flat", data=pa_tbl, mode="overwrite")
+            tf.create_scalar_index("bucket", index_type="BTREE")
+            tp = db_b.create_table("docs_pq", data=pa_tbl, mode="overwrite")
+            tp.create_scalar_index("bucket", index_type="BTREE")
+            tp.create_index(metric="dot", index_type="IVF_PQ", num_partitions=256, num_sub_vectors=dim // 8, replace=True)
+
+        lance_dir, _ = comp.dir_cached(
+            f"lance{lancedb.__version__}_filtered_100k",
+            build_lance,
+            build_threads=CORES,
+        )
+        db_lance = lancedb.connect(str(lance_dir))
+        tbl_flat = db_lance.open_table("docs_flat")
+        tbl_pq = db_lance.open_table("docs_pq")
+
+        # Start persistent Qdrant & populate collections with payload index on `bucket`
+        q_proc, q_client = start_qdrant(comp.qdrant_storage())
         try:
             q_col_fp = "filt_fp32"
-            q_client.create_collection(
-                collection_name=q_col_fp,
-                vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT, on_disk=False),
-                hnsw_config=models.HnswConfigDiff(m=0),
-            )
             q_col_sq = "filt_sq8"
-            q_client.create_collection(
-                collection_name=q_col_sq,
-                vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT, on_disk=False),
-                hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-                quantization_config=models.ScalarQuantization(
-                    scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=True)
-                ),
-            )
-            batch = 2000
-            for s in range(0, n_d, batch):
-                e = min(s + batch, n_d)
-                pts = models.Batch(
-                    ids=list(range(s, e)),
-                    vectors=D[s:e].tolist(),
-                    payloads=[{"bucket": int(b)} for b in buckets[s:e]],
+
+            def upload_points(col_name: str) -> None:
+                batch = 2000
+                for s in range(0, n_d, batch):
+                    e = min(s + batch, n_d)
+                    pts = models.Batch(
+                        ids=list(range(s, e)),
+                        vectors=D[s:e].tolist(),
+                        payloads=[{"bucket": int(b)} for b in buckets[s:e]],
+                    )
+                    q_client.upsert(collection_name=col_name, points=pts, wait=True)
+                q_client.create_payload_index(col_name, field_name="bucket", field_schema=models.PayloadSchemaType.INTEGER, wait=True)
+
+            def build_fp():
+                q_client.create_collection(
+                    collection_name=q_col_fp,
+                    vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT, on_disk=False),
+                    hnsw_config=models.HnswConfigDiff(m=0),
                 )
-                q_client.upsert(collection_name=q_col_fp, points=pts, wait=True)
-                q_client.upsert(collection_name=q_col_sq, points=pts, wait=True)
-            q_client.create_payload_index(q_col_fp, field_name="bucket", field_schema=models.PayloadSchemaType.INTEGER, wait=True)
-            q_client.create_payload_index(q_col_sq, field_name="bucket", field_schema=models.PayloadSchemaType.INTEGER, wait=True)
-            wait_green(q_client, q_col_fp)
-            wait_green(q_client, q_col_sq)
+                upload_points(q_col_fp)
+
+            def build_sq():
+                q_client.create_collection(
+                    collection_name=q_col_sq,
+                    vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT, on_disk=False),
+                    hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
+                    quantization_config=models.ScalarQuantization(
+                        scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=True)
+                    ),
+                )
+                upload_points(q_col_sq)
+
+            comp.qdrant_cached(q_client, q_col_fp, n_d, build_fp, build_threads=CORES)
+            comp.qdrant_cached(q_client, q_col_sq, n_d, build_sq, build_threads=CORES)
 
             for sel_pct in selectivities:
                 allowed_ids = np.ascontiguousarray(np.flatnonzero(buckets < sel_pct), dtype=np.int64)
@@ -211,7 +229,7 @@ def main() -> None:
                     )
 
                 # 1. ultrafine_vec.search_filtered
-                for par, t_lbl in [(False, "1T"), (True, MT_LABEL)]:
+                for par, t_lbl in ([(False, "1T")] if CORES == 1 else [(False, "1T"), (True, MT_LABEL)]):
                     for ordered, tag in [(True, "ord")]:
                         _ = uf.search_filtered(Q[0], allowed_ids, k=k, threads=None if par else 1)
                         t0 = time.perf_counter()
@@ -227,7 +245,7 @@ def main() -> None:
                 # 2. FAISS IndexFlatIP + IDSelectorBatch
                 sel_obj = faiss.IDSelectorBatch(allowed_ids)
                 sp_flat = faiss.SearchParameters(sel=sel_obj)
-                for n_t, t_lbl in [(1, "1T"), (CORES, MT_LABEL)]:
+                for n_t, t_lbl in ([(1, "1T")] if CORES == 1 else [(1, "1T"), (CORES, MT_LABEL)]):
                     faiss.omp_set_num_threads(n_t)
                     _ = f_flat.search(Q[0:1], k, params=sp_flat)
                     t0 = time.perf_counter()
@@ -307,7 +325,6 @@ def main() -> None:
             except subprocess.TimeoutExpired:
                 q_proc.kill()
                 q_proc.wait()
-            shutil.rmtree(q_storage, ignore_errors=True)
 
     out_path = cache_dir / "filtered_results.json"
     out_path.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "rows": rows}, indent=2), encoding="utf-8")

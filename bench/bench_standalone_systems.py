@@ -234,7 +234,7 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
         "tenant": "keyword",
         "category": "keyword",
     }
-    for par, lbl in [(False, "1T"), (True, MT_LABEL)]:
+    for par, lbl in ([(False, "1T")] if MT_THREADS == 1 else [(False, "1T"), (True, MT_LABEL)]):
         for pct in selectivities:
             spec = filter_specs(pct)
             _ = st.search(Q[0], k=k, filter_json=spec["uf"], threads=None if par else 1)
@@ -252,18 +252,32 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
     gc.collect()
 
     # 2. FAISS Flat + IDSelector & FAISS HNSW + IDSelector
-    faiss.omp_set_num_threads(MT_THREADS)
+    faiss.omp_set_num_threads(CORES)
     f_flat = faiss.IndexFlatIP(dim)
     f_flat.add(D)
-    f_hnsw = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
-    f_hnsw.hnsw.efConstruction = 128
-    f_hnsw.add(D)
+
+    def build_fhnsw():
+        faiss.omp_set_num_threads(CORES)
+        h = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
+        h.hnsw.efConstruction = 128
+        h.add(D)
+        return h
+
+    f_hnsw, _ = comp.faiss_cached("hnsw_ip_m32_efc128_arxiv768_100k", build_fhnsw, build_threads=CORES)
 
     faiss.omp_set_num_threads(1)
     for pct in selectivities:
         allowed_idx, _ = gt_by_pct[pct]
-        sel = faiss.IDSelectorArray(allowed_idx)
-        params_flat = faiss.SearchParameters(sel=sel)
+        if pct >= 100.0:
+            params_flat = None
+            def hnsw_params(efs: int) -> faiss.SearchParametersHNSW:
+                return faiss.SearchParametersHNSW(efSearch=efs)
+        else:
+            sel_arr = faiss.IDSelectorArray(allowed_idx)
+            sel_batch = faiss.IDSelectorBatch(allowed_idx)
+            params_flat = faiss.SearchParameters(sel=sel_arr)
+            def hnsw_params(efs: int, sb=sel_batch) -> faiss.SearchParametersHNSW:
+                return faiss.SearchParametersHNSW(sel=sb, efSearch=efs)
         _ = f_flat.search(Q[0:1], k, params=params_flat)
         lats, preds = [], []
         for qi in range(n_q):
@@ -274,7 +288,7 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
         rec_row(pct, "FAISS IndexFlatIP + IDSelector (1T)", lats, preds, float(len(allowed_idx)))
 
         for efs in (64, 128):
-            params_hnsw = faiss.SearchParametersHNSW(sel=sel, efSearch=efs)
+            params_hnsw = hnsw_params(efs)
             _ = f_hnsw.search(Q[0:1], k, params=params_hnsw)
             lats, preds = [], []
             for qi in range(n_q):
@@ -283,29 +297,31 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([int(x) for x in ids[0].tolist() if x >= 0])
             rec_row(pct, f"FAISS HNSW + IDSelector (efS={efs})", lats, preds, 0.0)
+    faiss.omp_set_num_threads(CORES)
     del f_flat, f_hnsw
     gc.collect()
 
     # 3. Qdrant 1.20.3 (payload indices + compound Filter)
     col_name = "filter_cliff_100k"
-    if q_client.collection_exists(col_name):
-        q_client.delete_collection(col_name)
-    q_client.create_collection(
-        collection_name=col_name,
-        vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
-        hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-        quantization_config=models.ScalarQuantization(
-            scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
-        ),
-    )
-    q_client.create_payload_index(col_name, "bucket", models.PayloadSchemaType.INTEGER)
-    q_client.create_payload_index(col_name, "created_ts", models.PayloadSchemaType.INTEGER)
-    q_client.create_payload_index(col_name, "tenant", models.PayloadSchemaType.KEYWORD)
-    q_client.create_payload_index(col_name, "category", models.PayloadSchemaType.KEYWORD)
-    for s in range(0, n_d, 2000):
-        e = min(n_d, s + 2000)
-        q_client.upload_collection(col_name, vectors=D[s:e], payload=meta[s:e], ids=list(range(s, e)), parallel=1)
-    wait_qdrant_green(q_client, col_name)
+
+    def build_qdrant() -> None:
+        q_client.create_collection(
+            collection_name=col_name,
+            vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
+            hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
+            quantization_config=models.ScalarQuantization(
+                scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
+            ),
+        )
+        q_client.create_payload_index(col_name, "bucket", models.PayloadSchemaType.INTEGER)
+        q_client.create_payload_index(col_name, "created_ts", models.PayloadSchemaType.INTEGER)
+        q_client.create_payload_index(col_name, "tenant", models.PayloadSchemaType.KEYWORD)
+        q_client.create_payload_index(col_name, "category", models.PayloadSchemaType.KEYWORD)
+        for s in range(0, n_d, 2000):
+            e = min(n_d, s + 2000)
+            q_client.upload_collection(col_name, vectors=D[s:e], payload=meta[s:e], ids=list(range(s, e)), parallel=1)
+
+    comp.qdrant_cached(q_client, col_name, n_d, build_qdrant, build_threads=CORES)
 
     for lbl, sp in [
         ("Qdrant 1.20 HNSW+INT8 (3x)", models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0))),
@@ -322,12 +338,14 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([int(pt.id) for pt in res.points])
             rec_row(pct, lbl, lats, preds, float(len(gt_by_pct[pct][0])) if "exact" in lbl else 0.0)
-    q_client.delete_collection(col_name)
     gc.collect()
 
     # 3b. Qdrant Edge (in-process, same payload indexes and HNSW/INT8 settings)
     idx = {"bucket": "integer", "created_ts": "integer", "tenant": "keyword", "category": "keyword"}
-    edge, _ = comp.edge_shard(tmp_dir / "edge_filter", dim, "cosine", CORES, D, payloads=meta, indexes=idx)
+    edge, _ = comp.edge_shard(
+        tmp_dir / "edge_filter", dim, "cosine", CORES, D, payloads=meta, indexes=idx,
+        cache_key="filter_cliff_100k_edge", build_threads=CORES,
+    )
     for lbl, sp in [("Qdrant Edge HNSW+INT8 (3x)", comp.edge_params()), ("Qdrant Edge exact (FP32)", comp.edge_params(exact=True))]:
         for pct in selectivities:
             ef = filter_specs(pct)["edge"]
@@ -345,15 +363,31 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
     # 3c. pgvector: B-tree indexes on the filter columns; exact (planner's choice: index/bitmap
     # scan + sort) before the HNSW index exists, then HNSW with iterative scans (pgvector >= 0.8)
     if pg_conn is not None:
+        pg_meta = comp.INDEX_CACHE / "pg_systems_fc.json"
         cols = {c: [m[c] for m in meta] for c in ("bucket", "created_ts", "tenant", "category")}
-        comp.pg_load(pg_conn, "items", D, cols)
-        for c in cols:
-            pg_conn.execute(f"CREATE INDEX ON items ({c})")
-        pg_conn.execute("ANALYZE items")
+        reg_ex = pg_conn.execute("SELECT to_regclass('items_fc_exact')").fetchone()[0]
+        reg_hw = pg_conn.execute("SELECT to_regclass('items_fc_hnsw')").fetchone()[0]
+        has_pg = (
+            reg_ex is not None
+            and reg_hw is not None
+            and pg_meta.exists()
+            and pg_conn.execute("SELECT count(*) FROM items_fc_exact").fetchone()[0] == n_d
+            and pg_conn.execute("SELECT count(*) FROM items_fc_hnsw").fetchone()[0] == n_d
+        )
+        if not has_pg:
+            comp._warn_if_1t_build("pg_systems_fc", CORES)
+            t0 = time.perf_counter()
+            for tbl_name in ("items_fc_exact", "items_fc_hnsw"):
+                comp.pg_load(pg_conn, tbl_name, D, cols)
+                for c in cols:
+                    pg_conn.execute(f"CREATE INDEX ON {tbl_name} ({c})")
+                pg_conn.execute(f"ANALYZE {tbl_name}")
+            comp.pg_hnsw(pg_conn, "items_fc_hnsw", "cosine")
+            pg_meta.write_text(json.dumps({"build_s": time.perf_counter() - t0, "build_threads": CORES}))
 
-        def pg_rows(lbl: str) -> None:
+        def pg_rows(lbl: str, tbl_name: str) -> None:
             for pct in selectivities:
-                sql = f"SELECT id FROM items WHERE {filter_specs(pct)['pg']} ORDER BY embedding <=> %s LIMIT {k}"
+                sql = f"SELECT id FROM {tbl_name} WHERE {filter_specs(pct)['pg']} ORDER BY embedding <=> %s LIMIT {k}"
                 pg_conn.execute(sql, (Q[0],)).fetchall()
                 lats, preds = [], []
                 for qi in range(n_q):
@@ -362,37 +396,50 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
                     lats.append((time.perf_counter() - t0) * 1000.0)
                 rec_row(pct, lbl, lats, preds, float(len(gt_by_pct[pct][0])) if "exact" in lbl else 0.0)
 
-        pg_rows("pgvector exact (FP32)")
-        comp.pg_hnsw(pg_conn, "items", "cosine")
+        pg_rows("pgvector exact (FP32)", "items_fc_exact")
         pg_conn.execute("SET hnsw.ef_search = 128")
         pg_conn.execute("SET hnsw.iterative_scan = strict_order")
-        pg_rows("pgvector HNSW (efS=128, iterative)")
-        pg_conn.execute("DROP TABLE items")
+        pg_rows("pgvector HNSW (efS=128, iterative)", "items_fc_hnsw")
 
     # 4. LanceDB (Flat & IVF_HNSW_SQ)
-    lance_dir = tmp_dir / "lance_filter"
-    db = lancedb.connect(str(lance_dir))
-    tbl_data = pa.table(
-        {
-            "id": pa.array(list(range(n_d)), type=pa.int64()),
-            "vector": pa.FixedSizeListArray.from_arrays(pa.array(D.reshape(-1), type=pa.float32()), dim),
-            "bucket": pa.array([m["bucket"] for m in meta], type=pa.int32()),
-            "tenant": pa.array([m["tenant"] for m in meta], type=pa.string()),
-            "category": pa.array([m["category"] for m in meta], type=pa.string()),
-            "created_at": pa.array([m["created_at"] for m in meta], type=pa.string()),
-        }
+    def build_lance(d: Path) -> None:
+        db_b = lancedb.connect(str(d))
+        tbl_data = pa.table(
+            {
+                "id": pa.array(list(range(n_d)), type=pa.int64()),
+                "vector": pa.FixedSizeListArray.from_arrays(pa.array(D.reshape(-1), type=pa.float32()), dim),
+                "bucket": pa.array([m["bucket"] for m in meta], type=pa.int32()),
+                "tenant": pa.array([m["tenant"] for m in meta], type=pa.string()),
+                "category": pa.array([m["category"] for m in meta], type=pa.string()),
+                "created_at": pa.array([m["created_at"] for m in meta], type=pa.string()),
+            }
+        )
+        for tbl_name, with_ann in (("docs_flat", False), ("docs_ann", True)):
+            tbl_b = db_b.create_table(tbl_name, data=tbl_data, mode="overwrite")
+            tbl_b.create_scalar_index("bucket", index_type="BTREE")
+            tbl_b.create_scalar_index("created_at", index_type="BTREE")
+            tbl_b.create_scalar_index("tenant", index_type="BITMAP")
+            tbl_b.create_scalar_index("category", index_type="BITMAP")
+            if with_ann:
+                tbl_b.create_index(metric="cosine", index_type="IVF_HNSW_SQ", num_partitions=16, m=32, ef_construction=128)
+
+    lance_dir, _ = comp.dir_cached(
+        f"lance{lancedb.__version__}_filter_cliff_100k",
+        build_lance,
+        build_threads=CORES,
     )
-    tbl = db.create_table("docs", data=tbl_data, mode="overwrite")
+    db = lancedb.connect(str(lance_dir))
+    tbl_flat = db.open_table("docs_flat")
     for pct in selectivities:
         where_sql = filter_specs(pct)["lance"]
-        q0 = tbl.search(Q[0]).limit(k).select(["id"])
+        q0 = tbl_flat.search(Q[0]).limit(k).select(["id"])
         if where_sql:
             q0 = q0.where(where_sql, prefilter=True)
         _ = q0.to_list()
         lats, preds = [], []
         for qi in range(n_q):
             t0 = time.perf_counter()
-            qry = tbl.search(Q[qi]).limit(k).select(["id"])
+            qry = tbl_flat.search(Q[qi]).limit(k).select(["id"])
             if where_sql:
                 qry = qry.where(where_sql, prefilter=True)
             res = qry.to_list()
@@ -400,34 +447,45 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
             preds.append([int(r["id"]) for r in res])
         rec_row(pct, "LanceDB Flat (SQL prefilter)", lats, preds, float(len(gt_by_pct[pct][0])))
 
-    tbl.create_index(metric="cosine", index_type="IVF_HNSW_SQ", num_partitions=16, m=32, ef_construction=128)
+    tbl_ann = db.open_table("docs_ann")
     for pct in selectivities:
         where_sql = filter_specs(pct)["lance"]
+        q0 = tbl_ann.search(Q[0]).distance_type("cosine").nprobes(8).refine_factor(3).limit(k).select(["id"])
+        if where_sql:
+            q0 = q0.where(where_sql, prefilter=True)
+        _ = q0.to_list()
         lats, preds = [], []
         for qi in range(n_q):
             t0 = time.perf_counter()
-            qry = tbl.search(Q[qi]).distance_type("cosine").nprobes(8).refine_factor(3).limit(k).select(["id"])
+            qry = tbl_ann.search(Q[qi]).distance_type("cosine").nprobes(8).refine_factor(3).limit(k).select(["id"])
             if where_sql:
                 qry = qry.where(where_sql, prefilter=True)
             res = qry.to_list()
             lats.append((time.perf_counter() - t0) * 1000.0)
             preds.append([int(r["id"]) for r in res])
         rec_row(pct, "LanceDB IVF_HNSW_SQ (prefilter)", lats, preds, 0.0)
-    del tbl, db
-    shutil.rmtree(lance_dir, ignore_errors=True)
+    del tbl_flat, tbl_ann, db
     gc.collect()
 
     # 5. ChromaDB 1.5 (HNSW + where)
-    chroma_dir = tmp_dir / "chroma_filter"
+    def build_chroma(d: Path) -> None:
+        cc_b = chromadb.PersistentClient(path=str(d))
+        col_b = cc_b.create_collection(name="docs", metadata={"hnsw:space": "ip", "hnsw:M": 32, "hnsw:construction_ef": 128, "hnsw:search_ef": 128, "hnsw:num_threads": CORES})
+        for s in range(0, n_d, 5000):
+            e = min(n_d, s + 5000)
+            col_b.add(
+                ids=[str(i) for i in range(s, e)],
+                embeddings=D[s:e].tolist(),
+                metadatas=meta[s:e],
+            )
+
+    chroma_dir, _ = comp.dir_cached(
+        f"chroma{chromadb.__version__}_filter_cliff_100k",
+        build_chroma,
+        build_threads=CORES,
+    )
     cc = chromadb.PersistentClient(path=str(chroma_dir))
-    col = cc.create_collection(name="docs", metadata={"hnsw:space": "ip", "hnsw:M": 32, "hnsw:construction_ef": 128, "hnsw:search_ef": 128, "hnsw:num_threads": CORES})
-    for s in range(0, n_d, 5000):
-        e = min(n_d, s + 5000)
-        col.add(
-            ids=[str(i) for i in range(s, e)],
-            embeddings=D[s:e].tolist(),
-            metadatas=meta[s:e],
-        )
+    col = cc.get_collection("docs")
     for pct in selectivities:
         cw = filter_specs(pct)["chroma"]
         _ = col.query(query_embeddings=[Q[0].tolist()], n_results=k, where=cw, include=[])
@@ -440,7 +498,6 @@ def bench_filter_cliff(D: np.ndarray, Q: np.ndarray, tmp_dir: Path, q_client: Qd
             preds.append([int(x) for x in res["ids"][0]])
         rec_row(pct, "Chroma 1.5 HNSW (where)", lats, preds, 0.0)
     del col, cc
-    shutil.rmtree(chroma_dir, ignore_errors=True)
     gc.collect()
 
     # 6. sqlite-vec: vec0 metadata columns, so the filter runs inside the KNN. (A JOIN to a
@@ -608,10 +665,42 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False) -> list[dict[str, Any]]:
         n_d, dim = D.shape
         work = tmp_dir / f"cold_{label}"
         work.mkdir(parents=True, exist_ok=True)
-        q_npy = work / "queries.npy"
-        np.save(q_npy, Q)
+        # Static competitor artifacts cached in INDEX_CACHE across thread passes
+        def build_static(d: Path) -> None:
+            np.save(d / "queries.npy", Q)
+            f_idx = faiss.IndexFlatIP(dim) if metric == "cosine" else faiss.IndexFlatL2(dim)
+            f_idx.add(D)
+            faiss.write_index(f_idx, str(d / "faiss.index"))
+            del f_idx
 
-        # Prepare persisted artifacts
+            ldb = lancedb.connect(str(d / "lance"))
+            tbl_data = pa.table(
+                {
+                    "id": pa.array(list(range(n_d)), type=pa.int64()),
+                    "vector": pa.FixedSizeListArray.from_arrays(pa.array(D.reshape(-1), type=pa.float32()), dim),
+                }
+            )
+            ldb.create_table("docs", data=tbl_data, mode="overwrite")
+            del ldb, tbl_data
+
+            if include_chroma:
+                cc = chromadb.PersistentClient(path=str(d / "chroma"))
+                col = cc.create_collection("docs", metadata={"hnsw:space": "ip", "hnsw:M": 32, "hnsw:construction_ef": 64, "hnsw:num_threads": CORES})
+                for s in range(0, n_d, 5_000):
+                    e = min(n_d, s + 5_000)
+                    col.add(ids=[str(i) for i in range(s, e)], embeddings=D[s:e].tolist())
+                del col, cc
+
+        static_dir, _ = comp.dir_cached(
+            f"cold_{label}_l{lancedb.__version__}_c{chromadb.__version__}_f{faiss.__version__}",
+            build_static,
+            build_threads=CORES,
+        )
+        q_npy = static_dir / "queries.npy"
+        faiss_path = static_dir / "faiss.index"
+        lance_dir = static_dir / "lance"
+
+        # Ultrafine artifacts built fresh in tmp_dir to measure the active build
         uf_store_dir = work / "uf_store"
         st = VerifiedStore(name=label, dim=dim, metric=metric)
         for s in range(0, n_d, 50_000):
@@ -626,23 +715,6 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False) -> list[dict[str, Any]]:
             idx.save(str(uf_idx_dir))
             del idx
 
-        faiss_path = work / "faiss.index"
-        f_idx = faiss.IndexFlatIP(dim) if metric == "cosine" else faiss.IndexFlatL2(dim)
-        f_idx.add(D)
-        faiss.write_index(f_idx, str(faiss_path))
-        del f_idx
-
-        lance_dir = work / "lance"
-        ldb = lancedb.connect(str(lance_dir))
-        tbl_data = pa.table(
-            {
-                "id": pa.array(list(range(n_d)), type=pa.int64()),
-                "vector": pa.FixedSizeListArray.from_arrays(pa.array(D.reshape(-1), type=pa.float32()), dim),
-            }
-        )
-        ldb.create_table("docs", data=tbl_data, mode="overwrite")
-        del ldb, tbl_data
-
         engines = [
             ("ultrafine_store_mmap", uf_store_dir),
             *( [("ultrafine_index_mmap", uf_idx_dir)] if metric == "cosine" else [] ),
@@ -652,14 +724,7 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False) -> list[dict[str, Any]]:
         ]
 
         if include_chroma:
-            chroma_dir = work / "chroma"
-            cc = chromadb.PersistentClient(path=str(chroma_dir))
-            col = cc.create_collection("docs", metadata={"hnsw:space": "ip", "hnsw:M": 32, "hnsw:construction_ef": 64, "hnsw:num_threads": CORES})
-            for s in range(0, n_d, 5_000):
-                e = min(n_d, s + 5_000)
-                col.add(ids=[str(i) for i in range(s, e)], embeddings=D[s:e].tolist())
-            del col, cc
-            engines.append(("chromadb", chroma_dir))
+            engines.append(("chromadb", static_dir / "chroma"))
 
         gc.collect()
         for eng_name, eng_path in engines:
@@ -1049,10 +1114,8 @@ def main() -> None:
     if args.only_filter_cliff:
         with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
             tmp_dir = Path(td)
-            q_dir = tmp_dir / "qdrant"
-            q_dir.mkdir(parents=True, exist_ok=True)
-            q_proc, q_client = start_qdrant(q_dir)
-            pg_proc, pg_conn = comp.start_postgres(tmp_dir / "pg", CORES)
+            q_proc, q_client = start_qdrant(comp.qdrant_storage())
+            pg_proc, pg_conn = comp.start_postgres(comp.pg_storage("systems"), CORES)
             try:
                 filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client, pg_conn)
             finally:
@@ -1089,10 +1152,8 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
         tmp_dir = Path(td)
-        q_dir = tmp_dir / "qdrant"
-        q_dir.mkdir(parents=True, exist_ok=True)
-        q_proc, q_client = start_qdrant(q_dir)
-        pg_proc, pg_conn = comp.start_postgres(tmp_dir / "pg", CORES)
+        q_proc, q_client = start_qdrant(comp.qdrant_storage())
+        pg_proc, pg_conn = comp.start_postgres(comp.pg_storage("systems"), CORES)
         try:
             filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, q_client, pg_conn)
             comp.stop_postgres(pg_proc, pg_conn)

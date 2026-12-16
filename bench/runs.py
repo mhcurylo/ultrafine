@@ -76,7 +76,16 @@ def steps(commit: str) -> dict[str, str]:
     for name, rest in re.findall(r'^\s*step "\$t" (\w+) (.*)$', sh, re.M):
         py = [f for f in re.findall(r"bench/\w+\.py", rest) if f != "bench/run_pinned.py"]
         ex = re.findall(r"examples/(\w+)", rest)
-        out[name] = py[0] if py else next((f for f in files if ex and f.endswith(f"examples/{ex[0]}.rs")), "")
+        rb = re.findall(r"bench/rig-bench/target/release/(\w+)", rest)
+        if py:
+            out[name] = py[0]
+        elif ex:
+            out[name] = next((f for f in files if f.endswith(f"examples/{ex[0]}.rs")), "")
+        elif rb:
+            bin_rs = f"bench/rig-bench/src/bin/{rb[0]}.rs"
+            out[name] = bin_rs if bin_rs in files else ("bench/rig-bench/src/main.rs" if "bench/rig-bench/src/main.rs" in files else "")
+        else:
+            out[name] = ""
     return out
 
 
@@ -94,7 +103,9 @@ def bench_entry(commit: str, path: str, servers: dict[str, str]) -> dict:
     for marker, server in SERVERS.items():
         if marker in text and server in servers:
             comps.append({"name": f"{server} (server)", "version": servers[server]})
-    version = re.search(r'^version = "([^"]+)"', show(commit, "rust/Cargo.toml") or "", re.M)
+    version = re.search(r'^version = "([^"]+)"', show(commit, "Cargo.toml") or "", re.M) or re.search(
+        r'^version = "([^"]+)"', show(commit, "rust/Cargo.toml") or "", re.M
+    )
     return {"sources": sorted(srcs), "ultrafine": {"commit": commit, "version": version.group(1) if version else "?"},
             "competitors": comps}
 

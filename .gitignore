@@ -39,3 +39,6 @@ junit.xml
 # terrarium
 terrarium/Cargo.lock
 terrarium/target/
+
+# Bench crates
+bench/rig-bench/target/

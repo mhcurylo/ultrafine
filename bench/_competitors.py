@@ -26,7 +26,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from _cores import qdrant_env
+from _cores import max_cores, qdrant_env
 
 QDRANT_BIN = Path(__file__).resolve().parent / "cache" / "bin" / "qdrant"
 
@@ -171,7 +171,7 @@ def qdrant_exact():
 
 
 def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, indexes=None, batch: int = 4000,
-               cache_key: str | None = None):
+               cache_key: str | None = None, build_threads: int | None = None):
     """Build an in-process Qdrant Edge shard with the server's settings (HNSW m=32,
     ef_construct=128, INT8 quantile 0.99 in RAM), `cores` search and indexing threads, and run
     its optimizer to completion. `indexes` maps payload field -> "integer" | "keyword".
@@ -179,6 +179,8 @@ def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, 
     with `cores` threads and the first build's time. Returns `(shard, build_s)`."""
     import qdrant_edge as qe
 
+    global _LAST_BUILD_THREADS
+    bt = cores if build_threads is None else build_threads
     dist = {"cosine": qe.Distance.Cosine, "l2": qe.Distance.Euclid, "dot": qe.Distance.Dot}[metric]
     cfg = qe.EdgeConfig(
         vectors=qe.EdgeVectorParams(size=dim, distance=dist),
@@ -193,9 +195,12 @@ def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, 
         path = INDEX_CACHE / f"edge{version('qdrant-edge-py')}_{cache_key}"
         meta = INDEX_CACHE / f"{path.name}.json"
         if meta.exists():
-            return qe.EdgeShard.load(str(path), cfg), json.loads(meta.read_text())["build_s"]
+            info = json.loads(meta.read_text())
+            _LAST_BUILD_THREADS = info.get("build_threads")
+            return qe.EdgeShard.load(str(path), cfg), info["build_s"]
         shutil.rmtree(path, ignore_errors=True)
         path.parent.mkdir(parents=True, exist_ok=True)
+    _warn_if_1t_build(cache_key or str(path), bt)
     t0 = time.perf_counter()
     shard = qe.EdgeShard.create(str(path), cfg)
     kinds = {"integer": qe.PayloadSchemaType.Integer, "keyword": qe.PayloadSchemaType.Keyword}
@@ -209,9 +214,10 @@ def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, 
         shard.update(qe.UpdateOperation.upsert_points(pts))
     shard.optimize()
     build_s = time.perf_counter() - t0
+    _LAST_BUILD_THREADS = bt
     if cache_key is not None:
         shard.flush()
-        meta.write_text(json.dumps({"build_s": build_s}))
+        meta.write_text(json.dumps({"build_s": build_s, "build_threads": bt}))
     return shard, build_s
 
 
@@ -236,16 +242,30 @@ def edge_search(shard, q, k: int, params, flt=None) -> list[int]:
     return [int(p.id) for p in shard.search(req)]
 
 
+def edge_query_batch(shard, Q, k: int, params, flt=None) -> list[list[int]]:
+    import qdrant_edge as qe
+
+    reqs = [qe.QueryRequest(query=qe.Query.Nearest(q.tolist()), limit=k, params=params, filter=flt) for q in Q]
+    return [[int(p.id) for p in row] for row in shard.query_batch(qe.QueryBatchRequest(reqs))]
+
+
 # --- pgvector (D-033) --------------------------------------------------------------------------
 
 PG_DIR = Path(__file__).resolve().parent / "cache" / "pg"  # Postgres 18.7 + pgvector 1.0.0, built locally
 
 
+def pg_storage(name: str) -> Path:
+    """Persistent Postgres data directory under `INDEX_CACHE`, reused across thread passes."""
+    d = INDEX_CACHE / f"pg_{name}"
+    d.parent.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def start_postgres(data_dir: Path, cores: int, shared_buffers: str = "4GB"):
-    """initdb + start a local Postgres with pgvector inside the core budget: one backend plus
-    `cores - 1` parallel workers per query / index build, JIT off, default durability (WAL fsync
-    per commit). Unix socket only (no TCP). Returns `(proc, conn)`; conn is autocommit with the
-    pgvector types registered."""
+    """initdb (when needed) + start a local Postgres with pgvector inside the core budget: one
+    backend plus `cores - 1` parallel workers per query / index build, JIT off, default durability
+    (WAL fsync per commit). Unix socket only (no TCP). Returns `(proc, conn)`; conn is autocommit
+    with the pgvector types registered."""
     import tempfile
 
     import psycopg
@@ -255,10 +275,11 @@ def start_postgres(data_dir: Path, cores: int, shared_buffers: str = "4GB"):
     if not (pg_bin / "postgres").exists():
         raise FileNotFoundError(f"Postgres not built at {PG_DIR} (bench/cloud/setup_stage4.sh builds it)")
     sock = Path(tempfile.mkdtemp(prefix="pg", dir="/tmp"))  # socket paths are limited to ~100 bytes
-    subprocess.run(
-        [pg_bin / "initdb", "-D", data_dir, "-U", "bench", "-A", "trust", "-E", "UTF8", "--locale=C", "-N"],
-        check=True, capture_output=True,
-    )
+    if not (data_dir / "PG_VERSION").exists():
+        subprocess.run(
+            [pg_bin / "initdb", "-D", data_dir, "-U", "bench", "-A", "trust", "-E", "UTF8", "--locale=C", "-N"],
+            check=True, capture_output=True,
+        )
     w = str(max(0, cores - 1))
     conf = {
         "listen_addresses": "", "unix_socket_directories": str(sock), "shared_buffers": shared_buffers,
@@ -333,34 +354,104 @@ def pg_hnsw(conn, table: str, metric: str) -> float:
 # thread count, which Stage 4 runs first) is saved with its build time; later runs load it and
 # report that build time. Keys name the dataset, engine, parameters and library version.
 INDEX_CACHE = Path(__file__).resolve().parent / "cache" / "idx"
+_LAST_BUILD_THREADS: int | None = None
 
 
-def cached_index(key: str, build, save, load):
-    """`(index, build_s)`: `load(dir)` when `key` was built before, else `build()` then `save(index, dir)`."""
+def last_build_threads() -> int | None:
+    """Thread count that performed the build returned by the most recent cached_* / edge_shard call."""
+    return _LAST_BUILD_THREADS
+
+
+def _warn_if_1t_build(label: str, build_threads: int | None) -> None:
+    import sys
+
+    mc = max_cores()
+    if build_threads == 1 and mc > 1:
+        print(
+            f"[cache] warning: building {label} at 1T on a {mc}-core host; run --cores {mc} first to build at max threads",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def dir_cached(key: str, build_fn, build_threads: int | None = None) -> tuple[Path, float]:
+    """`(dir, build_s)` for directory-backed indexes (LanceDB, ChromaDB, Qdrant Edge, static sets)."""
     import json
 
+    global _LAST_BUILD_THREADS
     d = INDEX_CACHE / key
     meta = d / "build.json"
     if meta.exists():
-        return load(d), json.loads(meta.read_text())["build_s"]
+        info = json.loads(meta.read_text())
+        _LAST_BUILD_THREADS = info.get("build_threads")
+        return d, info["build_s"]
+    _warn_if_1t_build(key, build_threads)
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    build_fn(d)
+    build_s = time.perf_counter() - t0
+    _LAST_BUILD_THREADS = build_threads
+    meta.write_text(json.dumps({"build_s": build_s, "build_threads": build_threads}))
+    return d, build_s
+
+
+def cached_index(key: str, build, save, load, build_threads: int | None = None):
+    """`(index, build_s)`: `load(dir)` when `key` was built before, else `build()` then `save(index, dir)`."""
+    import json
+
+    global _LAST_BUILD_THREADS
+    d = INDEX_CACHE / key
+    meta = d / "build.json"
+    if meta.exists():
+        info = json.loads(meta.read_text())
+        _LAST_BUILD_THREADS = info.get("build_threads")
+        return load(d), info["build_s"]
+    _warn_if_1t_build(key, build_threads)
     t0 = time.perf_counter()
     idx = build()
     build_s = time.perf_counter() - t0
     d.mkdir(parents=True, exist_ok=True)
     save(idx, d)
-    meta.write_text(json.dumps({"build_s": build_s}))
+    _LAST_BUILD_THREADS = build_threads
+    meta.write_text(json.dumps({"build_s": build_s, "build_threads": build_threads}))
     return idx, build_s
 
 
-def faiss_cached(key: str, build):
+def pdx_cached(key: str, cls, kwargs: dict, D, build_threads: int | None = None):
+    """Cache any `pdxearch` IVF index class across thread passes."""
+
+    def build():
+        ix = cls(**kwargs)
+        ix.build(D)
+        return ix
+
+    def load(d):
+        import pdxearch
+
+        ix = object.__new__(cls)
+        ix._index = pdxearch.load_index(str(d / "index.pdx"))
+        return ix
+
+    return cached_index(
+        f"pdx_{key}",
+        build,
+        lambda ix, d: ix.save(str(d / "index.pdx")),
+        load,
+        build_threads=build_threads,
+    )
+
+
+def faiss_cached(key: str, build, build_threads: int | None = None):
     import faiss
 
     return cached_index(f"faiss{faiss.__version__}_{key}", build,
                         lambda i, d: faiss.write_index(i, str(d / "index.faiss")),
-                        lambda d: faiss.read_index(str(d / "index.faiss")))
+                        lambda d: faiss.read_index(str(d / "index.faiss")),
+                        build_threads=build_threads)
 
 
-def usearch_cached(key: str, make, build):
+def usearch_cached(key: str, make, build, build_threads: int | None = None):
     """`make()` returns an empty index with the search-time settings; `build(index)` fills it."""
     import usearch
 
@@ -374,7 +465,8 @@ def usearch_cached(key: str, make, build):
         i.load(str(d / "index.usearch"))
         return i
 
-    return cached_index(f"usearch{usearch.__version__}_{key}", b, lambda i, d: i.save(str(d / "index.usearch")), load)
+    return cached_index(f"usearch{usearch.__version__}_{key}", b, lambda i, d: i.save(str(d / "index.usearch")),
+                        load, build_threads=build_threads)
 
 
 def qdrant_storage() -> Path:
@@ -384,19 +476,24 @@ def qdrant_storage() -> Path:
     return d
 
 
-def qdrant_cached(client, col: str, n: int, build) -> float:
+def qdrant_cached(client, col: str, n: int, build, build_threads: int | None = None) -> float:
     """Build time of collection `col`: reused when a previous `build()` completed with `n` points."""
     import json
 
+    global _LAST_BUILD_THREADS
     meta = INDEX_CACHE / f"qdrant_{col}.json"
     if meta.exists() and client.collection_exists(col) and client.count(col, exact=True).count == n:
-        return json.loads(meta.read_text())["build_s"]
+        info = json.loads(meta.read_text())
+        _LAST_BUILD_THREADS = info.get("build_threads")
+        return info["build_s"]
     if client.collection_exists(col):
         client.delete_collection(col)
+    _warn_if_1t_build(f"qdrant_{col}", build_threads)
     t0 = time.perf_counter()
     build()
     wait_qdrant_green(client, col)
     build_s = time.perf_counter() - t0
     INDEX_CACHE.mkdir(parents=True, exist_ok=True)
-    meta.write_text(json.dumps({"build_s": build_s}))
+    _LAST_BUILD_THREADS = build_threads
+    meta.write_text(json.dumps({"build_s": build_s, "build_threads": build_threads}))
     return build_s

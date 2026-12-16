@@ -32,7 +32,7 @@ from mem0.vector_stores.chroma import ChromaDB as Mem0Chroma
 from mem0.vector_stores.faiss import FAISS as Mem0FAISS
 from mem0.vector_stores.qdrant import Qdrant as Mem0Qdrant
 import numpy as np
-from qdrant_client import QdrantClient
+from qdrant_client import QdrantClient, models
 
 import ultrafine_vec
 from ultrafine_vec.integrations.mem0 import UltrafineMem0VectorStore
@@ -61,7 +61,7 @@ def latency_stats(lats_ms: list[float]) -> dict[str, float]:
 
 
 def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient]:
-    proc, client, _ = comp.start_qdrant(storage_dir, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, CORES, prefer_grpc=False)
+    proc, client, _ = comp.start_qdrant(storage_dir, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, CORES, prefer_grpc=True)
     return proc, client
 
 
@@ -287,6 +287,7 @@ def bench_temporal_and_batch(
 ) -> dict[str, Any]:
     print("\n==================== Mem0 Temporal + Multi-Tenant Filtering (10k & 50k) & search_batch ====================")
     filter_rows: list[dict[str, Any]] = []
+    batch_rows: list[dict[str, Any]] = []
     # LoCoMo/LongMemEval-style temporal + $or multi-tenant filter
     # Note: Ultrafine handles ISO-8601 strings; Mem0 Qdrant & Chroma require numeric timestamps for range filters,
     # so we include created_ts alongside created_at and use the native range field supported by each provider.
@@ -312,13 +313,18 @@ def bench_temporal_and_batch(
             ],
             dtype=bool,
         )
-        allowed = np.flatnonzero(mask)
-        gt_sets: list[set[str]] = []
+        allowed = np.flatnonzero(mask).astype(np.int64)
+        id_to_row = {doc_id: idx for idx, doc_id in enumerate(ids)}
         n_q = 40
-        for qi in range(n_q):
-            sc = D[allowed] @ Q[qi]
-            top = np.argpartition(sc, -10)[-10:]
-            gt_sets.append({ids[int(allowed[j])] for j in top.tolist()})
+        gt_rows = comp.topk_f64(D, Q[:n_q], 10, rows=allowed)
+
+        q100_arr = np.ascontiguousarray(Q[np.arange(100) % len(Q)], dtype=np.float32) if n_docs == 50_000 else None
+        q100 = [q100_arr[i].tolist() for i in range(100)] if q100_arr is not None else []
+        gt_100 = comp.topk_f64(D, q100_arr, 10, rows=allowed) if q100_arr is not None else None
+
+        def eval_exset(preds_ids: list[list[str]], q_mat: np.ndarray, gt_mat: np.ndarray) -> float:
+            pred_rows = [[id_to_row[pid] for pid in row if pid in id_to_row] for row in preds_ids]
+            return comp.exset_tie_safe(D, q_mat, pred_rows, gt_mat, allowed)
 
         # 1. UltrafineMem0VectorStore (full ISO-8601 + $or + tz offset)
         uf = UltrafineMem0VectorStore(collection_name=f"filt_{n_docs}", embedding_model_dims=dim, distance_strategy="cosine")
@@ -338,29 +344,42 @@ def bench_temporal_and_batch(
             res = uf.search("q", qv, top_k=10, filters=uf_flt)
             lats.append((time.perf_counter() - t0) * 1000.0)
             preds.append([r.id for r in res])
-        ex = sum(1 for p, g in zip(preds, gt_sets) if set(p) == g) / n_q
+        ex = eval_exset(preds, Q[:n_q], gt_rows)
         st = latency_stats(lats)
         filter_rows.append({"n_docs": n_docs, "engine": "UltrafineMem0VectorStore", **st, "exact_set_fp32": ex})
         print(f"  N={n_docs:5,d} | {'UltrafineMem0VectorStore':26s} | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms | ExSet={100*ex:5.1f}%")
 
-        # search_batch vs sequential at N=50k
-        batch_res = {}
+        # search_batch vs sequential at N=50k across providers
         if n_docs == 50_000:
-            q100 = [Q[i % len(Q)].tolist() for i in range(100)]
+            assert q100_arr is not None and gt_100 is not None
             t0 = time.perf_counter()
             for qv in q100:
                 _ = uf.search("q", qv, top_k=10, filters=uf_flt)
             seq_ms = (time.perf_counter() - t0) * 1000.0
 
             t0 = time.perf_counter()
-            _ = uf.search_batch(["q"] * len(q100), q100, top_k=10, filters=uf_flt)
+            batch_out = uf.search_batch(["q"] * len(q100), q100, top_k=10, filters=uf_flt)
             bat_ms = (time.perf_counter() - t0) * 1000.0
-            batch_res = {"n_queries": 100, "sequential_ms": seq_ms, "search_batch_ms": bat_ms, "speedup": seq_ms / bat_ms}
-            print(f"  [search_batch 100q @ 50k] seq={seq_ms:.1f}ms vs batch={bat_ms:.1f}ms ({seq_ms/bat_ms:.2f}x)")
+            bat_ex = eval_exset([[r.id for r in row] for row in batch_out], q100_arr, gt_100)
+            batch_rows.append({
+                "engine": "UltrafineMem0VectorStore",
+                "n_queries": 100,
+                "sequential_ms": seq_ms,
+                "search_batch_ms": bat_ms,
+                "ms_per_query": bat_ms / 100.0,
+                "speedup": seq_ms / bat_ms,
+                "exact_set_fp32": bat_ex,
+            })
+            print(f"  [search_batch 100q @ 50k] {'UltrafineMem0VectorStore':26s}: seq={seq_ms:6.1f}ms vs batch={bat_ms:6.1f}ms ({bat_ms/100.0:.3f} ms/q, {seq_ms/bat_ms:.2f}x, ExSet={100*bat_ex:5.1f}%)")
         del uf
 
-        # 2. Mem0 Qdrant (server, using numeric created_ts + $or)
-        qd = Mem0Qdrant(collection_name=f"mem0_filt_{n_docs}", embedding_model_dims=dim, client=q_client)
+        # 2. Mem0 Qdrant (server, payload-indexed, numeric created_ts + $or)
+        qd_col = f"mem0_filt_{n_docs}"
+        qd = Mem0Qdrant(collection_name=qd_col, embedding_model_dims=dim, client=q_client)
+        q_client.create_payload_index(qd_col, "user_id", models.PayloadSchemaType.KEYWORD)
+        q_client.create_payload_index(qd_col, "agent_id", models.PayloadSchemaType.KEYWORD)
+        q_client.create_payload_index(qd_col, "category", models.PayloadSchemaType.KEYWORD)
+        q_client.create_payload_index(qd_col, "created_ts", models.PayloadSchemaType.INTEGER)
         for s in range(0, n_docs, 2000):
             e = min(n_docs, s + 2000)
             qd.insert(D[s:e].tolist(), payloads=pls[s:e], ids=ids[s:e])
@@ -378,14 +397,35 @@ def bench_temporal_and_batch(
                 res = qd.search("q", qv, top_k=10, filters=qd_flt)
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([str(r.id) for r in res])
-            ex = sum(1 for p, g in zip(preds, gt_sets) if set(p) == g) / n_q
+            ex = eval_exset(preds, Q[:n_q], gt_rows)
             st = latency_stats(lats)
             filter_rows.append({"n_docs": n_docs, "engine": "Mem0 Qdrant", **st, "exact_set_fp32": ex})
             print(f"  N={n_docs:5,d} | {'Mem0 Qdrant':26s} | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms | ExSet={100*ex:5.1f}%")
+            if n_docs == 50_000:
+                assert q100_arr is not None and gt_100 is not None
+                t0 = time.perf_counter()
+                for qv in q100:
+                    _ = qd.search("q", qv, top_k=10, filters=qd_flt)
+                seq_ms = (time.perf_counter() - t0) * 1000.0
+
+                t0 = time.perf_counter()
+                batch_out = qd.search_batch(["q"] * len(q100), q100, top_k=10, filters=qd_flt)
+                bat_ms = (time.perf_counter() - t0) * 1000.0
+                bat_ex = eval_exset([[str(r.id) for r in row] for row in batch_out], q100_arr, gt_100)
+                batch_rows.append({
+                    "engine": "Mem0 Qdrant",
+                    "n_queries": 100,
+                    "sequential_ms": seq_ms,
+                    "search_batch_ms": bat_ms,
+                    "ms_per_query": bat_ms / 100.0,
+                    "speedup": seq_ms / bat_ms,
+                    "exact_set_fp32": bat_ex,
+                })
+                print(f"  [search_batch 100q @ 50k] {'Mem0 Qdrant':26s}: seq={seq_ms:6.1f}ms vs batch={bat_ms:6.1f}ms ({bat_ms/100.0:.3f} ms/q, {seq_ms/bat_ms:.2f}x, ExSet={100*bat_ex:5.1f}%)")
         except Exception as exc:
             filter_rows.append({"n_docs": n_docs, "engine": "Mem0 Qdrant", "error": str(exc)})
             print(f"  N={n_docs:5,d} | {'Mem0 Qdrant':26s} | unsupported/err: {exc}")
-        q_client.delete_collection(f"mem0_filt_{n_docs}")
+        q_client.delete_collection(qd_col)
         del qd
 
         # 3. Mem0 ChromaDB
@@ -403,10 +443,31 @@ def bench_temporal_and_batch(
                 res = ch.search("q", qv, top_k=10, filters=qd_flt)
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([str(r.id) for r in res])
-            ex = sum(1 for p, g in zip(preds, gt_sets) if set(p) == g) / n_q
+            ex = eval_exset(preds, Q[:n_q], gt_rows)
             st = latency_stats(lats)
             filter_rows.append({"n_docs": n_docs, "engine": "Mem0 ChromaDB", **st, "exact_set_fp32": ex})
             print(f"  N={n_docs:5,d} | {'Mem0 ChromaDB':26s} | p50={st['p50_ms']:6.3f} p99={st['p99_ms']:6.3f}ms | ExSet={100*ex:5.1f}%")
+            if n_docs == 50_000:
+                assert q100_arr is not None and gt_100 is not None
+                t0 = time.perf_counter()
+                for qv in q100:
+                    _ = ch.search("q", qv, top_k=10, filters=qd_flt)
+                seq_ms = (time.perf_counter() - t0) * 1000.0
+
+                t0 = time.perf_counter()
+                batch_out = ch.search_batch(["q"] * len(q100), q100, top_k=10, filters=qd_flt)
+                bat_ms = (time.perf_counter() - t0) * 1000.0
+                bat_ex = eval_exset([[str(r.id) for r in row] for row in batch_out], q100_arr, gt_100)
+                batch_rows.append({
+                    "engine": "Mem0 ChromaDB",
+                    "n_queries": 100,
+                    "sequential_ms": seq_ms,
+                    "search_batch_ms": bat_ms,
+                    "ms_per_query": bat_ms / 100.0,
+                    "speedup": seq_ms / bat_ms,
+                    "exact_set_fp32": bat_ex,
+                })
+                print(f"  [search_batch 100q @ 50k] {'Mem0 ChromaDB':26s}: seq={seq_ms:6.1f}ms vs batch={bat_ms:6.1f}ms ({bat_ms/100.0:.3f} ms/q, {seq_ms/bat_ms:.2f}x, ExSet={100*bat_ex:5.1f}%)")
         except Exception as exc:
             filter_rows.append({"n_docs": n_docs, "engine": "Mem0 ChromaDB", "error": str(exc)})
             print(f"  N={n_docs:5,d} | {'Mem0 ChromaDB':26s} | unsupported/err: {exc}")
@@ -414,7 +475,7 @@ def bench_temporal_and_batch(
         shutil.rmtree(ch_dir, ignore_errors=True)
         gc.collect()
 
-    return {"temporal_filters": filter_rows, "search_batch": batch_res}
+    return {"temporal_filters": filter_rows, "search_batch": batch_rows}
 
 
 def main() -> None:

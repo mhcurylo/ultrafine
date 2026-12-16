@@ -18,7 +18,9 @@ MAX=${MAX:-$(nproc)}
 STEP_TIMEOUT=${STEP_TIMEOUT:-3h}
 PY=bench/.venv/bin/python
 { lscpu; numactl --hardware; uname -a; git rev-parse HEAD; } > "$OUT/machine.txt"
-{ date -u +%F; git rev-parse HEAD; echo "dirty: $(git status --porcelain | wc -l)"; bench/cache/bin/qdrant --version; bench/cache/pg/bin/postgres --version
+{ date -u +%F; git rev-parse HEAD; echo "dirty: $(git status --porcelain | wc -l)"
+  echo "UF_PYPI_VERSION=${UF_PYPI_VERSION:-local} UF_CRATES_VERSION=${UF_CRATES_VERSION:-local}"
+  bench/cache/bin/qdrant --version; bench/cache/pg/bin/postgres --version
   uv pip freeze --python "$PY" 2>/dev/null || "$PY" -m pip freeze; } > "$OUT/versions.txt" 2>&1
 THREADS=("$MAX"); for t in 4 1; do (( t < MAX )) && THREADS+=("$t"); done
 
@@ -35,22 +37,29 @@ step() {  # step T NAME cmd...
 
 for t in "${THREADS[@]}"; do
     # 1. batching table: Q = 1 vs Q = 8 (engine and store), plus the Rig path
-    step "$t" batch $PY bench/bench_batch.py --cores "$t" arxiv768_100k arxiv768_1m dbpedia1536_100k
-    step "$t" batch_store $PY bench/bench_batch.py --cores "$t" --store arxiv768_100k arxiv768_1m
+    if (( t > 1 || MAX == 1 )); then
+        step "$t" batch $PY bench/bench_batch.py --cores "$t" arxiv768_100k arxiv768_1m dbpedia1536_100k
+        step "$t" batch_store $PY bench/bench_batch.py --cores "$t" --store arxiv768_100k arxiv768_1m
+    fi
     step "$t" rig_sweep_1m $PY bench/run_pinned.py --cores "$t" -- target/release/examples/bench_rig_concurrent \
         --cores "$t" --store bench/cache/cloud/arxiv768_1m --sweep 1,8 --out "$OUT/t$t/rig_sweep_1m.json"
     step "$t" rig_sweep_100k $PY bench/run_pinned.py --cores "$t" -- target/release/examples/bench_rig_concurrent \
         --cores "$t" --store bench/cache/cloud/arxiv768_100k --sweep 1,8 --out "$OUT/t$t/rig_sweep_100k.json"
+    step "$t" rig_competitors $PY bench/run_pinned.py --cores "$t" -- bench/rig-bench/target/release/bench_rig_competitors \
+        --cores "$t" --npz bench/cache/arxiv768_100k.npz --cache-dir bench/cache/idx/rig \
+        --qdrant-bin bench/cache/bin/qdrant --out "$OUT/t$t/rig_competitors.json"
     step "$t" batch_competitors $PY bench/bench_batch_competitors.py --cores "$t" arxiv768_100k arxiv768_1m
-    # 2-3. cross-engine, filtered, cold start (needs the systems JSON), durability, Mem0
+    # 2-3. cross-engine (includes cold_start), filtered, sparse+hybrid, durability, Mem0
     step "$t" standalone_systems $PY bench/bench_standalone_systems.py --cores "$t"
-    step "$t" cold_start $PY bench/bench_standalone_systems.py --cores "$t" --only-cold-start
     step "$t" filtered $PY bench/bench_filtered.py --cores "$t"
+    step "$t" sparse_hybrid $PY bench/bench_sparse_hybrid.py --cores "$t"
     if [[ $t == "${THREADS[0]}" ]]; then
         step "$t" durability $PY bench/durability_probe.py --cores "$t"
         step "$t" mem0 $PY bench/bench_integrations_mem0.py --cores "$t"
     fi
     step "$t" standalone_pareto $PY bench/bench_standalone_pareto.py --cores "$t"
-    step "$t" pdx_head_to_head $PY bench/bench_pdx_head_to_head.py --cores "$t" --include-large
+    if (( t > 1 || MAX == 1 )); then
+        step "$t" pdx_head_to_head $PY bench/bench_pdx_head_to_head.py --cores "$t" --include-large
+    fi
 done
 date -u > "$OUT/DONE"

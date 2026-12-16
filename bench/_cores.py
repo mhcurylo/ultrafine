@@ -59,8 +59,22 @@ def perf_cores() -> int | None:
     return int(out) if out.isdigit() else None
 
 
+def max_cores() -> int:
+    """Unrestricted performance-core budget detected before `pin_cores` lowers affinity."""
+    env = os.environ.get("ULTRAFINE_MAX_CORES", "")
+    if env.isdigit() and int(env) > 0:
+        return int(env)
+    if platform.system() == "Darwin":
+        return perf_cores() or os.cpu_count() or 1
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
 def pin_cores(n: int, qos: str = "interactive") -> str:
     """Restrict this process to `n` worker threads on real cores; returns a one-line description."""
+    os.environ.setdefault("ULTRAFINE_MAX_CORES", str(max_cores()))
     for v in THREAD_VARS:
         os.environ[v] = str(n)
     if platform.system() == "Darwin":

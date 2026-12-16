@@ -221,6 +221,7 @@ def run_dataset_suite(
         preds: list[list[int]],
         exact_reads: float,
         guarantee: str,
+        build_threads: int | None = None,
     ) -> None:
         st = latency_stats(lat_ms)
         ev = eval_predictions(preds, gt_fp_ranked, gt_ref_sets, k)
@@ -236,6 +237,7 @@ def run_dataset_suite(
             "ram_mb": ram_mb,
             "footprint_kind": footprint_kind,
             "build_s": build_s,
+            "build_threads": build_threads,
             **st,
             **ev,
             "exact_reads": exact_reads,
@@ -270,7 +272,7 @@ def run_dataset_suite(
                 ref_i, _ = uf_idx.exact_brute_force(Q[qi], k=k)
                 gt_ref_sets.append(set(int(x) for x in ref_i.tolist()))
 
-        for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
+        for par, t_lbl in ([(False, "1T")] if (n_d < 8192 or MT_THREADS == 1) else [(False, "1T"), (True, MT_LABEL)]):
             for ordered, tag in [(True, "ord")]:
                 _ = uf_idx.search(Q[0], k=k, threads=None if par else 1)
                 lats: list[float] = []
@@ -292,6 +294,7 @@ def run_dataset_suite(
                     preds,
                     float(np.mean(reads)),
                     "YES (Lean 0-ax)",
+                    build_threads=MT_THREADS,
                 )
         del uf_idx
         gc.collect()
@@ -329,6 +332,7 @@ def run_dataset_suite(
                     preds,
                     float(np.mean(reads)),
                     "YES (Lean 0-ax)",
+                    build_threads=MT_THREADS,
                 )
             del store
             shutil.rmtree(store_dir, ignore_errors=True)
@@ -356,7 +360,7 @@ def run_dataset_suite(
         n_blocks = padded_dim // 32
         uf_l2_ram_mb = n_d * (padded_dim + 4 * n_blocks + 4 + 8) / 1e6
 
-        for par, t_lbl in ([(False, "1T")] if n_d < 8192 else [(False, "1T"), (True, MT_LABEL)]):
+        for par, t_lbl in ([(False, "1T")] if (n_d < 8192 or MT_THREADS == 1) else [(False, "1T"), (True, MT_LABEL)]):
             _ = store.search(Q[0], k=k, threads=None if par else 1)
             lats = []
             preds = []
@@ -377,6 +381,7 @@ def run_dataset_suite(
                 preds,
                 float(np.mean(reads)),
                 "YES (Lean 0-ax)",
+                build_threads=MT_THREADS,
             )
         del store
         shutil.rmtree(store_dir, ignore_errors=True)
@@ -389,7 +394,7 @@ def run_dataset_suite(
     f_flat.add(D)
     ff_build = time.perf_counter() - t0
     ff_ram = D.nbytes / 1e6
-    for n_t in ([1] if n_d < 8192 else [1, MT_THREADS]):
+    for n_t in ([1] if (n_d < 8192 or MT_THREADS == 1) else [1, MT_THREADS]):
         faiss.omp_set_num_threads(n_t)
         _ = f_flat.search(Q[0:1], k)
         lats = []
@@ -409,20 +414,24 @@ def run_dataset_suite(
             preds,
             float(n_d),
             "Exact FP32",
+            build_threads=1,
         )
     del f_flat
     gc.collect()
 
     # --- 3. FAISS IndexScalarQuantizer(QT_8bit) ---
-    faiss.omp_set_num_threads(MT_THREADS)
-    t0 = time.perf_counter()
-    f_sq8 = faiss.IndexScalarQuantizer(dim, faiss.ScalarQuantizer.QT_8bit, faiss_metric)
-    f_sq8.train(D)
-    f_sq8.add(D)
-    sq_build = time.perf_counter() - t0
+    def build_sq8():
+        faiss.omp_set_num_threads(MT_THREADS)
+        idx = faiss.IndexScalarQuantizer(dim, faiss.ScalarQuantizer.QT_8bit, faiss_metric)
+        idx.train(D)
+        idx.add(D)
+        return idx
+
+    f_sq8, sq_build = comp.faiss_cached(f"sq8_{metric}_{name}", build_sq8, build_threads=MT_THREADS)
+    sq_bt = comp.last_build_threads()
     sq_ram = (n_d * dim) / 1e6
 
-    for n_t in ([1] if n_d < 8192 else [1, MT_THREADS]):
+    for n_t in ([1] if (n_d < 8192 or MT_THREADS == 1) else [1, MT_THREADS]):
         faiss.omp_set_num_threads(n_t)
         _ = f_sq8.search(Q[0:1], k)
         lats = []
@@ -432,7 +441,8 @@ def run_dataset_suite(
             _, ids = f_sq8.search(Q[qi : qi + 1], k)
             lats.append((time.perf_counter() - t0) * 1000.0)
             preds.append([int(x) for x in ids[0].tolist()])
-        record("FAISS SQ8 (raw INT8)", f"{n_t}T", sq_ram, "RAM", sq_build, lats, preds, 0.0, "No")
+        record("FAISS SQ8 (raw INT8)", f"{n_t}T", sq_ram, "RAM", sq_build, lats, preds, 0.0, "No",
+               build_threads=sq_bt)
 
         for mult in (3, 5):
             cand_k = min(n_d, k * mult)
@@ -455,6 +465,7 @@ def run_dataset_suite(
                 preds,
                 float(cand_k),
                 "No (heuristic)",
+                build_threads=sq_bt,
             )
     del f_sq8
     gc.collect()
@@ -462,7 +473,7 @@ def run_dataset_suite(
     # --- 4. USearch exact (small/medium) & HNSW f32/i8 ---
     us_metric = MetricKind.Cos if metric == "cosine" else MetricKind.L2sq
     if run_usearch_exact:
-        for n_t in ([1] if n_d < 8192 else [1, MT_THREADS]):
+        for n_t in ([1] if (n_d < 8192 or MT_THREADS == 1) else [1, MT_THREADS]):
             _ = usearch_search(D, Q[0], k, us_metric, exact=True, threads=n_t)
             lats = []
             preds = []
@@ -471,7 +482,8 @@ def run_dataset_suite(
                 m = usearch_search(D, Q[qi], k, us_metric, exact=True, threads=n_t)
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([int(x) for x in m.keys.tolist()])
-            record("USearch exact f32", f"{n_t}T", D.nbytes / 1e6, "RAM", 0.0, lats, preds, float(n_d), "Exact FP32")
+            record("USearch exact f32", f"{n_t}T", D.nbytes / 1e6, "RAM", 0.0, lats, preds, float(n_d), "Exact FP32",
+                   build_threads=n_t)
 
     keys = np.arange(n_d, dtype=np.uint64)
     for dtype_lbl, skind in [("f32", ScalarKind.F32), ("i8", ScalarKind.I8)]:
@@ -486,7 +498,9 @@ def run_dataset_suite(
                 expansion_search=64,
             ),
             lambda i: i.add(keys, D, threads=MT_THREADS),
+            build_threads=MT_THREADS,
         )
+        uh_bt = comp.last_build_threads()
         uh_ram = u_hnsw.memory_usage / 1e6
         for efs in (16, 64, 128):
             u_hnsw.expansion_search = efs
@@ -508,6 +522,7 @@ def run_dataset_suite(
                 preds,
                 0.0,
                 "No (ANN)",
+                build_threads=uh_bt,
             )
         del u_hnsw
         gc.collect()
@@ -523,7 +538,9 @@ def run_dataset_suite(
 
     # --- 5. Qdrant Edge (in-process, same HNSW/INT8 settings as the server) ---
     edge, e_build = comp.edge_shard(tmp_dir / f"{name}_edge", dim, metric, MT_THREADS, D,
-                                     cache_key=f"hnsw_{metric}_m32_efc128_int8_{name}")
+                                     cache_key=f"hnsw_{metric}_m32_efc128_int8_{name}",
+                                     build_threads=MT_THREADS)
+    e_bt = comp.last_build_threads()
     e_ram = (D.nbytes + n_d * dim) / 1e6
     e_configs = [
         ("Qdrant Edge HNSW+INT8 (rescore=False)", comp.edge_params(rescore=None), 0.0, "No (ANN+INT8)"),
@@ -533,7 +550,7 @@ def run_dataset_suite(
         e_configs.insert(0, ("Qdrant Edge exact (FP32)", comp.edge_params(exact=True), float(n_d), "Exact FP32"))
     for eng_lbl, sp, reads_est, guar in e_configs:
         lats, preds = timed(lambda q, sp=sp: comp.edge_search(edge, q, k, sp))
-        record(eng_lbl, MT_LABEL, e_ram, "EST", e_build, lats, preds, reads_est, guar)
+        record(eng_lbl, MT_LABEL, e_ram, "EST", e_build, lats, preds, reads_est, guar, build_threads=e_bt)
     edge.close()
     del edge
     gc.collect()
@@ -541,31 +558,48 @@ def run_dataset_suite(
     # --- 6. pgvector (Postgres 18.7 + pgvector 1.0.0, local socket, 1 + (cores-1) workers) ---
     if pg_conn is not None and D.nbytes <= 512e6:
         _, op = comp.PG_OPS[metric]
-        sql = f"SELECT id FROM items ORDER BY embedding {op} %s LIMIT {k}"
-        pg_fn = lambda q: [r[0] for r in pg_conn.execute(sql, (q,)).fetchall()]  # noqa: E731
-        p_load = comp.pg_load(pg_conn, "items", D)
+        pg_tbl = f"items_{name}"
+        pg_meta = comp.INDEX_CACHE / f"pg_{name}.json"
+        sql = f"SELECT id FROM {pg_tbl} ORDER BY embedding {op} %s LIMIT {k}"
+        pg_fn = lambda q, sql=sql: [r[0] for r in pg_conn.execute(sql, (q,)).fetchall()]  # noqa: E731
+        reg = pg_conn.execute(f"SELECT to_regclass('{pg_tbl}')").fetchone()[0]
+        has_idx = reg is not None and pg_meta.exists() and pg_conn.execute(f"SELECT count(*) FROM {pg_tbl}").fetchone()[0] == n_d
+        if has_idx:
+            info = json.loads(pg_meta.read_text())
+            p_load = info.get("load_s", info["build_s"])
+            p_build = info["build_s"]
+            p_bt = info.get("build_threads")
+        else:
+            comp._warn_if_1t_build(pg_tbl, MT_THREADS)
+            p_load = comp.pg_load(pg_conn, pg_tbl, D)
+            p_build = p_load + comp.pg_hnsw(pg_conn, pg_tbl, metric)
+            p_bt = MT_THREADS
+            pg_meta.write_text(json.dumps({"load_s": p_load, "build_s": p_build, "build_threads": p_bt}))
+        p_ram = pg_conn.execute(f"SELECT pg_total_relation_size('{pg_tbl}')").fetchone()[0] / 1e6
         if n_d <= 100_000:
+            pg_conn.execute("SET enable_indexscan = off")
+            pg_conn.execute("SET enable_bitmapscan = off")
             lats, preds = timed(pg_fn)
-            record("pgvector exact (seq scan)", "srv", D.nbytes / 1e6, "EST", p_load, lats, preds, float(n_d), "Exact FP32")
-        p_build = p_load + comp.pg_hnsw(pg_conn, "items", metric)
-        p_ram = pg_conn.execute("SELECT pg_total_relation_size('items')").fetchone()[0] / 1e6
+            pg_conn.execute("RESET enable_indexscan")
+            pg_conn.execute("RESET enable_bitmapscan")
+            record("pgvector exact (seq scan)", "srv", D.nbytes / 1e6, "EST", p_load, lats, preds, float(n_d),
+                   "Exact FP32", build_threads=p_bt)
         for efs in (64, 128):
             pg_conn.execute(f"SET hnsw.ef_search = {efs}")
             lats, preds = timed(pg_fn)
-            record(f"pgvector HNSW (m=32, efS={efs})", "srv", p_ram, "DISK", p_build, lats, preds, 0.0, "No (ANN)")
-        pg_conn.execute("DROP TABLE items")
+            record(f"pgvector HNSW (m=32, efS={efs})", "srv", p_ram, "DISK", p_build, lats, preds, 0.0,
+                   "No (ANN)", build_threads=p_bt)
         gc.collect()
 
     # --- 7. Qdrant 1.20.3 server (gRPC) ---
     if run_qdrant and qdrant_client is not None:
         q_dist = models.Distance.COSINE if metric == "cosine" else models.Distance.EUCLID
-        on_disk_vecs = n_d >= 500_000
-        col_name = f"pareto_{name}_int8"
+        col_name = f"pareto_{name}_int8_ram"
 
         def build_qdrant() -> None:
             qdrant_client.create_collection(
                 collection_name=col_name,
-                vectors_config=models.VectorParams(size=dim, distance=q_dist, on_disk=on_disk_vecs),
+                vectors_config=models.VectorParams(size=dim, distance=q_dist, on_disk=False),
                 hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
                 quantization_config=models.ScalarQuantization(
                     scalar=models.ScalarQuantizationConfig(
@@ -585,8 +619,9 @@ def run_dataset_suite(
                     parallel=1,  # client worker processes would sit outside the core budget
                 )
 
-        q_build = comp.qdrant_cached(qdrant_client, col_name, n_d, build_qdrant)
-        q_ram = (n_d * dim) / 1e6 if on_disk_vecs else (D.nbytes + n_d * dim) / 1e6
+        q_build = comp.qdrant_cached(qdrant_client, col_name, n_d, build_qdrant, build_threads=MT_THREADS)
+        q_bt = comp.last_build_threads()
+        q_ram = (D.nbytes + n_d * dim) / 1e6
 
         configs = [
             ("Qdrant 1.20 HNSW+INT8 (rescore=False)", models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=False)), 0.0, "No (ANN+INT8)"),
@@ -616,6 +651,7 @@ def run_dataset_suite(
                 preds,
                 reads_est,
                 guar,
+                build_threads=q_bt,
             )
         gc.collect()
 
@@ -633,7 +669,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="uf_pareto_") as td:
         tmp_dir = Path(td)
         q_proc, q_client, ping = start_qdrant(comp.qdrant_storage())
-        pg_proc, pg_conn = comp.start_postgres(tmp_dir / "pg", CORES)
+        pg_proc, pg_conn = comp.start_postgres(comp.pg_storage("pareto"), CORES)
         print(f"Qdrant 1.20.3 started (gRPC ping mean={ping['grpc_ping_mean_ms']:.3f} ms)")
 
         try:
