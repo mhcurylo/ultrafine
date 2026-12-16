@@ -144,23 +144,34 @@ pub(crate) fn flush_tiny_f64(x: f64) -> f64 {
 /// [`prepare_unit_f64_padded`] rule. An `f32` vector and the same values as `f64` give identical
 /// codes, so every binding and adapter stores and queries the same integers.
 pub(crate) fn prepare_unit_f32_padded(v: &[f32], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
-    validate_finite_f32(v)?;
-    prepare_unit_padded(v, padded_dim, widen_f32)
+    let mut padded = vec![0i16; padded_dim];
+    let norm = prepare_unit_f32_into(v, &mut padded)?;
+    Ok((padded, norm))
 }
 
 /// Unit codes and Q20.20 norm of an `f64` vector, the one float-to-integer rule for stored and
 /// query vectors: values with `|x| < 2^-511` count as `0`; `unit = x / ‖x‖` in `f64`, clamped to
 /// `[-1, 1]`; `code = round_ties_even(unit · 32767)`.
 pub(crate) fn prepare_unit_f64_padded(v: &[f64], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
-    validate_finite_f64(v)?;
-    prepare_unit_padded(v, padded_dim, |x| x)
+    let mut padded = vec![0i16; padded_dim];
+    let norm = prepare_unit_f64_into(v, &mut padded)?;
+    Ok((padded, norm))
 }
 
-fn prepare_unit_padded<T: Copy>(
-    v: &[T],
-    padded_dim: usize,
-    to_f64: impl Fn(T) -> f64,
-) -> Result<(Vec<i16>, u64)> {
+/// Quantize a unit `f32` vector directly into a pre-allocated padded `i16` slice (`dst.len() >= v.len()`).
+pub(crate) fn prepare_unit_f32_into(v: &[f32], dst: &mut [i16]) -> Result<u64> {
+    validate_finite_f32(v)?;
+    prepare_unit_into(v, dst, widen_f32)
+}
+
+/// Quantize a unit `f64` vector directly into a pre-allocated padded `i16` slice (`dst.len() >= v.len()`).
+pub(crate) fn prepare_unit_f64_into(v: &[f64], dst: &mut [i16]) -> Result<u64> {
+    validate_finite_f64(v)?;
+    prepare_unit_into(v, dst, |x| x)
+}
+
+fn prepare_unit_into<T: Copy>(v: &[T], dst: &mut [i16], to_f64: impl Fn(T) -> f64) -> Result<u64> {
+    debug_assert!(dst.len() >= v.len());
     let mut sq = 0.0f64;
     for &x in v {
         let x = flush_tiny_f64(to_f64(x));
@@ -168,17 +179,18 @@ fn prepare_unit_padded<T: Copy>(
     }
     let norm = sq.sqrt();
     let norm_q20 = norm_to_q20(norm)?;
-    let mut padded_i16 = vec![0i16; padded_dim];
     if norm == 0.0 {
-        return Ok((padded_i16, 0));
+        dst.fill(0);
+        return Ok(0);
     }
     let scale = S_REF as f64;
-    for (dst, &x) in padded_i16.iter_mut().zip(v.iter()) {
+    for (slot, &x) in dst[..v.len()].iter_mut().zip(v.iter()) {
         let unit = (flush_tiny_f64(to_f64(x)) / norm).clamp(-1.0, 1.0);
         let scaled = (unit * scale).round_ties_even() as i64;
-        *dst = scaled.clamp(-S_REF, S_REF) as i16;
+        *slot = scaled.clamp(-S_REF, S_REF) as i16;
     }
-    Ok((padded_i16, norm_q20))
+    dst[v.len()..].fill(0);
+    Ok(norm_q20)
 }
 
 #[cfg(test)]

@@ -82,6 +82,17 @@ impl ThreadBudget {
     }
 }
 
+/// Workers for a fan-out, or `None` to run inline: `threads` caps the current rayon pool, and
+/// `Some(1)` returns before rayon is touched (so it never creates the global pool).
+pub(crate) fn fan_out(threads: Threads) -> Option<usize> {
+    if threads == INLINE {
+        return None;
+    }
+    let pool = rayon::current_num_threads();
+    let n = threads.map_or(pool, |k| k.get().min(pool));
+    (n > 1).then_some(n)
+}
+
 /// Parse a caller's thread count: `None` stays `None`, `0` is rejected.
 ///
 /// # Errors

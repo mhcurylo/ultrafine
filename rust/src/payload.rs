@@ -187,6 +187,13 @@ impl PayloadStore {
         }
     }
 
+    pub fn reserve(&mut self, additional: usize) {
+        match self {
+            Self::Memory(vec) => vec.reserve(additional),
+            Self::DiskBacked { delta, .. } => delta.reserve(additional),
+        }
+    }
+
     /// Reclaim any in-RAM payload value immediately when a slot is tombstoned.
     pub fn clear_slot(&mut self, slot: usize) {
         match self {

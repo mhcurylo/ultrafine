@@ -217,29 +217,50 @@ impl StoreInner {
         Ok(())
     }
 
-    pub(super) fn insert_slot(
-        &mut self,
-        id: String,
-        doc_id: Option<String>,
-        padded_i16: &[i16],
-        norm_q20: u64,
-        payload: Value,
-        sparse: Option<&SparseVector>,
-    ) -> Result<()> {
+    pub(super) fn check_slot_capacity(&self, add: usize) -> Result<()> {
         // Slots are u32 throughout (id index, payload and expiry bitmaps).
-        if self.slot_to_id.len() >= u32::MAX as usize {
+        if self.slot_to_id.len().saturating_add(add) > u32::MAX as usize {
             return Err(UltrafineError::InvalidParameter(
                 "store is full: at most 2^32 - 1 slots (compact to reclaim deleted ones)".into(),
             ));
         }
-        // Also builds the index before this slot exists (an insert into a build that already
-        // saw the slot would be a no-op anyway).
+        Ok(())
+    }
+
+    pub(super) fn precheck_overwrite_payloads(&self, ids: &[String]) -> Result<()> {
+        if self.meta_index.has_fields() && self.payloads.is_disk_backed() {
+            for id in ids {
+                if let Some(old_slot) = self.slot_of(id) {
+                    let _ = self.payloads.read_value(old_slot)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn reserve_slots(&mut self, add: usize) {
+        self.slot_to_id.reserve(add);
+        self.slot_to_doc_id.reserve(add);
+        self.payloads.reserve(add);
+        self.doc_norms_q20.reserve(add);
+        self.doc_recs.reserve(add);
+        self.tombstones.reserve(add);
+    }
+
+    pub(super) fn register_pushed_slot(
+        &mut self,
+        slot: usize,
+        id: String,
+        doc_id: Option<String>,
+        norm_q20: u64,
+        payload: Value,
+        sparse: Option<&SparseVector>,
+    ) -> Result<()> {
         if let Some(old_slot) = self.slot_of(&id) {
             self.tombstone_slot(old_slot)?;
         }
-        let index = self.index.as_mut().expect("index initialized");
-        let slot = index.push_i16_padded(padded_i16);
-        let rec = doc_rec(norm_q20, index.u_sq(slot));
+        let u_sq = self.index.as_ref().expect("index initialized").u_sq(slot);
+        let rec = doc_rec(norm_q20, u_sq);
         self.slot_to_id.push(Some(id));
         self.slot_to_doc_id.push(doc_id);
         self.ids
@@ -255,6 +276,25 @@ impl StoreInner {
         self.sparse.push_row(sparse);
         self.live_count += 1;
         Ok(())
+    }
+
+    pub(super) fn insert_slot(
+        &mut self,
+        id: String,
+        doc_id: Option<String>,
+        padded_i16: &[i16],
+        norm_q20: u64,
+        payload: Value,
+        sparse: Option<&SparseVector>,
+    ) -> Result<()> {
+        self.check_slot_capacity(1)?;
+        self.precheck_overwrite_payloads(std::slice::from_ref(&id))?;
+        let slot = self
+            .index
+            .as_mut()
+            .expect("index initialized")
+            .push_i16_padded(padded_i16);
+        self.register_pushed_slot(slot, id, doc_id, norm_q20, payload, sparse)
     }
 
     pub(super) fn save_gen_files(&self, gen_dir: &Path) -> Result<Vec<Option<PayloadSpan>>> {
@@ -421,14 +461,14 @@ impl StoreInner {
         Ok(())
     }
 
-    pub(super) fn maybe_auto_compact(&mut self) -> Result<()> {
+    pub(super) fn maybe_auto_compact(&mut self, threads: &ThreadBudget) -> Result<()> {
         let Some(ratio) = self.config.auto_compact_tombstone_ratio else {
             return Ok(());
         };
         let total = self.tombstones.len();
         let dead = total.saturating_sub(self.live_count);
         if total > 0 && (dead as f64 / total as f64) >= ratio {
-            self.compact_inner()?;
+            self.compact_inner(threads)?;
         }
         Ok(())
     }
@@ -509,13 +549,13 @@ impl StoreInner {
         Ok(())
     }
 
-    pub(super) fn compact_inner(&mut self) -> Result<()> {
+    pub(super) fn compact_inner(&mut self, threads: &ThreadBudget) -> Result<()> {
         // A failure part-way leaves the slot maps half-rebuilt (and maybe a new manifest).
-        self.compact_unpoisoned()
+        self.compact_unpoisoned(threads)
             .map_err(|e| self.wal_sync.poison(e))
     }
 
-    pub(super) fn compact_unpoisoned(&mut self) -> Result<()> {
+    pub(super) fn compact_unpoisoned(&mut self, threads: &ThreadBudget) -> Result<()> {
         let Some(old_idx) = self.index.take() else {
             return Ok(());
         };
@@ -553,7 +593,9 @@ impl StoreInner {
             let next_gen = old_gen + 1;
             let gen_dir = dir.join(gen_dir_name(next_gen));
 
-            let new_idx = old_idx.compact_streaming_to_dir(&live_slots, &gen_dir, self.use_mmap)?;
+            let new_idx = threads.run(None, |t| {
+                old_idx.compact_streaming_to_dir_with(&live_slots, &gen_dir, self.use_mmap, t)
+            })?;
             let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
             let new_spans = self
                 .payloads
@@ -611,7 +653,7 @@ impl StoreInner {
 
             cleanup_previous_gen(&dir, old_gen);
         } else {
-            let new_idx = old_idx.compact_in_memory(&live_slots)?;
+            let new_idx = threads.run(None, |t| old_idx.compact_in_memory_with(&live_slots, t))?;
             let mut new_vals = Vec::with_capacity(self.live_count);
             for &old_slot in &live_slots {
                 new_vals.push(Some(self.payloads.read_value(old_slot)?));

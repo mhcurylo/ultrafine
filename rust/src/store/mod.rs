@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use rayon::prelude::*;
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,8 +37,8 @@ pub use types::{
 
 use crate::checksum;
 use crate::engine::{
-    DocRec, HybridMapSpec, IntMapSpec, S_REF, SCAN_PAR_MIN_DOCS, ScanMask, SearchCertificate,
-    TieOrder, TiePolicy, VerifiedIndex, padded_dim_for, u_sq_bound,
+    BULK_PAR_MIN_DOCS, DocRec, HybridMapSpec, IntMapSpec, S_REF, SCAN_PAR_MIN_DOCS, ScanMask,
+    SearchCertificate, TieOrder, TiePolicy, VerifiedIndex, padded_dim_for, u_sq_bound,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -45,12 +46,12 @@ use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
 pub use crate::quant::NORM_Q20_LIMIT;
 use crate::quant::{
-    prepare_unit_f32_padded, prepare_unit_f64_padded, q20_to_f64, validate_finite_f32,
-    validate_finite_f64,
+    prepare_unit_f32_into, prepare_unit_f32_padded, prepare_unit_f64_into, prepare_unit_f64_padded,
+    q20_to_f64, validate_finite_f32, validate_finite_f64,
 };
 use crate::sparse::{SPARSE_FILE, SlotScores, SparseIndex, SparseSearchStats, SparseVector};
 use crate::state_hash::StateHasher;
-use crate::threads::{INLINE, ThreadBudget, Threads};
+use crate::threads::{INLINE, ThreadBudget, Threads, fan_out};
 use crate::threshold;
 use crate::ttl::{Clock, ExpiryIndex, SystemClock, expiry_of, validate_expiry};
 use crate::wal::{
@@ -96,6 +97,64 @@ type PaddedQuery = (Vec<i16>, u64);
 
 /// Queries sharing one filter: the filter and their positions in the batch.
 type FilterGroup<'a> = (Option<&'a FilterExpr>, Vec<usize>);
+
+trait FloatRecord: Sync {
+    fn vector_len(&self) -> usize;
+    fn payload(&self) -> &Value;
+    fn doc_id(&self) -> Option<&str>;
+    fn sparse(&self) -> Option<&SparseVector>;
+    fn take_id(&mut self) -> Option<String>;
+    fn into_parts(self) -> (Option<String>, Value, Option<SparseVector>);
+    fn prepare_into(&self, dst: &mut [i16]) -> Result<u64>;
+}
+
+impl FloatRecord for UpsertRecord {
+    fn vector_len(&self) -> usize {
+        self.vector.len()
+    }
+    fn payload(&self) -> &Value {
+        &self.payload
+    }
+    fn doc_id(&self) -> Option<&str> {
+        self.doc_id.as_deref()
+    }
+    fn sparse(&self) -> Option<&SparseVector> {
+        self.sparse.as_ref()
+    }
+    fn take_id(&mut self) -> Option<String> {
+        self.id.take()
+    }
+    fn into_parts(self) -> (Option<String>, Value, Option<SparseVector>) {
+        (self.doc_id, self.payload, self.sparse)
+    }
+    fn prepare_into(&self, dst: &mut [i16]) -> Result<u64> {
+        prepare_unit_f32_into(&self.vector, dst)
+    }
+}
+
+impl FloatRecord for UpsertRecordF64 {
+    fn vector_len(&self) -> usize {
+        self.vector.len()
+    }
+    fn payload(&self) -> &Value {
+        &self.payload
+    }
+    fn doc_id(&self) -> Option<&str> {
+        self.doc_id.as_deref()
+    }
+    fn sparse(&self) -> Option<&SparseVector> {
+        self.sparse.as_ref()
+    }
+    fn take_id(&mut self) -> Option<String> {
+        self.id.take()
+    }
+    fn into_parts(self) -> (Option<String>, Value, Option<SparseVector>) {
+        (self.doc_id, self.payload, self.sparse)
+    }
+    fn prepare_into(&self, dst: &mut [i16]) -> Result<u64> {
+        prepare_unit_f64_into(&self.vector, dst)
+    }
+}
 
 fn prepare_batch_queries<T>(
     queries: &[Vec<T>],
@@ -899,55 +958,126 @@ impl VerifiedStore {
     /// Idempotent upsert (`f32` vectors): creates new records (auto-UUID if `id` is `None`) and
     /// overwrites existing IDs.
     pub fn upsert(&self, records: Vec<UpsertRecord>) -> Result<Vec<String>> {
+        self.upsert_float(records)
+    }
+
+    fn upsert_float<R: FloatRecord>(&self, mut records: Vec<R>) -> Result<Vec<String>> {
         self.mutate(|guard| {
             guard.ensure_writable()?;
-            if records.is_empty() {
+            let n = records.len();
+            if n == 0 {
                 return Ok(Vec::new());
             }
-            let first_dim = guard.dim.unwrap_or(records[0].vector.len());
+            let first_dim = guard.dim.unwrap_or_else(|| records[0].vector_len());
             let padded_dim = padded_dim_for(first_dim)?;
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            guard.check_slot_capacity(n)?;
+            for rec in &records {
+                if rec.vector_len() != first_dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: first_dim,
+                        got: rec.vector_len(),
+                    });
+                }
+                validate_expiry(rec.payload())?;
+            }
 
-            let mut prepared = Vec::with_capacity(records.len());
-            let mut wal_ops = if need_wal {
-                Vec::with_capacity(records.len())
+            let mut padded_all = vec![0i16; n * padded_dim];
+            let mut norms = vec![0u64; n];
+            self.threads.run(None, |t| {
+                if n >= BULK_PAR_MIN_DOCS
+                    && let Some(nw) = fan_out(t)
+                {
+                    let min_len = n.div_ceil(nw * 4).max(1);
+                    records
+                        .par_iter()
+                        .zip(padded_all.par_chunks_mut(padded_dim))
+                        .zip(norms.par_iter_mut())
+                        .with_min_len(min_len)
+                        .try_for_each(|((rec, dst), norm_out)| {
+                            *norm_out = rec.prepare_into(dst)?;
+                            Ok::<(), UltrafineError>(())
+                        })
+                } else {
+                    for ((rec, dst), norm_out) in records
+                        .iter()
+                        .zip(padded_all.chunks_mut(padded_dim))
+                        .zip(norms.iter_mut())
+                    {
+                        *norm_out = rec.prepare_into(dst)?;
+                    }
+                    Ok(())
+                }
+            })?;
+
+            let ids: Vec<String> = records
+                .iter_mut()
+                .map(|rec| rec.take_id().unwrap_or_else(|| Uuid::new_v4().to_string()))
+                .collect();
+            guard.precheck_overwrite_payloads(&ids)?;
+
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            let wal_ops: Vec<WalOp> = if need_wal {
+                let build_op =
+                    |((rec, id), (padded, &norm)): ((&R, &String), (&[i16], &u64))| WalOp::Upsert {
+                        id: id.clone(),
+                        doc_id: rec.doc_id().map(str::to_string),
+                        vec: WalVector {
+                            codes: padded[..first_dim].to_vec(),
+                            norm_q20: norm,
+                        },
+                        payload_json: encode_payload_json(rec.payload()),
+                        sparse: rec.sparse().filter(|v| v.nnz() > 0).cloned(),
+                    };
+                self.threads.run(None, |t| {
+                    if n >= BULK_PAR_MIN_DOCS
+                        && let Some(nw) = fan_out(t)
+                    {
+                        let min_len = n.div_ceil(nw * 4).max(1);
+                        records
+                            .par_iter()
+                            .zip(ids.par_iter())
+                            .zip(padded_all.par_chunks(padded_dim).zip(norms.par_iter()))
+                            .with_min_len(min_len)
+                            .map(build_op)
+                            .collect()
+                    } else {
+                        records
+                            .iter()
+                            .zip(ids.iter())
+                            .zip(padded_all.chunks(padded_dim).zip(norms.iter()))
+                            .map(build_op)
+                            .collect()
+                    }
+                })
             } else {
                 Vec::new()
             };
-            for rec in records {
-                if rec.vector.len() != first_dim {
-                    return Err(UltrafineError::DimMismatch {
-                        expected: first_dim,
-                        got: rec.vector.len(),
-                    });
-                }
-                validate_expiry(&rec.payload)?;
-                let (padded_i16, norm) = prepare_unit_f32_padded(&rec.vector, padded_dim)?;
-                let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
-                let sparse = rec.sparse.filter(|v| v.nnz() > 0);
-                if need_wal {
-                    wal_ops.push(WalOp::Upsert {
-                        id: id.clone(),
-                        doc_id: rec.doc_id.clone(),
-                        vec: WalVector {
-                            codes: padded_i16[..first_dim].to_vec(),
-                            norm_q20: norm,
-                        },
-                        payload_json: encode_payload_json(&rec.payload),
-                        sparse: sparse.clone(),
-                    });
-                }
-                prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
-            }
 
             guard.ensure_dim_and_index(first_dim)?;
-            let mut ids = Vec::with_capacity(prepared.len());
-            for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
-                ids.push(id.clone());
-                guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
+            let index = guard.index.as_mut().expect("index initialized");
+            let start_slot = self
+                .threads
+                .run(None, |t| index.push_i16_batch(&padded_all, t));
+            guard.reserve_slots(n);
+            for (i, ((rec, id), &norm)) in records
+                .into_iter()
+                .zip(ids.iter())
+                .zip(norms.iter())
+                .enumerate()
+            {
+                let (doc_id, payload, sparse) = rec.into_parts();
+                let sparse = sparse.filter(|v| v.nnz() > 0);
+                guard.register_pushed_slot(
+                    start_slot + i,
+                    id.clone(),
+                    doc_id,
+                    norm,
+                    payload,
+                    sparse.as_ref(),
+                )?;
             }
             guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact()?;
+            guard.maybe_auto_compact(&self.threads)?;
             Ok(ids)
         })
     }
@@ -962,12 +1092,13 @@ impl VerifiedStore {
     pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<String>> {
         self.mutate(|guard| {
             guard.ensure_writable()?;
-            if records.is_empty() {
+            let n = records.len();
+            if n == 0 {
                 return Ok(Vec::new());
             }
             let first_dim = guard.dim.unwrap_or(records[0].vector.codes.len());
             let padded_dim = padded_dim_for(first_dim)?;
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
+            guard.check_slot_capacity(n)?;
             for rec in &records {
                 if rec.vector.codes.len() != first_dim {
                     return Err(UltrafineError::DimMismatch {
@@ -978,6 +1109,9 @@ impl VerifiedStore {
                 validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
                 validate_expiry(&rec.payload)?;
             }
+            let ids: Vec<String> = records.iter().map(|rec| rec.id.clone()).collect();
+            guard.precheck_overwrite_payloads(&ids)?;
+            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
             let wal_ops: Vec<WalOp> = if need_wal {
                 records
                     .iter()
@@ -995,80 +1129,35 @@ impl VerifiedStore {
             } else {
                 Vec::new()
             };
+            let mut padded_all = vec![0i16; n * padded_dim];
+            for (rec, dst) in records.iter().zip(padded_all.chunks_mut(padded_dim)) {
+                dst[..first_dim].copy_from_slice(&rec.vector.codes);
+            }
             guard.ensure_dim_and_index(first_dim)?;
-            let mut ids = Vec::with_capacity(records.len());
-            let mut padded = vec![0i16; padded_dim];
-            for rec in records {
-                padded[..first_dim].copy_from_slice(&rec.vector.codes);
-                ids.push(rec.id.clone());
-                guard.insert_slot(
+            let index = guard.index.as_mut().expect("index initialized");
+            let start_slot = self
+                .threads
+                .run(None, |t| index.push_i16_batch(&padded_all, t));
+            guard.reserve_slots(n);
+            for (i, rec) in records.into_iter().enumerate() {
+                guard.register_pushed_slot(
+                    start_slot + i,
                     rec.id,
                     rec.doc_id,
-                    &padded,
                     rec.vector.norm_q20,
                     rec.payload,
                     rec.sparse.as_ref().filter(|v| v.nnz() > 0),
                 )?;
             }
             guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact()?;
+            guard.maybe_auto_compact(&self.threads)?;
             Ok(ids)
         })
     }
 
     /// Idempotent upsert (`f64` vectors).
     pub fn upsert_f64(&self, records: Vec<UpsertRecordF64>) -> Result<Vec<String>> {
-        self.mutate(|guard| {
-            guard.ensure_writable()?;
-            if records.is_empty() {
-                return Ok(Vec::new());
-            }
-            let first_dim = guard.dim.unwrap_or(records[0].vector.len());
-            let padded_dim = padded_dim_for(first_dim)?;
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-
-            let mut prepared = Vec::with_capacity(records.len());
-            let mut wal_ops = if need_wal {
-                Vec::with_capacity(records.len())
-            } else {
-                Vec::new()
-            };
-            for rec in records {
-                if rec.vector.len() != first_dim {
-                    return Err(UltrafineError::DimMismatch {
-                        expected: first_dim,
-                        got: rec.vector.len(),
-                    });
-                }
-                validate_expiry(&rec.payload)?;
-                let (padded_i16, norm) = prepare_unit_f64_padded(&rec.vector, padded_dim)?;
-                let id = rec.id.unwrap_or_else(|| Uuid::new_v4().to_string());
-                let sparse = rec.sparse.filter(|v| v.nnz() > 0);
-                if need_wal {
-                    wal_ops.push(WalOp::Upsert {
-                        id: id.clone(),
-                        doc_id: rec.doc_id.clone(),
-                        vec: WalVector {
-                            codes: padded_i16[..first_dim].to_vec(),
-                            norm_q20: norm,
-                        },
-                        payload_json: encode_payload_json(&rec.payload),
-                        sparse: sparse.clone(),
-                    });
-                }
-                prepared.push((id, rec.doc_id, padded_i16, norm, rec.payload, sparse));
-            }
-
-            guard.ensure_dim_and_index(first_dim)?;
-            let mut ids = Vec::with_capacity(prepared.len());
-            for (id, doc_id, padded_i16, norm, payload, sparse) in prepared {
-                ids.push(id.clone());
-                guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
-            }
-            guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact()?;
-            Ok(ids)
-        })
+        self.upsert_float(records)
     }
 
     /// Strict update-only (`f32`): returns `Ok(false)` if `id` does not exist or was deleted.
@@ -1141,7 +1230,7 @@ impl VerifiedStore {
                     sparse.as_ref(),
                 )?;
                 guard.record_wal_ops(&wal_ops)?;
-                guard.maybe_auto_compact()?;
+                guard.maybe_auto_compact(&self.threads)?;
             } else if let Some(new_payload) = payload {
                 if need_wal {
                     wal_ops.push(WalOp::UpdatePayload {
@@ -1255,7 +1344,7 @@ impl VerifiedStore {
             }
             if deleted > 0 {
                 guard.record_wal_ops(&wal_ops)?;
-                guard.maybe_auto_compact()?;
+                guard.maybe_auto_compact(&self.threads)?;
             }
             Ok(deleted)
         })
@@ -1290,7 +1379,7 @@ impl VerifiedStore {
                 guard.tombstone_slot(slot)?;
             }
             guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact()?;
+            guard.maybe_auto_compact(&self.threads)?;
             Ok(count)
         })
     }
@@ -1320,7 +1409,7 @@ impl VerifiedStore {
             }
             if count > 0 {
                 guard.record_wal_ops(&wal_ops)?;
-                guard.maybe_auto_compact()?;
+                guard.maybe_auto_compact(&self.threads)?;
             }
             Ok(count)
         })
@@ -1658,7 +1747,7 @@ impl VerifiedStore {
                 guard.tombstone_slot(slot)?;
             }
             guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact()?;
+            guard.maybe_auto_compact(&self.threads)?;
             Ok(expired.len() as usize)
         })
     }
@@ -1677,7 +1766,7 @@ impl VerifiedStore {
     pub fn compact(&self) -> Result<()> {
         let mut guard = self.inner.write().expect("store lock poisoned");
         guard.ensure_writable()?;
-        guard.compact_inner()
+        guard.compact_inner(&self.threads)
     }
 
     /// Single-query certified exact Top-k search (`f32`).

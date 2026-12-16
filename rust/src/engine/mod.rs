@@ -21,7 +21,7 @@ use crate::simd::{
     pack_doc_into_scratch_tile, prefetch_doc_in_tile, score_doc_in_tile_i16,
     score_filtered_tracked_with_tier, score_tiles_tracked_with_tier, tile_code_offset,
 };
-use crate::threads::{INLINE, Threads};
+use crate::threads::{INLINE, Threads, fan_out};
 
 mod certify;
 mod exact;
@@ -342,17 +342,8 @@ const FINISH_PAR_MIN_DOCS: usize = 4096;
 pub(crate) const SCAN_PAR_MIN_DOCS: usize = 8192;
 /// Minimum candidate count for `m`-split parallelism in batched scans.
 const BATCH_SPLIT_MIN_DOCS: usize = 512;
-
-/// Workers for a fan-out, or `None` to run inline: `threads` caps the current rayon pool, and
-/// `Some(1)` returns before rayon is touched (so it never creates the global pool).
-fn fan_out(threads: Threads) -> Option<usize> {
-    if threads == INLINE {
-        return None;
-    }
-    let pool = rayon::current_num_threads();
-    let n = threads.map_or(pool, |k| k.get().min(pool));
-    (n > 1).then_some(n)
-}
+/// Minimum document batch size for parallel bulk ingest and tile-parallel compaction.
+pub(crate) const BULK_PAR_MIN_DOCS: usize = 256;
 
 /// Pass-1 chunk size over `m` candidates, or `None` to scan inline. With the whole pool the
 /// chunks are fine-grained (~4 per thread) for work stealing across asymmetric cores; with a
@@ -666,19 +657,30 @@ impl VerifiedIndex {
 
     /// Append one pre-padded `i16` vector (`len == padded_dim`) and return its slot index.
     pub(crate) fn push_i16_padded(&mut self, padded_doc: &[i16]) -> usize {
-        debug_assert_eq!(padded_doc.len(), self.padded_dim);
-        let slot = self.n_docs;
-        let tile = slot / TILE_DOCS;
-        let lane = slot % TILE_DOCS;
-        if lane == 0 {
-            let new_tiles = tile + 1;
+        self.push_i16_batch(padded_doc, INLINE)
+    }
+
+    /// Append a contiguous batch of pre-padded `i16` vectors (`len == n * padded_dim`) and return
+    /// the starting slot index. Pre-resizes tile arrays once and quantizes full aligned tiles in
+    /// parallel when `rem >= BULK_PAR_MIN_DOCS` under `threads`.
+    pub(crate) fn push_i16_batch(&mut self, padded_docs: &[i16], threads: Threads) -> usize {
+        debug_assert!(padded_docs.len().is_multiple_of(self.padded_dim));
+        let n = padded_docs.len() / self.padded_dim;
+        debug_assert!(n > 0);
+
+        let start_slot = self.n_docs;
+        let new_n_docs = start_slot + n;
+        let new_tiles = new_n_docs.div_ceil(TILE_DOCS);
+        let n_blocks = self.n_blocks;
+        let padded_dim = self.padded_dim;
+        let code_stride = n_blocks * TILE_BLOCK_BYTES;
+        let meta_stride = n_blocks * TILE_DOCS;
+
+        if new_tiles > self.n_tiles {
             let old_codes = self.tile_codes.as_ptr();
-            self.tile_codes
-                .resize(new_tiles * self.n_blocks * TILE_BLOCK_BYTES, 0);
-            self.tile_zps
-                .resize(new_tiles * self.n_blocks * TILE_DOCS, 0);
-            self.tile_steps
-                .resize(new_tiles * self.n_blocks * TILE_DOCS, 1);
+            self.tile_codes.resize(new_tiles * code_stride, 0);
+            self.tile_zps.resize(new_tiles * meta_stride, 0);
+            self.tile_steps.resize(new_tiles * meta_stride, 1);
             // Re-advise only when growth moved the buffer (amortized: one call per doubling).
             if self.tile_codes.as_ptr() != old_codes {
                 advise_hugepages(&self.tile_codes);
@@ -688,36 +690,135 @@ impl VerifiedIndex {
             self.n_tiles = new_tiles;
         }
 
-        let mut c_u8 = vec![0u8; self.padded_dim];
-        let mut z_loc = vec![0i16; self.n_blocks];
-        let mut s_loc = vec![0u16; self.n_blocks];
-        let (r, dh, u) =
-            quantize_doc_i16(padded_doc, self.n_blocks, &mut c_u8, &mut z_loc, &mut s_loc);
-        write_doc_to_tile(
-            &mut self.tile_codes,
-            &mut self.tile_zps,
-            &mut self.tile_steps,
-            self.n_blocks,
-            tile,
-            lane,
-            &c_u8,
-            &z_loc,
-            &s_loc,
-        );
-        self.r_l2.push(r);
-        self.d_hat_l2.push(dh);
-        self.u_sq.push(u);
+        self.r_l2.resize(new_n_docs, 0);
+        self.d_hat_l2.resize(new_n_docs, 0);
+        self.u_sq.resize(new_n_docs, 0);
+
+        let lane0 = start_slot % TILE_DOCS;
+        let lead = if lane0 == 0 {
+            0
+        } else {
+            (TILE_DOCS - lane0).min(n)
+        };
+        if lead > 0 {
+            let tile0 = start_slot / TILE_DOCS;
+            let mut c_u8 = vec![0u8; padded_dim];
+            let mut z_loc = vec![0i16; n_blocks];
+            let mut s_loc = vec![0u16; n_blocks];
+            for i in 0..lead {
+                let doc = &padded_docs[i * padded_dim..(i + 1) * padded_dim];
+                let (r, dh, u) = quantize_doc_i16(doc, n_blocks, &mut c_u8, &mut z_loc, &mut s_loc);
+                let slot = start_slot + i;
+                self.r_l2[slot] = r;
+                self.d_hat_l2[slot] = dh;
+                self.u_sq[slot] = u;
+                write_doc_to_tile(
+                    &mut self.tile_codes,
+                    &mut self.tile_zps,
+                    &mut self.tile_steps,
+                    n_blocks,
+                    tile0,
+                    lane0 + i,
+                    &c_u8,
+                    &z_loc,
+                    &s_loc,
+                );
+            }
+        }
+
+        let rem = n - lead;
+        if rem > 0 {
+            let base_slot = start_slot + lead;
+            let base_tile = base_slot / TILE_DOCS;
+            let rem_docs = &padded_docs[lead * padded_dim..];
+            let tc_tail = &mut self.tile_codes[base_tile * code_stride..];
+            let tz_tail = &mut self.tile_zps[base_tile * meta_stride..];
+            let ts_tail = &mut self.tile_steps[base_tile * meta_stride..];
+            let r_tail = &mut self.r_l2[base_slot..];
+            let dh_tail = &mut self.d_hat_l2[base_slot..];
+            let u_tail = &mut self.u_sq[base_slot..];
+            let tile_doc_elems = TILE_DOCS * padded_dim;
+            let n_rem_tiles = rem.div_ceil(TILE_DOCS);
+
+            let quantize_tile = |c_u8: &mut Vec<u8>,
+                                 z_loc: &mut Vec<i16>,
+                                 s_loc: &mut Vec<u16>,
+                                 doc_blk: &[i16],
+                                 tc: &mut [i8],
+                                 tz: &mut [i16],
+                                 ts: &mut [u16],
+                                 r_out: &mut [u32],
+                                 dh_out: &mut [u32],
+                                 u_out: &mut [u64]| {
+                for lane in 0..r_out.len() {
+                    let doc = &doc_blk[lane * padded_dim..(lane + 1) * padded_dim];
+                    let (r, dh, u) = quantize_doc_i16(doc, n_blocks, c_u8, z_loc, s_loc);
+                    r_out[lane] = r;
+                    dh_out[lane] = dh;
+                    u_out[lane] = u;
+                    write_doc_to_tile(tc, tz, ts, n_blocks, 0, lane, c_u8, z_loc, s_loc);
+                }
+            };
+
+            if rem >= BULK_PAR_MIN_DOCS
+                && let Some(nw) = fan_out(threads)
+            {
+                let min_len = n_rem_tiles.div_ceil(nw * 4).max(1);
+                rem_docs
+                    .par_chunks(tile_doc_elems)
+                    .zip(tc_tail.par_chunks_mut(code_stride))
+                    .zip(tz_tail.par_chunks_mut(meta_stride))
+                    .zip(ts_tail.par_chunks_mut(meta_stride))
+                    .zip(r_tail.par_chunks_mut(TILE_DOCS))
+                    .zip(dh_tail.par_chunks_mut(TILE_DOCS))
+                    .zip(u_tail.par_chunks_mut(TILE_DOCS))
+                    .with_min_len(min_len)
+                    .for_each_init(
+                        || {
+                            (
+                                vec![0u8; padded_dim],
+                                vec![0i16; n_blocks],
+                                vec![0u16; n_blocks],
+                            )
+                        },
+                        |(c_u8, z_loc, s_loc),
+                         ((((((doc_blk, tc), tz), ts), r_out), dh_out), u_out)| {
+                            quantize_tile(
+                                c_u8, z_loc, s_loc, doc_blk, tc, tz, ts, r_out, dh_out, u_out,
+                            );
+                        },
+                    );
+            } else {
+                let mut c_u8 = vec![0u8; padded_dim];
+                let mut z_loc = vec![0i16; n_blocks];
+                let mut s_loc = vec![0u16; n_blocks];
+                for ((((((doc_blk, tc), tz), ts), r_out), dh_out), u_out) in rem_docs
+                    .chunks(tile_doc_elems)
+                    .zip(tc_tail.chunks_mut(code_stride))
+                    .zip(tz_tail.chunks_mut(meta_stride))
+                    .zip(ts_tail.chunks_mut(meta_stride))
+                    .zip(r_tail.chunks_mut(TILE_DOCS))
+                    .zip(dh_tail.chunks_mut(TILE_DOCS))
+                    .zip(u_tail.chunks_mut(TILE_DOCS))
+                {
+                    quantize_tile(
+                        &mut c_u8, &mut z_loc, &mut s_loc, doc_blk, tc, tz, ts, r_out, dh_out,
+                        u_out,
+                    );
+                }
+            }
+        }
+
         if let Some(m) = self.max_rd.get_mut() {
-            *m = (m.0.max(r), m.1.max(dh));
+            for i in start_slot..new_n_docs {
+                m.0 = m.0.max(self.r_l2[i]);
+                m.1 = m.1.max(self.d_hat_l2[i]);
+            }
         }
 
         match &mut self.exact {
-            ExactStore::Memory(buf) => {
-                buf.extend_from_slice(padded_doc);
-            }
-            ExactStore::MmapPlusDelta { delta_i16, .. } => {
-                delta_i16.extend_from_slice(padded_doc);
-            }
+            ExactStore::Memory(buf) => buf.extend_from_slice(padded_docs),
+            ExactStore::MmapPlusDelta { delta_i16, .. } => delta_i16.extend_from_slice(padded_docs),
             ExactStore::Mmap { .. } => {
                 let old = std::mem::replace(&mut self.exact, ExactStore::Memory(Vec::new()));
                 let ExactStore::Mmap { mmap, path } = old else {
@@ -726,46 +827,106 @@ impl VerifiedIndex {
                 self.exact = ExactStore::MmapPlusDelta {
                     base_mmap: mmap,
                     base_path: path,
-                    base_docs: slot,
-                    delta_i16: padded_doc.to_vec(),
+                    base_docs: start_slot,
+                    delta_i16: padded_docs.to_vec(),
                 };
             }
         }
-        self.n_docs += 1;
-        slot
+        self.n_docs = new_n_docs;
+        start_slot
     }
 
-    fn compact_quantized_arrays(&self, live_slots: &[usize]) -> CompactedTiles {
+    fn compact_quantized_arrays(&self, live_slots: &[usize], threads: Threads) -> CompactedTiles {
         let n_live = live_slots.len();
         let n_tiles = n_live.div_ceil(TILE_DOCS);
-        let mut tile_codes = huge_vec(n_tiles * self.n_blocks * TILE_BLOCK_BYTES, 0i8);
-        let mut tile_zps = huge_vec(n_tiles * self.n_blocks * TILE_DOCS, 0i16);
-        let mut tile_steps = huge_vec(n_tiles * self.n_blocks * TILE_DOCS, 1u16);
-        let mut r_l2 = Vec::with_capacity(n_live);
-        let mut d_hat_l2 = Vec::with_capacity(n_live);
-        let mut u_sq = Vec::with_capacity(n_live);
+        let n_blocks = self.n_blocks;
+        let code_stride = n_blocks * TILE_BLOCK_BYTES;
+        let meta_stride = n_blocks * TILE_DOCS;
+        let mut tile_codes = huge_vec(n_tiles * code_stride, 0i8);
+        let mut tile_zps = huge_vec(n_tiles * meta_stride, 0i16);
+        let mut tile_steps = huge_vec(n_tiles * meta_stride, 1u16);
+        let mut r_l2 = vec![0u32; n_live];
+        let mut d_hat_l2 = vec![0u32; n_live];
+        let mut u_sq = vec![0u64; n_live];
 
-        for (new_slot, &old_slot) in live_slots.iter().enumerate() {
-            let old_tile = old_slot / TILE_DOCS;
-            let old_lane = old_slot % TILE_DOCS;
-            let new_tile = new_slot / TILE_DOCS;
-            let new_lane = new_slot % TILE_DOCS;
-            for b in 0..self.n_blocks {
-                let old_meta = (old_tile * self.n_blocks + b) * TILE_DOCS + old_lane;
-                let new_meta = (new_tile * self.n_blocks + b) * TILE_DOCS + new_lane;
-                tile_zps[new_meta] = self.tile_zps[old_meta];
-                tile_steps[new_meta] = self.tile_steps[old_meta];
-                for g in 0..QUADS_PER_BLOCK {
-                    let src_off = tile_code_offset(old_tile, self.n_blocks, b, old_lane, g);
-                    let dst_off = tile_code_offset(new_tile, self.n_blocks, b, new_lane, g);
-                    tile_codes[dst_off..dst_off + 4]
-                        .copy_from_slice(&self.tile_codes[src_off..src_off + 4]);
-                }
+        let compact_tile = |old_chunk: &[usize],
+                            dst_tc: &mut [i8],
+                            dst_tz: &mut [i16],
+                            dst_ts: &mut [u16],
+                            dst_r: &mut [u32],
+                            dst_dh: &mut [u32],
+                            dst_u: &mut [u64]| {
+            let aligned_run = old_chunk.len() == TILE_DOCS
+                && old_chunk[0].is_multiple_of(TILE_DOCS)
+                && old_chunk.windows(2).all(|w| w[1] == w[0] + 1);
+            if aligned_run {
+                let old_tile = old_chunk[0] / TILE_DOCS;
+                let old_slot0 = old_chunk[0];
+                dst_tc.copy_from_slice(
+                    &self.tile_codes[old_tile * code_stride..(old_tile + 1) * code_stride],
+                );
+                dst_tz.copy_from_slice(
+                    &self.tile_zps[old_tile * meta_stride..(old_tile + 1) * meta_stride],
+                );
+                dst_ts.copy_from_slice(
+                    &self.tile_steps[old_tile * meta_stride..(old_tile + 1) * meta_stride],
+                );
+                dst_r.copy_from_slice(&self.r_l2[old_slot0..old_slot0 + TILE_DOCS]);
+                dst_dh.copy_from_slice(&self.d_hat_l2[old_slot0..old_slot0 + TILE_DOCS]);
+                dst_u.copy_from_slice(&self.u_sq[old_slot0..old_slot0 + TILE_DOCS]);
+                return;
             }
-            r_l2.push(self.r_l2[old_slot]);
-            d_hat_l2.push(self.d_hat_l2[old_slot]);
-            u_sq.push(self.u_sq[old_slot]);
+            for (new_lane, &old_slot) in old_chunk.iter().enumerate() {
+                let old_tile = old_slot / TILE_DOCS;
+                let old_lane = old_slot % TILE_DOCS;
+                for b in 0..n_blocks {
+                    let old_meta = (old_tile * n_blocks + b) * TILE_DOCS + old_lane;
+                    let new_meta = b * TILE_DOCS + new_lane;
+                    dst_tz[new_meta] = self.tile_zps[old_meta];
+                    dst_ts[new_meta] = self.tile_steps[old_meta];
+                    for g in 0..QUADS_PER_BLOCK {
+                        let src_off = tile_code_offset(old_tile, n_blocks, b, old_lane, g);
+                        let dst_off = tile_code_offset(0, n_blocks, b, new_lane, g);
+                        dst_tc[dst_off..dst_off + 4]
+                            .copy_from_slice(&self.tile_codes[src_off..src_off + 4]);
+                    }
+                }
+                dst_r[new_lane] = self.r_l2[old_slot];
+                dst_dh[new_lane] = self.d_hat_l2[old_slot];
+                dst_u[new_lane] = self.u_sq[old_slot];
+            }
+        };
+
+        if n_live >= BULK_PAR_MIN_DOCS
+            && let Some(nw) = fan_out(threads)
+        {
+            let min_len = n_tiles.div_ceil(nw * 4).max(1);
+            live_slots
+                .par_chunks(TILE_DOCS)
+                .zip(tile_codes.par_chunks_mut(code_stride))
+                .zip(tile_zps.par_chunks_mut(meta_stride))
+                .zip(tile_steps.par_chunks_mut(meta_stride))
+                .zip(r_l2.par_chunks_mut(TILE_DOCS))
+                .zip(d_hat_l2.par_chunks_mut(TILE_DOCS))
+                .zip(u_sq.par_chunks_mut(TILE_DOCS))
+                .with_min_len(min_len)
+                .for_each(|((((((oc, tc), tz), ts), r), dh), u)| {
+                    compact_tile(oc, tc, tz, ts, r, dh, u);
+                });
+        } else {
+            for ((((((oc, tc), tz), ts), r), dh), u) in live_slots
+                .chunks(TILE_DOCS)
+                .zip(tile_codes.chunks_mut(code_stride))
+                .zip(tile_zps.chunks_mut(meta_stride))
+                .zip(tile_steps.chunks_mut(meta_stride))
+                .zip(r_l2.chunks_mut(TILE_DOCS))
+                .zip(d_hat_l2.chunks_mut(TILE_DOCS))
+                .zip(u_sq.chunks_mut(TILE_DOCS))
+            {
+                compact_tile(oc, tc, tz, ts, r, dh, u);
+            }
         }
+
         CompactedTiles {
             n_tiles,
             tile_codes,
@@ -779,7 +940,15 @@ impl VerifiedIndex {
 
     /// Compact live slots into a new in-memory `VerifiedIndex` without re-quantizing.
     pub fn compact_in_memory(&self, live_slots: &[usize]) -> Result<Self> {
-        let c = self.compact_quantized_arrays(live_slots);
+        self.compact_in_memory_with(live_slots, None)
+    }
+
+    pub(crate) fn compact_in_memory_with(
+        &self,
+        live_slots: &[usize],
+        threads: Threads,
+    ) -> Result<Self> {
+        let c = self.compact_quantized_arrays(live_slots, threads);
         let mut exact_buf = Vec::with_capacity(live_slots.len() * self.padded_dim);
         let mut scratch = vec![0i16; self.padded_dim];
         for &slot in live_slots {
@@ -811,9 +980,19 @@ impl VerifiedIndex {
         out_dir: &Path,
         use_mmap: bool,
     ) -> Result<Self> {
+        self.compact_streaming_to_dir_with(live_slots, out_dir, use_mmap, None)
+    }
+
+    pub(crate) fn compact_streaming_to_dir_with(
+        &self,
+        live_slots: &[usize],
+        out_dir: &Path,
+        use_mmap: bool,
+        threads: Threads,
+    ) -> Result<Self> {
         fs::create_dir_all(out_dir)?;
         let n_live = live_slots.len();
-        let c = self.compact_quantized_arrays(live_slots);
+        let c = self.compact_quantized_arrays(live_slots, threads);
         write_ufv3_file(
             &out_dir.join("index.ufv"),
             self.logical_dim,

@@ -1314,3 +1314,327 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         "parallel DeadMask hybrid"
     );
 }
+
+#[test]
+fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
+    use std::num::NonZeroUsize;
+    use ultrafine_vec::{ExactRecord, FieldIndexType, SparseVector, ThreadBudget};
+
+    let tmp = TempDir::new().unwrap();
+    let dim = 48usize;
+    let init_n = 5usize; // non-tile-aligned start (5 % 16 != 0)
+    let bulk_n = 520usize; // >= BULK_PAR_MIN_DOCS (256), covers lead + parallel aligned tiles
+
+    let make_f32_rec = |idx: usize, id: &str, tag: usize| -> UpsertRecord {
+        let vector = if idx == 17 {
+            vec![0.0; dim]
+        } else {
+            make_vec(dim, 7000 + idx as u64, 1.0)
+        };
+        let sparse = idx
+            .is_multiple_of(11)
+            .then(|| SparseVector::new(vec![1, (idx % 17) as u32 + 2], vec![2, 5]).unwrap());
+        UpsertRecord {
+            id: Some(id.to_string()),
+            doc_id: Some(format!("doc_{}", idx % 40)),
+            vector,
+            payload: json!({"tag": tag, "grp": idx % 7}),
+            sparse,
+        }
+    };
+
+    let make_init: Vec<_> = (0..init_n)
+        .map(|i| make_f32_rec(i, &format!("init_{i}"), i))
+        .collect();
+    let mut bulk_f32 = Vec::with_capacity(bulk_n);
+    for i in 0..bulk_n {
+        let id = match i {
+            // Overwrite a pre-existing record and duplicate an ID within the same bulk batch.
+            30 => "init_2".to_string(),
+            290 => "bulk_0120".to_string(),
+            _ => format!("bulk_{i:04}"),
+        };
+        bulk_f32.push(make_f32_rec(init_n + i, &id, init_n + i));
+    }
+
+    let serial_dir = tmp.path().join("serial");
+    let bulk_inline_dir = tmp.path().join("bulk_inline");
+    let bulk_pool_dir = tmp.path().join("bulk_pool");
+
+    let serial =
+        VerifiedStore::open_or_create("d090", &serial_dir, Some(dim), Metric::Cosine, true, true)
+            .unwrap()
+            .with_threads(ThreadBudget::Inline);
+    let bulk_inline = VerifiedStore::open_or_create(
+        "d090",
+        &bulk_inline_dir,
+        Some(dim),
+        Metric::Cosine,
+        true,
+        true,
+    )
+    .unwrap()
+    .with_threads(ThreadBudget::Inline);
+    let bulk_pool = VerifiedStore::open_or_create(
+        "d090",
+        &bulk_pool_dir,
+        Some(dim),
+        Metric::Cosine,
+        true,
+        true,
+    )
+    .unwrap()
+    .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+
+    for s in [&serial, &bulk_inline, &bulk_pool] {
+        s.create_payload_index("tag", FieldIndexType::Integer)
+            .unwrap();
+        s.upsert(make_init.clone()).unwrap();
+        // Force an initial persisted checkpoint (`Mmap`) + search to initialize `max_rd` before bulk push.
+        s.checkpoint().unwrap();
+        let _ = s
+            .search(&make_vec(dim, 999, 1.0), &SearchOptions::default())
+            .unwrap();
+    }
+
+    for rec in bulk_f32.iter().cloned() {
+        serial.upsert(vec![rec]).unwrap();
+    }
+    let ids_inline = bulk_inline.upsert(bulk_f32.clone()).unwrap();
+    let ids_pool = bulk_pool.upsert(bulk_f32.clone()).unwrap();
+    assert_eq!(ids_inline.len(), bulk_n);
+    assert_eq!(ids_pool, ids_inline);
+
+    // Search + state_hash + WAL replay parity.
+    let q = make_vec(dim, 8888, 1.0);
+    let opts = SearchOptions {
+        k: 12,
+        ..SearchOptions::default()
+    };
+    let want = serial.search(&q, &opts).unwrap();
+    assert_eq!(
+        bulk_inline.state_hash(None).unwrap(),
+        serial.state_hash(None).unwrap()
+    );
+    assert_eq!(
+        bulk_pool.state_hash(None).unwrap(),
+        serial.state_hash(None).unwrap()
+    );
+    assert_eq!(bulk_pool.search(&q, &opts).unwrap().cert, want.cert);
+    assert_eq!(
+        bulk_inline
+            .list_page(None, 600, None, true)
+            .unwrap()
+            .records
+            .len(),
+        serial
+            .list_page(None, 600, None, true)
+            .unwrap()
+            .records
+            .len()
+    );
+
+    // Drop and reopen `bulk_pool` from WAL to verify WAL order on disk reproduces identical state.
+    let expected_hash = serial.state_hash(None).unwrap();
+    drop(bulk_pool);
+    let reopened =
+        VerifiedStore::open_or_create("d090", &bulk_pool_dir, None, Metric::Cosine, true, true)
+            .unwrap();
+    assert_eq!(reopened.state_hash(None).unwrap(), expected_hash);
+
+    // Also exercise auto-UUID ids + f64 bulk path (`UpsertRecordF64`) + exact bulk path (`upsert_exact`)
+    // with `Pool(4)` against `Inline`.
+    let bulk_f64: Vec<UpsertRecordF64> = (0..300)
+        .map(|i| UpsertRecordF64 {
+            id: (i % 3 != 0).then(|| format!("f64_{i:04}")),
+            doc_id: None,
+            vector: make_vec(dim, 12_000 + i as u64, 1.0)
+                .into_iter()
+                .map(f64::from)
+                .collect(),
+            payload: json!({"f64": i}),
+            sparse: None,
+        })
+        .collect();
+    let f64_pool = VerifiedStore::in_memory(Some(dim), Metric::Dot)
+        .unwrap()
+        .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+    let f64_in = VerifiedStore::in_memory(Some(dim), Metric::Dot)
+        .unwrap()
+        .with_threads(ThreadBudget::Inline);
+    // Assign deterministic IDs to both so state_hash matches.
+    let mut f64_det = bulk_f64.clone();
+    for (i, rec) in f64_det.iter_mut().enumerate() {
+        if rec.id.is_none() {
+            rec.id = Some(format!("auto_{i}"));
+        }
+    }
+    f64_pool.upsert_f64(f64_det.clone()).unwrap();
+    f64_in.upsert_f64(f64_det).unwrap();
+    assert_eq!(
+        f64_pool.state_hash(None).unwrap(),
+        f64_in.state_hash(None).unwrap()
+    );
+
+    // Unnamed IDs via `upsert_f64` get unique UUIDs.
+    let rand_ids = f64_in.upsert_f64(bulk_f64[..4].to_vec()).unwrap();
+    assert_eq!(rand_ids.len(), 4);
+    assert_ne!(rand_ids[0], rand_ids[3]);
+
+    // Export page -> `upsert_exact` (300+ records >= 256) into fresh store preserves search results and cert.
+    let page = serial.list_page(None, 600, None, true).unwrap();
+    let exact_recs: Vec<ExactRecord> = page
+        .records
+        .into_iter()
+        .zip(page.vectors.unwrap())
+        .zip(page.sparse.unwrap())
+        .map(|((r, v), sp)| ExactRecord {
+            id: r.id,
+            doc_id: r.doc_id,
+            vector: v,
+            payload: r.payload,
+            sparse: sp,
+        })
+        .collect();
+    let exact_pool = VerifiedStore::in_memory(Some(dim), Metric::Cosine)
+        .unwrap()
+        .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+    exact_pool.upsert_exact(exact_recs).unwrap();
+    let exact_hit = exact_pool.search(&q, &opts).unwrap();
+    assert_eq!(exact_hit.cert, want.cert);
+    let exact_ids: Vec<String> = exact_hit.hits.into_iter().map(|h| h.id).collect();
+    let want_ids: Vec<String> = want.hits.into_iter().map(|h| h.id).collect();
+    assert_eq!(exact_ids, want_ids);
+
+    // Error atomicity on >= 256 batches: dim mismatch, non-finite vector, and invalid expiry late in batch.
+    let pre_err_hash = bulk_inline.state_hash(None).unwrap();
+    let pre_err_len = bulk_inline.len();
+
+    let mut bad_dim = bulk_f32[..260].to_vec();
+    bad_dim[255].vector.pop();
+    assert!(matches!(
+        bulk_inline.upsert(bad_dim),
+        Err(UltrafineError::DimMismatch { .. })
+    ));
+
+    let mut bad_nan = bulk_f32[..260].to_vec();
+    bad_nan[257].vector[0] = f32::NAN;
+    assert!(matches!(
+        bulk_inline.upsert(bad_nan),
+        Err(UltrafineError::NonFiniteVector { .. })
+    ));
+
+    let mut bad_ttl = bulk_f32[..260].to_vec();
+    bad_ttl[259].payload = json!({"expires_at_ms": "bad"});
+    assert!(matches!(
+        bulk_inline.upsert(bad_ttl),
+        Err(UltrafineError::InvalidParameter(_))
+    ));
+
+    assert_eq!(bulk_inline.len(), pre_err_len);
+    assert_eq!(bulk_inline.state_hash(None).unwrap(), pre_err_hash);
+}
+
+#[test]
+fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
+    use std::num::NonZeroUsize;
+    use ultrafine_vec::{ThreadBudget, VerifiedIndex};
+
+    let tmp = TempDir::new().unwrap();
+    let dim = 48usize;
+    let n = 600usize; // > BULK_PAR_MIN_DOCS (256)
+    let recs: Vec<UpsertRecord> = (0..n)
+        .map(|i| UpsertRecord {
+            id: Some(format!("c_{i:04}")),
+            doc_id: Some(format!("d_{}", i % 50)),
+            vector: make_vec(dim, 20_000 + i as u64, 1.0),
+            payload: json!({"i": i}),
+            sparse: None,
+        })
+        .collect();
+
+    // Case A: delete only from the tail (leading tiles stay aligned `[0..16], [16..32], ...` -> aligned fast path).
+    // Case B: delete scattered middle slots too -> lane-copy path alongside aligned leading tiles.
+    let mut del_tail: Vec<String> = (512..560).map(|i| format!("c_{i:04}")).collect();
+    let mut del_scattered = vec![
+        "c_0035".to_string(),
+        "c_0111".to_string(),
+        "c_0260".to_string(),
+    ];
+    del_scattered.append(&mut del_tail.clone());
+    del_tail.sort();
+
+    for (label, deletes) in [
+        ("tail_aligned", del_tail),
+        ("scattered_mixed", del_scattered),
+    ] {
+        let dir_in = tmp.path().join(format!("{label}_in"));
+        let dir_par = tmp.path().join(format!("{label}_par"));
+        let s_in =
+            VerifiedStore::open_or_create(label, &dir_in, Some(dim), Metric::Cosine, true, true)
+                .unwrap()
+                .with_threads(ThreadBudget::Inline);
+        let s_par =
+            VerifiedStore::open_or_create(label, &dir_par, Some(dim), Metric::Cosine, true, true)
+                .unwrap()
+                .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+
+        s_in.upsert(recs.clone()).unwrap();
+        s_par.upsert(recs.clone()).unwrap();
+        s_in.delete(&deletes).unwrap();
+        s_par.delete(&deletes).unwrap();
+
+        let q = make_vec(dim, 31_337, 1.0);
+        let opts = SearchOptions {
+            k: 10,
+            ..SearchOptions::default()
+        };
+        let before = s_in.search(&q, &opts).unwrap();
+
+        s_in.compact().unwrap();
+        s_par.compact().unwrap();
+
+        assert_eq!(
+            s_par.state_hash(None).unwrap(),
+            s_in.state_hash(None).unwrap()
+        );
+        let after_in = s_in.search(&q, &opts).unwrap();
+        let after_par = s_par.search(&q, &opts).unwrap();
+        assert_eq!(after_in.cert.total_docs, before.cert.total_docs);
+        assert_eq!(after_par.cert, after_in.cert);
+        let ids_in: Vec<String> = after_in.hits.iter().map(|h| h.id.clone()).collect();
+        let ids_par: Vec<String> = after_par.hits.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(ids_par, ids_in);
+
+        // In-memory store compaction under `Inline` vs `Pool(4)`.
+        let mem_in = VerifiedStore::in_memory(Some(dim), Metric::L2)
+            .unwrap()
+            .with_threads(ThreadBudget::Inline);
+        let mem_par = VerifiedStore::in_memory(Some(dim), Metric::L2)
+            .unwrap()
+            .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+        mem_in.upsert(recs.clone()).unwrap();
+        mem_par.upsert(recs.clone()).unwrap();
+        mem_in.delete(&deletes).unwrap();
+        mem_par.delete(&deletes).unwrap();
+        mem_in.compact().unwrap();
+        mem_par.compact().unwrap();
+        assert_eq!(
+            mem_par.state_hash(None).unwrap(),
+            mem_in.state_hash(None).unwrap()
+        );
+    }
+
+    // Also exercise public `VerifiedIndex::compact_in_memory` and `compact_streaming_to_dir` directly.
+    let flat_f32: Vec<f32> = (0..320)
+        .flat_map(|i| make_vec(dim, 50_000 + i, 1.0))
+        .collect();
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &flat_f32).unwrap();
+    let live: Vec<usize> = (0..300).filter(|&i| i != 41 && i != 200).collect();
+    let cmp_mem = idx.compact_in_memory(&live).unwrap();
+    let cmp_dir = idx
+        .compact_streaming_to_dir(&live, &tmp.path().join("idx_dir"), true)
+        .unwrap();
+    assert_eq!(cmp_mem.len(), live.len());
+    assert_eq!(cmp_dir.len(), live.len());
+}
