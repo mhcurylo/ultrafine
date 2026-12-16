@@ -195,19 +195,28 @@ async fn concurrent_mixed_top_n_equals_sequential_and_survives_cancellation() {
             set.spawn(async move { (i, ranked(&s, i).await) });
         }
         // Callers that give up: a zero timeout and an abort, mid-storm.
+        let mut aborted = JoinSet::new();
         for i in 0..8 {
             let s0 = s.clone();
             let _ = tokio::time::timeout(Duration::ZERO, async move { ranked(&s0, i).await }).await;
             let s = s.clone();
-            set.spawn(async move { (i, ranked(&s, i).await) }).abort();
+            aborted
+                .spawn(async move { (i, ranked(&s, i).await) })
+                .abort();
         }
         let mut got = 0;
         while let Some(r) = set.join_next().await {
-            let Ok((i, hits)) = r else { continue }; // the aborted ones
+            let (i, hits) = r.unwrap();
             assert_eq!(hits, want[i], "round {round} query {i}");
             got += 1;
         }
         assert_eq!(got, 32);
+        while let Some(r) = aborted.join_next().await {
+            match r {
+                Ok((i, hits)) => assert_eq!(hits, want[i], "round {round} aborted query {i}"),
+                Err(e) => assert!(e.is_cancelled(), "aborted query panicked: {e}"),
+            }
+        }
     }
     // The storms shared scans: more queries answered than scans run.
     let st = s.batch_stats();
