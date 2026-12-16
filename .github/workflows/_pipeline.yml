@@ -2,6 +2,12 @@ name: Verify, Build, Test & Publish Pipeline
 
 on:
   workflow_call:
+    inputs:
+      include_macos:
+        description: Run macOS verify, wheel build, and Rosetta test jobs
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -20,10 +26,6 @@ jobs:
             arch: aarch64
             runner: ubuntu-24.04-arm
             coverage: true
-          - name: arm64-macos
-            arch: arm64
-            runner: macos-15
-            coverage: false
     name: verify-${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -135,19 +137,9 @@ jobs:
           - name: linux-x86_64
             runs-on: ubuntu-latest
             target: x86_64
-            os: linux
           - name: linux-aarch64
             runs-on: ubuntu-24.04-arm
             target: aarch64
-            os: linux
-          - name: macos-arm64
-            runs-on: macos-15
-            target: aarch64-apple-darwin
-            os: macos
-          - name: macos-x86_64
-            runs-on: macos-15
-            target: x86_64-apple-darwin
-            os: macos
     name: build-${{ matrix.name }}
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 30
@@ -157,18 +149,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Build manylinux wheel
-        if: matrix.os == 'linux'
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           args: --release --manifest-path python/Cargo.toml --out dist
           manylinux: auto
-      - name: Build macOS wheel
-        if: matrix.os == 'macos'
-        uses: PyO3/maturin-action@v1
-        with:
-          target: ${{ matrix.target }}
-          args: --release --manifest-path python/Cargo.toml --out dist
       - name: Inspect built wheel tag
         run: ls -la dist
       - uses: actions/upload-artifact@v4
@@ -205,12 +190,6 @@ jobs:
           - name: linux-aarch64
             runs-on: ubuntu-24.04-arm
             cov: false
-          - name: macos-arm64
-            runs-on: macos-15
-            cov: false
-          - name: macos-x86_64
-            runs-on: macos-15
-            cov: false
     name: test-${{ matrix.name }}
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 25
@@ -227,7 +206,7 @@ jobs:
       - name: Verify wheel metadata and contents
         run: |
           uv run --no-project --python 3.12 python - <<'PY'
-          import glob, sys, zipfile
+          import glob, zipfile
           whls = glob.glob("dist/ultrafine_vec-*.whl")
           assert len(whls) == 1, whls
           names = set(zipfile.ZipFile(whls[0]).namelist())
@@ -240,8 +219,7 @@ jobs:
           print("Wheel OK:", whls[0])
           PY
 
-      - name: Test abi3 wheel on Python 3.11 & 3.13 (native hosts)
-        if: matrix.name != 'macos-x86_64'
+      - name: Test abi3 wheel on Python 3.11 & 3.13
         run: |
           for pyver in 3.11 3.13; do
             uv venv --python "$pyver" ".venv-$pyver"
@@ -259,8 +237,7 @@ jobs:
           PY
           done
 
-      - name: Run full pytest suite and smoke bench on built wheel (native hosts)
-        if: matrix.name != 'macos-x86_64'
+      - name: Run full pytest suite and smoke bench on built wheel
         run: |
           cd python && UV_PROJECT_ENVIRONMENT=../.venv-wheel \
             uv sync --frozen --no-install-project --python 3.12 --group test
@@ -276,18 +253,6 @@ jobs:
           .venv-wheel/bin/python bench/ci_smoke_bench.py --cores 2 \
             --out "$RUNNER_TEMP/ci_smoke.json" --summary "$RUNNER_TEMP/ci_smoke.md"
           cat "$RUNNER_TEMP/ci_smoke.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Test x86_64 macOS wheel under Rosetta 2
-        if: matrix.name == 'macos-x86_64'
-        run: |
-          uv python install cpython-3.12-macos-x86_64
-          cd python && UV_PROJECT_ENVIRONMENT=../.venv-x86 \
-            uv sync --frozen --no-install-project --python cpython-3.12-macos-x86_64 --group test
-          cd ..
-          uv pip install --python .venv-x86/bin/python --no-deps --force-reinstall dist/*.whl
-          arch -x86_64 .venv-x86/bin/python -c "import platform; assert platform.machine() == 'x86_64'"
-          arch -x86_64 .venv-x86/bin/ultrafine inspect --help >/dev/null
-          arch -x86_64 .venv-x86/bin/pytest -v -m "not real_embed and not local_st" python/tests
 
   test-sdist:
     needs: [build-sdist]
@@ -320,3 +285,127 @@ jobs:
                   assert hits[0]["id"] == "a" and cert.total_docs == 3
               assert VerifiedStore.verify_dir(td)["ok"]
           PY
+
+  macos:
+    if: ${{ inputs.include_macos }}
+    name: macos
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Inspect CPU & SIMD flags
+        run: |
+          {
+            echo "### macOS Runner CPU Info"
+            echo '```text'
+            sysctl -n machdep.cpu.brand_string || true
+            uname -m
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.13"
+
+      - name: Run Rust tests (native arm64 macOS)
+        run: cargo nextest run -p ultrafine-vec -p rig-ultrafine -E 'not binary(differential_lean)'
+
+      - name: Build macOS arm64 wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: aarch64-apple-darwin
+          args: --release --manifest-path python/Cargo.toml --out dist-arm64
+
+      - name: Build macOS x86_64 wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64-apple-darwin
+          args: --release --manifest-path python/Cargo.toml --out dist-x86_64
+
+      - name: Verify wheel metadata and contents
+        run: |
+          uv run --no-project --python 3.12 python - <<'PY'
+          import glob, zipfile
+          for pat in ("dist-arm64/ultrafine_vec-*.whl", "dist-x86_64/ultrafine_vec-*.whl"):
+              whls = glob.glob(pat)
+              assert len(whls) == 1, whls
+              names = set(zipfile.ZipFile(whls[0]).namelist())
+              missing = {"ultrafine_vec/py.typed", "ultrafine_vec/_native.pyi"} - names
+              has_license = any(n.endswith("/licenses/LICENSE") for n in names)
+              leaked = [n for n in names if n.startswith(("tests/", "src/")) or n.endswith(".rs")]
+              assert not missing, f"missing in {whls[0]}: {missing}"
+              assert has_license, f"missing LICENSE in {whls[0]}"
+              assert not leaked, f"unexpected files in {whls[0]}: {leaked}"
+              print("Wheel OK:", whls[0])
+          PY
+
+      - name: Test arm64 abi3 wheel on Python 3.11 & 3.13
+        run: |
+          for pyver in 3.11 3.13; do
+            uv venv --python "$pyver" ".venv-$pyver"
+            uv pip install --python ".venv-$pyver/bin/python" numpy dist-arm64/*.whl
+            ".venv-$pyver/bin/ultrafine" inspect --help >/dev/null
+            ".venv-$pyver/bin/python" - <<'PY'
+          import tempfile, numpy as np
+          from ultrafine_vec import VerifiedStore
+          with tempfile.TemporaryDirectory() as td:
+              with VerifiedStore.open_or_create("abi3", td, metric="cosine") as s:
+                  s.upsert(np.eye(3, dtype=np.float32), ids=["a", "b", "c"])
+                  hits, cert = s.search(np.array([1.0, 0.0, 0.0], dtype=np.float32), k=1)
+                  assert hits[0]["id"] == "a" and cert.total_docs == 3
+              assert VerifiedStore.verify_dir(td)["ok"]
+          PY
+          done
+
+      - name: Run full pytest suite and smoke bench on arm64 wheel
+        run: |
+          cd python && UV_PROJECT_ENVIRONMENT=../.venv-wheel \
+            uv sync --frozen --no-install-project --python 3.12 --group test
+          cd ..
+          uv pip install --python .venv-wheel/bin/python --no-deps --force-reinstall dist-arm64/*.whl
+          .venv-wheel/bin/pytest -v -m "not real_embed and not local_st" python/tests
+          uv pip install --python .venv-wheel/bin/python psutil
+          .venv-wheel/bin/python bench/ci_smoke_bench.py --cores 2 \
+            --out "$RUNNER_TEMP/ci_smoke.json" --summary "$RUNNER_TEMP/ci_smoke.md"
+          cat "$RUNNER_TEMP/ci_smoke.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test x86_64 macOS wheel under Rosetta 2
+        run: |
+          uv python install cpython-3.12-macos-x86_64
+          cd python && UV_PROJECT_ENVIRONMENT=../.venv-x86 \
+            uv sync --frozen --no-install-project --python cpython-3.12-macos-x86_64 --group test
+          cd ..
+          uv pip install --python .venv-x86/bin/python --no-deps --force-reinstall dist-x86_64/*.whl
+          arch -x86_64 .venv-x86/bin/python -c "import platform; assert platform.machine() == 'x86_64'"
+          arch -x86_64 .venv-x86/bin/ultrafine inspect --help >/dev/null
+          arch -x86_64 .venv-x86/bin/pytest -v -m "not real_embed and not local_st" python/tests
+
+      - name: Upload macOS arm64 wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-macos-arm64
+          path: dist-arm64/*.whl
+
+      - name: Upload macOS x86_64 wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-macos-x86_64
+          path: dist-x86_64/*.whl

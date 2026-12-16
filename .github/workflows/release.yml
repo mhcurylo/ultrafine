@@ -18,6 +18,8 @@ permissions:
 jobs:
   pipeline:
     uses: ./.github/workflows/_pipeline.yml
+    with:
+      include_macos: true
 
   check-tag:
     if: github.event_name == 'push' || !inputs.dry_run

@@ -2,8 +2,7 @@
 
 [![Linux x86_64](https://img.shields.io/github/check-runs/mhcurylo/ultrafine/main?nameFilter=pipeline%20%2F%20verify-x86_64-linux&label=Linux%20x86_64)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
 [![Linux aarch64](https://img.shields.io/github/check-runs/mhcurylo/ultrafine/main?nameFilter=pipeline%20%2F%20verify-aarch64-linux&label=Linux%20aarch64)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
-[![macOS arm64](https://img.shields.io/github/check-runs/mhcurylo/ultrafine/main?nameFilter=pipeline%20%2F%20verify-arm64-macos&label=macOS%20arm64)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
-[![macOS x86_64](https://img.shields.io/github/check-runs/mhcurylo/ultrafine/main?nameFilter=pipeline%20%2F%20test-macos-x86_64&label=macOS%20x86_64)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
+[![Release (Linux + macOS)](https://img.shields.io/github/actions/workflow/status/mhcurylo/ultrafine/release.yml?label=Release%20%28Linux%20%2B%20macOS%29)](https://github.com/mhcurylo/ultrafine/actions/workflows/release.yml)
 
 [![crates.io](https://img.shields.io/crates/v/ultrafine-vec.svg)](https://crates.io/crates/ultrafine-vec)
 [![docs.rs](https://img.shields.io/docsrs/ultrafine-vec)](https://docs.rs/ultrafine-vec)

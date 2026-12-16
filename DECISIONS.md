@@ -549,3 +549,12 @@ Closes D-080. Amends D-077. Amends D-078.
 **Why tabled:** All current format versions are `v1` (`UFW1`, `UFP1`, `manifest` v1) or `UFV3`, with no older published release on disk to migrate from. Writing migration machinery before a second format exists would speculate on what changes.
 **Rejected:** In-place auto-migration on `open()` (risks corrupting a store if a crash or older binary hits mid-upgrade); maintaining multi-version read paths in the hot engine forever.
 **Revive if:** A release after `0.2.5` changes any on-disk file format or header version.
+
+## D-085 KILLED: Parallelize serial `Q = 256` query prep and store finish (2026-12-16)
+Closes D-081. Amends D-063.
+**Decision:** Keep query quantization (`search_batch_with`), engine `prepare_query`, and store post-processing (`search_batch_padded`) serial.
+**Why:** Pinned 4 P-core profile (`1% strided`, `Q = 256`, `k = 10`, mmap readonly, 16-batch median) missed D-081's `> ~35%` wall-time gate on both datasets:
+- `arxiv768_100k 4T`: wall `4.339 ms` (`rust_quant 0.279 ms`, `engine_prep_q64 0.186 ms` already parallelized across 4 strips, `engine_total 2.865 ms`, `rust_post 0.310 ms`, GIL `py_marshal 0.533 ms`). Serial Rust pre+post = `0.589 ms` (**13.6% wall** / **17.0% Rust**).
+- `arxiv768_1m 4T`: wall `13.386 ms` (`rust_quant 0.299 ms`, `engine_prep_q256 1.087 ms`, `engine_total 11.393 ms`, `rust_post 0.725 ms`, GIL `py_marshal 0.568 ms`). Serial Rust pre+post = `2.111 ms` (**15.8% wall** / **16.9% Rust**).
+**Revive if:** A Rust-native / `rig-ultrafine` `Q >= 64` workload with multi-KB payloads pushes `search_batch_padded` payload CRC32 + JSON parse above ~30% of Rust wall time, or `1M+` filtered batches on `>= 8–16` server cores shrink `engine_total` enough that serial `engine_prep` + `rust_post` exceeds ~30% of Rust wall time.
+**Refs:** `rust/src/store/mod.rs` (`search_batch_with`), `rust/src/store/search.rs` (`search_batch_padded`), `rust/src/engine/mod.rs` (`search_batch_mapped`), `python/src/store.rs` (`search_batch`), D-063, D-081.

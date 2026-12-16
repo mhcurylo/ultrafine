@@ -8,6 +8,12 @@ on:
       - 'bench/docs/**'
       - 'LICENSE*'
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Run macOS verify, wheel build, and Rosetta test jobs
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -19,3 +25,5 @@ permissions:
 jobs:
   pipeline:
     uses: ./.github/workflows/_pipeline.yml
+    with:
+      include_macos: ${{ inputs.include_macos || false }}
