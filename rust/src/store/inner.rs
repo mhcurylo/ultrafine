@@ -28,7 +28,8 @@ pub(super) struct StoreInner {
     pub(super) config: StoreConfig,
     pub(super) gen_id: u64,
     pub(super) last_seq: u64,
-    pub(super) wal: Option<WalWriter>,
+    /// Appended by `EveryOp` writers under the read lock (the writer mutex serializes them).
+    pub(super) wal: Option<Mutex<WalWriter>>,
     pub(super) dir_lock: Option<DirLock>,
     pub(super) closed: bool,
     pub(super) read_only: bool,
@@ -427,7 +428,7 @@ impl StoreInner {
 
     /// Sync the WAL now (any policy), poisoning the store on failure.
     pub(super) fn sync_wal(&mut self) -> Result<()> {
-        let Some(wal) = self.wal.as_mut() else {
+        let Some(wal) = self.wal_mut() else {
             return Ok(());
         };
         if let Err(e) = wal.flush() {
@@ -443,14 +444,14 @@ impl StoreInner {
     pub(super) fn install_wal(&mut self, mut wal: WalWriter) -> Result<()> {
         let file = match self.config.fsync_policy {
             FsyncPolicy::GroupCommit => Some(wal.try_clone_file()?),
-            FsyncPolicy::Batched { .. } => {
-                wal.defer_batched_sync();
+            FsyncPolicy::EveryOp | FsyncPolicy::Batched { .. } => {
+                wal.defer_sync();
                 Some(wal.try_clone_file()?)
             }
-            _ => None,
+            FsyncPolicy::None => None,
         };
         self.wal_sync.reset(file, self.last_seq);
-        self.wal = Some(wal);
+        self.wal = Some(Mutex::new(wal));
         Ok(())
     }
 
@@ -480,7 +481,12 @@ impl StoreInner {
             return self.checkpoint_inner();
         }
         let (appended, should_ckpt, sync_due) = {
-            let wal = self.wal.as_mut().expect("wal checked above");
+            let wal = self
+                .wal
+                .as_mut()
+                .expect("wal checked above")
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
             let appended = wal.append_batch(ops);
             (
                 appended,
@@ -502,12 +508,72 @@ impl StoreInner {
                     self.pending_sync = Some(last_seq);
                 }
             }
-            FsyncPolicy::EveryOp | FsyncPolicy::None => {}
+            FsyncPolicy::EveryOp | FsyncPolicy::None => {
+                // `VerifiedStore::mutate` appends `EveryOp` frames itself, before applying them.
+                debug_assert!(!sync_due, "EveryOp frames applied before they were durable");
+            }
         }
         if should_ckpt {
             self.checkpoint_inner()?;
         }
         Ok(())
+    }
+
+    /// Whether writes are logged: an `auto_persist` store with an open WAL.
+    pub(super) fn logs_to_wal(&self) -> bool {
+        self.auto_persist && self.persist_dir.is_some() && self.wal.is_some()
+    }
+
+    pub(super) fn wal_mut(&mut self) -> Option<&mut WalWriter> {
+        self.wal
+            .as_mut()
+            .map(|w| w.get_mut().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Append one call's frames from a shared view, for a write applied after they are durable.
+    /// Returns the last seq and whether the WAL is due for a checkpoint. A failed write poisons
+    /// the store (a torn frame would hide every later one from replay).
+    pub(super) fn append_unapplied(&self, ops: &[WalOp]) -> Result<(u64, bool)> {
+        self.ensure_writable()?;
+        let mut wal = self
+            .wal
+            .as_ref()
+            .expect("caller checked logs_to_wal")
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let seq = wal.append_batch(ops).map_err(|e| self.wal_sync.poison(e))?;
+        wal.take_sync_due();
+        self.wal_sync.note_appended(seq);
+        Ok((seq, wal.should_checkpoint(&self.config)))
+    }
+
+    /// Replace the payload of live `slot`, keeping payload indexes and TTL in step. `old` is the
+    /// current payload when the caller has already read it.
+    pub(super) fn replace_payload(
+        &mut self,
+        slot: usize,
+        new: Value,
+        old: Option<Value>,
+    ) -> Result<()> {
+        if self.meta_index.has_fields() {
+            let old = match old {
+                Some(v) => v,
+                None => self.payloads.read_value(slot)?,
+            };
+            self.meta_index.update_slot(slot, &old, &new);
+        }
+        self.expiry.set(slot, expiry_of(&new));
+        self.payloads.set(slot, new);
+        Ok(())
+    }
+
+    /// Tombstone `slots` (live, distinct) and flag an auto-compaction if one is due.
+    pub(super) fn tombstone_slots(&mut self, slots: &[usize]) -> Result<usize> {
+        for &slot in slots {
+            self.tombstone_slot(slot)?;
+        }
+        self.maybe_auto_compact();
+        Ok(slots.len())
     }
 
     /// Flag a compaction once tombstones reach `auto_compact_tombstone_ratio`; the calling
@@ -562,12 +628,7 @@ impl StoreInner {
                     UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
                 })?;
                 if let Some(slot) = self.slot_of(&id) {
-                    if self.meta_index.has_fields() {
-                        let old_payload = self.payloads.read_value(slot)?;
-                        self.meta_index.update_slot(slot, &old_payload, &payload);
-                    }
-                    self.expiry.set(slot, expiry_of(&payload));
-                    self.payloads.set(slot, payload);
+                    self.replace_payload(slot, payload, None)?;
                 }
             }
             WalOp::Clear => self.clear_state()?,

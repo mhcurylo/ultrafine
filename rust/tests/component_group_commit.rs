@@ -426,6 +426,53 @@ fn batched_sync_runs_outside_the_store_lock() {
     );
 }
 
+/// `EveryOp` writes its frames and syncs them while readers keep running, and applies the
+/// write only once it is durable: a search during the sync neither waits nor sees it.
+#[test]
+fn every_op_sync_runs_outside_the_store_lock_before_the_write_is_visible() {
+    let _serial = serial();
+    let tmp = TempDir::new().unwrap();
+    let s = Arc::new(open(tmp.path(), StoreConfig::default()));
+    s.upsert(vec![rec("x", 0)]).unwrap();
+    let wal = tmp.path().join(read_manifest(tmp.path()).unwrap().wal_file);
+    let wal_len = || fs::metadata(&wal).unwrap().len();
+    let len_before = wal_len();
+    const SYNC_MS: u64 = 400;
+    inject_sync_delay_ms(SYNC_MS);
+    let writer = {
+        let s = Arc::clone(&s);
+        std::thread::spawn(move || {
+            s.upsert(vec![rec("y", 1)]).unwrap();
+            std::time::Instant::now()
+        })
+    };
+    // The frames are written once the WAL grows; the sync follows.
+    while wal_len() == len_before {
+        std::thread::yield_now();
+    }
+    let t0 = std::time::Instant::now();
+    let res = s.search(&[1.0; DIM], &SearchOptions::default()).unwrap();
+    let search_took = t0.elapsed();
+    let visible_during_sync = s.get("y").is_some();
+    let second = s
+        .upsert(vec![rec("z", 2)])
+        .map(|_| std::time::Instant::now());
+    let first_done = writer.join().unwrap();
+    inject_sync_delay_ms(0);
+    assert!(
+        search_took < std::time::Duration::from_millis(SYNC_MS / 2),
+        "search waited for the sync: {search_took:?}"
+    );
+    assert_eq!(
+        res.hits.len(),
+        1,
+        "a write was visible before it was durable"
+    );
+    assert!(!visible_during_sync);
+    assert!(second.unwrap() >= first_done, "writes overlapped");
+    assert_eq!(ids(&s).len(), 3);
+}
+
 /// `compact()` builds the new generation under a shared lock: a search during the build runs
 /// against the old generation without waiting, and a write waits for the whole compaction.
 #[test]

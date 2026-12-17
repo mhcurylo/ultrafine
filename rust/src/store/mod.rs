@@ -201,11 +201,60 @@ impl Drop for VerifiedStore {
         }
         let inner = self.inner.get_mut().unwrap_or_else(PoisonError::into_inner);
         if inner.wal_sync.check().is_ok()
-            && let Some(wal) = inner.wal.as_mut()
+            && let Some(wal) = inner.wal_mut()
         {
             let _ = wal.flush();
         }
     }
+}
+
+/// What a write's `plan` step decided (`VerifiedStore::mutate`).
+enum Planned<P, T> {
+    /// Nothing to change or log.
+    Done(T),
+    /// Log `ops`, then apply `change`.
+    Apply { ops: Vec<WalOp>, change: P },
+}
+
+/// An `update` / `update_f64` change of one live record.
+enum Update {
+    Vector {
+        doc_id: Option<String>,
+        padded_i16: Vec<i16>,
+        norm: u64,
+        payload: Value,
+        sparse: Option<SparseVector>,
+    },
+    Payload {
+        slot: usize,
+        payload: Value,
+        /// The current payload, when payload indexes need it.
+        old: Option<Value>,
+    },
+}
+
+/// Tombstone `slots` (live, distinct), logged as one `Delete` per slot; nothing if empty.
+fn plan_tombstones(guard: &StoreInner, slots: Vec<usize>) -> Planned<Vec<usize>, usize> {
+    if slots.is_empty() {
+        return Planned::Done(0);
+    }
+    let ops = if guard.logs_to_wal() {
+        slots
+            .iter()
+            .map(|&slot| WalOp::Delete {
+                id: guard.slot_to_id[slot]
+                    .clone()
+                    .expect("live slot must have id"),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Planned::Apply { ops, change: slots }
+}
+
+fn lock_wal(w: &Mutex<WalWriter>) -> MutexGuard<'_, WalWriter> {
+    w.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// [`VerifiedStore::write_lock`]: the write lock, then the writer mutex, released in that order.
@@ -754,16 +803,66 @@ impl VerifiedStore {
         Ok(out)
     }
 
-    /// The durability barrier: run `f` under the write lock, then (`GroupCommit`, or `Batched`
-    /// with a sync due) wait outside the lock until the frames it appended are durable. A sync
-    /// failure poisons the store.
+    /// Every write: `plan` validates and builds the call's WAL frames from a shared view, then
+    /// `apply` changes the state under the write lock. The writer mutex, held throughout, keeps
+    /// the planned state current.
     ///
-    /// A compaction the call made due (`auto_compact_tombstone_ratio`) runs before the wait,
+    /// * `EveryOp` with a WAL: the frames are appended and synced between the two, under the
+    ///   read lock and then no lock, so readers keep running; `apply` makes the write visible
+    ///   only once it is durable. A failed append or sync poisons the store with nothing applied.
+    /// * Otherwise `apply` and the append run under the write lock; `GroupCommit`, or
+    ///   `Batched` with a sync due, then waits outside it until the frames are durable.
+    ///
+    /// A compaction the call made due (`auto_compact_tombstone_ratio`) runs before that wait,
     /// holding only the writer mutex while it builds (see [`Self::compact`]).
-    fn mutate<T>(&self, f: impl FnOnce(&mut StoreInner) -> Result<T>) -> Result<T> {
+    fn mutate<P, T>(
+        &self,
+        plan: impl FnOnce(&StoreInner) -> Result<Planned<P, T>>,
+        apply: impl FnOnce(&mut StoreInner, P) -> Result<T>,
+    ) -> Result<T> {
         let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        self.mutate_holding_writer(writer, plan, apply)
+    }
+
+    fn mutate_holding_writer<P, T>(
+        &self,
+        writer: MutexGuard<'_, ()>,
+        plan: impl FnOnce(&StoreInner) -> Result<Planned<P, T>>,
+        apply: impl FnOnce(&mut StoreInner, P) -> Result<T>,
+    ) -> Result<T> {
+        let guard = self.inner.read().expect("store lock poisoned");
+        let (ops, change) = match plan(&guard)? {
+            Planned::Done(out) => return Ok(out),
+            Planned::Apply { ops, change } => (ops, change),
+        };
+        let durable = if guard.config.fsync_policy == FsyncPolicy::EveryOp
+            && !ops.is_empty()
+            && guard.logs_to_wal()
+        {
+            let (seq, checkpoint_due) = guard.append_unapplied(&ops)?;
+            let sync = Arc::clone(&guard.wal_sync);
+            drop(guard);
+            sync.wait_durable(seq)?;
+            Some((seq, checkpoint_due))
+        } else {
+            drop(guard);
+            None
+        };
         let mut guard = self.inner.write().expect("store lock poisoned");
-        let mut res = f(&mut guard);
+        let mut res = match durable {
+            Some((seq, checkpoint_due)) => {
+                guard.last_seq = seq;
+                // On disk, not in memory: reopening replays it.
+                match apply(&mut guard, change) {
+                    Ok(out) if checkpoint_due => guard.checkpoint_inner().map(|()| out),
+                    Ok(out) => Ok(out),
+                    Err(e) => Err(guard.wal_sync.poison(e)),
+                }
+            }
+            None => {
+                apply(&mut guard, change).and_then(|out| guard.record_wal_ops(&ops).map(|()| out))
+            }
+        };
         let compact_due = std::mem::take(&mut guard.compact_due);
         let pending = guard.pending_sync.take();
         let sync = Arc::clone(&guard.wal_sync);
@@ -992,7 +1091,7 @@ impl VerifiedStore {
         let wal_len = match guard.applied_wal_len {
             Some(len) => len,
             None => {
-                let wal = guard.wal.as_mut().expect("authoritative writer has a WAL");
+                let wal = guard.wal_mut().expect("authoritative writer has a WAL");
                 wal.flush()?;
                 fs::metadata(src.join(&manifest.wal_file))?.len()
             }
@@ -1038,72 +1137,28 @@ impl VerifiedStore {
     }
 
     fn upsert_float<R: FloatRecord>(&self, mut records: Vec<R>) -> Result<Vec<String>> {
-        self.mutate(|guard| {
-            guard.ensure_writable()?;
-            let n = records.len();
-            if n == 0 {
-                return Ok(Vec::new());
-            }
-            let first_dim = guard.dim.unwrap_or_else(|| records[0].vector_len());
-            let padded_dim = padded_dim_for(first_dim)?;
-            guard.check_slot_capacity(n)?;
-            for rec in &records {
-                if rec.vector_len() != first_dim {
-                    return Err(UltrafineError::DimMismatch {
-                        expected: first_dim,
-                        got: rec.vector_len(),
-                    });
+        self.mutate(
+            |guard| {
+                guard.ensure_writable()?;
+                let n = records.len();
+                if n == 0 {
+                    return Ok(Planned::Done(Vec::new()));
                 }
-                validate_expiry(rec.payload())?;
-            }
-
-            let mut padded_all = vec![0i16; n * padded_dim];
-            let mut norms = vec![0u64; n];
-            self.threads.run(None, |t| {
-                if n >= BULK_PAR_MIN_DOCS
-                    && let Some(nw) = fan_out(t)
-                {
-                    let min_len = n.div_ceil(nw * 4).max(1);
-                    records
-                        .par_iter()
-                        .zip(padded_all.par_chunks_mut(padded_dim))
-                        .zip(norms.par_iter_mut())
-                        .with_min_len(min_len)
-                        .try_for_each(|((rec, dst), norm_out)| {
-                            *norm_out = rec.prepare_into(dst)?;
-                            Ok::<(), UltrafineError>(())
-                        })
-                } else {
-                    for ((rec, dst), norm_out) in records
-                        .iter()
-                        .zip(padded_all.chunks_mut(padded_dim))
-                        .zip(norms.iter_mut())
-                    {
-                        *norm_out = rec.prepare_into(dst)?;
+                let first_dim = guard.dim.unwrap_or_else(|| records[0].vector_len());
+                let padded_dim = padded_dim_for(first_dim)?;
+                guard.check_slot_capacity(n)?;
+                for rec in &records {
+                    if rec.vector_len() != first_dim {
+                        return Err(UltrafineError::DimMismatch {
+                            expected: first_dim,
+                            got: rec.vector_len(),
+                        });
                     }
-                    Ok(())
+                    validate_expiry(rec.payload())?;
                 }
-            })?;
 
-            let ids: Vec<String> = records
-                .iter_mut()
-                .map(|rec| rec.take_id().unwrap_or_else(|| Uuid::new_v4().to_string()))
-                .collect();
-            guard.precheck_overwrite_payloads(&ids)?;
-
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-            let wal_ops: Vec<WalOp> = if need_wal {
-                let build_op =
-                    |((rec, id), (padded, &norm)): ((&R, &String), (&[i16], &u64))| WalOp::Upsert {
-                        id: id.clone(),
-                        doc_id: rec.doc_id().map(str::to_string),
-                        vec: WalVector {
-                            codes: padded[..first_dim].to_vec(),
-                            norm_q20: norm,
-                        },
-                        payload_json: encode_payload_json(rec.payload()),
-                        sparse: rec.sparse().filter(|v| v.nnz() > 0).cloned(),
-                    };
+                let mut padded_all = vec![0i16; n * padded_dim];
+                let mut norms = vec![0u64; n];
                 self.threads.run(None, |t| {
                     if n >= BULK_PAR_MIN_DOCS
                         && let Some(nw) = fan_out(t)
@@ -1111,51 +1166,103 @@ impl VerifiedStore {
                         let min_len = n.div_ceil(nw * 4).max(1);
                         records
                             .par_iter()
-                            .zip(ids.par_iter())
-                            .zip(padded_all.par_chunks(padded_dim).zip(norms.par_iter()))
+                            .zip(padded_all.par_chunks_mut(padded_dim))
+                            .zip(norms.par_iter_mut())
                             .with_min_len(min_len)
-                            .map(build_op)
-                            .collect()
+                            .try_for_each(|((rec, dst), norm_out)| {
+                                *norm_out = rec.prepare_into(dst)?;
+                                Ok::<(), UltrafineError>(())
+                            })
                     } else {
-                        records
+                        for ((rec, dst), norm_out) in records
                             .iter()
-                            .zip(ids.iter())
-                            .zip(padded_all.chunks(padded_dim).zip(norms.iter()))
-                            .map(build_op)
-                            .collect()
+                            .zip(padded_all.chunks_mut(padded_dim))
+                            .zip(norms.iter_mut())
+                        {
+                            *norm_out = rec.prepare_into(dst)?;
+                        }
+                        Ok(())
                     }
-                })
-            } else {
-                Vec::new()
-            };
+                })?;
 
-            guard.ensure_dim_and_index(first_dim)?;
-            let index = guard.index.as_mut().expect("index initialized");
-            let start_slot = self
-                .threads
-                .run(None, |t| index.push_i16_batch(&padded_all, t));
-            guard.reserve_slots(n);
-            for (i, ((rec, id), &norm)) in records
-                .into_iter()
-                .zip(ids.iter())
-                .zip(norms.iter())
-                .enumerate()
-            {
-                let (doc_id, payload, sparse) = rec.into_parts();
-                let sparse = sparse.filter(|v| v.nnz() > 0);
-                guard.register_pushed_slot(
-                    start_slot + i,
-                    id.clone(),
-                    doc_id,
-                    norm,
-                    payload,
-                    sparse.as_ref(),
-                )?;
-            }
-            guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact();
-            Ok(ids)
-        })
+                let ids: Vec<String> = records
+                    .iter_mut()
+                    .map(|rec| rec.take_id().unwrap_or_else(|| Uuid::new_v4().to_string()))
+                    .collect();
+                guard.precheck_overwrite_payloads(&ids)?;
+
+                let wal_ops: Vec<WalOp> = if guard.logs_to_wal() {
+                    let build_op =
+                        |((rec, id), (padded, &norm)): ((&R, &String), (&[i16], &u64))| {
+                            WalOp::Upsert {
+                                id: id.clone(),
+                                doc_id: rec.doc_id().map(str::to_string),
+                                vec: WalVector {
+                                    codes: padded[..first_dim].to_vec(),
+                                    norm_q20: norm,
+                                },
+                                payload_json: encode_payload_json(rec.payload()),
+                                sparse: rec.sparse().filter(|v| v.nnz() > 0).cloned(),
+                            }
+                        };
+                    self.threads.run(None, |t| {
+                        if n >= BULK_PAR_MIN_DOCS
+                            && let Some(nw) = fan_out(t)
+                        {
+                            let min_len = n.div_ceil(nw * 4).max(1);
+                            records
+                                .par_iter()
+                                .zip(ids.par_iter())
+                                .zip(padded_all.par_chunks(padded_dim).zip(norms.par_iter()))
+                                .with_min_len(min_len)
+                                .map(build_op)
+                                .collect()
+                        } else {
+                            records
+                                .iter()
+                                .zip(ids.iter())
+                                .zip(padded_all.chunks(padded_dim).zip(norms.iter()))
+                                .map(build_op)
+                                .collect()
+                        }
+                    })
+                } else {
+                    Vec::new()
+                };
+                Ok(Planned::Apply {
+                    ops: wal_ops,
+                    change: (first_dim, padded_all, norms, records, ids),
+                })
+            },
+            |guard, (first_dim, padded_all, norms, records, ids)| {
+                let n = records.len();
+                guard.ensure_dim_and_index(first_dim)?;
+                let index = guard.index.as_mut().expect("index initialized");
+                let start_slot = self
+                    .threads
+                    .run(None, |t| index.push_i16_batch(&padded_all, t));
+                guard.reserve_slots(n);
+                for (i, ((rec, id), &norm)) in records
+                    .into_iter()
+                    .zip(ids.iter())
+                    .zip(norms.iter())
+                    .enumerate()
+                {
+                    let (doc_id, payload, sparse) = rec.into_parts();
+                    let sparse = sparse.filter(|v| v.nnz() > 0);
+                    guard.register_pushed_slot(
+                        start_slot + i,
+                        id.clone(),
+                        doc_id,
+                        norm,
+                        payload,
+                        sparse.as_ref(),
+                    )?;
+                }
+                guard.maybe_auto_compact();
+                Ok(ids)
+            },
+        )
     }
 
     /// Idempotent upsert of already-quantized [`ExactVector`]s (the lossless import side of
@@ -1166,69 +1273,76 @@ impl VerifiedStore {
     /// `DimMismatch`; `InvalidParameter` for a code outside `[-S_REF, S_REF]` or a negative /
     /// non-finite norm (nothing is written then).
     pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<String>> {
-        self.mutate(|guard| {
-            guard.ensure_writable()?;
-            let n = records.len();
-            if n == 0 {
-                return Ok(Vec::new());
-            }
-            let first_dim = guard.dim.unwrap_or(records[0].vector.codes.len());
-            let padded_dim = padded_dim_for(first_dim)?;
-            guard.check_slot_capacity(n)?;
-            for rec in &records {
-                if rec.vector.codes.len() != first_dim {
-                    return Err(UltrafineError::DimMismatch {
-                        expected: first_dim,
-                        got: rec.vector.codes.len(),
-                    });
+        self.mutate(
+            |guard| {
+                guard.ensure_writable()?;
+                let n = records.len();
+                if n == 0 {
+                    return Ok(Planned::Done(Vec::new()));
                 }
-                validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
-                validate_expiry(&rec.payload)?;
-            }
-            let ids: Vec<String> = records.iter().map(|rec| rec.id.clone()).collect();
-            guard.precheck_overwrite_payloads(&ids)?;
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-            let wal_ops: Vec<WalOp> = if need_wal {
-                records
-                    .iter()
-                    .map(|rec| WalOp::Upsert {
-                        id: rec.id.clone(),
-                        doc_id: rec.doc_id.clone(),
-                        vec: WalVector {
-                            codes: rec.vector.codes.clone(),
-                            norm_q20: rec.vector.norm_q20,
-                        },
-                        payload_json: encode_payload_json(&rec.payload),
-                        sparse: rec.sparse.clone().filter(|v| v.nnz() > 0),
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let mut padded_all = vec![0i16; n * padded_dim];
-            for (rec, dst) in records.iter().zip(padded_all.chunks_mut(padded_dim)) {
-                dst[..first_dim].copy_from_slice(&rec.vector.codes);
-            }
-            guard.ensure_dim_and_index(first_dim)?;
-            let index = guard.index.as_mut().expect("index initialized");
-            let start_slot = self
-                .threads
-                .run(None, |t| index.push_i16_batch(&padded_all, t));
-            guard.reserve_slots(n);
-            for (i, rec) in records.into_iter().enumerate() {
-                guard.register_pushed_slot(
-                    start_slot + i,
-                    rec.id,
-                    rec.doc_id,
-                    rec.vector.norm_q20,
-                    rec.payload,
-                    rec.sparse.as_ref().filter(|v| v.nnz() > 0),
-                )?;
-            }
-            guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact();
-            Ok(ids)
-        })
+                let first_dim = guard.dim.unwrap_or(records[0].vector.codes.len());
+                let padded_dim = padded_dim_for(first_dim)?;
+                guard.check_slot_capacity(n)?;
+                for rec in &records {
+                    if rec.vector.codes.len() != first_dim {
+                        return Err(UltrafineError::DimMismatch {
+                            expected: first_dim,
+                            got: rec.vector.codes.len(),
+                        });
+                    }
+                    validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
+                    validate_expiry(&rec.payload)?;
+                }
+                let ids: Vec<String> = records.iter().map(|rec| rec.id.clone()).collect();
+                guard.precheck_overwrite_payloads(&ids)?;
+                let wal_ops: Vec<WalOp> = if guard.logs_to_wal() {
+                    records
+                        .iter()
+                        .map(|rec| WalOp::Upsert {
+                            id: rec.id.clone(),
+                            doc_id: rec.doc_id.clone(),
+                            vec: WalVector {
+                                codes: rec.vector.codes.clone(),
+                                norm_q20: rec.vector.norm_q20,
+                            },
+                            payload_json: encode_payload_json(&rec.payload),
+                            sparse: rec.sparse.clone().filter(|v| v.nnz() > 0),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let mut padded_all = vec![0i16; n * padded_dim];
+                for (rec, dst) in records.iter().zip(padded_all.chunks_mut(padded_dim)) {
+                    dst[..first_dim].copy_from_slice(&rec.vector.codes);
+                }
+                Ok(Planned::Apply {
+                    ops: wal_ops,
+                    change: (first_dim, padded_all, records, ids),
+                })
+            },
+            |guard, (first_dim, padded_all, records, ids)| {
+                let n = records.len();
+                guard.ensure_dim_and_index(first_dim)?;
+                let index = guard.index.as_mut().expect("index initialized");
+                let start_slot = self
+                    .threads
+                    .run(None, |t| index.push_i16_batch(&padded_all, t));
+                guard.reserve_slots(n);
+                for (i, rec) in records.into_iter().enumerate() {
+                    guard.register_pushed_slot(
+                        start_slot + i,
+                        rec.id,
+                        rec.doc_id,
+                        rec.vector.norm_q20,
+                        rec.payload,
+                        rec.sparse.as_ref().filter(|v| v.nnz() > 0),
+                    )?;
+                }
+                guard.maybe_auto_compact();
+                Ok(ids)
+            },
+        )
     }
 
     /// Idempotent upsert (`f64` vectors).
@@ -1259,73 +1373,104 @@ impl VerifiedStore {
         payload: Option<Value>,
         prepare: fn(&[T], usize) -> Result<PaddedQuery>,
     ) -> Result<bool> {
-        self.mutate(|guard| {
-            guard.ensure_writable()?;
-            let Some(slot) = guard.visible_slot(id) else {
-                return Ok(false);
-            };
-            if let Some(ref p) = payload {
-                validate_expiry(p)?;
-            }
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-            let mut wal_ops = Vec::new();
-            if let Some(vec) = vector {
-                let dim = guard.dim.expect("dim set for existing record");
-                if vec.len() != dim {
-                    return Err(UltrafineError::DimMismatch {
-                        expected: dim,
-                        got: vec.len(),
-                    });
-                }
-                let padded_dim = guard.index.as_ref().unwrap().padded_dim();
-                let (padded_i16, norm) = prepare(vec, padded_dim)?;
-                let doc_id = guard.slot_to_doc_id[slot].clone();
-                let new_payload = match payload {
-                    Some(p) => p,
-                    None => guard.payloads.read_value(slot)?,
+        self.mutate(
+            |guard| {
+                guard.ensure_writable()?;
+                let Some(slot) = guard.visible_slot(id) else {
+                    return Ok(Planned::Done(false));
                 };
-                let sparse = guard.sparse.row(slot);
-                if need_wal {
-                    wal_ops.push(WalOp::Upsert {
-                        id: id.to_string(),
-                        doc_id: doc_id.clone(),
-                        vec: WalVector {
-                            codes: padded_i16[..dim].to_vec(),
-                            norm_q20: norm,
-                        },
-                        payload_json: encode_payload_json(&new_payload),
-                        sparse: sparse.clone(),
-                    });
+                if let Some(ref p) = payload {
+                    validate_expiry(p)?;
                 }
-                guard.insert_slot(
-                    id.to_string(),
-                    doc_id,
-                    &padded_i16,
-                    norm,
-                    new_payload,
-                    sparse.as_ref(),
-                )?;
-                guard.record_wal_ops(&wal_ops)?;
-                guard.maybe_auto_compact();
-            } else if let Some(new_payload) = payload {
-                if need_wal {
-                    wal_ops.push(WalOp::UpdatePayload {
-                        id: id.to_string(),
-                        payload_json: encode_payload_json(&new_payload),
-                    });
+                let need_wal = guard.logs_to_wal();
+                if let Some(vec) = vector {
+                    let dim = guard.dim.expect("dim set for existing record");
+                    if vec.len() != dim {
+                        return Err(UltrafineError::DimMismatch {
+                            expected: dim,
+                            got: vec.len(),
+                        });
+                    }
+                    let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+                    let (padded_i16, norm) = prepare(vec, padded_dim)?;
+                    let doc_id = guard.slot_to_doc_id[slot].clone();
+                    let new_payload = match payload {
+                        Some(p) => p,
+                        None => guard.payloads.read_value(slot)?,
+                    };
+                    let sparse = guard.sparse.row(slot);
+                    let ops = if need_wal {
+                        vec![WalOp::Upsert {
+                            id: id.to_string(),
+                            doc_id: doc_id.clone(),
+                            vec: WalVector {
+                                codes: padded_i16[..dim].to_vec(),
+                                norm_q20: norm,
+                            },
+                            payload_json: encode_payload_json(&new_payload),
+                            sparse: sparse.clone(),
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                    let change = Update::Vector {
+                        doc_id,
+                        padded_i16,
+                        norm,
+                        payload: new_payload,
+                        sparse,
+                    };
+                    Ok(Planned::Apply { ops, change })
+                } else if let Some(new_payload) = payload {
+                    let ops = if need_wal {
+                        vec![WalOp::UpdatePayload {
+                            id: id.to_string(),
+                            payload_json: encode_payload_json(&new_payload),
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                    let old = if guard.meta_index.has_fields() {
+                        Some(guard.payloads.read_value(slot)?)
+                    } else {
+                        None
+                    };
+                    let change = Update::Payload {
+                        slot,
+                        payload: new_payload,
+                        old,
+                    };
+                    Ok(Planned::Apply { ops, change })
+                } else {
+                    Ok(Planned::Done(true))
                 }
-                if guard.meta_index.has_fields() {
-                    let old_payload = guard.payloads.read_value(slot)?;
-                    guard
-                        .meta_index
-                        .update_slot(slot, &old_payload, &new_payload);
+            },
+            |guard, change| {
+                match change {
+                    Update::Vector {
+                        doc_id,
+                        padded_i16,
+                        norm,
+                        payload,
+                        sparse,
+                    } => {
+                        guard.insert_slot(
+                            id.to_string(),
+                            doc_id,
+                            &padded_i16,
+                            norm,
+                            payload,
+                            sparse.as_ref(),
+                        )?;
+                        guard.maybe_auto_compact();
+                    }
+                    Update::Payload { slot, payload, old } => {
+                        guard.replace_payload(slot, payload, old)?;
+                    }
                 }
-                guard.expiry.set(slot, expiry_of(&new_payload));
-                guard.payloads.set(slot, new_payload);
-                guard.record_wal_ops(&wal_ops)?;
-            }
-            Ok(true)
-        })
+                Ok(true)
+            },
+        )
     }
 
     /// Strict partial payload merge (`patch` must be a JSON object): deep-merges keys into the
@@ -1336,33 +1481,33 @@ impl VerifiedStore {
                 "patch_payload requires a JSON object".to_string(),
             ));
         }
-        self.mutate(|guard| {
-            guard.ensure_writable()?;
-            let Some(slot) = guard.visible_slot(id) else {
-                return Ok(false);
-            };
-            let old_payload = guard.payloads.read_value(slot)?;
-            let new_payload = merge_json_patch(&old_payload, &patch);
-            validate_expiry(&new_payload)?;
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-            let wal_ops = if need_wal {
-                vec![WalOp::UpdatePayload {
-                    id: id.to_string(),
-                    payload_json: encode_payload_json(&new_payload),
-                }]
-            } else {
-                Vec::new()
-            };
-            if guard.meta_index.has_fields() {
-                guard
-                    .meta_index
-                    .update_slot(slot, &old_payload, &new_payload);
-            }
-            guard.expiry.set(slot, expiry_of(&new_payload));
-            guard.payloads.set(slot, new_payload);
-            guard.record_wal_ops(&wal_ops)?;
-            Ok(true)
-        })
+        self.mutate(
+            |guard| {
+                guard.ensure_writable()?;
+                let Some(slot) = guard.visible_slot(id) else {
+                    return Ok(Planned::Done(false));
+                };
+                let old_payload = guard.payloads.read_value(slot)?;
+                let new_payload = merge_json_patch(&old_payload, &patch);
+                validate_expiry(&new_payload)?;
+                let ops = if guard.logs_to_wal() {
+                    vec![WalOp::UpdatePayload {
+                        id: id.to_string(),
+                        payload_json: encode_payload_json(&new_payload),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(Planned::Apply {
+                    ops,
+                    change: (slot, old_payload, new_payload),
+                })
+            },
+            |guard, (slot, old, new)| {
+                guard.replace_payload(slot, new, Some(old))?;
+                Ok(true)
+            },
+        )
     }
 
     /// Create (or rebuild) an opt-in metadata index on `field` (supports dotted nested keys).
@@ -1404,91 +1549,62 @@ impl VerifiedStore {
 
     /// Delete records by external ID (silent on missing IDs). Returns count deleted.
     pub fn delete(&self, ids: &[String]) -> Result<usize> {
-        self.mutate(|guard| {
-            guard.ensure_writable()?;
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-            let mut wal_ops = Vec::new();
-            let mut deleted = 0usize;
-            for id in ids {
-                if let Some(slot) = guard.slot_of(id) {
-                    guard.tombstone_slot(slot)?;
-                    deleted += 1;
-                    if need_wal {
-                        wal_ops.push(WalOp::Delete { id: id.clone() });
-                    }
-                }
-            }
-            if deleted > 0 {
-                guard.record_wal_ops(&wal_ops)?;
-                guard.maybe_auto_compact();
-            }
-            Ok(deleted)
-        })
+        self.mutate(
+            |guard| {
+                guard.ensure_writable()?;
+                let mut seen = HashSet::new();
+                let slots: Vec<usize> = ids
+                    .iter()
+                    .filter_map(|id| guard.slot_of(id))
+                    .filter(|&slot| seen.insert(slot))
+                    .collect();
+                Ok(plan_tombstones(guard, slots))
+            },
+            |guard, slots| guard.tombstone_slots(&slots),
+        )
     }
 
     /// Cascade delete all slots sharing `doc_id`. Returns count deleted.
     pub fn delete_by_doc_id(&self, doc_id: &str) -> Result<usize> {
-        self.mutate(|guard| {
-            guard.ensure_writable()?;
-            let slots: Vec<usize> = guard
-                .doc_slots_of(doc_id)
-                .iter()
-                .map(|&s| s as usize)
-                .collect();
-            if slots.is_empty() {
-                return Ok(0);
-            }
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-            let mut wal_ops = if need_wal {
-                Vec::with_capacity(slots.len())
-            } else {
-                Vec::new()
-            };
-            let count = slots.len();
-            for slot in slots {
-                if need_wal {
-                    let id = guard.slot_to_id[slot]
-                        .clone()
-                        .expect("live slot must have id");
-                    wal_ops.push(WalOp::Delete { id });
-                }
-                guard.tombstone_slot(slot)?;
-            }
-            guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact();
-            Ok(count)
-        })
+        self.mutate(
+            |guard| {
+                guard.ensure_writable()?;
+                let slots = guard
+                    .doc_slots_of(doc_id)
+                    .iter()
+                    .map(|&s| s as usize)
+                    .collect();
+                Ok(plan_tombstones(guard, slots))
+            },
+            |guard, slots| guard.tombstone_slots(&slots),
+        )
     }
 
     /// Delete all live records matching `filter`. Returns count deleted.
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
-        self.mutate(|guard| {
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let missing = !self
+            .inner
+            .read()
+            .expect("store lock poisoned")
+            .meta_index
+            .missing_indexes(filter)
+            .is_empty();
+        if missing {
+            let mut guard = self.inner.write().expect("store lock poisoned");
             guard.ensure_writable()?;
             guard.build_missing_indexes(filter)?;
-            let matching = guard.eval_filter_bitmap(filter, None)?;
-            let count = matching.len() as usize;
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-            let mut wal_ops = if need_wal {
-                Vec::with_capacity(count)
-            } else {
-                Vec::new()
-            };
-            for slot_u32 in matching {
-                let slot = slot_u32 as usize;
-                if need_wal {
-                    let id = guard.slot_to_id[slot]
-                        .clone()
-                        .expect("live slot must have id");
-                    wal_ops.push(WalOp::Delete { id });
-                }
-                guard.tombstone_slot(slot)?;
-            }
-            if count > 0 {
-                guard.record_wal_ops(&wal_ops)?;
-                guard.maybe_auto_compact();
-            }
-            Ok(count)
-        })
+        }
+        self.mutate_holding_writer(
+            writer,
+            |guard| {
+                guard.ensure_writable()?;
+                let matching = guard.eval_filter_bitmap(filter, None)?;
+                let slots = matching.iter().map(|s| s as usize).collect();
+                Ok(plan_tombstones(guard, slots))
+            },
+            |guard, slots| guard.tombstone_slots(&slots),
+        )
     }
 
     /// Fetch one record by ID (`None` if missing or deleted), propagating disk payload errors.
@@ -1805,37 +1921,31 @@ impl VerifiedStore {
     /// `t' >= t` (Lean `purge_sound` (`Wal/Model.lean`)); it only reclaims space. If the wall clock steps
     /// backwards past `t`, records purged at `t` stay gone although they would be visible again.
     pub fn purge_expired(&self) -> Result<usize> {
-        self.mutate(|guard| {
-            guard.ensure_writable()?;
-            let Some(expired) = guard.expired_now() else {
-                return Ok(0);
-            };
-            let need_wal = guard.auto_persist && guard.persist_dir.is_some() && guard.wal.is_some();
-            let mut wal_ops = Vec::with_capacity(if need_wal { expired.len() as usize } else { 0 });
-            for slot_u32 in &expired {
-                let slot = slot_u32 as usize;
-                if need_wal {
-                    let id = guard.slot_to_id[slot]
-                        .clone()
-                        .expect("live slot must have id");
-                    wal_ops.push(WalOp::Delete { id });
-                }
-                guard.tombstone_slot(slot)?;
-            }
-            guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact();
-            Ok(expired.len() as usize)
-        })
+        self.mutate(
+            |guard| {
+                guard.ensure_writable()?;
+                let Some(expired) = guard.expired_now() else {
+                    return Ok(Planned::Done(0));
+                };
+                let slots = expired.iter().map(|s| s as usize).collect();
+                Ok(plan_tombstones(guard, slots))
+            },
+            |guard, slots| guard.tombstone_slots(&slots),
+        )
     }
 
     /// Remove all records from the store (retaining configured `dim`, `metric`, and payload indexes).
     pub fn clear(&self) -> Result<()> {
-        self.mutate(|guard| {
-            guard.ensure_writable()?;
-            guard.clear_state()?;
-            guard.record_wal_ops(&[WalOp::Clear])?;
-            Ok(())
-        })
+        self.mutate(
+            |guard| {
+                guard.ensure_writable()?;
+                Ok(Planned::Apply {
+                    ops: vec![WalOp::Clear],
+                    change: (),
+                })
+            },
+            |guard, ()| guard.clear_state(),
+        )
     }
 
     /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
@@ -2656,8 +2766,11 @@ impl VerifiedStore {
             metric: guard.metric,
             gen_id: guard.gen_id,
             last_seq: guard.last_seq,
-            wal_bytes: guard.wal.as_ref().map_or(0, WalWriter::bytes_written),
-            wal_ops: guard.wal.as_ref().map_or(0, WalWriter::ops_written),
+            wal_bytes: guard
+                .wal
+                .as_ref()
+                .map_or(0, |w| lock_wal(w).bytes_written()),
+            wal_ops: guard.wal.as_ref().map_or(0, |w| lock_wal(w).ops_written()),
             is_mmap: guard.index.as_ref().is_some_and(|i| i.is_mmap_backed()),
             is_payload_disk_backed: guard.payloads.is_disk_backed(),
             quantized_ram_bytes: guard

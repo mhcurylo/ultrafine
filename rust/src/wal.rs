@@ -36,8 +36,9 @@ static MANIFEST_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FsyncPolicy {
-    /// Sync each call's frames before releasing the store lock: an acknowledged write is
-    /// durable, and a write is durable before any reader can see it (the default).
+    /// Sync each call's frames before applying them: an acknowledged write is durable, and a
+    /// write is durable before any reader can see it (the default). In a store, the frames are
+    /// written and synced while readers keep running; only other writes wait for the sync.
     #[default]
     EveryOp,
     /// Append under the store lock, sync after releasing it; concurrent writers
@@ -612,19 +613,20 @@ impl WalWriter {
         })
     }
 
-    /// `Batched`: leave a due sync to the caller, who reads it with [`Self::take_sync_due`] and
-    /// syncs a second handle ([`Self::try_clone_file`]) after releasing the store lock.
-    pub(crate) fn defer_batched_sync(&mut self) {
+    /// `EveryOp` / `Batched`: leave a due sync to the caller, who reads it with
+    /// [`Self::take_sync_due`] and syncs a second handle ([`Self::try_clone_file`]) without the
+    /// store lock.
+    pub(crate) fn defer_sync(&mut self) {
         self.defer_sync = true;
     }
 
-    /// Whether a deferred `Batched` sync came due since the last call (and clear it).
+    /// Whether a deferred sync came due since the last call (and clear it).
     pub(crate) fn take_sync_due(&mut self) -> bool {
         std::mem::take(&mut self.sync_due)
     }
 
     /// A second handle on the WAL file, for syncing outside the store lock (`GroupCommit`,
-    /// deferred `Batched`).
+    /// deferred `EveryOp` / `Batched`).
     pub(crate) fn try_clone_file(&self) -> Result<File> {
         Ok(self.file.try_clone()?)
     }
@@ -645,8 +647,8 @@ impl WalWriter {
     }
 
     /// Append one API call's frames in a single write (the last frame carries the call-end
-    /// flag), then sync according to the `FsyncPolicy` (`GroupCommit` syncs later, outside the
-    /// store lock, through the internal sync coordinator).
+    /// flag), then sync according to the `FsyncPolicy` (`GroupCommit` and a deferred sync run
+    /// later, outside the store lock, through the internal sync coordinator).
     pub fn append_batch(&mut self, ops: &[WalOp]) -> Result<u64> {
         if ops.is_empty() {
             return Ok(self.next_seq.saturating_sub(1));
@@ -667,6 +669,10 @@ impl WalWriter {
         self.ops_since_sync += ops.len();
 
         match self.policy {
+            FsyncPolicy::EveryOp if self.defer_sync => {
+                self.sync_due = true;
+                self.ops_since_sync = 0;
+            }
             FsyncPolicy::EveryOp => self.flush()?,
             FsyncPolicy::Batched { max_ops, max_ms } => {
                 let oldest = *self.oldest_unsynced.get_or_insert_with(Instant::now);
@@ -709,6 +715,8 @@ impl WalWriter {
 ///   it reads `appended` (every frame fully written so far, by the store-lock happens-before),
 ///   releases `state`, syncs a second handle on the WAL file, then raises `durable` and wakes
 ///   every waiter. Frames appended during that sync are covered by the next leader.
+/// * `EveryOp`: the store's writer mutex admits one writer, so it leads at once. It appends
+///   and waits before applying its write, holding the writer mutex and no store write lock.
 /// * Rotation (checkpoint / compaction) swaps the handle and raises `durable` to the snapshot's
 ///   `last_seq` under `state`, while holding the store lock (lock order: store lock → `state`;
 ///   a leader never takes the store lock). A leader still syncing the previous handle is
@@ -807,8 +815,8 @@ impl WalSync {
                 st = self.synced.wait(st).unwrap_or_else(PoisonError::into_inner);
                 continue;
             }
-            // Leader. `durable < seq <= appended`, and a `GroupCommit` or `Batched` append always
-            // has a file.
+            // Leader. `durable < seq <= appended`, and a `GroupCommit` or deferred-sync append
+            // always has a file.
             st.syncing = true;
             // Writers covered by the last sync are on their way back with their next frames
             // (a few µs each): wait (bounded) until that cohort is inside again, so one sync
