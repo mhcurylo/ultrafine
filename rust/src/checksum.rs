@@ -213,6 +213,93 @@ pub fn read_checksums(gen_dir: &Path) -> Result<Option<ChecksumTable>> {
     Ok(Some(ChecksumTable { block_bytes, files }))
 }
 
+/// A reader that CRCs every byte it passes in `block_bytes` blocks and compares each block with
+/// `expected`. A mismatch never interrupts reading; [`Self::finish`] reports it.
+pub(crate) struct VerifyingReader<'a, R> {
+    inner: R,
+    expected: Option<&'a FileChecksums>,
+    block_bytes: usize,
+    block: usize,
+    filled: usize,
+    hasher: crc32fast::Hasher,
+    first_bad: Option<usize>,
+}
+
+impl<'a, R: Read> VerifyingReader<'a, R> {
+    /// `expected: None` passes bytes through unchecked.
+    pub(crate) fn new(inner: R, expected: Option<&'a FileChecksums>, block_bytes: usize) -> Self {
+        Self {
+            inner,
+            expected,
+            block_bytes,
+            block: 0,
+            filled: 0,
+            hasher: crc32fast::Hasher::new(),
+            first_bad: None,
+        }
+    }
+
+    fn end_block(&mut self, expected: &FileChecksums) {
+        let crc = std::mem::take(&mut self.hasher).finalize();
+        if expected.block_crcs.get(self.block) != Some(&crc) && self.first_bad.is_none() {
+            self.first_bad = Some(self.block);
+        }
+        self.block += 1;
+        self.filled = 0;
+    }
+
+    fn feed(&mut self, mut bytes: &[u8]) {
+        let Some(expected) = self.expected else {
+            return;
+        };
+        while !bytes.is_empty() {
+            let take = (self.block_bytes - self.filled).min(bytes.len());
+            self.hasher.update(&bytes[..take]);
+            self.filled += take;
+            bytes = &bytes[take..];
+            if self.filled == self.block_bytes {
+                self.end_block(expected);
+            }
+        }
+    }
+
+    /// Check the final partial block and that every recorded block was read.
+    ///
+    /// # Errors
+    /// `CorruptIndex` naming the first block whose CRC32 differs, or a block count mismatch.
+    pub(crate) fn finish(mut self) -> Result<()> {
+        let Some(expected) = self.expected else {
+            return Ok(());
+        };
+        if self.filled > 0 {
+            self.end_block(expected);
+        }
+        if let Some(block) = self.first_bad {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "{} block {block} fails its CRC32 in {CHECKSUMS_FILE}",
+                expected.name
+            )));
+        }
+        if self.block != expected.block_crcs.len() {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "{} read {} blocks, {CHECKSUMS_FILE} records {}",
+                expected.name,
+                self.block,
+                expected.block_crcs.len()
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for VerifyingReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.feed(&buf[..n]);
+        Ok(n)
+    }
+}
+
 /// Result of checking a range of blocks of one file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlockCheck {

@@ -622,7 +622,11 @@ class VerifiedStore:
     def flush(self) -> None:
         """Flush pending WAL writes to disk."""
     def close(self) -> None:
-        """Flush and release the store."""
+        """Sync the WAL and release the directory lock. Idempotent.
+
+        If the final sync fails the store is poisoned, closed anyway and the error raised; the
+        sync is never retried. Reopen the store to recover what reached disk.
+        """
     def __enter__(self) -> VerifiedStore: ...
     @property
     def closed(self) -> bool:

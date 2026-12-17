@@ -28,8 +28,8 @@ pub(super) struct StoreInner {
     pub(super) config: StoreConfig,
     pub(super) gen_id: u64,
     pub(super) last_seq: u64,
-    /// Appended by `EveryOp` writers under the read lock (the writer mutex serializes them).
-    pub(super) wal: Option<Mutex<WalWriter>>,
+    /// Appended with no store lock held; the writer mutex serializes appends.
+    pub(super) wal: Option<Arc<Mutex<WalWriter>>>,
     pub(super) dir_lock: Option<DirLock>,
     pub(super) closed: bool,
     pub(super) read_only: bool,
@@ -77,6 +77,33 @@ pub(super) struct Compacted {
     disk: Option<CompactedGen>,
 }
 
+/// One call's frames, appended before the call is applied ([`append_frames`]).
+pub(super) struct Appended {
+    pub(super) last_seq: u64,
+    /// `Batched`: the append made a sync due, run after the writer mutex is released.
+    pub(super) sync_due: bool,
+    pub(super) checkpoint_due: bool,
+}
+
+/// Append one call's frames with no store lock held; the caller holds the writer mutex. A
+/// failed write poisons the store (a torn frame would hide every later one from replay).
+pub(super) fn append_frames(
+    wal: &Mutex<WalWriter>,
+    sync: &WalSync,
+    config: &StoreConfig,
+    ops: &[WalOp],
+) -> Result<Appended> {
+    sync.check()?;
+    let mut wal = wal.lock().unwrap_or_else(PoisonError::into_inner);
+    let last_seq = wal.append_batch(ops).map_err(|e| sync.poison(e))?;
+    sync.note_appended(last_seq);
+    Ok(Appended {
+        last_seq,
+        sync_due: wal.take_sync_due(),
+        checkpoint_due: wal.should_checkpoint(config),
+    })
+}
+
 struct CompactedGen {
     dir: PathBuf,
     old_gen: u64,
@@ -85,24 +112,34 @@ struct CompactedGen {
 
 /// One store slot's map record. Store rows are quantized unit vectors, so
 /// `U_d <= u_sq_bound(dim) < 2^32` (ingest guarantees it, `upsert_exact` enforces it).
-pub(super) fn doc_rec(norm_q20: u64, u_sq: u64) -> DocRec {
-    DocRec {
-        norm_q20,
-        u_sq: u32::try_from(u_sq).expect("store rows obey u_sq_bound(dim) < 2^32"),
+///
+/// # Errors
+/// `CorruptIndex` when a loaded `u_sq` exceeds `u_sq_bound(dim)`: the integer Dot / L2 map sizes
+/// its shift and its 32-bit record field from that bound.
+pub(super) fn doc_rec(norm_q20: u64, u_sq: u64, dim: usize) -> Result<DocRec> {
+    if u_sq > u_sq_bound(dim) {
+        return Err(UltrafineError::CorruptIndex(format!(
+            "u_sq {u_sq} exceeds the unit-vector bound {} for dim {dim}",
+            u_sq_bound(dim)
+        )));
     }
+    let u_sq = u32::try_from(u_sq).map_err(|_| {
+        UltrafineError::CorruptIndex(format!("u_sq {u_sq} does not fit the 32-bit record"))
+    })?;
+    Ok(DocRec { norm_q20, u_sq })
 }
 
 /// The runtime `DocRec` stream and norm maximum for persisted norms over `index`.
-pub(super) fn doc_recs(q20: &[u64], index: Option<&VerifiedIndex>) -> (Vec<DocRec>, u64) {
+pub(super) fn doc_recs(q20: &[u64], index: Option<&VerifiedIndex>) -> Result<(Vec<DocRec>, u64)> {
     let recs = match index {
         Some(idx) => q20
             .iter()
             .enumerate()
-            .map(|(slot, &n)| doc_rec(n, idx.u_sq(slot)))
-            .collect(),
+            .map(|(slot, &n)| doc_rec(n, idx.u_sq(slot), idx.dim()))
+            .collect::<Result<_>>()?,
         None => Vec::new(),
     };
-    (recs, q20.iter().copied().max().unwrap_or(0))
+    Ok((recs, q20.iter().copied().max().unwrap_or(0)))
 }
 
 pub(super) fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> {
@@ -141,9 +178,10 @@ pub(super) fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> 
 
 impl StoreInner {
     /// Install compacted norms; `self.index` must already be the matching index.
-    pub(super) fn set_norms(&mut self, q20: Vec<u64>) {
-        (self.doc_recs, self.max_norm_q20) = doc_recs(&q20, self.index.as_ref());
+    pub(super) fn set_norms(&mut self, q20: Vec<u64>) -> Result<()> {
+        (self.doc_recs, self.max_norm_q20) = doc_recs(&q20, self.index.as_ref())?;
         self.doc_norms_q20 = q20;
+        Ok(())
     }
 
     /// Exact stored vector of a live `slot` (unpadded codes + norm).
@@ -296,8 +334,8 @@ impl StoreInner {
         if let Some(old_slot) = self.slot_of(&id) {
             self.tombstone_slot(old_slot)?;
         }
-        let u_sq = self.index.as_ref().expect("index initialized").u_sq(slot);
-        let rec = doc_rec(norm_q20, u_sq);
+        let idx = self.index.as_ref().expect("index initialized");
+        let rec = doc_rec(norm_q20, idx.u_sq(slot), idx.dim())?;
         self.slot_to_id.push(Some(id));
         self.slot_to_doc_id.push(doc_id);
         self.ids
@@ -433,9 +471,10 @@ impl StoreInner {
             .map_err(|e| self.wal_sync.poison(e))
     }
 
-    /// Sync the WAL now (any policy), poisoning the store on failure.
-    pub(super) fn sync_wal(&mut self) -> Result<()> {
-        let Some(wal) = self.wal_mut() else {
+    /// Sync the WAL now (any policy), poisoning the store on failure. The caller holds the
+    /// writer mutex, so every appended frame is applied and `last_seq` covers it.
+    pub(super) fn sync_wal(&self) -> Result<()> {
+        let Some(mut wal) = self.wal_lock() else {
             return Ok(());
         };
         if let Err(e) = wal.flush() {
@@ -458,7 +497,7 @@ impl StoreInner {
             FsyncPolicy::None => None,
         };
         self.wal_sync.reset(file, self.last_seq);
-        self.wal = Some(Mutex::new(wal));
+        self.wal = Some(Arc::new(Mutex::new(wal)));
         Ok(())
     }
 
@@ -479,48 +518,26 @@ impl StoreInner {
         }
     }
 
-    pub(super) fn record_wal_ops(&mut self, ops: &[WalOp]) -> Result<()> {
-        self.ensure_writable()?;
+    /// After a write was applied: record its appended frames (`last_seq`, the sync it leaves
+    /// to the caller) and run a checkpoint it made due. An `auto_persist` store that has no
+    /// WAL yet writes its first generation instead.
+    pub(super) fn finish_applied(&mut self, appended: Option<Appended>) -> Result<()> {
         if !self.auto_persist || self.persist_dir.is_none() {
             return Ok(());
         }
         if self.wal.is_none() {
             return self.checkpoint_inner();
         }
-        let (appended, should_ckpt, sync_due) = {
-            let wal = self
-                .wal
-                .as_mut()
-                .expect("wal checked above")
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            let appended = wal.append_batch(ops);
-            (
-                appended,
-                wal.should_checkpoint(&self.config),
-                wal.take_sync_due(),
-            )
+        let Some(a) = appended else {
+            return Ok(());
         };
-        // Memory is already mutated: a failed write or sync leaves it ahead of the disk.
-        let last_seq = appended.map_err(|e| self.wal_sync.poison(e))?;
-        self.last_seq = last_seq;
+        self.last_seq = a.last_seq;
         match self.config.fsync_policy {
-            FsyncPolicy::GroupCommit => {
-                self.wal_sync.note_appended(last_seq);
-                self.pending_sync = Some(last_seq);
-            }
-            FsyncPolicy::Batched { .. } => {
-                self.wal_sync.note_appended(last_seq);
-                if sync_due {
-                    self.pending_sync = Some(last_seq);
-                }
-            }
-            FsyncPolicy::EveryOp | FsyncPolicy::None => {
-                // `VerifiedStore::mutate` appends `EveryOp` frames itself, before applying them.
-                debug_assert!(!sync_due, "EveryOp frames applied before they were durable");
-            }
+            FsyncPolicy::GroupCommit => self.pending_sync = Some(a.last_seq),
+            FsyncPolicy::Batched { .. } if a.sync_due => self.pending_sync = Some(a.last_seq),
+            FsyncPolicy::EveryOp | FsyncPolicy::Batched { .. } | FsyncPolicy::None => {}
         }
-        if should_ckpt {
+        if a.checkpoint_due {
             self.checkpoint_inner()?;
         }
         Ok(())
@@ -531,27 +548,11 @@ impl StoreInner {
         self.auto_persist && self.persist_dir.is_some() && self.wal.is_some()
     }
 
-    pub(super) fn wal_mut(&mut self) -> Option<&mut WalWriter> {
+    /// The WAL writer, locked (`None` without a WAL).
+    pub(super) fn wal_lock(&self) -> Option<MutexGuard<'_, WalWriter>> {
         self.wal
-            .as_mut()
-            .map(|w| w.get_mut().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    /// Append one call's frames from a shared view, for a write applied after they are durable.
-    /// Returns the last seq and whether the WAL is due for a checkpoint. A failed write poisons
-    /// the store (a torn frame would hide every later one from replay).
-    pub(super) fn append_unapplied(&self, ops: &[WalOp]) -> Result<(u64, bool)> {
-        self.ensure_writable()?;
-        let mut wal = self
-            .wal
-            .as_ref()
-            .expect("caller checked logs_to_wal")
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let seq = wal.append_batch(ops).map_err(|e| self.wal_sync.poison(e))?;
-        wal.take_sync_due();
-        self.wal_sync.note_appended(seq);
-        Ok((seq, wal.should_checkpoint(&self.config)))
+            .as_deref()
+            .map(|w| w.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Replace the payload of live `slot`, keeping payload indexes and TTL in step. `old` is the
@@ -809,7 +810,7 @@ impl StoreInner {
         self.slot_to_doc_id = slot_to_doc_id;
         // Slots are renumbered: rebuild on the next id use.
         self.ids.reset(unique_doc_ids);
-        self.set_norms(norms);
+        self.set_norms(norms)?;
         self.tombstones = tombstones;
         self.expiry = expiry;
         self.sparse = sparse;

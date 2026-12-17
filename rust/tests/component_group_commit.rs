@@ -14,7 +14,7 @@ use tempfile::TempDir;
 use ultrafine_vec::wal::{read_manifest, wal_file_name};
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
-    inject_sync_delay_ms, inject_sync_failure,
+    inject_apply_panic, inject_sync_delay_ms, inject_sync_failure,
 };
 
 const DIM: usize = 8;
@@ -204,6 +204,10 @@ fn fresh_store_creates_wal_before_the_manifest_names_it() {
 }
 
 fn assert_fully_poisoned(s: &VerifiedStore, dest: &Path) {
+    assert_poisoned_by(s, dest, "injected sync failure");
+}
+
+fn assert_poisoned_by(s: &VerifiedStore, dest: &Path, reason: &str) {
     assert!(poisoned(s.upsert(vec![rec("later", 9)])));
     assert!(poisoned(s.delete(&["x".to_string()])));
     assert!(poisoned(s.try_get("x")));
@@ -219,10 +223,40 @@ fn assert_fully_poisoned(s: &VerifiedStore, dest: &Path) {
     assert!(s.get("x").is_none() && s.list(None, None).is_empty());
     assert!(s.get_many(&["x".to_string()]).is_empty());
     let err = s.try_get("x").unwrap_err().to_string();
-    assert!(
-        err.contains("injected sync failure") && err.contains("reopen"),
-        "{err}"
-    );
+    assert!(err.contains(reason) && err.contains("reopen"), "{err}");
+}
+
+/// A panic while a logged write is applied poisons the whole handle (reads too: the state may
+/// be half applied); `close` releases the lock and a reopen replays the logged write.
+#[test]
+fn panic_while_applying_poisons_reads_and_writes() {
+    let _serial = serial();
+    for policy in [
+        FsyncPolicy::EveryOp,
+        FsyncPolicy::GroupCommit,
+        FsyncPolicy::None,
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let s = open(tmp.path(), StoreConfig::default().with_fsync_policy(policy));
+        s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
+        inject_apply_panic();
+        let caught =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.upsert(vec![rec("z", 2)])));
+        assert!(
+            caught.is_err(),
+            "{policy:?}: the injected panic must propagate"
+        );
+        assert_poisoned_by(
+            &s,
+            &tmp.path().join("dest"),
+            "panic interrupted a state change",
+        );
+        s.close().unwrap();
+        drop(s);
+        let re = open(tmp.path(), StoreConfig::default());
+        let want: BTreeSet<String> = ["x", "y", "z"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(ids(&re), want, "{policy:?}");
+    }
 }
 
 /// The first failed WAL sync poisons the whole handle (`EveryOp` and `GroupCommit`); `close`

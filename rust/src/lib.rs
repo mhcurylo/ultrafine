@@ -48,7 +48,7 @@ pub mod wal;
 
 pub use durable::{fsync_enabled, set_fsync_enabled};
 #[cfg(feature = "test-nosync")]
-pub use durable::{inject_sync_delay_ms, inject_sync_failure};
+pub use durable::{inject_apply_panic, inject_sync_delay_ms, inject_sync_failure};
 pub use engine::{
     BLOCK_SIZE, ExactStore, PassTimings, S_REF, SearchCertificate, SearchResult, TiePolicy,
     TopKPartition, VerifiedIndex, ceilsqrt_u64, u_sq_bound,

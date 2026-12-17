@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use rayon::prelude::*;
 use roaring::RoaringBitmap;
@@ -201,7 +201,7 @@ impl Drop for VerifiedStore {
         }
         let inner = self.inner.get_mut().unwrap_or_else(PoisonError::into_inner);
         if inner.wal_sync.check().is_ok()
-            && let Some(wal) = inner.wal_mut()
+            && let Some(mut wal) = inner.wal_lock()
         {
             let _ = wal.flush();
         }
@@ -254,13 +254,43 @@ fn plan_tombstones(guard: &StoreInner, slots: Vec<usize>) -> Result<Planned<Vec<
     Ok(Planned::Apply { ops, change: slots })
 }
 
-fn lock_wal(w: &Mutex<WalWriter>) -> MutexGuard<'_, WalWriter> {
-    w.lock().unwrap_or_else(PoisonError::into_inner)
+/// Poisons the store when dropped during a panic: a state change may be half done, or a call's
+/// frames logged but not applied. Placed before the lock guards it covers (fields drop in
+/// declaration order, locals in reverse), so the flag is set before any lock is released.
+struct PoisonOnUnwind(Arc<WalSync>);
+
+impl Drop for PoisonOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.poison(UltrafineError::Internal(
+                "a panic interrupted a state change".to_string(),
+            ));
+        }
+    }
+}
+
+/// The store write lock; a panic while it is held poisons the store.
+struct InnerWrite<'a> {
+    _poison: PoisonOnUnwind,
+    inner: RwLockWriteGuard<'a, StoreInner>,
+}
+
+impl std::ops::Deref for InnerWrite<'_> {
+    type Target = StoreInner;
+    fn deref(&self) -> &StoreInner {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for InnerWrite<'_> {
+    fn deref_mut(&mut self) -> &mut StoreInner {
+        &mut self.inner
+    }
 }
 
 /// [`VerifiedStore::write_lock`]: the write lock, then the writer mutex, released in that order.
 struct WriteGuard<'a> {
-    inner: RwLockWriteGuard<'a, StoreInner>,
+    inner: InnerWrite<'a>,
     _writer: MutexGuard<'a, ()>,
 }
 
@@ -655,7 +685,7 @@ impl VerifiedStore {
                 .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
         });
 
-        let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref());
+        let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref())?;
         let mut inner = StoreInner {
             name: state.name,
             metric: state.metric,
@@ -733,8 +763,11 @@ impl VerifiedStore {
     }
 
     /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
+    ///
+    /// Takes the writer mutex and a read lock: searches continue while it syncs.
     pub fn flush(&self) -> Result<()> {
-        let mut guard = self.write_lock();
+        let _writer = self.lock_writer();
+        let guard = self.read_inner();
         if guard.closed {
             return Ok(());
         }
@@ -742,9 +775,28 @@ impl VerifiedStore {
         guard.sync_wal()
     }
 
+    /// The read lock. A panic under the write lock poisons `wal_sync` (`PoisonOnUnwind`), so
+    /// the lock's own poison flag carries nothing more and is ignored.
+    fn read_inner(&self) -> RwLockReadGuard<'_, StoreInner> {
+        self.inner.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The write lock alone (the caller holds the writer mutex).
+    fn write_inner(&self) -> InnerWrite<'_> {
+        let inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        InnerWrite {
+            _poison: PoisonOnUnwind(Arc::clone(&inner.wal_sync)),
+            inner,
+        }
+    }
+
+    fn lock_writer(&self) -> MutexGuard<'_, ()> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The read lock, refused (`StorePoisoned`) once a WAL write / sync / checkpoint failed.
-    fn read_healthy(&self) -> Result<std::sync::RwLockReadGuard<'_, StoreInner>> {
-        let guard = self.inner.read().expect("store lock poisoned");
+    fn read_healthy(&self) -> Result<RwLockReadGuard<'_, StoreInner>> {
+        let guard = self.read_inner();
         guard.wal_sync.check()?;
         Ok(guard)
     }
@@ -756,14 +808,14 @@ impl VerifiedStore {
     fn read_filtered(
         &self,
         filter: Option<&FilterExpr>,
-    ) -> Result<std::sync::RwLockReadGuard<'_, StoreInner>> {
+    ) -> Result<RwLockReadGuard<'_, StoreInner>> {
         self.read_filtered_many(filter.into_iter())
     }
 
     fn read_filtered_many<'a>(
         &self,
         filters: impl Iterator<Item = &'a FilterExpr> + Clone,
-    ) -> Result<std::sync::RwLockReadGuard<'_, StoreInner>> {
+    ) -> Result<RwLockReadGuard<'_, StoreInner>> {
         let guard = self.read_healthy()?;
         if filters
             .clone()
@@ -804,30 +856,32 @@ impl VerifiedStore {
         Ok(out)
     }
 
-    /// Every write: `plan` validates and builds the call's WAL frames from a shared view, then
-    /// `apply` changes the state under the write lock. The writer mutex, held throughout, keeps
-    /// the planned state current.
+    /// Every write, in one order for every `FsyncPolicy`, under the writer mutex:
+    ///
+    /// 1. `plan` validates and builds the call's WAL frames from a shared view (read lock).
+    /// 2. The frames are appended with no store lock held.
+    /// 3. `EveryOp`: they are synced, still with no store lock held.
+    /// 4. `apply` changes the state under the write lock.
+    /// 5. The writer mutex is released; `GroupCommit`, or `Batched` with a sync due, then waits
+    ///    until the frames are durable.
+    ///
+    /// Memory is never ahead of the log. Under `EveryOp` a write is visible only once durable;
+    /// under `GroupCommit` and `Batched` it is visible after step 4 and durable after step 5.
     ///
     /// Every error a write can return for its input or the stored data comes from `plan`, before
-    /// anything is logged or applied. `apply` fails only on an I/O fault (re-reading a payload
-    /// `plan` read, creating the first index file); that poisons the store, and whether the
-    /// call survives a reopen is then unknown, as for a failed sync.
+    /// anything is logged or applied. A failed append or sync poisons the store with nothing
+    /// applied. `apply` fails only on an I/O fault (re-reading a payload `plan` read, creating
+    /// the first index file); that, or a panic anywhere after step 2, poisons the store, and
+    /// whether the call survives a reopen is then unknown, as for a failed sync.
     ///
-    /// * `EveryOp` with a WAL: the frames are appended and synced between the two, under the
-    ///   read lock and then no lock, so readers keep running; `apply` makes the write visible
-    ///   only once it is durable. A failed append or sync poisons the store with nothing applied.
-    /// * Otherwise `apply` and the append run under the write lock; `GroupCommit`, or
-    ///   `Batched` with a sync due, then waits outside it until the frames are durable.
-    ///
-    /// A compaction the call made due (`auto_compact_tombstone_ratio`) runs before that wait,
+    /// A compaction the call made due (`auto_compact_tombstone_ratio`) runs before step 5,
     /// holding only the writer mutex while it builds (see [`Self::compact`]).
     fn mutate<P, T>(
         &self,
         plan: impl FnOnce(&StoreInner) -> Result<Planned<P, T>>,
         apply: impl FnOnce(&mut StoreInner, P) -> Result<T>,
     ) -> Result<T> {
-        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        self.mutate_holding_writer(writer, plan, apply)
+        self.mutate_holding_writer(self.lock_writer(), plan, apply)
     }
 
     fn mutate_holding_writer<P, T>(
@@ -836,43 +890,39 @@ impl VerifiedStore {
         plan: impl FnOnce(&StoreInner) -> Result<Planned<P, T>>,
         apply: impl FnOnce(&mut StoreInner, P) -> Result<T>,
     ) -> Result<T> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_inner();
         let (ops, change) = match plan(&guard)? {
             Planned::Done(out) => return Ok(out),
             Planned::Apply { ops, change } => (ops, change),
         };
-        let durable = if guard.config.fsync_policy == FsyncPolicy::EveryOp
-            && !ops.is_empty()
-            && guard.logs_to_wal()
-        {
-            let (seq, checkpoint_due) = guard.append_unapplied(&ops)?;
-            let sync = Arc::clone(&guard.wal_sync);
-            drop(guard);
-            sync.wait_durable(seq)?;
-            Some((seq, checkpoint_due))
-        } else {
-            drop(guard);
-            None
-        };
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        let mut res = match durable {
-            Some((seq, checkpoint_due)) => {
-                guard.last_seq = seq;
-                match apply(&mut guard, change) {
-                    Ok(out) if checkpoint_due => guard.checkpoint_inner().map(|()| out),
-                    Ok(out) => Ok(out),
-                    Err(e) => Err(guard.wal_sync.poison(e)),
+        let sync = Arc::clone(&guard.wal_sync);
+        let wal = guard.wal.clone().filter(|_| guard.logs_to_wal());
+        let (config, every_op) = (
+            guard.config,
+            guard.config.fsync_policy == FsyncPolicy::EveryOp,
+        );
+        drop(guard);
+        let poison = PoisonOnUnwind(Arc::clone(&sync));
+        let appended = match wal.as_deref() {
+            Some(wal) if !ops.is_empty() => {
+                let a = append_frames(wal, &sync, &config, &ops)?;
+                if every_op {
+                    sync.wait_durable(a.last_seq)?;
                 }
+                Some(a)
             }
-            None => match apply(&mut guard, change) {
-                Ok(out) => guard.record_wal_ops(&ops).map(|()| out),
-                Err(e) => Err(guard.wal_sync.poison(e)),
-            },
+            _ => None,
+        };
+        let mut guard = self.write_inner();
+        crate::durable::injected_apply_panic();
+        let mut res = match apply(&mut guard, change) {
+            Ok(out) => guard.finish_applied(appended).map(|()| out),
+            Err(e) => Err(guard.wal_sync.poison(e)),
         };
         let compact_due = std::mem::take(&mut guard.compact_due);
         let pending = guard.pending_sync.take();
-        let sync = Arc::clone(&guard.wal_sync);
         drop(guard);
+        drop(poison);
         if compact_due && res.is_ok() {
             res = self.compact_holding_writer(&writer).and(res);
         }
@@ -888,9 +938,9 @@ impl VerifiedStore {
 
     /// Exclusive access for a state change: the writer mutex, then the write lock.
     fn write_lock(&self) -> WriteGuard<'_> {
-        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let writer = self.lock_writer();
         WriteGuard {
-            inner: self.inner.write().expect("store lock poisoned"),
+            inner: self.write_inner(),
             _writer: writer,
         }
     }
@@ -900,7 +950,7 @@ impl VerifiedStore {
     /// write lock. A failure in either step poisons the store.
     fn compact_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
         let built = {
-            let guard = self.inner.read().expect("store lock poisoned");
+            let guard = self.read_inner();
             guard.ensure_writable()?;
             guard
                 .compact_build(&self.threads)
@@ -909,24 +959,27 @@ impl VerifiedStore {
         let Some(built) = built else {
             return Ok(());
         };
-        let mut guard = self.inner.write().expect("store lock poisoned");
+        let mut guard = self.write_inner();
         guard
             .compact_install(built)
             .map_err(|e| guard.wal_sync.poison(e))
     }
 
-    /// Flush WAL, deterministically release the exclusive directory lock, and mark the store
-    /// closed. Idempotent. If the final flush fails the error is returned and the store stays
-    /// open so the caller can retry. After close, mutations fail with
-    /// [`UltrafineError::StoreClosed`]; reads, `snapshot()` and `save()` to another directory
-    /// keep working.
+    /// Sync the WAL, release the exclusive directory lock and mark the store closed. Idempotent.
+    ///
+    /// If the final sync fails the store is poisoned, closed anyway and the error returned. A
+    /// failed sync is never retried: after an `fsync` error the kernel may have dropped the
+    /// dirty pages and cleared the error, so a retry could report success for lost data. A
+    /// poisoned store closes without syncing; reopening it replays the WAL that reached disk.
+    ///
+    /// After close, mutations fail with [`UltrafineError::StoreClosed`]. On a healthy store,
+    /// reads, `snapshot()` and `save()` to another directory keep working; on a poisoned one
+    /// they fail with [`UltrafineError::StorePoisoned`].
     pub fn close(&self) -> Result<()> {
         let mut guard = self.write_lock();
         if guard.closed {
             return Ok(());
         }
-        // A poisoned store closes without syncing (so it can be reopened); a failing final
-        // sync poisons it, and it is closed anyway with the error returned.
         let synced = match guard.wal_sync.check() {
             Ok(()) => guard.sync_wal(),
             Err(_) => Ok(()),
@@ -941,33 +994,25 @@ impl VerifiedStore {
     /// Whether this store was opened with [`open_readonly`](Self::open_readonly).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
-        self.inner.read().expect("store lock poisoned").read_only
+        self.read_inner().read_only
     }
 
     /// Whether [`close`](Self::close) has completed.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.inner.read().expect("store lock poisoned").closed
+        self.read_inner().closed
     }
 
     /// Directory this store persists to (`None` for an in-memory store).
     #[must_use]
     pub fn persist_dir(&self) -> Option<PathBuf> {
-        self.inner
-            .read()
-            .expect("store lock poisoned")
-            .persist_dir
-            .clone()
+        self.read_inner().persist_dir.clone()
     }
 
     /// User metadata stored in `manifest.json` (empty if none was set).
     #[must_use]
     pub fn metadata(&self) -> BTreeMap<String, String> {
-        self.inner
-            .read()
-            .expect("store lock poisoned")
-            .metadata
-            .clone()
+        self.read_inner().metadata.clone()
     }
 
     /// Replace the whole user metadata map (at most 64 keys; keys 1..=128 bytes; values at most
@@ -1039,8 +1084,8 @@ impl VerifiedStore {
     /// WAL is copied up to this handle's `last_seq`; `manifest.json` is written last, so a
     /// crash mid-backup leaves no openable half-store. Returns the backup's `last_seq`.
     ///
-    /// Cost is `O(WAL tail)` bytes instead of a full rewrite ([`Self::snapshot`]). Writers are
-    /// blocked for the duration (the WAL is synced first). On a read-only handle (including
+    /// Cost is `O(WAL tail)` bytes instead of a full rewrite ([`Self::snapshot`]). Writers wait
+    /// for the duration (the WAL is synced first); searches continue. On a read-only handle (including
     /// [`Self::open_readonly_at`]) exactly the replayed WAL prefix is copied, so
     /// `open_readonly_at(dir, at_seq=N).backup(dest)` restores the state at `N`.
     ///
@@ -1052,7 +1097,8 @@ impl VerifiedStore {
     /// non-empty `dest`, or `dest` inside / equal to the store directory; I/O errors.
     pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
         let dest = dest.as_ref();
-        let mut guard = self.write_lock();
+        let _writer = self.lock_writer();
+        let guard = self.read_inner();
         guard.wal_sync.check()?;
         if guard.closed {
             return Err(UltrafineError::StoreClosed {
@@ -1097,8 +1143,7 @@ impl VerifiedStore {
         let wal_len = match guard.applied_wal_len {
             Some(len) => len,
             None => {
-                let wal = guard.wal_mut().expect("authoritative writer has a WAL");
-                wal.flush()?;
+                guard.sync_wal()?;
                 fs::metadata(src.join(&manifest.wal_file))?.len()
             }
         };
@@ -1549,11 +1594,7 @@ impl VerifiedStore {
     /// List configured opt-in metadata indexes (`(field, FieldIndexType)` sorted by field name).
     #[must_use]
     pub fn list_payload_indexes(&self) -> Vec<(String, FieldIndexType)> {
-        self.inner
-            .read()
-            .expect("store lock poisoned")
-            .meta_index
-            .schema()
+        self.read_inner().meta_index.schema()
     }
 
     /// Delete records by external ID (silent on missing IDs). Returns count deleted.
@@ -1591,16 +1632,14 @@ impl VerifiedStore {
 
     /// Delete all live records matching `filter`. Returns count deleted.
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
-        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let writer = self.lock_writer();
         let missing = !self
-            .inner
-            .read()
-            .expect("store lock poisoned")
+            .read_inner()
             .meta_index
             .missing_indexes(filter)
             .is_empty();
         if missing {
-            let mut guard = self.inner.write().expect("store lock poisoned");
+            let mut guard = self.write_inner();
             guard.ensure_writable()?;
             guard.build_missing_indexes(filter)?;
         }
@@ -1916,11 +1955,7 @@ impl VerifiedStore {
     /// The store clock's current time (Unix ms).
     #[must_use]
     pub fn now_ms(&self) -> u64 {
-        self.inner
-            .read()
-            .expect("store lock poisoned")
-            .clock
-            .now_ms()
+        self.read_inner().clock.now_ms()
     }
 
     /// Physically delete every record whose `expires_at_ms <= now` (store clock), as ordinary
@@ -1963,7 +1998,7 @@ impl VerifiedStore {
     /// swapped in (manifest rename, WAL rotation, dropping the old index). Writes wait for the
     /// whole compaction.
     pub fn compact(&self) -> Result<()> {
-        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let writer = self.lock_writer();
         self.compact_holding_writer(&writer)
     }
 
@@ -2186,7 +2221,7 @@ impl VerifiedStore {
     /// The sparse part of a visible record (`None` if absent, expired or without one).
     #[must_use]
     pub fn get_sparse(&self, id: &str) -> Option<SparseVector> {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_inner();
         let slot = guard.visible_slot(id)?;
         guard.sparse.row(slot)
     }
@@ -2194,7 +2229,7 @@ impl VerifiedStore {
     /// The collection's sparse weight scale (set by [`StoreConfig::with_sparse_scale`]).
     #[must_use]
     pub fn sparse_scale(&self) -> Option<u32> {
-        self.inner.read().expect("store lock poisoned").sparse_scale
+        self.read_inner().sparse_scale
     }
 
     /// Quantize float sparse weights with the collection's scale (documents and queries alike):
@@ -2602,7 +2637,7 @@ impl VerifiedStore {
 
     #[must_use]
     pub fn info(&self) -> CollectionInfo {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_inner();
         CollectionInfo {
             name: guard.name.clone(),
             count: guard.visible_count(),
@@ -2744,7 +2779,7 @@ impl VerifiedStore {
     /// Detailed runtime observability metrics, storage sizes, and cumulative search telemetry.
     #[must_use]
     pub fn stats(&self) -> StoreStats {
-        let guard = self.inner.read().expect("store lock poisoned");
+        let guard = self.read_inner();
         let total_slots = guard.tombstones.len();
         let tombstones = total_slots.saturating_sub(guard.live_count);
         let expired_unpurged = guard.expiry.expired_count(guard.clock.now_ms());
@@ -2775,11 +2810,8 @@ impl VerifiedStore {
             metric: guard.metric,
             gen_id: guard.gen_id,
             last_seq: guard.last_seq,
-            wal_bytes: guard
-                .wal
-                .as_ref()
-                .map_or(0, |w| lock_wal(w).bytes_written()),
-            wal_ops: guard.wal.as_ref().map_or(0, |w| lock_wal(w).ops_written()),
+            wal_bytes: guard.wal_lock().map_or(0, |w| w.bytes_written()),
+            wal_ops: guard.wal_lock().map_or(0, |w| w.ops_written()),
             is_mmap: guard.index.as_ref().is_some_and(|i| i.is_mmap_backed()),
             is_payload_disk_backed: guard.payloads.is_disk_backed(),
             quantized_ram_bytes: guard
@@ -2805,10 +2837,7 @@ impl VerifiedStore {
     #[must_use]
     /// Number of live records visible now (expired-but-unpurged records excluded).
     pub fn len(&self) -> usize {
-        self.inner
-            .read()
-            .expect("store lock poisoned")
-            .visible_count()
+        self.read_inner().visible_count()
     }
 
     #[must_use]
@@ -2818,30 +2847,26 @@ impl VerifiedStore {
 
     #[must_use]
     pub fn dim(&self) -> Option<usize> {
-        self.inner.read().expect("store lock poisoned").dim
+        self.read_inner().dim
     }
 
     #[must_use]
     pub fn metric(&self) -> Metric {
-        self.inner.read().expect("store lock poisoned").metric
+        self.read_inner().metric
     }
 
     #[must_use]
     pub fn gen_id(&self) -> u64 {
-        self.inner.read().expect("store lock poisoned").gen_id
+        self.read_inner().gen_id
     }
 
     #[must_use]
     pub fn last_seq(&self) -> u64 {
-        self.inner.read().expect("store lock poisoned").last_seq
+        self.read_inner().last_seq
     }
 
     #[must_use]
     pub fn is_payload_disk_backed(&self) -> bool {
-        self.inner
-            .read()
-            .expect("store lock poisoned")
-            .payloads
-            .is_disk_backed()
+        self.read_inner().payloads.is_disk_backed()
     }
 }

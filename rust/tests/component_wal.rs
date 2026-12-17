@@ -385,17 +385,23 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(StoreError::CorruptWal(_))
     ));
 
-    // Non-tail CRC32 mismatch -> CorruptWal (whereas tail CRC mismatch truncates cleanly)
+    // A CRC32 mismatch in the first frame ends the log there, although valid frames follow:
+    // nothing is replayed and the file is cut back to its header.
     let non_tail_crc = tmp.path().join("non_tail_crc");
     copy_dir(&base_dir, &non_tail_crc);
     let mut bytes_mid = wal_bytes.clone();
     let frame1_len = u32::from_le_bytes(bytes_mid[16..20].try_into().unwrap()) as usize;
     bytes_mid[25] ^= 0xFF; // flip byte in frame 1 (non-tail)
     fs::write(non_tail_crc.join("wal_000001.bin"), &bytes_mid).unwrap();
-    assert!(matches!(
-        VerifiedStore::load(&non_tail_crc, false, false),
-        Err(StoreError::CorruptWal(_))
-    ));
+    let s_mid = VerifiedStore::load(&non_tail_crc, false, true).unwrap();
+    assert_eq!(s_mid.len(), 0);
+    s_mid.close().unwrap();
+    assert_eq!(
+        fs::metadata(non_tail_crc.join("wal_000001.bin"))
+            .unwrap()
+            .len(),
+        WAL_HEADER_LEN as u64
+    );
 
     let tail_crc = tmp.path().join("tail_crc");
     copy_dir(&base_dir, &tail_crc);
@@ -430,17 +436,22 @@ fn component_wal_and_manifest_corruption_error_paths() {
     assert_eq!(s_tm.len(), 2);
     s_tm.close().unwrap();
 
-    // Corrupt body_len (< 9) -> CorruptWal
+    // An impossible body_len (< 9, as in a zero-filled tail) ends the log.
     let bad_blen = tmp.path().join("bad_blen");
     copy_dir(&base_dir, &bad_blen);
     let mut bytes_blen = wal_bytes[..WAL_HEADER_LEN].to_vec();
     bytes_blen.extend_from_slice(&4u32.to_le_bytes());
     bytes_blen.extend_from_slice(&[0u8; 8]);
     fs::write(bad_blen.join("wal_000001.bin"), &bytes_blen).unwrap();
-    assert!(matches!(
-        VerifiedStore::load(&bad_blen, false, false),
-        Err(StoreError::CorruptWal(_))
-    ));
+    let s_blen = VerifiedStore::load(&bad_blen, false, false).unwrap();
+    assert_eq!(s_blen.len(), 0);
+    drop(s_blen);
+    let mut zero_tail = wal_bytes.clone();
+    zero_tail.extend_from_slice(&[0u8; 512]);
+    fs::write(bad_blen.join("wal_000001.bin"), &zero_tail).unwrap();
+    let s_zero = VerifiedStore::load(&bad_blen, false, false).unwrap();
+    assert_eq!(s_zero.len(), 3);
+    drop(s_zero);
 
     // Craft frame with valid CRC but invalid seq (seq == 0 <= base_last_seq), unknown op_tag, and bad JSON
     let craft_dir = tmp.path().join("craft");

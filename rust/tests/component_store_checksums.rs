@@ -361,3 +361,28 @@ fn uncovered_file_scrub_edge_cases() {
     assert_eq!(p.gen_id, 0);
     assert!(!p.has_checksums && p.next.is_none());
 }
+
+/// Open checks every byte of `index.ufv` against `checksums.bin`: a flipped bit in a pruning
+/// bound (here in the last block, which holds `r_l2` / `d_hat_l2` / `u_sq`) fails the open
+/// instead of silently weakening it.
+#[test]
+fn open_rejects_a_flipped_index_byte() {
+    let tmp = build(300, 48);
+    let ufv = gen_dir(tmp.path()).join("index.ufv");
+    let pristine = fs::read(&ufv).unwrap();
+    for offset in [0, pristine.len() / 2, pristine.len() - 1] {
+        let mut bad = pristine.clone();
+        bad[offset] ^= 0x10;
+        fs::write(&ufv, &bad).unwrap();
+        let err = VerifiedStore::load(tmp.path(), true, false).err().unwrap();
+        assert!(
+            matches!(err, UltrafineError::CorruptIndex(_)),
+            "offset {offset}: {err}"
+        );
+    }
+    fs::write(&ufv, &pristine).unwrap();
+    assert_eq!(
+        VerifiedStore::load(tmp.path(), true, false).unwrap().len(),
+        300
+    );
+}

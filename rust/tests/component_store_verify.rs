@@ -159,16 +159,17 @@ fn every_single_byte_flip_in_wal_is_detected() {
 }
 
 #[test]
-fn damaged_wal_middle_frame_is_corrupt_and_torn_tail_is_not() {
+fn damaged_wal_middle_frame_ends_the_log_and_torn_tail_too() {
     let tmp = build_store();
     let wal = wal_path(tmp.path());
     let pristine = fs::read(&wal).unwrap();
 
-    // Byte 20 of the frame area sits inside the first (non-final) frame.
+    // Byte 20 of the frame area sits inside the first (non-final) frame: the log ends before it.
     flip_byte(&wal, WAL_HEADER_LEN + 20);
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
-    assert_eq!(status_of(&rep, "wal_"), CheckStatus::Corrupt, "{rep:#?}");
-    assert!(!rep.is_ok());
+    assert!(rep.wal_torn_tail, "{rep:#?}");
+    assert_eq!(rep.wal_frames, 0);
+    fs::write(&wal, &pristine).unwrap();
 
     // A half-written trailing frame is a crash artifact, not corruption.
     let mut torn = pristine.clone();

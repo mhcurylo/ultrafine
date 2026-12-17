@@ -52,12 +52,24 @@ pub(super) fn write_store_state(
     )
 }
 
-/// Read `store_state.bin` (columns agree in length by construction) and check its norms.
+/// Read `store_state.bin` (columns agree in length by construction) and check what the store
+/// relies on: norms below 2^40, an id on exactly the live slots, and no doc id or payload on
+/// a dead one.
 pub(super) fn read_store_state(state_dir: &Path) -> Result<PersistedStoreState> {
     let state = crate::state_file::read(state_dir)?;
     if let Some(q) = state.doc_norms_q20.iter().find(|&&q| q >= NORM_Q20_LIMIT) {
         return Err(UltrafineError::CorruptIndex(format!(
             "store_state.bin norm_q20 {q} is not below 2^40"
+        )));
+    }
+    let bad_slot = (0..state.tombstones.len()).find(|&s| {
+        let dead = state.tombstones[s];
+        dead == state.slot_to_id[s].is_some()
+            || (dead && (state.slot_to_doc_id[s].is_some() || state.payload_spans[s].is_some()))
+    });
+    if let Some(s) = bad_slot {
+        return Err(UltrafineError::CorruptIndex(format!(
+            "store_state.bin slot {s}: id, doc id or payload disagrees with its tombstone"
         )));
     }
     Ok(state)
@@ -79,7 +91,21 @@ pub(super) fn load_state_and_index(
         PayloadStore::open_disk(&state_dir.join("payloads.bin"), state.payload_spans.clone())?;
 
     let index = if state.dim.is_some() && state_dir.join("index.ufv").exists() {
-        let idx = VerifiedIndex::load(state_dir, use_mmap)?;
+        let table = checksum::read_checksums(state_dir)?;
+        let expected = table.as_ref().and_then(|t| {
+            t.files
+                .iter()
+                .find(|f| f.name == "index.ufv")
+                .map(|f| (f, t.block_bytes))
+        });
+        let idx = VerifiedIndex::load_checked(state_dir, use_mmap, expected)?;
+        if state.dim != Some(idx.dim()) {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "store_state dim {:?} != index dim {}",
+                state.dim,
+                idx.dim()
+            )));
+        }
         if idx.len() != n_slots {
             return Err(UltrafineError::CorruptIndex(format!(
                 "store_state slot count {n_slots} != index len {}",

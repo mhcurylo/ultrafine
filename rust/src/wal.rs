@@ -858,8 +858,8 @@ impl WalSync {
     }
 }
 
-/// Replay `wal_<gen>.bin`, cleanly truncating any torn/corrupt tail frame and failing on
-/// header mismatch or non-tail corruption.
+/// Replay `wal_<gen>.bin` up to its end of log, truncating what follows (see
+/// [`replay_wal_with`]); fails on a header mismatch.
 pub fn replay_wal(
     path: &Path,
     expected_gen_id: u64,
@@ -868,8 +868,19 @@ pub fn replay_wal(
     replay_wal_with(path, expected_gen_id, base_last_seq, true)
 }
 
-/// Shared WAL replay parser. With `repair == true` the file is opened read-write and a torn
-/// tail (or short valid-prefix header) is truncated/rewritten on disk. With `repair == false`
+/// Shared WAL replay parser.
+///
+/// End of log: the first frame that is incomplete, has an impossible length (zero fill reads as
+/// `body_len < 9`) or fails its CRC ends the log, and every byte from it on is dropped; so is a
+/// trailing call whose call-end frame is missing. This is the point-in-time rule of SQLite's WAL,
+/// PostgreSQL and RocksDB `kPointInTimeRecovery`: recovery always yields a prefix of whole calls,
+/// even when a power loss persisted a non-prefix subset of an unsynced batch's sectors. The cost:
+/// bit rot inside a synced frame also ends the log there, silently dropping that frame and every
+/// later one (`verify()` / `scrub()` check generation files, not the WAL). A frame that passes
+/// its CRC but carries a non-increasing seq or an undecodable op is a hard `CorruptWal` error.
+///
+/// With `repair == true` the file is opened read-write and the dropped suffix (or a short
+/// valid-prefix header) is truncated/rewritten on disk. With `repair == false`
 /// the file is opened read-only and never modified: the intact prefix is returned with
 /// `truncated_tail: true` exactly as the repairing path would have computed it.
 pub fn replay_wal_with(
@@ -940,13 +951,8 @@ pub fn replay_wal_with(
             break;
         }
         let body_len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
-        if body_len < 9 {
-            return Err(UltrafineError::CorruptWal(format!(
-                "invalid WAL frame body_len {body_len}"
-            )));
-        }
         let frame_len = 4 + body_len + 4;
-        if rem < frame_len {
+        if body_len < 9 || rem < frame_len {
             if repair {
                 truncate_wal(&mut file, offset)?;
             }
@@ -957,16 +963,11 @@ pub fn replay_wal_with(
         let expected_crc = crc32fast::hash(&bytes[offset..crc_start]);
         let stored_crc = u32::from_le_bytes(bytes[crc_start..crc_start + 4].try_into().unwrap());
         if expected_crc != stored_crc {
-            if offset + frame_len == bytes.len() {
-                if repair {
-                    truncate_wal(&mut file, offset)?;
-                }
-                truncated_tail = true;
-                break;
+            if repair {
+                truncate_wal(&mut file, offset)?;
             }
-            return Err(UltrafineError::CorruptWal(format!(
-                "non-tail CRC32 mismatch at offset {offset}"
-            )));
+            truncated_tail = true;
+            break;
         }
 
         let op_tag = bytes[offset + 4];
@@ -986,8 +987,8 @@ pub fn replay_wal_with(
     }
 
     // Keep whole calls only: frames after the last call-end flag are a torn call (its batch
-    // was cut by a crash, and nobody acknowledged it). The writer never appends after a failed
-    // write (the store is poisoned), so this can only be the tail. Lean `torn_call_*` (`Wal/Model.lean`).
+    // was cut by a crash or ended by an invalid frame, and nobody acknowledged it unless the
+    // invalid frame is bit rot). Lean `torn_call_*` (`Wal/Model.lean`).
     let whole = call_ends.iter().rposition(|&e| e).map_or(0, |i| i + 1);
     if whole < ops.len() {
         let cut = if whole == 0 {

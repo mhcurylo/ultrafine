@@ -82,6 +82,28 @@ fn injected() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "test-nosync")]
+thread_local! {
+    static PANIC_APPLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test builds only: the calling thread's next store write panics while applying, after its
+/// WAL frames are logged (and, under `EveryOp`, synced). Thread-local, so tests running in
+/// parallel never see it.
+#[cfg(feature = "test-nosync")]
+pub fn inject_apply_panic() {
+    PANIC_APPLY.set(true);
+}
+
+#[cfg(feature = "test-nosync")]
+pub(crate) fn injected_apply_panic() {
+    assert!(!PANIC_APPLY.replace(false), "injected panic while applying");
+}
+
+#[cfg(not(feature = "test-nosync"))]
+#[inline(always)]
+pub(crate) fn injected_apply_panic() {}
+
 /// `File::sync_all` (data + metadata), unless barriers are disabled.
 #[inline]
 pub(crate) fn sync_all(f: &File) -> io::Result<()> {

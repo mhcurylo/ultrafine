@@ -261,6 +261,17 @@ impl VerifiedIndex {
     /// Load a persisted index from `dir` (`index.ufv` + `exact_i16.bin`, `UFV3`) with strict
     /// header and body validation.
     pub fn load(dir: &Path, use_mmap: bool) -> Result<Self> {
+        Self::load_checked(dir, use_mmap, None)
+    }
+
+    /// [`Self::load`], also checking every byte of `index.ufv` against its block CRC32s (of
+    /// `block_bytes` each) when `expected` is given (one pass over bytes already in RAM). `exact_i16.bin` is not read
+    /// here; `scrub()` checks it.
+    pub(crate) fn load_checked(
+        dir: &Path,
+        use_mmap: bool,
+        expected: Option<(&crate::checksum::FileChecksums, usize)>,
+    ) -> Result<Self> {
         let ufv_path = dir.join("index.ufv");
         let exact_path = dir.join("exact_i16.bin");
 
@@ -271,8 +282,20 @@ impl VerifiedIndex {
                 "index.ufv truncated header".to_string(),
             ));
         }
+        if let Some((e, _)) = expected
+            && e.file_len != ufv_len
+        {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "index.ufv is {ufv_len} bytes, checksums.bin recorded {}",
+                e.file_len
+            )));
+        }
 
-        let mut reader = BufReader::with_capacity(4 * 1024 * 1024, ufv_file);
+        let mut reader = crate::checksum::VerifyingReader::new(
+            BufReader::with_capacity(4 * 1024 * 1024, ufv_file),
+            expected.map(|(e, _)| e),
+            expected.map_or(1, |(_, b)| b),
+        );
         let mut magic = [0u8; 8];
         reader.read_exact(&mut magic)?;
 
@@ -354,6 +377,7 @@ impl VerifiedIndex {
 
             let mut u_sq = vec![0u64; layout.n_docs];
             read_le_slice(&mut reader, &mut u_sq)?;
+            reader.finish()?;
 
             let exact = open_exact_file(
                 exact_path,
