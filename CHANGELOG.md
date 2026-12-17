@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- `compact()` and auto-compaction build the new generation while searches keep running; searches wait only while it is swapped in (manifest rename and WAL rotation). Writes still wait for the whole compaction.
+
 ### Fixed
 - `fsync_policy="batched"`: the periodic WAL sync runs after the store lock is released, so searches and other writes no longer wait for it. The write that makes the sync due still returns only once it is durable, and a failed sync still poisons the store.
 

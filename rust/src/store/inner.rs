@@ -52,6 +52,34 @@ pub(super) struct StoreInner {
     /// `GroupCommit`, or `Batched` with a sync due: the last seq this call appended, to be made
     /// durable after unlocking.
     pub(super) pending_sync: Option<u64>,
+    /// The auto-compaction threshold was crossed by this call: compact after releasing the
+    /// write lock (`VerifiedStore::mutate`).
+    pub(super) compact_due: bool,
+}
+
+/// A compacted generation built from a shared view of the store by
+/// [`StoreInner::compact_build`] and swapped in by [`StoreInner::compact_install`]. Valid only
+/// while no write lands in between (the caller holds the store's writer mutex throughout).
+pub(super) struct Compacted {
+    live_slots: Vec<usize>,
+    n_slots: usize,
+    index: VerifiedIndex,
+    payloads: PayloadStore,
+    slot_to_id: Vec<Option<String>>,
+    slot_to_doc_id: Vec<Option<String>>,
+    norms: Vec<u64>,
+    tombstones: Vec<bool>,
+    expiry: ExpiryIndex,
+    sparse: SparseIndex,
+    unique_doc_ids: Option<bool>,
+    /// Persisted stores: the generation written to disk (everything but its WAL and manifest).
+    disk: Option<CompactedGen>,
+}
+
+struct CompactedGen {
+    dir: PathBuf,
+    old_gen: u64,
+    next_gen: u64,
 }
 
 /// One store slot's map record. Store rows are quantized unit vectors, so
@@ -482,16 +510,17 @@ impl StoreInner {
         Ok(())
     }
 
-    pub(super) fn maybe_auto_compact(&mut self, threads: &ThreadBudget) -> Result<()> {
+    /// Flag a compaction once tombstones reach `auto_compact_tombstone_ratio`; the calling
+    /// write runs it after releasing the write lock.
+    pub(super) fn maybe_auto_compact(&mut self) {
         let Some(ratio) = self.config.auto_compact_tombstone_ratio else {
-            return Ok(());
+            return;
         };
         let total = self.tombstones.len();
         let dead = total.saturating_sub(self.live_count);
         if total > 0 && (dead as f64 / total as f64) >= ratio {
-            self.compact_inner(threads)?;
+            self.compact_due = true;
         }
-        Ok(())
     }
 
     pub(super) fn apply_wal_op(&mut self, op: WalOp) -> Result<()> {
@@ -570,23 +599,19 @@ impl StoreInner {
         Ok(())
     }
 
-    pub(super) fn compact_inner(&mut self, threads: &ThreadBudget) -> Result<()> {
-        // A failure part-way leaves the slot maps half-rebuilt (and maybe a new manifest).
-        self.compact_unpoisoned(threads)
-            .map_err(|e| self.wal_sync.poison(e))
-    }
-
-    pub(super) fn compact_unpoisoned(&mut self, threads: &ThreadBudget) -> Result<()> {
-        let Some(old_idx) = self.index.take() else {
-            return Ok(());
+    /// Build the compacted generation from a shared view: the slow part of `compact()` (index
+    /// rewrite, payloads, state file, checksums, directory sync), so readers keep running.
+    /// `None` when the store has no index. On a persisted store the new generation directory is
+    /// complete on return but not live: no manifest names it yet.
+    pub(super) fn compact_build(&self, threads: &ThreadBudget) -> Result<Option<Compacted>> {
+        let Some(old_idx) = self.index.as_ref() else {
+            return Ok(None);
         };
-        self.layout_epoch = fresh_layout_epoch();
         let n_slots = old_idx.len();
         let mut live_slots = Vec::with_capacity(self.live_count);
-        let mut new_slot_to_id = Vec::with_capacity(self.live_count);
-        let mut new_slot_to_doc_id = Vec::with_capacity(self.live_count);
-        let mut new_norms = Vec::with_capacity(self.live_count);
-
+        let mut slot_to_id = Vec::with_capacity(self.live_count);
+        let mut slot_to_doc_id = Vec::with_capacity(self.live_count);
+        let mut norms = Vec::with_capacity(self.live_count);
         for old_slot in 0..n_slots {
             if self.tombstones[old_slot] {
                 continue;
@@ -595,104 +620,135 @@ impl StoreInner {
             let id = self.slot_to_id[old_slot]
                 .clone()
                 .expect("live slot must have id");
-            let doc_id = self.slot_to_doc_id[old_slot].clone();
-            new_slot_to_id.push(Some(id));
-            new_slot_to_doc_id.push(doc_id);
-            new_norms.push(self.doc_norms_q20[old_slot]);
+            slot_to_id.push(Some(id));
+            slot_to_doc_id.push(self.slot_to_doc_id[old_slot].clone());
+            norms.push(self.doc_norms_q20[old_slot]);
         }
-
-        let new_tombstones = vec![false; self.live_count];
-        let indexed_fields = self.meta_index.schema();
-        let new_expiry = self.expiry.remapped(&live_slots);
-        let new_sparse = self.sparse.compacted(&live_slots);
+        let tombstones = vec![false; self.live_count];
+        let expiry = self.expiry.remapped(&live_slots);
+        let sparse = self.sparse.compacted(&live_slots);
         let unique_doc_ids = self.ids.doc_ids_unique_if_known();
-        if let Some(dir) = self
+
+        let (index, payloads, disk) = if let Some(dir) = self
             .persist_dir
             .clone()
             .filter(|_| self.use_mmap || self.auto_persist)
         {
-            let old_gen = self.gen_id;
-            let next_gen = old_gen + 1;
+            let next_gen = self.gen_id + 1;
             let gen_dir = dir.join(gen_dir_name(next_gen));
-
-            let new_idx = threads.run(None, |t| {
+            let index = threads.run(None, |t| {
                 old_idx.compact_streaming_to_dir_with(&live_slots, &gen_dir, self.use_mmap, t)
             })?;
             let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
-            let new_spans = self
-                .payloads
-                .write_generation(&opt_slots, &gen_dir.join("payloads.bin"))?;
+            let payload_path = gen_dir.join("payloads.bin");
+            let spans = self.payloads.write_generation(&opt_slots, &payload_path)?;
             write_store_state(
                 &gen_dir,
                 &self.name,
                 self.metric,
                 self.dim,
-                &new_slot_to_id,
-                &new_slot_to_doc_id,
-                &new_spans,
-                &new_norms,
-                &new_tombstones,
-                &indexed_fields,
-                &new_expiry.entries(),
-                &new_sparse,
+                &slot_to_id,
+                &slot_to_doc_id,
+                &spans,
+                &norms,
+                &tombstones,
+                &self.meta_index.schema(),
+                &expiry.entries(),
+                &sparse,
             )?;
             checksum::write_checksums(&gen_dir)?;
             sync_dir(&gen_dir)?;
-
-            let wal_name = wal_file_name(next_gen);
-            let new_wal = WalWriter::create_new(
-                &dir.join(&wal_name),
+            let payloads = PayloadStore::open_disk(&payload_path, spans)?;
+            let disk = CompactedGen {
+                dir,
+                old_gen: self.gen_id,
                 next_gen,
-                self.last_seq,
-                self.config.fsync_policy,
-            )?;
-            let manifest = Manifest {
-                format_version: MANIFEST_FORMAT_VERSION,
-                gen_id: next_gen,
-                wal_file: wal_name,
-                dim: self.dim,
-                metric: self.metric,
-                last_seq: self.last_seq,
-                metadata: self.metadata.clone(),
-                sparse_scale: self.sparse_scale,
-                unique_doc_ids,
             };
-            write_manifest_atomic(&dir, &manifest)?;
-
-            drop(old_idx);
-            self.index = Some(new_idx);
-            self.payloads = PayloadStore::open_disk(&gen_dir.join("payloads.bin"), new_spans)?;
-            self.meta_index.remap(&live_slots, n_slots);
-            self.slot_to_id = new_slot_to_id;
-            self.slot_to_doc_id = new_slot_to_doc_id;
-            // Slots are renumbered: rebuild on the next id use.
-            self.ids.reset(unique_doc_ids);
-            self.set_norms(new_norms);
-            self.tombstones = new_tombstones;
-            self.expiry = new_expiry;
-            self.sparse = new_sparse;
-            self.gen_id = next_gen;
-            self.install_wal(new_wal)?;
-
-            cleanup_previous_gen(&dir, old_gen);
+            (index, payloads, Some(disk))
         } else {
-            let new_idx = threads.run(None, |t| old_idx.compact_in_memory_with(&live_slots, t))?;
-            let mut new_vals = Vec::with_capacity(self.live_count);
+            let index = threads.run(None, |t| old_idx.compact_in_memory_with(&live_slots, t))?;
+            let mut vals = Vec::with_capacity(self.live_count);
             for &old_slot in &live_slots {
-                new_vals.push(Some(self.payloads.read_value(old_slot)?));
+                vals.push(Some(self.payloads.read_value(old_slot)?));
             }
-            drop(old_idx);
-            self.index = Some(new_idx);
-            self.payloads = PayloadStore::from_memory_values(new_vals);
-            self.meta_index.remap(&live_slots, n_slots);
-            self.slot_to_id = new_slot_to_id;
-            self.slot_to_doc_id = new_slot_to_doc_id;
-            // Slots are renumbered: rebuild on the next id use.
-            self.ids.reset(unique_doc_ids);
-            self.set_norms(new_norms);
-            self.tombstones = new_tombstones;
-            self.expiry = new_expiry;
-            self.sparse = new_sparse;
+            (index, PayloadStore::from_memory_values(vals), None)
+        };
+        Ok(Some(Compacted {
+            live_slots,
+            n_slots,
+            index,
+            payloads,
+            slot_to_id,
+            slot_to_doc_id,
+            norms,
+            tombstones,
+            expiry,
+            sparse,
+            unique_doc_ids,
+            disk,
+        }))
+    }
+
+    /// Make `c` live: on a persisted store write its WAL and the manifest naming it, then swap
+    /// it in and delete the previous generation. Requires that no write landed since
+    /// [`Self::compact_build`] (same `last_seq`, slots, payload index schema).
+    pub(super) fn compact_install(&mut self, c: Compacted) -> Result<()> {
+        let Compacted {
+            live_slots,
+            n_slots,
+            index,
+            payloads,
+            slot_to_id,
+            slot_to_doc_id,
+            norms,
+            tombstones,
+            expiry,
+            sparse,
+            unique_doc_ids,
+            disk,
+        } = c;
+        let new_wal = match &disk {
+            Some(d) => {
+                let wal_name = wal_file_name(d.next_gen);
+                let wal = WalWriter::create_new(
+                    &d.dir.join(&wal_name),
+                    d.next_gen,
+                    self.last_seq,
+                    self.config.fsync_policy,
+                )?;
+                let manifest = Manifest {
+                    format_version: MANIFEST_FORMAT_VERSION,
+                    gen_id: d.next_gen,
+                    wal_file: wal_name,
+                    dim: self.dim,
+                    metric: self.metric,
+                    last_seq: self.last_seq,
+                    metadata: self.metadata.clone(),
+                    sparse_scale: self.sparse_scale,
+                    unique_doc_ids,
+                };
+                write_manifest_atomic(&d.dir, &manifest)?;
+                Some(wal)
+            }
+            None => None,
+        };
+        self.layout_epoch = fresh_layout_epoch();
+        // Drops the old index, which maps files of the previous generation.
+        self.index = Some(index);
+        self.payloads = payloads;
+        self.meta_index.remap(&live_slots, n_slots);
+        self.slot_to_id = slot_to_id;
+        self.slot_to_doc_id = slot_to_doc_id;
+        // Slots are renumbered: rebuild on the next id use.
+        self.ids.reset(unique_doc_ids);
+        self.set_norms(norms);
+        self.tombstones = tombstones;
+        self.expiry = expiry;
+        self.sparse = sparse;
+        if let (Some(d), Some(wal)) = (disk, new_wal) {
+            self.gen_id = d.next_gen;
+            self.install_wal(wal)?;
+            cleanup_previous_gen(&d.dir, d.old_gen);
         }
         Ok(())
     }

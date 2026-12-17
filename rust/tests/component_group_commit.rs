@@ -285,17 +285,32 @@ fn failed_checkpoint_poisons_and_failed_close_still_closes() {
     assert!(re.get("y").is_some());
 }
 
-/// A failed compaction poisons (it may have half-rebuilt the slot maps).
+/// A compaction that fails at any sync, building or installing the new generation, poisons the
+/// store; a reopen serves the same records from whichever generation the manifest names.
 #[test]
 fn failed_compaction_poisons() {
     let _serial = serial();
-    let tmp = TempDir::new().unwrap();
-    let s = open(tmp.path(), StoreConfig::default());
-    s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
-    s.delete(&["y".to_string()]).unwrap();
-    inject_sync_failure(Some(0));
-    assert!(matches!(s.compact(), Err(UltrafineError::Io(_))));
-    assert_fully_poisoned(&s, &tmp.path().join("dest"));
+    for ok_before in 0.. {
+        let tmp = TempDir::new().unwrap();
+        let s = open(tmp.path(), StoreConfig::default());
+        s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
+        s.delete(&["y".to_string()]).unwrap();
+        inject_sync_failure(Some(ok_before));
+        let res = s.compact();
+        if inject_sync_failure(None).is_some() {
+            res.unwrap();
+            assert!(ok_before > 1, "the build and install sync more than once");
+            break;
+        }
+        assert!(
+            matches!(res, Err(UltrafineError::Io(_))),
+            "{ok_before}: {res:?}"
+        );
+        assert_fully_poisoned(&s, &tmp.path().join("dest"));
+        drop(s);
+        let re = open(tmp.path(), StoreConfig::default());
+        assert_eq!(ids(&re), BTreeSet::from(["x".to_string()]), "{ok_before}");
+    }
 }
 
 /// A `GroupCommit` follower whose frames the failed leader sync did not cover gets the poison.
@@ -409,6 +424,60 @@ fn batched_sync_runs_outside_the_store_lock() {
         write_took >= std::time::Duration::from_millis(SYNC_MS),
         "the write returned before its sync: {write_took:?}"
     );
+}
+
+/// `compact()` builds the new generation under a shared lock: a search during the build runs
+/// against the old generation without waiting, and a write waits for the whole compaction.
+#[test]
+fn search_runs_during_compaction_and_writes_wait() {
+    let _serial = serial();
+    let tmp = TempDir::new().unwrap();
+    let s = Arc::new(open(tmp.path(), StoreConfig::default()));
+    s.upsert((0..20).map(|i| rec(&format!("d{i}"), i)).collect())
+        .unwrap();
+    s.delete(&["d0".to_string()]).unwrap();
+    let dirs = || {
+        fs::read_dir(tmp.path())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().is_dir())
+            .count()
+    };
+    let dirs_before = dirs();
+    // Each sync of the build (index, exact codes, payloads, checksums, directory) takes this long.
+    const SYNC_MS: u64 = 150;
+    inject_sync_delay_ms(SYNC_MS);
+    let compactor = {
+        let s = Arc::clone(&s);
+        std::thread::spawn(move || {
+            s.compact().unwrap();
+            std::time::Instant::now()
+        })
+    };
+    while dirs() == dirs_before {
+        std::thread::yield_now();
+    }
+    let t0 = std::time::Instant::now();
+    let res = s.search(&[1.0; DIM], &SearchOptions::default()).unwrap();
+    let search_took = t0.elapsed();
+    let write_done = s
+        .upsert(vec![rec("late", 3)])
+        .map(|_| std::time::Instant::now());
+    let compact_done = compactor.join().unwrap();
+    inject_sync_delay_ms(0);
+    assert_eq!(res.hits.len(), 10);
+    assert!(
+        search_took < std::time::Duration::from_millis(SYNC_MS / 2),
+        "search waited for the compaction: {search_took:?}"
+    );
+    assert!(
+        write_done.unwrap() >= compact_done,
+        "a write landed during the compaction"
+    );
+    assert_eq!(s.len(), 20);
+    assert!(s.get("late").is_some() && s.get("d0").is_none());
+    drop(s);
+    let reopened = open(tmp.path(), StoreConfig::default());
+    assert_eq!(reopened.len(), 20);
 }
 
 /// Open syncs a replayed WAL tail before serving it (a crashed `None` run may have left the

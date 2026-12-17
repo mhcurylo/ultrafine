@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
 
 use rayon::prelude::*;
 use roaring::RoaringBitmap;
@@ -180,6 +180,10 @@ fn prepare_batch_queries<T>(
 /// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`.
 pub struct VerifiedStore {
     inner: RwLock<StoreInner>,
+    /// Serializes every state change. Lock order: `writer`, then `inner`. Holding `writer`
+    /// without `inner` fixes the state while readers continue: `compact()` builds the new
+    /// generation that way and takes `inner` for writing only to swap it in.
+    writer: Mutex<()>,
     telemetry: SearchTelemetry,
     /// Where scans run; queries cap their share with `SearchOptions::threads`.
     threads: ThreadBudget,
@@ -201,6 +205,25 @@ impl Drop for VerifiedStore {
         {
             let _ = wal.flush();
         }
+    }
+}
+
+/// [`VerifiedStore::write_lock`]: the write lock, then the writer mutex, released in that order.
+struct WriteGuard<'a> {
+    inner: RwLockWriteGuard<'a, StoreInner>,
+    _writer: MutexGuard<'a, ()>,
+}
+
+impl std::ops::Deref for WriteGuard<'_> {
+    type Target = StoreInner;
+    fn deref(&self) -> &StoreInner {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for WriteGuard<'_> {
+    fn deref_mut(&mut self) -> &mut StoreInner {
+        &mut self.inner
     }
 }
 
@@ -368,12 +391,14 @@ impl VerifiedStore {
             sparse_scale: config.sparse_scale,
             wal_sync: Arc::default(),
             pending_sync: None,
+            compact_due: false,
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
         }
         Ok(Self {
             inner: RwLock::new(inner),
+            writer: Mutex::new(()),
             telemetry: SearchTelemetry::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
@@ -615,6 +640,7 @@ impl VerifiedStore {
             sparse_scale,
             wal_sync: Arc::default(),
             pending_sync: None,
+            compact_due: false,
         };
         if !read_only && manifest.sparse_scale != inner.sparse_scale {
             // Adopt a newly requested scale durably before any weight is quantized with it.
@@ -642,6 +668,7 @@ impl VerifiedStore {
         }
         Ok(Self {
             inner: RwLock::new(inner),
+            writer: Mutex::new(()),
             telemetry: SearchTelemetry::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
@@ -650,14 +677,14 @@ impl VerifiedStore {
 
     /// Checkpoint current state atomically into a new generation directory and reset the WAL.
     pub fn checkpoint(&self) -> Result<()> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
+        let mut guard = self.write_lock();
         guard.ensure_writable()?;
         guard.checkpoint_inner()
     }
 
     /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
     pub fn flush(&self) -> Result<()> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
+        let mut guard = self.write_lock();
         if guard.closed {
             return Ok(());
         }
@@ -696,7 +723,7 @@ impl VerifiedStore {
         }
         drop(guard);
         {
-            let mut inner = self.inner.write().expect("store lock poisoned");
+            let mut inner = self.write_lock();
             for expr in filters {
                 inner.build_missing_indexes(expr)?;
             }
@@ -730,17 +757,57 @@ impl VerifiedStore {
     /// The durability barrier: run `f` under the write lock, then (`GroupCommit`, or `Batched`
     /// with a sync due) wait outside the lock until the frames it appended are durable. A sync
     /// failure poisons the store.
+    ///
+    /// A compaction the call made due (`auto_compact_tombstone_ratio`) runs before the wait,
+    /// holding only the writer mutex while it builds (see [`Self::compact`]).
     fn mutate<T>(&self, f: impl FnOnce(&mut StoreInner) -> Result<T>) -> Result<T> {
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut guard = self.inner.write().expect("store lock poisoned");
-        let res = f(&mut guard);
-        let Some(seq) = guard.pending_sync.take() else {
-            return res;
-        };
+        let mut res = f(&mut guard);
+        let compact_due = std::mem::take(&mut guard.compact_due);
+        let pending = guard.pending_sync.take();
         let sync = Arc::clone(&guard.wal_sync);
         drop(guard);
+        if compact_due && res.is_ok() {
+            res = self.compact_holding_writer(&writer).and(res);
+        }
+        // Group-commit writers must append while a leader syncs: never wait holding `writer`.
+        drop(writer);
+        let Some(seq) = pending else {
+            return res;
+        };
         let synced = sync.wait_durable(seq);
         let out = res?;
         synced.map(|()| out)
+    }
+
+    /// Exclusive access for a state change: the writer mutex, then the write lock.
+    fn write_lock(&self) -> WriteGuard<'_> {
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        WriteGuard {
+            inner: self.inner.write().expect("store lock poisoned"),
+            _writer: writer,
+        }
+    }
+
+    /// Compact with `writer` held and `inner` not: build the new generation under the read
+    /// lock (searches continue; `writer` keeps every write out), then swap it in under the
+    /// write lock. A failure in either step poisons the store.
+    fn compact_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
+        let built = {
+            let guard = self.inner.read().expect("store lock poisoned");
+            guard.ensure_writable()?;
+            guard
+                .compact_build(&self.threads)
+                .map_err(|e| guard.wal_sync.poison(e))?
+        };
+        let Some(built) = built else {
+            return Ok(());
+        };
+        let mut guard = self.inner.write().expect("store lock poisoned");
+        guard
+            .compact_install(built)
+            .map_err(|e| guard.wal_sync.poison(e))
     }
 
     /// Flush WAL, deterministically release the exclusive directory lock, and mark the store
@@ -749,7 +816,7 @@ impl VerifiedStore {
     /// [`UltrafineError::StoreClosed`]; reads, `snapshot()` and `save()` to another directory
     /// keep working.
     pub fn close(&self) -> Result<()> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
+        let mut guard = self.write_lock();
         if guard.closed {
             return Ok(());
         }
@@ -813,7 +880,7 @@ impl VerifiedStore {
     ///
     /// Fails with [`UltrafineError::StoreClosed`] after `close()`.
     pub fn set_metadata(&self, map: BTreeMap<String, String>) -> Result<()> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
+        let mut guard = self.write_lock();
         guard.ensure_writable()?;
         validate_metadata(&map)?;
         let old = std::mem::replace(&mut guard.metadata, map);
@@ -828,7 +895,7 @@ impl VerifiedStore {
     /// active `persist_dir`).
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir_path = dir.as_ref();
-        let mut guard = self.inner.write().expect("store lock poisoned");
+        let mut guard = self.write_lock();
         guard.wal_sync.check()?;
         if is_same_dir(guard.persist_dir.as_deref(), dir_path) {
             guard.checkpoint_inner()
@@ -880,7 +947,7 @@ impl VerifiedStore {
     /// non-empty `dest`, or `dest` inside / equal to the store directory; I/O errors.
     pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
         let dest = dest.as_ref();
-        let mut guard = self.inner.write().expect("store lock poisoned");
+        let mut guard = self.write_lock();
         guard.wal_sync.check()?;
         if guard.closed {
             return Err(UltrafineError::StoreClosed {
@@ -1086,7 +1153,7 @@ impl VerifiedStore {
                 )?;
             }
             guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact(&self.threads)?;
+            guard.maybe_auto_compact();
             Ok(ids)
         })
     }
@@ -1159,7 +1226,7 @@ impl VerifiedStore {
                 )?;
             }
             guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact(&self.threads)?;
+            guard.maybe_auto_compact();
             Ok(ids)
         })
     }
@@ -1239,7 +1306,7 @@ impl VerifiedStore {
                     sparse.as_ref(),
                 )?;
                 guard.record_wal_ops(&wal_ops)?;
-                guard.maybe_auto_compact(&self.threads)?;
+                guard.maybe_auto_compact();
             } else if let Some(new_payload) = payload {
                 if need_wal {
                     wal_ops.push(WalOp::UpdatePayload {
@@ -1305,7 +1372,7 @@ impl VerifiedStore {
                 "indexed field name must be non-empty".to_string(),
             ));
         }
-        let mut guard = self.inner.write().expect("store lock poisoned");
+        let mut guard = self.write_lock();
         guard.ensure_writable()?;
         guard.build_payload_index(field, kind)?;
         if guard.auto_persist && guard.persist_dir.is_some() {
@@ -1316,7 +1383,7 @@ impl VerifiedStore {
 
     /// Drop an opt-in metadata index by field name, returning `true` if it existed.
     pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
+        let mut guard = self.write_lock();
         guard.ensure_writable()?;
         let removed = guard.meta_index.drop_field(field);
         if removed && guard.auto_persist && guard.persist_dir.is_some() {
@@ -1353,7 +1420,7 @@ impl VerifiedStore {
             }
             if deleted > 0 {
                 guard.record_wal_ops(&wal_ops)?;
-                guard.maybe_auto_compact(&self.threads)?;
+                guard.maybe_auto_compact();
             }
             Ok(deleted)
         })
@@ -1388,7 +1455,7 @@ impl VerifiedStore {
                 guard.tombstone_slot(slot)?;
             }
             guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact(&self.threads)?;
+            guard.maybe_auto_compact();
             Ok(count)
         })
     }
@@ -1418,7 +1485,7 @@ impl VerifiedStore {
             }
             if count > 0 {
                 guard.record_wal_ops(&wal_ops)?;
-                guard.maybe_auto_compact(&self.threads)?;
+                guard.maybe_auto_compact();
             }
             Ok(count)
         })
@@ -1718,7 +1785,7 @@ impl VerifiedStore {
     /// Replace the clock used for TTL reads and [`Self::purge_expired`] (default:
     /// [`crate::ttl::SystemClock`]). Inject a [`crate::ttl::ManualClock`] in tests.
     pub fn set_clock(&self, clock: Arc<dyn Clock>) {
-        self.inner.write().expect("store lock poisoned").clock = clock;
+        self.write_lock().clock = clock;
     }
 
     /// The store clock's current time (Unix ms).
@@ -1756,7 +1823,7 @@ impl VerifiedStore {
                 guard.tombstone_slot(slot)?;
             }
             guard.record_wal_ops(&wal_ops)?;
-            guard.maybe_auto_compact(&self.threads)?;
+            guard.maybe_auto_compact();
             Ok(expired.len() as usize)
         })
     }
@@ -1772,10 +1839,13 @@ impl VerifiedStore {
     }
 
     /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
+    ///
+    /// Searches keep running while the new generation is built; they wait only while it is
+    /// swapped in (manifest rename, WAL rotation, dropping the old index). Writes wait for the
+    /// whole compaction.
     pub fn compact(&self) -> Result<()> {
-        let mut guard = self.inner.write().expect("store lock poisoned");
-        guard.ensure_writable()?;
-        guard.compact_inner(&self.threads)
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        self.compact_holding_writer(&writer)
     }
 
     /// Single-query certified exact Top-k search (`f32`).
