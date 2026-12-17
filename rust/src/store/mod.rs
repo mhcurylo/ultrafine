@@ -727,8 +727,9 @@ impl VerifiedStore {
         Ok(out)
     }
 
-    /// The durability barrier: run `f` under the write lock, then (`GroupCommit`) wait outside
-    /// the lock until the frames it appended are durable. A sync failure poisons the store.
+    /// The durability barrier: run `f` under the write lock, then (`GroupCommit`, or `Batched`
+    /// with a sync due) wait outside the lock until the frames it appended are durable. A sync
+    /// failure poisons the store.
     fn mutate<T>(&self, f: impl FnOnce(&mut StoreInner) -> Result<T>) -> Result<T> {
         let mut guard = self.inner.write().expect("store lock poisoned");
         let res = f(&mut guard);

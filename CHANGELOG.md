@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- `fsync_policy="batched"`: the periodic WAL sync runs after the store lock is released, so searches and other writes no longer wait for it. The write that makes the sync due still returns only once it is durable, and a failed sync still poisons the store.
+
 ## [0.2.6] - 2026-12-16
 
 Performance and throughput release across the core engine, Python bindings, and `rig-ultrafine`. All search results, tie-breaking, and verification certificates remain bit-identical to `0.2.5`, with backward-compatible on-disk formats and no breaking API changes.

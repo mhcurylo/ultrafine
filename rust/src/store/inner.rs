@@ -49,7 +49,8 @@ pub(super) struct StoreInner {
     pub(super) sparse_scale: Option<u32>,
     /// WAL durability shared outside the lock: group-commit leader sync and poisoning.
     pub(super) wal_sync: Arc<WalSync>,
-    /// `GroupCommit`: the last seq this call appended, to be made durable after unlocking.
+    /// `GroupCommit`, or `Batched` with a sync due: the last seq this call appended, to be made
+    /// durable after unlocking.
     pub(super) pending_sync: Option<u64>,
 }
 
@@ -409,10 +410,15 @@ impl StoreInner {
     }
 
     /// Start appending to `wal` (everything up to `last_seq` is durable: a fresh generation
-    /// or a synced replay). `GroupCommit` keeps a second handle for syncing outside the lock.
-    pub(super) fn install_wal(&mut self, wal: WalWriter) -> Result<()> {
+    /// or a synced replay). `GroupCommit` and `Batched` keep a second handle for syncing
+    /// outside the lock.
+    pub(super) fn install_wal(&mut self, mut wal: WalWriter) -> Result<()> {
         let file = match self.config.fsync_policy {
             FsyncPolicy::GroupCommit => Some(wal.try_clone_file()?),
+            FsyncPolicy::Batched { .. } => {
+                wal.defer_batched_sync();
+                Some(wal.try_clone_file()?)
+            }
             _ => None,
         };
         self.wal_sync.reset(file, self.last_seq);
@@ -445,16 +451,30 @@ impl StoreInner {
         if self.wal.is_none() {
             return self.checkpoint_inner();
         }
-        let (appended, should_ckpt) = {
+        let (appended, should_ckpt, sync_due) = {
             let wal = self.wal.as_mut().expect("wal checked above");
-            (wal.append_batch(ops), wal.should_checkpoint(&self.config))
+            let appended = wal.append_batch(ops);
+            (
+                appended,
+                wal.should_checkpoint(&self.config),
+                wal.take_sync_due(),
+            )
         };
         // Memory is already mutated: a failed write or sync leaves it ahead of the disk.
         let last_seq = appended.map_err(|e| self.wal_sync.poison(e))?;
         self.last_seq = last_seq;
-        if self.config.fsync_policy == FsyncPolicy::GroupCommit {
-            self.wal_sync.note_appended(last_seq);
-            self.pending_sync = Some(last_seq);
+        match self.config.fsync_policy {
+            FsyncPolicy::GroupCommit => {
+                self.wal_sync.note_appended(last_seq);
+                self.pending_sync = Some(last_seq);
+            }
+            FsyncPolicy::Batched { .. } => {
+                self.wal_sync.note_appended(last_seq);
+                if sync_due {
+                    self.pending_sync = Some(last_seq);
+                }
+            }
+            FsyncPolicy::EveryOp | FsyncPolicy::None => {}
         }
         if should_ckpt {
             self.checkpoint_inner()?;

@@ -44,8 +44,22 @@ pub fn inject_sync_failure(ok_before: Option<u64>) -> Option<u64> {
 #[cfg(feature = "test-nosync")]
 static INJECT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
+/// Test builds only: every barrier sleeps `ms` milliseconds first (0 disarms). Returns the
+/// previous setting. Makes a sync long enough to observe who waits for it.
+#[cfg(feature = "test-nosync")]
+pub fn inject_sync_delay_ms(ms: u64) -> u64 {
+    DELAY_MS.swap(ms, Ordering::Relaxed)
+}
+
+#[cfg(feature = "test-nosync")]
+static DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(feature = "test-nosync")]
 fn injected() -> io::Result<()> {
+    let delay = DELAY_MS.load(Ordering::Relaxed);
+    if delay > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+    }
     let mut g = INJECT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

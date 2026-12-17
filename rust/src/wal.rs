@@ -47,6 +47,8 @@ pub enum FsyncPolicy {
     /// Sync once `max_ops` frames are pending, or (checked at the next write) once the oldest
     /// pending frame is `max_ms` old, and on `flush()` / `close()` / drop / checkpoint. Survives
     /// a process crash (frames are in the OS page cache); a power loss may drop the pending tail.
+    /// In a store, the write that makes a sync due runs it after releasing the store lock and
+    /// returns once it is done; readers and other writers do not wait for it.
     Batched { max_ops: usize, max_ms: Option<u64> },
     /// Write to the OS page cache only; syncs on checkpoint / `flush()` / `close()` / drop.
     /// Survives a process crash, not a power loss.
@@ -552,6 +554,11 @@ pub struct WalWriter {
     ops_since_sync: usize,
     /// When the oldest not-yet-synced frame was appended (`Batched { max_ms }` only).
     oldest_unsynced: Option<Instant>,
+    /// `Batched` under a store: a due sync is left to the caller (outside the store lock)
+    /// instead of run inside `append_batch`.
+    defer_sync: bool,
+    /// `Batched` with `defer_sync`: a sync came due and has not been taken.
+    sync_due: bool,
 }
 
 impl WalWriter {
@@ -578,6 +585,8 @@ impl WalWriter {
             ops_written: 0,
             ops_since_sync: 0,
             oldest_unsynced: None,
+            defer_sync: false,
+            sync_due: false,
         })
     }
 
@@ -598,10 +607,24 @@ impl WalWriter {
             ops_written,
             ops_since_sync: 0,
             oldest_unsynced: None,
+            defer_sync: false,
+            sync_due: false,
         })
     }
 
-    /// A second handle on the WAL file, for syncing outside the store lock (`GroupCommit`).
+    /// `Batched`: leave a due sync to the caller, who reads it with [`Self::take_sync_due`] and
+    /// syncs a second handle ([`Self::try_clone_file`]) after releasing the store lock.
+    pub(crate) fn defer_batched_sync(&mut self) {
+        self.defer_sync = true;
+    }
+
+    /// Whether a deferred `Batched` sync came due since the last call (and clear it).
+    pub(crate) fn take_sync_due(&mut self) -> bool {
+        std::mem::take(&mut self.sync_due)
+    }
+
+    /// A second handle on the WAL file, for syncing outside the store lock (`GroupCommit`,
+    /// deferred `Batched`).
     pub(crate) fn try_clone_file(&self) -> Result<File> {
         Ok(self.file.try_clone()?)
     }
@@ -649,7 +672,15 @@ impl WalWriter {
                 let oldest = *self.oldest_unsynced.get_or_insert_with(Instant::now);
                 let aged = max_ms.is_some_and(|ms| oldest.elapsed() >= Duration::from_millis(ms));
                 if aged || self.ops_since_sync >= max_ops.max(1) {
-                    self.flush()?;
+                    if self.defer_sync {
+                        // The sync starts after this call releases the store lock and covers
+                        // every frame appended up to then.
+                        self.sync_due = true;
+                        self.ops_since_sync = 0;
+                        self.oldest_unsynced = None;
+                    } else {
+                        self.flush()?;
+                    }
                 }
             }
             FsyncPolicy::GroupCommit | FsyncPolicy::None => {}
@@ -776,7 +807,8 @@ impl WalSync {
                 st = self.synced.wait(st).unwrap_or_else(PoisonError::into_inner);
                 continue;
             }
-            // Leader. `durable < seq <= appended` and a `GroupCommit` append always has a file.
+            // Leader. `durable < seq <= appended`, and a `GroupCommit` or `Batched` append always
+            // has a file.
             st.syncing = true;
             // Writers covered by the last sync are on their way back with their next frames
             // (a few µs each): wait (bounded) until that cohort is inside again, so one sync

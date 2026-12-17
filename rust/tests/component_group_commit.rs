@@ -14,7 +14,7 @@ use tempfile::TempDir;
 use ultrafine_vec::wal::{read_manifest, wal_file_name};
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
-    inject_sync_failure,
+    inject_sync_delay_ms, inject_sync_failure,
 };
 
 const DIM: usize = 8;
@@ -364,6 +364,51 @@ fn batched_max_ms_and_drop_sync() {
         Err(UltrafineError::Io(_))
     ));
     assert!(poisoned(s.flush()));
+}
+
+/// A due `Batched` sync runs after the writer releases the store lock: a search issued while it
+/// is in flight sees the write and returns without waiting for it; the writer returns after it.
+#[test]
+fn batched_sync_runs_outside_the_store_lock() {
+    let _serial = serial();
+    let tmp = TempDir::new().unwrap();
+    let every = FsyncPolicy::Batched {
+        max_ops: 1,
+        max_ms: None,
+    };
+    let s = Arc::new(open(
+        tmp.path(),
+        StoreConfig::default().with_fsync_policy(every),
+    ));
+    s.upsert(vec![rec("x", 0)]).unwrap();
+    const SYNC_MS: u64 = 400;
+    inject_sync_delay_ms(SYNC_MS);
+    let writer = {
+        let s = Arc::clone(&s);
+        std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            s.upsert(vec![rec("y", 1)]).unwrap();
+            t0.elapsed()
+        })
+    };
+    // Wait until the write is visible, i.e. appended and the store lock released.
+    while s.get("y").is_none() {
+        std::thread::yield_now();
+    }
+    let t0 = std::time::Instant::now();
+    let res = s.search(&[1.0; DIM], &SearchOptions::default()).unwrap();
+    let search_took = t0.elapsed();
+    let write_took = writer.join().unwrap();
+    inject_sync_delay_ms(0);
+    assert_eq!(res.hits.len(), 2);
+    assert!(
+        search_took < std::time::Duration::from_millis(SYNC_MS / 2),
+        "search waited for the sync: {search_took:?}"
+    );
+    assert!(
+        write_took >= std::time::Duration::from_millis(SYNC_MS),
+        "the write returned before its sync: {write_took:?}"
+    );
 }
 
 /// Open syncs a replayed WAL tail before serving it (a crashed `None` run may have left the
