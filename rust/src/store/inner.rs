@@ -258,11 +258,18 @@ impl StoreInner {
     }
 
     pub(super) fn precheck_overwrite_payloads(&self, ids: &[String]) -> Result<()> {
+        self.precheck_slot_payloads(ids.iter().filter_map(|id| self.slot_of(id)))
+    }
+
+    /// Read the disk payloads that tombstoning `slots` reads for payload-index maintenance, so a
+    /// damaged frame fails the plan, before anything is logged or applied.
+    pub(super) fn precheck_slot_payloads(
+        &self,
+        slots: impl IntoIterator<Item = usize>,
+    ) -> Result<()> {
         if self.meta_index.has_fields() && self.payloads.is_disk_backed() {
-            for id in ids {
-                if let Some(old_slot) = self.slot_of(id) {
-                    let _ = self.payloads.read_value(old_slot)?;
-                }
+            for slot in slots {
+                let _ = self.payloads.read_value(slot)?;
             }
         }
         Ok(())

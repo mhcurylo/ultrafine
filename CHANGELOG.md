@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `fsync_policy="every_op"`: a write is synced before it is applied, while searches keep running; searches no longer wait for the sync. A write is still durable before any reader sees it, and a failed sync still poisons the store, now with the write not applied.
 
 ### Fixed
+- A write that fails on its input or on damaged stored data (a disk payload that fails its CRC, a full store) fails before anything is logged or applied, under every `fsync_policy`; previously a delete or overwrite could fail half-applied in memory, unlogged, with the store still open for writes. A failure while applying (an I/O fault after those checks) poisons the store.
 - `fsync_policy="batched"`: the periodic WAL sync runs after the store lock is released, so searches and other writes no longer wait for it. The write that makes the sync due still returns only once it is durable, and a failed sync still poisons the store.
 
 ## [0.2.6] - 2026-12-16

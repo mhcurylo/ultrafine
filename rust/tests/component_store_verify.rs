@@ -8,7 +8,8 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::wal::WAL_HEADER_LEN;
 use ultrafine_vec::{
-    CheckStatus, Metric, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore, VerifyReport,
+    CheckStatus, FieldIndexType, Metric, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
+    VerifyReport,
 };
 
 const DIM: usize = 8;
@@ -285,6 +286,44 @@ fn strict_reads_surface_payload_corruption() {
     // WAL-tail records live in RAM and stay readable strictly.
     let tail = store.try_get_many(&["w0".to_string()]).unwrap();
     assert_eq!(tail[0].payload["k"], 100);
+}
+
+/// A write that would read a damaged disk payload (payload-index maintenance on delete)
+/// fails before anything is logged or applied: the store stays usable and the record stays.
+#[test]
+fn write_over_a_damaged_payload_fails_before_logging() {
+    let tmp = build_store();
+    let store = open(tmp.path());
+    store
+        .create_payload_index("k", FieldIndexType::Integer)
+        .unwrap();
+    // Damage a disk frame under the open store (payloads are read with `pread`, not mapped).
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join("manifest.json")).unwrap()).unwrap();
+    let gen_name = format!("gen_{:06}", manifest["gen_id"].as_u64().unwrap());
+    let payloads = tmp.path().join(gen_name).join("payloads.bin");
+    let len = fs::read(&payloads).unwrap().len();
+    flip_byte(&payloads, len - 6);
+    let ids: Vec<String> = store.list(None, None).into_iter().map(|r| r.id).collect();
+    let damaged = ids
+        .iter()
+        .find(|id| store.try_get(id).is_err())
+        .unwrap()
+        .clone();
+    let n = store.len();
+    assert!(matches!(
+        store.delete(std::slice::from_ref(&damaged)),
+        Err(UltrafineError::CorruptIndex(_))
+    ));
+    assert!(store.update(&damaged, Some(&vec_for(7)), None).is_err());
+    assert_eq!(store.len(), n);
+    store.upsert(vec![rec("after", 9)]).unwrap();
+    store.close().unwrap();
+    drop(store);
+    flip_byte(&payloads, len - 6);
+    let re = open(tmp.path());
+    assert_eq!(re.len(), n + 1);
+    assert!(re.try_get(&damaged).unwrap().is_some());
 }
 
 #[test]

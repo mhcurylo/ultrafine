@@ -234,10 +234,11 @@ enum Update {
 }
 
 /// Tombstone `slots` (live, distinct), logged as one `Delete` per slot; nothing if empty.
-fn plan_tombstones(guard: &StoreInner, slots: Vec<usize>) -> Planned<Vec<usize>, usize> {
+fn plan_tombstones(guard: &StoreInner, slots: Vec<usize>) -> Result<Planned<Vec<usize>, usize>> {
     if slots.is_empty() {
-        return Planned::Done(0);
+        return Ok(Planned::Done(0));
     }
+    guard.precheck_slot_payloads(slots.iter().copied())?;
     let ops = if guard.logs_to_wal() {
         slots
             .iter()
@@ -250,7 +251,7 @@ fn plan_tombstones(guard: &StoreInner, slots: Vec<usize>) -> Planned<Vec<usize>,
     } else {
         Vec::new()
     };
-    Planned::Apply { ops, change: slots }
+    Ok(Planned::Apply { ops, change: slots })
 }
 
 fn lock_wal(w: &Mutex<WalWriter>) -> MutexGuard<'_, WalWriter> {
@@ -807,6 +808,11 @@ impl VerifiedStore {
     /// `apply` changes the state under the write lock. The writer mutex, held throughout, keeps
     /// the planned state current.
     ///
+    /// Every error a write can return for its input or the stored data comes from `plan`, before
+    /// anything is logged or applied. `apply` fails only on an I/O fault (re-reading a payload
+    /// `plan` read, creating the first index file); that poisons the store, and whether the
+    /// call survives a reopen is then unknown, as for a failed sync.
+    ///
     /// * `EveryOp` with a WAL: the frames are appended and synced between the two, under the
     ///   read lock and then no lock, so readers keep running; `apply` makes the write visible
     ///   only once it is durable. A failed append or sync poisons the store with nothing applied.
@@ -852,16 +858,16 @@ impl VerifiedStore {
         let mut res = match durable {
             Some((seq, checkpoint_due)) => {
                 guard.last_seq = seq;
-                // On disk, not in memory: reopening replays it.
                 match apply(&mut guard, change) {
                     Ok(out) if checkpoint_due => guard.checkpoint_inner().map(|()| out),
                     Ok(out) => Ok(out),
                     Err(e) => Err(guard.wal_sync.poison(e)),
                 }
             }
-            None => {
-                apply(&mut guard, change).and_then(|out| guard.record_wal_ops(&ops).map(|()| out))
-            }
+            None => match apply(&mut guard, change) {
+                Ok(out) => guard.record_wal_ops(&ops).map(|()| out),
+                Err(e) => Err(guard.wal_sync.poison(e)),
+            },
         };
         let compact_due = std::mem::take(&mut guard.compact_due);
         let pending = guard.pending_sync.take();
@@ -1393,6 +1399,9 @@ impl VerifiedStore {
                     }
                     let padded_dim = guard.index.as_ref().unwrap().padded_dim();
                     let (padded_i16, norm) = prepare(vec, padded_dim)?;
+                    // The new vector takes a fresh slot and tombstones `slot`.
+                    guard.check_slot_capacity(1)?;
+                    guard.precheck_slot_payloads([slot])?;
                     let doc_id = guard.slot_to_doc_id[slot].clone();
                     let new_payload = match payload {
                         Some(p) => p,
@@ -1558,7 +1567,7 @@ impl VerifiedStore {
                     .filter_map(|id| guard.slot_of(id))
                     .filter(|&slot| seen.insert(slot))
                     .collect();
-                Ok(plan_tombstones(guard, slots))
+                plan_tombstones(guard, slots)
             },
             |guard, slots| guard.tombstone_slots(&slots),
         )
@@ -1574,7 +1583,7 @@ impl VerifiedStore {
                     .iter()
                     .map(|&s| s as usize)
                     .collect();
-                Ok(plan_tombstones(guard, slots))
+                plan_tombstones(guard, slots)
             },
             |guard, slots| guard.tombstone_slots(&slots),
         )
@@ -1601,7 +1610,7 @@ impl VerifiedStore {
                 guard.ensure_writable()?;
                 let matching = guard.eval_filter_bitmap(filter, None)?;
                 let slots = matching.iter().map(|s| s as usize).collect();
-                Ok(plan_tombstones(guard, slots))
+                plan_tombstones(guard, slots)
             },
             |guard, slots| guard.tombstone_slots(&slots),
         )
@@ -1928,7 +1937,7 @@ impl VerifiedStore {
                     return Ok(Planned::Done(0));
                 };
                 let slots = expired.iter().map(|s| s as usize).collect();
-                Ok(plan_tombstones(guard, slots))
+                plan_tombstones(guard, slots)
             },
             |guard, slots| guard.tombstone_slots(&slots),
         )
