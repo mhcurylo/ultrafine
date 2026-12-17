@@ -1,0 +1,65 @@
+import Ultrafine.Spec.Basic
+import Ultrafine.Spec.Interval
+import Ultrafine.Spec.Dot
+import Ultrafine.Spec.TopK
+import Ultrafine.Spec.Metric
+import Ultrafine.Spec.Rrf
+import Ultrafine.Spec.Wal
+import Ultrafine.Spec.Ttl
+import Ultrafine.Spec.Calls
+
+/-!
+# Specification of the verified kernel
+
+The `Spec/*.lean` files state what the proofs in `Guard/` and `Wal/` guarantee. Each file
+restates the types and definitions its theorems mention, as pins the kernel checks against the
+source, and then the headline theorems with their exact hypotheses. Each theorem is proved by
+applying the original, so `lake build` fails if a definition or statement here differs from
+the code. `AxiomCheck.lean` audits every theorem named here.
+
+What the pins do not cover: lemmas in `Ultrafine/Arith` and intermediate lemmas in `Guard/`
+and `Wal/` (proof plumbing), and the `Blur` library (a toy model, not used by the engine).
+
+Reading order:
+
+| File               | Models                                                  |
+|--------------------|---------------------------------------------------------|
+| `Spec/Basic`       | `AtIdx`, `Mem`, `SameLen` list predicates                |
+| `Spec/Interval`    | `TrackedVal` score intervals, containment, strict order |
+| `Spec/Dot`         | exact and quantized dot products, error bounds          |
+| `Spec/TopK`        | top-1 / top-k certificates and tie classes              |
+| `Spec/Metric`      | Dot / L2 / hybrid keys, floor shift, lazy prune         |
+| `Spec/Rrf`         | exact RRF fraction order                                |
+| `Spec/Wal`         | logical WAL replay, checkpoint, compaction              |
+| `Spec/Ttl`         | read-time expiry and purge                              |
+| `Spec/Calls`       | crash-atomic multi-op calls                             |
+
+## Trust boundary
+
+A theorem about a Lean function says something about Rust only where Rust computes the same
+function.
+
+Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
+
+* `--mode topk`: `certifyTopK` against `certify_topk_scores` on Rust-produced cosine
+  intervals and fixed edge cases (`rust/tests/differential_lean.rs`).
+* `--mode wal-replay`: `applyOp` / `compact` / prefix replay against a persisted and reopened
+  Rust store, including `open_readonly_at` (`rust/tests/differential_lean.rs`).
+* `--mode scores` and `--mode dot-blockwise`: `certifyTop1` and `trackedDotScaled` /
+  `sumTracked`, driven by `bench/run_benchmark.py` only. They do not run in `cargo xtask verify`.
+
+Proved, but the Rust code is not compared against Lean:
+
+* `Spec/Metric`: the Dot / L2 / hybrid key maps, floor shift and lazy prune
+  (`rust/src/engine/metric.rs`).
+* `Spec/Dot`: the Cauchy–Schwarz error bounds and the shifted vertical-tile kernel
+  (`rust/src/simd/`).
+* `Spec/Rrf`: the fraction order (`rust/src/rrf.rs`; the accumulation has a Rust-side rational
+  oracle).
+* `Spec/Ttl`: purge (`rust/src/ttl.rs`).
+* `Spec/Calls`: whole-call recovery (`rust/src/wal.rs`, `CALL_END`).
+
+Outside Lean: SIMD lane layout and the agreement of each ISA path with scalar code
+(`rust/tests/simd_parity.rs`), float → integer quantization, mmap, binary WAL framing and
+CRCs, `fsync` and rename ordering, threads.
+-/

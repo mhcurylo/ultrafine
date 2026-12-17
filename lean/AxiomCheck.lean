@@ -2,6 +2,7 @@ import Ultrafine.Arith
 import Blur
 import Ultrafine.Guard
 import Ultrafine.Wal
+import Ultrafine.Spec
 
 open Ultrafine Blur
 
@@ -166,6 +167,58 @@ open Ultrafine Blur
 #print axioms exactDot_comm
 #print axioms trackedDotBothL2_sound
 #print axioms asymBlockDotShifted_eq
+
+-- `Ultrafine/Spec/*.lean`: headline theorems of the checked specification
+-- Spec/Interval
+#print axioms Spec.interval_order_sound
+-- Spec/Dot
+#print axioms Spec.dot_scaled_enclosure
+#print axioms Spec.dot_blocks_sum
+#print axioms Spec.dot_l2_enclosure
+#print axioms Spec.dot_l2_enclosure_both
+#print axioms Spec.block_dot_exact
+#print axioms Spec.shifted_block_dot_exact
+-- Spec/TopK
+#print axioms Spec.top1_sound
+#print axioms Spec.top1_fallback_sound
+#print axioms Spec.uniform_err_sound
+#print axioms Spec.topk_winners_sound
+#print axioms Spec.topk_pruned_sound
+#print axioms Spec.topk_tie_class_complete
+#print axioms Spec.topk_tie_class_survives
+-- Spec/Metric
+#print axioms Spec.dot_shifted_encloses
+#print axioms Spec.l2_shifted_encloses
+#print axioms Spec.hybrid_shifted_encloses
+#print axioms Spec.metric_topk_pruned_sound
+#print axioms Spec.metric_topk_winners_sound
+#print axioms Spec.metric_topk_tie_class_complete
+#print axioms Spec.metric_topk_tie_class_survives
+#print axioms Spec.lazy_prune_is_floor_test
+#print axioms Spec.dot_lazy_prune
+#print axioms Spec.l2_lazy_prune
+#print axioms Spec.hybrid_lazy_prune
+#print axioms Spec.shifted_fits_i64
+-- Spec/Rrf
+#print axioms Spec.rrf_before_irrefl
+#print axioms Spec.rrf_before_trans
+#print axioms Spec.rrf_before_total
+#print axioms Spec.rrf_gt_scale_invariant
+-- Spec/Wal
+#print axioms Spec.wal_replay_append
+#print axioms Spec.wal_crash_prefix
+#print axioms Spec.wal_checkpoint
+#print axioms Spec.wal_compact_preserves_lookup
+#print axioms Spec.wal_compact_no_tombstones
+#print axioms Spec.wal_compact_replay
+-- Spec/Ttl
+#print axioms Spec.ttl_expires_antitone
+#print axioms Spec.wal_purge_sound
+#print axioms Spec.wal_purge_complete
+-- Spec/Calls
+#print axioms Spec.calls_recover_all
+#print axioms Spec.calls_torn_dropped
+#print axioms Spec.calls_torn_replay
 
 /-! ## Concrete Boundary Smoke Tests -/
 

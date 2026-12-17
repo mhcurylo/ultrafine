@@ -1,0 +1,156 @@
+import Ultrafine.Spec.Interval
+import Ultrafine.Guard.Vertical
+
+/-!
+# Spec: exact and quantized dot products
+
+The engine never computes the exact score `⟨q, d⟩` of the stored vector `d`. It computes
+`⟨q, d̂⟩` against a quantized `d̂` (and possibly a quantized `q̂`) and attaches an error bound.
+This file states which bounds enclose the exact integer dot product, and that the shifted
+integer kernel computes the same integer as the reconstruction it stands for.
+
+Vectors are `List Int`. Out of scope: SIMD lane layout and the float → integer quantization
+step (`rust/src/simd/`, float ingest).
+-/
+
+namespace Ultrafine.Spec
+
+/-! ## Integer vector operations
+
+Every binary operation truncates to the shorter list. The theorems below take `SameLen`
+hypotheses, so truncation never applies to them.
+-/
+
+example (ds : List Int) : exactDot [] ds = 0 := rfl
+example (q : Int) (qs : List Int) : exactDot (q :: qs) [] = 0 := rfl
+example (q d : Int) (qs ds : List Int) : exactDot (q :: qs) (d :: ds) = q * d + exactDot qs ds :=
+  rfl
+
+example : sumInt [] = 0 := rfl
+example (t : Int) (ts : List Int) : sumInt (t :: ts) = t + sumInt ts := rfl
+
+example (ys : List Int) : vecSub [] ys = [] := rfl
+example (x : Int) (xs : List Int) : vecSub (x :: xs) [] = [] := rfl
+example (x y : Int) (xs ys : List Int) : vecSub (x :: xs) (y :: ys) = (x - y) :: vecSub xs ys :=
+  rfl
+
+/-- Squared Euclidean norm, as a `Nat`. -/
+example : normSqNat [] = 0 := rfl
+example (x : Int) (xs : List Int) : normSqNat (x :: xs) = x.natAbs * x.natAbs + normSqNat xs :=
+  rfl
+
+example : l1Norm [] = 0 := rfl
+example (q : Int) (qs : List Int) : l1Norm (q :: qs) = q.natAbs + l1Norm qs := rfl
+
+example (s : Int) : scaleVec s [] = [] := rfl
+example (s x : Int) (xs : List Int) : scaleVec s (x :: xs) = (s * x) :: scaleVec s xs := rfl
+
+example (b : Int) : shiftVec b [] = [] := rfl
+example (b x : Int) (xs : List Int) : shiftVec b (x :: xs) = (x + b) :: shiftVec b xs := rfl
+
+/-! ## Interval arithmetic used by the blockwise path -/
+
+example (v : Int) : TrackedVal.exact v = ⟨v, 0⟩ := rfl
+example (x y : TrackedVal) : x.add y = ⟨x.val + y.val, x.err + y.err⟩ := rfl
+example : sumTracked [] = TrackedVal.exact 0 := rfl
+example (x : TrackedVal) (xs : List TrackedVal) :
+    sumTracked (x :: xs) = TrackedVal.add x (sumTracked xs) := rfl
+
+/-! ## Asymmetric (zero-point / step) block quantization
+
+A stored code `c` reconstructs to `zp + step·c`. The kernel computes the block dot from integer
+sums without materializing the reconstruction.
+-/
+
+example (zp step : Int) : reconstructAsym zp step [] = [] := rfl
+example (zp step c : Int) (cs : List Int) :
+    reconstructAsym zp step (c :: cs) = (zp + step * c) :: reconstructAsym zp step cs := rfl
+
+example (q dq : List Int) (zp step : Int) :
+    asymBlockDot q dq zp step = zp * sumInt q + step * exactDot q dq := rfl
+
+/-- The vertical-tile kernel: codes are stored as signed `i8` (`cs`) and shifted by 128 to the
+    unsigned code; the query is integer-scaled by `qScale`. -/
+example (qs cs : List Int) (qScale zp step : Int) :
+    asymBlockDotShifted qs cs qScale zp step =
+      (let qSum := qScale * sumInt qs
+       zp * qSum + step * (qScale * (exactDot qs cs + 128 * sumInt qs))) := rfl
+
+/-! ## Scaled per-coordinate error
+
+`ScaledBounded scale e dq dTrue`: equal lengths, and every true coordinate is within `e` of
+`scale·dq`.
+
+```
+inductive ScaledBounded (scale : Int) (eCoord : Nat) : List Int → List Int → Prop
+  | nil  : ScaledBounded scale eCoord [] []
+  | cons : (TrackedVal.mk (scale * dq) eCoord).contains dt →
+           ScaledBounded scale eCoord dqs dts →
+           ScaledBounded scale eCoord (dq :: dqs) (dt :: dts)
+```
+-/
+
+example (s : Int) (e : Nat) : ScaledBounded s e [] [] := ScaledBounded.nil
+example (s : Int) (e : Nat) {dq dt : Int} {dqs dts : List Int}
+    (h : (TrackedVal.mk (s * dq) e).contains dt) (hs : ScaledBounded s e dqs dts) :
+    ScaledBounded s e (dq :: dqs) (dt :: dts) := ScaledBounded.cons h hs
+example {s : Int} {e : Nat} {a b : List Int} : ScaledBounded s e a b → True
+  | .nil => trivial
+  | .cons _ _ => trivial
+
+example (q dq : List Int) (scale : Int) (eCoord : Nat) :
+    trackedDotScaled q dq scale eCoord = ⟨scale * exactDot q dq, l1Norm q * eCoord⟩ := rfl
+
+/-! ## Headline theorems -/
+
+/-- Blockwise bound: if every coordinate of the true vector is within `eCoord` of
+    `scale·dq`, the exact dot lies within `‖q‖₁·eCoord` of `scale·⟨q, dq⟩`. -/
+theorem dot_scaled_enclosure (q dq dTrue : List Int) (scale : Int) (eCoord : Nat)
+    (h : ScaledBounded scale eCoord dq dTrue) :
+    (trackedDotScaled q dq scale eCoord).contains (exactDot q dTrue) :=
+  trackedDotScaled_sound q dq dTrue scale eCoord h
+
+/-- Block intervals add: if each block interval contains its block's exact dot, the summed
+    interval contains the summed dot. -/
+theorem dot_blocks_sum (xs : List TrackedVal) (ts : List Int)
+    (h : PointwiseContains xs ts) :
+    (sumTracked xs).contains (sumInt ts) :=
+  sumTracked_sound xs ts h
+
+/-- Cauchy–Schwarz bound, exact query: with `‖q‖² ≤ qBound²` and
+    `‖d − d̂‖² ≤ rBound²`, the exact `⟨q, d⟩` lies within `qBound·rBound` of `⟨q, d̂⟩`.
+    The bounds are `Nat` squares, so `qBound`/`rBound` must be rounded up from the true norms. -/
+theorem dot_l2_enclosure (q dTrue dHat : List Int) (qBound rBound : Nat)
+    (hqd : SameLen q dTrue) (hdd : SameLen dTrue dHat)
+    (hqb : normSqNat q ≤ qBound * qBound)
+    (hrb : normSqNat (vecSub dTrue dHat) ≤ rBound * rBound) :
+    (TrackedVal.mk (exactDot q dHat) (qBound * rBound)).contains (exactDot q dTrue) :=
+  trackedDotL2_sound q dTrue dHat qBound rBound hqd hdd hqb hrb
+
+/-- Cauchy–Schwarz bound, both sides quantized: the score is `⟨q̂, d̂⟩` and the error is
+    `‖q − q̂‖·‖d̂‖ + ‖q‖·‖d − d̂‖`, each norm replaced by a `Nat` upper bound. -/
+theorem dot_l2_enclosure_both (q qHat dTrue dHat : List Int)
+    (qBound rBound qResBound dHatBound : Nat)
+    (hqd : SameLen q dTrue) (hqq : SameLen q qHat) (hdd : SameLen dTrue dHat)
+    (hqb : normSqNat q ≤ qBound * qBound)
+    (hrb : normSqNat (vecSub dTrue dHat) ≤ rBound * rBound)
+    (hqrb : normSqNat (vecSub q qHat) ≤ qResBound * qResBound)
+    (hdhb : normSqNat dHat ≤ dHatBound * dHatBound) :
+    (TrackedVal.mk (exactDot qHat dHat) (qResBound * dHatBound + qBound * rBound)).contains
+      (exactDot q dTrue) :=
+  trackedDotBothL2_sound q qHat dTrue dHat qBound rBound qResBound dHatBound
+    hqd hqq hdd hqb hrb hqrb hdhb
+
+/-- The zero-point/step kernel equals the dot product with the reconstructed vector. -/
+theorem block_dot_exact (q dq : List Int) (zp step : Int) (h : SameLen q dq) :
+    asymBlockDot q dq zp step = exactDot q (reconstructAsym zp step dq) :=
+  asymBlockDot_eq q dq zp step h
+
+/-- The shifted vertical-tile kernel equals the dot product of the scaled query with the
+    reconstruction of the unsigned codes `cs + 128`. The shift is the literal `128`. -/
+theorem shifted_block_dot_exact (qs cs : List Int) (qScale zp step : Int) (h : SameLen qs cs) :
+    asymBlockDotShifted qs cs qScale zp step =
+      exactDot (scaleVec qScale qs) (reconstructAsym zp step (shiftVec 128 cs)) :=
+  asymBlockDotShifted_eq qs cs qScale zp step h
+
+end Ultrafine.Spec
