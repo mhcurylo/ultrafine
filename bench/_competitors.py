@@ -37,6 +37,7 @@ WRITE_POLICY = "batched"  # matches the competitors' measured per-write durabili
 DURABILITY = {
     "ultrafine every_op": "full barrier per write (macOS F_FULLFSYNC): power-loss safe",
     "ultrafine batched": "page cache per write, barrier every 64 ops / flush: kill -9 safe",
+    "ultrafine group_commit": "barrier per write, shared by concurrent writers, outside the store lock: power-loss safe for acked writes",
     "ultrafine in-memory": "none (no directory)",
     "qdrant": "page cache per write, WAL flushed every 5 s: kill -9 safe",
     "chroma": "no full barrier per write (1.15 ms): kill -9 safe",
@@ -208,9 +209,11 @@ def stop_qdrant(proc, client=None) -> None:
 
 
 def wait_qdrant_green(client, col_name: str) -> None:
+    """Return once `col_name` is not optimizing. GREY (optimizations pending until the next
+    update, the state of every collection after a server restart) counts as settled."""
     from qdrant_client import models
 
-    while client.get_collection(col_name).status != models.CollectionStatus.GREEN:
+    while client.get_collection(col_name).status == models.CollectionStatus.YELLOW:
         time.sleep(0.05)
 
 
@@ -301,6 +304,104 @@ def edge_query_batch(shard, Q, k: int, params, flt=None) -> list[list[int]]:
 
     reqs = [qe.QueryRequest(query=qe.Query.Nearest(q.tolist()), limit=k, params=params, filter=flt) for q in Q]
     return [[int(p.id) for p in row] for row in shard.query_batch(qe.QueryBatchRequest(reqs))]
+
+
+# --- zvec (Alibaba, in-process) --------------------------------------------------------------------
+
+ZVEC_FIELD = "emb"
+ZVEC_INSERT_BATCH = 1024  # zvec rejects larger write batches
+_ZVEC_CORES: int | None = None
+
+
+def zvec_init(cores: int) -> None:
+    """`zvec.init` with `cores` query and optimize threads. zvec accepts one init per process, so
+    a second call must ask for the same `cores`."""
+    global _ZVEC_CORES
+    import zvec
+
+    if _ZVEC_CORES is None:
+        zvec.init(query_threads=cores, optimize_threads=cores, log_level=zvec.LogLevel.WARN)
+        _ZVEC_CORES = cores
+    elif _ZVEC_CORES != cores:
+        raise RuntimeError(f"zvec already initialised with {_ZVEC_CORES} threads, asked for {cores}")
+
+
+def zvec_index_param(kind: str, metric: str):
+    """`flat` (exact FP32), `hnsw` (FP32 graph) or `hnsw_int8` (INT8 graph + FP32 refine store),
+    with the other engines' graph settings (m=32, ef_construction=128). Cosine corpora are unit
+    norm, so cosine maps to inner product, as for FAISS."""
+    import zvec
+
+    mt = zvec.MetricType.L2 if metric == "l2" else zvec.MetricType.IP
+    if kind == "flat":
+        return zvec.FlatIndexParam(metric_type=mt)
+    if kind == "hnsw":
+        return zvec.HnswIndexParam(metric_type=mt, m=32, ef_construction=128)
+    if kind == "hnsw_int8":
+        return zvec.HnswIndexParam(metric_type=mt, m=32, ef_construction=128, quantize_type=zvec.QuantizeType.INT8)
+    raise ValueError(kind)
+
+
+def zvec_cached(key: str, kind: str, metric: str, D, cores: int, int_fields: dict | None = None,
+                mmap: bool = True):
+    """`(collection, dir, build_s)`: a zvec collection of `D` (ids `"0".."n-1"`) with an inverted index
+    on each integer field in `int_fields` (name -> per-row array), built once into `INDEX_CACHE`,
+    optimized with `cores` threads, and opened read-only."""
+    import zvec
+    from importlib.metadata import version
+
+    zvec_init(cores)
+    n, dim = D.shape
+    int_fields = int_fields or {}
+
+    def build(d: Path) -> None:
+        schema = zvec.CollectionSchema(
+            name="docs",
+            fields=[
+                zvec.FieldSchema(f, zvec.DataType.INT32, index_param=zvec.InvertIndexParam(enable_range_optimization=True))
+                for f in int_fields
+            ],
+            vectors=[zvec.VectorSchema(ZVEC_FIELD, zvec.DataType.VECTOR_FP32, dim, index_param=zvec_index_param(kind, metric))],
+        )
+        col = zvec.create_and_open(str(d / "col"), schema)
+        for s in range(0, n, ZVEC_INSERT_BATCH):
+            docs = [
+                zvec.Doc(id=str(i), vectors={ZVEC_FIELD: D[i]}, fields={f: int(v[i]) for f, v in int_fields.items()})
+                for i in range(s, min(n, s + ZVEC_INSERT_BATCH))
+            ]
+            for st in col.insert(docs):
+                if not st.ok():
+                    raise RuntimeError(f"zvec insert failed: {st}")
+        col.optimize(zvec.OptimizeOption(concurrency=cores))
+        col.flush()
+        col.close()
+
+    d, build_s = dir_cached(f"zvec{version('zvec')}_{kind}_{key}", build, build_threads=cores)
+    col = zvec.open(str(d / "col"), zvec.CollectionOption(read_only=True, enable_mmap=mmap))
+    return col, d / "col", build_s
+
+
+def zvec_hnsw_params(ef: int, refine: float | None = None):
+    """HNSW query params; `refine` is zvec's `scale_factor` for FP32 re-scoring of INT8 candidates
+    (quantized indexes only; zvec raises on a non-quantized HNSW)."""
+    import zvec
+
+    if refine is None:
+        return zvec.HnswQueryParam(ef=ef)
+    return zvec.HnswQueryParam(ef=ef, is_using_refiner=True, scale_factor=refine)
+
+
+def zvec_search(col, q, k: int, param=None, flt: str | None = None) -> list[int]:
+    """Top-`k` row ids for one query; `flt` is a zvec filter expression (e.g. `"bucket < 10"`)."""
+    import zvec
+
+    res = col.query(zvec.Query(field_name=ZVEC_FIELD, vector=q, param=param), topk=k, filter=flt, output_fields=[])
+    return [int(doc.id) for doc in res]
+
+
+def dir_bytes(path: Path) -> int:
+    """Total size of the regular files under `path`."""
+    return sum(p.stat().st_size for p in Path(path).rglob("*") if p.is_file())
 
 
 # --- pgvector (D-033) --------------------------------------------------------------------------
@@ -539,6 +640,7 @@ def qdrant_cached(client, col: str, n: int, build, build_threads: int | None = N
     if meta.exists() and client.collection_exists(col) and client.count(col, exact=True).count == n:
         info = json.loads(meta.read_text())
         _LAST_BUILD_THREADS = info.get("build_threads")
+        wait_qdrant_green(client, col)  # a restarted server may still be optimizing segments
         return info["build_s"]
     if client.collection_exists(col):
         client.delete_collection(col)

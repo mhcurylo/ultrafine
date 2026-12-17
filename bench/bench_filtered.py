@@ -7,6 +7,10 @@ Tests multi-tenant / metadata-filtered selectivities S in {1%, 5%, 10%, 25%, 50%
   3. FAISS IndexHNSWFlat (M=32, efC=128) + IDSelectorBatch (efSearch in {64, 128})
   4. LanceDB Flat & IVF_PQ with prefilter=True vs prefilter=False
   5. Qdrant 1.20 native server (integer payload index on bucket): exact=True & HNSW+INT8 (rescore=3x)
+  6. zvec 0.9 (inverted index on bucket): Flat & HNSW+INT8 (ef=128, refine=3x)
+
+ExSet is tie-safe against the f64 top-k of the allowed rows; INT16-ref ExSet is set equality against
+the int64-scored INT16 top-k (ties by smallest id), which ultrafine must match on every query.
 """
 
 from __future__ import annotations
@@ -41,57 +45,48 @@ QDRANT_GRPC_PORT = 16336
 
 
 def eval_metrics(
+    D: np.ndarray,
+    Q: np.ndarray,
     preds: list[list[int]],
-    gt_fp32: list[set[int]],
+    gt_fp_ranked: np.ndarray,
     gt_ref: list[set[int]],
+    allowed_ids: np.ndarray,
     k: int,
 ) -> tuple[float, float, float, float]:
+    """(recall vs f64 GT, tie-safe ExSet vs f64 GT, recall vs INT16-ref, ExSet vs INT16-ref).
+    The INT16-ref set breaks score ties by smallest id, as ultrafine does."""
     n = len(preds)
     rec_fp = 0.0
-    ex_fp = 0
     rec_ref = 0.0
     ex_ref = 0
-    for p, gfp, gref in zip(preds, gt_fp32, gt_ref):
+    for p, gfp, gref in zip(preds, gt_fp_ranked, gt_ref):
         ps = set(p[:k])
-        rec_fp += len(ps & gfp) / k
-        if ps == gfp:
-            ex_fp += 1
+        rec_fp += len(ps & set(gfp.tolist())) / k
         rec_ref += len(ps & gref) / k
         if ps == gref:
             ex_ref += 1
-    return rec_fp / n, ex_fp / n, rec_ref / n, ex_ref / n
+    ex_fp = comp.exset_tie_safe(D, Q, preds, gt_fp_ranked, allowed_ids)
+    return rec_fp / n, ex_fp, rec_ref / n, ex_ref / n
 
 
 def compute_filtered_gt(
-    D: np.ndarray, Q: np.ndarray, allowed_ids: np.ndarray, uf: VerifiedIndex, k: int
-) -> tuple[list[set[int]], list[set[int]]]:
-    D_sub = D[allowed_ids]
-    gt_fp: list[set[int]] = []
+    D: np.ndarray, Q: np.ndarray, allowed_ids: np.ndarray, k: int
+) -> tuple[np.ndarray, list[set[int]]]:
+    """(f64 top-k rows over `allowed_ids`, INT16-ref top-k sets over `allowed_ids`)."""
+    gt_fp = comp.topk_f64(D, Q, k, rows=allowed_ids)
+    d_i16 = np.rint(np.clip(D[allowed_ids], -1.0, 1.0) * 32767.0).astype(np.int64)
     gt_ref: list[set[int]] = []
-    gt64 = comp.topk_f64(D, Q, k, rows=allowed_ids)
     for qi in range(Q.shape[0]):
-        gt_fp.append(set(int(j) for j in gt64[qi].tolist()))
-        # Use search_filtered(...) verified against exact_brute_force or direct check:
-        # Compute exact INT16-ref via exact_brute_force? Note exact_brute_force is unfiltered;
-        # we verify ultrafine_vec exactness via Rust tests + compare against FP32 and ordered/set consistency.
-        # Still compute exact filtered INT16-ref directly in int64:
         q_i16 = np.rint(np.clip(Q[qi], -1.0, 1.0) * 32767.0).astype(np.int64)
-        d_i16 = np.rint(np.clip(D_sub, -1.0, 1.0) * 32767.0).astype(np.int64)
         dots = d_i16 @ q_i16
-        # Tie-break by smallest global doc_id
-        order = sorted(range(len(allowed_ids)), key=lambda j: (-int(dots[j]), int(allowed_ids[j])))
-        gt_ref.append(set(int(allowed_ids[j]) for j in order[:k]))
+        order = np.lexsort((allowed_ids, -dots))[:k]  # exact int64 scores, ties by smallest id
+        gt_ref.append(set(int(allowed_ids[j]) for j in order))
     return gt_fp, gt_ref
 
 
 def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient]:
     proc, client, _ = comp.start_qdrant(storage_dir, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, CORES)
     return proc, client
-
-
-def wait_green(client: QdrantClient, name: str) -> None:
-    while client.get_collection(name).status != models.CollectionStatus.GREEN:
-        time.sleep(0.05)
 
 
 def main() -> None:
@@ -162,10 +157,13 @@ def main() -> None:
             q_proc, q_client = None, None
         try:
             if not args.only_ultrafine:
-                q_col_fp = "filt_fp32"
-                q_col_sq = "filt_sq8"
+                q_col_fp = "filt_pidx_fp32"
+                q_col_sq = "filt_pidx_sq8"
 
                 def upload_points(col_name: str) -> None:
+                    # Index before the points: Qdrant adds payload-aware HNSW links only for fields
+                    # indexed when a segment's graph is built.
+                    q_client.create_payload_index(col_name, field_name="bucket", field_schema=models.PayloadSchemaType.INTEGER, wait=True)
                     batch = 2000
                     for s in range(0, n_d, batch):
                         e = min(s + batch, n_d)
@@ -175,7 +173,6 @@ def main() -> None:
                             payloads=[{"bucket": int(b)} for b in buckets[s:e]],
                         )
                         q_client.upsert(collection_name=col_name, points=pts, wait=True)
-                    q_client.create_payload_index(col_name, field_name="bucket", field_schema=models.PayloadSchemaType.INTEGER, wait=True)
 
                 def build_fp():
                     q_client.create_collection(
@@ -199,12 +196,17 @@ def main() -> None:
                 comp.qdrant_cached(q_client, q_col_fp, n_d, build_fp, build_threads=CORES)
                 comp.qdrant_cached(q_client, q_col_sq, n_d, build_sq, build_threads=CORES)
 
+                zvec_cols = {
+                    kind: comp.zvec_cached("filtered_arxiv768_100k", kind, "cosine", D, CORES, {"bucket": buckets})[0]
+                    for kind in ("flat", "hnsw_int8")
+                }
+
             for sel_pct in selectivities:
                 allowed_ids = np.ascontiguousarray(np.flatnonzero(buckets < sel_pct), dtype=np.int64)
                 n_allowed = int(allowed_ids.size)
                 print(f"\n================ Selectivity {sel_pct}% (bucket < {sel_pct}: {n_allowed:,} / {n_d:,} docs, k={k}) ================")
 
-                gt_fp, gt_ref = compute_filtered_gt(D, Q, allowed_ids, uf, k)
+                gt_fp, gt_ref = compute_filtered_gt(D, Q, allowed_ids, k)
 
                 def record(
                     engine: str,
@@ -214,7 +216,7 @@ def main() -> None:
                     mean_reads: float,
                     verify_ref: bool = False,
                 ) -> None:
-                    rec_fp, ex_fp, rec_ref, ex_ref = eval_metrics(preds, gt_fp, gt_ref, k)
+                    rec_fp, ex_fp, rec_ref, ex_ref = eval_metrics(D, Q, preds, gt_fp, gt_ref, allowed_ids, k)
                     if verify_ref:
                         assert rec_ref == 1.0 and ex_ref == 1.0, f"{engine} failed filtered exactness: {rec_ref} / {ex_ref}"
                     row = {
@@ -234,7 +236,7 @@ def main() -> None:
                     rows.append(row)
                     print(
                         f"  {engine:44s} | {threads:>4s} | {ms_q:6.3f} ms/q ({row['qps']:6.0f} QPS) | "
-                        f"Rec@10={100*rec_fp:6.2f}% | ExSet={100*ex_fp:6.2f}% | reads={mean_reads:6.1f}"
+                        f"Rec@10={100*rec_fp:6.2f}% | ExSet={100*ex_fp:6.2f}% (INT16-ref {100*ex_ref:6.2f}%) | reads={mean_reads:6.1f}"
                     )
 
                 # 1. ultrafine_vec.search_filtered
@@ -329,6 +331,20 @@ def main() -> None:
                         preds_q.append([int(p.id) for p in res.points])
                     ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
                     record(label, "srv", ms_q, preds_q, float(n_allowed) if col == q_col_fp else 0.0)
+
+                # 6. zvec (inverted index on bucket). zvec runs one query on one thread whatever its
+                # `query_threads` (peak 1.0 cores with query_threads=4), so these rows are 1T.
+                z_filt = f"bucket < {sel_pct}"
+                for label, kind, zp in [
+                    ("zvec Flat + filter", "flat", None),
+                    ("zvec HNSW+INT8 (ef=128, refine=3x) + filter", "hnsw_int8", comp.zvec_hnsw_params(128, refine=3.0)),
+                ]:
+                    zc = zvec_cols[kind]
+                    _ = comp.zvec_search(zc, Q[0], k, zp, z_filt)
+                    t0 = time.perf_counter()
+                    preds_z = [comp.zvec_search(zc, Q[qi], k, zp, z_filt) for qi in range(n_q)]
+                    ms_q = (time.perf_counter() - t0) * 1000.0 / n_q
+                    record(label, "1T", ms_q, preds_z, float(n_allowed) if kind == "flat" else 0.0)
         finally:
             if q_proc is not None:
                 comp.stop_qdrant(q_proc, q_client)

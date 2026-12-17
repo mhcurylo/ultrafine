@@ -26,6 +26,7 @@ COMPETITOR_FAMILIES = [
     ("Chroma", r"\bchroma(?:db)?(?:\s+\d+(?:\.\d+)*)?\b"),
     ("sqlite-vec", r"\bsqlite-vec\b"),
     ("rig-core", r"\brig-core\b"),
+    ("zvec", r"\bzvec(?:\s+\d+(?:\.\d+)*)?(?=\b|_)"),
 ]
 
 
@@ -391,6 +392,8 @@ def main() -> None:
                         data[mid][cb]["churn_uf"][(mode,)] = (rid, mdoc)
                     for row in churn.get("competitor_deletes", []):
                         data[mid][cb]["churn_del"][(row.get("engine"),)] = (rid, row)
+                    for row in doc.get("reader_stalls", []):
+                        data[mid][cb]["stalls"][(row.get("policy"),)] = (rid, row)
                     dim_mmr = doc.get("dimensions_and_mmr", {})
                     for row in dim_mmr.get("dimensions", []):
                         data[mid][cb]["dims"][(int(row.get("dim", 0)),)] = (rid, row)
@@ -461,10 +464,11 @@ def main() -> None:
                             fmt(row.get("qps"), 0),
                             fmt(row.get("recall_fp32"), 4),
                             fmt(row.get("exact_set_fp32"), 3),
+                            fmt(row.get("exact_set_ref"), 3) if row.get("metric") != "l2" else "—",
                             anon.guarantee(str(row.get("guarantee", "—"))),
                         ]))
                     md.extend(render_table(
-                        ["Engine", "Threads", "RAM MB", "Build s", "p50 ms", "p99 ms", "QPS", "Recall", "ExSet", "Guarantee"],
+                        ["Engine", "Threads", "RAM MB", "Build s", "p50 ms", "p99 ms", "QPS", "Recall", "ExSet", "ExSet INT16", "Guarantee"],
                         rows, dirty_runs,
                     ))
 
@@ -490,10 +494,11 @@ def main() -> None:
                             fmt(row.get("qps"), 0),
                             fmt(row.get("recall_fp32"), 4),
                             fmt(row.get("exact_set_fp32"), 3),
+                            fmt(row.get("exact_set_ref"), 3) if row.get("metric") != "l2" else "—",
                             anon.guarantee(str(row.get("guarantee", "—"))),
                         ]))
                     md.extend(render_table(
-                        ["Engine", "Threads", "RAM MB", "Build s", "p50 ms", "p99 ms", "QPS", "Recall", "ExSet", "Guarantee"],
+                        ["Engine", "Threads", "RAM MB", "Build s", "p50 ms", "p99 ms", "QPS", "Recall", "ExSet", "ExSet INT16", "Guarantee"],
                         rows, dirty_runs,
                     ))
 
@@ -539,10 +544,11 @@ def main() -> None:
                         fmt(row.get("qps"), 0),
                         fmt(row.get("recall_fp32"), 3),
                         fmt(row.get("exact_set_fp32"), 3),
+                        fmt(row.get("exact_set_ref"), 3),
                         fmt(row.get("mean_exact_reads"), 1),
                     ]))
                 md.extend(render_table(
-                    ["Selectivity", "Engine", "Threads", "ms/q", "QPS", "Recall", "ExSet", "Exact Reads"],
+                    ["Selectivity", "Engine", "Threads", "ms/q", "QPS", "Recall", "ExSet", "ExSet INT16", "Exact Reads"],
                     rows, dirty_runs,
                 ))
 
@@ -582,10 +588,12 @@ def main() -> None:
                         fmt(row.get("first_q_ms"), 2),
                         fmt(row.get("rss_delta_load_mb"), 1),
                         fmt(row.get("rss_delta_queries_mb"), 1),
+                        fmt(row.get("rss_anon_delta_mb"), 1),
+                        fmt(row.get("rss_file_delta_mb"), 1),
                         str(row.get("page_cache", "—")),
                     ]))
                 md.extend(render_table(
-                    ["Corpus", "Engine", "Load ms", "First Q ms", "RSS Load MB", "RSS Query MB", "Cache"],
+                    ["Corpus", "Engine", "Load ms", "First Q ms", "RSS Load MB", "RSS Query MB", "Anon MB", "File MB", "Cache"],
                     rows, dirty_runs,
                 ))
 
@@ -616,6 +624,23 @@ def main() -> None:
                         fmt(row.get("qps"), 1),
                     ]))
                 md.extend(render_table(["Competitor Delete", "p50 ms", "p99 ms", "QPS"], drows, dirty_runs))
+
+            if secs.get("stalls"):
+                md.append("#### Reader Latency Under Writes & Compaction")
+                md.append("")
+                rows = []
+                for (policy,), (rid, row) in sorted(secs["stalls"].items()):
+                    ph = row.get("phases", {})
+                    cells = [str(policy), fmt(row.get("write_svc", {}).get("p99_ms"), 3), fmt(row.get("compact_ms"), 1)]
+                    for m in ("steady", "writes", "compact"):
+                        lat = ph.get(m, {}).get("lat", {})
+                        cells += [fmt(lat.get("p99_ms"), 3), fmt(lat.get("max_ms"), 3)]
+                    rows.append((rid, cells))
+                md.extend(render_table(
+                    ["fsync", "Write svc p99 ms", "Compact ms", "Steady p99", "Steady max",
+                     "Writes p99", "Writes max", "Compact p99", "Compact max"],
+                    rows, dirty_runs,
+                ))
 
             if secs.get("cert"):
                 md.append("#### Certificate Pruning Histogram")

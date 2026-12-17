@@ -35,6 +35,8 @@ PY=bench/.venv/bin/python
   [[ -x bench/cache/bin/qdrant ]] && bench/cache/bin/qdrant --version || echo "qdrant: skipped"
   [[ -x bench/cache/pg/bin/postgres ]] && bench/cache/pg/bin/postgres --version || echo "postgres: skipped"
   uv pip freeze --python "$PY" 2>/dev/null || "$PY" -m pip freeze; } > "$OUT/versions.txt" 2>&1
+# The exact tree that ran: dirty file list and the diff against HEAD (untracked files listed, not diffed).
+{ git status --porcelain; echo; git diff HEAD; } > "$OUT/worktree.diff" 2>&1
 if [[ -n "${THREAD_LIST:-}" ]]; then
     read -r -a THREADS <<< "$THREAD_LIST"
 else

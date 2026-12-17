@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -557,78 +558,66 @@ def bench_filter_cliff(
 # §2.3 Cold-Start mmap Load & Multi-Process RSS Discipline (Isolated Subprocesses)
 # ============================================================================
 
+def rss_split_mb() -> dict[str, float | None]:
+    """Linux `/proc/self/status` RssAnon (heap, anonymous maps) and RssFile (file-backed pages,
+    including mmap'd index files the kernel faults in around each touched page). `None` elsewhere."""
+    out: dict[str, float | None] = {"anon": None, "file": None}
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                key, _, val = line.partition(":")
+                if key in ("RssAnon", "RssFile"):
+                    out[key[3:].lower()] = int(val.split()[0]) * 1024 / 1e6
+    except OSError:
+        pass
+    return out
+
+
+def _cold_open(engine: str, path: str):
+    """Opens `engine` at `path`; returns a one-query search function."""
+    if engine == "ultrafine_store_mmap":
+        st = VerifiedStore.load(path, mmap=True)
+        return lambda q: st.search(q, k=10, threads=None)
+    if engine == "ultrafine_index_mmap":
+        ix = VerifiedIndex.load(path, mmap=True)
+        return lambda q: ix.search(q, k=10, threads=None)
+    if engine in ("faiss_mmap", "faiss_ram"):
+        # IO_FLAG_MMAP alone still copies the code arrays into RAM; IO_FLAG_MMAP_IFC maps them.
+        flags = faiss.IO_FLAG_MMAP_IFC | faiss.IO_FLAG_READ_ONLY if engine == "faiss_mmap" else 0
+        fi = faiss.read_index(path, flags)
+        return lambda q: fi.search(q[None, :], 10)
+    if engine == "lancedb":
+        tbl = lancedb.connect(path).open_table("docs")
+        return lambda q: tbl.search(q).limit(10).select(["id"]).to_list()
+    if engine == "chromadb":
+        col = chromadb.PersistentClient(path=path).get_collection("docs")
+        return lambda q: col.query(query_embeddings=[q.tolist()], n_results=10, include=[])
+    if engine in ("zvec_mmap", "zvec_ram"):
+        import zvec
+
+        comp.zvec_init(CORES)
+        zc = zvec.open(path, zvec.CollectionOption(read_only=True, enable_mmap=engine == "zvec_mmap"))
+        return lambda q: comp.zvec_search(zc, q, 10)
+    raise ValueError(engine)
+
+
 def _cold_worker(engine: str, path: str, query_path: str, dim: int, metric: str, n_queries: int) -> dict[str, Any]:
     Q = np.load(query_path, allow_pickle=False)
-    rss_base = rss_mb()
+    if engine in ("lancedb", "chromadb"):
+        n_queries = min(n_queries, 200)
+    rss_base, split_base = rss_mb(), rss_split_mb()
     t0 = time.perf_counter()
-    if engine == "ultrafine_store_mmap":
-        obj = VerifiedStore.load(path, mmap=True)
-        load_ms = (time.perf_counter() - t0) * 1000.0
-        rss_load = rss_mb()
-        t1 = time.perf_counter()
-        _ = obj.search(Q[0], k=10, threads=None)
-        first_q_ms = (time.perf_counter() - t1) * 1000.0
-        for i in range(n_queries):
-            _ = obj.search(Q[i % len(Q)], k=10, threads=None)
-        rss_after = rss_mb()
-    elif engine == "ultrafine_index_mmap":
-        obj = VerifiedIndex.load(path, mmap=True)
-        load_ms = (time.perf_counter() - t0) * 1000.0
-        rss_load = rss_mb()
-        t1 = time.perf_counter()
-        _ = obj.search(Q[0], k=10, threads=None)
-        first_q_ms = (time.perf_counter() - t1) * 1000.0
-        for i in range(n_queries):
-            _ = obj.search(Q[i % len(Q)], k=10, threads=None)
-        rss_after = rss_mb()
-    elif engine == "faiss_mmap":
-        idx = faiss.read_index(path, faiss.IO_FLAG_MMAP | faiss.IO_FLAG_READ_ONLY)
-        load_ms = (time.perf_counter() - t0) * 1000.0
-        rss_load = rss_mb()
-        t1 = time.perf_counter()
-        _ = idx.search(Q[0:1], 10)
-        first_q_ms = (time.perf_counter() - t1) * 1000.0
-        for i in range(n_queries):
-            qi = i % len(Q)
-            _ = idx.search(Q[qi : qi + 1], 10)
-        rss_after = rss_mb()
-    elif engine == "faiss_ram":
-        idx = faiss.read_index(path)
-        load_ms = (time.perf_counter() - t0) * 1000.0
-        rss_load = rss_mb()
-        t1 = time.perf_counter()
-        _ = idx.search(Q[0:1], 10)
-        first_q_ms = (time.perf_counter() - t1) * 1000.0
-        for i in range(n_queries):
-            qi = i % len(Q)
-            _ = idx.search(Q[qi : qi + 1], 10)
-        rss_after = rss_mb()
-    elif engine == "lancedb":
-        db = lancedb.connect(path)
-        tbl = db.open_table("docs")
-        load_ms = (time.perf_counter() - t0) * 1000.0
-        rss_load = rss_mb()
-        t1 = time.perf_counter()
-        _ = tbl.search(Q[0]).limit(10).select(["id"]).to_list()
-        first_q_ms = (time.perf_counter() - t1) * 1000.0
-        for i in range(min(n_queries, 200)):
-            _ = tbl.search(Q[i % len(Q)]).limit(10).select(["id"]).to_list()
-        rss_after = rss_mb()
-    elif engine == "chromadb":
-        cc = chromadb.PersistentClient(path=path)
-        col = cc.get_collection("docs")
-        load_ms = (time.perf_counter() - t0) * 1000.0
-        rss_load = rss_mb()
-        t1 = time.perf_counter()
-        _ = col.query(query_embeddings=[Q[0].tolist()], n_results=10, include=[])
-        first_q_ms = (time.perf_counter() - t1) * 1000.0
-        for i in range(min(n_queries, 200)):
-            _ = col.query(query_embeddings=[Q[i % len(Q)].tolist()], n_results=10, include=[])
-        rss_after = rss_mb()
-    else:
-        raise ValueError(engine)
+    search = _cold_open(engine, path)
+    load_ms = (time.perf_counter() - t0) * 1000.0
+    rss_load, split_load = rss_mb(), rss_split_mb()
+    t1 = time.perf_counter()
+    search(Q[0])
+    first_q_ms = (time.perf_counter() - t1) * 1000.0
+    for i in range(n_queries):
+        search(Q[i % len(Q)])
+    rss_after, split_after = rss_mb(), rss_split_mb()
 
-    return {
+    row: dict[str, Any] = {
         "engine": engine,
         "load_ms": load_ms,
         "first_q_ms": first_q_ms,
@@ -638,6 +627,11 @@ def _cold_worker(engine: str, path: str, query_path: str, dim: int, metric: str,
         "rss_delta_load_mb": max(0.0, rss_load - rss_base),
         "rss_delta_queries_mb": max(0.0, rss_after - rss_load),
     }
+    for kind in ("anon", "file"):
+        if split_base[kind] is not None:
+            row[f"rss_{kind}_after_queries_mb"] = split_after[kind]
+            row[f"rss_{kind}_delta_mb"] = split_after[kind] - split_base[kind]
+    return row
 
 
 def bench_cold_start(tmp_dir: Path, cold: bool = False, only_ultrafine: bool = False) -> list[dict[str, Any]]:
@@ -735,6 +729,9 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False, only_ultrafine: bool = F
             ])
             if include_chroma:
                 engines.append(("chromadb", static_dir / "chroma"))
+            zc, z_path, _ = comp.zvec_cached(f"cold_{label}", "flat", metric, D, CORES)
+            zc.close()
+            engines.extend([("zvec_mmap", z_path), ("zvec_ram", z_path)])
 
         gc.collect()
         for eng_name, eng_path in engines:
@@ -767,8 +764,137 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False, only_ultrafine: bool = F
                 f"  {label:12s} | {eng_name:22s} | load={res['load_ms']:7.1f}ms | "
                 f"1st_q={res['first_q_ms']:6.2f}ms | RSS_load=+{res['rss_delta_load_mb']:6.1f}MB | "
                 f"RSS_1kq=+{res['rss_delta_queries_mb']:5.1f}MB (total {res['rss_after_queries_mb']:6.1f}MB)"
+                + (
+                    f" | anon=+{res['rss_anon_delta_mb']:6.1f}MB file=+{res['rss_file_delta_mb']:6.1f}MB"
+                    if "rss_anon_delta_mb" in res else ""
+                )
             )
         shutil.rmtree(work, ignore_errors=True)
+    return rows
+
+
+# ============================================================================
+# §2.4b Reader latency while writes sync and while compact() runs
+# ============================================================================
+
+def bench_reader_stalls(
+    D: np.ndarray,
+    Q: np.ndarray,
+    tmp_dir: Path,
+    interval_ms: float = 2.0,
+    write_interval_ms: float = 1.0,
+    n_writes: int = 1000,
+) -> list[dict[str, Any]]:
+    """Per fsync policy: one open-loop reader thread (1T search every `interval_ms`) while the main
+    thread runs `steady` (no writes, 1 s), `writes` (`n_writes` single-record upserts and deletes
+    scheduled every `write_interval_ms`, open loop), `settle` (0.5 s), `compact` (one
+    `compact()` over the resulting tombstones) and `post` (0.5 s).
+
+    Per phase (by scheduled send time) the reader reports `lat` (scheduled send to done: includes
+    waiting behind the store lock and any backlog it causes) and `svc` (actual send to done: the
+    call alone). Writes report the same pair."""
+    print(f"\n==================== §2.4b Reader latency under writes & compact() "
+          f"({len(D):,} x {D.shape[1]}d, reader every {interval_ms:g} ms, "
+          f"writes every {write_interval_ms:g} ms) ====================")
+    n_d, dim = D.shape
+    rows: list[dict[str, Any]] = []
+
+    def pct(a: list[float]) -> dict[str, float]:
+        x = np.asarray(a if a else [np.nan])
+        return {"p50_ms": float(np.percentile(x, 50)), "p99_ms": float(np.percentile(x, 99)), "max_ms": float(x.max())}
+
+    for policy in (comp.WRITE_POLICY, "group_commit", "every_op"):
+        uf_dir = tmp_dir / f"stall_{policy}"
+        st = VerifiedStore(name="stall", dim=dim, metric="cosine")
+        st.upsert(D, ids=[str(i) for i in range(n_d)])
+        st.save(str(uf_dir))
+        del st
+        st = VerifiedStore.load(str(uf_dir), mmap=True, auto_persist=True, fsync_policy=policy)
+        for qi in range(50):
+            st.search(Q[qi % len(Q)], k=10, threads=1)
+
+        marks: list[tuple[float, str]] = []
+        samples: list[tuple[float, float, float]] = []  # (scheduled, sent, done)
+        stop = threading.Event()
+
+        def reader() -> None:
+            t_next = time.perf_counter()
+            i = 0
+            while not stop.is_set():
+                now = time.perf_counter()
+                if now < t_next:
+                    time.sleep(t_next - now)
+                    continue
+                t_send = time.perf_counter()
+                st.search(Q[i % len(Q)], k=10, threads=1)
+                samples.append((t_next, t_send, time.perf_counter()))
+                t_next += interval_ms / 1000.0
+                i += 1
+
+        rng = np.random.default_rng(2026)
+        writes: list[tuple[float, float, float]] = []
+        th = threading.Thread(target=reader, daemon=True)
+        marks.append((time.perf_counter(), "steady"))
+        th.start()
+        time.sleep(1.0)
+        t_w = time.perf_counter()
+        marks.append((t_w, "writes"))
+        for j in range(n_writes):
+            t_sched = t_w + j * write_interval_ms / 1000.0
+            now = time.perf_counter()
+            if now < t_sched:
+                time.sleep(t_sched - now)
+            t_send = time.perf_counter()
+            if j % 3 == 2:
+                st.delete([str(n_d - 1 - j // 3)])
+            else:
+                st.upsert(D[int(rng.integers(0, n_d))][None, :], ids=[str(int(rng.integers(0, n_d // 2)))])
+            writes.append((t_sched, t_send, time.perf_counter()))
+        marks.append((time.perf_counter(), "settle"))
+        time.sleep(0.5)
+        marks.append((time.perf_counter(), "compact"))
+        t0 = time.perf_counter()
+        st.compact()
+        compact_ms = (time.perf_counter() - t0) * 1000.0
+        marks.append((time.perf_counter(), "post"))
+        time.sleep(0.5)
+        stop.set()
+        th.join()
+        st.close()
+        del st
+        shutil.rmtree(uf_dir, ignore_errors=True)
+
+        def phase_of(t: float) -> str:
+            name = marks[0][1]
+            for t_mark, m in marks:
+                if t >= t_mark:
+                    name = m
+            return name
+
+        lat: dict[str, list[float]] = {m: [] for _, m in marks}
+        svc: dict[str, list[float]] = {m: [] for _, m in marks}
+        for t_sched, t_send, t_done in samples:
+            lat[phase_of(t_sched)].append((t_done - t_sched) * 1000.0)
+            svc[phase_of(t_sched)].append((t_done - t_send) * 1000.0)
+        row: dict[str, Any] = {
+            "policy": policy,
+            "durability": comp.DURABILITY.get(f"ultrafine {policy}", policy),
+            "reader_interval_ms": interval_ms,
+            "write_interval_ms": write_interval_ms,
+            "n_writes": n_writes,
+            "writes_wall_ms": (marks[2][0] - marks[1][0]) * 1000.0,
+            "compact_ms": compact_ms,
+            "write_lat": pct([(d - s_) * 1000.0 for s_, _, d in writes]),
+            "write_svc": pct([(d - t) * 1000.0 for _, t, d in writes]),
+            "phases": {m: {"n": len(lat[m]), "lat": pct(lat[m]), "svc": pct(svc[m])} for m in lat},
+        }
+        rows.append(row)
+        ph = row["phases"]
+        print(f"  {policy:12s} | writes {n_writes} in {row['writes_wall_ms']:7.1f}ms "
+              f"svc p99={row['write_svc']['p99_ms']:.3f} | compact={compact_ms:6.1f}ms")
+        for m in ph:
+            print(f"      {m:8s} n={ph[m]['n']:5d} | lat p50={ph[m]['lat']['p50_ms']:8.3f} p99={ph[m]['lat']['p99_ms']:8.3f} "
+                  f"max={ph[m]['lat']['max_ms']:8.3f} | svc p99={ph[m]['svc']['p99_ms']:8.3f} max={ph[m]['svc']['max_ms']:8.3f}")
     return rows
 
 
@@ -1106,6 +1232,11 @@ def main() -> None:
         action="store_true",
         help="Run only §2.3 cold start and update cold_start_mmap in the JSON cache.",
     )
+    parser.add_argument(
+        "--only-reader-stalls",
+        action="store_true",
+        help="Run only §2.4b reader latency under writes/compact() and update reader_stalls in the JSON cache.",
+    )
     parser.add_argument("--only-ultrafine", action="store_true")
     args = parser.parse_args()
 
@@ -1169,12 +1300,22 @@ def main() -> None:
     rng = np.random.default_rng(42)
     D_50k_384 = np.ascontiguousarray(D_sci[rng.integers(0, len(D_sci), size=50_000)], dtype=np.float32)
 
+    if args.only_reader_stalls:
+        with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
+            stall_rows = bench_reader_stalls(D_50k_384, Q_sci, Path(td))
+        existing = json.loads(out_path.read_text()) if out_path.exists() else {"hardware": comp.hardware(CORES_DESC)}
+        existing["reader_stalls"] = stall_rows
+        out_path.write_text(json.dumps(existing, indent=2))
+        print(f"[updated] {out_path}")
+        return
+
     with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
         tmp_dir = Path(td)
         if args.only_ultrafine:
             filter_rows = bench_filter_cliff(D_ax, Q_ax, tmp_dir, None, None, only_ultrafine=True)
             cold_rows = bench_cold_start(tmp_dir, cold=args.cold, only_ultrafine=True)
             churn_res = bench_churn_compact(D_50k_384, Q_sci, tmp_dir, None, only_ultrafine=True)
+            stall_rows = bench_reader_stalls(D_50k_384, Q_sci, tmp_dir)
             hist_rows = bench_certificate_histogram(tmp_dir)
             dim_mmr_res = bench_dims_and_mmr(D_ax, Q_ax)
         else:
@@ -1185,6 +1326,7 @@ def main() -> None:
                 comp.stop_postgres(pg_proc, pg_conn)
                 cold_rows = bench_cold_start(tmp_dir, cold=args.cold)
                 churn_res = bench_churn_compact(D_50k_384, Q_sci, tmp_dir, q_client)
+                stall_rows = bench_reader_stalls(D_50k_384, Q_sci, tmp_dir)
                 hist_rows = bench_certificate_histogram(tmp_dir)
                 dim_mmr_res = bench_dims_and_mmr(D_ax, Q_ax)
             finally:
@@ -1195,6 +1337,7 @@ def main() -> None:
         "filter_selectivity_cliff": filter_rows,
         "cold_start_mmap": cold_rows,
         "churn_compact": churn_res,
+        "reader_stalls": stall_rows,
         "certificate_histogram": hist_rows,
         "dimensions_and_mmr": dim_mmr_res,
     }

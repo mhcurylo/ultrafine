@@ -25,6 +25,7 @@ dependencies = [
   "sqlite-vec==0.1.9",
   "psycopg[binary]==3.3.10",
   "pgvector==0.5.1",
+  "zvec==0.9.0",
   # cwida/PDX is not on PyPI; built from a pinned commit (needs cmake and a C++ compiler).
   "pdxearch @ git+https://github.com/cwida/PDX@1b41ee4dbd99b135f80aae988d8c8de91eb6314b",
   # Framework integrations.

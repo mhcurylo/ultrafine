@@ -14,6 +14,8 @@ Engines compared sequentially (with explicit memory cleanup between runs):
   - `FAISS IndexScalarQuantizer(QT_8bit)` raw & +3x/+5x FP32 rescore
   - `USearch` (`f32` and `i8` HNSW, `ef_search` in {16, 64, 128}) + exact scan
   - `Qdrant Edge` (in-process, same HNSW m=32 / INT8 settings as the server; exact <= 100k)
+  - `zvec 0.9` (in-process, read-only mmap): Flat FP32, HNSW-f32 (m=32, efC=128, ef in {64, 128}),
+    HNSW+INT8 (ef=128, with and without 3x FP32 refine)
   - `pgvector 1.0.0` on Postgres 18.7 (exact parallel seq scan <= 100k; HNSW m=32, efC=128, efS in {64, 128};
     corpora up to 512 MB of FP32 vectors)
   - `Qdrant 1.20.3` native Rust binary over localhost gRPC (`exact=True`, `HNSW+INT8` `rescore=False` & `rescore=True oversampling=3.0`)
@@ -185,10 +187,7 @@ def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClie
 
 
 def wait_qdrant_green(client: QdrantClient, col_name: str) -> None:
-    while True:
-        if client.get_collection(col_name).status == models.CollectionStatus.GREEN:
-            return
-        time.sleep(0.05)
+    comp.wait_qdrant_green(client, col_name)
 
 
 def run_dataset_suite(
@@ -246,6 +245,8 @@ def run_dataset_suite(
             **ev,
             "exact_reads": exact_reads,
             "guarantee": guarantee,
+            # L2 has no INT16 reference here: its `exact_set_ref` is set equality with the f64 GT.
+            "ref_kind": "fp64" if metric == "l2" else "int16",
         }
         if beir_info is not None:
             doc_ids, query_ids, qrels = beir_info
@@ -562,13 +563,40 @@ def run_dataset_suite(
     del edge
     gc.collect()
 
+    # --- 5b. zvec (in-process, read-only mmap). One query runs on one thread whatever zvec's
+    # `query_threads` (peak 1.0 cores with query_threads=4), so these rows are 1T. ---
+    for kind, configs in (
+        ("flat", [("zvec Flat (FP32)", None, float(n_d), "Exact FP32")]),
+        ("hnsw", [(f"zvec HNSW-f32 (m=32, ef={ef})", comp.zvec_hnsw_params(ef), 0.0, "No (ANN)") for ef in (64, 128)]),
+        ("hnsw_int8", [
+            ("zvec HNSW+INT8 (ef=128)", comp.zvec_hnsw_params(128), 0.0, "No (ANN+INT8)"),
+            ("zvec HNSW+INT8 (ef=128, refine=3x)", comp.zvec_hnsw_params(128, refine=3.0), float(min(n_d, k * 3)), "No (heuristic)"),
+        ]),
+    ):
+        z_col, z_dir, z_build = comp.zvec_cached(name, kind, metric, D, CORES)
+        z_bt = comp.last_build_threads()
+        z_disk = comp.dir_bytes(z_dir) / 1e6
+        for eng_lbl, zp, reads_est, guar in configs:
+            # One untimed pass over every query: a freshly opened read-only mmap collection
+            # otherwise charges its page faults to the first config's tail.
+            for qi in range(n_q):
+                comp.zvec_search(z_col, Q[qi], k, zp)
+            lats, preds = timed(lambda q, zp=zp: comp.zvec_search(z_col, q, k, zp))
+            record(eng_lbl, "1T", z_disk, "DISK", z_build, lats, preds, reads_est, guar, build_threads=z_bt)
+        z_col.close()
+        del z_col
+        gc.collect()
+
     # --- 6. pgvector (Postgres 18.7 + pgvector 1.0.0, local socket, 1 + (cores-1) workers) ---
     if pg_conn is not None and D.nbytes <= 512e6:
         _, op = comp.PG_OPS[metric]
         pg_tbl = f"items_{name}"
         pg_meta = comp.INDEX_CACHE / f"pg_{name}.json"
         sql = f"SELECT id FROM {pg_tbl} ORDER BY embedding {op} %s LIMIT {k}"
-        pg_fn = lambda q, sql=sql: [r[0] for r in pg_conn.execute(sql, (q,)).fetchall()]  # noqa: E731
+        # Unprepared: psycopg prepares a query after 5 runs, and a prepared plan made under
+        # `enable_indexscan = off` (the exact pass) is not replanned by `RESET`, so the HNSW
+        # pass would keep the sequential scan.
+        pg_fn = lambda q, sql=sql: [r[0] for r in pg_conn.execute(sql, (q,), prepare=False).fetchall()]  # noqa: E731
         reg = pg_conn.execute(f"SELECT to_regclass('{pg_tbl}')").fetchone()[0]
         has_idx = reg is not None and pg_meta.exists() and pg_conn.execute(f"SELECT count(*) FROM {pg_tbl}").fetchone()[0] == n_d
         if has_idx:
@@ -593,6 +621,10 @@ def run_dataset_suite(
                    "Exact FP32", build_threads=p_bt)
         for efs in (64, 128):
             pg_conn.execute(f"SET hnsw.ef_search = {efs}")
+            # One untimed pass over every query: the first `ef_search` otherwise pays the
+            # page-cache and shared_buffers misses of a freshly started server for both.
+            for qi in range(n_q):
+                pg_fn(Q[qi])
             lats, preds = timed(pg_fn)
             record(f"pgvector HNSW (m=32, efS={efs})", "srv", p_ram, "DISK", p_build, lats, preds, 0.0,
                    "No (ANN)", build_threads=p_bt)

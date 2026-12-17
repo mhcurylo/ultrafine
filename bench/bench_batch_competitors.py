@@ -14,6 +14,9 @@ Rows, per dataset and filter:
     `query_batch` (`QueryBatchRequest`)
   - Qdrant 1.20 server, exact FP32 and HNSW+INT8 with 3x rescore (the `standalone_systems`
     settings): `query_points` vs `query_batch_points` over gRPC
+  - zvec 0.9 (read-only mmap, inverted indexes on `g` and `c`), Flat FP32 and HNSW+INT8 (M=32,
+    efC=128, ef=128, 3x FP32 refine): no batch API and one thread per query, so Q=8 and Q=256
+    call `query` once per query in a serial loop
 Q=1 rows send the same queries one call at a time; Q=8 and Q=256 (`--batches`) send blocks of that
 size. Rows report per-call p50/p99 and the amortized ms per query. `--queries` tiles the dataset's
 queries; ExSet@10 counts only the distinct ones (`exset_queries`) and is tie-safe: a result passes when
@@ -173,6 +176,12 @@ def main() -> None:
                         cache_key=f"bq_edge_{name}_gc", build_threads=CORES,
                     )
 
+                    zv = {
+                        kind: comp.zvec_cached(f"bq_{name}_gc", kind, "cosine", D, CORES, {"g": g, "c": c})[0]
+                        for kind in ("flat", "hnsw_int8")
+                    }
+                    zv_hnsw_p = comp.zvec_hnsw_params(128, refine=3.0)
+
                     pdx = {}
                     for label, pdx_key, cls in (
                         ("PDX IVF F32 all probes", f"ivf_f32_cosine_{name}", IndexPDXIVF),
@@ -217,6 +226,7 @@ def main() -> None:
                         uf_f = None if fname == "none" else json.dumps({"op": "eq", "key": fkey, "value": 0})
                         edge_f = None if fname == "none" else qe.Filter(must=[qe.FieldCondition(key=fkey, match=qe.MatchValue(value=0))])
                         q_f = None if fname == "none" else models.Filter(must=[models.FieldCondition(key=fkey, match=models.MatchValue(value=0))])
+                        z_f = None if fname == "none" else f"{fkey} = 0"
                         fp = None if fname == "none" else faiss.SearchParameters(sel=sel)
                         hp = faiss.SearchParametersHNSW(efSearch=128) if fname == "none" else faiss.SearchParametersHNSW(sel=sel, efSearch=128)
 
@@ -259,10 +269,18 @@ def main() -> None:
                                 lambda Qb: np.atleast_2d(us.search(Qb, k, threads=CORES).keys).astype(np.int64).tolist(), Q, gtf, rows, meta)
                         run("Qdrant Edge exact (FP32)", lambda Qb: qedge(Qb, edge_exact_p), Q, gtf, rows, meta)
                         run("Qdrant Edge HNSW+INT8 3x", lambda Qb: qedge(Qb, edge_hnsw_p), Q, gtf, rows, meta)
+                        # zvec has no batch query and runs one query on one thread: a batch is a serial loop.
+                        run("zvec Flat (FP32)",
+                            lambda Qb, z_f=z_f: [comp.zvec_search(zv["flat"], q, k, None, z_f) for q in Qb], Q, gtf, rows, meta)
+                        run("zvec HNSW+INT8 ef128 3x",
+                            lambda Qb, z_f=z_f: [comp.zvec_search(zv["hnsw_int8"], q, k, zv_hnsw_p, z_f) for q in Qb],
+                            Q, gtf, rows, meta)
                         run("Qdrant exact (FP32, gRPC)", lambda Qb: qd(Qb, q_exact), Q, gtf, rows, meta)
                         run("Qdrant HNSW+INT8 3x (gRPC)", lambda Qb: qd(Qb, q_hnsw), Q, gtf, rows, meta)
                     edge.close()
-                    del hnsw, us, flat, pdx, edge
+                    for zc in zv.values():
+                        zc.close()
+                    del hnsw, us, flat, pdx, edge, zv
                 store.close()
                 del store
             finally:

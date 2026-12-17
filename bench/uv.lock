@@ -3081,6 +3081,7 @@ dependencies = [
     { name = "qdrant-edge-py" },
     { name = "sqlite-vec" },
     { name = "usearch" },
+    { name = "zvec" },
 ]
 
 [package.dev-dependencies]
@@ -3121,6 +3122,7 @@ requires-dist = [
     { name = "qdrant-edge-py", specifier = "==0.9.0" },
     { name = "sqlite-vec", specifier = "==0.1.9" },
     { name = "usearch", specifier = "==2.26.6" },
+    { name = "zvec", specifier = "==0.9.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -3417,4 +3419,22 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/9f/ac/fee1893d915a08ec34a4d25925daa8d45a8f2f5bd9dc81d41cd303e8fbc5/zstandard-0.26.0-cp312-cp312-win32.whl", hash = "sha256:e3b8c6961ed400d3c3788f9c43dd2b5d413ee1c71756801a2ba2a27b11ff5e3c", size = 448681, upload-time = "2026-12-04T23:30:45.894Z" },
     { url = "https://files.pythonhosted.org/packages/64/ad/2984cd6fcb24fedfe84e6180c775b4021d4dc3fec2b046aeb648211ee09d/zstandard-0.26.0-cp312-cp312-win_amd64.whl", hash = "sha256:9e8bab3f46895deceff6f1476d06023c691ba4915d3b40f593a93af30621212a", size = 541778, upload-time = "2026-12-04T23:30:47.163Z" },
     { url = "https://files.pythonhosted.org/packages/f0/f5/481092dd3771d0166169d27111cab3ce1d1d6cc3df0dbf1635c52b9efca2/zstandard-0.26.0-cp312-cp312-win_arm64.whl", hash = "sha256:56d2417264506e669ea3a2754d33a1caedc9afa6027f5efad8471d5ac4325827", size = 487350, upload-time = "2026-12-04T23:30:48.259Z" },
+]
+
+[[package]]
+name = "zvec"
+version = "0.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/93/be/e3c135c4b577c0faa0c04b616703bcd7b1d3523481371191efac4939fb7b/zvec-0.9.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:562dc5df03ee585316846127d02b7a662195c6f48741a94ff42247ab2f502758", size = 11832048, upload-time = "2026-12-08T03:54:07.649Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/54/9fad53f9a5d4c3072c9cab6f9e1f1369e573c62c2223dd3cfe658a6e2046/zvec-0.9.0-cp312-cp312-macosx_11_0_x86_64.whl", hash = "sha256:841785d404fdb4593e25c3027b85962922697063b40de4359dbcd60769f3b50d", size = 13252500, upload-time = "2026-12-08T04:37:47.331Z" },
+    { url = "https://files.pythonhosted.org/packages/63/1e/1606ea8cac34cd02cd451bbeb70d8bc1aa49fdb0b55b7db8cc1d164b8839/zvec-0.9.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:72314035931a1204900f2812f49a4f0075b63ce305b24ab4563dc8a58c5f87b0", size = 17000590, upload-time = "2026-12-08T05:08:08.909Z" },
+    { url = "https://files.pythonhosted.org/packages/35/48/0b425237d762a3dc53075d954154f9fef52034e39737e5b07500e321f299/zvec-0.9.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:f676e371cca9aa60596b90b71a2b718def761cfd1f4ac5d01a66ac5aba89647b", size = 19205236, upload-time = "2026-12-08T05:51:31.209Z" },
+    { url = "https://files.pythonhosted.org/packages/80/e2/c48c3a33faa6f647e024830cebc77aa5195bc02c94cf868df35f0ef17590/zvec-0.9.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:550dfab3fc0514da1429d144696e51be1aa2c810d5a9ad87457e04f7e349db33", size = 18166398, upload-time = "2026-12-08T05:08:11.602Z" },
+    { url = "https://files.pythonhosted.org/packages/03/36/33c8414f6527a2fe4f0683472baf6a6d08f04651f0df3403561ad021279f/zvec-0.9.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:935013048ddb0027b353f16dcec75b49f53686d85434bc08653f07707814a564", size = 20060193, upload-time = "2026-12-08T05:51:33.601Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/22/6dfa3a2c113c27a16d841c0f1fa9ecc21e58183939a5d6585a5a9176d622/zvec-0.9.0-cp312-cp312-win_amd64.whl", hash = "sha256:b9aeadf31f19329b9953ae17d988a864999cd2524e69d6026322ea37854a6f78", size = 12467118, upload-time = "2026-12-08T05:54:33.926Z" },
+    { url = "https://files.pythonhosted.org/packages/40/4f/890cf332eac338c1802cffba54198267827d93598dcd939692aa71f5ba8c/zvec-0.9.0-cp312-cp312-win_arm64.whl", hash = "sha256:d30911c574a3a6fbadc957fcfad09bde82bde1d8e3b26eec23e3495c218fca1c", size = 11651863, upload-time = "2026-12-08T05:54:36.205Z" },
 ]
