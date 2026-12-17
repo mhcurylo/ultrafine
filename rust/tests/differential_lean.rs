@@ -667,3 +667,227 @@ fn differential_rust_open_readonly_at_vs_lean_prefix_replay() {
         assert_rust_matches_lean(&ro, &lean_live);
     }
 }
+
+/// One engine metric step as a `ultrafine-guard --mode metric` line (without the result).
+struct MetricCase {
+    kind: &'static str,
+    params: String,
+    shift: u32,
+    v: i64,
+    e: u64,
+    cut: i64,
+}
+
+/// Send `(case, engine output)` rows to `ultrafine-guard --mode metric`; return its verdicts.
+fn run_lean_metric(rows: &[(MetricCase, (i64, u64, bool))]) -> Vec<String> {
+    let bin = lean_bin_path();
+    assert!(bin.exists(), "Lean binary not found at {}", bin.display());
+    let mut payload = String::new();
+    for (i, (c, (cq, rq2, skip))) in rows.iter().enumerate() {
+        let cut = if c.cut == i64::MIN {
+            "-".to_string()
+        } else {
+            c.cut.to_string()
+        };
+        payload.push_str(&format!(
+            "{i}\t{}\t{}\t{}\t{}\t{}\t{cut}\t{cq}\t{rq2}\t{}\n",
+            c.kind,
+            c.params,
+            c.shift,
+            c.v,
+            c.e,
+            u8::from(*skip)
+        ));
+    }
+    let mut child = Command::new(&bin)
+        .args(["--mode", "metric"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn ultrafine-guard --mode metric");
+    // The guard answers line by line: feed stdin from a thread so a full stdout pipe cannot
+    // block both sides.
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(payload.as_bytes()));
+    let output = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert!(
+        output.status.success(),
+        "ultrafine-guard --mode metric failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<String> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(lines.len(), rows.len());
+    lines
+}
+
+/// Uniform in `[0, 2^bits)` for a random `bits <= max_bits`, so small and extreme magnitudes
+/// are both common.
+fn draw(state: &mut u64, max_bits: u32) -> u64 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let bits = ((*state >> 33) % u64::from(max_bits + 1)) as u32;
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    if bits == 0 { 0 } else { *state >> (64 - bits) }
+}
+
+/// Smallest shift the engine could pick for this doc: `|c| + r < 2^s 2^61`.
+fn min_shift(c: i128, r: i128) -> u32 {
+    let m = c.unsigned_abs() + r.unsigned_abs();
+    (128 - m.leading_zeros()).saturating_sub(61)
+}
+
+/// Shifts at and above the minimum, and cutoffs around `floor(ub / 2^s)`: one below, equal
+/// (an exact tie `ub = cut 2^s` when `2^s` divides `ub`), one above, and the sentinel.
+fn metric_cases(
+    kind: &'static str,
+    params: &str,
+    v: i64,
+    e: u64,
+    c: i128,
+    r: i128,
+    ub: i128,
+) -> Vec<MetricCase> {
+    let s0 = min_shift(c, r).max(min_shift(ub, 0));
+    let mut out = Vec::new();
+    for shift in [s0, s0 + 1, s0 + 6] {
+        let q = i64::try_from(ub >> shift).expect("shifted key fits i64");
+        for cut in [q - 1, q, q + 1, i64::MIN] {
+            out.push(MetricCase {
+                kind,
+                params: params.to_string(),
+                shift,
+                v,
+                e,
+                cut,
+            });
+        }
+    }
+    out
+}
+
+/// Every Dot / L2 / hybrid stage-and-skip step of the engine equals the Lean specification
+/// (`StepOk`): floored centre, `floor + 2` radius, and the strict skip `key(v + e) < cut 2^s`.
+/// Inputs span the engine's ranges (`N < 2^40`, `U < 2^32`, `a < 2^41`, `|v|, e < 2^36`,
+/// `w < 2^32`, `S < 2^64`), including exact ties at the cutoff.
+#[test]
+fn differential_rust_vs_lean_metric_steps() {
+    use ultrafine_vec::engine::lean_bridge::{hybrid_step, int_step};
+    let s_ref_sq = (ultrafine_vec::engine::S_REF as u128).pow(2);
+    let mut st = 0x5eed_2026_u64;
+    let mut rows: Vec<(MetricCase, (i64, u64, bool))> = Vec::new();
+    for i in 0..1500 {
+        let extreme = i % 50 == 0;
+        let n = if extreme {
+            (1 << 40) - 1
+        } else {
+            draw(&mut st, 40)
+        };
+        let u = if extreme {
+            u32::MAX
+        } else {
+            draw(&mut st, 32) as u32
+        };
+        let a = if extreme {
+            (1 << 41) - 2
+        } else {
+            draw(&mut st, 41) as i64
+        };
+        let e = if extreme {
+            (1 << 36) - 1
+        } else {
+            draw(&mut st, 36)
+        };
+        let mag = draw(&mut st, 36) as i64;
+        let v = if i % 2 == 0 { -mag } else { mag };
+        let (ni, ui, ai) = (i128::from(n), i128::from(u), i128::from(a));
+        let (vi, ei) = (i128::from(v), i128::from(e));
+
+        // Dot: key N d.
+        let params = n.to_string();
+        for c in metric_cases("D", &params, v, e, ni * vi, ni * ei, ni * (vi + ei)) {
+            let out = int_step(false, 1, n, u, c.shift, c.v, c.e, c.cut);
+            rows.push((c, out));
+        }
+        // L2: key (a d - N U) N.
+        let params = format!("{a},{n},{u}");
+        let key = |d: i128| (ai * d - ni * ui) * ni;
+        for c in metric_cases("L", &params, v, e, key(vi), ai * ei * ni, key(vi + ei)) {
+            let out = int_step(true, a, n, u, c.shift, c.v, c.e, c.cut);
+            rows.push((c, out));
+        }
+        // Hybrid: key w d + C s, C = w_s S_REF^2.
+        let w = if extreme {
+            u32::MAX
+        } else {
+            draw(&mut st, 32) as u32
+        };
+        let ws = if extreme {
+            u32::MAX
+        } else {
+            draw(&mut st, 32) as u32
+        };
+        let sd = if extreme { u64::MAX } else { draw(&mut st, 64) };
+        let cc = u128::from(ws) * s_ref_sq;
+        let (wi, off) = (i128::from(w), (cc * u128::from(sd)) as i128);
+        let params = format!("{w},{cc},{sd}");
+        for c in metric_cases(
+            "H",
+            &params,
+            v,
+            e,
+            wi * vi + off,
+            wi * ei,
+            wi * (vi + ei) + off,
+        ) {
+            let out = hybrid_step(w, cc, sd, c.shift, c.v, c.e, c.cut);
+            rows.push((c, out));
+        }
+    }
+
+    // Control row: a radius one short of the engine's must be rejected, so `OK` is earned.
+    let (case0, (cq, rq2, skip)) = &rows[0];
+    let control = MetricCase {
+        kind: case0.kind,
+        params: case0.params.clone(),
+        ..*case0
+    };
+    rows.push((control, (*cq, rq2 - 1, *skip)));
+
+    let verdicts = run_lean_metric(&rows);
+    let (last, body) = verdicts.split_last().unwrap();
+    assert!(
+        last.contains("\tFAIL\t1\t0\t1"),
+        "control row not rejected: {last}"
+    );
+    let ties = rows
+        .iter()
+        .filter(|(c, _)| c.cut != i64::MIN && c.shift == 0)
+        .count();
+    assert!(
+        ties > 0,
+        "no shift-0 rows, so no exact cutoff ties were exercised"
+    );
+    let skipped = rows.iter().filter(|(_, (_, _, s))| *s).count();
+    assert!(skipped > 0 && skipped < rows.len(), "skip bit never varies");
+    for (v, (c, out)) in body.iter().zip(&rows) {
+        assert!(
+            v.ends_with("\tOK"),
+            "engine step differs from Lean StepOk: {v} for kind={} params={} shift={} v={} e={} cut={} engine={out:?}",
+            c.kind,
+            c.params,
+            c.shift,
+            c.v,
+            c.e,
+            c.cut
+        );
+    }
+}

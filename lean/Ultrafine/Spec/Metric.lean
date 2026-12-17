@@ -1,4 +1,5 @@
 import Ultrafine.Spec.TopK
+import Ultrafine.Guard.MetricCheck
 
 /-!
 # Spec: Dot, L2 and hybrid keys, floor shift, lazy pruning
@@ -23,7 +24,8 @@ interval `⟨c >> s, (r >> s) + 2⟩`. Floor division by `P = 2^s` is stated wit
 3. the inner-loop lazy prune discards only documents strictly below a held key,
 4. the shifted values fit `i64`.
 
-None of these is differentially tested against `ultrafine-guard`; see `Spec.lean`.
+The engine's per-document stage and skip are checked against `StepOk` (end of this file) by
+`ultrafine-guard --mode metric` in `rust/tests/differential_lean.rs`.
 -/
 
 namespace Ultrafine.Spec
@@ -168,5 +170,116 @@ theorem shifted_fits_i64 (P B : Nat) (hP : 0 < P) (c cq : Int) (cr r rq rr : Nat
     (hhi : c + Int.ofNat r < Int.ofNat (P * B)) (hlo : Int.ofNat r ≤ c + Int.ofNat (P * B)) :
     cq + Int.ofNat rq < Int.ofNat B ∧ Int.ofNat rq < cq + Int.ofNat (B + 2) :=
   shift_range P B hP c cq cr r rq rr hc hcr hr hhi hlo
+
+/-! ## Engine step check (`ultrafine-guard --mode metric`)
+
+`MetricKind` names the three keys. `StepOk` is what the engine must output for one document:
+the floored centre, the floored radius plus `2`, and the strict skip decision. The checks use
+no division (`toNat` of a difference stands in for the remainder), so they are exact on
+unbounded `Int`.
+-/
+
+example (N : Nat) (d : Int) : (MetricKind.dot N).key d = Int.ofNat N * d := rfl
+example (a N U : Nat) (d : Int) :
+    (MetricKind.l2 a N U).key d = (Int.ofNat a * d - Int.ofNat N * Int.ofNat U) * Int.ofNat N :=
+  rfl
+example (W C S : Nat) (d : Int) :
+    (MetricKind.hybrid W C S).key d = Int.ofNat W * d + Int.ofNat C * Int.ofNat S := rfl
+example (N e : Nat) : (MetricKind.dot N).radius e = N * e := rfl
+example (a N U e : Nat) : (MetricKind.l2 a N U).radius e = (a * e) * N := rfl
+example (W C S e : Nat) : (MetricKind.hybrid W C S).radius e = W * e := rfl
+example : MetricKind → Unit
+  | .dot _ => ()
+  | .l2 _ _ _ => ()
+  | .hybrid _ _ _ => ()
+
+example (P : Nat) (x q : Int) :
+    FloorCert P x q ↔
+      (x = Int.ofNat P * q + Int.ofNat (x - Int.ofNat P * q).toNat ∧
+        (x - Int.ofNat P * q).toNat < P) := Iff.rfl
+example (P r rq2 : Nat) :
+    RadiusCert P r rq2 ↔
+      (2 ≤ rq2 ∧ r = P * (rq2 - 2) + (r - P * (rq2 - 2)) ∧ r - P * (rq2 - 2) < P) := Iff.rfl
+
+/-- `none` is the engine's empty-heap sentinel `i64::MIN`: nothing is skipped. -/
+example (P : Nat) (ub : Int) : skipSpec P ub none = false := rfl
+example (P : Nat) (ub cut : Int) :
+    skipSpec P ub (some cut) = decide (ub < Int.ofNat P * cut) := rfl
+
+example (cq : Int) (rq2 : Nat) (skip : Bool) :
+    (MetricStep.mk cq rq2 skip).cq = cq ∧ (MetricStep.mk cq rq2 skip).rq2 = rq2 ∧
+      (MetricStep.mk cq rq2 skip).skip = skip := ⟨rfl, rfl, rfl⟩
+example (st : MetricStep) : st = ⟨st.cq, st.rq2, st.skip⟩ := rfl
+
+example (m : MetricKind) (s : Nat) (v : Int) (e : Nat) (cut : Option Int) (st : MetricStep) :
+    StepOk m s v e cut st ↔
+      (FloorCert (2 ^ s) (m.key v) st.cq ∧ RadiusCert (2 ^ s) (m.radius e) st.rq2 ∧
+        st.skip = skipSpec (2 ^ s) (m.key (v + Int.ofNat e)) cut) := Iff.rfl
+
+/-! ## Headline theorems: a checked step is sound
+
+A step that passes `StepOk` meets the hypotheses of the enclosure and lazy-prune theorems
+above. `P` here is `2 ^ s`.
+-/
+
+/-- A checked radius is `⌊r / P⌋ + 2`. -/
+theorem radius_cert_spec {P r rq2 : Nat} (h : RadiusCert P r rq2) :
+    ∃ rq rr : Nat, rq2 = rq + 2 ∧ r = P * rq + rr ∧ rr < P :=
+  radiusCert_spec h
+
+/-- Dot: a checked step's shifted interval contains `⌊N·D / P⌋`. -/
+theorem dot_checked_step_encloses (P N : Nat) (v : Int) (e : Nat) (cq : Int) (rq2 : Nat)
+    (hc : FloorCert P (Int.ofNat N * v) cq) (hr : RadiusCert P (N * e) rq2)
+    (D : Int) (hD : tvContains ⟨v, e⟩ D) (kq : Int) (kr : Nat)
+    (hk : Int.ofNat N * D = Int.ofNat P * kq + Int.ofNat kr) (hkr : kr < P) :
+    TrackedVal.contains ⟨cq, rq2⟩ kq :=
+  dot_step_encloses P N v e cq rq2 hc hr D hD kq kr hk hkr
+
+/-- L2: a checked step's shifted interval contains `⌊(a·D − N·U)·N / P⌋`. -/
+theorem l2_checked_step_encloses (P a N U : Nat) (v : Int) (e : Nat) (cq : Int) (rq2 : Nat)
+    (hc : FloorCert P ((Int.ofNat a * v - Int.ofNat N * Int.ofNat U) * Int.ofNat N) cq)
+    (hr : RadiusCert P ((a * e) * N) rq2)
+    (D : Int) (hD : tvContains ⟨v, e⟩ D) (kq : Int) (kr : Nat)
+    (hk : (Int.ofNat a * D - Int.ofNat N * Int.ofNat U) * Int.ofNat N =
+      Int.ofNat P * kq + Int.ofNat kr) (hkr : kr < P) :
+    TrackedVal.contains ⟨cq, rq2⟩ kq :=
+  l2_step_encloses P a N U v e cq rq2 hc hr D hD kq kr hk hkr
+
+/-- Hybrid: a checked step's shifted interval contains `⌊(W·D + C·S) / P⌋`. -/
+theorem hybrid_checked_step_encloses (P W C S : Nat) (v : Int) (e : Nat) (cq : Int) (rq2 : Nat)
+    (hc : FloorCert P (Int.ofNat W * v + Int.ofNat C * Int.ofNat S) cq)
+    (hr : RadiusCert P (W * e) rq2)
+    (D : Int) (hD : tvContains ⟨v, e⟩ D) (kq : Int) (kr : Nat)
+    (hk : Int.ofNat W * D + Int.ofNat C * Int.ofNat S = Int.ofNat P * kq + Int.ofNat kr)
+    (hkr : kr < P) :
+    TrackedVal.contains ⟨cq, rq2⟩ kq :=
+  hybrid_step_encloses P W C S v e cq rq2 hc hr D hD kq kr hk hkr
+
+/-- Dot: a checked skip drops only a document strictly below a held key. -/
+theorem dot_checked_skip (P N : Nat) (v : Int) (e : Nat) (cut kq : Int) (kr : Nat)
+    (Kheld : Int)
+    (hs : skipSpec P ((MetricKind.dot N).key (v + Int.ofNat e)) (some cut) = true)
+    (D : Int) (hD : tvContains ⟨v, e⟩ D)
+    (hcut : cut ≤ kq) (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) :
+    (MetricKind.dot N).key D < Kheld :=
+  dot_skip_sound P N v e cut kq kr Kheld hs D hD hcut hK
+
+/-- L2: a checked skip drops only a document strictly below a held key. -/
+theorem l2_checked_skip (P a N U : Nat) (v : Int) (e : Nat) (cut kq : Int) (kr : Nat)
+    (Kheld : Int)
+    (hs : skipSpec P ((MetricKind.l2 a N U).key (v + Int.ofNat e)) (some cut) = true)
+    (D : Int) (hD : tvContains ⟨v, e⟩ D)
+    (hcut : cut ≤ kq) (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) :
+    (MetricKind.l2 a N U).key D < Kheld :=
+  l2_skip_sound P a N U v e cut kq kr Kheld hs D hD hcut hK
+
+/-- Hybrid: a checked skip drops only a document strictly below a held key. -/
+theorem hybrid_checked_skip (P W C S : Nat) (v : Int) (e : Nat) (cut kq : Int) (kr : Nat)
+    (Kheld : Int)
+    (hs : skipSpec P ((MetricKind.hybrid W C S).key (v + Int.ofNat e)) (some cut) = true)
+    (D : Int) (hD : tvContains ⟨v, e⟩ D)
+    (hcut : cut ≤ kq) (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) :
+    (MetricKind.hybrid W C S).key D < Kheld :=
+  hybrid_skip_sound P W C S v e cut kq kr Kheld hs D hD hcut hK
 
 end Ultrafine.Spec

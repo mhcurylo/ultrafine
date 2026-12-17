@@ -45,13 +45,16 @@ Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
   intervals and fixed edge cases (`rust/tests/differential_lean.rs`).
 * `--mode wal-replay`: `applyOp` / `compact` / prefix replay against a persisted and reopened
   Rust store, including `open_readonly_at` (`rust/tests/differential_lean.rs`).
+* `--mode metric`: the per-document Dot / L2 / hybrid stage (floored centre, radius `+ 2`)
+  and lazy-prune decision against `StepOk` (`Spec/Metric`), over the engine's input ranges and
+  exact cutoff ties (`rust/tests/differential_lean.rs`). It checks the `lean_bridge` entry
+  points, which run the scan loop's `stage` / `skips`; the loop's arguments to them are covered
+  by the brute-force component tests only.
 * `--mode scores` and `--mode dot-blockwise`: `certifyTop1` and `trackedDotScaled` /
   `sumTracked`, driven by `bench/run_benchmark.py` only. They do not run in `cargo xtask verify`.
 
 Proved, but the Rust code is not compared against Lean:
 
-* `Spec/Metric`: the Dot / L2 / hybrid key maps, floor shift and lazy prune
-  (`rust/src/engine/metric.rs`).
 * `Spec/Dot`: the Cauchy–Schwarz error bounds and the shifted vertical-tile kernel
   (`rust/src/simd/`).
 * `Spec/Rrf`: the fraction order (`rust/src/rrf.rs`; the accumulation has a Rust-side rational

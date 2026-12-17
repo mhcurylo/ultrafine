@@ -34,6 +34,8 @@ pub use certify::{
 };
 pub use exact::ExactStore;
 use exact::open_exact_file;
+#[doc(hidden)]
+pub use metric::lean_bridge;
 pub use metric::u_sq_bound;
 pub(crate) use metric::{DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec, ScoreMap};
 use ufv::{create_parent_dir, temp_sibling_path, write_ufv3_file};

@@ -168,6 +168,25 @@ open Ultrafine Blur
 #print axioms trackedDotBothL2_sound
 #print axioms asymBlockDotShifted_eq
 
+-- `Guard/MetricCheck.lean`: executable check of the engine's metric step
+#print axioms MetricKind.key
+#print axioms MetricKind.radius
+#print axioms FloorCert
+#print axioms instDecidableFloorCert
+#print axioms RadiusCert
+#print axioms instDecidableRadiusCert
+#print axioms skipSpec
+#print axioms StepOk
+#print axioms instDecidableStepOk
+#print axioms radiusCert_spec
+#print axioms dot_step_encloses
+#print axioms l2_step_encloses
+#print axioms hybrid_step_encloses
+#print axioms skip_sound
+#print axioms dot_skip_sound
+#print axioms l2_skip_sound
+#print axioms hybrid_skip_sound
+
 -- `Ultrafine/Spec/*.lean`: headline theorems of the checked specification
 -- Spec/Interval
 #print axioms Spec.interval_order_sound
@@ -199,6 +218,13 @@ open Ultrafine Blur
 #print axioms Spec.l2_lazy_prune
 #print axioms Spec.hybrid_lazy_prune
 #print axioms Spec.shifted_fits_i64
+#print axioms Spec.radius_cert_spec
+#print axioms Spec.dot_checked_step_encloses
+#print axioms Spec.l2_checked_step_encloses
+#print axioms Spec.hybrid_checked_step_encloses
+#print axioms Spec.dot_checked_skip
+#print axioms Spec.l2_checked_skip
+#print axioms Spec.hybrid_checked_skip
 -- Spec/Rrf
 #print axioms Spec.rrf_before_irrefl
 #print axioms Spec.rrf_before_trans

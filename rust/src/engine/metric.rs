@@ -182,7 +182,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
                 tau = cutoff_threshold(c, self.shift);
             }
             let rec = self.recs[doc_of(j)];
-            if self.key(rec, v + e as i64) < tau {
+            if self.skips(rec, v, e, tau) {
                 continue;
             }
             let (v, e) = self.stage_rec(rec, v, e);
@@ -210,7 +210,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
                 tau = cutoff_threshold(c, self.shift);
             }
             let rec = self.recs[pos0 + j];
-            if self.key(rec, v + e as i64) < tau {
+            if self.skips(rec, v, e, tau) {
                 continue;
             }
             let (v, e) = self.stage_rec(rec, v, e);
@@ -233,6 +233,12 @@ impl<const L2: bool> IntMap<'_, L2> {
         } else {
             n * i128::from(d)
         }
+    }
+
+    /// Lazy-prune test at threshold `tau = cutoff << s`: the key at the upper end `v + e`.
+    #[inline(always)]
+    fn skips(&self, rec: DocRec, v: i64, e: u64, tau: i128) -> bool {
+        self.key(rec, v + e as i64) < tau
     }
 
     #[inline(always)]
@@ -326,7 +332,7 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
                 tau = cutoff_threshold(c, self.shift);
             }
             let doc = doc_of(j);
-            if self.exact(doc, v + e as i64) < tau {
+            if self.skips(doc, v, e, tau) {
                 continue;
             }
             let (v, e) = self.stage(doc, v, e);
@@ -354,7 +360,7 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
                 tau = cutoff_threshold(c, self.shift);
             }
             let doc = pos0 + j;
-            if self.exact(doc, v + e as i64) < tau {
+            if self.skips(doc, v, e, tau) {
                 continue;
             }
             let (v, e) = self.stage(doc, v, e);
@@ -364,6 +370,80 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
     #[inline(always)]
     fn exact(&self, doc: usize, dot: i64) -> i128 {
         self.w_d * i128::from(dot) + self.c * i128::from(self.sparse[doc].into())
+    }
+}
+
+impl<A: Copy + Into<u64> + Sync> HybridMap<'_, A> {
+    /// Lazy-prune test at threshold `tau = cutoff << s`: the key at the upper end `v + e`.
+    #[inline(always)]
+    fn skips(&self, doc: usize, v: i64, e: u64, tau: i128) -> bool {
+        self.exact(doc, v + e as i64) < tau
+    }
+}
+
+/// One document through the engine's Dot / L2 / hybrid step, for the differential test against
+/// `ultrafine-guard --mode metric` (Lean `StepOk`, `Guard/MetricCheck.lean`). Each function
+/// runs the same `stage` and `skips` code as the scan loops and returns
+/// `(c >> shift, (r >> shift) + 2, skip)`; `cut == i64::MIN` is the empty-heap sentinel.
+#[doc(hidden)]
+pub mod lean_bridge {
+    use super::{DocRec, HybridMap, IntMap, ScoreMap, cutoff_threshold};
+
+    /// Dot (`l2 == false`, key `N d`) or L2 (key `(a d - N U) N`) with `N = norm_q20`,
+    /// `U = u_sq`.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn int_step(
+        l2: bool,
+        a: i64,
+        norm_q20: u64,
+        u_sq: u32,
+        shift: u32,
+        v: i64,
+        e: u64,
+        cut: i64,
+    ) -> (i64, u64, bool) {
+        let recs = [DocRec { norm_q20, u_sq }];
+        let tau = cutoff_threshold(cut, shift);
+        if l2 {
+            let m = IntMap::<true> {
+                recs: &recs,
+                a,
+                shift,
+            };
+            let (cq, rq) = m.stage(0, v, e);
+            (cq, rq, m.skips(recs[0], v, e, tau))
+        } else {
+            let m = IntMap::<false> {
+                recs: &recs,
+                a,
+                shift,
+            };
+            let (cq, rq) = m.stage(0, v, e);
+            (cq, rq, m.skips(recs[0], v, e, tau))
+        }
+    }
+
+    /// Hybrid, key `w_d d + c s_d`.
+    #[must_use]
+    pub fn hybrid_step(
+        w_d: u32,
+        c: u128,
+        s_d: u64,
+        shift: u32,
+        v: i64,
+        e: u64,
+        cut: i64,
+    ) -> (i64, u64, bool) {
+        let sparse = [s_d];
+        let m = HybridMap {
+            sparse: &sparse,
+            w_d: i128::from(w_d),
+            c: c as i128,
+            shift,
+        };
+        let (cq, rq) = m.stage(0, v, e);
+        (cq, rq, m.skips(0, v, e, cutoff_threshold(cut, shift)))
     }
 }
 

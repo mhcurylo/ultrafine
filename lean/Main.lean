@@ -1,6 +1,7 @@
 import Ultrafine.Guard.Dot
 import Ultrafine.Guard.TopK
 import Ultrafine.Wal.Model
+import Ultrafine.Guard.MetricCheck
 
 open Ultrafine
 
@@ -42,6 +43,13 @@ Modes:
         C                           checkpoint (observationally identity, `checkpoint_sound`)
         K                           compact
       Emits the surviving live entries in slot order: `L\t<id>\t<vecTag>\t<plTag>`.
+
+  --mode metric
+      Checks engine per-document metric steps (`Guard/MetricCheck.lean`, `StepOk`):
+        <id>\t<kind>\t<params>\t<shift>\t<v>\t<e>\t<cut>\t<cq>\t<rq2>\t<skip>
+      kind/params: `D` `N` | `L` `a,N,U` | `H` `W,C,S`; `cut` is an Int or `-` (empty-heap
+      sentinel); `cq`, `rq2`, `skip` (0/1) are the engine's outputs. Emits `<id>\tOK`, or
+      `<id>\tFAIL\t<floor>\t<radius>\t<skip>` with each check as 1 (passed) or 0.
 -/
 
 private structure QuantBlock where
@@ -289,6 +297,64 @@ private def runWalReplayMode : IO UInt32 := do
   stdout.flush
   return 0
 
+private def parseMetricKind (kind params : String) : Except String MetricKind := do
+  let ps ← (params.splitOn ",").mapM parseNatStrict
+  match kind, ps with
+  | "D", [n] => return .dot n
+  | "L", [a, n, u] => return .l2 a n u
+  | "H", [w, c, sp] => return .hybrid w c sp
+  | _, _ => .error s!"invalid metric kind/params: '{kind}' '{params}'"
+
+private def parseCut (tok : String) : Except String (Option Int) :=
+  if tok == "-" then .ok none else (parseIntStrict tok).map some
+
+private def parseBit (tok : String) : Except String Bool :=
+  match tok with
+  | "0" => .ok false
+  | "1" => .ok true
+  | _ => .error s!"invalid bit: '{tok}'"
+
+private def bitStr (b : Bool) : String := if b then "1" else "0"
+
+private def checkMetricLine (fields : List String) : Except String String := do
+  match fields with
+  | [id, kind, params, sh, vs, es, cs, cqs, rqs, sks] =>
+      let m ← parseMetricKind kind params
+      let s ← parseNatStrict sh
+      let v ← parseIntStrict vs
+      let e ← parseNatStrict es
+      let cut ← parseCut cs
+      let st : MetricStep := ⟨← parseIntStrict cqs, ← parseNatStrict rqs, ← parseBit sks⟩
+      if decide (StepOk m s v e cut st) then
+        return s!"{id}\tOK"
+      let P := 2 ^ s
+      let fl := decide (FloorCert P (m.key v) st.cq)
+      let ra := decide (RadiusCert P (m.radius e) st.rq2)
+      let sk := st.skip == skipSpec P (m.key (v + Int.ofNat e)) cut
+      return s!"{id}\tFAIL\t{bitStr fl}\t{bitStr ra}\t{bitStr sk}"
+  | _ => .error "expected 10 tab-separated fields"
+
+private def runMetricMode : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  let stderr ← IO.getStderr
+  let mut lineNo : Nat := 0
+  while true do
+    let raw ← stdin.getLine
+    if raw.isEmpty then
+      break
+    lineNo := lineNo + 1
+    let line := stripLineEnd raw
+    if line.isEmpty then
+      continue
+    match checkMetricLine (line.splitOn "\t") with
+    | .error msg =>
+        stderr.putStrLn s!"error on line {lineNo}: {msg}"
+        return 1
+    | .ok out => stdout.putStrLn out
+  stdout.flush
+  return 0
+
 private def checkEq {α : Type} [DecidableEq α] [Repr α] (name : String) (actual expected : α) : IO Bool := do
   if actual = expected then
     return true
@@ -417,15 +483,25 @@ private def runSelfTest : IO UInt32 := do
   ok := ok && (← checkEq "wal_clear_resets" (liveEntries sClr) [("a", "v9", "p9")])
   ok := ok && (← checkEq "wal_clear_reupsert" (lookup sClr "a") (some ("v9", "p9")))
 
+  -- 14. Metric step checker: floor (not truncation) of negative centres, `+ 2` radius,
+  --     strict skip at an exact tie, no skip at the empty-heap sentinel.
+  --     Dot N = 3, v = -7, e = 5, s = 1: c = -21 → -11, r = 15 → 7 + 2, ub = -6 = 2·(-3).
+  let mDot : MetricKind := .dot 3
+  ok := ok && (← checkEq "metric_step_ok" (decide (StepOk mDot 1 (-7) 5 (some (-3)) ⟨-11, 9, false⟩)) true)
+  ok := ok && (← checkEq "metric_tie_no_skip" (decide (StepOk mDot 1 (-7) 5 (some (-3)) ⟨-11, 9, true⟩)) false)
+  ok := ok && (← checkEq "metric_radius_plus_one" (decide (StepOk mDot 1 (-7) 5 (some (-3)) ⟨-11, 8, false⟩)) false)
+  ok := ok && (← checkEq "metric_floor_not_trunc" (decide (StepOk mDot 1 (-7) 5 (some (-3)) ⟨-10, 9, false⟩)) false)
+  ok := ok && (← checkEq "metric_sentinel_no_skip" (decide (StepOk mDot 1 (-7) 5 none ⟨-11, 9, false⟩)) true)
+
   if ok then
-    IO.println "ultrafine-guard self-test: PASS (31/31 assertions)"
+    IO.println "ultrafine-guard self-test: PASS (36/36 assertions)"
     return 0
   else
     IO.eprintln "ultrafine-guard self-test: FAIL"
     return 1
 
 private def printUsage : IO Unit := do
-  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay] [--k K] [--uniform] [--emit-scores]"
+  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay|metric] [--k K] [--uniform] [--emit-scores]"
 
 def main (args : List String) : IO UInt32 := do
   let mut selfTest := false
@@ -477,6 +553,8 @@ def main (args : List String) : IO UInt32 := do
     runDotBlockwiseMode uniform emitScores
   else if mode == "wal-replay" then
     runWalReplayMode
+  else if mode == "metric" then
+    runMetricMode
   else
     IO.eprintln s!"unknown mode: {mode}"
     printUsage
