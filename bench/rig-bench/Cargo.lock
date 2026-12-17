@@ -4563,9 +4563,9 @@ dependencies = [
 
 [[package]]
 name = "rig-ultrafine"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b616fe5f34f53c9745d0ede7ff4092a216338e5de911060b527c7c0118ca47ba"
+checksum = "f189caae6c8f2c2d04b73ae92ed9d2204866cfd792b1d251cf1f259d0b8f157c"
 dependencies = [
  "rig-core",
  "serde",
@@ -5648,7 +5648,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ultrafine-rig-bench"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -5671,9 +5671,9 @@ dependencies = [
 
 [[package]]
 name = "ultrafine-vec"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e90e9753b9a0a376e9f1a2f5896a3fd40265fe20ccb59b733121a5f4630d434"
+checksum = "008404b85e1f0183904d14be912144e200359c0825363e5c55f52668a65b86dd"
 dependencies = [
  "blake3",
  "crc32fast",
