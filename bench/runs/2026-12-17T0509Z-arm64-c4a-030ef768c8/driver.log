@@ -1,0 +1,21 @@
+== Thu 17 Dec 2026 04:56:01 GMT ultrafine-arm-8: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP    STATUS
+ultrafine-arm-8  europe-west4-a  c4a-standard-8               10.164.0.26  34.141.204.13  RUNNING
+030ef76 bench: update rig-bench Cargo.lock for 0.2.6
+started
+== Thu 17 Dec 2026 05:02:16 GMT ultrafine-arm-8 poll 1: setup
+== Thu 17 Dec 2026 05:07:21 GMT ultrafine-arm-8 poll 2: setup
+== Thu 17 Dec 2026 05:12:25 GMT ultrafine-arm-8 poll 3: == 05:12:22 t=8 batch_competitors
+== Thu 17 Dec 2026 05:17:29 GMT ultrafine-arm-8 poll 4: == 05:16:16 t=8 pdx_head_to_head
+== Thu 17 Dec 2026 05:22:33 GMT ultrafine-arm-8 poll 5: == 05:22:25 t=4 standalone_systems
+== Thu 17 Dec 2026 05:27:37 GMT ultrafine-arm-8 poll 6: == 05:25:49 t=4 pdx_head_to_head
+== Thu 17 Dec 2026 05:32:41 GMT ultrafine-arm-8 poll 7: == 05:31:00 t=1 standalone_systems
+== Thu 17 Dec 2026 05:37:44 GMT ultrafine-arm-8: copy
+copied
+== Thu 17 Dec 2026 05:37:47 GMT ultrafine-arm-8: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+Listed 0 items.

@@ -1,0 +1,75 @@
+{
+  "hardware": "aarch64, Linux aarch64, 8 CPUs; Linux: 1 threads pinned to CPUs [0]",
+  "rows": [
+    {
+      "selectivity_pct": 1,
+      "allowed_docs": 987,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 0.2501950300029421,
+      "qps": 3996.8819524042538,
+      "recall_fp32": 1.0,
+      "exact_set_fp32": 1.0,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 36.79
+    },
+    {
+      "selectivity_pct": 5,
+      "allowed_docs": 5110,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 1.1129022699969937,
+      "qps": 898.5514963525965,
+      "recall_fp32": 1.0,
+      "exact_set_fp32": 1.0,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 41.69
+    },
+    {
+      "selectivity_pct": 10,
+      "allowed_docs": 10127,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 2.0720167299987224,
+      "qps": 482.62158578257066,
+      "recall_fp32": 1.0,
+      "exact_set_fp32": 1.0,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 40.32
+    },
+    {
+      "selectivity_pct": 25,
+      "allowed_docs": 25109,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 3.3808753200037245,
+      "qps": 295.7813895363933,
+      "recall_fp32": 0.9970000000000002,
+      "exact_set_fp32": 0.97,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 38.51
+    },
+    {
+      "selectivity_pct": 50,
+      "allowed_docs": 50059,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 3.500917850001315,
+      "qps": 285.6393788273622,
+      "recall_fp32": 1.0,
+      "exact_set_fp32": 1.0,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 39.3
+    }
+  ]
+}

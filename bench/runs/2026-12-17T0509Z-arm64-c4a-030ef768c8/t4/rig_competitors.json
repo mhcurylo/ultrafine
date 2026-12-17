@@ -1,0 +1,60 @@
+{
+  "cores": 4,
+  "n_docs": 100000,
+  "dim": 768,
+  "n_queries": 100,
+  "k": 10,
+  "tenant_mode": "fixed",
+  "build_s": {
+    "rig-ultrafine": 0.86992208
+  },
+  "build_threads": {
+    "rig-ultrafine": 4
+  },
+  "rows": [
+    {
+      "engine": "rig-ultrafine (mmap, coal)",
+      "filter": "none",
+      "concurrency": 1,
+      "queries": 100,
+      "p50_ms": 0.9995780000000001,
+      "p99_ms": 1.148922,
+      "qps": 991.4605404504945,
+      "exset": 1.0,
+      "heartbeat_max_ms": 1.9400810000000002
+    },
+    {
+      "engine": "rig-ultrafine (mmap, coal)",
+      "filter": "none",
+      "concurrency": 8,
+      "queries": 100,
+      "p50_ms": 4.195282,
+      "p99_ms": 5.257943,
+      "qps": 1840.9225334091082,
+      "exset": 1.0,
+      "heartbeat_max_ms": 2.533942
+    },
+    {
+      "engine": "rig-ultrafine (mmap, coal)",
+      "filter": "1%",
+      "concurrency": 1,
+      "queries": 100,
+      "p50_ms": 0.25952000000000003,
+      "p99_ms": 0.30951,
+      "qps": 3820.1582569320785,
+      "exset": 0.99,
+      "heartbeat_max_ms": 1.20026
+    },
+    {
+      "engine": "rig-ultrafine (mmap, coal)",
+      "filter": "1%",
+      "concurrency": 8,
+      "queries": 100,
+      "p50_ms": 0.851719,
+      "p99_ms": 1.297826,
+      "qps": 8636.880828491066,
+      "exset": 0.99,
+      "heartbeat_max_ms": 1.70864
+    }
+  ]
+}

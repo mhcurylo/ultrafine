@@ -1,0 +1,59 @@
+{
+  "hardware": "x86_64, Linux x86_64, 4 CPUs; Linux: 1 threads pinned to CPUs [0]",
+  "rrf_k": 60,
+  "prefetch": 50,
+  "rows": [
+    {
+      "dataset": "scifact",
+      "n_docs": 5183,
+      "mode": "sparse",
+      "engine": "ultrafine search_sparse (exact int)",
+      "threads": "1T",
+      "build_s": 0.1893124059999991,
+      "p50_ms": 0.03757600006792927,
+      "p99_ms": 0.06372269984922235,
+      "mean_ms": 0.03871686333544252,
+      "exact_set": 1.0,
+      "ndcg10": 0.7024466040656869
+    },
+    {
+      "dataset": "scifact",
+      "n_docs": 5183,
+      "mode": "hybrid",
+      "engine": "ultrafine dense + sparse + rrf_fuse",
+      "threads": "1T",
+      "build_s": 0.1893124059999991,
+      "p50_ms": 0.20904300004076504,
+      "p99_ms": 0.26881435979021256,
+      "mean_ms": 0.21620387334072197,
+      "exact_set": 0.9966666666666667,
+      "ndcg10": 0.7193146833268309
+    },
+    {
+      "dataset": "fiqa",
+      "n_docs": 57638,
+      "mode": "sparse",
+      "engine": "ultrafine search_sparse (exact int)",
+      "threads": "1T",
+      "build_s": 1.9328553970001394,
+      "p50_ms": 0.21981949998917116,
+      "p99_ms": 0.365630430096644,
+      "mean_ms": 0.22215466358347052,
+      "exact_set": 0.9922839506172839,
+      "ndcg10": 0.34783232806286835
+    },
+    {
+      "dataset": "fiqa",
+      "n_docs": 57638,
+      "mode": "hybrid",
+      "engine": "ultrafine dense + sparse + rrf_fuse",
+      "threads": "1T",
+      "build_s": 1.9328553970001394,
+      "p50_ms": 1.122132999967107,
+      "p99_ms": 1.4444452099928637,
+      "mean_ms": 1.1249151311753176,
+      "exact_set": 0.9783950617283951,
+      "ndcg10": 0.40749856684165686
+    }
+  ]
+}

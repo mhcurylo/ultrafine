@@ -1,0 +1,165 @@
+{
+ "bench/bench_batch_competitors.py": {
+  "sources": [
+   "bench/_competitors.py",
+   "bench/_cores.py",
+   "bench/bench_batch_competitors.py"
+  ],
+  "ultrafine": {
+   "commit": "692435ffdaf4b81f0a2db75a5392486a2fd97f8dfd1579f1e49c63d0b6a91a85",
+   "version": "0.2.5",
+   "dirty": true
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "pdxearch",
+    "version": "0.5"
+   },
+   {
+    "name": "pgvector",
+    "version": "0.5.1"
+   },
+   {
+    "name": "psycopg",
+    "version": "3.3.10"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "usearch",
+    "version": "2.26.6"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "qdrant (server)",
+    "version": "1.20.3"
+   },
+   {
+    "name": "postgres (server)",
+    "version": "18.7"
+   }
+  ],
+  "steps": [
+   "batch_competitors"
+  ]
+ },
+ "bench/bench_filtered.py": {
+  "sources": [
+   "bench/_competitors.py",
+   "bench/_cores.py",
+   "bench/bench_filtered.py"
+  ],
+  "ultrafine": {
+   "commit": "692435ffdaf4b81f0a2db75a5392486a2fd97f8dfd1579f1e49c63d0b6a91a85",
+   "version": "0.2.5",
+   "dirty": true
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "lancedb",
+    "version": "0.42.1"
+   },
+   {
+    "name": "pdxearch",
+    "version": "0.5"
+   },
+   {
+    "name": "pgvector",
+    "version": "0.5.1"
+   },
+   {
+    "name": "psycopg",
+    "version": "3.3.10"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "usearch",
+    "version": "2.26.6"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "qdrant (server)",
+    "version": "1.20.3"
+   },
+   {
+    "name": "postgres (server)",
+    "version": "18.7"
+   }
+  ],
+  "steps": [
+   "filtered"
+  ]
+ },
+ "bench/bench_standalone_pareto.py": {
+  "sources": [
+   "bench/_competitors.py",
+   "bench/_cores.py",
+   "bench/bench_standalone_pareto.py"
+  ],
+  "ultrafine": {
+   "commit": "692435ffdaf4b81f0a2db75a5392486a2fd97f8dfd1579f1e49c63d0b6a91a85",
+   "version": "0.2.5",
+   "dirty": true
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "pdxearch",
+    "version": "0.5"
+   },
+   {
+    "name": "pgvector",
+    "version": "0.5.1"
+   },
+   {
+    "name": "psycopg",
+    "version": "3.3.10"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "usearch",
+    "version": "2.26.6"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "qdrant (server)",
+    "version": "1.20.3"
+   },
+   {
+    "name": "postgres (server)",
+    "version": "18.7"
+   }
+  ],
+  "steps": [
+   "standalone_pareto"
+  ]
+ }
+}

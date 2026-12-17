@@ -1,0 +1,85 @@
+{
+  "hardware": "x86_64, Linux x86_64, 4 CPUs; Linux: 4 threads pinned to CPUs [0, 1, 2, 3]",
+  "rrf_k": 60,
+  "prefetch": 50,
+  "rows": [
+    {
+      "dataset": "scifact",
+      "n_docs": 5183,
+      "mode": "sparse",
+      "engine": "ultrafine search_sparse (exact int)",
+      "threads": "1T",
+      "build_s": 0.22647945499988964,
+      "p50_ms": 0.05072999999811145,
+      "p99_ms": 0.09053473999983906,
+      "mean_ms": 0.052902309999656914,
+      "exact_set": 1.0,
+      "ndcg10": 0.7024466040656869
+    },
+    {
+      "dataset": "scifact",
+      "n_docs": 5183,
+      "mode": "hybrid",
+      "engine": "ultrafine dense + sparse + rrf_fuse",
+      "threads": "1T",
+      "build_s": 0.22647945499988964,
+      "p50_ms": 0.322351000022536,
+      "p99_ms": 0.39765161992136194,
+      "mean_ms": 0.32500005999888043,
+      "exact_set": 0.9966666666666667,
+      "ndcg10": 0.7193146833268309
+    },
+    {
+      "dataset": "scifact",
+      "n_docs": 5183,
+      "mode": "hybrid",
+      "engine": "ultrafine dense + sparse + rrf_fuse",
+      "threads": "4T",
+      "build_s": 0.22647945499988964,
+      "p50_ms": 0.31529799991858454,
+      "p99_ms": 0.3793190300348215,
+      "mean_ms": 0.31814305333379406,
+      "exact_set": 0.9966666666666667,
+      "ndcg10": 0.7193146833268309
+    },
+    {
+      "dataset": "fiqa",
+      "n_docs": 57638,
+      "mode": "sparse",
+      "engine": "ultrafine search_sparse (exact int)",
+      "threads": "1T",
+      "build_s": 2.122847019999881,
+      "p50_ms": 0.3357590001087374,
+      "p99_ms": 0.5508778999660535,
+      "mean_ms": 0.33786645524582193,
+      "exact_set": 0.9922839506172839,
+      "ndcg10": 0.34783232806286835
+    },
+    {
+      "dataset": "fiqa",
+      "n_docs": 57638,
+      "mode": "hybrid",
+      "engine": "ultrafine dense + sparse + rrf_fuse",
+      "threads": "1T",
+      "build_s": 2.122847019999881,
+      "p50_ms": 1.7259049999438503,
+      "p99_ms": 1.999494009958198,
+      "mean_ms": 1.7326461882737054,
+      "exact_set": 0.9783950617283951,
+      "ndcg10": 0.40749856684165686
+    },
+    {
+      "dataset": "fiqa",
+      "n_docs": 57638,
+      "mode": "hybrid",
+      "engine": "ultrafine dense + sparse + rrf_fuse",
+      "threads": "4T",
+      "build_s": 2.122847019999881,
+      "p50_ms": 1.0233579999976428,
+      "p99_ms": 1.2875809398906313,
+      "mean_ms": 1.027121794755029,
+      "exact_set": 0.9783950617283951,
+      "ndcg10": 0.40749856684165686
+    }
+  ]
+}

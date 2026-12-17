@@ -1,0 +1,24 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+
+================ Selectivity 1% (bucket < 1: 987 / 100,000 docs, k=10) ================
+  ultrafine_vec.search_filtered (ord)          |   1T |  0.365 ms/q (  2739 QPS) | Rec@10=100.00% | ExSet=100.00% | reads=  36.8
+  ultrafine_vec.search_filtered (ord)          |   4T |  0.362 ms/q (  2764 QPS) | Rec@10=100.00% | ExSet=100.00% | reads=  36.8
+
+================ Selectivity 5% (bucket < 5: 5,110 / 100,000 docs, k=10) ================
+  ultrafine_vec.search_filtered (ord)          |   1T |  1.396 ms/q (   717 QPS) | Rec@10=100.00% | ExSet=100.00% | reads=  41.7
+  ultrafine_vec.search_filtered (ord)          |   4T |  1.382 ms/q (   724 QPS) | Rec@10=100.00% | ExSet=100.00% | reads=  41.7
+
+================ Selectivity 10% (bucket < 10: 10,127 / 100,000 docs, k=10) ================
+  ultrafine_vec.search_filtered (ord)          |   1T |  2.180 ms/q (   459 QPS) | Rec@10=100.00% | ExSet=100.00% | reads=  40.3
+  ultrafine_vec.search_filtered (ord)          |   4T |  0.884 ms/q (  1132 QPS) | Rec@10=100.00% | ExSet=100.00% | reads=  40.3
+
+================ Selectivity 25% (bucket < 25: 25,109 / 100,000 docs, k=10) ================
+  ultrafine_vec.search_filtered (ord)          |   1T |  3.226 ms/q (   310 QPS) | Rec@10= 99.70% | ExSet= 97.00% | reads=  38.5
+  ultrafine_vec.search_filtered (ord)          |   4T |  1.170 ms/q (   855 QPS) | Rec@10= 99.70% | ExSet= 97.00% | reads=  38.5
+
+================ Selectivity 50% (bucket < 50: 50,059 / 100,000 docs, k=10) ================
+  ultrafine_vec.search_filtered (ord)          |   1T |  3.832 ms/q (   261 QPS) | Rec@10=100.00% | ExSet=100.00% | reads=  39.3
+  ultrafine_vec.search_filtered (ord)          |   4T |  1.250 ms/q (   800 QPS) | Rec@10=100.00% | ExSet=100.00% | reads=  39.3
+
+[saved] /home/mika/ultrafine/bench/cache/filtered_results.json
+[cores] budget 4: peak 1.89 cores at t=2s (1-s windows, whole process tree) -> ok; max threads: main 9

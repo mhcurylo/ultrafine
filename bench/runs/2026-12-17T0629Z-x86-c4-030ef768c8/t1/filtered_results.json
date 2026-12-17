@@ -1,0 +1,75 @@
+{
+  "hardware": "x86_64, Linux x86_64, 4 CPUs; Linux: 1 threads pinned to CPUs [0]",
+  "rows": [
+    {
+      "selectivity_pct": 1,
+      "allowed_docs": 987,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 0.38337527999829035,
+      "qps": 2608.41022406155,
+      "recall_fp32": 1.0,
+      "exact_set_fp32": 1.0,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 36.79
+    },
+    {
+      "selectivity_pct": 5,
+      "allowed_docs": 5110,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 1.4564956499998516,
+      "qps": 686.5794621495106,
+      "recall_fp32": 1.0,
+      "exact_set_fp32": 1.0,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 41.69
+    },
+    {
+      "selectivity_pct": 10,
+      "allowed_docs": 10127,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 2.318478749998576,
+      "qps": 431.31730234776325,
+      "recall_fp32": 1.0,
+      "exact_set_fp32": 1.0,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 40.32
+    },
+    {
+      "selectivity_pct": 25,
+      "allowed_docs": 25109,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 3.642282180003349,
+      "qps": 274.55313745050927,
+      "recall_fp32": 0.9970000000000002,
+      "exact_set_fp32": 0.97,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 38.51
+    },
+    {
+      "selectivity_pct": 50,
+      "allowed_docs": 50059,
+      "k": 10,
+      "engine": "ultrafine_vec.search_filtered (ord)",
+      "threads": "1T",
+      "ms_per_q": 5.268526590002693,
+      "qps": 189.80638759564252,
+      "recall_fp32": 1.0,
+      "exact_set_fp32": 1.0,
+      "recall_ref": 1.0,
+      "exact_set_ref": 1.0,
+      "mean_exact_reads": 39.3
+    }
+  ]
+}

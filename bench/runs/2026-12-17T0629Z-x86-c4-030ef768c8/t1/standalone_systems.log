@@ -1,0 +1,59 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+
+==================== §2.2 Filter Selectivity Cliff (100k x 768d, 100q, k=10) ====================
+  [ultrafine] built 4 payload indexes on 100,000 docs in 59.3 ms
+  S=  0.1% | ultrafine VerifiedStore (1T)       | p50= 0.063 p99= 0.120ms ( 15228 QPS) | Rec=100.00% ExSet=100.00% | reads=   21.6
+  S=  1.0% | ultrafine VerifiedStore (1T)       | p50= 0.166 p99= 0.203ms (  5911 QPS) | Rec= 99.80% ExSet= 98.00% | reads=   36.1
+  S=  5.0% | ultrafine VerifiedStore (1T)       | p50= 0.382 p99= 0.420ms (  2602 QPS) | Rec=100.00% ExSet=100.00% | reads=   41.9
+  S= 10.0% | ultrafine VerifiedStore (1T)       | p50= 0.595 p99= 0.663ms (  1669 QPS) | Rec= 99.90% ExSet= 99.00% | reads=   37.7
+  S= 25.0% | ultrafine VerifiedStore (1T)       | p50= 1.215 p99= 1.819ms (   806 QPS) | Rec= 99.80% ExSet= 98.00% | reads=   37.4
+  S= 50.0% | ultrafine VerifiedStore (1T)       | p50= 2.245 p99= 2.558ms (   442 QPS) | Rec= 99.80% ExSet= 98.00% | reads=   40.1
+  S=100.0% | ultrafine VerifiedStore (1T)       | p50= 3.918 p99= 5.068ms (   251 QPS) | Rec=100.00% ExSet=100.00% | reads=   38.1
+
+==================== §2.3 Fresh-Process Open & RSS (warm page cache) ====================
+  100k_384d    | ultrafine_store_mmap   | load=   28.0ms | 1st_q=  3.72ms | RSS_load=+  59.2MB | RSS_1kq=+ 78.1MB (total  381.7MB)
+  100k_384d    | ultrafine_index_mmap   | load=   17.0ms | 1st_q=  3.60ms | RSS_load=+  45.2MB | RSS_1kq=+ 77.5MB (total  366.9MB)
+  100k_1536d   | ultrafine_store_mmap   | load=   64.3ms | 1st_q= 14.63ms | RSS_load=+ 188.8MB | RSS_1kq=+308.4MB (total  741.9MB)
+  100k_1536d   | ultrafine_index_mmap   | load=   52.9ms | 1st_q= 14.40ms | RSS_load=+ 174.8MB | RSS_1kq=+307.7MB (total  727.7MB)
+  1M_128d_sift | ultrafine_store_mmap   | load=  173.8ms | 1st_q= 16.97ms | RSS_load=+ 294.4MB | RSS_1kq=+266.2MB (total  804.7MB)
+
+==================== §2.4 Mutable Churn & compact() (50k x 384d, 10k mixed ops) ====================
+  -- ultrafine fsync_policy=batched: page cache per write, barrier every 64 ops / flush: kill -9 safe
+  [0% initial      ] live=50,000 tomb=0 | p50=0.941 p99=1.239ms
+  [wave_1          ] live=49,800 tomb=1,000 | p50=0.970 p99=1.042ms
+  [wave_2          ] live=49,603 tomb=1,996 | p50=0.986 p99=1.058ms
+  [wave_3          ] live=49,408 tomb=2,989 | p50=1.003 p99=1.075ms
+  [wave_4          ] live=49,216 tomb=3,979 | p50=1.022 p99=1.073ms
+  [wave_5          ] live=49,022 tomb=4,961 | p50=1.041 p99=1.093ms
+  [compact()] wall=94.4 ms
+  [post_compact    ] live=49,022 tomb=0 | p50=0.942 p99=2.125ms
+  -- ultrafine fsync_policy=every_op: full barrier per write (macOS F_FULLFSYNC): power-loss safe
+  [0% initial      ] live=50,000 tomb=0 | p50=0.940 p99=1.206ms
+  [wave_1          ] live=49,800 tomb=1,000 | p50=0.976 p99=1.044ms
+  [wave_2          ] live=49,603 tomb=1,996 | p50=0.993 p99=1.060ms
+  [wave_3          ] live=49,408 tomb=2,989 | p50=1.017 p99=1.085ms
+  [wave_4          ] live=49,216 tomb=3,979 | p50=1.032 p99=1.110ms
+  [wave_5          ] live=49,022 tomb=4,961 | p50=1.047 p99=1.104ms
+  [compact()] wall=95.3 ms
+  [post_compact    ] live=49,022 tomb=0 | p50=0.947 p99=1.895ms
+
+==================== §2.5 Zero-Read Certificate & Exact-Read Histogram ====================
+  scifact_384d       | ord=True  | sure= 3.26 | reads mean=35.05 med=33.0 p95= 60.1 | boundary_empty=  0.0% | bytes/q=   26921B (vs 3x=   46080B)
+  nfcorpus_384d      | ord=True  | sure= 3.32 | reads mean=33.93 med=31.0 p95= 59.9 | boundary_empty=  0.0% | bytes/q=   26062B (vs 3x=   46080B)
+  arxiv_100k_768d    | ord=True  | sure= 2.60 | reads mean=38.13 med=34.0 p95= 62.0 | boundary_empty=  0.0% | bytes/q=   58568B (vs 3x=   92160B)
+  dbpedia_100k_1536d | ord=True  | sure= 5.66 | reads mean=17.99 med=17.0 p95= 25.0 | boundary_empty=  1.0% | bytes/q=   55265B (vs 3x=  184320B)
+
+==================== §2.6 Arbitrary Dimensions & Native Rust MMR ====================
+  dim=   6 (pad=  32) | RAM=  2.60MB (0.46x) | bld=  10.4ms | p50=0.123 p99=0.152ms
+  dim=  31 (pad=  32) | RAM=  2.60MB (2.38x) | bld=  20.9ms | p50=0.119 p99=0.146ms
+  dim=  32 (pad=  32) | RAM=  2.60MB (2.46x) | bld=  21.2ms | p50=0.115 p99=0.141ms
+  dim=  33 (pad=  64) | RAM=  4.40MB (1.50x) | bld=  27.1ms | p50=0.196 p99=0.226ms
+  dim= 384 (pad= 384) | RAM= 22.40MB (3.43x) | bld= 239.2ms | p50=0.928 p99=1.786ms
+  dim= 385 (pad= 416) | RAM= 24.20MB (3.18x) | bld= 247.5ms | p50=0.994 p99=1.090ms
+  dim=1024 (pad=1024) | RAM= 58.40MB (3.51x) | bld= 662.1ms | p50=2.449 p99=4.593ms
+  dim=1536 (pad=1536) | RAM= 87.20MB (3.52x) | bld=1001.7ms | p50=4.136 p99=7.832ms
+  dim=3072 (pad=3072) | RAM=173.60MB (3.54x) | bld=1980.9ms | p50=14.536 p99=24.294ms
+  MMR (50k x 768d, k=10, fetch_k=40): Rust=2.021ms vs Python=2.815ms
+
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_systems.json
+[cores] budget 1: peak 1.01 cores at t=197s (1-s windows, whole process tree) -> ok; max threads: main 3, python 3

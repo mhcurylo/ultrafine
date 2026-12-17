@@ -1,0 +1,8 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+== rig_competitors: N=100000 dim=768 queries=100 k=10 cores=4 conc=[1, 8] filters=["none", "1%"] tenants=fixed max_tp=false stress=false
+  rig-ultrafine (mmap, coal)     | none | C=1  | p50=  1.000 p99=  1.149 ms |     991 QPS | ExSet=1.000 | hb_max=1.94 ms
+  rig-ultrafine (mmap, coal)     | none | C=8  | p50=  4.195 p99=  5.258 ms |    1841 QPS | ExSet=1.000 | hb_max=2.53 ms
+  rig-ultrafine (mmap, coal)     | 1%   | C=1  | p50=  0.260 p99=  0.310 ms |    3820 QPS | ExSet=0.990 | hb_max=1.20 ms
+  rig-ultrafine (mmap, coal)     | 1%   | C=8  | p50=  0.852 p99=  1.298 ms |    8637 QPS | ExSet=0.990 | hb_max=1.71 ms
+[saved] bench/cache/cloud/stage4/t4/rig_competitors.json
+[cores] budget 4: peak 1.26 cores at t=2s (1-s windows, whole process tree) -> ok; max threads: bench_rig_competitors 14, main 1

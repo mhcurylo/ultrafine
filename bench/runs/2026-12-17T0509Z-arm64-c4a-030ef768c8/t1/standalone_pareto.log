@@ -1,0 +1,25 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+
+==================== scifact_384d (N=5,183 x 384d, metric=cosine, Q=300, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =    2.3MB | bld= 0.02s | p50= 0.078 p99= 0.114ms ( 12689 QPS) | Rec= 99.90% ExSet= 99.00% (ref 100.00%) | qrel_nDCG=0.7129 | reads=   35.1
+  ultrafine VerifiedStore (cosine, mmap)   | 1T  | RAM =    2.3MB | bld= 0.04s | p50= 0.088 p99= 0.114ms ( 11252 QPS) | Rec= 99.90% ExSet= 99.00% (ref 100.00%) | qrel_nDCG=0.7129 | reads=   35.0
+
+==================== arxiv_100k_768d (N=100,000 x 768d, metric=cosine, Q=100, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =   88.0MB | bld= 0.65s | p50= 3.366 p99= 3.609ms (   295 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   38.1
+  ultrafine VerifiedStore (cosine, mmap)   | 1T  | RAM =   88.0MB | bld= 1.23s | p50= 3.540 p99= 3.728ms (   281 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   38.1
+
+==================== dbpedia_100k_1536d (N=100,000 x 1536d, metric=cosine, Q=100, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =  174.4MB | bld= 1.35s | p50= 7.114 p99= 7.385ms (   140 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   18.0
+  ultrafine VerifiedStore (cosine, mmap)   | 1T  | RAM =  174.4MB | bld= 2.40s | p50= 7.450 p99= 7.773ms (   134 QPS) | Rec=100.00% ExSet=100.00% (ref 100.00%) | reads=   18.0
+
+==================== sift_1m_128d_l2 (N=1,000,000 x 128d, metric=l2, Q=500, k=10) ====================
+  ultrafine VerifiedStore (l2, mmap)       | 1T  | RAM =  156.0MB | bld= 2.86s | p50= 8.862 p99= 9.332ms (   113 QPS) | Rec= 99.92% ExSet= 99.80% (ref  99.20%) | reads=   37.4
+
+==================== arxiv_1m_768d (N=1,000,000 x 768d, metric=cosine, Q=200, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =  880.0MB | bld= 6.94s | p50=34.546 p99=37.152ms (    29 QPS) | Rec= 99.95% ExSet= 99.50% (ref 100.00%) | reads=   41.8
+
+==================== dbpedia_500k_1536d (N=500,000 x 1536d, metric=cosine, Q=200, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)      | 1T  | RAM =  872.0MB | bld= 6.73s | p50=35.312 p99=37.768ms (    28 QPS) | Rec= 99.95% ExSet= 99.50% (ref 100.00%) | reads=   18.5
+
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_pareto.json (9 rows)
+[cores] budget 1: peak 1.02 cores at t=115s (1-s windows, whole process tree) -> ok; max threads: main 2

@@ -1,0 +1,41 @@
+== Wed 16 Dec 2026 21:14:47 GMT ultrafine-intel-4: create (c4-standard-8 / x86-c4 -> v025-patch-intel-4)
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-intel-4].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME               ZONE            MACHINE_TYPE   PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+ultrafine-intel-4  europe-west4-a  c4-standard-8               10.164.0.23  35.204.2.180  RUNNING
+692435f perf: implement D-087 and D-092 SIMD kernels pending remote A/B
+ bench/_competitors.py     | 61 +++++++++++++++++++++++++++++++++++++++--------
+ bench/cloud/run_stage4.sh | 13 ++++++----
+ bench/cloud/setup.sh      |  9 -------
+ 3 files changed, 60 insertions(+), 23 deletions(-)
+started
+== Wed 16 Dec 2026 21:21:34 GMT ultrafine-intel-4 poll 1: setup
+== Wed 16 Dec 2026 21:26:38 GMT ultrafine-intel-4 poll 2: == 21:21:55 t=4 batch_competitors
+== Wed 16 Dec 2026 21:31:42 GMT ultrafine-intel-4 poll 3: == 21:21:55 t=4 batch_competitors
+== Wed 16 Dec 2026 21:36:46 GMT ultrafine-intel-4 poll 4: == 21:21:55 t=4 batch_competitors
+== Wed 16 Dec 2026 21:41:50 GMT ultrafine-intel-4 poll 5: == 21:21:55 t=4 batch_competitors
+== Wed 16 Dec 2026 21:46:55 GMT ultrafine-intel-4 poll 6: == 21:21:55 t=4 batch_competitors
+== Wed 16 Dec 2026 21:51:59 GMT ultrafine-intel-4 poll 7: == 21:21:55 t=4 batch_competitors
+== Wed 16 Dec 2026 21:57:03 GMT ultrafine-intel-4 poll 8: == 21:21:55 t=4 batch_competitors
+== Wed 16 Dec 2026 22:02:39 GMT ultrafine-intel-4: re-attach watcher (copy_rel=stage4 label=v025-patch-intel-4 poll=180s max=120)
+== Wed 16 Dec 2026 22:02:42 GMT ultrafine-intel-4 poll 1: == 22:01:07 t=4 filtered
+== Wed 16 Dec 2026 22:05:46 GMT ultrafine-intel-4 poll 2: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:08:50 GMT ultrafine-intel-4 poll 3: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:11:54 GMT ultrafine-intel-4 poll 4: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:14:58 GMT ultrafine-intel-4 poll 5: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:18:02 GMT ultrafine-intel-4 poll 6: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:21:06 GMT ultrafine-intel-4 poll 7: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:24:10 GMT ultrafine-intel-4 poll 8: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:27:15 GMT ultrafine-intel-4 poll 9: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:30:20 GMT ultrafine-intel-4 poll 10: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:33:24 GMT ultrafine-intel-4 poll 11: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:36:28 GMT ultrafine-intel-4 poll 12: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:39:33 GMT ultrafine-intel-4 poll 13: == 22:03:53 t=4 standalone_pareto
+== Wed 16 Dec 2026 22:55:48 GMT ultrafine-intel-4 poll: == 22:03:53 t=4 standalone_pareto
+[23:02:01] poll: == 22:58:36 t=1 batch_competitors
+[23:08:44] poll: == 22:58:36 t=1 batch_competitors
+[23:14:15] poll: == 22:58:36 t=1 batch_competitors
+[23:30:10] poll: == 23:29:55 t=1 filtered
+[23:45:20] poll: DONE (== 23:32:16 t=1 standalone_pareto)

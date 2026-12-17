@@ -1,0 +1,12 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+
+=== scifact: 5,183 docs x 384d + SPLADE (190 nnz/doc, 80 nnz/query), 300 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  0.19s | p50=  0.038 p99=  0.064 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  0.19s | p50=  0.209 p99=  0.269 ms | ExSet= 99.67% | nDCG@10=0.7193
+
+=== fiqa: 57,638 docs x 384d + SPLADE (160 nnz/doc, 58 nnz/query), 648 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  1.93s | p50=  0.220 p99=  0.366 ms | ExSet= 99.23% | nDCG@10=0.3478
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  1.93s | p50=  1.122 p99=  1.444 ms | ExSet= 97.84% | nDCG@10=0.4075
+
+[saved] /home/mika/ultrafine/bench/cache/v4_sparse_hybrid.json
+[cores] budget 1: peak 1.01 cores at t=7s (1-s windows, whole process tree) -> ok; max threads: main 2

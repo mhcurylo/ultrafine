@@ -1,0 +1,19 @@
+[cores] Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7]
+
+==================== Mem0 Concurrent Agent Churn (8 threads, 10k base memories) ====================
+  UltrafineMem0VectorStore (every_op) | ops= 1600 ( 1640.4 ops/s) | search p50= 1.426ms | update p50= 3.134ms | delete p50= 2.766ms | err=0 res=0
+  UltrafineMem0VectorStore (group_commit) | ops= 4000 ( 5780.6 ops/s) | search p50= 0.230ms | update p50= 2.364ms | delete p50= 2.348ms | err=0 res=0
+  UltrafineMem0VectorStore (every_op, fsync off) | ops=40000 (10455.1 ops/s) | search p50= 0.757ms | update p50= 0.633ms | delete p50= 0.599ms | err=0 res=0
+
+==================== Mem0 Score Normalization (Issue #4453) ====================
+  Ultrafine (cosine       ): top1=0.7954 top10=0.7534 monotonic=True [0,1]=True
+  Ultrafine (euclidean    ): top1=0.6099 top10=0.5874 monotonic=True [0,1]=True
+  Ultrafine (inner_product): top1=0.7954 top10=0.7534 monotonic=True [0,1]=True
+
+==================== Mem0 Temporal + Multi-Tenant Filtering (10k & 50k) & search_batch ====================
+  N=10,000 | UltrafineMem0VectorStore   | p50= 0.165 p99= 0.243ms | ExSet=100.0%
+  N=50,000 | UltrafineMem0VectorStore   | p50= 0.444 p99= 0.614ms | ExSet=100.0%
+  [search_batch 100q @ 50k] UltrafineMem0VectorStore  : seq=  44.3ms vs batch=   6.4ms (0.064 ms/q, 6.91x, ExSet= 99.0%)
+
+[saved] /home/mika/ultrafine/bench/cache/v2_integration_mem0.json
+[cores] budget 8: peak 3.43 cores at t=9s (1-s windows, whole process tree) -> ok; max threads: main 25

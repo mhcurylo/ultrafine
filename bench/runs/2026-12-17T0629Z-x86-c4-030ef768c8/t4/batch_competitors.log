@@ -1,0 +1,23 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+== arxiv768_100k: n=100000 d=768 queries=1024 (100 distinct, scored) k=10 cores=Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+          none | ultrafine VerifiedStore (mmap)     | Q=1   | batch p50    1.107 p99    1.420 ms |   1.128 ms/q      887 QPS | ExSet 1.000
+          none | ultrafine VerifiedStore (mmap)     | Q=8   | batch p50    3.056 p99    3.952 ms |   0.388 ms/q     2577 QPS | ExSet 1.000
+          none | ultrafine VerifiedStore (mmap)     | Q=256 | batch p50   86.251 p99   86.382 ms |   0.337 ms/q     2971 QPS | ExSet 1.000
+            1% | ultrafine VerifiedStore (mmap)     | Q=1   | batch p50    0.359 p99    0.396 ms |   0.362 ms/q     2761 QPS | ExSet 0.990
+            1% | ultrafine VerifiedStore (mmap)     | Q=8   | batch p50    0.609 p99    0.790 ms |   0.077 ms/q    12985 QPS | ExSet 0.990
+            1% | ultrafine VerifiedStore (mmap)     | Q=256 | batch p50   10.050 p99   10.593 ms |   0.040 ms/q    25237 QPS | ExSet 0.990
+  1% clustered | ultrafine VerifiedStore (mmap)     | Q=1   | batch p50    0.065 p99    0.086 ms |   0.066 ms/q    15136 QPS | ExSet 1.000
+  1% clustered | ultrafine VerifiedStore (mmap)     | Q=8   | batch p50    0.327 p99    0.414 ms |   0.042 ms/q    23662 QPS | ExSet 1.000
+  1% clustered | ultrafine VerifiedStore (mmap)     | Q=256 | batch p50    9.154 p99    9.220 ms |   0.036 ms/q    27970 QPS | ExSet 1.000
+== arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, scored) k=10 cores=Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+          none | ultrafine VerifiedStore (mmap)     | Q=1   | batch p50   19.600 p99   21.553 ms |  19.712 ms/q       51 QPS | ExSet 0.989
+          none | ultrafine VerifiedStore (mmap)     | Q=8   | batch p50   35.803 p99   52.170 ms |   4.556 ms/q      219 QPS | ExSet 0.989
+          none | ultrafine VerifiedStore (mmap)     | Q=256 | batch p50  673.414 p99  680.521 ms |   2.635 ms/q      380 QPS | ExSet 0.989
+            1% | ultrafine VerifiedStore (mmap)     | Q=1   | batch p50    1.332 p99    2.456 ms |   1.419 ms/q      705 QPS | ExSet 0.987
+            1% | ultrafine VerifiedStore (mmap)     | Q=8   | batch p50    1.901 p99    2.689 ms |   0.249 ms/q     4023 QPS | ExSet 0.987
+            1% | ultrafine VerifiedStore (mmap)     | Q=256 | batch p50   22.692 p99   23.248 ms |   0.088 ms/q    11320 QPS | ExSet 0.987
+  1% clustered | ultrafine VerifiedStore (mmap)     | Q=1   | batch p50    0.235 p99    0.307 ms |   0.238 ms/q     4195 QPS | ExSet 0.992
+  1% clustered | ultrafine VerifiedStore (mmap)     | Q=8   | batch p50    0.787 p99    1.067 ms |   0.101 ms/q     9907 QPS | ExSet 0.992
+  1% clustered | ultrafine VerifiedStore (mmap)     | Q=256 | batch p50   19.415 p99   20.221 ms |   0.076 ms/q    13114 QPS | ExSet 0.992
+[saved] /home/mika/ultrafine/bench/cache/batch_competitors.json
+[cores] budget 4: peak 3.95 cores at t=64s (1-s windows, whole process tree) -> ok; max threads: main 8
