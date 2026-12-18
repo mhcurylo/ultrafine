@@ -13,10 +13,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Search results, tie-breaking, certificates and on-disk formats are unchanged. The `rig-ultrafine` API is unchanged.
 
 ### Added
+- Python: `store_from_texts(texts, embed, metadatas=, ids=, store=, text_key=, batch_size=)` embeds texts in chunks and upserts them into a `VerifiedStore`.
 - Python: `UltrafineVectorStore.client`, the backing `VerifiedStore`.
 
 ### Removed
-- Python: `UltrafineRAGStore`, `RetrievedDocument` (`ultrafine_vec.rag`) and the LangChain `UltrafineRetriever`. Use `VerifiedStore`, or `UltrafineVectorStore.as_retriever()` for a LangChain retriever (`DECISIONS.md` D-111).
+- Python: `UltrafineRAGStore`, `RetrievedDocument` (`ultrafine_vec.rag`) and the LangChain `UltrafineRetriever`. Use `store_from_texts` and `VerifiedStore`, or `UltrafineVectorStore.as_retriever()` for a LangChain retriever (`DECISIONS.md` D-111).
 
 ## [0.3.0] - 2026-12-18
 

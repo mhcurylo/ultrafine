@@ -73,6 +73,15 @@ with VerifiedStore.open_or_create(
     store.snapshot("./db_backup")
 ```
 
+**From texts.** `store_from_texts(texts, embed, metadatas=None, ids=None, store=None, text_key="text", batch_size=1024)` calls `embed(chunk) -> (len, dim)` per chunk and upserts each text with payload `{**metadata, text_key: text}`; `store` defaults to a new in-memory cosine store.
+
+```python
+from ultrafine_vec import store_from_texts
+
+store = store_from_texts(texts, embed, metadatas=metas)
+hits, cert = store.search(embed(["query"])[0], k=5)
+```
+
 **Threads.** `threads=` on every constructor sets the store's budget: `None` (default) uses rayon's global pool, `1` runs every scan on the calling thread and spawns no threads (`fork`-safe), `n > 1` starts one pool of `n` threads once. `threads=` on `search` / `search_batch` / `search_hybrid` / `search_mmr` caps a single call's share (`1`: inline). Results are bit-identical across all thread settings, and the GIL is released during every search.
 
 ### Sparse & Exact Hybrid Search (`search_sparse`, `search_hybrid`, `rrf_fuse`)
