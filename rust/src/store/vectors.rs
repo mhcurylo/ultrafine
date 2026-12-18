@@ -7,11 +7,12 @@
 //! last Delta part while no clone shares it and it stays within `PART_MAX` rows, so each row is
 //! quantized once. A write onto a shared tail starts a part instead, and parts below `PART_MAX`
 //! merge like a binary counter (a part absorbs the next when it is at most twice its size): a
-//! row is then copied `O(log PART_MAX)` times and `O(log PART_MAX)` parts stay below
-//! `PART_MAX`. Full parts are never copied again; [`Vectors::fold`] (compaction, checkpoint)
-//! rewrites every part into one Main.
+//! row is then re-quantized `O(log PART_MAX)` times and `O(log PART_MAX)` parts stay below
+//! `PART_MAX`. Full parts are never copied again until a compaction or full checkpoint
+//! gathers every part into one index, copying quantized rows without re-quantizing them.
 
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
 use super::inner::doc_rec;
@@ -278,20 +279,6 @@ impl Vectors {
         Ok(())
     }
 
-    /// Append every Delta row to Main (copying Main only if a clone shares it).
-    pub(super) fn fold(&mut self, threads: Threads) -> Result<()> {
-        if self.parts.len() == 1 {
-            return Ok(());
-        }
-        let delta: Vec<Arc<VectorPart>> = self.parts.drain(1..).collect();
-        self.bases.truncate(1);
-        let main = Arc::make_mut(&mut self.parts[0]);
-        for p in delta {
-            main.push(&p.padded_rows(), &p.norms(), threads)?;
-        }
-        Ok(())
-    }
-
     /// Recompute every record from `norms` (one per slot), e.g. after a compaction.
     pub(super) fn set_norms(&mut self, norms: &[u64]) -> Result<()> {
         debug_assert_eq!(norms.len(), self.len);
@@ -443,20 +430,39 @@ impl Vectors {
             .collect()
     }
 
-    /// One index holding every row (Main itself when there is no Delta), for whole-store
-    /// rewrites (save, compaction).
-    pub(super) fn flattened(
+    fn indexes(&self) -> Vec<&VerifiedIndex> {
+        self.parts.iter().map(|p| &p.index).collect()
+    }
+
+    /// One in-memory index of the rows `live` (ascending slots), copied without
+    /// re-quantizing.
+    pub(super) fn gather_in_memory(
         &self,
+        live: &[usize],
         threads: Threads,
-    ) -> Result<std::borrow::Cow<'_, VerifiedIndex>> {
+    ) -> Result<VerifiedIndex> {
+        VerifiedIndex::gather_in_memory(&self.indexes(), &self.bases, live, threads)
+    }
+
+    /// [`Self::gather_in_memory`] written to `dir` and reopened (exact rows mapped when
+    /// `use_mmap`).
+    pub(super) fn gather_to_dir(
+        &self,
+        live: &[usize],
+        dir: &Path,
+        use_mmap: bool,
+        threads: Threads,
+    ) -> Result<VerifiedIndex> {
+        VerifiedIndex::gather_to_dir(&self.indexes(), &self.bases, live, dir, use_mmap, threads)
+    }
+
+    /// Write every row to `dir` (`index.ufv` + `exact_i16.bin`), as one index would save them.
+    pub(super) fn save(&self, dir: &Path, threads: Threads) -> Result<()> {
         if self.parts.len() == 1 {
-            return Ok(std::borrow::Cow::Borrowed(self.main()));
+            return self.main().save(dir);
         }
-        let mut v = self.clone();
-        v.fold(threads)?;
-        Ok(std::borrow::Cow::Owned(
-            Arc::try_unwrap(v.parts.swap_remove(0)).map_or_else(|p| p.index.clone(), |p| p.index),
-        ))
+        let all: Vec<usize> = (0..self.len).collect();
+        VerifiedIndex::write_gathered(&self.indexes(), &self.bases, &all, dir, threads).map(drop)
     }
 }
 
@@ -505,8 +511,39 @@ mod tests {
         for (h, len) in &held {
             assert_eq!(h.len(), *len);
         }
-        let flat = v.flattened(None).unwrap().into_owned();
+        // Reference: every row re-quantized into one index. The gather copies the quantized
+        // rows instead; both must write the same bytes.
+        let mut scratch = vec![0i16; pd];
+        let mut padded = Vec::with_capacity(v.len() * pd);
+        for slot in 0..v.len() {
+            padded.extend_from_slice(v.exact_row(slot, &mut scratch));
+        }
+        let mut flat = VerifiedIndex::empty(dim).unwrap();
+        flat.push_i16_batch(&padded, None);
         assert_eq!(flat.len(), v.len());
+        let all: Vec<usize> = (0..v.len()).collect();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (a, b, c) = (
+            tmp.path().join("a"),
+            tmp.path().join("b"),
+            tmp.path().join("c"),
+        );
+        flat.save(&a).unwrap();
+        v.save(&b, None).unwrap();
+        v.gather_in_memory(&all, None).unwrap().save(&c).unwrap();
+        for f in ["index.ufv", "exact_i16.bin"] {
+            let want = std::fs::read(a.join(f)).unwrap();
+            assert!(std::fs::read(b.join(f)).unwrap() == want, "{f}");
+            assert!(std::fs::read(c.join(f)).unwrap() == want, "{f}");
+        }
+        let live: Vec<usize> = (0..v.len()).filter(|i| i % 5 != 2).collect();
+        let d = tmp.path().join("d");
+        let e = tmp.path().join("e");
+        flat.compact_streaming_to_dir(&live, &d, false).unwrap();
+        v.gather_to_dir(&live, &e, true, None).unwrap();
+        for f in ["index.ufv", "exact_i16.bin"] {
+            assert!(std::fs::read(d.join(f)).unwrap() == std::fs::read(e.join(f)).unwrap());
+        }
         let q = rows(1, pd, 77);
         let n = v.len();
         let mut dead = ChunkedBitset::new();

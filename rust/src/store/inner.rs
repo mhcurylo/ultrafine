@@ -402,7 +402,7 @@ impl StoreInner {
     pub(super) fn save_gen_files(&self, gen_dir: &Path) -> Result<Vec<Option<PayloadSpan>>> {
         fs::create_dir_all(gen_dir)?;
         if let Some(v) = &self.vectors {
-            v.flattened(INLINE)?.save(gen_dir)?;
+            v.save(gen_dir, INLINE)?;
         }
         let slots_to_write: Vec<Option<usize>> = (0..self.tombstones.len())
             .map(|s| (!self.tombstones.get(s)).then_some(s))
@@ -763,8 +763,7 @@ impl StoreInner {
         let Some(vectors) = self.vectors.as_ref() else {
             return Ok(None);
         };
-        let old_idx = threads.run(None, |t| vectors.flattened(t))?;
-        let n_slots = old_idx.len();
+        let n_slots = vectors.len();
         let mut live_slots = Vec::with_capacity(self.live_count);
         let mut slot_to_id = Vec::with_capacity(self.live_count);
         let mut slot_to_doc_id = Vec::with_capacity(self.live_count);
@@ -794,7 +793,7 @@ impl StoreInner {
             let next_gen = self.gen_id + 1;
             let gen_dir = dir.join(gen_dir_name(next_gen));
             let index = threads.run(None, |t| {
-                old_idx.compact_streaming_to_dir_with(&live_slots, &gen_dir, self.use_mmap, t)
+                vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap, t)
             })?;
             let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
             let payload_path = gen_dir.join("payloads.bin");
@@ -819,7 +818,7 @@ impl StoreInner {
             let disk = CompactedGen { dir, next_gen };
             (index, payloads, Some(disk))
         } else {
-            let index = threads.run(None, |t| old_idx.compact_in_memory_with(&live_slots, t))?;
+            let index = threads.run(None, |t| vectors.gather_in_memory(&live_slots, t))?;
             let mut vals = Vec::with_capacity(self.live_count);
             for &old_slot in &live_slots {
                 vals.push(Some(self.payloads.read_value(old_slot)?));

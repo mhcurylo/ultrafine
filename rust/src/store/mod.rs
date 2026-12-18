@@ -1135,15 +1135,8 @@ impl VerifiedStore {
     /// lock (searches continue; `writer` keeps every write out), then swap it in under the
     /// write lock. A failure in either step poisons the store.
     fn compact_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
-        {
-            // Fold the Delta first (an append to the unshared Main), so the build reads one
-            // index and never copies Main.
-            let mut guard = self.write_inner();
-            guard.ensure_writable()?;
-            if let Some(v) = guard.vectors.as_mut() {
-                v.fold(INLINE).map_err(|e| guard.wal_sync.poison(e))?;
-            }
-        }
+        // The build gathers the quantized rows of Main and every Delta part; none is
+        // re-quantized.
         let built = {
             let guard = self.read_inner();
             guard.ensure_writable()?;
