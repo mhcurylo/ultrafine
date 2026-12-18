@@ -16,6 +16,7 @@ To add a bug to the terrarium:
 2. Create a minimal failing test (new file in `terrarium/tests/` only—no edits to production code):
    - Rust: `cargo xtask bug new my_bug_name.rs` → edits `terrarium/tests/my_bug_name.rs`
    - Python: `cargo xtask bug new --py my_bug_name` → edits `terrarium/tests/test_my_bug_name.py`
+   - Rust specimens can use the internal modules (`ultrafine_vec::engine`, `simd`, `sparse`, ...; not a stable API), the fsync fault injectors (`inject_sync_failure`, ...), `serde_json`, `tempfile` and `proptest`.
 3. Verify locally that it compiles/collects and fails red:
    - `cargo xtask bug test my_bug_name` (or `cargo xtask bug test test_my_bug_name.py`)
 4. Open a pull request against `main`.

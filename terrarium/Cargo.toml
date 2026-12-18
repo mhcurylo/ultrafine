@@ -5,4 +5,9 @@ edition = "2024"
 publish = false
 
 [dev-dependencies]
-ultrafine-vec = { path = "../rust" }
+# Specimens see what the crate's own tests see: internal modules (`__internals`) and the fsync
+# fault injectors (`test-nosync`; fsync starts off, `set_fsync_enabled(true)` restores it).
+ultrafine-vec = { path = "../rust", features = ["__internals", "test-nosync"] }
+proptest = "1"
+serde_json = "1"
+tempfile = "3"
