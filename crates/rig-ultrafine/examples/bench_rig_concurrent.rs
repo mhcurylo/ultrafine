@@ -4,7 +4,7 @@
 //! store work in `spawn_blocking`, the adapter's `SearchOptions`, one store with one thread budget.
 //!
 //! **Modes table** (default): `C ∈ {1, 4, 8, 16}` Tokio tasks in a closed loop, three ways:
-//! - **A** (the old adapter): `search_f64` called straight from the async task, whole pool.
+//! - **A** (no offload): `search_f64` called straight from the async task, whole pool.
 //! - **B** (offloaded, unbatched): `spawn_blocking`, each query on one thread.
 //! - **C** (offloaded + coalescer): concurrent unfiltered queries share `search_batch` scans.
 //!
@@ -76,7 +76,7 @@ const PER_CONFIG: usize = 640;
 /// Open loop: a row whose sender p99 lag exceeds this is flagged as a machine stall.
 const SENDER_LATE_MS: f64 = 0.25;
 /// `--hold-frac F`: the emulated drains' coalescing wait, as a fraction of the last scan. The
-/// adapter has none since D-074 (it had 1/4, D-057); a nonzero value replays the old policy.
+/// adapter waits 0 (D-074); a nonzero value emulates a coalescing wait (D-057 measured 1/4).
 static HOLD_FRAC: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 /// `--sender-cpu N` (Linux): pin the open-loop sender to a CPU outside the server's set, so it
 /// never waits behind a scan.
