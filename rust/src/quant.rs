@@ -1,7 +1,7 @@
 //! Float to integer boundary: every conversion of `f32` / `f64` input into the integer
 //! domain (finite checks, `i16` code quantization, unit-vector preparation, Q20.20 norms).
 
-use crate::engine::S_REF;
+use crate::types::S_REF;
 use crate::error::{Result, UltrafineError};
 
 /// Validate that all `f32` coordinates are finite.

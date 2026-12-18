@@ -7,7 +7,7 @@
 //! rule: the presented `f64` score never takes part. Every width is bounded by the operand
 //! *types* (`|P| < 2^127`, `num < 2^128`), not by the norm contract.
 
-use crate::engine::S_REF;
+use crate::types::S_REF;
 
 /// `Q = S_REF^2 2^40` (`< 2^70`).
 const Q: u128 = ((S_REF as u128) * (S_REF as u128)) << 40;

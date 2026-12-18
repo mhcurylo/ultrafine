@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, UltrafineError};
 use crate::sparse::SparseVector;
-use crate::store::Metric;
+use crate::types::Metric;
 
 pub const WAL_MAGIC: &[u8; 4] = b"UFW1";
 pub const WAL_VERSION: u32 = 1;

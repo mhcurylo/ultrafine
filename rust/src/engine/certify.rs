@@ -1,5 +1,7 @@
 //! Top-k trichotomy: certification, tie policy and streaming partitions.
 
+pub use crate::types::TiePolicy;
+
 /// Order of two candidates whose exact keys are equal, applied only in Pass 2
 /// (the boundary cut and the final sort). Pass 1 never decides a tie at the `k`-th key (a pruned
 /// doc has `k` keys strictly above it, a sure winner at most `k` keys `≥` its own), so any
@@ -15,18 +17,6 @@ pub(crate) trait TieOrder: Sync {
     }
 }
 
-/// What a top-`k` search does with the tie class of the `k`-th exact key. Parsed
-/// once at the boundary (`SearchOptions::tie_policy`); invalid combinations never get here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TiePolicy {
-    /// Exactly `k` hits under `(key desc, tie order)`.
-    #[default]
-    Cut,
-    /// Every candidate whose key is `>= key_k`, unbounded.
-    IncludeAll,
-    /// [`TiePolicy::IncludeAll`] cut to this many hits in total (invariant: `> k`).
-    IncludeUpTo(usize),
-}
 
 /// `VerifiedIndex` order: the slot is the identifier at this layer.
 pub(crate) struct BySlot;

@@ -26,6 +26,8 @@ use crate::simd::{
 };
 use crate::threads::{INLINE, Threads, fan_out};
 
+pub use crate::types::{BLOCK_SIZE, S_REF};
+
 mod certify;
 mod exact;
 mod metric;
@@ -45,12 +47,6 @@ pub(crate) use metric::{
 };
 use ufv::{create_parent_dir, temp_sibling_path, write_ufv3_file};
 
-/// Fixed block size for asymmetric blockwise INT8 quantization (`32` dims/block).
-pub const BLOCK_SIZE: usize = 32;
-
-/// Fixed-point integer scale for reference vectors (`i16::MAX = 32767`, guarantees
-/// `[-1.0, 1.0]` fits strictly inside `[-32767, 32767]` with zero overflow).
-pub const S_REF: i64 = 32767;
 
 const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
 const STAGE15_REFINE_THRESHOLD: usize = 64;

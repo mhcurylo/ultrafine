@@ -24,7 +24,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::engine::TiePolicy;
+use crate::types::TiePolicy;
 use crate::error::{Result, UltrafineError};
 
 /// Generation file holding the per-slot rows.

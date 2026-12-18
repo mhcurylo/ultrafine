@@ -49,6 +49,7 @@ mod bitset;
 mod cow_vec;
 mod state_hash;
 mod threshold;
+mod types;
 internal_mod!(
     checksum, durable, engine, error, filter, meta_index, payload, quant, rrf, simd, sparse,
     state_file, store, threads, ttl, wal,

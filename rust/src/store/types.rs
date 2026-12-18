@@ -1,38 +1,8 @@
 //! Public data types of the store API.
 
 use super::*;
+pub use crate::types::Metric;
 
-/// Distance/similarity metric supported by `VerifiedStore`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Metric {
-    Cosine,
-    Dot,
-    L2,
-}
-
-impl Metric {
-    /// Parse a metric name (case-insensitive: `"cosine"`, `"dot"`/`"ip"`/`"inner_product"`, `"l2"`/`"euclidean"`).
-    pub fn from_str_name(s: &str) -> Result<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "cosine" => Ok(Metric::Cosine),
-            "dot" | "ip" | "inner_product" => Ok(Metric::Dot),
-            "l2" | "euclidean" => Ok(Metric::L2),
-            other => Err(UltrafineError::InvalidParameter(format!(
-                "unsupported metric '{other}' (expected cosine, dot, or l2)"
-            ))),
-        }
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Metric::Cosine => "cosine",
-            Metric::Dot => "dot",
-            Metric::L2 => "l2",
-        }
-    }
-}
 
 /// Input record for `VerifiedStore::upsert` (`f32`).
 #[derive(Debug, Clone)]
