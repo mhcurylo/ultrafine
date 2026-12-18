@@ -10,7 +10,7 @@ use crate::simd::tile::prefetch_doc_in_tile;
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn dot_i16_i16_avx2(a: &[i16], b: &[i16]) -> i64 {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_setzero_si256, _mm256_set1_epi32, _mm256_loadu_si256, __m256i, _mm256_madd_epi16, _mm256_cmpeq_epi32, _mm256_sub_epi32, _mm256_cvtepi32_epi64, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_add_epi64, _mm256_storeu_si256};
     unsafe {
         let n = a.len();
         let mut i = 0usize;
@@ -53,7 +53,7 @@ pub(super) unsafe fn dot_i16_i16_avx2(a: &[i16], b: &[i16]) -> i64 {
 #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn dot_i16_le_bytes_avx2(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_setzero_si256, _mm256_set1_epi32, _mm256_loadu_si256, __m256i, _mm256_madd_epi16, _mm256_cmpeq_epi32, _mm256_sub_epi32, _mm256_cvtepi32_epi64, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_add_epi64, _mm256_storeu_si256};
     unsafe {
         let n = q.len();
         let mut i = 0usize;
@@ -103,7 +103,7 @@ pub(super) unsafe fn accum_subtile4_avx2(
     sp_ptr: *const u16,
     qsum_64: core::arch::x86_64::__m256i,
 ) -> core::arch::x86_64::__m256i {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_cvtepi32_epi64, _mm256_cvtepu16_epi64, _mm_loadl_epi64, __m128i, _mm256_cvtepi16_epi64, _mm256_mul_epi32, _mm256_add_epi64};
     unsafe {
         let dots_64 = _mm256_cvtepi32_epi64(dot_128);
         let steps_64 = _mm256_cvtepu16_epi64(_mm_loadl_epi64(sp_ptr as *const __m128i));
@@ -123,7 +123,7 @@ unsafe fn subtile_dot_s_avx2(
     bias: i32,
     qscale: i32,
 ) -> core::arch::x86_64::__m128i {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_setzero_si256, _mm_loadu_si128, __m128i, _mm256_cvtepi8_epi16, _mm_set1_epi32, _mm256_add_epi32, _mm256_madd_epi16, _mm256_shuffle_epi32, _mm_castsi128_ps, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm_castps_si128, _mm_shuffle_ps, _mm_mullo_epi32, _mm_add_epi32};
     unsafe {
         let mut pair_acc = _mm256_setzero_si256();
         for (g, &q_quad) in qq.iter().enumerate().take(QUADS_PER_BLOCK) {
@@ -159,7 +159,7 @@ pub(super) unsafe fn score_tile_sdot_avx2(
     bias_128: &[i32],
     out: &mut [i64; TILE_DOCS],
 ) {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_setzero_si256, _mm256_set1_epi64x, _mm256_storeu_si256, __m256i};
     unsafe {
         let mut acc0 = _mm256_setzero_si256();
         let mut acc1 = _mm256_setzero_si256();
@@ -237,7 +237,7 @@ pub(super) unsafe fn score_subtile4_sdot_avx2(
     bias_128: &[i32],
     out: &mut [i64; SUBTILE_DOCS],
 ) {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_setzero_si256, _mm256_set1_epi64x, _mm256_storeu_si256, __m256i};
     unsafe {
         let mut acc = _mm256_setzero_si256();
         let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES);
@@ -281,7 +281,7 @@ pub(super) unsafe fn score_doc_in_tile_sdot_avx2(
     qhat_sums: &[i32],
     bias_128: &[i32],
 ) -> i64 {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_cvtepi8_epi16, _mm_set_epi32, _mm_loadu_si128, __m128i, _mm256_add_epi32, _mm256_madd_epi16, _mm_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm_shuffle_epi32, _mm_cvtsi128_si32};
     unsafe {
         let sub = lane >> 2;
         let d = lane & 3;
@@ -339,7 +339,7 @@ pub(super) unsafe fn score_doc_in_tile_i16_avx2(
     q_padded: &[i16],
     q_sums: &[i32],
 ) -> i64 {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm_set1_epi8, _mm256_cvtepu8_epi16, _mm_xor_si128, _mm_set_epi32, _mm256_loadu_si256, __m256i, _mm256_add_epi32, _mm256_madd_epi16, _mm_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm_shuffle_epi32, _mm_cvtsi128_si32};
     unsafe {
         let sub = lane >> 2;
         let d = lane & 3;

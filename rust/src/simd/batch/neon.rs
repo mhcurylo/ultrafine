@@ -82,7 +82,7 @@ unsafe fn subtile_batch_neon<const Q: usize>(
     queries: &[BatchQuery<'_>],
     out: &mut [[i64; SUBTILE_DOCS]],
 ) {
-    use core::arch::aarch64::*;
+    use core::arch::aarch64::{vdupq_n_s64, vld1q_s8, vmovl_s16, vld1_s16, vreinterpretq_s32_u32, vmovl_u16, vld1_u16, vreinterpretq_s8_s32, vld1q_s32, vdotq_laneq_s32, vdupq_n_s32, vmulq_n_s32, vaddq_s32, vmlal_s32, vget_low_s32, vmlal_high_s32, vst1q_s64};
     unsafe {
         let mut lo = [vdupq_n_s64(0); Q];
         let mut hi = [vdupq_n_s64(0); Q];
@@ -275,7 +275,7 @@ unsafe fn subtile_batch_i8mm<const P: usize>(
     qtab: &[i8],
     out: &mut [[i64; SUBTILE_DOCS]],
 ) {
-    use core::arch::aarch64::*;
+    use core::arch::aarch64::{vdupq_n_s64, vdupq_n_s32, vld1q_s32, vreinterpretq_s32_s8, vld1q_s8, vreinterpretq_s8_s32, vzip1q_s32, vzip2q_s32, vmovl_s16, vld1_s16, vreinterpretq_s32_u32, vmovl_u16, vld1_u16, vmulq_s32, vuzp1q_s32, vuzp2q_s32, vmlal_laneq_s32, vget_low_s32, vmlal_high_laneq_s32, vmlal_s32, vmlal_high_s32, vst1q_s64};
     unsafe {
         let mut lo_a = [vdupq_n_s64(0); P];
         let mut hi_a = [vdupq_n_s64(0); P];

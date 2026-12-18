@@ -13,7 +13,7 @@ use super::{
 
 #[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_i16_avx512(a: &[i16], b: &[i16]) -> i64 {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm512_setzero_si512, _mm512_set1_epi32, _mm512_loadu_si512, __m512i, _mm512_madd_epi16, _mm512_cmpeq_epi32_mask, _mm512_cvtepi32_epi64, _mm512_castsi512_si256, _mm512_extracti64x4_epi64, _mm512_add_epi64, _mm512_reduce_add_epi64};
     unsafe {
         let n = a.len();
         let mut i = 0usize;
@@ -50,7 +50,7 @@ pub(super) unsafe fn dot_i16_i16_avx512(a: &[i16], b: &[i16]) -> i64 {
 #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
 #[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_le_bytes_avx512(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm512_setzero_si512, _mm512_set1_epi32, _mm512_loadu_si512, __m512i, _mm512_madd_epi16, _mm512_cmpeq_epi32_mask, _mm512_cvtepi32_epi64, _mm512_castsi512_si256, _mm512_extracti64x4_epi64, _mm512_add_epi64, _mm512_reduce_add_epi64};
     unsafe {
         let n = q.len();
         let mut i = 0usize;
@@ -91,7 +91,7 @@ pub(super) unsafe fn m512_q_quads(
     q2: i32,
     q3: i32,
 ) -> core::arch::x86_64::__m512i {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm512_castsi128_si512, _mm_set1_epi32, _mm512_inserti32x4};
     let mut v = _mm512_castsi128_si512(_mm_set1_epi32(q0));
     v = _mm512_inserti32x4::<1>(v, _mm_set1_epi32(q1));
     v = _mm512_inserti32x4::<2>(v, _mm_set1_epi32(q2));
@@ -106,7 +106,7 @@ pub(super) unsafe fn subtile_dpbusd_avx512vnni(
     q_hi: core::arch::x86_64::__m512i,
     mask_80: core::arch::x86_64::__m512i,
 ) -> core::arch::x86_64::__m128i {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm512_xor_si512, _mm512_loadu_si512, __m512i, _mm512_dpbusd_epi32, _mm512_setzero_si512, _mm256_add_epi32, _mm512_castsi512_si256, _mm512_extracti64x4_epi64, _mm_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256};
     unsafe {
         let c_lo = _mm512_xor_si512(_mm512_loadu_si512(sub_ptr as *const __m512i), mask_80);
         let c_hi = _mm512_xor_si512(
@@ -139,7 +139,7 @@ pub(super) unsafe fn score_tile_sdot_avx512vnni(
     qhat_sums: &[i32],
     out: &mut [i64; TILE_DOCS],
 ) {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm512_set1_epi8, _mm256_setzero_si256, _mm_set1_epi32, _mm256_set1_epi64x, _mm_mullo_epi32, _mm256_storeu_si256, __m256i};
     unsafe {
         let mask_80 = _mm512_set1_epi8(-128);
         let mut acc0 = _mm256_setzero_si256();
@@ -220,7 +220,7 @@ pub(super) unsafe fn score_subtile4_sdot_avx512vnni(
     qhat_sums: &[i32],
     out: &mut [i64; SUBTILE_DOCS],
 ) {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm512_set1_epi8, _mm256_setzero_si256, _mm_mullo_epi32, _mm_set1_epi32, _mm256_set1_epi64x, _mm256_storeu_si256, __m256i};
     unsafe {
         let mask_80 = _mm512_set1_epi8(-128);
         let mut acc = _mm256_setzero_si256();
@@ -256,7 +256,7 @@ unsafe fn dpbusd_pair_to_dot8(
     dp0: core::arch::x86_64::__m512i,
     dp1: core::arch::x86_64::__m512i,
 ) -> core::arch::x86_64::__m256i {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_add_epi32, _mm512_castsi512_si256, _mm512_extracti64x4_epi64, _mm256_permute2x128_si256};
     let s0 = _mm256_add_epi32(
         _mm512_castsi512_si256(dp0),
         _mm512_extracti64x4_epi64::<1>(dp0),
@@ -283,7 +283,7 @@ pub(super) unsafe fn score_doc_in_tile_sdot_avx512vnni(
     q_scales: &[i32],
     qhat_sums: &[i32],
 ) -> i64 {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_set1_epi8, _mm256_set_epi32, _mm256_xor_si256, _mm256_loadu_si256, __m256i, _mm256_dpbusd_epi32, _mm256_setzero_si256, _mm_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm_shuffle_epi32, _mm_cvtsi128_si32};
     unsafe {
         let sub = lane >> 2;
         let d = lane & 3;
@@ -335,7 +335,7 @@ pub(super) unsafe fn score_doc_in_tile_i16_avx512(
     q_padded: &[i16],
     q_sums: &[i32],
 ) -> i64 {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_set1_epi8, _mm256_xor_si256, _mm256_set_epi32, _mm512_cvtepu8_epi16, _mm512_loadu_si512, __m512i, _mm512_reduce_add_epi32, _mm512_madd_epi16};
     unsafe {
         let sub = lane >> 2;
         let d = lane & 3;
@@ -621,7 +621,7 @@ macro_rules! define_batch_avx512vnni_1pass {
             table: &Avx512GroupTable,
             outs: &mut [&mut [(i64, u64)]],
         ) {
-            use core::arch::x86_64::*;
+            use core::arch::x86_64::{__m128i, __m512i, _mm_loadu_si128, _mm256_mullo_epi32, _mm256_set1_epi32, _mm512_add_epi64, _mm512_cvtepi16_epi64, _mm512_cvtepi32_epi64, _mm512_cvtepu16_epi64, _mm512_dpbusd_epi32, _mm512_loadu_si512, _mm512_mul_epi32, _mm512_set1_epi64, _mm512_set1_epi8, _mm512_setzero_si512, _mm512_storeu_si512, _mm512_xor_si512};
             unsafe {
                 let mask_80 = _mm512_set1_epi8(-128);
                 let tbl_ptr = table.tbl.as_ptr();

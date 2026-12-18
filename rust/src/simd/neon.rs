@@ -14,7 +14,7 @@ use crate::simd::scalar::score_tile_sdot_scalar;
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub(super) unsafe fn dot_i16_i16_neon(a: &[i16], b: &[i16]) -> i64 {
-    use core::arch::aarch64::*;
+    use core::arch::aarch64::{vdupq_n_s64, vld1q_s16, vmull_s16, vget_low_s16, vmull_high_s16, vpadalq_s32, vaddq_s64, vaddvq_s64};
     unsafe {
         let n = a.len();
         let mut i = 0usize;
@@ -84,7 +84,7 @@ pub(super) unsafe fn dot_i16_i16_neon(a: &[i16], b: &[i16]) -> i64 {
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 #[inline]
 pub(super) unsafe fn dot_i16_le_bytes_neon(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
-    use core::arch::aarch64::*;
+    use core::arch::aarch64::{vdupq_n_s64, vld1q_s16, vreinterpretq_s16_u8, vld1q_u8, vpadalq_s32, vmull_s16, vget_low_s16, vmull_high_s16, vaddq_s64, vaddvq_s64};
     unsafe {
         let n = q.len();
         let mut i = 0usize;
@@ -158,7 +158,7 @@ unsafe fn score_tile_sdot_neon_dotprod(
     bias_128: &[i32],
     out: &mut [i64; TILE_DOCS],
 ) {
-    use core::arch::aarch64::*;
+    use core::arch::aarch64::{vdupq_n_s64, vdupq_n_s32, vreinterpretq_s8_s32, vdotq_s32, vld1q_s8, vget_low_s32, vmulq_n_s32, vaddq_s32, vld1q_s16, vld1q_u16, vmovl_s16, vget_low_s16, vmovl_high_s16, vreinterpretq_s32_u32, vmovl_u16, vget_low_u16, vmovl_high_u16, vmlal_s32, vmlal_high_s32, vst1q_s64};
     unsafe {
         let mut acc00 = vdupq_n_s64(0);
         let mut acc01 = vdupq_n_s64(0);
@@ -284,7 +284,7 @@ unsafe fn score_subtile4_sdot_neon_dotprod(
     bias_128: &[i32],
     out: &mut [i64; SUBTILE_DOCS],
 ) {
-    use core::arch::aarch64::*;
+    use core::arch::aarch64::{vdupq_n_s64, vdupq_n_s32, vreinterpretq_s8_s32, vdotq_s32, vld1q_s8, vmulq_n_s32, vaddq_s32, vld1_s16, vld1_u16, vmovl_s16, vreinterpretq_s32_u32, vmovl_u16, vmlal_s32, vget_low_s32, vmlal_high_s32, vst1q_s64};
     unsafe {
         let mut acc0 = vdupq_n_s64(0);
         let mut acc1 = vdupq_n_s64(0);
@@ -347,7 +347,7 @@ unsafe fn score_doc_in_tile_sdot_neon_dotprod(
     qhat_sums: &[i32],
     bias_128: &[i32],
 ) -> i64 {
-    use core::arch::aarch64::*;
+    use core::arch::aarch64::{vld1q_s32, vld1q_s8, vdotq_s32, vdupq_n_s32, vreinterpretq_s8_s32, vaddvq_s32};
     unsafe {
         let sub = lane >> 2;
         let d = lane & 3;
@@ -400,7 +400,7 @@ pub(super) unsafe fn score_doc_in_tile_i16_neon(
     q_padded: &[i16],
     q_sums: &[i32],
 ) -> i64 {
-    use core::arch::aarch64::*;
+    use core::arch::aarch64::{vdupq_n_u8, veorq_u8, vreinterpretq_u8_s32, vld1q_s32, vreinterpretq_s16_u16, vmovl_u8, vget_low_u8, vmovl_high_u8, vld1q_s16, vmull_s16, vget_low_s16, vmull_high_s16, vmlal_s16, vmlal_high_s16, vaddvq_s32, vaddq_s32};
     unsafe {
         let sub = lane >> 2;
         let d = lane & 3;

@@ -33,6 +33,7 @@
 //! ```
 
 #![cfg_attr(not(feature = "__internals"), deny(unnameable_types))]
+#![warn(clippy::wildcard_imports)]
 
 /// Declares modules that are `pub` and hidden from docs with `__internals`, crate-private otherwise.
 macro_rules! internal_mod {

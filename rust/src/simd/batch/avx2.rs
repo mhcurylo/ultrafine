@@ -40,7 +40,7 @@ pub(super) unsafe fn pack_batch_avx2(
     n_blocks: usize,
     queries: &[BatchQuery<'_>],
 ) -> Vec<core::arch::x86_64::__m256i> {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_cvtepi8_epi16, _mm_set1_epi32};
     let mut tbl = Vec::with_capacity(queries.len() * n_blocks * QUADS_PER_BLOCK);
     for q in queries {
         for &quad in q.q_quads {
@@ -71,7 +71,7 @@ pub(super) unsafe fn score_tiles_batch_avx2(
     tbl: &[core::arch::x86_64::__m256i],
     outs: &mut [&mut [(i64, u64)]],
 ) {
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{_mm256_setzero_si256, _mm256_cvtepi8_epi16, _mm_loadu_si128, __m128i, _mm256_cvtepu16_epi64, _mm_loadl_epi64, _mm256_cvtepi16_epi64, _mm256_madd_epi16, _mm256_add_epi32, _mm256_shuffle_epi32, _mm_castsi128_ps, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm_castps_si128, _mm_shuffle_ps, _mm_mullo_epi32, _mm_add_epi32, _mm_set1_epi32, _mm256_set1_epi64x, _mm256_mul_epi32, _mm256_cvtepi32_epi64, _mm256_add_epi64, _mm256_storeu_si256, __m256i};
     unsafe {
         let nq = queries.len();
         debug_assert_eq!(tbl.len(), nq * n_blocks * QUADS_PER_BLOCK);
