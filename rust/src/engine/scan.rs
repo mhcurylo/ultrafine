@@ -1,7 +1,10 @@
 //! Stage-1 scan over candidate slots: masks, chunking, and segment scans.
 
 use crate::bitset::ChunkedBitset;
-use crate::simd::{SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, pack_doc_into_scratch_tile, prefetch_doc_in_tile};
+use crate::simd::{
+    BatchQuery, BatchQueryPack, MAX_BATCH_Q, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
+    pack_doc_into_scratch_tile, prefetch_doc_in_tile,
+};
 use crate::threads::{Threads, fan_out};
 use rayon::prelude::{IntoParallelIterator, ParallelIterator};
 use roaring::RoaringBitmap;
@@ -162,6 +165,74 @@ fn chunk_at<M>(segs: &[Seg<'_, M>], chunk_size: usize, mut ci: usize) -> (usize,
     }
 }
 
+/// Tile-layout arrays the batch kernel reads: an index's own, or a one-tile scratch pack.
+#[derive(Clone, Copy)]
+struct TileArrays<'a> {
+    codes: &'a [i8],
+    zps: &'a [i16],
+    steps: &'a [u16],
+    r_l2: &'a [u32],
+    d_hat_l2: &'a [u32],
+}
+
+impl<'a> TileArrays<'a> {
+    fn of(ix: &'a VerifiedIndex) -> Self {
+        Self {
+            codes: &ix.tile_codes,
+            zps: &ix.tile_zps,
+            steps: &ix.tile_steps,
+            r_l2: &ix.r_l2,
+            d_hat_l2: &ix.d_hat_l2,
+        }
+    }
+}
+
+/// Scores the first `valid` docs of tiles `tile0..tile0 + n_tiles` for every query, one kernel
+/// call per `MAX_BATCH_Q` group, then calls `push(i, scores)` for each query `i` of the group.
+#[inline(always)]
+fn score_tiles_all_queries(
+    groups: &[BatchQueryPack<'_>],
+    bufs: &mut [[(i64, u64); STREAM_BATCH_DOCS]; MAX_BATCH_Q],
+    (tile0, n_tiles, valid): (usize, usize, usize),
+    tiles: TileArrays<'_>,
+    mut push: impl FnMut(usize, &[(i64, u64)]),
+) {
+    for (gi, group) in groups.iter().enumerate() {
+        let g = group.len();
+        let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
+        let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
+            &mut b0[..valid],
+            &mut b1[..valid],
+            &mut b2[..valid],
+            &mut b3[..valid],
+            &mut b4[..valid],
+            &mut b5[..valid],
+            &mut b6[..valid],
+            &mut b7[..valid],
+        ];
+        group.score_tiles_tracked(
+            tile0,
+            n_tiles,
+            valid,
+            tiles.codes,
+            tiles.zps,
+            tiles.steps,
+            tiles.r_l2,
+            tiles.d_hat_l2,
+            &mut outs[..g],
+        );
+        for (j, buf) in bufs[..g].iter().enumerate() {
+            push(gi * MAX_BATCH_Q + j, &buf[..valid]);
+        }
+    }
+}
+
+/// `map.stage` of a tracked score, skipped for identity maps.
+#[inline(always)]
+fn staged<M: ScoreMap>(map: &M, doc: usize, (v, e): (i64, u64)) -> (i64, u64) {
+    if M::IDENTITY { (v, e) } else { map.stage(doc, v, e) }
+}
+
 impl VerifiedIndex {
     /// Stage 1: stream every candidate of every segment's tracked score into one certified
     /// partition (single query, `maps[0]` of each segment). Chunks of all segments share one
@@ -262,7 +333,6 @@ impl VerifiedIndex {
         m: usize,
         threads: Threads,
     ) -> Vec<StreamingPartition> {
-        use crate::simd::{BatchQuery, BatchQueryPack, MAX_BATCH_Q};
         let nq = prepared.len();
         let scan_len: usize = segs.iter().map(Seg::scan_len).sum();
         let n_blocks = segs[0].index.n_blocks;
@@ -323,6 +393,7 @@ impl VerifiedIndex {
                           shared: Option<&[AtomicI64]>| {
             let seg = &segs[si];
             let ix = seg.index;
+            let tiles = TileArrays::of(ix);
             let maps = seg.maps;
             let base = seg.pos_base;
             let mask = seg.mask;
@@ -339,47 +410,14 @@ impl VerifiedIndex {
                     while q < end && ids[q] < doc_end {
                         q += 1;
                     }
-                    for (gi, group) in groups.iter().enumerate() {
-                        let g0 = gi * MAX_BATCH_Q;
-                        let g = group.len();
-                        let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
-                        let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
-                            &mut b0[..count],
-                            &mut b1[..count],
-                            &mut b2[..count],
-                            &mut b3[..count],
-                            &mut b4[..count],
-                            &mut b5[..count],
-                            &mut b6[..count],
-                            &mut b7[..count],
-                        ];
-                        group.score_tiles_tracked(
-                            doc0 / TILE_DOCS,
-                            count.div_ceil(TILE_DOCS),
-                            count,
-                            &ix.tile_codes,
-                            &ix.tile_zps,
-                            &ix.tile_steps,
-                            &ix.r_l2,
-                            &ix.d_hat_l2,
-                            &mut outs[..g],
-                        );
-                        for ((acc, buf), map) in accs[g0..g0 + g]
-                            .iter_mut()
-                            .zip(&bufs[..g])
-                            .zip(&maps[g0..g0 + g])
-                        {
-                            for (pp, &id) in (p..q).zip(&ids[p..q]) {
-                                let (v, e) = buf[id - doc0];
-                                let (v, e) = if M::IDENTITY {
-                                    (v, e)
-                                } else {
-                                    map.stage(id, v, e)
-                                };
-                                acc.push(base + pp, v, e);
-                            }
+                    let span = (doc0 / TILE_DOCS, count.div_ceil(TILE_DOCS), count);
+                    score_tiles_all_queries(&groups, &mut bufs, span, tiles, |qi, buf| {
+                        let (acc, map) = (&mut accs[qi], &maps[qi]);
+                        for (pp, &id) in (p..q).zip(&ids[p..q]) {
+                            let (v, e) = staged(map, id, buf[id - doc0]);
+                            acc.push(base + pp, v, e);
                         }
-                    }
+                    });
                     p = q;
                 }
                 return;
@@ -420,47 +458,14 @@ impl VerifiedIndex {
                         }
                         let doc0 = tile0 * TILE_DOCS;
                         let valid = (ix.n_docs - doc0).min(n_tiles * TILE_DOCS);
-                        for (gi, group) in groups.iter().enumerate() {
-                            let g0 = gi * MAX_BATCH_Q;
-                            let g = group.len();
-                            let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
-                            let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
-                                &mut b0[..valid],
-                                &mut b1[..valid],
-                                &mut b2[..valid],
-                                &mut b3[..valid],
-                                &mut b4[..valid],
-                                &mut b5[..valid],
-                                &mut b6[..valid],
-                                &mut b7[..valid],
-                            ];
-                            group.score_tiles_tracked(
-                                tile0,
-                                n_tiles,
-                                valid,
-                                &ix.tile_codes,
-                                &ix.tile_zps,
-                                &ix.tile_steps,
-                                &ix.r_l2,
-                                &ix.d_hat_l2,
-                                &mut outs[..g],
-                            );
-                            for ((acc, buf), map) in accs[g0..g0 + g]
-                                .iter_mut()
-                                .zip(&bufs[..g])
-                                .zip(&maps[g0..g0 + g])
-                            {
-                                for (pp, &id) in (p..q).zip(&ids[p..q]) {
-                                    let (v, e) = buf[id - doc0];
-                                    let (v, e) = if M::IDENTITY {
-                                        (v, e)
-                                    } else {
-                                        map.stage(id, v, e)
-                                    };
-                                    acc.push(base + pp, v, e);
-                                }
+                        let span = (tile0, n_tiles, valid);
+                        score_tiles_all_queries(&groups, &mut bufs, span, tiles, |qi, buf| {
+                            let (acc, map) = (&mut accs[qi], &maps[qi]);
+                            for (pp, &id) in (p..q).zip(&ids[p..q]) {
+                                let (v, e) = staged(map, id, buf[id - doc0]);
+                                acc.push(base + pp, v, e);
                             }
-                        }
+                        });
                         p = q;
                     } else if nq < SPARSE_PACK_MIN_Q {
                         let max_sparse = (end - p).min(STREAM_BATCH_DOCS);
@@ -476,12 +481,8 @@ impl VerifiedIndex {
                         let buf = &mut bufs[0][..n_sparse];
                         for ((pq, acc), map) in prepared.iter().zip(accs.iter_mut()).zip(maps) {
                             ix.score_candidates_into(tier, pq, Some(ids), p, n_sparse, buf);
-                            for (j, &(v, e)) in buf.iter().enumerate() {
-                                let (v, e) = if M::IDENTITY {
-                                    (v, e)
-                                } else {
-                                    map.stage(ids[p + j], v, e)
-                                };
+                            for (j, &ve) in buf.iter().enumerate() {
+                                let (v, e) = staged(map, ids[p + j], ve);
                                 acc.push(base + p + j, v, e);
                             }
                         }
@@ -530,47 +531,20 @@ impl VerifiedIndex {
                             sc.d_hat_l2[n_pack] = ix.d_hat_l2[id];
                             n_pack += 1;
                         }
-                        for (gi, group) in groups.iter().enumerate() {
-                            let g0 = gi * MAX_BATCH_Q;
-                            let g = group.len();
-                            let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
-                            let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
-                                &mut b0[..n_pack],
-                                &mut b1[..n_pack],
-                                &mut b2[..n_pack],
-                                &mut b3[..n_pack],
-                                &mut b4[..n_pack],
-                                &mut b5[..n_pack],
-                                &mut b6[..n_pack],
-                                &mut b7[..n_pack],
-                            ];
-                            group.score_tiles_tracked(
-                                0,
-                                1,
-                                n_pack,
-                                &sc.codes,
-                                &sc.zps,
-                                &sc.steps,
-                                &sc.r_l2,
-                                &sc.d_hat_l2,
-                                &mut outs[..g],
-                            );
-                            for ((acc, buf), map) in accs[g0..g0 + g]
-                                .iter_mut()
-                                .zip(&bufs[..g])
-                                .zip(&maps[g0..g0 + g])
-                            {
-                                for (j, &id) in ids[p..p + n_pack].iter().enumerate() {
-                                    let (v, e) = buf[j];
-                                    let (v, e) = if M::IDENTITY {
-                                        (v, e)
-                                    } else {
-                                        map.stage(id, v, e)
-                                    };
-                                    acc.push(base + p + j, v, e);
-                                }
+                        let packed = TileArrays {
+                            codes: &sc.codes,
+                            zps: &sc.zps,
+                            steps: &sc.steps,
+                            r_l2: &sc.r_l2,
+                            d_hat_l2: &sc.d_hat_l2,
+                        };
+                        score_tiles_all_queries(&groups, &mut bufs, (0, 1, n_pack), packed, |qi, buf| {
+                            let (acc, map) = (&mut accs[qi], &maps[qi]);
+                            for ((j, &id), &ve) in ids[p..p + n_pack].iter().enumerate().zip(buf) {
+                                let (v, e) = staged(map, id, ve);
+                                acc.push(base + p + j, v, e);
                             }
-                        }
+                        });
                         p += n_pack;
                     }
                 }
@@ -597,44 +571,16 @@ impl VerifiedIndex {
                     )),
                     ScanMask::All | ScanMask::Slots(_) => None,
                 };
-                for (gi, group) in groups.iter().enumerate() {
-                    let g0 = gi * MAX_BATCH_Q;
-                    let g = group.len();
-                    let [b0, b1, b2, b3, b4, b5, b6, b7] = &mut *bufs;
-                    let mut outs: [&mut [(i64, u64)]; MAX_BATCH_Q] = [
-                        &mut b0[..count],
-                        &mut b1[..count],
-                        &mut b2[..count],
-                        &mut b3[..count],
-                        &mut b4[..count],
-                        &mut b5[..count],
-                        &mut b6[..count],
-                        &mut b7[..count],
-                    ];
-                    group.score_tiles_tracked(
-                        pos / TILE_DOCS,
-                        count.div_ceil(TILE_DOCS),
-                        count,
-                        &ix.tile_codes,
-                        &ix.tile_zps,
-                        &ix.tile_steps,
-                        &ix.r_l2,
-                        &ix.d_hat_l2,
-                        &mut outs[..g],
-                    );
-                    for ((acc, buf), map) in accs[g0..g0 + g]
-                        .iter_mut()
-                        .zip(&bufs[..g])
-                        .zip(&maps[g0..g0 + g])
-                    {
-                        if let Some(dead) = dead_slice {
-                            map.push_range_masked(acc, base + pos, pos, dead, &buf[..count]);
-                        } else {
-                            // Unfiltered: position == doc.
-                            map.push_range(acc, base + pos, |j| pos + j, &buf[..count]);
-                        }
+                let span = (pos / TILE_DOCS, count.div_ceil(TILE_DOCS), count);
+                score_tiles_all_queries(&groups, &mut bufs, span, tiles, |qi, buf| {
+                    let (acc, map) = (&mut accs[qi], &maps[qi]);
+                    if let Some(dead) = dead_slice {
+                        map.push_range_masked(acc, base + pos, pos, dead, buf);
+                    } else {
+                        // Unfiltered: position == doc.
+                        map.push_range(acc, base + pos, |j| pos + j, buf);
                     }
-                }
+                });
                 pos += count;
             }
         };
