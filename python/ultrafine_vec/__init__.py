@@ -1,7 +1,9 @@
-"""ultrafine_vec: Certified INT16-reference exact Top-k INT8 vector retrieval engine.
+"""ultrafine_vec: top-k vector retrieval over INT8 codes, exact relative to `INT16` brute force.
 
-Backed by a machine-checked zero-axiom Lean 4 proof kernel (`Guard/TopK.lean`)
-and SIMD Rust (`INT8-block32-asym` + 1-scalar integer `L2` residual bounds + `mmap` exact fallback).
+Codes are `INT8-block32-asym` with one integer `L2` residual bound per vector; exact `INT16` rows
+(in memory or mmap) rescore the candidates the bounds cannot separate. The bounds and the top-k
+trichotomy are proved in zero-axiom Lean 4 (`lean/Ultrafine/Guard/TopK.lean`), and the Rust engine
+is differentially tested against that model (`ultrafine-guard`).
 """
 
 from importlib.metadata import PackageNotFoundError, version as _dist_version

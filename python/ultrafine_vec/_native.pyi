@@ -187,7 +187,7 @@ class ScrubProgress(TypedDict):
     """Pass back as ``cursor``; ``None`` once Main and every delta chunk are scrubbed."""
 
 class SearchCertificate:
-    """Immutable proof-carrying record describing how a Top-k result was certified."""
+    """Counts and bounds from the trichotomy that certified a Top-k result (read-only)."""
 
     @property
     def k(self) -> int:
@@ -533,7 +533,7 @@ class VerifiedStore:
     def snapshot(self, dir_path: str) -> None:
         """Write a consistent snapshot to `dir_path`."""
     def backup(self, dest: str) -> int:
-        """Fast backup into a new/empty directory: hard-link the current generation and copy
+        """Live backup into a new or empty directory: hard-link the current generation and copy
         the WAL up to this handle's ``last_seq`` (returned). Needs a WAL-persisted store; use
         ``snapshot`` otherwise. On ``open_readonly(dir, at_seq=N)`` it backs up the state at N.
         """
