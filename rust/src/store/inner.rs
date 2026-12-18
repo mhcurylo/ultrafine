@@ -1,8 +1,8 @@
 //! `StoreInner`: the state behind the store lock, and its mutation / persistence path.
 
 use crate::checksum;
-use crate::bitset::ChunkedBitset;
-use crate::cow_vec::ChunkedVec;
+use crate::util::bitset::ChunkedBitset;
+use crate::util::cow_vec::ChunkedVec;
 use crate::engine::{DocRec, S_REF, VerifiedIndex, padded_dim_for, u_sq_bound};
 use crate::error::{Result, UltrafineError};
 use crate::meta_index::MetaLayers;
@@ -25,7 +25,7 @@ use super::types::{ExactVector, Metric};
 use super::vectors::Vectors;
 
 /// One published version of the store. A clone shares every column (copy-on-write), so a clone
-/// costs `O(slots / 4096)` reference-count increments; see [`crate::cow_vec`].
+/// costs `O(slots / 4096)` reference-count increments; see [`crate::util::cow_vec`].
 #[derive(Clone)]
 pub(super) struct StoreInner {
     pub(super) name: String,

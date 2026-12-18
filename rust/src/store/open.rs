@@ -1,7 +1,7 @@
 //! Constructors and the open/load path of `VerifiedStore`.
 
-use crate::bitset::ChunkedBitset;
-use crate::cow_vec::ChunkedVec;
+use crate::util::bitset::ChunkedBitset;
+use crate::util::cow_vec::ChunkedVec;
 use crate::error::{Result, UltrafineError};
 use crate::meta_index::MetaLayers;
 use crate::payload::PayloadStore;

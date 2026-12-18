@@ -16,8 +16,8 @@
 //! so the tables must stay HashDoS-resistant. All layers share one hasher, so a lookup hashes
 //! once. Hashes live only in memory, never on disk.
 
-use crate::bitset::ChunkedBitset;
-use crate::cow_vec::ChunkedVec;
+use crate::util::bitset::ChunkedBitset;
+use crate::util::cow_vec::ChunkedVec;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, OnceLock};
 

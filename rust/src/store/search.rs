@@ -1,8 +1,8 @@
 //! Store search: ranked-hit types, tie handling and the `StoreInner` search path.
 
 use crate::threshold;
-use crate::bitset::ChunkedBitset;
-use crate::cow_vec::ChunkedVec;
+use crate::util::bitset::ChunkedBitset;
+use crate::util::cow_vec::ChunkedVec;
 use crate::engine::{Identity, IntMapSpec, S_REF, ScanMask, SearchCertificate, TieOrder, TiePolicy};
 use crate::error::Result;
 use crate::filter::FilterExpr;

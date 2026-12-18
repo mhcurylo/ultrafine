@@ -1,6 +1,6 @@
 //! Stage-1 scan over candidate slots: masks, chunking, and segment scans.
 
-use crate::bitset::ChunkedBitset;
+use crate::util::bitset::ChunkedBitset;
 use crate::simd::{
     BatchQuery, BatchQueryPack, MAX_BATCH_Q, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
     pack_doc_into_scratch_tile, prefetch_doc_in_tile,

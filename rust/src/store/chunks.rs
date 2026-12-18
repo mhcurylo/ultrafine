@@ -18,7 +18,7 @@
 //! superset of the deletions every earlier file records.
 
 use crate::checksum;
-use crate::bitset::ChunkedBitset;
+use crate::util::bitset::ChunkedBitset;
 use crate::engine::VerifiedIndex;
 use crate::error::{Result, UltrafineError};
 use crate::payload::{PayloadSpan, PayloadStore};

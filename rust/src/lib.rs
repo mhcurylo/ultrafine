@@ -45,11 +45,10 @@ macro_rules! internal_mod {
     )*};
 }
 
-mod bitset;
-mod cow_vec;
 mod state_hash;
 mod threshold;
 mod types;
+mod util;
 internal_mod!(
     checksum, durable, engine, error, filter, payload, quant, rrf, simd, sparse, state_file, store,
     threads, ttl, wal,
