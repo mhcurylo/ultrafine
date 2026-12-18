@@ -683,7 +683,7 @@ impl VerifiedStore {
         };
         let manifest = read_manifest(dir_path)?;
         if !read_only {
-            cleanup_orphaned_files(dir_path, &manifest)?;
+            crate::wal::cleanup_at_open(dir_path, &manifest)?;
         }
         let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
         let loaded = load_layout(dir_path, &manifest, use_mmap)?;
@@ -810,10 +810,14 @@ impl VerifiedStore {
         })
     }
 
-    /// Checkpoint current state atomically into a new generation directory and reset the WAL.
+    /// Checkpoint current state atomically (a delta chunk, or a new generation; see
+    /// `store::chunks`) and reset the WAL; then fold the chunks into a new Main if they are due.
     pub fn checkpoint(&self) -> Result<()> {
         let writer = self.lock_writer();
-        self.checkpoint_holding_writer(&writer)
+        self.checkpoint_holding_writer(&writer)?;
+        let due = self.read_inner().disk_fold_due();
+        drop(writer);
+        if due { self.fold_disk() } else { Ok(()) }
     }
 
     /// Checkpoint with `writer` held and `inner` not: write the next generation from a snapshot
@@ -1009,12 +1013,14 @@ impl VerifiedStore {
         let pending = guard.pending_sync.take();
         drop(guard);
         drop(poison);
+        let mut disk_fold_due = false;
         if res.is_ok() {
             // A persisted compaction writes a generation too, so it stands in for a checkpoint.
             if compact_due {
                 res = self.compact_holding_writer(&writer).and(res);
             } else if checkpoint_due {
                 res = self.checkpoint_holding_writer(&writer).and(res);
+                disk_fold_due = res.is_ok() && self.read_inner().disk_fold_due();
             }
         }
         // Group-commit writers must append while a leader syncs: never wait holding `writer`.
@@ -1022,10 +1028,62 @@ impl VerifiedStore {
         let synced = pending.map_or(Ok(()), |seq| sync.wait_durable(seq));
         let out = res?;
         synced?;
+        if disk_fold_due {
+            self.fold_disk()?;
+        }
         if fold_due {
             self.fold_ids();
         }
         Ok(out)
+    }
+
+    /// Fold the delta chunks into a new Main (see `chunks`): checkpoint and mark the chunks
+    /// under the writer mutex, write the new Main from that version holding no lock (writes,
+    /// checkpoints and searches continue), then swap the manifest under the writer mutex.
+    /// Skipped while another fold runs; dropped if a compaction, clear or full checkpoint
+    /// replaced the layout meanwhile. A failed write or swap poisons the store.
+    fn fold_disk(&self) -> Result<()> {
+        let _fold = match self.fold.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(()),
+        };
+        let (snap, dir) = {
+            let writer = self.lock_writer();
+            let (due, pending) = {
+                let g = self.read_inner();
+                g.wal_sync.check()?;
+                let due = !g.closed && !g.read_only && g.disk_fold_due();
+                (due, g.last_seq != g.disk.ckpt_seq)
+            };
+            if !due {
+                return Ok(());
+            }
+            if pending {
+                self.checkpoint_holding_writer(&writer)?;
+            }
+            let mut g = self.write_inner();
+            let Some(dir) = g.persist_dir.clone().filter(|_| g.disk_fold_due()) else {
+                return Ok(());
+            };
+            g.disk.folding = g.disk.chunks.len();
+            drop(g);
+            (self.read_inner(), dir)
+        };
+        let folded = snap.fold_write(&dir).map_err(|e| snap.wal_sync.poison(e));
+        drop(snap);
+        let _writer = self.lock_writer();
+        let mut g = self.write_inner();
+        match folded {
+            Ok(f) => g
+                .fold_install(&dir, f)
+                .map(drop)
+                .map_err(|e| g.wal_sync.poison(e)),
+            Err(e) => {
+                g.disk.folding = 0;
+                Err(e)
+            }
+        }
     }
 
     /// Fold the id Delta into the next Main (see `LazyIds`): freeze it under the writer mutex,

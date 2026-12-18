@@ -7,8 +7,10 @@
 //! Chunks merge like a binary counter: a new chunk absorbs the chunk before it while that one
 //! is at most twice its size, so `O(log cap)` chunks exist and a row is rewritten
 //! `O(log cap)` times. Once the chunks hold more than `min(main slots, DELTA_CAP)` rows and
-//! patches, the next checkpoint writes a full generation instead (the disk fold): Main at
-//! least doubles while it is below the cap, and then is rewritten once per `DELTA_CAP` rows.
+//! patches, a disk fold writes the checkpointed state as a new Main (`gen_<last chunk id>`)
+//! with the writer mutex released, then swaps the manifest to it plus the chunks written
+//! meanwhile: Main at least doubles while it is below the cap, and is rewritten once per
+//! `DELTA_CAP` rows after that.
 //!
 //! Recovery reads Main, then each chunk in manifest order (rows extend the columns, patches
 //! replace payloads), then the last chunk's bitmap, then replays the WAL. Deletion only ever
@@ -48,18 +50,31 @@ pub(super) struct DiskLayout {
     /// `layout_epoch` of the version the layout was written from. A different epoch (clear,
     /// compaction) means slots were renumbered or dropped, so only a full checkpoint applies.
     pub(super) epoch: u64,
+    /// Main's payload file in the payload store's file table.
+    pub(super) main_file: u32,
+    /// The manifest's `last_seq`: the WAL replays from here.
+    pub(super) ckpt_seq: u64,
+    /// Leading chunks a running disk fold is turning into the next Main; merges keep off them.
+    pub(super) folding: usize,
 }
 
 impl DiskLayout {
     /// A layout of one full generation of `slots` slots.
-    pub(super) fn full(main_gen: u64, slots: usize, epoch: u64) -> Self {
+    pub(super) fn full(main_gen: u64, slots: usize, epoch: u64, ckpt_seq: u64) -> Self {
         Self {
             main_gen,
             main_slots: slots,
             chunks: Vec::new(),
             slots,
             epoch,
+            main_file: 0,
+            ckpt_seq,
+            folding: 0,
         }
+    }
+
+    fn chunk_size(&self) -> usize {
+        self.chunks.iter().map(Chunk::size).sum()
     }
 
     /// Main's directory name, then each chunk's.
@@ -94,7 +109,7 @@ pub(super) struct WrittenChunk {
 impl StoreInner {
     /// The delta chunk the next checkpoint writes, or `None` when it must write a full
     /// generation: Main below `DELTA_MIN` slots, slots renumbered since the layout was written,
-    /// payloads not file-backed, or chunks past `min(main slots, DELTA_CAP)`.
+    /// or payloads not file-backed.
     pub(super) fn chunk_plan(&self) -> Option<ChunkPlan> {
         let d = &self.disk;
         let n = self.slot_to_id.len();
@@ -109,12 +124,14 @@ impl StoreInner {
         let dirty = self.payloads.dirty_slots();
         let new_patches = dirty.partition_point(|&s| s < d.slots);
         let mut acc = (n - d.slots) + new_patches;
-        let total = acc + d.chunks.iter().map(Chunk::size).sum::<usize>();
-        if total > d.main_slots.min(DELTA_CAP) {
+        // Only a WAL store folds off the writer mutex; others rewrite Main in the checkpoint.
+        if (self.wal.is_none() || !self.auto_persist)
+            && acc + d.chunk_size() > d.main_slots.min(DELTA_CAP)
+        {
             return None;
         }
         let mut keep = d.chunks.len();
-        while keep > 0 && d.chunks[keep - 1].size() <= 2 * acc {
+        while keep > d.folding && d.chunks[keep - 1].size() <= 2 * acc {
             keep -= 1;
             acc += d.chunks[keep].size();
         }
@@ -132,6 +149,15 @@ impl StoreInner {
             from,
             patches,
         })
+    }
+
+    /// The chunks hold more than `min(main slots, DELTA_CAP)` rows and patches and no fold runs.
+    pub(super) fn disk_fold_due(&self) -> bool {
+        let d = &self.disk;
+        d.folding == 0
+            && !d.chunks.is_empty()
+            && d.epoch == self.layout_epoch
+            && d.chunk_size() > d.main_slots.min(DELTA_CAP)
     }
 
     /// Write the chunk `plan` describes, a fresh WAL and the manifest naming them into `dir`
@@ -249,10 +275,109 @@ impl StoreInner {
         self.disk.chunks.truncate(keep);
         self.disk.chunks.push(chunk);
         self.disk.slots = self.slot_to_id.len();
+        self.disk.ckpt_seq = manifest.last_seq;
         self.gen_id = manifest.gen_id;
         self.install_wal(wal)?;
         let _ = cleanup_orphaned_files(dir, &manifest);
         Ok(())
+    }
+}
+
+fn fold_dir_name(id: u64) -> String {
+    format!(".fold_{}", gen_dir_name(id))
+}
+
+/// A new Main written by [`StoreInner::fold_write`] from a checkpointed version, not yet live.
+pub(super) struct FoldedMain {
+    /// Generation id of the new Main (the last chunk it folds).
+    main_id: u64,
+    /// The layout it replaces: Main generation and the ids of the chunks it folds.
+    from_main: u64,
+    from_chunks: Vec<u64>,
+    epoch: u64,
+    slots: usize,
+    /// The new Main as a vector part (mmap stores only).
+    main_part: Option<VectorPart>,
+    spans: Vec<Option<PayloadSpan>>,
+    file: PayloadFile,
+}
+
+impl StoreInner {
+    /// Write this version, which must equal its persisted layout (`last_seq == ckpt_seq`, every
+    /// chunk marked folding), as Main generation `gen_<last chunk id>`. Reads only.
+    pub(super) fn fold_write(&self, dir: &Path) -> Result<FoldedMain> {
+        let d = &self.disk;
+        debug_assert_eq!(d.folding, d.chunks.len());
+        let main_id = d.chunks.last().map_or(d.main_gen, |c| c.id);
+        // Written under a name cleanup leaves alone, renamed into place by the install.
+        let gen_dir = dir.join(fold_dir_name(main_id));
+        if gen_dir.exists() {
+            fs::remove_dir_all(&gen_dir)?;
+        }
+        let spans = self.save_gen_files(&gen_dir)?;
+        let file = PayloadFile::open(&gen_dir.join("payloads.bin"))?;
+        let slots = self.slot_to_id.len();
+        let main_part = match self.vectors.as_ref() {
+            Some(v) if self.use_mmap => {
+                Some(v.part_of(VerifiedIndex::load(&gen_dir, true)?, slots)?)
+            }
+            _ => None,
+        };
+        Ok(FoldedMain {
+            main_id,
+            from_main: d.main_gen,
+            from_chunks: d.chunk_ids(),
+            epoch: d.epoch,
+            slots,
+            main_part,
+            spans,
+            file,
+        })
+    }
+
+    /// Switch Main to `f` and keep the chunks written since it was built; `false` (and the
+    /// files removed) when the layout it replaces is gone (a compaction, clear or full
+    /// checkpoint ran meanwhile).
+    pub(super) fn fold_install(&mut self, dir: &Path, f: FoldedMain) -> Result<bool> {
+        let d = &self.disk;
+        let k = f.from_chunks.len();
+        if d.main_gen != f.from_main
+            || d.epoch != f.epoch
+            || d.folding != k
+            || d.chunks.len() < k
+            || d.chunks[..k]
+                .iter()
+                .map(|c| c.id)
+                .ne(f.from_chunks.iter().copied())
+        {
+            let _ = fs::remove_dir_all(dir.join(fold_dir_name(f.main_id)));
+            if self.disk.folding == k {
+                self.disk.folding = 0;
+            }
+            return Ok(false);
+        }
+        fs::rename(
+            dir.join(fold_dir_name(f.main_id)),
+            dir.join(gen_dir_name(f.main_id)),
+        )?;
+        let mut manifest = read_manifest(dir)?;
+        manifest.main_gen = (f.main_id != manifest.gen_id).then_some(f.main_id);
+        manifest.chunks = d.chunks[k..].iter().map(|c| c.id).collect();
+        write_manifest_atomic(dir, &manifest)?;
+        let unmapped: Vec<u32> = std::iter::once(d.main_file)
+            .chain(d.chunks[..k].iter().map(|c| c.file))
+            .collect();
+        let main_file = self.payloads.rebase_files(f.file, &f.spans, &unmapped)?;
+        if let (Some(part), Some(v)) = (f.main_part, self.vectors.as_mut()) {
+            v.rebase(part, INLINE)?;
+        }
+        self.disk.chunks.drain(..k);
+        self.disk.main_gen = f.main_id;
+        self.disk.main_slots = f.slots;
+        self.disk.main_file = main_file;
+        self.disk.folding = 0;
+        let _ = cleanup_orphaned_files(dir, &manifest);
+        Ok(true)
     }
 }
 
@@ -289,7 +414,7 @@ pub(super) fn load_layout(dir: &Path, manifest: &Manifest, use_mmap: bool) -> Re
             vectors,
             payloads,
             sparse,
-            disk: DiskLayout::full(main_gen, main_slots, 0),
+            disk: DiskLayout::full(main_gen, main_slots, 0, manifest.last_seq),
         });
     }
     if index.is_none() {
@@ -306,6 +431,7 @@ pub(super) fn load_layout(dir: &Path, manifest: &Manifest, use_mmap: bool) -> Re
     let mut parts: Vec<(VerifiedIndex, usize)> = Vec::new();
     let mut expiry: HashMap<u32, u64> = state.expiries.drain(..).collect();
     let mut bitmap = Vec::new();
+    let main_file = 0;
     for (k, &id) in manifest.chunks.iter().enumerate() {
         let cdir = dir.join(delta_dir_name(id));
         let d = read_delta(&cdir)?;
@@ -440,6 +566,9 @@ pub(super) fn load_layout(dir: &Path, manifest: &Manifest, use_mmap: bool) -> Re
         chunks,
         slots: n,
         epoch: 0,
+        main_file,
+        ckpt_seq: manifest.last_seq,
+        folding: 0,
     };
     Ok(Loaded {
         state,

@@ -1118,7 +1118,19 @@ pub fn write_manifest_atomic(dir: &Path, manifest: &Manifest) -> Result<()> {
 
 /// Clean up orphaned `manifest.json.tmp` / `.manifest.json.tmp.*` files and unreferenced
 /// `gen_*` / `wal_*.bin` artifacts not matching `active_gen_id`.
+/// Remove what `manifest` does not name: other generations, chunks and WALs, and temp
+/// manifests. Called after every manifest swap and at open; a disk fold's work directory
+/// (`.fold_*`) is removed only at open (`at_open`), when no fold can be running.
 pub fn cleanup_orphaned_files(dir: &Path, manifest: &Manifest) -> Result<()> {
+    cleanup_unnamed(dir, manifest, false)
+}
+
+/// [`cleanup_orphaned_files`] at open: also removes disk fold work directories.
+pub fn cleanup_at_open(dir: &Path, manifest: &Manifest) -> Result<()> {
+    cleanup_unnamed(dir, manifest, true)
+}
+
+fn cleanup_unnamed(dir: &Path, manifest: &Manifest, at_open: bool) -> Result<()> {
     let main = gen_dir_name(manifest.main_gen());
     let active_wal = wal_file_name(manifest.gen_id);
     let chunks: Vec<String> = manifest.chunks.iter().map(|&c| delta_dir_name(c)).collect();
@@ -1131,7 +1143,8 @@ pub fn cleanup_orphaned_files(dir: &Path, manifest: &Manifest) -> Result<()> {
         let path = entry.path();
         if name_str == "manifest.json.tmp" || name_str.starts_with(".manifest.json.tmp.") {
             let _ = fs::remove_file(&path);
-        } else if (name_str.starts_with("gen_") && name_str != main
+        } else if (at_open && name_str.starts_with(".fold_")
+            || name_str.starts_with("gen_") && name_str != main
             || name_str.starts_with("delta_") && !chunks.iter().any(|c| c == name_str))
             && path.is_dir()
         {

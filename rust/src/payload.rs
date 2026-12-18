@@ -275,6 +275,55 @@ impl PayloadStore {
         Ok(idx)
     }
 
+    /// Point every slot whose value lives in a file of `unmapped` at its frame in `file`
+    /// (`spans[slot]`, covering slots `0..spans.len()`), and unmap those files. Returns the new
+    /// file's index. Pre: a disk store; every such slot is below `spans.len()` with a span there.
+    pub fn rebase_files(
+        &mut self,
+        file: PayloadFile,
+        spans: &[Option<PayloadSpan>],
+        unmapped: &[u32],
+    ) -> Result<u32> {
+        let Self::DiskBacked {
+            files, base_spans, ..
+        } = self
+        else {
+            return Err(UltrafineError::InvalidParameter(
+                "rebase_files on an in-memory payload store".to_string(),
+            ));
+        };
+        let idx = u32::try_from(files.len())
+            .map_err(|_| UltrafineError::InvalidParameter("too many payload files".to_string()))?;
+        let mut gone = vec![false; files.len()];
+        for &f in unmapped {
+            if let Some(g) = gone.get_mut(f as usize) {
+                *g = true;
+            }
+        }
+        for slot in 0..base_spans.len() {
+            let Some(cur) = base_spans[slot] else {
+                continue;
+            };
+            if !gone[cur.file as usize] {
+                continue;
+            }
+            let span = spans.get(slot).copied().flatten().ok_or_else(|| {
+                UltrafineError::CorruptIndex(format!(
+                    "slot {slot} has no frame in the folded payload file"
+                ))
+            })?;
+            file.check(slot, span)?;
+            base_spans.set(slot, Some(FileSpan::new(idx, span)));
+        }
+        files.push(Some(file));
+        for (f, g) in files.iter_mut().zip(gone) {
+            if g {
+                *f = None;
+            }
+        }
+        Ok(idx)
+    }
+
     #[must_use]
     pub fn is_disk_backed(&self) -> bool {
         matches!(self, Self::DiskBacked { .. })

@@ -336,3 +336,101 @@ fn damaged_chunk_is_detected() {
         Err(UltrafineError::CorruptIndex(_))
     ));
 }
+
+/// Writers on several threads: a disk fold runs on one writer's thread with the writer mutex
+/// released, so the others keep writing and checkpointing chunks that the fold's install keeps.
+/// Readers check every id they find against what was written for it.
+#[test]
+fn folds_keep_chunks_written_meanwhile() {
+    for mmap in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let store = open(tmp.path(), mmap);
+        store
+            .upsert(
+                (0..1100)
+                    .map(|i| rec(&format!("k{i}"), i, json!({ "w": 9, "i": i })))
+                    .collect(),
+            )
+            .unwrap();
+        store.checkpoint().unwrap();
+        let first_main = dirs(tmp.path(), "gen_");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for r in 0..2u64 {
+                let (store, done) = (&store, &done);
+                s.spawn(move || {
+                    let mut i = r;
+                    while !done.load(std::sync::atomic::Ordering::Acquire) {
+                        i = (i * 7919 + 13) % 4000;
+                        if let Some(hit) = store.get(&format!("w{}x{i}", i % 4)) {
+                            assert_eq!(hit.payload["i"], json!(i));
+                        }
+                    }
+                });
+            }
+            let writers: Vec<_> = (0..4u64)
+                .map(|w| {
+                    let store = &store;
+                    s.spawn(move || {
+                        for i in (w..4000).step_by(4) {
+                            let id = format!("w{w}x{i}");
+                            store
+                                .upsert(vec![rec(&id, i, json!({ "w": w, "i": i }))])
+                                .unwrap();
+                            if i % 5 == 0 {
+                                store
+                                    .update(&id, None, Some(json!({ "w": w, "i": i, "u": 1 })))
+                                    .unwrap();
+                            }
+                            if i % 7 == 0 {
+                                store.delete(&[format!("k{}", i % 1100)]).unwrap();
+                            }
+                        }
+                    })
+                })
+                .collect();
+            for h in writers {
+                h.join().unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Release);
+        });
+        assert_ne!(
+            dirs(tmp.path(), "gen_"),
+            first_main,
+            "a fold installed a new Main"
+        );
+        let mut model = BTreeMap::new();
+        for i in 0..1100u64 {
+            if !(0..4000u64).any(|j| j % 7 == 0 && j % 1100 == i) {
+                model.insert(format!("k{i}"), json!({ "w": 9, "i": i }));
+            }
+        }
+        for i in 0..4000u64 {
+            let p = if i % 5 == 0 {
+                json!({ "w": i % 4, "i": i, "u": 1 })
+            } else {
+                json!({ "w": i % 4, "i": i })
+            };
+            model.insert(format!("w{}x{i}", i % 4), p);
+        }
+        let opts = SearchOptions {
+            k: 10_000,
+            ..SearchOptions::default()
+        };
+        let live: BTreeMap<String, Value> = store
+            .search(&vector(1), &opts)
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| (h.id, h.payload))
+            .collect();
+        assert_eq!(live, model);
+        let hash = store.state_hash(Some(1_000)).unwrap();
+        store.close().unwrap();
+        drop(store);
+        let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
+        assert!(rep.is_ok(), "{rep:#?}");
+        let re = open(tmp.path(), !mmap);
+        assert_eq!(re.state_hash(Some(1_000)).unwrap(), hash);
+    }
+}

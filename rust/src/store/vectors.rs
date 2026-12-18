@@ -140,6 +140,44 @@ impl Vectors {
         Ok(out)
     }
 
+    /// `index` (rows `0..slots` of this store) as a part, with the records of those slots.
+    pub(super) fn part_of(&self, index: VerifiedIndex, slots: usize) -> Result<VectorPart> {
+        if index.len() != slots || slots > self.len {
+            return Err(crate::error::UltrafineError::CorruptIndex(format!(
+                "folded index has {} rows, expected {slots}",
+                index.len()
+            )));
+        }
+        Ok(VectorPart {
+            index,
+            recs: (0..slots).map(|s| self.rec(s)).collect(),
+        })
+    }
+
+    /// Replace the rows `0..main.len()` with `main`: parts below it are dropped and the rows
+    /// past it of a part it cuts are copied into a part of their own.
+    pub(super) fn rebase(&mut self, main: VectorPart, threads: Threads) -> Result<()> {
+        let cut = main.len();
+        let mut parts = vec![Arc::new(main)];
+        let mut bases = vec![0];
+        for (p, &b) in self.parts.iter().zip(&self.bases) {
+            let end = b + p.len();
+            if b >= cut {
+                parts.push(Arc::clone(p));
+                bases.push(b);
+            } else if end > cut {
+                parts.push(Arc::new(VectorPart {
+                    index: self.range_index(cut..end, threads)?,
+                    recs: p.recs[cut - b..].to_vec(),
+                }));
+                bases.push(cut);
+            }
+        }
+        self.parts = parts;
+        self.bases = bases;
+        Ok(())
+    }
+
     #[must_use]
     pub(super) fn len(&self) -> usize {
         self.len

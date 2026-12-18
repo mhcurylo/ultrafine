@@ -534,8 +534,12 @@ impl StoreInner {
                 }
                 self.payloads = payloads;
                 self.gen_id = manifest.gen_id;
-                self.disk =
-                    DiskLayout::full(manifest.gen_id, self.slot_to_id.len(), self.layout_epoch);
+                self.disk = DiskLayout::full(
+                    manifest.gen_id,
+                    self.slot_to_id.len(),
+                    self.layout_epoch,
+                    manifest.last_seq,
+                );
                 self.install_wal(wal)?;
                 let _ = cleanup_orphaned_files(&dir, &manifest);
                 Ok(())
@@ -890,7 +894,12 @@ impl StoreInner {
         self.sparse = Arc::new(sparse);
         if let (Some(d), Some((wal, manifest))) = (disk, new_wal) {
             self.gen_id = d.next_gen;
-            self.disk = DiskLayout::full(d.next_gen, self.slot_to_id.len(), self.layout_epoch);
+            self.disk = DiskLayout::full(
+                d.next_gen,
+                self.slot_to_id.len(),
+                self.layout_epoch,
+                manifest.last_seq,
+            );
             self.install_wal(wal)?;
             let _ = cleanup_orphaned_files(&d.dir, &manifest);
         }
