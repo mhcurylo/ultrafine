@@ -9,8 +9,9 @@ call-end flag. A crash keeps a prefix of the frames. Recovery keeps everything u
 call-end flag and drops the rest. Frames are modelled as `(op, isCallEnd)`. A crash at frame
 granularity is `take k`.
 
-Rust: `CALL_END` and the `whole` cut in `replay_wal_with`, `rust/src/wal.rs`. Out of scope:
-byte-level truncation inside a frame (caught by CRC, `rust/src/wal.rs`), and acknowledging a
+Rust: `CALL_END` (`rust/src/disk/wal/frame.rs`) and the `whole` cut in `replay_wal_with`
+(`rust/src/disk/wal/replay.rs`). Out of scope:
+byte-level truncation inside a frame (caught by CRC, `rust/src/disk/wal/replay.rs`), and acknowledging a
 call only after its frames are durable (`GroupCommit`).
 -/
 

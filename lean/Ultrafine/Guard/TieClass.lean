@@ -3,8 +3,8 @@ import Ultrafine.Guard.Metric
 /-!
 # Roadmap 16c: Pass 1 never decides a tie at the `k`-th key (zero axioms)
 
-The store breaks exact-key ties by record id in Pass 2 (`rust/src/engine.rs`, `TieOrder`;
-`rust/src/store.rs`, `ById`). That is sound only if every member of a tie class that straddles
+The store breaks exact-key ties by record id in Pass 2 (`rust/src/engine/certify.rs`, `TieOrder`;
+`rust/src/store/search.rs`, `ById`). That is sound only if every member of a tie class that straddles
 the `k / k+1` cut reaches Pass 2. Here: a doc whose true key `t` has at least `k + 1` keys
 `≥ t` (the class reaches past `k`) and fewer than `k` keys `> t` (it reaches into the top `k`)
 is neither a sure winner nor pruned, so it is a boundary doc, read exactly, and the tie order

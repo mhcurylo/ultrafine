@@ -21,8 +21,8 @@ the top `k` with the `k`-th tie class over the union of each layer's candidates 
 over all rows.
 
 Rust: `rust/src/store/ids.rs`, `rust/src/store/chunks.rs`, `rust/src/store/vectors.rs`,
-`StreamingTopK` in `rust/src/engine/`, `MetaLayers` (`rust/src/meta_index.rs`), `ExpiryLayers`
-(`rust/src/ttl.rs`), `SparseLayers` (`rust/src/sparse.rs`). Not compared against Lean; the Rust side is covered by
+`StreamingTopK` in `rust/src/engine/`, `MetaLayers` (`rust/src/filter/index/layers.rs`), `ExpiryLayers`
+(`rust/src/ttl.rs`), `SparseLayers` (`rust/src/sparse/layers.rs`). Not compared against Lean; the Rust side is covered by
 the model-based component tests (`rust/tests/component_store_chunks.rs`,
 `rust/tests/component_store_concurrent.rs`, `rust/tests/component_meta_index.rs`,
 `rust/tests/component_store_ttl.rs`, `rust/tests/component_sparse.rs`). The sparse top-k with

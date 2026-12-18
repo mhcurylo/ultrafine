@@ -15,7 +15,7 @@ exclude = ["tests/", "clippy.toml", ".venv*", "target/"]
 
 [features]
 default = []
-# Test builds only (self dev-dependency below): fsync / fdatasync become no-ops. See `src/durable.rs`.
+# Test builds only (self dev-dependency below): fsync / fdatasync become no-ops. See `src/disk/durable.rs`.
 test-nosync = []
 # Makes the internal modules `pub` (and `#[doc(hidden)]`) for this crate's own tests, benches and
 # examples. Not part of the public API; not covered by semver.

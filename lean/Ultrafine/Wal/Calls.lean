@@ -1,7 +1,7 @@
 /-
 Roadmap 14: crash-atomic API calls in the WAL (zero axioms).
 
-Model (mirrors `rust/src/wal.rs`): one API call appends its ops as consecutive frames in one
+Model (mirrors `rust/src/disk/wal/`): one API call appends its ops as consecutive frames in one
 write; only the last frame carries the call-end flag (`CALL_END`, the high bit of `op_tag`).
 A crash keeps an arbitrary byte prefix of the file; at frame granularity that is
 `(encode calls).take k` for some `k`. Replay keeps the frames up to the last call-end flag and

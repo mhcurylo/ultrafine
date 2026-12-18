@@ -7,7 +7,7 @@ import Ultrafine.Guard.TopK
 # Step 17.4: the integer Dot / L2 maps preserve containment
 
 Stage 1 certifies the exact dot `D = ⟨u_q, u_d⟩` inside `⟨v, e⟩`. The engine
-(`rust/src/engine.rs`, `IntMap`) maps it to the exact ranking key:
+(`rust/src/engine/metric.rs`, `IntMap`) maps it to the exact ranking key:
 
 * Dot: `K = N·D`, interval `⟨N·v, N·e⟩`;
 * L2: `K = (a·D − N·U)·N` (`a = 2N_q`; the query term `N_q²U_q` is a per-query constant and is

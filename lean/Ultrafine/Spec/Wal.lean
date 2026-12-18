@@ -11,7 +11,7 @@ opaque types.
 Two stores are interchangeable when `lookup` agrees on every id (`StoreEquiv`). The theorems
 are stated per id, not as list equality, because compaction changes the slot layout.
 
-Rust: `rust/src/wal.rs` (ops, replay), `rust/src/store/` (checkpoint, `compact()`).
+Rust: `rust/src/disk/wal/` (ops, replay), `rust/src/store/` (checkpoint, `compact()`).
 Differentially tested against `ultrafine-guard --mode wal-replay`
 (`rust/tests/differential_lean.rs`). Out of scope: binary framing, CRCs, `fsync`, the
 temp-file + rename protocol.

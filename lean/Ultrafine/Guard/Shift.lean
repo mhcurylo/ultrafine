@@ -10,7 +10,7 @@ interval `K ∈ [c − r, c + r]` (Dot `K = N_d·D`; L2 `K = 2N_q·N_d·D − N_
 
   `⟨c >> s, (r >> s) + 2⟩`
 
-(`rust/src/engine.rs`, `IntMap::stage_rec`). An arithmetic right shift by `s` is floor division
+(`rust/src/engine/metric.rs`, `IntMap::stage_rec`). An arithmetic right shift by `s` is floor division
 by `P = 2^s`, so it gives `c = P·cq + cr` and `r = P·rq + rr` with `0 ≤ cr, rr < P`, and the
 image of the exact key is `kq = ⌊K / P⌋`, i.e. `K = P·kq + kr` with `0 ≤ kr < P`. All statements
 below are division-free over those decompositions.

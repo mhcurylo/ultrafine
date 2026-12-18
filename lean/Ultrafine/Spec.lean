@@ -66,7 +66,7 @@ Proved, but the Rust code is not compared against Lean:
 * `Spec/Rrf`: the fraction order (`rust/src/rrf.rs`; the accumulation has a Rust-side rational
   oracle).
 * `Spec/Ttl`: purge (`rust/src/ttl.rs`).
-* `Spec/Calls`: whole-call recovery (`rust/src/wal.rs`, `CALL_END`).
+* `Spec/Calls`: whole-call recovery (`rust/src/disk/wal/`, `CALL_END`).
 * `Spec/Layout`: the Main + Delta id overlay, chunk merges and folds
   (`rust/src/store/{ids,chunks}.rs`), the masked segmented scan (`rust/src/engine/`), and the
   layered payload-index and TTL overlay (`MetaLayers`, `ExpiryLayers`).

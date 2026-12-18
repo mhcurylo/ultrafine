@@ -12,7 +12,7 @@ the slot as tie-break, so keys are distinct and a top-k list is the same set of 
 `insDesc` keeps the first-inserted of equal keys first, which the theorems do not rely on.
 
 Rust: `StreamingTopK` (`rust/src/engine/certify.rs`), the segmented scan in
-`rust/src/engine/mod.rs`, `ScoreMap::push_range_masked` (`rust/src/engine/metric.rs`).
+`rust/src/engine/scan.rs` and `rust/src/engine/segments.rs`, `ScoreMap::push_range_masked` (`rust/src/engine/metric.rs`).
 -/
 
 /-- Insert `x` before the first element below it. -/

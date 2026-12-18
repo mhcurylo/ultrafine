@@ -17,8 +17,8 @@ returns candidates that include its top `k` and its `k`-th tie class. Proved her
 `k` with the `k`-th tie class of the union of the candidates equals that of all rows, as a
 list in layer order.
 
-Rust: `MetaLayers` (`rust/src/meta_index.rs`), `ExpiryLayers` (`rust/src/ttl.rs`),
-`SparseLayers::search_by` (`rust/src/sparse.rs`).
+Rust: `MetaLayers` (`rust/src/filter/index/layers.rs`), `ExpiryLayers` (`rust/src/ttl.rs`),
+`SparseLayers::search_by` (`rust/src/sparse/layers.rs`).
 -/
 
 /-! ### Overrides -/
