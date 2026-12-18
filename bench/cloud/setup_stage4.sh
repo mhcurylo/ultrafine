@@ -30,5 +30,7 @@ if [[ -z "${SKIP_POSTGRES:-}" ]]; then
         (cd pgvector-1.0.0 && make -s PG_CONFIG="$PG/bin/pg_config" && make -s PG_CONFIG="$PG/bin/pg_config" install)
         cd - >/dev/null
     fi
+    [[ -f $PG/share/postgresql/extension/pg_prewarm.control ]] \
+        || make -s -C "$PG/src/postgresql-18.7/contrib/pg_prewarm" install
     "$PG/bin/postgres" --version
 fi

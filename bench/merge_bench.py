@@ -260,11 +260,35 @@ def fmt(v: Any, dec: int = 2) -> str:
     return str(v)
 
 
+def run_provenance(run_dir: Path) -> tuple[set[str], bool]:
+    """Commits and dirtiness recorded inside the run's result files: each JSON's `provenance`
+    and every `section_provenance` entry (sections rewritten by `--only-*` passes)."""
+    commits: set[str] = set()
+    dirty = False
+    for jf in run_dir.glob("t*/*.json"):
+        try:
+            doc = json.loads(jf.read_text(errors="replace"))
+        except Exception:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        provs = [doc.get("provenance")] + list((doc.get("section_provenance") or {}).values())
+        for pv in provs:
+            if isinstance(pv, dict):
+                if pv.get("git_commit"):
+                    commits.add(str(pv["git_commit"])[:10])
+                dirty = dirty or bool(pv.get("dirty"))
+    return commits, dirty
+
+
+FLAGGED_RUNS: set[str] = set()  # dirty, internally mixed, or off the majority commit (with --allow-mixed)
+
+
 def render_table(headers: list[str], rows: list[tuple[str, list[str]]], dirty_runs: set[str]) -> list[str]:
     if not rows:
         return []
     run_ids = sorted({r for r, _ in rows}, key=lambda x: int(x[1:]))
-    mixed = len(run_ids) > 1
+    mixed = len(run_ids) > 1 or bool(FLAGGED_RUNS & set(run_ids))
     out: list[str] = []
     if mixed:
         tagged = [f"{r}(!)" if r in dirty_runs else r for r in run_ids]
@@ -289,6 +313,10 @@ def main() -> None:
     ap.add_argument("--key", type=Path, default=Path("bench_key.md"), help="Separate deanonymization key path")
     ap.add_argument("--anon", choices=["all", "target", "none"], default="all", help="Anonymization level")
     ap.add_argument("--skip-dirty", action="store_true", help="Exclude runs with dirty=true in manifest.json")
+    ap.add_argument(
+        "--allow-mixed", action="store_true",
+        help="Render runs from several commits, dirty trees or partially updated files, under a MIXED/DIRTY RUNS banner",
+    )
     args = ap.parse_args()
 
     run_dirs = discover_runs(args.paths)
@@ -300,14 +328,39 @@ def main() -> None:
         dt, dt_str = parse_timestamp(rd)
         mach = parse_machine(rd)
         dirty, commit, note = parse_manifest_and_comments(rd)
+        file_commits, file_dirty = run_provenance(rd)
+        dirty = dirty or file_dirty
         if args.skip_dirty and dirty:
             continue
+        commits = file_commits | ({commit} if commit != "unknown" else set())
+        # git_commit is the full hash, the manifest's commit its first 10 characters.
+        commits = {c[:10] for c in commits} or {"unknown"}
         runs.append({
             "dir": rd, "dt": dt, "dt_str": dt_str, "mach": mach,
-            "dirty": dirty, "commit": commit, "note": note,
+            "dirty": dirty, "commit": commit, "note": note, "commits": commits,
         })
 
     runs.sort(key=lambda r: (r["dt"], r["dir"].name))
+    all_commits = sorted({c for r in runs for c in r["commits"]})
+    problems = []
+    if len(all_commits) > 1:
+        problems.append(f"runs from {len(all_commits)} commits: {', '.join(all_commits)}")
+    for r in runs:
+        why = []
+        if r["dirty"]:
+            why.append("dirty tree")
+        if len(r["commits"]) > 1:
+            why.append(f"files from commits {', '.join(sorted(r['commits']))}")
+        if "unknown" in r["commits"]:
+            why.append("no commit recorded")
+        if why:
+            problems.append(f"{r['dir'].name}: {'; '.join(why)}")
+    if problems and not args.allow_mixed:
+        raise SystemExit(
+            "refusing to merge mixed or dirty runs (pass --allow-mixed to render them with a banner):\n  "
+            + "\n  ".join(problems)
+        )
+    majority = max(all_commits, key=lambda c: sum(c in r["commits"] for r in runs)) if all_commits else None
     anon = Anonymizer(args.anon)
     dirty_runs: set[str] = set()
     machines_meta: dict[str, dict[str, Any]] = {}
@@ -323,6 +376,8 @@ def main() -> None:
         r["rid"] = rid
         if r["dirty"]:
             dirty_runs.add(rid)
+        if problems and (r["dirty"] or r["commits"] != {majority}):
+            FLAGGED_RUNS.add(rid)
         mid = anon.machine_id(r["mach"]["sig"])
         machines_meta[mid] = r["mach"]
         machine_runs[mid].append(r)
@@ -416,6 +471,17 @@ def main() -> None:
         f"- **Anonymization mode:** `{args.anon}`",
         f"- **Runs ingested:** {len(runs)}",
         "",
+    ]
+    if problems:
+        md += [
+            "> **MIXED/DIRTY RUNS** (rendered with `--allow-mixed`): rows from different commits, dirty",
+            "> trees or partially updated files are not comparable. Tagged rows: `(!)` dirty, Run column",
+            "> names the source run.",
+            ">",
+            *[f"> - {p}" for p in problems],
+            "",
+        ]
+    md += [
         "## Hardware & Run Inventory",
         "",
         "| Machine | Arch | CPU | Cores | RAM | OS | Cache | Runs | Notes |",
@@ -423,7 +489,7 @@ def main() -> None:
     ]
     for mid, m in machines_meta.items():
         rlist = machine_runs[mid]
-        rtags = ", ".join(f"{r['rid']}{'(dirty)' if r['dirty'] else ''}" for r in rlist)
+        rtags = ", ".join(f"{r['rid']}@{'/'.join(sorted(r['commits']))}{'(dirty)' if r['dirty'] else ''}" for r in rlist)
         notes = "; ".join(sorted({r["note"] for r in rlist if r["note"] != "None"})) or "No irregularities noted."
         cpu_disp = m["cpu"] if args.anon == "none" else f"{m['arch']} ({m['cores']} cores)"
         md.append(
@@ -575,7 +641,7 @@ def main() -> None:
                 ))
 
             if secs.get("cold"):
-                md.append("#### Cold-Start & RSS (mmap)")
+                md.append("#### Fresh-Process Open & RSS (median of runs; warm page cache unless Cache says purged)")
                 md.append("")
                 rows = []
                 for (corpus, _), (rid, row) in sorted(
@@ -585,6 +651,8 @@ def main() -> None:
                         str(corpus),
                         anon.engine(str(row.get("engine"))),
                         fmt(row.get("load_ms"), 2),
+                        (f"{fmt(row.get('load_ms_min'), 1)}–{fmt(row.get('load_ms_max'), 1)} (n={row['runs']})"
+                         if "runs" in row else "—"),
                         fmt(row.get("first_q_ms"), 2),
                         fmt(row.get("rss_delta_load_mb"), 1),
                         fmt(row.get("rss_delta_queries_mb"), 1),
@@ -593,7 +661,7 @@ def main() -> None:
                         str(row.get("page_cache", "—")),
                     ]))
                 md.extend(render_table(
-                    ["Corpus", "Engine", "Load ms", "First Q ms", "RSS Load MB", "RSS Query MB", "Anon MB", "File MB", "Cache"],
+                    ["Corpus", "Engine", "Load ms", "Load range", "First Q ms", "RSS Load MB", "RSS Query MB", "Anon MB", "File MB", "Cache"],
                     rows, dirty_runs,
                 ))
 
@@ -606,13 +674,14 @@ def main() -> None:
                     rows.append((rid, [
                         f"System-X ({mode})" if args.anon != "none" else f"ultrafine ({mode})",
                         fmt(mdoc.get("compact_ms"), 1),
+                        fmt((mdoc.get("compact_reader") or {}).get("p99_ms"), 3),
                         fmt(ops.get("search", {}).get("p50_ms"), 3),
                         fmt(ops.get("upsert", {}).get("p50_ms"), 3),
                         fmt(ops.get("update", {}).get("p50_ms"), 3),
                         fmt(ops.get("delete", {}).get("p50_ms"), 3),
                     ]))
                 md.extend(render_table(
-                    ["Mode", "Compact ms", "Search p50 ms", "Upsert p50 ms", "Update p50 ms", "Delete p50 ms"],
+                    ["Mode", "Compact ms", "Search p99 during compact ms", "Search p50 ms", "Upsert p50 ms", "Update p50 ms", "Delete p50 ms"],
                     rows, dirty_runs,
                 ))
                 drows = []
@@ -744,6 +813,8 @@ def main() -> None:
                     rows.append((rid, [
                         anon.engine(str(row.get("engine"))),
                         fmt(row.get("ops_per_sec"), 0),
+                        f"{row.get('n_ops', '—')} / {fmt(row.get('wall_s'), 1)}",
+                        str(row.get("durability", "—")),
                         fmt(ops.get("search", {}).get("p50_ms"), 2),
                         fmt(ops.get("insert", {}).get("p50_ms"), 2),
                         fmt(ops.get("update", {}).get("p50_ms"), 2),
@@ -751,7 +822,7 @@ def main() -> None:
                         f"{row.get('errors', 0)}/{row.get('resurrections', 0)}",
                     ]))
                 md.extend(render_table(
-                    ["Engine", "Ops/s", "Search p50", "Insert p50", "Update p50", "Delete p50", "Err/Resurr"],
+                    ["Engine", "Ops/s", "Ops / s window", "Durability", "Search p50", "Insert p50", "Update p50", "Delete p50", "Err/Resurr"],
                     rows, dirty_runs,
                 ))
 

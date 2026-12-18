@@ -92,6 +92,7 @@ def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClie
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--only-ultrafine", action="store_true")
+    parser.add_argument("--selectivities", default="1,5,10,25,50", help="Comma-separated percentages")
     args = parser.parse_args()
 
     bench_dir = Path(__file__).resolve().parent
@@ -104,9 +105,10 @@ def main() -> None:
     k = 10
 
     buckets = np.random.default_rng(2026).integers(0, 100, size=n_d, dtype=np.int64)
-    selectivities = [1, 5, 10, 25, 50]
+    selectivities = [int(x) for x in args.selectivities.split(",")]
 
     rows: list[dict[str, Any]] = []
+    q_states: dict[str, Any] = {}
 
     with tempfile.TemporaryDirectory(prefix="ultrafine_filt_") as tmp:
         tmp_dir = Path(tmp)
@@ -186,15 +188,16 @@ def main() -> None:
                     q_client.create_collection(
                         collection_name=q_col_sq,
                         vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT, on_disk=False),
-                        hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-                        quantization_config=models.ScalarQuantization(
-                            scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=True)
-                        ),
+                        hnsw_config=comp.qdrant_hnsw_config(),
+                        quantization_config=comp.qdrant_int8(),
                     )
                     upload_points(q_col_sq)
 
                 comp.qdrant_cached(q_client, q_col_fp, n_d, build_fp, build_threads=CORES)
-                comp.qdrant_cached(q_client, q_col_sq, n_d, build_sq, build_threads=CORES)
+                q_states[q_col_fp] = comp.last_qdrant_state()
+                comp.qdrant_cached(q_client, q_col_sq, n_d, build_sq, build_threads=CORES, min_indexed=comp.qdrant_min_indexed(n_d, dim))
+                q_states[q_col_sq] = comp.last_qdrant_state()
+                print(f"  [qdrant ready] {q_states}")
 
                 zvec_cols = {
                     kind: comp.zvec_cached("filtered_arxiv768_100k", kind, "cosine", D, CORES, {"bucket": buckets})[0]
@@ -232,6 +235,9 @@ def main() -> None:
                         "recall_ref": rec_ref,
                         "exact_set_ref": ex_ref,
                         "mean_exact_reads": mean_reads,
+                        "distinct_queries": len(np.unique(Q, axis=0)),
+                        "timing_queries": n_q,
+                        "ground_truth_ref": "f64 oracle over allowed ids (topk_f64; ExSet tie-safe); *_ref: INT16 brute force",
                     }
                     rows.append(row)
                     print(
@@ -309,10 +315,7 @@ def main() -> None:
                     (
                         "Qdrant 1.20 HNSW+INT8 (rescore=3x) + Filter",
                         q_col_sq,
-                        models.SearchParams(
-                            hnsw_ef=128,
-                            quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0),
-                        ),
+                        comp.qdrant_hnsw_params(),
                     ),
                 ]:
                     _ = q_client.query_points(col, query=Q[0].tolist(), query_filter=q_filt, limit=k, search_params=sp_q, with_payload=False, with_vectors=False)
@@ -351,8 +354,8 @@ def main() -> None:
             if q_proc is not None:
                 comp.stop_qdrant(q_proc, q_client)
 
-    out_path = cache_dir / "filtered_results.json"
-    out_path.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "rows": rows}, indent=2), encoding="utf-8")
+    out_path = comp.results_dir() / "filtered_results.json"
+    out_path.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "provenance": comp.provenance(CORES), "qdrant_state": q_states, "rows": rows}, indent=2), encoding="utf-8")
     print(f"\n[saved] {out_path}")
 
 

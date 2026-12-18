@@ -12,6 +12,8 @@ from _cores import cores_from_argv
 
 CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
 
+import _competitors as comp  # noqa: E402
+
 import argparse
 import gc
 import json
@@ -201,17 +203,26 @@ def bench_scale(
     def run_store(name: str, vs: Any, filt_1: Any, filt_20: Any, persist_dir: Path | None = None) -> None:
         if cold_only:
             return
-        # 1% & 20% filtered retriever
+        # 1% & 20% filtered retriever. The first query of each filter, in the build process, is
+        # timed apart (with the RSS it adds): it pays any lazily built payload index. The timed
+        # pass follows that same untimed query for every store.
         for sc_lbl, flt, gt in [("filter_1pct", filt_1, gt_1pct), ("filter_20pct", filt_20, gt_20pct)]:
             ret = vs.as_retriever(search_kwargs={"k": k, "filter": flt})
+            gc.collect()
+            rss0 = rss_mb()
+            t0 = time.perf_counter()
             _ = ret.invoke(q_slice[0])
+            first_ms = (time.perf_counter() - t0) * 1000.0
+            first = {"first_query_ms": first_ms, "first_query_rss_delta_mb": max(0.0, rss_mb() - rss0)}
+            print(f"  {name:24s} | {sc_lbl:18s} | first query after build {first_ms:8.2f} ms, "
+                  f"RSS +{first['first_query_rss_delta_mb']:.1f} MB")
             lats, preds = [], []
             for qt in q_slice:
                 t0 = time.perf_counter()
                 out = ret.invoke(qt)
                 lats.append((time.perf_counter() - t0) * 1000.0)
                 preds.append([d.metadata.get("id") or d.id or "" for d in out])
-            eval_and_record(name, sc_lbl, lats, preds, gt)
+            eval_and_record(name, sc_lbl, lats, preds, gt, extra=first)
 
         # MMR (k=10, fetch_k=50)
         _ = vs.max_marginal_relevance_search(q_slice[0], k=k, fetch_k=50)
@@ -238,7 +249,8 @@ def bench_scale(
     fa_build = time.perf_counter() - t0
     fa_dir = tmp_dir / f"lc_faiss_{n_docs}"
     fa_vs.save_local(str(fa_dir))
-    run_store("FAISS (LangChain)", fa_vs, {"bucket": 0}, {"tenant": "acme"})
+    # LangChain FAISS filters after fetching fetch_k=20 (its default) candidates.
+    run_store("FAISS (LangChain default fetch_k=20)", fa_vs, {"bucket": 0}, {"tenant": "acme"})
     del fa_vs
     gc.collect()
 
@@ -266,7 +278,7 @@ def bench_scale(
         qd_vs.add_documents(docs[s:e], ids=qd_ids)
     qd_build = time.perf_counter() - t0
     run_store(
-        "Qdrant (LangChain, qdrant-client local mode: pure Python, not the Qdrant engine)",
+        "Qdrant local mode (Python simulator, LangChain)",
         qd_vs,
         models.Filter(must=[models.FieldCondition(key="metadata.bucket", match=models.MatchValue(value=0))]),
         models.Filter(must=[models.FieldCondition(key="metadata.tenant", match=models.MatchValue(value="acme"))]),
@@ -288,7 +300,7 @@ def bench_scale(
     del im_vs
     gc.collect()
 
-    # Cold-start subprocess load + first query at 50k (or current scale)
+    # Fresh-process open + first query (warm page cache: the files were just written)
     for eng, p in [
         ("ultrafine_mmap", uf_dir),
         ("faiss_local", fa_dir),
@@ -309,7 +321,7 @@ def bench_scale(
         cres["n_docs"] = n_docs
         cold_results.append(cres)
         print(
-            f"  [cold-start {n_docs:,}] {eng:16s} | load={cres['load_ms']:7.1f}ms | "
+            f"  [fresh-process open, warm cache {n_docs:,}] {eng:16s} | load={cres['load_ms']:7.1f}ms | "
             f"1st_q={cres['first_q_ms']:6.2f}ms | RSS+= {cres['rss_delta_after_q_mb']:6.1f}MB"
         )
 
@@ -389,7 +401,7 @@ def main() -> None:
     q_map = {qt: Q_all[i].tolist() for i, qt in enumerate(query_texts)}
     emb = PrecomputedEmbeddings(doc_map, q_map)
 
-    out_path = CACHE_DIR / "v2_integration_langchain.json"
+    out_path = comp.results_dir() / "v2_integration_langchain.json"
     if args.only_cold_start:
         existing = json.loads(out_path.read_text())
         with tempfile.TemporaryDirectory(prefix="uf_lc_") as td:
@@ -399,6 +411,7 @@ def main() -> None:
                     cold_only=True,
                 )
                 scale["cold_start"] = fresh["cold_start"]
+        comp.stamp_sections(existing, CORES, "cold_start")
         out_path.write_text(json.dumps(existing, indent=2))
         print(f"[updated] {out_path}")
         return
@@ -414,7 +427,7 @@ def main() -> None:
             scales.append(bench_scale(n_docs, docs_all, D_all, Q_all, query_texts, emb, tmp_dir, meta_path, npz_path))
 
     with out_path.open("w") as f:
-        json.dump({"contract_scorecard": scorecard, "scales": scales}, f, indent=2)
+        json.dump(comp.stamp_sections({"contract_scorecard": scorecard, "scales": scales}, CORES, "contract_scorecard", "scales", "cold_start"), f, indent=2)
     print(f"\n[saved] {out_path}")
 
 

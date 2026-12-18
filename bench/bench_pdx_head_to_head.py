@@ -461,6 +461,7 @@ def main() -> None:
 
     payload = {
         "hardware": comp.hardware(CORES_DESC),
+        "provenance": comp.provenance(CORES),
         "pdx_commit": "cwida/PDX (v0.5)",
         "rows": all_rows,
     }

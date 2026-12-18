@@ -4,7 +4,7 @@ vs `SimpleVectorStore`, `FaissVectorStore`, `ChromaVectorStore`, and `QdrantVect
 
 Covers:
   1. BEIR Evaluation (`scifact` & `nfcorpus`, NDCG@10 / Recall@10 / ExactSet@10)
-  2. Zero-Docstore `stores_text=True` Cold-Start & Subprocess RSS (`10k` & `50k` real arXiv TextNodes)
+  2. Zero-Docstore `stores_text=True` Fresh-Process Open (warm page cache) & Subprocess RSS (`10k` & `50k` real arXiv TextNodes)
   3. 14-Operator `MetadataFilters` Matrix + Compound AND/OR/NOT + ISO date range accuracy & latency
   4. 1:N `ref_doc_id` Cascade Delete Throughput (`2,000` docs x `5` chunks, delete `200` docs)
   5. `VectorStoreQueryMode.MMR` & `doc_ids` filtering latency
@@ -15,6 +15,8 @@ from __future__ import annotations
 from _cores import cores_from_argv
 
 CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
+
+import _competitors as comp  # noqa: E402
 
 import argparse
 import gc
@@ -221,7 +223,7 @@ def bench_beir(tmp_dir: Path) -> list[dict[str, Any]]:
         st = latency_stats(lats)
         ex_set = sum(1 for p, g in zip(preds, gt_sets) if set(p[:k]) == g) / n_q
         ndcg10, rec10 = eval_beir_ir(preds, query_ids, qrels, k)
-        rows.append({"dataset": ds, "engine": "QdrantVectorStore (qdrant-client local mode, pure Python)", **st, "exact_set_fp32": ex_set, "beir_ndcg10": ndcg10, "beir_recall10": rec10})
+        rows.append({"dataset": ds, "engine": "QdrantVectorStore: Qdrant local mode (Python simulator)", **st, "exact_set_fp32": ex_set, "beir_ndcg10": ndcg10, "beir_recall10": rec10})
         print(
             f"  {ds:8s} | {'QdrantVectorStore (local mode)':30s} | p50={st['p50_ms']:6.3f}ms ({st['qps']:6.0f} QPS) | "
             f"ExSet={100*ex_set:5.1f}% | nDCG@10={ndcg10:.4f} Rec@10={rec10:.4f}"
@@ -289,7 +291,7 @@ def _cold_worker(engine: str, persist_dir: str, query_vec_json: str) -> dict[str
 
 
 def bench_cold_start_scales(nodes_all: list[TextNode], Q: np.ndarray, tmp_dir: Path) -> list[dict[str, Any]]:
-    print("\n==================== LlamaIndex Zero-Docstore Cold-Start & RSS (10k & 50k TextNodes) ====================")
+    print("\n==================== LlamaIndex Zero-Docstore Fresh-Process Open (warm page cache) & RSS (10k & 50k TextNodes) ====================")
     rows: list[dict[str, Any]] = []
     q_json = json.dumps(Q[0].tolist())
 
@@ -602,11 +604,12 @@ def main() -> None:
         for i, m in enumerate(meta["docs"])
     ]
 
-    out_path = CACHE_DIR / "v2_integration_llamaindex.json"
+    out_path = comp.results_dir() / "v2_integration_llamaindex.json"
     if args.only_cold_start:
         existing = json.loads(out_path.read_text())
         with tempfile.TemporaryDirectory(prefix="uf_li_") as td:
             existing["cold_start"] = bench_cold_start_scales(nodes_all, Q_all, Path(td))
+        comp.stamp_sections(existing, CORES, "cold_start")
         out_path.write_text(json.dumps(existing, indent=2))
         print(f"[updated] {out_path}")
         return
@@ -620,12 +623,12 @@ def main() -> None:
 
     with out_path.open("w") as f:
         json.dump(
-            {
+            comp.stamp_sections({
                 "beir": beir_rows,
                 "cold_start": cold_rows,
                 "filter_14op_matrix": filter_rows,
                 "cascade_and_mmr": cascade_res,
-            },
+            }, CORES, "beir", "cold_start", "filter_14op_matrix", "cascade_and_mmr"),
             f,
             indent=2,
         )

@@ -178,10 +178,8 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
             col,
             vectors_config={"dense": models.VectorParams(size=dim, distance=models.Distance.COSINE)},
             sparse_vectors_config={"splade": models.SparseVectorParams(index=models.SparseIndexParams(on_disk=False))},
-            hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-            quantization_config=models.ScalarQuantization(
-                scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
-            ),
+            hnsw_config=comp.qdrant_hnsw_config(),
+            quantization_config=comp.qdrant_int8(),
         )
         for s in range(0, n_d, 1000):
             pts = [
@@ -216,7 +214,7 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
         )
         return [int(p.id) for p in r.points]
 
-    hnsw = models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0))
+    hnsw = comp.qdrant_hnsw_params()
     record("sparse", "Qdrant 1.20 sparse (inverted index)", "srv", q_build, q_sparse, gt_sparse)
     record("hybrid", "Qdrant 1.20 RRF (dense exact FP32)", "srv", q_build, lambda qi: q_hybrid(qi, comp.qdrant_exact()), gt_hybrid)
     record("hybrid", "Qdrant 1.20 RRF (dense HNSW+INT8 3x)", "srv", q_build, lambda qi: q_hybrid(qi, hnsw), gt_hybrid)
@@ -293,7 +291,7 @@ def main() -> None:
             finally:
                 comp.stop_qdrant(proc, client)
     out = CACHE / "v4_sparse_hybrid.json"
-    out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "rrf_k": RRF_K, "prefetch": H, "rows": rows}, indent=2))
+    out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "provenance": comp.provenance(CORES), "rrf_k": RRF_K, "prefetch": H, "rows": rows}, indent=2))
     print(f"\n[saved] {out}")
 
 

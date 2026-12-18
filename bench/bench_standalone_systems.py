@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Standalone Benchmark B (§2.2-2.6): Filtering Cliff, Cold-Start mmap, Churn/Compact,
+"""Standalone Benchmark B (§2.2-2.6): Filtering Cliff, Fresh-Process Open (warm page cache unless
+`--cold`) & RSS, Churn/Compact,
 Zero-Read Certificates & Exact-Read Histogram, Arbitrary Dimensions & Native Rust MMR.
 """
 
@@ -40,6 +41,7 @@ import _competitors as comp
 
 BENCH_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BENCH_DIR / "cache"
+COLD_CORPORA: set[str] = set()  # --cold-corpora; empty runs every §2.3 corpus
 QDRANT_HTTP_PORT = 16335
 QDRANT_GRPC_PORT = 16336
 PROC = psutil.Process(os.getpid())
@@ -313,10 +315,8 @@ def bench_filter_cliff(
         q_client.create_collection(
             collection_name=col_name,
             vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
-            hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-            quantization_config=models.ScalarQuantization(
-                scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
-            ),
+            hnsw_config=comp.qdrant_hnsw_config(),
+            quantization_config=comp.qdrant_int8(),
         )
         q_client.create_payload_index(col_name, "bucket", models.PayloadSchemaType.INTEGER)
         q_client.create_payload_index(col_name, "created_ts", models.PayloadSchemaType.INTEGER)
@@ -326,10 +326,11 @@ def bench_filter_cliff(
             e = min(n_d, s + 2000)
             q_client.upload_collection(col_name, vectors=D[s:e], payload=meta[s:e], ids=list(range(s, e)), parallel=1)
 
-    comp.qdrant_cached(q_client, col_name, n_d, build_qdrant, build_threads=CORES)
+    comp.qdrant_cached(q_client, col_name, n_d, build_qdrant, build_threads=CORES, min_indexed=comp.qdrant_min_indexed(n_d, dim))
+    print(f"  [qdrant ready] {comp.last_qdrant_state()}")
 
     for lbl, sp in [
-        ("Qdrant 1.20 HNSW+INT8 (3x)", models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0))),
+        ("Qdrant 1.20 HNSW+INT8 (3x)", comp.qdrant_hnsw_params()),
         ("Qdrant 1.20 exact=True (FP32)", comp.qdrant_exact()),
     ]:
         for pct in selectivities:
@@ -555,7 +556,7 @@ def bench_filter_cliff(
 
 
 # ============================================================================
-# §2.3 Cold-Start mmap Load & Multi-Process RSS Discipline (Isolated Subprocesses)
+# §2.3 Fresh-process open (warm page cache unless --cold) & RSS (isolated subprocesses)
 # ============================================================================
 
 def rss_split_mb() -> dict[str, float | None]:
@@ -660,6 +661,8 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False, only_ultrafine: bool = F
     configs.append(("1M_128d_sift", D_sift, Q_sift, "l2", False))
 
     for label, D, Q, metric, include_chroma in configs:
+        if COLD_CORPORA and label not in COLD_CORPORA:
+            continue
         n_d, dim = D.shape
         work = tmp_dir / f"cold_{label}"
         work.mkdir(parents=True, exist_ok=True)
@@ -754,14 +757,19 @@ def bench_cold_start(tmp_dir: Path, cold: bool = False, only_ultrafine: bool = F
                 out = subprocess.check_output(cmd, text=True).strip().splitlines()[-1]
                 runs.append(json.loads(out))
             runs.sort(key=lambda r: r["load_ms"])
-            res = runs[1]
+            res = runs[len(runs) // 2]
+            res["runs"] = len(runs)
+            res["load_ms_min"], res["load_ms_max"] = runs[0]["load_ms"], runs[-1]["load_ms"]
+            fq = sorted(r["first_q_ms"] for r in runs)
+            res["first_q_ms_min"], res["first_q_ms_max"] = fq[0], fq[-1]
             res["page_cache"] = cache
             res["corpus"] = label
             res["n_docs"] = n_d
             res["dim"] = dim
             rows.append(res)
             print(
-                f"  {label:12s} | {eng_name:22s} | load={res['load_ms']:7.1f}ms | "
+                f"  {label:12s} | {eng_name:22s} | load={res['load_ms']:7.1f}ms "
+                f"[{res['load_ms_min']:.1f}-{res['load_ms_max']:.1f}, n={len(runs)}] | "
                 f"1st_q={res['first_q_ms']:6.2f}ms | RSS_load=+{res['rss_delta_load_mb']:6.1f}MB | "
                 f"RSS_1kq=+{res['rss_delta_queries_mb']:5.1f}MB (total {res['rss_after_queries_mb']:6.1f}MB)"
                 + (
@@ -969,11 +977,38 @@ def bench_churn_compact(
                     op_latencies["delete"].append((time.perf_counter() - t0) * 1000.0)
             checkpoints.append(probe_search(f"wave_{wave+1}"))
 
-        # Compact
+        # Compact, with one open-loop reader (1T search scheduled every 2 ms; latency from the
+        # scheduled time, so a stalled reader's queue counts) running until compact() returns.
+        samples: list[tuple[float, float]] = []  # (scheduled, done)
+        stop = threading.Event()
+
+        def reader() -> None:
+            t_next, i = time.perf_counter(), 0
+            while not stop.is_set():
+                now = time.perf_counter()
+                if now < t_next:
+                    time.sleep(t_next - now)
+                    continue
+                st.search(Q[i % len(Q)], k=10, threads=1)
+                samples.append((t_next, time.perf_counter()))
+                t_next += 0.002
+                i += 1
+
+        th = threading.Thread(target=reader, daemon=True)
+        th.start()
+        time.sleep(0.05)
         t0 = time.perf_counter()
         st.compact()
-        compact_ms = (time.perf_counter() - t0) * 1000.0
-        print(f"  [compact()] wall={compact_ms:.1f} ms")
+        t1 = time.perf_counter()
+        stop.set()
+        th.join()
+        compact_ms = (t1 - t0) * 1000.0
+        in_win = [(d - sch) * 1000.0 for sch, d in samples if sch < t1 and d > t0]
+        compact_reads = {"n": len(in_win), **(latency_stats(in_win) if in_win else {}),
+                         "max_ms": max(in_win) if in_win else None}
+        print(f"  [compact()] wall={compact_ms:.1f} ms | reader during compact: n={len(in_win)} "
+              f"p50={compact_reads.get('p50_ms', float('nan')):.3f} p99={compact_reads.get('p99_ms', float('nan')):.3f} "
+              f"max={compact_reads['max_ms'] or float('nan'):.3f} ms")
         checkpoints.append(probe_search("post_compact"))
         st.close()
         del st
@@ -982,6 +1017,7 @@ def bench_churn_compact(
             "durability": comp.DURABILITY[f"ultrafine {policy}"],
             "checkpoints": checkpoints,
             "compact_ms": compact_ms,
+            "compact_reader": compact_reads,
             "op_latencies": {k: latency_stats(v) for k, v in op_latencies.items()},
         }
 
@@ -1227,6 +1263,7 @@ def main() -> None:
         help="Run only §2.2 filter selectivity cliff (v0.3.0 payload-indexed) and refresh JSON caches.",
     )
     parser.add_argument("--cold", action="store_true", help="sudo purge before each §2.3 worker (macOS)")
+    parser.add_argument("--cold-corpora", default="", help="Comma-separated §2.3 corpora (default: all)")
     parser.add_argument(
         "--only-cold-start",
         action="store_true",
@@ -1236,6 +1273,11 @@ def main() -> None:
         "--only-reader-stalls",
         action="store_true",
         help="Run only §2.4b reader latency under writes/compact() and update reader_stalls in the JSON cache.",
+    )
+    parser.add_argument(
+        "--only-churn",
+        action="store_true",
+        help="Run only §2.4 churn & compact() and update churn_compact in the JSON cache.",
     )
     parser.add_argument("--only-ultrafine", action="store_true")
     args = parser.parse_args()
@@ -1247,13 +1289,14 @@ def main() -> None:
         print(json.dumps(res))
         return
 
-    out_path = CACHE_DIR / "v2_standalone_systems.json"
+    out_path = comp.results_dir() / "v2_standalone_systems.json"
+    COLD_CORPORA.update(c for c in args.cold_corpora.split(",") if c)
     if args.only_cold_start:
         with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
             cold_rows = bench_cold_start(Path(td), cold=args.cold, only_ultrafine=args.only_ultrafine)
-        with out_path.open() as f:
-            existing = json.load(f)
+        existing = json.loads(out_path.read_text()) if out_path.exists() else {"hardware": comp.hardware(CORES_DESC)}
         existing["cold_start_mmap"] = cold_rows
+        comp.stamp_sections(existing, CORES, "cold_start_mmap")
         with out_path.open("w") as f:
             json.dump(existing, f, indent=2)
         print(f"[updated] {out_path}")
@@ -1281,6 +1324,7 @@ def main() -> None:
             "version": "v0.3.0-payload-indexed",
             "filter_selectivity_cliff": filter_rows,
         }
+        comp.stamp_sections(fc_payload, CORES, "filter_selectivity_cliff")
         with fc_path.open("w") as f:
             json.dump(fc_payload, f, indent=2)
         print(f"\n[saved] {fc_path}")
@@ -1289,6 +1333,7 @@ def main() -> None:
                 existing = json.load(f)
             existing["filter_selectivity_cliff"] = filter_rows
             existing["filter_selectivity_cliff_version"] = "v0.3.0-payload-indexed"
+            comp.stamp_sections(existing, CORES, "filter_selectivity_cliff")
             with out_path.open("w") as f:
                 json.dump(existing, f, indent=2)
             print(f"[updated] {out_path}")
@@ -1300,11 +1345,29 @@ def main() -> None:
     rng = np.random.default_rng(42)
     D_50k_384 = np.ascontiguousarray(D_sci[rng.integers(0, len(D_sci), size=50_000)], dtype=np.float32)
 
+    if args.only_churn:
+        with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
+            if args.only_ultrafine:
+                churn_res = bench_churn_compact(D_50k_384, Q_sci, Path(td), None, only_ultrafine=True)
+            else:
+                q_proc, q_client = start_qdrant(comp.qdrant_storage())
+                try:
+                    churn_res = bench_churn_compact(D_50k_384, Q_sci, Path(td), q_client)
+                finally:
+                    comp.stop_qdrant(q_proc, q_client)
+        existing = json.loads(out_path.read_text()) if out_path.exists() else {"hardware": comp.hardware(CORES_DESC)}
+        existing["churn_compact"] = churn_res
+        comp.stamp_sections(existing, CORES, "churn_compact")
+        out_path.write_text(json.dumps(existing, indent=2))
+        print(f"[updated] {out_path}")
+        return
+
     if args.only_reader_stalls:
         with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
             stall_rows = bench_reader_stalls(D_50k_384, Q_sci, Path(td))
         existing = json.loads(out_path.read_text()) if out_path.exists() else {"hardware": comp.hardware(CORES_DESC)}
         existing["reader_stalls"] = stall_rows
+        comp.stamp_sections(existing, CORES, "reader_stalls")
         out_path.write_text(json.dumps(existing, indent=2))
         print(f"[updated] {out_path}")
         return
@@ -1341,6 +1404,7 @@ def main() -> None:
         "certificate_histogram": hist_rows,
         "dimensions_and_mmr": dim_mmr_res,
     }
+    comp.stamp_sections(payload, CORES, *[k for k in payload if k != "hardware"])
     with out_path.open("w") as f:
         json.dump(payload, f, indent=2)
     print(f"\n[saved] {out_path}")

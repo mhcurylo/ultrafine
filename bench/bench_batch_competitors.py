@@ -136,6 +136,12 @@ def main() -> None:
                 flat.add(D)
                 sels = {f: faiss.IDSelectorBatch(a) for f, a in allowed.items()}
             Qd = Q[:n_distinct]
+            grading = {
+                "distinct_queries": n_distinct,
+                "timing_queries": len(Q),
+                "exset_queries": n_distinct,
+                "ground_truth_ref": "f64 oracle (topk_f64; ExSet tie-safe, zero epsilon)",
+            }
             gt = {"none": comp.topk_f64(D, Qd, k)} | {f: comp.topk_f64(D, Qd, k, rows=a) for f, a in allowed.items()}
 
             mem_store = VerifiedStore.in_memory(dim=dim)
@@ -153,7 +159,7 @@ def main() -> None:
                 for fname in ("none", "1%", "1% clustered"):
                     if not a.only_ultrafine:
                         break
-                    meta = {"dataset": name, "filter": fname, "cores": CORES, "exset_queries": n_distinct}
+                    meta = {"dataset": name, "filter": fname, "cores": CORES, **grading}
                     fkey = "g" if fname == "1%" else "c"
                     uf_f = None if fname == "none" else json.dumps({"op": "eq", "key": fkey, "value": 0})
 
@@ -218,10 +224,8 @@ def main() -> None:
                         q_client.create_collection(
                             col,
                             vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
-                            hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-                            quantization_config=models.ScalarQuantization(
-                                scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True)
-                            ),
+                            hnsw_config=comp.qdrant_hnsw_config(),
+                            quantization_config=comp.qdrant_int8(),
                         )
                         for key in ("g", "c"):
                             q_client.create_payload_index(col, key, models.PayloadSchemaType.INTEGER)
@@ -229,14 +233,15 @@ def main() -> None:
                             e = min(n, s + 10_000)
                             q_client.upload_collection(col, vectors=D[s:e], payload=payloads[s:e], ids=list(range(s, e)), parallel=1)
 
-                    comp.qdrant_cached(q_client, col, n, build_qdrant, build_threads=CORES)
+                    comp.qdrant_cached(q_client, col, n, build_qdrant, build_threads=CORES, min_indexed=comp.qdrant_min_indexed(n, dim))
+                    q_state = comp.last_qdrant_state()
 
-                    q_hnsw = models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0))
+                    q_hnsw = comp.qdrant_hnsw_params()
                     q_exact = comp.qdrant_exact()
                     edge_exact_p = comp.edge_params(exact=True)
                     edge_hnsw_p = comp.edge_params()
                     for fname in ("none", "1%", "1% clustered"):
-                        meta = {"dataset": name, "filter": fname, "cores": CORES, "exset_queries": n_distinct}
+                        meta = {"dataset": name, "filter": fname, "cores": CORES, **grading, "qdrant_state": q_state}
                         fkey = "g" if fname == "1%" else "c"
                         sel = sels.get(fname)
                         uf_f = None if fname == "none" else json.dumps({"op": "eq", "key": fkey, "value": 0})
@@ -319,8 +324,8 @@ def main() -> None:
     finally:
         if q_proc is not None:
             comp.stop_qdrant(q_proc, q_client)
-    out = CACHE / "batch_competitors.json"
-    out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "cores": CORES, "k": k, "batches": BATCHES, "rows": rows}, indent=2))
+    out = comp.results_dir() / "batch_competitors.json"
+    out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "provenance": comp.provenance(CORES), "cores": CORES, "k": k, "batches": BATCHES, "rows": rows}, indent=2))
     print(f"[saved] {out}")
 
 

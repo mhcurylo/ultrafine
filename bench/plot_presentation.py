@@ -287,7 +287,7 @@ def chart3_integrations_head_to_head() -> Path:
         ax.annotate(f"{h:.2f}" if h < 10 else f"{h:.0f}", (bar.get_x() + bar.get_width() / 2, h),
                     xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.5)
 
-    # Panel B: LlamaIndex 50k Cold-Start Load + RSS
+    # Panel B: LlamaIndex 50k fresh-process open (warm page cache) + RSS
     ax = axes[0, 1]
     li_50k = [r for r in li["cold_start"] if r["n_docs"] == 50_000]
     li_order = [
@@ -305,7 +305,7 @@ def chart3_integrations_head_to_head() -> Path:
     ax.set_xticks(x)
     ax.set_xticklabels([lbl for _, lbl in li_order], fontsize=8.5)
     ax.set_ylabel("ms / MB (log scale)")
-    ax.set_title("LlamaIndex (50k × 768d): Zero-Docstore Cold-Start & RSS")
+    ax.set_title("LlamaIndex (50k × 768d): Zero-Docstore Fresh-Process Open (warm cache) & RSS")
     ax.legend(fontsize=8)
     for bar in list(b1) + list(b2):
         h = bar.get_height()

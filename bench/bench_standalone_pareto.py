@@ -54,6 +54,7 @@ import _competitors as comp
 
 BENCH_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BENCH_DIR / "cache"
+SUITES: set[str] = set()  # --suites; empty runs every suite
 QDRANT_HTTP_PORT = 16333
 QDRANT_GRPC_PORT = 16334
 PROC = psutil.Process(os.getpid())
@@ -209,6 +210,9 @@ def run_dataset_suite(
     n_d, dim = D.shape
     n_q = Q.shape[0]
     rows: list[dict[str, Any]] = []
+    if SUITES and name not in SUITES:
+        return rows
+    n_distinct = len(np.unique(Q, axis=0))
     print(f"\n==================== {name} (N={n_d:,} x {dim}d, metric={metric}, Q={n_q}, k={k}) ====================")
 
     def record(
@@ -222,6 +226,7 @@ def run_dataset_suite(
         exact_reads: float,
         guarantee: str,
         build_threads: int | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         st = latency_stats(lat_ms)
         ev = eval_predictions(preds, gt_fp_ranked, gt_ref_sets, k)
@@ -247,7 +252,12 @@ def run_dataset_suite(
             "guarantee": guarantee,
             # L2 has no INT16 reference here: its `exact_set_ref` is set equality with the f64 GT.
             "ref_kind": "fp64" if metric == "l2" else "int16",
+            "distinct_queries": n_distinct,
+            "timing_queries": n_q,
+            "ground_truth_ref": "f64 oracle (topk_f64; ExSet tie-safe); *_ref: " + ("f64 set" if metric == "l2" else "INT16 brute force"),
         }
+        if extra:
+            row.update(extra)
         if beir_info is not None:
             doc_ids, query_ids, qrels = beir_info
             row["beir_ndcg10"] = compute_beir_ndcg10(preds, doc_ids, query_ids, qrels, k)
@@ -441,6 +451,9 @@ def run_dataset_suite(
 
     for n_t in ([1] if (n_d < 8192 or MT_THREADS == 1) else [1, MT_THREADS]):
         faiss.omp_set_num_threads(n_t)
+        # IndexScalarQuantizer parallelises over queries only: a Q = 1 search runs on one
+        # thread whatever omp_set_num_threads says (1.00 cores at omp=4, M5; Flat uses 3.4).
+        sq_extra = {"omp_threads": n_t, "q1_threads_used": 1}
         _ = f_sq8.search(Q[0:1], k)
         lats = []
         preds = []
@@ -450,7 +463,7 @@ def run_dataset_suite(
             lats.append((time.perf_counter() - t0) * 1000.0)
             preds.append([int(x) for x in ids[0].tolist()])
         record("FAISS SQ8 (raw INT8)", f"{n_t}T", sq_ram, "RAM", sq_build, lats, preds, 0.0, "No",
-               build_threads=sq_bt)
+               build_threads=sq_bt, extra=sq_extra)
 
         for mult in (3, 5):
             cand_k = min(n_d, k * mult)
@@ -474,6 +487,7 @@ def run_dataset_suite(
                 float(cand_k),
                 "No (heuristic)",
                 build_threads=sq_bt,
+                extra=sq_extra,
             )
     del f_sq8
     gc.collect()
@@ -613,23 +627,33 @@ def run_dataset_suite(
             p_bt = MT_THREADS
             pg_meta.write_text(json.dumps({"load_s": p_load, "build_s": p_build, "build_threads": p_bt}))
         p_ram = pg_conn.execute(f"SELECT pg_total_relation_size('{pg_tbl}')").fetchone()[0] / 1e6
-        if n_d <= 100_000:
-            pg_conn.execute("SET enable_indexscan = off")
-            pg_conn.execute("SET enable_bitmapscan = off")
-            lats, preds = timed(pg_fn)
-            pg_conn.execute("RESET enable_indexscan")
-            pg_conn.execute("RESET enable_bitmapscan")
-            record("pgvector exact (seq scan)", "srv", D.nbytes / 1e6, "EST", p_load, lats, preds, float(n_d),
-                   "Exact FP32", build_threads=p_bt)
-        for efs in (64, 128):
-            pg_conn.execute(f"SET hnsw.ef_search = {efs}")
-            # One untimed pass over every query: the first `ef_search` otherwise pays the
-            # page-cache and shared_buffers misses of a freshly started server for both.
+        prewarm = comp.pg_prewarm(pg_conn, pg_tbl)
+        print(f"  [pg_prewarm] {prewarm}")
+
+        def pg_timed(label: str, expect: str):
+            # After every SET: one untimed pass over every query (shared_buffers and page cache
+            # misses of a fresh server would otherwise land on the first setting timed), and the
+            # plan, which must be `expect`.
+            plan = comp.pg_plan(pg_conn, sql, Q[0])
+            assert expect in plan, f"{label}: plan is {plan!r}, expected {expect!r}"
             for qi in range(n_q):
                 pg_fn(Q[qi])
             lats, preds = timed(pg_fn)
+            return lats, preds, {"pg_plan": plan, "pg_prewarm": prewarm}
+
+        if n_d <= 100_000:
+            pg_conn.execute("SET enable_indexscan = off")
+            pg_conn.execute("SET enable_bitmapscan = off")
+            lats, preds, pg_info = pg_timed("exact", "Seq Scan")
+            pg_conn.execute("RESET enable_indexscan")
+            pg_conn.execute("RESET enable_bitmapscan")
+            record("pgvector exact (seq scan)", "srv", D.nbytes / 1e6, "EST", p_load, lats, preds, float(n_d),
+                   "Exact FP32", build_threads=p_bt, extra=pg_info)
+        for efs in (64, 128):
+            pg_conn.execute(f"SET hnsw.ef_search = {efs}")
+            lats, preds, pg_info = pg_timed(f"efS={efs}", "Index Scan using")
             record(f"pgvector HNSW (m=32, efS={efs})", "srv", p_ram, "DISK", p_build, lats, preds, 0.0,
-                   "No (ANN)", build_threads=p_bt)
+                   "No (ANN)", build_threads=p_bt, extra=pg_info)
         gc.collect()
 
     # --- 7. Qdrant 1.20.3 server (gRPC) ---
@@ -641,14 +665,8 @@ def run_dataset_suite(
             qdrant_client.create_collection(
                 collection_name=col_name,
                 vectors_config=models.VectorParams(size=dim, distance=q_dist, on_disk=False),
-                hnsw_config=models.HnswConfigDiff(m=32, ef_construct=128),
-                quantization_config=models.ScalarQuantization(
-                    scalar=models.ScalarQuantizationConfig(
-                        type=models.ScalarType.INT8,
-                        quantile=0.99,
-                        always_ram=True,
-                    )
-                ),
+                hnsw_config=comp.qdrant_hnsw_config(),
+                quantization_config=comp.qdrant_int8(),
             )
             batch = 2000 if dim >= 768 else 4000
             for start in range(0, n_d, batch):
@@ -660,13 +678,16 @@ def run_dataset_suite(
                     parallel=1,  # client worker processes would sit outside the core budget
                 )
 
-        q_build = comp.qdrant_cached(qdrant_client, col_name, n_d, build_qdrant, build_threads=MT_THREADS)
+        q_build = comp.qdrant_cached(qdrant_client, col_name, n_d, build_qdrant, build_threads=MT_THREADS,
+                                    min_indexed=comp.qdrant_min_indexed(n_d, dim))
+        q_state = comp.last_qdrant_state()
+        print(f"  [qdrant ready] {q_state}")
         q_bt = comp.last_build_threads()
         q_ram = (D.nbytes + n_d * dim) / 1e6
 
         configs = [
-            ("Qdrant 1.20 HNSW+INT8 (rescore=False)", models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=False)), 0.0, "No (ANN+INT8)"),
-            ("Qdrant 1.20 HNSW+INT8 (rescore=3x)", models.SearchParams(hnsw_ef=128, quantization=models.QuantizationSearchParams(rescore=True, oversampling=3.0)), float(min(n_d, k * 3)), "No (heuristic)"),
+            ("Qdrant 1.20 HNSW+INT8 (rescore=False)", comp.qdrant_hnsw_params(rescore=False), 0.0, "No (ANN+INT8)"),
+            ("Qdrant 1.20 HNSW+INT8 (rescore=3x)", comp.qdrant_hnsw_params(), float(min(n_d, k * 3)), "No (heuristic)"),
         ]
         if n_d <= 100_000:
             configs.insert(0, ("Qdrant 1.20 exact=True (FP32, gRPC)", comp.qdrant_exact(), float(n_d), "Exact FP32"))
@@ -693,6 +714,7 @@ def run_dataset_suite(
                 reads_est,
                 guar,
                 build_threads=q_bt,
+                extra={"qdrant_state": q_state},
             )
         gc.collect()
 
@@ -703,9 +725,11 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-1m", action="store_true", help="Skip 500k/1M corpora for fast debugging.")
     parser.add_argument("--only-ultrafine", action="store_true")
+    parser.add_argument("--suites", default="", help="Comma-separated suite names to run (default: all)")
     args = parser.parse_args()
+    SUITES.update(s for s in args.suites.split(",") if s)
 
-    out_path = CACHE_DIR / "v2_standalone_pareto.json"
+    out_path = comp.results_dir() / "v2_standalone_pareto.json"
     all_rows: list[dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory(prefix="uf_pareto_") as td:
@@ -808,6 +832,7 @@ def main() -> None:
 
     payload = {
         "hardware": comp.hardware(CORES_DESC),
+        "provenance": comp.provenance(CORES),
         "qdrant_grpc_ping": ping,
         "rows": all_rows,
     }

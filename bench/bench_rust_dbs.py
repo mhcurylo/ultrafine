@@ -471,7 +471,7 @@ def main() -> None:
             print("[qdrant] cleanly shut down")
 
     out_path = cache_dir / "rust_dbs_comparison.json"
-    out_path.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "ping": ping_stats, "rows": all_rows}, indent=2), encoding="utf-8")
+    out_path.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "provenance": comp.provenance(CORES), "ping": ping_stats, "rows": all_rows}, indent=2), encoding="utf-8")
     print(f"\n[saved] {out_path}")
 
 
