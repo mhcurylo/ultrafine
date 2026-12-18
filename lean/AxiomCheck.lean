@@ -245,6 +245,25 @@ open Ultrafine Blur
 #print axioms Spec.calls_recover_all
 #print axioms Spec.calls_torn_dropped
 #print axioms Spec.calls_torn_replay
+-- Spec/Layout
+#print axioms Spec.layout_delta_replay
+#print axioms Spec.layout_delta_chunks
+#print axioms Spec.layout_seq_get
+#print axioms Spec.layout_seq_assoc
+#print axioms Spec.layout_fold
+#print axioms Spec.layout_segmented_topk
+#print axioms Spec.layout_scan_order
+-- `Wal/Delta.lean`, `Guard/Segments.lean`
+#print axioms Delta.get_congr
+#print axioms deltaStep_sound
+#print axioms deltaBuild_sound
+#print axioms insDesc_comm
+#print axioms insAll_comm
+#print axioms take_insDesc
+#print axioms take_insAll
+#print axioms scanK_eq
+#print axioms mask_append
+#print axioms scanParts_eq
 
 /-! ## Concrete Boundary Smoke Tests -/
 

@@ -7,6 +7,7 @@ import Ultrafine.Spec.Rrf
 import Ultrafine.Spec.Wal
 import Ultrafine.Spec.Ttl
 import Ultrafine.Spec.Calls
+import Ultrafine.Spec.Layout
 
 /-!
 # Specification of the verified kernel
@@ -33,6 +34,7 @@ Reading order:
 | `Spec/Wal`         | logical WAL replay, checkpoint, compaction              |
 | `Spec/Ttl`         | read-time expiry and purge                              |
 | `Spec/Calls`       | crash-atomic multi-op calls                             |
+| `Spec/Layout`      | Main + Delta overlay, chunk merges, folds, masked scan  |
 
 ## Trust boundary
 
@@ -61,6 +63,8 @@ Proved, but the Rust code is not compared against Lean:
   oracle).
 * `Spec/Ttl`: purge (`rust/src/ttl.rs`).
 * `Spec/Calls`: whole-call recovery (`rust/src/wal.rs`, `CALL_END`).
+* `Spec/Layout`: the Main + Delta id overlay, chunk merges and folds
+  (`rust/src/store/{ids,chunks}.rs`), and the masked segmented scan (`rust/src/engine/`).
 
 Outside Lean: SIMD lane layout and the agreement of each ISA path with scalar code
 (`rust/tests/simd_parity.rs`), float → integer quantization, mmap, binary WAL framing and
