@@ -157,6 +157,8 @@ println!("ties_beyond_k = {}", res.cert.ties_beyond_k);
 
 Runnable as `cargo run --example readme_quickstart` in `rust/`.
 
+The Rust API is the set of items exported at the crate root (`ultrafine_vec::*`); the modules are private.
+
 ## Format stability (`0.x`)
 
 During `0.x`, on-disk store formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `UFD1`, `store_state.bin`, `UFS1`) may change between minor releases, and no migration tool ships (see [`DECISIONS.md` D-109](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). `0.3.0` opens stores written by `0.2.x`; `0.2.x` does not open a store that `0.3.0` has checkpointed into delta chunks. `list_page` and `upsert_exact` provide logical export and import.

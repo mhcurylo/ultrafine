@@ -1,16 +1,8 @@
-//! Core verified index, quantization, `mmap` exact-fallback store, and Top-k engine.
+//! Verified index, `mmap` exact-fallback store and Top-k engine.
 
 use crate::error::{Result, UltrafineError};
 use std::sync::OnceLock;
 use std::time::Instant;
-
-#[cfg(feature = "__internals")]
-pub use crate::quant::quantize_f32_to_i16;
-#[cfg(feature = "__internals")]
-pub use crate::quant::{
-    quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, validate_finite_f32,
-    validate_finite_f64,
-};
 
 mod api;
 mod build;
@@ -100,8 +92,8 @@ pub struct SearchResult {
     pub cert: SearchCertificate,
 }
 
-/// Certified `INT8-block32-asym` vertical micro-block (`UFV3`) + two-sided `L2` exact Top-k
-/// vector index. A clone copies the in-RAM codes and shares an exact-row mapping.
+/// `INT8-block32-asym` vertical micro-block (`UFV3`) vector index with two-sided `L2` bounds;
+/// Top-k is exact relative to `INT16` brute force. A clone copies the in-RAM codes and shares an exact-row mapping.
 #[derive(Clone)]
 pub struct VerifiedIndex {
     logical_dim: usize,

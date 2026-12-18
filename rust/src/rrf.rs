@@ -1,4 +1,4 @@
-//! Roadmap 13: exact Reciprocal Rank Fusion.
+//! Exact Reciprocal Rank Fusion.
 //!
 //! `score(d) = Σ_m w_m / (k + r_m(d))` over the input lists that contain `d` (1-based rank
 //! `r_m`; a list without `d` contributes nothing). Each score is kept as one exact fraction

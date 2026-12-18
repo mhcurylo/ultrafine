@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Result, UltrafineError};
 
-/// Roadmap 14: one store's WAL durability state, shared outside the store lock.
+/// One store's WAL durability state, shared outside the store lock.
 ///
 /// * `GroupCommit`: writers append under the store lock (recording `appended`), release it,
 ///   then call [`Self::wait_durable`]. If no sync is in flight the caller becomes the leader:

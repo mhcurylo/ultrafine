@@ -92,7 +92,7 @@ impl VerifiedStore {
         Ok(out)
     }
 
-    /// Single-query certified exact Top-k search (`f32`).
+    /// Top-k for one `f32` query, exact relative to `INT16` brute force.
     pub fn search(&self, query: &[f32], opts: &SearchOptions) -> Result<StoreSearchResult> {
         opts.tie_policy()?;
         let guard = self.read_filtered(opts.filter.as_ref())?;
@@ -329,7 +329,7 @@ impl VerifiedStore {
         crate::sparse::quantize_weights(indices, weights, scale)
     }
 
-    /// Single-query certified exact Top-k search (`f64`).
+    /// Top-k for one `f64` query, exact relative to `INT16` brute force.
     pub fn search_f64(&self, query: &[f64], opts: &SearchOptions) -> Result<StoreSearchResult> {
         opts.tie_policy()?;
         let guard = self.read_filtered(opts.filter.as_ref())?;

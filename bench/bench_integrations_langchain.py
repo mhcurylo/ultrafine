@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Integration Benchmark: LangChain (`UltrafineVectorStore` & `UltrafineRetriever`)
+"""Integration Benchmark: LangChain `UltrafineVectorStore`
 vs `FAISS`, `Chroma`, `QdrantVectorStore`, and `InMemoryVectorStore`.
 
 Uses real cached `arxiv_50k_docs` (768d InstructorXL embeddings + real abstracts) and

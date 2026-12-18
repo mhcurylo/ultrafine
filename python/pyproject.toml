@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "ultrafine-vec"
 dynamic = ["version"]
-description = "Certified INT16-reference exact top-k INT8 vector retrieval with integer interval bounds and mmap fallback"
+description = "Top-k vector retrieval over INT8 codes, exact relative to INT16 brute force, with integer interval bounds and mmap fallback"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

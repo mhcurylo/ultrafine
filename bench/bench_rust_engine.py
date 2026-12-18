@@ -5,7 +5,6 @@ Covers:
   1. Real BEIR `scifact` (300 x 5,183) and `nfcorpus` (323 x 3,633) with mmap exact fallback:
      - 100.00% exact Top-1/5/10 verification vs `exact_brute_force`
      - Latency (us/query) vs NumPy FP32 exact scan
-     - Smoke test of `UltrafineRAGStore` + LangChain & LlamaIndex adapters
   2. Large-scale mmap benchmarks at N = 100,000 and N = 1,000,000 (384-dim):
      - Built from realistic clustered perturbations of real `bge-small-en-v1.5` BEIR embeddings
      - Measures RAM footprint, build time, single-thread & multi-thread query latency,
@@ -26,7 +25,7 @@ from typing import Any
 
 import numpy as np
 import ultrafine_vec
-from ultrafine_vec import UltrafineRAGStore, VerifiedIndex
+from ultrafine_vec import VerifiedIndex
 
 
 def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str, Any]:
@@ -108,23 +107,6 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
                 f"exact={100*exact_set_ok/n_q:.1f}% | boundary_empty={100*boundary_empty_rate:5.1f}% | "
                 f"reads={mean_reads:5.2f} (med {med_reads:4.0f}) | prune={100*mean_prune:6.2f}%"
             )
-
-    # Smoke-test UltrafineRAGStore + LangChain adapter on scifact (the LlamaIndex one moved to integrations.llamaindex)
-    if dataset == "scifact":
-        texts = [f"scifact_doc_{i}" for i in range(n_d)]
-        store = UltrafineRAGStore(
-            texts=texts,
-            index=idx,
-            embed_query=lambda q_str: Q[int(q_str)],
-            metadatas=[{"id": i} for i in range(n_d)],
-            normalize=False,
-        )
-        docs, cert = store.retrieve("0", k=5)
-        assert len(docs) == 5 and cert.k == 5
-        lc_ret = store.as_langchain_retriever(k=5)
-        lc_out = lc_ret.invoke("0")
-        assert len(lc_out) == 5
-        print(f"  [adapters] UltrafineRAGStore + LangChain smoke test PASS ({cert})")
 
     mmap_path.unlink(missing_ok=True)
     return {

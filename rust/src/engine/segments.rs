@@ -63,7 +63,7 @@ fn empty_result(k: usize, m: usize) -> SearchResult {
     }
 }
 
-/// Certified exact top-`k` over the union of `parts` (non-empty): one query preparation, one
+/// Top-`k` over the union of `parts` (non-empty): one query preparation, one
 /// Stage-1 scan of every part (largest first is the caller's order) into one partition with one
 /// shared cutoff, one finish. Identical in indices and scores to one index holding every part's
 /// docs at their global doc ids, under the same spec and tie order.
@@ -302,7 +302,7 @@ impl VerifiedIndex {
         self.search_indexed_i16_timed(q_padded, mask, k, threads, None, spec, n_q, tie)
     }
 
-    /// Core certified Top-k search shared across full-corpus and subset-filtered scans.
+    /// Core Top-k search shared across full-corpus and subset-filtered scans.
     pub(super) fn search_indexed_i16(
         &self,
         q_padded: &[i16],
