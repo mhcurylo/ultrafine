@@ -103,13 +103,23 @@ def usearch_rows(c: Ctx) -> None:
         c.run(us.Hnsw(ix, f"USearch HNSW-{dt} (M=32, efS={ef})", b, ef, 1) for ef in (16, 64, 128))
 
 
+def hnsw_built(system: str, indexed: int) -> bool:
+    """Qdrant keeps segments under its default `indexing_threshold` (10,000 KB of vectors) plain
+    and answers them by FP32 full scan with no INT8 copy, so on a corpus that small the
+    HNSW+INT8 rows would repeat the exact row under an ANN label."""
+    if indexed == 0:
+        print(f"  [{system}] 0 vectors HNSW-indexed (below indexing_threshold): HNSW+INT8 rows skipped", flush=True)
+    return indexed > 0
+
+
 def edge_rows(c: Ctx) -> None:
     from harness.adapters import qdrant_ as qd
 
     shard, b, segs = qd.edge_shard(c.ds, f"hnsw_{c.ds.metric}_m32_efc128_int8_{c.ds.name}", c.cores)
     engs = [qd.EdgeEngine(shard, "Qdrant Edge exact (FP32)", b, c.cores, segs, exact=True)] if c.ds.n <= 100_000 else []
-    engs += [qd.EdgeEngine(shard, "Qdrant Edge HNSW+INT8 (rescore=False)", b, c.cores, segs, rescore=False),
-             qd.EdgeEngine(shard, "Qdrant Edge HNSW+INT8 (rescore=3x)", b, c.cores, segs)]
+    if hnsw_built("Qdrant Edge", int(shard.info().indexed_vectors_count)):
+        engs += [qd.EdgeEngine(shard, "Qdrant Edge HNSW+INT8 (rescore=False)", b, c.cores, segs, rescore=False),
+                 qd.EdgeEngine(shard, "Qdrant Edge HNSW+INT8 (rescore=3x)", b, c.cores, segs)]
     c.run(engs)
     shard.close()
 
@@ -160,8 +170,9 @@ def qdrant_rows(c: Ctx, srv: Any) -> None:
     b, state = qd.collection(srv, c.ds, col, c.cores)
     print(f"  [qdrant ready] {state}", flush=True)
     engs = [qd.ServerEngine(srv, col, "Qdrant 1.20 exact=True (FP32, gRPC)", b, state, exact=True)] if c.ds.n <= 100_000 else []
-    engs += [qd.ServerEngine(srv, col, "Qdrant 1.20 HNSW+INT8 (rescore=False)", b, state, rescore=False),
-             qd.ServerEngine(srv, col, "Qdrant 1.20 HNSW+INT8 (rescore=3x)", b, state)]
+    if hnsw_built("Qdrant 1.20", int(state["indexed_vectors_count"])):
+        engs += [qd.ServerEngine(srv, col, "Qdrant 1.20 HNSW+INT8 (rescore=False)", b, state, rescore=False),
+                 qd.ServerEngine(srv, col, "Qdrant 1.20 HNSW+INT8 (rescore=3x)", b, state)]
     c.run(engs)
 
 
