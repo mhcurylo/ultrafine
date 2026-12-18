@@ -1,10 +1,11 @@
 //! Offline integrity verification of a store directory.
 
-use crate::checksum;
+use crate::disk::checksum;
 use crate::engine::VerifiedIndex;
 use crate::error::{Result, UltrafineError};
 use crate::payload::{PayloadSpan, PayloadStore};
-use crate::wal::{gen_dir_name, read_manifest, replay_wal_with};
+use crate::disk::manifest::{gen_dir_name, read_manifest};
+use crate::disk::wal::replay_wal_with;
 use std::io;
 use std::path::Path;
 use super::persist::read_store_state;
@@ -290,11 +291,11 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
 /// checksums, and that it starts where the files before it end (`next_from`, `None` once
 /// unknown).
 fn verify_chunk(dir: &Path, id: u64, next_from: &mut Option<u64>, report: &mut VerifyReport) {
-    let name = crate::wal::delta_dir_name(id);
+    let name = crate::disk::manifest::delta_dir_name(id);
     let prefix = format!("{name}/");
     let cdir = dir.join(&name);
-    let delta_file = format!("{prefix}{}", crate::state_file::DELTA_FILE);
-    match crate::state_file::read_delta(&cdir) {
+    let delta_file = format!("{prefix}{}", crate::disk::state_file::DELTA_FILE);
+    match crate::disk::state_file::read_delta(&cdir) {
         Err(e) => {
             report.checks.push(check_from_err(delta_file, &e));
             *next_from = None;

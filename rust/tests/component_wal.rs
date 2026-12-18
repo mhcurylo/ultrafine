@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::wal::{
-    WAL_HEADER_LEN, WalOp, WalVector, WalWriter, read_manifest, replay_wal, replay_wal_with,
-    wal_file_name,
+use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
+use ultrafine_vec::disk::wal::{
+    WAL_HEADER_LEN, WalOp, WalVector, WalWriter, replay_wal, replay_wal_with,
 };
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, StoreError, UpsertRecord,
@@ -988,7 +988,7 @@ fn component_wal_relock_survives_concurrent_spawns() {
     use std::process::{Command, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use ultrafine_vec::wal::DirLock;
+    use ultrafine_vec::disk::wal::DirLock;
 
     let tmp = TempDir::new().unwrap();
     let stop = Arc::new(AtomicBool::new(false));

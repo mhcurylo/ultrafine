@@ -216,7 +216,7 @@ pub fn write(gen_dir: &Path, state: &StoreStateRef<'_>) -> Result<()> {
         let mut w = BufWriter::with_capacity(1 << 20, file);
         encode(state, &mut w)?;
         w.flush()?;
-        crate::durable::sync_all(&w.into_inner().map_err(|e| e.into_error())?)?;
+        crate::disk::durable::sync_all(&w.into_inner().map_err(|e| e.into_error())?)?;
     }
     fs::rename(&tmp, &path)?;
     Ok(())
@@ -500,7 +500,7 @@ pub fn write_delta(dir: &Path, d: &DeltaState) -> Result<()> {
     let mut w = BufWriter::with_capacity(1 << 20, file);
     encode_delta(d, &mut w)?;
     w.flush()?;
-    crate::durable::sync_all(&w.into_inner().map_err(|e| e.into_error())?)?;
+    crate::disk::durable::sync_all(&w.into_inner().map_err(|e| e.into_error())?)?;
     Ok(())
 }
 

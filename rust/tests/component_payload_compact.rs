@@ -70,7 +70,7 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     let state_bytes = fs::read(gen_cur.join("store_state.bin")).unwrap();
     let needle = b"ultrafine certified exact vector search payload chunk";
     assert!(!state_bytes.windows(needle.len()).any(|w| w == needle));
-    let state = ultrafine_vec::state_file::read(&gen_cur).unwrap();
+    let state = ultrafine_vec::disk::state_file::read(&gen_cur).unwrap();
     assert!(state.payload_spans.iter().all(Option::is_some));
 
     // Mutate on top of DiskBacked (delta payload update, new upsert, overwrite, delete) then checkpoint gen 2
@@ -259,12 +259,12 @@ fn component_payload_corruption_failures_caught() {
     crafted.extend_from_slice(&fpart);
     crafted.extend_from_slice(&crc.to_le_bytes());
     let json_gen = json_dir.join(&gen_name);
-    let mut state = ultrafine_vec::state_file::read(&json_gen).unwrap();
+    let mut state = ultrafine_vec::disk::state_file::read(&json_gen).unwrap();
     state.payload_spans[0] = Some(PayloadSpan {
         offset: PAYLOAD_HEADER_LEN,
         len: raw_bad.len() as u32,
     });
-    ultrafine_vec::state_file::write(&json_gen, &state.as_ref()).unwrap();
+    ultrafine_vec::disk::state_file::write(&json_gen, &state.as_ref()).unwrap();
     fs::write(json_dir.join(format!("{gen_name}/payloads.bin")), &crafted).unwrap();
     let s_badj = VerifiedStore::load(&json_dir, false, false).unwrap();
     assert!(matches!(

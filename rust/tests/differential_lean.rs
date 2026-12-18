@@ -312,7 +312,7 @@ fn differential_rust_vs_lean_post_tombstone_store() {
 const WAL_DIM: usize = 384;
 
 /// One step of a WAL differential script. Every variant except `Reopen` maps 1:1 onto a
-/// Rust `wal::WalOp` / store maintenance call and onto a Lean `Wal/Model.lean` op.
+/// Rust `disk::wal::WalOp` / store maintenance call and onto a Lean `Wal/Model.lean` op.
 #[derive(Clone, Debug)]
 enum DiffWalStep {
     /// `upsert(id, docs[vidx], {"vidx", "ptag"})` ↔ Lean `.upsert id "v<vidx>" "p<ptag>"`.

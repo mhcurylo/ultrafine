@@ -3,7 +3,8 @@
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::sparse::SparseVector;
-use crate::wal::{FsyncPolicy, WalOp, WalSync};
+use crate::disk::config::FsyncPolicy;
+use crate::disk::wal::{WalOp, WalSync};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::VerifiedStore;
@@ -262,7 +263,7 @@ impl VerifiedStore {
             _ => None,
         };
         let mut guard = self.write_inner();
-        crate::durable::injected_apply_panic();
+        crate::disk::durable::injected_apply_panic();
         let mut res = match apply(&mut guard, change) {
             Ok(out) => guard.finish_applied(appended).map(|()| out),
             Err(e) => Err(guard.wal_sync.poison(e)),

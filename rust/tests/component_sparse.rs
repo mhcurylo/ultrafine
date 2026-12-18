@@ -382,8 +382,10 @@ fn missing_or_corrupt_sparse_file_is_detected() {
         .unwrap();
     store.checkpoint().unwrap();
     drop(store);
-    let m = ultrafine_vec::wal::read_manifest(tmp.path()).unwrap();
-    let gen_path = tmp.path().join(ultrafine_vec::wal::gen_dir_name(m.gen_id));
+    let m = ultrafine_vec::disk::manifest::read_manifest(tmp.path()).unwrap();
+    let gen_path = tmp
+        .path()
+        .join(ultrafine_vec::disk::manifest::gen_dir_name(m.gen_id));
     let file = gen_path.join("sparse.bin");
     let bytes = std::fs::read(&file).unwrap();
     assert!(gen_path.join("checksums.bin").exists());
@@ -406,7 +408,7 @@ fn missing_or_corrupt_sparse_file_is_detected() {
 }
 
 fn store_verify_covers(gen_path: &Path) -> bool {
-    ultrafine_vec::checksum::read_checksums(gen_path)
+    ultrafine_vec::disk::checksum::read_checksums(gen_path)
         .unwrap()
         .expect("checksum sidecar")
         .files
@@ -440,14 +442,14 @@ fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
     store_b.checkpoint().unwrap();
     drop(store_b);
 
-    let m_a = ultrafine_vec::wal::read_manifest(tmp_a.path()).unwrap();
-    let m_b = ultrafine_vec::wal::read_manifest(tmp_b.path()).unwrap();
+    let m_a = ultrafine_vec::disk::manifest::read_manifest(tmp_a.path()).unwrap();
+    let m_b = ultrafine_vec::disk::manifest::read_manifest(tmp_b.path()).unwrap();
     let gen_a = tmp_a
         .path()
-        .join(ultrafine_vec::wal::gen_dir_name(m_a.gen_id));
+        .join(ultrafine_vec::disk::manifest::gen_dir_name(m_a.gen_id));
     let gen_b = tmp_b
         .path()
-        .join(ultrafine_vec::wal::gen_dir_name(m_b.gen_id));
+        .join(ultrafine_vec::disk::manifest::gen_dir_name(m_b.gen_id));
     std::fs::copy(gen_b.join("sparse.bin"), gen_a.join("sparse.bin")).unwrap();
 
     assert!(matches!(

@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::wal::{WalOp, read_manifest, replay_wal, wal_file_name};
+use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
+use ultrafine_vec::disk::wal::{WalOp, replay_wal};
 use ultrafine_vec::{
     Clock, FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, StoreConfig,
     UltrafineError, UpsertRecord, VerifiedStore,
@@ -471,9 +472,9 @@ fn expiries_survive_checkpoint_and_compaction() {
     // A persisted expiry pointing at a dead slot is corruption.
     let manifest = read_manifest(tmp.path()).unwrap();
     let gen_path = tmp.path().join(format!("gen_{:06}", manifest.gen_id));
-    let mut state = ultrafine_vec::state_file::read(&gen_path).unwrap();
+    let mut state = ultrafine_vec::disk::state_file::read(&gen_path).unwrap();
     state.expiries = vec![(9999, 1)];
-    ultrafine_vec::state_file::write(&gen_path, &state.as_ref()).unwrap();
+    ultrafine_vec::disk::state_file::write(&gen_path, &state.as_ref()).unwrap();
     let err = VerifiedStore::open_readonly(tmp.path(), true)
         .err()
         .expect("dead-slot expiry must fail to load");

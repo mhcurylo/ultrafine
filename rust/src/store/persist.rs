@@ -1,6 +1,6 @@
 //! Persisted generation state: `store_state.bin`, loading and generation cleanup.
 
-use crate::checksum;
+use crate::disk::checksum;
 use crate::engine::VerifiedIndex;
 use crate::error::{Result, UltrafineError};
 use crate::meta_index::{FieldIndexType, MetadataIndex};
@@ -21,7 +21,7 @@ pub(super) fn fresh_layout_epoch() -> u64 {
     h.finish()
 }
 
-pub(super) use crate::state_file::StoreState as PersistedStoreState;
+pub(super) use crate::disk::state_file::StoreState as PersistedStoreState;
 
 /// Write a generation's `sparse.bin` (or remove it when empty), then its `store_state.bin`.
 #[allow(clippy::too_many_arguments)]
@@ -45,9 +45,9 @@ pub(super) fn write_store_state(
     } else if sparse_path.exists() {
         fs::remove_file(&sparse_path)?;
     }
-    crate::state_file::write(
+    crate::disk::state_file::write(
         gen_dir,
-        &crate::state_file::StoreStateRef {
+        &crate::disk::state_file::StoreStateRef {
             name,
             metric,
             dim,
@@ -67,7 +67,7 @@ pub(super) fn write_store_state(
 /// relies on: norms below 2^40, an id on exactly the live slots, and no doc id or payload on
 /// a dead one.
 pub(super) fn read_store_state(state_dir: &Path) -> Result<PersistedStoreState> {
-    let state = crate::state_file::read(state_dir)?;
+    let state = crate::disk::state_file::read(state_dir)?;
     if let Some(q) = state.doc_norms_q20.iter().find(|&&q| q >= NORM_Q20_LIMIT) {
         return Err(UltrafineError::CorruptIndex(format!(
             "store_state.bin norm_q20 {q} is not below 2^40"

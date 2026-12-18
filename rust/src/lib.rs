@@ -45,13 +45,11 @@ macro_rules! internal_mod {
     )*};
 }
 
-mod state_hash;
 mod threshold;
 mod types;
 mod util;
 internal_mod!(
-    checksum, durable, engine, error, filter, payload, quant, rrf, simd, sparse, state_file, store,
-    threads, ttl, wal,
+    disk, engine, error, filter, payload, quant, rrf, simd, sparse, store, threads, ttl,
 );
 // Old path, kept until the path sweep; `filter::index` is the module.
 #[cfg(feature = "__internals")]
@@ -60,9 +58,11 @@ pub use filter::index as meta_index;
 #[cfg(not(feature = "__internals"))]
 use filter::index as meta_index;
 
-pub use durable::{fsync_enabled, set_fsync_enabled};
+pub use disk::config::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy, StoreConfig};
+pub use disk::durable::{fsync_enabled, set_fsync_enabled};
 #[cfg(feature = "test-nosync")]
-pub use durable::{inject_apply_panic, inject_sync_delay_ms, inject_sync_failure};
+pub use disk::durable::{inject_apply_panic, inject_sync_delay_ms, inject_sync_failure};
+pub use disk::manifest::Manifest;
 pub use engine::{
     BLOCK_SIZE, ExactStore, PassTimings, S_REF, SearchCertificate, SearchResult, TiePolicy,
     TopKPartition, VerifiedIndex, ceilsqrt_u64, search_segments_f32, u_sq_bound,
@@ -85,4 +85,3 @@ pub use store::{
 };
 pub use threads::{INLINE, ThreadBudget, Threads, threads_from};
 pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};
-pub use wal::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy, Manifest, StoreConfig};

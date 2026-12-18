@@ -239,7 +239,7 @@ impl VerifiedIndex {
                 ufv::write_le_slice(&mut ew, src.exact_doc_slice(s, &mut scratch))?;
             }
             ew.flush()?;
-            crate::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;
+            crate::disk::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;
         }
         fs::rename(&exact_tmp, &exact_path)?;
         Ok(c)

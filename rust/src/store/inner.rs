@@ -1,6 +1,6 @@
 //! `StoreInner`: the state behind the store lock, and its mutation / persistence path.
 
-use crate::checksum;
+use crate::disk::checksum;
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
 use crate::engine::{DocRec, S_REF, VerifiedIndex, padded_dim_for, u_sq_bound};
@@ -11,7 +11,9 @@ use crate::quant::NORM_Q20_LIMIT;
 use crate::sparse::{SparseLayers, SparseVector};
 use crate::threads::{INLINE, ThreadBudget};
 use crate::ttl::{Clock, ExpiryLayers, expiry_of};
-use crate::wal::{FsyncPolicy, MANIFEST_FORMAT_VERSION, Manifest, StoreConfig, WalOp, WalSync, WalWriter, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, wal_file_name, write_manifest_atomic};
+use crate::disk::config::{FsyncPolicy, StoreConfig};
+use crate::disk::manifest::{MANIFEST_FORMAT_VERSION, Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, wal_file_name, write_manifest_atomic};
+use crate::disk::wal::{WalOp, WalSync, WalWriter};
 use roaring::RoaringBitmap;
 use serde_json::Value;
 use std::fs;

@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::checksum::{CHUNK_FILES, write_checksums, write_checksums_of};
+use ultrafine_vec::Manifest;
+use ultrafine_vec::disk::checksum::{CHUNK_FILES, write_checksums, write_checksums_of};
+use ultrafine_vec::disk::manifest::{read_manifest, write_manifest_atomic};
+use ultrafine_vec::disk::state_file::{self, DeltaState, read_delta, write_delta};
 use ultrafine_vec::engine::VerifiedIndex;
-use ultrafine_vec::state_file::{self, DeltaState, read_delta, write_delta};
-use ultrafine_vec::wal::{Manifest, read_manifest, write_manifest_atomic};
 use ultrafine_vec::{
     FieldIndexType, Metric, SparseVector, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
 };
@@ -560,7 +561,7 @@ fn encoder_refuses_ragged_columns() {
     fixture(tmp.path());
     let mut d = read_delta(&chunk_dirs(tmp.path())[0]).unwrap();
     d.doc_norms_q20.pop();
-    assert!(ultrafine_vec::state_file::encode_delta(&d, Vec::new()).is_err());
+    assert!(ultrafine_vec::disk::state_file::encode_delta(&d, Vec::new()).is_err());
 }
 
 /// Main files that disagree with each other or with `checksums.bin` are refused at open.

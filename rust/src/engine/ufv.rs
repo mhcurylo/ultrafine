@@ -197,7 +197,7 @@ pub(super) fn write_ufv3_file(
         write_le_slice(&mut w, d_hat_l2)?;
         write_le_slice(&mut w, u_sq)?;
         w.flush()?;
-        crate::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
+        crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
     fs::rename(&ufv_tmp, ufv_path)?;
     Ok(())
@@ -259,7 +259,7 @@ impl VerifiedIndex {
                     }
                 }
                 ew.flush()?;
-                crate::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;
+                crate::disk::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;
             }
             fs::rename(&exact_tmp, &exact_path)?;
         }
@@ -279,7 +279,7 @@ impl VerifiedIndex {
     pub(crate) fn load_checked(
         dir: &Path,
         use_mmap: bool,
-        expected: Option<(&crate::checksum::FileChecksums, usize)>,
+        expected: Option<(&crate::disk::checksum::FileChecksums, usize)>,
     ) -> Result<Self> {
         let ufv_path = dir.join("index.ufv");
         let exact_path = dir.join("exact_i16.bin");
@@ -300,7 +300,7 @@ impl VerifiedIndex {
             )));
         }
 
-        let mut reader = crate::checksum::VerifyingReader::new(
+        let mut reader = crate::disk::checksum::VerifyingReader::new(
             BufReader::with_capacity(4 * 1024 * 1024, ufv_file),
             expected.map(|(e, _)| e),
             expected.map_or(1, |(_, b)| b),

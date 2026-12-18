@@ -8,7 +8,9 @@ use crate::payload::PayloadStore;
 use crate::sparse::SparseLayers;
 use crate::threads::ThreadBudget;
 use crate::ttl::SystemClock;
-use crate::wal::{DirLock, StoreConfig, WalWriter, read_manifest, replay_wal_with, write_manifest_atomic};
+use crate::disk::config::StoreConfig;
+use crate::disk::manifest::{read_manifest, write_manifest_atomic};
+use crate::disk::wal::{DirLock, WalWriter, replay_wal_with};
 use std::{fs, io};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -270,7 +272,7 @@ impl VerifiedStore {
         };
         let manifest = read_manifest(dir_path)?;
         if !read_only {
-            crate::wal::cleanup_at_open(dir_path, &manifest)?;
+            crate::disk::manifest::cleanup_at_open(dir_path, &manifest)?;
         }
         let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
         let loaded = load_layout(dir_path, &manifest, use_mmap)?;
@@ -320,7 +322,7 @@ impl VerifiedStore {
                 .frame_ends
                 .last()
                 .copied()
-                .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
+                .unwrap_or(crate::disk::wal::WAL_HEADER_LEN as u64)
         });
 
         let max_norm_q20 = state.doc_norms_q20.iter().copied().max().unwrap_or(0);

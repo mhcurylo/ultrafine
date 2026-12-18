@@ -318,7 +318,7 @@ mod meta_index_filter {
 mod wal_durability {
     use super::*;
     use serde_json::json;
-    use ultrafine_vec::wal::{WalOp, WalVector, WalWriter, replay_wal};
+    use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
     use ultrafine_vec::{
         FieldIndexType, FsyncPolicy, Metric, StoreConfig, UpsertRecord, VerifiedStore,
     };

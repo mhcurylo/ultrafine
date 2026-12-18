@@ -309,7 +309,7 @@ impl VerifiedIndex {
                 .write(true)
                 .truncate(true)
                 .open(exact_path)?;
-            crate::durable::sync_all(&file)?;
+            crate::disk::durable::sync_all(&file)?;
             return Self::empty(logical_dim);
         }
 
@@ -384,7 +384,7 @@ impl VerifiedIndex {
             offset += count;
         }
         writer.flush()?;
-        crate::durable::sync_all(&writer.into_inner().expect("flushed BufWriter"))?;
+        crate::disk::durable::sync_all(&writer.into_inner().expect("flushed BufWriter"))?;
 
         let ro_file = File::open(exact_path)?;
         // SAFETY: file is read-only and owned by this index for its lifetime.

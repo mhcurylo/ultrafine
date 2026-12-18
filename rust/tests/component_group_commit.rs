@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::wal::{read_manifest, wal_file_name};
+use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
     inject_apply_panic, inject_sync_delay_ms, inject_sync_failure,

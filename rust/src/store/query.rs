@@ -1,7 +1,7 @@
 //! Dense, sparse, hybrid, batch and MMR search entry points of `VerifiedStore`.
 
 #[cfg(doc)]
-use crate::wal::StoreConfig;
+use crate::disk::config::StoreConfig;
 use crate::engine::{HybridMapSpec, Identity, SCAN_PAR_MIN_DOCS, S_REF, SearchCertificate, TiePolicy, mmr_select};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;

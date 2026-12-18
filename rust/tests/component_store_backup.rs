@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::wal::{read_manifest, wal_file_name};
+use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
 use ultrafine_vec::{
     ExactVector, Metric, SearchOptions, StoreConfig, StoredRecord, UltrafineError, UpsertRecord,
     VerifiedStore,

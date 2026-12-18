@@ -340,7 +340,7 @@ impl SparseIndex {
             for &x in &self.weights {
                 w.write_all(&x.to_le_bytes())?;
             }
-            crate::durable::sync_all(&w.into_inner().map_err(|e| e.into_error())?)?;
+            crate::disk::durable::sync_all(&w.into_inner().map_err(|e| e.into_error())?)?;
         }
         fs::rename(tmp, path)?;
         Ok(())

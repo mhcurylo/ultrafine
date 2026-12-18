@@ -10,7 +10,7 @@ use crate::quant::{prepare_unit_f32_into, prepare_unit_f32_padded, prepare_unit_
 use crate::sparse::SparseVector;
 use crate::threads::fan_out;
 use crate::ttl::validate_expiry;
-use crate::wal::{WalOp, WalVector};
+use crate::disk::wal::{WalOp, WalVector};
 use rayon::prelude::{
     IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator,
     ParallelSlice, ParallelSliceMut,

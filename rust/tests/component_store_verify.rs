@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::wal::WAL_HEADER_LEN;
+use ultrafine_vec::disk::wal::WAL_HEADER_LEN;
 use ultrafine_vec::{
     CheckStatus, FieldIndexType, Metric, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
     VerifyReport,
@@ -380,7 +380,7 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     assert!(check.detail.contains("corrupt JSON"), "{}", check.detail);
 
     // Error messages are capped while the total keeps counting.
-    let spans = ultrafine_vec::state_file::read(&gen_path)
+    let spans = ultrafine_vec::disk::state_file::read(&gen_path)
         .unwrap()
         .payload_spans;
     let disk = ultrafine_vec::payload::PayloadStore::open_disk(&payloads, spans).unwrap();

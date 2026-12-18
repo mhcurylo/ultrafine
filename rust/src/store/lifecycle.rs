@@ -1,7 +1,8 @@
 //! Checkpoint, fold, compact, close, save, snapshot and backup of `VerifiedStore`.
 
 use crate::error::{Result, UltrafineError};
-use crate::wal::{DirLock, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, write_manifest_atomic};
+use crate::disk::manifest::{cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, write_manifest_atomic};
+use crate::disk::wal::DirLock;
 use std::{fs, io};
 use std::fs::File;
 use std::io::Read;
@@ -340,7 +341,7 @@ impl VerifiedStore {
             manifest
                 .chunks
                 .iter()
-                .map(|&c| crate::wal::delta_dir_name(c)),
+                .map(|&c| crate::disk::manifest::delta_dir_name(c)),
         );
         for name in dirs {
             let (src_gen, dest_gen) = (src.join(&name), dest.join(&name));
@@ -353,7 +354,7 @@ impl VerifiedStore {
                 let to = dest_gen.join(entry.file_name());
                 if fs::hard_link(entry.path(), &to).is_err() {
                     fs::copy(entry.path(), &to)?;
-                    crate::durable::sync_all(&File::open(&to)?)?;
+                    crate::disk::durable::sync_all(&File::open(&to)?)?;
                 }
             }
             sync_dir(&dest_gen)?;
@@ -368,7 +369,7 @@ impl VerifiedStore {
                 "WAL shorter than its replayed prefix ({copied} < {wal_len} bytes)"
             )));
         }
-        crate::durable::sync_all(&out)?;
+        crate::disk::durable::sync_all(&out)?;
         drop(out);
 
         write_manifest_atomic(dest, &manifest)?;

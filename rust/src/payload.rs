@@ -521,7 +521,7 @@ impl PayloadStore {
                 }
             }
             w.flush()?;
-            crate::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
+            crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
         }
 
         fs::rename(&tmp.0, out_path)?;

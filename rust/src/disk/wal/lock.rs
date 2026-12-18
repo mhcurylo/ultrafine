@@ -1,0 +1,76 @@
+//! Exclusive OS writer lock on the store directory.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crate::error::{Result, UltrafineError};
+
+/// Exclusive OS writer lock held on `<persist_dir>/.lock` for the lifetime of `VerifiedStore`.
+pub struct DirLock {
+    /// Held only for its lock; dropping it closes the fd (see the note below `impl DirLock`).
+    _file: File,
+}
+
+impl DirLock {
+    /// Acquire a shared (reader) non-blocking OS lock on `<dir>/.lock` without creating or
+    /// writing anything. Returns `Ok(None)` when `.lock` does not exist (no writer ever used
+    /// the directory, e.g. read-only media); that case is best-effort because a writer could
+    /// appear afterwards. Fails with `StoreLocked` while a writer holds the exclusive lock.
+    pub fn acquire_shared(dir: &Path) -> Result<Option<Self>> {
+        let file = match File::open(dir.join(".lock")) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(UltrafineError::Io(e)),
+        };
+        lock_with_grace(dir, || file.try_lock_shared())?;
+        Ok(Some(Self { _file: file }))
+    }
+
+    /// Acquire an exclusive non-blocking OS lock on `<dir>/.lock`.
+    pub fn acquire(dir: &Path) -> Result<Self> {
+        let lock_path = dir.join(".lock");
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        lock_with_grace(dir, || file.try_lock())?;
+        Ok(Self { _file: file })
+    }
+}
+
+/// How long a busy `.lock` is retried before `StoreLocked`.
+///
+/// `flock` belongs to the open file description, and a child forked by any thread of this
+/// process shares every description until its `exec` closes the `O_CLOEXEC` ones. A lock this
+/// process just released can therefore still be held by such a child for that window (up to
+/// ~0.2 ms measured with 8 threads spawning on macOS), so an immediate re-open would fail with
+/// `StoreLocked` although no one else uses the store. A lock held for real (another process,
+/// or a forked child that never execs) still fails, after this grace period.
+const LOCK_GRACE: Duration = Duration::from_millis(50);
+
+fn lock_with_grace(
+    dir: &Path,
+    mut try_lock: impl FnMut() -> std::result::Result<(), TryLockError>,
+) -> Result<()> {
+    let deadline = Instant::now() + LOCK_GRACE;
+    loop {
+        match try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(UltrafineError::Io(e)),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(UltrafineError::StoreLocked {
+                    path: dir.display().to_string(),
+                });
+            }
+        }
+    }
+}
+
+// No `Drop` that unlocks: `flock` belongs to the open file description, which a `fork()`ed child
+// shares, so an explicit unlock in a child dropping an inherited handle would release the

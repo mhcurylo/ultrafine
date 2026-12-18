@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::checksum::{BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES, read_checksums};
+use ultrafine_vec::disk::checksum::{BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES, read_checksums};
 use ultrafine_vec::{
     CheckStatus, Metric, ScrubCursor, SparseVector, StoreConfig, UltrafineError, UpsertRecord,
     VerifiedStore, VerifyReport,

@@ -135,7 +135,7 @@ pub fn write_checksums_of(gen_dir: &Path, names: &[&str]) -> Result<()> {
         let mut w = BufWriter::new(file);
         w.write_all(&out)?;
         w.flush()?;
-        crate::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
+        crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
     fs::rename(&tmp, &target)?;
     Ok(())

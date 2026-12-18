@@ -1,9 +1,9 @@
 //! Info, verification, scrub, stats, metadata and clock accessors of `VerifiedStore`.
 
-use crate::checksum;
+use crate::disk::checksum;
 use crate::error::{Result, UltrafineError};
 use crate::ttl::Clock;
-use crate::wal::DirLock;
+use crate::disk::wal::DirLock;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;

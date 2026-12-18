@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::wal::read_manifest;
+use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, StoreConfig,
     UltrafineError, UpsertRecord, VerifiedStore,

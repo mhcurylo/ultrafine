@@ -12,6 +12,7 @@ mod persist;
 mod query;
 mod read;
 mod search;
+mod state_hash;
 mod types;
 mod vectors;
 mod version;
@@ -27,7 +28,7 @@ pub use types::{
 
 
 use crate::threads::ThreadBudget;
-use crate::wal::DirLock;
+use crate::disk::wal::DirLock;
 use inner::StoreInner;
 use query::SearchTelemetry;
 use std::path::PathBuf;

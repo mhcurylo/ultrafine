@@ -5,14 +5,14 @@ use ultrafine_vec::INLINE;
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::wal::read_manifest;
+use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::{
     Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore,
 };
 
 /// An encoded `store_state.bin` with one live slot `"a"` (no payload, no index file).
 fn one_slot_state(metric: Metric, dim: usize, norm_q20: u64) -> Vec<u8> {
-    let state = ultrafine_vec::state_file::StoreState {
+    let state = ultrafine_vec::disk::state_file::StoreState {
         name: "x".into(),
         metric,
         dim: Some(dim),
@@ -26,7 +26,7 @@ fn one_slot_state(metric: Metric, dim: usize, norm_q20: u64) -> Vec<u8> {
         sparse_nnz: 0,
     };
     let mut out = Vec::new();
-    ultrafine_vec::state_file::encode(&state.as_ref(), &mut out).unwrap();
+    ultrafine_vec::disk::state_file::encode(&state.as_ref(), &mut out).unwrap();
     out
 }
 
