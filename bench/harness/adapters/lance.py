@@ -59,7 +59,9 @@ class Lance(Engine[Any]):
         Qb, where, k = req
         out = []
         for q in Qb:
-            qb = self.tune(self.tbl.search(q)).limit(k).select(["id"])
+            # Lance 0.42 adds `_distance` to vector-search output regardless and warns once per
+            # query when `select` omits it; naming it keeps the result and silences the warning.
+            qb = self.tune(self.tbl.search(q)).limit(k).select(["id", "_distance"])
             if where is not None:
                 qb = qb.where(where, prefilter=self.prefilter)
             out.append([int(x) for x in qb.to_arrow()["id"].to_pylist()])
