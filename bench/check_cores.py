@@ -1,4 +1,4 @@
-"""Check `_cores.pin_cores` placement by timing (no root needed): one process per mode, the
+"""Check `harness.cores.pin_cores` placement by timing (no root needed): one process per mode, the
 same CPU-bound batch search, queries/s per thread. `ecores` runs the child under
 `taskpolicy -b` (Darwin background band: E cores only, the reference a stray E-core thread would
 show). QoS `utility` is not such a reference: macOS still runs it on idle P cores.
@@ -17,7 +17,7 @@ import sys
 CHILD = r"""
 import sys, time, json
 sys.path.insert(0, {bench!r})
-from _cores import pin_cores
+from harness.cores import pin_cores
 desc = pin_cores({n}, {qos!r})
 import numpy as np
 from bench_pass_split import open_index

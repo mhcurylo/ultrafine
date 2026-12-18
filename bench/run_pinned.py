@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _cores import cores_from_argv  # noqa: E402
+from harness.cores import cores_from_argv  # noqa: E402
 
 CORES, CORES_DESC = cores_from_argv()
 

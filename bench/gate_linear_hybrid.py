@@ -17,7 +17,7 @@ from __future__ import annotations
 import sys
 
 sys.path.insert(0, __import__("os").path.dirname(__file__))
-from _cores import cores_from_argv  # noqa: E402
+from harness.cores import cores_from_argv  # noqa: E402
 
 CORES, CORES_DESC = cores_from_argv()
 
@@ -27,7 +27,7 @@ import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import numpy as np  # noqa: E402
-import _competitors as comp  # noqa: E402
+from harness.provenance import hardware  # noqa: E402
 import ultrafine_vec as uf  # noqa: E402
 from bench_sparse_hybrid import CACHE, K, SPARSE_SCALE, load_qrels, ndcg10, rows_of  # noqa: E402
 from kill_linear_hybrid import sparse_scores  # noqa: E402
@@ -106,7 +106,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as t:
         rows = [r for ds in ("scifact", "fiqa") for r in run(ds, Path(t))]
     out = CACHE / "v4_linear_hybrid.json"
-    out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "k": K, "rows": rows}, indent=2))
+    out.write_text(json.dumps({"hardware": hardware(CORES_DESC), "k": K, "rows": rows}, indent=2))
     print(f"[saved] {out}")
 
 

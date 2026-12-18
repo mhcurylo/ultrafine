@@ -8,11 +8,11 @@ runs `python/tests/test_langchain_contract.py` for live contract conformance met
 
 from __future__ import annotations
 
-from _cores import cores_from_argv
+from harness.cores import cores_from_argv
 
 CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
 
-import _competitors as comp  # noqa: E402
+from harness.provenance import results_dir, stamp_sections  # noqa: E402
 
 import argparse
 import gc
@@ -401,7 +401,7 @@ def main() -> None:
     q_map = {qt: Q_all[i].tolist() for i, qt in enumerate(query_texts)}
     emb = PrecomputedEmbeddings(doc_map, q_map)
 
-    out_path = comp.results_dir() / "v2_integration_langchain.json"
+    out_path = results_dir() / "v2_integration_langchain.json"
     if args.only_cold_start:
         existing = json.loads(out_path.read_text())
         with tempfile.TemporaryDirectory(prefix="uf_lc_") as td:
@@ -411,7 +411,7 @@ def main() -> None:
                     cold_only=True,
                 )
                 scale["cold_start"] = fresh["cold_start"]
-        comp.stamp_sections(existing, CORES, "cold_start")
+        stamp_sections(existing, CORES, "cold_start")
         out_path.write_text(json.dumps(existing, indent=2))
         print(f"[updated] {out_path}")
         return
@@ -427,7 +427,7 @@ def main() -> None:
             scales.append(bench_scale(n_docs, docs_all, D_all, Q_all, query_texts, emb, tmp_dir, meta_path, npz_path))
 
     with out_path.open("w") as f:
-        json.dump(comp.stamp_sections({"contract_scorecard": scorecard, "scales": scales}, CORES, "contract_scorecard", "scales", "cold_start"), f, indent=2)
+        json.dump(stamp_sections({"contract_scorecard": scorecard, "scales": scales}, CORES, "contract_scorecard", "scales", "cold_start"), f, indent=2)
     print(f"\n[saved] {out_path}")
 
 

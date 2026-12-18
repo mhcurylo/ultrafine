@@ -26,7 +26,7 @@ import time
 from typing import Any
 import uuid
 
-from _cores import cores_from_argv
+from harness.cores import cores_from_argv
 
 CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
 
@@ -38,7 +38,9 @@ from qdrant_client import QdrantClient, models
 
 from ultrafine_vec.integrations.mem0 import UltrafineMem0VectorStore
 
-import _competitors as comp
+from harness import metrics
+from harness.adapters.qdrant_ import Server
+from harness.provenance import DURABILITY, hardware, provenance, results_dir
 
 
 BENCH_DIR = Path(__file__).resolve().parent
@@ -65,9 +67,8 @@ def latency_stats(lats_ms: list[float]) -> dict[str, float]:
     }
 
 
-def start_qdrant(storage_dir: Path) -> tuple[subprocess.Popen[bytes], QdrantClient]:
-    proc, client, _ = comp.start_qdrant(storage_dir, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, CORES, prefer_grpc=True)
-    return proc, client
+def start_qdrant(storage_dir: Path) -> Server:
+    return Server(CORES, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, storage_dir)
 
 
 def make_payloads(meta_docs: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
@@ -229,7 +230,7 @@ def bench_concurrent_churn(
     # `batched` matches what the competitors guarantee (kill -9 safe, bench/durability_probe.py).
     for policy in ("every_op", "group_commit", "batched", "none"):
         label = f"UltrafineMem0VectorStore ({policy})"
-        durability = comp.DURABILITY[f"ultrafine {policy}"]
+        durability = DURABILITY[f"ultrafine {policy}"]
         uf_dir = tmp_dir / f"mem0_uf_{policy}"
         uf = UltrafineMem0VectorStore(
             collection_name="mem0_churn",
@@ -251,14 +252,14 @@ def bench_concurrent_churn(
     ch_dir = tmp_dir / "mem0_ch"
     ch = Mem0Chroma(collection_name="mem0_churn", path=str(ch_dir))
     rows.append(run_churn_for("Mem0 ChromaDB", ch))
-    rows[-1]["durability"] = comp.DURABILITY["chroma"]
+    rows[-1]["durability"] = DURABILITY["chroma"]
     del ch
     shutil.rmtree(ch_dir, ignore_errors=True)
 
     # 3. Mem0 Qdrant (HTTP localhost server)
     qd = Mem0Qdrant(collection_name="mem0_churn_qd", embedding_model_dims=dim, client=q_client)
     rows.append(run_churn_for("Mem0 Qdrant (server)", qd))
-    rows[-1]["durability"] = comp.DURABILITY["qdrant"]
+    rows[-1]["durability"] = DURABILITY["qdrant"]
     q_client.delete_collection("mem0_churn_qd")
     del qd
 
@@ -266,7 +267,7 @@ def bench_concurrent_churn(
     fa_dir = tmp_dir / "mem0_fa"
     fa = Mem0FAISS(collection_name="mem0_churn", path=str(fa_dir), embedding_model_dims=dim, distance_strategy="cosine", normalize_L2=True)
     rows.append(run_churn_for("Mem0 FAISS (mutex O(N) rebuild)", fa, op_lock=threading.Lock()))
-    rows[-1]["durability"] = comp.DURABILITY["faiss"]
+    rows[-1]["durability"] = DURABILITY["faiss"]
     del fa
     shutil.rmtree(fa_dir, ignore_errors=True)
 
@@ -330,15 +331,15 @@ def bench_temporal_and_batch(
         allowed = np.flatnonzero(mask).astype(np.int64)
         id_to_row = {doc_id: idx for idx, doc_id in enumerate(ids)}
         n_q = 40
-        gt_rows = comp.topk_f64(D, Q[:n_q], 10, rows=allowed)
+        gt_rows = metrics.topk_f64(D, Q[:n_q], 10, rows=allowed)
 
         q100_arr = np.ascontiguousarray(Q[np.arange(100) % len(Q)], dtype=np.float32) if n_docs == 50_000 else None
         q100 = [q100_arr[i].tolist() for i in range(100)] if q100_arr is not None else []
-        gt_100 = comp.topk_f64(D, q100_arr, 10, rows=allowed) if q100_arr is not None else None
+        gt_100 = metrics.topk_f64(D, q100_arr, 10, rows=allowed) if q100_arr is not None else None
 
         def eval_exset(preds_ids: list[list[str]], q_mat: np.ndarray, gt_mat: np.ndarray) -> float:
             pred_rows = [[id_to_row[pid] for pid in row if pid in id_to_row] for row in preds_ids]
-            return comp.exset_tie_safe(D, q_mat, pred_rows, gt_mat, allowed)
+            return metrics.exset_tie_safe(D, q_mat, pred_rows, gt_mat, allowed)
 
         # 1. UltrafineMem0VectorStore (full ISO-8601 + $or + tz offset)
         uf = UltrafineMem0VectorStore(collection_name=f"filt_{n_docs}", embedding_model_dims=dim, distance_strategy="cosine")
@@ -516,7 +517,8 @@ def main() -> None:
         else:
             q_dir = tmp_dir / "qd_srv"
             q_dir.mkdir(parents=True, exist_ok=True)
-            q_proc, q_client = start_qdrant(q_dir)
+            q_srv = start_qdrant(q_dir)
+            q_client = q_srv.client
             try:
                 churn_rows = bench_concurrent_churn(D_all[:10_000], Q_all, payloads_all[:10_000], tmp_dir, q_client)
                 if args.only_churn:
@@ -525,14 +527,14 @@ def main() -> None:
                     norm_res = bench_score_normalization(D_all[:1_000], Q_all[0])
                     temporal_res = bench_temporal_and_batch(D_all, Q_all, payloads_all, tmp_dir, q_client)
             finally:
-                comp.stop_qdrant(q_proc, q_client)
+                q_srv.stop()
 
-    out_path = comp.results_dir() / "v2_integration_mem0.json"
+    out_path = results_dir() / "v2_integration_mem0.json"
     with out_path.open("w") as f:
         json.dump(
             {
-                "hardware": comp.hardware(CORES_DESC),
-                "provenance": comp.provenance(CORES),
+                "hardware": hardware(CORES_DESC),
+                "provenance": provenance(CORES, CORES_DESC),
                 "concurrent_churn": churn_rows,
                 "score_normalization": norm_res,
                 **temporal_res,

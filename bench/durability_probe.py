@@ -16,7 +16,7 @@ from __future__ import annotations
 import sys
 
 sys.path.insert(0, __import__("os").path.dirname(__file__))
-from _cores import cores_from_argv  # noqa: E402
+from harness.cores import cores_from_argv  # noqa: E402
 
 CORES, CORES_DESC = cores_from_argv()
 
@@ -31,7 +31,7 @@ import tempfile  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-from _competitors import start_qdrant  # noqa: E402
+from harness.adapters.qdrant_ import Server  # noqa: E402
 
 DIM = 64
 
@@ -128,8 +128,7 @@ def probe(kind: str, root: Path, n: int, qdrant_port: int) -> dict:
     if kind == "qdrant":
         storage = root / "qdrant"
         storage.mkdir()
-        srv, client, _ = start_qdrant(storage, qdrant_port, qdrant_port + 1, CORES)
-        client.close()
+        srv = Server(CORES, qdrant_port, qdrant_port + 1, storage)
         path = str(qdrant_port)
     else:
         path = str(root / kind.replace(":", "_") / ("db.sqlite" if kind == "sqlite" else ""))
@@ -144,10 +143,10 @@ def probe(kind: str, root: Path, n: int, qdrant_port: int) -> dict:
             lat = json.loads(line[4:])
             break
     if kind == "qdrant":
-        srv.send_signal(signal.SIGKILL)  # the server holds the data
-        srv.wait()
-        srv, client, _ = start_qdrant(root / "qdrant", qdrant_port, qdrant_port + 1, CORES)
-        client.close()
+        assert srv is not None
+        srv.proc.send_signal(signal.SIGKILL)  # the server holds the data
+        srv.proc.wait()
+        srv = Server(CORES, qdrant_port, qdrant_port + 1, root / "qdrant")
     w.send_signal(signal.SIGKILL)
     w.wait()
     expect = n
@@ -155,8 +154,7 @@ def probe(kind: str, root: Path, n: int, qdrant_port: int) -> dict:
         [sys.executable, "-c", COUNTER.format(kind=kind, path=path)], capture_output=True, text=True
     )
     if srv is not None:
-        srv.terminate()
-        srv.wait()
+        srv.stop()
     survived = cnt.stdout.strip().splitlines()[-1] if cnt.returncode == 0 else f"ERR {cnt.stderr.strip()[-200:]}"
     return {"system": kind, "acked": acked, "expected": expect, "survived_kill9": survived, **lat}
 

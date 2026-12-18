@@ -20,7 +20,7 @@ from __future__ import annotations
 import sys
 
 sys.path.insert(0, __import__("os").path.dirname(__file__))
-from _cores import cores_from_argv  # noqa: E402
+from harness.cores import cores_from_argv  # noqa: E402
 
 CORES, CORES_DESC = cores_from_argv()
 
@@ -35,7 +35,9 @@ import numpy as np  # noqa: E402
 import qdrant_edge as qe  # noqa: E402
 from qdrant_client import models  # noqa: E402
 
-import _competitors as comp  # noqa: E402
+from harness import cache  # noqa: E402
+from harness.adapters import qdrant_ as qd  # noqa: E402
+from harness.provenance import hardware, provenance  # noqa: E402
 import ultrafine_vec as uf  # noqa: E402
 
 CACHE = Path(__file__).resolve().parent / "cache"
@@ -178,8 +180,8 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
             col,
             vectors_config={"dense": models.VectorParams(size=dim, distance=models.Distance.COSINE)},
             sparse_vectors_config={"splade": models.SparseVectorParams(index=models.SparseIndexParams(on_disk=False))},
-            hnsw_config=comp.qdrant_hnsw_config(),
-            quantization_config=comp.qdrant_int8(),
+            hnsw_config=qd.hnsw_config(),
+            quantization_config=qd.int8(),
         )
         for s in range(0, n_d, 1000):
             pts = [
@@ -194,7 +196,7 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
             ]
             q_client.upsert(col, points=pts, wait=True)
 
-    q_build = comp.qdrant_cached(q_client, col, n_d, build_qdrant, build_threads=CORES)
+    q_build, _, _ = qd.cached(q_client, col, n_d, build_qdrant, CORES)
     qs = [models.SparseVector(indices=a.tolist(), values=b.tolist()) for a, b in qsp]
     fusion = models.RrfQuery(rrf=models.Rrf(k=RRF_K))
 
@@ -214,9 +216,9 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
         )
         return [int(p.id) for p in r.points]
 
-    hnsw = comp.qdrant_hnsw_params()
+    hnsw = qd.params()
     record("sparse", "Qdrant 1.20 sparse (inverted index)", "srv", q_build, q_sparse, gt_sparse)
-    record("hybrid", "Qdrant 1.20 RRF (dense exact FP32)", "srv", q_build, lambda qi: q_hybrid(qi, comp.qdrant_exact()), gt_hybrid)
+    record("hybrid", "Qdrant 1.20 RRF (dense exact FP32)", "srv", q_build, lambda qi: q_hybrid(qi, qd.params(exact=True)), gt_hybrid)
     record("hybrid", "Qdrant 1.20 RRF (dense HNSW+INT8 3x)", "srv", q_build, lambda qi: q_hybrid(qi, hnsw), gt_hybrid)
 
     # --- Qdrant Edge (in-process), same layout ---
@@ -240,7 +242,7 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
         sh.flush()
         sh.close()
 
-    edge_dir, e_build = comp.dir_cached(
+    edge_dir, e_build, _ = cache.dir_cached(
         f"edge{version('qdrant-edge-py')}_sh_{ds}",
         build_edge,
         build_threads=CORES,
@@ -266,8 +268,8 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
         return [int(p.id) for p in r]
 
     record("sparse", "Qdrant Edge sparse (inverted index)", f"{CORES}T", e_build, e_sparse, gt_sparse)
-    record("hybrid", "Qdrant Edge RRF (dense exact FP32)", f"{CORES}T", e_build, lambda qi: e_hybrid(qi, comp.edge_params(exact=True)), gt_hybrid)
-    record("hybrid", "Qdrant Edge RRF (dense HNSW+INT8 3x)", f"{CORES}T", e_build, lambda qi: e_hybrid(qi, comp.edge_params()), gt_hybrid)
+    record("hybrid", "Qdrant Edge RRF (dense exact FP32)", f"{CORES}T", e_build, lambda qi: e_hybrid(qi, qd.params(exact=True, edge=True)), gt_hybrid)
+    record("hybrid", "Qdrant Edge RRF (dense HNSW+INT8 3x)", f"{CORES}T", e_build, lambda qi: e_hybrid(qi, qd.params(edge=True)), gt_hybrid)
     edge.close()
     return rows
 
@@ -284,14 +286,14 @@ def main() -> None:
             for ds in a.datasets:
                 rows += run(ds, tmp, None, only_ultrafine=True)
         else:
-            proc, client, _ = comp.start_qdrant(comp.qdrant_storage(), QDRANT_HTTP, QDRANT_GRPC, CORES)
+            srv = qd.Server(CORES, QDRANT_HTTP, QDRANT_GRPC)
             try:
                 for ds in a.datasets:
-                    rows += run(ds, tmp, client)
+                    rows += run(ds, tmp, srv.client)
             finally:
-                comp.stop_qdrant(proc, client)
+                srv.stop()
     out = CACHE / "v4_sparse_hybrid.json"
-    out.write_text(json.dumps({"hardware": comp.hardware(CORES_DESC), "provenance": comp.provenance(CORES), "rrf_k": RRF_K, "prefetch": H, "rows": rows}, indent=2))
+    out.write_text(json.dumps({"hardware": hardware(CORES_DESC), "provenance": provenance(CORES, CORES_DESC), "rrf_k": RRF_K, "prefetch": H, "rows": rows}, indent=2))
     print(f"\n[saved] {out}")
 
 

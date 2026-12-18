@@ -12,11 +12,11 @@ Covers:
 
 from __future__ import annotations
 
-from _cores import cores_from_argv
+from harness.cores import cores_from_argv
 
 CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
 
-import _competitors as comp  # noqa: E402
+from harness.provenance import results_dir, stamp_sections  # noqa: E402
 
 import argparse
 import gc
@@ -604,12 +604,12 @@ def main() -> None:
         for i, m in enumerate(meta["docs"])
     ]
 
-    out_path = comp.results_dir() / "v2_integration_llamaindex.json"
+    out_path = results_dir() / "v2_integration_llamaindex.json"
     if args.only_cold_start:
         existing = json.loads(out_path.read_text())
         with tempfile.TemporaryDirectory(prefix="uf_li_") as td:
             existing["cold_start"] = bench_cold_start_scales(nodes_all, Q_all, Path(td))
-        comp.stamp_sections(existing, CORES, "cold_start")
+        stamp_sections(existing, CORES, "cold_start")
         out_path.write_text(json.dumps(existing, indent=2))
         print(f"[updated] {out_path}")
         return
@@ -623,7 +623,7 @@ def main() -> None:
 
     with out_path.open("w") as f:
         json.dump(
-            comp.stamp_sections({
+            stamp_sections({
                 "beir": beir_rows,
                 "cold_start": cold_rows,
                 "filter_14op_matrix": filter_rows,

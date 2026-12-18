@@ -39,8 +39,26 @@ def show(commit: str, path: str) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def _imported(p: str, src: str) -> list[str]:
+    """Candidate bench/ files for the imports in `src` (file `p`), absolute and relative; a
+    `from pkg import name` also tries `name` as a submodule. Paths that do not exist are skipped."""
+    out = []
+    for frm, names, imp in re.findall(r"^\s*(?:from (\.*[\w.]*) import \(?([\w, ]+)|import ([\w.]+))", src, re.M):
+        mod = frm or imp
+        dots = len(mod) - len(mod.lstrip("."))
+        if dots:
+            base = p.rsplit("/", dots)[0]
+            parts = [x for x in mod[dots:].split(".") if x]
+            stem = "/".join([base, *parts])
+        else:
+            stem = "bench/" + mod.replace(".", "/")
+        out += [f"{stem}.py", f"{stem}/__init__.py"]
+        out += [f"{stem}/{n.split()[0]}.py" for n in names.split(",") if n.strip()]  # "name as alias"
+    return out
+
+
 def sources(commit: str, path: str) -> dict[str, str]:
-    """`path` and the bench/*.py modules it imports, transitively."""
+    """`path` and the bench/ modules it imports (flat scripts, `harness`, `suites`), transitively."""
     out: dict[str, str] = {}
     todo = [path]
     while todo:
@@ -48,8 +66,7 @@ def sources(commit: str, path: str) -> dict[str, str]:
         if p in out or (src := show(commit, p)) is None:
             continue
         out[p] = src
-        for m in re.findall(r"^\s*(?:from|import) ([A-Za-z_0-9]+)", src, re.M):
-            todo.append(f"bench/{m}.py")
+        todo += _imported(p, src)
     return out
 
 
@@ -75,6 +92,8 @@ def steps(commit: str) -> dict[str, str]:
     out = {}
     for name, rest in re.findall(r'^\s*step "\$t" (\w+) (.*)$', sh, re.M):
         py = [f for f in re.findall(r"bench/\w+\.py", rest) if f != "bench/run_pinned.py"]
+        if suite := re.search(r"bench/run\.py (\w+)", rest):
+            py = [f"bench/suites/{suite.group(1)}.py"]
         ex = re.findall(r"examples/(\w+)", rest)
         rb = re.findall(r"bench/rig-bench/target/release/(\w+)", rest)
         if py:

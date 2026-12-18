@@ -10,7 +10,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from _cores import cores_from_argv  # noqa: E402
+from harness.cores import cores_from_argv  # noqa: E402
 
 CORES, CORES_DESC = cores_from_argv()
 print(CORES_DESC, flush=True)

@@ -27,7 +27,7 @@ import numpy as np
 # imported (bench_batch, check_cores) the caller has already pinned the process.
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(__file__))
-    from _cores import cores_from_argv
+    from harness.cores import cores_from_argv
 
     CORES, CORES_DESC = cores_from_argv()
 else:

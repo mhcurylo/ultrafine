@@ -3,7 +3,7 @@ same corpus and queries, base and head processes interleaved round by round, med
 Hits (ids) must be identical between the builds for every query (`Cut`, the default).
 
 Each build is a Python interpreter whose venv has that build of `ultrafine_vec` installed.
-Every child calls `_cores.pin_cores(--cores)` first (P cores on macOS, CPU affinity on Linux).
+Every child calls `harness.cores.pin_cores(--cores)` first (P cores on macOS, CPU affinity on Linux).
 
 Scenarios (k = 10 unless named): `1T` (`threads=1`), `NT` (`threads=None`), `k100`,
 `dedup` (doc_id = i // 4), `filter10` (payload `eq` on 10% of docs). Head only: `ties` on a
@@ -25,14 +25,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cores import start_monitor  # noqa: E402
+from harness.cores import start_monitor  # noqa: E402
 
 BENCH = Path(__file__).resolve().parent
 
 CHILD = r"""
 import json, sys, time, hashlib
 sys.path.insert(0, {bench!r})
-from _cores import pin_cores
+from harness.cores import pin_cores
 desc = pin_cores({cores})
 import numpy as np
 import ultrafine_vec as uf

@@ -11,7 +11,7 @@ Compares ONLY `ultrafine-vec` and `pdxearch` across the cached datasets:
 
 from __future__ import annotations
 
-from _cores import cores_from_argv
+from harness.cores import cores_from_argv
 
 CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
 
@@ -36,7 +36,9 @@ from pdxearch import (
 
 from ultrafine_vec import VerifiedIndex, VerifiedStore
 
-import _competitors as comp
+from harness import metrics
+from harness.adapters import pdx_
+from harness.provenance import hardware, provenance
 
 
 BENCH_DIR = Path(__file__).resolve().parent
@@ -102,7 +104,7 @@ def compute_gt_cosine(
     D: np.ndarray, Q: np.ndarray, uf: VerifiedIndex, k: int
 ) -> tuple[list[list[int]], list[set[int]]]:
     n_q = Q.shape[0]
-    gt_fp_ranked = [[int(x) for x in row] for row in comp.topk_f64(D, Q, k)]
+    gt_fp_ranked = [[int(x) for x in row] for row in metrics.topk_f64(D, Q, k)]
 
     gt_ref_sets: list[set[int]] = []
     for qi in range(n_q):
@@ -266,14 +268,13 @@ def run_suite(
     # (a) PDX F32 (exhaustive nprobe=0 with ADSampling pruning, plus IVF nprobe=64)
     gc.collect()
     rss_before = rss_mb()
-    pdx_f32, f32_build = comp.pdx_cached(
+    pdx_f32, f32_build, f32_bt = pdx_.cached_cls(
         f"ivf_f32_{metric}_{name}",
         IndexPDXIVF,
         {"num_dimensions": dim, "distance_metric": pdx_metric, "normalize": pdx_norm, "n_threads": CORES},
         D,
         build_threads=CORES,
     )
-    f32_bt = comp.last_build_threads()
     f32_ram = pdx_f32.in_memory_size_bytes / 1e6
     f32_rss = max(0.0, rss_mb() - rss_before)
     n_clusters = pdx_f32.num_clusters
@@ -295,14 +296,13 @@ def run_suite(
 
     # (b) PDX SQ8 (U8 quantization + NEON UDOT/SDOT; exhaustive nprobe=0 & IVF nprobe=64)
     rss_before = rss_mb()
-    pdx_u8, u8_build = comp.pdx_cached(
+    pdx_u8, u8_build, u8_bt = pdx_.cached_cls(
         f"ivf_sq8_{metric}_{name}",
         IndexPDXIVFSQ8,
         {"num_dimensions": dim, "distance_metric": pdx_metric, "normalize": pdx_norm, "n_threads": CORES},
         D,
         build_threads=CORES,
     )
-    u8_bt = comp.last_build_threads()
     u8_ram = pdx_u8.in_memory_size_bytes / 1e6
     u8_rss = max(0.0, rss_mb() - rss_before)
     n_clusters_u8 = pdx_u8.num_clusters
@@ -324,14 +324,13 @@ def run_suite(
 
     # (c) PDX Two-Level Tree SQ8 (PDX's fastest ANN configuration)
     rss_before = rss_mb()
-    pdx_tree_u8, tree_build = comp.pdx_cached(
+    pdx_tree_u8, tree_build, tree_bt = pdx_.cached_cls(
         f"ivftree_sq8_{metric}_{name}",
         IndexPDXIVFTreeSQ8,
         {"num_dimensions": dim, "distance_metric": pdx_metric, "normalize": pdx_norm, "n_threads": CORES},
         D,
         build_threads=CORES,
     )
-    tree_bt = comp.last_build_threads()
     tree_ram = pdx_tree_u8.in_memory_size_bytes / 1e6
     tree_rss = max(0.0, rss_mb() - rss_before)
     n_clusters_tree = pdx_tree_u8.num_clusters
@@ -364,14 +363,13 @@ def run_suite(
     # (d) PDX SAQ 4-bit (smallest footprint / 4-bit comparison)
     if metric == "cosine":
         rss_before = rss_mb()
-        pdx_saq4, saq_build = comp.pdx_cached(
+        pdx_saq4, saq_build, saq_bt = pdx_.cached_cls(
             f"ivf_saq4_{metric}_{name}",
             IndexPDXIVFSAQ,
             {"num_dimensions": dim, "bits": 4, "distance_metric": pdx_metric, "normalize": True, "n_threads": CORES},
             D,
             build_threads=CORES,
         )
-        saq_bt = comp.last_build_threads()
         saq_ram = pdx_saq4.in_memory_size_bytes / 1e6
         saq_rss = max(0.0, rss_mb() - rss_before)
         n_clusters_saq = pdx_saq4.num_clusters
@@ -460,8 +458,8 @@ def main() -> None:
             gc.collect()
 
     payload = {
-        "hardware": comp.hardware(CORES_DESC),
-        "provenance": comp.provenance(CORES),
+        "hardware": hardware(CORES_DESC),
+        "provenance": provenance(CORES, CORES_DESC),
         "pdx_commit": "cwida/PDX (v0.5)",
         "rows": all_rows,
     }

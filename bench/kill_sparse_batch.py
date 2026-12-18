@@ -2,7 +2,7 @@
 
 Builds read-only mmap VerifiedStores once under `/tmp/kill_sparse_batch_stores` from
 `bench/cache/arxiv768_{100k,1m}.npz`, then runs alternating base and head child processes
-pinned via `_cores.pin_cores(--cores)` across 1T and NT (`threads=None`).
+pinned via `harness.cores.pin_cores(--cores)` across 1T and NT (`threads=None`).
 
 Checks exact bit-parity of hit IDs and score bits across every cell, and reports median
 batch p50 (ms) and speedup (`base / head`) across `--rounds`.
@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cores import start_monitor  # noqa: E402
+from harness.cores import start_monitor  # noqa: E402
 
 BENCH = Path(__file__).resolve().parent
 CACHE = BENCH / "cache"
@@ -34,7 +34,7 @@ SETUP_CHILD = r"""
 import json, os, sys
 from pathlib import Path
 sys.path.insert(0, {bench!r})
-from _cores import pin_cores
+from harness.cores import pin_cores
 pin_cores({cores})
 import numpy as np
 import ultrafine_vec as uf
@@ -81,7 +81,7 @@ BENCH_CHILD = r"""
 import hashlib, json, struct, sys, time
 from pathlib import Path
 sys.path.insert(0, {bench!r})
-from _cores import pin_cores
+from harness.cores import pin_cores
 desc = pin_cores({cores})
 import numpy as np
 import ultrafine_vec as uf
