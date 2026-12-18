@@ -1,6 +1,10 @@
 //! Python exception types and the `UltrafineError` -> `PyErr` mapping.
 
-use super::*;
+use pyo3::exceptions::PyOSError;
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDict, PyTuple, PyType};
+use ultrafine_vec::UltrafineError;
 
 pub(super) mod exc {
     pyo3::create_exception!(
@@ -119,7 +123,7 @@ pub(super) trait AllowThreadsChecked {
         T: Send;
 }
 
-pub(super) fn panic_to_error(payload: Box<dyn std::any::Any + Send>) -> UltrafineError {
+fn panic_to_error(payload: Box<dyn std::any::Any + Send>) -> UltrafineError {
     let msg = payload
         .downcast_ref::<&str>()
         .map(|s| (*s).to_owned())

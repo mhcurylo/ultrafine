@@ -1,7 +1,14 @@
 //! Python <-> Rust value conversion helpers.
 
-use super::*;
+use crate::errors::{to_py_err, value_err};
+use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
+use serde_json::{Map, Number, Value};
+use ultrafine_vec::FilterExpr;
 use ultrafine_vec::widen_f32;
+use ultrafine_vec::{CheckStatus, StoreSearchHit, VerifyReport};
+use ultrafine_vec::{FsyncPolicy, StoreConfig};
 
 pub(super) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);

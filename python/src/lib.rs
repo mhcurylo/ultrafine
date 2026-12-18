@@ -6,39 +6,18 @@ mod errors;
 mod index;
 mod store;
 
-use certificate::*;
-use convert::*;
-use errors::*;
-use index::*;
-use store::*;
-
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
-
-use numpy::{
-    IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
-    PyUntypedArrayMethods,
+use crate::certificate::PySearchCertificate;
+use crate::errors::{
+    corrupt_index_error, exc, read_only_store_error, store_closed_error, store_locked_error,
+    store_poisoned_error, to_py_err, ultrafine_index_error, ultrafine_value_error, value_err,
 };
-use pyo3::exceptions::PyOSError;
+use crate::index::PyVerifiedIndex;
+use crate::store::{_close_open_stores, PyVerifiedStore};
+
 use pyo3::prelude::*;
-use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
-use serde_json::{Map, Number, Value};
+use pyo3::types::PyDict;
 
-use ultrafine_vec::FieldIndexType;
-use ultrafine_vec::FilterExpr;
-use ultrafine_vec::SparseVector;
-use ultrafine_vec::UltrafineError;
-use ultrafine_vec::{
-    BLOCK_SIZE, S_REF, SearchCertificate as RustCert, VerifiedIndex as RustIndex,
-    quantize_f32_to_i16_padded,
-};
-use ultrafine_vec::{
-    CheckStatus, ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions,
-    StoreSearchHit, UpsertRecord, UpsertRecordF64, VerifiedStore as RustStore, VerifyReport,
-};
-use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy, StoreConfig};
-use ultrafine_vec::{ThreadBudget, threads_from};
+use ultrafine_vec::{BLOCK_SIZE, S_REF};
 
 /// Enable (default) or disable every fsync / fdatasync barrier, process-wide.
 #[pyfunction]

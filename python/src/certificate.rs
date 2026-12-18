@@ -1,6 +1,7 @@
 //! `SearchCertificate` Python class.
 
-use super::*;
+use pyo3::prelude::*;
+use ultrafine_vec::SearchCertificate as RustCert;
 
 #[pyclass(name = "SearchCertificate", frozen)]
 #[derive(Clone)]

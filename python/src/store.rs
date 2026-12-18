@@ -1,6 +1,26 @@
 //! `VerifiedStore` Python class and the process-wide open-store registry.
 
-use super::*;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+use crate::certificate::PySearchCertificate;
+use crate::convert::{
+    Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d, hit_to_py_dict,
+    json_to_py, parse_filter_opt, payloads_from_py, py_to_json, verify_report_to_py,
+};
+use crate::errors::{AllowThreadsChecked, to_py_err, value_err};
+use numpy::{IntoPyArray, PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use ultrafine_vec::FieldIndexType;
+use ultrafine_vec::FilterExpr;
+use ultrafine_vec::SparseVector;
+use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
+use ultrafine_vec::{
+    ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions, UpsertRecord,
+    UpsertRecordF64, VerifiedStore as RustStore,
+};
+use ultrafine_vec::{ThreadBudget, threads_from};
 
 #[pyclass(name = "VerifiedStore")]
 pub struct PyVerifiedStore {
@@ -10,7 +30,7 @@ pub struct PyVerifiedStore {
 /// Open stores of this process, closed (synced) by an `atexit` hook: CPython does not promise to
 /// finalize objects at interpreter exit, so `Drop`'s best-effort sync alone could be skipped.
 /// Each entry records the opening pid, so a `fork()`ed child never closes its parent's stores.
-pub(super) static OPEN_STORES: Mutex<Vec<(u32, Weak<RustStore>)>> = Mutex::new(Vec::new());
+static OPEN_STORES: Mutex<Vec<(u32, Weak<RustStore>)>> = Mutex::new(Vec::new());
 
 impl PyVerifiedStore {
     fn registered(store: RustStore) -> Self {
@@ -45,9 +65,9 @@ pub(super) fn _close_open_stores(py: Python<'_>) {
 }
 
 /// A sparse vector from Python: `(indices, weights)`.
-pub(super) type PySparse = (Vec<u32>, Vec<f64>);
+type PySparse = (Vec<u32>, Vec<f64>);
 
-pub(super) fn sparse_to_py(v: &SparseVector) -> (Vec<u32>, Vec<u16>) {
+fn sparse_to_py(v: &SparseVector) -> (Vec<u32>, Vec<u16>) {
     (v.indices().to_vec(), v.weights().to_vec())
 }
 

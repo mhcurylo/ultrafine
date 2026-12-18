@@ -1,6 +1,17 @@
 //! `VerifiedIndex` Python class.
 
-use super::*;
+use std::path::Path;
+
+use crate::certificate::PySearchCertificate;
+use crate::errors::{AllowThreadsChecked, raise, to_py_err, ultrafine_index_error, value_err};
+use numpy::{
+    IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
+    PyUntypedArrayMethods,
+};
+use pyo3::prelude::*;
+use ultrafine_vec::UltrafineError;
+use ultrafine_vec::threads_from;
+use ultrafine_vec::{S_REF, VerifiedIndex as RustIndex, quantize_f32_to_i16_padded};
 
 /// `(ids, scores)` of one query.
 type Ranked<'py> = (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f32>>);
