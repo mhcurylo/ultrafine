@@ -3,7 +3,13 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use super::*;
+use super::avx2::accum_subtile4_avx2;
+use super::batch::{BatchQuery, MAX_BATCH_Q};
+use super::batch::avx2::store_subtile_batch;
+use super::{
+    QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
+    TierKind,
+};
 
 #[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_i16_avx512(a: &[i16], b: &[i16]) -> i64 {
