@@ -26,6 +26,7 @@ Read `DECISIONS.md` before proposing architectural changes or reviving parked id
   - `bench/.venv/` — all `bench/*.py` scripts (`mise run bench-venv`).
   - Run `mise run develop` after Rust changes to rebuild `ultrafine_vec` into both. Never `pip install` into either venv: edit the matching `pyproject.toml` and run `mise run lock`.
 - **Caches:** Never commit `.fastembed_cache/`.
+- **Branches:** Work and commit on `main`. Do not create feature branches or push branches to `origin`; the only remote branches are `main` and `badges` (written by CI for the README coverage badges).
 
 ## 4. Guardrails
 
