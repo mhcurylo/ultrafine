@@ -42,3 +42,5 @@ terrarium/target/
 
 # Bench crates
 bench/rig-bench/target/
+
+.claude/worktrees
