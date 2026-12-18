@@ -165,8 +165,8 @@ class ListPage(TypedDict):
     next: ListCursor | None
     """Cursor for the next page; ``None`` once exhausted (a filtered last page can be empty)."""
 
-ScrubCursor = tuple[int, int, int]
-"""Opaque ``(gen_id, file, block)`` resume point returned by ``VerifiedStore.scrub``."""
+ScrubCursor = tuple[int, int, int, int]
+"""Opaque ``(gen_id, chunk, file, block)`` resume point returned by ``VerifiedStore.scrub``."""
 
 class ScrubIssue(TypedDict):
     file: str

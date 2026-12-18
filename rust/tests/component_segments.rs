@@ -108,3 +108,29 @@ fn segments_reject_bad_input() {
     assert!(search_segments_f32(&[&a], Some(&[&[9][..]]), &q, 1, None).is_err());
     assert!(search_segments_f32(&[&a], None, &q[..3], 1, None).is_err());
 }
+
+/// `k = 0`, and a filter that keeps no row, answer as one index does: no hits, and the
+/// certificate counts what was eligible.
+#[test]
+fn segments_empty_answers_match_one_index() {
+    let docs = rows(50, 16, 3);
+    let full = VerifiedIndex::from_f32_in_memory(16, &docs).unwrap();
+    let a = VerifiedIndex::from_f32_in_memory(16, &docs[..30 * 16]).unwrap();
+    let b = VerifiedIndex::from_f32_in_memory(16, &docs[30 * 16..]).unwrap();
+    let q = rows(2, 16, 4);
+    let none: [&[usize]; 2] = [&[], &[]];
+    for (allowed, k) in [(None, 0), (Some(&none[..]), 5), (Some(&none[..]), 0)] {
+        let got = search_segments_f32(&[&a, &b], allowed, &q, k, None).unwrap();
+        let want = match allowed {
+            Some(_) => full.search_batch_filtered_f32(&q, &[], k, None),
+            None => full.search_batch_f32(&q, k, None),
+        }
+        .unwrap();
+        for (g, w) in got.iter().zip(&want) {
+            assert!(g.indices.is_empty() && w.indices.is_empty());
+            assert_eq!(g.cert.total_docs, w.cert.total_docs, "k {k}");
+            assert_eq!(g.cert.pruned_count, w.cert.pruned_count, "k {k}");
+            assert_eq!(g.cert.k, w.cert.k);
+        }
+    }
+}

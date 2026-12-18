@@ -219,6 +219,7 @@ fn scrub_restarts_when_a_checkpoint_replaces_the_generation() {
     // A stale cursor from a different generation pointing past the end is harmless.
     let bogus = ScrubCursor {
         gen_id: 999,
+        chunk: 0,
         file: 99,
         block: 99,
     };
@@ -228,6 +229,7 @@ fn scrub_restarts_when_a_checkpoint_replaces_the_generation() {
     let gen_id = store.verify().unwrap().gen_id.unwrap();
     let past_end = ScrubCursor {
         gen_id,
+        chunk: 0,
         file: 0,
         block: 1_000_000,
     };

@@ -300,11 +300,6 @@ impl VerifiedIndex {
         reader.read_exact(&mut magic)?;
 
         if &magic == UFV3_MAGIC {
-            if ufv_len < UFV3_HEADER_LEN as u64 {
-                return Err(UltrafineError::CorruptIndex(
-                    "index.ufv truncated UFV3 header".to_string(),
-                ));
-            }
             let mut rest = [0u8; UFV3_HEADER_LEN - 8];
             reader.read_exact(&mut rest)?;
             let version = u32::from_le_bytes(rest[0..4].try_into().unwrap());

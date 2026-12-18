@@ -966,11 +966,12 @@ impl PyVerifiedStore {
     fn scrub(
         &self,
         py: Python<'_>,
-        cursor: Option<(u64, usize, usize)>,
+        cursor: Option<(u64, u64, usize, usize)>,
         max_bytes: u64,
     ) -> PyResult<Py<PyAny>> {
-        let cursor = cursor.map(|(gen_id, file, block)| ScrubCursor {
+        let cursor = cursor.map(|(gen_id, chunk, file, block)| ScrubCursor {
             gen_id,
+            chunk,
             file,
             block,
         });
@@ -992,7 +993,7 @@ impl PyVerifiedStore {
             issues.append(id)?;
         }
         d.set_item("issues", issues)?;
-        d.set_item("next", p.next.map(|c| (c.gen_id, c.file, c.block)))?;
+        d.set_item("next", p.next.map(|c| (c.gen_id, c.chunk, c.file, c.block)))?;
         Ok(d.into_any().unbind())
     }
 

@@ -1,0 +1,615 @@
+//! On-disk delta chunks: a healthy chunked store verifies and scrubs clean; every way of
+//! damaging a chunk or the manifest that names it is refused at open with `CorruptIndex` (and,
+//! where the file layer can see it, reported by `verify_dir`), never a panic or a wrong read.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use ultrafine_vec::checksum::{CHUNK_FILES, write_checksums, write_checksums_of};
+use ultrafine_vec::engine::VerifiedIndex;
+use ultrafine_vec::state_file::{self, DeltaState, read_delta, write_delta};
+use ultrafine_vec::wal::{Manifest, read_manifest, write_manifest_atomic};
+use ultrafine_vec::{
+    FieldIndexType, Metric, SparseVector, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
+};
+
+const DIM: usize = 8;
+const BASE: usize = 1500;
+
+fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
+    UpsertRecord {
+        id: Some(id.to_string()),
+        doc_id: Some(format!("d{}", seed % 5)),
+        vector: (0..DIM as u64)
+            .map(|d| (((seed * 131 + d * 17) % 41) as f32) - 20.0)
+            .collect(),
+        payload,
+        sparse: seed
+            .is_multiple_of(3)
+            .then(|| SparseVector::new(vec![seed as u32 % 50, 77], vec![2, 3]).unwrap()),
+    }
+}
+
+fn open(dir: &Path, mmap: bool) -> VerifiedStore {
+    VerifiedStore::open_or_create_with_config(
+        "f",
+        dir,
+        Some(DIM),
+        Metric::Cosine,
+        true,
+        mmap,
+        StoreConfig::default(),
+    )
+    .unwrap()
+}
+
+fn chunk_dirs(dir: &Path) -> Vec<PathBuf> {
+    let m = read_manifest(dir).unwrap();
+    m.chunks
+        .iter()
+        .map(|&id| dir.join(format!("delta_{id:06}")))
+        .collect()
+}
+
+/// Main of `BASE` slots with one slot deleted before it was written; then a chunk of rows,
+/// patches, deletions and TTLs; then a chunk of patches only. Returns the state hash.
+fn fixture(dir: &Path) -> [u8; 32] {
+    let s = open(dir, false);
+    for (field, kind) in [
+        ("tag", FieldIndexType::Keyword),
+        ("i", FieldIndexType::Integer),
+        ("x", FieldIndexType::Float),
+        ("on", FieldIndexType::Bool),
+        ("at", FieldIndexType::Datetime),
+    ] {
+        s.create_payload_index(field, kind).unwrap();
+    }
+    s.upsert(
+        (0..BASE)
+            .map(|i| {
+                let p = json!({ "tag": "a", "i": i, "x": i as f64 / 2.0, "on": i % 2 == 0,
+                    "at": "2026-12-18T00:00:00Z" });
+                rec(&format!("k{i}"), i as u64, p)
+            })
+            .collect(),
+    )
+    .unwrap();
+    s.delete(&["k0".to_string()]).unwrap();
+    s.checkpoint().unwrap();
+    s.upsert(
+        (0..30)
+            .map(|i| {
+                rec(
+                    &format!("n{i}"),
+                    i,
+                    json!({ "tag": "b", "expires_at_ms": 1u64 << 50 }),
+                )
+            })
+            .collect(),
+    )
+    .unwrap();
+    for i in 1..6 {
+        s.update(&format!("k{i}"), None, Some(json!({ "tag": "c" })))
+            .unwrap();
+    }
+    s.delete(&["k10".to_string(), "k11".to_string()]).unwrap();
+    s.checkpoint().unwrap();
+    for i in [20, 40, 60] {
+        s.update(&format!("k{i}"), None, Some(json!({ "tag": "d" })))
+            .unwrap();
+    }
+    s.checkpoint().unwrap();
+    assert_eq!(
+        chunk_dirs(dir).len(),
+        2,
+        "{:?}",
+        read_manifest(dir).unwrap()
+    );
+    let hash = s.state_hash(Some(0)).unwrap();
+    s.close().unwrap();
+    hash
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let out = dst.join(e.file_name());
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &out);
+        } else if e.file_name() != ".lock" {
+            fs::copy(e.path(), &out).unwrap();
+        }
+    }
+}
+
+fn assert_refused(dir: &Path, what: &str) {
+    for mmap in [false, true] {
+        let res = VerifiedStore::load(dir, mmap, true);
+        assert!(
+            matches!(res, Err(UltrafineError::CorruptIndex(_))),
+            "{what} mmap {mmap}: {:?}",
+            res.map(|_| ())
+        );
+    }
+}
+
+fn assert_reported(dir: &Path, what: &str) {
+    let rep = VerifiedStore::verify_dir(dir).unwrap();
+    assert!(!rep.is_ok(), "{what}: {rep:#?}");
+}
+
+/// Rewrite chunk `i`'s `delta.bin` from an edited decode, with fresh block checksums.
+fn edit_delta(dir: &Path, i: usize, f: impl FnOnce(&mut DeltaState)) {
+    let c = &chunk_dirs(dir)[i];
+    let mut d = read_delta(c).unwrap();
+    f(&mut d);
+    fs::remove_file(c.join("delta.bin")).unwrap();
+    write_delta(c, &d).unwrap();
+    write_checksums_of(c, &CHUNK_FILES).unwrap();
+}
+
+/// Edit chunk `i`'s `delta.bin` body bytes and restore its CRC, with fresh block checksums.
+fn edit_bytes(dir: &Path, i: usize, f: impl FnOnce(&mut Vec<u8>)) {
+    let c = &chunk_dirs(dir)[i];
+    let path = c.join("delta.bin");
+    let bytes = fs::read(&path).unwrap();
+    let mut body = bytes[..bytes.len() - 4].to_vec();
+    f(&mut body);
+    let crc = crc32fast::hash(&body);
+    body.extend_from_slice(&crc.to_le_bytes());
+    fs::write(&path, &body).unwrap();
+    write_checksums_of(c, &CHUNK_FILES).unwrap();
+}
+
+#[test]
+fn chunked_store_verifies_and_scrubs_clean() {
+    let tmp = TempDir::new().unwrap();
+    let hash = fixture(tmp.path());
+    let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
+    assert!(rep.is_ok(), "{rep:#?}");
+    assert!(
+        rep.checks
+            .iter()
+            .any(|c| c.file.ends_with("index.ufv") && c.file.starts_with("delta_")),
+        "{rep:#?}"
+    );
+    for mmap in [false, true] {
+        let s = open(tmp.path(), mmap);
+        assert_eq!(s.state_hash(Some(0)).unwrap(), hash);
+        assert!(s.verify().unwrap().is_ok());
+        let mut cursor = None;
+        loop {
+            let p = s.scrub(cursor, 4096).unwrap();
+            assert!(p.issues.is_empty(), "{:?}", p.issues);
+            assert!(!p.restarted);
+            let Some(next) = p.next else { break };
+            cursor = Some(next);
+        }
+        s.close().unwrap();
+    }
+}
+
+#[test]
+fn damaged_delta_files_are_refused() {
+    let tmp = TempDir::new().unwrap();
+    fixture(tmp.path());
+    type Case = (&'static str, bool, Box<dyn Fn(&Path)>);
+    let cases: Vec<Case> = vec![
+        (
+            "truncated",
+            true,
+            Box::new(|d| fs::write(chunk_dirs(d)[0].join("delta.bin"), [1u8, 2]).unwrap()),
+        ),
+        (
+            "bad magic",
+            true,
+            Box::new(|d| edit_bytes(d, 0, |b| b[0] ^= 1)),
+        ),
+        (
+            "bad version",
+            true,
+            Box::new(|d| edit_bytes(d, 0, |b| b[4] ^= 1)),
+        ),
+        (
+            // magic, version, from, rows, dim, sparse nnz, field count, then "tag" (u32 len).
+            "unknown field index type",
+            true,
+            Box::new(|d| edit_bytes(d, 0, |b| b[4 + 4 + 8 * 4 + 4 + 4 + 3] = 99)),
+        ),
+        (
+            "trailing bytes",
+            true,
+            Box::new(|d| edit_bytes(d, 0, |b| b.push(0))),
+        ),
+        (
+            "bitmap length",
+            true,
+            Box::new(|d| {
+                let words = read_delta(&chunk_dirs(d)[1]).unwrap().tombstone_words.len();
+                edit_bytes(d, 1, |b| {
+                    let at = b.len() - 8 * words - 8;
+                    b[at] ^= 1;
+                });
+            }),
+        ),
+        (
+            "bits past the last slot",
+            true,
+            Box::new(|d| {
+                edit_delta(d, 1, |s| {
+                    assert_ne!(s.n_total % 64, 0);
+                    *s.tombstone_words.last_mut().unwrap() |= 1 << 63;
+                })
+            }),
+        ),
+        (
+            "patches not ascending",
+            true,
+            Box::new(|d| {
+                edit_delta(d, 1, |s| {
+                    assert!(s.patches.len() > 1);
+                    s.patches.reverse();
+                })
+            }),
+        ),
+        (
+            "gap between chunks",
+            true,
+            Box::new(|d| {
+                edit_delta(d, 0, |s| {
+                    s.from += 1;
+                    s.n_total += 1;
+                    if s.tombstone_words.len() as u64 != s.n_total.div_ceil(64) {
+                        s.tombstone_words.push(0);
+                    }
+                })
+            }),
+        ),
+        (
+            "index rows",
+            true,
+            Box::new(|d| {
+                edit_delta(d, 0, |s| {
+                    s.slot_to_id.push(Some("ghost".into()));
+                    s.slot_to_doc_id.push(None);
+                    s.payload_spans.push(None);
+                    s.doc_norms_q20.push(0);
+                    s.n_total += 1;
+                    if s.tombstone_words.len() as u64 != s.n_total.div_ceil(64) {
+                        s.tombstone_words.push(0);
+                    }
+                })
+            }),
+        ),
+        (
+            "dim",
+            false,
+            Box::new(|d| edit_delta(d, 0, |s| s.dim = Some(DIM + 1))),
+        ),
+        (
+            "norm out of range",
+            false,
+            Box::new(|d| edit_delta(d, 0, |s| s.doc_norms_q20[0] = 1 << 40)),
+        ),
+        (
+            "sparse nnz",
+            false,
+            Box::new(|d| edit_delta(d, 0, |s| s.sparse_nnz += 1)),
+        ),
+        (
+            "Main deletion revived",
+            false,
+            Box::new(|d| edit_delta(d, 1, |s| s.tombstone_words[0] &= !1)),
+        ),
+        (
+            "live slot without id",
+            false,
+            Box::new(|d| edit_delta(d, 0, |s| s.slot_to_id[0] = None)),
+        ),
+    ];
+    for (what, file_level, damage) in cases {
+        let case = TempDir::new().unwrap();
+        copy_dir(tmp.path(), case.path());
+        damage(case.path());
+        assert_refused(case.path(), what);
+        if file_level {
+            assert_reported(case.path(), what);
+        }
+    }
+}
+
+#[test]
+fn inconsistent_manifests_are_refused() {
+    let tmp = TempDir::new().unwrap();
+    fixture(tmp.path());
+    let m0 = read_manifest(tmp.path()).unwrap();
+    let main = m0.main_gen.unwrap();
+    type Edit = Box<dyn Fn(&mut Manifest)>;
+    let cases: Vec<(&str, Edit)> = vec![
+        ("chunks end before gen_id", Box::new(|m| m.gen_id += 1)),
+        (
+            "chunk not after Main",
+            Box::new(move |m| m.chunks[0] = main),
+        ),
+        ("chunks not increasing", Box::new(|m| m.chunks.swap(0, 1))),
+        ("Main without chunks", Box::new(|m| m.chunks.clear())),
+        ("Main generation zero", Box::new(|m| m.main_gen = Some(0))),
+    ];
+    for (what, edit) in cases {
+        let case = TempDir::new().unwrap();
+        copy_dir(tmp.path(), case.path());
+        let mut m = m0.clone();
+        edit(&mut m);
+        write_manifest_atomic(case.path(), &m).unwrap();
+        let res = VerifiedStore::load(case.path(), false, true);
+        assert!(res.is_err(), "{what}");
+    }
+}
+
+/// A chunk of more rows than one copy batch (4096), and a chunk of patches only, reopen to
+/// the same state in both modes.
+#[test]
+fn large_and_patch_only_chunks_reopen() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(tmp.path(), true);
+    s.upsert(
+        (0..6000)
+            .map(|i| rec(&format!("k{i}"), i, json!({ "i": i })))
+            .collect(),
+    )
+    .unwrap();
+    s.checkpoint().unwrap();
+    s.upsert(
+        (0..4500)
+            .map(|i| rec(&format!("n{i}"), i + 7, json!({ "n": i })))
+            .collect(),
+    )
+    .unwrap();
+    s.checkpoint().unwrap();
+    s.update("k5", None, Some(json!({ "p": 1 }))).unwrap();
+    s.checkpoint().unwrap();
+    let m = read_manifest(tmp.path()).unwrap();
+    assert_eq!(m.chunks.len(), 2, "{m:?}");
+    let hash = s.state_hash(Some(0)).unwrap();
+    s.close().unwrap();
+    drop(s);
+    for mmap in [false, true] {
+        let re = open(tmp.path(), mmap);
+        assert_eq!(re.state_hash(Some(0)).unwrap(), hash);
+        assert_eq!(re.get("k5").unwrap().payload, json!({ "p": 1 }));
+        re.close().unwrap();
+    }
+    assert!(VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());
+}
+
+/// A cursor inside a chunk that a merge removes resumes at the start of the merged chunk, and
+/// the pass ends.
+#[test]
+fn scrub_cursor_survives_a_chunk_merge() {
+    let tmp = TempDir::new().unwrap();
+    fixture(tmp.path());
+    let s = open(tmp.path(), false);
+    let mut cursor = None;
+    let inside = loop {
+        let p = s.scrub(cursor, 4096).unwrap();
+        let next = p.next.expect("the chunks are not reached in one block");
+        if next.chunk != 0 {
+            break next;
+        }
+        cursor = Some(next);
+    };
+    s.upsert(
+        (0..200)
+            .map(|i| rec(&format!("m{i}"), i, json!({ "tag": "m" })))
+            .collect(),
+    )
+    .unwrap();
+    s.checkpoint().unwrap();
+    let ids = read_manifest(tmp.path()).unwrap().chunks;
+    assert!(!ids.contains(&inside.chunk), "merged away: {ids:?}");
+    let mut cursor = Some(inside);
+    let mut steps = 0;
+    while let Some(c) = cursor {
+        let p = s.scrub(Some(c), 4096).unwrap();
+        assert!(!p.restarted && p.issues.is_empty(), "{p:?}");
+        cursor = p.next;
+        steps += 1;
+        assert!(steps < 1000);
+    }
+    s.close().unwrap();
+}
+
+/// A store of several vector parts with every row deleted answers searches with no hits.
+#[test]
+fn all_deleted_parts_search_empty() {
+    let tmp = TempDir::new().unwrap();
+    fixture(tmp.path());
+    let s = open(tmp.path(), true);
+    let ids: Vec<String> = s.list(None, None).into_iter().map(|r| r.id).collect();
+    s.delete(&ids).unwrap();
+    let opts = ultrafine_vec::SearchOptions::default();
+    let res = s.search(&[1.0; DIM], &opts).unwrap();
+    assert!(res.hits.is_empty());
+    s.close().unwrap();
+}
+
+/// An index row beyond the unit-vector bound (a vector no ingest path writes), in Main or in a
+/// chunk, is refused at open: the integer map sizes its shift from that bound.
+#[test]
+fn rows_past_the_unit_bound_are_refused() {
+    let tmp = TempDir::new().unwrap();
+    fixture(tmp.path());
+    let huge = |n: usize| {
+        let mut codes = vec![0i16; n * DIM];
+        codes[..DIM].fill(i16::MAX);
+        VerifiedIndex::from_i16_in_memory(DIM, codes).unwrap()
+    };
+    let m = read_manifest(tmp.path()).unwrap();
+    let main = tmp.path().join(format!("gen_{:06}", m.main_gen.unwrap()));
+    let chunk = chunk_dirs(tmp.path())[0].clone();
+    let rows = read_delta(&chunk).unwrap().slot_to_id.len();
+    for (dir, n, chunk_files) in [(main, BASE, false), (chunk, rows, true)] {
+        let case = TempDir::new().unwrap();
+        copy_dir(tmp.path(), case.path());
+        let at = case.path().join(dir.file_name().unwrap());
+        for f in ["index.ufv", "exact_i16.bin"] {
+            fs::remove_file(at.join(f)).unwrap();
+        }
+        huge(n).save(&at).unwrap();
+        if chunk_files {
+            write_checksums_of(&at, &CHUNK_FILES).unwrap();
+        } else {
+            write_checksums(&at).unwrap();
+        }
+        assert_refused(case.path(), &format!("{at:?}"));
+    }
+}
+
+/// Directories left at the next chunk or fold name (a crash between creating and naming them)
+/// are replaced, not trusted.
+#[test]
+fn leftover_work_directories_are_replaced() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(tmp.path(), false);
+    s.upsert(
+        (0..1100)
+            .map(|i| rec(&format!("k{i}"), i, json!({ "i": i })))
+            .collect(),
+    )
+    .unwrap();
+    s.checkpoint().unwrap();
+    let mut model = 1100;
+    for round in 0..3u64 {
+        let next = read_manifest(tmp.path()).unwrap().gen_id + 1;
+        for name in [format!("delta_{next:06}"), format!(".fold_gen_{next:06}")] {
+            let junk = tmp.path().join(name);
+            fs::create_dir_all(&junk).unwrap();
+            fs::write(junk.join("delta.bin"), b"junk").unwrap();
+        }
+        s.upsert(
+            (0..500)
+                .map(|i| rec(&format!("r{round}x{i}"), i, json!({ "r": round })))
+                .collect(),
+        )
+        .unwrap();
+        model += 500;
+        s.checkpoint().unwrap();
+        assert_eq!(s.info().count, model);
+    }
+    let hash = s.state_hash(Some(0)).unwrap();
+    s.close().unwrap();
+    drop(s);
+    let re = open(tmp.path(), true);
+    assert_eq!(re.state_hash(Some(0)).unwrap(), hash);
+    re.close().unwrap();
+    assert!(VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());
+}
+
+/// Without a WAL (`auto_persist = false`) there is no disk fold: once chunks pass the cap the
+/// checkpoint itself writes a full generation.
+#[test]
+fn manual_persist_rewrites_main_past_the_cap() {
+    let tmp = TempDir::new().unwrap();
+    let s = VerifiedStore::open_or_create_with_config(
+        "m",
+        tmp.path(),
+        Some(DIM),
+        Metric::Cosine,
+        false,
+        false,
+        StoreConfig::default(),
+    )
+    .unwrap();
+    s.upsert(
+        (0..1100)
+            .map(|i| rec(&format!("k{i}"), i, json!({ "i": i })))
+            .collect(),
+    )
+    .unwrap();
+    s.checkpoint().unwrap();
+    let first = read_manifest(tmp.path()).unwrap().gen_id;
+    let mut saw_chunk = false;
+    for round in 0..4u64 {
+        s.upsert(
+            (0..400)
+                .map(|i| rec(&format!("r{round}x{i}"), i, json!({ "r": round })))
+                .collect(),
+        )
+        .unwrap();
+        s.checkpoint().unwrap();
+        saw_chunk |= !read_manifest(tmp.path()).unwrap().chunks.is_empty();
+    }
+    let m = read_manifest(tmp.path()).unwrap();
+    assert!(
+        saw_chunk && m.main_gen.unwrap_or(m.gen_id) > first,
+        "Main rewritten: {m:?}"
+    );
+    let hash = s.state_hash(Some(0)).unwrap();
+    drop(s);
+    let re = open(tmp.path(), false);
+    assert_eq!(re.state_hash(Some(0)).unwrap(), hash);
+}
+
+/// The encoder refuses a chunk whose columns disagree in length.
+#[test]
+fn encoder_refuses_ragged_columns() {
+    let tmp = TempDir::new().unwrap();
+    fixture(tmp.path());
+    let mut d = read_delta(&chunk_dirs(tmp.path())[0]).unwrap();
+    d.doc_norms_q20.pop();
+    assert!(ultrafine_vec::state_file::encode_delta(&d, Vec::new()).is_err());
+}
+
+/// Main files that disagree with each other or with `checksums.bin` are refused at open.
+#[test]
+fn inconsistent_main_files_are_refused() {
+    let tmp = TempDir::new().unwrap();
+    fixture(tmp.path());
+    let m = read_manifest(tmp.path()).unwrap();
+    let main_name = format!("gen_{:06}", m.main_gen.unwrap());
+    type Damage = Box<dyn Fn(&Path)>;
+    let cases: Vec<(&str, Damage)> = vec![
+        (
+            "index.ufv longer than its checksum entry",
+            Box::new(|g| {
+                let mut b = fs::read(g.join("index.ufv")).unwrap();
+                b.push(0);
+                fs::write(g.join("index.ufv"), b).unwrap();
+            }),
+        ),
+        (
+            "index of another dimension",
+            Box::new(|g| {
+                for f in ["index.ufv", "exact_i16.bin"] {
+                    fs::remove_file(g.join(f)).unwrap();
+                }
+                let codes = vec![1i16; BASE * 2 * DIM];
+                VerifiedIndex::from_i16_in_memory(2 * DIM, codes)
+                    .unwrap()
+                    .save(g)
+                    .unwrap();
+                write_checksums(g).unwrap();
+            }),
+        ),
+        (
+            "live slot marked deleted",
+            Box::new(|g| {
+                let mut st =
+                    state_file::decode(&fs::read(g.join("store_state.bin")).unwrap()).unwrap();
+                let s = st.tombstones.iter().position(|&t| !t).unwrap();
+                st.tombstones[s] = true;
+                state_file::write(g, &st.as_ref()).unwrap();
+                write_checksums(g).unwrap();
+            }),
+        ),
+    ];
+    for (what, damage) in cases {
+        let case = TempDir::new().unwrap();
+        copy_dir(tmp.path(), case.path());
+        damage(&case.path().join(&main_name));
+        assert_refused(case.path(), what);
+    }
+}

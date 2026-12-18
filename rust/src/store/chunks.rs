@@ -341,8 +341,11 @@ impl StoreInner {
     pub(super) fn fold_install(&mut self, dir: &Path, f: FoldedMain) -> Result<bool> {
         let d = &self.disk;
         let k = f.from_chunks.len();
+        // The rows are renumbered (clear, compaction) once `layout_epoch` moves, even before
+        // a checkpoint writes the new layout.
         if d.main_gen != f.from_main
             || d.epoch != f.epoch
+            || self.layout_epoch != f.epoch
             || d.folding != k
             || d.chunks.len() < k
             || d.chunks[..k]

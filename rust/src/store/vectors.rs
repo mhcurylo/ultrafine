@@ -90,7 +90,8 @@ impl Vectors {
         })
     }
 
-    /// `main` followed by `parts` (each with the norms of its rows), all of one dimension.
+    /// `main` followed by `parts` (each with the norms of its rows). Pre: every part is
+    /// non-empty and of `main`'s dimension (the loader checks both).
     pub(super) fn from_parts(
         main: VerifiedIndex,
         main_norms: &[u64],
@@ -98,17 +99,8 @@ impl Vectors {
     ) -> Result<Self> {
         let mut v = Self::new(main, main_norms)?;
         for (index, norms) in parts {
-            if index.padded_dim() != v.padded_dim() || index.dim() != v.dim() {
-                return Err(crate::error::UltrafineError::CorruptIndex(format!(
-                    "delta chunk dim {} != main dim {}",
-                    index.dim(),
-                    v.dim()
-                )));
-            }
+            debug_assert!(index.dim() == v.dim() && !index.is_empty());
             let n = index.len();
-            if n == 0 {
-                continue;
-            }
             v.bases.push(v.len);
             v.parts.push(Arc::new(VectorPart::new(index, norms)?));
             v.len += n;

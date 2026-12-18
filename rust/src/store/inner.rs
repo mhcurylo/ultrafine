@@ -547,20 +547,16 @@ impl StoreInner {
         }
     }
 
-    pub(super) fn checkpoint_to_dir(&mut self, dir: &Path, is_primary_dir: bool) -> Result<()> {
-        match self.checkpoint_write(dir, is_primary_dir)? {
-            Some(c) => self.checkpoint_install(c),
-            None => Ok(()),
-        }
-    }
-
     pub(super) fn checkpoint_inner(&mut self) -> Result<()> {
         self.ensure_writable()?;
         let Some(dir) = self.persist_dir.clone() else {
             return Ok(());
         };
         // A failed checkpoint may have switched the manifest but not the writer: poison.
-        self.checkpoint_to_dir(&dir, true)
+        self.checkpoint_write(&dir, true)
+            .and_then(|c| {
+                self.checkpoint_install(c.expect("the primary directory returns a generation"))
+            })
             .map_err(|e| self.wal_sync.poison(e))
     }
 

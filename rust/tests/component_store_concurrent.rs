@@ -291,3 +291,56 @@ fn id_lookups_stay_exact_across_folds() {
     assert!(store.get("k7").is_none());
     assert_eq!(store.info().count, model.len() - doc7);
 }
+
+/// Writes while a version is pinned (as by a long search) go to the id Delta; once it reaches
+/// the fold size the id fold runs, with the pinned version still answering from its Main.
+/// Every id, doc id and deletion then answers as a sequential model says, pinned or not.
+#[test]
+fn id_fold_with_a_pinned_version() {
+    for persisted in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let store = if persisted {
+            VerifiedStore::open_or_create("p", tmp.path(), Some(DIM), Metric::Cosine, true, false)
+                .unwrap()
+        } else {
+            VerifiedStore::new("p", Some(DIM), Metric::Cosine, None, false, false).unwrap()
+        };
+        let rec_of = |i: usize, v: usize| UpsertRecord {
+            id: Some(format!("k{i}")),
+            doc_id: Some(format!("d{}", i % 50)),
+            vector: vector(i),
+            payload: json!({ "v": v }),
+            sparse: None,
+        };
+        store
+            .upsert((0..100).map(|i| rec_of(i, 0)).collect())
+            .unwrap();
+        let mut model: BTreeMap<usize, usize> = (0..100).map(|i| (i, 0)).collect();
+        let mut pin = Some(store.pin_version());
+        for i in 100..3000 {
+            if i == 2000 {
+                pin = None;
+            }
+            if i % 500 == 0 {
+                pin = pin.or_else(|| Some(store.pin_version()));
+            }
+            store.upsert(vec![rec_of(i, 0)]).unwrap();
+            model.insert(i, 0);
+            if i % 7 == 0 {
+                store.upsert(vec![rec_of(i / 2, 1)]).unwrap();
+                model.insert(i / 2, 1);
+                store.delete(&[format!("k{}", i / 3)]).unwrap();
+                model.remove(&(i / 3));
+            }
+            assert!(store.get(&format!("k{i}")).is_some());
+        }
+        drop(pin);
+        for j in 0..3000 {
+            let got = store.get(&format!("k{j}")).map(|h| h.payload["v"].clone());
+            assert_eq!(got, model.get(&j).map(|&v| json!(v)), "k{j}");
+        }
+        let doc7 = model.keys().filter(|&&j| j % 50 == 7).count();
+        assert_eq!(store.delete_by_doc_id("d7").unwrap(), doc7);
+        assert_eq!(store.info().count, model.len() - doc7);
+    }
+}

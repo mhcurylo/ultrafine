@@ -339,7 +339,10 @@ impl VerifyReport {
 pub struct ScrubCursor {
     /// Main generation the cursor belongs to; a different Main restarts the scrub.
     pub gen_id: u64,
-    /// Index into the checksummed files of Main, then of each delta chunk.
+    /// Delta chunk id the cursor is in, `0` for Main. A chunk merged away between steps
+    /// resumes at the start of the first chunk with a larger id (the one it was merged into).
+    pub chunk: u64,
+    /// Index into the checksummed files of that directory.
     pub file: usize,
     /// Next block of that file.
     pub block: usize,

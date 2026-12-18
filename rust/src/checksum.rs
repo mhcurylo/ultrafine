@@ -276,10 +276,11 @@ impl<'a, R: Read> VerifyingReader<'a, R> {
         }
     }
 
-    /// Check the final partial block and that every recorded block was read.
+    /// Check the final partial block. Pre: the caller read exactly `expected.file_len` bytes
+    /// (it checks the file length against the table first), so every recorded block was read.
     ///
     /// # Errors
-    /// `CorruptIndex` naming the first block whose CRC32 differs, or a block count mismatch.
+    /// `CorruptIndex` naming the first block whose CRC32 differs.
     pub(crate) fn finish(mut self) -> Result<()> {
         let Some(expected) = self.expected else {
             return Ok(());
@@ -293,14 +294,7 @@ impl<'a, R: Read> VerifyingReader<'a, R> {
                 expected.name
             )));
         }
-        if self.block != expected.block_crcs.len() {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "{} read {} blocks, {CHECKSUMS_FILE} records {}",
-                expected.name,
-                self.block,
-                expected.block_crcs.len()
-            )));
-        }
+        debug_assert_eq!(self.block, expected.block_crcs.len(), "{}", expected.name);
         Ok(())
     }
 }

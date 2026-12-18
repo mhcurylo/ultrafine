@@ -628,7 +628,7 @@ def test_store_scrub_resumes_and_locates_bit_rot(tmp_path: Path) -> None:
                 break
         assert steps > 3
         assert [(i["file"].split("/")[-1], i["block"]) for i in issues] == [("exact_i16.bin", 2)]
-        stale = reader.scrub((gen_id + 7, 0, 0))
+        stale = reader.scrub((gen_id + 7, 0, 0, 0))
         assert stale["restarted"] and stale["next"] is None
 
 

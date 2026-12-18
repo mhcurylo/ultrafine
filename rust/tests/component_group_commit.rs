@@ -612,3 +612,278 @@ fn at_seq_respects_call_boundaries() {
         .unwrap();
     assert!(err.to_string().contains("multi-record call"), "{err}");
 }
+
+fn open_mmap(dir: &Path, mmap: bool) -> VerifiedStore {
+    VerifiedStore::open_or_create_with_config(
+        "g",
+        dir,
+        Some(DIM),
+        Metric::Cosine,
+        true,
+        mmap,
+        StoreConfig::default(),
+    )
+    .unwrap()
+}
+
+/// A Main of 1100 slots (above the delta-chunk minimum), checkpointed.
+fn chunked_store(dir: &Path, mmap: bool) -> VerifiedStore {
+    let s = open_mmap(dir, mmap);
+    s.upsert((0..1100).map(|i| rec(&format!("b{i}"), i)).collect())
+        .unwrap();
+    s.checkpoint().unwrap();
+    s
+}
+
+/// Upserts `n` new ids, patches and deletes some Main rows: rows and patches for a chunk.
+fn change(s: &VerifiedStore, tag: &str, n: usize) {
+    s.upsert((0..n).map(|i| rec(&format!("{tag}{i}"), i)).collect())
+        .unwrap();
+    for i in (0..n).step_by(9) {
+        // `false` for ids an earlier call deleted.
+        s.update(&format!("b{i}"), None, Some(json!({ "p": tag })))
+            .unwrap();
+    }
+    s.delete(
+        &(0..n)
+            .step_by(13)
+            .map(|i| format!("b{}", i + 1))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+}
+
+/// Reopen in both modes: the same state as before the failed call, and a clean verify.
+fn assert_reopens_to(dir: &Path, hash: [u8; 32], what: &str) {
+    for mmap in [false, true] {
+        let re = open_mmap(dir, mmap);
+        assert_eq!(re.state_hash(Some(0)).unwrap(), hash, "{what} mmap {mmap}");
+        re.close().unwrap();
+    }
+    let rep = VerifiedStore::verify_dir(dir).unwrap();
+    assert!(rep.is_ok(), "{what}: {rep:#?}");
+}
+
+/// A delta-chunk checkpoint that fails at any sync (chunk files, directory, manifest, WAL)
+/// poisons the store; a reopen serves the state the WAL holds, from whichever layout the
+/// manifest names.
+#[test]
+fn failed_delta_checkpoint_poisons() {
+    let _serial = serial();
+    for mmap in [false, true] {
+        for ok_before in 0.. {
+            let tmp = TempDir::new().unwrap();
+            let s = chunked_store(tmp.path(), mmap);
+            change(&s, "c", 200);
+            s.checkpoint().unwrap();
+            change(&s, "d", 40);
+            let hash = s.state_hash(Some(0)).unwrap();
+            inject_sync_failure(Some(ok_before));
+            let res = s.checkpoint();
+            if inject_sync_failure(None).is_some() {
+                res.unwrap();
+                assert!(ok_before > 2, "a chunk checkpoint syncs more than twice");
+                break;
+            }
+            assert!(
+                matches!(res, Err(UltrafineError::Io(_))),
+                "{ok_before}: {res:?}"
+            );
+            assert_fully_poisoned(&s, &tmp.path().join("dest"));
+            s.close().unwrap();
+            drop(s);
+            assert_reopens_to(tmp.path(), hash, &format!("chunk ok_before {ok_before}"));
+        }
+    }
+}
+
+/// A disk fold that fails at any sync (its checkpoint, the new Main, the manifest swap)
+/// poisons the store; a reopen serves the same state, and the fold's work directory is gone.
+#[test]
+fn failed_disk_fold_poisons() {
+    let _serial = serial();
+    for mmap in [false, true] {
+        for ok_before in 0.. {
+            let tmp = TempDir::new().unwrap();
+            let s = chunked_store(tmp.path(), mmap);
+            change(&s, "c", 600);
+            s.checkpoint().unwrap();
+            assert!(read_manifest(tmp.path()).unwrap().chunks.len() == 1);
+            change(&s, "d", 600);
+            let hash = s.state_hash(Some(0)).unwrap();
+            inject_sync_failure(Some(ok_before));
+            let res = s.checkpoint();
+            if inject_sync_failure(None).is_some() {
+                res.unwrap();
+                let m = read_manifest(tmp.path()).unwrap();
+                assert!(m.chunks.is_empty() && m.main_gen.is_none(), "{m:?}");
+                assert_eq!(s.state_hash(Some(0)).unwrap(), hash);
+                s.close().unwrap();
+                drop(s);
+                assert_reopens_to(tmp.path(), hash, "fold");
+                break;
+            }
+            assert!(
+                matches!(res, Err(UltrafineError::Io(_))),
+                "{ok_before}: {res:?}"
+            );
+            assert_fully_poisoned(&s, &tmp.path().join("dest"));
+            s.close().unwrap();
+            drop(s);
+            assert_reopens_to(tmp.path(), hash, &format!("fold ok_before {ok_before}"));
+            let work = fs::read_dir(tmp.path())
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".fold_")
+                })
+                .count();
+            assert_eq!(work, 0, "open removes fold work directories");
+        }
+    }
+}
+
+/// A compaction that runs while a disk fold writes its Main (every sync slowed so the two
+/// overlap): whichever lands, the store and a reopen hold the same records, and the
+/// abandoned or installed fold leaves no work directory behind.
+#[test]
+fn compaction_during_disk_fold() {
+    let _serial = serial();
+    for mmap in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let s = chunked_store(tmp.path(), mmap);
+        change(&s, "c", 600);
+        s.checkpoint().unwrap();
+        change(&s, "d", 600);
+        let hash = s.state_hash(Some(0)).unwrap();
+        inject_sync_delay_ms(15);
+        std::thread::scope(|sc| {
+            let folder = sc.spawn(|| s.checkpoint());
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            s.compact().unwrap();
+            folder.join().unwrap().unwrap();
+        });
+        inject_sync_delay_ms(0);
+        assert_eq!(s.state_hash(Some(0)).unwrap(), hash);
+        s.close().unwrap();
+        drop(s);
+        assert_reopens_to(tmp.path(), hash, "compaction during fold");
+        let left: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".fold_") || n.starts_with("delta_"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+}
+
+/// A batch written while a disk fold runs merges into the last folded chunk's in-memory part;
+/// the install cuts that part at the fold boundary and copies the rows past it into a part of
+/// their own. Searches and the reopened store agree with the store before the fold.
+#[test]
+fn fold_cut_inside_a_vector_part() {
+    let _serial = serial();
+    for mmap in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let s = chunked_store(tmp.path(), mmap);
+        s.upsert((0..1200).map(|i| rec(&format!("c{i}"), i)).collect())
+            .unwrap();
+        inject_sync_delay_ms(15);
+        std::thread::scope(|sc| {
+            let folder = sc.spawn(|| s.checkpoint());
+            let t0 = std::time::Instant::now();
+            while !fs::read_dir(tmp.path()).unwrap().any(|e| {
+                e.unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".fold_")
+            }) {
+                assert!(t0.elapsed().as_secs() < 10, "no fold started");
+                std::thread::yield_now();
+            }
+            s.upsert((0..6000).map(|i| rec(&format!("m{i}"), i)).collect())
+                .unwrap();
+            folder.join().unwrap().unwrap();
+        });
+        inject_sync_delay_ms(0);
+        let m = read_manifest(tmp.path()).unwrap();
+        assert!(m.main_gen.is_some_and(|g| g > 1), "fold installed: {m:?}");
+        assert_eq!(s.info().count, 1100 + 1200 + 6000);
+        let opts = SearchOptions {
+            k: 50,
+            ..SearchOptions::default()
+        };
+        let q: Vec<f32> = (0..DIM).map(|d| d as f32 + 0.5).collect();
+        let hits = |s: &VerifiedStore| {
+            let r = s.search(&q, &opts).unwrap();
+            r.hits.iter().map(|h| h.id.clone()).collect::<Vec<_>>()
+        };
+        let before = hits(&s);
+        let hash = s.state_hash(Some(0)).unwrap();
+        s.close().unwrap();
+        drop(s);
+        let re = open_mmap(tmp.path(), mmap);
+        assert_eq!(hits(&re), before);
+        re.close().unwrap();
+        drop(re);
+        assert_reopens_to(tmp.path(), hash, "fold cut inside a part");
+    }
+}
+
+/// A failed checkpoint behind `create_payload_index` poisons the handle; the reopened store
+/// holds every acknowledged write.
+#[test]
+fn failed_index_checkpoint_poisons() {
+    let _serial = serial();
+    let tmp = TempDir::new().unwrap();
+    let s = open(tmp.path(), StoreConfig::default());
+    s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
+    inject_sync_failure(Some(0));
+    let err = s
+        .create_payload_index("i", ultrafine_vec::FieldIndexType::Integer)
+        .unwrap_err();
+    assert!(matches!(err, UltrafineError::Io(_)), "{err}");
+    assert_fully_poisoned(&s, &tmp.path().join("dest"));
+    inject_sync_failure(None);
+    s.close().unwrap();
+    drop(s);
+    let re = open(tmp.path(), StoreConfig::default());
+    assert_eq!(ids(&re), ["x", "y"].iter().map(|s| s.to_string()).collect());
+}
+
+/// A `clear` while a disk fold builds its Main replaces the layout; the fold is dropped and
+/// its directory removed at the next open.
+#[test]
+fn clear_during_disk_fold() {
+    let _serial = serial();
+    let tmp = TempDir::new().unwrap();
+    let s = chunked_store(tmp.path(), false);
+    s.upsert((0..1200).map(|i| rec(&format!("c{i}"), i)).collect())
+        .unwrap();
+    inject_sync_delay_ms(15);
+    std::thread::scope(|sc| {
+        let folder = sc.spawn(|| s.checkpoint());
+        let t0 = std::time::Instant::now();
+        while !fs::read_dir(tmp.path()).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".fold_")
+        }) {
+            assert!(t0.elapsed().as_secs() < 10, "no fold started");
+            std::thread::yield_now();
+        }
+        s.clear().unwrap();
+        s.upsert(vec![rec("after", 3)]).unwrap();
+        folder.join().unwrap().unwrap();
+    });
+    inject_sync_delay_ms(0);
+    assert_eq!(ids(&s), ["after".to_string()].into_iter().collect());
+    let hash = s.state_hash(Some(0)).unwrap();
+    s.close().unwrap();
+    drop(s);
+    assert_reopens_to(tmp.path(), hash, "clear during fold");
+}

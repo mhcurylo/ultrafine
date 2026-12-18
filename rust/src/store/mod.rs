@@ -856,6 +856,14 @@ impl VerifiedStore {
     /// The read lock. A panic under the write lock poisons `wal_sync` (`PoisonOnUnwind`), so
     /// the lock's own poison flag carries nothing more and is ignored.
     /// A snapshot of the published version.
+    /// Test builds only: hold the current published version until the returned value drops,
+    /// as a search in progress does, so writes meanwhile copy what it shares.
+    #[cfg(feature = "test-nosync")]
+    #[must_use]
+    pub fn pin_version(&self) -> Box<dyn std::any::Any + Send + Sync> {
+        Box::new(self.read_inner())
+    }
+
     fn read_inner(&self) -> Arc<StoreInner> {
         Arc::clone(&self.inner.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -1771,7 +1779,7 @@ impl VerifiedStore {
         let mut guard = self.write_lock();
         guard.ensure_writable()?;
         guard.build_payload_index(field, kind)?;
-        if guard.auto_persist && guard.persist_dir.is_some() {
+        if guard.auto_persist {
             guard.checkpoint_inner()?;
         }
         Ok(())
@@ -1782,7 +1790,7 @@ impl VerifiedStore {
         let mut guard = self.write_lock();
         guard.ensure_writable()?;
         let removed = Arc::make_mut(&mut guard.meta_index).drop_field(field);
-        if removed && guard.auto_persist && guard.persist_dir.is_some() {
+        if removed && guard.auto_persist {
             guard.checkpoint_inner()?;
         }
         Ok(removed)
@@ -2898,8 +2906,9 @@ impl VerifiedStore {
     /// (`None` = from the beginning), and return where to resume. Call repeatedly until `next`
     /// is `None` to scrub everything in small, bounded steps; writers wait for one step, searches
     /// do not. Works on writable and read-only stores. A cursor from an older Main restarts the
-    /// scrub (`restarted = true`), since a full checkpoint replaced every file; a cursor inside
-    /// the chunks resumes at the first chunk file, since chunks merge between steps.
+    /// scrub (`restarted = true`), since a full checkpoint replaced every file. A cursor in a
+    /// chunk that a merge removed between steps resumes at the start of the chunk that absorbed
+    /// it, so a scrub that runs between checkpoints covers every chunk once.
     ///
     /// # Errors
     /// [`UltrafineError::InvalidParameter`] for an in-memory store; `CorruptIndex` when
@@ -2925,42 +2934,53 @@ impl VerifiedStore {
         if gen_id == 0 {
             return Ok(progress);
         }
-        // Main's files, then each chunk's: (directory name, checksum entry).
-        let mut files = Vec::new();
-        let mut main_files = 0;
+        // Main, then each chunk: (chunk id or 0, directory name, checksum entries).
+        let mut dirs = Vec::new();
         let mut block_bytes = checksum::BLOCK_BYTES;
-        for (k, name) in guard.disk.dir_names().into_iter().enumerate() {
+        let ids = std::iter::once(0).chain(guard.disk.chunk_ids());
+        for (id, name) in ids.zip(guard.disk.dir_names()) {
             let Some(table) = checksum::read_checksums(&dir.join(&name))? else {
-                if k == 0 {
+                if id == 0 {
                     return Ok(progress);
                 }
                 continue;
             };
-            if k == 0 {
-                main_files = table.files.len();
+            if id == 0 {
                 block_bytes = table.block_bytes;
             }
-            files.extend(table.files.into_iter().map(|f| (name.clone(), f)));
+            dirs.push((id, name, table.files));
         }
         progress.has_checksums = true;
-        let (mut file_idx, mut block) = match cursor {
-            // Chunks are merged and replaced between steps: rescan them all.
-            Some(c) if c.gen_id == gen_id && c.file >= main_files => (main_files, 0),
-            Some(c) if c.gen_id == gen_id => (c.file, c.block),
+        let (mut d, mut file_idx, mut block) = match cursor {
+            Some(c) if c.gen_id == gen_id => {
+                // Chunk ids grow, and a merge replaces a suffix of the chunks by one newer id.
+                match dirs.iter().position(|(id, ..)| *id >= c.chunk) {
+                    Some(d) if dirs[d].0 == c.chunk => (d, c.file, c.block),
+                    Some(d) => (d, 0, 0),
+                    None => (dirs.len(), 0, 0),
+                }
+            }
             Some(_) => {
                 progress.restarted = true;
-                (0, 0)
+                (0, 0, 0)
             }
-            None => (0, 0),
+            None => (0, 0, 0),
         };
         let bs = block_bytes;
         let mut budget = usize::try_from(max_bytes / bs as u64)
             .unwrap_or(usize::MAX)
             .max(1);
-        while let Some((dir_name, f)) = files.get(file_idx) {
+        while let Some((chunk, dir_name, files)) = dirs.get(d) {
+            let Some(f) = files.get(file_idx) else {
+                d += 1;
+                file_idx = 0;
+                block = 0;
+                continue;
+            };
             if budget == 0 {
                 progress.next = Some(ScrubCursor {
                     gen_id,
+                    chunk: *chunk,
                     file: file_idx,
                     block,
                 });
