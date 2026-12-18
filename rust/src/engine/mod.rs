@@ -27,22 +27,20 @@ mod ufv;
 
 use crate::types::BLOCK_SIZE;
 
-pub(crate) use certify::TieOrder;
+pub(crate) use build::BULK_PAR_MIN_DOCS;
 #[cfg(test)]
 pub(crate) use certify::BySlot;
-#[cfg(feature = "__internals")]
-pub use certify::partition_with_thresholds;
+pub(crate) use certify::TieOrder;
 #[cfg(feature = "__internals")]
 pub use certify::certify_topk_scores;
+#[cfg(feature = "__internals")]
+pub use certify::partition_with_thresholds;
 pub use certify::{SearchCertificate, TopKPartition};
 pub use exact::ExactStore;
 #[cfg(feature = "__internals")]
 pub use metric::lean_bridge;
 pub use metric::u_sq_bound;
-pub(crate) use metric::{
-    DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec,
-};
-pub(crate) use build::BULK_PAR_MIN_DOCS;
+pub(crate) use metric::{DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec};
 pub(crate) use mmr::mmr_select;
 pub(crate) use scan::{SCAN_PAR_MIN_DOCS, ScanMask};
 pub use segments::search_segments_f32;

@@ -6,70 +6,70 @@
 // AVX-512 kernels live in their own file so `cargo xtask verify --coverage` can drop just them
 // on runners without AVX-512 VNNI (they cannot execute there).
 #[cfg(target_arch = "x86_64")]
-mod avx512;
-#[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod avx512;
 mod batch;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 mod scalar;
 mod tile;
 
+pub use batch::BatchQuery;
+pub use batch::BatchQueryPack;
+pub use batch::MAX_BATCH_Q;
+#[cfg(feature = "__internals")]
+pub use batch::score_tiles_batch_tracked_with_tier;
+pub use scalar::dot_i16_i16_scalar;
+pub use scalar::dot_i16_le_bytes_scalar;
 #[cfg(feature = "__internals")]
 pub use scalar::dot_i16_u8_32_scalar;
 #[cfg(feature = "__internals")]
 pub use scalar::score_doc_blocks_scalar;
-pub use scalar::dot_i16_i16_scalar;
-pub use scalar::dot_i16_le_bytes_scalar;
-pub(crate) use tile::tile_code_offset;
-pub(crate) use tile::prefetch_doc_in_tile;
-pub(crate) use tile::pack_doc_into_scratch_tile;
-pub use scalar::score_tile_sdot_scalar;
-pub use scalar::score_subtile4_sdot_scalar;
-pub use scalar::score_doc_in_tile_sdot_scalar;
 pub use scalar::score_doc_in_tile_i16_scalar;
-pub use batch::MAX_BATCH_Q;
-pub use batch::BatchQuery;
-pub use batch::BatchQueryPack;
-#[cfg(feature = "__internals")]
-pub use batch::score_tiles_batch_tracked_with_tier;
+pub use scalar::score_doc_in_tile_sdot_scalar;
+pub use scalar::score_subtile4_sdot_scalar;
+pub use scalar::score_tile_sdot_scalar;
+pub(crate) use tile::pack_doc_into_scratch_tile;
+pub(crate) use tile::prefetch_doc_in_tile;
+pub(crate) use tile::tile_code_offset;
 
 #[cfg(target_arch = "x86_64")]
 use avx2::dot_i16_i16_avx2;
-#[cfg(target_arch = "aarch64")]
-use neon::dot_i16_i16_neon;
 #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
 use avx2::dot_i16_le_bytes_avx2;
-#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-use neon::dot_i16_le_bytes_neon;
 #[cfg(target_arch = "x86_64")]
 use avx2::score_doc_in_tile_i16_avx2;
-#[cfg(target_arch = "aarch64")]
-use neon::score_doc_in_tile_i16_neon;
 #[cfg(target_arch = "x86_64")]
 #[cfg(feature = "__internals")]
 use avx2::score_doc_in_tile_sdot_avx2;
-#[cfg(target_arch = "aarch64")]
-#[cfg(feature = "__internals")]
-use neon::score_doc_in_tile_sdot_neon_dispatch;
 #[cfg(target_arch = "x86_64")]
 use avx2::score_filtered_tracked_avx2;
-#[cfg(target_arch = "aarch64")]
-use neon::score_filtered_tracked_neon_dispatch;
 #[cfg(target_arch = "x86_64")]
 #[cfg(feature = "__internals")]
 use avx2::score_subtile4_sdot_avx2;
-#[cfg(target_arch = "aarch64")]
-#[cfg(feature = "__internals")]
-use neon::score_subtile4_sdot_neon_dispatch;
 #[cfg(target_arch = "x86_64")]
 #[cfg(feature = "__internals")]
 use avx2::score_tile_sdot_avx2;
+#[cfg(target_arch = "x86_64")]
+use avx2::score_tiles_tracked_avx2;
+#[cfg(target_arch = "aarch64")]
+use neon::dot_i16_i16_neon;
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+use neon::dot_i16_le_bytes_neon;
+#[cfg(target_arch = "aarch64")]
+use neon::score_doc_in_tile_i16_neon;
+#[cfg(target_arch = "aarch64")]
+#[cfg(feature = "__internals")]
+use neon::score_doc_in_tile_sdot_neon_dispatch;
+#[cfg(target_arch = "aarch64")]
+use neon::score_filtered_tracked_neon_dispatch;
+#[cfg(target_arch = "aarch64")]
+#[cfg(feature = "__internals")]
+use neon::score_subtile4_sdot_neon_dispatch;
 #[cfg(target_arch = "aarch64")]
 #[cfg(feature = "__internals")]
 use neon::score_tile_sdot_neon_dispatch;
-#[cfg(target_arch = "x86_64")]
-use avx2::score_tiles_tracked_avx2;
 #[cfg(target_arch = "aarch64")]
 use neon::score_tiles_tracked_neon_dispatch;
 
@@ -93,7 +93,10 @@ pub const TILE_BLOCK_BYTES: usize = 512;
 pub enum TierKind {
     #[cfg_attr(
         all(target_arch = "aarch64", not(feature = "__internals")),
-        expect(dead_code, reason = "aarch64 detection never selects Scalar; tests pin it via try_new")
+        expect(
+            dead_code,
+            reason = "aarch64 detection never selects Scalar; tests pin it via try_new"
+        )
     )]
     Scalar,
     /// Plain NEON (ARMv8.0, e.g. Cortex-A72): SDOT kernels fall back to the scalar block path.

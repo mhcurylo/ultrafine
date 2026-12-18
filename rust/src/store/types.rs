@@ -12,7 +12,6 @@ use crate::types::{Metric, S_REF, TiePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-
 /// Input record for `VerifiedStore::upsert` (`f32`).
 #[derive(Debug, Clone)]
 pub struct UpsertRecord {

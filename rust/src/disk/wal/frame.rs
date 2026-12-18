@@ -14,7 +14,6 @@ const OP_CLEAR: u8 = 4;
 /// keeps whole calls only, so a crash never recovers a torn multi-record call.
 pub(super) const CALL_END: u8 = 0x80;
 
-
 /// The vector inside a `WalOp::Upsert` frame: the quantized unit codes (`i16` in
 /// `[-S_REF, S_REF]`, unpadded) and the Q20.20 `L2` norm, exactly as stored. Floats are
 /// quantized before they are logged, so replay is integer-only and never depends on the
@@ -54,7 +53,6 @@ pub enum WalOp {
     },
     Clear,
 }
-
 
 pub(super) fn wal_header(gen_id: u64) -> [u8; WAL_HEADER_LEN] {
     let mut hdr = [0u8; WAL_HEADER_LEN];

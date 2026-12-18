@@ -1,9 +1,17 @@
 //! `StoreInner`: the state behind the store lock, and its mutation / persistence path.
 
+use super::chunks::{self, DiskLayout};
+use super::ids::LazyIds;
+use super::persist::{fresh_layout_epoch, write_store_state};
+use super::types::ExactVector;
+use super::vectors::Vectors;
 use crate::disk::checksum;
-use crate::util::bitset::ChunkedBitset;
-use crate::util::cow_vec::ChunkedVec;
-use crate::types::{Metric, S_REF};
+use crate::disk::config::{FsyncPolicy, StoreConfig};
+use crate::disk::manifest::{
+    MANIFEST_FORMAT_VERSION, Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest,
+    sync_dir, wal_file_name, write_manifest_atomic,
+};
+use crate::disk::wal::{WalOp, WalSync, WalWriter};
 use crate::engine::{DocRec, VerifiedIndex, padded_dim_for, u_sq_bound};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::MetaLayers;
@@ -12,20 +20,15 @@ use crate::quant::NORM_Q20_LIMIT;
 use crate::sparse::{SparseLayers, SparseVector};
 use crate::threads::{INLINE, ThreadBudget};
 use crate::ttl::{Clock, ExpiryLayers, expiry_of};
-use crate::disk::config::{FsyncPolicy, StoreConfig};
-use crate::disk::manifest::{MANIFEST_FORMAT_VERSION, Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, wal_file_name, write_manifest_atomic};
-use crate::disk::wal::{WalOp, WalSync, WalWriter};
+use crate::types::{Metric, S_REF};
+use crate::util::bitset::ChunkedBitset;
+use crate::util::cow_vec::ChunkedVec;
 use roaring::RoaringBitmap;
 use serde_json::Value;
-use std::fs;
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use super::chunks::{self, DiskLayout};
-use super::ids::LazyIds;
-use super::persist::{fresh_layout_epoch, write_store_state};
-use super::types::ExactVector;
-use super::vectors::Vectors;
 
 /// One published version of the store. A clone shares every column (copy-on-write), so a clone
 /// costs `O(slots / 4096)` reference-count increments; see [`crate::util::cow_vec`].

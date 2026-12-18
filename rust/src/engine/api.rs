@@ -1,12 +1,12 @@
 //! Public search entry points on `VerifiedIndex`.
 
-use crate::error::{Result, UltrafineError};
-use crate::threads::Threads;
-use std::time::Instant;
-use super::{PassTimings, SearchResult, VerifiedIndex, elapsed_ns};
 use super::certify::BySlot;
 use super::metric::Identity;
 use super::scan::ScanMask;
+use super::{PassTimings, SearchResult, VerifiedIndex, elapsed_ns};
+use crate::error::{Result, UltrafineError};
+use crate::threads::Threads;
+use std::time::Instant;
 
 impl VerifiedIndex {
     /// Top-`k` for an `f32` query, exact relative to `i16` brute force ([`Self::exact_brute_force_i16`]).

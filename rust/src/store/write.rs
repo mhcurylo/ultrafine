@@ -1,16 +1,23 @@
 //! Upsert, update, delete, payload-index and clear operations of `VerifiedStore`.
 
+use super::VerifiedStore;
+use super::inner::validate_exact_vector;
+use super::query::PaddedQuery;
 #[cfg(doc)]
 use super::types::ExactVector;
+use super::types::{ExactRecord, UpsertRecord, UpsertRecordF64};
+use super::version::{Planned, Update, plan_tombstones};
+use crate::disk::wal::{WalOp, WalVector};
 use crate::engine::{BULK_PAR_MIN_DOCS, padded_dim_for};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::filter::index::FieldIndexType;
-use crate::quant::{prepare_unit_f32_into, prepare_unit_f32_padded, prepare_unit_f64_into, prepare_unit_f64_padded};
+use crate::quant::{
+    prepare_unit_f32_into, prepare_unit_f32_padded, prepare_unit_f64_into, prepare_unit_f64_padded,
+};
 use crate::sparse::SparseVector;
 use crate::threads::fan_out;
 use crate::ttl::validate_expiry;
-use crate::disk::wal::{WalOp, WalVector};
 use rayon::prelude::{
     IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator,
     ParallelSlice, ParallelSliceMut,
@@ -18,16 +25,14 @@ use rayon::prelude::{
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
-use super::VerifiedStore;
-use super::inner::validate_exact_vector;
-use super::query::PaddedQuery;
-use super::types::{ExactRecord, UpsertRecord, UpsertRecordF64};
-use super::version::{Planned, Update, plan_tombstones};
 use uuid::Uuid;
 
 /// The stored scale wins; a different requested one is an error (it would silently change the
 /// meaning of every stored weight). A store without one adopts the requested scale.
-pub(super) fn resolve_sparse_scale(stored: Option<u32>, requested: Option<u32>) -> Result<Option<u32>> {
+pub(super) fn resolve_sparse_scale(
+    stored: Option<u32>,
+    requested: Option<u32>,
+) -> Result<Option<u32>> {
     match (stored, requested) {
         (Some(a), Some(b)) if a != b => Err(UltrafineError::InvalidParameter(format!(
             "sparse_scale {b} conflicts with the store's persisted scale {a}"

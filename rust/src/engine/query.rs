@@ -1,10 +1,13 @@
 //! Query preparation, padding, and per-document scoring.
 
+use super::{VerifiedIndex, ceilsqrt_u64};
 use crate::error::{Result, UltrafineError};
 use crate::quant::{quantize_f32_to_i16_padded, quantize_f64_to_i16_padded};
-use crate::simd::{QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16, score_filtered_tracked_with_tier, score_tiles_tracked_with_tier};
+use crate::simd::{
+    QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16,
+    score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
+};
 use crate::types::BLOCK_SIZE;
-use super::{VerifiedIndex, ceilsqrt_u64};
 
 /// Precomputed `i8` + `i16` query state for Stage-1 `SDOT` and Stage-1.5 exact-`q_i16` scoring.
 pub(crate) struct PreparedQuery {

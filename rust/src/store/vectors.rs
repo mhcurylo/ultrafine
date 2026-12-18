@@ -469,8 +469,8 @@ impl Vectors {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::bitset::ChunkedBitset;
     use crate::engine::{BySlot, Identity};
+    use crate::util::bitset::ChunkedBitset;
 
     fn rows(n: usize, pd: usize, seed: u64) -> Vec<i16> {
         let mut s = seed;

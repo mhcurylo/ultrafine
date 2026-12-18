@@ -1,16 +1,18 @@
 //! Segmented and single-index search drivers over a map spec and tie order.
 
-use crate::error::{Result, UltrafineError};
-use crate::simd::SimdTier;
-use crate::threads::{INLINE, Threads, fan_out};
-use rayon::prelude::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator, ParallelSlice};
-use std::time::Instant;
-use super::{PassTimings, SearchResult, VerifiedIndex};
 use super::certify::{BySlot, SearchCertificate, StreamingPartition, TieOrder};
 use super::finish::FINISH_PAR_MIN_DOCS;
 use super::metric::{Identity, MapBounds, MapSpec};
 use super::query::PreparedQuery;
 use super::scan::{BATCH_SPLIT_MIN_DOCS, SCAN_PAR_MIN_DOCS, ScanMask, Seg};
+use super::{PassTimings, SearchResult, VerifiedIndex};
+use crate::error::{Result, UltrafineError};
+use crate::simd::SimdTier;
+use crate::threads::{INLINE, Threads, fan_out};
+use rayon::prelude::{
+    IndexedParallelIterator, IntoParallelIterator, ParallelIterator, ParallelSlice,
+};
+use std::time::Instant;
 
 /// One part of a segmented search: an index, its candidates, its map spec, and the global doc
 /// of its local doc 0. Parts are in ascending `doc_base` order with disjoint doc ranges, all of

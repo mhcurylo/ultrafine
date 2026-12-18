@@ -2,7 +2,6 @@
 
 use crate::error::{Result, UltrafineError};
 
-
 /// A canonical sparse vector: strictly increasing `indices`, nonzero `weights`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SparseVector {

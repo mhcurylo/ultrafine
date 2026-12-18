@@ -6,473 +6,473 @@ use std::fs;
 
 use crate::types::TiePolicy;
 
-use super::index::{Postings, SlotScores, SparseIndex};
 use super::SPARSE_FILE;
+use super::index::{Postings, SlotScores, SparseIndex};
 use super::layers::{SparseLayers, TAIL_CHUNK};
 use super::topk::top_k_with_ties;
 use super::vector::SparseVector;
 
-    fn sv(t: &[(u32, u16)]) -> SparseVector {
-        SparseVector::new(
-            t.iter().map(|x| x.0).collect(),
-            t.iter().map(|x| x.1).collect(),
-        )
-        .unwrap()
-    }
+fn sv(t: &[(u32, u16)]) -> SparseVector {
+    SparseVector::new(
+        t.iter().map(|x| x.0).collect(),
+        t.iter().map(|x| x.1).collect(),
+    )
+    .unwrap()
+}
 
-    /// One row per `(weight, id)` in slot (scan) order, all on dim 0; the query `(0, 1)` scores
-    /// each row its weight. Returns `(ids, ties_beyond_k)` under `policy`.
-    fn tie_case(rows: &[(u16, &str)], k: usize, policy: TiePolicy) -> (Vec<String>, usize) {
-        let mut ix = SparseIndex::with_empty_rows(0);
-        for &(w, _) in rows {
-            ix.push_row(Some(&sv(&[(0, w)])));
-        }
-        let (got, st) = ix.search_by(
-            &sv(&[(0, 1)]),
-            k,
-            None,
-            |_| true,
-            |slot| rows[slot].1,
-            policy,
-        );
-        (
-            got.iter()
-                .map(|&(slot, _)| rows[slot].1.to_string())
-                .collect(),
-            st.ties_beyond_k,
-        )
+/// One row per `(weight, id)` in slot (scan) order, all on dim 0; the query `(0, 1)` scores
+/// each row its weight. Returns `(ids, ties_beyond_k)` under `policy`.
+fn tie_case(rows: &[(u16, &str)], k: usize, policy: TiePolicy) -> (Vec<String>, usize) {
+    let mut ix = SparseIndex::with_empty_rows(0);
+    for &(w, _) in rows {
+        ix.push_row(Some(&sv(&[(0, w)])));
     }
+    let (got, st) = ix.search_by(
+        &sv(&[(0, 1)]),
+        k,
+        None,
+        |_| true,
+        |slot| rows[slot].1,
+        policy,
+    );
+    (
+        got.iter()
+            .map(|&(slot, _)| rows[slot].1.to_string())
+            .collect(),
+        st.ties_beyond_k,
+    )
+}
 
-    /// The `k`-th score's tie class under each policy, whatever the scan order.
-    #[test]
-    fn tie_class_policies() {
-        let all = TiePolicy::IncludeAll;
-        // Three equal scores: "d" is the tie beyond k.
-        let rows = [(10, "c"), (10, "d"), (10, "a")];
-        assert_eq!(
-            tie_case(&rows, 2, TiePolicy::Cut),
-            (vec!["a".into(), "c".into()], 1)
-        );
-        assert_eq!(tie_case(&rows, 2, all).0, ["a", "c", "d"]);
-        // "c" ties the k-th score of "a".
-        let rows = [(10, "a"), (10, "c"), (20, "x")];
-        assert_eq!(
-            tie_case(&rows, 2, TiePolicy::Cut),
-            (vec!["x".into(), "a".into()], 1)
-        );
-        assert_eq!(tie_case(&rows, 2, all).0, ["x", "a", "c"]);
-        assert_eq!(
-            tie_case(&rows, 2, TiePolicy::IncludeUpTo(3)),
-            (vec!["x".into(), "a".into(), "c".into()], 0)
-        );
-        // k-th score 20: the 10s are not tied.
-        let rows = [(10, "a"), (10, "b"), (20, "x")];
-        assert_eq!(tie_case(&rows, 1, all), (vec!["x".into()], 0));
-        // Two ties beyond k, ranked by key.
-        let rows = [(20, "x"), (10, "a"), (10, "z"), (10, "m")];
-        assert_eq!(
-            tie_case(&rows, 2, TiePolicy::Cut),
-            (vec!["x".into(), "a".into()], 2)
-        );
-        assert_eq!(
-            tie_case(&rows, 2, TiePolicy::IncludeUpTo(3)),
-            (vec!["x".into(), "a".into(), "m".into()], 1)
-        );
-        assert_eq!(tie_case(&rows, 2, all).0, ["x", "a", "m", "z"]);
-        // Fewer than k candidates: no k-th score, no ties.
-        assert_eq!(tie_case(&rows, 9, TiePolicy::Cut).1, 0);
+/// The `k`-th score's tie class under each policy, whatever the scan order.
+#[test]
+fn tie_class_policies() {
+    let all = TiePolicy::IncludeAll;
+    // Three equal scores: "d" is the tie beyond k.
+    let rows = [(10, "c"), (10, "d"), (10, "a")];
+    assert_eq!(
+        tie_case(&rows, 2, TiePolicy::Cut),
+        (vec!["a".into(), "c".into()], 1)
+    );
+    assert_eq!(tie_case(&rows, 2, all).0, ["a", "c", "d"]);
+    // "c" ties the k-th score of "a".
+    let rows = [(10, "a"), (10, "c"), (20, "x")];
+    assert_eq!(
+        tie_case(&rows, 2, TiePolicy::Cut),
+        (vec!["x".into(), "a".into()], 1)
+    );
+    assert_eq!(tie_case(&rows, 2, all).0, ["x", "a", "c"]);
+    assert_eq!(
+        tie_case(&rows, 2, TiePolicy::IncludeUpTo(3)),
+        (vec!["x".into(), "a".into(), "c".into()], 0)
+    );
+    // k-th score 20: the 10s are not tied.
+    let rows = [(10, "a"), (10, "b"), (20, "x")];
+    assert_eq!(tie_case(&rows, 1, all), (vec!["x".into()], 0));
+    // Two ties beyond k, ranked by key.
+    let rows = [(20, "x"), (10, "a"), (10, "z"), (10, "m")];
+    assert_eq!(
+        tie_case(&rows, 2, TiePolicy::Cut),
+        (vec!["x".into(), "a".into()], 2)
+    );
+    assert_eq!(
+        tie_case(&rows, 2, TiePolicy::IncludeUpTo(3)),
+        (vec!["x".into(), "a".into(), "m".into()], 1)
+    );
+    assert_eq!(tie_case(&rows, 2, all).0, ["x", "a", "m", "z"]);
+    // Fewer than k candidates: no k-th score, no ties.
+    assert_eq!(tie_case(&rows, 9, TiePolicy::Cut).1, 0);
+}
+
+#[test]
+fn canonicalizes_and_rejects() {
+    let v = sv(&[(9, 2), (3, 0), (1, 5)]);
+    assert_eq!((v.indices(), v.weights()), (&[1u32, 9][..], &[5u16, 2][..]));
+    assert_eq!(v.nnz(), 2);
+    assert!(SparseVector::new(vec![1, 1], vec![1, 2]).is_err());
+    assert!(SparseVector::new(vec![1], vec![]).is_err());
+    assert_eq!(v.dot(&sv(&[(1, 3), (4, 7), (9, 10)])), 35);
+    assert_eq!(v.dot(&sv(&[(0, 3), (2, 7)])), 0);
+}
+
+/// Rows of slot `s` for the layer tests: every third slot empty, small weights so ties
+/// are common.
+fn layer_row(s: usize) -> Option<SparseVector> {
+    (s % 3 != 2).then(|| {
+        sv(&[
+            ((s % 5) as u32, 1 + (s % 4) as u16),
+            (7, 1 + (s % 2) as u16),
+        ])
+    })
+}
+
+/// Layered search, scores and rows equal those of one index over the same rows.
+fn same_as_flat(l: &SparseLayers, n: usize) {
+    let mut flat = SparseIndex::with_empty_rows(0);
+    for s in 0..n {
+        flat.push_row(layer_row(s).as_ref());
     }
-
-    #[test]
-    fn canonicalizes_and_rejects() {
-        let v = sv(&[(9, 2), (3, 0), (1, 5)]);
-        assert_eq!((v.indices(), v.weights()), (&[1u32, 9][..], &[5u16, 2][..]));
-        assert_eq!(v.nnz(), 2);
-        assert!(SparseVector::new(vec![1, 1], vec![1, 2]).is_err());
-        assert!(SparseVector::new(vec![1], vec![]).is_err());
-        assert_eq!(v.dot(&sv(&[(1, 3), (4, 7), (9, 10)])), 35);
-        assert_eq!(v.dot(&sv(&[(0, 3), (2, 7)])), 0);
+    assert_eq!(l.nnz(), flat.nnz());
+    for s in 0..n + 3 {
+        assert_eq!(l.row(s), flat.row(s));
+        assert_eq!(l.row_nnz(s), flat.row_nnz(s));
     }
-
-    /// Rows of slot `s` for the layer tests: every third slot empty, small weights so ties
-    /// are common.
-    fn layer_row(s: usize) -> Option<SparseVector> {
-        (s % 3 != 2).then(|| {
-            sv(&[
-                ((s % 5) as u32, 1 + (s % 4) as u16),
-                (7, 1 + (s % 2) as u16),
-            ])
-        })
-    }
-
-    /// Layered search, scores and rows equal those of one index over the same rows.
-    fn same_as_flat(l: &SparseLayers, n: usize) {
-        let mut flat = SparseIndex::with_empty_rows(0);
-        for s in 0..n {
-            flat.push_row(layer_row(s).as_ref());
-        }
-        assert_eq!(l.nnz(), flat.nnz());
-        for s in 0..n + 3 {
-            assert_eq!(l.row(s), flat.row(s));
-            assert_eq!(l.row_nnz(s), flat.row_nnz(s));
-        }
-        let cands: Vec<usize> = (0..n).filter(|s| s % 4 != 1).collect();
-        for q in [sv(&[(0, 2), (7, 1)]), sv(&[(3, 1)]), sv(&[(9, 1)])] {
-            let (sc, max, _) = l.scores_all(&q);
-            let (fsc, fmax, _) = flat.scores_all(&q);
-            assert_eq!(
-                (0..n).map(|s| sc.get(s)).collect::<Vec<_>>(),
-                (0..n).map(|s| fsc.get(s)).collect::<Vec<_>>()
-            );
-            assert_eq!(max, fmax);
-            for k in [1, 3, 50] {
-                for policy in [
-                    TiePolicy::Cut,
-                    TiePolicy::IncludeAll,
-                    TiePolicy::IncludeUpTo(k + 2),
-                ] {
-                    for c in [None, Some(cands.as_slice())] {
-                        let ok = |s: usize| s % 7 != 3;
-                        let key = |s: usize| Reverse(s);
-                        let (a, sa) = l.search_by(&q, k, c, ok, key, policy);
-                        let (b, sb) = flat.search_by(&q, k, c, ok, key, policy);
-                        assert_eq!((a, sa.ties_beyond_k), (b, sb.ties_beyond_k));
-                    }
-                }
-            }
-            assert!(
-                l.search_by(&q, 0, None, |_| true, |s| s, TiePolicy::Cut)
-                    .0
-                    .is_empty()
-            );
-        }
-    }
-
-    /// Appends to a shared Main land in tail chunks, a fold seals and installs them while
-    /// appends continue, and a reset makes it give up.
-    #[test]
-    fn layers_append_fold_and_give_up() {
-        fn push(l: &mut SparseLayers, n: &mut usize, upto: usize) {
-            while *n < upto {
-                l.push_row(layer_row(*n).as_ref());
-                *n += 1;
-            }
-        }
-        let mut l = SparseLayers::default();
-        let mut n = 0;
-        push(&mut l, &mut n, 40);
-        assert_eq!(l.delta_len(), 0);
-        let reader = l.clone();
-        push(&mut l, &mut n, 40 + TAIL_CHUNK + 300);
-        assert!(l.tail.len() >= 2);
-        same_as_flat(&l, n);
-        same_as_flat(&reader, 40);
-        assert!(l.freeze());
-        let fold = l.build_next_main();
-        // A second freeze keeps the sealed chunks of the fold in progress.
-        let sealed = l.sealed;
-        assert!(l.freeze() && l.sealed == sealed);
-        let upto = n + 10;
-        push(&mut l, &mut n, upto);
-        let sealed_end = l.tail[l.sealed - 1].0 + l.tail[l.sealed - 1].1.n_slots;
-        assert!(l.tail.last().unwrap().0 >= sealed_end);
-        same_as_flat(&l, n);
-        assert!(l.install_main(fold));
-        assert_eq!(l.sealed, 0);
-        same_as_flat(&l, n);
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("sparse.bin");
-        l.write(&path).unwrap();
-        let back = SparseLayers::from_main(SparseIndex::read(&path, n).unwrap());
-        same_as_flat(&back, n);
-        // Trailing empty rows past every layer still count as slots.
-        let _shared = l.clone();
-        let upto = n + (2 + 3 - n % 3) % 3;
-        push(&mut l, &mut n, upto);
-        assert!(layer_row(n).is_none());
-        l.push_row(None);
-        n += 1;
-        same_as_flat(&l, n);
-        l.write(&path).unwrap();
-        assert_eq!(SparseIndex::read(&path, n).unwrap().n_slots(), n);
-        assert!(l.freeze());
-        let fold = l.build_next_main();
-        l = l.compacted(&(0..n).collect::<Vec<_>>());
-        assert!(!l.install_main(fold));
-        same_as_flat(&l, n);
-        l.clear();
-        assert!(!l.freeze());
-    }
-
-    /// Scores past `u32` in one layer widen every layer's scores to `u64`.
-    #[test]
-    fn layers_widen_scores_to_u64() {
-        let mut l = SparseLayers::default();
-        l.push_row(Some(&sv(&[(0, 3), (1, 2)])));
-        let _reader = l.clone();
-        l.push_row(Some(&sv(&[(0, u16::MAX), (1, u16::MAX)])));
-        l.push_row(None);
-        let q = sv(&[(0, u16::MAX), (1, u16::MAX)]);
+    let cands: Vec<usize> = (0..n).filter(|s| s % 4 != 1).collect();
+    for q in [sv(&[(0, 2), (7, 1)]), sv(&[(3, 1)]), sv(&[(9, 1)])] {
         let (sc, max, _) = l.scores_all(&q);
-        let big = 2 * u64::from(u16::MAX) * u64::from(u16::MAX);
-        assert!(matches!(sc, SlotScores::U64(_)));
+        let (fsc, fmax, _) = flat.scores_all(&q);
         assert_eq!(
-            (sc.get(0), sc.get(1), sc.get(2), max),
-            (5 * u64::from(u16::MAX), big, 0, big)
+            (0..n).map(|s| sc.get(s)).collect::<Vec<_>>(),
+            (0..n).map(|s| fsc.get(s)).collect::<Vec<_>>()
         );
-    }
-
-    fn brute(
-        ix: &SparseIndex,
-        q: &SparseVector,
-        k: usize,
-        ok: &dyn Fn(usize) -> bool,
-    ) -> Vec<(usize, u64)> {
-        let mut all: Vec<(usize, u64)> = (0..ix.n_slots())
-            .filter(|&s| ok(s))
-            .filter_map(|s| ix.row(s).map(|r| (s, r.dot(q))))
-            .filter(|&(_, x)| x > 0)
-            .collect();
-        all.sort_unstable_by_key(|&(s, x)| (Reverse(x), s));
-        all.truncate(k);
-        all
-    }
-
-    #[test]
-    fn search_equals_brute_force() {
-        let mut s = 99u64;
-        let mut next = |m: u64| {
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (s >> 33) % m
-        };
-        let mut ix = SparseIndex::with_empty_rows(0);
-        for slot in 0..3000usize {
-            if slot % 17 == 0 {
-                ix.push_row(None);
-                continue;
-            }
-            let nnz = 1 + next(12) as usize;
-            let t: Vec<(u32, u16)> = (0..nnz)
-                .map(|_| {
-                    (
-                        next(400) as u32,
-                        1 + next(if slot % 5 == 0 { 60000 } else { 30 }) as u16,
-                    )
-                })
-                .collect::<HashMap<_, _>>()
-                .into_iter()
-                .collect();
-            ix.push_row(Some(&sv(&t)));
-        }
-        for qi in 0..60 {
-            let t: Vec<(u32, u16)> = (0..1 + qi % 6)
-                .map(|_| (next(400) as u32, 1 + next(500) as u16))
-                .collect::<HashMap<_, _>>()
-                .into_iter()
-                .collect();
-            let q = sv(&t);
-            for k in [1usize, 3, 10, 100] {
-                let ok = |s: usize| s % 3 != 1 || qi % 2 == 0;
-                let (got, _) = ix.search(&q, k, ok);
-                assert_eq!(got, brute(&ix, &q, k, &ok), "q={qi} k={k}");
-            }
-        }
-        // Ties: identical rows, the smaller slot wins.
-        let mut tie = SparseIndex::with_empty_rows(0);
-        for _ in 0..300 {
-            tie.push_row(Some(&sv(&[(5, 2)])));
-        }
-        let (got, _) = tie.search(&sv(&[(5, 1)]), 2, |_| true);
-        assert_eq!(got, vec![(0, 2), (1, 2)]);
-        assert!(tie.search(&sv(&[(5, 1)]), 0, |_| true).0.is_empty());
-    }
-
-    /// The forward (row) and term-at-a-time paths score the same slots identically, so every
-    /// tie policy cuts them the same way.
-    #[test]
-    fn forward_and_taat_agree() {
-        let mut s = 7u64;
-        let mut next = |m: u64| {
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (s >> 33) % m
-        };
-        let mut ix = SparseIndex::with_empty_rows(0);
-        for slot in 0..2000usize {
-            if slot % 13 == 0 {
-                ix.push_row(None);
-                continue;
-            }
-            let t: Vec<(u32, u16)> = (0..1 + next(20))
-                .map(|_| {
-                    (
-                        next(300) as u32,
-                        1 + next(if slot % 7 == 0 { 65535 } else { 4 }) as u16,
-                    )
-                })
-                .collect::<HashMap<_, _>>()
-                .into_iter()
-                .collect();
-            ix.push_row(Some(&sv(&t)));
-        }
-        let policies = [
-            TiePolicy::Cut,
-            TiePolicy::IncludeAll,
-            TiePolicy::IncludeUpTo(12),
-        ];
-        for qi in 0..80 {
-            let t: Vec<(u32, u16)> = (0..1 + qi % 9)
-                .map(|_| {
-                    (
-                        next(300) as u32,
-                        1 + next(if qi % 4 == 0 { 65535 } else { 3 }) as u16,
-                    )
-                })
-                .collect::<HashMap<_, _>>()
-                .into_iter()
-                .collect();
-            let q = sv(&t);
-            let stride = 1 + next(40) as usize;
-            let cands: Vec<usize> = (0..ix.n_slots())
-                .filter(|s| s % stride == qi % stride)
-                .collect();
-            let dead = |s: usize| s % 11 == 3;
-            let allowed = |s: usize| !dead(s) && cands.binary_search(&s).is_ok();
-            let terms: Vec<(u16, &Postings)> = q
-                .indices()
-                .iter()
-                .zip(q.weights())
-                .filter_map(|(d, &w)| ix.postings.get(d).map(|p| (w, p)))
-                .collect();
-            let mut fwd = ix.score_forward(&q, &cands, &allowed);
-            let mut taat = ix.score_taat(&terms, Some(&cands), ix.n_slots(), &allowed);
-            fwd.sort_unstable();
-            taat.sort_unstable();
-            assert_eq!(fwd, taat, "q={qi}");
-            for k in [1usize, 5, 10] {
-                let taat_k = ix.score_taat(&terms, Some(&cands), k, &allowed);
-                for &p in &policies {
-                    let key = |slot: usize| (slot * 31) % 97;
-                    assert_eq!(
-                        top_k_with_ties(fwd.clone(), k, key, p),
-                        top_k_with_ties(taat_k.clone(), k, key, p),
-                        "q={qi} k={k}"
-                    );
-                    assert_eq!(
-                        ix.search_by(&q, k, Some(&cands), allowed, key, p).0,
-                        top_k_with_ties(fwd.clone(), k, key, p).0,
-                        "q={qi} k={k}"
-                    );
+        assert_eq!(max, fmax);
+        for k in [1, 3, 50] {
+            for policy in [
+                TiePolicy::Cut,
+                TiePolicy::IncludeAll,
+                TiePolicy::IncludeUpTo(k + 2),
+            ] {
+                for c in [None, Some(cands.as_slice())] {
+                    let ok = |s: usize| s % 7 != 3;
+                    let key = |s: usize| Reverse(s);
+                    let (a, sa) = l.search_by(&q, k, c, ok, key, policy);
+                    let (b, sb) = flat.search_by(&q, k, c, ok, key, policy);
+                    assert_eq!((a, sa.ties_beyond_k), (b, sb.ties_beyond_k));
                 }
             }
         }
-        // `search_by` takes the forward path for a few candidates of a common term, scores a
-        // candidate sharing no term as absent, and returns nothing for an empty candidate set.
-        let mut tied = SparseIndex::with_empty_rows(0);
-        for slot in 0..3000usize {
-            tied.push_row(Some(&sv(&[(1, 2), (2 + (slot % 5) as u32, 1)])));
-        }
-        let q = sv(&[(1, 3), (9, 1)]);
-        let cands = [4usize, 10, 11, 2999];
-        assert!(tied.forward_is_cheaper(&q, &cands, 3000));
-        let all = |_: usize| true;
-        let (got, st) = tied.search_by(&q, 2, Some(&cands), all, Reverse, TiePolicy::Cut);
-        assert_eq!((got, st.ties_beyond_k), (vec![(2999, 6), (11, 6)], 2));
-        let (got, _) = tied.search_by(&sv(&[(9, 1)]), 2, Some(&cands), all, |s| s, TiePolicy::Cut);
-        assert!(got.is_empty());
-        let (got, st) = tied.search_by(&q, 2, Some(&[]), |_| false, |s| s, TiePolicy::IncludeAll);
-        assert!(got.is_empty() && st.ties_beyond_k == 0);
-
-        // Filtered TAAT (!forward_is_cheaper) with > 64 ascending scores and ties at kth threshold,
-        // plus k=0 fast return on collect_top_k.
-        let mut asc = SparseIndex::with_empty_rows(0);
-        for slot in 0..160usize {
-            let w = if slot >= 150 { 200 } else { (slot + 1) as u16 };
-            asc.push_row(Some(&sv(&[(1, w)])));
-        }
-        let q_taat = sv(&[(1, 1)]);
-        let cands_taat: Vec<usize> = (0..160usize).filter(|s| s % 2 == 0).collect();
-        assert!(!asc.forward_is_cheaper(&q_taat, &cands_taat, asc.postings[&1].slots.len()));
         assert!(
-            asc.score_taat(&[(1, &asc.postings[&1])], Some(&cands_taat), 0, &|_| true)
+            l.search_by(&q, 0, None, |_| true, |s| s, TiePolicy::Cut)
+                .0
                 .is_empty()
         );
-        for p in policies {
-            let taat_res = asc.search_by(&q_taat, 3, Some(&cands_taat), |s| s < 158, |s| s, p);
-            let fwd_res = top_k_with_ties(
-                asc.score_forward(&q_taat, &cands_taat, &|s| s < 158),
-                3,
-                |s| s,
-                p,
-            );
-            assert_eq!(taat_res.0, fwd_res.0);
-            assert_eq!(taat_res.1.ties_beyond_k, fwd_res.1);
+    }
+}
+
+/// Appends to a shared Main land in tail chunks, a fold seals and installs them while
+/// appends continue, and a reset makes it give up.
+#[test]
+fn layers_append_fold_and_give_up() {
+    fn push(l: &mut SparseLayers, n: &mut usize, upto: usize) {
+        while *n < upto {
+            l.push_row(layer_row(*n).as_ref());
+            *n += 1;
         }
     }
+    let mut l = SparseLayers::default();
+    let mut n = 0;
+    push(&mut l, &mut n, 40);
+    assert_eq!(l.delta_len(), 0);
+    let reader = l.clone();
+    push(&mut l, &mut n, 40 + TAIL_CHUNK + 300);
+    assert!(l.tail.len() >= 2);
+    same_as_flat(&l, n);
+    same_as_flat(&reader, 40);
+    assert!(l.freeze());
+    let fold = l.build_next_main();
+    // A second freeze keeps the sealed chunks of the fold in progress.
+    let sealed = l.sealed;
+    assert!(l.freeze() && l.sealed == sealed);
+    let upto = n + 10;
+    push(&mut l, &mut n, upto);
+    let sealed_end = l.tail[l.sealed - 1].0 + l.tail[l.sealed - 1].1.n_slots;
+    assert!(l.tail.last().unwrap().0 >= sealed_end);
+    same_as_flat(&l, n);
+    assert!(l.install_main(fold));
+    assert_eq!(l.sealed, 0);
+    same_as_flat(&l, n);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sparse.bin");
+    l.write(&path).unwrap();
+    let back = SparseLayers::from_main(SparseIndex::read(&path, n).unwrap());
+    same_as_flat(&back, n);
+    // Trailing empty rows past every layer still count as slots.
+    let _shared = l.clone();
+    let upto = n + (2 + 3 - n % 3) % 3;
+    push(&mut l, &mut n, upto);
+    assert!(layer_row(n).is_none());
+    l.push_row(None);
+    n += 1;
+    same_as_flat(&l, n);
+    l.write(&path).unwrap();
+    assert_eq!(SparseIndex::read(&path, n).unwrap().n_slots(), n);
+    assert!(l.freeze());
+    let fold = l.build_next_main();
+    l = l.compacted(&(0..n).collect::<Vec<_>>());
+    assert!(!l.install_main(fold));
+    same_as_flat(&l, n);
+    l.clear();
+    assert!(!l.freeze());
+}
 
-    #[test]
-    fn default_index_grows_from_no_rows() {
-        let mut idx = SparseIndex::default();
-        idx.push_row(None);
-        idx.push_row(Some(&sv(&[(4, 2)])));
-        assert_eq!(idx.n_slots(), 2);
-        assert_eq!(
-            idx.scores_all(&sv(&[(4, 3), (9, 1)])),
-            (SlotScores::U32(vec![0, 6]), 6, 1)
-        );
-    }
+/// Scores past `u32` in one layer widen every layer's scores to `u64`.
+#[test]
+fn layers_widen_scores_to_u64() {
+    let mut l = SparseLayers::default();
+    l.push_row(Some(&sv(&[(0, 3), (1, 2)])));
+    let _reader = l.clone();
+    l.push_row(Some(&sv(&[(0, u16::MAX), (1, u16::MAX)])));
+    l.push_row(None);
+    let q = sv(&[(0, u16::MAX), (1, u16::MAX)]);
+    let (sc, max, _) = l.scores_all(&q);
+    let big = 2 * u64::from(u16::MAX) * u64::from(u16::MAX);
+    assert!(matches!(sc, SlotScores::U64(_)));
+    assert_eq!(
+        (sc.get(0), sc.get(1), sc.get(2), max),
+        (5 * u64::from(u16::MAX), big, 0, big)
+    );
+}
 
-    #[test]
-    fn persist_compact_clear() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join(SPARSE_FILE);
-        let mut ix = SparseIndex::with_empty_rows(0);
-        ix.push_row(Some(&sv(&[(1, 2), (7, 3)])));
-        ix.push_row(None);
-        ix.push_row(Some(&sv(&[(7, 9)])));
-        ix.write(&p).unwrap();
-        let back = SparseIndex::read(&p, 3).unwrap();
-        assert_eq!(back.row(0), ix.row(0));
-        assert_eq!(back.row(1), None);
-        assert_eq!(back.row(2), ix.row(2));
-        assert!(SparseIndex::read(&p, 4).is_err());
-        let c = back.compacted(&[0, 2]);
-        assert_eq!((c.n_slots(), c.nnz()), (2, 3));
-        assert_eq!(
-            c.search(&sv(&[(7, 1)]), 5, |_| true).0,
-            vec![(1, 9), (0, 3)]
-        );
-        let mut e = c.clone();
-        e.clear();
-        assert_eq!((e.n_slots(), e.nnz()), (0, 0));
-        SparseIndex::default().write(&p).unwrap();
-        assert_eq!(SparseIndex::read(&p, 0).unwrap().n_slots(), 0);
-        let good = fs::read(&p).unwrap();
-        for (i, bad) in [
-            b"XXXX".to_vec(),
-            [&good[..4], &2u32.to_le_bytes()[..], &good[8..]].concat(),
-            good[..good.len() - 1].to_vec(),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let q = dir.path().join(format!("bad{i}.bin"));
-            fs::write(&q, bad).unwrap();
-            assert!(SparseIndex::read(&q, 0).is_err());
+fn brute(
+    ix: &SparseIndex,
+    q: &SparseVector,
+    k: usize,
+    ok: &dyn Fn(usize) -> bool,
+) -> Vec<(usize, u64)> {
+    let mut all: Vec<(usize, u64)> = (0..ix.n_slots())
+        .filter(|&s| ok(s))
+        .filter_map(|s| ix.row(s).map(|r| (s, r.dot(q))))
+        .filter(|&(_, x)| x > 0)
+        .collect();
+    all.sort_unstable_by_key(|&(s, x)| (Reverse(x), s));
+    all.truncate(k);
+    all
+}
+
+#[test]
+fn search_equals_brute_force() {
+    let mut s = 99u64;
+    let mut next = |m: u64| {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (s >> 33) % m
+    };
+    let mut ix = SparseIndex::with_empty_rows(0);
+    for slot in 0..3000usize {
+        if slot % 17 == 0 {
+            ix.push_row(None);
+            continue;
         }
-        // Non-canonical row and non-monotone offsets.
-        let mut ix2 = SparseIndex::with_empty_rows(0);
-        ix2.push_row(Some(&sv(&[(1, 2), (7, 3)])));
-        ix2.write(&p).unwrap();
-        let mut raw = fs::read(&p).unwrap();
-        let dims0 = 24 + 2 * 8;
-        raw[dims0..dims0 + 4].copy_from_slice(&9u32.to_le_bytes());
-        fs::write(&p, &raw).unwrap();
-        assert!(SparseIndex::read(&p, 1).is_err());
-        raw[24 + 8..24 + 16].copy_from_slice(&1u64.to_le_bytes());
-        fs::write(&p, &raw).unwrap();
-        assert!(SparseIndex::read(&p, 1).is_err());
+        let nnz = 1 + next(12) as usize;
+        let t: Vec<(u32, u16)> = (0..nnz)
+            .map(|_| {
+                (
+                    next(400) as u32,
+                    1 + next(if slot % 5 == 0 { 60000 } else { 30 }) as u16,
+                )
+            })
+            .collect::<HashMap<_, _>>()
+            .into_iter()
+            .collect();
+        ix.push_row(Some(&sv(&t)));
     }
+    for qi in 0..60 {
+        let t: Vec<(u32, u16)> = (0..1 + qi % 6)
+            .map(|_| (next(400) as u32, 1 + next(500) as u16))
+            .collect::<HashMap<_, _>>()
+            .into_iter()
+            .collect();
+        let q = sv(&t);
+        for k in [1usize, 3, 10, 100] {
+            let ok = |s: usize| s % 3 != 1 || qi % 2 == 0;
+            let (got, _) = ix.search(&q, k, ok);
+            assert_eq!(got, brute(&ix, &q, k, &ok), "q={qi} k={k}");
+        }
+    }
+    // Ties: identical rows, the smaller slot wins.
+    let mut tie = SparseIndex::with_empty_rows(0);
+    for _ in 0..300 {
+        tie.push_row(Some(&sv(&[(5, 2)])));
+    }
+    let (got, _) = tie.search(&sv(&[(5, 1)]), 2, |_| true);
+    assert_eq!(got, vec![(0, 2), (1, 2)]);
+    assert!(tie.search(&sv(&[(5, 1)]), 0, |_| true).0.is_empty());
+}
+
+/// The forward (row) and term-at-a-time paths score the same slots identically, so every
+/// tie policy cuts them the same way.
+#[test]
+fn forward_and_taat_agree() {
+    let mut s = 7u64;
+    let mut next = |m: u64| {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (s >> 33) % m
+    };
+    let mut ix = SparseIndex::with_empty_rows(0);
+    for slot in 0..2000usize {
+        if slot % 13 == 0 {
+            ix.push_row(None);
+            continue;
+        }
+        let t: Vec<(u32, u16)> = (0..1 + next(20))
+            .map(|_| {
+                (
+                    next(300) as u32,
+                    1 + next(if slot % 7 == 0 { 65535 } else { 4 }) as u16,
+                )
+            })
+            .collect::<HashMap<_, _>>()
+            .into_iter()
+            .collect();
+        ix.push_row(Some(&sv(&t)));
+    }
+    let policies = [
+        TiePolicy::Cut,
+        TiePolicy::IncludeAll,
+        TiePolicy::IncludeUpTo(12),
+    ];
+    for qi in 0..80 {
+        let t: Vec<(u32, u16)> = (0..1 + qi % 9)
+            .map(|_| {
+                (
+                    next(300) as u32,
+                    1 + next(if qi % 4 == 0 { 65535 } else { 3 }) as u16,
+                )
+            })
+            .collect::<HashMap<_, _>>()
+            .into_iter()
+            .collect();
+        let q = sv(&t);
+        let stride = 1 + next(40) as usize;
+        let cands: Vec<usize> = (0..ix.n_slots())
+            .filter(|s| s % stride == qi % stride)
+            .collect();
+        let dead = |s: usize| s % 11 == 3;
+        let allowed = |s: usize| !dead(s) && cands.binary_search(&s).is_ok();
+        let terms: Vec<(u16, &Postings)> = q
+            .indices()
+            .iter()
+            .zip(q.weights())
+            .filter_map(|(d, &w)| ix.postings.get(d).map(|p| (w, p)))
+            .collect();
+        let mut fwd = ix.score_forward(&q, &cands, &allowed);
+        let mut taat = ix.score_taat(&terms, Some(&cands), ix.n_slots(), &allowed);
+        fwd.sort_unstable();
+        taat.sort_unstable();
+        assert_eq!(fwd, taat, "q={qi}");
+        for k in [1usize, 5, 10] {
+            let taat_k = ix.score_taat(&terms, Some(&cands), k, &allowed);
+            for &p in &policies {
+                let key = |slot: usize| (slot * 31) % 97;
+                assert_eq!(
+                    top_k_with_ties(fwd.clone(), k, key, p),
+                    top_k_with_ties(taat_k.clone(), k, key, p),
+                    "q={qi} k={k}"
+                );
+                assert_eq!(
+                    ix.search_by(&q, k, Some(&cands), allowed, key, p).0,
+                    top_k_with_ties(fwd.clone(), k, key, p).0,
+                    "q={qi} k={k}"
+                );
+            }
+        }
+    }
+    // `search_by` takes the forward path for a few candidates of a common term, scores a
+    // candidate sharing no term as absent, and returns nothing for an empty candidate set.
+    let mut tied = SparseIndex::with_empty_rows(0);
+    for slot in 0..3000usize {
+        tied.push_row(Some(&sv(&[(1, 2), (2 + (slot % 5) as u32, 1)])));
+    }
+    let q = sv(&[(1, 3), (9, 1)]);
+    let cands = [4usize, 10, 11, 2999];
+    assert!(tied.forward_is_cheaper(&q, &cands, 3000));
+    let all = |_: usize| true;
+    let (got, st) = tied.search_by(&q, 2, Some(&cands), all, Reverse, TiePolicy::Cut);
+    assert_eq!((got, st.ties_beyond_k), (vec![(2999, 6), (11, 6)], 2));
+    let (got, _) = tied.search_by(&sv(&[(9, 1)]), 2, Some(&cands), all, |s| s, TiePolicy::Cut);
+    assert!(got.is_empty());
+    let (got, st) = tied.search_by(&q, 2, Some(&[]), |_| false, |s| s, TiePolicy::IncludeAll);
+    assert!(got.is_empty() && st.ties_beyond_k == 0);
+
+    // Filtered TAAT (!forward_is_cheaper) with > 64 ascending scores and ties at kth threshold,
+    // plus k=0 fast return on collect_top_k.
+    let mut asc = SparseIndex::with_empty_rows(0);
+    for slot in 0..160usize {
+        let w = if slot >= 150 { 200 } else { (slot + 1) as u16 };
+        asc.push_row(Some(&sv(&[(1, w)])));
+    }
+    let q_taat = sv(&[(1, 1)]);
+    let cands_taat: Vec<usize> = (0..160usize).filter(|s| s % 2 == 0).collect();
+    assert!(!asc.forward_is_cheaper(&q_taat, &cands_taat, asc.postings[&1].slots.len()));
+    assert!(
+        asc.score_taat(&[(1, &asc.postings[&1])], Some(&cands_taat), 0, &|_| true)
+            .is_empty()
+    );
+    for p in policies {
+        let taat_res = asc.search_by(&q_taat, 3, Some(&cands_taat), |s| s < 158, |s| s, p);
+        let fwd_res = top_k_with_ties(
+            asc.score_forward(&q_taat, &cands_taat, &|s| s < 158),
+            3,
+            |s| s,
+            p,
+        );
+        assert_eq!(taat_res.0, fwd_res.0);
+        assert_eq!(taat_res.1.ties_beyond_k, fwd_res.1);
+    }
+}
+
+#[test]
+fn default_index_grows_from_no_rows() {
+    let mut idx = SparseIndex::default();
+    idx.push_row(None);
+    idx.push_row(Some(&sv(&[(4, 2)])));
+    assert_eq!(idx.n_slots(), 2);
+    assert_eq!(
+        idx.scores_all(&sv(&[(4, 3), (9, 1)])),
+        (SlotScores::U32(vec![0, 6]), 6, 1)
+    );
+}
+
+#[test]
+fn persist_compact_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join(SPARSE_FILE);
+    let mut ix = SparseIndex::with_empty_rows(0);
+    ix.push_row(Some(&sv(&[(1, 2), (7, 3)])));
+    ix.push_row(None);
+    ix.push_row(Some(&sv(&[(7, 9)])));
+    ix.write(&p).unwrap();
+    let back = SparseIndex::read(&p, 3).unwrap();
+    assert_eq!(back.row(0), ix.row(0));
+    assert_eq!(back.row(1), None);
+    assert_eq!(back.row(2), ix.row(2));
+    assert!(SparseIndex::read(&p, 4).is_err());
+    let c = back.compacted(&[0, 2]);
+    assert_eq!((c.n_slots(), c.nnz()), (2, 3));
+    assert_eq!(
+        c.search(&sv(&[(7, 1)]), 5, |_| true).0,
+        vec![(1, 9), (0, 3)]
+    );
+    let mut e = c.clone();
+    e.clear();
+    assert_eq!((e.n_slots(), e.nnz()), (0, 0));
+    SparseIndex::default().write(&p).unwrap();
+    assert_eq!(SparseIndex::read(&p, 0).unwrap().n_slots(), 0);
+    let good = fs::read(&p).unwrap();
+    for (i, bad) in [
+        b"XXXX".to_vec(),
+        [&good[..4], &2u32.to_le_bytes()[..], &good[8..]].concat(),
+        good[..good.len() - 1].to_vec(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let q = dir.path().join(format!("bad{i}.bin"));
+        fs::write(&q, bad).unwrap();
+        assert!(SparseIndex::read(&q, 0).is_err());
+    }
+    // Non-canonical row and non-monotone offsets.
+    let mut ix2 = SparseIndex::with_empty_rows(0);
+    ix2.push_row(Some(&sv(&[(1, 2), (7, 3)])));
+    ix2.write(&p).unwrap();
+    let mut raw = fs::read(&p).unwrap();
+    let dims0 = 24 + 2 * 8;
+    raw[dims0..dims0 + 4].copy_from_slice(&9u32.to_le_bytes());
+    fs::write(&p, &raw).unwrap();
+    assert!(SparseIndex::read(&p, 1).is_err());
+    raw[24 + 8..24 + 16].copy_from_slice(&1u64.to_le_bytes());
+    fs::write(&p, &raw).unwrap();
+    assert!(SparseIndex::read(&p, 1).is_err());
+}

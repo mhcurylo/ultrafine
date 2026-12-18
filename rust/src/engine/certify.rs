@@ -17,7 +17,6 @@ pub(crate) trait TieOrder: Sync {
     }
 }
 
-
 /// `VerifiedIndex` order: the slot is the identifier at this layer.
 pub(crate) struct BySlot;
 

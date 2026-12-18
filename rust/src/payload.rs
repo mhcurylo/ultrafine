@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::util::cow_vec::{ChunkedVec, CowMap};
 use crate::error::{Result, UltrafineError};
+use crate::util::cow_vec::{ChunkedVec, CowMap};
 
 pub const PAYLOAD_MAGIC: &[u8; 4] = b"UFP1";
 pub const PAYLOAD_VERSION: u32 = 1;

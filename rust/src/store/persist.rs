@@ -8,10 +8,10 @@ use crate::payload::{PayloadSpan, PayloadStore};
 use crate::quant::NORM_Q20_LIMIT;
 use crate::sparse::{SPARSE_FILE, SparseIndex, SparseLayers};
 use crate::ttl::ExpiryLayers;
+use crate::types::Metric;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use crate::types::Metric;
 
 pub(super) fn fresh_layout_epoch() -> u64 {
     use std::hash::{BuildHasher, Hasher};

@@ -1,5 +1,10 @@
 //! Compaction: gathering live slots into a fresh index.
 
+use super::VerifiedIndex;
+use super::build::{BULK_PAR_MIN_DOCS, huge_vec};
+use super::exact::{ExactStore, open_exact_file};
+use super::ufv;
+use super::ufv::{temp_sibling_path, write_ufv3_file};
 use crate::error::Result;
 use crate::simd::{QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS, tile_code_offset};
 use crate::threads::{Threads, fan_out};
@@ -8,11 +13,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::OnceLock;
-use super::VerifiedIndex;
-use super::build::{BULK_PAR_MIN_DOCS, huge_vec};
-use super::exact::{ExactStore, open_exact_file};
-use super::ufv;
-use super::ufv::{temp_sibling_path, write_ufv3_file};
 
 pub(crate) struct CompactedTiles {
     n_tiles: usize,

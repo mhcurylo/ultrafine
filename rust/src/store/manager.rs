@@ -1,14 +1,14 @@
 //! Multi-collection manager.
 
-use crate::error::{Result, UltrafineError};
-use crate::threads::ThreadBudget;
-use std::fs;
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Arc;
 use super::VerifiedStore;
 use super::types::CollectionInfo;
+use crate::error::{Result, UltrafineError};
+use crate::threads::ThreadBudget;
 use crate::types::Metric;
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::RwLock;
 
 /// Multi-collection manager (`create`/`list`/`delete`/`info`/`reset`) over `VerifiedStore`.

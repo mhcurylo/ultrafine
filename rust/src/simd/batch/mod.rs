@@ -6,18 +6,18 @@ use crate::simd::TILE_BLOCK_BYTES;
 use crate::simd::TILE_DOCS;
 use crate::simd::TierKind;
 #[cfg(target_arch = "x86_64")]
+use crate::simd::avx512;
+#[cfg(target_arch = "x86_64")]
 use crate::simd::batch::avx2::pack_batch_avx2;
-#[cfg(target_arch = "aarch64")]
-use crate::simd::batch::neon::pack_batch_neon_i8mm;
 #[cfg(target_arch = "x86_64")]
 use crate::simd::batch::avx2::score_tiles_batch_avx2;
+#[cfg(target_arch = "aarch64")]
+use crate::simd::batch::neon::pack_batch_neon_i8mm;
 #[cfg(target_arch = "aarch64")]
 use crate::simd::batch::neon::score_tiles_batch_neon_dotprod;
 #[cfg(target_arch = "aarch64")]
 use crate::simd::batch::neon::score_tiles_batch_neon_i8mm;
 use crate::simd::score_tiles_tracked_with_tier;
-#[cfg(target_arch = "x86_64")]
-use crate::simd::avx512;
 
 #[cfg(target_arch = "x86_64")]
 pub(in crate::simd) mod avx2;

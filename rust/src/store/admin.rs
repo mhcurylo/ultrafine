@@ -1,17 +1,19 @@
 //! Info, verification, scrub, stats, metadata and clock accessors of `VerifiedStore`.
 
+use super::VerifiedStore;
+use super::integrity::verify_dir_unlocked;
+use super::types::{
+    CollectionInfo, ScrubCursor, ScrubIssue, ScrubProgress, StoreStats, VerifyReport,
+};
+use super::vectors::Vectors;
 use crate::disk::checksum;
+use crate::disk::wal::DirLock;
 use crate::error::{Result, UltrafineError};
 use crate::ttl::Clock;
-use crate::disk::wal::DirLock;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use super::VerifiedStore;
-use super::integrity::verify_dir_unlocked;
-use super::types::{CollectionInfo, ScrubCursor, ScrubIssue, ScrubProgress, StoreStats, VerifyReport};
-use super::vectors::Vectors;
 
 const METADATA_MAX_KEYS: usize = 64;
 

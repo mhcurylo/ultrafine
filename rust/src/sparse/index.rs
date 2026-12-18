@@ -263,7 +263,12 @@ impl SparseIndex {
     }
 
     /// A merge step over a candidate's row costs about 3 accumulator adds (fiqa: 1.9 vs 0.7 ns).
-    pub(super) fn forward_is_cheaper(&self, query: &SparseVector, cands: &[usize], postings: usize) -> bool {
+    pub(super) fn forward_is_cheaper(
+        &self,
+        query: &SparseVector,
+        cands: &[usize],
+        postings: usize,
+    ) -> bool {
         let rows: usize = cands.iter().map(|&s| self.row_nnz(s)).sum();
         3 * (rows + cands.len() * query.nnz()) < postings
     }

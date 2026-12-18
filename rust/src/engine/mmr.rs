@@ -1,12 +1,12 @@
 //! Maximal-marginal-relevance search and re-rank.
 
-use crate::error::{Result, UltrafineError};
-use crate::simd::dot_i16_i16;
-use crate::threads::Threads;
-use super::{SearchResult, VerifiedIndex};
 use super::certify::{BySlot, SearchCertificate, TieOrder};
 use super::metric::Identity;
 use super::scan::ScanMask;
+use super::{SearchResult, VerifiedIndex};
+use crate::error::{Result, UltrafineError};
+use crate::simd::dot_i16_i16;
+use crate::threads::Threads;
 
 /// Maximal-marginal-relevance re-rank of `base_res` (candidates in score order) to `k` hits;
 /// `row(i)` is the padded exact row of hit index `i`. `lambda_mult` must be in `[0, 1]`.

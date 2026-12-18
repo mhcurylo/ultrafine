@@ -1,15 +1,15 @@
 //! Point lookups, listing, counting and state hashing of `VerifiedStore`.
 
+use super::VerifiedStore;
+use super::state_hash::StateHasher;
 #[cfg(doc)]
 use super::types::ExactVector;
+use super::types::{ListCursor, ListPage, StoredRecord};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::payload::PayloadStore;
 use crate::sparse::SparseVector;
-use super::state_hash::StateHasher;
 use serde_json::Value;
-use super::VerifiedStore;
-use super::types::{ListCursor, ListPage, StoredRecord};
 
 /// Read one payload; `strict == false` (the non-`try_` getters) maps a corrupt frame to `null`.
 fn read_payload(payloads: &PayloadStore, slot: usize, strict: bool) -> Result<Value> {

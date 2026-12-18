@@ -1,8 +1,8 @@
 //! Append-only WAL writer.
 
 use std::fs::{File, OpenOptions};
-use std::path::Path;
 use std::io::Write;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::frame::{WAL_HEADER_LEN, WalOp, encode_frame_into, estimate_frame_len, wal_header};
@@ -172,4 +172,3 @@ impl WalWriter {
         self.bytes_written >= cfg.wal_max_bytes || self.ops_written >= cfg.wal_max_ops
     }
 }
-

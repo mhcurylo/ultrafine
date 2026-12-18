@@ -1,8 +1,8 @@
 //! Score maps: how Stage-1 dot intervals and exact dots become ranking keys.
 
+use super::VerifiedIndex;
 use super::certify::StreamingTopK;
 use super::query::PreparedQuery;
-use super::VerifiedIndex;
 use crate::types::S_REF;
 
 /// Per-doc record of the integer Dot / L2 map: one 16-byte stream per doc, so

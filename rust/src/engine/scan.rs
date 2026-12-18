@@ -1,19 +1,19 @@
 //! Stage-1 scan over candidate slots: masks, chunking, and segment scans.
 
-use crate::util::bitset::ChunkedBitset;
-use crate::simd::{
-    BatchQuery, BatchQueryPack, MAX_BATCH_Q, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
-    pack_doc_into_scratch_tile, prefetch_doc_in_tile,
-};
-use crate::threads::{Threads, fan_out};
-use rayon::prelude::{IntoParallelIterator, ParallelIterator};
-use roaring::RoaringBitmap;
-use std::sync::atomic::AtomicI64;
 use super::VerifiedIndex;
 use super::certify::{StreamingPartition, StreamingTopK};
 use super::finish::FINISH_PAR_MIN_DOCS;
 use super::metric::ScoreMap;
 use super::query::PreparedQuery;
+use crate::simd::{
+    BatchQuery, BatchQueryPack, MAX_BATCH_Q, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
+    pack_doc_into_scratch_tile, prefetch_doc_in_tile,
+};
+use crate::threads::{Threads, fan_out};
+use crate::util::bitset::ChunkedBitset;
+use rayon::prelude::{IntoParallelIterator, ParallelIterator};
+use roaring::RoaringBitmap;
+use std::sync::atomic::AtomicI64;
 
 /// Exact rows hinted (`madvise(WILLNEED)`) ahead of the second-pass reads.
 pub(super) const PREFETCH_WINDOW: usize = 256;
@@ -230,7 +230,11 @@ fn score_tiles_all_queries(
 /// `map.stage` of a tracked score, skipped for identity maps.
 #[inline(always)]
 fn staged<M: ScoreMap>(map: &M, doc: usize, (v, e): (i64, u64)) -> (i64, u64) {
-    if M::IDENTITY { (v, e) } else { map.stage(doc, v, e) }
+    if M::IDENTITY {
+        (v, e)
+    } else {
+        map.stage(doc, v, e)
+    }
 }
 
 impl VerifiedIndex {
@@ -538,13 +542,21 @@ impl VerifiedIndex {
                             r_l2: &sc.r_l2,
                             d_hat_l2: &sc.d_hat_l2,
                         };
-                        score_tiles_all_queries(&groups, &mut bufs, (0, 1, n_pack), packed, |qi, buf| {
-                            let (acc, map) = (&mut accs[qi], &maps[qi]);
-                            for ((j, &id), &ve) in ids[p..p + n_pack].iter().enumerate().zip(buf) {
-                                let (v, e) = staged(map, id, ve);
-                                acc.push(base + p + j, v, e);
-                            }
-                        });
+                        score_tiles_all_queries(
+                            &groups,
+                            &mut bufs,
+                            (0, 1, n_pack),
+                            packed,
+                            |qi, buf| {
+                                let (acc, map) = (&mut accs[qi], &maps[qi]);
+                                for ((j, &id), &ve) in
+                                    ids[p..p + n_pack].iter().enumerate().zip(buf)
+                                {
+                                    let (v, e) = staged(map, id, ve);
+                                    acc.push(base + p + j, v, e);
+                                }
+                            },
+                        );
                         p += n_pack;
                     }
                 }

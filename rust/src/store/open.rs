@@ -1,28 +1,28 @@
 //! Constructors and the open/load path of `VerifiedStore`.
 
-use crate::util::bitset::ChunkedBitset;
-use crate::util::cow_vec::ChunkedVec;
-use crate::error::{Result, UltrafineError};
-use crate::filter::index::MetaLayers;
-use crate::payload::PayloadStore;
-use crate::sparse::SparseLayers;
-use crate::threads::ThreadBudget;
-use crate::ttl::SystemClock;
-use crate::disk::config::StoreConfig;
-use crate::disk::manifest::{read_manifest, write_manifest_atomic};
-use crate::disk::wal::{DirLock, WalWriter, replay_wal_with};
-use std::{fs, io};
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use super::VerifiedStore;
 use super::chunks::{DiskLayout, load_layout};
 use super::ids::LazyIds;
 use super::inner::StoreInner;
 use super::persist::{build_loaded_slot_maps, fresh_layout_epoch};
 use super::query::SearchTelemetry;
-use crate::types::Metric;
 use super::write::resolve_sparse_scale;
+use crate::disk::config::StoreConfig;
+use crate::disk::manifest::{read_manifest, write_manifest_atomic};
+use crate::disk::wal::{DirLock, WalWriter, replay_wal_with};
+use crate::error::{Result, UltrafineError};
+use crate::filter::index::MetaLayers;
+use crate::payload::PayloadStore;
+use crate::sparse::SparseLayers;
+use crate::threads::ThreadBudget;
+use crate::ttl::SystemClock;
+use crate::types::Metric;
+use crate::util::bitset::ChunkedBitset;
+use crate::util::cow_vec::ChunkedVec;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::{fs, io};
 
 impl VerifiedStore {
     /// A purely in-memory store (no directory, no WAL); `dim` may be `None` to infer it on the

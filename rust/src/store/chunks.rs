@@ -17,26 +17,29 @@
 //! sets bits between full generations (clear and compaction write one), so each bitmap is a
 //! superset of the deletions every earlier file records.
 
+use super::inner::{DELTA_CAP, DELTA_MIN, StoreInner};
+use super::persist::{PersistedStoreState, load_state_and_index};
+use super::vectors::{VectorPart, Vectors};
 use crate::disk::checksum;
-use crate::util::bitset::ChunkedBitset;
+use crate::disk::manifest::delta_dir_name;
+use crate::disk::manifest::{
+    Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, wal_file_name,
+    write_manifest_atomic,
+};
+use crate::disk::state_file::{DeltaState, read_delta, write_delta};
+use crate::disk::wal::WalWriter;
 use crate::engine::VerifiedIndex;
 use crate::error::{Result, UltrafineError};
+use crate::payload::{FileSpan, PayloadFile};
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::quant::NORM_Q20_LIMIT;
 use crate::sparse::{SPARSE_FILE, SparseIndex};
 use crate::threads::INLINE;
-use crate::disk::manifest::{Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, wal_file_name, write_manifest_atomic};
-use crate::disk::wal::WalWriter;
-use std::fs;
+use crate::util::bitset::ChunkedBitset;
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use super::inner::{DELTA_CAP, DELTA_MIN, StoreInner};
-use super::persist::{PersistedStoreState, load_state_and_index};
-use super::vectors::{VectorPart, Vectors};
-use crate::payload::{FileSpan, PayloadFile};
-use crate::disk::state_file::{DeltaState, read_delta, write_delta};
-use crate::disk::manifest::delta_dir_name;
 
 /// One delta chunk on disk.
 #[derive(Clone, Debug)]

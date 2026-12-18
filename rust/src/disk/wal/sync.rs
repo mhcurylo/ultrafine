@@ -139,7 +139,9 @@ impl WalSync {
             let file = st.file.clone();
             drop(st);
             let started = Instant::now();
-            let res = file.as_deref().map_or(Ok(()), crate::disk::durable::sync_data);
+            let res = file
+                .as_deref()
+                .map_or(Ok(()), crate::disk::durable::sync_data);
             let took = started.elapsed();
             st = self.state();
             st.syncing = false;
@@ -206,4 +208,3 @@ mod sync_tests {
         ));
     }
 }
-

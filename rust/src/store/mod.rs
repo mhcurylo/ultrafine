@@ -26,10 +26,9 @@ pub use types::{
     StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifyReport,
 };
 
-
+use crate::disk::wal::DirLock;
 use crate::threads::ThreadBudget;
 use crate::types::Metric;
-use crate::disk::wal::DirLock;
 use inner::StoreInner;
 use query::SearchTelemetry;
 use std::path::PathBuf;

@@ -1,14 +1,14 @@
 //! Published-version access, the write guard, and the mutation entry points.
 
+use super::VerifiedStore;
+use super::inner::{StoreInner, append_frames};
+use crate::disk::config::FsyncPolicy;
+use crate::disk::wal::{WalOp, WalSync};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::sparse::SparseVector;
-use crate::disk::config::FsyncPolicy;
-use crate::disk::wal::{WalOp, WalSync};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use super::VerifiedStore;
-use super::inner::{StoreInner, append_frames};
 
 /// What a write's `plan` step decided (`VerifiedStore::mutate`).
 pub(super) enum Planned<P, T> {
@@ -36,7 +36,10 @@ pub(super) enum Update {
 }
 
 /// Tombstone `slots` (live, distinct), logged as one `Delete` per slot; nothing if empty.
-pub(super) fn plan_tombstones(guard: &StoreInner, slots: Vec<usize>) -> Result<Planned<Vec<usize>, usize>> {
+pub(super) fn plan_tombstones(
+    guard: &StoreInner,
+    slots: Vec<usize>,
+) -> Result<Planned<Vec<usize>, usize>> {
     if slots.is_empty() {
         return Ok(Planned::Done(0));
     }

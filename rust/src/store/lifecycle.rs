@@ -1,14 +1,16 @@
 //! Checkpoint, fold, compact, close, save, snapshot and backup of `VerifiedStore`.
 
-use crate::error::{Result, UltrafineError};
-use crate::disk::manifest::{cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, write_manifest_atomic};
+use super::VerifiedStore;
+use crate::disk::manifest::{
+    cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, write_manifest_atomic,
+};
 use crate::disk::wal::DirLock;
-use std::{fs, io};
+use crate::error::{Result, UltrafineError};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, MutexGuard, PoisonError, TryLockError};
-use super::VerifiedStore;
+use std::{fs, io};
 
 fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
     let Some(p) = persist_dir else {

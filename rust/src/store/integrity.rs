@@ -1,15 +1,15 @@
 //! Offline integrity verification of a store directory.
 
+use super::persist::read_store_state;
+use super::types::{CheckStatus, FileCheck, VerifyReport};
 use crate::disk::checksum;
+use crate::disk::manifest::{gen_dir_name, read_manifest};
+use crate::disk::wal::replay_wal_with;
 use crate::engine::VerifiedIndex;
 use crate::error::{Result, UltrafineError};
 use crate::payload::{PayloadSpan, PayloadStore};
-use crate::disk::manifest::{gen_dir_name, read_manifest};
-use crate::disk::wal::replay_wal_with;
 use std::io;
 use std::path::Path;
-use super::persist::read_store_state;
-use super::types::{CheckStatus, FileCheck, VerifyReport};
 
 /// Error messages kept per file in a [`VerifyReport`] (the total count is always reported).
 pub(super) const VERIFY_MAX_ERRORS: usize = 8;

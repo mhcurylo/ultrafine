@@ -1,12 +1,12 @@
 //! Stages 2-3 of a search: refinement and certification of Stage-1 survivors.
 
-use crate::types::{S_REF, TiePolicy};
-use std::time::Instant;
-use super::{PassTimings, SearchResult, VerifiedIndex};
 use super::certify::{SearchCertificate, StreamingPartition, TieOrder, certify_topk_scores};
 use super::metric::ScoreMap;
 use super::query::PreparedQuery;
 use super::scan::{PREFETCH_WINDOW, Seg};
+use super::{PassTimings, SearchResult, VerifiedIndex};
+use crate::types::{S_REF, TiePolicy};
+use std::time::Instant;
 
 const STAGE15_REFINE_THRESHOLD: usize = 64;
 

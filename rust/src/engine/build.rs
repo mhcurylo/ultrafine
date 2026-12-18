@@ -1,7 +1,14 @@
 //! Index construction: quantization, tile packing, and bulk ingest.
 
+use super::exact::ExactStore;
+use super::ufv;
+use super::ufv::create_parent_dir;
+use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
 use crate::error::{Result, UltrafineError};
-use crate::quant::{quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, validate_finite_f32, validate_finite_f64};
+use crate::quant::{
+    quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, validate_finite_f32,
+    validate_finite_f64,
+};
 use crate::simd::{QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS, tile_code_offset};
 use crate::threads::{Threads, fan_out};
 use crate::types::BLOCK_SIZE;
@@ -11,10 +18,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
-use super::exact::ExactStore;
-use super::ufv;
-use super::ufv::create_parent_dir;
 
 const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
 

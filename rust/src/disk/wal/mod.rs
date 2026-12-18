@@ -7,14 +7,14 @@ mod replay;
 mod sync;
 mod writer;
 
+pub use frame::{WAL_HEADER_LEN, WalOp, WalVector};
 #[cfg(feature = "__internals")]
 pub use frame::{WAL_MAGIC, WAL_VERSION};
-pub use frame::{WAL_HEADER_LEN, WalOp, WalVector};
 pub use lock::DirLock;
 #[cfg(feature = "__internals")]
-pub use replay::replay_wal;
-#[cfg(feature = "__internals")]
 pub use replay::WalReplayResult;
+#[cfg(feature = "__internals")]
+pub use replay::replay_wal;
 pub use replay::replay_wal_with;
 pub(crate) use sync::WalSync;
 pub use writer::WalWriter;
