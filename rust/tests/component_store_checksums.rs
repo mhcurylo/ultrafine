@@ -196,13 +196,22 @@ fn scrub_restarts_when_a_checkpoint_replaces_the_generation() {
     store.delete(&["r0".to_string()]).unwrap();
     store.checkpoint().unwrap();
 
+    // A delta checkpoint keeps Main: the scrub resumes and then covers the new chunk.
+    let p = store.scrub(Some(cursor), u64::MAX).unwrap();
+    assert!(!p.restarted);
+    assert_eq!(p.gen_id, cursor.gen_id);
+    assert!(p.issues.is_empty() && p.next.is_none());
+    assert!(p.blocks_checked > 0);
+    assert!(tmp.path().join("delta_000003").join("delta.bin").exists());
+
+    // A full checkpoint (compaction) replaces Main: a cursor from before restarts.
+    store.compact().unwrap();
     let p = store.scrub(Some(cursor), u64::MAX).unwrap();
     assert!(p.restarted);
-    assert_eq!(p.gen_id, cursor.gen_id + 1);
+    assert_eq!(p.gen_id, cursor.gen_id + 2);
     assert!(p.issues.is_empty() && p.next.is_none());
 
     // Compaction writes a fresh, fully covered generation too.
-    store.compact().unwrap();
     let rep = store.verify().unwrap();
     assert!(rep.is_ok(), "{rep:#?}");
     assert_eq!(check(&rep, CHECKSUMS_FILE).status, CheckStatus::Ok);

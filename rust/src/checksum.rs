@@ -33,6 +33,14 @@ pub const COVERED_FILES: [&str; 5] = [
     "payloads.bin",
     "sparse.bin",
 ];
+/// Delta chunk files covered by the sidecar, in scrub order (absent files are skipped).
+pub const CHUNK_FILES: [&str; 5] = [
+    "delta.bin",
+    "index.ufv",
+    "exact_i16.bin",
+    "payloads.bin",
+    "sparse.bin",
+];
 
 const MAGIC: &[u8; 4] = b"UFC1";
 const VERSION: u32 = 1;
@@ -88,8 +96,13 @@ fn hash_file_blocks(path: &Path, block_bytes: usize) -> Result<FileChecksums> {
 /// Hash every present [`COVERED_FILES`] entry of `gen_dir` and durably write the sidecar
 /// (temp file + `sync_all` + rename). The caller syncs the directory.
 pub fn write_checksums(gen_dir: &Path) -> Result<()> {
+    write_checksums_of(gen_dir, &COVERED_FILES)
+}
+
+/// [`write_checksums`] over the present entries of `names`.
+pub fn write_checksums_of(gen_dir: &Path, names: &[&str]) -> Result<()> {
     let mut files = Vec::new();
-    for name in COVERED_FILES {
+    for &name in names {
         let path = gen_dir.join(name);
         if path.exists() {
             files.push(hash_file_blocks(&path, BLOCK_BYTES)?);
@@ -192,7 +205,7 @@ pub fn read_checksums(gen_dir: &Path) -> Result<Option<ChecksumTable>> {
         let name = std::str::from_utf8(r.take(name_len)?)
             .map_err(|_| corrupt("non-utf8 file name"))?
             .to_string();
-        if !COVERED_FILES.contains(&name.as_str()) {
+        if !COVERED_FILES.contains(&name.as_str()) && !CHUNK_FILES.contains(&name.as_str()) {
             return Err(corrupt(format!("unexpected file name {name:?}")));
         }
         let file_len = r.u64()?;

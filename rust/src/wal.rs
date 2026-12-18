@@ -183,6 +183,27 @@ pub struct Manifest {
     /// Cached uniqueness of live dedup keys (`doc_id.unwrap_or(id)`) at this checkpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unique_doc_ids: Option<bool>,
+    /// Generation holding Main (`gen_NNNNNN/`) when it is older than `gen_id`; absent means
+    /// `gen_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_gen: Option<u64>,
+    /// Delta chunks (`delta_NNNNNN/`) on top of Main, ascending; the last is `gen_id`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chunks: Vec<u64>,
+}
+
+impl Manifest {
+    /// The generation directory holding Main.
+    #[must_use]
+    pub fn main_gen(&self) -> u64 {
+        self.main_gen.unwrap_or(self.gen_id)
+    }
+}
+
+/// Directory name of the delta chunk written by checkpoint `id`.
+#[must_use]
+pub fn delta_dir_name(id: u64) -> String {
+    format!("delta_{id:06}")
 }
 
 /// Exclusive OS writer lock held on `<persist_dir>/.lock` for the lifetime of `VerifiedStore`.
@@ -1047,6 +1068,22 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
             manifest.format_version, manifest.gen_id
         )));
     }
+    let main = manifest.main_gen();
+    let chunks_ok = match manifest.chunks.last() {
+        None => main == manifest.gen_id,
+        Some(&last) => {
+            last == manifest.gen_id
+                && main > 0
+                && manifest.chunks[0] > main
+                && manifest.chunks.windows(2).all(|w| w[0] < w[1])
+        }
+    };
+    if !chunks_ok {
+        return Err(UltrafineError::CorruptIndex(format!(
+            "manifest main_gen {main} and chunks {:?} do not end at gen_id {}",
+            manifest.chunks, manifest.gen_id
+        )));
+    }
     if manifest.wal_file != wal_file_name(manifest.gen_id) {
         return Err(UltrafineError::CorruptIndex(format!(
             "manifest wal_file '{}' does not match gen_id {}",
@@ -1081,9 +1118,10 @@ pub fn write_manifest_atomic(dir: &Path, manifest: &Manifest) -> Result<()> {
 
 /// Clean up orphaned `manifest.json.tmp` / `.manifest.json.tmp.*` files and unreferenced
 /// `gen_*` / `wal_*.bin` artifacts not matching `active_gen_id`.
-pub fn cleanup_orphaned_files(dir: &Path, active_gen_id: u64) -> Result<()> {
-    let active_gen = gen_dir_name(active_gen_id);
-    let active_wal = wal_file_name(active_gen_id);
+pub fn cleanup_orphaned_files(dir: &Path, manifest: &Manifest) -> Result<()> {
+    let main = gen_dir_name(manifest.main_gen());
+    let active_wal = wal_file_name(manifest.gen_id);
+    let chunks: Vec<String> = manifest.chunks.iter().map(|&c| delta_dir_name(c)).collect();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -1093,7 +1131,10 @@ pub fn cleanup_orphaned_files(dir: &Path, active_gen_id: u64) -> Result<()> {
         let path = entry.path();
         if name_str == "manifest.json.tmp" || name_str.starts_with(".manifest.json.tmp.") {
             let _ = fs::remove_file(&path);
-        } else if name_str.starts_with("gen_") && name_str != active_gen && path.is_dir() {
+        } else if (name_str.starts_with("gen_") && name_str != main
+            || name_str.starts_with("delta_") && !chunks.iter().any(|c| c == name_str))
+            && path.is_dir()
+        {
             let _ = fs::remove_dir_all(&path);
         } else if name_str.starts_with("wal_")
             && name_str.ends_with(".bin")

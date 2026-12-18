@@ -387,3 +387,236 @@ pub fn read(gen_dir: &Path) -> Result<StoreState> {
     std::io::Read::read_to_end(&mut f, &mut bytes)?;
     decode(&bytes)
 }
+
+/// File name of a delta chunk's state inside `delta_NNNNNN/`.
+pub const DELTA_FILE: &str = "delta.bin";
+const DELTA_MAGIC: &[u8; 4] = b"UFD1";
+
+/// One delta chunk: rows `from..from + n` appended since the chunks before it, the payloads
+/// of older live slots replaced since then, and the deletion bitmap of every slot at the time
+/// it was written.
+///
+/// ```text
+/// "UFD1" | version u32
+/// from u64 | n u64 | dim u64 (u64::MAX = none) | sparse_nnz u64
+/// indexed_fields: u32 count, then (str, kind u8) each
+/// slot_to_id, slot_to_doc_id: n × u32 byte length (u32::MAX = none), then the bytes
+/// payload_spans: n × offset u64 (u64::MAX = none), n × len u32
+/// doc_norms_q20: n × u64
+/// patches: u64 count, then (slot u32, offset u64, len u32) each, slots ascending and below `from`
+/// expiries: u64 count, then (slot u32, expires_at_ms u64) each, for rows and patched slots
+/// tombstones: total u64 (= from + n), then ceil(total / 64) × u64 words, bit s of word s / 64
+/// crc32 of everything before it: u32
+/// ```
+///
+/// Spans point into the chunk's own `payloads.bin`. A row or patched slot without an expiry
+/// entry has none. Only the last chunk's tombstones are authoritative.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeltaState {
+    pub from: u64,
+    pub dim: Option<usize>,
+    pub sparse_nnz: u64,
+    pub indexed_fields: Vec<(String, FieldIndexType)>,
+    pub slot_to_id: Vec<Option<String>>,
+    pub slot_to_doc_id: Vec<Option<String>>,
+    pub payload_spans: Vec<Option<PayloadSpan>>,
+    pub doc_norms_q20: Vec<u64>,
+    pub patches: Vec<(u32, PayloadSpan)>,
+    pub expiries: Vec<(u32, u64)>,
+    /// One bit per slot `0..from + n`.
+    pub tombstone_words: Vec<u64>,
+    pub n_total: u64,
+}
+
+/// Encode a delta chunk into `w` (buffered by the caller).
+pub fn encode_delta(d: &DeltaState, w: impl Write) -> std::io::Result<()> {
+    let n = d.slot_to_id.len();
+    if [
+        d.slot_to_doc_id.len(),
+        d.payload_spans.len(),
+        d.doc_norms_q20.len(),
+    ]
+    .iter()
+    .any(|&c| c != n)
+        || d.n_total != d.from + n as u64
+        || d.tombstone_words.len() as u64 != d.n_total.div_ceil(64)
+    {
+        return Err(std::io::Error::other(
+            "delta chunk columns differ in length",
+        ));
+    }
+    let mut w = Crc {
+        w,
+        h: crc32fast::Hasher::new(),
+    };
+    w.write_all(DELTA_MAGIC)?;
+    w.write_all(&VERSION.to_le_bytes())?;
+    w.write_all(&d.from.to_le_bytes())?;
+    w.write_all(&(n as u64).to_le_bytes())?;
+    w.write_all(&d.dim.map_or(NONE_U64, |d| d as u64).to_le_bytes())?;
+    w.write_all(&d.sparse_nnz.to_le_bytes())?;
+    w.write_all(&(d.indexed_fields.len() as u32).to_le_bytes())?;
+    for (field, kind) in &d.indexed_fields {
+        put_str(&mut w, field)?;
+        w.write_all(&[field_code(*kind)])?;
+    }
+    put_strs(&mut w, &d.slot_to_id)?;
+    put_strs(&mut w, &d.slot_to_doc_id)?;
+    for s in &d.payload_spans {
+        w.write_all(&s.map_or(NONE_U64, |s| s.offset).to_le_bytes())?;
+    }
+    for s in &d.payload_spans {
+        w.write_all(&s.map_or(0, |s| s.len).to_le_bytes())?;
+    }
+    for q in &d.doc_norms_q20 {
+        w.write_all(&q.to_le_bytes())?;
+    }
+    w.write_all(&(d.patches.len() as u64).to_le_bytes())?;
+    for (slot, span) in &d.patches {
+        w.write_all(&slot.to_le_bytes())?;
+        w.write_all(&span.offset.to_le_bytes())?;
+        w.write_all(&span.len.to_le_bytes())?;
+    }
+    w.write_all(&(d.expiries.len() as u64).to_le_bytes())?;
+    for &(slot, at) in &d.expiries {
+        w.write_all(&slot.to_le_bytes())?;
+        w.write_all(&at.to_le_bytes())?;
+    }
+    w.write_all(&d.n_total.to_le_bytes())?;
+    for word in &d.tombstone_words {
+        w.write_all(&word.to_le_bytes())?;
+    }
+    let crc = w.h.clone().finalize();
+    w.w.write_all(&crc.to_le_bytes())
+}
+
+/// Encode a delta chunk into `dir/delta.bin` and fsync it (the directory is new, so no rename).
+pub fn write_delta(dir: &Path, d: &DeltaState) -> Result<()> {
+    let file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(dir.join(DELTA_FILE))?;
+    let mut w = BufWriter::with_capacity(1 << 20, file);
+    encode_delta(d, &mut w)?;
+    w.flush()?;
+    crate::durable::sync_all(&w.into_inner().map_err(|e| e.into_error())?)?;
+    Ok(())
+}
+
+fn corrupt_delta(why: impl std::fmt::Display) -> UltrafineError {
+    UltrafineError::CorruptIndex(format!("corrupt {DELTA_FILE}: {why}"))
+}
+
+/// Decode a delta chunk's bytes, checking the CRC, the format and its internal consistency.
+pub fn decode_delta(bytes: &[u8]) -> Result<DeltaState> {
+    let Some((body, crc)) = bytes.split_last_chunk::<4>() else {
+        return Err(corrupt_delta("truncated"));
+    };
+    if crc32fast::hash(body) != u32::from_le_bytes(*crc) {
+        return Err(corrupt_delta("checksum mismatch"));
+    }
+    let mut r = Reader { b: body };
+    if r.take(4)? != DELTA_MAGIC {
+        return Err(corrupt_delta("bad magic"));
+    }
+    let version = r.u32()?;
+    if version != VERSION {
+        return Err(corrupt_delta(format!("unsupported version {version}")));
+    }
+    let from = r.u64()?;
+    let n_raw = r.u64()?;
+    let dim = match r.u64()? {
+        NONE_U64 => None,
+        d => Some(usize::try_from(d).map_err(|_| corrupt_delta("dim out of range"))?),
+    };
+    let sparse_nnz = r.u64()?;
+    let n_fields = r.u32()?;
+    let mut indexed_fields = Vec::new();
+    for _ in 0..n_fields {
+        let field = r.str()?;
+        let kind = match r.u8()? {
+            0 => FieldIndexType::Keyword,
+            1 => FieldIndexType::Integer,
+            2 => FieldIndexType::Float,
+            3 => FieldIndexType::Bool,
+            4 => FieldIndexType::Datetime,
+            k => return Err(corrupt_delta(format!("unknown field index type {k}"))),
+        };
+        indexed_fields.push((field, kind));
+    }
+    // Every row costs at least 4 + 4 + 8 + 4 + 8 bytes.
+    let n = r.count(n_raw, 28)?;
+    let slot_to_id = r.strs(n)?;
+    let slot_to_doc_id = r.strs(n)?;
+    let offsets: Vec<u64> = r.u64s(n)?.collect();
+    let lens = r.take(n * 4)?;
+    let payload_spans = offsets
+        .iter()
+        .zip(lens.as_chunks::<4>().0)
+        .map(|(&offset, len)| {
+            (offset != NONE_U64).then(|| PayloadSpan {
+                offset,
+                len: u32::from_le_bytes(*len),
+            })
+        })
+        .collect();
+    let doc_norms_q20 = r.u64s(n)?.collect();
+    let n_patch_raw = r.u64()?;
+    let n_patch = r.count(n_patch_raw, 16)?;
+    let mut patches = Vec::with_capacity(n_patch);
+    for _ in 0..n_patch {
+        let slot = r.u32()?;
+        let offset = r.u64()?;
+        let len = r.u32()?;
+        patches.push((slot, PayloadSpan { offset, len }));
+    }
+    if patches.windows(2).any(|w| w[0].0 >= w[1].0)
+        || patches.last().is_some_and(|&(s, _)| u64::from(s) >= from)
+    {
+        return Err(corrupt_delta("patch slots not ascending below the chunk"));
+    }
+    let n_exp_raw = r.u64()?;
+    let n_exp = r.count(n_exp_raw, 12)?;
+    let mut expiries = Vec::with_capacity(n_exp);
+    for _ in 0..n_exp {
+        expiries.push((r.u32()?, r.u64()?));
+    }
+    let n_total = r.u64()?;
+    if Some(n_total) != from.checked_add(n as u64) {
+        return Err(corrupt_delta(format!(
+            "bitmap covers {n_total} slots, chunk ends at {from} + {n}"
+        )));
+    }
+    let n_words = r.count(n_total.div_ceil(64), 8)?;
+    let tombstone_words: Vec<u64> = r.u64s(n_words)?.collect();
+    if n_total % 64 != 0
+        && tombstone_words
+            .last()
+            .is_some_and(|w| w >> (n_total % 64) != 0)
+    {
+        return Err(corrupt_delta("bitmap has bits past its last slot"));
+    }
+    if !r.b.is_empty() {
+        return Err(corrupt_delta(format!("{} trailing bytes", r.b.len())));
+    }
+    Ok(DeltaState {
+        from,
+        dim,
+        sparse_nnz,
+        indexed_fields,
+        slot_to_id,
+        slot_to_doc_id,
+        payload_spans,
+        doc_norms_q20,
+        patches,
+        expiries,
+        tombstone_words,
+        n_total,
+    })
+}
+
+/// Read and decode `dir/delta.bin`.
+pub fn read_delta(dir: &Path) -> Result<DeltaState> {
+    let bytes = fs::read(dir.join(DELTA_FILE))?;
+    decode_delta(&bytes)
+}

@@ -36,6 +36,33 @@ impl ChunkedBitset {
         self.len
     }
 
+    /// `len` bits from little-endian words (bit `i` of word `i / 64`); bits past `len` must be 0.
+    #[must_use]
+    pub(crate) fn from_words(words: &[u64], len: usize) -> Self {
+        debug_assert_eq!(words.len(), len.div_ceil(64));
+        let chunks = words
+            .chunks(CHUNK_WORDS)
+            .map(|c| {
+                let mut a = [0u64; CHUNK_WORDS];
+                a[..c.len()].copy_from_slice(c);
+                Arc::new(a)
+            })
+            .collect();
+        let ones = words.iter().map(|w| w.count_ones() as usize).sum();
+        Self { chunks, len, ones }
+    }
+
+    /// The bits as `len.div_ceil(64)` little-endian words.
+    #[must_use]
+    pub(crate) fn words(&self) -> Vec<u64> {
+        let n = self.len.div_ceil(64);
+        self.chunks
+            .iter()
+            .flat_map(|c| c.iter().copied())
+            .take(n)
+            .collect()
+    }
+
     /// Number of set bits.
     #[cfg(test)]
     #[must_use]

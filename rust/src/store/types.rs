@@ -337,9 +337,9 @@ impl VerifyReport {
 /// Resume point for [`VerifiedStore::scrub`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrubCursor {
-    /// Generation the cursor belongs to; a different active generation restarts the scrub.
+    /// Main generation the cursor belongs to; a different Main restarts the scrub.
     pub gen_id: u64,
-    /// Index into the generation's checksummed files.
+    /// Index into the checksummed files of Main, then of each delta chunk.
     pub file: usize,
     /// Next block of that file.
     pub block: usize,
@@ -358,15 +358,15 @@ pub struct ScrubIssue {
 /// Result of one budgeted [`VerifiedStore::scrub`] step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrubProgress {
-    /// Generation scrubbed (`0` when nothing is checkpointed).
+    /// Main generation scrubbed (`0` when nothing is checkpointed).
     pub gen_id: u64,
     /// `false` when the generation has no `checksums.bin` (nothing to scrub).
     pub has_checksums: bool,
-    /// The passed cursor belonged to an older generation, so this step started over.
+    /// The passed cursor belonged to an older Main, so this step started over.
     pub restarted: bool,
     pub blocks_checked: usize,
     pub bytes_checked: u64,
     pub issues: Vec<ScrubIssue>,
-    /// Where to resume; `None` once the whole generation has been scrubbed.
+    /// Where to resume; `None` once Main and every chunk have been scrubbed.
     pub next: Option<ScrubCursor>,
 }

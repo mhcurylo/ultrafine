@@ -103,8 +103,11 @@ fn apply(store: &VerifiedStore, op: &Op) {
 }
 
 fn observe(store: &VerifiedStore) -> BTreeMap<String, Value> {
+    let mut allowed: Vec<String> = (0..IDS).map(|i| format!("r{i:02}")).collect();
+    allowed.push("clock".into());
     let opts = SearchOptions {
         k: 4 * IDS,
+        allowed_ids: Some(allowed),
         ..SearchOptions::default()
     };
     let res = store.search(&vector(1), &opts).unwrap();
@@ -163,9 +166,25 @@ fn readers_see_whole_prefixes_in_memory() {
     run(Arc::new(store));
 }
 
+/// Rows outside the script, enough that checkpoints write delta chunks instead of a full
+/// generation.
+fn preload(store: &VerifiedStore, n: usize) {
+    if n == 0 {
+        return;
+    }
+    store
+        .upsert(
+            (0..n)
+                .map(|i| rec(&format!("b{i}"), i + 1000, json!({ "b": i })))
+                .collect(),
+        )
+        .unwrap();
+    store.checkpoint().unwrap();
+}
+
 #[test]
 fn readers_see_whole_prefixes_across_checkpoints() {
-    for use_mmap in [false, true] {
+    for (use_mmap, base) in [(false, 0), (true, 0), (false, 1100), (true, 1100)] {
         let tmp = TempDir::new().unwrap();
         let cfg = StoreConfig::default().with_wal_max_ops(13);
         let store = VerifiedStore::open_or_create_with_config(
@@ -178,7 +197,21 @@ fn readers_see_whole_prefixes_across_checkpoints() {
             cfg,
         )
         .unwrap();
+        preload(&store, base);
         let store = run(Arc::new(store));
+        if base > 0 {
+            let chunks = std::fs::read_dir(tmp.path())
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("delta_")
+                })
+                .count();
+            assert!(chunks > 0, "checkpoints wrote delta chunks");
+        }
         let live = observe(&store);
         let hash = store.state_hash(Some(0)).unwrap();
         store.close().unwrap();

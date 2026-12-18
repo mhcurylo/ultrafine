@@ -90,6 +90,56 @@ impl Vectors {
         })
     }
 
+    /// `main` followed by `parts` (each with the norms of its rows), all of one dimension.
+    pub(super) fn from_parts(
+        main: VerifiedIndex,
+        main_norms: &[u64],
+        parts: Vec<(VerifiedIndex, &[u64])>,
+    ) -> Result<Self> {
+        let mut v = Self::new(main, main_norms)?;
+        for (index, norms) in parts {
+            if index.padded_dim() != v.padded_dim() || index.dim() != v.dim() {
+                return Err(crate::error::UltrafineError::CorruptIndex(format!(
+                    "delta chunk dim {} != main dim {}",
+                    index.dim(),
+                    v.dim()
+                )));
+            }
+            let n = index.len();
+            if n == 0 {
+                continue;
+            }
+            v.bases.push(v.len);
+            v.parts.push(Arc::new(VectorPart::new(index, norms)?));
+            v.len += n;
+        }
+        Ok(v)
+    }
+
+    /// One index holding the rows of `slots` (within `len`), copied.
+    pub(super) fn range_index(
+        &self,
+        slots: Range<usize>,
+        threads: Threads,
+    ) -> Result<VerifiedIndex> {
+        const BATCH: usize = 4096;
+        let pd = self.padded_dim();
+        let mut out = VerifiedIndex::empty(self.dim())?;
+        let mut buf = Vec::with_capacity(BATCH.min(slots.len()) * pd);
+        let mut scratch = vec![0i16; pd];
+        for slot in slots {
+            buf.extend_from_slice(self.exact_row(slot, &mut scratch));
+            if buf.len() == BATCH * pd {
+                out.push_i16_batch(&buf, threads);
+                buf.clear();
+            }
+        }
+        if !buf.is_empty() {
+            out.push_i16_batch(&buf, threads);
+        }
+        Ok(out)
+    }
+
     #[must_use]
     pub(super) fn len(&self) -> usize {
         self.len

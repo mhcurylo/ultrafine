@@ -18,6 +18,15 @@ pub(super) fn check_from_err(file: String, err: &UltrafineError) -> FileCheck {
 }
 
 pub(super) fn verify_block_checksums(gen_dir: &Path, prefix: &str, report: &mut VerifyReport) {
+    verify_block_checksums_of(gen_dir, prefix, &checksum::COVERED_FILES, report);
+}
+
+fn verify_block_checksums_of(
+    gen_dir: &Path,
+    prefix: &str,
+    covered: &[&str],
+    report: &mut VerifyReport,
+) {
     let sidecar = format!("{prefix}{}", checksum::CHECKSUMS_FILE);
     let table = match checksum::read_checksums(gen_dir) {
         Ok(Some(t)) => t,
@@ -45,7 +54,7 @@ pub(super) fn verify_block_checksums(gen_dir: &Path, prefix: &str, report: &mut 
             table.block_bytes
         ),
     });
-    for name in checksum::COVERED_FILES {
+    for &name in covered {
         if gen_dir.join(name).exists() && !table.files.iter().any(|f| f.name == name) {
             report.checks.push(FileCheck {
                 file: format!("{prefix}{name}#blocks"),
@@ -124,7 +133,7 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                         m.format_version, m.gen_id, m.last_seq
                     ),
                 });
-                let gen_name = gen_dir_name(m.gen_id);
+                let gen_name = gen_dir_name(m.main_gen());
                 (dir.join(&gen_name), format!("{gen_name}/"), Some(m))
             }
             Err(e) => {
@@ -149,6 +158,7 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
         detail: why.to_string(),
     };
 
+    let mut next_from = None;
     match read_store_state(&state_dir) {
         Err(e) => {
             report
@@ -160,6 +170,7 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
         }
         Ok(state) => {
             let n_slots = state.slot_to_id.len();
+            next_from = Some(n_slots as u64);
             let live = state.tombstones.iter().filter(|t| !**t).count();
             report.checks.push(FileCheck {
                 file: format!("{prefix}store_state.bin"),
@@ -226,8 +237,11 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
     }
 
     // Block checksums: every byte of every generation file, including UFV3 vector data.
-    if manifest.is_some() {
+    if let Some(m) = &manifest {
         verify_block_checksums(&state_dir, &prefix, &mut report);
+        for &id in &m.chunks {
+            verify_chunk(dir, id, &mut next_from, &mut report);
+        }
     }
 
     // WAL tail: header, every frame's CRC32, sequence monotonicity and op decoding.
@@ -262,4 +276,85 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
         }
     }
     Ok(report)
+}
+
+/// Check delta chunk `id`: `delta.bin`, its payload frames, index header and slot count, block
+/// checksums, and that it starts where the files before it end (`next_from`, `None` once
+/// unknown).
+fn verify_chunk(dir: &Path, id: u64, next_from: &mut Option<u64>, report: &mut VerifyReport) {
+    let name = crate::wal::delta_dir_name(id);
+    let prefix = format!("{name}/");
+    let cdir = dir.join(&name);
+    let delta_file = format!("{prefix}{}", crate::state_file::DELTA_FILE);
+    match crate::state_file::read_delta(&cdir) {
+        Err(e) => {
+            report.checks.push(check_from_err(delta_file, &e));
+            *next_from = None;
+        }
+        Ok(d) => {
+            let rows = d.slot_to_id.len();
+            let expected = *next_from;
+            *next_from = Some(d.n_total);
+            report.checks.push(match expected {
+                Some(f) if f != d.from => FileCheck {
+                    file: delta_file,
+                    status: CheckStatus::Corrupt,
+                    detail: format!("starts at slot {} but the files before end at {f}", d.from),
+                },
+                _ => FileCheck {
+                    file: delta_file,
+                    status: CheckStatus::Ok,
+                    detail: format!(
+                        "{rows} rows from slot {}, {} patched payloads",
+                        d.from,
+                        d.patches.len()
+                    ),
+                },
+            });
+            let payload_file = format!("{prefix}payloads.bin");
+            let spans: Vec<Option<PayloadSpan>> = d
+                .payload_spans
+                .iter()
+                .copied()
+                .chain(d.patches.iter().map(|&(_, sp)| Some(sp)))
+                .collect();
+            match PayloadStore::open_disk(&cdir.join("payloads.bin"), spans) {
+                Err(e) => report.checks.push(check_from_err(payload_file, &e)),
+                Ok(store) => {
+                    let (checked, errors, total) = store.verify_disk_frames(VERIFY_MAX_ERRORS);
+                    report.payload_frames_checked += checked;
+                    report.checks.push(FileCheck {
+                        file: payload_file,
+                        status: if total == 0 {
+                            CheckStatus::Ok
+                        } else {
+                            CheckStatus::Corrupt
+                        },
+                        detail: if total == 0 {
+                            format!("{checked} frames, CRC32 + JSON verified")
+                        } else {
+                            format!("{total} of {checked} frames corrupt: {}", errors.join("; "))
+                        },
+                    });
+                }
+            }
+            if rows > 0 {
+                let index_file = format!("{prefix}index.ufv");
+                report.checks.push(match VerifiedIndex::load(&cdir, true) {
+                    Err(e) => check_from_err(index_file, &e),
+                    Ok(idx) if idx.len() != rows => FileCheck {
+                        file: index_file,
+                        status: CheckStatus::Corrupt,
+                        detail: format!("index has {} docs, delta.bin has {rows} rows", idx.len()),
+                    },
+                    Ok(idx) => FileCheck {
+                        file: index_file,
+                        status: CheckStatus::Ok,
+                        detail: format!("{} docs; header and layout sizes verified", idx.len()),
+                    },
+                });
+            }
+        }
+    }
+    verify_block_checksums_of(&cdir, &prefix, &checksum::CHUNK_FILES, report);
 }

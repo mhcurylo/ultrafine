@@ -29,18 +29,105 @@ pub struct PayloadSpan {
     pub len: u32,
 }
 
-/// Hybrid payload backing store: in-memory values for ephemeral stores, or immutable
-/// `payloads.bin` + delta map for generation-persisted stores. Every part is copy-on-write, so a
-/// clone costs `O(slots / 65536)` and shares the mapping.
+/// A frame in one of a disk store's payload files (`file` indexes its file table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileSpan {
+    pub offset: u64,
+    pub len: u32,
+    pub file: u32,
+}
+
+impl FileSpan {
+    #[must_use]
+    pub fn new(file: u32, span: PayloadSpan) -> Self {
+        Self {
+            offset: span.offset,
+            len: span.len,
+            file,
+        }
+    }
+
+    fn span(self) -> PayloadSpan {
+        PayloadSpan {
+            offset: self.offset,
+            len: self.len,
+        }
+    }
+}
+
+/// A mapped, header-checked payload file.
+#[derive(Clone)]
+pub struct PayloadFile(Arc<memmap2::Mmap>);
+
+impl PayloadFile {
+    /// Map `path` and check its `UFP1` header.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut f = File::open(path)?;
+        let file_len = f.metadata()?.len();
+        if file_len < PAYLOAD_HEADER_LEN {
+            return Err(UltrafineError::CorruptIndex(
+                "payloads.bin truncated header".to_string(),
+            ));
+        }
+        let mut hdr = [0u8; PAYLOAD_HEADER_LEN as usize];
+        f.read_exact(&mut hdr)?;
+        if &hdr[0..4] != PAYLOAD_MAGIC {
+            return Err(UltrafineError::CorruptIndex(
+                "invalid payloads.bin magic".to_string(),
+            ));
+        }
+        let version = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
+        if version != PAYLOAD_VERSION {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "unsupported payloads.bin version {version}"
+            )));
+        }
+        // SAFETY: payload files are immutable once renamed into place; the store never writes
+        // or truncates a payload file a manifest names.
+        let map = unsafe { memmap2::Mmap::map(&f)? };
+        Ok(Self(Arc::new(map)))
+    }
+
+    fn check(&self, slot: usize, span: PayloadSpan) -> Result<()> {
+        let end = span
+            .offset
+            .checked_add(4)
+            .and_then(|x| x.checked_add(span.len as u64))
+            .and_then(|x| x.checked_add(4));
+        if span.offset < PAYLOAD_HEADER_LEN || end.is_none_or(|e| e > self.0.len() as u64) {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "payloads.bin span out of bounds at slot {slot}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Hybrid payload backing store: in-memory values for ephemeral stores, or immutable payload
+/// files (Main's and each delta chunk's) + an in-RAM map of values written since they were
+/// mapped. Every part is copy-on-write, so a clone costs `O(slots / 65536)` and shares the
+/// mappings.
 #[derive(Clone)]
 pub enum PayloadStore {
     Memory(ChunkedVec<Option<Arc<Value>>>),
     DiskBacked {
-        base: Arc<memmap2::Mmap>,
-        base_spans: ChunkedVec<Option<PayloadSpan>>,
+        /// `None` once no span refers to the file.
+        files: Vec<Option<PayloadFile>>,
+        base_spans: ChunkedVec<Option<FileSpan>>,
         delta: CowMap<usize, Arc<Value>>,
         total_slots: usize,
     },
+}
+
+/// The bytes of the full frame at `fs`. Pre: `fs` lies inside a live file (checked at open).
+fn frame_at(files: &[Option<PayloadFile>], fs: FileSpan) -> Result<&[u8]> {
+    let file = files
+        .get(fs.file as usize)
+        .and_then(Option::as_ref)
+        .ok_or_else(|| {
+            UltrafineError::CorruptIndex(format!("payload span names unmapped file {}", fs.file))
+        })?;
+    verify_full_frame(&file.0, fs.span())
 }
 
 fn temp_payload_path(target: &Path) -> PathBufWrapper {
@@ -75,12 +162,6 @@ fn verify_full_frame(base: &[u8], span: PayloadSpan) -> Result<&[u8]> {
     Ok(frame)
 }
 
-/// The JSON bytes of the frame at `span`. Pre: `span` lies inside `base` (checked at open).
-fn read_raw_frame(base: &[u8], span: PayloadSpan) -> Result<&[u8]> {
-    let frame = verify_full_frame(base, span)?;
-    Ok(&frame[4..4 + span.len as usize])
-}
-
 fn write_frame<W: Write>(w: &mut W, json_bytes: &[u8]) -> Result<u32> {
     let len = json_bytes.len() as u32;
     let len_le = len.to_le_bytes();
@@ -109,52 +190,89 @@ impl PayloadStore {
 
     /// Open and validate a persisted `payloads.bin` against its `store_state.bin` spans.
     pub fn open_disk(path: &Path, spans: Vec<Option<PayloadSpan>>) -> Result<Self> {
-        let mut base_file = File::open(path)?;
-        let file_len = base_file.metadata()?.len();
-        if file_len < PAYLOAD_HEADER_LEN {
-            return Err(UltrafineError::CorruptIndex(
-                "payloads.bin truncated header".to_string(),
-            ));
-        }
-        let mut hdr = [0u8; PAYLOAD_HEADER_LEN as usize];
-        base_file.read_exact(&mut hdr)?;
-        if &hdr[0..4] != PAYLOAD_MAGIC {
-            return Err(UltrafineError::CorruptIndex(
-                "invalid payloads.bin magic".to_string(),
-            ));
-        }
-        let version = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
-        if version != PAYLOAD_VERSION {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "unsupported payloads.bin version {version}"
-            )));
-        }
+        let spans = spans
+            .into_iter()
+            .map(|s| s.map(|s| FileSpan::new(0, s)))
+            .collect();
+        Self::open_disk_files(&[path], spans)
+    }
 
-        for (slot, span_opt) in spans.iter().enumerate() {
-            if let Some(span) = span_opt {
-                let end = span
-                    .offset
-                    .checked_add(4)
-                    .and_then(|x| x.checked_add(span.len as u64))
-                    .and_then(|x| x.checked_add(4));
-                if span.offset < PAYLOAD_HEADER_LEN || end.is_none_or(|e| e > file_len) {
-                    return Err(UltrafineError::CorruptIndex(format!(
-                        "payloads.bin span out of bounds at slot {slot}"
-                    )));
-                }
+    /// Open payload files `paths` (file `i` = `paths[i]`) and check every span against its file.
+    pub fn open_disk_files(paths: &[&Path], spans: Vec<Option<FileSpan>>) -> Result<Self> {
+        let files = paths
+            .iter()
+            .map(|p| PayloadFile::open(p))
+            .collect::<Result<Vec<_>>>()?;
+        for (slot, fs) in spans.iter().enumerate() {
+            if let Some(fs) = *fs {
+                let file = files.get(fs.file as usize).ok_or_else(|| {
+                    UltrafineError::CorruptIndex(format!(
+                        "payload span of slot {slot} names missing file {}",
+                        fs.file
+                    ))
+                })?;
+                file.check(slot, fs.span())?;
             }
         }
-
         let total_slots = spans.len();
-        // SAFETY: generation files are immutable once renamed into place; the store never
-        // writes or truncates an open generation's `payloads.bin`.
-        let base = unsafe { memmap2::Mmap::map(&base_file)? };
         Ok(Self::DiskBacked {
-            base: Arc::new(base),
+            files: files.into_iter().map(Some).collect(),
             base_spans: ChunkedVec::from_vec(spans),
             delta: CowMap::new(),
             total_slots,
         })
+    }
+
+    /// Slots whose value was written since their file was mapped (disk stores), ascending.
+    #[must_use]
+    pub fn dirty_slots(&self) -> Vec<usize> {
+        let Self::DiskBacked { delta, .. } = self else {
+            return Vec::new();
+        };
+        let mut v: Vec<usize> = delta.iter().map(|(&s, _)| s).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Make `file` hold the values of `spans` (every written value; the in-RAM map empties),
+    /// and unmap the files in `unmapped`, to which no span may refer afterwards. Returns the
+    /// new file's index. Pre: a disk store, and every dirty slot is in `spans` or tombstoned.
+    pub fn install_file(
+        &mut self,
+        file: PayloadFile,
+        spans: &[(usize, PayloadSpan)],
+        unmapped: &[u32],
+    ) -> Result<u32> {
+        let Self::DiskBacked {
+            files,
+            base_spans,
+            delta,
+            total_slots,
+        } = self
+        else {
+            return Err(UltrafineError::InvalidParameter(
+                "install_file on an in-memory payload store".to_string(),
+            ));
+        };
+        let idx = u32::try_from(files.len())
+            .map_err(|_| UltrafineError::InvalidParameter("too many payload files".to_string()))?;
+        for &(slot, span) in spans {
+            file.check(slot, span)?;
+        }
+        while base_spans.len() < *total_slots {
+            base_spans.push(None);
+        }
+        for &(slot, span) in spans {
+            base_spans.set(slot, Some(FileSpan::new(idx, span)));
+        }
+        files.push(Some(file));
+        for &f in unmapped {
+            if let Some(slot) = files.get_mut(f as usize) {
+                *slot = None;
+            }
+        }
+        *delta = CowMap::new();
+        Ok(idx)
     }
 
     #[must_use]
@@ -166,7 +284,9 @@ impl PayloadStore {
     pub fn disk_bytes(&self) -> u64 {
         match self {
             Self::Memory(_) => 0,
-            Self::DiskBacked { base, .. } => base.len() as u64,
+            Self::DiskBacked { files, .. } => {
+                files.iter().flatten().map(|f| f.0.len() as u64).sum()
+            }
         }
     }
 
@@ -227,7 +347,7 @@ impl PayloadStore {
         match self {
             Self::Memory(vec) => Ok(vec[slot].as_deref().cloned().unwrap_or(Value::Null)),
             Self::DiskBacked {
-                base,
+                files,
                 base_spans,
                 delta,
                 ..
@@ -235,10 +355,11 @@ impl PayloadStore {
                 if let Some(val) = delta.get(&slot) {
                     return Ok(Value::clone(val));
                 }
-                let Some(span) = base_spans.get(slot).copied().flatten() else {
+                let Some(fs) = base_spans.get(slot).copied().flatten() else {
                     return Ok(Value::Null);
                 };
-                let json_bytes = read_raw_frame(base, span)?;
+                let frame = frame_at(files, fs)?;
+                let json_bytes = &frame[4..4 + fs.len as usize];
                 serde_json::from_slice(json_bytes).map_err(|e| {
                     UltrafineError::CorruptIndex(format!(
                         "corrupt JSON in payloads.bin at slot {slot}: {e}"
@@ -254,7 +375,7 @@ impl PayloadStore {
     #[must_use]
     pub fn verify_disk_frames(&self, max_errors: usize) -> (usize, Vec<String>, usize) {
         let Self::DiskBacked {
-            base, base_spans, ..
+            files, base_spans, ..
         } = self
         else {
             return (0, Vec::new(), 0);
@@ -265,7 +386,8 @@ impl PayloadStore {
         for (slot, span) in base_spans.iter().enumerate() {
             let Some(span) = *span else { continue };
             checked += 1;
-            let outcome = read_raw_frame(base, span).and_then(|bytes| {
+            let outcome = frame_at(files, span).and_then(|frame| {
+                let bytes = &frame[4..4 + span.len as usize];
                 serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
                     .map(|_| ())
                     .map_err(|e| UltrafineError::CorruptIndex(format!("corrupt JSON: {e}")))
@@ -319,7 +441,7 @@ impl PayloadStore {
                         offset += 4 + (len as u64) + 4;
                     }
                     Self::DiskBacked {
-                        base,
+                        files,
                         base_spans,
                         delta,
                         ..
@@ -332,7 +454,7 @@ impl PayloadStore {
                             offset += 4 + (len as u64) + 4;
                         } else if let Some(span) = base_spans.get(old_slot).copied().flatten() {
                             // Verify & stream untouched payload frame verbatim without re-hashing
-                            let full_frame = verify_full_frame(base, span)?;
+                            let full_frame = frame_at(files, span)?;
                             w.write_all(full_frame)?;
                             spans.push(Some(PayloadSpan {
                                 offset,

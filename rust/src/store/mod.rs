@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+mod chunks;
 mod ids;
 mod inner;
 mod integrity;
@@ -22,6 +23,7 @@ mod search;
 mod types;
 mod vectors;
 
+use chunks::{DiskLayout, load_layout};
 use ids::LazyIds;
 use inner::*;
 use integrity::*;
@@ -512,6 +514,7 @@ impl VerifiedStore {
             pending_sync: None,
             compact_due: false,
             checkpoint_due: false,
+            disk: DiskLayout::default(),
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
@@ -680,11 +683,17 @@ impl VerifiedStore {
         };
         let manifest = read_manifest(dir_path)?;
         if !read_only {
-            cleanup_orphaned_files(dir_path, manifest.gen_id)?;
+            cleanup_orphaned_files(dir_path, &manifest)?;
         }
         let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
-        let gen_dir = dir_path.join(gen_dir_name(manifest.gen_id));
-        let (state, index, payloads, sparse) = load_state_and_index(&gen_dir, use_mmap)?;
+        let loaded = load_layout(dir_path, &manifest, use_mmap)?;
+        let (state, vectors, payloads, sparse, mut disk) = (
+            loaded.state,
+            loaded.vectors,
+            loaded.payloads,
+            loaded.sparse,
+            loaded.disk,
+        );
         let (meta_index, live_count, some_doc_id_count, expiry) =
             build_loaded_slot_maps(&state, &payloads)?;
         let unique_hint = if some_doc_id_count == 0 {
@@ -727,10 +736,9 @@ impl VerifiedStore {
                 .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
         });
 
-        let vectors = index
-            .map(|ix| Vectors::new(ix, &state.doc_norms_q20))
-            .transpose()?;
         let max_norm_q20 = state.doc_norms_q20.iter().copied().max().unwrap_or(0);
+        let layout_epoch = fresh_layout_epoch();
+        disk.epoch = layout_epoch;
         let mut inner = StoreInner {
             name: state.name,
             metric: state.metric,
@@ -755,7 +763,7 @@ impl VerifiedStore {
             closed: false,
             read_only,
             metadata: manifest.metadata.clone(),
-            layout_epoch: fresh_layout_epoch(),
+            layout_epoch,
             expiry: Arc::new(expiry),
             clock: Arc::new(SystemClock),
             applied_wal_len,
@@ -765,6 +773,7 @@ impl VerifiedStore {
             pending_sync: None,
             compact_due: false,
             checkpoint_due: false,
+            disk,
         };
         if !read_only && manifest.sparse_scale != inner.sparse_scale {
             // Adopt a newly requested scale durably before any weight is quantized with it.
@@ -1196,13 +1205,13 @@ impl VerifiedStore {
         } else {
             0
         };
-        guard.write_generation_snapshot(dst_path, old_gen)?;
-        cleanup_previous_gen(dst_path, old_gen);
+        let (manifest, _, _) = guard.write_generation_snapshot(dst_path, old_gen)?;
+        let _ = cleanup_orphaned_files(dst_path, &manifest);
         Ok(())
     }
 
-    /// Fast live backup into a new (or empty) directory `dest`: the immutable current
-    /// generation is hard-linked (copied when linking fails, e.g. across filesystems) and the
+    /// Fast live backup into a new (or empty) directory `dest`: the immutable Main generation
+    /// and delta chunks are hard-linked (copied when linking fails, e.g. across filesystems) and the
     /// WAL is copied up to this handle's `last_seq`; `manifest.json` is written last, so a
     /// crash mid-backup leaves no openable half-store. Returns the backup's `last_seq`.
     ///
@@ -1270,21 +1279,28 @@ impl VerifiedStore {
             }
         };
 
-        let gen_name = gen_dir_name(manifest.gen_id);
-        let (src_gen, dest_gen) = (src.join(&gen_name), dest.join(&gen_name));
-        fs::create_dir(&dest_gen)?;
-        for entry in fs::read_dir(&src_gen)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() {
-                continue;
+        let dirs = std::iter::once(gen_dir_name(manifest.main_gen())).chain(
+            manifest
+                .chunks
+                .iter()
+                .map(|&c| crate::wal::delta_dir_name(c)),
+        );
+        for name in dirs {
+            let (src_gen, dest_gen) = (src.join(&name), dest.join(&name));
+            fs::create_dir(&dest_gen)?;
+            for entry in fs::read_dir(&src_gen)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                let to = dest_gen.join(entry.file_name());
+                if fs::hard_link(entry.path(), &to).is_err() {
+                    fs::copy(entry.path(), &to)?;
+                    crate::durable::sync_all(&File::open(&to)?)?;
+                }
             }
-            let to = dest_gen.join(entry.file_name());
-            if fs::hard_link(entry.path(), &to).is_err() {
-                fs::copy(entry.path(), &to)?;
-                crate::durable::sync_all(&File::open(&to)?)?;
-            }
+            sync_dir(&dest_gen)?;
         }
-        sync_dir(&dest_gen)?;
 
         let mut reader = File::open(src.join(&manifest.wal_file))?.take(wal_len);
         let wal_dest = dest.join(&manifest.wal_file);
@@ -2785,8 +2801,9 @@ impl VerifiedStore {
     /// Offline integrity scan of this store's persisted directory: manifest, `store_state.bin`,
     /// every `payloads.bin` frame (length, CRC32, JSON), `index.ufv` / `exact_i16.bin` header
     /// and layout sizes, every 64 KiB block of every generation file against `checksums.bin`
-    /// (see [`crate::checksum`]), and every WAL frame (CRC32, sequence, op decoding). Read-only: nothing
-    /// is repaired. Holds the store's read lock for the duration, so writers wait.
+    /// (see [`crate::checksum`]), the same for each delta chunk (`delta.bin`, slot ranges
+    /// contiguous with Main), and every WAL frame (CRC32, sequence, op decoding). Read-only:
+    /// nothing is repaired. Writers wait for the duration; searches do not.
     ///
     /// Only what is on disk is checked: WAL frames still buffered under
     /// [`FsyncPolicy::Batched`](crate::FsyncPolicy) / `None` are not seen until [`Self::flush`].
@@ -2795,6 +2812,7 @@ impl VerifiedStore {
     /// [`UltrafineError::InvalidParameter`] for an in-memory store; I/O errors reaching the
     /// directory. Damage is reported in the [`VerifyReport`], not as an error.
     pub fn verify(&self) -> Result<VerifyReport> {
+        let _writer = self.lock_writer();
         let guard = self.read_healthy()?;
         let Some(dir) = guard.persist_dir.clone() else {
             return Err(UltrafineError::InvalidParameter(
@@ -2817,24 +2835,26 @@ impl VerifiedStore {
         verify_dir_unlocked(dir)
     }
 
-    /// Re-hash up to `max_bytes` (at least one block) of the active generation against its
-    /// `checksums.bin`, starting at `cursor` (`None` = from the beginning), and return where to
-    /// resume. Call repeatedly until `next` is `None` to scrub a whole generation in small,
-    /// bounded steps; each step holds the store's read lock only for its own budget. Works on
-    /// writable and read-only stores. A cursor from an older generation restarts the scrub
-    /// (`restarted = true`), since a checkpoint replaced every file.
+    /// Re-hash up to `max_bytes` (at least one block) of the persisted files (Main's
+    /// generation, then each delta chunk) against their `checksums.bin`, starting at `cursor`
+    /// (`None` = from the beginning), and return where to resume. Call repeatedly until `next`
+    /// is `None` to scrub everything in small, bounded steps; writers wait for one step, searches
+    /// do not. Works on writable and read-only stores. A cursor from an older Main restarts the
+    /// scrub (`restarted = true`), since a full checkpoint replaced every file; a cursor inside
+    /// the chunks resumes at the first chunk file, since chunks merge between steps.
     ///
     /// # Errors
     /// [`UltrafineError::InvalidParameter`] for an in-memory store; `CorruptIndex` when
     /// `checksums.bin` itself is damaged (see [`Self::verify`] for a full report).
     pub fn scrub(&self, cursor: Option<ScrubCursor>, max_bytes: u64) -> Result<ScrubProgress> {
+        let _writer = self.lock_writer();
         let guard = self.read_healthy()?;
         let Some(dir) = guard.persist_dir.clone() else {
             return Err(UltrafineError::InvalidParameter(
                 "scrub() requires a persisted store".to_string(),
             ));
         };
-        let gen_id = guard.gen_id;
+        let gen_id = guard.disk.main_gen;
         let mut progress = ScrubProgress {
             gen_id,
             has_checksums: false,
@@ -2847,13 +2867,27 @@ impl VerifiedStore {
         if gen_id == 0 {
             return Ok(progress);
         }
-        let gen_name = gen_dir_name(gen_id);
-        let gen_dir = dir.join(&gen_name);
-        let Some(table) = checksum::read_checksums(&gen_dir)? else {
-            return Ok(progress);
-        };
+        // Main's files, then each chunk's: (directory name, checksum entry).
+        let mut files = Vec::new();
+        let mut main_files = 0;
+        let mut block_bytes = checksum::BLOCK_BYTES;
+        for (k, name) in guard.disk.dir_names().into_iter().enumerate() {
+            let Some(table) = checksum::read_checksums(&dir.join(&name))? else {
+                if k == 0 {
+                    return Ok(progress);
+                }
+                continue;
+            };
+            if k == 0 {
+                main_files = table.files.len();
+                block_bytes = table.block_bytes;
+            }
+            files.extend(table.files.into_iter().map(|f| (name.clone(), f)));
+        }
         progress.has_checksums = true;
         let (mut file_idx, mut block) = match cursor {
+            // Chunks are merged and replaced between steps: rescan them all.
+            Some(c) if c.gen_id == gen_id && c.file >= main_files => (main_files, 0),
             Some(c) if c.gen_id == gen_id => (c.file, c.block),
             Some(_) => {
                 progress.restarted = true;
@@ -2861,11 +2895,11 @@ impl VerifiedStore {
             }
             None => (0, 0),
         };
-        let bs = table.block_bytes;
+        let bs = block_bytes;
         let mut budget = usize::try_from(max_bytes / bs as u64)
             .unwrap_or(usize::MAX)
             .max(1);
-        while let Some(f) = table.files.get(file_idx) {
+        while let Some((dir_name, f)) = files.get(file_idx) {
             if budget == 0 {
                 progress.next = Some(ScrubCursor {
                     gen_id,
@@ -2874,8 +2908,9 @@ impl VerifiedStore {
                 });
                 break;
             }
-            let file = format!("{gen_name}/{}", f.name);
-            match checksum::check_blocks(&gen_dir.join(&f.name), f, bs, block, budget) {
+            let file = format!("{dir_name}/{}", f.name);
+            let path = dir.join(dir_name).join(&f.name);
+            match checksum::check_blocks(&path, f, bs, block, budget) {
                 Err(e) => {
                     progress.issues.push(ScrubIssue {
                         file,

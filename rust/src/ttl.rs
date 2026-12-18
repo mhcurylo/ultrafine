@@ -114,6 +114,13 @@ impl ExpiryIndex {
     }
 
     #[must_use]
+    pub(crate) fn get(&self, slot: usize) -> Option<u64> {
+        u32::try_from(slot)
+            .ok()
+            .and_then(|s| self.by_slot.get(&s).copied())
+    }
+
+    #[must_use]
     pub(crate) fn contains(&self, slot: usize) -> bool {
         u32::try_from(slot).is_ok_and(|s| self.by_slot.contains_key(&s))
     }

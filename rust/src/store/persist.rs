@@ -75,20 +75,13 @@ pub(super) fn read_store_state(state_dir: &Path) -> Result<PersistedStoreState> 
     Ok(state)
 }
 
+/// A generation's state, index and sparse rows (payloads are opened by the caller).
 pub(super) fn load_state_and_index(
     state_dir: &Path,
     use_mmap: bool,
-) -> Result<(
-    PersistedStoreState,
-    Option<VerifiedIndex>,
-    PayloadStore,
-    SparseIndex,
-)> {
+) -> Result<(PersistedStoreState, Option<VerifiedIndex>, SparseIndex)> {
     let state = read_store_state(state_dir)?;
     let n_slots = state.slot_to_id.len();
-
-    let payloads =
-        PayloadStore::open_disk(&state_dir.join("payloads.bin"), state.payload_spans.clone())?;
 
     let index = if state.dim.is_some() && state_dir.join("index.ufv").exists() {
         let table = checksum::read_checksums(state_dir)?;
@@ -136,7 +129,7 @@ pub(super) fn load_state_and_index(
         SparseIndex::with_empty_rows(n_slots)
     };
 
-    Ok((state, index, payloads, sparse))
+    Ok((state, index, sparse))
 }
 
 /// Payload metadata index, live count, `Some(doc_id)` count and expiries of a loaded generation.
@@ -180,17 +173,4 @@ pub(super) fn build_loaded_slot_maps(
         }
     }
     Ok((meta_index, live_count, some_doc_id_count, expiry))
-}
-
-pub(super) fn cleanup_previous_gen(dir: &Path, old_gen: u64) {
-    if old_gen > 0 {
-        let old_gen_dir = dir.join(gen_dir_name(old_gen));
-        if old_gen_dir.exists() {
-            let _ = fs::remove_dir_all(old_gen_dir);
-        }
-        let old_wal = dir.join(wal_file_name(old_gen));
-        if old_wal.exists() {
-            let _ = fs::remove_file(old_wal);
-        }
-    }
 }
