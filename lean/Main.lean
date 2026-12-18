@@ -2,6 +2,7 @@ import Ultrafine.Guard.Dot
 import Ultrafine.Guard.TopK
 import Ultrafine.Wal.Model
 import Ultrafine.Guard.MetricCheck
+import Ultrafine.Guard.Layers
 
 open Ultrafine
 
@@ -50,6 +51,14 @@ Modes:
       kind/params: `D` `N` | `L` `a,N,U` | `H` `W,C,S`; `cut` is an Int or `-` (empty-heap
       sentinel); `cq`, `rq2`, `skip` (0/1) are the engine's outputs. Emits `<id>\tOK`, or
       `<id>\tFAIL\t<floor>\t<radius>\t<skip>` with each check as 1 (passed) or 0.
+
+  --mode sparse-layers --k K
+      Reads layers of scored slots (`Guard/Layers.lean`):
+        L                     start a layer
+        S\t<slot>\t<score>    a slot of the current layer and its score (slots distinct)
+      Takes each layer's top K with its K-th tie class (`inTopTies`), then `topTies` over
+      their union, and emits it in layer order: `H\t<slot>`. Exits 1 if it differs from
+      `topTies` over all slots (`layout_layered_topTies_exact` proves it never does).
 -/
 
 private structure QuantBlock where
@@ -297,6 +306,47 @@ private def runWalReplayMode : IO UInt32 := do
   stdout.flush
   return 0
 
+private def runSparseLayersMode (k : Nat) : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  let stderr ← IO.getStderr
+  let mut layers : Array (Array Nat) := #[]
+  let mut scores : Array Nat := #[]
+  let mut lineNo : Nat := 0
+  while true do
+    let raw ← stdin.getLine
+    if raw.isEmpty then
+      break
+    lineNo := lineNo + 1
+    let line := stripLineEnd raw
+    if line.isEmpty then
+      continue
+    match line.splitOn "\t" with
+    | ["L"] => layers := layers.push #[]
+    | ["S", slotS, scoreS] =>
+        match slotS.toNat?, scoreS.toNat?, layers.size with
+        | some slot, some sc, n + 1 =>
+            layers := layers.modify n (·.push slot)
+            if scores.size ≤ slot then
+              scores := scores ++ Array.replicate (slot + 1 - scores.size) 0
+            scores := scores.set! slot sc
+        | _, _, _ =>
+            stderr.putStrLn s!"error on line {lineNo}: expected 'S\t<slot>\t<score>' after 'L'"
+            return 1
+    | _ =>
+        stderr.putStrLn s!"error on line {lineNo}: expected 'L' or 'S\t<slot>\t<score>'"
+        return 1
+  let sc := fun s => scores.getD s 0
+  let parts := layers.toList.map Array.toList
+  let got := topTies sc k (layersCands (exactLayers sc k parts))
+  if got != topTies sc k (concatAll parts) then
+    stderr.putStrLn "layered top-k with ties differs from the top-k over all slots"
+    return 1
+  for s in got do
+    stdout.putStrLn s!"H\t{s}"
+  stdout.flush
+  return 0
+
 private def parseMetricKind (kind params : String) : Except String MetricKind := do
   let ps ← (params.splitOn ",").mapM parseNatStrict
   match kind, ps with
@@ -501,7 +551,7 @@ private def runSelfTest : IO UInt32 := do
     return 1
 
 private def printUsage : IO Unit := do
-  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay|metric] [--k K] [--uniform] [--emit-scores]"
+  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay|metric|sparse-layers] [--k K] [--uniform] [--emit-scores]"
 
 def main (args : List String) : IO UInt32 := do
   let mut selfTest := false
@@ -555,6 +605,8 @@ def main (args : List String) : IO UInt32 := do
     runWalReplayMode
   else if mode == "metric" then
     runMetricMode
+  else if mode == "sparse-layers" then
+    runSparseLayersMode k
   else
     IO.eprintln s!"unknown mode: {mode}"
     printUsage

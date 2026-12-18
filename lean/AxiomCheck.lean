@@ -253,6 +253,10 @@ open Ultrafine Blur
 #print axioms Spec.layout_fold
 #print axioms Spec.layout_segmented_topk
 #print axioms Spec.layout_scan_order
+#print axioms Spec.layout_layered_plan
+#print axioms Spec.layout_fold_plan
+#print axioms Spec.layout_layered_topTies
+#print axioms Spec.layout_layered_topTies_exact
 -- `Wal/Delta.lean`, `Guard/Segments.lean`
 #print axioms Delta.get_congr
 #print axioms deltaStep_sound
@@ -264,6 +268,20 @@ open Ultrafine Blur
 #print axioms scanK_eq
 #print axioms mask_append
 #print axioms scanParts_eq
+-- `Guard/Layers.lean`
+#print axioms overlay_step
+#print axioms layeredPlan_sound
+#print axioms cntGe_append
+#print axioms cntGe_keepIf_eq
+#print axioms cntGe_anti
+#print axioms last_threshold
+#print axioms cands_reach_k
+#print axioms capped_add
+#print axioms layers_capped
+#print axioms inTopTies_cands
+#print axioms keepIf_cands
+#print axioms topTies_cands
+#print axioms exactLayers_covers
 
 /-! ## Concrete Boundary Smoke Tests -/
 

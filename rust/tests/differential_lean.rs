@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use ultrafine_vec::INLINE;
 
 use ultrafine_vec::engine::{VerifiedIndex, certify_topk_scores, quantize_f32_to_i16};
-use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, SearchOptions, SparseVector, UpsertRecord, VerifiedStore};
 
 fn lean_bin_path() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -889,5 +889,134 @@ fn differential_rust_vs_lean_metric_steps() {
             c.e,
             c.cut
         );
+    }
+}
+
+/// `ultrafine-guard --mode sparse-layers`: the top `k` with the `k`-th tie class of the union
+/// of each layer's own top `k` with ties, as slots in layer order.
+fn run_lean_sparse_layers(k: usize, layers: &[Vec<(usize, u64)>]) -> Vec<usize> {
+    let bin = lean_bin_path();
+    assert!(bin.exists(), "Lean binary not found at {}", bin.display());
+    let mut script = String::new();
+    for layer in layers {
+        script.push_str("L\n");
+        for (slot, score) in layer {
+            script.push_str(&format!("S\t{slot}\t{score}\n"));
+        }
+    }
+    let mut child = Command::new(&bin)
+        .args(["--mode", "sparse-layers", "--k", &k.to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn ultrafine-guard --mode sparse-layers");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "ultrafine-guard --mode sparse-layers failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| l.strip_prefix("H\t").unwrap().parse().unwrap())
+        .collect()
+}
+
+/// Sparse search with ties on a store whose rows span Main and several tail chunks (appends
+/// under a held snapshot, with deletes and overwrites) returns the hits of Lean's `topTies`
+/// over the union of per-layer candidates (`Spec.layout_layered_topTies_exact`). Lean's layers
+/// are fixed id ranges, not the store's chunks: the theorem holds for any partition.
+#[test]
+fn differential_rust_layered_sparse_vs_lean_top_k_with_ties() {
+    let mut seed = 7u64;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        seed >> 33
+    };
+    let sparse = |next: &mut dyn FnMut() -> u64| {
+        let mut idx: Vec<u32> = (0..1 + next() % 4).map(|_| (next() % 10) as u32).collect();
+        idx.sort_unstable();
+        idx.dedup();
+        let ws = idx.iter().map(|_| 1 + (next() % 3) as u16).collect();
+        SparseVector::new(idx, ws).unwrap()
+    };
+    let rec = |i: usize, sv: SparseVector| UpsertRecord {
+        id: Some(format!("r{i}")),
+        doc_id: None,
+        vector: vec![1.0, (i % 7) as f32, 0.5, -1.0],
+        payload: serde_json::json!({}),
+        sparse: Some(sv),
+    };
+    let store = VerifiedStore::in_memory(Some(4), Metric::Cosine).unwrap();
+    let mut live: std::collections::BTreeMap<usize, SparseVector> = Default::default();
+    let main: Vec<UpsertRecord> = (0..400)
+        .map(|i| {
+            let sv = sparse(&mut next);
+            live.insert(i, sv.clone());
+            rec(i, sv)
+        })
+        .collect();
+    store.upsert(main).unwrap();
+    let _pin = store.pin_version();
+    for i in 400..2600 {
+        let sv = sparse(&mut next);
+        live.insert(i, sv.clone());
+        store.upsert(vec![rec(i, sv)]).unwrap();
+        if i % 11 == 0 {
+            let old = (i * 7) % i;
+            if live.remove(&old).is_some() {
+                store.delete(&[format!("r{old}")]).unwrap();
+            }
+        }
+        if i % 17 == 0 {
+            let old = (i * 3) % i;
+            if let Some(slot) = live.get_mut(&old) {
+                let sv = sparse(&mut next);
+                *slot = sv.clone();
+                store.upsert(vec![rec(old, sv)]).unwrap();
+            }
+        }
+    }
+    for qi in 0..12 {
+        let q = sparse(&mut next);
+        let scored: Vec<(usize, u64)> = live
+            .iter()
+            .map(|(&i, sv)| (i, sv.dot(&q)))
+            .filter(|&(_, s)| s > 0)
+            .collect();
+        let layers: Vec<Vec<(usize, u64)>> = scored.chunks(700).map(<[_]>::to_vec).collect();
+        for k in [1, 3, 10, 50] {
+            let opts = SearchOptions {
+                k,
+                with_ties: true,
+                ..SearchOptions::default()
+            };
+            let mut rust: Vec<(usize, u64)> = store
+                .search_sparse(&q, &opts)
+                .unwrap()
+                .hits
+                .into_iter()
+                .map(|h| (h.id[1..].parse().unwrap(), h.score))
+                .collect();
+            rust.sort_unstable();
+            let score: std::collections::HashMap<usize, u64> = scored.iter().copied().collect();
+            let mut lean: Vec<(usize, u64)> = run_lean_sparse_layers(k, &layers)
+                .into_iter()
+                .map(|s| (s, score[&s]))
+                .collect();
+            lean.sort_unstable();
+            assert!(rust.len() >= k.min(scored.len()), "q{qi} k{k}");
+            assert_eq!(rust, lean, "q{qi} k{k}");
+        }
     }
 }

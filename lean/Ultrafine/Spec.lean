@@ -34,7 +34,8 @@ Reading order:
 | `Spec/Wal`         | logical WAL replay, checkpoint, compaction              |
 | `Spec/Ttl`         | read-time expiry and purge                              |
 | `Spec/Calls`       | crash-atomic multi-op calls                             |
-| `Spec/Layout`      | Main + Delta overlay, chunk merges, folds, masked scan  |
+| `Spec/Layout`      | Main + Delta overlay, chunk merges, folds, masked scan, |
+|                    | layered filters / TTL masks, layered sparse top-k       |
 
 ## Trust boundary
 
@@ -47,6 +48,9 @@ Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
   intervals and fixed edge cases (`rust/tests/differential_lean.rs`).
 * `--mode wal-replay`: `applyOp` / `compact` / prefix replay against a persisted and reopened
   Rust store, including `open_readonly_at` (`rust/tests/differential_lean.rs`).
+* `--mode sparse-layers`: `topTies` over the union of per-layer candidates against
+  `search_sparse` with ties on a store whose sparse rows span Main and tail chunks
+  (`rust/tests/differential_lean.rs`).
 * `--mode metric`: the per-document Dot / L2 / hybrid stage (floored centre, radius `+ 2`)
   and lazy-prune decision against `StepOk` (`Spec/Metric`), over the engine's input ranges and
   exact cutoff ties (`rust/tests/differential_lean.rs`). It checks the `lean_bridge` entry
@@ -64,7 +68,8 @@ Proved, but the Rust code is not compared against Lean:
 * `Spec/Ttl`: purge (`rust/src/ttl.rs`).
 * `Spec/Calls`: whole-call recovery (`rust/src/wal.rs`, `CALL_END`).
 * `Spec/Layout`: the Main + Delta id overlay, chunk merges and folds
-  (`rust/src/store/{ids,chunks}.rs`), and the masked segmented scan (`rust/src/engine/`).
+  (`rust/src/store/{ids,chunks}.rs`), the masked segmented scan (`rust/src/engine/`), and the
+  layered payload-index and TTL overlay (`MetaLayers`, `ExpiryLayers`).
 
 Outside Lean: SIMD lane layout and the agreement of each ISA path with scalar code
 (`rust/tests/simd_parity.rs`), float → integer quantization, mmap, binary WAL framing and

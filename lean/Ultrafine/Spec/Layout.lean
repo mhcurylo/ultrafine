@@ -1,5 +1,6 @@
 import Ultrafine.Wal.Delta
 import Ultrafine.Guard.Segments
+import Ultrafine.Guard.Layers
 
 /-!
 # Spec: Main + Delta layout
@@ -13,10 +14,20 @@ Searches scan Main and the Delta parts, each from its first slot, into one bound
 accumulator under a deletion mask over all slots. The result is the top `k` of the masked
 keys of the whole store, in any part order.
 
+Payload indexes and expiries are a Main under Delta layers that override the slots they
+touched; a filter or TTL mask combines per layer as `(below − touched) ∪ layer` and equals the
+predicate over what the stack reads as. Sparse rows are Main plus append-only tail chunks;
+the top `k` with the `k`-th tie class over the union of each layer's candidates equals that
+over all rows.
+
 Rust: `rust/src/store/ids.rs`, `rust/src/store/chunks.rs`, `rust/src/store/vectors.rs`,
-`StreamingTopK` in `rust/src/engine/`. Not compared against Lean; the Rust side is covered by
+`StreamingTopK` in `rust/src/engine/`, `MetaLayers` (`rust/src/meta_index.rs`), `ExpiryLayers`
+(`rust/src/ttl.rs`), `SparseLayers` (`rust/src/sparse.rs`). Not compared against Lean; the Rust side is covered by
 the model-based component tests (`rust/tests/component_store_chunks.rs`,
-`rust/tests/component_store_concurrent.rs`).
+`rust/tests/component_store_concurrent.rs`, `rust/tests/component_meta_index.rs`,
+`rust/tests/component_store_ttl.rs`, `rust/tests/component_sparse.rs`). The sparse top-k with
+ties is also compared against `ultrafine-guard --mode sparse-layers`
+(`rust/tests/differential_lean.rs`).
 -/
 
 namespace Ultrafine.Spec
@@ -110,6 +121,66 @@ example (i : Nat) (s : List Nat) (ss : List (List Nat)) :
 example : concatAll [] = [] := rfl
 example (s : List Nat) (ss : List (List Nat)) : concatAll (s :: ss) = s ++ concatAll ss := rfl
 
+/-! ## Layered side structures -/
+
+section
+variable {α : Type}
+
+example (t : Nat → Bool) (v : Nat → Option α) :
+    (Layer.mk t v).touched = t ∧ (Layer.mk t v).val = v := ⟨rfl, rfl⟩
+example (l : Layer α) (m : Nat → Option α) (s : Nat) :
+    overrideVal l m s = (match l.touched s with
+      | true => l.val s
+      | false => m s) := rfl
+example (m : Nat → Option α) : readLayers m [] = m := rfl
+example (m : Nat → Option α) (l : Layer α) (ls : List (Layer α)) :
+    readLayers m (l :: ls) = readLayers (overrideVal l m) ls := rfl
+example (f : α → Bool) (v : Nat → Option α) (s : Nat) :
+    planOf f v s = (match v s with
+      | some a => f a
+      | none => false) := rfl
+example (below touched layer : Nat → Bool) (s : Nat) :
+    overlay below touched layer s = ((below s && !touched s) || layer s) := rfl
+example (f : α → Bool) (p : Nat → Bool) : layeredPlan f p [] = p := rfl
+example (f : α → Bool) (p : Nat → Bool) (l : Layer α) (ls : List (Layer α)) :
+    layeredPlan f p (l :: ls) = layeredPlan f (overlay p l.touched (planOf f l.val)) ls := rfl
+example (f : α → Bool) : Confined f [] = True := rfl
+example (f : α → Bool) (l : Layer α) (ls : List (Layer α)) :
+    Confined f (l :: ls) =
+      ((∀ s, planOf f l.val s = true → l.touched s = true) ∧ Confined f ls) := rfl
+end
+
+section
+variable (score : Nat → Nat)
+
+example (t : Nat) : cntGe score t [] = 0 := rfl
+example (t x : Nat) (xs : List Nat) :
+    cntGe score t (x :: xs) = (match Nat.ble t (score x) with
+      | true => cntGe score t xs + 1
+      | false => cntGe score t xs) := rfl
+example (p : Nat → Bool) : keepIf p [] = [] := rfl
+example (p : Nat → Bool) (x : Nat) (xs : List Nat) :
+    keepIf p (x :: xs) = (match p x with
+      | true => x :: keepIf p xs
+      | false => keepIf p xs) := rfl
+example (k : Nat) (xs : List Nat) (s : Nat) :
+    inTopTies score k xs s = Nat.blt (cntGe score (score s + 1) xs) k := rfl
+example (k : Nat) (xs : List Nat) : topTies score k xs = keepIf (inTopTies score k xs) xs := rfl
+example : layersAll [] = [] := rfl
+example (p : List Nat) (keep : Nat → Bool) (ps : List (List Nat × (Nat → Bool))) :
+    layersAll ((p, keep) :: ps) = p ++ layersAll ps := rfl
+example : layersCands [] = [] := rfl
+example (p : List Nat) (keep : Nat → Bool) (ps : List (List Nat × (Nat → Bool))) :
+    layersCands ((p, keep) :: ps) = keepIf keep p ++ layersCands ps := rfl
+example (k : Nat) : Covers score k [] = True := rfl
+example (k : Nat) (p : List Nat) (keep : Nat → Bool) (ps : List (List Nat × (Nat → Bool))) :
+    Covers score k ((p, keep) :: ps) =
+      ((∀ x, x ∈ p → inTopTies score k p x = true → keep x = true) ∧ Covers score k ps) := rfl
+example (k : Nat) : exactLayers score k [] = [] := rfl
+example (k : Nat) (p : List Nat) (ps : List (List Nat)) :
+    exactLayers score k (p :: ps) = (p, inTopTies score k p) :: exactLayers score k ps := rfl
+end
+
 /-! ## Headline theorems -/
 
 /-- Main plus the Delta built from the WAL ops since Main reads as replaying those ops. -/
@@ -156,5 +227,33 @@ theorem layout_scan_order {k : Nat} (dead : Nat → Bool) (p q : Nat × List Nat
     (ps : List (Nat × List Nat)) (acc : List Nat) (h : acc.take k = acc) :
     scanParts k dead acc (p :: q :: ps) = scanParts k dead acc (q :: p :: ps) :=
   scanParts_swap k dead p q ps acc h
+
+/-- A filter (or TTL mask) combined layer by layer as `(below − touched) ∪ layer` is the
+    predicate over what Main under the layers reads as, when each layer's result lies inside
+    the slots it touched. -/
+theorem layout_layered_plan {α : Type} (f : α → Bool) (m : Nat → Option α)
+    (ls : List (Layer α)) (h : Confined f ls) (s : Nat) :
+    layeredPlan f (planOf f m) ls s = planOf f (readLayers m ls) s :=
+  layeredPlan_sound f ls (planOf f m) m h (fun _ => rfl) s
+
+/-- A fold replaces Main by Main overridden with a layer; the overlay of the layer over a plan
+    of Main is the plan of the folded Main. -/
+theorem layout_fold_plan {α : Type} (f : α → Bool) (l : Layer α) (m : Nat → Option α)
+    (hl : ∀ s, planOf f l.val s = true → l.touched s = true) (s : Nat) :
+    overlay (planOf f m) l.touched (planOf f l.val) s = planOf f (overrideVal l m) s :=
+  overlay_step f l (planOf f m) m hl (fun _ => rfl) s
+
+/-- The top `k` with the `k`-th tie class over the union of the layers' candidates is that
+    over all rows, as a list in layer order, when each layer's candidates include its own
+    top `k` with ties. -/
+theorem layout_layered_topTies (score : Nat → Nat) (k : Nat)
+    (ps : List (List Nat × (Nat → Bool))) (h : Covers score k ps) :
+    topTies score k (layersCands ps) = topTies score k (layersAll ps) :=
+  topTies_cands score k ps h
+
+/-- Layers that each return exactly their top `k` with ties. -/
+theorem layout_layered_topTies_exact (score : Nat → Nat) (k : Nat) (ps : List (List Nat)) :
+    topTies score k (layersCands (exactLayers score k ps)) = topTies score k (concatAll ps) := by
+  rw [topTies_cands score k _ (exactLayers_covers score k ps), exactLayers_all]
 
 end Ultrafine.Spec

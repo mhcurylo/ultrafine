@@ -8,5 +8,6 @@ import Ultrafine.Guard.Rrf
 import Ultrafine.Guard.TieClass
 import Ultrafine.Guard.MetricCheck
 import Ultrafine.Guard.Segments
+import Ultrafine.Guard.Layers
 
 /-! Soundness of the search engine: interval scores, top-k certificates, metric maps, vertical tiles, RRF order, tie classes. -/
