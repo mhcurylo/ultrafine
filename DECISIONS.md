@@ -690,3 +690,36 @@ Amends D-103 (closes its Revive-if "O(N) per contended write when payload indexe
 **Rejected:** Unsharded Delta (each shared write copies the whole Delta: 0.22 ms p50 at 10k). Folding by rebuilding Main's maps without the touched slots (rehashes 1M keys, 244 ms). The 64 Ki `DELTA_CAP` for these layers (`ne` +9% at 60k; `count` 22 µs vs 1 µs folded at 16 Ki). A k-way merge of per-layer sorted sparse lists (same result; the union reuses the existing tie-aware top-k). Background fold thread (D-026).
 **Revive if:** Write p99.9 matters: the write that runs a fold pays for it (up to 200 ms for a unique-keyword index at 1M rows, mostly cloning Main's hash maps; 21 ms sparse; 10 ms TTL). A filter or sparse query regresses past the numbers above at the cap. `SIDE_DELTA_CAP` is a constant.
 **Refs:** `25fe917`, `eb6de98`; `rust/src/{meta_index,ttl,sparse}.rs` (`MetaLayers`, `ExpiryLayers`, `SparseLayers`), `rust/src/store/{mod,inner}.rs` (`fold_deltas`, `side_fold_due`); tests `component_meta_index.rs`, `component_store_ttl.rs`, `component_sparse.rs`.
+
+## D-105 KILLED: Keep the `RwLock` and shorten critical sections (Proposal A) (2026-12-18)
+**Decision:** Readers never hold a lock that a writer waits on; D-103's published snapshots instead.
+**Why:** K2 (1M x 768, 4 P cores, open-loop Q1 every 50 ms, Q=8 every 60 ms, one `EveryOp` single-row write every 10 ms): with readers under the `RwLock`, Q1 p99 was 497.5 ms against a 39.9 ms no-write baseline, 12x where the kill line was 2x. Shorter writer sections do not remove the convoy: every apply waits for the longest read in flight, and new readers queue behind it.
+**Revive if:** never while long readers (batches, `snapshot()`, index builds) share a handle with writers.
+**Refs:** D-101, D-102, D-103.
+
+## D-106 TABLED: Several immutable segments with a tiered merge policy (Proposal B) (2026-12-18)
+**Decision:** Keep one Main plus a capped Delta (D-103). Sealed segments are not kept apart and searched as several Mains.
+**Why tabled:** D-103 met K2 with one Main and one Delta. K3 measured only Main plus one Delta (within -3.5..+0.8% p50 at 1M); the cost of scanning 4 or 8 segments is not measured.
+**Revive if:** rewriting Main on a fold dominates write-heavy stores (19x write amplification at 1.26M rows, linear in N), a fold spike (D-104: up to 200 ms on one write) breaks a write p99.9 target, or D-064 / D-070 / D-027 come back (per-segment files make them cheap). Run K3 at 4 and 8 segments first.
+**Refs:** D-103, D-104; prior art: RocksDB `SuperVersion`, Lucene `TieredMergePolicy`, Tantivy segments.
+
+## D-107 REJECTED: One slot space over append-only arenas (Proposal C); left-right concurrency (2026-12-18)
+**Decision:** Neither.
+**Why:** C needs unsafe append-only arenas with a release/acquire watermark (Miri and loom to check), against D-103's safe-Rust store layer. Every aggregate structure (ids, payload indexes, sparse postings, expiries) still needs its own concurrency design, filter evaluation stays under a lock, and each compaction rewrites everything, O(N) per churn cycle. Left-right keeps two full copies of the store in RAM.
+**Revive if:** the store layer may use `unsafe` and segmented scans (D-103) regress the hot path.
+**Refs:** D-103.
+
+## D-108 TABLED: Reads at a given `seq` from retained published versions (2026-12-18)
+Amends D-064.
+**Decision:** If reads at a past `seq` are built, they keep published `Arc<StoreInner>` versions, keyed by `last_seq`, for a retention window, instead of per-slot `born_seq` / `died_seq`. A search with `at_seq` runs against the retained version: answered within the window, `SnapshotTooOld` below it, as D-064 specified. Not built.
+**Why:** D-103 made tombstones copy-on-write chunked bitsets and rejected per-row `died_seq`. A published version is already a consistent snapshot at its `seq`: Main, Delta parts, deletion bitsets, ids and the layered side structures (D-104). So it answers id lookups and filters at that `seq`, which D-064 left open, and it costs the head path nothing. Its cost is RAM: a retained version keeps the Delta chunks and bitset chunks that later writes copied, and across a fold or compaction it keeps the old Main alive. Not measured. On disk, `open_readonly_at` already replays a WAL prefix.
+**Why tabled:** not needed yet (the user's call, 2026-12-18).
+**Revive if:** a user needs consistent reads across writes within one multi-step retrieval, or cross-shard reads at one `seq` (D-027). First measure the RAM a retained version holds across a fold and a compaction.
+**Refs:** D-064, D-103, D-104; `VerifiedStore::open_readonly_at`, `pin_version` (test hook).
+
+## D-109 TABLED: No migration path for 0.3.0, although its format change meets D-084's revive condition (2026-12-18)
+Amends D-084.
+**Decision:** 0.3.0 ships without `migrate_dir`. D-084 stays tabled.
+**Why:** The condition holds: 0.3.0 writes delta chunks (`delta_NNNNNN/`, `UFD1` state) and the manifest fields `main_gen` and `chunks`, with `format_version` still 1. No users have persisted stores to migrate (the user's call, 2026-12-18). Upgrades need no tool: 0.3.0 opens a store written by 0.2.6 (payload index, TTL, sparse rows, tombstones, WAL tail) with the same counts, hits and `state_hash`. Downgrades are not supported: 0.2.6 fails to open a store that 0.3.0 checkpointed into delta chunks (`Io` `NotFound` for `gen_<chunk id>`); it does not misread it.
+**Revive if:** a known user has persisted stores and a release would not open them, or on-disk format stability is promised.
+**Refs:** D-084, D-103; `Manifest::{main_gen, chunks}` (`rust/src/wal.rs`), `rust/src/store/chunks.rs`.
