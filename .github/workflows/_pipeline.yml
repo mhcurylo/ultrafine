@@ -26,6 +26,7 @@ jobs:
             arch: aarch64
             runner: ubuntu-24.04-arm
             coverage: true
+            badges: true  # README coverage badges come from this job (ci.yml publish-badges)
     name: verify-${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -101,6 +102,15 @@ jobs:
           else
             cargo xtask verify
           fi
+
+      - name: Upload coverage outcome for badges
+        if: ${{ !cancelled() && matrix.badges }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-badges
+          path: target/coverage/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Check Cargo package tarballs
         if: matrix.name == 'x86_64-linux'

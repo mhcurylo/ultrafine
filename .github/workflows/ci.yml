@@ -27,3 +27,47 @@ jobs:
     uses: ./.github/workflows/_pipeline.yml
     with:
       include_macos: ${{ inputs.include_macos || false }}
+
+  # README coverage badges: endpoint JSON on the single-commit `badges` branch, read by shields.io.
+  # Only these two jobs can write; both skip when the run is not a push to main.
+  badges-running:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: badges
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - name: Mark badges running
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 .github/scripts/coverage_badges.py --running "$RUNNER_TEMP/badges"
+          .github/scripts/publish_badges.sh "$RUNNER_TEMP/badges"
+
+  publish-badges:
+    needs: [pipeline, badges-running]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: badges
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v8
+        continue-on-error: true  # no artifact when verify-aarch64-linux died before uploading
+        with:
+          name: coverage-badges
+          path: ${{ runner.temp }}/coverage
+      - name: Publish coverage badges
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 .github/scripts/coverage_badges.py "$RUNNER_TEMP/coverage" "$RUNNER_TEMP/badges"
+          .github/scripts/publish_badges.sh "$RUNNER_TEMP/badges"
