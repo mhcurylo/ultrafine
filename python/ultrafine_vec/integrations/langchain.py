@@ -2,24 +2,16 @@
 
 from __future__ import annotations
 
-import asyncio
-from contextvars import ContextVar
 import json
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
 import uuid
 
 import numpy as np
 from langchain_core.documents import Document
-from langchain_core.callbacks import (
-    AsyncCallbackManagerForRetrieverRun,
-    CallbackManagerForRetrieverRun,
-)
 from langchain_core.embeddings import Embeddings
-from langchain_core.runnables import RunnableConfig
-from langchain_core.runnables.config import get_executor_for_config
-from langchain_core.vectorstores import VectorStore, VectorStoreRetriever
+from langchain_core.vectorstores import VectorStore
 
 from .._native import VerifiedStore
 from ._kwargs import reject_unknown_kwargs
@@ -28,13 +20,6 @@ if TYPE_CHECKING:
     from .._native import SearchHit, StoredRecord
 
 _CONTENT_KEY = "__ultrafine_page_content__"
-
-# The retriever whose `batch` / `abatch` is running and its `search_batch` results by query
-# text. LangChain copies the context into each worker thread and task, so only the invokes of
-# that call see it.
-_PREFETCHED: ContextVar[tuple[object, dict[str, list[Document]]] | None] = ContextVar(
-    "ultrafine_prefetched", default=None
-)
 
 
 def _record_to_document(rec: StoredRecord | SearchHit) -> Document:
@@ -105,15 +90,6 @@ class UltrafineVectorStore(VectorStore):
     @property
     def embeddings(self) -> Embeddings:
         return self._embedding
-
-    def as_retriever(self, **kwargs: Any) -> VectorStoreRetriever:
-        """`VectorStoreRetriever` whose `batch` / `abatch` run one `VerifiedStore.search_batch`.
-
-        Applies to `search_type="similarity"` with `search_kwargs` limited to `k` and a dict
-        filter; every other case runs one search per query. Results equal `invoke` per query.
-        """
-        tags = kwargs.pop("tags", None) or [*self._get_retriever_tags()]
-        return _SearchBatchRetriever(vectorstore=self, tags=tags, **kwargs)
 
     @property
     def client(self) -> VerifiedStore:
@@ -341,98 +317,3 @@ class UltrafineVectorStore(VectorStore):
     ) -> "UltrafineVectorStore":
         native = VerifiedStore.load(str(dir_path), mmap=mmap, auto_persist=auto_persist)
         return cls(embedding=embedding, _store=native)
-
-
-class _SearchBatchRetriever(VectorStoreRetriever):
-    """`VectorStoreRetriever` over `UltrafineVectorStore` with a batched `batch` / `abatch`.
-
-    The batch embeds each distinct query with `embed_query` (in LangChain's executor) and runs
-    one `search_batch`; LangChain's per-input `invoke` (callbacks, `return_exceptions`) then
-    returns the prefetched documents.
-    """
-
-    def _prefetch(
-        self, inputs: list[str], config: RunnableConfig | list[RunnableConfig] | None
-    ) -> dict[str, list[Document]] | None:
-        if self.search_type != "similarity" or len(inputs) < 2:
-            return None
-        if set(self.search_kwargs) - {"k", "filter"}:
-            return None
-        vs = cast(UltrafineVectorStore, self.vectorstore)
-        filter_json, allowed_ids, _ = vs._resolve_filter(self.search_kwargs.get("filter"))
-        if allowed_ids is not None:
-            return None
-        queries = list(dict.fromkeys(inputs))
-        try:
-            with get_executor_for_config(config[0] if isinstance(config, list) else config) as ex:
-                vecs = list(ex.map(vs.embeddings.embed_query, queries))
-            rows = vs.client.search_batch(
-                np.asarray(vecs, dtype=np.float32),
-                k=self.search_kwargs.get("k", 4),
-                filter_json=filter_json,
-            )
-        except Exception:
-            # The per-query path raises the same error for each input, under LangChain's
-            # `return_exceptions` and callback handling.
-            return None
-        return {q: [_record_to_document(h) for h in hits] for q, (hits, _) in zip(queries, rows)}
-
-    def _take(self, query: str) -> list[Document] | None:
-        pre = _PREFETCHED.get()
-        if pre is None or pre[0] is not self:
-            return None
-        return [doc.model_copy() for doc in pre[1][query]]
-
-    def batch(
-        self,
-        inputs: list[str],
-        config: RunnableConfig | list[RunnableConfig] | None = None,
-        *,
-        return_exceptions: bool = False,
-        **kwargs: Any | None,
-    ) -> list[list[Document]]:
-        pre = None if kwargs else self._prefetch(inputs, config)
-        token = _PREFETCHED.set(None if pre is None else (self, pre))
-        try:
-            return super().batch(inputs, config, return_exceptions=return_exceptions, **kwargs)
-        finally:
-            _PREFETCHED.reset(token)
-
-    async def abatch(
-        self,
-        inputs: list[str],
-        config: RunnableConfig | list[RunnableConfig] | None = None,
-        *,
-        return_exceptions: bool = False,
-        **kwargs: Any | None,
-    ) -> list[list[Document]]:
-        pre = None
-        if not kwargs:
-            pre = await asyncio.get_running_loop().run_in_executor(
-                None, self._prefetch, inputs, config
-            )
-        token = _PREFETCHED.set(None if pre is None else (self, pre))
-        try:
-            return await super().abatch(
-                inputs, config, return_exceptions=return_exceptions, **kwargs
-            )
-        finally:
-            _PREFETCHED.reset(token)
-
-    def _get_relevant_documents(
-        self, query: str, *, run_manager: CallbackManagerForRetrieverRun, **kwargs: Any
-    ) -> list[Document]:
-        docs = self._take(query)
-        if docs is not None:
-            return docs
-        return super()._get_relevant_documents(query, run_manager=run_manager, **kwargs)
-
-    async def _aget_relevant_documents(
-        self, query: str, *, run_manager: AsyncCallbackManagerForRetrieverRun, **kwargs: Any
-    ) -> list[Document]:
-        docs = self._take(query)
-        if docs is not None:
-            return docs
-        return await super()._aget_relevant_documents(
-            query, run_manager=run_manager, **kwargs
-        )
