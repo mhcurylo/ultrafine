@@ -11,10 +11,12 @@ if [[ "$TIP" != "$SHA" ]]; then
     echo "main is at ${TIP:-?}, this run is ${SHA}: not publishing badges"
     exit 0
 fi
+# The new repo must use the remote's object format (this repository is SHA-256).
+FORMAT=$(git rev-parse --show-object-format)
 WORK=$(mktemp -d)
 cp "$DIR"/*.json "$WORK"/
 cd "$WORK"
-git init -q -b badges
+git init -q -b badges --object-format="$FORMAT"
 git add ./*.json
 git -c user.name='github-actions[bot]' \
     -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
