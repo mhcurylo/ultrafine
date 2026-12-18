@@ -166,7 +166,8 @@ class ListPage(TypedDict):
     """Cursor for the next page; ``None`` once exhausted (a filtered last page can be empty)."""
 
 ScrubCursor = tuple[int, int, int, int]
-"""Opaque ``(gen_id, chunk, file, block)`` resume point returned by ``VerifiedStore.scrub``."""
+"""Opaque ``(main gen_id, chunk id or 0 for Main, file, block)`` resume point returned by
+``VerifiedStore.scrub``."""
 
 class ScrubIssue(TypedDict):
     file: str
@@ -178,12 +179,12 @@ class ScrubProgress(TypedDict):
     gen_id: int
     has_checksums: bool
     restarted: bool
-    """The cursor came from an older generation, so this step started over."""
+    """The cursor came from an older Main generation, so this step started over."""
     blocks_checked: int
     bytes_checked: int
     issues: list[ScrubIssue]
     next: ScrubCursor | None
-    """Pass back as ``cursor``; ``None`` once the generation is fully scrubbed."""
+    """Pass back as ``cursor``; ``None`` once Main and every delta chunk are scrubbed."""
 
 class SearchCertificate:
     """Immutable proof-carrying record describing how a Top-k result was certified."""
@@ -605,7 +606,7 @@ class VerifiedStore:
     def scrub(
         self, cursor: ScrubCursor | None = None, max_bytes: int = 64 * 1024 * 1024
     ) -> ScrubProgress:
-        """Re-hash up to ``max_bytes`` (at least one block) of the active generation.
+        """Re-hash up to ``max_bytes`` (at least one block) of Main and its delta chunks.
 
         Resume with ``cursor=progress["next"]`` until it is ``None``; each call holds the
         read lock only for its own budget. Raises ``CorruptIndexError`` if ``checksums.bin``

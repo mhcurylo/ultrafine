@@ -397,3 +397,74 @@ fn open_rejects_a_flipped_index_byte() {
         300
     );
 }
+
+/// A well-formed `checksums.bin` (valid trailer) that records `index.ufv` as one block longer
+/// or shorter than the file is refused at open: the recorded length must equal the file's, so
+/// every recorded block is read and checked.
+#[test]
+fn open_rejects_a_sidecar_recording_another_index_length() {
+    let tmp = build(3000, 48);
+    let g = gen_dir(tmp.path());
+    let side = g.join(CHECKSUMS_FILE);
+    let pristine = fs::read(&side).unwrap();
+    let table = read_checksums(&g).unwrap().unwrap();
+    let ufv_len = fs::metadata(g.join("index.ufv")).unwrap().len();
+    assert!(
+        ufv_len > 2 * BLOCK_BYTES as u64,
+        "index spans several blocks"
+    );
+    let encode = |longer: bool| {
+        let mut out = pristine[..16].to_vec();
+        for f in &table.files {
+            let (mut len, mut crcs) = (f.file_len, f.block_crcs.clone());
+            if f.name == "index.ufv" {
+                if longer {
+                    len += BLOCK_BYTES as u64;
+                    crcs.push(crcs[0]);
+                } else {
+                    len -= BLOCK_BYTES as u64;
+                    crcs.pop();
+                }
+            }
+            out.extend_from_slice(&(f.name.len() as u16).to_le_bytes());
+            out.extend_from_slice(f.name.as_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            for c in crcs {
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        reseal(&out)
+    };
+    // The re-encoder round-trips the pristine table.
+    assert_eq!(
+        {
+            let mut out = pristine[..16].to_vec();
+            for f in &table.files {
+                out.extend_from_slice(&(f.name.len() as u16).to_le_bytes());
+                out.extend_from_slice(f.name.as_bytes());
+                out.extend_from_slice(&f.file_len.to_le_bytes());
+                for c in &f.block_crcs {
+                    out.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            reseal(&out)
+        },
+        pristine
+    );
+    for longer in [true, false] {
+        fs::write(&side, encode(longer)).unwrap();
+        assert!(read_checksums(&g).is_ok(), "the sidecar itself parses");
+        for mmap in [false, true] {
+            let err = VerifiedStore::load(tmp.path(), mmap, false).err().unwrap();
+            assert!(
+                matches!(&err, UltrafineError::CorruptIndex(m) if m.contains("checksums.bin recorded")),
+                "longer {longer} mmap {mmap}: {err}"
+            );
+        }
+    }
+    fs::write(&side, &pristine).unwrap();
+    assert_eq!(
+        VerifiedStore::load(tmp.path(), true, false).unwrap().len(),
+        3000
+    );
+}

@@ -887,3 +887,57 @@ fn clear_during_disk_fold() {
     drop(s);
     assert_reopens_to(tmp.path(), hash, "clear during fold");
 }
+
+/// A three-record call torn anywhere is dropped whole: cut at every byte inside it, or with one
+/// frame damaged while the later frames, call-end flag included, survive on disk (a power loss
+/// that persisted a non-prefix subset of its sectors). Recovery keeps exactly the calls before.
+#[test]
+fn torn_batch_is_dropped_whole_at_every_cut_and_damaged_frame() {
+    let _serial = serial();
+    let tmp = TempDir::new().unwrap();
+    let cfg = StoreConfig::default().with_fsync_policy(FsyncPolicy::EveryOp);
+    let s = open(tmp.path(), cfg);
+    s.upsert(vec![rec("first", 0)]).unwrap();
+    s.upsert(vec![rec("solo", 1)]).unwrap();
+    let gen_id = s.gen_id();
+    let wal = tmp.path().join(wal_file_name(gen_id));
+    let before = fs::metadata(&wal).unwrap().len() as usize;
+    s.upsert(vec![rec("a", 2), rec("b", 3), rec("c", 4)])
+        .unwrap();
+    s.close().unwrap();
+    drop(s);
+    let pristine = fs::read(&wal).unwrap();
+    let batch = &pristine[before..];
+    // Frame boundaries inside the batch: `u32 body_len`, body, `u32 crc`.
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while at < batch.len() {
+        let body = u32::from_le_bytes(batch[at..at + 4].try_into().unwrap()) as usize;
+        frames.push(before + at..before + at + 8 + body);
+        at += 8 + body;
+    }
+    assert_eq!(frames.len(), 3);
+    let want: BTreeSet<String> = ["first", "solo"].iter().map(|s| s.to_string()).collect();
+    let mut cases: Vec<(String, Vec<u8>)> = (before..pristine.len())
+        .map(|cut| (format!("cut at {cut}"), pristine[..cut].to_vec()))
+        .collect();
+    for (i, f) in frames.iter().enumerate() {
+        for pos in [f.start, f.start + 4, f.start + 12, f.end - 1] {
+            let mut b = pristine.clone();
+            b[pos] ^= 0x20;
+            cases.push((format!("frame {i} byte {pos} damaged"), b));
+        }
+    }
+    for (what, bytes) in cases {
+        fs::write(&wal, &bytes).unwrap();
+        let re = open(tmp.path(), StoreConfig::default());
+        assert_eq!(ids(&re), want, "{what}");
+        assert_eq!(re.gen_id(), gen_id, "{what}: replay stays on the same WAL");
+        re.close().unwrap();
+        drop(re);
+    }
+    // Control: the intact WAL recovers the batch.
+    fs::write(&wal, &pristine).unwrap();
+    let re = open(tmp.path(), StoreConfig::default());
+    assert_eq!(ids(&re).len(), 5);
+}
