@@ -31,7 +31,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.13"
 
@@ -55,7 +55,7 @@ jobs:
             cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory -- \
             --ci-smoke --out bench/cache/v2_integration_rig_smoke.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pr-smoke-benchmarks
           path: |
@@ -74,13 +74,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Cache benchmark dataset artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: bench/cache
           key: bench-datasets-${{ inputs.scale || '100k' }}-v2
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.13"
 
@@ -127,7 +127,7 @@ jobs:
             cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory
           bench/.venv/bin/python bench/plot_presentation.py
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: full-benchmark-results-${{ inputs.scale || '100k' }}
           path: |

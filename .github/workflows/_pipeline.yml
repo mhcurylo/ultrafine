@@ -63,14 +63,14 @@ jobs:
           tool: ${{ matrix.coverage && 'nextest,cargo-llvm-cov' || 'nextest' }}
 
       - name: Cache Lean build (.lake)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: lean/.lake
           key: lean-${{ matrix.name }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json', 'lean/lakefile.lean', 'lean/**/*.lean') }}
           restore-keys: lean-${{ matrix.name }}-
 
       - name: Cache mypy
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .mypy_cache
           key: mypy-${{ matrix.name }}-${{ hashFiles('python/uv.lock', 'python/pyproject.toml', 'python/ultrafine_vec/**') }}
@@ -83,7 +83,7 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.13"
 
@@ -145,7 +145,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Build manylinux wheel
@@ -156,7 +156,7 @@ jobs:
           manylinux: auto
       - name: Inspect built wheel tag
         run: ls -la dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.name }}
           path: dist/*.whl
@@ -173,7 +173,7 @@ jobs:
         with:
           command: sdist
           args: --manifest-path python/Cargo.toml --out dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdist
           path: dist/*.tar.gz
@@ -195,11 +195,11 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: wheel-${{ matrix.name }}
           path: dist
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.13"
 
@@ -260,12 +260,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: sdist
           path: dist
       - uses: dtolnay/rust-toolchain@stable
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.13"
       - name: Build and smoke-test install from sdist
@@ -317,11 +317,11 @@ jobs:
         with:
           tool: nextest
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.13"
 
@@ -399,13 +399,13 @@ jobs:
           arch -x86_64 .venv-x86/bin/pytest -v -m "not real_embed and not local_st" python/tests
 
       - name: Upload macOS arm64 wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheel-macos-arm64
           path: dist-arm64/*.whl
 
       - name: Upload macOS x86_64 wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheel-macos-x86_64
           path: dist-x86_64/*.whl

@@ -90,7 +90,7 @@ jobs:
 
       - name: Set up Python test environment
         if: steps.diff.outputs.py_files != ''
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.13"
 
