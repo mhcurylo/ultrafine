@@ -232,7 +232,10 @@ class SearchCertificate:
     def __repr__(self) -> str: ...
 
 class VerifiedIndex:
-    """Immutable certified exact Top-k index over INT8-quantized float32 vectors."""
+    """Immutable Top-k index over INT8-quantized float32 vectors.
+
+    Top-k is exact relative to `INT16` brute force.
+    """
 
     @staticmethod
     def from_numpy(
