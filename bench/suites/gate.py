@@ -1,0 +1,329 @@
+"""Fast local fairness gate: runs the real suites on arXiv 100k (and the 100k x 384d cold-start
+corpus) through `run.py` into a scratch `BENCH_OUT_DIR` (bench/cache results stay untouched),
+then checks the JSON they wrote. Checks:
+
+  1. budgets: `--cores 1,4` ran as two pinned subprocesses (t1/, t4/ with matching provenance);
+     every row's measured `cores_used` <= budget + 10%; ultrafine Q=256 at 4T uses >= 2 cores
+  2. grading: 256 timed, 100 distinct graded against the named f64 oracle; ultrafine rows meet the
+     INT16 contract; exact competitors (FAISS Flat, Edge / zvec exact) ExSet >= 0.998
+  3. requests outside the timer: Edge / zvec Q=256 `prep_share` < 5%; Edge Q=256 through
+     `query_batch`, zvec through a `cores`-thread pool; Edge exact Q=1 at 4T uses >= 2 cores
+     (the 1T -> 4T speedup is reported, not gated: it is Edge's own segment parallelism)
+  4. filter indexes: Edge / zvec exact 1% filtered Q=1 mean <= 0.5x unfiltered at 4T (a scan
+     that post-filters cannot be faster); HNSW ratios are reported, not gated
+  5. pgvector: plan is the HNSW index scan (seq scan for exact), prewarmed; efS=64 p50 <= efS=128
+  6. FAISS SQ8 / BLAS: BLAS and thread env in provenance; SQ8 rows record Q=1 on one thread
+  7. Qdrant settled before timing: status, optimizer ok, HNSW covers all but one sub-threshold
+     appendable segment (`min_indexed`); segment count recorded (filtered suite)
+  8. Qdrant applies the filter: exact rows ExSet = 1.0 at 10% / 25%. HNSW+INT8 ExSet is reported,
+     not gated: identical multithreaded builds of this collection score 0.89-1.00 at 25%
+  9. fresh-process open: >= 3 subprocesses, labelled warm cache, faiss_mmap maps lazily
+ 10. churn: >= 3 s per policy on public fsync policies, compaction reader p99 recorded; Mem0 churn
+ 11. LangChain 10k / 50k: first query after build timed with RSS; Qdrant local / fetch_k labels
+ 12. report.py refuses mixed or dirty runs; renders them with --allow-mixed under a banner
+
+`--only 1,3` runs a subset. Exits 1 when any check fails.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from harness.cores import BUDGET_ENV
+from harness.provenance import BENCH
+
+Check = tuple[bool, str]
+PY = sys.executable
+
+
+def add_args(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--out", type=Path, default=None, help="result directory (default: a new temp directory)")
+    ap.add_argument("--only", default="", help="comma-separated check numbers")
+
+
+class Gate:
+    def __init__(self, out: Path, cores: int) -> None:
+        self.out, self.cores = out, cores
+        self._docs: dict[str, Any] = {}
+
+    def run(self, log: str, *args: str, script: str = "run.py") -> tuple[int, float]:
+        env = {k: v for k, v in os.environ.items() if k != BUDGET_ENV} | {"BENCH_OUT_DIR": str(self.out)}
+        t0 = time.perf_counter()
+        with (self.out / log).open("w") as f:
+            rc = subprocess.run([PY, script, *args], cwd=BENCH, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
+        return rc, time.perf_counter() - t0
+
+    def load(self, name: str) -> Any:
+        return json.loads((self.out / name).read_text())
+
+    def once(self, key: str, log: str, *args: str) -> tuple[int, float]:
+        """Run a suite once per gate; later checks reuse its JSON."""
+        if key not in self._docs:
+            self._docs[key] = self.run(log, *args)
+        r: tuple[int, float] = self._docs[key]
+        return r
+
+    def batch(self) -> list[dict[str, Any]] | None:
+        rc, _ = self.once("batch", "batch.log", "batch", "arxiv768_100k", "--cores", f"1,{self.cores}",
+                          "--queries", "256", "--batches", "1,256")
+        if rc:
+            return None
+        rows: list[dict[str, Any]] = []
+        for t in (1, self.cores):
+            doc = self.load(f"t{t}/batch_competitors.json")
+            rows += [dict(r, budget=t, prov_cores=doc["provenance"]["cores"]) for r in doc["rows"]]
+        return rows
+
+    def pareto(self) -> Any:
+        rc, _ = self.once("pareto", "pareto.log", "pareto", "--skip-1m", "--suites", "arxiv_100k_768d", "--cores", str(self.cores))
+        return None if rc else self.load("v2_standalone_pareto.json")
+
+
+def pick(rows: list[dict[str, Any]], budget: int, engine: str, flt: str = "none", q: int = 1) -> dict[str, Any]:
+    return next(r for r in rows if r["budget"] == budget and r["engine"] == engine and r["filter"] == flt and r["q"] == q)
+
+
+def check1(g: Gate) -> Check:
+    rows = g.batch()
+    if rows is None:
+        return False, "batch run failed (batch.log)"
+    prov_ok = all(r["prov_cores"] == r["budget"] for r in rows)
+    over = [f"{r['engine']} {r['budget']}T Q={r['q']} {r['cores_used']:.2f}" for r in rows
+            if r["threads"] != "srv" and r["cores_used"] > r["budget"] * 1.1]
+    uf = pick(rows, g.cores, "ultrafine VerifiedStore (mmap)", q=256)
+    ok = prov_ok and not over and uf["cores_used"] >= 2.0
+    return ok, (f"provenance cores match budget: {prov_ok}; over budget: {over or 'none'}; "
+                f"ultrafine {g.cores}T Q=256 uses {uf['cores_used']:.2f} cores")
+
+
+EXACT = ("FAISS Flat (exact FP32)", "Qdrant Edge exact (FP32)", "zvec Flat (FP32)")
+
+
+def check2(g: Gate) -> Check:
+    rows = g.batch()
+    if rows is None:
+        return False, "batch run failed (batch.log)"
+    counts = all(r["distinct_queries"] == 100 and r["timing_queries"] == 256 and "f64" in r["ground_truth_ref"] for r in rows)
+    contract = all(r["contract_ok"] for r in rows)
+    uf_ref = min(r["exact_set_ref"] for r in rows if r["engine"].startswith("ultrafine"))
+    ex = {f"{r['engine']} {r['budget']}T {r['filter']}": r["exact_set_fp32"] for r in rows if r["engine"] in EXACT}
+    low = {k: round(v, 3) for k, v in ex.items() if v < 0.998}
+    return counts and contract and uf_ref == 1.0 and not low, (
+        f"{len(rows)} rows, 100 distinct / 256 timed: {counts}; ultrafine INT16 ExSet min {uf_ref:.3f}; "
+        f"exact competitors below 0.998: {low or 'none'}")
+
+
+def check3(g: Gate) -> Check:
+    rows = g.batch()
+    if rows is None:
+        return False, "batch run failed (batch.log)"
+    c = g.cores
+    parts, ok = [], True
+    for e in ("Qdrant Edge exact (FP32)", "Qdrant Edge HNSW+INT8 3x", "zvec Flat (FP32)", "zvec HNSW+INT8 ef128 3x"):
+        r = pick(rows, c, e, q=256)
+        good = r["prep_share"] < 0.05 and (("query_batch" in r["method"]) if "Edge" in e else ("ThreadPoolExecutor" in r["method"]))
+        ok &= good
+        parts.append(f"{e} Q=256 prep {r['prep_share']:.1%} via {r['method'].split(';')[0]!r}")
+    e1, e4 = pick(rows, 1, "Qdrant Edge exact (FP32)"), pick(rows, c, "Qdrant Edge exact (FP32)")
+    ok &= e4["cores_used"] >= 2.0
+    return ok, "; ".join(parts) + (f"; Edge exact Q=1 {c}T uses {e4['cores_used']:.2f} cores "
+                                   f"({e4['edge_segments']} segments), 1T {e1['mean_ms']:.3f} -> {c}T "
+                                   f"{e4['mean_ms']:.3f} ms = {e1['mean_ms'] / e4['mean_ms']:.2f}x")
+
+
+def check4(g: Gate) -> Check:
+    rows = g.batch()
+    if rows is None:
+        return False, "batch run failed (batch.log)"
+    parts, ok = [], True
+    for e in EXACT[1:] + ("Qdrant Edge HNSW+INT8 3x", "zvec HNSW+INT8 ef128 3x"):
+        un, fl = pick(rows, g.cores, e), pick(rows, g.cores, e, "1%")
+        ratio = fl["mean_ms"] / un["mean_ms"]
+        gated = e in EXACT
+        ok &= ratio <= 0.5 or not gated
+        parts.append(f"{e}: {un['mean_ms']:.3f} -> {fl['mean_ms']:.3f} ms ({ratio:.2f}x{'' if gated else ', not gated'})")
+    return ok, "; ".join(parts)
+
+
+def check5(g: Gate) -> Check:
+    doc = g.pareto()
+    if doc is None:
+        return False, "pareto run failed (pareto.log)"
+    pg = {r["engine"]: r for r in doc["rows"] if r["engine"].startswith("pgvector")}
+    e64, e128, ex = pg["pgvector HNSW (m=32, efS=64)"], pg["pgvector HNSW (m=32, efS=128)"], pg["pgvector exact (seq scan)"]
+    ok = (e64["p50_ms"] <= e128["p50_ms"] and "Index Scan using" in e64["pg_plan"] and "Index Scan using" in e128["pg_plan"]
+          and "Seq Scan" in ex["pg_plan"] and "error" not in e64["pg_prewarm"])
+    return ok, (f"p50 efS=64 {e64['p50_ms']:.3f} ms <= efS=128 {e128['p50_ms']:.3f} ms; plan {e64['pg_plan']!r}; "
+                f"exact {ex['pg_plan']!r}; prewarm {e64['pg_prewarm']}")
+
+
+def check6(g: Gate) -> Check:
+    doc = g.pareto()
+    if doc is None:
+        return False, "pareto run failed (pareto.log)"
+    prov = doc["provenance"]
+    blas, env = prov["blas"], prov["thread_env"]
+    sq = [r for r in doc["rows"] if r["engine"].startswith("FAISS SQ8") and r["threads"] == f"{g.cores}T"]
+    ok = (bool(blas.get("faiss")) and bool(blas.get("numpy")) and env.get("OMP_NUM_THREADS") == str(g.cores)
+          and len(sq) == 3 and all(r["omp_threads"] == g.cores and r["q1_threads_used"] == 1 for r in sq))
+    return ok, (f"blas numpy={blas.get('numpy')} faiss={blas.get('faiss')}; OMP_NUM_THREADS={env.get('OMP_NUM_THREADS')}; "
+                f"{len(sq)} SQ8 {g.cores}T rows, Q=1 cores_used " + ", ".join(f"{r['cores_used']:.2f}" for r in sq))
+
+
+def filtered(g: Gate) -> Any:
+    rc, _ = g.once("filtered", "filtered.log", "filtered", "--selectivities", "10,25", "--cores", str(g.cores))
+    return None if rc else g.load("filtered_results.json")
+
+
+def check7(g: Gate) -> Check:
+    doc = filtered(g)
+    if doc is None:
+        return False, "filtered run failed (filtered.log)"
+    st = doc["qdrant_state"]
+    sq = st["filt_pidx_sq8"]
+    ready = all(s["optimizer_status"] == "ok" and s["status"] in ("green", "grey") for s in st.values())
+    covered = sq["min_indexed"] > 0 and sq["indexed_vectors_count"] >= sq["min_indexed"]
+    return ready and covered, f"{st}"
+
+
+def check8(g: Gate) -> Check:
+    doc = filtered(g)
+    if doc is None:
+        return False, "filtered run failed (filtered.log)"
+    def exset(prefix: str) -> dict[int, float]:
+        return {r["selectivity_pct"]: r["exact_set_fp32"] for r in doc["rows"] if r["engine"].startswith(prefix)}
+
+    ex, hn = exset("Qdrant 1.20 exact"), exset("Qdrant 1.20 HNSW")
+    ok = set(ex) == {10, 25} and min(ex.values()) == 1.0 and set(hn) == {10, 25}
+    return ok, ("exact ExSet " + ", ".join(f"{p}%={v:.2f}" for p, v in sorted(ex.items()))
+                + "; HNSW+INT8 ExSet (not gated) " + ", ".join(f"{p}%={v:.2f}" for p, v in sorted(hn.items())))
+
+
+def check9(g: Gate) -> Check:
+    rc, s = g.run("cold.log", "systems", "--only", "cold-start", "--cold-corpora", "100k_384d", "--cores", str(g.cores))
+    if rc:
+        return False, f"rc={rc} (cold.log)"
+    rows = {r["engine"]: r for r in g.load("v2_standalone_systems.json")["cold_start_mmap"]}
+    mm, ram = rows["faiss_mmap"], rows["faiss_ram"]
+    ok = (all(r["runs"] >= 3 and r["load_ms_min"] <= r["load_ms"] <= r["load_ms_max"] for r in rows.values())
+          and all(r["page_cache"] == "warm page cache" for r in rows.values())
+          and mm["rss_delta_load_mb"] < 0.25 * ram["rss_delta_load_mb"])
+    return ok, (f"faiss_mmap load RSS +{mm['rss_delta_load_mb']:.1f} MB vs faiss_ram +{ram['rss_delta_load_mb']:.1f} MB; "
+                f"load {mm['load_ms']:.1f} ms (mean {mm['load_ms_mean']:.1f}) n={mm['runs']}; {len(rows)} engines ({s:.0f}s)")
+
+
+def check10(g: Gate) -> Check:
+    rc1, s1 = g.run("mem0.log", "--only-churn", "--cores", str(g.cores), script="bench_integrations_mem0.py")
+    rc2, s2 = g.run("churn.log", "systems", "--only", "churn", "--self-only", "--cores", str(g.cores))
+    if rc1 or rc2:
+        return False, f"rc={rc1}/{rc2} (mem0.log, churn.log)"
+    rows = g.load("v2_integration_mem0.json")["concurrent_churn"]
+    window = all(r["wall_s"] >= 3.0 or r["n_ops"] >= 10_000 for r in rows)
+    policies = {r["fsync_policy"] for r in rows if "fsync_policy" in r}
+    public = policies <= {"every_op", "group_commit", "batched", "none"} and len(policies) == 4
+    durab = all(r.get("durability") for r in rows)
+    churn = g.load("v2_standalone_systems.json")["churn_compact"]["ultrafine"]
+    sustained = all(d["churn_s"] >= 3.0 for d in churn.values())
+    p99 = {m: d["compact_reader"].get("p99_ms") for m, d in churn.items()}
+    ok = window and public and durab and sustained and all(v is not None for v in p99.values())
+    return ok, (f"mem0 window ok {window}, policies {sorted(policies)}; churn " +
+                ", ".join(f"{m} {d['churn_s']:.1f} s / compact reader p99 {p99[m]:.3f} ms" for m, d in churn.items())
+                + f" ({s1 + s2:.0f}s)")
+
+
+def check11(g: Gate) -> Check:
+    rc, s = g.run("langchain.log", "--cores", str(g.cores), script="bench_integrations_langchain.py")
+    if rc:
+        return False, f"rc={rc} (langchain.log)"
+    msgs, ok = [], True
+    for sc in g.load("v2_integration_langchain.json")["scales"]:
+        filt = [r for r in sc["rows"] if r["scenario"].startswith("filter_")]
+        engines = {r["engine"] for r in sc["rows"]}
+        labels = ("Qdrant local mode (Python simulator, LangChain)" in engines
+                  and "FAISS (LangChain default fetch_k=20)" in engines)
+        ok &= (all("first_query_ms" in r and "first_query_rss_delta_mb" in r for r in filt) and labels
+               and all("first_q_ms" in c and "rss_delta_after_q_mb" in c for c in sc["cold_start"]) and len(engines) == 5)
+        uf = next(r for r in filt if r["engine"] == "UltrafineVectorStore" and r["scenario"] == "filter_1pct")
+        msgs.append(f"{sc['n_docs'] // 1000}k: first 1% query {uf['first_query_ms']:.1f} ms RSS +{uf['first_query_rss_delta_mb']:.1f} MB")
+    return ok, "; ".join(msgs) + f" ({s:.0f}s)"
+
+
+def check12(g: Gate) -> Check:
+    root = Path(tempfile.mkdtemp(prefix="report_", dir=g.out))
+
+    def mk(name: str, commit: str, dirty: bool) -> Path:
+        d = root / name
+        (d / "t4").mkdir(parents=True)
+        (d / "machine.txt").write_text("Architecture: arm64\nModel name: Test CPU\nCPU(s): 4\n")
+        (d / "manifest.json").write_text(json.dumps({"x": {"ultrafine": {"commit": commit[:10], "dirty": dirty}}}))
+        prov = {"git_commit": commit, "dirty": dirty, "cores": 4, "engine_versions": {}}
+        row = {"dataset": "d", "filter": "none", "q": 1, "engine": "E", "ms_per_q": 1.0}
+        (d / "t4" / "batch_competitors.json").write_text(json.dumps({"provenance": prov, "rows": [row]}))
+        return d
+
+    a = mk("20261218T000000Z-arm64-aaaaaaaaaa", "a" * 40, False)
+    b = mk("20261218T010000Z-arm64-bbbbbbbbbb", "b" * 40, False)
+    c = mk("20261218T020000Z-arm64-aaaaaaaaaa", "a" * 40, True)
+
+    def report(*paths: Path, allow: bool = False) -> tuple[int, str, str]:
+        o = root / f"out_{len(list(root.glob('out_*')))}.md"
+        cmd = [PY, "report.py", *map(str, paths), "-o", str(o), "--key", str(root / "key.md"), *(["--allow-mixed"] if allow else [])]
+        r = subprocess.run(cmd, cwd=BENCH, capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr, o.read_text() if o.exists() else ""
+
+    clean_rc, _, clean = report(a)
+    mixed_rc, mixed_err, _ = report(a, b)
+    dirty_rc, dirty_err, _ = report(a, c)
+    allow_rc, _, allowed = report(a, b, c, allow=True)
+    ok = (clean_rc == 0 and "MIXED/DIRTY" not in clean and mixed_rc != 0 and "refusing" in mixed_err
+          and dirty_rc != 0 and "dirty tree" in dirty_err and allow_rc == 0 and "MIXED/DIRTY RUNS" in allowed and "(!)" in allowed)
+    return ok, (f"clean rc={clean_rc}; mixed rc={mixed_rc}; dirty rc={dirty_rc}; --allow-mixed rc={allow_rc} "
+                f"banner={'MIXED/DIRTY RUNS' in allowed} row tags={'(!)' in allowed}")
+
+
+CHECKS: dict[int, tuple[str, Callable[[Gate], Check]]] = {
+    1: ("One pinned subprocess per budget; measured CPU within budget", check1),
+    2: ("Distinct-query grading vs f64 oracle; INT16 contract; exact competitors exact", check2),
+    3: ("Requests built outside the timer; native batch / pool dispatch; Edge uses its threads", check3),
+    4: ("Edge / zvec payload indexes active (exact 1% filter <= 0.5x)", check4),
+    5: ("pgvector plan checked, prewarmed; efS=64 <= efS=128", check5),
+    6: ("FAISS SQ8 BLAS and thread env logged; Q=1 on one thread recorded", check6),
+    7: ("Qdrant settled before timing (filtered collections)", check7),
+    8: ("Qdrant filter applied: exact ExSet = 1.0 at 10% / 25%", check8),
+    9: ("Fresh-process open: >= 3 runs, warm-cache label, faiss_mmap lazy", check9),
+    10: ("Churn >= 3 s on public fsync policies; compaction p99 recorded; Mem0", check10),
+    11: ("LangChain first query after build timed; competitor labels", check11),
+    12: ("report.py refuses mixed / dirty runs; --allow-mixed banner", check12),
+}
+
+
+def main(a: Any, cores: int, desc: str) -> int:
+    out = a.out or Path(tempfile.mkdtemp(prefix="bench_gate_"))
+    out.mkdir(parents=True, exist_ok=True)
+    picks = [int(x) for x in a.only.split(",") if x] or sorted(CHECKS)
+    print(f"gate results and logs: {out}", flush=True)
+    g = Gate(out, cores)
+    results = []
+    t0 = time.perf_counter()
+    for n in picks:
+        title, fn = CHECKS[n]
+        try:
+            ok, detail = fn(g)
+        except Exception as e:  # a missing key or file fails the check, not the gate
+            ok, detail = False, f"{type(e).__name__}: {e}"
+        results.append((n, title, ok, detail))
+        print(f"[{'PASS' if ok else 'FAIL'}] {n}. {title}\n       {detail}", flush=True)
+    print("\n| # | Check | Result | Evidence |\n|---|---|---|---|")
+    for n, title, ok, detail in results:
+        print(f"| {n} | {title} | {'PASS' if ok else 'FAIL'} | {detail} |")
+    print(f"\n{sum(r[2] for r in results)}/{len(results)} PASS in {time.perf_counter() - t0:.0f}s")
+    return 0 if all(r[2] for r in results) else 1

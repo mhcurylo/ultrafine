@@ -1,0 +1,122 @@
+"""zvec 0.9 (in-process): Flat FP32, HNSW-f32, HNSW+INT8 (M=32, efC=128), optionally with FP32
+refine. Collections are built once into the index cache and reopened read-only, memory-mapped
+(`mmap=False` loads them into RAM). One `query` runs on the calling thread whatever
+`query_threads` (1.00 cores at 1 or 4) and releases the GIL; `query([q1, q2])` fuses vector
+fields into one ranking, so it is not a batch: Q > 1 dispatches the block over a `cores`-thread
+pool. `zvec.init` takes one configuration per process.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .. import cache
+from ..types import F32, BuildInfo, Capabilities, Dataset, Exactness, Filter
+from . import Engine
+
+FIELD = "emb"
+INSERT_BATCH = 1024  # zvec rejects larger write batches
+BATCH_METHOD = "ThreadPoolExecutor(cores) over query() (zvec has no multi-query batch API)"
+_INIT: tuple[int, int] | None = None
+
+
+def init(cores: int, query_threads: int | None = None) -> None:
+    """`zvec.init(query_threads, optimize_threads=cores)`; a second call must agree."""
+    global _INIT
+    import zvec
+
+    want = (cores if query_threads is None else query_threads, cores)
+    if _INIT is None:
+        zvec.init(query_threads=want[0], optimize_threads=want[1], log_level=zvec.LogLevel.WARN)
+        _INIT = want
+    elif _INIT[1] != cores or (query_threads is not None and _INIT[0] != query_threads):
+        raise RuntimeError(f"zvec already initialised with (query, optimize) threads {_INIT}, asked for {want}")
+
+
+def _index_param(kind: str, metric: str) -> Any:
+    """Cosine corpora are unit norm, so cosine maps to inner product."""
+    import zvec
+
+    mt = zvec.MetricType.L2 if metric == "l2" else zvec.MetricType.IP
+    if kind == "flat":
+        return zvec.FlatIndexParam(metric_type=mt)
+    if kind == "hnsw":
+        return zvec.HnswIndexParam(metric_type=mt, m=32, ef_construction=128)
+    if kind == "hnsw_int8":
+        return zvec.HnswIndexParam(metric_type=mt, m=32, ef_construction=128, quantize_type=zvec.QuantizeType.INT8)
+    raise ValueError(kind)
+
+
+def collection(ds: Dataset, key: str, kind: str, cores: int, int_fields: Mapping[str, np.ndarray] | None = None,
+               mmap: bool = True) -> tuple[Any, Path, BuildInfo]:
+    """`(collection, dir, build)`: ids `"0".."n-1"`, an inverted index per integer field, built
+    and optimized with `cores` threads under `zvec<version>_<kind>_<key>`, opened read-only."""
+    from importlib.metadata import version
+
+    import zvec
+
+    init(cores)
+    fields = dict(int_fields or {})
+
+    def build(d: Path) -> None:
+        schema = zvec.CollectionSchema(
+            name="docs",
+            fields=[zvec.FieldSchema(f, zvec.DataType.INT32, index_param=zvec.InvertIndexParam(enable_range_optimization=True))
+                    for f in fields],
+            vectors=[zvec.VectorSchema(FIELD, zvec.DataType.VECTOR_FP32, ds.dim, index_param=_index_param(kind, ds.metric))],
+        )
+        col = zvec.create_and_open(str(d / "col"), schema)
+        for s in range(0, ds.n, INSERT_BATCH):
+            docs = [zvec.Doc(id=str(i), vectors={FIELD: ds.D[i]}, fields={f: int(v[i]) for f, v in fields.items()})
+                    for i in range(s, min(ds.n, s + INSERT_BATCH))]
+            for st in col.insert(docs):
+                if not st.ok():
+                    raise RuntimeError(f"zvec insert failed: {st}")
+        col.optimize(zvec.OptimizeOption(concurrency=cores))
+        col.flush()
+        col.close()
+
+    d, s, bt = cache.dir_cached(f"zvec{version('zvec')}_{kind}_{key}", build, build_threads=cores)
+    col = zvec.open(str(d / "col"), zvec.CollectionOption(read_only=True, enable_mmap=mmap))
+    return col, d / "col", BuildInfo(s, bt, cache.dir_bytes(d / "col") / 1e6, "DISK")
+
+
+def expr(flt: Filter) -> str | None:
+    """zvec filter expression for single-condition filters (`"g = 0"`, `"bucket < 10"`)."""
+    if flt.is_none:
+        return None
+    if len(flt.must) != 1 or flt.any_of or flt.must[0].op == "in":
+        raise ValueError(f"zvec adapter: single eq/lt/gte condition only, got {flt}")
+    c = flt.must[0].numeric()
+    return f"{c.key} {dict(eq='=', lt='<', gte='>=')[c.op]} {c.value}"
+
+
+class Zvec(Engine[Any]):
+    def __init__(self, col: Any, label: str, build: BuildInfo, cores: int, exactness: Exactness, guarantee: str,
+                 ef: int | None = None, refine: float | None = None, reads: Any = 0.0, storage: Any = "mmap") -> None:
+        super().__init__(label, Capabilities(exactness, guarantee, "1T", storage, batch_method=BATCH_METHOD, reads=reads), build)
+        import zvec
+
+        self.col = col
+        self.param = (None if ef is None else zvec.HnswQueryParam(ef=ef) if refine is None
+                      else zvec.HnswQueryParam(ef=ef, is_using_refiner=True, scale_factor=refine))
+        self.pool = ThreadPoolExecutor(cores)
+
+    def prepare(self, Qb: F32, flt: Filter, k: int) -> Any:
+        import zvec
+
+        return [zvec.Query(field_name=FIELD, vector=q, param=self.param) for q in Qb], expr(flt), k
+
+    def _one(self, zq: Any, f: str | None, k: int) -> list[int]:
+        return [int(doc.id) for doc in self.col.query(zq, topk=k, filter=f, output_fields=[])]
+
+    def run(self, req: Any) -> list[list[int]]:
+        zqs, f, k = req
+        if len(zqs) == 1:
+            return [self._one(zqs[0], f, k)]
+        return list(self.pool.map(lambda zq: self._one(zq, f, k), zqs))
