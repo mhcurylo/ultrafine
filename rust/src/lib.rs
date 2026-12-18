@@ -51,7 +51,7 @@ pub use durable::{fsync_enabled, set_fsync_enabled};
 pub use durable::{inject_apply_panic, inject_sync_delay_ms, inject_sync_failure};
 pub use engine::{
     BLOCK_SIZE, ExactStore, PassTimings, S_REF, SearchCertificate, SearchResult, TiePolicy,
-    TopKPartition, VerifiedIndex, ceilsqrt_u64, u_sq_bound,
+    TopKPartition, VerifiedIndex, ceilsqrt_u64, search_segments_f32, u_sq_bound,
 };
 pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;

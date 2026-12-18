@@ -1,0 +1,110 @@
+//! A segmented search over parts must equal one index over every row (indices and scores).
+
+use std::num::NonZeroUsize;
+use ultrafine_vec::{VerifiedIndex, search_segments_f32};
+
+fn rows(n: usize, dim: usize, seed: u64) -> Vec<f32> {
+    let mut s = seed;
+    (0..n * dim)
+        .map(|_| {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((s >> 33) as f32 / (1u64 << 31) as f32) - 0.5
+        })
+        .collect()
+}
+
+fn check(dim: usize, sizes: &[usize], nq: usize, k: usize, threads: Option<NonZeroUsize>) {
+    let n: usize = sizes.iter().sum();
+    let mut docs = rows(n, dim, 7);
+    // Duplicate rows across parts: equal keys must order by global doc.
+    if n > 40 {
+        let src = docs[3 * dim..4 * dim].to_vec();
+        for d in [n - 1, n / 2, 20] {
+            docs[d * dim..(d + 1) * dim].copy_from_slice(&src);
+        }
+    }
+    let full = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+    let mut parts = Vec::new();
+    let mut at = 0;
+    for &len in sizes {
+        parts.push(
+            VerifiedIndex::from_f32_in_memory(dim, &docs[at * dim..(at + len) * dim]).unwrap(),
+        );
+        at += len;
+    }
+    let refs: Vec<&VerifiedIndex> = parts.iter().collect();
+    let mut queries = rows(nq, dim, 99);
+    queries[..dim].copy_from_slice(&docs[3 * dim..4 * dim]);
+    let keep = |i: usize| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61 < 3;
+    let allowed: Vec<usize> = (0..n).filter(|&i| keep(i)).collect();
+    let mut local: Vec<Vec<usize>> = Vec::new();
+    let mut base = 0;
+    for &len in sizes {
+        local.push(
+            allowed
+                .iter()
+                .filter(|&&i| i >= base && i < base + len)
+                .map(|&i| i - base)
+                .collect(),
+        );
+        base += len;
+    }
+    let local_refs: Vec<&[usize]> = local.iter().map(Vec::as_slice).collect();
+    for filtered in [false, true] {
+        let got = search_segments_f32(
+            &refs,
+            filtered.then_some(&local_refs[..]),
+            &queries,
+            k,
+            threads,
+        )
+        .unwrap();
+        let want = if filtered {
+            full.search_batch_filtered_f32(&queries, &allowed, k, threads)
+        } else {
+            full.search_batch_f32(&queries, k, threads)
+        }
+        .unwrap();
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert_eq!(
+                g.indices, w.indices,
+                "sizes {sizes:?} filtered {filtered} k {k}"
+            );
+            assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
+            assert_eq!(g.cert.total_docs, w.cert.total_docs);
+        }
+    }
+}
+
+#[test]
+fn segments_match_one_index() {
+    let t4 = NonZeroUsize::new(4);
+    for threads in [None, NonZeroUsize::new(1), t4] {
+        for nq in [1, 3, 20] {
+            for k in [1, 10, 100] {
+                check(40, &[300, 17, 64], nq, k, threads);
+            }
+        }
+    }
+    // Parallel scan (above the inline threshold) with a small tail part, and a large batch.
+    check(64, &[20_000, 4096, 130], 1, 10, t4);
+    check(64, &[20_000, 4096, 130], 9, 10, t4);
+    check(64, &[9000, 50], 40, 5, t4);
+    // Empty parts and k beyond the candidate count.
+    check(32, &[0, 30, 0], 2, 50, t4);
+}
+
+#[test]
+fn segments_reject_bad_input() {
+    let a = VerifiedIndex::from_f32_in_memory(8, &rows(4, 8, 1)).unwrap();
+    let b = VerifiedIndex::from_f32_in_memory(16, &rows(4, 16, 1)).unwrap();
+    let q = rows(1, 8, 2);
+    assert!(search_segments_f32(&[], None, &q, 1, None).is_err());
+    assert!(search_segments_f32(&[&a, &b], None, &q, 1, None).is_err());
+    assert!(search_segments_f32(&[&a, &a], Some(&[&[0][..]]), &q, 1, None).is_err());
+    assert!(search_segments_f32(&[&a], Some(&[&[9][..]]), &q, 1, None).is_err());
+    assert!(search_segments_f32(&[&a], None, &q[..3], 1, None).is_err());
+}

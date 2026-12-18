@@ -37,12 +37,14 @@ pub(crate) trait ScoreMap: Sync {
             acc.push(pos0 + j, v, e);
         }
     }
-    /// Map and push one contiguous tile window `pos0..pos0 + buf.len()`, skipping `dead[j]`.
+    /// Map and push one contiguous tile window: `buf[j]` is doc `doc0 + j` at position
+    /// `pos0 + j`, skipped when `dead[j]`.
     #[inline(always)]
     fn push_range_masked(
         &self,
         acc: &mut StreamingTopK,
         pos0: usize,
+        doc0: usize,
         dead: &[bool],
         buf: &[(i64, u64)],
     ) {
@@ -51,7 +53,7 @@ pub(crate) trait ScoreMap: Sync {
             if is_dead {
                 continue;
             }
-            let (v, e) = self.stage(pos0 + j, v, e);
+            let (v, e) = self.stage(doc0 + j, v, e);
             acc.push(pos0 + j, v, e);
         }
     }
@@ -111,27 +113,62 @@ pub(crate) struct IntMapSpec<'a, const L2: bool> {
     pub(crate) max_norm_q20: u64,
 }
 
+/// What bounds every Stage-1 error term of the docs a map ranks: `(max r_l2, max d_hat_l2)`
+/// over all of them, and their logical dimension. Every part of one search shares these, so
+/// every part gets the same per-query shift and its keys compare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MapBounds {
+    pub(crate) max_rd: (u32, u32),
+    pub(crate) logical_dim: usize,
+}
+
+impl MapBounds {
+    /// The bounds of the union of `self`'s docs and `other`'s (same dimension).
+    #[must_use]
+    pub(crate) fn union(self, other: Self) -> Self {
+        debug_assert_eq!(self.logical_dim, other.logical_dim);
+        Self {
+            max_rd: (
+                self.max_rd.0.max(other.max_rd.0),
+                self.max_rd.1.max(other.max_rd.1),
+            ),
+            logical_dim: self.logical_dim,
+        }
+    }
+}
+
+impl VerifiedIndex {
+    /// This index's [`MapBounds`].
+    #[must_use]
+    pub(crate) fn map_bounds(&self) -> MapBounds {
+        MapBounds {
+            max_rd: self.max_rd(),
+            logical_dim: self.logical_dim,
+        }
+    }
+}
+
 /// Builds the per-query map once the query is prepared (the shift depends on its error terms).
 pub(crate) trait MapSpec: Sync {
     type Map: ScoreMap;
-    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, n_q: u64) -> Self::Map;
+    fn build(&self, bounds: MapBounds, p: &PreparedQuery, n_q: u64) -> Self::Map;
 }
 
 impl MapSpec for Identity {
     type Map = Identity;
-    fn build(&self, _idx: &VerifiedIndex, _p: &PreparedQuery, _n_q: u64) -> Identity {
+    fn build(&self, _bounds: MapBounds, _p: &PreparedQuery, _n_q: u64) -> Identity {
         Identity
     }
 }
 
 impl<'a, const L2: bool> MapSpec for IntMapSpec<'a, L2> {
     type Map = IntMap<'a, L2>;
-    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, n_q: u64) -> IntMap<'a, L2> {
+    fn build(&self, bounds: MapBounds, p: &PreparedQuery, n_q: u64) -> IntMap<'a, L2> {
         // |D| <= sqrt(U_q U_d) <= U (both rows are quantized unit vectors), and every Stage-1 /
         // Stage-1.5 error is `e <= q_res_l2 * max d_hat_l2 + q_l2 * max r_l2`; soundness gives
         // |v| <= |D| + e, so |v| + e <= B = U + 2 e_max.
-        let (max_r, max_dh) = idx.max_rd();
-        let u = u128::from(u_sq_bound(idx.logical_dim));
+        let (max_r, max_dh) = bounds.max_rd;
+        let u = u128::from(u_sq_bound(bounds.logical_dim));
         let e_max =
             u128::from(p.q_res_l2) * u128::from(max_dh) + u128::from(p.q_l2) * u128::from(max_r);
         let b = u + 2 * e_max;
@@ -194,6 +231,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
         &self,
         acc: &mut StreamingTopK,
         pos0: usize,
+        doc0: usize,
         dead: &[bool],
         buf: &[(i64, u64)],
     ) {
@@ -209,7 +247,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
                 cut = c;
                 tau = cutoff_threshold(c, self.shift);
             }
-            let rec = self.recs[pos0 + j];
+            let rec = self.recs[doc0 + j];
             if self.skips(rec, v, e, tau) {
                 continue;
             }
@@ -285,10 +323,10 @@ pub(crate) struct HybridMapSpec<'a, A> {
 
 impl<'a, A: Copy + Into<u64> + Sync> MapSpec for HybridMapSpec<'a, A> {
     type Map = HybridMap<'a, A>;
-    fn build(&self, idx: &VerifiedIndex, p: &PreparedQuery, _n_q: u64) -> HybridMap<'a, A> {
+    fn build(&self, bounds: MapBounds, p: &PreparedQuery, _n_q: u64) -> HybridMap<'a, A> {
         // `|v| + e <= B` as in `IntMapSpec::build`.
-        let (max_r, max_dh) = idx.max_rd();
-        let u = u128::from(u_sq_bound(idx.logical_dim));
+        let (max_r, max_dh) = bounds.max_rd;
+        let u = u128::from(u_sq_bound(bounds.logical_dim));
         let e_max =
             u128::from(p.q_res_l2) * u128::from(max_dh) + u128::from(p.q_l2) * u128::from(max_r);
         let b = u + 2 * e_max;
@@ -344,6 +382,7 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
         &self,
         acc: &mut StreamingTopK,
         pos0: usize,
+        doc0: usize,
         dead: &[bool],
         buf: &[(i64, u64)],
     ) {
@@ -359,12 +398,12 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
                 cut = c;
                 tau = cutoff_threshold(c, self.shift);
             }
-            let doc = pos0 + j;
+            let doc = doc0 + j;
             if self.skips(doc, v, e, tau) {
                 continue;
             }
             let (v, e) = self.stage(doc, v, e);
-            acc.push(doc, v, e);
+            acc.push(pos0 + j, v, e);
         }
     }
     #[inline(always)]

@@ -37,7 +37,9 @@ use exact::open_exact_file;
 #[doc(hidden)]
 pub use metric::lean_bridge;
 pub use metric::u_sq_bound;
-pub(crate) use metric::{DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec, ScoreMap};
+pub(crate) use metric::{
+    DocRec, HybridMapSpec, Identity, IntMapSpec, MapBounds, MapSpec, ScoreMap,
+};
 use ufv::{create_parent_dir, temp_sibling_path, write_ufv3_file};
 
 /// Fixed block size for asymmetric blockwise INT8 quantization (`32` dims/block).
@@ -379,7 +381,7 @@ fn scan_chunk_size_batch(threads: Threads, m: usize, nq: usize) -> Option<usize>
 }
 
 /// Filtered batches switch to masked tile scoring at `m / n_docs >= .0 / .1` (see
-/// `scan_partitions_batch`).
+/// `scan_segments_batch`).
 const DENSE_BATCH_MIN_FRAC: (usize, usize) = (3, 10);
 
 impl VerifiedIndex {
@@ -1559,69 +1561,76 @@ impl VerifiedIndex {
         let tier = SimdTier::detect();
         mark(|t| &mut t.prepare_ns);
 
-        let map = spec.build(self, &prepared, n_q);
-        let part = self.scan_partition(&prepared, tier, mask, eff_k, m, threads, &map);
+        let map = spec.build(self.map_bounds(), &prepared, n_q);
+        let segs = [Seg {
+            index: self,
+            mask,
+            maps: std::slice::from_ref(&map),
+            pos_base: 0,
+            doc_base: 0,
+        }];
+        let part = Self::scan_segments(&segs, &prepared, tier, eff_k, m, threads);
         mark(|t| &mut t.scan_ns);
-        self.finish_search(q_padded, &prepared, mask, eff_k, m, part, timing, &map, tie)
+        Self::finish_segments(q_padded, &prepared, &segs, 0, eff_k, m, part, timing, tie)
     }
 
-    /// Stage 1: stream every candidate's tracked score into a certified partition (single query).
-    #[allow(clippy::too_many_arguments)]
-    fn scan_partition<M: ScoreMap>(
-        &self,
+    /// Stage 1: stream every candidate of every segment's tracked score into one certified
+    /// partition (single query, `maps[0]` of each segment). Chunks of all segments share one
+    /// pruning cutoff (D-076); positions are global (`pos_base + local position`).
+    fn scan_segments<M: ScoreMap>(
+        segs: &[Seg<'_, M>],
         prepared: &PreparedQuery,
         tier: SimdTier,
-        mask: ScanMask<'_>,
         eff_k: usize,
         m: usize,
         threads: Threads,
-        map: &M,
     ) -> StreamingPartition {
-        let allowed_ids = mask.allowed_ids();
-        let scan_len = mask.scan_len(self.n_docs);
-        let push_slice =
-            |acc: &mut StreamingTopK,
-             pos: usize,
-             buf: &[(i64, u64)],
-             scratch: &mut [bool; STREAM_BATCH_DOCS]| match mask {
-                ScanMask::All => map.push_range(acc, pos, |j| pos + j, buf),
-                ScanMask::DeadMask {
-                    tombstones,
-                    expired,
-                    ..
-                } => {
-                    let dead = window_dead_mask(tombstones, expired, pos, buf.len(), scratch);
-                    map.push_range_masked(acc, pos, dead, buf);
+        let scan_len: usize = segs.iter().map(Seg::scan_len).sum();
+        let scan_range = |seg: &Seg<'_, M>,
+                          acc: &mut StreamingTopK,
+                          start: usize,
+                          end: usize,
+                          shared: Option<&AtomicI64>| {
+            let map = &seg.maps[0];
+            let allowed_ids = seg.mask.allowed_ids();
+            let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
+            let mut dead_scratch = [false; STREAM_BATCH_DOCS];
+            let mut pos = start;
+            while pos < end {
+                if let Some(shared) = shared {
+                    acc.sync_cutoff(shared);
                 }
-                ScanMask::Slots(ids) => map.push_range(acc, pos, |j| ids[pos + j], buf),
-            };
-        let part_acc = if let Some(chunk_size) = scan_chunk_size(threads, scan_len) {
-            let n_chunks = scan_len.div_ceil(chunk_size);
+                let count = (end - pos).min(STREAM_BATCH_DOCS);
+                let buf = &mut batch[..count];
+                seg.index
+                    .score_candidates_into(tier, prepared, allowed_ids, pos, count, buf);
+                let at = seg.pos_base + pos;
+                match seg.mask {
+                    ScanMask::All => map.push_range(acc, at, |j| pos + j, buf),
+                    ScanMask::DeadMask {
+                        tombstones,
+                        expired,
+                        ..
+                    } => {
+                        let dead =
+                            window_dead_mask(tombstones, expired, pos, count, &mut dead_scratch);
+                        map.push_range_masked(acc, at, pos, dead, buf);
+                    }
+                    ScanMask::Slots(ids) => map.push_range(acc, at, |j| ids[pos + j], buf),
+                }
+                pos += count;
+            }
+        };
+        let acc = if let Some(chunk_size) = scan_chunk_size(threads, scan_len) {
+            let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
             let shared = AtomicI64::new(i64::MIN);
             (0..n_chunks)
                 .into_par_iter()
                 .fold(
                     || StreamingTopK::new(eff_k, m),
                     |mut acc, ci| {
-                        let chunk_start = ci * chunk_size;
-                        let chunk_end = (chunk_start + chunk_size).min(scan_len);
-                        let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
-                        let mut dead_scratch = [false; STREAM_BATCH_DOCS];
-                        let mut pos = chunk_start;
-                        while pos < chunk_end {
-                            acc.sync_cutoff(&shared);
-                            let count = (chunk_end - pos).min(STREAM_BATCH_DOCS);
-                            self.score_candidates_into(
-                                tier,
-                                prepared,
-                                allowed_ids,
-                                pos,
-                                count,
-                                &mut batch[..count],
-                            );
-                            push_slice(&mut acc, pos, &batch[..count], &mut dead_scratch);
-                            pos += count;
-                        }
+                        let (si, start, end) = chunk_at(segs, chunk_size, ci);
+                        scan_range(&segs[si], &mut acc, start, end, Some(&shared));
                         acc
                     },
                 )
@@ -1634,40 +1643,26 @@ impl VerifiedIndex {
                 )
         } else {
             let mut acc = StreamingTopK::new(eff_k, m);
-            let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
-            let mut dead_scratch = [false; STREAM_BATCH_DOCS];
-            let mut pos = 0usize;
-            while pos < scan_len {
-                let count = (scan_len - pos).min(STREAM_BATCH_DOCS);
-                self.score_candidates_into(
-                    tier,
-                    prepared,
-                    allowed_ids,
-                    pos,
-                    count,
-                    &mut batch[..count],
-                );
-                push_slice(&mut acc, pos, &batch[..count], &mut dead_scratch);
-                pos += count;
+            for seg in segs {
+                scan_range(seg, &mut acc, 0, seg.scan_len(), None);
             }
             acc
         };
-
-        part_acc.finalize(m)
+        acc.finalize(m)
     }
 
-    /// Stage 1.5 (in-RAM `i16` refine) and Stage 2 (exact reads) for one query's partition.
+    /// Stage 1.5 (in-RAM `i16` refine) and Stage 2 (exact reads) for query `qi`'s partition over
+    /// `segs` (`maps[qi]` of each). Returned indices are global docs; ties order by global doc.
     #[allow(clippy::too_many_arguments)]
-    fn finish_search<M: ScoreMap, T: TieOrder>(
-        &self,
+    fn finish_segments<M: ScoreMap, T: TieOrder>(
         q_padded: &[i16],
         prepared: &PreparedQuery,
-        mask: ScanMask<'_>,
+        segs: &[Seg<'_, M>],
+        qi: usize,
         eff_k: usize,
         m: usize,
         part: StreamingPartition,
         mut timing: Option<(&mut PassTimings, Instant)>,
-        map: &M,
         tie: &T,
     ) -> SearchResult {
         let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
@@ -1677,8 +1672,12 @@ impl VerifiedIndex {
                 *last = now;
             }
         };
-        let allowed_ids = mask.allowed_ids();
-        let doc_at = |pos: usize| allowed_ids.map_or(pos, |ids| ids[pos]);
+        let padded_dim = segs[0].index.padded_dim;
+        // `(segment, local doc)` of a global scan position.
+        let resolve = |pos: usize| -> (usize, usize) {
+            let si = segs.partition_point(|s| s.pos_base <= pos) - 1;
+            (si, segs[si].doc_at(pos - segs[si].pos_base))
+        };
         let StreamingPartition {
             mut sure_winners,
             mut boundary,
@@ -1697,9 +1696,10 @@ impl VerifiedIndex {
 
             let mut refined: Vec<(i64, u64)> = Vec::with_capacity(survivors_pos.len());
             for &pos in &survivors_pos {
-                let doc_idx = doc_at(pos);
-                let (v, e) = self.score_doc_i16_tracked(doc_idx, q_padded, prepared);
-                refined.push(map.stage(doc_idx, v, e));
+                let (si, doc) = resolve(pos);
+                let seg = &segs[si];
+                let (v, e) = seg.index.score_doc_i16_tracked(doc, q_padded, prepared);
+                refined.push(seg.maps[qi].stage(doc, v, e));
             }
 
             let part2 = certify_topk_scores(eff_k, &refined);
@@ -1721,36 +1721,59 @@ impl VerifiedIndex {
 
         let mut exact_reads = 0usize;
 
-        // Read the exact INT16 rows in ascending doc order: monotone forward I/O for the mmap
-        // (readahead / NVMe queues / prefetchers). The ranking below is by (score, doc_idx),
-        // so the read order cannot change any result. Equal keys are ordered by `tie`.
-        let mut boundary_docs: Vec<usize> = boundary.iter().map(|&pos| doc_at(pos)).collect();
+        // Read the exact INT16 rows in ascending global doc order (segments are in doc order):
+        // monotone forward I/O for the mmap (readahead / NVMe queues / prefetchers). The ranking
+        // below is by (score, doc), so the read order cannot change any result. Equal keys are
+        // ordered by `tie`.
+        let located = |pos: usize| {
+            let (si, doc) = resolve(pos);
+            (segs[si].doc_base + doc, si, doc)
+        };
+        let mut boundary_docs: Vec<(usize, usize, usize)> =
+            boundary.iter().map(|&pos| located(pos)).collect();
         boundary_docs.sort_unstable();
-        let mut winner_docs: Vec<usize> =
-            sure_winners.iter().map(|&(pos, _)| doc_at(pos)).collect();
+        let mut winner_docs: Vec<(usize, usize, usize)> =
+            sure_winners.iter().map(|&(pos, _)| located(pos)).collect();
         winner_docs.sort_unstable();
         // Every exact row in read order; page-ins are hinted a rolling window ahead of the reads
         // so a degenerate many-survivor query never issues thousands of hints up front.
-        let read_order: Vec<usize> = boundary_docs.iter().chain(&winner_docs).copied().collect();
+        let read_order: Vec<(usize, usize, usize)> =
+            boundary_docs.iter().chain(&winner_docs).copied().collect();
         let mut hinted = 0usize;
         let mut hint_ahead = |read_idx: usize| {
             if read_idx + PREFETCH_WINDOW / 2 >= hinted && hinted < read_order.len() {
                 let upto = (read_idx + PREFETCH_WINDOW).min(read_order.len());
-                self.exact
-                    .prefetch_rows(&read_order[hinted..upto], self.padded_dim);
+                let mut run = hinted;
+                while run < upto {
+                    let si = read_order[run].1;
+                    let len = read_order[run..upto]
+                        .iter()
+                        .take_while(|r| r.1 == si)
+                        .count();
+                    let exact = &segs[si].index.exact;
+                    if exact.is_mmap() {
+                        let docs: Vec<usize> =
+                            read_order[run..run + len].iter().map(|r| r.2).collect();
+                        exact.prefetch_rows(&docs, padded_dim);
+                    }
+                    run += len;
+                }
                 hinted = upto;
             }
         };
-        // `(doc, dot, key)`: ranked by the exact key, reported by the dot.
-        let keyed = |doc_idx: usize, dot: i64| (doc_idx, dot, map.exact(doc_idx, dot));
+        // `(global doc, dot, key)`: ranked by the exact key, reported by the dot.
+        let keyed = |(gdoc, si, doc): (usize, usize, usize)| {
+            let seg = &segs[si];
+            let dot = seg.index.exact.dot_i16(doc, padded_dim, q_padded);
+            (gdoc, dot, seg.maps[qi].exact(doc, dot))
+        };
         let by_key = |a: &(usize, i64, i128), b: &(usize, i64, i128)| {
             b.2.cmp(&a.2).then_with(|| tie.tie_cmp(a.0, b.0))
         };
         let mut boundary_scored: Vec<(usize, i64, i128)> = Vec::with_capacity(boundary_docs.len());
-        for (i, &doc_idx) in boundary_docs.iter().enumerate() {
+        for (i, &d) in boundary_docs.iter().enumerate() {
             hint_ahead(i);
-            let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
-            boundary_scored.push(keyed(doc_idx, exact_dot));
+            boundary_scored.push(keyed(d));
             exact_reads += 1;
         }
         boundary_scored.sort_unstable_by(by_key);
@@ -1760,10 +1783,9 @@ impl VerifiedIndex {
 
         // Sure winners are read exactly too, so every returned score is exact.
         let nb = boundary_docs.len();
-        for (i, &doc_idx) in winner_docs.iter().enumerate() {
+        for (i, &d) in winner_docs.iter().enumerate() {
             hint_ahead(nb + i);
-            let exact_dot = self.exact.dot_i16(doc_idx, self.padded_dim, q_padded);
-            final_pairs.push(keyed(doc_idx, exact_dot));
+            final_pairs.push(keyed(d));
             exact_reads += 1;
         }
         final_pairs.extend(boundary_scored.iter().take(need).copied());
@@ -1889,113 +1911,34 @@ impl VerifiedIndex {
         spec: &S,
         tie: &T,
     ) -> Vec<SearchResult> {
-        debug_assert!(queries.iter().all(|q| q.len() == self.padded_dim));
-        debug_assert_eq!(queries.len(), n_q.len());
-        let m = mask.candidate_count(self.n_docs);
-        if m == 0 || k == 0 || queries.len() <= 1 {
-            // Nothing to share: single-query searches, which the batch must match exactly anyway.
-            return queries
-                .iter()
-                .zip(n_q)
-                .map(|(q, &n)| {
-                    self.search_indexed_i16_timed(q, mask, k, threads, None, spec, n, tie)
-                })
-                .collect();
-        }
-        // Below `SCAN_PAR_MIN_DOCS` the scan runs inline for small `m`. Clustered filters use
-        // zero-merge query fan-out; non-clustered filters fan out over `MAX_BATCH_Q`-aligned query
-        // strips only when `m < BATCH_SPLIT_MIN_DOCS` or the strips use more than half the `n`
-        // workers, otherwise falling through to `scan_chunk_size_batch` (`m`-split).
-        let scan_len = mask.scan_len(self.n_docs);
-        let allowed_ids = mask.allowed_ids();
-        if scan_len < SCAN_PAR_MIN_DOCS
-            && m * queries.len() >= FINISH_PAR_MIN_DOCS
-            && let Some(n) = fan_out(threads)
-        {
-            let clustered_filter = allowed_ids.is_some_and(|ids| {
-                ids.len() >= 16
-                    && ids[0] < ids[ids.len() / 2]
-                    && ids[ids.len() / 2] < ids[ids.len() - 1]
-                    && ids[ids.len() - 1] - ids[0] < ids.len() * 4
-            });
-            let mut chunk = queries.len().div_ceil(n);
-            if !clustered_filter {
-                chunk = chunk.next_multiple_of(crate::simd::MAX_BATCH_Q);
-            }
-            let use_query_fanout = chunk < queries.len()
-                && (clustered_filter
-                    || m < BATCH_SPLIT_MIN_DOCS
-                    || queries.len().div_ceil(chunk) * 2 > n);
-            if use_query_fanout {
-                let parts: Vec<Vec<SearchResult>> = queries
-                    .par_chunks(chunk)
-                    .zip(n_q.par_chunks(chunk))
-                    .map(|(qs, ns)| self.search_batch_mapped(qs, ns, mask, k, INLINE, spec, tie))
-                    .collect();
-                return parts.into_iter().flatten().collect();
-            }
-        }
-        let eff_k = k.min(m);
-        let tier = SimdTier::detect();
-        let prepared: Vec<PreparedQuery> = queries.iter().map(|q| self.prepare_query(q)).collect();
-        let maps: Vec<S::Map> = prepared
-            .iter()
-            .zip(n_q)
-            .map(|(p, &n)| spec.build(self, p, n))
-            .collect();
-        let parts = self.scan_partitions_batch(&prepared, tier, mask, eff_k, m, threads, &maps);
-        let finish = |(i, part): (usize, StreamingPartition)| {
-            self.finish_search(
-                &queries[i],
-                &prepared[i],
-                mask,
-                eff_k,
-                m,
-                part,
-                None,
-                &maps[i],
-                tie,
-            )
-        };
-        // Finishing a query over a handful of candidates takes microseconds: below
-        // `FINISH_PAR_MIN_DOCS` a rayon fan-out costs more than it saves (0.6-0.7x at m = 107, 5T).
-        let workers = (m >= FINISH_PAR_MIN_DOCS)
-            .then(|| fan_out(threads))
-            .flatten();
-        if let Some(n) = workers {
-            // At most `n` pieces, so at most `n` threads.
-            let min_len = parts.len().div_ceil(n);
-            parts
-                .into_par_iter()
-                .enumerate()
-                .with_min_len(min_len)
-                .map(finish)
-                .collect()
-        } else {
-            parts.into_iter().enumerate().map(finish).collect()
-        }
+        let part = [Segment {
+            index: self,
+            mask,
+            spec,
+            doc_base: 0,
+        }];
+        search_segments_batch(&part, queries, n_q, k, threads, tie)
     }
 
-    /// Stage 1 for many queries: the same chunking as [`Self::scan_partition`], but each
+    /// Stage 1 for many queries over `segs` (`maps[i]` of each segment for query `i`): the
+    /// same chunking as [`Self::scan_segments`], but each
     /// `STREAM_BATCH_DOCS` slice of candidates is scored for every query while its codes are
     /// cache-resident. Unfiltered slices use the batch tile kernel (kernel groups of
     /// `MAX_BATCH_Q`); filtered slices (`allowed_ids`) run the single-query filtered kernel per
     /// query on the shared slice, so later queries gather the same codes from cache.
     #[allow(clippy::too_many_arguments)]
-    fn scan_partitions_batch<M: ScoreMap>(
-        &self,
+    fn scan_segments_batch<M: ScoreMap>(
+        segs: &[Seg<'_, M>],
         prepared: &[PreparedQuery],
         tier: SimdTier,
-        mask: ScanMask<'_>,
         eff_k: usize,
         m: usize,
         threads: Threads,
-        maps: &[M],
     ) -> Vec<StreamingPartition> {
         use crate::simd::{BatchQuery, BatchQueryPack, MAX_BATCH_Q};
         let nq = prepared.len();
-        let allowed_ids = mask.allowed_ids();
-        let scan_len = mask.scan_len(self.n_docs);
+        let scan_len: usize = segs.iter().map(Seg::scan_len).sum();
+        let n_blocks = segs[0].index.n_blocks;
         let views: Vec<BatchQuery<'_>> = prepared
             .iter()
             .map(|p| BatchQuery {
@@ -2010,16 +1953,21 @@ impl VerifiedIndex {
             .collect();
         let groups: Vec<BatchQueryPack<'_>> = views
             .chunks(MAX_BATCH_Q)
-            .map(|chunk| BatchQueryPack::new(tier, self.n_blocks, chunk))
+            .map(|chunk| BatchQueryPack::new(tier, n_blocks, chunk))
             .collect();
         // Dense sorted filters: score each `STREAM_BATCH_DOCS` window holding candidates with the
         // batch tile kernel and keep the candidate lanes. Above `DENSE_BATCH_MIN_FRAC` that beats
         // per-tile packing (1M x 768d, 5T Q = 100: F = 0.35 328 -> 393 QPS, F = 0.5 325 -> 390;
         // F = 0.25 loses, 404 -> 395).
-        let dense_ids = allowed_ids.filter(|ids| {
-            ids.len() * DENSE_BATCH_MIN_FRAC.1 >= self.n_docs * DENSE_BATCH_MIN_FRAC.0
-                && ids.windows(2).all(|w| w[0] < w[1])
-        });
+        let dense: Vec<Option<&[usize]>> = segs
+            .iter()
+            .map(|s| {
+                s.mask.allowed_ids().filter(|ids| {
+                    ids.len() * DENSE_BATCH_MIN_FRAC.1 >= s.index.n_docs * DENSE_BATCH_MIN_FRAC.0
+                        && ids.windows(2).all(|w| w[0] < w[1])
+                })
+            })
+            .collect();
         let new_accs =
             || -> Vec<StreamingTopK> { (0..nq).map(|_| StreamingTopK::new(eff_k, m)).collect() };
         // D-075: one cutoff per query shared by the fold pieces; `None` when the scan is serial.
@@ -2039,19 +1987,26 @@ impl VerifiedIndex {
             }
             r
         };
-        let tile_code_stride = self.n_blocks * TILE_BLOCK_BYTES;
-        let tile_meta_stride = self.n_blocks * TILE_DOCS;
-        let scan_range = |accs: &mut Vec<StreamingTopK>,
+        let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
+        let tile_meta_stride = n_blocks * TILE_DOCS;
+        let scan_range = |si: usize,
+                          accs: &mut Vec<StreamingTopK>,
                           start: usize,
                           end: usize,
                           shared: Option<&[AtomicI64]>| {
+            let seg = &segs[si];
+            let ix = seg.index;
+            let maps = seg.maps;
+            let base = seg.pos_base;
+            let mask = seg.mask;
+            let allowed_ids = mask.allowed_ids();
             let mut bufs = Box::new([[(0i64, 0u64); STREAM_BATCH_DOCS]; MAX_BATCH_Q]);
-            if let Some(ids) = dense_ids {
+            if let Some(ids) = dense[si] {
                 let mut p = start;
                 while p < end {
                     sync(accs, shared);
                     let doc0 = ids[p] / TILE_DOCS * TILE_DOCS;
-                    let count = (self.n_docs - doc0).min(STREAM_BATCH_DOCS);
+                    let count = (ix.n_docs - doc0).min(STREAM_BATCH_DOCS);
                     let doc_end = doc0 + count;
                     let mut q = p;
                     while q < end && ids[q] < doc_end {
@@ -2075,11 +2030,11 @@ impl VerifiedIndex {
                             doc0 / TILE_DOCS,
                             count.div_ceil(TILE_DOCS),
                             count,
-                            &self.tile_codes,
-                            &self.tile_zps,
-                            &self.tile_steps,
-                            &self.r_l2,
-                            &self.d_hat_l2,
+                            &ix.tile_codes,
+                            &ix.tile_zps,
+                            &ix.tile_steps,
+                            &ix.r_l2,
+                            &ix.d_hat_l2,
                             &mut outs[..g],
                         );
                         for ((acc, buf), map) in accs[g0..g0 + g]
@@ -2094,7 +2049,7 @@ impl VerifiedIndex {
                                 } else {
                                     map.stage(id, v, e)
                                 };
-                                acc.push(pp, v, e);
+                                acc.push(base + pp, v, e);
                             }
                         }
                     }
@@ -2137,7 +2092,7 @@ impl VerifiedIndex {
                             n_tiles += 1;
                         }
                         let doc0 = tile0 * TILE_DOCS;
-                        let valid = (self.n_docs - doc0).min(n_tiles * TILE_DOCS);
+                        let valid = (ix.n_docs - doc0).min(n_tiles * TILE_DOCS);
                         for (gi, group) in groups.iter().enumerate() {
                             let g0 = gi * MAX_BATCH_Q;
                             let g = group.len();
@@ -2156,11 +2111,11 @@ impl VerifiedIndex {
                                 tile0,
                                 n_tiles,
                                 valid,
-                                &self.tile_codes,
-                                &self.tile_zps,
-                                &self.tile_steps,
-                                &self.r_l2,
-                                &self.d_hat_l2,
+                                &ix.tile_codes,
+                                &ix.tile_zps,
+                                &ix.tile_steps,
+                                &ix.r_l2,
+                                &ix.d_hat_l2,
                                 &mut outs[..g],
                             );
                             for ((acc, buf), map) in accs[g0..g0 + g]
@@ -2175,7 +2130,7 @@ impl VerifiedIndex {
                                     } else {
                                         map.stage(id, v, e)
                                     };
-                                    acc.push(pp, v, e);
+                                    acc.push(base + pp, v, e);
                                 }
                             }
                         }
@@ -2193,14 +2148,14 @@ impl VerifiedIndex {
                         n_sparse = n_sparse.min(max_sparse);
                         let buf = &mut bufs[0][..n_sparse];
                         for ((pq, acc), map) in prepared.iter().zip(accs.iter_mut()).zip(maps) {
-                            self.score_candidates_into(tier, pq, Some(ids), p, n_sparse, buf);
+                            ix.score_candidates_into(tier, pq, Some(ids), p, n_sparse, buf);
                             for (j, &(v, e)) in buf.iter().enumerate() {
                                 let (v, e) = if M::IDENTITY {
                                     (v, e)
                                 } else {
                                     map.stage(ids[p + j], v, e)
                                 };
-                                acc.push(p + j, v, e);
+                                acc.push(base + p + j, v, e);
                             }
                         }
                         p += n_sparse;
@@ -2221,31 +2176,31 @@ impl VerifiedIndex {
                             let id = ids[p + n_pack];
                             if p + n_pack + PF < end {
                                 prefetch_doc_in_tile(
-                                    self.n_blocks,
+                                    ix.n_blocks,
                                     tile_code_stride,
                                     tile_meta_stride,
-                                    &self.tile_codes,
-                                    &self.tile_zps,
-                                    &self.tile_steps,
+                                    &ix.tile_codes,
+                                    &ix.tile_zps,
+                                    &ix.tile_steps,
                                     id / TILE_DOCS,
                                     ids[p + n_pack + PF],
                                 );
                             }
                             pack_doc_into_scratch_tile(
-                                self.n_blocks,
+                                ix.n_blocks,
                                 tile_code_stride,
                                 tile_meta_stride,
-                                &self.tile_codes,
-                                &self.tile_zps,
-                                &self.tile_steps,
+                                &ix.tile_codes,
+                                &ix.tile_zps,
+                                &ix.tile_steps,
                                 id,
                                 n_pack,
                                 &mut sc.codes,
                                 &mut sc.zps,
                                 &mut sc.steps,
                             );
-                            sc.r_l2[n_pack] = self.r_l2[id];
-                            sc.d_hat_l2[n_pack] = self.d_hat_l2[id];
+                            sc.r_l2[n_pack] = ix.r_l2[id];
+                            sc.d_hat_l2[n_pack] = ix.d_hat_l2[id];
                             n_pack += 1;
                         }
                         for (gi, group) in groups.iter().enumerate() {
@@ -2285,7 +2240,7 @@ impl VerifiedIndex {
                                     } else {
                                         map.stage(id, v, e)
                                     };
-                                    acc.push(p + j, v, e);
+                                    acc.push(base + p + j, v, e);
                                 }
                             }
                         }
@@ -2331,11 +2286,11 @@ impl VerifiedIndex {
                         pos / TILE_DOCS,
                         count.div_ceil(TILE_DOCS),
                         count,
-                        &self.tile_codes,
-                        &self.tile_zps,
-                        &self.tile_steps,
-                        &self.r_l2,
-                        &self.d_hat_l2,
+                        &ix.tile_codes,
+                        &ix.tile_zps,
+                        &ix.tile_steps,
+                        &ix.r_l2,
+                        &ix.d_hat_l2,
                         &mut outs[..g],
                     );
                     for ((acc, buf), map) in accs[g0..g0 + g]
@@ -2344,10 +2299,10 @@ impl VerifiedIndex {
                         .zip(&maps[g0..g0 + g])
                     {
                         if let Some(dead) = dead_slice {
-                            map.push_range_masked(acc, pos, dead, &buf[..count]);
+                            map.push_range_masked(acc, base + pos, pos, dead, &buf[..count]);
                         } else {
                             // Unfiltered: position == doc.
-                            map.push_range(acc, pos, |j| pos + j, &buf[..count]);
+                            map.push_range(acc, base + pos, |j| pos + j, &buf[..count]);
                         }
                     }
                 }
@@ -2355,16 +2310,12 @@ impl VerifiedIndex {
             }
         };
         let accs = if let Some(chunk_size) = scan_chunk_size_batch(threads, scan_len, nq) {
-            (0..scan_len.div_ceil(chunk_size))
+            let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
+            (0..n_chunks)
                 .into_par_iter()
                 .fold(new_accs, |mut accs, ci| {
-                    let start = ci * chunk_size;
-                    scan_range(
-                        &mut accs,
-                        start,
-                        (start + chunk_size).min(scan_len),
-                        Some(&shared),
-                    );
+                    let (si, start, end) = chunk_at(segs, chunk_size, ci);
+                    scan_range(si, &mut accs, start, end, Some(&shared));
                     accs
                 })
                 .reduce(new_accs, |mut a, b| {
@@ -2375,7 +2326,9 @@ impl VerifiedIndex {
                 })
         } else {
             let mut accs = new_accs();
-            scan_range(&mut accs, 0, scan_len, None);
+            for (si, seg) in segs.iter().enumerate() {
+                scan_range(si, &mut accs, 0, seg.scan_len(), None);
+            }
             accs
         };
         accs.into_iter().map(|a| a.finalize(m)).collect()
@@ -2638,4 +2591,313 @@ impl VerifiedIndex {
         all.truncate(k.min(allowed_ids.len()));
         Ok(all)
     }
+}
+
+/// One part of a segmented search: an index, its candidates, its map spec, and the global doc
+/// of its local doc 0. Parts are in ascending `doc_base` order with disjoint doc ranges, all of
+/// one padded dimension.
+pub(crate) struct Segment<'a, S> {
+    pub(crate) index: &'a VerifiedIndex,
+    pub(crate) mask: ScanMask<'a>,
+    pub(crate) spec: &'a S,
+    pub(crate) doc_base: usize,
+}
+
+/// A [`Segment`] as the scan sees it: one built map per query and where its scan positions
+/// start in the shared position space.
+pub(crate) struct Seg<'s, M> {
+    index: &'s VerifiedIndex,
+    mask: ScanMask<'s>,
+    maps: &'s [M],
+    pos_base: usize,
+    doc_base: usize,
+}
+
+impl<M> Seg<'_, M> {
+    #[inline]
+    fn scan_len(&self) -> usize {
+        self.mask.scan_len(self.index.n_docs)
+    }
+
+    /// Local doc at local scan position `pos`.
+    #[inline]
+    fn doc_at(&self, pos: usize) -> usize {
+        self.mask.allowed_ids().map_or(pos, |ids| ids[pos])
+    }
+}
+
+/// `(segment, start, end)` of chunk `ci` when each segment's scan is cut into `chunk_size`
+/// pieces, segments in order. `ci` is below the total chunk count.
+fn chunk_at<M>(segs: &[Seg<'_, M>], chunk_size: usize, mut ci: usize) -> (usize, usize, usize) {
+    let mut si = 0;
+    loop {
+        let len = segs[si].scan_len();
+        let n = len.div_ceil(chunk_size);
+        if ci < n || si + 1 == segs.len() {
+            let start = ci * chunk_size;
+            return (si, start.min(len), (start + chunk_size).min(len));
+        }
+        ci -= n;
+        si += 1;
+    }
+}
+
+/// Bounds shared by every part, and each part's candidate count and scan offset.
+fn seg_layout<S>(parts: &[Segment<'_, S>]) -> (MapBounds, usize, Vec<usize>) {
+    debug_assert!(parts.windows(2).all(|w| {
+        w[0].index.padded_dim == w[1].index.padded_dim
+            && w[0].doc_base + w[0].index.n_docs <= w[1].doc_base
+    }));
+    let mut bounds = parts[0].index.map_bounds();
+    let mut m = 0usize;
+    let mut pos_bases = Vec::with_capacity(parts.len());
+    let mut pos = 0usize;
+    for p in parts {
+        bounds = bounds.union(p.index.map_bounds());
+        m += p.mask.candidate_count(p.index.n_docs);
+        pos_bases.push(pos);
+        pos += p.mask.scan_len(p.index.n_docs);
+    }
+    (bounds, m, pos_bases)
+}
+
+fn empty_result(k: usize, m: usize) -> SearchResult {
+    SearchResult {
+        indices: Vec::new(),
+        scores: Vec::new(),
+        raw_scores_i64: Vec::new(),
+        cert: SearchCertificate {
+            k,
+            total_docs: m,
+            sure_winners_count: 0,
+            boundary_rescore_count: 0,
+            exact_reads_performed: 0,
+            pruned_count: m,
+            boundary_empty: true,
+            tau: 0,
+            sigma: 0,
+            ties_beyond_k: 0,
+        },
+    }
+}
+
+/// Certified exact top-`k` over the union of `parts` (non-empty): one query preparation, one
+/// Stage-1 scan of every part (largest first is the caller's order) into one partition with one
+/// shared cutoff, one finish. Identical in indices and scores to one index holding every part's
+/// docs at their global doc ids, under the same spec and tie order.
+pub(crate) fn search_segments<S: MapSpec, T: TieOrder>(
+    parts: &[Segment<'_, S>],
+    q_padded: &[i16],
+    n_q: u64,
+    k: usize,
+    threads: Threads,
+    tie: &T,
+) -> SearchResult {
+    let (bounds, m, pos_bases) = seg_layout(parts);
+    if m == 0 || k == 0 {
+        return empty_result(k, m);
+    }
+    let eff_k = k.min(m);
+    let prepared = parts[0].index.prepare_query(q_padded);
+    let tier = SimdTier::detect();
+    let maps: Vec<S::Map> = parts
+        .iter()
+        .map(|p| p.spec.build(bounds, &prepared, n_q))
+        .collect();
+    let segs: Vec<Seg<'_, S::Map>> = parts
+        .iter()
+        .zip(&maps)
+        .zip(&pos_bases)
+        .map(|((p, map), &pos_base)| Seg {
+            index: p.index,
+            mask: p.mask,
+            maps: std::slice::from_ref(map),
+            pos_base,
+            doc_base: p.doc_base,
+        })
+        .collect();
+    let part = VerifiedIndex::scan_segments(&segs, &prepared, tier, eff_k, m, threads);
+    VerifiedIndex::finish_segments(q_padded, &prepared, &segs, 0, eff_k, m, part, None, tie)
+}
+
+/// Batched [`search_segments`]: each result is identical to `search_segments` on that query.
+pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
+    parts: &[Segment<'_, S>],
+    queries: &[Vec<i16>],
+    n_q: &[u64],
+    k: usize,
+    threads: Threads,
+    tie: &T,
+) -> Vec<SearchResult> {
+    debug_assert!(queries.iter().all(|q| q.len() == parts[0].index.padded_dim));
+    debug_assert_eq!(queries.len(), n_q.len());
+    let (bounds, m, pos_bases) = seg_layout(parts);
+    let single = |q: &Vec<i16>, n: u64| {
+        if let [p] = parts {
+            p.index
+                .search_indexed_i16_timed(q, p.mask, k, threads, None, p.spec, n, tie)
+        } else {
+            search_segments(parts, q, n, k, threads, tie)
+        }
+    };
+    if m == 0 || k == 0 || queries.len() <= 1 {
+        // Nothing to share: single-query searches, which the batch must match exactly anyway.
+        return queries
+            .iter()
+            .zip(n_q)
+            .map(|(q, &n)| single(q, n))
+            .collect();
+    }
+    // Below `SCAN_PAR_MIN_DOCS` the scan runs inline for small `m`. Clustered filters use
+    // zero-merge query fan-out; non-clustered filters fan out over `MAX_BATCH_Q`-aligned query
+    // strips only when `m < BATCH_SPLIT_MIN_DOCS` or the strips use more than half the `n`
+    // workers, otherwise falling through to `scan_chunk_size_batch` (`m`-split).
+    let scan_len: usize = parts.iter().map(|p| p.mask.scan_len(p.index.n_docs)).sum();
+    if scan_len < SCAN_PAR_MIN_DOCS
+        && m * queries.len() >= FINISH_PAR_MIN_DOCS
+        && let Some(n) = fan_out(threads)
+    {
+        let clustered_filter = match parts {
+            [p] => p.mask.allowed_ids().is_some_and(|ids| {
+                ids.len() >= 16
+                    && ids[0] < ids[ids.len() / 2]
+                    && ids[ids.len() / 2] < ids[ids.len() - 1]
+                    && ids[ids.len() - 1] - ids[0] < ids.len() * 4
+            }),
+            _ => false,
+        };
+        let mut chunk = queries.len().div_ceil(n);
+        if !clustered_filter {
+            chunk = chunk.next_multiple_of(crate::simd::MAX_BATCH_Q);
+        }
+        let use_query_fanout = chunk < queries.len()
+            && (clustered_filter
+                || m < BATCH_SPLIT_MIN_DOCS
+                || queries.len().div_ceil(chunk) * 2 > n);
+        if use_query_fanout {
+            let parts_out: Vec<Vec<SearchResult>> = queries
+                .par_chunks(chunk)
+                .zip(n_q.par_chunks(chunk))
+                .map(|(qs, ns)| search_segments_batch(parts, qs, ns, k, INLINE, tie))
+                .collect();
+            return parts_out.into_iter().flatten().collect();
+        }
+    }
+    let eff_k = k.min(m);
+    let tier = SimdTier::detect();
+    let prepared: Vec<PreparedQuery> = queries
+        .iter()
+        .map(|q| parts[0].index.prepare_query(q))
+        .collect();
+    let maps: Vec<Vec<S::Map>> = parts
+        .iter()
+        .map(|p| {
+            prepared
+                .iter()
+                .zip(n_q)
+                .map(|(pq, &n)| p.spec.build(bounds, pq, n))
+                .collect()
+        })
+        .collect();
+    let segs: Vec<Seg<'_, S::Map>> = parts
+        .iter()
+        .zip(&maps)
+        .zip(&pos_bases)
+        .map(|((p, maps), &pos_base)| Seg {
+            index: p.index,
+            mask: p.mask,
+            maps,
+            pos_base,
+            doc_base: p.doc_base,
+        })
+        .collect();
+    let parts_scanned =
+        VerifiedIndex::scan_segments_batch(&segs, &prepared, tier, eff_k, m, threads);
+    let finish = |(i, part): (usize, StreamingPartition)| {
+        VerifiedIndex::finish_segments(
+            &queries[i],
+            &prepared[i],
+            &segs,
+            i,
+            eff_k,
+            m,
+            part,
+            None,
+            tie,
+        )
+    };
+    // Finishing a query over a handful of candidates takes microseconds: below
+    // `FINISH_PAR_MIN_DOCS` a rayon fan-out costs more than it saves (0.6-0.7x at m = 107, 5T).
+    let workers = (m >= FINISH_PAR_MIN_DOCS)
+        .then(|| fan_out(threads))
+        .flatten();
+    if let Some(n) = workers {
+        // At most `n` pieces, so at most `n` threads.
+        let min_len = parts_scanned.len().div_ceil(n);
+        parts_scanned
+            .into_par_iter()
+            .enumerate()
+            .with_min_len(min_len)
+            .map(finish)
+            .collect()
+    } else {
+        parts_scanned.into_iter().enumerate().map(finish).collect()
+    }
+}
+
+/// Segmented search over `indexes` (doc `d` of `indexes[i]` is global doc `d` plus the lengths
+/// of the earlier indexes), each optionally restricted to `allowed[i]`, for `Q` row-major `f32`
+/// queries under cosine. Results are identical in indices and scores to one index holding
+/// every row in that order. Errors: empty `indexes`, a dimension mismatch, `allowed` of the
+/// wrong length, or an invalid allowed id.
+#[doc(hidden)]
+pub fn search_segments_f32(
+    indexes: &[&VerifiedIndex],
+    allowed: Option<&[&[usize]]>,
+    queries: &[f32],
+    k: usize,
+    threads: Threads,
+) -> Result<Vec<SearchResult>> {
+    let Some(first) = indexes.first() else {
+        return Err(UltrafineError::InvalidParameter(
+            "search_segments_f32 needs at least one index".to_string(),
+        ));
+    };
+    if let Some(ix) = indexes
+        .iter()
+        .find(|ix| ix.logical_dim != first.logical_dim)
+    {
+        return Err(UltrafineError::DimMismatch {
+            expected: first.logical_dim,
+            got: ix.logical_dim,
+        });
+    }
+    if allowed.is_some_and(|a| a.len() != indexes.len()) {
+        return Err(UltrafineError::InvalidParameter(
+            "allowed must hold one id list per index".to_string(),
+        ));
+    }
+    let padded = first.pad_f32_batch(queries)?;
+    let mut parts = Vec::with_capacity(indexes.len());
+    let mut doc_base = 0usize;
+    for (i, ix) in indexes.iter().enumerate() {
+        let mask = match allowed {
+            Some(a) => {
+                ix.validate_allowed_ids(a[i])?;
+                ScanMask::Slots(a[i])
+            }
+            None => ScanMask::All,
+        };
+        parts.push(Segment {
+            index: ix,
+            mask,
+            spec: &Identity,
+            doc_base,
+        });
+        doc_base += ix.n_docs;
+    }
+    let n_q = vec![0u64; padded.len()];
+    Ok(search_segments_batch(
+        &parts, &padded, &n_q, k, threads, &BySlot,
+    ))
 }
