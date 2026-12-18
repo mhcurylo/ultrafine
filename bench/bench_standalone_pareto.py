@@ -557,6 +557,8 @@ def run_dataset_suite(
     if n_d <= 100_000:
         e_configs.insert(0, ("Qdrant Edge exact (FP32)", comp.edge_params(exact=True), float(n_d), "Exact FP32"))
     for eng_lbl, sp, reads_est, guar in e_configs:
+        for qi in range(n_q):  # untimed pass, as for zvec below
+            comp.edge_search(edge, Q[qi], k, sp)
         lats, preds = timed(lambda q, sp=sp: comp.edge_search(edge, q, k, sp))
         record(eng_lbl, MT_LABEL, e_ram, "EST", e_build, lats, preds, reads_est, guar, build_threads=e_bt)
     edge.close()

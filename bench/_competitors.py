@@ -227,34 +227,65 @@ def qdrant_exact():
 # --- Qdrant Edge (in-process, D-033) -------------------------------------------------------------
 
 
+_LAST_EDGE_SEGMENTS: int | None = None
+
+# Edge serves concurrent `query` callers on one shard about one search at a time (4 callers on a
+# 1-data-segment shard with max_search_threads=4: 1.0 cores, measured 2026-12-18), while it does
+# release the GIL. Its parallelism is per-segment fan-out inside one query or one `query_batch`.
+EDGE_BATCH_METHOD = "query_batch(QueryBatchRequest), requests built before the timer"
+
+
 def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, indexes=None, batch: int = 4000,
-               cache_key: str | None = None, build_threads: int | None = None):
+               cache_key: str | None = None, build_threads: int | None = None, segments: int | None = None):
     """Build an in-process Qdrant Edge shard with the server's settings (HNSW m=32,
     ef_construct=128, INT8 quantile 0.99 in RAM), `cores` search and indexing threads, and run
-    its optimizer to completion. `indexes` maps payload field -> "integer" | "keyword".
-    With `cache_key`, the shard is kept in `INDEX_CACHE` (ignoring `path`) and reopened by later runs
-    with `cores` threads and the first build's time. Returns `(shard, build_s)`."""
+    its optimizer to completion. `indexes` maps payload field -> "integer" | "keyword"; the
+    payload indexes exist before the first point and before any optimize.
+
+    `segments` (default `cores`) data segments, each indexed separately: Edge searches one segment
+    per search-pool thread, so a single-segment shard runs a 4-thread query on one core. The points
+    go in as `segments` contiguous slices with `optimize()` after each, and
+    `default_segment_number = segments` keeps the merge optimizer from joining them. `segments=1`
+    gives `segments_count` 2: the data segment plus an empty appendable one.
+
+    One shard serves exact and HNSW rows, so the count trades one against the other. arxiv768_100k,
+    payload index on `g`, 4 search threads, Apple M5 4 P cores (2026-12-18); 1T 1-segment exact
+    Q=1 is 5.27 ms:
+
+        data segments   exact Q=1   exact query_batch(256)   HNSW+INT8 3x Q=1
+        1               4.37 ms     982 ms (1.00 cores)      0.248 ms
+        4               3.91 ms     558 ms (2.02 cores)      0.263 ms
+        8               3.77 ms     381 ms (3.23 cores)      0.333 ms
+
+    With `cache_key`, the shard is kept in `INDEX_CACHE` (ignoring `path`, keyed by `segments`) and
+    reopened by later runs with `cores` search threads and the first build's time.
+    Returns `(shard, build_s)`; `last_edge_segments()` is the shard's `segments_count`."""
     import qdrant_edge as qe
 
-    global _LAST_BUILD_THREADS
+    global _LAST_BUILD_THREADS, _LAST_EDGE_SEGMENTS
     bt = cores if build_threads is None else build_threads
+    segments = cores if segments is None else segments
     dist = {"cosine": qe.Distance.Cosine, "l2": qe.Distance.Euclid, "dot": qe.Distance.Dot}[metric]
     cfg = qe.EdgeConfig(
         vectors=qe.EdgeVectorParams(size=dim, distance=dist),
-        hnsw_config=qe.HnswIndexConfig(m=32, ef_construct=128, full_scan_threshold=10_000, max_indexing_threads=cores),
+        hnsw_config=qe.HnswIndexConfig(m=32, ef_construct=128, full_scan_threshold=10_000, max_indexing_threads=bt),
         quantization_config=qe.ScalarQuantizationConfig(type=qe.ScalarType.Int8, quantile=0.99, always_ram=True),
+        optimizers=qe.EdgeOptimizersConfig(default_segment_number=segments),
         max_search_threads=cores,
+        search_pool_core=None,  # an int pins the whole search pool to that one core
     )
     if cache_key is not None:
         import json
         from importlib.metadata import version
 
-        path = INDEX_CACHE / f"edge{version('qdrant-edge-py')}_{cache_key}"
+        path = INDEX_CACHE / f"edge{version('qdrant-edge-py')}_{cache_key}_seg{segments}"
         meta = INDEX_CACHE / f"{path.name}.json"
         if meta.exists():
             info = json.loads(meta.read_text())
             _LAST_BUILD_THREADS = info.get("build_threads")
-            return qe.EdgeShard.load(str(path), cfg), info["build_s"]
+            shard = qe.EdgeShard.load(str(path), cfg)
+            _LAST_EDGE_SEGMENTS = shard.info().segments_count
+            return shard, info["build_s"]
         shutil.rmtree(path, ignore_errors=True)
         path.parent.mkdir(parents=True, exist_ok=True)
     _warn_if_1t_build(cache_key or str(path), bt)
@@ -263,19 +294,28 @@ def edge_shard(path: Path, dim: int, metric: str, cores: int, D, payloads=None, 
     kinds = {"integer": qe.PayloadSchemaType.Integer, "keyword": qe.PayloadSchemaType.Keyword}
     for field, kind in (indexes or {}).items():
         shard.update(qe.UpdateOperation.create_field_index(field, kinds[kind]))
-    for s in range(0, len(D), batch):
-        pts = [
-            qe.Point(id=i, vector=D[i].tolist(), payload=None if payloads is None else payloads[i])
-            for i in range(s, min(len(D), s + batch))
-        ]
-        shard.update(qe.UpdateOperation.upsert_points(pts))
-    shard.optimize()
+    n = len(D)
+    bounds = [n * j // segments for j in range(segments + 1)]
+    for lo, hi in zip(bounds[:-1], bounds[1:]):
+        for s in range(lo, hi, batch):
+            pts = [
+                qe.Point(id=i, vector=D[i].tolist(), payload=None if payloads is None else payloads[i])
+                for i in range(s, min(hi, s + batch))
+            ]
+            shard.update(qe.UpdateOperation.upsert_points(pts))
+        shard.optimize()
     build_s = time.perf_counter() - t0
     _LAST_BUILD_THREADS = bt
+    _LAST_EDGE_SEGMENTS = shard.info().segments_count
     if cache_key is not None:
         shard.flush()
-        meta.write_text(json.dumps({"build_s": build_s, "build_threads": bt}))
+        meta.write_text(json.dumps({"build_s": build_s, "build_threads": bt, "segments": _LAST_EDGE_SEGMENTS}))
     return shard, build_s
+
+
+def last_edge_segments() -> int | None:
+    """`segments_count` of the shard returned by the most recent `edge_shard` call."""
+    return _LAST_EDGE_SEGMENTS
 
 
 def edge_params(exact: bool = False, rescore: float | None = 3.0, hnsw_ef: int = 128):
@@ -292,38 +332,61 @@ def edge_params(exact: bool = False, rescore: float | None = 3.0, hnsw_ef: int =
     return qe.SearchParams(hnsw_ef=hnsw_ef, quantization=q)
 
 
+def edge_request(q, k: int, params, flt=None):
+    """One `QueryRequest` returning ids and scores only (no payload, no vector)."""
+    import qdrant_edge as qe
+
+    return qe.QueryRequest(query=qe.Query.Nearest(q.tolist()), limit=k, params=params, filter=flt,
+                           with_payload=False, with_vector=False)
+
+
+def edge_run(shard, req) -> list[int]:
+    return [int(p.id) for p in shard.query(req)]
+
+
 def edge_search(shard, q, k: int, params, flt=None) -> list[int]:
+    """Top-`k` ids for one query; the request is built inside the call."""
+    return edge_run(shard, edge_request(q, k, params, flt))
+
+
+def edge_batch_request(Q, k: int, params, flt=None):
+    """A `QueryBatchRequest` of `Q`, built once so a timed `edge_query_batch` measures the search."""
     import qdrant_edge as qe
 
-    req = qe.SearchRequest(query=qe.Query.Nearest(q.tolist()), limit=k, params=params, filter=flt)
-    return [int(p.id) for p in shard.search(req)]
+    return qe.QueryBatchRequest([edge_request(q, k, params, flt) for q in Q])
 
 
-def edge_query_batch(shard, Q, k: int, params, flt=None) -> list[list[int]]:
-    import qdrant_edge as qe
-
-    reqs = [qe.QueryRequest(query=qe.Query.Nearest(q.tolist()), limit=k, params=params, filter=flt) for q in Q]
-    return [[int(p.id) for p in row] for row in shard.query_batch(qe.QueryBatchRequest(reqs))]
+def edge_query_batch(shard, breq) -> list[list[int]]:
+    return [[int(p.id) for p in row] for row in shard.query_batch(breq)]
 
 
 # --- zvec (Alibaba, in-process) --------------------------------------------------------------------
 
 ZVEC_FIELD = "emb"
 ZVEC_INSERT_BATCH = 1024  # zvec rejects larger write batches
-_ZVEC_CORES: int | None = None
+_ZVEC_INIT: tuple[int, int] | None = None
+
+# One dense `query` runs on the calling thread (1.00 cores at query_threads 1 or 4) and releases
+# the GIL (a 4-thread pool reaches 3.95 cores). `query([q1, q2])` fuses several vector fields into
+# one ranked list, so it is not a batch of independent queries.
+ZVEC_BATCH_METHOD = "ThreadPoolExecutor(cores) over query() (zvec has no multi-query batch API)"
 
 
-def zvec_init(cores: int) -> None:
-    """`zvec.init` with `cores` query and optimize threads. zvec accepts one init per process, so
-    a second call must ask for the same `cores`."""
-    global _ZVEC_CORES
+def zvec_init(cores: int, query_threads: int | None = None) -> None:
+    """`zvec.init` with `query_threads` (default `cores`) query threads and `cores` optimize
+    threads. zvec accepts one init per process: a later call must ask for the same `cores`, and
+    for the same `query_threads` unless it passes None."""
+    global _ZVEC_INIT
     import zvec
 
-    if _ZVEC_CORES is None:
-        zvec.init(query_threads=cores, optimize_threads=cores, log_level=zvec.LogLevel.WARN)
-        _ZVEC_CORES = cores
-    elif _ZVEC_CORES != cores:
-        raise RuntimeError(f"zvec already initialised with {_ZVEC_CORES} threads, asked for {cores}")
+    if _ZVEC_INIT is None:
+        want = (cores if query_threads is None else query_threads, cores)
+        zvec.init(query_threads=want[0], optimize_threads=want[1], log_level=zvec.LogLevel.WARN)
+        _ZVEC_INIT = want
+        return
+    want = (_ZVEC_INIT[0] if query_threads is None else query_threads, cores)
+    if _ZVEC_INIT != want:
+        raise RuntimeError(f"zvec already initialised with (query, optimize) threads {_ZVEC_INIT}, asked for {want}")
 
 
 def zvec_index_param(kind: str, metric: str):
@@ -391,12 +454,31 @@ def zvec_hnsw_params(ef: int, refine: float | None = None):
     return zvec.HnswQueryParam(ef=ef, is_using_refiner=True, scale_factor=refine)
 
 
-def zvec_search(col, q, k: int, param=None, flt: str | None = None) -> list[int]:
-    """Top-`k` row ids for one query; `flt` is a zvec filter expression (e.g. `"bucket < 10"`)."""
+def zvec_query(q, param=None):
+    """A `zvec.Query` on the vector field, built once so timed calls measure the search."""
     import zvec
 
-    res = col.query(zvec.Query(field_name=ZVEC_FIELD, vector=q, param=param), topk=k, filter=flt, output_fields=[])
-    return [int(doc.id) for doc in res]
+    return zvec.Query(field_name=ZVEC_FIELD, vector=q, param=param)
+
+
+def zvec_run(col, zq, k: int, flt: str | None = None) -> list[int]:
+    """Top-`k` row ids for one prebuilt `zvec.Query`; ids and scores only (`output_fields=[]`)."""
+    return [int(doc.id) for doc in col.query(zq, topk=k, filter=flt, output_fields=[])]
+
+
+def zvec_search(col, q, k: int, param=None, flt: str | None = None) -> list[int]:
+    """Top-`k` row ids for one query; `flt` is a zvec filter expression (e.g. `"bucket < 10"`)."""
+    return zvec_run(col, zvec_query(q, param), k, flt)
+
+
+def zvec_search_many(col, zqs, k: int, flt: str | None, pool) -> list[list[int]]:
+    """Independent queries dispatched over `pool` (`ZVEC_BATCH_METHOD`), results in input order."""
+    return list(pool.map(lambda zq: zvec_run(col, zq, k, flt), zqs))
+
+
+def recall_at_k(preds, gt) -> float:
+    """Mean |pred[:k] & gt| / k over the queries in `gt` (`gt` rows from `topk_f64`)."""
+    return sum(len(set(map(int, p[: len(g)])) & set(map(int, g))) / len(g) for p, g in zip(preds, gt, strict=True)) / len(gt)
 
 
 def dir_bytes(path: Path) -> int:

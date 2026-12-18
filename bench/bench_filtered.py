@@ -340,7 +340,9 @@ def main() -> None:
                     ("zvec HNSW+INT8 (ef=128, refine=3x) + filter", "hnsw_int8", comp.zvec_hnsw_params(128, refine=3.0)),
                 ]:
                     zc = zvec_cols[kind]
-                    _ = comp.zvec_search(zc, Q[0], k, zp, z_filt)
+                    # One untimed pass: a fresh read-only mmap collection faults its pages on first touch.
+                    for qi in range(n_q):
+                        comp.zvec_search(zc, Q[qi], k, zp, z_filt)
                     t0 = time.perf_counter()
                     preds_z = [comp.zvec_search(zc, Q[qi], k, zp, z_filt) for qi in range(n_q)]
                     ms_q = (time.perf_counter() - t0) * 1000.0 / n_q

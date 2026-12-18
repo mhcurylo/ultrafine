@@ -10,18 +10,20 @@ Rows, per dataset and filter:
   - cwida/PDX IVF F32 and SQ8 with nprobe = every cluster (ADSampling prunes dimensions, so not an
     exact scan); filtered through `filtered_search(row_ids)`. `pdxearch` accepts 1D queries only, so
     Q=8 and Q=256 call `search` once per query.
-  - Qdrant Edge (in-process, exact FP32 and HNSW+INT8 with 3x rescore): `search` (Q=1) vs native
-    `query_batch` (`QueryBatchRequest`)
+  - Qdrant Edge (in-process, exact FP32 and HNSW+INT8 with 3x rescore, `--cores` data segments):
+    `query` (Q=1) vs native `query_batch` (`QueryBatchRequest`)
   - Qdrant 1.20 server, exact FP32 and HNSW+INT8 with 3x rescore (the `standalone_systems`
     settings): `query_points` vs `query_batch_points` over gRPC
   - zvec 0.9 (read-only mmap, inverted indexes on `g` and `c`), Flat FP32 and HNSW+INT8 (M=32,
     efC=128, ef=128, 3x FP32 refine): no batch API and one thread per query, so Q=8 and Q=256
-    call `query` once per query in a serial loop
+    dispatch the block's `query` calls over a `--cores`-thread pool (`_competitors.ZVEC_BATCH_METHOD`)
 Q=1 rows send the same queries one call at a time; Q=8 and Q=256 (`--batches`) send blocks of that
-size. Rows report per-call p50/p99 and the amortized ms per query. `--queries` tiles the dataset's
+size. Rows report per-call p50/p99 and the amortized ms per query. Engines whose requests are Python
+objects (Qdrant Edge, zvec) build them before the timer; `prep_share` is that build time over the
+timed time. `--queries` tiles the dataset's
 queries; ExSet@10 counts only the distinct ones (`exset_queries`) and is tie-safe: a result passes when
 it is k distinct allowed rows each scoring at least the k-th f64 score of the filtered f64 brute force
-(`_competitors.topk_f64`, `exset_tie_safe`).
+(`_competitors.topk_f64`, `exset_tie_safe`). Rec@10 is against the same f64 top-k, same queries.
 FAISS HNSW, USearch and Qdrant indexes are built once (`_competitors.cached_index`) and reused by
 later thread counts; build times are not measured here.
 
@@ -38,6 +40,7 @@ import shutil
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -61,7 +64,7 @@ MOD = 100  # g = row % MOD, c = row * MOD // n; each filter keeps 1%
 QDRANT_HTTP_PORT, QDRANT_GRPC_PORT = 6343, 6344
 
 
-def stats(batch_lats_s: list[float], n_queries: int, exset: float) -> dict:
+def stats(batch_lats_s: list[float], n_queries: int, acc: tuple[float, float], prep_s: float) -> dict:
     lat = np.array(batch_lats_s) * 1e3
     total = float(lat.sum())
     return {
@@ -69,25 +72,35 @@ def stats(batch_lats_s: list[float], n_queries: int, exset: float) -> dict:
         "p99_ms": float(np.percentile(lat, 99)),
         "ms_per_query": total / n_queries,
         "qps": n_queries / total * 1e3,
-        "exset": exset,
+        "exset": acc[0],
+        "recall": acc[1],
+        "prep_share": prep_s * 1e3 / total,
     }
 
 
-def run(name: str, fn, Q: np.ndarray, check, rows: list, meta: dict) -> None:
-    """`fn(Qb) -> list[list[int]]` for a block of queries; Q = 1 sends one row at a time."""
-    fn(Q[: max(BATCHES)])  # warm
+def run(name: str, fn, Q: np.ndarray, check, rows: list, meta: dict, prep=None, method: str | None = None) -> None:
+    """`fn(prep(Qb)) -> list[list[int]]` for a block of queries; Q = 1 sends one row at a time.
+    `prep` (default identity) builds the engine's request objects before the timer."""
+    prep = prep or (lambda Qb: Qb)
+    fn(prep(Q[: max(BATCHES)]))  # warm
     for bq in BATCHES:
-        lats, preds = [], []
+        lats, preds, prep_s = [], [], 0.0
         for i in range(0, len(Q), bq):
             t0 = time.perf_counter()
-            out = fn(Q[i : i + bq])
-            lats.append(time.perf_counter() - t0)
+            x = prep(Q[i : i + bq])
+            t1 = time.perf_counter()
+            out = fn(x)
+            lats.append(time.perf_counter() - t1)
+            prep_s += t1 - t0
             preds += out
-        r = {**meta, "engine": name, "q": bq, **stats(lats, len(Q), check(preds))}
+        r = {**meta, "engine": name, "q": bq, **stats(lats, len(Q), check(preds), prep_s)}
+        if method is not None and bq > 1:
+            r["method"] = method
         rows.append(r)
         print(
             f"  {meta['filter']:>12} | {name:<34} | Q={bq:<3} | batch p50 {r['p50_ms']:8.3f} p99 {r['p99_ms']:8.3f} ms"
-            f" | {r['ms_per_query']:7.3f} ms/q {r['qps']:8.0f} QPS | ExSet {r['exset']:.3f}",
+            f" | {r['ms_per_query']:7.3f} ms/q {r['qps']:8.0f} QPS | ExSet {r['exset']:.3f} Rec {r['recall']:.3f}"
+            f" | prep {r['prep_share']:.1%}",
             flush=True,
         )
 
@@ -151,7 +164,8 @@ def main() -> None:
                         return [[int(h["id"]) for h in hits] for hits, _ in store.search_batch(Qb, k=k, filter_json=uf_f)]
 
                     def gtf(preds, fname=fname):
-                        return comp.exset_tie_safe(D, Qd, preds[:n_distinct], gt[fname], allowed.get(fname))
+                        p = preds[:n_distinct]
+                        return comp.exset_tie_safe(D, Qd, p, gt[fname], allowed.get(fname)), comp.recall_at_k(p, gt[fname])
 
                     run("ultrafine VerifiedStore (mmap)", uf, Q, gtf, rows, meta)
 
@@ -175,6 +189,8 @@ def main() -> None:
                         payloads=payloads, indexes={"g": "integer", "c": "integer"},
                         cache_key=f"bq_edge_{name}_gc", build_threads=CORES,
                     )
+                    edge_method = f"{comp.EDGE_BATCH_METHOD}; {comp.last_edge_segments()} segments"
+                    zpool = ThreadPoolExecutor(CORES)
 
                     zv = {
                         kind: comp.zvec_cached(f"bq_{name}_gc", kind, "cosine", D, CORES, {"g": g, "c": c})[0]
@@ -236,10 +252,23 @@ def main() -> None:
                                 return [[int(h["id"]) for h in hits]]
                             return [[int(h["id"]) for h in hits] for hits, _ in store.search_batch(Qb, k=k, filter_json=uf_f)]
 
-                        def qedge(Qb, params, edge_f=edge_f):
+                        def qedge_prep(Qb, params, edge_f=edge_f):
                             if len(Qb) == 1:
-                                return [comp.edge_search(edge, Qb[0], k, params, edge_f)]
-                            return comp.edge_query_batch(edge, Qb, k, params, edge_f)
+                                return comp.edge_request(Qb[0], k, params, edge_f)
+                            return comp.edge_batch_request(Qb, k, params, edge_f)
+
+                        def qedge(x):
+                            if isinstance(x, qe.QueryRequest):
+                                return [comp.edge_run(edge, x)]
+                            return comp.edge_query_batch(edge, x)
+
+                        def zv_prep(Qb, zp):
+                            return [comp.zvec_query(q, zp) for q in Qb]
+
+                        def zv_run(zqs, col, z_f=z_f):
+                            if len(zqs) == 1:
+                                return [comp.zvec_run(col, zqs[0], k, z_f)]
+                            return comp.zvec_search_many(col, zqs, k, z_f, zpool)
 
                         def qd(Qb, params, q_f=q_f):
                             if len(Qb) == 1:
@@ -249,7 +278,8 @@ def main() -> None:
                             return [[int(p.id) for p in r.points] for r in q_client.query_batch_points(col, requests=reqs)]
 
                         def gtf(preds, fname=fname):
-                            return comp.exset_tie_safe(D, Qd, preds[:n_distinct], gt[fname], allowed.get(fname))
+                            p = preds[:n_distinct]
+                            return comp.exset_tie_safe(D, Qd, p, gt[fname], allowed.get(fname)), comp.recall_at_k(p, gt[fname])
 
                         run("ultrafine VerifiedStore (mmap)", uf, Q, gtf, rows, meta)
                         run("FAISS Flat (exact FP32)", lambda Qb, fp=fp: flat.search(Qb, k, params=fp)[1].tolist(), Q, gtf, rows, meta)
@@ -267,17 +297,18 @@ def main() -> None:
                         if fname == "none":
                             run("USearch HNSW f32 efS128",
                                 lambda Qb: np.atleast_2d(us.search(Qb, k, threads=CORES).keys).astype(np.int64).tolist(), Q, gtf, rows, meta)
-                        run("Qdrant Edge exact (FP32)", lambda Qb: qedge(Qb, edge_exact_p), Q, gtf, rows, meta)
-                        run("Qdrant Edge HNSW+INT8 3x", lambda Qb: qedge(Qb, edge_hnsw_p), Q, gtf, rows, meta)
-                        # zvec has no batch query and runs one query on one thread: a batch is a serial loop.
-                        run("zvec Flat (FP32)",
-                            lambda Qb, z_f=z_f: [comp.zvec_search(zv["flat"], q, k, None, z_f) for q in Qb], Q, gtf, rows, meta)
-                        run("zvec HNSW+INT8 ef128 3x",
-                            lambda Qb, z_f=z_f: [comp.zvec_search(zv["hnsw_int8"], q, k, zv_hnsw_p, z_f) for q in Qb],
-                            Q, gtf, rows, meta)
+                        run("Qdrant Edge exact (FP32)", qedge, Q, gtf, rows, meta,
+                            prep=lambda Qb: qedge_prep(Qb, edge_exact_p), method=edge_method)
+                        run("Qdrant Edge HNSW+INT8 3x", qedge, Q, gtf, rows, meta,
+                            prep=lambda Qb: qedge_prep(Qb, edge_hnsw_p), method=edge_method)
+                        run("zvec Flat (FP32)", lambda x: zv_run(x, zv["flat"]), Q, gtf, rows, meta,
+                            prep=lambda Qb: zv_prep(Qb, None), method=comp.ZVEC_BATCH_METHOD)
+                        run("zvec HNSW+INT8 ef128 3x", lambda x: zv_run(x, zv["hnsw_int8"]), Q, gtf, rows, meta,
+                            prep=lambda Qb: zv_prep(Qb, zv_hnsw_p), method=comp.ZVEC_BATCH_METHOD)
                         run("Qdrant exact (FP32, gRPC)", lambda Qb: qd(Qb, q_exact), Q, gtf, rows, meta)
                         run("Qdrant HNSW+INT8 3x (gRPC)", lambda Qb: qd(Qb, q_hnsw), Q, gtf, rows, meta)
                     edge.close()
+                    zpool.shutdown()
                     for zc in zv.values():
                         zc.close()
                     del hnsw, us, flat, pdx, edge, zv
