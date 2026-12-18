@@ -5,13 +5,18 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::certificate::PySearchCertificate;
 use crate::convert::{
-    Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d, hit_to_py_dict,
-    json_to_py, parse_filter_opt, payloads_from_py, py_to_json, verify_report_to_py,
+    Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d, parse_filter_opt,
+    payloads_from_py, py_to_json,
 };
 use crate::errors::{AllowThreadsChecked, to_py_err, value_err};
-use numpy::{IntoPyArray, PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
+use crate::to_py::{
+    hybrid_result_to_py, info_to_py, list_page_to_py, payload_indexes_to_py, record_to_py,
+    records_to_py, scrub_to_py, search_result_to_py, sparse_result_to_py, sparse_to_py,
+    stats_to_py, verify_report_to_py,
+};
+use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use pyo3::types::{PyBytes, PyList, PyString};
 use ultrafine_vec::FieldIndexType;
 use ultrafine_vec::FilterExpr;
 use ultrafine_vec::SparseVector;
@@ -67,10 +72,6 @@ pub(super) fn _close_open_stores(py: Python<'_>) {
 /// A sparse vector from Python: `(indices, weights)`.
 type PySparse = (Vec<u32>, Vec<f64>);
 
-fn sparse_to_py(v: &SparseVector) -> (Vec<u32>, Vec<u16>) {
-    (v.indices().to_vec(), v.weights().to_vec())
-}
-
 impl PyVerifiedStore {
     /// Float weights are quantized with the store's `sparse_scale`; without one (or for
     /// `raw` = already-stored integers, as `list_page` exports them) each weight must be an
@@ -118,6 +119,24 @@ impl PyVerifiedStore {
         rows.into_iter()
             .map(|r| r.map(|(i, w)| self.sparse_vector(i, &w, raw)).transpose())
             .collect()
+    }
+}
+
+/// An optional per-record column of `n` entries; a missing column is `n` `None`s. A wrong length is
+/// a `ValueError` reading `"{name} length (L) != {against} ({n})"`.
+fn column_or_none<T: Clone>(
+    name: &str,
+    col: Option<Vec<Option<T>>>,
+    n: usize,
+    against: &str,
+) -> PyResult<Vec<Option<T>>> {
+    match col {
+        Some(v) if v.len() != n => Err(value_err(format!(
+            "{name} length ({}) != {against} ({n})",
+            v.len()
+        ))),
+        Some(v) => Ok(v),
+        None => Ok(vec![None; n]),
     }
 }
 
@@ -337,31 +356,8 @@ impl PyVerifiedStore {
 
         let json_payloads = payloads_from_py(payloads, n)?;
 
-        let id_list = match ids {
-            Some(v) => {
-                if v.len() != n {
-                    return Err(value_err(format!(
-                        "ids length ({}) != vectors length ({n})",
-                        v.len()
-                    )));
-                }
-                v
-            }
-            None => vec![None; n],
-        };
-
-        let doc_id_list = match doc_ids {
-            Some(v) => {
-                if v.len() != n {
-                    return Err(value_err(format!(
-                        "doc_ids length ({}) != vectors length ({n})",
-                        v.len()
-                    )));
-                }
-                v
-            }
-            None => vec![None; n],
-        };
+        let id_list = column_or_none("ids", ids, n, "vectors length")?;
+        let doc_id_list = column_or_none("doc_ids", doc_ids, n, "vectors length")?;
 
         py.allow_threads_checked(|| match rows {
             Vectors2D::F32(rows) => {
@@ -461,31 +457,14 @@ impl PyVerifiedStore {
         let rec = py
             .allow_threads_checked(|| self.inner.try_get(&id))
             .map_err(to_py_err)?;
-        match rec {
-            Some(r) => {
-                let d = PyDict::new(py);
-                d.set_item("id", &r.id)?;
-                d.set_item("doc_id", r.doc_id.as_deref())?;
-                d.set_item("payload", json_to_py(py, &r.payload)?)?;
-                Ok(Some(d.into_any().unbind()))
-            }
-            None => Ok(None),
-        }
+        rec.map(|r| record_to_py(py, &r)).transpose()
     }
 
     fn get_many(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<Vec<Py<PyAny>>> {
         let recs = py
             .allow_threads_checked(|| self.inner.try_get_many(&ids))
             .map_err(to_py_err)?;
-        let mut out = Vec::with_capacity(recs.len());
-        for r in recs {
-            let d = PyDict::new(py);
-            d.set_item("id", &r.id)?;
-            d.set_item("doc_id", r.doc_id.as_deref())?;
-            d.set_item("payload", json_to_py(py, &r.payload)?)?;
-            out.push(d.into_any().unbind());
-        }
-        Ok(out)
+        records_to_py(py, &recs)
     }
 
     #[pyo3(signature = (filter_json=None, limit=None))]
@@ -499,15 +478,7 @@ impl PyVerifiedStore {
         let recs = py
             .allow_threads_checked(|| self.inner.try_list(filter.as_ref(), limit))
             .map_err(to_py_err)?;
-        let mut out = Vec::with_capacity(recs.len());
-        for r in recs {
-            let d = PyDict::new(py);
-            d.set_item("id", &r.id)?;
-            d.set_item("doc_id", r.doc_id.as_deref())?;
-            d.set_item("payload", json_to_py(py, &r.payload)?)?;
-            out.push(d.into_any().unbind());
-        }
-        Ok(out)
+        records_to_py(py, &recs)
     }
 
     #[pyo3(signature = (filter_json=None, limit=1000, cursor=None, with_vectors=false))]
@@ -527,47 +498,7 @@ impl PyVerifiedStore {
                     .list_page(filter.as_ref(), limit, cursor, with_vectors)
             })
             .map_err(to_py_err)?;
-        let d = PyDict::new(py);
-        let records = PyList::empty(py);
-        for r in &page.records {
-            let rd = PyDict::new(py);
-            rd.set_item("id", &r.id)?;
-            rd.set_item("doc_id", r.doc_id.as_deref())?;
-            rd.set_item("payload", json_to_py(py, &r.payload)?)?;
-            records.append(rd)?;
-        }
-        d.set_item("records", records)?;
-        match page.vectors {
-            Some(vs) => {
-                let n = vs.len();
-                let dim = self.inner.dim().unwrap_or(0);
-                let mut codes = Vec::with_capacity(n * dim);
-                let mut norms = Vec::with_capacity(n);
-                for v in vs {
-                    codes.extend_from_slice(&v.codes);
-                    norms.push(v.norm_q20);
-                }
-                let codes = PyArray1::from_vec(py, codes)
-                    .reshape([n, dim])
-                    .map_err(|e| value_err(e.to_string()))?;
-                d.set_item("codes", codes)?;
-                d.set_item("norms_q20", norms.into_pyarray(py))?;
-            }
-            None => {
-                d.set_item("codes", py.None())?;
-                d.set_item("norms_q20", py.None())?;
-            }
-        }
-        d.set_item(
-            "sparse",
-            page.sparse.map(|rows| {
-                rows.iter()
-                    .map(|r| r.as_ref().map(sparse_to_py))
-                    .collect::<Vec<_>>()
-            }),
-        )?;
-        d.set_item("next", page.next.map(|c| (c.epoch, c.slot)))?;
-        Ok(d.into_any().unbind())
+        list_page_to_py(py, page, self.inner.dim().unwrap_or(0))
     }
 
     #[pyo3(signature = (codes, norms_q20, ids, payloads=None, doc_ids=None, sparse=None))]
@@ -593,16 +524,7 @@ impl PyVerifiedStore {
             )));
         }
         let payloads = payloads_from_py(payloads, n)?;
-        let doc_ids = match doc_ids {
-            Some(v) if v.len() != n => {
-                return Err(value_err(format!(
-                    "doc_ids length ({}) != codes rows ({n})",
-                    v.len()
-                )));
-            }
-            Some(v) => v,
-            None => vec![None; n],
-        };
+        let doc_ids = column_or_none("doc_ids", doc_ids, n, "codes rows")?;
         let sparse = self.sparse_rows(sparse, n, true)?;
         let records: Vec<ExactRecord> = codes
             .outer_iter()
@@ -662,11 +584,7 @@ impl PyVerifiedStore {
         let res = py
             .allow_threads_checked(|| self.inner.search_f64(&q, &opts))
             .map_err(to_py_err)?;
-        let mut py_hits = Vec::with_capacity(res.hits.len());
-        for hit in &res.hits {
-            py_hits.push(hit_to_py_dict(py, hit)?);
-        }
-        Ok((py_hits, PySearchCertificate::from(res.cert)))
+        search_result_to_py(py, res)
     }
 
     #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, threads=None, with_ties=false, max_results=None, filters_json=None))]
@@ -711,15 +629,10 @@ impl PyVerifiedStore {
                 (Vectors2D::F64(qs), None) => self.inner.search_batch_f64(qs, &opts),
             })
             .map_err(to_py_err)?;
-        let mut out = Vec::with_capacity(results.len());
-        for res in results {
-            let mut py_hits = Vec::with_capacity(res.hits.len());
-            for hit in &res.hits {
-                py_hits.push(hit_to_py_dict(py, hit)?);
-            }
-            out.push((py_hits, PySearchCertificate::from(res.cert)));
-        }
-        Ok(out)
+        results
+            .into_iter()
+            .map(|res| search_result_to_py(py, res))
+            .collect()
     }
 
     #[pyo3(signature = (query, k=10, fetch_k=20, lambda_mult=0.5, filter_json=None, allowed_ids=None, allowed_doc_ids=None, threads=None))]
@@ -749,11 +662,7 @@ impl PyVerifiedStore {
         let res = py
             .allow_threads_checked(|| self.inner.search_mmr_f64(&q, fetch_k, lambda_mult, &opts))
             .map_err(to_py_err)?;
-        let mut py_hits = Vec::with_capacity(res.hits.len());
-        for hit in &res.hits {
-            py_hits.push(hit_to_py_dict(py, hit)?);
-        }
-        Ok((py_hits, PySearchCertificate::from(res.cert)))
+        search_result_to_py(py, res)
     }
 
     fn clear(&self, py: Python<'_>) -> PyResult<()> {
@@ -805,11 +714,7 @@ impl PyVerifiedStore {
 
     fn list_payload_indexes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let schema = py.allow_threads_infallible(|| self.inner.list_payload_indexes())?;
-        let d = PyDict::new(py);
-        for (field, kind) in schema {
-            d.set_item(field, kind.as_str())?;
-        }
-        Ok(d.into_any().unbind())
+        payload_indexes_to_py(py, schema)
     }
 
     #[pyo3(signature = (filter_json=None))]
@@ -853,19 +758,7 @@ impl PyVerifiedStore {
         let res = py
             .allow_threads_checked(|| self.inner.search_sparse(&q, &opts))
             .map_err(to_py_err)?;
-        let mut hits = Vec::with_capacity(res.hits.len());
-        for h in &res.hits {
-            let d = PyDict::new(py);
-            d.set_item("id", &h.id)?;
-            d.set_item("doc_id", h.doc_id.as_deref())?;
-            d.set_item("score", h.score)?;
-            d.set_item("payload", json_to_py(py, &h.payload)?)?;
-            hits.push(d.into_any().unbind());
-        }
-        let st = PyDict::new(py);
-        st.set_item("postings_scored", res.stats.postings_scored)?;
-        st.set_item("ties_beyond_k", res.stats.ties_beyond_k)?;
-        Ok((hits, st.into_any().unbind()))
+        sparse_result_to_py(py, &res)
     }
 
     /// Exact linear hybrid top-k: `(hits, cert, postings_scored)`, hits ordered by
@@ -906,22 +799,7 @@ impl PyVerifiedStore {
                     .search_hybrid_f64(&q, &sq, w_dense, w_sparse, &opts)
             })
             .map_err(to_py_err)?;
-        let mut hits = Vec::with_capacity(res.hits.len());
-        for h in &res.hits {
-            let d = PyDict::new(py);
-            d.set_item("id", &h.id)?;
-            d.set_item("doc_id", h.doc_id.as_deref())?;
-            d.set_item("score", h.score)?;
-            d.set_item("dense_score", h.dense_score)?;
-            d.set_item("sparse_score", h.sparse_score)?;
-            d.set_item("payload", json_to_py(py, &h.payload)?)?;
-            hits.push(d.into_any().unbind());
-        }
-        Ok((
-            hits,
-            PySearchCertificate::from(res.cert),
-            res.postings_scored,
-        ))
+        hybrid_result_to_py(py, res)
     }
 
     /// The stored (integer) sparse part of a visible record, or `None`.
@@ -943,36 +821,7 @@ impl PyVerifiedStore {
 
     fn stats(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let st = py.allow_threads_infallible(|| self.inner.stats())?;
-        let d = PyDict::new(py);
-        d.set_item("name", &st.name)?;
-        d.set_item("count", st.count)?;
-        d.set_item("total_slots", st.total_slots)?;
-        d.set_item("tombstones", st.tombstones)?;
-        d.set_item("tombstone_ratio", st.tombstone_ratio)?;
-        d.set_item("dim", st.dim)?;
-        d.set_item("metric", st.metric.as_str())?;
-        d.set_item("gen_id", st.gen_id)?;
-        d.set_item("last_seq", st.last_seq)?;
-        d.set_item("wal_bytes", st.wal_bytes)?;
-        d.set_item("wal_ops", st.wal_ops)?;
-        d.set_item("is_mmap", st.is_mmap)?;
-        d.set_item("is_payload_disk_backed", st.is_payload_disk_backed)?;
-        d.set_item("quantized_ram_bytes", st.quantized_ram_bytes)?;
-        d.set_item("exact_store_bytes", st.exact_store_bytes)?;
-        d.set_item("payload_disk_bytes", st.payload_disk_bytes)?;
-        let idx_dict = PyDict::new(py);
-        for (field, kind) in &st.indexed_fields {
-            idx_dict.set_item(field, kind.as_str())?;
-        }
-        d.set_item("indexed_fields", idx_dict)?;
-        d.set_item("total_queries", st.total_queries)?;
-        d.set_item("total_candidates_scanned", st.total_candidates_scanned)?;
-        d.set_item("total_exact_reads", st.total_exact_reads)?;
-        d.set_item("total_pruned", st.total_pruned)?;
-        d.set_item("overall_pruning_ratio", st.overall_pruning_ratio)?;
-        d.set_item("ttl_records", st.ttl_records)?;
-        d.set_item("expired_unpurged", st.expired_unpurged)?;
-        Ok(d.into_any().unbind())
+        stats_to_py(py, &st)
     }
 
     fn verify(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -998,23 +847,7 @@ impl PyVerifiedStore {
         let p = py
             .allow_threads_checked(|| self.inner.scrub(cursor, max_bytes))
             .map_err(to_py_err)?;
-        let d = PyDict::new(py);
-        d.set_item("gen_id", p.gen_id)?;
-        d.set_item("has_checksums", p.has_checksums)?;
-        d.set_item("restarted", p.restarted)?;
-        d.set_item("blocks_checked", p.blocks_checked)?;
-        d.set_item("bytes_checked", p.bytes_checked)?;
-        let issues = PyList::empty(py);
-        for i in &p.issues {
-            let id = PyDict::new(py);
-            id.set_item("file", &i.file)?;
-            id.set_item("block", i.block)?;
-            id.set_item("detail", &i.detail)?;
-            issues.append(id)?;
-        }
-        d.set_item("issues", issues)?;
-        d.set_item("next", p.next.map(|c| (c.gen_id, c.chunk, c.file, c.block)))?;
-        Ok(d.into_any().unbind())
+        scrub_to_py(py, &p)
     }
 
     #[staticmethod]
@@ -1082,14 +915,7 @@ impl PyVerifiedStore {
 
     fn info(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let info = py.allow_threads_infallible(|| self.inner.info())?;
-        let d = PyDict::new(py);
-        d.set_item("name", &info.name)?;
-        d.set_item("count", info.count)?;
-        d.set_item("dim", info.dim)?;
-        d.set_item("metric", info.metric.as_str())?;
-        d.set_item("tombstones", info.tombstones)?;
-        d.set_item("is_mmap", info.is_mmap)?;
-        Ok(d.into_any().unbind())
+        info_to_py(py, &info)
     }
 
     fn __len__(&self) -> usize {

@@ -5,6 +5,7 @@ mod convert;
 mod errors;
 mod index;
 mod store;
+mod to_py;
 
 use crate::certificate::PySearchCertificate;
 use crate::errors::{

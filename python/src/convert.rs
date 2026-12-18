@@ -7,37 +7,7 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
 use serde_json::{Map, Number, Value};
 use ultrafine_vec::FilterExpr;
 use ultrafine_vec::widen_f32;
-use ultrafine_vec::{CheckStatus, StoreSearchHit, VerifyReport};
 use ultrafine_vec::{FsyncPolicy, StoreConfig};
-
-pub(super) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResult<Py<PyAny>> {
-    let d = PyDict::new(py);
-    d.set_item("ok", rep.is_ok())?;
-    d.set_item("format_version", rep.format_version)?;
-    d.set_item("gen_id", rep.gen_id)?;
-    d.set_item("payload_frames_checked", rep.payload_frames_checked)?;
-    d.set_item("blocks_checked", rep.blocks_checked)?;
-    d.set_item("wal_frames", rep.wal_frames)?;
-    d.set_item("wal_torn_tail", rep.wal_torn_tail)?;
-    let checks = PyList::empty(py);
-    for c in &rep.checks {
-        let cd = PyDict::new(py);
-        cd.set_item("file", &c.file)?;
-        cd.set_item(
-            "status",
-            match c.status {
-                CheckStatus::Ok => "ok",
-                CheckStatus::Corrupt => "corrupt",
-                CheckStatus::Missing => "missing",
-                CheckStatus::Unchecked => "unchecked",
-            },
-        )?;
-        cd.set_item("detail", &c.detail)?;
-        checks.append(cd)?;
-    }
-    d.set_item("checks", checks)?;
-    Ok(d.into_any().unbind())
-}
 
 pub(super) fn build_store_config(
     fsync_policy: &str,
@@ -207,16 +177,6 @@ pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<Vectors2D> 
     }
     let rows = obj.extract::<Vec<Vec<f64>>>()?;
     Ok(Vectors2D::F64(rows))
-}
-
-pub(super) fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<Py<PyAny>> {
-    let d = PyDict::new(py);
-    d.set_item("id", &hit.id)?;
-    d.set_item("doc_id", hit.doc_id.as_deref())?;
-    d.set_item("score", hit.score)?;
-    d.set_item("raw_score", hit.raw_score)?;
-    d.set_item("payload", json_to_py(py, &hit.payload)?)?;
-    Ok(d.into_any().unbind())
 }
 
 /// Per-row payloads (`None` entries and a missing list become `{}`), length-checked against `n`.
