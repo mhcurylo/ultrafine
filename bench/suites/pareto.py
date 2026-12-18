@@ -144,8 +144,10 @@ def pg_rows(c: Ctx, pg: Any) -> None:
         exact_b = replace(b, build_s=float(b.extra["load_s"]), ram_mb=c.ds.D.nbytes / 1e6, footprint="EST")  # type: ignore[arg-type]
         engs.append(pgv.PgEngine(pg, tbl, c.ds, "pgvector exact (seq scan)", exact_b, "exact_fp32", "Exact FP32",
                                  "Seq Scan", {"enable_indexscan": "off", "enable_bitmapscan": "off"}))
+    # On small tables the planner costs HNSW at efS=128 above a sequential scan (scifact, 5,183
+    # rows); without enable_seqscan = off the row would time a scan under an HNSW label.
     engs += [pgv.PgEngine(pg, tbl, c.ds, f"pgvector HNSW (m=32, efS={ef})", b, "ann", "No (ANN)", "Index Scan using",
-                          {"hnsw.ef_search": str(ef)}) for ef in (64, 128)]
+                          {"hnsw.ef_search": str(ef), "enable_seqscan": "off"}) for ef in (64, 128)]
     c.run(engs)
 
 
