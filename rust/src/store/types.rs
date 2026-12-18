@@ -1,6 +1,15 @@
 //! Public data types of the store API.
 
-use super::*;
+#[cfg(doc)]
+use super::VerifiedStore;
+use crate::engine::{S_REF, SearchCertificate, TiePolicy};
+use crate::error::{Result, UltrafineError};
+use crate::filter::FilterExpr;
+use crate::meta_index::FieldIndexType;
+use crate::quant::q20_to_f64;
+use crate::sparse::{SparseSearchStats, SparseVector};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 pub use crate::types::Metric;
 
 

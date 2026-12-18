@@ -1,6 +1,28 @@
 //! `StoreInner`: the state behind the store lock, and its mutation / persistence path.
 
-use super::*;
+use crate::checksum;
+use crate::bitset::ChunkedBitset;
+use crate::cow_vec::ChunkedVec;
+use crate::engine::{DocRec, S_REF, VerifiedIndex, padded_dim_for, u_sq_bound};
+use crate::error::{Result, UltrafineError};
+use crate::meta_index::MetaLayers;
+use crate::payload::{PayloadSpan, PayloadStore};
+use crate::quant::NORM_Q20_LIMIT;
+use crate::sparse::{SparseLayers, SparseVector};
+use crate::threads::{INLINE, ThreadBudget};
+use crate::ttl::{Clock, ExpiryLayers, expiry_of};
+use crate::wal::{FsyncPolicy, MANIFEST_FORMAT_VERSION, Manifest, StoreConfig, WalOp, WalSync, WalWriter, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, wal_file_name, write_manifest_atomic};
+use roaring::RoaringBitmap;
+use serde_json::Value;
+use std::fs;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use super::chunks::{self, DiskLayout};
+use super::ids::LazyIds;
+use super::persist::{fresh_layout_epoch, write_store_state};
+use super::types::{ExactVector, Metric};
+use super::vectors::Vectors;
 
 /// One published version of the store. A clone shares every column (copy-on-write), so a clone
 /// costs `O(slots / 4096)` reference-count increments; see [`crate::cow_vec`].

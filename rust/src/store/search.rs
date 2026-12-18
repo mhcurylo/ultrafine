@@ -1,6 +1,19 @@
 //! Store search: ranked-hit types, tie handling and the `StoreInner` search path.
 
-use super::*;
+use crate::threshold;
+use crate::bitset::ChunkedBitset;
+use crate::cow_vec::ChunkedVec;
+use crate::engine::{Identity, IntMapSpec, S_REF, ScanMask, SearchCertificate, TieOrder, TiePolicy};
+use crate::error::Result;
+use crate::filter::FilterExpr;
+use crate::meta_index::{EvalPlan, FieldIndexType};
+use crate::threads::Threads;
+use roaring::RoaringBitmap;
+use std::collections::HashSet;
+use std::sync::Arc;
+use super::inner::StoreInner;
+use super::types::{Metric, SearchOptions, StoreSearchHit, StoreSearchResult};
+use super::vectors::{VectorPart, Vectors};
 
 pub(super) struct RankedHit {
     pub(super) slot: usize,

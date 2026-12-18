@@ -1,0 +1,311 @@
+//! Published-version access, the write guard, and the mutation entry points.
+
+use crate::error::{Result, UltrafineError};
+use crate::filter::FilterExpr;
+use crate::sparse::SparseVector;
+use crate::wal::{FsyncPolicy, WalOp, WalSync};
+use serde_json::Value;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use super::VerifiedStore;
+use super::inner::{StoreInner, append_frames};
+
+/// What a write's `plan` step decided (`VerifiedStore::mutate`).
+pub(super) enum Planned<P, T> {
+    /// Nothing to change or log.
+    Done(T),
+    /// Log `ops`, then apply `change`.
+    Apply { ops: Vec<WalOp>, change: P },
+}
+
+/// An `update` / `update_f64` change of one live record.
+pub(super) enum Update {
+    Vector {
+        doc_id: Option<String>,
+        padded_i16: Vec<i16>,
+        norm: u64,
+        payload: Value,
+        sparse: Option<SparseVector>,
+    },
+    Payload {
+        slot: usize,
+        payload: Value,
+        /// The current payload, when payload indexes need it.
+        old: Option<Value>,
+    },
+}
+
+/// Tombstone `slots` (live, distinct), logged as one `Delete` per slot; nothing if empty.
+pub(super) fn plan_tombstones(guard: &StoreInner, slots: Vec<usize>) -> Result<Planned<Vec<usize>, usize>> {
+    if slots.is_empty() {
+        return Ok(Planned::Done(0));
+    }
+    guard.precheck_slot_payloads(slots.iter().copied())?;
+    let ops = if guard.logs_to_wal() {
+        slots
+            .iter()
+            .map(|&slot| WalOp::Delete {
+                id: guard.slot_to_id[slot]
+                    .clone()
+                    .expect("live slot must have id"),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Planned::Apply { ops, change: slots })
+}
+
+/// Poisons the store when dropped during a panic: a state change may be half done, or a call's
+/// frames logged but not applied. Placed before the lock guards it covers (fields drop in
+/// declaration order, locals in reverse), so the flag is set before any lock is released.
+pub(super) struct PoisonOnUnwind(Arc<WalSync>);
+
+impl Drop for PoisonOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.poison(UltrafineError::Internal(
+                "a panic interrupted a state change".to_string(),
+            ));
+        }
+    }
+}
+
+/// A state change in progress (the caller holds the writer mutex); a panic while it is held
+/// poisons the store. While no reader holds the published version it is changed in place with
+/// the slot locked (readers that arrive wait for the change). Otherwise the change goes to a
+/// copy-on-write clone, published when the guard drops, so readers never wait for it.
+pub(super) struct InnerWrite<'a> {
+    _poison: PoisonOnUnwind,
+    slot: &'a Mutex<Arc<StoreInner>>,
+    state: WriteState<'a>,
+}
+
+enum WriteState<'a> {
+    InPlace(MutexGuard<'a, Arc<StoreInner>>),
+    Clone(Option<Box<StoreInner>>),
+}
+
+impl std::ops::Deref for InnerWrite<'_> {
+    type Target = StoreInner;
+    fn deref(&self) -> &StoreInner {
+        match &self.state {
+            WriteState::InPlace(g) => g,
+            WriteState::Clone(c) => c.as_deref().expect("published only on drop"),
+        }
+    }
+}
+
+impl std::ops::DerefMut for InnerWrite<'_> {
+    fn deref_mut(&mut self) -> &mut StoreInner {
+        match &mut self.state {
+            WriteState::InPlace(g) => {
+                Arc::get_mut(g).expect("no reader can clone the version while the slot is locked")
+            }
+            WriteState::Clone(c) => c.as_deref_mut().expect("published only on drop"),
+        }
+    }
+}
+
+impl Drop for InnerWrite<'_> {
+    /// Publish a cloned version, unless a panic interrupted the change (the store is poisoned
+    /// and keeps the last complete version).
+    fn drop(&mut self) {
+        if let WriteState::Clone(c) = &mut self.state
+            && let Some(next) = c.take()
+            && !std::thread::panicking()
+        {
+            *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Arc::from(next);
+        }
+    }
+}
+
+/// [`VerifiedStore::write_lock`]: the write lock, then the writer mutex, released in that order.
+pub(super) struct WriteGuard<'a> {
+    inner: InnerWrite<'a>,
+    _writer: MutexGuard<'a, ()>,
+}
+
+impl std::ops::Deref for WriteGuard<'_> {
+    type Target = StoreInner;
+    fn deref(&self) -> &StoreInner {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for WriteGuard<'_> {
+    fn deref_mut(&mut self) -> &mut StoreInner {
+        &mut self.inner
+    }
+}
+
+impl VerifiedStore {
+    pub(super) fn read_inner(&self) -> Arc<StoreInner> {
+        Arc::clone(&self.inner.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Start a state change (the caller holds the writer mutex).
+    pub(super) fn write_inner(&self) -> InnerWrite<'_> {
+        let mut slot = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let poison = PoisonOnUnwind(Arc::clone(&slot.wal_sync));
+        let state = if Arc::get_mut(&mut slot).is_some() {
+            WriteState::InPlace(slot)
+        } else {
+            let next = Box::new(StoreInner::clone(&slot));
+            drop(slot);
+            WriteState::Clone(Some(next))
+        };
+        InnerWrite {
+            _poison: poison,
+            slot: &self.inner,
+            state,
+        }
+    }
+
+    pub(super) fn lock_writer(&self) -> MutexGuard<'_, ()> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The read lock, refused (`StorePoisoned`) once a WAL write / sync / checkpoint failed.
+    pub(super) fn read_healthy(&self) -> Result<Arc<StoreInner>> {
+        let guard = self.read_inner();
+        guard.wal_sync.check()?;
+        Ok(guard)
+    }
+
+    /// [`Self::read_healthy`] after indexing every key `filter` uses that has no payload index
+    /// yet (kind implied by the filter value, [`MetaLayers::missing_indexes`]), so every filter
+    /// is served from indexes. Indexes are access paths, not state:
+    /// results are unchanged, and a read-only store indexes in memory only.
+    pub(super) fn read_filtered(&self, filter: Option<&FilterExpr>) -> Result<Arc<StoreInner>> {
+        self.read_filtered_many(filter.into_iter())
+    }
+
+    pub(super) fn read_filtered_many<'a>(
+        &self,
+        filters: impl Iterator<Item = &'a FilterExpr> + Clone,
+    ) -> Result<Arc<StoreInner>> {
+        let guard = self.read_healthy()?;
+        if filters
+            .clone()
+            .all(|expr| guard.meta_index.missing_indexes(expr).is_empty())
+        {
+            return Ok(guard);
+        }
+        drop(guard);
+        {
+            let mut inner = self.write_lock();
+            for expr in filters {
+                inner.build_missing_indexes(expr)?;
+            }
+        }
+        self.read_healthy()
+    }
+
+    /// Every write, in one order for every `FsyncPolicy`, under the writer mutex:
+    ///
+    /// 1. `plan` validates and builds the call's WAL frames from a shared view (read lock).
+    /// 2. The frames are appended with no store lock held.
+    /// 3. `EveryOp`: they are synced, still with no store lock held.
+    /// 4. `apply` changes the state under the write lock.
+    /// 5. The writer mutex is released; `GroupCommit`, or `Batched` with a sync due, then waits
+    ///    until the frames are durable.
+    ///
+    /// Memory is never ahead of the log. Under `EveryOp` a write is visible only once durable;
+    /// under `GroupCommit` and `Batched` it is visible after step 4 and durable after step 5.
+    ///
+    /// Every error a write can return for its input or the stored data comes from `plan`, before
+    /// anything is logged or applied. A failed append or sync poisons the store with nothing
+    /// applied. `apply` fails only on an I/O fault (re-reading a payload `plan` read, creating
+    /// the first index file); that, or a panic anywhere after step 2, poisons the store, and
+    /// whether the call survives a reopen is then unknown, as for a failed sync.
+    ///
+    /// A compaction the call made due (`auto_compact_tombstone_ratio`) runs before step 5,
+    /// holding only the writer mutex while it builds (see [`Self::compact`]).
+    pub(super) fn mutate<P, T>(
+        &self,
+        plan: impl FnOnce(&StoreInner) -> Result<Planned<P, T>>,
+        apply: impl FnOnce(&mut StoreInner, P) -> Result<T>,
+    ) -> Result<T> {
+        self.mutate_holding_writer(self.lock_writer(), plan, apply)
+    }
+
+    pub(super) fn mutate_holding_writer<P, T>(
+        &self,
+        writer: MutexGuard<'_, ()>,
+        plan: impl FnOnce(&StoreInner) -> Result<Planned<P, T>>,
+        apply: impl FnOnce(&mut StoreInner, P) -> Result<T>,
+    ) -> Result<T> {
+        let guard = self.read_inner();
+        let (ops, change) = match plan(&guard)? {
+            Planned::Done(out) => return Ok(out),
+            Planned::Apply { ops, change } => (ops, change),
+        };
+        guard
+            .ids
+            .warm(&guard.slot_to_id, &guard.slot_to_doc_id, &guard.tombstones);
+        let sync = Arc::clone(&guard.wal_sync);
+        let wal = guard.wal.clone().filter(|_| guard.logs_to_wal());
+        let (config, every_op) = (
+            guard.config,
+            guard.config.fsync_policy == FsyncPolicy::EveryOp,
+        );
+        drop(guard);
+        let poison = PoisonOnUnwind(Arc::clone(&sync));
+        let appended = match wal.as_deref() {
+            Some(wal) if !ops.is_empty() => {
+                let a = append_frames(wal, &sync, &config, &ops)?;
+                if every_op {
+                    sync.wait_durable(a.last_seq)?;
+                }
+                Some(a)
+            }
+            _ => None,
+        };
+        let mut guard = self.write_inner();
+        crate::durable::injected_apply_panic();
+        let mut res = match apply(&mut guard, change) {
+            Ok(out) => guard.finish_applied(appended).map(|()| out),
+            Err(e) => Err(guard.wal_sync.poison(e)),
+        };
+        let compact_due = std::mem::take(&mut guard.compact_due);
+        let checkpoint_due = std::mem::take(&mut guard.checkpoint_due);
+        let fold_due = guard.ids_fold_due()
+            || guard.meta_fold_due()
+            || guard.expiry_fold_due()
+            || guard.sparse_fold_due();
+        let pending = guard.pending_sync.take();
+        drop(guard);
+        drop(poison);
+        let mut disk_fold_due = false;
+        if res.is_ok() {
+            // A persisted compaction writes a generation too, so it stands in for a checkpoint.
+            if compact_due {
+                res = self.compact_holding_writer(&writer).and(res);
+            } else if checkpoint_due {
+                res = self.checkpoint_holding_writer(&writer).and(res);
+                disk_fold_due = res.is_ok() && self.read_inner().disk_fold_due();
+            }
+        }
+        // Group-commit writers must append while a leader syncs: never wait holding `writer`.
+        drop(writer);
+        let synced = pending.map_or(Ok(()), |seq| sync.wait_durable(seq));
+        let out = res?;
+        synced?;
+        if disk_fold_due {
+            self.fold_disk()?;
+        }
+        if fold_due {
+            self.fold_deltas();
+        }
+        Ok(out)
+    }
+
+    /// Exclusive access for a state change: the writer mutex, then the write lock.
+    pub(super) fn write_lock(&self) -> WriteGuard<'_> {
+        let writer = self.lock_writer();
+        WriteGuard {
+            inner: self.write_inner(),
+            _writer: writer,
+        }
+    }
+}

@@ -17,7 +17,22 @@
 //! sets bits between full generations (clear and compaction write one), so each bitmap is a
 //! superset of the deletions every earlier file records.
 
-use super::*;
+use crate::checksum;
+use crate::bitset::ChunkedBitset;
+use crate::engine::VerifiedIndex;
+use crate::error::{Result, UltrafineError};
+use crate::payload::{PayloadSpan, PayloadStore};
+use crate::quant::NORM_Q20_LIMIT;
+use crate::sparse::{SPARSE_FILE, SparseIndex};
+use crate::threads::INLINE;
+use crate::wal::{Manifest, WalWriter, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, wal_file_name, write_manifest_atomic};
+use std::fs;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use super::inner::{DELTA_CAP, DELTA_MIN, StoreInner};
+use super::persist::{PersistedStoreState, load_state_and_index};
+use super::vectors::{VectorPart, Vectors};
 use crate::payload::{FileSpan, PayloadFile};
 use crate::state_file::{DeltaState, read_delta, write_delta};
 use crate::wal::delta_dir_name;

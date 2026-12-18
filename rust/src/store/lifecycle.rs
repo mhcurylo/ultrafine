@@ -1,0 +1,388 @@
+//! Checkpoint, fold, compact, close, save, snapshot and backup of `VerifiedStore`.
+
+use crate::error::{Result, UltrafineError};
+use crate::wal::{DirLock, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, write_manifest_atomic};
+use std::{fs, io};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::sync::{Arc, MutexGuard, PoisonError, TryLockError};
+use super::VerifiedStore;
+
+fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
+    let Some(p) = persist_dir else {
+        return false;
+    };
+    if p == dst {
+        return true;
+    }
+    matches!(
+        (fs::canonicalize(p), fs::canonicalize(dst)),
+        (Ok(a), Ok(b)) if a == b
+    )
+}
+
+impl VerifiedStore {
+    /// Checkpoint current state atomically (a delta chunk, or a new generation; see
+    /// `store::chunks`) and reset the WAL; then fold the chunks into a new Main if they are due.
+    pub fn checkpoint(&self) -> Result<()> {
+        let writer = self.lock_writer();
+        self.checkpoint_holding_writer(&writer)?;
+        let due = self.read_inner().disk_fold_due();
+        drop(writer);
+        if due { self.fold_disk() } else { Ok(()) }
+    }
+
+    /// Checkpoint with `writer` held and `inner` not: write the next generation from a snapshot
+    /// (searches continue; `writer` keeps every write out), then publish the switch. A failure
+    /// poisons the store (the manifest may already name the new generation).
+    pub(super) fn checkpoint_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
+        let snap = self.read_inner();
+        snap.ensure_writable()?;
+        let Some(dir) = snap.persist_dir.clone() else {
+            return Ok(());
+        };
+        let written = snap
+            .checkpoint_write(&dir, true)
+            .map_err(|e| snap.wal_sync.poison(e))?
+            .expect("the primary directory returns a generation to install");
+        drop(snap);
+        let mut guard = self.write_inner();
+        guard
+            .checkpoint_install(written)
+            .map_err(|e| guard.wal_sync.poison(e))
+    }
+
+    /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
+    ///
+    /// Takes the writer mutex and a read lock: searches continue while it syncs.
+    pub fn flush(&self) -> Result<()> {
+        let _writer = self.lock_writer();
+        let guard = self.read_inner();
+        if guard.closed {
+            return Ok(());
+        }
+        guard.wal_sync.check()?;
+        guard.sync_wal()
+    }
+
+    /// The read lock. A panic under the write lock poisons `wal_sync` (`PoisonOnUnwind`), so
+    /// the lock's own poison flag carries nothing more and is ignored.
+    /// A snapshot of the published version.
+    /// Test builds only: hold the current published version until the returned value drops,
+    /// as a search in progress does, so writes meanwhile copy what it shares.
+    #[cfg(feature = "test-nosync")]
+    #[must_use]
+    pub fn pin_version(&self) -> Box<dyn std::any::Any + Send + Sync> {
+        Box::new(self.read_inner())
+    }
+
+    /// Fold the delta chunks into a new Main (see `chunks`): checkpoint and mark the chunks
+    /// under the writer mutex, write the new Main from that version holding no lock (writes,
+    /// checkpoints and searches continue), then swap the manifest under the writer mutex.
+    /// Skipped while another fold runs; dropped if a compaction, clear or full checkpoint
+    /// replaced the layout meanwhile. A failed write or swap poisons the store.
+    pub(super) fn fold_disk(&self) -> Result<()> {
+        let _fold = match self.fold.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(()),
+        };
+        let (snap, dir) = {
+            let writer = self.lock_writer();
+            let (due, pending) = {
+                let g = self.read_inner();
+                g.wal_sync.check()?;
+                let due = !g.closed && !g.read_only && g.disk_fold_due();
+                (due, g.last_seq != g.disk.ckpt_seq)
+            };
+            if !due {
+                return Ok(());
+            }
+            if pending {
+                self.checkpoint_holding_writer(&writer)?;
+            }
+            let mut g = self.write_inner();
+            let Some(dir) = g.persist_dir.clone().filter(|_| g.disk_fold_due()) else {
+                return Ok(());
+            };
+            g.disk.folding = g.disk.chunks.len();
+            drop(g);
+            (self.read_inner(), dir)
+        };
+        let folded = snap.fold_write(&dir).map_err(|e| snap.wal_sync.poison(e));
+        drop(snap);
+        let _writer = self.lock_writer();
+        let mut g = self.write_inner();
+        match folded {
+            Ok(f) => g
+                .fold_install(&dir, f)
+                .map(drop)
+                .map_err(|e| g.wal_sync.poison(e)),
+            Err(e) => {
+                g.disk.folding = 0;
+                Err(e)
+            }
+        }
+    }
+
+    /// Fold the id, payload-index, expiry and sparse Deltas into their next Mains (see
+    /// `LazyIds`, `MetaLayers`, `ExpiryLayers`, `SparseLayers`): freeze them under the writer
+    /// mutex, build from that version holding no lock (writes and searches continue), then
+    /// install under the writer mutex. Skipped while another fold runs; dropped if slots were
+    /// renumbered meanwhile.
+    pub(super) fn fold_deltas(&self) {
+        let _fold = match self.fold.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        let snap = {
+            let _writer = self.lock_writer();
+            let mut guard = self.write_inner();
+            if guard.closed {
+                return;
+            }
+            let n_slots = guard.slot_to_id.len();
+            let ids = guard.ids_fold_due() && guard.ids.freeze(n_slots);
+            let meta = guard.meta_fold_due() && Arc::make_mut(&mut guard.meta_index).freeze();
+            let expiry = guard.expiry_fold_due() && Arc::make_mut(&mut guard.expiry).freeze();
+            let sparse = guard.sparse_fold_due() && Arc::make_mut(&mut guard.sparse).freeze();
+            if !ids && !meta && !expiry && !sparse {
+                return;
+            }
+            drop(guard);
+            (self.read_inner(), ids, meta, expiry, sparse)
+        };
+        let (snap, ids, meta, expiry, sparse) = snap;
+        let next_ids = ids.then(|| {
+            snap.ids
+                .build_next_main(&snap.slot_to_id, &snap.slot_to_doc_id, &snap.tombstones)
+        });
+        let next_meta = meta.then(|| snap.meta_index.build_next_main());
+        let next_expiry = expiry.then(|| snap.expiry.build_next_main());
+        let next_sparse = sparse.then(|| snap.sparse.build_next_main());
+        drop(snap);
+        let _writer = self.lock_writer();
+        let mut guard = self.write_inner();
+        if let Some(next) = next_ids {
+            guard.ids.install_main(next);
+        }
+        if let Some(next) = next_meta {
+            Arc::make_mut(&mut guard.meta_index).install_main(next);
+        }
+        if let Some(next) = next_expiry {
+            Arc::make_mut(&mut guard.expiry).install_main(next);
+        }
+        if let Some(next) = next_sparse {
+            Arc::make_mut(&mut guard.sparse).install_main(next);
+        }
+    }
+
+    /// Compact with `writer` held and `inner` not: build the new generation under the read
+    /// lock (searches continue; `writer` keeps every write out), then swap it in under the
+    /// write lock. A failure in either step poisons the store.
+    pub(super) fn compact_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
+        // The build gathers the quantized rows of Main and every Delta part; none is
+        // re-quantized.
+        let built = {
+            let guard = self.read_inner();
+            guard.ensure_writable()?;
+            guard
+                .compact_build(&self.threads)
+                .map_err(|e| guard.wal_sync.poison(e))?
+        };
+        let Some(built) = built else {
+            return Ok(());
+        };
+        let mut guard = self.write_inner();
+        guard
+            .compact_install(built)
+            .map_err(|e| guard.wal_sync.poison(e))
+    }
+
+    /// Sync the WAL, release the exclusive directory lock and mark the store closed. Idempotent.
+    ///
+    /// If the final sync fails the store is poisoned, closed anyway and the error returned. A
+    /// failed sync is never retried: after an `fsync` error the kernel may have dropped the
+    /// dirty pages and cleared the error, so a retry could report success for lost data. A
+    /// poisoned store closes without syncing; reopening it replays the WAL that reached disk.
+    ///
+    /// After close, mutations fail with [`UltrafineError::StoreClosed`]. On a healthy store,
+    /// reads, `snapshot()` and `save()` to another directory keep working; on a poisoned one
+    /// they fail with [`UltrafineError::StorePoisoned`].
+    pub fn close(&self) -> Result<()> {
+        let mut guard = self.write_lock();
+        if guard.closed {
+            return Ok(());
+        }
+        let synced = match guard.wal_sync.check() {
+            Ok(()) => guard.sync_wal(),
+            Err(_) => Ok(()),
+        };
+        guard.wal_sync.reset(None, 0);
+        guard.wal = None;
+        *self.dir_lock.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        guard.closed = true;
+        synced
+    }
+
+    /// Save a crash-safe checkpointed snapshot to `dir` (reusing `checkpoint()` if `dir` is the
+    /// active `persist_dir`).
+    pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
+        let dir_path = dir.as_ref();
+        let writer = self.lock_writer();
+        let snap = self.read_inner();
+        snap.wal_sync.check()?;
+        if is_same_dir(snap.persist_dir.as_deref(), dir_path) {
+            drop(snap);
+            self.checkpoint_holding_writer(&writer)
+        } else {
+            fs::create_dir_all(dir_path)?;
+            let _temp_lock = DirLock::acquire(dir_path)?;
+            snap.checkpoint_write(dir_path, false).map(|_| ())
+        }
+    }
+
+    /// Export a hot, crash-safe read-only snapshot to `dst_dir` under a shared read lock
+    /// (allowing concurrent searches without write-lock stalls).
+    pub fn snapshot(&self, dst_dir: impl AsRef<Path>) -> Result<()> {
+        let dst_path = dst_dir.as_ref();
+        let guard = self.read_healthy()?;
+        fs::create_dir_all(dst_path)?;
+        if is_same_dir(guard.persist_dir.as_deref(), dst_path) {
+            return Err(UltrafineError::InvalidParameter(
+                "snapshot destination must differ from active persist_dir; use checkpoint() instead"
+                    .to_string(),
+            ));
+        }
+        let _snap_lock = DirLock::acquire(dst_path)?;
+        let old_gen = if dst_path.join("manifest.json").exists() {
+            read_manifest(dst_path)?.gen_id
+        } else {
+            0
+        };
+        let (manifest, _, _) = guard.write_generation_snapshot(dst_path, old_gen)?;
+        let _ = cleanup_orphaned_files(dst_path, &manifest);
+        Ok(())
+    }
+
+    /// Live backup into a new (or empty) directory `dest`: the immutable Main generation
+    /// and delta chunks are hard-linked (copied when linking fails, e.g. across filesystems) and the
+    /// WAL is copied up to this handle's `last_seq`; `manifest.json` is written last, so a
+    /// crash mid-backup leaves no openable half-store. Returns the backup's `last_seq`.
+    ///
+    /// Cost is `O(WAL tail)` bytes instead of a full rewrite ([`Self::snapshot`]). Writers wait
+    /// for the duration (the WAL is synced first); searches continue. On a read-only handle (including
+    /// [`Self::open_readonly_at`]) exactly the replayed WAL prefix is copied, so
+    /// `open_readonly_at(dir, at_seq=N).backup(dest)` restores the state at `N`.
+    ///
+    /// Hard links share inodes with the source: media rot then affects both copies — copy
+    /// `dest` to other storage (or run `verify`/`scrub` on it) for an independent backup.
+    ///
+    /// # Errors
+    /// `InvalidParameter` for an in-memory / non-WAL-persisted store (use `snapshot`), a
+    /// non-empty `dest`, or `dest` inside / equal to the store directory; I/O errors.
+    pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
+        let dest = dest.as_ref();
+        let _writer = self.lock_writer();
+        let guard = self.read_inner();
+        guard.wal_sync.check()?;
+        if guard.closed {
+            return Err(UltrafineError::StoreClosed {
+                name: guard.name.clone(),
+            });
+        }
+        let authoritative = guard.read_only || (guard.auto_persist && guard.wal.is_some());
+        let src = match guard.persist_dir.clone() {
+            Some(dir) if authoritative && guard.gen_id > 0 => dir,
+            _ => {
+                return Err(UltrafineError::InvalidParameter(
+                    "backup() needs a WAL-persisted store in the manifest layout; use \
+                     snapshot() for in-memory or auto_persist=False stores"
+                        .to_string(),
+                ));
+            }
+        };
+        if dest.exists() {
+            if fs::read_dir(dest)?.next().is_some() {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "backup destination '{}' is not empty",
+                    dest.display()
+                )));
+            }
+        } else {
+            fs::create_dir_all(dest)?;
+        }
+        let (src_abs, dest_abs) = (fs::canonicalize(&src)?, fs::canonicalize(dest)?);
+        if dest_abs.starts_with(&src_abs) {
+            return Err(UltrafineError::InvalidParameter(
+                "backup destination must be outside the store directory".to_string(),
+            ));
+        }
+
+        let manifest = read_manifest(&src)?;
+        if manifest.gen_id != guard.gen_id {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "manifest gen {} != open generation {}",
+                manifest.gen_id, guard.gen_id
+            )));
+        }
+        let wal_len = match guard.applied_wal_len {
+            Some(len) => len,
+            None => {
+                guard.sync_wal()?;
+                fs::metadata(src.join(&manifest.wal_file))?.len()
+            }
+        };
+
+        let dirs = std::iter::once(gen_dir_name(manifest.main_gen())).chain(
+            manifest
+                .chunks
+                .iter()
+                .map(|&c| crate::wal::delta_dir_name(c)),
+        );
+        for name in dirs {
+            let (src_gen, dest_gen) = (src.join(&name), dest.join(&name));
+            fs::create_dir(&dest_gen)?;
+            for entry in fs::read_dir(&src_gen)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                let to = dest_gen.join(entry.file_name());
+                if fs::hard_link(entry.path(), &to).is_err() {
+                    fs::copy(entry.path(), &to)?;
+                    crate::durable::sync_all(&File::open(&to)?)?;
+                }
+            }
+            sync_dir(&dest_gen)?;
+        }
+
+        let mut reader = File::open(src.join(&manifest.wal_file))?.take(wal_len);
+        let wal_dest = dest.join(&manifest.wal_file);
+        let mut out = File::create(&wal_dest)?;
+        let copied = io::copy(&mut reader, &mut out)?;
+        if copied != wal_len {
+            return Err(UltrafineError::CorruptWal(format!(
+                "WAL shorter than its replayed prefix ({copied} < {wal_len} bytes)"
+            )));
+        }
+        crate::durable::sync_all(&out)?;
+        drop(out);
+
+        write_manifest_atomic(dest, &manifest)?;
+        sync_dir(dest)?;
+        Ok(guard.last_seq)
+    }
+
+    /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
+    ///
+    /// Searches keep running while the new generation is built; they wait only while it is
+    /// swapped in (manifest rename, WAL rotation, dropping the old index). Writes wait for the
+    /// whole compaction.
+    pub fn compact(&self) -> Result<()> {
+        let writer = self.lock_writer();
+        self.compact_holding_writer(&writer)
+    }
+}

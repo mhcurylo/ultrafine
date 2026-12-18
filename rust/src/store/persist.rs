@@ -1,6 +1,17 @@
 //! Persisted generation state: `store_state.bin`, loading and generation cleanup.
 
-use super::*;
+use crate::checksum;
+use crate::engine::VerifiedIndex;
+use crate::error::{Result, UltrafineError};
+use crate::meta_index::{FieldIndexType, MetadataIndex};
+use crate::payload::{PayloadSpan, PayloadStore};
+use crate::quant::NORM_Q20_LIMIT;
+use crate::sparse::{SPARSE_FILE, SparseIndex, SparseLayers};
+use crate::ttl::ExpiryLayers;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use super::types::Metric;
 
 pub(super) fn fresh_layout_epoch() -> u64 {
     use std::hash::{BuildHasher, Hasher};
