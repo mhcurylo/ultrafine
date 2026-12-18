@@ -111,13 +111,13 @@ pub(crate) fn value_err(msg: impl Into<String>) -> PyErr {
 /// Releases the GIL like `Python::detach`, but converts a panic in the closure
 /// into `UltrafineError::Internal` instead of a `PanicException`.
 /// `catch_unwind` costs nothing on the non-panicking path (table-based unwinding).
-pub(super) trait AllowThreadsChecked {
-    fn allow_threads_checked<T, F>(self, f: F) -> Result<T, UltrafineError>
+pub(super) trait DetachChecked {
+    fn detach_checked<T, F>(self, f: F) -> Result<T, UltrafineError>
     where
         F: FnOnce() -> Result<T, UltrafineError> + Send,
         T: Send;
 
-    fn allow_threads_infallible<T, F>(self, f: F) -> PyResult<T>
+    fn detach_infallible<T, F>(self, f: F) -> PyResult<T>
     where
         F: FnOnce() -> T + Send,
         T: Send;
@@ -132,8 +132,8 @@ fn panic_to_error(payload: Box<dyn std::any::Any + Send>) -> UltrafineError {
     UltrafineError::Internal(msg)
 }
 
-impl AllowThreadsChecked for Python<'_> {
-    fn allow_threads_checked<T, F>(self, f: F) -> Result<T, UltrafineError>
+impl DetachChecked for Python<'_> {
+    fn detach_checked<T, F>(self, f: F) -> Result<T, UltrafineError>
     where
         F: FnOnce() -> Result<T, UltrafineError> + Send,
         T: Send,
@@ -144,7 +144,7 @@ impl AllowThreadsChecked for Python<'_> {
         })
     }
 
-    fn allow_threads_infallible<T, F>(self, f: F) -> PyResult<T>
+    fn detach_infallible<T, F>(self, f: F) -> PyResult<T>
     where
         F: FnOnce() -> T + Send,
         T: Send,

@@ -8,7 +8,7 @@ use crate::convert::{
     Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d, parse_filter_opt,
     payloads_from_py, py_to_json,
 };
-use crate::errors::{AllowThreadsChecked, to_py_err, value_err};
+use crate::errors::{DetachChecked, to_py_err, value_err};
 use crate::to_py::{
     hybrid_result_to_py, info_to_py, list_page_to_py, payload_indexes_to_py, record_to_py,
     records_to_py, scrub_to_py, search_result_to_py, sparse_result_to_py, sparse_to_py,
@@ -238,7 +238,7 @@ impl PyVerifiedStore {
             sparse_scale,
         )?;
         let inner = py
-            .allow_threads_checked(|| {
+            .detach_checked(|| {
                 RustStore::load_with_config(Path::new(&dir_path), mmap, auto_persist, cfg)
             })
             .map_err(to_py_err)?;
@@ -270,7 +270,7 @@ impl PyVerifiedStore {
     ) -> PyResult<Self> {
         let budget = thread_budget(threads)?;
         let inner = py
-            .allow_threads_checked(|| match at_seq {
+            .detach_checked(|| match at_seq {
                 Some(n) => RustStore::open_readonly_at(Path::new(&dir_path), mmap, n),
                 None => RustStore::open_readonly(Path::new(&dir_path), mmap),
             })
@@ -325,7 +325,7 @@ impl PyVerifiedStore {
             sparse_scale,
         )?;
         let inner = py
-            .allow_threads_checked(|| {
+            .detach_checked(|| {
                 RustStore::open_or_create_with_config(
                     name,
                     Path::new(&dir_path),
@@ -359,7 +359,7 @@ impl PyVerifiedStore {
         let id_list = column_or_none("ids", ids, n, "vectors length")?;
         let doc_id_list = column_or_none("doc_ids", doc_ids, n, "vectors length")?;
 
-        py.allow_threads_checked(|| match rows {
+        py.detach_checked(|| match rows {
             Vectors2D::F32(rows) => {
                 let records = rows
                     .into_iter()
@@ -414,17 +414,17 @@ impl PyVerifiedStore {
             Some(obj) if !obj.is_none() => Some(py_to_json(obj)?),
             _ => None,
         };
-        py.allow_threads_checked(|| self.inner.update_f64(&id, vec.as_deref(), json_payload))
+        py.detach_checked(|| self.inner.update_f64(&id, vec.as_deref(), json_payload))
             .map_err(to_py_err)
     }
 
     fn delete(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<usize> {
-        py.allow_threads_checked(|| self.inner.delete(&ids))
+        py.detach_checked(|| self.inner.delete(&ids))
             .map_err(to_py_err)
     }
 
     fn purge_expired(&self, py: Python<'_>) -> PyResult<usize> {
-        py.allow_threads_checked(|| self.inner.purge_expired())
+        py.detach_checked(|| self.inner.purge_expired())
             .map_err(to_py_err)
     }
 
@@ -443,26 +443,26 @@ impl PyVerifiedStore {
     }
 
     fn delete_by_doc_id(&self, py: Python<'_>, doc_id: String) -> PyResult<usize> {
-        py.allow_threads_checked(|| self.inner.delete_by_doc_id(&doc_id))
+        py.detach_checked(|| self.inner.delete_by_doc_id(&doc_id))
             .map_err(to_py_err)
     }
 
     fn delete_by_filter(&self, py: Python<'_>, filter_json: String) -> PyResult<usize> {
         let filter = FilterExpr::from_json(&filter_json).map_err(to_py_err)?;
-        py.allow_threads_checked(|| self.inner.delete_by_filter(&filter))
+        py.detach_checked(|| self.inner.delete_by_filter(&filter))
             .map_err(to_py_err)
     }
 
     fn get(&self, py: Python<'_>, id: String) -> PyResult<Option<Py<PyAny>>> {
         let rec = py
-            .allow_threads_checked(|| self.inner.try_get(&id))
+            .detach_checked(|| self.inner.try_get(&id))
             .map_err(to_py_err)?;
         rec.map(|r| record_to_py(py, &r)).transpose()
     }
 
     fn get_many(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<Vec<Py<PyAny>>> {
         let recs = py
-            .allow_threads_checked(|| self.inner.try_get_many(&ids))
+            .detach_checked(|| self.inner.try_get_many(&ids))
             .map_err(to_py_err)?;
         records_to_py(py, &recs)
     }
@@ -476,7 +476,7 @@ impl PyVerifiedStore {
     ) -> PyResult<Vec<Py<PyAny>>> {
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let recs = py
-            .allow_threads_checked(|| self.inner.try_list(filter.as_ref(), limit))
+            .detach_checked(|| self.inner.try_list(filter.as_ref(), limit))
             .map_err(to_py_err)?;
         records_to_py(py, &recs)
     }
@@ -493,7 +493,7 @@ impl PyVerifiedStore {
         let filter = parse_filter_opt(filter_json.as_deref())?;
         let cursor = cursor.map(|(epoch, slot)| ListCursor { epoch, slot });
         let page = py
-            .allow_threads_checked(|| {
+            .detach_checked(|| {
                 self.inner
                     .list_page(filter.as_ref(), limit, cursor, with_vectors)
             })
@@ -546,7 +546,7 @@ impl PyVerifiedStore {
                 },
             )
             .collect();
-        py.allow_threads_checked(|| self.inner.upsert_exact(records))
+        py.detach_checked(|| self.inner.upsert_exact(records))
             .map_err(to_py_err)
     }
 
@@ -582,7 +582,7 @@ impl PyVerifiedStore {
             max_results,
         };
         let res = py
-            .allow_threads_checked(|| self.inner.search_f64(&q, &opts))
+            .detach_checked(|| self.inner.search_f64(&q, &opts))
             .map_err(to_py_err)?;
         search_result_to_py(py, res)
     }
@@ -620,7 +620,7 @@ impl PyVerifiedStore {
             ..Default::default()
         };
         let results = py
-            .allow_threads_checked(|| match (&rows, &per_query) {
+            .detach_checked(|| match (&rows, &per_query) {
                 (Vectors2D::F32(qs), Some(fs)) => self.inner.search_batch_filters(qs, fs, &opts),
                 (Vectors2D::F32(qs), None) => self.inner.search_batch(qs, &opts),
                 (Vectors2D::F64(qs), Some(fs)) => {
@@ -660,33 +660,32 @@ impl PyVerifiedStore {
             ..Default::default()
         };
         let res = py
-            .allow_threads_checked(|| self.inner.search_mmr_f64(&q, fetch_k, lambda_mult, &opts))
+            .detach_checked(|| self.inner.search_mmr_f64(&q, fetch_k, lambda_mult, &opts))
             .map_err(to_py_err)?;
         search_result_to_py(py, res)
     }
 
     fn clear(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads_checked(|| self.inner.clear())
-            .map_err(to_py_err)
+        py.detach_checked(|| self.inner.clear()).map_err(to_py_err)
     }
 
     fn compact(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads_checked(|| self.inner.compact())
+        py.detach_checked(|| self.inner.compact())
             .map_err(to_py_err)
     }
 
     fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
-        py.allow_threads_checked(|| self.inner.save(Path::new(&dir_path)))
+        py.detach_checked(|| self.inner.save(Path::new(&dir_path)))
             .map_err(to_py_err)
     }
 
     fn snapshot(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
-        py.allow_threads_checked(|| self.inner.snapshot(Path::new(&dir_path)))
+        py.detach_checked(|| self.inner.snapshot(Path::new(&dir_path)))
             .map_err(to_py_err)
     }
 
     fn backup(&self, py: Python<'_>, dest: String) -> PyResult<u64> {
-        py.allow_threads_checked(|| self.inner.backup(Path::new(&dest)))
+        py.detach_checked(|| self.inner.backup(Path::new(&dest)))
             .map_err(to_py_err)
     }
 
@@ -697,30 +696,30 @@ impl PyVerifiedStore {
         patch: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
         let json_patch = py_to_json(patch)?;
-        py.allow_threads_checked(|| self.inner.patch_payload(&id, json_patch))
+        py.detach_checked(|| self.inner.patch_payload(&id, json_patch))
             .map_err(to_py_err)
     }
 
     fn create_payload_index(&self, py: Python<'_>, field: String, kind: &str) -> PyResult<()> {
         let idx_type = FieldIndexType::from_str_name(kind).map_err(to_py_err)?;
-        py.allow_threads_checked(|| self.inner.create_payload_index(&field, idx_type))
+        py.detach_checked(|| self.inner.create_payload_index(&field, idx_type))
             .map_err(to_py_err)
     }
 
     fn drop_payload_index(&self, py: Python<'_>, field: String) -> PyResult<bool> {
-        py.allow_threads_checked(|| self.inner.drop_payload_index(&field))
+        py.detach_checked(|| self.inner.drop_payload_index(&field))
             .map_err(to_py_err)
     }
 
     fn list_payload_indexes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let schema = py.allow_threads_infallible(|| self.inner.list_payload_indexes())?;
+        let schema = py.detach_infallible(|| self.inner.list_payload_indexes())?;
         payload_indexes_to_py(py, schema)
     }
 
     #[pyo3(signature = (filter_json=None))]
     fn count(&self, py: Python<'_>, filter_json: Option<String>) -> PyResult<usize> {
         let filter = parse_filter_opt(filter_json.as_deref())?;
-        py.allow_threads_checked(|| self.inner.count(filter.as_ref()))
+        py.detach_checked(|| self.inner.count(filter.as_ref()))
             .map_err(to_py_err)
     }
 
@@ -756,7 +755,7 @@ impl PyVerifiedStore {
             ..SearchOptions::default()
         };
         let res = py
-            .allow_threads_checked(|| self.inner.search_sparse(&q, &opts))
+            .detach_checked(|| self.inner.search_sparse(&q, &opts))
             .map_err(to_py_err)?;
         sparse_result_to_py(py, &res)
     }
@@ -794,7 +793,7 @@ impl PyVerifiedStore {
             ..SearchOptions::default()
         };
         let res = py
-            .allow_threads_checked(|| {
+            .detach_checked(|| {
                 self.inner
                     .search_hybrid_f64(&q, &sq, w_dense, w_sparse, &opts)
             })
@@ -814,19 +813,19 @@ impl PyVerifiedStore {
         now_ms: Option<u64>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let h = py
-            .allow_threads_checked(|| self.inner.state_hash(now_ms))
+            .detach_checked(|| self.inner.state_hash(now_ms))
             .map_err(to_py_err)?;
         Ok(PyBytes::new(py, &h))
     }
 
     fn stats(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let st = py.allow_threads_infallible(|| self.inner.stats())?;
+        let st = py.detach_infallible(|| self.inner.stats())?;
         stats_to_py(py, &st)
     }
 
     fn verify(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let rep = py
-            .allow_threads_checked(|| self.inner.verify())
+            .detach_checked(|| self.inner.verify())
             .map_err(to_py_err)?;
         verify_report_to_py(py, &rep)
     }
@@ -845,7 +844,7 @@ impl PyVerifiedStore {
             block,
         });
         let p = py
-            .allow_threads_checked(|| self.inner.scrub(cursor, max_bytes))
+            .detach_checked(|| self.inner.scrub(cursor, max_bytes))
             .map_err(to_py_err)?;
         scrub_to_py(py, &p)
     }
@@ -853,24 +852,22 @@ impl PyVerifiedStore {
     #[staticmethod]
     fn verify_dir(py: Python<'_>, dir_path: String) -> PyResult<Py<PyAny>> {
         let rep = py
-            .allow_threads_checked(|| RustStore::verify_dir(&dir_path))
+            .detach_checked(|| RustStore::verify_dir(&dir_path))
             .map_err(to_py_err)?;
         verify_report_to_py(py, &rep)
     }
 
     fn checkpoint(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads_checked(|| self.inner.checkpoint())
+        py.detach_checked(|| self.inner.checkpoint())
             .map_err(to_py_err)
     }
 
     fn flush(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads_checked(|| self.inner.flush())
-            .map_err(to_py_err)
+        py.detach_checked(|| self.inner.flush()).map_err(to_py_err)
     }
 
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads_checked(|| self.inner.close())
-            .map_err(to_py_err)
+        py.detach_checked(|| self.inner.close()).map_err(to_py_err)
     }
 
     #[getter]
@@ -893,7 +890,7 @@ impl PyVerifiedStore {
         py: Python<'_>,
         mapping: std::collections::BTreeMap<String, String>,
     ) -> PyResult<()> {
-        py.allow_threads_checked(|| self.inner.set_metadata(mapping))
+        py.detach_checked(|| self.inner.set_metadata(mapping))
             .map_err(to_py_err)
     }
 
@@ -914,7 +911,7 @@ impl PyVerifiedStore {
     }
 
     fn info(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let info = py.allow_threads_infallible(|| self.inner.info())?;
+        let info = py.detach_infallible(|| self.inner.info())?;
         info_to_py(py, &info)
     }
 
@@ -926,7 +923,7 @@ impl PyVerifiedStore {
     /// with `read_only=True` / `closed=True` appended only when set. Strings use Python
     /// `repr()` quoting.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let (info, path, read_only, closed) = py.allow_threads_infallible(|| {
+        let (info, path, read_only, closed) = py.detach_infallible(|| {
             (
                 self.inner.info(),
                 self.inner.persist_dir(),

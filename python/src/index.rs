@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::certificate::PySearchCertificate;
-use crate::errors::{AllowThreadsChecked, raise, to_py_err, ultrafine_index_error, value_err};
+use crate::errors::{DetachChecked, raise, to_py_err, ultrafine_index_error, value_err};
 use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
     PyUntypedArrayMethods,
@@ -62,7 +62,7 @@ impl PyVerifiedIndex {
         })?;
 
         let inner = py
-            .allow_threads_checked(|| match mmap_path {
+            .detach_checked(|| match mmap_path {
                 Some(ref p) => RustIndex::from_f32_mmap(dim, slice, Path::new(p)),
                 None => RustIndex::from_f32_in_memory(dim, slice),
             })
@@ -72,7 +72,7 @@ impl PyVerifiedIndex {
 
     /// Persist `index.ufv` and `exact_i16.bin` to `dir_path`.
     fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
-        py.allow_threads_checked(|| self.inner.save(Path::new(&dir_path)))
+        py.detach_checked(|| self.inner.save(Path::new(&dir_path)))
             .map_err(to_py_err)
     }
 
@@ -81,7 +81,7 @@ impl PyVerifiedIndex {
     #[pyo3(signature = (dir_path, mmap=true))]
     fn load(py: Python<'_>, dir_path: String, mmap: bool) -> PyResult<Self> {
         let inner = py
-            .allow_threads_checked(|| RustIndex::load(Path::new(&dir_path), mmap))
+            .detach_checked(|| RustIndex::load(Path::new(&dir_path), mmap))
             .map_err(to_py_err)?;
         Ok(Self { inner })
     }
@@ -129,7 +129,7 @@ impl PyVerifiedIndex {
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
         let res = py
-            .allow_threads_checked(|| self.inner.search_f32(q_slice, k, threads))
+            .detach_checked(|| self.inner.search_f32(q_slice, k, threads))
             .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
         Ok((
@@ -153,7 +153,7 @@ impl PyVerifiedIndex {
             .as_slice()
             .map_err(|_| value_err("query must be a contiguous 1D float32 array"))?;
         let (res, t) = py
-            .allow_threads_checked(|| self.inner.search_f32_timed(q_slice, k, threads))
+            .detach_checked(|| self.inner.search_f32_timed(q_slice, k, threads))
             .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
         let timings = std::collections::BTreeMap::from([
@@ -196,7 +196,7 @@ impl PyVerifiedIndex {
         let eff_k = k.min(self.inner.len());
 
         let (all_idx, all_scores, certs) = py
-            .allow_threads_checked(|| -> Result<BatchRaw, UltrafineError> {
+            .detach_checked(|| -> Result<BatchRaw, UltrafineError> {
                 let mut all_idx = Vec::with_capacity(n_q * eff_k);
                 let mut all_scores = Vec::with_capacity(n_q * eff_k);
                 let mut certs = Vec::with_capacity(n_q);
@@ -258,7 +258,7 @@ impl PyVerifiedIndex {
             ids_usize.push(id as usize);
         }
         let results = py
-            .allow_threads_checked(|| {
+            .detach_checked(|| {
                 self.inner
                     .search_batch_filtered_f32(q_slice, &ids_usize, k, threads)
             })
@@ -311,7 +311,7 @@ impl PyVerifiedIndex {
             ids_usize.push(id as usize);
         }
         let res = py
-            .allow_threads_checked(|| {
+            .detach_checked(|| {
                 self.inner
                     .search_filtered_f32(q_slice, &ids_usize, k, threads)
             })
@@ -343,7 +343,7 @@ impl PyVerifiedIndex {
             .as_slice()
             .map_err(|_| value_err("mask must be a contiguous 1D bool array"))?;
         let res = py
-            .allow_threads_checked(|| {
+            .detach_checked(|| {
                 self.inner
                     .search_filtered_mask_f32(q_slice, mask_slice, k, threads)
             })
@@ -375,7 +375,7 @@ impl PyVerifiedIndex {
             )));
         }
         let pairs = py
-            .allow_threads_checked(|| -> Result<Vec<(usize, i64)>, UltrafineError> {
+            .detach_checked(|| -> Result<Vec<(usize, i64)>, UltrafineError> {
                 let mut q_i16 = vec![0i16; self.inner.dim()];
                 quantize_f32_to_i16_padded(q_slice, &mut q_i16)?;
                 self.inner.exact_brute_force_i16(&q_i16, k)
