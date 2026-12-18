@@ -1,6 +1,12 @@
 //! Exact `i16` reference store.
 
-use super::*;
+use crate::error::{Result, UltrafineError};
+use crate::simd::{dot_i16_i16, dot_i16_le_bytes};
+use memmap2::Mmap;
+use std::fs::File;
+use std::io::{BufReader, Read};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Exact reference vector backing store (in-memory, disk-backed `mmap`, or hybrid `mmap + delta`).
 /// A clone shares the mapping.

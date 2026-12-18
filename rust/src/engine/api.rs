@@ -1,0 +1,187 @@
+//! Public search entry points on `VerifiedIndex`.
+
+use crate::error::{Result, UltrafineError};
+use crate::threads::Threads;
+use std::time::Instant;
+use super::{PassTimings, SearchResult, VerifiedIndex, elapsed_ns};
+use super::certify::BySlot;
+use super::metric::Identity;
+use super::scan::ScanMask;
+
+impl VerifiedIndex {
+    /// Top-`k` for an `f32` query, exact relative to `i16` brute force ([`Self::exact_brute_force_i16`]).
+    pub fn search_f32(
+        &self,
+        query_f32: &[f32],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
+        let q_padded = self.pad_f32_query(query_f32)?;
+        Ok(self.search_indexed_i16(&q_padded, None, k, threads))
+    }
+
+    /// [`Self::search_f32`] for an `f64` query.
+    pub fn search_f64(
+        &self,
+        query_f64: &[f64],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
+        let q_padded = self.pad_f64_query(query_f64)?;
+        Ok(self.search_indexed_i16(&q_padded, None, k, threads))
+    }
+
+    /// [`Self::search_f32`] that also reports wall time per pass (benchmarking aid; the result
+    /// is identical to `search_f32`).
+    pub fn search_f32_timed(
+        &self,
+        query_f32: &[f32],
+        k: usize,
+        threads: Threads,
+    ) -> Result<(SearchResult, PassTimings)> {
+        let t0 = Instant::now();
+        let q_padded = self.pad_f32_query(query_f32)?;
+        let mut t = PassTimings::default();
+        let res = self.search_indexed_i16_timed(
+            &q_padded,
+            ScanMask::All,
+            k,
+            threads,
+            Some((&mut t, t0)),
+            &Identity,
+            0,
+            &BySlot,
+        );
+        t.total_ns = elapsed_ns(t0);
+        Ok((res, t))
+    }
+
+    /// Batched certified search: `queries` holds `Q` row-major `f32` queries of `dim()` values.
+    /// Pass 1 scores up to 8 queries per read of each code tile; each
+    /// result (ids, score bits, certificate) is identical to [`Self::search_f32`] on that query.
+    pub fn search_batch_f32(
+        &self,
+        queries: &[f32],
+        k: usize,
+        threads: Threads,
+    ) -> Result<Vec<SearchResult>> {
+        let padded = self.pad_f32_batch(queries)?;
+        Ok(self.search_batch_indexed_i16(&padded, None, k, threads))
+    }
+
+    /// [`Self::search_batch_f32`] restricted to `allowed_ids` (shared by every query); identical to
+    /// [`Self::search_filtered_f32`] per query.
+    pub fn search_batch_filtered_f32(
+        &self,
+        queries: &[f32],
+        allowed_ids: &[usize],
+        k: usize,
+        threads: Threads,
+    ) -> Result<Vec<SearchResult>> {
+        let padded = self.pad_f32_batch(queries)?;
+        self.validate_allowed_ids(allowed_ids)?;
+        Ok(self.search_batch_indexed_i16(&padded, Some(allowed_ids), k, threads))
+    }
+
+    /// [`Self::search_f32`] for an `i16` query (`len == logical_dim`).
+    pub fn search_i16(&self, q_i16: &[i16], k: usize, threads: Threads) -> Result<SearchResult> {
+        let q_padded = self.pad_i16_query(q_i16)?;
+        Ok(self.search_indexed_i16(&q_padded, None, k, threads))
+    }
+
+    /// [`Self::search_f32`] over `allowed_ids` only.
+    pub fn search_filtered_f32(
+        &self,
+        query_f32: &[f32],
+        allowed_ids: &[usize],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
+        let q_padded = self.pad_f32_query(query_f32)?;
+        self.validate_allowed_ids(allowed_ids)?;
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
+    }
+
+    /// [`Self::search_f64`] over `allowed_ids` only.
+    pub fn search_filtered_f64(
+        &self,
+        query_f64: &[f64],
+        allowed_ids: &[usize],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
+        let q_padded = self.pad_f64_query(query_f64)?;
+        self.validate_allowed_ids(allowed_ids)?;
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
+    }
+
+    /// [`Self::search_i16`] over `allowed_ids` only.
+    pub fn search_filtered_i16(
+        &self,
+        q_i16: &[i16],
+        allowed_ids: &[usize],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
+        let q_padded = self.pad_i16_query(q_i16)?;
+        self.validate_allowed_ids(allowed_ids)?;
+        Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
+    }
+
+    /// [`Self::search_f32`] over the docs where `allowed_mask` (`len == n_docs`) is `true`.
+    pub fn search_filtered_mask_f32(
+        &self,
+        query_f32: &[f32],
+        allowed_mask: &[bool],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
+        if allowed_mask.len() != self.n_docs {
+            return Err(UltrafineError::MaskLengthMismatch {
+                expected: self.n_docs,
+                got: allowed_mask.len(),
+            });
+        }
+        let q_padded = self.pad_f32_query(query_f32)?;
+        let allowed_ids: Vec<usize> = allowed_mask
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &keep)| if keep { Some(i) } else { None })
+            .collect();
+        Ok(self.search_indexed_i16(&q_padded, Some(&allowed_ids), k, threads))
+    }
+
+    /// Exact brute-force `INT16`-ref search (ground-truth oracle for verification/benchmarking).
+    pub fn exact_brute_force_i16(&self, q_i16: &[i16], k: usize) -> Result<Vec<(usize, i64)>> {
+        let q_padded = self.pad_i16_query(q_i16)?;
+        let mut all: Vec<(usize, i64)> = (0..self.n_docs)
+            .map(|i| (i, self.exact.dot_i16(i, self.padded_dim, &q_padded)))
+            .collect();
+        all.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        all.truncate(k.min(self.n_docs));
+        Ok(all)
+    }
+
+    /// Exact brute-force `INT16`-ref search restricted to `allowed_ids`.
+    pub fn exact_brute_force_filtered_i16(
+        &self,
+        q_i16: &[i16],
+        allowed_ids: &[usize],
+        k: usize,
+    ) -> Result<Vec<(usize, i64)>> {
+        let q_padded = self.pad_i16_query(q_i16)?;
+        self.validate_allowed_ids(allowed_ids)?;
+        let mut all: Vec<(usize, i64)> = allowed_ids
+            .iter()
+            .map(|&doc_idx| {
+                (
+                    doc_idx,
+                    self.exact.dot_i16(doc_idx, self.padded_dim, &q_padded),
+                )
+            })
+            .collect();
+        all.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        all.truncate(k.min(allowed_ids.len()));
+        Ok(all)
+    }
+}

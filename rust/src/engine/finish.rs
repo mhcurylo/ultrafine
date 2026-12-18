@@ -1,0 +1,204 @@
+//! Stages 2-3 of a search: refinement and certification of Stage-1 survivors.
+
+use crate::types::{S_REF, TiePolicy};
+use std::time::Instant;
+use super::{PassTimings, SearchResult, VerifiedIndex};
+use super::certify::{SearchCertificate, StreamingPartition, TieOrder, certify_topk_scores};
+use super::metric::ScoreMap;
+use super::query::PreparedQuery;
+use super::scan::{PREFETCH_WINDOW, Seg};
+
+const STAGE15_REFINE_THRESHOLD: usize = 64;
+
+/// Minimum candidate count for finishing a query batch (stages 2-3) across rayon workers.
+pub(super) const FINISH_PAR_MIN_DOCS: usize = 4096;
+
+impl VerifiedIndex {
+    /// Stage 1.5 (in-RAM `i16` refine) and Stage 2 (exact reads) for query `qi`'s partition over
+    /// `segs` (`maps[qi]` of each). Returned indices are global docs; ties order by global doc.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_segments<M: ScoreMap, T: TieOrder>(
+        q_padded: &[i16],
+        prepared: &PreparedQuery,
+        segs: &[Seg<'_, M>],
+        qi: usize,
+        eff_k: usize,
+        m: usize,
+        part: StreamingPartition,
+        mut timing: Option<(&mut PassTimings, Instant)>,
+        tie: &T,
+    ) -> SearchResult {
+        let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
+            if let Some((t, last)) = timing.as_mut() {
+                let now = Instant::now();
+                *field(t) = now.duration_since(*last).as_nanos() as u64;
+                *last = now;
+            }
+        };
+        let padded_dim = segs[0].index.padded_dim;
+        // `(segment, local doc)` of a global scan position.
+        let resolve = |pos: usize| -> (usize, usize) {
+            let si = segs.partition_point(|s| s.pos_base <= pos) - 1;
+            (si, segs[si].doc_at(pos - segs[si].pos_base))
+        };
+        let StreamingPartition {
+            mut sure_winners,
+            mut boundary,
+            mut tau,
+            mut sigma,
+            mut pruned_count,
+        } = part;
+
+        // Stage-1.5: In-RAM exact-`q_i16` refinement when Stage-1 `q_i8` leaves > 64 boundary docs.
+        if boundary.len() > STAGE15_REFINE_THRESHOLD {
+            let mut survivors_pos = Vec::with_capacity(sure_winners.len() + boundary.len());
+            for &(pos, _) in &sure_winners {
+                survivors_pos.push(pos);
+            }
+            survivors_pos.extend_from_slice(&boundary);
+
+            let mut refined: Vec<(i64, u64)> = Vec::with_capacity(survivors_pos.len());
+            for &pos in &survivors_pos {
+                let (si, doc) = resolve(pos);
+                let seg = &segs[si];
+                let (v, e) = seg.index.score_doc_i16_tracked(doc, q_padded, prepared);
+                refined.push(seg.maps[qi].stage(doc, v, e));
+            }
+
+            let part2 = certify_topk_scores(eff_k, &refined);
+            sure_winners = part2
+                .sure_winners
+                .into_iter()
+                .map(|ri| (survivors_pos[ri], refined[ri].0))
+                .collect();
+            boundary = part2
+                .boundary
+                .into_iter()
+                .map(|ri| survivors_pos[ri])
+                .collect();
+            pruned_count += part2.pruned_count;
+            tau = part2.tau;
+            sigma = part2.sigma;
+        }
+        mark(|t| &mut t.refine_ns);
+
+        let mut exact_reads = 0usize;
+
+        // Read the exact INT16 rows in ascending global doc order (segments are in doc order):
+        // monotone forward I/O for the mmap (readahead / NVMe queues / prefetchers). The ranking
+        // below is by (score, doc), so the read order cannot change any result. Equal keys are
+        // ordered by `tie`.
+        let located = |pos: usize| {
+            let (si, doc) = resolve(pos);
+            (segs[si].doc_base + doc, si, doc)
+        };
+        let mut boundary_docs: Vec<(usize, usize, usize)> =
+            boundary.iter().map(|&pos| located(pos)).collect();
+        boundary_docs.sort_unstable();
+        let mut winner_docs: Vec<(usize, usize, usize)> =
+            sure_winners.iter().map(|&(pos, _)| located(pos)).collect();
+        winner_docs.sort_unstable();
+        // Every exact row in read order; page-ins are hinted a rolling window ahead of the reads
+        // so a degenerate many-survivor query never issues thousands of hints up front.
+        let read_order: Vec<(usize, usize, usize)> =
+            boundary_docs.iter().chain(&winner_docs).copied().collect();
+        let mut hinted = 0usize;
+        let mut hint_ahead = |read_idx: usize| {
+            if read_idx + PREFETCH_WINDOW / 2 >= hinted && hinted < read_order.len() {
+                let upto = (read_idx + PREFETCH_WINDOW).min(read_order.len());
+                let mut run = hinted;
+                while run < upto {
+                    let si = read_order[run].1;
+                    let len = read_order[run..upto]
+                        .iter()
+                        .take_while(|r| r.1 == si)
+                        .count();
+                    let exact = &segs[si].index.exact;
+                    if exact.is_mmap() {
+                        let docs: Vec<usize> =
+                            read_order[run..run + len].iter().map(|r| r.2).collect();
+                        exact.prefetch_rows(&docs, padded_dim);
+                    }
+                    run += len;
+                }
+                hinted = upto;
+            }
+        };
+        // `(global doc, dot, key)`: ranked by the exact key, reported by the dot.
+        let keyed = |(gdoc, si, doc): (usize, usize, usize)| {
+            let seg = &segs[si];
+            let dot = seg.index.exact.dot_i16(doc, padded_dim, q_padded);
+            (gdoc, dot, seg.maps[qi].exact(doc, dot))
+        };
+        let by_key = |a: &(usize, i64, i128), b: &(usize, i64, i128)| {
+            b.2.cmp(&a.2).then_with(|| tie.tie_cmp(a.0, b.0))
+        };
+        let mut boundary_scored: Vec<(usize, i64, i128)> = Vec::with_capacity(boundary_docs.len());
+        for (i, &d) in boundary_docs.iter().enumerate() {
+            hint_ahead(i);
+            boundary_scored.push(keyed(d));
+            exact_reads += 1;
+        }
+        boundary_scored.sort_unstable_by(by_key);
+
+        let need = eff_k.saturating_sub(sure_winners.len());
+        let mut final_pairs: Vec<(usize, i64, i128)> = Vec::with_capacity(eff_k);
+
+        // Sure winners are read exactly too, so every returned score is exact.
+        let nb = boundary_docs.len();
+        for (i, &d) in winner_docs.iter().enumerate() {
+            hint_ahead(nb + i);
+            final_pairs.push(keyed(d));
+            exact_reads += 1;
+        }
+        final_pairs.extend(boundary_scored.iter().take(need).copied());
+        final_pairs.sort_unstable_by(by_key);
+
+        // The rest of the `k`-th key's tie class. A pruned doc has `k` keys strictly above
+        // it and a sure winner at `key_k` makes the class fit inside the top `k` (Lean
+        // `tie_class_survives` / `tie_class_complete`), so the class beyond the cut is exactly
+        // the equal-key prefix of the boundary after `need`, already read and in tie order.
+        let mut ties_beyond_k = 0usize;
+        if eff_k > 0 && final_pairs.len() == eff_k {
+            let key_k = final_pairs[eff_k - 1].2;
+            let rest = boundary_scored.get(need..).unwrap_or(&[]);
+            let run = rest.iter().take_while(|p| p.2 == key_k).count();
+            let take = match tie.policy() {
+                TiePolicy::Cut => 0,
+                TiePolicy::IncludeAll => run,
+                TiePolicy::IncludeUpTo(cap) => run.min(cap.saturating_sub(eff_k)),
+            };
+            final_pairs.extend_from_slice(&rest[..take]);
+            ties_beyond_k = run - take;
+        }
+        mark(|t| &mut t.exact_ns);
+
+        let inv_scale_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
+        let indices: Vec<usize> = final_pairs.iter().map(|&(i, _, _)| i).collect();
+        let raw_scores_i64: Vec<i64> = final_pairs.iter().map(|&(_, s, _)| s).collect();
+        let scores: Vec<f32> = raw_scores_i64
+            .iter()
+            .map(|&s| (s as f64 * inv_scale_sq) as f32)
+            .collect();
+
+        let cert = SearchCertificate {
+            k: eff_k,
+            total_docs: m,
+            sure_winners_count: sure_winners.len(),
+            boundary_rescore_count: boundary.len(),
+            exact_reads_performed: exact_reads,
+            pruned_count,
+            boundary_empty: boundary.is_empty(),
+            tau,
+            sigma,
+            ties_beyond_k,
+        };
+
+        SearchResult {
+            indices,
+            scores,
+            raw_scores_i64,
+            cert,
+        }
+    }
+}

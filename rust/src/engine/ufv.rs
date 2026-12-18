@@ -1,7 +1,16 @@
 //! `UFV3` index file format: header, layout and (de)serialization.
 
-use super::exact::open_exact_file;
-use super::*;
+use crate::error::{Result, UltrafineError};
+use crate::simd::{TILE_BLOCK_BYTES, TILE_DOCS};
+use crate::types::{BLOCK_SIZE, S_REF};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use super::VerifiedIndex;
+use super::build::huge_vec;
+use super::exact::{ExactStore, open_exact_file};
 
 const UFV3_MAGIC: &[u8; 8] = b"UFV3\0\0\0\0";
 
