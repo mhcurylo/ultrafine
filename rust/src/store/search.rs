@@ -164,16 +164,15 @@ pub(super) struct FetchPlan {
 impl StoreInner {
     /// Create and fill the payload index `field` of `kind` over every live slot.
     pub(super) fn build_payload_index(&mut self, field: &str, kind: FieldIndexType) -> Result<()> {
-        Arc::make_mut(&mut self.meta_index).create_empty_field(field.to_string(), kind);
-        for slot in self.meta_index.live_slots_vec() {
-            let meta = Arc::make_mut(&mut self.meta_index);
+        let meta = Arc::make_mut(&mut self.meta_index).create_empty_field(field.to_string(), kind);
+        for slot in meta.live_slots_vec() {
             self.payloads
                 .with_value(slot, |p| meta.index_slot_for_field(field, slot, p))?;
         }
         Ok(())
     }
 
-    /// Index every key `expr` uses that has no payload index ([`MetadataIndex::missing_indexes`]).
+    /// Index every key `expr` uses that has no payload index ([`MetaLayers::missing_indexes`]).
     pub(super) fn build_missing_indexes(&mut self, expr: &FilterExpr) -> Result<()> {
         for (field, kind) in self.meta_index.missing_indexes(expr) {
             self.build_payload_index(&field, kind)?;

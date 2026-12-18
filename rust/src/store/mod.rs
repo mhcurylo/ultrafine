@@ -49,7 +49,7 @@ use crate::engine::{
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
-use crate::meta_index::{EvalPlan, FieldIndexType, MetadataIndex};
+use crate::meta_index::{EvalPlan, FieldIndexType, MetaLayers, MetadataIndex};
 use crate::payload::{PayloadSpan, PayloadStore};
 pub use crate::quant::NORM_Q20_LIMIT;
 use crate::quant::{
@@ -489,7 +489,7 @@ impl VerifiedStore {
             slot_to_doc_id: ChunkedVec::new(),
             ids: LazyIds::with_unique_hint(Some(true)),
             payloads: PayloadStore::new_memory(),
-            meta_index: Arc::new(MetadataIndex::new()),
+            meta_index: Arc::new(MetaLayers::new()),
             doc_norms_q20: ChunkedVec::new(),
             max_norm_q20: 0,
             tombstones: ChunkedBitset::new(),
@@ -748,7 +748,7 @@ impl VerifiedStore {
             slot_to_doc_id: ChunkedVec::from_vec(state.slot_to_doc_id),
             ids: LazyIds::with_unique_hint(unique_hint),
             payloads,
-            meta_index: Arc::new(meta_index),
+            meta_index: Arc::new(MetaLayers::from_main(meta_index)),
             doc_norms_q20: ChunkedVec::from_vec(state.doc_norms_q20),
             max_norm_q20,
             tombstones: ChunkedBitset::from_bools(&state.tombstones),
@@ -898,7 +898,7 @@ impl VerifiedStore {
     }
 
     /// [`Self::read_healthy`] after indexing every key `filter` uses that has no payload index
-    /// yet (kind implied by the filter value, [`MetadataIndex::missing_indexes`]), so every filter
+    /// yet (kind implied by the filter value, [`MetaLayers::missing_indexes`]), so every filter
     /// is served from indexes. Indexes are access paths, not state:
     /// results are unchanged, and a read-only store indexes in memory only.
     fn read_filtered(&self, filter: Option<&FilterExpr>) -> Result<Arc<StoreInner>> {
@@ -1017,7 +1017,7 @@ impl VerifiedStore {
         };
         let compact_due = std::mem::take(&mut guard.compact_due);
         let checkpoint_due = std::mem::take(&mut guard.checkpoint_due);
-        let fold_due = guard.ids_fold_due();
+        let fold_due = guard.ids_fold_due() || guard.meta_fold_due();
         let pending = guard.pending_sync.take();
         drop(guard);
         drop(poison);
@@ -1094,10 +1094,10 @@ impl VerifiedStore {
         }
     }
 
-    /// Fold the id Delta into the next Main (see `LazyIds`): freeze it under the writer mutex,
-    /// build from that version holding no lock (writes and searches continue), then install
-    /// under the writer mutex. Skipped while another fold runs; dropped if slots were
-    /// renumbered meanwhile.
+    /// Fold the id and payload-index Deltas into their next Mains (see `LazyIds`,
+    /// `MetaLayers`): freeze them under the writer mutex, build from that version holding no
+    /// lock (writes and searches continue), then install under the writer mutex. Skipped
+    /// while another fold runs; dropped if slots were renumbered meanwhile.
     fn fold_ids(&self) {
         let _fold = match self.fold.try_lock() {
             Ok(g) => g,
@@ -1107,19 +1107,33 @@ impl VerifiedStore {
         let snap = {
             let _writer = self.lock_writer();
             let mut guard = self.write_inner();
+            if guard.closed {
+                return;
+            }
             let n_slots = guard.slot_to_id.len();
-            if guard.closed || !guard.ids.freeze(n_slots) {
+            let ids = guard.ids_fold_due() && guard.ids.freeze(n_slots);
+            let meta = guard.meta_fold_due() && Arc::make_mut(&mut guard.meta_index).freeze();
+            if !ids && !meta {
                 return;
             }
             drop(guard);
-            self.read_inner()
+            (self.read_inner(), ids, meta)
         };
-        let next =
+        let (snap, ids, meta) = snap;
+        let next_ids = ids.then(|| {
             snap.ids
-                .build_next_main(&snap.slot_to_id, &snap.slot_to_doc_id, &snap.tombstones);
+                .build_next_main(&snap.slot_to_id, &snap.slot_to_doc_id, &snap.tombstones)
+        });
+        let next_meta = meta.then(|| snap.meta_index.build_next_main());
         drop(snap);
         let _writer = self.lock_writer();
-        self.write_inner().ids.install_main(next);
+        let mut guard = self.write_inner();
+        if let Some(next) = next_ids {
+            guard.ids.install_main(next);
+        }
+        if let Some(next) = next_meta {
+            Arc::make_mut(&mut guard.meta_index).install_main(next);
+        }
     }
 
     /// Exclusive access for a state change: the writer mutex, then the write lock.

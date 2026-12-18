@@ -16,7 +16,7 @@ pub(super) struct StoreInner {
     /// id / doc id → slots, built on first use.
     pub(super) ids: LazyIds,
     pub(super) payloads: PayloadStore,
-    pub(super) meta_index: Arc<MetadataIndex>,
+    pub(super) meta_index: Arc<MetaLayers>,
     /// Q20.20 norms: the persisted integer truth.
     pub(super) doc_norms_q20: ChunkedVec<u64>,
     /// Running maximum of `doc_norms_q20` (an upper bound after deletes; exact after reloads).
@@ -66,6 +66,10 @@ pub(super) struct StoreInner {
 pub(super) const DELTA_CAP: usize = 65_536;
 /// Delta slots below which no fold runs; Main slots below which every checkpoint is full.
 pub(super) const DELTA_MIN: usize = 1024;
+/// Payload-index Delta slots at which a fold is due: a filtered query evaluates every Delta
+/// shard, so this Delta is kept below [`DELTA_CAP`] (at 16 Ki on 1M rows, `count` of a keyword
+/// filter is 22 µs vs 1 µs folded).
+const META_DELTA_CAP: usize = 16_384;
 
 /// A checkpoint written by [`StoreInner::checkpoint_write`], not yet live in memory.
 pub(super) enum Checkpointed {
@@ -216,6 +220,13 @@ impl StoreInner {
         let delta = self.ids.delta_len();
         let main = self.slot_to_id.len() - delta;
         delta >= main.clamp(DELTA_MIN, DELTA_CAP)
+    }
+
+    /// The payload-index Delta has reached its fold size: the live count while under
+    /// [`META_DELTA_CAP`] slots, else `META_DELTA_CAP`.
+    pub(super) fn meta_fold_due(&self) -> bool {
+        let delta = self.meta_index.delta_len();
+        delta > 0 && delta >= self.live_count.clamp(DELTA_MIN, META_DELTA_CAP)
     }
 
     /// Single choke point for every mutation: rejects writes once the store is closed.

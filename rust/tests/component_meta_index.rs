@@ -1025,3 +1025,250 @@ fn eval_plan_and_uncertain_and_empty_combinations() {
         0
     );
 }
+
+#[derive(Debug, Clone)]
+enum LayerOp {
+    Mutate(MutationOp),
+    /// Hold a snapshot, so later writes go to the payload-index Delta.
+    Pin,
+    Unpin,
+    /// Single-row upserts of new ids past the fold size, under a pin.
+    Burst(u64),
+    Compact,
+    ReindexTag,
+}
+
+fn layer_op_strategy(n_docs: usize) -> impl Strategy<Value = LayerOp> {
+    prop_oneof![
+        6 => mutation_strategy(n_docs).prop_map(LayerOp::Mutate),
+        2 => Just(LayerOp::Pin),
+        1 => Just(LayerOp::Unpin),
+        1 => (0u64..1000).prop_map(LayerOp::Burst),
+        1 => Just(LayerOp::Compact),
+        1 => Just(LayerOp::ReindexTag),
+    ]
+}
+
+fn layer_rec(id: String, seed: u64, dim: usize) -> UpsertRecord {
+    let mut v = vec![0.0f32; dim];
+    v[seed as usize % dim] = 1.0;
+    v[(seed as usize + 1) % dim] = 0.5;
+    UpsertRecord {
+        id: Some(id),
+        doc_id: None,
+        vector: v,
+        payload: gen_rich_payload(seed),
+        sparse: None,
+    }
+}
+
+/// Live payloads read back by id (not through any payload index).
+fn refresh(store: &VerifiedStore, model: &mut std::collections::HashMap<String, Value>, id: &str) {
+    match store.get(id) {
+        Some(r) => model.insert(id.to_string(), r.payload),
+        None => model.remove(id),
+    };
+}
+
+fn assert_filters_match(
+    store: &VerifiedStore,
+    model: &std::collections::HashMap<String, Value>,
+    filters: &[FilterExpr],
+) -> std::result::Result<(), TestCaseError> {
+    for f in filters {
+        let want: HashSet<String> = model
+            .iter()
+            .filter(|(_, p)| f.matches(p))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let got: HashSet<String> = store
+            .list(Some(f), None)
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        prop_assert_eq!(&got, &want, "list mismatch for filter {:?}", f);
+        prop_assert_eq!(store.count(Some(f)).unwrap(), want.len());
+    }
+    let all: HashSet<String> = store.list(None, None).into_iter().map(|r| r.id).collect();
+    prop_assert_eq!(all, model.keys().cloned().collect::<HashSet<_>>());
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    /// Payload indexes stay exact while snapshots are held (writes land in the Delta layers),
+    /// across folds past the fold size, compaction, and an index rebuilt mid-way.
+    #[test]
+    fn prop_layered_meta_index_parity_under_pinned_snapshots(
+        init_seeds in prop::collection::vec(0u64..1000, 16..=32),
+        ops in prop::collection::vec(layer_op_strategy(32), 0..24),
+        filters in prop::collection::vec(filter_ast_strategy(), 6..=10),
+    ) {
+        let dim = 16usize;
+        let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
+        register_all_indexes(&store);
+        let mut model = std::collections::HashMap::new();
+        let n_init = init_seeds.len();
+        let recs: Vec<UpsertRecord> = init_seeds
+            .iter()
+            .enumerate()
+            .map(|(i, &seed)| layer_rec(format!("id_{i:02}"), seed, dim))
+            .collect();
+        store.upsert(recs).unwrap();
+        for i in 0..n_init {
+            refresh(&store, &mut model, &format!("id_{i:02}"));
+        }
+        let mut pin = None;
+        let mut bursts = 0usize;
+        for op in ops {
+            match op {
+                LayerOp::Mutate(m) => {
+                    let id = match m {
+                        MutationOp::Upsert { doc_idx, gen_tag } => {
+                            let id = format!("id_{:02}", doc_idx % n_init);
+                            let seed = (doc_idx as u64) * 31 + gen_tag as u64;
+                            store.upsert(vec![layer_rec(id.clone(), seed, dim)]).unwrap();
+                            id
+                        }
+                        MutationOp::Patch { doc_idx, score_bump } => {
+                            let id = format!("id_{:02}", doc_idx % n_init);
+                            let patch = json!({ "rank": score_bump, "tag": ["ml", "simd"] });
+                            store.patch_payload(&id, patch).unwrap();
+                            id
+                        }
+                        MutationOp::UpdatePayload { doc_idx, active } => {
+                            let id = format!("id_{:02}", doc_idx % n_init);
+                            let p = json!({ "tag": "rust", "active": active, "score": 2.5 });
+                            store.update(&id, None, Some(p)).unwrap();
+                            id
+                        }
+                        MutationOp::Delete { doc_idx } => {
+                            let id = format!("id_{:02}", doc_idx % n_init);
+                            store.delete(std::slice::from_ref(&id)).unwrap();
+                            id
+                        }
+                    };
+                    refresh(&store, &mut model, &id);
+                }
+                LayerOp::Pin => pin = Some(store.pin_version()),
+                LayerOp::Unpin => pin = None,
+                LayerOp::Burst(seed) => {
+                    let held = store.pin_version();
+                    for k in 0..1100u64 {
+                        let id = format!("b{bursts}_{k}");
+                        store.upsert(vec![layer_rec(id.clone(), seed + k, dim)]).unwrap();
+                        refresh(&store, &mut model, &id);
+                    }
+                    // Rewrite and delete rows the burst put in the Delta, then rows of Main.
+                    for k in (0..1100u64).step_by(7) {
+                        let id = format!("b{bursts}_{k}");
+                        if k % 2 == 0 {
+                            store.delete(std::slice::from_ref(&id)).unwrap();
+                        } else {
+                            store.update(&id, None, Some(gen_rich_payload(seed * 3 + k))).unwrap();
+                        }
+                        refresh(&store, &mut model, &id);
+                    }
+                    drop(held);
+                    bursts += 1;
+                }
+                LayerOp::Compact => store.compact().unwrap(),
+                LayerOp::ReindexTag => {
+                    prop_assert!(store.drop_payload_index("tag").unwrap());
+                    store.create_payload_index("tag", FieldIndexType::Keyword).unwrap();
+                }
+            }
+            assert_filters_match(&store, &model, &filters[..2])?;
+        }
+        assert_filters_match(&store, &model, &filters)?;
+        drop(pin);
+    }
+}
+
+/// Folds race with writes, pinned readers, compaction and index rebuilds; the indexes match the
+/// payloads afterwards.
+#[test]
+fn layered_meta_index_survives_concurrent_folds() {
+    let dim = 16usize;
+    let store = Arc::new(VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap());
+    register_all_indexes(&store);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let (store, stop) = (Arc::clone(&store), Arc::clone(&stop));
+        thread::spawn(move || {
+            let f = FilterExpr::from_json(r#"{"op":"eq","key":"tag","value":"rust"}"#).unwrap();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _pin = store.pin_version();
+                let _ = store.count(Some(&f)).unwrap();
+            }
+        })
+    };
+    let churn = {
+        let (store, stop) = (Arc::clone(&store), Arc::clone(&stop));
+        thread::spawn(move || {
+            let mut i = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                match i % 3 {
+                    0 => store.compact().unwrap(),
+                    1 => {
+                        store.drop_payload_index("rank").unwrap();
+                        store
+                            .create_payload_index("rank", FieldIndexType::Integer)
+                            .unwrap();
+                    }
+                    _ => {}
+                }
+                thread::sleep(std::time::Duration::from_millis(15));
+                i += 1;
+            }
+        })
+    };
+    // Payload rewrites of rows a fold may have frozen.
+    let rewriter = {
+        let (store, stop) = (Arc::clone(&store), Arc::clone(&stop));
+        thread::spawn(move || {
+            let mut k = 0u64;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let id = format!("w{}", (k * 13) % 4000);
+                store
+                    .update(&id, None, Some(gen_rich_payload(k * 5 + 1)))
+                    .unwrap();
+                k += 1;
+            }
+        })
+    };
+    let mut pin = store.pin_version();
+    for k in 0..12_000u64 {
+        if k % 1000 == 0 {
+            pin = store.pin_version();
+        }
+        store
+            .upsert(vec![layer_rec(format!("w{}", k % 4000), k, dim)])
+            .unwrap();
+        if k % 5 == 0 {
+            store.delete(&[format!("w{}", (k * 7) % 4000)]).unwrap();
+        }
+    }
+    drop(pin);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    reader.join().unwrap();
+    churn.join().unwrap();
+    rewriter.join().unwrap();
+    let mut model = std::collections::HashMap::new();
+    for k in 0..4000 {
+        refresh(&store, &mut model, &format!("w{k}"));
+    }
+    let filters: Vec<FilterExpr> = [
+        r#"{"op":"eq","key":"tag","value":"rust"}"#,
+        r#"{"op":"gte","key":"rank","value":0}"#,
+        r#"{"op":"not","filter":{"op":"lt","key":"score","value":2.0}}"#,
+        r#"{"op":"eq","key":"active","value":true}"#,
+        r#"{"op":"gt","key":"created","value":"2025-03-10T11:00:00Z"}"#,
+        r#"{"op":"in","key":"meta.tier","values":["pro",""]}"#,
+    ]
+    .iter()
+    .map(|j| FilterExpr::from_json(j).unwrap())
+    .collect();
+    assert_filters_match(&store, &model, &filters).unwrap();
+}

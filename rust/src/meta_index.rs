@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
+use std::sync::Arc;
 
 use roaring::{MultiOps, RoaringBitmap};
 use serde::{Deserialize, Serialize};
@@ -287,27 +288,6 @@ impl FieldIndex {
         }
     }
 
-    fn clear_data(&mut self) {
-        self.non_empty.clear();
-        self.fallback.clear();
-        self.keyed.clear();
-        match &mut self.data {
-            FieldIndexData::Keyword {
-                scalar,
-                elem,
-                arrays,
-            } => {
-                scalar.clear();
-                elem.clear();
-                arrays.clear();
-            }
-            FieldIndexData::Integer(m) => m.clear(),
-            FieldIndexData::Float(m) => m.clear(),
-            FieldIndexData::Bool(m) => m.clear(),
-            FieldIndexData::Datetime(m) => m.clear(),
-        }
-    }
-
     fn insert(&mut self, slot: u32, raw_val: Option<&Value>) {
         if !is_empty_value(raw_val) {
             self.non_empty.insert(slot);
@@ -433,6 +413,49 @@ impl FieldIndex {
                     slot,
                 );
             }
+        }
+    }
+
+    /// Add every entry of `d`, an index of the same kind over slots this one does not hold.
+    fn absorb(&mut self, d: &Self) {
+        fn union<K: Clone + Ord>(
+            m: &mut BTreeMap<K, RoaringBitmap>,
+            d: &BTreeMap<K, RoaringBitmap>,
+        ) {
+            for (k, b) in d {
+                *m.entry(k.clone()).or_default() |= b;
+            }
+        }
+        fn union_hash(m: &mut HashMap<String, RoaringBitmap>, d: &HashMap<String, RoaringBitmap>) {
+            for (k, b) in d {
+                *m.entry(k.clone()).or_default() |= b;
+            }
+        }
+        self.non_empty |= &d.non_empty;
+        self.fallback |= &d.fallback;
+        self.keyed |= &d.keyed;
+        match (&mut self.data, &d.data) {
+            (
+                FieldIndexData::Keyword {
+                    scalar,
+                    elem,
+                    arrays,
+                },
+                FieldIndexData::Keyword {
+                    scalar: ds,
+                    elem: de,
+                    arrays: da,
+                },
+            ) => {
+                union_hash(scalar, ds);
+                union_hash(elem, de);
+                *arrays |= da;
+            }
+            (FieldIndexData::Integer(m), FieldIndexData::Integer(dm))
+            | (FieldIndexData::Datetime(m), FieldIndexData::Datetime(dm)) => union(m, dm),
+            (FieldIndexData::Float(m), FieldIndexData::Float(dm)) => union(m, dm),
+            (FieldIndexData::Bool(m), FieldIndexData::Bool(dm)) => union(m, dm),
+            _ => unreachable!("a Delta field has its Main field's kind"),
         }
     }
 
@@ -802,7 +825,7 @@ fn leaf_field_key(expr: &FilterExpr) -> Option<&str> {
 }
 
 /// Store-wide opt-in per-field metadata index manager paired with the live slot bitmap.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct MetadataIndex {
     live: RoaringBitmap,
     fields: BTreeMap<String, FieldIndex>,
@@ -818,6 +841,39 @@ impl MetadataIndex {
 
     pub fn has_fields(&self) -> bool {
         !self.fields.is_empty()
+    }
+
+    /// Unindex live `slot`, whose indexed values (in field order) are `vals`.
+    fn remove_values(&mut self, slot: u32, vals: &[Option<Value>]) {
+        self.live.remove(slot);
+        for (idx, v) in self.fields.values_mut().zip(vals) {
+            idx.remove(slot, v.as_ref());
+        }
+    }
+
+    /// Add every entry of `d`, an index with the same fields over slots this one does not hold.
+    fn absorb(&mut self, d: &Self) {
+        if d.live.is_empty() {
+            return;
+        }
+        self.live |= &d.live;
+        for (f, idx) in &mut self.fields {
+            if let Some(di) = d.fields.get(f) {
+                idx.absorb(di);
+            }
+        }
+    }
+
+    /// An index with this one's fields and no slots.
+    fn empty_like(&self) -> Self {
+        Self {
+            live: RoaringBitmap::new(),
+            fields: self
+                .fields
+                .iter()
+                .map(|(k, idx)| (k.clone(), FieldIndex::new(idx.kind)))
+                .collect(),
+        }
     }
 
     /// Leaf keys of `expr` without an index, each with the index kind its filter value implies
@@ -925,13 +981,6 @@ impl MetadataIndex {
         self.fields.remove(field).is_some()
     }
 
-    pub fn clear_data(&mut self) {
-        self.live.clear();
-        for idx in self.fields.values_mut() {
-            idx.clear_data();
-        }
-    }
-
     pub fn remap(&mut self, live_slots: &[usize], old_n_slots: usize) {
         let mut old_to_new = vec![u32::MAX; old_n_slots];
         for (new_slot, &old_slot) in live_slots.iter().enumerate() {
@@ -964,4 +1013,307 @@ impl MetadataIndex {
             }
         }
     }
+}
+
+/// One Delta layer: `touched` holds every slot written while it was the top layer, which hides
+/// that slot's entries in the layers below; `idx` holds the entries of those still live, and
+/// `hidden` the values below of each live slot it hid, so a fold can unindex them.
+#[derive(Debug, Clone, Default)]
+struct MetaDelta {
+    idx: MetadataIndex,
+    touched: RoaringBitmap,
+    hidden: Vec<(u32, Vec<Option<Value>>)>,
+}
+
+impl MetaDelta {
+    fn of(main: &MetadataIndex) -> Self {
+        Self {
+            idx: main.empty_like(),
+            ..Self::default()
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.touched.is_empty()
+    }
+}
+
+/// Delta layer shards, by slot: a write to a shared layer copies one shard.
+const META_SHARDS: usize = 64;
+
+fn meta_shard(slot: u32) -> usize {
+    slot as usize % META_SHARDS
+}
+
+/// One Delta layer as [`META_SHARDS`] copy-on-write shards.
+#[derive(Debug, Clone)]
+struct DeltaShards {
+    shards: Arc<[Arc<MetaDelta>; META_SHARDS]>,
+    /// Slots the layer decides (`touched` over all shards).
+    len: usize,
+}
+
+impl DeltaShards {
+    fn of(main: &MetadataIndex) -> Self {
+        let empty = Arc::new(MetaDelta::of(main));
+        Self {
+            shards: Arc::new(std::array::from_fn(|_| Arc::clone(&empty))),
+            len: 0,
+        }
+    }
+
+    fn get(&self, slot: u32) -> &MetaDelta {
+        &self.shards[meta_shard(slot)]
+    }
+
+    fn get_mut(&mut self, slot: u32) -> &mut MetaDelta {
+        Arc::make_mut(&mut Arc::make_mut(&mut self.shards)[meta_shard(slot)])
+    }
+
+    fn decides(&self, slot: u32) -> bool {
+        self.len > 0 && self.get(slot).touched.contains(slot)
+    }
+
+    fn nonempty(&self) -> impl Iterator<Item = &MetaDelta> {
+        self.shards
+            .iter()
+            .map(|d| &**d)
+            .filter(|d| self.len > 0 && !d.is_empty())
+    }
+
+    /// `plan` (of the layers below) with this layer on top. The shards hold disjoint slots, so
+    /// the layer applies as one union of `touched` and one of matches.
+    fn mask(&self, plan: &mut EvalPlan, expr: &FilterExpr) {
+        if self.len == 0 {
+            return;
+        }
+        let (mut definite, mut uncertain) = (Vec::new(), Vec::new());
+        for d in self.nonempty() {
+            let e = d.idx.evaluate(expr);
+            definite.push(e.definite);
+            uncertain.push(e.uncertain);
+        }
+        let touched = self.nonempty().map(|d| &d.touched).union();
+        plan.definite -= &touched;
+        plan.uncertain -= &touched;
+        plan.definite |= definite.union();
+        plan.uncertain |= uncertain.union();
+    }
+
+    /// `below` with this layer on top: a copy of `below` plus `O(layer)` changes.
+    fn over(&self, below: &MetadataIndex) -> MetadataIndex {
+        let mut next = below.clone();
+        for d in self.nonempty() {
+            for (slot, vals) in &d.hidden {
+                next.remove_values(*slot, vals);
+            }
+        }
+        for d in self.nonempty() {
+            next.absorb(&d.idx);
+        }
+        next
+    }
+}
+
+/// Payload indexes as an immutable Main under two small Delta layers (`frozen` while a fold
+/// builds the next Main, `active`), so a write to a version a reader shares copies one Delta
+/// shard.
+///
+/// A slot is decided by the top layer whose `touched` holds it, else by Main. A filter matches
+/// a slot by that slot's payload alone, so masking each layer's matches by the slots the layers
+/// above it decide equals evaluating one index over every slot.
+#[derive(Debug, Clone)]
+pub(crate) struct MetaLayers {
+    main: Arc<MetadataIndex>,
+    frozen: DeltaShards,
+    active: DeltaShards,
+}
+
+/// The next Main from [`MetaLayers::build_next_main`], with the layers it was built from.
+pub(crate) struct FoldedMeta {
+    from: Arc<MetadataIndex>,
+    frozen: Arc<[Arc<MetaDelta>; META_SHARDS]>,
+    main: MetadataIndex,
+}
+
+impl MetaLayers {
+    pub fn from_main(main: MetadataIndex) -> Self {
+        let active = DeltaShards::of(&main);
+        Self {
+            frozen: active.clone(),
+            active,
+            main: Arc::new(main),
+        }
+    }
+
+    pub fn new() -> Self {
+        Self::from_main(MetadataIndex::new())
+    }
+
+    pub fn has_fields(&self) -> bool {
+        self.main.has_fields()
+    }
+
+    pub fn missing_indexes(&self, expr: &FilterExpr) -> Vec<(String, FieldIndexType)> {
+        self.main.missing_indexes(expr)
+    }
+
+    pub fn schema(&self) -> Vec<(String, FieldIndexType)> {
+        self.main.schema()
+    }
+
+    pub fn live_slots_vec(&self) -> Vec<usize> {
+        let mut live = self.main.live.clone();
+        for layer in [&self.frozen, &self.active] {
+            if layer.len > 0 {
+                live -= layer.nonempty().map(|d| &d.touched).union();
+                live |= layer.nonempty().map(|d| &d.idx.live).union();
+            }
+        }
+        live.iter().map(|s| s as usize).collect()
+    }
+
+    pub fn evaluate(&self, expr: &FilterExpr) -> EvalPlan {
+        let mut plan = self.main.evaluate(expr);
+        for layer in [&self.frozen, &self.active] {
+            layer.mask(&mut plan, expr);
+        }
+        plan
+    }
+
+    /// The layer that takes a write to live or new `slot` whose payload is `old`: Main while no
+    /// other version shares it and no Delta layer decides the slot, else `active`.
+    fn target(&mut self, slot: u32, old: Option<&Value>) -> Target<'_> {
+        if self.active.decides(slot) {
+            return Target::Active(&mut self.active.get_mut(slot).idx);
+        }
+        let in_frozen = self.frozen.decides(slot);
+        if !in_frozen && Arc::get_mut(&mut self.main).is_some() {
+            return Target::Main(Arc::get_mut(&mut self.main).expect("unshared"));
+        }
+        let below = if in_frozen {
+            &self.frozen.get(slot).idx
+        } else {
+            &*self.main
+        };
+        let vals = below.live.contains(slot).then(|| {
+            below
+                .fields
+                .keys()
+                .map(|f| old.and_then(|p| lookup_field(p, f)).cloned())
+                .collect()
+        });
+        self.active.len += 1;
+        let d = self.active.get_mut(slot);
+        d.touched.insert(slot);
+        d.hidden.extend(vals.map(|v| (slot, v)));
+        Target::Hidden(&mut d.idx)
+    }
+
+    pub fn insert_slot(&mut self, slot: usize, payload: &Value) {
+        match self.target(slot as u32, None) {
+            Target::Main(m) | Target::Active(m) | Target::Hidden(m) => m.insert_slot(slot, payload),
+        }
+    }
+
+    pub fn remove_slot(&mut self, slot: usize, old_payload: Option<&Value>) {
+        match self.target(slot as u32, old_payload) {
+            Target::Main(m) | Target::Active(m) => m.remove_slot(slot, old_payload),
+            Target::Hidden(_) => {}
+        }
+    }
+
+    pub fn update_slot(&mut self, slot: usize, old_payload: &Value, new_payload: &Value) {
+        match self.target(slot as u32, Some(old_payload)) {
+            Target::Main(m) | Target::Active(m) => m.update_slot(slot, old_payload, new_payload),
+            Target::Hidden(m) => m.insert_slot(slot, new_payload),
+        }
+    }
+
+    /// Slots the Delta layers decide.
+    pub fn delta_len(&self) -> usize {
+        self.frozen.len + self.active.len
+    }
+
+    /// Fold the Delta layers into Main in place (copying Main if shared), for the `O(slots)`
+    /// operations: building or dropping a field, compaction.
+    fn flat_mut(&mut self) -> &mut MetadataIndex {
+        if self.delta_len() > 0 {
+            let next = self.active.over(&self.frozen.over(&self.main));
+            self.reset(next);
+        }
+        Arc::make_mut(&mut self.main)
+    }
+
+    fn reset(&mut self, main: MetadataIndex) {
+        self.active = DeltaShards::of(&main);
+        self.frozen = self.active.clone();
+        self.main = Arc::new(main);
+    }
+
+    /// Add the empty field `field`, then Main to fill it.
+    pub fn create_empty_field(
+        &mut self,
+        field: String,
+        kind: FieldIndexType,
+    ) -> &mut MetadataIndex {
+        self.flat_mut().create_empty_field(field, kind);
+        let main = std::mem::take(Arc::make_mut(&mut self.main));
+        self.reset(main);
+        Arc::make_mut(&mut self.main)
+    }
+
+    pub fn drop_field(&mut self, field: &str) -> bool {
+        let removed = self.flat_mut().drop_field(field);
+        let main = std::mem::take(Arc::make_mut(&mut self.main));
+        self.reset(main);
+        removed
+    }
+
+    pub fn clear_data(&mut self) {
+        self.reset(self.main.empty_like());
+    }
+
+    pub fn remap(&mut self, live_slots: &[usize], old_n_slots: usize) {
+        self.flat_mut().remap(live_slots, old_n_slots);
+    }
+
+    /// Start a fold: `active` becomes frozen. False when there is nothing to fold. A frozen
+    /// layer left by a fold that gave up stays and is folded first.
+    pub fn freeze(&mut self) -> bool {
+        if self.frozen.len == 0 {
+            let empty = DeltaShards::of(&self.main);
+            self.frozen = std::mem::replace(&mut self.active, empty);
+        }
+        self.frozen.len > 0
+    }
+
+    /// The Main a fold installs: Main with the frozen layer on top. `O(Main)`.
+    pub fn build_next_main(&self) -> FoldedMeta {
+        FoldedMeta {
+            from: Arc::clone(&self.main),
+            frozen: Arc::clone(&self.frozen.shards),
+            main: self.frozen.over(&self.main),
+        }
+    }
+
+    /// Replace Main and the frozen layer with `next`, unless a reset or another fold came first.
+    /// While `next` exists it shares Main, so no write changed Main in place meanwhile.
+    pub fn install_main(&mut self, next: FoldedMeta) -> bool {
+        if !Arc::ptr_eq(&self.main, &next.from) || !Arc::ptr_eq(&self.frozen.shards, &next.frozen) {
+            return false;
+        }
+        self.main = Arc::new(next.main);
+        self.frozen = DeltaShards::of(&self.main);
+        true
+    }
+}
+
+enum Target<'a> {
+    /// Main, changed in place.
+    Main(&'a mut MetadataIndex),
+    /// `active`, which holds the slot's entries.
+    Active(&'a mut MetadataIndex),
+    /// `active`, which now hides the slot's entries below; a new payload is indexed here.
+    Hidden(&'a mut MetadataIndex),
 }
