@@ -26,6 +26,7 @@ from ._native import (
     rrf_fuse,
     set_fsync_enabled,
 )
+from .texts import store_from_texts
 
 try:
     __version__: str = _dist_version("ultrafine-vec")
@@ -42,6 +43,7 @@ __all__ = [
     "fsync_enabled",
     "rrf_fuse",
     "set_fsync_enabled",
+    "store_from_texts",
     "UltrafineError",
     "UltrafineValueError",
     "UltrafineIndexError",

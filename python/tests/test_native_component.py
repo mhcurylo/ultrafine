@@ -29,6 +29,7 @@ from ultrafine_vec import (
     VerifiedStore,
     fsync_enabled,
     set_fsync_enabled,
+    store_from_texts,
 )
 
 FIXTURES_DIR = Path(__file__).resolve().parents[2] / "rust" / "tests" / "fixtures"
@@ -1066,3 +1067,54 @@ def test_float64_inputs_are_not_narrowed_to_float32() -> None:
     assert [key(h) for h, _ in s32.search_batch(q_f32, k=10)] == [
         key(h) for h, _ in s64.search_batch(q_f32.astype(np.float64), k=10)
     ]
+
+
+def _letter_counts(texts: list[str]) -> np.ndarray:
+    out = np.zeros((len(texts), 26), dtype=np.float32)
+    for i, t in enumerate(texts):
+        for ch in t.lower():
+            if "a" <= ch <= "z":
+                out[i, ord(ch) - 97] += 1.0
+    return out
+
+
+def test_store_from_texts_chunks_payloads_and_errors() -> None:
+    texts = ["apple pie", "banana bread", "cherry tart", "apple crumble", "date loaf"]
+    calls: list[int] = []
+
+    def embed(chunk: list[str]) -> np.ndarray:
+        calls.append(len(chunk))
+        return _letter_counts(chunk)
+
+    store = store_from_texts(
+        texts,
+        embed,
+        metadatas=[{"n": i} for i in range(5)],
+        ids=[f"t{i}" for i in range(5)],
+        batch_size=2,
+    )
+    assert calls == [2, 2, 1]
+    assert len(store) == 5 and store.metric == "cosine"
+    rec = store.get("t1")
+    assert rec is not None and rec["payload"] == {"n": 1, "text": "banana bread"}
+    hits, cert = store.search(embed(["apple"])[0], k=2)
+    assert {h["id"] for h in hits} == {"t0", "t3"} and cert.total_docs == 5
+
+    l2 = VerifiedStore(name="l2", metric="l2")
+    assert store_from_texts(texts[:2], _letter_counts, store=l2, text_key="body") is l2
+    assert l2.metric == "l2" and sorted(str(r["payload"]["body"]) for r in l2.list()) == texts[:2]
+
+    calls.clear()
+    assert len(store_from_texts([], embed)) == 0 and calls == []
+
+    bad: list[tuple[Callable[[], object], str]] = [
+        (lambda: store_from_texts(texts, embed, batch_size=0), "batch_size"),
+        (lambda: store_from_texts(texts, embed, metadatas=[{}]), "metadatas length"),
+        (lambda: store_from_texts(texts, embed, ids=["a"]), "ids length"),
+        (lambda: store_from_texts(texts[:1], embed, metadatas=[{"text": "x"}]), "text key"),
+        (lambda: store_from_texts(texts, lambda c: _letter_counts(c)[:1]), "embed returned"),
+        (lambda: store_from_texts(texts, lambda c: _letter_counts(c)[0]), "embed returned"),
+    ]
+    for call, msg in bad:
+        with pytest.raises(ValueError, match=msg):
+            call()
