@@ -16,7 +16,7 @@ Protocol:
 
 from __future__ import annotations
 
-from _cores import cores_from_argv
+from harness.cores import cores_from_argv
 
 CORES, CORES_DESC = cores_from_argv()  # before any engine / competitor import
 

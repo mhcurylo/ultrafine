@@ -35,7 +35,8 @@ every number there cites a run directory under `runs/`.
 
 Cloud hosts drift (CPU stepping, kernel, microcode). Every run includes the canary row: FAISS Flat
 (exact FP32), unfiltered, arXiv 100k, 1T, Q=1, ms per query (`batch_competitors`). A rerun of
-ultrafine alone also runs the canary (`ONLY=batch_competitors`, or the FAISS row of it).
+ultrafine alone also runs the canary: `ULTRA_ONLY=1` runs `batch_competitors` as
+`run.py batch --baseline "FAISS Flat"`.
 
 - Canary within 5% of the cached run: new ultrafine rows may be placed next to the cached
   competitor rows.

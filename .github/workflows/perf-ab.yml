@@ -2,7 +2,7 @@ name: Store perf A/B (manual)
 
 # Manual only (CI minutes): base vs head `VerifiedStore.search` throughput with
 # `bench/ab_store.py` on a seeded synthetic corpus (100k x 768), base and head processes
-# interleaved. Runners have 2 CPUs: 2 cores pinned with `sched_setaffinity` (`bench/_cores.py`).
+# interleaved. Runners have 2 CPUs: 2 cores pinned with `sched_setaffinity` (`bench/harness/cores.py`).
 on:
   workflow_dispatch:
     inputs:

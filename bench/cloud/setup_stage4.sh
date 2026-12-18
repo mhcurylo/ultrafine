@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stage 4 extras on top of setup.sh: every dataset, the Qdrant 1.20.3 server, and Postgres 18.7 +
-# pgvector 1.0.0 built into bench/cache/pg (where _competitors.py looks). The BEIR files
+# pgvector 1.0.0 built into bench/cache/pg (where harness/adapters/pg.py looks). The BEIR files
 # (bench/cache/{scifact,nfcorpus,fiqa}*) must be copied from the laptop first. Stops on the first error.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

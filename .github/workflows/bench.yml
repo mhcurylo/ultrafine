@@ -114,11 +114,11 @@ jobs:
       - name: Run Standalone & Integration Suites
         run: |
           if [ "${{ inputs.scale }}" = "1M" ]; then
-            bench/.venv/bin/python bench/bench_standalone_pareto.py --cores 2
+            bench/.venv/bin/python bench/run.py pareto --cores 2
           else
-            bench/.venv/bin/python bench/bench_standalone_pareto.py --cores 2 --skip-1m
+            bench/.venv/bin/python bench/run.py pareto --cores 2 --skip-1m
           fi
-          bench/.venv/bin/python bench/bench_standalone_systems.py --cores 2
+          bench/.venv/bin/python bench/run.py systems --cores 2
           bench/.venv/bin/python bench/bench_integrations_langchain.py --cores 2
           bench/.venv/bin/python bench/bench_integrations_llamaindex.py --cores 2
           bench/.venv/bin/python bench/bench_integrations_mem0.py --cores 2

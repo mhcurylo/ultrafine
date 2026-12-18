@@ -177,4 +177,4 @@ ONLY=batch_competitors bench/cloud/run_stage4.sh                                
 python3 bench/runs.py archive bench/cache/cloud/<label>/stage4 <arch>
 ```
 
-Locally: `bench/.venv/bin/python bench/<bench>.py --cores 4`. Qdrant and Postgres are started by [`_competitors.py`](_competitors.py).
+Locally: `bench/.venv/bin/python bench/run.py <suite> --cores 4` (suites: pareto, batch, filtered, systems, gate); other scripts `bench/.venv/bin/python bench/<bench>.py --cores 4`. Qdrant and Postgres are started by [`harness/adapters`](harness/adapters).
