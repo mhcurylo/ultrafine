@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use rayon::prelude::*;
 use roaring::RoaringBitmap;
@@ -22,7 +22,7 @@ mod search;
 mod types;
 mod vectors;
 
-use ids::{IdIndex, LazyIds};
+use ids::LazyIds;
 use inner::*;
 use integrity::*;
 use persist::*;
@@ -39,6 +39,7 @@ pub use types::{
 
 use crate::bitset::ChunkedBitset;
 use crate::checksum;
+use crate::cow_vec::ChunkedVec;
 use crate::engine::{
     BULK_PAR_MIN_DOCS, DocRec, HybridMapSpec, Identity, IntMapSpec, S_REF, SCAN_PAR_MIN_DOCS,
     ScanMask, SearchCertificate, TieOrder, TiePolicy, VerifiedIndex, mmr_select, padded_dim_for,
@@ -183,11 +184,17 @@ fn prepare_batch_queries<T>(
 
 /// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`.
 pub struct VerifiedStore {
-    inner: RwLock<StoreInner>,
+    /// The published version. A read clones the `Arc` and runs on that snapshot with no lock
+    /// held; a write publishes a new version ([`InnerWrite`]).
+    inner: Mutex<Arc<StoreInner>>,
     /// Serializes every state change. Lock order: `writer`, then `inner`. Holding `writer`
-    /// without `inner` fixes the state while readers continue: `compact()` builds the new
-    /// generation that way and takes `inner` for writing only to swap it in.
+    /// fixes the state while readers continue on snapshots: `compact()` builds the new
+    /// generation that way and publishes only the swap.
     writer: Mutex<()>,
+    /// Held by the one fold in progress (see [`Self::fold_ids`]).
+    fold: Mutex<()>,
+    /// The exclusive directory lock of a writable persisted store, released by `close()`.
+    dir_lock: Mutex<Option<DirLock>>,
     telemetry: SearchTelemetry,
     /// Where scans run; queries cap their share with `SearchOptions::threads`.
     threads: ThreadBudget,
@@ -203,7 +210,7 @@ impl Drop for VerifiedStore {
         if std::process::id() != self.owner_pid {
             return;
         }
-        let inner = self.inner.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let inner = self.read_inner();
         if inner.wal_sync.check().is_ok()
             && let Some(mut wal) = inner.wal_lock()
         {
@@ -273,22 +280,52 @@ impl Drop for PoisonOnUnwind {
     }
 }
 
-/// The store write lock; a panic while it is held poisons the store.
+/// A state change in progress (the caller holds the writer mutex); a panic while it is held
+/// poisons the store. While no reader holds the published version it is changed in place with
+/// the slot locked (readers that arrive wait for the change). Otherwise the change goes to a
+/// copy-on-write clone, published when the guard drops, so readers never wait for it.
 struct InnerWrite<'a> {
     _poison: PoisonOnUnwind,
-    inner: RwLockWriteGuard<'a, StoreInner>,
+    slot: &'a Mutex<Arc<StoreInner>>,
+    state: WriteState<'a>,
+}
+
+enum WriteState<'a> {
+    InPlace(MutexGuard<'a, Arc<StoreInner>>),
+    Clone(Option<Box<StoreInner>>),
 }
 
 impl std::ops::Deref for InnerWrite<'_> {
     type Target = StoreInner;
     fn deref(&self) -> &StoreInner {
-        &self.inner
+        match &self.state {
+            WriteState::InPlace(g) => g,
+            WriteState::Clone(c) => c.as_deref().expect("published only on drop"),
+        }
     }
 }
 
 impl std::ops::DerefMut for InnerWrite<'_> {
     fn deref_mut(&mut self) -> &mut StoreInner {
-        &mut self.inner
+        match &mut self.state {
+            WriteState::InPlace(g) => {
+                Arc::get_mut(g).expect("no reader can clone the version while the slot is locked")
+            }
+            WriteState::Clone(c) => c.as_deref_mut().expect("published only on drop"),
+        }
+    }
+}
+
+impl Drop for InnerWrite<'_> {
+    /// Publish a cloned version, unless a panic interrupted the change (the store is poisoned
+    /// and keeps the last complete version).
+    fn drop(&mut self) {
+        if let WriteState::Clone(c) = &mut self.state
+            && let Some(next) = c.take()
+            && !std::thread::panicking()
+        {
+            *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Arc::from(next);
+        }
     }
 }
 
@@ -446,12 +483,12 @@ impl VerifiedStore {
             metric,
             dim: None,
             vectors: None,
-            slot_to_id: Vec::new(),
-            slot_to_doc_id: Vec::new(),
+            slot_to_id: ChunkedVec::new(),
+            slot_to_doc_id: ChunkedVec::new(),
             ids: LazyIds::with_unique_hint(Some(true)),
             payloads: PayloadStore::new_memory(),
-            meta_index: MetadataIndex::new(),
-            doc_norms_q20: Vec::new(),
+            meta_index: Arc::new(MetadataIndex::new()),
+            doc_norms_q20: ChunkedVec::new(),
             max_norm_q20: 0,
             tombstones: ChunkedBitset::new(),
             live_count: 0,
@@ -462,26 +499,28 @@ impl VerifiedStore {
             gen_id: 0,
             last_seq: 0,
             wal: None,
-            dir_lock,
             closed: false,
             read_only: false,
             metadata: BTreeMap::new(),
             layout_epoch: fresh_layout_epoch(),
-            expiry: ExpiryIndex::default(),
+            expiry: Arc::default(),
             clock: Arc::new(SystemClock),
             applied_wal_len: None,
-            sparse: SparseIndex::with_empty_rows(0),
+            sparse: Arc::new(SparseIndex::with_empty_rows(0)),
             sparse_scale: config.sparse_scale,
             wal_sync: Arc::default(),
             pending_sync: None,
             compact_due: false,
+            checkpoint_due: false,
         };
         if let Some(d) = dim {
             inner.ensure_dim_and_index(d)?;
         }
         Ok(Self {
-            inner: RwLock::new(inner),
+            inner: Mutex::new(Arc::new(inner)),
             writer: Mutex::new(()),
+            fold: Mutex::new(()),
+            dir_lock: Mutex::new(dir_lock),
             telemetry: SearchTelemetry::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
@@ -697,12 +736,12 @@ impl VerifiedStore {
             metric: state.metric,
             dim: state.dim,
             vectors,
-            slot_to_id: state.slot_to_id,
-            slot_to_doc_id: state.slot_to_doc_id,
+            slot_to_id: ChunkedVec::from_vec(state.slot_to_id),
+            slot_to_doc_id: ChunkedVec::from_vec(state.slot_to_doc_id),
             ids: LazyIds::with_unique_hint(unique_hint),
             payloads,
-            meta_index,
-            doc_norms_q20: state.doc_norms_q20,
+            meta_index: Arc::new(meta_index),
+            doc_norms_q20: ChunkedVec::from_vec(state.doc_norms_q20),
             max_norm_q20,
             tombstones: ChunkedBitset::from_bools(&state.tombstones),
             live_count,
@@ -713,19 +752,19 @@ impl VerifiedStore {
             gen_id: manifest.gen_id,
             last_seq: manifest.last_seq,
             wal: None,
-            dir_lock,
             closed: false,
             read_only,
             metadata: manifest.metadata.clone(),
             layout_epoch: fresh_layout_epoch(),
-            expiry,
+            expiry: Arc::new(expiry),
             clock: Arc::new(SystemClock),
             applied_wal_len,
-            sparse,
+            sparse: Arc::new(sparse),
             sparse_scale,
             wal_sync: Arc::default(),
             pending_sync: None,
             compact_due: false,
+            checkpoint_due: false,
         };
         if !read_only && manifest.sparse_scale != inner.sparse_scale {
             // Adopt a newly requested scale durably before any weight is quantized with it.
@@ -752,8 +791,10 @@ impl VerifiedStore {
             inner.install_wal(wal)?;
         }
         Ok(Self {
-            inner: RwLock::new(inner),
+            inner: Mutex::new(Arc::new(inner)),
             writer: Mutex::new(()),
+            fold: Mutex::new(()),
+            dir_lock: Mutex::new(dir_lock),
             telemetry: SearchTelemetry::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
@@ -762,9 +803,28 @@ impl VerifiedStore {
 
     /// Checkpoint current state atomically into a new generation directory and reset the WAL.
     pub fn checkpoint(&self) -> Result<()> {
-        let mut guard = self.write_lock();
-        guard.ensure_writable()?;
-        guard.checkpoint_inner()
+        let writer = self.lock_writer();
+        self.checkpoint_holding_writer(&writer)
+    }
+
+    /// Checkpoint with `writer` held and `inner` not: write the next generation from a snapshot
+    /// (searches continue; `writer` keeps every write out), then publish the switch. A failure
+    /// poisons the store (the manifest may already name the new generation).
+    fn checkpoint_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
+        let snap = self.read_inner();
+        snap.ensure_writable()?;
+        let Some(dir) = snap.persist_dir.clone() else {
+            return Ok(());
+        };
+        let written = snap
+            .checkpoint_write(&dir, true)
+            .map_err(|e| snap.wal_sync.poison(e))?
+            .expect("the primary directory returns a generation to install");
+        drop(snap);
+        let mut guard = self.write_inner();
+        guard
+            .checkpoint_install(written)
+            .map_err(|e| guard.wal_sync.poison(e))
     }
 
     /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
@@ -782,16 +842,26 @@ impl VerifiedStore {
 
     /// The read lock. A panic under the write lock poisons `wal_sync` (`PoisonOnUnwind`), so
     /// the lock's own poison flag carries nothing more and is ignored.
-    fn read_inner(&self) -> RwLockReadGuard<'_, StoreInner> {
-        self.inner.read().unwrap_or_else(PoisonError::into_inner)
+    /// A snapshot of the published version.
+    fn read_inner(&self) -> Arc<StoreInner> {
+        Arc::clone(&self.inner.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The write lock alone (the caller holds the writer mutex).
+    /// Start a state change (the caller holds the writer mutex).
     fn write_inner(&self) -> InnerWrite<'_> {
-        let inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let poison = PoisonOnUnwind(Arc::clone(&slot.wal_sync));
+        let state = if Arc::get_mut(&mut slot).is_some() {
+            WriteState::InPlace(slot)
+        } else {
+            let next = Box::new(StoreInner::clone(&slot));
+            drop(slot);
+            WriteState::Clone(Some(next))
+        };
         InnerWrite {
-            _poison: PoisonOnUnwind(Arc::clone(&inner.wal_sync)),
-            inner,
+            _poison: poison,
+            slot: &self.inner,
+            state,
         }
     }
 
@@ -800,7 +870,7 @@ impl VerifiedStore {
     }
 
     /// The read lock, refused (`StorePoisoned`) once a WAL write / sync / checkpoint failed.
-    fn read_healthy(&self) -> Result<RwLockReadGuard<'_, StoreInner>> {
+    fn read_healthy(&self) -> Result<Arc<StoreInner>> {
         let guard = self.read_inner();
         guard.wal_sync.check()?;
         Ok(guard)
@@ -810,17 +880,14 @@ impl VerifiedStore {
     /// yet (kind implied by the filter value, [`MetadataIndex::missing_indexes`]), so every filter
     /// is served from indexes. Indexes are access paths, not state:
     /// results are unchanged, and a read-only store indexes in memory only.
-    fn read_filtered(
-        &self,
-        filter: Option<&FilterExpr>,
-    ) -> Result<RwLockReadGuard<'_, StoreInner>> {
+    fn read_filtered(&self, filter: Option<&FilterExpr>) -> Result<Arc<StoreInner>> {
         self.read_filtered_many(filter.into_iter())
     }
 
     fn read_filtered_many<'a>(
         &self,
         filters: impl Iterator<Item = &'a FilterExpr> + Clone,
-    ) -> Result<RwLockReadGuard<'_, StoreInner>> {
+    ) -> Result<Arc<StoreInner>> {
         let guard = self.read_healthy()?;
         if filters
             .clone()
@@ -900,6 +967,9 @@ impl VerifiedStore {
             Planned::Done(out) => return Ok(out),
             Planned::Apply { ops, change } => (ops, change),
         };
+        guard
+            .ids
+            .warm(&guard.slot_to_id, &guard.slot_to_doc_id, &guard.tombstones);
         let sync = Arc::clone(&guard.wal_sync);
         let wal = guard.wal.clone().filter(|_| guard.logs_to_wal());
         let (config, every_op) = (
@@ -925,20 +995,56 @@ impl VerifiedStore {
             Err(e) => Err(guard.wal_sync.poison(e)),
         };
         let compact_due = std::mem::take(&mut guard.compact_due);
+        let checkpoint_due = std::mem::take(&mut guard.checkpoint_due);
+        let fold_due = guard.ids_fold_due();
         let pending = guard.pending_sync.take();
         drop(guard);
         drop(poison);
-        if compact_due && res.is_ok() {
-            res = self.compact_holding_writer(&writer).and(res);
+        if res.is_ok() {
+            // A persisted compaction writes a generation too, so it stands in for a checkpoint.
+            if compact_due {
+                res = self.compact_holding_writer(&writer).and(res);
+            } else if checkpoint_due {
+                res = self.checkpoint_holding_writer(&writer).and(res);
+            }
         }
         // Group-commit writers must append while a leader syncs: never wait holding `writer`.
         drop(writer);
-        let Some(seq) = pending else {
-            return res;
-        };
-        let synced = sync.wait_durable(seq);
+        let synced = pending.map_or(Ok(()), |seq| sync.wait_durable(seq));
         let out = res?;
-        synced.map(|()| out)
+        synced?;
+        if fold_due {
+            self.fold_ids();
+        }
+        Ok(out)
+    }
+
+    /// Fold the id Delta into the next Main (see `LazyIds`): freeze it under the writer mutex,
+    /// build from that version holding no lock (writes and searches continue), then install
+    /// under the writer mutex. Skipped while another fold runs; dropped if slots were
+    /// renumbered meanwhile.
+    fn fold_ids(&self) {
+        let _fold = match self.fold.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        let snap = {
+            let _writer = self.lock_writer();
+            let mut guard = self.write_inner();
+            let n_slots = guard.slot_to_id.len();
+            if guard.closed || !guard.ids.freeze(n_slots) {
+                return;
+            }
+            drop(guard);
+            self.read_inner()
+        };
+        let next =
+            snap.ids
+                .build_next_main(&snap.slot_to_id, &snap.slot_to_doc_id, &snap.tombstones);
+        drop(snap);
+        let _writer = self.lock_writer();
+        self.write_inner().ids.install_main(next);
     }
 
     /// Exclusive access for a state change: the writer mutex, then the write lock.
@@ -1000,7 +1106,7 @@ impl VerifiedStore {
         };
         guard.wal_sync.reset(None, 0);
         guard.wal = None;
-        guard.dir_lock = None;
+        *self.dir_lock.lock().unwrap_or_else(PoisonError::into_inner) = None;
         guard.closed = true;
         synced
     }
@@ -1059,14 +1165,16 @@ impl VerifiedStore {
     /// active `persist_dir`).
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir_path = dir.as_ref();
-        let mut guard = self.write_lock();
-        guard.wal_sync.check()?;
-        if is_same_dir(guard.persist_dir.as_deref(), dir_path) {
-            guard.checkpoint_inner()
+        let writer = self.lock_writer();
+        let snap = self.read_inner();
+        snap.wal_sync.check()?;
+        if is_same_dir(snap.persist_dir.as_deref(), dir_path) {
+            drop(snap);
+            self.checkpoint_holding_writer(&writer)
         } else {
             fs::create_dir_all(dir_path)?;
             let _temp_lock = DirLock::acquire(dir_path)?;
-            guard.checkpoint_to_dir(dir_path, false)
+            snap.checkpoint_write(dir_path, false).map(|_| ())
         }
     }
 
@@ -1599,7 +1707,7 @@ impl VerifiedStore {
     pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
         let mut guard = self.write_lock();
         guard.ensure_writable()?;
-        let removed = guard.meta_index.drop_field(field);
+        let removed = Arc::make_mut(&mut guard.meta_index).drop_field(field);
         if removed && guard.auto_persist && guard.persist_dir.is_some() {
             guard.checkpoint_inner()?;
         }
@@ -1636,8 +1744,8 @@ impl VerifiedStore {
                 guard.ensure_writable()?;
                 let slots = guard
                     .doc_slots_of(doc_id)
-                    .iter()
-                    .map(|&s| s as usize)
+                    .into_iter()
+                    .map(|s| s as usize)
                     .collect();
                 plan_tombstones(guard, slots)
             },

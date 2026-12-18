@@ -29,6 +29,7 @@
 
 mod bitset;
 pub mod checksum;
+mod cow_vec;
 pub mod durable;
 pub mod engine;
 pub mod error;

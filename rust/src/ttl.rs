@@ -113,6 +113,11 @@ impl ExpiryIndex {
         }
     }
 
+    #[must_use]
+    pub(crate) fn contains(&self, slot: usize) -> bool {
+        u32::try_from(slot).is_ok_and(|s| self.by_slot.contains_key(&s))
+    }
+
     pub(crate) fn remove(&mut self, slot: usize) {
         let Ok(slot) = u32::try_from(slot) else {
             return;

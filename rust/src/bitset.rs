@@ -37,6 +37,7 @@ impl ChunkedBitset {
     }
 
     /// Number of set bits.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn count_ones(&self) -> usize {
         self.ones

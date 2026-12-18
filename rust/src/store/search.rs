@@ -57,12 +57,12 @@ pub(super) fn empty_cert(k: usize, total_docs: usize) -> SearchCertificate {
 /// live slots, so both ids are present.
 /// It also carries the search's [`TiePolicy`] into Pass 2.
 pub(super) struct ById<'a> {
-    pub(super) ids: &'a [Option<String>],
+    pub(super) ids: &'a ChunkedVec<Option<String>>,
     pub(super) policy: TiePolicy,
 }
 
 impl<'a> ById<'a> {
-    pub(super) fn new(ids: &'a [Option<String>], policy: TiePolicy) -> Self {
+    pub(super) fn new(ids: &'a ChunkedVec<Option<String>>, policy: TiePolicy) -> Self {
         Self { ids, policy }
     }
 }
@@ -164,9 +164,9 @@ pub(super) struct FetchPlan {
 impl StoreInner {
     /// Create and fill the payload index `field` of `kind` over every live slot.
     pub(super) fn build_payload_index(&mut self, field: &str, kind: FieldIndexType) -> Result<()> {
-        self.meta_index.create_empty_field(field.to_string(), kind);
+        Arc::make_mut(&mut self.meta_index).create_empty_field(field.to_string(), kind);
         for slot in self.meta_index.live_slots_vec() {
-            let meta = &mut self.meta_index;
+            let meta = Arc::make_mut(&mut self.meta_index);
             self.payloads
                 .with_value(slot, |p| meta.index_slot_for_field(field, slot, p))?;
         }
@@ -242,7 +242,7 @@ impl StoreInner {
         if let Some(ref doc_ids) = opts.allowed_doc_ids {
             let mut bm = RoaringBitmap::new();
             for doc_id in doc_ids {
-                bm.extend(self.doc_slots_of(doc_id).iter().copied());
+                bm.extend(self.doc_slots_of(doc_id));
             }
             scope = Some(match scope {
                 Some(prev) => prev & bm,

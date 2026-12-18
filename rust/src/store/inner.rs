@@ -2,20 +2,23 @@
 
 use super::*;
 
+/// One published version of the store. A clone shares every column (copy-on-write), so a clone
+/// costs `O(slots / 4096)` reference-count increments; see [`crate::cow_vec`].
+#[derive(Clone)]
 pub(super) struct StoreInner {
     pub(super) name: String,
     pub(super) metric: Metric,
     pub(super) dim: Option<usize>,
     /// Main plus Delta vector parts; `None` until the dimension is known.
     pub(super) vectors: Option<Vectors>,
-    pub(super) slot_to_id: Vec<Option<String>>,
-    pub(super) slot_to_doc_id: Vec<Option<String>>,
+    pub(super) slot_to_id: ChunkedVec<Option<String>>,
+    pub(super) slot_to_doc_id: ChunkedVec<Option<String>>,
     /// id / doc id → slots, built on first use.
     pub(super) ids: LazyIds,
     pub(super) payloads: PayloadStore,
-    pub(super) meta_index: MetadataIndex,
+    pub(super) meta_index: Arc<MetadataIndex>,
     /// Q20.20 norms: the persisted integer truth.
-    pub(super) doc_norms_q20: Vec<u64>,
+    pub(super) doc_norms_q20: ChunkedVec<u64>,
     /// Running maximum of `doc_norms_q20` (an upper bound after deletes; exact after reloads).
     pub(super) max_norm_q20: u64,
     pub(super) tombstones: ChunkedBitset,
@@ -28,7 +31,6 @@ pub(super) struct StoreInner {
     pub(super) last_seq: u64,
     /// Appended with no store lock held; the writer mutex serializes appends.
     pub(super) wal: Option<Arc<Mutex<WalWriter>>>,
-    pub(super) dir_lock: Option<DirLock>,
     pub(super) closed: bool,
     pub(super) read_only: bool,
     pub(super) metadata: BTreeMap<String, String>,
@@ -36,14 +38,14 @@ pub(super) struct StoreInner {
     /// whenever slots are renumbered (`compact`, `clear`).
     pub(super) layout_epoch: u64,
     /// Records carrying the reserved `expires_at_ms` payload key (TTL as data).
-    pub(super) expiry: ExpiryIndex,
+    pub(super) expiry: Arc<ExpiryIndex>,
     pub(super) clock: Arc<dyn Clock>,
     /// Read-only handles: bytes of the generation WAL reflected in memory (header + applied
     /// frames), i.e. the prefix `backup` copies. `None` for writers (they flush and copy the
     /// whole file).
     pub(super) applied_wal_len: Option<u64>,
     /// Per-slot sparse rows (empty rows for slots without one) and their postings.
-    pub(super) sparse: SparseIndex,
+    pub(super) sparse: Arc<SparseIndex>,
     /// The collection's float → `u16` sparse weight scale, persisted in the manifest.
     pub(super) sparse_scale: Option<u32>,
     /// WAL durability shared outside the lock: group-commit leader sync and poisoning.
@@ -54,6 +56,24 @@ pub(super) struct StoreInner {
     /// The auto-compaction threshold was crossed by this call: compact after releasing the
     /// write lock (`VerifiedStore::mutate`).
     pub(super) compact_due: bool,
+    /// This call made a checkpoint due: run after publishing (`VerifiedStore::mutate`).
+    pub(super) checkpoint_due: bool,
+}
+
+/// Delta slots past which a fold is due however large Main is.
+pub(super) const DELTA_CAP: usize = 65_536;
+/// Delta slots below which no fold runs.
+const DELTA_MIN: usize = 1024;
+
+/// A generation written by [`StoreInner::checkpoint_write`], not yet live in memory.
+pub(super) struct Checkpointed {
+    dir: PathBuf,
+    old_gen: u64,
+    next_gen: u64,
+    /// The mapped generation, for an mmap store.
+    vectors: Option<Vectors>,
+    payloads: PayloadStore,
+    wal: WalWriter,
 }
 
 /// A compacted generation built from a shared view of the store by
@@ -168,7 +188,7 @@ impl StoreInner {
             v.set_norms(&q20)?;
         }
         self.max_norm_q20 = q20.iter().copied().max().unwrap_or(0);
-        self.doc_norms_q20 = q20;
+        self.doc_norms_q20 = ChunkedVec::from_vec(q20);
         Ok(())
     }
 
@@ -182,6 +202,14 @@ impl StoreInner {
             codes,
             norm_q20: self.doc_norms_q20[slot],
         }
+    }
+
+    /// The id Delta has reached its fold size: the Main size while Main is under
+    /// [`DELTA_CAP`] slots (so folds cost `O(1)` amortized per write), else `DELTA_CAP`.
+    pub(super) fn ids_fold_due(&self) -> bool {
+        let delta = self.ids.delta_len();
+        let main = self.slot_to_id.len() - delta;
+        delta >= main.clamp(DELTA_MIN, DELTA_CAP)
     }
 
     /// Single choke point for every mutation: rejects writes once the store is closed.
@@ -236,40 +264,49 @@ impl StoreInner {
         Ok(())
     }
 
-    fn id_index(&self) -> &IdIndex {
-        self.ids
-            .get(&self.slot_to_id, &self.slot_to_doc_id, &self.tombstones)
-    }
-
     /// Live slot of `id` (expired or not).
     pub(super) fn slot_of(&self, id: &str) -> Option<usize> {
-        self.id_index().slot(id, &self.slot_to_id)
+        self.ids
+            .slot(id, &self.slot_to_id, &self.slot_to_doc_id, &self.tombstones)
     }
 
-    /// Live slots sharing `doc_id`, in insertion order.
-    pub(super) fn doc_slots_of(&self, doc_id: &str) -> &[u32] {
-        self.id_index()
-            .doc_slots(doc_id, &self.slot_to_doc_id)
-            .unwrap_or_default()
+    /// Live slots sharing `doc_id`, ascending.
+    pub(super) fn doc_slots_of(&self, doc_id: &str) -> Vec<u32> {
+        self.ids.doc_slots(
+            doc_id,
+            &self.slot_to_id,
+            &self.slot_to_doc_id,
+            &self.tombstones,
+        )
+    }
+
+    /// Set `slot`'s expiry, leaving a shared index unshared when nothing changes.
+    fn set_expiry(&mut self, slot: usize, at: Option<u64>) {
+        if at.is_some() || self.expiry.contains(slot) {
+            Arc::make_mut(&mut self.expiry).set(slot, at);
+        }
     }
 
     pub(super) fn tombstone_slot(&mut self, slot: usize) -> Result<()> {
         debug_assert!(!self.tombstones.get(slot));
-        self.ids
-            .get_mut(&self.slot_to_id, &self.slot_to_doc_id, &self.tombstones)
-            .remove(slot, &self.slot_to_id, &self.slot_to_doc_id);
+        self.ids.remove(
+            slot,
+            &self.slot_to_id,
+            &self.slot_to_doc_id,
+            &self.tombstones,
+        );
         let old_payload = if self.meta_index.has_fields() {
             Some(self.payloads.read_value(slot)?)
         } else {
             None
         };
-        self.meta_index.remove_slot(slot, old_payload.as_ref());
-        self.expiry.remove(slot);
+        Arc::make_mut(&mut self.meta_index).remove_slot(slot, old_payload.as_ref());
+        self.set_expiry(slot, None);
         self.tombstones.set(slot, true);
         self.live_count -= 1;
         self.payloads.clear_slot(slot);
-        self.slot_to_id[slot] = None;
-        self.slot_to_doc_id[slot] = None;
+        self.slot_to_id.set(slot, None);
+        self.slot_to_doc_id.set(slot, None);
         Ok(())
     }
 
@@ -302,10 +339,6 @@ impl StoreInner {
     }
 
     pub(super) fn reserve_slots(&mut self, add: usize) {
-        self.slot_to_id.reserve(add);
-        self.slot_to_doc_id.reserve(add);
-        self.payloads.reserve(add);
-        self.doc_norms_q20.reserve(add);
         self.tombstones.reserve(add);
     }
 
@@ -324,16 +357,19 @@ impl StoreInner {
         debug_assert_eq!(slot, self.slot_to_id.len());
         self.slot_to_id.push(Some(id));
         self.slot_to_doc_id.push(doc_id);
-        self.ids
-            .get_mut(&self.slot_to_id, &self.slot_to_doc_id, &self.tombstones)
-            .insert(slot, &self.slot_to_id, &self.slot_to_doc_id);
-        self.meta_index.insert_slot(slot, &payload);
-        self.expiry.set(slot, expiry_of(&payload));
+        self.ids.insert(
+            slot,
+            &self.slot_to_id,
+            &self.slot_to_doc_id,
+            &self.tombstones,
+        );
+        Arc::make_mut(&mut self.meta_index).insert_slot(slot, &payload);
+        self.set_expiry(slot, expiry_of(&payload));
         self.payloads.push(payload);
         self.max_norm_q20 = self.max_norm_q20.max(norm_q20);
         self.doc_norms_q20.push(norm_q20);
         self.tombstones.push(false);
-        self.sparse.push_row(sparse);
+        Arc::make_mut(&mut self.sparse).push_row(sparse);
         self.live_count += 1;
         Ok(())
     }
@@ -374,10 +410,10 @@ impl StoreInner {
             &self.name,
             self.metric,
             self.dim,
-            &self.slot_to_id,
-            &self.slot_to_doc_id,
+            &self.slot_to_id.to_vec(),
+            &self.slot_to_doc_id.to_vec(),
             &spans,
-            &self.doc_norms_q20,
+            &self.doc_norms_q20.to_vec(),
             &self.tombstones.to_bools(),
             &indexed_fields,
             &self.expiry.entries(),
@@ -421,7 +457,15 @@ impl StoreInner {
         Ok((next_gen, spans, new_wal))
     }
 
-    pub(super) fn checkpoint_to_dir(&mut self, dir: &Path, is_primary_dir: bool) -> Result<()> {
+    /// Write the next generation of this version into `dir` (generation files, a fresh WAL, the
+    /// manifest naming them). Reads only: a snapshot can write it while searches run. For the
+    /// store's own directory the result must be installed ([`Self::checkpoint_install`]) before
+    /// any further write; elsewhere the previous generation there is removed and `None` returned.
+    pub(super) fn checkpoint_write(
+        &self,
+        dir: &Path,
+        is_primary_dir: bool,
+    ) -> Result<Option<Checkpointed>> {
         let old_gen = if is_primary_dir {
             self.gen_id
         } else if dir.join("manifest.json").exists() {
@@ -429,25 +473,47 @@ impl StoreInner {
         } else {
             0
         };
-        if let Some(v) = self.vectors.as_mut() {
-            v.fold(INLINE)?;
+        let (next_gen, spans, wal) = self.write_generation_snapshot(dir, old_gen)?;
+        if !is_primary_dir {
+            cleanup_previous_gen(dir, old_gen);
+            return Ok(None);
         }
-        let (next_gen, spans, new_wal) = self.write_generation_snapshot(dir, old_gen)?;
+        // Map the new files here, so the install is a swap of fields.
         let gen_dir = dir.join(gen_dir_name(next_gen));
-
-        if is_primary_dir {
-            if self.use_mmap && self.vectors.is_some() {
-                drop(self.vectors.take());
+        let vectors = match self.vectors.as_ref() {
+            Some(_) if self.use_mmap => {
                 let main = VerifiedIndex::load(&gen_dir, true)?;
-                self.vectors = Some(Vectors::new(main, &self.doc_norms_q20)?);
+                Some(Vectors::new(main, &self.doc_norms_q20.to_vec())?)
             }
-            self.payloads = PayloadStore::open_disk(&gen_dir.join("payloads.bin"), spans)?;
-            self.gen_id = next_gen;
-            self.install_wal(new_wal)?;
-        }
+            _ => None,
+        };
+        Ok(Some(Checkpointed {
+            dir: dir.to_path_buf(),
+            old_gen,
+            next_gen,
+            vectors,
+            payloads: PayloadStore::open_disk(&gen_dir.join("payloads.bin"), spans)?,
+            wal,
+        }))
+    }
 
-        cleanup_previous_gen(dir, old_gen);
+    /// Switch to the generation `c` wrote; requires that no write landed since it was written.
+    pub(super) fn checkpoint_install(&mut self, c: Checkpointed) -> Result<()> {
+        if let Some(v) = c.vectors {
+            self.vectors = Some(v);
+        }
+        self.payloads = c.payloads;
+        self.gen_id = c.next_gen;
+        self.install_wal(c.wal)?;
+        cleanup_previous_gen(&c.dir, c.old_gen);
         Ok(())
+    }
+
+    pub(super) fn checkpoint_to_dir(&mut self, dir: &Path, is_primary_dir: bool) -> Result<()> {
+        match self.checkpoint_write(dir, is_primary_dir)? {
+            Some(c) => self.checkpoint_install(c),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn checkpoint_inner(&mut self) -> Result<()> {
@@ -508,14 +574,15 @@ impl StoreInner {
     }
 
     /// After a write was applied: record its appended frames (`last_seq`, the sync it leaves
-    /// to the caller) and run a checkpoint it made due. An `auto_persist` store that has no
-    /// WAL yet writes its first generation instead.
+    /// to the caller) and flag a checkpoint it made due, run by the caller after publishing. An
+    /// `auto_persist` store that has no WAL yet flags its first generation instead.
     pub(super) fn finish_applied(&mut self, appended: Option<Appended>) -> Result<()> {
         if !self.auto_persist || self.persist_dir.is_none() {
             return Ok(());
         }
         if self.wal.is_none() {
-            return self.checkpoint_inner();
+            self.checkpoint_due = true;
+            return Ok(());
         }
         let Some(a) = appended else {
             return Ok(());
@@ -526,9 +593,7 @@ impl StoreInner {
             FsyncPolicy::Batched { .. } if a.sync_due => self.pending_sync = Some(a.last_seq),
             FsyncPolicy::EveryOp | FsyncPolicy::Batched { .. } | FsyncPolicy::None => {}
         }
-        if a.checkpoint_due {
-            self.checkpoint_inner()?;
-        }
+        self.checkpoint_due |= a.checkpoint_due;
         Ok(())
     }
 
@@ -557,9 +622,9 @@ impl StoreInner {
                 Some(v) => v,
                 None => self.payloads.read_value(slot)?,
             };
-            self.meta_index.update_slot(slot, &old, &new);
+            Arc::make_mut(&mut self.meta_index).update_slot(slot, &old, &new);
         }
-        self.expiry.set(slot, expiry_of(&new));
+        self.set_expiry(slot, expiry_of(&new));
         self.payloads.set(slot, new);
         Ok(())
     }
@@ -641,12 +706,12 @@ impl StoreInner {
         self.slot_to_doc_id.clear();
         self.ids.reset(Some(true));
         self.payloads.clear();
-        self.meta_index.clear_data();
-        self.expiry.clear();
+        Arc::make_mut(&mut self.meta_index).clear_data();
+        Arc::make_mut(&mut self.expiry).clear();
         self.doc_norms_q20.clear();
         self.max_norm_q20 = 0;
         self.tombstones.clear();
-        self.sparse.clear();
+        Arc::make_mut(&mut self.sparse).clear();
         self.layout_epoch = fresh_layout_epoch();
         self.live_count = 0;
         self.dim = None;
@@ -794,15 +859,15 @@ impl StoreInner {
         // Drops the old index, which maps files of the previous generation.
         self.vectors = Some(Vectors::new(index, &norms)?);
         self.payloads = payloads;
-        self.meta_index.remap(&live_slots, n_slots);
-        self.slot_to_id = slot_to_id;
-        self.slot_to_doc_id = slot_to_doc_id;
+        Arc::make_mut(&mut self.meta_index).remap(&live_slots, n_slots);
+        self.slot_to_id = ChunkedVec::from_vec(slot_to_id);
+        self.slot_to_doc_id = ChunkedVec::from_vec(slot_to_doc_id);
         // Slots are renumbered: rebuild on the next id use.
-        self.ids.reset(unique_doc_ids);
+        self.ids = LazyIds::with_unique_hint(unique_doc_ids);
         self.set_norms(norms)?;
         self.tombstones = tombstones;
-        self.expiry = expiry;
-        self.sparse = sparse;
+        self.expiry = Arc::new(expiry);
+        self.sparse = Arc::new(sparse);
         if let (Some(d), Some(wal)) = (disk, new_wal) {
             self.gen_id = d.next_gen;
             self.install_wal(wal)?;

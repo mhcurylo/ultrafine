@@ -3,15 +3,16 @@
 //! Payloads are persisted in `gen_<N>/payloads.bin` and deserialized only for final Top-k
 //! hits (or unindexed metadata predicates), never during SIMD scoring or interval pruning.
 
-use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cow_vec::{ChunkedVec, CowMap};
 use crate::error::{Result, UltrafineError};
 
 pub const PAYLOAD_MAGIC: &[u8; 4] = b"UFP1";
@@ -28,14 +29,16 @@ pub struct PayloadSpan {
     pub len: u32,
 }
 
-/// Hybrid payload backing store: in-memory `Vec` for ephemeral stores, or immutable
-/// `payloads.bin` + delta map for generation-persisted stores.
+/// Hybrid payload backing store: in-memory values for ephemeral stores, or immutable
+/// `payloads.bin` + delta map for generation-persisted stores. Every part is copy-on-write, so a
+/// clone costs `O(slots / 65536)` and shares the mapping.
+#[derive(Clone)]
 pub enum PayloadStore {
-    Memory(Vec<Option<Value>>),
+    Memory(ChunkedVec<Option<Arc<Value>>>),
     DiskBacked {
-        base: memmap2::Mmap,
-        base_spans: Vec<Option<PayloadSpan>>,
-        delta: HashMap<usize, Value>,
+        base: Arc<memmap2::Mmap>,
+        base_spans: ChunkedVec<Option<PayloadSpan>>,
+        delta: CowMap<usize, Arc<Value>>,
         total_slots: usize,
     },
 }
@@ -94,12 +97,14 @@ fn write_frame<W: Write>(w: &mut W, json_bytes: &[u8]) -> Result<u32> {
 impl PayloadStore {
     #[must_use]
     pub fn new_memory() -> Self {
-        Self::Memory(Vec::new())
+        Self::Memory(ChunkedVec::new())
     }
 
     #[must_use]
     pub fn from_memory_values(values: Vec<Option<Value>>) -> Self {
-        Self::Memory(values)
+        Self::Memory(ChunkedVec::from_vec(
+            values.into_iter().map(|v| v.map(Arc::new)).collect(),
+        ))
     }
 
     /// Open and validate a persisted `payloads.bin` against its `store_state.bin` spans.
@@ -145,9 +150,9 @@ impl PayloadStore {
         // writes or truncates an open generation's `payloads.bin`.
         let base = unsafe { memmap2::Mmap::map(&base_file)? };
         Ok(Self::DiskBacked {
-            base,
-            base_spans: spans,
-            delta: HashMap::new(),
+            base: Arc::new(base),
+            base_spans: ChunkedVec::from_vec(spans),
+            delta: CowMap::new(),
             total_slots,
         })
     }
@@ -167,12 +172,12 @@ impl PayloadStore {
 
     pub fn push(&mut self, val: Value) {
         match self {
-            Self::Memory(vec) => vec.push(Some(val)),
+            Self::Memory(vec) => vec.push(Some(Arc::new(val))),
             Self::DiskBacked {
                 delta, total_slots, ..
             } => {
                 let slot = *total_slots;
-                delta.insert(slot, val);
+                delta.insert(slot, Arc::new(val));
                 *total_slots += 1;
             }
         }
@@ -180,43 +185,36 @@ impl PayloadStore {
 
     pub fn set(&mut self, slot: usize, val: Value) {
         match self {
-            Self::Memory(vec) => vec[slot] = Some(val),
+            Self::Memory(vec) => vec.set(slot, Some(Arc::new(val))),
             Self::DiskBacked { delta, .. } => {
-                delta.insert(slot, val);
+                delta.insert(slot, Arc::new(val));
             }
-        }
-    }
-
-    pub fn reserve(&mut self, additional: usize) {
-        match self {
-            Self::Memory(vec) => vec.reserve(additional),
-            Self::DiskBacked { delta, .. } => delta.reserve(additional),
         }
     }
 
     /// Reclaim any in-RAM payload value immediately when a slot is tombstoned.
     pub fn clear_slot(&mut self, slot: usize) {
         match self {
-            Self::Memory(vec) => vec[slot] = None,
+            Self::Memory(vec) => vec.set(slot, None),
             Self::DiskBacked {
                 base_spans, delta, ..
             } => {
                 delta.remove(&slot);
-                if slot < base_spans.len() {
-                    base_spans[slot] = None;
+                if slot < base_spans.len() && base_spans[slot].is_some() {
+                    base_spans.set(slot, None);
                 }
             }
         }
     }
 
     pub fn clear(&mut self) {
-        *self = Self::Memory(Vec::new());
+        *self = Self::Memory(ChunkedVec::new());
     }
 
     /// `pred(payload)` for a live `slot` without cloning in-memory payloads (missing = `Null`).
     pub fn with_value<R>(&self, slot: usize, pred: impl FnOnce(&Value) -> R) -> Result<R> {
         match self {
-            Self::Memory(vec) => Ok(pred(vec[slot].as_ref().unwrap_or(&Value::Null))),
+            Self::Memory(vec) => Ok(pred(vec[slot].as_deref().unwrap_or(&Value::Null))),
             Self::DiskBacked { delta, .. } => match delta.get(&slot) {
                 Some(val) => Ok(pred(val)),
                 None => Ok(pred(&self.read_value(slot)?)),
@@ -227,7 +225,7 @@ impl PayloadStore {
     /// Read and deserialize the JSON payload for a live `slot`.
     pub fn read_value(&self, slot: usize) -> Result<Value> {
         match self {
-            Self::Memory(vec) => Ok(vec[slot].clone().unwrap_or(Value::Null)),
+            Self::Memory(vec) => Ok(vec[slot].as_deref().cloned().unwrap_or(Value::Null)),
             Self::DiskBacked {
                 base,
                 base_spans,
@@ -235,7 +233,7 @@ impl PayloadStore {
                 ..
             } => {
                 if let Some(val) = delta.get(&slot) {
-                    return Ok(val.clone());
+                    return Ok(Value::clone(val));
                 }
                 let Some(span) = base_spans.get(slot).copied().flatten() else {
                     return Ok(Value::Null);
@@ -313,7 +311,7 @@ impl PayloadStore {
                 };
                 match self {
                     Self::Memory(vec) => {
-                        let val = vec[old_slot].as_ref().unwrap_or(&Value::Null);
+                        let val = vec[old_slot].as_deref().unwrap_or(&Value::Null);
                         let bytes = serde_json::to_vec(val)
                             .expect("serde_json::Value serialization is infallible");
                         let len = write_frame(&mut w, &bytes)?;
@@ -327,7 +325,7 @@ impl PayloadStore {
                         ..
                     } => {
                         if let Some(val) = delta.get(&old_slot) {
-                            let bytes = serde_json::to_vec(val)
+                            let bytes = serde_json::to_vec(&**val)
                                 .expect("serde_json::Value serialization is infallible");
                             let len = write_frame(&mut w, &bytes)?;
                             spans.push(Some(PayloadSpan { offset, len }));

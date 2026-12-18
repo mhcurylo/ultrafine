@@ -1,6 +1,7 @@
 //! Multi-collection manager.
 
 use super::*;
+use std::sync::RwLock;
 
 /// Multi-collection manager (`create`/`list`/`delete`/`info`/`reset`) over `VerifiedStore`.
 pub struct StoreManager {
@@ -121,7 +122,7 @@ impl StoreManager {
         let old = self.get_collection(name)?;
         let info = old.info();
         let (auto_persist, use_mmap) = {
-            let guard = old.inner.read().expect("store lock poisoned");
+            let guard = old.read_inner();
             (guard.auto_persist, guard.use_mmap)
         };
         drop(old);

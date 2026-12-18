@@ -187,7 +187,9 @@ pub struct SparseSearchStats {
 /// Per-slot sparse rows plus the derived posting lists.
 #[derive(Debug, Clone, Default)]
 pub struct SparseIndex {
-    /// CSR row offsets (`n_slots + 1` entries).
+    n_slots: usize,
+    /// CSR row offsets of slots `0..row_off.len()`; every later offset is `nnz` (empty rows),
+    /// so a store without sparse rows keeps none.
     row_off: Vec<u64>,
     dims: Vec<u32>,
     weights: Vec<u16>,
@@ -199,14 +201,19 @@ impl SparseIndex {
     #[must_use]
     pub fn with_empty_rows(n_slots: usize) -> Self {
         Self {
-            row_off: vec![0; n_slots + 1],
+            n_slots,
             ..Self::default()
         }
     }
 
     #[must_use]
     pub fn n_slots(&self) -> usize {
-        self.row_off.len().saturating_sub(1)
+        self.n_slots
+    }
+
+    #[inline]
+    fn off(&self, i: usize) -> usize {
+        self.row_off.get(i).map_or(self.dims.len(), |&o| o as usize)
     }
 
     /// Total stored terms over all slots (dead ones included until `compact`).
@@ -217,30 +224,31 @@ impl SparseIndex {
 
     /// Append the row of the next slot (`n_slots()`); `None` is an empty row.
     pub fn push_row(&mut self, row: Option<&SparseVector>) {
-        if self.row_off.is_empty() {
-            self.row_off.push(0);
+        let slot = self.n_slots;
+        self.n_slots += 1;
+        let Some(v) = row.filter(|v| !v.indices.is_empty()) else {
+            return;
+        };
+        let nnz = self.dims.len() as u64;
+        self.row_off.resize(slot + 1, nnz);
+        for (&d, &w) in v.indices.iter().zip(&v.weights) {
+            self.postings.entry(d).or_default().push(slot as u32, w);
         }
-        let slot = self.n_slots() as u32;
-        if let Some(v) = row {
-            for (&d, &w) in v.indices.iter().zip(&v.weights) {
-                self.postings.entry(d).or_default().push(slot, w);
-            }
-            self.dims.extend_from_slice(&v.indices);
-            self.weights.extend_from_slice(&v.weights);
-        }
+        self.dims.extend_from_slice(&v.indices);
+        self.weights.extend_from_slice(&v.weights);
         self.row_off.push(self.dims.len() as u64);
     }
 
     /// Stored terms of `slot`.
     #[must_use]
     pub fn row_nnz(&self, slot: usize) -> usize {
-        (self.row_off[slot + 1] - self.row_off[slot]) as usize
+        self.off(slot + 1) - self.off(slot)
     }
 
     /// The row of `slot` as borrowed `(dims, weights)` slices.
     #[must_use]
     pub fn row_parts(&self, slot: usize) -> (&[u32], &[u16]) {
-        let (s, e) = (self.row_off[slot] as usize, self.row_off[slot + 1] as usize);
+        let (s, e) = (self.off(slot), self.off(slot + 1));
         (&self.dims[s..e], &self.weights[s..e])
     }
 
@@ -425,13 +433,8 @@ impl SparseIndex {
             w.write_all(&VERSION.to_le_bytes())?;
             w.write_all(&(self.n_slots() as u64).to_le_bytes())?;
             w.write_all(&(self.nnz() as u64).to_le_bytes())?;
-            let row_off = if self.row_off.is_empty() {
-                &[0u64][..]
-            } else {
-                &self.row_off[..]
-            };
-            for &o in row_off {
-                w.write_all(&o.to_le_bytes())?;
+            for i in 0..=self.n_slots {
+                w.write_all(&(self.off(i) as u64).to_le_bytes())?;
             }
             for &d in &self.dims {
                 w.write_all(&d.to_le_bytes())?;
