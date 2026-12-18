@@ -1,6 +1,6 @@
 //! Narrow unit-test exception: SIMD vs scalar kernel parity & integer `ceilsqrt_u64` boundaries.
 
-use ultrafine_vec::engine::ceilsqrt_u64;
+use ultrafine_vec::ceilsqrt_u64;
 use ultrafine_vec::simd::{
     QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
     dot_i16_i16, dot_i16_i16_scalar, dot_i16_i16_with_tier, dot_i16_le_bytes,

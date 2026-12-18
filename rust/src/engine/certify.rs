@@ -1,6 +1,6 @@
 //! Top-k trichotomy: certification, tie policy and streaming partitions.
 
-pub use crate::types::TiePolicy;
+use crate::types::TiePolicy;
 
 /// Order of two candidates whose exact keys are equal, applied only in Pass 2
 /// (the boundary cut and the final sort). Pass 1 never decides a tie at the `k`-th key (a pruned

@@ -5,7 +5,7 @@ use super::types::ExactVector;
 use crate::engine::{BULK_PAR_MIN_DOCS, padded_dim_for};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
-use crate::meta_index::FieldIndexType;
+use crate::filter::index::FieldIndexType;
 use crate::quant::{prepare_unit_f32_into, prepare_unit_f32_padded, prepare_unit_f64_into, prepare_unit_f64_padded};
 use crate::sparse::SparseVector;
 use crate::threads::fan_out;

@@ -51,12 +51,6 @@ mod util;
 internal_mod!(
     disk, engine, error, filter, payload, quant, rrf, simd, sparse, store, threads, ttl,
 );
-// Old path, kept until the path sweep; `filter::index` is the module.
-#[cfg(feature = "__internals")]
-#[doc(hidden)]
-pub use filter::index as meta_index;
-#[cfg(not(feature = "__internals"))]
-use filter::index as meta_index;
 
 pub use disk::config::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy, StoreConfig};
 pub use disk::durable::{fsync_enabled, set_fsync_enabled};
@@ -64,12 +58,12 @@ pub use disk::durable::{fsync_enabled, set_fsync_enabled};
 pub use disk::durable::{inject_apply_panic, inject_sync_delay_ms, inject_sync_failure};
 pub use disk::manifest::Manifest;
 pub use engine::{
-    BLOCK_SIZE, ExactStore, PassTimings, S_REF, SearchCertificate, SearchResult, TiePolicy,
-    TopKPartition, VerifiedIndex, ceilsqrt_u64, search_segments_f32, u_sq_bound,
+    ExactStore, PassTimings, SearchCertificate, SearchResult, TopKPartition, VerifiedIndex,
+    ceilsqrt_u64, search_segments_f32, u_sq_bound,
 };
 pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;
-pub use meta_index::FieldIndexType;
+pub use filter::index::FieldIndexType;
 pub use payload::PayloadSpan;
 pub use quant::{
     quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, widen_f32,
@@ -78,10 +72,11 @@ pub use rrf::{FusedHit, RankedList, rrf_fuse};
 pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
 pub use store::{
     CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
-    HybridSearchResult, ListCursor, ListPage, Metric, ScrubCursor, ScrubIssue, ScrubProgress,
+    HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue, ScrubProgress,
     SearchOptions, SparseSearchHit, SparseSearchResult, StoreManager, StoreSearchHit,
     StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
     VerifyReport,
 };
 pub use threads::{INLINE, ThreadBudget, Threads, threads_from};
 pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};
+pub use types::{BLOCK_SIZE, Metric, S_REF, TiePolicy};

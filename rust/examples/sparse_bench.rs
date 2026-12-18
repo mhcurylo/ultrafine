@@ -5,7 +5,8 @@
 
 #![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
 use std::time::Instant;
-use ultrafine_vec::sparse::{SparseIndex, SparseVector};
+use ultrafine_vec::SparseVector;
+use ultrafine_vec::sparse::SparseIndex;
 
 fn lcg(s: &mut u64) -> u64 {
     *s = s

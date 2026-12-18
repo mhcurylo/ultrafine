@@ -12,8 +12,6 @@ pub use crate::quant::{
     validate_finite_f64,
 };
 
-pub use crate::types::{BLOCK_SIZE, S_REF};
-
 mod api;
 mod build;
 mod certify;
@@ -27,6 +25,8 @@ mod scan;
 mod segments;
 mod ufv;
 
+use crate::types::BLOCK_SIZE;
+
 pub(crate) use certify::TieOrder;
 #[cfg(test)]
 pub(crate) use certify::BySlot;
@@ -34,7 +34,7 @@ pub(crate) use certify::BySlot;
 pub use certify::partition_with_thresholds;
 #[cfg(feature = "__internals")]
 pub use certify::certify_topk_scores;
-pub use certify::{SearchCertificate, TiePolicy, TopKPartition};
+pub use certify::{SearchCertificate, TopKPartition};
 pub use exact::ExactStore;
 #[cfg(feature = "__internals")]
 pub use metric::lean_bridge;

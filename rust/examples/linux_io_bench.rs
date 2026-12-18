@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::process::Command;
 use ultrafine_vec::INLINE;
-use ultrafine_vec::engine::VerifiedIndex;
+use ultrafine_vec::VerifiedIndex;
 
 fn lcg(s: &mut u64) -> f32 {
     *s = s

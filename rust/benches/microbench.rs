@@ -9,7 +9,8 @@
 
 use divan::{Bencher, black_box};
 use tempfile::TempDir;
-use ultrafine_vec::engine::{VerifiedIndex, certify_topk_scores, partition_with_thresholds};
+use ultrafine_vec::VerifiedIndex;
+use ultrafine_vec::engine::{certify_topk_scores, partition_with_thresholds};
 use ultrafine_vec::simd::{
     TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16, dot_i16_i16_scalar, score_tile_sdot,
     score_tile_sdot_scalar,

@@ -11,7 +11,7 @@
 use proptest::prelude::*;
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::engine::VerifiedIndex;
+use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::simd::{
     QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16,
     dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar,

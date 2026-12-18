@@ -3,7 +3,7 @@
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
 use crate::error::{Result, UltrafineError};
-use crate::meta_index::MetaLayers;
+use crate::filter::index::MetaLayers;
 use crate::payload::PayloadStore;
 use crate::sparse::SparseLayers;
 use crate::threads::ThreadBudget;
@@ -21,7 +21,7 @@ use super::ids::LazyIds;
 use super::inner::StoreInner;
 use super::persist::{build_loaded_slot_maps, fresh_layout_epoch};
 use super::query::SearchTelemetry;
-use super::types::Metric;
+use crate::types::Metric;
 use super::write::resolve_sparse_scale;
 
 impl VerifiedStore {

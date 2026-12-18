@@ -2,7 +2,8 @@
 
 #[cfg(doc)]
 use crate::disk::config::StoreConfig;
-use crate::engine::{HybridMapSpec, Identity, SCAN_PAR_MIN_DOCS, S_REF, SearchCertificate, TiePolicy, mmr_select};
+use crate::engine::{HybridMapSpec, Identity, SCAN_PAR_MIN_DOCS, SearchCertificate, mmr_select};
+use crate::types::{Metric, S_REF, TiePolicy};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::quant::{prepare_unit_f32_padded, prepare_unit_f64_padded, validate_finite_f32, validate_finite_f64};
@@ -12,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use super::VerifiedStore;
 use super::search::{ById, OwnedCandidates, empty_cert};
-use super::types::{HybridSearchHit, HybridSearchResult, Metric, SearchOptions, SparseSearchHit, SparseSearchResult, StoreSearchHit, StoreSearchResult};
+use super::types::{HybridSearchHit, HybridSearchResult, SearchOptions, SparseSearchHit, SparseSearchResult, StoreSearchHit, StoreSearchResult};
 use super::vectors::VectorPart;
 
 #[derive(Default)]

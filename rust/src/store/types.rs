@@ -2,15 +2,15 @@
 
 #[cfg(doc)]
 use super::VerifiedStore;
-use crate::engine::{S_REF, SearchCertificate, TiePolicy};
+use crate::engine::SearchCertificate;
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
-use crate::meta_index::FieldIndexType;
+use crate::filter::index::FieldIndexType;
 use crate::quant::q20_to_f64;
 use crate::sparse::{SparseSearchStats, SparseVector};
+use crate::types::{Metric, S_REF, TiePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use crate::types::Metric;
 
 
 /// Input record for `VerifiedStore::upsert` (`f32`).

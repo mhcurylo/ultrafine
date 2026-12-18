@@ -3,7 +3,7 @@
 //! `float32` arrays as `f32` and everything else as `f64`; Rig passes `f64`.
 
 use serde_json::json;
-use ultrafine_vec::store::{
+use ultrafine_vec::{
     Metric, SearchOptions, StoreSearchResult, UpsertRecord, UpsertRecordF64, VerifiedStore,
 };
 

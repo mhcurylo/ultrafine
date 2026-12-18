@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use super::VerifiedStore;
-use super::types::{CollectionInfo, Metric};
+use super::types::CollectionInfo;
+use crate::types::Metric;
 use std::sync::RwLock;
 
 /// Multi-collection manager (`create`/`list`/`delete`/`info`/`reset`) over `VerifiedStore`.

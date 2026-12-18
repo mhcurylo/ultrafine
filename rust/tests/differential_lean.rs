@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use ultrafine_vec::INLINE;
 
-use ultrafine_vec::engine::{VerifiedIndex, certify_topk_scores, quantize_f32_to_i16};
+use ultrafine_vec::engine::certify_topk_scores;
 use ultrafine_vec::{Metric, SearchOptions, SparseVector, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{VerifiedIndex, quantize_f32_to_i16};
 
 fn lean_bin_path() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -781,7 +782,7 @@ fn metric_cases(
 #[test]
 fn differential_rust_vs_lean_metric_steps() {
     use ultrafine_vec::engine::lean_bridge::{hybrid_step, int_step};
-    let s_ref_sq = (ultrafine_vec::engine::S_REF as u128).pow(2);
+    let s_ref_sq = (ultrafine_vec::S_REF as u128).pow(2);
     let mut st = 0x5eed_2026_u64;
     let mut rows: Vec<(MetricCase, (i64, u64, bool))> = Vec::new();
     for i in 0..1500 {

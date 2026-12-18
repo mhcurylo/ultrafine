@@ -2,7 +2,8 @@
 
 use super::certify::StreamingTopK;
 use super::query::PreparedQuery;
-use super::{S_REF, VerifiedIndex};
+use super::VerifiedIndex;
+use crate::types::S_REF;
 
 /// Per-doc record of the integer Dot / L2 map: one 16-byte stream per doc, so
 /// Stage 1 touches one extra cache line per 4 docs, not two separate columns.

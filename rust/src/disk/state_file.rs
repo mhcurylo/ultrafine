@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Result, UltrafineError};
-use crate::meta_index::FieldIndexType;
+use crate::filter::index::FieldIndexType;
 use crate::payload::PayloadSpan;
 use crate::types::Metric;
 

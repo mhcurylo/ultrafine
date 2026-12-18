@@ -1059,7 +1059,7 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         )
     };
 
-    let hy_sig = |r: &ultrafine_vec::store::HybridSearchResult| {
+    let hy_sig = |r: &ultrafine_vec::HybridSearchResult| {
         (
             r.hits
                 .iter()

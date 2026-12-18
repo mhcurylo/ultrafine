@@ -3,9 +3,10 @@
 use crate::disk::checksum;
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
-use crate::engine::{DocRec, S_REF, VerifiedIndex, padded_dim_for, u_sq_bound};
+use crate::types::{Metric, S_REF};
+use crate::engine::{DocRec, VerifiedIndex, padded_dim_for, u_sq_bound};
 use crate::error::{Result, UltrafineError};
-use crate::meta_index::MetaLayers;
+use crate::filter::index::MetaLayers;
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::quant::NORM_Q20_LIMIT;
 use crate::sparse::{SparseLayers, SparseVector};
@@ -23,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::chunks::{self, DiskLayout};
 use super::ids::LazyIds;
 use super::persist::{fresh_layout_epoch, write_store_state};
-use super::types::{ExactVector, Metric};
+use super::types::ExactVector;
 use super::vectors::Vectors;
 
 /// One published version of the store. A clone shares every column (copy-on-write), so a clone
