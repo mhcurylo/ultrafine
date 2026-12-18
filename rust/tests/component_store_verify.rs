@@ -447,3 +447,25 @@ fn verify_dir_reports_index_slot_count_mismatch() {
             .any(|c| c.file.ends_with("index.ufv") && c.detail.contains("store_state.bin has"))
     );
 }
+
+/// A WAL whose header is damaged is reported as corrupt (not missing, not a torn tail).
+#[test]
+fn damaged_wal_header_is_reported_corrupt() {
+    let tmp = build_store();
+    let wal = wal_path(tmp.path());
+    flip_byte(&wal, 0);
+    let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
+    let wal_name = wal.file_name().unwrap().to_str().unwrap();
+    assert_eq!(status_of(&rep, wal_name), CheckStatus::Corrupt, "{rep:#?}");
+}
+
+/// `auto_persist` without a directory persists nothing: payload index changes succeed in
+/// memory.
+#[test]
+fn auto_persist_without_a_directory_keeps_index_changes_in_memory() {
+    let s = VerifiedStore::new("m", Some(DIM), Metric::Cosine, None, true, false).unwrap();
+    s.create_payload_index("tag", FieldIndexType::Keyword)
+        .unwrap();
+    assert!(s.drop_payload_index("tag").unwrap());
+    assert!(s.verify().is_err());
+}

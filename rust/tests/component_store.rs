@@ -1927,3 +1927,83 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
     .unwrap();
     assert_eq!(rw.search(&q4, &dd_opts).unwrap().cert.k, 2);
 }
+
+/// Deleting the last record of a doc id drops its doc key, for records in the id Main and for
+/// records written while a snapshot is held (the id Delta); a doc id shared by two records
+/// keeps its key until both are gone. Model: `doc -> live ids`.
+#[test]
+fn delete_last_record_of_a_doc_id_in_main_and_delta() {
+    let dim = 8;
+    let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
+    let doc = |i: usize| format!("d{}", if i.is_multiple_of(4) { i + 1 } else { i });
+    let rec = |i: usize| UpsertRecord {
+        id: Some(format!("r{i}")),
+        doc_id: Some(doc(i)),
+        vector: make_vec(dim, i as u64, 1.0),
+        payload: json!({}),
+        sparse: None,
+    };
+    store.upsert((0..400).map(rec).collect()).unwrap();
+    let mut model: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for i in 0..400 {
+        model.entry(doc(i)).or_default().insert(format!("r{i}"));
+    }
+    let check = |model: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>| {
+        let opts = SearchOptions {
+            k: 1000,
+            dedup_by_doc_id: true,
+            ..Default::default()
+        };
+        let mut got: Vec<String> = store
+            .search(&make_vec(dim, 7, 1.0), &opts)
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.doc_id.unwrap())
+            .collect();
+        got.sort();
+        let want: Vec<String> = model
+            .iter()
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(d, _)| d.clone())
+            .collect();
+        assert_eq!(got, want);
+    };
+    check(&model);
+    let delete =
+        |i: usize,
+         model: &mut std::collections::BTreeMap<_, std::collections::BTreeSet<String>>| {
+            let id = format!("r{i}");
+            assert_eq!(store.delete(std::slice::from_ref(&id)).unwrap(), 1);
+            model.get_mut(&doc(i)).unwrap().remove(&id);
+        };
+    for i in (0..100).step_by(3) {
+        delete(i, &mut model);
+    }
+    check(&model);
+    let pin = store.pin_version();
+    for i in 400..440 {
+        store.upsert(vec![rec(i)]).unwrap();
+        model.entry(doc(i)).or_default().insert(format!("r{i}"));
+    }
+    for i in (100..440).step_by(3) {
+        delete(i, &mut model);
+    }
+    check(&model);
+    let mut by_doc = 0;
+    for d in ["d2", "d5", "d201", "d202"] {
+        let n = model.get(d).map_or(0, std::collections::BTreeSet::len);
+        assert_eq!(store.delete_by_doc_id(d).unwrap(), n, "{d}");
+        model.remove(d);
+        by_doc += n;
+    }
+    assert!(by_doc > 0);
+    check(&model);
+    drop(pin);
+    store.upsert((440..460).map(rec).collect()).unwrap();
+    for i in 440..460 {
+        model.entry(doc(i)).or_default().insert(format!("r{i}"));
+    }
+    check(&model);
+}

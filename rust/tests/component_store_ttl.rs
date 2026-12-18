@@ -705,3 +705,47 @@ fn layered_expiry_survives_concurrent_folds() {
         check_ttl_model(&store, &model, now);
     }
 }
+
+/// Rewriting the expiry of every row while a snapshot is held fills the expiry Delta until a
+/// fold is due (Delta slots >= live rows); the fold installs a new Main while the snapshot is
+/// still held. Expiries read the same before, during and after the fold, and as time passes.
+#[test]
+fn expiry_delta_folds_under_a_held_snapshot() {
+    let clock = Arc::new(ManualClock::new(100));
+    let store = mem_with_clock(&clock);
+    let n = 1500;
+    let mut model = std::collections::HashMap::new();
+    store
+        .upsert(
+            (0..n)
+                .map(|i| rec(i, exp_payload(i, Some(1000 + i as u64))))
+                .collect(),
+        )
+        .unwrap();
+    for i in 0..n {
+        model.insert(format!("r{i}"), Some(1000 + i as u64));
+    }
+    let pin = store.pin_version();
+    for i in 0..n {
+        let e = (!i.is_multiple_of(3)).then_some(150 + (i as u64 % 200));
+        assert!(
+            store
+                .update(&format!("r{i}"), None, Some(exp_payload(i, e)))
+                .unwrap()
+        );
+        model.insert(format!("r{i}"), e);
+        if i % 300 == 0 {
+            check_ttl_model(&store, &model, 100);
+        }
+    }
+    check_ttl_model(&store, &model, 100);
+    clock.set(250);
+    check_ttl_model(&store, &model, 250);
+    drop(pin);
+    let e = Some(400);
+    assert!(store.update("r3", None, Some(exp_payload(3, e))).unwrap());
+    model.insert("r3".to_string(), e);
+    check_ttl_model(&store, &model, 250);
+    clock.set(500);
+    check_ttl_model(&store, &model, 500);
+}

@@ -614,3 +614,55 @@ fn inconsistent_main_files_are_refused() {
         assert_refused(case.path(), what);
     }
 }
+
+/// A damaged `payloads.bin` or `index.ufv` inside a delta chunk (with block checksums
+/// rewritten to match) is reported by `verify_dir` against that file.
+#[test]
+fn damaged_chunk_payloads_and_index_are_reported() {
+    use ultrafine_vec::CheckStatus;
+    let tmp = TempDir::new().unwrap();
+    fixture(tmp.path());
+    type Case = (&'static str, &'static str, Box<dyn Fn(&Path)>);
+    let rewrite = |d: &Path, file: &str, f: &dyn Fn(&mut Vec<u8>)| {
+        let c = &chunk_dirs(d)[0];
+        let mut b = fs::read(c.join(file)).unwrap();
+        f(&mut b);
+        fs::write(c.join(file), &b).unwrap();
+        write_checksums_of(c, &CHUNK_FILES).unwrap();
+    };
+    let cases: Vec<Case> = vec![
+        (
+            "payload frame",
+            "payloads.bin",
+            Box::new(move |d| rewrite(d, "payloads.bin", &|b| *b.last_mut().unwrap() ^= 0x5a)),
+        ),
+        (
+            "payloads truncated",
+            "payloads.bin",
+            Box::new(move |d| rewrite(d, "payloads.bin", &|b| b.truncate(3))),
+        ),
+        (
+            "index truncated",
+            "index.ufv",
+            Box::new(move |d| rewrite(d, "index.ufv", &|b| b.truncate(b.len() / 2))),
+        ),
+    ];
+    for (what, file, damage) in cases {
+        let case = TempDir::new().unwrap();
+        copy_dir(tmp.path(), case.path());
+        damage(case.path());
+        let rep = VerifiedStore::verify_dir(case.path()).unwrap();
+        let bad: Vec<_> = rep
+            .checks
+            .iter()
+            .filter(|c| c.status != CheckStatus::Ok)
+            .collect();
+        assert!(
+            !bad.is_empty()
+                && bad
+                    .iter()
+                    .all(|c| c.file.ends_with(file) && c.file.contains("delta_")),
+            "{what}: {bad:#?}"
+        );
+    }
+}
