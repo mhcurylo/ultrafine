@@ -51,9 +51,15 @@ mod state_hash;
 mod threshold;
 mod types;
 internal_mod!(
-    checksum, durable, engine, error, filter, meta_index, payload, quant, rrf, simd, sparse,
-    state_file, store, threads, ttl, wal,
+    checksum, durable, engine, error, filter, payload, quant, rrf, simd, sparse, state_file, store,
+    threads, ttl, wal,
 );
+// Old path, kept until the path sweep; `filter::index` is the module.
+#[cfg(feature = "__internals")]
+#[doc(hidden)]
+pub use filter::index as meta_index;
+#[cfg(not(feature = "__internals"))]
+use filter::index as meta_index;
 
 pub use durable::{fsync_enabled, set_fsync_enabled};
 #[cfg(feature = "test-nosync")]
