@@ -1,0 +1,155 @@
+//! Copy-on-write chunked bitset: a clone shares every chunk, and a write copies only the
+//! 4096-bit chunk it touches (`Arc::make_mut`). A store snapshot clones it in `O(len / 4096)`.
+
+use std::sync::Arc;
+
+/// `u64` words per chunk.
+const CHUNK_WORDS: usize = 64;
+/// Bits per chunk.
+pub(crate) const CHUNK_BITS: usize = CHUNK_WORDS * 64;
+
+#[derive(Clone, Default, Debug)]
+pub(crate) struct ChunkedBitset {
+    chunks: Vec<Arc<[u64; CHUNK_WORDS]>>,
+    len: usize,
+    ones: usize,
+}
+
+impl ChunkedBitset {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub(crate) fn from_bools(bits: &[bool]) -> Self {
+        let mut s = Self::new();
+        s.reserve(bits.len());
+        for &b in bits {
+            s.push(b);
+        }
+        s
+    }
+
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Number of set bits.
+    #[must_use]
+    pub(crate) fn count_ones(&self) -> usize {
+        self.ones
+    }
+
+    pub(crate) fn reserve(&mut self, add: usize) {
+        let need = (self.len + add).div_ceil(CHUNK_BITS);
+        self.chunks.reserve(need.saturating_sub(self.chunks.len()));
+    }
+
+    /// Bit `i` (`i < len`).
+    #[inline]
+    #[must_use]
+    pub(crate) fn get(&self, i: usize) -> bool {
+        debug_assert!(i < self.len);
+        let w = self.chunks[i / CHUNK_BITS][(i % CHUNK_BITS) / 64];
+        (w >> (i % 64)) & 1 == 1
+    }
+
+    /// Set bit `i` (`i < len`) to `v`, copying its chunk if a clone shares it.
+    pub(crate) fn set(&mut self, i: usize, v: bool) {
+        debug_assert!(i < self.len);
+        if self.get(i) == v {
+            return;
+        }
+        let w = &mut Arc::make_mut(&mut self.chunks[i / CHUNK_BITS])[(i % CHUNK_BITS) / 64];
+        *w ^= 1 << (i % 64);
+        if v {
+            self.ones += 1;
+        } else {
+            self.ones -= 1;
+        }
+    }
+
+    pub(crate) fn push(&mut self, v: bool) {
+        if self.len.is_multiple_of(CHUNK_BITS) {
+            self.chunks.push(Arc::new([0; CHUNK_WORDS]));
+        }
+        self.len += 1;
+        if v {
+            self.set(self.len - 1, true);
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Bits `pos..pos + out.len()` (within `len`) into `out`, one word at a time.
+    #[inline]
+    pub(crate) fn copy_window(&self, pos: usize, out: &mut [bool]) {
+        debug_assert!(pos + out.len() <= self.len);
+        let mut i = pos;
+        let mut o = 0;
+        while o < out.len() {
+            let mut w = self.chunks[i / CHUNK_BITS][(i % CHUNK_BITS) / 64] >> (i % 64);
+            let n = (64 - i % 64).min(out.len() - o);
+            for dst in &mut out[o..o + n] {
+                *dst = w & 1 == 1;
+                w >>= 1;
+            }
+            i += n;
+            o += n;
+        }
+    }
+
+    /// Every bit, ascending.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = bool> + '_ {
+        (0..self.len).map(|i| self.get(i))
+    }
+
+    #[must_use]
+    pub(crate) fn to_bools(&self) -> Vec<bool> {
+        self.iter().collect()
+    }
+}
+
+impl PartialEq for ChunkedBitset {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.iter().eq(other.iter())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_copy_only_the_touched_chunk() {
+        let bools: Vec<bool> = (0..10_000).map(|i| i % 7 == 0).collect();
+        let a = ChunkedBitset::from_bools(&bools);
+        assert_eq!(a.len(), 10_000);
+        assert_eq!(a.count_ones(), bools.iter().filter(|&&b| b).count());
+        assert_eq!(a.to_bools(), bools);
+        let mut b = a.clone();
+        b.set(5000, true);
+        b.set(0, false);
+        b.set(0, false);
+        assert!(!a.get(5000) && b.get(5000));
+        assert!(a.get(0) && !b.get(0));
+        assert_eq!(b.count_ones(), a.count_ones());
+        assert!(Arc::ptr_eq(&a.chunks[2], &b.chunks[2]));
+        assert!(!Arc::ptr_eq(&a.chunks[1], &b.chunks[1]));
+        let mut w = [false; 9];
+        b.copy_window(4995, &mut w);
+        assert_eq!(
+            w,
+            [false, false, false, true, false, true, false, false, false]
+        );
+        assert_ne!(a, b);
+        let mut c = b.clone();
+        c.clear();
+        assert_eq!(c.len(), 0);
+        assert_eq!(c, ChunkedBitset::new());
+    }
+}

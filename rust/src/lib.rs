@@ -27,6 +27,7 @@
 //! # }
 //! ```
 
+mod bitset;
 pub mod checksum;
 pub mod durable;
 pub mod engine;

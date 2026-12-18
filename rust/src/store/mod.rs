@@ -35,6 +35,7 @@ pub use types::{
     StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifyReport,
 };
 
+use crate::bitset::ChunkedBitset;
 use crate::checksum;
 use crate::engine::{
     BULK_PAR_MIN_DOCS, DocRec, HybridMapSpec, IntMapSpec, S_REF, SCAN_PAR_MIN_DOCS, ScanMask,
@@ -450,7 +451,7 @@ impl VerifiedStore {
             doc_norms_q20: Vec::new(),
             doc_recs: Vec::new(),
             max_norm_q20: 0,
-            tombstones: Vec::new(),
+            tombstones: ChunkedBitset::new(),
             live_count: 0,
             persist_dir,
             auto_persist,
@@ -699,7 +700,7 @@ impl VerifiedStore {
             doc_norms_q20: state.doc_norms_q20,
             doc_recs,
             max_norm_q20,
-            tombstones: state.tombstones,
+            tombstones: ChunkedBitset::from_bools(&state.tombstones),
             live_count,
             persist_dir: Some(dir_path.to_path_buf()),
             auto_persist,
@@ -1784,7 +1785,7 @@ impl VerifiedStore {
             it.next().map(|s| s as usize)
         } else {
             let mut live = (start..n_slots)
-                .filter(|&slot| !guard.tombstones[slot] && !expired.contains(slot as u32));
+                .filter(|&slot| !guard.tombstones.get(slot) && !expired.contains(slot as u32));
             while picked.len() < limit {
                 let Some(slot) = live.next() else { break };
                 picked.push((slot, guard.payloads.read_value(slot)?));
@@ -1906,7 +1907,7 @@ impl VerifiedStore {
             .slot_to_id
             .iter()
             .enumerate()
-            .filter(|&(slot, _)| !guard.tombstones[slot] && !expired.contains(slot as u32))
+            .filter(|&(slot, _)| !guard.tombstones.get(slot) && !expired.contains(slot as u32))
             .map(|(slot, id)| (id.as_deref().expect("live slot has an id"), slot))
             .collect();
         live.sort_unstable_by(|a, b| a.0.cmp(b.0));
@@ -2061,7 +2062,8 @@ impl VerifiedStore {
             cand_slots,
             |slot| {
                 !mask_live
-                    || (!guard.tombstones[slot] && expired.is_none_or(|e| !e.contains(slot as u32)))
+                    || (!guard.tombstones.get(slot)
+                        && expired.is_none_or(|e| !e.contains(slot as u32)))
             },
             |slot| ids[slot].as_deref(),
             policy,

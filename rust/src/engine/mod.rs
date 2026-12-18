@@ -11,6 +11,7 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 use roaring::RoaringBitmap;
 
+use crate::bitset::ChunkedBitset;
 use crate::error::{Result, UltrafineError};
 pub use crate::quant::{
     quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
@@ -63,7 +64,7 @@ pub(crate) enum ScanMask<'a> {
     All,
     /// Unfiltered scan over `0..n_docs` skipping dead slots (`tombstones[slot]` or `expired`).
     DeadMask {
-        tombstones: &'a [bool],
+        tombstones: &'a ChunkedBitset,
         expired: Option<&'a RoaringBitmap>,
         visible_count: usize,
     },
@@ -98,24 +99,23 @@ impl<'a> ScanMask<'a> {
     }
 }
 
+/// Dead flags of slots `pos..pos + count`: deleted or expired.
 #[inline]
 fn window_dead_mask<'a>(
-    tombstones: &'a [bool],
+    tombstones: &ChunkedBitset,
     expired: Option<&RoaringBitmap>,
     pos: usize,
     count: usize,
     scratch: &'a mut [bool; STREAM_BATCH_DOCS],
 ) -> &'a [bool] {
-    let base = &tombstones[pos..pos + count];
-    let Some(exp) = expired else {
-        return base;
-    };
     let dst = &mut scratch[..count];
-    dst.copy_from_slice(base);
-    let lo = pos as u32;
-    let hi = (pos + count) as u32;
-    for slot in exp.range(lo..hi) {
-        dst[(slot as usize) - pos] = true;
+    tombstones.copy_window(pos, dst);
+    if let Some(exp) = expired {
+        let lo = pos as u32;
+        let hi = (pos + count) as u32;
+        for slot in exp.range(lo..hi) {
+            dst[(slot as usize) - pos] = true;
+        }
     }
     dst
 }

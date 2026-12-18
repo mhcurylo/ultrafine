@@ -20,7 +20,7 @@ pub(super) struct StoreInner {
     pub(super) doc_recs: Vec<DocRec>,
     /// Running maximum of `doc_norms_q20` (an upper bound after deletes; exact after reloads).
     pub(super) max_norm_q20: u64,
-    pub(super) tombstones: Vec<bool>,
+    pub(super) tombstones: ChunkedBitset,
     pub(super) live_count: usize,
     pub(super) persist_dir: Option<PathBuf>,
     pub(super) auto_persist: bool,
@@ -69,7 +69,7 @@ pub(super) struct Compacted {
     slot_to_id: Vec<Option<String>>,
     slot_to_doc_id: Vec<Option<String>>,
     norms: Vec<u64>,
-    tombstones: Vec<bool>,
+    tombstones: ChunkedBitset,
     expiry: ExpiryIndex,
     sparse: SparseIndex,
     unique_doc_ids: Option<bool>,
@@ -266,7 +266,7 @@ impl StoreInner {
     }
 
     pub(super) fn tombstone_slot(&mut self, slot: usize) -> Result<()> {
-        debug_assert!(!self.tombstones[slot]);
+        debug_assert!(!self.tombstones.get(slot));
         self.ids
             .get_mut(&self.slot_to_id, &self.slot_to_doc_id, &self.tombstones)
             .remove(slot, &self.slot_to_id, &self.slot_to_doc_id);
@@ -277,7 +277,7 @@ impl StoreInner {
         };
         self.meta_index.remove_slot(slot, old_payload.as_ref());
         self.expiry.remove(slot);
-        self.tombstones[slot] = true;
+        self.tombstones.set(slot, true);
         self.live_count -= 1;
         self.payloads.clear_slot(slot);
         self.slot_to_id[slot] = None;
@@ -378,7 +378,7 @@ impl StoreInner {
             idx.save(gen_dir)?;
         }
         let slots_to_write: Vec<Option<usize>> = (0..self.tombstones.len())
-            .map(|s| (!self.tombstones[s]).then_some(s))
+            .map(|s| (!self.tombstones.get(s)).then_some(s))
             .collect();
         let spans = self
             .payloads
@@ -393,7 +393,7 @@ impl StoreInner {
             &self.slot_to_doc_id,
             &spans,
             &self.doc_norms_q20,
-            &self.tombstones,
+            &self.tombstones.to_bools(),
             &indexed_fields,
             &self.expiry.entries(),
             &self.sparse,
@@ -682,7 +682,7 @@ impl StoreInner {
         let mut slot_to_doc_id = Vec::with_capacity(self.live_count);
         let mut norms = Vec::with_capacity(self.live_count);
         for old_slot in 0..n_slots {
-            if self.tombstones[old_slot] {
+            if self.tombstones.get(old_slot) {
                 continue;
             }
             live_slots.push(old_slot);
@@ -750,7 +750,7 @@ impl StoreInner {
             slot_to_id,
             slot_to_doc_id,
             norms,
-            tombstones,
+            tombstones: ChunkedBitset::from_bools(&tombstones),
             expiry,
             sparse,
             unique_doc_ids,

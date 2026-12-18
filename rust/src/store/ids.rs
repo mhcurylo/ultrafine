@@ -9,6 +9,7 @@
 //! replaces: ids are often user-controlled, so the table must stay HashDoS-resistant.
 //! Hashes live only in memory, never on disk.
 
+use crate::bitset::ChunkedBitset;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
 
@@ -45,7 +46,7 @@ impl LazyIds {
         &self,
         slot_to_id: &Strs,
         slot_to_doc_id: &Strs,
-        tombstones: &[bool],
+        tombstones: &ChunkedBitset,
     ) -> &IdIndex {
         self.index
             .get_or_init(|| IdIndex::build(slot_to_id, slot_to_doc_id, tombstones))
@@ -55,7 +56,7 @@ impl LazyIds {
         &mut self,
         slot_to_id: &Strs,
         slot_to_doc_id: &Strs,
-        tombstones: &[bool],
+        tombstones: &ChunkedBitset,
     ) -> &mut IdIndex {
         self.get(slot_to_id, slot_to_doc_id, tombstones);
         self.index.get_mut().expect("id index built")
@@ -67,7 +68,7 @@ impl LazyIds {
         &self,
         slot_to_id: &Strs,
         slot_to_doc_id: &Strs,
-        tombstones: &[bool],
+        tombstones: &ChunkedBitset,
     ) -> bool {
         if let Some(ix) = self.index.get() {
             return ix.doc_ids_unique();
@@ -113,8 +114,12 @@ pub(super) struct IdIndex {
 
 impl IdIndex {
     /// Index every live slot.
-    pub(super) fn build(slot_to_id: &Strs, slot_to_doc_id: &Strs, tombstones: &[bool]) -> Self {
-        let live = tombstones.iter().filter(|&&t| !t).count();
+    pub(super) fn build(
+        slot_to_id: &Strs,
+        slot_to_doc_id: &Strs,
+        tombstones: &ChunkedBitset,
+    ) -> Self {
+        let live = tombstones.len() - tombstones.count_ones();
         let mut ix = Self {
             hasher: RandomState::new(),
             ids: HashTable::with_capacity(live),
@@ -122,7 +127,7 @@ impl IdIndex {
             multi_slot_docs: 0,
             some_doc_id_count: 0,
         };
-        for (slot, &dead) in tombstones.iter().enumerate() {
+        for (slot, dead) in tombstones.iter().enumerate() {
             if !dead {
                 ix.insert(slot, slot_to_id, slot_to_doc_id);
             }
@@ -243,8 +248,13 @@ mod tests {
 
     impl Model {
         fn index(&mut self) -> &mut IdIndex {
-            self.index
-                .get_or_insert_with(|| IdIndex::build(&self.ids, &self.docs, &self.dead))
+            self.index.get_or_insert_with(|| {
+                IdIndex::build(
+                    &self.ids,
+                    &self.docs,
+                    &ChunkedBitset::from_bools(&self.dead),
+                )
+            })
         }
 
         fn slot_of(&mut self, id: &str) -> Option<usize> {
@@ -353,7 +363,7 @@ mod tests {
                 }
                 m.check();
                 // A fresh build agrees with the incrementally maintained index.
-                let fresh = IdIndex::build(&m.ids, &m.docs, &m.dead);
+                let fresh = IdIndex::build(&m.ids, &m.docs, &ChunkedBitset::from_bools(&m.dead));
                 let (ids, docs, some_doc_count) = m.truth();
                 for (d, slots) in &docs {
                     prop_assert_eq!(fresh.doc_slots(d, &m.docs), Some(slots.as_slice()));
@@ -370,7 +380,7 @@ mod tests {
     fn an_insert_after_a_build_that_already_saw_the_slot_is_a_no_op() {
         let ids = vec![Some("a".to_string())];
         let docs = vec![Some("d".to_string())];
-        let mut ix = IdIndex::build(&ids, &docs, &[false]);
+        let mut ix = IdIndex::build(&ids, &docs, &ChunkedBitset::from_bools(&[false]));
         ix.insert(0, &ids, &docs);
         assert_eq!(ix.slot("a", &ids), Some(0));
         assert_eq!(ix.doc_slots("d", &docs), Some(&[0u32][..]));

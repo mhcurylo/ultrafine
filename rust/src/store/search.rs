@@ -120,7 +120,7 @@ pub(super) enum OwnedCandidates {
 }
 
 impl OwnedCandidates {
-    pub(super) fn as_mask<'a>(&'a self, tombstones: &'a [bool]) -> ScanMask<'a> {
+    pub(super) fn as_mask<'a>(&'a self, tombstones: &'a ChunkedBitset) -> ScanMask<'a> {
         match self {
             Self::All => ScanMask::All,
             Self::DeadMask {
