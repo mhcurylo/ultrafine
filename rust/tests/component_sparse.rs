@@ -455,3 +455,73 @@ fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
         Err(UltrafineError::CorruptIndex(msg)) if msg.contains("sparse_nnz")
     ));
 }
+
+/// Sparse and hybrid search stay exact while snapshots are held (appends land in tail chunks),
+/// across folds, overwrites, deletes, a checkpoint that writes the layered rows, compaction and
+/// reopen. The oracle applies the same writes with no snapshot held.
+#[test]
+fn sparse_tail_layers_match_an_unshared_store() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("s");
+    let mut store = open(&dir, StoreConfig::default()).unwrap();
+    let oracle = VerifiedStore::in_memory(Some(DIM), Metric::Cosine).unwrap();
+    let mut rng = Lcg(11);
+    let write = |store: &VerifiedStore, i: usize, rng: &mut Lcg| {
+        let sv = (i % 4 != 3).then(|| sparse_for(rng, 40, 8, 300));
+        let r = rec(i, sv, json!({ "even": i.is_multiple_of(2) }));
+        store.upsert(vec![r.clone()]).unwrap();
+        oracle.upsert(vec![r]).unwrap();
+    };
+    for i in 0..300 {
+        write(&store, i, &mut rng);
+    }
+    let compare = |store: &VerifiedStore, rng: &mut Lcg, label: &str| {
+        check_all(store, rng, label);
+        for _ in 0..5 {
+            let q = sparse_for(rng, 40, 10, 300);
+            let dense = [0.5f32, 1.0, -0.5, 0.25];
+            let opts = SearchOptions {
+                k: 7,
+                ..SearchOptions::default()
+            };
+            let hits = |s: &VerifiedStore| -> Vec<(String, f64)> {
+                s.search_hybrid(&dense, &q, 3, 1, &opts)
+                    .unwrap()
+                    .hits
+                    .into_iter()
+                    .map(|h| (h.id, h.score))
+                    .collect()
+            };
+            assert_eq!(hits(store), hits(&oracle), "{label} hybrid");
+        }
+    };
+    for round in 0..3 {
+        let pin = store.pin_version();
+        for i in 0..1500 {
+            let id = 300 + round * 1500 + i;
+            write(&store, id, &mut rng);
+            if i % 9 == 0 {
+                let old = format!("r{}", (id * 7) % (300 + round * 1500));
+                store.delete(std::slice::from_ref(&old)).unwrap();
+                oracle.delete(&[old]).unwrap();
+            }
+        }
+        compare(&store, &mut rng, &format!("round {round} pinned"));
+        drop(pin);
+        if round == 1 {
+            store.checkpoint().unwrap();
+        }
+    }
+    compare(&store, &mut rng, "after folds");
+    let _pin = store.pin_version();
+    write(&store, 9000, &mut rng);
+    store.checkpoint().unwrap();
+    store.close().unwrap();
+    drop(_pin);
+    drop(store);
+    store = open(&dir, StoreConfig::default()).unwrap();
+    compare(&store, &mut rng, "reopened");
+    store.compact().unwrap();
+    oracle.compact().unwrap();
+    compare(&store, &mut rng, "compacted");
+}

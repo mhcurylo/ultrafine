@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Debug;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -120,11 +121,6 @@ impl ExpiryIndex {
             .and_then(|s| self.by_slot.get(&s).copied())
     }
 
-    #[must_use]
-    pub(crate) fn contains(&self, slot: usize) -> bool {
-        u32::try_from(slot).is_ok_and(|s| self.by_slot.contains_key(&s))
-    }
-
     pub(crate) fn remove(&mut self, slot: usize) {
         let Ok(slot) = u32::try_from(slot) else {
             return;
@@ -132,11 +128,6 @@ impl ExpiryIndex {
         if let Some(at) = self.by_slot.remove(&slot) {
             self.order.remove(&(at, slot));
         }
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.by_slot.clear();
-        self.order.clear();
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -157,13 +148,6 @@ impl ExpiryIndex {
         out
     }
 
-    pub(crate) fn is_expired(&self, slot: usize, now_ms: u64) -> bool {
-        u32::try_from(slot)
-            .ok()
-            .and_then(|s| self.by_slot.get(&s))
-            .is_some_and(|&at| at <= now_ms)
-    }
-
     fn expired_iter(&self, now_ms: u64) -> impl Iterator<Item = u32> + '_ {
         self.order
             .range(..=(now_ms, u32::MAX))
@@ -174,16 +158,228 @@ impl ExpiryIndex {
         self.expired_iter(now_ms).next().is_some()
     }
 
-    pub(crate) fn expired_count(&self, now_ms: u64) -> usize {
-        self.expired_iter(now_ms).count()
-    }
-
     /// Expired slots at `now_ms`, or `None` when nothing has expired (the common fast path).
     pub(crate) fn expired_bitmap(&self, now_ms: u64) -> Option<RoaringBitmap> {
         if !self.any_expired(now_ms) {
             return None;
         }
         Some(self.expired_iter(now_ms).collect())
+    }
+}
+
+/// Delta layer shards, by slot: a write to a shared layer copies one shard.
+const EXPIRY_SHARDS: usize = 64;
+
+/// One Delta shard: `touched` holds every slot written while its layer was on top, which hides
+/// that slot's expiry in the layers below; `set` holds the expiries of those that have one.
+#[derive(Debug, Clone, Default)]
+struct ExpiryShard {
+    set: ExpiryIndex,
+    touched: RoaringBitmap,
+}
+
+/// One Delta layer as [`EXPIRY_SHARDS`] copy-on-write shards.
+#[derive(Debug, Clone)]
+struct ExpiryDelta {
+    shards: Arc<[Arc<ExpiryShard>; EXPIRY_SHARDS]>,
+    /// Slots the layer decides.
+    len: usize,
+}
+
+impl Default for ExpiryDelta {
+    fn default() -> Self {
+        let empty = Arc::new(ExpiryShard::default());
+        Self {
+            shards: Arc::new(std::array::from_fn(|_| Arc::clone(&empty))),
+            len: 0,
+        }
+    }
+}
+
+impl ExpiryDelta {
+    fn get(&self, slot: u32) -> Option<&ExpiryShard> {
+        let d = &self.shards[slot as usize % EXPIRY_SHARDS];
+        (self.len > 0 && d.touched.contains(slot)).then_some(&**d)
+    }
+
+    fn get_mut(&mut self, slot: u32) -> &mut ExpiryShard {
+        Arc::make_mut(&mut Arc::make_mut(&mut self.shards)[slot as usize % EXPIRY_SHARDS])
+    }
+
+    fn nonempty(&self) -> impl Iterator<Item = &ExpiryShard> {
+        self.shards
+            .iter()
+            .map(|d| &**d)
+            .filter(|d| self.len > 0 && !d.touched.is_empty())
+    }
+
+    /// `below` with this layer on top: a copy of `below` plus `O(layer)` changes.
+    fn over(&self, below: &ExpiryIndex) -> ExpiryIndex {
+        let mut next = below.clone();
+        for d in self.nonempty() {
+            for slot in &d.touched {
+                next.set(slot as usize, d.set.get(slot as usize));
+            }
+        }
+        next
+    }
+
+    /// `expired` (of the layers below, at `now_ms`) with this layer on top.
+    fn mask(&self, expired: &mut RoaringBitmap, now_ms: u64) {
+        for d in self.nonempty() {
+            *expired -= &d.touched;
+            expired.extend(d.set.expired_iter(now_ms));
+        }
+    }
+}
+
+/// Expiries as an immutable Main under two small Delta layers (`frozen` while a fold builds
+/// the next Main, `active`), so a write to a version a reader shares copies one Delta shard.
+/// A slot's expiry is the one in the top layer whose `touched` holds it, else Main's.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ExpiryLayers {
+    main: Arc<ExpiryIndex>,
+    frozen: ExpiryDelta,
+    active: ExpiryDelta,
+    /// Slots with an expiry.
+    len: usize,
+}
+
+/// The next Main from [`ExpiryLayers::build_next_main`], with the layers it was built from.
+pub(crate) struct FoldedExpiry {
+    from: Arc<ExpiryIndex>,
+    frozen: Arc<[Arc<ExpiryShard>; EXPIRY_SHARDS]>,
+    main: ExpiryIndex,
+}
+
+impl ExpiryLayers {
+    pub(crate) fn from_entries(entries: &[(u32, u64)]) -> Self {
+        Self::from_main(ExpiryIndex::from_entries(entries))
+    }
+
+    fn from_main(main: ExpiryIndex) -> Self {
+        Self {
+            len: main.len(),
+            main: Arc::new(main),
+            ..Self::default()
+        }
+    }
+
+    fn flat(&self) -> ExpiryIndex {
+        if self.delta_len() == 0 {
+            return (*self.main).clone();
+        }
+        self.active.over(&self.frozen.over(&self.main))
+    }
+
+    /// Persisted form, sorted by slot.
+    pub(crate) fn entries(&self) -> Vec<(u32, u64)> {
+        if self.delta_len() == 0 {
+            return self.main.entries();
+        }
+        self.flat().entries()
+    }
+
+    #[must_use]
+    pub(crate) fn get(&self, slot: usize) -> Option<u64> {
+        let s = u32::try_from(slot).ok()?;
+        match self.active.get(s).or_else(|| self.frozen.get(s)) {
+            Some(d) => d.set.get(slot),
+            None => self.main.get(slot),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn contains(&self, slot: usize) -> bool {
+        self.get(slot).is_some()
+    }
+
+    pub(crate) fn set(&mut self, slot: usize, expiry: Option<u64>) {
+        let s = u32::try_from(slot).expect("slot fits u32");
+        self.len = self.len + usize::from(expiry.is_some()) - usize::from(self.contains(slot));
+        if self.active.get(s).is_none()
+            && self.frozen.get(s).is_none()
+            && let Some(main) = Arc::get_mut(&mut self.main)
+        {
+            main.set(slot, expiry);
+            return;
+        }
+        if self.active.get(s).is_none() {
+            self.active.len += 1;
+        }
+        let d = self.active.get_mut(s);
+        d.touched.insert(s);
+        d.set.set(slot, expiry);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Renumber after compaction: `live_slots[new] = old`.
+    pub(crate) fn remapped(&self, live_slots: &[usize]) -> Self {
+        Self::from_main(self.flat().remapped(live_slots))
+    }
+
+    pub(crate) fn is_expired(&self, slot: usize, now_ms: u64) -> bool {
+        self.get(slot).is_some_and(|at| at <= now_ms)
+    }
+
+    pub(crate) fn expired_count(&self, now_ms: u64) -> usize {
+        self.expired_bitmap(now_ms).map_or(0, |b| b.len() as usize)
+    }
+
+    /// Expired slots at `now_ms`, or `None` when nothing has expired (the common fast path).
+    pub(crate) fn expired_bitmap(&self, now_ms: u64) -> Option<RoaringBitmap> {
+        if self.delta_len() == 0 {
+            return self.main.expired_bitmap(now_ms);
+        }
+        let any = |d: &ExpiryDelta| d.nonempty().any(|d| d.set.any_expired(now_ms));
+        if !self.main.any_expired(now_ms) && !any(&self.frozen) && !any(&self.active) {
+            return None;
+        }
+        let mut expired = self.main.expired_bitmap(now_ms).unwrap_or_default();
+        self.frozen.mask(&mut expired, now_ms);
+        self.active.mask(&mut expired, now_ms);
+        (!expired.is_empty()).then_some(expired)
+    }
+
+    /// Slots the Delta layers decide.
+    pub(crate) fn delta_len(&self) -> usize {
+        self.frozen.len + self.active.len
+    }
+
+    /// Start a fold: `active` becomes frozen. False when there is nothing to fold. A frozen
+    /// layer left by a fold that gave up stays and is folded first.
+    pub(crate) fn freeze(&mut self) -> bool {
+        if self.frozen.len == 0 {
+            self.frozen = std::mem::take(&mut self.active);
+        }
+        self.frozen.len > 0
+    }
+
+    /// The Main a fold installs: Main with the frozen layer on top. `O(Main)`.
+    pub(crate) fn build_next_main(&self) -> FoldedExpiry {
+        FoldedExpiry {
+            from: Arc::clone(&self.main),
+            frozen: Arc::clone(&self.frozen.shards),
+            main: self.frozen.over(&self.main),
+        }
+    }
+
+    /// Replace Main and the frozen layer with `next`, unless a reset or another fold came first.
+    /// While `next` exists it shares Main, so no write changed Main in place meanwhile.
+    pub(crate) fn install_main(&mut self, next: FoldedExpiry) -> bool {
+        if !Arc::ptr_eq(&self.main, &next.from) || !Arc::ptr_eq(&self.frozen.shards, &next.frozen) {
+            return false;
+        }
+        self.main = Arc::new(next.main);
+        self.frozen = ExpiryDelta::default();
+        true
     }
 }
 
@@ -216,8 +412,11 @@ mod tests {
         idx.set(3, None);
         assert_eq!(idx.len(), 2);
         assert!(idx.expired_bitmap(9).is_none());
-        assert_eq!(idx.expired_count(10), 1);
-        assert!(idx.is_expired(0, 10) && !idx.is_expired(2, 19) && !idx.is_expired(1, 99));
+        assert_eq!(idx.expired_bitmap(10).map(|b| b.len()), Some(1));
+        assert_eq!(
+            (idx.get(0), idx.get(1), idx.get(usize::MAX)),
+            (Some(10), None, None)
+        );
         assert_eq!(
             idx.expired_bitmap(u64::MAX)
                 .unwrap()
@@ -234,8 +433,55 @@ mod tests {
         idx.remove(0);
         idx.remove(usize::MAX);
         assert_eq!(idx.entries(), vec![(2, 20)]);
-        idx.clear();
+        idx.remove(2);
         assert_eq!(idx.len(), 0);
+    }
+
+    /// Writes to a shared Main land in the Delta, a write during a fold hides the frozen layer,
+    /// and a fold installs the same expiries (or gives up after a reset).
+    #[test]
+    fn layers_override_fold_and_give_up() {
+        let mut l = ExpiryLayers::from_entries(&[(0, 10), (1, 20), (2, 30)]);
+        l.set(3, Some(5));
+        let reader = l.clone();
+        l.set(0, None);
+        l.set(1, Some(40));
+        l.set(4, Some(15));
+        assert_eq!(l.delta_len(), 3);
+        assert!(l.freeze());
+        let fold = l.build_next_main();
+        // A second freeze keeps the frozen layer of the fold in progress.
+        assert!(l.freeze() && l.frozen.len == 3);
+        l.set(1, Some(8));
+        l.set(4, None);
+        l.set(5, Some(1));
+        let want = [None, Some(8), Some(30), Some(5), None, Some(1)];
+        let check = |l: &ExpiryLayers| {
+            assert_eq!((0..6).map(|s| l.get(s)).collect::<Vec<_>>(), want);
+            assert_eq!(l.len(), 4);
+            let at = |now| l.expired_bitmap(now).map(|b| b.iter().collect::<Vec<_>>());
+            assert_eq!(
+                (at(0), at(5), at(8)),
+                (None, Some(vec![3, 5]), Some(vec![1, 3, 5]))
+            );
+            assert_eq!(l.entries(), vec![(1, 8), (2, 30), (3, 5), (5, 1)]);
+        };
+        check(&l);
+        assert!(l.install_main(fold));
+        assert_eq!(l.delta_len(), 3);
+        check(&l);
+        assert_eq!(reader.get(0), Some(10));
+        assert_eq!(reader.len(), 4);
+        // A remap during a fold resets the layers; the fold gives up.
+        let _shared = l.clone();
+        l.set(2, None);
+        assert!(l.freeze());
+        let fold = l.build_next_main();
+        l = l.remapped(&[1, 3]);
+        assert!(!l.install_main(fold));
+        assert_eq!(l.entries(), vec![(0, 8), (1, 5)]);
+        l.clear();
+        assert!(!l.freeze());
     }
 
     #[test]

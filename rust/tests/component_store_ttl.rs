@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::wal::{WalOp, read_manifest, replay_wal, wal_file_name};
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, StoreConfig, UltrafineError,
-    UpsertRecord, VerifiedStore,
+    Clock, FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, StoreConfig,
+    UltrafineError, UpsertRecord, VerifiedStore,
 };
 
 const DIM: usize = 8;
@@ -515,4 +515,192 @@ fn wal_replay_and_clear_track_expiry() {
     assert_eq!(store.stats().ttl_records, 1);
     assert_eq!(ids(&store, None), ["r3"]);
     assert_eq!(store.now_ms(), 30);
+}
+
+#[derive(Debug, Clone)]
+enum TtlOp {
+    Upsert(usize, Option<u64>),
+    SetPayload(usize, Option<u64>),
+    Delete(usize),
+    /// Hold a snapshot, so later writes go to the expiry Delta.
+    Pin,
+    Unpin,
+    /// Single-row upserts of new ids past the fold size, under a pin.
+    Burst(u64),
+    Advance(u64),
+    Purge,
+    Compact,
+}
+
+fn ttl_op() -> impl proptest::strategy::Strategy<Value = TtlOp> {
+    use proptest::prelude::*;
+    let exp = prop::option::of(0u64..400);
+    prop_oneof![
+        3 => (0usize..40, exp.clone()).prop_map(|(i, e)| TtlOp::Upsert(i, e)),
+        3 => (0usize..40, exp).prop_map(|(i, e)| TtlOp::SetPayload(i, e)),
+        1 => (0usize..40).prop_map(TtlOp::Delete),
+        2 => Just(TtlOp::Pin),
+        1 => Just(TtlOp::Unpin),
+        1 => (0u64..400).prop_map(TtlOp::Burst),
+        2 => (0u64..60).prop_map(TtlOp::Advance),
+        1 => Just(TtlOp::Purge),
+        1 => Just(TtlOp::Compact),
+    ]
+}
+
+fn exp_payload(i: usize, e: Option<u64>) -> Value {
+    match e {
+        Some(at) => json!({"i": i, "expires_at_ms": at}),
+        None => json!({"i": i}),
+    }
+}
+
+fn check_ttl_model(
+    store: &VerifiedStore,
+    model: &std::collections::HashMap<String, Option<u64>>,
+    now: u64,
+) {
+    let mut want: Vec<String> = model
+        .iter()
+        .filter(|(_, e)| e.is_none_or(|at| at > now))
+        .map(|(id, _)| id.clone())
+        .collect();
+    want.sort();
+    let mut got = ids(store, None);
+    got.sort();
+    assert_eq!(got, want);
+    let st = store.stats();
+    assert_eq!(
+        st.ttl_records,
+        model.values().filter(|e| e.is_some()).count()
+    );
+    let expired = model
+        .values()
+        .filter(|e| e.is_some_and(|at| at <= now))
+        .count();
+    assert_eq!(st.expired_unpurged, expired);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+    /// TTL hiding, counts and purges stay exact while snapshots are held (writes land in the
+    /// expiry Delta layers), across folds past the fold size and compaction.
+    #[test]
+    fn prop_layered_expiry_matches_model(ops in proptest::collection::vec(ttl_op(), 0..30)) {
+        let clock = Arc::new(ManualClock::new(100));
+        let store = mem_with_clock(&clock);
+        let mut model = std::collections::HashMap::new();
+        let mut pin = None;
+        let mut bursts = 0usize;
+        for op in ops {
+            match op {
+                TtlOp::Upsert(i, e) => {
+                    store.upsert(vec![rec(i, exp_payload(i, e))]).unwrap();
+                    model.insert(format!("r{i}"), e);
+                }
+                TtlOp::SetPayload(i, e) => {
+                    let id = format!("r{i}");
+                    // An expired record is invisible, so `update` leaves it alone.
+                    let visible = model.get(&id).is_some_and(|x| x.is_none_or(|at| at > clock.now_ms()));
+                    let changed = store.update(&id, None, Some(exp_payload(i, e))).unwrap();
+                    proptest::prop_assert_eq!(changed, visible);
+                    if changed {
+                        model.insert(id, e);
+                    }
+                }
+                TtlOp::Delete(i) => {
+                    let id = format!("r{i}");
+                    store.delete(std::slice::from_ref(&id)).unwrap();
+                    model.remove(&id);
+                }
+                TtlOp::Pin => pin = Some(store.pin_version()),
+                TtlOp::Unpin => pin = None,
+                TtlOp::Burst(seed) => {
+                    let held = store.pin_version();
+                    for k in 0..1100usize {
+                        let i = 1000 + bursts * 1100 + k;
+                        let e = (k % 3 != 0).then_some(seed + (k as u64 % 300));
+                        store.upsert(vec![rec(i, exp_payload(i, e))]).unwrap();
+                        model.insert(format!("r{i}"), e);
+                    }
+                    drop(held);
+                    bursts += 1;
+                }
+                TtlOp::Advance(ms) => clock.advance(ms),
+                TtlOp::Purge => {
+                    let now = clock.now_ms();
+                    let n = store.purge_expired().unwrap();
+                    let before = model.len();
+                    model.retain(|_, e| e.is_none_or(|at| at > now));
+                    proptest::prop_assert_eq!(n, before - model.len());
+                }
+                TtlOp::Compact => store.compact().unwrap(),
+            }
+            check_ttl_model(&store, &model, clock.now_ms());
+        }
+        drop(pin);
+    }
+}
+
+/// Expiry folds race with writes, payload rewrites, pinned readers and compaction; expiries
+/// match the payloads afterwards.
+#[test]
+fn layered_expiry_survives_concurrent_folds() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let clock = Arc::new(ManualClock::new(0));
+    let store = Arc::new(mem_with_clock(&clock));
+    let stop = Arc::new(AtomicBool::new(false));
+    type Step = Box<dyn Fn(&VerifiedStore, u64) + Send>;
+    let spawn = |f: Step| {
+        let (store, stop) = (Arc::clone(&store), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let mut k = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                f(&store, k);
+                k += 1;
+            }
+        })
+    };
+    let threads = [
+        spawn(Box::new(|s, _| {
+            let _pin = s.pin_version();
+            let _ = s.stats();
+        })),
+        spawn(Box::new(|s, k| {
+            let i = ((k * 13) % 4000) as usize;
+            let e = (k % 4 != 0).then_some(1 + (k * 7) % 500);
+            s.update(&format!("r{i}"), None, Some(exp_payload(i, e)))
+                .unwrap();
+        })),
+        spawn(Box::new(|s, _| {
+            s.compact().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        })),
+    ];
+    let mut pin = store.pin_version();
+    for k in 0..12_000usize {
+        if k % 1000 == 0 {
+            pin = store.pin_version();
+        }
+        let i = k % 4000;
+        let e = (k % 3 != 0).then_some(1 + (k as u64 * 11) % 500);
+        store.upsert(vec![rec(i, exp_payload(i, e))]).unwrap();
+        if k % 5 == 0 {
+            store.delete(&[format!("r{}", (k * 7) % 4000)]).unwrap();
+        }
+    }
+    drop(pin);
+    stop.store(true, Ordering::Relaxed);
+    for t in threads {
+        t.join().unwrap();
+    }
+    let model: std::collections::HashMap<String, Option<u64>> = (0..4000)
+        .filter_map(|i| store.get(&format!("r{i}")))
+        .map(|r| (r.id, r.payload.get("expires_at_ms").and_then(Value::as_u64)))
+        .collect();
+    for now in [0, 250, 600] {
+        clock.set(now);
+        check_ttl_model(&store, &model, now);
+    }
 }

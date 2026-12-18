@@ -56,11 +56,13 @@ use crate::quant::{
     prepare_unit_f32_into, prepare_unit_f32_padded, prepare_unit_f64_into, prepare_unit_f64_padded,
     q20_to_f64, validate_finite_f32, validate_finite_f64,
 };
-use crate::sparse::{SPARSE_FILE, SlotScores, SparseIndex, SparseSearchStats, SparseVector};
+use crate::sparse::{
+    SPARSE_FILE, SlotScores, SparseIndex, SparseLayers, SparseSearchStats, SparseVector,
+};
 use crate::state_hash::StateHasher;
 use crate::threads::{INLINE, ThreadBudget, Threads, fan_out};
 use crate::threshold;
-use crate::ttl::{Clock, ExpiryIndex, SystemClock, expiry_of, validate_expiry};
+use crate::ttl::{Clock, ExpiryLayers, SystemClock, expiry_of, validate_expiry};
 use crate::wal::{
     DirLock, FsyncPolicy, MANIFEST_FORMAT_VERSION, Manifest, StoreConfig, WalOp, WalSync,
     WalVector, WalWriter, cleanup_orphaned_files, gen_dir_name, read_manifest, replay_wal_with,
@@ -193,7 +195,7 @@ pub struct VerifiedStore {
     /// fixes the state while readers continue on snapshots: `compact()` builds the new
     /// generation that way and publishes only the swap.
     writer: Mutex<()>,
-    /// Held by the one fold in progress (see [`Self::fold_ids`]).
+    /// Held by the one fold in progress (see [`Self::fold_deltas`]).
     fold: Mutex<()>,
     /// The exclusive directory lock of a writable persisted store, released by `close()`.
     dir_lock: Mutex<Option<DirLock>>,
@@ -508,7 +510,7 @@ impl VerifiedStore {
             expiry: Arc::default(),
             clock: Arc::new(SystemClock),
             applied_wal_len: None,
-            sparse: Arc::new(SparseIndex::with_empty_rows(0)),
+            sparse: Arc::default(),
             sparse_scale: config.sparse_scale,
             wal_sync: Arc::default(),
             pending_sync: None,
@@ -767,7 +769,7 @@ impl VerifiedStore {
             expiry: Arc::new(expiry),
             clock: Arc::new(SystemClock),
             applied_wal_len,
-            sparse: Arc::new(sparse),
+            sparse: Arc::new(SparseLayers::from_main(sparse)),
             sparse_scale,
             wal_sync: Arc::default(),
             pending_sync: None,
@@ -1017,7 +1019,10 @@ impl VerifiedStore {
         };
         let compact_due = std::mem::take(&mut guard.compact_due);
         let checkpoint_due = std::mem::take(&mut guard.checkpoint_due);
-        let fold_due = guard.ids_fold_due() || guard.meta_fold_due();
+        let fold_due = guard.ids_fold_due()
+            || guard.meta_fold_due()
+            || guard.expiry_fold_due()
+            || guard.sparse_fold_due();
         let pending = guard.pending_sync.take();
         drop(guard);
         drop(poison);
@@ -1040,7 +1045,7 @@ impl VerifiedStore {
             self.fold_disk()?;
         }
         if fold_due {
-            self.fold_ids();
+            self.fold_deltas();
         }
         Ok(out)
     }
@@ -1094,11 +1099,12 @@ impl VerifiedStore {
         }
     }
 
-    /// Fold the id and payload-index Deltas into their next Mains (see `LazyIds`,
-    /// `MetaLayers`): freeze them under the writer mutex, build from that version holding no
-    /// lock (writes and searches continue), then install under the writer mutex. Skipped
-    /// while another fold runs; dropped if slots were renumbered meanwhile.
-    fn fold_ids(&self) {
+    /// Fold the id, payload-index, expiry and sparse Deltas into their next Mains (see
+    /// `LazyIds`, `MetaLayers`, `ExpiryLayers`, `SparseLayers`): freeze them under the writer
+    /// mutex, build from that version holding no lock (writes and searches continue), then
+    /// install under the writer mutex. Skipped while another fold runs; dropped if slots were
+    /// renumbered meanwhile.
+    fn fold_deltas(&self) {
         let _fold = match self.fold.try_lock() {
             Ok(g) => g,
             Err(TryLockError::Poisoned(p)) => p.into_inner(),
@@ -1113,18 +1119,22 @@ impl VerifiedStore {
             let n_slots = guard.slot_to_id.len();
             let ids = guard.ids_fold_due() && guard.ids.freeze(n_slots);
             let meta = guard.meta_fold_due() && Arc::make_mut(&mut guard.meta_index).freeze();
-            if !ids && !meta {
+            let expiry = guard.expiry_fold_due() && Arc::make_mut(&mut guard.expiry).freeze();
+            let sparse = guard.sparse_fold_due() && Arc::make_mut(&mut guard.sparse).freeze();
+            if !ids && !meta && !expiry && !sparse {
                 return;
             }
             drop(guard);
-            (self.read_inner(), ids, meta)
+            (self.read_inner(), ids, meta, expiry, sparse)
         };
-        let (snap, ids, meta) = snap;
+        let (snap, ids, meta, expiry, sparse) = snap;
         let next_ids = ids.then(|| {
             snap.ids
                 .build_next_main(&snap.slot_to_id, &snap.slot_to_doc_id, &snap.tombstones)
         });
         let next_meta = meta.then(|| snap.meta_index.build_next_main());
+        let next_expiry = expiry.then(|| snap.expiry.build_next_main());
+        let next_sparse = sparse.then(|| snap.sparse.build_next_main());
         drop(snap);
         let _writer = self.lock_writer();
         let mut guard = self.write_inner();
@@ -1133,6 +1143,12 @@ impl VerifiedStore {
         }
         if let Some(next) = next_meta {
             Arc::make_mut(&mut guard.meta_index).install_main(next);
+        }
+        if let Some(next) = next_expiry {
+            Arc::make_mut(&mut guard.expiry).install_main(next);
+        }
+        if let Some(next) = next_sparse {
+            Arc::make_mut(&mut guard.sparse).install_main(next);
         }
     }
 

@@ -38,14 +38,14 @@ pub(super) struct StoreInner {
     /// whenever slots are renumbered (`compact`, `clear`).
     pub(super) layout_epoch: u64,
     /// Records carrying the reserved `expires_at_ms` payload key (TTL as data).
-    pub(super) expiry: Arc<ExpiryIndex>,
+    pub(super) expiry: Arc<ExpiryLayers>,
     pub(super) clock: Arc<dyn Clock>,
     /// Read-only handles: bytes of the generation WAL reflected in memory (header + applied
     /// frames), i.e. the prefix `backup` copies. `None` for writers (they flush and copy the
     /// whole file).
     pub(super) applied_wal_len: Option<u64>,
     /// Per-slot sparse rows (empty rows for slots without one) and their postings.
-    pub(super) sparse: Arc<SparseIndex>,
+    pub(super) sparse: Arc<SparseLayers>,
     /// The collection's float → `u16` sparse weight scale, persisted in the manifest.
     pub(super) sparse_scale: Option<u32>,
     /// WAL durability shared outside the lock: group-commit leader sync and poisoning.
@@ -66,10 +66,11 @@ pub(super) struct StoreInner {
 pub(super) const DELTA_CAP: usize = 65_536;
 /// Delta slots below which no fold runs; Main slots below which every checkpoint is full.
 pub(super) const DELTA_MIN: usize = 1024;
-/// Payload-index Delta slots at which a fold is due: a filtered query evaluates every Delta
-/// shard, so this Delta is kept below [`DELTA_CAP`] (at 16 Ki on 1M rows, `count` of a keyword
-/// filter is 22 µs vs 1 µs folded).
-const META_DELTA_CAP: usize = 16_384;
+/// Payload-index, expiry and sparse Delta slots at which a fold is due: a filtered query, a
+/// TTL mask or a sparse search visits every Delta shard or chunk, so these Deltas stay below
+/// [`DELTA_CAP`] (at 16 Ki on 1M
+/// rows, `count` of a keyword filter is 22 µs vs 1 µs folded).
+const SIDE_DELTA_CAP: usize = 16_384;
 
 /// A checkpoint written by [`StoreInner::checkpoint_write`], not yet live in memory.
 pub(super) enum Checkpointed {
@@ -99,8 +100,8 @@ pub(super) struct Compacted {
     slot_to_doc_id: Vec<Option<String>>,
     norms: Vec<u64>,
     tombstones: ChunkedBitset,
-    expiry: ExpiryIndex,
-    sparse: SparseIndex,
+    expiry: ExpiryLayers,
+    sparse: SparseLayers,
     unique_doc_ids: Option<bool>,
     /// Persisted stores: the generation written to disk (everything but its WAL and manifest).
     disk: Option<CompactedGen>,
@@ -222,11 +223,22 @@ impl StoreInner {
         delta >= main.clamp(DELTA_MIN, DELTA_CAP)
     }
 
-    /// The payload-index Delta has reached its fold size: the live count while under
-    /// [`META_DELTA_CAP`] slots, else `META_DELTA_CAP`.
+    /// `delta` side-structure Delta slots have reached a fold: the live count while under
+    /// [`SIDE_DELTA_CAP`], else `SIDE_DELTA_CAP`.
+    fn side_fold_due(&self, delta: usize) -> bool {
+        delta > 0 && delta >= self.live_count.clamp(DELTA_MIN, SIDE_DELTA_CAP)
+    }
+
     pub(super) fn meta_fold_due(&self) -> bool {
-        let delta = self.meta_index.delta_len();
-        delta > 0 && delta >= self.live_count.clamp(DELTA_MIN, META_DELTA_CAP)
+        self.side_fold_due(self.meta_index.delta_len())
+    }
+
+    pub(super) fn expiry_fold_due(&self) -> bool {
+        self.side_fold_due(self.expiry.delta_len())
+    }
+
+    pub(super) fn sparse_fold_due(&self) -> bool {
+        self.side_fold_due(self.sparse.delta_len())
     }
 
     /// Single choke point for every mutation: rejects writes once the store is closed.

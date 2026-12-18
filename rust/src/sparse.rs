@@ -20,6 +20,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::engine::TiePolicy;
 use crate::error::{Result, UltrafineError};
@@ -222,6 +223,13 @@ impl SparseIndex {
         self.dims.len()
     }
 
+    /// Append the row of `slot` (`>= n_slots()`), with empty rows before it.
+    fn push_row_at(&mut self, slot: usize, row: Option<&SparseVector>) {
+        debug_assert!(slot >= self.n_slots);
+        self.n_slots = slot;
+        self.push_row(row);
+    }
+
     /// Append the row of the next slot (`n_slots()`); `None` is an empty row.
     pub fn push_row(&mut self, row: Option<&SparseVector>) {
         let slot = self.n_slots;
@@ -303,6 +311,22 @@ impl SparseIndex {
         if k == 0 {
             return (Vec::new(), stats);
         }
+        let (scored, postings) = self.scored(query, k, candidates, allowed);
+        let (out, ties_beyond_k) = top_k_with_ties(scored, k, tie_key, policy);
+        stats.postings_scored = postings;
+        stats.ties_beyond_k = ties_beyond_k;
+        (out, stats)
+    }
+
+    /// `(score, slot)` covering the top-`k` (`k > 0`) of [`Self::search_by`] and the `k`-th
+    /// score's tie class, and the postings read.
+    fn scored(
+        &self,
+        query: &SparseVector,
+        k: usize,
+        candidates: Option<&[usize]>,
+        allowed: impl Fn(usize) -> bool,
+    ) -> (Vec<(u64, usize)>, usize) {
         let terms: Vec<(u16, &Postings)> = query
             .indices
             .iter()
@@ -310,19 +334,13 @@ impl SparseIndex {
             .filter_map(|(d, &q)| self.postings.get(d).map(|p| (q, p)))
             .collect();
         let postings: usize = terms.iter().map(|(_, p)| p.slots.len()).sum();
-        let scored = match candidates {
-            Some(cands) if self.forward_is_cheaper(query, cands, postings) => {
-                stats.postings_scored = cands.iter().map(|&s| self.row_nnz(s)).sum();
-                self.score_forward(query, cands, &allowed)
-            }
-            _ => {
-                stats.postings_scored = postings;
-                self.score_taat(&terms, candidates, k, &allowed)
-            }
-        };
-        let (out, ties_beyond_k) = top_k_with_ties(scored, k, tie_key, policy);
-        stats.ties_beyond_k = ties_beyond_k;
-        (out, stats)
+        match candidates {
+            Some(cands) if self.forward_is_cheaper(query, cands, postings) => (
+                self.score_forward(query, cands, &allowed),
+                cands.iter().map(|&s| self.row_nnz(s)).sum(),
+            ),
+            _ => (self.score_taat(&terms, candidates, k, &allowed), postings),
+        }
     }
 
     /// The exact score `Σ q_j·w_j` of every slot (`0` without a shared term), its maximum, and
@@ -621,6 +639,272 @@ fn top_k_with_ties<K: Ord>(
     )
 }
 
+/// Slots one tail chunk spans: a write to a shared tail copies at most this many rows.
+const TAIL_CHUNK: usize = 1024;
+
+/// Sparse rows as an immutable Main (slots `0..main.n_slots()`) and tail chunks of later
+/// slots, so an append to a version a reader shares copies one chunk. Rows are append-only;
+/// a slot past every layer has an empty row.
+///
+/// Each layer's [`SparseIndex::scored`] covers that layer's top-`k` and its `k`-th score's tie
+/// class. A layer's `k`-th score is at most the global one, so the union covers the global
+/// top-`k` and tie class, and one [`top_k_with_ties`] over it equals the search of one index.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SparseLayers {
+    main: Arc<SparseIndex>,
+    /// `(first slot, rows)` per chunk, ascending and disjoint.
+    tail: Vec<(usize, Arc<SparseIndex>)>,
+    /// Leading tail chunks a fold has taken; they take no appends.
+    sealed: usize,
+    n_slots: usize,
+}
+
+/// The next Main from [`SparseLayers::build_next_main`], with the layers it was built from.
+pub(crate) struct FoldedSparse {
+    from: Arc<SparseIndex>,
+    chunks: Vec<Arc<SparseIndex>>,
+    main: SparseIndex,
+}
+
+impl SparseLayers {
+    pub(crate) fn from_main(main: SparseIndex) -> Self {
+        Self {
+            n_slots: main.n_slots,
+            main: Arc::new(main),
+            ..Self::default()
+        }
+    }
+
+    fn layers(&self) -> impl Iterator<Item = (usize, &SparseIndex)> {
+        std::iter::once((0, &*self.main)).chain(self.tail.iter().map(|(b, c)| (*b, &**c)))
+    }
+
+    /// The layer holding `slot` and the slot's number in it.
+    fn locate(&self, slot: usize) -> Option<(&SparseIndex, usize)> {
+        if slot < self.main.n_slots {
+            return Some((&self.main, slot));
+        }
+        let i = self
+            .tail
+            .partition_point(|(b, _)| *b <= slot)
+            .checked_sub(1)?;
+        let (base, c) = &self.tail[i];
+        (slot - base < c.n_slots).then(|| (&**c, slot - base))
+    }
+
+    #[must_use]
+    pub(crate) fn nnz(&self) -> usize {
+        self.layers().map(|(_, l)| l.nnz()).sum()
+    }
+
+    #[must_use]
+    pub(crate) fn row_nnz(&self, slot: usize) -> usize {
+        self.locate(slot).map_or(0, |(l, s)| l.row_nnz(s))
+    }
+
+    #[must_use]
+    pub(crate) fn row_parts(&self, slot: usize) -> (&[u32], &[u16]) {
+        self.locate(slot)
+            .map_or((&[], &[]), |(l, s)| l.row_parts(s))
+    }
+
+    #[must_use]
+    pub(crate) fn row(&self, slot: usize) -> Option<SparseVector> {
+        self.locate(slot).and_then(|(l, s)| l.row(s))
+    }
+
+    /// Append the row of the next slot (`n_slots()`); `None` is an empty row.
+    pub(crate) fn push_row(&mut self, row: Option<&SparseVector>) {
+        let slot = self.n_slots;
+        self.n_slots += 1;
+        if self.tail.is_empty()
+            && self.main.n_slots == slot
+            && let Some(main) = Arc::get_mut(&mut self.main)
+        {
+            main.push_row(row);
+            return;
+        }
+        let Some(row) = row.filter(|v| !v.indices.is_empty()) else {
+            return;
+        };
+        let open = self.tail.len() > self.sealed
+            && self.tail.last().is_some_and(|(b, _)| slot - b < TAIL_CHUNK);
+        if !open {
+            self.tail.push((slot, Arc::new(SparseIndex::default())));
+        }
+        let (base, c) = self.tail.last_mut().expect("a tail chunk is open");
+        Arc::make_mut(c).push_row_at(slot - *base, Some(row));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// One index of every row.
+    fn flat(&self) -> SparseIndex {
+        let mut out = (*self.main).clone();
+        for (base, c) in &self.tail {
+            for s in 0..c.n_slots {
+                out.push_row_at(base + s, c.row(s).as_ref());
+            }
+        }
+        out.n_slots = self.n_slots;
+        out
+    }
+
+    /// Rebuild keeping `live_slots` (ascending old slots), renumbered `0..`.
+    #[must_use]
+    pub(crate) fn compacted(&self, live_slots: &[usize]) -> Self {
+        let mut out = SparseIndex::with_empty_rows(0);
+        for &s in live_slots {
+            out.push_row(self.row(s).as_ref());
+        }
+        Self::from_main(out)
+    }
+
+    /// Persist the rows ([`SparseIndex::write`]).
+    pub(crate) fn write(&self, path: &Path) -> Result<()> {
+        if self.tail.is_empty() && self.main.n_slots == self.n_slots {
+            return self.main.write(path);
+        }
+        self.flat().write(path)
+    }
+
+    /// [`SparseIndex::search_by`] over every layer.
+    pub(crate) fn search_by<K: Ord>(
+        &self,
+        query: &SparseVector,
+        k: usize,
+        candidates: Option<&[usize]>,
+        allowed: impl Fn(usize) -> bool,
+        tie_key: impl Fn(usize) -> K,
+        policy: TiePolicy,
+    ) -> (Vec<(usize, u64)>, SparseSearchStats) {
+        let mut stats = SparseSearchStats::default();
+        if k == 0 {
+            return (Vec::new(), stats);
+        }
+        let mut scored = Vec::new();
+        for (base, l) in self.layers() {
+            let end = base + l.n_slots;
+            let (mut part, postings) = match candidates {
+                Some(c) => {
+                    let c = &c[c.partition_point(|&s| s < base)..c.partition_point(|&s| s < end)];
+                    if c.is_empty() {
+                        continue;
+                    }
+                    let local: Vec<usize>;
+                    let c = if base == 0 {
+                        c
+                    } else {
+                        local = c.iter().map(|&s| s - base).collect();
+                        &local
+                    };
+                    l.scored(query, k, Some(c), |s| allowed(base + s))
+                }
+                None => l.scored(query, k, None, |s| allowed(base + s)),
+            };
+            if base > 0 {
+                part.iter_mut().for_each(|x| x.1 += base);
+            }
+            scored.append(&mut part);
+            stats.postings_scored += postings;
+        }
+        let (out, ties_beyond_k) = top_k_with_ties(scored, k, tie_key, policy);
+        stats.ties_beyond_k = ties_beyond_k;
+        (out, stats)
+    }
+
+    /// [`SparseIndex::scores_all`] over every slot.
+    #[must_use]
+    pub(crate) fn scores_all(&self, query: &SparseVector) -> (SlotScores, u64, usize) {
+        let (main, mut max, mut postings) = self.main.scores_all(query);
+        if self.tail.is_empty() && self.main.n_slots == self.n_slots {
+            return (main, max, postings);
+        }
+        let mut parts = vec![(0, main)];
+        for (base, c) in &self.tail {
+            let (sc, m, p) = c.scores_all(query);
+            max = max.max(m);
+            postings += p;
+            parts.push((*base, sc));
+        }
+        let wide = parts.iter().any(|(_, s)| matches!(s, SlotScores::U64(_)));
+        let n = self.n_slots;
+        let scores = if wide {
+            let mut acc = vec![0u64; n];
+            for (base, sc) in &parts {
+                match sc {
+                    SlotScores::U32(v) => acc[*base..base + v.len()]
+                        .iter_mut()
+                        .zip(v)
+                        .for_each(|(a, &x)| *a = u64::from(x)),
+                    SlotScores::U64(v) => acc[*base..base + v.len()].copy_from_slice(v),
+                }
+            }
+            SlotScores::U64(acc)
+        } else {
+            let mut acc = vec![0u32; n];
+            for (base, sc) in &parts {
+                if let SlotScores::U32(v) = sc {
+                    acc[*base..base + v.len()].copy_from_slice(v);
+                }
+            }
+            SlotScores::U32(acc)
+        };
+        (scores, max, postings)
+    }
+
+    /// Tail slots past Main.
+    pub(crate) fn delta_len(&self) -> usize {
+        self.tail.first().map_or(0, |(b, _)| self.n_slots - b)
+    }
+
+    /// Start a fold: seal the tail chunks. False when there is nothing to fold. Chunks left
+    /// sealed by a fold that gave up stay and are folded first.
+    pub(crate) fn freeze(&mut self) -> bool {
+        if self.sealed == 0 {
+            self.sealed = self.tail.len();
+        }
+        self.sealed > 0
+    }
+
+    /// The Main a fold installs: Main with the sealed chunks appended. `O(Main)`.
+    pub(crate) fn build_next_main(&self) -> FoldedSparse {
+        let sealed = &self.tail[..self.sealed];
+        let mut main = (*self.main).clone();
+        for (base, c) in sealed {
+            for s in 0..c.n_slots {
+                main.push_row_at(base + s, c.row(s).as_ref());
+            }
+        }
+        FoldedSparse {
+            from: Arc::clone(&self.main),
+            chunks: sealed.iter().map(|(_, c)| Arc::clone(c)).collect(),
+            main,
+        }
+    }
+
+    /// Replace Main and the sealed chunks with `next`, unless a reset or another fold came
+    /// first.
+    pub(crate) fn install_main(&mut self, next: FoldedSparse) -> bool {
+        let same = Arc::ptr_eq(&self.main, &next.from)
+            && self.sealed == next.chunks.len()
+            && self
+                .tail
+                .iter()
+                .zip(&next.chunks)
+                .all(|((_, a), b)| Arc::ptr_eq(a, b));
+        if !same {
+            return false;
+        }
+        self.tail.drain(..self.sealed);
+        self.sealed = 0;
+        self.main = Arc::new(next.main);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,6 +989,134 @@ mod tests {
         assert!(SparseVector::new(vec![1], vec![]).is_err());
         assert_eq!(v.dot(&sv(&[(1, 3), (4, 7), (9, 10)])), 35);
         assert_eq!(v.dot(&sv(&[(0, 3), (2, 7)])), 0);
+    }
+
+    /// Rows of slot `s` for the layer tests: every third slot empty, small weights so ties
+    /// are common.
+    fn layer_row(s: usize) -> Option<SparseVector> {
+        (s % 3 != 2).then(|| {
+            sv(&[
+                ((s % 5) as u32, 1 + (s % 4) as u16),
+                (7, 1 + (s % 2) as u16),
+            ])
+        })
+    }
+
+    /// Layered search, scores and rows equal those of one index over the same rows.
+    fn same_as_flat(l: &SparseLayers, n: usize) {
+        let mut flat = SparseIndex::with_empty_rows(0);
+        for s in 0..n {
+            flat.push_row(layer_row(s).as_ref());
+        }
+        assert_eq!(l.nnz(), flat.nnz());
+        for s in 0..n + 3 {
+            assert_eq!(l.row(s), flat.row(s));
+            assert_eq!(l.row_nnz(s), flat.row_nnz(s));
+        }
+        let cands: Vec<usize> = (0..n).filter(|s| s % 4 != 1).collect();
+        for q in [sv(&[(0, 2), (7, 1)]), sv(&[(3, 1)]), sv(&[(9, 1)])] {
+            let (sc, max, _) = l.scores_all(&q);
+            let (fsc, fmax, _) = flat.scores_all(&q);
+            assert_eq!(
+                (0..n).map(|s| sc.get(s)).collect::<Vec<_>>(),
+                (0..n).map(|s| fsc.get(s)).collect::<Vec<_>>()
+            );
+            assert_eq!(max, fmax);
+            for k in [1, 3, 50] {
+                for policy in [
+                    TiePolicy::Cut,
+                    TiePolicy::IncludeAll,
+                    TiePolicy::IncludeUpTo(k + 2),
+                ] {
+                    for c in [None, Some(cands.as_slice())] {
+                        let ok = |s: usize| s % 7 != 3;
+                        let key = |s: usize| Reverse(s);
+                        let (a, sa) = l.search_by(&q, k, c, ok, key, policy);
+                        let (b, sb) = flat.search_by(&q, k, c, ok, key, policy);
+                        assert_eq!((a, sa.ties_beyond_k), (b, sb.ties_beyond_k));
+                    }
+                }
+            }
+            assert!(
+                l.search_by(&q, 0, None, |_| true, |s| s, TiePolicy::Cut)
+                    .0
+                    .is_empty()
+            );
+        }
+    }
+
+    /// Appends to a shared Main land in tail chunks, a fold seals and installs them while
+    /// appends continue, and a reset makes it give up.
+    #[test]
+    fn layers_append_fold_and_give_up() {
+        fn push(l: &mut SparseLayers, n: &mut usize, upto: usize) {
+            while *n < upto {
+                l.push_row(layer_row(*n).as_ref());
+                *n += 1;
+            }
+        }
+        let mut l = SparseLayers::default();
+        let mut n = 0;
+        push(&mut l, &mut n, 40);
+        assert_eq!(l.delta_len(), 0);
+        let reader = l.clone();
+        push(&mut l, &mut n, 40 + TAIL_CHUNK + 300);
+        assert!(l.tail.len() >= 2);
+        same_as_flat(&l, n);
+        same_as_flat(&reader, 40);
+        assert!(l.freeze());
+        let fold = l.build_next_main();
+        // A second freeze keeps the sealed chunks of the fold in progress.
+        let sealed = l.sealed;
+        assert!(l.freeze() && l.sealed == sealed);
+        let upto = n + 10;
+        push(&mut l, &mut n, upto);
+        let sealed_end = l.tail[l.sealed - 1].0 + l.tail[l.sealed - 1].1.n_slots;
+        assert!(l.tail.last().unwrap().0 >= sealed_end);
+        same_as_flat(&l, n);
+        assert!(l.install_main(fold));
+        assert_eq!(l.sealed, 0);
+        same_as_flat(&l, n);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sparse.bin");
+        l.write(&path).unwrap();
+        let back = SparseLayers::from_main(SparseIndex::read(&path, n).unwrap());
+        same_as_flat(&back, n);
+        // Trailing empty rows past every layer still count as slots.
+        let _shared = l.clone();
+        let upto = n + (2 + 3 - n % 3) % 3;
+        push(&mut l, &mut n, upto);
+        assert!(layer_row(n).is_none());
+        l.push_row(None);
+        n += 1;
+        same_as_flat(&l, n);
+        l.write(&path).unwrap();
+        assert_eq!(SparseIndex::read(&path, n).unwrap().n_slots(), n);
+        assert!(l.freeze());
+        let fold = l.build_next_main();
+        l = l.compacted(&(0..n).collect::<Vec<_>>());
+        assert!(!l.install_main(fold));
+        same_as_flat(&l, n);
+        l.clear();
+        assert!(!l.freeze());
+    }
+
+    /// Scores past `u32` in one layer widen every layer's scores to `u64`.
+    #[test]
+    fn layers_widen_scores_to_u64() {
+        let mut l = SparseLayers::default();
+        l.push_row(Some(&sv(&[(0, 3), (1, 2)])));
+        let _reader = l.clone();
+        l.push_row(Some(&sv(&[(0, u16::MAX), (1, u16::MAX)])));
+        l.push_row(None);
+        let q = sv(&[(0, u16::MAX), (1, u16::MAX)]);
+        let (sc, max, _) = l.scores_all(&q);
+        let big = 2 * u64::from(u16::MAX) * u64::from(u16::MAX);
+        assert!(matches!(sc, SlotScores::U64(_)));
+        assert_eq!(
+            (sc.get(0), sc.get(1), sc.get(2), max),
+            (5 * u64::from(u16::MAX), big, 0, big)
+        );
     }
 
     fn brute(

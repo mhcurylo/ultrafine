@@ -26,7 +26,7 @@ pub(super) fn write_store_state(
     tombstones: &[bool],
     indexed_fields: &[(String, FieldIndexType)],
     expiries: &[(u32, u64)],
-    sparse: &SparseIndex,
+    sparse: &SparseLayers,
 ) -> Result<()> {
     let sparse_path = gen_dir.join(SPARSE_FILE);
     if sparse.nnz() > 0 {
@@ -137,7 +137,7 @@ pub(super) fn load_state_and_index(
 pub(super) fn build_loaded_slot_maps(
     state: &PersistedStoreState,
     payloads: &PayloadStore,
-) -> Result<(MetadataIndex, usize, usize, ExpiryIndex)> {
+) -> Result<(MetadataIndex, usize, usize, ExpiryLayers)> {
     let n_slots = state.slot_to_id.len();
     let mut meta_index = MetadataIndex::new();
     for (field, kind) in &state.indexed_fields {
@@ -153,7 +153,7 @@ pub(super) fn build_loaded_slot_maps(
             "store_state.bin expiries reference a dead slot".to_string(),
         ));
     }
-    let expiry = ExpiryIndex::from_entries(&state.expiries);
+    let expiry = ExpiryLayers::from_entries(&state.expiries);
     let mut live_count = 0usize;
     let mut some_doc_id_count = 0usize;
     for (slot, _) in state
