@@ -2,8 +2,8 @@
 #
 #   docker build -f bench/cloud/Dockerfile --build-arg GIT_REV=$(git rev-parse --short HEAD) \
 #       -t ultrafine-bench .                                                            # this checkout
-#   docker build -f bench/cloud/Dockerfile --build-arg SOURCE=pypi --build-arg VERSION=0.2.6 \
-#       -t ultrafine-bench:0.2.6 .                                                      # a release
+#   docker build -f bench/cloud/Dockerfile --build-arg SOURCE=pypi --build-arg VERSION=0.3.0 \
+#       -t ultrafine-bench:0.3.0 .                                                      # a release
 #   docker run --rm -v $PWD/bench/cache:/data:ro -v $PWD/bench-out:/out ultrafine-bench
 #
 # SOURCE=local builds the wheel from the checkout the way a user gets it from pip: a generic
