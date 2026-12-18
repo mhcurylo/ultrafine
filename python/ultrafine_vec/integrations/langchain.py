@@ -9,12 +9,9 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
 import uuid
 
 import numpy as np
-from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
-from langchain_core.retrievers import BaseRetriever
 from langchain_core.vectorstores import VectorStore
-from pydantic import ConfigDict
 
 from .._native import VerifiedStore
 from ._kwargs import reject_unknown_kwargs
@@ -52,50 +49,6 @@ def _translate_lc_filter(
         expr = clauses[0] if len(clauses) == 1 else {"op": "and", "filters": clauses}
         return json.dumps(expr), None
     raise ValueError(f"Unsupported filter type: {type(filt).__name__}")
-
-
-class UltrafineRetriever(BaseRetriever):
-    """LangChain `BaseRetriever` over `UltrafineRAGStore`.
-
-    Top-k is exact relative to `INT16` brute force.
-    """
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    store: Any
-    k: int = 4
-    threads: int | None = None
-    filter_fn: Callable[[dict[str, Any]], bool] | None = None
-
-    def _get_relevant_documents(
-        self,
-        query: str,
-        *,
-        run_manager: CallbackManagerForRetrieverRun,
-        k: int | None = None,
-        filter_fn: Callable[[dict[str, Any]], bool] | None = None,
-    ) -> list[Document]:
-        eff_k = self.k if k is None else k
-        eff_filter = self.filter_fn if filter_fn is None else filter_fn
-        docs, cert = self.store.retrieve(
-            query,
-            k=eff_k,
-            threads=self.threads,
-            filter_fn=eff_filter,
-        )
-        return [
-            Document(
-                id=str(d.doc_index),
-                page_content=d.text,
-                metadata={
-                    **d.metadata,
-                    "doc_index": d.doc_index,
-                    "score": d.score,
-                    "ultrafine_cert": repr(cert),
-                },
-            )
-            for d in docs
-        ]
 
 
 class UltrafineVectorStore(VectorStore):
@@ -137,6 +90,11 @@ class UltrafineVectorStore(VectorStore):
     @property
     def embeddings(self) -> Embeddings:
         return self._embedding
+
+    @property
+    def client(self) -> VerifiedStore:
+        """The backing `VerifiedStore`; its `search` also returns the `SearchCertificate`."""
+        return self._store
 
     def add_documents(self, documents: list[Document], **kwargs: Any) -> list[str]:
         reject_unknown_kwargs("add_documents", kwargs, ("ids",))

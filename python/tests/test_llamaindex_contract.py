@@ -29,21 +29,13 @@ from llama_index.core.vector_stores.types import (
     VectorStoreQueryMode,
 )
 
+from _scifact import D, DOCS, META_KEYS, QUERIES, Q, brute_force
 from ultrafine_vec import VerifiedStore
 from ultrafine_vec.integrations.llamaindex import (
     UltrafineLlamaIndexVectorStore,
     metadata_filters_to_expr,
 )
 
-FIXTURES_DIR = Path(__file__).resolve().parents[2] / "rust" / "tests" / "fixtures"
-_META_KEYS = ("tenant", "score_rank", "weight", "title", "created_at", "tags", "optional_note")
-
-_NPZ = np.load(FIXTURES_DIR / "scifact_mini_bge.npz", allow_pickle=False)
-D = np.ascontiguousarray(_NPZ["D_fp32"], dtype=np.float32)
-Q = np.ascontiguousarray(_NPZ["Q_fp32"], dtype=np.float32)
-META = json.loads((FIXTURES_DIR / "scifact_mini_bge.json").read_text(encoding="utf-8"))
-DOCS: list[dict[str, Any]] = META["docs"]
-QUERIES: list[dict[str, Any]] = META["queries"]
 
 
 def _make_nodes() -> list[TextNode]:
@@ -53,20 +45,12 @@ def _make_nodes() -> list[TextNode]:
             TextNode(
                 id_=d["id"],
                 text=d["text"],
-                metadata={k: d[k] for k in _META_KEYS if k in d},
+                metadata={k: d[k] for k in META_KEYS if k in d},
                 embedding=D[i].tolist(),
                 relationships={NodeRelationship.SOURCE: RelatedNodeInfo(node_id=d["doc_id"])},
             )
         )
     return nodes
-
-
-def _brute_force(q: np.ndarray, k: int, keep: Callable[[dict[str, Any]], bool] = lambda _d: True) -> list[str]:
-    qn = q / np.linalg.norm(q)
-    dn = D / np.linalg.norm(D, axis=1, keepdims=True)
-    sims = dn @ qn
-    order = np.argsort(-sims, kind="stable")
-    return [DOCS[i]["id"] for i in order if keep(DOCS[i])][:k]
 
 
 def _cos(q: np.ndarray, doc_idx: int) -> float:
@@ -127,7 +111,7 @@ def test_add_returns_ids_and_roundtrips_nodes(store: UltrafineLlamaIndexVectorSt
     n3 = got[0]
     assert n3.get_content() == DOCS[3]["text"]
     assert n3.ref_doc_id == DOCS[3]["doc_id"]
-    assert n3.metadata == {k: DOCS[3][k] for k in _META_KEYS if k in DOCS[3]}
+    assert n3.metadata == {k: DOCS[3][k] for k in META_KEYS if k in DOCS[3]}
     assert n3.embedding is None
     assert len(store.get_nodes()) == len(DOCS)
 
@@ -148,10 +132,10 @@ def test_add_without_embedding_raises() -> None:
 
 
 @pytest.mark.parametrize("qi", range(len(QUERIES)))
-def test_default_query_matches_brute_force(store: UltrafineLlamaIndexVectorStore, qi: int) -> None:
+def test_default_query_matchesbrute_force(store: UltrafineLlamaIndexVectorStore, qi: int) -> None:
     res = store.query(VectorStoreQuery(query_embedding=Q[qi].tolist(), similarity_top_k=10))
     assert res.ids is not None and res.nodes is not None and res.similarities is not None
-    assert res.ids == _brute_force(Q[qi], 10)
+    assert res.ids == brute_force(Q[qi], 10)
     assert [n.node_id for n in res.nodes] == res.ids
     expected = [_cos(Q[qi], int(i[4:])) for i in res.ids]
     np.testing.assert_allclose(res.similarities, expected, atol=2e-3)
@@ -161,11 +145,11 @@ def test_default_query_matches_brute_force(store: UltrafineLlamaIndexVectorStore
 def test_query_node_ids_and_doc_ids(store: UltrafineLlamaIndexVectorStore) -> None:
     allowed = ["doc_10", "doc_20", "doc_30", "doc_40"]
     res = store.query(VectorStoreQuery(query_embedding=Q[0].tolist(), similarity_top_k=10, node_ids=allowed))
-    assert res.ids == _brute_force(Q[0], 10, lambda d: d["id"] in allowed)
+    assert res.ids == brute_force(Q[0], 10, lambda d: d["id"] in allowed)
 
     parents = ["parent_01", "parent_05"]
     res = store.query(VectorStoreQuery(query_embedding=Q[1].tolist(), similarity_top_k=10, doc_ids=parents))
-    assert res.ids == _brute_force(Q[1], 10, lambda d: d["doc_id"] in parents)
+    assert res.ids == brute_force(Q[1], 10, lambda d: d["doc_id"] in parents)
     assert res.nodes is not None
     assert all(n.ref_doc_id in parents for n in res.nodes)
 
@@ -173,7 +157,7 @@ def test_query_node_ids_and_doc_ids(store: UltrafineLlamaIndexVectorStore) -> No
     unrestricted = store.query(
         VectorStoreQuery(query_embedding=Q[0].tolist(), similarity_top_k=3, node_ids=[], doc_ids=[])
     )
-    assert unrestricted.ids == _brute_force(Q[0], 3)
+    assert unrestricted.ids == brute_force(Q[0], 3)
     none_match = store.query(
         VectorStoreQuery(query_embedding=Q[0].tolist(), similarity_top_k=3, node_ids=["missing"])
     )
@@ -182,7 +166,7 @@ def test_query_node_ids_and_doc_ids(store: UltrafineLlamaIndexVectorStore) -> No
 
 def test_mmr_query(store: UltrafineLlamaIndexVectorStore) -> None:
     q = Q[2].tolist()
-    top = _brute_force(Q[2], 5)
+    top = brute_force(Q[2], 5)
     res = store.query(VectorStoreQuery(query_embedding=q, similarity_top_k=5, mode=VectorStoreQueryMode.MMR))
     assert res.ids is not None and res.similarities is not None
     assert len(res.ids) == 5 and len(set(res.ids)) == 5
@@ -361,7 +345,7 @@ def test_filters_match_python_truth(
     assert len(expected_ids) < len(DOCS), f"filter case {name} must exclude at least one doc"
     assert {n.node_id for n in store.get_nodes(filters=filters)} == expected_ids
     res = store.query(VectorStoreQuery(query_embedding=Q[3].tolist(), similarity_top_k=7, filters=filters))
-    assert res.ids == _brute_force(Q[3], 7, pred)
+    assert res.ids == brute_force(Q[3], 7, pred)
 
 
 def test_filter_translation_edge_cases() -> None:
@@ -457,7 +441,7 @@ async def test_async_crud_and_query() -> None:
     ids = await s.async_add(_make_nodes())
     assert len(ids) == len(DOCS)
     res = await s.aquery(VectorStoreQuery(query_embedding=Q[5].tolist(), similarity_top_k=3))
-    assert res.ids == _brute_force(Q[5], 3)
+    assert res.ids == brute_force(Q[5], 3)
     got = await s.aget_nodes(node_ids=["doc_05"])
     assert got[0].node_id == "doc_05"
     await s.adelete_nodes(node_ids=["doc_05"])
@@ -477,14 +461,14 @@ def test_vector_store_index_as_retriever(store: UltrafineLlamaIndexVectorStore) 
     retriever = index.as_retriever(similarity_top_k=4)
     for qi in (0, 6):
         hits = retriever.retrieve(QUERIES[qi]["text"])
-        assert [h.node.node_id for h in hits] == _brute_force(Q[qi], 4)
+        assert [h.node.node_id for h in hits] == brute_force(Q[qi], 4)
         assert all(h.score is not None for h in hits)
         assert hits[0].node.get_content() == next(d["text"] for d in DOCS if d["id"] == hits[0].node.node_id)
 
     filtered = index.as_retriever(
         similarity_top_k=3, filters=MetadataFilters(filters=[MetadataFilter(key="tenant", value="gamma")])
     ).retrieve(QUERIES[1]["text"])
-    assert [h.node.node_id for h in filtered] == _brute_force(Q[1], 3, lambda d: d["tenant"] == "gamma")
+    assert [h.node.node_id for h in filtered] == brute_force(Q[1], 3, lambda d: d["tenant"] == "gamma")
 
     mmr = index.as_retriever(similarity_top_k=3, vector_store_query_mode=VectorStoreQueryMode.MMR).retrieve(QUERIES[2]["text"])
     assert len(mmr) == 3

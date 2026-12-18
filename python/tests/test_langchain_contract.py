@@ -1,8 +1,7 @@
-"""Contract & component tests for LangChain integrations (`BaseRetriever` + `VectorStore`)."""
+"""Contract and component tests for the LangChain `VectorStore` adapter."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Callable, Generator
 import warnings
@@ -11,56 +10,9 @@ import numpy as np
 import pytest
 from langchain_core.documents import Document
 from langchain_core.embeddings import DeterministicFakeEmbedding
-from langchain_tests.integration_tests.retrievers import RetrieversIntegrationTests
 from langchain_tests.integration_tests.vectorstores import VectorStoreIntegrationTests
 
-from ultrafine_vec import UltrafineRAGStore
-from ultrafine_vec.integrations.langchain import UltrafineRetriever, UltrafineVectorStore
-
-FIXTURES_DIR = Path(__file__).resolve().parents[2] / "rust" / "tests" / "fixtures"
-
-
-def _build_scifact_rag_store() -> tuple[UltrafineRAGStore, str]:
-    npz = np.load(FIXTURES_DIR / "scifact_mini_bge.npz", allow_pickle=False)
-    meta = json.loads((FIXTURES_DIR / "scifact_mini_bge.json").read_text(encoding="utf-8"))
-    D = np.ascontiguousarray(npz["D_fp32"], dtype=np.float32)
-    Q = np.ascontiguousarray(npz["Q_fp32"], dtype=np.float32)
-
-    texts = [d["text"] for d in meta["docs"]]
-    metas = [{"tenant": d["tenant"], "score_rank": d["score_rank"]} for d in meta["docs"]]
-    query_map = {q["text"]: Q[i] for i, q in enumerate(meta["queries"])}
-
-    def embed_docs(_t: list[str]) -> np.ndarray:
-        return D
-
-    def embed_query(q: str) -> np.ndarray:
-        return np.asarray(query_map.get(q, Q[0]))
-
-    store = UltrafineRAGStore.from_texts(
-        texts=texts,
-        embed_docs=embed_docs,
-        embed_query=embed_query,
-        metadatas=metas,
-    )
-    return store, meta["queries"][0]["text"]
-
-
-class TestUltrafineRetrieverStandard(RetrieversIntegrationTests):
-    """Official upstream LangChain `RetrieversIntegrationTests` contract (zero overrides)."""
-
-    @property
-    def retriever_constructor(self) -> type[UltrafineRetriever]:
-        return UltrafineRetriever
-
-    @property
-    def retriever_constructor_params(self) -> dict[str, Any]:
-        store, _ = _build_scifact_rag_store()
-        return {"store": store, "k": 4}
-
-    @property
-    def retriever_query_example(self) -> str:
-        _, q_example = _build_scifact_rag_store()
-        return q_example
+from ultrafine_vec.integrations.langchain import UltrafineVectorStore
 
 
 class TestUltrafineVectorStoreStandard(VectorStoreIntegrationTests):
@@ -75,19 +27,23 @@ class TestUltrafineVectorStoreStandard(VectorStoreIntegrationTests):
             store.delete(None)
 
 
-def test_retriever_filter_and_empty_match() -> None:
-    store, q_example = _build_scifact_rag_store()
-    retriever = store.as_langchain_retriever(
-        k=3, filter_fn=lambda m: m["tenant"] == "beta"
-    )
-    docs = retriever.invoke(q_example)
+def test_as_retriever_filters_and_empty_match() -> None:
+    emb = DeterministicFakeEmbedding(size=64)
+    texts = [f"doc {i}" for i in range(6)]
+    metas = [{"tenant": "beta" if i % 2 else "alpha"} for i in range(6)]
+    vs = UltrafineVectorStore.from_texts(texts, embedding=emb, metadatas=metas)
+
+    by_dict = vs.as_retriever(search_kwargs={"k": 3, "filter": {"tenant": "beta"}})
+    docs = by_dict.invoke("doc 1")
     assert len(docs) == 3
     assert all(d.metadata["tenant"] == "beta" for d in docs)
 
-    empty_docs = retriever.invoke(
-        q_example, filter_fn=lambda m: m["tenant"] == "does_not_exist"
-    )
-    assert empty_docs == []
+    by_fn = vs.as_retriever(search_kwargs={"k": 3, "filter": lambda m: m["tenant"] == "alpha"})
+    assert all(d.metadata["tenant"] == "alpha" for d in by_fn.invoke("doc 0"))
+    assert vs.as_retriever(search_kwargs={"k": 3, "filter": {"tenant": "none"}}).invoke("x") == []
+
+    hits, cert = vs.client.search(np.asarray(emb.embed_query("doc 2"), dtype=np.float32), k=1)
+    assert len(hits) == 1 and cert.total_docs == 6
 
 
 def test_vectorstore_metrics_mmr_filter_retriever_and_persist(tmp_path: Path) -> None:
@@ -201,19 +157,7 @@ def test_vectorstore_and_retriever_with_real_fastembed() -> None:
     assert len(res) == 2
     assert "HMG-CoA reductase" in res[0].page_content
 
-    def embed_docs(ts: list[str]) -> np.ndarray:
-        return np.asarray(emb.embed_documents(ts), dtype=np.float32)
-
-    def embed_query(q: str) -> np.ndarray:
-        return np.asarray(emb.embed_query(q), dtype=np.float32)
-
-    rag_store = UltrafineRAGStore.from_texts(
-        texts=texts,
-        embed_docs=embed_docs,
-        embed_query=embed_query,
-        metadatas=metas,
-    )
-    ret_res = rag_store.as_langchain_retriever(k=2).invoke("How do statins lower cholesterol?")
+    ret_res = vs.as_retriever(search_kwargs={"k": 2}).invoke("How do statins lower cholesterol?")
     assert "HMG-CoA reductase" in ret_res[0].page_content
 
 

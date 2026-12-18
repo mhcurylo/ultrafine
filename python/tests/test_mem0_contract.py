@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-import json
 from pathlib import Path
 from typing import Any, Callable
 import uuid
@@ -18,39 +17,21 @@ from mem0.vector_stores.base import VectorStoreBase
 import numpy as np
 import pytest
 
+from _scifact import D, DOCS, META_KEYS, QUERIES, Q, brute_force
 from ultrafine_vec.integrations.mem0 import (
     OutputData,
     UltrafineMem0VectorStore,
     mem0_filters_to_expr,
 )
 
-FIXTURES_DIR = Path(__file__).resolve().parents[2] / "rust" / "tests" / "fixtures"
-_META_KEYS = ("tenant", "score_rank", "weight", "title", "created_at", "tags", "optional_note")
-
-_NPZ = np.load(FIXTURES_DIR / "scifact_mini_bge.npz", allow_pickle=False)
-D = np.ascontiguousarray(_NPZ["D_fp32"], dtype=np.float32)
-Q = np.ascontiguousarray(_NPZ["Q_fp32"], dtype=np.float32)
-META = json.loads((FIXTURES_DIR / "scifact_mini_bge.json").read_text(encoding="utf-8"))
-DOCS: list[dict[str, Any]] = META["docs"]
-QUERIES: list[dict[str, Any]] = META["queries"]
 
 
 def _payloads() -> list[dict[str, Any]]:
-    return [{k: d[k] for k in _META_KEYS if k in d} | {"data": d["text"]} for d in DOCS]
+    return [{k: d[k] for k in META_KEYS if k in d} | {"data": d["text"]} for d in DOCS]
 
 
 def _ids() -> list[str]:
     return [d["id"] for d in DOCS]
-
-
-def _brute_force(
-    q: np.ndarray, k: int, keep: Callable[[dict[str, Any]], bool] = lambda _d: True
-) -> list[str]:
-    qn = q / np.linalg.norm(q)
-    dn = D / np.linalg.norm(D, axis=1, keepdims=True)
-    sims = dn @ qn
-    order = np.argsort(-sims, kind="stable")
-    return [DOCS[i]["id"] for i in order if keep(DOCS[i])][:k]
 
 
 def _scores(results: list[OutputData]) -> list[float]:
@@ -119,7 +100,7 @@ def test_contract_shape_insert_get_delete_and_list(store: UltrafineMem0VectorSto
 def test_search_and_search_batch_accuracy(store: UltrafineMem0VectorStore) -> None:
     for qi in range(len(QUERIES)):
         hits = store.search(query=QUERIES[qi]["text"], vectors=Q[qi].tolist(), top_k=10)
-        assert [h.id for h in hits] == _brute_force(Q[qi], 10)
+        assert [h.id for h in hits] == brute_force(Q[qi], 10)
         assert all(isinstance(h, OutputData) for h in hits)
         assert all(0.0 <= sc <= 1.0 for sc in _scores(hits))
 
@@ -131,8 +112,8 @@ def test_search_and_search_batch_accuracy(store: UltrafineMem0VectorStore) -> No
         filters={"tenant": "alpha"},
     )
     assert len(batch) == 2
-    assert [h.id for h in batch[0]] == _brute_force(Q[0], 5, lambda d: d["tenant"] == "alpha")
-    assert [h.id for h in batch[1]] == _brute_force(Q[1], 5, lambda d: d["tenant"] == "alpha")
+    assert [h.id for h in batch[0]] == brute_force(Q[0], 5, lambda d: d["tenant"] == "alpha")
+    assert [h.id for h in batch[1]] == brute_force(Q[1], 5, lambda d: d["tenant"] == "alpha")
 
 
 def test_strict_no_upsert_update_and_concurrency() -> None:
@@ -297,7 +278,7 @@ def test_enhanced_filters_match_python_truth(
     listed = store.list(filters=flt)[0]
     assert {r.id for r in listed} == expected_ids
     hits = store.search(query=QUERIES[2]["text"], vectors=Q[2].tolist(), top_k=7, filters=flt)
-    assert [h.id for h in hits] == _brute_force(Q[2], 7, pred)
+    assert [h.id for h in hits] == brute_force(Q[2], 7, pred)
 
 
 def test_filter_wildcards_dedup_and_validation_errors(store: UltrafineMem0VectorStore) -> None:

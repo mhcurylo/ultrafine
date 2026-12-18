@@ -26,7 +26,6 @@ from ._native import (
     rrf_fuse,
     set_fsync_enabled,
 )
-from .rag import RetrievedDocument, UltrafineRAGStore
 
 try:
     __version__: str = _dist_version("ultrafine-vec")
@@ -51,6 +50,4 @@ __all__ = [
     "StorePoisonedError",
     "StoreLockedError",
     "CorruptIndexError",
-    "RetrievedDocument",
-    "UltrafineRAGStore",
 ]

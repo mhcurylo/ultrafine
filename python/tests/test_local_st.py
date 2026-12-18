@@ -7,7 +7,7 @@ import json
 import numpy as np
 import pytest
 
-from ultrafine_vec import UltrafineRAGStore, VerifiedIndex, VerifiedStore
+from ultrafine_vec import VerifiedIndex, VerifiedStore
 
 
 @pytest.mark.local_st
@@ -45,21 +45,3 @@ def test_sentence_transformers_end_to_end() -> None:
             filter_json=json.dumps({"op": "eq", "key": "topic", "value": "cardio"}),
         )
         assert len(hits) == 1 and hits[0]["id"] == "d2"
-
-    rag = UltrafineRAGStore.from_texts(
-        texts=texts,
-        embed_docs=lambda ts: np.ascontiguousarray(
-            model.encode(ts, normalize_embeddings=True), dtype=np.float32
-        ),
-        embed_query=lambda q: np.ascontiguousarray(
-            model.encode([f"Represent this sentence for searching relevant passages: {q}"], normalize_embeddings=True)[0],
-            dtype=np.float32,
-        ),
-        metadatas=metas,
-    )
-    retrieved, rag_cert = rag.retrieve("How do statins lower cholesterol?", k=1)
-    assert (
-        len(retrieved) == 1
-        and "HMG-CoA reductase" in retrieved[0].text
-        and rag_cert.total_docs == 4
-    )

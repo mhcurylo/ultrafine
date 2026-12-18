@@ -1,4 +1,4 @@
-"""Component tests for native PyO3 `VerifiedIndex`, `SearchCertificate`, and `UltrafineRAGStore`."""
+"""Component tests for the native `VerifiedIndex`, `VerifiedStore` and `SearchCertificate`."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ from ultrafine_vec import (
     StorePoisonedError,
     UltrafineError,
     UltrafineIndexError,
-    UltrafineRAGStore,
     UltrafineValueError,
     VerifiedIndex,
     VerifiedStore,
@@ -173,57 +172,23 @@ def test_filtered_and_input_validation_errors(tmp_path: Path) -> None:
         VerifiedIndex.load(str(tmp_path / "missing_dir"), mmap=True)
 
 
-def test_rag_store_and_gil_release_concurrency(tmp_path: Path) -> None:
-    D, Q, meta = _load_scifact_mini()
-    texts = [d["text"] for d in meta["docs"]]
-    metas = [{"tenant": d["tenant"], "id": d["id"]} for d in meta["docs"]]
+def test_index_mmap_reload_and_gil_release_concurrency(tmp_path: Path) -> None:
+    D, Q, _ = _load_scifact_mini()
+    index = VerifiedIndex.from_numpy(D)
+    index.save(str(tmp_path / "idx"))
+    loaded = VerifiedIndex.load(str(tmp_path / "idx"), mmap=True)
+    assert loaded.is_mmap_backed
 
-    def embed_docs(_texts: list[str]) -> np.ndarray:
-        return D
-
-    def embed_query(q: str) -> np.ndarray:
-        return np.asarray(Q[int(q.split()[-1])])
-
-    store = UltrafineRAGStore.from_texts(
-        texts=texts,
-        embed_docs=embed_docs,
-        embed_query=embed_query,
-        metadatas=metas,
-        normalize=True,
-    )
-    with pytest.raises(ValueError):
-        UltrafineRAGStore(texts=["only one"], index=store.index, embed_query=embed_query)
-
-    save_dir = tmp_path / "rag_saved"
-    store.save(save_dir)
-    loaded = UltrafineRAGStore.load(save_dir, embed_query=embed_query, mmap=True)
-    assert loaded.index.is_mmap_backed
-
-    docs0, cert0 = store.retrieve("q 2", k=4, filter_fn=lambda m: m["tenant"] == "alpha")
-    docs1, cert1 = loaded.retrieve("q 2", k=4, filter_fn=lambda m: m["tenant"] == "alpha")
-    assert [d.doc_index for d in docs0] == [d.doc_index for d in docs1]
-    assert cert0.total_docs == cert1.total_docs
-    assert all(d.metadata["tenant"] == "alpha" for d in docs1)
-
-    expected = [loaded.index.search(Q[qi], k=5)[0].tolist() for qi in range(8)]
+    expected = [index.search(Q[qi], k=5)[0].tolist() for qi in range(8)]
 
     def worker(qi: int) -> list[int]:
-        ids, _, _ = loaded.index.search(Q[qi], k=5)
+        ids, _, _ = loaded.search(Q[qi], k=5)
         return [int(i) for i in ids]
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         got = list(pool.map(worker, [i % 8 for i in range(32)]))
     for i, res in enumerate(got):
         assert res == expected[i % 8]
-
-    unnorm = UltrafineRAGStore.from_texts(
-        texts=texts[:4],
-        embed_docs=lambda _ts: D[:4],
-        embed_query=embed_query,
-        normalize=False,
-    )
-    unnorm_docs, _ = unnorm.retrieve("q 0", k=2)
-    assert len(unnorm_docs) == 2
 
 
 def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
