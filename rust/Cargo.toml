@@ -17,6 +17,9 @@ exclude = ["tests/", "clippy.toml", ".venv*", "target/"]
 default = []
 # Test builds only (self dev-dependency below): fsync / fdatasync become no-ops. See `src/durable.rs`.
 test-nosync = []
+# Makes the internal modules `pub` (and `#[doc(hidden)]`) for this crate's own tests, benches and
+# examples. Not part of the public API; not covered by semver.
+__internals = []
 
 [dependencies]
 crc32fast = "1.5"
@@ -38,8 +41,9 @@ blake3 = "1.8"
 libc = "0.2"
 
 [dev-dependencies]
-# Enables `test-nosync` for this crate's own tests / benches only (never in release builds).
-ultrafine-vec = { path = ".", features = ["test-nosync"] }
+# Enables `test-nosync` and `__internals` for this crate's own tests / benches only (never in
+# release builds).
+ultrafine-vec = { path = ".", features = ["test-nosync", "__internals"] }
 divan = "0.1"
 proptest = "1"
 tempfile = "3"

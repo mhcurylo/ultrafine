@@ -663,6 +663,7 @@ impl WalWriter {
     }
 
     /// Append one operation frame to the WAL, enforcing the configured `FsyncPolicy`.
+    #[cfg(feature = "__internals")]
     pub fn append(&mut self, op: &WalOp) -> Result<u64> {
         self.append_batch(std::slice::from_ref(op))
     }
@@ -881,6 +882,7 @@ impl WalSync {
 
 /// Replay `wal_<gen>.bin` up to its end of log, truncating what follows (see
 /// [`replay_wal_with`]); fails on a header mismatch.
+#[cfg(feature = "__internals")]
 pub fn replay_wal(
     path: &Path,
     expected_gen_id: u64,

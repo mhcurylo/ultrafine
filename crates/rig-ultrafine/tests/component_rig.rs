@@ -25,7 +25,7 @@ use rig_ultrafine::{UltrafineVectorStore, rig_filter_to_expr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::store::{Metric, VerifiedStore};
+use ultrafine_vec::{Metric, VerifiedStore};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Embed)]
 struct SciDoc {

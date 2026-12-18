@@ -2889,10 +2889,10 @@ impl VerifiedStore {
 
     /// Offline integrity scan of this store's persisted directory: manifest, `store_state.bin`,
     /// every `payloads.bin` frame (length, CRC32, JSON), `index.ufv` / `exact_i16.bin` header
-    /// and layout sizes, every 64 KiB block of every generation file against `checksums.bin`
-    /// (see [`crate::checksum`]), the same for each delta chunk (`delta.bin`, slot ranges
-    /// contiguous with Main), and every WAL frame (CRC32, sequence, op decoding). Read-only:
-    /// nothing is repaired. Writers wait for the duration; searches do not.
+    /// and layout sizes, every 64 KiB block of every generation file against `checksums.bin`, the
+    /// same for each delta chunk (`delta.bin`, slot ranges contiguous with Main), and every WAL
+    /// frame (CRC32, sequence, op decoding). Read-only: nothing is repaired. Writers wait for the
+    /// duration; searches do not.
     ///
     /// Only what is on disk is checked: WAL frames still buffered under
     /// [`FsyncPolicy::Batched`](crate::FsyncPolicy) / `None` are not seen until [`Self::flush`].

@@ -345,6 +345,22 @@ fn main() {
                 ],
                 &[],
             );
+            // `--all-targets` builds the library with its dev-dependency features (`__internals`);
+            // this run lints the build users get, where test-only items must be gated out.
+            run_cmd(
+                &root,
+                &cargo,
+                &[
+                    "clippy",
+                    "-p",
+                    "ultrafine-vec",
+                    "--lib",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+                &[],
+            );
             run_cmd(
                 &root,
                 &cargo,

@@ -425,6 +425,7 @@ impl<A: Copy + Into<u64> + Sync> HybridMap<'_, A> {
 /// runs the same `stage` and `skips` code as the scan loops and returns
 /// `(c >> shift, (r >> shift) + 2, skip)`; `cut == i64::MIN` is the empty-heap sentinel.
 #[doc(hidden)]
+#[cfg(feature = "__internals")]
 pub mod lean_bridge {
     use super::{DocRec, HybridMap, IntMap, ScoreMap, cutoff_threshold};
 

@@ -13,9 +13,11 @@ use roaring::RoaringBitmap;
 
 use crate::bitset::ChunkedBitset;
 use crate::error::{Result, UltrafineError};
+#[cfg(feature = "__internals")]
+pub use crate::quant::quantize_f32_to_i16;
 pub use crate::quant::{
-    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
-    validate_finite_f32, validate_finite_f64,
+    quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, validate_finite_f32,
+    validate_finite_f64,
 };
 use crate::simd::{
     QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16, dot_i16_le_bytes,
@@ -30,12 +32,12 @@ mod metric;
 mod ufv;
 
 pub(crate) use certify::{BySlot, StreamingPartition, StreamingTopK, TieOrder};
-pub use certify::{
-    SearchCertificate, TiePolicy, TopKPartition, certify_topk_scores, partition_with_thresholds,
-};
+#[cfg(feature = "__internals")]
+pub use certify::partition_with_thresholds;
+pub use certify::{SearchCertificate, TiePolicy, TopKPartition, certify_topk_scores};
 pub use exact::ExactStore;
 use exact::open_exact_file;
-#[doc(hidden)]
+#[cfg(feature = "__internals")]
 pub use metric::lean_bridge;
 pub use metric::u_sq_bound;
 pub(crate) use metric::{
@@ -1866,7 +1868,7 @@ impl VerifiedIndex {
     }
 
     /// Batched certified search: `queries` holds `Q` row-major `f32` queries of `dim()` values.
-    /// Pass 1 scores up to [`crate::simd::MAX_BATCH_Q`] queries per read of each code tile; each
+    /// Pass 1 scores up to 8 queries per read of each code tile; each
     /// result (ids, score bits, certificate) is identical to [`Self::search_f32`] on that query.
     pub fn search_batch_f32(
         &self,

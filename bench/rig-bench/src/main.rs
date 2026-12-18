@@ -49,7 +49,7 @@ use serde::Serialize;
 use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{FieldIndexType, ThreadBudget};
-use ultrafine_vec::store::{Metric, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore};
 use zip::ZipArchive;
 
 const MOD_BUCKET: usize = 100;

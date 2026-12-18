@@ -31,9 +31,9 @@ use rig_core::wasm_compat::WasmCompatSend;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use ultrafine_vec::filter::FilterExpr;
-use ultrafine_vec::store::{Metric, SearchOptions, StoreSearchHit, UpsertRecordF64, VerifiedStore};
+use ultrafine_vec::FilterExpr;
 use ultrafine_vec::{INLINE, ThreadBudget, Threads};
+use ultrafine_vec::{Metric, SearchOptions, StoreSearchHit, UpsertRecordF64, VerifiedStore};
 use uuid::Uuid;
 
 mod coalesce;

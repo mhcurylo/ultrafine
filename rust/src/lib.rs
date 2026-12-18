@@ -8,6 +8,10 @@
 //! - Exact fallback store: flat little-endian `i16` file accessed via `mmap` (or in-memory buffer).
 //! - Verified Top-k trichotomy (`W_sure / B / L_sure`).
 //!
+//! The public API is the set of items re-exported at the crate root. The `__internals` feature
+//! exposes the internal modules for this crate's own tests and benches; it is not covered by
+//! semver.
+//!
 //! # Example
 //!
 //! ```
@@ -28,26 +32,27 @@
 //! # }
 //! ```
 
+#![cfg_attr(not(feature = "__internals"), deny(unnameable_types))]
+
+/// Declares modules that are `pub` and hidden from docs with `__internals`, crate-private otherwise.
+macro_rules! internal_mod {
+    ($($name:ident),* $(,)?) => {$(
+        #[cfg(feature = "__internals")]
+        #[doc(hidden)]
+        pub mod $name;
+        #[cfg(not(feature = "__internals"))]
+        mod $name;
+    )*};
+}
+
 mod bitset;
-pub mod checksum;
 mod cow_vec;
-pub mod durable;
-pub mod engine;
-pub mod error;
-pub mod filter;
-pub mod meta_index;
-pub mod payload;
-pub mod quant;
-pub mod rrf;
-pub mod simd;
-pub mod sparse;
-pub mod state_file;
-pub(crate) mod state_hash;
-pub mod store;
-pub mod threads;
-pub(crate) mod threshold;
-pub mod ttl;
-pub mod wal;
+mod state_hash;
+mod threshold;
+internal_mod!(
+    checksum, durable, engine, error, filter, meta_index, payload, quant, rrf, simd, sparse,
+    state_file, store, threads, ttl, wal,
+);
 
 pub use durable::{fsync_enabled, set_fsync_enabled};
 #[cfg(feature = "test-nosync")]
@@ -60,15 +65,18 @@ pub use error::{Result, StoreError, UltrafineError};
 pub use filter::FilterExpr;
 pub use meta_index::FieldIndexType;
 pub use payload::PayloadSpan;
-pub use quant::{quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded};
+pub use quant::{
+    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, widen_f32,
+};
 pub use rrf::{FusedHit, RankedList, rrf_fuse};
-pub use sparse::{SparseSearchStats, SparseVector};
+pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
 pub use store::{
-    CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, ListCursor, ListPage, Metric,
-    ScrubCursor, ScrubIssue, ScrubProgress, SearchOptions, StoreManager, StoreSearchHit,
+    CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
+    HybridSearchResult, ListCursor, ListPage, Metric, ScrubCursor, ScrubIssue, ScrubProgress,
+    SearchOptions, SparseSearchHit, SparseSearchResult, StoreManager, StoreSearchHit,
     StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
     VerifyReport,
 };
 pub use threads::{INLINE, ThreadBudget, Threads, threads_from};
 pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};
-pub use wal::{FsyncPolicy, Manifest, StoreConfig};
+pub use wal::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy, Manifest, StoreConfig};

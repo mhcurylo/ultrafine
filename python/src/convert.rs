@@ -1,7 +1,7 @@
 //! Python <-> Rust value conversion helpers.
 
 use super::*;
-use ultrafine_vec::quant::widen_f32;
+use ultrafine_vec::widen_f32;
 
 pub(super) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);

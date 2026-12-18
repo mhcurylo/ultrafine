@@ -66,6 +66,7 @@ pub struct StoreStateRef<'a> {
 }
 
 impl StoreState {
+    #[cfg(feature = "__internals")]
     pub fn as_ref(&self) -> StoreStateRef<'_> {
         StoreStateRef {
             name: &self.name,

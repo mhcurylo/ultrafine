@@ -62,7 +62,7 @@ impl PyVerifiedStore {
         raw: bool,
     ) -> PyResult<SparseVector> {
         match self.inner.sparse_scale().filter(|_| !raw) {
-            Some(scale) => ultrafine_vec::sparse::quantize_weights(indices, weights, scale),
+            Some(scale) => ultrafine_vec::quantize_weights(indices, weights, scale),
             None => {
                 let mut ws = Vec::with_capacity(weights.len());
                 for &w in weights {
@@ -415,9 +415,9 @@ impl PyVerifiedStore {
     /// Freeze the TTL clock at `now_ms` (Unix ms), or restore the system clock with `None`.
     #[pyo3(signature = (now_ms=None))]
     fn set_clock(&self, now_ms: Option<u64>) {
-        let clock: std::sync::Arc<dyn ultrafine_vec::ttl::Clock> = match now_ms {
-            Some(ms) => std::sync::Arc::new(ultrafine_vec::ttl::ManualClock::new(ms)),
-            None => std::sync::Arc::new(ultrafine_vec::ttl::SystemClock),
+        let clock: std::sync::Arc<dyn ultrafine_vec::Clock> = match now_ms {
+            Some(ms) => std::sync::Arc::new(ultrafine_vec::ManualClock::new(ms)),
+            None => std::sync::Arc::new(ultrafine_vec::SystemClock),
         };
         self.inner.set_clock(clock);
     }

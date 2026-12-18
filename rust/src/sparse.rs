@@ -271,6 +271,7 @@ impl SparseIndex {
 
     /// Rebuild keeping `live_slots` (ascending old slots), renumbered `0..`.
     #[must_use]
+    #[cfg(feature = "__internals")]
     pub fn compacted(&self, live_slots: &[usize]) -> Self {
         let mut out = Self::with_empty_rows(0);
         for &s in live_slots {
@@ -279,12 +280,14 @@ impl SparseIndex {
         out
     }
 
+    #[cfg(feature = "__internals")]
     pub fn clear(&mut self) {
         *self = Self::with_empty_rows(0);
     }
 
     /// Exact top-`k` `(slot, score)` with `score > 0`, best first (score desc, slot asc), over
     /// the slots `allowed` accepts. Equal to brute force over the allowed rows.
+    #[cfg(feature = "__internals")]
     pub fn search(
         &self,
         query: &SparseVector,
@@ -300,6 +303,7 @@ impl SparseIndex {
     /// `candidates` (ascending slots), when given, restricts the search to those slots; `allowed`
     /// may further filter them. `policy` decides what happens to the rest of the `k`-th score's
     /// tie class; the count left out is `stats.ties_beyond_k`.
+    #[cfg(feature = "__internals")]
     pub fn search_by<K: Ord>(
         &self,
         query: &SparseVector,

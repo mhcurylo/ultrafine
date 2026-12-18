@@ -33,7 +33,7 @@ use rig_ultrafine::UltrafineVectorStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::store::{Metric, VerifiedStore};
+use ultrafine_vec::{Metric, VerifiedStore};
 
 const DIM: usize = 384;
 const CLUSTERS: usize = 200;

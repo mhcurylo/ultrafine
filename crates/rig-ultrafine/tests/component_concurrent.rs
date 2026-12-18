@@ -18,8 +18,8 @@ use rig_ultrafine::UltrafineVectorStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task::JoinSet;
-use ultrafine_vec::store::{Metric, SearchOptions};
 use ultrafine_vec::{FilterExpr, INLINE};
+use ultrafine_vec::{Metric, SearchOptions};
 
 const DIM: usize = 96;
 const N: usize = 20_000;

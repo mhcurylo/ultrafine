@@ -67,8 +67,8 @@ use rig_core::vector_store::VectorStoreIndex;
 use rig_core::vector_store::request::{Filter, SearchFilter, VectorSearchRequest};
 use rig_ultrafine::UltrafineVectorStore;
 use serde_json::{Value, json};
-use ultrafine_vec::store::{Metric, SearchOptions, UpsertRecordF64, VerifiedStore};
 use ultrafine_vec::{FilterExpr, INLINE, ThreadBudget};
+use ultrafine_vec::{Metric, SearchOptions, UpsertRecordF64, VerifiedStore};
 
 const DIM: usize = 768;
 const K: usize = 10;
@@ -758,8 +758,7 @@ fn adapter_opts(threads: ultrafine_vec::Threads) -> SearchOptions {
 
 /// One wave as the coalescer runs it: Q = 1 alone, Q > 1 as one `search_batch_f64`.
 fn wave(store: &VerifiedStore, qs: &[Vec<f64>], opts: &SearchOptions) -> Vec<Vec<String>> {
-    let ids =
-        |hits: Vec<ultrafine_vec::store::StoreSearchHit>| hits.into_iter().map(|h| h.id).collect();
+    let ids = |hits: Vec<ultrafine_vec::StoreSearchHit>| hits.into_iter().map(|h| h.id).collect();
     if qs.len() == 1 {
         vec![ids(store.search_f64(&qs[0], opts).unwrap().hits)]
     } else {

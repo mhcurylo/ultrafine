@@ -25,25 +25,25 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 use serde_json::{Map, Number, Value};
 
-use ultrafine_vec::engine::{
+use ultrafine_vec::FieldIndexType;
+use ultrafine_vec::FilterExpr;
+use ultrafine_vec::SparseVector;
+use ultrafine_vec::UltrafineError;
+use ultrafine_vec::{
     BLOCK_SIZE, S_REF, SearchCertificate as RustCert, VerifiedIndex as RustIndex,
     quantize_f32_to_i16_padded,
 };
-use ultrafine_vec::error::UltrafineError;
-use ultrafine_vec::filter::FilterExpr;
-use ultrafine_vec::meta_index::FieldIndexType;
-use ultrafine_vec::sparse::SparseVector;
-use ultrafine_vec::store::{
+use ultrafine_vec::{
     CheckStatus, ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions,
     StoreSearchHit, UpsertRecord, UpsertRecordF64, VerifiedStore as RustStore, VerifyReport,
 };
-use ultrafine_vec::threads::{ThreadBudget, threads_from};
-use ultrafine_vec::wal::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy, StoreConfig};
+use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy, StoreConfig};
+use ultrafine_vec::{ThreadBudget, threads_from};
 
 /// Enable (default) or disable every fsync / fdatasync barrier, process-wide.
 #[pyfunction]
 fn set_fsync_enabled(enabled: bool) {
-    ultrafine_vec::durable::set_fsync_enabled(enabled);
+    ultrafine_vec::set_fsync_enabled(enabled);
 }
 
 /// Exact weighted Reciprocal Rank Fusion of ranked id lists (best first).
@@ -67,13 +67,13 @@ fn rrf_fuse(
         Some(w) => w,
         None => vec![1; lists.len()],
     };
-    let lists: Vec<ultrafine_vec::rrf::RankedList> = lists
+    let lists: Vec<ultrafine_vec::RankedList> = lists
         .into_iter()
         .zip(weights)
-        .map(|(ids, weight)| ultrafine_vec::rrf::RankedList { ids, weight })
+        .map(|(ids, weight)| ultrafine_vec::RankedList { ids, weight })
         .collect();
     let hits =
-        ultrafine_vec::rrf::rrf_fuse(&lists, k, limit.unwrap_or(usize::MAX)).map_err(to_py_err)?;
+        ultrafine_vec::rrf_fuse(&lists, k, limit.unwrap_or(usize::MAX)).map_err(to_py_err)?;
     hits.iter()
         .map(|h| {
             let d = PyDict::new(py);
@@ -90,7 +90,7 @@ fn rrf_fuse(
 /// Whether durability barriers are currently issued.
 #[pyfunction]
 fn fsync_enabled() -> bool {
-    ultrafine_vec::durable::fsync_enabled()
+    ultrafine_vec::fsync_enabled()
 }
 
 #[pymodule]

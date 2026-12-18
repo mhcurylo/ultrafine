@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use tokio::sync::oneshot;
 use ultrafine_vec::UltrafineError;
-use ultrafine_vec::store::{SearchOptions, StoreSearchHit, VerifiedStore};
+use ultrafine_vec::{SearchOptions, StoreSearchHit, VerifiedStore};
 
 /// One query's outcome; `Arc` so a whole-batch failure can reach every caller.
 pub(crate) type Hits = Result<Vec<StoreSearchHit>, Arc<UltrafineError>>;
@@ -189,7 +189,7 @@ fn run_group(store: &VerifiedStore, group: Vec<Pending>) -> Vec<(oneshot::Sender
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ultrafine_vec::store::{Metric, UpsertRecordF64};
+    use ultrafine_vec::{Metric, UpsertRecordF64};
 
     fn store() -> Arc<VerifiedStore> {
         let s = VerifiedStore::new("u", Some(4), Metric::Cosine, None, false, false).unwrap();

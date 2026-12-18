@@ -944,6 +944,7 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
 /// Runs [`score_tile_sdot_avx512vnni`] when `tier` is Avx512Vnni; `false` otherwise (the caller falls through
 /// to its AVX2 / scalar arms, so on CPUs without AVX-512 every line of the caller still runs).
 #[inline]
+#[cfg(feature = "__internals")]
 pub(super) fn try_score_tile_sdot_avx512vnni(
     tier: SimdTier,
     n_blocks: usize,
@@ -972,6 +973,7 @@ pub(super) fn try_score_tile_sdot_avx512vnni(
 /// Runs [`score_subtile4_sdot_avx512vnni`] when `tier` is Avx512Vnni; `false` otherwise (the caller falls through
 /// to its AVX2 / scalar arms, so on CPUs without AVX-512 every line of the caller still runs).
 #[inline]
+#[cfg(feature = "__internals")]
 pub(super) fn try_score_subtile4_sdot_avx512vnni(
     tier: SimdTier,
     n_blocks: usize,
@@ -1001,6 +1003,7 @@ pub(super) fn try_score_subtile4_sdot_avx512vnni(
 /// Runs [`score_doc_in_tile_sdot_avx512vnni`] when `tier` is Avx512Vnni; `None` otherwise (the caller falls through
 /// to its AVX2 / scalar arms, so on CPUs without AVX-512 every line of the caller still runs).
 #[inline]
+#[cfg(feature = "__internals")]
 pub(super) fn try_score_doc_in_tile_sdot_avx512vnni(
     tier: SimdTier,
     n_blocks: usize,
@@ -1209,6 +1212,7 @@ pub(super) fn detect_tier() -> Option<SimdTier> {
 }
 
 /// `kind` (`Avx512` or `Avx512Vnni`) as a tier if this CPU can run it.
+#[cfg(feature = "__internals")]
 pub(super) fn try_new_tier(kind: TierKind) -> Option<SimdTier> {
     let best = detect_tier()?.kind();
     (kind == TierKind::Avx512 || best == TierKind::Avx512Vnni).then_some(SimdTier(kind))

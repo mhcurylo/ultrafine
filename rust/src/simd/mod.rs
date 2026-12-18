@@ -22,6 +22,10 @@ pub const TILE_BLOCK_BYTES: usize = 512;
 /// Which kernel family a [`SimdTier`] selects (plain data: naming a kind grants nothing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TierKind {
+    #[cfg_attr(
+        all(target_arch = "aarch64", not(feature = "__internals")),
+        expect(dead_code, reason = "aarch64 detection never selects Scalar; tests pin it via try_new")
+    )]
     Scalar,
     /// Plain NEON (ARMv8.0, e.g. Cortex-A72): SDOT kernels fall back to the scalar block path.
     #[cfg(target_arch = "aarch64")]
@@ -90,12 +94,14 @@ impl SimdTier {
     /// The portable scalar tier (always available).
     #[inline]
     #[must_use]
+    #[cfg(feature = "__internals")]
     pub const fn scalar() -> Self {
         Self(TierKind::Scalar)
     }
 
     /// `kind` as a tier if this CPU can run it (for pinning a lower tier in tests / benches).
     #[must_use]
+    #[cfg(feature = "__internals")]
     pub fn try_new(kind: TierKind) -> Option<Self> {
         match kind {
             TierKind::Scalar => Some(Self(kind)),
@@ -119,6 +125,7 @@ impl SimdTier {
 
     /// Every tier this CPU can run, lowest first (`Scalar` .. [`SimdTier::detect`]).
     #[must_use]
+    #[cfg(feature = "__internals")]
     pub fn supported() -> Vec<Self> {
         let mut kinds = vec![TierKind::Scalar];
         #[cfg(target_arch = "aarch64")]
@@ -146,6 +153,7 @@ impl SimdTier {
 
 /// Portable scalar reference for a 32-element `i16 · u8` dot product.
 #[inline]
+#[cfg(feature = "__internals")]
 pub fn dot_i16_u8_32_scalar(q: &[i16], dq: &[u8]) -> i32 {
     assert!(q.len() >= 32 && dq.len() >= 32);
     let mut acc: i32 = 0;
@@ -158,6 +166,7 @@ pub fn dot_i16_u8_32_scalar(q: &[i16], dq: &[u8]) -> i32 {
 /// Row-major whole-document reference (`sum_b zp_b * q_sum_b + step_b * (q_b · c_b)`); tests use it
 /// to check the UFV3 tile kernels.
 #[inline]
+#[cfg(feature = "__internals")]
 pub fn score_doc_blocks_scalar(
     q_padded: &[i16],
     codes: &[u8],
@@ -674,6 +683,7 @@ pub fn score_tile_sdot_scalar(
 /// Score one 16-doc vertical tile using the highest available SIMD `SDOT`/`VPDPBUSD`/AVX2 tier.
 #[allow(clippy::too_many_arguments)]
 #[inline]
+#[cfg(feature = "__internals")]
 pub fn score_tile_sdot(
     n_blocks: usize,
     tile_codes: &[i8],
@@ -705,6 +715,7 @@ pub fn score_tile_sdot(
 /// `tier` must be supported by this CPU (see [`SimdTier::detect`]).
 #[allow(clippy::too_many_arguments)]
 #[inline]
+#[cfg(feature = "__internals")]
 pub fn score_tile_sdot_with_tier(
     tier: SimdTier,
     n_blocks: usize,
@@ -816,6 +827,7 @@ pub fn score_subtile4_sdot_scalar(
 /// Score one 4-doc vertical sub-stripe (`sub in 0..4`) touching only 128 B/block.
 #[allow(clippy::too_many_arguments)]
 #[inline]
+#[cfg(feature = "__internals")]
 pub fn score_subtile4_sdot(
     n_blocks: usize,
     tile_codes: &[i8],
@@ -849,6 +861,7 @@ pub fn score_subtile4_sdot(
 /// `tier` must be supported by this CPU (see [`SimdTier::detect`]).
 #[allow(clippy::too_many_arguments)]
 #[inline]
+#[cfg(feature = "__internals")]
 pub fn score_subtile4_sdot_with_tier(
     tier: SimdTier,
     n_blocks: usize,
@@ -960,6 +973,7 @@ pub fn score_doc_in_tile_sdot_scalar(
 /// Score a single document `(lane in 0..16)` inside a tile using `q_i8` via SIMD.
 #[allow(clippy::too_many_arguments)]
 #[inline]
+#[cfg(feature = "__internals")]
 pub fn score_doc_in_tile_sdot(
     n_blocks: usize,
     tile_codes: &[i8],
@@ -989,6 +1003,7 @@ pub fn score_doc_in_tile_sdot(
 /// `tier` must be supported by this CPU (see [`SimdTier::detect`]).
 #[allow(clippy::too_many_arguments)]
 #[inline]
+#[cfg(feature = "__internals")]
 pub fn score_doc_in_tile_sdot_with_tier(
     tier: SimdTier,
     n_blocks: usize,
@@ -1965,6 +1980,7 @@ unsafe fn score_filtered_tracked_neon_dotprod(
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
+#[cfg(feature = "__internals")]
 unsafe fn score_tile_sdot_neon_dispatch(
     dotprod: bool,
     n_blocks: usize,
@@ -1999,6 +2015,7 @@ unsafe fn score_tile_sdot_neon_dispatch(
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
+#[cfg(feature = "__internals")]
 unsafe fn score_subtile4_sdot_neon_dispatch(
     dotprod: bool,
     n_blocks: usize,
@@ -2035,6 +2052,7 @@ unsafe fn score_subtile4_sdot_neon_dispatch(
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
+#[cfg(feature = "__internals")]
 unsafe fn score_doc_in_tile_sdot_neon_dispatch(
     dotprod: bool,
     n_blocks: usize,
@@ -2757,6 +2775,7 @@ impl<'a> BatchQueryPack<'a> {
     /// Returns `true` when this group contains no queries.
     #[inline]
     #[must_use]
+    #[cfg(feature = "__internals")]
     pub const fn is_empty(&self) -> bool {
         self.queries.is_empty()
     }
@@ -2913,6 +2932,7 @@ impl<'a> BatchQueryPack<'a> {
 /// bit-identical to [`score_tiles_tracked_with_tier`] for that query alone (exact integer
 /// arithmetic; only the loop order differs).
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "__internals")]
 pub fn score_tiles_batch_tracked_with_tier(
     tier: SimdTier,
     start_tile: usize,
