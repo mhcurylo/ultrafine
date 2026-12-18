@@ -4,13 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-18
+
+Searches no longer wait for writes, checkpoints write only what changed, the Rust public API is the crate root, and the Python RAG store is removed. Search results, tie-breaking and certificates are unchanged. The `rig-ultrafine` API is unchanged.
 
 ### Changed
 - Rust: the public API of `ultrafine-vec` is the set of items re-exported at the crate root. Module paths (`ultrafine_vec::engine::…`, `::store::…`, `::simd::…`, `::wal::…`, `::sparse::…`, `::filter::…` and the rest) are no longer public; import from `ultrafine_vec::` instead. Items that are not re-exported at the root (SIMD kernels and `SimdTier`, `SparseIndex`, WAL, state-file and checksum internals) are no longer public API (`DECISIONS.md` D-110).
 - Rust: newly re-exported at the root: `widen_f32`, `quantize_weights`, `DEFAULT_WAL_MAX_BYTES`, `DEFAULT_WAL_MAX_OPS`, `SparseSearchHit`, `SparseSearchResult`, `HybridSearchHit`, `HybridSearchResult`.
+- `ScrubCursor` has a `chunk` field (Python: a 4-tuple `(main gen_id, chunk id or 0 for Main, file, block)`). `scrub` covers Main and every delta chunk.
+- A failed sync, or a panic while applying or publishing a write, poisons the handle: searches and writes both return `StorePoisoned`.
+- WAL replay stops at the first incomplete, impossibly long or CRC-failing frame and opens the store at that point, the rule SQLite, PostgreSQL and RocksDB use. A damaged frame before the end of the log no longer fails the open with `CorruptWal`.
 - Package descriptions and API docs say "exact relative to `INT16` brute force" instead of "certified exact".
-- Search results, tie-breaking, certificates and on-disk formats are unchanged. The `rig-ultrafine` API is unchanged.
 
 ### Added
 - Python: `store_from_texts(texts, embed, metadatas=, ids=, store=, text_key=, batch_size=)` embeds texts in chunks and upserts them into a `VerifiedStore`.
@@ -19,23 +23,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Removed
 - Python: `UltrafineRAGStore`, `RetrievedDocument` (`ultrafine_vec.rag`) and the LangChain `UltrafineRetriever`. Use `store_from_texts` and `VerifiedStore`, or `UltrafineVectorStore.as_retriever()` for a LangChain retriever (`DECISIONS.md` D-111).
 
-## [0.3.0] - 2026-12-18
+### On-disk format
+- Stores gain `delta_NNNNNN/` chunk directories (`UFD1` state) and the manifest fields `main_gen` and `chunks`; `format_version` stays 1 (`DECISIONS.md` D-103, D-109).
+- Upgrade: `0.3.0` opens stores written by `0.2.x` without conversion, including the WAL tail, and checkpoints, folds and compacts them; `rust/tests/component_store_upgrade.rs` checks this against a store written by `0.2.6`.
+- Downgrade: `0.2.x` cannot open a store that `0.3.0` has checkpointed into delta chunks: it fails with an I/O `NotFound` error. No migration tool ships.
 
-Searches no longer wait for writes, and checkpoints write only what changed. Search results, tie-breaking and certificates are unchanged.
-
-### Changed
+### Performance
 - Searches run on a published snapshot of the store and never wait for a write, a checkpoint, a compaction or a fold. 1M × 768, 4 P cores, open loop, single-query searches every 50 ms, 8-query batches every 60 ms, one `fsync_policy="every_op"` single-row write every 10 ms: single-query p99 497.5 ms → 41.5 ms (39.9 ms with no writes), write p99 2,797.8 ms → 34.0 ms.
-- Vectors are an immutable Main index plus an in-memory Delta, searched as one top-k. A checkpoint writes the rows changed since the previous checkpoint into a `delta_NNNNNN/` chunk: 37 ms instead of a 1.2 s, 3.3 GB full rewrite at 1.26M rows. Once the chunks exceed min(Main rows, 65,536) rows, the write that crosses that size rewrites Main; other writes and searches continue during the rewrite.
+- Vectors are an immutable Main index plus an in-memory Delta, searched as one top-k. When Main holds at least 1,024 rows, a checkpoint writes the rows changed since the previous checkpoint into a `delta_NNNNNN/` chunk: 37 ms instead of a 1.2 s, 3.3 GB full rewrite at 1.26M rows; smaller stores rewrite the generation. Once the chunks exceed min(Main rows, 65,536) rows, the write that crosses that size rewrites Main; other writes and searches continue during the rewrite.
 - A single-row write while searches run no longer copies the payload indexes, the TTL index or the sparse rows. 1M rows, 2 concurrent searches, p50 / p99: keyword index with unique values 52.7 / 65.1 ms → 0.025 / 0.051 ms, TTL 4.6 / 5.5 ms → 0.013 / 0.035 ms, sparse 5.3 / 6.1 ms → 0.034 / 0.063 ms. About once per 16,384 such writes, one write folds them back and takes longer: up to 200 ms for a unique-value keyword index at 1M rows.
 - `compact()` and auto-compaction build the new generation while searches run; writes wait for the whole compaction. 50k × 384, 1 thread: in memory 4.1 ms → 5.3 ms, persisted with mmap 16 ms → 18 ms.
 - `fsync_policy="every_op"`: a write is synced before it is applied, while searches keep running. A write is durable before any reader sees it.
-- WAL replay stops at the first incomplete, impossibly long or CRC-failing frame and opens the store at that point, the rule SQLite, PostgreSQL and RocksDB use. A damaged frame before the end of the log no longer fails the open with `CorruptWal`.
-- A failed sync, or a panic while applying or publishing a write, poisons the handle: searches and writes both return `StorePoisoned`.
 - Opening a store checks `index.ufv` against its block CRC32s: cold open of SIFT-1M 34.1 ms → 35.9 ms.
-- `ScrubCursor` has a `chunk` field (Python: a 4-tuple `(main gen_id, chunk id or 0 for Main, file, block)`). `scrub` covers Main and every delta chunk.
-
-### On-disk format
-- Stores gain `delta_NNNNNN/` chunk directories (`UFD1` state) and the manifest fields `main_gen` and `chunks`; `format_version` stays 1. `0.3.0` opens stores written by `0.2.x` without conversion. `0.2.x` cannot open a store that `0.3.0` has checkpointed into delta chunks: it fails with an I/O `NotFound` error. No migration tool ships (`DECISIONS.md` D-109).
 
 ### Fixed
 - A write that fails on its input or on damaged stored data (a disk payload that fails its CRC, a full store) fails before anything is logged or applied, under every `fsync_policy`; previously a delete or overwrite could fail half-applied in memory, unlogged, with the store still open for writes. A failure while applying (an I/O fault after those checks) poisons the store.
