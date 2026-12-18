@@ -103,6 +103,28 @@ impl ChunkedBitset {
         }
     }
 
+    /// Set bits among `range` (within `len`).
+    #[must_use]
+    pub(crate) fn count_ones_range(&self, range: std::ops::Range<usize>) -> usize {
+        if range.start == 0 && range.end == self.len {
+            return self.ones;
+        }
+        let mut n = 0usize;
+        let mut i = range.start;
+        while i < range.end {
+            let take = (64 - i % 64).min(range.end - i);
+            let w = self.chunks[i / CHUNK_BITS][(i % CHUNK_BITS) / 64] >> (i % 64);
+            let m = if take == 64 {
+                u64::MAX
+            } else {
+                (1u64 << take) - 1
+            };
+            n += (w & m).count_ones() as usize;
+            i += take;
+        }
+        n
+    }
+
     /// Every bit, ascending.
     pub(crate) fn iter(&self) -> impl Iterator<Item = bool> + '_ {
         (0..self.len).map(|i| self.get(i))
@@ -145,6 +167,15 @@ mod tests {
         assert_eq!(
             w,
             [false, false, false, true, false, true, false, false, false]
+        );
+        assert_eq!(
+            b.count_ones_range(4990..5010),
+            b.iter().skip(4990).take(20).filter(|&x| x).count()
+        );
+        assert_eq!(b.count_ones_range(0..b.len()), b.count_ones());
+        assert_eq!(
+            b.count_ones_range(64..200),
+            (64..200).filter(|&i| b.get(i)).count()
         );
         assert_ne!(a, b);
         let mut c = b.clone();

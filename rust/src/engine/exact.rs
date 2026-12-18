@@ -3,14 +3,16 @@
 use super::*;
 
 /// Exact reference vector backing store (in-memory, disk-backed `mmap`, or hybrid `mmap + delta`).
+/// A clone shares the mapping.
+#[derive(Clone)]
 pub enum ExactStore {
     Memory(Vec<i16>),
     Mmap {
-        mmap: Mmap,
+        mmap: Arc<Mmap>,
         path: PathBuf,
     },
     MmapPlusDelta {
-        base_mmap: Mmap,
+        base_mmap: Arc<Mmap>,
         base_path: PathBuf,
         base_docs: usize,
         delta_i16: Vec<i16>,
@@ -175,7 +177,7 @@ pub(super) fn open_exact_file(
         // SAFETY: file is read-only and owned by this index for its lifetime.
         let mmap = unsafe { Mmap::map(&exact_file)? };
         Ok(ExactStore::Mmap {
-            mmap,
+            mmap: Arc::new(mmap),
             path: exact_path,
         })
     } else {

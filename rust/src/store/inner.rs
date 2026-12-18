@@ -6,7 +6,8 @@ pub(super) struct StoreInner {
     pub(super) name: String,
     pub(super) metric: Metric,
     pub(super) dim: Option<usize>,
-    pub(super) index: Option<VerifiedIndex>,
+    /// Main plus Delta vector parts; `None` until the dimension is known.
+    pub(super) vectors: Option<Vectors>,
     pub(super) slot_to_id: Vec<Option<String>>,
     pub(super) slot_to_doc_id: Vec<Option<String>>,
     /// id / doc id → slots, built on first use.
@@ -15,9 +16,6 @@ pub(super) struct StoreInner {
     pub(super) meta_index: MetadataIndex,
     /// Q20.20 norms: the persisted integer truth.
     pub(super) doc_norms_q20: Vec<u64>,
-    /// Runtime `{N_d, U_d}` stream of the integer Dot / L2 map (built from `doc_norms_q20` and
-    /// the index's persisted `u_sq`; never persisted itself).
-    pub(super) doc_recs: Vec<DocRec>,
     /// Running maximum of `doc_norms_q20` (an upper bound after deletes; exact after reloads).
     pub(super) max_norm_q20: u64,
     pub(super) tombstones: ChunkedBitset,
@@ -129,19 +127,6 @@ pub(super) fn doc_rec(norm_q20: u64, u_sq: u64, dim: usize) -> Result<DocRec> {
     Ok(DocRec { norm_q20, u_sq })
 }
 
-/// The runtime `DocRec` stream and norm maximum for persisted norms over `index`.
-pub(super) fn doc_recs(q20: &[u64], index: Option<&VerifiedIndex>) -> Result<(Vec<DocRec>, u64)> {
-    let recs = match index {
-        Some(idx) => q20
-            .iter()
-            .enumerate()
-            .map(|(slot, &n)| doc_rec(n, idx.u_sq(slot), idx.dim()))
-            .collect::<Result<_>>()?,
-        None => Vec::new(),
-    };
-    Ok((recs, q20.iter().copied().max().unwrap_or(0)))
-}
-
 pub(super) fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> {
     if norm_q20 >= NORM_Q20_LIMIT {
         return Err(UltrafineError::InvalidParameter(format!(
@@ -177,19 +162,22 @@ pub(super) fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> 
 }
 
 impl StoreInner {
-    /// Install compacted norms; `self.index` must already be the matching index.
+    /// Install norms (one per slot) over the current vectors.
     pub(super) fn set_norms(&mut self, q20: Vec<u64>) -> Result<()> {
-        (self.doc_recs, self.max_norm_q20) = doc_recs(&q20, self.index.as_ref())?;
+        if let Some(v) = self.vectors.as_mut() {
+            v.set_norms(&q20)?;
+        }
+        self.max_norm_q20 = q20.iter().copied().max().unwrap_or(0);
         self.doc_norms_q20 = q20;
         Ok(())
     }
 
     /// Exact stored vector of a live `slot` (unpadded codes + norm).
     pub(super) fn exact_vector(&self, slot: usize, scratch: &mut Vec<i16>) -> ExactVector {
-        let idx = self.index.as_ref().expect("live slot implies an index");
+        let v = self.vectors.as_ref().expect("live slot implies vectors");
         let dim = self.dim.expect("live slot implies a dimension");
-        scratch.resize(idx.padded_dim(), 0);
-        let codes = idx.exact_doc_slice(slot, scratch)[..dim].to_vec();
+        scratch.resize(v.padded_dim(), 0);
+        let codes = v.exact_row(slot, scratch)[..dim].to_vec();
         ExactVector {
             codes,
             norm_q20: self.doc_norms_q20[slot],
@@ -244,7 +232,7 @@ impl StoreInner {
             VerifiedIndex::empty(dim)?
         };
         self.dim = Some(dim);
-        self.index = Some(idx);
+        self.vectors = Some(Vectors::new(idx, &[])?);
         Ok(())
     }
 
@@ -318,7 +306,6 @@ impl StoreInner {
         self.slot_to_doc_id.reserve(add);
         self.payloads.reserve(add);
         self.doc_norms_q20.reserve(add);
-        self.doc_recs.reserve(add);
         self.tombstones.reserve(add);
     }
 
@@ -334,8 +321,7 @@ impl StoreInner {
         if let Some(old_slot) = self.slot_of(&id) {
             self.tombstone_slot(old_slot)?;
         }
-        let idx = self.index.as_ref().expect("index initialized");
-        let rec = doc_rec(norm_q20, idx.u_sq(slot), idx.dim())?;
+        debug_assert_eq!(slot, self.slot_to_id.len());
         self.slot_to_id.push(Some(id));
         self.slot_to_doc_id.push(doc_id);
         self.ids
@@ -346,7 +332,6 @@ impl StoreInner {
         self.payloads.push(payload);
         self.max_norm_q20 = self.max_norm_q20.max(norm_q20);
         self.doc_norms_q20.push(norm_q20);
-        self.doc_recs.push(rec);
         self.tombstones.push(false);
         self.sparse.push_row(sparse);
         self.live_count += 1;
@@ -365,17 +350,17 @@ impl StoreInner {
         self.check_slot_capacity(1)?;
         self.precheck_overwrite_payloads(std::slice::from_ref(&id))?;
         let slot = self
-            .index
+            .vectors
             .as_mut()
-            .expect("index initialized")
-            .push_i16_padded(padded_i16);
+            .expect("vectors initialized")
+            .push_batch(padded_i16, &[norm_q20], INLINE)?;
         self.register_pushed_slot(slot, id, doc_id, norm_q20, payload, sparse)
     }
 
     pub(super) fn save_gen_files(&self, gen_dir: &Path) -> Result<Vec<Option<PayloadSpan>>> {
         fs::create_dir_all(gen_dir)?;
-        if let Some(ref idx) = self.index {
-            idx.save(gen_dir)?;
+        if let Some(v) = &self.vectors {
+            v.flattened(INLINE)?.save(gen_dir)?;
         }
         let slots_to_write: Vec<Option<usize>> = (0..self.tombstones.len())
             .map(|s| (!self.tombstones.get(s)).then_some(s))
@@ -444,13 +429,17 @@ impl StoreInner {
         } else {
             0
         };
+        if let Some(v) = self.vectors.as_mut() {
+            v.fold(INLINE)?;
+        }
         let (next_gen, spans, new_wal) = self.write_generation_snapshot(dir, old_gen)?;
         let gen_dir = dir.join(gen_dir_name(next_gen));
 
         if is_primary_dir {
-            if self.use_mmap && self.index.is_some() {
-                drop(self.index.take());
-                self.index = Some(VerifiedIndex::load(&gen_dir, true)?);
+            if self.use_mmap && self.vectors.is_some() {
+                drop(self.vectors.take());
+                let main = VerifiedIndex::load(&gen_dir, true)?;
+                self.vectors = Some(Vectors::new(main, &self.doc_norms_q20)?);
             }
             self.payloads = PayloadStore::open_disk(&gen_dir.join("payloads.bin"), spans)?;
             self.gen_id = next_gen;
@@ -647,14 +636,13 @@ impl StoreInner {
     /// Drop every record (keeping `dim`, metric, schema and metadata).
     pub(super) fn clear_state(&mut self) -> Result<()> {
         let dim = self.dim;
-        self.index = None;
+        self.vectors = None;
         self.slot_to_id.clear();
         self.slot_to_doc_id.clear();
         self.ids.reset(Some(true));
         self.payloads.clear();
         self.meta_index.clear_data();
         self.expiry.clear();
-        self.doc_recs.clear();
         self.doc_norms_q20.clear();
         self.max_norm_q20 = 0;
         self.tombstones.clear();
@@ -673,9 +661,10 @@ impl StoreInner {
     /// `None` when the store has no index. On a persisted store the new generation directory is
     /// complete on return but not live: no manifest names it yet.
     pub(super) fn compact_build(&self, threads: &ThreadBudget) -> Result<Option<Compacted>> {
-        let Some(old_idx) = self.index.as_ref() else {
+        let Some(vectors) = self.vectors.as_ref() else {
             return Ok(None);
         };
+        let old_idx = threads.run(None, |t| vectors.flattened(t))?;
         let n_slots = old_idx.len();
         let mut live_slots = Vec::with_capacity(self.live_count);
         let mut slot_to_id = Vec::with_capacity(self.live_count);
@@ -803,7 +792,7 @@ impl StoreInner {
         };
         self.layout_epoch = fresh_layout_epoch();
         // Drops the old index, which maps files of the previous generation.
-        self.index = Some(index);
+        self.vectors = Some(Vectors::new(index, &norms)?);
         self.payloads = payloads;
         self.meta_index.remap(&live_slots, n_slots);
         self.slot_to_id = slot_to_id;

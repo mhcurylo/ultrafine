@@ -20,12 +20,14 @@ mod manager;
 mod persist;
 mod search;
 mod types;
+mod vectors;
 
 use ids::{IdIndex, LazyIds};
 use inner::*;
 use integrity::*;
 use persist::*;
 use search::*;
+use vectors::{VectorPart, Vectors};
 
 pub use manager::StoreManager;
 pub use types::{
@@ -38,8 +40,9 @@ pub use types::{
 use crate::bitset::ChunkedBitset;
 use crate::checksum;
 use crate::engine::{
-    BULK_PAR_MIN_DOCS, DocRec, HybridMapSpec, IntMapSpec, S_REF, SCAN_PAR_MIN_DOCS, ScanMask,
-    SearchCertificate, TieOrder, TiePolicy, VerifiedIndex, padded_dim_for, u_sq_bound,
+    BULK_PAR_MIN_DOCS, DocRec, HybridMapSpec, Identity, IntMapSpec, S_REF, SCAN_PAR_MIN_DOCS,
+    ScanMask, SearchCertificate, TieOrder, TiePolicy, VerifiedIndex, mmr_select, padded_dim_for,
+    u_sq_bound,
 };
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -442,14 +445,13 @@ impl VerifiedStore {
             name: name.into(),
             metric,
             dim: None,
-            index: None,
+            vectors: None,
             slot_to_id: Vec::new(),
             slot_to_doc_id: Vec::new(),
             ids: LazyIds::with_unique_hint(Some(true)),
             payloads: PayloadStore::new_memory(),
             meta_index: MetadataIndex::new(),
             doc_norms_q20: Vec::new(),
-            doc_recs: Vec::new(),
             max_norm_q20: 0,
             tombstones: ChunkedBitset::new(),
             live_count: 0,
@@ -686,19 +688,21 @@ impl VerifiedStore {
                 .unwrap_or(crate::wal::WAL_HEADER_LEN as u64)
         });
 
-        let (doc_recs, max_norm_q20) = doc_recs(&state.doc_norms_q20, index.as_ref())?;
+        let vectors = index
+            .map(|ix| Vectors::new(ix, &state.doc_norms_q20))
+            .transpose()?;
+        let max_norm_q20 = state.doc_norms_q20.iter().copied().max().unwrap_or(0);
         let mut inner = StoreInner {
             name: state.name,
             metric: state.metric,
             dim: state.dim,
-            index,
+            vectors,
             slot_to_id: state.slot_to_id,
             slot_to_doc_id: state.slot_to_doc_id,
             ids: LazyIds::with_unique_hint(unique_hint),
             payloads,
             meta_index,
             doc_norms_q20: state.doc_norms_q20,
-            doc_recs,
             max_norm_q20,
             tombstones: ChunkedBitset::from_bools(&state.tombstones),
             live_count,
@@ -950,6 +954,15 @@ impl VerifiedStore {
     /// lock (searches continue; `writer` keeps every write out), then swap it in under the
     /// write lock. A failure in either step poisons the store.
     fn compact_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
+        {
+            // Fold the Delta first (an append to the unshared Main), so the build reads one
+            // index and never copies Main.
+            let mut guard = self.write_inner();
+            guard.ensure_writable()?;
+            if let Some(v) = guard.vectors.as_mut() {
+                v.fold(INLINE).map_err(|e| guard.wal_sync.poison(e))?;
+            }
+        }
         let built = {
             let guard = self.read_inner();
             guard.ensure_writable()?;
@@ -1289,10 +1302,10 @@ impl VerifiedStore {
             |guard, (first_dim, padded_all, norms, records, ids)| {
                 let n = records.len();
                 guard.ensure_dim_and_index(first_dim)?;
-                let index = guard.index.as_mut().expect("index initialized");
+                let vectors = guard.vectors.as_mut().expect("vectors initialized");
                 let start_slot = self
                     .threads
-                    .run(None, |t| index.push_i16_batch(&padded_all, t));
+                    .run(None, |t| vectors.push_batch(&padded_all, &norms, t))?;
                 guard.reserve_slots(n);
                 for (i, ((rec, id), &norm)) in records
                     .into_iter()
@@ -1376,10 +1389,11 @@ impl VerifiedStore {
             |guard, (first_dim, padded_all, records, ids)| {
                 let n = records.len();
                 guard.ensure_dim_and_index(first_dim)?;
-                let index = guard.index.as_mut().expect("index initialized");
+                let norms: Vec<u64> = records.iter().map(|r| r.vector.norm_q20).collect();
+                let vectors = guard.vectors.as_mut().expect("vectors initialized");
                 let start_slot = self
                     .threads
-                    .run(None, |t| index.push_i16_batch(&padded_all, t));
+                    .run(None, |t| vectors.push_batch(&padded_all, &norms, t))?;
                 guard.reserve_slots(n);
                 for (i, rec) in records.into_iter().enumerate() {
                     guard.register_pushed_slot(
@@ -1443,7 +1457,7 @@ impl VerifiedStore {
                             got: vec.len(),
                         });
                     }
-                    let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+                    let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
                     let (padded_i16, norm) = prepare(vec, padded_dim)?;
                     // The new vector takes a fresh slot and tombstones `slot`.
                     guard.check_slot_capacity(1)?;
@@ -2022,7 +2036,7 @@ impl VerifiedStore {
                 got: query.len(),
             });
         }
-        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f32_padded(query, padded_dim)?;
         let res = self.threads.run(opts.threads, |t| {
             guard.search_padded(&q_padded, q_norm, opts, t)
@@ -2159,14 +2173,14 @@ impl VerifiedStore {
                 got: query_len,
             });
         }
-        let index = guard
-            .index
+        let vectors = guard
+            .vectors
             .as_ref()
-            .expect("index initialized when dim is set");
-        let (q_padded, n_q) = prepare(index.padded_dim())?;
+            .expect("vectors initialized when dim is set");
+        let (q_padded, n_q) = prepare(vectors.padded_dim())?;
         let (scores, sparse_max, postings_scored) = guard.sparse.scores_all(sparse);
         let cands = guard.scan_candidates(opts)?;
-        let total = cands.len(index.len());
+        let total = cands.len(vectors.len());
         if total == 0 || opts.k == 0 {
             return Ok(HybridSearchResult {
                 hits: Vec::new(),
@@ -2179,22 +2193,22 @@ impl VerifiedStore {
         let (q, mask) = (&q_padded, cands.as_mask(&guard.tombstones));
         let res = self.threads.run(opts.threads, |par| match &scores {
             SlotScores::U32(v) => {
-                let spec = HybridMapSpec {
-                    sparse: v.as_slice(),
+                let spec = |p, b| HybridMapSpec {
+                    sparse: &v[b..b + VectorPart::len(p)],
                     sparse_max,
                     w_dense,
                     w_sparse,
                 };
-                index.search_padded_mapped(q, n_q, mask, k, par, &spec, &tie)
+                vectors.search(mask, spec, q, n_q, k, par, &tie)
             }
             SlotScores::U64(v) => {
-                let spec = HybridMapSpec {
-                    sparse: v.as_slice(),
+                let spec = |p, b| HybridMapSpec {
+                    sparse: &v[b..b + VectorPart::len(p)],
                     sparse_max,
                     w_dense,
                     w_sparse,
                 };
-                index.search_padded_mapped(q, n_q, mask, k, par, &spec, &tie)
+                vectors.search(mask, spec, q, n_q, k, par, &tie)
             }
         });
         let s_ref_sq = (S_REF as f64) * (S_REF as f64);
@@ -2267,7 +2281,7 @@ impl VerifiedStore {
                 got: query.len(),
             });
         }
-        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = prepare_unit_f64_padded(query, padded_dim)?;
         let res = self.threads.run(opts.threads, |t| {
             guard.search_padded(&q_padded, q_norm, opts, t)
@@ -2389,7 +2403,7 @@ impl VerifiedStore {
         let Some(dim) = guard.dim else {
             return self.empty_batch_results(queries, opts, validate);
         };
-        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
         let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim, prepare)?;
         let mut query_slots: Vec<Option<Vec<i16>>> = padded.into_iter().map(Some).collect();
 
@@ -2511,7 +2525,7 @@ impl VerifiedStore {
         let Some(dim) = guard.dim else {
             return self.empty_batch_results(queries, opts, validate);
         };
-        let padded_dim = guard.index.as_ref().unwrap().padded_dim();
+        let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
         let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim, prepare)?;
         let results = self.threads.run(opts.threads, |t| {
             guard.search_batch_padded(&padded, &q_norms, opts, t)
@@ -2601,10 +2615,10 @@ impl VerifiedStore {
                 got: query.len(),
             });
         }
-        let index = guard.index.as_ref().unwrap();
-        let (q_padded, _) = prepare(query, index.padded_dim())?;
+        let vectors = guard.vectors.as_ref().unwrap();
+        let (q_padded, _) = prepare(query, vectors.padded_dim())?;
         let cands = guard.scan_candidates(opts)?;
-        let total_candidates = cands.len(index.len());
+        let total_candidates = cands.len(vectors.len());
         if total_candidates == 0 || opts.k == 0 {
             let res = StoreSearchResult {
                 hits: Vec::new(),
@@ -2615,9 +2629,19 @@ impl VerifiedStore {
         }
         let tie = ById::new(&guard.slot_to_id, TiePolicy::Cut);
         let mask = cands.as_mask(&guard.tombstones);
-        let res = self.threads.run(opts.threads, |t| {
-            index.search_mmr_padded_i16(&q_padded, mask, opts.k, fetch_k, lambda_mult, t, &tie)
-        })?;
+        if !lambda_mult.is_finite() || !(0.0..=1.0).contains(&lambda_mult) {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "lambda_mult must be in [0.0, 1.0], got {lambda_mult}"
+            )));
+        }
+        let fetch = fetch_k.max(opts.k);
+        let base = self.threads.run(opts.threads, |t| {
+            vectors.search(mask, |_, _| Identity, &q_padded, 0, fetch, t, &tie)
+        });
+        let mut scratch = vec![0i16; vectors.padded_dim()];
+        let res = mmr_select(base, opts.k, lambda_mult, |slot| {
+            vectors.exact_row(slot, &mut scratch).to_vec()
+        });
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {
             let cos = (raw_sc as f64).clamp(-1.0, 1.0);
@@ -2646,7 +2670,7 @@ impl VerifiedStore {
             dim: guard.dim,
             metric: guard.metric,
             tombstones: guard.tombstones.len().saturating_sub(guard.live_count),
-            is_mmap: guard.index.as_ref().is_some_and(|i| i.is_mmap_backed()),
+            is_mmap: guard.vectors.as_ref().is_some_and(Vectors::is_mmap_backed),
         }
     }
 
@@ -2814,16 +2838,13 @@ impl VerifiedStore {
             last_seq: guard.last_seq,
             wal_bytes: guard.wal_lock().map_or(0, |w| w.bytes_written()),
             wal_ops: guard.wal_lock().map_or(0, |w| w.ops_written()),
-            is_mmap: guard.index.as_ref().is_some_and(|i| i.is_mmap_backed()),
+            is_mmap: guard.vectors.as_ref().is_some_and(Vectors::is_mmap_backed),
             is_payload_disk_backed: guard.payloads.is_disk_backed(),
             quantized_ram_bytes: guard
-                .index
+                .vectors
                 .as_ref()
-                .map_or(0, VerifiedIndex::quantized_ram_bytes),
-            exact_store_bytes: guard
-                .index
-                .as_ref()
-                .map_or(0, VerifiedIndex::exact_store_bytes),
+                .map_or(0, Vectors::quantized_ram_bytes),
+            exact_store_bytes: guard.vectors.as_ref().map_or(0, Vectors::exact_store_bytes),
             payload_disk_bytes: guard.payloads.disk_bytes(),
             indexed_fields: guard.meta_index.schema(),
             total_queries,

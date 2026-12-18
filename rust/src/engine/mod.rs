@@ -3,8 +3,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use memmap2::Mmap;
@@ -62,9 +62,11 @@ pub(crate) const STREAM_BATCH_DOCS: usize = TILE_DOCS * 8;
 pub(crate) enum ScanMask<'a> {
     /// Every slot `0..n_docs` is live and visible.
     All,
-    /// Unfiltered scan over `0..n_docs` skipping dead slots (`tombstones[slot]` or `expired`).
+    /// Unfiltered scan over `0..n_docs` skipping dead slots: doc `d` is slot `base + d` of
+    /// `tombstones` and `expired`.
     DeadMask {
         tombstones: &'a ChunkedBitset,
+        base: usize,
         expired: Option<&'a RoaringBitmap>,
         visible_count: usize,
     },
@@ -99,22 +101,22 @@ impl<'a> ScanMask<'a> {
     }
 }
 
-/// Dead flags of slots `pos..pos + count`: deleted or expired.
+/// Dead flags of docs `pos..pos + count` (slots `base + pos..`): deleted or expired.
 #[inline]
 fn window_dead_mask<'a>(
     tombstones: &ChunkedBitset,
+    base: usize,
     expired: Option<&RoaringBitmap>,
     pos: usize,
     count: usize,
     scratch: &'a mut [bool; STREAM_BATCH_DOCS],
 ) -> &'a [bool] {
     let dst = &mut scratch[..count];
-    tombstones.copy_window(pos, dst);
+    let lo = base + pos;
+    tombstones.copy_window(lo, dst);
     if let Some(exp) = expired {
-        let lo = pos as u32;
-        let hi = (pos + count) as u32;
-        for slot in exp.range(lo..hi) {
-            dst[(slot as usize) - pos] = true;
+        for slot in exp.range(lo as u32..(lo + count) as u32) {
+            dst[slot as usize - lo] = true;
         }
     }
     dst
@@ -175,7 +177,8 @@ pub struct SearchResult {
 }
 
 /// Certified `INT8-block32-asym` vertical micro-block (`UFV3`) + two-sided `L2` exact Top-k
-/// vector index.
+/// vector index. A clone copies the in-RAM codes and shares an exact-row mapping.
+#[derive(Clone)]
 pub struct VerifiedIndex {
     logical_dim: usize,
     padded_dim: usize,
@@ -653,15 +656,10 @@ impl VerifiedIndex {
             u_sq,
             max_rd: OnceLock::new(),
             exact: ExactStore::Mmap {
-                mmap,
+                mmap: Arc::new(mmap),
                 path: exact_path.to_path_buf(),
             },
         })
-    }
-
-    /// Append one pre-padded `i16` vector (`len == padded_dim`) and return its slot index.
-    pub(crate) fn push_i16_padded(&mut self, padded_doc: &[i16]) -> usize {
-        self.push_i16_batch(padded_doc, INLINE)
     }
 
     /// Append a contiguous batch of pre-padded `i16` vectors (`len == n * padded_dim`) and return
@@ -1405,20 +1403,8 @@ impl VerifiedIndex {
         }
     }
 
-    /// Fast pre-padded search used by `VerifiedStore` when `mask` is pre-validated.
-    pub(crate) fn search_padded_i16_unchecked<T: TieOrder>(
-        &self,
-        q_padded: &[i16],
-        mask: ScanMask<'_>,
-        k: usize,
-        threads: Threads,
-        tie: &T,
-    ) -> SearchResult {
-        debug_assert_eq!(q_padded.len(), self.padded_dim);
-        self.search_indexed_i16_timed(q_padded, mask, k, threads, None, &Identity, 0, tie)
-    }
-
-    /// [`Self::search_padded_i16_unchecked`] under a [`MapSpec`] (`n_q`: the query's Q20.20 norm).
+    /// Pre-padded search under a [`MapSpec`] (`n_q`: the query's Q20.20 norm); `mask` must be
+    /// pre-validated.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn search_padded_mapped<S: MapSpec, T: TieOrder>(
         &self,
@@ -1432,20 +1418,6 @@ impl VerifiedIndex {
     ) -> SearchResult {
         debug_assert_eq!(q_padded.len(), self.padded_dim);
         self.search_indexed_i16_timed(q_padded, mask, k, threads, None, spec, n_q, tie)
-    }
-
-    /// Batched [`Self::search_padded_i16_unchecked`]: one shared scan for every padded query.
-    pub(crate) fn search_batch_padded_i16_unchecked<T: TieOrder>(
-        &self,
-        queries: &[Vec<i16>],
-        mask: ScanMask<'_>,
-        k: usize,
-        threads: Threads,
-        tie: &T,
-    ) -> Vec<SearchResult> {
-        debug_assert!(queries.iter().all(|q| q.len() == self.padded_dim));
-        let n_q = vec![0u64; queries.len()];
-        self.search_batch_mapped(queries, &n_q, mask, k, threads, &Identity, tie)
     }
 
     /// Certified 100%-exact Top-k search from an `f32` query vector.
@@ -1609,11 +1581,18 @@ impl VerifiedIndex {
                     ScanMask::All => map.push_range(acc, at, |j| pos + j, buf),
                     ScanMask::DeadMask {
                         tombstones,
+                        base,
                         expired,
                         ..
                     } => {
-                        let dead =
-                            window_dead_mask(tombstones, expired, pos, count, &mut dead_scratch);
+                        let dead = window_dead_mask(
+                            tombstones,
+                            base,
+                            expired,
+                            pos,
+                            count,
+                            &mut dead_scratch,
+                        );
                         map.push_range_masked(acc, at, pos, dead, buf);
                     }
                     ScanMask::Slots(ids) => map.push_range(acc, at, |j| ids[pos + j], buf),
@@ -2257,10 +2236,12 @@ impl VerifiedIndex {
                 let dead_slice = match mask {
                     ScanMask::DeadMask {
                         tombstones,
+                        base,
                         expired,
                         ..
                     } => Some(window_dead_mask(
                         tombstones,
+                        base,
                         expired,
                         pos,
                         count,
@@ -2471,91 +2452,12 @@ impl VerifiedIndex {
         let eff_fetch = fetch_k.max(k);
         let base_res = self
             .search_indexed_i16_timed(q_padded, mask, eff_fetch, threads, None, &Identity, 0, tie);
-        if k == 0 || base_res.indices.is_empty() {
-            return Ok(SearchResult {
-                indices: Vec::new(),
-                scores: Vec::new(),
-                raw_scores_i64: Vec::new(),
-                cert: SearchCertificate {
-                    k: 0,
-                    ties_beyond_k: 0,
-                    ..base_res.cert
-                },
-            });
-        }
-
-        let m = base_res.indices.len();
-        let out_k = k.min(m);
-        let mut cand_vecs: Vec<Vec<i16>> = Vec::with_capacity(m);
-        let mut cand_norms: Vec<f64> = Vec::with_capacity(m);
         let mut scratch = vec![0i16; self.padded_dim];
-        for &idx in &base_res.indices {
-            let v = self
-                .exact
+        Ok(mmr_select(base_res, k, lambda_mult, |idx| {
+            self.exact
                 .doc_slice(idx, self.padded_dim, &mut scratch)
-                .to_vec();
-            let norm_sq = dot_i16_i16(&v, &v) as f64;
-            cand_norms.push(norm_sq.sqrt());
-            cand_vecs.push(v);
-        }
-
-        let lam = lambda_mult as f64;
-        let mut selected: Vec<usize> = Vec::with_capacity(out_k);
-        let mut used = vec![false; m];
-        selected.push(0);
-        used[0] = true;
-
-        let mut max_sim_to_sel = vec![f64::NEG_INFINITY; m];
-        while selected.len() < out_k {
-            let last_sel = *selected.last().unwrap();
-            let mut best_pos: Option<usize> = None;
-            let mut best_mmr = f64::NEG_INFINITY;
-
-            for pos in 0..m {
-                if used[pos] {
-                    continue;
-                }
-                let denom = cand_norms[pos] * cand_norms[last_sel];
-                let sim_last = if denom == 0.0 {
-                    0.0
-                } else {
-                    (dot_i16_i16(&cand_vecs[pos], &cand_vecs[last_sel]) as f64) / denom
-                };
-                if sim_last > max_sim_to_sel[pos] {
-                    max_sim_to_sel[pos] = sim_last;
-                }
-                let q_sim = base_res.scores[pos] as f64;
-                let mmr = lam * q_sim - (1.0 - lam) * max_sim_to_sel[pos];
-                if best_pos.is_none() || mmr > best_mmr {
-                    best_mmr = mmr;
-                    best_pos = Some(pos);
-                }
-            }
-            let p = best_pos.expect("unselected MMR candidate must exist");
-            used[p] = true;
-            selected.push(p);
-        }
-
-        let mut indices = Vec::with_capacity(out_k);
-        let mut scores = Vec::with_capacity(out_k);
-        let mut raw_scores_i64 = Vec::with_capacity(out_k);
-        for &pos in &selected {
-            indices.push(base_res.indices[pos]);
-            scores.push(base_res.scores[pos]);
-            raw_scores_i64.push(base_res.raw_scores_i64[pos]);
-        }
-
-        Ok(SearchResult {
-            indices,
-            scores,
-            raw_scores_i64,
-            cert: SearchCertificate {
-                k: out_k,
-                // MMR re-ranks with its own `k` and has no score cut.
-                ties_beyond_k: 0,
-                ..base_res.cert
-            },
-        })
+                .to_vec()
+        }))
     }
 
     /// Exact brute-force `INT16`-ref search (ground-truth oracle for verification/benchmarking).
@@ -2900,4 +2802,95 @@ pub fn search_segments_f32(
     Ok(search_segments_batch(
         &parts, &padded, &n_q, k, threads, &BySlot,
     ))
+}
+
+/// Maximal-marginal-relevance re-rank of `base_res` (candidates in score order) to `k` hits;
+/// `row(i)` is the padded exact row of hit index `i`. `lambda_mult` must be in `[0, 1]`.
+pub(crate) fn mmr_select(
+    base_res: SearchResult,
+    k: usize,
+    lambda_mult: f32,
+    mut row: impl FnMut(usize) -> Vec<i16>,
+) -> SearchResult {
+    if k == 0 || base_res.indices.is_empty() {
+        return SearchResult {
+            indices: Vec::new(),
+            scores: Vec::new(),
+            raw_scores_i64: Vec::new(),
+            cert: SearchCertificate {
+                k: 0,
+                ties_beyond_k: 0,
+                ..base_res.cert
+            },
+        };
+    }
+
+    let m = base_res.indices.len();
+    let out_k = k.min(m);
+    let mut cand_vecs: Vec<Vec<i16>> = Vec::with_capacity(m);
+    let mut cand_norms: Vec<f64> = Vec::with_capacity(m);
+    for &idx in &base_res.indices {
+        let v = row(idx);
+        let norm_sq = dot_i16_i16(&v, &v) as f64;
+        cand_norms.push(norm_sq.sqrt());
+        cand_vecs.push(v);
+    }
+
+    let lam = lambda_mult as f64;
+    let mut selected: Vec<usize> = Vec::with_capacity(out_k);
+    let mut used = vec![false; m];
+    selected.push(0);
+    used[0] = true;
+
+    let mut max_sim_to_sel = vec![f64::NEG_INFINITY; m];
+    while selected.len() < out_k {
+        let last_sel = *selected.last().unwrap();
+        let mut best_pos: Option<usize> = None;
+        let mut best_mmr = f64::NEG_INFINITY;
+
+        for pos in 0..m {
+            if used[pos] {
+                continue;
+            }
+            let denom = cand_norms[pos] * cand_norms[last_sel];
+            let sim_last = if denom == 0.0 {
+                0.0
+            } else {
+                (dot_i16_i16(&cand_vecs[pos], &cand_vecs[last_sel]) as f64) / denom
+            };
+            if sim_last > max_sim_to_sel[pos] {
+                max_sim_to_sel[pos] = sim_last;
+            }
+            let q_sim = base_res.scores[pos] as f64;
+            let mmr = lam * q_sim - (1.0 - lam) * max_sim_to_sel[pos];
+            if best_pos.is_none() || mmr > best_mmr {
+                best_mmr = mmr;
+                best_pos = Some(pos);
+            }
+        }
+        let p = best_pos.expect("unselected MMR candidate must exist");
+        used[p] = true;
+        selected.push(p);
+    }
+
+    let mut indices = Vec::with_capacity(out_k);
+    let mut scores = Vec::with_capacity(out_k);
+    let mut raw_scores_i64 = Vec::with_capacity(out_k);
+    for &pos in &selected {
+        indices.push(base_res.indices[pos]);
+        scores.push(base_res.scores[pos]);
+        raw_scores_i64.push(base_res.raw_scores_i64[pos]);
+    }
+
+    SearchResult {
+        indices,
+        scores,
+        raw_scores_i64,
+        cert: SearchCertificate {
+            k: out_k,
+            // MMR re-ranks with its own `k` and has no score cut.
+            ties_beyond_k: 0,
+            ..base_res.cert
+        },
+    }
 }

@@ -128,6 +128,7 @@ impl OwnedCandidates {
                 visible_count,
             } => ScanMask::DeadMask {
                 tombstones,
+                base: 0,
                 expired: expired.as_ref(),
                 visible_count: *visible_count,
             },
@@ -141,6 +142,15 @@ impl OwnedCandidates {
             Self::DeadMask { visible_count, .. } => *visible_count,
             Self::Slots(slots) => slots.len(),
         }
+    }
+}
+
+/// The integer Dot (`L2 = false`) / L2 map spec over one part's records; `max_norm_q20` bounds
+/// `N_d` over the whole store, so every part gets the same shift.
+pub(super) fn int_spec<const L2: bool>(p: &VectorPart, max_norm_q20: u64) -> IntMapSpec<'_, L2> {
+    IntMapSpec {
+        recs: &p.recs,
+        max_norm_q20,
     }
 }
 
@@ -319,12 +329,12 @@ impl StoreInner {
         mask: ScanMask<'_>,
         mut first: Option<(Vec<RankedHit>, SearchCertificate)>,
     ) -> Result<StoreSearchResult> {
-        let index = self
-            .index
+        let vectors = self
+            .vectors
             .as_ref()
-            .expect("index initialized when dim is set");
+            .expect("vectors initialized when dim is set");
         let policy = opts.tie_policy()?;
-        let total_candidates = mask.candidate_count(index.len());
+        let total_candidates = mask.candidate_count(vectors.len());
         if total_candidates == 0 || opts.k == 0 {
             return Ok(StoreSearchResult {
                 hits: Vec::new(),
@@ -338,7 +348,7 @@ impl StoreInner {
         loop {
             let (raw_hits, mut cert) = first.take().unwrap_or_else(|| {
                 self.run_metric_topk(
-                    index,
+                    vectors,
                     q_padded,
                     n_q,
                     mask,
@@ -449,41 +459,45 @@ impl StoreInner {
         mask: ScanMask<'_>,
     ) -> Result<Vec<StoreSearchResult>> {
         debug_assert_eq!(queries.len(), q_norms.len());
-        let index = self
-            .index
+        let vectors = self
+            .vectors
             .as_ref()
-            .expect("index initialized when dim is set");
-        let total_candidates = mask.candidate_count(index.len());
+            .expect("vectors initialized when dim is set");
+        let total_candidates = mask.candidate_count(vectors.len());
         let plan = self.fetch_plan(opts, opts.tie_policy()?, total_candidates);
         let tie = ById::new(&self.slot_to_id, plan.policy);
-        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> =
-            if queries.len() > 1 && total_candidates > 0 && opts.k > 0 {
-                let fetch = plan.initial_fetch;
-                let results = if self.metric == Metric::Cosine {
-                    index.search_batch_padded_i16_unchecked(queries, mask, fetch, threads, &tie)
-                } else if self.metric == Metric::L2 {
-                    let spec = self.int_spec::<true>();
-                    index.search_batch_mapped(queries, q_norms, mask, fetch, threads, &spec, &tie)
-                } else {
-                    let spec = self.int_spec::<false>();
-                    index.search_batch_mapped(queries, q_norms, mask, fetch, threads, &spec, &tie)
-                };
-                results
-                    .into_iter()
-                    .zip(queries.iter().zip(q_norms))
-                    .map(|(res, (q, &n_q))| {
-                        Some(if self.metric == Metric::Cosine {
-                            self.cosine_hits(n_q, res)
-                        } else {
-                            self.metric_hits(q, n_q, res)
-                        })
-                    })
-                    .collect()
+        let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> = if queries.len() > 1
+            && total_candidates > 0
+            && opts.k > 0
+        {
+            let fetch = plan.initial_fetch;
+            let max_n = self.max_norm_q20;
+            let results = if self.metric == Metric::Cosine {
+                let zeros = vec![0u64; queries.len()];
+                vectors.search_batch(mask, |_, _| Identity, queries, &zeros, fetch, threads, &tie)
+            } else if self.metric == Metric::L2 {
+                let spec = |p, _| int_spec::<true>(p, max_n);
+                vectors.search_batch(mask, spec, queries, q_norms, fetch, threads, &tie)
             } else {
-                std::iter::repeat_with(|| None)
-                    .take(queries.len())
-                    .collect()
+                let spec = |p, _| int_spec::<false>(p, max_n);
+                vectors.search_batch(mask, spec, queries, q_norms, fetch, threads, &tie)
             };
+            results
+                .into_iter()
+                .zip(queries.iter().zip(q_norms))
+                .map(|(res, (q, &n_q))| {
+                    Some(if self.metric == Metric::Cosine {
+                        self.cosine_hits(n_q, res)
+                    } else {
+                        self.metric_hits(q, n_q, res)
+                    })
+                })
+                .collect()
+        } else {
+            std::iter::repeat_with(|| None)
+                .take(queries.len())
+                .collect()
+        };
         queries
             .iter()
             .zip(q_norms)
@@ -497,7 +511,7 @@ impl StoreInner {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_metric_topk(
         &self,
-        index: &VerifiedIndex,
+        vectors: &Vectors,
         q_padded: &[i16],
         n_q: u64,
         mask: ScanMask<'_>,
@@ -507,25 +521,18 @@ impl StoreInner {
     ) -> (Vec<RankedHit>, SearchCertificate) {
         let tie = ById::new(&self.slot_to_id, policy);
         if self.metric == Metric::Cosine {
-            let res = index.search_padded_i16_unchecked(q_padded, mask, k, threads, &tie);
+            let res = vectors.search(mask, |_, _| Identity, q_padded, 0, k, threads, &tie);
             return self.cosine_hits(n_q, res);
         }
+        let max_n = self.max_norm_q20;
         let res = if self.metric == Metric::L2 {
-            let spec = self.int_spec::<true>();
-            index.search_padded_mapped(q_padded, n_q, mask, k, threads, &spec, &tie)
+            let spec = |p, _| int_spec::<true>(p, max_n);
+            vectors.search(mask, spec, q_padded, n_q, k, threads, &tie)
         } else {
-            let spec = self.int_spec::<false>();
-            index.search_padded_mapped(q_padded, n_q, mask, k, threads, &spec, &tie)
+            let spec = |p, _| int_spec::<false>(p, max_n);
+            vectors.search(mask, spec, q_padded, n_q, k, threads, &tie)
         };
         self.metric_hits(q_padded, n_q, res)
-    }
-
-    /// The integer Dot (`L2 = false`) / L2 map spec over this store's `DocRec` stream.
-    pub(super) fn int_spec<const L2: bool>(&self) -> IntMapSpec<'_, L2> {
-        IntMapSpec {
-            recs: &self.doc_recs,
-            max_norm_q20: self.max_norm_q20,
-        }
     }
 
     /// Map an engine Dot / L2 result (already ranked by the exact integer key) onto store hits.
@@ -546,7 +553,11 @@ impl StoreInner {
             .sum();
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, dot) in res.indices.into_iter().zip(res.raw_scores_i64) {
-            let rec = self.doc_recs[slot];
+            let rec = self
+                .vectors
+                .as_ref()
+                .expect("a hit implies vectors")
+                .rec(slot);
             let nd = i128::from(rec.norm_q20);
             let cross = nq * nd * i128::from(dot);
             let (score, raw_score, exact) = if self.metric == Metric::Dot {
