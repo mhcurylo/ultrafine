@@ -55,7 +55,10 @@ def _translate_lc_filter(
 
 
 class UltrafineRetriever(BaseRetriever):
-    """Certified 100%-exact Top-k LangChain `BaseRetriever` over `UltrafineRAGStore`."""
+    """LangChain `BaseRetriever` over `UltrafineRAGStore`.
+
+    Top-k is exact relative to `INT16` brute force.
+    """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 

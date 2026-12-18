@@ -1,4 +1,4 @@
-"""Drop-in RAG store over `VerifiedIndex`."""
+"""RAG store over `VerifiedIndex`."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def _l2_normalize(arr: np.ndarray) -> np.ndarray:
 
 
 class UltrafineRAGStore:
-    """Drop-in certified exact Top-k RAG store backed by INT8-in-RAM + mmap exact fallback."""
+    """Texts and metadata in Python lists, vectors in a `VerifiedIndex` (in memory or mmap)."""
 
     def __init__(
         self,

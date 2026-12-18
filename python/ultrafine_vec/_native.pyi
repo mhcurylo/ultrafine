@@ -262,7 +262,7 @@ class VerifiedIndex:
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
-        """Certified 100%-exact Top-k search for a single float32 query vector `(dim,)`."""
+        """Top-k for one float32 query `(dim,)`, exact relative to `INT16` brute force."""
     def search_timed(
         self,
         query: NDArray[np.float32],
@@ -276,7 +276,7 @@ class VerifiedIndex:
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
-        """Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`.
+        """Top-k for each row of a float32 batch `(Q, dim)`, exact relative to `INT16` brute force.
 
         Pass 1 scans each code tile once for up to 8 queries; every row equals `search`.
         """
@@ -299,7 +299,8 @@ class VerifiedIndex:
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
-        """Certified 100%-exact Top-k search restricted to `allowed_ids` (1D int64 array).
+        """Top-k over `allowed_ids` (1D int64 array), exact relative to `INT16` brute force
+        over those ids.
 
         Raises:
             UltrafineIndexError: an id is out of range.
@@ -312,7 +313,8 @@ class VerifiedIndex:
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
-        """Certified 100%-exact Top-k search restricted to a 1D boolean mask of length `len(index)`."""
+        """Top-k over the rows where `mask` (1D bool, length `len(index)`) is true, exact
+        relative to `INT16` brute force."""
     def exact_brute_force(
         self,
         query: NDArray[np.float32],
@@ -480,7 +482,8 @@ class VerifiedStore:
         with_ties: bool = False,
         max_results: int | None = None,
     ) -> tuple[list[SearchHit], SearchCertificate]:
-        """Certified exact Top-k search with optional filters.
+        """Top-k with optional filters, exact relative to `INT16` brute force over the
+        matching records.
 
         Hits are ordered by (exact score desc, id asc). ``with_ties=True`` also returns every
         candidate whose exact key equals the k-th hit's (all of them, or up to ``max_results``

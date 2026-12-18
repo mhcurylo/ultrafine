@@ -104,7 +104,7 @@ impl PyVerifiedIndex {
         self.inner.len()
     }
 
-    /// Certified 100%-exact Top-k search for a single float32 query vector `(dim,)`.
+    /// Top-k for one float32 query `(dim,)`, exact relative to `INT16` brute force.
     #[pyo3(signature = (query, k=10, threads=None))]
     fn search<'py>(
         &self,
@@ -160,7 +160,7 @@ impl PyVerifiedIndex {
         ))
     }
 
-    /// Certified 100%-exact Top-k search for a batch of float32 queries `(Q, dim)`.
+    /// Top-k for each row of a float32 batch `(Q, dim)`, exact relative to `INT16` brute force.
     #[pyo3(signature = (queries, k=10, threads=None))]
     fn search_batch<'py>(
         &self,
@@ -270,7 +270,8 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
-    /// Certified 100%-exact Top-k search restricted to `allowed_ids` (1D int64 array).
+    /// Top-k over `allowed_ids` (1D int64 array), exact relative to `INT16` brute force over
+    /// those ids.
     #[pyo3(signature = (query, allowed_ids, k=10, threads=None))]
     fn search_filtered<'py>(
         &self,
@@ -312,7 +313,8 @@ impl PyVerifiedIndex {
         ))
     }
 
-    /// Certified 100%-exact Top-k search restricted to a 1D boolean mask of length `len(index)`.
+    /// Top-k over the rows where `mask` (1D bool, length `len(index)`) is true, exact relative
+    /// to `INT16` brute force.
     #[pyo3(signature = (query, mask, k=10, threads=None))]
     fn search_filtered_mask<'py>(
         &self,

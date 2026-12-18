@@ -96,7 +96,7 @@ def _filter_json(filters: Optional[MetadataFilters]) -> Optional[str]:
 
 
 class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
-    """Certified exact Top-k LlamaIndex vector store backed by `ultrafine_vec.VerifiedStore`.
+    """LlamaIndex vector store backed by `ultrafine_vec.VerifiedStore`.
 
     Nodes are stored in full (`stores_text=True`) so `VectorStoreIndex.from_vector_store(...)`
     works without a separate docstore. `node.ref_doc_id` maps to the native `doc_id`, giving
