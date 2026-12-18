@@ -269,7 +269,10 @@ class VerifiedIndex:
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate, dict[str, int]]:
-        """`search` plus wall time per pass in ns: prepare / scan / refine / exact / total."""
+        """`search` plus wall time per pass in ns: prepare / scan / refine / exact / total.
+
+        A benchmarking aid; the ids, scores and certificate equal `search`.
+        """
     def search_batch(
         self,
         queries: NDArray[np.float32],
@@ -658,7 +661,7 @@ class VerifiedStore:
     def __len__(self) -> int: ...
     def __repr__(self) -> str:
         """``VerifiedStore('name', path=..., count=..., dim=..., metric=..., mmap=...)``; appends
-        ``read_only=True`` / ``closed=True`` when set."""
+        ``read_only=True`` / ``closed=True`` when set. Strings use Python ``repr()`` quoting."""
     @property
     def dim(self) -> int | None: ...
     @property

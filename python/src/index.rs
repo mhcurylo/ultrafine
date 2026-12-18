@@ -44,7 +44,6 @@ pub struct PyVerifiedIndex {
 
 #[pymethods]
 impl PyVerifiedIndex {
-    /// Build a verified index from a 2D float32 NumPy array `(N, dim)`.
     #[staticmethod]
     #[pyo3(signature = (embeddings, mmap_path=None))]
     fn from_numpy(
@@ -70,13 +69,11 @@ impl PyVerifiedIndex {
         Ok(Self { inner })
     }
 
-    /// Persist `index.ufv` and `exact_i16.bin` to `dir_path`.
     fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
         py.detach_checked(|| self.inner.save(Path::new(&dir_path)))
             .map_err(to_py_err)
     }
 
-    /// Load a persisted index from `dir_path` (`index.ufv` + `exact_i16.bin`).
     #[staticmethod]
     #[pyo3(signature = (dir_path, mmap=true))]
     fn load(py: Python<'_>, dir_path: String, mmap: bool) -> PyResult<Self> {
@@ -115,7 +112,6 @@ impl PyVerifiedIndex {
         self.inner.len()
     }
 
-    /// Top-k for one float32 query `(dim,)`, exact relative to `INT16` brute force.
     #[pyo3(signature = (query, k=10, threads=None))]
     fn search<'py>(
         &self,
@@ -139,7 +135,6 @@ impl PyVerifiedIndex {
         ))
     }
 
-    /// `search` plus wall time per pass in nanoseconds (benchmarking aid; same result).
     #[pyo3(signature = (query, k=10, threads=None))]
     fn search_timed<'py>(
         &self,
@@ -171,7 +166,6 @@ impl PyVerifiedIndex {
         ))
     }
 
-    /// Top-k for each row of a float32 batch `(Q, dim)`, exact relative to `INT16` brute force.
     #[pyo3(signature = (queries, k=10, threads=None))]
     fn search_batch<'py>(
         &self,
@@ -221,7 +215,6 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
-    /// Batched [`Self::search_filtered`]: `(Q, dim)` float32 queries sharing one `allowed_ids`.
     #[pyo3(signature = (queries, allowed_ids, k=10, threads=None))]
     fn search_batch_filtered<'py>(
         &self,
@@ -281,8 +274,6 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
-    /// Top-k over `allowed_ids` (1D int64 array), exact relative to `INT16` brute force over
-    /// those ids.
     #[pyo3(signature = (query, allowed_ids, k=10, threads=None))]
     fn search_filtered<'py>(
         &self,
@@ -324,8 +315,6 @@ impl PyVerifiedIndex {
         ))
     }
 
-    /// Top-k over the rows where `mask` (1D bool, length `len(index)`) is true, exact relative
-    /// to `INT16` brute force.
     #[pyo3(signature = (query, mask, k=10, threads=None))]
     fn search_filtered_mask<'py>(
         &self,
@@ -356,7 +345,6 @@ impl PyVerifiedIndex {
         ))
     }
 
-    /// Exact brute-force `INT16`-ref Top-k search (ground-truth oracle for verification/benchmarking).
     #[pyo3(signature = (query, k=10))]
     fn exact_brute_force<'py>(
         &self,

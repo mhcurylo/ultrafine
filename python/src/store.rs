@@ -428,7 +428,6 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    /// Freeze the TTL clock at `now_ms` (Unix ms), or restore the system clock with `None`.
     #[pyo3(signature = (now_ms=None))]
     fn set_clock(&self, now_ms: Option<u64>) {
         let clock: std::sync::Arc<dyn ultrafine_vec::Clock> = match now_ms {
@@ -723,13 +722,11 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    /// The collection's float → integer sparse weight scale (`None`: integer weights only).
     #[getter]
     fn sparse_scale(&self) -> Option<u32> {
         self.inner.sparse_scale()
     }
 
-    /// Exact sparse top-k: `(hits, stats)`, hits ordered by (score desc, id asc).
     #[pyo3(signature = (indices, weights, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_sparse(
@@ -760,8 +757,6 @@ impl PyVerifiedStore {
         sparse_result_to_py(py, &res)
     }
 
-    /// Exact linear hybrid top-k: `(hits, cert, postings_scored)`, hits ordered by
-    /// (`w_dense·cos + w_sparse·sparse` desc, id asc).
     #[pyo3(signature = (query, indices, weights, w_dense=1, w_sparse=1, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_hybrid(
@@ -801,7 +796,6 @@ impl PyVerifiedStore {
         hybrid_result_to_py(py, res)
     }
 
-    /// The stored (integer) sparse part of a visible record, or `None`.
     fn get_sparse(&self, id: &str) -> Option<(Vec<u32>, Vec<u16>)> {
         self.inner.get_sparse(id).as_ref().map(sparse_to_py)
     }
@@ -919,9 +913,6 @@ impl PyVerifiedStore {
         self.inner.len()
     }
 
-    /// `VerifiedStore('name', path='/dir', count=N, dim=D, metric='cosine', mmap=False)`,
-    /// with `read_only=True` / `closed=True` appended only when set. Strings use Python
-    /// `repr()` quoting.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         let (info, path, read_only, closed) = py.detach_infallible(|| {
             (

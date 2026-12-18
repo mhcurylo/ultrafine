@@ -24,7 +24,6 @@ pub struct PySearchCertificate {
     pub tau: i64,
     #[pyo3(get)]
     pub sigma: i64,
-    /// Candidates tied with the `k`-th returned key but not returned.
     #[pyo3(get)]
     pub ties_beyond_k: usize,
 }

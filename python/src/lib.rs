@@ -20,13 +20,11 @@ use pyo3::types::PyDict;
 
 use ultrafine_vec::{BLOCK_SIZE, S_REF};
 
-/// Enable (default) or disable every fsync / fdatasync barrier, process-wide.
 #[pyfunction]
 fn set_fsync_enabled(enabled: bool) {
     ultrafine_vec::set_fsync_enabled(enabled);
 }
 
-/// Exact weighted Reciprocal Rank Fusion of ranked id lists (best first).
 #[pyfunction]
 #[pyo3(signature = (lists, k=60, weights=None, limit=None))]
 fn rrf_fuse(
@@ -67,7 +65,6 @@ fn rrf_fuse(
         .collect()
 }
 
-/// Whether durability barriers are currently issued.
 #[pyfunction]
 fn fsync_enabled() -> bool {
     ultrafine_vec::fsync_enabled()
