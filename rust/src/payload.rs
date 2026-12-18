@@ -1,7 +1,8 @@
 //! Disk-backed, CRC32-framed payload log (`UFP1`) with in-RAM `(offset, len)` span index.
 //!
-//! Payloads are persisted in `gen_<N>/payloads.bin` and deserialized only for final Top-k
-//! hits (or unindexed metadata predicates), never during SIMD scoring or interval pruning.
+//! Payloads are persisted as `payloads.bin` in each generation and delta chunk directory, and
+//! deserialized only for final Top-k hits (or unindexed metadata predicates), never during SIMD
+//! scoring or interval pruning.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};

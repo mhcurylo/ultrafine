@@ -1467,7 +1467,7 @@ impl VerifiedIndex {
         self.search_indexed_i16_timed(q_padded, mask, k, threads, None, spec, n_q, tie)
     }
 
-    /// Certified 100%-exact Top-k search from an `f32` query vector.
+    /// Top-`k` for an `f32` query, exact relative to `i16` brute force ([`Self::exact_brute_force_i16`]).
     pub fn search_f32(
         &self,
         query_f32: &[f32],
@@ -1478,7 +1478,7 @@ impl VerifiedIndex {
         Ok(self.search_indexed_i16(&q_padded, None, k, threads))
     }
 
-    /// Certified 100%-exact Top-k search from an `f64` query vector.
+    /// [`Self::search_f32`] for an `f64` query.
     pub fn search_f64(
         &self,
         query_f64: &[f64],
@@ -1595,7 +1595,7 @@ impl VerifiedIndex {
 
     /// Stage 1: stream every candidate of every segment's tracked score into one certified
     /// partition (single query, `maps[0]` of each segment). Chunks of all segments share one
-    /// pruning cutoff (D-076); positions are global (`pos_base + local position`).
+    /// pruning cutoff; positions are global (`pos_base + local position`).
     fn scan_segments<M: ScoreMap>(
         segs: &[Seg<'_, M>],
         prepared: &PreparedQuery,
@@ -1996,7 +1996,7 @@ impl VerifiedIndex {
             .collect();
         let new_accs =
             || -> Vec<StreamingTopK> { (0..nq).map(|_| StreamingTopK::new(eff_k, m)).collect() };
-        // D-075: one cutoff per query shared by the fold pieces; `None` when the scan is serial.
+        // One cutoff per query shared by the fold pieces; `None` when the scan is serial.
         let shared: Vec<AtomicI64> = (0..nq).map(|_| AtomicI64::new(i64::MIN)).collect();
         let sync = |accs: &mut [StreamingTopK], shared: Option<&[AtomicI64]>| {
             if let Some(shared) = shared {
@@ -2362,13 +2362,13 @@ impl VerifiedIndex {
         accs.into_iter().map(|a| a.finalize(m)).collect()
     }
 
-    /// Certified 100%-exact Top-k search from an exact `i16` query vector (`len == logical_dim`).
+    /// [`Self::search_f32`] for an `i16` query (`len == logical_dim`).
     pub fn search_i16(&self, q_i16: &[i16], k: usize, threads: Threads) -> Result<SearchResult> {
         let q_padded = self.pad_i16_query(q_i16)?;
         Ok(self.search_indexed_i16(&q_padded, None, k, threads))
     }
 
-    /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an `f32` query vector.
+    /// [`Self::search_f32`] over `allowed_ids` only.
     pub fn search_filtered_f32(
         &self,
         query_f32: &[f32],
@@ -2381,7 +2381,7 @@ impl VerifiedIndex {
         Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
     }
 
-    /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an `f64` query vector.
+    /// [`Self::search_f64`] over `allowed_ids` only.
     pub fn search_filtered_f64(
         &self,
         query_f64: &[f64],
@@ -2394,7 +2394,7 @@ impl VerifiedIndex {
         Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
     }
 
-    /// Certified 100%-exact Top-k search restricted to `allowed_ids` from an exact `i16` query.
+    /// [`Self::search_i16`] over `allowed_ids` only.
     pub fn search_filtered_i16(
         &self,
         q_i16: &[i16],
@@ -2407,7 +2407,7 @@ impl VerifiedIndex {
         Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
     }
 
-    /// Certified 100%-exact Top-k search restricted to a boolean mask `[n_docs]`.
+    /// [`Self::search_f32`] over the docs where `allowed_mask` (`len == n_docs`) is `true`.
     pub fn search_filtered_mask_f32(
         &self,
         query_f32: &[f32],

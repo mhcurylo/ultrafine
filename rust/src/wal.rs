@@ -1116,8 +1116,6 @@ pub fn write_manifest_atomic(dir: &Path, manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
-/// Clean up orphaned `manifest.json.tmp` / `.manifest.json.tmp.*` files and unreferenced
-/// `gen_*` / `wal_*.bin` artifacts not matching `active_gen_id`.
 /// Remove what `manifest` does not name: other generations, chunks and WALs, and temp
 /// manifests. Called after every manifest swap and at open; a disk fold's work directory
 /// (`.fold_*`) is removed only at open (`at_open`), when no fold can be running.

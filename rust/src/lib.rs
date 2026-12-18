@@ -1,9 +1,10 @@
 //! `ultrafine-vec`: Certified INT16-reference exact Top-k quantized vector retrieval engine.
 //!
-//! Mirrors the zero-axiom Lean 4 kernel (`Guard/TopK.lean`):
+//! Mirrors the zero-axiom Lean 4 kernel (`lean/Ultrafine/Guard/TopK.lean`):
 //! - Reference fixed-point integer vectors: `S_REF = 32767` (`i16` coordinates in `[-32767, 32767]`).
-//! - Compressed RAM index: `INT8-block32-asym` (`u8` codes + `i16` zero-point + `u16` step per
-//!   32-dim block) + 1 `u32` whole-vector integer `L2` residual norm `R_i = ceilsqrt(||r_i||_2^2)`.
+//! - Compressed RAM index: `INT8-block32-asym` (`u8` codes stored XOR `0x80` as `i8` for SDOT,
+//!   `i16` zero-point and `u16` step per 32-dim block) + 1 `u32` whole-vector integer `L2`
+//!   residual norm `R_i = ceilsqrt(||r_i||_2^2)`.
 //! - Exact fallback store: flat little-endian `i16` file accessed via `mmap` (or in-memory buffer).
 //! - Verified Top-k trichotomy (`W_sure / B / L_sure`).
 //!

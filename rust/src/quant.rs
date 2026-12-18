@@ -197,8 +197,9 @@ fn prepare_unit_into<T: Copy>(v: &[T], dst: &mut [i16], to_f64: impl Fn(T) -> f6
 mod tests {
     use super::*;
 
-    /// The pre-fix `f32` rule: the unit value was rounded to `f32` before scaling.
-    fn old_f32_codes(v: &[f32]) -> Vec<i16> {
+    /// The rule that rounds the unit value to `f32` before scaling; it disagrees with the `f64`
+    /// rule on some inputs.
+    fn f32_rounded_unit_codes(v: &[f32]) -> Vec<i16> {
         let norm = v
             .iter()
             .map(|&x| f64::from(x) * f64::from(x))
@@ -238,18 +239,18 @@ mod tests {
         rows.push(vec![tiny; dim]); // all subnormal: a unit vector, not zero
         rows.push([vec![-tiny; dim - 1], vec![0.5]].concat());
         rows.push([vec![3.0e5_f32; 3], vec![1.0e-30; dim - 3]].concat());
-        let mut old_rule_differs = 0;
+        let mut f32_rule_differs = 0;
         for v in &rows {
             let wide: Vec<f64> = v.iter().map(|&x| f64::from(x)).collect();
             let a = prepare_unit_f32_padded(v, dim).unwrap();
             let b = prepare_unit_f64_padded(&wide, dim).unwrap();
             assert_eq!(a, b);
-            old_rule_differs += usize::from(a.0 != old_f32_codes(v));
+            f32_rule_differs += usize::from(a.0 != f32_rounded_unit_codes(v));
         }
-        // The sample really exercises the old mismatch (~1.25% of random 768-d vectors).
+        // The sample hits inputs where the two rules disagree (~1.25% of random 768-d vectors).
         assert!(
-            old_rule_differs >= 3,
-            "only {old_rule_differs} vectors hit the old rule"
+            f32_rule_differs >= 3,
+            "only {f32_rule_differs} vectors hit the f32-rounding disagreement"
         );
         let (codes, norm) = prepare_unit_f32_padded(&vec![tiny; dim], dim).unwrap();
         assert!(norm == 0 || codes.iter().all(|&c| c != 0));

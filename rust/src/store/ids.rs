@@ -811,7 +811,7 @@ mod tests {
         }
 
         #[test]
-        fn persisted_unique_doc_id_fast_path_skips_id_index_build_until_legacy_manifest() {
+        fn persisted_unique_doc_id_fast_path_skips_id_index_build_while_manifest_has_hint() {
             let dir = tempfile::tempdir().unwrap();
             let s = VerifiedStore::open_or_create(
                 "u",
@@ -870,7 +870,7 @@ mod tests {
             s.close().unwrap();
             drop(s);
 
-            // Legacy manifest without `unique_doc_ids` triggers one lazy build on dedup search.
+            // A manifest without `unique_doc_ids` triggers one lazy build on dedup search.
             let manifest_path = dir.path().join("manifest.json");
             let mut m: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
@@ -892,7 +892,7 @@ mod tests {
             assert_eq!(res3.cert.k, 3);
             assert!(
                 built(&s),
-                "legacy all-Some manifest lazily builds IdIndex to prove uniqueness"
+                "all-Some manifest without the hint lazily builds IdIndex to prove uniqueness"
             );
         }
     }

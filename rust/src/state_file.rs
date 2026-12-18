@@ -11,8 +11,8 @@
 //! crc32 of everything before it: u32
 //! ```
 //!
-//! `str` is a u32 byte length and UTF-8 bytes. Columns replace the JSON state file: a 1M-slot
-//! state decodes in a pass over the bytes, with one allocation per present id.
+//! `str` is a u32 byte length and UTF-8 bytes. A 1M-slot state decodes in one pass over the bytes, with one
+//! allocation per present id.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};

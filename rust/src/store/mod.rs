@@ -410,7 +410,7 @@ fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
     )
 }
 
-/// Read one payload; `strict == false` maps a corrupt frame to `null` (legacy lenient reads).
+/// Read one payload; `strict == false` (the non-`try_` getters) maps a corrupt frame to `null`.
 fn read_payload(payloads: &PayloadStore, slot: usize, strict: bool) -> Result<Value> {
     match payloads.read_value(slot) {
         Ok(v) => Ok(v),
@@ -1299,7 +1299,7 @@ impl VerifiedStore {
         Ok(())
     }
 
-    /// Fast live backup into a new (or empty) directory `dest`: the immutable Main generation
+    /// Live backup into a new (or empty) directory `dest`: the immutable Main generation
     /// and delta chunks are hard-linked (copied when linking fails, e.g. across filesystems) and the
     /// WAL is copied up to this handle's `last_seq`; `manifest.json` is written last, so a
     /// crash mid-backup leaves no openable half-store. Returns the backup's `last_seq`.
