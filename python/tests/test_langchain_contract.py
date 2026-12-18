@@ -8,8 +8,10 @@ import warnings
 
 import numpy as np
 import pytest
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.documents import Document
 from langchain_core.embeddings import DeterministicFakeEmbedding
+from langchain_core.vectorstores import VectorStoreRetriever
 from langchain_tests.integration_tests.vectorstores import VectorStoreIntegrationTests
 
 from ultrafine_vec.integrations.langchain import UltrafineVectorStore
@@ -177,3 +179,90 @@ def test_unsupported_kwargs_raise() -> None:
         with pytest.raises(TypeError, match="does not support"):
             call()
     assert len(vs.similarity_search_with_score_by_vector(q, k=2)) == 2
+
+
+class _CountingEmbedding(DeterministicFakeEmbedding):
+    """Records every `embed_query` input; raises `ValueError` on the text "boom"."""
+
+    seen: list[str] = []
+
+    def embed_query(self, text: str) -> list[float]:
+        self.seen.append(text)
+        if text == "boom":
+            raise ValueError("boom")
+        return super().embed_query(text)
+
+
+class _StartCounter(BaseCallbackHandler):
+    def __init__(self, on_start: Callable[[], object] | None = None) -> None:
+        self.starts = 0
+        self.on_start = on_start
+
+    def on_retriever_start(self, serialized: dict[str, Any], query: str, **kwargs: Any) -> None:
+        self.starts += 1
+        if self.on_start is not None:
+            self.on_start()
+
+
+def _counting_store() -> tuple[UltrafineVectorStore, _CountingEmbedding]:
+    emb = _CountingEmbedding(size=32, seen=[])
+    texts = [f"doc {i}" for i in range(12)]
+    metas = [{"tenant": "beta" if i % 2 else "alpha"} for i in range(12)]
+    return UltrafineVectorStore.from_texts(texts, embedding=emb, metadatas=metas), emb
+
+
+QUERIES_WITH_DUP = ["doc 1", "doc 1", "doc 2", "doc 7"]
+
+
+async def test_retriever_batch_runs_one_search_batch() -> None:
+    vs, emb = _counting_store()
+    ret = vs.as_retriever(search_kwargs={"k": 3, "filter": {"tenant": "beta"}})
+    expected = [ret.invoke(q) for q in QUERIES_WITH_DUP]
+
+    emb.seen.clear()
+    counter = _StartCounter()
+    assert ret.batch(QUERIES_WITH_DUP, config={"callbacks": [counter]}) == expected
+    assert sorted(emb.seen) == ["doc 1", "doc 2", "doc 7"]
+    assert counter.starts == len(QUERIES_WITH_DUP)
+
+    emb.seen.clear()
+    assert await ret.abatch(QUERIES_WITH_DUP) == expected
+    assert sorted(emb.seen) == ["doc 1", "doc 2", "doc 7"]
+    assert all(d.metadata["tenant"] == "beta" for docs in expected for d in docs)
+
+
+async def test_retriever_batch_falls_back_to_one_search_per_query() -> None:
+    vs, emb = _counting_store()
+    fallbacks: list[tuple[VectorStoreRetriever, dict[str, Any]]] = [
+        (vs.as_retriever(search_type="mmr", search_kwargs={"k": 2}), {}),
+        (vs.as_retriever(search_kwargs={"k": 2, "score_threshold": -1.0}), {}),
+        (vs.as_retriever(search_kwargs={"k": 2, "filter": lambda m: m["tenant"] == "alpha"}), {}),
+        (vs.as_retriever(search_kwargs={"k": 2}), {"k": 1}),
+    ]
+    for ret, kwargs in fallbacks:
+        expected = [ret.invoke(q, **kwargs) for q in QUERIES_WITH_DUP]
+        emb.seen.clear()
+        assert ret.batch(QUERIES_WITH_DUP, **kwargs) == expected
+        assert len(emb.seen) == len(QUERIES_WITH_DUP)
+        emb.seen.clear()
+        assert await ret.abatch(QUERIES_WITH_DUP, **kwargs) == expected
+        assert len(emb.seen) == len(QUERIES_WITH_DUP)
+    assert len(fallbacks[3][0].batch(["doc 1", "doc 2"], k=1)[0]) == 1
+
+    single = vs.as_retriever(search_kwargs={"k": 2})
+    assert single.batch(["doc 3"]) == [single.invoke("doc 3")]
+
+    out = single.batch(["doc 3", "boom"], return_exceptions=True)
+    assert out[0] == single.invoke("doc 3")
+    assert isinstance(out[1], ValueError)
+
+
+def test_retriever_prefetch_is_private_to_its_retriever() -> None:
+    vs, _ = _counting_store()
+    other = vs.as_retriever(search_kwargs={"k": 1})
+    nested: list[list[Document]] = []
+    counter = _StartCounter(on_start=lambda: nested.append(other.invoke("doc 4")) if not nested else None)
+    ret = vs.as_retriever(search_kwargs={"k": 3})
+    ret.batch(["doc 4", "doc 5"], config={"callbacks": [counter]})
+    assert nested[0] == other.invoke("doc 4")
+    assert len(nested[0]) == 1
