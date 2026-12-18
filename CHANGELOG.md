@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- Rust: the public API of `ultrafine-vec` is the set of items re-exported at the crate root. Module paths (`ultrafine_vec::engine::…`, `::store::…`, `::simd::…`, `::wal::…`, `::sparse::…`, `::filter::…` and the rest) are no longer public; import from `ultrafine_vec::` instead. Items that are not re-exported at the root (SIMD kernels and `SimdTier`, `SparseIndex`, WAL, state-file and checksum internals) are no longer public API (`DECISIONS.md` D-110).
+- Rust: newly re-exported at the root: `widen_f32`, `quantize_weights`, `DEFAULT_WAL_MAX_BYTES`, `DEFAULT_WAL_MAX_OPS`, `SparseSearchHit`, `SparseSearchResult`, `HybridSearchHit`, `HybridSearchResult`.
+- Package descriptions and API docs say "exact relative to `INT16` brute force" instead of "certified exact".
+- Search results, tie-breaking, certificates and on-disk formats are unchanged. The `rig-ultrafine` API is unchanged.
+
+### Added
+- Python: `UltrafineVectorStore.client`, the backing `VerifiedStore`.
+
+### Removed
+- Python: `UltrafineRAGStore`, `RetrievedDocument` (`ultrafine_vec.rag`) and the LangChain `UltrafineRetriever`. Use `VerifiedStore`, or `UltrafineVectorStore.as_retriever()` for a LangChain retriever (`DECISIONS.md` D-111).
+
 ## [0.3.0] - 2026-12-18
 
 Searches no longer wait for writes, and checkpoints write only what changed. Search results, tie-breaking and certificates are unchanged.
