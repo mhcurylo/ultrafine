@@ -309,11 +309,14 @@ class ServerEngine(Engine[Any]):
 
 
 def edge_shard(ds: Dataset, key: str, cores: int, indexes: Mapping[str, str] | None = None,
-               segments: int | None = None, batch: int = 4000) -> tuple[Any, BuildInfo, int]:
+               segments: int | None = None, batch: int = 4000, tenant: str | None = None,
+               m: int = 32, payload_m: int | None = None) -> tuple[Any, BuildInfo, int]:
     """Edge shard with the server's settings, `cores` search and indexing threads, `segments`
     (default `cores`) data segments built as contiguous slices with `optimize()` after each
     (`default_segment_number = segments` keeps the merge optimizer from joining them). Cached
-    under `edge<version>_<key>_seg<segments>`. Returns `(shard, build, segments_count)`."""
+    under `edge<version>_<key>_seg<segments>`. `tenant` names a keyword field indexed with
+    `is_tenant=True`; `m = 0, payload_m = 16` is Qdrant's multitenancy layout (no global graph,
+    one HNSW graph per value of each indexed keyword). Returns `(shard, build, segments_count)`."""
     from importlib.metadata import version
 
     import qdrant_edge as qe
@@ -321,13 +324,15 @@ def edge_shard(ds: Dataset, key: str, cores: int, indexes: Mapping[str, str] | N
     segments = cores if segments is None else segments
     cfg = qe.EdgeConfig(
         vectors=qe.EdgeVectorParams(size=ds.dim, distance=_dist(ds.metric, edge=True)),
-        hnsw_config=qe.HnswIndexConfig(m=32, ef_construct=128, full_scan_threshold=10_000, max_indexing_threads=cores),
+        hnsw_config=qe.HnswIndexConfig(m=m, ef_construct=128, full_scan_threshold=10_000, max_indexing_threads=cores,
+                                       payload_m=payload_m),
         quantization_config=qe.ScalarQuantizationConfig(type=qe.ScalarType.Int8, quantile=0.99, always_ram=True),
         optimizers=qe.EdgeOptimizersConfig(default_segment_number=segments),
         max_search_threads=cores,
         search_pool_core=None,  # an int pins the whole search pool to that one core
     )
-    path = cache.INDEX_CACHE / f"edge{version('qdrant-edge-py')}_{key}_seg{segments}"
+    layout = ("" if tenant is None else f"_ten-{tenant}") + ("" if (m, payload_m) == (32, None) else f"_m{m}pm{payload_m}")
+    path = cache.INDEX_CACHE / f"edge{version('qdrant-edge-py')}_{key}{layout}_seg{segments}"
     meta = cache.INDEX_CACHE / f"{path.name}.json"
     ram = (ds.D.nbytes + ds.n * ds.dim) / 1e6
     if meta.exists():
@@ -341,7 +346,8 @@ def edge_shard(ds: Dataset, key: str, cores: int, indexes: Mapping[str, str] | N
     shard = qe.EdgeShard.create(str(path), cfg)
     kinds = {"integer": qe.PayloadSchemaType.Integer, "keyword": qe.PayloadSchemaType.Keyword}
     for f, kind in (indexes or {}).items():
-        shard.update(qe.UpdateOperation.create_field_index(f, kinds[kind]))
+        schema = qe.KeywordIndexParams(is_tenant=True) if f == tenant else kinds[kind]
+        shard.update(qe.UpdateOperation.create_field_index(f, schema))
     bounds = [ds.n * j // segments for j in range(segments + 1)]
     for lo, hi in zip(bounds[:-1], bounds[1:], strict=True):
         for s in range(lo, hi, batch):

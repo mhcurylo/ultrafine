@@ -76,9 +76,26 @@ for t in "${THREADS[@]}"; do
     step "$t" standalone_systems $PY bench/run.py systems --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     step "$t" filtered $PY bench/run.py filtered --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     step "$t" sparse_hybrid $PY bench/bench_sparse_hybrid.py --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
+    # 3b. tenant filters: competitors on one collection, then cluster_by by filter shape
+    step "$t" tenants $PY bench/run.py tenants --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
+    CB_THREADS=pool; (( t == 1 )) && CB_THREADS=inline
+    step "$t" cluster_bench $PY bench/run_pinned.py --cores "$t" -- target/release/examples/cluster_bench \
+        --src bench/cache/cloud/arxiv768_1m/store --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
+        --threads "$CB_THREADS" --out "$OUT/t$t/cluster_bench.json"
     if [[ $t == "${THREADS[0]}" ]]; then
         step "$t" durability $PY bench/durability_probe.py --cores "$t" ${DUR_ARGS[@]+"${DUR_ARGS[@]}"}
         step "$t" mem0 $PY bench/bench_integrations_mem0.py --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
+        # shared documents (10% of rows in two tenants) fall outside every tenant run
+        step "$t" cluster_bench_shared $PY bench/run_pinned.py --cores "$t" -- target/release/examples/cluster_bench \
+            --src bench/cache/cloud/arxiv768_1m/store --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
+            --threads pool --shared 0.1 --out "$OUT/t$t/cluster_bench_shared.json"
+        # open-loop tenant traffic: a clustered tenant is a block of slots, a scattered one random
+        # slots; one threshold (8192) on both sides, so only the layouts differ
+        step "$t" tenant_load $PY bench/run_pinned.py --cores "$t" -- target/release/examples/fanout_load \
+            --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
+            --gen bench/cache/cloud/arxiv768_1m/store/gen_000001 \
+            --cells random:256,block:256,random:1024,block:1024,random:4096,block:4096,random:16384,block:16384 \
+            --min-docs 8192,8192 --mix filtered,both
     fi
     step "$t" standalone_pareto $PY bench/run.py pareto --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     if (( t > 1 || MAX == 1 )); then

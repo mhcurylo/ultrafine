@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run one benchmark suite: `bench/.venv/bin/python bench/run.py <suite> [--cores 1,4] [...]`.
 
-Suites: pareto, batch, filtered, systems, gate (`run.py <suite> -h` lists each one's options).
+Suites: pareto, batch, filtered, systems, gate, tenants (`run.py <suite> -h` lists each one's options).
 
 `--cores` takes a list; each budget runs as a fresh, pinned subprocess (process-wide thread pools
 are sized once per process), writing under `<results>/t<N>/` when there are several. Engine
@@ -22,7 +22,7 @@ sys.path.insert(0, str(BENCH))
 
 from harness import cores  # noqa: E402  (standard library only at import)
 
-SUITES = ("pareto", "batch", "filtered", "systems", "gate")
+SUITES = ("pareto", "batch", "filtered", "systems", "gate", "tenants")
 
 
 def main() -> int:

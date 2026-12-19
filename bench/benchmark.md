@@ -36,6 +36,35 @@ every number there cites a run directory under `runs/`.
 - Q=8: one tenant. All 8 queries share one filter.
 - Q=256: many tenants allowed. Each query may carry its own filter (`search_batch(filters_json=...)`).
 
+## Tenant filters
+
+One collection, tenants drawn i.i.d. from Zipf(1) over 2000 tenants (arXiv 1M: band sizes 256,
+1024, 4096, 16384 and 65536 rows), so a tenant is scattered in insertion order. Reported only from
+the cloud VMs.
+
+- Rotation: a band holds up to 8 tenants with `m / sqrt 2 <= size <= m sqrt 2`. Block `j` uses
+  tenant `j mod 8`, so consecutive queries do not reread one small tenant from cache. Under Zipf(1)
+  the 65536 band has one tenant; the row records how many each band had.
+- `tenants` (`run.py tenants`): ultrafine in insertion order and after `cluster_by("tenant")`,
+  Qdrant Edge with `tenant` indexed `is_tenant=True` (default HNSW, `exact=True`, and the
+  multitenancy layout `m = 0, payload_m = 16`, labelled as an override), FAISS Flat +
+  `IDSelectorBatch`, zvec Flat. Shapes: tenant, tenant AND `cat < 10`, `tenant in` 8 tenants,
+  `cat < 10`, unfiltered; Q=1 and Q=8 (one tenant per block).
+- `cluster_bench` (ultrafine only): the same layout with `t` (insertion index), `cat` and
+  `archived`. Shapes per band: tenant, tenant AND `t >= n/2`, tenant AND `cat < 10`, tenant AND
+  NOT archived, a `t` range of the band's size, and the floor (an unfiltered search on a store
+  holding only that tenant's rows). Global: `cat < s`, `tenant in` 2/8/64 tenants. Phases: before,
+  after `cluster_by` (answers must be identical, and the floor must equal the tenant filter),
+  and after a 64Ki-row uncompacted tail. Q=8 shares one tenant; Q=256 mixes the band's tenants.
+  Linux: resident and peak MB of each compaction. `cluster_bench_shared`: 10% of rows belong to
+  two tenants (array-valued `tenant`).
+- `tenant_load`: open-loop single filtered queries (`fanout_load`) with a block of `m` slots
+  (clustered tenant) and `m` random slots (scattered tenant), one threshold on both sides.
+  p99 at 50/80/95% of each layout's own capacity; capacity is in the row.
+
+Expected costs, not regressions: a `t` range alone is contiguous before clustering and scattered
+after. Shared rows sort after every tenant run.
+
 ## Canary
 
 Cloud hosts drift (CPU stepping, kernel, microcode). Every run includes the canary row: FAISS Flat

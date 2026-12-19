@@ -1,0 +1,246 @@
+"""Tenant filters on one collection: `tenants_results.json`.
+
+Payload per row: `tenant` = `"tNNNN"` drawn i.i.d. from Zipf(`--zipf`) over `--tenants` tenants
+(numpy `default_rng(2026)`; each tenant is scattered in insertion order) and `cat` uniform in
+`0..100`, uncorrelated with tenant. Size bands: for each `--targets` m, up to `--band` tenants with
+`m / sqrt 2 <= size <= m sqrt 2`, closest first. A band row rotates its filters: block `j` (one
+query at Q = 1, eight queries sharing one filter at Q = 8) uses filter `j mod band`, so consecutive
+blocks read different rows. Shapes: `tenant`, `tenant AND cat < 10` per band; `tenant in {8}`
+(eight sets of 8 tenants drawn uniformly, mostly small ones), `cat < 10`, unfiltered.
+
+Engines: ultrafine `VerifiedStore` in insertion order and after `cluster_by("tenant")` (same
+answers; graded against the INT16 reference), Qdrant Edge with `tenant` indexed `is_tenant=True`
+under the default HNSW layout (ANN with re-score, and `exact=True`) and under Qdrant's
+multitenancy layout `m = 0, payload_m = 16` (labelled override), FAISS `IndexFlatIP` +
+`IDSelectorBatch`, zvec Flat with `tenant` as an integer field. Every engine returns ids only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import tempfile
+import time
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from harness import data, metrics
+from harness.adapters import Engine
+from harness.cores import tree_cpu_s
+from harness.provenance import write_result
+from harness.runner import MIN_TIMED_S, log, row, want
+from harness.types import I64, Cond, Dataset, Filter, QuerySet, Timing
+
+OUT = "tenants_results.json"
+K = 10
+
+
+def add_args(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--dataset", default="arxiv768_1m")
+    ap.add_argument("--tenants", type=int, default=2000)
+    ap.add_argument("--zipf", type=float, default=1.0)
+    ap.add_argument("--targets", default="256,1024,4096,16384,65536", help="comma-separated band sizes")
+    ap.add_argument("--band", type=int, default=8, help="tenants (filters) per band")
+    ap.add_argument("--nq", type=int, default=128, help="distinct queries (also the timing set)")
+    ap.add_argument("--batches", default="1,8", help="block sizes; Q > 1 shares one filter per block")
+
+
+def tenant_name(k: int) -> str:
+    return f"t{k:04d}"
+
+
+def tenant_int(c: Cond) -> Cond:
+    """zvec stores `tenant` as its integer index."""
+    if c.key != "tenant":
+        return c
+    if isinstance(c.value, tuple):
+        return Cond(c.key, c.op, tuple(str(int(v[1:])) for v in c.value))
+    return Cond(c.key, c.op, int(str(c.value)[1:]))
+
+
+class Band:
+    """One table row: a shape over a size band, `filters` used round-robin by block."""
+
+    def __init__(self, shape: str, target: int, filters: Sequence[Filter]) -> None:
+        self.shape, self.target, self.filters = shape, target, list(filters)
+
+    @property
+    def m_mean(self) -> float:
+        return float(np.mean([len(f.allowed) if f.allowed is not None else 0 for f in self.filters]))
+
+
+def bands(tenant: np.ndarray, cat: np.ndarray, targets: Sequence[int], band: int, n_tenants: int) -> list[Band]:
+    sizes = np.bincount(tenant, minlength=n_tenants)
+    rows_of = {k: np.flatnonzero(tenant == k).astype(np.int64) for k in range(n_tenants) if sizes[k]}
+    low_cat = cat < 10
+    out = [Band("unfiltered", 0, [Filter("none")])]
+    for m in targets:
+        lo, hi = int(np.floor(m / np.sqrt(2))), int(np.ceil(m * np.sqrt(2)))
+        ks = sorted((k for k in rows_of if lo <= sizes[k] <= hi), key=lambda k: abs(int(sizes[k]) - m))[:band]
+        if not ks:
+            continue
+        out.append(Band("tenant", m, [Filter(f"{tenant_name(k)}", rows_of[k], (Cond("tenant", "eq", tenant_name(k)),))
+                                      for k in ks]))
+        out.append(Band("tenant AND cat < 10", m, [
+            Filter(f"{tenant_name(k)}&cat<10", rows_of[k][low_cat[rows_of[k]]],
+                   (Cond("tenant", "eq", tenant_name(k)), Cond("cat", "lt", 10))) for k in ks]))
+    rng = np.random.default_rng(7)
+    present = np.asarray(sorted(rows_of), dtype=np.int64)
+    sets = []
+    for j in range(band):
+        ks = sorted(int(x) for x in rng.choice(present, size=min(8, len(present)), replace=False))
+        allowed = np.sort(np.concatenate([rows_of[k] for k in ks]))
+        sets.append(Filter(f"in8#{j}", allowed, (Cond("tenant", "in", tuple(tenant_name(k) for k in ks)),)))
+    out.append(Band("tenant in {8 tenants}", 0, sets))
+    out.append(Band("cat < 10 (no tenant)", 0, [Filter("cat<10", np.flatnonzero(low_cat).astype(np.int64),
+                                                       (Cond("cat", "lt", 10),))]))
+    assert all(f.allowed is None or len(f.allowed) >= K for b in out for f in b.filters), "a filter has < k rows"
+    return out
+
+
+def truth(ds: Dataset, Qd: np.ndarray, b: Band, q: int) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[int]]:
+    """Per distinct query: f64 top-k and INT16 top-k over the filter its block uses, and that
+    filter's index."""
+    nd = len(Qd)
+    which = [(i // q) % len(b.filters) for i in range(nd)]
+    fp: list[np.ndarray] = [np.empty(0, np.int64)] * nd
+    r16: list[np.ndarray] = [np.empty(0, np.int64)] * nd
+    for fi, f in enumerate(b.filters):
+        idx = [i for i in range(nd) if which[i] == fi]
+        if not idx:
+            continue
+        g = metrics.topk_f64(ds.D, Qd[idx], K, rows=f.allowed, metric="ip")
+        r = metrics.int16_ref(ds.D, Qd[idx], K, rows=f.allowed)
+        for j, i in enumerate(idx):
+            fp[i], r16[i] = g[j], r[j]
+    return fp, r16, which
+
+
+def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int) -> Timing:
+    """`runner.measure` with block `j` under `b.filters[j mod len]`: one untimed pass, then timed
+    passes until `MIN_TIMED_S`; grades the distinct prefix per query against its own filter."""
+    Qt, nd = qs.timing, qs.n_distinct
+    blocks = [(Qt[i : i + q], b.filters[(i // q) % len(b.filters)]) for i in range(0, len(Qt), q)]
+    eng.activate()
+
+    def one_pass() -> tuple[list[float], float, list[list[int]]]:
+        lats, prep, preds = [], 0.0, []
+        for Qb, f in blocks:
+            t0 = time.perf_counter()
+            req = eng.prepare(Qb, f, K)
+            t1 = time.perf_counter()
+            out = eng.run(req)
+            t2 = time.perf_counter()
+            lats.append((t2 - t1) * 1e3)
+            prep += t1 - t0
+            preds += out
+        return lats, prep, preds
+
+    one_pass()
+    eng.reads.clear()
+    c0, w0 = tree_cpu_s(), time.perf_counter()
+    lats, prep, preds = one_pass()
+    reps = 1
+    while time.perf_counter() - w0 < MIN_TIMED_S:
+        more, p, _ = one_pass()
+        lats += more
+        prep += p
+        reps += 1
+    wall, cpu = time.perf_counter() - w0, tree_cpu_s() - c0
+    graded = preds[:nd]
+    fp, r16, which = truth(ds, qs.distinct, b, q)
+    exset = 0.0
+    for fi, f in enumerate(b.filters):
+        idx = [i for i in range(nd) if which[i] == fi]
+        if idx:
+            exset += len(idx) * metrics.exset_tie_safe(ds.D, qs.distinct[idx], [graded[i] for i in idx],
+                                                       np.asarray([fp[i] for i in idx]), f.allowed, "ip")
+    gt_fp: I64 = np.asarray(fp)
+    gt_16: I64 = np.asarray(r16)
+    total = float(sum(lats))
+    st = metrics.latency_stats(lats)
+    cr = eng.caps.reads
+    m = b.m_mean if b.filters[0].allowed is not None else float(ds.n)
+    reads = float(np.mean(eng.reads)) if eng.reads else m if cr == "scan" else float(min(m, cr * K))
+    return Timing(
+        q=q, n_timed=len(Qt), passes=reps, n_graded=nd,
+        mean_ms=st["mean_ms"], p50_ms=st["p50_ms"], p95_ms=st["p95_ms"], p99_ms=st["p99_ms"],
+        ms_per_query=total / (len(Qt) * reps), qps=len(Qt) * reps / total * 1e3 if total > 0 else 0.0,
+        prep_share=prep * 1e3 / total if total > 0 else 0.0,
+        cores_used=cpu / wall if wall > 0 else 0.0,
+        exact_set_fp32=exset / nd, recall_fp32=metrics.recall_at_k(graded, gt_fp),
+        exact_set_ref=metrics.set_match(graded, gt_16), recall_ref=metrics.recall_at_k(graded, gt_16),
+        exact_reads=reads,
+    )
+
+
+def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int, tmp: Path) -> list[Engine[Any]]:
+    from harness.adapters import uf
+
+    th: list[int | None] = [1] if cores == 1 else [1, None]
+    idx: dict[str, uf.PayloadKind] = {"tenant": "keyword", "cat": "integer"}
+    out: list[Engine[Any]] = []
+    for cluster, tag in ((None, "insertion order"), ("tenant", 'cluster_by("tenant")')):
+        st, bi = uf.build_store(ds, tmp / f"uf_{tag[:7]}", idx, cluster=cluster)
+        out += [uf.Store(st, f"ultrafine VerifiedStore ({tag})", bi, cores, t) for t in th]
+    if want(a, "Qdrant", family=True):
+        from harness.adapters import qdrant_ as qd
+
+        kinds = {"tenant": "keyword", "cat": "integer"}
+        key = f"tenants_{ds.name}"
+        sh, eb, segs = qd.edge_shard(ds, key, cores, kinds, tenant="tenant")
+        out += [qd.EdgeEngine(sh, "Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant", eb, cores, segs),
+                qd.EdgeEngine(sh, "Qdrant Edge exact=True + is_tenant", eb, cores, segs, exact=True)]
+        mt, mb, msegs = qd.edge_shard(ds, key, cores, kinds, tenant="tenant", m=0, payload_m=16)
+        e = qd.EdgeEngine(mt, "Qdrant Edge m=0 payload_m=16 + is_tenant (override)", mb, cores, msegs)
+        e.info["override"] = "m=0, payload_m=16: Qdrant's documented multitenancy layout; unfiltered search has no graph"
+        out.append(e)
+    if want(a, "FAISS", family=True):
+        from harness.adapters import faiss_ as fa
+
+        fl, fb = fa.flat(ds)
+        out += [fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, t or cores, "exact_fp32", "Exact FP32",
+                         reads="scan") for t in th]
+    if want(a, "zvec", family=True):
+        from harness.adapters import zvec_ as zv
+
+        fields = {"tenant": tenant.astype(np.int64), "cat": cat.astype(np.int64)}
+        zf, _, zfb = zv.collection(ds, f"tenants_{ds.name}", "flat", cores, fields)
+        out.append(zv.Zvec(zf, "zvec Flat + filter", zfb, cores, "exact_fp32", "Exact FP32", reads="scan",
+                           rewrite=tenant_int))
+    return out
+
+
+def main(a: Any, cores: int, desc: str) -> int:
+    base = data.npz(a.dataset)
+    n = base.n
+    rng = np.random.default_rng(2026)
+    w = 1.0 / np.arange(1, a.tenants + 1, dtype=np.float64) ** a.zipf
+    cdf = np.cumsum(w) / w.sum()
+    tenant = np.minimum(np.searchsorted(cdf, rng.random(n)), a.tenants - 1).astype(np.int64)
+    cat = rng.integers(0, 100, size=n, dtype=np.int64)
+    ds = Dataset(base.name, base.D, base.Q, "cosine",
+                 [{"tenant": tenant_name(int(t)), "cat": int(c)} for t, c in zip(tenant, cat, strict=True)])
+    qs = QuerySet.tiled(ds.Q[: a.nq])
+    batches = [int(x) for x in a.batches.split(",")]
+    bs = bands(tenant, cat, [int(x) for x in a.targets.split(",")], a.band, a.tenants)
+    rows: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="ultrafine_tenants_") as td:
+        engs = engines(a, ds, tenant, cat, cores, Path(td))
+        for b in bs:
+            print(f"\n== {b.shape} (band m={b.target}, {len(b.filters)} filters, mean m={b.m_mean:,.0f}, "
+                  f"n={n:,}, k={K}) ({desc})", flush=True)
+            for eng in engs:
+                if not want(a, eng.label):
+                    continue
+                for q in batches:
+                    t = measure_band(eng, ds, qs, b, q)
+                    r = row(eng, t, Filter(b.shape if b.target == 0 else f"{b.shape} m~{b.target}"),
+                            shape=b.shape, band_m=b.target, m_mean=b.m_mean, n_filters=len(b.filters),
+                            filters=[f.name for f in b.filters], k=K)
+                    rows.append(r)
+                    log(r)
+    write_result(OUT, {"tenants": a.tenants, "zipf": a.zipf, "dataset": a.dataset, "rows": rows}, cores, desc)
+    return 0 if all(r["contract_ok"] for r in rows) else 1

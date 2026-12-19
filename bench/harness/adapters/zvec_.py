@@ -8,7 +8,7 @@ pool. `zvec.init` takes one configuration per process.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from .. import cache
-from ..types import F32, BuildInfo, Capabilities, Dataset, Exactness, Filter
+from ..types import F32, BuildInfo, Capabilities, Cond, Dataset, Exactness, Filter
 from . import Engine
 
 FIELD = "emb"
@@ -86,23 +86,33 @@ def collection(ds: Dataset, key: str, kind: str, cores: int, int_fields: Mapping
     return col, d / "col", BuildInfo(s, bt, cache.dir_bytes(d / "col") / 1e6, "DISK")
 
 
-def expr(flt: Filter) -> str | None:
-    """zvec filter expression for single-condition filters (`"g = 0"`, `"bucket < 10"`)."""
+def expr(flt: Filter, rewrite: Callable[[Cond], Cond] | None = None) -> str | None:
+    """zvec filter expression for integer `must` conditions joined by AND (`"g = 0"`,
+    `"tenant = 3 AND cat < 10"`, `"tenant IN (1, 2)"`). `rewrite` maps each condition first
+    (e.g. a keyword tenant name to its integer field value)."""
     if flt.is_none:
         return None
-    if len(flt.must) != 1 or flt.any_of or flt.must[0].op == "in":
-        raise ValueError(f"zvec adapter: single eq/lt/gte condition only, got {flt}")
-    c = flt.must[0].numeric()
-    return f"{c.key} {dict(eq='=', lt='<', gte='>=')[c.op]} {c.value}"
+    if not flt.must or flt.any_of:
+        raise ValueError(f"zvec adapter: AND of eq/lt/gte/in conditions only, got {flt}")
+
+    def one(c: Cond) -> str:
+        c = (rewrite(c) if rewrite else c).numeric()
+        if c.op == "in":
+            vals = c.value if isinstance(c.value, tuple) else (c.value,)
+            return f"{c.key} IN ({', '.join(str(v) for v in vals)})"
+        return f"{c.key} {dict(eq='=', lt='<', gte='>=')[c.op]} {c.value}"
+
+    return " AND ".join(one(c) for c in flt.must)
 
 
 class Zvec(Engine[Any]):
     def __init__(self, col: Any, label: str, build: BuildInfo, cores: int, exactness: Exactness, guarantee: str,
-                 ef: int | None = None, refine: float | None = None, reads: Any = 0.0, storage: Any = "mmap") -> None:
+                 ef: int | None = None, refine: float | None = None, reads: Any = 0.0, storage: Any = "mmap",
+                 rewrite: Callable[[Cond], Cond] | None = None) -> None:
         super().__init__(label, Capabilities(exactness, guarantee, "1T", storage, batch_method=BATCH_METHOD, reads=reads), build)
         import zvec
 
-        self.col = col
+        self.col, self.rewrite = col, rewrite
         self.param = (None if ef is None else zvec.HnswQueryParam(ef=ef) if refine is None
                       else zvec.HnswQueryParam(ef=ef, is_using_refiner=True, scale_factor=refine))
         self.pool = ThreadPoolExecutor(cores)
@@ -110,7 +120,7 @@ class Zvec(Engine[Any]):
     def prepare(self, Qb: F32, flt: Filter, k: int) -> Any:
         import zvec
 
-        return [zvec.Query(field_name=FIELD, vector=q, param=self.param) for q in Qb], expr(flt), k
+        return [zvec.Query(field_name=FIELD, vector=q, param=self.param) for q in Qb], expr(flt, self.rewrite), k
 
     def _one(self, zq: Any, f: str | None, k: int) -> list[int]:
         return [int(doc.id) for doc in self.col.query(zq, topk=k, filter=f, output_fields=[])]

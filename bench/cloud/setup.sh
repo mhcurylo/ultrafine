@@ -18,6 +18,7 @@ else
 fi
 if [[ -z "${FANOUT_ONLY:-}" ]]; then
     cargo build --release -p rig-ultrafine --examples
+    cargo build --release -p ultrafine-vec --example cluster_bench --example fanout_load
     if [[ -n "${UF_CRATES_VERSION:-}" ]]; then
         cargo build --release --manifest-path bench/rig-bench/Cargo.toml
     else

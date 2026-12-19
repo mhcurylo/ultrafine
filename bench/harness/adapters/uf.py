@@ -88,9 +88,10 @@ class Index(Engine[tuple[F32, I64 | None, int]]):
 
 
 def build_store(ds: Dataset, d: Path, indexes: Mapping[str, PayloadKind] | None = None,
-                chunk: int = 25_000) -> tuple[VerifiedStore, BuildInfo]:
-    """Upsert `ds` (ids = row numbers) with payload indexes, save to `d`, reopen mmap. `build_s`
-    covers upsert + index + save + reopen; `ram_mb` is the quantized index size."""
+                chunk: int = 25_000, cluster: str | None = None) -> tuple[VerifiedStore, BuildInfo]:
+    """Upsert `ds` (ids = row numbers) with payload indexes, `cluster_by(cluster)` when set, save
+    to `d`, reopen mmap. `build_s` covers upsert + index + cluster + save + reopen (`cluster_by_s`
+    alone in `extra`); `ram_mb` is the quantized index size."""
     t0 = time.perf_counter()
     st = VerifiedStore(name=ds.name, dim=ds.dim, metric=ds.metric)
     for f, kind in (indexes or {}).items():
@@ -99,6 +100,11 @@ def build_store(ds: Dataset, d: Path, indexes: Mapping[str, PayloadKind] | None 
         e = min(ds.n, s + chunk)
         pl = None if ds.payloads is None else [dict(p) for p in ds.payloads[s:e]]
         st.upsert(ds.D[s:e], payloads=pl, ids=[str(i) for i in range(s, e)])
+    extra: dict[str, object] = {}
+    if cluster is not None:
+        t1 = time.perf_counter()
+        st.cluster_by(cluster)
+        extra = {"cluster_by": cluster, "cluster_by_s": time.perf_counter() - t1}
     st.save(str(d))
     st.close()
     del st
@@ -106,7 +112,9 @@ def build_store(ds: Dataset, d: Path, indexes: Mapping[str, PayloadKind] | None 
     build_s = time.perf_counter() - t0
     if indexes and st.list_payload_indexes() != dict(indexes):
         raise RuntimeError(f"payload indexes after reload: {st.list_payload_indexes()} != {dict(indexes)}")
-    return st, BuildInfo(build_s, None, quantized_mb(ds), "EST")
+    if cluster is not None and st.cluster_key != cluster:
+        raise RuntimeError(f"cluster key after reload: {st.cluster_key} != {cluster}")
+    return st, BuildInfo(build_s, None, quantized_mb(ds), "EST", extra)
 
 
 def quantized_mb(ds: Dataset) -> float:
