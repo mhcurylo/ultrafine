@@ -25,7 +25,7 @@ below 1 is better.
    - the token count lives in the store (`VerifiedStore` / `ThreadBudget`), not in an adapter: `search`, `search_batch` and Rig callers all take tokens from it;
    - Q = 1 one caller (`nt_q1`, `1t_q1`) within 1.05x.
    Fails: ship as in 2's miss. No further variant (no S-6).
-4. S-3 step 1b (`idle-2e09677`, `inline+idle3` against `inline`) prices helper posting for 3. Short circuit: if empty helpers alone cost more than 1.10x filtered p50 in any 80-95% cell, or more than 1.5x p99 in a cell where the gap reproduces (same rerun rule as 2), skip 3 and ship as in 2's miss: real helpers add scan work on top of the posting cost.
+4. S-3 step 1b (`idle-2e09677`, `inline+idle3` against `inline`) prices helper posting for 3. Short circuit: if empty helpers alone cost more than 1.10x filtered p50 in any 80-95% cell, or more than 1.5x p99 in a cell where the gap reproduces (same rerun rule as 2), skip 3: real helpers add scan work on top of the posting cost. The short circuit closes step 3 only; `+rig` posts no helpers, so item 2 still decides between `+rig` and `inline` (clarified by the user before the `rig` run printed).
 The 10% mixed tail is not a criterion in 2: a check at query start cannot remove it by construction (Mac `+rig`, b864a19).
 
 ## S-1 INVESTIGATING: Single-query fan-out gate counts tile work, so a clustered run of m ids counts ~m/8 (2026-12-19)
