@@ -760,3 +760,14 @@ Closes D-112.
 **Kill test:** First a local M5 check that the 80% collapse is gone. Then c4a-standard-8, then c4d-standard-8, arXiv 100k and 1M (`bench/cloud/run_fanout.sh`, `LOAD=1`). Idle `fanout_sweep`: within 1.10× of the better of inline and forced whole-pool p50 in every cell. `fanout_load` at 80% and 95% load: filtered and unfiltered p99 at most 1.10× the count rule in every mix. Kill if either fails.
 **Open:** morsel size; the cost of no-op helpers under load (up to `n - 1` per query); helper wake-up latency at idle; whether batches should use the same scheme.
 **Refs:** `rust/examples/fanout_sweep.rs`, `rust/examples/fanout_load.rs`, `bench/cloud/run_fanout.sh`; D-049, D-075, D-113.
+
+## D-115 KILLED: Single-query Pass 1 keeps the fixed `m >= 8192` gate; no load-aware or caller-runs fan-out (2026-12-19)
+Closes D-114.
+**Decision:** D-114's morsel scan is not built, and single-query Pass 1 stays on `SCAN_PAR_MIN_DOCS = 8192`. A fixed size gate is the user's call; prior art does the same. DuckDB parallelises a scan by row group (122,880 rows), so k threads need k × 122,880 rows. PostgreSQL plans a parallel scan only above `min_parallel_table_scan_size` (8 MB).
+**Why:** D-114 assumed fan-out could cost nothing on a busy machine. Two cheaper gates tested that assumption, and both failed:
+- **Occupancy gate** (fan out onto cores no other request claims), M5, 4 callers, arXiv 100k, random m = 512: capacity fell from 44.3k to 30.9k QPS with only 17% of queries fanning out. At 80% load the queue never drained (p99 0.74–1 s against 0.15–36 ms).
+- **Solo gate** (fan out only when no other request is running), c4a-standard-8, 8 callers, arXiv 100k and 1M. Filtered only, at 50% load, p50 equals the count rule in every cell, because a query is alone about 2% of the time; p99 is 1.0–1.4× worse. Mixed at 50% load, unfiltered p50 and p99 are 1.9–2.7× worse in all 10 cells (1M block m = 4096: p99 20.1 against 54.7 ms). The cause is not identified. Batches did hold a claim, and the gate did not change batch width.
+D-114's helpers wake the same pool workers, so a morsel scan would pay the same costs.
+**Rejected:** the occupancy gate and the solo gate (above).
+**Revive if:** a target serves single queries with idle cores most of the time (load below about 30%) and needs lower latency there, or a pool can run a query without waking sleeping workers.
+**Refs:** 4513c35 (both gates), revert 83b0e42; `rust/examples/fanout_load.rs`, `bench/cloud/run_fanout.sh` (`LOAD_GATES`); results in `bench/cache/cloud/arm-8-solo/fanout/load.md` and `bench/cache/mac-4/occ/` (gitignored); D-113.
