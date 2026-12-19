@@ -40,7 +40,7 @@ impl VerifiedIndex {
     /// The quantized rows `live_slots` of `parts` laid end to end (part `i` holds global slots
     /// `bases[i]..bases[i] + parts[i].len()`), copied lane by lane: quantization parameters
     /// are per row, so no row is re-quantized. Pre: one `padded_dim`, `bases[0] == 0` and
-    /// contiguous, `live_slots` ascending and below the total length.
+    /// contiguous, `live_slots` distinct and below the total length, in any order.
     fn gather_quantized(
         parts: &[&Self],
         bases: &[usize],

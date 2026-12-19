@@ -44,7 +44,7 @@ See the runnable examples in [`crates/rig-ultrafine/examples/`](https://github.c
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `UFD1`, `store_state.bin`, `UFS1`) may change between minor releases, and no migration tool ships (see [`DECISIONS.md` D-109](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). `0.3.0` opens stores written by `0.2.x`; `0.2.x` does not open a store that `0.3.0` has checkpointed into delta chunks. `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `UFD1`, `store_state.bin`, `UFS1`) may change between minor releases, and no migration tool ships (see [`DECISIONS.md` D-109](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). `0.3.1` opens stores written by `0.2.x`; `0.2.x` does not open a store that `0.3.1` has checkpointed into delta chunks. `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.
 
 ## Links
 

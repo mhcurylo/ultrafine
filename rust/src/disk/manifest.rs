@@ -27,6 +27,10 @@ pub struct Manifest {
     /// Free-form user metadata (see `VerifiedStore::set_metadata`). Absent in older manifests.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
+    /// Payload field compaction orders slots by (`VerifiedStore::cluster_by`). Absent in older
+    /// manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_key: Option<String>,
     /// The collection's sparse weight scale, if one was set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sparse_scale: Option<u32>,

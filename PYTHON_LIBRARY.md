@@ -73,6 +73,8 @@ with VerifiedStore.open_or_create(
     store.snapshot("./db_backup")
 ```
 
+**Clustering.** `store.cluster_by("tenant")` sets a cluster key and compacts. Every later compaction (`compact()`, or the one `auto_compact_tombstone_ratio` triggers) orders records by that field's key, so `tenant == X` scans one contiguous run instead of scattered rows. On arXiv 1M x 768 (4 P cores, 1 thread per query, Zipf tenants), tenant-filter p99 fell 3.4x at 256 rows and 11-16x at 17k-62k rows; unfiltered search was unchanged. Records written after a compaction stay in write order until the next one. Search results, `state_hash` and filter counts do not change. The field needs a payload index (`ValueError` otherwise); `store.cluster_key` reads the key back and `cluster_by(None)` clears it. A filter on any other field gains nothing, and one that matched contiguous rows before (an insertion-time range) may scan more scattered rows after.
+
 **From texts.** `store_from_texts(texts, embed, metadatas=None, ids=None, store=None, text_key="text", batch_size=1024)` calls `embed(chunk) -> (len, dim)` per chunk and upserts each text with payload `{**metadata, text_key: text}`; `store` defaults to a new in-memory cosine store.
 
 ```python

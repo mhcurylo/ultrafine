@@ -123,7 +123,7 @@ impl SparseLayers {
         out
     }
 
-    /// Rebuild keeping `live_slots` (ascending old slots), renumbered `0..`.
+    /// Rebuild keeping `live_slots` (distinct old slots, any order), renumbered `0..`.
     #[must_use]
     pub(crate) fn compacted(&self, live_slots: &[usize]) -> Self {
         let mut out = SparseIndex::with_empty_rows(0);

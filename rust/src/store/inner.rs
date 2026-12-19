@@ -62,6 +62,8 @@ pub(super) struct StoreInner {
     pub(super) closed: bool,
     pub(super) read_only: bool,
     pub(super) metadata: BTreeMap<String, String>,
+    /// Payload field whose key order compaction lays slots out in (`VerifiedStore::cluster_by`).
+    pub(super) cluster_key: Option<String>,
     /// Slot-layout identity for [`ListCursor`]: fresh at construction/open and re-drawn
     /// whenever slots are renumbered (`compact`, `clear`).
     pub(super) layout_epoch: u64,
@@ -515,6 +517,7 @@ impl StoreInner {
             metric: self.metric,
             last_seq: self.last_seq,
             metadata: self.metadata.clone(),
+            cluster_key: self.cluster_key.clone(),
             sparse_scale: self.sparse_scale,
             unique_doc_ids: self.ids.doc_ids_unique_if_known(),
             main_gen: (main_gen != gen_id).then_some(main_gen),
@@ -641,7 +644,8 @@ impl StoreInner {
         Ok(())
     }
 
-    /// Persist `self.metadata` per the rule documented on `VerifiedStore::set_metadata`.
+    /// Persist `self.metadata` and `self.cluster_key` per the rule documented on
+    /// `VerifiedStore::set_metadata`.
     pub(super) fn persist_metadata(&mut self) -> Result<()> {
         let Some(dir) = self.persist_dir.clone() else {
             return Ok(());
@@ -649,6 +653,7 @@ impl StoreInner {
         if dir.join("manifest.json").exists() {
             let mut manifest = read_manifest(&dir)?;
             manifest.metadata = self.metadata.clone();
+            manifest.cluster_key = self.cluster_key.clone();
             return write_manifest_atomic(&dir, &manifest);
         }
         if self.auto_persist {
@@ -815,15 +820,20 @@ impl StoreInner {
             return Ok(None);
         };
         let n_slots = vectors.len();
-        let mut live_slots = Vec::with_capacity(self.live_count);
+        let mut live_slots: Vec<usize> =
+            (0..n_slots).filter(|&s| !self.tombstones.get(s)).collect();
+        if let Some(ranks) = self
+            .cluster_key
+            .as_deref()
+            .and_then(|f| self.meta_index.key_ranks(f, n_slots))
+        {
+            // Stable: within one key, and among slots without one, slot order is kept.
+            live_slots.sort_by_key(|&s| ranks[s]);
+        }
         let mut slot_to_id = Vec::with_capacity(self.live_count);
         let mut slot_to_doc_id = Vec::with_capacity(self.live_count);
         let mut norms = Vec::with_capacity(self.live_count);
-        for old_slot in 0..n_slots {
-            if self.tombstones.get(old_slot) {
-                continue;
-            }
-            live_slots.push(old_slot);
+        for &old_slot in &live_slots {
             let id = self.slot_to_id[old_slot]
                 .clone()
                 .expect("live slot must have id");

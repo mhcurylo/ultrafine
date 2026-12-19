@@ -1,14 +1,15 @@
 //! Three-valued filter evaluation over field indexes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ops::Bound;
 
-use roaring::{MultiOps, RoaringBitmap};
+use roaring::RoaringBitmap;
 use serde_json::Value;
 
 use crate::filter::FilterExpr;
 
 use super::field::non_iso_keyword;
+use super::ordered::OrderedKeys;
 
 /// Three-valued filter evaluation plan over live slot IDs (`slot as u32`).
 ///
@@ -219,42 +220,90 @@ pub(super) fn evaluate_keyword(
     }
 }
 
-pub(super) fn evaluate_ordered_map<K: Ord + Copy>(
+/// `a` and `b` both lower bounds: the tighter one (larger key; `Excluded` at an equal key).
+fn tighter_lo<K: Ord>(a: Bound<K>, b: Bound<K>) -> Bound<K> {
+    match (&a, &b) {
+        (Bound::Unbounded, _) => b,
+        (_, Bound::Unbounded) => a,
+        (Bound::Included(x) | Bound::Excluded(x), Bound::Included(y) | Bound::Excluded(y)) => {
+            if x > y || (x == y && matches!(a, Bound::Excluded(_))) {
+                a
+            } else {
+                b
+            }
+        }
+    }
+}
+
+/// `a` and `b` both upper bounds: the tighter one (smaller key; `Excluded` at an equal key).
+fn tighter_hi<K: Ord>(a: Bound<K>, b: Bound<K>) -> Bound<K> {
+    match (&a, &b) {
+        (Bound::Unbounded, _) => b,
+        (_, Bound::Unbounded) => a,
+        (Bound::Included(x) | Bound::Excluded(x), Bound::Included(y) | Bound::Excluded(y)) => {
+            if x < y || (x == y && matches!(a, Bound::Excluded(_))) {
+                a
+            } else {
+                b
+            }
+        }
+    }
+}
+
+/// The conjunction of the range leaves `leaves` (each `Gt`, `Gte`, `Lt` or `Lte` on this
+/// field) as one two-sided range: the tightest lower and upper bound. `None` when a leaf is
+/// not a range or its value has no key of this field's type (each leaf is then evaluated on
+/// its own).
+pub(super) fn evaluate_ordered_bounds<K: Ord + Copy, M: OrderedKeys<K>>(
+    leaves: &[&FilterExpr],
+    fallback: &RoaringBitmap,
+    keyed: &RoaringBitmap,
+    map: &M,
+    extract: fn(&Value) -> Option<K>,
+) -> Option<EvalPlan> {
+    let (mut lo, mut hi) = (Bound::Unbounded, Bound::Unbounded);
+    for leaf in leaves {
+        match leaf {
+            FilterExpr::Gt { value, .. } => lo = tighter_lo(lo, Bound::Excluded(extract(value)?)),
+            FilterExpr::Gte { value, .. } => lo = tighter_lo(lo, Bound::Included(extract(value)?)),
+            FilterExpr::Lt { value, .. } => hi = tighter_hi(hi, Bound::Excluded(extract(value)?)),
+            FilterExpr::Lte { value, .. } => hi = tighter_hi(hi, Bound::Included(extract(value)?)),
+            _ => return None,
+        }
+    }
+    Some(EvalPlan {
+        definite: map.range_slots(keyed, lo, hi),
+        uncertain: fallback.clone(),
+    })
+}
+
+/// The field key of a one-sided range leaf (`Gt`, `Gte`, `Lt`, `Lte`), else `None`.
+pub(super) fn range_leaf_key(expr: &FilterExpr) -> Option<&str> {
+    match expr {
+        FilterExpr::Gt { key, .. }
+        | FilterExpr::Gte { key, .. }
+        | FilterExpr::Lt { key, .. }
+        | FilterExpr::Lte { key, .. } => Some(key.as_str()),
+        _ => None,
+    }
+}
+
+pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     op: OrderedOp<'_>,
     live: &RoaringBitmap,
     fallback: &RoaringBitmap,
     keyed: &RoaringBitmap,
-    map: &BTreeMap<K, RoaringBitmap>,
+    map: &M,
     extract: fn(&Value) -> Option<K>,
 ) -> EvalPlan {
     let unc = fallback.clone();
-    // Slots keyed inside `(lo, hi)`; `outside` is the complementary key range. Walks both in
-    // lockstep and unions the one that ends first: cost O(min(keys inside, keys outside)).
-    let collect_range =
-        |lo: Bound<K>, hi: Bound<K>, outside: (Bound<K>, Bound<K>)| -> RoaringBitmap {
-            let mut inside_it = map.range((lo, hi)).map(|(_, bm)| bm);
-            let mut outside_it = map.range(outside).map(|(_, bm)| bm);
-            let mut inside = Vec::new();
-            let mut out = Vec::new();
-            loop {
-                match inside_it.next() {
-                    None => return inside.union(),
-                    Some(bm) => inside.push(bm),
-                }
-                match outside_it.next() {
-                    None => return keyed - out.union(),
-                    Some(bm) => out.push(bm),
-                }
-            }
-        };
-
     match op {
         OrderedOp::Eq(value) => {
             let Some(k) = extract(value) else {
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
-                definite: map.get(&k).cloned().unwrap_or_default(),
+                definite: map.key_slots(keyed, k),
                 uncertain: unc,
             }
         }
@@ -263,9 +312,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy>(
                 return EvalPlan::uncovered(live);
             };
             let mut def = live - fallback;
-            if let Some(bm) = map.get(&k) {
-                def -= bm;
-            }
+            def -= map.key_slots(keyed, k);
             EvalPlan {
                 definite: def,
                 uncertain: unc,
@@ -276,11 +323,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy>(
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
-                definite: collect_range(
-                    Bound::Excluded(k),
-                    Bound::Unbounded,
-                    (Bound::Unbounded, Bound::Included(k)),
-                ),
+                definite: map.range_slots(keyed, Bound::Excluded(k), Bound::Unbounded),
                 uncertain: unc,
             }
         }
@@ -289,11 +332,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy>(
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
-                definite: collect_range(
-                    Bound::Included(k),
-                    Bound::Unbounded,
-                    (Bound::Unbounded, Bound::Excluded(k)),
-                ),
+                definite: map.range_slots(keyed, Bound::Included(k), Bound::Unbounded),
                 uncertain: unc,
             }
         }
@@ -302,11 +341,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy>(
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
-                definite: collect_range(
-                    Bound::Unbounded,
-                    Bound::Excluded(k),
-                    (Bound::Included(k), Bound::Unbounded),
-                ),
+                definite: map.range_slots(keyed, Bound::Unbounded, Bound::Excluded(k)),
                 uncertain: unc,
             }
         }
@@ -315,11 +350,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy>(
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
-                definite: collect_range(
-                    Bound::Unbounded,
-                    Bound::Included(k),
-                    (Bound::Excluded(k), Bound::Unbounded),
-                ),
+                definite: map.range_slots(keyed, Bound::Unbounded, Bound::Included(k)),
                 uncertain: unc,
             }
         }
@@ -329,9 +360,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy>(
             };
             let mut def = RoaringBitmap::new();
             for k in keys {
-                if let Some(bm) = map.get(&k) {
-                    def |= bm;
-                }
+                def |= map.key_slots(keyed, k);
             }
             EvalPlan {
                 definite: def,
@@ -344,9 +373,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy>(
             };
             let mut excluded = RoaringBitmap::new();
             for k in keys {
-                if let Some(bm) = map.get(&k) {
-                    excluded |= bm;
-                }
+                excluded |= map.key_slots(keyed, k);
             }
             EvalPlan {
                 definite: (live - fallback) - &excluded,
@@ -359,7 +386,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy>(
             };
             let def = if let Some(&first) = keys.first() {
                 if keys.iter().all(|&k| k == first) {
-                    map.get(&first).cloned().unwrap_or_default()
+                    map.key_slots(keyed, first)
                 } else {
                     RoaringBitmap::new()
                 }

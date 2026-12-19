@@ -273,6 +273,17 @@ impl MetaLayers {
         self.flat_mut().remap(live_slots, old_n_slots);
     }
 
+    /// [`MetadataIndex::key_ranks`] over every layer. With Delta layers present this builds the
+    /// folded index first, `O(Main)`.
+    pub fn key_ranks(&self, field: &str, n_slots: usize) -> Option<Vec<u32>> {
+        if self.delta_len() == 0 {
+            return self.main.key_ranks(field, n_slots);
+        }
+        self.active
+            .over(&self.frozen.over(&self.main))
+            .key_ranks(field, n_slots)
+    }
+
     /// Start a fold: `active` becomes frozen. False when there is nothing to fold. A frozen
     /// layer left by a fold that gave up stays and is folded first.
     pub fn freeze(&mut self) -> bool {

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.3.1] - 2026-12-19
 
+### Added
+- `VerifiedStore::cluster_by(field)` and `cluster_key()` (Python `cluster_by` / `cluster_key`): every compaction orders live slots by the key of an indexed payload field (keywords by UTF-8 bytes, numbers and datetimes numerically, `false < true`; missing, `null`, array and other-typed values last; ties keep slot order), so a filter on that field scans contiguous rows. Rows written after a compaction follow in write order until the next one. Search results, `state_hash` and filter counts are unchanged; list cursors are invalidated, as by any compaction. `cluster_by(None)` clears the key; later compactions keep the current order.
+
+### Changed
+- Range leaves (`gt`, `gte`, `lt`, `lte`) on one integer, float, datetime or bool field inside an `and` evaluate as one two-sided range, instead of one one-sided range per leaf intersected after. At 1M unique integer keys, `t >= a AND t < a + 256` takes 0.003 ms instead of 3.6 ms (filter evaluation only, p50).
+- Integer, float and datetime payload indexes hold their keys as `(key, slot)` arrays sorted by key, with writes since the last rebuild in a small per-key overlay. A range filter reads one contiguous slice of slots instead of one bitmap per key. At 1M unique integer keys (filter evaluation only, p50): `t >= n/2` (500k matches) 0.77 ms instead of 8.9 ms, a 62k-row range 0.10 ms instead of 12.9 ms; the index takes about 30% less memory. The arrays are rebuilt by a linear merge on compaction and once the overlay exceeds `max(base / 8, 4096)` entries: at 1M keys that write takes about 13 ms, once per about 64k single-row updates. Filter results are unchanged.
+
+### On-disk format
+- `manifest.json` gains an optional `cluster_key`. `0.3.0` ignores it: it opens a clustered store with its slots in clustered order and compacts without re-sorting, and the first manifest it writes drops the key.
+
 ### Fixed
 - `VerifiedIndex` quantized `f32` / `f64` documents and queries as `round_ties_even(clamp(x, -1, 1) · 32767)`, while `VerifiedStore` divides each vector by its `f64` norm first. On vectors that are not unit-length the index clipped coordinates outside `[-1, 1]` and ranked by neither cosine nor dot product; on unit-length vectors the two rules differ where a ~1e-7 norm error moves a coordinate across a rounding step. The index now uses the store's rule (`unit = x / ‖x‖` in `f64`, then `round_ties_even(unit · 32767)`) for documents and queries, so it ranks by cosine, and `VerifiedIndex` and a `Cosine` `VerifiedStore` are exact relative to the same `INT16` reference. `from_i16_in_memory` is unchanged.
 - `VerifiedIndex.from_numpy` / `from_f32_*` / `from_f64_in_memory` reject a row with `‖x‖ >= 2^20` (`NormOutOfRange`), as `VerifiedStore` does.

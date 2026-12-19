@@ -143,7 +143,7 @@ impl SparseIndex {
         (!dims.is_empty()).then(|| SparseVector::from_canonical(dims.to_vec(), ws.to_vec()))
     }
 
-    /// Rebuild keeping `live_slots` (ascending old slots), renumbered `0..`.
+    /// Rebuild keeping `live_slots` (distinct old slots, any order), renumbered `0..`.
     #[must_use]
     #[cfg(feature = "__internals")]
     pub fn compacted(&self, live_slots: &[usize]) -> Self {

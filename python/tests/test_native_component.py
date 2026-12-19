@@ -470,6 +470,36 @@ def test_verified_store_manifest_metadata_roundtrip(tmp_path: Path) -> None:
         assert len(again) == 1
 
 
+def test_verified_store_cluster_by_groups_records(tmp_path: Path) -> None:
+    rng = np.random.default_rng(7)
+    vecs = rng.standard_normal((60, 8)).astype(np.float32)
+    tenants = ["c", "a", "b"]
+    payloads = [{"tenant": tenants[i % 3], "i": i} for i in range(60)]
+    ids = [f"r{i:03d}" for i in range(60)]
+    store_dir = tmp_path / "cluster_store"
+    filt = json.dumps({"op": "eq", "key": "tenant", "value": "a"})
+    with VerifiedStore.open_or_create(
+        "py_cluster", str(store_dir), dim=8, metric="cosine", auto_persist=True
+    ) as store:
+        store.create_payload_index("tenant", "keyword")
+        store.upsert(vecs, payloads=payloads, ids=ids)
+        before = [store.search(q, k=5, filter_json=filt)[0] for q in vecs[:4]]
+        digest = store.state_hash()
+        assert store.cluster_key is None
+        with pytest.raises(UltrafineValueError, match="no payload index"):
+            store.cluster_by("i")
+        store.cluster_by("tenant")
+        assert store.cluster_key == "tenant"
+        listed = [str(r["payload"]["tenant"]) for r in store.list_page()["records"]]
+        assert listed == sorted(listed)
+        assert [store.search(q, k=5, filter_json=filt)[0] for q in vecs[:4]] == before
+        assert store.state_hash() == digest
+    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as reloaded:
+        assert reloaded.cluster_key == "tenant"
+        reloaded.cluster_by(None)
+        assert reloaded.cluster_key is None
+
+
 def test_verified_store_open_readonly(tmp_path: Path) -> None:
     store_dir = tmp_path / "ro_store"
     vec = np.ones((1, 8), dtype=np.float32)

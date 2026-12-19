@@ -384,8 +384,65 @@ impl VerifiedStore {
     /// Searches keep running while the new generation is built; they wait only while it is
     /// swapped in (manifest rename, WAL rotation, dropping the old index). Writes wait for the
     /// whole compaction.
+    ///
+    /// With a cluster key set ([`Self::cluster_by`]), the compacted slots are ordered by that
+    /// field's key; otherwise slot order is kept.
     pub fn compact(&self) -> Result<()> {
         let writer = self.lock_writer();
         self.compact_holding_writer(&writer)
+    }
+
+    /// Set the cluster key to `field` and compact, or with `None` clear it without compacting.
+    ///
+    /// Every compaction under a cluster key (this one, [`Self::compact`], and those due to
+    /// `auto_compact_tombstone_ratio`) orders live slots by the key of `field`: keywords by
+    /// UTF-8 bytes, integers, floats and datetimes numerically, `false < true`. Slots whose
+    /// value is missing, `null`, an array or not of the index's type come last. Ties keep their
+    /// previous slot order. A filter on `field` then reads contiguous slot runs. Rows written
+    /// after a compaction follow in write order until the next one.
+    ///
+    /// Search results, `state_hash` and filter results are unchanged: ties between equal
+    /// scores break by record id, not slot. [`ListCursor`]s taken before the compaction are
+    /// invalidated, and [`Self::list_page`] lists records in the new slot order.
+    ///
+    /// The key is stored in `manifest.json` under the persistence rule of
+    /// [`Self::set_metadata`]. While `field` has no payload index, compactions keep slot order.
+    ///
+    /// # Errors
+    /// [`UltrafineError::InvalidParameter`] when `field` has no payload index
+    /// ([`Self::create_payload_index`]); [`UltrafineError::ReadOnlyStore`] on a read-only handle;
+    /// [`UltrafineError::StoreClosed`] after `close()`;
+    /// [`UltrafineError::StorePoisoned`] after a failed WAL write or sync; I/O errors from writing the manifest or
+    /// the compacted generation.
+    ///
+    /// [`ListCursor`]: crate::ListCursor
+    pub fn cluster_by(&self, field: Option<&str>) -> Result<()> {
+        let writer = self.lock_writer();
+        {
+            let mut guard = self.write_inner();
+            guard.ensure_writable()?;
+            if let Some(f) = field
+                && !guard.meta_index.schema().iter().any(|(k, _)| k == f)
+            {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "cluster key '{f}' has no payload index; create one first"
+                )));
+            }
+            let old = std::mem::replace(&mut guard.cluster_key, field.map(str::to_owned));
+            if let Err(e) = guard.persist_metadata() {
+                guard.cluster_key = old;
+                return Err(e);
+            }
+        }
+        if field.is_none() {
+            return Ok(());
+        }
+        self.compact_holding_writer(&writer)
+    }
+
+    /// The payload field compaction orders slots by, if one is set ([`Self::cluster_by`]).
+    #[must_use]
+    pub fn cluster_key(&self) -> Option<String> {
+        self.read_inner().cluster_key.clone()
     }
 }

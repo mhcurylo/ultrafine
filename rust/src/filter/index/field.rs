@@ -9,7 +9,11 @@ use serde_json::Value;
 use crate::error::{Result, UltrafineError};
 use crate::filter::{FilterExpr, lookup_field, number_as_i128, parse_iso_datetime_nanos};
 
-use super::eval::{EvalPlan, OrderedOp, evaluate_keyword, evaluate_ordered_map, leaf_field_key};
+use super::eval::{
+    EvalPlan, OrderedOp, evaluate_keyword, evaluate_ordered_bounds, evaluate_ordered_map,
+    leaf_field_key, range_leaf_key,
+};
+use super::ordered::{OrderedKeys, SortedKeys};
 
 /// Field index type for opt-in payload metadata indexing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,39 +111,44 @@ fn exact_bool_key(v: &Value) -> Option<bool> {
     v.as_bool()
 }
 
-fn remap_bitmap(bm: &RoaringBitmap, old_to_new: &[u32]) -> RoaringBitmap {
-    RoaringBitmap::from_sorted_iter(bm.iter().filter_map(|s| {
-        let mapped = old_to_new[s as usize];
-        (mapped != u32::MAX).then_some(mapped)
-    }))
-    .expect("live_slots remapping preserves strictly sorted order")
+/// Slot renumbering after a compaction: `old_to_new[old]` is the new slot, `u32::MAX` for a
+/// dropped one. `ascending` holds when the map preserves slot order, so each remapped bitmap
+/// can be built from a sorted iterator.
+pub(super) struct SlotMap<'a> {
+    old_to_new: &'a [u32],
+    ascending: bool,
 }
 
-fn remap_btree<K: Ord + Clone>(map: &mut BTreeMap<K, RoaringBitmap>, old_to_new: &[u32]) {
-    let old = std::mem::take(map);
-    for (k, bm) in old {
-        let remapped = remap_bitmap(&bm, old_to_new);
-        debug_assert!(!remapped.is_empty());
-        map.insert(k, remapped);
+impl SlotMap<'_> {
+    pub(super) fn slot(&self, old: u32) -> Option<u32> {
+        let m = self.old_to_new[old as usize];
+        (m != u32::MAX).then_some(m)
     }
-}
 
-fn remap_hashmap<K: Eq + std::hash::Hash>(map: &mut HashMap<K, RoaringBitmap>, old_to_new: &[u32]) {
-    let old = std::mem::take(map);
-    for (k, bm) in old {
-        let remapped = remap_bitmap(&bm, old_to_new);
-        debug_assert!(!remapped.is_empty());
-        map.insert(k, remapped);
+    pub(super) fn ascending(&self) -> bool {
+        self.ascending
     }
-}
 
-fn btree_remove_slot<K: Ord>(map: &mut BTreeMap<K, RoaringBitmap>, key: &K, slot: u32) {
-    let bm = map
-        .get_mut(key)
-        .expect("indexed slot key present in BTreeMap");
-    bm.remove(slot);
-    if bm.is_empty() {
-        map.remove(key);
+    pub(super) fn bitmap(&self, bm: &RoaringBitmap) -> RoaringBitmap {
+        let mapped = bm.iter().filter_map(|s| {
+            let m = self.old_to_new[s as usize];
+            (m != u32::MAX).then_some(m)
+        });
+        if self.ascending {
+            RoaringBitmap::from_sorted_iter(mapped)
+                .expect("an ascending slot map preserves strictly sorted order")
+        } else {
+            mapped.collect()
+        }
+    }
+
+    fn hashmap<K: Eq + std::hash::Hash>(&self, map: &mut HashMap<K, RoaringBitmap>) {
+        let old = std::mem::take(map);
+        for (k, bm) in old {
+            let remapped = self.bitmap(&bm);
+            debug_assert!(!remapped.is_empty());
+            map.insert(k, remapped);
+        }
     }
 }
 
@@ -160,10 +169,10 @@ enum FieldIndexData {
         elem: HashMap<String, RoaringBitmap>,
         arrays: RoaringBitmap,
     },
-    Integer(BTreeMap<i128, RoaringBitmap>),
-    Float(BTreeMap<u64, RoaringBitmap>),
+    Integer(SortedKeys<i128>),
+    Float(SortedKeys<u64>),
     Bool(BTreeMap<bool, RoaringBitmap>),
-    Datetime(BTreeMap<i128, RoaringBitmap>),
+    Datetime(SortedKeys<i128>),
 }
 
 #[derive(Debug, Clone)]
@@ -185,10 +194,10 @@ impl FieldIndex {
                 elem: HashMap::new(),
                 arrays: RoaringBitmap::new(),
             },
-            FieldIndexType::Integer => FieldIndexData::Integer(BTreeMap::new()),
-            FieldIndexType::Float => FieldIndexData::Float(BTreeMap::new()),
+            FieldIndexType::Integer => FieldIndexData::Integer(SortedKeys::default()),
+            FieldIndexType::Float => FieldIndexData::Float(SortedKeys::default()),
             FieldIndexType::Bool => FieldIndexData::Bool(BTreeMap::new()),
-            FieldIndexType::Datetime => FieldIndexData::Datetime(BTreeMap::new()),
+            FieldIndexType::Datetime => FieldIndexData::Datetime(SortedKeys::default()),
         };
         Self {
             kind,
@@ -238,7 +247,7 @@ impl FieldIndex {
             }
             FieldIndexData::Integer(map) => match exact_i128_key(val) {
                 Some(k) => {
-                    map.entry(k).or_default().insert(slot);
+                    OrderedKeys::insert(map, k, slot);
                     self.keyed.insert(slot);
                 }
                 None => {
@@ -247,7 +256,7 @@ impl FieldIndex {
             },
             FieldIndexData::Float(map) => match exact_f64_key(val) {
                 Some(k) => {
-                    map.entry(k).or_default().insert(slot);
+                    OrderedKeys::insert(map, k, slot);
                     self.keyed.insert(slot);
                 }
                 None => {
@@ -256,7 +265,7 @@ impl FieldIndex {
             },
             FieldIndexData::Bool(map) => match exact_bool_key(val) {
                 Some(k) => {
-                    map.entry(k).or_default().insert(slot);
+                    OrderedKeys::insert(map, k, slot);
                     self.keyed.insert(slot);
                 }
                 None => {
@@ -265,7 +274,7 @@ impl FieldIndex {
             },
             FieldIndexData::Datetime(map) => match exact_datetime_key(val) {
                 Some(k) => {
-                    map.entry(k).or_default().insert(slot);
+                    OrderedKeys::insert(map, k, slot);
                     self.keyed.insert(slot);
                 }
                 None => {
@@ -309,34 +318,22 @@ impl FieldIndex {
                 }
             }
             FieldIndexData::Integer(map) => {
-                btree_remove_slot(map, &exact_i128_key(val).expect("non-fallback i128"), slot);
+                OrderedKeys::remove(map, exact_i128_key(val).expect("non-fallback i128"), slot);
             }
             FieldIndexData::Float(map) => {
-                btree_remove_slot(map, &exact_f64_key(val).expect("non-fallback f64"), slot);
+                OrderedKeys::remove(map, exact_f64_key(val).expect("non-fallback f64"), slot);
             }
             FieldIndexData::Bool(map) => {
-                btree_remove_slot(map, &exact_bool_key(val).expect("non-fallback bool"), slot);
+                OrderedKeys::remove(map, exact_bool_key(val).expect("non-fallback bool"), slot);
             }
             FieldIndexData::Datetime(map) => {
-                btree_remove_slot(
-                    map,
-                    &exact_datetime_key(val).expect("non-fallback dt"),
-                    slot,
-                );
+                OrderedKeys::remove(map, exact_datetime_key(val).expect("non-fallback dt"), slot);
             }
         }
     }
 
     /// Add every entry of `d`, an index of the same kind over slots this one does not hold.
     pub(super) fn absorb(&mut self, d: &Self) {
-        fn union<K: Clone + Ord>(
-            m: &mut BTreeMap<K, RoaringBitmap>,
-            d: &BTreeMap<K, RoaringBitmap>,
-        ) {
-            for (k, b) in d {
-                *m.entry(k.clone()).or_default() |= b;
-            }
-        }
         fn union_hash(m: &mut HashMap<String, RoaringBitmap>, d: &HashMap<String, RoaringBitmap>) {
             for (k, b) in d {
                 *m.entry(k.clone()).or_default() |= b;
@@ -363,31 +360,80 @@ impl FieldIndex {
                 *arrays |= da;
             }
             (FieldIndexData::Integer(m), FieldIndexData::Integer(dm))
-            | (FieldIndexData::Datetime(m), FieldIndexData::Datetime(dm)) => union(m, dm),
-            (FieldIndexData::Float(m), FieldIndexData::Float(dm)) => union(m, dm),
-            (FieldIndexData::Bool(m), FieldIndexData::Bool(dm)) => union(m, dm),
+            | (FieldIndexData::Datetime(m), FieldIndexData::Datetime(dm)) => m.absorb(dm),
+            (FieldIndexData::Float(m), FieldIndexData::Float(dm)) => m.absorb(dm),
+            (FieldIndexData::Bool(m), FieldIndexData::Bool(dm)) => m.absorb(dm),
             _ => unreachable!("a Delta field has its Main field's kind"),
         }
     }
 
-    fn remap(&mut self, old_to_new: &[u32]) {
-        self.non_empty = remap_bitmap(&self.non_empty, old_to_new);
-        self.fallback = remap_bitmap(&self.fallback, old_to_new);
-        self.keyed = remap_bitmap(&self.keyed, old_to_new);
+    fn remap(&mut self, map: &SlotMap<'_>) {
+        self.non_empty = map.bitmap(&self.non_empty);
+        self.fallback = map.bitmap(&self.fallback);
+        self.keyed = map.bitmap(&self.keyed);
         match &mut self.data {
             FieldIndexData::Keyword {
                 scalar,
                 elem,
                 arrays,
             } => {
-                remap_hashmap(scalar, old_to_new);
-                remap_hashmap(elem, old_to_new);
-                *arrays = remap_bitmap(arrays, old_to_new);
+                map.hashmap(scalar);
+                map.hashmap(elem);
+                *arrays = map.bitmap(arrays);
             }
-            FieldIndexData::Integer(m) => remap_btree(m, old_to_new),
-            FieldIndexData::Float(m) => remap_btree(m, old_to_new),
-            FieldIndexData::Bool(m) => remap_btree(m, old_to_new),
-            FieldIndexData::Datetime(m) => remap_btree(m, old_to_new),
+            FieldIndexData::Integer(m) | FieldIndexData::Datetime(m) => m.remap(map),
+            FieldIndexData::Float(m) => m.remap(map),
+            FieldIndexData::Bool(m) => OrderedKeys::remap(m, map),
+        }
+    }
+
+    /// `ranks[slot]` = the position of the slot's scalar key in this field's key order, for
+    /// every slot below `n_slots` holding one; `u32::MAX` for the rest (missing, `null`,
+    /// arrays, values of another type). Key order: keywords by UTF-8 bytes, integers and
+    /// datetimes numerically, floats numerically, `false < true`.
+    fn key_ranks(&self, n_slots: usize) -> Vec<u32> {
+        fn fill<'a>(ranks: &mut [u32], bitmaps: impl Iterator<Item = &'a RoaringBitmap>) {
+            for (r, bm) in bitmaps.enumerate() {
+                let r = u32::try_from(r).unwrap_or(u32::MAX - 1);
+                for s in bm {
+                    if let Some(x) = ranks.get_mut(s as usize) {
+                        *x = r;
+                    }
+                }
+            }
+        }
+        let mut ranks = vec![u32::MAX; n_slots];
+        match &self.data {
+            FieldIndexData::Keyword { scalar, .. } => {
+                let mut keys: Vec<(&String, &RoaringBitmap)> = scalar.iter().collect();
+                keys.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+                fill(&mut ranks, keys.into_iter().map(|(_, bm)| bm));
+            }
+            FieldIndexData::Integer(m) | FieldIndexData::Datetime(m) => m.fill_ranks(&mut ranks),
+            FieldIndexData::Float(m) => m.fill_ranks(&mut ranks),
+            FieldIndexData::Bool(m) => m.fill_ranks(&mut ranks),
+        }
+        ranks
+    }
+
+    /// The conjunction of range leaves on this field as one two-sided range; `None` for a
+    /// keyword field or a leaf value with no key of this field's type.
+    fn evaluate_ranges(&self, leaves: &[&FilterExpr]) -> Option<EvalPlan> {
+        let (fb, keyed) = (&self.fallback, &self.keyed);
+        match &self.data {
+            FieldIndexData::Integer(m) => {
+                evaluate_ordered_bounds(leaves, fb, keyed, m, exact_i128_key)
+            }
+            FieldIndexData::Float(m) => {
+                evaluate_ordered_bounds(leaves, fb, keyed, m, exact_f64_key)
+            }
+            FieldIndexData::Bool(m) => {
+                evaluate_ordered_bounds(leaves, fb, keyed, m, exact_bool_key)
+            }
+            FieldIndexData::Datetime(m) => {
+                evaluate_ordered_bounds(leaves, fb, keyed, m, exact_datetime_key)
+            }
+            FieldIndexData::Keyword { .. } => None,
         }
     }
 
@@ -594,23 +640,58 @@ impl MetadataIndex {
         self.fields.remove(field).is_some()
     }
 
+    /// Renumber after a compaction: `live_slots[new] = old`, in any order.
     pub fn remap(&mut self, live_slots: &[usize], old_n_slots: usize) {
         let mut old_to_new = vec![u32::MAX; old_n_slots];
         for (new_slot, &old_slot) in live_slots.iter().enumerate() {
             old_to_new[old_slot] = new_slot as u32;
         }
-        self.live = remap_bitmap(&self.live, &old_to_new);
+        let map = SlotMap {
+            old_to_new: &old_to_new,
+            ascending: live_slots.is_sorted(),
+        };
+        self.live = map.bitmap(&self.live);
         for idx in self.fields.values_mut() {
-            idx.remap(&old_to_new);
+            idx.remap(&map);
         }
+    }
+
+    /// [`FieldIndex::key_ranks`] of `field`, or `None` when `field` has no index.
+    pub fn key_ranks(&self, field: &str, n_slots: usize) -> Option<Vec<u32>> {
+        self.fields.get(field).map(|idx| idx.key_ranks(n_slots))
+    }
+
+    /// Plans of the children of an `And`. Two or more range leaves on one ordered field become
+    /// one two-sided range (`gte a AND lt b` walks the keys in `[a, b)` once, instead of
+    /// building `[a, +inf)` and `(-inf, b)` and intersecting them). Exact: an ordered index
+    /// keys a slot at most once, and every other slot of the field is in its `fallback`.
+    fn and_plans(&self, filters: &[FilterExpr]) -> Vec<EvalPlan> {
+        let mut ranges: BTreeMap<&str, Vec<&FilterExpr>> = BTreeMap::new();
+        let mut plans = Vec::with_capacity(filters.len());
+        for f in filters {
+            match range_leaf_key(f) {
+                Some(key) if self.fields.contains_key(key) => {
+                    ranges.entry(key).or_default().push(f);
+                }
+                _ => plans.push(self.evaluate(f)),
+            }
+        }
+        for (key, leaves) in ranges {
+            let merged = (leaves.len() > 1)
+                .then(|| self.fields[key].evaluate_ranges(&leaves))
+                .flatten();
+            match merged {
+                Some(plan) => plans.push(plan),
+                None => plans.extend(leaves.into_iter().map(|f| self.evaluate(f))),
+            }
+        }
+        plans
     }
 
     pub fn evaluate(&self, expr: &FilterExpr) -> EvalPlan {
         match expr {
             FilterExpr::Wildcard { .. } => EvalPlan::all_live(&self.live),
-            FilterExpr::And { filters } => {
-                EvalPlan::and(filters.iter().map(|f| self.evaluate(f)), &self.live)
-            }
+            FilterExpr::And { filters } => EvalPlan::and(self.and_plans(filters), &self.live),
             FilterExpr::Or { filters } => {
                 EvalPlan::or(filters.iter().map(|f| self.evaluate(f)), &self.live)
             }

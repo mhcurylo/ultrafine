@@ -538,7 +538,23 @@ class VerifiedStore:
     def clear(self) -> None:
         """Remove all records."""
     def compact(self) -> None:
-        """Rebuild storage, dropping tombstones."""
+        """Rebuild storage, dropping tombstones; ordered by ``cluster_key`` when one is set."""
+    def cluster_by(self, field: str | None) -> None:
+        """Set the cluster key to `field` and compact, or with ``None`` clear it.
+
+        Every later compaction (``compact`` and tombstone-ratio auto-compaction) orders records
+        by the key of `field`: keywords by UTF-8 bytes, numbers and datetimes numerically,
+        ``False < True``; records with a missing, null, array or other-typed value last; ties
+        keep their previous order. A filter on `field` then scans contiguous rows. Search
+        results, ``state_hash`` and filter counts are unchanged; list cursors taken before
+        are invalidated. Stored in ``manifest.json`` like ``set_metadata``. While `field` has
+        no payload index, compactions keep the current order.
+
+        Raises ``ValueError`` when `field` has no payload index, and the errors of ``compact``.
+        """
+    @property
+    def cluster_key(self) -> str | None:
+        """The payload field compaction orders records by, or ``None``."""
     def save(self, dir_path: str) -> None:
         """Persist the store to `dir_path`."""
     def snapshot(self, dir_path: str) -> None:

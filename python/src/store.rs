@@ -673,6 +673,17 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
+    #[pyo3(signature = (field))]
+    fn cluster_by(&self, py: Python<'_>, field: Option<String>) -> PyResult<()> {
+        py.detach_checked(|| self.inner.cluster_by(field.as_deref()))
+            .map_err(to_py_err)
+    }
+
+    #[getter]
+    fn cluster_key(&self) -> Option<String> {
+        self.inner.cluster_key()
+    }
+
     fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
         py.detach_checked(|| self.inner.save(Path::new(&dir_path)))
             .map_err(to_py_err)

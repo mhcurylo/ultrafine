@@ -1,5 +1,6 @@
 //! Tests for layered metadata indexes against a flat index.
 
+use roaring::RoaringBitmap;
 use serde_json::{Value, json};
 
 use crate::filter::FilterExpr;
@@ -83,4 +84,228 @@ fn layers_mask_fold_and_give_up() {
     l.clear_data();
     assert!(!l.freeze());
     assert!(l.live_slots_vec().is_empty());
+}
+
+/// Two or more range leaves on one ordered field evaluate as one two-sided range. The plan
+/// equals the intersection of the per-leaf plans, and agrees with `FilterExpr::matches`, for
+/// every pair and triple of bounds (inverted, equal-key exclusive, open-ended), on integer,
+/// float, datetime and bool fields, with arrays and mistyped values in `fallback`.
+#[test]
+fn and_merges_same_field_ranges() {
+    let mut m = MetadataIndex::new();
+    m.create_empty_field("n".into(), FieldIndexType::Integer);
+    m.create_empty_field("x".into(), FieldIndexType::Float);
+    m.create_empty_field("d".into(), FieldIndexType::Datetime);
+    m.create_empty_field("b".into(), FieldIndexType::Bool);
+    m.create_empty_field("tag".into(), FieldIndexType::Keyword);
+    let mut payloads = Vec::new();
+    for i in 0..40i64 {
+        let n = match i % 10 {
+            8 => json!([i % 7, 3]),
+            9 => json!("seven"),
+            _ => json!(i % 7),
+        };
+        payloads.push(json!({
+            "n": n,
+            "x": (i % 5) as f64 - 1.5,
+            "d": format!("2026-01-{:02}T00:00:00Z", 1 + i % 6),
+            "b": i % 3 == 0,
+            "tag": if i % 2 == 0 { "a" } else { "b" },
+        }));
+    }
+    payloads.push(json!({"tag": "a"}));
+    for (s, p) in payloads.iter().enumerate() {
+        m.insert_slot(s, p);
+    }
+    let leaf = |op: &str, key: &str, v: Value| json!({"op": op, "key": key, "value": v});
+    let fields: [(&str, Vec<Value>); 4] = [
+        ("n", (-1..=7).map(|v| json!(v)).collect()),
+        (
+            "x",
+            [-2.0, -1.5, 0.0, 0.5, 2.5, 3.0].map(|v| json!(v)).to_vec(),
+        ),
+        (
+            "d",
+            (0..=7)
+                .map(|v| json!(format!("2026-01-{:02}T00:00:00Z", v.max(1))))
+                .collect(),
+        ),
+        ("b", vec![json!(false), json!(true)]),
+    ];
+    let mut checked = 0;
+    for (key, values) in &fields {
+        let mut leaves = Vec::new();
+        for v in values {
+            for op in ["gt", "gte", "lt", "lte"] {
+                leaves.push(leaf(op, key, v.clone()));
+            }
+        }
+        // A value the field cannot key: the conjunction falls back to per-leaf plans.
+        leaves.push(leaf("gte", key, json!("zz")));
+        for (i, a) in leaves.iter().enumerate() {
+            for b in &leaves[i..] {
+                for extra in [
+                    None,
+                    Some(leaf("lt", key, values[values.len() / 2].clone())),
+                ] {
+                    let mut kids = vec![a.clone(), b.clone()];
+                    kids.extend(extra);
+                    kids.push(json!({"op": "eq", "key": "tag", "value": "a"}));
+                    let e =
+                        FilterExpr::from_json(&json!({"op": "and", "filters": kids}).to_string())
+                            .unwrap();
+                    let FilterExpr::And { filters } = &e else {
+                        unreachable!()
+                    };
+                    let got = m.evaluate(&e);
+                    let want = EvalPlan::and(filters.iter().map(|f| m.evaluate(f)), &m.live);
+                    assert_eq!(
+                        (&got.definite, &got.uncertain),
+                        (&want.definite, &want.uncertain),
+                        "{e:?}"
+                    );
+                    for (s, p) in payloads.iter().enumerate() {
+                        let s = s as u32;
+                        if got.definite.contains(s) {
+                            assert!(e.matches(p), "{e:?} slot {s}");
+                        } else if !got.uncertain.contains(s) {
+                            assert!(!e.matches(p), "{e:?} slot {s}");
+                        }
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 1000);
+    // Range leaves on a keyword field are not keyword-indexed: every live slot is uncertain.
+    let e = FilterExpr::from_json(
+        &json!({"op": "and", "filters": [leaf("gte", "tag", json!("a")), leaf("lt", "tag", json!("b"))]})
+            .to_string(),
+    )
+    .unwrap();
+    let got = m.evaluate(&e);
+    assert!(got.definite.is_empty());
+    assert_eq!(got.uncertain, m.live);
+}
+
+/// Sorted-array ordered indexes through every write path: in-place writes to Main, writes to
+/// Delta layers under a held reader, folds (`absorb`), and ascending and permuted `remap`, at
+/// sizes that rebuild the base several times. Every range, `eq`, `in` and `ne` filter on an
+/// integer and a float field selects exactly the slots `FilterExpr::matches` accepts, and
+/// `key_ranks` orders slots by key.
+#[test]
+fn sorted_keys_match_brute_force() {
+    let mut rng = 11u64;
+    let mut next = move |m: u64| {
+        rng = rng
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (rng >> 33) % m
+    };
+    let mut m = MetadataIndex::new();
+    m.create_empty_field("n".into(), FieldIndexType::Integer);
+    m.create_empty_field("x".into(), FieldIndexType::Float);
+    let mut l = MetaLayers::from_main(m);
+    let mut payloads: Vec<Option<Value>> = Vec::new();
+    let mut reader: Option<MetaLayers> = None;
+    let payload = |next: &mut dyn FnMut(u64) -> u64| {
+        let n = next(400) as i64 - 50;
+        let x = (next(300) as f64 - 100.0) / 4.0;
+        json!({"n": n, "x": x})
+    };
+    let check = |l: &MetaLayers, payloads: &[Option<Value>], next: &mut dyn FnMut(u64) -> u64| {
+        for _ in 0..12 {
+            let (a, b) = (next(420) as i64 - 60, next(420) as i64 - 60);
+            let (xa, xb) = (
+                (next(320) as f64 - 110.0) / 4.0,
+                (next(320) as f64 - 110.0) / 4.0,
+            );
+            for j in [
+                json!({"op": "and", "filters": [
+                    {"op": "gte", "key": "n", "value": a}, {"op": "lt", "key": "n", "value": b}]}),
+                json!({"op": "and", "filters": [
+                    {"op": "gt", "key": "n", "value": a}, {"op": "lte", "key": "n", "value": b}]}),
+                json!({"op": "gte", "key": "n", "value": a}),
+                json!({"op": "lt", "key": "n", "value": b}),
+                json!({"op": "eq", "key": "n", "value": a}),
+                json!({"op": "ne", "key": "n", "value": a}),
+                json!({"op": "in", "key": "n", "values": [a, b]}),
+                json!({"op": "and", "filters": [
+                    {"op": "gt", "key": "x", "value": xa}, {"op": "lte", "key": "x", "value": xb}]}),
+                json!({"op": "gte", "key": "x", "value": xa}),
+                json!({"op": "eq", "key": "x", "value": xb}),
+            ] {
+                let e = FilterExpr::from_json(&j.to_string()).unwrap();
+                let plan = l.evaluate(&e);
+                assert!(plan.uncertain.is_empty(), "{j}");
+                let want: RoaringBitmap = payloads
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.as_ref().is_some_and(|p| e.matches(p)))
+                    .map(|(s, _)| s as u32)
+                    .collect();
+                assert_eq!(plan.definite, want, "{j}");
+            }
+        }
+        let ranks = l.key_ranks("n", payloads.len()).unwrap();
+        let mut by_rank: Vec<(u32, i64)> = payloads
+            .iter()
+            .enumerate()
+            .filter_map(|(s, p)| p.as_ref().map(|p| (ranks[s], p["n"].as_i64().unwrap())))
+            .collect();
+        by_rank.sort_unstable();
+        assert!(
+            by_rank
+                .windows(2)
+                .all(|w| (w[0].0 == w[1].0) == (w[0].1 == w[1].1))
+        );
+        assert!(by_rank.windows(2).all(|w| w[0].1 <= w[1].1));
+    };
+    for round in 0..12 {
+        for _ in 0..3000 {
+            let live: Vec<usize> = (0..payloads.len())
+                .filter(|&s| payloads[s].is_some())
+                .collect();
+            let op = next(10);
+            if op < 5 || live.is_empty() {
+                let p = payload(&mut next);
+                l.insert_slot(payloads.len(), &p);
+                payloads.push(Some(p));
+            } else if op < 8 {
+                let s = live[next(live.len() as u64) as usize];
+                let p = payload(&mut next);
+                l.update_slot(s, payloads[s].as_ref().unwrap(), &p);
+                payloads[s] = Some(p);
+            } else {
+                let s = live[next(live.len() as u64) as usize];
+                l.remove_slot(s, payloads[s].as_ref());
+                payloads[s] = None;
+            }
+        }
+        check(&l, &payloads, &mut next);
+        match round % 4 {
+            // Hold a reader: the next round's writes go to Delta layers, folded after.
+            0 => reader = Some(l.clone()),
+            1 => {
+                drop(reader.take());
+                assert!(l.freeze());
+                let next_main = l.build_next_main();
+                assert!(l.install_main(next_main));
+            }
+            // Compaction: drop dead slots, keep order (2) or reverse it (3).
+            r => {
+                let mut live: Vec<usize> = (0..payloads.len())
+                    .filter(|&s| payloads[s].is_some())
+                    .collect();
+                if r == 3 {
+                    live.reverse();
+                }
+                l.remap(&live, payloads.len());
+                payloads = live.iter().map(|&s| payloads[s].clone()).collect();
+            }
+        }
+        check(&l, &payloads, &mut next);
+    }
+    assert!(payloads.len() > 10_000);
 }
