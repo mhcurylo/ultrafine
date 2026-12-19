@@ -815,3 +815,10 @@ Amends D-117.
 
 ## D-121 TABLED: Single filtered queries keep the release fan-out rule in the engine and Python; Rig keeps one thread while an unfiltered batch scans (2026-12-19)
 **Decision:** Engine and Python keep dbaff6c's gate (it counts 16-doc tiles, amending D-115; one worker assumed, a multi-worker Python caller passes `threads=1`) and the Rig adapter keeps `INLINE` while its batcher scans. Known trade-off: never fanning out costs 1.5x (c4d 4T) / 4-4.8x (c4a 8T) idle p50 on clustered 65k-131k tenants, while the Rig rule leaves filtered p99 up to 1.76x `inline` at 50-95% mixed load on c4d (6 cells, not rerun). **Revive if:** that tail reproduces on a rerun (then test counting queued unfiltered calls as in flight), or multi-worker Python needs the rule in the engine. **Refs:** dbaff6c, `crates/rig-ultrafine/src/lib.rs`, runs `bench/runs/2026-12-19T1917Z-x86-c4d-a360eaad13`, `bench/runs/2026-12-19T1915Z-arm64-c4a-a360eaad13` (local, not committed); D-118, D-119.
+
+## D-122 IMPLEMENTED: Single-query Pass 1 keeps 0.3.1's `m >= 8192` candidate count; the tile-work count is reverted (2026-12-19)
+Amends D-121.
+**Decision:** The engine and Python keep the rule released in 0.3.1: Pass 1 of a single query fans out from 8,192 candidates. dbaff6c's count of 16-doc tile work (a clustered run of `m` ids counting about `m / 8`) is reverted before any release. The Rig adapter keeps its own rule (D-121).
+**Why:** Python assumes one worker (the user's call). For one caller the tile count is slower: `tenants` suite, Q = 1, clustered tenants of ~16k / ~65k rows 1.55x / 2.11x on c4d (4T) and 2.80x / 4.55x on c4a (8T). Its gain was for concurrent callers only: arm c4a 80% mixed load, block 16,384 filtered p50 1,262 -> 1.8 ms.
+**Revive if:** D-121's condition (multi-worker Python needs a load-aware rule in the engine).
+**Refs:** 6c884d7 (revert), dbaff6c; `rust/src/engine/scan.rs` (`scan_chunk_size`, `__internals` `SCAN_FILTERED_INLINE`); D-115, D-121.
