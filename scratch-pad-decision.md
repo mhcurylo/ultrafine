@@ -18,8 +18,11 @@ below 1 is better.
 - Idle cost: clustered tenants between 8k and ~65k rows no longer fan out. Arm idle p50 0.26 -> 0.78 ms (block 16,384). `tenants` suite, amd 4T, Q = 1: clustered `tenant m~16384` 1.55x and `m~65536` 2.11x slower (the 65k-band tenant has fewer than 65,536 rows).
 - Clustered runs from 65,536 still fan out and still collapse in the mixed load on amd c4d 4 cores: block 65,536 filtered p50 at 80% / 95% is 141-397 / 640-680 ms, against 7.5 ms inline (T1318Z, T1341Z). Arm is milder (1.4-2x at 80-95%). Block 131,072, amd 95%: 41 against 14 ms.
 - In filtered-only traffic, fanning out a clustered 65k / 131k run is 2-5x better at p50 at every load; p99 at 95% is worse (arm 15-17 against 5-7 ms).
-- [inline-bug: compares runs with different wave speed and offered rate; withdrawn] Mac, arXiv 1M (M5, 4 P cores, not reported), mixed load, filtered p50 under `8192` against `inline`: block 65,536 at 50 / 80 / 95%: 250 / 1,124 / 1,276 ms against 1.0 / 1.5 / 1.3 ms; block 131,072 at 80 / 95%: 74 / 535 ms against 3.0 / 2.5 ms. 
-**Reading:** no fixed size cutoff fits clustered tenants. The right width depends on load (S-2, S-3).
+- [inline-bug: compares runs with different wave speed and offered rate; withdrawn] Mac, arXiv 1M (M5, 4 P cores, not reported), mixed load, filtered p50 under `8192` against `inline`: block 65,536 at 50 / 80 / 95%: 250 / 1,124 / 1,276 ms against 1.0 / 1.5 / 1.3 ms; block 131,072 at 80 / 95%: 74 / 535 ms against 3.0 / 2.5 ms.
+- Mac rerun at 82fdd51 (`inline` keeps batch waves fanned out; same capacity per cell on both sides), `8192` against `inline`, filtered p50 / p99:
+  - Mixed load: block 65,536 at 50 / 80 / 95%: 257 / 1,101 / 1,361 ms against 1.6 / 2.7 / 3.2 ms; block 131,072 at 80 / 95%: 91 / 453 against 4.1 / 5.5 ms; random 16,384 at 95%: 19.4 / 50.7 against 8.0 / 10.2 ms; random 8,192 ties at 80-95%. Unfiltered p99 equal or better under `inline` (random 16,384 at 95%: 29 against 78 ms). At 10% mixed, fanned-out cells have filtered p99 11-13 ms, one wave length: the query waited for a whole wave.
+  - Filtered only: fanning out wins random 16,384 (2.33 against 3.6-6.2 ms at every load), block 65,536 / 131,072 by 5-10% below 95%; random 8,192 ties.
+**Reading:** no fixed size cutoff fits clustered tenants. Fanning out a single query pays only while no batch wave holds the pool; under mixed load inline wins or ties every cell. That is the Rig adapter's rule (S-5).
 **Open:** keep dbaff6c, revert it, or replace it with S-2 or S-3.
 **Refs:** dbaff6c; `bench/runs/2026-12-19T1236Z-arm64-c4a-dbaff6c667`, `T1301Z-arm64-c4a-1fdb963135`, `T1318Z-x86-c4d-1fdb963135`, `T1341Z-x86-c4d-1fdb963135`; D-113, D-115.
 
@@ -59,6 +62,7 @@ below 1 is better.
 - Wake-up 70-850 us at 80-95%: with 4 callers and 4 pool threads on 4 pinned CPUs, a woken helper preempts a caller. The bad cells are the ones where `h free` is low (0.0-0.36), i.e. helpers a core check would not have posted.
 - This run's capacities match T1318Z / T1341Z (block 65,536 884 against 880-891; block 16,384 4,248 against 4,488), so the halved capacities of kt-f89ab2b came from that VM (S-2 caveat).
 **Step 1b (`+idleH`):** post `min(H, pool - busy)` helpers, counting the request itself, so helpers go only onto cores no request occupies. Runs on the Mac and amd (TAG `idle-2e09677`).
+Mac rerun at 82fdd51, `inline+idle3` against `inline` (not reported): mixed rows: filtered p50 within 1.05x in 25 of 25 cells; unfiltered p99 at 10% load 1.16-1.30x worse in 5 of 5 cells (cause not measured), within 1.05x from 30%; filtered only within 1.05x except block 16,384 / 65,536 at 80% (1.33x / 1.26x) and block 131,072 at 95% (0.74x).
 Mac, arXiv 1M, `inline+idle3` (not reported): [inline-bug: mixed rows ran slow waves on both sides; filtered-only rows valid] capacity 1.00-1.02x in every cell (no-op: 0.94-1.00x); p50 within 1.05x in 48 of 50 cells, the others random 4,096 at 95% filtered only (1.38x; no-op 1.45x) and random 8,192 at 80% (1.09x); helpers that were posted found a free core 0.95-1.00 of the time below 95%. p99 ranges 0.51-7.80x in both directions (Mac noise); amd decides p99.
 **Step 2, if step 1b passes:** build the morsel scan behind `__internals` with D-114's kill test on clustered 16k / 65k / 131k and scattered 4k / 8k.
 **Refs:** `rust/examples/fanout_load.rs` (`+noopH`); D-114, D-115.
