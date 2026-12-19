@@ -4,7 +4,9 @@
 //!
 //! Filtered requests (one allowed set of `m` ids per request, `--sets` sets round-robin, layout
 //! `random` or `block`) are served by `--callers` threads (default: the rayon pool size), each
-//! calling `search_filtered_f32(.., None)`. In the `both` mix, unfiltered requests are served as
+//! calling `search_filtered_f32(.., None)`. Layout `store` stands for a store per tenant: each set
+//! is a block of `m` rows copied into its own index (`compact_in_memory`), and a request is an
+//! unfiltered `search_f32(.., None)` on one of them; it is counted as filtered traffic. In the `both` mix, unfiltered requests are served as
 //! the Rig adapter drains them: one thread takes every waiting request, up to 8, as one
 //! `search_batch_f32(.., None)` wave. Requests are due at fixed intervals; each latency is
 //! counted from its due time, so a late sender or server pays for every delayed request.
@@ -158,10 +160,23 @@ struct Ctx<'a> {
     ix: &'a VerifiedIndex,
     queries: &'a [f32],
     sets: &'a [Vec<usize>],
+    /// Layout `store`: one index per set, searched unfiltered.
+    stores: &'a [VerifiedIndex],
     callers: usize,
 }
 
 impl Ctx<'_> {
+    /// Filtered request `i`: set `i mod sets` of `ix`, or store `i mod sets` unfiltered.
+    fn filtered(&self, i: usize) {
+        let r = if self.stores.is_empty() {
+            let ids = &self.sets[i % self.sets.len()];
+            self.ix.search_filtered_f32(self.query(i), ids, K, None)
+        } else {
+            self.stores[i % self.stores.len()].search_f32(self.query(i), K, None)
+        };
+        std::hint::black_box(r.unwrap());
+    }
+
     fn query(&self, i: usize) -> &[f32] {
         let nq = self.queries.len() / DIM;
         let qi = i % nq;
@@ -178,10 +193,7 @@ impl Ctx<'_> {
                     s.spawn(move || {
                         let mut n = 0;
                         while !stop.load(Ordering::Relaxed) {
-                            let i = c + n * self.callers;
-                            let ids = &self.sets[i % self.sets.len()];
-                            let r = self.ix.search_filtered_f32(self.query(i), ids, K, None);
-                            std::hint::black_box(r.unwrap());
+                            self.filtered(c + n * self.callers);
                             n += 1;
                         }
                         n
@@ -228,9 +240,7 @@ impl Ctx<'_> {
                             let Some(&(i, due)) = got.first() else {
                                 break;
                             };
-                            let ids = &self.sets[i % self.sets.len()];
-                            let r = self.ix.search_filtered_f32(self.query(i), ids, K, None);
-                            std::hint::black_box(r.unwrap());
+                            self.filtered(i);
                             lat.push(due.elapsed().as_secs_f64() * 1e3);
                         }
                         lat
@@ -355,7 +365,7 @@ fn main() {
             let sets: Vec<Vec<usize>> = (0..n_sets)
                 .map(|i| match layout.as_str() {
                     "random" => random_ids(n, m, 2026 + m as u64 + 1000 * i as u64),
-                    "block" => {
+                    "block" | "store" => {
                         let start =
                             (next(&mut (m as u64 * 7919 + i as u64)) as usize) % (n - m + 1);
                         (start..start + m).collect()
@@ -363,10 +373,18 @@ fn main() {
                     other => panic!("layout {other}"),
                 })
                 .collect();
+            let stores: Vec<VerifiedIndex> = if layout == "store" {
+                sets.iter()
+                    .map(|ids| ix.compact_in_memory(ids).unwrap())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let ctx = Ctx {
                 ix: &ix,
                 queries: &queries,
                 sets: &sets,
+                stores: &stores,
                 callers,
             };
             set_min_docs(min_docs[0]);

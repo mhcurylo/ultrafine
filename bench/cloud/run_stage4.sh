@@ -7,6 +7,7 @@
 #   env: MAX (default nproc), THREAD_LIST (space-separated thread counts, e.g. "4 1"),
 #        STEP_TIMEOUT (default 3h), SKIP_SETUP=1, ONLY=<space-separated step names>,
 #        TENANT_CELLS (tenant_load `--cells`, default every layout at m = 256, 1024, 4096, 16384),
+#        TENANT_MIN_DOCS (tenant_load `--min-docs`, default 8192,8192), STORE_CELLS (store_load),
 #        ULTRA_ONLY=1 (skip Postgres/Qdrant setup; ultrafine rows only, plus the FAISS Flat canary in
 #        batch_competitors; rig_competitors Option A; pdx_head_to_head full)
 set -u
@@ -96,7 +97,14 @@ for t in "${THREADS[@]}"; do
             --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
             --gen bench/cache/cloud/arxiv768_1m/store/gen_000001 \
             --cells "${TENANT_CELLS:-random:256,block:256,random:1024,block:1024,random:4096,block:4096,random:16384,block:16384}" \
-            --min-docs 8192,8192 --mix filtered,both
+            --min-docs "${TENANT_MIN_DOCS:-8192,8192}" --mix filtered,both
+        # a store per tenant: unfiltered single queries on an m-row store, at the 8192-row gate
+        # and at 131,072 (a dense row counted as 1/16 of a gather)
+        step "$t" store_load $PY bench/run_pinned.py --cores "$t" -- target/release/examples/fanout_load \
+            --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
+            --gen bench/cache/cloud/arxiv768_1m/store/gen_000001 \
+            --cells "${STORE_CELLS:-store:8192,store:16384,store:32768,store:65536,store:131072}" \
+            --min-docs 8192,131072 --mix filtered,both
     fi
     step "$t" standalone_pareto $PY bench/run.py pareto --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     if (( t > 1 || MAX == 1 )); then
