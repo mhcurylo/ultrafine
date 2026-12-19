@@ -8,10 +8,14 @@
 //! - `full`: an unfiltered scan of a whole loaded generation (`m = n`), the cost a masked dense
 //!   scan of that generation cannot go below.
 //!
-//! `SCAN_PAR_MIN_DOCS_OVERRIDE` is set to 0, so every `threads > 1` call fans out. The settings
-//! run interleaved per query (rotating order) and must return identical ids. `p50` / `p99` are
-//! over `queries x reps` calls per setting; `x` is inline p50 / fan-out p50. `boundary` and
-//! `exact reads` are per-call means of the certificate counts (Stage 1.5 / 2 work, serial).
+//! The width settings force fan-out (count rule, threshold 0). Two more settings use the whole
+//! pool under a gate: `auto` (the cost model in `engine/scan.rs`) and `count` (`m >= 8192`). The
+//! settings run interleaved per query (order shuffled per query, so no setting always follows
+//! the same one) and must return identical ids. `p50` /
+//! `p99` are over `queries x reps` calls per setting; `x` is inline p50 / that setting's p50.
+//! `auto/best` is `auto` p50 over the lower of the inline and forced whole-pool p50 (D-112 kill
+//! test 1: at most 1.10 in every cell). `boundary` and `exact reads` are per-call means of the
+//! certificate counts (Stage 1.5 / 2 work, serial).
 //! `--ram` loads generations into RAM instead of mmap. `--sets N` draws `N` allowed sets per
 //! filtered cell and uses them round-robin by query (`1`: one set, cache-warm across calls).
 //!
@@ -29,7 +33,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use ultrafine_vec::engine::SCAN_PAR_MIN_DOCS_OVERRIDE;
+use ultrafine_vec::engine::{SCAN_PAR_COUNT_RULE, SCAN_PAR_MIN_DOCS_OVERRIDE};
 use ultrafine_vec::{INLINE, Threads, VerifiedIndex};
 
 const DIM: usize = 768;
@@ -81,7 +85,35 @@ struct Cell<'a> {
     m: usize,
 }
 
-fn run_cell(cell: &Cell<'_>, queries: &[f32], reps: usize, settings: &[(String, Threads)]) {
+/// How a setting decides single-query fan-out.
+#[derive(Clone, Copy, PartialEq)]
+enum Gate {
+    /// Count rule, threshold 0: every `threads > 1` call fans out.
+    Force,
+    /// The engine's cost model.
+    Cost,
+    /// Count rule, `m >= 8192`.
+    Count,
+}
+
+fn set_gate(g: Gate) {
+    let (count, min) = match g {
+        Gate::Force => (true, 0),
+        Gate::Cost => (false, 0),
+        Gate::Count => (true, 8192),
+    };
+    SCAN_PAR_COUNT_RULE.store(count, Ordering::Relaxed);
+    SCAN_PAR_MIN_DOCS_OVERRIDE.store(min, Ordering::Relaxed);
+}
+
+struct Setting {
+    name: String,
+    threads: Threads,
+    gate: Gate,
+}
+
+/// Runs one cell and returns its `auto/best` ratio.
+fn run_cell(cell: &Cell<'_>, queries: &[f32], reps: usize, settings: &[Setting]) -> f64 {
     let nq = queries.len() / DIM;
     let search = |qi: usize, q: &[f32], t: Threads| {
         if cell.allowed.is_empty() {
@@ -93,21 +125,26 @@ fn run_cell(cell: &Cell<'_>, queries: &[f32], reps: usize, settings: &[(String, 
     };
     // Warm-up: one pass per setting.
     for qi in 0..nq.min(20) {
-        for (_, t) in settings {
-            std::hint::black_box(search(qi, &queries[qi * DIM..(qi + 1) * DIM], *t));
+        for st in settings {
+            set_gate(st.gate);
+            std::hint::black_box(search(qi, &queries[qi * DIM..(qi + 1) * DIM], st.threads));
         }
     }
     let mut lat: Vec<Vec<f64>> = vec![Vec::with_capacity(nq * reps); settings.len()];
-    let mut call = 0usize;
+    let mut rng = 0x5EED_u64;
+    let mut order: Vec<usize> = (0..settings.len()).collect();
     let (mut boundary, mut exact) = (0usize, 0usize);
     for _ in 0..reps {
         for qi in 0..nq {
             let q = &queries[qi * DIM..(qi + 1) * DIM];
             let mut ids0: Option<Vec<usize>> = None;
-            for off in 0..settings.len() {
-                let si = (call + off) % settings.len();
+            for i in (1..order.len()).rev() {
+                order.swap(i, (next(&mut rng) % (i as u64 + 1)) as usize);
+            }
+            for &si in &order {
+                set_gate(settings[si].gate);
                 let t0 = Instant::now();
-                let r = search(qi, q, settings[si].1);
+                let r = search(qi, q, settings[si].threads);
                 lat[si].push(t0.elapsed().as_secs_f64() * 1e3);
                 if si == 0 {
                     boundary += r.cert.boundary_rescore_count;
@@ -118,7 +155,6 @@ fn run_cell(cell: &Cell<'_>, queries: &[f32], reps: usize, settings: &[(String, 
                     Some(i0) => assert_eq!(i0, &r.indices, "ids differ across settings"),
                 }
             }
-            call += 1;
         }
     }
     for l in &mut lat {
@@ -135,6 +171,17 @@ fn run_cell(cell: &Cell<'_>, queries: &[f32], reps: usize, settings: &[(String, 
             line += &format!(" {p50:.4} | {p99:.4} | {:.2}x |", base / p50);
         }
     }
+    let p50_of = |name: &str| {
+        let i = settings.iter().position(|s| s.name == name).unwrap();
+        pct(&lat[i], 0.5)
+    };
+    let full = settings
+        .iter()
+        .rposition(|s| s.gate == Gate::Force)
+        .unwrap();
+    let best = base.min(pct(&lat[full], 0.5));
+    let ratio = p50_of("auto") / best;
+    line += &format!(" {ratio:.2} |");
     let calls = (nq * reps) as f64;
     line += &format!(
         " {:.0} | {:.0} |",
@@ -142,6 +189,7 @@ fn run_cell(cell: &Cell<'_>, queries: &[f32], reps: usize, settings: &[(String, 
         exact as f64 / calls
     );
     println!("{line}");
+    ratio
 }
 
 fn main() {
@@ -169,18 +217,28 @@ fn main() {
             s.split(',').map(|x| x.parse().unwrap()).collect()
         });
 
-    SCAN_PAR_MIN_DOCS_OVERRIDE.store(0, Ordering::Relaxed);
     let pool = rayon::current_num_threads();
     // 1T, then each `--widths` cap below the pool size, then the whole pool.
     let widths: Vec<usize> = arg("--widths").pop().map_or(vec![2, 4, 8, 16], |s| {
         s.split(',').map(|x| x.parse().unwrap()).collect()
     });
-    let mut settings: Vec<(String, Threads)> = vec![("1T".into(), INLINE)];
+    assert!(pool > 1, "needs a rayon pool of at least 2 threads");
+    let force = |name: String, threads: Threads| Setting {
+        name,
+        threads,
+        gate: Gate::Force,
+    };
+    let mut settings = vec![force("1T".into(), INLINE)];
     for w in widths.into_iter().filter(|&w| w > 1 && w < pool) {
-        settings.push((format!("{w}T"), NonZeroUsize::new(w)));
+        settings.push(force(format!("{w}T"), NonZeroUsize::new(w)));
     }
-    if pool > 1 {
-        settings.push((format!("{pool}T"), None));
+    settings.push(force(format!("{pool}T"), None));
+    for (name, gate) in [("auto", Gate::Cost), ("count", Gate::Count)] {
+        settings.push(Setting {
+            name: name.into(),
+            threads: None,
+            gate,
+        });
     }
 
     let queries = read_f32(&queries_path);
@@ -191,12 +249,19 @@ fn main() {
     );
     let mut header = String::from("| layout | n | m | 1T p50 ms | 1T p99 ms |");
     let mut rule = String::from("|---|---:|---:|---:|---:|");
-    for (name, _) in &settings[1..] {
+    for st in &settings[1..] {
+        let name = &st.name;
         header += &format!(" {name} p50 | {name} p99 | {name} x |");
         rule += "---:|---:|---:|";
     }
-    header += " boundary | exact reads |";
-    rule += "---:|---:|";
+    header += " auto/best | boundary | exact reads |";
+    rule += "---:|---:|---:|";
+    let mut worst = (0.0f64, String::new());
+    let mut note = |r: f64, what: String| {
+        if r > worst.0 {
+            worst = (r, what);
+        }
+    };
     println!("{header}\n{rule}");
 
     for &m in &dense_m {
@@ -211,7 +276,10 @@ fn main() {
             allowed: Vec::new(),
             m,
         };
-        run_cell(&cell, &queries, reps, &settings);
+        note(
+            run_cell(&cell, &queries, reps, &settings),
+            format!("dense m={m}"),
+        );
     }
     drop(docs);
 
@@ -225,7 +293,10 @@ fn main() {
             allowed: Vec::new(),
             m: n,
         };
-        run_cell(&full, &queries, reps, &settings);
+        note(
+            run_cell(&full, &queries, reps, &settings),
+            format!("full n={n}"),
+        );
         for &m in &filt_m {
             if m > n {
                 continue;
@@ -239,7 +310,10 @@ fn main() {
                     .collect(),
                 m,
             };
-            run_cell(&rnd, &queries, reps, &settings);
+            note(
+                run_cell(&rnd, &queries, reps, &settings),
+                format!("random n={n} m={m}"),
+            );
             let blk = Cell {
                 layout: "block",
                 n,
@@ -253,7 +327,16 @@ fn main() {
                     .collect(),
                 m,
             };
-            run_cell(&blk, &queries, reps, &settings);
+            note(
+                run_cell(&blk, &queries, reps, &settings),
+                format!("block n={n} m={m}"),
+            );
         }
     }
+    println!(
+        "\nworst auto/best: {:.2} ({}); kill test 1 {}",
+        worst.0,
+        worst.1,
+        if worst.0 <= 1.10 { "passes" } else { "fails" }
+    );
 }

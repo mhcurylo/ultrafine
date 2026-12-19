@@ -35,7 +35,7 @@ pub use metric::u_sq_bound;
 pub(crate) use metric::{DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec};
 pub(crate) use mmr::mmr_select;
 #[cfg(feature = "__internals")]
-pub use scan::SCAN_PAR_MIN_DOCS_OVERRIDE;
+pub use scan::{SCAN_PAR_COUNT_RULE, SCAN_PAR_MIN_DOCS_OVERRIDE};
 pub(crate) use scan::{SCAN_PAR_MIN_DOCS, ScanMask};
 pub use segments::search_segments_f32;
 pub(crate) use segments::{Segment, search_segments, search_segments_batch};

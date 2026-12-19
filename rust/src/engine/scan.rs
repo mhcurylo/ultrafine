@@ -6,7 +6,7 @@ use super::finish::FINISH_PAR_MIN_DOCS;
 use super::metric::ScoreMap;
 use super::query::PreparedQuery;
 use crate::simd::{
-    BatchQuery, BatchQueryPack, MAX_BATCH_Q, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
+    BatchQuery, BatchQueryPack, MAX_BATCH_Q, SUBTILE_DOCS, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
     pack_doc_into_scratch_tile, prefetch_doc_in_tile,
 };
 use crate::threads::{Threads, fan_out};
@@ -85,38 +85,114 @@ fn window_dead_mask<'a>(
     dst
 }
 
-/// Pass 1 runs inline below this many candidates.
+/// Batched Pass 1 splits `m` only at or above this many candidates (see
+/// [`scan_chunk_size_batch`]); single-query Pass 1 uses [`fans_out_single`] instead.
 pub(crate) const SCAN_PAR_MIN_DOCS: usize = 8192;
 
-/// Single-query Pass-1 fan-out threshold for `__internals` builds (benches sweep it); release
-/// builds read the constant [`SCAN_PAR_MIN_DOCS`].
+/// Single-query Pass-1 cost model: estimated nanoseconds per candidate on one thread for a tile
+/// scan (`dense`), an allowed id at most `SUBTILE_DOCS` from its predecessor (`run`), and any
+/// other allowed id (`isolated`); Pass 1 fans out once the estimate reaches `min_ns`. Fitted to
+/// `examples/fanout_sweep.rs` at 768d, k = 10, 8 rotating allowed sets over arXiv 100k and 1M:
+/// x86-64 on c4d-standard-8 (EPYC 9B45, 8 threads), aarch64 macOS on an M5 (4 P cores), other
+/// targets on c4a-standard-8 (Neoverse V2, 8 cores). The choice changes only latency, never
+/// results.
+struct FanOutCost {
+    dense: u64,
+    run: u64,
+    isolated: u64,
+    min_ns: u64,
+}
+
+#[cfg(target_arch = "x86_64")]
+const FAN_OUT_COST: FanOutCost = FanOutCost {
+    dense: 15,
+    run: 18,
+    isolated: 230,
+    min_ns: 25_000,
+};
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const FAN_OUT_COST: FanOutCost = FanOutCost {
+    dense: 14,
+    run: 17,
+    isolated: 110,
+    min_ns: 55_000,
+};
+
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_os = "macos")
+)))]
+const FAN_OUT_COST: FanOutCost = FanOutCost {
+    dense: 21,
+    run: 29,
+    isolated: 280,
+    min_ns: 55_000,
+};
+
+/// Adjacent id pairs sampled per allowed list to estimate its `isolated` fraction.
+const FAN_OUT_SAMPLES: usize = 64;
+
+/// `__internals` builds only: `true` gates single-query fan-out on `m >=
+/// SCAN_PAR_MIN_DOCS_OVERRIDE` instead of the cost model (benches compare the two).
+#[cfg(feature = "__internals")]
+pub static SCAN_PAR_COUNT_RULE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Candidate-count threshold of the `SCAN_PAR_COUNT_RULE` gate.
 #[cfg(feature = "__internals")]
 pub static SCAN_PAR_MIN_DOCS_OVERRIDE: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(SCAN_PAR_MIN_DOCS);
 
-#[cfg(feature = "__internals")]
-#[inline]
-fn scan_par_min_docs() -> usize {
-    SCAN_PAR_MIN_DOCS_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed)
+/// Estimated single-thread Pass-1 nanoseconds over `ids`, from up to `FAN_OUT_SAMPLES` evenly
+/// spaced adjacent pairs. `O(FAN_OUT_SAMPLES)`, no allocation.
+fn slots_cost_ns(ids: &[usize], c: &FanOutCost) -> u64 {
+    let m = ids.len() as u64;
+    let pairs = ids.len().saturating_sub(1);
+    let samples = pairs.min(FAN_OUT_SAMPLES);
+    if samples == 0 {
+        return m * c.isolated;
+    }
+    let step = pairs / samples;
+    let isolated = (0..samples)
+        .filter(|&s| {
+            let i = 1 + s * step;
+            ids[i].abs_diff(ids[i - 1]) > SUBTILE_DOCS
+        })
+        .count() as u64;
+    m * c.run + m * (c.isolated - c.run) * isolated / samples as u64
 }
 
-#[cfg(not(feature = "__internals"))]
-#[inline(always)]
-const fn scan_par_min_docs() -> usize {
-    SCAN_PAR_MIN_DOCS
+/// Whether single-query Pass 1 over `segs` fans out: its estimated single-thread time reaches
+/// `FAN_OUT_COST.min_ns`.
+fn fans_out_single<M>(segs: &[Seg<'_, M>]) -> bool {
+    #[cfg(feature = "__internals")]
+    if SCAN_PAR_COUNT_RULE.load(std::sync::atomic::Ordering::Relaxed) {
+        let m: usize = segs.iter().map(Seg::scan_len).sum();
+        return m >= SCAN_PAR_MIN_DOCS_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    let c = &FAN_OUT_COST;
+    let mut est = 0u64;
+    for seg in segs {
+        est += match seg.mask.allowed_ids() {
+            None => seg.scan_len() as u64 * c.dense,
+            Some(ids) => slots_cost_ns(ids, c),
+        };
+        if est >= c.min_ns {
+            return true;
+        }
+    }
+    false
 }
 
 /// Minimum candidate count for `m`-split parallelism in batched scans.
 pub(super) const BATCH_SPLIT_MIN_DOCS: usize = 512;
 
-/// Pass-1 chunk size over `m` candidates, or `None` to scan inline. With the whole pool the
+/// Pass-1 chunk size over `m` candidates, or `None` (`threads` allows one) to scan inline. With the whole pool the
 /// chunks are fine-grained (~4 per thread) for work stealing across asymmetric cores; with a
 /// cap `k` below the pool size there are exactly `k` contiguous chunks, so at most `k` threads
 /// work. Results do not depend on the chunking (ties break by slot).
 fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
-    if m < scan_par_min_docs() {
-        return None;
-    }
     let n = fan_out(threads)?;
     let size = if n < rayon::current_num_threads() || m < n * 4 * 1024 {
         m.div_ceil(n)
@@ -126,7 +202,7 @@ fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
     Some(size.next_multiple_of(TILE_DOCS))
 }
 
-/// Pass-1 chunk size for batched scans: matches [`scan_chunk_size`] above `SCAN_PAR_MIN_DOCS`,
+/// Pass-1 chunk size for batched scans: [`scan_chunk_size`] at or above `SCAN_PAR_MIN_DOCS`,
 /// and splits medium batches (`m >= BATCH_SPLIT_MIN_DOCS`, `m * nq >= FINISH_PAR_MIN_DOCS`) evenly
 /// across `n` threads so each thread packs its slice once and scores all queries together.
 fn scan_chunk_size_batch(threads: Threads, m: usize, nq: usize) -> Option<usize> {
@@ -310,7 +386,12 @@ impl VerifiedIndex {
                 pos += count;
             }
         };
-        let acc = if let Some(chunk_size) = scan_chunk_size(threads, scan_len) {
+        let chunk_size = if fan_out(threads).is_some() && fans_out_single(segs) {
+            scan_chunk_size(threads, scan_len)
+        } else {
+            None
+        };
+        let acc = if let Some(chunk_size) = chunk_size {
             let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
             let shared = AtomicI64::new(i64::MIN);
             (0..n_chunks)
