@@ -4,7 +4,7 @@ use super::certify::{BySlot, SearchCertificate, StreamingPartition, TieOrder};
 use super::finish::FINISH_PAR_MIN_DOCS;
 use super::metric::{Identity, MapBounds, MapSpec};
 use super::query::PreparedQuery;
-use super::scan::{BATCH_SPLIT_MIN_DOCS, SCAN_PAR_MIN_DOCS, ScanMask, Seg, request_claim};
+use super::scan::{BATCH_SPLIT_MIN_DOCS, SCAN_PAR_MIN_DOCS, ScanMask, Seg};
 use super::{PassTimings, SearchResult, VerifiedIndex};
 use crate::error::{Result, UltrafineError};
 use crate::simd::SimdTier;
@@ -310,7 +310,6 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> SearchResult {
-        let _claim = request_claim(1);
         self.search_indexed_i16_timed(
             q_padded,
             allowed_ids.map_or(ScanMask::All, ScanMask::Slots),
@@ -389,7 +388,6 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> Vec<SearchResult> {
-        let _claim = request_claim(fan_out(threads).unwrap_or(1));
         let n_q = vec![0u64; queries.len()];
         self.search_batch_mapped(
             queries,

@@ -109,96 +109,6 @@ const fn scan_par_min_docs() -> usize {
 /// Minimum candidate count for `m`-split parallelism in batched scans.
 pub(super) const BATCH_SPLIT_MIN_DOCS: usize = 512;
 
-/// `__internals` occupancy gate (benches set it): [`GATE_OCCUPANCY`] fans a single query's Pass 1
-/// out only to the rayon-pool-sized core budget left unclaimed by other requests;
-/// [`GATE_SOLO`] fans out to the whole cap only when no other request holds a claim;
-/// [`GATE_OFF`] claims nothing. `VerifiedIndex` single-query
-/// requests claim 1 core for the whole request plus their extra width during Pass 1; batch
-/// requests claim their fan-out width for the whole request. Store paths do not claim. Claims
-/// are racy, so the budget can be exceeded briefly.
-#[cfg(feature = "__internals")]
-pub static SCAN_OCCUPANCY_GATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// [`SCAN_OCCUPANCY_GATE`] modes.
-#[cfg(feature = "__internals")]
-pub const GATE_OFF: u8 = 0;
-#[cfg(feature = "__internals")]
-pub const GATE_OCCUPANCY: u8 = 1;
-#[cfg(feature = "__internals")]
-pub const GATE_SOLO: u8 = 2;
-
-#[cfg(feature = "__internals")]
-static SCAN_CORES_CLAIMED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Cores a running scan holds against the occupancy gate; released on drop.
-#[cfg(feature = "__internals")]
-pub(super) struct CoreClaim(usize);
-
-#[cfg(feature = "__internals")]
-impl Drop for CoreClaim {
-    fn drop(&mut self) {
-        if self.0 > 0 {
-            SCAN_CORES_CLAIMED.fetch_sub(self.0, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
-#[cfg(not(feature = "__internals"))]
-pub(super) struct CoreClaim;
-
-/// [`scan_chunk_size`] for a single query, narrowed by the occupancy gate when it is on.
-#[cfg(feature = "__internals")]
-fn single_chunk_size(threads: Threads, m: usize) -> (Option<usize>, CoreClaim) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let chunk = scan_chunk_size(threads, m);
-    let mode = SCAN_OCCUPANCY_GATE.load(Relaxed);
-    if mode == GATE_OFF {
-        return (chunk, CoreClaim(0));
-    }
-    let (Some(_), Some(n)) = (chunk, fan_out(threads)) else {
-        return (None, CoreClaim(0));
-    };
-    // The caller's own request claim is part of `claimed`.
-    let claimed = SCAN_CORES_CLAIMED.load(Relaxed);
-    let w = if mode == GATE_SOLO {
-        if claimed > 1 { 1 } else { n }
-    } else {
-        n.min(rayon::current_num_threads().saturating_sub(claimed) + 1)
-    };
-    if w == 1 {
-        return (None, CoreClaim(0));
-    }
-    SCAN_CORES_CLAIMED.fetch_add(w - 1, Relaxed);
-    (
-        Some(m.div_ceil(w).next_multiple_of(TILE_DOCS)),
-        CoreClaim(w - 1),
-    )
-}
-
-#[cfg(not(feature = "__internals"))]
-#[inline(always)]
-fn single_chunk_size(threads: Threads, m: usize) -> (Option<usize>, CoreClaim) {
-    (scan_chunk_size(threads, m), CoreClaim)
-}
-
-/// Claims `width` cores for a whole request when the occupancy gate is on; requests are not
-/// gated.
-#[cfg(feature = "__internals")]
-pub(super) fn request_claim(width: usize) -> CoreClaim {
-    use std::sync::atomic::Ordering::Relaxed;
-    if SCAN_OCCUPANCY_GATE.load(Relaxed) == GATE_OFF {
-        return CoreClaim(0);
-    }
-    SCAN_CORES_CLAIMED.fetch_add(width, Relaxed);
-    CoreClaim(width)
-}
-
-#[cfg(not(feature = "__internals"))]
-#[inline(always)]
-pub(super) fn request_claim(_width: usize) -> CoreClaim {
-    CoreClaim
-}
-
 /// Pass-1 chunk size over `m` candidates, or `None` to scan inline. With the whole pool the
 /// chunks are fine-grained (~4 per thread) for work stealing across asymmetric cores; with a
 /// cap `k` below the pool size there are exactly `k` contiguous chunks, so at most `k` threads
@@ -400,8 +310,7 @@ impl VerifiedIndex {
                 pos += count;
             }
         };
-        let (chunk, _claim) = single_chunk_size(threads, scan_len);
-        let acc = if let Some(chunk_size) = chunk {
+        let acc = if let Some(chunk_size) = scan_chunk_size(threads, scan_len) {
             let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
             let shared = AtomicI64::new(i64::MIN);
             (0..n_chunks)

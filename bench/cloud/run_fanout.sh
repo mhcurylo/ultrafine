@@ -3,7 +3,7 @@
 # two below MAX and MAX itself, dense / full / block / random candidates on arXiv 100k and 1M,
 # with 8 rotating allowed sets (sets8.md) and with one reused set (sets1.md). Results land in
 # bench/cache/cloud/fanout/; DONE marks the end. LOAD=1 also runs rust/examples/fanout_load.rs
-# (open-loop direct callers, two single-query fan-out gates, LOAD_GATES as fanout_load --min-docs;
+# (open-loop direct callers, two single-query fan-out thresholds, LOAD_GATES as fanout_load --min-docs;
 # load.md). On SMT VMs (c4d-standard-8: 4 cores x 2) the
 # rows above the core count use SMT siblings, and rayon does not choose which CPUs a cap uses.
 #   env: MAX (default nproc), REPS (default 10), SKIP_SETUP=1, SKIP_SWEEP=1, LOAD=1,

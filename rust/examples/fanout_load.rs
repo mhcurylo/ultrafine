@@ -1,8 +1,6 @@
 //! Open-loop single filtered queries from concurrent direct callers under two single-query
-//! fan-out gates (`--min-docs BASE,ALT`, default `8192,0`: the engine's rule against always
-//! fanning out), with and without unfiltered traffic. A gate is a candidate threshold, optionally
-//! suffixed: `occ` (`0occ`) fans out only to cores no other request claims, `solo` (`0solo`)
-//! fans out only when no other request is running.
+//! fan-out thresholds (`--min-docs BASE,ALT`, default `8192,0`: the engine's rule against always
+//! fanning out), with and without unfiltered traffic.
 //!
 //! Filtered requests (one allowed set of `m` ids per request, `--sets` sets round-robin, layout
 //! `random` or `block`) are served by `--callers` threads (default: the rayon pool size), each
@@ -31,9 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use ultrafine_vec::VerifiedIndex;
-use ultrafine_vec::engine::{
-    GATE_OCCUPANCY, GATE_OFF, GATE_SOLO, SCAN_OCCUPANCY_GATE, SCAN_PAR_MIN_DOCS_OVERRIDE,
-};
+use ultrafine_vec::engine::SCAN_PAR_MIN_DOCS_OVERRIDE;
 
 const DIM: usize = 768;
 const K: usize = 10;
@@ -80,20 +76,8 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
 }
 
-/// Applies a `--min-docs` gate: `N`, `Nocc` or `Nsolo`.
-fn set_gate(gate: &str) {
-    let (m, mode) = if let Some(m) = gate.strip_suffix("occ") {
-        (m, GATE_OCCUPANCY)
-    } else if let Some(m) = gate.strip_suffix("solo") {
-        (m, GATE_SOLO)
-    } else {
-        (gate, GATE_OFF)
-    };
-    SCAN_PAR_MIN_DOCS_OVERRIDE.store(
-        m.parse().expect("--min-docs N, Nocc or Nsolo"),
-        Ordering::Relaxed,
-    );
-    SCAN_OCCUPANCY_GATE.store(mode, Ordering::Relaxed);
+fn set_min_docs(m: usize) {
+    SCAN_PAR_MIN_DOCS_OVERRIDE.store(m, Ordering::Relaxed);
 }
 
 /// A request queue: `(request number, due time)`.
@@ -347,7 +331,10 @@ fn main() {
     })
     .collect();
     let mixes = list("--mix", "filtered,both");
-    let min_docs = list("--min-docs", "8192,0");
+    let min_docs: Vec<usize> = list("--min-docs", "8192,0")
+        .iter()
+        .map(|x| x.parse().unwrap())
+        .collect();
     assert_eq!(min_docs.len(), 2, "--min-docs BASE,ALT");
 
     println!(
@@ -382,7 +369,7 @@ fn main() {
                 sets: &sets,
                 callers,
             };
-            set_gate(&min_docs[0]);
+            set_min_docs(min_docs[0]);
             ctx.filtered_capacity(0.5);
             let f_cap = ctx.filtered_capacity(2.0);
             let u_cap = if mixes.iter().any(|x| x == "both") {
@@ -401,8 +388,8 @@ fn main() {
                     let order = if flip { [0, 1] } else { [1, 0] };
                     let mut p99 = [(0.0, 0.0); 2];
                     for ri in order {
-                        let name = &min_docs[ri];
-                        set_gate(name);
+                        let name = min_docs[ri];
+                        set_min_docs(name);
                         let p = ctx.open_loop(f_rate, u_rate, secs);
                         let (fp99, up99) = (pct(&p.f_lat, 0.99), pct(&p.u_lat, 0.99));
                         p99[ri] = (fp99, up99);
