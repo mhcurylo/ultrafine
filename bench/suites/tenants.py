@@ -10,10 +10,10 @@ and `tenant in {8} AND cat < 10` (the same eight sets of 8 tenants drawn uniform
 ones), `cat < 10`, unfiltered.
 
 Engines: ultrafine `VerifiedStore` in insertion order and after `cluster_by("tenant")` (same
-answers; graded against the INT16 reference); Qdrant Edge under the default HNSW layout (ANN with
-re-score, and `exact=True`) with `tenant` a plain keyword index and with `is_tenant=True`, and
-under Qdrant's multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True` (labelled
-override); FAISS `IndexFlatIP` + `IDSelectorBatch`; zvec Flat with `tenant` as an integer field.
+answers; graded against the INT16 reference); Qdrant Edge (in-process) and the Qdrant server
+(gRPC on localhost, the same settings) under the default HNSW layout (ANN with re-score, and
+`exact=True`) with `tenant` a plain keyword index and with `is_tenant=True`, and under Qdrant's
+multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True` (labelled override); FAISS `IndexFlatIP` + `IDSelectorBatch`; zvec Flat with `tenant` as an integer field.
 Every engine returns ids only. Index caches are keyed by dataset, `--tenants` and `--zipf`.
 """
 
@@ -185,7 +185,8 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int) -
     )
 
 
-def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int, tmp: Path) -> list[Engine[Any]]:
+def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int, tmp: Path,
+            srv: Any) -> list[Engine[Any]]:
     from harness.adapters import uf
 
     key = f"tenants_{ds.name}_t{a.tenants}_z{a.zipf:g}"  # cached shards hold these payloads
@@ -196,7 +197,7 @@ def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int
     for cluster, tag in ((None, "insertion order"), ("tenant", 'cluster_by("tenant")')):
         st, bi = uf.build_store(ds, tmp / f"uf_{tag[:7]}", idx, cluster=cluster)
         out += [uf.Store(st, f"ultrafine VerifiedStore ({tag})", bi, cores, t) for t in th]
-    if want(a, "Qdrant", family=True):
+    if want(a, "Qdrant Edge", family=True):
         from harness.adapters import qdrant_ as qd
 
         kinds = {"tenant": "keyword", "cat": "integer"}
@@ -208,6 +209,20 @@ def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int
                 qd.EdgeEngine(sh, "Qdrant Edge exact=True + is_tenant", eb, cores, segs, exact=True)]
         mt, mb, msegs = qd.edge_shard(ds, key, cores, kinds, tenant="tenant", m=0, payload_m=16)
         e = qd.EdgeEngine(mt, "Qdrant Edge m=0 payload_m=16 + is_tenant (override)", mb, cores, msegs)
+        e.info["override"] = "m=0, payload_m=16: Qdrant's documented multitenancy layout; unfiltered search has no graph"
+        out.append(e)
+    if srv is not None:
+        from harness.adapters import qdrant_ as qd
+
+        kinds = {"tenant": "keyword", "cat": "integer"}
+        col = key.replace(".", "p")
+        for suffix, tag, layout in (("", "", {}), ("_ten", " + is_tenant", {"tenant": "tenant"})):
+            sb, state = qd.collection(srv, ds, col + suffix, cores, kinds, batch=10_000, **layout)
+            out += [qd.ServerEngine(srv, col + suffix, f"Qdrant server HNSW+INT8 (rescore=3x){tag}", sb, state),
+                    qd.ServerEngine(srv, col + suffix, f"Qdrant server exact=True{tag}", sb, state, exact=True)]
+        sb, state = qd.collection(srv, ds, col + "_ten_m0pm16", cores, kinds, batch=10_000, tenant="tenant",
+                                  m=0, payload_m=16)
+        e = qd.ServerEngine(srv, col + "_ten_m0pm16", "Qdrant server m=0 payload_m=16 + is_tenant (override)", sb, state)
         e.info["override"] = "m=0, payload_m=16: Qdrant's documented multitenancy layout; unfiltered search has no graph"
         out.append(e)
     if want(a, "FAISS", family=True):
@@ -240,8 +255,13 @@ def main(a: Any, cores: int, desc: str) -> int:
     batches = [int(x) for x in a.batches.split(",")]
     bs = bands(tenant, cat, [int(x) for x in a.targets.split(",")], a.band, a.tenants)
     rows: list[dict[str, Any]] = []
+    srv = None
+    if want(a, "Qdrant server", family=True):
+        from harness.adapters import qdrant_ as qd
+
+        srv = qd.Server(cores, 6353, 6354)
     with tempfile.TemporaryDirectory(prefix="ultrafine_tenants_") as td:
-        engs = engines(a, ds, tenant, cat, cores, Path(td))
+        engs = engines(a, ds, tenant, cat, cores, Path(td), srv)
         for b in bs:
             print(f"\n== {b.shape} (band m={b.target}, {len(b.filters)} filters, mean m={b.m_mean:,.0f}, "
                   f"n={n:,}, k={K}) ({desc})", flush=True)
@@ -255,5 +275,7 @@ def main(a: Any, cores: int, desc: str) -> int:
                             filters=[f.name for f in b.filters], k=K)
                     rows.append(r)
                     log(r)
+    if srv is not None:
+        srv.stop()
     write_result(OUT, {"tenants": a.tenants, "zipf": a.zipf, "dataset": a.dataset, "rows": rows}, cores, desc)
     return 0 if all(r["contract_ok"] for r in rows) else 1

@@ -46,8 +46,9 @@ the cloud VMs.
   tenant `j mod 8`, so consecutive queries do not reread one small tenant from cache. Under Zipf(1)
   the 65536 band has one tenant; the row records how many each band had.
 - `tenants` (`run.py tenants`): ultrafine in insertion order and after `cluster_by("tenant")`,
-  Qdrant Edge under default HNSW (ANN and `exact=True`) with `tenant` a plain keyword index and
-  with `is_tenant=True`, plus the multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True`
+  Qdrant Edge (in-process) and the Qdrant server (gRPC on localhost, same settings), each under
+  default HNSW (ANN and `exact=True`) with `tenant` a plain keyword index and with
+  `is_tenant=True`, plus the multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True`
   (labelled as an override), FAISS Flat + `IDSelectorBatch`, zvec Flat. Shapes: tenant, tenant
   AND `cat < 10`, `tenant in` 8 tenants alone and AND `cat < 10`, `cat < 10`, unfiltered; Q=1 and
   Q=8 (one filter per block).

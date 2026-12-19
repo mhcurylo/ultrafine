@@ -170,10 +170,10 @@ def _dist(metric: str, edge: bool = False) -> Any:
     return {"cosine": models.Distance.COSINE, "l2": models.Distance.EUCLID, "dot": models.Distance.DOT}[metric]
 
 
-def hnsw_config() -> Any:
+def hnsw_config(m: int = 32, payload_m: int | None = None) -> Any:
     from qdrant_client import models
 
-    return models.HnswConfigDiff(m=32, ef_construct=128)
+    return models.HnswConfigDiff(m=m, ef_construct=128, payload_m=payload_m)
 
 
 def int8() -> Any:
@@ -205,10 +205,13 @@ def cached(client: Any, col: str, n: int, build: Callable[[], None], cores: int,
 
 
 def collection(srv: Server, ds: Dataset, col: str, cores: int, indexes: Mapping[str, str] | None = None,
-               quantized: bool = True, hnsw: bool = True, batch: int = 2000) -> tuple[BuildInfo, dict[str, Any]]:
+               quantized: bool = True, hnsw: bool = True, batch: int = 2000, tenant: str | None = None,
+               m: int = 32, payload_m: int | None = None) -> tuple[BuildInfo, dict[str, Any]]:
     """Create (or reuse) `col` with the shared settings, payload indexes created before any
     point (Qdrant links payload-aware HNSW edges only for fields indexed when a segment's graph is
-    built), points uploaded from this process. Returns once `wait_ready` holds."""
+    built), points uploaded from this process. `tenant` names a keyword field indexed with
+    `is_tenant=True`; `m = 0, payload_m = 16` is Qdrant's multitenancy layout (as in
+    `edge_shard`). Returns once `wait_ready` holds."""
     from qdrant_client import models
 
     c = srv.client
@@ -216,12 +219,14 @@ def collection(srv: Server, ds: Dataset, col: str, cores: int, indexes: Mapping[
     def build() -> None:
         c.create_collection(
             col, vectors_config=models.VectorParams(size=ds.dim, distance=_dist(ds.metric), on_disk=False),
-            hnsw_config=hnsw_config() if hnsw else models.HnswConfigDiff(m=0),
+            hnsw_config=hnsw_config(m, payload_m) if hnsw else models.HnswConfigDiff(m=0),
             quantization_config=int8() if quantized else None,
         )
         kinds = {"integer": models.PayloadSchemaType.INTEGER, "keyword": models.PayloadSchemaType.KEYWORD}
         for f, kind in (indexes or {}).items():
-            c.create_payload_index(col, f, kinds[kind], wait=True)
+            schema = (models.KeywordIndexParams(type=models.KeywordIndexType.KEYWORD, is_tenant=True)
+                      if f == tenant else kinds[kind])
+            c.create_payload_index(col, f, schema, wait=True)
         for s in range(0, ds.n, batch):
             e = min(ds.n, s + batch)
             pl = None if ds.payloads is None else [dict(p) for p in ds.payloads[s:e]]
