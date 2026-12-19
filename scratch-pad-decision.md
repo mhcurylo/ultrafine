@@ -33,7 +33,8 @@ The 10% mixed tail is not a criterion in 2: a check at query start cannot remove
 **Why tried:** arm c4a a4bd5d5 `tenant_load`: a clustered block of m = 16,384 fanned out at the 8,192 gate and collapsed in the mixed load (80%: filtered p50 1,262 ms); block m = 4,096, inline, stayed flat.
 **Result:**
 - Fixed that cell: arm 80% mixed, block 16,384 filtered p50 1,262 -> 1.8 ms.
-- Idle cost: clustered tenants between 8k and ~65k rows no longer fan out. Arm idle p50 0.26 -> 0.78 ms (block 16,384). `tenants` suite, amd 4T, Q = 1: clustered `tenant m~16384` 1.55x and `m~65536` 2.11x slower (the 65k-band tenant has fewer than 65,536 rows).
+- Idle cost: clustered tenants between 8k and ~65k rows no longer fan out. Arm idle p50 0.26 -> 0.78 ms (block 16,384). `tenants` suite, Q = 1, clustered `tenant m~16384` / `m~65536`: amd 4T 1.55x / 2.11x, arm 8T 2.80x / 4.55x slower (0.28 -> 0.78, 0.58 -> 2.62 ms; the 65k-band tenant has fewer than 65,536 rows).
+- Arm 8 cores (`2026-12-19T1412Z-arm64-c4a-f89ab2b888`, `tenant_load`): idle fan-out against inline is 4.2-4.8x on scattered tenants (random 4,096 / 8,192 at 10%: 0.51 / 0.85 against 2.18 / 4.11 ms; both inline under dbaff6c). This is the idle cost a rule that never fans out a single filtered query pays on arm.
 - Clustered runs from 65,536 still fan out and still collapse in the mixed load on amd c4d 4 cores: block 65,536 filtered p50 at 80% / 95% is 141-397 / 640-680 ms, against 7.5 ms inline (T1318Z, T1341Z). Arm is milder (1.4-2x at 80-95%). Block 131,072, amd 95%: 41 against 14 ms.
 - In filtered-only traffic, fanning out a clustered 65k / 131k run is 2-5x better at p50 at every load; p99 at 95% is worse (arm 15-17 against 5-7 ms).
 - [inline-bug: compares runs with different wave speed and offered rate; withdrawn] Mac, arXiv 1M (M5, 4 P cores, not reported), mixed load, filtered p50 under `8192` against `inline`: block 65,536 at 50 / 80 / 95%: 250 / 1,124 / 1,276 ms against 1.0 / 1.5 / 1.3 ms; block 131,072 at 80 / 95%: 74 / 535 ms against 3.0 / 2.5 ms.
@@ -64,6 +65,7 @@ The 10% mixed tail is not a criterion in 2: a check at query start cannot remove
 - Block 65,536 at 80 / 95%: filtered p50 8.3 / 7.2 against 413 / 689 ms; unfiltered p99 at 95% 229 against 144 ms (1.59x).
 - Block 16,384 at 95%: unfiltered p99 231 against 185 ms (1.25x). Block 131,072: no collapse under either rule on amd (p50 15-24 ms).
 - Scattered 4k / 8k: p50 within 1.04x; p99 noisy in both directions.
+- Arm c4a 8 cores (`2026-12-19T1412Z-arm64-c4a-f89ab2b888`): no collapse under either rule. Mixed block 65,536 at 80 / 95%: solo p50 4.2 / 4.4 against 6.1 / 6.8 ms (p99 11-12 against 16-21); filtered only from 50%, solo is 2.7-2.9 against 0.68-0.74 ms (it stops fanning out a run that `8192` fans out). Idle: solo fans out scattered 4k / 8k and block 16k (0.29-0.85 against 0.79-4.1 ms).
 **Closed** by the gate above: fixes the 65k collapse on amd, but unfiltered p99 rises up to 1.59x at 95%, and the Mac 131k collapse and scattered regressions stand.
 **Refs:** f588202; `bench/runs/2026-12-19T1414Z-x86-c4d-f89ab2b888` (`comments.md`); D-115.
 
@@ -97,7 +99,8 @@ Across VMs, unfiltered p50 at 95% mixed differs up to 4x on the same filtered pa
 - `tenant AND cat < 10`, Q = 1: 256-row tenants 0.33-0.38 (2.7-3x faster); 1,024-row 0.43-0.51; clustered 4,096-row 0.68.
 - Tenants of 16k rows and up, `tenant in {8}` sets, and `cat < 10` alone: within +/-4%. 0 contract misses (exact relative to INT16 brute force).
 - Mac A/B: 256-band `tenant AND t >= n/2` eval 0.79 -> 0.003 ms; a tail-phase regression (recent-overlay walk) was fixed with a recent-key map.
-**Open:** arm result; a same-VM A/B (the amd comparison spans dbaff6c); memory, upsert and open cost of the forward column; the probe-ratio sweep.
+**Arm c4a 8T, one caller, Q = 1, against a4bd5d5 (`2026-12-19T1412Z-arm64-c4a-f89ab2b888`), p50:** `tenant AND cat < 10`: 256-row 0.31-0.38x, 1,024-row 0.43-0.58x, clustered 4,096-row 0.65x; `tenant in {8} AND cat < 10` clustered 0.64-0.65x, insertion order 0.87-0.91x; 16k / 65k tenants 0.96-1.13x. 0 contract misses.
+**Open:** a same-VM A/B (both comparisons span dbaff6c); memory, upsert and open cost of the forward column; the probe-ratio sweep.
 **Refs:** e760c8d; `bench/runs/2026-12-19T1414Z-x86-c4d-f89ab2b888`, `T0623Z-x86-c4d-a4bd5d5929`; D-117.
 
 ## S-5 INVESTIGATING: Store-wide core tokens; a caller is one of the N threads (2026-12-19)
