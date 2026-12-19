@@ -10,20 +10,22 @@ Numbers: arXiv 1M x 768, k = 10, `fanout_load` open loop unless stated.
 offered rate. Marked [inline-bug] below. Ratios are new / old;
 below 1 is better.
 
-## Gate for the single-query fan-out rule (locked 2026-12-19, before the amd `solo-2e09677`, `idle-2e09677` and `rig-690ca35` results)
+## Gate for the single-query fan-out rule (locked 2026-12-19 before the amd `solo-2e09677`, `idle-2e09677` and `rig` results; amended once, before `idle` and `rig` printed)
 1. S-2: closed (failed on the Mac). Moves to `DECISIONS.md` as KILLED with S-1's outcome.
-2. `rig-690ca35` (`8192+rig`) against the `inline` rows of `idle-2e09677` (amd c4d, same cells, `inline` gate as fixed in 82fdd51). Pass needs every cell:
+2. The amd `rig` run: `8192`, `8192+rig` and `inline` on one VM (e32d383, same cells as `idle-2e09677`). Pass needs every cell:
    - mixed load 50-95%: filtered p50 and p99 within 1.15x of `inline`;
    - unfiltered p99 within 1.10x of `8192` in every band;
-   - filtered only: within 1.10x of `8192` at p50 (the rule does not fire without waves).
+   - filtered only: p50 within 1.10x of `8192`. p99 is not a criterion here: the rule does not fire without waves, so both rows run the same code and a p99 gap is noise.
+   p99 noise: same-gate amd reruns differed up to 4.7x (`2026-12-19T1414Z-x86-c4d-f89ab2b888`). A cell that misses on p99 alone is rerun once, on a new VM, with the same three gates; the rerun decides that cell.
    Any cell misses: ship "a single filtered query never fans out" (fan-out kept for unfiltered Q = 1 and batches), record the idle cost once, close S-3 and S-5, next cycle is S-4.
 3. If 2 passes, one more step only: the morsel caller-runs scan with the token bound (S-3 step 2 merged into S-5), behind `__internals`. Pass needs:
    - mixed load 10-30%: filtered p99 within 1.5x of `inline` (the one-wave tail that a start-time check leaves);
    - every condition in 2;
    - `nt_concurrent` (8 Python callers on one handle, `threads=8`) p50 and p99 no worse than at 690ca35;
+   - the token count lives in the store (`VerifiedStore` / `ThreadBudget`), not in an adapter: `search`, `search_batch` and Rig callers all take tokens from it;
    - Q = 1 one caller (`nt_q1`, `1t_q1`) within 1.05x.
    Fails: ship as in 2's miss. No further variant (no S-6).
-4. S-3 step 1b prices helper posting for 3; its result does not close or pass anything alone.
+4. S-3 step 1b (`idle-2e09677`, `inline+idle3` against `inline`) prices helper posting for 3. Short circuit: if empty helpers alone cost more than 1.10x filtered p50 in any 80-95% cell, or more than 1.5x p99 in a cell where the gap reproduces (same rerun rule as 2), skip 3 and ship as in 2's miss: real helpers add scan work on top of the posting cost.
 The 10% mixed tail is not a criterion in 2: a check at query start cannot remove it by construction (Mac `+rig`, b864a19).
 
 ## S-1 INVESTIGATING: Single-query fan-out gate counts tile work, so a clustered run of m ids counts ~m/8 (2026-12-19)
