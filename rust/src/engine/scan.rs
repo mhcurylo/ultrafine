@@ -107,6 +107,104 @@ const fn scan_par_min_docs() -> usize {
     SCAN_PAR_MIN_DOCS
 }
 
+/// `__internals` solo gate (benches set it): `[lo, hi]` in distinct `TILE_DOCS`-doc tiles. A
+/// single query touching fewer than `lo` tiles scans inline, at least `hi` fans out, and in
+/// between fans out only when no other Pass-1 scan (single or batch) is in flight. `lo = 0`
+/// keeps the release rule. The in-flight count is read once at the start of Pass 1.
+#[cfg(feature = "__internals")]
+pub static SCAN_SOLO_TILES: [std::sync::atomic::AtomicUsize; 2] = [
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+];
+
+#[cfg(feature = "__internals")]
+static SCANS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A Pass-1 scan counted in [`SCANS_IN_FLIGHT`] while the solo gate is on; released on drop.
+#[cfg(feature = "__internals")]
+pub(super) struct InFlight(bool);
+
+#[cfg(feature = "__internals")]
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if self.0 {
+            SCANS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(not(feature = "__internals"))]
+pub(super) struct InFlight;
+
+#[cfg(feature = "__internals")]
+fn enter_scan() -> InFlight {
+    use std::sync::atomic::Ordering::Relaxed;
+    if SCAN_SOLO_TILES[0].load(Relaxed) == 0 {
+        return InFlight(false);
+    }
+    SCANS_IN_FLIGHT.fetch_add(1, Relaxed);
+    InFlight(true)
+}
+
+#[cfg(not(feature = "__internals"))]
+#[inline(always)]
+fn enter_scan() -> InFlight {
+    InFlight
+}
+
+/// Distinct `TILE_DOCS`-doc tiles `segs` touch, saturated at `limit`; an unsorted id list counts
+/// each change of tile.
+#[cfg(feature = "__internals")]
+fn scan_tiles<M>(segs: &[Seg<'_, M>], limit: usize) -> usize {
+    let mut tiles = 0usize;
+    for seg in segs {
+        match seg.mask.allowed_ids() {
+            None => tiles += seg.index.n_docs.div_ceil(TILE_DOCS),
+            Some(ids) => {
+                let mut last = usize::MAX;
+                for &id in ids {
+                    let t = id / TILE_DOCS;
+                    if t != last {
+                        last = t;
+                        tiles += 1;
+                        if tiles >= limit {
+                            return limit;
+                        }
+                    }
+                }
+            }
+        }
+        if tiles >= limit {
+            return limit;
+        }
+    }
+    tiles
+}
+
+/// Single-query Pass-1 chunk size: the release rule ([`scan_work`] against
+/// `scan_par_min_docs`), or the solo gate when a bench turned it on.
+fn single_chunk_size<M>(segs: &[Seg<'_, M>], threads: Threads, scan_len: usize) -> Option<usize> {
+    #[cfg(feature = "__internals")]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        let lo = SCAN_SOLO_TILES[0].load(Relaxed);
+        if lo > 0 {
+            let hi = SCAN_SOLO_TILES[1].load(Relaxed);
+            let tiles = scan_tiles(segs, hi);
+            // The caller's own scan is one of the in-flight count.
+            if tiles < lo || (tiles < hi && SCANS_IN_FLIGHT.load(Relaxed) > 1) {
+                return None;
+            }
+            return split_size(threads, scan_len);
+        }
+    }
+    // A clustered run fans out at about 8x the candidates of a scattered set: the gate
+    // compares single-doc gathers, not candidates.
+    (scan_work(segs, scan_par_min_docs()) >= scan_par_min_docs())
+        .then(|| scan_chunk_size(threads, scan_len))
+        .flatten()
+}
+
 /// Single-doc gathers one candidate tile costs when the filtered kernel scores it in one pass
 /// (two or more candidates in it): a clustered candidate costs about 1/8 of a scattered one.
 const TILE_WORK: usize = 2;
@@ -172,6 +270,12 @@ fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
     if m < scan_par_min_docs() {
         return None;
     }
+    split_size(threads, m)
+}
+
+/// [`scan_chunk_size`] without the size gate.
+#[inline]
+fn split_size(threads: Threads, m: usize) -> Option<usize> {
     let n = fan_out(threads)?;
     let size = if n < rayon::current_num_threads() || m < n * 4 * 1024 {
         m.div_ceil(n)
@@ -365,11 +469,8 @@ impl VerifiedIndex {
                 pos += count;
             }
         };
-        // A clustered run fans out at about 8x the candidates of a scattered set: the gate
-        // compares single-doc gathers, not candidates.
-        let chunks = (scan_work(segs, scan_par_min_docs()) >= scan_par_min_docs())
-            .then(|| scan_chunk_size(threads, scan_len))
-            .flatten();
+        let _in_flight = enter_scan();
+        let chunks = single_chunk_size(segs, threads, scan_len);
         let acc = if let Some(chunk_size) = chunks {
             let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
             let shared = AtomicI64::new(i64::MIN);
@@ -415,6 +516,7 @@ impl VerifiedIndex {
         m: usize,
         threads: Threads,
     ) -> Vec<StreamingPartition> {
+        let _in_flight = enter_scan();
         let nq = prepared.len();
         let scan_len: usize = segs.iter().map(Seg::scan_len).sum();
         let n_blocks = segs[0].index.n_blocks;
