@@ -85,7 +85,8 @@ fn window_dead_mask<'a>(
     dst
 }
 
-/// Pass 1 runs inline below this many candidates.
+/// Pass 1 runs inline below this many candidates (batches) or this much [`scan_work`] (single
+/// queries).
 pub(crate) const SCAN_PAR_MIN_DOCS: usize = 8192;
 
 /// Single-query Pass-1 fan-out threshold for `__internals` builds (benches sweep it); release
@@ -104,6 +105,60 @@ fn scan_par_min_docs() -> usize {
 #[inline(always)]
 const fn scan_par_min_docs() -> usize {
     SCAN_PAR_MIN_DOCS
+}
+
+/// Single-doc gathers one candidate tile costs when the filtered kernel scores it in one pass
+/// (two or more candidates in it): a clustered candidate costs about 1/8 of a scattered one.
+const TILE_WORK: usize = 2;
+
+/// Pass-1 work of `segs` in single-doc gathers, saturated at `limit`: a dense mask counts
+/// every doc, an id list its [`slots_work`].
+fn scan_work<M>(segs: &[Seg<'_, M>], limit: usize) -> usize {
+    let mut work = 0usize;
+    for seg in segs {
+        work += match seg.mask.allowed_ids() {
+            None => seg.index.n_docs,
+            Some(ids) => slots_work(ids, limit.saturating_sub(work)),
+        };
+        if work >= limit {
+            return limit;
+        }
+    }
+    work
+}
+
+/// `min(candidates in the tile, TILE_WORK)` summed over runs of `ids` in one `TILE_DOCS`-doc
+/// tile, saturated at `limit`: a contiguous run of `m` ids counts about `m / 8`, scattered ids
+/// one each. When `first <= last` the span `[first, last]` bounds the sum without reading the
+/// ids. That bound holds for ascending ids (every store filter); for an unsorted list it may
+/// count low, which only keeps the scan inline. Otherwise the ids are read until `limit`.
+fn slots_work(ids: &[usize], limit: usize) -> usize {
+    let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else {
+        return 0;
+    };
+    if first <= last {
+        let bound = ids
+            .len()
+            .min((last / TILE_DOCS - first / TILE_DOCS + 1) * TILE_WORK);
+        if bound < limit {
+            return bound;
+        }
+    }
+    let (mut work, mut tile, mut in_tile) = (0usize, usize::MAX, 0usize);
+    for &id in ids {
+        let t = id / TILE_DOCS;
+        if t != tile {
+            (tile, in_tile) = (t, 0);
+        }
+        if in_tile < TILE_WORK {
+            in_tile += 1;
+            work += 1;
+            if work >= limit {
+                return limit;
+            }
+        }
+    }
+    work
 }
 
 /// Minimum candidate count for `m`-split parallelism in batched scans.
@@ -310,7 +365,12 @@ impl VerifiedIndex {
                 pos += count;
             }
         };
-        let acc = if let Some(chunk_size) = scan_chunk_size(threads, scan_len) {
+        // A clustered run fans out at about 8x the candidates of a scattered set: the gate
+        // compares single-doc gathers, not candidates.
+        let chunks = (scan_work(segs, scan_par_min_docs()) >= scan_par_min_docs())
+            .then(|| scan_chunk_size(threads, scan_len))
+            .flatten();
+        let acc = if let Some(chunk_size) = chunks {
             let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
             let shared = AtomicI64::new(i64::MIN);
             (0..n_chunks)
@@ -637,5 +697,31 @@ impl VerifiedIndex {
             accs
         };
         accs.into_iter().map(|a| a.finalize(m)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TILE_DOCS, slots_work};
+
+    /// A contiguous run counts `TILE_WORK` per tile, scattered ids one each up to `limit`, and
+    /// an unsorted list is read rather than bounded by its ends.
+    #[test]
+    fn slots_work_counts_tiles() {
+        assert_eq!(slots_work(&[], 8192), 0);
+        assert_eq!(slots_work(&[5], 8192), 1);
+        let run: Vec<usize> = (100..100 + 16_384).collect();
+        assert_eq!(slots_work(&run, 8192), 1025 * 2);
+        let block: Vec<usize> = (0..65_536).collect();
+        assert_eq!(slots_work(&block, 8192), 8192);
+        let scattered: Vec<usize> = (0..9_000).map(|i| i * TILE_DOCS).collect();
+        assert_eq!(slots_work(&scattered, 8192), 8192);
+        assert_eq!(slots_work(&scattered[..100], 8192), 100);
+        let mut unsorted = scattered.clone();
+        unsorted.reverse();
+        assert_eq!(slots_work(&unsorted, 8192), 8192);
+        // Runs in one tile count at most two.
+        assert_eq!(slots_work(&[48, 47, 33, 32], 8192), 3);
+        assert_eq!(slots_work(&[35, 34, 33], 8192), 2);
     }
 }

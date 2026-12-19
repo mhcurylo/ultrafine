@@ -6,6 +6,7 @@
 # if one fails (each capped by STEP_TIMEOUT); bench/cache/cloud/stage4/DONE marks the end.
 #   env: MAX (default nproc), THREAD_LIST (space-separated thread counts, e.g. "4 1"),
 #        STEP_TIMEOUT (default 3h), SKIP_SETUP=1, ONLY=<space-separated step names>,
+#        TENANT_CELLS (tenant_load `--cells`, default every layout at m = 256, 1024, 4096, 16384),
 #        ULTRA_ONLY=1 (skip Postgres/Qdrant setup; ultrafine rows only, plus the FAISS Flat canary in
 #        batch_competitors; rig_competitors Option A; pdx_head_to_head full)
 set -u
@@ -90,11 +91,11 @@ for t in "${THREADS[@]}"; do
             --src bench/cache/cloud/arxiv768_1m/store --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
             --threads pool --shared 0.1 --out "$OUT/t$t/cluster_bench_shared.json"
         # open-loop tenant traffic: a clustered tenant is a block of slots, a scattered one random
-        # slots; one threshold (8192) on both sides, so only the layouts differ
+        # slots; one fan-out rule (8192 gathers, a block counts ~m/8) on both sides
         step "$t" tenant_load $PY bench/run_pinned.py --cores "$t" -- target/release/examples/fanout_load \
             --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
             --gen bench/cache/cloud/arxiv768_1m/store/gen_000001 \
-            --cells random:256,block:256,random:1024,block:1024,random:4096,block:4096,random:16384,block:16384 \
+            --cells "${TENANT_CELLS:-random:256,block:256,random:1024,block:1024,random:4096,block:4096,random:16384,block:16384}" \
             --min-docs 8192,8192 --mix filtered,both
     fi
     step "$t" standalone_pareto $PY bench/run.py pareto --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}

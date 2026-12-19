@@ -61,8 +61,10 @@ the cloud VMs.
   Linux: resident and peak MB of each compaction. `cluster_bench_shared`: 10% of rows belong to
   two tenants (array-valued `tenant`).
 - `tenant_load`: open-loop single filtered queries (`fanout_load`) with a block of `m` slots
-  (clustered tenant) and `m` random slots (scattered tenant), one threshold on both sides.
-  p99 at 50/80/95% of each layout's own capacity; capacity is in the row.
+  (clustered tenant) and `m` random slots (scattered tenant), one fan-out rule on both sides
+  (8192 single-doc gathers; a block of `m` counts about `m / 8`, so it fans out from 65,536).
+  p99 at 50/80/95% of each layout's own capacity; capacity is in the row. `TENANT_CELLS`
+  overrides the cells.
 
 Expected costs, not regressions: a `t` range alone is contiguous before clustering and scattered
 after. Shared rows sort after every tenant run.
