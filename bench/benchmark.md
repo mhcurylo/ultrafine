@@ -26,7 +26,8 @@ every number there cites a run directory under `runs/`.
   of batch, filtered, systems (filter cliff) and tenants again from as many Python threads as the
   core budget, all sharing one engine handle inside the same pinned budget, the way an
   application's threads call a library. Those rows read `threads` as `<engine threads>/<N>C`
-  and report QPS over wall time. pgvector and sqlite-vec (one connection) get no such rows.
+  and report QPS over wall time. pgvector and sqlite-vec (one connection) get no such rows, nor does ultrafine: it serves one
+  caller across the whole thread budget.
 
 ## Comparing runs
 

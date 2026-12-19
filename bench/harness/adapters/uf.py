@@ -47,6 +47,7 @@ def _caps(threads: int | None, cores: int) -> Capabilities:
 
 
 class Store(Engine[tuple[F32, str | None, int]]):
+    callers_ok = False  # one caller spreads each block over the thread budget
     def __init__(self, st: VerifiedStore, label: str, build: BuildInfo, cores: int, threads: int | None) -> None:
         super().__init__(label, _caps(threads, cores), build)
         self.st, self.threads = st, threads
@@ -66,6 +67,7 @@ class Store(Engine[tuple[F32, str | None, int]]):
 
 
 class Index(Engine[tuple[F32, I64 | None, int]]):
+    callers_ok = False  # one caller spreads each block over the thread budget
     def __init__(self, ix: VerifiedIndex, label: str, build: BuildInfo, cores: int, threads: int | None) -> None:
         super().__init__(label, _caps(threads, cores), build)
         self.ix, self.threads = ix, threads

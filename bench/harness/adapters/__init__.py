@@ -26,7 +26,8 @@ class Engine(ABC, Generic[R]):
     """A timed configuration: `prepare(block, filter, k) -> request` (untimed), then
     `run(request) -> ids per query` (timed). A block holds 1 or more queries. `callers_ok` is
     False when the adapter holds one connection, so several Python callers would time the
-    driver's lock and not the engine; such engines get no multi-caller rows."""
+    driver's lock and not the engine, or when the engine is meant to serve one caller across
+    its whole thread budget (ultrafine); such engines get no multi-caller rows."""
 
     callers_ok = True
 
