@@ -13,6 +13,7 @@ below 1 is better.
 - Idle cost: clustered tenants between 8k and ~65k rows no longer fan out. Arm idle p50 0.26 -> 0.78 ms (block 16,384). `tenants` suite, amd 4T, Q = 1: clustered `tenant m~16384` 1.55x and `m~65536` 2.11x slower (the 65k-band tenant has fewer than 65,536 rows).
 - Clustered runs from 65,536 still fan out and still collapse in the mixed load on amd c4d 4 cores: block 65,536 filtered p50 at 80% / 95% is 141-397 / 640-680 ms, against 7.5 ms inline (T1318Z, T1341Z). Arm is milder (1.4-2x at 80-95%). Block 131,072, amd 95%: 41 against 14 ms.
 - In filtered-only traffic, fanning out a clustered 65k / 131k run is 2-5x better at p50 at every load; p99 at 95% is worse (arm 15-17 against 5-7 ms).
+- Mac, arXiv 1M (M5, 4 P cores, not reported), mixed load, filtered p50 under `8192` against `inline`: block 65,536 at 50 / 80 / 95%: 250 / 1,124 / 1,276 ms against 1.0 / 1.5 / 1.3 ms; block 131,072 at 80 / 95%: 74 / 535 ms against 3.0 / 2.5 ms. Inline held in every mixed cell.
 **Reading:** no fixed size cutoff fits clustered tenants. The right width depends on load (S-2, S-3).
 **Open:** keep dbaff6c, revert it, or replace it with S-2 or S-3.
 **Refs:** dbaff6c; `bench/runs/2026-12-19T1236Z-arm64-c4a-dbaff6c667`, `T1301Z-arm64-c4a-1fdb963135`, `T1318Z-x86-c4d-1fdb963135`, `T1341Z-x86-c4d-1fdb963135`; D-113, D-115.
@@ -26,6 +27,12 @@ below 1 is better.
 - Clustered 65,536, mixed: 0.45-0.59 at 30-95% (p99 2-4x better).
 - No p50 band worse than 1.10x; p99 bands up to 1.67x worse at 80-95% mixed, inside amd's measured noise (same-gate reruns differ up to 4.7x at p99).
 - Unfiltered traffic in the mixed load unchanged (0.98-1.02). D-115's solo gate (candidate count, 8 callers, arm) made it 1.9-2.7x worse; that difference is not explained.
+**Mac, arXiv 1M (M5, 4 P cores, not reported), `8192` against `solo512-8192`:**
+- Clustered 65,536, mixed: fixes the collapse (p50 at 50-95% 2.7-2.9 ms against 250-1,276 ms).
+- Clustered 131,072, mixed: both collapse at 80-95% (solo 152 / 462 ms, `8192` 74 / 535 ms): 8,192 tiles is the unconditional fan-out bound, too low for a clustered run.
+- Clustered 16,384: no gain (p50 0.93-1.09).
+- Scattered 4,096 / 8,192: p50 0.60-0.64 at 10-30% load, 1.00 from 50-80%. Mixed p99 2.1-4.4x worse at 10-50% (about 12 ms, one unfiltered wave: a fanned-out query waits behind a wave that starts after the in-flight check). Scattered 8,192 loses 8% capacity (982 against 1,069 QPS) and collapses at 95% filtered only (p50 74 against 9 ms).
+- Against the kill criteria (no band more than 1.10x worse) this fails on the Mac.
 **Caveat:** this run's measured capacities are about half those of earlier amd runs at the same cells (block 65,536: 446 against 880-891 QPS; block 16,384: 2,495 against 4,488; random 4,096: 1,222 against 2,237) while p50 at 10% load matches. Its 80% and 95% bands offered 40-48% of the earlier absolute rates, so the gate is not yet tested at high load. Cause not found.
 **Open:** arm result (kt-f89ab2b-arm still running); a rerun at real high load with block 131,072 (unconditional fan-out there collapsed under S-1); the capacity discrepancy.
 **Refs:** f588202; `bench/runs/2026-12-19T1414Z-x86-c4d-f89ab2b888` (`comments.md`); D-115.
