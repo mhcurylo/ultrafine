@@ -7,7 +7,11 @@ Numbers: arXiv 1M x 768, k = 10, `fanout_load` open loop unless stated.
 `fanout_load --min-docs inline` before 82fdd51 also kept unfiltered batch waves on one thread
 (wave capacity 125 against 421 QPS on M5, 131 against ~370 on amd). Every `inline` row before
 82fdd51 is valid only for filtered-only traffic; its mixed rows ran slower waves at a lower
-offered rate. Marked [inline-bug] below. Ratios are new / old;
+offered rate. Marked [inline-bug] below.
+Before a360eaa, `inline` also kept unfiltered single queries inline: a one-query wave (common at
+10-50% load) scanned on one thread (arm 8T: unfiltered p50 34 against 5.9 ms at 10%). `inline`
+mixed rows before a360eaa at 10-50% load ran a slower unfiltered stream beside a lighter pool;
+their 80-95% rows and every filtered-only row stand. Marked [inline-bug-2] below. Ratios are new / old;
 below 1 is better.
 
 ## Gate for the single-query fan-out rule (locked 2026-12-19 before the amd `solo-2e09677`, `idle-2e09677` and `rig` results; amended once, before `idle` and `rig` printed)
@@ -25,6 +29,7 @@ below 1 is better.
    - the token count lives in the store (`VerifiedStore` / `ThreadBudget`), not in an adapter: `search`, `search_batch` and Rig callers all take tokens from it;
    - Q = 1 one caller (`nt_q1`, `1t_q1`) within 1.05x.
    Fails: ship as in 2's miss. No further variant (no S-6).
+   First `rig` runs (`2026-12-19T1828Z-x86-c4d-adbde75cad`, `T1842Z-arm64-c4a-08208a0f30`): their `inline` mixed rows carry [inline-bug-2], so item 2 cannot be read from them. Rerun of all three gates at a360eaa on both machines (`rig2`); item 2 is read from the rerun, unchanged. Valid from the first runs: `8192+rig` against `8192`.
 4. S-3 step 1b (`idle-2e09677`, `inline+idle3` against `inline`) prices helper posting for 3. Short circuit: if empty helpers alone cost more than 1.10x filtered p50 in any 80-95% cell, or more than 1.5x p99 in a cell where the gap reproduces (same rerun rule as 2), skip 3: real helpers add scan work on top of the posting cost. The short circuit closes step 3 only; `+rig` posts no helpers, so item 2 still decides between `+rig` and `inline` (clarified by the user before the `rig` run printed).
 The 10% mixed tail is not a criterion in 2: a check at query start cannot remove it by construction (Mac `+rig`, b864a19).
 
@@ -38,7 +43,7 @@ The 10% mixed tail is not a criterion in 2: a check at query start cannot remove
 - Clustered runs from 65,536 still fan out and still collapse in the mixed load on amd c4d 4 cores: block 65,536 filtered p50 at 80% / 95% is 141-397 / 640-680 ms, against 7.5 ms inline (T1318Z, T1341Z). Arm is milder (1.4-2x at 80-95%). Block 131,072, amd 95%: 41 against 14 ms.
 - In filtered-only traffic, fanning out a clustered 65k / 131k run is 2-5x better at p50 at every load; p99 at 95% is worse (arm 15-17 against 5-7 ms).
 - [inline-bug: compares runs with different wave speed and offered rate; withdrawn] Mac, arXiv 1M (M5, 4 P cores, not reported), mixed load, filtered p50 under `8192` against `inline`: block 65,536 at 50 / 80 / 95%: 250 / 1,124 / 1,276 ms against 1.0 / 1.5 / 1.3 ms; block 131,072 at 80 / 95%: 74 / 535 ms against 3.0 / 2.5 ms.
-- Mac rerun at 82fdd51 (`inline` keeps batch waves fanned out; same capacity per cell on both sides), `8192` against `inline`, filtered p50 / p99:
+- [inline-bug-2: 10-50% mixed rows] Mac rerun at 82fdd51 (`inline` keeps batch waves fanned out; same capacity per cell on both sides), `8192` against `inline`, filtered p50 / p99:
   - Mixed load: block 65,536 at 50 / 80 / 95%: 257 / 1,101 / 1,361 ms against 1.6 / 2.7 / 3.2 ms; block 131,072 at 80 / 95%: 91 / 453 against 4.1 / 5.5 ms; random 16,384 at 95%: 19.4 / 50.7 against 8.0 / 10.2 ms; random 8,192 ties at 80-95%. Unfiltered p99 equal or better under `inline` (random 16,384 at 95%: 29 against 78 ms). At 10% mixed, fanned-out cells have filtered p99 11-13 ms, one wave length: the query waited for a whole wave.
   - Filtered only: fanning out wins random 16,384 (2.33 against 3.6-6.2 ms at every load), block 65,536 / 131,072 by 5-10% below 95%; random 8,192 ties.
 **Reading:** no fixed size cutoff fits clustered tenants. Fanning out a single query pays only while no batch wave holds the pool; under mixed load inline wins or ties every cell. That is the Rig adapter's rule (S-5).
