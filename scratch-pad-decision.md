@@ -58,7 +58,11 @@ The 10% mixed tail is not a criterion in 2: a check at query start cannot remove
 - Scattered 4,096 / 8,192: p50 0.60-0.64 at 10-30% load, 1.00 from 50-80%. Mixed p99 2.1-4.4x worse at 10-50% (about 12 ms, one unfiltered wave: a fanned-out query waits behind a wave that starts after the in-flight check). Scattered 8,192 loses 8% capacity (982 against 1,069 QPS) and collapses at 95% filtered only (p50 74 against 9 ms).
 - Against the kill criteria (no band more than 1.10x worse) this fails on the Mac.
 **Caveat:** this run's measured capacities are about half those of earlier amd runs at the same cells (block 65,536: 446 against 880-891 QPS; block 16,384: 2,495 against 4,488; random 4,096: 1,222 against 2,237) while p50 at 10% load matches. Its 80% and 95% bands offered 40-48% of the earlier absolute rates, so the gate is not yet tested at high load. Cause not found.
-**Open:** arm result (kt-f89ab2b-arm still running); a rerun at real high load with block 131,072 (unconditional fan-out there collapsed under S-1); the capacity discrepancy.
+**amd c4d rerun at full capacity (`bench/runs/2026-12-19T1733Z-x86-c4d-d7a1d6e7a4`, capacities within 12% of the earlier amd runs), `solo512-8192` against `8192`, mixed load:**
+- Block 65,536 at 80 / 95%: filtered p50 8.3 / 7.2 against 413 / 689 ms; unfiltered p99 at 95% 229 against 144 ms (1.59x).
+- Block 16,384 at 95%: unfiltered p99 231 against 185 ms (1.25x). Block 131,072: no collapse under either rule on amd (p50 15-24 ms).
+- Scattered 4k / 8k: p50 within 1.04x; p99 noisy in both directions.
+**Closed** by the gate above: fixes the 65k collapse on amd, but unfiltered p99 rises up to 1.59x at 95%, and the Mac 131k collapse and scattered regressions stand.
 **Refs:** f588202; `bench/runs/2026-12-19T1414Z-x86-c4d-f89ab2b888` (`comments.md`); D-115.
 
 ## S-3 INVESTIGATING: Caller-runs late fan-out (D-114 revival) (2026-12-19)
