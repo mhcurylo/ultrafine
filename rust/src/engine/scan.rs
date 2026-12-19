@@ -88,6 +88,24 @@ fn window_dead_mask<'a>(
 /// Pass 1 runs inline below this many candidates.
 pub(crate) const SCAN_PAR_MIN_DOCS: usize = 8192;
 
+/// Single-query Pass-1 fan-out threshold for `__internals` builds (benches sweep it); release
+/// builds read the constant [`SCAN_PAR_MIN_DOCS`].
+#[cfg(feature = "__internals")]
+pub static SCAN_PAR_MIN_DOCS_OVERRIDE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(SCAN_PAR_MIN_DOCS);
+
+#[cfg(feature = "__internals")]
+#[inline]
+fn scan_par_min_docs() -> usize {
+    SCAN_PAR_MIN_DOCS_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(feature = "__internals"))]
+#[inline(always)]
+const fn scan_par_min_docs() -> usize {
+    SCAN_PAR_MIN_DOCS
+}
+
 /// Minimum candidate count for `m`-split parallelism in batched scans.
 pub(super) const BATCH_SPLIT_MIN_DOCS: usize = 512;
 
@@ -96,7 +114,7 @@ pub(super) const BATCH_SPLIT_MIN_DOCS: usize = 512;
 /// cap `k` below the pool size there are exactly `k` contiguous chunks, so at most `k` threads
 /// work. Results do not depend on the chunking (ties break by slot).
 fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
-    if m < SCAN_PAR_MIN_DOCS {
+    if m < scan_par_min_docs() {
         return None;
     }
     let n = fan_out(threads)?;
