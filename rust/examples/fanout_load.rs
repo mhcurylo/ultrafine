@@ -1,6 +1,6 @@
 //! Open-loop single filtered queries from concurrent direct callers under two single-query
 //! fan-out gates (`--min-docs BASE,ALT`, default `8192,0`: the engine's rule against always
-//! fanning out; `soloLO-HI` is the in-flight solo gate, see `set_gate`), with and without
+//! fanning out; see `set_gate` for `soloLO-HI`, `inline` and `+noopH`), with and without
 //! unfiltered traffic.
 //!
 //! Filtered requests (one allowed set of `m` ids per request, `--sets` sets round-robin, layout
@@ -14,7 +14,15 @@
 //! `--callers` threads back to back, unfiltered capacity is waves of 8 back to back. `filtered`
 //! offers `L x` filtered capacity; `both` offers `L / 2 x` each. Both thresholds run every point
 //! on the same offered rates, in alternating order. The summary lists `ALT / BASE` p99 (filtered
-//! and unfiltered) at every load, worst first.
+//! and unfiltered) at every load, worst first. `gate cap` is the filtered capacity measured under
+//! the row's own gate.
+//!
+//! A `+noopH` gate posts `H` empty jobs to the rayon pool (`rayon::spawn`) before each filtered
+//! request runs: the cost a caller-runs scan pays for helpers that arrive after the work is
+//! claimed. `h on time` is the fraction of those jobs that started before their request
+//! returned, `h free` the fraction that also found a core free (fewer than `pool` threads busy
+//! in filtered requests and unfiltered waves, a wave counting `pool`), and `h wake us` the mean
+//! post-to-start time. An on-time helper without a free core would time-slice with a caller.
 //!
 //! ```sh
 //! cargo build --release --example fanout_load -p ultrafine-vec
@@ -25,7 +33,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -77,20 +85,97 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
 }
 
-/// Applies a `--min-docs` gate: `N` (the release rule at threshold `N`) or `soloLO-HI` (inline
-/// below `LO` distinct 16-doc tiles, fan out from `HI`, in between only when no other scan is in
-/// flight).
-fn set_gate(gate: &str) {
-    let (lo, hi, m) = match gate.strip_prefix("solo") {
+/// Applies a `--min-docs` gate and returns its no-op helper count: `N` (the release rule at
+/// threshold `N`), `inline` (never fan out), or `soloLO-HI` (inline below `LO` distinct 16-doc
+/// tiles, fan out from `HI`, in between only when no other scan is in flight); any of them with
+/// `+noopH` appended posts `H` empty pool jobs per filtered request.
+fn set_gate(gate: &str) -> usize {
+    let (rule, helpers) = match gate.split_once("+noop") {
+        Some((r, h)) => (r, h.parse().expect("--min-docs GATE+noopH")),
+        None => (gate, 0),
+    };
+    let (lo, hi, m) = match rule.strip_prefix("solo") {
         Some(r) => {
             let (lo, hi) = r.split_once('-').expect("--min-docs soloLO-HI");
             (lo.parse().unwrap(), hi.parse().unwrap(), 8192)
         }
-        None => (0, 0, gate.parse().expect("--min-docs N or soloLO-HI")),
+        None if rule == "inline" => (0, 0, usize::MAX),
+        None => (
+            0,
+            0,
+            rule.parse().expect("--min-docs N, inline or soloLO-HI"),
+        ),
     };
     SCAN_PAR_MIN_DOCS_OVERRIDE.store(m, Ordering::Relaxed);
     SCAN_SOLO_TILES[1].store(hi, Ordering::Relaxed);
     SCAN_SOLO_TILES[0].store(lo, Ordering::Relaxed);
+    helpers
+}
+
+/// No-op helper counters since the last [`Helpers::take`].
+struct Helpers {
+    posted: AtomicU64,
+    started: AtomicU64,
+    on_time: AtomicU64,
+    free: AtomicU64,
+    wake_ns: AtomicU64,
+    /// Threads busy in requests: one per filtered request, `pool` per unfiltered wave.
+    busy: AtomicUsize,
+    pool: AtomicUsize,
+}
+
+static HELPERS: Helpers = Helpers {
+    posted: AtomicU64::new(0),
+    started: AtomicU64::new(0),
+    on_time: AtomicU64::new(0),
+    free: AtomicU64::new(0),
+    wake_ns: AtomicU64::new(0),
+    busy: AtomicUsize::new(0),
+    pool: AtomicUsize::new(0),
+};
+
+impl Helpers {
+    /// Posts `n` empty jobs; each records its wake-up time and whether `done` was still unset.
+    fn post(&self, n: usize, done: &Arc<AtomicBool>) {
+        let posted = Instant::now();
+        for _ in 0..n {
+            self.posted.fetch_add(1, Ordering::Relaxed);
+            let done = Arc::clone(done);
+            rayon::spawn(move || {
+                let h = &HELPERS;
+                h.wake_ns
+                    .fetch_add(posted.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                if !done.load(Ordering::Acquire) {
+                    h.on_time.fetch_add(1, Ordering::Relaxed);
+                    if h.busy.load(Ordering::Relaxed) < h.pool.load(Ordering::Relaxed) {
+                        h.free.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                h.started.fetch_add(1, Ordering::Release);
+            });
+        }
+    }
+
+    /// Waits (up to 2 s) for every posted job to start, then returns `(on-time fraction,
+    /// free-core fraction, mean wake-up us)` and resets the counters; NaN when none were posted.
+    fn take(&self) -> (f64, f64, f64) {
+        let t0 = Instant::now();
+        while self.started.load(Ordering::Acquire) < self.posted.load(Ordering::Relaxed)
+            && t0.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let started = self.started.swap(0, Ordering::Relaxed);
+        self.posted.store(0, Ordering::Relaxed);
+        let on_time = self.on_time.swap(0, Ordering::Relaxed);
+        let free = self.free.swap(0, Ordering::Relaxed);
+        let wake = self.wake_ns.swap(0, Ordering::Relaxed);
+        if started == 0 {
+            return (f64::NAN, f64::NAN, f64::NAN);
+        }
+        let n = started as f64;
+        (on_time as f64 / n, free as f64 / n, wake as f64 / n / 1e3)
+    }
 }
 
 /// A request queue: `(request number, due time)`.
@@ -165,6 +250,8 @@ struct Point {
     f_qps: f64,
     u_qps: f64,
     lag_p99: f64,
+    /// `(on-time, free-core, mean wake-up us)` of no-op helpers; NaN without `+noopH`.
+    helpers: (f64, f64, f64),
 }
 
 struct Ctx<'a> {
@@ -172,17 +259,29 @@ struct Ctx<'a> {
     queries: &'a [f32],
     sets: &'a [Vec<usize>],
     callers: usize,
+    /// No-op pool jobs posted per filtered request (`+noopH`).
+    helpers: AtomicUsize,
 }
 
 impl Ctx<'_> {
     /// Filtered request `i`: set `i mod sets` of `ix`.
-    fn filtered(&self, i: usize) {
+    fn filtered(&self, i: usize, helpers: usize) {
         let ids = &self.sets[i % self.sets.len()];
+        HELPERS.busy.fetch_add(1, Ordering::Relaxed);
+        let done = (helpers > 0).then(|| {
+            let d = Arc::new(AtomicBool::new(false));
+            HELPERS.post(helpers, &d);
+            d
+        });
         std::hint::black_box(
             self.ix
                 .search_filtered_f32(self.query(i), ids, K, None)
                 .unwrap(),
         );
+        if let Some(d) = done {
+            d.store(true, Ordering::Release);
+        }
+        HELPERS.busy.fetch_sub(1, Ordering::Relaxed);
     }
 
     fn query(&self, i: usize) -> &[f32] {
@@ -194,6 +293,7 @@ impl Ctx<'_> {
     /// Filtered QPS of `callers` threads back to back for `secs`.
     fn filtered_capacity(&self, secs: f64) -> f64 {
         let stop = AtomicBool::new(false);
+        let helpers = self.helpers.load(Ordering::Relaxed);
         let done: usize = std::thread::scope(|s| {
             let hs: Vec<_> = (0..self.callers)
                 .map(|c| {
@@ -201,7 +301,7 @@ impl Ctx<'_> {
                     s.spawn(move || {
                         let mut n = 0;
                         while !stop.load(Ordering::Relaxed) {
-                            self.filtered(c + n * self.callers);
+                            self.filtered(c + n * self.callers, helpers);
                             n += 1;
                         }
                         n
@@ -237,6 +337,7 @@ impl Ctx<'_> {
         let f_count = (f_rate * secs).round() as usize;
         let u_count = (u_rate * secs).round() as usize;
         let t0 = Instant::now() + Duration::from_millis(5);
+        let helpers = self.helpers.load(Ordering::Relaxed);
         let (f_lat, u_lat, lags) = std::thread::scope(|s| {
             let callers: Vec<_> = (0..self.callers)
                 .map(|_| {
@@ -248,7 +349,7 @@ impl Ctx<'_> {
                             let Some(&(i, due)) = got.first() else {
                                 break;
                             };
-                            self.filtered(i);
+                            self.filtered(i, helpers);
                             lat.push(due.elapsed().as_secs_f64() * 1e3);
                         }
                         lat
@@ -269,7 +370,10 @@ impl Ctx<'_> {
                         for &(i, _) in &got {
                             qs.extend_from_slice(self.query(i));
                         }
+                        let pool = HELPERS.pool.load(Ordering::Relaxed);
+                        HELPERS.busy.fetch_add(pool, Ordering::Relaxed);
                         std::hint::black_box(self.ix.search_batch_f32(&qs, K, None).unwrap());
+                        HELPERS.busy.fetch_sub(pool, Ordering::Relaxed);
                         for &(_, due) in &got {
                             lat.push(due.elapsed().as_secs_f64() * 1e3);
                         }
@@ -305,6 +409,7 @@ impl Ctx<'_> {
             f_qps: f_lat.len() as f64 / wall,
             u_qps: u_lat.len() as f64 / wall,
             lag_p99: pct(&lags, 0.99),
+            helpers: HELPERS.take(),
             f_lat,
             u_lat,
         }
@@ -332,6 +437,7 @@ fn main() {
     let n_sets: usize = arg("--sets").pop().map_or(8, |s| s.parse().unwrap());
     let secs: f64 = arg("--seconds").pop().map_or(4.0, |s| s.parse().unwrap());
     let pool = rayon::current_num_threads();
+    HELPERS.pool.store(pool, Ordering::Relaxed);
     let callers: usize = arg("--callers").pop().map_or(pool, |s| s.parse().unwrap());
     let loads: Vec<f64> = list("--load", "0.1,0.3,0.5,0.8,0.95")
         .iter()
@@ -357,9 +463,11 @@ fn main() {
          {n_sets} sets, {secs} s per point; latency ms from due time\n"
     );
     println!(
-        "| n | layout | m | mix | load | f cap | u cap | min docs | f QPS | f p50 | f p99 | f p99.9 | u QPS | u p50 | u p99 | lag p99 |"
+        "| n | layout | m | mix | load | f cap | u cap | min docs | f QPS | f p50 | f p99 | f p99.9 | u QPS | u p50 | u p99 | lag p99 | gate cap | h on time | h free | h wake us |"
     );
-    println!("|---:|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    println!(
+        "|---:|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    );
     let mut verdicts = Vec::new();
     let mut flip = false;
     for g in &gens {
@@ -383,10 +491,17 @@ fn main() {
                 queries: &queries,
                 sets: &sets,
                 callers,
+                helpers: AtomicUsize::new(0),
             };
-            set_gate(&min_docs[0]);
-            ctx.filtered_capacity(0.5);
-            let f_cap = ctx.filtered_capacity(2.0);
+            let mut gate_cap = [0.0; 2];
+            for ri in [1, 0] {
+                ctx.helpers
+                    .store(set_gate(&min_docs[ri]), Ordering::Relaxed);
+                ctx.filtered_capacity(0.5);
+                gate_cap[ri] = ctx.filtered_capacity(2.0);
+                HELPERS.take();
+            }
+            let f_cap = gate_cap[0];
             let u_cap = if mixes.iter().any(|x| x == "both") {
                 ctx.unfiltered_capacity(2.0)
             } else {
@@ -404,18 +519,22 @@ fn main() {
                     let mut p99 = [(0.0, 0.0); 2];
                     for ri in order {
                         let name = &min_docs[ri];
-                        set_gate(name);
+                        ctx.helpers.store(set_gate(name), Ordering::Relaxed);
                         let p = ctx.open_loop(f_rate, u_rate, secs);
                         let (fp99, up99) = (pct(&p.f_lat, 0.99), pct(&p.u_lat, 0.99));
                         p99[ri] = (fp99, up99);
                         println!(
-                            "| {n} | {layout} | {m} | {mix} | {load:.2} | {f_cap:.0} | {u_cap:.0} | {name} | {:.0} | {:.3} | {fp99:.3} | {:.3} | {:.0} | {:.3} | {up99:.3} | {:.3} |",
+                            "| {n} | {layout} | {m} | {mix} | {load:.2} | {f_cap:.0} | {u_cap:.0} | {name} | {:.0} | {:.3} | {fp99:.3} | {:.3} | {:.0} | {:.3} | {up99:.3} | {:.3} | {:.0} | {:.3} | {:.3} | {:.1} |",
                             p.f_qps,
                             pct(&p.f_lat, 0.5),
                             pct(&p.f_lat, 0.999),
                             p.u_qps,
                             pct(&p.u_lat, 0.5),
                             p.lag_p99,
+                            gate_cap[ri],
+                            p.helpers.0,
+                            p.helpers.1,
+                            p.helpers.2,
                         );
                     }
                     let (base, alt) = (p99[0], p99[1]);

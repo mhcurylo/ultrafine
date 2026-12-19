@@ -1,0 +1,51 @@
+# Scratch-pad decisions
+
+Work tried since D-117 that has not reached a decision. Each entry moves to `DECISIONS.md` as
+IMPLEMENTED or KILLED once it is built or its kill test decides it; this file is then pruned.
+Numbers: arXiv 1M x 768, k = 10, `fanout_load` open loop unless stated. Ratios are new / old;
+below 1 is better.
+
+## S-1 INVESTIGATING: Single-query fan-out gate counts tile work, so a clustered run of m ids counts ~m/8 (2026-12-19)
+**State:** in the release engine (dbaff6c, `scan_work` / `slots_work` in `rust/src/engine/scan.rs`). Batches keep the candidate count.
+**Why tried:** arm c4a a4bd5d5 `tenant_load`: a clustered block of m = 16,384 fanned out at the 8,192 gate and collapsed in the mixed load (80%: filtered p50 1,262 ms); block m = 4,096, inline, stayed flat.
+**Result:**
+- Fixed that cell: arm 80% mixed, block 16,384 filtered p50 1,262 -> 1.8 ms.
+- Idle cost: clustered tenants between 8k and ~65k rows no longer fan out. Arm idle p50 0.26 -> 0.78 ms (block 16,384). `tenants` suite, amd 4T, Q = 1: clustered `tenant m~16384` 1.55x and `m~65536` 2.11x slower (the 65k-band tenant has fewer than 65,536 rows).
+- Clustered runs from 65,536 still fan out and still collapse in the mixed load on amd c4d 4 cores: block 65,536 filtered p50 at 80% / 95% is 141-397 / 640-680 ms, against 7.5 ms inline (T1318Z, T1341Z). Arm is milder (1.4-2x at 80-95%). Block 131,072, amd 95%: 41 against 14 ms.
+- In filtered-only traffic, fanning out a clustered 65k / 131k run is 2-5x better at p50 at every load; p99 at 95% is worse (arm 15-17 against 5-7 ms).
+**Reading:** no fixed size cutoff fits clustered tenants. The right width depends on load (S-2, S-3).
+**Open:** keep dbaff6c, revert it, or replace it with S-2 or S-3.
+**Refs:** dbaff6c; `bench/runs/2026-12-19T1236Z-arm64-c4a-dbaff6c667`, `T1301Z-arm64-c4a-1fdb963135`, `T1318Z-x86-c4d-1fdb963135`, `T1341Z-x86-c4d-1fdb963135`; D-113, D-115.
+
+## S-2 INVESTIGATING: In-flight solo gate in tiles (D-115 revival prototype) (2026-12-19)
+**State:** `__internals` only (f588202, `SCAN_SOLO_TILES`), revertible; release builds keep S-1.
+**Rule:** a single query touching fewer than 512 distinct 16-doc tiles scans inline, from 8,192 tiles it fans out, and in between it fans out only when no other Pass-1 scan is in flight. Clustered: idle fan-out from 8,192 rows, unconditional from 131,072. Scattered: about one tile per id.
+**Result (amd c4d, 4 cores, kt-f89ab2b, `8192` against `solo512-8192`, p50):**
+- Scattered 4,096 / 8,192, filtered only: 0.36-0.45 at 10-80% load (2.2-2.8x faster); 0.99 at 95% for 8,192.
+- Clustered 16,384, filtered only: 0.67-0.76. Mixed: 0.78 at 10%, 0.93-1.05 above.
+- Clustered 65,536, mixed: 0.45-0.59 at 30-95% (p99 2-4x better).
+- No p50 band worse than 1.10x; p99 bands up to 1.67x worse at 80-95% mixed, inside amd's measured noise (same-gate reruns differ up to 4.7x at p99).
+- Unfiltered traffic in the mixed load unchanged (0.98-1.02). D-115's solo gate (candidate count, 8 callers, arm) made it 1.9-2.7x worse; that difference is not explained.
+**Caveat:** this run's measured capacities are about half those of earlier amd runs at the same cells (block 65,536: 446 against 880-891 QPS; block 16,384: 2,495 against 4,488; random 4,096: 1,222 against 2,237) while p50 at 10% load matches. Its 80% and 95% bands offered 40-48% of the earlier absolute rates, so the gate is not yet tested at high load. Cause not found.
+**Open:** arm result (kt-f89ab2b-arm still running); a rerun at real high load with block 131,072 (unconditional fan-out there collapsed under S-1); the capacity discrepancy.
+**Refs:** f588202; `bench/runs/2026-12-19T1414Z-x86-c4d-f89ab2b888` (`comments.md`); D-115.
+
+## S-3 INVESTIGATING: Caller-runs late fan-out (D-114 revival) (2026-12-19)
+**Idea:** the caller scans Pass-1 morsels itself and posts helper jobs; a helper that starts after the morsels are claimed exits. Width follows idle cores, so no load-dependent cutoff is needed. A direct caller today hands a fanned-out query to the pool (`rayon` from a non-worker thread blocks it), so fanned-out tenant queries and unfiltered waves queue on the same N workers while the callers sit idle.
+**Why D-115 does not settle it:** D-115 killed D-114 unbuilt, by analogy with the occupancy and solo gates, which split up front and make the caller wait for pool chunks. Caller-runs removes that wait. It does not remove helper spin and wake costs, or time-slicing when a pool thread is idle but every core runs a caller.
+**Kill test, step 1 (`fanout_load --min-docs inline,inline+noopH`):** each filtered request posts H = pool - 1 empty pool jobs. Kill if filtered capacity (`gate cap`) drops more than 5%, if p99 is more than 1.10x worse at 80% or 95% in any mix, or if the mean wake-up (`h wake us`) is a large fraction of a clustered 16k query (0.4 ms). `h free` estimates how often a helper would find a free core.
+**Mac smoke (M5, 4 P cores, arXiv 100k, block 16,384, not reported):** capacity 7,465 against 7,446 QPS; wake-up 11-13 us; on time 1.00 at every load; free core 1.00 / 1.00 / 0.24 at 10 / 50 / 95% filtered-only and 0.92 / 0.50 / 0.00 mixed. A helper always starts in time, but under load it would mostly time-slice with a caller: a morsel helper must check a core budget before it claims work.
+**Step 2, if step 1 passes:** build the morsel scan behind `__internals` with D-114's kill test on clustered 16k / 65k / 131k and scattered 4k / 8k.
+**Refs:** `rust/examples/fanout_load.rs` (`+noopH`); D-114, D-115.
+
+## S-4 INVESTIGATING: AND probes later terms over the running set (D-117 forward-column revival) (2026-12-19)
+**State:** prototype in the release engine (e760c8d, `rust/src/filter/index/{eval,field,ordered}.rs`), revertible.
+**Result (amd c4d, `tenants`, one caller, against a4bd5d5 on the same machine type, p50):**
+- `tenant AND cat < 10`, Q = 1: 256-row tenants 0.33-0.38 (2.7-3x faster); 1,024-row 0.43-0.51; clustered 4,096-row 0.68.
+- Tenants of 16k rows and up, `tenant in {8}` sets, and `cat < 10` alone: within +/-4%. 0 contract misses (exact relative to INT16 brute force).
+- Mac A/B: 256-band `tenant AND t >= n/2` eval 0.79 -> 0.003 ms; a tail-phase regression (recent-overlay walk) was fixed with a recent-key map.
+**Open:** arm result; a same-VM A/B (the amd comparison spans dbaff6c); memory, upsert and open cost of the forward column; the probe-ratio sweep.
+**Refs:** e760c8d; `bench/runs/2026-12-19T1414Z-x86-c4d-f89ab2b888`, `T0623Z-x86-c4d-a4bd5d5929`; D-117.
+
+## Dropped
+- A store per tenant (`store_load`, 1fdb963): not a supported layout; removed in 30607e9. Tenants are clustered (`cluster_by`) or scattered rows of one collection.
