@@ -88,7 +88,7 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
 }
 
 /// Applies a `--min-docs` gate and returns its no-op helper count: `N` (the release rule at
-/// threshold `N`), `inline` (never fan out), or `soloLO-HI` (inline below `LO` distinct 16-doc
+/// threshold `N`), `inline` (a single query never fans out; batches keep the release rule), or `soloLO-HI` (inline below `LO` distinct 16-doc
 /// tiles, fan out from `HI`, in between only when no other scan is in flight); any of them with
 /// `+noopH` appended posts `H` empty pool jobs per filtered request, `+idleH` at most `H` and
 /// no more than the cores free (`HELPERS.idle_only`).
@@ -106,7 +106,9 @@ fn set_gate(gate: &str) -> usize {
             let (lo, hi) = r.split_once('-').expect("--min-docs soloLO-HI");
             (lo.parse().unwrap(), hi.parse().unwrap(), 8192)
         }
-        None if rule == "inline" => (0, 0, usize::MAX),
+        // Single queries never fan out (the solo gate with `LO` unreachable); batches keep the
+        // release rule, so unfiltered waves still fan out.
+        None if rule == "inline" => (usize::MAX, 1, 8192),
         None => (
             0,
             0,
