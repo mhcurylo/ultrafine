@@ -40,7 +40,7 @@ import numpy as np
 from harness import data, metrics
 from harness.adapters import Engine
 from harness.provenance import BENCH, DURABILITY, WRITE_POLICY, write_result
-from harness.runner import log, measure, reference, row, want
+from harness.runner import log, measure, reference, row, take_skipped, want
 from harness.types import Cond, Dataset, Filter, Payload, QuerySet
 
 OUT = "v2_standalone_systems.json"
@@ -109,16 +109,16 @@ def cliff_engines(a: Any, ds: Dataset, cores: int, tmp: Path, srv: Any, pg: Any)
 
     idx: dict[str, uf.PayloadKind] = {"bucket": "integer", "created_at": "datetime", "tenant": "keyword", "category": "keyword"}
     st, b = uf.build_store(ds, tmp / "uf_filter_store", idx)
-    out: list[Engine[Any]] = [uf.Store(st, f"ultrafine VerifiedStore ({lbl})", b, cores, t)
-                              for t, lbl in ([(1, "1T")] if cores == 1 else [(1, "1T"), (None, f"{cores}T")])]
+    out: list[Engine[Any]] = [uf.Store(st, f"ultrafine VerifiedStore ({cores}T)", b, cores, 1 if cores == 1 else None)]
     if want(a, "FAISS", family=True):
         from harness.adapters import faiss_ as fa
 
         fl, fb = fa.flat(ds)
         h, hb = fa.hnsw(ds, "hnsw_ip_m32_efc128_arxiv768_100k", cores)
-        out.append(fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector (1T)", fb, ds, 1, "exact_fp32", "Exact FP32",
+        out.append(fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32",
                             reads="scan", selector="array"))
-        out += [fa.Faiss(h, f"FAISS HNSW + IDSelector (efS={ef})", hb, ds, 1, "ann", "No (ANN)", ef=ef) for ef in (64, 128)]
+        out += [fa.Faiss(h, f"FAISS HNSW + IDSelector (efS={ef})", hb, ds, cores, "ann", "No (ANN)", ef=ef)
+                for ef in (64, 128)]
     num = {"bucket": "integer", "created_ts": "integer", "tenant": "keyword", "category": "keyword"}
     if srv is not None:
         from harness.adapters import qdrant_ as qd
@@ -173,7 +173,7 @@ def filter_cliff(a: Any, cores: int, tmp: Path, srv: Any, pg: Any) -> list[dict[
         if not want(a, eng.label):
             return
         for flt, pct in zip(fs, CLIFF, strict=True):
-            for t, _ in measure(eng, r, flt, callers=a.callers):
+            for t, _ in measure(eng, r, flt, callers=a.callers, cores=cores):
                 rr = row(eng, t, flt, selectivity_pct=pct)
                 rows.append(rr)
                 log(rr)
@@ -685,6 +685,7 @@ def main(a: Any, cores: int, desc: str) -> int:
             tmp = Path(td)
             if "filter_selectivity_cliff" in run:
                 out["filter_selectivity_cliff"] = filter_cliff(a, cores, tmp, srv, pg)
+                out["filter_cliff_skipped_ineligible"] = take_skipped()
                 if pg is not None:
                     pg.stop()
                     pg = None

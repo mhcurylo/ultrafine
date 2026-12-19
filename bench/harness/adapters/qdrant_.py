@@ -290,7 +290,7 @@ class ServerEngine(Engine[Any]):
     def __init__(self, srv: Server, col: str, label: str, build: BuildInfo, state: Mapping[str, Any],
                  exact: bool = False, rescore: bool = True) -> None:
         super().__init__(label, _caps(exact, rescore, "srv", "server", "query_batch_points (gRPC)"),
-                         build, {"qdrant_state": dict(state)})
+                         build, {"qdrant_state": dict(state)}, family="qdrant_srv")
         self.c, self.col, self.sp = srv.client, col, params(exact, rescore)
         self._f: dict[str, Any] = {}
 
@@ -374,7 +374,7 @@ class EdgeEngine(Engine[Any]):
     def __init__(self, shard: Any, label: str, build: BuildInfo, cores: int, segments: int,
                  exact: bool = False, rescore: bool = True) -> None:
         super().__init__(label, _caps(exact, rescore, f"{cores}T", "ram", "query_batch(QueryBatchRequest)"),
-                         build, {"edge_segments": segments})
+                         build, {"edge_segments": segments}, family="qdrant_edge")
         self.shard, self.sp = shard, params(exact, rescore, edge=True)
         self._f: dict[str, Any] = {}
 

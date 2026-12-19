@@ -2,7 +2,15 @@
 """Render benchmark run directories (JSON) as one lossless, optionally anonymized Markdown report.
 
 Refuses runs from more than one commit, dirty trees, or files without a recorded commit; with
-`--allow-mixed` it renders them under a MIXED/DIRTY RUNS banner and tags their rows `(!)`."""
+`--allow-mixed` it renders them under a MIXED/DIRTY RUNS banner and tags their rows `(!)`.
+
+Timing tables (Pareto, head-to-head, batch, filtered, filter cliff) are split by workload track
+and core budget (`harness.capabilities`): one table per (track, requested cores), with an Active
+Cores column (`observed_cores_mean`). Rows without a `track` field (archived runs) get one from
+their `threads` label, block size and callers. Also refused, unless `--allow-mixed` (TRACK
+VIOLATIONS banner): a table mixing tracks or budgets, an `nt_q1` row of an engine without
+intra-query parallelism, a row in no track, and an unfiltered N-core row (N >= 4, corpus >= 100k)
+under 1.2 active cores."""
 
 from __future__ import annotations
 
@@ -13,6 +21,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from harness.capabilities import CAPS, FLOOR_MIN_CORES, FLOOR_MIN_DOCS, REPORT_FLOOR, TRACKS, family_of, legacy_track
 
 MONTHS = {m: i for i, m in enumerate(
     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], 1
@@ -285,11 +295,72 @@ def run_provenance(run_dir: Path) -> tuple[set[str], bool]:
 
 
 FLAGGED_RUNS: set[str] = set()  # dirty, internally mixed, or off the majority commit (with --allow-mixed)
+TRACK_PROBLEMS: list[str] = []
+TrackKey = tuple[str, int]
+DOCS = {"100k": 100_000, "500k": 500_000, "1m": 1_000_000}
 
 
-def render_table(headers: list[str], rows: list[tuple[str, list[str]]], dirty_runs: set[str]) -> list[str]:
+def track_key(row: dict[str, Any], cb: str) -> TrackKey:
+    """`(track, requested cores)` of a row in core-budget directory `cb` ("t8"); track "none"
+    when the row belongs to no track."""
+    if "track" in row:
+        return str(row["track"] or "none"), int(row.get("requested_cores") or cb[1:])
+    t, n = legacy_track(str(row.get("threads", "")), int(cb[1:]), int(row.get("q", 1) or 1), int(row.get("callers", 1) or 1))
+    return t or "none", n
+
+
+def n_docs(row: dict[str, Any]) -> int | None:
+    if row.get("n_docs") is not None:
+        return int(row["n_docs"])
+    m = re.search(r"_(\d+[km])(?:_|$)", str(row.get("dataset") or row.get("suite") or ""))
+    return DOCS.get(m.group(1)) if m else None
+
+
+def check_track_row(row: dict[str, Any], key: TrackKey, where: str) -> None:
+    """Append to `TRACK_PROBLEMS` what disqualifies `row` from its track table."""
+    track, cores = key
+    eng = str(row.get("engine"))
+    fam = row.get("engine_family") or family_of(eng)
+    if track == "none":
+        TRACK_PROBLEMS.append(f"{where}: {eng} {row.get('threads')} Q={row.get('q')} at {cores} cores is in no track")
+        return
+    if track == "nt_q1" and fam in CAPS and not CAPS[fam].supports_intra_query_mt:
+        TRACK_PROBLEMS.append(f"{where}: {eng} in nt_q1, but {fam} has no intra-query parallelism")
+    obs = row.get("observed_cores_mean", row.get("cores_used"))
+    nd = n_docs(row)
+    unfiltered = str(row.get("filter", "none")) in ("none", "100%") or row.get("selectivity_pct") in (None, 100, 100.0)
+    if (track in ("nt_q1", "nt_batch") and obs is not None and float(obs) < REPORT_FLOOR and cores >= FLOOR_MIN_CORES
+            and unfiltered and nd is not None and nd >= FLOOR_MIN_DOCS):
+        TRACK_PROBLEMS.append(f"{where}: {eng} {track} at {cores} cores, unfiltered on {nd:,} rows, "
+                              f"uses {float(obs):.2f} cores (< {REPORT_FLOOR})")
+
+
+def by_track(items: list[tuple[str, dict[str, Any]]], cb: str, where: str) -> list[tuple[TrackKey, list[tuple[str, dict[str, Any]]]]]:
+    """`items` grouped by `track_key`, tracks in `TRACKS` order then cores; checks every row."""
+    groups: dict[TrackKey, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+    for rid, row in items:
+        key = track_key(row, cb)
+        check_track_row(row, key, where)
+        groups[key].append((rid, row))
+    order: dict[str, int] = {t: i for i, t in enumerate(TRACKS)}
+    return sorted(groups.items(), key=lambda kv: (order.get(kv[0][0], len(order)), kv[0][1]))
+
+
+def track_heading(key: TrackKey) -> list[str]:
+    return [f"*Track `{key[0]}`, {key[1]} core{'s' if key[1] != 1 else ''}*", ""]
+
+
+def active(row: dict[str, Any]) -> str:
+    return fmt(row.get("observed_cores_mean", row.get("cores_used")), 2)
+
+
+def render_table(headers: list[str], rows: list[tuple[str, list[str]]], dirty_runs: set[str],
+                 keys: list[TrackKey] | None = None) -> list[str]:
+    """One Markdown table; `keys` (one per row) must all be equal, else a `TRACK_PROBLEMS` entry."""
     if not rows:
         return []
+    if keys and len(set(keys)) > 1:
+        TRACK_PROBLEMS.append(f"table {headers[:2]} mixes tracks/budgets {sorted(set(keys))}")
     run_ids = sorted({r for r, _ in rows}, key=lambda x: int(x[1:]))
     mixed = len(run_ids) > 1 or bool(FLAGGED_RUNS & set(run_ids))
     out: list[str] = []
@@ -439,7 +510,7 @@ def main() -> None:
 
                 elif name == "v2_standalone_systems.json":
                     for row in doc.get("filter_selectivity_cliff", []):
-                        k = (float(row.get("selectivity_pct", 0)), row.get("engine"))
+                        k = (float(row.get("selectivity_pct", 0)), str(row.get("threads", "")), row.get("engine"))
                         data[mid][cb]["cliff"][k] = (rid, row)
                     for row in doc.get("cold_start_mmap", []):
                         k = (row.get("corpus"), row.get("engine"))
@@ -523,25 +594,29 @@ def main() -> None:
                 for suite, items in sorted(by_suite.items()):
                     md.append(f"**{suite}**")
                     md.append("")
-                    rows = []
-                    for rid, row in sorted(items, key=lambda x: (str(x[1].get("threads")), anon.engine(str(x[1].get("engine"))))):
-                        rows.append((rid, [
-                            anon.engine(str(row.get("engine"))),
-                            str(row.get("threads", "—")),
-                            fmt(row.get("ram_mb"), 1),
-                            fmt(row.get("build_s"), 2),
-                            fmt(row.get("p50_ms"), 3),
-                            fmt(row.get("p99_ms"), 3),
-                            fmt(row.get("qps"), 0),
-                            fmt(row.get("recall_fp32"), 4),
-                            fmt(row.get("exact_set_fp32"), 3),
-                            fmt(row.get("exact_set_ref"), 3) if row.get("metric") != "l2" else "—",
-                            anon.guarantee(str(row.get("guarantee", "—"))),
-                        ]))
-                    md.extend(render_table(
-                        ["Engine", "Threads", "RAM MB", "Build s", "p50 ms", "p99 ms", "QPS", "Recall", "ExSet", "ExSet INT16", "Guarantee"],
-                        rows, dirty_runs,
-                    ))
+                    for tk, titems in by_track(items, cb, f"{mid}/{cb} {suite}"):
+                        md.extend(track_heading(tk))
+                        rows = []
+                        for rid, row in sorted(titems, key=lambda x: (str(x[1].get("threads")), anon.engine(str(x[1].get("engine"))))):
+                            rows.append((rid, [
+                                anon.engine(str(row.get("engine"))),
+                                str(row.get("threads", "—")),
+                                fmt(row.get("ram_mb"), 1),
+                                fmt(row.get("build_s"), 2),
+                                fmt(row.get("p50_ms"), 3),
+                                fmt(row.get("p99_ms"), 3),
+                                fmt(row.get("qps"), 0),
+                                active(row),
+                                fmt(row.get("recall_fp32"), 4),
+                                fmt(row.get("exact_set_fp32"), 3),
+                                fmt(row.get("exact_set_ref"), 3) if row.get("metric") != "l2" else "—",
+                                anon.guarantee(str(row.get("guarantee", "—"))),
+                            ]))
+                        md.extend(render_table(
+                            ["Engine", "Threads", "RAM MB", "Build s", "p50 ms", "p99 ms", "QPS", "Active Cores", "Recall",
+                             "ExSet", "ExSet INT16", "Guarantee"],
+                            rows, dirty_runs, [track_key(r, cb) for _, r in titems],
+                        ))
 
             # 2. Early-termination Head-to-Head
             if secs.get("pdx"):
@@ -553,25 +628,29 @@ def main() -> None:
                 for suite, items in sorted(by_suite.items()):
                     md.append(f"**{suite}**")
                     md.append("")
-                    rows = []
-                    for rid, row in sorted(items, key=lambda x: (str(x[1].get("threads")), anon.engine(str(x[1].get("engine"))))):
-                        rows.append((rid, [
-                            anon.engine(str(row.get("engine"))),
-                            str(row.get("threads", "—")),
-                            fmt(row.get("ram_mb"), 1),
-                            fmt(row.get("build_s"), 2),
-                            fmt(row.get("p50_ms"), 3),
-                            fmt(row.get("p99_ms"), 3),
-                            fmt(row.get("qps"), 0),
-                            fmt(row.get("recall_fp32"), 4),
-                            fmt(row.get("exact_set_fp32"), 3),
-                            fmt(row.get("exact_set_ref"), 3) if row.get("metric") != "l2" else "—",
-                            anon.guarantee(str(row.get("guarantee", "—"))),
-                        ]))
-                    md.extend(render_table(
-                        ["Engine", "Threads", "RAM MB", "Build s", "p50 ms", "p99 ms", "QPS", "Recall", "ExSet", "ExSet INT16", "Guarantee"],
-                        rows, dirty_runs,
-                    ))
+                    for tk, titems in by_track(items, cb, f"{mid}/{cb} {suite}"):
+                        md.extend(track_heading(tk))
+                        rows = []
+                        for rid, row in sorted(titems, key=lambda x: (str(x[1].get("threads")), anon.engine(str(x[1].get("engine"))))):
+                            rows.append((rid, [
+                                anon.engine(str(row.get("engine"))),
+                                str(row.get("threads", "—")),
+                                fmt(row.get("ram_mb"), 1),
+                                fmt(row.get("build_s"), 2),
+                                fmt(row.get("p50_ms"), 3),
+                                fmt(row.get("p99_ms"), 3),
+                                fmt(row.get("qps"), 0),
+                                active(row),
+                                fmt(row.get("recall_fp32"), 4),
+                                fmt(row.get("exact_set_fp32"), 3),
+                                fmt(row.get("exact_set_ref"), 3) if row.get("metric") != "l2" else "—",
+                                anon.guarantee(str(row.get("guarantee", "—"))),
+                            ]))
+                        md.extend(render_table(
+                            ["Engine", "Threads", "RAM MB", "Build s", "p50 ms", "p99 ms", "QPS", "Active Cores", "Recall",
+                             "ExSet", "ExSet INT16", "Guarantee"],
+                            rows, dirty_runs, [track_key(r, cb) for _, r in titems],
+                        ))
 
             # 3. Batch Competitors
             if secs.get("batch"):
@@ -583,67 +662,79 @@ def main() -> None:
                 for (ds, flt), items in sorted(by_df.items()):
                     md.append(f"**{ds} — filter: `{flt}`**")
                     md.append("")
-                    rows = []
-                    for rid, row in sorted(items, key=lambda x: (anon.engine(str(x[1].get("engine"))), int(x[1].get("q", 0)))):
-                        rows.append((rid, [
-                            anon.engine(str(row.get("engine"))),
-                            str(row.get("q")) + ("" if int(row.get("callers", 1)) == 1 else f" x{row.get('callers')} callers"),
-                            fmt(row.get("p50_ms"), 3),
-                            fmt(row.get("p99_ms"), 3),
-                            fmt(row.get("ms_per_query"), 3),
-                            fmt(row.get("qps"), 0),
-                            fmt(row.get("exset"), 3),
-                        ]))
-                    md.extend(render_table(
-                        ["Engine", "Q", "Batch p50 ms", "Batch p99 ms", "ms/q", "QPS", "ExSet"],
-                        rows, dirty_runs,
-                    ))
+                    for tk, titems in by_track(items, cb, f"{mid}/{cb} batch {ds} {flt}"):
+                        md.extend(track_heading(tk))
+                        rows = []
+                        for rid, row in sorted(titems, key=lambda x: (anon.engine(str(x[1].get("engine"))), int(x[1].get("q", 0)))):
+                            rows.append((rid, [
+                                anon.engine(str(row.get("engine"))),
+                                str(row.get("q")) + ("" if int(row.get("callers", 1)) == 1 else f" x{row.get('callers')} callers"),
+                                str(row.get("batch_mode", "—")),
+                                fmt(row.get("p50_ms"), 3),
+                                fmt(row.get("p99_ms"), 3),
+                                fmt(row.get("ms_per_query"), 3),
+                                fmt(row.get("qps"), 0),
+                                active(row),
+                                fmt(row.get("exset"), 3),
+                            ]))
+                        md.extend(render_table(
+                            ["Engine", "Q", "Batch Mode", "Batch p50 ms", "Batch p99 ms", "ms/q", "QPS", "Active Cores", "ExSet"],
+                            rows, dirty_runs, [track_key(r, cb) for _, r in titems],
+                        ))
 
             # 4. Filtered Results
             if secs.get("filtered"):
                 md.append("#### Filtered Search (Selectivity Sweep)")
                 md.append("")
-                rows = []
-                for (sel, th, _), (rid, row) in sorted(
-                    secs["filtered"].items(), key=lambda x: (x[0][0], anon.engine(str(x[0][2])), x[0][1])
-                ):
-                    rows.append((rid, [
-                        f"{fmt(sel, 0)}%",
-                        anon.engine(str(row.get("engine"))),
-                        str(row.get("threads", "—")),
-                        fmt(row.get("ms_per_q"), 3),
-                        fmt(row.get("qps"), 0),
-                        fmt(row.get("recall_fp32"), 3),
-                        fmt(row.get("exact_set_fp32"), 3),
-                        fmt(row.get("exact_set_ref"), 3),
-                        fmt(row.get("mean_exact_reads"), 1),
-                    ]))
-                md.extend(render_table(
-                    ["Selectivity", "Engine", "Threads", "ms/q", "QPS", "Recall", "ExSet", "ExSet INT16", "Exact Reads"],
-                    rows, dirty_runs,
-                ))
+                fitems = [pair for _, pair in sorted(
+                    secs["filtered"].items(), key=lambda x: (x[0][0], anon.engine(str(x[0][2])), x[0][1]))]
+                for tk, titems in by_track(fitems, cb, f"{mid}/{cb} filtered"):
+                    md.extend(track_heading(tk))
+                    rows = []
+                    for rid, row in titems:
+                        rows.append((rid, [
+                            f"{fmt(row.get('selectivity_pct'), 0)}%",
+                            anon.engine(str(row.get("engine"))),
+                            str(row.get("threads", "—")),
+                            fmt(row.get("ms_per_q"), 3),
+                            fmt(row.get("qps"), 0),
+                            active(row),
+                            fmt(row.get("recall_fp32"), 3),
+                            fmt(row.get("exact_set_fp32"), 3),
+                            fmt(row.get("exact_set_ref"), 3),
+                            fmt(row.get("mean_exact_reads"), 1),
+                        ]))
+                    md.extend(render_table(
+                        ["Selectivity", "Engine", "Threads", "ms/q", "QPS", "Active Cores", "Recall", "ExSet", "ExSet INT16",
+                         "Exact Reads"],
+                        rows, dirty_runs, [track_key(r, cb) for _, r in titems],
+                    ))
 
             # 5. Selectivity Cliff & Systems Profile
             if secs.get("cliff"):
                 md.append("#### Filter Selectivity Cliff (Systems)")
                 md.append("")
-                rows = []
-                for (sel, _), (rid, row) in sorted(
-                    secs["cliff"].items(), key=lambda x: (x[0][0], anon.engine(str(x[0][1])))
-                ):
-                    rows.append((rid, [
-                        f"{sel:g}%",
-                        anon.engine(str(row.get("engine"))),
-                        fmt(row.get("p50_ms"), 3),
-                        fmt(row.get("p99_ms"), 3),
-                        fmt(row.get("qps"), 0),
-                        fmt(row.get("recall_fp32"), 3),
-                        fmt(row.get("exact_set_fp32"), 3),
-                    ]))
-                md.extend(render_table(
-                    ["Selectivity", "Engine", "p50 ms", "p99 ms", "QPS", "Recall", "ExSet"],
-                    rows, dirty_runs,
-                ))
+                citems = [pair for _, pair in sorted(
+                    secs["cliff"].items(), key=lambda x: (x[0][0], anon.engine(str(x[0][2])), x[0][1]))]
+                for tk, titems in by_track(citems, cb, f"{mid}/{cb} filter cliff"):
+                    md.extend(track_heading(tk))
+                    rows = []
+                    for rid, row in titems:
+                        rows.append((rid, [
+                            f"{float(row.get('selectivity_pct', 0)):g}%",
+                            anon.engine(str(row.get("engine"))),
+                            str(row.get("threads", "—")),
+                            fmt(row.get("p50_ms"), 3),
+                            fmt(row.get("p99_ms"), 3),
+                            fmt(row.get("qps"), 0),
+                            active(row),
+                            fmt(row.get("recall_fp32"), 3),
+                            fmt(row.get("exact_set_fp32"), 3),
+                        ]))
+                    md.extend(render_table(
+                        ["Selectivity", "Engine", "Threads", "p50 ms", "p99 ms", "QPS", "Active Cores", "Recall", "ExSet"],
+                        rows, dirty_runs, [track_key(r, cb) for _, r in titems],
+                    ))
 
             if secs.get("cold"):
                 md.append("#### Fresh-Process Open & RSS (median of runs; warm page cache unless Cache says purged)")
@@ -862,6 +953,14 @@ def main() -> None:
                     ["Engine", "Seq ms", "Batch ms", "ms/q", "Speedup", "ExSet"], rows, dirty_runs,
                 ))
 
+    if TRACK_PROBLEMS and not args.allow_mixed:
+        raise SystemExit("refusing to render track violations (pass --allow-mixed to render them with a banner):\n  "
+                         + "\n  ".join(TRACK_PROBLEMS))
+    if TRACK_PROBLEMS:
+        at = md.index("## Hardware & Run Inventory")
+        md[at:at] = ["> **TRACK VIOLATIONS** (rendered with `--allow-mixed`): these rows break a track rule",
+                     "> (`harness/capabilities.py`) and are not comparable within their table.", ">",
+                     *[f"> - {p}" for p in TRACK_PROBLEMS], ""]
     args.out.write_text("\n".join(md).rstrip() + "\n")
     print(f"Wrote consolidated report: {args.out} ({len(runs)} runs, {len(machines_meta)} machine(s))")
 

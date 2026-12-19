@@ -9,10 +9,12 @@ then checks the JSON they wrote. Checks:
   3. requests outside the timer: Edge / zvec Q=256 `prep_share` < 5%; Edge Q=256 through
      `query_batch`, zvec through a `cores`-thread pool; Edge exact Q=1 at 4T uses >= 2 cores
      (the 1T -> 4T speedup is reported, not gated: it is Edge's own segment parallelism)
-  4. filter indexes: Edge / zvec exact 1% filtered Q=1 mean <= 0.5x unfiltered at 4T (a scan
+  4. filter indexes: Edge / zvec exact 1% filtered Q=1 mean <= 0.5x unfiltered at 1T (a scan
      that post-filters cannot be faster); HNSW ratios are reported, not gated
   5. pgvector: plan is the HNSW index scan (seq scan for exact), prewarmed; efS=64 p50 <= efS=128
-  6. FAISS SQ8 / BLAS: BLAS and thread env in provenance; SQ8 rows record Q=1 on one thread
+     (1-core Pareto: HNSW is not in nt_q1)
+  6. FAISS SQ8 / BLAS: BLAS and thread env in provenance; SQ8 Q=1 rows at 1T only, skipped from
+     nt_q1 with a recorded reason
   7. Qdrant settled before timing: status, optimizer ok, HNSW covers all but one sub-threshold
      appendable segment (`min_indexed`); segment count recorded (filtered suite)
   8. Qdrant applies the filter: exact rows ExSet = 1.0 at 10% / 25%. HNSW+INT8 ExSet is reported,
@@ -21,6 +23,13 @@ then checks the JSON they wrote. Checks:
  10. churn: >= 3 s per policy on public fsync policies, compaction reader p99 recorded; Mem0 churn
  11. LangChain 10k / 50k: first query after build timed with RSS; Qdrant local / fetch_k labels
  12. report.py refuses mixed or dirty runs; renders them with --allow-mixed under a banner
+ 13. tracks (`harness/capabilities.py`), batch run: every row in a track; peak cores <= budget x
+     1.05 (+ one CPU-time tick per window; servers excluded as in 1); unfiltered 100k rows at N
+     >= 4: nt_batch mean >= min(1.5, 0.35 N), nt_q1 mean >= 1.3; unfiltered Q > 1 prep_share
+     < 5% (filtered shares reported: a cheap filtered search makes request building, timed
+     outside `run`, a large share); zvec and PDX skipped from nt_q1 with a reason
+ 14. report.py splits tables by track, prints Active Cores, refuses nt_q1 rows of engines without
+     intra-query parallelism and unfiltered N-core rows under 1.2 cores
 
 `--only 1,3` runs a subset. Exits 1 when any check fails.
 """
@@ -38,6 +47,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from harness.capabilities import (BUDGET_SLACK, FLOOR_MIN_CORES, FLOOR_MIN_DOCS, NT_Q1_FLOOR, PEAK_TICK_SLACK,
+                                  batch_floor)
 from harness.cores import BUDGET_ENV
 from harness.provenance import BENCH
 
@@ -83,9 +94,11 @@ class Gate:
             rows += [dict(r, budget=t, prov_cores=doc["provenance"]["cores"]) for r in doc["rows"]]
         return rows
 
-    def pareto(self) -> Any:
-        rc, _ = self.once("pareto", "pareto.log", "pareto", "--skip-1m", "--suites", "arxiv_100k_768d", "--cores", str(self.cores))
-        return None if rc else self.load("v2_standalone_pareto.json")
+    def pareto(self, budget: int) -> Any:
+        """The Pareto document of the 1-core or the `cores` budget (both run once)."""
+        rc, _ = self.once("pareto", "pareto.log", "pareto", "--skip-1m", "--suites", "arxiv_100k_768d", "--cores",
+                          f"1,{self.cores}")
+        return None if rc else self.load(f"t{budget}/v2_standalone_pareto.json")
 
 
 def pick(rows: list[dict[str, Any]], budget: int, engine: str, flt: str = "none", q: int = 1) -> dict[str, Any]:
@@ -146,7 +159,7 @@ def check4(g: Gate) -> Check:
         return False, "batch run failed (batch.log)"
     parts, ok = [], True
     for e in EXACT[1:] + ("Qdrant Edge HNSW+INT8 3x", "zvec HNSW+INT8 ef128 3x"):
-        un, fl = pick(rows, g.cores, e), pick(rows, g.cores, e, "1%")
+        un, fl = pick(rows, 1, e), pick(rows, 1, e, "1%")
         ratio = fl["mean_ms"] / un["mean_ms"]
         gated = e in EXACT
         ok &= ratio <= 0.5 or not gated
@@ -155,7 +168,7 @@ def check4(g: Gate) -> Check:
 
 
 def check5(g: Gate) -> Check:
-    doc = g.pareto()
+    doc = g.pareto(1)
     if doc is None:
         return False, "pareto run failed (pareto.log)"
     pg = {r["engine"]: r for r in doc["rows"] if r["engine"].startswith("pgvector")}
@@ -167,16 +180,20 @@ def check5(g: Gate) -> Check:
 
 
 def check6(g: Gate) -> Check:
-    doc = g.pareto()
-    if doc is None:
+    one, doc = g.pareto(1), g.pareto(g.cores)
+    if one is None or doc is None:
         return False, "pareto run failed (pareto.log)"
     prov = doc["provenance"]
     blas, env = prov["blas"], prov["thread_env"]
-    sq = [r for r in doc["rows"] if r["engine"].startswith("FAISS SQ8") and r["threads"] == f"{g.cores}T"]
+    sq = [r for r in one["rows"] if r["engine"].startswith("FAISS SQ8")]
+    skipped = [s for s in doc["skipped_ineligible"] if s["engine"].startswith("FAISS SQ8") and s["track"] == "nt_q1"]
     ok = (bool(blas.get("faiss")) and bool(blas.get("numpy")) and env.get("OMP_NUM_THREADS") == str(g.cores)
-          and len(sq) == 3 and all(r["omp_threads"] == g.cores and r["q1_threads_used"] == 1 for r in sq))
+          and len(sq) == 3 and all(r["threads"] == "1T" and r["q1_threads_used"] == 1 for r in sq) and len(skipped) == 3
+          and not any(r["engine"].startswith("FAISS SQ8") for r in doc["rows"]))
     return ok, (f"blas numpy={blas.get('numpy')} faiss={blas.get('faiss')}; OMP_NUM_THREADS={env.get('OMP_NUM_THREADS')}; "
-                f"{len(sq)} SQ8 {g.cores}T rows, Q=1 cores_used " + ", ".join(f"{r['cores_used']:.2f}" for r in sq))
+                f"{len(sq)} SQ8 1T rows, cores_used " + ", ".join(f"{r['cores_used']:.2f}" for r in sq)
+                + f"; {len(skipped)} skipped from nt_q1 at {g.cores}T"
+                + (f" ({skipped[0]['reason']})" if skipped else ""))
 
 
 def filtered(g: Gate) -> Any:
@@ -290,6 +307,78 @@ def check12(g: Gate) -> Check:
                 f"banner={'MIXED/DIRTY RUNS' in allowed} row tags={'(!)' in allowed}")
 
 
+def check13(g: Gate) -> Check:
+    rows = g.batch()
+    if rows is None:
+        return False, "batch run failed (batch.log)"
+    bad: list[str] = []
+    prep: list[str] = []  # filtered blocks: request building outside the timer, reported
+    for r in rows:
+        name = f"{r['engine']} {r['budget']}T Q={r['q']} {r['filter']}"
+        if r.get("track") not in ("1t_q1", "nt_q1", "nt_batch", "nt_concurrent") or r["requested_cores"] != r["budget"]:
+            bad.append(f"{name}: track {r.get('track')} at {r.get('requested_cores')} cores")
+            continue
+        cap = r["requested_cores"] * BUDGET_SLACK + PEAK_TICK_SLACK
+        if r["threads"] != "srv" and r["observed_cores_peak"] > cap:
+            bad.append(f"{name}: peak {r['observed_cores_peak']:.2f} > {cap:.2f}")
+        floor = None
+        if r["filter"] == "none" and r["requested_cores"] >= FLOOR_MIN_CORES and r["n_docs"] >= FLOOR_MIN_DOCS:
+            floor = (batch_floor(r["requested_cores"]) if r["track"] == "nt_batch"
+                     else NT_Q1_FLOOR if r["track"] == "nt_q1" else None)
+        if floor is not None and r["observed_cores_mean"] < floor:
+            bad.append(f"{name}: {r['track']} mean {r['observed_cores_mean']:.2f} < {floor:.2f}")
+        if r["q"] > 1 and r["prep_share"] >= 0.05:
+            (bad if r["filter"] == "none" else prep).append(f"{name}: prep_share {r['prep_share']:.1%}")
+    skipped = g.load(f"t{g.cores}/batch_competitors.json")["skipped_ineligible"]
+    need = {e for e in ("zvec Flat (FP32)", "zvec HNSW+INT8 ef128 3x", "PDX IVF F32 all probes", "PDX IVF SQ8 all probes")
+            if not any(s["engine"] == e and s["track"] == "nt_q1" for s in skipped)}
+    nt = [r for r in rows if r["track"] in ("nt_q1", "nt_batch") and r["filter"] == "none"]
+    return not bad and not need, (
+        f"{len(rows)} rows; violations: {bad or 'none'}; missing nt_q1 skip records: {sorted(need) or 'none'}; "
+        f"filtered Q > 1 prep >= 5% (not gated): {prep or 'none'}; "
+        "unfiltered N-core mean cores: " + ", ".join(f"{r['engine']} Q={r['q']} {r['observed_cores_mean']:.2f}" for r in nt))
+
+
+def check14(g: Gate) -> Check:
+    root = Path(tempfile.mkdtemp(prefix="report_tracks_", dir=g.out))
+
+    def mk(name: str, rows: list[dict[str, Any]]) -> Path:
+        d = root / name
+        (d / "t4").mkdir(parents=True)
+        (d / "machine.txt").write_text("Architecture: arm64\nModel name: Test CPU\nCPU(s): 4\n")
+        (d / "manifest.json").write_text(json.dumps({"x": {"ultrafine": {"commit": "a" * 10, "dirty": False}}}))
+        prov = {"git_commit": "a" * 40, "dirty": False, "cores": 4, "engine_versions": {}}
+        (d / "t4" / "batch_competitors.json").write_text(json.dumps({"provenance": prov, "rows": rows}))
+        return d
+
+    def r(engine: str, family: str, track: str, q: int, mean: float) -> dict[str, Any]:
+        return {"dataset": "arxiv768_100k", "n_docs": 100_000, "filter": "none", "q": q, "engine": engine,
+                "engine_family": family, "threads": "4T", "track": track, "requested_cores": 4,
+                "observed_cores_mean": mean, "ms_per_q": 1.0}
+
+    clean = mk("20261218T000000Z-arm64-aaaaaaaaaa", [r("E1", "ultrafine", "nt_q1", 1, 3.9), r("E1", "ultrafine", "nt_batch", 8, 3.9),
+                                                     r("E2", "zvec", "nt_batch", 8, 3.5)])
+    intra = mk("20261218T010000Z-arm64-aaaaaaaaaa", [r("E2", "zvec", "nt_q1", 1, 1.0)])
+    low = mk("20261218T020000Z-arm64-aaaaaaaaaa", [r("E3", "faiss_flat", "nt_batch", 8, 1.0)])
+
+    def report(path: Path, allow: bool = False) -> tuple[int, str, str]:
+        o = root / f"out_{path.name}_{allow}.md"
+        cmd = [PY, "report.py", str(path), "-o", str(o), "--key", str(root / "key.md"), *(["--allow-mixed"] if allow else [])]
+        p = subprocess.run(cmd, cwd=BENCH, capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr, o.read_text() if o.exists() else ""
+
+    c_rc, _, c_md = report(clean)
+    i_rc, i_err, _ = report(intra)
+    l_rc, l_err, _ = report(low)
+    a_rc, _, a_md = report(low, allow=True)
+    split = c_md.count("*Track `nt_q1`, 4 cores*") == 1 and c_md.count("*Track `nt_batch`, 4 cores*") == 1
+    ok = (c_rc == 0 and split and "Active Cores" in c_md and "TRACK VIOLATIONS" not in c_md
+          and i_rc != 0 and "intra-query" in i_err and l_rc != 0 and "< 1.2" in l_err
+          and a_rc == 0 and "TRACK VIOLATIONS" in a_md)
+    return ok, (f"clean rc={c_rc} split={split}; zvec nt_q1 rc={i_rc}; 1.0-core nt_batch rc={l_rc}; "
+                f"--allow-mixed rc={a_rc} banner={'TRACK VIOLATIONS' in a_md}")
+
+
 CHECKS: dict[int, tuple[str, Callable[[Gate], Check]]] = {
     1: ("One pinned subprocess per budget; measured CPU within budget", check1),
     2: ("Distinct-query grading vs f64 oracle; INT16 contract; exact competitors exact", check2),
@@ -303,6 +392,8 @@ CHECKS: dict[int, tuple[str, Callable[[Gate], Check]]] = {
     10: ("Churn >= 3 s on public fsync policies; compaction p99 recorded; Mem0", check10),
     11: ("LangChain first query after build timed; competitor labels", check11),
     12: ("report.py refuses mixed / dirty runs; --allow-mixed banner", check12),
+    13: ("Every row in a track; peak within budget; active-core floors; prep < 5%", check13),
+    14: ("report.py splits tracks, Active Cores, refuses track violations", check14),
 }
 
 

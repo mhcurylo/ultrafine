@@ -32,7 +32,9 @@ class Faiss(Engine[Req]):
                  reads: Any = 0.0, selector: str = "batch") -> None:
         caps = Capabilities(exactness, guarantee, threads or f"{omp}T", "ram",
                             batch_method="native search over the block (OpenMP over queries)", reads=reads)
-        super().__init__(label, caps, build)
+        fam = ("faiss_hnsw" if isinstance(index, faiss.IndexHNSW)
+               else "faiss_sq8" if isinstance(index, faiss.IndexScalarQuantizer) else "faiss_flat")
+        super().__init__(label, caps, build, family=fam)
         self.index, self.ds, self.omp, self.ef, self.rescore = index, ds, omp, ef, rescore
         self.selector = faiss.IDSelectorArray if selector == "array" else faiss.IDSelectorBatch
         self._sel: dict[str, Any] = {}

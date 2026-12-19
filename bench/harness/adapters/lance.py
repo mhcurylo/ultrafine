@@ -49,7 +49,7 @@ class Lance(Engine[Any]):
     def __init__(self, tbl: Any, label: str, build: BuildInfo, exactness: Exactness, guarantee: str,
                  tune: Callable[[Any], Any] = lambda q: q, prefilter: bool = True, threads: str = "auto",
                  reads: Any = 0.0) -> None:
-        super().__init__(label, Capabilities(exactness, guarantee, threads, "mmap", reads=reads), build)
+        super().__init__(label, Capabilities(exactness, guarantee, threads, "mmap", reads=reads), build, family="lancedb")
         self.tbl, self.tune, self.prefilter = tbl, tune, prefilter
 
     def prepare(self, Qb: F32, flt: Filter, k: int) -> Any:

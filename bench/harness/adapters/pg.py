@@ -137,14 +137,13 @@ def prewarm(pg: Postgres, tbl: str) -> dict[str, Any]:
 
 
 class PgEngine(Engine[Any]):
-    callers_ok = False  # one psycopg connection: its calls run one at a time
-
     """`settings` are applied by `activate` (and `RESET` first); the plan must contain `expect`."""
 
     def __init__(self, pg: Postgres, tbl: str, ds: Dataset, label: str, build: BuildInfo, exactness: Exactness,
                  guarantee: str, expect: str, settings: Mapping[str, str], numeric_dates: bool = True) -> None:
         super().__init__(label, Capabilities(exactness, guarantee, "srv", "server",
-                                             reads="scan" if exactness == "exact_fp32" else 0.0), build)
+                                             reads="scan" if exactness == "exact_fp32" else 0.0), build,
+                         family="pgvector_exact" if exactness == "exact_fp32" else "pgvector_hnsw")
         self.pg, self.tbl, self.ds, self.expect, self.settings = pg, tbl, ds, expect, dict(settings)
         self.op = OPS[ds.metric][1]
         self._sql: dict[tuple[str, int], str] = {}

@@ -19,7 +19,7 @@ Req = tuple[F32, Any, int]
 class Pdx(Engine[Req]):
     def __init__(self, ix: Any, label: str, build: BuildInfo, cores: int) -> None:
         super().__init__(label, Capabilities("ann", "No (ADSampling)", f"{cores}T", "ram",
-                                             batch_method="loop over search (1D queries only)"), build)
+                                             batch_method="loop over search (1D queries only)"), build, family="pdx")
         self.ix = ix
         self._allow: dict[str, Any] = {}
 

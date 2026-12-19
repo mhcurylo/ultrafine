@@ -19,7 +19,7 @@ import numpy as np
 from harness import data
 from harness.adapters import Engine
 from harness.provenance import write_result
-from harness.runner import log, measure, reference, row, want
+from harness.runner import log, measure, reference, row, take_skipped, want
 from harness.types import NO_FILTER, Cond, Dataset, Filter, QuerySet
 
 OUT = "batch_competitors.json"
@@ -116,7 +116,7 @@ def main(a: Any, cores: int, desc: str) -> int:
                     for flt in fs:
                         if flt.allowed is not None and eng.label.startswith("USearch"):
                             continue
-                        for t, _ in measure(eng, ref, flt, batches, callers=a.callers):
+                        for t, _ in measure(eng, ref, flt, batches, callers=a.callers, cores=cores):
                             r = row(eng, t, flt, dataset=name, cores=cores)
                             r["exset_queries"] = t.n_graded
                             if t.q > 1:
@@ -129,5 +129,6 @@ def main(a: Any, cores: int, desc: str) -> int:
     finally:
         if srv is not None:
             srv.stop()
-    write_result(OUT, {"cores": cores, "k": a.k, "batches": batches, "rows": rows}, cores, desc)
+    write_result(OUT, {"cores": cores, "k": a.k, "batches": batches, "rows": rows,
+                       "skipped_ineligible": take_skipped()}, cores, desc)
     return 0 if all(r["contract_ok"] for r in rows) else 1

@@ -22,15 +22,43 @@ every number there cites a run directory under `runs/`.
   surprising rows. Raw logs stay in the run directory.
 - Every row in `results.md` states the run directory, machine type, thread count, and the
   statistic (p50/p99 over N queries, or amortized ms per query for batches).
-- Callers: `run.py --callers cores` (the cloud default in `run_stage4.sh`) times every block size
-  of batch, filtered, systems (filter cliff) and tenants again from as many Python threads as the
-  core budget, all sharing one engine handle inside the same pinned budget, the way an
-  application's threads call a library. The row is kept only for an engine that cannot span the
-  budget from one caller: its multi-caller QPS must reach 1.25 times the one-caller QPS at that
-  block size (`runner.CALLERS_GAIN`); the one-caller row records it as `callers_qps` either way.
-  Kept rows read `threads` as `<engine threads>/<N>C` and report QPS over wall time. pgvector and
-  sqlite-vec (one connection) get no such cells, nor does ultrafine: it serves one caller across
-  the whole thread budget.
+
+## Tracks
+
+Every timed row of the `run.py` suites belongs to one workload track (`harness/capabilities.py`),
+and a table holds one track at one core budget. A row at an N-core budget is an engine configured
+for all N cores; a 1-thread configuration is timed under the 1-core budget only.
+
+| Track | Budget | Load | Engines |
+| --- | --- | --- | --- |
+| `1t_q1` | 1 core | Q=1, one caller | every engine (the only track for single-threaded ones) |
+| `nt_q1` | N > 1 cores | Q=1, one caller | `supports_intra_query_mt` only; Q=1 is never wrapped in a pool |
+| `nt_batch` | N > 1 cores | one call of Q >= max(8, N) | `supports_inter_query_mt` with a batch path |
+| `nt_concurrent` | N > 1 cores | N callers of Q=1 on one handle (`--callers`) | every engine whose handle takes concurrent callers |
+
+- `capabilities.CAPS` states per engine family: intra- and inter-query parallelism, `batch_mode`
+  (`native` call, `thread_pool` over single-query calls for engines that release the GIL,
+  `loop` of calls that each span the budget, or `none`), Qdrant's indexing threshold, and the
+  documented cases where an N-core row runs on about one core (ultrafine below 8,192 allowed rows,
+  `SCAN_PAR_MIN_DOCS`; Edge on a filter held by one segment). Suites never branch on engine names
+  for eligibility.
+- A cell outside every track or excluded by the engine's capabilities is not run; the result JSON
+  lists it under `skipped_ineligible` with the reason. A `ThreadPoolExecutor` exists only inside
+  an `nt_batch` cell of a `thread_pool` engine (`Engine.pool`).
+- Every row records `track`, `requested_cores`, `observed_cores_mean` (process-tree CPU over wall
+  time), `observed_cores_peak` (over 0.25 s windows), `batch_size`, `batch_mode` and
+  `prep_share`; `fallback_exact_expected` marks an ANN row on a corpus whose segments stay under
+  the engine's indexing threshold (scanned, not searched by HNSW).
+- `run.py gate` (check 13) fails a row outside its budget (peak > 1.05 N), an unfiltered
+  100k-row row at N >= 4 under the active-core floor (`nt_batch` min(1.5, 0.35 N), `nt_q1` 1.3),
+  and unfiltered Q > 1 prep over 5%. `report.py` splits tables by track, prints Active Cores, and refuses
+  (`--allow-mixed` renders under a banner) a mixed table, an `nt_q1` row of an engine without
+  intra-query parallelism, a row in no track, and an unfiltered N-core row under 1.2 cores.
+- Callers (`nt_concurrent`): `run.py --callers cores` (the cloud default in `run_stage4.sh`) times
+  Q=1 again from as many Python threads as the core budget, sharing one engine handle inside the
+  same pinned budget, the way an application's threads call a library. Rows read `threads` as
+  `<engine threads>/<N>C` and report QPS over wall time. pgvector and sqlite-vec hold one
+  connection and get none.
 
 ## Comparing runs
 

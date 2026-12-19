@@ -20,7 +20,7 @@ from typing import Any
 from harness import data, metrics
 from harness.adapters import Engine
 from harness.provenance import CACHE, write_result
-from harness.runner import Reference, log, measure, reference, row, want
+from harness.runner import Reference, log, measure, reference, row, take_skipped, want
 from harness.types import NO_FILTER, Dataset, Exactness, QuerySet
 
 OUT = "v2_standalone_pareto.json"
@@ -41,7 +41,6 @@ def add_args(ap: argparse.ArgumentParser) -> None:
 class Ctx:
     def __init__(self, a: Any, cores: int, ds: Dataset, ref: Reference, rows: list[dict[str, Any]], tmp: Path) -> None:
         self.a, self.cores, self.ds, self.ref, self.rows, self.tmp = a, cores, ds, ref, rows, tmp
-        self.th = [1] if ds.n < 8192 or cores == 1 else [1, cores]
         self.meta = {"suite": ds.name, "n_docs": ds.n, "dim": ds.dim, "metric": ds.metric,
                      "n_queries": ref.qs.n_distinct, "k": K, "ref_kind": "fp64" if ds.metric == "l2" else "int16"}
         self.beir: tuple[list[str], list[str], dict[str, dict[str, int]]] | None = None
@@ -50,7 +49,7 @@ class Ctx:
         for eng in engs:
             if not want(self.a, eng.label):
                 continue
-            for t, preds in measure(eng, self.ref):
+            for t, preds in measure(eng, self.ref, cores=self.cores):
                 r = row(eng, t, NO_FILTER, **self.meta)
                 gt = self.ref.fp[NO_FILTER.name]
                 r["ndcg_fp32"] = metrics.ndcg_vs(preds, gt)
@@ -67,11 +66,11 @@ def ultrafine(c: Ctx) -> None:
     from harness.adapters import uf
 
     if c.ds.metric == "cosine":
-        c.run(uf.engines(c.ds, c.cores, c.tmp, "index", threads=tuple(1 if t == 1 else None for t in c.th)))
+        c.run(uf.engines(c.ds, c.cores, c.tmp, "index"))
         if c.ds.n <= 100_000:
-            c.run(uf.engines(c.ds, c.cores, c.tmp, "store", threads=(1,) if c.ds.n < 8192 else (None,)))
+            c.run(uf.engines(c.ds, c.cores, c.tmp, "store"))
     else:
-        c.run(uf.engines(c.ds, c.cores, c.tmp, "store", threads=tuple(1 if t == 1 else None for t in c.th)))
+        c.run(uf.engines(c.ds, c.cores, c.tmp, "store"))
 
 
 def faiss_rows(c: Ctx) -> None:
@@ -80,27 +79,28 @@ def faiss_rows(c: Ctx) -> None:
     ds = c.ds
     fl, b = fa.flat(ds)
     kind = "L2" if ds.metric == "l2" else "IP"
-    c.run(fa.Faiss(fl, f"FAISS IndexFlat{kind} (FP32)", b, ds, n, "exact_fp32", "Exact FP32", reads="scan") for n in c.th)
+    n = c.cores
+    c.run([fa.Faiss(fl, f"FAISS IndexFlat{kind} (FP32)", b, ds, n, "exact_fp32", "Exact FP32", reads="scan")])
     del fl
     sq, b = fa.sq8(ds, f"sq8_{ds.metric}_{ds.name}", c.cores)
-    for n in c.th:
-        # SQ8 parallelises over queries only: a Q = 1 search runs on one thread at any omp setting.
-        engs = [fa.Faiss(sq, "FAISS SQ8 (raw INT8)", b, ds, n, "ann", "No")]
-        engs += [fa.Faiss(sq, f"FAISS SQ8 + {m}x rescore (top-{min(ds.n, K * m)})", b, ds, n, "ann_rescore",
-                          "No (heuristic)", rescore=m, reads=float(m)) for m in (3, 5)]
-        for e in engs:
-            e.info.update(omp_threads=n, q1_threads_used=1)
-        c.run(engs)
+    # SQ8 parallelises over queries only: a Q = 1 search runs on one thread at any omp setting,
+    # so its Q = 1 rows come from the 1-core budget (`capabilities.CAPS["faiss_sq8"]`).
+    engs = [fa.Faiss(sq, "FAISS SQ8 (raw INT8)", b, ds, n, "ann", "No")]
+    engs += [fa.Faiss(sq, f"FAISS SQ8 + {m}x rescore (top-{min(ds.n, K * m)})", b, ds, n, "ann_rescore",
+                      "No (heuristic)", rescore=m, reads=float(m)) for m in (3, 5)]
+    for e in engs:
+        e.info.update(omp_threads=n, q1_threads_used=1)
+    c.run(engs)
 
 
 def usearch_rows(c: Ctx) -> None:
     from harness.adapters import usearch_ as us
 
     if c.ds.name == "scifact_384d":
-        c.run(us.Exact(c.ds, "USearch exact f32", n) for n in c.th)
+        c.run([us.Exact(c.ds, "USearch exact f32", c.cores)])
     for dt in ("f32", "i8"):
         ix, b = us.hnsw(c.ds, f"hnsw_{c.ds.metric}_{dt}_m32_efc128_{c.ds.name}", dt, c.cores)
-        c.run(us.Hnsw(ix, f"USearch HNSW-{dt} (M=32, efS={ef})", b, ef, 1) for ef in (16, 64, 128))
+        c.run(us.Hnsw(ix, f"USearch HNSW-{dt} (M=32, efS={ef})", b, ef, c.cores) for ef in (16, 64, 128))
 
 
 def hnsw_built(system: str, indexed: int) -> bool:
@@ -216,5 +216,5 @@ def main(a: Any, cores: int, desc: str) -> int:
             pg.stop()
         if srv is not None:
             srv.stop()
-    write_result(OUT, {"qdrant_grpc_ping": ping, "rows": rows}, cores, desc)
+    write_result(OUT, {"qdrant_grpc_ping": ping, "rows": rows, "skipped_ineligible": take_skipped()}, cores, desc)
     return 0 if all(r["contract_ok"] for r in rows) else 1

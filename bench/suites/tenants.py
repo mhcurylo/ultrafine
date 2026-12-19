@@ -32,6 +32,7 @@ from harness import data, metrics, runner
 from harness.adapters import Engine
 from harness.provenance import write_result
 from harness.runner import log, row, want
+from harness.capabilities import Track
 from harness.types import I64, Cond, Dataset, Filter, QuerySet, Timing
 
 OUT = "tenants_results.json"
@@ -126,11 +127,15 @@ def truth(ds: Dataset, Qd: np.ndarray, b: Band, q: int) -> tuple[list[np.ndarray
     return b.truth[q]
 
 
-def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, callers: int = 1) -> Timing:
-    """`runner.measure` with block `j` under `b.filters[j mod len]`: one untimed pass, then timed
-    passes until `MIN_TIMED_S` from `callers` Python threads (caller `i` starts at block
-    `i * blocks / callers`); grades the distinct prefix per query against its own filter."""
+def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, callers: int, track: Track,
+                 cores: int) -> Timing:
+    """`runner.measure` of one `runner.plan` cell with block `j` under `b.filters[j mod len]`: one
+    untimed pass, then timed passes until `MIN_TIMED_S` from `callers` Python threads (caller `i`
+    starts at block `i * blocks / callers`); grades the distinct prefix per query against its own
+    filter."""
     Qt, nd = qs.timing, qs.n_distinct
+    eng.track = track
+    runner.note_corpus(eng, ds)
     blocks = [(Qt[i : i + q], b.filters[(i // q) % len(b.filters)]) for i in range(0, len(Qt), q)]
     eng.activate()
 
@@ -151,7 +156,8 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, c
     if callers == 1:
         one_pass()
     eng.reads.clear()
-    lats, prep, reps, wall, cpu, first = runner.timed(one_pass, callers, eng.activate)
+    lats, prep, reps, wall, cpu, first, peak = runner.timed(one_pass, callers, eng.activate)
+    eng.track = None
     graded = first[2][:nd]
     fp, r16, which = truth(ds, qs.distinct, b, q)
     exset = 0.0
@@ -171,8 +177,8 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, c
         q=q, n_timed=len(Qt), passes=reps, n_graded=nd,
         mean_ms=st["mean_ms"], p50_ms=st["p50_ms"], p95_ms=st["p95_ms"], p99_ms=st["p99_ms"],
         ms_per_query=mpq, qps=qps, prep_share=prep_share,
-        cores_used=cpu / wall if wall > 0 else 0.0, callers=callers,
-        exact_set_fp32=exset / nd, recall_fp32=metrics.recall_at_k(graded, gt_fp),
+        cores_used=cpu / wall if wall > 0 else 0.0, callers=callers, cores_peak=peak, track=track,
+        requested_cores=cores, exact_set_fp32=exset / nd, recall_fp32=metrics.recall_at_k(graded, gt_fp),
         exact_set_ref=metrics.set_match(graded, gt_16), recall_ref=metrics.recall_at_k(graded, gt_16),
         exact_reads=reads,
     )
@@ -184,7 +190,7 @@ def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int
 
     key = f"tenants_{ds.name}_t{a.tenants}_z{a.zipf:g}"  # cached shards hold these payloads
 
-    th: list[int | None] = [1] if cores == 1 else [1, None]
+    th: list[int | None] = [1 if cores == 1 else None]
     idx: dict[str, uf.PayloadKind] = {"tenant": "keyword", "cat": "integer"}
     out: list[Engine[Any]] = []
     for cluster, tag in ((None, "insertion order"), ("tenant", 'cluster_by("tenant")')):
@@ -209,21 +215,21 @@ def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int
 
         kinds = {"tenant": "keyword", "cat": "integer"}
         col = key.replace(".", "p")
-        for suffix, tag, layout in (("", "", {}), ("_ten", " + is_tenant", {"tenant": "tenant"})):
-            sb, state = qd.collection(srv, ds, col + suffix, cores, kinds, batch=10_000, **layout)
+        for suffix, tag, tenant_key in (("", "", None), ("_ten", " + is_tenant", "tenant")):
+            sb, state = qd.collection(srv, ds, col + suffix, cores, kinds, batch=10_000, tenant=tenant_key)
             out += [qd.ServerEngine(srv, col + suffix, f"Qdrant server HNSW+INT8 (rescore=3x){tag}", sb, state),
                     qd.ServerEngine(srv, col + suffix, f"Qdrant server exact=True{tag}", sb, state, exact=True)]
         sb, state = qd.collection(srv, ds, col + "_ten_m0pm16", cores, kinds, batch=10_000, tenant="tenant",
                                   m=0, payload_m=16)
-        e = qd.ServerEngine(srv, col + "_ten_m0pm16", "Qdrant server m=0 payload_m=16 + is_tenant (override)", sb, state)
-        e.info["override"] = "m=0, payload_m=16: Qdrant's documented multitenancy layout; unfiltered search has no graph"
-        out.append(e)
+        se = qd.ServerEngine(srv, col + "_ten_m0pm16", "Qdrant server m=0 payload_m=16 + is_tenant (override)", sb, state)
+        se.info["override"] = "m=0, payload_m=16: Qdrant's documented multitenancy layout; unfiltered search has no graph"
+        out.append(se)
     if want(a, "FAISS", family=True):
         from harness.adapters import faiss_ as fa
 
         fl, fb = fa.flat(ds)
-        out += [fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, t or cores, "exact_fp32", "Exact FP32",
-                         reads="scan") for t in th]
+        out.append(fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32",
+                            reads="scan"))
     if want(a, "zvec", family=True):
         from harness.adapters import zvec_ as zv
 
@@ -261,8 +267,8 @@ def main(a: Any, cores: int, desc: str) -> int:
             for eng in engs:
                 if not want(a, eng.label):
                     continue
-                cells = [(q, 1) for q in batches] + ([(q, a.callers) for q in batches] if a.callers > 1 and eng.callers_ok else [])
-                for t, _ in runner.keep_callers([(measure_band(eng, ds, qs, b, q, c), None) for q, c in cells]):
+                for q, c, track in runner.plan(eng, cores, batches, a.callers):
+                    t = measure_band(eng, ds, qs, b, q, c, track, cores)
                     r = row(eng, t, Filter(b.shape if b.target == 0 else f"{b.shape} m~{b.target}"),
                             shape=b.shape, band_m=b.target, m_mean=b.m_mean, n_filters=len(b.filters),
                             filters=[f.name for f in b.filters], k=K)
@@ -270,5 +276,6 @@ def main(a: Any, cores: int, desc: str) -> int:
                     log(r)
     if srv is not None:
         srv.stop()
-    write_result(OUT, {"tenants": a.tenants, "zipf": a.zipf, "dataset": a.dataset, "rows": rows}, cores, desc)
+    write_result(OUT, {"tenants": a.tenants, "zipf": a.zipf, "dataset": a.dataset, "rows": rows,
+                       "skipped_ineligible": runner.take_skipped()}, cores, desc)
     return 0 if all(r["contract_ok"] for r in rows) else 1

@@ -9,7 +9,6 @@ pool. `zvec.init` takes one configuration per process.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -109,13 +108,14 @@ class Zvec(Engine[Any]):
     def __init__(self, col: Any, label: str, build: BuildInfo, cores: int, exactness: Exactness, guarantee: str,
                  ef: int | None = None, refine: float | None = None, reads: Any = 0.0, storage: Any = "mmap",
                  rewrite: Callable[[Cond], Cond] | None = None) -> None:
-        super().__init__(label, Capabilities(exactness, guarantee, "1T", storage, batch_method=BATCH_METHOD, reads=reads), build)
+        super().__init__(label, Capabilities(exactness, guarantee, f"{cores}T", storage, batch_method=BATCH_METHOD,
+                                             reads=reads), build, family="zvec")
         import zvec
 
         self.col, self.rewrite = col, rewrite
         self.param = (None if ef is None else zvec.HnswQueryParam(ef=ef) if refine is None
                       else zvec.HnswQueryParam(ef=ef, is_using_refiner=True, scale_factor=refine))
-        self.pool = ThreadPoolExecutor(cores)
+        self.cores = cores
 
     def prepare(self, Qb: F32, flt: Filter, k: int) -> Any:
         import zvec
@@ -129,4 +129,4 @@ class Zvec(Engine[Any]):
         zqs, f, k = req
         if len(zqs) == 1:
             return [self._one(zqs[0], f, k)]
-        return list(self.pool.map(lambda zq: self._one(zq, f, k), zqs))
+        return list(self.pool(self.cores).map(lambda zq: self._one(zq, f, k), zqs))

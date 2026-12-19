@@ -47,9 +47,8 @@ def _caps(threads: int | None, cores: int) -> Capabilities:
 
 
 class Store(Engine[tuple[F32, str | None, int]]):
-    callers_ok = False  # one caller spreads each block over the thread budget
     def __init__(self, st: VerifiedStore, label: str, build: BuildInfo, cores: int, threads: int | None) -> None:
-        super().__init__(label, _caps(threads, cores), build)
+        super().__init__(label, _caps(threads, cores), build, family="ultrafine")
         self.st, self.threads = st, threads
 
     def prepare(self, Qb: F32, flt: Filter, k: int) -> tuple[F32, str | None, int]:
@@ -67,9 +66,8 @@ class Store(Engine[tuple[F32, str | None, int]]):
 
 
 class Index(Engine[tuple[F32, I64 | None, int]]):
-    callers_ok = False  # one caller spreads each block over the thread budget
     def __init__(self, ix: VerifiedIndex, label: str, build: BuildInfo, cores: int, threads: int | None) -> None:
-        super().__init__(label, _caps(threads, cores), build)
+        super().__init__(label, _caps(threads, cores), build, family="ultrafine")
         self.ix, self.threads = ix, threads
 
     def prepare(self, Qb: F32, flt: Filter, k: int) -> tuple[F32, I64 | None, int]:
@@ -133,9 +131,10 @@ def build_index(ds: Dataset, path: Path) -> tuple[VerifiedIndex, BuildInfo]:
 
 
 def engines(ds: Dataset, cores: int, tmp: Path, kind: Literal["index", "store"] = "store",
-            indexes: Mapping[str, PayloadKind] | None = None, threads: tuple[int | None, ...] = (1, None)) -> list[Engine[Any]]:
-    """One engine per `threads` entry over one built index (1T row dropped when `cores == 1`)."""
-    ths = [t for t in threads if not (cores == 1 and t is None)]
+            indexes: Mapping[str, PayloadKind] | None = None) -> list[Engine[Any]]:
+    """One engine over one built index, on the calling thread at `cores == 1` and on the
+    budget's pool otherwise."""
+    ths = [1 if cores == 1 else None]
     out: list[Engine[Any]] = []
     if kind == "index":
         ix, b = build_index(ds, tmp / f"{ds.name}_uf.bin")

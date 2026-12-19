@@ -164,10 +164,11 @@ class Timing:
     """One (engine, filter, batch size) measurement. Latencies are per call (one call = one block
     of `q` queries) over `passes` passes of the `n_timed` timing queries; `ms_per_query` amortises
     over all of them. `cores_used` is the CPU time
-    of this process tree (this process plus servers it started) over the timed wall time.
+    of this process tree (this process plus servers it started) over the timed wall time, and
+    `cores_peak` the highest such ratio over `capabilities.PEAK_WINDOW_S` windows of it.
     `prep_share` is request construction (outside the timer) over the timed time. `callers` is
-    the number of Python threads issuing calls at once (`runner.timed`). On a one-caller row,
-    `callers_qps` is the QPS the multi-caller cell at the same block size reached, if one ran."""
+    the number of Python threads issuing calls at once (`runner.timed`). `track` is the workload
+    track (`capabilities.Track`) and `requested_cores` the core budget it ran under."""
 
     q: int
     n_timed: int
@@ -187,4 +188,6 @@ class Timing:
     recall_ref: float | None
     exact_reads: float
     callers: int = 1
-    callers_qps: float | None = None
+    cores_peak: float = 0.0
+    track: str = ""
+    requested_cores: int = 0

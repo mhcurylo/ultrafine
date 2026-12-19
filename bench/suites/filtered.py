@@ -19,7 +19,7 @@ import numpy as np
 from harness import data
 from harness.adapters import Engine
 from harness.provenance import write_result
-from harness.runner import log, measure, reference, row, want
+from harness.runner import log, measure, reference, row, take_skipped, want
 from harness.types import Cond, Dataset, Filter, QuerySet
 
 OUT = "filtered_results.json"
@@ -33,16 +33,16 @@ def add_args(ap: argparse.ArgumentParser) -> None:
 def engines(a: Any, ds: Dataset, cores: int, tmp: Path, srv: Any, states: dict[str, Any]) -> list[Engine[Any]]:
     from harness.adapters import uf
 
-    th = [1] if cores == 1 else [1, cores]
     ix, b = uf.build_index(ds, tmp / "uf_exact.bin")
-    out: list[Engine[Any]] = [uf.Index(ix, "ultrafine_vec.search_filtered (ord)", b, cores, 1 if t == 1 else None) for t in th]
+    out: list[Engine[Any]] = [uf.Index(ix, "ultrafine_vec.search_filtered (ord)", b, cores, 1 if cores == 1 else None)]
     if want(a, "FAISS", family=True):
         from harness.adapters import faiss_ as fa
 
         fl, fb = fa.flat(ds)
         h, hb = fa.hnsw(ds, "hnsw_ip_m32_efc128_arxiv768_100k", cores)
-        out += [fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, t, "exact_fp32", "Exact FP32", reads="scan") for t in th]
-        out += [fa.Faiss(h, f"FAISS HNSW-f32 + IDSelector (efS={ef})", hb, ds, 1, "ann", "No (ANN)", ef=ef) for ef in (64, 128)]
+        out += [fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32", reads="scan")]
+        out += [fa.Faiss(h, f"FAISS HNSW-f32 + IDSelector (efS={ef})", hb, ds, cores, "ann", "No (ANN)", ef=ef)
+                for ef in (64, 128)]
     if want(a, "LanceDB", family=True):
         from harness.adapters import lance
 
@@ -105,7 +105,7 @@ def main(a: Any, cores: int, desc: str) -> int:
                 for eng in engs:
                     if not want(a, eng.label):
                         continue
-                    for t, _ in measure(eng, ref, flt, callers=a.callers):
+                    for t, _ in measure(eng, ref, flt, callers=a.callers, cores=cores):
                         r = row(eng, t, flt, selectivity_pct=p, k=K)
                         r["mean_exact_reads"] = t.exact_reads
                         rows.append(r)
@@ -113,5 +113,5 @@ def main(a: Any, cores: int, desc: str) -> int:
     finally:
         if srv is not None:
             srv.stop()
-    write_result(OUT, {"qdrant_state": states, "rows": rows}, cores, desc)
+    write_result(OUT, {"qdrant_state": states, "rows": rows, "skipped_ineligible": take_skipped()}, cores, desc)
     return 0 if all(r["contract_ok"] for r in rows) else 1

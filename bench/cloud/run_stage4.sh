@@ -10,7 +10,8 @@
 #        TENANT_MIN_DOCS (tenant_load `--min-docs`, default 8192,8192), STORE_CELLS (store_load),
 #        STORE_MIN_DOCS (store_load `--min-docs`, default 8192,131072),
 #        CALLERS (run.py `--callers` for batch_competitors, standalone_systems, filtered, tenants;
-#        default `cores`: every block size again from as many Python threads as cores; 1 = off),
+#        default `cores`: Q=1 again from as many Python threads as cores, the nt_concurrent
+#        track; 1 = off),
 #        ULTRA_ONLY=1 (skip Postgres/Qdrant setup; ultrafine rows only, plus the FAISS Flat canary in
 #        batch_competitors; rig_competitors Option A; pdx_head_to_head full)
 set -u

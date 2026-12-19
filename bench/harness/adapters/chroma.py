@@ -46,7 +46,7 @@ def where(flt: Filter) -> dict[str, Any] | None:
 class Chroma(Engine[Any]):
     def __init__(self, col: Any, label: str, build: BuildInfo, cores: int) -> None:
         super().__init__(label, Capabilities("ann", "No (ANN)", f"{cores}T", "mmap",
-                                             batch_method="query(query_embeddings=block)"), build)
+                                             batch_method="query(query_embeddings=block)"), build, family="chroma")
         self.col = col
 
     def prepare(self, Qb: F32, flt: Filter, k: int) -> Any:

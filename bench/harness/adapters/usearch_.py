@@ -29,7 +29,7 @@ class Exact(Engine[Req]):
     def __init__(self, ds: Dataset, label: str, threads: int) -> None:
         super().__init__(label, Capabilities("exact_fp32", "Exact FP32", f"{threads}T", "ram",
                                              batch_method="native search over the block", reads="scan"),
-                         BuildInfo(0.0, threads, ds.D.nbytes / 1e6, "RAM"))
+                         BuildInfo(0.0, threads, ds.D.nbytes / 1e6, "RAM"), family="usearch_exact")
         self.ds, self.threads = ds, threads
 
     def prepare(self, Qb: F32, flt: Filter, k: int) -> Req:
@@ -45,7 +45,7 @@ class Exact(Engine[Req]):
 class Hnsw(Engine[Req]):
     def __init__(self, ix: Any, label: str, build: BuildInfo, ef: int, threads: int) -> None:
         super().__init__(label, Capabilities("ann", "No (ANN)", f"{threads}T", "ram",
-                                             batch_method="native search over the block"), build)
+                                             batch_method="native search over the block"), build, family="usearch_hnsw")
         self.ix, self.ef, self.threads = ix, ef, threads
 
     def activate(self) -> None:

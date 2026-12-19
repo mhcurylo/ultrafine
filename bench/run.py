@@ -34,8 +34,8 @@ def main() -> int:
     sel.add_argument("--self-only", "--only-ultrafine", dest="self_only", action="store_true")
     sel.add_argument("--baseline", default=None, metavar="SUBSTR")
     ap.add_argument("--callers", default="1", metavar="N|cores",
-                    help="also time every block size from N Python threads sharing each engine (`cores`: the core budget); "
-                         "batch, filtered, systems (filter cliff), tenants")
+                    help="also time Q=1 from N Python threads sharing each engine, the nt_concurrent track "
+                         "(`cores`: the core budget); batch, filtered, systems (filter cliff), tenants")
     a, rest = ap.parse_known_args()
     budgets = [int(c) for c in (a.cores or "4").split(",")]
     if len(budgets) > 1:
