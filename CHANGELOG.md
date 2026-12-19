@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-19
+
+### Changed
+- An `and` filter evaluates its terms from the smallest estimated match count, and checks a term whose estimate is at least 16 times the rows matched so far on those rows only, instead of building the term's full set and intersecting it. Filtered search, arXiv 1M × 768, one caller, Q = 1, p50 against `0.3.1` for `tenant AND cat < 10`: 256-row tenants 0.31–0.38×, 1,024-row tenants 0.43–0.58×, clustered 4,096-row tenants 0.65–0.68×, tenants of 16k rows and up 0.96–1.13× (GCP c4d-standard-8 at 4 threads, c4a-standard-8 at 8 threads). Results are unchanged.
+- Integer, float and datetime payload indexes keep a slot-to-position column for that check: 4 bytes per slot (4 MB per field at 1M slots), when the field holds a value for at least a quarter of the slots. 1M rows with two indexed integer fields (Apple M5): open 3–4% slower, single-row updates about 3% slower in total.
+
 ## [0.3.1] - 2026-12-19
 
 ### Added

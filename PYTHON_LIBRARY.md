@@ -1,4 +1,4 @@
-# `ultrafine-vec` — Python Library Guide (`v0.3.1`)
+# `ultrafine-vec` — Python Library Guide (`v0.3.2`)
 
 An embedded Python + SIMD Rust exact vector search library that stores block-32 `INT8` codes in RAM (`~3.5×` less memory than `FP32`), keeps exact `INT16` reference vectors memory-mapped on disk, and uses a zero-axiom Lean 4–verified interval-order guardrail to guarantee exact top-`k` recall relative to `INT16` brute force.
 
@@ -23,7 +23,7 @@ An embedded Python + SIMD Rust exact vector search library that stores block-32 
 ## 2. Supported Platforms & Honest Boundaries
 
 - **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.89`. Windows is not supported.
-- **Format stability (`0.x`):** During `0.x`, on-disk formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `UFD1`, `store_state.bin`, `UFS1`) may change between minor releases, and no migration tool ships (see [`DECISIONS.md` D-109](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). `0.3.1` opens stores written by `0.2.x`; `0.2.x` does not open a store that `0.3.1` has checkpointed into delta chunks. `list_page` and `upsert_exact` provide logical export and import.
+- **Format stability (`0.x`):** During `0.x`, on-disk formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `UFD1`, `store_state.bin`, `UFS1`) may change between minor releases, and no migration tool ships (see [`DECISIONS.md` D-109](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). `0.3.2` opens stores written by `0.2.x`; `0.2.x` does not open a store that `0.3.2` has checkpointed into delta chunks. `list_page` and `upsert_exact` provide logical export and import.
 - **Single-node embedded library:** Single-writer advisory `.lock` (`File::try_lock`), checksummed `UFW1` WAL crash recovery, atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and `roaring` + `BTreeMap` payload indexes. No distributed sharding or replication.
 - **Reference precision:** The top-`k` ids and their order equal an `INT16` brute-force search (`S_REF = 32767`); exact-score ties break by `id` ascending.
 - **Linear scan scaling:** Unfiltered exact scan is `O(n)`. Above ~100k–1M vectors, approximate HNSW indexes are faster at the cost of exactness and determinism (see [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)).

@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Version
-      placeholder: "e.g. 0.3.1 (Python 3.12 / Rust 1.89+)"
+      placeholder: "e.g. 0.3.2 (Python 3.12 / Rust 1.89+)"
     validations:
       required: true
   - type: dropdown
