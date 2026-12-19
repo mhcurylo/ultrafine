@@ -47,7 +47,14 @@ below 1 is better.
 - Wake-up 10-17 us (3-5% of a clustered 16k query, 0.3 ms).
 - p99: 1.00-1.05x in most cells, from 0.37x to 2.52x elsewhere (one point each, both directions: Mac noise). Unfiltered p99 1.27-1.42x in three mixed cells.
 - Free core: filtered only, 1.00 up to 80% load and 0.00-0.86 at 95%; mixed, 0.91 / 0.74 / 0.51 / 0.00-0.07 / 0.00 at 10 / 30 / 50 / 80 / 95%. In filtered-only traffic a helper would find a core over most of the load range; with unfiltered waves it would not from 50%.
-**Step 2, if step 1 passes:** build the morsel scan behind `__internals` with D-114's kill test on clustered 16k / 65k / 131k and scattered 4k / 8k.
+**amd c4d, 4 cores, arXiv 1M, H = 3 (`bench/runs/2026-12-19T1653Z-x86-c4d-d16ae4e988`):** step 1 fails as specified.
+- Capacity: 0.97-1.00x except random 4,096, 0.92x (2,025 -> 1,872 QPS).
+- 10-50% load: p50 and p99 within 1.07x everywhere; wake-up 5-14 us at 10-30%.
+- 80-95% load, filtered only: p50 1.08-1.37x worse (block 16,384 at 95%: 0.92 -> 1.27 ms; random 4,096: 1.77 -> 2.41 ms), p99 1.14-1.36x and 3.81x (random 4,096, 95%). Mixed 80%: p99 1.13x / 1.22x (block 16,384 / random 4,096).
+- Wake-up 70-850 us at 80-95%: with 4 callers and 4 pool threads on 4 pinned CPUs, a woken helper preempts a caller. The bad cells are the ones where `h free` is low (0.0-0.36), i.e. helpers a core check would not have posted.
+- This run's capacities match T1318Z / T1341Z (block 65,536 884 against 880-891; block 16,384 4,248 against 4,488), so the halved capacities of kt-f89ab2b came from that VM (S-2 caveat).
+**Step 1b (`+idleH`):** post `min(H, pool - busy)` helpers, counting the request itself, so helpers go only onto cores no request occupies. Runs on the Mac and amd (TAG `idle-2e09677`).
+**Step 2, if step 1b passes:** build the morsel scan behind `__internals` with D-114's kill test on clustered 16k / 65k / 131k and scattered 4k / 8k.
 **Refs:** `rust/examples/fanout_load.rs` (`+noopH`); D-114, D-115.
 
 ## S-4 INVESTIGATING: AND probes later terms over the running set (D-117 forward-column revival) (2026-12-19)
