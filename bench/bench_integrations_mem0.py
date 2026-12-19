@@ -63,6 +63,7 @@ def latency_stats(lats_ms: list[float]) -> dict[str, float]:
         "p50_ms": float(np.percentile(arr, 50)),
         "p95_ms": float(np.percentile(arr, 95)),
         "p99_ms": float(np.percentile(arr, 99)),
+        "max_ms": float(arr.max()),
         "qps": 1000.0 / mean_ms if mean_ms > 0 else 0.0,
     }
 
@@ -220,6 +221,7 @@ def bench_concurrent_churn(
         print(
             f"  {name:26s} | ops={n_ops:5d} ({res['ops_per_sec']:7.1f} ops/s) | "
             f"search p50={sch_p50:6.3f}ms | update p50={upd_p50:6.3f}ms | delete p50={del_p50:6.3f}ms | "
+            f"max op={max((v.get('max_ms', 0.0) for v in res['op_latencies'].values()), default=0.0):7.1f}ms | "
             f"err={len(errors)} res={resurrected}"
         )
         return res
@@ -368,14 +370,18 @@ def bench_temporal_and_batch(
         if n_docs == 50_000:
             assert q100_arr is not None and gt_100 is not None
             t0 = time.perf_counter()
-            for qv in q100:
-                _ = uf.search("q", qv, top_k=10, filters=uf_flt)
+            seq_out = [uf.search("q", qv, top_k=10, filters=uf_flt) for qv in q100]
             seq_ms = (time.perf_counter() - t0) * 1000.0
 
             t0 = time.perf_counter()
             batch_out = uf.search_batch(["q"] * len(q100), q100, top_k=10, filters=uf_flt)
             bat_ms = (time.perf_counter() - t0) * 1000.0
-            bat_ex = eval_exset([[r.id for r in row] for row in batch_out], q100_arr, gt_100)
+            bat_ids = [[r.id for r in row] for row in batch_out]
+            seq_ids = [[r.id for r in row] for row in seq_out]
+            # Contract: search_batch returns the same ids in the same order as per-query search.
+            same = bat_ids == seq_ids
+            seq_ex = eval_exset(seq_ids, q100_arr, gt_100)
+            bat_ex = eval_exset(bat_ids, q100_arr, gt_100)
             batch_rows.append({
                 "engine": "UltrafineMem0VectorStore",
                 "n_queries": 100,
@@ -384,8 +390,12 @@ def bench_temporal_and_batch(
                 "ms_per_query": bat_ms / 100.0,
                 "speedup": seq_ms / bat_ms,
                 "exact_set_fp32": bat_ex,
+                "exact_set_fp32_seq": seq_ex,
+                "batch_equals_seq": same,
             })
-            print(f"  [search_batch 100q @ 50k] {'UltrafineMem0VectorStore':26s}: seq={seq_ms:6.1f}ms vs batch={bat_ms:6.1f}ms ({bat_ms/100.0:.3f} ms/q, {seq_ms/bat_ms:.2f}x, ExSet={100*bat_ex:5.1f}%)")
+            print(f"  [search_batch 100q @ 50k] {'UltrafineMem0VectorStore':26s}: seq={seq_ms:6.1f}ms vs batch={bat_ms:6.1f}ms ({bat_ms/100.0:.3f} ms/q, {seq_ms/bat_ms:.2f}x, ExSet={100*bat_ex:5.1f}%, seq ExSet={100*seq_ex:5.1f}%, batch==seq: {same})")
+            if not same:  # recorded, not raised: the cloud run keeps the remaining sections
+                print("  !! UltrafineMem0VectorStore.search_batch differs from per-query search", flush=True)
         del uf
         if only_ultrafine:
             gc.collect()

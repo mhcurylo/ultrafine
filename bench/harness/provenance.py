@@ -154,7 +154,7 @@ def write_result(name: str, payload: Mapping[str, Any], cores: int, cores_desc: 
 # `batched` policy (`WRITE_POLICY`) and show `every_op` as a separate, stricter row.
 WRITE_POLICY: Literal["batched"] = "batched"
 DURABILITY = {
-    "ultrafine every_op": "full barrier per write (macOS F_FULLFSYNC): power-loss safe",
+    "ultrafine every_op": "full barrier per write (sync_data: F_FULLFSYNC on macOS, fdatasync on Linux): power-loss safe",
     "ultrafine batched": "page cache per write, barrier every 64 ops / flush: kill -9 safe",
     "ultrafine group_commit": "barrier per write, shared by concurrent writers, outside the store lock: power-loss safe for acked writes",
     "ultrafine none": "WAL appended per write, never synced by the store: no power-loss guarantee",
