@@ -31,6 +31,11 @@ every number there cites a run directory under `runs/`.
 - One VM at a time in one zone; no other load on the machine. Laptop runs: on mains power, other
   apps closed.
 
+## Filtered batches
+
+- Q=8: one tenant. All 8 queries share one filter.
+- Q=256: many tenants allowed. Each query may carry its own filter (`search_batch(filters_json=...)`).
+
 ## Canary
 
 Cloud hosts drift (CPU stepping, kernel, microcode). Every run includes the canary row: FAISS Flat
