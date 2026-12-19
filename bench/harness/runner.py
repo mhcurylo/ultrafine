@@ -102,8 +102,10 @@ def timed(one_pass: Callable[[int], Pass], callers: int = 1,
     done: list[tuple[list[float], float, int]] = [([], 0.0, 0)] * callers
     firsts: list[Pass | None] = [None] * callers
     errors: list[BaseException] = []
-    gate = threading.Barrier(callers + 1)
-    deadline = [float("inf")]  # set once every caller is past the barrier
+    # The clock starts between two barriers, while every caller is blocked: an engine that holds
+    # the GIL can otherwise keep this thread from reading the clock until callers have run passes.
+    ready, go = threading.Barrier(callers + 1), threading.Barrier(callers + 1)
+    deadline = [float("inf")]
 
     def work(i: int) -> None:
         lats: list[float] = []
@@ -112,7 +114,8 @@ def timed(one_pass: Callable[[int], Pass], callers: int = 1,
             setup()
         except BaseException as e:  # re-raised on the caller's thread below
             errors.append(e)
-        gate.wait()
+        ready.wait()
+        go.wait()
         try:
             while not errors:
                 res = one_pass(i)
@@ -130,9 +133,10 @@ def timed(one_pass: Callable[[int], Pass], callers: int = 1,
     ts = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(callers)]
     for t in ts:
         t.start()
-    gate.wait()
+    ready.wait()
     c0, w0 = tree_cpu_s(), time.perf_counter()
     deadline[0] = w0 + MIN_TIMED_S
+    go.wait()
     for t in ts:
         t.join()
     wall, cpu = time.perf_counter() - w0, tree_cpu_s() - c0
