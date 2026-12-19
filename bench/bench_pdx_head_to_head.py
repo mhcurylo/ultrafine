@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from collections.abc import Sequence
 from typing import Any
 
 import h5py
@@ -67,9 +68,9 @@ def latency_stats(latencies_ms: list[float]) -> dict[str, float]:
 def eval_predictions(
     preds: list[list[int]],
     gt_fp32_ranked: list[list[int]],
-    gt_ref_sets: list[set[int]],
+    gt_ref_sets: list[set[int]] | None,
     k: int,
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     n_q = len(preds)
     rec_fp = 0.0
     ex_fp = 0
@@ -78,24 +79,26 @@ def eval_predictions(
     ndcg_sum = 0.0
     idcg = sum(1.0 / np.log2(i + 2.0) for i in range(k))
 
-    for pred, gfp_list, gref_set in zip(preds, gt_fp32_ranked, gt_ref_sets):
+    refs: Sequence[set[int] | None] = [None] * n_q if gt_ref_sets is None else gt_ref_sets
+    for pred, gfp_list, gref_set in zip(preds, gt_fp32_ranked, refs):
         p_k = pred[:k]
         ps = set(p_k)
         gfp_set = set(gfp_list[:k])
         rec_fp += len(ps & gfp_set) / k
         if ps == gfp_set:
             ex_fp += 1
-        rec_ref += len(ps & gref_set) / k
-        if ps == gref_set:
-            ex_ref += 1
+        if gref_set is not None:
+            rec_ref += len(ps & gref_set) / k
+            if ps == gref_set:
+                ex_ref += 1
         dcg = sum(1.0 / np.log2(rank + 2.0) for rank, doc_id in enumerate(p_k) if doc_id in gfp_set)
         ndcg_sum += dcg / idcg if idcg > 0 else 0.0
 
     return {
         "recall_fp32": rec_fp / n_q,
         "exact_set_fp32": ex_fp / n_q,
-        "recall_ref": rec_ref / n_q,
-        "exact_set_ref": ex_ref / n_q,
+        "recall_ref": None if gt_ref_sets is None else rec_ref / n_q,
+        "exact_set_ref": None if gt_ref_sets is None else ex_ref / n_q,
         "ndcg_fp32": ndcg_sum / n_q,
     }
 
@@ -137,7 +140,8 @@ def run_suite(
     else:
         assert gt_fp_override is not None
         gt_fp_ranked = gt_fp_override
-        gt_ref_sets = [set(g[:k]) for g in gt_fp_ranked]
+        # No INT16 reference for L2 (the store's L2 oracle is not exposed to Python): ExRef "—".
+        gt_ref_sets = None
         uf = None
         uf_build = 0.0
 
@@ -156,6 +160,11 @@ def run_suite(
     ) -> None:
         st = latency_stats(lats)
         ev = eval_predictions(preds, gt_fp_ranked, gt_ref_sets, k)
+        # SIFT's official neighbours break distance ties arbitrarily: count any tie-break at rank k.
+        ev["exact_set_fp32"] = metrics.exset_tie_safe(
+            D, Q, preds, np.asarray(gt_fp_ranked, dtype=np.int64)[:, :k], metric="l2" if metric == "l2" else "ip"
+        )
+        ex_ref = "     —" if ev["exact_set_ref"] is None else f"{100 * ev['exact_set_ref']:6.2f}%"
         row = {
             "suite": name,
             "n_docs": n_d,
@@ -179,7 +188,7 @@ def run_suite(
             f"  {engine:42s} | {threads:3s} | RAM={ram_mb:6.1f}MB ({ram_kind}, dRSS={rss_delta_mb:6.1f}) "
             f"| bld={build_s:5.2f}s | p50={st['p50_ms']:7.3f}ms ({st['qps']:7.0f} QPS) "
             f"| Rec={100*ev['recall_fp32']:6.2f}% ExFP={100*ev['exact_set_fp32']:6.2f}% "
-            f"ExRef={100*ev['exact_set_ref']:6.2f}% | reads={exact_reads:7.1f} | {guarantee}"
+            f"ExRef={ex_ref} | reads={exact_reads:7.1f} | {guarantee}"
         )
 
     # --- 1. ultrafine-vec ---
