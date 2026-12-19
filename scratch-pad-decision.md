@@ -72,5 +72,14 @@ Mac, arXiv 1M, `inline+idle3` (not reported): [inline-bug: mixed rows ran slow w
 **Open:** arm result; a same-VM A/B (the amd comparison spans dbaff6c); memory, upsert and open cost of the forward column; the probe-ratio sweep.
 **Refs:** e760c8d; `bench/runs/2026-12-19T1414Z-x86-c4d-f89ab2b888`, `T0623Z-x86-c4d-a4bd5d5929`; D-117.
 
+## S-5 INVESTIGATING: Store-wide core tokens; a caller is one of the N threads (2026-12-19)
+**Goal:** 8 application threads (Python workers, `nt_concurrent`) on one store with an 8-thread budget get good p50/p99 in every load band, with at most 8 scans running.
+**Idea:** the store holds N core tokens. A call takes one for its own thread and scans on it (no `p.install`, so a single query never queues behind pool work). It posts pool helpers only for tokens that are free, and helpers give their token back at morsel boundaries when callers are waiting. One caller alone gets N threads; N callers get one each. A batch is one caller like any other.
+**Bound:** running scan threads <= N + (callers above N); the excess is the application's own threads, never ours. Callers never wait for a token (that wait is the convoy).
+**Prior art:** oneTBB `task_arena(max_concurrency, reserved_for_masters)` (external threads take an arena slot); PostgreSQL parallel query (leader participates, workers launched = min(planned, free)); GNU make jobserver tokens; morsel-driven parallelism (Leis et al., SIGMOD 2014) for the hand-back points.
+**Depends on:** S-3 (morsel scan, helpers only onto free cores; amd step 1b `idle-2e09677` pending). The Rig adapter's rule (a filtered query scans `INLINE` while a wave holds the pool) is the same idea without the token bound: one extra thread per distinct filter in flight.
+**Kill test:** `fanout_load` `8192` vs `8192+rig` (adapter rule) first; then `nt_concurrent` (8 Python callers, `threads=8`) before and after, plus Q=1 one caller (must not regress) and unfiltered p99 under mixed load.
+**Refs:** `crates/rig-ultrafine/src/lib.rs` (`INLINE` while the batcher is active); `rust/src/threads.rs` (`ThreadBudget::run`).
+
 ## Dropped
 - A store per tenant (`store_load`, 1fdb963): not a supported layout; removed in 30607e9. Tenants are clustered (`cluster_by`) or scattered rows of one collection.
