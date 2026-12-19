@@ -1,6 +1,6 @@
 //! Open-loop single filtered queries from concurrent direct callers under two single-query
 //! fan-out gates (`--min-docs BASE,ALT`, default `8192,0`: the engine's rule against always
-//! fanning out; see `set_gate` for `soloLO-HI`, `inline` and `+noopH`), with and without
+//! fanning out; see `set_gate` for `soloLO-HI`, `inline`, `+noopH` and `+idleH`), with and without
 //! unfiltered traffic.
 //!
 //! Filtered requests (one allowed set of `m` ids per request, `--sets` sets round-robin, layout
@@ -23,6 +23,8 @@
 //! returned, `h free` the fraction that also found a core free (fewer than `pool` threads busy
 //! in filtered requests and unfiltered waves, a wave counting `pool`), and `h wake us` the mean
 //! post-to-start time. An on-time helper without a free core would time-slice with a caller.
+//! `+idleH` posts `min(H, pool - busy)` instead, counting the request itself: only onto cores
+//! that no request occupies when the request starts.
 //!
 //! ```sh
 //! cargo build --release --example fanout_load -p ultrafine-vec
@@ -88,12 +90,17 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
 /// Applies a `--min-docs` gate and returns its no-op helper count: `N` (the release rule at
 /// threshold `N`), `inline` (never fan out), or `soloLO-HI` (inline below `LO` distinct 16-doc
 /// tiles, fan out from `HI`, in between only when no other scan is in flight); any of them with
-/// `+noopH` appended posts `H` empty pool jobs per filtered request.
+/// `+noopH` appended posts `H` empty pool jobs per filtered request, `+idleH` at most `H` and
+/// no more than the cores free (`HELPERS.idle_only`).
 fn set_gate(gate: &str) -> usize {
-    let (rule, helpers) = match gate.split_once("+noop") {
-        Some((r, h)) => (r, h.parse().expect("--min-docs GATE+noopH")),
-        None => (gate, 0),
+    let (rule, helpers, idle) = if let Some((r, h)) = gate.split_once("+noop") {
+        (r, h.parse().expect("--min-docs GATE+noopH"), false)
+    } else if let Some((r, h)) = gate.split_once("+idle") {
+        (r, h.parse().expect("--min-docs GATE+idleH"), true)
+    } else {
+        (gate, 0, false)
     };
+    HELPERS.idle_only.store(idle, Ordering::Relaxed);
     let (lo, hi, m) = match rule.strip_prefix("solo") {
         Some(r) => {
             let (lo, hi) = r.split_once('-').expect("--min-docs soloLO-HI");
@@ -122,6 +129,8 @@ struct Helpers {
     /// Threads busy in requests: one per filtered request, `pool` per unfiltered wave.
     busy: AtomicUsize,
     pool: AtomicUsize,
+    /// `+idleH`: post only onto cores free when the request starts.
+    idle_only: AtomicBool,
 }
 
 static HELPERS: Helpers = Helpers {
@@ -132,6 +141,7 @@ static HELPERS: Helpers = Helpers {
     wake_ns: AtomicU64::new(0),
     busy: AtomicUsize::new(0),
     pool: AtomicUsize::new(0),
+    idle_only: AtomicBool::new(false),
 };
 
 impl Helpers {
@@ -267,7 +277,12 @@ impl Ctx<'_> {
     /// Filtered request `i`: set `i mod sets` of `ix`.
     fn filtered(&self, i: usize, helpers: usize) {
         let ids = &self.sets[i % self.sets.len()];
-        HELPERS.busy.fetch_add(1, Ordering::Relaxed);
+        let busy = HELPERS.busy.fetch_add(1, Ordering::Relaxed) + 1;
+        let helpers = if HELPERS.idle_only.load(Ordering::Relaxed) {
+            helpers.min(HELPERS.pool.load(Ordering::Relaxed).saturating_sub(busy))
+        } else {
+            helpers
+        };
         let done = (helpers > 0).then(|| {
             let d = Arc::new(AtomicBool::new(false));
             HELPERS.post(helpers, &d);
