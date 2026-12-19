@@ -1,7 +1,6 @@
 //! Open-loop single filtered queries from concurrent direct callers under two single-query
 //! fan-out gates (`--min-docs BASE,ALT`, default `8192,0`: the engine's rule against always
-//! fanning out; see `set_gate` for `soloLO-HI`, `inline`, `+noopH` and `+idleH`), with and without
-//! unfiltered traffic.
+//! fanning out; see `set_gate` for `inline` and `+rig`), with and without unfiltered traffic.
 //!
 //! Filtered requests (one allowed set of `m` ids per request, `--sets` sets round-robin, layout
 //! `random` or `block`) are served by `--callers` threads (default: the rayon pool size), each
@@ -17,15 +16,6 @@
 //! and unfiltered) at every load, worst first. `gate cap` is the filtered capacity measured under
 //! the row's own gate.
 //!
-//! A `+noopH` gate posts `H` empty jobs to the rayon pool (`rayon::spawn`) before each filtered
-//! request runs: the cost a caller-runs scan pays for helpers that arrive after the work is
-//! claimed. `h on time` is the fraction of those jobs that started before their request
-//! returned, `h free` the fraction that also found a core free (fewer than `pool` threads busy
-//! in filtered requests and unfiltered waves, a wave counting `pool`), and `h wake us` the mean
-//! post-to-start time. An on-time helper without a free core would time-slice with a caller.
-//! `+idleH` posts `min(H, pool - busy)` instead, counting the request itself: only onto cores
-//! that no request occupies when the request starts.
-//!
 //! ```sh
 //! cargo build --release --example fanout_load -p ultrafine-vec
 //! bench/.venv/bin/python bench/run_pinned.py --cores 8 -- target/release/examples/fanout_load \
@@ -35,11 +25,11 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use ultrafine_vec::engine::{SCAN_PAR_MIN_DOCS_OVERRIDE, SCAN_SOLO_TILES};
+use ultrafine_vec::engine::{SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE};
 use ultrafine_vec::{INLINE, VerifiedIndex};
 
 const DIM: usize = 768;
@@ -87,121 +77,31 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
 }
 
-/// Applies a `--min-docs` gate and returns its no-op helper count: `N` (the release rule at
-/// threshold `N`), `inline` (a single query never fans out; batches keep the release rule), or `soloLO-HI` (inline below `LO` distinct 16-doc
-/// tiles, fan out from `HI`, in between only when no other scan is in flight); any of them with
-/// `+noopH` appended posts `H` empty pool jobs per filtered request, `+idleH` at most `H` and
-/// no more than the cores free (`HELPERS.idle_only`). A `+rig` suffix (outermost) applies the
-/// Rig adapter's rule on top: a filtered request that starts while an unfiltered wave runs
-/// scans inline (`threads = INLINE`) beside the pool.
-fn set_gate(gate: &str) -> usize {
-    let (gate, rig) = match gate.strip_suffix("+rig") {
+/// Applies a `--min-docs` gate: `N` (the release rule at threshold `N`) or `inline` (a single
+/// filtered query never fans out; batches and unfiltered Q = 1 keep the release rule). A `+rig`
+/// suffix applies the Rig adapter's rule on top: a filtered request that starts while an
+/// unfiltered wave runs scans inline (`threads = INLINE`) beside the pool.
+fn set_gate(gate: &str) {
+    let (rule, rig) = match gate.strip_suffix("+rig") {
         Some(g) => (g, true),
         None => (gate, false),
     };
-    HELPERS.rig.store(rig, Ordering::Relaxed);
-    let (rule, helpers, idle) = if let Some((r, h)) = gate.split_once("+noop") {
-        (r, h.parse().expect("--min-docs GATE+noopH"), false)
-    } else if let Some((r, h)) = gate.split_once("+idle") {
-        (r, h.parse().expect("--min-docs GATE+idleH"), true)
+    RIG.store(rig, Ordering::Relaxed);
+    let inline = rule == "inline";
+    let m = if inline {
+        8192
     } else {
-        (gate, 0, false)
-    };
-    HELPERS.idle_only.store(idle, Ordering::Relaxed);
-    let (lo, hi, m) = match rule.strip_prefix("solo") {
-        Some(r) => {
-            let (lo, hi) = r.split_once('-').expect("--min-docs soloLO-HI");
-            (lo.parse().unwrap(), hi.parse().unwrap(), 8192)
-        }
-        // A single filtered query never fans out (the solo gate with `LO` unreachable; the solo
-        // gate skips unfiltered scans); batches and unfiltered Q = 1 keep the release rule.
-        None if rule == "inline" => (usize::MAX, 1, 8192),
-        None => (
-            0,
-            0,
-            rule.parse().expect("--min-docs N, inline or soloLO-HI"),
-        ),
+        rule.parse()
+            .expect("--min-docs N or inline, optionally +rig")
     };
     SCAN_PAR_MIN_DOCS_OVERRIDE.store(m, Ordering::Relaxed);
-    SCAN_SOLO_TILES[1].store(hi, Ordering::Relaxed);
-    SCAN_SOLO_TILES[0].store(lo, Ordering::Relaxed);
-    helpers
+    SCAN_FILTERED_INLINE.store(inline, Ordering::Relaxed);
 }
 
-/// No-op helper counters since the last [`Helpers::take`].
-struct Helpers {
-    posted: AtomicU64,
-    started: AtomicU64,
-    on_time: AtomicU64,
-    free: AtomicU64,
-    wake_ns: AtomicU64,
-    /// Threads busy in requests: one per filtered request, `pool` per unfiltered wave.
-    busy: AtomicUsize,
-    pool: AtomicUsize,
-    /// `+idleH`: post only onto cores free when the request starts.
-    idle_only: AtomicBool,
-    /// `+rig`: filtered requests run inline while `wave` is set.
-    rig: AtomicBool,
-    /// An unfiltered wave is scanning.
-    wave: AtomicBool,
-}
-
-static HELPERS: Helpers = Helpers {
-    posted: AtomicU64::new(0),
-    started: AtomicU64::new(0),
-    on_time: AtomicU64::new(0),
-    free: AtomicU64::new(0),
-    wake_ns: AtomicU64::new(0),
-    busy: AtomicUsize::new(0),
-    pool: AtomicUsize::new(0),
-    idle_only: AtomicBool::new(false),
-    rig: AtomicBool::new(false),
-    wave: AtomicBool::new(false),
-};
-
-impl Helpers {
-    /// Posts `n` empty jobs; each records its wake-up time and whether `done` was still unset.
-    fn post(&self, n: usize, done: &Arc<AtomicBool>) {
-        let posted = Instant::now();
-        for _ in 0..n {
-            self.posted.fetch_add(1, Ordering::Relaxed);
-            let done = Arc::clone(done);
-            rayon::spawn(move || {
-                let h = &HELPERS;
-                h.wake_ns
-                    .fetch_add(posted.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                if !done.load(Ordering::Acquire) {
-                    h.on_time.fetch_add(1, Ordering::Relaxed);
-                    if h.busy.load(Ordering::Relaxed) < h.pool.load(Ordering::Relaxed) {
-                        h.free.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-                h.started.fetch_add(1, Ordering::Release);
-            });
-        }
-    }
-
-    /// Waits (up to 2 s) for every posted job to start, then returns `(on-time fraction,
-    /// free-core fraction, mean wake-up us)` and resets the counters; NaN when none were posted.
-    fn take(&self) -> (f64, f64, f64) {
-        let t0 = Instant::now();
-        while self.started.load(Ordering::Acquire) < self.posted.load(Ordering::Relaxed)
-            && t0.elapsed() < Duration::from_secs(2)
-        {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let started = self.started.swap(0, Ordering::Relaxed);
-        self.posted.store(0, Ordering::Relaxed);
-        let on_time = self.on_time.swap(0, Ordering::Relaxed);
-        let free = self.free.swap(0, Ordering::Relaxed);
-        let wake = self.wake_ns.swap(0, Ordering::Relaxed);
-        if started == 0 {
-            return (f64::NAN, f64::NAN, f64::NAN);
-        }
-        let n = started as f64;
-        (on_time as f64 / n, free as f64 / n, wake as f64 / n / 1e3)
-    }
-}
+/// `+rig`: filtered requests run inline while [`WAVE_RUNNING`] is set.
+static RIG: AtomicBool = AtomicBool::new(false);
+/// An unfiltered wave is scanning.
+static WAVE_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// A request queue: `(request number, due time)`.
 struct Queue {
@@ -275,8 +175,6 @@ struct Point {
     f_qps: f64,
     u_qps: f64,
     lag_p99: f64,
-    /// `(on-time, free-core, mean wake-up us)` of no-op helpers; NaN without `+noopH`.
-    helpers: (f64, f64, f64),
 }
 
 struct Ctx<'a> {
@@ -284,37 +182,20 @@ struct Ctx<'a> {
     queries: &'a [f32],
     sets: &'a [Vec<usize>],
     callers: usize,
-    /// No-op pool jobs posted per filtered request (`+noopH`).
-    helpers: AtomicUsize,
 }
 
 impl Ctx<'_> {
     /// Filtered request `i`: set `i mod sets` of `ix`.
-    fn filtered(&self, i: usize, helpers: usize) {
+    fn filtered(&self, i: usize) {
         let ids = &self.sets[i % self.sets.len()];
-        let threads = (HELPERS.rig.load(Ordering::Relaxed) && HELPERS.wave.load(Ordering::Acquire))
+        let threads = (RIG.load(Ordering::Relaxed) && WAVE_RUNNING.load(Ordering::Acquire))
             .then_some(INLINE)
             .flatten();
-        let busy = HELPERS.busy.fetch_add(1, Ordering::Relaxed) + 1;
-        let helpers = if HELPERS.idle_only.load(Ordering::Relaxed) {
-            helpers.min(HELPERS.pool.load(Ordering::Relaxed).saturating_sub(busy))
-        } else {
-            helpers
-        };
-        let done = (helpers > 0).then(|| {
-            let d = Arc::new(AtomicBool::new(false));
-            HELPERS.post(helpers, &d);
-            d
-        });
         std::hint::black_box(
             self.ix
                 .search_filtered_f32(self.query(i), ids, K, threads)
                 .unwrap(),
         );
-        if let Some(d) = done {
-            d.store(true, Ordering::Release);
-        }
-        HELPERS.busy.fetch_sub(1, Ordering::Relaxed);
     }
 
     fn query(&self, i: usize) -> &[f32] {
@@ -326,7 +207,6 @@ impl Ctx<'_> {
     /// Filtered QPS of `callers` threads back to back for `secs`.
     fn filtered_capacity(&self, secs: f64) -> f64 {
         let stop = AtomicBool::new(false);
-        let helpers = self.helpers.load(Ordering::Relaxed);
         let done: usize = std::thread::scope(|s| {
             let hs: Vec<_> = (0..self.callers)
                 .map(|c| {
@@ -334,7 +214,7 @@ impl Ctx<'_> {
                     s.spawn(move || {
                         let mut n = 0;
                         while !stop.load(Ordering::Relaxed) {
-                            self.filtered(c + n * self.callers, helpers);
+                            self.filtered(c + n * self.callers);
                             n += 1;
                         }
                         n
@@ -370,7 +250,6 @@ impl Ctx<'_> {
         let f_count = (f_rate * secs).round() as usize;
         let u_count = (u_rate * secs).round() as usize;
         let t0 = Instant::now() + Duration::from_millis(5);
-        let helpers = self.helpers.load(Ordering::Relaxed);
         let (f_lat, u_lat, lags) = std::thread::scope(|s| {
             let callers: Vec<_> = (0..self.callers)
                 .map(|_| {
@@ -382,7 +261,7 @@ impl Ctx<'_> {
                             let Some(&(i, due)) = got.first() else {
                                 break;
                             };
-                            self.filtered(i, helpers);
+                            self.filtered(i);
                             lat.push(due.elapsed().as_secs_f64() * 1e3);
                         }
                         lat
@@ -403,12 +282,9 @@ impl Ctx<'_> {
                         for &(i, _) in &got {
                             qs.extend_from_slice(self.query(i));
                         }
-                        let pool = HELPERS.pool.load(Ordering::Relaxed);
-                        HELPERS.busy.fetch_add(pool, Ordering::Relaxed);
-                        HELPERS.wave.store(true, Ordering::Release);
+                        WAVE_RUNNING.store(true, Ordering::Release);
                         std::hint::black_box(self.ix.search_batch_f32(&qs, K, None).unwrap());
-                        HELPERS.wave.store(false, Ordering::Release);
-                        HELPERS.busy.fetch_sub(pool, Ordering::Relaxed);
+                        WAVE_RUNNING.store(false, Ordering::Release);
                         for &(_, due) in &got {
                             lat.push(due.elapsed().as_secs_f64() * 1e3);
                         }
@@ -444,7 +320,6 @@ impl Ctx<'_> {
             f_qps: f_lat.len() as f64 / wall,
             u_qps: u_lat.len() as f64 / wall,
             lag_p99: pct(&lags, 0.99),
-            helpers: HELPERS.take(),
             f_lat,
             u_lat,
         }
@@ -472,7 +347,6 @@ fn main() {
     let n_sets: usize = arg("--sets").pop().map_or(8, |s| s.parse().unwrap());
     let secs: f64 = arg("--seconds").pop().map_or(4.0, |s| s.parse().unwrap());
     let pool = rayon::current_num_threads();
-    HELPERS.pool.store(pool, Ordering::Relaxed);
     let callers: usize = arg("--callers").pop().map_or(pool, |s| s.parse().unwrap());
     let loads: Vec<f64> = list("--load", "0.1,0.3,0.5,0.8,0.95")
         .iter()
@@ -499,11 +373,9 @@ fn main() {
          {n_sets} sets, {secs} s per point; latency ms from due time\n"
     );
     println!(
-        "| n | layout | m | mix | load | f cap | u cap | min docs | f QPS | f p50 | f p99 | f p99.9 | u QPS | u p50 | u p99 | lag p99 | gate cap | h on time | h free | h wake us |"
+        "| n | layout | m | mix | load | f cap | u cap | min docs | f QPS | f p50 | f p99 | f p99.9 | u QPS | u p50 | u p99 | lag p99 | gate cap |"
     );
-    println!(
-        "|---:|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
-    );
+    println!("|---:|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     let mut verdicts = Vec::new();
     let mut flip = false;
     for g in &gens {
@@ -527,16 +399,13 @@ fn main() {
                 queries: &queries,
                 sets: &sets,
                 callers,
-                helpers: AtomicUsize::new(0),
             };
             let mut gate_cap = vec![0.0; g_n];
             // BASE last, so its gate is set when the unfiltered capacity is measured.
             for ri in (0..g_n).rev() {
-                ctx.helpers
-                    .store(set_gate(&min_docs[ri]), Ordering::Relaxed);
+                set_gate(&min_docs[ri]);
                 ctx.filtered_capacity(0.5);
                 gate_cap[ri] = ctx.filtered_capacity(2.0);
-                HELPERS.take();
             }
             let f_cap = gate_cap[0];
             let u_cap = if mixes.iter().any(|x| x == "both") {
@@ -560,12 +429,12 @@ fn main() {
                     let mut p99 = vec![(0.0, 0.0); g_n];
                     for ri in order {
                         let name = &min_docs[ri];
-                        ctx.helpers.store(set_gate(name), Ordering::Relaxed);
+                        set_gate(name);
                         let p = ctx.open_loop(f_rate, u_rate, secs);
                         let (fp99, up99) = (pct(&p.f_lat, 0.99), pct(&p.u_lat, 0.99));
                         p99[ri] = (fp99, up99);
                         println!(
-                            "| {n} | {layout} | {m} | {mix} | {load:.2} | {f_cap:.0} | {u_cap:.0} | {name} | {:.0} | {:.3} | {fp99:.3} | {:.3} | {:.0} | {:.3} | {up99:.3} | {:.3} | {:.0} | {:.3} | {:.3} | {:.1} |",
+                            "| {n} | {layout} | {m} | {mix} | {load:.2} | {f_cap:.0} | {u_cap:.0} | {name} | {:.0} | {:.3} | {fp99:.3} | {:.3} | {:.0} | {:.3} | {up99:.3} | {:.3} | {:.0} |",
                             p.f_qps,
                             pct(&p.f_lat, 0.5),
                             pct(&p.f_lat, 0.999),
@@ -573,9 +442,6 @@ fn main() {
                             pct(&p.u_lat, 0.5),
                             p.lag_p99,
                             gate_cap[ri],
-                            p.helpers.0,
-                            p.helpers.1,
-                            p.helpers.2,
                         );
                     }
                     let base = p99[0];

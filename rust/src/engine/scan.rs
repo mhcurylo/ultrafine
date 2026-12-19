@@ -85,8 +85,7 @@ fn window_dead_mask<'a>(
     dst
 }
 
-/// Pass 1 runs inline below this many candidates (batches) or this much [`scan_work`] (single
-/// queries).
+/// Pass 1 runs inline below this many candidates.
 pub(crate) const SCAN_PAR_MIN_DOCS: usize = 8192;
 
 /// Single-query Pass-1 fan-out threshold for `__internals` builds (benches sweep it); release
@@ -107,159 +106,25 @@ const fn scan_par_min_docs() -> usize {
     SCAN_PAR_MIN_DOCS
 }
 
-/// `__internals` solo gate (benches set it): `[lo, hi]` in distinct `TILE_DOCS`-doc tiles. A
-/// single filtered query touching fewer than `lo` tiles scans inline, at least `hi` fans out,
-/// and in between fans out only when no other Pass-1 scan (single or batch) is in flight.
-/// `lo = 0` keeps the release rule, as do unfiltered single queries. The in-flight count is read
-/// once at the start of Pass 1.
+/// `__internals` switch (benches set it): a single query with an id-list mask never fans out.
+/// Batches and unfiltered single queries keep the release rule.
 #[cfg(feature = "__internals")]
-pub static SCAN_SOLO_TILES: [std::sync::atomic::AtomicUsize; 2] = [
-    std::sync::atomic::AtomicUsize::new(0),
-    std::sync::atomic::AtomicUsize::new(0),
-];
+pub static SCAN_FILTERED_INLINE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(feature = "__internals")]
-static SCANS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// A Pass-1 scan counted in [`SCANS_IN_FLIGHT`] while the solo gate is on; released on drop.
-#[cfg(feature = "__internals")]
-pub(super) struct InFlight(bool);
-
-#[cfg(feature = "__internals")]
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        if self.0 {
-            SCANS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
-#[cfg(not(feature = "__internals"))]
-pub(super) struct InFlight;
-
-#[cfg(feature = "__internals")]
-fn enter_scan() -> InFlight {
-    use std::sync::atomic::Ordering::Relaxed;
-    if SCAN_SOLO_TILES[0].load(Relaxed) == 0 {
-        return InFlight(false);
-    }
-    SCANS_IN_FLIGHT.fetch_add(1, Relaxed);
-    InFlight(true)
-}
-
-#[cfg(not(feature = "__internals"))]
-#[inline(always)]
-fn enter_scan() -> InFlight {
-    InFlight
-}
-
-/// Distinct `TILE_DOCS`-doc tiles `segs` touch, saturated at `limit`; an unsorted id list counts
-/// each change of tile.
-#[cfg(feature = "__internals")]
-fn scan_tiles<M>(segs: &[Seg<'_, M>], limit: usize) -> usize {
-    let mut tiles = 0usize;
-    for seg in segs {
-        match seg.mask.allowed_ids() {
-            None => tiles += seg.index.n_docs.div_ceil(TILE_DOCS),
-            Some(ids) => {
-                let mut last = usize::MAX;
-                for &id in ids {
-                    let t = id / TILE_DOCS;
-                    if t != last {
-                        last = t;
-                        tiles += 1;
-                        if tiles >= limit {
-                            return limit;
-                        }
-                    }
-                }
-            }
-        }
-        if tiles >= limit {
-            return limit;
-        }
-    }
-    tiles
-}
-
-/// Single-query Pass-1 chunk size: the release rule ([`scan_work`] against
-/// `scan_par_min_docs`), or the solo gate when a bench turned it on.
+/// Single-query Pass-1 chunk size: [`scan_chunk_size`], or inline when a bench set
+/// `SCAN_FILTERED_INLINE` and `segs` carry an id list.
+#[inline]
 fn single_chunk_size<M>(segs: &[Seg<'_, M>], threads: Threads, scan_len: usize) -> Option<usize> {
     #[cfg(feature = "__internals")]
+    if SCAN_FILTERED_INLINE.load(std::sync::atomic::Ordering::Relaxed)
+        && segs.iter().any(|s| s.mask.allowed_ids().is_some())
     {
-        use std::sync::atomic::Ordering::Relaxed;
-        let lo = SCAN_SOLO_TILES[0].load(Relaxed);
-        // The solo gate decides filtered scans only; an unfiltered single query keeps the
-        // release rule.
-        if lo > 0 && segs.iter().any(|s| s.mask.allowed_ids().is_some()) {
-            let hi = SCAN_SOLO_TILES[1].load(Relaxed);
-            let tiles = scan_tiles(segs, hi);
-            // The caller's own scan is one of the in-flight count.
-            if tiles < lo || (tiles < hi && SCANS_IN_FLIGHT.load(Relaxed) > 1) {
-                return None;
-            }
-            return split_size(threads, scan_len);
-        }
+        return None;
     }
-    // A clustered run fans out at about 8x the candidates of a scattered set: the gate
-    // compares single-doc gathers, not candidates.
-    (scan_work(segs, scan_par_min_docs()) >= scan_par_min_docs())
-        .then(|| scan_chunk_size(threads, scan_len))
-        .flatten()
-}
-
-/// Single-doc gathers one candidate tile costs when the filtered kernel scores it in one pass
-/// (two or more candidates in it): a clustered candidate costs about 1/8 of a scattered one.
-const TILE_WORK: usize = 2;
-
-/// Pass-1 work of `segs` in single-doc gathers, saturated at `limit`: a dense mask counts
-/// every doc, an id list its [`slots_work`].
-fn scan_work<M>(segs: &[Seg<'_, M>], limit: usize) -> usize {
-    let mut work = 0usize;
-    for seg in segs {
-        work += match seg.mask.allowed_ids() {
-            None => seg.index.n_docs,
-            Some(ids) => slots_work(ids, limit.saturating_sub(work)),
-        };
-        if work >= limit {
-            return limit;
-        }
-    }
-    work
-}
-
-/// `min(candidates in the tile, TILE_WORK)` summed over runs of `ids` in one `TILE_DOCS`-doc
-/// tile, saturated at `limit`: a contiguous run of `m` ids counts about `m / 8`, scattered ids
-/// one each. When `first <= last` the span `[first, last]` bounds the sum without reading the
-/// ids. That bound holds for ascending ids (every store filter); for an unsorted list it may
-/// count low, which only keeps the scan inline. Otherwise the ids are read until `limit`.
-fn slots_work(ids: &[usize], limit: usize) -> usize {
-    let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else {
-        return 0;
-    };
-    if first <= last {
-        let bound = ids
-            .len()
-            .min((last / TILE_DOCS - first / TILE_DOCS + 1) * TILE_WORK);
-        if bound < limit {
-            return bound;
-        }
-    }
-    let (mut work, mut tile, mut in_tile) = (0usize, usize::MAX, 0usize);
-    for &id in ids {
-        let t = id / TILE_DOCS;
-        if t != tile {
-            (tile, in_tile) = (t, 0);
-        }
-        if in_tile < TILE_WORK {
-            in_tile += 1;
-            work += 1;
-            if work >= limit {
-                return limit;
-            }
-        }
-    }
-    work
+    #[cfg(not(feature = "__internals"))]
+    let _ = segs;
+    scan_chunk_size(threads, scan_len)
 }
 
 /// Minimum candidate count for `m`-split parallelism in batched scans.
@@ -273,12 +138,6 @@ fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
     if m < scan_par_min_docs() {
         return None;
     }
-    split_size(threads, m)
-}
-
-/// [`scan_chunk_size`] without the size gate.
-#[inline]
-fn split_size(threads: Threads, m: usize) -> Option<usize> {
     let n = fan_out(threads)?;
     let size = if n < rayon::current_num_threads() || m < n * 4 * 1024 {
         m.div_ceil(n)
@@ -472,9 +331,7 @@ impl VerifiedIndex {
                 pos += count;
             }
         };
-        let _in_flight = enter_scan();
-        let chunks = single_chunk_size(segs, threads, scan_len);
-        let acc = if let Some(chunk_size) = chunks {
+        let acc = if let Some(chunk_size) = single_chunk_size(segs, threads, scan_len) {
             let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
             let shared = AtomicI64::new(i64::MIN);
             (0..n_chunks)
@@ -519,7 +376,6 @@ impl VerifiedIndex {
         m: usize,
         threads: Threads,
     ) -> Vec<StreamingPartition> {
-        let _in_flight = enter_scan();
         let nq = prepared.len();
         let scan_len: usize = segs.iter().map(Seg::scan_len).sum();
         let n_blocks = segs[0].index.n_blocks;
@@ -802,31 +658,5 @@ impl VerifiedIndex {
             accs
         };
         accs.into_iter().map(|a| a.finalize(m)).collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{TILE_DOCS, slots_work};
-
-    /// A contiguous run counts `TILE_WORK` per tile, scattered ids one each up to `limit`, and
-    /// an unsorted list is read rather than bounded by its ends.
-    #[test]
-    fn slots_work_counts_tiles() {
-        assert_eq!(slots_work(&[], 8192), 0);
-        assert_eq!(slots_work(&[5], 8192), 1);
-        let run: Vec<usize> = (100..100 + 16_384).collect();
-        assert_eq!(slots_work(&run, 8192), 1025 * 2);
-        let block: Vec<usize> = (0..65_536).collect();
-        assert_eq!(slots_work(&block, 8192), 8192);
-        let scattered: Vec<usize> = (0..9_000).map(|i| i * TILE_DOCS).collect();
-        assert_eq!(slots_work(&scattered, 8192), 8192);
-        assert_eq!(slots_work(&scattered[..100], 8192), 100);
-        let mut unsorted = scattered.clone();
-        unsorted.reverse();
-        assert_eq!(slots_work(&unsorted, 8192), 8192);
-        // Runs in one tile count at most two.
-        assert_eq!(slots_work(&[48, 47, 33, 32], 8192), 3);
-        assert_eq!(slots_work(&[35, 34, 33], 8192), 2);
     }
 }

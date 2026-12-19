@@ -100,7 +100,7 @@ the cloud VMs.
   two tenants (array-valued `tenant`).
 - `tenant_load`: open-loop single filtered queries (`fanout_load`) with a block of `m` slots
   (clustered tenant) and `m` random slots (scattered tenant), one fan-out rule on both sides
-  (8192 single-doc gathers; a block of `m` counts about `m / 8`, so it fans out from 65,536).
+  (8192 candidates).
   p50 and p99 at 10/30/50/80/95% of each layout's own capacity; capacity is in the row. `TENANT_CELLS`
   overrides the cells.
 

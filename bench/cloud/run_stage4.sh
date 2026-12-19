@@ -95,7 +95,7 @@ for t in "${THREADS[@]}"; do
             --src bench/cache/cloud/arxiv768_1m/store --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
             --threads pool --shared 0.1 --out "$OUT/t$t/cluster_bench_shared.json"
         # open-loop tenant traffic: a clustered tenant is a block of slots, a scattered one random
-        # slots; one fan-out rule (8192 gathers, a block counts ~m/8) on both sides
+        # slots; one fan-out rule (8192 candidates) on both sides
         step "$t" tenant_load $PY bench/run_pinned.py --cores "$t" -- target/release/examples/fanout_load \
             --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
             --gen bench/cache/cloud/arxiv768_1m/store/gen_000001 \
