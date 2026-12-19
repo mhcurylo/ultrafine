@@ -871,3 +871,173 @@ fn search_batch_filtered_sparse_scratch_and_dense_streak_parity() {
         }
     }
 }
+
+/// The unit rule restated from its definition, independent of the crate: `unit = x / ‖x‖` in
+/// `f64`, `code = round_ties_even(unit · 32767)`. Inputs here are normal `f32`, so no flushing.
+fn reference_unit_codes(v: &[f32]) -> Vec<i16> {
+    let norm = v
+        .iter()
+        .map(|&x| f64::from(x) * f64::from(x))
+        .sum::<f64>()
+        .sqrt();
+    v.iter()
+        .map(|&x| {
+            if norm == 0.0 {
+                0
+            } else {
+                ((f64::from(x) / norm).clamp(-1.0, 1.0) * S_REF as f64).round_ties_even() as i16
+            }
+        })
+        .collect()
+}
+
+/// Non-unit rows: `gen_unit_f32` rows scaled by factors from `1/8` to `8`, one scaled by the
+/// `f32` successor of `1`, plus the zero vector.
+fn non_unit_rows(n: usize, dim: usize) -> Vec<f32> {
+    let mut docs = gen_unit_f32(n, dim, 91);
+    for (i, row) in docs.chunks_mut(dim).enumerate() {
+        let scale = match i % 5 {
+            0 => 0.125,
+            1 => 0.5,
+            2 => f32::from_bits(1.0f32.to_bits() + 1),
+            3 => 3.0,
+            _ => 8.0,
+        };
+        row.iter_mut().for_each(|x| *x *= scale);
+    }
+    docs[..dim].fill(0.0);
+    docs
+}
+
+/// Every build path stores the unit-rule codes of non-unit `f32` / `f64` input. Querying with the
+/// basis vector `e_j` (code `32767` at `j`) returns `code_j · 32767` per row, which pins each
+/// stored code, not only the ranking.
+#[test]
+fn component_build_paths_store_unit_rule_codes_for_non_unit_input() {
+    let (n, dim) = (40usize, 16usize);
+    let docs = non_unit_rows(n, dim);
+    let docs_f64: Vec<f64> = docs.iter().map(|&x| f64::from(x)).collect();
+    let tmp = TempDir::new().unwrap();
+    let built = [
+        VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap(),
+        VerifiedIndex::from_f64_in_memory(dim, &docs_f64).unwrap(),
+        VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("x.bin")).unwrap(),
+    ];
+    let expected: Vec<Vec<i16>> = docs.chunks(dim).map(reference_unit_codes).collect();
+    assert!(
+        expected.iter().flatten().any(|&c| c.abs() < S_REF as i16)
+            && docs.iter().any(|x| x.abs() > 1.0),
+        "fixture must hold rows outside [-1, 1] whose codes are not all saturated"
+    );
+    for j in 0..dim {
+        let mut q = vec![0i16; dim];
+        q[j] = S_REF as i16;
+        for idx in &built {
+            let mut got = idx.exact_brute_force_i16(&q, n).unwrap();
+            got.sort_unstable_by_key(|&(i, _)| i);
+            let want: Vec<(usize, i64)> = expected
+                .iter()
+                .enumerate()
+                .map(|(i, row)| (i, i64::from(row[j]) * S_REF))
+                .collect();
+            assert_eq!(got, want, "coordinate {j}");
+        }
+    }
+}
+
+/// `VerifiedIndex` and a `Cosine` `VerifiedStore` rank non-unit input identically: both quantize
+/// with the unit rule and score the unit codes, so they are exact relative to the same `INT16`
+/// reference. (`Dot` also weights by the stored norm, which `VerifiedIndex` does not keep.)
+#[test]
+fn component_index_and_store_agree_on_non_unit_input() {
+    let (n, dim, k) = (200usize, 32usize, 10usize);
+    let docs = non_unit_rows(n, dim);
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+    let store =
+        VerifiedStore::new("non_unit", Some(dim), Metric::Cosine, None, false, false).unwrap();
+    store
+        .upsert(
+            (0..n)
+                .map(|i| UpsertRecord {
+                    id: Some(format!("d{i}")),
+                    doc_id: None,
+                    vector: docs[i * dim..(i + 1) * dim].to_vec(),
+                    payload: json!({}),
+                    sparse: None,
+                })
+                .collect(),
+        )
+        .unwrap();
+    let queries = non_unit_rows(20, dim);
+    for q in queries.chunks(dim).skip(1) {
+        let from_index: Vec<String> = idx
+            .search_f32(q, k, INLINE)
+            .unwrap()
+            .indices
+            .iter()
+            .map(|i| format!("d{i}"))
+            .collect();
+        let from_store: Vec<String> = store
+            .search(
+                q,
+                &SearchOptions {
+                    k,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(from_index, from_store);
+    }
+}
+
+/// A rejected row fails every build path with the error of the lowest failing row
+/// (`NonFiniteVector::index` into the whole buffer), and a rejected `from_f32_mmap` leaves an
+/// existing `exact_path` and its directory as they were.
+#[test]
+fn component_build_rejects_rows_and_mmap_keeps_existing_file() {
+    let (n, dim) = (5000usize, 8usize); // > one 4096-doc mmap chunk
+    let mut docs = gen_unit_f32(n, dim, 17);
+    docs[4100 * dim + 3] = f32::NAN;
+    docs[4200 * dim] = 2.0e6; // ‖row‖ >= 2^20
+    let docs_f64: Vec<f64> = docs.iter().map(|&x| f64::from(x)).collect();
+    let nan_at = 4100 * dim + 3;
+
+    let tmp = TempDir::new().unwrap();
+    let exact_path = tmp.path().join("exact_i16.bin");
+    std::fs::write(&exact_path, b"keep").unwrap();
+    assert!(matches!(
+        VerifiedIndex::from_f32_in_memory(dim, &docs),
+        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
+    ));
+    assert!(matches!(
+        VerifiedIndex::from_f64_in_memory(dim, &docs_f64),
+        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
+    ));
+    assert!(matches!(
+        VerifiedIndex::from_f32_mmap(dim, &docs, &exact_path),
+        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
+    ));
+
+    docs[nan_at] = 0.0;
+    assert!(matches!(
+        VerifiedIndex::from_f32_in_memory(dim, &docs),
+        Err(UltrafineError::NormOutOfRange { .. })
+    ));
+    assert!(matches!(
+        VerifiedIndex::from_f32_mmap(dim, &docs, &exact_path),
+        Err(UltrafineError::NormOutOfRange { .. })
+    ));
+
+    assert_eq!(std::fs::read(&exact_path).unwrap(), b"keep");
+    let entries: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+    assert_eq!(entries.len(), 1, "no temp file left behind");
+
+    assert!(matches!(
+        VerifiedIndex::from_f32_mmap(dim, &docs[..dim], &tmp.path().join("..")),
+        Err(UltrafineError::Io(_))
+    ));
+}

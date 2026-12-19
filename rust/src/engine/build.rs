@@ -2,24 +2,39 @@
 
 use super::exact::ExactStore;
 use super::ufv;
-use super::ufv::create_parent_dir;
+use super::ufv::{create_parent_dir, temp_sibling_path};
 use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
 use crate::error::{Result, UltrafineError};
-use crate::quant::{
-    quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, validate_finite_f32,
-    validate_finite_f64,
-};
+use crate::quant::{in_row, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded};
 use crate::simd::{QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS, tile_code_offset};
 use crate::threads::{Threads, fan_out};
 use crate::types::BLOCK_SIZE;
 use memmap2::Mmap;
 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice, ParallelSliceMut};
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
+
+/// Quantize each `logical_dim` row of `src` into the matching `padded_dim` row of `dst` with
+/// `quantize`. Returns the error of the lowest failing row, with `NonFiniteVector::index` into
+/// `src`; `dst` is then partly written.
+fn quantize_rows<T: Sync>(
+    src: &[T],
+    logical_dim: usize,
+    dst: &mut [i16],
+    padded_dim: usize,
+    quantize: impl Fn(&[T], &mut [i16]) -> Result<()> + Sync,
+) -> Result<()> {
+    dst.par_chunks_mut(padded_dim)
+        .zip(src.par_chunks(logical_dim))
+        .enumerate()
+        .map(|(row, (d, s))| quantize(s, d).map_err(|e| in_row(e, row, logical_dim)))
+        .find_first(Result::is_err)
+        .unwrap_or(Ok(()))
+}
 
 /// Quantize one exact `i16` document vector into `INT8-block32-asym` + `(r_l2, d_hat_l2, u_sq)`.
 fn quantize_doc_i16(
@@ -257,15 +272,15 @@ impl VerifiedIndex {
                 dim: logical_dim,
             });
         }
-        validate_finite_f32(docs_f32)?;
         let n_docs = docs_f32.len() / logical_dim;
         let mut exact_i16 = vec![0i16; n_docs * padded_dim];
-        exact_i16
-            .par_chunks_mut(padded_dim)
-            .zip(docs_f32.par_chunks(logical_dim))
-            .for_each(|(dst, src)| {
-                let _ = quantize_f32_to_i16_padded(src, dst);
-            });
+        quantize_rows(
+            docs_f32,
+            logical_dim,
+            &mut exact_i16,
+            padded_dim,
+            quantize_f32_to_i16_padded,
+        )?;
         Self::from_padded_i16_in_memory(logical_dim, padded_dim, exact_i16)
     }
 
@@ -278,15 +293,15 @@ impl VerifiedIndex {
                 dim: logical_dim,
             });
         }
-        validate_finite_f64(docs_f64)?;
         let n_docs = docs_f64.len() / logical_dim;
         let mut exact_i16 = vec![0i16; n_docs * padded_dim];
-        exact_i16
-            .par_chunks_mut(padded_dim)
-            .zip(docs_f64.par_chunks(logical_dim))
-            .for_each(|(dst, src)| {
-                let _ = quantize_f64_to_i16_padded(src, dst);
-            });
+        quantize_rows(
+            docs_f64,
+            logical_dim,
+            &mut exact_i16,
+            padded_dim,
+            quantize_f64_to_i16_padded,
+        )?;
         Self::from_padded_i16_in_memory(logical_dim, padded_dim, exact_i16)
     }
 
@@ -300,7 +315,6 @@ impl VerifiedIndex {
                 dim: logical_dim,
             });
         }
-        validate_finite_f32(docs_f32)?;
         let n_docs = docs_f32.len() / logical_dim;
         let n_blocks = padded_dim / BLOCK_SIZE;
         let n_tiles = n_docs.div_ceil(TILE_DOCS);
@@ -325,69 +339,101 @@ impl VerifiedIndex {
         let mut d_hat_l2 = vec![0u32; n_docs];
         let mut u_sq = vec![0u64; n_docs];
 
-        create_parent_dir(exact_path)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(exact_path)?;
-        let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
-
-        const CHUNK_DOCS: usize = 4096; // Exact multiple of TILE_DOCS (256 * 16)
-        let mut chunk_i16: Vec<i16> = vec![0i16; CHUNK_DOCS * padded_dim];
-
-        let mut offset = 0usize;
-        while offset < n_docs {
-            let count = (n_docs - offset).min(CHUNK_DOCS);
-            let f32_slice = &docs_f32[offset * logical_dim..(offset + count) * logical_dim];
-            let i16_slice = &mut chunk_i16[..count * padded_dim];
-            let tile_start = offset / TILE_DOCS;
-            let tile_end = tile_start + count.div_ceil(TILE_DOCS);
-
-            i16_slice
-                .par_chunks_mut(TILE_DOCS * padded_dim)
-                .zip(f32_slice.par_chunks(TILE_DOCS * logical_dim))
-                .zip(
-                    tile_codes[tile_start * tile_code_stride..tile_end * tile_code_stride]
-                        .par_chunks_mut(tile_code_stride),
-                )
-                .zip(
-                    tile_zps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
-                        .par_chunks_mut(tile_meta_stride),
-                )
-                .zip(
-                    tile_steps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
-                        .par_chunks_mut(tile_meta_stride),
-                )
-                .zip(r_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
-                .zip(d_hat_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
-                .zip(u_sq[offset..offset + count].par_chunks_mut(TILE_DOCS))
-                .for_each(
-                    |(((((((i16_blk, f32_blk), tc), tz), ts), r_out), dh_out), u_out)| {
-                        let lane_count = r_out.len();
-                        let mut c_u8 = vec![0u8; padded_dim];
-                        let mut z_loc = vec![0i16; n_blocks];
-                        let mut s_loc = vec![0u16; n_blocks];
-                        for lane in 0..lane_count {
-                            let doc_i16 = &mut i16_blk[lane * padded_dim..(lane + 1) * padded_dim];
-                            let doc_f32 = &f32_blk[lane * logical_dim..(lane + 1) * logical_dim];
-                            let _ = quantize_f32_to_i16_padded(doc_f32, doc_i16);
-                            let (r, dh, u) = quantize_doc_i16(
-                                doc_i16, n_blocks, &mut c_u8, &mut z_loc, &mut s_loc,
-                            );
-                            r_out[lane] = r;
-                            dh_out[lane] = dh;
-                            u_out[lane] = u;
-                            write_doc_to_tile(tc, tz, ts, n_blocks, 0, lane, &c_u8, &z_loc, &s_loc);
-                        }
-                    },
-                );
-
-            ufv::write_le_slice(&mut writer, i16_slice)?;
-            offset += count;
+        if exact_path.file_name().is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "exact_path has no file name",
+            )
+            .into());
         }
-        writer.flush()?;
-        crate::disk::durable::sync_all(&writer.into_inner().expect("flushed BufWriter"))?;
+        create_parent_dir(exact_path)?;
+        // Rows are validated as they are quantized, so the file is built under a temp name and
+        // renamed only once every row is accepted: rejected input leaves `exact_path` untouched.
+        let exact_tmp = temp_sibling_path(exact_path);
+        let mut write_exact = || -> Result<()> {
+            let file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&exact_tmp)?;
+            let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
+
+            const CHUNK_DOCS: usize = 4096; // Exact multiple of TILE_DOCS (256 * 16)
+            let mut chunk_i16: Vec<i16> = vec![0i16; CHUNK_DOCS * padded_dim];
+
+            let mut offset = 0usize;
+            while offset < n_docs {
+                let count = (n_docs - offset).min(CHUNK_DOCS);
+                let f32_slice = &docs_f32[offset * logical_dim..(offset + count) * logical_dim];
+                let i16_slice = &mut chunk_i16[..count * padded_dim];
+                let tile_start = offset / TILE_DOCS;
+                let tile_end = tile_start + count.div_ceil(TILE_DOCS);
+
+                i16_slice
+                    .par_chunks_mut(TILE_DOCS * padded_dim)
+                    .zip(f32_slice.par_chunks(TILE_DOCS * logical_dim))
+                    .zip(
+                        tile_codes[tile_start * tile_code_stride..tile_end * tile_code_stride]
+                            .par_chunks_mut(tile_code_stride),
+                    )
+                    .zip(
+                        tile_zps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
+                            .par_chunks_mut(tile_meta_stride),
+                    )
+                    .zip(
+                        tile_steps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
+                            .par_chunks_mut(tile_meta_stride),
+                    )
+                    .zip(r_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
+                    .zip(d_hat_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
+                    .zip(u_sq[offset..offset + count].par_chunks_mut(TILE_DOCS))
+                    .enumerate()
+                    .map(
+                        |(
+                            tile,
+                            (((((((i16_blk, f32_blk), tc), tz), ts), r_out), dh_out), u_out),
+                        )|
+                         -> Result<()> {
+                            let lane_count = r_out.len();
+                            let mut c_u8 = vec![0u8; padded_dim];
+                            let mut z_loc = vec![0i16; n_blocks];
+                            let mut s_loc = vec![0u16; n_blocks];
+                            for lane in 0..lane_count {
+                                let doc_i16 =
+                                    &mut i16_blk[lane * padded_dim..(lane + 1) * padded_dim];
+                                let doc_f32 =
+                                    &f32_blk[lane * logical_dim..(lane + 1) * logical_dim];
+                                quantize_f32_to_i16_padded(doc_f32, doc_i16).map_err(|e| {
+                                    in_row(e, offset + tile * TILE_DOCS + lane, logical_dim)
+                                })?;
+                                let (r, dh, u) = quantize_doc_i16(
+                                    doc_i16, n_blocks, &mut c_u8, &mut z_loc, &mut s_loc,
+                                );
+                                r_out[lane] = r;
+                                dh_out[lane] = dh;
+                                u_out[lane] = u;
+                                write_doc_to_tile(
+                                    tc, tz, ts, n_blocks, 0, lane, &c_u8, &z_loc, &s_loc,
+                                );
+                            }
+                            Ok(())
+                        },
+                    )
+                    .find_first(Result::is_err)
+                    .unwrap_or(Ok(()))?;
+
+                ufv::write_le_slice(&mut writer, i16_slice)?;
+                offset += count;
+            }
+            writer.flush()?;
+            crate::disk::durable::sync_all(&writer.into_inner().expect("flushed BufWriter"))?;
+            Ok(())
+        };
+        if let Err(e) = write_exact() {
+            let _ = fs::remove_file(&exact_tmp);
+            return Err(e);
+        }
+        fs::rename(&exact_tmp, exact_path)?;
 
         let ro_file = File::open(exact_path)?;
         // SAFETY: file is read-only and owned by this index for its lifetime.

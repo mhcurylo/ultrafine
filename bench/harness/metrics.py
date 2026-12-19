@@ -3,9 +3,10 @@
 Two references:
   - `topk_f64`: scores in f64 (each f32 product is exact in f64; sums round at 53 bits), ties by
     row ascending. Every engine's `exact_set_fp32` / `recall_fp32` is against it.
-  - `int16_ref` (cosine and dot only): the engine's INT16 fixed-point brute force recomputed here
-    in int64 (`round_ties_even(clamp(x, -1, 1) * 32767)` in f64, as `quant::quantize_f32_to_i16_padded`),
-    ties by row ascending. An `exact_int16_ref` engine must match it on every query.
+  - `int16_ref` (cosine only): the engine's INT16 fixed-point brute force recomputed here in
+    int64 (`round_ties_even(clamp(x / ‖x‖, -1, 1) * 32767)` in f64, the unit rule of
+    `quant::quantize_f32_to_i16_padded`), ties by row ascending. An `exact_int16_ref` engine must
+    match it on every query.
 """
 
 from __future__ import annotations
@@ -67,15 +68,13 @@ def _unit(x: np.ndarray) -> np.ndarray:
     return out
 
 
-def int16_ref(D: F32, Q: F32, k: int, rows: I64 | None = None, unit: bool = False) -> I64:
-    """`(len(Q), k)` INT16 brute-force top-k rows over `D[rows]` (int64 dot products). `unit`:
-    divide every vector by its f64 norm before quantizing, as `VerifiedStore` does on write and
-    query (`VerifiedIndex` quantizes the f32 values as given). On near-unit corpora the two
-    references differ only where a ~1e-7 norm error moves a coordinate across a rounding step."""
-    prep = _unit if unit else (lambda x: x)
-    Qi = _i16(prep(Q))
+def int16_ref(D: F32, Q: F32, k: int, rows: I64 | None = None) -> I64:
+    """`(len(Q), k)` INT16 brute-force top-k rows over `D[rows]` (int64 dot products of unit codes:
+    every vector divided by its f64 norm before quantizing, as `VerifiedIndex` and `VerifiedStore`
+    do on write and query)."""
+    Qi = _i16(_unit(Q))
     rows = np.arange(len(D), dtype=np.int64) if rows is None else np.asarray(rows, dtype=np.int64)
-    return _chunked_topk(len(Qi), rows, k, lambda r: Qi @ _i16(prep(D[r])).T)
+    return _chunked_topk(len(Qi), rows, k, lambda r: Qi @ _i16(_unit(D[r])).T)
 
 
 def exset_tie_safe(

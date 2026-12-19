@@ -475,9 +475,15 @@ def run_dataset(dataset: str, model: str, bench_dir: Path, bin_path: Path) -> di
     n_q, dim = Q_fp32.shape
     n_d, _ = D_fp32.shape
 
-    # High-resolution INT16 fixed-point reference
-    Q_ref = np.rint(Q_fp32 * S_REF).astype(np.int64)
-    D_ref = np.rint(D_fp32 * S_REF).astype(np.int64)
+    # INT16 reference by the library's unit rule: x / ‖x‖ in f64, then round_ties_even(· S_REF)
+    def unit_codes(x: np.ndarray) -> np.ndarray:
+        x64 = x.astype(np.float64)
+        n = np.linalg.norm(x64, axis=1, keepdims=True)
+        u = np.divide(x64, n, out=np.zeros_like(x64), where=n > 0)
+        return np.rint(np.clip(u, -1.0, 1.0) * S_REF).astype(np.int64)
+
+    Q_ref = unit_codes(Q_fp32)
+    D_ref = unit_codes(D_fp32)
     scores_fp32 = Q_fp32 @ D_fp32.T
     scores_ref = Q_ref @ D_ref.T
 

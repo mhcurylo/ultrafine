@@ -34,9 +34,6 @@ class Engine(ABC, Generic[R]):
         # Exact reads per query from the engine's certificate, appended by `run` (ultrafine only).
         self.reads: list[int] = []
 
-    # Graded against the INT16 reference of unit-normalized vectors (`metrics.int16_ref(unit=True)`).
-    int16_unit = False
-
     def activate(self) -> None:
         """Apply the settings this configuration needs (thread counts, ef, session SETs) and check
         the resulting plan. The runner calls it before the untimed warmup pass."""

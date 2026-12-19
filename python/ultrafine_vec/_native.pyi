@@ -232,9 +232,11 @@ class SearchCertificate:
     def __repr__(self) -> str: ...
 
 class VerifiedIndex:
-    """Immutable Top-k index over INT8-quantized float32 vectors.
+    """Immutable Top-k index over float32 vectors, addressed by row position.
 
-    Top-k is exact relative to `INT16` brute force.
+    Each row is stored as unit-length INT16 codes and its length is discarded, so scores are
+    cosine, exact relative to `INT16` brute force; equal scores go to the lower row. Use
+    ``VerifiedStore`` for dot or L2, string ids, payload filters or a WAL.
     """
 
     @staticmethod
@@ -330,6 +332,9 @@ class VerifiedIndex:
 
 class VerifiedStore:
     """Mutable, optionally persistent vector store with payloads, filters and a WAL.
+
+    The metric (``cosine``, ``dot`` or ``l2``) is fixed per store. Hits are best first, ties by
+    ``id`` ascending in UTF-8 byte order.
 
     ``threads`` (constructors) is the store's thread budget: ``None`` uses rayon's global
     pool, ``1`` runs every scan on the calling thread and never starts a thread (fork-safe),

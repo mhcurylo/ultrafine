@@ -92,8 +92,12 @@ pub struct SearchResult {
     pub cert: SearchCertificate,
 }
 
-/// `INT8-block32-asym` vertical micro-block (`UFV3`) vector index with two-sided `L2` bounds;
-/// Top-k is exact relative to `INT16` brute force. A clone copies the in-RAM codes and shares an exact-row mapping.
+/// `INT8-block32-asym` vertical micro-block (`UFV3`) vector index with two-sided `L2` bounds,
+/// addressed by row slot. Top-k is exact relative to `INT16` brute force, ordered by
+/// (score desc, slot asc). The `f32` / `f64` constructors store unit codes and discard each
+/// row's norm, so scores are cosine; [`Self::from_i16_in_memory`] scores the given codes' raw dot
+/// product. [`crate::VerifiedStore`] adds `Dot` / `L2`, string ids, payloads and a WAL. A clone
+/// copies the in-RAM codes and shares the exact-row mapping.
 #[derive(Clone)]
 pub struct VerifiedIndex {
     logical_dim: usize,

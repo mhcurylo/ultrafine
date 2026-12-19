@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import numpy as np
@@ -35,30 +35,24 @@ class Reference:
     k: int
     fp: Mapping[str, I64]
     ref: Mapping[str, I64]
-    _unit: dict[str, I64] = field(default_factory=dict, compare=False)
 
     @property
     def kind(self) -> str:
         return "l2" if self.ds.metric == "l2" else "ip"
 
-    def int16(self, flt: Filter, unit: bool) -> I64 | None:
-        """The INT16 reference for `flt` (None for L2); `unit` (computed on first use) normalizes
-        before quantizing, the reference `VerifiedStore` is exact against."""
-        if flt.name not in self.ref or not unit:
-            return self.ref.get(flt.name)
-        if flt.name not in self._unit:
-            self._unit[flt.name] = metrics.int16_ref(self.ds.D, self.qs.distinct, self.k, rows=flt.allowed, unit=True)
-        return self._unit[flt.name]
+    def int16(self, flt: Filter) -> I64 | None:
+        """The INT16 reference for `flt` (None unless cosine)."""
+        return self.ref.get(flt.name)
 
 
 def reference(ds: Dataset, qs: QuerySet, k: int, filters: Iterable[Filter] = (NO_FILTER,)) -> Reference:
-    """f64 top-k (and INT16 top-k unless L2) of the distinct queries for each filter."""
+    """f64 top-k (and INT16 top-k for cosine) of the distinct queries for each filter."""
     kind = "l2" if ds.metric == "l2" else "ip"
     fp: dict[str, I64] = {}
     ref: dict[str, I64] = {}
     for f in filters:
         fp[f.name] = metrics.topk_f64(ds.D, qs.distinct, k, rows=f.allowed, metric=kind)
-        if ds.metric != "l2":
+        if ds.metric == "cosine":
             ref[f.name] = metrics.int16_ref(ds.D, qs.distinct, k, rows=f.allowed)
     return Reference(ds, qs, k, fp, ref)
 
@@ -102,7 +96,7 @@ def measure(eng: Engine[Any], ref: Reference, flt: Filter = NO_FILTER, batches: 
         wall, cpu = time.perf_counter() - w0, tree_cpu_s() - c0
         graded = preds[:nd]
         gt = ref.fp[flt.name]
-        r16 = ref.int16(flt, eng.int16_unit)
+        r16 = ref.int16(flt)
         total = float(sum(lats))
         st = metrics.latency_stats(lats)
         cr = eng.caps.reads
