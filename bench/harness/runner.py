@@ -21,8 +21,8 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
-from typing import Any
+from dataclasses import asdict, dataclass, replace
+from typing import Any, TypeVar
 
 import numpy as np
 
@@ -32,6 +32,10 @@ from .cores import tree_cpu_s
 from .types import I64, NO_FILTER, Dataset, Filter, QuerySet, Timing
 
 MIN_TIMED_S = 0.5
+# A multi-caller row is kept only when it beats one caller by this QPS factor at the same block
+# size; below it the engine already spans its thread budget from one caller.
+CALLERS_GAIN = 1.25
+X = TypeVar("X")
 GROUND_TRUTH = "f64 oracle (topk_f64, ties by row; ExSet tie-safe, zero epsilon); *_ref: INT16 brute force (int16_ref)"
 
 
@@ -157,11 +161,20 @@ def rates(lats: Sequence[float], prep: float, wall: float, n_queries: int, calle
     return wall * 1e3 / n_queries, n_queries / wall if wall > 0 else 0.0, prep * 1e3 / total if total > 0 else 0.0
 
 
+def keep_callers(cells: Sequence[tuple[Timing, X]]) -> list[tuple[Timing, X]]:
+    """`cells` without the multi-caller cells under `CALLERS_GAIN` times the one-caller QPS at
+    their block size; each one-caller cell carries the multi-caller QPS as `callers_qps`."""
+    one = {t.q: t.qps for t, _ in cells if t.callers == 1}
+    many = {t.q: t.qps for t, _ in cells if t.callers > 1}
+    return [(replace(t, callers_qps=many.get(t.q)) if t.callers == 1 else t, x) for t, x in cells
+            if t.callers == 1 or t.qps >= CALLERS_GAIN * one.get(t.q, 0.0)]
+
+
 def measure(eng: Engine[Any], ref: Reference, flt: Filter = NO_FILTER, batches: Sequence[int] = (1,),
             timing: np.ndarray | None = None, callers: int = 1) -> list[tuple[Timing, list[list[int]]]]:
     """Time `eng` on `ref.qs.timing` (or `timing`) under `flt` at each block size in `batches`,
-    then, with `callers > 1`, again at each block size from `callers` Python threads; returns `(Timing,
-    predictions for the distinct queries)` per row."""
+    then, with `callers > 1`, again at each block size from `callers` Python threads (kept per
+    `keep_callers`); returns `(Timing, predictions for the distinct queries)` per row."""
     Q = ref.qs.timing if timing is None else timing
     k, nd = ref.k, ref.qs.n_distinct
     eng.activate()
@@ -194,7 +207,7 @@ def measure(eng: Engine[Any], ref: Reference, flt: Filter = NO_FILTER, batches: 
             exact_reads=reads,
         )
         out.append((t, graded))
-    return out
+    return keep_callers(out)
 
 
 def row(eng: Engine[Any], t: Timing, flt: Filter, **meta: Any) -> dict[str, Any]:

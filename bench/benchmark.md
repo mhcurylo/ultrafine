@@ -25,9 +25,12 @@ every number there cites a run directory under `runs/`.
 - Callers: `run.py --callers cores` (the cloud default in `run_stage4.sh`) times every block size
   of batch, filtered, systems (filter cliff) and tenants again from as many Python threads as the
   core budget, all sharing one engine handle inside the same pinned budget, the way an
-  application's threads call a library. Those rows read `threads` as `<engine threads>/<N>C`
-  and report QPS over wall time. pgvector and sqlite-vec (one connection) get no such rows, nor does ultrafine: it serves one
-  caller across the whole thread budget.
+  application's threads call a library. The row is kept only for an engine that cannot span the
+  budget from one caller: its multi-caller QPS must reach 1.25 times the one-caller QPS at that
+  block size (`runner.CALLERS_GAIN`); the one-caller row records it as `callers_qps` either way.
+  Kept rows read `threads` as `<engine threads>/<N>C` and report QPS over wall time. pgvector and
+  sqlite-vec (one connection) get no such cells, nor does ultrafine: it serves one caller across
+  the whole thread budget.
 
 ## Comparing runs
 

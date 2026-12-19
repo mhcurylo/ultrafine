@@ -261,8 +261,8 @@ def main(a: Any, cores: int, desc: str) -> int:
             for eng in engs:
                 if not want(a, eng.label):
                     continue
-                for q, c in [(q, 1) for q in batches] + ([(q, a.callers) for q in batches] if a.callers > 1 and eng.callers_ok else []):
-                    t = measure_band(eng, ds, qs, b, q, c)
+                cells = [(q, 1) for q in batches] + ([(q, a.callers) for q in batches] if a.callers > 1 and eng.callers_ok else [])
+                for t, _ in runner.keep_callers([(measure_band(eng, ds, qs, b, q, c), None) for q, c in cells]):
                     r = row(eng, t, Filter(b.shape if b.target == 0 else f"{b.shape} m~{b.target}"),
                             shape=b.shape, band_m=b.target, m_mean=b.m_mean, n_filters=len(b.filters),
                             filters=[f.name for f in b.filters], k=K)

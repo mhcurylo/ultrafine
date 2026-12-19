@@ -166,7 +166,8 @@ class Timing:
     over all of them. `cores_used` is the CPU time
     of this process tree (this process plus servers it started) over the timed wall time.
     `prep_share` is request construction (outside the timer) over the timed time. `callers` is
-    the number of Python threads issuing calls at once (`runner.timed`)."""
+    the number of Python threads issuing calls at once (`runner.timed`). On a one-caller row,
+    `callers_qps` is the QPS the multi-caller cell at the same block size reached, if one ran."""
 
     q: int
     n_timed: int
@@ -186,3 +187,4 @@ class Timing:
     recall_ref: float | None
     exact_reads: float
     callers: int = 1
+    callers_qps: float | None = None
