@@ -786,3 +786,29 @@ Closes D-086.
 **Rejected:** Bit-sliced / range-encoded bitmaps (O'Neil & Quass; more write work, no gain over flat arrays at ≤1M rows); 256-bucket bitmaps plus edge slices (`0.37–0.80 ms`, slower than the dense build); plain sorted arrays without an overlay (O(n) memmove per in-place Main write).
 **Revive if:** The rebuild write shows in open-loop request p99 (move it to `fold_deltas`, off the writer lock), or a compound `tenant AND range` filter needs a forward column to avoid building the range set.
 **Refs:** 76bff01; `rust/src/filter/index/ordered.rs` (`SortedKeys`), `rust/src/filter/index/field.rs` (`and_plans`), `rust/src/filter/index/tests.rs` (`sorted_keys_match_brute_force`, `and_merges_same_field_ranges`).
+
+## D-118 KILLED: Single-query Pass 1 has no in-flight solo gate counted in tiles (2026-12-19)
+Amends D-115.
+**Decision:** The `__internals` solo gate is not shipped. Under it, a single query touching fewer than 512 distinct 16-doc tiles scans inline, one touching 8,192 or more fans out, and one in between fans out only when no other Pass-1 scan is in flight.
+**Why:** The kill criterion was no band more than 1.10x worse than the release rule (dbaff6c). On c4d-standard-8 (4 cores, arXiv 1M, `fanout_load`) the gate fixes the clustered 65,536-row collapse under mixed load: filtered p50 at 80 / 95% is 8.3 / 7.2 ms against 413 / 689 ms. Unfiltered p99 at 95% rises to 229 against 144 ms (1.59x), and to 1.25x on block 16,384. On the M5 (4 P cores, arXiv 1M), block 131,072 still collapses at 80-95% mixed (p50 152 / 462 ms). Scattered 8,192 loses 8% capacity and collapses at 95% filtered only (p50 74 against 9 ms). Mixed p99 is 2.1-4.4x worse at 10-50%, because a fanned-out query waits behind a wave that starts after the check.
+**Revive if:** unfiltered waves no longer share a pool with single filtered queries, so a fan-out decided at query start cannot queue behind a wave.
+**Refs:** f588202 (`SCAN_SOLO_TILES` in `rust/src/engine/scan.rs`, `fanout_load --min-docs soloLO-HI`), a360eaa; runs `bench/runs/2026-12-19T1414Z-x86-c4d-f89ab2b888`, `bench/runs/2026-12-19T1733Z-x86-c4d-d7a1d6e7a4` (local, not committed); D-113.
+
+## D-119 KILLED: Single-query Pass 1 posts no pool helpers (caller-runs, morsel scan, token-bound morsels) (2026-12-19)
+Amends D-115.
+**Decision:** D-114's caller-runs morsel scan stays unbuilt, and so does the morsel variant that bounds helpers by store-wide core tokens. A single query never posts helper jobs to the pool.
+**Why:** The scan was not built: empty helpers alone failed the kill test, and real helpers add scan work on top of that posting cost. The test ran on c4d-standard-8 (4 cores, arXiv 1M, `fanout_load`).
+- H = 3 empty pool jobs per filtered request, filtered only at 80-95% load: p50 1.08-1.37x worse, p99 1.14-3.81x. Wake-up took 70-850 us, because with 4 callers and 4 pool threads on 4 CPUs a woken helper preempts a caller.
+- Helpers posted only onto cores no request occupies, filtered p50: block 16,384 at 80 / 95% 1.15 / 1.11x; block 65,536 at 95% 1.36x (p99 1.66x); block 131,072 at 95% 3.26x; block 65,536 mixed at 95% 1.11x. Helpers started 160-440 us after posting, against 0.7-4 ms scans.
+**Rejected:** helper count bounded by free cores (the second test above).
+**Revive if:** a helper starts within a small fraction of a 0.7 ms scan under 80-95% load, e.g. a pool that hands work to a spinning worker without waking a sleeping one (D-115's condition).
+**Refs:** 2e09677 (`+idleH`), `+noopH` in `rust/examples/fanout_load.rs`; runs `bench/runs/2026-12-19T1653Z-x86-c4d-d16ae4e988`, `bench/runs/2026-12-19T1800Z-x86-c4d-e1407bb5f7` (local, not committed); D-114.
+
+## D-120 IMPLEMENTED: An `and` filter checks a much larger later term per candidate instead of building its set (2026-12-19)
+Amends D-117.
+**Decision:** The terms of an `and` are sorted by estimated size. A term estimated at 16x the running set or more is checked per candidate instead of being materialized and intersected. Ordered fields check through a slot-to-base-position column (`u32` per slot, kept only when `4 * entries >= universe`) and a slot-to-key map for the write overlay. This is D-117's revive condition: `tenant AND range` needed a forward column.
+**Why:** `tenants` suite, one caller, Q = 1, against a4bd5d5, p50 new / old for `tenant AND cat < 10`. c4d-standard-8 (4 threads): 256-row tenants 0.33-0.38, 1,024-row 0.43-0.51, clustered 4,096-row 0.68, tenants of 16k rows and up within 4%. c4a-standard-8 (8 threads): 0.31-0.38, 0.43-0.58, 0.65, and 0.96-1.13. `cat < 10` alone is within 4% on c4d. 0 contract misses (exact relative to INT16 brute force).
+**Rejected:** building every term and intersecting (the prior path). On the M5, `tenant AND t >= n/2` on a 256-row tenant evaluates in 0.003 ms with the check, against 0.79 ms building the set.
+**Costs:** The column takes 4 bytes per slot per dense ordered field, by construction. Not measured: upsert, open and compaction cost, and a same-VM A/B (both comparisons span dbaff6c). The 16x ratio has not been swept.
+**Revive if:** the column's memory or build cost shows in upsert, open or compaction benchmarks, or a ratio sweep moves the threshold.
+**Refs:** e760c8d; `rust/src/filter/index/eval.rs`, `rust/src/filter/index/field.rs`, `rust/src/filter/index/ordered.rs` (`pos`, `recent_key`), differential test in `rust/src/filter/index/tests.rs`; runs `bench/runs/2026-12-19T0623Z-x86-c4d-a4bd5d5929`, `bench/runs/2026-12-19T1412Z-arm64-c4a-f89ab2b888` (local, not committed); D-117.
