@@ -83,6 +83,11 @@ Mac, arXiv 1M, `inline+idle3` (not reported): [inline-bug: mixed rows ran slow w
 **Prior art:** oneTBB `task_arena(max_concurrency, reserved_for_masters)` (external threads take an arena slot); PostgreSQL parallel query (leader participates, workers launched = min(planned, free)); GNU make jobserver tokens; morsel-driven parallelism (Leis et al., SIGMOD 2014) for the hand-back points.
 **Depends on:** S-3 (morsel scan, helpers only onto free cores; amd step 1b `idle-2e09677` pending). The Rig adapter's rule (a filtered query scans `INLINE` while a wave holds the pool) is the same idea without the token bound: one extra thread per distinct filter in flight.
 **Kill test:** `fanout_load` `8192` vs `8192+rig` (adapter rule) first; then `nt_concurrent` (8 Python callers, `threads=8`) before and after, plus Q=1 one caller (must not regress) and unfiltered p99 under mixed load.
+**Mac, arXiv 1M, `8192` against `8192+rig` (690ca35, not reported), filtered p50 / p99:**
+- Mixed load, the collapse is gone: block 65,536 at 50 / 80 / 95%: 244 / 1,158 / 1,430 -> 3.0 / 3.3 / 3.3 ms p50; block 131,072 at 80 / 95%: 268 / 529 -> 6.2 / 6.2 ms; random 16,384 at 95%: 40.7 / 112.6 -> 8.8 / 11.3 ms. Within 1.15x of `inline` at 82fdd51 in those cells.
+- Unfiltered p99 equal or better: block 131,072 at 95%: 56 -> 38 ms; random 16,384 at 95%: 80 -> 36 ms; random 8,192 at 80%: 90 -> 36 ms.
+- Filtered only: the rule never fires (no waves); same as `8192`, so fanning out keeps its idle win.
+- Left: at 10-30% mixed, block 65,536 / 131,072 and random 16,384 keep filtered p99 11-13 ms (one wave) under both rules, against 1.7-5 ms under `inline`. The check runs when a query starts; a query that fanned out before a wave started still waits behind it. A caller that scans its own morsels (S-3 step 2) bounds that wait by the inline scan time.
 **Refs:** `crates/rig-ultrafine/src/lib.rs` (`INLINE` while the batcher is active); `rust/src/threads.rs` (`ThreadBudget::run`).
 
 ## Dropped
