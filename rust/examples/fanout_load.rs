@@ -325,7 +325,7 @@ fn main() {
     let secs: f64 = arg("--seconds").pop().map_or(4.0, |s| s.parse().unwrap());
     let pool = rayon::current_num_threads();
     let callers: usize = arg("--callers").pop().map_or(pool, |s| s.parse().unwrap());
-    let loads: Vec<f64> = list("--load", "0.5,0.8,0.95")
+    let loads: Vec<f64> = list("--load", "0.1,0.3,0.5,0.8,0.95")
         .iter()
         .map(|x| x.parse().unwrap())
         .collect();
