@@ -409,7 +409,8 @@ def main() -> None:
 
                 elif name == "batch_competitors.json":
                     for row in doc.get("rows", []):
-                        k = (row.get("dataset"), str(row.get("filter")), int(row.get("q", 0)), row.get("engine"))
+                        k = (row.get("dataset"), str(row.get("filter")), int(row.get("q", 0)), row.get("engine"),
+                             int(row.get("callers", 1)))
                         data[mid][cb]["batch"][k] = (rid, row)
 
                 elif name == "filtered_results.json":
@@ -577,7 +578,7 @@ def main() -> None:
                 md.append("#### Batch Throughput")
                 md.append("")
                 by_df: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = defaultdict(list)
-                for (ds, flt, _, _), pair in secs["batch"].items():
+                for (ds, flt, _, _, _), pair in secs["batch"].items():
                     by_df[(str(ds), str(flt))].append(pair)
                 for (ds, flt), items in sorted(by_df.items()):
                     md.append(f"**{ds} — filter: `{flt}`**")
@@ -586,7 +587,7 @@ def main() -> None:
                     for rid, row in sorted(items, key=lambda x: (anon.engine(str(x[1].get("engine"))), int(x[1].get("q", 0)))):
                         rows.append((rid, [
                             anon.engine(str(row.get("engine"))),
-                            str(row.get("q")),
+                            str(row.get("q")) + ("" if int(row.get("callers", 1)) == 1 else f" x{row.get('callers')} callers"),
                             fmt(row.get("p50_ms"), 3),
                             fmt(row.get("p99_ms"), 3),
                             fmt(row.get("ms_per_query"), 3),

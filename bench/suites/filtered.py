@@ -105,7 +105,7 @@ def main(a: Any, cores: int, desc: str) -> int:
                 for eng in engs:
                     if not want(a, eng.label):
                         continue
-                    for t, _ in measure(eng, ref, flt):
+                    for t, _ in measure(eng, ref, flt, callers=a.callers):
                         r = row(eng, t, flt, selectivity_pct=p, k=K)
                         r["mean_exact_reads"] = t.exact_reads
                         rows.append(r)

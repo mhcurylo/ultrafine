@@ -173,7 +173,7 @@ def filter_cliff(a: Any, cores: int, tmp: Path, srv: Any, pg: Any) -> list[dict[
         if not want(a, eng.label):
             return
         for flt, pct in zip(fs, CLIFF, strict=True):
-            for t, _ in measure(eng, r, flt):
+            for t, _ in measure(eng, r, flt, callers=a.callers):
                 rr = row(eng, t, flt, selectivity_pct=pct)
                 rows.append(rr)
                 log(rr)

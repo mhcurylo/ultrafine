@@ -33,6 +33,9 @@ def main() -> int:
     sel = ap.add_mutually_exclusive_group()
     sel.add_argument("--self-only", "--only-ultrafine", dest="self_only", action="store_true")
     sel.add_argument("--baseline", default=None, metavar="SUBSTR")
+    ap.add_argument("--callers", default="1", metavar="N|cores",
+                    help="also time every block size from N Python threads sharing each engine (`cores`: the core budget); "
+                         "batch, filtered, systems (filter cliff), tenants")
     a, rest = ap.parse_known_args()
     budgets = [int(c) for c in (a.cores or "4").split(",")]
     if len(budgets) > 1:
@@ -50,6 +53,7 @@ def main() -> int:
     mod.add_args(sp)
     args = sp.parse_args(rest)
     args.self_only, args.baseline = a.self_only, a.baseline
+    args.callers = n if a.callers == "cores" else int(a.callers)
     return int(mod.main(args, n, desc) or 0)
 
 

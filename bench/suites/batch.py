@@ -116,7 +116,7 @@ def main(a: Any, cores: int, desc: str) -> int:
                     for flt in fs:
                         if flt.allowed is not None and eng.label.startswith("USearch"):
                             continue
-                        for t, _ in measure(eng, ref, flt, batches):
+                        for t, _ in measure(eng, ref, flt, batches, callers=a.callers):
                             r = row(eng, t, flt, dataset=name, cores=cores)
                             r["exset_queries"] = t.n_graded
                             if t.q > 1:

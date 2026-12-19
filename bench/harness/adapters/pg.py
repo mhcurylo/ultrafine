@@ -137,6 +137,8 @@ def prewarm(pg: Postgres, tbl: str) -> dict[str, Any]:
 
 
 class PgEngine(Engine[Any]):
+    callers_ok = False  # one psycopg connection: its calls run one at a time
+
     """`settings` are applied by `activate` (and `RESET` first); the plan must contain `expect`."""
 
     def __init__(self, pg: Postgres, tbl: str, ds: Dataset, label: str, build: BuildInfo, exactness: Exactness,

@@ -37,6 +37,8 @@ def build(ds: Dataset, path: Path, cols: Sequence[str] = ()) -> tuple[sqlite3.Co
 
 
 class SqliteVec(Engine[Any]):
+    callers_ok = False  # one sqlite3 connection, bound to its creating thread
+
     def __init__(self, conn: sqlite3.Connection, label: str, build: BuildInfo) -> None:
         super().__init__(label, Capabilities("exact_fp32", "Exact FP32", "1T", "ram", reads="scan"), build)
         self.conn = conn

@@ -165,7 +165,8 @@ class Timing:
     of `q` queries) over `passes` passes of the `n_timed` timing queries; `ms_per_query` amortises
     over all of them. `cores_used` is the CPU time
     of this process tree (this process plus servers it started) over the timed wall time.
-    `prep_share` is request construction (outside the timer) over the timed time."""
+    `prep_share` is request construction (outside the timer) over the timed time. `callers` is
+    the number of Python threads issuing calls at once (`runner.timed`)."""
 
     q: int
     n_timed: int
@@ -184,3 +185,4 @@ class Timing:
     exact_set_ref: float | None
     recall_ref: float | None
     exact_reads: float
+    callers: int = 1

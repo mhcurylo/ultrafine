@@ -28,11 +28,10 @@ from typing import Any
 
 import numpy as np
 
-from harness import data, metrics
+from harness import data, metrics, runner
 from harness.adapters import Engine
-from harness.cores import tree_cpu_s
 from harness.provenance import write_result
-from harness.runner import MIN_TIMED_S, log, row, want
+from harness.runner import log, row, want
 from harness.types import I64, Cond, Dataset, Filter, QuerySet, Timing
 
 OUT = "tenants_results.json"
@@ -127,16 +126,18 @@ def truth(ds: Dataset, Qd: np.ndarray, b: Band, q: int) -> tuple[list[np.ndarray
     return b.truth[q]
 
 
-def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int) -> Timing:
+def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, callers: int = 1) -> Timing:
     """`runner.measure` with block `j` under `b.filters[j mod len]`: one untimed pass, then timed
-    passes until `MIN_TIMED_S`; grades the distinct prefix per query against its own filter."""
+    passes until `MIN_TIMED_S` from `callers` Python threads (caller `i` starts at block
+    `i * blocks / callers`); grades the distinct prefix per query against its own filter."""
     Qt, nd = qs.timing, qs.n_distinct
     blocks = [(Qt[i : i + q], b.filters[(i // q) % len(b.filters)]) for i in range(0, len(Qt), q)]
     eng.activate()
 
-    def one_pass() -> tuple[list[float], float, list[list[int]]]:
+    def one_pass(c: int = 0) -> tuple[list[float], float, list[list[int]]]:
         lats, prep, preds = [], 0.0, []
-        for Qb, f in blocks:
+        s = c * len(blocks) // callers
+        for Qb, f in blocks[s:] + blocks[:s]:
             t0 = time.perf_counter()
             req = eng.prepare(Qb, f, K)
             t1 = time.perf_counter()
@@ -147,18 +148,11 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int) -
             preds += out
         return lats, prep, preds
 
-    one_pass()
+    if callers == 1:
+        one_pass()
     eng.reads.clear()
-    c0, w0 = tree_cpu_s(), time.perf_counter()
-    lats, prep, preds = one_pass()
-    reps = 1
-    while time.perf_counter() - w0 < MIN_TIMED_S:
-        more, p, _ = one_pass()
-        lats += more
-        prep += p
-        reps += 1
-    wall, cpu = time.perf_counter() - w0, tree_cpu_s() - c0
-    graded = preds[:nd]
+    lats, prep, reps, wall, cpu, first = runner.timed(one_pass, callers, eng.activate)
+    graded = first[2][:nd]
     fp, r16, which = truth(ds, qs.distinct, b, q)
     exset = 0.0
     for fi, f in enumerate(b.filters):
@@ -168,17 +162,16 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int) -
                                                        np.asarray([fp[i] for i in idx]), f.allowed, "ip")
     gt_fp: I64 = np.asarray(fp)
     gt_16: I64 = np.asarray(r16)
-    total = float(sum(lats))
     st = metrics.latency_stats(lats)
+    mpq, qps, prep_share = runner.rates(lats, prep, wall, len(Qt) * reps, callers)
     cr = eng.caps.reads
     m = b.m_mean if b.filters[0].allowed is not None else float(ds.n)
     reads = float(np.mean(eng.reads)) if eng.reads else m if cr == "scan" else float(min(m, cr * K))
     return Timing(
         q=q, n_timed=len(Qt), passes=reps, n_graded=nd,
         mean_ms=st["mean_ms"], p50_ms=st["p50_ms"], p95_ms=st["p95_ms"], p99_ms=st["p99_ms"],
-        ms_per_query=total / (len(Qt) * reps), qps=len(Qt) * reps / total * 1e3 if total > 0 else 0.0,
-        prep_share=prep * 1e3 / total if total > 0 else 0.0,
-        cores_used=cpu / wall if wall > 0 else 0.0,
+        ms_per_query=mpq, qps=qps, prep_share=prep_share,
+        cores_used=cpu / wall if wall > 0 else 0.0, callers=callers,
         exact_set_fp32=exset / nd, recall_fp32=metrics.recall_at_k(graded, gt_fp),
         exact_set_ref=metrics.set_match(graded, gt_16), recall_ref=metrics.recall_at_k(graded, gt_16),
         exact_reads=reads,
@@ -268,8 +261,8 @@ def main(a: Any, cores: int, desc: str) -> int:
             for eng in engs:
                 if not want(a, eng.label):
                     continue
-                for q in batches:
-                    t = measure_band(eng, ds, qs, b, q)
+                for q, c in [(q, 1) for q in batches] + ([(q, a.callers) for q in batches] if a.callers > 1 and eng.callers_ok else []):
+                    t = measure_band(eng, ds, qs, b, q, c)
                     r = row(eng, t, Filter(b.shape if b.target == 0 else f"{b.shape} m~{b.target}"),
                             shape=b.shape, band_m=b.target, m_mean=b.m_mean, n_filters=len(b.filters),
                             filters=[f.name for f in b.filters], k=K)

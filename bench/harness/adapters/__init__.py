@@ -24,7 +24,11 @@ R = TypeVar("R")
 
 class Engine(ABC, Generic[R]):
     """A timed configuration: `prepare(block, filter, k) -> request` (untimed), then
-    `run(request) -> ids per query` (timed). A block holds 1 or more queries."""
+    `run(request) -> ids per query` (timed). A block holds 1 or more queries. `callers_ok` is
+    False when the adapter holds one connection, so several Python callers would time the
+    driver's lock and not the engine; such engines get no multi-caller rows."""
+
+    callers_ok = True
 
     def __init__(self, label: str, caps: Capabilities, build: BuildInfo, info: Mapping[str, Any] | None = None) -> None:
         self.label = label
@@ -36,7 +40,8 @@ class Engine(ABC, Generic[R]):
 
     def activate(self) -> None:
         """Apply the settings this configuration needs (thread counts, ef, session SETs) and check
-        the resulting plan. The runner calls it before the untimed warmup pass."""
+        the resulting plan. The runner calls it before the untimed warmup pass, and on every
+        caller thread (thread-local settings such as OpenMP's thread count)."""
 
     @abstractmethod
     def prepare(self, Qb: F32, flt: Filter, k: int) -> R: ...
