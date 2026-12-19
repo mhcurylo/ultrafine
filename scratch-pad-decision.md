@@ -35,6 +35,11 @@ below 1 is better.
 **Why D-115 does not settle it:** D-115 killed D-114 unbuilt, by analogy with the occupancy and solo gates, which split up front and make the caller wait for pool chunks. Caller-runs removes that wait. It does not remove helper spin and wake costs, or time-slicing when a pool thread is idle but every core runs a caller.
 **Kill test, step 1 (`fanout_load --min-docs inline,inline+noopH`):** each filtered request posts H = pool - 1 empty pool jobs. Kill if filtered capacity (`gate cap`) drops more than 5%, if p99 is more than 1.10x worse at 80% or 95% in any mix, or if the mean wake-up (`h wake us`) is a large fraction of a clustered 16k query (0.4 ms). `h free` estimates how often a helper would find a free core.
 **Mac smoke (M5, 4 P cores, arXiv 100k, block 16,384, not reported):** capacity 7,465 against 7,446 QPS; wake-up 11-13 us; on time 1.00 at every load; free core 1.00 / 1.00 / 0.24 at 10 / 50 / 95% filtered-only and 0.92 / 0.50 / 0.00 mixed. A helper always starts in time, but under load it would mostly time-slice with a caller: a morsel helper must check a core budget before it claims work.
+**Mac, arXiv 1M (M5, 4 P cores, H = 3, not reported):**
+- Capacity: 0.99-1.00x for block 16,384 and 65,536 and random 4,096; 0.97x random 8,192; 0.94x block 131,072 (838 -> 784 QPS).
+- Wake-up 10-17 us (3-5% of a clustered 16k query, 0.3 ms).
+- p99: 1.00-1.05x in most cells, from 0.37x to 2.52x elsewhere (one point each, both directions: Mac noise). Unfiltered p99 1.27-1.42x in three mixed cells.
+- Free core: filtered only, 1.00 up to 80% load and 0.00-0.86 at 95%; mixed, 0.91 / 0.74 / 0.51 / 0.00-0.07 / 0.00 at 10 / 30 / 50 / 80 / 95%. In filtered-only traffic a helper would find a core over most of the load range; with unfiltered waves it would not from 50%.
 **Step 2, if step 1 passes:** build the morsel scan behind `__internals` with D-114's kill test on clustered 16k / 65k / 131k and scattered 4k / 8k.
 **Refs:** `rust/examples/fanout_load.rs` (`+noopH`); D-114, D-115.
 
