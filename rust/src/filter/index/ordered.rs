@@ -4,7 +4,7 @@
 //! `fallback`), so a map is a set of `(key, slot)` entries with distinct slots.
 
 use std::collections::BTreeMap;
-use std::ops::Bound;
+use std::ops::{Bound, RangeBounds};
 use std::sync::Arc;
 
 use roaring::{MultiOps, RoaringBitmap};
@@ -19,6 +19,18 @@ pub(super) trait OrderedKeys<K: Ord + Copy> {
     fn key_slots(&self, keyed: &RoaringBitmap, k: K) -> RoaringBitmap {
         self.range_slots(keyed, Bound::Included(k), Bound::Included(k))
     }
+    /// Slots of `cand` keyed in `(lo, hi)`: `cand & range_slots(keyed, lo, hi)`.
+    fn probe_slots(
+        &self,
+        keyed: &RoaringBitmap,
+        cand: &RoaringBitmap,
+        lo: Bound<K>,
+        hi: Bound<K>,
+    ) -> RoaringBitmap {
+        cand & &self.range_slots(keyed, lo, hi)
+    }
+    /// An upper bound on the slots keyed in `(lo, hi)`.
+    fn range_len(&self, lo: Bound<K>, hi: Bound<K>) -> u64;
     /// Add `(k, slot)`; `slot` has no entry.
     fn insert(&mut self, k: K, slot: u32);
     /// Remove `(k, slot)`, which is an entry.
@@ -89,6 +101,27 @@ impl<K: Ord + Copy> OrderedKeys<K> for BTreeMap<K, RoaringBitmap> {
         self.get(&k).cloned().unwrap_or_default()
     }
 
+    /// One intersection per key inside: `O(keys inside)`, no copy of a key's bitmap.
+    fn probe_slots(
+        &self,
+        _keyed: &RoaringBitmap,
+        cand: &RoaringBitmap,
+        lo: Bound<K>,
+        hi: Bound<K>,
+    ) -> RoaringBitmap {
+        if empty_range(&lo, &hi) {
+            return RoaringBitmap::new();
+        }
+        self.range((lo, hi)).map(|(_, bm)| cand & bm).union()
+    }
+
+    fn range_len(&self, lo: Bound<K>, hi: Bound<K>) -> u64 {
+        if empty_range(&lo, &hi) {
+            return 0;
+        }
+        self.range((lo, hi)).map(|(_, bm)| bm.len()).sum()
+    }
+
     fn insert(&mut self, k: K, slot: u32) {
         self.entry(k).or_default().insert(slot);
     }
@@ -134,15 +167,24 @@ impl<K: Ord + Copy> OrderedKeys<K> for BTreeMap<K, RoaringBitmap> {
 /// A range is two binary searches and one bitmap built from a contiguous slice of `slots`,
 /// instead of one bitmap union per key. The base is rebuilt by a linear merge once the writes
 /// since exceed `max(base / 8, 4096)` entries, or on `remap`.
+///
+/// `pos[slot]` is the slot's index in the base arrays (`NO_POS` for a slot without a base
+/// entry), so a range restricted to a small candidate set reads one `u32` per candidate instead
+/// of building the range. Kept only for a dense base (`4 * entries >= universe`): a sparse base
+/// (a Delta layer over high slots) would pay `4 * universe` bytes for a few entries.
 #[derive(Debug, Clone)]
 pub(super) struct SortedKeys<K> {
     keys: Arc<[K]>,
     slots: Arc<[u32]>,
+    pos: Arc<[u32]>,
     /// One past the largest slot in `slots`; 0 when empty.
     universe: u32,
     removed: RoaringBitmap,
     recent: BTreeMap<K, RoaringBitmap>,
     recent_keyed: RoaringBitmap,
+    /// The key of each slot in `recent`: a probe reads one entry per candidate instead of
+    /// walking every recent key in the range.
+    recent_key: BTreeMap<u32, K>,
 }
 
 impl<K> Default for SortedKeys<K> {
@@ -150,13 +192,17 @@ impl<K> Default for SortedKeys<K> {
         Self {
             keys: Vec::new().into(),
             slots: Vec::new().into(),
+            pos: Vec::new().into(),
             universe: 0,
             removed: RoaringBitmap::new(),
             recent: BTreeMap::new(),
             recent_keyed: RoaringBitmap::new(),
+            recent_key: BTreeMap::new(),
         }
     }
 }
+
+const NO_POS: u32 = u32::MAX;
 
 /// A bitmap of `slots` (distinct, each below `universe`). Few slots: sort and bulk-load. Many:
 /// set bits in a `universe / 8`-byte buffer and convert it, `O(universe / 8 + slots)`.
@@ -183,9 +229,17 @@ impl<K: Ord + Copy> SortedKeys<K> {
     fn from_sorted(entries: Vec<(K, u32)>) -> Self {
         let universe = entries.iter().map(|&(_, s)| s + 1).max().unwrap_or(0);
         let (keys, slots): (Vec<K>, Vec<u32>) = entries.into_iter().unzip();
+        let mut pos = Vec::new();
+        if slots.len() as u64 * 4 >= u64::from(universe) {
+            pos = vec![NO_POS; universe as usize];
+            for (i, &s) in slots.iter().enumerate() {
+                pos[s as usize] = i as u32;
+            }
+        }
         Self {
             keys: keys.into(),
             slots: slots.into(),
+            pos: pos.into(),
             universe,
             ..Self::default()
         }
@@ -268,15 +322,70 @@ impl<K: Ord + Copy> OrderedKeys<K> for SortedKeys<K> {
         out
     }
 
+    /// Base candidates by `pos`, minus `removed`; candidates in `recent` by `recent_key`: one
+    /// lookup each. Without `pos`, the range is built.
+    fn probe_slots(
+        &self,
+        keyed: &RoaringBitmap,
+        cand: &RoaringBitmap,
+        lo: Bound<K>,
+        hi: Bound<K>,
+    ) -> RoaringBitmap {
+        if empty_range(&lo, &hi) {
+            return RoaringBitmap::new();
+        }
+        if self.pos.is_empty() && !self.keys.is_empty() {
+            return cand & &self.range_slots(keyed, lo, hi);
+        }
+        let (i, j) = self.base_span(lo, hi);
+        let (i, j) = (i as u32, j as u32);
+        let mut out = if i < j {
+            let pos = &self.pos;
+            RoaringBitmap::from_sorted_iter(cand.iter().filter(|&s| {
+                pos.get(s as usize)
+                    .is_some_and(|&p| p != NO_POS && i <= p && p < j)
+            }))
+            .expect("a filtered ascending iterator is strictly sorted")
+        } else {
+            RoaringBitmap::new()
+        };
+        if !self.removed.is_empty() {
+            out -= &self.removed;
+        }
+        if !self.recent.is_empty() {
+            let in_recent = cand & &self.recent_keyed;
+            if !in_recent.is_empty() {
+                let range = (lo, hi);
+                out |= RoaringBitmap::from_sorted_iter(
+                    in_recent
+                        .iter()
+                        .filter(|s| self.recent_key.get(s).is_some_and(|k| range.contains(k))),
+                )
+                .expect("a filtered ascending iterator is strictly sorted");
+            }
+        }
+        out
+    }
+
+    fn range_len(&self, lo: Bound<K>, hi: Bound<K>) -> u64 {
+        if empty_range(&lo, &hi) {
+            return 0;
+        }
+        let (i, j) = self.base_span(lo, hi);
+        (j - i) as u64 + self.recent_keyed.len()
+    }
+
     fn insert(&mut self, k: K, slot: u32) {
         OrderedKeys::insert(&mut self.recent, k, slot);
         self.recent_keyed.insert(slot);
+        self.recent_key.insert(slot, k);
         self.maybe_rebuild();
     }
 
     fn remove(&mut self, k: K, slot: u32) {
         if self.recent_keyed.remove(slot) {
             OrderedKeys::remove(&mut self.recent, k, slot);
+            self.recent_key.remove(&slot);
         } else {
             self.removed.insert(slot);
         }
@@ -287,6 +396,7 @@ impl<K: Ord + Copy> OrderedKeys<K> for SortedKeys<K> {
         for (k, s) in d.entries() {
             OrderedKeys::insert(&mut self.recent, k, s);
             self.recent_keyed.insert(s);
+            self.recent_key.insert(s, k);
         }
         self.maybe_rebuild();
     }

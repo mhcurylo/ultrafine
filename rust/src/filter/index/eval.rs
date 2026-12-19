@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Bound;
 
-use roaring::RoaringBitmap;
+use roaring::{MultiOps, RoaringBitmap};
 use serde_json::Value;
 
 use crate::filter::FilterExpr;
@@ -261,6 +261,19 @@ pub(super) fn evaluate_ordered_bounds<K: Ord + Copy, M: OrderedKeys<K>>(
     map: &M,
     extract: fn(&Value) -> Option<K>,
 ) -> Option<EvalPlan> {
+    let (lo, hi) = range_bounds(leaves, extract)?;
+    Some(EvalPlan {
+        definite: map.range_slots(keyed, lo, hi),
+        uncertain: fallback.clone(),
+    })
+}
+
+/// The tightest `(lo, hi)` of the range leaves `leaves`, or `None` when a leaf is not a range
+/// or its value has no key of this field's type.
+pub(super) fn range_bounds<K: Ord + Copy>(
+    leaves: &[&FilterExpr],
+    extract: fn(&Value) -> Option<K>,
+) -> Option<(Bound<K>, Bound<K>)> {
     let (mut lo, mut hi) = (Bound::Unbounded, Bound::Unbounded);
     for leaf in leaves {
         match leaf {
@@ -271,10 +284,234 @@ pub(super) fn evaluate_ordered_bounds<K: Ord + Copy, M: OrderedKeys<K>>(
             _ => return None,
         }
     }
+    Some((lo, hi))
+}
+
+/// [`evaluate_ordered_bounds`] restricted to `cand` (both sets intersected with it).
+pub(super) fn probe_ordered_bounds<K: Ord + Copy, M: OrderedKeys<K>>(
+    leaves: &[&FilterExpr],
+    cand: &RoaringBitmap,
+    fallback: &RoaringBitmap,
+    keyed: &RoaringBitmap,
+    map: &M,
+    extract: fn(&Value) -> Option<K>,
+) -> Option<EvalPlan> {
+    let (lo, hi) = range_bounds(leaves, extract)?;
     Some(EvalPlan {
-        definite: map.range_slots(keyed, lo, hi),
-        uncertain: fallback.clone(),
+        definite: map.probe_slots(keyed, cand, lo, hi),
+        uncertain: cand & fallback,
     })
+}
+
+/// The `(lo, hi)` an ordered operator selects keys by, for the operators that select one range.
+fn op_range<K: Copy>(
+    op: &OrderedOp<'_>,
+    extract: fn(&Value) -> Option<K>,
+) -> Option<Option<(Bound<K>, Bound<K>)>> {
+    let one = |v: &Value, f: fn(K) -> (Bound<K>, Bound<K>)| extract(v).map(f);
+    Some(match op {
+        OrderedOp::Eq(v) | OrderedOp::Ne(v) => one(v, |k| (Bound::Included(k), Bound::Included(k))),
+        OrderedOp::Gt(v) => one(v, |k| (Bound::Excluded(k), Bound::Unbounded)),
+        OrderedOp::Gte(v) => one(v, |k| (Bound::Included(k), Bound::Unbounded)),
+        OrderedOp::Lt(v) => one(v, |k| (Bound::Unbounded, Bound::Excluded(k))),
+        OrderedOp::Lte(v) => one(v, |k| (Bound::Unbounded, Bound::Included(k))),
+        _ => return None,
+    })
+}
+
+/// [`evaluate_ordered_map`] restricted to `cand`, a subset of `live`: both sets intersected
+/// with `cand`, without building a set over the other live slots.
+pub(super) fn probe_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
+    op: OrderedOp<'_>,
+    cand: &RoaringBitmap,
+    fallback: &RoaringBitmap,
+    keyed: &RoaringBitmap,
+    map: &M,
+    extract: fn(&Value) -> Option<K>,
+) -> EvalPlan {
+    let uncovered = || EvalPlan {
+        definite: RoaringBitmap::new(),
+        uncertain: cand.clone(),
+    };
+    let key = |k: K| map.probe_slots(keyed, cand, Bound::Included(k), Bound::Included(k));
+    let keys_in = |values: &[Value]| -> Option<RoaringBitmap> {
+        let keys = values.iter().map(extract).collect::<Option<Vec<_>>>()?;
+        Some(keys.into_iter().map(key).union())
+    };
+    let definite = match &op {
+        OrderedOp::Ne(_) | OrderedOp::Nin(_) => {
+            let hit = match &op {
+                OrderedOp::Nin(values) => keys_in(values),
+                _ => op_range(&op, extract)
+                    .flatten()
+                    .map(|(lo, hi)| map.probe_slots(keyed, cand, lo, hi)),
+            };
+            let Some(hit) = hit else {
+                return uncovered();
+            };
+            (cand - fallback) - hit
+        }
+        OrderedOp::In(values) | OrderedOp::Any(values) => match keys_in(values) {
+            Some(d) => d,
+            None => return uncovered(),
+        },
+        OrderedOp::All(values) => {
+            let Some(keys) = values.iter().map(extract).collect::<Option<Vec<_>>>() else {
+                return uncovered();
+            };
+            match keys.first() {
+                Some(&first) if keys.iter().all(|&k| k == first) => key(first),
+                _ => RoaringBitmap::new(),
+            }
+        }
+        _ => match op_range(&op, extract).flatten() {
+            Some((lo, hi)) => map.probe_slots(keyed, cand, lo, hi),
+            None => return uncovered(),
+        },
+    };
+    EvalPlan {
+        definite,
+        uncertain: cand & fallback,
+    }
+}
+
+/// An upper bound on the slots [`evaluate_ordered_map`] returns (definite or uncertain);
+/// `live` for the complement operators and values the field cannot key.
+pub(super) fn estimate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
+    op: OrderedOp<'_>,
+    live: u64,
+    fallback: u64,
+    map: &M,
+    extract: fn(&Value) -> Option<K>,
+) -> u64 {
+    let key = |k: K| map.range_len(Bound::Included(k), Bound::Included(k));
+    let n = match &op {
+        OrderedOp::Ne(_) | OrderedOp::Nin(_) => return live,
+        OrderedOp::In(values) | OrderedOp::Any(values) => {
+            match values.iter().map(extract).collect::<Option<Vec<_>>>() {
+                Some(keys) => keys.into_iter().map(key).sum(),
+                None => return live,
+            }
+        }
+        OrderedOp::All(values) => match values.iter().map(extract).collect::<Option<Vec<_>>>() {
+            Some(keys) => keys.first().map_or(0, |&k| key(k)),
+            None => return live,
+        },
+        _ => match op_range(&op, extract).flatten() {
+            Some((lo, hi)) => map.range_len(lo, hi),
+            None => return live,
+        },
+    };
+    (n + fallback).min(live)
+}
+
+fn keywords(values: &[Value]) -> Option<Vec<&str>> {
+    values.iter().map(non_iso_keyword).collect()
+}
+
+/// [`evaluate_keyword`] restricted to `cand`, a subset of `live`.
+pub(super) fn probe_keyword(
+    expr: &FilterExpr,
+    cand: &RoaringBitmap,
+    fallback: &RoaringBitmap,
+    scalar: &HashMap<String, RoaringBitmap>,
+    elem: &HashMap<String, RoaringBitmap>,
+    arrays: &RoaringBitmap,
+) -> EvalPlan {
+    let uncovered = || EvalPlan {
+        definite: RoaringBitmap::new(),
+        uncertain: cand.clone(),
+    };
+    let any = |m: &HashMap<String, RoaringBitmap>, keys: Vec<&str>| {
+        keys.into_iter()
+            .filter_map(|s| m.get(s))
+            .map(|bm| cand & bm)
+            .union()
+    };
+    let definite = match expr {
+        FilterExpr::Eq { value, .. } => match non_iso_keyword(value) {
+            Some(s) => scalar.get(s).map(|bm| cand & bm).unwrap_or_default(),
+            None => return uncovered(),
+        },
+        FilterExpr::Ne { value, .. } => match non_iso_keyword(value) {
+            Some(s) => match scalar.get(s) {
+                Some(bm) => (cand - fallback) - bm,
+                None => cand - fallback,
+            },
+            None => return uncovered(),
+        },
+        FilterExpr::In { values, .. } | FilterExpr::Any { values, .. } => match keywords(values) {
+            Some(k) => any(elem, k),
+            None => return uncovered(),
+        },
+        FilterExpr::Nin { values, .. } => match keywords(values) {
+            Some(k) => (cand - fallback) - any(elem, k),
+            None => return uncovered(),
+        },
+        FilterExpr::All { values, .. } => match keywords(values) {
+            None => return uncovered(),
+            Some(k) if k.is_empty() => cand & arrays,
+            Some(k) => {
+                let mut def = cand.clone();
+                for s in k {
+                    match elem.get(s) {
+                        Some(bm) => def &= bm,
+                        None => {
+                            def.clear();
+                            break;
+                        }
+                    }
+                }
+                def
+            }
+        },
+        _ => return uncovered(),
+    };
+    EvalPlan {
+        definite,
+        uncertain: cand & fallback,
+    }
+}
+
+/// An upper bound on the slots [`evaluate_keyword`] returns; `live` for the complement
+/// operators and values no keyword matches.
+pub(super) fn estimate_keyword(
+    expr: &FilterExpr,
+    live: u64,
+    fallback: u64,
+    scalar: &HashMap<String, RoaringBitmap>,
+    elem: &HashMap<String, RoaringBitmap>,
+    arrays: &RoaringBitmap,
+) -> u64 {
+    let len = |m: &HashMap<String, RoaringBitmap>, s: &str| m.get(s).map_or(0, RoaringBitmap::len);
+    let n = match expr {
+        FilterExpr::Eq { value, .. } => match non_iso_keyword(value) {
+            Some(s) => len(scalar, s),
+            None => return live,
+        },
+        FilterExpr::In { values, .. } | FilterExpr::Any { values, .. } => {
+            match values
+                .iter()
+                .map(non_iso_keyword)
+                .collect::<Option<Vec<_>>>()
+            {
+                Some(k) => k.into_iter().map(|s| len(elem, s)).sum(),
+                None => return live,
+            }
+        }
+        FilterExpr::All { values, .. } => {
+            match values
+                .iter()
+                .map(non_iso_keyword)
+                .collect::<Option<Vec<_>>>()
+            {
+                Some(k) => k.first().map_or(arrays.len(), |s| len(elem, s)),
+                None => return live,
+            }
+        }
+        _ => return live,
+    };
+    (n + fallback).min(live)
 }
 
 /// The field key of a one-sided range leaf (`Gt`, `Gte`, `Lt`, `Lte`), else `None`.

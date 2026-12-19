@@ -309,3 +309,219 @@ fn sorted_keys_match_brute_force() {
     }
     assert!(payloads.len() > 10_000);
 }
+
+/// The plan of `e` with every `And` child evaluated in full: the per-child plans `And`, `Or`
+/// and `Not` combine without probing.
+fn reference(m: &MetadataIndex, e: &FilterExpr) -> EvalPlan {
+    match e {
+        FilterExpr::And { filters } => {
+            EvalPlan::and(filters.iter().map(|f| reference(m, f)), &m.live)
+        }
+        FilterExpr::Or { filters } => {
+            EvalPlan::or(filters.iter().map(|f| reference(m, f)), &m.live)
+        }
+        FilterExpr::Not { filter } => reference(m, filter).complement(&m.live),
+        leaf => m.evaluate(leaf),
+    }
+}
+
+/// `And` probes later children over the running set instead of building them. Through in-place
+/// writes (the `recent` overlay and `removed`), Delta layers under a held reader, folds and both
+/// remaps, on keyword, integer, float, bool and datetime fields holding arrays, mistyped,
+/// `null` and missing values: the layered plan of every random filter equals the reference on
+/// a flat index, `probe` over a random candidate set equals the reference intersected with it,
+/// and the plan agrees with `FilterExpr::matches`.
+#[test]
+fn and_probe_matches_full_evaluation() {
+    let mut rng = 29u64;
+    let mut next = move |m: u64| {
+        rng = rng
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (rng >> 33) % m
+    };
+    let kinds = [
+        ("tag", FieldIndexType::Keyword),
+        ("n", FieldIndexType::Integer),
+        ("x", FieldIndexType::Float),
+        ("b", FieldIndexType::Bool),
+        ("d", FieldIndexType::Datetime),
+    ];
+    let new_index = || {
+        let mut m = MetadataIndex::new();
+        for (f, k) in kinds {
+            m.create_empty_field(f.into(), k);
+        }
+        m
+    };
+    let value = |next: &mut dyn FnMut(u64) -> u64, field: &str| -> Option<Value> {
+        let odd = next(20);
+        if odd == 0 {
+            return None;
+        }
+        Some(match (field, odd) {
+            (_, 1) => Value::Null,
+            ("tag", 2) => json!(["a", "c"]),
+            ("tag", 3) => json!(7),
+            ("tag", _) => json!(["a", "b", "c", "d"][next(4) as usize]),
+            ("n", 2) => json!([1, 2]),
+            ("n", 3) => json!("seven"),
+            ("n", _) => json!(next(300) as i64 - 20),
+            ("x", 2) => json!("x"),
+            ("x", _) => json!((next(80) as f64 - 20.0) / 4.0),
+            ("b", 2) => json!(1),
+            ("b", _) => json!(next(2) == 0),
+            ("d", 2) => json!(5),
+            (_, _) => json!(format!("2026-01-{:02}T00:00:00Z", 1 + next(28))),
+        })
+    };
+    let payload = |next: &mut dyn FnMut(u64) -> u64| {
+        let mut p = serde_json::Map::new();
+        for (f, _) in kinds {
+            if let Some(v) = value(next, f) {
+                p.insert(f.into(), v);
+            }
+        }
+        Value::Object(p)
+    };
+    fn leaf(next: &mut dyn FnMut(u64) -> u64) -> Value {
+        match next(19) {
+            0 => {
+                let v = ["a", "b", "c", "z"][next(4) as usize];
+                json!({"op": "eq", "key": "tag", "value": v})
+            }
+            1 => json!({"op": "ne", "key": "tag", "value": "a"}),
+            2 => json!({"op": "in", "key": "tag", "values": ["b", "c"]}),
+            3 => json!({"op": "nin", "key": "tag", "values": ["a", "d"]}),
+            4 => json!({"op": "gte", "key": "n", "value": next(300) as i64 - 30}),
+            5 => json!({"op": "lt", "key": "n", "value": next(300) as i64 - 30}),
+            6 => json!({"op": "eq", "key": "n", "value": next(300) as i64 - 20}),
+            7 => json!({"op": "ne", "key": "n", "value": next(300) as i64 - 20}),
+            8 => {
+                json!({"op": "in", "key": "n", "values": [next(300) as i64 - 20, next(300) as i64 - 20]})
+            }
+            9 => json!({"op": "lte", "key": "x", "value": (next(80) as f64 - 20.0) / 4.0}),
+            10 => json!({"op": "eq", "key": "b", "value": next(2) == 0}),
+            11 => {
+                json!({"op": "gt", "key": "d", "value": format!("2026-01-{:02}T00:00:00Z", 1 + next(28))})
+            }
+            12 => {
+                let k = ["tag", "n", "x"][next(3) as usize];
+                json!({"op": "is_empty", "key": k})
+            }
+            13 => json!({"op": "any", "key": "tag", "values": ["c", "d"]}),
+            14 => json!({"op": "all", "key": "tag", "values": ["a", "c"]}),
+            15 => json!({"op": "all", "key": "n", "values": [1, 2]}),
+            16 => json!({"op": "contains", "key": "tag", "value": "a"}),
+            17 => json!({"op": "wildcard", "key": "tag"}),
+            _ => json!({"op": "gte", "key": "unindexed", "value": 3}),
+        }
+    }
+    fn expr(next: &mut dyn FnMut(u64) -> u64, depth: u32) -> Value {
+        if depth == 0 || next(3) == 0 {
+            return leaf(next);
+        }
+        match next(4) {
+            0 | 1 => {
+                let k = 2 + next(3) as usize;
+                let mut kids: Vec<Value> = (0..k).map(|_| expr(next, depth - 1)).collect();
+                // Range pairs on one field merge into one term.
+                if next(2) == 0 {
+                    kids.push(json!({"op": "lt", "key": "n", "value": next(300) as i64 - 30}));
+                    kids.push(json!({"op": "gte", "key": "n", "value": next(300) as i64 - 30}));
+                }
+                json!({"op": "and", "filters": kids})
+            }
+            2 => json!({"op": "or", "filters": [expr(next, depth - 1), expr(next, depth - 1)]}),
+            _ => json!({"op": "not", "filter": expr(next, depth - 1)}),
+        }
+    }
+    let mut l = MetaLayers::from_main(new_index());
+    let mut payloads: Vec<Option<Value>> = Vec::new();
+    let mut reader: Option<MetaLayers> = None;
+    let mut checked = 0;
+    let mut check =
+        |l: &MetaLayers, payloads: &[Option<Value>], next: &mut dyn FnMut(u64) -> u64| {
+            let mut flat = new_index();
+            for (s, p) in payloads.iter().enumerate() {
+                if let Some(p) = p {
+                    flat.insert_slot(s, p);
+                }
+            }
+            for _ in 0..60 {
+                let j = expr(next, 3);
+                let e = FilterExpr::from_json(&j.to_string()).unwrap();
+                let want = reference(&flat, &e);
+                let got = l.evaluate(&e);
+                assert_eq!(
+                    (&got.definite, &got.uncertain),
+                    (&want.definite, &want.uncertain),
+                    "{j}"
+                );
+                // A candidate set from a few to most live slots.
+                let keep = 1 + next(64);
+                let cand: RoaringBitmap = flat.live.iter().filter(|_| next(keep) == 0).collect();
+                let p = flat.probe(&e, &cand);
+                assert_eq!(
+                    (&p.definite, &p.uncertain),
+                    (&(&want.definite & &cand), &(&want.uncertain & &cand)),
+                    "{j}"
+                );
+                for (s, pl) in payloads.iter().enumerate() {
+                    let (s, Some(pl)) = (s as u32, pl) else {
+                        continue;
+                    };
+                    if got.definite.contains(s) {
+                        assert!(e.matches(pl), "{j} slot {s}");
+                    } else if !got.uncertain.contains(s) {
+                        assert!(!e.matches(pl), "{j} slot {s}");
+                    }
+                }
+                checked += 1;
+            }
+        };
+    for round in 0..8 {
+        for _ in 0..2500 {
+            let live: Vec<usize> = (0..payloads.len())
+                .filter(|&s| payloads[s].is_some())
+                .collect();
+            let op = next(10);
+            if op < 5 || live.is_empty() {
+                let p = payload(&mut next);
+                l.insert_slot(payloads.len(), &p);
+                payloads.push(Some(p));
+            } else if op < 8 {
+                let s = live[next(live.len() as u64) as usize];
+                let p = payload(&mut next);
+                l.update_slot(s, payloads[s].as_ref().unwrap(), &p);
+                payloads[s] = Some(p);
+            } else {
+                let s = live[next(live.len() as u64) as usize];
+                l.remove_slot(s, payloads[s].as_ref());
+                payloads[s] = None;
+            }
+        }
+        check(&l, &payloads, &mut next);
+        match round % 4 {
+            0 => reader = Some(l.clone()),
+            1 => {
+                drop(reader.take());
+                assert!(l.freeze());
+                let next_main = l.build_next_main();
+                assert!(l.install_main(next_main));
+            }
+            r => {
+                let mut live: Vec<usize> = (0..payloads.len())
+                    .filter(|&s| payloads[s].is_some())
+                    .collect();
+                if r == 3 {
+                    live.reverse();
+                }
+                l.remap(&live, payloads.len());
+                payloads = live.iter().map(|&s| payloads[s].clone()).collect();
+            }
+        }
+        check(&l, &payloads, &mut next);
+    }
+    assert!(checked >= 900);
+}

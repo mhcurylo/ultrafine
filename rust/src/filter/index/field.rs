@@ -10,8 +10,9 @@ use crate::error::{Result, UltrafineError};
 use crate::filter::{FilterExpr, lookup_field, number_as_i128, parse_iso_datetime_nanos};
 
 use super::eval::{
-    EvalPlan, OrderedOp, evaluate_keyword, evaluate_ordered_bounds, evaluate_ordered_map,
-    leaf_field_key, range_leaf_key,
+    EvalPlan, OrderedOp, estimate_keyword, estimate_ordered_map, evaluate_keyword,
+    evaluate_ordered_bounds, evaluate_ordered_map, leaf_field_key, probe_keyword,
+    probe_ordered_bounds, probe_ordered_map, range_bounds, range_leaf_key,
 };
 use super::ordered::{OrderedKeys, SortedKeys};
 
@@ -437,6 +438,123 @@ impl FieldIndex {
         }
     }
 
+    /// [`Self::evaluate_ranges`] restricted to `cand`.
+    fn probe_ranges(&self, leaves: &[&FilterExpr], cand: &RoaringBitmap) -> Option<EvalPlan> {
+        let (fb, keyed) = (&self.fallback, &self.keyed);
+        match &self.data {
+            FieldIndexData::Integer(m) => {
+                probe_ordered_bounds(leaves, cand, fb, keyed, m, exact_i128_key)
+            }
+            FieldIndexData::Datetime(m) => {
+                probe_ordered_bounds(leaves, cand, fb, keyed, m, exact_datetime_key)
+            }
+            FieldIndexData::Float(m) => {
+                probe_ordered_bounds(leaves, cand, fb, keyed, m, exact_f64_key)
+            }
+            FieldIndexData::Bool(m) => {
+                probe_ordered_bounds(leaves, cand, fb, keyed, m, exact_bool_key)
+            }
+            FieldIndexData::Keyword { .. } => None,
+        }
+    }
+
+    /// An upper bound on the slots [`Self::evaluate_ranges`] returns, `None` where it does.
+    fn estimate_ranges(&self, leaves: &[&FilterExpr]) -> Option<u64> {
+        fn est<K: Ord + Copy, M: OrderedKeys<K>>(
+            leaves: &[&FilterExpr],
+            m: &M,
+            extract: fn(&Value) -> Option<K>,
+        ) -> Option<u64> {
+            range_bounds(leaves, extract).map(|(lo, hi)| m.range_len(lo, hi))
+        }
+        let n = match &self.data {
+            FieldIndexData::Integer(m) => est(leaves, m, exact_i128_key),
+            FieldIndexData::Datetime(m) => est(leaves, m, exact_datetime_key),
+            FieldIndexData::Float(m) => est(leaves, m, exact_f64_key),
+            FieldIndexData::Bool(m) => est(leaves, m, exact_bool_key),
+            FieldIndexData::Keyword { .. } => None,
+        }?;
+        Some(n + self.fallback.len())
+    }
+
+    fn ordered_op(expr: &FilterExpr) -> Option<OrderedOp<'_>> {
+        Some(match expr {
+            FilterExpr::Eq { value, .. } => OrderedOp::Eq(value),
+            FilterExpr::Ne { value, .. } => OrderedOp::Ne(value),
+            FilterExpr::Gt { value, .. } => OrderedOp::Gt(value),
+            FilterExpr::Gte { value, .. } => OrderedOp::Gte(value),
+            FilterExpr::Lt { value, .. } => OrderedOp::Lt(value),
+            FilterExpr::Lte { value, .. } => OrderedOp::Lte(value),
+            FilterExpr::In { values, .. } => OrderedOp::In(values),
+            FilterExpr::Nin { values, .. } => OrderedOp::Nin(values),
+            FilterExpr::Any { values, .. } => OrderedOp::Any(values),
+            FilterExpr::All { values, .. } => OrderedOp::All(values),
+            _ => return None,
+        })
+    }
+
+    /// [`Self::evaluate_leaf`] restricted to `cand`, a subset of the live slots.
+    fn probe_leaf(&self, expr: &FilterExpr, cand: &RoaringBitmap) -> EvalPlan {
+        if let FilterExpr::IsEmpty { .. } = expr {
+            return EvalPlan {
+                definite: cand - &self.non_empty,
+                uncertain: RoaringBitmap::new(),
+            };
+        }
+        if let FieldIndexData::Keyword {
+            scalar,
+            elem,
+            arrays,
+        } = &self.data
+        {
+            return probe_keyword(expr, cand, &self.fallback, scalar, elem, arrays);
+        }
+        let Some(op) = Self::ordered_op(expr) else {
+            return EvalPlan {
+                definite: RoaringBitmap::new(),
+                uncertain: cand.clone(),
+            };
+        };
+        let (fb, keyed) = (&self.fallback, &self.keyed);
+        match &self.data {
+            FieldIndexData::Integer(m) => probe_ordered_map(op, cand, fb, keyed, m, exact_i128_key),
+            FieldIndexData::Float(m) => probe_ordered_map(op, cand, fb, keyed, m, exact_f64_key),
+            FieldIndexData::Bool(m) => probe_ordered_map(op, cand, fb, keyed, m, exact_bool_key),
+            FieldIndexData::Datetime(m) => {
+                probe_ordered_map(op, cand, fb, keyed, m, exact_datetime_key)
+            }
+            FieldIndexData::Keyword { .. } => unreachable!("handled above"),
+        }
+    }
+
+    /// An upper bound on the slots [`Self::evaluate_leaf`] returns, out of `live`.
+    fn estimate_leaf(&self, expr: &FilterExpr, live: u64) -> u64 {
+        if let FilterExpr::IsEmpty { .. } = expr {
+            return live.saturating_sub(self.non_empty.len());
+        }
+        let fb = self.fallback.len();
+        if let FieldIndexData::Keyword {
+            scalar,
+            elem,
+            arrays,
+        } = &self.data
+        {
+            return estimate_keyword(expr, live, fb, scalar, elem, arrays);
+        }
+        let Some(op) = Self::ordered_op(expr) else {
+            return live;
+        };
+        match &self.data {
+            FieldIndexData::Integer(m) => estimate_ordered_map(op, live, fb, m, exact_i128_key),
+            FieldIndexData::Float(m) => estimate_ordered_map(op, live, fb, m, exact_f64_key),
+            FieldIndexData::Bool(m) => estimate_ordered_map(op, live, fb, m, exact_bool_key),
+            FieldIndexData::Datetime(m) => {
+                estimate_ordered_map(op, live, fb, m, exact_datetime_key)
+            }
+            FieldIndexData::Keyword { .. } => unreachable!("handled above"),
+        }
+    }
+
     fn evaluate_leaf(&self, expr: &FilterExpr, live: &RoaringBitmap) -> EvalPlan {
         if let FilterExpr::IsEmpty { .. } = expr {
             return EvalPlan {
@@ -481,6 +599,17 @@ impl FieldIndex {
             FieldIndexData::Keyword { .. } => unreachable!("handled above"),
         }
     }
+}
+
+/// Probe a term over the running set of an `And` when that set is at most `1 / PROBE_RATIO` of
+/// the term's estimate: a probe costs about one lookup per candidate, building the term about
+/// one bit per slot it selects.
+const PROBE_RATIO: u64 = 16;
+
+/// One conjunct of an `And`: a merged range on one ordered field, or any other child.
+enum Term<'a> {
+    Range(&'a FieldIndex, Vec<&'a FilterExpr>),
+    Expr(&'a FilterExpr),
 }
 
 /// Store-wide opt-in per-field metadata index manager paired with the live slot bitmap.
@@ -661,37 +790,154 @@ impl MetadataIndex {
         self.fields.get(field).map(|idx| idx.key_ranks(n_slots))
     }
 
-    /// Plans of the children of an `And`. Two or more range leaves on one ordered field become
+    /// The children of an `And` as terms: two or more range leaves on one ordered field become
     /// one two-sided range (`gte a AND lt b` walks the keys in `[a, b)` once, instead of
     /// building `[a, +inf)` and `(-inf, b)` and intersecting them). Exact: an ordered index
     /// keys a slot at most once, and every other slot of the field is in its `fallback`.
-    fn and_plans(&self, filters: &[FilterExpr]) -> Vec<EvalPlan> {
+    fn and_terms<'a>(&'a self, filters: &'a [FilterExpr]) -> Vec<Term<'a>> {
         let mut ranges: BTreeMap<&str, Vec<&FilterExpr>> = BTreeMap::new();
-        let mut plans = Vec::with_capacity(filters.len());
+        let mut terms = Vec::with_capacity(filters.len());
         for f in filters {
             match range_leaf_key(f) {
                 Some(key) if self.fields.contains_key(key) => {
                     ranges.entry(key).or_default().push(f);
                 }
-                _ => plans.push(self.evaluate(f)),
+                _ => terms.push(Term::Expr(f)),
             }
         }
         for (key, leaves) in ranges {
-            let merged = (leaves.len() > 1)
-                .then(|| self.fields[key].evaluate_ranges(&leaves))
-                .flatten();
-            match merged {
-                Some(plan) => plans.push(plan),
-                None => plans.extend(leaves.into_iter().map(|f| self.evaluate(f))),
+            let idx = &self.fields[key];
+            match (leaves.len() > 1)
+                .then(|| idx.estimate_ranges(&leaves))
+                .flatten()
+            {
+                Some(_) => terms.push(Term::Range(idx, leaves)),
+                None => terms.extend(leaves.into_iter().map(Term::Expr)),
             }
         }
-        plans
+        terms
+    }
+
+    fn term_estimate(&self, t: &Term<'_>) -> u64 {
+        match t {
+            Term::Range(idx, leaves) => idx
+                .estimate_ranges(leaves)
+                .map_or(self.live.len(), |n| n.min(self.live.len())),
+            Term::Expr(e) => self.estimate(e),
+        }
+    }
+
+    fn term_evaluate(&self, t: &Term<'_>) -> EvalPlan {
+        match t {
+            Term::Range(idx, leaves) => idx
+                .evaluate_ranges(leaves)
+                .expect("a range term has bounds of its field's type"),
+            Term::Expr(e) => self.evaluate(e),
+        }
+    }
+
+    fn term_probe(&self, t: &Term<'_>, cand: &RoaringBitmap) -> EvalPlan {
+        match t {
+            Term::Range(idx, leaves) => idx
+                .probe_ranges(leaves, cand)
+                .expect("a range term has bounds of its field's type"),
+            Term::Expr(e) => self.probe(e, cand),
+        }
+    }
+
+    /// `And` of `filters`, restricted to `cand` when given. Terms run smallest estimate first;
+    /// each later term is probed over the slots still possible when that set is at most
+    /// `1 / PROBE_RATIO` of the term's estimate, else evaluated and intersected. Equal to
+    /// `EvalPlan::and` of every child's plan (three-valued `and` is pointwise, and no slot
+    /// outside the running set can match).
+    fn evaluate_and(&self, filters: &[FilterExpr], cand: Option<&RoaringBitmap>) -> EvalPlan {
+        let mut terms: Vec<(u64, Term<'_>)> = self
+            .and_terms(filters)
+            .into_iter()
+            .map(|t| (self.term_estimate(&t), t))
+            .collect();
+        terms.sort_by_key(|(n, _)| *n);
+        let mut terms = terms.into_iter();
+        let mut plan = match cand {
+            Some(c) => EvalPlan {
+                definite: c.clone(),
+                uncertain: RoaringBitmap::new(),
+            },
+            None => match terms.next() {
+                Some((_, t)) => self.term_evaluate(&t),
+                None => return EvalPlan::all_live(&self.live),
+            },
+        };
+        for (est, t) in terms {
+            let possible = &plan.definite | &plan.uncertain;
+            if possible.is_empty() {
+                break;
+            }
+            let next = if possible.len().saturating_mul(PROBE_RATIO) <= est {
+                self.term_probe(&t, &possible)
+            } else {
+                self.term_evaluate(&t)
+            };
+            plan = EvalPlan::and([plan, next], &self.live);
+        }
+        plan
+    }
+
+    /// [`Self::evaluate`] restricted to `cand`, a subset of the live slots: both sets
+    /// intersected with `cand`, computed without a set over the slots outside it where the
+    /// index allows.
+    pub(super) fn probe(&self, expr: &FilterExpr, cand: &RoaringBitmap) -> EvalPlan {
+        match expr {
+            FilterExpr::Wildcard { .. } => EvalPlan {
+                definite: cand.clone(),
+                uncertain: RoaringBitmap::new(),
+            },
+            FilterExpr::And { filters } => self.evaluate_and(filters, Some(cand)),
+            FilterExpr::Or { filters } => {
+                EvalPlan::or(filters.iter().map(|f| self.probe(f, cand)), cand)
+            }
+            FilterExpr::Not { filter } => {
+                let p = self.probe(filter, cand);
+                EvalPlan {
+                    definite: (cand - &p.definite) - &p.uncertain,
+                    uncertain: p.uncertain,
+                }
+            }
+            other => match leaf_field_key(other).and_then(|k| self.fields.get(k)) {
+                Some(idx) => idx.probe_leaf(other, cand),
+                None => EvalPlan {
+                    definite: RoaringBitmap::new(),
+                    uncertain: cand.clone(),
+                },
+            },
+        }
+    }
+
+    /// An upper bound on the slots [`Self::evaluate`] returns (definite or uncertain).
+    fn estimate(&self, expr: &FilterExpr) -> u64 {
+        let live = self.live.len();
+        match expr {
+            FilterExpr::And { filters } => filters
+                .iter()
+                .map(|f| self.estimate(f))
+                .min()
+                .unwrap_or(live),
+            FilterExpr::Or { filters } => filters
+                .iter()
+                .map(|f| self.estimate(f))
+                .fold(0u64, u64::saturating_add)
+                .min(live),
+            other => match leaf_field_key(other).and_then(|k| self.fields.get(k)) {
+                Some(idx) => idx.estimate_leaf(other, live),
+                None => live,
+            },
+        }
     }
 
     pub fn evaluate(&self, expr: &FilterExpr) -> EvalPlan {
         match expr {
             FilterExpr::Wildcard { .. } => EvalPlan::all_live(&self.live),
-            FilterExpr::And { filters } => EvalPlan::and(self.and_plans(filters), &self.live),
+            FilterExpr::And { filters } => self.evaluate_and(filters, None),
             FilterExpr::Or { filters } => {
                 EvalPlan::or(filters.iter().map(|f| self.evaluate(f)), &self.live)
             }
