@@ -4,6 +4,60 @@ Work tried since D-117 that has not reached a decision. Each entry moves to `DEC
 IMPLEMENTED or KILLED once it is built or its kill test decides it; this file is then pruned.
 Numbers: arXiv 1M x 768, k = 10, `fanout_load` open loop unless stated.
 
+## Status and handover (2026-12-19, 19:05 UTC)
+
+**Question being settled:** when does a single filtered query fan out over the rayon pool? Under
+mixed load (filtered single queries plus unfiltered batch waves of 8) a fanned-out query queues
+behind a wave on the shared pool (the convoy), and clustered 65k / 131k tenants collapse to
+0.1-1.4 s p50 on amd and Mac. Idle, fan-out is worth 2-5x (arm scattered 4k / 8k: 4.2-4.8x).
+
+**The three `fanout_load --min-docs` gates compared on one VM:**
+- `8192`: the release rule at 8192 single-doc gathers (dbaff6c: a clustered run of m ids counts
+  about m / 8, so a block fans out from 65,536; a scattered set from 8,192).
+- `8192+rig`: the same, plus the Rig adapter's rule (`crates/rig-ultrafine/src/lib.rs`): a filtered
+  query that starts while an unfiltered wave scans runs `threads = INLINE` on its own thread beside
+  the pool. Checked once, at query start. No helpers.
+- `inline`: a single filtered query never fans out; batches and unfiltered Q = 1 keep the release
+  rule (fixed in a360eaa; earlier `inline` rows are marked [inline-bug] / [inline-bug-2]).
+
+**Running (detached, do not cancel):** `rig2-a360eaa` on amd c4d (4 cores) and arm c4a (8 cores),
+`tenant_load` only, `--min-docs 8192,8192+rig,inline`, cells block 16k / 65k / 131k and random
+4k / 8k, loads 10-95%, mixes filtered and both. Logs `bench/cache/cloud/fleet-rig2-{amd,arm}.log`;
+launchers `bench/cache/cloud/launch-rig2-{amd,arm}.sh`. Each archives to `bench/runs/<UTC>-<arch>-a360eaa*`
+(started 19:00 UTC; about 45 min each).
+
+**Killed (record as KILLED in `DECISIONS.md` only after asking the user):**
+- S-2, the in-flight solo gate: Mac 131k collapse, scattered regressions, amd unfiltered p99 up
+  to 1.59x at 95%.
+- S-3, caller-runs with pool helpers, and with it the morsel scan and S-5's token-bound morsel
+  version (gate item 3): on amd, empty helpers alone cost 1.11-1.36x filtered p50 at 80-95%; a
+  helper starts 160-440 us after posting against 0.7-4 ms scans.
+- Dropped: a store per tenant (not a supported layout).
+
+**What we want to keep:** S-4, probing AND (e760c8d, in the release engine): `tenant AND cat < 10`
+on 256-row tenants 2.7-3.2x faster on amd and arm, 1,024-row 1.7-2.3x, neutral on large tenants,
+0 contract misses. Its open items are below in S-4.
+
+**Next agent, in order:**
+1. When both `rig2` runs archive: `python3 bench/cache/cloud/gate2.py <run>/t4/tenant_load.log`
+   (amd) and `<run>/t8/tenant_load.log` (arm). It prints every cell and the misses against gate
+   item 2 below. Read item 2 exactly as written; this rerun is also the one rerun for cells that
+   missed on p99 alone in the first `rig` runs. Write `comments.md` in each run directory.
+2. Report the verdict to the user; do not change the gate. Note the cost item 2 does not measure:
+   on arm at 30-50% mixed, `8192+rig` p50 is 2-3.5x `8192` on block 65k / 131k (first run,
+   `2026-12-19T1842Z-arm64-c4a-08208a0f30`), because `+rig` drops to one thread whenever any wave runs.
+3. If item 2 passes: plan the engine version of `+rig` with the user (S-5 without helpers): a
+   store-wide count of scans holding the pool; a single filtered query that would fan out while
+   it is held runs on the caller's thread, decided before `ThreadBudget::run`'s `p.install` (today
+   every non-INLINE call takes a pool worker, even when it then scans inline). Batches keep sharing
+   the pool. Judge on `nt_concurrent` (8 Python callers, `threads=8`), Q = 1 one caller, and
+   `tenant_load`.
+4. If item 2 fails: ship "a single filtered query never fans out" (fan-out kept for unfiltered
+   Q = 1 and batches) after confirming with the user, and record the idle cost once.
+5. Either way, then S-4: a same-VM A/B (all comparisons so far span dbaff6c), memory / upsert /
+   open cost of the forward column, the probe-ratio sweep.
+6. Ask before any `DECISIONS.md` change. Do not push. Do not commit `bench/runs/` or `bench/cache/`.
+
 `fanout_load --min-docs inline` before 82fdd51 also kept unfiltered batch waves on one thread
 (wave capacity 125 against 421 QPS on M5, 131 against ~370 on amd). Every `inline` row before
 82fdd51 is valid only for filtered-only traffic; its mixed rows ran slower waves at a lower
