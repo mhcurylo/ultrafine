@@ -17,7 +17,8 @@
 //! same size (contiguous before, scattered after), and `floor`: an unfiltered search on a store
 //! holding exactly that tenant's rows, the contiguous scan a per-tenant store gives. Global
 //! probes: unfiltered, `cat < s` for s in 1, 10, 50, and `tenant in {..}` over `k` tenants drawn
-//! uniformly (mostly small ones) for k in 2, 8, 64, eight sets each.
+//! uniformly (mostly small ones) for k in 2, 8, 64, eight sets each, alone, `AND t >= n/2` and
+//! `AND cat < 10` (the same sets).
 //!
 //! Each probe runs `--nq` queries x `--reps` after one untimed pass; `p50` / `p99` in ms, plus
 //! `eval`: p50 of `count(filter)` (filter evaluation alone). Batches: `Q = 8` blocks share one
@@ -578,8 +579,8 @@ fn main() {
     }
     let present: Vec<usize> = (0..n_tenants).filter(|&k| members[k] > 0).collect();
     for k in [2usize, 8, 64] {
-        let mut ms = Vec::new();
-        let filters = (0..band)
+        let mut ms: Vec<usize> = Vec::new();
+        let sets: Vec<FilterExpr> = (0..band)
             .map(|_| {
                 let mut set: Vec<usize> = Vec::with_capacity(k);
                 while set.len() < k.min(present.len()) {
@@ -589,20 +590,58 @@ fn main() {
                     }
                 }
                 ms.push(set.iter().map(|&t| members[t]).sum());
-                Some(FilterExpr::In {
+                FilterExpr::In {
                     key: "tenant".into(),
                     values: set.iter().map(|&t| json!(tenant_name(t))).collect(),
-                })
+                }
             })
             .collect();
-        probes.push(Probe {
-            shape: format!("tenant in {{{k} tenants}}"),
-            target: 0,
-            ms,
-            filters,
-            floor: Vec::new(),
-            batch: k == 8,
+        let and = |extra: &FilterExpr| -> Vec<Option<FilterExpr>> {
+            sets.iter()
+                .map(|f| {
+                    Some(FilterExpr::And {
+                        filters: vec![f.clone(), extra.clone()],
+                    })
+                })
+                .collect()
+        };
+        let half = and(&FilterExpr::Gte {
+            key: "t".into(),
+            value: json!(n / 2),
         });
+        let low_cat = and(&FilterExpr::Lt {
+            key: "cat".into(),
+            value: json!(10),
+        });
+        for (shape, ms, filters, batch) in [
+            (
+                "",
+                ms.clone(),
+                sets.iter().cloned().map(Some).collect(),
+                k == 8,
+            ),
+            (
+                " AND t >= n/2",
+                ms.iter().map(|m| m / 2).collect(),
+                half,
+                false,
+            ),
+            (
+                " AND cat < 10",
+                ms.iter().map(|m| m / 10).collect(),
+                low_cat,
+                k == 8,
+            ),
+        ] {
+            probes.push(Probe {
+                shape: format!("tenant in {{{k} tenants}}{shape}"),
+                target: 0,
+                ms,
+                filters,
+                floor: Vec::new(),
+                batch,
+            });
+        }
     }
     if shared > 0.0 {
         // Pairs sharing documents: `tenant has A AND tenant has B`.

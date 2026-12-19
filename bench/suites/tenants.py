@@ -6,13 +6,15 @@ Payload per row: `tenant` = `"tNNNN"` drawn i.i.d. from Zipf(`--zipf`) over `--t
 `m / sqrt 2 <= size <= m sqrt 2`, closest first. A band row rotates its filters: block `j` (one
 query at Q = 1, eight queries sharing one filter at Q = 8) uses filter `j mod band`, so consecutive
 blocks read different rows. Shapes: `tenant`, `tenant AND cat < 10` per band; `tenant in {8}`
-(eight sets of 8 tenants drawn uniformly, mostly small ones), `cat < 10`, unfiltered.
+and `tenant in {8} AND cat < 10` (the same eight sets of 8 tenants drawn uniformly, mostly small
+ones), `cat < 10`, unfiltered.
 
 Engines: ultrafine `VerifiedStore` in insertion order and after `cluster_by("tenant")` (same
-answers; graded against the INT16 reference), Qdrant Edge with `tenant` indexed `is_tenant=True`
-under the default HNSW layout (ANN with re-score, and `exact=True`) and under Qdrant's
-multitenancy layout `m = 0, payload_m = 16` (labelled override), FAISS `IndexFlatIP` +
-`IDSelectorBatch`, zvec Flat with `tenant` as an integer field. Every engine returns ids only.
+answers; graded against the INT16 reference); Qdrant Edge under the default HNSW layout (ANN with
+re-score, and `exact=True`) with `tenant` a plain keyword index and with `is_tenant=True`, and
+under Qdrant's multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True` (labelled
+override); FAISS `IndexFlatIP` + `IDSelectorBatch`; zvec Flat with `tenant` as an integer field.
+Every engine returns ids only. Index caches are keyed by dataset, `--tenants` and `--zipf`.
 """
 
 from __future__ import annotations
@@ -65,6 +67,7 @@ class Band:
 
     def __init__(self, shape: str, target: int, filters: Sequence[Filter]) -> None:
         self.shape, self.target, self.filters = shape, target, list(filters)
+        self.truth: dict[int, tuple[list[np.ndarray], list[np.ndarray], list[int]]] = {}
 
     @property
     def m_mean(self) -> float:
@@ -94,15 +97,20 @@ def bands(tenant: np.ndarray, cat: np.ndarray, targets: Sequence[int], band: int
         allowed = np.sort(np.concatenate([rows_of[k] for k in ks]))
         sets.append(Filter(f"in8#{j}", allowed, (Cond("tenant", "in", tuple(tenant_name(k) for k in ks)),)))
     out.append(Band("tenant in {8 tenants}", 0, sets))
+    out.append(Band("tenant in {8 tenants} AND cat < 10", 0, [
+        Filter(f"{f.name}&cat<10", f.allowed[low_cat[f.allowed]], (*f.must, Cond("cat", "lt", 10)))
+        for f in sets if f.allowed is not None]))
     out.append(Band("cat < 10 (no tenant)", 0, [Filter("cat<10", np.flatnonzero(low_cat).astype(np.int64),
                                                        (Cond("cat", "lt", 10),))]))
     assert all(f.allowed is None or len(f.allowed) >= K for b in out for f in b.filters), "a filter has < k rows"
     return out
 
 
-def truth(ds: Dataset, Qd: np.ndarray, b: Band, q: int) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[int]]:
+def truth(ds: Dataset, Qd: np.ndarray, b: Band, q: int) -> tuple[list[np.ndarray], list[np.ndarray], list[int]]:
     """Per distinct query: f64 top-k and INT16 top-k over the filter its block uses, and that
-    filter's index."""
+    filter's index. Computed once per (band, block size) and kept on `b`."""
+    if q in b.truth:
+        return b.truth[q]
     nd = len(Qd)
     which = [(i // q) % len(b.filters) for i in range(nd)]
     fp: list[np.ndarray] = [np.empty(0, np.int64)] * nd
@@ -115,7 +123,8 @@ def truth(ds: Dataset, Qd: np.ndarray, b: Band, q: int) -> tuple[list[np.ndarray
         r = metrics.int16_ref(ds.D, Qd[idx], K, rows=f.allowed)
         for j, i in enumerate(idx):
             fp[i], r16[i] = g[j], r[j]
-    return fp, r16, which
+    b.truth[q] = fp, r16, which
+    return b.truth[q]
 
 
 def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int) -> Timing:
@@ -179,6 +188,8 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int) -
 def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int, tmp: Path) -> list[Engine[Any]]:
     from harness.adapters import uf
 
+    key = f"tenants_{ds.name}_t{a.tenants}_z{a.zipf:g}"  # cached shards hold these payloads
+
     th: list[int | None] = [1] if cores == 1 else [1, None]
     idx: dict[str, uf.PayloadKind] = {"tenant": "keyword", "cat": "integer"}
     out: list[Engine[Any]] = []
@@ -189,7 +200,9 @@ def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int
         from harness.adapters import qdrant_ as qd
 
         kinds = {"tenant": "keyword", "cat": "integer"}
-        key = f"tenants_{ds.name}"
+        ps, pb, psegs = qd.edge_shard(ds, key, cores, kinds)
+        out += [qd.EdgeEngine(ps, "Qdrant Edge HNSW+INT8 (rescore=3x)", pb, cores, psegs),
+                qd.EdgeEngine(ps, "Qdrant Edge exact=True", pb, cores, psegs, exact=True)]
         sh, eb, segs = qd.edge_shard(ds, key, cores, kinds, tenant="tenant")
         out += [qd.EdgeEngine(sh, "Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant", eb, cores, segs),
                 qd.EdgeEngine(sh, "Qdrant Edge exact=True + is_tenant", eb, cores, segs, exact=True)]
@@ -207,7 +220,7 @@ def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int
         from harness.adapters import zvec_ as zv
 
         fields = {"tenant": tenant.astype(np.int64), "cat": cat.astype(np.int64)}
-        zf, _, zfb = zv.collection(ds, f"tenants_{ds.name}", "flat", cores, fields)
+        zf, _, zfb = zv.collection(ds, key, "flat", cores, fields)
         out.append(zv.Zvec(zf, "zvec Flat + filter", zfb, cores, "exact_fp32", "Exact FP32", reads="scan",
                            rewrite=tenant_int))
     return out
