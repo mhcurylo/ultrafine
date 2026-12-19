@@ -54,6 +54,7 @@ below 1 is better.
 - Wake-up 70-850 us at 80-95%: with 4 callers and 4 pool threads on 4 pinned CPUs, a woken helper preempts a caller. The bad cells are the ones where `h free` is low (0.0-0.36), i.e. helpers a core check would not have posted.
 - This run's capacities match T1318Z / T1341Z (block 65,536 884 against 880-891; block 16,384 4,248 against 4,488), so the halved capacities of kt-f89ab2b came from that VM (S-2 caveat).
 **Step 1b (`+idleH`):** post `min(H, pool - busy)` helpers, counting the request itself, so helpers go only onto cores no request occupies. Runs on the Mac and amd (TAG `idle-2e09677`).
+Mac, arXiv 1M, `inline+idle3` (not reported): capacity 1.00-1.02x in every cell (no-op: 0.94-1.00x); p50 within 1.05x in 48 of 50 cells, the others random 4,096 at 95% filtered only (1.38x; no-op 1.45x) and random 8,192 at 80% (1.09x); helpers that were posted found a free core 0.95-1.00 of the time below 95%. p99 ranges 0.51-7.80x in both directions (Mac noise); amd decides p99.
 **Step 2, if step 1b passes:** build the morsel scan behind `__internals` with D-114's kill test on clustered 16k / 65k / 131k and scattered 4k / 8k.
 **Refs:** `rust/examples/fanout_load.rs` (`+noopH`); D-114, D-115.
 
