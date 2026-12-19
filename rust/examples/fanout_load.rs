@@ -491,7 +491,8 @@ fn main() {
     .collect();
     let mixes = list("--mix", "filtered,both");
     let min_docs = list("--min-docs", "8192,0");
-    assert_eq!(min_docs.len(), 2, "--min-docs BASE,ALT");
+    assert!(min_docs.len() >= 2, "--min-docs BASE,ALT[,ALT...]");
+    let g_n = min_docs.len();
 
     println!(
         "### fan-out under load: k={K}, d={DIM}, rayon pool {pool}, {callers} callers, \
@@ -528,8 +529,9 @@ fn main() {
                 callers,
                 helpers: AtomicUsize::new(0),
             };
-            let mut gate_cap = [0.0; 2];
-            for ri in [1, 0] {
+            let mut gate_cap = vec![0.0; g_n];
+            // BASE last, so its gate is set when the unfiltered capacity is measured.
+            for ri in (0..g_n).rev() {
                 ctx.helpers
                     .store(set_gate(&min_docs[ri]), Ordering::Relaxed);
                 ctx.filtered_capacity(0.5);
@@ -550,8 +552,12 @@ fn main() {
                         other => panic!("mix {other}"),
                     };
                     flip = !flip;
-                    let order = if flip { [0, 1] } else { [1, 0] };
-                    let mut p99 = [(0.0, 0.0); 2];
+                    let order: Vec<usize> = if flip {
+                        (0..g_n).collect()
+                    } else {
+                        (0..g_n).rev().collect()
+                    };
+                    let mut p99 = vec![(0.0, 0.0); g_n];
                     for ri in order {
                         let name = &min_docs[ri];
                         ctx.helpers.store(set_gate(name), Ordering::Relaxed);
@@ -572,19 +578,24 @@ fn main() {
                             p.helpers.2,
                         );
                     }
-                    let (base, alt) = (p99[0], p99[1]);
-                    let rf = alt.0 / base.0;
-                    let ru = if u_rate > 0.0 { alt.1 / base.1 } else { 0.0 };
-                    verdicts.push((
-                        rf.max(ru),
-                        format!("n={n} {layout} m={m} {mix} L={load}: f {rf:.2}, u {ru:.2}"),
-                    ));
+                    let base = p99[0];
+                    for (ri, alt) in p99.iter().enumerate().skip(1) {
+                        let rf = alt.0 / base.0;
+                        let ru = if u_rate > 0.0 { alt.1 / base.1 } else { 0.0 };
+                        verdicts.push((
+                            rf.max(ru),
+                            format!(
+                                "{} n={n} {layout} m={m} {mix} L={load}: f {rf:.2}, u {ru:.2}",
+                                min_docs[ri]
+                            ),
+                        ));
+                    }
                 }
             }
         }
     }
     verdicts.sort_by(|a, b| b.0.total_cmp(&a.0));
-    println!("\n{} / {} p99, worst first:", min_docs[1], min_docs[0]);
+    println!("\nALT / {} p99, worst first:", min_docs[0]);
     for (_, v) in verdicts.iter().take(8) {
         println!("- {v}");
     }
