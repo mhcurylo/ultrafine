@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fresh Ubuntu 24.04 VM -> bench venv with ultrafine_vec, the Rig examples, perf, and the
 # arXiv 1M / 100k stores in bench/cache/cloud/. Stops on the first error.
+#   env: FANOUT_ONLY=1 skips the Rig example and rig-bench builds (run_fanout.sh needs neither).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 sudo apt-get update -q
@@ -15,13 +16,15 @@ if [[ -n "${UF_PYPI_VERSION:-}" ]]; then
 else
     VIRTUAL_ENV=$PWD/bench/.venv bench/.venv/bin/maturin develop --uv --release --manifest-path python/Cargo.toml
 fi
-cargo build --release -p rig-ultrafine --examples
-if [[ -n "${UF_CRATES_VERSION:-}" ]]; then
-    cargo build --release --manifest-path bench/rig-bench/Cargo.toml
-else
-    cargo build --release --manifest-path bench/rig-bench/Cargo.toml \
-        --config "patch.crates-io.ultrafine-vec.path=\"$PWD/rust\"" \
-        --config "patch.crates-io.rig-ultrafine.path=\"$PWD/crates/rig-ultrafine\""
+if [[ -z "${FANOUT_ONLY:-}" ]]; then
+    cargo build --release -p rig-ultrafine --examples
+    if [[ -n "${UF_CRATES_VERSION:-}" ]]; then
+        cargo build --release --manifest-path bench/rig-bench/Cargo.toml
+    else
+        cargo build --release --manifest-path bench/rig-bench/Cargo.toml \
+            --config "patch.crates-io.ultrafine-vec.path=\"$PWD/rust\"" \
+            --config "patch.crates-io.rig-ultrafine.path=\"$PWD/crates/rig-ultrafine\""
+    fi
 fi
 bench/.venv/bin/python bench/fetch_datasets_v2.py --only arxiv768_1m
 bench/.venv/bin/python bench/fetch_highdim.py

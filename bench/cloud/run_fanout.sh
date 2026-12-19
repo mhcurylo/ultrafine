@@ -15,7 +15,7 @@ stage() { echo; echo "== $(date -u +%T) $*"; }
 run() { "$@" || echo "!! FAILED ($?): $*"; }
 if [[ -z "${SKIP_SETUP:-}" ]]; then
     stage setup
-    bench/cloud/setup.sh || { echo "!! setup failed"; date -u > "$OUT/DONE"; exit 1; }
+    FANOUT_ONLY=1 bench/cloud/setup.sh || { echo "!! setup failed"; date -u > "$OUT/DONE"; exit 1; }
 fi
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 MAX=${MAX:-$(nproc)}
