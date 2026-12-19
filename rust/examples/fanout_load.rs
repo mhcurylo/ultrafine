@@ -39,8 +39,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::engine::{SCAN_PAR_MIN_DOCS_OVERRIDE, SCAN_SOLO_TILES};
+use ultrafine_vec::{INLINE, VerifiedIndex};
 
 const DIM: usize = 768;
 const K: usize = 10;
@@ -91,8 +91,15 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
 /// threshold `N`), `inline` (a single query never fans out; batches keep the release rule), or `soloLO-HI` (inline below `LO` distinct 16-doc
 /// tiles, fan out from `HI`, in between only when no other scan is in flight); any of them with
 /// `+noopH` appended posts `H` empty pool jobs per filtered request, `+idleH` at most `H` and
-/// no more than the cores free (`HELPERS.idle_only`).
+/// no more than the cores free (`HELPERS.idle_only`). A `+rig` suffix (outermost) applies the
+/// Rig adapter's rule on top: a filtered request that starts while an unfiltered wave runs
+/// scans inline (`threads = INLINE`) beside the pool.
 fn set_gate(gate: &str) -> usize {
+    let (gate, rig) = match gate.strip_suffix("+rig") {
+        Some(g) => (g, true),
+        None => (gate, false),
+    };
+    HELPERS.rig.store(rig, Ordering::Relaxed);
     let (rule, helpers, idle) = if let Some((r, h)) = gate.split_once("+noop") {
         (r, h.parse().expect("--min-docs GATE+noopH"), false)
     } else if let Some((r, h)) = gate.split_once("+idle") {
@@ -133,6 +140,10 @@ struct Helpers {
     pool: AtomicUsize,
     /// `+idleH`: post only onto cores free when the request starts.
     idle_only: AtomicBool,
+    /// `+rig`: filtered requests run inline while `wave` is set.
+    rig: AtomicBool,
+    /// An unfiltered wave is scanning.
+    wave: AtomicBool,
 }
 
 static HELPERS: Helpers = Helpers {
@@ -144,6 +155,8 @@ static HELPERS: Helpers = Helpers {
     busy: AtomicUsize::new(0),
     pool: AtomicUsize::new(0),
     idle_only: AtomicBool::new(false),
+    rig: AtomicBool::new(false),
+    wave: AtomicBool::new(false),
 };
 
 impl Helpers {
@@ -279,6 +292,9 @@ impl Ctx<'_> {
     /// Filtered request `i`: set `i mod sets` of `ix`.
     fn filtered(&self, i: usize, helpers: usize) {
         let ids = &self.sets[i % self.sets.len()];
+        let threads = (HELPERS.rig.load(Ordering::Relaxed) && HELPERS.wave.load(Ordering::Acquire))
+            .then_some(INLINE)
+            .flatten();
         let busy = HELPERS.busy.fetch_add(1, Ordering::Relaxed) + 1;
         let helpers = if HELPERS.idle_only.load(Ordering::Relaxed) {
             helpers.min(HELPERS.pool.load(Ordering::Relaxed).saturating_sub(busy))
@@ -292,7 +308,7 @@ impl Ctx<'_> {
         });
         std::hint::black_box(
             self.ix
-                .search_filtered_f32(self.query(i), ids, K, None)
+                .search_filtered_f32(self.query(i), ids, K, threads)
                 .unwrap(),
         );
         if let Some(d) = done {
@@ -389,7 +405,9 @@ impl Ctx<'_> {
                         }
                         let pool = HELPERS.pool.load(Ordering::Relaxed);
                         HELPERS.busy.fetch_add(pool, Ordering::Relaxed);
+                        HELPERS.wave.store(true, Ordering::Release);
                         std::hint::black_box(self.ix.search_batch_f32(&qs, K, None).unwrap());
+                        HELPERS.wave.store(false, Ordering::Release);
                         HELPERS.busy.fetch_sub(pool, Ordering::Relaxed);
                         for &(_, due) in &got {
                             lat.push(due.elapsed().as_secs_f64() * 1e3);
