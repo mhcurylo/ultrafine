@@ -108,9 +108,10 @@ const fn scan_par_min_docs() -> usize {
 }
 
 /// `__internals` solo gate (benches set it): `[lo, hi]` in distinct `TILE_DOCS`-doc tiles. A
-/// single query touching fewer than `lo` tiles scans inline, at least `hi` fans out, and in
-/// between fans out only when no other Pass-1 scan (single or batch) is in flight. `lo = 0`
-/// keeps the release rule. The in-flight count is read once at the start of Pass 1.
+/// single filtered query touching fewer than `lo` tiles scans inline, at least `hi` fans out,
+/// and in between fans out only when no other Pass-1 scan (single or batch) is in flight.
+/// `lo = 0` keeps the release rule, as do unfiltered single queries. The in-flight count is read
+/// once at the start of Pass 1.
 #[cfg(feature = "__internals")]
 pub static SCAN_SOLO_TILES: [std::sync::atomic::AtomicUsize; 2] = [
     std::sync::atomic::AtomicUsize::new(0),
@@ -188,7 +189,9 @@ fn single_chunk_size<M>(segs: &[Seg<'_, M>], threads: Threads, scan_len: usize) 
     {
         use std::sync::atomic::Ordering::Relaxed;
         let lo = SCAN_SOLO_TILES[0].load(Relaxed);
-        if lo > 0 {
+        // The solo gate decides filtered scans only; an unfiltered single query keeps the
+        // release rule.
+        if lo > 0 && segs.iter().any(|s| s.mask.allowed_ids().is_some()) {
             let hi = SCAN_SOLO_TILES[1].load(Relaxed);
             let tiles = scan_tiles(segs, hi);
             // The caller's own scan is one of the in-flight count.

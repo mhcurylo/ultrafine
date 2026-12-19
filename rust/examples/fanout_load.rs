@@ -113,8 +113,8 @@ fn set_gate(gate: &str) -> usize {
             let (lo, hi) = r.split_once('-').expect("--min-docs soloLO-HI");
             (lo.parse().unwrap(), hi.parse().unwrap(), 8192)
         }
-        // Single queries never fan out (the solo gate with `LO` unreachable); batches keep the
-        // release rule, so unfiltered waves still fan out.
+        // A single filtered query never fans out (the solo gate with `LO` unreachable; the solo
+        // gate skips unfiltered scans); batches and unfiltered Q = 1 keep the release rule.
         None if rule == "inline" => (usize::MAX, 1, 8192),
         None => (
             0,
