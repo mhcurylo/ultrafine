@@ -346,6 +346,8 @@ fn and_probe_matches_full_evaluation() {
         ("x", FieldIndexType::Float),
         ("b", FieldIndexType::Bool),
         ("d", FieldIndexType::Datetime),
+        // Present on about 1 slot in 8: a rebuilt base keeps no slot -> position column.
+        ("s", FieldIndexType::Integer),
     ];
     let new_index = || {
         let mut m = MetadataIndex::new();
@@ -355,6 +357,9 @@ fn and_probe_matches_full_evaluation() {
         m
     };
     let value = |next: &mut dyn FnMut(u64) -> u64, field: &str| -> Option<Value> {
+        if field == "s" && next(8) != 0 {
+            return None;
+        }
         let odd = next(20);
         if odd == 0 {
             return None;
@@ -372,6 +377,7 @@ fn and_probe_matches_full_evaluation() {
             ("b", 2) => json!(1),
             ("b", _) => json!(next(2) == 0),
             ("d", 2) => json!(5),
+            ("s", _) => json!(next(300) as i64 - 20),
             (_, _) => json!(format!("2026-01-{:02}T00:00:00Z", 1 + next(28))),
         })
     };
@@ -385,7 +391,7 @@ fn and_probe_matches_full_evaluation() {
         Value::Object(p)
     };
     fn leaf(next: &mut dyn FnMut(u64) -> u64) -> Value {
-        match next(19) {
+        match next(27) {
             0 => {
                 let v = ["a", "b", "c", "z"][next(4) as usize];
                 json!({"op": "eq", "key": "tag", "value": v})
@@ -414,6 +420,19 @@ fn and_probe_matches_full_evaluation() {
             15 => json!({"op": "all", "key": "n", "values": [1, 2]}),
             16 => json!({"op": "contains", "key": "tag", "value": "a"}),
             17 => json!({"op": "wildcard", "key": "tag"}),
+            // Values or operators a field's keys cannot answer: probed rows stay uncertain.
+            18 => json!({"op": "in", "key": "n", "values": [1, "seven"]}),
+            19 => json!({"op": "eq", "key": "tag", "value": 7}),
+            20 => json!({"op": "all", "key": "tag", "values": [7]}),
+            21 => json!({"op": "gt", "key": "tag", "value": "b"}),
+            22 => json!({"op": "nin", "key": "n", "values": [1, "seven"]}),
+            23 => json!({"op": "lt", "key": "b", "value": true}),
+            24 => json!({"op": "gte", "key": "s", "value": next(300) as i64 - 30}),
+            // Two ranges on a bool field merge into one empty range.
+            25 => json!({"op": "and", "filters": [
+                {"op": "gte", "key": "b", "value": true},
+                {"op": "lt", "key": "b", "value": true}
+            ]}),
             _ => json!({"op": "gte", "key": "unindexed", "value": 3}),
         }
     }

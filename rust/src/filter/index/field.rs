@@ -501,29 +501,29 @@ impl FieldIndex {
                 uncertain: RoaringBitmap::new(),
             };
         }
-        if let FieldIndexData::Keyword {
-            scalar,
-            elem,
-            arrays,
-        } = &self.data
-        {
-            return probe_keyword(expr, cand, &self.fallback, scalar, elem, arrays);
-        }
-        let Some(op) = Self::ordered_op(expr) else {
-            return EvalPlan {
-                definite: RoaringBitmap::new(),
-                uncertain: cand.clone(),
-            };
-        };
         let (fb, keyed) = (&self.fallback, &self.keyed);
-        match &self.data {
-            FieldIndexData::Integer(m) => probe_ordered_map(op, cand, fb, keyed, m, exact_i128_key),
-            FieldIndexData::Float(m) => probe_ordered_map(op, cand, fb, keyed, m, exact_f64_key),
-            FieldIndexData::Bool(m) => probe_ordered_map(op, cand, fb, keyed, m, exact_bool_key),
-            FieldIndexData::Datetime(m) => {
+        match (&self.data, Self::ordered_op(expr)) {
+            (
+                FieldIndexData::Keyword {
+                    scalar,
+                    elem,
+                    arrays,
+                },
+                _,
+            ) => probe_keyword(expr, cand, fb, scalar, elem, arrays),
+            (_, None) => EvalPlan::uncovered(cand),
+            (FieldIndexData::Integer(m), Some(op)) => {
+                probe_ordered_map(op, cand, fb, keyed, m, exact_i128_key)
+            }
+            (FieldIndexData::Float(m), Some(op)) => {
+                probe_ordered_map(op, cand, fb, keyed, m, exact_f64_key)
+            }
+            (FieldIndexData::Bool(m), Some(op)) => {
+                probe_ordered_map(op, cand, fb, keyed, m, exact_bool_key)
+            }
+            (FieldIndexData::Datetime(m), Some(op)) => {
                 probe_ordered_map(op, cand, fb, keyed, m, exact_datetime_key)
             }
-            FieldIndexData::Keyword { .. } => unreachable!("handled above"),
         }
     }
 
@@ -533,25 +533,28 @@ impl FieldIndex {
             return live.saturating_sub(self.non_empty.len());
         }
         let fb = self.fallback.len();
-        if let FieldIndexData::Keyword {
-            scalar,
-            elem,
-            arrays,
-        } = &self.data
-        {
-            return estimate_keyword(expr, live, fb, scalar, elem, arrays);
-        }
-        let Some(op) = Self::ordered_op(expr) else {
-            return live;
-        };
-        match &self.data {
-            FieldIndexData::Integer(m) => estimate_ordered_map(op, live, fb, m, exact_i128_key),
-            FieldIndexData::Float(m) => estimate_ordered_map(op, live, fb, m, exact_f64_key),
-            FieldIndexData::Bool(m) => estimate_ordered_map(op, live, fb, m, exact_bool_key),
-            FieldIndexData::Datetime(m) => {
+        match (&self.data, Self::ordered_op(expr)) {
+            (
+                FieldIndexData::Keyword {
+                    scalar,
+                    elem,
+                    arrays,
+                },
+                _,
+            ) => estimate_keyword(expr, live, fb, scalar, elem, arrays),
+            (_, None) => live,
+            (FieldIndexData::Integer(m), Some(op)) => {
+                estimate_ordered_map(op, live, fb, m, exact_i128_key)
+            }
+            (FieldIndexData::Float(m), Some(op)) => {
+                estimate_ordered_map(op, live, fb, m, exact_f64_key)
+            }
+            (FieldIndexData::Bool(m), Some(op)) => {
+                estimate_ordered_map(op, live, fb, m, exact_bool_key)
+            }
+            (FieldIndexData::Datetime(m), Some(op)) => {
                 estimate_ordered_map(op, live, fb, m, exact_datetime_key)
             }
-            FieldIndexData::Keyword { .. } => unreachable!("handled above"),
         }
     }
 
@@ -562,41 +565,29 @@ impl FieldIndex {
                 uncertain: RoaringBitmap::new(),
             };
         }
-        if let FieldIndexData::Keyword {
-            scalar,
-            elem,
-            arrays,
-        } = &self.data
-        {
-            return evaluate_keyword(expr, live, &self.fallback, scalar, elem, arrays);
-        }
-        let op = match expr {
-            FilterExpr::Eq { value, .. } => OrderedOp::Eq(value),
-            FilterExpr::Ne { value, .. } => OrderedOp::Ne(value),
-            FilterExpr::Gt { value, .. } => OrderedOp::Gt(value),
-            FilterExpr::Gte { value, .. } => OrderedOp::Gte(value),
-            FilterExpr::Lt { value, .. } => OrderedOp::Lt(value),
-            FilterExpr::Lte { value, .. } => OrderedOp::Lte(value),
-            FilterExpr::In { values, .. } => OrderedOp::In(values),
-            FilterExpr::Nin { values, .. } => OrderedOp::Nin(values),
-            FilterExpr::Any { values, .. } => OrderedOp::Any(values),
-            FilterExpr::All { values, .. } => OrderedOp::All(values),
-            _ => return EvalPlan::uncovered(live),
-        };
-        match &self.data {
-            FieldIndexData::Integer(m) => {
-                evaluate_ordered_map(op, live, &self.fallback, &self.keyed, m, exact_i128_key)
+        let (fb, keyed) = (&self.fallback, &self.keyed);
+        match (&self.data, Self::ordered_op(expr)) {
+            (
+                FieldIndexData::Keyword {
+                    scalar,
+                    elem,
+                    arrays,
+                },
+                _,
+            ) => evaluate_keyword(expr, live, fb, scalar, elem, arrays),
+            (_, None) => EvalPlan::uncovered(live),
+            (FieldIndexData::Integer(m), Some(op)) => {
+                evaluate_ordered_map(op, live, fb, keyed, m, exact_i128_key)
             }
-            FieldIndexData::Float(m) => {
-                evaluate_ordered_map(op, live, &self.fallback, &self.keyed, m, exact_f64_key)
+            (FieldIndexData::Float(m), Some(op)) => {
+                evaluate_ordered_map(op, live, fb, keyed, m, exact_f64_key)
             }
-            FieldIndexData::Bool(m) => {
-                evaluate_ordered_map(op, live, &self.fallback, &self.keyed, m, exact_bool_key)
+            (FieldIndexData::Bool(m), Some(op)) => {
+                evaluate_ordered_map(op, live, fb, keyed, m, exact_bool_key)
             }
-            FieldIndexData::Datetime(m) => {
-                evaluate_ordered_map(op, live, &self.fallback, &self.keyed, m, exact_datetime_key)
+            (FieldIndexData::Datetime(m), Some(op)) => {
+                evaluate_ordered_map(op, live, fb, keyed, m, exact_datetime_key)
             }
-            FieldIndexData::Keyword { .. } => unreachable!("handled above"),
         }
     }
 }

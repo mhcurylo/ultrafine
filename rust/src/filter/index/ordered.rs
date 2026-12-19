@@ -26,9 +26,7 @@ pub(super) trait OrderedKeys<K: Ord + Copy> {
         cand: &RoaringBitmap,
         lo: Bound<K>,
         hi: Bound<K>,
-    ) -> RoaringBitmap {
-        cand & &self.range_slots(keyed, lo, hi)
-    }
+    ) -> RoaringBitmap;
     /// An upper bound on the slots keyed in `(lo, hi)`.
     fn range_len(&self, lo: Bound<K>, hi: Bound<K>) -> u64;
     /// Add `(k, slot)`; `slot` has no entry.
