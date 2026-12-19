@@ -8,13 +8,11 @@
 //! - `full`: an unfiltered scan of a whole loaded generation (`m = n`), the cost a masked dense
 //!   scan of that generation cannot go below.
 //!
-//! The width settings force fan-out (count rule, threshold 0). Two more settings use the whole
-//! pool under a gate: `auto` (the cost model in `engine/scan.rs`) and `count` (`m >= 8192`). The
-//! settings run interleaved per query (order shuffled per query, so no setting always follows
+//! The width settings force fan-out (`SCAN_PAR_MIN_DOCS_OVERRIDE` = 0); `count` uses the whole
+//! pool under the engine's rule (`m >= 8192`). The settings run interleaved per query (order shuffled per query, so no setting always follows
 //! the same one) and must return identical ids. `p50` /
 //! `p99` are over `queries x reps` calls per setting; `x` is inline p50 / that setting's p50.
-//! `auto/best` is `auto` p50 over the lower of the inline and forced whole-pool p50 (D-112 kill
-//! test 1: at most 1.10 in every cell). `boundary` and `exact reads` are per-call means of the
+//! `count/best` is `count` p50 over the lower of the inline and forced whole-pool p50. `boundary` and `exact reads` are per-call means of the
 //! certificate counts (Stage 1.5 / 2 work, serial).
 //! `--ram` loads generations into RAM instead of mmap. `--sets N` draws `N` allowed sets per
 //! filtered cell and uses them round-robin by query (`1`: one set, cache-warm across calls).
@@ -33,7 +31,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use ultrafine_vec::engine::{SCAN_PAR_COUNT_RULE, SCAN_PAR_MIN_DOCS_OVERRIDE};
+use ultrafine_vec::engine::SCAN_PAR_MIN_DOCS_OVERRIDE;
 use ultrafine_vec::{INLINE, Threads, VerifiedIndex};
 
 const DIM: usize = 768;
@@ -88,21 +86,17 @@ struct Cell<'a> {
 /// How a setting decides single-query fan-out.
 #[derive(Clone, Copy, PartialEq)]
 enum Gate {
-    /// Count rule, threshold 0: every `threads > 1` call fans out.
+    /// Threshold 0: every `threads > 1` call fans out.
     Force,
-    /// The engine's cost model.
-    Cost,
-    /// Count rule, `m >= 8192`.
+    /// The engine's threshold, `m >= 8192`.
     Count,
 }
 
 fn set_gate(g: Gate) {
-    let (count, min) = match g {
-        Gate::Force => (true, 0),
-        Gate::Cost => (false, 0),
-        Gate::Count => (true, 8192),
+    let min = match g {
+        Gate::Force => 0,
+        Gate::Count => 8192,
     };
-    SCAN_PAR_COUNT_RULE.store(count, Ordering::Relaxed);
     SCAN_PAR_MIN_DOCS_OVERRIDE.store(min, Ordering::Relaxed);
 }
 
@@ -112,7 +106,7 @@ struct Setting {
     gate: Gate,
 }
 
-/// Runs one cell and returns its `auto/best` ratio.
+/// Runs one cell and returns its `count/best` ratio.
 fn run_cell(cell: &Cell<'_>, queries: &[f32], reps: usize, settings: &[Setting]) -> f64 {
     let nq = queries.len() / DIM;
     let search = |qi: usize, q: &[f32], t: Threads| {
@@ -180,7 +174,7 @@ fn run_cell(cell: &Cell<'_>, queries: &[f32], reps: usize, settings: &[Setting])
         .rposition(|s| s.gate == Gate::Force)
         .unwrap();
     let best = base.min(pct(&lat[full], 0.5));
-    let ratio = p50_of("auto") / best;
+    let ratio = p50_of("count") / best;
     line += &format!(" {ratio:.2} |");
     let calls = (nq * reps) as f64;
     line += &format!(
@@ -233,13 +227,11 @@ fn main() {
         settings.push(force(format!("{w}T"), NonZeroUsize::new(w)));
     }
     settings.push(force(format!("{pool}T"), None));
-    for (name, gate) in [("auto", Gate::Cost), ("count", Gate::Count)] {
-        settings.push(Setting {
-            name: name.into(),
-            threads: None,
-            gate,
-        });
-    }
+    settings.push(Setting {
+        name: "count".into(),
+        threads: None,
+        gate: Gate::Count,
+    });
 
     let queries = read_f32(&queries_path);
     let docs = read_f32(&docs_path);
@@ -254,7 +246,7 @@ fn main() {
         header += &format!(" {name} p50 | {name} p99 | {name} x |");
         rule += "---:|---:|---:|";
     }
-    header += " auto/best | boundary | exact reads |";
+    header += " count/best | boundary | exact reads |";
     rule += "---:|---:|---:|";
     let mut worst = (0.0f64, String::new());
     let mut note = |r: f64, what: String| {
@@ -333,10 +325,5 @@ fn main() {
             );
         }
     }
-    println!(
-        "\nworst auto/best: {:.2} ({}); kill test 1 {}",
-        worst.0,
-        worst.1,
-        if worst.0 <= 1.10 { "passes" } else { "fails" }
-    );
+    println!("\nworst count/best: {:.2} ({})", worst.0, worst.1);
 }

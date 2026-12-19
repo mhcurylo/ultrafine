@@ -1,6 +1,6 @@
-//! D-112 kill test 2: open-loop single filtered queries from concurrent direct callers, under the
-//! single-query cost model (`auto`) and the count rule (`count`, `m >= 8192`), with and without
-//! unfiltered traffic.
+//! Open-loop single filtered queries from concurrent direct callers under two single-query
+//! fan-out thresholds (`--min-docs BASE,ALT`, default `8192,0`: the engine's rule against always
+//! fanning out), with and without unfiltered traffic.
 //!
 //! Filtered requests (one allowed set of `m` ids per request, `--sets` sets round-robin, layout
 //! `random` or `block`) are served by `--callers` threads (default: the rayon pool size), each
@@ -9,11 +9,11 @@
 //! `search_batch_f32(.., None)` wave. Requests are due at fixed intervals; each latency is
 //! counted from its due time, so a late sender or server pays for every delayed request.
 //!
-//! Load is a fraction of capacity, measured once per cell under the count rule: filtered capacity
-//! is `--callers` threads back to back, unfiltered capacity is waves of 8 back to back. `filtered`
-//! offers `L x` filtered capacity; `both` offers `L / 2 x` each. Each rule runs every point on
-//! the same offered rates, in alternating order. Kill (D-112): at `L >= 0.8`, `auto` filtered or
-//! unfiltered p99 above 1.10 x `count`.
+//! Load is a fraction of capacity, measured once per cell under `BASE`: filtered capacity is
+//! `--callers` threads back to back, unfiltered capacity is waves of 8 back to back. `filtered`
+//! offers `L x` filtered capacity; `both` offers `L / 2 x` each. Both thresholds run every point
+//! on the same offered rates, in alternating order. The summary lists `ALT / BASE` p99 (filtered
+//! and unfiltered) at `L >= 0.8`, worst first.
 //!
 //! ```sh
 //! cargo build --release --example fanout_load -p ultrafine-vec
@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use ultrafine_vec::VerifiedIndex;
-use ultrafine_vec::engine::{SCAN_PAR_COUNT_RULE, SCAN_PAR_MIN_DOCS_OVERRIDE};
+use ultrafine_vec::engine::SCAN_PAR_MIN_DOCS_OVERRIDE;
 
 const DIM: usize = 768;
 const K: usize = 10;
@@ -76,15 +76,8 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Rule {
-    Auto,
-    Count,
-}
-
-fn set_rule(r: Rule) {
-    SCAN_PAR_COUNT_RULE.store(r == Rule::Count, Ordering::Relaxed);
-    SCAN_PAR_MIN_DOCS_OVERRIDE.store(8192, Ordering::Relaxed);
+fn set_min_docs(m: usize) {
+    SCAN_PAR_MIN_DOCS_OVERRIDE.store(m, Ordering::Relaxed);
 }
 
 /// A request queue: `(request number, due time)`.
@@ -338,13 +331,18 @@ fn main() {
     })
     .collect();
     let mixes = list("--mix", "filtered,both");
+    let min_docs: Vec<usize> = list("--min-docs", "8192,0")
+        .iter()
+        .map(|x| x.parse().unwrap())
+        .collect();
+    assert_eq!(min_docs.len(), 2, "--min-docs BASE,ALT");
 
     println!(
         "### fan-out under load: k={K}, d={DIM}, rayon pool {pool}, {callers} callers, \
          {n_sets} sets, {secs} s per point; latency ms from due time\n"
     );
     println!(
-        "| n | layout | m | mix | load | f cap | u cap | rule | f QPS | f p50 | f p99 | f p99.9 | u QPS | u p50 | u p99 | lag p99 |"
+        "| n | layout | m | mix | load | f cap | u cap | min docs | f QPS | f p50 | f p99 | f p99.9 | u QPS | u p50 | u p99 | lag p99 |"
     );
     println!("|---:|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|");
     let mut verdicts = Vec::new();
@@ -371,7 +369,7 @@ fn main() {
                 sets: &sets,
                 callers,
             };
-            set_rule(Rule::Count);
+            set_min_docs(min_docs[0]);
             ctx.filtered_capacity(0.5);
             let f_cap = ctx.filtered_capacity(2.0);
             let u_cap = if mixes.iter().any(|x| x == "both") {
@@ -387,18 +385,14 @@ fn main() {
                         other => panic!("mix {other}"),
                     };
                     flip = !flip;
-                    let order = if flip {
-                        [Rule::Count, Rule::Auto]
-                    } else {
-                        [Rule::Auto, Rule::Count]
-                    };
+                    let order = if flip { [0, 1] } else { [1, 0] };
                     let mut p99 = [(0.0, 0.0); 2];
-                    for rule in order {
-                        set_rule(rule);
+                    for ri in order {
+                        let name = min_docs[ri];
+                        set_min_docs(name);
                         let p = ctx.open_loop(f_rate, u_rate, secs);
-                        let name = if rule == Rule::Auto { "auto" } else { "count" };
                         let (fp99, up99) = (pct(&p.f_lat, 0.99), pct(&p.u_lat, 0.99));
-                        p99[usize::from(rule == Rule::Auto)] = (fp99, up99);
+                        p99[ri] = (fp99, up99);
                         println!(
                             "| {n} | {layout} | {m} | {mix} | {load:.2} | {f_cap:.0} | {u_cap:.0} | {name} | {:.0} | {:.3} | {fp99:.3} | {:.3} | {:.0} | {:.3} | {up99:.3} | {:.3} |",
                             p.f_qps,
@@ -410,9 +404,9 @@ fn main() {
                         );
                     }
                     if load >= 0.8 {
-                        let (count, auto) = (p99[0], p99[1]);
-                        let rf = auto.0 / count.0;
-                        let ru = if u_rate > 0.0 { auto.1 / count.1 } else { 0.0 };
+                        let (base, alt) = (p99[0], p99[1]);
+                        let rf = alt.0 / base.0;
+                        let ru = if u_rate > 0.0 { alt.1 / base.1 } else { 0.0 };
                         verdicts.push((
                             rf.max(ru),
                             format!("n={n} {layout} m={m} {mix} L={load}: f {rf:.2}, u {ru:.2}"),
@@ -423,13 +417,11 @@ fn main() {
         }
     }
     verdicts.sort_by(|a, b| b.0.total_cmp(&a.0));
-    println!("\nauto / count p99 at load >= 0.8, worst first:");
+    println!(
+        "\n{} / {} p99 at load >= 0.8, worst first:",
+        min_docs[1], min_docs[0]
+    );
     for (_, v) in verdicts.iter().take(8) {
         println!("- {v}");
     }
-    let worst = verdicts.first().map_or(0.0, |v| v.0);
-    println!(
-        "kill test 2 {} (worst {worst:.2}, limit 1.10)",
-        if worst <= 1.10 { "passes" } else { "fails" }
-    );
 }
