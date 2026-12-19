@@ -10,9 +10,9 @@ use crate::error::{Result, UltrafineError};
 use crate::filter::{FilterExpr, lookup_field, number_as_i128, parse_iso_datetime_nanos};
 
 use super::eval::{
-    EvalPlan, OrderedOp, estimate_keyword, estimate_ordered_map, evaluate_keyword,
-    evaluate_ordered_bounds, evaluate_ordered_map, leaf_field_key, probe_keyword,
-    probe_ordered_bounds, probe_ordered_map, range_bounds, range_leaf_key,
+    EvalPlan, FieldLeaf, estimate_keyword, estimate_ordered_map, evaluate_keyword,
+    evaluate_ordered_bounds, evaluate_ordered_map, field_leaf, probe_keyword, probe_ordered_bounds,
+    probe_ordered_map, range_bounds, range_leaf_key,
 };
 use super::ordered::{OrderedKeys, SortedKeys};
 
@@ -477,32 +477,14 @@ impl FieldIndex {
         Some(n + self.fallback.len())
     }
 
-    fn ordered_op(expr: &FilterExpr) -> Option<OrderedOp<'_>> {
-        Some(match expr {
-            FilterExpr::Eq { value, .. } => OrderedOp::Eq(value),
-            FilterExpr::Ne { value, .. } => OrderedOp::Ne(value),
-            FilterExpr::Gt { value, .. } => OrderedOp::Gt(value),
-            FilterExpr::Gte { value, .. } => OrderedOp::Gte(value),
-            FilterExpr::Lt { value, .. } => OrderedOp::Lt(value),
-            FilterExpr::Lte { value, .. } => OrderedOp::Lte(value),
-            FilterExpr::In { values, .. } => OrderedOp::In(values),
-            FilterExpr::Nin { values, .. } => OrderedOp::Nin(values),
-            FilterExpr::Any { values, .. } => OrderedOp::Any(values),
-            FilterExpr::All { values, .. } => OrderedOp::All(values),
-            _ => return None,
-        })
-    }
-
     /// [`Self::evaluate_leaf`] restricted to `cand`, a subset of the live slots.
-    fn probe_leaf(&self, expr: &FilterExpr, cand: &RoaringBitmap) -> EvalPlan {
-        if let FilterExpr::IsEmpty { .. } = expr {
-            return EvalPlan {
+    fn probe_leaf(&self, expr: &FilterExpr, leaf: FieldLeaf<'_>, cand: &RoaringBitmap) -> EvalPlan {
+        let (fb, keyed) = (&self.fallback, &self.keyed);
+        match (&self.data, leaf) {
+            (_, FieldLeaf::IsEmpty) => EvalPlan {
                 definite: cand - &self.non_empty,
                 uncertain: RoaringBitmap::new(),
-            };
-        }
-        let (fb, keyed) = (&self.fallback, &self.keyed);
-        match (&self.data, Self::ordered_op(expr)) {
+            },
             (
                 FieldIndexData::Keyword {
                     scalar,
@@ -511,29 +493,26 @@ impl FieldIndex {
                 },
                 _,
             ) => probe_keyword(expr, cand, fb, scalar, elem, arrays),
-            (_, None) => EvalPlan::uncovered(cand),
-            (FieldIndexData::Integer(m), Some(op)) => {
+            (FieldIndexData::Integer(m), FieldLeaf::Op(op)) => {
                 probe_ordered_map(op, cand, fb, keyed, m, exact_i128_key)
             }
-            (FieldIndexData::Float(m), Some(op)) => {
+            (FieldIndexData::Float(m), FieldLeaf::Op(op)) => {
                 probe_ordered_map(op, cand, fb, keyed, m, exact_f64_key)
             }
-            (FieldIndexData::Bool(m), Some(op)) => {
+            (FieldIndexData::Bool(m), FieldLeaf::Op(op)) => {
                 probe_ordered_map(op, cand, fb, keyed, m, exact_bool_key)
             }
-            (FieldIndexData::Datetime(m), Some(op)) => {
+            (FieldIndexData::Datetime(m), FieldLeaf::Op(op)) => {
                 probe_ordered_map(op, cand, fb, keyed, m, exact_datetime_key)
             }
         }
     }
 
     /// An upper bound on the slots [`Self::evaluate_leaf`] returns, out of `live`.
-    fn estimate_leaf(&self, expr: &FilterExpr, live: u64) -> u64 {
-        if let FilterExpr::IsEmpty { .. } = expr {
-            return live.saturating_sub(self.non_empty.len());
-        }
+    fn estimate_leaf(&self, expr: &FilterExpr, leaf: FieldLeaf<'_>, live: u64) -> u64 {
         let fb = self.fallback.len();
-        match (&self.data, Self::ordered_op(expr)) {
+        match (&self.data, leaf) {
+            (_, FieldLeaf::IsEmpty) => live.saturating_sub(self.non_empty.len()),
             (
                 FieldIndexData::Keyword {
                     scalar,
@@ -542,31 +521,33 @@ impl FieldIndex {
                 },
                 _,
             ) => estimate_keyword(expr, live, fb, scalar, elem, arrays),
-            (_, None) => live,
-            (FieldIndexData::Integer(m), Some(op)) => {
+            (FieldIndexData::Integer(m), FieldLeaf::Op(op)) => {
                 estimate_ordered_map(op, live, fb, m, exact_i128_key)
             }
-            (FieldIndexData::Float(m), Some(op)) => {
+            (FieldIndexData::Float(m), FieldLeaf::Op(op)) => {
                 estimate_ordered_map(op, live, fb, m, exact_f64_key)
             }
-            (FieldIndexData::Bool(m), Some(op)) => {
+            (FieldIndexData::Bool(m), FieldLeaf::Op(op)) => {
                 estimate_ordered_map(op, live, fb, m, exact_bool_key)
             }
-            (FieldIndexData::Datetime(m), Some(op)) => {
+            (FieldIndexData::Datetime(m), FieldLeaf::Op(op)) => {
                 estimate_ordered_map(op, live, fb, m, exact_datetime_key)
             }
         }
     }
 
-    fn evaluate_leaf(&self, expr: &FilterExpr, live: &RoaringBitmap) -> EvalPlan {
-        if let FilterExpr::IsEmpty { .. } = expr {
-            return EvalPlan {
+    fn evaluate_leaf(
+        &self,
+        expr: &FilterExpr,
+        leaf: FieldLeaf<'_>,
+        live: &RoaringBitmap,
+    ) -> EvalPlan {
+        let (fb, keyed) = (&self.fallback, &self.keyed);
+        match (&self.data, leaf) {
+            (_, FieldLeaf::IsEmpty) => EvalPlan {
                 definite: live - &self.non_empty,
                 uncertain: RoaringBitmap::new(),
-            };
-        }
-        let (fb, keyed) = (&self.fallback, &self.keyed);
-        match (&self.data, Self::ordered_op(expr)) {
+            },
             (
                 FieldIndexData::Keyword {
                     scalar,
@@ -575,17 +556,16 @@ impl FieldIndex {
                 },
                 _,
             ) => evaluate_keyword(expr, live, fb, scalar, elem, arrays),
-            (_, None) => EvalPlan::uncovered(live),
-            (FieldIndexData::Integer(m), Some(op)) => {
+            (FieldIndexData::Integer(m), FieldLeaf::Op(op)) => {
                 evaluate_ordered_map(op, live, fb, keyed, m, exact_i128_key)
             }
-            (FieldIndexData::Float(m), Some(op)) => {
+            (FieldIndexData::Float(m), FieldLeaf::Op(op)) => {
                 evaluate_ordered_map(op, live, fb, keyed, m, exact_f64_key)
             }
-            (FieldIndexData::Bool(m), Some(op)) => {
+            (FieldIndexData::Bool(m), FieldLeaf::Op(op)) => {
                 evaluate_ordered_map(op, live, fb, keyed, m, exact_bool_key)
             }
-            (FieldIndexData::Datetime(m), Some(op)) => {
+            (FieldIndexData::Datetime(m), FieldLeaf::Op(op)) => {
                 evaluate_ordered_map(op, live, fb, keyed, m, exact_datetime_key)
             }
         }
@@ -894,8 +874,8 @@ impl MetadataIndex {
                     uncertain: p.uncertain,
                 }
             }
-            other => match leaf_field_key(other).and_then(|k| self.fields.get(k)) {
-                Some(idx) => idx.probe_leaf(other, cand),
+            other => match field_leaf(other).and_then(|(k, l)| Some((self.fields.get(k)?, l))) {
+                Some((idx, leaf)) => idx.probe_leaf(other, leaf, cand),
                 None => EvalPlan {
                     definite: RoaringBitmap::new(),
                     uncertain: cand.clone(),
@@ -918,8 +898,8 @@ impl MetadataIndex {
                 .map(|f| self.estimate(f))
                 .fold(0u64, u64::saturating_add)
                 .min(live),
-            other => match leaf_field_key(other).and_then(|k| self.fields.get(k)) {
-                Some(idx) => idx.estimate_leaf(other, live),
+            other => match field_leaf(other).and_then(|(k, l)| Some((self.fields.get(k)?, l))) {
+                Some((idx, leaf)) => idx.estimate_leaf(other, leaf, live),
                 None => live,
             },
         }
@@ -933,15 +913,10 @@ impl MetadataIndex {
                 EvalPlan::or(filters.iter().map(|f| self.evaluate(f)), &self.live)
             }
             FilterExpr::Not { filter } => self.evaluate(filter).complement(&self.live),
-            other => {
-                let Some(key) = leaf_field_key(other) else {
-                    return EvalPlan::uncovered(&self.live);
-                };
-                match self.fields.get(key) {
-                    Some(idx) => idx.evaluate_leaf(other, &self.live),
-                    None => EvalPlan::uncovered(&self.live),
-                }
-            }
+            other => match field_leaf(other).and_then(|(k, l)| Some((self.fields.get(k)?, l))) {
+                Some((idx, leaf)) => idx.evaluate_leaf(other, leaf, &self.live),
+                None => EvalPlan::uncovered(&self.live),
+            },
         }
     }
 }

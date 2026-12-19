@@ -638,24 +638,33 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     }
 }
 
-pub(super) fn leaf_field_key(expr: &FilterExpr) -> Option<&str> {
-    match expr {
-        FilterExpr::Eq { key, .. }
-        | FilterExpr::Ne { key, .. }
-        | FilterExpr::Gt { key, .. }
-        | FilterExpr::Gte { key, .. }
-        | FilterExpr::Lt { key, .. }
-        | FilterExpr::Lte { key, .. }
-        | FilterExpr::In { key, .. }
-        | FilterExpr::Nin { key, .. }
-        | FilterExpr::Any { key, .. }
-        | FilterExpr::All { key, .. }
-        | FilterExpr::IsEmpty { key } => Some(key.as_str()),
+/// A leaf a field index answers: `is_empty`, or an operator over the field's keys.
+pub(super) enum FieldLeaf<'a> {
+    IsEmpty,
+    Op(OrderedOp<'a>),
+}
+
+/// The field key and [`FieldLeaf`] of `expr`; `None` for the expressions no field index answers.
+pub(super) fn field_leaf(expr: &FilterExpr) -> Option<(&str, FieldLeaf<'_>)> {
+    use FieldLeaf::Op;
+    let (key, leaf) = match expr {
+        FilterExpr::Eq { key, value } => (key, Op(OrderedOp::Eq(value))),
+        FilterExpr::Ne { key, value } => (key, Op(OrderedOp::Ne(value))),
+        FilterExpr::Gt { key, value } => (key, Op(OrderedOp::Gt(value))),
+        FilterExpr::Gte { key, value } => (key, Op(OrderedOp::Gte(value))),
+        FilterExpr::Lt { key, value } => (key, Op(OrderedOp::Lt(value))),
+        FilterExpr::Lte { key, value } => (key, Op(OrderedOp::Lte(value))),
+        FilterExpr::In { key, values } => (key, Op(OrderedOp::In(values))),
+        FilterExpr::Nin { key, values } => (key, Op(OrderedOp::Nin(values))),
+        FilterExpr::Any { key, values } => (key, Op(OrderedOp::Any(values))),
+        FilterExpr::All { key, values } => (key, Op(OrderedOp::All(values))),
+        FilterExpr::IsEmpty { key } => (key, FieldLeaf::IsEmpty),
         FilterExpr::Contains { .. }
         | FilterExpr::IContains { .. }
         | FilterExpr::Wildcard { .. }
         | FilterExpr::And { .. }
         | FilterExpr::Or { .. }
-        | FilterExpr::Not { .. } => None,
-    }
+        | FilterExpr::Not { .. } => return None,
+    };
+    Some((key.as_str(), leaf))
 }

@@ -391,7 +391,7 @@ fn and_probe_matches_full_evaluation() {
         Value::Object(p)
     };
     fn leaf(next: &mut dyn FnMut(u64) -> u64) -> Value {
-        match next(27) {
+        match next(31) {
             0 => {
                 let v = ["a", "b", "c", "z"][next(4) as usize];
                 json!({"op": "eq", "key": "tag", "value": v})
@@ -428,6 +428,27 @@ fn and_probe_matches_full_evaluation() {
             22 => json!({"op": "nin", "key": "n", "values": [1, "seven"]}),
             23 => json!({"op": "lt", "key": "b", "value": true}),
             24 => json!({"op": "gte", "key": "s", "value": next(300) as i64 - 30}),
+            26..=29 => {
+                let j = [
+                    json!({"op": "ne", "key": "tag", "value": "z"}),
+                    json!({"op": "ne", "key": "tag", "value": 7}),
+                    json!({"op": "nin", "key": "tag", "values": [7]}),
+                    json!({"op": "all", "key": "tag", "values": ["a", "z"]}),
+                    json!({"op": "all", "key": "n", "values": [1, "seven"]}),
+                    json!({"op": "and", "filters": []}),
+                    // A range pair on a keyword field is two leaves, not one range.
+                    json!({"op": "and", "filters": [
+                        {"op": "gt", "key": "tag", "value": "a"},
+                        {"op": "lt", "key": "tag", "value": "d"}
+                    ]}),
+                    // Lower bound first: both merge orders.
+                    json!({"op": "and", "filters": [
+                        {"op": "gte", "key": "n", "value": next(300) as i64 - 30},
+                        {"op": "lte", "key": "n", "value": next(300) as i64 - 30}
+                    ]}),
+                ];
+                j[next(j.len() as u64) as usize].clone()
+            }
             // Two ranges on a bool field merge into one empty range.
             25 => json!({"op": "and", "filters": [
                 {"op": "gte", "key": "b", "value": true},
