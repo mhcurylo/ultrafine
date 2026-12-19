@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-19
+
+### Fixed
+- `VerifiedIndex` quantized `f32` / `f64` documents and queries as `round_ties_even(clamp(x, -1, 1) · 32767)`, while `VerifiedStore` divides each vector by its `f64` norm first. On vectors that are not unit-length the index clipped coordinates outside `[-1, 1]` and ranked by neither cosine nor dot product; on unit-length vectors the two rules differ where a ~1e-7 norm error moves a coordinate across a rounding step. The index now uses the store's rule (`unit = x / ‖x‖` in `f64`, then `round_ties_even(unit · 32767)`) for documents and queries, so it ranks by cosine, and `VerifiedIndex` and a `Cosine` `VerifiedStore` are exact relative to the same `INT16` reference. `from_i16_in_memory` is unchanged.
+- `VerifiedIndex.from_numpy` / `from_f32_*` / `from_f64_in_memory` reject a row with `‖x‖ >= 2^20` (`NormOutOfRange`), as `VerifiedStore` does.
+- `from_f32_mmap` (Python `from_numpy(mmap_path=...)`) writes the exact-vector file under a temporary name and renames it once every row is accepted: rejected input leaves an existing file at the path unchanged.
+
+### Upgrade
+- A `VerifiedIndex` saved by `0.3.0` or earlier holds codes from the old rule and loads as before; its queries are now quantized by the new rule. Rebuild it from the source vectors: the saved files do not keep the input norms, so they cannot be converted. Stores need no action.
+
 ## [0.3.0] - 2026-12-18
 
 Searches no longer wait for writes, checkpoints write only what changed, the Rust public API is the crate root, and the Python RAG store is removed. Search results, tie-breaking and certificates are unchanged. The `rig-ultrafine` API is unchanged.

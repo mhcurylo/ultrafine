@@ -3,13 +3,13 @@
 # Each VM builds/fetches, runs Stage 4 against published artifacts, copies results back, deletes
 # the VM and verifies no orphan disks remain, and archives the run via bench/runs.py archive.
 #   usage: bench/cloud/run_fleet.sh
-#   env: UF_VERSION (default 0.3.0), MACHINES (default "arm amd intel"), ZONE (default europe-west4-a),
+#   env: UF_VERSION (default 0.3.1), MACHINES (default "arm amd intel"), ZONE (default europe-west4-a),
 #        MAX_HOURS (default 14), DISK_IOPS (default 6000), DISK_THROUGHPUT (default 500),
 #        TAG (default v<UF_VERSION without dots>), STAGE4_ENV (extra env prefix for run_stage4.sh)
 set -u
 cd "$(dirname "$0")/../.."
 
-UF_VERSION=${UF_VERSION:-0.3.0}
+UF_VERSION=${UF_VERSION:-0.3.1}
 MACHINES=${MACHINES:-"arm amd intel"}
 ZONE=${ZONE:-europe-west4-a}
 MAX_HOURS=${MAX_HOURS:-14}
