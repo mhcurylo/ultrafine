@@ -47,6 +47,8 @@ def _caps(threads: int | None, cores: int) -> Capabilities:
 
 
 class Store(Engine[tuple[F32, str | None, int]]):
+    int16_unit = True  # the store normalizes in f64 before quantizing (quant.rs prepare_unit_into)
+
     def __init__(self, st: VerifiedStore, label: str, build: BuildInfo, cores: int, threads: int | None) -> None:
         super().__init__(label, _caps(threads, cores), build)
         self.st, self.threads = st, threads

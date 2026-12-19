@@ -60,11 +60,22 @@ def _i16(x: np.ndarray) -> np.ndarray:
     return np.rint(np.clip(np.asarray(x, dtype=np.float64), -1.0, 1.0) * S_REF).astype(np.int64)
 
 
-def int16_ref(D: F32, Q: F32, k: int, rows: I64 | None = None) -> I64:
-    """`(len(Q), k)` INT16 brute-force top-k rows over `D[rows]` (int64 dot products)."""
-    Qi = _i16(Q)
+def _unit(x: np.ndarray) -> np.ndarray:
+    x = np.asarray(x, dtype=np.float64)
+    n = np.linalg.norm(x, axis=-1, keepdims=True)
+    out: np.ndarray = np.divide(x, n, out=np.zeros_like(x), where=n > 0)
+    return out
+
+
+def int16_ref(D: F32, Q: F32, k: int, rows: I64 | None = None, unit: bool = False) -> I64:
+    """`(len(Q), k)` INT16 brute-force top-k rows over `D[rows]` (int64 dot products). `unit`:
+    divide every vector by its f64 norm before quantizing, as `VerifiedStore` does on write and
+    query (`VerifiedIndex` quantizes the f32 values as given). On near-unit corpora the two
+    references differ only where a ~1e-7 norm error moves a coordinate across a rounding step."""
+    prep = _unit if unit else (lambda x: x)
+    Qi = _i16(prep(Q))
     rows = np.arange(len(D), dtype=np.int64) if rows is None else np.asarray(rows, dtype=np.int64)
-    return _chunked_topk(len(Qi), rows, k, lambda r: Qi @ _i16(D[r]).T)
+    return _chunked_topk(len(Qi), rows, k, lambda r: Qi @ _i16(prep(D[r])).T)
 
 
 def exset_tie_safe(
