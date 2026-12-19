@@ -8,6 +8,9 @@
 #        STEP_TIMEOUT (default 3h), SKIP_SETUP=1, ONLY=<space-separated step names>,
 #        TENANT_CELLS (tenant_load `--cells`, default every layout at m = 256, 1024, 4096, 16384),
 #        TENANT_MIN_DOCS (tenant_load `--min-docs`, default 8192,8192), STORE_CELLS (store_load),
+#        STORE_MIN_DOCS (store_load `--min-docs`, default 8192,131072),
+#        CALLERS (run.py `--callers` for batch_competitors, standalone_systems, filtered, tenants;
+#        default `cores`: every block size again from as many Python threads as cores; 1 = off),
 #        ULTRA_ONLY=1 (skip Postgres/Qdrant setup; ultrafine rows only, plus the FAISS Flat canary in
 #        batch_competitors; rig_competitors Option A; pdx_head_to_head full)
 set -u
@@ -73,13 +76,13 @@ for t in "${THREADS[@]}"; do
         --cores "$t" --npz bench/cache/arxiv768_100k.npz --cache-dir bench/cache/idx/rig \
         --qdrant-bin bench/cache/bin/qdrant --out "$OUT/t$t/rig_competitors.json" \
         ${RIG_ARGS[@]+"${RIG_ARGS[@]}"}
-    step "$t" batch_competitors $PY bench/run.py batch --cores "$t" ${BATCH_SEL[@]+"${BATCH_SEL[@]}"} arxiv768_100k arxiv768_1m
+    step "$t" batch_competitors $PY bench/run.py batch --cores "$t" --callers "${CALLERS:-cores}" ${BATCH_SEL[@]+"${BATCH_SEL[@]}"} arxiv768_100k arxiv768_1m
     # 2-3. cross-engine (includes cold_start), filtered, sparse+hybrid, durability, Mem0
-    step "$t" standalone_systems $PY bench/run.py systems --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
-    step "$t" filtered $PY bench/run.py filtered --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
+    step "$t" standalone_systems $PY bench/run.py systems --cores "$t" --callers "${CALLERS:-cores}" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
+    step "$t" filtered $PY bench/run.py filtered --cores "$t" --callers "${CALLERS:-cores}" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     step "$t" sparse_hybrid $PY bench/bench_sparse_hybrid.py --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     # 3b. tenant filters: competitors on one collection, then cluster_by by filter shape
-    step "$t" tenants $PY bench/run.py tenants --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
+    step "$t" tenants $PY bench/run.py tenants --cores "$t" --callers "${CALLERS:-cores}" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     CB_THREADS=pool; (( t == 1 )) && CB_THREADS=inline
     step "$t" cluster_bench $PY bench/run_pinned.py --cores "$t" -- target/release/examples/cluster_bench \
         --src bench/cache/cloud/arxiv768_1m/store --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
@@ -104,7 +107,7 @@ for t in "${THREADS[@]}"; do
             --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
             --gen bench/cache/cloud/arxiv768_1m/store/gen_000001 \
             --cells "${STORE_CELLS:-store:8192,store:16384,store:32768,store:65536,store:131072}" \
-            --min-docs 8192,131072 --mix filtered,both
+            --min-docs "${STORE_MIN_DOCS:-8192,131072}" --mix filtered,both
     fi
     step "$t" standalone_pareto $PY bench/run.py pareto --cores "$t" ${UF_FLAG[@]+"${UF_FLAG[@]}"}
     if (( t > 1 || MAX == 1 )); then

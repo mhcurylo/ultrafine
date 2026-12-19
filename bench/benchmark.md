@@ -22,6 +22,11 @@ every number there cites a run directory under `runs/`.
   surprising rows. Raw logs stay in the run directory.
 - Every row in `results.md` states the run directory, machine type, thread count, and the
   statistic (p50/p99 over N queries, or amortized ms per query for batches).
+- Callers: `run.py --callers cores` (the cloud default in `run_stage4.sh`) times every block size
+  of batch, filtered, systems (filter cliff) and tenants again from as many Python threads as the
+  core budget, all sharing one engine handle inside the same pinned budget, the way an
+  application's threads call a library. Those rows read `threads` as `<engine threads>/<N>C`
+  and report QPS over wall time. pgvector and sqlite-vec (one connection) get no such rows.
 
 ## Comparing runs
 
