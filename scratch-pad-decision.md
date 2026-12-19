@@ -31,6 +31,24 @@ scan and S-5's token-bound morsel version (gate item 3), as D-119 KILLED; S-4 as
 IMPLEMENTED (AND checks large later terms per candidate, e760c8d), its open costs listed there.
 Dropped: a store per tenant (not a supported layout).
 
+**Gate item 2 verdict (rig2, 19:35 UTC): fails as written; waiting for the user's call.**
+Runs `bench/runs/2026-12-19T1917Z-x86-c4d-a360eaad13` (amd), `T1915Z-arm64-c4a-a360eaad13` (arm).
+- Passes: mixed 50-95% filtered p50 within 1.15x of `inline` in every cell on both machines; the
+  collapse is gone (amd block 65k at 95%: 856 -> 7.1 ms p50 against `8192`).
+- Misses that reproduced from the first `rig` runs (p99 only): amd block 65k at 80% filtered p99
+  32 against 18 ms (`inline`); amd random 8k at 50% filtered p99 23 against 17 ms; arm block 131k
+  at 50% unfiltered p99 17.9 against 11.0 ms (`8192`; `inline` 17.8 misses the same way).
+- New misses (p99 only, one run): amd block 65k 95% f99 1.21x, u99 1.23x (`inline` 1.24x too);
+  amd block 131k 80% f99 1.36x; amd random 4k 95% f99 1.53x; amd random 8k 80% f99 1.42x; arm block
+  65k 50% u99 1.14x; arm block 131k 95% u99 1.59x; arm random 8k 95% u99 1.18x (`inline` 1.23x);
+  arm random 4k 10% u99 1.14x (same code under all three gates).
+- Filtered-only p50 misses: random 4k at 95% on both machines (1.56x / 1.71x), where all three gates
+  run the same code: noise at the knee.
+- What the fallback (`inline`) pays, filtered only, p50: arm block 65k / 131k 2.65-2.95 / 5.3-5.7
+  against 0.66-1.8 / 1.08-3.0 ms (1.6-4.9x) at every load; amd block 65k / 131k 1.4-2.2x.
+- Not measured by item 2: arm 30-50% mixed, `8192+rig` p50 3.3-3.6x `8192` on block 65k / 131k
+  (0.83 -> 2.74, 1.67 -> 5.37 ms); `inline` the same.
+
 **Next agent, in order:**
 1. When both `rig2` runs archive: `python3 bench/cache/cloud/gate2.py <run>/t4/tenant_load.log`
    (amd) and `<run>/t8/tenant_load.log` (arm). It prints every cell and the misses against gate
