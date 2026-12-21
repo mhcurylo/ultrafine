@@ -110,7 +110,7 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for the query; `InvalidParameter` for
-    /// a bad `with_ties` / `max_results` pair; `FilterError`; payload read errors.
+    /// a bad `with_ties` / `max_results` pair; `StorePoisoned`; payload read errors.
     pub fn search<T: FloatElem>(
         &self,
         query: &[T],
@@ -147,7 +147,7 @@ impl VerifiedStore {
     /// and equal to brute force. Expired records are skipped.
     ///
     /// # Errors
-    /// `InvalidParameter` for a bad `with_ties` / `max_results` pair; `FilterError`;
+    /// `InvalidParameter` for a bad `with_ties` / `max_results` pair; `StorePoisoned`;
     /// payload read errors.
     pub fn search_sparse(
         &self,
@@ -197,7 +197,7 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `InvalidParameter` for a non-cosine store or a bad `with_ties` / `max_results` pair;
-    /// `DimMismatch`; `FilterError`; payload read errors. Every weight pair is valid: the exact
+    /// `DimMismatch`; `StorePoisoned`; payload read errors. Every weight pair is valid: the exact
     /// key stays below `2^127`.
     pub fn search_hybrid<T: FloatElem>(
         &self,

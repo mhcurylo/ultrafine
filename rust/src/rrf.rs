@@ -20,15 +20,20 @@ use crate::error::{Result, UltrafineError};
 /// One ranked input list (best first) and its integer weight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankedList {
+    /// Document ids, best first.
     pub ids: Vec<String>,
+    /// Weight `w_m` of this list.
     pub weight: u32,
 }
 
 /// One fused result: the exact score `num / den` (reduced), and each input list's rank.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FusedHit {
+    /// Document id.
     pub id: String,
+    /// Numerator of the reduced score.
     pub num: u128,
+    /// Denominator of the reduced score (`> 0`).
     pub den: u128,
     /// 1-based rank in each input list (parallel to the input), `None` where absent.
     pub ranks: Vec<Option<u32>>,

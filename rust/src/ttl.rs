@@ -44,15 +44,18 @@ impl Clock for SystemClock {
 pub struct ManualClock(AtomicU64);
 
 impl ManualClock {
+    /// A clock reading `now_ms` (Unix ms).
     #[must_use]
     pub fn new(now_ms: u64) -> Self {
         Self(AtomicU64::new(now_ms))
     }
 
+    /// Set the time to `now_ms`.
     pub fn set(&self, now_ms: u64) {
         self.0.store(now_ms, Ordering::SeqCst);
     }
 
+    /// Add `delta_ms` to the time, wrapping at `u64::MAX`.
     pub fn advance(&self, delta_ms: u64) {
         self.0.fetch_add(delta_ms, Ordering::SeqCst);
     }

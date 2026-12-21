@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, UltrafineError};
 
+/// Default [`StoreConfig::wal_max_bytes`]: 16 MiB.
 pub const DEFAULT_WAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Default [`StoreConfig::wal_max_ops`].
 pub const DEFAULT_WAL_MAX_OPS: usize = 4096;
 
 /// Durability policy controlling `sync_data()` frequency on WAL appends.
@@ -25,7 +27,12 @@ pub enum FsyncPolicy {
     /// a process crash (frames are in the OS page cache); a power loss may drop the pending tail.
     /// In a store, the write that makes a sync due runs it after releasing the store lock and
     /// returns once it is done; readers and other writers do not wait for it.
-    Batched { max_ops: usize, max_ms: Option<u64> },
+    Batched {
+        /// Pending frames that make a sync due.
+        max_ops: usize,
+        /// Age in ms of the oldest pending frame that makes a sync due; `None`: no age limit.
+        max_ms: Option<u64>,
+    },
     /// Write to the OS page cache only; syncs on checkpoint / `flush()` / `close()` / drop.
     /// Survives a process crash, not a power loss.
     None,
@@ -95,9 +102,14 @@ impl std::fmt::Display for FsyncPolicy {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct StoreConfig {
+    /// When WAL appends are synced (default [`FsyncPolicy::EveryOp`]).
     pub fsync_policy: FsyncPolicy,
+    /// WAL file length, header included, at which the writing call checkpoints.
     pub wal_max_bytes: u64,
+    /// WAL frames since the last checkpoint at which the writing call checkpoints.
     pub wal_max_ops: usize,
+    /// Compact once `tombstoned / total slots >= ratio`, in `(0.0, 1.0]`; `None`: never
+    /// automatically.
     pub auto_compact_tombstone_ratio: Option<f64>,
     /// Integer scale of float sparse weights (`round_ties_even(w·scale)` → `u16`), fixed for the
     /// collection's lifetime once persisted in the manifest. `None` keeps the stored one (or
@@ -154,6 +166,9 @@ impl StoreConfig {
     }
 
     /// Validate configuration parameters (`auto_compact_tombstone_ratio` in `(0.0, 1.0]`).
+    ///
+    /// # Errors
+    /// `InvalidParameter` for a ratio outside `(0.0, 1.0]` or `sparse_scale == Some(0)`.
     pub fn validate(&self) -> Result<()> {
         if let Some(ratio) = self.auto_compact_tombstone_ratio
             && (!ratio.is_finite() || ratio <= 0.0 || ratio > 1.0)

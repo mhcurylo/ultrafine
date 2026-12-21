@@ -30,6 +30,11 @@ fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
 impl VerifiedStore {
     /// Checkpoint current state atomically (a delta chunk, or a new generation; see
     /// `store::chunks`) and reset the WAL; then fold the chunks into a new Main if they are due.
+    /// An in-memory store has nothing to write and returns `Ok(())`.
+    ///
+    /// # Errors
+    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`; `Io` when a generation, chunk or manifest
+    /// write fails, which poisons the handle.
     pub fn checkpoint(&self) -> Result<()> {
         let writer = self.lock_writer();
         self.checkpoint_holding_writer(&writer)?;
@@ -60,7 +65,11 @@ impl VerifiedStore {
 
     /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
     ///
-    /// Takes the writer mutex and a read lock: searches continue while it syncs.
+    /// Takes the writer mutex and a read lock: searches continue while it syncs. A closed store
+    /// returns `Ok(())`.
+    ///
+    /// # Errors
+    /// `StorePoisoned`; `Io` when the sync fails, which poisons the handle.
     pub fn flush(&self) -> Result<()> {
         let _writer = self.lock_writer();
         let guard = self.read_inner();
@@ -71,9 +80,6 @@ impl VerifiedStore {
         guard.sync_wal()
     }
 
-    /// The read lock. A panic under the write lock poisons `wal_sync` (`PoisonOnUnwind`), so
-    /// the lock's own poison flag carries nothing more and is ignored.
-    /// A snapshot of the published version.
     /// Test builds only: hold the current published version until the returned value drops,
     /// as a search in progress does, so writes meanwhile copy what it shares.
     #[cfg(feature = "test-nosync")]
@@ -216,6 +222,9 @@ impl VerifiedStore {
     /// After close, mutations fail with [`UltrafineError::StoreClosed`]. On a healthy store,
     /// reads, `snapshot()` and `save()` to another directory keep working; on a poisoned one
     /// they fail with [`UltrafineError::StorePoisoned`].
+    ///
+    /// # Errors
+    /// `Io` when the final sync fails.
     pub fn close(&self) -> Result<()> {
         let mut guard = self.write_lock();
         if guard.closed {
@@ -234,6 +243,10 @@ impl VerifiedStore {
 
     /// Save a crash-safe checkpointed snapshot to `dir` (reusing `checkpoint()` if `dir` is the
     /// active `persist_dir`).
+    ///
+    /// # Errors
+    /// `StorePoisoned`; `StoreLocked` when another writer holds `dir`; `Io`. With `dir` equal to
+    /// `persist_dir`, those of [`Self::checkpoint`].
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir_path = dir.as_ref();
         let writer = self.lock_writer();
@@ -251,6 +264,11 @@ impl VerifiedStore {
 
     /// Export a hot, crash-safe read-only snapshot to `dst_dir` under a shared read lock
     /// (allowing concurrent searches without write-lock stalls).
+    ///
+    /// # Errors
+    /// `StorePoisoned`; `InvalidParameter` when `dst_dir` is the active `persist_dir`;
+    /// `StoreLocked` when another writer holds `dst_dir`; `CorruptIndex` for an unreadable
+    /// `manifest.json` already in `dst_dir`; `Io`.
     pub fn snapshot(&self, dst_dir: impl AsRef<Path>) -> Result<()> {
         let dst_path = dst_dir.as_ref();
         let guard = self.read_healthy()?;
@@ -389,6 +407,9 @@ impl VerifiedStore {
     ///
     /// With a cluster key set ([`Self::cluster_by`]), the compacted slots are ordered by that
     /// field's key; otherwise slot order is kept.
+    ///
+    /// # Errors
+    /// As [`Self::checkpoint`]: a failed build or swap poisons the handle.
     pub fn compact(&self) -> Result<()> {
         let writer = self.lock_writer();
         self.compact_holding_writer(&writer)

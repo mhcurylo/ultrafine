@@ -41,17 +41,27 @@ pub struct TopKPartition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SearchCertificate {
+    /// Size of the certified top set: the requested `k` (or the store's overfetch for
+    /// `dedup_by_doc_id` / `score_threshold`) capped at `total_docs`.
     pub k: usize,
+    /// Candidates scanned: documents left after the filter, allowed ids or mask.
     pub total_docs: usize,
+    /// Candidates in the top set on bounds alone (lower bound `> sigma`).
     pub sure_winners_count: usize,
+    /// Candidates neither sure nor pruned, decided by an exact `INT16` rescore.
     pub boundary_rescore_count: usize,
     /// INT16 rows read: the boundary set plus the sure winners, which are rescored for their
     /// exact scores.
     pub exact_reads_performed: usize,
+    /// Candidates excluded without an exact read (upper bound `< tau`).
     pub pruned_count: usize,
     /// The intervals alone decided the top-k set (`boundary_rescore_count == 0`).
     pub boundary_empty: bool,
+    /// `k`-th largest Stage-1 lower bound `v - e`, in the scan's integer score units (`0` for
+    /// no candidates).
     pub tau: i64,
+    /// `(k+1)`-th largest Stage-1 upper bound `v + e`; when `total_docs <= k`, the smallest
+    /// lower bound minus one (`0` for no candidates).
     pub sigma: i64,
     /// Candidates whose exact key equals the `k`-th returned key but that were not returned;
     /// `0` when fewer than `k` candidates exist or under `TiePolicy::IncludeAll`.

@@ -16,8 +16,11 @@ pub const S_REF: i64 = 32767;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    /// Cosine similarity.
     Cosine,
+    /// Inner product of the vectors as given (norms included).
     Dot,
+    /// Euclidean distance; smaller ranks higher.
     L2,
 }
 

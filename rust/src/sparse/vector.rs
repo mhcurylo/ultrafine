@@ -11,7 +11,10 @@ pub struct SparseVector {
 
 impl SparseVector {
     /// Canonicalize `(indices, weights)`: sorted by index, zero weights dropped (they add
-    /// nothing to any score). Errors on a length mismatch or a repeated index.
+    /// nothing to any score).
+    ///
+    /// # Errors
+    /// `InvalidParameter` when the lengths differ or an index repeats.
     pub fn new(indices: Vec<u32>, weights: Vec<u16>) -> Result<Self> {
         if indices.len() != weights.len() {
             return Err(UltrafineError::InvalidParameter(format!(
@@ -92,6 +95,9 @@ impl SparseVector {
 /// multiply and round (deterministic on every platform; `f32` inputs widen losslessly).
 /// Subnormal weights count as `0`. Non-finite, negative or overflowing (`> 65535` after rounding)
 /// weights are rejected; terms that round to 0 are dropped by canonicalization.
+///
+/// # Errors
+/// `InvalidParameter` for such a weight; those of [`SparseVector::new`].
 pub fn quantize_weights(indices: Vec<u32>, weights: &[f64], scale: u32) -> Result<SparseVector> {
     let mut q = Vec::with_capacity(weights.len());
     for &w in weights {

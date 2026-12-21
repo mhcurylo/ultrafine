@@ -67,7 +67,10 @@ impl VerifiedStore {
     ///   checkpoint is written (which records the metadata); with [`Durability::Manual`] the
     ///   metadata stays in memory until the next explicit `checkpoint()`/`save()`.
     ///
-    /// Fails with [`UltrafineError::StoreClosed`] after `close()`.
+    /// # Errors
+    /// `InvalidParameter` for a map outside those limits; `ReadOnlyStore`, `StoreClosed`,
+    /// `StorePoisoned`; `Io` / `CorruptIndex` when the manifest cannot be read or rewritten (the
+    /// previous map is kept).
     pub fn set_metadata(&self, map: BTreeMap<String, String>) -> Result<()> {
         let mut guard = self.write_lock();
         guard.ensure_writable()?;
@@ -92,6 +95,7 @@ impl VerifiedStore {
         self.read_inner().clock.now_ms()
     }
 
+    /// Name, live count, dimension, metric and generation of this store.
     #[must_use]
     pub fn info(&self) -> CollectionInfo {
         let guard = self.read_inner();
@@ -132,6 +136,10 @@ impl VerifiedStore {
     /// [`Self::verify`] a store directory without opening it, under a shared `.lock` (fails
     /// with [`UltrafineError::StoreLocked`] while a writer holds it). Works on stores too
     /// damaged to open.
+    ///
+    /// # Errors
+    /// `StoreLocked`; `Io` when `dir` does not exist or the lock file cannot be opened. Damaged
+    /// files are reported in the [`VerifyReport`], not as errors.
     pub fn verify_dir(dir: impl AsRef<Path>) -> Result<VerifyReport> {
         let dir = dir.as_ref();
         let _lock = if dir.is_dir() {

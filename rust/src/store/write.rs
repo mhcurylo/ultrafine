@@ -71,6 +71,10 @@ impl VerifiedStore {
     /// `DimMismatch` when a vector's length differs from the store's dimension (or, on an empty
     /// store, from the first record's); `NonFiniteVector`, `NormOutOfRange`; `InvalidParameter`
     /// for a bad expiry payload. Nothing is written on error.
+    ///
+    /// Every write also fails with `ReadOnlyStore`, `StoreClosed` or `StorePoisoned` on a
+    /// handle that cannot write, and with `Io` when the WAL append or sync fails, which poisons
+    /// the handle.
     pub fn upsert<T: FloatElem>(&self, mut records: Vec<UpsertRecord<T>>) -> Result<Vec<String>> {
         self.mutate(
             |guard| {
@@ -404,13 +408,17 @@ impl VerifiedStore {
     /// does not exist, was deleted or has expired.
     ///
     /// # Errors
-    /// `InvalidParameter` for a bad expiry payload.
+    /// `InvalidParameter` for a bad expiry payload; the write errors listed on [`Self::upsert`].
     pub fn replace_payload(&self, id: &str, payload: Value) -> Result<bool> {
         self.update::<f32>(id, None, Some(payload))
     }
 
     /// Strict partial payload merge (`patch` must be a JSON object): deep-merges keys into the
     /// existing payload for `id`. Returns `Ok(false)` if `id` is missing or deleted.
+    ///
+    /// # Errors
+    /// `InvalidParameter` when `patch` is not an object or the merged payload has a bad expiry;
+    /// the write errors listed on [`Self::upsert`].
     pub fn patch_payload(&self, id: &str, patch: Value) -> Result<bool> {
         if !patch.is_object() {
             return Err(UltrafineError::InvalidParameter(
@@ -447,6 +455,11 @@ impl VerifiedStore {
     }
 
     /// Create (or rebuild) an opt-in metadata index on `field` (supports dotted nested keys).
+    ///
+    /// # Errors
+    /// `InvalidParameter` for an empty `field`; payload read errors; the write errors listed on
+    /// [`Self::upsert`]; checkpoint errors (see [`Self::checkpoint`]) on a WAL-durable store,
+    /// which checkpoints to record the index.
     pub fn create_payload_index(&self, field: &str, kind: FieldIndexType) -> Result<()> {
         if field.is_empty() {
             return Err(UltrafineError::InvalidParameter(
@@ -463,6 +476,9 @@ impl VerifiedStore {
     }
 
     /// Drop an opt-in metadata index by field name, returning `true` if it existed.
+    ///
+    /// # Errors
+    /// As [`Self::create_payload_index`], without the `field` check.
     pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
         let mut guard = self.write_lock();
         guard.ensure_writable()?;
@@ -480,6 +496,9 @@ impl VerifiedStore {
     }
 
     /// Delete records by external ID (silent on missing IDs). Returns count deleted.
+    ///
+    /// # Errors
+    /// The write errors listed on [`Self::upsert`].
     pub fn delete<S: AsRef<str>>(&self, ids: &[S]) -> Result<usize> {
         self.mutate(
             |guard| {
@@ -497,6 +516,9 @@ impl VerifiedStore {
     }
 
     /// Cascade delete all slots sharing `doc_id`. Returns count deleted.
+    ///
+    /// # Errors
+    /// The write errors listed on [`Self::upsert`].
     pub fn delete_by_doc_id(&self, doc_id: &str) -> Result<usize> {
         self.mutate(
             |guard| {
@@ -513,6 +535,10 @@ impl VerifiedStore {
     }
 
     /// Delete all live records matching `filter`. Returns count deleted.
+    ///
+    /// # Errors
+    /// Payload read errors while evaluating `filter`; the write errors listed on
+    /// [`Self::upsert`].
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
         let writer = self.lock_writer();
         let missing = !self
@@ -543,6 +569,9 @@ impl VerifiedStore {
     /// Reads already hide expired records, so a purge at `t` is unobservable to any read at
     /// `t' >= t` (Lean `purge_sound` (`Wal/Model.lean`)); it only reclaims space. If the wall clock steps
     /// backwards past `t`, records purged at `t` stay gone although they would be visible again.
+    ///
+    /// # Errors
+    /// The write errors listed on [`Self::upsert`].
     pub fn purge_expired(&self) -> Result<usize> {
         self.mutate(
             |guard| {
@@ -558,6 +587,9 @@ impl VerifiedStore {
     }
 
     /// Remove all records from the store (retaining configured `dim`, `metric`, and payload indexes).
+    ///
+    /// # Errors
+    /// The write errors listed on [`Self::upsert`].
     pub fn clear(&self) -> Result<()> {
         self.mutate(
             |guard| {

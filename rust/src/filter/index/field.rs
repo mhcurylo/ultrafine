@@ -16,14 +16,21 @@ use super::eval::{
 };
 use super::ordered::{OrderedKeys, SortedKeys};
 
-/// Field index type for opt-in payload metadata indexing.
+/// Field index type for opt-in payload metadata indexing. A value the index cannot key (a
+/// different JSON type, or a float past the exact range) is checked against its payload
+/// instead, so filter results do not depend on the index type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldIndexType {
+    /// Strings, by exact value.
     Keyword,
+    /// Integers, exactly.
     Integer,
+    /// Numbers as `f64`; integers with magnitude `> 2^53` are not keyed.
     Float,
+    /// Booleans.
     Bool,
+    /// ISO-8601 datetime strings, by instant at nanosecond resolution.
     Datetime,
 }
 

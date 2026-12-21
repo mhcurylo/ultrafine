@@ -156,6 +156,9 @@ pub(crate) const BULK_PAR_MIN_DOCS: usize = 256;
 
 impl VerifiedIndex {
     /// Create an empty index for `logical_dim >= 1`.
+    ///
+    /// # Errors
+    /// `InvalidDim` for `logical_dim == 0`.
     pub fn empty(logical_dim: usize) -> Result<Self> {
         let padded_dim = padded_dim_for(logical_dim)?;
         let n_blocks = padded_dim / BLOCK_SIZE;
@@ -180,6 +183,10 @@ impl VerifiedIndex {
     ///
     /// Note: if `logical_dim` is not a multiple of `BLOCK_SIZE`, each vector is zero-padded to
     /// `padded_dim = logical_dim.next_multiple_of(BLOCK_SIZE)`.
+    ///
+    /// # Errors
+    /// `InvalidDim` for `logical_dim == 0`; `BufferLengthMismatch` when the buffer length is not a
+    /// multiple of `logical_dim`.
     pub fn from_i16_in_memory(logical_dim: usize, exact_i16: Vec<i16>) -> Result<Self> {
         let padded_dim = padded_dim_for(logical_dim)?;
         if !exact_i16.len().is_multiple_of(logical_dim) {
@@ -264,6 +271,10 @@ impl VerifiedIndex {
     }
 
     /// Build an in-memory index from `f32` vectors (`[n_docs * logical_dim]`).
+    ///
+    /// # Errors
+    /// `InvalidDim` for `logical_dim == 0`; `BufferLengthMismatch` when the buffer length is not a
+    /// multiple of `logical_dim`; `NonFiniteVector`, `NormOutOfRange` for a row.
     pub fn from_f32_in_memory(logical_dim: usize, docs_f32: &[f32]) -> Result<Self> {
         let padded_dim = padded_dim_for(logical_dim)?;
         if !docs_f32.len().is_multiple_of(logical_dim) {
@@ -285,6 +296,9 @@ impl VerifiedIndex {
     }
 
     /// Build an in-memory index from `f64` vectors (`[n_docs * logical_dim]`).
+    ///
+    /// # Errors
+    /// As [`Self::from_f32_in_memory`].
     pub fn from_f64_in_memory(logical_dim: usize, docs_f64: &[f64]) -> Result<Self> {
         let padded_dim = padded_dim_for(logical_dim)?;
         if !docs_f64.len().is_multiple_of(logical_dim) {
@@ -307,6 +321,9 @@ impl VerifiedIndex {
 
     /// Build an index from `f32` vectors, streaming exact `i16` vectors to `exact_path` on disk
     /// and opening them via read-only `mmap` (or `ExactStore::Memory([])` if `n_docs == 0`).
+    ///
+    /// # Errors
+    /// As [`Self::from_f32_in_memory`]; `Io` when `exact_path` cannot be written or mapped.
     pub fn from_f32_mmap(logical_dim: usize, docs_f32: &[f32], exact_path: &Path) -> Result<Self> {
         let padded_dim = padded_dim_for(logical_dim)?;
         if !docs_f32.len().is_multiple_of(logical_dim) {

@@ -32,6 +32,10 @@
 //! ```
 
 #![cfg_attr(not(feature = "__internals"), deny(unnameable_types))]
+#![cfg_attr(
+    not(feature = "__internals"),
+    warn(missing_docs, clippy::missing_errors_doc)
+)]
 #![warn(clippy::wildcard_imports)]
 
 mod threshold;

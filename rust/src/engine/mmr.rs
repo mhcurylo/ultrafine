@@ -101,6 +101,9 @@ pub(crate) fn mmr_select(
 
 impl VerifiedIndex {
     /// Maximal Marginal Relevance (MMR) search over `fetch_k` exact `i16`-rescored candidates.
+    ///
+    /// # Errors
+    /// As [`Self::search_filtered_f32`]; `InvalidParameter` for `lambda_mult` outside `[0, 1]`.
     pub fn search_mmr_f32(
         &self,
         query_f32: &[f32],
@@ -126,6 +129,9 @@ impl VerifiedIndex {
     }
 
     /// MMR search from `f64` query vector.
+    ///
+    /// # Errors
+    /// As [`Self::search_mmr_f32`].
     pub fn search_mmr_f64(
         &self,
         query_f64: &[f64],

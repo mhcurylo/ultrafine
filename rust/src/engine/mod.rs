@@ -89,11 +89,13 @@ fn elapsed_ns(t0: Instant) -> u64 {
 /// Search output: exact Top-k indices, exact (or lower-bound) scores, and mathematical certificate.
 #[derive(Debug, Clone)]
 pub struct SearchResult {
+    /// Document indices of the hits, best first.
     pub indices: Vec<usize>,
     /// Exact `INT16`-ref cosine scores (`dot_i64 / S_REF^2`), best first.
     pub scores: Vec<f32>,
     /// Exact integer dot products, parallel to `indices`.
     pub raw_scores_i64: Vec<i64>,
+    /// How the top-`k` set was decided.
     pub cert: SearchCertificate,
 }
 
@@ -132,21 +134,25 @@ pub struct VerifiedIndex {
 }
 
 impl VerifiedIndex {
+    /// Logical dimension (values per input vector).
     #[must_use]
     pub fn dim(&self) -> usize {
         self.logical_dim
     }
 
+    /// `dim()` rounded up to a multiple of the 32-value block.
     #[must_use]
     pub fn padded_dim(&self) -> usize {
         self.padded_dim
     }
 
+    /// Number of documents.
     #[must_use]
     pub fn len(&self) -> usize {
         self.n_docs
     }
 
+    /// `len() == 0`.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.n_docs == 0
@@ -169,6 +175,7 @@ impl VerifiedIndex {
         self.exact.byte_len()
     }
 
+    /// Whether the exact `i16` rows are read from a memory-mapped file.
     #[must_use]
     pub fn is_mmap_backed(&self) -> bool {
         self.exact.is_mmap()
@@ -200,6 +207,9 @@ impl VerifiedIndex {
     }
 
     /// Exact `INT16`-ref dot products for a batch of document indices (used for exact rescoring).
+    ///
+    /// # Errors
+    /// As [`Self::search_i16`]; `OutOfBoundsId` for an index `>= len()`.
     pub fn rescore_exact_i16(
         &self,
         q_i16: &[i16],

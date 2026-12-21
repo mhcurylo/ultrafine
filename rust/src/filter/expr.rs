@@ -25,72 +25,125 @@ use crate::error::{Result, UltrafineError};
 /// assert_eq!(f, g);
 /// # Ok::<(), ultrafine_vec::UltrafineError>(())
 /// ```
+///
+/// Values compare by JSON type: numbers by value (integers exactly, others as `f64`), two
+/// strings that both parse as ISO-8601 dates as UTC instants and other strings in byte order,
+/// booleans with `false < true`. Values of different types are unequal and unordered, so an
+/// order comparison across types is false. A missing `key` matches only `Ne`, `Nin`, `IsEmpty`
+/// and `Wildcard`. A dotted key `a.b` reads nested objects when the payload has no top-level
+/// key `a.b`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FilterExpr {
+    /// `key` equals `value` ([`Self::eq`]).
     Eq {
+        /// Payload key.
         key: String,
+        /// Operand compared with the field.
         value: Value,
     },
+    /// `key` is missing or differs from `value` ([`Self::ne`]).
     Ne {
+        /// Payload key.
         key: String,
+        /// Operand compared with the field.
         value: Value,
     },
+    /// `key` is greater than `value` ([`Self::gt`]).
     Gt {
+        /// Payload key.
         key: String,
+        /// Operand compared with the field.
         value: Value,
     },
+    /// `key` is greater than or equal to `value` ([`Self::gte`]).
     Gte {
+        /// Payload key.
         key: String,
+        /// Operand compared with the field.
         value: Value,
     },
+    /// `key` is less than `value` ([`Self::lt`]).
     Lt {
+        /// Payload key.
         key: String,
+        /// Operand compared with the field.
         value: Value,
     },
+    /// `key` is less than or equal to `value` ([`Self::lte`]).
     Lte {
+        /// Payload key.
         key: String,
+        /// Operand compared with the field.
         value: Value,
     },
+    /// `key`, or an element of an array `key`, equals one of `values` ([`Self::is_in`]).
     In {
+        /// Payload key.
         key: String,
+        /// Operands compared with the field.
         values: Vec<Value>,
     },
+    /// `key` is missing, or neither it nor an element of an array `key` equals one of `values` ([`Self::not_in`]).
     Nin {
+        /// Payload key.
         key: String,
+        /// Operands compared with the field.
         values: Vec<Value>,
     },
+    /// An array `key` has an element equal to `value`, or a string `key` contains the string `value` ([`Self::contains`]).
     Contains {
+        /// Payload key.
         key: String,
+        /// Operand compared with the field.
         value: Value,
     },
+    /// A string `key`, or a string element of an array `key`, contains `value` ignoring case ([`Self::icontains`]).
     #[serde(rename = "icontains")]
     IContains {
+        /// Payload key.
         key: String,
+        /// Substring to find, compared after lowercasing both sides.
         value: String,
     },
+    /// An array `key` holds one of `values`, or a scalar `key` equals one of them ([`Self::any`]).
     Any {
+        /// Payload key.
         key: String,
+        /// Operands compared with the field.
         values: Vec<Value>,
     },
+    /// An array `key` holds every one of `values`, or a scalar `key` equals each of a non-empty `values` ([`Self::all`]).
     All {
+        /// Payload key.
         key: String,
+        /// Operands compared with the field.
         values: Vec<Value>,
     },
+    /// `key` is missing, `null`, or an empty string, array or object ([`Self::is_empty`]).
     IsEmpty {
+        /// Payload key.
         key: String,
     },
+    /// Matches every payload; `key` is not read.
     Wildcard {
+        /// Payload key.
         key: String,
     },
+    /// Every one of `filters` matches (true for none) ([`Self::and`]).
     And {
+        /// Operand filters.
         filters: Vec<FilterExpr>,
     },
+    /// At least one of `filters` matches (false for none) ([`Self::or`]).
     Or {
+        /// Operand filters.
         filters: Vec<FilterExpr>,
     },
+    /// `filter` does not match ([`Self::not`]).
     Not {
+        /// Negated filter.
         filter: Box<FilterExpr>,
     },
 }

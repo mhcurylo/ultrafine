@@ -33,6 +33,9 @@ pub fn validate_finite_f64(src: &[f64]) -> Result<()> {
 /// `VerifiedStore` quantize documents and queries with this rule, so both are exact relative to
 /// the same `INT16` reference. Rejects any
 /// `NaN`/`Inf` coordinate (`NonFiniteVector`) and `‖x‖ >= 2^20` (`NormOutOfRange`).
+///
+/// # Errors
+/// `DimMismatch` when `dst.len() < src.len()`; `NonFiniteVector`, `NormOutOfRange`.
 #[inline]
 pub fn quantize_f32_to_i16_padded(src: &[f32], dst: &mut [i16]) -> Result<()> {
     check_padded(src.len(), dst.len())?;
@@ -40,6 +43,9 @@ pub fn quantize_f32_to_i16_padded(src: &[f32], dst: &mut [i16]) -> Result<()> {
 }
 
 /// `f64` form of [`quantize_f32_to_i16_padded`] (same codes for the same values).
+///
+/// # Errors
+/// As [`quantize_f32_to_i16_padded`].
 #[inline]
 pub fn quantize_f64_to_i16_padded(src: &[f64], dst: &mut [i16]) -> Result<()> {
     check_padded(src.len(), dst.len())?;
@@ -47,6 +53,9 @@ pub fn quantize_f64_to_i16_padded(src: &[f64], dst: &mut [i16]) -> Result<()> {
 }
 
 /// [`quantize_f32_to_i16_padded`] with `dst.len() == src.len()`.
+///
+/// # Errors
+/// `DimMismatch` when the lengths differ; `NonFiniteVector`, `NormOutOfRange`.
 #[inline]
 pub fn quantize_f32_to_i16(src: &[f32], dst: &mut [i16]) -> Result<()> {
     if src.len() != dst.len() {

@@ -33,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Rust: the result types `StoreSearchHit`, `StoreSearchResult`, `SparseSearchHit`, `SparseSearchResult`, `HybridSearchHit`, `HybridSearchResult`, `SearchCertificate`, `SparseSearchStats`, `StoredRecord` and `ListPage` are `#[non_exhaustive]`. Field access is unchanged; a destructuring pattern needs `..`.
 - Rust: the crate root no longer exports `ExactStore`, `TopKPartition`, `search_segments_f32`, `ceilsqrt_u64`, `u_sq_bound`, `PayloadSpan` or the `StoreError` alias of `UltrafineError`.
 - `rig-ultrafine`: the `real-embed` feature no longer re-exports `rig_fastembed`; it only enables this crate's end-to-end embedding test.
+- Rust: every public item of `ultrafine-vec` and `rig-ultrafine` is documented, and every public function returning `Result` lists its errors under `# Errors`; `missing_docs` and `clippy::missing_errors_doc` are enforced on the public surface.
 
 ### Fixed
 - `VerifiedIndex::compact_in_memory` and `compact_streaming_to_dir` panicked on a slot `>= len()`; they return `OutOfBoundsId`, and `DuplicateAllowedId` for a repeated slot, before writing anything.

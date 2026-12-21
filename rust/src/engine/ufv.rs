@@ -206,6 +206,9 @@ pub(super) fn write_ufv3_file(
 impl VerifiedIndex {
     /// Persist the compressed index (`index.ufv` in `UFV3` format) and exact fallback vectors
     /// (`exact_i16.bin`) to `dir` atomically via temp-file + `fs::rename`.
+    ///
+    /// # Errors
+    /// `Io` when a file cannot be written, synced or renamed.
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
         write_ufv3_file(
@@ -269,6 +272,9 @@ impl VerifiedIndex {
 
     /// Load a persisted index from `dir` (`index.ufv` + `exact_i16.bin`, `UFV3`) with strict
     /// header and body validation.
+    ///
+    /// # Errors
+    /// `CorruptIndex` for a header or body that fails validation; `Io`.
     pub fn load(dir: &Path, use_mmap: bool) -> Result<Self> {
         Self::load_checked(dir, use_mmap, None)
     }

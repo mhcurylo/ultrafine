@@ -75,6 +75,10 @@ impl StoreManager {
         Ok(store)
     }
 
+    /// The open collection `name`.
+    ///
+    /// # Errors
+    /// `CollectionError` when no collection has that name.
     pub fn get_collection(&self, name: &str) -> Result<Arc<VerifiedStore>> {
         self.collections
             .read()
@@ -86,6 +90,7 @@ impl StoreManager {
             })
     }
 
+    /// Collection names, sorted.
     #[must_use]
     pub fn list_collections(&self) -> Vec<String> {
         let mut names: Vec<String> = self
@@ -99,6 +104,12 @@ impl StoreManager {
         names
     }
 
+    /// Close collection `name` and remove its directory under `base_dir`.
+    ///
+    /// # Errors
+    /// `CollectionError` when no collection has that name; [`VerifiedStore::close`] errors;
+    /// `Io` when the directory cannot be removed. The collection leaves the manager in every
+    /// case but the first.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
         let mut guard = self.collections.write().expect("manager lock poisoned");
         let Some(store) = guard.remove(name) else {
@@ -117,10 +128,18 @@ impl StoreManager {
         Ok(())
     }
 
+    /// [`VerifiedStore::info`] of collection `name`.
+    ///
+    /// # Errors
+    /// `CollectionError` when no collection has that name.
     pub fn collection_info(&self, name: &str) -> Result<CollectionInfo> {
         Ok(self.get_collection(name)?.info())
     }
 
+    /// Delete collection `name` and create an empty one with the same `dim` and `metric`.
+    ///
+    /// # Errors
+    /// Those of [`Self::delete_collection`] and [`Self::create_collection`].
     pub fn reset_collection(&self, name: &str) -> Result<Arc<VerifiedStore>> {
         let old = self.get_collection(name)?;
         let info = old.info();

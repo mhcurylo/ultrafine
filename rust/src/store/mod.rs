@@ -106,31 +106,37 @@ impl VerifiedStore {
         self.read_inner().visible_count()
     }
 
+    /// `len() == 0`.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// Vector dimension; `None` until set by the options or the first upsert.
     #[must_use]
     pub fn dim(&self) -> Option<usize> {
         self.read_inner().dim
     }
 
+    /// Similarity metric, fixed at creation.
     #[must_use]
     pub fn metric(&self) -> Metric {
         self.read_inner().metric
     }
 
+    /// Checkpointed Main generation (`0` before the first checkpoint).
     #[must_use]
     pub fn gen_id(&self) -> u64 {
         self.read_inner().gen_id
     }
 
+    /// Sequence number of the last WAL frame appended or replayed (`0` for a store without a WAL).
     #[must_use]
     pub fn last_seq(&self) -> u64 {
         self.read_inner().last_seq
     }
 
+    /// Whether payloads are read from the generation's payload file rather than held in memory.
     #[must_use]
     pub fn is_payload_disk_backed(&self) -> bool {
         self.read_inner().payloads.is_disk_backed()

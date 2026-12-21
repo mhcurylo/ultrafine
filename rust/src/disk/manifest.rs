@@ -18,11 +18,17 @@ static MANIFEST_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Atomic pointer to the active immutable checkpoint generation and its WAL tail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
+    /// Manifest format version (`1`).
     pub format_version: u32,
+    /// Main generation directory number.
     pub gen_id: u64,
+    /// WAL file name, relative to the store directory.
     pub wal_file: String,
+    /// Vector dimension; `None` for a store that never held a vector.
     pub dim: Option<usize>,
+    /// Similarity metric.
     pub metric: Metric,
+    /// Sequence number of the last WAL frame the checkpoint covers; replay starts after it.
     pub last_seq: u64,
     /// Free-form user metadata (see `VerifiedStore::set_metadata`). Absent in older manifests.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

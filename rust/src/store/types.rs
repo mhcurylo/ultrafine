@@ -86,8 +86,11 @@ impl<T> UpsertRecord<T> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct StoredRecord {
+    /// Record id.
     pub id: String,
+    /// Document id, if the record has one.
     pub doc_id: Option<String>,
+    /// JSON payload.
     pub payload: Value,
 }
 
@@ -101,7 +104,9 @@ pub struct StoredRecord {
 /// would not, because renormalization perturbs the rounding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExactVector {
+    /// Unit `INT16` codes, one per dimension, each in `[-S_REF, S_REF]`.
     pub codes: Vec<i16>,
+    /// `L2` norm of the original vector in Q20.20 fixed point.
     pub norm_q20: u64,
 }
 
@@ -174,7 +179,9 @@ impl ExactRecord {
 /// or repeating records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListCursor {
+    /// Slot layout epoch; `compact()` / `clear()` start a new one.
     pub epoch: u64,
+    /// First slot of the next page.
     pub slot: u64,
 }
 
@@ -182,6 +189,7 @@ pub struct ListCursor {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ListPage {
+    /// Live records of this page, in slot order.
     pub records: Vec<StoredRecord>,
     /// Parallel to `records` when vectors were requested, else `None`.
     pub vectors: Option<Vec<ExactVector>>,
@@ -197,12 +205,20 @@ pub struct ListPage {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SearchOptions {
+    /// Number of hits (default `10`); fewer come back when fewer candidates exist.
     pub k: usize,
+    /// Payload filter on the candidates.
     pub filter: Option<FilterExpr>,
+    /// Restrict the candidates to these record IDs.
     pub allowed_ids: Option<Vec<String>>,
+    /// Restrict the candidates to records of these document IDs.
     pub allowed_doc_ids: Option<Vec<String>>,
+    /// Keep only hits whose `score` (`raw_score` with `threshold_on_raw`) is `>= threshold`,
+    /// decided on the exact integer key.
     pub score_threshold: Option<f64>,
+    /// Compare `score_threshold` with `raw_score` instead of `score`.
     pub threshold_on_raw: bool,
+    /// Keep only the best-ranked hit per dedup key (`doc_id`, else `id`).
     pub dedup_by_doc_id: bool,
     /// Cap on the threads this query's scan may use, clamped to the store's [`ThreadBudget`]:
     /// `None` uses the whole budget, `Some(1)` runs inline on the calling thread.
@@ -453,12 +469,15 @@ impl Default for SearchOptions {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StoreSearchHit {
+    /// Record id.
     pub id: String,
+    /// Document id, if the record has one.
     pub doc_id: Option<String>,
     /// Canonical higher-is-better score (`[0, 1]` for Cosine and L2; raw inner product for Dot).
     pub score: f64,
     /// Raw metric value (`cosine` in `[-1, 1]`, `dot` inner product, or `l2` Euclidean distance `>= 0`).
     pub raw_score: f64,
+    /// JSON payload.
     pub payload: Value,
 }
 
@@ -466,10 +485,13 @@ pub struct StoreSearchHit {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SparseSearchHit {
+    /// Record id.
     pub id: String,
+    /// Document id, if the record has one.
     pub doc_id: Option<String>,
     /// Exact integer score `Σ q_j·w_j` (> 0).
     pub score: u64,
+    /// JSON payload.
     pub payload: Value,
 }
 
@@ -477,7 +499,9 @@ pub struct SparseSearchHit {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SparseSearchResult {
+    /// Hits, best first.
     pub hits: Vec<SparseSearchHit>,
+    /// Postings read and ties left out.
     pub stats: SparseSearchStats,
 }
 
@@ -485,7 +509,9 @@ pub struct SparseSearchResult {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct HybridSearchHit {
+    /// Record id.
     pub id: String,
+    /// Document id, if the record has one.
     pub doc_id: Option<String>,
     /// `w_dense·dense_score + w_sparse·sparse_score`, a rounding of the exact key.
     pub score: f64,
@@ -493,6 +519,7 @@ pub struct HybridSearchHit {
     pub dense_score: f64,
     /// Exact integer sparse score (`0` without a shared term).
     pub sparse_score: u64,
+    /// JSON payload.
     pub payload: Value,
 }
 
@@ -500,7 +527,9 @@ pub struct HybridSearchHit {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct HybridSearchResult {
+    /// Hits, best first.
     pub hits: Vec<HybridSearchHit>,
+    /// Certificate of the dense scan.
     pub cert: SearchCertificate,
     /// Postings read to score every record's sparse part.
     pub postings_scored: usize,
@@ -510,45 +539,75 @@ pub struct HybridSearchResult {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct StoreSearchResult {
+    /// Hits ordered by (exact key desc, id asc).
     pub hits: Vec<StoreSearchHit>,
+    /// Certificate of the scan.
     pub cert: SearchCertificate,
 }
 
 /// Summary information for a collection (`col_info`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectionInfo {
+    /// Collection name.
     pub name: String,
+    /// Live, unexpired records.
     pub count: usize,
+    /// Vector dimension; `None` until the first vector fixes it.
     pub dim: Option<usize>,
+    /// Similarity metric.
     pub metric: Metric,
+    /// Deleted slots not yet compacted away.
     pub tombstones: usize,
+    /// The `INT16` exact rows are memory-mapped from disk.
     pub is_mmap: bool,
 }
 
 /// Runtime observability metrics and storage footprint summary (`stats()`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoreStats {
+    /// Collection name.
     pub name: String,
+    /// Live, unexpired records.
     pub count: usize,
+    /// Slots in use: live, tombstoned and expired-unpurged records.
     pub total_slots: usize,
+    /// Deleted slots not yet compacted away.
     pub tombstones: usize,
+    /// `tombstones / total_slots` (`0` for an empty store).
     pub tombstone_ratio: f64,
+    /// Vector dimension; `None` until the first vector fixes it.
     pub dim: Option<usize>,
+    /// Similarity metric.
     pub metric: Metric,
+    /// Checkpointed Main generation (`0` before the first checkpoint).
     pub gen_id: u64,
+    /// Sequence number of the last applied write.
     pub last_seq: u64,
+    /// Length of the current WAL file in bytes, header included (`0` without a WAL).
     pub wal_bytes: u64,
+    /// Operations in the current WAL file (`0` without a WAL).
     pub wal_ops: usize,
+    /// The `INT16` exact rows are memory-mapped from disk.
     pub is_mmap: bool,
+    /// Payloads are read from disk files rather than held in RAM.
     pub is_payload_disk_backed: bool,
+    /// RAM bytes of the `INT8` codes, block zero-points and steps, and per-row bounds.
     pub quantized_ram_bytes: usize,
+    /// Bytes of the `INT16` exact rows (mapped or in RAM).
     pub exact_store_bytes: usize,
+    /// Bytes of the payload files on disk (`0` for in-RAM payloads).
     pub payload_disk_bytes: u64,
+    /// Payload fields with an index, and each index's type.
     pub indexed_fields: Vec<(String, FieldIndexType)>,
+    /// Dense and hybrid searches on this handle (a batch counts each row).
     pub total_queries: u64,
+    /// Sum of [`SearchCertificate::total_docs`] over those searches.
     pub total_candidates_scanned: u64,
+    /// Sum of [`SearchCertificate::exact_reads_performed`].
     pub total_exact_reads: u64,
+    /// Sum of [`SearchCertificate::pruned_count`].
     pub total_pruned: u64,
+    /// `total_pruned / total_candidates_scanned` (`0` before any search).
     pub overall_pruning_ratio: f64,
     /// Live records carrying an `expires_at_ms` key.
     pub ttl_records: usize,
@@ -577,6 +636,7 @@ pub enum CheckStatus {
 pub struct FileCheck {
     /// Path relative to the store directory (e.g. `gen_000002/payloads.bin`).
     pub file: String,
+    /// Outcome of the check.
     pub status: CheckStatus,
     /// Human-readable detail: what was checked, or the first errors found.
     pub detail: String,
@@ -589,6 +649,7 @@ pub struct VerifyReport {
     pub format_version: Option<u32>,
     /// Active generation (`None` for an unreadable manifest).
     pub gen_id: Option<u64>,
+    /// One entry per checked file, in check order.
     pub checks: Vec<FileCheck>,
     /// Payload frames whose length, CRC32 and JSON were re-checked.
     pub payload_frames_checked: usize,
@@ -631,6 +692,7 @@ pub struct ScrubIssue {
     pub file: String,
     /// Damaged block index (`None` when the whole file is unreadable or has the wrong length).
     pub block: Option<usize>,
+    /// What failed.
     pub detail: String,
 }
 
@@ -643,8 +705,11 @@ pub struct ScrubProgress {
     pub has_checksums: bool,
     /// The passed cursor belonged to an older Main, so this step started over.
     pub restarted: bool,
+    /// 64 KiB blocks re-hashed in this step.
     pub blocks_checked: usize,
+    /// Bytes re-hashed in this step.
     pub bytes_checked: u64,
+    /// Damage found in this step.
     pub issues: Vec<ScrubIssue>,
     /// Where to resume; `None` once Main and every chunk have been scrubbed.
     pub next: Option<ScrubCursor>,

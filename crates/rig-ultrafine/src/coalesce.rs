@@ -43,7 +43,9 @@ struct Queue {
 /// Scans run and queries answered by a coalescer, since it was built.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BatchStats {
+    /// `search_batch` calls made.
     pub scans: u64,
+    /// Queries answered by those calls.
     pub queries: u64,
 }
 

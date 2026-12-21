@@ -178,6 +178,9 @@ impl VerifiedIndex {
     }
 
     /// Compute all Stage-1 `(val, err)` scores for an exact `i16` query (used for Lean differential tests).
+    ///
+    /// # Errors
+    /// As [`Self::search_i16`].
     pub fn tracked_scores_i16(&self, q_i16: &[i16]) -> Result<Vec<(i64, u64)>> {
         let q_padded = self.pad_i16_query(q_i16)?;
         let prepared = self.prepare_query(&q_padded);
@@ -194,6 +197,9 @@ impl VerifiedIndex {
     }
 
     /// Compute Stage-1 `(val, err)` scores strictly on `allowed_ids` (used for Lean differential tests).
+    ///
+    /// # Errors
+    /// As [`Self::search_filtered_i16`].
     pub fn tracked_scores_filtered_i16(
         &self,
         q_i16: &[i16],

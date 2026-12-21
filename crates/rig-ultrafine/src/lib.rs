@@ -14,6 +14,7 @@
 //! queries.
 
 #![allow(clippy::result_large_err)]
+#![warn(missing_docs, clippy::missing_errors_doc)]
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -142,6 +143,10 @@ impl UltrafineVectorStore {
     }
 
     /// An in-memory store built from `options` (its directory settings do not apply).
+    ///
+    /// # Errors
+    /// `VectorStoreError::DatastoreError` wrapping the [`ultrafine_vec::UltrafineError`] of
+    /// [`StoreOptions::in_memory`].
     pub fn in_memory(
         options: StoreOptions,
         model: impl Into<DynModel<EmbeddingOp>>,
@@ -151,6 +156,10 @@ impl UltrafineVectorStore {
     }
 
     /// The store in `dir`, created there if it holds none ([`StoreOptions::open_or_create`]).
+    ///
+    /// # Errors
+    /// `VectorStoreError::DatastoreError` wrapping the [`ultrafine_vec::UltrafineError`] of
+    /// [`StoreOptions::open_or_create`].
     pub fn open_or_create(
         options: StoreOptions,
         dir: impl AsRef<Path>,
@@ -163,6 +172,10 @@ impl UltrafineVectorStore {
     }
 
     /// The existing store in `dir` ([`StoreOptions::load`]).
+    ///
+    /// # Errors
+    /// `VectorStoreError::DatastoreError` wrapping the [`ultrafine_vec::UltrafineError`] of
+    /// [`StoreOptions::load`].
     pub fn load(
         options: StoreOptions,
         dir: impl AsRef<Path>,
@@ -187,6 +200,10 @@ impl UltrafineVectorStore {
 
     /// Atomically persist the store to `dir`. Blocking: from async code, call it inside
     /// `tokio::task::spawn_blocking`.
+    ///
+    /// # Errors
+    /// `VectorStoreError::DatastoreError` wrapping the [`ultrafine_vec::UltrafineError`] of
+    /// [`VerifiedStore::save`].
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<(), VectorStoreError> {
         self.store.save(dir).map_err(VectorStoreError::datastore)
     }

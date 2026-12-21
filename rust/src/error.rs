@@ -10,65 +10,127 @@ use std::io;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum UltrafineError {
+    /// A vector dimension of `0`.
     #[error("embedding dim must be >= 1, got {dim}")]
-    InvalidDim { dim: usize },
+    InvalidDim {
+        /// The rejected dimension.
+        dim: usize,
+    },
 
+    /// A vector, query or batch row width differs from the store's or index's dimension.
     #[error("dimension mismatch: index expects {expected}, got {got}")]
-    DimMismatch { expected: usize, got: usize },
+    DimMismatch {
+        /// The dimension in force.
+        expected: usize,
+        /// The dimension given.
+        got: usize,
+    },
 
+    /// A flat `VerifiedIndex` buffer is not a whole number of rows.
     #[error("vector buffer length {len} is not a multiple of dim {dim}")]
-    BufferLengthMismatch { len: usize, dim: usize },
+    BufferLengthMismatch {
+        /// Values in the buffer.
+        len: usize,
+        /// Row width.
+        dim: usize,
+    },
 
+    /// A `VerifiedIndex` candidate mask whose length is not the document count.
     #[error("mask length {got} does not match document count {expected}")]
-    MaskLengthMismatch { expected: usize, got: usize },
+    MaskLengthMismatch {
+        /// Documents in the index.
+        expected: usize,
+        /// Mask length given.
+        got: usize,
+    },
 
+    /// A `VerifiedIndex` document index at or past the document count.
     #[error("allowed_id {id} out of range [0, {n_docs})")]
-    OutOfBoundsId { id: usize, n_docs: usize },
+    OutOfBoundsId {
+        /// The rejected index.
+        id: usize,
+        /// Documents in the index.
+        n_docs: usize,
+    },
 
+    /// A `VerifiedIndex` allowed-document list names one document twice.
     #[error("duplicate allowed_id {id} in filtered search")]
-    DuplicateAllowedId { id: usize },
+    DuplicateAllowedId {
+        /// The repeated index.
+        id: usize,
+    },
 
+    /// A `NaN` or infinite coordinate.
     #[error("non-finite value (NaN or Inf) in vector at element {index}")]
-    NonFiniteVector { index: usize },
+    NonFiniteVector {
+        /// Position of the value in the vector, or in the whole flat batch.
+        index: usize,
+    },
 
+    /// An index, manifest, state, payload or checksum file failed its structural or checksum
+    /// check, or has an unsupported format version.
     #[error("corrupt or unsupported index data: {0}")]
     CorruptIndex(String),
 
+    /// Filter JSON that does not parse as a [`FilterExpr`](crate::FilterExpr).
     #[error("invalid filter expression: {0}")]
     FilterError(String),
 
+    /// A [`StoreManager`](crate::StoreManager) collection that does not exist.
     #[error("collection error: {0}")]
     CollectionError(String),
 
+    /// An argument outside its documented domain; the message names it.
     #[error("invalid parameter: {0}")]
     InvalidParameter(String),
 
+    /// A vector whose `L2` norm is `>= 2^20`, the Q20.20 norm range.
     #[error("vector L2 norm {norm} is outside the supported range [0, 2^20)")]
-    NormOutOfRange { norm: f64 },
+    NormOutOfRange {
+        /// The norm, as computed in `f64`.
+        norm: f64,
+    },
 
+    /// Another writable handle holds the store directory's lock.
     #[error("store directory '{path}' is already locked by another writer")]
-    StoreLocked { path: String },
+    StoreLocked {
+        /// The locked directory.
+        path: String,
+    },
 
+    /// A call on a handle after `close()`.
     #[error("store '{name}' is closed")]
-    StoreClosed { name: String },
+    StoreClosed {
+        /// Collection name.
+        name: String,
+    },
 
+    /// A write on a read-only handle.
     #[error("store '{name}' was opened read-only")]
-    ReadOnlyStore { name: String },
+    ReadOnlyStore {
+        /// Collection name.
+        name: String,
+    },
 
     /// A WAL write / sync or a checkpoint failed earlier: memory may be ahead of the disk, so
     /// the handle refuses reads and writes until the store is reopened.
     #[error(
         "store is poisoned by an earlier failed WAL write, sync or checkpoint ({reason}); reopen the store"
     )]
-    StorePoisoned { reason: String },
+    StorePoisoned {
+        /// The failure that poisoned the handle.
+        reason: String,
+    },
 
+    /// A WAL frame inside the log (not a torn tail) failed its length, CRC32 or decoding check.
     #[error("corrupt WAL: {0}")]
     CorruptWal(String),
 
-    /// A panic (internal invariant violation) caught at the Python FFI boundary.
+    /// A caught panic: an internal invariant was violated.
     #[error("internal error (caught panic): {0}")]
     Internal(String),
 
+    /// An operating-system I/O failure, kept as the source.
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }

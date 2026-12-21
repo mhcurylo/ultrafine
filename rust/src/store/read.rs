@@ -53,8 +53,7 @@ impl VerifiedStore {
     /// Live records matching `filter` (all if `None`), in slot order, at most `limit`.
     ///
     /// # Errors
-    /// `StorePoisoned`; `FilterError` for an invalid filter; disk payload read errors, as
-    /// [`Self::get`].
+    /// `StorePoisoned`; disk payload read errors, as [`Self::get`].
     pub fn list(
         &self,
         filter: Option<&FilterExpr>,
@@ -210,6 +209,9 @@ impl VerifiedStore {
 
     /// Count live, unexpired records, optionally matching `filter` (zero disk payload reads when
     /// covered by opt-in metadata indexes).
+    ///
+    /// # Errors
+    /// `StorePoisoned`; disk payload read errors, as [`Self::get`].
     pub fn count(&self, filter: Option<&FilterExpr>) -> Result<usize> {
         let guard = self.read_filtered(filter)?;
         let expired = guard.expired_now();
@@ -234,6 +236,9 @@ impl VerifiedStore {
     /// tagged `dim`, record count, then per record sorted by `id`: `id`, tagged `doc_id`, the
     /// exact `i16` reference row at logical `dim`, the Q20.20 norm, and the canonical payload.
     /// Payload indexes are access paths, not state, so they are excluded.
+    ///
+    /// # Errors
+    /// `StorePoisoned`; disk payload read errors, as [`Self::get`].
     pub fn state_hash(&self, now_ms: Option<u64>) -> Result<[u8; 32]> {
         let guard = self.read_healthy()?;
         let now = now_ms.unwrap_or_else(|| guard.clock.now_ms());

@@ -10,6 +10,9 @@ use std::time::Instant;
 
 impl VerifiedIndex {
     /// Top-`k` for an `f32` query, exact relative to `i16` brute force ([`Self::exact_brute_force_i16`]).
+    ///
+    /// # Errors
+    /// `DimMismatch` when `query.len() != dim()`; `NonFiniteVector`, `NormOutOfRange`.
     pub fn search_f32(
         &self,
         query_f32: &[f32],
@@ -21,6 +24,9 @@ impl VerifiedIndex {
     }
 
     /// [`Self::search_f32`] for an `f64` query.
+    ///
+    /// # Errors
+    /// As [`Self::search_f32`].
     pub fn search_f64(
         &self,
         query_f64: &[f64],
@@ -33,6 +39,9 @@ impl VerifiedIndex {
 
     /// [`Self::search_f32`] that also reports wall time per pass (benchmarking aid; the result
     /// is identical to `search_f32`).
+    ///
+    /// # Errors
+    /// As [`Self::search_f32`].
     pub fn search_f32_timed(
         &self,
         query_f32: &[f32],
@@ -59,6 +68,10 @@ impl VerifiedIndex {
     /// Batched search: `queries` holds `Q` row-major `f32` queries of `dim()` values.
     /// Pass 1 scores up to 8 queries per read of each code tile; each
     /// result (ids, score bits, certificate) is identical to [`Self::search_f32`] on that query.
+    ///
+    /// # Errors
+    /// `DimMismatch` when `queries.len()` is not a multiple of `dim()`; `NonFiniteVector`
+    /// (`index` within the row), `NormOutOfRange`.
     pub fn search_batch_f32(
         &self,
         queries: &[f32],
@@ -71,6 +84,9 @@ impl VerifiedIndex {
 
     /// [`Self::search_batch_f32`] restricted to `allowed_ids` (shared by every query); identical to
     /// [`Self::search_filtered_f32`] per query.
+    ///
+    /// # Errors
+    /// As [`Self::search_batch_f32`]; `OutOfBoundsId` / `DuplicateAllowedId` for an id `>= len()` or a repeated id.
     pub fn search_batch_filtered_f32(
         &self,
         queries: &[f32],
@@ -84,12 +100,18 @@ impl VerifiedIndex {
     }
 
     /// [`Self::search_f32`] for an `i16` query (`len == logical_dim`).
+    ///
+    /// # Errors
+    /// `DimMismatch` when `q_i16.len() != dim()`.
     pub fn search_i16(&self, q_i16: &[i16], k: usize, threads: Threads) -> Result<SearchResult> {
         let q_padded = self.pad_i16_query(q_i16)?;
         Ok(self.search_indexed_i16(&q_padded, None, k, threads))
     }
 
     /// [`Self::search_f32`] over `allowed_ids` only.
+    ///
+    /// # Errors
+    /// As [`Self::search_f32`]; `OutOfBoundsId` / `DuplicateAllowedId` for an id `>= len()` or a repeated id.
     pub fn search_filtered_f32(
         &self,
         query_f32: &[f32],
@@ -103,6 +125,9 @@ impl VerifiedIndex {
     }
 
     /// [`Self::search_f64`] over `allowed_ids` only.
+    ///
+    /// # Errors
+    /// As [`Self::search_filtered_f32`].
     pub fn search_filtered_f64(
         &self,
         query_f64: &[f64],
@@ -116,6 +141,9 @@ impl VerifiedIndex {
     }
 
     /// [`Self::search_i16`] over `allowed_ids` only.
+    ///
+    /// # Errors
+    /// As [`Self::search_i16`]; `OutOfBoundsId` / `DuplicateAllowedId` for an id `>= len()` or a repeated id.
     pub fn search_filtered_i16(
         &self,
         q_i16: &[i16],
@@ -129,6 +157,9 @@ impl VerifiedIndex {
     }
 
     /// [`Self::search_f32`] over the docs where `allowed_mask` (`len == n_docs`) is `true`.
+    ///
+    /// # Errors
+    /// `MaskLengthMismatch` when `allowed_mask.len() != len()`; as [`Self::search_f32`].
     pub fn search_filtered_mask_f32(
         &self,
         query_f32: &[f32],
@@ -152,6 +183,9 @@ impl VerifiedIndex {
     }
 
     /// Exact brute-force `INT16`-ref search (ground-truth oracle for verification/benchmarking).
+    ///
+    /// # Errors
+    /// As [`Self::search_i16`].
     pub fn exact_brute_force_i16(&self, q_i16: &[i16], k: usize) -> Result<Vec<(usize, i64)>> {
         let q_padded = self.pad_i16_query(q_i16)?;
         let mut all: Vec<(usize, i64)> = (0..self.n_docs)
@@ -163,6 +197,9 @@ impl VerifiedIndex {
     }
 
     /// Exact brute-force `INT16`-ref search restricted to `allowed_ids`.
+    ///
+    /// # Errors
+    /// As [`Self::search_filtered_i16`].
     pub fn exact_brute_force_filtered_i16(
         &self,
         q_i16: &[i16],
