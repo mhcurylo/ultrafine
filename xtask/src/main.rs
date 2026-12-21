@@ -169,6 +169,44 @@ fn typecheck(root: &Path, venv: &Path) {
     );
 }
 
+/// mypy and unit tests for `bench/invariance`, resolved against `bench/.venv` (mypy itself runs
+/// from `.venv-test`; bench/pyproject.toml does not list it). Skipped when `bench/.venv` is absent.
+fn bench_invariance(root: &Path, venv: &Path) {
+    let bench_py = root.join("bench/.venv/bin/python");
+    if !bench_py.exists() {
+        eprintln!(
+            ">> bench/invariance skipped: {} not found (mise run bench-venv)",
+            bench_py.display()
+        );
+        return;
+    }
+    run_cmd(
+        root,
+        &venv.join("bin/mypy"),
+        &[
+            "--python-executable",
+            &bench_py.to_string_lossy(),
+            "--config-file",
+            "bench/pyproject.toml",
+            "bench/invariance",
+        ],
+        &[],
+    );
+    run_cmd(
+        root,
+        &bench_py,
+        &[
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "bench/invariance",
+        ],
+        &[],
+    );
+}
+
 fn check_wheel_typing_files(root: &Path, py: &Path, wheels_dir: &Path) {
     let script = r#"import glob, sys, zipfile
 whl = glob.glob(sys.argv[1] + '/ultrafine_vec-*.whl')[0]
@@ -510,6 +548,7 @@ fn main() {
             }
             maturin_develop(&root, &test_venv);
             typecheck(&root, &test_venv);
+            bench_invariance(&root, &test_venv);
             if coverage {
                 run_cmd(
                     &root,
