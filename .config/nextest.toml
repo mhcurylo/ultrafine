@@ -14,3 +14,10 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# Forks from 4 threads while re-taking a released `flock`; under contention from parallel
+# tests a child can sit between fork and exec for the whole 50 ms `LOCK_GRACE`. Applies to
+# every profile.
+[[profile.default.overrides]]
+filter = 'test(=component_wal_relock_survives_concurrent_spawns)'
+threads-required = "num-cpus"
