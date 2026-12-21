@@ -29,13 +29,9 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 fn rec(id: &str, i: usize) -> UpsertRecord {
     let mut v = vec![0.25f32; DIM];
     v[i % DIM] = 1.0;
-    UpsertRecord {
-        id: Some(id.to_string()),
-        doc_id: None,
-        vector: v,
-        payload: json!({ "i": i }),
-        sparse: None,
-    }
+    UpsertRecord::new(v)
+        .with_id(id.to_string())
+        .with_payload(json!({ "i": i }))
 }
 
 fn open(dir: &Path, cfg: StoreConfig) -> VerifiedStore {
@@ -853,10 +849,7 @@ fn fold_cut_inside_a_vector_part() {
         let m = read_manifest(tmp.path()).unwrap();
         assert!(m.main_gen.is_some_and(|g| g > 1), "fold installed: {m:?}");
         assert_eq!(s.info().count, 1100 + 1200 + 6000);
-        let opts = SearchOptions {
-            k: 50,
-            ..SearchOptions::default()
-        };
+        let opts = SearchOptions::default().with_k(50);
         let q: Vec<f32> = (0..DIM).map(|d| d as f32 + 0.5).collect();
         let hits = |s: &VerifiedStore| {
             let r = s.search(&q, &opts).unwrap();

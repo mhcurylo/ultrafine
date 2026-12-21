@@ -36,12 +36,12 @@ fn unit(i: usize) -> Vec<f32> {
 
 fn records() -> Vec<UpsertRecord> {
     let mut out = Vec::new();
-    let rec = |id: String, v: Vec<f32>, g: usize, sparse: Option<SparseVector>| UpsertRecord {
-        id: Some(id),
-        doc_id: Some(if g == 1 { "D".into() } else { "x".into() }),
-        vector: v,
-        payload: json!({ "g": g }),
-        sparse,
+    let rec = |id: String, v: Vec<f32>, g: usize, sparse: Option<SparseVector>| {
+        UpsertRecord::new(v)
+            .with_id(id)
+            .with_doc_id(if g == 1 { "D" } else { "x" })
+            .with_payload(json!({ "g": g }))
+            .with_sparse(sparse)
     };
     out.push(rec(
         "top".into(),
@@ -135,12 +135,10 @@ fn ids(r: &StoreSearchResult) -> Vec<&str> {
 }
 
 fn opts(k: usize, parallel: bool, filter: Option<FilterExpr>) -> SearchOptions {
-    SearchOptions {
-        k,
-        threads: threads(parallel),
-        filter,
-        ..SearchOptions::default()
-    }
+    SearchOptions::default()
+        .with_k(k)
+        .with_threads(threads(parallel))
+        .with_filter(filter)
 }
 
 fn filters() -> [Option<FilterExpr>; 2] {
@@ -192,13 +190,8 @@ fn cosine_quantization_collisions_are_decided_by_id() {
         .unwrap();
     let mut v = unit(0);
     v[1] = 1.0;
-    let mk = |id: &str, scale: f32| UpsertRecord {
-        id: Some(id.into()),
-        doc_id: None,
-        vector: v.iter().map(|x| x * scale).collect(),
-        payload: json!({}),
-        sparse: None,
-    };
+    let mk =
+        |id: &str, scale: f32| UpsertRecord::new(v.iter().map(|x| x * scale).collect()).with_id(id);
     for (id, sc) in [("c", 1.0f32), ("b", 4.0), ("a", 0.5)] {
         s.upsert(vec![mk(id, sc)]).unwrap();
     }
@@ -302,11 +295,9 @@ fn dedup_threshold_and_mmr_follow_the_id_order() {
             let dd = s
                 .search(
                     &q,
-                    &SearchOptions {
-                        k: 3,
-                        dedup_by_doc_id: true,
-                        ..SearchOptions::default()
-                    },
+                    &SearchOptions::default()
+                        .with_k(3)
+                        .with_dedup_by_doc_id(true),
                 )
                 .unwrap();
             // Every other record has doc_id "x" (kept once, by "top").
@@ -315,11 +306,7 @@ fn dedup_threshold_and_mmr_follow_the_id_order() {
             let th = s
                 .search(
                     &q,
-                    &SearchOptions {
-                        k: 3,
-                        score_threshold: Some(0.5),
-                        ..SearchOptions::default()
-                    },
+                    &SearchOptions::default().with_k(3).with_score_threshold(0.5),
                 )
                 .unwrap();
             assert_eq!(ids(&th), ["top", "B", "m"]);
@@ -340,26 +327,14 @@ fn sparse_ties_go_to_the_smallest_id() {
         let s = store_in(&order);
         for k in 1..=6 {
             let r = s
-                .search_sparse(
-                    &q,
-                    &sparse_of(&SearchOptions {
-                        k,
-                        ..SearchOptions::default()
-                    }),
-                )
+                .search_sparse(&q, &sparse_of(&SearchOptions::default().with_k(k)))
                 .unwrap();
             let got: Vec<&str> = r.hits.iter().map(|h| h.id.as_str()).collect();
             let want: Vec<&str> = std::iter::once("top").chain(TIES_SORTED).take(k).collect();
             assert_eq!(got, want, "k={k}");
         }
         let all = s
-            .search_sparse(
-                &q,
-                &sparse_of(&SearchOptions {
-                    k: 50,
-                    ..SearchOptions::default()
-                }),
-            )
+            .search_sparse(&q, &sparse_of(&SearchOptions::default().with_k(50)))
             .unwrap();
         let t: Vec<(String, u64)> = all.hits.iter().map(|h| (h.id.clone(), h.score)).collect();
         match &first {

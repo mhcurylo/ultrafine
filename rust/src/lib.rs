@@ -19,14 +19,13 @@
 //!
 //! # fn main() -> ultrafine_vec::Result<()> {
 //! let store = VerifiedStore::in_memory(None, Metric::Cosine)?;
-//! store.upsert(vec![UpsertRecord {
-//!     id: Some("a".into()),
-//!     doc_id: None,
-//!     vector: vec![1.0, 0.0, 0.0, 0.0],
-//!     payload: serde_json::json!({}),
-//!     sparse: None,
-//! }])?;
-//! let res = store.search(&[1.0, 0.0, 0.0, 0.0], &SearchOptions::default())?;
+//! store.upsert(vec![
+//!     UpsertRecord::new(vec![1.0f32, 0.0, 0.0, 0.0])
+//!         .with_id("a")
+//!         .with_payload(serde_json::json!({"tenant": "acme"})),
+//! ])?;
+//! let opts = SearchOptions::default().with_k(5);
+//! let res = store.search(&[1.0f32, 0.0, 0.0, 0.0], &opts)?;
 //! assert_eq!(res.hits.len(), 1);
 //! # Ok(())
 //! # }
@@ -107,14 +106,10 @@ pub use disk::durable::{fsync_enabled, set_fsync_enabled};
 #[cfg(feature = "test-nosync")]
 pub use disk::durable::{inject_apply_panic, inject_sync_delay_ms, inject_sync_failure};
 pub use disk::manifest::Manifest;
-pub use engine::{
-    ExactStore, PassTimings, SearchCertificate, SearchResult, TopKPartition, VerifiedIndex,
-    ceilsqrt_u64, search_segments_f32, u_sq_bound,
-};
-pub use error::{Result, StoreError, UltrafineError};
+pub use engine::{PassTimings, SearchCertificate, SearchResult, VerifiedIndex};
+pub use error::{Result, UltrafineError};
 pub use filter::FilterExpr;
 pub use filter::index::FieldIndexType;
-pub use payload::PayloadSpan;
 pub use quant::{
     FloatElem, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
     widen_f32,

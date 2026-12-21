@@ -21,13 +21,9 @@ fn vector(seed: usize) -> Vec<f32> {
 }
 
 fn rec(id: &str, seed: usize, payload: Value) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(id.to_string()),
-        doc_id: None,
-        vector: vector(seed),
-        payload,
-        sparse: None,
-    }
+    UpsertRecord::new(vector(seed))
+        .with_id(id.to_string())
+        .with_payload(payload)
 }
 
 #[derive(Clone)]
@@ -105,11 +101,9 @@ fn apply(store: &VerifiedStore, op: &Op) {
 fn observe(store: &VerifiedStore) -> BTreeMap<String, Value> {
     let mut allowed: Vec<String> = (0..IDS).map(|i| format!("r{i:02}")).collect();
     allowed.push("clock".into());
-    let opts = SearchOptions {
-        k: 4 * IDS,
-        allowed_ids: Some(allowed),
-        ..SearchOptions::default()
-    };
+    let opts = SearchOptions::default()
+        .with_k(4 * IDS)
+        .with_allowed_ids(allowed);
     let res = store.search(&vector(1), &opts).unwrap();
     res.hits.into_iter().map(|h| (h.id, h.payload)).collect()
 }
@@ -242,12 +236,11 @@ fn id_lookups_stay_exact_across_folds() {
         .metric(Metric::Cosine)
         .in_memory()
         .unwrap();
-    let rec_of = |i: usize, v: usize| UpsertRecord {
-        id: Some(format!("k{i}")),
-        doc_id: Some(format!("d{}", i % 50)),
-        vector: vector(i),
-        payload: json!({ "id": i, "v": v }),
-        sparse: None,
+    let rec_of = |i: usize, v: usize| {
+        UpsertRecord::new(vector(i))
+            .with_id(format!("k{i}"))
+            .with_doc_id(format!("d{}", i % 50))
+            .with_payload(json!({ "id": i, "v": v }))
     };
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -329,12 +322,11 @@ fn id_fold_with_a_pinned_version() {
                 .in_memory()
                 .unwrap()
         };
-        let rec_of = |i: usize, v: usize| UpsertRecord {
-            id: Some(format!("k{i}")),
-            doc_id: Some(format!("d{}", i % 50)),
-            vector: vector(i),
-            payload: json!({ "v": v }),
-            sparse: None,
+        let rec_of = |i: usize, v: usize| {
+            UpsertRecord::new(vector(i))
+                .with_id(format!("k{i}"))
+                .with_doc_id(format!("d{}", i % 50))
+                .with_payload(json!({ "v": v }))
         };
         store
             .upsert((0..100).map(|i| rec_of(i, 0)).collect())

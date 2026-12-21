@@ -200,12 +200,9 @@ mod tests {
             .in_memory()
             .unwrap();
         let recs = (0..50)
-            .map(|i| UpsertRecord::<f64> {
-                id: Some(format!("r{i:02}")),
-                doc_id: None,
-                vector: vec![1.0, f64::from(i % 7), f64::from(i % 3), 0.5],
-                payload: serde_json::json!({}),
-                sparse: None,
+            .map(|i| {
+                UpsertRecord::<f64>::new(vec![1.0, f64::from(i % 7), f64::from(i % 3), 0.5])
+                    .with_id(format!("r{i:02}"))
             })
             .collect();
         s.upsert(recs).unwrap();
@@ -213,11 +210,9 @@ mod tests {
     }
 
     fn opts(k: usize) -> SearchOptions {
-        SearchOptions {
-            k,
-            dedup_by_doc_id: true,
-            ..SearchOptions::default()
-        }
+        SearchOptions::default()
+            .with_k(k)
+            .with_dedup_by_doc_id(true)
     }
 
     /// Queue `(query, k)` entries by hand on an active coalescer.

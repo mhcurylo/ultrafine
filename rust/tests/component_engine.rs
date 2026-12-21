@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use ultrafine_vec::{INLINE, Threads};
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
     BLOCK_SIZE, Metric, S_REF, SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex,
@@ -524,25 +523,15 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_store_metrics() {
             .in_memory()
             .unwrap();
         let recs: Vec<UpsertRecord> = (0..n_docs)
-            .map(|i| UpsertRecord {
-                id: Some(format!("d{i}")),
-                doc_id: None,
-                vector: docs[i * dim..(i + 1) * dim].to_vec(),
-                payload: json!({}),
-                sparse: None,
+            .map(|i| {
+                UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec()).with_id(format!("d{i}"))
             })
             .collect();
         store.upsert(recs).unwrap();
 
         {
             let res = store
-                .search(
-                    &q,
-                    &SearchOptions {
-                        k: 10,
-                        ..Default::default()
-                    },
-                )
+                .search(&q, &SearchOptions::default().with_k(10))
                 .unwrap();
             assert_eq!(res.hits.len(), 10);
             assert!(
@@ -966,12 +955,9 @@ fn component_index_and_store_agree_on_non_unit_input() {
     store
         .upsert(
             (0..n)
-                .map(|i| UpsertRecord {
-                    id: Some(format!("d{i}")),
-                    doc_id: None,
-                    vector: docs[i * dim..(i + 1) * dim].to_vec(),
-                    payload: json!({}),
-                    sparse: None,
+                .map(|i| {
+                    UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
+                        .with_id(format!("d{i}"))
                 })
                 .collect(),
         )
@@ -986,13 +972,7 @@ fn component_index_and_store_agree_on_non_unit_input() {
             .map(|i| format!("d{i}"))
             .collect();
         let from_store: Vec<String> = store
-            .search(
-                q,
-                &SearchOptions {
-                    k,
-                    ..Default::default()
-                },
-            )
+            .search(q, &SearchOptions::default().with_k(k))
             .unwrap()
             .hits
             .into_iter()

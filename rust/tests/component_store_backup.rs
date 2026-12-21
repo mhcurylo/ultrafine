@@ -26,13 +26,9 @@ fn vec_for(seed: u64) -> Vec<f32> {
 }
 
 fn rec(id: &str, seed: u64) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(id.to_string()),
-        doc_id: None,
-        vector: vec_for(seed),
-        payload: json!({"seed": seed}),
-        sparse: None,
-    }
+    UpsertRecord::new(vec_for(seed))
+        .with_id(id.to_string())
+        .with_payload(json!({"seed": seed}))
 }
 
 fn open(dir: &Path) -> VerifiedStore {
@@ -48,13 +44,7 @@ fn open(dir: &Path) -> VerifiedStore {
 fn state(store: &VerifiedStore) -> (Vec<StoredRecord>, Vec<ExactVector>, Vec<(String, u64)>) {
     let page = store.list_page(None, 100_000, None, true).unwrap();
     let hits = store
-        .search(
-            &vec_for(4242),
-            &SearchOptions {
-                k: 5,
-                ..SearchOptions::default()
-            },
-        )
+        .search(&vec_for(4242), &SearchOptions::default().with_k(5))
         .unwrap()
         .hits
         .into_iter()

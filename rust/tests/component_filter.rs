@@ -45,12 +45,11 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     let records: Vec<UpsertRecord> = docs
         .iter()
         .enumerate()
-        .map(|(i, d)| UpsertRecord {
-            id: Some(d["id"].as_str().unwrap().to_string()),
-            doc_id: Some(d["doc_id"].as_str().unwrap().to_string()),
-            vector: docs_vec[i * 384..(i + 1) * 384].to_vec(),
-            payload: d.clone(),
-            sparse: None,
+        .map(|(i, d)| {
+            UpsertRecord::new(docs_vec[i * 384..(i + 1) * 384].to_vec())
+                .with_id(d["id"].as_str().unwrap().to_string())
+                .with_doc_id(d["doc_id"].as_str().unwrap().to_string())
+                .with_payload(d.clone())
         })
         .collect();
     store.upsert(records).unwrap();
@@ -204,11 +203,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     let sres = store
         .search(
             &queries_vec[..384],
-            &SearchOptions {
-                k: 5,
-                filter: Some(combined),
-                ..Default::default()
-            },
+            &SearchOptions::default().with_k(5).with_filter(combined),
         )
         .unwrap();
     assert_eq!(sres.hits.len(), 5);
@@ -221,14 +216,12 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     let none_res = store
         .search(
             &queries_vec[..384],
-            &SearchOptions {
-                k: 5,
-                filter: Some(FilterExpr::Eq {
+            &SearchOptions::default()
+                .with_k(5)
+                .with_filter(FilterExpr::Eq {
                     key: "tenant".into(),
                     value: json!("nonexistent"),
                 }),
-                ..Default::default()
-            },
         )
         .unwrap();
     assert!(none_res.hits.is_empty());

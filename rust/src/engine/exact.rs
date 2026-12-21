@@ -19,7 +19,6 @@ pub enum ExactStore {
     },
     MmapPlusDelta {
         base_mmap: Arc<Mmap>,
-        base_path: PathBuf,
         base_docs: usize,
         delta_i16: Vec<i16>,
     },

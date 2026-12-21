@@ -278,13 +278,7 @@ proptest! {
         for i in 0..n_docs {
             let v: Vec<f32> = (0..dim).map(|_| next_f32()).collect();
             raw_vecs.push(v.clone());
-            recs.push(UpsertRecord {
-                id: Some(format!("d{i}")),
-                doc_id: None,
-                vector: v,
-                payload: json!({"i": i}),
-                sparse: None,
-            });
+            recs.push(UpsertRecord::new(v).with_id(format!("d{i}")).with_payload(json!({"i": i})));
         }
         store.upsert(recs).unwrap();
 
@@ -292,11 +286,7 @@ proptest! {
         let res = store
             .search(
                 &q,
-                &SearchOptions {
-                    k,
-                    threads: INLINE,
-                    ..Default::default()
-                },
+                &SearchOptions::default().with_k(k).with_threads(INLINE),
             )
             .unwrap();
 
@@ -315,13 +305,7 @@ proptest! {
             a.iter().zip(b).map(|(&x, &y)| i128::from(x) * i128::from(y)).sum()
         };
         let qs = VerifiedStore::options().name("q").dim(dim).metric(metric).in_memory().unwrap();
-        qs.upsert(vec![UpsertRecord {
-            id: Some("q".into()),
-            doc_id: None,
-            vector: q.clone(),
-            payload: json!({}),
-            sparse: None,
-        }])
+        qs.upsert(vec![UpsertRecord::new(q.clone()).with_id("q")])
         .unwrap();
         let (_, q_i16, n_q) = ints_of(&qs).pop().unwrap();
         let n_q = i128::from(n_q);
@@ -708,24 +692,16 @@ fn test_stage15_boundary_refinement_exactness() {
             .in_memory()
             .unwrap();
         let recs: Vec<UpsertRecord> = (0..n_docs)
-            .map(|i| UpsertRecord {
-                id: Some(format!("d{i}")),
-                doc_id: Some(format!("doc_{}", i % 10)),
-                vector: docs[i * dim..(i + 1) * dim].to_vec(),
-                payload: json!({}),
-                sparse: None,
+            .map(|i| {
+                UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
+                    .with_id(format!("d{i}"))
+                    .with_doc_id(format!("doc_{}", i % 10))
             })
             .collect();
         store.upsert(recs).unwrap();
         {
             let res = store
-                .search(
-                    &q,
-                    &SearchOptions {
-                        k: 10,
-                        ..Default::default()
-                    },
-                )
+                .search(&q, &SearchOptions::default().with_k(10))
                 .unwrap();
             assert_eq!(res.hits.len(), 10);
             assert_eq!(
@@ -738,11 +714,9 @@ fn test_stage15_boundary_refinement_exactness() {
         let res_filt = store
             .search(
                 &q,
-                &SearchOptions {
-                    k: 5,
-                    allowed_doc_ids: Some(vec!["doc_0".to_string(), "doc_1".to_string()]),
-                    ..Default::default()
-                },
+                &SearchOptions::default()
+                    .with_k(5)
+                    .with_allowed_doc_ids(vec!["doc_0".to_string(), "doc_1".to_string()]),
             )
             .unwrap();
         assert_eq!(res_filt.hits.len(), 5);

@@ -253,15 +253,13 @@ mod meta_index_filter {
             .open_or_create(tmp.path())
             .unwrap();
         let recs: Vec<UpsertRecord> = (0..n)
-            .map(|i| UpsertRecord {
-                id: Some(format!("d_{i}")),
-                doc_id: None,
-                vector: docs[i * dim..(i + 1) * dim].to_vec(),
-                payload: json!({
-                    "category": format!("cat_{}", i % 50),
-                    "year": 2015 + (i % 10) as i64,
-                }),
-                sparse: None,
+            .map(|i| {
+                UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
+                    .with_id(format!("d_{i}"))
+                    .with_payload(json!({
+                        "category": format!("cat_{}", i % 50),
+                        "year": 2015 + (i % 10) as i64,
+                    }))
             })
             .collect();
         store.upsert(recs).unwrap();
@@ -293,22 +291,14 @@ mod meta_index_filter {
     #[divan::bench]
     fn filtered_search_10k_unindexed_disk_payload(bencher: Bencher) {
         let (_tmp, store, q, filter) = build_10k_store(false);
-        let opts = SearchOptions {
-            k: 10,
-            filter: Some(filter),
-            ..Default::default()
-        };
+        let opts = SearchOptions::default().with_k(10).with_filter(filter);
         bencher.bench_local(|| store.search(black_box(&q), black_box(&opts)).unwrap());
     }
 
     #[divan::bench]
     fn filtered_search_10k_roaring_btreemap(bencher: Bencher) {
         let (_tmp, store, q, filter) = build_10k_store(true);
-        let opts = SearchOptions {
-            k: 10,
-            filter: Some(filter),
-            ..Default::default()
-        };
+        let opts = SearchOptions::default().with_k(10).with_filter(filter);
         bencher.bench_local(|| store.search(black_box(&q), black_box(&opts)).unwrap());
     }
 
@@ -377,15 +367,13 @@ mod wal_durability {
             .open_or_create(tmp.path())
             .unwrap();
         let recs: Vec<UpsertRecord> = (0..n)
-            .map(|i| UpsertRecord {
-                id: Some(format!("d_{i}")),
-                doc_id: None,
-                vector: docs[i * dim..(i + 1) * dim].to_vec(),
-                payload: json!({
-                    "category": format!("cat_{}", i % 50),
-                    "year": 2015 + (i % 10) as i64,
-                }),
-                sparse: None,
+            .map(|i| {
+                UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
+                    .with_id(format!("d_{i}"))
+                    .with_payload(json!({
+                        "category": format!("cat_{}", i % 50),
+                        "year": 2015 + (i % 10) as i64,
+                    }))
             })
             .collect();
         store.upsert(recs).unwrap();
@@ -510,13 +498,9 @@ mod wal_durability {
     #[divan::bench(sample_count = 100, sample_size = 16)]
     fn store_10k_upsert_1op_wal_none(bencher: Bencher) {
         let (_tmp, store, q) = build_10k_store_for_wal(FsyncPolicy::None, false);
-        let rec = UpsertRecord {
-            id: Some("d_0".into()),
-            doc_id: None,
-            vector: q,
-            payload: json!({"category": "cat_0", "year": 2024}),
-            sparse: None,
-        };
+        let rec = UpsertRecord::new(q)
+            .with_id("d_0")
+            .with_payload(json!({"category": "cat_0", "year": 2024}));
         bencher
             .with_inputs(|| vec![rec.clone()])
             .bench_local_values(|recs| store.upsert(black_box(recs)).unwrap());
@@ -525,13 +509,9 @@ mod wal_durability {
     #[divan::bench(sample_count = 100, sample_size = 1)]
     fn store_10k_upsert_1op_wal_every_op(bencher: Bencher) {
         let (_tmp, store, q) = build_10k_store_for_wal(FsyncPolicy::EveryOp, false);
-        let rec = UpsertRecord {
-            id: Some("d_0".into()),
-            doc_id: None,
-            vector: q,
-            payload: json!({"category": "cat_0", "year": 2024}),
-            sparse: None,
-        };
+        let rec = UpsertRecord::new(q)
+            .with_id("d_0")
+            .with_payload(json!({"category": "cat_0", "year": 2024}));
         bencher
             .with_inputs(|| vec![rec.clone()])
             .bench_local_values(|recs| store.upsert(black_box(recs)).unwrap());
@@ -590,16 +570,12 @@ mod wal_durability {
         let recs: Vec<UpsertRecord> = (0..1_000)
             .map(|i| {
                 let s = i % 256;
-                UpsertRecord {
-                    id: Some(format!("wal_rec_{i}")),
-                    doc_id: None,
-                    vector: vecs[s * dim..(s + 1) * dim].to_vec(),
-                    payload: json!({
+                UpsertRecord::new(vecs[s * dim..(s + 1) * dim].to_vec())
+                    .with_id(format!("wal_rec_{i}"))
+                    .with_payload(json!({
                         "category": format!("cat_{}", i % 50),
                         "year": 2015 + (i % 10) as i64,
-                    }),
-                    sparse: None,
-                }
+                    }))
             })
             .collect();
         store.upsert(recs).unwrap();

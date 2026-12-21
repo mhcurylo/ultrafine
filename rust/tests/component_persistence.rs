@@ -200,12 +200,10 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         .create(&dir)
         .unwrap();
     let initial: Vec<UpsertRecord> = (0..12)
-        .map(|i| UpsertRecord {
-            id: Some(format!("id_{i}")),
-            doc_id: None,
-            vector: docs[i * 384..(i + 1) * 384].to_vec(),
-            payload: json!({"i": i}),
-            sparse: None,
+        .map(|i| {
+            UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
+                .with_id(format!("id_{i}"))
+                .with_payload(json!({"i": i}))
         })
         .collect();
     store.upsert(initial).unwrap();
@@ -219,31 +217,17 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     assert!(loaded.info().is_mmap);
     loaded
         .upsert(vec![
-            UpsertRecord {
-                id: Some("id_12".into()),
-                doc_id: None,
-                vector: docs[12 * 384..13 * 384].to_vec(),
-                payload: json!({"i": 12}),
-                sparse: None,
-            },
-            UpsertRecord {
-                id: Some("id_13".into()),
-                doc_id: None,
-                vector: docs[13 * 384..14 * 384].to_vec(),
-                payload: json!({"i": 13}),
-                sparse: None,
-            },
+            UpsertRecord::new(docs[12 * 384..13 * 384].to_vec())
+                .with_id("id_12")
+                .with_payload(json!({"i": 12})),
+            UpsertRecord::new(docs[13 * 384..14 * 384].to_vec())
+                .with_id("id_13")
+                .with_payload(json!({"i": 13})),
         ])
         .unwrap();
     loaded.delete(&["id_0", "id_1"]).unwrap();
     let pre_compact = loaded
-        .search(
-            &queries[..384],
-            &SearchOptions {
-                k: 12,
-                ..Default::default()
-            },
-        )
+        .search(&queries[..384], &SearchOptions::default().with_k(12))
         .unwrap();
     assert_eq!(pre_compact.hits.len(), 12);
     loaded.save(&dir).unwrap();
@@ -266,13 +250,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     assert_eq!(post_compact.len(), 12);
     assert_eq!(post_compact.info().tombstones, 0);
     let r = post_compact
-        .search(
-            &queries[..384],
-            &SearchOptions {
-                k: 3,
-                ..Default::default()
-            },
-        )
+        .search(&queries[..384], &SearchOptions::default().with_k(3))
         .unwrap();
     assert_eq!(r.hits.len(), 3);
 
@@ -290,12 +268,9 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         if n_docs > 0 {
             s.upsert(
                 (0..n_docs)
-                    .map(|i| UpsertRecord {
-                        id: Some(format!("d{i}")),
-                        doc_id: None,
-                        vector: docs[i * 384..(i + 1) * 384].to_vec(),
-                        payload: json!({}),
-                        sparse: None,
+                    .map(|i| {
+                        UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
+                            .with_id(format!("d{i}"))
                     })
                     .collect(),
             )

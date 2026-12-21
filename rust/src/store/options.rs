@@ -78,13 +78,7 @@ impl FromStr for Durability {
 /// let dir = tempfile::tempdir().unwrap();
 /// let opts = VerifiedStore::options().name("docs").dim(4).metric(Metric::Cosine);
 /// let store = opts.clone().open_or_create(dir.path())?;
-/// store.upsert(vec![UpsertRecord {
-///     id: Some("a".into()),
-///     doc_id: None,
-///     vector: vec![1.0, 0.0, 0.0, 0.0],
-///     payload: serde_json::json!({}),
-///     sparse: None,
-/// }])?;
+/// store.upsert(vec![UpsertRecord::new(vec![1.0f32, 0.0, 0.0, 0.0]).with_id("a")])?;
 /// drop(store);
 ///
 /// // Reopening the same directory recovers the logged write.

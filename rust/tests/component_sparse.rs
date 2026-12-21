@@ -39,13 +39,11 @@ fn sparse_for(rng: &mut Lcg, vocab: u64, max_nnz: u64, max_w: u64) -> SparseVect
 }
 
 fn rec(i: usize, sparse: Option<SparseVector>, payload: Value) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(format!("r{i}")),
-        doc_id: Some(format!("d{}", i % 5)),
-        vector: vec![1.0 + i as f32, 0.5, -0.25, (i % 3) as f32],
-        payload,
-        sparse,
-    }
+    UpsertRecord::new(vec![1.0 + i as f32, 0.5, -0.25, (i % 3) as f32])
+        .with_id(format!("r{i}"))
+        .with_doc_id(format!("d{}", i % 5))
+        .with_payload(payload)
+        .with_sparse(sparse)
 }
 
 /// Brute force: every visible record's exact dot with `q`, score > 0, (score desc, id asc) — the
@@ -87,22 +85,15 @@ fn check_all(store: &VerifiedStore, rng: &mut Lcg, label: &str) {
     for qi in 0..25 {
         let q = sparse_for(rng, 40, 12, 300);
         for k in [1, 3, 10, 1000] {
-            let opts = SearchOptions {
-                k,
-                ..SearchOptions::default()
-            };
+            let opts = SearchOptions::default().with_k(k);
             assert_eq!(
                 got(store, &q, &opts),
                 brute(store, &q, k, |_| true),
                 "{label} q{qi} k{k}"
             );
-            let filt = SearchOptions {
-                k,
-                filter: Some(
-                    FilterExpr::from_json(r#"{"op":"eq","key":"even","value":true}"#).unwrap(),
-                ),
-                ..SearchOptions::default()
-            };
+            let filt = SearchOptions::default().with_k(k).with_filter(
+                FilterExpr::from_json(r#"{"op":"eq","key":"even","value":true}"#).unwrap(),
+            );
             assert_eq!(
                 got(store, &q, &filt),
                 brute(store, &q, k, |p| p["even"] == json!(true)),
@@ -239,15 +230,9 @@ fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
         ["r2", "r0", "r4"],
         "TTL hides r1"
     );
-    let o = SearchOptions {
-        allowed_ids: Some(vec!["r4".into(), "r0".into(), "r3".into()]),
-        ..SearchOptions::default()
-    };
+    let o = SearchOptions::default().with_allowed_ids(vec!["r4", "r0", "r3"]);
     assert_eq!(ids(&o), ["r0", "r4"]);
-    let o = SearchOptions {
-        allowed_doc_ids: Some(vec!["d4".into()]),
-        ..SearchOptions::default()
-    };
+    let o = SearchOptions::default().with_allowed_doc_ids(vec!["d4"]);
     assert_eq!(ids(&o), ["r4"]);
     // An empty sparse part is stored as none.
     store
@@ -354,12 +339,12 @@ fn sparse_state_hash_is_history_independent_and_export_round_trips() {
             .into_iter()
             .zip(page.vectors.unwrap())
             .zip(page.sparse.unwrap())
-            .map(|((r, vector), sparse)| ExactRecord {
-                id: r.id,
-                doc_id: r.doc_id,
-                vector,
-                payload: r.payload,
-                sparse,
+            .map(|((r, vector), sparse)| {
+                let mut o = ExactRecord::new(r.id, vector)
+                    .with_payload(r.payload)
+                    .with_sparse(sparse);
+                o.doc_id = r.doc_id;
+                o
             })
             .collect(),
     )
@@ -480,10 +465,7 @@ fn sparse_tail_layers_match_an_unshared_store() {
         for _ in 0..5 {
             let q = sparse_for(rng, 40, 10, 300);
             let dense = [0.5f32, 1.0, -0.5, 0.25];
-            let opts = SearchOptions {
-                k: 7,
-                ..SearchOptions::default()
-            };
+            let opts = SearchOptions::default().with_k(7);
             let hits = |s: &VerifiedStore| -> Vec<(String, f64)> {
                 s.search_hybrid(&dense, &q, &hybrid_of(&opts, 3, 1))
                     .unwrap()

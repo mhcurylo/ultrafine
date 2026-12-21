@@ -352,13 +352,7 @@ proptest! {
             let mut v = vec![0.0f32; dim];
             v[i % dim] = 1.0;
             v[(i + 1) % dim] = 0.25 * ((seed % 4) as f32);
-            init_recs.push(UpsertRecord {
-                id: Some(format!("id_{i:02}")),
-                doc_id: Some(format!("doc_{}", i / 3)),
-                vector: v,
-                payload: gen_rich_payload(seed),
-                sparse: None,
-            });
+            init_recs.push(UpsertRecord::new(v).with_id(format!("id_{i:02}")).with_doc_id(format!("doc_{}", i / 3)).with_payload(gen_rich_payload(seed)));
         }
         oracle.upsert(init_recs.clone()).unwrap();
         indexed.upsert(init_recs).unwrap();
@@ -369,13 +363,7 @@ proptest! {
                     let i = doc_idx % n_init;
                     let mut v = vec![0.0f32; dim];
                     v[(i + gen_tag) % dim] = 1.0;
-                    let rec = UpsertRecord {
-                        id: Some(format!("id_{i:02}")),
-                        doc_id: Some(format!("doc_{}", i / 3)),
-                        vector: v,
-                        payload: gen_rich_payload((doc_idx as u64) * 31 + gen_tag as u64),
-                        sparse: None,
-                    };
+                    let rec = UpsertRecord::new(v).with_id(format!("id_{i:02}")).with_doc_id(format!("doc_{}", i / 3)).with_payload(gen_rich_payload((doc_idx as u64) * 31 + gen_tag as u64));
                     oracle.upsert(vec![rec.clone()]).unwrap();
                     indexed.upsert(vec![rec]).unwrap();
                 }
@@ -450,13 +438,9 @@ proptest! {
             } else {
                 None
             };
-            let opts = SearchOptions {
-                k: 10,
-                filter: Some(f.clone()),
-                allowed_ids,
-                allowed_doc_ids,
-                ..Default::default()
-            };
+            let mut opts = SearchOptions::default().with_k(10).with_filter(f.clone());
+            opts.allowed_ids = allowed_ids;
+            opts.allowed_doc_ids = allowed_doc_ids;
             let res_oracle = oracle.search(&q, &opts).unwrap();
             let res_indexed = indexed.search(&q, &opts).unwrap();
             prop_assert_eq!(res_oracle.cert.total_docs, res_indexed.cert.total_docs);
@@ -511,24 +495,23 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     ));
 
     let recs: Vec<UpsertRecord> = (0..30)
-        .map(|i| UpsertRecord {
-            id: Some(format!("rec_{i:02}")),
-            doc_id: Some(format!("doc_{}", i / 3)),
-            vector: docs[i * 384..(i + 1) * 384].to_vec(),
-            payload: json!({
-                "tenant": if i % 3 == 0 { "acme" } else { "beta" },
-                "year": 2020 + (i as i64 % 5),
-                "weight": if i == 5 { json!(5) } else { json!((i as f64) * 0.25) },
-                "active": i % 2 == 0,
-                "published": format!("202{}-01-01T00:00:00Z", i % 5),
-                "tags": match i {
-                    2 => json!([1, "mixed"]),
-                    4 => json!({}),
-                    _ => json!([format!("t_{}", i % 4), "common"]),
-                },
-                "nested": { "tier": if i < 10 { "gold" } else { "silver" } },
-            }),
-            sparse: None,
+        .map(|i| {
+            UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
+                .with_id(format!("rec_{i:02}"))
+                .with_doc_id(format!("doc_{}", i / 3))
+                .with_payload(json!({
+                    "tenant": if i % 3 == 0 { "acme" } else { "beta" },
+                    "year": 2020 + (i as i64 % 5),
+                    "weight": if i == 5 { json!(5) } else { json!((i as f64) * 0.25) },
+                    "active": i % 2 == 0,
+                    "published": format!("202{}-01-01T00:00:00Z", i % 5),
+                    "tags": match i {
+                        2 => json!([1, "mixed"]),
+                        4 => json!({}),
+                        _ => json!([format!("t_{}", i % 4), "common"]),
+                    },
+                    "nested": { "tier": if i < 10 { "gold" } else { "silver" } },
+                }))
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -672,11 +655,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
             q,
             10,
             0.5,
-            &SearchOptions {
-                k: 3,
-                filter: Some(f.clone()),
-                ..Default::default()
-            },
+            &SearchOptions::default().with_k(3).with_filter(f.clone()),
         )
         .unwrap();
     assert!(!mmr.hits.is_empty());
@@ -751,13 +730,11 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
         .metric(Metric::Cosine)
         .in_memory()
         .unwrap();
-    mem.upsert(vec![UpsertRecord {
-        id: Some("m1".into()),
-        doc_id: None,
-        vector: vec![1.0, 0.0, 0.0, 0.0],
-        payload: json!({"k": "v"}),
-        sparse: None,
-    }])
+    mem.upsert(vec![
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
+            .with_id("m1")
+            .with_payload(json!({"k": "v"})),
+    ])
     .unwrap();
     mem.create_payload_index("k", FieldIndexType::Keyword)
         .unwrap();
@@ -795,19 +772,17 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     );
 
     let recs: Vec<UpsertRecord> = (0..16)
-        .map(|i| UpsertRecord {
-            id: Some(format!("p_{i:02}")),
-            doc_id: None,
-            vector: docs[i * 384..(i + 1) * 384].to_vec(),
-            payload: if i == 15 {
-                Value::String("scalar_payload".to_string())
-            } else {
-                json!({
-                    "nested": { "a": 1, "b": "keep" },
-                    "tag": if i % 2 == 0 { "even" } else { "odd" },
+        .map(|i| {
+            UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
+                .with_id(format!("p_{i:02}"))
+                .with_payload(if i == 15 {
+                    Value::String("scalar_payload".to_string())
+                } else {
+                    json!({
+                        "nested": { "a": 1, "b": "keep" },
+                        "tag": if i % 2 == 0 { "even" } else { "odd" },
+                    })
                 })
-            },
-            sparse: None,
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -852,13 +827,11 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         .metric(Metric::Cosine)
         .in_memory()
         .unwrap();
-    mem.upsert(vec![UpsertRecord {
-        id: Some("x".into()),
-        doc_id: None,
-        vector: vec![1.0, 0.0, 0.0, 0.0],
-        payload: json!({"a": 1}),
-        sparse: None,
-    }])
+    mem.upsert(vec![
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
+            .with_id("x")
+            .with_payload(json!({"a": 1})),
+    ])
     .unwrap();
     assert!(mem.patch_payload("x", json!({"b": 2})).unwrap());
     assert_eq!(
@@ -962,16 +935,14 @@ fn eval_plan_and_uncertain_and_empty_combinations() {
     // 5 with tenant=="acme", so nested `And` plans exercise uncertain+definite,
     // definite+uncertain, uncertain+uncertain, empty short-circuit, and empty `And`.
     let recs: Vec<UpsertRecord> = (0..12)
-        .map(|i| UpsertRecord {
-            id: Some(format!("id_{i:02}")),
-            doc_id: None,
-            vector: vec![1.0, (i as f32) * 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            payload: json!({
-                "tenant": if i < 5 { "acme" } else { "beta" },
-                "year": if i == 4 || i == 9 { 2022 } else { 2020 },
-                "note": if i % 2 == 0 { "hit" } else { "miss" },
-            }),
-            sparse: None,
+        .map(|i| {
+            UpsertRecord::new(vec![1.0, (i as f32) * 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+                .with_id(format!("id_{i:02}"))
+                .with_payload(json!({
+                    "tenant": if i < 5 { "acme" } else { "beta" },
+                    "year": if i == 4 || i == 9 { 2022 } else { 2020 },
+                    "note": if i % 2 == 0 { "hit" } else { "miss" },
+                }))
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -1083,13 +1054,9 @@ fn layer_rec(id: String, seed: u64, dim: usize) -> UpsertRecord {
     let mut v = vec![0.0f32; dim];
     v[seed as usize % dim] = 1.0;
     v[(seed as usize + 1) % dim] = 0.5;
-    UpsertRecord {
-        id: Some(id),
-        doc_id: None,
-        vector: v,
-        payload: gen_rich_payload(seed),
-        sparse: None,
-    }
+    UpsertRecord::new(v)
+        .with_id(id)
+        .with_payload(gen_rich_payload(seed))
 }
 
 /// Live payloads read back by id (not through any payload index).

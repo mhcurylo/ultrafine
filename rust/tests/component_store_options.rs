@@ -13,13 +13,9 @@ use ultrafine_vec::{
 const DIM: usize = 4;
 
 fn rec(id: &str, x: f32) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(id.to_string()),
-        doc_id: None,
-        vector: vec![x, 1.0, 0.0, 0.0],
-        payload: json!({"id": id}),
-        sparse: None,
-    }
+    UpsertRecord::new(vec![x, 1.0, 0.0, 0.0])
+        .with_id(id.to_string())
+        .with_payload(json!({"id": id}))
 }
 
 fn seeded(dir: &Path) {

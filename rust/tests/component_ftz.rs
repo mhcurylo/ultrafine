@@ -5,9 +5,9 @@
 
 use std::hint::black_box;
 
-use serde_json::json;
+use ultrafine_vec::engine::u_sq_bound;
 use ultrafine_vec::quantize_weights;
-use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore, u_sq_bound};
+use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore};
 
 /// Set or clear FTZ+DAZ (x86) / FZ (aarch64) on the current thread.
 ///
@@ -51,25 +51,13 @@ fn state(dim: usize) -> [u8; 32] {
     let recs = black_box(f32_rows)
         .into_iter()
         .enumerate()
-        .map(|(i, vector)| UpsertRecord {
-            id: Some(format!("f32_{i}")),
-            doc_id: None,
-            vector,
-            payload: json!({}),
-            sparse: None,
-        })
+        .map(|(i, vector)| UpsertRecord::new(vector).with_id(format!("f32_{i}")))
         .collect();
     store.upsert(recs).unwrap();
     let recs = black_box(f64_rows)
         .into_iter()
         .enumerate()
-        .map(|(i, vector)| UpsertRecord::<f64> {
-            id: Some(format!("f64_{i}")),
-            doc_id: None,
-            vector,
-            payload: json!({}),
-            sparse: None,
-        })
+        .map(|(i, vector)| UpsertRecord::<f64>::new(vector).with_id(format!("f64_{i}")))
         .collect();
     store.upsert(recs).unwrap();
     store.state_hash(None).unwrap()
@@ -92,13 +80,7 @@ fn tiny_f64_coordinates_keep_unit_length() {
         let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
         let vector = [vec![TWO_POW_M511], vec![BELOW_TWO_POW_M511; dim - 1]].concat();
         store
-            .upsert(vec![UpsertRecord::<f64> {
-                id: Some("x".into()),
-                doc_id: None,
-                vector,
-                payload: json!({}),
-                sparse: None,
-            }])
+            .upsert(vec![UpsertRecord::<f64>::new(vector).with_id("x")])
             .unwrap();
         let page = store.list_page(None, 1, None, true).unwrap();
         let codes = &page.vectors.unwrap()[0].codes;

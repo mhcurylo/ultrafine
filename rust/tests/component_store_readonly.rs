@@ -26,13 +26,9 @@ fn vec_for(seed: u64) -> Vec<f32> {
 }
 
 fn rec(id: &str, seed: u64) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(id.to_string()),
-        doc_id: None,
-        vector: vec_for(seed),
-        payload: json!({"k": seed}),
-        sparse: None,
-    }
+    UpsertRecord::new(vec_for(seed))
+        .with_id(id.to_string())
+        .with_payload(json!({"k": seed}))
 }
 
 fn open(dir: &Path, dim: Option<usize>, use_mmap: bool) -> VerifiedStore {
@@ -176,13 +172,7 @@ fn rejects_every_mutator_then_closed() {
         ($pred:ident) => {{
             assert!($pred(r.upsert(vec![rec("x", 3)])));
             assert!($pred(r.upsert::<f32>(Vec::new())));
-            assert!($pred(r.upsert(vec![UpsertRecord::<f64> {
-                id: Some("y".into()),
-                doc_id: None,
-                vector: vec![0.5; DIM],
-                payload: json!({}),
-                sparse: None,
-            }])));
+            assert!($pred(r.upsert(vec![UpsertRecord::<f64>::new(vec![0.5; DIM]).with_id("y")])));
             assert!($pred(r.update("b", Some(&vec_for(9)), None)));
             assert!($pred(r.update::<f32>("missing", None, None)));
             assert!($pred(r.replace_payload("b", json!({"z": 2}))));

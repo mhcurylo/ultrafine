@@ -21,17 +21,18 @@ const DIM: usize = 8;
 const BASE: usize = 1500;
 
 fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(id.to_string()),
-        doc_id: Some(format!("d{}", seed % 5)),
-        vector: (0..DIM as u64)
+    UpsertRecord::new(
+        (0..DIM as u64)
             .map(|d| (((seed * 131 + d * 17) % 41) as f32) - 20.0)
             .collect(),
-        payload,
-        sparse: seed
-            .is_multiple_of(3)
+    )
+    .with_id(id.to_string())
+    .with_doc_id(format!("d{}", seed % 5))
+    .with_payload(payload)
+    .with_sparse(
+        seed.is_multiple_of(3)
             .then(|| SparseVector::new(vec![seed as u32 % 50, 77], vec![2, 3]).unwrap()),
-    }
+    )
 }
 
 fn open(dir: &Path, mmap: bool) -> VerifiedStore {

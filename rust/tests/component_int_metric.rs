@@ -51,12 +51,10 @@ fn store_of(metric: Metric, docs: &[Vec<f32>]) -> VerifiedStore {
     s.upsert(
         docs.iter()
             .enumerate()
-            .map(|(i, v)| UpsertRecord {
-                id: Some(format!("r{i:04}")),
-                doc_id: None,
-                vector: v.clone(),
-                payload: json!({"g": i % 5}),
-                sparse: None,
+            .map(|(i, v)| {
+                UpsertRecord::new(v.clone())
+                    .with_id(format!("r{i:04}"))
+                    .with_payload(json!({"g": i % 5}))
             })
             .collect(),
     )
@@ -147,11 +145,9 @@ fn integer_dot_and_l2_match_brute_force() {
             ] {
                 for k in [1usize, 10, 64] {
                     let want = oracle(metric, &stored, &qint, &allowed, k);
-                    let opts = SearchOptions {
-                        k,
-                        filter: filter.clone(),
-                        ..SearchOptions::default()
-                    };
+                    let opts = SearchOptions::default()
+                        .with_k(k)
+                        .with_filter(filter.clone());
                     let got = store.search(&q, &opts).unwrap();
                     let got_ids: Vec<String> = got.hits.iter().map(|h| h.id.clone()).collect();
                     let want_ids: Vec<String> =
@@ -186,12 +182,10 @@ fn integer_metric_batches_equal_single_queries() {
             }),
         ] {
             for parallel in [false, true] {
-                let opts = SearchOptions {
-                    k: 15,
-                    filter: filter.clone(),
-                    threads: threads(parallel),
-                    ..SearchOptions::default()
-                };
+                let opts = SearchOptions::default()
+                    .with_k(15)
+                    .with_filter(filter.clone())
+                    .with_threads(threads(parallel));
                 let batch = store.search_rows(&queries, &opts).unwrap();
                 for (q, b) in queries.iter().zip(&batch) {
                     let s = store.search(q, &opts).unwrap();
@@ -227,13 +221,7 @@ fn integer_map_handles_extreme_norms() {
         let q: Vec<f32> = (0..DIM).map(|_| big * lcg(&mut seed)).collect();
         let want = oracle(metric, &stored, &query_ints(metric, &q), |_| true, 10);
         let got = store
-            .search(
-                &q,
-                &SearchOptions {
-                    k: 10,
-                    ..SearchOptions::default()
-                },
-            )
+            .search(&q, &SearchOptions::default().with_k(10))
             .unwrap();
         let ids: Vec<String> = got.hits.iter().map(|h| h.id.clone()).collect();
         let want_ids: Vec<String> = want.iter().map(|&(i, _)| format!("r{i:04}")).collect();
@@ -306,11 +294,7 @@ fn exact_score_threshold_matches_integer_oracle() {
                 let got = store
                     .search(
                         &q,
-                        &SearchOptions {
-                            k: 25,
-                            score_threshold: Some(t),
-                            ..SearchOptions::default()
-                        },
+                        &SearchOptions::default().with_k(25).with_score_threshold(t),
                     )
                     .unwrap();
                 let got: Vec<String> = got.hits.into_iter().map(|h| h.id).collect();
@@ -338,13 +322,7 @@ fn exact_cosine_threshold_matches_integer_oracle() {
             dot(&qint.0, &stored[i].0)
         };
         let full = store
-            .search(
-                &q,
-                &SearchOptions {
-                    k: stored.len(),
-                    ..SearchOptions::default()
-                },
-            )
+            .search(&q, &SearchOptions::default().with_k(stored.len()))
             .unwrap();
         for on_raw in [false, true] {
             let lo: i128 = if on_raw { -(1 << 20) } else { 0 };
@@ -376,12 +354,10 @@ fn exact_cosine_threshold_matches_integer_oracle() {
                 let got = store
                     .search(
                         &q,
-                        &SearchOptions {
-                            k: 25,
-                            score_threshold: Some(t),
-                            threshold_on_raw: on_raw,
-                            ..SearchOptions::default()
-                        },
+                        &SearchOptions::default()
+                            .with_k(25)
+                            .with_score_threshold(t)
+                            .with_threshold_on_raw(on_raw),
                     )
                     .unwrap();
                 let got: Vec<&str> = got.hits.iter().map(|h| h.id.as_str()).collect();

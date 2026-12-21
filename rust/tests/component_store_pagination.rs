@@ -28,16 +28,11 @@ fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
 
 fn rec(i: usize, dim: usize) -> UpsertRecord {
     let scale = 0.25 + (i % 5) as f32;
-    UpsertRecord {
-        id: Some(format!("r{i}")),
-        doc_id: i.is_multiple_of(3).then(|| format!("d{}", i / 3)),
-        vector: vec_for(i as u64, dim)
-            .into_iter()
-            .map(|x| x * scale)
-            .collect(),
-        payload: json!({"i": i, "even": i.is_multiple_of(2)}),
-        sparse: None,
-    }
+    let mut r = UpsertRecord::new(vec_for(i as u64, dim).iter().map(|x| x * scale).collect())
+        .with_id(format!("r{i}"))
+        .with_payload(json!({"i": i, "even": i.is_multiple_of(2)}));
+    r.doc_id = i.is_multiple_of(3).then(|| format!("d{}", i / 3));
+    r
 }
 
 fn open(dir: &Path, metric: Metric) -> VerifiedStore {
@@ -138,13 +133,11 @@ fn exact_export_import_is_bit_identical() {
         // Records after the checkpoint live in the mmap delta; plus a zero vector.
         src.upsert((150..200).map(|i| rec(i, 40)).collect())
             .unwrap();
-        src.upsert(vec![UpsertRecord {
-            id: Some("zero".into()),
-            doc_id: None,
-            vector: vec![0.0; 40],
-            payload: json!(null),
-            sparse: None,
-        }])
+        src.upsert(vec![
+            UpsertRecord::new(vec![0.0; 40])
+                .with_id("zero")
+                .with_payload(json!(null)),
+        ])
         .unwrap();
         let (recs, vecs) = walk(&src, None, 37);
         assert_eq!(recs.len(), 201);
@@ -171,12 +164,11 @@ fn exact_export_import_is_bit_identical() {
         let import: Vec<ExactRecord> = recs
             .iter()
             .zip(&vecs)
-            .map(|(r, v)| ExactRecord {
-                id: r.id.clone(),
-                doc_id: r.doc_id.clone(),
-                vector: v.clone(),
-                payload: r.payload.clone(),
-                sparse: None,
+            .map(|(r, v)| {
+                let mut o =
+                    ExactRecord::new(r.id.clone(), v.clone()).with_payload(r.payload.clone());
+                o.doc_id = r.doc_id.clone();
+                o
             })
             .collect();
 
@@ -189,10 +181,7 @@ fn exact_export_import_is_bit_identical() {
         in_mem.upsert_exact(import).unwrap();
 
         let queries: Vec<Vec<f32>> = (0..5).map(|q| vec_for(1000 + q, 40)).collect();
-        let opts = SearchOptions {
-            k: 25,
-            ..SearchOptions::default()
-        };
+        let opts = SearchOptions::default().with_k(25);
         let check = |s: &VerifiedStore, what: &str| {
             let (r2, v2) = walk(s, None, 64);
             assert_eq!(r2, recs, "{metric:?} {what}");
@@ -285,13 +274,8 @@ fn cursors_are_invalidated_by_renumbering() {
 #[test]
 fn upsert_exact_validates_before_writing() {
     let store = mem(Metric::Dot);
-    let ok = |codes: Vec<i16>, norm_q20: u64| ExactRecord {
-        id: "x".into(),
-        doc_id: None,
-        vector: ExactVector { codes, norm_q20 },
-        payload: json!({}),
-        sparse: None,
-    };
+    let ok =
+        |codes: Vec<i16>, norm_q20: u64| ExactRecord::new("x", ExactVector { codes, norm_q20 });
     assert!(store.upsert_exact(Vec::new()).unwrap().is_empty());
     for (codes, norm) in [
         (vec![-32768, 0, 0], 1 << 20),
@@ -418,13 +402,9 @@ fn out_of_range_exact_norm_in_wal_is_corruption() {
 fn ingest_norms_are_q20_and_range_checked() {
     let store = mem(Metric::L2);
     let up = |id: &str, v: Vec<f32>| {
-        store.upsert(vec![UpsertRecord {
-            id: Some(id.into()),
-            doc_id: None,
-            vector: v,
-            payload: json!(null),
-            sparse: None,
-        }])
+        store.upsert(vec![
+            UpsertRecord::new(v).with_id(id).with_payload(json!(null)),
+        ])
     };
     // Exact Q20.20 values: 3-4-5 triangle, the zero vector, a tiny nonzero vector (clamped to
     // 1 so `norm_q20 == 0` still means "zero vector"), and the largest accepted norm.
@@ -453,10 +433,7 @@ fn ingest_norms_are_q20_and_range_checked() {
         store.search(&[(1u64 << 20) as f32, 0.0, 0.0], &SearchOptions::default()),
         Err(UltrafineError::NormOutOfRange { .. })
     ));
-    let opts = SearchOptions {
-        k: 1,
-        ..SearchOptions::default()
-    };
+    let opts = SearchOptions::default().with_k(1);
     assert_eq!(
         store.search(&[3.0, 4.0, 0.0], &opts).unwrap().hits[0].id,
         "a"
@@ -470,19 +447,16 @@ fn ingested_rows_obey_u_sq_bound() {
     for dim in [1usize, 2, 3, 4, 7, 16, 100, 384, 1536, 4096] {
         let store = mem(Metric::L2);
         let recs: Vec<UpsertRecord> = (0..4)
-            .map(|k| UpsertRecord {
-                id: Some(format!("{k}")),
-                doc_id: None,
-                vector: match k {
+            .map(|k| {
+                UpsertRecord::new(match k {
                     0 => vec![1.0; dim],
                     1 => (0..dim)
                         .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
                         .collect(),
                     2 => vec_for(dim as u64, dim),
                     _ => (0..dim).map(|i| 1.0 + (i % 3) as f32 / 1024.0).collect(),
-                },
-                payload: json!({}),
-                sparse: None,
+                })
+                .with_id(format!("{k}"))
             })
             .collect();
         store.upsert(recs).unwrap();
@@ -493,7 +467,10 @@ fn ingested_rows_obey_u_sq_bound() {
                 .iter()
                 .map(|&c| (i64::from(c) * i64::from(c)) as u64)
                 .sum();
-            assert!(u_sq <= ultrafine_vec::u_sq_bound(dim), "dim {dim}: {u_sq}");
+            assert!(
+                u_sq <= ultrafine_vec::engine::u_sq_bound(dim),
+                "dim {dim}: {u_sq}"
+            );
             assert!(u_sq > (ultrafine_vec::S_REF as u64 - dim as u64).pow(2));
         }
     }

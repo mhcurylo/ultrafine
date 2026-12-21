@@ -22,12 +22,14 @@ use crate::types::BLOCK_SIZE;
 pub(crate) use build::BULK_PAR_MIN_DOCS;
 #[cfg(test)]
 pub(crate) use certify::BySlot;
+pub use certify::SearchCertificate;
 pub(crate) use certify::TieOrder;
+#[cfg(feature = "__internals")]
+pub use certify::TopKPartition;
 #[cfg(feature = "__internals")]
 pub use certify::certify_topk_scores;
 #[cfg(feature = "__internals")]
 pub use certify::partition_with_thresholds;
-pub use certify::{SearchCertificate, TopKPartition};
 pub use exact::ExactStore;
 #[cfg(feature = "__internals")]
 pub use metric::lean_bridge;
@@ -37,6 +39,7 @@ pub(crate) use mmr::mmr_select;
 #[cfg(feature = "__internals")]
 pub use scan::{SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE};
 pub(crate) use scan::{SCAN_PAR_MIN_DOCS, ScanMask};
+#[cfg(feature = "__internals")]
 pub use segments::search_segments_f32;
 pub(crate) use segments::{Segment, search_segments, search_segments_batch};
 

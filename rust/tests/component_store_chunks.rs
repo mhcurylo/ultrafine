@@ -25,15 +25,13 @@ fn vector(seed: u64) -> Vec<f32> {
 }
 
 fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(id.to_string()),
-        doc_id: Some(format!("d{}", seed % 7)),
-        vector: vector(seed),
-        payload,
-        sparse: seed.is_multiple_of(3).then(|| {
+    UpsertRecord::new(vector(seed))
+        .with_id(id.to_string())
+        .with_doc_id(format!("d{}", seed % 7))
+        .with_payload(payload)
+        .with_sparse(seed.is_multiple_of(3).then(|| {
             SparseVector::new(vec![seed as u32 % 50, 77], vec![1 + seed as u16 % 9, 2]).unwrap()
-        }),
-    }
+        }))
 }
 
 fn open(dir: &Path, mmap: bool) -> VerifiedStore {
@@ -79,14 +77,12 @@ impl Lcg {
 }
 
 fn tag_count(store: &VerifiedStore, tag: &str) -> usize {
-    let opts = SearchOptions {
-        k: 10_000,
-        filter: Some(FilterExpr::Eq {
+    let opts = SearchOptions::default()
+        .with_k(10_000)
+        .with_filter(FilterExpr::Eq {
             key: "tag".into(),
             value: json!(tag),
-        }),
-        ..SearchOptions::default()
-    };
+        });
     store.search(&vector(1), &opts).unwrap().hits.len()
 }
 
@@ -421,10 +417,7 @@ fn folds_keep_chunks_written_meanwhile() {
             };
             model.insert(format!("w{}x{i}", i % 4), p);
         }
-        let opts = SearchOptions {
-            k: 10_000,
-            ..SearchOptions::default()
-        };
+        let opts = SearchOptions::default().with_k(10_000);
         let live: BTreeMap<String, Value> = store
             .search(&vector(1), &opts)
             .unwrap()

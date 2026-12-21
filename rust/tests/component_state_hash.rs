@@ -27,22 +27,17 @@ fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
 
 fn rec(i: usize) -> UpsertRecord {
     let scale = 0.25 + (i % 5) as f32;
-    UpsertRecord {
-        id: Some(format!("r{i:03}")),
-        doc_id: i.is_multiple_of(3).then(|| format!("d{}", i / 3)),
-        vector: vec_for(i as u64, DIM)
-            .into_iter()
-            .map(|x| x * scale)
-            .collect(),
-        payload: json!({
+    let mut r = UpsertRecord::new(vec_for(i as u64, DIM).iter().map(|x| x * scale).collect())
+        .with_id(format!("r{i:03}"))
+        .with_payload(json!({
             "i": i,
             "even": i.is_multiple_of(2),
             "tags": ["a", i.to_string()],
             "w": (i as f64) / 8.0,
             "expires_at_ms": if i.is_multiple_of(7) { json!(1_000 + i as u64) } else { Value::Null },
-        }),
-        sparse: None,
-    }
+        }));
+    r.doc_id = i.is_multiple_of(3).then(|| format!("d{}", i / 3));
+    r
 }
 
 fn mem(metric: Metric) -> VerifiedStore {
@@ -170,13 +165,9 @@ fn hash_sees_every_logical_field() {
 fn hash_canonicalizes_payload_and_separates_norms() {
     let one = |payload: Value, v: Vec<f32>, metric| {
         let s = mem(metric);
-        s.upsert(vec![UpsertRecord {
-            id: Some("a".into()),
-            doc_id: None,
-            vector: v,
-            payload,
-            sparse: None,
-        }])
+        s.upsert(vec![
+            UpsertRecord::new(v).with_id("a").with_payload(payload),
+        ])
         .unwrap();
         s.state_hash(NOW).unwrap()
     };
@@ -230,14 +221,8 @@ fn empty_store_hashes_its_dim_and_metric() {
     assert_ne!(none, mem(Metric::L2).state_hash(NOW).unwrap());
     // Emptied by deletes: the dim learned at first upsert stays.
     let s = mem(Metric::Cosine);
-    s.upsert(vec![UpsertRecord {
-        id: Some("a".into()),
-        doc_id: None,
-        vector: vec![0.0; 4],
-        payload: json!({}),
-        sparse: None,
-    }])
-    .unwrap();
+    s.upsert(vec![UpsertRecord::new(vec![0.0; 4]).with_id("a")])
+        .unwrap();
     s.delete(&["a"]).unwrap();
     assert_eq!(s.state_hash(NOW).unwrap(), dim);
 }

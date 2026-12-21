@@ -13,19 +13,78 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Input record for [`VerifiedStore::upsert`], with `f32` (default) or `f64` coordinates.
+///
+/// Built with [`UpsertRecord::new`] and the `with_*` setters:
+///
+/// ```
+/// use ultrafine_vec::UpsertRecord;
+///
+/// let r = UpsertRecord::new(vec![1.0f32, 0.0])
+///     .with_id("a")
+///     .with_payload(serde_json::json!({"tenant": "acme"}));
+/// assert_eq!(r.id.as_deref(), Some("a"));
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct UpsertRecord<T = f32> {
     /// Record id; `None` assigns a random UUID v4.
     pub id: Option<String>,
+    /// Document id shared by the records of one source document (`delete_by_doc_id`,
+    /// `dedup_by_doc_id`, `allowed_doc_ids`).
     pub doc_id: Option<String>,
+    /// Coordinates, as many as the store's dimension.
     pub vector: Vec<T>,
+    /// JSON payload.
     pub payload: Value,
     /// Optional sparse part (integer weights; see [`VerifiedStore::quantize_sparse`]).
     pub sparse: Option<SparseVector>,
 }
 
+impl<T> UpsertRecord<T> {
+    /// A record of `vector` with a generated id, no `doc_id`, payload `{}` and no sparse part.
+    #[must_use]
+    pub fn new(vector: Vec<T>) -> Self {
+        Self {
+            id: None,
+            doc_id: None,
+            vector,
+            payload: Value::Object(serde_json::Map::new()),
+            sparse: None,
+        }
+    }
+
+    /// Set the record id.
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Set the document id.
+    #[must_use]
+    pub fn with_doc_id(mut self, doc_id: impl Into<String>) -> Self {
+        self.doc_id = Some(doc_id.into());
+        self
+    }
+
+    /// Set the payload.
+    #[must_use]
+    pub fn with_payload(mut self, payload: Value) -> Self {
+        self.payload = payload;
+        self
+    }
+
+    /// Set the sparse part (`None` clears it).
+    #[must_use]
+    pub fn with_sparse(mut self, sparse: impl Into<Option<SparseVector>>) -> Self {
+        self.sparse = sparse.into();
+        self
+    }
+}
+
 /// Stored metadata record returned by `get` / `list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct StoredRecord {
     pub id: String,
     pub doc_id: Option<String>,
@@ -56,14 +115,56 @@ impl ExactVector {
     }
 }
 
-/// Record carrying an [`ExactVector`] for [`VerifiedStore::upsert_exact`].
+/// Record carrying an [`ExactVector`] for [`VerifiedStore::upsert_exact`], built with
+/// [`ExactRecord::new`] and the `with_*` setters.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ExactRecord {
+    /// Record id.
     pub id: String,
+    /// Document id, as [`UpsertRecord::doc_id`].
     pub doc_id: Option<String>,
+    /// Exact `INT16` codes and norm.
     pub vector: ExactVector,
+    /// JSON payload.
     pub payload: Value,
+    /// Optional sparse part.
     pub sparse: Option<SparseVector>,
+}
+
+impl ExactRecord {
+    /// A record `id` of `vector` with no `doc_id`, payload `{}` and no sparse part.
+    #[must_use]
+    pub fn new(id: impl Into<String>, vector: ExactVector) -> Self {
+        Self {
+            id: id.into(),
+            doc_id: None,
+            vector,
+            payload: Value::Object(serde_json::Map::new()),
+            sparse: None,
+        }
+    }
+
+    /// Set the document id.
+    #[must_use]
+    pub fn with_doc_id(mut self, doc_id: impl Into<String>) -> Self {
+        self.doc_id = Some(doc_id.into());
+        self
+    }
+
+    /// Set the payload.
+    #[must_use]
+    pub fn with_payload(mut self, payload: Value) -> Self {
+        self.payload = payload;
+        self
+    }
+
+    /// Set the sparse part (`None` clears it).
+    #[must_use]
+    pub fn with_sparse(mut self, sparse: impl Into<Option<SparseVector>>) -> Self {
+        self.sparse = sparse.into();
+        self
+    }
 }
 
 /// Opaque resume point for [`VerifiedStore::list_page`]: `(layout epoch, next slot)`.
@@ -79,6 +180,7 @@ pub struct ListCursor {
 
 /// One page of [`VerifiedStore::list_page`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ListPage {
     pub records: Vec<StoredRecord>,
     /// Parallel to `records` when vectors were requested, else `None`.
@@ -90,7 +192,10 @@ pub struct ListPage {
 }
 
 /// Options for the dense searches: [`VerifiedStore::search`], `search_batch*` and `search_mmr*`.
+///
+/// [`SearchOptions::default`] plus the `with_*` setters, or assignment to the fields.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SearchOptions {
     pub k: usize,
     pub filter: Option<FilterExpr>,
@@ -144,6 +249,54 @@ macro_rules! search_scope {
                 tie_policy(self.k, self.with_ties, self.max_results)
             }
 
+            /// Set the number of hits.
+            #[must_use]
+            pub fn with_k(mut self, k: usize) -> Self {
+                self.k = k;
+                self
+            }
+
+            /// Set the payload filter on the candidates (`None` clears it).
+            #[must_use]
+            pub fn with_filter(mut self, filter: impl Into<Option<FilterExpr>>) -> Self {
+                self.filter = filter.into();
+                self
+            }
+
+            /// Restrict the candidates to these record IDs.
+            #[must_use]
+            pub fn with_allowed_ids<S: Into<String>>(
+                mut self,
+                ids: impl IntoIterator<Item = S>,
+            ) -> Self {
+                self.allowed_ids = Some(ids.into_iter().map(Into::into).collect());
+                self
+            }
+
+            /// Restrict the candidates to records of these document IDs.
+            #[must_use]
+            pub fn with_allowed_doc_ids<S: Into<String>>(
+                mut self,
+                doc_ids: impl IntoIterator<Item = S>,
+            ) -> Self {
+                self.allowed_doc_ids = Some(doc_ids.into_iter().map(Into::into).collect());
+                self
+            }
+
+            /// Set whether the rest of the `k`-th key's tie class is returned.
+            #[must_use]
+            pub fn with_ties(mut self, with_ties: bool) -> Self {
+                self.with_ties = with_ties;
+                self
+            }
+
+            /// Set the total hit cap with `with_ties` (must be `> k`; `None` clears it).
+            #[must_use]
+            pub fn with_max_results(mut self, max_results: impl Into<Option<usize>>) -> Self {
+                self.max_results = max_results.into();
+                self
+            }
+
             pub(super) fn scope(&self) -> Scope<'_> {
                 Scope {
                     filter: self.filter.as_ref(),
@@ -158,8 +311,58 @@ search_scope!(SearchOptions);
 search_scope!(SparseSearchOptions);
 search_scope!(HybridSearchOptions);
 
-/// Options for [`VerifiedStore::search_sparse`].
+impl SearchOptions {
+    /// Set the cap on the scan's threads (see [`SearchOptions::threads`]).
+    #[must_use]
+    pub fn with_threads(mut self, threads: crate::Threads) -> Self {
+        self.threads = threads;
+        self
+    }
+
+    /// Keep only hits whose score (raw value with `threshold_on_raw`) is `>= threshold`
+    /// (`None` clears it).
+    #[must_use]
+    pub fn with_score_threshold(mut self, threshold: impl Into<Option<f64>>) -> Self {
+        self.score_threshold = threshold.into();
+        self
+    }
+
+    /// Set whether `score_threshold` compares `raw_score` instead of `score`.
+    #[must_use]
+    pub fn with_threshold_on_raw(mut self, on_raw: bool) -> Self {
+        self.threshold_on_raw = on_raw;
+        self
+    }
+
+    /// Set whether only the best-ranked hit of each `doc_id` is kept.
+    #[must_use]
+    pub fn with_dedup_by_doc_id(mut self, dedup: bool) -> Self {
+        self.dedup_by_doc_id = dedup;
+        self
+    }
+}
+
+impl HybridSearchOptions {
+    /// Set the cap on the scan's threads (see [`SearchOptions::threads`]).
+    #[must_use]
+    pub fn with_threads(mut self, threads: crate::Threads) -> Self {
+        self.threads = threads;
+        self
+    }
+
+    /// Set the dense and sparse weights of the ranking key.
+    #[must_use]
+    pub fn with_weights(mut self, w_dense: u32, w_sparse: u32) -> Self {
+        self.w_dense = w_dense;
+        self.w_sparse = w_sparse;
+        self
+    }
+}
+
+/// Options for [`VerifiedStore::search_sparse`]: [`SparseSearchOptions::default`] plus the
+/// `with_*` setters, or assignment to the fields.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SparseSearchOptions {
     /// Number of hits; fewer come back when fewer records score `> 0`.
     pub k: usize,
@@ -188,8 +391,10 @@ impl Default for SparseSearchOptions {
     }
 }
 
-/// Options for [`VerifiedStore::search_hybrid`].
+/// Options for [`VerifiedStore::search_hybrid`]: [`HybridSearchOptions::default`] plus the
+/// `with_*` setters, or assignment to the fields.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HybridSearchOptions {
     /// Number of hits.
     pub k: usize,
@@ -246,6 +451,7 @@ impl Default for SearchOptions {
 
 /// Single ranked hit returned by `VerifiedStore::search*`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct StoreSearchHit {
     pub id: String,
     pub doc_id: Option<String>,
@@ -258,6 +464,7 @@ pub struct StoreSearchHit {
 
 /// One hit of [`VerifiedStore::search_sparse`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SparseSearchHit {
     pub id: String,
     pub doc_id: Option<String>,
@@ -268,6 +475,7 @@ pub struct SparseSearchHit {
 
 /// Response of [`VerifiedStore::search_sparse`]: hits ordered by (score desc, id asc).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SparseSearchResult {
     pub hits: Vec<SparseSearchHit>,
     pub stats: SparseSearchStats,
@@ -275,6 +483,7 @@ pub struct SparseSearchResult {
 
 /// One hit of [`VerifiedStore::search_hybrid`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct HybridSearchHit {
     pub id: String,
     pub doc_id: Option<String>,
@@ -289,6 +498,7 @@ pub struct HybridSearchHit {
 
 /// Response of [`VerifiedStore::search_hybrid`]: hits ordered by (exact key desc, id asc).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HybridSearchResult {
     pub hits: Vec<HybridSearchHit>,
     pub cert: SearchCertificate,
@@ -298,6 +508,7 @@ pub struct HybridSearchResult {
 
 /// Search response from `VerifiedStore`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct StoreSearchResult {
     pub hits: Vec<StoreSearchHit>,
     pub cert: SearchCertificate,

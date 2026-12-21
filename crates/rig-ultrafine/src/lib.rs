@@ -42,8 +42,10 @@ mod coalesce;
 pub use coalesce::BatchStats;
 use coalesce::Coalescer;
 
+// Only the `real-embed` test uses this optional dependency (Cargo has no optional
+// dev-dependencies); this marks it used in the library target.
 #[cfg(feature = "real-embed")]
-pub use rig_fastembed;
+use rig_fastembed as _;
 
 /// Default maximum sample count accepted by `UltrafineVectorStore`.
 pub const DEFAULT_MAX_SAMPLES: u64 = u32::MAX as u64;
@@ -202,14 +204,12 @@ impl UltrafineVectorStore {
         let k = req.samples() as usize;
         let prompt_embedding = self.model.embed_text(req.query()).await?;
         let use_raw = self.store.metric() != Metric::L2;
-        let mut opts = SearchOptions {
-            k,
-            filter: req.filter().map(rig_filter_to_expr),
-            score_threshold: req.threshold(),
-            threshold_on_raw: use_raw,
-            dedup_by_doc_id: true,
-            ..Default::default()
-        };
+        let mut opts = SearchOptions::default()
+            .with_k(k)
+            .with_filter(req.filter().map(rig_filter_to_expr))
+            .with_score_threshold(req.threshold())
+            .with_threshold_on_raw(use_raw)
+            .with_dedup_by_doc_id(true);
         let query = prompt_embedding.vec;
         if opts.filter.is_none() {
             return match self.batcher.search(&self.store, query, opts).await {
@@ -271,13 +271,12 @@ impl InsertDocuments for UltrafineVectorStore {
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
             doc_ids.push(doc_id.clone());
             for (idx, emb) in embeddings.into_iter().enumerate() {
-                records.push(UpsertRecord::<f64> {
-                    id: Some(format!("{doc_id}#{idx}")),
-                    doc_id: Some(doc_id.clone()),
-                    vector: emb.vec,
-                    payload: json_doc.clone(),
-                    sparse: None,
-                });
+                records.push(
+                    UpsertRecord::<f64>::new(emb.vec)
+                        .with_id(format!("{doc_id}#{idx}"))
+                        .with_doc_id(doc_id.clone())
+                        .with_payload(json_doc.clone()),
+                );
             }
         }
         let store = Arc::clone(&self.store);

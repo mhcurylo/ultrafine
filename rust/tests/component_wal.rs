@@ -17,7 +17,7 @@ use ultrafine_vec::disk::wal::{
     WAL_HEADER_LEN, WalOp, WalVector, WalWriter, replay_wal, replay_wal_with,
 };
 use ultrafine_vec::{
-    FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, StoreError, UpsertRecord,
+    FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, UltrafineError, UpsertRecord,
     VerifiedStore,
 };
 
@@ -47,20 +47,18 @@ fn component_lock_contention_and_release() {
         .mmap(false)
         .open_or_create(&dir)
         .unwrap();
-    s1.upsert(vec![UpsertRecord {
-        id: Some("a".into()),
-        doc_id: None,
-        vector: vec![1.0, 0.0, 0.0, 0.0],
-        payload: json!({"v": 1}),
-        sparse: None,
-    }])
+    s1.upsert(vec![
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
+            .with_id("a")
+            .with_payload(json!({"v": 1})),
+    ])
     .unwrap();
 
     let err = match VerifiedStore::options().mmap(false).load(&dir) {
         Ok(_) => panic!("expected StoreLocked error"),
         Err(e) => e,
     };
-    assert!(matches!(err, StoreError::StoreLocked { .. }));
+    assert!(matches!(err, UltrafineError::StoreLocked { .. }));
     assert!(err.to_string().contains("already locked"));
 
     s1.close().unwrap();
@@ -97,13 +95,12 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     // 4 single-op writes: op 3 triggers checkpoint gen 1 -> gen 2, op 4 lands in wal_000002.bin
     for i in 0..4 {
         store
-            .upsert(vec![UpsertRecord {
-                id: Some(format!("d{i}")),
-                doc_id: Some(format!("doc_{}", i / 2)),
-                vector: docs[i * 384..(i + 1) * 384].to_vec(),
-                payload: json!({"i": i}),
-                sparse: None,
-            }])
+            .upsert(vec![
+                UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
+                    .with_id(format!("d{i}"))
+                    .with_doc_id(format!("doc_{}", i / 2))
+                    .with_payload(json!({"i": i})),
+            ])
             .unwrap();
     }
     assert_eq!(store.gen_id(), 2);
@@ -142,13 +139,11 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     assert!(!dir.join("wal_000003.bin").exists());
 
     reloaded
-        .upsert(vec![UpsertRecord::<f64> {
-            id: Some("d4".into()),
-            doc_id: None,
-            vector: docs[4 * 384..5 * 384].iter().map(|&x| x as f64).collect(),
-            payload: json!({"i": 4}),
-            sparse: None,
-        }])
+        .upsert(vec![
+            UpsertRecord::<f64>::new(docs[4 * 384..5 * 384].iter().map(|&x| x as f64).collect())
+                .with_id("d4")
+                .with_payload(json!({"i": 4})),
+        ])
         .unwrap();
     assert_eq!(reloaded.gen_id(), 3);
     assert_eq!(reloaded.len(), 5);
@@ -160,13 +155,11 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
 
     reloaded.clear().unwrap();
     reloaded
-        .upsert(vec![UpsertRecord {
-            id: Some("post_clear".into()),
-            doc_id: None,
-            vector: docs[..384].to_vec(),
-            payload: json!({"ok": true}),
-            sparse: None,
-        }])
+        .upsert(vec![
+            UpsertRecord::new(docs[..384].to_vec())
+                .with_id("post_clear")
+                .with_payload(json!({"ok": true})),
+        ])
         .unwrap();
     let export_dir = tmp.path().join("exported_snapshot");
     reloaded.save(&export_dir).unwrap();
@@ -222,30 +215,23 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
         .unwrap();
     store
         .upsert(vec![
-            UpsertRecord {
-                id: Some("f32_a".into()),
-                doc_id: Some("grp_1".into()),
-                vector: docs[..384].to_vec(),
-                payload: json!({"tag": "keep", "n": 1}),
-                sparse: None,
-            },
-            UpsertRecord {
-                id: Some("f32_b".into()),
-                doc_id: Some("grp_2".into()),
-                vector: docs[384..2 * 384].to_vec(),
-                payload: json!({"tag": "drop_filter", "n": 2}),
-                sparse: None,
-            },
+            UpsertRecord::new(docs[..384].to_vec())
+                .with_id("f32_a")
+                .with_doc_id("grp_1")
+                .with_payload(json!({"tag": "keep", "n": 1})),
+            UpsertRecord::new(docs[384..2 * 384].to_vec())
+                .with_id("f32_b")
+                .with_doc_id("grp_2")
+                .with_payload(json!({"tag": "drop_filter", "n": 2})),
         ])
         .unwrap();
     store
-        .upsert(vec![UpsertRecord::<f64> {
-            id: Some("f64_c".into()),
-            doc_id: Some("grp_3".into()),
-            vector: docs[2 * 384..3 * 384].iter().map(|&x| x as f64).collect(),
-            payload: json!({"tag": "keep", "n": 3}),
-            sparse: None,
-        }])
+        .upsert(vec![
+            UpsertRecord::<f64>::new(docs[2 * 384..3 * 384].iter().map(|&x| x as f64).collect())
+                .with_id("f64_c")
+                .with_doc_id("grp_3")
+                .with_payload(json!({"tag": "keep", "n": 3})),
+        ])
         .unwrap();
     store
         .update(
@@ -259,13 +245,11 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
         .unwrap();
     store.delete_by_doc_id("grp_2").unwrap();
     store
-        .upsert(vec![UpsertRecord {
-            id: Some("f32_d".into()),
-            doc_id: None,
-            vector: docs[4 * 384..5 * 384].to_vec(),
-            payload: json!({"tag": "drop_filter", "n": 4}),
-            sparse: None,
-        }])
+        .upsert(vec![
+            UpsertRecord::new(docs[4 * 384..5 * 384].to_vec())
+                .with_id("f32_d")
+                .with_payload(json!({"tag": "drop_filter", "n": 4})),
+        ])
         .unwrap();
     assert_eq!(
         store
@@ -318,7 +302,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             .mmap(false)
             .durability(Durability::Manual)
             .load(tmp.path().join("does_not_exist")),
-        Err(StoreError::Io(_))
+        Err(UltrafineError::Io(_))
     ));
     let empty_dir = tmp.path().join("empty_dir");
     fs::create_dir_all(&empty_dir).unwrap();
@@ -327,7 +311,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             .mmap(false)
             .durability(Durability::Manual)
             .load(&empty_dir),
-        Err(StoreError::Io(_))
+        Err(UltrafineError::Io(_))
     ));
 
     // Create a valid store with 2 WAL frames for corruption injections
@@ -341,30 +325,20 @@ fn component_wal_and_manifest_corruption_error_paths() {
         .unwrap();
     store
         .upsert(vec![
-            UpsertRecord {
-                id: Some("a".into()),
-                doc_id: None,
-                vector: vec![1.0, 0.0, 0.0, 0.0],
-                payload: json!({"k": 1}),
-                sparse: None,
-            },
-            UpsertRecord {
-                id: Some("b".into()),
-                doc_id: None,
-                vector: vec![0.0, 1.0, 0.0, 0.0],
-                payload: json!({"k": 2}),
-                sparse: None,
-            },
+            UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
+                .with_id("a")
+                .with_payload(json!({"k": 1})),
+            UpsertRecord::new(vec![0.0, 1.0, 0.0, 0.0])
+                .with_id("b")
+                .with_payload(json!({"k": 2})),
         ])
         .unwrap();
     store
-        .upsert(vec![UpsertRecord {
-            id: Some("c".into()),
-            doc_id: None,
-            vector: vec![0.0, 0.0, 1.0, 0.0],
-            payload: json!({"k": 3}),
-            sparse: None,
-        }])
+        .upsert(vec![
+            UpsertRecord::new(vec![0.0, 0.0, 1.0, 0.0])
+                .with_id("c")
+                .with_payload(json!({"k": 3})),
+        ])
         .unwrap();
     store.close().unwrap();
     drop(store);
@@ -380,7 +354,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             .mmap(false)
             .durability(Durability::Manual)
             .load(&missing_wal),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // Bad header magic / gen_id mismatch -> CorruptWal
@@ -394,7 +368,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             .mmap(false)
             .durability(Durability::Manual)
             .load(&bad_hdr),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // Truncated mid-header (valid prefix vs invalid prefix)
@@ -416,7 +390,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             .mmap(false)
             .durability(Durability::Manual)
             .load(&trunc_hdr_bad),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // A CRC32 mismatch in the first frame ends the log there, although valid frames follow:
@@ -521,7 +495,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     fs::write(craft_dir.join("wal_000001.bin"), &f).unwrap();
     assert!(matches!(
         replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // Unknown op_tag with valid CRC and seq=1
@@ -536,7 +510,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     fs::write(craft_dir.join("wal_000001.bin"), &f2).unwrap();
     assert!(matches!(
         replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // Trailing bytes on Clear frame (op_tag=4 with extra byte) -> CorruptWal
@@ -553,7 +527,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     fs::write(craft_dir.join("wal_000001.bin"), &f3).unwrap();
     assert!(matches!(
         replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // Malformed valid-CRC frames testing Cursor bounds, UTF-8, flags, vec_kind, JSON, and dim mismatch
@@ -586,7 +560,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     .unwrap();
     assert!(matches!(
         replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // Invalid UTF-8 in OP_DELETE id
@@ -597,7 +571,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     .unwrap();
     assert!(matches!(
         replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // OP_UPSERT invalid doc_id flag (2)
@@ -610,7 +584,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     .unwrap();
     assert!(matches!(
         replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // OP_UPSERT unknown vec_kind (9)
@@ -625,7 +599,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     .unwrap();
     assert!(matches!(
         replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // OP_UPSERT with invalid payload JSON -> apply_wal_op CorruptWal on VerifiedStore::load
@@ -647,7 +621,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             .mmap(false)
             .durability(Durability::Manual)
             .load(&bad_json_dir),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // OP_UPDATE_PAYLOAD with invalid JSON -> apply_wal_op CorruptWal on VerifiedStore::load
@@ -663,7 +637,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             .mmap(false)
             .durability(Durability::Manual)
             .load(&bad_json_dir),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // OP_UPSERT with wrong dim after checkpoint (store dim=4, WAL upsert dim=2) -> CorruptWal
@@ -675,13 +649,9 @@ fn component_wal_and_manifest_corruption_error_paths() {
         .mmap(false)
         .open_or_create(&ckpt_dir)
         .unwrap();
-    cs.upsert(vec![UpsertRecord {
-        id: Some("x".into()),
-        doc_id: None,
-        vector: vec![1.0, 0.0, 0.0, 0.0],
-        payload: json!({}),
-        sparse: None,
-    }])
+    cs.upsert(vec![
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id("x"),
+    ])
     .unwrap();
     cs.checkpoint().unwrap();
     cs.close().unwrap();
@@ -709,7 +679,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             .mmap(false)
             .durability(Durability::Manual)
             .load(&ckpt_dir),
-        Err(StoreError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(_))
     ));
 
     // Valid WAL Delete and UpdatePayload targeting missing IDs during replay (idempotent no-ops)
@@ -754,7 +724,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     fs::write(bad_manifest.join("manifest.json"), b"{bad").unwrap();
     assert!(matches!(
         read_manifest(&bad_manifest),
-        Err(StoreError::CorruptIndex(_))
+        Err(UltrafineError::CorruptIndex(_))
     ));
     fs::write(
         bad_manifest.join("manifest.json"),
@@ -763,7 +733,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     .unwrap();
     assert!(matches!(
         read_manifest(&bad_manifest),
-        Err(StoreError::CorruptIndex(_))
+        Err(UltrafineError::CorruptIndex(_))
     ));
     fs::write(
         bad_manifest.join("manifest.json"),
@@ -772,7 +742,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     .unwrap();
     assert!(matches!(
         read_manifest(&bad_manifest),
-        Err(StoreError::CorruptIndex(_))
+        Err(UltrafineError::CorruptIndex(_))
     ));
     let _ = frame1_len;
 }
@@ -970,13 +940,7 @@ proptest! {
         for act in &actions {
             match *act {
                 PropAction::Upsert(id_i, vec_i, v) => {
-                    store.upsert(vec![UpsertRecord {
-                        id: Some(format!("k{id_i}")),
-                        doc_id: None,
-                        vector: docs[vec_i * 384..(vec_i + 1) * 384].to_vec(),
-                        payload: json!({"v": v}),
-                        sparse: None,
-                    }]).unwrap();
+                    store.upsert(vec![UpsertRecord::new(docs[vec_i * 384..(vec_i + 1) * 384].to_vec()).with_id(format!("k{id_i}")).with_payload(json!({"v": v}))]).unwrap();
                 }
                 PropAction::UpdatePayload(id_i, v) => {
                     store.replace_payload(&format!("k{id_i}"), json!({"v": v})).unwrap();
@@ -1033,13 +997,7 @@ proptest! {
         }
 
         // Verify recovered store remains cleanly writable after crash truncation!
-        recovered.upsert(vec![UpsertRecord {
-            id: Some("after_crash".into()),
-            doc_id: None,
-            vector: docs[..384].to_vec(),
-            payload: json!({"v": 777}),
-            sparse: None,
-        }]).unwrap();
+        recovered.upsert(vec![UpsertRecord::new(docs[..384].to_vec()).with_id("after_crash").with_payload(json!({"v": 777}))]).unwrap();
         recovered.close().unwrap();
         drop(recovered);
 
@@ -1101,13 +1059,9 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
         .mmap(false)
         .open_or_create(&dir1)
         .unwrap();
-    s1.upsert(vec![UpsertRecord {
-        id: Some("ok".into()),
-        doc_id: None,
-        vector: vec![1.0, 0.0, 0.0, 0.0],
-        payload: json!({}),
-        sparse: None,
-    }])
+    s1.upsert(vec![
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id("ok"),
+    ])
     .unwrap();
     s1.checkpoint().unwrap();
     s1.close().unwrap();
@@ -1134,7 +1088,7 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
     drop(w1);
     assert!(matches!(
         VerifiedStore::options().mmap(false).durability(Durability::Manual).load(&dir1),
-        Err(StoreError::CorruptWal(msg)) if msg.contains("invalid WAL payload JSON")
+        Err(UltrafineError::CorruptWal(msg)) if msg.contains("invalid WAL payload JSON")
     ));
 
     let tmp2 = TempDir::new().unwrap();
@@ -1146,13 +1100,9 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
         .mmap(false)
         .open_or_create(&dir2)
         .unwrap();
-    s2.upsert(vec![UpsertRecord {
-        id: Some("ok".into()),
-        doc_id: None,
-        vector: vec![1.0, 0.0, 0.0, 0.0],
-        payload: json!({}),
-        sparse: None,
-    }])
+    s2.upsert(vec![
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id("ok"),
+    ])
     .unwrap();
     s2.checkpoint().unwrap();
     s2.close().unwrap();
@@ -1179,7 +1129,7 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
     drop(w2);
     assert!(matches!(
         VerifiedStore::options().mmap(false).durability(Durability::Manual).load(&dir2),
-        Err(StoreError::CorruptWal(msg)) if msg.contains("WAL upsert dim mismatch")
+        Err(UltrafineError::CorruptWal(msg)) if msg.contains("WAL upsert dim mismatch")
     ));
 }
 
@@ -1215,13 +1165,9 @@ fn component_fresh_auto_persist_store_checkpoints_on_metadata_and_first_upsert()
         .mmap(false)
         .create(&dir2)
         .unwrap();
-    s2.upsert(vec![UpsertRecord {
-        id: Some("a".into()),
-        doc_id: None,
-        vector: vec![1.0, 0.0, 0.0, 0.0],
-        payload: json!({}),
-        sparse: None,
-    }])
+    s2.upsert(vec![
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id("a"),
+    ])
     .unwrap();
     assert!(dir2.join("manifest.json").exists());
     s2.close().unwrap();

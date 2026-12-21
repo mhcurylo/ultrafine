@@ -40,12 +40,13 @@ fn upsert_records<T: Copy>(
         .zip(ids)
         .zip(doc_ids)
         .zip(sparse)
-        .map(|((((vector, payload), id), doc_id), sparse)| UpsertRecord {
-            id,
-            doc_id,
-            vector,
-            payload,
-            sparse,
+        .map(|((((vector, payload), id), doc_id), sparse)| {
+            let mut r = UpsertRecord::new(vector)
+                .with_payload(payload)
+                .with_sparse(sparse);
+            r.id = id;
+            r.doc_id = doc_id;
+            r
         })
         .collect()
 }
@@ -554,18 +555,17 @@ impl PyVerifiedStore {
             .zip(payloads)
             .zip(doc_ids)
             .zip(sparse)
-            .map(
-                |(((((row, &norm_q20), id), payload), doc_id), sparse)| ExactRecord {
-                    id,
-                    doc_id,
-                    vector: ExactVector {
-                        codes: row.to_vec(),
-                        norm_q20,
-                    },
-                    payload,
-                    sparse,
-                },
-            )
+            .map(|(((((row, &norm_q20), id), payload), doc_id), sparse)| {
+                let vector = ExactVector {
+                    codes: row.to_vec(),
+                    norm_q20,
+                };
+                let mut r = ExactRecord::new(id, vector)
+                    .with_payload(payload)
+                    .with_sparse(sparse);
+                r.doc_id = doc_id;
+                r
+            })
             .collect();
         py.detach_checked(|| self.inner.upsert_exact(records))
             .map_err(to_py_err)
@@ -590,18 +590,17 @@ impl PyVerifiedStore {
     ) -> PyResult<Py<PyAny>> {
         let q = extract_vector_f32_or_f64(query)?;
         let filter = parse_filter(filter.as_ref())?;
-        let opts = SearchOptions {
-            k,
-            filter,
-            allowed_ids,
-            allowed_doc_ids,
-            score_threshold,
-            threshold_on_raw,
-            dedup_by_doc_id,
-            threads: threads_from(threads).map_err(to_py_err)?,
-            with_ties,
-            max_results,
-        };
+        let mut opts = SearchOptions::default()
+            .with_k(k)
+            .with_filter(filter)
+            .with_score_threshold(score_threshold)
+            .with_threshold_on_raw(threshold_on_raw)
+            .with_dedup_by_doc_id(dedup_by_doc_id)
+            .with_threads(threads_from(threads).map_err(to_py_err)?)
+            .with_ties(with_ties)
+            .with_max_results(max_results);
+        opts.allowed_ids = allowed_ids;
+        opts.allowed_doc_ids = allowed_doc_ids;
         let res = py
             .detach_checked(|| self.inner.search(&q, &opts))
             .map_err(to_py_err)?;
@@ -638,18 +637,17 @@ impl PyVerifiedStore {
                     .collect::<PyResult<Vec<_>>>()
             })
             .transpose()?;
-        let opts = SearchOptions {
-            k,
-            filter,
-            allowed_ids,
-            allowed_doc_ids,
-            score_threshold,
-            threshold_on_raw,
-            dedup_by_doc_id,
-            threads: threads_from(threads).map_err(to_py_err)?,
-            with_ties,
-            max_results,
-        };
+        let mut opts = SearchOptions::default()
+            .with_k(k)
+            .with_filter(filter)
+            .with_score_threshold(score_threshold)
+            .with_threshold_on_raw(threshold_on_raw)
+            .with_dedup_by_doc_id(dedup_by_doc_id)
+            .with_threads(threads_from(threads).map_err(to_py_err)?)
+            .with_ties(with_ties)
+            .with_max_results(max_results);
+        opts.allowed_ids = allowed_ids;
+        opts.allowed_doc_ids = allowed_doc_ids;
         let results = py
             .detach_checked(|| match (&rows, &per_query) {
                 (Vectors2D::F32(q), Some(fs)) => {
@@ -684,14 +682,12 @@ impl PyVerifiedStore {
     ) -> PyResult<Py<PyAny>> {
         let q = extract_vector_f32_or_f64(query)?;
         let filter = parse_filter(filter.as_ref())?;
-        let opts = SearchOptions {
-            k,
-            filter,
-            allowed_ids,
-            allowed_doc_ids,
-            threads: threads_from(threads).map_err(to_py_err)?,
-            ..Default::default()
-        };
+        let mut opts = SearchOptions::default()
+            .with_k(k)
+            .with_filter(filter)
+            .with_threads(threads_from(threads).map_err(to_py_err)?);
+        opts.allowed_ids = allowed_ids;
+        opts.allowed_doc_ids = allowed_doc_ids;
         let res = py
             .detach_checked(|| self.inner.search_mmr(&q, fetch_k, lambda_mult, &opts))
             .map_err(to_py_err)?;
@@ -787,14 +783,13 @@ impl PyVerifiedStore {
     ) -> PyResult<Py<PyAny>> {
         let (indices, weights) = query;
         let q = self.sparse_vector(indices, &weights, false)?;
-        let opts = SparseSearchOptions {
-            k,
-            filter: parse_filter(filter.as_ref())?,
-            allowed_ids,
-            allowed_doc_ids,
-            with_ties,
-            max_results,
-        };
+        let mut opts = SparseSearchOptions::default()
+            .with_k(k)
+            .with_filter(parse_filter(filter.as_ref())?)
+            .with_ties(with_ties)
+            .with_max_results(max_results);
+        opts.allowed_ids = allowed_ids;
+        opts.allowed_doc_ids = allowed_doc_ids;
         let res = py
             .detach_checked(|| self.inner.search_sparse(&q, &opts))
             .map_err(to_py_err)?;
@@ -821,17 +816,15 @@ impl PyVerifiedStore {
         let q = extract_vector_f32_or_f64(query)?;
         let (indices, weights) = sparse;
         let sq = self.sparse_vector(indices, &weights, false)?;
-        let opts = HybridSearchOptions {
-            k,
-            filter: parse_filter(filter.as_ref())?,
-            allowed_ids,
-            allowed_doc_ids,
-            w_dense,
-            w_sparse,
-            threads: threads_from(threads).map_err(to_py_err)?,
-            with_ties,
-            max_results,
-        };
+        let mut opts = HybridSearchOptions::default()
+            .with_k(k)
+            .with_filter(parse_filter(filter.as_ref())?)
+            .with_weights(w_dense, w_sparse)
+            .with_threads(threads_from(threads).map_err(to_py_err)?)
+            .with_ties(with_ties)
+            .with_max_results(max_results);
+        opts.allowed_ids = allowed_ids;
+        opts.allowed_doc_ids = allowed_doc_ids;
         let res = py
             .detach_checked(|| self.inner.search_hybrid(&q, &sq, &opts))
             .map_err(to_py_err)?;

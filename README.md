@@ -178,15 +178,14 @@ Sparse/hybrid search and framework adapters: [`PYTHON_LIBRARY.md`](https://githu
 ### Rust
 
 ```rust
-use serde_json::json;
 use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
 
 let store = VerifiedStore::in_memory(Some(3), Metric::Cosine)?;
-let rec = |id: &str, v: Vec<f32>| UpsertRecord {
-    id: Some(id.into()), doc_id: None, vector: v, payload: json!({}), sparse: None,
-};
-store.upsert(vec![rec("a", vec![1.0, 0.0, 0.0]), rec("b", vec![0.6, 0.8, 0.0])])?;
-let res = store.search(&[1.0, 0.1, 0.0], &SearchOptions { k: 1, ..Default::default() })?;
+store.upsert(vec![
+    UpsertRecord::new(vec![1.0f32, 0.0, 0.0]).with_id("a"),
+    UpsertRecord::new(vec![0.6f32, 0.8, 0.0]).with_id("b"),
+])?;
+let res = store.search(&[1.0f32, 0.1, 0.0], &SearchOptions::default().with_k(1))?;
 assert_eq!(res.hits[0].id, "a");
 println!("ties_beyond_k = {}", res.cert.ties_beyond_k);
 ```

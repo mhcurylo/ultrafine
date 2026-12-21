@@ -38,12 +38,11 @@ fn stores(docs: &[Vec<f32>]) -> (VerifiedStore, VerifiedStore) {
     a.upsert(
         docs.iter()
             .enumerate()
-            .map(|(i, v)| UpsertRecord {
-                id: Some(format!("d{i:04}")),
-                doc_id: Some(format!("doc{}", i / 3)),
-                vector: v.clone(),
-                payload: json!({"g": i % 10}),
-                sparse: None,
+            .map(|(i, v)| {
+                UpsertRecord::new(v.clone())
+                    .with_id(format!("d{i:04}"))
+                    .with_doc_id(format!("doc{}", i / 3))
+                    .with_payload(json!({"g": i % 10}))
             })
             .collect(),
     )
@@ -51,12 +50,11 @@ fn stores(docs: &[Vec<f32>]) -> (VerifiedStore, VerifiedStore) {
     b.upsert(
         docs.iter()
             .enumerate()
-            .map(|(i, v)| UpsertRecord::<f64> {
-                id: Some(format!("d{i:04}")),
-                doc_id: Some(format!("doc{}", i / 3)),
-                vector: wide(v),
-                payload: json!({"g": i % 10}),
-                sparse: None,
+            .map(|(i, v)| {
+                UpsertRecord::<f64>::new(wide(v))
+                    .with_id(format!("d{i:04}"))
+                    .with_doc_id(format!("doc{}", i / 3))
+                    .with_payload(json!({"g": i % 10}))
             })
             .collect(),
     )
@@ -79,11 +77,9 @@ fn f32_and_f64_entry_points_agree_bit_for_bit() {
     let (a, b) = stores(&docs);
     assert_eq!(a.state_hash(None).unwrap(), b.state_hash(None).unwrap());
 
-    let opts = SearchOptions {
-        k: 10,
-        dedup_by_doc_id: true,
-        ..SearchOptions::default()
-    };
+    let opts = SearchOptions::default()
+        .with_k(10)
+        .with_dedup_by_doc_id(true);
     for q in &queries {
         assert_eq!(
             key(&a.search(q, &opts).unwrap()),

@@ -54,6 +54,7 @@ impl SlotScores {
 
 /// Counters of one sparse query.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SparseSearchStats {
     /// Postings read while scoring.
     pub postings_scored: usize,

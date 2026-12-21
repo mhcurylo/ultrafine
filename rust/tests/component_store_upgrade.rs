@@ -72,12 +72,10 @@ fn observe(store: &VerifiedStore) -> Vec<String> {
             ),
             (None, true),
         ] {
-            let opts = SearchOptions {
-                k: 12,
-                filter,
-                dedup_by_doc_id: dedup,
-                ..SearchOptions::default()
-            };
+            let opts = SearchOptions::default()
+                .with_k(12)
+                .with_filter(filter)
+                .with_dedup_by_doc_id(dedup);
             let r = store.search(&query, &opts).unwrap();
             out.push(format!(
                 "dense {q} {:?}",

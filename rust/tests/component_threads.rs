@@ -57,13 +57,11 @@ fn store(metric: Metric, threads: Threads) -> VerifiedStore {
             let nnz = (rng.next() % 3) as u32;
             let idx: Vec<u32> = (0..nnz).map(|j| j * 5 + (rng.next() % 5) as u32).collect();
             let ws = idx.iter().map(|_| 1 + (rng.next() % 3) as u16).collect();
-            UpsertRecord {
-                id: Some(format!("r{i:05}")),
-                doc_id: Some(format!("d{}", i % 1000)),
-                vector: rng.vec(),
-                payload: json!({"g": i % 3}),
-                sparse: (nnz > 0).then(|| SparseVector::new(idx, ws).unwrap()),
-            }
+            UpsertRecord::new(rng.vec())
+                .with_id(format!("r{i:05}"))
+                .with_doc_id(format!("d{}", i % 1000))
+                .with_payload(json!({"g": i % 3}))
+                .with_sparse((nnz > 0).then(|| SparseVector::new(idx, ws).unwrap()))
         })
         .collect();
     s.upsert(recs).unwrap();
@@ -82,12 +80,10 @@ fn transcript(s: &VerifiedStore, cap: Threads, qs: &[Vec<f32>]) -> String {
     ];
     for filter in filters {
         for k in [1usize, 10, 50] {
-            let opts = SearchOptions {
-                k,
-                filter: filter.clone(),
-                threads: cap,
-                ..SearchOptions::default()
-            };
+            let opts = SearchOptions::default()
+                .with_k(k)
+                .with_filter(filter.clone())
+                .with_threads(cap);
             for q in qs {
                 let r = s.search(q, &opts).unwrap();
                 for h in &r.hits {
@@ -101,10 +97,7 @@ fn transcript(s: &VerifiedStore, cap: Threads, qs: &[Vec<f32>]) -> String {
                 }
                 out += &format!("\n{:?}\n", r.cert);
             }
-            let dedup = SearchOptions {
-                dedup_by_doc_id: true,
-                ..opts.clone()
-            };
+            let dedup = opts.clone().with_dedup_by_doc_id(true);
             let r = s.search(&qs[0], &dedup).unwrap();
             out += &format!("{:?}\n", r.hits.iter().map(|h| &h.id).collect::<Vec<_>>());
             if s.metric() == Metric::Cosine {
@@ -185,11 +178,7 @@ fn zero_threads_is_rejected_and_budgets_report_their_size() {
 fn query_cap_above_the_store_budget_is_clamped() {
     let s = store(Metric::Cosine, NonZeroUsize::new(2));
     let q = Lcg(3).vec();
-    let opts = |t| SearchOptions {
-        k: 10,
-        threads: t,
-        ..SearchOptions::default()
-    };
+    let opts = |t| SearchOptions::default().with_k(10).with_threads(t);
     let a = s.search(&q, &opts(NonZeroUsize::new(64))).unwrap();
     let b = s.search(&q, &opts(None)).unwrap();
     assert_eq!(a.hits, b.hits);
@@ -234,11 +223,7 @@ fn inline_store_spawns_no_threads() {
     let s = store(Metric::Cosine, INLINE);
     let q = Lcg(3).vec();
     for t in caps() {
-        let opts = SearchOptions {
-            k: 10,
-            threads: t,
-            ..SearchOptions::default()
-        };
+        let opts = SearchOptions::default().with_k(10).with_threads(t);
         s.search(&q, &opts).unwrap();
         s.search_rows(&[q.clone(), q.clone()], &opts).unwrap();
     }
@@ -253,11 +238,9 @@ fn f64_search_batch_equals_search() {
         .collect();
     for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
         let s = store(metric, NonZeroUsize::new(2));
-        let opts = SearchOptions {
-            k: 10,
-            dedup_by_doc_id: true,
-            ..SearchOptions::default()
-        };
+        let opts = SearchOptions::default()
+            .with_k(10)
+            .with_dedup_by_doc_id(true);
         let batch = s.search_rows(&qs, &opts).unwrap();
         for (q, b) in qs.iter().zip(batch) {
             let one = s.search(q, &opts).unwrap();
@@ -286,10 +269,7 @@ fn f64_search_batch_equals_search() {
         ];
         let grouped = s.search_rows_filters(&qs, &filters, &opts).unwrap();
         for ((q, flt), g) in qs.iter().zip(filters).zip(grouped) {
-            let per_q = SearchOptions {
-                filter: flt,
-                ..opts.clone()
-            };
+            let per_q = opts.clone().with_filter(flt);
             let one = s.search(q, &per_q).unwrap();
             assert_eq!(g.hits, one.hits, "{metric:?}");
             assert_eq!(g.cert, one.cert, "{metric:?}");
@@ -329,12 +309,11 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
             .in_memory()
             .unwrap();
         let recs = (0..N)
-            .map(|i| UpsertRecord {
-                id: Some(format!("r{i:05}")),
-                doc_id: Some(format!("d{}", i % 1000)),
-                vector: r.vec(),
-                payload: json!({"doc_id_mod": i % 20, "slot": i}),
-                sparse: None,
+            .map(|i| {
+                UpsertRecord::new(r.vec())
+                    .with_id(format!("r{i:05}"))
+                    .with_doc_id(format!("d{}", i % 1000))
+                    .with_payload(json!({"doc_id_mod": i % 20, "slot": i}))
             })
             .collect();
         s.upsert(recs).unwrap();
@@ -346,12 +325,10 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
                     .map(|q| {
                         s.search(
                             q,
-                            &SearchOptions {
-                                k: 10,
-                                filter: Some(flt.clone()),
-                                threads: INLINE,
-                                ..SearchOptions::default()
-                            },
+                            &SearchOptions::default()
+                                .with_k(10)
+                                .with_filter(flt.clone())
+                                .with_threads(INLINE),
                         )
                         .unwrap()
                     })
@@ -360,12 +337,10 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
                     let got = s
                         .search_rows(
                             &qs[..nq],
-                            &SearchOptions {
-                                k: 10,
-                                filter: Some(flt.clone()),
-                                threads: t,
-                                ..SearchOptions::default()
-                            },
+                            &SearchOptions::default()
+                                .with_k(10)
+                                .with_filter(flt.clone())
+                                .with_threads(t),
                         )
                         .unwrap();
                     assert_eq!(got.len(), nq);

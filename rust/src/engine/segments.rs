@@ -6,6 +6,7 @@ use super::metric::{Identity, MapBounds, MapSpec};
 use super::query::PreparedQuery;
 use super::scan::{BATCH_SPLIT_MIN_DOCS, SCAN_PAR_MIN_DOCS, ScanMask, Seg};
 use super::{PassTimings, SearchResult, VerifiedIndex};
+#[cfg(feature = "__internals")]
 use crate::error::{Result, UltrafineError};
 use crate::simd::SimdTier;
 use crate::threads::{INLINE, Threads, fan_out};
@@ -232,7 +233,7 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
 /// queries under cosine. Results are identical in indices and scores to one index holding
 /// every row in that order. Errors: empty `indexes`, a dimension mismatch, `allowed` of the
 /// wrong length, or an invalid allowed id.
-#[doc(hidden)]
+#[cfg(feature = "__internals")]
 pub fn search_segments_f32(
     indexes: &[&VerifiedIndex],
     allowed: Option<&[&[usize]]>,

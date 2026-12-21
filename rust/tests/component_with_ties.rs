@@ -76,12 +76,11 @@ fn store(metric: Metric, docs: &[(String, String, Vec<f32>, u64)]) -> VerifiedSt
         s.upsert(
             chunk
                 .iter()
-                .map(|&i| UpsertRecord {
-                    id: Some(docs[i].0.clone()),
-                    doc_id: Some(docs[i].1.clone()),
-                    vector: docs[i].2.clone(),
-                    payload: json!({ "g": docs[i].3 }),
-                    sparse: None,
+                .map(|&i| {
+                    UpsertRecord::new(docs[i].2.clone())
+                        .with_id(docs[i].0.clone())
+                        .with_doc_id(docs[i].1.clone())
+                        .with_payload(json!({ "g": docs[i].3 }))
                 })
                 .collect(),
         )
@@ -139,14 +138,8 @@ fn query_ints(q: &[f32]) -> (Vec<i16>, u64) {
         .metric(Metric::Dot)
         .in_memory()
         .unwrap();
-    s.upsert(vec![UpsertRecord {
-        id: Some("q".into()),
-        doc_id: None,
-        vector: q.to_vec(),
-        payload: json!({}),
-        sparse: None,
-    }])
-    .unwrap();
+    s.upsert(vec![UpsertRecord::new(q.to_vec()).with_id("q")])
+        .unwrap();
     let r = records(&s).pop().unwrap();
     (r.codes, r.norm)
 }
@@ -192,14 +185,12 @@ fn opts(k: usize, policy: TiePolicy, parallel: bool, filter: Option<FilterExpr>)
         TiePolicy::IncludeAll => (true, None),
         TiePolicy::IncludeUpTo(m) => (true, Some(m)),
     };
-    SearchOptions {
-        k,
-        filter,
-        threads: threads(parallel),
-        with_ties,
-        max_results,
-        ..SearchOptions::default()
-    }
+    SearchOptions::default()
+        .with_k(k)
+        .with_filter(filter)
+        .with_threads(threads(parallel))
+        .with_ties(with_ties)
+        .with_max_results(max_results)
 }
 
 fn policies(k: usize) -> [TiePolicy; 4] {
@@ -227,11 +218,11 @@ fn ids(r: &ultrafine_vec::StoreSearchResult) -> Vec<String> {
 
 #[test]
 fn policy_parse_table() {
-    let o = |k, with_ties, max_results| SearchOptions {
-        k,
-        with_ties,
-        max_results,
-        ..SearchOptions::default()
+    let o = |k, with_ties, max_results| {
+        SearchOptions::default()
+            .with_k(k)
+            .with_ties(with_ties)
+            .with_max_results(max_results)
     };
     assert_eq!(o(5, false, None).tie_policy().unwrap(), TiePolicy::Cut);
     assert_eq!(
@@ -429,18 +420,17 @@ fn sparse_policies_match_brute_force() {
         s.upsert(
             chunk
                 .iter()
-                .map(|(id, g, t)| UpsertRecord {
-                    id: Some(id.clone()),
-                    doc_id: None,
-                    vector: vec![1.0, 0.0, 0.0, 0.0],
-                    payload: json!({ "g": g }),
-                    sparse: Some(
-                        ultrafine_vec::SparseVector::new(
-                            t.iter().map(|x| x.0).collect(),
-                            t.iter().map(|x| x.1).collect(),
+                .map(|(id, g, t)| {
+                    UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
+                        .with_id(id.clone())
+                        .with_payload(json!({ "g": g }))
+                        .with_sparse(
+                            ultrafine_vec::SparseVector::new(
+                                t.iter().map(|x| x.0).collect(),
+                                t.iter().map(|x| x.1).collect(),
+                            )
+                            .unwrap(),
                         )
-                        .unwrap(),
-                    ),
                 })
                 .collect(),
         )

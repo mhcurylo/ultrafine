@@ -54,13 +54,11 @@ fn dense_for(rng: &mut Lcg) -> Vec<f32> {
 }
 
 fn rec(i: usize, rng: &mut Lcg, payload: Value) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(format!("r{i:03}")),
-        doc_id: Some(format!("d{}", i % 7)),
-        vector: dense_for(rng),
-        payload,
-        sparse: sparse_for(rng),
-    }
+    UpsertRecord::new(dense_for(rng))
+        .with_id(format!("r{i:03}"))
+        .with_doc_id(format!("d{}", i % 7))
+        .with_payload(payload)
+        .with_sparse(sparse_for(rng))
 }
 
 /// The `INT16` codes a query is scored with: the store quantizes records and queries alike.
@@ -71,14 +69,8 @@ fn query_codes(q: &[f32]) -> Vec<i64> {
         .metric(Metric::Cosine)
         .in_memory()
         .unwrap();
-    s.upsert(vec![UpsertRecord {
-        id: Some("q".into()),
-        doc_id: None,
-        vector: q.to_vec(),
-        payload: json!({}),
-        sparse: None,
-    }])
-    .unwrap();
+    s.upsert(vec![UpsertRecord::new(q.to_vec()).with_id("q")])
+        .unwrap();
     let page = s.list_page(None, 1, None, true).unwrap();
     page.vectors.unwrap()[0]
         .codes
@@ -177,22 +169,17 @@ fn check_all(store: &VerifiedStore, rng: &mut Lcg, label: &str) {
             for k in [1, 4, 10, 1000] {
                 for with_ties in [false, true] {
                     for parallel in [false, true] {
-                        let opts = SearchOptions {
-                            k,
-                            with_ties,
-                            threads: threads(parallel),
-                            ..SearchOptions::default()
-                        };
+                        let opts = SearchOptions::default()
+                            .with_k(k)
+                            .with_ties(with_ties)
+                            .with_threads(threads(parallel));
                         let (want, beyond) = cut(&all, k, with_ties);
                         assert_eq!(
                             got(store, &q, &sq, w, &opts),
                             (want, beyond),
                             "{label} q{qi} w{w:?} k{k} ties{with_ties}"
                         );
-                        let opts = SearchOptions {
-                            filter: Some(even.clone()),
-                            ..opts
-                        };
+                        let opts = opts.with_filter(even.clone());
                         assert_eq!(
                             got(store, &q, &sq, w, &opts),
                             cut(&evens, k, with_ties),
@@ -253,12 +240,12 @@ fn hybrid_scopes_ttl_and_rejections() {
     let clock = Arc::new(ManualClock::new(0));
     store.set_clock(clock.clone());
     let sv = |w: u16| Some(SparseVector::new(vec![3], vec![w]).unwrap());
-    let r = |i: usize, v: [f32; 2], s, p| UpsertRecord {
-        id: Some(format!("r{i}")),
-        doc_id: Some(format!("d{i}")),
-        vector: v.to_vec(),
-        payload: p,
-        sparse: s,
+    let r = |i: usize, v: [f32; 2], s, p| {
+        UpsertRecord::new(v.to_vec())
+            .with_id(format!("r{i}"))
+            .with_doc_id(format!("d{i}"))
+            .with_payload(p)
+            .with_sparse(s)
     };
     store
         .upsert(vec![
@@ -288,20 +275,11 @@ fn hybrid_scopes_ttl_and_rejections() {
     assert_eq!(ids(1, &all), ["r1", "r0", "r3", "r2"], "cos + sparse");
     clock.set(100);
     assert_eq!(ids(1, &all), ["r0", "r3", "r2"], "TTL hides r1");
-    let o = SearchOptions {
-        allowed_ids: Some(vec!["r2".into(), "r0".into()]),
-        ..SearchOptions::default()
-    };
+    let o = SearchOptions::default().with_allowed_ids(vec!["r2", "r0"]);
     assert_eq!(ids(1, &o), ["r0", "r2"]);
-    let o = SearchOptions {
-        allowed_doc_ids: Some(vec!["d3".into()]),
-        ..SearchOptions::default()
-    };
+    let o = SearchOptions::default().with_allowed_doc_ids(vec!["d3"]);
     assert_eq!(ids(1, &o), ["r3"]);
-    let o = SearchOptions {
-        k: 0,
-        ..SearchOptions::default()
-    };
+    let o = SearchOptions::default().with_k(0);
     assert!(ids(1, &o).is_empty());
 
     assert!(matches!(

@@ -26,13 +26,9 @@ fn vec_for(seed: u64) -> Vec<f32> {
 }
 
 fn rec(id: &str, seed: u64) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(id.to_string()),
-        doc_id: None,
-        vector: vec_for(seed),
-        payload: json!({"k": seed}),
-        sparse: None,
-    }
+    UpsertRecord::new(vec_for(seed))
+        .with_id(id.to_string())
+        .with_payload(json!({"k": seed}))
 }
 
 fn open(dir: &Path, auto_persist: bool, config: StoreConfig) -> VerifiedStore {
@@ -114,13 +110,9 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
 
         assert!(is_closed(store.upsert(vec![rec("x", 3)])));
         assert!(is_closed(store.upsert::<f32>(Vec::new())));
-        assert!(is_closed(store.upsert(vec![UpsertRecord::<f64> {
-            id: Some("y".into()),
-            doc_id: None,
-            vector: vec![0.5; DIM],
-            payload: json!({}),
-            sparse: None,
-        }])));
+        assert!(is_closed(store.upsert(vec![
+            UpsertRecord::<f64>::new(vec![0.5; DIM]).with_id("y")
+        ])));
         assert!(is_closed(store.update("a", Some(&vec_for(9)), None)));
         assert!(is_closed(store.update::<f32>("missing", None, None)));
         assert!(is_closed(store.replace_payload("a", json!({"z": 2}))));

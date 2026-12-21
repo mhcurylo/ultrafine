@@ -37,13 +37,11 @@ pub fn record(i: usize, version: u32) -> UpsertRecord {
     let sparse = (!i.is_multiple_of(3)).then(|| {
         SparseVector::new(vec![(i % 11) as u32, 40], vec![(i % 4 + 1) as u16, 3]).unwrap()
     });
-    UpsertRecord {
-        id: Some(id(i)),
-        doc_id: Some(format!("d{}", i / 2)),
-        vector,
-        payload,
-        sparse,
-    }
+    UpsertRecord::new(vector)
+        .with_id(id(i))
+        .with_doc_id(format!("d{}", i / 2))
+        .with_payload(payload)
+        .with_sparse(sparse)
 }
 
 /// A checkpointed generation (payload index, TTLs, sparse rows), then deletes, overwrites and

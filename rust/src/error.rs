@@ -73,7 +73,5 @@ pub enum UltrafineError {
     Io(#[from] io::Error),
 }
 
-/// Alias kept for the store API.
-pub type StoreError = UltrafineError;
 /// Crate-level result alias.
 pub type Result<T> = std::result::Result<T, UltrafineError>;

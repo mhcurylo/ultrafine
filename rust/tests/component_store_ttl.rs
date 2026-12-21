@@ -30,13 +30,9 @@ fn vec_for(seed: u64) -> Vec<f32> {
 }
 
 fn rec(i: usize, payload: Value) -> UpsertRecord {
-    UpsertRecord {
-        id: Some(format!("r{i}")),
-        doc_id: None,
-        vector: vec_for(i as u64),
-        payload,
-        sparse: None,
-    }
+    UpsertRecord::new(vec_for(i as u64))
+        .with_id(format!("r{i}"))
+        .with_payload(payload)
 }
 
 /// `r{i}` expires at `10 * i` for odd `i`; even records never expire.
@@ -180,10 +176,7 @@ fn search_hides_expired_before_top_k() {
             )
             .unwrap();
         for k in [1usize, 5, 25, 100] {
-            let opts = SearchOptions {
-                k,
-                ..SearchOptions::default()
-            };
+            let opts = SearchOptions::default().with_k(k);
             let got = hit_ids(&store, &q, &opts);
             assert_eq!(got.len(), k.min(visible.len()), "k={k} now={now}");
             assert_eq!(got, hit_ids(&reference, &q, &opts), "k={k} now={now}");
@@ -196,12 +189,10 @@ fn search_hides_expired_before_top_k() {
                 .collect();
             assert!(mmr.iter().all(|id| visible.contains(id)));
             assert_eq!(mmr.len(), k.min(visible.len()));
-            let filtered = SearchOptions {
-                k,
-                allowed_ids: Some((0..n).map(|i| format!("r{i}")).collect()),
-                filter: Some(FilterExpr::from_json(r#"{"op":"gte","key":"i","value":0}"#).unwrap()),
-                ..SearchOptions::default()
-            };
+            let filtered = SearchOptions::default()
+                .with_k(k)
+                .with_allowed_ids((0..n).map(|i| format!("r{i}")))
+                .with_filter(FilterExpr::from_json(r#"{"op":"gte","key":"i","value":0}"#).unwrap());
             assert_eq!(hit_ids(&store, &q, &filtered), got);
             let batch = store.search_rows(std::slice::from_ref(&q), &opts).unwrap();
             assert_eq!(batch[0].hits.len(), got.len());
@@ -272,23 +263,16 @@ fn invalid_expiry_is_rejected_before_writing() {
     assert!(store.replace_payload("r0", bad.clone()).is_err());
     assert!(
         store
-            .upsert(vec![ultrafine_vec::UpsertRecord::<f64> {
-                id: Some("f".into()),
-                doc_id: None,
-                vector: vec![1.0; DIM],
-                payload: bad.clone(),
-                sparse: None,
-            }])
+            .upsert(vec![
+                ultrafine_vec::UpsertRecord::<f64>::new(vec![1.0; DIM])
+                    .with_id("f")
+                    .with_payload(bad.clone())
+            ])
             .is_err()
     );
     let page = store.list_page(None, 10, None, true).unwrap();
-    let exact = ultrafine_vec::ExactRecord {
-        id: "x".into(),
-        doc_id: None,
-        vector: page.vectors.unwrap()[0].clone(),
-        payload: bad,
-        sparse: None,
-    };
+    let exact =
+        ultrafine_vec::ExactRecord::new("x", page.vectors.unwrap()[0].clone()).with_payload(bad);
     assert!(store.upsert_exact(vec![exact]).is_err());
     assert_eq!(store.get("r0").unwrap().unwrap().payload, json!({}));
     assert_eq!(store.len(), 1);
@@ -307,10 +291,7 @@ fn purge_emits_plain_deletes_and_is_unobservable() {
         store.checkpoint().unwrap();
         clock.set(100);
         let q = vec_for(7);
-        let opts = SearchOptions {
-            k: 10,
-            ..SearchOptions::default()
-        };
+        let opts = SearchOptions::default().with_k(10);
         let before_hits = hit_ids(&store, &q, &opts);
         let before_list = ids(&store, None);
         assert_eq!(store.stats().expired_unpurged, 5); // r1, r3, ..., r9
@@ -401,7 +382,7 @@ fn purge_at_t_is_invisible_at_every_later_time() {
                 _ => {
                     let i: usize = id[1..].parse().unwrap();
                     let r = rec(i + 1000, json!({"expires_at_ms": next(100)}));
-                    let r = UpsertRecord { id: Some(id), ..r };
+                    let r = r.with_id(id);
                     a.upsert(vec![r.clone()]).unwrap();
                     b.upsert(vec![r]).unwrap();
                 }
@@ -416,10 +397,7 @@ fn purge_at_t_is_invisible_at_every_later_time() {
             clock_a.set(t2);
             clock_b.set(t2);
             for k in [1usize, 7, 100] {
-                let opts = SearchOptions {
-                    k,
-                    ..SearchOptions::default()
-                };
+                let opts = SearchOptions::default().with_k(k);
                 assert_eq!(hit_ids(&a, &q, &opts), hit_ids(&b, &q, &opts));
             }
             assert_eq!(ids(&a, None), ids(&b, None), "seed={seed} t={t} t2={t2}");

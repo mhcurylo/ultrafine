@@ -621,12 +621,11 @@ impl VerifiedIndex {
             ExactStore::MmapPlusDelta { delta_i16, .. } => delta_i16.extend_from_slice(padded_docs),
             ExactStore::Mmap { .. } => {
                 let old = std::mem::replace(&mut self.exact, ExactStore::Memory(Vec::new()));
-                let ExactStore::Mmap { mmap, path } = old else {
+                let ExactStore::Mmap { mmap, .. } = old else {
                     unreachable!()
                 };
                 self.exact = ExactStore::MmapPlusDelta {
                     base_mmap: mmap,
-                    base_path: path,
                     base_docs: start_slot,
                     delta_i16: padded_docs.to_vec(),
                 };

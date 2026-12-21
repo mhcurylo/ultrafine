@@ -38,12 +38,10 @@ fn store() -> VerifiedStore {
         .unwrap();
     s.upsert(
         (0..400)
-            .map(|i| UpsertRecord {
-                id: Some(format!("r{i:03}")),
-                doc_id: None,
-                vector: vec![1.0, (i % 7) as f32, (i % 3) as f32 - 1.0],
-                payload: payload(i),
-                sparse: None,
+            .map(|i| {
+                UpsertRecord::new(vec![1.0, (i % 7) as f32, (i % 3) as f32 - 1.0])
+                    .with_id(format!("r{i:03}"))
+                    .with_payload(payload(i))
             })
             .collect(),
     )
@@ -103,11 +101,7 @@ fn filters_index_their_keys_and_match_a_payload_scan() {
         let page = s.list_page(Some(&f), 1000, None, false).unwrap();
         let paged: Vec<String> = page.records.into_iter().map(|r| r.id).collect();
         assert_eq!(paged, want, "list_page {js}");
-        let opts = SearchOptions {
-            k: 1000,
-            filter: Some(f.clone()),
-            ..SearchOptions::default()
-        };
+        let opts = SearchOptions::default().with_k(1000).with_filter(f.clone());
         let mut got: Vec<String> = s
             .search(&[1.0, 0.0, 0.0], &opts)
             .unwrap()

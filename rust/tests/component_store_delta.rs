@@ -30,13 +30,10 @@ fn record(i: usize, s: &mut u64, version: u32) -> UpsertRecord {
     }
     let sparse = (!i.is_multiple_of(4))
         .then(|| SparseVector::new(vec![(i % 7) as u32, 9], vec![(i % 5 + 1) as u16, 2]).unwrap());
-    UpsertRecord {
-        id: Some(format!("r{i:05}")),
-        doc_id: None,
-        vector,
-        payload: json!({"g": i % 5, "v": version}),
-        sparse,
-    }
+    UpsertRecord::new(vector)
+        .with_id(format!("r{i:05}"))
+        .with_payload(json!({"g": i % 5, "v": version}))
+        .with_sparse(sparse)
 }
 
 /// Rows written in batches of 1..=37 (many Delta parts, one fold past 4096 rows), with
@@ -91,12 +88,10 @@ fn check(metric: Metric, n: usize) {
     ] {
         for threads in [INLINE, None] {
             for k in [1usize, 10, 100] {
-                let opts = SearchOptions {
-                    k,
-                    filter: filter.clone(),
-                    threads,
-                    ..SearchOptions::default()
-                };
+                let opts = SearchOptions::default()
+                    .with_k(k)
+                    .with_filter(filter.clone())
+                    .with_threads(threads);
                 let ctx = format!("{metric:?} n{n} k{k} {filter:?} {threads:?}");
                 for q in &queries {
                     let a = delta.search(q, &opts).unwrap();

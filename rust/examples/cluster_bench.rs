@@ -178,12 +178,10 @@ fn hits(r: &StoreSearchResult) -> Vec<(String, u64)> {
 }
 
 fn opts(filter: Option<FilterExpr>, threads: Threads) -> SearchOptions {
-    SearchOptions {
-        k: K,
-        filter,
-        threads,
-        ..Default::default()
-    }
+    SearchOptions::default()
+        .with_k(K)
+        .with_filter(filter)
+        .with_threads(threads)
 }
 
 fn measure(
@@ -434,21 +432,9 @@ fn main() {
             }
             let p = rows[row];
             if template.len() < tail {
-                template.push(ExactRecord {
-                    id: String::new(),
-                    doc_id: None,
-                    vector: v.clone(),
-                    payload: json!(null),
-                    sparse: None,
-                });
+                template.push(ExactRecord::new(String::new(), v.clone()).with_payload(json!(null)));
             }
-            let rec = ExactRecord {
-                id: r.id,
-                doc_id: None,
-                vector: v,
-                payload: payload(row, p),
-                sparse: None,
-            };
+            let rec = ExactRecord::new(r.id, v).with_payload(payload(row, p));
             for (f, &k) in floor_of.iter().enumerate() {
                 if p.0 == k || p.1 == Some(k) {
                     floor_recs[f].push(rec.clone());

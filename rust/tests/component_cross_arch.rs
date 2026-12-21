@@ -69,12 +69,10 @@ fn store(metric: Metric) -> VerifiedStore {
         corpus()
             .into_iter()
             .enumerate()
-            .map(|(i, v)| UpsertRecord {
-                id: Some(format!("d{i:05}")),
-                doc_id: None,
-                vector: v,
-                payload: json!({"g": i % 7}),
-                sparse: None,
+            .map(|(i, v)| {
+                UpsertRecord::new(v)
+                    .with_id(format!("d{i:05}"))
+                    .with_payload(json!({"g": i % 7}))
             })
             .collect(),
     )
@@ -122,11 +120,11 @@ fn transcript(metric: Metric) -> String {
         }),
     ] {
         for k in [1usize, 10, 50] {
-            let opts = |parallel| SearchOptions {
-                k,
-                filter: filter.clone(),
-                threads: threads(parallel),
-                ..SearchOptions::default()
+            let opts = |parallel| {
+                SearchOptions::default()
+                    .with_k(k)
+                    .with_filter(filter.clone())
+                    .with_threads(threads(parallel))
             };
             out += &format!("== {filter:?} k={k}\n");
             for q in &qs {
@@ -194,11 +192,11 @@ fn mmr_transcript() -> String {
     ] {
         for (k, fetch_k) in [(5usize, 20usize), (10, 50), (20, 200)] {
             for lambda in [0.0f32, 0.3, 0.5, 0.9, 1.0] {
-                let opts = |parallel| SearchOptions {
-                    k,
-                    filter: filter.clone(),
-                    threads: threads(parallel),
-                    ..SearchOptions::default()
+                let opts = |parallel| {
+                    SearchOptions::default()
+                        .with_k(k)
+                        .with_filter(filter.clone())
+                        .with_threads(threads(parallel))
                 };
                 out += &format!("== {filter:?} k={k} fetch_k={fetch_k} lambda={lambda}\n");
                 for q in &qs {

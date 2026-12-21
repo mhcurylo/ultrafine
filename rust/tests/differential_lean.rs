@@ -274,12 +274,10 @@ fn differential_rust_vs_lean_post_tombstone_store() {
         .in_memory()
         .unwrap();
     let recs: Vec<UpsertRecord> = (0..32)
-        .map(|i| UpsertRecord {
-            id: Some(format!("doc_{i:02}")),
-            doc_id: None,
-            vector: docs[i * 384..(i + 1) * 384].to_vec(),
-            payload: serde_json::json!({"i": i}),
-            sparse: None,
+        .map(|i| {
+            UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
+                .with_id(format!("doc_{i:02}"))
+                .with_payload(serde_json::json!({"i": i}))
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -301,13 +299,7 @@ fn differential_rust_vs_lean_post_tombstone_store() {
     for (qi, lean) in lean_results.iter().enumerate() {
         let q = &queries[qi * 384..(qi + 1) * 384];
         let sres = store
-            .search(
-                q,
-                &SearchOptions {
-                    k: 5,
-                    ..Default::default()
-                },
-            )
+            .search(q, &SearchOptions::default().with_k(5))
             .unwrap();
         assert_eq!(sres.cert.total_docs, 22);
         assert_eq!(sres.cert.tau, lean.0);
@@ -413,13 +405,11 @@ fn run_rust_wal_steps(docs: &[f32], dir: &std::path::Path, steps: &[DiffWalStep]
         match step {
             DiffWalStep::Upsert(id, vidx, ptag) => {
                 store
-                    .upsert(vec![UpsertRecord {
-                        id: Some(id.clone()),
-                        doc_id: None,
-                        vector: docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec(),
-                        payload: serde_json::json!({ "vidx": vidx, "ptag": ptag }),
-                        sparse: None,
-                    }])
+                    .upsert(vec![
+                        UpsertRecord::new(docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec())
+                            .with_id(id.clone())
+                            .with_payload(serde_json::json!({ "vidx": vidx, "ptag": ptag })),
+                    ])
                     .unwrap();
             }
             DiffWalStep::Delete(id) => {
@@ -516,22 +506,17 @@ fn differential_rust_vs_lean_wal_replay_and_search_parity() {
         .unwrap();
     let oracle_recs: Vec<UpsertRecord> = lean_live
         .iter()
-        .map(|(id, vidx, ptag)| UpsertRecord {
-            id: Some(id.clone()),
-            doc_id: None,
-            vector: docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec(),
-            payload: serde_json::json!({ "vidx": vidx, "ptag": ptag }),
-            sparse: None,
+        .map(|(id, vidx, ptag)| {
+            UpsertRecord::new(docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec())
+                .with_id(id.clone())
+                .with_payload(serde_json::json!({ "vidx": vidx, "ptag": ptag }))
         })
         .collect();
     oracle_store.upsert(oracle_recs).unwrap();
 
     for qi in 0..8 {
         let q = &queries[qi * WAL_DIM..(qi + 1) * WAL_DIM];
-        let opts = SearchOptions {
-            k: 4,
-            ..Default::default()
-        };
+        let opts = SearchOptions::default().with_k(4);
         let got = reloaded.search(q, &opts).unwrap();
         let exp = oracle_store.search(q, &opts).unwrap();
         let got_ids: Vec<&str> = got.hits.iter().map(|h| h.id.as_str()).collect();
@@ -971,12 +956,10 @@ fn differential_rust_layered_sparse_vs_lean_top_k_with_ties() {
         let ws = idx.iter().map(|_| 1 + (next() % 3) as u16).collect();
         SparseVector::new(idx, ws).unwrap()
     };
-    let rec = |i: usize, sv: SparseVector| UpsertRecord {
-        id: Some(format!("r{i}")),
-        doc_id: None,
-        vector: vec![1.0, (i % 7) as f32, 0.5, -1.0],
-        payload: serde_json::json!({}),
-        sparse: Some(sv),
+    let rec = |i: usize, sv: SparseVector| {
+        UpsertRecord::new(vec![1.0, (i % 7) as f32, 0.5, -1.0])
+            .with_id(format!("r{i}"))
+            .with_sparse(sv)
     };
     let store = VerifiedStore::in_memory(Some(4), Metric::Cosine).unwrap();
     let mut live: std::collections::BTreeMap<usize, SparseVector> = Default::default();
@@ -1017,11 +1000,7 @@ fn differential_rust_layered_sparse_vs_lean_top_k_with_ties() {
             .collect();
         let layers: Vec<Vec<(usize, u64)>> = scored.chunks(700).map(<[_]>::to_vec).collect();
         for k in [1, 3, 10, 50] {
-            let opts = SearchOptions {
-                k,
-                with_ties: true,
-                ..SearchOptions::default()
-            };
+            let opts = SearchOptions::default().with_k(k).with_ties(true);
             let mut rust: Vec<(usize, u64)> = store
                 .search_sparse(&q, &sparse_of(&opts))
                 .unwrap()

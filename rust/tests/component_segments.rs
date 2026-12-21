@@ -1,7 +1,8 @@
 //! A segmented search over parts must equal one index over every row (indices and scores).
 
 use std::num::NonZeroUsize;
-use ultrafine_vec::{VerifiedIndex, search_segments_f32};
+use ultrafine_vec::VerifiedIndex;
+use ultrafine_vec::engine::search_segments_f32;
 
 fn rows(n: usize, dim: usize, seed: u64) -> Vec<f32> {
     let mut s = seed;

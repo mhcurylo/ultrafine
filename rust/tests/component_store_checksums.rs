@@ -39,14 +39,13 @@ fn build(n: usize, dim: usize) -> TempDir {
     let tmp = TempDir::new().unwrap();
     let store = open(tmp.path(), Some(dim));
     let recs: Vec<UpsertRecord> = (0..n)
-        .map(|i| UpsertRecord {
-            id: Some(format!("r{i}")),
-            doc_id: None,
-            vector: vec_for(i as u64, dim),
-            payload: json!({"i": i, "text": format!("chunk number {i}")}),
-            sparse: (i % 2 == 0).then(|| {
-                SparseVector::new(vec![i as u32, 100_000], vec![1 + i as u16, 7]).unwrap()
-            }),
+        .map(|i| {
+            UpsertRecord::new(vec_for(i as u64, dim))
+                .with_id(format!("r{i}"))
+                .with_payload(json!({"i": i, "text": format!("chunk number {i}")}))
+                .with_sparse((i % 2 == 0).then(|| {
+                    SparseVector::new(vec![i as u32, 100_000], vec![1 + i as u16, 7]).unwrap()
+                }))
         })
         .collect();
     store.upsert(recs).unwrap();

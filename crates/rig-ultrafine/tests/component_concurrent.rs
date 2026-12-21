@@ -156,15 +156,13 @@ fn reference(s: &UltrafineVectorStore, i: usize) -> Ranked {
             }),
         ),
     };
-    let opts = SearchOptions {
-        k,
-        filter,
-        score_threshold: threshold,
-        threshold_on_raw: true,
-        dedup_by_doc_id: true,
-        threads: INLINE,
-        ..SearchOptions::default()
-    };
+    let opts = SearchOptions::default()
+        .with_k(k)
+        .with_filter(filter)
+        .with_score_threshold(threshold)
+        .with_threshold_on_raw(true)
+        .with_dedup_by_doc_id(true)
+        .with_threads(INLINE);
     let r = s.store().search(q, &opts).unwrap();
     r.hits
         .into_iter()
@@ -246,17 +244,15 @@ async fn same_filter_calls_coalesce_and_equal_sequential() {
     };
     let want: Vec<Ranked> = (0..64)
         .map(|i| {
-            let opts = SearchOptions {
-                k: 10,
-                filter: Some(FilterExpr::Eq {
+            let opts = SearchOptions::default()
+                .with_k(10)
+                .with_filter(FilterExpr::Eq {
                     key: "g".into(),
                     value: json!((i % 2) as i64),
-                }),
-                threshold_on_raw: true,
-                dedup_by_doc_id: true,
-                threads: INLINE,
-                ..SearchOptions::default()
-            };
+                })
+                .with_threshold_on_raw(true)
+                .with_dedup_by_doc_id(true)
+                .with_threads(INLINE);
             let q = &query_vectors()[&format!("q{}", i % 64)];
             s.store()
                 .search(q, &opts)

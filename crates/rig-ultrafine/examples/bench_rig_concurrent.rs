@@ -234,17 +234,15 @@ async fn run(
                 let ids: Vec<String> = if mode != Mode::C {
                     // The adapter's options, by hand: A on the Tokio worker with the whole
                     // pool, B in `spawn_blocking` on one thread.
-                    let opts = SearchOptions {
-                        k: K,
-                        threshold_on_raw: true,
-                        dedup_by_doc_id: true,
-                        filter: filtered.then(|| FilterExpr::Eq {
+                    let opts = SearchOptions::default()
+                        .with_k(K)
+                        .with_threshold_on_raw(true)
+                        .with_dedup_by_doc_id(true)
+                        .with_filter(filtered.then(|| FilterExpr::Eq {
                             key: "g".into(),
                             value: json!((qi % 100) as i64),
-                        }),
-                        threads: if mode == Mode::B { INLINE } else { None },
-                        ..SearchOptions::default()
-                    };
+                        }))
+                        .with_threads(if mode == Mode::B { INLINE } else { None });
                     let r = if mode == Mode::A {
                         store.search(&queries[qi], &opts).unwrap()
                     } else {
@@ -748,13 +746,11 @@ fn median(v: &mut [f64]) -> f64 {
 
 /// The options the adapter builds for an unfiltered `top_n` (cosine store).
 fn adapter_opts(threads: ultrafine_vec::Threads) -> SearchOptions {
-    SearchOptions {
-        k: K,
-        threshold_on_raw: true,
-        dedup_by_doc_id: true,
-        threads,
-        ..SearchOptions::default()
-    }
+    SearchOptions::default()
+        .with_k(K)
+        .with_threshold_on_raw(true)
+        .with_dedup_by_doc_id(true)
+        .with_threads(threads)
 }
 
 /// One wave as the coalescer runs it: Q = 1 alone, Q > 1 as one `search_batch`.
@@ -893,12 +889,11 @@ fn main() {
             .enumerate()
             // Records as `insert_documents` writes them: `<doc>#<chunk>` with a doc id, so the
             // adapter's `dedup_by_doc_id` does real work (4×k fetch, as in production).
-            .map(|(i, v)| UpsertRecord::<f64> {
-                id: Some(format!("d{i:06}#0")),
-                doc_id: Some(format!("d{i:06}")),
-                vector: v,
-                payload: json!({"g": (i % 100) as i64}),
-                sparse: None,
+            .map(|(i, v)| {
+                UpsertRecord::<f64>::new(v)
+                    .with_id(format!("d{i:06}#0"))
+                    .with_doc_id(format!("d{i:06}"))
+                    .with_payload(json!({"g": (i % 100) as i64}))
             })
             .collect();
         store.upsert(recs).unwrap();

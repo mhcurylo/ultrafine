@@ -38,15 +38,12 @@ fn record(i: usize, s: &mut u64) -> UpsertRecord {
     } else {
         json!(TENANTS[i % 3])
     };
-    UpsertRecord {
-        id: Some(format!("r{i:05}")),
-        doc_id: None,
-        vector,
-        payload: json!({"tenant": tenant, "year": 2000 + (i % 7), "i": i}),
-        sparse: Some(
+    UpsertRecord::new(vector)
+        .with_id(format!("r{i:05}"))
+        .with_payload(json!({"tenant": tenant, "year": 2000 + (i % 7), "i": i}))
+        .with_sparse(
             SparseVector::new(vec![(i % 5) as u32, 9], vec![(i % 3 + 1) as u16, 2]).unwrap(),
-        ),
-    }
+        )
 }
 
 fn listed(store: &VerifiedStore) -> Vec<StoredRecord> {
@@ -78,12 +75,10 @@ fn answers(store: &VerifiedStore, seed: u64) -> Vec<Vec<(String, u64)>> {
     for _ in 0..4 {
         let q: Vec<f32> = (0..DIM).map(|_| lcg(&mut s)).collect();
         for f in &filters {
-            let opts = SearchOptions {
-                k: 12,
-                filter: f.clone(),
-                with_ties: true,
-                ..Default::default()
-            };
+            let opts = SearchOptions::default()
+                .with_k(12)
+                .with_filter(f.clone())
+                .with_ties(true);
             let r = store.search(&q, &opts).unwrap();
             out.push(
                 r.hits
@@ -91,11 +86,7 @@ fn answers(store: &VerifiedStore, seed: u64) -> Vec<Vec<(String, u64)>> {
                     .map(|h| (h.id.clone(), h.score.to_bits()))
                     .collect(),
             );
-            let opts = SearchOptions {
-                k: 12,
-                filter: f.clone(),
-                ..Default::default()
-            };
+            let opts = SearchOptions::default().with_k(12).with_filter(f.clone());
             let r = store.search_sparse(&sparse, &sparse_of(&opts)).unwrap();
             out.push(r.hits.iter().map(|h| (h.id.clone(), h.score)).collect());
             let r = store
@@ -285,10 +276,7 @@ fn cluster_by_orders_each_index_kind() {
         let recs: Vec<UpsertRecord> = values
             .iter()
             .enumerate()
-            .map(|(i, v)| UpsertRecord {
-                payload: json!({ "f": v }),
-                ..record(i + 1, &mut s)
-            })
+            .map(|(i, v)| record(i + 1, &mut s).with_payload(json!({ "f": v })))
             .collect();
         store.upsert(recs).unwrap();
         store.cluster_by(Some("f")).unwrap();
