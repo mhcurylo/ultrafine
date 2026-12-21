@@ -107,16 +107,22 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     );
 
     assert_eq!(
-        store.try_get("doc_00").unwrap().unwrap().payload["text"],
+        store.get("doc_00").unwrap().unwrap().payload["text"],
         "patched_00"
     );
     assert_eq!(
-        store.try_get("doc_20").unwrap().unwrap().payload["text"],
+        store.get("doc_20").unwrap().unwrap().payload["text"],
         "delta_new_20"
     );
-    assert!(store.try_get("doc_01").unwrap().is_none());
-    assert_eq!(store.get_many(&["doc_00".into(), "doc_03".into()]).len(), 2);
-    assert_eq!(store.list(None, Some(5)).len(), 5);
+    assert!(store.get("doc_01").unwrap().is_none());
+    assert_eq!(
+        store
+            .get_many(&["doc_00".into(), "doc_03".into()])
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(store.list(None, Some(5)).unwrap().len(), 5);
 
     let res = store
         .search(
@@ -157,15 +163,15 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     let reloaded = VerifiedStore::options().load(&dir).unwrap();
     assert_eq!(reloaded.len(), 19);
     assert_eq!(
-        reloaded.try_get("doc_00").unwrap().unwrap().payload["text"],
+        reloaded.get("doc_00").unwrap().unwrap().payload["text"],
         "patched_00"
     );
     assert_eq!(
-        reloaded.try_get("doc_20").unwrap().unwrap().payload["text"],
+        reloaded.get("doc_20").unwrap().unwrap().payload["text"],
         "delta_new_20"
     );
     assert!(
-        reloaded.try_get("doc_04").unwrap().unwrap().payload["text"]
+        reloaded.get("doc_04").unwrap().unwrap().payload["text"]
             .as_str()
             .unwrap()
             .starts_with("chunk_04:")
@@ -202,7 +208,7 @@ fn component_payload_corruption_failures_caught() {
     let pbin = base.join(format!("{gen_name}/payloads.bin"));
     let orig_bytes = fs::read(&pbin).unwrap();
 
-    // Corrupt payload byte -> CRC32 mismatch caught on try_get and search
+    // Corrupt payload byte -> CRC32 mismatch caught on get and search
     let crc_dir = tmp.path().join("crc_bad");
     copy_dir_all(&base, &crc_dir);
     let mut bad_crc = orig_bytes.clone();
@@ -213,10 +219,7 @@ fn component_payload_corruption_failures_caught() {
         .durability(Durability::Manual)
         .load(&crc_dir)
         .unwrap();
-    assert!(matches!(
-        s_crc.try_get("k0"),
-        Err(StoreError::CorruptIndex(_))
-    ));
+    assert!(matches!(s_crc.get("k0"), Err(StoreError::CorruptIndex(_))));
     assert!(matches!(
         s_crc.search(&docs[..384], &SearchOptions::default()),
         Err(StoreError::CorruptIndex(_))
@@ -267,13 +270,10 @@ fn component_payload_corruption_failures_caught() {
         .durability(Durability::Manual)
         .load(&len_mis)
         .unwrap();
-    assert!(matches!(
-        s_lm.try_get("k0"),
-        Err(StoreError::CorruptIndex(_))
-    ));
+    assert!(matches!(s_lm.get("k0"), Err(StoreError::CorruptIndex(_))));
     s_lm.close().unwrap();
 
-    // Valid CRC32 frame containing invalid JSON bytes -> CorruptIndex on try_get
+    // Valid CRC32 frame containing invalid JSON bytes -> CorruptIndex on get
     let json_dir = tmp.path().join("bad_json_frame");
     copy_dir_all(&base, &json_dir);
     let mut crafted = Vec::new();
@@ -298,10 +298,7 @@ fn component_payload_corruption_failures_caught() {
         .durability(Durability::Manual)
         .load(&json_dir)
         .unwrap();
-    assert!(matches!(
-        s_badj.try_get("k0"),
-        Err(StoreError::CorruptIndex(_))
-    ));
+    assert!(matches!(s_badj.get("k0"), Err(StoreError::CorruptIndex(_))));
     s_badj.close().unwrap();
 
     // A truncated store_state.bin -> CorruptIndex

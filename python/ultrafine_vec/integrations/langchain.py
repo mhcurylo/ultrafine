@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
@@ -30,14 +29,14 @@ def _record_to_document(rec: StoredRecord | SearchHit) -> Document:
 
 def _translate_lc_filter(
     filt: Any,
-) -> tuple[str | None, Callable[[dict[str, Any]], bool] | None]:
+) -> tuple[dict[str, Any] | None, Callable[[dict[str, Any]], bool] | None]:
     if filt is None:
         return None, None
     if callable(filt):
         return None, filt
     if isinstance(filt, dict):
         if "op" in filt:
-            return json.dumps(filt), None
+            return filt, None
         clauses = []
         for k, v in filt.items():
             if isinstance(v, list):
@@ -47,7 +46,7 @@ def _translate_lc_filter(
         if not clauses:
             return None, None
         expr = clauses[0] if len(clauses) == 1 else {"op": "and", "filters": clauses}
-        return json.dumps(expr), None
+        return expr, None
     raise ValueError(f"Unsupported filter type: {type(filt).__name__}")
 
 
@@ -158,10 +157,10 @@ class UltrafineVectorStore(VectorStore):
 
     def _resolve_filter(
         self, filter: Any
-    ) -> tuple[str | None, list[str] | None, bool]:
-        filter_json, pred = _translate_lc_filter(filter)
+    ) -> tuple[dict[str, Any] | None, list[str] | None, bool]:
+        expr, pred = _translate_lc_filter(filter)
         if pred is None:
-            return filter_json, None, False
+            return expr, None, False
         allowed = [
             rec["id"]
             for rec in self._store.list()
@@ -185,14 +184,14 @@ class UltrafineVectorStore(VectorStore):
         **kwargs: Any,
     ) -> list[tuple[Document, float]]:
         reject_unknown_kwargs("similarity_search", kwargs, ("score_threshold",))
-        filter_json, allowed_ids, empty_pred = self._resolve_filter(filter)
+        expr, allowed_ids, empty_pred = self._resolve_filter(filter)
         if empty_pred:
             return []
         q = np.ascontiguousarray(embedding, dtype=np.float32).reshape(-1)
         hits, _ = self._store.search(
             q,
             k=k,
-            filter_json=filter_json,
+            filter=expr,
             allowed_ids=allowed_ids,
             score_threshold=kwargs.get("score_threshold"),
             threshold_on_raw=True,
@@ -249,7 +248,7 @@ class UltrafineVectorStore(VectorStore):
         **kwargs: Any,
     ) -> list[Document]:
         reject_unknown_kwargs("max_marginal_relevance_search", kwargs)
-        filter_json, allowed_ids, empty_pred = self._resolve_filter(filter)
+        expr, allowed_ids, empty_pred = self._resolve_filter(filter)
         if empty_pred:
             return []
         q = np.ascontiguousarray(embedding, dtype=np.float32).reshape(-1)
@@ -258,7 +257,7 @@ class UltrafineVectorStore(VectorStore):
             k=k,
             fetch_k=fetch_k,
             lambda_mult=lambda_mult,
-            filter_json=filter_json,
+            filter=expr,
             allowed_ids=allowed_ids,
         )
         return [_record_to_document(h) for h in hits]

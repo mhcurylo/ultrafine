@@ -77,7 +77,7 @@ fn close_is_idempotent_and_reads_keep_working() {
     store.flush().unwrap();
 
     assert_eq!(store.len(), 2);
-    assert!(store.get("a").is_some());
+    assert!(store.get("a").unwrap().is_some());
     assert_eq!(store.count(None).unwrap(), 2);
     let res = store
         .search(&vec_for(1), &SearchOptions::default())
@@ -146,7 +146,7 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
         // lock released: a new writer can load and sees the pre-close state.
         let again = VerifiedStore::options().mmap(false).load(&dir).unwrap();
         assert_eq!(again.len(), 1);
-        assert!(again.get("a").is_some());
+        assert!(again.get("a").unwrap().is_some());
         again.upsert(vec![rec("b", 2)]).unwrap();
     }
 }
@@ -174,8 +174,8 @@ fn ops_before_close_survive_with_relaxed_fsync() {
             .load(tmp.path())
             .unwrap();
         assert_eq!(reloaded.len(), 2);
-        assert!(reloaded.get("a").is_none());
-        assert!(reloaded.get("b").is_some() && reloaded.get("c").is_some());
+        assert!(reloaded.get("a").unwrap().is_none());
+        assert!(reloaded.get("b").unwrap().is_some() && reloaded.get("c").unwrap().is_some());
     }
 }
 

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::certificate::PySearchCertificate;
 use crate::convert::{
-    Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d, parse_filter_opt,
+    Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d, parse_filter,
     payloads_from_py, py_to_json,
 };
 use crate::errors::{DetachChecked, to_py_err, value_err};
@@ -15,10 +15,10 @@ use crate::to_py::{
     stats_to_py, verify_report_to_py,
 };
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyString};
 use ultrafine_vec::FieldIndexType;
-use ultrafine_vec::FilterExpr;
 use ultrafine_vec::SparseVector;
 use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 use ultrafine_vec::{Durability, StoreConfig, StoreOptions, ThreadBudget, threads_from};
@@ -466,50 +466,51 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    fn delete_by_filter(&self, py: Python<'_>, filter_json: String) -> PyResult<usize> {
-        let filter = FilterExpr::from_json(&filter_json).map_err(to_py_err)?;
+    fn delete_by_filter(&self, py: Python<'_>, filter: &Bound<'_, PyAny>) -> PyResult<usize> {
+        let filter = parse_filter(Some(filter))?
+            .ok_or_else(|| PyTypeError::new_err("delete_by_filter needs a filter, not None"))?;
         py.detach_checked(|| self.inner.delete_by_filter(&filter))
             .map_err(to_py_err)
     }
 
     fn get(&self, py: Python<'_>, id: String) -> PyResult<Option<Py<PyAny>>> {
         let rec = py
-            .detach_checked(|| self.inner.try_get(&id))
+            .detach_checked(|| self.inner.get(&id))
             .map_err(to_py_err)?;
         rec.map(|r| record_to_py(py, &r)).transpose()
     }
 
     fn get_many(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<Vec<Py<PyAny>>> {
         let recs = py
-            .detach_checked(|| self.inner.try_get_many(&ids))
+            .detach_checked(|| self.inner.get_many(&ids))
             .map_err(to_py_err)?;
         records_to_py(py, &recs)
     }
 
-    #[pyo3(signature = (filter_json=None, limit=None))]
+    #[pyo3(signature = (filter=None, limit=None))]
     fn list(
         &self,
         py: Python<'_>,
-        filter_json: Option<String>,
+        filter: Option<Bound<'_, PyAny>>,
         limit: Option<usize>,
     ) -> PyResult<Vec<Py<PyAny>>> {
-        let filter = parse_filter_opt(filter_json.as_deref())?;
+        let filter = parse_filter(filter.as_ref())?;
         let recs = py
-            .detach_checked(|| self.inner.try_list(filter.as_ref(), limit))
+            .detach_checked(|| self.inner.list(filter.as_ref(), limit))
             .map_err(to_py_err)?;
         records_to_py(py, &recs)
     }
 
-    #[pyo3(signature = (filter_json=None, limit=1000, cursor=None, with_vectors=false))]
+    #[pyo3(signature = (filter=None, limit=1000, cursor=None, with_vectors=false))]
     fn list_page(
         &self,
         py: Python<'_>,
-        filter_json: Option<String>,
+        filter: Option<Bound<'_, PyAny>>,
         limit: usize,
         cursor: Option<(u64, u64)>,
         with_vectors: bool,
     ) -> PyResult<Py<PyAny>> {
-        let filter = parse_filter_opt(filter_json.as_deref())?;
+        let filter = parse_filter(filter.as_ref())?;
         let cursor = cursor.map(|(epoch, slot)| ListCursor { epoch, slot });
         let page = py
             .detach_checked(|| {
@@ -569,14 +570,14 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (query, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, k=10, filter=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
         py: Python<'_>,
         query: &Bound<'_, PyAny>,
         k: usize,
-        filter_json: Option<String>,
+        filter: Option<Bound<'_, PyAny>>,
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
         score_threshold: Option<f64>,
@@ -587,7 +588,7 @@ impl PyVerifiedStore {
         max_results: Option<usize>,
     ) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate)> {
         let q = extract_vector_f32_or_f64(query)?;
-        let filter = parse_filter_opt(filter_json.as_deref())?;
+        let filter = parse_filter(filter.as_ref())?;
         let opts = SearchOptions {
             k,
             filter,
@@ -606,26 +607,26 @@ impl PyVerifiedStore {
         search_result_to_py(py, res)
     }
 
-    #[pyo3(signature = (queries, k=10, filter_json=None, score_threshold=None, threads=None, with_ties=false, max_results=None, filters_json=None))]
+    #[pyo3(signature = (queries, k=10, filter=None, score_threshold=None, threads=None, with_ties=false, max_results=None, filters=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_batch(
         &self,
         py: Python<'_>,
         queries: &Bound<'_, PyAny>,
         k: usize,
-        filter_json: Option<String>,
+        filter: Option<Bound<'_, PyAny>>,
         score_threshold: Option<f64>,
         threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
-        filters_json: Option<Vec<Option<String>>>,
+        filters: Option<Vec<Option<Bound<'_, PyAny>>>>,
     ) -> PyResult<Vec<(Vec<Py<PyAny>>, PySearchCertificate)>> {
         let rows = extract_vectors_2d(queries)?;
-        let filter = parse_filter_opt(filter_json.as_deref())?;
-        let per_query = filters_json
+        let filter = parse_filter(filter.as_ref())?;
+        let per_query = filters
             .map(|fs| {
                 fs.iter()
-                    .map(|f| parse_filter_opt(f.as_deref()))
+                    .map(|f| parse_filter(f.as_ref()))
                     .collect::<PyResult<Vec<_>>>()
             })
             .transpose()?;
@@ -654,7 +655,7 @@ impl PyVerifiedStore {
             .collect()
     }
 
-    #[pyo3(signature = (query, k=10, fetch_k=20, lambda_mult=0.5, filter_json=None, allowed_ids=None, allowed_doc_ids=None, threads=None))]
+    #[pyo3(signature = (query, k=10, fetch_k=20, lambda_mult=0.5, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_mmr(
         &self,
@@ -663,13 +664,13 @@ impl PyVerifiedStore {
         k: usize,
         fetch_k: usize,
         lambda_mult: f32,
-        filter_json: Option<String>,
+        filter: Option<Bound<'_, PyAny>>,
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
         threads: Option<usize>,
     ) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate)> {
         let q = extract_vector_f32_or_f64(query)?;
-        let filter = parse_filter_opt(filter_json.as_deref())?;
+        let filter = parse_filter(filter.as_ref())?;
         let opts = SearchOptions {
             k,
             filter,
@@ -746,9 +747,9 @@ impl PyVerifiedStore {
         payload_indexes_to_py(py, schema)
     }
 
-    #[pyo3(signature = (filter_json=None))]
-    fn count(&self, py: Python<'_>, filter_json: Option<String>) -> PyResult<usize> {
-        let filter = parse_filter_opt(filter_json.as_deref())?;
+    #[pyo3(signature = (filter=None))]
+    fn count(&self, py: Python<'_>, filter: Option<Bound<'_, PyAny>>) -> PyResult<usize> {
+        let filter = parse_filter(filter.as_ref())?;
         py.detach_checked(|| self.inner.count(filter.as_ref()))
             .map_err(to_py_err)
     }
@@ -758,7 +759,7 @@ impl PyVerifiedStore {
         self.inner.sparse_scale()
     }
 
-    #[pyo3(signature = (indices, weights, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (indices, weights, k=10, filter=None, allowed_ids=None, allowed_doc_ids=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_sparse(
         &self,
@@ -766,7 +767,7 @@ impl PyVerifiedStore {
         indices: Vec<u32>,
         weights: Vec<f64>,
         k: usize,
-        filter_json: Option<String>,
+        filter: Option<Bound<'_, PyAny>>,
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
         with_ties: bool,
@@ -775,7 +776,7 @@ impl PyVerifiedStore {
         let q = self.sparse_vector(indices, &weights, false)?;
         let opts = SearchOptions {
             k,
-            filter: parse_filter_opt(filter_json.as_deref())?,
+            filter: parse_filter(filter.as_ref())?,
             allowed_ids,
             allowed_doc_ids,
             with_ties,
@@ -788,7 +789,7 @@ impl PyVerifiedStore {
         sparse_result_to_py(py, &res)
     }
 
-    #[pyo3(signature = (query, indices, weights, w_dense=1, w_sparse=1, k=10, filter_json=None, allowed_ids=None, allowed_doc_ids=None, threads=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, indices, weights, w_dense=1, w_sparse=1, k=10, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_hybrid(
         &self,
@@ -799,7 +800,7 @@ impl PyVerifiedStore {
         w_dense: u32,
         w_sparse: u32,
         k: usize,
-        filter_json: Option<String>,
+        filter: Option<Bound<'_, PyAny>>,
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
         threads: Option<usize>,
@@ -810,7 +811,7 @@ impl PyVerifiedStore {
         let sq = self.sparse_vector(indices, &weights, false)?;
         let opts = SearchOptions {
             k,
-            filter: parse_filter_opt(filter_json.as_deref())?,
+            filter: parse_filter(filter.as_ref())?,
             allowed_ids,
             allowed_doc_ids,
             threads: threads_from(threads).map_err(to_py_err)?,

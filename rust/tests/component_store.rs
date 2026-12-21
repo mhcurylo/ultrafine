@@ -82,7 +82,10 @@ fn component_store_crud_strict_update_and_compact() {
         }])
         .unwrap();
     assert_eq!(store.len(), 3);
-    assert_eq!(store.get("a").unwrap().payload["text"], "alpha-updated");
+    assert_eq!(
+        store.get("a").unwrap().unwrap().payload["text"],
+        "alpha-updated"
+    );
 
     assert!(
         store
@@ -95,12 +98,14 @@ fn component_store_crud_strict_update_and_compact() {
             .unwrap()
     );
     assert!(!store.update("missing_id", None, Some(json!({}))).unwrap());
-    assert!(store.get("missing_id").is_none());
+    assert!(store.get("missing_id").unwrap().is_none());
 
-    let many = store.get_many(&["a".into(), "missing".into(), "b".into()]);
+    let many = store
+        .get_many(&["a".into(), "missing".into(), "b".into()])
+        .unwrap();
     assert_eq!(many.len(), 2);
-    assert_eq!(store.list(None, Some(2)).len(), 2);
-    assert_eq!(store.list(None, Some(0)).len(), 0);
+    assert_eq!(store.list(None, Some(2)).unwrap().len(), 2);
+    assert_eq!(store.list(None, Some(0)).unwrap().len(), 0);
 
     let dedup_res = store
         .search(
@@ -126,7 +131,10 @@ fn component_store_crud_strict_update_and_compact() {
         .open_or_create(&dir)
         .unwrap();
     assert_eq!(reloaded.len(), 3);
-    assert_eq!(reloaded.get("a").unwrap().payload["text"], "alpha-updated");
+    assert_eq!(
+        reloaded.get("a").unwrap().unwrap().payload["text"],
+        "alpha-updated"
+    );
 
     assert_eq!(reloaded.delete_by_doc_id("parent_1").unwrap(), 2);
     assert!(!reloaded.update("a", None, Some(json!({"x": 1}))).unwrap());
@@ -829,7 +837,11 @@ fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
         .unwrap();
     assert_eq!(assigned.len(), 2);
     assert_ne!(assigned[0], assigned[1]);
-    assert!(assigned.iter().all(|id| f64_store.get(id).is_some()));
+    assert!(
+        assigned
+            .iter()
+            .all(|id| f64_store.get(id).unwrap().is_some())
+    );
 }
 
 /// Step 7 (store level): `search_batch` must equal a loop of `search` (hits, payloads, scores
@@ -1306,7 +1318,7 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         let extra_need = store.len() - 60;
         let del_exact: Vec<String> = (0..n)
             .map(|i| format!("id_{i:05}"))
-            .filter(|id| store.get(id).is_some())
+            .filter(|id| store.get(id).unwrap().is_some())
             .take(extra_need)
             .collect();
         store.delete(&del_exact).unwrap();

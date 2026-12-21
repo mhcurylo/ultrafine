@@ -7,22 +7,16 @@ use super::types::ExactVector;
 use super::types::{ListCursor, ListPage, StoredRecord};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
-use crate::payload::PayloadStore;
 use crate::sparse::SparseVector;
 use serde_json::Value;
 
-/// Read one payload; `strict == false` (the non-`try_` getters) maps a corrupt frame to `null`.
-fn read_payload(payloads: &PayloadStore, slot: usize, strict: bool) -> Result<Value> {
-    match payloads.read_value(slot) {
-        Ok(v) => Ok(v),
-        Err(e) if strict => Err(e),
-        Err(_) => Ok(Value::Null),
-    }
-}
-
 impl VerifiedStore {
-    /// Fetch one record by ID (`None` if missing or deleted), propagating disk payload errors.
-    pub fn try_get(&self, id: &str) -> Result<Option<StoredRecord>> {
+    /// The live record `id`, or `None` if it is missing, deleted or expired.
+    ///
+    /// # Errors
+    /// `StorePoisoned`; `Io` / `CorruptPayload` when its on-disk payload cannot be read or
+    /// fails its CRC32 / JSON check.
+    pub fn get(&self, id: &str) -> Result<Option<StoredRecord>> {
         let guard = self.read_healthy()?;
         let Some(slot) = guard.visible_slot(id) else {
             return Ok(None);
@@ -35,34 +29,20 @@ impl VerifiedStore {
         }))
     }
 
-    /// Fetch one record by ID (`None` if missing or deleted). A corrupt on-disk payload also
-    /// yields `None`; use [`Self::try_get`] to surface it.
-    #[must_use]
-    pub fn get(&self, id: &str) -> Option<StoredRecord> {
-        self.try_get(id).ok().flatten()
-    }
-
-    /// Fetch multiple records by ID (silent on missing IDs, preserves found input order).
+    /// The live records among `ids`, in input order; missing IDs are skipped.
     ///
-    /// A payload that fails its on-disk CRC32/JSON check is returned as `null`; use
-    /// [`Self::try_get_many`] to surface the corruption instead.
-    #[must_use]
-    pub fn get_many(&self, ids: &[String]) -> Vec<StoredRecord> {
-        // Lenient: only a poisoned store errors here, and it yields nothing (see `try_get_many`).
-        self.get_many_impl(ids, false).unwrap_or_default()
+    /// # Errors
+    /// Those of [`Self::get`].
+    pub fn get_many(&self, ids: &[String]) -> Result<Vec<StoredRecord>> {
+        self.get_many_impl(ids)
     }
 
-    /// Like [`Self::get_many`], but a corrupt on-disk payload is an error, not `null`.
-    pub fn try_get_many(&self, ids: &[String]) -> Result<Vec<StoredRecord>> {
-        self.get_many_impl(ids, true)
-    }
-
-    fn get_many_impl(&self, ids: &[String], strict: bool) -> Result<Vec<StoredRecord>> {
+    fn get_many_impl(&self, ids: &[String]) -> Result<Vec<StoredRecord>> {
         let guard = self.read_healthy()?;
         let mut out = Vec::new();
         for id in ids {
             if let Some(slot) = guard.visible_slot(id) {
-                let payload = read_payload(&guard.payloads, slot, strict)?;
+                let payload = guard.payloads.read_value(slot)?;
                 out.push(StoredRecord {
                     id: id.clone(),
                     doc_id: guard.slot_to_doc_id[slot].clone(),
@@ -73,23 +53,17 @@ impl VerifiedStore {
         Ok(out)
     }
 
-    /// List live records matching optional `filter`, capped at optional `limit`.
+    /// Live records matching `filter` (all if `None`), in slot order, at most `limit`.
     ///
-    /// A payload that fails its on-disk CRC32/JSON check is returned as `null` (and can then
-    /// fail to match a filter); use [`Self::try_list`] to surface the corruption instead.
-    #[must_use]
-    pub fn list(&self, filter: Option<&FilterExpr>, limit: Option<usize>) -> Vec<StoredRecord> {
-        // Lenient: only a poisoned store errors here, and it yields nothing (see `try_list`).
-        self.list_impl(filter, limit, false).unwrap_or_default()
-    }
-
-    /// Like [`Self::list`], but a corrupt on-disk payload is an error, not `null`.
-    pub fn try_list(
+    /// # Errors
+    /// `StorePoisoned`; `FilterError` for an invalid filter; disk payload read errors, as
+    /// [`Self::get`].
+    pub fn list(
         &self,
         filter: Option<&FilterExpr>,
         limit: Option<usize>,
     ) -> Result<Vec<StoredRecord>> {
-        self.list_impl(filter, limit, true)
+        self.list_impl(filter, limit)
     }
 
     /// Cursor-paginated listing in slot order, optionally with each record's [`ExactVector`].
@@ -99,7 +73,7 @@ impl VerifiedStore {
     /// Within one layout epoch, records alive and unmodified for the whole walk appear exactly
     /// once, in the same order as [`Self::list`]; a record re-upserted mid-walk moves to a
     /// new, later slot and may appear again. With a filter, `next` points at the next
-    /// candidate slot, so the final page can be empty. Corrupt payloads are errors (strict).
+    /// candidate slot, so the final page can be empty.
     ///
     /// # Errors
     /// `InvalidParameter` for `limit == 0` or a stale cursor (see [`ListCursor`]); disk payload
@@ -193,7 +167,6 @@ impl VerifiedStore {
         &self,
         filter: Option<&FilterExpr>,
         limit: Option<usize>,
-        strict: bool,
     ) -> Result<Vec<StoredRecord>> {
         let guard = self.read_filtered(filter)?;
         let mut out = Vec::new();
@@ -206,7 +179,7 @@ impl VerifiedStore {
             let plan = guard.meta_index.evaluate(f);
             for slot_u32 in &(&plan.definite | &plan.uncertain) - &expired {
                 let slot = slot_u32 as usize;
-                let payload = read_payload(&guard.payloads, slot, strict)?;
+                let payload = guard.payloads.read_value(slot)?;
                 if !plan.definite.contains(slot_u32) && !f.matches(&payload) {
                     continue;
                 }
@@ -224,7 +197,7 @@ impl VerifiedStore {
                 if expired.contains(slot as u32) {
                     continue;
                 }
-                let payload = read_payload(&guard.payloads, slot, strict)?;
+                let payload = guard.payloads.read_value(slot)?;
                 out.push(StoredRecord {
                     id: guard.slot_to_id[slot].clone().unwrap_or_default(),
                     doc_id: guard.slot_to_doc_id[slot].clone(),

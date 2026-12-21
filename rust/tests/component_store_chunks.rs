@@ -93,7 +93,11 @@ fn tag_count(store: &VerifiedStore, tag: &str) -> usize {
 fn check_model(store: &VerifiedStore, model: &BTreeMap<String, Value>) {
     assert_eq!(store.info().count, model.len());
     for (id, p) in model {
-        assert_eq!(store.get(id).map(|r| r.payload).as_ref(), Some(p), "{id}");
+        assert_eq!(
+            store.get(id).unwrap().map(|r| r.payload).as_ref(),
+            Some(p),
+            "{id}"
+        );
     }
     for t in ["t0", "t1", "t2"] {
         let want = model.values().filter(|p| p["tag"] == json!(t)).count();
@@ -366,7 +370,7 @@ fn folds_keep_chunks_written_meanwhile() {
                     let mut i = r;
                     while !done.load(std::sync::atomic::Ordering::Acquire) {
                         i = (i * 7919 + 13) % 4000;
-                        if let Some(hit) = store.get(&format!("w{}x{i}", i % 4)) {
+                        if let Some(hit) = store.get(&format!("w{}x{i}", i % 4)).unwrap() {
                             assert_eq!(hit.payload["i"], json!(i));
                         }
                     }

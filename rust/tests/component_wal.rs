@@ -68,7 +68,7 @@ fn component_lock_contention_and_release() {
 
     let s2 = VerifiedStore::options().mmap(false).load(&dir).unwrap();
     assert_eq!(s2.len(), 1);
-    assert_eq!(s2.get("a").unwrap().payload["v"], 1);
+    assert_eq!(s2.get("a").unwrap().unwrap().payload["v"], 1);
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         .unwrap();
     assert_eq!(reloaded.gen_id(), 2);
     assert_eq!(reloaded.len(), 4);
-    assert_eq!(reloaded.get("d0").unwrap().payload["i"], 99);
+    assert_eq!(reloaded.get("d0").unwrap().unwrap().payload["i"], 99);
     assert!(!dir.join("manifest.json.tmp").exists());
     assert!(!dir.join("gen_000003").exists());
     assert!(!dir.join("wal_000003.bin").exists());
@@ -180,7 +180,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         .load(&export_dir)
         .unwrap();
     assert_eq!(exported.len(), 1);
-    assert!(exported.get("post_clear").is_some());
+    assert!(exported.get("post_clear").unwrap().is_some());
 }
 
 #[test]
@@ -285,10 +285,16 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
     let replayed = VerifiedStore::options().load(&dir).unwrap();
     assert_eq!(replayed.gen_id(), 1);
     assert_eq!(replayed.len(), 2);
-    assert_eq!(replayed.get("f32_a").unwrap().payload["tag"], "updated");
-    assert_eq!(replayed.get("f64_c").unwrap().payload["tag"], "patched");
-    assert!(replayed.get("f32_b").is_none());
-    assert!(replayed.get("f32_d").is_none());
+    assert_eq!(
+        replayed.get("f32_a").unwrap().unwrap().payload["tag"],
+        "updated"
+    );
+    assert_eq!(
+        replayed.get("f64_c").unwrap().unwrap().payload["tag"],
+        "patched"
+    );
+    assert!(replayed.get("f32_b").unwrap().is_none());
+    assert!(replayed.get("f32_d").unwrap().is_none());
     let hits = replayed
         .search(&queries[..384], &SearchOptions::default())
         .unwrap();
@@ -1024,7 +1030,7 @@ proptest! {
         let recovered = VerifiedStore::options().load(&dir).unwrap();
         prop_assert_eq!(recovered.len(), expected.len());
         for (k, (_, val)) in &expected {
-            let rec = recovered.get(k);
+            let rec = recovered.get(k).unwrap();
             prop_assert!(rec.is_some(), "missing recovered key {}", k);
             prop_assert_eq!(&rec.unwrap().payload, val);
         }
@@ -1042,7 +1048,7 @@ proptest! {
 
         let reopened = VerifiedStore::options().durability(Durability::Manual).load(&dir).unwrap();
         prop_assert_eq!(reopened.len(), expected.len() + 1);
-        prop_assert_eq!(reopened.get("after_crash").unwrap().payload["v"].clone(), json!(777));
+        prop_assert_eq!(reopened.get("after_crash").unwrap().unwrap().payload["v"].clone(), json!(777));
     }
 }
 

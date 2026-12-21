@@ -227,7 +227,7 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     assert len(store.get_many(["doc_00", "nope", "doc_01"])) == 2
 
     filt = json.dumps({"op": "eq", "key": "tenant", "value": "alpha"})
-    hits, cert = store.search(Q[0], k=3, filter_json=filt, dedup_by_doc_id=True)
+    hits, cert = store.search(Q[0], k=3, filter=filt, dedup_by_doc_id=True)
     assert len(hits) <= 3
     assert cert.total_docs > 0
     assert all(h["payload"]["tenant"] == "alpha" for h in hits)
@@ -235,23 +235,23 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     mmr_hits, _ = store.search_mmr(Q[0], k=3, fetch_k=10, lambda_mult=0.5)
     assert len(mmr_hits) == 3
 
-    batch_res = store.search_batch(Q[:3], k=2, filter_json=filt)
+    batch_res = store.search_batch(Q[:3], k=2, filter=filt)
     assert len(batch_res) == 3
     beta = json.dumps({"op": "eq", "key": "tenant", "value": "beta"})
     per_query = [filt, None, beta, filt]
-    mixed = store.search_batch(Q[:4], k=2, filters_json=per_query)
+    mixed = store.search_batch(Q[:4], k=2, filters=per_query)
     for q, f, (hits_b, _) in zip(Q[:4], per_query, mixed, strict=True):
-        hits_s, _ = store.search(q, k=2, filter_json=f)
+        hits_s, _ = store.search(q, k=2, filter=f)
         assert [(h["id"], h["raw_score"]) for h in hits_b] == [
             (h["id"], h["raw_score"]) for h in hits_s
         ]
-    mixed_f64 = store.search_batch(Q[:4].astype(np.float64), k=2, filters_json=per_query)
+    mixed_f64 = store.search_batch(Q[:4].astype(np.float64), k=2, filters=per_query)
     for (hb, _), (hb64, _) in zip(mixed, mixed_f64, strict=True):
         assert [(h["id"], h["raw_score"]) for h in hb] == [
             (h["id"], h["raw_score"]) for h in hb64
         ]
     with pytest.raises(UltrafineValueError):
-        store.search_batch(Q[:2], k=2, filters_json=[None])
+        store.search_batch(Q[:2], k=2, filters=[None])
 
     store.delete(["doc_01", "doc_02"])
     assert store.delete_by_doc_id("parent_01") == 4
@@ -299,7 +299,7 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             reloaded.upsert(D[:2], doc_ids=["a"])
         with pytest.raises(ValueError):
-            reloaded.search(Q[0], filter_json="{bad")
+            reloaded.search(Q[0], filter="{bad")
         with pytest.raises(ValueError):
             VerifiedStore(metric="invalid_metric")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
@@ -374,7 +374,7 @@ def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path: Path
         flt = json.dumps({"op": "eq", "key": "tenant", "value": "patched"})
         assert store.count() == 15
         assert store.count(flt) == 1
-        hits, _ = store.search(Q[0], k=5, filter_json=flt)
+        hits, _ = store.search(Q[0], k=5, filter=flt)
         assert [h["id"] for h in hits] == ["doc_00"]
 
         st = store.stats()
@@ -482,7 +482,7 @@ def test_verified_store_cluster_by_groups_records(tmp_path: Path) -> None:
     ) as store:
         store.create_payload_index("tenant", "keyword")
         store.upsert(vecs, payloads=payloads, ids=ids)
-        before = [store.search(q, k=5, filter_json=filt)[0] for q in vecs[:4]]
+        before = [store.search(q, k=5, filter=filt)[0] for q in vecs[:4]]
         digest = store.state_hash()
         assert store.cluster_key is None
         with pytest.raises(UltrafineValueError, match="no payload index"):
@@ -491,7 +491,7 @@ def test_verified_store_cluster_by_groups_records(tmp_path: Path) -> None:
         assert store.cluster_key == "tenant"
         listed = [str(r["payload"]["tenant"]) for r in store.list_page()["records"]]
         assert listed == sorted(listed)
-        assert [store.search(q, k=5, filter_json=filt)[0] for q in vecs[:4]] == before
+        assert [store.search(q, k=5, filter=filt)[0] for q in vecs[:4]] == before
         assert store.state_hash() == digest
     with VerifiedStore.load(str(store_dir), mmap=False) as reloaded:
         assert reloaded.cluster_key == "tenant"
@@ -816,6 +816,52 @@ def test_constructor_durability_and_reopen_checks(tmp_path: Path) -> None:
         VerifiedStore.open_or_create("s", d, dim=5)
 
 
+
+def test_filters_accept_mappings_and_json_strings() -> None:
+    from types import MappingProxyType
+
+    store = VerifiedStore.in_memory(dim=4, metric="dot")
+    store.upsert(
+        np.eye(4, dtype=np.float32),
+        ids=list("abcd"),
+        payloads=[
+            {"t": "x", "r": 0},
+            {"t": "x", "r": 5},
+            MappingProxyType({"t": "y", "r": 1}),
+            {"t": "y", "r": 9, "tags": ["p", "q"]},
+        ],
+    )
+    assert store.get("c") == {"id": "c", "doc_id": None, "payload": {"t": "y", "r": 1}}
+    as_dict = {
+        "op": "and",
+        "filters": [
+            {"op": "eq", "key": "t", "value": "x"},
+            {"op": "not", "filter": {"op": "lt", "key": "r", "value": 1}},
+        ],
+    }
+    assert store.count(as_dict) == store.count(json.dumps(as_dict)) == 1
+    assert store.count(MappingProxyType({"op": "any", "key": "tags", "values": ["q"]})) == 1
+    assert [r["id"] for r in store.list(filter={"op": "eq", "key": "t", "value": "y"})] == ["c", "d"]
+    q = np.ones(4, dtype=np.float32)
+    per_query = [
+        {"op": "eq", "key": "t", "value": "x"},
+        None,
+        '{"op": "eq", "key": "r", "value": 9}',
+    ]
+    batch = store.search_batch(np.stack([q, q, q]), k=4, filters=per_query)
+    assert [[h["id"] for h in hits] for hits, _ in batch] == [["a", "b"], list("abcd"), ["d"]]
+
+    with pytest.raises(UltrafineValueError):
+        store.count({"op": "between", "key": "r"})
+    with pytest.raises(UltrafineValueError):
+        store.count("{bad")
+    with pytest.raises(TypeError, match="filter must be a dict"):
+        store.count(42)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="needs a filter"):
+        store.delete_by_filter(None)  # type: ignore[arg-type]
+    assert store.delete_by_filter({"op": "eq", "key": "t", "value": "x"}) == 2
+    assert len(store) == 2
+
 def test_cli_inspect(tmp_path: Path) -> None:
     import io
     import subprocess
@@ -951,7 +997,7 @@ def test_sparse_upsert_search_scale_and_export_round_trip(tmp_path: Path) -> Non
     assert [(h["id"], h["score"]) for h in hits] == [("c", 20000), ("a", 1250)]
     assert stats["postings_scored"] == 3 and stats["ties_beyond_k"] == 0
     f = json.dumps({"op": "eq", "key": "g", "value": 1})
-    assert [h["id"] for h in s.search_sparse([5], [1.0], filter_json=f)[0]] == ["a"]
+    assert [h["id"] for h in s.search_sparse([5], [1.0], filter=f)[0]] == ["a"]
     assert [h["id"] for h in s.search_sparse([1], [1.0], allowed_ids=["a"])[0]] == ["a"]
     assert s.search_sparse([1], [1.0], allowed_doc_ids=["none"])[0] == []
     with pytest.raises(UltrafineValueError):

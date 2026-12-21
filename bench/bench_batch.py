@@ -66,11 +66,11 @@ def batched(
 def store_run(store, Q: np.ndarray, k: int, parallel: bool, bq: int, filt: str | None):
     t0 = time.perf_counter()
     if bq == 0:
-        out = [store.search(q, k=k, filter_json=filt, threads=None if parallel else 1) for q in Q]
+        out = [store.search(q, k=k, filter=filt, threads=None if parallel else 1) for q in Q]
     else:
         out = []
         for i in range(0, len(Q), bq):
-            out += store.search_batch(Q[i : i + bq], k=k, filter_json=filt, threads=None if parallel else 1)
+            out += store.search_batch(Q[i : i + bq], k=k, filter=filt, threads=None if parallel else 1)
     return time.perf_counter() - t0, out
 
 

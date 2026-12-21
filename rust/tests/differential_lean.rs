@@ -431,6 +431,7 @@ fn run_rust_wal_steps(docs: &[f32], dir: &std::path::Path, steps: &[DiffWalStep]
                     // Full replacement payload, preserving the stored `vidx` when present.
                     let mut full = store
                         .get(id)
+                        .unwrap()
                         .map_or_else(|| serde_json::json!({}), |r| r.payload);
                     full["ptag"] = serde_json::json!(ptag);
                     store.update(id, None, Some(full)).unwrap();
@@ -458,6 +459,7 @@ fn assert_rust_matches_lean(reloaded: &VerifiedStore, lean_live: &[(String, usiz
     for (id, vidx, ptag) in lean_live {
         let rec = reloaded
             .get(id)
+            .unwrap()
             .unwrap_or_else(|| panic!("Lean live ID {id} missing in Rust store"));
         assert_eq!(
             rec.payload["vidx"].as_u64().map(|v| v as usize),

@@ -108,7 +108,7 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     filt_lats, mmr_lats = [], []
     for qi in range(len(Q_mini)):
         t0 = time.perf_counter()
-        hits, _ = store.search(Q_mini[qi], k=10, filter_json=filt, threads=None)
+        hits, _ = store.search(Q_mini[qi], k=10, filter=filt, threads=None)
         filt_lats.append((time.perf_counter() - t0) * 1000.0)
         assert len(hits) == 10
 

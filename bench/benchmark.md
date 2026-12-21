@@ -71,7 +71,7 @@ for all N cores; a 1-thread configuration is timed under the 1-core budget only.
 ## Filtered batches
 
 - Q=8: one tenant. All 8 queries share one filter.
-- Q=256: many tenants allowed. Each query may carry its own filter (`search_batch(filters_json=...)`).
+- Q=256: many tenants allowed. Each query may carry its own filter (`search_batch(filters=...)`).
 
 ## Tenant filters
 

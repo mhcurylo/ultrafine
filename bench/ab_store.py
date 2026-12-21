@@ -62,7 +62,7 @@ SC = {{
     "NT": dict(k=10, threads=None),
     "k100": dict(k=100, threads=None),
     "dedup": dict(k=10, threads=None, dedup_by_doc_id=True),
-    "filter10": dict(k=10, threads=None, filter_json=flt),
+    "filter10": dict(k=10, threads=None, filter=flt),
 }}
 out = {{"desc": desc, "qps": {{}}, "digest": {{}}}}
 for name, kw in SC.items():

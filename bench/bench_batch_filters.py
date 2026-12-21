@@ -1,4 +1,4 @@
-"""Per-query filters in one call: `search_batch(filters_json=...)` (queries grouped by filter;
+"""Per-query filters in one call: `search_batch(filters=...)` (queries grouped by filter;
 small groups side by side on one thread each, large ones on all threads) against a loop of
 `search`, which is what a server does today with requests from different tenants.
 
@@ -58,10 +58,10 @@ def main() -> None:
                 loop_t, batch_t = [], []
                 for _ in range(a.repeats):
                     t0 = time.perf_counter()
-                    single = [store.search(q, k=a.k, filter_json=f) for q, f in zip(Q, filters, strict=True)]
+                    single = [store.search(q, k=a.k, filter=f) for q, f in zip(Q, filters, strict=True)]
                     loop_t.append(time.perf_counter() - t0)
                     t0 = time.perf_counter()
-                    grouped = store.search_batch(Q, k=a.k, filters_json=filters)
+                    grouped = store.search_batch(Q, k=a.k, filters=filters)
                     batch_t.append(time.perf_counter() - t0)
                     assert [[h["id"] for h in hs] for hs, _ in single] == [[h["id"] for h in hs] for hs, _ in grouped]
                 lm, bm = np.median(loop_t) * 1e3, np.median(batch_t) * 1e3

@@ -42,6 +42,6 @@ def test_sentence_transformers_end_to_end() -> None:
         hits, _ = store.search(
             q_vec,
             k=2,
-            filter_json=json.dumps({"op": "eq", "key": "topic", "value": "cardio"}),
+            filter=json.dumps({"op": "eq", "key": "topic", "value": "cardio"}),
         )
         assert len(hits) == 1 and hits[0]["id"] == "d2"

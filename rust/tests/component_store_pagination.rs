@@ -93,8 +93,8 @@ fn pages_concatenate_to_full_list() {
     // An upsert of an existing id moves it to a new, later slot.
     store.upsert(vec![rec(1, 24)]).unwrap();
 
-    let full = store.try_list(None, None).unwrap();
-    let full_even = store.try_list(Some(&even()), None).unwrap();
+    let full = store.list(None, None).unwrap();
+    let full_even = store.list(Some(&even()), None).unwrap();
     for limit in [1, 7, 64, 1000] {
         assert_eq!(walk(&store, None, limit).0, full, "limit {limit}");
         // Filter evaluated on payloads (no index: every candidate is uncertain).

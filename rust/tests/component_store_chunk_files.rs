@@ -378,7 +378,7 @@ fn large_and_patch_only_chunks_reopen() {
     for mmap in [false, true] {
         let re = open(tmp.path(), mmap);
         assert_eq!(re.state_hash(Some(0)).unwrap(), hash);
-        assert_eq!(re.get("k5").unwrap().payload, json!({ "p": 1 }));
+        assert_eq!(re.get("k5").unwrap().unwrap().payload, json!({ "p": 1 }));
         re.close().unwrap();
     }
     assert!(VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());
@@ -427,7 +427,12 @@ fn all_deleted_parts_search_empty() {
     let tmp = TempDir::new().unwrap();
     fixture(tmp.path());
     let s = open(tmp.path(), true);
-    let ids: Vec<String> = s.list(None, None).into_iter().map(|r| r.id).collect();
+    let ids: Vec<String> = s
+        .list(None, None)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     s.delete(&ids).unwrap();
     let opts = ultrafine_vec::SearchOptions::default();
     let res = s.search(&[1.0; DIM], &opts).unwrap();

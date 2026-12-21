@@ -58,6 +58,9 @@ Durability = Literal["wal", "manual"]
 writes reach the directory only through ``checkpoint()`` or ``save()``; a crash or ``close()``
 loses the rest."""
 PayloadIndexKind = Literal["keyword", "integer", "float", "bool", "datetime"]
+FilterLike = Union[Mapping[str, object], str]
+"""A filter expression: a mapping such as ``{"op": "eq", "key": "tenant", "value": "acme"}``
+(nested through ``and`` / ``or`` / ``not``), or the same as a JSON string."""
 
 class StoredRecord(TypedDict):
     id: str
@@ -498,8 +501,8 @@ class VerifiedStore:
         """The TTL clock's current time in Unix milliseconds."""
     def delete_by_doc_id(self, doc_id: str) -> int:
         """Delete all records of a document; returns the number deleted."""
-    def delete_by_filter(self, filter_json: str) -> int:
-        """Delete all records matching a JSON filter expression."""
+    def delete_by_filter(self, filter: FilterLike) -> int:
+        """Delete all records matching ``filter``; returns the number deleted."""
     def get(self, id: str) -> StoredRecord | None:
         """Fetch one record by id, or None."""
     def get_many(self, ids: Sequence[str]) -> list[StoredRecord]:
@@ -508,7 +511,7 @@ class VerifiedStore:
         self,
         query: ArrayLike,
         k: int = 10,
-        filter_json: str | None = None,
+        filter: FilterLike | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         score_threshold: float | None = None,
@@ -529,20 +532,20 @@ class VerifiedStore:
         self,
         queries: ArrayLike | Sequence[Sequence[float]],
         k: int = 10,
-        filter_json: str | None = None,
+        filter: FilterLike | None = None,
         score_threshold: float | None = None,
         threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
-        filters_json: Sequence[str | None] | None = None,
+        filters: Sequence[FilterLike | None] | None = None,
     ) -> list[tuple[list[SearchHit], SearchCertificate]]:
         """`search` for each row of `queries`, with one shared scan.
 
         The filter is resolved once per batch (one TTL snapshot). Cosine stores score up to 8
         queries per read of each code tile. Every row equals `search` on that query.
 
-        ``filters_json`` gives each query its own filter (``None``: unfiltered) in place of
-        ``filter_json``: queries with equal filters share one scan, and groups whose filter
+        ``filters`` gives each query its own filter (``None``: unfiltered) in place of
+        ``filter``: queries with equal filters share one scan, and groups whose filter
         keeps few records run side by side on one thread each.
         """
     def search_mmr(
@@ -551,7 +554,7 @@ class VerifiedStore:
         k: int = 10,
         fetch_k: int = 20,
         lambda_mult: float = 0.5,
-        filter_json: str | None = None,
+        filter: FilterLike | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         threads: int | None = None,
@@ -597,7 +600,7 @@ class VerifiedStore:
         """Drop the payload index on `field`; False if none existed."""
     def list_payload_indexes(self) -> dict[str, str]:
         """Map of indexed field name to index kind."""
-    def count(self, filter_json: str | None = None) -> int:
+    def count(self, filter: FilterLike | None = None) -> int:
         """Count records, optionally restricted by a JSON filter."""
     @property
     def sparse_scale(self) -> int | None:
@@ -607,7 +610,7 @@ class VerifiedStore:
         indices: Sequence[int],
         weights: Sequence[float],
         k: int = 10,
-        filter_json: str | None = None,
+        filter: FilterLike | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         with_ties: bool = False,
@@ -624,7 +627,7 @@ class VerifiedStore:
         w_dense: int = 1,
         w_sparse: int = 1,
         k: int = 10,
-        filter_json: str | None = None,
+        filter: FilterLike | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         threads: int | None = None,
@@ -725,13 +728,13 @@ class VerifiedStore:
     def is_payload_disk_backed(self) -> bool: ...
     def list(
         self,
-        filter_json: str | None = None,
+        filter: FilterLike | None = None,
         limit: int | None = None,
     ) -> builtins.list[StoredRecord]:
         """List records, optionally filtered and limited."""
     def list_page(
         self,
-        filter_json: str | None = None,
+        filter: FilterLike | None = None,
         limit: int = 1000,
         cursor: ListCursor | None = None,
         with_vectors: bool = False,

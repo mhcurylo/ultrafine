@@ -1,5 +1,5 @@
 //! Offline integrity scan (`VerifiedStore::verify` / `verify_dir`) and strict reads
-//! (`try_list` / `try_get_many`) that surface payload corruption instead of masking it.
+//! (`list` / `get_many`) that surface payload corruption instead of masking it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -283,20 +283,14 @@ fn strict_reads_surface_payload_corruption() {
         .load(tmp.path())
         .unwrap();
     assert!(matches!(
-        store.try_list(None, None),
+        store.list(None, None),
         Err(UltrafineError::CorruptIndex(_))
     ));
     let all_ids: Vec<String> = (0..CHECKPOINTED).map(|i| format!("r{i}")).collect();
-    assert!(store.try_get_many(&all_ids).is_err());
-
-    // Lenient variants keep their documented behaviour: the damaged payload reads as null.
-    let lenient = store.list(None, None);
-    assert_eq!(lenient.len(), CHECKPOINTED + WAL_TAIL);
-    assert_eq!(lenient.iter().filter(|r| r.payload.is_null()).count(), 1);
-    assert_eq!(store.get_many(&all_ids).len(), CHECKPOINTED);
+    assert!(store.get_many(&all_ids).is_err());
 
     // WAL-tail records live in RAM and stay readable strictly.
-    let tail = store.try_get_many(&["w0".to_string()]).unwrap();
+    let tail = store.get_many(&["w0".to_string()]).unwrap();
     assert_eq!(tail[0].payload["k"], 100);
 }
 
@@ -316,10 +310,14 @@ fn write_over_a_damaged_payload_fails_before_logging() {
     let payloads = tmp.path().join(gen_name).join("payloads.bin");
     let len = fs::read(&payloads).unwrap().len();
     flip_byte(&payloads, len - 6);
-    let ids: Vec<String> = store.list(None, None).into_iter().map(|r| r.id).collect();
+    assert!(store.list(None, None).is_err());
+    let ids: Vec<String> = (0..CHECKPOINTED)
+        .map(|i| format!("r{i}"))
+        .chain((0..WAL_TAIL).map(|i| format!("w{i}")))
+        .collect();
     let damaged = ids
         .iter()
-        .find(|id| store.try_get(id).is_err())
+        .find(|id| store.get(id).is_err())
         .unwrap()
         .clone();
     let n = store.len();
@@ -335,7 +333,7 @@ fn write_over_a_damaged_payload_fails_before_logging() {
     flip_byte(&payloads, len - 6);
     let re = open(tmp.path());
     assert_eq!(re.len(), n + 1);
-    assert!(re.try_get(&damaged).unwrap().is_some());
+    assert!(re.get(&damaged).unwrap().is_some());
 }
 
 #[test]
@@ -406,8 +404,8 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
         .load(tmp.path())
         .unwrap();
     let f = ultrafine_vec::FilterExpr::from_json(r#"{"op":"gte","key":"k","value":0}"#).unwrap();
-    assert!(store.try_list(Some(&f), None).is_err());
-    assert_eq!(store.try_list(Some(&f), Some(0)).unwrap().len(), 0);
+    assert!(store.list(Some(&f), None).is_err());
+    assert_eq!(store.list(Some(&f), Some(0)).unwrap().len(), 0);
     drop(store);
     fs::write(&payloads, &pristine).unwrap();
     let store = VerifiedStore::options()
@@ -415,9 +413,9 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
         .durability(Durability::Manual)
         .load(tmp.path())
         .unwrap();
-    assert_eq!(store.try_list(Some(&f), Some(2)).unwrap().len(), 2);
+    assert_eq!(store.list(Some(&f), Some(2)).unwrap().len(), 2);
     assert_eq!(
-        store.try_list(Some(&f), None).unwrap().len(),
+        store.list(Some(&f), None).unwrap().len(),
         CHECKPOINTED + WAL_TAIL
     );
     drop(store);

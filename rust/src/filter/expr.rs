@@ -8,8 +8,26 @@ use serde_json::Value;
 use crate::error::{Result, UltrafineError};
 
 /// Recursive metadata filter expression over JSON payloads.
+///
+/// Build one with the constructors ([`Self::eq`], [`Self::is_in`], …) and combine with
+/// [`Self::and`], [`Self::or`] and [`Self::not`], or parse its JSON form with
+/// [`Self::from_json`]:
+///
+/// ```
+/// use ultrafine_vec::FilterExpr;
+///
+/// let f = FilterExpr::eq("tenant", "acme").and(FilterExpr::lt("rank", 10).not());
+/// let g = FilterExpr::from_json(
+///     r#"{"op": "and", "filters": [
+///         {"op": "eq", "key": "tenant", "value": "acme"},
+///         {"op": "not", "filter": {"op": "lt", "key": "rank", "value": 10}}]}"#,
+/// )?;
+/// assert_eq!(f, g);
+/// # Ok::<(), ultrafine_vec::UltrafineError>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FilterExpr {
     Eq {
         key: String,
@@ -78,9 +96,175 @@ pub enum FilterExpr {
 }
 
 impl FilterExpr {
-    /// Parse a JSON string into a `FilterExpr`.
+    /// Parse the JSON form: `{"op": <op>, ...}` with the variant's fields, `op` in snake case.
+    ///
+    /// # Errors
+    /// `FilterError` for malformed JSON or an unknown `op`.
     pub fn from_json(json_str: &str) -> Result<Self> {
         serde_json::from_str(json_str).map_err(|e| UltrafineError::FilterError(e.to_string()))
+    }
+
+    /// `key` equals `value`.
+    #[must_use]
+    pub fn eq(key: impl Into<String>, value: impl Into<Value>) -> Self {
+        Self::Eq {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// `key` is missing or differs from `value`.
+    #[must_use]
+    pub fn ne(key: impl Into<String>, value: impl Into<Value>) -> Self {
+        Self::Ne {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// `key` is greater than `value`.
+    #[must_use]
+    pub fn gt(key: impl Into<String>, value: impl Into<Value>) -> Self {
+        Self::Gt {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// `key` is greater than or equal to `value`.
+    #[must_use]
+    pub fn gte(key: impl Into<String>, value: impl Into<Value>) -> Self {
+        Self::Gte {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// `key` is less than `value`.
+    #[must_use]
+    pub fn lt(key: impl Into<String>, value: impl Into<Value>) -> Self {
+        Self::Lt {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// `key` is less than or equal to `value`.
+    #[must_use]
+    pub fn lte(key: impl Into<String>, value: impl Into<Value>) -> Self {
+        Self::Lte {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// `key`, or an element of an array `key`, equals one of `values` (JSON op `in`).
+    #[must_use]
+    pub fn is_in(
+        key: impl Into<String>,
+        values: impl IntoIterator<Item = impl Into<Value>>,
+    ) -> Self {
+        Self::In {
+            key: key.into(),
+            values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// `key` is missing, or neither it nor any element of an array `key` equals one of `values`
+    /// (JSON op `nin`).
+    #[must_use]
+    pub fn not_in(
+        key: impl Into<String>,
+        values: impl IntoIterator<Item = impl Into<Value>>,
+    ) -> Self {
+        Self::Nin {
+            key: key.into(),
+            values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// `key` is an array with an element equal to `value`, or a string containing the string
+    /// `value`.
+    #[must_use]
+    pub fn contains(key: impl Into<String>, value: impl Into<Value>) -> Self {
+        Self::Contains {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// `key` is a string, or an array with a string, containing `value` ignoring case.
+    #[must_use]
+    pub fn icontains(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::IContains {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// An array `key` holds one of `values`, or a scalar `key` equals one of them.
+    #[must_use]
+    pub fn any(key: impl Into<String>, values: impl IntoIterator<Item = impl Into<Value>>) -> Self {
+        Self::Any {
+            key: key.into(),
+            values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// An array `key` holds every one of `values`, or a scalar `key` equals each of a non-empty
+    /// `values`.
+    #[must_use]
+    pub fn all(key: impl Into<String>, values: impl IntoIterator<Item = impl Into<Value>>) -> Self {
+        Self::All {
+            key: key.into(),
+            values: values.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// `key` is missing, `null`, or an empty string, array or object.
+    #[must_use]
+    pub fn is_empty(key: impl Into<String>) -> Self {
+        Self::IsEmpty { key: key.into() }
+    }
+
+    /// Both `self` and `other` match. `And` operands are flattened into one `And`.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        let mut filters = match self {
+            Self::And { filters } => filters,
+            f => vec![f],
+        };
+        match other {
+            Self::And { filters: more } => filters.extend(more),
+            f => filters.push(f),
+        }
+        Self::And { filters }
+    }
+
+    /// `self` or `other` matches. `Or` operands are flattened into one `Or`.
+    #[must_use]
+    pub fn or(self, other: Self) -> Self {
+        let mut filters = match self {
+            Self::Or { filters } => filters,
+            f => vec![f],
+        };
+        match other {
+            Self::Or { filters: more } => filters.extend(more),
+            f => filters.push(f),
+        }
+        Self::Or { filters }
+    }
+
+    /// `self` does not match. Also available as `!filter`.
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "`impl Not` exists too; the inherent method needs no import"
+    )]
+    #[must_use]
+    pub fn not(self) -> Self {
+        Self::Not {
+            filter: Box::new(self),
+        }
     }
 
     /// Evaluate this filter against a JSON metadata object.
@@ -170,6 +354,14 @@ impl FilterExpr {
                 Some(field) => !values.is_empty() && values.iter().all(|v| values_equal(field, v)),
             },
         }
+    }
+}
+
+impl std::ops::Not for FilterExpr {
+    type Output = Self;
+
+    fn not(self) -> Self {
+        FilterExpr::not(self)
     }
 }
 

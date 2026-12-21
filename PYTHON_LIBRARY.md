@@ -35,7 +35,6 @@ An embedded Python + SIMD Rust exact vector search library that stores block-32 
 ### Mutable `VerifiedStore` (WAL + `UFP1` Disk Payloads + Payload Indexes + `FilterExpr`)
 
 ```python
-import json
 import numpy as np
 from ultrafine_vec import VerifiedStore
 
@@ -60,9 +59,9 @@ with VerifiedStore.open_or_create(
     store.create_payload_index("rank", "integer")
     assert store.patch_payload("d0", {"rank": 99}) is True
 
-    flt = json.dumps({"op": "eq", "key": "tenant", "value": "acme"})
+    flt = {"op": "eq", "key": "tenant", "value": "acme"}  # or the same as a JSON string
     assert store.count(flt) >= 1
-    hits, cert = store.search(vecs[0], k=2, filter_json=flt, dedup_by_doc_id=True)
+    hits, cert = store.search(vecs[0], k=2, filter=flt, dedup_by_doc_id=True)
     # Ties at the k-th exact score: cert.ties_beyond_k says how many were left out;
     # with_ties=True returns them all (max_results=N caps the total, N > k).
     hits, cert = store.search(vecs[0], k=2, with_ties=True, max_results=8)

@@ -797,7 +797,7 @@ mod tests {
             assert!(built(&s), "an id-scoped search uses the index");
             drop(s);
             let s = VerifiedStore::options().load(dir.path()).unwrap();
-            assert!(s.get("r7").is_some());
+            assert!(s.get("r7").unwrap().is_some());
             assert!(built(&s));
 
             // Compaction renumbers slots and drops the index; the next lookup rebuilds it.
@@ -805,7 +805,7 @@ mod tests {
             s.compact().unwrap();
             assert!(!built(&s));
             assert_eq!(s.delete_by_doc_id("d1").unwrap(), 10);
-            assert!(s.get("r1").is_none() && s.get("r2").is_some());
+            assert!(s.get("r1").unwrap().is_none() && s.get("r2").unwrap().is_some());
         }
 
         #[test]

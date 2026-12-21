@@ -74,7 +74,11 @@ const FILTERS: &[&str] = &[
 ];
 
 fn ids(s: &VerifiedStore, f: &FilterExpr) -> Vec<String> {
-    s.list(Some(f), None).into_iter().map(|r| r.id).collect()
+    s.list(Some(f), None)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect()
 }
 
 #[test]
@@ -82,6 +86,7 @@ fn filters_index_their_keys_and_match_a_payload_scan() {
     let s = store();
     let all: Vec<(String, Value)> = s
         .list(None, None)
+        .unwrap()
         .into_iter()
         .map(|r| (r.id, r.payload))
         .collect();
@@ -145,6 +150,7 @@ fn delete_by_filter_and_read_only_stores_index_too() {
     let g = FilterExpr::from_json(r#"{"op":"eq","key":"flag","value":true}"#).unwrap();
     let want = ro
         .list(None, None)
+        .unwrap()
         .into_iter()
         .filter(|r| g.matches(&r.payload))
         .count();

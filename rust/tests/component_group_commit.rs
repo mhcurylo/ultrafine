@@ -50,7 +50,11 @@ fn open(dir: &Path, cfg: StoreConfig) -> VerifiedStore {
 }
 
 fn ids(s: &VerifiedStore) -> BTreeSet<String> {
-    s.list(None, None).into_iter().map(|r| r.id).collect()
+    s.list(None, None)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect()
 }
 
 fn poisoned<T: std::fmt::Debug>(r: ultrafine_vec::Result<T>) -> bool {
@@ -138,7 +142,7 @@ fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
     assert_eq!(ids(&re), want);
     assert_eq!(re.state_hash(Some(0)).unwrap(), live_hash);
     assert_eq!(re.last_seq(), seq);
-    let hit = re.get("t0_0").unwrap();
+    let hit = re.get("t0_0").unwrap().unwrap();
     assert_eq!(hit.payload, json!({ "i": 0, "p": 0 }));
 }
 
@@ -216,7 +220,7 @@ fn assert_fully_poisoned(s: &VerifiedStore, dest: &Path) {
 fn assert_poisoned_by(s: &VerifiedStore, dest: &Path, reason: &str) {
     assert!(poisoned(s.upsert(vec![rec("later", 9)])));
     assert!(poisoned(s.delete(&["x".to_string()])));
-    assert!(poisoned(s.try_get("x")));
+    assert!(poisoned(s.get("x")));
     assert!(poisoned(s.search(&[1.0; DIM], &SearchOptions::default())));
     assert!(poisoned(s.count(None)));
     assert!(poisoned(s.state_hash(Some(0))));
@@ -226,9 +230,9 @@ fn assert_poisoned_by(s: &VerifiedStore, dest: &Path, reason: &str) {
     assert!(poisoned(s.snapshot(dest)));
     assert!(poisoned(s.save(dest)));
     assert!(poisoned(s.verify()));
-    assert!(s.get("x").is_none() && s.list(None, None).is_empty());
-    assert!(s.get_many(&["x".to_string()]).is_empty());
-    let err = s.try_get("x").unwrap_err().to_string();
+    assert!(poisoned(s.list(None, None)));
+    assert!(poisoned(s.get_many(&["x".to_string()])));
+    let err = s.get("x").unwrap_err().to_string();
     assert!(err.contains(reason) && err.contains("reopen"), "{err}");
 }
 
@@ -322,7 +326,7 @@ fn failed_checkpoint_poisons_and_failed_close_still_closes() {
     assert!(s.close().is_ok());
     drop(s);
     let re = open(tmp.path(), StoreConfig::default());
-    assert!(re.get("y").is_some());
+    assert!(re.get("y").unwrap().is_some());
 }
 
 /// A compaction that fails at any sync, building or installing the new generation, poisons the
@@ -385,7 +389,7 @@ fn group_commit_waiter_after_failed_leader_is_poisoned() {
             r,
             Err(UltrafineError::Io(_) | UltrafineError::StorePoisoned { .. })
         )));
-    assert!(poisoned(s.try_get("x")));
+    assert!(poisoned(s.get("x")));
 }
 
 /// `Batched { max_ms }` syncs at the next write once the oldest pending frame is that old;
@@ -447,7 +451,7 @@ fn batched_sync_runs_outside_the_store_lock() {
         })
     };
     // Wait until the write is visible, i.e. appended and the store lock released.
-    while s.get("y").is_none() {
+    while s.get("y").unwrap().is_none() {
         std::thread::yield_now();
     }
     let t0 = std::time::Instant::now();
@@ -493,7 +497,7 @@ fn every_op_sync_runs_outside_the_store_lock_before_the_write_is_visible() {
     let t0 = std::time::Instant::now();
     let res = s.search(&[1.0; DIM], &SearchOptions::default()).unwrap();
     let search_took = t0.elapsed();
-    let visible_during_sync = s.get("y").is_some();
+    let visible_during_sync = s.get("y").unwrap().is_some();
     let second = s
         .upsert(vec![rec("z", 2)])
         .map(|_| std::time::Instant::now());
@@ -561,7 +565,7 @@ fn search_runs_during_compaction_and_writes_wait() {
         "a write landed during the compaction"
     );
     assert_eq!(s.len(), 20);
-    assert!(s.get("late").is_some() && s.get("d0").is_none());
+    assert!(s.get("late").unwrap().is_some() && s.get("d0").unwrap().is_none());
     drop(s);
     let reopened = open(tmp.path(), StoreConfig::default());
     assert_eq!(reopened.len(), 20);

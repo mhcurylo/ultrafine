@@ -2,11 +2,12 @@
 
 use crate::errors::{to_py_err, value_err};
 use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyMapping, PyString};
 use serde_json::{Map, Number, Value};
-use ultrafine_vec::FilterExpr;
 use ultrafine_vec::widen_f32;
+use ultrafine_vec::{FilterExpr, UltrafineError};
 use ultrafine_vec::{FsyncPolicy, StoreConfig};
 
 pub(super) fn build_store_config(
@@ -69,6 +70,15 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         for (k, v) in dict.iter() {
             let ks = k.extract::<String>()?;
             map.insert(ks, py_to_json(&v)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    if let Ok(mapping) = obj.cast::<PyMapping>() {
+        let items = mapping.items()?;
+        let mut map = Map::with_capacity(items.len());
+        for item in items.iter() {
+            let (k, v): (String, Bound<'_, PyAny>) = item.extract()?;
+            map.insert(k, py_to_json(&v)?);
         }
         return Ok(Value::Object(map));
     }
@@ -204,9 +214,25 @@ pub(super) fn payloads_from_py(
         .collect()
 }
 
-pub(super) fn parse_filter_opt(filter_json: Option<&str>) -> PyResult<Option<FilterExpr>> {
-    match filter_json {
-        Some(s) => Ok(Some(FilterExpr::from_json(s).map_err(to_py_err)?)),
-        None => Ok(None),
+/// A filter given as `None`, a JSON string, or a mapping of the same shape.
+///
+/// `UltrafineValueError` (`FilterError`) when it does not parse; `TypeError` for any other type.
+pub(super) fn parse_filter(filter: Option<&Bound<'_, PyAny>>) -> PyResult<Option<FilterExpr>> {
+    let Some(obj) = filter.filter(|o| !o.is_none()) else {
+        return Ok(None);
+    };
+    if let Ok(s) = obj.cast::<PyString>() {
+        return FilterExpr::from_json(s.to_str()?)
+            .map(Some)
+            .map_err(to_py_err);
     }
+    if obj.cast::<PyDict>().is_err() && obj.cast::<PyMapping>().is_err() {
+        return Err(PyTypeError::new_err(format!(
+            "filter must be a dict, a JSON string or None, not {}",
+            obj.get_type().name()?
+        )));
+    }
+    serde_json::from_value(py_to_json(obj)?)
+        .map(Some)
+        .map_err(|e| to_py_err(UltrafineError::FilterError(e.to_string())))
 }

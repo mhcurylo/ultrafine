@@ -119,7 +119,7 @@ fn many_readers_match_writer_and_exclude_writers() {
         let expect = w.search(&q, &SearchOptions::default()).unwrap();
         let expect_ids: Vec<_> = expect.hits.iter().map(|h| h.id.clone()).collect();
         let expect_len = w.len();
-        let expect_b = w.get("b");
+        let expect_b = w.get("b").unwrap();
         assert!(is_locked(
             VerifiedStore::options().mmap(mmap).open_readonly(&dir)
         ));
@@ -136,8 +136,8 @@ fn many_readers_match_writer_and_exclude_writers() {
         for r in [&r1, &r2] {
             assert!(r.is_read_only());
             assert_eq!(r.len(), expect_len);
-            assert_eq!(r.get("b"), expect_b);
-            assert!(r.get("a").is_none());
+            assert_eq!(r.get("b").unwrap(), expect_b);
+            assert!(r.get("a").unwrap().is_none());
             let got = r.search(&q, &SearchOptions::default()).unwrap();
             let ids: Vec<_> = got.hits.iter().map(|h| h.id.clone()).collect();
             assert_eq!(ids, expect_ids);
@@ -280,7 +280,7 @@ fn torn_wal_tail_is_skipped_without_repair() {
             .open_readonly(&dir)
             .unwrap();
         assert_eq!(r.len(), 2, "intact ops visible (b, c)");
-        assert!(r.get("c").is_some() && r.get("a").is_none());
+        assert!(r.get("c").unwrap().is_some() && r.get("a").unwrap().is_none());
         drop(r);
         assert_eq!(std::fs::read(&wal).unwrap(), bytes_before);
         assert_eq!(tree(&dir), tree_before);

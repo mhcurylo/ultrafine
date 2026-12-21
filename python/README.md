@@ -36,7 +36,6 @@ pip install "ultrafine-vec[all]"
 ## Quickstart
 
 ```python
-import json
 import numpy as np
 from ultrafine_vec import VerifiedStore
 
@@ -52,11 +51,11 @@ with VerifiedStore.open_or_create("docs", "./db", metric="cosine") as store:
         ],
     )
     store.create_payload_index("tenant", "keyword")
-    filt = json.dumps({"op": "and", "filters": [
+    filt = {"op": "and", "filters": [
         {"op": "eq", "key": "tenant", "value": "acme"},
         {"op": "gte", "key": "year", "value": 2025},
-    ]})
-    hits, cert = store.search(vecs[0], k=2, filter_json=filt)
+    ]}
+    hits, cert = store.search(vecs[0], k=2, filter=filt)
     print([h["id"] for h in hits], cert.ties_beyond_k, store.state_hash().hex())
 ```
 

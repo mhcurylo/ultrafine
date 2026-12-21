@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import threading
 from pathlib import Path
@@ -137,11 +136,6 @@ def mem0_filters_to_expr(filters: Optional[dict[str, Any]]) -> Optional[dict[str
     return _combine_and(clauses)
 
 
-def _filter_json(filters: Optional[dict[str, Any]]) -> Optional[str]:
-    expr = mem0_filters_to_expr(filters)
-    return None if expr is None else json.dumps(expr)
-
-
 class UltrafineMem0VectorStore(VectorStoreBase):
     """Thread-safe local Mem0 vector store backed by `ultrafine_vec.VerifiedStore`."""
 
@@ -250,7 +244,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         del query
         store = self._require_store()
         q = np.ascontiguousarray(vectors, dtype=np.float32).reshape(-1)
-        hits, _ = store.search(q, k=top_k, filter_json=_filter_json(filters))
+        hits, _ = store.search(q, k=top_k, filter=mem0_filters_to_expr(filters))
         return [
             OutputData(id=h["id"], score=float(h["score"]), payload=dict(h["payload"]))
             for h in hits
@@ -268,7 +262,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         if not vectors_list:
             return []
         vecs = np.ascontiguousarray(vectors_list, dtype=np.float32)
-        batch_hits = store.search_batch(vecs, k=top_k, filter_json=_filter_json(filters))
+        batch_hits = store.search_batch(vecs, k=top_k, filter=mem0_filters_to_expr(filters))
         return [
             [
                 OutputData(id=h["id"], score=float(h["score"]), payload=dict(h["payload"]))
@@ -349,7 +343,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         with self._lock:
             if self._store is None:
                 return [[]]
-            recs = self._store.list(filter_json=_filter_json(filters), limit=top_k)
+            recs = self._store.list(filter=mem0_filters_to_expr(filters), limit=top_k)
             return [
                 [
                     OutputData(id=r["id"], score=None, payload=dict(r["payload"]))

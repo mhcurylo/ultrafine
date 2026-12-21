@@ -257,7 +257,7 @@ fn id_lookups_stay_exact_across_folds() {
                 let mut i = r;
                 while !done.load(Ordering::Acquire) {
                     i = (i * 7919 + 13) % N;
-                    if let Some(hit) = store.get(&format!("k{i}")) {
+                    if let Some(hit) = store.get(&format!("k{i}")).unwrap() {
                         assert_eq!(hit.payload["id"], json!(i));
                     }
                     if i % 11 == 0 {
@@ -294,12 +294,15 @@ fn id_lookups_stay_exact_across_folds() {
         i = end;
     }
     for j in 0..N {
-        let got = store.get(&format!("k{j}")).map(|h| h.payload["v"].clone());
+        let got = store
+            .get(&format!("k{j}"))
+            .unwrap()
+            .map(|h| h.payload["v"].clone());
         assert_eq!(got, model.get(&j).map(|&v| json!(v)), "k{j}");
     }
     let doc7 = model.keys().filter(|&&j| j % 50 == 7).count();
     assert_eq!(store.delete_by_doc_id("d7").unwrap(), doc7);
-    assert!(store.get("k7").is_none());
+    assert!(store.get("k7").unwrap().is_none());
     assert_eq!(store.info().count, model.len() - doc7);
 }
 
@@ -353,11 +356,14 @@ fn id_fold_with_a_pinned_version() {
                 store.delete(&[format!("k{}", i / 3)]).unwrap();
                 model.remove(&(i / 3));
             }
-            assert!(store.get(&format!("k{i}")).is_some());
+            assert!(store.get(&format!("k{i}")).unwrap().is_some());
         }
         drop(pin);
         for j in 0..3000 {
-            let got = store.get(&format!("k{j}")).map(|h| h.payload["v"].clone());
+            let got = store
+                .get(&format!("k{j}"))
+                .unwrap()
+                .map(|h| h.payload["v"].clone());
             assert_eq!(got, model.get(&j).map(|&v| json!(v)), "k{j}");
         }
         let doc7 = model.keys().filter(|&&j| j % 50 == 7).count();

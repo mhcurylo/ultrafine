@@ -58,6 +58,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     let list_ids = |expr: FilterExpr| -> Vec<String> {
         store
             .list(Some(&expr), None)
+            .unwrap()
             .into_iter()
             .map(|r| r.id)
             .collect()
@@ -512,4 +513,94 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         }
         .matches(&extra)
     );
+}
+
+#[test]
+fn constructors_build_the_json_forms() {
+    let cases = [
+        (FilterExpr::eq("k", 1), r#"{"op":"eq","key":"k","value":1}"#),
+        (
+            FilterExpr::ne("k", "a"),
+            r#"{"op":"ne","key":"k","value":"a"}"#,
+        ),
+        (
+            FilterExpr::gt("k", 1.5),
+            r#"{"op":"gt","key":"k","value":1.5}"#,
+        ),
+        (
+            FilterExpr::gte("k", 2),
+            r#"{"op":"gte","key":"k","value":2}"#,
+        ),
+        (FilterExpr::lt("k", 3), r#"{"op":"lt","key":"k","value":3}"#),
+        (
+            FilterExpr::lte("k", 4),
+            r#"{"op":"lte","key":"k","value":4}"#,
+        ),
+        (
+            FilterExpr::is_in("k", ["a", "b"]),
+            r#"{"op":"in","key":"k","values":["a","b"]}"#,
+        ),
+        (
+            FilterExpr::not_in("k", [1, 2]),
+            r#"{"op":"nin","key":"k","values":[1,2]}"#,
+        ),
+        (
+            FilterExpr::contains("k", "x"),
+            r#"{"op":"contains","key":"k","value":"x"}"#,
+        ),
+        (
+            FilterExpr::icontains("k", "X"),
+            r#"{"op":"icontains","key":"k","value":"X"}"#,
+        ),
+        (
+            FilterExpr::any("k", [true]),
+            r#"{"op":"any","key":"k","values":[true]}"#,
+        ),
+        (
+            FilterExpr::all("k", ["a"]),
+            r#"{"op":"all","key":"k","values":["a"]}"#,
+        ),
+        (FilterExpr::is_empty("k"), r#"{"op":"is_empty","key":"k"}"#),
+        (
+            !FilterExpr::eq("k", 1),
+            r#"{"op":"not","filter":{"op":"eq","key":"k","value":1}}"#,
+        ),
+    ];
+    for (built, json) in cases {
+        assert_eq!(built, FilterExpr::from_json(json).unwrap(), "{json}");
+    }
+
+    let (a, b, c) = (
+        FilterExpr::eq("a", 1),
+        FilterExpr::eq("b", 2),
+        FilterExpr::eq("c", 3),
+    );
+    let and = a.clone().and(b.clone()).and(a.clone().and(c.clone()));
+    assert_eq!(
+        and,
+        FilterExpr::And {
+            filters: vec![a.clone(), b.clone(), a.clone(), c.clone()]
+        }
+    );
+    let or = a.clone().or(b.clone().or(c.clone()));
+    assert_eq!(
+        or,
+        FilterExpr::Or {
+            filters: vec![a.clone(), b.clone(), c.clone()]
+        }
+    );
+    // An `Or` inside `and` (and the reverse) stays one nested operand.
+    assert_eq!(
+        a.clone().and(or.clone()),
+        FilterExpr::And {
+            filters: vec![a.clone(), or.clone()]
+        }
+    );
+    assert_eq!(a.clone().not(), !a.clone());
+
+    let payload = json!({"a": 1, "b": 5, "c": 3});
+    assert!(a.clone().and(c.clone()).matches(&payload));
+    assert!(!a.clone().and(b.clone()).matches(&payload));
+    assert!(b.clone().or(c).matches(&payload));
+    assert!((!b).matches(&payload) && !(!a).matches(&payload));
 }

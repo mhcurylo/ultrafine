@@ -204,15 +204,15 @@ fn live_backup_links_generation_and_copies_wal_tail() {
     let restored = open(&dest);
     assert_eq!(state(&restored), at_backup);
     restored.upsert(vec![rec("restored", 5)]).unwrap();
-    assert!(restored.get("after").is_none());
+    assert!(restored.get("after").unwrap().is_none());
     drop(restored);
-    assert!(open(&dest).get("restored").is_some());
+    assert!(open(&dest).get("restored").unwrap().is_some());
 
     // An existing empty directory is accepted.
     let empty = tmp.path().join("empty");
     fs::create_dir(&empty).unwrap();
     store.backup(&empty).unwrap();
-    assert!(open(&empty).get("after").is_some());
+    assert!(open(&empty).get("after").unwrap().is_some());
 }
 
 #[test]

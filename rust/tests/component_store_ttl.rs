@@ -68,7 +68,7 @@ fn open(dir: &Path, clock: &Arc<ManualClock>) -> VerifiedStore {
 
 fn ids(store: &VerifiedStore, filter: Option<&FilterExpr>) -> Vec<String> {
     store
-        .try_list(filter, None)
+        .list(filter, None)
         .unwrap()
         .into_iter()
         .map(|r| r.id)
@@ -120,7 +120,7 @@ fn reads_hide_expired_records_everywhere() {
         );
         let all: Vec<String> = (0..n).map(|i| format!("r{i}")).collect();
         let got: Vec<String> = store
-            .try_get_many(&all)
+            .get_many(&all)
             .unwrap()
             .into_iter()
             .map(|r| r.id)
@@ -129,7 +129,7 @@ fn reads_hide_expired_records_everywhere() {
         for i in 0..n {
             let id = format!("r{i}");
             assert_eq!(
-                store.try_get(&id).unwrap().is_some(),
+                store.get(&id).unwrap().is_some(),
                 want.contains(&id),
                 "get {id} now={now}"
             );
@@ -221,18 +221,15 @@ fn expired_records_cannot_be_updated_but_can_be_replaced() {
             .unwrap()
     );
     clock.set(150);
-    assert!(store.try_get("r1").unwrap().is_some());
+    assert!(store.get("r1").unwrap().is_some());
     clock.set(200);
-    assert!(store.try_get("r1").unwrap().is_none());
+    assert!(store.get("r1").unwrap().is_none());
     assert!(!store.patch_payload("r1", json!({"a": 1})).unwrap());
     assert!(!store.update("r1", None, Some(json!({}))).unwrap());
     assert!(!store.update("r1", Some(&vec_for(5)), None).unwrap());
     // Upsert resurrects it (a new record), without expiry.
     store.upsert(vec![rec(1, json!({"v": 2}))]).unwrap();
-    assert_eq!(
-        store.try_get("r1").unwrap().unwrap().payload,
-        json!({"v": 2})
-    );
+    assert_eq!(store.get("r1").unwrap().unwrap().payload, json!({"v": 2}));
     // Removing the key with a merge-patch null clears the expiry.
     store
         .patch_payload("r1", json!({"expires_at_ms": 300}))
@@ -241,13 +238,13 @@ fn expired_records_cannot_be_updated_but_can_be_replaced() {
         .patch_payload("r1", json!({"expires_at_ms": null}))
         .unwrap();
     clock.set(u64::MAX);
-    assert!(store.try_get("r1").unwrap().is_some());
+    assert!(store.get("r1").unwrap().is_some());
     assert_eq!(store.stats().ttl_records, 0);
     // update() replacing the payload re-derives the expiry.
     store
         .update("r1", None, Some(json!({"expires_at_ms": 5})))
         .unwrap();
-    assert!(store.try_get("r1").unwrap().is_none());
+    assert!(store.get("r1").unwrap().is_none());
     // delete() still removes an expired-but-unpurged record.
     assert_eq!(store.delete(&["r1".to_string()]).unwrap(), 1);
     assert_eq!(store.stats().total_slots - store.stats().tombstones, 0);
@@ -291,7 +288,7 @@ fn invalid_expiry_is_rejected_before_writing() {
         sparse: None,
     };
     assert!(store.upsert_exact(vec![exact]).is_err());
-    assert_eq!(store.try_get("r0").unwrap().unwrap().payload, json!({}));
+    assert_eq!(store.get("r0").unwrap().unwrap().payload, json!({}));
     assert_eq!(store.len(), 1);
 }
 
@@ -425,7 +422,7 @@ fn purge_at_t_is_invisible_at_every_later_time() {
             }
             assert_eq!(ids(&a, None), ids(&b, None), "seed={seed} t={t} t2={t2}");
             assert_eq!(a.count(None).unwrap(), b.count(None).unwrap());
-            assert_eq!(a.try_get_many(&all).unwrap(), b.try_get_many(&all).unwrap());
+            assert_eq!(a.get_many(&all).unwrap(), b.get_many(&all).unwrap());
         }
     }
 }
@@ -701,7 +698,7 @@ fn layered_expiry_survives_concurrent_folds() {
         t.join().unwrap();
     }
     let model: std::collections::HashMap<String, Option<u64>> = (0..4000)
-        .filter_map(|i| store.get(&format!("r{i}")))
+        .filter_map(|i| store.get(&format!("r{i}")).unwrap())
         .map(|r| (r.id, r.payload.get("expires_at_ms").and_then(Value::as_u64)))
         .collect();
     for now in [0, 250, 600] {

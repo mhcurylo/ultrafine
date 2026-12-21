@@ -427,12 +427,12 @@ proptest! {
             prop_assert_eq!(cnt_oracle, cnt_indexed, "count mismatch for filter {:?}", f);
 
             let list_oracle: HashSet<String> = oracle
-                .list(Some(f), None)
+                .list(Some(f), None).unwrap()
                 .into_iter()
                 .map(|r| r.id)
                 .collect();
             let list_indexed: HashSet<String> = indexed
-                .list(Some(f), None)
+                .list(Some(f), None).unwrap()
                 .into_iter()
                 .map(|r| r.id)
                 .collect();
@@ -657,9 +657,12 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     };
     let expected_cnt = store.count(Some(&f)).unwrap();
     assert!(expected_cnt > 0);
-    assert_eq!(store.list(Some(&f), Some(2)).len(), expected_cnt.min(2));
-    assert_eq!(store.list(None, Some(0)).len(), 0);
-    assert_eq!(store.list(None, Some(5)).len(), 5);
+    assert_eq!(
+        store.list(Some(&f), Some(2)).unwrap().len(),
+        expected_cnt.min(2)
+    );
+    assert_eq!(store.list(None, Some(0)).unwrap().len(), 0);
+    assert_eq!(store.list(None, Some(5)).unwrap().len(), 5);
 
     let q = &queries[0..384];
     let mmr = store
@@ -833,11 +836,14 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
             .patch_payload("p_15", json!({"tag": "converted"}))
             .unwrap()
     );
-    let rec0 = store.get("p_00").unwrap();
+    let rec0 = store.get("p_00").unwrap().unwrap();
     assert_eq!(rec0.payload["nested"]["a"], 99);
     assert_eq!(rec0.payload["nested"]["b"], "keep");
     assert_eq!(rec0.payload["nested"]["c"], true);
-    assert_eq!(store.get("p_15").unwrap().payload["tag"], "converted");
+    assert_eq!(
+        store.get("p_15").unwrap().unwrap().payload["tag"],
+        "converted"
+    );
 
     let mem = VerifiedStore::options()
         .name("mem_patch")
@@ -854,7 +860,10 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     }])
     .unwrap();
     assert!(mem.patch_payload("x", json!({"b": 2})).unwrap());
-    assert_eq!(mem.get("x").unwrap().payload, json!({"a": 1, "b": 2}));
+    assert_eq!(
+        mem.get("x").unwrap().unwrap().payload,
+        json!({"a": 1, "b": 2})
+    );
     assert!(mem.update("x", Some(&[0.0, 1.0, 0.0, 0.0]), None).unwrap());
     assert_eq!(
         mem.delete_by_filter(&FilterExpr::Eq {
@@ -913,7 +922,10 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         .load(&snap_dir)
         .unwrap();
     assert_eq!(snap_loaded.count(None).unwrap(), 16);
-    assert_eq!(snap_loaded.get("p_00").unwrap().payload["nested"]["a"], 99);
+    assert_eq!(
+        snap_loaded.get("p_00").unwrap().unwrap().payload["nested"]["a"],
+        99
+    );
     assert_eq!(
         snap_loaded.list_payload_indexes(),
         vec![("tag".to_string(), FieldIndexType::Keyword)]
@@ -926,11 +938,11 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         .load(&live_dir)
         .unwrap();
     assert_eq!(
-        live_reloaded.get("p_00").unwrap().payload["nested"]["a"],
+        live_reloaded.get("p_00").unwrap().unwrap().payload["nested"]["a"],
         99
     );
     assert_eq!(
-        live_reloaded.get("p_15").unwrap().payload["tag"],
+        live_reloaded.get("p_15").unwrap().unwrap().payload["tag"],
         "converted"
     );
 }
@@ -1081,7 +1093,7 @@ fn layer_rec(id: String, seed: u64, dim: usize) -> UpsertRecord {
 
 /// Live payloads read back by id (not through any payload index).
 fn refresh(store: &VerifiedStore, model: &mut std::collections::HashMap<String, Value>, id: &str) {
-    match store.get(id) {
+    match store.get(id).unwrap() {
         Some(r) => model.insert(id.to_string(), r.payload),
         None => model.remove(id),
     };
@@ -1100,13 +1112,19 @@ fn assert_filters_match(
             .collect();
         let got: HashSet<String> = store
             .list(Some(f), None)
+            .unwrap()
             .into_iter()
             .map(|r| r.id)
             .collect();
         prop_assert_eq!(&got, &want, "list mismatch for filter {:?}", f);
         prop_assert_eq!(store.count(Some(f)).unwrap(), want.len());
     }
-    let all: HashSet<String> = store.list(None, None).into_iter().map(|r| r.id).collect();
+    let all: HashSet<String> = store
+        .list(None, None)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     prop_assert_eq!(all, model.keys().cloned().collect::<HashSet<_>>());
     Ok(())
 }

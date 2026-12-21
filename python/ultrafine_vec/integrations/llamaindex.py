@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence
 
@@ -88,11 +87,6 @@ def metadata_filters_to_expr(filters: Optional[MetadataFilters]) -> Optional[dic
     if len(children) == 1:
         return children[0]
     return {"op": condition.value, "filters": children}
-
-
-def _filter_json(filters: Optional[MetadataFilters]) -> Optional[str]:
-    expr = metadata_filters_to_expr(filters)
-    return None if expr is None else json.dumps(expr)
 
 
 class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
@@ -184,18 +178,18 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
     ) -> None:
         reject_unknown_kwargs("delete_nodes", delete_kwargs)
         node_ids = node_ids or None  # LlamaIndex convention: `[]` means "no restriction".
-        filter_json = _filter_json(filters)
-        if node_ids is None and filter_json is None:
+        expr = metadata_filters_to_expr(filters)
+        if node_ids is None and expr is None:
             return
-        if filter_json is None:
+        if expr is None:
             assert node_ids is not None
             self._store.delete(list(node_ids))
             return
         if node_ids is None:
-            self._store.delete_by_filter(filter_json)
+            self._store.delete_by_filter(expr)
             return
         wanted = set(node_ids)
-        matching = [r["id"] for r in self._store.list(filter_json=filter_json) if r["id"] in wanted]
+        matching = [r["id"] for r in self._store.list(filter=expr) if r["id"] in wanted]
         self._store.delete(matching)
 
     def clear(self) -> None:
@@ -208,11 +202,11 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         filters: Optional[MetadataFilters] = None,
     ) -> List[BaseNode]:
         node_ids = node_ids or None
-        filter_json = _filter_json(filters)
-        if node_ids is not None and filter_json is None:
+        expr = metadata_filters_to_expr(filters)
+        if node_ids is not None and expr is None:
             recs = self._store.get_many(list(node_ids))
         else:
-            recs = self._store.list(filter_json=filter_json)
+            recs = self._store.list(filter=expr)
             if node_ids is not None:
                 wanted = set(node_ids)
                 recs = [r for r in recs if r["id"] in wanted]
@@ -231,7 +225,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         q = np.ascontiguousarray(query.query_embedding, dtype=np.float32).reshape(-1)
         k = query.similarity_top_k
         common: dict[str, Any] = {
-            "filter_json": _filter_json(query.filters),
+            "filter": metadata_filters_to_expr(query.filters),
             # `VectorStoreIndex.from_vector_store(...).as_retriever()` passes `node_ids=[]` for
             # text-storing backends; like other LlamaIndex stores, empty means "no restriction".
             "allowed_ids": list(query.node_ids) if query.node_ids else None,

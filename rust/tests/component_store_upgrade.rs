@@ -53,7 +53,7 @@ fn observe(store: &VerifiedStore) -> Vec<String> {
         format!("hash {:?}", store.state_hash(Some(NOW_MS)).unwrap()),
     ];
     for i in [0, 1, 2, 15, 25, MAIN + 1, MAIN + 30, MAIN + 500] {
-        out.push(format!("get {i} {:?}", store.try_get(&id(i)).unwrap()));
+        out.push(format!("get {i} {:?}", store.get(&id(i)).unwrap()));
     }
     let sq = SparseVector::new(vec![3, 40], vec![2, 1]).unwrap();
     for q in [0usize, 7, MAIN + 33] {

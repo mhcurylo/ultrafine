@@ -114,7 +114,7 @@ for name in {datasets!r}:
         for fname, fobj, batches in SCENARIOS[name]:
             fjson = None if fobj is None else json.dumps(fobj)
             # Warm once per filter
-            store.search_batch(Q_1024[:8], k=10, filter_json=fjson, threads=threads)
+            store.search_batch(Q_1024[:8], k=10, filter=fjson, threads=threads)
             for bq in batches:
                 if bq <= 2:
                     nq = 256 if not (name == "arxiv768_1m" and fname == "none") else 64
@@ -130,9 +130,9 @@ for name in {datasets!r}:
                     Qb = Qs[i : i + bq]
                     t0 = time.perf_counter()
                     if bq == 1:
-                        res = [store.search(Qb[0], k=10, filter_json=fjson, threads=threads)]
+                        res = [store.search(Qb[0], k=10, filter=fjson, threads=threads)]
                     else:
-                        res = store.search_batch(Qb, k=10, filter_json=fjson, threads=threads)
+                        res = store.search_batch(Qb, k=10, filter=fjson, threads=threads)
                     lats.append((time.perf_counter() - t0) * 1e3)
                     for hits, _ in res:
                         for hit in hits:

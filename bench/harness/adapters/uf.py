@@ -57,10 +57,10 @@ class Store(Engine[tuple[F32, str | None, int]]):
     def run(self, req: tuple[F32, str | None, int]) -> list[list[int]]:
         Qb, fj, k = req
         if len(Qb) == 1:
-            hits, cert = self.st.search(Qb[0], k=k, filter_json=fj, threads=self.threads)
+            hits, cert = self.st.search(Qb[0], k=k, filter=fj, threads=self.threads)
             self.reads.append(cert.exact_reads_performed)
             return [[int(h["id"]) for h in hits]]
-        res = self.st.search_batch(Qb, k=k, filter_json=fj, threads=self.threads)
+        res = self.st.search_batch(Qb, k=k, filter=fj, threads=self.threads)
         self.reads += [c.exact_reads_performed for _, c in res]
         return [[int(h["id"]) for h in hits] for hits, _ in res]
 

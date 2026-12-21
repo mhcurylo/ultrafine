@@ -43,7 +43,7 @@ fn load_logs_writes_by_default_and_manual_loses_them() {
     s.upsert(vec![rec("logged", 0.1)]).unwrap();
     drop(s);
     let s = VerifiedStore::options().load(&dir).unwrap();
-    assert!(s.try_get("logged").unwrap().is_some());
+    assert!(s.get("logged").unwrap().is_some());
 
     drop(s);
     let s = VerifiedStore::options()
@@ -54,7 +54,7 @@ fn load_logs_writes_by_default_and_manual_loses_them() {
     s.close().unwrap();
     drop(s);
     let s = VerifiedStore::options().open_readonly(&dir).unwrap();
-    assert!(s.try_get("lost").unwrap().is_none());
+    assert!(s.get("lost").unwrap().is_none());
     assert_eq!(s.len(), 2);
 }
 
