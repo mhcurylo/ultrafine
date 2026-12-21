@@ -1,7 +1,0 @@
-[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
-raw 512-B append p50: write only 0.000 ms, fsync 1.122 ms
-system                 p50 ms   p90 ms  survived kill -9
-ultrafine:every_op      1.005    1.427  200/200 (acked 200)
-ultrafine:batched       0.003    0.004  200/200 (acked 200)
-ultrafine:none          0.003    0.004  200/200 (acked 200)
-[cores] budget 4: peak 0.00 cores at t=0s (1-s windows, whole process tree) -> ok; max threads: main 1

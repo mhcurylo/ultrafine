@@ -1,2 +1,0 @@
-Darwin Mikas-MacBook-Air.local 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:48:06 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8142 arm64
-4b5cba81683c4bd8830aade1dba27c4260149beac4059ddce1ea4c045ee26881
