@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `rig-ultrafine`: the `real-embed` feature no longer re-exports `rig_fastembed`; it only enables this crate's end-to-end embedding test.
 
 ### Fixed
+- `VerifiedIndex::compact_in_memory` and `compact_streaming_to_dir` panicked on a slot `>= len()`; they return `OutOfBoundsId`, and `DuplicateAllowedId` for a repeated slot, before writing anything.
 - Python: a payload given as a mapping that is not a `dict` (such as `types.MappingProxyType`) failed with `UltrafineValueError("unsupported metadata value type")`, although the stubs accept `Mapping[str, object]`. It is converted as a `dict` is.
 - Python stubs: `SparseHit.payload` and `HybridHit.payload` were typed `dict[str, object]`; they are `dict[str, JsonValue]`, as on `SearchHit`.
 - `VerifiedStore` cosine `score` / `raw_score` (`search`, `search_batch`, `search_mmr`; Python `score` / `raw_score`) were the exact value `D / S_REF^2` rounded to `f32`, then widened to `f64`, so exact dots up to one `f32` step apart (`2^-24` relative near 1) reported equal scores. They are now `D / S_REF^2` rounded once to `f64` (one IEEE-754 division of exactly converted integers, bit-identical on every target), so distinct dots report distinct scores. Hit order, `score_threshold` and certificates were already decided on the exact integer and are unchanged. `VerifiedIndex` scores stay `f32`.

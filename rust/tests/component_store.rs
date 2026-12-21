@@ -1532,6 +1532,32 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
         .unwrap();
     assert_eq!(cmp_mem.len(), live.len());
     assert_eq!(cmp_dir.len(), live.len());
+    // Out-of-range and repeated slots are errors, not panics.
+    let out_dir = tmp.path().join("bad_dir");
+    for (bad, want_dup) in [(vec![0, 320], false), (vec![5, 2, 5], true)] {
+        for err in [
+            idx.compact_in_memory(&bad).err().expect("rejected"),
+            idx.compact_streaming_to_dir(&bad, &out_dir, false)
+                .err()
+                .expect("rejected"),
+        ] {
+            assert!(
+                if want_dup {
+                    matches!(err, UltrafineError::DuplicateAllowedId { id: 5 })
+                } else {
+                    matches!(
+                        err,
+                        UltrafineError::OutOfBoundsId {
+                            id: 320,
+                            n_docs: 320
+                        }
+                    )
+                },
+                "{err:?}"
+            );
+        }
+    }
+    assert!(!out_dir.exists());
 }
 
 /// D-091: When every live record has a unique dedup key (`doc_id.unwrap_or(id)`),
