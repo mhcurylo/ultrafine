@@ -131,9 +131,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         n_docs, n_q = load_fixture(a.dataset, a.limit, root / "fixture")
         R = {e: {j[0]: run(e, j, root / "fixture", root, a.k) for j in jobs(e)} for e in a.engines}
     all_cells = [c for e in a.engines for c in cells(e, R[e], a.k)]
-    # The other engines return f32 scores, so only ultrafine's f64 raw_score can tie after an f32 cast.
-    footer = [f"{LABELS['uf']} P4: {R['uf']['shard']['ties']} of {n_q} queries have equal f32-cast k-th and "
-              f"(k+1)-th merged raw_score whose f64 values differ"] if "uf" in a.engines else []
+    footer = [f"{LABELS[e]} P4: {R[e]['shard']['ties']} of {n_q} queries have equal k-th and (k+1)-th "
+              f"merged scores (ultrafine: raw_score)" for e in a.engines]
     if "pdx" in a.engines:
         t = cell("pdx", "build", (R["pdx"]["clean_a"], "hits"), (R["pdx"]["clean_t4"], "hits"), a.k)
         footer.append(f"{LABELS['pdx']}: build at n_threads={THREADS[1]} vs n_threads=1 (both seed 42): "

@@ -168,7 +168,7 @@ fn golden_search_transcript() {
 }
 
 const GOLDEN: [&str; 3] = [
-    "0dac6864c0c44b71685987f64975253319413cd5135cbf3f08e4a7dfdced2fcd",
+    "c75e75847264195889489d18dfd5ccf55062c49719dbc16a7f5a738ed1c33fac",
     "13b5af8b3f9062f34684458974ff9d5f0b408cb69d7608e5627784fccc09289e",
     "6a1ab25589a20215bef064ce25fdb063fadc711e28ed76853845f23d7daab954",
 ];
@@ -231,4 +231,4 @@ fn mmr_rejects_dot_and_l2_stores() {
     }
 }
 
-const GOLDEN_MMR: &str = "4db6b1ccb8ef5ac19f6673d3aadbe245bd956d2ea9b934f33f4423c56ca60cef";
+const GOLDEN_MMR: &str = "dca9e5689cceb981dc86c2a8fc67f40d290c63ff2f9d178c1b213cc2b825aed8";

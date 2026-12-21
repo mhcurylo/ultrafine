@@ -37,6 +37,13 @@ pub(super) enum ExactScore {
     L2(u128),
 }
 
+/// Cosine value `D / S_REF^2` of an exact `INT16`-ref dot, unclamped. Unit codes give
+/// `|D| <= ‖c_q‖ ‖c_d‖ ≈ S_REF^2 < 2^53`, so both conversions are exact and the result is one
+/// correctly rounded IEEE-754 division: distinct `D` map to distinct values, on every target.
+pub(super) fn cosine_value(d: i64) -> f64 {
+    d as f64 / (S_REF * S_REF) as f64
+}
+
 impl RankedHit {
     /// `score >= t` (or `raw_score >= t`), decided exactly for Dot / L2.
     pub(super) fn passes(&self, t: f64, on_raw: bool) -> bool {
@@ -418,17 +425,12 @@ impl StoreInner {
         res: crate::SearchResult,
     ) -> (Vec<RankedHit>, SearchCertificate) {
         let mut hits = Vec::with_capacity(res.indices.len());
-        for ((slot, raw_sc), d) in res
-            .indices
-            .into_iter()
-            .zip(res.scores)
-            .zip(res.raw_scores_i64)
-        {
+        for (slot, d) in res.indices.into_iter().zip(res.raw_scores_i64) {
             let zero = n_q == 0 || self.doc_norms_q20[slot] == 0;
             let (cos, d) = if zero {
                 (0.0, 0)
             } else {
-                ((raw_sc as f64).clamp(-1.0, 1.0), d)
+                (cosine_value(d).clamp(-1.0, 1.0), d)
             };
             hits.push(RankedHit {
                 slot,

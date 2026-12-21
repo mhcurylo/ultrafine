@@ -1,7 +1,7 @@
 //! Dense, sparse, hybrid, batch and MMR search entry points of `VerifiedStore`.
 
 use super::VerifiedStore;
-use super::search::{ById, OwnedCandidates, empty_cert};
+use super::search::{ById, OwnedCandidates, cosine_value, empty_cert};
 use super::types::{
     HybridSearchHit, HybridSearchResult, SearchOptions, SparseSearchHit, SparseSearchResult,
     StoreSearchHit, StoreSearchResult,
@@ -710,8 +710,8 @@ impl VerifiedStore {
             vectors.exact_row(slot, &mut scratch).to_vec()
         });
         let mut hits = Vec::with_capacity(res.indices.len());
-        for (slot, raw_sc) in res.indices.into_iter().zip(res.scores) {
-            let cos = (raw_sc as f64).clamp(-1.0, 1.0);
+        for (slot, d) in res.indices.into_iter().zip(res.raw_scores_i64) {
+            let cos = cosine_value(d).clamp(-1.0, 1.0);
             let payload = guard.payloads.read_value(slot)?;
             hits.push(StoreSearchHit {
                 id: guard.slot_to_id[slot].clone().unwrap_or_default(),

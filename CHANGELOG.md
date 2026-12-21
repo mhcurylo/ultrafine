@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- `VerifiedStore` cosine `score` / `raw_score` (`search`, `search_batch`, `search_mmr`; Python `score` / `raw_score`) were the exact value `D / S_REF^2` rounded to `f32`, then widened to `f64`, so exact dots up to one `f32` step apart (`2^-24` relative near 1) reported equal scores. They are now `D / S_REF^2` rounded once to `f64` (one IEEE-754 division of exactly converted integers, bit-identical on every target), so distinct dots report distinct scores. Hit order, `score_threshold` and certificates were already decided on the exact integer and are unchanged. `VerifiedIndex` scores stay `f32`.
+
+### Upgrade
+- Cosine scores change in the bits below `f32` precision. Code that compares stored `0.3.2` cosine scores bit for bit against new results sees differences; Dot and L2 scores are unchanged.
+
 ## [0.3.2] - 2026-12-19
 
 ### Changed

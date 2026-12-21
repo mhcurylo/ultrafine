@@ -2007,3 +2007,66 @@ fn delete_last_record_of_a_doc_id_in_main_and_delta() {
     }
     check(&model);
 }
+
+/// Cosine `raw_score` is `D / S_REF^2` rounded once from the exact dot `D`: dots `S_REF^2 - 1`
+/// and `S_REF^2 - 2` differ by 1 part in 2^30, collide in `f32` (both `1.0`), and stay distinct
+/// and ordered in `search`, `search_batch` and `search_mmr`.
+#[test]
+fn cosine_raw_score_separates_adjacent_dots() {
+    use ultrafine_vec::S_REF;
+
+    let store = VerifiedStore::in_memory(Some(2), Metric::Cosine).unwrap();
+    let s = S_REF as f32;
+    store
+        .upsert(
+            [("a", -1.0f32), ("b", -2.0)]
+                .map(|(id, y)| UpsertRecord {
+                    id: Some(id.into()),
+                    doc_id: None,
+                    vector: vec![s, y],
+                    payload: json!({}),
+                    sparse: None,
+                })
+                .to_vec(),
+        )
+        .unwrap();
+    // Both rows are fixed points of the quantizer: codes `(S_REF, -1)` and `(S_REF, -2)`.
+    let page = store.list_page(None, 10, None, true).unwrap();
+    let codes: Vec<Vec<i16>> = page.vectors.unwrap().into_iter().map(|v| v.codes).collect();
+    assert_eq!(codes[0][..2], [S_REF as i16, -1]);
+    assert_eq!(codes[1][..2], [S_REF as i16, -2]);
+
+    // Query codes `(S_REF, 1)`: `D = S_REF^2 + y`.
+    let q = vec![s, 1.0];
+    let s_ref_sq = (S_REF * S_REF) as f64;
+    let want = [
+        ("a", (S_REF * S_REF - 1) as f64 / s_ref_sq),
+        ("b", (S_REF * S_REF - 2) as f64 / s_ref_sq),
+    ];
+    assert_eq!(want[0].1 as f32, want[1].1 as f32);
+    assert!(want[0].1 > want[1].1 && want[0].1 < 1.0);
+
+    let opts = SearchOptions {
+        k: 2,
+        ..Default::default()
+    };
+    let results = [
+        store.search(&q, &opts).unwrap(),
+        store
+            .search_batch(std::slice::from_ref(&q), &opts)
+            .unwrap()
+            .remove(0),
+        store.search_mmr(&q, 2, 1.0, &opts).unwrap(),
+    ];
+    for res in results {
+        let got: Vec<(&str, f64)> = res
+            .hits
+            .iter()
+            .map(|h| (h.id.as_str(), h.raw_score))
+            .collect();
+        assert_eq!(got, want);
+        for h in &res.hits {
+            assert_eq!(h.score, h.raw_score);
+        }
+    }
+}

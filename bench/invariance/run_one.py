@@ -14,8 +14,8 @@
 - `churn`: build in id order, delete `splits.churn_subset(n, CHURN_FRAC, seed)`, re-insert it
   (`pre`), then native compaction (`post`).
 - `shard`: build `A` and `B` of `splits.shard_split(n, seed)` separately, search each for `k`,
-  merge by (score desc, id asc) (`merged`). `ties`: queries whose f32-cast k-th and (k+1)-th
-  merged scores are equal while their f64 values differ.
+  merge by (score desc, id asc) (`merged`). `ties`: queries whose k-th and (k+1)-th merged
+  scores are equal, so the id tie-break decides the cutoff.
 
 The result maps side name to ids and scores, plus `hash` (per side, `None` when the engine has
 no state hash) and `na` (side name to reason).
@@ -125,7 +125,7 @@ def main(argv: list[str]) -> int:
             shards = [list(zip(h.ids[j], h.scores[j], strict=True)) for h in parts]
             merged.append(grade.merge_topk(shards, k))
             s = sorted((sc for sh in shards for _, sc in sh), reverse=True)
-            ties += int(np.float32(s[k - 1]) == np.float32(s[k]) and s[k - 1] != s[k])
+            ties += int(s[k - 1] == s[k])
         sides["merged"] = engines.Hits(merged, [])
         out["ties"] = ties
 
