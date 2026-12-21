@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::payload::{PAYLOAD_HEADER_LEN, PayloadSpan, PayloadStore};
 use ultrafine_vec::{
     FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreConfig, StoreError, UpsertRecord,
@@ -38,12 +39,20 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     let dir = tmp.path().join("disk_payload_store");
 
     // In-memory store is memory-backed; persisted store is disk-backed after checkpoint
-    let mem_only =
-        VerifiedStore::new("mem", Some(384), Metric::Cosine, None, false, false).unwrap();
+    let mem_only = VerifiedStore::options()
+        .name("mem")
+        .dim(384)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     assert!(!mem_only.is_payload_disk_backed());
 
-    let store =
-        VerifiedStore::open_or_create("rag", &dir, Some(384), Metric::Cosine, true, true).unwrap();
+    let store = VerifiedStore::options()
+        .name("rag")
+        .dim(384)
+        .metric(Metric::Cosine)
+        .open_or_create(&dir)
+        .unwrap();
     assert!(store.is_payload_disk_backed());
 
     let big_body = "ultrafine certified exact vector search payload chunk ".repeat(64);
@@ -145,7 +154,7 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     store.close().unwrap();
     drop(store);
 
-    let reloaded = VerifiedStore::load(&dir, true, true).unwrap();
+    let reloaded = VerifiedStore::options().load(&dir).unwrap();
     assert_eq!(reloaded.len(), 19);
     assert_eq!(
         reloaded.try_get("doc_00").unwrap().unwrap().payload["text"],
@@ -169,9 +178,13 @@ fn component_payload_corruption_failures_caught() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path().join("base");
 
-    let store =
-        VerifiedStore::open_or_create("p_err", &base, Some(384), Metric::Cosine, true, false)
-            .unwrap();
+    let store = VerifiedStore::options()
+        .name("p_err")
+        .dim(384)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(&base)
+        .unwrap();
     store
         .upsert(vec![UpsertRecord {
             id: Some("k0".into()),
@@ -195,7 +208,11 @@ fn component_payload_corruption_failures_caught() {
     let mut bad_crc = orig_bytes.clone();
     bad_crc[PAYLOAD_HEADER_LEN as usize + 6] ^= 0xFF;
     fs::write(crc_dir.join(format!("{gen_name}/payloads.bin")), &bad_crc).unwrap();
-    let s_crc = VerifiedStore::load(&crc_dir, false, false).unwrap();
+    let s_crc = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&crc_dir)
+        .unwrap();
     assert!(matches!(
         s_crc.try_get("k0"),
         Err(StoreError::CorruptIndex(_))
@@ -217,7 +234,10 @@ fn component_payload_corruption_failures_caught() {
         copy_dir_all(&base, &d);
         fs::write(d.join(format!("{gen_name}/payloads.bin")), bad_hdr).unwrap();
         assert!(matches!(
-            VerifiedStore::load(&d, false, false),
+            VerifiedStore::options()
+                .mmap(false)
+                .durability(Durability::Manual)
+                .load(&d),
             Err(StoreError::CorruptIndex(_))
         ));
     }
@@ -230,7 +250,10 @@ fn component_payload_corruption_failures_caught() {
     )
     .unwrap();
     assert!(matches!(
-        VerifiedStore::load(&trunc_body, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&trunc_body),
         Err(StoreError::CorruptIndex(_))
     ));
 
@@ -239,7 +262,11 @@ fn component_payload_corruption_failures_caught() {
     let mut bad_len = orig_bytes.clone();
     bad_len[PAYLOAD_HEADER_LEN as usize] ^= 1;
     fs::write(len_mis.join(format!("{gen_name}/payloads.bin")), &bad_len).unwrap();
-    let s_lm = VerifiedStore::load(&len_mis, false, false).unwrap();
+    let s_lm = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&len_mis)
+        .unwrap();
     assert!(matches!(
         s_lm.try_get("k0"),
         Err(StoreError::CorruptIndex(_))
@@ -266,7 +293,11 @@ fn component_payload_corruption_failures_caught() {
     });
     ultrafine_vec::disk::state_file::write(&json_gen, &state.as_ref()).unwrap();
     fs::write(json_dir.join(format!("{gen_name}/payloads.bin")), &crafted).unwrap();
-    let s_badj = VerifiedStore::load(&json_dir, false, false).unwrap();
+    let s_badj = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&json_dir)
+        .unwrap();
     assert!(matches!(
         s_badj.try_get("k0"),
         Err(StoreError::CorruptIndex(_))
@@ -280,7 +311,10 @@ fn component_payload_corruption_failures_caught() {
     let bytes = fs::read(&state_path).unwrap();
     fs::write(&state_path, &bytes[..bytes.len() / 2]).unwrap();
     assert!(matches!(
-        VerifiedStore::load(&span_mis, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&span_mis),
         Err(StoreError::CorruptIndex(_))
     ));
 
@@ -304,19 +338,32 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
     for bad in [0.0, -0.2, 1.01, f64::NAN, f64::INFINITY] {
         let cfg = StoreConfig::default().with_auto_compact(bad);
         assert!(matches!(
-            VerifiedStore::new_with_config("bad", None, Metric::Cosine, None, false, false, cfg),
+            VerifiedStore::options()
+                .name("bad")
+                .metric(Metric::Cosine)
+                .config(cfg)
+                .in_memory(),
             Err(StoreError::InvalidParameter(_))
         ));
     }
 
     for &(use_mmap, persist) in &[(true, true), (false, true), (false, false)] {
         let dir = tmp.path().join(format!("compact_{use_mmap}_{persist}"));
-        let persist_dir = persist.then_some(dir.clone());
         let store = if persist {
-            VerifiedStore::open_or_create("cmp", &dir, Some(384), Metric::Cosine, true, use_mmap)
+            VerifiedStore::options()
+                .name("cmp")
+                .dim(384)
+                .metric(Metric::Cosine)
+                .mmap(use_mmap)
+                .open_or_create(&dir)
                 .unwrap()
         } else {
-            VerifiedStore::new("cmp", Some(384), Metric::Cosine, persist_dir, false, false).unwrap()
+            VerifiedStore::options()
+                .name("cmp")
+                .dim(384)
+                .metric(Metric::Cosine)
+                .in_memory()
+                .unwrap()
         };
 
         let recs: Vec<UpsertRecord> = (0..30)
@@ -375,7 +422,7 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
         if persist {
             store.close().unwrap();
             drop(store);
-            let reloaded = VerifiedStore::load(&dir, use_mmap, true).unwrap();
+            let reloaded = VerifiedStore::options().mmap(use_mmap).load(&dir).unwrap();
             let rel_hits = reloaded
                 .search(
                     &queries[..384],
@@ -393,16 +440,13 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
     let cfg = StoreConfig::default()
         .with_fsync_policy(FsyncPolicy::None)
         .with_auto_compact(0.25);
-    let auto_store = VerifiedStore::open_or_create_with_config(
-        "auto_cmp",
-        &auto_dir,
-        Some(384),
-        Metric::Cosine,
-        true,
-        true,
-        cfg,
-    )
-    .unwrap();
+    let auto_store = VerifiedStore::options()
+        .name("auto_cmp")
+        .dim(384)
+        .metric(Metric::Cosine)
+        .config(cfg)
+        .open_or_create(&auto_dir)
+        .unwrap();
     let recs: Vec<UpsertRecord> = (0..8)
         .map(|i| UpsertRecord {
             id: Some(format!("a_{i}")),
@@ -432,8 +476,12 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("fast_slots");
 
-    let store =
-        VerifiedStore::open_or_create("fs", &dir, Some(384), Metric::Cosine, true, true).unwrap();
+    let store = VerifiedStore::options()
+        .name("fs")
+        .dim(384)
+        .metric(Metric::Cosine)
+        .open_or_create(&dir)
+        .unwrap();
     let recs: Vec<UpsertRecord> = (0..16)
         .map(|i| UpsertRecord {
             id: Some(format!("s_{i:02}")),
@@ -519,7 +567,7 @@ proptest! {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("prop_disk");
 
-        let store = VerifiedStore::open_or_create("p", &dir, Some(384), Metric::Cosine, true, true).unwrap();
+        let store = VerifiedStore::options().name("p").dim(384).metric(Metric::Cosine).open_or_create(&dir).unwrap();
         let recs: Vec<UpsertRecord> = (0..20)
             .map(|i| UpsertRecord {
                 id: Some(format!("id_{i:02}")),

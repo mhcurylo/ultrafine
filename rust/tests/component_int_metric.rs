@@ -41,7 +41,11 @@ fn corpus(n: usize, seed: u64) -> Vec<Vec<f32>> {
 }
 
 fn store_of(metric: Metric, docs: &[Vec<f32>]) -> VerifiedStore {
-    let s = VerifiedStore::new("m", None, metric, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("m")
+        .metric(metric)
+        .in_memory()
+        .unwrap();
     s.upsert(
         docs.iter()
             .enumerate()

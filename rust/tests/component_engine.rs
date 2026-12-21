@@ -517,8 +517,12 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_store_metrics() {
     let (q, docs) = build_bimodal_stage15_corpus(n_docs, dim);
 
     for metric in [Metric::Dot, Metric::L2] {
-        let store =
-            VerifiedStore::new("stage15_bimodal", Some(dim), metric, None, false, false).unwrap();
+        let store = VerifiedStore::options()
+            .name("stage15_bimodal")
+            .dim(dim)
+            .metric(metric)
+            .in_memory()
+            .unwrap();
         let recs: Vec<UpsertRecord> = (0..n_docs)
             .map(|i| UpsertRecord {
                 id: Some(format!("d{i}")),
@@ -953,8 +957,12 @@ fn component_index_and_store_agree_on_non_unit_input() {
     let (n, dim, k) = (200usize, 32usize, 10usize);
     let docs = non_unit_rows(n, dim);
     let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-    let store =
-        VerifiedStore::new("non_unit", Some(dim), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("non_unit")
+        .dim(dim)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     store
         .upsert(
             (0..n)

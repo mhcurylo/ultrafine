@@ -9,8 +9,8 @@ use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
 use ultrafine_vec::disk::wal::{WalOp, replay_wal};
 use ultrafine_vec::{
-    Clock, FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, StoreConfig,
-    UltrafineError, UpsertRecord, VerifiedStore,
+    Clock, FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, UltrafineError,
+    UpsertRecord, VerifiedStore,
 };
 
 const DIM: usize = 8;
@@ -47,22 +47,21 @@ fn ttl_payload(i: usize) -> Value {
 }
 
 fn mem_with_clock(clock: &Arc<ManualClock>) -> VerifiedStore {
-    let s = VerifiedStore::new("m", None, Metric::Cosine, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("m")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     s.set_clock(clock.clone());
     s
 }
 
 fn open(dir: &Path, clock: &Arc<ManualClock>) -> VerifiedStore {
-    let s = VerifiedStore::open_or_create_with_config(
-        "s",
-        dir,
-        None,
-        Metric::Cosine,
-        true,
-        true,
-        StoreConfig::default(),
-    )
-    .unwrap();
+    let s = VerifiedStore::options()
+        .name("s")
+        .metric(Metric::Cosine)
+        .open_or_create(dir)
+        .unwrap();
     s.set_clock(clock.clone());
     s
 }
@@ -160,7 +159,11 @@ fn search_hides_expired_before_top_k() {
     store
         .upsert((0..n).map(|i| rec(i, ttl_payload(i))).collect())
         .unwrap();
-    let reference = VerifiedStore::new("ref", None, Metric::Cosine, None, false, false).unwrap();
+    let reference = VerifiedStore::options()
+        .name("ref")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let q = vec_for(999);
     for now in [0u64, 15, 150, 10_000] {
         clock.set(now);
@@ -346,7 +349,7 @@ fn purge_emits_plain_deletes_and_is_unobservable() {
     assert_eq!(ids(&store, None), expected_visible(n, 1000));
     store.close().unwrap();
 
-    let ro = VerifiedStore::open_readonly(tmp.path(), true).unwrap();
+    let ro = VerifiedStore::options().open_readonly(tmp.path()).unwrap();
     ro.set_clock(clock.clone());
     assert_eq!(ids(&ro, None), expected_visible(n, 1000));
     assert!(matches!(
@@ -475,7 +478,8 @@ fn expiries_survive_checkpoint_and_compaction() {
     let mut state = ultrafine_vec::disk::state_file::read(&gen_path).unwrap();
     state.expiries = vec![(9999, 1)];
     ultrafine_vec::disk::state_file::write(&gen_path, &state.as_ref()).unwrap();
-    let err = VerifiedStore::open_readonly(tmp.path(), true)
+    let err = VerifiedStore::options()
+        .open_readonly(tmp.path())
         .err()
         .expect("dead-slot expiry must fail to load");
     assert!(matches!(err, UltrafineError::CorruptIndex(_)), "{err}");

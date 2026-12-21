@@ -323,7 +323,7 @@ fn main() {
         s.split(',').map(|x| x.parse().unwrap()).collect()
     });
 
-    let source = VerifiedStore::open_readonly(&src, true).unwrap();
+    let source = VerifiedStore::options().open_readonly(&src).unwrap();
     let dim = source.info().dim.expect("source has a dimension");
     let n = source.count(None).unwrap().min(max_rows);
     let flat = read_f32(&queries_path);
@@ -387,7 +387,12 @@ fn main() {
         .collect();
 
     let new_store = |name: &str| {
-        let s = VerifiedStore::new(name, Some(dim), Metric::Cosine, None, false, false).unwrap();
+        let s = VerifiedStore::options()
+            .name(name)
+            .dim(dim)
+            .metric(Metric::Cosine)
+            .in_memory()
+            .unwrap();
         s.create_payload_index("tenant", FieldIndexType::Keyword)
             .unwrap();
         s.create_payload_index("t", FieldIndexType::Integer)

@@ -5,10 +5,10 @@ use std::path::Path;
 
 use serde_json::json;
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
 use ultrafine_vec::{
-    ExactVector, Metric, SearchOptions, StoreConfig, StoredRecord, UltrafineError, UpsertRecord,
-    VerifiedStore,
+    ExactVector, Metric, SearchOptions, StoredRecord, UltrafineError, UpsertRecord, VerifiedStore,
 };
 
 const DIM: usize = 16;
@@ -36,16 +36,12 @@ fn rec(id: &str, seed: u64) -> UpsertRecord {
 }
 
 fn open(dir: &Path) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config(
-        "s",
-        dir,
-        Some(DIM),
-        Metric::Dot,
-        true,
-        true,
-        StoreConfig::default(),
-    )
-    .unwrap()
+    VerifiedStore::options()
+        .name("s")
+        .dim(DIM)
+        .metric(Metric::Dot)
+        .open_or_create(dir)
+        .unwrap()
 }
 
 /// Full observable state: records, exact vectors, and a search.
@@ -121,14 +117,18 @@ fn open_readonly_at_reproduces_every_prefix() {
     assert!(last > base + 8, "one frame per record op");
     // Every call-ending seq reproduces the state after that call.
     for (n, want) in &seen {
-        let ro = VerifiedStore::open_readonly_at(tmp.path(), n % 2 == 0, *n).unwrap();
+        let ro = VerifiedStore::options()
+            .mmap(n % 2 == 0)
+            .open_readonly_at(tmp.path(), *n)
+            .unwrap();
         assert_eq!(ro.last_seq(), *n);
         assert_eq!(&state(&ro), want, "at_seq={n}");
         assert!(ro.is_read_only());
     }
     // Inside the two-record batch: calls are atomic, so a mid-call seq is rejected.
     let batch_end = seen[6].0;
-    let err = VerifiedStore::open_readonly_at(tmp.path(), true, batch_end - 1)
+    let err = VerifiedStore::options()
+        .open_readonly_at(tmp.path(), batch_end - 1)
         .err()
         .expect("mid-call seq must fail");
     assert!(
@@ -136,11 +136,12 @@ fn open_readonly_at_reproduces_every_prefix() {
         "{err}"
     );
     // Full replay == open_readonly.
-    let full = VerifiedStore::open_readonly(tmp.path(), true).unwrap();
+    let full = VerifiedStore::options().open_readonly(tmp.path()).unwrap();
     assert_eq!(state(&full), seen.last().unwrap().1);
 
     for bad in [base - 1, last + 1, u64::MAX] {
-        let err = VerifiedStore::open_readonly_at(tmp.path(), true, bad)
+        let err = VerifiedStore::options()
+            .open_readonly_at(tmp.path(), bad)
             .err()
             .expect("unreachable seq must fail");
         assert!(
@@ -195,7 +196,7 @@ fn live_backup_links_generation_and_copies_wal_tail() {
 
     assert!(VerifiedStore::verify_dir(&dest).unwrap().is_ok());
     {
-        let bak = VerifiedStore::open_readonly(&dest, true).unwrap();
+        let bak = VerifiedStore::options().open_readonly(&dest).unwrap();
         assert_eq!(state(&bak), at_backup);
         assert_eq!(bak.last_seq(), seq);
     }
@@ -220,11 +221,11 @@ fn backup_of_point_in_time_handle_restores_that_prefix() {
     let src = tmp.path().join("src");
     let seen = build_history(&src);
     for (n, want) in [&seen[2], &seen[0], seen.last().unwrap()] {
-        let ro = VerifiedStore::open_readonly_at(&src, true, *n).unwrap();
+        let ro = VerifiedStore::options().open_readonly_at(&src, *n).unwrap();
         let dest = tmp.path().join(format!("bak{n}"));
         assert_eq!(ro.backup(&dest).unwrap(), *n);
         drop(ro);
-        let bak = VerifiedStore::open_readonly(&dest, true).unwrap();
+        let bak = VerifiedStore::options().open_readonly(&dest).unwrap();
         assert_eq!(&state(&bak), want, "backup at {n}");
         let wal = dest.join(wal_file_name(read_manifest(&dest).unwrap().gen_id));
         let full = src.join(wal_file_name(read_manifest(&src).unwrap().gen_id));
@@ -241,15 +242,14 @@ fn backup_rejects_bad_sources_and_destinations() {
         mem.backup(tmp.path().join("a")),
         Err(UltrafineError::InvalidParameter(_))
     ));
-    let no_wal = VerifiedStore::open_or_create(
-        "n",
-        tmp.path().join("nw"),
-        Some(DIM),
-        Metric::Dot,
-        false,
-        false,
-    )
-    .unwrap();
+    let no_wal = VerifiedStore::options()
+        .name("n")
+        .dim(DIM)
+        .metric(Metric::Dot)
+        .durability(Durability::Manual)
+        .mmap(false)
+        .open_or_create(tmp.path().join("nw"))
+        .unwrap();
     no_wal.upsert(vec![rec("a", 1)]).unwrap();
     assert!(matches!(
         no_wal.backup(tmp.path().join("b")),
@@ -274,7 +274,7 @@ fn backup_rejects_bad_sources_and_destinations() {
     ));
 
     // On-disk state that changed under a read-only handle is detected, not silently copied.
-    let ro = VerifiedStore::open_readonly(&src, true).unwrap();
+    let ro = VerifiedStore::options().open_readonly(&src).unwrap();
     let manifest = read_manifest(&src).unwrap();
     let wal = src.join(&manifest.wal_file);
     let wal_bytes = fs::read(&wal).unwrap();

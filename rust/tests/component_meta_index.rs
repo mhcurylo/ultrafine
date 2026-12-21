@@ -11,6 +11,7 @@ use std::thread;
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
 };
@@ -340,15 +341,8 @@ proptest! {
         let n_init = init_seeds.len();
         let dim = 32usize;
 
-        let oracle = VerifiedStore::new("oracle", Some(dim), Metric::Cosine, None, false, false).unwrap();
-        let mut indexed = VerifiedStore::open_or_create(
-            "indexed",
-            &idx_dir,
-            Some(dim),
-            Metric::Cosine,
-            true,
-            true,
-        ).unwrap();
+        let oracle = VerifiedStore::options().name("oracle").dim(dim).metric(Metric::Cosine).in_memory().unwrap();
+        let mut indexed = VerifiedStore::options().name("indexed").dim(dim).metric(Metric::Cosine).open_or_create(&idx_dir).unwrap();
         register_all_indexes(&indexed);
 
         let mut init_recs = Vec::with_capacity(n_init);
@@ -421,7 +415,7 @@ proptest! {
         if do_reload {
             indexed.close().unwrap();
             drop(indexed);
-            indexed = VerifiedStore::load(&idx_dir, true, true).unwrap();
+            indexed = VerifiedStore::options().load(&idx_dir).unwrap();
         }
 
         let mut q = vec![0.1f32; dim];
@@ -503,9 +497,12 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("meta_store");
 
-    let mut store =
-        VerifiedStore::open_or_create("scifact_idx", &dir, Some(384), Metric::Cosine, true, true)
-            .unwrap();
+    let mut store = VerifiedStore::options()
+        .name("scifact_idx")
+        .dim(384)
+        .metric(Metric::Cosine)
+        .open_or_create(&dir)
+        .unwrap();
     assert!(matches!(
         store.create_payload_index("", FieldIndexType::Keyword),
         Err(UltrafineError::InvalidParameter(_))
@@ -726,7 +723,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     store.close().unwrap();
     drop(store);
 
-    store = VerifiedStore::load(&dir, true, true).unwrap();
+    store = VerifiedStore::options().load(&dir).unwrap();
     assert_eq!(store.list_payload_indexes().len(), 7);
     assert_eq!(store.count(None).unwrap(), pre_reload_all);
     assert_eq!(store.count(Some(&f)).unwrap(), pre_reload_cnt);
@@ -744,7 +741,12 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     assert_eq!(store.count(None).unwrap(), 0);
     assert_eq!(store.list_payload_indexes().len(), 6);
 
-    let mem = VerifiedStore::new("mem", Some(4), Metric::Cosine, None, false, false).unwrap();
+    let mem = VerifiedStore::options()
+        .name("mem")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     mem.upsert(vec![UpsertRecord {
         id: Some("m1".into()),
         doc_id: None,
@@ -767,7 +769,11 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     let snap_dir = tmp.path().join("snapshot");
 
     let store = Arc::new(
-        VerifiedStore::open_or_create("obs", &live_dir, None, Metric::Cosine, true, true).unwrap(),
+        VerifiedStore::options()
+            .name("obs")
+            .metric(Metric::Cosine)
+            .open_or_create(&live_dir)
+            .unwrap(),
     );
 
     let empty_stats = store.stats();
@@ -833,7 +839,12 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     assert_eq!(rec0.payload["nested"]["c"], true);
     assert_eq!(store.get("p_15").unwrap().payload["tag"], "converted");
 
-    let mem = VerifiedStore::new("mem_patch", Some(4), Metric::Cosine, None, false, false).unwrap();
+    let mem = VerifiedStore::options()
+        .name("mem_patch")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     mem.upsert(vec![UpsertRecord {
         id: Some("x".into()),
         doc_id: None,
@@ -897,7 +908,10 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     });
 
     // The snapshot dir is independent: loadable while the live store is open.
-    let snap_loaded = VerifiedStore::load(&snap_dir, true, false).unwrap();
+    let snap_loaded = VerifiedStore::options()
+        .durability(Durability::Manual)
+        .load(&snap_dir)
+        .unwrap();
     assert_eq!(snap_loaded.count(None).unwrap(), 16);
     assert_eq!(snap_loaded.get("p_00").unwrap().payload["nested"]["a"], 99);
     assert_eq!(
@@ -907,7 +921,10 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     snap_loaded.close().unwrap();
 
     Arc::try_unwrap(store).ok().unwrap().close().unwrap();
-    let live_reloaded = VerifiedStore::load(&live_dir, true, false).unwrap();
+    let live_reloaded = VerifiedStore::options()
+        .durability(Durability::Manual)
+        .load(&live_dir)
+        .unwrap();
     assert_eq!(
         live_reloaded.get("p_00").unwrap().payload["nested"]["a"],
         99

@@ -272,7 +272,7 @@ proptest! {
             (((state >> 40) as f32) / ((1u64 << 24) as f32)) * 4.0 - 2.0
         };
 
-        let store = VerifiedStore::new("prop", Some(dim), metric, None, false, false).unwrap();
+        let store = VerifiedStore::options().name("prop").dim(dim).metric(metric).in_memory().unwrap();
         let mut raw_vecs = Vec::with_capacity(n_docs);
         let mut recs = Vec::with_capacity(n_docs);
         for i in 0..n_docs {
@@ -314,7 +314,7 @@ proptest! {
         let idot = |a: &[i16], b: &[i16]| -> i128 {
             a.iter().zip(b).map(|(&x, &y)| i128::from(x) * i128::from(y)).sum()
         };
-        let qs = VerifiedStore::new("q", Some(dim), metric, None, false, false).unwrap();
+        let qs = VerifiedStore::options().name("q").dim(dim).metric(metric).in_memory().unwrap();
         qs.upsert(vec![UpsertRecord {
             id: Some("q".into()),
             doc_id: None,
@@ -701,7 +701,12 @@ fn test_stage15_boundary_refinement_exactness() {
     }
 
     for metric in [Metric::Dot, Metric::L2] {
-        let store = VerifiedStore::new("s15", Some(dim), metric, None, false, false).unwrap();
+        let store = VerifiedStore::options()
+            .name("s15")
+            .dim(dim)
+            .metric(metric)
+            .in_memory()
+            .unwrap();
         let recs: Vec<UpsertRecord> = (0..n_docs)
             .map(|i| UpsertRecord {
                 id: Some(format!("d{i}")),

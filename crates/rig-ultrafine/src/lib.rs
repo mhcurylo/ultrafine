@@ -7,8 +7,8 @@
 //! `spawn_blocking` after the query is embedded. Concurrent unfiltered `top_n` calls are always
 //! coalesced into shared `search_batch` scans of up to [`MAX_BATCH_SIZE`] queries, so memory
 //! traffic per query falls as load rises. The store's thread budget
-//! ([`ultrafine_vec::ThreadBudget`], set with [`VerifiedStore::with_threads`] before wrapping
-//! it) is the one knob: every scan runs on it, except a filtered query that arrives while a
+//! ([`ultrafine_vec::ThreadBudget`], set with [`StoreOptions::threads`] when the store is
+//! opened) is the one knob: every scan runs on it, except a filtered query that arrives while a
 //! batch holds the pool, which takes one thread beside it. Filtered calls coalesce the same way
 //! among calls with an identical filter, in their own queue of up to [`MAX_FILTERED_BATCH_SIZE`]
 //! queries.
@@ -32,8 +32,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ultrafine_vec::FilterExpr;
-use ultrafine_vec::{INLINE, ThreadBudget, Threads};
-use ultrafine_vec::{Metric, SearchOptions, StoreSearchHit, UpsertRecordF64, VerifiedStore};
+use ultrafine_vec::INLINE;
+use ultrafine_vec::{
+    Metric, SearchOptions, StoreOptions, StoreSearchHit, UpsertRecordF64, VerifiedStore,
+};
 use uuid::Uuid;
 
 mod coalesce;
@@ -137,56 +139,35 @@ impl UltrafineVectorStore {
         })
     }
 
-    /// Wrap `store` with a thread budget of `threads` (`None`: rayon's global pool, `Some(1)`:
-    /// the caller's thread only).
-    fn with_budget(
-        store: VerifiedStore,
-        threads: Threads,
-        model: impl Into<DynModel<EmbeddingOp>>,
-    ) -> Result<Self, VectorStoreError> {
-        let budget = ThreadBudget::new(threads).map_err(VectorStoreError::datastore)?;
-        Ok(Self::new(Arc::new(store.with_threads(budget)), model))
-    }
-
-    /// Create an in-memory `UltrafineVectorStore` with the given collection name and metric.
-    /// `threads` is how many cores search may use (`None`: all of rayon's global pool).
+    /// An in-memory store built from `options` (its directory settings do not apply).
     pub fn in_memory(
-        name: impl Into<String>,
-        metric: Metric,
-        threads: Threads,
+        options: StoreOptions,
         model: impl Into<DynModel<EmbeddingOp>>,
     ) -> Result<Self, VectorStoreError> {
-        let store = VerifiedStore::new(name, None, metric, None, false, false)
-            .map_err(VectorStoreError::datastore)?;
-        Self::with_budget(store, threads, model)
+        let store = options.in_memory().map_err(VectorStoreError::datastore)?;
+        Ok(Self::new(Arc::new(store), model))
     }
 
-    /// Open an existing directory-backed store or create a new one under `dir`.
+    /// The store in `dir`, created there if it holds none ([`StoreOptions::open_or_create`]).
     pub fn open_or_create(
-        name: impl Into<String>,
+        options: StoreOptions,
         dir: impl AsRef<Path>,
-        metric: Metric,
-        auto_persist: bool,
-        use_mmap: bool,
-        threads: Threads,
         model: impl Into<DynModel<EmbeddingOp>>,
     ) -> Result<Self, VectorStoreError> {
-        let store = VerifiedStore::open_or_create(name, dir, None, metric, auto_persist, use_mmap)
+        let store = options
+            .open_or_create(dir)
             .map_err(VectorStoreError::datastore)?;
-        Self::with_budget(store, threads, model)
+        Ok(Self::new(Arc::new(store), model))
     }
 
-    /// Load a persisted [`VerifiedStore`] from `dir`.
+    /// The existing store in `dir` ([`StoreOptions::load`]).
     pub fn load(
+        options: StoreOptions,
         dir: impl AsRef<Path>,
-        use_mmap: bool,
-        auto_persist: bool,
-        threads: Threads,
         model: impl Into<DynModel<EmbeddingOp>>,
     ) -> Result<Self, VectorStoreError> {
-        let store = VerifiedStore::load(dir, use_mmap, auto_persist)
-            .map_err(VectorStoreError::datastore)?;
-        Self::with_budget(store, threads, model)
+        let store = options.load(dir).map_err(VectorStoreError::datastore)?;
+        Ok(Self::new(Arc::new(store), model))
     }
 
     /// Override the maximum `samples` count permitted per search request.

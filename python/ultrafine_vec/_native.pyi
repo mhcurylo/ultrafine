@@ -53,6 +53,10 @@ Metric = Literal["cosine", "dot", "l2"]
 """Canonical metric names. Aliases ``ip``/``inner_product`` (dot) and ``euclidean`` (l2) are also accepted at runtime."""
 
 FsyncPolicy = Literal["every_op", "group_commit", "batched", "none"]
+Durability = Literal["wal", "manual"]
+"""``wal``: every write is logged (synced per ``fsync_policy``) before it returns. ``manual``:
+writes reach the directory only through ``checkpoint()`` or ``save()``; a crash or ``close()``
+loses the rest."""
 PayloadIndexKind = Literal["keyword", "integer", "float", "bool", "datetime"]
 
 class StoredRecord(TypedDict):
@@ -71,7 +75,7 @@ class StoreInfo(TypedDict):
     name: str
     count: int
     dim: int | None
-    metric: str
+    metric: Metric
     tombstones: int
     is_mmap: bool
 
@@ -82,7 +86,7 @@ class StoreStats(TypedDict):
     tombstones: int
     tombstone_ratio: float
     dim: int | None
-    metric: str
+    metric: Metric
     gen_id: int
     last_seq: int
     wal_bytes: int
@@ -342,6 +346,10 @@ class VerifiedStore:
     search caps that query's share of the budget (``1``: inline). ``0`` raises
     ``UltrafineValueError``.
 
+    ``mmap`` (directory stores) maps the ``INT16`` exact rows instead of reading them into
+    memory. ``durability`` (writable directory stores) is ``"wal"`` or ``"manual"``; see
+    ``Durability``.
+
     Raises:
         StoreLockedError: (constructor / ``load``) another writer holds the directory.
         CorruptIndexError: (``load``) on-disk index or WAL is corrupt.
@@ -353,10 +361,11 @@ class VerifiedStore:
         self,
         name: str = "default",
         dim: int | None = None,
-        metric: str = "cosine",
+        metric: Metric = "cosine",
+        *,
         persist_dir: str | None = None,
-        auto_persist: bool = False,
-        use_mmap: bool = False,
+        durability: Durability = "wal",
+        mmap: bool = True,
         fsync_policy: FsyncPolicy = "every_op",
         fsync_batch_size: int = 64,
         fsync_batch_ms: int | None = None,
@@ -365,12 +374,19 @@ class VerifiedStore:
         auto_compact_tombstone_ratio: float | None = None,
         sparse_scale: int | None = None,
         threads: int | None = None,
-    ) -> None: ...
+    ) -> None:
+        """A new store: in memory, or in ``persist_dir`` (created if missing).
+
+        Raises:
+            FileExistsError: ``persist_dir`` already holds a store (use ``load`` or
+                ``open_or_create``).
+        """
     @staticmethod
     def load(
         dir_path: str,
+        *,
         mmap: bool = True,
-        auto_persist: bool = False,
+        durability: Durability = "wal",
         fsync_policy: FsyncPolicy = "every_op",
         fsync_batch_size: int = 64,
         fsync_batch_ms: int | None = None,
@@ -380,18 +396,20 @@ class VerifiedStore:
         sparse_scale: int | None = None,
         threads: int | None = None,
     ) -> VerifiedStore:
-        """Load a persisted store from `dir_path`, replaying its WAL."""
+        """Open the existing store in `dir_path` for writing, replaying its WAL."""
     @staticmethod
     def in_memory(
-        dim: int | None = None,
-        metric: str = "cosine",
         name: str = "memory",
+        dim: int | None = None,
+        metric: Metric = "cosine",
+        *,
         threads: int | None = None,
     ) -> VerifiedStore:
-        """A purely in-memory store (no directory, no WAL); ``dim=None`` infers it on first upsert."""
+        """A store with no directory and no WAL; ``dim=None`` infers it on first upsert."""
     @staticmethod
     def open_readonly(
         dir_path: str,
+        *,
         mmap: bool = True,
         at_seq: int | None = None,
         threads: int | None = None,
@@ -412,9 +430,10 @@ class VerifiedStore:
         name: str,
         dir_path: str,
         dim: int | None = None,
-        metric: str = "cosine",
-        auto_persist: bool = True,
-        use_mmap: bool = False,
+        metric: Metric | None = None,
+        *,
+        durability: Durability = "wal",
+        mmap: bool = True,
         fsync_policy: FsyncPolicy = "every_op",
         fsync_batch_size: int = 64,
         fsync_batch_ms: int | None = None,
@@ -424,7 +443,13 @@ class VerifiedStore:
         sparse_scale: int | None = None,
         threads: int | None = None,
     ) -> VerifiedStore:
-        """Open the store at `dir_path` if it exists, otherwise create it."""
+        """Open the store at `dir_path` if it exists, otherwise create it (metric ``cosine``
+        unless given).
+
+        Raises:
+            UltrafineValueError: ``dim`` or ``metric`` is given and differs from the existing
+                store's.
+        """
     def upsert(
         self,
         vectors: ArrayLike | Sequence[Sequence[float]],

@@ -144,7 +144,7 @@ impl StoreInner {
         let new_patches = dirty.partition_point(|&s| s < d.slots);
         let mut acc = (n - d.slots) + new_patches;
         // Only a WAL store folds off the writer mutex; others rewrite Main in the checkpoint.
-        if (self.wal.is_none() || !self.auto_persist)
+        if (self.wal.is_none() || !self.wal_durable())
             && acc + d.chunk_size() > d.main_slots.min(DELTA_CAP)
         {
             return None;

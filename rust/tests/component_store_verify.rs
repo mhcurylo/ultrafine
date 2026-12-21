@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::disk::wal::WAL_HEADER_LEN;
 use ultrafine_vec::{
-    CheckStatus, FieldIndexType, Metric, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
-    VerifyReport,
+    CheckStatus, FieldIndexType, Metric, UltrafineError, UpsertRecord, VerifiedStore, VerifyReport,
 };
 
 const DIM: usize = 8;
@@ -39,16 +39,13 @@ fn rec(id: &str, seed: u64) -> UpsertRecord {
 }
 
 fn open(dir: &Path) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config(
-        "s",
-        dir,
-        Some(DIM),
-        Metric::Cosine,
-        true,
-        false,
-        StoreConfig::default(),
-    )
-    .unwrap()
+    VerifiedStore::options()
+        .name("s")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(dir)
+        .unwrap()
 }
 
 /// A closed store with `CHECKPOINTED` records in the generation and `WAL_TAIL` upserts after it.
@@ -211,7 +208,13 @@ fn index_damage_is_reported_without_masking_other_files() {
 fn verify_dir_reports_on_stores_too_damaged_to_open() {
     let tmp = build_store();
     fs::write(gen_dir(tmp.path()).join("store_state.bin"), b"{not json").unwrap();
-    assert!(VerifiedStore::load(tmp.path(), false, false).is_err());
+    assert!(
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(tmp.path())
+            .is_err()
+    );
 
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert_eq!(status_of(&rep, "store_state.bin"), CheckStatus::Corrupt);
@@ -230,7 +233,12 @@ fn verify_dir_reports_on_stores_too_damaged_to_open() {
 #[test]
 fn verify_edge_cases() {
     // In-memory stores have nothing on disk.
-    let mem = VerifiedStore::new("m", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let mem = VerifiedStore::options()
+        .name("m")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     assert!(matches!(
         mem.verify(),
         Err(UltrafineError::InvalidParameter(_))
@@ -238,15 +246,14 @@ fn verify_edge_cases() {
 
     // A persisted store that never checkpointed has nothing to check yet.
     let tmp = TempDir::new().unwrap();
-    let fresh = VerifiedStore::new(
-        "f",
-        Some(DIM),
-        Metric::Cosine,
-        Some(tmp.path().to_path_buf()),
-        false,
-        false,
-    )
-    .unwrap();
+    let fresh = VerifiedStore::options()
+        .name("f")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .durability(Durability::Manual)
+        .mmap(false)
+        .create(tmp.path())
+        .unwrap();
     let rep = fresh.verify().unwrap();
     assert!(rep.is_ok());
     assert_eq!(rep.checks[0].status, CheckStatus::Unchecked);
@@ -270,7 +277,11 @@ fn strict_reads_surface_payload_corruption() {
     flip_byte(&payloads, len - 6); // inside the last frame's JSON
 
     // Opening only bounds-checks spans; the damage is found lazily on read.
-    let store = VerifiedStore::load(tmp.path(), false, false).unwrap();
+    let store = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(tmp.path())
+        .unwrap();
     assert!(matches!(
         store.try_list(None, None),
         Err(UltrafineError::CorruptIndex(_))
@@ -389,13 +400,21 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     drop(disk);
 
     // Filtered strict list hits the damaged payload while evaluating an unindexed predicate.
-    let store = VerifiedStore::load(tmp.path(), false, false).unwrap();
+    let store = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(tmp.path())
+        .unwrap();
     let f = ultrafine_vec::FilterExpr::from_json(r#"{"op":"gte","key":"k","value":0}"#).unwrap();
     assert!(store.try_list(Some(&f), None).is_err());
     assert_eq!(store.try_list(Some(&f), Some(0)).unwrap().len(), 0);
     drop(store);
     fs::write(&payloads, &pristine).unwrap();
-    let store = VerifiedStore::load(tmp.path(), false, false).unwrap();
+    let store = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(tmp.path())
+        .unwrap();
     assert_eq!(store.try_list(Some(&f), Some(2)).unwrap().len(), 2);
     assert_eq!(
         store.try_list(Some(&f), None).unwrap().len(),
@@ -416,8 +435,12 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
 #[test]
 fn verify_dimensionless_empty_store() {
     let tmp = TempDir::new().unwrap();
-    let store =
-        VerifiedStore::open_or_create("e", tmp.path(), None, Metric::Cosine, true, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("e")
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(tmp.path())
+        .unwrap();
     store.close().unwrap();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert!(rep.is_ok(), "{rep:#?}");
@@ -463,7 +486,12 @@ fn damaged_wal_header_is_reported_corrupt() {
 /// memory.
 #[test]
 fn auto_persist_without_a_directory_keeps_index_changes_in_memory() {
-    let s = VerifiedStore::new("m", Some(DIM), Metric::Cosine, None, true, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("m")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     s.create_payload_index("tag", FieldIndexType::Keyword)
         .unwrap();
     assert!(s.drop_payload_index("tag").unwrap());

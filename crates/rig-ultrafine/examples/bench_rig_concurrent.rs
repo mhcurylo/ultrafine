@@ -67,6 +67,7 @@ use rig_core::vector_store::VectorStoreIndex;
 use rig_core::vector_store::request::{Filter, SearchFilter, VectorSearchRequest};
 use rig_ultrafine::UltrafineVectorStore;
 use serde_json::{Value, json};
+use ultrafine_vec::Durability;
 use ultrafine_vec::{FilterExpr, INLINE, ThreadBudget};
 use ultrafine_vec::{Metric, SearchOptions, UpsertRecordF64, VerifiedStore};
 
@@ -871,14 +872,22 @@ fn main() {
     let cores = args.cores;
     let budget = ThreadBudget::new(NonZeroUsize::new(cores)).unwrap();
     let (store, queries, label) = if let Some(dir) = &args.store {
-        let store =
-            VerifiedStore::load(dir.join("store"), true, false).expect("open --store DIR/store");
+        let store = VerifiedStore::options()
+            .durability(Durability::Manual)
+            .threads(budget.clone())
+            .load(dir.join("store"))
+            .expect("open --store DIR/store");
         let q = rows(read_f32(dir.join("queries.f32").to_str().unwrap()).expect("DIR/queries.f32"));
         (store, q, dir.display().to_string())
     } else {
         let (docs, q, label) = corpus(args.prefix.as_deref());
-        let store =
-            VerifiedStore::new("bench", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+        let store = VerifiedStore::options()
+            .name("bench")
+            .dim(DIM)
+            .metric(Metric::Cosine)
+            .threads(budget.clone())
+            .in_memory()
+            .unwrap();
         let recs = docs
             .into_iter()
             .enumerate()
@@ -895,7 +904,7 @@ fn main() {
         store.upsert_f64(recs).unwrap();
         (store, q, label)
     };
-    let store = Arc::new(store.with_threads(budget));
+    let store = Arc::new(store);
     let queries: Vec<Vec<f64>> = queries.into_iter().take(args.queries).collect();
     let n = store.stats().count;
     let table_bytes = store.stats().quantized_ram_bytes as f64;

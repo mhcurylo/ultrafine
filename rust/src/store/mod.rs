@@ -8,6 +8,7 @@ mod integrity;
 mod lifecycle;
 mod manager;
 mod open;
+mod options;
 mod persist;
 mod query;
 mod read;
@@ -19,6 +20,7 @@ mod version;
 mod write;
 
 pub use manager::StoreManager;
+pub use options::{Durability, StoreOptions};
 pub use types::{
     CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
     HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue, ScrubProgress,
@@ -74,21 +76,13 @@ impl Drop for VerifiedStore {
 }
 
 impl VerifiedStore {
-    /// Run this store's scans on `budget`. Clones of one budget share its pool, so many
-    /// stores can split one set of threads.
-    #[must_use]
-    pub fn with_threads(mut self, budget: ThreadBudget) -> Self {
-        self.threads = budget;
-        self
-    }
-
     /// The store's thread budget.
     #[must_use]
     pub fn thread_budget(&self) -> &ThreadBudget {
         &self.threads
     }
 
-    /// Whether this store was opened with [`open_readonly`](Self::open_readonly).
+    /// Whether this store was opened with [`open_readonly`](StoreOptions::open_readonly).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.read_inner().read_only

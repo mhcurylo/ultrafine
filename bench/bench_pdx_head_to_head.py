@@ -235,7 +235,7 @@ def run_suite(
         st.close()
         del st
         gc.collect()
-        st = VerifiedStore.load(str(uf_store_dir), mmap=True)
+        st = VerifiedStore.load(str(uf_store_dir), mmap=True, durability="manual")
         uf_build = time.perf_counter() - t0
         padded_dim = ((dim + 31) // 32) * 32
         n_blocks = padded_dim // 32

@@ -38,16 +38,14 @@ fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
 
 fn open(dir: &Path, mmap: bool) -> VerifiedStore {
     let cfg = StoreConfig::default().with_wal_max_ops(37);
-    let s = VerifiedStore::open_or_create_with_config(
-        "c",
-        dir,
-        Some(DIM),
-        Metric::Cosine,
-        true,
-        mmap,
-        cfg,
-    )
-    .unwrap();
+    let s = VerifiedStore::options()
+        .name("c")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(mmap)
+        .config(cfg)
+        .open_or_create(dir)
+        .unwrap();
     s.set_clock(Arc::new(ManualClock::new(1_000)));
     s
 }
@@ -220,12 +218,18 @@ fn chunks_merge_fold_and_reopen_to_the_model() {
         for c in &m.chunks {
             assert!(dest.join(format!("delta_{c:06}")).is_dir());
         }
-        let b = VerifiedStore::open_readonly(&dest, mmap).unwrap();
+        let b = VerifiedStore::options()
+            .mmap(mmap)
+            .open_readonly(&dest)
+            .unwrap();
         assert_eq!(b.state_hash(Some(1_000)).unwrap(), hash);
 
         // A point-in-time open replays onto the chunks; seqs before the last checkpoint are gone.
         if let Some((seq, _)) = snap_at {
-            match VerifiedStore::open_readonly_at(tmp.path(), mmap, seq) {
+            match VerifiedStore::options()
+                .mmap(mmap)
+                .open_readonly_at(tmp.path(), seq)
+            {
                 Err(UltrafineError::InvalidParameter(_)) => {}
                 other => panic!(
                     "at_seq before the checkpoint must be unreachable: {:?}",
@@ -332,7 +336,7 @@ fn damaged_chunk_is_detected() {
         "{rep:#?}"
     );
     assert!(matches!(
-        VerifiedStore::load(tmp.path(), false, true),
+        VerifiedStore::options().mmap(false).load(tmp.path()),
         Err(UltrafineError::CorruptIndex(_))
     ));
 }

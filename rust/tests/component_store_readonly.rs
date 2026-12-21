@@ -6,8 +6,9 @@ use std::time::SystemTime;
 
 use serde_json::json;
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, Metric, SearchOptions, StoreConfig, UltrafineError, UpsertRecord,
+    FieldIndexType, FilterExpr, Metric, SearchOptions, UltrafineError, UpsertRecord,
     UpsertRecordF64, VerifiedStore,
 };
 
@@ -36,16 +37,13 @@ fn rec(id: &str, seed: u64) -> UpsertRecord {
 }
 
 fn open(dir: &Path, dim: Option<usize>, use_mmap: bool) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config(
-        "s",
-        dir,
-        dim,
-        Metric::Cosine,
-        true,
-        use_mmap,
-        StoreConfig::default(),
-    )
-    .unwrap()
+    VerifiedStore::options()
+        .name("s")
+        .dim(dim)
+        .metric(Metric::Cosine)
+        .mmap(use_mmap)
+        .open_or_create(dir)
+        .unwrap()
 }
 
 fn md(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -122,11 +120,19 @@ fn many_readers_match_writer_and_exclude_writers() {
         let expect_ids: Vec<_> = expect.hits.iter().map(|h| h.id.clone()).collect();
         let expect_len = w.len();
         let expect_b = w.get("b");
-        assert!(is_locked(VerifiedStore::open_readonly(&dir, mmap)));
+        assert!(is_locked(
+            VerifiedStore::options().mmap(mmap).open_readonly(&dir)
+        ));
         w.close().unwrap();
 
-        let r1 = VerifiedStore::open_readonly(&dir, mmap).unwrap();
-        let r2 = VerifiedStore::open_readonly(&dir, mmap).unwrap();
+        let r1 = VerifiedStore::options()
+            .mmap(mmap)
+            .open_readonly(&dir)
+            .unwrap();
+        let r2 = VerifiedStore::options()
+            .mmap(mmap)
+            .open_readonly(&dir)
+            .unwrap();
         for r in [&r1, &r2] {
             assert!(r.is_read_only());
             assert_eq!(r.len(), expect_len);
@@ -136,19 +142,19 @@ fn many_readers_match_writer_and_exclude_writers() {
             let ids: Vec<_> = got.hits.iter().map(|h| h.id.clone()).collect();
             assert_eq!(ids, expect_ids);
         }
-        assert!(is_locked(VerifiedStore::load(&dir, mmap, true)));
-        assert!(is_locked(VerifiedStore::open_or_create(
-            "s",
-            &dir,
-            Some(DIM),
-            Metric::Cosine,
-            true,
-            mmap
-        )));
+        assert!(is_locked(VerifiedStore::options().mmap(mmap).load(&dir)));
+        assert!(is_locked(
+            VerifiedStore::options()
+                .name("s")
+                .dim(DIM)
+                .metric(Metric::Cosine)
+                .mmap(mmap)
+                .open_or_create(&dir)
+        ));
         r1.close().unwrap();
-        assert!(is_locked(VerifiedStore::load(&dir, mmap, true)));
+        assert!(is_locked(VerifiedStore::options().mmap(mmap).load(&dir)));
         drop(r2);
-        let w2 = VerifiedStore::load(&dir, mmap, true).unwrap();
+        let w2 = VerifiedStore::options().mmap(mmap).load(&dir).unwrap();
         assert_eq!(w2.len(), expect_len);
     }
 }
@@ -158,7 +164,10 @@ fn rejects_every_mutator_then_closed() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("s");
     seeded(&dir);
-    let r = VerifiedStore::open_readonly(&dir, false).unwrap();
+    let r = VerifiedStore::options()
+        .mmap(false)
+        .open_readonly(&dir)
+        .unwrap();
     let before = tree(&dir);
     let eq = FilterExpr::Eq {
         key: "k".into(),
@@ -200,8 +209,24 @@ fn rejects_every_mutator_then_closed() {
     r.save(&other).unwrap();
     let snap = tmp.path().join("snap");
     r.snapshot(&snap).unwrap();
-    assert_eq!(VerifiedStore::load(&other, false, false).unwrap().len(), 2);
-    assert_eq!(VerifiedStore::load(&snap, false, false).unwrap().len(), 2);
+    assert_eq!(
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&other)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&snap)
+            .unwrap()
+            .len(),
+        2
+    );
     assert!(!r.is_closed());
 
     r.close().unwrap();
@@ -219,7 +244,10 @@ fn metadata_readable_not_writable() {
     w.upsert(vec![rec("a", 1)]).unwrap();
     w.set_metadata(md(&[("embedder", "bge")])).unwrap();
     w.close().unwrap();
-    let r = VerifiedStore::open_readonly(&dir, false).unwrap();
+    let r = VerifiedStore::options()
+        .mmap(false)
+        .open_readonly(&dir)
+        .unwrap();
     assert_eq!(r.metadata(), md(&[("embedder", "bge")]));
     assert!(is_ro(r.set_metadata(BTreeMap::new())));
     assert_eq!(r.metadata(), md(&[("embedder", "bge")]));
@@ -247,7 +275,10 @@ fn torn_wal_tail_is_skipped_without_repair() {
         let bytes_before = std::fs::read(&wal).unwrap();
         let tree_before = tree(&dir);
 
-        let r = VerifiedStore::open_readonly(&dir, false).unwrap();
+        let r = VerifiedStore::options()
+            .mmap(false)
+            .open_readonly(&dir)
+            .unwrap();
         assert_eq!(r.len(), 2, "intact ops visible (b, c)");
         assert!(r.get("c").is_some() && r.get("a").is_none());
         drop(r);
@@ -255,7 +286,7 @@ fn torn_wal_tail_is_skipped_without_repair() {
         assert_eq!(tree(&dir), tree_before);
 
         // a writer still repairs it.
-        let w = VerifiedStore::load(&dir, false, true).unwrap();
+        let w = VerifiedStore::options().mmap(false).load(&dir).unwrap();
         assert_eq!(w.len(), 2);
         drop(w);
         assert_eq!(
@@ -273,12 +304,15 @@ fn short_wal_header_is_not_rewritten() {
     let wal = active_wal(&dir);
     let full = std::fs::read(&wal).unwrap();
     std::fs::write(&wal, &full[..5]).unwrap();
-    let r = VerifiedStore::open_readonly(&dir, false).unwrap();
+    let r = VerifiedStore::options()
+        .mmap(false)
+        .open_readonly(&dir)
+        .unwrap();
     assert_eq!(r.len(), 2, "only the checkpointed state (a, b)");
     drop(r);
     assert_eq!(std::fs::read(&wal).unwrap(), &full[..5]);
     // writer repairs: header rewritten in full (longer than the 5-byte prefix).
-    drop(VerifiedStore::load(&dir, false, true).unwrap());
+    drop(VerifiedStore::options().mmap(false).load(&dir).unwrap());
     let fixed = std::fs::read(&wal).unwrap();
     assert!(fixed.len() > 5 && fixed[..5] == full[..5]);
 }
@@ -293,7 +327,7 @@ fn open_leaves_directory_untouched() {
     std::fs::write(dir.join("gen_000099").join("junk"), b"x").unwrap();
     std::fs::write(dir.join("wal_000099.bin"), b"junk").unwrap();
     let before = tree(&dir);
-    let r = VerifiedStore::open_readonly(&dir, true).unwrap();
+    let r = VerifiedStore::options().open_readonly(&dir).unwrap();
     assert_eq!(r.len(), 2);
     drop(r);
     assert_eq!(tree(&dir), before);
@@ -301,7 +335,7 @@ fn open_leaves_directory_untouched() {
     // no .lock: not created, open still works.
     std::fs::remove_file(dir.join(".lock")).unwrap();
     let before = tree(&dir);
-    let r = VerifiedStore::open_readonly(&dir, true).unwrap();
+    let r = VerifiedStore::options().open_readonly(&dir).unwrap();
     assert_eq!(r.len(), 2);
     assert!(!dir.join(".lock").exists());
     drop(r);
@@ -311,7 +345,7 @@ fn open_leaves_directory_untouched() {
     // missing dir -> NotFound, nothing created
     let missing = tmp.path().join("nope");
     assert!(matches!(
-        VerifiedStore::open_readonly(&missing, false),
+        VerifiedStore::options().mmap(false).open_readonly(&missing),
         Err(UltrafineError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
     ));
     assert!(!missing.exists());
@@ -327,7 +361,7 @@ fn mmap_store_whose_first_upsert_is_wal_only_stays_in_memory() {
     w.upsert(vec![rec("a", 1)]).unwrap();
     w.close().unwrap();
     let before = tree(&dir);
-    let r = VerifiedStore::open_readonly(&dir, true).unwrap();
+    let r = VerifiedStore::options().open_readonly(&dir).unwrap();
     assert_eq!(r.len(), 1);
     assert!(
         !r.search(&vec_for(1), &SearchOptions::default())

@@ -192,7 +192,12 @@ mod tests {
     use ultrafine_vec::{Metric, UpsertRecordF64};
 
     fn store() -> Arc<VerifiedStore> {
-        let s = VerifiedStore::new("u", Some(4), Metric::Cosine, None, false, false).unwrap();
+        let s = VerifiedStore::options()
+            .name("u")
+            .dim(4)
+            .metric(Metric::Cosine)
+            .in_memory()
+            .unwrap();
         let recs = (0..50)
             .map(|i| UpsertRecordF64 {
                 id: Some(format!("r{i:02}")),

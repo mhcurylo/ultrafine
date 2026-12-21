@@ -110,15 +110,13 @@ fn check_all(store: &VerifiedStore, rng: &mut Lcg, label: &str) {
 }
 
 fn open(dir: &Path, config: StoreConfig) -> ultrafine_vec::Result<VerifiedStore> {
-    VerifiedStore::open_or_create_with_config(
-        "s",
-        dir,
-        Some(DIM),
-        Metric::Cosine,
-        true,
-        false,
-        config,
-    )
+    VerifiedStore::options()
+        .name("s")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .config(config)
+        .open_or_create(dir)
 }
 
 #[test]
@@ -205,7 +203,12 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
 
 #[test]
 fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
-    let store = VerifiedStore::new("m", Some(DIM), Metric::Dot, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("m")
+        .dim(DIM)
+        .metric(Metric::Dot)
+        .in_memory()
+        .unwrap();
     let clock = Arc::new(ManualClock::new(0));
     store.set_clock(clock.clone());
     let sv = |w: u16| Some(SparseVector::new(vec![3], vec![w]).unwrap());
@@ -323,7 +326,14 @@ fn sparse_scale_is_fixed_per_collection_and_quantizes_at_the_boundary() {
 
 #[test]
 fn sparse_state_hash_is_history_independent_and_export_round_trips() {
-    let mk = || VerifiedStore::new("m", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let mk = || {
+        VerifiedStore::options()
+            .name("m")
+            .dim(DIM)
+            .metric(Metric::Cosine)
+            .in_memory()
+            .unwrap()
+    };
     let sv = |a: u32| Some(SparseVector::new(vec![a, a + 1], vec![3, 4]).unwrap());
     let a = mk();
     a.upsert(vec![rec(0, sv(1), json!({})), rec(1, None, json!({}))])

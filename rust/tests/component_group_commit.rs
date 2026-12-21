@@ -39,7 +39,13 @@ fn rec(id: &str, i: usize) -> UpsertRecord {
 }
 
 fn open(dir: &Path, cfg: StoreConfig) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config("g", dir, Some(DIM), Metric::Cosine, true, false, cfg)
+    VerifiedStore::options()
+        .name("g")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .config(cfg)
+        .open_or_create(dir)
         .unwrap()
 }
 
@@ -577,17 +583,14 @@ fn open_syncs_a_replayed_tail() {
     let crashed = crashed_tmp.path().to_path_buf();
     copy_dir(tmp.path(), &crashed);
     inject_sync_failure(Some(0));
-    let err = VerifiedStore::open_or_create_with_config(
-        "g",
-        &crashed,
-        Some(DIM),
-        Metric::Cosine,
-        true,
-        false,
-        StoreConfig::default(),
-    )
-    .err()
-    .expect("open must sync the replayed tail");
+    let err = VerifiedStore::options()
+        .name("g")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(&crashed)
+        .err()
+        .expect("open must sync the replayed tail");
     assert!(matches!(err, UltrafineError::Io(_)), "{err}");
     let re = open(&crashed, StoreConfig::default());
     assert_eq!(ids(&re).len(), 2);
@@ -605,25 +608,27 @@ fn at_seq_respects_call_boundaries() {
     let end = s.last_seq();
     s.close().unwrap();
     drop(s);
-    let ro = VerifiedStore::open_readonly_at(tmp.path(), false, end).unwrap();
+    let ro = VerifiedStore::options()
+        .mmap(false)
+        .open_readonly_at(tmp.path(), end)
+        .unwrap();
     assert_eq!(ids(&ro).len(), 3);
-    let err = VerifiedStore::open_readonly_at(tmp.path(), false, end - 1)
+    let err = VerifiedStore::options()
+        .mmap(false)
+        .open_readonly_at(tmp.path(), end - 1)
         .err()
         .unwrap();
     assert!(err.to_string().contains("multi-record call"), "{err}");
 }
 
 fn open_mmap(dir: &Path, mmap: bool) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config(
-        "g",
-        dir,
-        Some(DIM),
-        Metric::Cosine,
-        true,
-        mmap,
-        StoreConfig::default(),
-    )
-    .unwrap()
+    VerifiedStore::options()
+        .name("g")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(mmap)
+        .open_or_create(dir)
+        .unwrap()
 }
 
 /// A Main of 1100 slots (above the delta-chunk minimum), checkpointed.

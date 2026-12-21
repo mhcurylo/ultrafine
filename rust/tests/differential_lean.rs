@@ -264,7 +264,12 @@ fn differential_rust_vs_lean_post_tombstone_store() {
     let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
     let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
 
-    let store = VerifiedStore::new("tomb", Some(384), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("tomb")
+        .dim(384)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let recs: Vec<UpsertRecord> = (0..32)
         .map(|i| UpsertRecord {
             id: Some(format!("doc_{i:02}")),
@@ -389,7 +394,11 @@ fn run_lean_wal_replay(steps: &[DiffWalStep]) -> Vec<(String, usize, usize)> {
 }
 
 fn open_wal_store(dir: &std::path::Path) -> VerifiedStore {
-    VerifiedStore::open_or_create("diff_wal", dir, Some(WAL_DIM), Metric::Cosine, true, true)
+    VerifiedStore::options()
+        .name("diff_wal")
+        .dim(WAL_DIM)
+        .metric(Metric::Cosine)
+        .open_or_create(dir)
         .unwrap()
 }
 
@@ -432,12 +441,12 @@ fn run_rust_wal_steps(docs: &[f32], dir: &std::path::Path, steps: &[DiffWalStep]
             DiffWalStep::Compact => store.compact().unwrap(),
             DiffWalStep::Reopen => {
                 drop(store);
-                store = VerifiedStore::load(dir, true, true).unwrap();
+                store = VerifiedStore::options().load(dir).unwrap();
             }
         }
     }
     drop(store);
-    VerifiedStore::load(dir, true, true).unwrap()
+    VerifiedStore::options().load(dir).unwrap()
 }
 
 fn assert_rust_matches_lean(reloaded: &VerifiedStore, lean_live: &[(String, usize, usize)]) {
@@ -494,8 +503,12 @@ fn differential_rust_vs_lean_wal_replay_and_search_parity() {
     assert_rust_matches_lean(&reloaded, &lean_live);
 
     // Build clean reference store directly from Lean's surviving (id, vidx) pairs and compare Top-k search
-    let oracle_store =
-        VerifiedStore::new("oracle", Some(WAL_DIM), Metric::Cosine, None, false, false).unwrap();
+    let oracle_store = VerifiedStore::options()
+        .name("oracle")
+        .dim(WAL_DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let oracle_recs: Vec<UpsertRecord> = lean_live
         .iter()
         .map(|(id, vidx, ptag)| UpsertRecord {
@@ -664,7 +677,9 @@ fn differential_rust_open_readonly_at_vs_lean_prefix_replay() {
     let base_step = 2; // index of the Checkpoint
     for i in base_step..steps.len() {
         let lean_live = run_lean_wal_replay(&steps[..=i]);
-        let ro = VerifiedStore::open_readonly_at(&dir, true, seqs[i]).unwrap();
+        let ro = VerifiedStore::options()
+            .open_readonly_at(&dir, seqs[i])
+            .unwrap();
         assert_rust_matches_lean(&ro, &lean_live);
     }
 }

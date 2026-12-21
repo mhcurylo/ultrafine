@@ -64,7 +64,7 @@ def run(ds: str, tmp: Path) -> list[dict]:
         st.upsert(D[s:e], ids=[str(i) for i in range(s, e)], sparse=[(dsp[i][0].tolist(), dsp[i][1].tolist()) for i in range(s, e)])
     st.save(str(tmp / ds))
     st.close()
-    st = uf.VerifiedStore.load(str(tmp / ds), mmap=True)
+    st = uf.VerifiedStore.load(str(tmp / ds), mmap=True, durability="manual")
     print(f"\n{ds}: n={n_d} queries={n_q} C={C:.2f}")
 
     d_ms, d_out = timed(lambda qi: st.search(Q[qi], k=K, threads=1), n_q)

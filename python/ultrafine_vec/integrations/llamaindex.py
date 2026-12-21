@@ -29,7 +29,7 @@ from .._native import VerifiedStore
 from ._kwargs import reject_unknown_kwargs
 
 if TYPE_CHECKING:
-    from .._native import SearchHit
+    from .._native import Durability, Metric, SearchHit
 
 DEFAULT_PERSIST_FNAME = "vector_store.json"
 NAMESPACE_SEP = "__"
@@ -109,8 +109,8 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
     collection_name: str = "llamaindex"
     metric: str = "cosine"
     persist_dir: Optional[str] = None
-    auto_persist: bool = False
-    use_mmap: bool = False
+    durability: str = "wal"
+    mmap: bool = True
 
     _store: VerifiedStore = PrivateAttr()
 
@@ -118,11 +118,11 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         self,
         *,
         collection_name: str = "llamaindex",
-        metric: str = "cosine",
+        metric: Metric = "cosine",
         dim: Optional[int] = None,
         persist_dir: Optional[str] = None,
-        auto_persist: bool = False,
-        use_mmap: bool = False,
+        durability: Durability = "wal",
+        mmap: bool = True,
         verified_store: Optional[VerifiedStore] = None,
         **kwargs: Any,
     ) -> None:
@@ -132,8 +132,8 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             collection_name=collection_name,
             metric=metric,
             persist_dir=None if persist_dir is None else str(persist_dir),
-            auto_persist=auto_persist,
-            use_mmap=use_mmap,
+            durability=durability,
+            mmap=mmap,
             **kwargs,
         )
         if verified_store is not None:
@@ -144,13 +144,11 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
                 str(persist_dir),
                 dim=dim,
                 metric=metric,
-                auto_persist=auto_persist,
-                use_mmap=use_mmap,
+                durability=durability,
+                mmap=mmap,
             )
         else:
-            self._store = VerifiedStore(
-                name=collection_name, dim=dim, metric=metric, use_mmap=use_mmap
-            )
+            self._store = VerifiedStore.in_memory(collection_name, dim=dim, metric=metric)
 
     @classmethod
     def class_name(cls) -> str:
@@ -287,16 +285,16 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         fs: Optional[Any] = None,
         *,
         mmap: bool = True,
-        auto_persist: bool = False,
+        durability: Durability = "wal",
     ) -> "UltrafineLlamaIndexVectorStore":
         _require_local_fs(fs)
-        native = VerifiedStore.load(str(persist_path), mmap=mmap, auto_persist=auto_persist)
+        native = VerifiedStore.load(str(persist_path), mmap=mmap, durability=durability)
         return cls(
             collection_name=native.info()["name"],
             verified_store=native,
             persist_dir=str(persist_path),
-            auto_persist=auto_persist,
-            use_mmap=mmap,
+            durability=durability,
+            mmap=mmap,
         )
 
     @classmethod

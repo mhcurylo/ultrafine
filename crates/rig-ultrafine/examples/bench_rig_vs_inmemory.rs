@@ -33,7 +33,7 @@ use rig_ultrafine::UltrafineVectorStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::{Metric, VerifiedStore};
+use ultrafine_vec::{Durability, Metric, VerifiedStore};
 
 const DIM: usize = 384;
 const CLUSTERS: usize = 200;
@@ -340,9 +340,13 @@ async fn main() {
         // 3. UltrafineVectorStore (in-memory) & (mmap)
         let td = TempDir::new().expect("tempdir");
         let t0 = Instant::now();
-        let uf_mem =
-            UltrafineVectorStore::in_memory("rig_mem", Metric::Cosine, None, model.clone())
-                .expect("uf mem");
+        let uf_mem = UltrafineVectorStore::in_memory(
+            VerifiedStore::options()
+                .name("rig_mem")
+                .metric(Metric::Cosine),
+            model.clone(),
+        )
+        .expect("uf mem");
         uf_mem
             .insert_documents(documents.clone())
             .await
@@ -364,8 +368,12 @@ async fn main() {
 
         let mmap_dir = td.path().join("mmap_store");
         uf_mem.save(&mmap_dir).expect("save");
-        let uf_mmap = UltrafineVectorStore::load(&mmap_dir, true, false, None, model.clone())
-            .expect("load mmap");
+        let uf_mmap = UltrafineVectorStore::load(
+            VerifiedStore::options().durability(Durability::Manual),
+            &mmap_dir,
+            model.clone(),
+        )
+        .expect("load mmap");
         let (ufm_preds, ufm_lat) = run_ultrafine_queries(&uf_mmap);
         let (ufm_rec, ufm_ex) = eval_recall(&ufm_preds, &gt_sets, SAMPLES as usize);
         scale_rows.push(ScaleRow {
@@ -452,9 +460,13 @@ async fn main() {
             .build();
         let im_lsh_idx = im_lsh_mc.index(mc_model.clone());
 
-        let uf_mc =
-            UltrafineVectorStore::in_memory("rig_mc", Metric::Cosine, None, mc_model.clone())
-                .expect("mc");
+        let uf_mc = UltrafineVectorStore::in_memory(
+            VerifiedStore::options()
+                .name("rig_mc")
+                .metric(Metric::Cosine),
+            mc_model.clone(),
+        )
+        .expect("mc");
         uf_mc.insert_documents(mc_docs).await.expect("insert mc");
 
         let mut mc_rows = Vec::new();
@@ -602,8 +614,11 @@ async fn main() {
     let td_cold = TempDir::new().expect("cold tempdir");
 
     let uf_cold_dir = td_cold.path().join("uf_cold");
-    let uf_cold = UltrafineVectorStore::in_memory("cold", Metric::Cosine, None, cold_model.clone())
-        .expect("cold");
+    let uf_cold = UltrafineVectorStore::in_memory(
+        VerifiedStore::options().name("cold").metric(Metric::Cosine),
+        cold_model.clone(),
+    )
+    .expect("cold");
     uf_cold
         .insert_documents(cold_docs.clone())
         .await
@@ -615,9 +630,12 @@ async fn main() {
     fs::write(&json_path, serde_json::to_vec(&cold_docs).expect("json")).expect("write json");
 
     let t0 = Instant::now();
-    let reloaded_uf =
-        UltrafineVectorStore::load(&uf_cold_dir, true, false, None, cold_model.clone())
-            .expect("load uf");
+    let reloaded_uf = UltrafineVectorStore::load(
+        VerifiedStore::options().durability(Durability::Manual),
+        &uf_cold_dir,
+        cold_model.clone(),
+    )
+    .expect("load uf");
     let uf_load_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let t1 = Instant::now();
     let _ = reloaded_uf

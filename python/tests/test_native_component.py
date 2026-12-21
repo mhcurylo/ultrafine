@@ -196,7 +196,7 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     D, Q, meta = _load_scifact_mini()
     store_dir = tmp_path / "py_store"
     store = VerifiedStore.open_or_create(
-        "scifact", str(store_dir), dim=None, metric="cosine", auto_persist=True, use_mmap=True
+        "scifact", str(store_dir), dim=None, metric="cosine", mmap=True
     )
     assert len(store) == 0
     assert store.dim is None
@@ -264,14 +264,13 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     assert store.gen_id >= 2
     assert store.last_seq > 0
     with pytest.raises(StoreLockedError, match="already locked") as locked:
-        VerifiedStore.load(str(store_dir), mmap=True, auto_persist=False)
+        VerifiedStore.load(str(store_dir), mmap=True, durability="manual")
     assert isinstance(locked.value, (BlockingIOError, OSError, UltrafineError))
     store.close()
 
     with VerifiedStore.load(
         str(store_dir),
         mmap=True,
-        auto_persist=True,
         fsync_policy="batched",
         fsync_batch_size=2,
         wal_max_bytes=1024 * 1024,
@@ -302,7 +301,7 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             reloaded.search(Q[0], filter_json="{bad")
         with pytest.raises(ValueError):
-            VerifiedStore(metric="invalid_metric")
+            VerifiedStore(metric="invalid_metric")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
             VerifiedStore(fsync_policy="bad_policy")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
@@ -335,7 +334,7 @@ def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path: Path
     snap_dir = tmp_path / "snap_meta_store"
 
     with VerifiedStore.open_or_create(
-        "py_meta", str(store_dir), dim=384, metric="cosine", auto_persist=True, use_mmap=True
+        "py_meta", str(store_dir), dim=384, metric="cosine", mmap=True
     ) as store:
         payloads = [
             {
@@ -393,7 +392,7 @@ def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path: Path
         with pytest.raises(ValueError):
             store.patch_payload("doc_00", [1, 2])  # type: ignore[arg-type]
 
-    with VerifiedStore.load(str(snap_dir), mmap=True, auto_persist=False) as snap:
+    with VerifiedStore.load(str(snap_dir), mmap=True, durability="manual") as snap:
         assert snap.count() == 15
         assert snap.count(flt) == 1
         assert "tenant" in snap.list_payload_indexes()
@@ -424,7 +423,7 @@ def test_verified_store_closed_state_and_exception(tmp_path: Path) -> None:
     store_dir = tmp_path / "closed_store"
     vec = np.ones((1, 8), dtype=np.float32)
     with VerifiedStore.open_or_create(
-        "py_closed", str(store_dir), dim=8, metric="cosine", auto_persist=True
+        "py_closed", str(store_dir), dim=8, metric="cosine"
     ) as store:
         store.upsert(vec, ids=["a"])
         assert store.closed is False
@@ -440,7 +439,7 @@ def test_verified_store_closed_state_and_exception(tmp_path: Path) -> None:
     with pytest.raises(StoreClosedError):
         store.checkpoint()
 
-    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as reloaded:
+    with VerifiedStore.load(str(store_dir), mmap=False) as reloaded:
         assert len(reloaded) == 1
 
 
@@ -448,7 +447,7 @@ def test_verified_store_manifest_metadata_roundtrip(tmp_path: Path) -> None:
     store_dir = tmp_path / "meta_store"
     vec = np.ones((1, 8), dtype=np.float32)
     with VerifiedStore.open_or_create(
-        "py_meta_kv", str(store_dir), dim=8, metric="cosine", auto_persist=True
+        "py_meta_kv", str(store_dir), dim=8, metric="cosine"
     ) as store:
         assert store.metadata == {}
         store.set_metadata({"embedder": "bge", "version": "3"})
@@ -461,11 +460,11 @@ def test_verified_store_manifest_metadata_roundtrip(tmp_path: Path) -> None:
     with pytest.raises(StoreClosedError):
         store.set_metadata({"a": "b"})
 
-    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as reloaded:
+    with VerifiedStore.load(str(store_dir), mmap=False) as reloaded:
         assert len(reloaded) == 1
         assert reloaded.metadata == {"embedder": "bge", "version": "3"}
         reloaded.set_metadata({})
-    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as again:
+    with VerifiedStore.load(str(store_dir), mmap=False) as again:
         assert again.metadata == {}
         assert len(again) == 1
 
@@ -479,7 +478,7 @@ def test_verified_store_cluster_by_groups_records(tmp_path: Path) -> None:
     store_dir = tmp_path / "cluster_store"
     filt = json.dumps({"op": "eq", "key": "tenant", "value": "a"})
     with VerifiedStore.open_or_create(
-        "py_cluster", str(store_dir), dim=8, metric="cosine", auto_persist=True
+        "py_cluster", str(store_dir), dim=8, metric="cosine"
     ) as store:
         store.create_payload_index("tenant", "keyword")
         store.upsert(vecs, payloads=payloads, ids=ids)
@@ -494,7 +493,7 @@ def test_verified_store_cluster_by_groups_records(tmp_path: Path) -> None:
         assert listed == sorted(listed)
         assert [store.search(q, k=5, filter_json=filt)[0] for q in vecs[:4]] == before
         assert store.state_hash() == digest
-    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as reloaded:
+    with VerifiedStore.load(str(store_dir), mmap=False) as reloaded:
         assert reloaded.cluster_key == "tenant"
         reloaded.cluster_by(None)
         assert reloaded.cluster_key is None
@@ -504,7 +503,7 @@ def test_verified_store_open_readonly(tmp_path: Path) -> None:
     store_dir = tmp_path / "ro_store"
     vec = np.ones((1, 8), dtype=np.float32)
     with VerifiedStore.open_or_create(
-        "py_ro", str(store_dir), dim=8, metric="cosine", auto_persist=True
+        "py_ro", str(store_dir), dim=8, metric="cosine"
     ) as store:
         store.upsert(vec, ids=["a"])
         assert store.read_only is False
@@ -517,14 +516,14 @@ def test_verified_store_open_readonly(tmp_path: Path) -> None:
     assert isinstance(err.value, PermissionError)
     assert isinstance(err.value, UltrafineError)
     with pytest.raises(StoreLockedError):
-        VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True)
+        VerifiedStore.load(str(store_dir), mmap=False)
     ro.close()
     with pytest.raises(StoreClosedError):
         ro.upsert(vec, ids=["b"])
 
     with VerifiedStore.open_readonly(str(store_dir), mmap=False) as ro2:
         assert len(ro2) == 1
-    with VerifiedStore.load(str(store_dir), mmap=False, auto_persist=True) as w:
+    with VerifiedStore.load(str(store_dir), mmap=False) as w:
         w.upsert(vec, ids=["c"])
         with pytest.raises(StoreLockedError):
             VerifiedStore.open_readonly(str(store_dir))
@@ -785,7 +784,36 @@ def test_in_memory_constructor() -> None:
     store.upsert(np.eye(4, dtype=np.float32), ids=list("abcd"))
     assert len(store) == 4
     with pytest.raises(UltrafineValueError):
-        VerifiedStore.in_memory(metric="nope")
+        VerifiedStore.in_memory(metric="nope")  # type: ignore[arg-type]
+    named = VerifiedStore.in_memory("n", 3, "l2")
+    assert (named.info()["name"], named.dim, named.metric) == ("n", 3, "l2")
+
+
+def test_constructor_durability_and_reopen_checks(tmp_path: Path) -> None:
+    d = str(tmp_path / "s")
+    eye = np.eye(4, dtype=np.float32)
+    with VerifiedStore("s", 4, "dot", persist_dir=d) as created:
+        created.upsert(eye[:1], ids=["a"])
+    with pytest.raises(FileExistsError):
+        VerifiedStore("s", 4, persist_dir=d)
+    with pytest.raises(FileNotFoundError):
+        VerifiedStore.load(str(tmp_path / "missing"))
+    with pytest.raises(UltrafineValueError):
+        VerifiedStore.load(d, durability="fsync")  # type: ignore[arg-type]
+
+    with VerifiedStore.load(d) as logged:
+        logged.upsert(eye[1:2], ids=["logged"])
+    with VerifiedStore.load(d, durability="manual") as manual:
+        assert manual.get("logged") is not None
+        manual.upsert(eye[2:3], ids=["lost"])
+    with VerifiedStore.open_or_create("other", d) as reopened:
+        assert reopened.get("lost") is None and len(reopened) == 2
+        assert (reopened.info()["name"], reopened.metric) == ("s", "dot")
+
+    with pytest.raises(UltrafineValueError):
+        VerifiedStore.open_or_create("s", d, metric="cosine")
+    with pytest.raises(UltrafineValueError):
+        VerifiedStore.open_or_create("s", d, dim=5)
 
 
 def test_cli_inspect(tmp_path: Path) -> None:
@@ -1041,7 +1069,7 @@ def test_group_commit_batched_ms_poison_type_and_exit_hook(tmp_path: Path) -> No
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert sorted(sum(pool.map(put, range(8)), [])) == [f"t{i}" for i in range(8)]
     store.close()
-    with VerifiedStore.load(d, mmap=False, auto_persist=True) as re:
+    with VerifiedStore.load(d, mmap=False) as re:
         assert len(re) == 8
 
     b = VerifiedStore.open_or_create(

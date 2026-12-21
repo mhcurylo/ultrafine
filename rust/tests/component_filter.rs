@@ -36,8 +36,12 @@ fn component_filter_all_14_ops_on_scifact_mini() {
     let queries_vec = load_f32_fixture("scifact_mini_bge_queries.f32");
     let docs = meta["docs"].as_array().unwrap();
 
-    let store =
-        VerifiedStore::new("filter_test", Some(384), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("filter_test")
+        .dim(384)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let records: Vec<UpsertRecord> = docs
         .iter()
         .enumerate()

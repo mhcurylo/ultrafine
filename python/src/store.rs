@@ -1,6 +1,6 @@
 //! `VerifiedStore` Python class and the process-wide open-store registry.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::certificate::PySearchCertificate;
@@ -21,11 +21,11 @@ use ultrafine_vec::FieldIndexType;
 use ultrafine_vec::FilterExpr;
 use ultrafine_vec::SparseVector;
 use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
+use ultrafine_vec::{Durability, StoreConfig, StoreOptions, ThreadBudget, threads_from};
 use ultrafine_vec::{
     ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions, UpsertRecord,
     UpsertRecordF64, VerifiedStore as RustStore,
 };
-use ultrafine_vec::{ThreadBudget, threads_from};
 
 #[pyclass(name = "VerifiedStore")]
 pub struct PyVerifiedStore {
@@ -145,6 +145,20 @@ fn thread_budget(threads: Option<usize>) -> PyResult<ThreadBudget> {
     ThreadBudget::new(threads_from(threads).map_err(to_py_err)?).map_err(to_py_err)
 }
 
+/// Directory options shared by the writable constructors.
+fn store_options(
+    durability: &str,
+    mmap: bool,
+    config: StoreConfig,
+    threads: Option<usize>,
+) -> PyResult<StoreOptions> {
+    Ok(RustStore::options()
+        .durability(durability.parse::<Durability>().map_err(to_py_err)?)
+        .mmap(mmap)
+        .config(config)
+        .threads(thread_budget(threads)?))
+}
+
 #[pymethods]
 impl PyVerifiedStore {
     #[new]
@@ -152,9 +166,10 @@ impl PyVerifiedStore {
         name="default",
         dim=None,
         metric="cosine",
+        *,
         persist_dir=None,
-        auto_persist=false,
-        use_mmap=false,
+        durability="wal",
+        mmap=true,
         fsync_policy="every_op",
         fsync_batch_size=64,
         fsync_batch_ms=None,
@@ -166,12 +181,13 @@ impl PyVerifiedStore {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         name: &str,
         dim: Option<usize>,
         metric: &str,
         persist_dir: Option<String>,
-        auto_persist: bool,
-        use_mmap: bool,
+        durability: &str,
+        mmap: bool,
         fsync_policy: &str,
         fsync_batch_size: usize,
         fsync_batch_ms: Option<u64>,
@@ -181,8 +197,6 @@ impl PyVerifiedStore {
         sparse_scale: Option<u32>,
         threads: Option<usize>,
     ) -> PyResult<Self> {
-        let budget = thread_budget(threads)?;
-        let m = Metric::from_str_name(metric).map_err(to_py_err)?;
         let cfg = build_store_config(
             fsync_policy,
             fsync_batch_size,
@@ -192,17 +206,24 @@ impl PyVerifiedStore {
             auto_compact_tombstone_ratio,
             sparse_scale,
         )?;
-        let p = persist_dir.map(PathBuf::from);
-        let inner = RustStore::new_with_config(name, dim, m, p, auto_persist, use_mmap, cfg)
-            .map_err(to_py_err)?;
-        Ok(Self::registered(inner.with_threads(budget)))
+        let opts = store_options(durability, mmap, cfg, threads)?
+            .name(name)
+            .dim(dim)
+            .metric(Metric::from_str_name(metric).map_err(to_py_err)?);
+        let inner = match persist_dir {
+            Some(dir) => py.detach_checked(|| opts.create(Path::new(&dir))),
+            None => opts.in_memory(),
+        }
+        .map_err(to_py_err)?;
+        Ok(Self::registered(inner))
     }
 
     #[staticmethod]
     #[pyo3(signature = (
         dir_path,
+        *,
         mmap=true,
-        auto_persist=false,
+        durability="wal",
         fsync_policy="every_op",
         fsync_batch_size=64,
         fsync_batch_ms=None,
@@ -217,7 +238,7 @@ impl PyVerifiedStore {
         py: Python<'_>,
         dir_path: String,
         mmap: bool,
-        auto_persist: bool,
+        durability: &str,
         fsync_policy: &str,
         fsync_batch_size: usize,
         fsync_batch_ms: Option<u64>,
@@ -227,7 +248,6 @@ impl PyVerifiedStore {
         sparse_scale: Option<u32>,
         threads: Option<usize>,
     ) -> PyResult<Self> {
-        let budget = thread_budget(threads)?;
         let cfg = build_store_config(
             fsync_policy,
             fsync_batch_size,
@@ -237,30 +257,33 @@ impl PyVerifiedStore {
             auto_compact_tombstone_ratio,
             sparse_scale,
         )?;
+        let opts = store_options(durability, mmap, cfg, threads)?;
         let inner = py
-            .detach_checked(|| {
-                RustStore::load_with_config(Path::new(&dir_path), mmap, auto_persist, cfg)
-            })
+            .detach_checked(|| opts.load(Path::new(&dir_path)))
             .map_err(to_py_err)?;
-        Ok(Self::registered(inner.with_threads(budget)))
+        Ok(Self::registered(inner))
     }
 
     #[staticmethod]
-    #[pyo3(signature = (dim=None, metric="cosine", name="memory", threads=None))]
+    #[pyo3(signature = (name="memory", dim=None, metric="cosine", *, threads=None))]
     fn in_memory(
+        name: &str,
         dim: Option<usize>,
         metric: &str,
-        name: &str,
         threads: Option<usize>,
     ) -> PyResult<Self> {
-        let budget = thread_budget(threads)?;
-        let m = Metric::from_str_name(metric).map_err(to_py_err)?;
-        let inner = RustStore::new(name, dim, m, None, false, false).map_err(to_py_err)?;
-        Ok(Self::registered(inner.with_threads(budget)))
+        let inner = RustStore::options()
+            .name(name)
+            .dim(dim)
+            .metric(Metric::from_str_name(metric).map_err(to_py_err)?)
+            .threads(thread_budget(threads)?)
+            .in_memory()
+            .map_err(to_py_err)?;
+        Ok(Self::registered(inner))
     }
 
     #[staticmethod]
-    #[pyo3(signature = (dir_path, mmap=true, at_seq=None, threads=None))]
+    #[pyo3(signature = (dir_path, *, mmap=true, at_seq=None, threads=None))]
     fn open_readonly(
         py: Python<'_>,
         dir_path: String,
@@ -268,14 +291,16 @@ impl PyVerifiedStore {
         at_seq: Option<u64>,
         threads: Option<usize>,
     ) -> PyResult<Self> {
-        let budget = thread_budget(threads)?;
+        let opts = RustStore::options()
+            .mmap(mmap)
+            .threads(thread_budget(threads)?);
         let inner = py
             .detach_checked(|| match at_seq {
-                Some(n) => RustStore::open_readonly_at(Path::new(&dir_path), mmap, n),
-                None => RustStore::open_readonly(Path::new(&dir_path), mmap),
+                Some(n) => opts.open_readonly_at(Path::new(&dir_path), n),
+                None => opts.open_readonly(Path::new(&dir_path)),
             })
             .map_err(to_py_err)?;
-        Ok(Self::registered(inner.with_threads(budget)))
+        Ok(Self::registered(inner))
     }
 
     #[staticmethod]
@@ -283,9 +308,10 @@ impl PyVerifiedStore {
         name,
         dir_path,
         dim=None,
-        metric="cosine",
-        auto_persist=true,
-        use_mmap=false,
+        metric=None,
+        *,
+        durability="wal",
+        mmap=true,
         fsync_policy="every_op",
         fsync_batch_size=64,
         fsync_batch_ms=None,
@@ -301,9 +327,9 @@ impl PyVerifiedStore {
         name: String,
         dir_path: String,
         dim: Option<usize>,
-        metric: &str,
-        auto_persist: bool,
-        use_mmap: bool,
+        metric: Option<&str>,
+        durability: &str,
+        mmap: bool,
         fsync_policy: &str,
         fsync_batch_size: usize,
         fsync_batch_ms: Option<u64>,
@@ -313,8 +339,6 @@ impl PyVerifiedStore {
         sparse_scale: Option<u32>,
         threads: Option<usize>,
     ) -> PyResult<Self> {
-        let budget = thread_budget(threads)?;
-        let m = Metric::from_str_name(metric).map_err(to_py_err)?;
         let cfg = build_store_config(
             fsync_policy,
             fsync_batch_size,
@@ -324,20 +348,16 @@ impl PyVerifiedStore {
             auto_compact_tombstone_ratio,
             sparse_scale,
         )?;
+        let mut opts = store_options(durability, mmap, cfg, threads)?
+            .name(name)
+            .dim(dim);
+        if let Some(m) = metric {
+            opts = opts.metric(Metric::from_str_name(m).map_err(to_py_err)?);
+        }
         let inner = py
-            .detach_checked(|| {
-                RustStore::open_or_create_with_config(
-                    name,
-                    Path::new(&dir_path),
-                    dim,
-                    m,
-                    auto_persist,
-                    use_mmap,
-                    cfg,
-                )
-            })
+            .detach_checked(|| opts.open_or_create(Path::new(&dir_path)))
             .map_err(to_py_err)?;
-        Ok(Self::registered(inner.with_threads(budget)))
+        Ok(Self::registered(inner))
     }
 
     #[pyo3(signature = (vectors, payloads=None, ids=None, doc_ids=None, sparse=None))]

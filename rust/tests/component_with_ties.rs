@@ -58,7 +58,12 @@ fn corpus(seed: u64) -> Vec<(String, String, Vec<f32>, u64)> {
 }
 
 fn store(metric: Metric, docs: &[(String, String, Vec<f32>, u64)]) -> VerifiedStore {
-    let s = VerifiedStore::new("t", Some(DIM), metric, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("t")
+        .dim(DIM)
+        .metric(metric)
+        .in_memory()
+        .unwrap();
     let mut order: Vec<usize> = (0..docs.len()).collect();
     let mut seed = 17u64;
     for i in (1..order.len()).rev() {
@@ -125,7 +130,12 @@ fn key(metric: Metric, r: &Rec, q: &(Vec<i16>, u64)) -> i128 {
 }
 
 fn query_ints(q: &[f32]) -> (Vec<i16>, u64) {
-    let s = VerifiedStore::new("q", Some(DIM), Metric::Dot, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("q")
+        .dim(DIM)
+        .metric(Metric::Dot)
+        .in_memory()
+        .unwrap();
     s.upsert(vec![UpsertRecord {
         id: Some("q".into()),
         doc_id: None,
@@ -255,7 +265,11 @@ fn policy_parse_table() {
             .is_err()
     );
     assert!(s.search_batch(std::slice::from_ref(q), &bad).is_err());
-    let empty = VerifiedStore::new("e", None, Metric::Cosine, None, false, false).unwrap();
+    let empty = VerifiedStore::options()
+        .name("e")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     assert!(empty.search(q, &bad).is_err());
     assert!(empty.search_batch(std::slice::from_ref(q), &bad).is_err());
     let sparse_q = ultrafine_vec::SparseVector::new(vec![1], vec![1]).unwrap();
@@ -390,7 +404,12 @@ type SparseRow = (String, u64, Vec<(u32, u16)>);
 
 #[test]
 fn sparse_policies_match_brute_force() {
-    let s = VerifiedStore::new("sp", Some(4), Metric::Cosine, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("sp")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let mut seed = 23u64;
     let mut rows: Vec<SparseRow> = Vec::new();
     for i in 0..300u64 {

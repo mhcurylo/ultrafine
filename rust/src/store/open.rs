@@ -1,9 +1,10 @@
-//! Constructors and the open/load path of `VerifiedStore`.
+//! Construction and the open/load path of `VerifiedStore` (entry point: `StoreOptions`).
 
 use super::VerifiedStore;
 use super::chunks::{DiskLayout, load_layout};
 use super::ids::LazyIds;
 use super::inner::StoreInner;
+use super::options::Durability;
 use super::persist::{build_loaded_slot_maps, fresh_layout_epoch};
 use super::query::SearchTelemetry;
 use super::write::resolve_sparse_scale;
@@ -20,57 +21,31 @@ use crate::types::Metric;
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::{fs, io};
 
 impl VerifiedStore {
-    /// A purely in-memory store (no directory, no WAL); `dim` may be `None` to infer it on the
-    /// first upsert. Shorthand for `new("memory", dim, metric, None, false, false)`.
-    pub fn in_memory(dim: Option<usize>, metric: Metric) -> Result<Self> {
-        Self::new("memory", dim, metric, None, false, false)
-    }
-
-    /// Create a new `VerifiedStore` (`dim` may be `None` to infer on first upsert).
-    pub fn new(
-        name: impl Into<String>,
+    /// A fresh store, in `persist_dir` (locked, created if missing) or in memory.
+    pub(super) fn create_with(
+        name: &str,
         dim: Option<usize>,
         metric: Metric,
-        persist_dir: Option<PathBuf>,
-        auto_persist: bool,
-        use_mmap: bool,
-    ) -> Result<Self> {
-        Self::new_with_config(
-            name,
-            dim,
-            metric,
-            persist_dir,
-            auto_persist,
-            use_mmap,
-            StoreConfig::default(),
-        )
-    }
-
-    /// Create a new `VerifiedStore` with explicit WAL & durability configuration.
-    pub fn new_with_config(
-        name: impl Into<String>,
-        dim: Option<usize>,
-        metric: Metric,
-        persist_dir: Option<PathBuf>,
-        auto_persist: bool,
+        persist_dir: Option<&Path>,
+        durability: Durability,
         use_mmap: bool,
         config: StoreConfig,
     ) -> Result<Self> {
         config.validate()?;
         let dir_lock = match persist_dir {
-            Some(ref dir) => {
+            Some(dir) => {
                 fs::create_dir_all(dir)?;
                 Some(DirLock::acquire(dir)?)
             }
             None => None,
         };
         let mut inner = StoreInner {
-            name: name.into(),
+            name: name.to_string(),
             metric,
             dim: None,
             vectors: None,
@@ -83,8 +58,8 @@ impl VerifiedStore {
             max_norm_q20: 0,
             tombstones: ChunkedBitset::new(),
             live_count: 0,
-            persist_dir,
-            auto_persist,
+            persist_dir: persist_dir.map(Path::to_path_buf),
+            durability,
             use_mmap,
             config,
             gen_id: 0,
@@ -120,141 +95,10 @@ impl VerifiedStore {
         })
     }
 
-    /// Open an existing directory (`manifest.json`), or create a new store there.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore};
-    ///
-    /// # fn main() -> ultrafine_vec::Result<()> {
-    /// let dir = tempfile::tempdir().unwrap();
-    /// let store = VerifiedStore::open_or_create("docs", dir.path(), Some(4), Metric::Cosine, true, false)?;
-    /// store.upsert(vec![UpsertRecord {
-    ///     id: Some("a".into()),
-    ///     doc_id: None,
-    ///     vector: vec![1.0, 0.0, 0.0, 0.0],
-    ///     payload: serde_json::json!({}),
-    ///     sparse: None,
-    /// }])?;
-    /// drop(store);
-    ///
-    /// // Reopening the same directory recovers the data.
-    /// let store = VerifiedStore::open_or_create("docs", dir.path(), Some(4), Metric::Cosine, true, false)?;
-    /// assert_eq!(store.len(), 1);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn open_or_create(
-        name: impl Into<String>,
-        dir: impl AsRef<Path>,
-        dim: Option<usize>,
-        metric: Metric,
-        auto_persist: bool,
-        use_mmap: bool,
-    ) -> Result<Self> {
-        Self::open_or_create_with_config(
-            name,
-            dir,
-            dim,
-            metric,
-            auto_persist,
-            use_mmap,
-            StoreConfig::default(),
-        )
-    }
-
-    /// Open or create a store with explicit WAL & durability configuration.
-    pub fn open_or_create_with_config(
-        name: impl Into<String>,
-        dir: impl AsRef<Path>,
-        dim: Option<usize>,
-        metric: Metric,
-        auto_persist: bool,
-        use_mmap: bool,
-        config: StoreConfig,
-    ) -> Result<Self> {
-        config.validate()?;
-        let dir_path = dir.as_ref();
-        if dir_path.join("manifest.json").exists() {
-            Self::load_with_config(dir_path, use_mmap, auto_persist, config)
-        } else {
-            let store = Self::new_with_config(
-                name,
-                dim,
-                metric,
-                Some(dir_path.to_path_buf()),
-                auto_persist,
-                use_mmap,
-                config,
-            )?;
-            if auto_persist {
-                store.checkpoint()?;
-            }
-            Ok(store)
-        }
-    }
-
-    /// Load a persisted `VerifiedStore` from `dir` (with WAL replay and crash-tail recovery).
-    pub fn load(dir: impl AsRef<Path>, use_mmap: bool, auto_persist: bool) -> Result<Self> {
-        Self::load_with_config(dir, use_mmap, auto_persist, StoreConfig::default())
-    }
-
-    /// Load a persisted `VerifiedStore` from `dir` with explicit WAL & durability configuration.
-    pub fn load_with_config(
-        dir: impl AsRef<Path>,
-        use_mmap: bool,
-        auto_persist: bool,
-        config: StoreConfig,
-    ) -> Result<Self> {
-        Self::open_dir(dir.as_ref(), use_mmap, auto_persist, config, false, None)
-    }
-
-    /// Open a persisted store strictly read-only (shared lock, no repair, no writes).
-    ///
-    /// Many read-only handles may coexist, but they exclude (and are excluded by) a writer:
-    /// a writer's `load` fails with `StoreLocked` while any reader is open, and vice versa.
-    /// Opening never modifies the directory: orphaned generations are not cleaned up, a torn
-    /// WAL tail is skipped in memory rather than truncated, and `.lock` is neither created
-    /// nor written. If `.lock` does not exist (no writer ever opened the directory) no lock is
-    /// taken at all, which is best-effort: a writer may appear later, so the store is a
-    /// point-in-time view. All mutators fail with `ReadOnlyStore`.
-    pub fn open_readonly(dir: impl AsRef<Path>, use_mmap: bool) -> Result<Self> {
-        Self::open_dir(
-            dir.as_ref(),
-            use_mmap,
-            false,
-            StoreConfig::default(),
-            true,
-            None,
-        )
-    }
-
-    /// Point-in-time read: open read-only and replay only the WAL frames with `seq <= at_seq`
-    /// on top of the current generation, i.e. the state right after op `at_seq` was applied
-    /// (sound by the Lean `crash_prefix_split` theorem: a log prefix is a valid state).
-    ///
-    /// Reachable sequence numbers are `[base, last]`: `base` is the generation's checkpoint
-    /// seq (history before the last checkpoint/compaction is not retained) and `last` the
-    /// final intact WAL frame. `last_seq()` of the handle reports the applied seq.
-    ///
-    /// # Errors
-    /// `InvalidParameter` if `at_seq` is outside `[base, last]`; plus every error of [`Self::open_readonly`].
-    pub fn open_readonly_at(dir: impl AsRef<Path>, use_mmap: bool, at_seq: u64) -> Result<Self> {
-        Self::open_dir(
-            dir.as_ref(),
-            use_mmap,
-            false,
-            StoreConfig::default(),
-            true,
-            Some(at_seq),
-        )
-    }
-
-    fn open_dir(
+    pub(super) fn open_dir(
         dir_path: &Path,
         use_mmap: bool,
-        auto_persist: bool,
+        durability: Durability,
         config: StoreConfig,
         read_only: bool,
         at_seq: Option<u64>,
@@ -344,7 +188,7 @@ impl VerifiedStore {
             tombstones: ChunkedBitset::from_bools(&state.tombstones),
             live_count,
             persist_dir: Some(dir_path.to_path_buf()),
-            auto_persist,
+            durability,
             use_mmap,
             config,
             gen_id: manifest.gen_id,

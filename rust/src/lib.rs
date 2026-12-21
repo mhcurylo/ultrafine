@@ -18,7 +18,7 @@
 //! use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
 //!
 //! # fn main() -> ultrafine_vec::Result<()> {
-//! let store = VerifiedStore::new("demo", None, Metric::Cosine, None, false, false)?;
+//! let store = VerifiedStore::in_memory(None, Metric::Cosine)?;
 //! store.upsert(vec![UpsertRecord {
 //!     id: Some("a".into()),
 //!     doc_id: None,
@@ -121,9 +121,9 @@ pub use quant::{
 pub use rrf::{FusedHit, RankedList, rrf_fuse};
 pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
 pub use store::{
-    CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
+    CheckStatus, CollectionInfo, Durability, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
     HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue, ScrubProgress,
-    SearchOptions, SparseSearchHit, SparseSearchResult, StoreManager, StoreSearchHit,
+    SearchOptions, SparseSearchHit, SparseSearchResult, StoreManager, StoreOptions, StoreSearchHit,
     StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
     VerifyReport,
 };

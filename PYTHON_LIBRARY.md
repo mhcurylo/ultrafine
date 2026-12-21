@@ -44,8 +44,6 @@ with VerifiedStore.open_or_create(
     "./db",
     dim=384,
     metric="cosine",
-    auto_persist=True,
-    use_mmap=True,
     fsync_policy="batched",
     auto_compact_tombstone_ratio=0.35,
 ) as store:
@@ -72,6 +70,8 @@ with VerifiedStore.open_or_create(
     print(store.stats()["total_pruned"], store.stats()["payload_disk_bytes"])
     store.snapshot("./db_backup")
 ```
+
+**Persistence.** A writable directory store logs every write to its WAL before the call returns (`durability="wal"`, the default; synced per `fsync_policy`). With `durability="manual"` writes reach the directory only through `checkpoint()` or `save()`; a crash or `close()` loses the rest. `mmap=True` (the default) maps the `INT16` exact rows instead of reading them into memory. `VerifiedStore(persist_dir=...)` creates a store and raises `FileExistsError` if the directory already holds one; `load` opens an existing store; `open_or_create` does either, and raises `UltrafineValueError` when a given `dim` or `metric` differs from the stored one.
 
 **Clustering.** `store.cluster_by("tenant")` sets a cluster key and compacts. Every later compaction (`compact()`, or the one `auto_compact_tombstone_ratio` triggers) orders records by that field's key, so `tenant == X` scans one contiguous run instead of scattered rows. On arXiv 1M x 768 (4 P cores, 1 thread per query, Zipf tenants), tenant-filter p99 fell 3.4x at 256 rows and 11-16x at 17k-62k rows; unfiltered search was unchanged. Records written after a compaction stay in write order until the next one. Search results, `state_hash` and filter counts do not change. The field needs a payload index (`ValueError` otherwise); `store.cluster_key` reads the key back and `cluster_by(None)` clears it. A filter on any other field gains nothing, and one that matched contiguous rows before (an insertion-time range) may scan more scattered rows after.
 

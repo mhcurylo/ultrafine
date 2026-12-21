@@ -516,7 +516,7 @@ impl VerifiedStore {
         let mut guard = self.write_lock();
         guard.ensure_writable()?;
         guard.build_payload_index(field, kind)?;
-        if guard.auto_persist {
+        if guard.wal_durable() {
             guard.checkpoint_inner()?;
         }
         Ok(())
@@ -527,7 +527,7 @@ impl VerifiedStore {
         let mut guard = self.write_lock();
         guard.ensure_writable()?;
         let removed = Arc::make_mut(&mut guard.meta_index).drop_field(field);
-        if removed && guard.auto_persist {
+        if removed && guard.wal_durable() {
             guard.checkpoint_inner()?;
         }
         Ok(removed)

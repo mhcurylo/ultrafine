@@ -1,6 +1,7 @@
 //! Component tests for `VerifiedStore` and `StoreManager` (`F3`–`F9`).
 
 use std::sync::Arc;
+use ultrafine_vec::Durability;
 use ultrafine_vec::INLINE;
 
 use serde_json::json;
@@ -28,8 +29,11 @@ fn component_store_crud_strict_update_and_compact() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("store_mmap");
 
-    let store =
-        VerifiedStore::open_or_create("docs", &dir, None, Metric::Cosine, true, true).unwrap();
+    let store = VerifiedStore::options()
+        .name("docs")
+        .metric(Metric::Cosine)
+        .open_or_create(&dir)
+        .unwrap();
     assert!(store.is_empty());
     assert_eq!(store.dim(), None);
     assert_eq!(store.metric(), Metric::Cosine);
@@ -116,8 +120,11 @@ fn component_store_crud_strict_update_and_compact() {
     assert!(store.info().is_mmap);
     drop(store);
 
-    let reloaded =
-        VerifiedStore::open_or_create("docs", &dir, None, Metric::Cosine, true, true).unwrap();
+    let reloaded = VerifiedStore::options()
+        .name("docs")
+        .metric(Metric::Cosine)
+        .open_or_create(&dir)
+        .unwrap();
     assert_eq!(reloaded.len(), 3);
     assert_eq!(reloaded.get("a").unwrap().payload["text"], "alpha-updated");
 
@@ -158,7 +165,12 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     let zero = vec![0.0f32; dim];
 
     for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
-        let store = VerifiedStore::new("m", Some(dim), metric, None, false, false).unwrap();
+        let store = VerifiedStore::options()
+            .name("m")
+            .dim(dim)
+            .metric(metric)
+            .in_memory()
+            .unwrap();
         store
             .upsert(vec![
                 UpsertRecord {
@@ -224,7 +236,11 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         assert!(thr_res.hits.iter().all(|h| h.score >= thresh));
     }
 
-    let f64_store = VerifiedStore::new("f64", None, Metric::Cosine, None, false, false).unwrap();
+    let f64_store = VerifiedStore::options()
+        .name("f64")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     f64_store
         .upsert_f64(vec![
             UpsertRecordF64 {
@@ -309,7 +325,11 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     assert_eq!(Metric::from_str_name("ip").unwrap().as_str(), "dot");
     assert_eq!(Metric::from_str_name("euclidean").unwrap().as_str(), "l2");
 
-    let empty = VerifiedStore::new("empty", None, Metric::Cosine, None, false, false).unwrap();
+    let empty = VerifiedStore::options()
+        .name("empty")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     empty.compact().unwrap();
     assert!(empty.upsert(vec![]).unwrap().is_empty());
     assert!(empty.upsert_f64(vec![]).unwrap().is_empty());
@@ -342,8 +362,12 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         0
     );
 
-    let dedup_expand =
-        VerifiedStore::new("de", Some(4), Metric::Cosine, None, false, false).unwrap();
+    let dedup_expand = VerifiedStore::options()
+        .name("de")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let mut expand_recs = Vec::new();
     for i in 0..6 {
         expand_recs.push(UpsertRecord {
@@ -440,12 +464,16 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
 #[test]
 fn component_store_manager_and_concurrent_rw_stress() {
     let tmp = TempDir::new().unwrap();
-    let mgr = StoreManager::open(Some(tmp.path().to_path_buf()), false, true).unwrap();
+    let mgr = StoreManager::open(
+        Some(tmp.path().to_path_buf()),
+        VerifiedStore::options().mmap(false),
+    )
+    .unwrap();
 
     let col = mgr
-        .create_collection("col_a", Some(32), Metric::Cosine, true, false)
+        .create_collection("col_a", Some(32), Metric::Cosine)
         .unwrap();
-    mgr.create_collection("col_b", Some(16), Metric::L2, true, false)
+    mgr.create_collection("col_b", Some(16), Metric::L2)
         .unwrap();
     assert_eq!(mgr.list_collections(), vec!["col_a", "col_b"]);
     assert_eq!(mgr.collection_info("col_a").unwrap().dim, Some(32));
@@ -499,7 +527,11 @@ fn component_store_manager_and_concurrent_rw_stress() {
 
     drop(shared);
     drop(mgr);
-    let mgr2 = StoreManager::open(Some(tmp.path().to_path_buf()), false, true).unwrap();
+    let mgr2 = StoreManager::open(
+        Some(tmp.path().to_path_buf()),
+        VerifiedStore::options().mmap(false),
+    )
+    .unwrap();
     assert_eq!(mgr2.list_collections(), vec!["col_a", "col_b"]);
     assert_eq!(mgr2.get_collection("col_a").unwrap().len(), 30);
 
@@ -515,10 +547,14 @@ fn component_store_manager_and_concurrent_rw_stress() {
     let _ = std::fs::create_dir_all(tmp.path().join("stray_not_a_store"));
     drop(reset_col);
     drop(mgr2);
-    let mgr3 = StoreManager::open(Some(tmp.path().to_path_buf()), false, true).unwrap();
+    let mgr3 = StoreManager::open(
+        Some(tmp.path().to_path_buf()),
+        VerifiedStore::options().mmap(false),
+    )
+    .unwrap();
     assert_eq!(mgr3.list_collections(), vec!["col_a"]);
     let same = mgr3
-        .create_collection("col_a", Some(32), Metric::Cosine, true, false)
+        .create_collection("col_a", Some(32), Metric::Cosine)
         .unwrap();
     assert_eq!(same.len(), 0);
     assert!(matches!(
@@ -528,22 +564,31 @@ fn component_store_manager_and_concurrent_rw_stress() {
     std::fs::remove_dir_all(tmp.path().join("col_a")).unwrap();
     mgr3.delete_collection("col_a").unwrap();
 
-    let mem_mgr = StoreManager::open(None, false, false).unwrap();
+    let mem_mgr = StoreManager::open(None, VerifiedStore::options()).unwrap();
     mem_mgr
-        .create_collection("mem_col", Some(4), Metric::Cosine, false, false)
+        .create_collection("mem_col", Some(4), Metric::Cosine)
         .unwrap();
     assert_eq!(mem_mgr.list_collections(), vec!["mem_col"]);
     mem_mgr.delete_collection("mem_col").unwrap();
     assert!(mem_mgr.list_collections().is_empty());
 
-    let missing_base =
-        StoreManager::open(Some(tmp.path().join("nonexistent_mgr_dir")), false, false).unwrap();
+    let missing_base = StoreManager::open(
+        Some(tmp.path().join("nonexistent_mgr_dir")),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual),
+    )
+    .unwrap();
     assert!(missing_base.list_collections().is_empty());
 }
 
 #[test]
 fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
-    let s = VerifiedStore::new("mem_flags", None, Metric::Cosine, None, true, true).unwrap();
+    let s = VerifiedStore::options()
+        .name("mem_flags")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     s.clear().unwrap();
     s.compact().unwrap();
 
@@ -603,8 +648,12 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
     s.compact().unwrap();
 
     // dedup_by_doc_id retry loop (target_fetch starts at 4*k = 8, doubles to 12)
-    let dedup_store =
-        VerifiedStore::new("dedup", Some(4), Metric::Cosine, None, false, false).unwrap();
+    let dedup_store = VerifiedStore::options()
+        .name("dedup")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let mut batch = Vec::new();
     for i in 0..10 {
         batch.push(UpsertRecord {
@@ -638,7 +687,12 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
     assert_eq!(d_res.hits[1].doc_id.as_deref(), Some("p2"));
 
     for metric in [Metric::Dot, Metric::L2] {
-        let mstore = VerifiedStore::new("tie", Some(32), metric, None, false, false).unwrap();
+        let mstore = VerifiedStore::options()
+            .name("tie")
+            .dim(32)
+            .metric(metric)
+            .in_memory()
+            .unwrap();
         let recs: Vec<UpsertRecord> = (0..16)
             .map(|i| {
                 let mut v = make_vec(32, 42, 1.0);
@@ -668,7 +722,12 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
 
     // Parallel Dot & L2 path (>= 8192 candidates) parity with sequential
     for metric in [Metric::Dot, Metric::L2] {
-        let pstore = VerifiedStore::new("par", Some(32), metric, None, false, false).unwrap();
+        let pstore = VerifiedStore::options()
+            .name("par")
+            .dim(32)
+            .metric(metric)
+            .in_memory()
+            .unwrap();
         let recs: Vec<UpsertRecord> = (0..8200)
             .map(|i| UpsertRecord {
                 id: Some(format!("p_{i}")),
@@ -708,7 +767,11 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
 #[test]
 fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
     // Records without a doc_id dedup on their own id (all distinct, none dropped).
-    let store = VerifiedStore::new("nodoc", None, Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("nodoc")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     store
         .upsert(vec![
             UpsertRecord {
@@ -741,7 +804,11 @@ fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
     assert_eq!(ids, ["a", "b"]);
 
     // upsert_f64 without an id assigns a fresh, distinct, retrievable id per record.
-    let f64_store = VerifiedStore::new("autoid", None, Metric::Cosine, None, false, false).unwrap();
+    let f64_store = VerifiedStore::options()
+        .name("autoid")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let assigned = f64_store
         .upsert_f64(vec![
             UpsertRecordF64 {
@@ -772,7 +839,12 @@ fn store_search_batch_matches_single_query_search() {
     let dim = 48;
     let n = 2500;
     for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
-        let store = VerifiedStore::new("batch", Some(dim), metric, None, false, false).unwrap();
+        let store = VerifiedStore::options()
+            .name("batch")
+            .dim(dim)
+            .metric(metric)
+            .in_memory()
+            .unwrap();
         let records = (0..n)
             .map(|i| UpsertRecord {
                 id: Some(format!("id{i}")),
@@ -853,9 +925,13 @@ fn search_batch_filters_equals_search_per_query() {
         ThreadBudget::new(NonZeroUsize::new(4)).unwrap(),
         ThreadBudget::Inline,
     ] {
-        let store = VerifiedStore::new("f", Some(dim), Metric::Cosine, None, false, false)
-            .unwrap()
-            .with_threads(budget);
+        let store = VerifiedStore::options()
+            .name("f")
+            .dim(dim)
+            .metric(Metric::Cosine)
+            .threads(budget)
+            .in_memory()
+            .unwrap();
         store
             .create_payload_index("g", FieldIndexType::Integer)
             .unwrap();
@@ -1100,16 +1176,13 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         let n = 120usize;
         let clock = Arc::new(ManualClock::new(50));
         let store_dir = tmp.path().join(format!("live_{metric:?}"));
-        let store = VerifiedStore::open_or_create(
-            format!("live_{metric:?}"),
-            &store_dir,
-            Some(dim),
-            metric,
-            true,
-            true,
-        )
-        .unwrap()
-        .with_threads(ThreadBudget::new(NonZeroUsize::new(2)).unwrap());
+        let store = VerifiedStore::options()
+            .name(format!("live_{metric:?}"))
+            .dim(dim)
+            .metric(metric)
+            .threads(ThreadBudget::new(NonZeroUsize::new(2)).unwrap())
+            .open_or_create(&store_dir)
+            .unwrap();
         store.set_clock(clock.clone());
 
         let with_sparse = metric == Metric::Cosine;
@@ -1145,9 +1218,10 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         let check_against_compacted = |tag: &str, snap_idx: usize| {
             let ref_dir = tmp.path().join(format!("ref_{metric:?}_{snap_idx}"));
             store.snapshot(&ref_dir).unwrap();
-            let ref_store = VerifiedStore::load(&ref_dir, true, true)
-                .unwrap()
-                .with_threads(ThreadBudget::Inline);
+            let ref_store = VerifiedStore::options()
+                .threads(ThreadBudget::Inline)
+                .load(&ref_dir)
+                .unwrap();
             ref_store.set_clock(clock.clone());
             ref_store.purge_expired().unwrap();
             ref_store.compact().unwrap();
@@ -1255,10 +1329,13 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
     let n_par = 9000usize;
     let par_clock = Arc::new(ManualClock::new(10));
     let par_dir = tmp.path().join("par_dead_lead");
-    let par_store =
-        VerifiedStore::open_or_create("par", &par_dir, Some(dim), Metric::Cosine, true, true)
-            .unwrap()
-            .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+    let par_store = VerifiedStore::options()
+        .name("par")
+        .dim(dim)
+        .metric(Metric::Cosine)
+        .threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap())
+        .open_or_create(&par_dir)
+        .unwrap();
     par_store.set_clock(par_clock.clone());
     let par_recs: Vec<_> = (0..n_par)
         .map(|i| make_rec(i, i.is_multiple_of(9).then_some(50), true))
@@ -1270,9 +1347,10 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
 
     let ref_par_dir = tmp.path().join("ref_par_dead_lead");
     par_store.snapshot(&ref_par_dir).unwrap();
-    let ref_par = VerifiedStore::load(&ref_par_dir, true, true)
-        .unwrap()
-        .with_threads(ThreadBudget::Inline);
+    let ref_par = VerifiedStore::options()
+        .threads(ThreadBudget::Inline)
+        .load(&ref_par_dir)
+        .unwrap();
     ref_par.set_clock(par_clock);
     ref_par.purge_expired().unwrap();
     ref_par.compact().unwrap();
@@ -1361,30 +1439,27 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
     let bulk_inline_dir = tmp.path().join("bulk_inline");
     let bulk_pool_dir = tmp.path().join("bulk_pool");
 
-    let serial =
-        VerifiedStore::open_or_create("d090", &serial_dir, Some(dim), Metric::Cosine, true, true)
-            .unwrap()
-            .with_threads(ThreadBudget::Inline);
-    let bulk_inline = VerifiedStore::open_or_create(
-        "d090",
-        &bulk_inline_dir,
-        Some(dim),
-        Metric::Cosine,
-        true,
-        true,
-    )
-    .unwrap()
-    .with_threads(ThreadBudget::Inline);
-    let bulk_pool = VerifiedStore::open_or_create(
-        "d090",
-        &bulk_pool_dir,
-        Some(dim),
-        Metric::Cosine,
-        true,
-        true,
-    )
-    .unwrap()
-    .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+    let serial = VerifiedStore::options()
+        .name("d090")
+        .dim(dim)
+        .metric(Metric::Cosine)
+        .threads(ThreadBudget::Inline)
+        .open_or_create(&serial_dir)
+        .unwrap();
+    let bulk_inline = VerifiedStore::options()
+        .name("d090")
+        .dim(dim)
+        .metric(Metric::Cosine)
+        .threads(ThreadBudget::Inline)
+        .open_or_create(&bulk_inline_dir)
+        .unwrap();
+    let bulk_pool = VerifiedStore::options()
+        .name("d090")
+        .dim(dim)
+        .metric(Metric::Cosine)
+        .threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap())
+        .open_or_create(&bulk_pool_dir)
+        .unwrap();
 
     for s in [&serial, &bulk_inline, &bulk_pool] {
         s.create_payload_index("tag", FieldIndexType::Integer)
@@ -1437,9 +1512,11 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
     // Drop and reopen `bulk_pool` from WAL to verify WAL order on disk reproduces identical state.
     let expected_hash = serial.state_hash(None).unwrap();
     drop(bulk_pool);
-    let reopened =
-        VerifiedStore::open_or_create("d090", &bulk_pool_dir, None, Metric::Cosine, true, true)
-            .unwrap();
+    let reopened = VerifiedStore::options()
+        .name("d090")
+        .metric(Metric::Cosine)
+        .open_or_create(&bulk_pool_dir)
+        .unwrap();
     assert_eq!(reopened.state_hash(None).unwrap(), expected_hash);
 
     // Also exercise auto-UUID ids + f64 bulk path (`UpsertRecordF64`) + exact bulk path (`upsert_exact`)
@@ -1456,12 +1533,18 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
             sparse: None,
         })
         .collect();
-    let f64_pool = VerifiedStore::in_memory(Some(dim), Metric::Dot)
-        .unwrap()
-        .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
-    let f64_in = VerifiedStore::in_memory(Some(dim), Metric::Dot)
-        .unwrap()
-        .with_threads(ThreadBudget::Inline);
+    let f64_pool = VerifiedStore::options()
+        .dim(dim)
+        .metric(Metric::Dot)
+        .threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap())
+        .in_memory()
+        .unwrap();
+    let f64_in = VerifiedStore::options()
+        .dim(dim)
+        .metric(Metric::Dot)
+        .threads(ThreadBudget::Inline)
+        .in_memory()
+        .unwrap();
     // Assign deterministic IDs to both so state_hash matches.
     let mut f64_det = bulk_f64.clone();
     for (i, rec) in f64_det.iter_mut().enumerate() {
@@ -1496,9 +1579,12 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
             sparse: sp,
         })
         .collect();
-    let exact_pool = VerifiedStore::in_memory(Some(dim), Metric::Cosine)
-        .unwrap()
-        .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+    let exact_pool = VerifiedStore::options()
+        .dim(dim)
+        .metric(Metric::Cosine)
+        .threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap())
+        .in_memory()
+        .unwrap();
     exact_pool.upsert_exact(exact_recs).unwrap();
     let exact_hit = exact_pool.search(&q, &opts).unwrap();
     assert_eq!(exact_hit.cert, want.cert);
@@ -1570,14 +1656,20 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
     ] {
         let dir_in = tmp.path().join(format!("{label}_in"));
         let dir_par = tmp.path().join(format!("{label}_par"));
-        let s_in =
-            VerifiedStore::open_or_create(label, &dir_in, Some(dim), Metric::Cosine, true, true)
-                .unwrap()
-                .with_threads(ThreadBudget::Inline);
-        let s_par =
-            VerifiedStore::open_or_create(label, &dir_par, Some(dim), Metric::Cosine, true, true)
-                .unwrap()
-                .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+        let s_in = VerifiedStore::options()
+            .name(label)
+            .dim(dim)
+            .metric(Metric::Cosine)
+            .threads(ThreadBudget::Inline)
+            .open_or_create(&dir_in)
+            .unwrap();
+        let s_par = VerifiedStore::options()
+            .name(label)
+            .dim(dim)
+            .metric(Metric::Cosine)
+            .threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap())
+            .open_or_create(&dir_par)
+            .unwrap();
 
         s_in.upsert(recs.clone()).unwrap();
         s_par.upsert(recs.clone()).unwrap();
@@ -1607,12 +1699,18 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
         assert_eq!(ids_par, ids_in);
 
         // In-memory store compaction under `Inline` vs `Pool(4)`.
-        let mem_in = VerifiedStore::in_memory(Some(dim), Metric::L2)
-            .unwrap()
-            .with_threads(ThreadBudget::Inline);
-        let mem_par = VerifiedStore::in_memory(Some(dim), Metric::L2)
-            .unwrap()
-            .with_threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap());
+        let mem_in = VerifiedStore::options()
+            .dim(dim)
+            .metric(Metric::L2)
+            .threads(ThreadBudget::Inline)
+            .in_memory()
+            .unwrap();
+        let mem_par = VerifiedStore::options()
+            .dim(dim)
+            .metric(Metric::L2)
+            .threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap())
+            .in_memory()
+            .unwrap();
         mem_in.upsert(recs.clone()).unwrap();
         mem_par.upsert(recs.clone()).unwrap();
         mem_in.delete(&deletes).unwrap();
@@ -1655,9 +1753,12 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
     // 1. All-None and all-unique-Some across Cosine, Dot, L2 and TiePolicy variants.
     for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
         for all_some in [false, true] {
-            let store = VerifiedStore::in_memory(Some(dim), metric)
-                .unwrap()
-                .with_threads(ThreadBudget::new(NonZeroUsize::new(2)).unwrap());
+            let store = VerifiedStore::options()
+                .dim(dim)
+                .metric(metric)
+                .threads(ThreadBudget::new(NonZeroUsize::new(2)).unwrap())
+                .in_memory()
+                .unwrap();
             let mut recs: Vec<UpsertRecord> = (0..32)
                 .map(|i| {
                     // Create ties by repeating vectors on i = 0,1,2.
@@ -1794,8 +1895,13 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
     // 2. Dynamic transitions: unique -> duplicate -> deleted duplicate -> mixed Some/None -> clear.
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("transitions");
-    let store =
-        VerifiedStore::open_or_create("trans", &dir, Some(4), Metric::Cosine, true, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("trans")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(&dir)
+        .unwrap();
     let recs: Vec<UpsertRecord> = (0..12)
         .map(|i| UpsertRecord {
             id: Some(format!("id_{i}")),
@@ -1894,7 +2000,10 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
     m.as_object_mut().unwrap().remove("unique_doc_ids");
     std::fs::write(&manifest_path, serde_json::to_vec(&m).unwrap()).unwrap();
 
-    let ro = VerifiedStore::open_readonly(&dir, false).unwrap();
+    let ro = VerifiedStore::options()
+        .mmap(false)
+        .open_readonly(&dir)
+        .unwrap();
     let ro_res = ro.search(&q4, &dd_opts).unwrap();
     assert_eq!(
         ro_res.cert.k, 8,
@@ -1905,7 +2014,7 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
     drop(ro);
 
     // WAL replay restores mixed/duplicate state; clear() restores fast-path.
-    let rw = VerifiedStore::load(&dir, false, true).unwrap();
+    let rw = VerifiedStore::options().mmap(false).load(&dir).unwrap();
     assert_eq!(rw.search(&q4, &dd_opts).unwrap().cert.k, 8);
     rw.clear().unwrap();
     rw.upsert(vec![

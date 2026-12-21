@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::Manifest;
 use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::disk::checksum::{CHUNK_FILES, write_checksums, write_checksums_of};
 use ultrafine_vec::disk::manifest::{read_manifest, write_manifest_atomic};
 use ultrafine_vec::disk::state_file::{self, DeltaState, read_delta, write_delta};
 use ultrafine_vec::{
-    FieldIndexType, Metric, SparseVector, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
+    FieldIndexType, Metric, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
 };
 
 const DIM: usize = 8;
@@ -34,16 +35,13 @@ fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
 }
 
 fn open(dir: &Path, mmap: bool) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config(
-        "f",
-        dir,
-        Some(DIM),
-        Metric::Cosine,
-        true,
-        mmap,
-        StoreConfig::default(),
-    )
-    .unwrap()
+    VerifiedStore::options()
+        .name("f")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(mmap)
+        .open_or_create(dir)
+        .unwrap()
 }
 
 fn chunk_dirs(dir: &Path) -> Vec<PathBuf> {
@@ -128,7 +126,7 @@ fn copy_dir(src: &Path, dst: &Path) {
 
 fn assert_refused(dir: &Path, what: &str) {
     for mmap in [false, true] {
-        let res = VerifiedStore::load(dir, mmap, true);
+        let res = VerifiedStore::options().mmap(mmap).load(dir);
         assert!(
             matches!(res, Err(UltrafineError::CorruptIndex(_))),
             "{what} mmap {mmap}: {:?}",
@@ -345,7 +343,7 @@ fn inconsistent_manifests_are_refused() {
         let mut m = m0.clone();
         edit(&mut m);
         write_manifest_atomic(case.path(), &m).unwrap();
-        let res = VerifiedStore::load(case.path(), false, true);
+        let res = VerifiedStore::options().mmap(false).load(case.path());
         assert!(res.is_err(), "{what}");
     }
 }
@@ -514,16 +512,14 @@ fn leftover_work_directories_are_replaced() {
 #[test]
 fn manual_persist_rewrites_main_past_the_cap() {
     let tmp = TempDir::new().unwrap();
-    let s = VerifiedStore::open_or_create_with_config(
-        "m",
-        tmp.path(),
-        Some(DIM),
-        Metric::Cosine,
-        false,
-        false,
-        StoreConfig::default(),
-    )
-    .unwrap();
+    let s = VerifiedStore::options()
+        .name("m")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .durability(Durability::Manual)
+        .mmap(false)
+        .open_or_create(tmp.path())
+        .unwrap();
     s.upsert(
         (0..1100)
             .map(|i| rec(&format!("k{i}"), i, json!({ "i": i })))

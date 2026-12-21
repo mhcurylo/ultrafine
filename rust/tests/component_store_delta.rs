@@ -39,7 +39,11 @@ fn record(i: usize, s: &mut u64, version: u32) -> UpsertRecord {
 /// Rows written in batches of 1..=37 (many Delta parts, one fold past 4096 rows), with
 /// overwrites and deletes interleaved.
 fn build(metric: Metric, n: usize) -> VerifiedStore {
-    let store = VerifiedStore::new("d", None, metric, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("d")
+        .metric(metric)
+        .in_memory()
+        .unwrap();
     let mut s = 11u64;
     let mut i = 0;
     let mut step = 1;

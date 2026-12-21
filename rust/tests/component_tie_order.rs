@@ -68,7 +68,12 @@ fn records() -> Vec<UpsertRecord> {
 }
 
 fn store_in(order: &[usize]) -> VerifiedStore {
-    let s = VerifiedStore::new("t", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("t")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     fill(&s, order);
     s
 }
@@ -97,7 +102,12 @@ fn orders() -> Vec<Vec<usize>> {
 }
 
 fn metric_store(metric: Metric, order: &[usize]) -> VerifiedStore {
-    let s = VerifiedStore::new("t", Some(DIM), metric, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("t")
+        .dim(DIM)
+        .metric(metric)
+        .in_memory()
+        .unwrap();
     fill(&s, order);
     s
 }
@@ -171,7 +181,12 @@ fn boundary_ties_go_to_the_smallest_id_for_every_metric_and_mode() {
 #[test]
 fn cosine_quantization_collisions_are_decided_by_id() {
     // Distinct f32 inputs (power-of-two scales) with identical unit codes: exact cosine ties.
-    let s = VerifiedStore::new("t", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("t")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let mut v = unit(0);
     v[1] = 1.0;
     let mk = |id: &str, scale: f32| UpsertRecord {
@@ -228,9 +243,13 @@ fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
     let q = unit(0);
     let want2 = ["top", "B"];
     {
-        let s =
-            VerifiedStore::open_or_create("t", tmp.path(), Some(DIM), Metric::Cosine, true, false)
-                .unwrap();
+        let s = VerifiedStore::options()
+            .name("t")
+            .dim(DIM)
+            .metric(Metric::Cosine)
+            .mmap(false)
+            .open_or_create(tmp.path())
+            .unwrap();
         fill(&s, &(0..records().len()).collect::<Vec<_>>());
         // Move "B" (the tied winner) past every other tie: a payload-only re-upsert.
         let mut b = records()
@@ -255,7 +274,12 @@ fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
             ["top", "B", "m"]
         );
     }
-    let s = VerifiedStore::open_or_create("t", tmp.path(), Some(DIM), Metric::Cosine, true, false)
+    let s = VerifiedStore::options()
+        .name("t")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(tmp.path())
         .unwrap();
     assert_eq!(
         ids(&s.search(&q, &opts(3, true, None)).unwrap()),

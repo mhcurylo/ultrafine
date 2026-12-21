@@ -25,7 +25,7 @@ use rig_ultrafine::{UltrafineVectorStore, rig_filter_to_expr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::{Metric, VerifiedStore};
+use ultrafine_vec::{Durability, Metric, ThreadBudget, VerifiedStore};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Embed)]
 struct SciDoc {
@@ -215,8 +215,13 @@ fn brute_force_ids(
 async fn component_insert_top_n_top_n_ids_and_filters() {
     let data = load_fixture();
     let model = FixtureTransport::from_fixture(&data).into_model();
-    let store =
-        UltrafineVectorStore::in_memory("rig_scifact", Metric::Cosine, None, model).unwrap();
+    let store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options()
+            .name("rig_scifact")
+            .metric(Metric::Cosine),
+        model,
+    )
+    .unwrap();
 
     // Empty insert is a clean no-op.
     store.insert_documents::<SciDoc>(Vec::new()).await.unwrap();
@@ -299,7 +304,13 @@ async fn component_insert_top_n_top_n_ids_and_filters() {
 async fn component_blanket_tool_and_dynamic_retrieve_adapter() {
     let data = load_fixture();
     let model = FixtureTransport::from_fixture(&data).into_model();
-    let store = UltrafineVectorStore::in_memory("rig_tool", Metric::Cosine, None, model).unwrap();
+    let store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options()
+            .name("rig_tool")
+            .metric(Metric::Cosine),
+        model,
+    )
+    .unwrap();
 
     let docs: Vec<(SciDoc, Vec<Embedding>)> = data
         .docs
@@ -360,9 +371,14 @@ async fn component_blanket_tool_and_dynamic_retrieve_adapter() {
 async fn component_multi_embedding_dedup_no_id_and_samples_range() {
     let data = load_fixture();
     let model = FixtureTransport::from_fixture(&data).into_model();
-    let store = UltrafineVectorStore::in_memory("rig_dedup", Metric::Cosine, None, model)
-        .unwrap()
-        .with_max_samples(10);
+    let store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options()
+            .name("rig_dedup")
+            .metric(Metric::Cosine),
+        model,
+    )
+    .unwrap()
+    .with_max_samples(10);
 
     // One document with 3 embeddings (one query-aligned, two orthogonal/far), plus a second doc.
     let close_doc = data.docs[0].clone();
@@ -423,9 +439,10 @@ async fn component_multi_embedding_dedup_no_id_and_samples_range() {
 
     // Document without an `"id"` field gets an auto-UUID doc_id.
     let no_id_store = UltrafineVectorStore::in_memory(
-        "no_id",
-        Metric::Cosine,
-        ultrafine_vec::INLINE,
+        VerifiedStore::options()
+            .name("no_id")
+            .metric(Metric::Cosine)
+            .threads(ThreadBudget::Inline),
         FixtureTransport::from_fixture(&data).into_model(),
     )
     .unwrap();
@@ -484,12 +501,13 @@ async fn component_l2_metric_and_persistence_roundtrip() {
 
     let model = FixtureTransport::from_fixture(&data).into_model();
     let store = UltrafineVectorStore::open_or_create(
-        "rig_l2",
+        VerifiedStore::options()
+            .name("rig_l2")
+            .metric(Metric::L2)
+            .durability(Durability::Manual)
+            .mmap(false)
+            .threads(ThreadBudget::new(std::num::NonZeroUsize::new(2)).unwrap()),
         &dir,
-        Metric::L2,
-        false,
-        false,
-        std::num::NonZeroUsize::new(2),
         model.clone(),
     )
     .unwrap();
@@ -519,7 +537,12 @@ async fn component_l2_metric_and_persistence_roundtrip() {
     let orig_ids = store.top_n_ids(req.clone()).await.unwrap();
     drop(store);
 
-    let reloaded = UltrafineVectorStore::load(&dir, true, false, None, model).unwrap();
+    let reloaded = UltrafineVectorStore::load(
+        VerifiedStore::options().durability(Durability::Manual),
+        &dir,
+        model,
+    )
+    .unwrap();
     let rel_ids = reloaded.top_n_ids(req).await.unwrap();
     assert_eq!(orig_ids, rel_ids);
     assert!(orig_ids.iter().all(|r| r.score > 0.0 && r.score <= 1.0));
@@ -529,7 +552,13 @@ async fn component_l2_metric_and_persistence_roundtrip() {
 async fn component_embedding_transport_error_propagation() {
     let model = Model::new(Local::<EmbeddingOp>::new("failing"), FailingTransport).erase();
     let store = UltrafineVectorStore::new(
-        Arc::new(VerifiedStore::new("err", None, Metric::Cosine, None, false, false).unwrap()),
+        Arc::new(
+            VerifiedStore::options()
+                .name("err")
+                .metric(Metric::Cosine)
+                .in_memory()
+                .unwrap(),
+        ),
         model,
     );
     let req = VectorSearchRequest::builder()
@@ -591,7 +620,13 @@ async fn real_fastembed_rig_end_to_end() {
         .await
         .unwrap();
 
-    let store = UltrafineVectorStore::in_memory("real_rig", Metric::Cosine, None, model).unwrap();
+    let store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options()
+            .name("real_rig")
+            .metric(Metric::Cosine),
+        model,
+    )
+    .unwrap();
     store.insert_documents(embedded).await.unwrap();
 
     let req = VectorSearchRequest::builder()

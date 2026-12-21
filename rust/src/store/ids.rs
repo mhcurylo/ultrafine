@@ -761,21 +761,19 @@ mod tests {
         #[test]
         fn searching_a_reopened_store_never_builds_the_id_index() {
             let dir = tempfile::tempdir().unwrap();
-            let s = VerifiedStore::open_or_create(
-                "t",
-                dir.path(),
-                Some(3),
-                Metric::Cosine,
-                true,
-                false,
-            )
-            .unwrap();
+            let s = VerifiedStore::options()
+                .name("t")
+                .dim(3)
+                .metric(Metric::Cosine)
+                .mmap(false)
+                .open_or_create(dir.path())
+                .unwrap();
             s.upsert(recs(30)).unwrap();
             s.checkpoint().unwrap();
             s.close().unwrap();
             drop(s);
 
-            let s = VerifiedStore::load(dir.path(), true, true).unwrap();
+            let s = VerifiedStore::options().load(dir.path()).unwrap();
             assert!(!built(&s), "open built the id index");
             let opts = SearchOptions::default();
             let hits = s.search(&[1.0, 2.0, 0.5], &opts).unwrap().hits;
@@ -798,7 +796,7 @@ mod tests {
             assert!(!s.search(&[1.0, 2.0, 0.5], &scoped).unwrap().hits.is_empty());
             assert!(built(&s), "an id-scoped search uses the index");
             drop(s);
-            let s = VerifiedStore::load(dir.path(), true, true).unwrap();
+            let s = VerifiedStore::options().load(dir.path()).unwrap();
             assert!(s.get("r7").is_some());
             assert!(built(&s));
 
@@ -813,15 +811,13 @@ mod tests {
         #[test]
         fn persisted_unique_doc_id_fast_path_skips_id_index_build_while_manifest_has_hint() {
             let dir = tempfile::tempdir().unwrap();
-            let s = VerifiedStore::open_or_create(
-                "u",
-                dir.path(),
-                Some(3),
-                Metric::Cosine,
-                true,
-                false,
-            )
-            .unwrap();
+            let s = VerifiedStore::options()
+                .name("u")
+                .dim(3)
+                .metric(Metric::Cosine)
+                .mmap(false)
+                .open_or_create(dir.path())
+                .unwrap();
             let recs: Vec<UpsertRecord> = (0..20)
                 .map(|i| UpsertRecord {
                     id: Some(format!("r{i}")),
@@ -836,7 +832,7 @@ mod tests {
             s.close().unwrap();
             drop(s);
 
-            let s = VerifiedStore::load(dir.path(), true, true).unwrap();
+            let s = VerifiedStore::options().load(dir.path()).unwrap();
             assert!(!built(&s));
             let res = s
                 .search(
@@ -877,7 +873,7 @@ mod tests {
             m.as_object_mut().unwrap().remove("unique_doc_ids");
             std::fs::write(&manifest_path, serde_json::to_vec(&m).unwrap()).unwrap();
 
-            let s = VerifiedStore::load(dir.path(), true, true).unwrap();
+            let s = VerifiedStore::options().load(dir.path()).unwrap();
             assert!(!built(&s));
             let res3 = s
                 .search(

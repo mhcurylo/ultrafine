@@ -1,6 +1,6 @@
 //! Python exception types and the `UltrafineError` -> `PyErr` mapping.
 
-use pyo3::exceptions::PyOSError;
+use pyo3::exceptions::{PyFileExistsError, PyFileNotFoundError, PyOSError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyTuple, PyType};
@@ -175,9 +175,11 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         E::CorruptIndex(_) | E::CorruptWal(_) => raise(corrupt_index_error, msg),
         E::StorePoisoned { .. } => raise(store_poisoned_error, msg),
         E::Internal(_) => PyErr::new::<exc::UltrafineError, _>(msg),
-        E::Io(e) => match e.raw_os_error() {
-            Some(code) => PyOSError::new_err((code, e.to_string())),
-            None => PyOSError::new_err(e.to_string()),
+        E::Io(e) => match (e.raw_os_error(), e.kind()) {
+            (Some(code), _) => PyOSError::new_err((code, e.to_string())),
+            (None, std::io::ErrorKind::AlreadyExists) => PyFileExistsError::new_err(e.to_string()),
+            (None, std::io::ErrorKind::NotFound) => PyFileNotFoundError::new_err(e.to_string()),
+            (None, _) => PyOSError::new_err(e.to_string()),
         },
         _ => PyErr::new::<exc::UltrafineError, _>(msg),
     }

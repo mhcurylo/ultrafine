@@ -11,9 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
-use ultrafine_vec::{
-    FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, StoreConfig, VerifiedStore,
-};
+use ultrafine_vec::{FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, VerifiedStore};
 use workload::{DIM, MAIN, NOW_MS, TAIL, id, record};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/store_v0_2_6");
@@ -32,16 +30,13 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 fn open(dir: &Path, use_mmap: bool) -> VerifiedStore {
-    let store = VerifiedStore::open_or_create_with_config(
-        "v026",
-        dir,
-        Some(DIM),
-        Metric::Cosine,
-        true,
-        use_mmap,
-        StoreConfig::default(),
-    )
-    .unwrap();
+    let store = VerifiedStore::options()
+        .name("v026")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(use_mmap)
+        .open_or_create(dir)
+        .unwrap();
     store.set_clock(Arc::new(ManualClock::new(NOW_MS)));
     store
 }

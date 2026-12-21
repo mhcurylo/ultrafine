@@ -163,7 +163,7 @@ def test_strict_no_upsert_update_and_concurrency() -> None:
             assert rec.payload["ok"] is True
 
 
-def test_collection_lifecycle_and_auto_persist(tmp_path: Path) -> None:
+def test_collection_lifecycle_and_wal_reopen(tmp_path: Path) -> None:
     s = UltrafineMem0VectorStore(
         collection_name="col_a",
         embedding_model_dims=384,

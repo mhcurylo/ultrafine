@@ -17,7 +17,7 @@ from .._native import VerifiedStore
 from ._kwargs import reject_unknown_kwargs
 
 if TYPE_CHECKING:
-    from .._native import SearchHit, StoredRecord
+    from .._native import Durability, Metric, SearchHit, StoredRecord
 
 _CONTENT_KEY = "__ultrafine_page_content__"
 
@@ -58,10 +58,10 @@ class UltrafineVectorStore(VectorStore):
         self,
         embedding: Embeddings,
         *,
-        metric: str = "cosine",
+        metric: Metric = "cosine",
         persist_directory: str | Path | None = None,
-        auto_persist: bool = False,
-        use_mmap: bool = False,
+        durability: Durability = "wal",
+        mmap: bool = True,
         dim: int | None = None,
         _store: VerifiedStore | None = None,
     ) -> None:
@@ -74,18 +74,11 @@ class UltrafineVectorStore(VectorStore):
                 str(persist_directory),
                 dim=dim,
                 metric=metric,
-                auto_persist=auto_persist,
-                use_mmap=use_mmap,
+                durability=durability,
+                mmap=mmap,
             )
         else:
-            self._store = VerifiedStore(
-                name="langchain",
-                dim=dim,
-                metric=metric,
-                persist_dir=None,
-                auto_persist=False,
-                use_mmap=use_mmap,
-            )
+            self._store = VerifiedStore.in_memory("langchain", dim=dim, metric=metric)
 
     @property
     def embeddings(self) -> Embeddings:
@@ -313,7 +306,7 @@ class UltrafineVectorStore(VectorStore):
         embedding: Embeddings,
         *,
         mmap: bool = True,
-        auto_persist: bool = False,
+        durability: Durability = "wal",
     ) -> "UltrafineVectorStore":
-        native = VerifiedStore.load(str(dir_path), mmap=mmap, auto_persist=auto_persist)
+        native = VerifiedStore.load(str(dir_path), mmap=mmap, durability=durability)
         return cls(embedding=embedding, _store=native)

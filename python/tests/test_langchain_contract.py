@@ -91,7 +91,6 @@ def test_vectorstore_metrics_mmr_filter_retriever_and_persist(tmp_path: Path) ->
         ],
         embedding=emb,
         persist_directory=str(tmp_path / "lc_store"),
-        auto_persist=True,
     )
 
     f_dict = vs.similarity_search("trial", k=4, filter={"tenant": "alpha"})

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
 use ultrafine_vec::disk::wal::{
     WAL_HEADER_LEN, WalOp, WalVector, WalWriter, replay_wal, replay_wal_with,
@@ -39,8 +40,13 @@ fn component_lock_contention_and_release() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("locked_store");
 
-    let s1 =
-        VerifiedStore::open_or_create("s", &dir, Some(4), Metric::Cosine, true, false).unwrap();
+    let s1 = VerifiedStore::options()
+        .name("s")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(&dir)
+        .unwrap();
     s1.upsert(vec![UpsertRecord {
         id: Some("a".into()),
         doc_id: None,
@@ -50,7 +56,7 @@ fn component_lock_contention_and_release() {
     }])
     .unwrap();
 
-    let err = match VerifiedStore::load(&dir, false, true) {
+    let err = match VerifiedStore::options().mmap(false).load(&dir) {
         Ok(_) => panic!("expected StoreLocked error"),
         Err(e) => e,
     };
@@ -60,7 +66,7 @@ fn component_lock_contention_and_release() {
     s1.close().unwrap();
     drop(s1);
 
-    let s2 = VerifiedStore::load(&dir, false, true).unwrap();
+    let s2 = VerifiedStore::options().mmap(false).load(&dir).unwrap();
     assert_eq!(s2.len(), 1);
     assert_eq!(s2.get("a").unwrap().payload["v"], 1);
 }
@@ -79,16 +85,12 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         })
         .with_wal_max_bytes(16 * 1024 * 1024)
         .with_wal_max_ops(3);
-    let store = VerifiedStore::open_or_create_with_config(
-        "ckpt_test",
-        &dir,
-        None,
-        Metric::Cosine,
-        true,
-        true,
-        cfg,
-    )
-    .unwrap();
+    let store = VerifiedStore::options()
+        .name("ckpt_test")
+        .metric(Metric::Cosine)
+        .config(cfg)
+        .open_or_create(&dir)
+        .unwrap();
     assert_eq!(store.gen_id(), 1);
     assert_eq!(store.last_seq(), 0);
 
@@ -128,7 +130,10 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         .with_fsync_policy(FsyncPolicy::None)
         .with_wal_max_bytes(128)
         .with_wal_max_ops(1000);
-    let reloaded = VerifiedStore::load_with_config(&dir, true, true, cfg_none).unwrap();
+    let reloaded = VerifiedStore::options()
+        .config(cfg_none)
+        .load(&dir)
+        .unwrap();
     assert_eq!(reloaded.gen_id(), 2);
     assert_eq!(reloaded.len(), 4);
     assert_eq!(reloaded.get("d0").unwrap().payload["i"], 99);
@@ -170,7 +175,10 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     reloaded.close().unwrap();
     drop(reloaded);
 
-    let exported = VerifiedStore::load(&export_dir, true, false).unwrap();
+    let exported = VerifiedStore::options()
+        .durability(Durability::Manual)
+        .load(&export_dir)
+        .unwrap();
     assert_eq!(exported.len(), 1);
     assert!(exported.get("post_clear").is_some());
 }
@@ -197,7 +205,12 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
         FsyncPolicy::from_str_name("none", 1, None).unwrap(),
         FsyncPolicy::None
     );
-    let mem = VerifiedStore::new("mem_noop", Some(4), Metric::Cosine, None, true, false).unwrap();
+    let mem = VerifiedStore::options()
+        .name("mem_noop")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     mem.checkpoint().unwrap();
     mem.flush().unwrap();
     mem.close().unwrap();
@@ -205,9 +218,11 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
     // Replay all WalOp variants (Upsert F32, Upsert F64, Update vec+payload, Update payload, Delete by doc_id/filter, Clear)
     // directly from wal_000001.bin without auto-checkpoint rollover
     let dir = tmp.path().join("full_wal_replay");
-    let store =
-        VerifiedStore::open_or_create("full_replay", &dir, None, Metric::Cosine, true, true)
-            .unwrap();
+    let store = VerifiedStore::options()
+        .name("full_replay")
+        .metric(Metric::Cosine)
+        .open_or_create(&dir)
+        .unwrap();
     store
         .upsert(vec![
             UpsertRecord {
@@ -267,7 +282,7 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
     store.close().unwrap();
     drop(store);
 
-    let replayed = VerifiedStore::load(&dir, true, true).unwrap();
+    let replayed = VerifiedStore::options().load(&dir).unwrap();
     assert_eq!(replayed.gen_id(), 1);
     assert_eq!(replayed.len(), 2);
     assert_eq!(replayed.get("f32_a").unwrap().payload["tag"], "updated");
@@ -283,7 +298,7 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
     replayed.close().unwrap();
     drop(replayed);
 
-    let cleared = VerifiedStore::load(&dir, true, true).unwrap();
+    let cleared = VerifiedStore::options().load(&dir).unwrap();
     assert!(cleared.is_empty());
     assert_eq!(cleared.dim(), Some(384));
 }
@@ -296,27 +311,31 @@ fn component_wal_and_manifest_corruption_error_paths() {
     assert!(FsyncPolicy::from_str_name("unknown", 1, None).is_err());
 
     assert!(matches!(
-        VerifiedStore::load(tmp.path().join("does_not_exist"), false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(tmp.path().join("does_not_exist")),
         Err(StoreError::Io(_))
     ));
     let empty_dir = tmp.path().join("empty_dir");
     fs::create_dir_all(&empty_dir).unwrap();
     assert!(matches!(
-        VerifiedStore::load(&empty_dir, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&empty_dir),
         Err(StoreError::Io(_))
     ));
 
     // Create a valid store with 2 WAL frames for corruption injections
     let base_dir = tmp.path().join("base");
-    let store = VerifiedStore::open_or_create(
-        "corrupt_tests",
-        &base_dir,
-        Some(4),
-        Metric::Cosine,
-        true,
-        false,
-    )
-    .unwrap();
+    let store = VerifiedStore::options()
+        .name("corrupt_tests")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(&base_dir)
+        .unwrap();
     store
         .upsert(vec![
             UpsertRecord {
@@ -354,7 +373,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
     copy_dir(&base_dir, &missing_wal);
     fs::remove_file(missing_wal.join("wal_000001.bin")).unwrap();
     assert!(matches!(
-        VerifiedStore::load(&missing_wal, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&missing_wal),
         Err(StoreError::CorruptWal(_))
     ));
 
@@ -365,7 +387,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
     bytes_hdr[0] = b'X';
     fs::write(bad_hdr.join("wal_000001.bin"), &bytes_hdr).unwrap();
     assert!(matches!(
-        VerifiedStore::load(&bad_hdr, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&bad_hdr),
         Err(StoreError::CorruptWal(_))
     ));
 
@@ -373,7 +398,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let trunc_hdr_ok = tmp.path().join("trunc_hdr_ok");
     copy_dir(&base_dir, &trunc_hdr_ok);
     fs::write(trunc_hdr_ok.join("wal_000001.bin"), &wal_bytes[..7]).unwrap();
-    let s_hdr = VerifiedStore::load(&trunc_hdr_ok, false, true).unwrap();
+    let s_hdr = VerifiedStore::options()
+        .mmap(false)
+        .load(&trunc_hdr_ok)
+        .unwrap();
     assert_eq!(s_hdr.len(), 0);
     s_hdr.close().unwrap();
 
@@ -381,7 +409,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
     copy_dir(&base_dir, &trunc_hdr_bad);
     fs::write(trunc_hdr_bad.join("wal_000001.bin"), b"BAD").unwrap();
     assert!(matches!(
-        VerifiedStore::load(&trunc_hdr_bad, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&trunc_hdr_bad),
         Err(StoreError::CorruptWal(_))
     ));
 
@@ -393,7 +424,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let frame1_len = u32::from_le_bytes(bytes_mid[16..20].try_into().unwrap()) as usize;
     bytes_mid[25] ^= 0xFF; // flip byte in frame 1 (non-tail)
     fs::write(non_tail_crc.join("wal_000001.bin"), &bytes_mid).unwrap();
-    let s_mid = VerifiedStore::load(&non_tail_crc, false, true).unwrap();
+    let s_mid = VerifiedStore::options()
+        .mmap(false)
+        .load(&non_tail_crc)
+        .unwrap();
     assert_eq!(s_mid.len(), 0);
     s_mid.close().unwrap();
     assert_eq!(
@@ -409,7 +443,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let last_idx = bytes_tail.len() - 1;
     bytes_tail[last_idx] ^= 0xFF;
     fs::write(tail_crc.join("wal_000001.bin"), &bytes_tail).unwrap();
-    let s_tail = VerifiedStore::load(&tail_crc, false, true).unwrap();
+    let s_tail = VerifiedStore::options()
+        .mmap(false)
+        .load(&tail_crc)
+        .unwrap();
     assert_eq!(s_tail.len(), 2);
     s_tail.close().unwrap();
 
@@ -421,7 +458,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
         &wal_bytes[..WAL_HEADER_LEN + 2],
     )
     .unwrap();
-    let s_tl = VerifiedStore::load(&trunc_len, false, true).unwrap();
+    let s_tl = VerifiedStore::options()
+        .mmap(false)
+        .load(&trunc_len)
+        .unwrap();
     assert_eq!(s_tl.len(), 0);
     s_tl.close().unwrap();
 
@@ -432,7 +472,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
         &wal_bytes[..wal_bytes.len() - 6],
     )
     .unwrap();
-    let s_tm = VerifiedStore::load(&trunc_mid, false, true).unwrap();
+    let s_tm = VerifiedStore::options()
+        .mmap(false)
+        .load(&trunc_mid)
+        .unwrap();
     assert_eq!(s_tm.len(), 2);
     s_tm.close().unwrap();
 
@@ -443,13 +486,21 @@ fn component_wal_and_manifest_corruption_error_paths() {
     bytes_blen.extend_from_slice(&4u32.to_le_bytes());
     bytes_blen.extend_from_slice(&[0u8; 8]);
     fs::write(bad_blen.join("wal_000001.bin"), &bytes_blen).unwrap();
-    let s_blen = VerifiedStore::load(&bad_blen, false, false).unwrap();
+    let s_blen = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&bad_blen)
+        .unwrap();
     assert_eq!(s_blen.len(), 0);
     drop(s_blen);
     let mut zero_tail = wal_bytes.clone();
     zero_tail.extend_from_slice(&[0u8; 512]);
     fs::write(bad_blen.join("wal_000001.bin"), &zero_tail).unwrap();
-    let s_zero = VerifiedStore::load(&bad_blen, false, false).unwrap();
+    let s_zero = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&bad_blen)
+        .unwrap();
     assert_eq!(s_zero.len(), 3);
     drop(s_zero);
 
@@ -589,7 +640,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
     )
     .unwrap();
     assert!(matches!(
-        VerifiedStore::load(&bad_json_dir, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&bad_json_dir),
         Err(StoreError::CorruptWal(_))
     ));
 
@@ -602,13 +656,21 @@ fn component_wal_and_manifest_corruption_error_paths() {
     )
     .unwrap();
     assert!(matches!(
-        VerifiedStore::load(&bad_json_dir, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&bad_json_dir),
         Err(StoreError::CorruptWal(_))
     ));
 
     // OP_UPSERT with wrong dim after checkpoint (store dim=4, WAL upsert dim=2) -> CorruptWal
     let ckpt_dir = tmp.path().join("ckpt_dim_mismatch");
-    let cs = VerifiedStore::open_or_create("dm", &ckpt_dir, Some(4), Metric::Cosine, true, false)
+    let cs = VerifiedStore::options()
+        .name("dm")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(&ckpt_dir)
         .unwrap();
     cs.upsert(vec![UpsertRecord {
         id: Some("x".into()),
@@ -640,13 +702,21 @@ fn component_wal_and_manifest_corruption_error_paths() {
     wal_dm.extend_from_slice(&frame_dm);
     fs::write(ckpt_dir.join("wal_000002.bin"), &wal_dm).unwrap();
     assert!(matches!(
-        VerifiedStore::load(&ckpt_dir, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&ckpt_dir),
         Err(StoreError::CorruptWal(_))
     ));
 
     // Valid WAL Delete and UpdatePayload targeting missing IDs during replay (idempotent no-ops)
     let noop_dir = tmp.path().join("wal_noop_replay");
-    let ns = VerifiedStore::open_or_create("noop", &noop_dir, Some(4), Metric::Cosine, true, false)
+    let ns = VerifiedStore::options()
+        .name("noop")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(&noop_dir)
         .unwrap();
     ns.close().unwrap();
     drop(ns);
@@ -668,7 +738,11 @@ fn component_wal_and_manifest_corruption_error_paths() {
     upd_ghost.extend_from_slice(&len_bytes(b"{}"));
     append_crafted(&mut wal_noop, 3, 2, &upd_ghost);
     fs::write(noop_dir.join("wal_000001.bin"), &wal_noop).unwrap();
-    let reloaded_noop = VerifiedStore::load(&noop_dir, false, false).unwrap();
+    let reloaded_noop = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&noop_dir)
+        .unwrap();
     assert!(reloaded_noop.is_empty());
 
     // Corrupt manifest.json variants
@@ -878,14 +952,7 @@ proptest! {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("prop_crash");
 
-        let store = VerifiedStore::open_or_create(
-            "prop_wal",
-            &dir,
-            None,
-            Metric::Cosine,
-            true,
-            true,
-        )
+        let store = VerifiedStore::options().name("prop_wal").metric(Metric::Cosine).open_or_create(&dir)
         .unwrap();
 
         type ModelMap = BTreeMap<String, (usize, Value)>;
@@ -954,7 +1021,7 @@ proptest! {
             .map(|(_, m)| m.clone())
             .unwrap_or_else(|| cur_frames[0].1.clone());
 
-        let recovered = VerifiedStore::load(&dir, true, true).unwrap();
+        let recovered = VerifiedStore::options().load(&dir).unwrap();
         prop_assert_eq!(recovered.len(), expected.len());
         for (k, (_, val)) in &expected {
             let rec = recovered.get(k);
@@ -973,7 +1040,7 @@ proptest! {
         recovered.close().unwrap();
         drop(recovered);
 
-        let reopened = VerifiedStore::load(&dir, true, false).unwrap();
+        let reopened = VerifiedStore::options().durability(Durability::Manual).load(&dir).unwrap();
         prop_assert_eq!(reopened.len(), expected.len() + 1);
         prop_assert_eq!(reopened.get("after_crash").unwrap().payload["v"].clone(), json!(777));
     }
@@ -1024,8 +1091,13 @@ fn component_wal_relock_survives_concurrent_spawns() {
 fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
     let tmp1 = TempDir::new().unwrap();
     let dir1 = tmp1.path().join("bad_json");
-    let s1 =
-        VerifiedStore::open_or_create("s", &dir1, Some(4), Metric::Cosine, true, false).unwrap();
+    let s1 = VerifiedStore::options()
+        .name("s")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(&dir1)
+        .unwrap();
     s1.upsert(vec![UpsertRecord {
         id: Some("ok".into()),
         doc_id: None,
@@ -1058,14 +1130,19 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
     .unwrap();
     drop(w1);
     assert!(matches!(
-        VerifiedStore::load(&dir1, false, false),
+        VerifiedStore::options().mmap(false).durability(Durability::Manual).load(&dir1),
         Err(StoreError::CorruptWal(msg)) if msg.contains("invalid WAL payload JSON")
     ));
 
     let tmp2 = TempDir::new().unwrap();
     let dir2 = tmp2.path().join("wrong_dim");
-    let s2 =
-        VerifiedStore::open_or_create("s", &dir2, Some(4), Metric::Cosine, true, false).unwrap();
+    let s2 = VerifiedStore::options()
+        .name("s")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(&dir2)
+        .unwrap();
     s2.upsert(vec![UpsertRecord {
         id: Some("ok".into()),
         doc_id: None,
@@ -1098,7 +1175,7 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
     .unwrap();
     drop(w2);
     assert!(matches!(
-        VerifiedStore::load(&dir2, false, false),
+        VerifiedStore::options().mmap(false).durability(Durability::Manual).load(&dir2),
         Err(StoreError::CorruptWal(msg)) if msg.contains("WAL upsert dim mismatch")
     ));
 }
@@ -1107,34 +1184,34 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
 fn component_fresh_auto_persist_store_checkpoints_on_metadata_and_first_upsert() {
     let tmp1 = TempDir::new().unwrap();
     let dir1 = tmp1.path().join("fresh_meta");
-    let s1 = VerifiedStore::new(
-        "m",
-        Some(4),
-        Metric::Cosine,
-        Some(dir1.clone()),
-        true,
-        false,
-    )
-    .unwrap();
+    let s1 = VerifiedStore::options()
+        .name("m")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .create(&dir1)
+        .unwrap();
     s1.set_metadata(BTreeMap::from([("k".into(), "v".into())]))
         .unwrap();
     assert!(dir1.join("manifest.json").exists());
     s1.close().unwrap();
-    let reloaded1 = VerifiedStore::load(&dir1, false, false).unwrap();
+    let reloaded1 = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&dir1)
+        .unwrap();
     assert_eq!(reloaded1.metadata().get("k").map(String::as_str), Some("v"));
     reloaded1.close().unwrap();
 
     let tmp2 = TempDir::new().unwrap();
     let dir2 = tmp2.path().join("fresh_upsert");
-    let s2 = VerifiedStore::new(
-        "m",
-        Some(4),
-        Metric::Cosine,
-        Some(dir2.clone()),
-        true,
-        false,
-    )
-    .unwrap();
+    let s2 = VerifiedStore::options()
+        .name("m")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .create(&dir2)
+        .unwrap();
     s2.upsert(vec![UpsertRecord {
         id: Some("a".into()),
         doc_id: None,
@@ -1145,7 +1222,11 @@ fn component_fresh_auto_persist_store_checkpoints_on_metadata_and_first_upsert()
     .unwrap();
     assert!(dir2.join("manifest.json").exists());
     s2.close().unwrap();
-    let reloaded2 = VerifiedStore::load(&dir2, false, false).unwrap();
+    let reloaded2 = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&dir2)
+        .unwrap();
     assert_eq!(reloaded2.len(), 1);
     reloaded2.close().unwrap();
 }

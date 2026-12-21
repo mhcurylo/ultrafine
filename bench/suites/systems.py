@@ -197,7 +197,7 @@ def _open(engine: str, path: str, cores: int) -> Callable[[np.ndarray], object]:
     if engine == "ultrafine_store_mmap":
         from ultrafine_vec import VerifiedStore
 
-        st = VerifiedStore.load(path, mmap=True)
+        st = VerifiedStore.load(path, mmap=True, durability="manual")
         return lambda q: st.search(q, k=K, threads=None)
     if engine == "ultrafine_index_mmap":
         from ultrafine_vec import VerifiedIndex
@@ -371,7 +371,7 @@ def _store(D: np.ndarray, d: Path, policy: Policy) -> Any:
     st.upsert(D, ids=[str(i) for i in range(len(D))])
     st.save(str(d))
     del st
-    return VerifiedStore.load(str(d), mmap=True, auto_persist=True, fsync_policy=policy)
+    return VerifiedStore.load(str(d), mmap=True, fsync_policy=policy)
 
 
 class Reader:

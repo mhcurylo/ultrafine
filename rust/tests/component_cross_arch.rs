@@ -58,7 +58,11 @@ fn queries() -> Vec<Vec<f32>> {
 }
 
 fn store(metric: Metric) -> VerifiedStore {
-    let s = VerifiedStore::new("x", None, metric, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("x")
+        .metric(metric)
+        .in_memory()
+        .unwrap();
     s.upsert(
         corpus()
             .into_iter()
@@ -220,7 +224,12 @@ fn golden_mmr_transcript() {
 #[test]
 fn mmr_rejects_dot_and_l2_stores() {
     for metric in [Metric::Dot, Metric::L2] {
-        let s = VerifiedStore::new("x", Some(DIM), metric, None, false, false).unwrap();
+        let s = VerifiedStore::options()
+            .name("x")
+            .dim(DIM)
+            .metric(metric)
+            .in_memory()
+            .unwrap();
         let err = s
             .search_mmr(&queries()[0], 20, 0.5, &SearchOptions::default())
             .unwrap_err();

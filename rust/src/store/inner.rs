@@ -2,6 +2,7 @@
 
 use super::chunks::{self, DiskLayout};
 use super::ids::LazyIds;
+use super::options::Durability;
 use super::persist::{fresh_layout_epoch, write_store_state};
 use super::types::ExactVector;
 use super::vectors::Vectors;
@@ -52,7 +53,7 @@ pub(super) struct StoreInner {
     pub(super) tombstones: ChunkedBitset,
     pub(super) live_count: usize,
     pub(super) persist_dir: Option<PathBuf>,
-    pub(super) auto_persist: bool,
+    pub(super) durability: Durability,
     pub(super) use_mmap: bool,
     pub(super) config: StoreConfig,
     pub(super) gen_id: u64,
@@ -272,7 +273,7 @@ impl StoreInner {
     }
 
     /// Single choke point for every mutation: rejects writes once the store is closed.
-    /// Also rejects writes on stores opened with [`VerifiedStore::open_readonly`].
+    /// Also rejects writes on stores opened with `StoreOptions::open_readonly`.
     /// Slot of `id` if it is live and not expired at the store clock's `now`.
     pub(super) fn visible_slot(&self, id: &str) -> Option<usize> {
         let slot = self.slot_of(id)?;
@@ -656,7 +657,7 @@ impl StoreInner {
             manifest.cluster_key = self.cluster_key.clone();
             return write_manifest_atomic(&dir, &manifest);
         }
-        if self.auto_persist {
+        if self.wal_durable() {
             self.checkpoint_inner()
         } else {
             Ok(())
@@ -664,10 +665,10 @@ impl StoreInner {
     }
 
     /// After a write was applied: record its appended frames (`last_seq`, the sync it leaves
-    /// to the caller) and flag a checkpoint it made due, run by the caller after publishing. An
-    /// `auto_persist` store that has no WAL yet flags its first generation instead.
+    /// to the caller) and flag a checkpoint it made due, run by the caller after publishing. A
+    /// [`Durability::Wal`] store that has no WAL yet flags its first generation instead.
     pub(super) fn finish_applied(&mut self, appended: Option<Appended>) -> Result<()> {
-        if !self.auto_persist || self.persist_dir.is_none() {
+        if !self.wal_durable() || self.persist_dir.is_none() {
             return Ok(());
         }
         if self.wal.is_none() {
@@ -687,9 +688,14 @@ impl StoreInner {
         Ok(())
     }
 
-    /// Whether writes are logged: an `auto_persist` store with an open WAL.
+    /// [`Durability::Wal`]: writes are logged once the store has a directory and a WAL.
+    pub(super) fn wal_durable(&self) -> bool {
+        self.durability == Durability::Wal
+    }
+
+    /// Whether writes are logged: a [`Durability::Wal`] store with an open WAL.
     pub(super) fn logs_to_wal(&self) -> bool {
-        self.auto_persist && self.persist_dir.is_some() && self.wal.is_some()
+        self.wal_durable() && self.persist_dir.is_some() && self.wal.is_some()
     }
 
     /// The WAL writer, locked (`None` without a WAL).
@@ -849,7 +855,7 @@ impl StoreInner {
         let (index, payloads, disk) = if let Some(dir) = self
             .persist_dir
             .clone()
-            .filter(|_| self.use_mmap || self.auto_persist)
+            .filter(|_| self.use_mmap || self.wal_durable())
         {
             let next_gen = self.gen_id + 1;
             let gen_dir = dir.join(gen_dir_name(next_gen));

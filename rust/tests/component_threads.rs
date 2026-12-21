@@ -42,9 +42,13 @@ fn budget(t: Threads) -> ThreadBudget {
 
 fn store(metric: Metric, threads: Threads) -> VerifiedStore {
     let mut rng = Lcg(7);
-    let s = VerifiedStore::new("t", Some(DIM), metric, None, false, false)
-        .unwrap()
-        .with_threads(budget(threads));
+    let s = VerifiedStore::options()
+        .name("t")
+        .dim(DIM)
+        .metric(metric)
+        .threads(budget(threads))
+        .in_memory()
+        .unwrap();
     let recs = (0..N)
         .map(|i| {
             let nnz = (rng.next() % 3) as u32;
@@ -190,11 +194,9 @@ fn query_cap_above_the_store_budget_is_clamped() {
 fn manager_collections_share_one_budget() {
     let pool = budget(NonZeroUsize::new(2));
     let dir = tempfile::tempdir().unwrap();
-    let m = StoreManager::open_with_threads(Some(dir.path().into()), false, true, pool.clone())
-        .unwrap();
-    let a = m
-        .create_collection("a", Some(4), Metric::Cosine, true, false)
-        .unwrap();
+    let opts = VerifiedStore::options().mmap(false).threads(pool.clone());
+    let m = StoreManager::open(Some(dir.path().into()), opts.clone()).unwrap();
+    let a = m.create_collection("a", Some(4), Metric::Cosine).unwrap();
     let ThreadBudget::Pool(p) = &pool else {
         unreachable!()
     };
@@ -205,8 +207,7 @@ fn manager_collections_share_one_budget() {
     drop(a);
     drop(m);
     // Collections loaded from disk get the budget too.
-    let m = StoreManager::open_with_threads(Some(dir.path().into()), false, true, pool.clone())
-        .unwrap();
+    let m = StoreManager::open(Some(dir.path().into()), opts).unwrap();
     let ThreadBudget::Pool(pa) = m.get_collection("a").unwrap().thread_budget().clone() else {
         panic!("loaded collection did not get the manager's pool")
     };
@@ -317,9 +318,13 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
     };
     for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
         let mut r = Lcg(23);
-        let s = VerifiedStore::new("t", Some(DIM), metric, None, false, false)
-            .unwrap()
-            .with_threads(budget(NonZeroUsize::new(4)));
+        let s = VerifiedStore::options()
+            .name("t")
+            .dim(DIM)
+            .metric(metric)
+            .threads(budget(NonZeroUsize::new(4)))
+            .in_memory()
+            .unwrap();
         let recs = (0..N)
             .map(|i| UpsertRecord {
                 id: Some(format!("r{i:05}")),

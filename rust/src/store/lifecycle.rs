@@ -1,6 +1,8 @@
 //! Checkpoint, fold, compact, close, save, snapshot and backup of `VerifiedStore`.
 
 use super::VerifiedStore;
+#[cfg(doc)]
+use super::options::StoreOptions;
 use crate::disk::manifest::{
     cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, write_manifest_atomic,
 };
@@ -277,7 +279,7 @@ impl VerifiedStore {
     ///
     /// Cost is `O(WAL tail)` bytes instead of a full rewrite ([`Self::snapshot`]). Writers wait
     /// for the duration (the WAL is synced first); searches continue. On a read-only handle (including
-    /// [`Self::open_readonly_at`]) exactly the replayed WAL prefix is copied, so
+    /// [`StoreOptions::open_readonly_at`]) exactly the replayed WAL prefix is copied, so
     /// `open_readonly_at(dir, at_seq=N).backup(dest)` restores the state at `N`.
     ///
     /// Hard links share inodes with the source: media rot then affects both copies — copy
@@ -296,13 +298,13 @@ impl VerifiedStore {
                 name: guard.name.clone(),
             });
         }
-        let authoritative = guard.read_only || (guard.auto_persist && guard.wal.is_some());
+        let authoritative = guard.read_only || guard.logs_to_wal();
         let src = match guard.persist_dir.clone() {
             Some(dir) if authoritative && guard.gen_id > 0 => dir,
             _ => {
                 return Err(UltrafineError::InvalidParameter(
                     "backup() needs a WAL-persisted store in the manifest layout; use \
-                     snapshot() for in-memory or auto_persist=False stores"
+                     snapshot() for in-memory or Durability::Manual stores"
                         .to_string(),
                 ));
             }

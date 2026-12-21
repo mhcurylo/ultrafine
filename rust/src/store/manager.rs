@@ -1,9 +1,9 @@
 //! Multi-collection manager.
 
 use super::VerifiedStore;
+use super::options::StoreOptions;
 use super::types::CollectionInfo;
 use crate::error::{Result, UltrafineError};
-use crate::threads::ThreadBudget;
 use crate::types::Metric;
 use std::collections::HashMap;
 use std::fs;
@@ -15,23 +15,21 @@ use std::sync::RwLock;
 pub struct StoreManager {
     base_dir: Option<PathBuf>,
     collections: RwLock<HashMap<String, Arc<VerifiedStore>>>,
-    /// Shared by every collection: one pool for the manager, not one per collection.
-    threads: ThreadBudget,
+    /// Applied to every collection; its thread budget is one pool shared by all of them.
+    options: StoreOptions,
 }
 
 impl StoreManager {
-    /// Open a manager (loading existing persisted collections under `base_dir` if present).
-    pub fn open(base_dir: Option<PathBuf>, use_mmap: bool, auto_persist: bool) -> Result<Self> {
-        Self::open_with_threads(base_dir, use_mmap, auto_persist, ThreadBudget::Global)
-    }
-
-    /// [`Self::open`] with every collection, loaded or created later, scanning on `threads`.
-    pub fn open_with_threads(
-        base_dir: Option<PathBuf>,
-        use_mmap: bool,
-        auto_persist: bool,
-        threads: ThreadBudget,
-    ) -> Result<Self> {
+    /// Open a manager over `base_dir` (`None`: in-memory collections), loading every store
+    /// found in its subdirectories. `options` supplies `mmap`, `durability`, `config` and
+    /// `threads` for every collection, loaded or created later; its `name`, `dim` and `metric`
+    /// are ignored (each collection has its own).
+    ///
+    /// # Errors
+    /// Those of [`StoreOptions::load`] for any collection found; `Io` if `base_dir` cannot be
+    /// listed.
+    pub fn open(base_dir: Option<PathBuf>, options: StoreOptions) -> Result<Self> {
+        let options = options.without_collection_fields();
         let mut collections = HashMap::new();
         if let Some(ref dir) = base_dir
             && dir.exists()
@@ -40,8 +38,7 @@ impl StoreManager {
                 let entry = entry?;
                 let path = entry.path();
                 if path.is_dir() && path.join("manifest.json").exists() {
-                    let store = VerifiedStore::load(&path, use_mmap, auto_persist)?
-                        .with_threads(threads.clone());
+                    let store = options.clone().load(&path)?;
                     let name = store.info().name;
                     collections.insert(name, Arc::new(store));
                 }
@@ -50,32 +47,30 @@ impl StoreManager {
         Ok(Self {
             base_dir,
             collections: RwLock::new(collections),
-            threads,
+            options,
         })
     }
 
+    /// The collection `name`, created (in `base_dir/name`, or in memory) if it does not exist.
+    /// An existing collection is returned as is, whatever `dim` and `metric` say.
+    ///
+    /// # Errors
+    /// Those of [`StoreOptions::open_or_create`] or [`StoreOptions::in_memory`].
     pub fn create_collection(
         &self,
         name: &str,
         dim: Option<usize>,
         metric: Metric,
-        auto_persist: bool,
-        use_mmap: bool,
     ) -> Result<Arc<VerifiedStore>> {
         let mut guard = self.collections.write().expect("manager lock poisoned");
         if let Some(existing) = guard.get(name) {
             return Ok(Arc::clone(existing));
         }
-        let col_dir = self.base_dir.as_ref().map(|b| b.join(name));
-        let store = Arc::new(
-            match col_dir {
-                Some(ref d) => {
-                    VerifiedStore::open_or_create(name, d, dim, metric, auto_persist, use_mmap)?
-                }
-                None => VerifiedStore::new(name, dim, metric, None, auto_persist, use_mmap)?,
-            }
-            .with_threads(self.threads.clone()),
-        );
+        let opts = self.options.clone().name(name).dim(dim).metric(metric);
+        let store = Arc::new(match self.base_dir {
+            Some(ref base) => opts.open_or_create(base.join(name))?,
+            None => opts.in_memory()?,
+        });
         guard.insert(name.to_string(), Arc::clone(&store));
         Ok(store)
     }
@@ -129,12 +124,8 @@ impl StoreManager {
     pub fn reset_collection(&self, name: &str) -> Result<Arc<VerifiedStore>> {
         let old = self.get_collection(name)?;
         let info = old.info();
-        let (auto_persist, use_mmap) = {
-            let guard = old.read_inner();
-            (guard.auto_persist, guard.use_mmap)
-        };
         drop(old);
         self.delete_collection(name)?;
-        self.create_collection(name, info.dim, info.metric, auto_persist, use_mmap)
+        self.create_collection(name, info.dim, info.metric)
     }
 }

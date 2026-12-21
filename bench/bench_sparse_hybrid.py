@@ -150,7 +150,7 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
         st.upsert(D[s:e], ids=[str(i) for i in range(s, e)], sparse=[(dsp[i][0].tolist(), dsp[i][1].tolist()) for i in range(s, e)])
     st.save(str(tmp / f"{ds}_uf"))
     st.close()
-    st = uf.VerifiedStore.load(str(tmp / f"{ds}_uf"), mmap=True)
+    st = uf.VerifiedStore.load(str(tmp / f"{ds}_uf"), mmap=True, durability="manual")
     uf_build = time.perf_counter() - t0
 
     def uf_sparse(qi, k=K):

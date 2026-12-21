@@ -2,6 +2,8 @@
 
 use super::VerifiedStore;
 use super::integrity::verify_dir_unlocked;
+#[cfg(doc)]
+use super::options::Durability;
 use super::types::{
     CollectionInfo, ScrubCursor, ScrubIssue, ScrubProgress, StoreStats, VerifyReport,
 };
@@ -59,11 +61,11 @@ impl VerifiedStore {
     /// * no `persist_dir`: in-memory only;
     /// * `persist_dir` with an existing `manifest.json`: the current on-disk manifest is
     ///   re-read, only its `metadata` field is replaced, and it is atomically rewritten
-    ///   (regardless of `auto_persist`; `gen_id`, `wal_file` and `last_seq` are untouched so the
+    ///   (regardless of the [`Durability`]; `gen_id`, `wal_file` and `last_seq` are untouched so the
     ///   WAL tail stays valid);
-    /// * `persist_dir` without a manifest yet (fresh store): with
-    ///   `auto_persist` a checkpoint is written (which records the metadata); without
-    ///   `auto_persist` the metadata stays in memory until the next explicit `checkpoint()`/`save()`.
+    /// * `persist_dir` without a manifest yet (fresh store): with [`Durability::Wal`] a
+    ///   checkpoint is written (which records the metadata); with [`Durability::Manual`] the
+    ///   metadata stays in memory until the next explicit `checkpoint()`/`save()`.
     ///
     /// Fails with [`UltrafineError::StoreClosed`] after `close()`.
     pub fn set_metadata(&self, map: BTreeMap<String, String>) -> Result<()> {

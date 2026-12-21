@@ -108,7 +108,7 @@ def build_store(ds: Dataset, d: Path, indexes: Mapping[str, PayloadKind] | None 
     st.save(str(d))
     st.close()
     del st
-    st = VerifiedStore.load(str(d), mmap=True)
+    st = VerifiedStore.load(str(d), mmap=True, durability="manual")
     build_s = time.perf_counter() - t0
     if indexes and st.list_payload_indexes() != dict(indexes):
         raise RuntimeError(f"payload indexes after reload: {st.list_payload_indexes()} != {dict(indexes)}")

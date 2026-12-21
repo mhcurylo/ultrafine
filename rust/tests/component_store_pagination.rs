@@ -11,7 +11,7 @@ use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter};
 use ultrafine_vec::{
     ExactRecord, ExactVector, FieldIndexType, FilterExpr, ListCursor, Metric, SearchOptions,
-    StoreConfig, StoredRecord, UltrafineError, UpsertRecord, VerifiedStore,
+    StoredRecord, UltrafineError, UpsertRecord, VerifiedStore,
 };
 
 fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
@@ -41,20 +41,19 @@ fn rec(i: usize, dim: usize) -> UpsertRecord {
 }
 
 fn open(dir: &Path, metric: Metric) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config(
-        "s",
-        dir,
-        None,
-        metric,
-        true,
-        true,
-        StoreConfig::default(),
-    )
-    .unwrap()
+    VerifiedStore::options()
+        .name("s")
+        .metric(metric)
+        .open_or_create(dir)
+        .unwrap()
 }
 
 fn mem(metric: Metric) -> VerifiedStore {
-    VerifiedStore::new("m", None, metric, None, false, false).unwrap()
+    VerifiedStore::options()
+        .name("m")
+        .metric(metric)
+        .in_memory()
+        .unwrap()
 }
 
 /// Walk every page of size `limit`, returning the concatenated records and vectors.
@@ -220,7 +219,9 @@ fn exact_export_import_is_bit_identical() {
         check(&dst, "wal replay");
         dst.checkpoint().unwrap();
         dst.close().unwrap();
-        let dst = VerifiedStore::open_readonly(dst_dir.path(), true).unwrap();
+        let dst = VerifiedStore::options()
+            .open_readonly(dst_dir.path())
+            .unwrap();
         check(&dst, "checkpoint");
     }
 }
@@ -368,17 +369,12 @@ fn invalid_exact_codes_in_wal_are_corruption() {
     })
     .unwrap();
     drop(w);
-    let err = VerifiedStore::open_or_create_with_config(
-        "s",
-        dir.path(),
-        None,
-        Metric::Cosine,
-        true,
-        true,
-        StoreConfig::default(),
-    )
-    .err()
-    .unwrap();
+    let err = VerifiedStore::options()
+        .name("s")
+        .metric(Metric::Cosine)
+        .open_or_create(dir.path())
+        .err()
+        .unwrap();
     assert!(matches!(err, UltrafineError::CorruptWal(m) if m.contains("outside")));
 }
 
@@ -409,17 +405,12 @@ fn out_of_range_exact_norm_in_wal_is_corruption() {
     })
     .unwrap();
     drop(w);
-    let err = VerifiedStore::open_or_create_with_config(
-        "s",
-        dir.path(),
-        None,
-        Metric::Dot,
-        true,
-        true,
-        StoreConfig::default(),
-    )
-    .err()
-    .unwrap();
+    let err = VerifiedStore::options()
+        .name("s")
+        .metric(Metric::Dot)
+        .open_or_create(dir.path())
+        .err()
+        .unwrap();
     assert!(matches!(err, UltrafineError::CorruptWal(m) if m.contains("2^40")));
 }
 

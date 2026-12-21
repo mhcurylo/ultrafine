@@ -6,7 +6,7 @@ import json
 import shutil
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
 import numpy as np
 from mem0.vector_stores.base import VectorStoreBase
@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from .._native import VerifiedStore
 
 if TYPE_CHECKING:
-    from .._native import FsyncPolicy
+    from .._native import FsyncPolicy, Metric
 
 _LOGICAL_KEY_MAP = {"$and": "AND", "$or": "OR", "$not": "NOT"}
 # Mem0 scopes every call by these keys; without an index a filter reads and parses each payload.
@@ -151,14 +151,14 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         embedding_model_dims: Optional[int] = None,
         path: Optional[str] = None,
         distance_strategy: str = "cosine",
-        use_mmap: bool = False,
+        mmap: bool = True,
         fsync_policy: FsyncPolicy = "every_op",
     ) -> None:
         self.collection_name = collection_name
         self.embedding_model_dims = embedding_model_dims
         self.path = None if path is None else str(path)
         self.distance_strategy = distance_strategy
-        self.use_mmap = use_mmap
+        self.mmap = mmap
         self.fsync_policy: FsyncPolicy = fsync_policy
         self._lock = threading.RLock()
         self._store: Optional[VerifiedStore] = None
@@ -201,17 +201,15 @@ class UltrafineMem0VectorStore(VectorStoreBase):
                     name,
                     str(col_dir),
                     dim=self.embedding_model_dims,
-                    metric=self.distance_strategy,
-                    auto_persist=True,
-                    use_mmap=self.use_mmap,
+                    metric=cast("Metric", self.distance_strategy),
+                    mmap=self.mmap,
                     fsync_policy=self.fsync_policy,
                 )
             else:
-                self._store = VerifiedStore(
-                    name=name,
+                self._store = VerifiedStore.in_memory(
+                    name,
                     dim=self.embedding_model_dims,
-                    metric=self.distance_strategy,
-                    use_mmap=self.use_mmap,
+                    metric=cast("Metric", self.distance_strategy),
                 )
             indexed = self._store.list_payload_indexes()
             for key in _SESSION_KEYS:

@@ -153,7 +153,12 @@ fn populated(store: &VerifiedStore, n: usize) {
 
 #[test]
 fn cluster_by_groups_slots_and_keeps_every_answer() {
-    let store = VerifiedStore::new("c", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("c")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     populated(&store, 600);
     let before = answers(&store, 3);
     let hash = store.state_hash(None).unwrap();
@@ -193,7 +198,12 @@ fn cluster_by_groups_slots_and_keeps_every_answer() {
 
 #[test]
 fn cluster_by_over_delta_layers_held_by_a_reader() {
-    let store = VerifiedStore::new("c", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("c")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     populated(&store, 300);
     // A held version makes later index writes land in Delta layers, not in Main.
     let pin = store.pin_version();
@@ -259,7 +269,12 @@ fn cluster_by_orders_each_index_kind() {
         ),
     ];
     for (kind, values, sorted) in cases {
-        let store = VerifiedStore::new("k", Some(DIM), Metric::L2, None, false, false).unwrap();
+        let store = VerifiedStore::options()
+            .name("k")
+            .dim(DIM)
+            .metric(Metric::L2)
+            .in_memory()
+            .unwrap();
         store.create_payload_index("f", kind).unwrap();
         let mut s = 5;
         let recs: Vec<UpsertRecord> = values
@@ -282,7 +297,12 @@ fn cluster_by_orders_each_index_kind() {
 
 #[test]
 fn cluster_by_rejects_an_unindexed_field_and_read_only_handles() {
-    let store = VerifiedStore::new("c", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("c")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     populated(&store, 50);
     let order: Vec<String> = listed(&store).into_iter().map(|r| r.id).collect();
     let err = store.cluster_by(Some("i")).unwrap_err();
@@ -315,16 +335,13 @@ fn cluster_key_persists_and_auto_compaction_keeps_clustering() {
     let dir = tmp.path().join("s");
     let config = StoreConfig::default().with_auto_compact(0.2);
     let (before, hash) = {
-        let store = VerifiedStore::open_or_create_with_config(
-            "p",
-            &dir,
-            Some(DIM),
-            Metric::Cosine,
-            true,
-            true,
-            config,
-        )
-        .unwrap();
+        let store = VerifiedStore::options()
+            .name("p")
+            .dim(DIM)
+            .metric(Metric::Cosine)
+            .config(config)
+            .open_or_create(&dir)
+            .unwrap();
         populated(&store, 400);
         store.cluster_by(Some("tenant")).unwrap();
         assert_clustered(&listed(&store));
@@ -336,7 +353,7 @@ fn cluster_key_persists_and_auto_compaction_keeps_clustering() {
         (answers(&store, 2), store.state_hash(None).unwrap())
     };
 
-    let ro = VerifiedStore::open_readonly(&dir, true).unwrap();
+    let ro = VerifiedStore::options().open_readonly(&dir).unwrap();
     assert_eq!(ro.cluster_key().as_deref(), Some("tenant"));
     assert_clustered(&listed(&ro));
     assert_eq!(answers(&ro, 2), before);
@@ -348,16 +365,13 @@ fn cluster_key_persists_and_auto_compaction_keeps_clustering() {
     );
     drop(ro);
 
-    let store = VerifiedStore::open_or_create_with_config(
-        "p",
-        &dir,
-        Some(DIM),
-        Metric::Cosine,
-        true,
-        true,
-        config,
-    )
-    .unwrap();
+    let store = VerifiedStore::options()
+        .name("p")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .config(config)
+        .open_or_create(&dir)
+        .unwrap();
     assert_eq!(store.cluster_key().as_deref(), Some("tenant"));
     let mut s = 3;
     let more: Vec<UpsertRecord> = (400..480).map(|i| record(i, &mut s)).collect();

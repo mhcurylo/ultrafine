@@ -62,7 +62,12 @@ fn rec(i: usize, rng: &mut Lcg, payload: Value) -> UpsertRecord {
 
 /// The `INT16` codes a query is scored with: the store quantizes records and queries alike.
 fn query_codes(q: &[f32]) -> Vec<i64> {
-    let s = VerifiedStore::new("q", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("q")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     s.upsert(vec![UpsertRecord {
         id: Some("q".into()),
         doc_id: None,
@@ -198,7 +203,12 @@ fn check_all(store: &VerifiedStore, rng: &mut Lcg, label: &str) {
 #[test]
 fn hybrid_equals_brute_force_over_exact_keys() {
     let mut rng = Lcg(5);
-    let store = VerifiedStore::new("h", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("h")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     store
         .upsert(
             (0..300)
@@ -229,7 +239,12 @@ fn hybrid_equals_brute_force_over_exact_keys() {
 
 #[test]
 fn hybrid_scopes_ttl_and_rejections() {
-    let store = VerifiedStore::new("h", Some(2), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("h")
+        .dim(2)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let clock = Arc::new(ManualClock::new(0));
     store.set_clock(clock.clone());
     let sv = |w: u16| Some(SparseVector::new(vec![3], vec![w]).unwrap());
@@ -305,7 +320,12 @@ fn hybrid_scopes_ttl_and_rejections() {
     ));
 
     // The largest weights over a 64-term query at maximal weights rank exactly.
-    let big = VerifiedStore::new("b", Some(2), Metric::Cosine, None, false, false).unwrap();
+    let big = VerifiedStore::options()
+        .name("b")
+        .dim(2)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let full = SparseVector::new((0..64).collect(), vec![u16::MAX; 64]).unwrap();
     big.upsert(vec![
         r(0, [1.0, 0.0], Some(full.clone()), json!({})),
@@ -319,7 +339,12 @@ fn hybrid_scopes_ttl_and_rejections() {
     assert_eq!(res.hits[0].sparse_score, 64 * 65535 * 65535);
 
     for metric in [Metric::Dot, Metric::L2] {
-        let s = VerifiedStore::new("m", Some(2), metric, None, false, false).unwrap();
+        let s = VerifiedStore::options()
+            .name("m")
+            .dim(2)
+            .metric(metric)
+            .in_memory()
+            .unwrap();
         assert!(matches!(
             s.search_hybrid(&q, &sq, 1, 1, &all),
             Err(UltrafineError::InvalidParameter(_))
@@ -336,7 +361,11 @@ fn hybrid_scopes_ttl_and_rejections() {
         .collect();
     assert_eq!(f64_ids, ["r0", "r3", "r2"]);
 
-    let empty = VerifiedStore::new("e", None, Metric::Cosine, None, false, false).unwrap();
+    let empty = VerifiedStore::options()
+        .name("e")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     assert!(
         empty
             .search_hybrid(&q, &sq, 1, 1, &all)

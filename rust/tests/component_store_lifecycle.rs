@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::json;
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError,
     UpsertRecord, UpsertRecordF64, VerifiedStore,
@@ -35,16 +36,19 @@ fn rec(id: &str, seed: u64) -> UpsertRecord {
 }
 
 fn open(dir: &Path, auto_persist: bool, config: StoreConfig) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config(
-        "s",
-        dir,
-        Some(DIM),
-        Metric::Cosine,
-        auto_persist,
-        false,
-        config,
-    )
-    .unwrap()
+    VerifiedStore::options()
+        .name("s")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .durability(if auto_persist {
+            Durability::Wal
+        } else {
+            Durability::Manual
+        })
+        .mmap(false)
+        .config(config)
+        .open_or_create(dir)
+        .unwrap()
 }
 
 fn is_closed<T: std::fmt::Debug>(r: ultrafine_vec::Result<T>) -> bool {
@@ -82,7 +86,11 @@ fn close_is_idempotent_and_reads_keep_working() {
     // save to a different directory still works after close.
     let other = tmp.path().join("other");
     store.save(&other).unwrap();
-    let copy = VerifiedStore::load(&other, false, false).unwrap();
+    let copy = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&other)
+        .unwrap();
     assert_eq!(copy.len(), 2);
     drop(copy);
     let snap = tmp.path().join("snap");
@@ -136,7 +144,7 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
         assert_eq!(store.len(), 1);
 
         // lock released: a new writer can load and sees the pre-close state.
-        let again = VerifiedStore::load(&dir, false, true).unwrap();
+        let again = VerifiedStore::options().mmap(false).load(&dir).unwrap();
         assert_eq!(again.len(), 1);
         assert!(again.get("a").is_some());
         again.upsert(vec![rec("b", 2)]).unwrap();
@@ -160,7 +168,11 @@ fn ops_before_close_survive_with_relaxed_fsync() {
         store.upsert(vec![rec("b", 2), rec("c", 3)]).unwrap();
         store.delete(&["a".to_string()]).unwrap();
         store.close().unwrap();
-        let reloaded = VerifiedStore::load_with_config(tmp.path(), false, true, cfg).unwrap();
+        let reloaded = VerifiedStore::options()
+            .mmap(false)
+            .config(cfg)
+            .load(tmp.path())
+            .unwrap();
         assert_eq!(reloaded.len(), 2);
         assert!(reloaded.get("a").is_none());
         assert!(reloaded.get("b").is_some() && reloaded.get("c").is_some());
@@ -169,7 +181,12 @@ fn ops_before_close_survive_with_relaxed_fsync() {
 
 #[test]
 fn in_memory_store_close_rejects_mutation() {
-    let store = VerifiedStore::new("m", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("m")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     store.upsert(vec![rec("a", 1)]).unwrap();
     store.close().unwrap();
     assert!(store.is_closed());
@@ -193,7 +210,10 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
         .set_metadata(md(&[("embedder", "bge-small"), ("v", "1")]))
         .unwrap();
     store.close().unwrap();
-    let r = VerifiedStore::load(tmp.path(), false, true).unwrap();
+    let r = VerifiedStore::options()
+        .mmap(false)
+        .load(tmp.path())
+        .unwrap();
     assert_eq!(r.metadata(), md(&[("embedder", "bge-small"), ("v", "1")]));
     drop(r);
 
@@ -206,7 +226,10 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
     store.set_metadata(md(&[("k", "v")])).unwrap();
     store.upsert(vec![rec("c", 3)]).unwrap();
     store.close().unwrap();
-    let r = VerifiedStore::load(tmp.path(), false, true).unwrap();
+    let r = VerifiedStore::options()
+        .mmap(false)
+        .load(tmp.path())
+        .unwrap();
     assert_eq!(r.len(), 3);
     assert_eq!(r.metadata(), md(&[("k", "v")]));
     drop(r);
@@ -224,7 +247,10 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
     assert!(store.drop_payload_index("k").unwrap());
     store.upsert(vec![rec("d", 4)]).unwrap();
     store.close().unwrap();
-    let r = VerifiedStore::load(tmp.path(), false, true).unwrap();
+    let r = VerifiedStore::options()
+        .mmap(false)
+        .load(tmp.path())
+        .unwrap();
     assert_eq!(r.len(), 4);
     assert!(r.list_payload_indexes().is_empty());
     assert_eq!(r.metadata(), md(&[("x", "3")]));
@@ -243,10 +269,14 @@ fn metadata_survives_checkpoint_compact_and_save() {
     let other = tmp.path().join("other");
     store.save(&other).unwrap();
     store.close().unwrap();
-    let r = VerifiedStore::load(&dir, false, true).unwrap();
+    let r = VerifiedStore::options().mmap(false).load(&dir).unwrap();
     assert_eq!(r.metadata(), md(&[("m", "1")]));
     assert_eq!(r.len(), 1);
-    let o = VerifiedStore::load(&other, false, false).unwrap();
+    let o = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&other)
+        .unwrap();
     assert_eq!(o.metadata(), md(&[("m", "1")]));
 }
 
@@ -261,7 +291,11 @@ fn metadata_without_auto_persist_updates_existing_manifest_only() {
     store.checkpoint().unwrap();
     store.set_metadata(md(&[("a", "2")])).unwrap();
     store.close().unwrap();
-    let r = VerifiedStore::load(tmp.path(), false, false).unwrap();
+    let r = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(tmp.path())
+        .unwrap();
     assert_eq!(r.metadata(), md(&[("a", "2")]));
 }
 
@@ -278,7 +312,10 @@ fn manifest_without_metadata_key_loads() {
     assert!(v.get("metadata").is_none());
     v.as_object_mut().unwrap().remove("metadata");
     std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
-    let r = VerifiedStore::load(tmp.path(), false, true).unwrap();
+    let r = VerifiedStore::options()
+        .mmap(false)
+        .load(tmp.path())
+        .unwrap();
     assert!(r.metadata().is_empty());
     assert_eq!(r.len(), 1);
     r.set_metadata(md(&[("k", "v")])).unwrap();
@@ -289,7 +326,12 @@ fn manifest_without_metadata_key_loads() {
 
 #[test]
 fn metadata_validation_and_closed() {
-    let store = VerifiedStore::new("m", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("m")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let invalid = |m: BTreeMap<String, String>| {
         matches!(
             store.set_metadata(m),

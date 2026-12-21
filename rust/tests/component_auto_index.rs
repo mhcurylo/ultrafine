@@ -30,7 +30,12 @@ fn payload(i: usize) -> Value {
 }
 
 fn store() -> VerifiedStore {
-    let s = VerifiedStore::new("a", Some(3), Metric::Cosine, None, false, false).unwrap();
+    let s = VerifiedStore::options()
+        .name("a")
+        .dim(3)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     s.upsert(
         (0..400)
             .map(|i| UpsertRecord {
@@ -136,7 +141,7 @@ fn delete_by_filter_and_read_only_stores_index_too() {
     let tmp = TempDir::new().unwrap();
     s.save(tmp.path()).unwrap();
     drop(s);
-    let ro = VerifiedStore::open_readonly(tmp.path(), true).unwrap();
+    let ro = VerifiedStore::options().open_readonly(tmp.path()).unwrap();
     let g = FilterExpr::from_json(r#"{"op":"eq","key":"flag","value":true}"#).unwrap();
     let want = ro
         .list(None, None)

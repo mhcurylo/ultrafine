@@ -58,7 +58,7 @@ class Uf:
         self.st.save(str(path))
 
     def load(self, path: Path) -> None:
-        self._st = VerifiedStore.load(str(path), mmap=True, threads=self.threads)
+        self._st = VerifiedStore.load(str(path), mmap=True, threads=self.threads, durability="manual")
 
     def state_hash(self) -> str | None:
         return self.st.state_hash(now_ms=0).hex()

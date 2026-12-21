@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::disk::checksum::{BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES, read_checksums};
 use ultrafine_vec::{
-    CheckStatus, Metric, ScrubCursor, SparseVector, StoreConfig, UltrafineError, UpsertRecord,
-    VerifiedStore, VerifyReport,
+    CheckStatus, Metric, ScrubCursor, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
+    VerifyReport,
 };
 
 fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
@@ -24,16 +25,13 @@ fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
 }
 
 fn open(dir: &Path, dim: Option<usize>) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config(
-        "s",
-        dir,
-        dim,
-        Metric::Cosine,
-        true,
-        false,
-        StoreConfig::default(),
-    )
-    .unwrap()
+    VerifiedStore::options()
+        .name("s")
+        .dim(dim)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(dir)
+        .unwrap()
 }
 
 /// Closed, checkpointed store with `n` records of dimension `dim`.
@@ -154,7 +152,7 @@ fn vector_bit_rot_invisible_to_structure_checks_is_caught_and_located() {
     assert!(!rep.is_ok());
 
     // Scrub in one-block steps finds the same block and visits every block exactly once.
-    let store = VerifiedStore::open_readonly(tmp.path(), true).unwrap();
+    let store = VerifiedStore::options().open_readonly(tmp.path()).unwrap();
     let table = read_checksums(&gen_path).unwrap().unwrap();
     let total_blocks: usize = table.files.iter().map(|f| f.block_crcs.len()).sum();
     let mut cursor = None;
@@ -260,7 +258,10 @@ fn scrub_reports_unreadable_or_resized_files_and_continues() {
     // Scrub runs on an open store: damage the files after it has loaded.
     let tmp2 = build(6, 8);
     let gen2 = gen_dir(tmp2.path());
-    let store = VerifiedStore::open_readonly(tmp2.path(), false).unwrap();
+    let store = VerifiedStore::options()
+        .mmap(false)
+        .open_readonly(tmp2.path())
+        .unwrap();
     fs::write(gen2.join("exact_i16.bin"), &exact).unwrap();
     fs::remove_file(gen2.join("payloads.bin")).unwrap();
     let p = store.scrub(None, u64::MAX).unwrap();
@@ -326,7 +327,10 @@ fn damaged_sidecar_is_reported_by_verify_and_fails_scrub() {
         ("non-utf8 file name", reseal(&non_utf8)),
         ("trailing bytes", reseal(&trailing)),
     ];
-    let store = VerifiedStore::open_readonly(tmp.path(), false).unwrap();
+    let store = VerifiedStore::options()
+        .mmap(false)
+        .open_readonly(tmp.path())
+        .unwrap();
     for (expect, bytes) in cases {
         fs::write(&side, &bytes).unwrap();
         let rep = VerifiedStore::verify_dir(tmp.path()).unwrap_or_else(|e| panic!("{e}"));
@@ -353,21 +357,25 @@ fn uncovered_file_scrub_edge_cases() {
     assert_eq!(check(&rep, "index.ufv#blocks").status, CheckStatus::Corrupt);
 
     // In-memory and never-checkpointed stores have nothing to scrub.
-    let mem = VerifiedStore::new("m", Some(4), Metric::Cosine, None, false, false).unwrap();
+    let mem = VerifiedStore::options()
+        .name("m")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     assert!(matches!(
         mem.scrub(None, 1),
         Err(UltrafineError::InvalidParameter(_))
     ));
     let fresh_dir = TempDir::new().unwrap();
-    let fresh = VerifiedStore::new(
-        "f",
-        Some(4),
-        Metric::Cosine,
-        Some(fresh_dir.path().to_path_buf()),
-        false,
-        false,
-    )
-    .unwrap();
+    let fresh = VerifiedStore::options()
+        .name("f")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .durability(Durability::Manual)
+        .mmap(false)
+        .create(fresh_dir.path())
+        .unwrap();
     let p = fresh.scrub(None, 1).unwrap();
     assert_eq!(p.gen_id, 0);
     assert!(!p.has_checksums && p.next.is_none());
@@ -385,7 +393,11 @@ fn open_rejects_a_flipped_index_byte() {
         let mut bad = pristine.clone();
         bad[offset] ^= 0x10;
         fs::write(&ufv, &bad).unwrap();
-        let err = VerifiedStore::load(tmp.path(), true, false).err().unwrap();
+        let err = VerifiedStore::options()
+            .durability(Durability::Manual)
+            .load(tmp.path())
+            .err()
+            .unwrap();
         assert!(
             matches!(err, UltrafineError::CorruptIndex(_)),
             "offset {offset}: {err}"
@@ -393,7 +405,11 @@ fn open_rejects_a_flipped_index_byte() {
     }
     fs::write(&ufv, &pristine).unwrap();
     assert_eq!(
-        VerifiedStore::load(tmp.path(), true, false).unwrap().len(),
+        VerifiedStore::options()
+            .durability(Durability::Manual)
+            .load(tmp.path())
+            .unwrap()
+            .len(),
         300
     );
 }
@@ -455,7 +471,12 @@ fn open_rejects_a_sidecar_recording_another_index_length() {
         fs::write(&side, encode(longer)).unwrap();
         assert!(read_checksums(&g).is_ok(), "the sidecar itself parses");
         for mmap in [false, true] {
-            let err = VerifiedStore::load(tmp.path(), mmap, false).err().unwrap();
+            let err = VerifiedStore::options()
+                .mmap(mmap)
+                .durability(Durability::Manual)
+                .load(tmp.path())
+                .err()
+                .unwrap();
             assert!(
                 matches!(&err, UltrafineError::CorruptIndex(m) if m.contains("checksums.bin recorded")),
                 "longer {longer} mmap {mmap}: {err}"
@@ -464,7 +485,11 @@ fn open_rejects_a_sidecar_recording_another_index_length() {
     }
     fs::write(&side, &pristine).unwrap();
     assert_eq!(
-        VerifiedStore::load(tmp.path(), true, false).unwrap().len(),
+        VerifiedStore::options()
+            .durability(Durability::Manual)
+            .load(tmp.path())
+            .unwrap()
+            .len(),
         3000
     );
 }

@@ -61,7 +61,8 @@ for name in {datasets!r}:
         dim=dim,
         metric="cosine",
         persist_dir=str(sdir),
-        use_mmap=True,
+        durability="manual",
+        mmap=True,
         fsync_policy="none",
     )
     store.create_payload_index("g", "integer")

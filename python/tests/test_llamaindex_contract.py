@@ -11,7 +11,7 @@ import asyncio
 from datetime import datetime
 import json
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import fsspec
 import numpy as np
@@ -35,6 +35,9 @@ from ultrafine_vec.integrations.llamaindex import (
     UltrafineLlamaIndexVectorStore,
     metadata_filters_to_expr,
 )
+
+if TYPE_CHECKING:
+    from ultrafine_vec._native import Metric
 
 
 
@@ -224,7 +227,7 @@ def test_empty_store_query() -> None:
 
 
 @pytest.mark.parametrize("metric", ["l2", "dot"])
-def test_l2_and_dot_similarity_semantics(metric: str) -> None:
+def test_l2_and_dot_similarity_semantics(metric: Metric) -> None:
     s = UltrafineLlamaIndexVectorStore(metric=metric)
     s.add(_make_nodes())
     res = s.query(VectorStoreQuery(query_embedding=Q[0].tolist(), similarity_top_k=8))
@@ -425,9 +428,9 @@ def test_non_local_fs_rejected(store: UltrafineLlamaIndexVectorStore, tmp_path: 
     assert (tmp_path / "local" / "gen_000001" / "store_state.bin").exists()
 
 
-def test_auto_persist_reopen(tmp_path: Path) -> None:
+def test_wal_reopen(tmp_path: Path) -> None:
     d = tmp_path / "auto"
-    s = UltrafineLlamaIndexVectorStore(collection_name="li", persist_dir=str(d), auto_persist=True)
+    s = UltrafineLlamaIndexVectorStore(collection_name="li", persist_dir=str(d))
     s.add(_make_nodes()[:8])
     s.delete("parent_00")
     s.client.close()

@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::{
-    FieldIndexType, ManualClock, Metric, StoreConfig, UpsertRecord, VerifiedStore,
-};
+use ultrafine_vec::Durability;
+use ultrafine_vec::{FieldIndexType, ManualClock, Metric, UpsertRecord, VerifiedStore};
 
 const DIM: usize = 24;
 
@@ -47,20 +46,24 @@ fn rec(i: usize) -> UpsertRecord {
 }
 
 fn mem(metric: Metric) -> VerifiedStore {
-    VerifiedStore::new("m", None, metric, None, false, false).unwrap()
+    VerifiedStore::options()
+        .name("m")
+        .metric(metric)
+        .in_memory()
+        .unwrap()
 }
 
 fn open(dir: &Path, metric: Metric, use_mmap: bool) -> VerifiedStore {
-    VerifiedStore::open_or_create_with_config(
-        "s",
-        dir,
-        None,
-        metric,
-        use_mmap,
-        true,
-        StoreConfig::default(),
-    )
-    .unwrap()
+    VerifiedStore::options()
+        .name("s")
+        .metric(metric)
+        .durability(if use_mmap {
+            Durability::Wal
+        } else {
+            Durability::Manual
+        })
+        .open_or_create(dir)
+        .unwrap()
 }
 
 const N: usize = 60;
@@ -122,7 +125,7 @@ fn hash_is_independent_of_physical_layout() {
             );
             r.close().unwrap();
         }
-        let ro = VerifiedStore::open_readonly(tmp.path(), true).unwrap();
+        let ro = VerifiedStore::options().open_readonly(tmp.path()).unwrap();
         assert_eq!(ro.state_hash(NOW).unwrap(), want, "{metric:?} readonly");
     }
 }
@@ -215,7 +218,11 @@ fn hash_respects_ttl_instant_and_store_clock() {
 #[test]
 fn empty_store_hashes_its_dim_and_metric() {
     let none = mem(Metric::Cosine).state_hash(NOW).unwrap();
-    let dim = VerifiedStore::new("m", Some(4), Metric::Cosine, None, false, false)
+    let dim = VerifiedStore::options()
+        .name("m")
+        .dim(4)
+        .metric(Metric::Cosine)
+        .in_memory()
         .unwrap()
         .state_hash(NOW)
         .unwrap();

@@ -1,6 +1,7 @@
 //! Persistence roundtrip, and hostile/corrupt file matrix.
 
 use std::path::PathBuf;
+use ultrafine_vec::Durability;
 use ultrafine_vec::INLINE;
 
 use serde_json::json;
@@ -191,15 +192,13 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("store_persist");
 
-    let store = VerifiedStore::new(
-        "p",
-        Some(384),
-        Metric::Cosine,
-        Some(dir.clone()),
-        false,
-        true,
-    )
-    .unwrap();
+    let store = VerifiedStore::options()
+        .name("p")
+        .dim(384)
+        .metric(Metric::Cosine)
+        .durability(Durability::Manual)
+        .create(&dir)
+        .unwrap();
     let initial: Vec<UpsertRecord> = (0..12)
         .map(|i| UpsertRecord {
             id: Some(format!("id_{i}")),
@@ -213,7 +212,10 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     store.save(&dir).unwrap();
     drop(store);
 
-    let loaded = VerifiedStore::load(&dir, true, false).unwrap();
+    let loaded = VerifiedStore::options()
+        .durability(Durability::Manual)
+        .load(&dir)
+        .unwrap();
     assert!(loaded.info().is_mmap);
     loaded
         .upsert(vec![
@@ -247,14 +249,20 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     loaded.save(&dir).unwrap();
     drop(loaded);
 
-    let reloaded = VerifiedStore::load(&dir, true, false).unwrap();
+    let reloaded = VerifiedStore::options()
+        .durability(Durability::Manual)
+        .load(&dir)
+        .unwrap();
     assert_eq!(reloaded.len(), 12);
     assert_eq!(reloaded.info().tombstones, 2);
     reloaded.compact().unwrap();
     reloaded.save(&dir).unwrap();
     drop(reloaded);
 
-    let post_compact = VerifiedStore::load(&dir, true, false).unwrap();
+    let post_compact = VerifiedStore::options()
+        .durability(Durability::Manual)
+        .load(&dir)
+        .unwrap();
     assert_eq!(post_compact.len(), 12);
     assert_eq!(post_compact.info().tombstones, 0);
     let r = post_compact
@@ -272,8 +280,13 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     // `store_state.bin` is then replaced.
     let corrupt_state = |name: &str, dim: usize, n_docs: usize, state: &[u8]| {
         let d = tmp.path().join(name);
-        let s =
-            VerifiedStore::open_or_create("x", &d, Some(dim), Metric::Cosine, true, false).unwrap();
+        let s = VerifiedStore::options()
+            .name("x")
+            .dim(dim)
+            .metric(Metric::Cosine)
+            .mmap(false)
+            .open_or_create(&d)
+            .unwrap();
         if n_docs > 0 {
             s.upsert(
                 (0..n_docs)
@@ -295,7 +308,12 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         std::fs::write(gen_path.join("store_state.bin"), state).unwrap();
         (d, gen_path)
     };
-    let load = |(d, _): (PathBuf, PathBuf)| VerifiedStore::load(&d, false, false);
+    let load = |(d, _): (PathBuf, PathBuf)| {
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&d)
+    };
     assert!(matches!(
         load(corrupt_state("bad_state", 4, 0, b"{bad")),
         Err(UltrafineError::CorruptIndex(_))
@@ -353,15 +371,25 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     let (missing_ufv_dir, missing_ufv_gen) = corrupt_state("missing_ufv", 384, 0, one_slot);
     let _ = std::fs::remove_file(missing_ufv_gen.join("index.ufv"));
     assert!(matches!(
-        VerifiedStore::load(&missing_ufv_dir, false, false),
+        VerifiedStore::options()
+            .mmap(false)
+            .durability(Durability::Manual)
+            .load(&missing_ufv_dir),
         Err(UltrafineError::CorruptIndex(_))
     ));
 
     let empty_dir = tmp.path().join("empty_store");
-    let empty_store =
-        VerifiedStore::new("empty", None, Metric::Cosine, None, false, false).unwrap();
+    let empty_store = VerifiedStore::options()
+        .name("empty")
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     empty_store.save(&empty_dir).unwrap();
-    let empty_loaded = VerifiedStore::load(&empty_dir, false, false).unwrap();
+    let empty_loaded = VerifiedStore::options()
+        .mmap(false)
+        .durability(Durability::Manual)
+        .load(&empty_dir)
+        .unwrap();
     assert!(empty_loaded.is_empty());
     assert_eq!(empty_loaded.dim(), None);
 }

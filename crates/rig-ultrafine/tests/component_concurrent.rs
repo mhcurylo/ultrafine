@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task::JoinSet;
 use ultrafine_vec::{FilterExpr, INLINE};
-use ultrafine_vec::{Metric, SearchOptions};
+use ultrafine_vec::{Metric, SearchOptions, ThreadBudget, VerifiedStore};
 
 const DIM: usize = 96;
 const N: usize = 20_000;
@@ -111,8 +111,14 @@ fn docs(range: std::ops::Range<usize>, seed: u64) -> Vec<(Doc, Vec<Embedding>)> 
 }
 
 async fn filled() -> UltrafineVectorStore {
-    let s = UltrafineVectorStore::in_memory("c", Metric::Cosine, NonZeroUsize::new(4), model())
-        .unwrap();
+    let s = UltrafineVectorStore::in_memory(
+        VerifiedStore::options()
+            .name("c")
+            .metric(Metric::Cosine)
+            .threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap()),
+        model(),
+    )
+    .unwrap();
     s.insert_documents(docs(0..N, 5)).await.unwrap();
     s
 }
@@ -366,8 +372,14 @@ async fn readers_and_writers_both_finish() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_filter_coalescers_are_evicted_past_cap() {
-    let s = UltrafineVectorStore::in_memory("c", Metric::Cosine, NonZeroUsize::new(4), model())
-        .unwrap();
+    let s = UltrafineVectorStore::in_memory(
+        VerifiedStore::options()
+            .name("c")
+            .metric(Metric::Cosine)
+            .threads(ThreadBudget::new(NonZeroUsize::new(4)).unwrap()),
+        model(),
+    )
+    .unwrap();
     s.insert_documents(docs(0..100, 5)).await.unwrap();
     for g in 0..70i64 {
         let req = VectorSearchRequest::builder()

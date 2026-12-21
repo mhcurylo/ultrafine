@@ -162,7 +162,12 @@ fn run(store: Arc<VerifiedStore>) -> Arc<VerifiedStore> {
 
 #[test]
 fn readers_see_whole_prefixes_in_memory() {
-    let store = VerifiedStore::new("c", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("c")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     run(Arc::new(store));
 }
 
@@ -187,16 +192,14 @@ fn readers_see_whole_prefixes_across_checkpoints() {
     for (use_mmap, base) in [(false, 0), (true, 0), (false, 1100), (true, 1100)] {
         let tmp = TempDir::new().unwrap();
         let cfg = StoreConfig::default().with_wal_max_ops(13);
-        let store = VerifiedStore::open_or_create_with_config(
-            "c",
-            tmp.path(),
-            Some(DIM),
-            Metric::Cosine,
-            true,
-            use_mmap,
-            cfg,
-        )
-        .unwrap();
+        let store = VerifiedStore::options()
+            .name("c")
+            .dim(DIM)
+            .metric(Metric::Cosine)
+            .mmap(use_mmap)
+            .config(cfg)
+            .open_or_create(tmp.path())
+            .unwrap();
         preload(&store, base);
         let store = run(Arc::new(store));
         if base > 0 {
@@ -216,9 +219,12 @@ fn readers_see_whole_prefixes_across_checkpoints() {
         let hash = store.state_hash(Some(0)).unwrap();
         store.close().unwrap();
         drop(store);
-        let re =
-            VerifiedStore::open_or_create("c", tmp.path(), None, Metric::Cosine, true, use_mmap)
-                .unwrap();
+        let re = VerifiedStore::options()
+            .name("c")
+            .metric(Metric::Cosine)
+            .mmap(use_mmap)
+            .open_or_create(tmp.path())
+            .unwrap();
         assert_eq!(observe(&re), live, "mmap {use_mmap}");
         assert_eq!(re.state_hash(Some(0)).unwrap(), hash);
     }
@@ -230,7 +236,12 @@ fn readers_see_whole_prefixes_across_checkpoints() {
 #[test]
 fn id_lookups_stay_exact_across_folds() {
     const N: usize = 6000;
-    let store = VerifiedStore::new("f", Some(DIM), Metric::Cosine, None, false, false).unwrap();
+    let store = VerifiedStore::options()
+        .name("f")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
     let rec_of = |i: usize, v: usize| UpsertRecord {
         id: Some(format!("k{i}")),
         doc_id: Some(format!("d{}", i % 50)),
@@ -300,10 +311,20 @@ fn id_fold_with_a_pinned_version() {
     for persisted in [false, true] {
         let tmp = TempDir::new().unwrap();
         let store = if persisted {
-            VerifiedStore::open_or_create("p", tmp.path(), Some(DIM), Metric::Cosine, true, false)
+            VerifiedStore::options()
+                .name("p")
+                .dim(DIM)
+                .metric(Metric::Cosine)
+                .mmap(false)
+                .open_or_create(tmp.path())
                 .unwrap()
         } else {
-            VerifiedStore::new("p", Some(DIM), Metric::Cosine, None, false, false).unwrap()
+            VerifiedStore::options()
+                .name("p")
+                .dim(DIM)
+                .metric(Metric::Cosine)
+                .in_memory()
+                .unwrap()
         };
         let rec_of = |i: usize, v: usize| UpsertRecord {
             id: Some(format!("k{i}")),

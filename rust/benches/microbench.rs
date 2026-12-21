@@ -9,6 +9,7 @@
 
 use divan::{Bencher, black_box};
 use tempfile::TempDir;
+use ultrafine_vec::Durability;
 use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::engine::{certify_topk_scores, partition_with_thresholds};
 use ultrafine_vec::simd::{
@@ -245,15 +246,12 @@ mod meta_index_filter {
         let docs = gen_unit_f32(n, dim, 0x5150_1234);
         let q = gen_unit_f32(1, dim, 0x9999_aaaa);
         let tmp = TempDir::new().unwrap();
-        let store = VerifiedStore::open_or_create(
-            "bench",
-            tmp.path(),
-            Some(dim),
-            Metric::Cosine,
-            true,
-            true,
-        )
-        .unwrap();
+        let store = VerifiedStore::options()
+            .name("bench")
+            .dim(dim)
+            .metric(Metric::Cosine)
+            .open_or_create(tmp.path())
+            .unwrap();
         let recs: Vec<UpsertRecord> = (0..n)
             .map(|i| UpsertRecord {
                 id: Some(format!("d_{i}")),
@@ -354,16 +352,13 @@ mod wal_durability {
             .with_fsync_policy(policy)
             .with_wal_max_bytes(u64::MAX)
             .with_wal_max_ops(usize::MAX);
-        let store = VerifiedStore::open_or_create_with_config(
-            "wal_bench",
-            tmp.path(),
-            Some(dim),
-            Metric::Cosine,
-            true,
-            true,
-            cfg,
-        )
-        .unwrap();
+        let store = VerifiedStore::options()
+            .name("wal_bench")
+            .dim(dim)
+            .metric(Metric::Cosine)
+            .config(cfg)
+            .open_or_create(tmp.path())
+            .unwrap();
         let recs: Vec<UpsertRecord> = (0..n)
             .map(|i| UpsertRecord {
                 id: Some(format!("d_{i}")),
@@ -596,7 +591,12 @@ mod wal_durability {
         drop(store);
 
         let dir = tmp.path().to_path_buf();
-        bencher.bench_local(|| VerifiedStore::load(black_box(&dir), true, false).unwrap());
+        bencher.bench_local(|| {
+            VerifiedStore::options()
+                .durability(Durability::Manual)
+                .load(black_box(&dir))
+                .unwrap()
+        });
     }
 }
 
