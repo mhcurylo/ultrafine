@@ -95,7 +95,7 @@ def main(a: Any, cores: int, desc: str) -> int:
     if want(a, "Qdrant", family=True):
         from harness.adapters import qdrant_ as qd
 
-        srv = qd.Server(cores, 16335, 16336)
+        srv = qd.Server(cores, 16335, 16336, storage=qd.storage_dir("filtered"))
     try:
         with tempfile.TemporaryDirectory(prefix="ultrafine_filt_") as td:
             engs = engines(a, ds, cores, Path(td), srv, states)

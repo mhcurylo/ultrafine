@@ -128,7 +128,7 @@ def probe(kind: str, root: Path, n: int, qdrant_port: int) -> dict:
     if kind == "qdrant":
         storage = root / "qdrant"
         storage.mkdir()
-        srv = Server(CORES, qdrant_port, qdrant_port + 1, storage)
+        srv = Server(CORES, qdrant_port, qdrant_port + 1, storage=storage)
         path = str(qdrant_port)
     else:
         path = str(root / kind.replace(":", "_") / ("db.sqlite" if kind == "sqlite" else ""))
@@ -146,7 +146,7 @@ def probe(kind: str, root: Path, n: int, qdrant_port: int) -> dict:
         assert srv is not None
         srv.proc.send_signal(signal.SIGKILL)  # the server holds the data
         srv.proc.wait()
-        srv = Server(CORES, qdrant_port, qdrant_port + 1, root / "qdrant")
+        srv = Server(CORES, qdrant_port, qdrant_port + 1, storage=root / "qdrant")
     w.send_signal(signal.SIGKILL)
     w.wait()
     expect = n

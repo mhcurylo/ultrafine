@@ -185,7 +185,7 @@ def main(a: Any, cores: int, desc: str) -> int:
     if want(a, "Qdrant 1.20", family=True):
         from harness.adapters import qdrant_ as qd
 
-        srv = qd.Server(cores)
+        srv = qd.Server(cores, storage=qd.storage_dir("pareto"))
         ping = srv.ping
     if want(a, "pgvector", family=True):
         from harness.adapters import pg as pgv

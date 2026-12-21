@@ -674,7 +674,7 @@ def main(a: Any, cores: int, desc: str) -> int:
     if not a.self_only and {"filter_selectivity_cliff", "churn_compact"} & run and want(a, "Qdrant 1.20", family=True):
         from harness.adapters import qdrant_ as qd
 
-        srv = qd.Server(cores, 16335, 16336)
+        srv = qd.Server(cores, 16335, 16336, storage=qd.storage_dir("systems"))
     if not a.self_only and "filter_selectivity_cliff" in run and want(a, "pgvector", family=True):
         from harness.adapters import pg as pgv
 

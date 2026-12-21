@@ -286,7 +286,7 @@ def main() -> None:
             for ds in a.datasets:
                 rows += run(ds, tmp, None, only_ultrafine=True)
         else:
-            srv = qd.Server(CORES, QDRANT_HTTP, QDRANT_GRPC)
+            srv = qd.Server(CORES, QDRANT_HTTP, QDRANT_GRPC, storage=qd.storage_dir("sparse_hybrid"))
             try:
                 for ds in a.datasets:
                     rows += run(ds, tmp, srv.client)

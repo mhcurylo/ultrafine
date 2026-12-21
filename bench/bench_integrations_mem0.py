@@ -69,7 +69,7 @@ def latency_stats(lats_ms: list[float]) -> dict[str, float]:
 
 
 def start_qdrant(storage_dir: Path) -> Server:
-    return Server(CORES, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, storage_dir)
+    return Server(CORES, QDRANT_HTTP_PORT, QDRANT_GRPC_PORT, storage=storage_dir)
 
 
 def make_payloads(meta_docs: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:

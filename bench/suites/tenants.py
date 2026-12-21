@@ -20,9 +20,10 @@ Every engine returns ids only. Index caches are keyed by dataset, `--tenants` an
 from __future__ import annotations
 
 import argparse
+import gc
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -184,59 +185,91 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, c
     )
 
 
-def engines(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int, tmp: Path,
-            srv: Any) -> list[Engine[Any]]:
+Group = Callable[[], list[Engine[Any]]]
+
+
+def groups(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int, tmp: Path,
+           srv: Any) -> list[Group]:
+    """One builder per build that engines share, in timing order. `main` builds, times and drops
+    each group before the next: the client then holds one group's engines over arxiv768_1m, not
+    every engine's."""
     from harness.adapters import uf
 
     key = f"tenants_{ds.name}_t{a.tenants}_z{a.zipf:g}"  # cached shards hold these payloads
 
     th: list[int | None] = [1 if cores == 1 else None]
     idx: dict[str, uf.PayloadKind] = {"tenant": "keyword", "cat": "integer"}
-    out: list[Engine[Any]] = []
-    for cluster, tag in ((None, "insertion order"), ("tenant", 'cluster_by("tenant")')):
-        st, bi = uf.build_store(ds, tmp / f"uf_{tag[:7]}", idx, cluster=cluster)
-        out += [uf.Store(st, f"ultrafine VerifiedStore ({tag})", bi, cores, t) for t in th]
+    kinds = {"tenant": "keyword", "cat": "integer"}
+
+    def store(cluster: str | None, tag: str) -> Group:
+        def build() -> list[Engine[Any]]:
+            st, bi = uf.build_store(ds, tmp / f"uf_{tag[:7]}", idx, cluster=cluster)
+            return [uf.Store(st, f"ultrafine VerifiedStore ({tag})", bi, cores, t) for t in th]
+
+        return build
+
+    out: list[Group] = [store(None, "insertion order"), store("tenant", 'cluster_by("tenant")')]
     if want(a, "Qdrant Edge", family=True):
         from harness.adapters import qdrant_ as qd
 
-        kinds = {"tenant": "keyword", "cat": "integer"}
-        ps, pb, psegs = qd.edge_shard(ds, key, cores, kinds)
-        out += [qd.EdgeEngine(ps, "Qdrant Edge HNSW+INT8 (rescore=3x)", pb, cores, psegs),
-                qd.EdgeEngine(ps, "Qdrant Edge exact=True", pb, cores, psegs, exact=True)]
-        sh, eb, segs = qd.edge_shard(ds, key, cores, kinds, tenant="tenant")
-        out += [qd.EdgeEngine(sh, "Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant", eb, cores, segs),
-                qd.EdgeEngine(sh, "Qdrant Edge exact=True + is_tenant", eb, cores, segs, exact=True)]
-        mt, mb, msegs = qd.edge_shard(ds, key, cores, kinds, tenant="tenant", m=0, payload_m=16)
-        e = qd.EdgeEngine(mt, "Qdrant Edge m=0 payload_m=16 + is_tenant (override)", mb, cores, msegs)
-        e.info["override"] = "m=0, payload_m=16: Qdrant's documented multitenancy layout; unfiltered search has no graph"
-        out.append(e)
+        def edge_plain() -> list[Engine[Any]]:
+            ps, pb, psegs = qd.edge_shard(ds, key, cores, kinds)
+            return [qd.EdgeEngine(ps, "Qdrant Edge HNSW+INT8 (rescore=3x)", pb, cores, psegs),
+                    qd.EdgeEngine(ps, "Qdrant Edge exact=True", pb, cores, psegs, exact=True)]
+
+        def edge_tenant() -> list[Engine[Any]]:
+            sh, eb, segs = qd.edge_shard(ds, key, cores, kinds, tenant="tenant")
+            return [qd.EdgeEngine(sh, "Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant", eb, cores, segs),
+                    qd.EdgeEngine(sh, "Qdrant Edge exact=True + is_tenant", eb, cores, segs, exact=True)]
+
+        def edge_m0() -> list[Engine[Any]]:
+            mt, mb, msegs = qd.edge_shard(ds, key, cores, kinds, tenant="tenant", m=0, payload_m=16)
+            e = qd.EdgeEngine(mt, "Qdrant Edge m=0 payload_m=16 + is_tenant (override)", mb, cores, msegs)
+            e.info["override"] = "m=0, payload_m=16: Qdrant's documented multitenancy layout; unfiltered search has no graph"
+            return [e]
+
+        out += [edge_plain, edge_tenant, edge_m0]
     if srv is not None:
         from harness.adapters import qdrant_ as qd
 
-        kinds = {"tenant": "keyword", "cat": "integer"}
         col = key.replace(".", "p")
-        for suffix, tag, tenant_key in (("", "", None), ("_ten", " + is_tenant", "tenant")):
-            sb, state = qd.collection(srv, ds, col + suffix, cores, kinds, batch=10_000, tenant=tenant_key)
-            out += [qd.ServerEngine(srv, col + suffix, f"Qdrant server HNSW+INT8 (rescore=3x){tag}", sb, state),
-                    qd.ServerEngine(srv, col + suffix, f"Qdrant server exact=True{tag}", sb, state, exact=True)]
-        sb, state = qd.collection(srv, ds, col + "_ten_m0pm16", cores, kinds, batch=10_000, tenant="tenant",
-                                  m=0, payload_m=16)
-        se = qd.ServerEngine(srv, col + "_ten_m0pm16", "Qdrant server m=0 payload_m=16 + is_tenant (override)", sb, state)
-        se.info["override"] = "m=0, payload_m=16: Qdrant's documented multitenancy layout; unfiltered search has no graph"
-        out.append(se)
+
+        def server(suffix: str, tag: str, tenant_key: str | None) -> Group:
+            def build() -> list[Engine[Any]]:
+                sb, state = qd.collection(srv, ds, col + suffix, cores, kinds, batch=10_000, tenant=tenant_key)
+                return [qd.ServerEngine(srv, col + suffix, f"Qdrant server HNSW+INT8 (rescore=3x){tag}", sb, state),
+                        qd.ServerEngine(srv, col + suffix, f"Qdrant server exact=True{tag}", sb, state, exact=True)]
+
+            return build
+
+        def server_m0() -> list[Engine[Any]]:
+            sb, state = qd.collection(srv, ds, col + "_ten_m0pm16", cores, kinds, batch=10_000, tenant="tenant",
+                                      m=0, payload_m=16)
+            se = qd.ServerEngine(srv, col + "_ten_m0pm16", "Qdrant server m=0 payload_m=16 + is_tenant (override)",
+                                 sb, state)
+            se.info["override"] = "m=0, payload_m=16: Qdrant's documented multitenancy layout; unfiltered search has no graph"
+            return [se]
+
+        out += [server("", "", None), server("_ten", " + is_tenant", "tenant"), server_m0]
     if want(a, "FAISS", family=True):
         from harness.adapters import faiss_ as fa
 
-        fl, fb = fa.flat(ds)
-        out.append(fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32",
-                            reads="scan"))
+        def faiss_flat() -> list[Engine[Any]]:
+            fl, fb = fa.flat(ds)
+            return [fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32",
+                             reads="scan")]
+
+        out.append(faiss_flat)
     if want(a, "zvec", family=True):
         from harness.adapters import zvec_ as zv
 
-        fields = {"tenant": tenant.astype(np.int64), "cat": cat.astype(np.int64)}
-        zf, _, zfb = zv.collection(ds, key, "flat", cores, fields)
-        out.append(zv.Zvec(zf, "zvec Flat + filter", zfb, cores, "exact_fp32", "Exact FP32", reads="scan",
-                           rewrite=tenant_int))
+        def zvec_flat() -> list[Engine[Any]]:
+            fields = {"tenant": tenant.astype(np.int64), "cat": cat.astype(np.int64)}
+            zf, _, zfb = zv.collection(ds, key, "flat", cores, fields)
+            return [zv.Zvec(zf, "zvec Flat + filter", zfb, cores, "exact_fp32", "Exact FP32", reads="scan",
+                            rewrite=tenant_int)]
+
+        out.append(zvec_flat)
     return out
 
 
@@ -258,15 +291,16 @@ def main(a: Any, cores: int, desc: str) -> int:
     if want(a, "Qdrant server", family=True):
         from harness.adapters import qdrant_ as qd
 
-        srv = qd.Server(cores, 6353, 6354)
-    with tempfile.TemporaryDirectory(prefix="ultrafine_tenants_") as td:
-        engs = engines(a, ds, tenant, cat, cores, Path(td), srv)
+        srv = qd.Server(cores, 6353, 6354, storage=qd.storage_dir("tenants"))
+
+    def time_group(engs: list[Engine[Any]]) -> None:
+        engs = [e for e in engs if want(a, e.label)]
+        if not engs:
+            return
         for b in bs:
             print(f"\n== {b.shape} (band m={b.target}, {len(b.filters)} filters, mean m={b.m_mean:,.0f}, "
                   f"n={n:,}, k={K}) ({desc})", flush=True)
             for eng in engs:
-                if not want(a, eng.label):
-                    continue
                 for q, c, track in runner.plan(eng, cores, batches, a.callers):
                     t = measure_band(eng, ds, qs, b, q, c, track, cores)
                     r = row(eng, t, Filter(b.shape if b.target == 0 else f"{b.shape} m~{b.target}"),
@@ -274,6 +308,11 @@ def main(a: Any, cores: int, desc: str) -> int:
                             filters=[f.name for f in b.filters], k=K)
                     rows.append(r)
                     log(r)
+
+    with tempfile.TemporaryDirectory(prefix="ultrafine_tenants_") as td:
+        for build in groups(a, ds, tenant, cat, cores, Path(td), srv):
+            time_group(build())
+            gc.collect()
     if srv is not None:
         srv.stop()
     write_result(OUT, {"tenants": a.tenants, "zipf": a.zipf, "dataset": a.dataset, "rows": rows,

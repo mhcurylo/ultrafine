@@ -3,7 +3,7 @@ HNSW m=32 ef_construct=128, INT8 scalar quantization quantile 0.99 kept in RAM; 
 hnsw_ef=128 with 3x FP32 re-score, or exact FP32 (quantized copy ignored: `exact=True` alone
 still scores a quantized collection with its INT8 copy).
 
-Server: every thread pool capped at the core budget, storage under bench/cache/idx/qdrant, a
+Server: every thread pool capped at the core budget, storage under bench/cache/idx/qdrant_<suite>, a
 collection is reused when its recipe and point count match, and no engine is returned before the
 collection is settled (`wait_ready`). Requests ask for ids only. Edge: `segments` data segments
 (default `cores`): Edge searches one segment per search-pool thread and serves concurrent `query`
@@ -51,10 +51,18 @@ def server_env(n: int) -> dict[str, str]:
     return env
 
 
-class Server:
-    """A native Qdrant server started inside the core budget; `client` speaks gRPC."""
+def storage_dir(suite: str) -> Path:
+    """The cached Qdrant storage of one suite."""
+    return cache.INDEX_CACHE / f"qdrant_{suite}"
 
-    def __init__(self, cores: int, http_port: int = 16333, grpc_port: int = 16334, storage: Path | None = None) -> None:
+
+class Server:
+    """A native Qdrant server started inside the core budget; `client` speaks gRPC. The server
+    loads every collection under `storage` at startup (vectors in RAM), so each suite passes its
+    own `storage_dir(suite)`: a shared directory makes every later server hold every earlier
+    suite's collections."""
+
+    def __init__(self, cores: int, http_port: int = 16333, grpc_port: int = 16334, *, storage: Path) -> None:
         from qdrant_client import QdrantClient
 
         if not QDRANT_BIN.exists():
@@ -63,7 +71,6 @@ class Server:
             with socket.socket() as s:
                 if s.connect_ex(("127.0.0.1", port)) == 0:  # a leftover server, outside the budget
                     raise RuntimeError(f"port {port} already in use (stale Qdrant?)")
-        storage = storage or cache.INDEX_CACHE / "qdrant"
         storage.mkdir(parents=True, exist_ok=True)
         env = server_env(cores) | {
             "QDRANT__STORAGE__STORAGE_PATH": str(storage),
