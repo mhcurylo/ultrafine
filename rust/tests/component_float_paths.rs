@@ -2,10 +2,10 @@
 //! entry point give the same store (`state_hash`) and the same hits, bit for bit. Python passes
 //! `float32` arrays as `f32` and everything else as `f64`; Rig passes `f64`.
 
+mod common;
+use common::SearchRows;
 use serde_json::json;
-use ultrafine_vec::{
-    Metric, SearchOptions, StoreSearchResult, UpsertRecord, UpsertRecordF64, VerifiedStore,
-};
+use ultrafine_vec::{Metric, SearchOptions, StoreSearchResult, UpsertRecord, VerifiedStore};
 
 const DIM: usize = 768;
 
@@ -48,10 +48,10 @@ fn stores(docs: &[Vec<f32>]) -> (VerifiedStore, VerifiedStore) {
             .collect(),
     )
     .unwrap();
-    b.upsert_f64(
+    b.upsert(
         docs.iter()
             .enumerate()
-            .map(|(i, v)| UpsertRecordF64 {
+            .map(|(i, v)| UpsertRecord::<f64> {
                 id: Some(format!("d{i:04}")),
                 doc_id: Some(format!("doc{}", i / 3)),
                 vector: wide(v),
@@ -87,16 +87,16 @@ fn f32_and_f64_entry_points_agree_bit_for_bit() {
     for q in &queries {
         assert_eq!(
             key(&a.search(q, &opts).unwrap()),
-            key(&b.search_f64(&wide(q), &opts).unwrap())
+            key(&b.search(&wide(q), &opts).unwrap())
         );
         assert_eq!(
             key(&a.search_mmr(q, 30, 0.5, &opts).unwrap()),
-            key(&b.search_mmr_f64(&wide(q), 30, 0.5, &opts).unwrap())
+            key(&b.search_mmr(&wide(q), 30, 0.5, &opts).unwrap())
         );
     }
     let wide_queries: Vec<Vec<f64>> = queries.iter().map(|q| wide(q)).collect();
-    let batch_a = a.search_batch(&queries, &opts).unwrap();
-    let batch_b = b.search_batch_f64(&wide_queries, &opts).unwrap();
+    let batch_a = a.search_rows(&queries, &opts).unwrap();
+    let batch_b = b.search_rows(&wide_queries, &opts).unwrap();
     for (ra, rb) in batch_a.iter().zip(&batch_b) {
         assert_eq!(key(ra), key(rb));
     }
@@ -104,7 +104,7 @@ fn f32_and_f64_entry_points_agree_bit_for_bit() {
     for (i, v) in rows(20, 0x1234_5678_9abc_def1).iter().enumerate() {
         let id = format!("d{:04}", i * 7);
         assert!(a.update(&id, Some(v), None).unwrap());
-        assert!(b.update_f64(&id, Some(&wide(v)), None).unwrap());
+        assert!(b.update(&id, Some(&wide(v)), None).unwrap());
     }
     assert_eq!(a.state_hash(None).unwrap(), b.state_hash(None).unwrap());
 }

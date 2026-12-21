@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError,
-    UpsertRecord, UpsertRecordF64, VerifiedStore,
+    UpsertRecord, VerifiedStore,
 };
 
 const DIM: usize = 8;
@@ -113,8 +113,8 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
         let manifest = std::fs::read(dir.join("manifest.json")).unwrap();
 
         assert!(is_closed(store.upsert(vec![rec("x", 3)])));
-        assert!(is_closed(store.upsert(Vec::new())));
-        assert!(is_closed(store.upsert_f64(vec![UpsertRecordF64 {
+        assert!(is_closed(store.upsert::<f32>(Vec::new())));
+        assert!(is_closed(store.upsert(vec![UpsertRecord::<f64> {
             id: Some("y".into()),
             doc_id: None,
             vector: vec![0.5; DIM],
@@ -122,7 +122,8 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
             sparse: None,
         }])));
         assert!(is_closed(store.update("a", Some(&vec_for(9)), None)));
-        assert!(is_closed(store.update("missing", None, None)));
+        assert!(is_closed(store.update::<f32>("missing", None, None)));
+        assert!(is_closed(store.replace_payload("a", json!({"z": 2}))));
         assert!(is_closed(store.patch_payload("a", json!({"z": 1}))));
         assert!(is_closed(
             store.create_payload_index("k", FieldIndexType::Integer)

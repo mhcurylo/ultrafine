@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::convert::{
-    Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d, parse_filter,
-    payloads_from_py, py_to_json,
+    Rows, Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d,
+    parse_filter, payloads_from_py, py_to_json,
 };
 use crate::errors::{DetachChecked, to_py_err, value_err};
 use crate::to_py::{
@@ -23,8 +23,32 @@ use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 use ultrafine_vec::{Durability, StoreConfig, StoreOptions, ThreadBudget, threads_from};
 use ultrafine_vec::{
     ExactRecord, ExactVector, HybridSearchOptions, ListCursor, Metric, ScrubCursor, SearchOptions,
-    SparseSearchOptions, UpsertRecord, UpsertRecordF64, VerifiedStore as RustStore,
+    SparseSearchOptions, UpsertRecord, VerifiedStore as RustStore,
 };
+
+/// One record per row of `rows`, zipped with the per-row columns (all of length `rows.n`).
+fn upsert_records<T: Copy>(
+    rows: Rows<T>,
+    payloads: Vec<serde_json::Value>,
+    ids: Vec<Option<String>>,
+    doc_ids: Vec<Option<String>>,
+    sparse: Vec<Option<SparseVector>>,
+) -> Vec<UpsertRecord<T>> {
+    rows.into_rows()
+        .into_iter()
+        .zip(payloads)
+        .zip(ids)
+        .zip(doc_ids)
+        .zip(sparse)
+        .map(|((((vector, payload), id), doc_id), sparse)| UpsertRecord {
+            id,
+            doc_id,
+            vector,
+            payload,
+            sparse,
+        })
+        .collect()
+}
 
 #[pyclass(name = "VerifiedStore")]
 pub struct PyVerifiedStore {
@@ -208,7 +232,7 @@ impl PyVerifiedStore {
         let opts = store_options(durability, mmap, cfg, threads)?
             .name(name)
             .dim(dim)
-            .metric(Metric::from_str_name(metric).map_err(to_py_err)?);
+            .metric(metric.parse::<Metric>().map_err(to_py_err)?);
         let inner = match persist_dir {
             Some(dir) => py.detach_checked(|| opts.create(Path::new(&dir))),
             None => opts.in_memory(),
@@ -274,7 +298,7 @@ impl PyVerifiedStore {
         let inner = RustStore::options()
             .name(name)
             .dim(dim)
-            .metric(Metric::from_str_name(metric).map_err(to_py_err)?)
+            .metric(metric.parse::<Metric>().map_err(to_py_err)?)
             .threads(thread_budget(threads)?)
             .in_memory()
             .map_err(to_py_err)?;
@@ -351,7 +375,7 @@ impl PyVerifiedStore {
             .name(name)
             .dim(dim);
         if let Some(m) = metric {
-            opts = opts.metric(Metric::from_str_name(m).map_err(to_py_err)?);
+            opts = opts.metric(m.parse::<Metric>().map_err(to_py_err)?);
         }
         let inner = py
             .detach_checked(|| opts.open_or_create(Path::new(&dir_path)))
@@ -379,42 +403,20 @@ impl PyVerifiedStore {
         let doc_id_list = column_or_none("doc_ids", doc_ids, n, "vectors length")?;
 
         py.detach_checked(|| match rows {
-            Vectors2D::F32(rows) => {
-                let records = rows
-                    .into_iter()
-                    .zip(json_payloads)
-                    .zip(id_list)
-                    .zip(doc_id_list)
-                    .zip(sparse_list)
-                    .map(|((((vector, payload), id), doc_id), sparse)| UpsertRecord {
-                        id,
-                        doc_id,
-                        vector,
-                        payload,
-                        sparse,
-                    })
-                    .collect();
-                self.inner.upsert(records)
-            }
-            Vectors2D::F64(rows) => {
-                let records = rows
-                    .into_iter()
-                    .zip(json_payloads)
-                    .zip(id_list)
-                    .zip(doc_id_list)
-                    .zip(sparse_list)
-                    .map(
-                        |((((vector, payload), id), doc_id), sparse)| UpsertRecordF64 {
-                            id,
-                            doc_id,
-                            vector,
-                            payload,
-                            sparse,
-                        },
-                    )
-                    .collect();
-                self.inner.upsert_f64(records)
-            }
+            Vectors2D::F32(rows) => self.inner.upsert(upsert_records(
+                rows,
+                json_payloads,
+                id_list,
+                doc_id_list,
+                sparse_list,
+            )),
+            Vectors2D::F64(rows) => self.inner.upsert(upsert_records(
+                rows,
+                json_payloads,
+                id_list,
+                doc_id_list,
+                sparse_list,
+            )),
         })
         .map_err(to_py_err)
     }
@@ -433,7 +435,7 @@ impl PyVerifiedStore {
             Some(obj) if !obj.is_none() => Some(py_to_json(obj)?),
             _ => None,
         };
-        py.detach_checked(|| self.inner.update_f64(&id, vec.as_deref(), json_payload))
+        py.detach_checked(|| self.inner.update(&id, vec.as_deref(), json_payload))
             .map_err(to_py_err)
     }
 
@@ -601,7 +603,7 @@ impl PyVerifiedStore {
             max_results,
         };
         let res = py
-            .detach_checked(|| self.inner.search_f64(&q, &opts))
+            .detach_checked(|| self.inner.search(&q, &opts))
             .map_err(to_py_err)?;
         search_result_to_py(py, res)
     }
@@ -625,6 +627,9 @@ impl PyVerifiedStore {
         max_results: Option<usize>,
     ) -> PyResult<Vec<Py<PyAny>>> {
         let rows = extract_vectors_2d(queries)?;
+        if rows.len() > 0 && rows.dim() == 0 {
+            return Err(value_err("query rows must not be empty"));
+        }
         let filter = parse_filter(filter.as_ref())?;
         let per_query = filters
             .map(|fs| {
@@ -647,12 +652,14 @@ impl PyVerifiedStore {
         };
         let results = py
             .detach_checked(|| match (&rows, &per_query) {
-                (Vectors2D::F32(qs), Some(fs)) => self.inner.search_batch_filters(qs, fs, &opts),
-                (Vectors2D::F32(qs), None) => self.inner.search_batch(qs, &opts),
-                (Vectors2D::F64(qs), Some(fs)) => {
-                    self.inner.search_batch_filters_f64(qs, fs, &opts)
+                (Vectors2D::F32(q), Some(fs)) => {
+                    self.inner.search_batch_filters(&q.data, q.dim, fs, &opts)
                 }
-                (Vectors2D::F64(qs), None) => self.inner.search_batch_f64(qs, &opts),
+                (Vectors2D::F32(q), None) => self.inner.search_batch(&q.data, q.dim, &opts),
+                (Vectors2D::F64(q), Some(fs)) => {
+                    self.inner.search_batch_filters(&q.data, q.dim, fs, &opts)
+                }
+                (Vectors2D::F64(q), None) => self.inner.search_batch(&q.data, q.dim, &opts),
             })
             .map_err(to_py_err)?;
         results
@@ -686,7 +693,7 @@ impl PyVerifiedStore {
             ..Default::default()
         };
         let res = py
-            .detach_checked(|| self.inner.search_mmr_f64(&q, fetch_k, lambda_mult, &opts))
+            .detach_checked(|| self.inner.search_mmr(&q, fetch_k, lambda_mult, &opts))
             .map_err(to_py_err)?;
         search_result_to_py(py, res)
     }
@@ -738,7 +745,7 @@ impl PyVerifiedStore {
     }
 
     fn create_payload_index(&self, py: Python<'_>, field: String, kind: &str) -> PyResult<()> {
-        let idx_type = FieldIndexType::from_str_name(kind).map_err(to_py_err)?;
+        let idx_type = kind.parse::<FieldIndexType>().map_err(to_py_err)?;
         py.detach_checked(|| self.inner.create_payload_index(&field, idx_type))
             .map_err(to_py_err)
     }
@@ -826,7 +833,7 @@ impl PyVerifiedStore {
             max_results,
         };
         let res = py
-            .detach_checked(|| self.inner.search_hybrid_f64(&q, &sq, &opts))
+            .detach_checked(|| self.inner.search_hybrid(&q, &sq, &opts))
             .map_err(to_py_err)?;
         hybrid_result_to_py(py, res)
     }

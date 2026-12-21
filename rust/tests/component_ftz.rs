@@ -7,7 +7,7 @@ use std::hint::black_box;
 
 use serde_json::json;
 use ultrafine_vec::quantize_weights;
-use ultrafine_vec::{Metric, UpsertRecord, UpsertRecordF64, VerifiedStore, u_sq_bound};
+use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore, u_sq_bound};
 
 /// Set or clear FTZ+DAZ (x86) / FZ (aarch64) on the current thread.
 ///
@@ -63,7 +63,7 @@ fn state(dim: usize) -> [u8; 32] {
     let recs = black_box(f64_rows)
         .into_iter()
         .enumerate()
-        .map(|(i, vector)| UpsertRecordF64 {
+        .map(|(i, vector)| UpsertRecord::<f64> {
             id: Some(format!("f64_{i}")),
             doc_id: None,
             vector,
@@ -71,7 +71,7 @@ fn state(dim: usize) -> [u8; 32] {
             sparse: None,
         })
         .collect();
-    store.upsert_f64(recs).unwrap();
+    store.upsert(recs).unwrap();
     store.state_hash(None).unwrap()
 }
 
@@ -92,7 +92,7 @@ fn tiny_f64_coordinates_keep_unit_length() {
         let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
         let vector = [vec![TWO_POW_M511], vec![BELOW_TWO_POW_M511; dim - 1]].concat();
         store
-            .upsert_f64(vec![UpsertRecordF64 {
+            .upsert(vec![UpsertRecord::<f64> {
                 id: Some("x".into()),
                 doc_id: None,
                 vector,

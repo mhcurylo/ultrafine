@@ -33,18 +33,15 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// Those of [`Self::get`].
-    pub fn get_many(&self, ids: &[String]) -> Result<Vec<StoredRecord>> {
-        self.get_many_impl(ids)
-    }
-
-    fn get_many_impl(&self, ids: &[String]) -> Result<Vec<StoredRecord>> {
+    pub fn get_many<S: AsRef<str>>(&self, ids: &[S]) -> Result<Vec<StoredRecord>> {
         let guard = self.read_healthy()?;
         let mut out = Vec::new();
         for id in ids {
+            let id = id.as_ref();
             if let Some(slot) = guard.visible_slot(id) {
                 let payload = guard.payloads.read_value(slot)?;
                 out.push(StoredRecord {
-                    id: id.clone(),
+                    id: id.to_string(),
                     doc_id: guard.slot_to_doc_id[slot].clone(),
                     payload,
                 });

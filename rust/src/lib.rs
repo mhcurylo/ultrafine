@@ -116,7 +116,8 @@ pub use filter::FilterExpr;
 pub use filter::index::FieldIndexType;
 pub use payload::PayloadSpan;
 pub use quant::{
-    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded, widen_f32,
+    FloatElem, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
+    widen_f32,
 };
 pub use rrf::{FusedHit, RankedList, rrf_fuse};
 pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
@@ -125,7 +126,7 @@ pub use store::{
     HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue,
     ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions, SparseSearchResult,
     StoreManager, StoreOptions, StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord,
-    UpsertRecord, UpsertRecordF64, VerifiedStore, VerifyReport,
+    UpsertRecord, VerifiedStore, VerifyReport,
 };
 pub use threads::{INLINE, ThreadBudget, Threads, threads_from};
 pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};

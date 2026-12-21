@@ -8,8 +8,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, Metric, SearchOptions, UltrafineError, UpsertRecord,
-    UpsertRecordF64, VerifiedStore,
+    FieldIndexType, FilterExpr, Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
 };
 
 const DIM: usize = 8;
@@ -176,8 +175,8 @@ fn rejects_every_mutator_then_closed() {
     macro_rules! all {
         ($pred:ident) => {{
             assert!($pred(r.upsert(vec![rec("x", 3)])));
-            assert!($pred(r.upsert(Vec::new())));
-            assert!($pred(r.upsert_f64(vec![UpsertRecordF64 {
+            assert!($pred(r.upsert::<f32>(Vec::new())));
+            assert!($pred(r.upsert(vec![UpsertRecord::<f64> {
                 id: Some("y".into()),
                 doc_id: None,
                 vector: vec![0.5; DIM],
@@ -185,7 +184,8 @@ fn rejects_every_mutator_then_closed() {
                 sparse: None,
             }])));
             assert!($pred(r.update("b", Some(&vec_for(9)), None)));
-            assert!($pred(r.update("missing", None, None)));
+            assert!($pred(r.update::<f32>("missing", None, None)));
+            assert!($pred(r.replace_payload("b", json!({"z": 2}))));
             assert!($pred(r.patch_payload("b", json!({"z": 1}))));
             assert!($pred(r.create_payload_index("k", FieldIndexType::Integer)));
             assert!($pred(r.drop_payload_index("k")));

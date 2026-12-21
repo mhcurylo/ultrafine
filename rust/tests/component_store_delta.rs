@@ -10,7 +10,7 @@ use ultrafine_vec::{
 };
 
 mod common;
-use common::hybrid_of;
+use common::{SearchRows, hybrid_of};
 
 const DIM: usize = 40;
 
@@ -120,8 +120,8 @@ fn check(metric: Metric, n: usize) {
                         assert_eq!(ids(a), ids(b), "hybrid {ctx}");
                     }
                 }
-                let a = delta.search_batch(&queries, &opts).unwrap();
-                let b = main.search_batch(&queries, &opts).unwrap();
+                let a = delta.search_rows(&queries, &opts).unwrap();
+                let b = main.search_rows(&queries, &opts).unwrap();
                 for (x, y) in a.iter().zip(&b) {
                     assert_eq!(hits(x), hits(y), "batch {ctx}");
                 }

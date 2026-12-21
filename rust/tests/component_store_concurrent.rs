@@ -94,7 +94,7 @@ fn apply(store: &VerifiedStore, op: &Op) {
         Op::Patch { id, step } => {
             assert!(
                 store
-                    .update(id, None, Some(json!({ "v": step, "patched": true })))
+                    .replace_payload(id, json!({ "v": step, "patched": true }))
                     .unwrap()
             );
         }

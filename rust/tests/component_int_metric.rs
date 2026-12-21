@@ -3,6 +3,8 @@
 //! (Dot `N_d D`, L2 `2 N_q N_d D - N_d^2 U_d`), ties by slot; batches equal single queries.
 
 #![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
+mod common;
+use common::SearchRows;
 use serde_json::json;
 use ultrafine_vec::{FilterExpr, Metric, S_REF, SearchOptions, UpsertRecord, VerifiedStore};
 use ultrafine_vec::{INLINE, Threads};
@@ -190,7 +192,7 @@ fn integer_metric_batches_equal_single_queries() {
                     threads: threads(parallel),
                     ..SearchOptions::default()
                 };
-                let batch = store.search_batch(&queries, &opts).unwrap();
+                let batch = store.search_rows(&queries, &opts).unwrap();
                 for (q, b) in queries.iter().zip(&batch) {
                     let s = store.search(q, &opts).unwrap();
                     let ids = |r: &ultrafine_vec::StoreSearchResult| -> Vec<(String, u64)> {

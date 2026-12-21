@@ -216,7 +216,7 @@ fn cluster_by_over_delta_layers_held_by_a_reader() {
     let more: Vec<UpsertRecord> = (300..360).map(|i| record(i, &mut s)).collect();
     store.upsert(more).unwrap();
     store
-        .update("r00002", None, Some(json!({"tenant": "a", "year": 1999})))
+        .replace_payload("r00002", json!({"tenant": "a", "year": 1999}))
         .unwrap();
     let before = answers(&store, 8);
     store.cluster_by(Some("tenant")).unwrap();

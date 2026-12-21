@@ -14,7 +14,7 @@ use ultrafine_vec::{
 };
 
 mod common;
-use common::hybrid_of;
+use common::{SearchRows, hybrid_of};
 
 const DIM: usize = 40;
 const N: usize = 12_000;
@@ -95,7 +95,7 @@ fn transcript(s: &VerifiedStore, cap: Threads, qs: &[Vec<f32>]) -> String {
                 }
                 out += &format!("\n{:?}\n", r.cert);
             }
-            for r in s.search_batch(qs, &opts).unwrap() {
+            for r in s.search_rows(qs, &opts).unwrap() {
                 for h in &r.hits {
                     out += &format!("{} {:x};", h.id, h.score.to_bits());
                 }
@@ -240,13 +240,13 @@ fn inline_store_spawns_no_threads() {
             ..SearchOptions::default()
         };
         s.search(&q, &opts).unwrap();
-        s.search_batch(&[q.clone(), q.clone()], &opts).unwrap();
+        s.search_rows(&[q.clone(), q.clone()], &opts).unwrap();
     }
     assert_eq!(count(), before);
 }
 
 #[test]
-fn search_batch_f64_equals_search_f64() {
+fn f64_search_batch_equals_search() {
     let mut rng = Lcg(5);
     let qs: Vec<Vec<f64>> = (0..6)
         .map(|_| rng.vec().into_iter().map(f64::from).collect())
@@ -258,9 +258,9 @@ fn search_batch_f64_equals_search_f64() {
             dedup_by_doc_id: true,
             ..SearchOptions::default()
         };
-        let batch = s.search_batch_f64(&qs, &opts).unwrap();
+        let batch = s.search_rows(&qs, &opts).unwrap();
         for (q, b) in qs.iter().zip(batch) {
-            let one = s.search_f64(q, &opts).unwrap();
+            let one = s.search(q, &opts).unwrap();
             assert_eq!(b.hits, one.hits, "{metric:?}");
             assert_eq!(b.cert, one.cert, "{metric:?}");
         }
@@ -284,25 +284,23 @@ fn search_batch_f64_equals_search_f64() {
                 value: json!(2),
             }),
         ];
-        let grouped = s.search_batch_filters_f64(&qs, &filters, &opts).unwrap();
+        let grouped = s.search_rows_filters(&qs, &filters, &opts).unwrap();
         for ((q, flt), g) in qs.iter().zip(filters).zip(grouped) {
             let per_q = SearchOptions {
                 filter: flt,
                 ..opts.clone()
             };
-            let one = s.search_f64(q, &per_q).unwrap();
+            let one = s.search(q, &per_q).unwrap();
             assert_eq!(g.hits, one.hits, "{metric:?}");
             assert_eq!(g.cert, one.cert, "{metric:?}");
         }
     }
     let empty = VerifiedStore::in_memory(None, Metric::Cosine).unwrap();
-    let r = empty
-        .search_batch_f64(&qs, &SearchOptions::default())
-        .unwrap();
+    let r = empty.search_rows(&qs, &SearchOptions::default()).unwrap();
     assert!(r.iter().all(|r| r.hits.is_empty()));
     assert!(
         empty
-            .search_batch_f64(&[vec![f64::NAN]], &SearchOptions::default())
+            .search_rows(&[vec![f64::NAN]], &SearchOptions::default())
             .is_err()
     );
 }
@@ -360,7 +358,7 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
                     .collect();
                 for t in [INLINE, NonZeroUsize::new(2), NonZeroUsize::new(4), None] {
                     let got = s
-                        .search_batch(
+                        .search_rows(
                             &qs[..nq],
                             &SearchOptions {
                                 k: 10,

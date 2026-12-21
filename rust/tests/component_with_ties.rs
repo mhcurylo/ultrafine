@@ -13,7 +13,7 @@ use ultrafine_vec::{
 use ultrafine_vec::{INLINE, Threads};
 
 mod common;
-use common::sparse_of;
+use common::{SearchRows, sparse_of};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
@@ -264,17 +264,17 @@ fn policy_parse_table() {
     let bad = o(3, true, Some(3));
     assert!(s.search(q, &bad).is_err());
     assert!(
-        s.search_f64(&q.iter().map(|&x| f64::from(x)).collect::<Vec<_>>(), &bad)
+        s.search(&q.iter().map(|&x| f64::from(x)).collect::<Vec<_>>(), &bad)
             .is_err()
     );
-    assert!(s.search_batch(std::slice::from_ref(q), &bad).is_err());
+    assert!(s.search_rows(std::slice::from_ref(q), &bad).is_err());
     let empty = VerifiedStore::options()
         .name("e")
         .metric(Metric::Cosine)
         .in_memory()
         .unwrap();
     assert!(empty.search(q, &bad).is_err());
-    assert!(empty.search_batch(std::slice::from_ref(q), &bad).is_err());
+    assert!(empty.search_rows(std::slice::from_ref(q), &bad).is_err());
     let sparse_q = ultrafine_vec::SparseVector::new(vec![1], vec![1]).unwrap();
     assert!(s.search_sparse(&sparse_q, &sparse_of(&bad)).is_err());
     // MMR re-ranks with its own k: ties are rejected outright.
@@ -326,7 +326,7 @@ fn dense_policies_match_brute_force_for_every_metric() {
                         }
                         // Batches: each row equals the single search.
                         let o = opts(k, p, true, f.clone());
-                        let b = s.search_batch(&qs, &o).unwrap();
+                        let b = s.search_rows(&qs, &o).unwrap();
                         for (bq, rb) in qs.iter().zip(&b) {
                             let single = s.search(bq, &o).unwrap();
                             assert_eq!(ids(rb), ids(&single));

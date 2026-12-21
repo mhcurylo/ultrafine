@@ -21,9 +21,15 @@ pub enum Metric {
     L2,
 }
 
-impl Metric {
-    /// Parse a metric name (case-insensitive: `"cosine"`, `"dot"`/`"ip"`/`"inner_product"`, `"l2"`/`"euclidean"`).
-    pub fn from_str_name(s: &str) -> Result<Self> {
+impl std::str::FromStr for Metric {
+    type Err = UltrafineError;
+
+    /// Case-insensitive, surrounding whitespace ignored: `"cosine"`, `"dot"` (also `"ip"`,
+    /// `"inner_product"`), `"l2"` (also `"euclidean"`).
+    ///
+    /// # Errors
+    /// `InvalidParameter` for any other name.
+    fn from_str(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "cosine" => Ok(Metric::Cosine),
             "dot" | "ip" | "inner_product" => Ok(Metric::Dot),
@@ -33,7 +39,16 @@ impl Metric {
             ))),
         }
     }
+}
 
+impl std::fmt::Display for Metric {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Metric {
+    /// `"cosine"`, `"dot"` or `"l2"`: the name `Display` writes and `state_hash` covers.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {

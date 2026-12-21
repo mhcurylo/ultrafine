@@ -7,12 +7,11 @@ use ultrafine_vec::INLINE;
 use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
-    FilterExpr, Metric, SearchOptions, StoreManager, UltrafineError, UpsertRecord, UpsertRecordF64,
-    VerifiedStore,
+    FilterExpr, Metric, SearchOptions, StoreManager, UltrafineError, UpsertRecord, VerifiedStore,
 };
 
 mod common;
-use common::{hybrid_of, sparse_of};
+use common::{SearchRows, hybrid_of, sparse_of};
 
 fn make_vec(dim: usize, seed: u64, scale: f32) -> Vec<f32> {
     let mut s = seed;
@@ -92,7 +91,7 @@ fn component_store_crud_strict_update_and_compact() {
 
     assert!(
         store
-            .update("b", None, Some(json!({"text": "beta-2", "k": 2})))
+            .replace_payload("b", json!({"text": "beta-2", "k": 2}))
             .unwrap()
     );
     assert!(
@@ -100,12 +99,10 @@ fn component_store_crud_strict_update_and_compact() {
             .update("b", Some(&[0.0, 0.0, 0.9, 0.1, 0.0, 0.0]), None)
             .unwrap()
     );
-    assert!(!store.update("missing_id", None, Some(json!({}))).unwrap());
+    assert!(!store.replace_payload("missing_id", json!({})).unwrap());
     assert!(store.get("missing_id").unwrap().is_none());
 
-    let many = store
-        .get_many(&["a".into(), "missing".into(), "b".into()])
-        .unwrap();
+    let many = store.get_many(&["a", "missing", "b"]).unwrap();
     assert_eq!(many.len(), 2);
     assert_eq!(store.list(None, Some(2)).unwrap().len(), 2);
     assert_eq!(store.list(None, Some(0)).unwrap().len(), 0);
@@ -140,8 +137,8 @@ fn component_store_crud_strict_update_and_compact() {
     );
 
     assert_eq!(reloaded.delete_by_doc_id("parent_1").unwrap(), 2);
-    assert!(!reloaded.update("a", None, Some(json!({"x": 1}))).unwrap());
-    assert_eq!(reloaded.delete(&["nonexistent".into()]).unwrap(), 0);
+    assert!(!reloaded.replace_payload("a", json!({"x": 1})).unwrap());
+    assert_eq!(reloaded.delete(&["nonexistent"]).unwrap(), 0);
     assert_eq!(
         reloaded
             .delete_by_filter(&FilterExpr::Eq {
@@ -253,22 +250,22 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         .in_memory()
         .unwrap();
     f64_store
-        .upsert_f64(vec![
-            UpsertRecordF64 {
+        .upsert(vec![
+            UpsertRecord::<f64> {
                 id: Some("d1".into()),
                 doc_id: Some("p1".into()),
                 vector: vec![1.0, 0.0, 0.0, 0.0],
                 payload: json!({}),
                 sparse: None,
             },
-            UpsertRecordF64 {
+            UpsertRecord::<f64> {
                 id: Some("d2".into()),
                 doc_id: Some("p2".into()),
                 vector: vec![0.8, 0.6, 0.0, 0.0],
                 payload: json!({}),
                 sparse: None,
             },
-            UpsertRecordF64 {
+            UpsertRecord::<f64> {
                 id: Some("d3".into()),
                 doc_id: Some("p3".into()),
                 vector: vec![0.0, 1.0, 0.0, 0.0],
@@ -279,7 +276,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         .unwrap();
 
     let r64 = f64_store
-        .search_f64(
+        .search(
             &[1.0, 0.0, 0.0, 0.0],
             &SearchOptions {
                 k: 2,
@@ -292,7 +289,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     assert_eq!(r64.hits[0].id, "d2");
 
     let r_doc = f64_store
-        .search_f64(
+        .search(
             &[1.0, 0.0, 0.0, 0.0],
             &SearchOptions {
                 k: 2,
@@ -304,7 +301,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     assert_eq!(r_doc.hits[0].id, "d3");
 
     let batch = f64_store
-        .search_batch(
+        .search_rows(
             &[vec![1.0, 0.0, 0.0, 0.0], vec![0.0, 1.0, 0.0, 0.0]],
             &SearchOptions {
                 k: 1,
@@ -329,12 +326,12 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     assert_eq!(mmr.hits.len(), 2);
 
     assert!(matches!(
-        Metric::from_str_name("bogus"),
+        "bogus".parse::<Metric>(),
         Err(UltrafineError::InvalidParameter(_))
     ));
-    assert_eq!(Metric::from_str_name("COSINE").unwrap().as_str(), "cosine");
-    assert_eq!(Metric::from_str_name("ip").unwrap().as_str(), "dot");
-    assert_eq!(Metric::from_str_name("euclidean").unwrap().as_str(), "l2");
+    assert_eq!("COSINE".parse::<Metric>().unwrap().to_string(), "cosine");
+    assert_eq!("ip".parse::<Metric>().unwrap().as_str(), "dot");
+    assert_eq!(" euclidean ".parse::<Metric>().unwrap().to_string(), "l2");
 
     let empty = VerifiedStore::options()
         .name("empty")
@@ -342,18 +339,18 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         .in_memory()
         .unwrap();
     empty.compact().unwrap();
-    assert!(empty.upsert(vec![]).unwrap().is_empty());
-    assert!(empty.upsert_f64(vec![]).unwrap().is_empty());
+    assert!(empty.upsert::<f32>(vec![]).unwrap().is_empty());
+    assert!(empty.upsert::<f64>(vec![]).unwrap().is_empty());
     assert!(
         empty
-            .search_f64(&[1.0, 2.0], &SearchOptions::default())
+            .search(&[1.0, 2.0], &SearchOptions::default())
             .unwrap()
             .hits
             .is_empty()
     );
     assert_eq!(
         empty
-            .search_batch(&[vec![1.0, 2.0]], &SearchOptions::default())
+            .search_rows(&[vec![1.0, 2.0]], &SearchOptions::default())
             .unwrap()
             .len(),
         1
@@ -417,14 +414,14 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         })
     ));
     assert!(matches!(
-        f64_store.search_f64(&[1.0, 0.0], &SearchOptions::default()),
+        f64_store.search(&[1.0, 0.0], &SearchOptions::default()),
         Err(UltrafineError::DimMismatch {
             expected: 4,
             got: 2
         })
     ));
     assert!(matches!(
-        f64_store.search_batch(&[vec![1.0, 0.0]], &SearchOptions::default()),
+        f64_store.search_rows(&[vec![1.0, 0.0]], &SearchOptions::default()),
         Err(UltrafineError::DimMismatch {
             expected: 4,
             got: 2
@@ -458,7 +455,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         })
     ));
     assert!(matches!(
-        f64_store.upsert_f64(vec![UpsertRecordF64 {
+        f64_store.upsert(vec![UpsertRecord::<f64> {
             id: None,
             doc_id: None,
             vector: vec![1.0, 0.0],
@@ -603,22 +600,22 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
     s.clear().unwrap();
     s.compact().unwrap();
 
-    s.upsert_f64(vec![
-        UpsertRecordF64 {
+    s.upsert(vec![
+        UpsertRecord::<f64> {
             id: Some("z0".into()),
             doc_id: Some("shared".into()),
             vector: vec![0.0, 0.0, 0.0, 0.0],
             payload: json!({"k": 1}),
             sparse: None,
         },
-        UpsertRecordF64 {
+        UpsertRecord::<f64> {
             id: Some("u1".into()),
             doc_id: Some("shared".into()),
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: json!({"k": 2}),
             sparse: None,
         },
-        UpsertRecordF64 {
+        UpsertRecord::<f64> {
             id: Some("no_doc".into()),
             doc_id: None,
             vector: vec![0.0, 1.0, 0.0, 0.0],
@@ -627,12 +624,12 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         },
     ])
     .unwrap();
-    assert!(s.update("u1", None, None).unwrap());
+    assert!(s.update::<f32>("u1", None, None).unwrap());
     let zres = s
-        .search_f64(&[0.0, 0.0, 0.0, 0.0], &SearchOptions::default())
+        .search(&[0.0, 0.0, 0.0, 0.0], &SearchOptions::default())
         .unwrap();
     assert_eq!(zres.hits.len(), 3);
-    assert_eq!(s.delete(&["z0".into()]).unwrap(), 1);
+    assert_eq!(s.delete(&["z0"]).unwrap(), 1);
     let doc_filtered = s
         .search(
             &[1.0, 0.0, 0.0, 0.0],
@@ -814,22 +811,22 @@ fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
     let ids: Vec<&str> = res.hits.iter().map(|h| h.id.as_str()).collect();
     assert_eq!(ids, ["a", "b"]);
 
-    // upsert_f64 without an id assigns a fresh, distinct, retrievable id per record.
+    // An f64 upsert without an id assigns a fresh, distinct, retrievable id per record.
     let f64_store = VerifiedStore::options()
         .name("autoid")
         .metric(Metric::Cosine)
         .in_memory()
         .unwrap();
     let assigned = f64_store
-        .upsert_f64(vec![
-            UpsertRecordF64 {
+        .upsert(vec![
+            UpsertRecord::<f64> {
                 id: None,
                 doc_id: None,
                 vector: vec![1.0, 0.0, 0.0, 0.0],
                 payload: json!({}),
                 sparse: None,
             },
-            UpsertRecordF64 {
+            UpsertRecord::<f64> {
                 id: None,
                 doc_id: None,
                 vector: vec![0.0, 1.0, 0.0, 0.0],
@@ -911,7 +908,7 @@ fn store_search_batch_matches_single_query_search() {
         ];
         for opts in &option_sets {
             for qs in [&queries[..1], &queries[..]] {
-                let batch = store.search_batch(qs, opts).unwrap();
+                let batch = store.search_rows(qs, opts).unwrap();
                 assert_eq!(batch.len(), qs.len());
                 for (q, got) in qs.iter().zip(&batch) {
                     let want = store.search(q, opts).unwrap();
@@ -922,8 +919,8 @@ fn store_search_batch_matches_single_query_search() {
         }
         // A bad query anywhere in the batch fails the whole batch.
         let mut bad = queries.clone();
-        bad[3] = vec![0.0; dim - 1];
-        assert!(store.search_batch(&bad, &option_sets[0]).is_err());
+        bad[3][1] = f32::NAN;
+        assert!(store.search_rows(&bad, &option_sets[0]).is_err());
     }
 }
 
@@ -989,7 +986,7 @@ fn search_batch_filters_equals_search_per_query() {
                 ..SearchOptions::default()
             };
             let got = store
-                .search_batch_filters(&queries, &filters, &opts)
+                .search_rows_filters(&queries, &filters, &opts)
                 .unwrap();
             assert_eq!(got.len(), nq);
             for (i, r) in got.iter().enumerate() {
@@ -1015,7 +1012,7 @@ fn search_batch_filters_equals_search_per_query() {
         let q = vec![make_vec(dim, 9, 1.0)];
         assert!(
             store
-                .search_batch_filters(&q, &[], &SearchOptions::default())
+                .search_rows_filters(&q, &[], &SearchOptions::default())
                 .is_err()
         );
         let with_filter = SearchOptions {
@@ -1024,7 +1021,7 @@ fn search_batch_filters_equals_search_per_query() {
         };
         assert!(
             store
-                .search_batch_filters(&q, &[None], &with_filter)
+                .search_rows_filters(&q, &[None], &with_filter)
                 .is_err()
         );
     }
@@ -1044,7 +1041,7 @@ fn search_batch_filters_empty_unindexed_and_f64() {
         }),
     ];
     let res_empty = empty
-        .search_batch_filters_f64(&q_f64, &f_pair, &SearchOptions::default())
+        .search_rows_filters(&q_f64, &f_pair, &SearchOptions::default())
         .unwrap();
     assert_eq!(res_empty.len(), 2);
     assert!(res_empty.iter().all(|r| r.hits.is_empty()));
@@ -1052,13 +1049,13 @@ fn search_batch_filters_empty_unindexed_and_f64() {
     let store = VerifiedStore::in_memory(Some(8), Metric::Cosine).unwrap();
     assert!(
         store
-            .search_batch_filters_f64(&[], &[], &SearchOptions::default())
+            .search_batch_filters::<f64>(&[], 8, &[], &SearchOptions::default())
             .unwrap()
             .is_empty()
     );
 
-    let recs: Vec<UpsertRecordF64> = (0..60)
-        .map(|i| UpsertRecordF64 {
+    let recs: Vec<UpsertRecord<f64>> = (0..60)
+        .map(|i| UpsertRecord::<f64> {
             id: Some(format!("r{i}")),
             doc_id: None,
             vector: make_vec(8, i as u64 + 10, 1.0)
@@ -1072,7 +1069,7 @@ fn search_batch_filters_empty_unindexed_and_f64() {
             sparse: None,
         })
         .collect();
-    store.upsert_f64(recs).unwrap();
+    store.upsert(recs).unwrap();
     assert!(store.list_payload_indexes().is_empty());
 
     let queries: Vec<Vec<f64>> = (0..5)
@@ -1104,7 +1101,7 @@ fn search_batch_filters_empty_unindexed_and_f64() {
         ..SearchOptions::default()
     };
     let batch = store
-        .search_batch_filters_f64(&queries, &filters, &opts)
+        .search_rows_filters(&queries, &filters, &opts)
         .unwrap();
     assert_eq!(
         store.list_payload_indexes(),
@@ -1115,7 +1112,7 @@ fn search_batch_filters_empty_unindexed_and_f64() {
     );
     for (i, res) in batch.iter().enumerate() {
         let single = store
-            .search_f64(
+            .search(
                 &queries[i],
                 &SearchOptions {
                     filter: filters[i].clone(),
@@ -1248,13 +1245,13 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
                 "single search {metric:?} {tag}"
             );
             let got_b: Vec<_> = store
-                .search_batch(&queries, &opts)
+                .search_rows(&queries, &opts)
                 .unwrap()
                 .iter()
                 .map(hit_sig)
                 .collect();
             let want_b: Vec<_> = ref_store
-                .search_batch(&queries, &opts)
+                .search_rows(&queries, &opts)
                 .unwrap()
                 .iter()
                 .map(hit_sig)
@@ -1262,13 +1259,13 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
             assert_eq!(got_b, want_b, "batch search {metric:?} {tag}");
 
             let got_bf: Vec<_> = store
-                .search_batch_filters(&queries, &filters, &opts)
+                .search_rows_filters(&queries, &filters, &opts)
                 .unwrap()
                 .iter()
                 .map(hit_sig)
                 .collect();
             let want_bf: Vec<_> = ref_store
-                .search_batch_filters(&queries, &filters, &opts)
+                .search_rows_filters(&queries, &filters, &opts)
                 .unwrap()
                 .iter()
                 .map(hit_sig)
@@ -1381,13 +1378,13 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         "parallel DeadMask single search"
     );
     let par_got: Vec<_> = par_store
-        .search_batch(&par_qs, &par_opts)
+        .search_rows(&par_qs, &par_opts)
         .unwrap()
         .iter()
         .map(hit_sig)
         .collect();
     let par_want: Vec<_> = ref_par
-        .search_batch(&par_qs, &par_opts)
+        .search_rows(&par_qs, &par_opts)
         .unwrap()
         .iter()
         .map(hit_sig)
@@ -1534,10 +1531,10 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
         .unwrap();
     assert_eq!(reopened.state_hash(None).unwrap(), expected_hash);
 
-    // Also exercise auto-UUID ids + f64 bulk path (`UpsertRecordF64`) + exact bulk path (`upsert_exact`)
+    // Also exercise auto-UUID ids + f64 bulk path (`UpsertRecord<f64>`) + exact bulk path (`upsert_exact`)
     // with `Pool(4)` against `Inline`.
-    let bulk_f64: Vec<UpsertRecordF64> = (0..300)
-        .map(|i| UpsertRecordF64 {
+    let bulk_f64: Vec<UpsertRecord<f64>> = (0..300)
+        .map(|i| UpsertRecord::<f64> {
             id: (i % 3 != 0).then(|| format!("f64_{i:04}")),
             doc_id: None,
             vector: make_vec(dim, 12_000 + i as u64, 1.0)
@@ -1567,15 +1564,15 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
             rec.id = Some(format!("auto_{i}"));
         }
     }
-    f64_pool.upsert_f64(f64_det.clone()).unwrap();
-    f64_in.upsert_f64(f64_det).unwrap();
+    f64_pool.upsert(f64_det.clone()).unwrap();
+    f64_in.upsert(f64_det).unwrap();
     assert_eq!(
         f64_pool.state_hash(None).unwrap(),
         f64_in.state_hash(None).unwrap()
     );
 
-    // Unnamed IDs via `upsert_f64` get unique UUIDs.
-    let rand_ids = f64_in.upsert_f64(bulk_f64[..4].to_vec()).unwrap();
+    // Unnamed ids of an f64 upsert get unique UUIDs.
+    let rand_ids = f64_in.upsert(bulk_f64[..4].to_vec()).unwrap();
     assert_eq!(rand_ids.len(), 4);
     assert_ne!(rand_ids[0], rand_ids[3]);
 
@@ -1823,8 +1820,8 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
                 assert_eq!(ids_on, ids_off);
 
                 // Batch & batch_filters parity.
-                let b_off = store.search_batch(&[q.clone(), q2.clone()], &off).unwrap();
-                let b_on = store.search_batch(&[q.clone(), q2.clone()], &on).unwrap();
+                let b_off = store.search_rows(&[q.clone(), q2.clone()], &off).unwrap();
+                let b_on = store.search_rows(&[q.clone(), q2.clone()], &on).unwrap();
                 assert_eq!(b_on.len(), 2);
                 for (a, b) in b_on.iter().zip(b_off.iter()) {
                     assert_eq!(a.cert.k, 3);
@@ -1840,7 +1837,7 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
                 value: json!(1),
             };
             let bf_off = store
-                .search_batch_filters(
+                .search_rows_filters(
                     &[q.clone(), q2.clone()],
                     &[Some(filter.clone()), None],
                     &SearchOptions {
@@ -1851,7 +1848,7 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
                 )
                 .unwrap();
             let bf_on = store
-                .search_batch_filters(
+                .search_rows_filters(
                     &[q.clone(), q2.clone()],
                     &[Some(filter), None],
                     &SearchOptions {
@@ -2177,7 +2174,7 @@ fn cosine_raw_score_separates_adjacent_dots() {
     let results = [
         store.search(&q, &opts).unwrap(),
         store
-            .search_batch(std::slice::from_ref(&q), &opts)
+            .search_rows(std::slice::from_ref(&q), &opts)
             .unwrap()
             .remove(0),
         store.search_mmr(&q, 2, 1.0, &opts).unwrap(),
@@ -2193,4 +2190,70 @@ fn cosine_raw_score_separates_adjacent_dots() {
             assert_eq!(h.score, h.raw_score);
         }
     }
+}
+
+#[test]
+fn search_batch_takes_flat_rows() {
+    let opts = SearchOptions::default();
+    // On an empty store the row width alone splits the batch: one empty result per row.
+    let empty = VerifiedStore::in_memory(None, Metric::Cosine).unwrap();
+    let r = empty.search_batch(&[0.5f32; 6], 3, &opts).unwrap();
+    assert_eq!(r.len(), 2);
+    assert!(r.iter().all(|r| r.hits.is_empty()));
+    assert!(empty.search_batch::<f32>(&[], 0, &opts).unwrap().is_empty());
+    assert!(matches!(
+        empty.search_batch(&[0.5f64, f64::NAN, 0.0, 0.0], 2, &opts),
+        Err(UltrafineError::NonFiniteVector { index: 1 })
+    ));
+
+    let s = VerifiedStore::in_memory(Some(4), Metric::Cosine).unwrap();
+    s.upsert(vec![UpsertRecord {
+        id: Some("a".into()),
+        doc_id: None,
+        vector: vec![1.0f32, 0.0, 0.0, 0.0],
+        payload: json!({}),
+        sparse: None,
+    }])
+    .unwrap();
+    assert!(s.search_batch::<f32>(&[], 4, &opts).unwrap().is_empty());
+    assert!(s.search_batch::<f32>(&[], 0, &opts).unwrap().is_empty());
+    for (len, dim) in [(7, 4), (6, 4), (4, 0)] {
+        assert!(
+            matches!(
+                s.search_batch(&vec![0.5f32; len], dim, &opts),
+                Err(UltrafineError::InvalidParameter(_))
+            ),
+            "{len} values, dim {dim}"
+        );
+    }
+    assert!(matches!(
+        s.search_batch(&[0.5f32; 8], 2, &opts),
+        Err(UltrafineError::DimMismatch {
+            expected: 4,
+            got: 2
+        })
+    ));
+    let mut q = vec![0.5f32; 12];
+    q[9] = f32::INFINITY;
+    assert!(matches!(
+        s.search_batch(&q, 4, &opts),
+        Err(UltrafineError::NonFiniteVector { index: 9 })
+    ));
+    assert!(matches!(
+        s.search_batch_filters(&q, 4, &[None, None, None], &opts),
+        Err(UltrafineError::NonFiniteVector { index: 9 })
+    ));
+    assert!(matches!(
+        s.search_batch_filters(&q[..8], 4, &[None], &opts),
+        Err(UltrafineError::InvalidParameter(_))
+    ));
+    let rows = s
+        .search_batch(&[1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], 4, &opts)
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].hits[0].id, "a");
+    assert_eq!(
+        rows[1].cert,
+        s.search(&[0.0f32, 1.0, 0.0, 0.0], &opts).unwrap().cert
+    );
 }

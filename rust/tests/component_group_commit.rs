@@ -81,18 +81,50 @@ fn copy_dir(src: &Path, dst: &Path) {
 fn policy_names_parse() {
     let _serial = serial();
     assert_eq!(
-        FsyncPolicy::from_str_name(" Group_Commit ", 1, None).unwrap(),
+        " Group_Commit ".parse::<FsyncPolicy>().unwrap(),
         FsyncPolicy::GroupCommit
     );
     assert_eq!(
-        FsyncPolicy::from_str_name("batched", 8, Some(250)).unwrap(),
+        "batched:8:250ms".parse::<FsyncPolicy>().unwrap(),
         FsyncPolicy::Batched {
             max_ops: 8,
             max_ms: Some(250)
         }
     );
-    let err = FsyncPolicy::from_str_name("sometimes", 1, None).unwrap_err();
+    for p in [
+        FsyncPolicy::EveryOp,
+        FsyncPolicy::GroupCommit,
+        FsyncPolicy::None,
+        FsyncPolicy::Batched {
+            max_ops: 3,
+            max_ms: None,
+        },
+        FsyncPolicy::Batched {
+            max_ops: 64,
+            max_ms: Some(5),
+        },
+    ] {
+        assert_eq!(p.to_string().parse::<FsyncPolicy>().unwrap(), p, "{p}");
+    }
+    let err = "sometimes".parse::<FsyncPolicy>().unwrap_err();
     assert!(err.to_string().contains("group_commit"), "{err}");
+    for bad in [
+        "batched",
+        "batched:",
+        "batched:0",
+        "batched:x",
+        "batched:4:5",
+        "batched:4:xms",
+        "batched:-1",
+    ] {
+        assert!(
+            matches!(
+                bad.parse::<FsyncPolicy>(),
+                Err(UltrafineError::InvalidParameter(_))
+            ),
+            "{bad}"
+        );
+    }
 }
 
 /// 8 writers × mixed single-record calls under `GroupCommit`, with a tiny `wal_max_ops` so
@@ -650,7 +682,7 @@ fn change(s: &VerifiedStore, tag: &str, n: usize) {
         .unwrap();
     for i in (0..n).step_by(9) {
         // `false` for ids an earlier call deleted.
-        s.update(&format!("b{i}"), None, Some(json!({ "p": tag })))
+        s.replace_payload(&format!("b{i}"), json!({ "p": tag }))
             .unwrap();
     }
     s.delete(

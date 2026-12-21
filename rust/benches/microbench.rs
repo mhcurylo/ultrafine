@@ -311,6 +311,23 @@ mod meta_index_filter {
         };
         bencher.bench_local(|| store.search(black_box(&q), black_box(&opts)).unwrap());
     }
+
+    /// Unfiltered store search over all 10k rows: query preparation plus Pass 1 on every row.
+    #[divan::bench]
+    fn unfiltered_search_10k_f32(bencher: Bencher) {
+        let (_tmp, store, q, _) = build_10k_store(false);
+        let opts = SearchOptions::default();
+        bencher.bench_local(|| store.search(black_box(&q), black_box(&opts)).unwrap());
+    }
+
+    /// As `unfiltered_search_10k_f32` with an `f64` query (same codes).
+    #[divan::bench]
+    fn unfiltered_search_10k_f64(bencher: Bencher) {
+        let (_tmp, store, q, _) = build_10k_store(false);
+        let q: Vec<f64> = q.iter().map(|&x| f64::from(x)).collect();
+        let opts = SearchOptions::default();
+        bencher.bench_local(|| store.search(black_box(&q), black_box(&opts)).unwrap());
+    }
 }
 
 #[divan::bench_group(name = "5_wal_durability")]

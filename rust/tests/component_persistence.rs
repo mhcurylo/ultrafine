@@ -235,7 +235,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
             },
         ])
         .unwrap();
-    loaded.delete(&["id_0".into(), "id_1".into()]).unwrap();
+    loaded.delete(&["id_0", "id_1"]).unwrap();
     let pre_compact = loaded
         .search(
             &queries[..384],

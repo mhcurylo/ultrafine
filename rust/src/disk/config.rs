@@ -31,28 +31,59 @@ pub enum FsyncPolicy {
     None,
 }
 
-impl FsyncPolicy {
-    /// Parse a policy name (`"every_op"`, `"group_commit"`, `"batched"`, `"none"`);
-    /// `batch_size` / `batch_ms` configure `batched`.
-    pub fn from_str_name(name: &str, batch_size: usize, batch_ms: Option<u64>) -> Result<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "every_op" => Ok(Self::EveryOp),
-            "group_commit" => Ok(Self::GroupCommit),
-            "batched" => {
-                if batch_size == 0 {
-                    return Err(UltrafineError::InvalidParameter(
-                        "fsync_batch_size must be >= 1 for batched policy".to_string(),
-                    ));
-                }
-                Ok(Self::Batched {
-                    max_ops: batch_size,
-                    max_ms: batch_ms,
-                })
-            }
-            "none" => Ok(Self::None),
-            other => Err(UltrafineError::InvalidParameter(format!(
-                "unsupported fsync_policy '{other}' (expected every_op, group_commit, batched, or none)"
-            ))),
+impl std::str::FromStr for FsyncPolicy {
+    type Err = UltrafineError;
+
+    /// The form `Display` writes, case-insensitive, surrounding whitespace ignored:
+    /// `"every_op"`, `"group_commit"`, `"none"`, `"batched:<max_ops>"` or
+    /// `"batched:<max_ops>:<max_ms>ms"`.
+    ///
+    /// # Errors
+    /// `InvalidParameter` for any other form, `max_ops == 0`, or a count that does not fit.
+    fn from_str(s: &str) -> Result<Self> {
+        let name = s.trim().to_ascii_lowercase();
+        let bad = || {
+            UltrafineError::InvalidParameter(format!(
+                "unsupported fsync_policy '{name}' (expected every_op, group_commit, none, \
+                 batched:<max_ops> or batched:<max_ops>:<max_ms>ms)"
+            ))
+        };
+        match name.as_str() {
+            "every_op" => return Ok(Self::EveryOp),
+            "group_commit" => return Ok(Self::GroupCommit),
+            "none" => return Ok(Self::None),
+            _ => {}
+        }
+        let rest = name.strip_prefix("batched:").ok_or_else(bad)?;
+        let (ops, ms) = match rest.split_once(':') {
+            Some((ops, ms)) => (ops, Some(ms.strip_suffix("ms").ok_or_else(bad)?)),
+            None => (rest, None),
+        };
+        let max_ops: usize = ops.parse().map_err(|_| bad())?;
+        if max_ops == 0 {
+            return Err(UltrafineError::InvalidParameter(
+                "batched fsync_policy needs max_ops >= 1".to_string(),
+            ));
+        }
+        let max_ms = ms.map(str::parse::<u64>).transpose().map_err(|_| bad())?;
+        Ok(Self::Batched { max_ops, max_ms })
+    }
+}
+
+impl std::fmt::Display for FsyncPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EveryOp => f.write_str("every_op"),
+            Self::GroupCommit => f.write_str("group_commit"),
+            Self::None => f.write_str("none"),
+            Self::Batched {
+                max_ops,
+                max_ms: None,
+            } => write!(f, "batched:{max_ops}"),
+            Self::Batched {
+                max_ops,
+                max_ms: Some(ms),
+            } => write!(f, "batched:{max_ops}:{ms}ms"),
         }
     }
 }

@@ -1,6 +1,8 @@
 //! TTL as data: the reserved `expires_at_ms` payload key, the injectable clock, read-side
 //! hiding (inside the candidate filter, before top-k) and `purge_expired` (ordinary deletes).
 
+mod common;
+use common::SearchRows;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -201,7 +203,7 @@ fn search_hides_expired_before_top_k() {
                 ..SearchOptions::default()
             };
             assert_eq!(hit_ids(&store, &q, &filtered), got);
-            let batch = store.search_batch(std::slice::from_ref(&q), &opts).unwrap();
+            let batch = store.search_rows(std::slice::from_ref(&q), &opts).unwrap();
             assert_eq!(batch[0].hits.len(), got.len());
         }
     }
@@ -225,7 +227,7 @@ fn expired_records_cannot_be_updated_but_can_be_replaced() {
     clock.set(200);
     assert!(store.get("r1").unwrap().is_none());
     assert!(!store.patch_payload("r1", json!({"a": 1})).unwrap());
-    assert!(!store.update("r1", None, Some(json!({}))).unwrap());
+    assert!(!store.replace_payload("r1", json!({})).unwrap());
     assert!(!store.update("r1", Some(&vec_for(5)), None).unwrap());
     // Upsert resurrects it (a new record), without expiry.
     store.upsert(vec![rec(1, json!({"v": 2}))]).unwrap();
@@ -242,7 +244,7 @@ fn expired_records_cannot_be_updated_but_can_be_replaced() {
     assert_eq!(store.stats().ttl_records, 0);
     // update() replacing the payload re-derives the expiry.
     store
-        .update("r1", None, Some(json!({"expires_at_ms": 5})))
+        .replace_payload("r1", json!({"expires_at_ms": 5}))
         .unwrap();
     assert!(store.get("r1").unwrap().is_none());
     // delete() still removes an expired-but-unpurged record.
@@ -267,10 +269,10 @@ fn invalid_expiry_is_rejected_before_writing() {
     store.upsert(vec![rec(0, json!({}))]).unwrap();
     let bad = json!({"expires_at_ms": "soon"});
     assert!(store.patch_payload("r0", bad.clone()).is_err());
-    assert!(store.update("r0", None, Some(bad.clone())).is_err());
+    assert!(store.replace_payload("r0", bad.clone()).is_err());
     assert!(
         store
-            .upsert_f64(vec![ultrafine_vec::UpsertRecordF64 {
+            .upsert(vec![ultrafine_vec::UpsertRecord::<f64> {
                 id: Some("f".into()),
                 doc_id: None,
                 vector: vec![1.0; DIM],
@@ -437,7 +439,7 @@ fn expiries_survive_checkpoint_and_compaction() {
         store
             .upsert((0..n).map(|i| rec(i, ttl_payload(i))).collect())
             .unwrap();
-        store.delete(&["r0".into(), "r3".into()]).unwrap();
+        store.delete(&["r0", "r3"]).unwrap();
         store.checkpoint().unwrap();
     }
     let want = |now| -> Vec<String> {
@@ -498,7 +500,7 @@ fn wal_replay_and_clear_track_expiry() {
             .patch_payload("r2", json!({"expires_at_ms": 5}))
             .unwrap();
         store
-            .update("r1", None, Some(json!({"expires_at_ms": 30})))
+            .replace_payload("r1", json!({"expires_at_ms": 30}))
             .unwrap();
     }
     let store = open(tmp.path(), &clock);
@@ -605,7 +607,7 @@ proptest::proptest! {
                     let id = format!("r{i}");
                     // An expired record is invisible, so `update` leaves it alone.
                     let visible = model.get(&id).is_some_and(|x| x.is_none_or(|at| at > clock.now_ms()));
-                    let changed = store.update(&id, None, Some(exp_payload(i, e))).unwrap();
+                    let changed = store.replace_payload(&id, exp_payload(i, e)).unwrap();
                     proptest::prop_assert_eq!(changed, visible);
                     if changed {
                         model.insert(id, e);
@@ -672,7 +674,7 @@ fn layered_expiry_survives_concurrent_folds() {
         spawn(Box::new(|s, k| {
             let i = ((k * 13) % 4000) as usize;
             let e = (k % 4 != 0).then_some(1 + (k * 7) % 500);
-            s.update(&format!("r{i}"), None, Some(exp_payload(i, e)))
+            s.replace_payload(&format!("r{i}"), exp_payload(i, e))
                 .unwrap();
         })),
         spawn(Box::new(|s, _| {
@@ -731,7 +733,7 @@ fn expiry_delta_folds_under_a_held_snapshot() {
         let e = (!i.is_multiple_of(3)).then_some(150 + (i as u64 % 200));
         assert!(
             store
-                .update(&format!("r{i}"), None, Some(exp_payload(i, e)))
+                .replace_payload(&format!("r{i}"), exp_payload(i, e))
                 .unwrap()
         );
         model.insert(format!("r{i}"), e);
@@ -744,7 +746,7 @@ fn expiry_delta_folds_under_a_held_snapshot() {
     check_ttl_model(&store, &model, 250);
     drop(pin);
     let e = Some(400);
-    assert!(store.update("r3", None, Some(exp_payload(3, e))).unwrap());
+    assert!(store.replace_payload("r3", exp_payload(3, e)).unwrap());
     model.insert("r3".to_string(), e);
     check_ttl_model(&store, &model, 250);
     clock.set(500);

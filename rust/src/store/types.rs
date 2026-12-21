@@ -12,24 +12,15 @@ use crate::types::{Metric, S_REF, TiePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Input record for `VerifiedStore::upsert` (`f32`).
+/// Input record for [`VerifiedStore::upsert`], with `f32` (default) or `f64` coordinates.
 #[derive(Debug, Clone)]
-pub struct UpsertRecord {
+pub struct UpsertRecord<T = f32> {
+    /// Record id; `None` assigns a random UUID v4.
     pub id: Option<String>,
     pub doc_id: Option<String>,
-    pub vector: Vec<f32>,
+    pub vector: Vec<T>,
     pub payload: Value,
     /// Optional sparse part (integer weights; see [`VerifiedStore::quantize_sparse`]).
-    pub sparse: Option<SparseVector>,
-}
-
-/// Input record for `VerifiedStore::upsert_f64` (`f64`).
-#[derive(Debug, Clone)]
-pub struct UpsertRecordF64 {
-    pub id: Option<String>,
-    pub doc_id: Option<String>,
-    pub vector: Vec<f64>,
-    pub payload: Value,
     pub sparse: Option<SparseVector>,
 }
 

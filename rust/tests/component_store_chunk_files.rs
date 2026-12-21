@@ -90,13 +90,13 @@ fn fixture(dir: &Path) -> [u8; 32] {
     )
     .unwrap();
     for i in 1..6 {
-        s.update(&format!("k{i}"), None, Some(json!({ "tag": "c" })))
+        s.replace_payload(&format!("k{i}"), json!({ "tag": "c" }))
             .unwrap();
     }
     s.delete(&["k10".to_string(), "k11".to_string()]).unwrap();
     s.checkpoint().unwrap();
     for i in [20, 40, 60] {
-        s.update(&format!("k{i}"), None, Some(json!({ "tag": "d" })))
+        s.replace_payload(&format!("k{i}"), json!({ "tag": "d" }))
             .unwrap();
     }
     s.checkpoint().unwrap();
@@ -368,7 +368,7 @@ fn large_and_patch_only_chunks_reopen() {
     )
     .unwrap();
     s.checkpoint().unwrap();
-    s.update("k5", None, Some(json!({ "p": 1 }))).unwrap();
+    s.replace_payload("k5", json!({ "p": 1 })).unwrap();
     s.checkpoint().unwrap();
     let m = read_manifest(tmp.path()).unwrap();
     assert_eq!(m.chunks.len(), 2, "{m:?}");

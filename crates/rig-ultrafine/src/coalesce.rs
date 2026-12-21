@@ -3,7 +3,7 @@
 //! A caller that finds the store idle becomes the leader: it starts one blocking task that
 //! runs its query at once (no wait, no timer). Callers arriving while that scan runs queue up.
 //! When the scan ends, the same blocking task pops up to `max_batch` compatible queries and
-//! runs them as one `search_batch_f64` on the store's whole budget, repeating until the queue
+//! runs them as one `search_batch` on the store's whole budget, repeating until the queue
 //! is empty. One scan at a time reads the codes once for up to `max_batch` queries, so memory
 //! traffic per query falls as load rises. No thread outlives the queue.
 
@@ -171,16 +171,17 @@ fn run_group(store: &VerifiedStore, group: Vec<Pending>) -> Vec<(oneshot::Sender
     let opts = group[0].opts.clone();
     let (queries, txs): (Vec<Vec<f64>>, Vec<_>) =
         group.into_iter().map(|p| (p.query, p.tx)).unzip();
-    let alone =
-        |q: &[f64]| -> Hits { store.search_f64(q, &opts).map(|r| r.hits).map_err(Arc::new) };
+    let alone = |q: &[f64]| -> Hits { store.search(q, &opts).map(|r| r.hits).map_err(Arc::new) };
     let results: Vec<Hits> = if queries.len() == 1 {
         vec![alone(&queries[0])]
     } else {
-        match store.search_batch_f64(&queries, &opts) {
-            Ok(rs) => rs.into_iter().map(|r| Ok(r.hits)).collect(),
-            // One bad query (e.g. a wrong dimension) fails the batch: answer each on its own,
-            // so every caller gets exactly what a lone `search_f64` returns.
-            Err(_) => queries.iter().map(|q| alone(q)).collect(),
+        let dim = queries[0].len();
+        let same_width = queries.iter().all(|q| q.len() == dim);
+        match same_width.then(|| store.search_batch(&queries.concat(), dim, &opts)) {
+            Some(Ok(rs)) => rs.into_iter().map(|r| Ok(r.hits)).collect(),
+            // Rows of different widths, or one bad query (a wrong dimension, a NaN), fail the
+            // batch: answer each on its own, so every caller gets what a lone `search` returns.
+            _ => queries.iter().map(|q| alone(q)).collect(),
         }
     };
     txs.into_iter().zip(results).collect()
@@ -189,7 +190,7 @@ fn run_group(store: &VerifiedStore, group: Vec<Pending>) -> Vec<(oneshot::Sender
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ultrafine_vec::{Metric, UpsertRecordF64};
+    use ultrafine_vec::{Metric, UpsertRecord};
 
     fn store() -> Arc<VerifiedStore> {
         let s = VerifiedStore::options()
@@ -199,7 +200,7 @@ mod tests {
             .in_memory()
             .unwrap();
         let recs = (0..50)
-            .map(|i| UpsertRecordF64 {
+            .map(|i| UpsertRecord::<f64> {
                 id: Some(format!("r{i:02}")),
                 doc_id: None,
                 vector: vec![1.0, f64::from(i % 7), f64::from(i % 3), 0.5],
@@ -207,7 +208,7 @@ mod tests {
                 sparse: None,
             })
             .collect();
-        s.upsert_f64(recs).unwrap();
+        s.upsert(recs).unwrap();
         Arc::new(s)
     }
 
@@ -238,7 +239,7 @@ mod tests {
     }
 
     fn alone(s: &VerifiedStore, q: &[f64], k: usize) -> Vec<String> {
-        let r = s.search_f64(q, &opts(k)).unwrap();
+        let r = s.search(q, &opts(k)).unwrap();
         r.hits.into_iter().map(|h| h.id).collect()
     }
 

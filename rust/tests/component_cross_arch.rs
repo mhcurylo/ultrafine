@@ -9,6 +9,8 @@
 //! float expressions into FMA and `sqrt` / `/` are correctly rounded, so it should be bit-identical
 //! too; `golden_mmr_transcript` checks that rather than assuming it.
 
+mod common;
+use common::SearchRows;
 use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, StoreSearchResult, UpsertRecord, VerifiedStore,
@@ -134,13 +136,13 @@ fn transcript(metric: Metric) -> String {
                 out += &a;
             }
             let batch: Vec<String> = s
-                .search_batch(&qs, &opts(true))
+                .search_rows(&qs, &opts(true))
                 .unwrap()
                 .iter()
                 .map(line)
                 .collect();
             let serial: Vec<String> = s
-                .search_batch(&qs, &opts(false))
+                .search_rows(&qs, &opts(false))
                 .unwrap()
                 .iter()
                 .map(line)

@@ -255,6 +255,15 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
         ]
     with pytest.raises(UltrafineValueError):
         store.search_batch(Q[:2], k=2, filters=[None])
+    rows = [list(map(float, Q[0])), list(map(float, Q[1]))]
+    assert [h["id"] for h in store.search_batch(rows, k=2)[1].hits] == [
+        h["id"] for h in store.search(Q[1], k=2).hits
+    ]
+    assert store.search_batch([], k=2) == []
+    with pytest.raises(UltrafineValueError):
+        store.search_batch([rows[0], rows[1][:-1]], k=2)
+    with pytest.raises(UltrafineValueError):
+        store.search_batch(np.zeros((2, 0), dtype=np.float32), k=2)
 
     store.delete(["doc_01", "doc_02"])
     assert store.delete_by_doc_id("parent_01") == 4

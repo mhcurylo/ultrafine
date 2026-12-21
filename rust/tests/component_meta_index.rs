@@ -2,6 +2,8 @@
 //! - Opt-in `roaring::RoaringBitmap` + `BTreeMap` metadata indexes (`Keyword`, `Integer`, `Float`, `Bool`, `Datetime`)
 //! - Strict `patch_payload`, fast `count(filter?)`, `stats()` observability, and concurrent hot `snapshot()`
 
+mod common;
+use common::SearchRows;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -395,8 +397,8 @@ proptest! {
                         "rank": doc_idx as i64,
                         "created": "2025-03-10T12:00:00Z",
                     });
-                    let r1 = oracle.update(&id, None, Some(p.clone())).unwrap();
-                    let r2 = indexed.update(&id, None, Some(p)).unwrap();
+                    let r1 = oracle.replace_payload(&id, p.clone()).unwrap();
+                    let r2 = indexed.replace_payload(&id, p).unwrap();
                     prop_assert_eq!(r1, r2);
                 }
                 MutationOp::Delete { doc_idx } => {
@@ -468,27 +470,27 @@ proptest! {
 #[test]
 fn component_meta_index_lifecycle_persistence_and_compact() {
     assert_eq!(
-        FieldIndexType::from_str_name("keyword").unwrap().as_str(),
+        "keyword".parse::<FieldIndexType>().unwrap().to_string(),
         "keyword"
     );
     assert_eq!(
-        FieldIndexType::from_str_name("int").unwrap().as_str(),
+        "int".parse::<FieldIndexType>().unwrap().to_string(),
         "integer"
     );
     assert_eq!(
-        FieldIndexType::from_str_name("FLOAT").unwrap().as_str(),
+        "FLOAT".parse::<FieldIndexType>().unwrap().to_string(),
         "float"
     );
     assert_eq!(
-        FieldIndexType::from_str_name("boolean").unwrap().as_str(),
+        "boolean".parse::<FieldIndexType>().unwrap().to_string(),
         "bool"
     );
     assert_eq!(
-        FieldIndexType::from_str_name("date").unwrap().as_str(),
+        "date".parse::<FieldIndexType>().unwrap().to_string(),
         "datetime"
     );
     assert!(matches!(
-        FieldIndexType::from_str_name("geo"),
+        "geo".parse::<FieldIndexType>(),
         Err(UltrafineError::InvalidParameter(_))
     ));
 
@@ -696,17 +698,16 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
         )
         .unwrap();
     store
-        .update(
+        .replace_payload(
             "rec_01",
-            None,
-            Some(json!({
+            json!({
                 "tenant": "acme",
                 "year": 2024,
                 "weight": 9.5,
                 "active": true,
                 "published": "2024-01-01T00:00:00Z",
                 "nested": { "tier": "gold" }
-            })),
+            }),
         )
         .unwrap();
     let del_old = FilterExpr::Lt {
@@ -877,9 +878,9 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     let q = &queries[0..384];
     let q64: Vec<f64> = q.iter().map(|&x| x as f64).collect();
     let _ = store.search(q, &SearchOptions::default()).unwrap();
-    let _ = store.search_f64(&q64, &SearchOptions::default()).unwrap();
+    let _ = store.search(&q64, &SearchOptions::default()).unwrap();
     let _ = store
-        .search_batch(&[q.to_vec(), q.to_vec()], &SearchOptions::default())
+        .search_rows(&[q.to_vec(), q.to_vec()], &SearchOptions::default())
         .unwrap();
     let st = store.stats();
     assert_eq!(st.count, 16);
@@ -1175,7 +1176,7 @@ proptest! {
                         MutationOp::UpdatePayload { doc_idx, active } => {
                             let id = format!("id_{:02}", doc_idx % n_init);
                             let p = json!({ "tag": "rust", "active": active, "score": 2.5 });
-                            store.update(&id, None, Some(p)).unwrap();
+                            store.replace_payload(&id, p).unwrap();
                             id
                         }
                         MutationOp::Delete { doc_idx } => {
@@ -1201,7 +1202,7 @@ proptest! {
                         if k % 2 == 0 {
                             store.delete(std::slice::from_ref(&id)).unwrap();
                         } else {
-                            store.update(&id, None, Some(gen_rich_payload(seed * 3 + k))).unwrap();
+                            store.replace_payload(&id, gen_rich_payload(seed * 3 + k)).unwrap();
                         }
                         refresh(&store, &mut model, &id);
                     }
@@ -1267,7 +1268,7 @@ fn layered_meta_index_survives_concurrent_folds() {
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let id = format!("w{}", (k * 13) % 4000);
                 store
-                    .update(&id, None, Some(gen_rich_payload(k * 5 + 1)))
+                    .replace_payload(&id, gen_rich_payload(k * 5 + 1))
                     .unwrap();
                 k += 1;
             }

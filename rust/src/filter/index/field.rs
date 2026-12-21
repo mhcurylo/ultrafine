@@ -27,9 +27,15 @@ pub enum FieldIndexType {
     Datetime,
 }
 
-impl FieldIndexType {
-    /// Parse a field index type name (case-insensitive).
-    pub fn from_str_name(s: &str) -> Result<Self> {
+impl std::str::FromStr for FieldIndexType {
+    type Err = UltrafineError;
+
+    /// Case-insensitive, surrounding whitespace ignored: `"keyword"`, `"integer"` (also
+    /// `"int"`), `"float"`, `"bool"` (also `"boolean"`), `"datetime"` (also `"date"`).
+    ///
+    /// # Errors
+    /// `InvalidParameter` for any other name.
+    fn from_str(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "keyword" => Ok(Self::Keyword),
             "integer" | "int" => Ok(Self::Integer),
@@ -41,7 +47,16 @@ impl FieldIndexType {
             ))),
         }
     }
+}
 
+impl std::fmt::Display for FieldIndexType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FieldIndexType {
+    /// `"keyword"`, `"integer"`, `"float"`, `"bool"` or `"datetime"`: the name `Display` writes.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {

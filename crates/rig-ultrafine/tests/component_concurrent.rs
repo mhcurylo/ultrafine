@@ -139,7 +139,7 @@ fn request(i: usize) -> VectorSearchRequest<Filter<serde_json::Value>> {
 
 type Ranked = Vec<(String, u64)>;
 
-/// What `request(i)` must return: one `search_f64` on the store, one thread, no batching, with
+/// What `request(i)` must return: one `search` on the store, one thread, no batching, with
 /// the options the adapter sets (cosine: thresholds on raw scores, dedup by document).
 fn reference(s: &UltrafineVectorStore, i: usize) -> Ranked {
     let q = &query_vectors()[&format!("q{}", i % 64)];
@@ -165,7 +165,7 @@ fn reference(s: &UltrafineVectorStore, i: usize) -> Ranked {
         threads: INLINE,
         ..SearchOptions::default()
     };
-    let r = s.store().search_f64(q, &opts).unwrap();
+    let r = s.store().search(q, &opts).unwrap();
     r.hits
         .into_iter()
         .map(|h| (h.doc_id.unwrap_or(h.id), h.raw_score.to_bits()))
@@ -259,7 +259,7 @@ async fn same_filter_calls_coalesce_and_equal_sequential() {
             };
             let q = &query_vectors()[&format!("q{}", i % 64)];
             s.store()
-                .search_f64(q, &opts)
+                .search(q, &opts)
                 .unwrap()
                 .hits
                 .into_iter()

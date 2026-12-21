@@ -25,8 +25,7 @@ pub use types::{
     CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
     HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue,
     ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions, SparseSearchResult,
-    StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64,
-    VerifyReport,
+    StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, VerifyReport,
 };
 
 use crate::disk::wal::DirLock;

@@ -85,10 +85,9 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     // Mutate on top of DiskBacked (delta payload update, new upsert, overwrite, delete) then checkpoint gen 2
     assert!(
         store
-            .update(
+            .replace_payload(
                 "doc_00",
-                None,
-                Some(json!({"idx": 0, "tenant": "acme", "text": "patched_00"}))
+                json!({"idx": 0, "tenant": "acme", "text": "patched_00"})
             )
             .unwrap()
     );
@@ -101,10 +100,7 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
             sparse: None,
         }])
         .unwrap();
-    assert_eq!(
-        store.delete(&["doc_01".into(), "doc_02".into()]).unwrap(),
-        2
-    );
+    assert_eq!(store.delete(&["doc_01", "doc_02"]).unwrap(), 2);
 
     assert_eq!(
         store.get("doc_00").unwrap().unwrap().payload["text"],
@@ -115,13 +111,7 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
         "delta_new_20"
     );
     assert!(store.get("doc_01").unwrap().is_none());
-    assert_eq!(
-        store
-            .get_many(&["doc_00".into(), "doc_03".into()])
-            .unwrap()
-            .len(),
-        2
-    );
+    assert_eq!(store.get_many(&["doc_00", "doc_03"]).unwrap().len(), 2);
     assert_eq!(store.list(None, Some(5)).unwrap().len(), 5);
 
     let res = store
@@ -456,11 +446,11 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
     auto_store.upsert(recs).unwrap();
     assert_eq!(auto_store.gen_id(), 1);
     // 1 / 8 = 0.125 < 0.25 -> no auto-compact yet
-    auto_store.delete(&["a_0".into()]).unwrap();
+    auto_store.delete(&["a_0"]).unwrap();
     assert_eq!(auto_store.info().tombstones, 1);
     assert_eq!(auto_store.gen_id(), 1);
     // 2 / 8 = 0.25 >= 0.25 -> triggers streaming compaction automatically!
-    auto_store.delete(&["a_1".into()]).unwrap();
+    auto_store.delete(&["a_1"]).unwrap();
     assert_eq!(auto_store.info().tombstones, 0);
     assert_eq!(auto_store.len(), 6);
     assert_eq!(auto_store.gen_id(), 2);
@@ -576,8 +566,8 @@ proptest! {
             .collect();
         store.upsert(recs).unwrap();
         store.checkpoint().unwrap();
-        store.delete(&["id_01".into(), "id_07".into()]).unwrap();
-        store.update("id_02", None, Some(json!({"bucket": 0, "i": 2}))).unwrap();
+        store.delete(&["id_01", "id_07"]).unwrap();
+        store.replace_payload("id_02", json!({"bucket": 0, "i": 2})).unwrap();
 
         let allowed_ids = use_id_filter.then(|| {
             mask_ids.iter().map(|i| format!("id_{i:02}")).collect::<Vec<_>>()

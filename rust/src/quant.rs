@@ -267,3 +267,60 @@ mod tests {
         }
     }
 }
+
+/// Float coordinate type accepted by the `VerifiedStore` vector APIs: `f32` or `f64`.
+///
+/// Both widen exactly to `f64` before quantization, so an `f32` vector and its `f64` widening
+/// produce the same codes, norms, results and certificates. Sealed: no other type implements it.
+pub trait FloatElem: sealed::Sealed + Copy + Send + Sync + 'static {}
+
+impl FloatElem for f32 {}
+impl FloatElem for f64 {}
+
+pub(crate) mod sealed {
+    use crate::error::Result;
+
+    /// The per-type quantization entry points behind [`super::FloatElem`].
+    #[allow(
+        unnameable_types,
+        reason = "unnameable outside the crate, so no other type can implement FloatElem"
+    )]
+    pub trait Sealed: Sized {
+        /// `NonFiniteVector` at the first `NaN` / `Inf` coordinate.
+        fn validate_finite(src: &[Self]) -> Result<()>;
+        /// Unit codes padded to `padded_dim`, and the Q20.20 norm.
+        fn prepare_unit_padded(src: &[Self], padded_dim: usize) -> Result<(Vec<i16>, u64)>;
+        /// Unit codes written into `dst` (`dst.len() >= src.len()`), returning the Q20.20 norm.
+        fn prepare_unit_into(src: &[Self], dst: &mut [i16]) -> Result<u64>;
+    }
+
+    impl Sealed for f32 {
+        #[inline]
+        fn validate_finite(src: &[Self]) -> Result<()> {
+            super::validate_finite_f32(src)
+        }
+        #[inline]
+        fn prepare_unit_padded(src: &[Self], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
+            super::prepare_unit_f32_padded(src, padded_dim)
+        }
+        #[inline]
+        fn prepare_unit_into(src: &[Self], dst: &mut [i16]) -> Result<u64> {
+            super::prepare_unit_f32_into(src, dst)
+        }
+    }
+
+    impl Sealed for f64 {
+        #[inline]
+        fn validate_finite(src: &[Self]) -> Result<()> {
+            super::validate_finite_f64(src)
+        }
+        #[inline]
+        fn prepare_unit_padded(src: &[Self], padded_dim: usize) -> Result<(Vec<i16>, u64)> {
+            super::prepare_unit_f64_padded(src, padded_dim)
+        }
+        #[inline]
+        fn prepare_unit_into(src: &[Self], dst: &mut [i16]) -> Result<u64> {
+            super::prepare_unit_f64_into(src, dst)
+        }
+    }
+}

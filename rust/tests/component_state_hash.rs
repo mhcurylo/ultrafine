@@ -100,7 +100,7 @@ fn hash_is_independent_of_physical_layout() {
         over.payload = json!({"x": 1});
         s.upsert(vec![over]).unwrap();
         s.upsert(vec![rec(3)]).unwrap();
-        s.delete(&["junk".into(), "r010".into()]).unwrap();
+        s.delete(&["junk", "r010"]).unwrap();
         s.upsert(vec![rec(10)]).unwrap();
         s.create_payload_index("i", FieldIndexType::Integer)
             .unwrap();
@@ -238,7 +238,7 @@ fn empty_store_hashes_its_dim_and_metric() {
         sparse: None,
     }])
     .unwrap();
-    s.delete(&["a".into()]).unwrap();
+    s.delete(&["a"]).unwrap();
     assert_eq!(s.state_hash(NOW).unwrap(), dim);
 }
 

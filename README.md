@@ -169,7 +169,7 @@ with VerifiedStore.open_or_create("docs", "./db", metric="cosine") as store:
         {"op": "eq", "key": "tenant", "value": "acme"},
         {"op": "gte", "key": "year", "value": 2025},
     ]})
-    hits, cert = store.search(vecs[0], k=2, filter_json=filt)
+    hits, cert = store.search(vecs[0], k=2, filter=filt)
     print([h["id"] for h in hits], cert.ties_beyond_k, store.state_hash().hex())
 ```
 

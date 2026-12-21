@@ -19,8 +19,19 @@ pub(super) fn build_store_config(
     auto_compact_tombstone_ratio: Option<f64>,
     sparse_scale: Option<u32>,
 ) -> PyResult<StoreConfig> {
-    let policy = FsyncPolicy::from_str_name(fsync_policy, fsync_batch_size, fsync_batch_ms)
-        .map_err(to_py_err)?;
+    let policy = if fsync_policy.trim().eq_ignore_ascii_case("batched") {
+        if fsync_batch_size == 0 {
+            return Err(value_err(
+                "fsync_batch_size must be >= 1 for batched policy",
+            ));
+        }
+        FsyncPolicy::Batched {
+            max_ops: fsync_batch_size,
+            max_ms: fsync_batch_ms,
+        }
+    } else {
+        fsync_policy.parse::<FsyncPolicy>().map_err(to_py_err)?
+    };
     let mut cfg = StoreConfig::default()
         .with_fsync_policy(policy)
         .with_wal_max_bytes(wal_max_bytes)
@@ -143,16 +154,43 @@ pub(super) fn extract_vector_f32_or_f64(obj: &Bound<'_, PyAny>) -> PyResult<Vec<
     obj.extract::<Vec<f64>>()
 }
 
+/// A row-major batch of `n` rows of width `dim` (`data.len() == n * dim`).
+pub(super) struct Rows<T> {
+    pub(super) data: Vec<T>,
+    pub(super) n: usize,
+    pub(super) dim: usize,
+}
+
+impl<T: Copy> Rows<T> {
+    /// One owned vector per row.
+    pub(super) fn into_rows(self) -> Vec<Vec<T>> {
+        if self.dim == 0 {
+            return vec![Vec::new(); self.n];
+        }
+        self.data
+            .chunks_exact(self.dim)
+            .map(<[T]>::to_vec)
+            .collect()
+    }
+}
+
 pub(super) enum Vectors2D {
-    F32(Vec<Vec<f32>>),
-    F64(Vec<Vec<f64>>),
+    F32(Rows<f32>),
+    F64(Rows<f64>),
 }
 
 impl Vectors2D {
     pub(super) fn len(&self) -> usize {
         match self {
-            Self::F32(v) => v.len(),
-            Self::F64(v) => v.len(),
+            Self::F32(r) => r.n,
+            Self::F64(r) => r.n,
+        }
+    }
+
+    pub(super) fn dim(&self) -> usize {
+        match self {
+            Self::F32(r) => r.dim,
+            Self::F64(r) => r.dim,
         }
     }
 }
@@ -160,18 +198,18 @@ impl Vectors2D {
 fn extract_rows_contiguous<T: Copy + numpy::Element>(
     arr: &PyReadonlyArray2<'_, T>,
     err_msg: &str,
-) -> PyResult<Vec<Vec<T>>> {
+) -> PyResult<Rows<T>> {
     let shape = arr.shape();
-    let n = shape[0];
-    let d = shape[1];
     let s = arr.as_slice().map_err(|_| value_err(err_msg))?;
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        out.push(s[i * d..(i + 1) * d].to_vec());
-    }
-    Ok(out)
+    Ok(Rows {
+        data: s.to_vec(),
+        n: shape[0],
+        dim: shape[1],
+    })
 }
 
+/// A 2-D `float32` / `float64` array (C-contiguous) or a sequence of equal-length float
+/// sequences; `DimMismatch` for rows of different lengths.
 pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<Vectors2D> {
     if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f32>>() {
         return Ok(Vectors2D::F32(extract_rows_contiguous(
@@ -186,7 +224,18 @@ pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<Vectors2D> 
         )?));
     }
     let rows = obj.extract::<Vec<Vec<f64>>>()?;
-    Ok(Vectors2D::F64(rows))
+    let dim = rows.first().map_or(0, Vec::len);
+    if let Some(bad) = rows.iter().find(|r| r.len() != dim) {
+        return Err(to_py_err(UltrafineError::DimMismatch {
+            expected: dim,
+            got: bad.len(),
+        }));
+    }
+    Ok(Vectors2D::F64(Rows {
+        n: rows.len(),
+        data: rows.concat(),
+        dim,
+    }))
 }
 
 /// Per-row payloads (`None` entries and a missing list become `{}`), length-checked against `n`.

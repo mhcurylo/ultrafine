@@ -4,7 +4,7 @@
 //! store work in `spawn_blocking`, the adapter's `SearchOptions`, one store with one thread budget.
 //!
 //! **Modes table** (default): `C ∈ {1, 4, 8, 16}` Tokio tasks in a closed loop, three ways:
-//! - **A** (no offload): `search_f64` called straight from the async task, whole pool.
+//! - **A** (no offload): `search` called straight from the async task, whole pool.
 //! - **B** (offloaded, unbatched): `spawn_blocking`, each query on one thread.
 //! - **C** (offloaded + coalescer): concurrent unfiltered queries share `search_batch` scans.
 //!
@@ -14,7 +14,7 @@
 //! row mixes 1%-filtered queries into the C=16 storm: they bypass the batcher.
 //!
 //! **`--sweep 1,2,8`**: one caller, one batch of Q queries at a time, exactly as the coalescer runs
-//! a wave (Q = 1: `search_f64`; Q > 1: `search_batch_f64`) on the whole budget. Batch p50 / p99,
+//! a wave (Q = 1: `search`; Q > 1: `search_batch`) on the whole budget. Batch p50 / p99,
 //! ms per query, QPS, and table bytes / batch p50 (the Pass-1 bandwidth the batch achieved).
 //!
 //! **`--slots 1,2,4`**: D-058 emulated without adapter changes: `s` concurrent `spawn_blocking`
@@ -69,7 +69,7 @@ use rig_ultrafine::UltrafineVectorStore;
 use serde_json::{Value, json};
 use ultrafine_vec::Durability;
 use ultrafine_vec::{FilterExpr, INLINE, ThreadBudget};
-use ultrafine_vec::{Metric, SearchOptions, UpsertRecordF64, VerifiedStore};
+use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
 
 const DIM: usize = 768;
 const K: usize = 10;
@@ -246,10 +246,10 @@ async fn run(
                         ..SearchOptions::default()
                     };
                     let r = if mode == Mode::A {
-                        store.search_f64(&queries[qi], &opts).unwrap()
+                        store.search(&queries[qi], &opts).unwrap()
                     } else {
                         let (store, queries) = (Arc::clone(&store), Arc::clone(&queries));
-                        tokio::task::spawn_blocking(move || store.search_f64(&queries[qi], &opts))
+                        tokio::task::spawn_blocking(move || store.search(&queries[qi], &opts))
                             .await
                             .unwrap()
                             .unwrap()
@@ -757,14 +757,14 @@ fn adapter_opts(threads: ultrafine_vec::Threads) -> SearchOptions {
     }
 }
 
-/// One wave as the coalescer runs it: Q = 1 alone, Q > 1 as one `search_batch_f64`.
+/// One wave as the coalescer runs it: Q = 1 alone, Q > 1 as one `search_batch`.
 fn wave(store: &VerifiedStore, qs: &[Vec<f64>], opts: &SearchOptions) -> Vec<Vec<String>> {
     let ids = |hits: Vec<ultrafine_vec::StoreSearchHit>| hits.into_iter().map(|h| h.id).collect();
     if qs.len() == 1 {
-        vec![ids(store.search_f64(&qs[0], opts).unwrap().hits)]
+        vec![ids(store.search(&qs[0], opts).unwrap().hits)]
     } else {
         store
-            .search_batch_f64(qs, opts)
+            .search_batch(&qs.concat(), qs[0].len(), opts)
             .unwrap()
             .into_iter()
             .map(|r| ids(r.hits))
@@ -893,7 +893,7 @@ fn main() {
             .enumerate()
             // Records as `insert_documents` writes them: `<doc>#<chunk>` with a doc id, so the
             // adapter's `dedup_by_doc_id` does real work (4×k fetch, as in production).
-            .map(|(i, v)| UpsertRecordF64 {
+            .map(|(i, v)| UpsertRecord::<f64> {
                 id: Some(format!("d{i:06}#0")),
                 doc_id: Some(format!("d{i:06}")),
                 vector: v,
@@ -901,7 +901,7 @@ fn main() {
                 sparse: None,
             })
             .collect();
-        store.upsert_f64(recs).unwrap();
+        store.upsert(recs).unwrap();
         (store, q, label)
     };
     let store = Arc::new(store);
@@ -925,7 +925,7 @@ fn main() {
     let want_doc: Vec<Vec<String>> = queries
         .iter()
         .map(|q| {
-            let r = store.search_f64(q, &adapter_opts(INLINE)).unwrap();
+            let r = store.search(q, &adapter_opts(INLINE)).unwrap();
             r.hits
                 .into_iter()
                 .map(|h| h.doc_id.unwrap_or(h.id))

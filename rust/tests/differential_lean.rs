@@ -437,7 +437,7 @@ fn run_rust_wal_steps(docs: &[f32], dir: &std::path::Path, steps: &[DiffWalStep]
                         .unwrap()
                         .map_or_else(|| serde_json::json!({}), |r| r.payload);
                     full["ptag"] = serde_json::json!(ptag);
-                    store.update(id, None, Some(full)).unwrap();
+                    store.replace_payload(id, full).unwrap();
                 }
             }
             DiffWalStep::Clear => store.clear().unwrap(),

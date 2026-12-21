@@ -75,7 +75,7 @@ fn build_history(dir: &Path) -> Vec<Snapshot> {
     store
         .upsert((0..6).map(|i| rec(&format!("r{i}"), i)).collect())
         .unwrap();
-    store.delete(&["r5".into()]).unwrap();
+    store.delete(&["r5"]).unwrap();
     store.checkpoint().unwrap();
     let mut seen = vec![(store.last_seq(), state(&store))];
     let mut step = |f: &dyn Fn(&VerifiedStore)| {
@@ -89,7 +89,7 @@ fn build_history(dir: &Path) -> Vec<Snapshot> {
         s.upsert(vec![rec("r0", 100)]).unwrap();
     });
     step(&|s| {
-        s.delete(&["r1".into()]).unwrap();
+        s.delete(&["r1"]).unwrap();
     });
     step(&|s| {
         s.patch_payload("r2", json!({"tag": "x"})).unwrap();
@@ -167,7 +167,7 @@ fn live_backup_links_generation_and_copies_wal_tail() {
         .unwrap();
     store.checkpoint().unwrap();
     store.upsert(vec![rec("tail", 999)]).unwrap();
-    store.delete(&["r3".into()]).unwrap();
+    store.delete(&["r3"]).unwrap();
     let at_backup = state(&store);
 
     // A stray sub-directory inside the generation is not part of the store and is skipped.

@@ -18,7 +18,7 @@ use ultrafine_vec::disk::wal::{
 };
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, StoreError, UpsertRecord,
-    UpsertRecordF64, VerifiedStore,
+    VerifiedStore,
 };
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
@@ -112,7 +112,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     assert!(dir.join("gen_000002").exists());
     assert!(dir.join("wal_000002.bin").exists());
 
-    assert!(store.update("d0", None, Some(json!({"i": 99}))).unwrap());
+    assert!(store.replace_payload("d0", json!({"i": 99})).unwrap());
     store.flush().unwrap();
     store.close().unwrap();
     drop(store);
@@ -142,7 +142,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     assert!(!dir.join("wal_000003.bin").exists());
 
     reloaded
-        .upsert_f64(vec![UpsertRecordF64 {
+        .upsert(vec![UpsertRecord::<f64> {
             id: Some("d4".into()),
             doc_id: None,
             vector: docs[4 * 384..5 * 384].iter().map(|&x| x as f64).collect(),
@@ -189,22 +189,19 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
     let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
     let tmp = TempDir::new().unwrap();
 
-    // Valid FsyncPolicy::from_str_name variants + in-memory checkpoint/flush no-ops
+    // FsyncPolicy names + in-memory checkpoint/flush no-ops
     assert_eq!(
-        FsyncPolicy::from_str_name("every_op", 1, None).unwrap(),
+        "every_op".parse::<FsyncPolicy>().unwrap(),
         FsyncPolicy::EveryOp
     );
     assert_eq!(
-        FsyncPolicy::from_str_name("batched", 4, None).unwrap(),
+        "batched:4".parse::<FsyncPolicy>().unwrap(),
         FsyncPolicy::Batched {
             max_ops: 4,
             max_ms: None
         }
     );
-    assert_eq!(
-        FsyncPolicy::from_str_name("none", 1, None).unwrap(),
-        FsyncPolicy::None
-    );
+    assert_eq!("none".parse::<FsyncPolicy>().unwrap(), FsyncPolicy::None);
     let mem = VerifiedStore::options()
         .name("mem_noop")
         .dim(4)
@@ -242,7 +239,7 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
         ])
         .unwrap();
     store
-        .upsert_f64(vec![UpsertRecordF64 {
+        .upsert(vec![UpsertRecord::<f64> {
             id: Some("f64_c".into()),
             doc_id: Some("grp_3".into()),
             vector: docs[2 * 384..3 * 384].iter().map(|&x| x as f64).collect(),
@@ -258,7 +255,7 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
         )
         .unwrap();
     store
-        .update("f64_c", None, Some(json!({"tag": "patched", "n": 30})))
+        .replace_payload("f64_c", json!({"tag": "patched", "n": 30}))
         .unwrap();
     store.delete_by_doc_id("grp_2").unwrap();
     store
@@ -313,8 +310,8 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
 fn component_wal_and_manifest_corruption_error_paths() {
     let tmp = TempDir::new().unwrap();
 
-    assert!(FsyncPolicy::from_str_name("batched", 0, None).is_err());
-    assert!(FsyncPolicy::from_str_name("unknown", 1, None).is_err());
+    assert!("batched:0".parse::<FsyncPolicy>().is_err());
+    assert!("unknown".parse::<FsyncPolicy>().is_err());
 
     assert!(matches!(
         VerifiedStore::options()
@@ -982,7 +979,7 @@ proptest! {
                     }]).unwrap();
                 }
                 PropAction::UpdatePayload(id_i, v) => {
-                    store.update(&format!("k{id_i}"), None, Some(json!({"v": v}))).unwrap();
+                    store.replace_payload(&format!("k{id_i}"), json!({"v": v})).unwrap();
                 }
                 PropAction::Delete(id_i) => {
                     store.delete(&[format!("k{id_i}")]).unwrap();

@@ -235,10 +235,16 @@ fn measure(
     let (mut q8, mut q256) = (None, None);
     if p.batch && p.floor.is_empty() {
         // Q = 8: block j shares filter j mod b.
-        let blocks = queries.as_chunks::<8>().0;
+        let qdim = queries[0].len();
+        let blocks: Vec<Vec<f32>> = queries
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| b.concat())
+            .collect();
         let run8 = |j: usize| {
             store
-                .search_batch(&blocks[j], &opts(p.filters[j % b].clone(), threads))
+                .search_batch(&blocks[j], qdim, &opts(p.filters[j % b].clone(), threads))
                 .unwrap()
         };
         for j in 0..blocks.len() {
@@ -257,15 +263,21 @@ fn measure(
         }
         q8 = Some(stat(lat, 8));
         // Q = 256: query i has filter i mod b; at least 30 calls.
-        let big: Vec<Vec<f32>> = queries.iter().cycle().take(256).cloned().collect();
+        let big: Vec<f32> = queries
+            .iter()
+            .cycle()
+            .take(256)
+            .flatten()
+            .copied()
+            .collect();
         let fs: Vec<Option<FilterExpr>> = (0..256).map(|i| p.filters[i % b].clone()).collect();
         let o = opts(None, threads);
-        let r = store.search_batch_filters(&big, &fs, &o).unwrap();
+        let r = store.search_batch_filters(&big, qdim, &fs, &o).unwrap();
         answers.extend(r.iter().map(hits));
         let mut lat = Vec::new();
         for _ in 0..reps.max(30) {
             let t0 = Instant::now();
-            std::hint::black_box(store.search_batch_filters(&big, &fs, &o).unwrap());
+            std::hint::black_box(store.search_batch_filters(&big, qdim, &fs, &o).unwrap());
             lat.push(t0.elapsed().as_secs_f64() * 1e3);
         }
         q256 = Some(stat(lat, 256));

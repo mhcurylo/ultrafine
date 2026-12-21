@@ -14,7 +14,7 @@ use ultrafine_vec::{
 use ultrafine_vec::{INLINE, Threads};
 
 mod common;
-use common::sparse_of;
+use common::{SearchRows, sparse_of};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
@@ -170,7 +170,7 @@ fn boundary_ties_go_to_the_smallest_id_for_every_metric_and_mode() {
                     // Batch: each result equals the single search.
                     let qs = vec![q.clone(), unit(1), q.clone()];
                     let o = opts(3, parallel, filter.clone());
-                    let b = s.search_batch(&qs, &o).unwrap();
+                    let b = s.search_rows(&qs, &o).unwrap();
                     for (qq, rb) in qs.iter().zip(&b) {
                         assert_eq!(key(rb), key(&s.search(qq, &o).unwrap()));
                     }

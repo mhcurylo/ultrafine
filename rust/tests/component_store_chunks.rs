@@ -157,7 +157,7 @@ fn chunks_merge_fold_and_reopen_to_the_model() {
                     } else {
                         json!({ "upd": step, "tag": "t0" })
                     };
-                    assert!(store.update(&id, None, Some(p.clone())).unwrap());
+                    assert!(store.replace_payload(&id, p.clone()).unwrap());
                     model.insert(id, p);
                 }
                 _ => {
@@ -267,7 +267,7 @@ fn crash_after_chunks_recovers_and_drops_orphans() {
         for i in 0..100u64 {
             let id = format!("k{}", i * 7);
             let p = json!({ "late": i, "tag": "t1" });
-            store.update(&id, None, Some(p.clone())).unwrap();
+            store.replace_payload(&id, p.clone()).unwrap();
             model.insert(id, p);
             if i % 10 == 9 {
                 store.delete(&[format!("k{}", 1000 + i)]).unwrap();
@@ -387,7 +387,7 @@ fn folds_keep_chunks_written_meanwhile() {
                                 .unwrap();
                             if i % 5 == 0 {
                                 store
-                                    .update(&id, None, Some(json!({ "w": w, "i": i, "u": 1 })))
+                                    .replace_payload(&id, json!({ "w": w, "i": i, "u": 1 }))
                                     .unwrap();
                             }
                             if i % 7 == 0 {

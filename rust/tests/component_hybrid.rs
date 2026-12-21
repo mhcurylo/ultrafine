@@ -343,7 +343,7 @@ fn hybrid_scopes_ttl_and_rejections() {
     // f64 queries, and a query term no record has.
     let sq2 = SparseVector::new(vec![3, 999], vec![1, 5]).unwrap();
     let f64_ids: Vec<String> = store
-        .search_hybrid_f64(&[1.0, 0.0], &sq2, &hybrid_of(&all, 1, 1))
+        .search_hybrid(&[1.0, 0.0], &sq2, &hybrid_of(&all, 1, 1))
         .unwrap()
         .hits
         .into_iter()
@@ -365,7 +365,7 @@ fn hybrid_scopes_ttl_and_rejections() {
     );
     assert!(
         empty
-            .search_hybrid_f64(&[1.0, 0.0], &sq, &hybrid_of(&all, 1, 1))
+            .search_hybrid(&[1.0, 0.0], &sq, &hybrid_of(&all, 1, 1))
             .unwrap()
             .hits
             .is_empty()

@@ -12,9 +12,7 @@ use crate::disk::config::StoreConfig;
 use crate::engine::{HybridMapSpec, Identity, SCAN_PAR_MIN_DOCS, SearchCertificate, mmr_select};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
-use crate::quant::{
-    prepare_unit_f32_padded, prepare_unit_f64_padded, validate_finite_f32, validate_finite_f64,
-};
+use crate::quant::{FloatElem, in_row};
 use crate::sparse::{SlotScores, SparseVector};
 use crate::threads::{INLINE, Threads};
 use crate::types::{Metric, S_REF, TiePolicy};
@@ -41,45 +39,59 @@ impl SearchTelemetry {
     }
 }
 
-/// A unit query padded to the index width, with its integer norm.
-pub(super) type PaddedQuery = (Vec<i16>, u64);
-
 /// Queries sharing one filter: the filter and their positions in the batch.
 type FilterGroup<'a> = (Option<&'a FilterExpr>, Vec<usize>);
 
-fn prepare_batch_queries<T>(
-    queries: &[Vec<T>],
+/// Rows of a flat row-major batch of `dim`-wide queries; an empty batch has zero rows for any
+/// `dim`.
+fn batch_rows<T>(queries: &[T], dim: usize) -> Result<usize> {
+    if queries.is_empty() {
+        return Ok(0);
+    }
+    if dim == 0 || !queries.len().is_multiple_of(dim) {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "{} query values are not a whole number of rows of dim {dim}",
+            queries.len()
+        )));
+    }
+    Ok(queries.len() / dim)
+}
+
+/// `DimMismatch` unless the batch's row width is the store's dimension.
+fn check_batch_dim(dim: usize, store_dim: usize) -> Result<()> {
+    if dim != store_dim {
+        return Err(UltrafineError::DimMismatch {
+            expected: store_dim,
+            got: dim,
+        });
+    }
+    Ok(())
+}
+
+/// Each `dim`-wide row of `queries` as a unit query padded to `padded_dim`; a
+/// `NonFiniteVector` index counts from the start of `queries`.
+fn prepare_batch_queries<T: FloatElem>(
+    queries: &[T],
     dim: usize,
     padded_dim: usize,
-    prepare: fn(&[T], usize) -> Result<PaddedQuery>,
 ) -> Result<(Vec<Vec<i16>>, Vec<u64>)> {
     queries
-        .iter()
-        .map(|q| {
-            if q.len() != dim {
-                return Err(UltrafineError::DimMismatch {
-                    expected: dim,
-                    got: q.len(),
-                });
-            }
-            prepare(q, padded_dim)
-        })
+        .chunks_exact(dim)
+        .enumerate()
+        .map(|(row, q)| T::prepare_unit_padded(q, padded_dim).map_err(|e| in_row(e, row, dim)))
         .collect::<Result<Vec<_>>>()
         .map(|pairs| pairs.into_iter().unzip())
 }
 
 impl VerifiedStore {
-    fn empty_batch_results<T>(
+    fn empty_batch_results<T: FloatElem>(
         &self,
-        queries: &[Vec<T>],
+        queries: &[T],
+        n: usize,
         opts: &SearchOptions,
-        validate: fn(&[T]) -> Result<()>,
     ) -> Result<Vec<StoreSearchResult>> {
-        for q in queries {
-            validate(q)?;
-        }
-        let out: Vec<StoreSearchResult> = queries
-            .iter()
+        T::validate_finite(queries)?;
+        let out: Vec<StoreSearchResult> = (0..n)
             .map(|_| {
                 let res = StoreSearchResult {
                     hits: Vec::new(),
@@ -92,12 +104,22 @@ impl VerifiedStore {
         Ok(out)
     }
 
-    /// Top-k for one `f32` query, exact relative to `INT16` brute force.
-    pub fn search(&self, query: &[f32], opts: &SearchOptions) -> Result<StoreSearchResult> {
+    /// Top-k for one query, exact relative to `INT16` brute force over the records that pass
+    /// `opts`: hits ordered by (exact key desc, id asc), with a [`SearchCertificate`]. An `f32`
+    /// query and its `f64` widening return the same result.
+    ///
+    /// # Errors
+    /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for the query; `InvalidParameter` for
+    /// a bad `with_ties` / `max_results` pair; `FilterError`; payload read errors.
+    pub fn search<T: FloatElem>(
+        &self,
+        query: &[T],
+        opts: &SearchOptions,
+    ) -> Result<StoreSearchResult> {
         opts.tie_policy()?;
         let guard = self.read_filtered(opts.filter.as_ref())?;
         let Some(dim) = guard.dim else {
-            validate_finite_f32(query)?;
+            T::validate_finite(query)?;
             let res = StoreSearchResult {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, 0),
@@ -112,7 +134,7 @@ impl VerifiedStore {
             });
         }
         let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
-        let (q_padded, q_norm) = prepare_unit_f32_padded(query, padded_dim)?;
+        let (q_padded, q_norm) = T::prepare_unit_padded(query, padded_dim)?;
         let res = self.threads.run(opts.threads, |t| {
             guard.search_padded(&q_padded, q_norm, opts, t)
         })?;
@@ -177,45 +199,9 @@ impl VerifiedStore {
     /// `InvalidParameter` for a non-cosine store or a bad `with_ties` / `max_results` pair;
     /// `DimMismatch`; `FilterError`; payload read errors. Every weight pair is valid: the exact
     /// key stays below `2^127`.
-    pub fn search_hybrid(
+    pub fn search_hybrid<T: FloatElem>(
         &self,
-        query: &[f32],
-        sparse: &SparseVector,
-        opts: &HybridSearchOptions,
-    ) -> Result<HybridSearchResult> {
-        self.search_hybrid_with(
-            query.len(),
-            || validate_finite_f32(query),
-            |pd| prepare_unit_f32_padded(query, pd),
-            sparse,
-            opts,
-        )
-    }
-
-    /// [`Self::search_hybrid`] for an `f64` query.
-    ///
-    /// # Errors
-    /// As [`Self::search_hybrid`].
-    pub fn search_hybrid_f64(
-        &self,
-        query: &[f64],
-        sparse: &SparseVector,
-        opts: &HybridSearchOptions,
-    ) -> Result<HybridSearchResult> {
-        self.search_hybrid_with(
-            query.len(),
-            || validate_finite_f64(query),
-            |pd| prepare_unit_f64_padded(query, pd),
-            sparse,
-            opts,
-        )
-    }
-
-    fn search_hybrid_with(
-        &self,
-        query_len: usize,
-        validate: impl FnOnce() -> Result<()>,
-        prepare: impl FnOnce(usize) -> Result<(Vec<i16>, u64)>,
+        query: &[T],
         sparse: &SparseVector,
         opts: &HybridSearchOptions,
     ) -> Result<HybridSearchResult> {
@@ -227,24 +213,24 @@ impl VerifiedStore {
             return bad("search_hybrid needs a cosine store");
         }
         let Some(dim) = guard.dim else {
-            validate()?;
+            T::validate_finite(query)?;
             return Ok(HybridSearchResult {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, 0),
                 postings_scored: 0,
             });
         };
-        if query_len != dim {
+        if query.len() != dim {
             return Err(UltrafineError::DimMismatch {
                 expected: dim,
-                got: query_len,
+                got: query.len(),
             });
         }
         let vectors = guard
             .vectors
             .as_ref()
             .expect("vectors initialized when dim is set");
-        let (q_padded, n_q) = prepare(vectors.padded_dim())?;
+        let (q_padded, n_q) = T::prepare_unit_padded(query, vectors.padded_dim())?;
         let (scores, sparse_max, postings_scored) = guard.sparse.scores_all(sparse);
         let cands = guard.scan_candidates(opts.scope())?;
         let total = cands.len(vectors.len());
@@ -321,109 +307,63 @@ impl VerifiedStore {
         crate::sparse::quantize_weights(indices, weights, scale)
     }
 
-    /// Top-k for one `f64` query, exact relative to `INT16` brute force.
-    pub fn search_f64(&self, query: &[f64], opts: &SearchOptions) -> Result<StoreSearchResult> {
+    /// [`Self::search`] for each `dim`-wide row of the row-major `queries`, with one shared
+    /// scan; result `i` equals `search` on row `i`. `queries.len()` must be a multiple of `dim`;
+    /// an empty store returns one empty result per row.
+    ///
+    /// # Errors
+    /// `InvalidParameter` when `queries` is not a whole number of rows; `DimMismatch` when
+    /// `dim` is not the store's dimension; `NonFiniteVector` (index into `queries`),
+    /// `NormOutOfRange`; otherwise as [`Self::search`].
+    pub fn search_batch<T: FloatElem>(
+        &self,
+        queries: &[T],
+        dim: usize,
+        opts: &SearchOptions,
+    ) -> Result<Vec<StoreSearchResult>> {
         opts.tie_policy()?;
+        let n = batch_rows(queries, dim)?;
         let guard = self.read_filtered(opts.filter.as_ref())?;
-        let Some(dim) = guard.dim else {
-            validate_finite_f64(query)?;
-            let res = StoreSearchResult {
-                hits: Vec::new(),
-                cert: empty_cert(opts.k, 0),
-            };
-            self.telemetry.record(&res.cert);
-            return Ok(res);
+        let Some(store_dim) = guard.dim else {
+            return self.empty_batch_results(queries, n, opts);
         };
-        if query.len() != dim {
-            return Err(UltrafineError::DimMismatch {
-                expected: dim,
-                got: query.len(),
-            });
+        if n == 0 {
+            return Ok(Vec::new());
         }
+        check_batch_dim(dim, store_dim)?;
         let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
-        let (q_padded, q_norm) = prepare_unit_f64_padded(query, padded_dim)?;
-        let res = self.threads.run(opts.threads, |t| {
-            guard.search_padded(&q_padded, q_norm, opts, t)
+        let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim)?;
+        let results = self.threads.run(opts.threads, |t| {
+            guard.search_batch_padded(&padded, &q_norms, opts, t)
         })?;
-        self.telemetry.record(&res.cert);
-        Ok(res)
+        for res in &results {
+            self.telemetry.record(&res.cert);
+        }
+        Ok(results)
     }
 
-    /// Batch search across multiple `f32` queries.
-    pub fn search_batch(
-        &self,
-        queries: &[Vec<f32>],
-        opts: &SearchOptions,
-    ) -> Result<Vec<StoreSearchResult>> {
-        self.search_batch_with(queries, opts, validate_finite_f32, prepare_unit_f32_padded)
-    }
-
-    /// Batch search across multiple `f64` queries: each result equals [`Self::search_f64`].
-    pub fn search_batch_f64(
-        &self,
-        queries: &[Vec<f64>],
-        opts: &SearchOptions,
-    ) -> Result<Vec<StoreSearchResult>> {
-        self.search_batch_with(queries, opts, validate_finite_f64, prepare_unit_f64_padded)
-    }
-
-    /// Batch search where query `i` carries its own filter, `filters[i]` (`None`: unfiltered);
-    /// `opts.filter` must be `None`. Queries with equal filters share one
-    /// [`Self::search_batch`] scan. A group holding more than its share of the work (allowed
-    /// records x queries, over the budget's threads) runs alone on the whole budget, if it is
-    /// big enough to fan out; the other groups run side by side, one thread each. Each result equals [`Self::search`] with `opts` and that query's filter;
-    /// all groups read one snapshot.
+    /// [`Self::search_batch`] where row `i` carries its own filter, `filters[i]` (`None`:
+    /// unfiltered); `opts.filter` must be `None`. Rows with equal filters share one scan. A group
+    /// holding more than its share of the work (allowed records x rows, over the budget's
+    /// threads) runs alone on the whole budget, if it is big enough to fan out; the other groups
+    /// run side by side, one thread each. Result `i` equals [`Self::search`] with `opts` and
+    /// filter `i`; all groups read one snapshot.
     ///
     /// # Errors
-    /// `InvalidParameter` if `filters` and `queries` differ in length or `opts.filter` is set;
+    /// `InvalidParameter` if `filters.len()` is not the number of rows or `opts.filter` is set;
     /// otherwise as [`Self::search_batch`].
-    pub fn search_batch_filters(
+    pub fn search_batch_filters<T: FloatElem>(
         &self,
-        queries: &[Vec<f32>],
+        queries: &[T],
+        dim: usize,
         filters: &[Option<FilterExpr>],
         opts: &SearchOptions,
     ) -> Result<Vec<StoreSearchResult>> {
-        self.search_batch_grouped(
-            queries,
-            filters,
-            opts,
-            validate_finite_f32,
-            prepare_unit_f32_padded,
-        )
-    }
-
-    /// [`Self::search_batch_filters`] for `f64` queries.
-    ///
-    /// # Errors
-    /// As [`Self::search_batch_filters`].
-    pub fn search_batch_filters_f64(
-        &self,
-        queries: &[Vec<f64>],
-        filters: &[Option<FilterExpr>],
-        opts: &SearchOptions,
-    ) -> Result<Vec<StoreSearchResult>> {
-        self.search_batch_grouped(
-            queries,
-            filters,
-            opts,
-            validate_finite_f64,
-            prepare_unit_f64_padded,
-        )
-    }
-
-    fn search_batch_grouped<T>(
-        &self,
-        queries: &[Vec<T>],
-        filters: &[Option<FilterExpr>],
-        opts: &SearchOptions,
-        validate: fn(&[T]) -> Result<()>,
-        prepare: fn(&[T], usize) -> Result<PaddedQuery>,
-    ) -> Result<Vec<StoreSearchResult>> {
-        if filters.len() != queries.len() {
+        let n = batch_rows(queries, dim)?;
+        if filters.len() != n {
             return Err(UltrafineError::InvalidParameter(format!(
-                "{} filters for {} queries",
+                "{} filters for {n} queries",
                 filters.len(),
-                queries.len()
             )));
         }
         if opts.filter.is_some() {
@@ -459,11 +399,15 @@ impl VerifiedStore {
         }
 
         let guard = self.read_filtered_many(groups.iter().filter_map(|(f, _)| *f))?;
-        let Some(dim) = guard.dim else {
-            return self.empty_batch_results(queries, opts, validate);
+        let Some(store_dim) = guard.dim else {
+            return self.empty_batch_results(queries, n, opts);
         };
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        check_batch_dim(dim, store_dim)?;
         let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
-        let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim, prepare)?;
+        let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim)?;
         let mut query_slots: Vec<Option<Vec<i16>>> = padded.into_iter().map(Some).collect();
 
         struct PreparedGroup {
@@ -558,7 +502,7 @@ impl VerifiedStore {
             (wide_done, small_done)
         });
 
-        let mut out: Vec<Option<StoreSearchResult>> = queries.iter().map(|_| None).collect();
+        let mut out: Vec<Option<StoreSearchResult>> = (0..n).map(|_| None).collect();
         for (i, r) in wide_done?.into_iter().chain(small_done?).flatten() {
             out[i] = Some(r);
         }
@@ -572,29 +516,6 @@ impl VerifiedStore {
             .collect())
     }
 
-    fn search_batch_with<T>(
-        &self,
-        queries: &[Vec<T>],
-        opts: &SearchOptions,
-        validate: fn(&[T]) -> Result<()>,
-        prepare: fn(&[T], usize) -> Result<PaddedQuery>,
-    ) -> Result<Vec<StoreSearchResult>> {
-        opts.tie_policy()?;
-        let guard = self.read_filtered(opts.filter.as_ref())?;
-        let Some(dim) = guard.dim else {
-            return self.empty_batch_results(queries, opts, validate);
-        };
-        let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
-        let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim, prepare)?;
-        let results = self.threads.run(opts.threads, |t| {
-            guard.search_batch_padded(&padded, &q_norms, opts, t)
-        })?;
-        for res in &results {
-            self.telemetry.record(&res.cert);
-        }
-        Ok(results)
-    }
-
     /// Exact `i16` Maximal Marginal Relevance (MMR) search, on cosine stores only.
     ///
     /// Relevance and redundancy are both cosine, so `lambda_mult` weighs two quantities on the
@@ -603,49 +524,12 @@ impl VerifiedStore {
     /// # Errors
     /// `InvalidParameter` on a Dot or L2 store, with `with_ties` / `max_results`, or for
     /// `lambda_mult` outside `[0, 1]`; `DimMismatch` for a query of the wrong length.
-    pub fn search_mmr(
-        &self,
-        query: &[f32],
-        fetch_k: usize,
-        lambda_mult: f32,
-        opts: &SearchOptions,
-    ) -> Result<StoreSearchResult> {
-        self.search_mmr_with(
-            query,
-            fetch_k,
-            lambda_mult,
-            opts,
-            validate_finite_f32,
-            prepare_unit_f32_padded,
-        )
-    }
-
-    /// [`Self::search_mmr`] with an `f64` query (same result as `f32` for the same values).
-    pub fn search_mmr_f64(
-        &self,
-        query: &[f64],
-        fetch_k: usize,
-        lambda_mult: f32,
-        opts: &SearchOptions,
-    ) -> Result<StoreSearchResult> {
-        self.search_mmr_with(
-            query,
-            fetch_k,
-            lambda_mult,
-            opts,
-            validate_finite_f64,
-            prepare_unit_f64_padded,
-        )
-    }
-
-    fn search_mmr_with<T>(
+    pub fn search_mmr<T: FloatElem>(
         &self,
         query: &[T],
         fetch_k: usize,
         lambda_mult: f32,
         opts: &SearchOptions,
-        validate: fn(&[T]) -> Result<()>,
-        prepare: fn(&[T], usize) -> Result<PaddedQuery>,
     ) -> Result<StoreSearchResult> {
         if opts.with_ties || opts.max_results.is_some() {
             return Err(UltrafineError::InvalidParameter(
@@ -660,7 +544,7 @@ impl VerifiedStore {
             ));
         }
         let Some(dim) = guard.dim else {
-            validate(query)?;
+            T::validate_finite(query)?;
             let res = StoreSearchResult {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, 0),
@@ -675,7 +559,7 @@ impl VerifiedStore {
             });
         }
         let vectors = guard.vectors.as_ref().unwrap();
-        let (q_padded, _) = prepare(query, vectors.padded_dim())?;
+        let (q_padded, _) = T::prepare_unit_padded(query, vectors.padded_dim())?;
         let cands = guard.scan_candidates(opts.scope())?;
         let total_candidates = cands.len(vectors.len());
         if total_candidates == 0 || opts.k == 0 {

@@ -18,7 +18,7 @@ pub(super) enum Planned<P, T> {
     Apply { ops: Vec<WalOp>, change: P },
 }
 
-/// An `update` / `update_f64` change of one live record.
+/// An `update` change of one live record.
 pub(super) enum Update {
     Vector {
         doc_id: Option<String>,

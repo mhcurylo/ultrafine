@@ -34,7 +34,7 @@ use serde_json::Value;
 use ultrafine_vec::FilterExpr;
 use ultrafine_vec::INLINE;
 use ultrafine_vec::{
-    Metric, SearchOptions, StoreOptions, StoreSearchHit, UpsertRecordF64, VerifiedStore,
+    Metric, SearchOptions, StoreOptions, StoreSearchHit, UpsertRecord, VerifiedStore,
 };
 use uuid::Uuid;
 
@@ -271,7 +271,7 @@ impl InsertDocuments for UltrafineVectorStore {
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
             doc_ids.push(doc_id.clone());
             for (idx, emb) in embeddings.into_iter().enumerate() {
-                records.push(UpsertRecordF64 {
+                records.push(UpsertRecord::<f64> {
                     id: Some(format!("{doc_id}#{idx}")),
                     doc_id: Some(doc_id.clone()),
                     vector: emb.vec,
@@ -286,7 +286,7 @@ impl InsertDocuments for UltrafineVectorStore {
                 store.delete_by_doc_id(&doc_id)?;
             }
             if !records.is_empty() {
-                store.upsert_f64(records)?;
+                store.upsert(records)?;
             }
             Ok::<(), ultrafine_vec::UltrafineError>(())
         })
