@@ -106,5 +106,9 @@ for t in "${THREADS[@]}"; do
     if (( t > 1 || MAX == 1 )); then
         step "$t" pdx_head_to_head $PY bench/bench_pdx_head_to_head.py --cores "$t" --include-large
     fi
+    # Edge shards are cached per segment count (= t) and no other pass opens them; at about 4 GB
+    # per arxiv768_1m shard, keeping every pass's shards fills the 200 GB boot disk by t=4.
+    rm -rf bench/cache/idx/edge*_seg"$t" bench/cache/idx/edge*_seg"$t".json
+    echo "== $(date -u +%T) t=$t edge shards removed; disk $(df -h --output=avail / | tail -1 | tr -d ' ') free"
 done
 date -u > "$OUT/DONE"
