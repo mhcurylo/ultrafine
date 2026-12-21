@@ -10,6 +10,9 @@ use ultrafine_vec::engine::certify_topk_scores;
 use ultrafine_vec::{Metric, SearchOptions, SparseVector, UpsertRecord, VerifiedStore};
 use ultrafine_vec::{VerifiedIndex, quantize_f32_to_i16};
 
+mod common;
+use common::sparse_of;
+
 fn lean_bin_path() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
@@ -1020,7 +1023,7 @@ fn differential_rust_layered_sparse_vs_lean_top_k_with_ties() {
                 ..SearchOptions::default()
             };
             let mut rust: Vec<(usize, u64)> = store
-                .search_sparse(&q, &opts)
+                .search_sparse(&q, &sparse_of(&opts))
                 .unwrap()
                 .hits
                 .into_iter()

@@ -98,7 +98,7 @@ pub struct ListPage {
     pub next: Option<ListCursor>,
 }
 
-/// Search options for `VerifiedStore::search*`.
+/// Options for the dense searches: [`VerifiedStore::search`], `search_batch*` and `search_mmr*`.
 #[derive(Debug, Clone)]
 pub struct SearchOptions {
     pub k: usize,
@@ -119,23 +119,119 @@ pub struct SearchOptions {
     pub max_results: Option<usize>,
 }
 
-impl SearchOptions {
-    /// Parse `with_ties` / `max_results` into a [`TiePolicy`] (the only place it happens).
-    ///
-    /// # Errors
-    /// `InvalidParameter` for `max_results` without `with_ties`, or `max_results <= k`.
-    pub fn tie_policy(&self) -> Result<TiePolicy> {
-        match (self.with_ties, self.max_results) {
-            (false, None) => Ok(TiePolicy::Cut),
-            (false, Some(_)) => Err(UltrafineError::InvalidParameter(
-                "max_results requires with_ties=true (without ties the cap is k)".to_string(),
-            )),
-            (true, None) => Ok(TiePolicy::IncludeAll),
-            (true, Some(m)) if m > self.k => Ok(TiePolicy::IncludeUpTo(m)),
-            (true, Some(m)) => Err(UltrafineError::InvalidParameter(format!(
-                "max_results ({m}) must be greater than k ({}) to include any tie",
-                self.k
-            ))),
+/// Parse `with_ties` / `max_results` into a [`TiePolicy`] (the only place it happens).
+fn tie_policy(k: usize, with_ties: bool, max_results: Option<usize>) -> Result<TiePolicy> {
+    match (with_ties, max_results) {
+        (false, None) => Ok(TiePolicy::Cut),
+        (false, Some(_)) => Err(UltrafineError::InvalidParameter(
+            "max_results requires with_ties=true (without ties the cap is k)".to_string(),
+        )),
+        (true, None) => Ok(TiePolicy::IncludeAll),
+        (true, Some(m)) if m > k => Ok(TiePolicy::IncludeUpTo(m)),
+        (true, Some(m)) => Err(UltrafineError::InvalidParameter(format!(
+            "max_results ({m}) must be greater than k ({k}) to include any tie"
+        ))),
+    }
+}
+
+/// The candidate restriction every search kind shares, borrowed from its options.
+#[derive(Clone, Copy)]
+pub(super) struct Scope<'a> {
+    pub(super) filter: Option<&'a FilterExpr>,
+    pub(super) allowed_ids: Option<&'a [String]>,
+    pub(super) allowed_doc_ids: Option<&'a [String]>,
+}
+
+macro_rules! search_scope {
+    ($ty:ty) => {
+        impl $ty {
+            /// Parse `with_ties` / `max_results` into a [`TiePolicy`].
+            ///
+            /// # Errors
+            /// `InvalidParameter` for `max_results` without `with_ties`, or `max_results <= k`.
+            pub fn tie_policy(&self) -> Result<TiePolicy> {
+                tie_policy(self.k, self.with_ties, self.max_results)
+            }
+
+            pub(super) fn scope(&self) -> Scope<'_> {
+                Scope {
+                    filter: self.filter.as_ref(),
+                    allowed_ids: self.allowed_ids.as_deref(),
+                    allowed_doc_ids: self.allowed_doc_ids.as_deref(),
+                }
+            }
+        }
+    };
+}
+search_scope!(SearchOptions);
+search_scope!(SparseSearchOptions);
+search_scope!(HybridSearchOptions);
+
+/// Options for [`VerifiedStore::search_sparse`].
+#[derive(Debug, Clone)]
+pub struct SparseSearchOptions {
+    /// Number of hits; fewer come back when fewer records score `> 0`.
+    pub k: usize,
+    /// Payload filter on the candidates.
+    pub filter: Option<FilterExpr>,
+    /// Restrict the candidates to these record IDs.
+    pub allowed_ids: Option<Vec<String>>,
+    /// Restrict the candidates to records of these document IDs.
+    pub allowed_doc_ids: Option<Vec<String>>,
+    /// Also return the rest of the `k`-th score's tie class.
+    pub with_ties: bool,
+    /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
+    pub max_results: Option<usize>,
+}
+
+impl Default for SparseSearchOptions {
+    fn default() -> Self {
+        Self {
+            k: 10,
+            filter: None,
+            allowed_ids: None,
+            allowed_doc_ids: None,
+            with_ties: false,
+            max_results: None,
+        }
+    }
+}
+
+/// Options for [`VerifiedStore::search_hybrid`].
+#[derive(Debug, Clone)]
+pub struct HybridSearchOptions {
+    /// Number of hits.
+    pub k: usize,
+    /// Payload filter on the candidates.
+    pub filter: Option<FilterExpr>,
+    /// Restrict the candidates to these record IDs.
+    pub allowed_ids: Option<Vec<String>>,
+    /// Restrict the candidates to records of these document IDs.
+    pub allowed_doc_ids: Option<Vec<String>>,
+    /// Weight of the exact dense cosine in the ranking key (default `1`).
+    pub w_dense: u32,
+    /// Weight of the exact sparse score in the ranking key (default `1`).
+    pub w_sparse: u32,
+    /// Cap on the threads this query's scan may use, as [`SearchOptions::threads`].
+    pub threads: crate::Threads,
+    /// Also return the rest of the `k`-th exact key's tie class.
+    pub with_ties: bool,
+    /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
+    pub max_results: Option<usize>,
+}
+
+impl Default for HybridSearchOptions {
+    fn default() -> Self {
+        Self {
+            k: 10,
+            filter: None,
+            allowed_ids: None,
+            allowed_doc_ids: None,
+            w_dense: 1,
+            w_sparse: 1,
+            threads: None,
+            with_ties: false,
+            max_results: None,
         }
     }
 }

@@ -3,8 +3,8 @@
 use super::VerifiedStore;
 use super::search::{ById, OwnedCandidates, cosine_value, empty_cert};
 use super::types::{
-    HybridSearchHit, HybridSearchResult, SearchOptions, SparseSearchHit, SparseSearchResult,
-    StoreSearchHit, StoreSearchResult,
+    HybridSearchHit, HybridSearchOptions, HybridSearchResult, SearchOptions, SparseSearchHit,
+    SparseSearchOptions, SparseSearchResult, StoreSearchHit, StoreSearchResult,
 };
 use super::vectors::VectorPart;
 #[cfg(doc)]
@@ -122,22 +122,19 @@ impl VerifiedStore {
 
     /// Exact sparse top-`k`: `Σ q_j·w_j` over the records' sparse parts, only
     /// records scoring > 0 (so fewer than `k` may come back), ordered by (score desc, id asc)
-    /// and equal to brute force. Honours `k`, `filter`, `allowed_ids`, `allowed_doc_ids` and
-    /// TTL; the dense-only options `score_threshold` and `dedup_by_doc_id` are rejected.
+    /// and equal to brute force. Expired records are skipped.
+    ///
+    /// # Errors
+    /// `InvalidParameter` for a bad `with_ties` / `max_results` pair; `FilterError`;
+    /// payload read errors.
     pub fn search_sparse(
         &self,
         query: &SparseVector,
-        opts: &SearchOptions,
+        opts: &SparseSearchOptions,
     ) -> Result<SparseSearchResult> {
-        if opts.score_threshold.is_some() || opts.dedup_by_doc_id {
-            return Err(UltrafineError::InvalidParameter(
-                "search_sparse supports k, filter, allowed_ids and allowed_doc_ids only"
-                    .to_string(),
-            ));
-        }
         let policy = opts.tie_policy()?;
         let guard = self.read_filtered(opts.filter.as_ref())?;
-        let cands = guard.scan_candidates(opts)?;
+        let cands = guard.scan_candidates(opts.scope())?;
         let ids = &guard.slot_to_id;
         let (cand_slots, expired) = match &cands {
             OwnedCandidates::All => (None, None),
@@ -173,45 +170,43 @@ impl VerifiedStore {
     /// `w_dense·cos + w_sparse·S`, where `cos` is the exact `INT16`-ref cosine `search` returns
     /// and `S` the exact integer score `search_sparse` returns (`0` for a record without a
     /// shared term). Computed as the exact integer key `w_dense·D + w_sparse·S_REF²·S` over the
-    /// whole candidate set, not by fusing two truncated lists; ties by id. Honours `k`,
-    /// `filter`, `allowed_ids`, `allowed_doc_ids`, TTL and `with_ties` / `max_results`.
+    /// whole candidate set, not by fusing two truncated lists; ties by id. `w_dense` and
+    /// `w_sparse` come from `opts`; expired records are skipped.
     ///
     /// # Errors
-    /// `InvalidParameter` for a non-cosine store or `score_threshold` / `dedup_by_doc_id`;
-    /// `DimMismatch`. Every weight pair is valid: the exact key stays below `2^127`.
+    /// `InvalidParameter` for a non-cosine store or a bad `with_ties` / `max_results` pair;
+    /// `DimMismatch`; `FilterError`; payload read errors. Every weight pair is valid: the exact
+    /// key stays below `2^127`.
     pub fn search_hybrid(
         &self,
         query: &[f32],
         sparse: &SparseVector,
-        w_dense: u32,
-        w_sparse: u32,
-        opts: &SearchOptions,
+        opts: &HybridSearchOptions,
     ) -> Result<HybridSearchResult> {
         self.search_hybrid_with(
             query.len(),
             || validate_finite_f32(query),
             |pd| prepare_unit_f32_padded(query, pd),
             sparse,
-            [w_dense, w_sparse],
             opts,
         )
     }
 
     /// [`Self::search_hybrid`] for an `f64` query.
+    ///
+    /// # Errors
+    /// As [`Self::search_hybrid`].
     pub fn search_hybrid_f64(
         &self,
         query: &[f64],
         sparse: &SparseVector,
-        w_dense: u32,
-        w_sparse: u32,
-        opts: &SearchOptions,
+        opts: &HybridSearchOptions,
     ) -> Result<HybridSearchResult> {
         self.search_hybrid_with(
             query.len(),
             || validate_finite_f64(query),
             |pd| prepare_unit_f64_padded(query, pd),
             sparse,
-            [w_dense, w_sparse],
             opts,
         )
     }
@@ -222,13 +217,10 @@ impl VerifiedStore {
         validate: impl FnOnce() -> Result<()>,
         prepare: impl FnOnce(usize) -> Result<(Vec<i16>, u64)>,
         sparse: &SparseVector,
-        [w_dense, w_sparse]: [u32; 2],
-        opts: &SearchOptions,
+        opts: &HybridSearchOptions,
     ) -> Result<HybridSearchResult> {
         let bad = |m: &str| Err(UltrafineError::InvalidParameter(m.to_string()));
-        if opts.score_threshold.is_some() || opts.dedup_by_doc_id {
-            return bad("search_hybrid does not support score_threshold or dedup_by_doc_id");
-        }
+        let (w_dense, w_sparse) = (opts.w_dense, opts.w_sparse);
         let policy = opts.tie_policy()?;
         let guard = self.read_filtered(opts.filter.as_ref())?;
         if guard.metric != Metric::Cosine {
@@ -254,7 +246,7 @@ impl VerifiedStore {
             .expect("vectors initialized when dim is set");
         let (q_padded, n_q) = prepare(vectors.padded_dim())?;
         let (scores, sparse_max, postings_scored) = guard.sparse.scores_all(sparse);
-        let cands = guard.scan_candidates(opts)?;
+        let cands = guard.scan_candidates(opts.scope())?;
         let total = cands.len(vectors.len());
         if total == 0 || opts.k == 0 {
             return Ok(HybridSearchResult {
@@ -491,7 +483,7 @@ impl VerifiedStore {
                 filter: f.cloned(),
                 ..opts.clone()
             };
-            let cands = guard.scan_candidates(&group_opts)?;
+            let cands = guard.scan_candidates(group_opts.scope())?;
             let mask = cands.as_mask(&guard.tombstones);
             let m = mask.candidate_count(guard.tombstones.len());
             let scan_len = mask.scan_len(guard.tombstones.len());
@@ -684,7 +676,7 @@ impl VerifiedStore {
         }
         let vectors = guard.vectors.as_ref().unwrap();
         let (q_padded, _) = prepare(query, vectors.padded_dim())?;
-        let cands = guard.scan_candidates(opts)?;
+        let cands = guard.scan_candidates(opts.scope())?;
         let total_candidates = cands.len(vectors.len());
         if total_candidates == 0 || opts.k == 0 {
             let res = StoreSearchResult {

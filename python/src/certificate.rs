@@ -26,6 +26,9 @@ pub struct PySearchCertificate {
     pub sigma: i64,
     #[pyo3(get)]
     pub ties_beyond_k: usize,
+    /// Sparse postings scored by `search_hybrid`; `None` for the dense searches.
+    #[pyo3(get)]
+    pub postings_scored: Option<usize>,
 }
 
 impl From<RustCert> for PySearchCertificate {
@@ -41,6 +44,7 @@ impl From<RustCert> for PySearchCertificate {
             tau: c.tau,
             sigma: c.sigma,
             ties_beyond_k: c.ties_beyond_k,
+            postings_scored: None,
         }
     }
 }
@@ -66,8 +70,11 @@ impl PySearchCertificate {
     }
 
     fn __repr__(&self) -> String {
+        let postings = self
+            .postings_scored
+            .map_or(String::new(), |n| format!(", postings_scored={n}"));
         format!(
-            "SearchCertificate(k={}, total={}, sure_winners={}, boundary={}, exact_reads={}, pruned={} [{:.2}%], boundary_empty={}, ties_beyond_k={})",
+            "SearchCertificate(k={}, total={}, sure_winners={}, boundary={}, exact_reads={}, pruned={} [{:.2}%], boundary_empty={}, ties_beyond_k={}{postings})",
             self.k,
             self.total_docs,
             self.sure_winners_count,

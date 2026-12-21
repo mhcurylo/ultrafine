@@ -1,7 +1,7 @@
 //! Store search: ranked-hit types, tie handling and the `StoreInner` search path.
 
 use super::inner::StoreInner;
-use super::types::{SearchOptions, StoreSearchHit, StoreSearchResult};
+use super::types::{Scope, SearchOptions, StoreSearchHit, StoreSearchResult};
 use super::vectors::{VectorPart, Vectors};
 use crate::engine::{Identity, IntMapSpec, ScanMask, SearchCertificate, TieOrder};
 use crate::error::Result;
@@ -228,9 +228,10 @@ impl StoreInner {
     /// Candidate slots for a search: when unfiltered and `>= 50%` of slots are visible, keep the
     /// scan on the contiguous masked tile path (`OwnedCandidates::DeadMask`) with zero slot-list
     /// allocation; otherwise return sorted live, unexpired slot indices.
-    pub(super) fn scan_candidates(&self, opts: &SearchOptions) -> Result<OwnedCandidates> {
+    pub(super) fn scan_candidates(&self, scope: Scope<'_>) -> Result<OwnedCandidates> {
         let expired = self.expired_now();
-        if opts.filter.is_none() && opts.allowed_ids.is_none() && opts.allowed_doc_ids.is_none() {
+        if scope.filter.is_none() && scope.allowed_ids.is_none() && scope.allowed_doc_ids.is_none()
+        {
             let n = self.tombstones.len();
             let visible_count = self.live_count - expired.as_ref().map_or(0, |b| b.len() as usize);
             if visible_count == n {
@@ -249,31 +250,31 @@ impl StoreInner {
             return Ok(OwnedCandidates::Slots(slots));
         }
 
-        let mut scope: Option<RoaringBitmap> = None;
-        if let Some(ref ids) = opts.allowed_ids {
+        let mut id_scope: Option<RoaringBitmap> = None;
+        if let Some(ids) = scope.allowed_ids {
             let mut bm = RoaringBitmap::new();
             for id in ids {
                 if let Some(slot) = self.slot_of(id) {
                     bm.insert(slot as u32);
                 }
             }
-            scope = Some(bm);
+            id_scope = Some(bm);
         }
-        if let Some(ref doc_ids) = opts.allowed_doc_ids {
+        if let Some(doc_ids) = scope.allowed_doc_ids {
             let mut bm = RoaringBitmap::new();
             for doc_id in doc_ids {
                 bm.extend(self.doc_slots_of(doc_id));
             }
-            scope = Some(match scope {
+            id_scope = Some(match id_scope {
                 Some(prev) => prev & bm,
                 None => bm,
             });
         }
 
-        let mut matching = if let Some(ref expr) = opts.filter {
-            self.eval_filter_bitmap(expr, scope.as_ref())?
+        let mut matching = if let Some(expr) = scope.filter {
+            self.eval_filter_bitmap(expr, id_scope.as_ref())?
         } else {
-            scope.expect("filter or id scope must be set")
+            id_scope.expect("filter or id scope must be set")
         };
         if let Some(exp) = expired {
             matching -= exp;
@@ -290,7 +291,7 @@ impl StoreInner {
         opts: &SearchOptions,
         threads: Threads,
     ) -> Result<StoreSearchResult> {
-        let cands = self.scan_candidates(opts)?;
+        let cands = self.scan_candidates(opts.scope())?;
         self.search_padded_in(
             q_padded,
             n_q,
@@ -454,7 +455,7 @@ impl StoreInner {
         opts: &SearchOptions,
         threads: Threads,
     ) -> Result<Vec<StoreSearchResult>> {
-        let cands = self.scan_candidates(opts)?;
+        let cands = self.scan_candidates(opts.scope())?;
         self.search_batch_padded_in(
             queries,
             q_norms,

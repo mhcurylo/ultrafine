@@ -11,6 +11,9 @@ use ultrafine_vec::{
     VerifiedStore,
 };
 
+mod common;
+use common::{hybrid_of, sparse_of};
+
 fn make_vec(dim: usize, seed: u64, scale: f32) -> Vec<f32> {
     let mut s = seed;
     let mut v = Vec::with_capacity(dim);
@@ -1275,10 +1278,10 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
             if metric == Metric::Cosine {
                 let sp_q = SparseVector::new(vec![0, 3, 12], vec![2, 4, 1]).unwrap();
                 let hy_got = store
-                    .search_hybrid(&queries[0], &sp_q, 2, 1, &opts)
+                    .search_hybrid(&queries[0], &sp_q, &hybrid_of(&opts, 2, 1))
                     .unwrap();
                 let hy_want = ref_store
-                    .search_hybrid(&queries[0], &sp_q, 2, 1, &opts)
+                    .search_hybrid(&queries[0], &sp_q, &hybrid_of(&opts, 2, 1))
                     .unwrap();
                 assert_eq!(hy_sig(&hy_got), hy_sig(&hy_want), "hybrid {tag}");
 
@@ -1286,8 +1289,8 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
                 let mmr_want = ref_store.search_mmr(&queries[0], 15, 0.5, &opts).unwrap();
                 assert_eq!(hit_sig(&mmr_got), hit_sig(&mmr_want), "mmr {tag}");
 
-                let sp_got = store.search_sparse(&sp_q, &opts).unwrap();
-                let sp_want = ref_store.search_sparse(&sp_q, &opts).unwrap();
+                let sp_got = store.search_sparse(&sp_q, &sparse_of(&opts)).unwrap();
+                let sp_want = ref_store.search_sparse(&sp_q, &sparse_of(&opts)).unwrap();
                 assert_eq!(
                     sp_got
                         .hits
@@ -1393,10 +1396,10 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
 
     let sp_q = SparseVector::new(vec![1, 5, 11], vec![1, 1, 2]).unwrap();
     let hy_got = par_store
-        .search_hybrid(&par_qs[0], &sp_q, 1, 1, &par_opts)
+        .search_hybrid(&par_qs[0], &sp_q, &hybrid_of(&par_opts, 1, 1))
         .unwrap();
     let hy_want = ref_par
-        .search_hybrid(&par_qs[0], &sp_q, 1, 1, &par_opts)
+        .search_hybrid(&par_qs[0], &sp_q, &hybrid_of(&par_opts, 1, 1))
         .unwrap();
     assert_eq!(
         hy_sig(&hy_got),

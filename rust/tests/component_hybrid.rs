@@ -11,6 +11,9 @@ use ultrafine_vec::{
     UpsertRecord, VerifiedStore,
 };
 
+mod common;
+use common::hybrid_of;
+
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
     if parallel { None } else { INLINE }
@@ -126,7 +129,9 @@ fn got(
     opts: &SearchOptions,
 ) -> (Vec<(String, i128)>, usize) {
     let s2 = (S_REF as f64) * (S_REF as f64);
-    let res = store.search_hybrid(q, sq, w.0, w.1, opts).unwrap();
+    let res = store
+        .search_hybrid(q, sq, &hybrid_of(opts, w.0, w.1))
+        .unwrap();
     let hits = res
         .hits
         .into_iter()
@@ -267,7 +272,7 @@ fn hybrid_scopes_ttl_and_rejections() {
     let sq = SparseVector::new(vec![3], vec![1]).unwrap();
     let ids = |w_s: u32, o: &SearchOptions| {
         store
-            .search_hybrid(&q, &sq, 1, w_s, o)
+            .search_hybrid(&q, &sq, &hybrid_of(o, 1, w_s))
             .unwrap()
             .hits
             .into_iter()
@@ -299,23 +304,8 @@ fn hybrid_scopes_ttl_and_rejections() {
     };
     assert!(ids(1, &o).is_empty());
 
-    for bad in [
-        SearchOptions {
-            score_threshold: Some(0.5),
-            ..SearchOptions::default()
-        },
-        SearchOptions {
-            dedup_by_doc_id: true,
-            ..SearchOptions::default()
-        },
-    ] {
-        assert!(matches!(
-            store.search_hybrid(&q, &sq, 1, 1, &bad),
-            Err(UltrafineError::InvalidParameter(_))
-        ));
-    }
     assert!(matches!(
-        store.search_hybrid(&[1.0], &sq, 1, 1, &all),
+        store.search_hybrid(&[1.0], &sq, &hybrid_of(&all, 1, 1)),
         Err(UltrafineError::DimMismatch { .. })
     ));
 
@@ -333,7 +323,7 @@ fn hybrid_scopes_ttl_and_rejections() {
     ])
     .unwrap();
     let res = big
-        .search_hybrid(&q, &full, u32::MAX, u32::MAX, &all)
+        .search_hybrid(&q, &full, &hybrid_of(&all, u32::MAX, u32::MAX))
         .unwrap();
     assert_eq!(res.hits[0].id, "r0");
     assert_eq!(res.hits[0].sparse_score, 64 * 65535 * 65535);
@@ -346,14 +336,14 @@ fn hybrid_scopes_ttl_and_rejections() {
             .in_memory()
             .unwrap();
         assert!(matches!(
-            s.search_hybrid(&q, &sq, 1, 1, &all),
+            s.search_hybrid(&q, &sq, &hybrid_of(&all, 1, 1)),
             Err(UltrafineError::InvalidParameter(_))
         ));
     }
     // f64 queries, and a query term no record has.
     let sq2 = SparseVector::new(vec![3, 999], vec![1, 5]).unwrap();
     let f64_ids: Vec<String> = store
-        .search_hybrid_f64(&[1.0, 0.0], &sq2, 1, 1, &all)
+        .search_hybrid_f64(&[1.0, 0.0], &sq2, &hybrid_of(&all, 1, 1))
         .unwrap()
         .hits
         .into_iter()
@@ -368,14 +358,14 @@ fn hybrid_scopes_ttl_and_rejections() {
         .unwrap();
     assert!(
         empty
-            .search_hybrid(&q, &sq, 1, 1, &all)
+            .search_hybrid(&q, &sq, &hybrid_of(&all, 1, 1))
             .unwrap()
             .hits
             .is_empty()
     );
     assert!(
         empty
-            .search_hybrid_f64(&[1.0, 0.0], &sq, 1, 1, &all)
+            .search_hybrid_f64(&[1.0, 0.0], &sq, &hybrid_of(&all, 1, 1))
             .unwrap()
             .hits
             .is_empty()

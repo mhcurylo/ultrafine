@@ -154,12 +154,12 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
     uf_build = time.perf_counter() - t0
 
     def uf_sparse(qi, k=K):
-        hits, _ = st.search_sparse(qsp[qi][0].tolist(), qsp[qi][1].tolist(), k=k)
+        hits, _ = st.search_sparse((qsp[qi][0].tolist(), qsp[qi][1].tolist()), k=k)
         return [int(h["id"]) for h in hits]
 
     def uf_hybrid(qi, parallel):
         dh, _ = st.search(Q[qi], k=H, threads=None if parallel else 1)
-        sh, _ = st.search_sparse(qsp[qi][0].tolist(), qsp[qi][1].tolist(), k=H)
+        sh, _ = st.search_sparse((qsp[qi][0].tolist(), qsp[qi][1].tolist()), k=H)
         fused = uf.rrf_fuse([[h["id"] for h in dh], [h["id"] for h in sh]], k=RRF_K, limit=K)
         return [int(f["id"]) for f in fused]
 

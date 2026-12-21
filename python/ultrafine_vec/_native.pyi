@@ -5,7 +5,7 @@ from __future__ import annotations
 import builtins
 from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Literal, TypedDict, Union
+from typing import Literal, NamedTuple, TypedDict, Union
 
 JsonValue = Union[None, bool, int, float, str, list["JsonValue"], dict[str, "JsonValue"]]
 
@@ -143,7 +143,7 @@ class SparseHit(TypedDict):
     doc_id: str | None
     score: int
     """Exact integer ``sum(q_j * w_j)`` (always > 0)."""
-    payload: dict[str, object]
+    payload: dict[str, JsonValue]
 
 class SparseStats(TypedDict):
     postings_scored: int
@@ -158,7 +158,7 @@ class HybridHit(TypedDict):
     """Exact INT16-ref cosine, as ``search`` returns it."""
     sparse_score: int
     """Exact integer ``sum(q_j * w_j)`` (``0`` without a shared term)."""
-    payload: dict[str, object]
+    payload: dict[str, JsonValue]
 
 class ListPage(TypedDict):
     records: list[StoredRecord]
@@ -231,12 +231,33 @@ class SearchCertificate:
         ``0`` when fewer than ``k`` candidates exist or with ``with_ties=True`` and no cap.
         """
     @property
+    def postings_scored(self) -> int | None:
+        """Sparse postings scored by ``search_hybrid``; ``None`` for the dense searches."""
+    @property
     def pruning_rate(self) -> float:
         """Fraction of documents pruned (``1.0`` when there are no documents)."""
     @property
     def exact_read_savings(self) -> float:
         """Fraction of exact reads avoided (``1.0`` when there are no documents)."""
     def __repr__(self) -> str: ...
+
+class SearchResult(NamedTuple):
+    """Hits and certificate of ``search``, ``search_mmr`` and each row of ``search_batch``."""
+
+    hits: list[SearchHit]
+    certificate: SearchCertificate
+
+class SparseSearchResult(NamedTuple):
+    """Hits and posting statistics of ``search_sparse``."""
+
+    hits: list[SparseHit]
+    stats: SparseStats
+
+class HybridSearchResult(NamedTuple):
+    """Hits and certificate of ``search_hybrid``; ``certificate.postings_scored`` is set."""
+
+    hits: list[HybridHit]
+    certificate: SearchCertificate
 
 class VerifiedIndex:
     """Immutable Top-k index over float32 vectors, addressed by row position.
@@ -511,6 +532,7 @@ class VerifiedStore:
         self,
         query: ArrayLike,
         k: int = 10,
+        *,
         filter: FilterLike | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
@@ -520,7 +542,7 @@ class VerifiedStore:
         threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
-    ) -> tuple[list[SearchHit], SearchCertificate]:
+    ) -> SearchResult:
         """Top-k with optional filters, exact relative to `INT16` brute force over the
         matching records.
 
@@ -532,14 +554,19 @@ class VerifiedStore:
         self,
         queries: ArrayLike | Sequence[Sequence[float]],
         k: int = 10,
+        *,
         filter: FilterLike | None = None,
+        filters: Sequence[FilterLike | None] | None = None,
+        allowed_ids: Sequence[str] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
         score_threshold: float | None = None,
+        threshold_on_raw: bool = False,
+        dedup_by_doc_id: bool = False,
         threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
-        filters: Sequence[FilterLike | None] | None = None,
-    ) -> list[tuple[list[SearchHit], SearchCertificate]]:
-        """`search` for each row of `queries`, with one shared scan.
+    ) -> list[SearchResult]:
+        """`search` for each row of `queries`, with one shared scan; options as in `search`.
 
         The filter is resolved once per batch (one TTL snapshot). Cosine stores score up to 8
         queries per read of each code tile. Every row equals `search` on that query.
@@ -552,13 +579,14 @@ class VerifiedStore:
         self,
         query: ArrayLike,
         k: int = 10,
+        *,
         fetch_k: int = 20,
         lambda_mult: float = 0.5,
         filter: FilterLike | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         threads: int | None = None,
-    ) -> tuple[list[SearchHit], SearchCertificate]:
+    ) -> SearchResult:
         """Maximal-marginal-relevance search over the `fetch_k` nearest candidates (cosine stores).
 
         Relevance and redundancy are both cosine. Dot and L2 stores raise ``ValueError``.
@@ -607,38 +635,39 @@ class VerifiedStore:
         """Float → integer sparse weight scale, fixed per collection once persisted."""
     def search_sparse(
         self,
-        indices: Sequence[int],
-        weights: Sequence[float],
+        query: SparseInput,
         k: int = 10,
+        *,
         filter: FilterLike | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
-    ) -> tuple[list[SparseHit], SparseStats]:
+    ) -> SparseSearchResult:
         """Exact sparse top-k by integer dot product; only records scoring > 0 are returned,
         ordered by (score desc, id asc). Equal to brute force. ``with_ties`` / ``max_results`` as in ``search``; the count of k-th-score
         ties left out is ``stats["ties_beyond_k"]``."""
     def search_hybrid(
         self,
         query: ArrayLike,
-        indices: Sequence[int],
-        weights: Sequence[float],
+        sparse: SparseInput,
+        k: int = 10,
+        *,
         w_dense: int = 1,
         w_sparse: int = 1,
-        k: int = 10,
         filter: FilterLike | None = None,
         allowed_ids: Sequence[str] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
-    ) -> tuple[list[HybridHit], SearchCertificate, int]:
-        """Exact linear hybrid top-k (cosine stores): ``(hits, cert, postings_scored)``, ranked by
+    ) -> HybridSearchResult:
+        """Exact linear hybrid top-k (cosine stores), ranked by
         ``w_dense * cos + w_sparse * sparse`` over every candidate (not a fusion of two truncated
         lists), ties by id. ``w_dense`` / ``w_sparse`` are integers in ``0..2**32`` over the
         presented scores: ``cos`` in ``[-1, 1]``, ``sparse`` the integer ``search_sparse`` score.
-        Options as in ``search``; ``score_threshold`` and ``dedup_by_doc_id`` are not supported."""
+        Options as in ``search``, without ``score_threshold``, ``threshold_on_raw`` and
+        ``dedup_by_doc_id``."""
     def get_sparse(self, id: str) -> SparseRow | None:
         """The stored sparse part of a visible record, or ``None``."""
     def state_hash(self, now_ms: int | None = None) -> bytes:

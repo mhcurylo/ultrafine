@@ -23,9 +23,10 @@ pub use manager::StoreManager;
 pub use options::{Durability, StoreOptions};
 pub use types::{
     CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
-    HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue, ScrubProgress,
-    SearchOptions, SparseSearchHit, SparseSearchResult, StoreSearchHit, StoreSearchResult,
-    StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifyReport,
+    HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue,
+    ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions, SparseSearchResult,
+    StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64,
+    VerifyReport,
 };
 
 use crate::disk::wal::DirLock;

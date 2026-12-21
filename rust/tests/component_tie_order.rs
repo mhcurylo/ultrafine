@@ -13,6 +13,9 @@ use ultrafine_vec::{
 };
 use ultrafine_vec::{INLINE, Threads};
 
+mod common;
+use common::sparse_of;
+
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
     if parallel { None } else { INLINE }
@@ -339,10 +342,10 @@ fn sparse_ties_go_to_the_smallest_id() {
             let r = s
                 .search_sparse(
                     &q,
-                    &SearchOptions {
+                    &sparse_of(&SearchOptions {
                         k,
                         ..SearchOptions::default()
-                    },
+                    }),
                 )
                 .unwrap();
             let got: Vec<&str> = r.hits.iter().map(|h| h.id.as_str()).collect();
@@ -352,10 +355,10 @@ fn sparse_ties_go_to_the_smallest_id() {
         let all = s
             .search_sparse(
                 &q,
-                &SearchOptions {
+                &sparse_of(&SearchOptions {
                     k: 50,
                     ..SearchOptions::default()
-                },
+                }),
             )
             .unwrap();
         let t: Vec<(String, u64)> = all.hits.iter().map(|h| (h.id.clone(), h.score)).collect();

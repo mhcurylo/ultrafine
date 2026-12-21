@@ -70,6 +70,8 @@ with VerifiedStore.open_or_create(
     store.snapshot("./db_backup")
 ```
 
+**Results.** Every `VerifiedStore` search returns a NamedTuple that unpacks as a 2-tuple: `SearchResult(hits, certificate)` from `search`, `search_mmr` and each row of `search_batch`; `SparseSearchResult(hits, stats)` from `search_sparse`; `HybridSearchResult(hits, certificate)` from `search_hybrid`, with `certificate.postings_scored` set. Options after `k` are keyword-only. `search_batch` takes the same options as `search`, plus `filters` (one filter per query).
+
 **Persistence.** A writable directory store logs every write to its WAL before the call returns (`durability="wal"`, the default; synced per `fsync_policy`). With `durability="manual"` writes reach the directory only through `checkpoint()` or `save()`; a crash or `close()` loses the rest. `mmap=True` (the default) maps the `INT16` exact rows instead of reading them into memory. `VerifiedStore(persist_dir=...)` creates a store and raises `FileExistsError` if the directory already holds one; `load` opens an existing store; `open_or_create` does either, and raises `UltrafineValueError` when a given `dim` or `metric` differs from the stored one.
 
 **Clustering.** `store.cluster_by("tenant")` sets a cluster key and compacts. Every later compaction (`compact()`, or the one `auto_compact_tombstone_ratio` triggers) orders records by that field's key, so `tenant == X` scans one contiguous run instead of scattered rows. On arXiv 1M x 768 (4 P cores, 1 thread per query, Zipf tenants), tenant-filter p99 fell 3.4x at 256 rows and 11-16x at 17k-62k rows; unfiltered search was unchanged. Records written after a compaction stay in write order until the next one. Search results, `state_hash` and filter counts do not change. The field needs a payload index (`ValueError` otherwise); `store.cluster_key` reads the key back and `cluster_by(None)` clears it. A filter on any other field gains nothing, and one that matched contiguous rows before (an insertion-time range) may scan more scattered rows after.
@@ -102,10 +104,9 @@ with VerifiedStore.open_or_create(
         ids=["d0", "d1", "d2", "d3"],
         sparse=[([1, 7], [1.2, 0.5]), ([7], [2.0]), None, ([1], [0.9])],
     )
-    sparse_hits, stats = store.search_sparse([1, 7], [1.0, 1.0], k=2)
-    hybrid_hits, cert, postings = store.search_hybrid(
-        vecs[0], [1, 7], [1.0, 1.0], w_dense=1, w_sparse=1, k=2
-    )
+    sparse_hits, stats = store.search_sparse(([1, 7], [1.0, 1.0]), k=2)
+    hybrid_hits, cert = store.search_hybrid(vecs[0], ([1, 7], [1.0, 1.0]), k=2, w_dense=1, w_sparse=1)
+    print(cert.postings_scored)  # sparse postings the hybrid scan scored
     fused = rrf_fuse([["d0", "d1"], ["d1", "d0"]], k=60)
 ```
 

@@ -18,7 +18,10 @@ from ultrafine_vec import (
     S_REF,
     CorruptIndexError,
     ReadOnlyStoreError,
+    HybridSearchResult,
     SearchCertificate,
+    SearchResult,
+    SparseSearchResult,
     StoreClosedError,
     StoreLockedError,
     StorePoisonedError,
@@ -862,6 +865,30 @@ def test_filters_accept_mappings_and_json_strings() -> None:
     assert store.delete_by_filter({"op": "eq", "key": "t", "value": "x"}) == 2
     assert len(store) == 2
 
+
+def test_search_results_are_named_tuples_and_batch_options_match_search() -> None:
+    s = VerifiedStore.in_memory(dim=2, metric="cosine")
+    vecs = np.array([[1.0, 0.0], [0.9, 0.1], [0.0, 1.0], [0.8, 0.2]], dtype=np.float32)
+    s.upsert(vecs, ids=list("abcd"), doc_ids=["x", "x", "y", "z"])
+    q = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    res = s.search(q[0], 2)
+    assert isinstance(res, SearchResult) and res == (res.hits, res.certificate)
+    assert res.certificate.postings_scored is None
+    assert isinstance(s.search_mmr(q[0], 2, fetch_k=3), SearchResult)
+
+    def same(**kw: Any) -> None:
+        batch = s.search_batch(q, 3, **kw)
+        assert all(isinstance(r, SearchResult) for r in batch)
+        assert [r.hits for r in batch] == [s.search(row, 3, **kw).hits for row in q], kw
+
+    same(allowed_ids=["b", "c"])
+    same(allowed_doc_ids=["x", "z"])
+    same(dedup_by_doc_id=True)
+    same(score_threshold=0.95, threshold_on_raw=True)
+    assert [h["id"] for h in s.search_batch(q, 3, dedup_by_doc_id=True)[0].hits] == ["a", "d", "c"]
+    with pytest.raises(TypeError):
+        s.search(q[0], 2, None)  # type: ignore[call-arg]
+
 def test_cli_inspect(tmp_path: Path) -> None:
     import io
     import subprocess
@@ -962,21 +989,24 @@ def test_search_hybrid_ranks_by_the_weighted_sum() -> None:
     vecs = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]], dtype=np.float32)
     s.upsert(vecs, ids=["a", "b", "c"], doc_ids=["x", "y", "x"], sparse=[([1], [1]), ([1], [9]), None])
     q = np.array([1.0, 0.0], dtype=np.float32)
-    hits, cert, postings = s.search_hybrid(q, [1], [1.0])
+    res = s.search_hybrid(q, ([1], [1.0]))
+    assert isinstance(res, HybridSearchResult)
+    hits, cert = res
     # a: 1 + 1, b: 0 + 9, c: -1 + 0.
     assert [(h["id"], h["dense_score"], h["sparse_score"], h["score"]) for h in hits] == [
         ("b", 0.0, 9, 9.0),
         ("a", 1.0, 1, 2.0),
         ("c", -1.0, 0, -1.0),
     ]
-    assert postings == 2 and cert.k == 3
-    assert [h["id"] for h in s.search_hybrid(q, [1], [1.0], w_sparse=0, k=1)[0]] == ["a"]
-    assert [h["id"] for h in s.search_hybrid(q, [1], [1.0], allowed_doc_ids=["x"], threads=1)[0]] == ["a", "c"]
+    assert cert.postings_scored == 2 and cert.k == 3 and res.certificate is cert
+    assert "postings_scored=2" in repr(cert) and "postings_scored" not in repr(s.search(q, 1).certificate)
+    assert [h["id"] for h in s.search_hybrid(q, ([1], [1.0]), w_sparse=0, k=1)[0]] == ["a"]
+    assert [h["id"] for h in s.search_hybrid(q, ([1], [1.0]), allowed_doc_ids=["x"], threads=1)[0]] == ["a", "c"]
     with pytest.raises(UltrafineValueError):
-        s.search_hybrid(q, [1], [-1.0])
+        s.search_hybrid(q, ([1], [-1.0]))
     d = VerifiedStore(name="d", dim=2, metric="dot")
     with pytest.raises(UltrafineValueError):
-        d.search_hybrid(q, [1], [1.0])
+        d.search_hybrid(q, ([1], [1.0]))
 
 
 def test_sparse_upsert_search_scale_and_export_round_trip(tmp_path: Path) -> None:
@@ -992,14 +1022,16 @@ def test_sparse_upsert_search_scale_and_export_round_trip(tmp_path: Path) -> Non
     # 0.125 * 100 = 12.5 -> 12 (half to even); 0.5 * 100 = 50.
     assert s.get_sparse("a") == ([1, 5], [12, 50])
     assert s.get_sparse("b") is None and s.get_sparse("zz") is None
-    hits, stats = s.search_sparse([1, 5], [1.0, 0.01])
+    sparse_res = s.search_sparse(([1, 5], [1.0, 0.01]))
+    assert isinstance(sparse_res, SparseSearchResult)
+    hits, stats = sparse_res
     # c: 200*100 = 20000; a: 12*100 + 50*1 = 1250; b has no sparse part.
     assert [(h["id"], h["score"]) for h in hits] == [("c", 20000), ("a", 1250)]
     assert stats["postings_scored"] == 3 and stats["ties_beyond_k"] == 0
     f = json.dumps({"op": "eq", "key": "g", "value": 1})
-    assert [h["id"] for h in s.search_sparse([5], [1.0], filter=f)[0]] == ["a"]
-    assert [h["id"] for h in s.search_sparse([1], [1.0], allowed_ids=["a"])[0]] == ["a"]
-    assert s.search_sparse([1], [1.0], allowed_doc_ids=["none"])[0] == []
+    assert [h["id"] for h in s.search_sparse(([5], [1.0]), filter=f)[0]] == ["a"]
+    assert [h["id"] for h in s.search_sparse(([1], [1.0]), allowed_ids=["a"])[0]] == ["a"]
+    assert s.search_sparse(([1], [1.0]), allowed_doc_ids=["none"])[0] == []
     with pytest.raises(UltrafineValueError):
         s.upsert(vecs[:1], sparse=[([1], [-1.0])])
     with pytest.raises(UltrafineValueError):
@@ -1075,9 +1107,9 @@ def test_with_ties_policies_and_ties_beyond_k() -> None:
         ids=["c", "a", "d", "b"],
         sparse=[([1], [2]), ([1], [1]), ([1], [1]), ([1], [1])],
     )
-    hits, stats = sp.search_sparse([1], [1.0], k=2)
+    hits, stats = sp.search_sparse(([1], [1.0]), k=2)
     assert [h["id"] for h in hits] == ["c", "a"] and stats["ties_beyond_k"] == 2
-    hits, stats = sp.search_sparse([1], [1.0], k=2, with_ties=True, max_results=3)
+    hits, stats = sp.search_sparse(([1], [1.0]), k=2, with_ties=True, max_results=3)
     assert [h["id"] for h in hits] == ["c", "a", "b"] and stats["ties_beyond_k"] == 1
 
 

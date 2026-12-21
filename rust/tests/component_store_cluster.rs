@@ -10,6 +10,9 @@ use ultrafine_vec::{
     UltrafineError, UpsertRecord, VerifiedStore,
 };
 
+mod common;
+use common::{hybrid_of, sparse_of};
+
 const DIM: usize = 40;
 
 fn lcg(s: &mut u64) -> f32 {
@@ -93,9 +96,11 @@ fn answers(store: &VerifiedStore, seed: u64) -> Vec<Vec<(String, u64)>> {
                 filter: f.clone(),
                 ..Default::default()
             };
-            let r = store.search_sparse(&sparse, &opts).unwrap();
+            let r = store.search_sparse(&sparse, &sparse_of(&opts)).unwrap();
             out.push(r.hits.iter().map(|h| (h.id.clone(), h.score)).collect());
-            let r = store.search_hybrid(&q, &sparse, 2, 1, &opts).unwrap();
+            let r = store
+                .search_hybrid(&q, &sparse, &hybrid_of(&opts, 2, 1))
+                .unwrap();
             out.push(
                 r.hits
                     .iter()

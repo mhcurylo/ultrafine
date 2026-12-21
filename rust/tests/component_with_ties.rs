@@ -12,6 +12,9 @@ use ultrafine_vec::{
 };
 use ultrafine_vec::{INLINE, Threads};
 
+mod common;
+use common::sparse_of;
+
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
     if parallel { None } else { INLINE }
@@ -273,7 +276,7 @@ fn policy_parse_table() {
     assert!(empty.search(q, &bad).is_err());
     assert!(empty.search_batch(std::slice::from_ref(q), &bad).is_err());
     let sparse_q = ultrafine_vec::SparseVector::new(vec![1], vec![1]).unwrap();
-    assert!(s.search_sparse(&sparse_q, &bad).is_err());
+    assert!(s.search_sparse(&sparse_q, &sparse_of(&bad)).is_err());
     // MMR re-ranks with its own k: ties are rejected outright.
     for o in [o(3, true, None), o(3, false, Some(9))] {
         assert!(matches!(
@@ -481,7 +484,7 @@ fn sparse_policies_match_brute_force() {
                             value: json!(1),
                         });
                     }
-                    let r = s.search_sparse(&q, &o).unwrap();
+                    let r = s.search_sparse(&q, &sparse_of(&o)).unwrap();
                     let got: Vec<String> = r.hits.iter().map(|h| h.id.clone()).collect();
                     assert_eq!(got, want, "sparse k={k} {p:?} filt={filtered}");
                     assert_eq!(r.stats.ties_beyond_k, ties, "sparse k={k} {p:?}");

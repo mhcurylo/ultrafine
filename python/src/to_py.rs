@@ -3,6 +3,7 @@
 use crate::certificate::PySearchCertificate;
 use crate::convert::json_to_py;
 use crate::errors::value_err;
+use crate::results::{hybrid_result_type, search_result_type, sparse_result_type};
 use numpy::{IntoPyArray, PyArray1, PyArrayMethods};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -64,23 +65,18 @@ pub(crate) fn records_to_py(py: Python<'_>, recs: &[StoredRecord]) -> PyResult<V
     recs.iter().map(|r| record_to_py(py, r)).collect()
 }
 
-/// `(hits, certificate)` of one dense search.
-pub(crate) fn search_result_to_py(
-    py: Python<'_>,
-    res: StoreSearchResult,
-) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate)> {
+/// `SearchResult(hits, certificate)` of a dense search.
+pub(crate) fn search_result_to_py(py: Python<'_>, res: StoreSearchResult) -> PyResult<Py<PyAny>> {
     let mut hits = Vec::with_capacity(res.hits.len());
     for hit in &res.hits {
         hits.push(hit_to_py_dict(py, hit)?);
     }
-    Ok((hits, PySearchCertificate::from(res.cert)))
+    let cert = Py::new(py, PySearchCertificate::from(res.cert))?;
+    Ok(search_result_type(py)?.call1((hits, cert))?.unbind())
 }
 
-/// `(hits, stats)` of a sparse search.
-pub(crate) fn sparse_result_to_py(
-    py: Python<'_>,
-    res: &SparseSearchResult,
-) -> PyResult<(Vec<Py<PyAny>>, Py<PyAny>)> {
+/// `SparseSearchResult(hits, stats)` of a sparse search.
+pub(crate) fn sparse_result_to_py(py: Python<'_>, res: &SparseSearchResult) -> PyResult<Py<PyAny>> {
     let mut hits = Vec::with_capacity(res.hits.len());
     for h in &res.hits {
         let d = PyDict::new(py);
@@ -93,14 +89,11 @@ pub(crate) fn sparse_result_to_py(
     let st = PyDict::new(py);
     st.set_item("postings_scored", res.stats.postings_scored)?;
     st.set_item("ties_beyond_k", res.stats.ties_beyond_k)?;
-    Ok((hits, st.into_any().unbind()))
+    Ok(sparse_result_type(py)?.call1((hits, st))?.unbind())
 }
 
-/// `(hits, certificate, postings_scored)` of a hybrid search.
-pub(crate) fn hybrid_result_to_py(
-    py: Python<'_>,
-    res: HybridSearchResult,
-) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate, usize)> {
+/// `HybridSearchResult(hits, certificate)` of a hybrid search, `postings_scored` on the certificate.
+pub(crate) fn hybrid_result_to_py(py: Python<'_>, res: HybridSearchResult) -> PyResult<Py<PyAny>> {
     let mut hits = Vec::with_capacity(res.hits.len());
     for h in &res.hits {
         let d = PyDict::new(py);
@@ -112,11 +105,10 @@ pub(crate) fn hybrid_result_to_py(
         d.set_item("payload", json_to_py(py, &h.payload)?)?;
         hits.push(d.into_any().unbind());
     }
-    Ok((
-        hits,
-        PySearchCertificate::from(res.cert),
-        res.postings_scored,
-    ))
+    let mut cert = PySearchCertificate::from(res.cert);
+    cert.postings_scored = Some(res.postings_scored);
+    let cert = Py::new(py, cert)?;
+    Ok(hybrid_result_type(py)?.call1((hits, cert))?.unbind())
 }
 
 /// `(indices, weights)` of a stored sparse row.

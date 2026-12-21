@@ -13,6 +13,9 @@ use ultrafine_vec::{
     UltrafineError, UpsertRecord, VerifiedStore, threads_from,
 };
 
+mod common;
+use common::hybrid_of;
+
 const DIM: usize = 40;
 const N: usize = 12_000;
 
@@ -106,7 +109,9 @@ fn transcript(s: &VerifiedStore, cap: Threads, qs: &[Vec<f32>]) -> String {
             out += &format!("{:?}\n", r.hits.iter().map(|h| &h.id).collect::<Vec<_>>());
             if s.metric() == Metric::Cosine {
                 let sq = SparseVector::new(vec![0, 5, 11], vec![2, 1, 3]).unwrap();
-                let r = s.search_hybrid(&qs[0], &sq, 1, 1, &opts).unwrap();
+                let r = s
+                    .search_hybrid(&qs[0], &sq, &hybrid_of(&opts, 1, 1))
+                    .unwrap();
                 for h in &r.hits {
                     out += &format!("{} {:x};", h.id, h.score.to_bits());
                 }

@@ -69,7 +69,7 @@ def run(ds: str, tmp: Path) -> list[dict]:
 
     d_ms, d_out = timed(lambda qi: st.search(Q[qi], k=K, threads=1), n_q)
     d_reads = [c.exact_reads_performed for _, c in d_out]
-    s_ms, _ = timed(lambda qi: st.search_sparse(*qsp[qi], k=K), n_q)
+    s_ms, _ = timed(lambda qi: st.search_sparse(qsp[qi], k=K), n_q)
     print(f"  dense  search         reads mean {np.mean(d_reads):6.1f} p95 {np.percentile(d_reads, 95):6.1f}  p50 {d_ms:.3f} ms  "
           f"nDCG@10 {nd([[int(h['id']) for h in hs] for hs, _ in d_out]):.4f}")
     print(f"  sparse search_sparse                                   p50 {s_ms:.3f} ms")
@@ -84,9 +84,9 @@ def run(ds: str, tmp: Path) -> list[dict]:
             wd, ws = 1, 0
         else:
             wd, ws = round(w * C * SPARSE_SCALE**2 / (1 - w)), 1
-        h_ms, h_out = timed(lambda qi: st.search_hybrid(Q[qi], *qsp[qi], w_dense=wd, w_sparse=ws, k=K, threads=1), n_q)
-        reads = [c.exact_reads_performed for _, c, _ in h_out]
-        preds = [[int(h["id"]) for h in hs] for hs, _, _ in h_out]
+        h_ms, h_out = timed(lambda qi: st.search_hybrid(Q[qi], qsp[qi], w_dense=wd, w_sparse=ws, k=K, threads=1), n_q)
+        reads = [c.exact_reads_performed for _, c in h_out]
+        preds = [[int(h["id"]) for h in hs] for hs, _ in h_out]
         Qn = Q / np.linalg.norm(Q, axis=1, keepdims=True)
         Dn = D / np.linalg.norm(D, axis=1, keepdims=True)
         agree = np.mean([

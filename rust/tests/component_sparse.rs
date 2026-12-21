@@ -12,6 +12,9 @@ use ultrafine_vec::{
     UltrafineError, UpsertRecord, VerifiedStore,
 };
 
+mod common;
+use common::{hybrid_of, sparse_of};
+
 const DIM: usize = 4;
 
 struct Lcg(u64);
@@ -72,7 +75,7 @@ fn brute(
 
 fn got(store: &VerifiedStore, q: &SparseVector, opts: &SearchOptions) -> Vec<(String, u64)> {
     store
-        .search_sparse(q, opts)
+        .search_sparse(q, &sparse_of(opts))
         .unwrap()
         .hits
         .into_iter()
@@ -191,7 +194,7 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     let q = SparseVector::new(vec![1, 2, 3], vec![1, 1, 1]).unwrap();
     assert!(
         store
-            .search_sparse(&q, &SearchOptions::default())
+            .search_sparse(&q, &sparse_of(&SearchOptions::default()))
             .unwrap()
             .hits
             .is_empty()
@@ -246,21 +249,6 @@ fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
         ..SearchOptions::default()
     };
     assert_eq!(ids(&o), ["r4"]);
-    for bad in [
-        SearchOptions {
-            score_threshold: Some(0.5),
-            ..SearchOptions::default()
-        },
-        SearchOptions {
-            dedup_by_doc_id: true,
-            ..SearchOptions::default()
-        },
-    ] {
-        assert!(matches!(
-            store.search_sparse(&q, &bad),
-            Err(UltrafineError::InvalidParameter(_))
-        ));
-    }
     // An empty sparse part is stored as none.
     store
         .upsert(vec![rec(9, Some(SparseVector::default()), json!({}))])
@@ -497,7 +485,7 @@ fn sparse_tail_layers_match_an_unshared_store() {
                 ..SearchOptions::default()
             };
             let hits = |s: &VerifiedStore| -> Vec<(String, f64)> {
-                s.search_hybrid(&dense, &q, 3, 1, &opts)
+                s.search_hybrid(&dense, &q, &hybrid_of(&opts, 3, 1))
                     .unwrap()
                     .hits
                     .into_iter()

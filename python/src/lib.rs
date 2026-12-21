@@ -4,6 +4,7 @@ mod certificate;
 mod convert;
 mod errors;
 mod index;
+mod results;
 mod store;
 mod to_py;
 
@@ -88,6 +89,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVerifiedIndex>()?;
     m.add_class::<PyVerifiedStore>()?;
     m.add_class::<PySearchCertificate>()?;
+    m.add("SearchResult", results::search_result_type(py)?)?;
+    m.add("SparseSearchResult", results::sparse_result_type(py)?)?;
+    m.add("HybridSearchResult", results::hybrid_result_type(py)?)?;
     m.add("BLOCK_SIZE", BLOCK_SIZE)?;
     m.add("S_REF", S_REF)?;
     m.add_function(wrap_pyfunction!(set_fsync_enabled, m)?)?;

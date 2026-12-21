@@ -14,6 +14,9 @@ use serde_json::Value;
 use ultrafine_vec::{FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, VerifiedStore};
 use workload::{DIM, MAIN, NOW_MS, TAIL, id, record};
 
+mod common;
+use common::{hybrid_of, sparse_of};
+
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/store_v0_2_6");
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -84,7 +87,7 @@ fn observe(store: &VerifiedStore) -> Vec<String> {
                     .collect::<Vec<_>>()
             ));
             if !dedup {
-                let s = store.search_sparse(&sq, &opts).unwrap();
+                let s = store.search_sparse(&sq, &sparse_of(&opts)).unwrap();
                 out.push(format!(
                     "sparse {:?}",
                     s.hits
@@ -92,7 +95,9 @@ fn observe(store: &VerifiedStore) -> Vec<String> {
                         .map(|h| (h.id.clone(), h.score))
                         .collect::<Vec<_>>()
                 ));
-                let h = store.search_hybrid(&query, &sq, 3, 1, &opts).unwrap();
+                let h = store
+                    .search_hybrid(&query, &sq, &hybrid_of(&opts, 3, 1))
+                    .unwrap();
                 out.push(format!(
                     "hybrid {:?}",
                     h.hits

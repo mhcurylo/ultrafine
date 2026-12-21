@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use crate::certificate::PySearchCertificate;
 use crate::convert::{
     Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d, parse_filter,
     payloads_from_py, py_to_json,
@@ -23,8 +22,8 @@ use ultrafine_vec::SparseVector;
 use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 use ultrafine_vec::{Durability, StoreConfig, StoreOptions, ThreadBudget, threads_from};
 use ultrafine_vec::{
-    ExactRecord, ExactVector, ListCursor, Metric, ScrubCursor, SearchOptions, UpsertRecord,
-    UpsertRecordF64, VerifiedStore as RustStore,
+    ExactRecord, ExactVector, HybridSearchOptions, ListCursor, Metric, ScrubCursor, SearchOptions,
+    SparseSearchOptions, UpsertRecord, UpsertRecordF64, VerifiedStore as RustStore,
 };
 
 #[pyclass(name = "VerifiedStore")]
@@ -570,7 +569,7 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (query, k=10, filter=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, k=10, *, filter=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
@@ -586,7 +585,7 @@ impl PyVerifiedStore {
         threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
-    ) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate)> {
+    ) -> PyResult<Py<PyAny>> {
         let q = extract_vector_f32_or_f64(query)?;
         let filter = parse_filter(filter.as_ref())?;
         let opts = SearchOptions {
@@ -607,7 +606,7 @@ impl PyVerifiedStore {
         search_result_to_py(py, res)
     }
 
-    #[pyo3(signature = (queries, k=10, filter=None, score_threshold=None, threads=None, with_ties=false, max_results=None, filters=None))]
+    #[pyo3(signature = (queries, k=10, *, filter=None, filters=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_batch(
         &self,
@@ -615,12 +614,16 @@ impl PyVerifiedStore {
         queries: &Bound<'_, PyAny>,
         k: usize,
         filter: Option<Bound<'_, PyAny>>,
+        filters: Option<Vec<Option<Bound<'_, PyAny>>>>,
+        allowed_ids: Option<Vec<String>>,
+        allowed_doc_ids: Option<Vec<String>>,
         score_threshold: Option<f64>,
+        threshold_on_raw: bool,
+        dedup_by_doc_id: bool,
         threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
-        filters: Option<Vec<Option<Bound<'_, PyAny>>>>,
-    ) -> PyResult<Vec<(Vec<Py<PyAny>>, PySearchCertificate)>> {
+    ) -> PyResult<Vec<Py<PyAny>>> {
         let rows = extract_vectors_2d(queries)?;
         let filter = parse_filter(filter.as_ref())?;
         let per_query = filters
@@ -633,11 +636,14 @@ impl PyVerifiedStore {
         let opts = SearchOptions {
             k,
             filter,
+            allowed_ids,
+            allowed_doc_ids,
             score_threshold,
+            threshold_on_raw,
+            dedup_by_doc_id,
             threads: threads_from(threads).map_err(to_py_err)?,
             with_ties,
             max_results,
-            ..Default::default()
         };
         let results = py
             .detach_checked(|| match (&rows, &per_query) {
@@ -655,7 +661,7 @@ impl PyVerifiedStore {
             .collect()
     }
 
-    #[pyo3(signature = (query, k=10, fetch_k=20, lambda_mult=0.5, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None))]
+    #[pyo3(signature = (query, k=10, *, fetch_k=20, lambda_mult=0.5, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_mmr(
         &self,
@@ -668,7 +674,7 @@ impl PyVerifiedStore {
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
         threads: Option<usize>,
-    ) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate)> {
+    ) -> PyResult<Py<PyAny>> {
         let q = extract_vector_f32_or_f64(query)?;
         let filter = parse_filter(filter.as_ref())?;
         let opts = SearchOptions {
@@ -759,29 +765,28 @@ impl PyVerifiedStore {
         self.inner.sparse_scale()
     }
 
-    #[pyo3(signature = (indices, weights, k=10, filter=None, allowed_ids=None, allowed_doc_ids=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, k=10, *, filter=None, allowed_ids=None, allowed_doc_ids=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_sparse(
         &self,
         py: Python<'_>,
-        indices: Vec<u32>,
-        weights: Vec<f64>,
+        query: PySparse,
         k: usize,
         filter: Option<Bound<'_, PyAny>>,
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
         with_ties: bool,
         max_results: Option<usize>,
-    ) -> PyResult<(Vec<Py<PyAny>>, Py<PyAny>)> {
+    ) -> PyResult<Py<PyAny>> {
+        let (indices, weights) = query;
         let q = self.sparse_vector(indices, &weights, false)?;
-        let opts = SearchOptions {
+        let opts = SparseSearchOptions {
             k,
             filter: parse_filter(filter.as_ref())?,
             allowed_ids,
             allowed_doc_ids,
             with_ties,
             max_results,
-            ..SearchOptions::default()
         };
         let res = py
             .detach_checked(|| self.inner.search_sparse(&q, &opts))
@@ -789,41 +794,39 @@ impl PyVerifiedStore {
         sparse_result_to_py(py, &res)
     }
 
-    #[pyo3(signature = (query, indices, weights, w_dense=1, w_sparse=1, k=10, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, sparse, k=10, *, w_dense=1, w_sparse=1, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_hybrid(
         &self,
         py: Python<'_>,
         query: &Bound<'_, PyAny>,
-        indices: Vec<u32>,
-        weights: Vec<f64>,
+        sparse: PySparse,
+        k: usize,
         w_dense: u32,
         w_sparse: u32,
-        k: usize,
         filter: Option<Bound<'_, PyAny>>,
         allowed_ids: Option<Vec<String>>,
         allowed_doc_ids: Option<Vec<String>>,
         threads: Option<usize>,
         with_ties: bool,
         max_results: Option<usize>,
-    ) -> PyResult<(Vec<Py<PyAny>>, PySearchCertificate, usize)> {
+    ) -> PyResult<Py<PyAny>> {
         let q = extract_vector_f32_or_f64(query)?;
+        let (indices, weights) = sparse;
         let sq = self.sparse_vector(indices, &weights, false)?;
-        let opts = SearchOptions {
+        let opts = HybridSearchOptions {
             k,
             filter: parse_filter(filter.as_ref())?,
             allowed_ids,
             allowed_doc_ids,
+            w_dense,
+            w_sparse,
             threads: threads_from(threads).map_err(to_py_err)?,
             with_ties,
             max_results,
-            ..SearchOptions::default()
         };
         let res = py
-            .detach_checked(|| {
-                self.inner
-                    .search_hybrid_f64(&q, &sq, w_dense, w_sparse, &opts)
-            })
+            .detach_checked(|| self.inner.search_hybrid_f64(&q, &sq, &opts))
             .map_err(to_py_err)?;
         hybrid_result_to_py(py, res)
     }

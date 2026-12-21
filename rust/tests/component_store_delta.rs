@@ -9,6 +9,9 @@ use ultrafine_vec::{
     VerifiedStore,
 };
 
+mod common;
+use common::hybrid_of;
+
 const DIM: usize = 40;
 
 fn lcg(s: &mut u64) -> f32 {
@@ -103,8 +106,10 @@ fn check(metric: Metric, n: usize) {
                         let a = delta.search_mmr(q, 3 * k, 0.6, &opts).unwrap();
                         let b = main.search_mmr(q, 3 * k, 0.6, &opts).unwrap();
                         assert_eq!(hits(&a), hits(&b), "mmr {ctx}");
-                        let a = delta.search_hybrid(q, &sq, 3, 5, &opts).unwrap();
-                        let b = main.search_hybrid(q, &sq, 3, 5, &opts).unwrap();
+                        let a = delta
+                            .search_hybrid(q, &sq, &hybrid_of(&opts, 3, 5))
+                            .unwrap();
+                        let b = main.search_hybrid(q, &sq, &hybrid_of(&opts, 3, 5)).unwrap();
                         let ids = |r: Vec<(String, f64)>| -> Vec<(String, u64)> {
                             r.into_iter().map(|(i, s)| (i, s.to_bits())).collect()
                         };

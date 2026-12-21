@@ -122,10 +122,10 @@ pub use rrf::{FusedHit, RankedList, rrf_fuse};
 pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
 pub use store::{
     CheckStatus, CollectionInfo, Durability, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
-    HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue, ScrubProgress,
-    SearchOptions, SparseSearchHit, SparseSearchResult, StoreManager, StoreOptions, StoreSearchHit,
-    StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, UpsertRecordF64, VerifiedStore,
-    VerifyReport,
+    HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue,
+    ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions, SparseSearchResult,
+    StoreManager, StoreOptions, StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord,
+    UpsertRecord, UpsertRecordF64, VerifiedStore, VerifyReport,
 };
 pub use threads::{INLINE, ThreadBudget, Threads, threads_from};
 pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};
