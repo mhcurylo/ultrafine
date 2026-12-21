@@ -1,0 +1,19 @@
+== Sat 19 Dec 2026 19:00:46 GMT ultrafine-amd-4: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-amd-4].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+ultrafine-amd-4  europe-west4-a  c4d-standard-8               10.164.0.55  34.90.74.111  RUNNING
+a360eaa bench: the __internals solo gate decides filtered single queries only
+started
+== Sat 19 Dec 2026 19:07:04 GMT ultrafine-amd-4 poll 1: setup
+== Sat 19 Dec 2026 19:12:08 GMT ultrafine-amd-4 poll 2: setup
+== Sat 19 Dec 2026 19:17:12 GMT ultrafine-amd-4 poll 3: setup
+== Sat 19 Dec 2026 19:22:16 GMT ultrafine-amd-4 poll 4: == 19:17:52 t=4 tenant_load
+== Sat 19 Dec 2026 19:27:21 GMT ultrafine-amd-4 poll 5: == 19:17:52 t=4 tenant_load
+== Sat 19 Dec 2026 19:32:23 GMT ultrafine-amd-4: copy
+copied
+== Sat 19 Dec 2026 19:32:27 GMT ultrafine-amd-4: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-amd-4].
+Listed 0 items.

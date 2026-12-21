@@ -1,0 +1,18 @@
+== Sat 19 Dec 2026 18:28:07 GMT ultrafine-arm-8: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+ultrafine-arm-8  europe-west4-a  c4a-standard-8               10.164.0.53  34.90.95.215  RUNNING
+08208a0 scratch-pad: gate item 4 closes step 3 only
+started
+== Sat 19 Dec 2026 18:34:23 GMT ultrafine-arm-8 poll 1: setup
+== Sat 19 Dec 2026 18:39:27 GMT ultrafine-arm-8 poll 2: setup
+== Sat 19 Dec 2026 18:44:31 GMT ultrafine-arm-8 poll 3: == 18:42:26 t=8 tenant_load
+== Sat 19 Dec 2026 18:49:35 GMT ultrafine-arm-8 poll 4: == 18:42:26 t=8 tenant_load
+== Sat 19 Dec 2026 18:54:38 GMT ultrafine-arm-8: copy
+copied
+== Sat 19 Dec 2026 18:54:41 GMT ultrafine-arm-8: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+Listed 0 items.

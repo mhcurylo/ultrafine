@@ -1,0 +1,23 @@
+Sun Dec 20 03:57:49 UTC 2026
+               total        used        free      shared  buff/cache   available
+Mem:           32018       25991         217           0        6178        6026
+Swap:              0           0           0
+top - 03:57:50 up  7:04,  2 users,  load average: 2.77, 2.65, 2.66
+Tasks: 173 total,   1 running, 172 sleeping,   0 stopped,   0 zombie
+%Cpu(s):  1.2 us,  3.6 sy,  0.0 ni, 60.7 id, 34.5 wa,  0.0 hi,  0.0 si,  0.0 st 
+MiB Mem :  32018.3 total,    247.6 free,  25989.3 used,   6150.9 buff/cache     
+MiB Swap:      0.0 total,      0.0 free,      0.0 used.   6029.0 avail Mem 
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+ 102687 mika      20   0   58.3g   7.1g   1.3g S   9.1  22.8  17:02.54 qdrant
+      1 root      20   0   22488  10992   6700 S   0.0   0.0   0:02.84 systemd
+      2 root      20   0       0      0      0 S   0.0   0.0   0:00.01 kthreadd
+      3 root      20   0       0      0      0 S   0.0   0.0   0:00.00 pool_wo+
+      4 root       0 -20       0      0      0 I   0.0   0.0   0:00.00 kworker+
+    PID     ELAPSED     TIME   RSS    VSZ COMMAND
+ 102682    02:32:50 02:08:23 23245964 43924320 bench/.venv/bin/python bench/run.py batch --cores 4 --callers cores arxiv768_100k arxiv768_1m
+ 102687    02:32:49 00:17:02 7489388 61154636 /home/mika/ultrafine/bench/cache/bin/qdrant
+some avg10=0.19 avg60=0.10 avg300=0.02 total=26221124
+full avg10=0.19 avg60=0.10 avg300=0.02 total=26171599
+some avg10=70.40 avg60=69.18 avg300=68.96 total=5444536558
+full avg10=70.29 avg60=69.06 avg300=68.85 total=5413008937

@@ -1,0 +1,14 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+arxiv768_100k store: n=100000 d=768 queries=200 filter=1/1
+   1T per query: total 3.740 ms = filter 0.000 + scan/rest 3.740
+   1T single   267.4 QPS | Q=1   266.6 (1.00x) Q=4   499.2 (1.87x) Q=8   664.4 (2.48x) Q=32   825.9 (3.09x) Q=100   884.2 (3.31x)
+   4T per query: total 1.035 ms = filter 0.000 + scan/rest 1.035
+   4T single   966.4 QPS | Q=1   982.9 (1.02x) Q=4  1794.5 (1.86x) Q=8  2271.5 (2.35x) Q=32  2782.9 (2.88x) Q=100  3016.3 (3.12x)
+  hits, payloads and certificates identical to single-query search
+arxiv768_1m store: n=1000000 d=768 queries=200 filter=1/1
+   1T per query: total 34.870 ms = filter 0.000 + scan/rest 34.870
+   1T single    28.7 QPS | Q=1    28.5 (0.99x) Q=4    57.6 (2.01x) Q=8    75.4 (2.63x) Q=32    90.2 (3.14x) Q=100    95.8 (3.34x)
+   4T per query: total 9.478 ms = filter 0.000 + scan/rest 9.478
+   4T single   105.5 QPS | Q=1   105.5 (1.00x) Q=4   216.3 (2.05x) Q=8   287.8 (2.73x) Q=32   345.4 (3.27x) Q=100   368.5 (3.49x)
+  hits, payloads and certificates identical to single-query search
+[cores] budget 4: peak 3.92 cores at t=39s (1-s windows, whole process tree) -> ok; max threads: main 12

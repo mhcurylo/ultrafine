@@ -1,0 +1,19 @@
+== Sat 19 Dec 2026 17:43:33 GMT ultrafine-amd-4: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-amd-4].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+ultrafine-amd-4  europe-west4-a  c4d-standard-8               10.164.0.50  34.90.74.111  RUNNING
+e1407bb scratch-pad: Mac reruns with the fixed inline gate (S-1, S-3)
+started
+== Sat 19 Dec 2026 17:49:43 GMT ultrafine-amd-4 poll 1: setup
+== Sat 19 Dec 2026 17:54:48 GMT ultrafine-amd-4 poll 2: setup
+== Sat 19 Dec 2026 17:59:52 GMT ultrafine-amd-4 poll 3: setup
+== Sat 19 Dec 2026 18:04:56 GMT ultrafine-amd-4 poll 4: == 18:00:16 t=4 tenant_load
+== Sat 19 Dec 2026 18:09:59 GMT ultrafine-amd-4: copy
+copied
+== Sat 19 Dec 2026 18:10:02 GMT ultrafine-amd-4: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-amd-4].
+NAME             LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+ultrafine-arm-8  europe-west4-a  zone            200      hyperdisk-balanced  READY

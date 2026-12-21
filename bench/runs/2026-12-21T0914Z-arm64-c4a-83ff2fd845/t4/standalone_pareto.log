@@ -1,0 +1,93 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+
+== scifact_384d: n=5,183 d=384 cosine q=300 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    0.084 p99    0.113 ms |   0.084 ms/q    11865 QPS | ExSet  99.00% (ref 100.00%) Rec  99.90% | reads     35.0 | prep 0.6% cores 1.01 peak 1.02 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    0.092 p99    0.129 ms |   0.093 ms/q    10696 QPS | ExSet  99.00% (ref 100.00%) Rec  99.90% | reads     35.0 | prep 0.7% cores 1.01 peak 1.02 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50    0.274 p99    0.308 ms |   0.276 ms/q     3619 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads   5183.0 | prep 0.2% cores 1.00 peak 1.02 nt_q1
+  [Qdrant Edge] 0 vectors HNSW-indexed (below indexing_threshold): HNSW+INT8 rows skipped
+          none | Qdrant Edge exact (FP32)                   |  4T Q=1   | p50    0.284 p99    0.325 ms |   0.286 ms/q     3500 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads   5183.0 | prep 4.8% cores 1.17 peak 1.19 nt_q1
+          none | pgvector exact (seq scan)                  | srv Q=1   | p50    1.155 p99    1.224 ms |   1.159 ms/q      863 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads   5183.0 | prep 0.1% cores 1.00 peak 1.00 nt_q1
+  [qdrant ready] {'status': 'grey', 'optimizer_status': 'ok', 'points_count': 5183, 'indexed_vectors_count': 0, 'min_indexed': 0, 'segments_count': 4}
+  [Qdrant 1.20] 0 vectors HNSW-indexed (below indexing_threshold): HNSW+INT8 rows skipped
+          none | Qdrant 1.20 exact=True (FP32, gRPC)        | srv Q=1   | p50    0.651 p99    0.767 ms |   0.658 ms/q     1519 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads   5183.0 | prep 4.1% cores 1.42 peak 1.40 nt_q1
+
+== arxiv_100k_768d: n=100,000 d=768 cosine q=100 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    1.022 p99    1.170 ms |   1.027 ms/q      974 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.2% cores 3.61 peak 3.62 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    1.045 p99    1.208 ms |   1.052 ms/q      950 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.3% cores 3.56 peak 3.56 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50    7.112 p99    8.390 ms |   7.133 ms/q      140 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.1% cores 3.95 peak 3.96 nt_q1
+          none | Qdrant Edge exact (FP32)                   |  4T Q=1   | p50    6.741 p99    6.988 ms |   6.747 ms/q      148 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.8% cores 2.03 peak 2.04 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=False)      |  4T Q=1   | p50    0.343 p99    0.456 ms |   0.347 ms/q     2886 QPS | ExSet  53.00% (ref  53.00%) Rec  94.50% | reads      0.0 | prep 9.7% cores 2.63 peak 2.66 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    0.359 p99    0.471 ms |   0.363 ms/q     2758 QPS | ExSet  98.00% (ref  98.00%) Rec  99.80% | reads     30.0 | prep 9.3% cores 2.66 peak 2.69 nt_q1
+          none | pgvector exact (seq scan)                  | srv Q=1   | p50   23.655 p99   24.835 ms |  23.650 ms/q       42 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 0.89 peak 0.89 nt_q1
+  [qdrant ready] {'status': 'grey', 'optimizer_status': 'ok', 'points_count': 100000, 'indexed_vectors_count': 97408, 'min_indexed': 96667, 'segments_count': 4}
+          none | Qdrant 1.20 exact=True (FP32, gRPC)        | srv Q=1   | p50    5.673 p99    6.185 ms |   5.753 ms/q      174 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 1.1% cores 2.57 peak 2.58 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=False)      | srv Q=1   | p50    1.128 p99    1.315 ms |   1.091 ms/q      917 QPS | ExSet  51.00% (ref  51.00%) Rec  94.30% | reads      0.0 | prep 4.0% cores 1.75 peak 1.77 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    1.145 p99    1.356 ms |   1.105 ms/q      905 QPS | ExSet  99.00% (ref  99.00%) Rec  99.90% | reads     30.0 | prep 3.9% cores 1.73 peak 1.73 nt_q1
+
+== dbpedia_100k_1536d: n=100,000 d=1536 cosine q=100 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    2.056 p99    2.323 ms |   2.068 ms/q      484 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.1% cores 3.78 peak 3.83 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    2.068 p99    2.289 ms |   2.084 ms/q      480 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.1% cores 3.73 peak 3.74 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50   13.489 p99   16.332 ms |  13.558 ms/q       74 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 3.96 peak 3.97 nt_q1
+          none | Qdrant Edge exact (FP32)                   |  4T Q=1   | p50   13.151 p99   13.486 ms |  13.160 ms/q       76 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.6% cores 2.01 peak 2.02 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=False)      |  4T Q=1   | p50    1.035 p99    1.298 ms |   1.013 ms/q      987 QPS | ExSet  83.00% (ref  83.00%) Rec  98.30% | reads      0.0 | prep 5.6% cores 2.71 peak 2.74 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    1.061 p99    1.340 ms |   1.039 ms/q      962 QPS | ExSet  98.00% (ref  98.00%) Rec  99.80% | reads     30.0 | prep 5.5% cores 2.74 peak 2.75 nt_q1
+  [qdrant ready] {'status': 'grey', 'optimizer_status': 'ok', 'points_count': 100000, 'indexed_vectors_count': 100000, 'min_indexed': 98334, 'segments_count': 4}
+          none | Qdrant 1.20 exact=True (FP32, gRPC)        | srv Q=1   | p50   11.381 p99   11.872 ms |  11.411 ms/q       88 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.8% cores 2.46 peak 2.47 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=False)      | srv Q=1   | p50    1.656 p99    1.994 ms |   1.646 ms/q      607 QPS | ExSet  83.00% (ref  83.00%) Rec  98.30% | reads      0.0 | prep 4.2% cores 2.14 peak 2.15 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    1.660 p99    1.961 ms |   1.651 ms/q      606 QPS | ExSet  98.00% (ref  98.00%) Rec  99.80% | reads     30.0 | prep 4.2% cores 2.18 peak 2.17 nt_q1
+
+== sift_1m_128d_l2: n=1,000,000 d=128 l2 q=500 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedStore (l2, mmap)         |  4T Q=1   | p50    2.316 p99    2.479 ms |   2.324 ms/q      430 QPS | ExSet  99.80% (ref  99.80%) Rec  99.98% | reads     37.4 | prep 0.2% cores 3.82 peak 3.83 nt_q1
+          none | FAISS IndexFlatL2 (FP32)                   |  4T Q=1   | p50   19.667 p99   21.934 ms |  19.725 ms/q       51 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 3.92 peak 3.93 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=False)      |  4T Q=1   | p50    0.245 p99    0.299 ms |   0.242 ms/q     4131 QPS | ExSet  72.00% (ref  71.60%) Rec  97.04% | reads      0.0 | prep 5.4% cores 2.76 peak 2.78 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    0.256 p99    0.314 ms |   0.253 ms/q     3946 QPS | ExSet  97.80% (ref  96.80%) Rec  99.66% | reads     30.0 | prep 5.2% cores 2.76 peak 2.81 nt_q1
+Traceback (most recent call last):
+  File "/home/mika/ultrafine/bench/run.py", line 75, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/mika/ultrafine/bench/run.py", line 57, in main
+    return int(mod.main(args, n, desc) or 0)
+               ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/suites/pareto.py", line 211, in main
+    step(c)
+  File "/home/mika/ultrafine/bench/suites/pareto.py", line 198, in <lambda>
+    steps += [lambda c: pg_rows(c, pg), lambda c: qdrant_rows(c, srv)]
+                                                  ^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/suites/pareto.py", line 170, in qdrant_rows
+    b, state = qd.collection(srv, c.ds, col, c.cores)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/harness/adapters/qdrant_.py", line 243, in collection
+    s, bt, state = cached(c, col, ds.n, build, cores, min_indexed(ds.n, ds.dim) if hnsw else 0)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/harness/adapters/qdrant_.py", line 199, in cached
+    if meta.exists() and client.collection_exists(col) and client.count(col, exact=True).count == n:
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/qdrant_client/qdrant_client.py", line 1612, in collection_exists
+    return self._client.collection_exists(collection_name=collection_name, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/qdrant_client/qdrant_remote.py", line 1934, in collection_exists
+    return self.grpc_collections.CollectionExists(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/grpc/_interceptor.py", line 276, in __call__
+    response, ignored_call = self._with_call(
+                             ^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/grpc/_interceptor.py", line 331, in _with_call
+    return call.result(), call
+           ^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/grpc/_channel.py", line 447, in result
+    raise self
+  File "/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/grpc/_interceptor.py", line 314, in continuation
+    response, call = self._thunk(new_method).with_call(
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/grpc/_channel.py", line 1182, in with_call
+    return _end_unary_response_blocking(state, call, True, None)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mika/ultrafine/bench/.venv/lib/python3.12/site-packages/grpc/_channel.py", line 999, in _end_unary_response_blocking
+    raise _InactiveRpcError(state)  # pytype: disable=not-instantiable
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+grpc._channel._InactiveRpcError: <_InactiveRpcError of RPC that terminated with:
+	status = StatusCode.UNAVAILABLE
+	details = "failed to connect to all addresses; last error: UNKNOWN: ipv4:127.0.0.1:16334: Failed to connect to remote host: Connection refused"
+	debug_error_string = "UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:127.0.0.1:16334: Failed to connect to remote host: Connection refused"
+>
+[cores] budget 4: peak 4.00 cores at t=107s (1-s windows, whole process tree) -> ok; max threads: main 58, postgres 1, qdrant 31

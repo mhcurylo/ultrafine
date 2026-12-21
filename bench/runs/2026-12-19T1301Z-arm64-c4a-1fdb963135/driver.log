@@ -1,0 +1,18 @@
+== Sat 19 Dec 2026 12:47:36 GMT ultrafine-arm-8: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+ultrafine-arm-8  europe-west4-a  c4a-standard-8               10.164.0.42  34.91.242.95  RUNNING
+1fdb963 bench: fanout_load store layout (a store per tenant); store_load step
+started
+== Sat 19 Dec 2026 12:53:37 GMT ultrafine-arm-8 poll 1: setup
+== Sat 19 Dec 2026 12:58:41 GMT ultrafine-arm-8 poll 2: setup
+== Sat 19 Dec 2026 13:03:45 GMT ultrafine-arm-8 poll 3: == 13:02:55 t=8 store_load
+== Sat 19 Dec 2026 13:08:48 GMT ultrafine-arm-8: copy
+copied
+== Sat 19 Dec 2026 13:08:51 GMT ultrafine-arm-8: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+NAME             LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+ultrafine-amd-4  europe-west4-a  zone            200      hyperdisk-balanced  READY

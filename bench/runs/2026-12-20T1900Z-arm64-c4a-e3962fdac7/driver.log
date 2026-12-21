@@ -1,0 +1,30 @@
+== Sun 20 Dec 2026 18:46:03 GMT ultrafine-arm-c1: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-c1].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME              ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+ultrafine-arm-c1  europe-west4-a  c4a-standard-8               10.164.0.59  34.6.219.225  RUNNING
+e3962fd bench: rig-bench on 0.3.2
+started
+== Sun 20 Dec 2026 18:52:10 GMT ultrafine-arm-c1 poll 1: setup
+== Sun 20 Dec 2026 18:57:14 GMT ultrafine-arm-c1 poll 2: setup
+== Sun 20 Dec 2026 19:02:18 GMT ultrafine-arm-c1 poll 3: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:07:22 GMT ultrafine-arm-c1 poll 4: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:12:26 GMT ultrafine-arm-c1 poll 5: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:17:30 GMT ultrafine-arm-c1 poll 6: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:22:34 GMT ultrafine-arm-c1 poll 7: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:27:38 GMT ultrafine-arm-c1 poll 8: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:32:41 GMT ultrafine-arm-c1 poll 9: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:37:45 GMT ultrafine-arm-c1 poll 10: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:42:49 GMT ultrafine-arm-c1 poll 11: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:47:53 GMT ultrafine-arm-c1 poll 12: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:52:57 GMT ultrafine-arm-c1 poll 13: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 19:58:01 GMT ultrafine-arm-c1 poll 14: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 20:03:05 GMT ultrafine-arm-c1 poll 15: == 19:00:49 t=4 batch_competitors
+== Sun 20 Dec 2026 20:08:07 GMT ultrafine-arm-c1: copy
+copied
+== Sun 20 Dec 2026 20:08:11 GMT ultrafine-arm-c1: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-c1].
+NAME              LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+ultrafine-arm-c4  europe-west4-a  zone            200      hyperdisk-balanced  READY

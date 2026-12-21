@@ -1,0 +1,41 @@
+18:47:09 | step:  | client 0M qdrant 0M avail 31161M | io avg60=2.80 |  | FAIL:
+18:49:13 | step:  | client 0M qdrant 0M avail 29997M | io avg60=1.68 |  | FAIL:
+18:51:17 | step:  | client 0M qdrant 0M avail 29386M | io avg60=0.27 |  | FAIL:
+18:53:21 | step:  | client 0M qdrant 0M avail 28527M | io avg60=0.02 |  | FAIL:
+18:55:25 | step:  | client 0M qdrant 0M avail 29589M | io avg60=0.00 |  | FAIL:
+18:57:28 | step:  | client 0M qdrant 0M avail 29475M | io avg60=0.29 |  | FAIL:
+18:59:32 | step:  | client 0M qdrant 0M avail 26357M | io avg60=10.45 |  | FAIL:
+19:01:36 | step: == 19:00:49 t=4 batch_competitors | client 1937M qdrant 48M avail 29214M | io avg60=2.93 | == arxiv768_100k: n=100000 d=768 queries=1024 (100 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:03:39 | step: == 19:00:49 t=4 batch_competitors | client 2664M qdrant 530M avail 28851M | io avg60=1.93 |   1% clustered | ultrafine VerifiedStore (mmap)             |  4T Q=256 | p50    8.517 p99 | FAIL:
+19:05:43 | step: == 19:00:49 t=4 batch_competitors | client 3504M qdrant 811M avail 28927M | io avg60=0.23 |   1% clustered | zvec HNSW+INT8 ef128 3x                    |  4T Q=256 | p50   25.445 p99 | FAIL:
+19:07:46 | step: == 19:00:49 t=4 batch_competitors | client 5772M qdrant 831M avail 25339M | io avg60=0.02 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:09:50 | step: == 19:00:49 t=4 batch_competitors | client 5621M qdrant 830M avail 25457M | io avg60=0.00 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:11:54 | step: == 19:00:49 t=4 batch_competitors | client 5851M qdrant 829M avail 25267M | io avg60=0.00 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:13:59 | step: == 19:00:49 t=4 batch_competitors | client 5699M qdrant 829M avail 25382M | io avg60=0.00 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:16:03 | step: == 19:00:49 t=4 batch_competitors | client 11537M qdrant 829M avail 19607M | io avg60=1.38 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:17:18 | step: == 19:00:49 t=4 batch_competitors | client 11537M qdrant 829M avail 19596M | io avg60=0.40 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:19:22 | step: == 19:00:49 t=4 batch_competitors | client 15521M qdrant 224M avail 15492M | io avg60=2.15 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:21:27 | step: == 19:00:49 t=4 batch_competitors | client 16364M qdrant 224M avail 14651M | io avg60=0.25 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:23:30 | step: == 19:00:49 t=4 batch_competitors | client 17100M qdrant 224M avail 13928M | io avg60=0.02 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:25:34 | step: == 19:00:49 t=4 batch_competitors | client 17757M qdrant 224M avail 13254M | io avg60=0.00 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:27:37 | step: == 19:00:49 t=4 batch_competitors | client 18792M qdrant 222M avail 12680M | io avg60=3.85 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:29:41 | step: == 19:00:49 t=4 batch_competitors | client 24778M qdrant 221M avail 11718M | io avg60=3.46 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:31:45 | step: == 19:00:49 t=4 batch_competitors | client 25484M qdrant 221M avail 11167M | io avg60=1.98 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:33:48 | step: == 19:00:49 t=4 batch_competitors | client 21525M qdrant 221M avail 10801M | io avg60=1.51 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:35:52 | step: == 19:00:49 t=4 batch_competitors | client 24301M qdrant 221M avail 10743M | io avg60=2.31 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:37:55 | step: == 19:00:49 t=4 batch_competitors | client 24855M qdrant 221M avail 10774M | io avg60=1.63 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:39:59 | step: == 19:00:49 t=4 batch_competitors | client 19563M qdrant 2202M avail 11395M | io avg60=5.14 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:42:04 | step: == 19:00:49 t=4 batch_competitors | client 19552M qdrant 2550M avail 11128M | io avg60=31.47 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:44:08 | step: == 19:00:49 t=4 batch_competitors | client 19506M qdrant 5033M avail 10679M | io avg60=11.51 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:46:13 | step: == 19:00:49 t=4 batch_competitors | client 19505M qdrant 7471M avail 10233M | io avg60=2.94 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:47:27 | step: == 19:00:49 t=4 batch_competitors | client 19505M qdrant 8310M avail 10469M | io avg60=1.08 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:49:31 | step: == 19:00:49 t=4 batch_competitors | client 19505M qdrant 7507M avail 10286M | io avg60=0.45 | == arxiv768_1m: n=1000000 d=768 queries=1024 (1000 distinct, graded) k=10 (Linux: 4 thread | FAIL:
+19:51:34 | step: == 19:00:49 t=4 batch_competitors | client 19756M qdrant 4209M avail 10821M | io avg60=0.25 |   1% clustered | ultrafine VerifiedStore (mmap)             |  4T Q=256 | p50   19.468 p99 | FAIL:
+19:53:37 | step: == 19:00:49 t=4 batch_competitors | client 19757M qdrant 4207M avail 10841M | io avg60=0.02 |           none | FAISS Flat (exact FP32)                    |  4T Q=256 | p50 1342.791 p99 | FAIL:
+19:55:41 | step: == 19:00:49 t=4 batch_competitors | client 22676M qdrant 2614M avail 10856M | io avg60=1.77 |           none | USearch HNSW f32 efS128                    |  4T Q=256 | p50  145.351 p99 | FAIL:
+19:57:45 | step: == 19:00:49 t=4 batch_competitors | client 27382M qdrant 2614M avail 10832M | io avg60=33.02 |   1% clustered | Qdrant Edge HNSW+INT8 3x                   |  4T Q=256 | p50  119.552 p99 | FAIL:
+19:59:48 | step: == 19:00:49 t=4 batch_competitors | client 28479M qdrant 2613M avail 10823M | io avg60=7.92 |   1% clustered | Qdrant Edge HNSW+INT8 3x                   |  4T Q=256 | p50  119.552 p99 | FAIL:
+20:01:52 | step: == 19:00:49 t=4 batch_competitors | client 25505M qdrant 4738M avail 10824M | io avg60=5.94 |   1% clustered | zvec HNSW+INT8 ef128 3x                    |  4T Q=256 | p50   98.053 p99 | FAIL:
+20:03:56 | step: == 19:00:49 t=4 batch_competitors | client 25513M qdrant 4738M avail 10840M | io avg60=0.77 |   1% clustered | zvec HNSW+INT8 ef128 3x                    |  4T Q=256 | p50   98.053 p99 | FAIL:
+20:06:00 | step: == 19:00:49 t=4 batch_competitors | client 0M qdrant 0M avail 31215M | io avg60=0.14 | [cores] budget 4: peak 4.02 cores at t=906s (1-s windows, whole process tree) -> ok; max t | FAIL:
+20:08:04 | step: == 19:00:49 t=4 batch_competitors | client 0M qdrant 0M avail 31214M | io avg60=0.01 | [cores] budget 4: peak 4.02 cores at t=906s (1-s windows, whole process tree) -> ok; max t | FAIL:

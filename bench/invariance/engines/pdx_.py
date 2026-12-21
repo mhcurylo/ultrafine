@@ -55,7 +55,7 @@ class Pdx:
 
     def search(self, Q: F32, k: int, batch: bool) -> Hits:
         if batch:
-            raise NotApplicable("pdxearch.search takes one 1-D query; no native batch call")
+            raise NotApplicable("pdxearch IndexPDXIVF.search() takes one 1-D query; no native batch call")
         self.raw.set_nprobe(0)
         out = Hits()
         for q in Q:

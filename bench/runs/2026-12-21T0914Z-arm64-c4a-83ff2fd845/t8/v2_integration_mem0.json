@@ -1,0 +1,595 @@
+{
+  "hardware": "aarch64, Linux aarch64, 8 CPUs; Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7]",
+  "provenance": {
+    "git_commit": "83ff2fd84529ca97ed1ae54387ae38701987b7d3d1f78962396b985505903e4a",
+    "dirty": false,
+    "cores": 8,
+    "cores_desc": "Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7]",
+    "cpu": "aarch64",
+    "platform": "Linux aarch64",
+    "engine_versions": {
+      "ultrafine-vec": "0.3.2",
+      "numpy": "2.5.5",
+      "faiss-cpu": "1.16.1",
+      "usearch": "2.26.6",
+      "hnswlib": "0.8.0",
+      "chromadb": "1.5.9",
+      "qdrant-client": "1.20.0",
+      "qdrant-edge-py": "0.9.0",
+      "lancedb": "0.42.1",
+      "sqlite-vec": "0.1.9",
+      "zvec": "0.9.0",
+      "pdxearch": "0.5",
+      "psycopg": "3.3.10",
+      "langchain-core": "1.9.3",
+      "llama-index-core": "0.14.26",
+      "mem0ai": "2.2.1",
+      "qdrant-server": "1.20.3"
+    },
+    "blas": {
+      "numpy": "scipy-openblas",
+      "faiss_bundled_libs": [
+        "libgfortran-e1b7dfc8.so.5.0.0",
+        "libgomp-a49a47f9.so.1.0.0",
+        "libopenblaso-r0-e4adfc97.3.15.so"
+      ],
+      "faiss": "libopenblaso-r0-e4adfc97.3.15.so"
+    },
+    "thread_env": {
+      "RAYON_NUM_THREADS": "8",
+      "OMP_NUM_THREADS": "8",
+      "OPENBLAS_NUM_THREADS": "8",
+      "MKL_NUM_THREADS": "8",
+      "VECLIB_MAXIMUM_THREADS": "8",
+      "NUMEXPR_NUM_THREADS": "8",
+      "LANCE_CPU_THREADS": "8",
+      "TOKIO_WORKER_THREADS": "8",
+      "CARGO_BUILD_JOBS": "8"
+    }
+  },
+  "concurrent_churn": [
+    {
+      "engine": "UltrafineMem0VectorStore (every_op)",
+      "n_ops": 4560,
+      "n_threads": 8,
+      "window_s": 3.0,
+      "max_ops": 40000,
+      "wall_s": 3.011740596999516,
+      "op_mix": {
+        "search (filtered, top_k=5)": 0.5,
+        "insert": 0.2,
+        "update (vector + payload)": 0.2,
+        "delete": 0.1
+      },
+      "op_counts": {
+        "search": 2280,
+        "insert": 912,
+        "update": 912,
+        "delete": 456
+      },
+      "ops_per_sec": 1514.0746200197177,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 0.33125800087282986,
+          "p50_ms": 0.3238240005885018,
+          "p95_ms": 0.5114015998515239,
+          "p99_ms": 0.6011180208224688,
+          "max_ms": 0.6873710008221678,
+          "qps": 3018.7950098264964
+        },
+        "insert": {
+          "mean_ms": 9.538495384873114,
+          "p50_ms": 8.59374950050551,
+          "p95_ms": 15.230161149611375,
+          "p99_ms": 18.948732860844757,
+          "max_ms": 61.84058799954073,
+          "qps": 104.838337667582
+        },
+        "update": {
+          "mean_ms": 10.615007133753208,
+          "p50_ms": 9.549245499329118,
+          "p95_ms": 16.884823500276976,
+          "p99_ms": 23.009346120143164,
+          "max_ms": 61.50208300095983,
+          "qps": 94.2062485120935
+        },
+        "delete": {
+          "mean_ms": 10.461734449595577,
+          "p50_ms": 9.52043799952662,
+          "p95_ms": 17.297870999300358,
+          "p99_ms": 21.392905350694488,
+          "max_ms": 61.395462000291445,
+          "qps": 95.58644456308652
+        }
+      },
+      "durability": "full barrier per write (sync_data: F_FULLFSYNC on macOS, fdatasync on Linux): power-loss safe",
+      "fsync_policy": "every_op"
+    },
+    {
+      "engine": "UltrafineMem0VectorStore (group_commit)",
+      "n_ops": 13130,
+      "n_threads": 8,
+      "window_s": 3.0,
+      "max_ops": 40000,
+      "wall_s": 3.264855721999993,
+      "op_mix": {
+        "search (filtered, top_k=5)": 0.5,
+        "insert": 0.2,
+        "update (vector + payload)": 0.2,
+        "delete": 0.1
+      },
+      "op_counts": {
+        "search": 6565,
+        "insert": 2626,
+        "update": 2626,
+        "delete": 1313
+      },
+      "ops_per_sec": 4021.6172223245426,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 0.3758754888094381,
+          "p50_ms": 0.35764499989454634,
+          "p95_ms": 0.5607824001344851,
+          "p99_ms": 0.6966028391616417,
+          "max_ms": 7.369879998805118,
+          "qps": 2660.455469356187
+        },
+        "insert": {
+          "mean_ms": 3.1557265339138882,
+          "p50_ms": 2.2113995009931386,
+          "p95_ms": 4.084944750047725,
+          "p99_ms": 11.339472750933055,
+          "max_ms": 358.7762479983212,
+          "qps": 316.8842386224609
+        },
+        "update": {
+          "mean_ms": 3.7383219063276547,
+          "p50_ms": 2.2920060000615194,
+          "p95_ms": 4.18317375033439,
+          "p99_ms": 14.778602999740542,
+          "max_ms": 358.4279719998449,
+          "qps": 267.4997030906713
+        },
+        "delete": {
+          "mean_ms": 3.790658912424938,
+          "p50_ms": 2.47501400008332,
+          "p95_ms": 4.323619000206234,
+          "p99_ms": 11.494984000891938,
+          "max_ms": 358.1187689997023,
+          "qps": 263.8063785486534
+        }
+      },
+      "durability": "barrier per write, shared by concurrent writers, outside the store lock: power-loss safe for acked writes",
+      "fsync_policy": "group_commit"
+    },
+    {
+      "engine": "UltrafineMem0VectorStore (batched)",
+      "n_ops": 20255,
+      "n_threads": 8,
+      "window_s": 3.0,
+      "max_ops": 40000,
+      "wall_s": 3.00133609400109,
+      "op_mix": {
+        "search (filtered, top_k=5)": 0.5,
+        "insert": 0.2,
+        "update (vector + payload)": 0.2,
+        "delete": 0.1
+      },
+      "op_counts": {
+        "search": 10130,
+        "insert": 4050,
+        "update": 4050,
+        "delete": 2025
+      },
+      "ops_per_sec": 6748.661051484574,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 0.8008840197402092,
+          "p50_ms": 0.7809590006218059,
+          "p95_ms": 1.1161243992319212,
+          "p99_ms": 1.3513799898464631,
+          "max_ms": 30.79630200045358,
+          "qps": 1248.6202438205473
+        },
+        "insert": {
+          "mean_ms": 1.243396707152751,
+          "p50_ms": 0.5065074992671725,
+          "p95_ms": 0.6668991502920106,
+          "p99_ms": 18.92674201075351,
+          "max_ms": 184.10493699957442,
+          "qps": 804.2485509631884
+        },
+        "update": {
+          "mean_ms": 1.649231763951298,
+          "p50_ms": 0.6624570005442365,
+          "p95_ms": 1.073972399717604,
+          "p99_ms": 27.082397840238936,
+          "max_ms": 184.56059100026323,
+          "qps": 606.3429178711417
+        },
+        "delete": {
+          "mean_ms": 1.6187755481564916,
+          "p50_ms": 0.7236199999169912,
+          "p95_ms": 1.1723490002623294,
+          "p99_ms": 11.79182124040375,
+          "max_ms": 184.60667900035332,
+          "qps": 617.7508680180084
+        }
+      },
+      "durability": "page cache per write, barrier every 64 ops / flush: kill -9 safe",
+      "fsync_policy": "batched"
+    },
+    {
+      "engine": "UltrafineMem0VectorStore (none)",
+      "n_ops": 8399,
+      "n_threads": 8,
+      "window_s": 3.0,
+      "max_ops": 40000,
+      "wall_s": 4.231956580999395,
+      "op_mix": {
+        "search (filtered, top_k=5)": 0.5,
+        "insert": 0.2,
+        "update (vector + payload)": 0.2,
+        "delete": 0.1
+      },
+      "op_counts": {
+        "search": 4200,
+        "insert": 1680,
+        "update": 1680,
+        "delete": 839
+      },
+      "ops_per_sec": 1984.6611937631317,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 0.8883748964342972,
+          "p50_ms": 0.8716504989934037,
+          "p95_ms": 1.3126753008691594,
+          "p99_ms": 1.4488860100573238,
+          "max_ms": 1.645202000872814,
+          "qps": 1125.6508980766303
+        },
+        "insert": {
+          "mean_ms": 6.581771638696496,
+          "p50_ms": 0.42333999954280443,
+          "p95_ms": 0.5767089002802095,
+          "p99_ms": 0.9497929504686915,
+          "max_ms": 3394.0174259987543,
+          "qps": 151.9347760594817
+        },
+        "update": {
+          "mean_ms": 8.721132027985082,
+          "p50_ms": 0.6045125010132324,
+          "p95_ms": 0.718618150040129,
+          "p99_ms": 1.0050437897371014,
+          "max_ms": 3385.4593449996173,
+          "qps": 114.66401343210012
+        },
+        "delete": {
+          "mean_ms": 4.75455915016304,
+          "p50_ms": 0.6754969999747118,
+          "p95_ms": 0.7537139004853086,
+          "p99_ms": 1.042878160296823,
+          "max_ms": 3385.657581000487,
+          "qps": 210.3244419549831
+        }
+      },
+      "durability": "WAL appended per write, never synced by the store: no power-loss guarantee",
+      "fsync_policy": "none"
+    },
+    {
+      "engine": "Mem0 ChromaDB",
+      "n_ops": 219,
+      "n_threads": 8,
+      "window_s": 3.0,
+      "max_ops": 40000,
+      "wall_s": 3.0090431549997447,
+      "op_mix": {
+        "search (filtered, top_k=5)": 0.5,
+        "insert": 0.2,
+        "update (vector + payload)": 0.2,
+        "delete": 0.1
+      },
+      "op_counts": {
+        "search": 110,
+        "insert": 44,
+        "update": 44,
+        "delete": 21
+      },
+      "ops_per_sec": 72.78061121726205,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 139.48912794539038,
+          "p50_ms": 135.1000330005263,
+          "p95_ms": 213.46542709925407,
+          "p99_ms": 280.74201144932886,
+          "max_ms": 541.3422459987487,
+          "qps": 7.169017505016573
+        },
+        "insert": {
+          "mean_ms": 102.46544293179547,
+          "p50_ms": 94.0414275000876,
+          "p95_ms": 143.878119499459,
+          "p99_ms": 156.01682034923215,
+          "max_ms": 161.84656899895344,
+          "qps": 9.759387861775355
+        },
+        "update": {
+          "mean_ms": 46.27097731798296,
+          "p50_ms": 35.82013700088282,
+          "p95_ms": 121.34487019866359,
+          "p99_ms": 140.83270814997377,
+          "max_ms": 141.58864599994558,
+          "qps": 21.611819286370583
+        },
+        "delete": {
+          "mean_ms": 83.37350614255271,
+          "p50_ms": 62.09863299955032,
+          "p95_ms": 150.27657300015562,
+          "p99_ms": 150.2819522000209,
+          "max_ms": 150.28329699998721,
+          "qps": 11.994217902869428
+        }
+      },
+      "durability": "no full barrier per write (1.15 ms): kill -9 safe"
+    },
+    {
+      "engine": "Mem0 Qdrant (server)",
+      "n_ops": 7353,
+      "n_threads": 8,
+      "window_s": 3.0,
+      "max_ops": 40000,
+      "wall_s": 3.0029483449998224,
+      "op_mix": {
+        "search (filtered, top_k=5)": 0.5,
+        "insert": 0.2,
+        "update (vector + payload)": 0.2,
+        "delete": 0.1
+      },
+      "op_counts": {
+        "search": 3678,
+        "insert": 1470,
+        "update": 1470,
+        "delete": 735
+      },
+      "ops_per_sec": 2448.5935671332486,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": false,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 2.054800994286,
+          "p50_ms": 1.9936609987780685,
+          "p95_ms": 3.4021846493487824,
+          "p99_ms": 4.232077910419321,
+          "max_ms": 8.444801000223379,
+          "qps": 486.6651334026042
+        },
+        "insert": {
+          "mean_ms": 3.9904976993292167,
+          "p50_ms": 3.8434500002040295,
+          "p95_ms": 6.417586350016791,
+          "p99_ms": 8.441864730266378,
+          "max_ms": 10.940078000203357,
+          "qps": 250.59530799080403
+        },
+        "update": {
+          "mean_ms": 4.6985379265272655,
+          "p50_ms": 4.563688999041915,
+          "p95_ms": 7.634825050536164,
+          "p99_ms": 9.515507559954127,
+          "max_ms": 12.916122001115582,
+          "qps": 212.83216516230394
+        },
+        "delete": {
+          "mean_ms": 4.621827642188933,
+          "p50_ms": 4.313129000365734,
+          "p95_ms": 7.695245700051599,
+          "p99_ms": 9.332993601456105,
+          "max_ms": 12.35369000096398,
+          "qps": 216.36462400107857
+        }
+      },
+      "durability": "page cache per write, WAL flushed every 5 s: kill -9 safe"
+    },
+    {
+      "engine": "Mem0 FAISS (mutex O(N) rebuild)",
+      "n_ops": 66,
+      "n_threads": 8,
+      "window_s": 3.0,
+      "max_ops": 40000,
+      "wall_s": 3.187941520000095,
+      "op_mix": {
+        "search (filtered, top_k=5)": 0.5,
+        "insert": 0.2,
+        "update (vector + payload)": 0.2,
+        "delete": 0.1
+      },
+      "op_counts": {
+        "search": 35,
+        "insert": 13,
+        "update": 12,
+        "delete": 6
+      },
+      "ops_per_sec": 20.70301465253918,
+      "errors": 0,
+      "sample_errors": [],
+      "resurrections": 0,
+      "requires_external_lock": true,
+      "op_latencies": {
+        "search": {
+          "mean_ms": 413.5629093142467,
+          "p50_ms": 504.80171700110077,
+          "p95_ms": 539.9601387996881,
+          "p99_ms": 540.2718308797921,
+          "max_ms": 540.4284920005011,
+          "qps": 2.418011812660278
+        },
+        "insert": {
+          "mean_ms": 239.83905353830218,
+          "p50_ms": 223.6048220001976,
+          "p95_ms": 320.2916647998791,
+          "p99_ms": 321.4211657598207,
+          "max_ms": 321.70354099980614,
+          "qps": 4.16946275115408
+        },
+        "update": {
+          "mean_ms": 351.2816029163635,
+          "p50_ms": 352.0985004988688,
+          "p95_ms": 437.2061782503806,
+          "p99_ms": 442.40046844966855,
+          "max_ms": 443.69904099949053,
+          "qps": 2.8467189619323436
+        },
+        "delete": {
+          "mean_ms": 518.0651656670913,
+          "p50_ms": 512.8158445004374,
+          "p95_ms": 537.7629577510561,
+          "p99_ms": 539.9220579512075,
+          "max_ms": 540.4618330012454,
+          "qps": 1.9302590991856035
+        }
+      },
+      "durability": "none (in-memory; save writes a snapshot)"
+    }
+  ],
+  "score_normalization": {
+    "cosine": {
+      "top1_score": 0.7954320907592773,
+      "top10_score": 0.7533887028694153,
+      "monotonic_desc": true,
+      "in_unit_0_1": true
+    },
+    "euclidean": {
+      "top1_score": 0.6098896368192656,
+      "top10_score": 0.5874372403519018,
+      "monotonic_desc": true,
+      "in_unit_0_1": true
+    },
+    "inner_product": {
+      "top1_score": 0.7954321192986687,
+      "top10_score": 0.7533887190089563,
+      "monotonic_desc": true,
+      "in_unit_0_1": true
+    }
+  },
+  "temporal_filters": [
+    {
+      "n_docs": 10000,
+      "engine": "UltrafineMem0VectorStore",
+      "mean_ms": 0.18193695009358635,
+      "p50_ms": 0.1760080003805342,
+      "p95_ms": 0.2213544012192869,
+      "p99_ms": 0.2531111502685235,
+      "max_ms": 0.2632180003274698,
+      "qps": 5496.409605006631,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "n_docs": 10000,
+      "engine": "Mem0 Qdrant",
+      "mean_ms": 0.9599399000762787,
+      "p50_ms": 0.9551125003781635,
+      "p95_ms": 1.0199554491919116,
+      "p99_ms": 1.1270599098497769,
+      "max_ms": 1.180540999484947,
+      "qps": 1041.7318833403403,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "n_docs": 10000,
+      "engine": "Mem0 ChromaDB",
+      "mean_ms": 25.73160902516065,
+      "p50_ms": 25.80881549965852,
+      "p95_ms": 26.472339799965994,
+      "p99_ms": 26.655956269642047,
+      "max_ms": 26.684116999604157,
+      "qps": 38.86270769240233,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "n_docs": 50000,
+      "engine": "UltrafineMem0VectorStore",
+      "mean_ms": 0.4906689751351223,
+      "p50_ms": 0.47674699999333825,
+      "p95_ms": 0.5644972513437096,
+      "p99_ms": 0.6758540504597476,
+      "max_ms": 0.7398550005746074,
+      "qps": 2038.0338898024195,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "n_docs": 50000,
+      "engine": "Mem0 Qdrant",
+      "mean_ms": 5.765700825077147,
+      "p50_ms": 5.421970500719908,
+      "p95_ms": 9.624901149982177,
+      "p99_ms": 11.556359180103753,
+      "max_ms": 12.54974299990863,
+      "qps": 173.43945347469875,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "n_docs": 50000,
+      "engine": "Mem0 ChromaDB",
+      "mean_ms": 135.45000582507782,
+      "p50_ms": 122.67341550068522,
+      "p95_ms": 207.44644239966874,
+      "p99_ms": 210.77092977040593,
+      "max_ms": 211.76311199997144,
+      "qps": 7.382797762972524,
+      "exact_set_fp32": 1.0
+    }
+  ],
+  "search_batch": [
+    {
+      "engine": "UltrafineMem0VectorStore",
+      "n_queries": 100,
+      "sequential_ms": 48.33665400110476,
+      "search_batch_ms": 7.187406001321506,
+      "ms_per_query": 0.07187406001321506,
+      "speedup": 6.725187639632072,
+      "exact_set_fp32": 0.99,
+      "exact_set_fp32_seq": 0.99,
+      "batch_equals_seq": true
+    },
+    {
+      "engine": "Mem0 Qdrant",
+      "n_queries": 100,
+      "sequential_ms": 420.0879449999775,
+      "search_batch_ms": 81.15959899987502,
+      "ms_per_query": 0.8115959899987502,
+      "speedup": 5.17607221051726,
+      "exact_set_fp32": 1.0
+    },
+    {
+      "engine": "Mem0 ChromaDB",
+      "n_queries": 100,
+      "sequential_ms": 12202.102217001084,
+      "search_batch_ms": 12191.250155001399,
+      "ms_per_query": 121.91250155001399,
+      "speedup": 1.0008901516958237,
+      "exact_set_fp32": 1.0
+    }
+  ]
+}

@@ -40,7 +40,7 @@ CHURN_SEED, SHARD_SEED = 3, 4
 THREADS = (1, 4)
 PACKAGES = {"uf": "ultrafine-vec", "faiss": "faiss-cpu", "qdrant": "qdrant-edge-py", "pdx": "pdxearch"}
 LABELS = {"uf": "ultrafine", "faiss": "FAISS Flat FP32", "qdrant": "Qdrant Edge HNSW", "pdx": "PDX IVF-F32 nprobe=ALL"}
-PDX_THREADS = "pdxearch's single-query Python interface runs on one thread"
+PDX_THREADS = "pdxearch IndexPDXIVF.search() has no thread parameter; n_threads is build-only"
 
 # (job, regime, cores, seed)
 Job = tuple[str, str, int, int]
@@ -93,7 +93,7 @@ def cells(engine: str, R: dict[str, dict[str, Any]], k: int) -> list[grade.Cell]
     out = [cell(engine, "P0", c, (R["clean_b"], "hits"), k)]
     if engine == "pdx":
         out += [grade.not_applicable(LABELS[engine], p, PDX_THREADS if p == "P1t" else
-                                     "pdxearch.search takes one 1-D query; no native batch call")
+                                     "pdxearch IndexPDXIVF.search() takes one 1-D query; no native batch call")
                 for p in ("P1t", "P1q")]
     else:
         out += [cell(engine, "P1t", (R["load_1"], "hits"), (R["load_4"], "hits"), k),
@@ -125,6 +125,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("-k", type=int, default=10)
     p.add_argument("--engines", nargs="+", choices=list(MODULES), default=list(MODULES))
     p.add_argument("--out", type=Path, default=None, help="write <out>.json and <out>.md")
+    p.add_argument("--sides", action="store_true",
+                   help="with --out, also write <out>.sides.json: every run's per-query ids and scores")
     a = p.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix="invariance-") as tmp:
         root = Path(tmp)
@@ -145,6 +147,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if a.out is not None:
         a.out.with_suffix(".json").write_text(report.to_json({**meta, "footer": footer}, all_cells))
         a.out.with_suffix(".md").write_text(md)
+        if a.sides:
+            a.out.with_suffix(".sides.json").write_text(json.dumps(R))
     bad = [c for c in all_cells if c.engine == LABELS["uf"] and c.na is None
            and (c.set_k != 1.0 or c.ord_k != 1.0 or c.state_hash_eq is False)]
     for c in bad:

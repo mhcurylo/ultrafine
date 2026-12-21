@@ -1,0 +1,16 @@
+{
+ "rust/examples/fanout_load.rs": {
+  "sources": [
+   "rust/examples/fanout_load.rs"
+  ],
+  "ultrafine": {
+   "commit": "a360eaad136ab5bda6e33139bd40341a2dd275657990d68f2d790b7f3942921d",
+   "version": "0.3.1",
+   "dirty": true
+  },
+  "competitors": [],
+  "steps": [
+   "tenant_load"
+  ]
+ }
+}

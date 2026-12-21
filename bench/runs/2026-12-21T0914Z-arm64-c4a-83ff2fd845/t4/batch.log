@@ -1,0 +1,14 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+arxiv768_100k: n=100000 d=768 queries=200
+   1T single   251.9 QPS | Q=1   279.0 (1.11x) Q=4   520.1 (2.06x) Q=8   664.1 (2.64x) Q=32   831.7 (3.30x) Q=100   884.4 (3.51x)
+   4T single  1007.9 QPS | Q=1  1009.2 (1.00x) Q=4  1893.9 (1.88x) Q=8  2405.2 (2.39x) Q=32  2827.1 (2.80x) Q=100  3024.7 (3.00x)
+  ids identical to single-query search on every query
+arxiv768_1m: n=1000000 d=768 queries=200
+   1T single    28.3 QPS | Q=1    29.4 (1.04x) Q=4    58.0 (2.05x) Q=8    75.1 (2.65x) Q=32    90.4 (3.20x) Q=100    95.6 (3.38x)
+   4T single   104.2 QPS | Q=1   104.9 (1.01x) Q=4   223.9 (2.15x) Q=8   295.9 (2.84x) Q=32   350.9 (3.37x) Q=100   371.7 (3.57x)
+  ids identical to single-query search on every query
+dbpedia1536_100k: n=100000 d=1536 queries=200
+   1T single   141.0 QPS | Q=1   147.4 (1.04x) Q=4   214.8 (1.52x) Q=8   326.0 (2.31x) Q=32   442.9 (3.14x) Q=100   491.6 (3.49x)
+   4T single   502.3 QPS | Q=1   498.2 (0.99x) Q=4   808.5 (1.61x) Q=8  1232.8 (2.45x) Q=32  1589.7 (3.16x) Q=100  1766.4 (3.52x)
+  ids identical to single-query search on every query
+[cores] budget 4: peak 3.94 cores at t=36s (1-s windows, whole process tree) -> ok; max threads: main 12

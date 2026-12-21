@@ -1,0 +1,79 @@
+{
+ "bench/suites/tenants.py": {
+  "sources": [
+   "bench/harness/__init__.py",
+   "bench/harness/adapters/__init__.py",
+   "bench/harness/adapters/faiss_.py",
+   "bench/harness/adapters/qdrant_.py",
+   "bench/harness/adapters/uf.py",
+   "bench/harness/adapters/zvec_.py",
+   "bench/harness/cache.py",
+   "bench/harness/cores.py",
+   "bench/harness/data.py",
+   "bench/harness/metrics.py",
+   "bench/harness/provenance.py",
+   "bench/harness/runner.py",
+   "bench/harness/types.py",
+   "bench/suites/tenants.py"
+  ],
+  "ultrafine": {
+   "commit": "a4bd5d5929cc44fb6ed345b52485524b3850d5dfbf41f09950f08d2dd3debcab",
+   "version": "0.3.1",
+   "dirty": false
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "threadpoolctl",
+    "version": "3.8.0"
+   },
+   {
+    "name": "zvec",
+    "version": "0.9.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   }
+  ],
+  "steps": [
+   "tenants"
+  ]
+ },
+ "rust/examples/cluster_bench.rs": {
+  "sources": [
+   "rust/examples/cluster_bench.rs"
+  ],
+  "ultrafine": {
+   "commit": "a4bd5d5929cc44fb6ed345b52485524b3850d5dfbf41f09950f08d2dd3debcab",
+   "version": "0.3.1",
+   "dirty": false
+  },
+  "competitors": [],
+  "steps": [
+   "cluster_bench",
+   "cluster_bench_shared"
+  ]
+ },
+ "rust/examples/fanout_load.rs": {
+  "sources": [
+   "rust/examples/fanout_load.rs"
+  ],
+  "ultrafine": {
+   "commit": "a4bd5d5929cc44fb6ed345b52485524b3850d5dfbf41f09950f08d2dd3debcab",
+   "version": "0.3.1",
+   "dirty": false
+  },
+  "competitors": [],
+  "steps": [
+   "tenant_load"
+  ]
+ }
+}
