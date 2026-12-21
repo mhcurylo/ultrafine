@@ -627,6 +627,27 @@ fn main() {
                     );
                 }
                 wheel_e2e(&root);
+                // Baseline: the newest crates.io release of each crate. The release type is
+                // read from the version bump, so a `0.x` minor bump may break the API and a
+                // patch bump may not.
+                let semver_checks = resolve_bin(
+                    &root,
+                    Path::new(".tools/bin/cargo-semver-checks"),
+                    "cargo-semver-checks",
+                );
+                run_cmd(
+                    &root,
+                    &semver_checks,
+                    &[
+                        "semver-checks",
+                        "check-release",
+                        "-p",
+                        "ultrafine-vec",
+                        "-p",
+                        "rig-ultrafine",
+                    ],
+                    &[],
+                );
                 run_cmd(
                     &root,
                     &cargo,
