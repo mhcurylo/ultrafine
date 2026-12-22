@@ -8,6 +8,7 @@
 mod common;
 use common::ids;
 
+mod audit_repros;
 mod component_api;
 mod component_auto_index;
 mod component_cross_arch;
@@ -52,6 +53,7 @@ mod component_tie_order;
 mod component_wal;
 mod component_wal_damage;
 mod component_with_ties;
+mod fuzz_engine;
 mod proptest_invariants;
 mod simd_parity;
 
