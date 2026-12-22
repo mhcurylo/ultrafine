@@ -916,3 +916,10 @@ Amends D-101, D-103.
 **Rejected:** treating a failed rename as harmless (whether it reached the disk is unknown); retrying on every write (on a full disk each delete would pay for a failed rebuild); compaction alone (checkpoints and folds run more often).
 **Costs:** One more directory sync per checkpoint, compaction and fold. On a completely full disk the next WAL append fails and poisons as before. While folds fail, the chunks grow past `DELTA_CAP` and each checkpoint may rewrite more of them. A payload of 4 GiB or more in a `Durability::Manual` store is refused at the checkpoint, not at the write, because only logged writes serialize it.
 **Refs:** `rust/src/disk/manifest.rs` (`Staging`), `rust/src/store/{maintenance,lifecycle,version}.rs`, `rust/tests/component_store_maintenance.rs`; D-026, D-133.
+
+## D-135 TABLED: Named dense vectors per record (2026-12-22)
+Closes D-055.
+**Decision:** A record keeps one dense vector. Two stores sharing `doc_id`, fused with `rrf_fuse`, cover several vectors per document.
+**Why:** No user has asked for it, and it reaches into the WAL record format, RAM accounting, hybrid search and Rig's batching.
+**Revive if:** a user asks for it and two stores do not serve their case.
+**Refs:** D-055.
