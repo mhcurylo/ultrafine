@@ -26,7 +26,7 @@ Read `DECISIONS.md` before proposing architectural changes or reviving parked id
   - `bench/.venv/` — all `bench/*.py` scripts (`mise run bench-venv`).
   - Run `mise run develop` after Rust changes to rebuild `ultrafine_vec` into both. Never `pip install` into either venv: edit the matching `pyproject.toml` and run `mise run lock`.
 - **Caches:** Never commit `.fastembed_cache/`.
-- **Branches:** Work and commit on `main`. Do not create feature branches or push branches to `origin`; the only remote branches are `main` and `badges` (written by CI for the README coverage badges).
+- **Worktrees:** Work in your own git worktree on a local branch created from local `main`: `git worktree add -b <topic> .claude/worktrees/<topic> main`. Never push the branch. Keep your notes in `handover.md` at the worktree root (gitignored). Once the branch is merged into `main`, delete your own worktree and branch, never another agent's.
 
 ## 4. Guardrails
 
