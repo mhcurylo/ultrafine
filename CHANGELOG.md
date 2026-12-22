@@ -20,7 +20,12 @@ Search results:
 - `search_hybrid` could report a `dense_score` slightly above 1.
 - The `sigma` of a certificate, and the counts that depend on it, could differ between runs of the same Dot, L2 or hybrid search on several threads. They are the same for any number of threads. Hits were always the same.
 
+- `search_batch` with one filter per query read the clock once per group of equal filters, so a record that expired during the call could be in some results and not in others. One call uses one instant.
+- The `k` of a certificate was the requested `k` when there were no candidates. It is 0, capped at the number of candidates like every other certificate's.
+
 Data safety:
+- `VerifiedIndex.save` into the directory whose `exact_i16.bin` the index maps wrote no vectors if another build had replaced that file, which paired the index with the other build's vectors. It writes its own.
+- Building an empty `VerifiedIndex` over a vector file that a live index maps shortened that file, and the next search of the live index crashed the process. The file is replaced instead.
 - Writes after `load(...)`, or to a Python `VerifiedStore` with a directory, were lost on close or crash unless you saved. They are logged by default.
 - Creating a store in a directory that already held one started an empty store over it. It fails.
 - When several threads or processes created a store in one directory at the same time, one could start an empty store over records that another had already stored. The directory is locked before it is checked. `create` on a store that another handle holds fails with `StoreLocked`.
@@ -44,6 +49,7 @@ Data safety:
 - A payload nested more than 127 levels deep was accepted, but the store could not be opened again, or the record could not be read after a checkpoint. A payload may nest at most 64 objects and arrays, itself included (Rust `MAX_PAYLOAD_DEPTH`); a deeper one is refused with `InvalidParameter` (Python `UltrafineValueError`). In Python, a list that contains itself is refused the same way instead of crashing the process.
 
 Crashes and errors:
+- A string that looks like a date with a non-ASCII UTC offset, such as `"2024-01-01T00:00+aéb"`, panicked in a filter or in the payload of an indexed key. It is compared as an ordinary string.
 - A string repeated in one array, such as `{"tags": ["a", "a"]}`, under a keyword payload index made a later delete or overwrite of that record panic. The store could then not be opened again.
 - An empty store with a dimension whose `index.ufv` was missing opened, and the next search or write panicked. It is refused with `CorruptIndex`.
 - A `manifest.json` or log with sequence or generation numbers near the 64-bit limit wrapped them to 0: writes were accepted and the store could not be opened again. It is refused, or the write is, with `CorruptWal` or `CorruptIndex`.

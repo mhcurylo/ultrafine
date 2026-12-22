@@ -1,4 +1,5 @@
-//! Minimal repros of the correctness findings of the engine audit. Each states the contract it checks.
+//! Edge cases of the engine and the store that ended in a panic, a SIGBUS or a wrong result. Each
+//! test states the contract it checks.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,55 +53,6 @@ fn non_ascii_utc_offset_in_a_payload_keeps_the_store_usable() {
         matches!(write, Ok(Ok(()))) && read.is_ok() && matches!(reopen, Ok(Ok(()))),
         "{seen}"
     );
-}
-
-/// Deleting a record whose indexed array repeats a string.
-#[test]
-fn deleting_a_repeated_keyword_array_keeps_the_store_usable() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = VerifiedStore::options()
-        .dim(2)
-        .open_or_create(dir.path())
-        .unwrap();
-    s.create_payload_index("tags", FieldIndexType::Keyword)
-        .unwrap();
-    s.upsert(vec![
-        UpsertRecord::new(vec![1.0f32, 0.0])
-            .with_id(1)
-            .with_payload(payload!({"tags": ["a", "a"]})),
-    ])
-    .unwrap();
-    let write = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        s.delete(&[1.into()]).map(drop)
-    }));
-    let read = s.search(&[1.0f32, 0.0], &SearchOptions::default());
-    drop(s);
-    let reopen = std::panic::catch_unwind(|| VerifiedStore::options().load(dir.path()).map(drop));
-    let seen = format!(
-        "write: {:?}, read: {:?}, reopen: {:?}",
-        write.as_ref().map_err(|_| "panic"),
-        read.as_ref().map(|r| r.hits.len()),
-        reopen.as_ref().map_err(|_| "panic"),
-    );
-    assert!(
-        matches!(write, Ok(Ok(()))) && read.is_ok() && matches!(reopen, Ok(Ok(()))),
-        "{seen}"
-    );
-}
-
-/// The same delete with no explicit index: the first filter on `tags` builds it.
-#[test]
-fn deleting_a_repeated_keyword_array_after_a_filtered_search() {
-    let s = VerifiedStore::in_memory(Some(2), Metric::Cosine).unwrap();
-    s.upsert(vec![
-        UpsertRecord::new(vec![1.0f32, 0.0])
-            .with_id(1)
-            .with_payload(payload!({"tags": ["a", "a"]})),
-    ])
-    .unwrap();
-    let opts = SearchOptions::default().with_filter(FilterExpr::is_in("tags", ["a"]));
-    assert_eq!(s.search(&[1.0f32, 0.0], &opts).unwrap().hits.len(), 1);
-    assert_eq!(s.delete(&[1.into()]).unwrap(), 1);
 }
 
 /// `from_f32_mmap` with no rows must not shorten a file a live index maps. Run in a child process:

@@ -485,23 +485,14 @@ fn scalar(r: &mut Rng) -> Value {
         json!("2024-01-01T00:00:00.000000001Z"),
         json!("2024-02-30"),
         json!("2024-01-01T00:00+a1b2"),
+        json!("2024-01-01T00:00+a\u{e9}b"),
         json!("2024-01-01\u{e9}"),
     ])
 }
 
 fn value(r: &mut Rng) -> Value {
     match r.below(10) {
-        // Distinct elements: `audit_repros` covers repeated ones.
-        0..=2 => {
-            let mut v: Vec<Value> = Vec::new();
-            for _ in 0..r.below(4) {
-                let x = scalar(r);
-                if !v.contains(&x) {
-                    v.push(x);
-                }
-            }
-            Value::Array(v)
-        }
+        0..=2 => Value::Array((0..r.below(4)).map(|_| scalar(r)).collect()),
         3 => json!({}),
         4 => json!({"b": scalar(r)}),
         _ => scalar(r),

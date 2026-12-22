@@ -9,12 +9,11 @@ use crate::quant::{FloatElem, in_row};
 use crate::simd::{QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS, tile_code_offset};
 use crate::threads::{Threads, fan_out};
 use crate::types::BLOCK_SIZE;
-use memmap2::Mmap;
 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice, ParallelSliceMut};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
 
@@ -340,17 +339,6 @@ impl VerifiedIndex {
         let n_blocks = padded_dim / BLOCK_SIZE;
         let n_tiles = n_docs.div_ceil(TILE_DOCS);
 
-        if n_docs == 0 {
-            create_parent_dir(exact_path)?;
-            let file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(exact_path)?;
-            crate::disk::durable::sync_all(&file)?;
-            return Self::empty(logical_dim);
-        }
-
         let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
         let tile_meta_stride = n_blocks * TILE_DOCS;
         let mut tile_codes = huge_vec(n_tiles * tile_code_stride, 0i8);
@@ -370,8 +358,9 @@ impl VerifiedIndex {
         create_parent_dir(exact_path)?;
         // Rows are validated as they are quantized, so the file is built under a temp name and
         // renamed only once every row is accepted: rejected input leaves `exact_path` untouched.
+        // `exact_path` is never truncated, with no rows either: a live index may map it.
         let exact_tmp = temp_sibling_path(exact_path);
-        let mut write_exact = || -> Result<()> {
+        let mut write_exact = || -> Result<File> {
             let file = OpenOptions::new()
                 .create(true)
                 .write(true)
@@ -448,18 +437,19 @@ impl VerifiedIndex {
             }
             writer.flush()?;
             crate::disk::durable::sync_all(&writer.into_inner().expect("flushed BufWriter"))?;
-            Ok(())
+            // Opened before the rename: `exact_path` may name another build's file after it.
+            let ro_file = File::open(&exact_tmp)?;
+            fs::rename(&exact_tmp, exact_path)?;
+            Ok(ro_file)
         };
-        if let Err(e) = write_exact() {
+        let ro_file = write_exact().inspect_err(|_| {
             let _ = fs::remove_file(&exact_tmp);
-            return Err(e);
+        })?;
+        if n_docs == 0 {
+            return Self::empty(logical_dim);
         }
-        fs::rename(&exact_tmp, exact_path)?;
-
-        let ro_file = File::open(exact_path)?;
-        // SAFETY: file is read-only and owned by this index for its lifetime.
-        let mmap = unsafe { Mmap::map(&ro_file)? };
-        debug_assert_eq!(mmap.len(), n_docs * padded_dim * 2);
+        let exact = ExactStore::map(&ro_file)?;
+        debug_assert_eq!(exact.byte_len(), n_docs * padded_dim * 2);
 
         Ok(Self {
             logical_dim,
@@ -474,10 +464,7 @@ impl VerifiedIndex {
             d_hat_l2,
             u_sq,
             max_rd: OnceLock::new(),
-            exact: ExactStore::Mmap {
-                mmap: Arc::new(mmap),
-                path: exact_path.to_path_buf(),
-            },
+            exact,
         })
     }
 

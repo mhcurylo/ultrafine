@@ -312,18 +312,8 @@ impl VerifiedIndex {
         )?;
         let exact_path = dir.join("exact_i16.bin");
 
-        // Check if exact_i16.bin is already identical (pure Mmap in same dir, no delta).
-        let same_exact_file = match &self.exact {
-            ExactStore::Mmap { path, .. } => {
-                matches!(
-                    (fs::canonicalize(&exact_path), fs::canonicalize(path)),
-                    (Ok(a), Ok(b)) if a == b
-                )
-            }
-            ExactStore::Memory(_) | ExactStore::MmapPlusDelta { .. } => false,
-        };
-
-        if !same_exact_file {
+        // By file identity, not by path: another build may have replaced the file at that path.
+        if !self.exact.is_file(&exact_path) {
             let exact_tmp = temp_sibling_path(&exact_path);
             {
                 let ef = OpenOptions::new()

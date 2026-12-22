@@ -122,21 +122,6 @@ impl ExactScore {
     }
 }
 
-pub(super) fn empty_cert(k: usize, total_docs: usize) -> SearchCertificate {
-    SearchCertificate {
-        k,
-        total_docs,
-        sure_winners_count: 0,
-        boundary_rescore_count: 0,
-        exact_reads_performed: 0,
-        pruned_count: total_docs,
-        boundary_empty: true,
-        tau: 0,
-        sigma: 0,
-        ties_beyond_k: 0,
-    }
-}
-
 /// Store tie order: equal exact keys rank by record id, never by slot, so results do not depend
 /// on insertion order, re-upserts or compaction.
 /// It also carries the search's [`TiePolicy`] into Pass 2.
@@ -291,8 +276,10 @@ impl StoreInner {
     /// Candidate slots for a search: when unfiltered and `>= 50%` of slots are visible, keep the
     /// scan on the contiguous masked tile path (`OwnedCandidates::DeadMask`) with zero slot-list
     /// allocation; otherwise return sorted live, unexpired slot indices.
-    pub(super) fn scan_candidates(&self, scope: Scope<'_>) -> Result<OwnedCandidates> {
-        let expired = self.expired_now();
+    ///
+    /// Candidate lists that must agree with each other take one `now_ms`.
+    pub(super) fn scan_candidates(&self, scope: Scope<'_>, now_ms: u64) -> Result<OwnedCandidates> {
+        let expired = self.expiry.expired_bitmap(now_ms);
         if scope.filter.is_none() && scope.allowed_ids.is_none() && scope.allowed_doc_ids.is_none()
         {
             let n = self.tombstones.len();
@@ -354,7 +341,7 @@ impl StoreInner {
         opts: &SearchOptions,
         threads: Threads,
     ) -> Result<StoreSearchResult> {
-        let cands = self.scan_candidates(opts.scope())?;
+        let cands = self.scan_candidates(opts.scope(), self.clock.now_ms())?;
         self.search_padded_in(
             q_padded,
             n_q,
@@ -475,7 +462,7 @@ impl StoreInner {
             .expect("vectors initialized when dim is set");
         let total_candidates = mask.candidate_count(vectors.len());
         if total_candidates == 0 || k == 0 {
-            return (Vec::new(), empty_cert(k, total_candidates));
+            return (Vec::new(), SearchCertificate::empty(k, total_candidates));
         }
 
         let plan = self.fetch_plan(post, k, policy, total_candidates);
@@ -552,7 +539,7 @@ impl StoreInner {
         opts: &SearchOptions,
         threads: Threads,
     ) -> Result<Vec<StoreSearchResult>> {
-        let cands = self.scan_candidates(opts.scope())?;
+        let cands = self.scan_candidates(opts.scope(), self.clock.now_ms())?;
         self.search_batch_padded_in(
             queries,
             q_norms,

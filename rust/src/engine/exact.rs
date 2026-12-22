@@ -3,10 +3,34 @@
 use crate::error::{Result, UltrafineError};
 use crate::simd::{dot_i16_i16, dot_i16_le_bytes};
 use memmap2::Mmap;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Device and inode of a file. No other file has them while the file is mapped, also after its
+/// path was replaced or removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileId {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileId {
+    #[cfg(unix)]
+    pub(super) fn of(meta: &Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn of(_: &Metadata) -> Option<Self> {
+        None
+    }
+}
 
 /// Exact reference vector backing store (in-memory, disk-backed `mmap`, or hybrid `mmap + delta`).
 /// A clone shares the mapping.
@@ -15,7 +39,8 @@ pub enum ExactStore {
     Memory(Vec<i16>),
     Mmap {
         mmap: Arc<Mmap>,
-        path: PathBuf,
+        /// The mapped file; `None` where files have no such identity.
+        file_id: Option<FileId>,
     },
     MmapPlusDelta {
         base_mmap: Arc<Mmap>,
@@ -25,6 +50,28 @@ pub enum ExactStore {
 }
 
 impl ExactStore {
+    /// Map the rows of `file`, which must not be empty: `mmap` refuses a length of 0 on macOS.
+    pub(super) fn map(file: &File) -> Result<Self> {
+        let file_id = FileId::of(&file.metadata()?);
+        // SAFETY: store files are replaced by rename, never written or truncated in place.
+        let mmap = unsafe { Mmap::map(file)? };
+        Ok(Self::Mmap {
+            mmap: Arc::new(mmap),
+            file_id,
+        })
+    }
+
+    /// Whether `path` names the file that holds exactly these rows. `false` when that cannot be
+    /// told.
+    pub(super) fn is_file(&self, path: &Path) -> bool {
+        match self {
+            Self::Mmap {
+                file_id: Some(id), ..
+            } => std::fs::metadata(path).is_ok_and(|m| FileId::of(&m) == Some(*id)),
+            _ => false,
+        }
+    }
+
     #[inline]
     pub fn doc_slice<'a>(
         &'a self,
@@ -179,12 +226,7 @@ pub(super) fn open_exact_file(
     if n_docs == 0 {
         Ok(ExactStore::Memory(Vec::new()))
     } else if use_mmap {
-        // SAFETY: file is read-only and owned by this index for its lifetime.
-        let mmap = unsafe { Mmap::map(&exact_file)? };
-        Ok(ExactStore::Mmap {
-            mmap: Arc::new(mmap),
-            path: exact_path,
-        })
+        ExactStore::map(&exact_file)
     } else {
         let mut raw_exact = vec![0u8; expected_exact_bytes];
         let mut er = BufReader::with_capacity(4 * 1024 * 1024, exact_file);

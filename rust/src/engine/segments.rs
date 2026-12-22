@@ -49,18 +49,7 @@ fn empty_result(k: usize, m: usize) -> SearchResult {
         indices: Vec::new(),
         scores: Vec::new(),
         raw_scores_i64: Vec::new(),
-        cert: SearchCertificate {
-            k,
-            total_docs: m,
-            sure_winners_count: 0,
-            boundary_rescore_count: 0,
-            exact_reads_performed: 0,
-            pruned_count: m,
-            boundary_empty: true,
-            tau: 0,
-            sigma: 0,
-            ties_beyond_k: 0,
-        },
+        cert: SearchCertificate::empty(k, m),
     }
 }
 
@@ -345,23 +334,7 @@ impl VerifiedIndex {
         let m = mask.candidate_count(self.n_docs);
 
         if m == 0 || k == 0 {
-            return SearchResult {
-                indices: Vec::new(),
-                scores: Vec::new(),
-                raw_scores_i64: Vec::new(),
-                cert: SearchCertificate {
-                    k,
-                    total_docs: m,
-                    sure_winners_count: 0,
-                    boundary_rescore_count: 0,
-                    exact_reads_performed: 0,
-                    pruned_count: m,
-                    boundary_empty: true,
-                    tau: 0,
-                    sigma: 0,
-                    ties_beyond_k: 0,
-                },
-            };
+            return empty_result(k, m);
         }
 
         let eff_k = k.min(m);

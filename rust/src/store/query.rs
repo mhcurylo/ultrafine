@@ -1,6 +1,6 @@
 //! Dense, sparse, hybrid, batch and MMR search entry points of `VerifiedStore`.
 
-use super::search::{ById, OwnedCandidates, cosine_score, empty_cert};
+use super::search::{ById, OwnedCandidates, cosine_score};
 use super::types::{
     HybridSearchHit, HybridSearchOptions, HybridSearchResult, MmrSearchOptions, SearchOptions,
     SparseSearchHit, SparseSearchOptions, SparseSearchResult, StoreSearchResult,
@@ -94,7 +94,7 @@ pub(super) trait Searches: Versioned {
             .map(|_| {
                 let res = StoreSearchResult {
                     hits: Vec::new(),
-                    cert: empty_cert(opts.k, 0),
+                    cert: SearchCertificate::empty(opts.k, 0),
                 };
                 self.telemetry().record(&res.cert);
                 res
@@ -111,7 +111,7 @@ pub(super) trait Searches: Versioned {
             T::validate_finite(query)?;
             let res = StoreSearchResult {
                 hits: Vec::new(),
-                cert: empty_cert(opts.k, 0),
+                cert: SearchCertificate::empty(opts.k, 0),
             };
             self.telemetry().record(&res.cert);
             return Ok(res);
@@ -138,7 +138,7 @@ pub(super) trait Searches: Versioned {
     ) -> Result<SparseSearchResult> {
         let policy = opts.checked_ties()?;
         let guard = self.version_for(opts.filter.iter())?;
-        let cands = guard.scan_candidates(opts.scope())?;
+        let cands = guard.scan_candidates(opts.scope(), guard.clock.now_ms())?;
         let ids = &guard.slot_to_id;
         let (cand_slots, expired) = match &cands {
             OwnedCandidates::All => (None, None),
@@ -187,7 +187,7 @@ pub(super) trait Searches: Versioned {
             T::validate_finite(query)?;
             return Ok(HybridSearchResult {
                 hits: Vec::new(),
-                cert: empty_cert(opts.k, 0),
+                cert: SearchCertificate::empty(opts.k, 0),
                 postings_scored: 0,
             });
         };
@@ -203,12 +203,12 @@ pub(super) trait Searches: Versioned {
             .expect("vectors initialized when dim is set");
         let (q_padded, n_q) = T::prepare_unit_padded(query, vectors.padded_dim())?;
         let (scores, sparse_max, postings_scored) = guard.sparse.scores_all(sparse);
-        let cands = guard.scan_candidates(opts.scope())?;
+        let cands = guard.scan_candidates(opts.scope(), guard.clock.now_ms())?;
         let total = cands.len(vectors.len());
         if total == 0 || opts.k == 0 {
             return Ok(HybridSearchResult {
                 hits: Vec::new(),
-                cert: empty_cert(opts.k, total),
+                cert: SearchCertificate::empty(opts.k, total),
                 postings_scored,
             });
         }
@@ -374,12 +374,13 @@ pub(super) trait Searches: Versioned {
         // share of the total (and big enough for the engine to fan out) runs alone on the whole
         // budget; the rest run side by side, one thread each.
         let mut sized = Vec::with_capacity(groups.len());
+        let now_ms = guard.clock.now_ms();
         for (f, ix) in groups {
             let group_opts = SearchOptions {
                 filter: f.cloned(),
                 ..opts.clone()
             };
-            let cands = guard.scan_candidates(group_opts.scope())?;
+            let cands = guard.scan_candidates(group_opts.scope(), now_ms)?;
             let mask = cands.as_mask(&guard.tombstones);
             let m = mask.candidate_count(guard.tombstones.len());
             let scan_len = mask.scan_len(guard.tombstones.len());
@@ -490,7 +491,7 @@ pub(super) trait Searches: Versioned {
             T::validate_finite(query)?;
             let res = StoreSearchResult {
                 hits: Vec::new(),
-                cert: empty_cert(opts.k, 0),
+                cert: SearchCertificate::empty(opts.k, 0),
             };
             self.telemetry().record(&res.cert);
             return Ok(res);
@@ -503,12 +504,12 @@ pub(super) trait Searches: Versioned {
         }
         let vectors = guard.vectors.as_ref().unwrap();
         let (q_padded, q_norm) = T::prepare_unit_padded(query, vectors.padded_dim())?;
-        let cands = guard.scan_candidates(opts.scope())?;
+        let cands = guard.scan_candidates(opts.scope(), guard.clock.now_ms())?;
         let total_candidates = cands.len(vectors.len());
         if total_candidates == 0 || opts.k == 0 {
             let res = StoreSearchResult {
                 hits: Vec::new(),
-                cert: empty_cert(opts.k, total_candidates),
+                cert: SearchCertificate::empty(opts.k, total_candidates),
             };
             self.telemetry().record(&res.cert);
             return Ok(res);

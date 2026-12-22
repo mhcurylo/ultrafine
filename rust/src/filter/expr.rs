@@ -612,6 +612,10 @@ fn split_tz(rest: &str) -> Option<(&str, Option<&str>)> {
 }
 
 fn parse_tz_offset_secs(tz: &str) -> Option<i64> {
+    // The fixed offsets below split a multi-byte character otherwise.
+    if !tz.is_ascii() {
+        return None;
+    }
     if tz == "Z" {
         return Some(0);
     }

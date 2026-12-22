@@ -69,6 +69,22 @@ pub struct SearchCertificate {
 }
 
 impl SearchCertificate {
+    /// The certificate of a search with no candidates or `k == 0`.
+    pub(crate) fn empty(k: usize, total_docs: usize) -> Self {
+        Self {
+            k: k.min(total_docs),
+            total_docs,
+            sure_winners_count: 0,
+            boundary_rescore_count: 0,
+            exact_reads_performed: 0,
+            pruned_count: total_docs,
+            boundary_empty: true,
+            tau: 0,
+            sigma: 0,
+            ties_beyond_k: 0,
+        }
+    }
+
     /// The candidate scan's certificate for an MMR result of `k` hits. MMR re-ranks with its own
     /// `k` and has no score cut, so no tie is left out.
     pub(crate) fn for_mmr(self, k: usize) -> Self {
