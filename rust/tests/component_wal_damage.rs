@@ -4,6 +4,7 @@
 //! Proof needs syncs that are really issued, which test builds turn off by default. The switch is
 //! process-wide, so every test takes `serial()` first.
 
+use crate::common::threads;
 use crate::ids;
 use ids::{IdName, rid};
 
@@ -19,12 +20,9 @@ use ultrafine_vec::{
     set_fsync_enabled,
 };
 
-/// Serializes this file's tests and turns syncs on.
+/// [`threads::serial`], with syncs on.
 fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guard = threads::serial();
     set_fsync_enabled(true);
     guard
 }

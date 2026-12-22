@@ -22,6 +22,7 @@ use crate::util::cow_vec::ChunkedVec;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 impl VerifiedStore {
@@ -82,6 +83,8 @@ impl VerifiedStore {
             inner: Mutex::new(Arc::new(inner)),
             writer: Mutex::new(()),
             fold: Mutex::new(()),
+            fold_io: Mutex::new(()),
+            cancel_fold: AtomicBool::new(false),
             dir_lock: Mutex::new(dir_lock),
             telemetry: Arc::default(),
             maintenance: Mutex::default(),
@@ -235,6 +238,8 @@ impl VerifiedStore {
             inner: Mutex::new(Arc::new(inner)),
             writer: Mutex::new(()),
             fold: Mutex::new(()),
+            fold_io: Mutex::new(()),
+            cancel_fold: AtomicBool::new(false),
             dir_lock: Mutex::new(dir_lock),
             telemetry: Arc::default(),
             maintenance: Mutex::default(),

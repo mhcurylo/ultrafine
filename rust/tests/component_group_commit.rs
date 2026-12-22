@@ -2,8 +2,9 @@
 //!
 //! The sync-failure injector (`inject_sync_failure`, test builds only) and the sync counter are
 //! process-wide. nextest runs every test in its own process; plain `cargo test` runs them as
-//! threads of one process, so every test here takes `serial()` first and they never overlap.
+//! threads of one process, so every test of this binary takes `serial()` first and they never overlap.
 
+use crate::common::threads::serial;
 use crate::ids;
 use ids::{IdName, rid, rids};
 
@@ -20,13 +21,6 @@ use ultrafine_vec::{
 };
 
 const DIM: usize = 8;
-
-/// Serializes this file's tests under a thread-per-test runner (see the module doc).
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 fn rec(id: &str, i: usize) -> UpsertRecord {
     let mut v = vec![0.25f32; DIM];

@@ -13,37 +13,33 @@ pub struct DirLock {
 }
 
 impl DirLock {
-    /// Acquire a shared (reader) non-blocking OS lock on `<dir>/.lock` without creating or
-    /// writing anything. Returns `Ok(None)` when `.lock` does not exist (no writer ever used
-    /// the directory, e.g. read-only media); that case is best-effort because a writer could
-    /// appear afterwards. Fails with `StoreLocked` while a writer holds the exclusive lock.
+    /// Acquire a shared (reader) OS lock on `<dir>/.lock` without creating or writing anything.
+    /// Returns `Ok(None)` when `.lock` does not exist (no writer ever used the directory, e.g.
+    /// read-only media); that case is best-effort because a writer could appear afterwards.
+    /// Fails with `StoreLocked` while a writer holds the exclusive lock, and with `Io`
+    /// (`NotFound`) when the store is removed meanwhile.
     pub fn acquire_shared(dir: &Path) -> Result<Option<Self>> {
-        let file = match File::open(dir.join(".lock")) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(UltrafineError::Io(e)),
-        };
-        lock_with_grace(dir, || file.try_lock_shared())?;
-        Ok(Some(Self { _file: file }))
+        let lock_path = dir.join(".lock");
+        if !lock_path.try_exists()? {
+            return Ok(None);
+        }
+        lock_current(dir, || File::open(&lock_path), File::try_lock_shared).map(Some)
     }
 
-    /// Acquire an exclusive non-blocking OS lock on `<dir>/.lock`, created if missing.
+    /// Acquire an exclusive OS lock on `<dir>/.lock`, created if missing.
     ///
     /// What `dir` holds may change until this returns: look at it only afterwards.
     pub fn acquire(dir: &Path) -> Result<Self> {
         let lock_path = dir.join(".lock");
-        loop {
-            let file = OpenOptions::new()
+        let open = || {
+            OpenOptions::new()
                 .create(true)
                 .read(true)
                 .write(true)
                 .truncate(false)
-                .open(&lock_path)?;
-            lock_with_grace(dir, || file.try_lock())?;
-            if still_at(&file, &lock_path)? {
-                return Ok(Self { _file: file });
-            }
-        }
+                .open(&lock_path)
+        };
+        lock_current(dir, open, File::try_lock)
     }
 }
 
@@ -76,23 +72,27 @@ fn still_at(_: &File, _: &Path) -> Result<bool> {
 /// or a forked child that never execs) still fails, after this grace period.
 const LOCK_GRACE: Duration = Duration::from_millis(50);
 
-fn lock_with_grace(
+/// Lock the `.lock` that `dir` holds, opened by `open`, and again whenever the file locked is no
+/// longer the one there. `StoreLocked` after [`LOCK_GRACE`], however often it is replaced.
+fn lock_current(
     dir: &Path,
-    mut try_lock: impl FnMut() -> std::result::Result<(), TryLockError>,
-) -> Result<()> {
+    open: impl Fn() -> std::io::Result<File>,
+    try_lock: fn(&File) -> std::result::Result<(), TryLockError>,
+) -> Result<DirLock> {
+    let lock_path = dir.join(".lock");
     let deadline = Instant::now() + LOCK_GRACE;
+    let mut file = open()?;
     loop {
-        match try_lock() {
-            Ok(()) => return Ok(()),
+        match try_lock(&file) {
+            Ok(()) if still_at(&file, &lock_path)? => return Ok(DirLock { _file: file }),
+            Ok(()) => file = open()?,
             Err(TryLockError::Error(e)) => return Err(UltrafineError::Io(e)),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_micros(100));
-            }
-            Err(TryLockError::WouldBlock) => {
-                return Err(UltrafineError::StoreLocked {
-                    path: dir.display().to_string(),
-                });
-            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_micros(100)),
+        }
+        if Instant::now() >= deadline {
+            return Err(UltrafineError::StoreLocked {
+                path: dir.display().to_string(),
+            });
         }
     }
 }

@@ -298,13 +298,19 @@ impl StoreInner {
         self.expiry.expired_bitmap(self.clock.now_ms())
     }
 
-    pub(super) fn ensure_writable(&self) -> Result<()> {
-        self.wal_sync.check()?;
+    /// Refuse a call that reads or changes the directory once the store is closed.
+    pub(super) fn ensure_open(&self) -> Result<()> {
         if self.closed {
             return Err(UltrafineError::StoreClosed {
                 name: self.name.clone(),
             });
         }
+        Ok(())
+    }
+
+    pub(super) fn ensure_writable(&self) -> Result<()> {
+        self.wal_sync.check()?;
+        self.ensure_open()?;
         if self.read_only {
             return Err(UltrafineError::ReadOnlyStore {
                 name: self.name.clone(),
@@ -489,11 +495,18 @@ impl StoreInner {
         self.register_pushed_slot(slot, id, doc_id, norm_q20, payload, sparse)
     }
 
-    pub(super) fn save_gen_files(&self, gen_dir: &Path) -> Result<Vec<Option<PayloadSpan>>> {
+    /// Write this version's Main files into `gen_dir`. `proceed` runs between files; its error
+    /// ends the write and is returned.
+    pub(super) fn save_gen_files(
+        &self,
+        gen_dir: &Path,
+        proceed: impl Fn() -> Result<()>,
+    ) -> Result<Vec<Option<PayloadSpan>>> {
         fs::create_dir_all(gen_dir)?;
         if let Some(v) = &self.vectors {
             v.save(gen_dir, INLINE)?;
         }
+        proceed()?;
         let slots_to_write: Vec<Option<usize>> = (0..self.tombstones.len())
             .map(|s| (!self.tombstones.get(s)).then_some(s))
             .collect();
@@ -502,6 +515,7 @@ impl StoreInner {
             &gen_dir.join("payloads.bin"),
             |s| self.slot_to_id[s],
         )?;
+        proceed()?;
         let segment = Segment {
             from: 0,
             dim: self.dim,
@@ -526,7 +540,7 @@ impl StoreInner {
         gen_id: u64,
     ) -> Result<(Manifest, PathBuf, Vec<Option<PayloadSpan>>, WalWriter)> {
         let gen_dir = staging.claim(&gen_dir_name(gen_id))?;
-        let spans = self.save_gen_files(&gen_dir)?;
+        let spans = self.save_gen_files(&gen_dir, || Ok(()))?;
         let wal = self.stage_wal(staging, gen_id)?;
         let manifest = self.manifest(gen_id, gen_id, Vec::new());
         staging.ready(&manifest)?;

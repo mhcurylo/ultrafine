@@ -42,7 +42,10 @@ Data safety:
 - A write returned an error when the compaction or checkpoint it triggered failed, although the write itself was stored. Repeating it could store records twice. It succeeds, `stats()` reports the failure as `maintenance_error`, and later writes try again at growing intervals.
 - After a power loss during a checkpoint, `manifest.json` could name files that were missing, on file systems that reorder such changes. The new files are synced into the directory first. The directory entry of a new store is synced too.
 - A record of 4 GiB or more was logged with a wrong length, which ended the log there. It is refused; with `durability="manual"`, at the checkpoint instead of the write.
-- Closing a store from another thread while a checkpoint merged its files could change the directory after its lock was released.
+- Closing a store from another thread while a checkpoint merged its files could change the directory after its lock was released, and that checkpoint could return an I/O error although it was written. `close` cancels the merge and waits until its files are gone.
+- `StoreManager.delete_collection` during such a merge could fail with half the directory deleted, and the manager could then not open any collection of that base directory.
+- `open_readonly` or `verify_dir` that waited while the store was deleted and created again could open the new store beside its writer. It fails with `StoreLocked`.
+- `verify` and `scrub` on a closed store read the directory without its lock, and could report damage while another handle compacted it. They fail with `StoreClosed` (Python `StoreClosedError`), as `backup` does.
 - Rust reads returned an empty payload or nothing for damaged data. They return an error.
 - After a filter on an unindexed key failed on a damaged payload, later searches with that filter silently missed records. Each of them fails until the payload is replaced.
 - Payloads that were not JSON objects were accepted. They are refused. The same holds for `rig-ultrafine` documents, such as a plain `String`.

@@ -58,6 +58,14 @@ name = "batch_kernel"
 path = "tests/batch_kernel.rs"
 
 [[test]]
+name = "concurrency"
+path = "tests/audit_concurrency_stress.rs"
+
+[[test]]
+name = "faults"
+path = "tests/faults.rs"
+
+[[test]]
 name = "differential_lean"
 path = "tests/differential_lean.rs"
 

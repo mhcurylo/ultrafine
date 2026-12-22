@@ -124,12 +124,13 @@ impl VerifiedStore {
     /// [`VerifyReport::is_ok`] true.
     ///
     /// # Errors
-    /// `InvalidParameter` for an in-memory store; `Io` when the directory cannot be reached;
-    /// `UnsupportedFormat` for a store of another format version. Damage is reported in
-    /// the [`VerifyReport`], not as an error.
+    /// `StoreClosed`; `StorePoisoned`; `InvalidParameter` for an in-memory store; `Io` when the
+    /// directory cannot be reached; `UnsupportedFormat` for a store of another format version.
+    /// Damage is reported in the [`VerifyReport`], not as an error.
     pub fn verify(&self) -> Result<VerifyReport> {
         let _writer = self.lock_writer();
         let guard = self.read_healthy()?;
+        guard.ensure_open()?;
         let Some(dir) = guard.persist_dir.clone() else {
             return Err(UltrafineError::InvalidParameter(
                 "verify() requires a persisted store".to_string(),
@@ -165,11 +166,12 @@ impl VerifiedStore {
     /// it, so a scrub that runs between checkpoints covers every chunk once.
     ///
     /// # Errors
-    /// [`UltrafineError::InvalidParameter`] for an in-memory store; `CorruptIndex` when a
-    /// `checksums.bin` is missing or damaged (see [`Self::verify`] for a full report).
+    /// `StoreClosed`; `StorePoisoned`; `InvalidParameter` for an in-memory store; `CorruptIndex`
+    /// when a `checksums.bin` is missing or damaged (see [`Self::verify`] for a full report).
     pub fn scrub(&self, cursor: Option<ScrubCursor>, max_bytes: u64) -> Result<ScrubProgress> {
         let _writer = self.lock_writer();
         let guard = self.read_healthy()?;
+        guard.ensure_open()?;
         let Some(dir) = guard.persist_dir.clone() else {
             return Err(UltrafineError::InvalidParameter(
                 "scrub() requires a persisted store".to_string(),

@@ -9,10 +9,12 @@ use crate::disk::durable::sync_dir;
 use crate::disk::manifest::{Staging, create_dir_synced, gen_dir_name, read_manifest};
 use crate::disk::wal::DirLock;
 use crate::error::{Result, UltrafineError};
+use crate::threads::NoFanOut;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::{Arc, PoisonError, TryLockError};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::{fs, io};
 
 fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
@@ -26,6 +28,15 @@ fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
         (fs::canonicalize(p), fs::canonicalize(dst)),
         (Ok(a), Ok(b)) if a == b
     )
+}
+
+/// The lock of `m`, or `None` while another thread holds it.
+fn try_lock(m: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// Refuse a backup destination that holds anything but a `.lock`.
@@ -115,20 +126,27 @@ impl VerifiedStore {
     /// under the writer mutex, write the new Main from that version holding no lock (writes,
     /// checkpoints and searches continue), then swap the manifest under the writer mutex.
     /// Skipped while another fold runs; dropped if a compaction, clear or full checkpoint
-    /// replaced the layout meanwhile. A failure poisons the store only from the manifest swap on;
+    /// replaced the layout meanwhile, or if [`Self::close`] is waiting: the files are then gone
+    /// before `close` returns. A failure poisons the store only from the manifest swap on;
     /// after an earlier one the chunks stay as they are.
     pub(super) fn fold_disk(&self) -> Result<()> {
-        let _fold = match self.fold.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => return Ok(()),
+        // `close()` waits for `fold_io`.
+        let _no_fan_out = NoFanOut::new();
+        let Some(_fold) = try_lock(&self.fold) else {
+            return Ok(());
+        };
+        let Some(_io) = try_lock(&self.fold_io) else {
+            return Ok(());
         };
         let (snap, dir) = {
             let writer = self.lock_writer();
             let (due, pending) = {
                 let g = self.read_inner();
+                if self.cancel_fold.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 g.wal_sync.check()?;
-                let due = !g.closed && !g.read_only && g.disk_fold_due();
+                let due = !g.read_only && g.disk_fold_due();
                 (due, g.last_seq != g.disk.ckpt_seq)
             };
             if !due {
@@ -145,9 +163,15 @@ impl VerifiedStore {
             drop(g);
             (self.read_inner(), dir)
         };
-        let written = snap.fold_write(&dir);
+        let written = snap.fold_write(&dir, &self.cancel_fold);
         drop(snap);
         let _writer = self.lock_writer();
+        if self.cancel_fold.load(Ordering::Acquire) {
+            // The chunks hold everything the new Main does, so its loss is no failure.
+            drop(written);
+            self.write_inner().disk.folding = 0;
+            return Ok(());
+        }
         let snap = self.read_inner();
         let staged = written.and_then(|f| snap.fold_stage(&dir, f));
         let staged = match staged {
@@ -179,10 +203,8 @@ impl VerifiedStore {
     /// install under the writer mutex. Skipped while another fold runs; dropped if slots were
     /// renumbered meanwhile.
     pub(super) fn fold_deltas(&self) {
-        let _fold = match self.fold.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
+        let Some(_fold) = try_lock(&self.fold) else {
+            return;
         };
         let snap = {
             let _writer = self.lock_writer();
@@ -261,11 +283,19 @@ impl VerifiedStore {
     ///
     /// After close, mutations fail with [`UltrafineError::StoreClosed`]. On a healthy store,
     /// reads, `snapshot()` and `save()` to another directory keep working; on a poisoned one
-    /// they fail with [`UltrafineError::StorePoisoned`].
+    /// they fail with [`UltrafineError::StorePoisoned`]. [`Self::verify`], [`Self::scrub`] and
+    /// [`Self::backup`] read the directory, which may be another handle's by then, and fail with
+    /// `StoreClosed`.
+    ///
+    /// A fold of delta chunks that another thread runs is cancelled, and waited for up to the end
+    /// of the file it is writing. Once any call of `close` returns, this handle changes nothing
+    /// in the directory.
     ///
     /// # Errors
     /// `Io` when the final sync fails.
     pub fn close(&self) -> Result<()> {
+        self.cancel_fold.store(true, Ordering::Release);
+        let _io = self.fold_io.lock().unwrap_or_else(PoisonError::into_inner);
         let mut guard = self.write_lock();
         if guard.closed {
             return Ok(());
@@ -348,11 +378,7 @@ impl VerifiedStore {
         let _writer = self.lock_writer();
         let guard = self.read_inner();
         guard.wal_sync.check()?;
-        if guard.closed {
-            return Err(UltrafineError::StoreClosed {
-                name: guard.name.clone(),
-            });
-        }
+        guard.ensure_open()?;
         let authoritative = guard.read_only || guard.logs_to_wal();
         let src = match guard.persist_dir.clone() {
             Some(dir) if authoritative && guard.gen_id > 0 => dir,

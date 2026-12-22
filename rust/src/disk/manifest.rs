@@ -237,12 +237,6 @@ impl Staging {
         rename(&tmp, &self.dir.join("manifest.json"))?;
         Ok(sync_dir(&self.dir)?)
     }
-
-    /// Leave the files where they are: `dir` is no longer this handle's to change.
-    pub fn abandon(mut self) {
-        self.paths.clear();
-        self.manifest_tmp = None;
-    }
 }
 
 impl Drop for Staging {

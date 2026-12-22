@@ -4,6 +4,7 @@
 //! The sync-failure injector and the step trace are process-wide, so every test takes `serial()`
 //! first.
 
+use crate::common::threads::serial;
 use crate::ids;
 use ids::{rid, rids};
 
@@ -20,16 +21,6 @@ use ultrafine_vec::{
 };
 
 const DIM: usize = 8;
-
-/// Serializes this file's tests, starting with nothing injected.
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    inject_sync_failure(None);
-    guard
-}
 
 fn rec(id: &str, i: usize) -> UpsertRecord {
     let mut v = vec![0.25f32; DIM];
