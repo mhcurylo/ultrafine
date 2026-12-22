@@ -6,7 +6,7 @@ import builtins
 import os
 from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Literal, NamedTuple, final
+from typing import Literal, NamedTuple, final, overload
 
 import numpy as np
 from numpy.typing import NDArray
@@ -19,6 +19,7 @@ from .types import (
     HybridHit,
     ListCursor,
     ListPage,
+    ListPageWithVectors,
     MatrixLike,
     Metric,
     PayloadIndexKind,
@@ -471,7 +472,7 @@ class VerifiedStore:
         ids: Sequence[RecordIdLike | None] | None = None,
         doc_ids: Sequence[str | None] | None = None,
         sparse: Sequence[SparseInput | None] | None = None,
-    ) -> list[RecordId]:
+    ) -> builtins.list[RecordId]:
         """Insert or replace records; returns the record ids. A missing id becomes a random
         (version 4) UUID.
 
@@ -490,7 +491,7 @@ class VerifiedStore:
         payloads: Sequence[Mapping[str, object] | None] | None = None,
         doc_ids: Sequence[str | None] | None = None,
         sparse: Sequence[SparseInput | None] | None = None,
-    ) -> list[RecordId]:
+    ) -> builtins.list[RecordId]:
         """Insert or replace records from exact INT16 codes + Q20.20 norms (as exported by
         ``list_page(with_vectors=True)``); the round trip is bit-identical, scores included.
 
@@ -528,7 +529,7 @@ class VerifiedStore:
         """Delete all records matching ``filter``; returns the number deleted."""
     def get(self, id: RecordIdLike, /) -> StoredRecord | None:
         """Fetch one record by id, or None."""
-    def get_many(self, ids: Sequence[RecordIdLike], /) -> list[StoredRecord]:
+    def get_many(self, ids: Sequence[RecordIdLike], /) -> builtins.list[StoredRecord]:
         """Fetch the existing records among `ids`."""
     def search(
         self,
@@ -577,7 +578,7 @@ class VerifiedStore:
         threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
-    ) -> list[SearchResult]:
+    ) -> builtins.list[SearchResult]:
         """`search` for each row of `queries`, with one shared scan; options as in `search`.
 
         The filter is resolved once per batch (one TTL snapshot). Cosine stores score up to 8
@@ -826,13 +827,14 @@ class VerifiedStore:
         limit: int | None = None,
     ) -> builtins.list[StoredRecord]:
         """List records, optionally filtered and limited."""
+    @overload
     def list_page(
         self,
         *,
         filter: FilterLike | None = None,
         limit: int = 1000,
         cursor: ListCursor | None = None,
-        with_vectors: bool = False,
+        with_vectors: Literal[False] = False,
     ) -> ListPage:
         """One page of records in slot order; pass the returned ``next`` as ``cursor``.
 
@@ -852,6 +854,24 @@ class VerifiedStore:
                 if (cursor := page["next"]) is None:
                     break
         """
+    @overload
+    def list_page(
+        self,
+        *,
+        filter: FilterLike | None = None,
+        limit: int = 1000,
+        cursor: ListCursor | None = None,
+        with_vectors: Literal[True],
+    ) -> ListPageWithVectors: ...
+    @overload
+    def list_page(
+        self,
+        *,
+        filter: FilterLike | None = None,
+        limit: int = 1000,
+        cursor: ListCursor | None = None,
+        with_vectors: bool,
+    ) -> ListPage | ListPageWithVectors: ...
 
 def _close_open_stores() -> None:
     """Close every store this process still has open (registered with ``atexit``)."""

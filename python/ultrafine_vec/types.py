@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal, SupportsIndex, TypedDict, Union
+from typing import Literal, NewType, SupportsIndex, TypedDict, Union
 from uuid import UUID
 
 import numpy as np
@@ -25,6 +25,7 @@ __all__ = [
     "KeyFilter",
     "ListCursor",
     "ListPage",
+    "ListPageWithVectors",
     "MatrixLike",
     "MembershipFilter",
     "MembershipOp",
@@ -62,8 +63,8 @@ RecordIdLike = Union[SupportsIndex, UUID, str]
 VectorLike = Union[NDArray[np.float32], NDArray[np.float64], Sequence[float]]
 """One vector: a contiguous 1-D float array or a sequence of floats."""
 
-MatrixLike = Union[NDArray[np.float32], NDArray[np.float64], Sequence[Sequence[float]]]
-"""One vector per row: a C-contiguous 2-D float array or equal-length sequences of floats."""
+MatrixLike = Union[NDArray[np.float32], NDArray[np.float64], Sequence[VectorLike]]
+"""One vector per row: a C-contiguous 2-D float array or a sequence of equal-length vectors."""
 
 JsonValue = Union[None, bool, int, float, str, list["JsonValue"], dict[str, "JsonValue"]]
 """A payload value as the store returns it."""
@@ -143,12 +144,13 @@ SparseInput = tuple[Sequence[int], Sequence[float]]
 SparseRow = tuple[list[int], list[int]]
 """A stored sparse part: strictly increasing term ids and their nonzero integer weights."""
 
-ListCursor = tuple[int, int]
-"""Opaque ``(layout_epoch, slot)`` resume point returned by ``VerifiedStore.list_page``."""
+ListCursor = NewType("ListCursor", tuple[int, int])
+"""Opaque ``(layout_epoch, slot)`` resume point returned by ``VerifiedStore.list_page``: a plain
+tuple at run time. Wrap one read back from storage: ``ListCursor((epoch, slot))``."""
 
-ScrubCursor = tuple[int, int, int, int]
+ScrubCursor = NewType("ScrubCursor", tuple[int, int, int, int])
 """Opaque ``(main gen_id, chunk id or 0 for Main, file, block)`` resume point returned by
-``VerifiedStore.scrub``."""
+``VerifiedStore.scrub``: a plain tuple at run time, like ``ListCursor``."""
 
 
 class StoredRecord(TypedDict):
@@ -220,16 +222,27 @@ class FusedHit(TypedDict):
 
 
 class ListPage(TypedDict):
-    """One page of ``VerifiedStore.list_page``."""
+    """One page of ``VerifiedStore.list_page`` without vectors."""
 
     records: list[StoredRecord]
-    codes: NDArray[np.int16] | None
-    """``(n, dim)`` exact unit INT16 codes (``with_vectors=True``), row-aligned with ``records``."""
-    norms_q20: NDArray[np.uint64] | None
+    codes: None
+    norms_q20: None
+    sparse: None
+    next: ListCursor | None
+    """Cursor for the next page; ``None`` once exhausted (a filtered last page can be empty)."""
+
+
+class ListPageWithVectors(TypedDict):
+    """One page of ``VerifiedStore.list_page(with_vectors=True)``."""
+
+    records: list[StoredRecord]
+    codes: NDArray[np.int16]
+    """``(n, dim)`` exact unit INT16 codes, row-aligned with ``records``."""
+    norms_q20: NDArray[np.uint64]
     """``(n,)`` L2 norms in Q20.20 fixed point (``round(‖x‖ · 2**20)``, ``>= 1`` for a nonzero
     vector); ``codes / S_REF * (norms_q20 / 2**20)[:, None]`` reconstructs the vectors."""
-    sparse: list[SparseRow | None] | None
-    """Each record's stored sparse part (``with_vectors=True``); feed back to ``upsert_exact``."""
+    sparse: list[SparseRow | None]
+    """Each record's stored sparse part; feed back to ``upsert_exact``."""
     next: ListCursor | None
     """Cursor for the next page; ``None`` once exhausted (a filtered last page can be empty)."""
 

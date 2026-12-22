@@ -39,6 +39,7 @@ Crashes and errors:
 - Equal scores are ordered by id as a number, not as text: 9 comes before 10.
 - Stores use a new on-disk format. Older stores are refused and left untouched. `VerifiedIndex` files still load.
 - `durability="wal"` or `"manual"` (Rust `Durability`) replaces `auto_persist`. `mmap` is on by default.
+- Python types: list and scrub cursors are their own types, and `list_page(with_vectors=True)` returns `ListPageWithVectors`, whose arrays are never `None`. Lists of NumPy vectors are accepted. All types are checked with mypy, Pyright, ty and Pyrefly.
 - Python: options are keyword-only, also in the mem0 adapter, and the directory comes first and is called `path`.
 - Python: searches return named results that still unpack as `hits, certificate`.
 - Rust: `VerifiedStore::options()` replaces the separate constructors and `StoreConfig`. Reads return `Result`. `f32` and `f64` share one set of methods. Sparse and hybrid search have their own option types.

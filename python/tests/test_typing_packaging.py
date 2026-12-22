@@ -5,8 +5,14 @@ from __future__ import annotations
 import ast
 import importlib.metadata
 import inspect
+import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 import ultrafine_vec
 
@@ -47,9 +53,14 @@ def test_every_public_type_is_importable_at_runtime() -> None:
 def test_runtime_docs_equal_the_stub() -> None:
     """Every public class, method, property and function shows its stub docstring in `help()`."""
     checked = 0
+    documented: set[str] = set()
 
     def check(node: ast.ClassDef | ast.FunctionDef, obj: object, where: str) -> None:
         nonlocal checked
+        # The first overload carries the docstring of all of them.
+        if where in documented and ast.get_docstring(node) is None:
+            return
+        documented.add(where)
         assert ast.get_docstring(node), f"{where} has no docstring in the stub"
         assert inspect.getdoc(obj) == ast.get_docstring(node), where
         checked += 1
@@ -66,3 +77,56 @@ def test_runtime_docs_equal_the_stub() -> None:
         elif isinstance(node, ast.FunctionDef):
             check(node, getattr(ultrafine_vec._native, node.name), node.name)
     assert checked > 80
+
+
+TYPING_TESTS = PY_DIR / "typing_tests"
+
+
+def _lines_with_errors(checker: str, file: str) -> set[int]:
+    """The lines of ``typing_tests/<file>`` where `checker`, at its strict setting, reports an
+    error."""
+    bin_dir = Path(sys.executable).parent
+    path = str(TYPING_TESTS / file)
+    commands = {
+        "mypy": ["mypy", "--config-file", str(PY_DIR / "pyproject.toml"), path],
+        "basedpyright": ["basedpyright", "--project", str(TYPING_TESTS), "--pythonpath", sys.executable,
+                         "--outputjson"],
+        "ty": ["ty", "check", "--python", sys.prefix, "--extra-search-path", str(PY_DIR),
+               "--output-format", "concise", path],
+        "pyrefly": ["pyrefly", "check", "--preset", "strict", "--python-interpreter-path",
+                    sys.executable, "--search-path", str(PY_DIR), "--output-format", "min-text",
+                    path],
+    }
+    command = commands[checker]
+    out = subprocess.run(
+        [str(bin_dir / command[0]), *command[1:]],
+        cwd=TYPING_TESTS,
+        env={**os.environ, "PYTHONPATH": str(PY_DIR)},
+        capture_output=True,
+        text=True,
+    )
+    # 0: no errors, 1: errors found; anything else means that the checker did not run.
+    assert out.returncode in (0, 1), out.stdout + out.stderr
+    if checker == "basedpyright":
+        report = json.loads(out.stdout)
+        assert report["summary"]["filesAnalyzed"] == 2
+        return {
+            d["range"]["start"]["line"] + 1
+            for d in report["generalDiagnostics"]
+            if d["severity"] == "error" and Path(d["file"]).name == file
+        }
+    found = {int(n) for n in re.findall(rf"{re.escape(file)}:(\d+)", out.stdout)}
+    assert bool(found) == bool(out.returncode), out.stdout + out.stderr
+    return found
+
+
+@pytest.mark.parametrize("checker", ["mypy", "basedpyright", "ty", "pyrefly"])
+def test_type_checkers_agree_on_the_public_api(checker: str) -> None:
+    """Each checker accepts every line of ``accepted.py`` and refuses every statement of
+    ``rejected.py`` below its marker line."""
+    assert _lines_with_errors(checker, "accepted.py") == set()
+    lines = (TYPING_TESTS / "rejected.py").read_text().splitlines()
+    start = lines.index("# Every line below is a type error.") + 1
+    wrong = {n for n, line in enumerate(lines, 1) if n > start and line.strip()}
+    assert len(wrong) > 20
+    assert _lines_with_errors(checker, "rejected.py") == wrong

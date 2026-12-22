@@ -1,0 +1,39 @@
+"""Calls that every type checker must refuse, one per line. Checked, never run
+(`test_typing_packaging.py`)."""
+
+import numpy as np
+
+from ultrafine_vec import VerifiedIndex, VerifiedStore
+
+row = np.ones(3, dtype=np.float32)
+store = VerifiedStore(dim=3)
+
+# Every line below is a type error.
+VerifiedStore("docs")
+VerifiedStore(metric="euclid")
+VerifiedStore(fsync_policy="always")
+VerifiedStore(durability="none")
+store.search(row, 5)
+store.search(row, top_k=5)
+store.search(row, k="5")
+store.search(row, k=5.0)
+store.search(np.ones(3, dtype=np.int32))
+store.search(row, filter={"op": "eq", "key": "a"})
+store.search(row, filter={"op": "equals", "key": "a", "value": 1})
+store.search(row, filter={"op": "in", "key": "a", "values": 3})
+store.search(row, filter={"op": "eq", "key": "a", "value": 1, "vaule": 2})
+store.search_hybrid(row, ([1], [1.0]), w_dense=0.5)
+store.upsert([[1.0, 2.0, 3.0]], payloads=["text"])
+store.upsert([[1.0, 2.0, 3.0]], doc_ids=[7])
+store.get(1.5)
+store.get(None)
+print(store.search(row).hits[0]["scor"])
+print(store.search(row).hit)
+print(store.get(1)["payload"])
+print(store.dim + 1)
+print(store.list_page()["codes"].shape)
+store.list_page(cursor=(0, 1))
+store.list_page(cursor=store.scrub()["next"])
+store.scrub(cursor=(0, 0, 0, 0))
+store.create_payload_index("tenant", "text")
+VerifiedIndex.from_numpy(np.ones((2, 3)))

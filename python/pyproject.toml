@@ -63,6 +63,8 @@ test = [
   "maturin",
   "mypy",
   "basedpyright",
+  "ty",
+  "pyrefly",
   "numpy",
   "pytest",
   "pytest-asyncio",

@@ -1,0 +1,4 @@
+{
+  "include": ["accepted.py", "rejected.py"],
+  "typeCheckingMode": "strict"
+}

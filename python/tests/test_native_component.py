@@ -17,10 +17,12 @@ from ultrafine_vec import (
     CorruptIndexError,
     FilterDict,
     FilterLike,
+    ListCursor,
     ReadOnlyStoreError,
     HybridSearchResult,
     RecordId,
     RecordIdLike,
+    ScrubCursor,
     SearchCertificate,
     SearchResult,
     SparseSearchResult,
@@ -629,7 +631,7 @@ def test_store_scrub_resumes_and_locates_bit_rot(tmp_path: Path) -> None:
                 break
         assert steps > 3
         assert [(i["file"].split("/")[-1], i["block"]) for i in issues] == [("exact_i16.bin", 2)]
-        stale = reader.scrub(cursor=(gen_id + 7, 0, 0, 0))
+        stale = reader.scrub(cursor=ScrubCursor((gen_id + 7, 0, 0, 0)))
         assert stale["restarted"] and stale["next"] is None
 
 
@@ -676,9 +678,9 @@ def test_store_list_page_export_import_round_trip(tmp_path: Path) -> None:
         assert dst.state_hash(now_ms=0) == src.state_hash(now_ms=0)
 
     empty = VerifiedStore(dim=4)
-    page = empty.list_page(with_vectors=True)
-    assert page["records"] == [] and page["next"] is None
-    assert page["codes"] is not None and page["codes"].shape == (0, 4)
+    no_rows = empty.list_page(with_vectors=True)
+    assert no_rows["records"] == [] and no_rows["next"] is None
+    assert no_rows["codes"].shape == (0, 4)
     ok_codes = np.zeros((2, 4), dtype=np.int16)
     ok_norms = np.zeros(2, dtype=np.uint64)
     bad_calls: list[tuple[tuple[Any, Any, Any], dict[str, Any]]] = [
@@ -715,7 +717,6 @@ def _walk(
         page = store.list_page(filter=flt, limit=limit, cursor=cursor, with_vectors=True)
         assert len(page["records"]) <= limit
         records += page["records"]
-        assert page["codes"] is not None and page["norms_q20"] is not None
         codes.append(page["codes"])
         norms.append(page["norms_q20"])
         cursor = page["next"]
@@ -1326,7 +1327,7 @@ def test_options_are_keyword_only(tmp_path: Path) -> None:
         lambda: store.search_batch(eye, 1),  # type: ignore[call-arg]
         lambda: store.search_mmr(eye[0], 1),  # type: ignore[call-arg]
         lambda: store.list(None),  # type: ignore[call-arg]
-        lambda: store.list_page(None, 10),  # type: ignore[call-arg]
+        lambda: store.list_page(None, 10),  # type: ignore[call-overload]
         lambda: store.count(None),  # type: ignore[call-arg]
         lambda: store.state_hash(0),  # type: ignore[call-arg]
         lambda: store.set_clock(0),  # type: ignore[call-arg]
@@ -1445,7 +1446,7 @@ def test_out_of_range_numbers_are_value_errors(tmp_path: Path) -> None:
         lambda n: store.upsert(v, sparse=[([n], [1]), None]),
         lambda n: store.list(limit=n),
         lambda n: store.list_page(limit=n),
-        lambda n: store.list_page(cursor=(0, n)),
+        lambda n: store.list_page(cursor=ListCursor((0, n))),
         lambda n: store.scrub(max_bytes=n),
         lambda n: store.set_clock(now_ms=n),
         lambda n: store.state_hash(now_ms=n),
