@@ -37,6 +37,7 @@ store.upsert(np.ones((2, 3)), payloads=[{"a": 1}, {"b": [1, "x", None]}], doc_id
 store.upsert([[1.0, 2.0, 3.0], (1, 2, 3)], sparse=[([1, 2], [0.5, 1.0]), None])
 store.upsert([row, row])
 store.search_batch([row.astype(np.float64)])
+assert_type(store.replace_documents(matrix, doc_ids=["a", "a"]), list[int | UUID])
 store.search([1.0, 2.0, 3.0])
 rows: list[NDArray[np.float32]] = [row]
 assert_type(store.search_batch(rows), list[SearchResult])

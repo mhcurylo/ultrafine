@@ -23,8 +23,8 @@ use ultrafine_vec::SparseVector;
 use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 use ultrafine_vec::{Durability, FsyncPolicy, StoreOptions, ThreadBudget, threads_from};
 use ultrafine_vec::{
-    ExactRecord, ExactVector, HybridSearchOptions, ListCursor, Metric, RecordId, ScrubCursor,
-    SearchOptions, SparseSearchOptions, UpsertRecord, VerifiedStore as RustStore,
+    ExactRecord, ExactVector, FloatElem, HybridSearchOptions, ListCursor, Metric, RecordId,
+    ScrubCursor, SearchOptions, SparseSearchOptions, UpsertRecord, VerifiedStore as RustStore,
 };
 
 /// One record per row of `rows`, zipped with the per-row columns (all of length `rows.n`).
@@ -145,6 +145,56 @@ impl PyVerifiedStore {
         rows.into_iter()
             .map(|r| r.map(|(i, w)| self.sparse_vector(i, &w, raw)).transpose())
             .collect()
+    }
+
+    /// Write one record per row of `vectors`; with `replaced`, also delete the other records of
+    /// those documents.
+    #[allow(clippy::too_many_arguments)]
+    fn write_rows(
+        &self,
+        py: Python<'_>,
+        vectors: &Bound<'_, PyAny>,
+        payloads: Option<Vec<Option<Bound<'_, PyAny>>>>,
+        ids: Option<Vec<Option<GivenId>>>,
+        doc_ids: Option<Vec<Option<String>>>,
+        sparse: Option<Vec<Option<PySparse>>>,
+        replaced: Option<&[String]>,
+    ) -> PyResult<Vec<Py<PyAny>>> {
+        let rows = extract_vectors_2d(vectors)?;
+        let n = rows.len();
+        let sparse_list = self.sparse_rows(sparse, n, false)?;
+
+        let json_payloads = payloads_from_py(payloads, n)?;
+
+        let (id_list, given): (Vec<_>, Vec<_>) = column_or_none("ids", ids, n, "vectors length")?
+            .into_iter()
+            .map(|g| g.map_or((None, None), |g| (Some(g.id), g.obj)))
+            .unzip();
+        let doc_id_list = column_or_none("doc_ids", doc_ids, n, "vectors length")?;
+
+        py.detach_checked(|| match rows {
+            Vectors2D::F32(rows) => self.write_records(
+                upsert_records(rows, json_payloads, id_list, doc_id_list, sparse_list),
+                replaced,
+            ),
+            Vectors2D::F64(rows) => self.write_records(
+                upsert_records(rows, json_payloads, id_list, doc_id_list, sparse_list),
+                replaced,
+            ),
+        })
+        .map_err(to_py_err)
+        .and_then(|ids| returned_ids(py, ids, given))
+    }
+
+    fn write_records<T: FloatElem>(
+        &self,
+        records: Vec<UpsertRecord<T>>,
+        replaced: Option<&[String]>,
+    ) -> ultrafine_vec::Result<Vec<RecordId>> {
+        match replaced {
+            Some(doc_ids) => self.inner.replace_documents(doc_ids, records),
+            None => self.inner.upsert(records),
+        }
     }
 }
 
@@ -389,36 +439,30 @@ impl PyVerifiedStore {
         doc_ids: Option<Vec<Option<String>>>,
         #[pyo3(from_py_with = arg)] sparse: Option<Vec<Option<PySparse>>>,
     ) -> PyResult<Vec<Py<PyAny>>> {
-        let rows = extract_vectors_2d(vectors)?;
-        let n = rows.len();
-        let sparse_list = self.sparse_rows(sparse, n, false)?;
+        self.write_rows(py, vectors, payloads, ids, doc_ids, sparse, None)
+    }
 
-        let json_payloads = payloads_from_py(payloads, n)?;
-
-        let (id_list, given): (Vec<_>, Vec<_>) = column_or_none("ids", ids, n, "vectors length")?
-            .into_iter()
-            .map(|g| g.map_or((None, None), |g| (Some(g.id), g.obj)))
-            .unzip();
-        let doc_id_list = column_or_none("doc_ids", doc_ids, n, "vectors length")?;
-
-        py.detach_checked(|| match rows {
-            Vectors2D::F32(rows) => self.inner.upsert(upsert_records(
-                rows,
-                json_payloads,
-                id_list,
-                doc_id_list,
-                sparse_list,
-            )),
-            Vectors2D::F64(rows) => self.inner.upsert(upsert_records(
-                rows,
-                json_payloads,
-                id_list,
-                doc_id_list,
-                sparse_list,
-            )),
-        })
-        .map_err(to_py_err)
-        .and_then(|ids| returned_ids(py, ids, given))
+    #[doc = stub_doc!("VerifiedStore.replace_documents")]
+    #[pyo3(signature = (vectors, /, *, doc_ids, payloads=None, ids=None, sparse=None))]
+    fn replace_documents(
+        &self,
+        py: Python<'_>,
+        vectors: &Bound<'_, PyAny>,
+        doc_ids: Vec<String>,
+        payloads: Option<Vec<Option<Bound<'_, PyAny>>>>,
+        ids: Option<Vec<Option<GivenId>>>,
+        #[pyo3(from_py_with = arg)] sparse: Option<Vec<Option<PySparse>>>,
+    ) -> PyResult<Vec<Py<PyAny>>> {
+        let column = doc_ids.iter().cloned().map(Some).collect();
+        self.write_rows(
+            py,
+            vectors,
+            payloads,
+            ids,
+            Some(column),
+            sparse,
+            Some(&doc_ids),
+        )
     }
 
     #[doc = stub_doc!("VerifiedStore.update")]

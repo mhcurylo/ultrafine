@@ -66,6 +66,8 @@ with VerifiedStore.open_or_create(
     # with_ties=True returns them all (max_results=N caps the total, N > k).
     hits, cert = store.search(vecs[0], k=2, with_ties=True, max_results=8)
     mmr_hits, _ = store.search_mmr(vecs[0], k=2, fetch_k=4, lambda_mult=0.5)
+    # A new version of doc_a with one chunk; its other records are deleted in the same write
+    store.replace_documents(vecs[3:], doc_ids=["doc_a"], payloads=[{"tenant": "acme"}])
     print(store.stats()["total_pruned"], store.stats()["payload_disk_bytes"])
     store.snapshot("./db_backup")
 ```

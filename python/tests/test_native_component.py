@@ -1492,3 +1492,40 @@ def test_search_mmr_applies_threshold_and_dedup() -> None:
     want, _ = store.search(q, k=10, score_threshold=cut, threshold_on_raw=True)
     assert 5 <= len(above) <= 6
     assert {h["id"] for h in above} == {h["id"] for h in want}
+
+
+def test_replace_documents_leaves_only_the_new_records(tmp_path: Path) -> None:
+    eye = np.eye(4, dtype=np.float32)
+
+    def stored(s: VerifiedStore) -> list[tuple[RecordId, str | None, object]]:
+        return [(r["id"], r["doc_id"], r["payload"].get("v")) for r in s.list()]
+
+    with VerifiedStore(path=tmp_path / "s", dim=4) as store:
+        store.upsert(eye, ids=[1, 2, 3, 4], doc_ids=["a", "a", "b", "c"], payloads=[{"v": 1}] * 4)
+        old = stored(store)
+        bad = eye[:2].copy()
+        bad[1, 0] = np.nan
+        failing: list[tuple[Callable[[], object], type[Exception]]] = [
+            (lambda: store.replace_documents(bad, doc_ids=["a", "a"]), UltrafineValueError),
+            (lambda: store.replace_documents(eye[:2], doc_ids=["a"]), UltrafineValueError),
+            (lambda: store.replace_documents(np.eye(3), doc_ids=["a"] * 3), UltrafineValueError),
+            (lambda: store.replace_documents(eye[:1], doc_ids="a"), TypeError),
+            (lambda: store.replace_documents(eye[:1], doc_ids=[None]), TypeError),  # type: ignore[list-item]
+        ]
+        for call, error in failing:
+            with pytest.raises(error):
+                call()
+            assert stored(store) == old
+
+        # `a` keeps one record and gains one, `b` is replaced under a random id, `c` is not named.
+        rows = [[0.0, 1.0, 0.0, 0.0], eye[2], eye[3].astype(np.float64)]
+        ids = store.replace_documents(
+            rows, doc_ids=["a", "a", "b"], ids=[2, 7, None], payloads=[{"v": 2}] * 3
+        )
+        assert ids[:2] == [2, 7] and isinstance(ids[2], uuid.UUID)
+        new = [(4, "c", 1), (2, "a", 2), (7, "a", 2), (ids[2], "b", 2)]
+        assert stored(store) == new
+        assert store.replace_documents([], doc_ids=[]) == []
+        assert stored(store) == new
+    with VerifiedStore.load(tmp_path / "s") as store:
+        assert stored(store) == new

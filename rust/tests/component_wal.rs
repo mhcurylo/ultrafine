@@ -1250,7 +1250,16 @@ fn replace_documents_is_atomic_across_a_crash() {
     // No records: the documents are deleted. A refused record: nothing is.
     let store = VerifiedStore::options().load(&dir).unwrap();
     let wide = UpsertRecord::new(vec![1.0f32; 3]).with_id(9);
-    store.replace_documents(&docs, vec![wide]).unwrap_err();
+    store
+        .replace_documents(&docs, vec![wide.with_doc_id("a")])
+        .unwrap_err();
+    // Neither a record of another document nor one of none.
+    for stray in [rec(5, "c", 2), UpsertRecord::new(vec![1.0f32; 2])] {
+        let err = store
+            .replace_documents(&docs, vec![rec(2, "a", 3), stray])
+            .unwrap_err();
+        assert!(matches!(err, UltrafineError::InvalidParameter(_)), "{err}");
+    }
     assert_eq!(state(&store), new.0);
     store.replace_documents::<f32>(&docs, Vec::new()).unwrap();
     assert_eq!(state(&store), [row(5, "c", 1)]);

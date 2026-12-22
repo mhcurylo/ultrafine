@@ -82,29 +82,63 @@ impl VerifiedStore {
     /// handle that cannot write, and with `Io` when the WAL append or sync fails, which poisons
     /// the handle.
     pub fn upsert<T: FloatElem>(&self, records: Vec<UpsertRecord<T>>) -> Result<Vec<RecordId>> {
-        self.replace_documents(&[], records)
+        self.write_records(&HashSet::new(), records)
     }
 
-    /// [`Self::upsert`] that also deletes every other record of `doc_ids`, as one write: searches
-    /// and a store reopened after a crash see all of it or none, and on an error nothing is
-    /// deleted or written.
+    /// Replace the documents `doc_ids`: [`Self::upsert`] `records` and delete every other record
+    /// of those documents, as one write. Searches and a store reopened after a crash see all of
+    /// it or none, and on an error nothing is deleted or written. A document without a record in
+    /// `records` is deleted. Returns the ids of `records` in input order.
     ///
-    /// For the `rig-ultrafine` adapter; not covered by semantic versioning.
+    /// Use it to store a new version of a document split into several records:
+    /// [`Self::upsert`] alone keeps the old records whose ids are not written again.
     ///
     /// # Errors
-    /// Those of [`Self::upsert`].
-    #[doc(hidden)]
+    /// `InvalidParameter` for a record whose `doc_id` is not in `doc_ids`; otherwise those of
+    /// [`Self::upsert`].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore};
+    ///
+    /// # fn main() -> ultrafine_vec::Result<()> {
+    /// let store = VerifiedStore::in_memory(Some(2), Metric::Cosine)?;
+    /// let chunk = |x: f32| UpsertRecord::new(vec![x, 1.0]).with_doc_id("a");
+    /// store.upsert(vec![chunk(1.0), chunk(2.0), chunk(3.0)])?;
+    /// store.replace_documents(&["a"], vec![chunk(4.0)])?;
+    /// assert_eq!(store.len(), 1);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn replace_documents<T: FloatElem>(
         &self,
-        doc_ids: &[String],
+        doc_ids: &[impl AsRef<str>],
         records: Vec<UpsertRecord<T>>,
     ) -> Result<Vec<RecordId>> {
-        let doc_ids: HashSet<&str> = doc_ids.iter().map(String::as_str).collect();
+        let doc_ids: HashSet<&str> = doc_ids.iter().map(AsRef::as_ref).collect();
+        for rec in &records {
+            if !rec.doc_id.as_deref().is_some_and(|d| doc_ids.contains(d)) {
+                return Err(UltrafineError::InvalidParameter(format!(
+                    "a record's doc_id must be one of the replaced documents, got {:?}",
+                    rec.doc_id
+                )));
+            }
+        }
+        self.write_records(&doc_ids, records)
+    }
+
+    /// Upsert `records` and delete the other records of `doc_ids`, as one write.
+    fn write_records<T: FloatElem>(
+        &self,
+        doc_ids: &HashSet<&str>,
+        records: Vec<UpsertRecord<T>>,
+    ) -> Result<Vec<RecordId>> {
         if records.is_empty() && !doc_ids.is_empty() {
             self.mutate(
                 |guard| {
                     guard.ensure_writable()?;
-                    plan_tombstones(guard, guard.doc_slots_except(&doc_ids, &[]))
+                    plan_tombstones(guard, guard.doc_slots_except(doc_ids, &[]))
                 },
                 |guard, slots| guard.tombstone_slots(&slots),
             )?;
@@ -163,7 +197,7 @@ impl VerifiedStore {
                     .map(|rec| rec.id.unwrap_or_else(RecordId::random))
                     .collect();
                 guard.precheck_overwrite_payloads(&ids)?;
-                let stale = guard.doc_slots_except(&doc_ids, &ids);
+                let stale = guard.doc_slots_except(doc_ids, &ids);
                 guard.precheck_slot_payloads(stale.iter().copied())?;
 
                 let mut wal_ops: Vec<WalOp> = if guard.logs_to_wal() {

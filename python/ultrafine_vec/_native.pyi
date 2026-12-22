@@ -481,6 +481,27 @@ class VerifiedStore:
         Raises:
             UltrafineValueError: a column's length differs from the number of vectors.
         """
+    def replace_documents(
+        self,
+        vectors: MatrixLike,
+        /,
+        *,
+        doc_ids: Sequence[str],
+        payloads: Sequence[Mapping[str, object] | None] | None = None,
+        ids: Sequence[RecordIdLike | None] | None = None,
+        sparse: Sequence[SparseInput | None] | None = None,
+    ) -> builtins.list[RecordId]:
+        """``upsert`` these records and delete every other record of the documents in ``doc_ids``
+        (one per vector), as one write; returns the record ids.
+
+        Use it to store a new version of a document split into several records: ``upsert`` alone
+        keeps the old records whose ids are not written again. Searches and a store reopened
+        after a crash see the old version or the new one, and on an error nothing changes. To
+        remove a document, use ``delete_by_doc_id``.
+
+        Raises:
+            UltrafineValueError: as in ``upsert``.
+        """
     def upsert_exact(
         self,
         codes: NDArray[np.int16],

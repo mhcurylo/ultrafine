@@ -52,6 +52,7 @@ Crashes and errors:
 - Python: every type in the signatures can be imported from `ultrafine_vec`, `help()` shows the documentation, and paths can be `pathlib.Path`.
 - Python: `search_batch` takes every option of `search`, and `search_mmr` takes thresholds and `dedup_by_doc_id`.
 - Rust: filter constructors such as `FilterExpr::eq("tenant", "acme")`, combined with `and`, `or` and `!`.
+- `replace_documents` stores a new version of a document that is split into several records, and deletes the records left over from the old one, in one write.
 - Rust: `replace_payload`, and `parse()` / `Display` for `Metric`, `FieldIndexType` and `FsyncPolicy`.
 - Rust: every public item is documented, with the errors it returns.
 
