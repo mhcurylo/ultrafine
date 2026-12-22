@@ -847,3 +847,31 @@ Amends D-006.
 **Rejected:** `upsert` replacing by `doc_id` (updating one chunk would delete the others); a unique `doc_id` (breaks chunked documents in Rig and LlamaIndex); a `number | string` `doc_id` (Rig and LlamaIndex ids are strings, and the payload already returns the number as given); random ids for values such as `7.5` (each insert adds a copy).
 **Revive if:** Rig's trait defines re-insertion or gains an update method; for a public `replace_documents`, a user of the core store or Python replaces chunked documents.
 **Refs:** c4fc904, 47e7a32, a74392b, 3bc4bda; `crates/rig-ultrafine/src/lib.rs`, `rust/src/store/write.rs`; D-096, D-123.
+
+## D-126 IMPLEMENTED: `replace_documents` is public in Rust and Python (2026-12-22)
+Amends D-125.
+**Decision:** `VerifiedStore::replace_documents` upserts records and deletes every other record of the named documents, as one write: on an error or a crash the old version stays whole. A record whose `doc_id` is not one of the named documents, or is missing, is an error. Rust takes the document names apart from the records, so a document named without records is deleted. Python takes `doc_ids` as a required column, one per vector; deleting a document there is `delete_by_doc_id`. `upsert` still replaces by record id only.
+**Why:** The user's call; D-125's condition (a core or Python user who replaces chunked documents) had not been observed. A caller who stores a document as several records otherwise needs a delete and an upsert, and a refused upsert or a crash in between loses the document (the bug fixed in the Rig adapter, 47e7a32).
+**Rejected:** keeping it `doc(hidden)` for the Rig adapter only (D-125); accepting records of other documents (a mistyped `doc_id` would add records and still delete the old version).
+**Refs:** 7b20a7c; `rust/src/store/write.rs`, `python/src/store.rs`, `rust/tests/component_wal.rs` (`replace_documents_is_atomic_across_a_crash`); D-125.
+
+## D-127 IMPLEMENTED: One strict, typed API: keyword-only options, no config object, four type checkers (2026-12-22)
+**Decision:** Python: the subject of a call is positional-only, every option is keyword-only, choices are `Literal` strings, filters are `TypedDict`s, and a filter key its `op` does not define is an error. Rust: `VerifiedStore::options()` is the only store builder and `StoreConfig` is private. mypy, basedpyright, ty and Pyrefly must accept every line of `python/typing_tests/accepted.py` and refuse every statement of `rejected.py`.
+**Why:** Positional flags and ignored keys hide mistakes: a mistyped filter key matched too much. Users choose their own checker ("respect our clients", the user's call), and checkers differ: ty alone lost the result types of `upsert`, `get_many` and `search_batch`, which the mypy and basedpyright gates did not show. The four take about 1 s together.
+**Rejected:** a Python `StoreConfig` (typed keywords are already checked in full); enums for choices (strings are checked equally and are shorter to call); overloads for options that depend on each other, such as `max_results` with `with_ties` (many signatures; the call already raises); one or two checkers only.
+**Revive if:** a checker's releases break the gate without a fault in our types.
+**Refs:** 36ca26d, a32d584, 13148cd, 064349f, 4baa1dd; `python/ultrafine_vec/_native.pyi`, `python/tests/test_typing_packaging.py`, `rust/src/store/options.rs`.
+
+## D-128 IMPLEMENTED: Safe data defaults: writes are logged, payloads are JSON objects (2026-12-22)
+Amends D-026.
+**Decision:** A writable store in a directory logs every write to the WAL unless the caller asks for `durability="manual"` (Rust `Durability::Manual`), and D-026's `EveryOp` sync applies by default. A payload is a JSON object; every write refuses anything else.
+**Why:** `load()` and the Python constructor defaulted to `auto_persist=false`, so writes after the last checkpoint were lost on close or crash without an error. Filters and `patch_payload` address the keys of an object, and Python types payloads as `dict[str, JsonValue]`.
+**Rejected:** the `auto_persist` flag (a bare bool whose unsafe value was the default); wrapping other payloads under a reserved key (built for Rig in 13148cd, removed in c4fc904: it hides the stored shape).
+**Costs:** Each write call waits for a sync by default. Bulk writers use `durability="manual"` with `checkpoint()`, or a batched `fsync_policy`.
+**Refs:** 8af9c5b, 13148cd, c4fc904; `rust/src/store/options.rs`; D-026, D-125.
+
+## D-129 IMPLEMENTED: From 0.4.0, a public item is deprecated for one minor release before it is removed (2026-12-22)
+**Decision:** A public Rust or Python item is removed or changed incompatibly only after one minor release in which it is deprecated (`#[deprecated]`, `DeprecationWarning`) with its replacement named there and in the CHANGELOG. `cargo xtask verify --full` runs `cargo-semver-checks` on both crates against their newest crates.io release. `__internals` and `#[doc(hidden)]` items are not covered. 0.4.0 itself breaks without deprecations.
+**Why:** One breaking release collects the API changes, so that later upgrades come with a warning first.
+**Open:** no tool compares the Python API with the last release; the rule covers APIs, not on-disk formats.
+**Refs:** ceecf9a; `CONTRIBUTING.md`, `xtask/src/main.rs`; D-110.
