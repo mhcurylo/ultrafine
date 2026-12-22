@@ -15,6 +15,8 @@ Search results:
 - Cosine scores that differed only slightly were reported as equal. Ranking was already exact.
 - A filter with an unknown key ignored that key, so it could match too much. It is an error.
 - Rust `search_mmr` ignored `score_threshold`, `threshold_on_raw` and `dedup_by_doc_id`.
+- Rust: a NaN or infinite number in a filter became `null` and matched null fields. It is an error, as in Python.
+- A NaN or infinite `score_threshold` was accepted. It is an error.
 - `search_hybrid` could report a `dense_score` slightly above 1.
 - The `sigma` of a certificate, and the counts that depend on it, could differ between runs of the same Dot, L2 or hybrid search on several threads. They are the same for any number of threads. Hits were always the same.
 
@@ -43,6 +45,12 @@ Crashes and errors:
 - `VerifiedIndex` compaction panicked on an invalid or repeated row number, and `StoreManager` after a panic in another thread.
 - Writes made while searches or a checkpoint run could stop all other writes for seconds: merging many small in-memory parts quantized the same rows again and again. Each row is quantized at most once per merge.
 - Batched-sync settings were ignored without `fsync_policy="batched"` (Python), and a batch size of 0 was accepted (Rust). Both are errors.
+- Python: a two-dimensional array in Fortran order, such as `matrix.T`, was read in the wrong order, so other vectors were stored or searched. It raises `UltrafineValueError`: use `np.ascontiguousarray`.
+- Python: `bytes`, `bytearray` and `memoryview` in a payload or filter were stored as lists of integers. They raise `TypeError`.
+- Python: `True` and `False` were accepted as numbers, for example `k=True`. They raise `TypeError`.
+- Python: arrays of integers, bools or `float16` were converted as vectors. They raise `TypeError`: use `astype(np.float32)`.
+- Python: `VerifiedStore(...)` without `path` ignored `durability`, `mmap`, `fsync_*` and `wal_*`. It raises `UltrafineValueError`.
+- Python: type checkers reported a missing return after `with store.view() as view: return ...`.
 - Python: out-of-range numbers raise `UltrafineValueError` instead of `OverflowError`.
 - Python: payloads can be any mapping, and columns such as `payloads` any sequence, as the types promised.
 
@@ -54,7 +62,13 @@ Crashes and errors:
 - Python types: list and scrub cursors are their own types, and `list_page(with_vectors=True)` returns `ListPageWithVectors`, whose arrays are never `None`. Lists of NumPy vectors are accepted. All types are checked with mypy, Pyright, ty and Pyrefly.
 - Python: options are keyword-only, also in the mem0 adapter, and the directory comes first and is called `path`.
 - Python: searches return named results that still unpack as `hits, certificate`.
-- The `payload` of a search hit is optional: `dict | None` in Python, `Option<Value>` in Rust. It is `None` only for a search with `with_payload=False`. `get`, `get_many` and `list` always return a payload.
+- The `payload` of a search hit is optional: `dict | None` in Python, `Option<Payload>` in Rust. It is `None` only for a search with `with_payload=False`. `get`, `get_many` and `list` always return a payload.
+- Python: option names must match exactly: `metric="ip"`, `" COSINE "` or `fsync_policy="batched:8"` are errors. Use `"dot"`, `"cosine"`, and `fsync_policy="batched"` with `fsync_batch_size=8`. The mem0 adapter still takes `euclidean` and `inner_product`.
+- Python: `update()` with neither `vector` nor `payload` is an error.
+- Rust: a payload is a `Payload`, a JSON object by type. Build one with `payload!({"a": 1})`, from a `serde_json::Map`, or with `Payload::try_from(value)`.
+- Rust: `update` takes a vector and a payload; `update_vector` and `update_payload` change one of them.
+- Rust: `with_ties` takes a `TiePolicy` (`Cut`, `IncludeAll`, `IncludeUpTo(n)`), and `search_mmr` takes `MmrSearchOptions`.
+- Rust: `ThreadBudget::Pool` holds a `ThreadPool` of this crate instead of rayon's, and the fields of `ListCursor` are private.
 - Rust: `VerifiedStore::options()` replaces the separate constructors and `StoreConfig`. Reads return `Result`. `f32` and `f64` share one set of methods. Sparse and hybrid search have their own option types.
 - Rust: most public structs and enums are `#[non_exhaustive]`, so later releases can add fields without breaking code.
 - `score` and `raw_score` change in their last digits. `state_hash` changes for every store.
@@ -63,11 +77,14 @@ Crashes and errors:
 - Python: filters can be plain dicts. Type checkers catch a wrong `op`, key or value (`FilterDict`).
 - Python: every type in the signatures can be imported from `ultrafine_vec`, `help()` shows the documentation, and paths can be `pathlib.Path`.
 - Python: `search_batch` takes every option of `search`, and `search_mmr` takes thresholds and `dedup_by_doc_id`.
+- Python: `VerifiedIndex` takes `float64` arrays as well as `float32`, without narrowing them, and `search_timed` returns a typed dict (`SearchTimings`).
+- Python: filter values can be any sequence or mapping of JSON values, such as a `list[str]` variable (`JsonInput`).
+- Rust: `VerifiedIndex` has `f64` forms of every query method.
 - Rust: filter constructors such as `FilterExpr::eq("tenant", "acme")`, combined with `and`, `or` and `!`.
 - `store.view()` (`StoreView`): several reads that agree with each other while the store is written, for example a dense and a sparse search fused with `rrf_fuse`, then `get_many`.
 - `with_payload=False` on every search returns hits without reading their payloads. `rig-ultrafine` uses it for `top_n_ids`.
 - `replace_documents` stores a new version of a document that is split into several records, and deletes the records left over from the old one, in one write.
-- Rust: `replace_payload`, and `parse()` / `Display` for `Metric`, `FieldIndexType` and `FsyncPolicy`.
+- Rust: `parse()` / `Display` for `Metric`, `FieldIndexType` and `FsyncPolicy`.
 - Rust: every public item is documented, with the errors it returns.
 
 ### Upgrade
@@ -107,7 +124,10 @@ Rust:
 | `UpsertRecord { .. }`, `SearchOptions { .. }` | `UpsertRecord::new(vector)`, `SearchOptions::default()`, then `with_*` |
 | `search_f64`, `UpsertRecordF64` | `search`, `UpsertRecord<f64>` |
 | `search_batch(&rows, &opts)` | `search_batch(&rows.concat(), dim, &opts)` |
-| `update(id, None, Some(p))` | `replace_payload(id, p)` |
+| `.with_payload(json!({..}))` | `.with_payload(payload!({..}))` |
+| `update(id, Some(v), Some(p))`, `update(id, Some(v), None)`, `update(id, None, Some(p))` | `update(id, v, p)`, `update_vector(id, v)`, `update_payload(id, p)` |
+| `SearchOptions { with_ties: true, .. }`, `{ with_ties: true, max_results: Some(n), .. }` | `.with_ties(TiePolicy::IncludeAll)`, `.with_ties(TiePolicy::IncludeUpTo(n))` |
+| `search_mmr(&q, fetch_k, lambda, &opts)` | `search_mmr(&q, &MmrSearchOptions::default().with_fetch_k(fetch_k).with_lambda_mult(lambda))` |
 | `search_sparse(&q, &SearchOptions)` | `search_sparse(&q, &SparseSearchOptions)` |
 | `search_hybrid(&q, &s, w_dense, w_sparse, &opts)` | `search_hybrid(&q, &s, &HybridSearchOptions::default().with_weights(w_dense, w_sparse))` |
 | `search_batch_filters(&rows, &filters, &opts)` | `search_batch_filters(&rows.concat(), dim, &filters, &opts)` |

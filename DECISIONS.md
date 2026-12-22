@@ -923,3 +923,12 @@ Closes D-055.
 **Why:** No user has asked for it, and it reaches into the WAL record format, RAM accounting, hybrid search and Rig's batching.
 **Revive if:** a user asks for it and two stores do not serve their case.
 **Refs:** D-055.
+
+## D-136 IMPLEMENTED: Invalid API calls fail in the types first, then loudly; Python takes exact names only (2026-12-22)
+Amends D-127, D-128.
+**Decision:** Rust: a payload is a `Payload` (a JSON object by type, with a `payload!` macro); filter operands are `FilterValue`, which keeps a non-finite float so that the read can refuse it; options take a `TiePolicy`; `search_mmr` has `MmrSearchOptions`; `update` is split into `update`, `update_vector` and `update_payload`; `ThreadPool` hides rayon. Python: option names match exactly (Rust `FromStr` stays lenient), a `bool` is not a number, bytes are not JSON, vectors are float32 or float64, and file options without `path` are errors. `JsonInput` types filter values only; payload arguments stay `Mapping[str, object]`.
+**Why:** The user's call after an API review. Each case was accepted and did something else: a NaN filter matched null fields, `b"ab"` was stored as `[97, 98]`, and fsync settings were ignored without a directory.
+**Rejected:** `JsonInput` for payloads: mypy infers `dict[str, object]` for `{"tenant": "a", "n": 1}` held in a variable and refuses it, while basedpyright, ty and Pyrefly accept it, and all four refuse a `TypedDict`; `serde_json::Map` as the payload type (no `json!`-like literal, and `serde_json` types in every signature); a second name for `fsync_batch_size`.
+**Costs:** A `datetime` or a set in a payload is found when the call runs, not by the type checker. All checkers accept `bytes` as a `JsonInput`, because it is a sequence of `int`.
+**Revive if:** mypy infers a union for mixed dict literals (`JsonInput` for payloads).
+**Refs:** `rust/src/record_payload.rs`, `rust/src/filter/value.rs`, `python/src/convert.rs`, `python/typing_tests`; D-127, D-128.
