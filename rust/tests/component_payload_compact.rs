@@ -3,7 +3,7 @@
 //! - Streaming compaction (`compact_streaming_to_dir` & `compact_in_memory`) + `auto_compact_tombstone_ratio`
 //! - Fast-path `allowed_ids` / `allowed_doc_ids` candidate resolution + brute-force `proptest`
 
-mod common;
+use crate::common;
 use common::ids::{IdName, rid, rids};
 use common::mmr_of;
 

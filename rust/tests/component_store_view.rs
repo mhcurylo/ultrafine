@@ -1,7 +1,7 @@
 //! `StoreView`: several reads of one version while the store is written, compacted, cleared and
 //! closed. `with_payload = false`: the same hits without a payload read.
 
-mod common;
+use crate::common;
 use common::mmr_of;
 use std::fs;
 use std::path::Path;

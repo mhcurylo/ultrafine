@@ -4,8 +4,7 @@
 //! - Atomic `manifest.json` generation swap & mid-checkpoint crash recovery
 //! - Crash-truncation `proptest` across arbitrary byte offsets
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::rid;
 
 use std::collections::BTreeMap;

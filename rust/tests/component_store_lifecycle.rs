@@ -1,7 +1,6 @@
 //! Closed-store semantics and manifest user metadata.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::rid;
 
 use std::collections::BTreeMap;

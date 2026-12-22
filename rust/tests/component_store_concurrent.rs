@@ -2,8 +2,7 @@
 //! see exactly the state after some prefix of the writer's calls (a sequential replay), never
 //! a torn one, and a reader never sees an older prefix than one it saw before.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid, rids};
 
 use std::collections::BTreeMap;

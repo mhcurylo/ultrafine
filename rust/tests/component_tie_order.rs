@@ -14,7 +14,7 @@ use ultrafine_vec::{
 };
 use ultrafine_vec::{INLINE, Threads};
 
-mod common;
+use crate::common;
 use common::mmr_of;
 use common::{SearchRows, sparse_of};
 

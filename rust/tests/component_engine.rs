@@ -1,8 +1,7 @@
 //! Component tests for `VerifiedIndex` across arbitrary dims, Rayon thresholds, mmap vs memory,
 //! MMR, `f64` inputs, typed errors, and concurrent multi-threaded reads.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid};
 
 use std::collections::HashSet;

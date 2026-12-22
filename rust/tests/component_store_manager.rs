@@ -1,8 +1,7 @@
 //! `StoreManager`: collection names are single path components, collections are keyed by
 //! directory name, and re-creating an existing collection checks `dim` and `metric`.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::rid;
 
 use std::fs;

@@ -19,5 +19,5 @@ path = "junit.xml"
 # tests a child can sit between fork and exec for the whole 50 ms `LOCK_GRACE`. Applies to
 # every profile.
 [[profile.default.overrides]]
-filter = 'test(=component_wal_relock_survives_concurrent_spawns)'
+filter = 'test(=component_wal::component_wal_relock_survives_concurrent_spawns)'
 threads-required = "num-cpus"

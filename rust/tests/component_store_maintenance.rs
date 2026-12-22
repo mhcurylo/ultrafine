@@ -4,8 +4,7 @@
 //! The sync-failure injector and the step trace are process-wide, so every test takes `serial()`
 //! first.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{rid, rids};
 
 use std::collections::BTreeSet;

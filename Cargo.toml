@@ -11,6 +11,11 @@ license = "MIT"
 authors = ["Mika Curylo"]
 repository = "https://github.com/mhcurylo/ultrafine"
 
+# Backtraces keep file and line; debuggers do not see local variables
+# (`CARGO_PROFILE_DEV_DEBUG=full` restores them). Test binaries link faster and are smaller.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

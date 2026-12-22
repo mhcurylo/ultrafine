@@ -4,8 +4,7 @@
 //! process-wide. nextest runs every test in its own process; plain `cargo test` runs them as
 //! threads of one process, so every test here takes `serial()` first and they never overlap.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid, rids};
 
 use std::collections::BTreeSet;

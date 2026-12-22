@@ -2,8 +2,7 @@
 //! (`ExactVector` + `VerifiedStore::upsert_exact`).
 
 #![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid, rids};
 
 use std::path::Path;

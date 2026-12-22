@@ -26,7 +26,6 @@ jobs:
             arch: aarch64
             runner: ubuntu-24.04-arm
             coverage: true
-            badges: true  # README coverage badges come from this job (ci.yml publish-badges)
     name: verify-${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -53,6 +52,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy, llvm-tools-preview
+
+      # rustc links with lld by default on x86_64 Linux only. This is the lld inside the toolchain.
+      # Before rust-cache, which hashes this variable into its key.
+      - name: Link with lld on aarch64
+        if: matrix.arch == 'aarch64'
+        run: |
+          T=aarch64-unknown-linux-gnu
+          LLD_DIR="$(rustc --print sysroot)/lib/rustlib/$T/bin/gcc-ld"
+          test -x "$LLD_DIR/ld.lld"
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-B$LLD_DIR -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -103,15 +112,6 @@ jobs:
             cargo xtask verify
           fi
 
-      - name: Upload coverage outcome for badges
-        if: ${{ !cancelled() && matrix.badges }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: coverage-badges
-          path: target/coverage/
-          if-no-files-found: ignore
-          retention-days: 7
-
       - name: Check Cargo package tarballs
         if: matrix.name == 'x86_64-linux'
         run: |
@@ -126,8 +126,26 @@ jobs:
           grep -qx 'LICENSE' /tmp/rig-pkg.txt
           grep -qx 'README.md' /tmp/rig-pkg.txt
 
+  # Timings go to the job summary; nothing gates on them.
+  microbench:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64-linux
+            runner: ubuntu-latest
+          - name: aarch64-linux
+            runner: ubuntu-24.04-arm
+    name: microbench-${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: microbench-${{ matrix.name }}
       - name: Run divan microbenchmarks
-        if: matrix.coverage
         run: |
           set -o pipefail
           cargo bench -p ultrafine-vec --bench microbench | tee "microbench_${{ matrix.name }}.txt"
@@ -139,7 +157,6 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   build-wheels:
-    needs: [verify]
     strategy:
       fail-fast: false
       matrix:
@@ -172,7 +189,6 @@ jobs:
           path: dist/*.whl
 
   build-sdist:
-    needs: [verify]
     name: build-sdist
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -265,7 +281,6 @@ jobs:
           cat "$RUNNER_TEMP/ci_smoke.md" >> "$GITHUB_STEP_SUMMARY"
 
   migrate:
-    needs: [verify]
     strategy:
       fail-fast: false
       matrix:

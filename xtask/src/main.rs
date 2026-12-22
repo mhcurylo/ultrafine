@@ -55,16 +55,6 @@ fn run_cmd_status(
         .unwrap_or_else(|e| panic!("failed to run {}: {e}", program.display()))
 }
 
-/// Coverage outcome files read by `.github/scripts/coverage_badges.py`, one per suite in
-/// `target/coverage/`: `<suite>.state` is `failed` from the moment the suite starts until it is
-/// measured, then `pass` or `below` (under the 99% gate). A missing state file means the suite
-/// never started.
-fn write_coverage_state(root: &Path, suite: &str, state: &str) {
-    let dir = root.join("target/coverage");
-    fs::create_dir_all(&dir).expect("create target/coverage");
-    fs::write(dir.join(format!("{suite}.state")), state).expect("write coverage state");
-}
-
 fn run_cmd(root: &Path, program: &Path, args: &[&str], extra_env: &[(&str, &str)]) {
     run_cmd_in(root, root, program, args, extra_env);
 }
@@ -545,11 +535,6 @@ fn main() {
             let pytest = test_venv.join("bin/pytest");
             let pyo3_python = test_venv.join("bin/python").to_string_lossy().into_owned();
 
-            if coverage {
-                // Stale state files would publish a previous run's outcome.
-                let _ = fs::remove_dir_all(root.join("target/coverage"));
-            }
-
             // 1. Format + Clippy + Rustdoc + Doctests. `--all-targets` on the pure-Rust crates is
             // also the compile-only gate for the `rig-ultrafine` examples.
             run_cmd(&root, &cargo, &["fmt", "--all", "--", "--check"], &[]);
@@ -638,7 +623,6 @@ fn main() {
                     );
                     "xtask/|python/|rust/src/simd/avx512\\.rs"
                 };
-                write_coverage_state(&root, "rust", "failed");
                 // `--no-report` keeps earlier binaries and profiles, whose lines would be merged
                 // into this report.
                 run_cmd(&root, &llvm_cov, &["llvm-cov", "clean", "--workspace"], &[]);
@@ -662,22 +646,6 @@ fn main() {
                     &[
                         "llvm-cov",
                         "report",
-                        "--json",
-                        "--summary-only",
-                        "--output-path",
-                        "target/coverage/rust.json",
-                        "--ignore-filename-regex",
-                        ignore,
-                    ],
-                    &[],
-                );
-                let gate = run_cmd_status(
-                    &root,
-                    &root,
-                    &llvm_cov,
-                    &[
-                        "llvm-cov",
-                        "report",
                         "--ignore-filename-regex",
                         ignore,
                         "--fail-under-lines",
@@ -687,10 +655,6 @@ fn main() {
                     ],
                     &[],
                 );
-                write_coverage_state(&root, "rust", if gate.success() { "pass" } else { "below" });
-                if !gate.success() {
-                    std::process::exit(gate.code().unwrap_or(1));
-                }
             } else {
                 run_cmd(
                     &root,
@@ -710,9 +674,6 @@ fn main() {
             }
 
             // 4. Rebuild Python wheel + pytest component & contract suites
-            if coverage {
-                write_coverage_state(&root, "python", "failed");
-            }
             maturin_develop(&root, &test_venv);
             typecheck(&root, &test_venv);
             bench_invariance(&root, &test_venv);
@@ -731,31 +692,18 @@ fn main() {
                     ],
                     &[],
                 );
-                // The gate runs as its own step so a test failure (state stays `failed`) and a
-                // coverage shortfall (`below`) stay distinguishable; pytest-cov exits 1 for both.
-                let out = Command::new(test_venv.join("bin/coverage"))
-                    .current_dir(&root)
-                    .args([
+                // Not `--cov-fail-under`: that rounds the total to whole percents before comparing.
+                run_cmd(
+                    &root,
+                    &test_venv.join("bin/coverage"),
+                    &[
                         "report",
                         "--format=total",
                         "--precision=2",
                         "--fail-under=99",
-                    ])
-                    .output()
-                    .expect("failed to run coverage report");
-                let total = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                eprintln!("xtask: Python statement+branch coverage {total}% (gate 99%)");
-                fs::write(root.join("target/coverage/python.total"), &total)
-                    .expect("write python.total");
-                // `coverage report` exits 2 only for a fail-under miss; other codes are errors.
-                let passed = out.status.success();
-                if passed || out.status.code() == Some(2) {
-                    write_coverage_state(&root, "python", if passed { "pass" } else { "below" });
-                }
-                if !passed {
-                    eprintln!("{}", String::from_utf8_lossy(&out.stderr));
-                    std::process::exit(out.status.code().unwrap_or(1));
-                }
+                    ],
+                    &[],
+                );
             } else {
                 run_cmd(
                     &root,

@@ -4,7 +4,7 @@
 [![Python >=3.11](https://img.shields.io/badge/python-%3E%3D3.11-3776AB?logo=python&logoColor=white)](https://github.com/mhcurylo/ultrafine/blob/main/python/pyproject.toml)
 [![CI](https://img.shields.io/github/actions/workflow/status/mhcurylo/ultrafine/ci.yml?branch=main&label=CI)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/mhcurylo/ultrafine)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
-[![Python coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmhcurylo%2Fultrafine%2Fbadges%2Fpython.json)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
+[![Python coverage](https://img.shields.io/badge/Python%20coverage-%3E99%25-brightgreen)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
 ![AI: Claude/Gemini](https://img.shields.io/badge/AI-Claude%2FGemini-8A2BE2)
 
 A deterministic embedded vector database for Python, with a SIMD Rust core.

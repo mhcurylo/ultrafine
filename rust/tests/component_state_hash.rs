@@ -1,8 +1,7 @@
 //! `VerifiedStore::state_hash` (roadmap 16a): invariance under physical layout, sensitivity to
 //! every logical field, and a golden corpus pinned across architectures.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::rid;
 
 use std::path::Path;

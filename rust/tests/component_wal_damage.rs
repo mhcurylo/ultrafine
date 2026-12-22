@@ -4,8 +4,7 @@
 //! Proof needs syncs that are really issued, which test builds turn off by default. The switch is
 //! process-wide, so every test takes `serial()` first.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid};
 
 use std::collections::{BTreeMap, BTreeSet};

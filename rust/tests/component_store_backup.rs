@@ -1,7 +1,6 @@
 //! Point-in-time reads (`open_readonly_at`) and fast live backups (`backup`).
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid};
 
 use std::fs;

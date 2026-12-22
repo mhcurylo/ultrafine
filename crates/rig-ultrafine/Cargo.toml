@@ -11,6 +11,7 @@ documentation = "https://docs.rs/rig-ultrafine"
 description = "Deterministic in-process vector store for Rig, backed by ultrafine-vec"
 keywords = ["rig", "vector-search", "rag", "embeddings", "llm"]
 categories = ["algorithms", "database-implementations"]
+autotests = false
 
 [features]
 default = []
@@ -42,3 +43,7 @@ targets = [
   "aarch64-apple-darwin",
   "x86_64-apple-darwin",
 ]
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

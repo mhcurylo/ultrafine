@@ -1,0 +1,74 @@
+//! The integration tests, one module per file, linked as one binary.
+//!
+//! A file is its own `[[test]]` target only if it needs its own process image or prerequisites:
+//! `batch_kernel` replaces the global allocator, `differential_lean` needs the Lean guard binary.
+//!
+//! Not named `main.rs`: proptest would then look for `*.proptest-regressions` elsewhere.
+
+mod common;
+use common::ids;
+
+mod component_api;
+mod component_auto_index;
+mod component_cross_arch;
+mod component_engine;
+mod component_filter;
+mod component_float_paths;
+mod component_ftz;
+mod component_group_commit;
+mod component_hybrid;
+mod component_int_metric;
+mod component_meta_index;
+mod component_payload_compact;
+mod component_payload_files;
+mod component_persistence;
+mod component_record_ids;
+mod component_segment_file;
+mod component_segments;
+mod component_sparse;
+mod component_state_hash;
+mod component_store;
+mod component_store_backup;
+mod component_store_checksums;
+mod component_store_chunk_files;
+mod component_store_chunks;
+mod component_store_cluster;
+mod component_store_concurrent;
+mod component_store_delta;
+mod component_store_errors;
+mod component_store_io_errors;
+mod component_store_lifecycle;
+mod component_store_maintenance;
+mod component_store_manager;
+mod component_store_options;
+mod component_store_pagination;
+mod component_store_readonly;
+mod component_store_ttl;
+mod component_store_verify;
+mod component_store_view;
+mod component_threads;
+mod component_tie_order;
+mod component_wal;
+mod component_wal_damage;
+mod component_with_ties;
+mod proptest_invariants;
+mod simd_parity;
+
+/// Cargo does not discover the files in `tests/` (`autotests = false`): an undeclared one would
+/// never run.
+#[test]
+fn every_test_file_is_a_target_or_a_module() {
+    let manifest = include_str!("../Cargo.toml");
+    let this = include_str!("it.rs");
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let Some(stem) = name.strip_suffix(".rs") else {
+            continue;
+        };
+        assert!(
+            this.contains(&format!("\nmod {stem};"))
+                || manifest.contains(&format!("path = \"tests/{name}\"")),
+            "tests/{name} is neither a module of tests/it.rs nor a [[test]] target"
+        );
+    }
+}

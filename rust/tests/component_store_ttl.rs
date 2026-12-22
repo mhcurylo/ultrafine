@@ -1,7 +1,7 @@
 //! TTL as data: the reserved `expires_at_ms` payload key, the injectable clock, read-side
 //! hiding (inside the candidate filter, before top-k) and `purge_expired` (ordinary deletes).
 
-mod common;
+use crate::common;
 use common::SearchRows;
 use common::ids::{IdName, rid, rids};
 use common::mmr_of;

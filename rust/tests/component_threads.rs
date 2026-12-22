@@ -14,7 +14,7 @@ use ultrafine_vec::{
     payload, threads_from,
 };
 
-mod common;
+use crate::common;
 use common::ids::rid;
 use common::mmr_of;
 use common::{SearchRows, hybrid_of};

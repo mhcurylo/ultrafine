@@ -2,7 +2,7 @@
 //! manifest that cannot be rewritten, an unreadable lock file, damaged WAL frames, filters an
 //! index cannot answer, and stale scrub cursors.
 
-mod common;
+use crate::common;
 use common::ids::{IdName, rid};
 use common::mmr_of;
 

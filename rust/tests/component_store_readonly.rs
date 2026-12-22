@@ -1,7 +1,6 @@
 //! Read-only shared open mode (`VerifiedStore::open_readonly`).
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid};
 
 use std::collections::BTreeMap;

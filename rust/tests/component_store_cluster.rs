@@ -10,7 +10,7 @@ use ultrafine_vec::{
     UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
 
-mod common;
+use crate::common;
 use common::ids::{IdName, rid, rids};
 use common::{hybrid_of, sparse_of};
 

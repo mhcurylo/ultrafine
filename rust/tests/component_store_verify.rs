@@ -1,8 +1,7 @@
 //! Offline integrity scan (`VerifiedStore::verify` / `verify_dir`) and strict reads
 //! (`list` / `get_many`) that surface payload corruption instead of masking it.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{rid, rids};
 
 use std::fs;

@@ -3,8 +3,7 @@
 //! the Python thread that calls us; the stored state must be the same as in a default thread.
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::rid;
 
 use std::hint::black_box;

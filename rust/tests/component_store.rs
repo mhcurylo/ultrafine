@@ -11,7 +11,7 @@ use ultrafine_vec::{
     VerifiedStore, payload,
 };
 
-mod common;
+use crate::common;
 use common::ids::{IdName, rid, rids};
 use common::mmr_of;
 use common::{SearchRows, hybrid_of, sparse_of};

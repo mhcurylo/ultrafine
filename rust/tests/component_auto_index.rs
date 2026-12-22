@@ -2,8 +2,7 @@
 //! index (kind implied by the filter value). Results equal a payload scan for every filter
 //! shape, including values whose type differs from the implied kind.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid};
 
 use serde_json::{Value, json};

@@ -1,8 +1,7 @@
 //! `save`, `snapshot` and `backup` against destinations and sources the filesystem refuses:
 //! each failure is a typed error and leaves the open store usable.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::rid;
 
 use std::fs;

@@ -1,7 +1,6 @@
 //! Component tests for `FilterExpr` over real `scifact_mini_bge` metadata and edge cases.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid};
 
 use std::path::PathBuf;

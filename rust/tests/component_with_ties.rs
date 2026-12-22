@@ -13,7 +13,7 @@ use ultrafine_vec::{
 };
 use ultrafine_vec::{INLINE, Threads};
 
-mod common;
+use crate::common;
 use common::ids::{IdName, rid};
 use common::{SearchRows, hybrid_of, sparse_of};
 

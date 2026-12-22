@@ -11,7 +11,7 @@ use ultrafine_vec::{
     UpsertRecord, VerifiedStore,
 };
 
-mod common;
+use crate::common;
 use common::hybrid_of;
 use common::ids::{IdName, rid, rids};
 

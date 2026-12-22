@@ -2,7 +2,7 @@
 //! entry point give the same store (`state_hash`) and the same hits, bit for bit. Python passes
 //! `float32` arrays as `f32` and everything else as `f64`; Rig passes `f64`.
 
-mod common;
+use crate::common;
 use common::SearchRows;
 use common::ids::{IdName, rid};
 use common::mmr_of;

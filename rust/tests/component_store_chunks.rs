@@ -2,8 +2,7 @@
 //! writes only the changes since the last one; chunks merge, fold into a new Main, and every
 //! reopen (mmap or not), backup and point-in-time open sees the state a sequential model says.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid};
 
 use std::collections::BTreeMap;

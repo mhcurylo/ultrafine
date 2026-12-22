@@ -1,8 +1,7 @@
 //! `StoreOptions`: which terminal touches the directory how, the WAL default, and the checks a
 //! reopen makes against the stored dimension and metric.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::rid;
 
 use std::io::ErrorKind;

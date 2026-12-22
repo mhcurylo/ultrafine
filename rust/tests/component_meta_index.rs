@@ -2,7 +2,7 @@
 //! - Opt-in `roaring::RoaringBitmap` + `BTreeMap` metadata indexes (`Keyword`, `Integer`, `Float`, `Bool`, `Datetime`)
 //! - Strict `patch_payload`, fast `count(filter?)`, `stats()` observability, and concurrent hot `snapshot()`
 
-mod common;
+use crate::common;
 use common::SearchRows;
 use common::ids::{IdName, rid};
 use common::mmr_of;

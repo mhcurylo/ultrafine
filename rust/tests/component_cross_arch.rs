@@ -9,7 +9,7 @@
 //! float expressions into FMA and `sqrt` / `/` are correctly rounded, so it should be bit-identical
 //! too; `golden_mmr_transcript` checks that rather than assuming it.
 
-mod common;
+use crate::common;
 use common::SearchRows;
 use common::ids::{IdName, rid};
 use common::mmr_of;

@@ -1,7 +1,6 @@
 //! Per-generation block checksums (`checksums.bin`) and budgeted `VerifiedStore::scrub`.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::rid;
 
 use std::fs;

@@ -3,7 +3,7 @@
 //! (Dot `N_d D`, L2 `2 N_q N_d D - N_d^2 U_d`), ties by slot; batches equal single queries.
 
 #![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
-mod common;
+use crate::common;
 use common::SearchRows;
 use common::ids::{IdName, rid};
 use serde_json::json;

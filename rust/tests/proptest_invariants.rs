@@ -8,8 +8,7 @@
 //! 3. Top-k & filtered exactness vs brute-force `INT16`-ref (`k > N`, empty filters, ties).
 //! 4. `UFV3` + `mmap` persistence round-trip exactness (identical results & certificates).
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid};
 
 use proptest::prelude::*;

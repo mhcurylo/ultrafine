@@ -2,8 +2,7 @@
 //! damaging a chunk or the manifest that names it is refused at open with `CorruptIndex` (and,
 //! where the file layer can see it, reported by `verify_dir`), never a panic or a wrong read.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::{IdName, rid, rids};
 
 use std::fs;

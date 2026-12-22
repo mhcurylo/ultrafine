@@ -1,7 +1,6 @@
 //! Persistence roundtrip, and hostile/corrupt file matrix.
 
-#[path = "common/ids.rs"]
-mod ids;
+use crate::ids;
 use ids::rid;
 
 use std::path::PathBuf;
