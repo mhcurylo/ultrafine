@@ -129,7 +129,7 @@ pub use quant::{
     widen_f32,
 };
 pub use record_id::RecordId;
-pub use record_payload::Payload;
+pub use record_payload::{MAX_PAYLOAD_DEPTH, Payload};
 pub use rrf::{FusedHit, RankedList, rrf_fuse};
 pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
 pub use store::{

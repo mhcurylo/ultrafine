@@ -22,8 +22,9 @@ use ultrafine_vec::disk::manifest::{gen_dir_name, read_manifest};
 use ultrafine_vec::disk::wal::WAL_HEADER_LEN;
 use ultrafine_vec::payload::PAYLOAD_HEADER_LEN;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, FsyncPolicy, Payload, SearchOptions, SparseSearchOptions,
-    SparseVector, StoreOptions, StoreView, UpsertRecord, VerifiedStore, payload,
+    FieldIndexType, FilterExpr, FsyncPolicy, MAX_PAYLOAD_DEPTH, Payload, SearchOptions,
+    SparseSearchOptions, SparseVector, StoreOptions, StoreView, UpsertRecord, VerifiedStore,
+    payload,
 };
 
 const DIM: usize = 8;
@@ -646,7 +647,6 @@ fn extreme_manifest_numbers_never_panic() {
 }
 
 #[test]
-#[ignore = "payloads nested past the parser's 128 levels are accepted and cannot be read back"]
 fn an_accepted_payload_reopens_at_any_depth() {
     for depth in [1usize, 64, 126, 127, 128, 129, 200] {
         for checkpoint in [false, true] {
@@ -658,6 +658,7 @@ fn an_accepted_payload_reopens_at_any_depth() {
                 .with_id(rid("deep"))
                 .with_payload(payload!({ "x": v }));
             let accepted = s.upsert(vec![rec]).is_ok();
+            assert_eq!(accepted, depth <= MAX_PAYLOAD_DEPTH);
             if checkpoint {
                 s.checkpoint().unwrap();
             }

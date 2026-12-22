@@ -12,7 +12,13 @@ use pyo3::types::{
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
 use std::str::FromStr;
-use ultrafine_vec::{FilterExpr, FsyncPolicy, Payload, TiePolicy, UltrafineError, widen_f32};
+use ultrafine_vec::{
+    FilterExpr, FsyncPolicy, MAX_PAYLOAD_DEPTH, Payload, TiePolicy, UltrafineError, widen_f32,
+};
+
+/// Nested containers of a filter given as a mapping: what `serde_json` parses of one given as a
+/// string.
+const MAX_FILTER_DEPTH: usize = 127;
 
 /// Records per sync of `fsync_policy="batched"` when `fsync_batch_size` is not given.
 const DEFAULT_FSYNC_BATCH_SIZE: usize = 64;
@@ -117,14 +123,23 @@ pub(super) fn object_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Payload> {
             obj.get_type().name()?
         )));
     }
-    Payload::try_from(py_to_json(obj)?).map_err(to_py_err)
+    Payload::try_from(py_to_json(obj, MAX_PAYLOAD_DEPTH)?).map_err(to_py_err)
 }
 
 fn is_mapping(obj: &Bound<'_, PyAny>) -> bool {
     obj.cast::<PyDict>().is_ok() || obj.cast::<PyMapping>().is_ok()
 }
 
-pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+/// `obj` as JSON; `UltrafineValueError` if more than `depth` containers enclose one another in it.
+/// Recurses at most `depth` deep, also into a list that contains itself.
+fn py_to_json(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
+    let inner = |item: &Bound<'_, PyAny>| match depth.checked_sub(1) {
+        Some(left) => py_to_json(item, left),
+        None => Err(value_err(format!(
+            "nested too deeply: a payload may nest at most {MAX_PAYLOAD_DEPTH} containers, itself \
+             included, and a filter {MAX_FILTER_DEPTH}"
+        ))),
+    };
     if obj.is_none() {
         return Ok(Value::Null);
     }
@@ -152,7 +167,7 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(list) = obj.cast::<PyList>() {
         let mut arr = Vec::with_capacity(list.len());
         for item in list.iter() {
-            arr.push(py_to_json(&item)?);
+            arr.push(inner(&item)?);
         }
         return Ok(Value::Array(arr));
     }
@@ -160,7 +175,7 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         let mut map = Map::with_capacity(dict.len());
         for (k, v) in dict.iter() {
             let ks = k.extract::<String>()?;
-            map.insert(ks, py_to_json(&v)?);
+            map.insert(ks, inner(&v)?);
         }
         return Ok(Value::Object(map));
     }
@@ -169,7 +184,7 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         let mut map = Map::with_capacity(items.len());
         for item in items.iter() {
             let (k, v): (String, Bound<'_, PyAny>) = item.extract()?;
-            map.insert(k, py_to_json(&v)?);
+            map.insert(k, inner(&v)?);
         }
         return Ok(Value::Object(map));
     }
@@ -182,7 +197,7 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(seq) = obj.extract::<Vec<Bound<'_, PyAny>>>() {
         let mut arr = Vec::with_capacity(seq.len());
         for item in seq {
-            arr.push(py_to_json(&item)?);
+            arr.push(inner(&item)?);
         }
         return Ok(Value::Array(arr));
     }
@@ -417,7 +432,7 @@ pub(super) fn parse_filter(filter: Option<&Bound<'_, PyAny>>) -> PyResult<Option
             obj.get_type().name()?
         )));
     }
-    serde_json::from_value(py_to_json(obj)?)
+    serde_json::from_value(py_to_json(obj, MAX_FILTER_DEPTH)?)
         .map(Some)
         .map_err(|e| to_py_err(UltrafineError::FilterError(e.to_string())))
 }

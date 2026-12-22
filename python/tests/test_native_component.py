@@ -1478,6 +1478,46 @@ def test_payloads_must_be_mappings() -> None:
     assert store.state_hash() == before
 
 
+def test_nesting_is_limited() -> None:
+    def nested(depth: int) -> dict[str, object]:
+        value: object = 1
+        for level in range(depth - 1):
+            value = [value] if level % 2 else {"k": value}
+        return {"x": value}
+
+    store = VerifiedStore.in_memory(dim=2)
+    v = np.eye(2, dtype=np.float32)[:1]
+    store.upsert(v, ids=[1], payloads=[nested(64)])
+    record = store.get(1)
+    assert record is not None and record["payload"] == nested(64)
+    before = store.state_hash()
+    page = store.list_page(with_vectors=True)
+    endless: list[object] = []
+    endless.append(endless)
+    for bad in (nested(65), nested(100_000), {"x": endless}):
+        calls: list[Callable[[], object]] = [
+            lambda: store.upsert(v, payloads=[bad]),
+            lambda: store.upsert_exact(page["codes"], page["norms_q20"], [1], payloads=[bad]),
+            lambda: store.update(1, payload=bad),
+            lambda: store.update(1, vector=v[0], payload=bad),
+            lambda: store.patch_payload(1, bad),
+        ]
+        for call in calls:
+            with pytest.raises(UltrafineValueError, match="at most 64"):
+                call()
+    assert store.state_hash() == before
+
+    leaf: dict[str, object] = {"op": "is_empty", "key": "missing"}
+    deep = leaf
+    for _ in range(100):
+        deep = {"op": "not", "filter": deep}
+    assert store.count(filter=deep) == store.count(filter=json.dumps(deep)) == 1  # type: ignore[arg-type]
+    for _ in range(100_000):
+        deep = {"op": "not", "filter": deep}
+    with pytest.raises(UltrafineValueError, match="a filter 127"):
+        store.count(filter=deep)  # type: ignore[arg-type]
+
+
 def test_filters_with_unknown_keys_are_refused() -> None:
     store = VerifiedStore.in_memory(dim=2)
     store.upsert(np.eye(2, dtype=np.float32), payloads=[{"t": 1, "u": 1}, {"t": 1, "u": 2}])

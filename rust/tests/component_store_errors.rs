@@ -15,9 +15,9 @@ use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
 use ultrafine_vec::engine::ExactStore;
 use ultrafine_vec::{
-    CheckStatus, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, INLINE, Metric,
-    Payload, ScrubCursor, SearchOptions, SparseSearchOptions, SparseVector, UltrafineError,
-    UpsertRecord, VerifiedIndex, VerifiedStore, payload,
+    CheckStatus, ExactRecord, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, INLINE,
+    MAX_PAYLOAD_DEPTH, Metric, Payload, ScrubCursor, SearchOptions, SparseSearchOptions,
+    SparseVector, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore, payload,
 };
 
 const DIM: usize = 4;
@@ -610,4 +610,60 @@ fn payloads_must_be_objects() {
     );
     assert_eq!(serde_json::Value::from(p.clone()), value);
     assert_eq!(Payload::from(map), p);
+}
+
+/// Every write refuses a payload nested past the limit, before it is logged or applied.
+#[test]
+fn payload_nesting_is_limited_on_every_write() {
+    type Write<'a> = &'a dyn Fn(Payload) -> ultrafine_vec::Result<()>;
+    let nested = |depth: usize| -> Payload {
+        let v = (1..depth).fold(json!(1), |v, i| {
+            if i % 2 == 0 {
+                json!([v])
+            } else {
+                json!({ "k": v })
+            }
+        });
+        payload!({ "x": v })
+    };
+    let tmp = TempDir::new().unwrap();
+    let s = open(tmp.path());
+    s.upsert(vec![rec("a", 1.0)]).unwrap();
+    let id = rid("a");
+    let page = s.list_page(None, 1, None, true).unwrap();
+    let exact_vector = page.vectors.unwrap().remove(0);
+    let exact = |p: Payload| {
+        let v = exact_vector.clone();
+        s.upsert_exact(vec![ExactRecord::new(id, v).with_payload(p)])
+            .map(drop)
+    };
+    let v = [0.5f32, 1.0, 0.0, 0.0];
+    let writes: [(&str, Write<'_>); 5] = [
+        ("upsert", &|p| {
+            s.upsert(vec![rec("a", 1.0).with_payload(p)]).map(drop)
+        }),
+        ("upsert_exact", &exact),
+        ("update", &|p| s.update(id, &v, p).map(drop)),
+        ("update_payload", &|p| s.update_payload(id, p).map(drop)),
+        ("patch_payload", &|p| s.patch_payload(id, p).map(drop)),
+    ];
+    for (name, write) in writes {
+        write(nested(MAX_PAYLOAD_DEPTH)).unwrap();
+        let (seq, hash) = (s.last_seq(), s.state_hash(None).unwrap());
+        let expiry = payload!({"expires_at_ms": nested(1000).into_map()});
+        for bad in [nested(MAX_PAYLOAD_DEPTH + 1), nested(1000), expiry] {
+            let r = write(bad);
+            assert!(
+                matches!(&r, Err(UltrafineError::InvalidParameter(m)) if m.contains("at most 64")),
+                "{name}: {r:?}"
+            );
+        }
+        assert_eq!((s.last_seq(), s.state_hash(None).unwrap()), (seq, hash));
+    }
+    drop(s);
+    let s = open(tmp.path());
+    assert_eq!(
+        s.get(id).unwrap().unwrap().payload,
+        nested(MAX_PAYLOAD_DEPTH)
+    );
 }

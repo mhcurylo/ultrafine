@@ -496,7 +496,8 @@ class VerifiedStore:
         ``sparse`` optionally gives each record a sparse part (see ``search_sparse``).
 
         Raises:
-            UltrafineValueError: a column's length differs from the number of vectors.
+            UltrafineValueError: a column's length differs from the number of vectors, or a payload
+                nests more than 64 mappings and sequences, itself included.
         """
     def replace_documents(
         self,

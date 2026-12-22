@@ -38,6 +38,7 @@ Data safety:
 - Rust reads returned an empty payload or nothing for damaged data. They return an error.
 - After a filter on an unindexed key failed on a damaged payload, later searches with that filter silently missed records. Each of them fails until the payload is replaced.
 - Payloads that were not JSON objects were accepted. They are refused. The same holds for `rig-ultrafine` documents, such as a plain `String`.
+- A payload nested more than 127 levels deep was accepted, but the store could not be opened again, or the record could not be read after a checkpoint. A payload may nest at most 64 objects and arrays, itself included (Rust `MAX_PAYLOAD_DEPTH`); a deeper one is refused with `InvalidParameter` (Python `UltrafineValueError`). In Python, a list that contains itself is refused the same way instead of crashing the process.
 
 Crashes and errors:
 - A string repeated in one array, such as `{"tags": ["a", "a"]}`, under a keyword payload index made a later delete or overwrite of that record panic. The store could then not be opened again.

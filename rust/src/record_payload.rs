@@ -7,6 +7,42 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::UltrafineError;
+use crate::ttl::validate_expiry;
+
+/// The most objects and arrays that may enclose one another in a payload, itself included. A
+/// write of a deeper one fails with `InvalidParameter`. The JSON parser that reads payloads back
+/// stops at 128.
+pub const MAX_PAYLOAD_DEPTH: usize = 64;
+
+fn is_container(v: &&Value) -> bool {
+    matches!(v, Value::Array(_) | Value::Object(_))
+}
+
+/// Refuse a payload that a store cannot keep: nested past [`MAX_PAYLOAD_DEPTH`], or with a bad
+/// expiry. Walks level by level, so the depth of `payload` does not grow the call stack.
+pub(crate) fn validate_payload(payload: &Map<String, Value>) -> Result<(), UltrafineError> {
+    let mut level: Vec<&Value> = payload.values().filter(is_container).collect();
+    let mut depth = 1;
+    while !level.is_empty() {
+        depth += 1;
+        if depth > MAX_PAYLOAD_DEPTH {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "a payload may nest at most {MAX_PAYLOAD_DEPTH} objects and arrays, itself included"
+            )));
+        }
+        let mut next = Vec::new();
+        for v in level {
+            match v {
+                Value::Array(a) => next.extend(a.iter().filter(is_container)),
+                Value::Object(m) => next.extend(m.values().filter(is_container)),
+                _ => {}
+            }
+        }
+        level = next;
+    }
+    // Second: its error prints the value.
+    validate_expiry(payload)
+}
 
 /// Payload of a record: a JSON object, by construction.
 ///
