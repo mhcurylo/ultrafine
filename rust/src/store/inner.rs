@@ -8,8 +8,8 @@ use super::types::ExactVector;
 use super::vectors::Vectors;
 use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::disk::manifest::{
-    FORMAT_VERSION, Manifest, Staging, cleanup_orphaned_files, gen_dir_name, read_manifest,
-    wal_file_name,
+    FORMAT_VERSION, Manifest, Staging, cleanup_orphaned_files, gen_dir_name, next_gen_id,
+    read_manifest, wal_file_name,
 };
 use crate::disk::segment::Segment;
 use crate::disk::wal::{WalOp, WalSync, WalWriter};
@@ -165,6 +165,8 @@ pub(super) fn append_frames(
 ) -> Result<Appended> {
     sync.check()?;
     let mut wal = wal.lock().unwrap_or_else(PoisonError::into_inner);
+    // Before the append, whose failure poisons.
+    wal.check_seqs(ops.len())?;
     let before = wal.bytes_written();
     wal.note_durable(sync.synced_seq());
     let last_seq = wal.append_batch(ops).map_err(|e| sync.poison(e))?;
@@ -546,7 +548,7 @@ impl StoreInner {
             0
         };
         let mut staging = Staging::new(dir);
-        let (manifest, ..) = self.stage_generation(&mut staging, old_gen + 1)?;
+        let (manifest, ..) = self.stage_generation(&mut staging, next_gen_id(old_gen)?)?;
         staging.commit()?;
         let _ = cleanup_orphaned_files(dir, &manifest);
         Ok(())
@@ -581,7 +583,7 @@ impl StoreInner {
             CheckpointFiles::Delta(self.write_chunk(&mut staging, plan)?)
         } else {
             let (manifest, gen_dir, spans, wal) =
-                self.stage_generation(&mut staging, self.gen_id + 1)?;
+                self.stage_generation(&mut staging, next_gen_id(self.gen_id)?)?;
             // Map the new files here, so the install is a swap of fields.
             let vectors = match self.vectors.as_ref() {
                 Some(_) if self.use_mmap => {
@@ -895,7 +897,7 @@ impl StoreInner {
             .clone()
             .filter(|_| self.use_mmap || self.wal_durable())
         {
-            let next_gen = self.gen_id + 1;
+            let next_gen = next_gen_id(self.gen_id)?;
             let staging = staging.insert(Staging::new(&dir));
             let gen_dir = staging.claim(&gen_dir_name(next_gen))?;
             let index = vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap, INLINE)?;

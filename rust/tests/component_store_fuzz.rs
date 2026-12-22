@@ -2,7 +2,7 @@
 //!
 //! `PROPTEST_CASES=5000 cargo test --test it component_store_fuzz` runs longer than the gate does.
 //! A failing case is shrunk and its seed is written to `component_store_fuzz.proptest-regressions`:
-//! commit that file with the fix. An ignored test here fails; its reason names the defect.
+//! commit that file with the fix.
 
 use crate::ids;
 use ids::rid;
@@ -606,7 +606,6 @@ fn missing_files_never_panic() {
 }
 
 #[test]
-#[ignore = "an empty store with a dimension opens without index.ufv, then panics"]
 fn missing_files_of_an_empty_store_never_panic() {
     let empty = TempDir::new().unwrap();
     let opts = options(FsyncPolicy::EveryOp, true);
@@ -627,7 +626,6 @@ fn missing_files_of_an_empty_store_never_panic() {
 
 /// Over the fixture and over a store without a WAL tail, where `last_seq` alone sets the next seq.
 #[test]
-#[ignore = "the sequence after last_seq overflows"]
 fn extreme_manifest_numbers_never_panic() {
     let empty = TempDir::new().unwrap();
     let opts = options(FsyncPolicy::EveryOp, true);

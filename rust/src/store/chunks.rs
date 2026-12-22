@@ -24,7 +24,7 @@ use super::vectors::{VectorPart, Vectors};
 use crate::disk::durable::rename;
 use crate::disk::manifest::delta_dir_name;
 use crate::disk::manifest::{
-    Manifest, Staging, cleanup_orphaned_files, gen_dir_name, read_manifest,
+    Manifest, Staging, cleanup_orphaned_files, gen_dir_name, next_gen_id, read_manifest,
 };
 use crate::disk::segment::Segment;
 use crate::disk::wal::WalWriter;
@@ -192,7 +192,7 @@ impl StoreInner {
             patches,
         } = plan;
         let n = self.slot_to_id.len();
-        let next = self.gen_id + 1;
+        let next = next_gen_id(self.gen_id)?;
         let cdir = staging.claim(&delta_dir_name(next))?;
         fs::create_dir(&cdir)?;
         let rows = from..n;
@@ -464,6 +464,11 @@ pub(super) fn load_layout(dir: &Path, manifest: &Manifest, use_mmap: bool) -> Re
     let main_dir = dir.join(gen_dir_name(manifest.main_gen));
     let (main, main_index, mut sparse) =
         read_segment(&main_dir, use_mmap).map_err(|e| in_segment(&main_dir, e))?;
+    // `dim` and the vectors are set together, so a Main with one has an index, also without rows.
+    if main.dim.is_some() && main_index.is_none() {
+        let e = UltrafineError::CorruptIndex("segment.bin has a dimension but no index.ufv".into());
+        return Err(in_segment(&main_dir, e));
+    }
     let main_slots = main.ids.len();
     let mut paths = vec![main_dir.join("payloads.bin")];
     let mut chunks = Vec::with_capacity(manifest.chunks.len());

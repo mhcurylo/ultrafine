@@ -44,6 +44,8 @@ Data safety:
 
 Crashes and errors:
 - A string repeated in one array, such as `{"tags": ["a", "a"]}`, under a keyword payload index made a later delete or overwrite of that record panic. The store could then not be opened again.
+- An empty store with a dimension whose `index.ufv` was missing opened, and the next search or write panicked. It is refused with `CorruptIndex`.
+- A `manifest.json` or log with sequence or generation numbers near the 64-bit limit wrapped them to 0: writes were accepted and the store could not be opened again. It is refused, or the write is, with `CorruptWal` or `CorruptIndex`.
 - A store whose index file held out-of-range error bounds under valid checksums panicked during a search. It is refused when opened.
 - Sparse search was slow when very many records tied at the `k`-th score. With a million ties and `k=1000` it takes about 6 ms instead of 26 ms, or instead of 257 ms when higher scores came last (M-series Mac).
 - Rust: large `upsert` calls (256 records or more) made from tasks of the rayon pool that the store uses could wait for each other forever. A store does no parallel work while it holds its write lock: batches are quantized before it, and a compaction runs on the calling thread.

@@ -11,7 +11,9 @@ use std::path::Path;
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::disk::manifest::read_manifest;
+use ultrafine_vec::disk::manifest::{
+    gen_dir_name, read_manifest, wal_file_name, write_manifest_atomic,
+};
 use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
 use ultrafine_vec::engine::ExactStore;
 use ultrafine_vec::{
@@ -666,4 +668,104 @@ fn payload_nesting_is_limited_on_every_write() {
         s.get(id).unwrap().unwrap().payload,
         nested(MAX_PAYLOAD_DEPTH)
     );
+}
+
+/// Sequence numbers end below `u64::MAX`: a log that starts there is refused, and a write that
+/// does not fit is refused without harming the store.
+#[test]
+fn exhausted_sequence_numbers_refuse_the_write() {
+    let refused = |r: ultrafine_vec::Result<()>| {
+        assert!(matches!(&r, Err(UltrafineError::CorruptWal(_))), "{r:?}");
+    };
+    let at = |last_seq: u64| {
+        let tmp = TempDir::new().unwrap();
+        drop(open(tmp.path()));
+        let mut m = read_manifest(tmp.path()).unwrap();
+        m.last_seq = last_seq;
+        write_manifest_atomic(tmp.path(), &m).unwrap();
+        tmp
+    };
+    let load = |dir: &Path| VerifiedStore::options().mmap(false).load(dir);
+    refused(load(at(u64::MAX).path()).map(drop));
+    refused(load(at(u64::MAX - 1).path()).map(drop));
+    let readonly = VerifiedStore::options().open_readonly(at(u64::MAX).path());
+    refused(readonly.map(drop));
+
+    let tmp = at(u64::MAX - 3);
+    let s = load(tmp.path()).unwrap();
+    refused(s.upsert(vec![rec("a", 1.0), rec("b", 2.0)]).map(drop));
+    s.upsert(vec![rec("a", 1.0)]).unwrap();
+    refused(s.upsert(vec![rec("b", 2.0)]).map(drop));
+    s.checkpoint().unwrap();
+    drop(s);
+    let s = load(tmp.path()).unwrap();
+    assert_eq!((s.len(), s.last_seq()), (1, u64::MAX - 2));
+}
+
+/// A store at the last generation id keeps logging; its checkpoints fail and change nothing.
+#[test]
+fn an_exhausted_generation_id_refuses_the_checkpoint() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    drop(open(dir));
+    let mut m = read_manifest(dir).unwrap();
+    let last = u64::MAX;
+    fs::rename(
+        dir.join(gen_dir_name(m.gen_id)),
+        dir.join(gen_dir_name(last)),
+    )
+    .unwrap();
+    let wal = dir.join(wal_file_name(last));
+    WalWriter::create_new(&wal, last, m.last_seq, FsyncPolicy::EveryOp).unwrap();
+    (m.gen_id, m.main_gen, m.wal_file) = (last, last, wal_file_name(last));
+    write_manifest_atomic(dir, &m).unwrap();
+
+    let s = open(dir);
+    s.upsert(vec![rec("a", 1.0)]).unwrap();
+    for r in [s.checkpoint(), s.compact()] {
+        assert!(matches!(&r, Err(UltrafineError::CorruptIndex(_))), "{r:?}");
+    }
+    s.upsert(vec![rec("b", 2.0)]).unwrap();
+    drop(s);
+    assert_eq!(open(dir).len(), 2);
+}
+
+/// Without its index an empty Main with a dimension is refused, by every way to open it.
+#[test]
+fn a_missing_index_of_an_empty_store_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    drop(open(tmp.path()));
+    let main = gen_dir_name(read_manifest(tmp.path()).unwrap().main_gen);
+    fs::remove_file(tmp.path().join(main).join("index.ufv")).unwrap();
+    let opts = VerifiedStore::options;
+    for r in [
+        opts().load(tmp.path()),
+        opts().mmap(false).load(tmp.path()),
+        opts().open_or_create(tmp.path()),
+        opts().open_readonly(tmp.path()),
+    ] {
+        assert!(matches!(
+            r.map(drop),
+            Err(UltrafineError::CorruptIndex(m)) if m.contains("no index.ufv")
+        ));
+    }
+}
+
+/// A WAL cut inside its header is an empty log only while its bytes are the header's.
+#[test]
+fn a_short_wal_that_is_not_a_header_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    drop(open(tmp.path()));
+    let wal = tmp.path().join(read_manifest(tmp.path()).unwrap().wal_file);
+    let header = fs::read(&wal).unwrap();
+    for n in 1..header.len() {
+        let mut bad = header[..n].to_vec();
+        bad[n - 1] ^= 0x55;
+        fs::write(&wal, &bad).unwrap();
+        let r = VerifiedStore::options().load(tmp.path()).map(drop);
+        assert!(matches!(r, Err(UltrafineError::CorruptWal(_))), "{n} bytes");
+        assert_eq!(fs::read(&wal).unwrap(), bad);
+        fs::write(&wal, &header[..n]).unwrap();
+        assert!(open(tmp.path()).is_empty());
+    }
 }

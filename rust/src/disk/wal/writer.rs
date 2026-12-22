@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::frame::{WAL_HEADER_LEN, WalOp, encode_frame_into, frame_len, wal_header};
 use crate::disk::config::{FsyncPolicy, StoreConfig};
-use crate::error::Result;
+use crate::error::{Result, UltrafineError};
 
 /// Append-only WAL writer bound to a specific checkpoint generation.
 pub struct WalWriter {
@@ -28,6 +28,18 @@ pub struct WalWriter {
     sync_due: bool,
 }
 
+/// The seq `n` after `last_seq`. `u64::MAX` is no frame's seq, so that every seq has a next one.
+fn seq_after(last_seq: u64, n: u64) -> Result<u64> {
+    last_seq
+        .checked_add(n)
+        .filter(|&seq| seq < u64::MAX)
+        .ok_or_else(|| {
+            UltrafineError::CorruptWal(format!(
+                "no {n} WAL sequence numbers are left after {last_seq}"
+            ))
+        })
+}
+
 impl WalWriter {
     /// Create a fresh WAL file with the 16-byte `UFW1` header and `sync_all()`.
     pub fn create_new(
@@ -36,6 +48,7 @@ impl WalWriter {
         last_seq: u64,
         policy: FsyncPolicy,
     ) -> Result<Self> {
+        let next_seq = seq_after(last_seq, 1)?;
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -47,7 +60,7 @@ impl WalWriter {
         Ok(Self {
             file,
             policy,
-            next_seq: last_seq + 1,
+            next_seq,
             durable_seq: last_seq,
             bytes_written: WAL_HEADER_LEN as u64,
             ops_written: 0,
@@ -66,12 +79,13 @@ impl WalWriter {
         ops_written: usize,
         policy: FsyncPolicy,
     ) -> Result<Self> {
+        let next_seq = seq_after(last_seq, 1)?;
         let file = OpenOptions::new().read(true).append(true).open(path)?;
         let bytes_written = file.metadata()?.len();
         Ok(Self {
             file,
             policy,
-            next_seq: last_seq + 1,
+            next_seq,
             durable_seq: last_seq.saturating_sub(ops_written as u64),
             bytes_written,
             ops_written,
@@ -121,6 +135,14 @@ impl WalWriter {
         self.append_batch(std::slice::from_ref(op))
     }
 
+    /// Whether `n` more frames can be numbered.
+    ///
+    /// # Errors
+    /// `CorruptWal` if not: only a damaged manifest or log starts the numbers that high.
+    pub(crate) fn check_seqs(&self, n: usize) -> Result<()> {
+        seq_after(self.next_seq, n as u64).map(drop)
+    }
+
     /// Append one API call's frames in a single write (the last frame carries the call-end
     /// flag), then sync according to the `FsyncPolicy` (`GroupCommit` and a deferred sync run
     /// later, outside the store lock, through the internal sync coordinator).
@@ -128,6 +150,7 @@ impl WalWriter {
         if ops.is_empty() {
             return Ok(self.next_seq.saturating_sub(1));
         }
+        self.check_seqs(ops.len())?;
         let total_bytes: usize = ops.iter().map(frame_len).sum();
         let mut buf = Vec::with_capacity(total_bytes);
         let mut seq = self.next_seq;

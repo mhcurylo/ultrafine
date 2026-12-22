@@ -72,6 +72,16 @@ pub fn gen_dir_name(gen_id: u64) -> String {
     format!("gen_{gen_id:06}")
 }
 
+/// The id of the checkpoint after `gen_id`.
+///
+/// # Errors
+/// `CorruptIndex` when there is none: only a damaged manifest holds an id that high.
+pub fn next_gen_id(gen_id: u64) -> Result<u64> {
+    gen_id.checked_add(1).ok_or_else(|| {
+        UltrafineError::CorruptIndex(format!("no generation id is left after {gen_id}"))
+    })
+}
+
 #[must_use]
 pub fn wal_file_name(gen_id: u64) -> String {
     format!("wal_{gen_id:06}.bin")

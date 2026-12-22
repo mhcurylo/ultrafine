@@ -49,7 +49,7 @@ pub(super) fn in_segment(dir: &Path, e: UltrafineError) -> UltrafineError {
     }
 }
 
-/// Segment directory `dir`: its state, its index (`None` only without rows) and its sparse rows,
+/// Segment directory `dir`: its state, its index (`None` only for a segment without rows) and its sparse rows,
 /// checked against each other.
 pub(super) fn read_segment(
     dir: &Path,

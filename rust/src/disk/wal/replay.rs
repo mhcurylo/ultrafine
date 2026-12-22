@@ -106,13 +106,19 @@ pub fn replay_wal_with(
 /// is damaged too.
 ///
 /// # Errors
-/// `CorruptWal` for a missing file, a header mismatch, and a frame before the end of the log that
-/// passes its CRC but carries impossible sequence numbers or an undecodable op.
+/// `CorruptWal` for a missing file, a header mismatch, a `base_last_seq` of `u64::MAX`, and a frame
+/// before the end of the log that passes its CRC but carries impossible sequence numbers or an
+/// undecodable op.
 pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result<WalReplayResult> {
     if !path.exists() {
         return Err(UltrafineError::CorruptWal(format!(
             "missing WAL file {}",
             path.display()
+        )));
+    }
+    if base_last_seq == u64::MAX {
+        return Err(UltrafineError::CorruptWal(format!(
+            "impossible WAL sequence: the log starts after seq {base_last_seq}"
         )));
     }
     let bytes = fs::read(path)?;
@@ -137,7 +143,7 @@ pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result
         let rest = &bytes[offset..];
         let Some(head) = FrameHead::parse(rest).filter(|h| h.crc_ok(rest)) else {
             out.truncated_tail = true;
-            let seq = last_seq.saturating_add(1);
+            let seq = last_seq + 1;
             let (unproven, proof) = search_after_bad_frame(rest, seq);
             out.unproven_frames = unproven;
             out.damage = proof.map(|proof_seq| WalDamage {
@@ -148,7 +154,7 @@ pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result
             break;
         };
         let (seq, durable) = (head.seq, head.durable_seq);
-        if seq <= last_seq || durable >= seq {
+        if seq <= last_seq || durable >= seq || seq == u64::MAX {
             return Err(UltrafineError::CorruptWal(format!(
                 "impossible WAL sequence: seq {seq} (durable {durable}) after {last_seq}"
             )));
