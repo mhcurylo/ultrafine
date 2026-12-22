@@ -44,14 +44,26 @@ pub use segments::search_segments_f32;
 pub(crate) use segments::{Segment, search_segments, search_segments_batch};
 pub(crate) use ufv::UfvCheck;
 
-/// Compute `padded_dim = logical_dim.next_multiple_of(BLOCK_SIZE)` with validation.
+/// Maximum supported vector dimension (`1 << 24`).
+///
+/// Keeps `padded_dim <= u32::MAX` (for `index.ufv`), `u_sq_bound(dim) <= u32::MAX` (for
+/// `DocRec::u_sq` and `MapBounds::maps_fit`), and per-row / per-tile byte sizes below
+/// `isize::MAX` on 32- and 64-bit platforms.
+pub const MAX_DIM: usize = 1 << 24;
+
+/// Compute `padded_dim = logical_dim.checked_next_multiple_of(BLOCK_SIZE)` with validation.
+///
+/// # Errors
+/// `InvalidDim` for `logical_dim == 0` or `logical_dim > MAX_DIM`.
 #[inline]
 #[must_use = "returns the validated padded dimension"]
 pub fn padded_dim_for(logical_dim: usize) -> Result<usize> {
-    if logical_dim == 0 {
-        return Err(UltrafineError::InvalidDim { dim: 0 });
+    if logical_dim == 0 || logical_dim > MAX_DIM {
+        return Err(UltrafineError::InvalidDim { dim: logical_dim });
     }
-    Ok(logical_dim.next_multiple_of(BLOCK_SIZE))
+    logical_dim
+        .checked_next_multiple_of(BLOCK_SIZE)
+        .ok_or(UltrafineError::InvalidDim { dim: logical_dim })
 }
 
 /// Exact integer ceiling square root: `ceilsqrt_u64(n)` is the smallest `s` with `s * s >= n`.

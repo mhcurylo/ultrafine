@@ -9,7 +9,7 @@ use std::path::Path;
 
 use tempfile::TempDir;
 use ultrafine_vec::{
-    Durability, Metric, StoreManager, UltrafineError, UpsertRecord, VerifiedStore, payload,
+    Durability, MAX_DIM, Metric, StoreManager, UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
 
 const DIM: usize = 4;
@@ -142,6 +142,60 @@ fn in_memory_defaults() {
         VerifiedStore::options().dim(0).in_memory(),
         Err(UltrafineError::InvalidDim { dim: 0 })
     ));
+}
+
+#[test]
+fn oversized_and_overflowing_dims_are_rejected() {
+    let tmp = TempDir::new().unwrap();
+    for bad in [MAX_DIM + 1, 1usize << 32, usize::MAX - 1, usize::MAX] {
+        assert!(
+            matches!(
+                VerifiedStore::options().dim(bad).in_memory(),
+                Err(UltrafineError::InvalidDim { dim }) if dim == bad
+            ),
+            "in_memory accepted dim={bad}"
+        );
+        let dir = tmp.path().join(format!("bad_{bad}"));
+        assert!(
+            matches!(
+                VerifiedStore::options().dim(bad).create(&dir),
+                Err(UltrafineError::InvalidDim { dim }) if dim == bad
+            ),
+            "create accepted dim={bad}"
+        );
+    }
+
+    // Loading a lazy (dim=None) store with an invalid dim fails with InvalidDim.
+    let lazy = tmp.path().join("lazy");
+    drop(VerifiedStore::options().open_or_create(&lazy).unwrap());
+    assert!(matches!(
+        VerifiedStore::options().dim(MAX_DIM + 1).load(&lazy),
+        Err(UltrafineError::InvalidDim { dim }) if dim == MAX_DIM + 1
+    ));
+
+    // A manifest tampered with an out-of-range dim fails as CorruptIndex.
+    let manifest_path = lazy.join("manifest.json");
+    let raw = std::fs::read_to_string(&manifest_path).unwrap();
+    let tampered = raw.replace("\"dim\":null", &format!("\"dim\":{}", MAX_DIM + 1));
+    assert_ne!(tampered, raw);
+    std::fs::write(&manifest_path, tampered).unwrap();
+    assert!(matches!(
+        VerifiedStore::options().load(&lazy),
+        Err(UltrafineError::CorruptIndex(_))
+    ));
+
+    // MAX_DIM itself is accepted for an empty store and survives checkpoint + reload + verify.
+    let max_dir = tmp.path().join("max_dim");
+    let s = VerifiedStore::options()
+        .dim(MAX_DIM)
+        .create(&max_dir)
+        .unwrap();
+    s.checkpoint().unwrap();
+    assert!(s.verify().unwrap().is_ok());
+    s.close().unwrap();
+    let reopened = VerifiedStore::options().load(&max_dir).unwrap();
+    assert_eq!(reopened.dim(), Some(MAX_DIM));
+    assert!(reopened.verify().unwrap().is_ok());
 }
 
 #[test]

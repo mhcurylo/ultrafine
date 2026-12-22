@@ -116,6 +116,10 @@ class UltrafineVectorStore(VectorStore):
                 for doc in documents
             ]
 
+        for doc in documents:
+            if _CONTENT_KEY in doc.metadata:
+                raise ValueError(f"{_CONTENT_KEY!r} is a reserved metadata key")
+
         texts = [doc.page_content for doc in documents]
         vecs = np.ascontiguousarray(
             self._embedding.embed_documents(texts), dtype=np.float32

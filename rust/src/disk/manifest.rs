@@ -155,6 +155,14 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
             manifest.wal_file, manifest.gen_id
         )));
     }
+    if let Some(dim) = manifest.dim
+        && crate::engine::padded_dim_for(dim).is_err()
+    {
+        return Err(UltrafineError::CorruptIndex(format!(
+            "manifest dim {dim} is outside 1..={}",
+            crate::engine::MAX_DIM
+        )));
+    }
     Ok(manifest)
 }
 

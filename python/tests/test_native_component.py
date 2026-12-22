@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import threading
 from typing import Any, Callable
 import uuid
 
@@ -1966,3 +1967,112 @@ def test_matrices_not_in_row_major_order_are_refused() -> None:
     copy = VerifiedStore.in_memory(dim=4)
     copy.upsert_exact(np.asfortranarray(page["codes"]), page["norms_q20"], [1, 2, 3])
     assert copy.state_hash() == store.state_hash()
+
+
+def test_nested_bool_and_binary_arguments_are_rejected() -> None:
+    store = VerifiedStore.in_memory(dim=4)
+    store_sp = VerifiedStore(dim=4, sparse_scale=100)
+    store_sp.upsert([[1.0, 0.0, 0.0, 0.0]], ids=[1], sparse=[([1], [1.0])])
+    before = store_sp.state_hash()
+    calls: list[Callable[[], object]] = [
+        lambda: store_sp.search_sparse((b"ab", [1.0, 2.0])),
+        lambda: store_sp.search_sparse((bytearray(b"ab"), [1.0, 2.0])),
+        lambda: store_sp.search_sparse((memoryview(b"ab"), [1.0, 2.0])),
+        lambda: store_sp.upsert([[1.0, 0.0, 0.0, 0.0]], sparse=[(b"a", [1.0])]),
+        lambda: store_sp.search_sparse(([True], [1.0])),
+        lambda: store_sp.search_sparse(([1], [True])),
+        lambda: store_sp.search_sparse(([1], np.array([True]))),  # type: ignore[arg-type]
+        lambda: store_sp.search_hybrid([1.0, 0.0, 0.0, 0.0], ([True], [True])),
+        lambda: rrf_fuse([[1]], weights=[True]),
+        lambda: store.search([True, False, 0.0, 0.0]),
+        lambda: store.upsert([[True, False, 0.0, 0.0]]),
+        lambda: store.update(1, vector=[True, False, 0.0, 0.0]),
+        lambda: store_sp.list_page(cursor=(False, False)),  # type: ignore[call-overload]
+        lambda: store_sp.scrub(cursor=(False, 0, 0, 0)),  # type: ignore[arg-type]
+    ]
+    for call in calls:
+        with pytest.raises(TypeError):
+            call()
+    assert store_sp.state_hash() == before
+
+
+def test_oversized_dim_is_rejected(tmp_path: Path) -> None:
+    for bad in (2**24 + 1, 2**32, 2**63 - 1):
+        with pytest.raises(UltrafineValueError):
+            VerifiedStore.in_memory(dim=bad)
+        with pytest.raises(UltrafineValueError):
+            VerifiedStore(path=tmp_path / f"s_{bad}", dim=bad)
+
+
+def test_verified_index_copies_numpy_buffers_before_releasing_gil() -> None:
+    # Flippers mutate arrays using Python-level writes that hold the GIL; if VerifiedIndex
+    # dereferenced borrowed slices after releasing the GIL, these loops would observe torn rows,
+    # torn masks, or torn query batches.
+    def run_race(
+        flip: Callable[[bool], None],
+        check: Callable[[], None],
+        iterations: int,
+    ) -> None:
+        stop = threading.Event()
+
+        def worker() -> None:
+            flag = False
+            while not stop.is_set():
+                flip(flag)
+                flag = not flag
+
+        t = threading.Thread(target=worker)
+        t.start()
+        try:
+            for _ in range(iterations):
+                check()
+        finally:
+            stop.set()
+            t.join()
+
+    # 1. from_numpy
+    n, d = 10_000, 32
+    big = np.ones((n, d), dtype=np.float32)
+    q_ones = np.ones(d, dtype=np.float32)
+
+    def flip_big(flag: bool) -> None:
+        big.fill(1.0 if flag else -1.0)
+
+    def check_from_numpy() -> None:
+        idx = VerifiedIndex.from_numpy(big)
+        _, scores, _ = idx.search(q_ones, k=n)
+        torn = scores[(scores > -0.95) & (scores < 0.95)]
+        assert len(torn) == 0
+
+    run_race(flip_big, check_from_numpy, 15)
+
+    # 2. search_filtered_mask
+    n_m, d_m = 40_000, 16
+    rng = np.random.default_rng(0)
+    idx_m = VerifiedIndex.from_numpy(rng.standard_normal((n_m, d_m)).astype(np.float32))
+    q_m = rng.standard_normal(d_m).astype(np.float32)
+    mask = np.ones(n_m, dtype=np.bool_)
+
+    def flip_mask(flag: bool) -> None:
+        mask.fill(flag)
+
+    def check_mask() -> None:
+        _, _, cert = idx_m.search_filtered_mask(q_m, mask, k=10)
+        assert cert.total_docs in (0, n_m)
+
+    run_race(flip_mask, check_mask, 20)
+
+    # 3. search_batch
+    q_count = 1_000
+    queries = np.ones((q_count, d), dtype=np.float32)
+    idx_b = VerifiedIndex.from_numpy(np.array([[1.0] * d, [-1.0] * d], dtype=np.float32))
+
+    def flip_queries(flag: bool) -> None:
+        queries.fill(1.0 if flag else -1.0)
+
+    def check_batch() -> None:
+        ids, scores, _ = idx_b.search_batch(queries, k=1)
+        torn = scores[(scores < 0.99) & (scores > -0.99)]
+        assert len(torn) == 0 and len(set(ids[:, 0].tolist())) == 1
+
+    run_race(flip_queries, check_batch, 20)

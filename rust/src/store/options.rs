@@ -208,13 +208,17 @@ impl StoreOptions {
 
     pub(super) fn check_existing(&self, store: &VerifiedStore) -> Result<()> {
         let (dim, metric) = (store.dim(), store.metric());
-        if let (Some(want), Some(have)) = (self.dim, dim)
-            && want != have
-        {
-            return Err(UltrafineError::DimMismatch {
-                expected: have,
-                got: want,
-            });
+        if let Some(want) = self.dim {
+            if let Some(have) = dim {
+                if want != have {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: have,
+                        got: want,
+                    });
+                }
+            } else {
+                crate::engine::padded_dim_for(want)?;
+            }
         }
         if let Some(want) = self.metric
             && want != metric

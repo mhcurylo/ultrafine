@@ -389,3 +389,82 @@ async fn idle_filter_coalescers_are_evicted_past_cap() {
     // Past MAX_IDLE_FILTERS (64), g = 65 evicts the first 65 idle coalescers, leaving g = 65..70.
     assert_eq!(s.filtered_batch_stats().queries, 5);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_empty_queries_match_single_query() {
+    let empty_model = Model::new(
+        Local::<EmbeddingOp>::new("empty"),
+        MapTransport(Arc::new(HashMap::from([("q".into(), Vec::new())]))),
+    )
+    .erase();
+
+    // Empty store: lone empty query returns Ok([]), concurrent coalesced empty queries must match.
+    let empty_store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options()
+            .name("empty")
+            .metric(Metric::Cosine),
+        empty_model.clone(),
+    )
+    .unwrap();
+    assert!(
+        empty_store
+            .top_n_ids(VectorSearchRequest::builder().query("q").samples(2).build())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for _ in 0..20 {
+        let mut set = JoinSet::new();
+        for _ in 0..8 {
+            let s = empty_store.clone();
+            set.spawn(async move {
+                s.top_n_ids(VectorSearchRequest::builder().query("q").samples(2).build())
+                    .await
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            assert!(res.unwrap().unwrap().is_empty());
+        }
+    }
+
+    // Populated store: concurrent empty queries must return DimMismatch, never drop senders.
+    let pop_store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options()
+            .name("pop")
+            .dim(4)
+            .metric(Metric::Cosine),
+        empty_model,
+    )
+    .unwrap();
+    pop_store
+        .insert_documents(vec![(
+            Doc {
+                id: "d1".into(),
+                g: 0,
+                text: "a".into(),
+            },
+            vec![Embedding {
+                document: "a".into(),
+                vec: vec![1.0, 0.0, 0.0, 0.0],
+            }],
+        )])
+        .await
+        .unwrap();
+    for _ in 0..20 {
+        let mut set = JoinSet::new();
+        for _ in 0..8 {
+            let s = pop_store.clone();
+            set.spawn(async move {
+                s.top_n_ids(VectorSearchRequest::builder().query("q").samples(2).build())
+                    .await
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            let err = res.unwrap().unwrap_err().to_string();
+            assert!(
+                err.contains("dimension mismatch"),
+                "expected DimMismatch, got: {err}"
+            );
+        }
+    }
+}

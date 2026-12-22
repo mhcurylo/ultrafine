@@ -6,7 +6,7 @@
 
 use super::build::{MAX_STEP, huge_vec};
 use super::exact::{ExactStore, open_exact_file};
-use super::{VerifiedIndex, ceilsqrt_u64};
+use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
 use crate::disk::checksum::{FileChecksums, VerifyingReader};
 use crate::error::{Result, UltrafineError};
 use crate::simd::{TILE_BLOCK_BYTES, TILE_DOCS};
@@ -249,6 +249,10 @@ pub(super) fn write_ufv3_file(
     d_hat_l2: &[u32],
     u_sq: &[u64],
 ) -> Result<()> {
+    let logical_dim_u32 =
+        u32::try_from(logical_dim).map_err(|_| UltrafineError::InvalidDim { dim: logical_dim })?;
+    let padded_dim_u32 =
+        u32::try_from(padded_dim).map_err(|_| UltrafineError::InvalidDim { dim: logical_dim })?;
     let ufv_tmp = temp_sibling_path(ufv_path);
     {
         let file = OpenOptions::new()
@@ -263,8 +267,8 @@ pub(super) fn write_ufv3_file(
 
         w.write_all(UFV3_MAGIC)?;
         w.write_all(&UFV3_VERSION.to_le_bytes())?;
-        w.write_all(&(logical_dim as u32).to_le_bytes())?;
-        w.write_all(&(padded_dim as u32).to_le_bytes())?;
+        w.write_all(&logical_dim_u32.to_le_bytes())?;
+        w.write_all(&padded_dim_u32.to_le_bytes())?;
         w.write_all(&(n_docs as u64).to_le_bytes())?;
         w.write_all(&(BLOCK_SIZE as u32).to_le_bytes())?;
         w.write_all(&(TILE_DOCS as u32).to_le_bytes())?;
@@ -417,7 +421,7 @@ impl VerifiedIndex {
             let block_size = u32::from_le_bytes(rest[20..24].try_into().unwrap()) as usize;
             let tile_docs = u32::from_le_bytes(rest[24..28].try_into().unwrap()) as usize;
             let s_ref = i64::from_le_bytes(rest[28..36].try_into().unwrap());
-            if logical_dim == 0 || padded_dim != logical_dim.next_multiple_of(BLOCK_SIZE) {
+            if padded_dim_for(logical_dim).ok() != Some(padded_dim) {
                 return Err(UltrafineError::CorruptIndex(format!(
                     "invalid UFV3 dims logical={logical_dim}, padded={padded_dim}"
                 )));

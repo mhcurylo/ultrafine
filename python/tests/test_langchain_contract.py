@@ -186,6 +186,10 @@ def test_reserved_metadata_key_is_refused() -> None:
     vs = UltrafineVectorStore(embedding=DeterministicFakeEmbedding(size=8))
     with pytest.raises(ValueError, match="reserved"):
         vs.add_texts(["a"], metadatas=[{"__ultrafine_id__": "x"}])
+    with pytest.raises(ValueError, match="reserved"):
+        vs.add_texts(["a"], metadatas=[{"__ultrafine_page_content__": "x"}])
+    with pytest.raises(ValueError, match="reserved"):
+        vs.add_documents([Document(page_content="a", metadata={"__ultrafine_page_content__": "x"})])
     assert len(vs.client) == 0
 
 

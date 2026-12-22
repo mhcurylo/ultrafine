@@ -120,7 +120,7 @@ pub use disk::durable::{
     trace_io_steps,
 };
 pub use disk::durable::{fsync_enabled, set_fsync_enabled};
-pub use engine::{PassTimings, SearchCertificate, SearchResult, VerifiedIndex};
+pub use engine::{MAX_DIM, PassTimings, SearchCertificate, SearchResult, VerifiedIndex};
 pub use error::{Result, UltrafineError};
 pub use filter::index::FieldIndexType;
 pub use filter::{FilterExpr, FilterValue};

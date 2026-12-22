@@ -10,8 +10,8 @@ use std::io;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum UltrafineError {
-    /// A vector dimension of `0`.
-    #[error("embedding dim must be >= 1, got {dim}")]
+    /// A vector dimension outside `1..=MAX_DIM`.
+    #[error("embedding dim must be in 1..={max}, got {dim}", max = crate::engine::MAX_DIM)]
     InvalidDim {
         /// The rejected dimension.
         dim: usize,

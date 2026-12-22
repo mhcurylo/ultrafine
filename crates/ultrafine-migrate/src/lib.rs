@@ -111,8 +111,9 @@ fn exact_id(name: &str) -> Option<RecordId> {
 /// Copies the format 1 store in `src` to a new store in `dst` and compares the two.
 ///
 /// `src` is opened read-only and never modified. Every live record is copied, also those past
-/// their expiry, with name, dimension, metric, sparse scale, metadata, payload indexes, cluster
-/// key and record order. Sequence numbers restart, and deleted records are left behind.
+/// their expiry (except `expires_at_ms == 0`, which is refused rather than silently dropped),
+/// with name, dimension, metric, sparse scale, metadata, payload indexes, active cluster key and
+/// record order. Sequence numbers restart, and deleted records are left behind.
 ///
 /// Ids follow [`record_id`]. A renamed record without a `doc_id` keeps its old id in the payload
 /// under [`ID_KEY`]. The key map holds one line `{"id": ..., "name": ...}` for every renamed
@@ -128,8 +129,8 @@ fn exact_id(name: &str) -> Option<RecordId> {
 /// # Errors
 /// [`Error::Refused`] if `dst` exists and is not an empty directory, `dst` or the key map lies
 /// inside `src`, the key map or a file of an interrupted migration exists, `src` is damaged, holds
-/// no store or is open for writing, its write-ahead log has an unreadable tail, or a payload uses
-/// [`ID_KEY`].
+/// no store or is open for writing, its write-ahead log has an unreadable tail, any live record
+/// has `expires_at_ms == 0`, or a payload uses [`ID_KEY`].
 /// [`Error::Check`] if the comparison finds a difference. The other variants pass on failures of
 /// either store or of the file system.
 pub fn migrate(src: impl AsRef<Path>, dst: impl AsRef<Path>, options: &Options) -> Result<Report> {
@@ -225,8 +226,16 @@ fn open_source(src: &Path) -> Result<v1::VerifiedStore> {
             store.last_seq()
         ));
     }
-    // At time 0 no record counts as expired, except one whose expiry is 0.
+    // At time 0 (minimum of `u64` `ManualClock`) no record counts as expired except one whose
+    // `expires_at_ms == 0`, which v1 hides from `list_page`. Refuse instead of silently dropping.
     store.set_clock(Arc::new(v1::ManualClock::new(0)));
+    let hidden = store.stats().expired_unpurged;
+    if hidden > 0 {
+        return refused(format!(
+            "{hidden} live record(s) have expires_at_ms == 0 and cannot be read through the \
+             format 1 API; purge or remove them in ultrafine-vec 0.3.2 before migrating"
+        ));
+    }
     Ok(store)
 }
 
@@ -467,6 +476,18 @@ struct Written {
     state_hash: [u8; 32],
 }
 
+/// Cluster key that can be recreated in v2: `None` if the source's cluster key had its payload
+/// index dropped (v2 requires an active payload index to call `cluster_by`, and v1 compactions
+/// kept slot order without one).
+fn active_cluster_key(source: &v1::VerifiedStore) -> Option<String> {
+    let key = source.cluster_key()?;
+    source
+        .list_payload_indexes()
+        .into_iter()
+        .any(|(field, _)| field == key)
+        .then_some(key)
+}
+
 fn copy(source: &v1::VerifiedStore, dir: &Path, key_map: &mut KeyMap) -> Result<Written> {
     let store = VerifiedStore::options()
         .name(source.info().name)
@@ -481,7 +502,7 @@ fn copy(source: &v1::VerifiedStore, dir: &Path, key_map: &mut KeyMap) -> Result<
     }
     // Set while the store is empty: set later, it would reorder the records, which `check`
     // compares in source order.
-    if let Some(key) = source.cluster_key() {
+    if let Some(key) = active_cluster_key(source) {
         store.cluster_by(Some(&key))?;
     }
     store.set_metadata(source.metadata())?;
@@ -601,7 +622,10 @@ fn check(
             source.sparse_scale() == store.sparse_scale(),
         ),
         ("metadata", source.metadata() == store.metadata()),
-        ("cluster key", source.cluster_key() == store.cluster_key()),
+        (
+            "cluster key",
+            active_cluster_key(source) == store.cluster_key(),
+        ),
         ("payload indexes", {
             let old = source.list_payload_indexes();
             let new = store.list_payload_indexes();

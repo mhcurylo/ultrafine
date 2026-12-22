@@ -212,6 +212,16 @@ fn component_error_variants_and_zero_vectors() {
         VerifiedIndex::empty(0),
         Err(UltrafineError::InvalidDim { dim: 0 })
     ));
+    for bad in [ultrafine_vec::MAX_DIM + 1, 1usize << 32, usize::MAX] {
+        assert!(matches!(
+            VerifiedIndex::empty(bad),
+            Err(UltrafineError::InvalidDim { dim }) if dim == bad
+        ));
+        assert!(matches!(
+            VerifiedIndex::from_f32_in_memory(bad, &[]),
+            Err(UltrafineError::InvalidDim { dim }) if dim == bad
+        ));
+    }
     assert!(matches!(
         VerifiedIndex::from_i16_in_memory(6, vec![0i16; 7]),
         Err(UltrafineError::BufferLengthMismatch { len: 7, dim: 6 })

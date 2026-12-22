@@ -2,7 +2,9 @@
 
 use crate::errors::{to_py_err, value_err};
 use numpy::ndarray::{Dimension, Ix1, Ix2};
-use numpy::{PyReadonlyArray, PyReadonlyArray2, PyUntypedArray, PyUntypedArrayMethods};
+use numpy::{
+    PyArrayDescrMethods, PyReadonlyArray, PyReadonlyArray2, PyUntypedArray, PyUntypedArrayMethods,
+};
 use pyo3::conversion::FromPyObjectOwned;
 use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
@@ -94,15 +96,18 @@ fn is_binary(obj: &Bound<'_, PyAny>) -> bool {
         || obj.is_instance_of::<PyMemoryView>()
 }
 
-/// `from_py_with` of every argument that holds a number: `TypeError` for a `bool` or binary data,
-/// and `UltrafineValueError` in place of `OverflowError` for a number the Rust type cannot hold.
-pub(super) fn arg<'py, T: FromPyObjectOwned<'py>>(obj: &Bound<'py, PyAny>) -> PyResult<T> {
+fn reject_bool_or_binary(obj: &Bound<'_, PyAny>) -> PyResult<()> {
     if obj.is_instance_of::<PyBool>() || is_binary(obj) {
         return Err(PyTypeError::new_err(format!(
             "expected a number, not {}",
             obj.get_type().name()?
         )));
     }
+    Ok(())
+}
+
+fn extract_scalar<'py, T: FromPyObjectOwned<'py>>(obj: &Bound<'py, PyAny>) -> PyResult<T> {
+    reject_bool_or_binary(obj)?;
     T::extract(obj.as_borrowed()).map_err(|e| {
         let e: PyErr = e.into();
         if !e.is_instance_of::<PyOverflowError>(obj.py()) {
@@ -113,6 +118,85 @@ pub(super) fn arg<'py, T: FromPyObjectOwned<'py>>(obj: &Bound<'py, PyAny>) -> Py
             None => value_err("a number is out of range for this argument"),
         }
     })
+}
+
+/// Recursive `from_py_with` extractor for numeric arguments and containers of them.
+pub(super) trait FromPyArg<'py>: Sized {
+    fn from_py_arg(obj: &Bound<'py, PyAny>) -> PyResult<Self>;
+}
+
+macro_rules! impl_scalar_arg {
+    ($($t:ty),+ $(,)?) => {
+        $(
+            impl<'py> FromPyArg<'py> for $t {
+                fn from_py_arg(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+                    extract_scalar(obj)
+                }
+            }
+        )+
+    };
+}
+
+impl_scalar_arg!(usize, u32, u64, f32, f64);
+
+impl<'py, T: FromPyArg<'py>> FromPyArg<'py> for Option<T> {
+    fn from_py_arg(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if obj.is_none() {
+            return Ok(None);
+        }
+        T::from_py_arg(obj).map(Some)
+    }
+}
+
+impl<'py, T: FromPyArg<'py>> FromPyArg<'py> for Vec<T> {
+    fn from_py_arg(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+        reject_bool_or_binary(obj)?;
+        if obj
+            .cast::<PyUntypedArray>()
+            .is_ok_and(|a| a.dtype().is_equiv_to(&numpy::dtype::<bool>(obj.py())))
+        {
+            return Err(PyTypeError::new_err(
+                "expected numeric values, not a bool array",
+            ));
+        }
+        let items: Vec<Bound<'py, PyAny>> = obj.extract()?;
+        items.iter().map(T::from_py_arg).collect()
+    }
+}
+
+impl<'py, A: FromPyArg<'py>, B: FromPyArg<'py>> FromPyArg<'py> for (A, B) {
+    fn from_py_arg(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+        reject_bool_or_binary(obj)?;
+        let (a, b): (Bound<'py, PyAny>, Bound<'py, PyAny>) = obj.extract()?;
+        Ok((A::from_py_arg(&a)?, B::from_py_arg(&b)?))
+    }
+}
+
+impl<'py, A: FromPyArg<'py>, B: FromPyArg<'py>, C: FromPyArg<'py>, D: FromPyArg<'py>> FromPyArg<'py>
+    for (A, B, C, D)
+{
+    fn from_py_arg(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+        reject_bool_or_binary(obj)?;
+        let (a, b, c, d): (
+            Bound<'py, PyAny>,
+            Bound<'py, PyAny>,
+            Bound<'py, PyAny>,
+            Bound<'py, PyAny>,
+        ) = obj.extract()?;
+        Ok((
+            A::from_py_arg(&a)?,
+            B::from_py_arg(&b)?,
+            C::from_py_arg(&c)?,
+            D::from_py_arg(&d)?,
+        ))
+    }
+}
+
+/// `from_py_with` of every argument that holds a number (or container of numbers): `TypeError`
+/// for a `bool` or binary data at any nesting level, and `UltrafineValueError` in place of
+/// `OverflowError` for a number the Rust type cannot hold.
+pub(super) fn arg<'py, T: FromPyArg<'py>>(obj: &Bound<'py, PyAny>) -> PyResult<T> {
+    T::from_py_arg(obj)
 }
 
 /// A payload or payload patch: any mapping; `TypeError` for anything else.
@@ -374,7 +458,9 @@ pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<Vectors2D> 
             FloatArray::F64(a) => Vectors2D::F64(extract_rows_contiguous(&a)?),
         });
     }
-    let rows = arg::<Vec<Bound<'_, PyAny>>>(obj)?
+    reject_bool_or_binary(obj)?;
+    let rows = obj
+        .extract::<Vec<Bound<'_, PyAny>>>()?
         .iter()
         .map(extract_vector_f32_or_f64)
         .collect::<PyResult<Vec<_>>>()?;

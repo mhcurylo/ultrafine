@@ -10,7 +10,8 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1};
 use pyo3::prelude::*;
 use ultrafine_vec::threads_from;
 use ultrafine_vec::{
-    S_REF, VerifiedIndex as RustIndex, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
+    MAX_DIM, S_REF, UltrafineError, VerifiedIndex as RustIndex, quantize_f32_to_i16_padded,
+    quantize_f64_to_i16_padded,
 };
 
 /// `(ids, scores)` of one query.
@@ -52,6 +53,23 @@ macro_rules! by_dtype {
     };
 }
 
+/// Like [`by_dtype!`], copying the contiguous slice into an owned `Vec` while the GIL is held
+/// so the body may safely call `py.detach_checked` without aliasing Python-owned memory.
+macro_rules! by_dtype_owned {
+    ($array:expr, $what:literal, |$s:ident| $f32:expr, $f64:expr) => {
+        match &$array {
+            FloatArray::F32(a) => {
+                let $s = c_slice(a, $what)?.to_vec();
+                $f32
+            }
+            FloatArray::F64(a) => {
+                let $s = c_slice(a, $what)?.to_vec();
+                $f64
+            }
+        }
+    };
+}
+
 #[doc = stub_doc!("VerifiedIndex")]
 #[pyclass(name = "VerifiedIndex")]
 pub struct PyVerifiedIndex {
@@ -70,19 +88,19 @@ impl PyVerifiedIndex {
     ) -> PyResult<Self> {
         let shape = embeddings.shape();
         let dim = shape[1];
-        if dim == 0 {
-            return Err(value_err("embedding dim must be >= 1"));
+        if dim == 0 || dim > MAX_DIM {
+            return Err(to_py_err(UltrafineError::InvalidDim { dim }));
         }
-        let inner = by_dtype!(
+        let inner = by_dtype_owned!(
             embeddings,
             "embeddings",
             |rows| py.detach_checked(|| match mmap_path {
-                Some(ref p) => RustIndex::from_f32_mmap(dim, rows, p),
-                None => RustIndex::from_f32_in_memory(dim, rows),
+                Some(ref p) => RustIndex::from_f32_mmap(dim, &rows, p),
+                None => RustIndex::from_f32_in_memory(dim, &rows),
             }),
             py.detach_checked(|| match mmap_path {
-                Some(ref p) => RustIndex::from_f64_mmap(dim, rows, p),
-                None => RustIndex::from_f64_in_memory(dim, rows),
+                Some(ref p) => RustIndex::from_f64_mmap(dim, &rows, p),
+                None => RustIndex::from_f64_in_memory(dim, &rows),
             })
         )
         .map_err(to_py_err)?;
@@ -150,11 +168,11 @@ impl PyVerifiedIndex {
         #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Search1<'py>> {
         let threads = threads_from(threads).map_err(to_py_err)?;
-        let res = by_dtype!(
+        let res = by_dtype_owned!(
             query,
             "query",
-            |q| py.detach_checked(|| self.inner.search_f32(q, k, threads)),
-            py.detach_checked(|| self.inner.search_f64(q, k, threads))
+            |q| py.detach_checked(|| self.inner.search_f32(&q, k, threads)),
+            py.detach_checked(|| self.inner.search_f64(&q, k, threads))
         )
         .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
@@ -175,11 +193,11 @@ impl PyVerifiedIndex {
         #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<SearchWithStats<'py>> {
         let threads = threads_from(threads).map_err(to_py_err)?;
-        let (res, t) = by_dtype!(
+        let (res, t) = by_dtype_owned!(
             query,
             "query",
-            |q| py.detach_checked(|| self.inner.search_f32_timed(q, k, threads)),
-            py.detach_checked(|| self.inner.search_f64_timed(q, k, threads))
+            |q| py.detach_checked(|| self.inner.search_f32_timed(&q, k, threads)),
+            py.detach_checked(|| self.inner.search_f64_timed(&q, k, threads))
         )
         .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
@@ -220,11 +238,11 @@ impl PyVerifiedIndex {
         let eff_k = k.min(self.inner.len());
 
         // One batched pass-1 scan over the codes (identical to per-query search).
-        let results = by_dtype!(
+        let results = by_dtype_owned!(
             queries,
             "queries",
-            |q| py.detach_checked(|| self.inner.search_batch_f32(q, eff_k, threads)),
-            py.detach_checked(|| self.inner.search_batch_f64(q, eff_k, threads))
+            |q| py.detach_checked(|| self.inner.search_batch_f32(&q, eff_k, threads)),
+            py.detach_checked(|| self.inner.search_batch_f64(&q, eff_k, threads))
         )
         .map_err(to_py_err)?;
         let mut all_idx = Vec::with_capacity(n_q * eff_k);
@@ -278,15 +296,15 @@ impl PyVerifiedIndex {
             }
             ids_usize.push(id as usize);
         }
-        let results = by_dtype!(
+        let results = by_dtype_owned!(
             queries,
             "queries",
             |q| py.detach_checked(|| self
                 .inner
-                .search_batch_filtered_f32(q, &ids_usize, k, threads)),
+                .search_batch_filtered_f32(&q, &ids_usize, k, threads)),
             py.detach_checked(|| self
                 .inner
-                .search_batch_filtered_f64(q, &ids_usize, k, threads))
+                .search_batch_filtered_f64(&q, &ids_usize, k, threads))
         )
         .map_err(to_py_err)?;
         let eff_k = results.first().map_or(0, |r| r.indices.len());
@@ -332,11 +350,11 @@ impl PyVerifiedIndex {
             }
             ids_usize.push(id as usize);
         }
-        let res = by_dtype!(
+        let res = by_dtype_owned!(
             query,
             "query",
-            |q| py.detach_checked(|| self.inner.search_filtered_f32(q, &ids_usize, k, threads)),
-            py.detach_checked(|| self.inner.search_filtered_f64(q, &ids_usize, k, threads))
+            |q| py.detach_checked(|| self.inner.search_filtered_f32(&q, &ids_usize, k, threads)),
+            py.detach_checked(|| self.inner.search_filtered_f64(&q, &ids_usize, k, threads))
         )
         .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();
@@ -358,18 +376,22 @@ impl PyVerifiedIndex {
         #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Search1<'py>> {
         let threads = threads_from(threads).map_err(to_py_err)?;
-        let mask_slice = mask
+        let mask_owned = mask
             .as_slice()
-            .map_err(|_| value_err("mask must be a contiguous 1D bool array"))?;
-        let res = by_dtype!(
+            .map_err(|_| value_err("mask must be a contiguous 1D bool array"))?
+            .to_vec();
+        let res = by_dtype_owned!(
             query,
             "query",
-            |q| py.detach_checked(|| self
-                .inner
-                .search_filtered_mask_f32(q, mask_slice, k, threads)),
+            |q| py.detach_checked(|| self.inner.search_filtered_mask_f32(
+                &q,
+                &mask_owned,
+                k,
+                threads
+            )),
             py.detach_checked(|| self
                 .inner
-                .search_filtered_mask_f64(q, mask_slice, k, threads))
+                .search_filtered_mask_f64(&q, &mask_owned, k, threads))
         )
         .map_err(to_py_err)?;
         let idx_i64: Vec<i64> = res.indices.into_iter().map(|i| i as i64).collect();

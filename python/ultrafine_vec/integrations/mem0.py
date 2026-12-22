@@ -122,8 +122,11 @@ def mem0_filters_to_expr(filters: Optional[dict[str, Any]]) -> Optional[FilterDi
     normalized: dict[str, Any] = {}
     for key, value in filters.items():
         norm_key = _LOGICAL_KEY_MAP.get(key, key)
-        if norm_key not in normalized:
-            normalized[norm_key] = value
+        if norm_key in normalized:
+            raise ValueError(
+                f"Duplicate logical filter operator {norm_key!r} (conflicting alias {key!r})"
+            )
+        normalized[norm_key] = value
 
     must: list[FilterDict] = []
     should: list[FilterDict] = []
@@ -289,7 +292,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
     ) -> list[list[OutputData]]:
         del queries
         store = self._require_store()
-        if not vectors_list:
+        if len(vectors_list) == 0:
             return []
         vecs = np.ascontiguousarray(vectors_list, dtype=np.float32)
         batch_hits = store.search_batch(vecs, k=top_k, filter=mem0_filters_to_expr(filters))

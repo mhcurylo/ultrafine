@@ -587,3 +587,44 @@ fn the_command_line() {
     assert!(out.contains("1 null payloads stored as {}"), "{out}");
     assert_eq!(names(tmp.path()), ["map.jsonl", "new", "old"]);
 }
+
+#[test]
+fn dropped_cluster_key_index_migrates_cleanly() {
+    let tmp = TempDir::new().unwrap();
+    let (src, dst) = (tmp.path().join("old"), tmp.path().join("new"));
+    let old = old_store(&src, v1::Metric::Cosine);
+    old.create_payload_index("g", v1::FieldIndexType::Keyword)
+        .unwrap();
+    old.cluster_by(Some("g")).unwrap();
+    old.upsert(vec![rec("1", 1, json!({"g": "a"}))]).unwrap();
+    assert!(old.drop_payload_index("g").unwrap());
+    assert_eq!(old.cluster_key().as_deref(), Some("g"));
+    old.close().unwrap();
+
+    let report = run(&src, &dst).unwrap();
+    assert_eq!(report.records, 1);
+    let new = open_new(&dst);
+    assert!(new.verify().unwrap().is_ok());
+    assert_eq!(new.cluster_key(), None);
+    assert_eq!(
+        new.get(RecordId::from(1)).unwrap().unwrap().payload,
+        json!({"g": "a"})
+    );
+}
+
+#[test]
+fn expires_at_ms_zero_is_refused_not_dropped() {
+    let tmp = TempDir::new().unwrap();
+    let (src, dst) = (tmp.path().join("old"), tmp.path().join("new"));
+    old_with(
+        &src,
+        vec![
+            rec("1", 1, json!({"expires_at_ms": 0})),
+            rec("2", 2, json!({"expires_at_ms": 1})),
+        ],
+    );
+
+    let msg = refusal(run(&src, &dst));
+    assert!(msg.contains("expires_at_ms == 0"), "{msg}");
+    assert!(!dst.exists());
+}

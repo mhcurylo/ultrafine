@@ -183,14 +183,18 @@ fn run_group(store: &VerifiedStore, group: Vec<Pending>) -> Vec<(oneshot::Sender
         vec![alone(&queries[0])]
     } else {
         let dim = queries[0].len();
-        let same_width = queries.iter().all(|q| q.len() == dim);
+        let same_width = dim > 0 && queries.iter().all(|q| q.len() == dim);
         match same_width.then(|| store.search_batch(&queries.concat(), dim, &opts)) {
-            Some(Ok(rs)) => rs.into_iter().map(|r| Ok(r.hits)).collect(),
-            // Rows of different widths, or one bad query (a wrong dimension, a NaN), fail the
-            // batch: answer each on its own, so every caller gets what a lone `search` returns.
+            Some(Ok(rs)) if rs.len() == queries.len() => {
+                rs.into_iter().map(|r| Ok(r.hits)).collect()
+            }
+            // Empty queries, rows of different widths, or one bad query (a wrong dimension, a NaN)
+            // skip or fail the batch: answer each on its own, so every caller gets what a lone
+            // `search` returns.
             _ => queries.iter().map(|q| alone(q)).collect(),
         }
     };
+    debug_assert_eq!(results.len(), txs.len());
     txs.into_iter().zip(results).collect()
 }
 

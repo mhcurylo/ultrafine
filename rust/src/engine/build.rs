@@ -369,7 +369,7 @@ impl VerifiedIndex {
             let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
 
             const CHUNK_DOCS: usize = 4096; // Exact multiple of TILE_DOCS (256 * 16)
-            let mut chunk_i16: Vec<i16> = vec![0i16; CHUNK_DOCS * padded_dim];
+            let mut chunk_i16: Vec<i16> = vec![0i16; CHUNK_DOCS.min(n_docs) * padded_dim];
 
             let mut offset = 0usize;
             while offset < n_docs {

@@ -106,6 +106,7 @@ def test_search_and_search_batch_accuracy(store: UltrafineMem0VectorStore) -> No
         assert all(0.0 <= sc <= 1.0 for sc in _scores(hits))
 
     assert store.search_batch([], []) == []
+    assert store.search_batch([], np.empty((0, 384), dtype=np.float32)) == []  # type: ignore[arg-type]
     batch = store.search_batch(
         [QUERIES[0]["text"], QUERIES[1]["text"]],
         [Q[0].tolist(), Q[1].tolist()],
@@ -115,6 +116,14 @@ def test_search_and_search_batch_accuracy(store: UltrafineMem0VectorStore) -> No
     assert len(batch) == 2
     assert [h.id for h in batch[0]] == brute_force(Q[0], 5, lambda d: d["tenant"] == "alpha")
     assert [h.id for h in batch[1]] == brute_force(Q[1], 5, lambda d: d["tenant"] == "alpha")
+
+    batch_nd = store.search_batch(
+        [QUERIES[0]["text"], QUERIES[1]["text"]],
+        Q[:2],  # type: ignore[arg-type]
+        top_k=5,
+        filters={"tenant": "alpha"},
+    )
+    assert [[h.id for h in row] for row in batch_nd] == [[h.id for h in row] for row in batch]
 
 
 def test_strict_no_upsert_update_and_concurrency() -> None:
@@ -305,11 +314,18 @@ def test_filter_wildcards_dedup_and_validation_errors(store: UltrafineMem0Vector
 
     assert len(store.list(filters={"tenant": "*"})[0]) == len(DOCS)
 
-    # $or + OR dedup keeps the first key without duplicating clauses.
-    deduped = mem0_filters_to_expr(
-        {"$or": [{"tenant": "alpha"}], "OR": [{"tenant": "beta"}]}
-    )
-    assert deduped == {"op": "eq", "key": "tenant", "value": "alpha"}
+    # Conflicting logical aliases in the same dict raise ValueError instead of dropping one.
+    duplicate_alias_filters: list[dict[str, Any]] = [
+        {"$or": [{"tenant": "alpha"}], "OR": [{"tenant": "beta"}]},
+        {"OR": [{"tenant": "alpha"}], "$or": [{"tenant": "beta"}]},
+        {"AND": [{"tenant": "alpha"}], "$and": [{"tenant": "beta"}]},
+        {"$and": [{"tenant": "alpha"}], "AND": [{"tenant": "beta"}]},
+        {"NOT": [{"tenant": "alpha"}], "$not": [{"tenant": "beta"}]},
+        {"$not": [{"tenant": "alpha"}], "NOT": [{"tenant": "beta"}]},
+    ]
+    for dup in duplicate_alias_filters:
+        with pytest.raises(ValueError, match="Duplicate logical filter operator"):
+            mem0_filters_to_expr(dup)
 
     bad_filters: list[dict[str, Any]] = [
         {"score_rank": {}},
