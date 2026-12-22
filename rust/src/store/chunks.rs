@@ -207,7 +207,7 @@ impl StoreInner {
         write.extend(patches.iter().map(|&s| Some(s as usize)));
         let all = self
             .payloads
-            .write_generation(&write, &cdir.join("payloads.bin"))?;
+            .write_generation(&write, &cdir.join("payloads.bin"), |s| self.slot_to_id[s])?;
         let (row_spans, patch_spans) = all.split_at(rows.len());
         let mut sparse = SparseIndex::with_empty_rows(0);
         for s in rows.clone() {

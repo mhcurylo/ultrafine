@@ -3,7 +3,7 @@
 use super::VerifiedStore;
 use super::maintenance::Task;
 #[cfg(doc)]
-use super::options::StoreOptions;
+use super::options::{Durability, StoreOptions};
 use crate::disk::durable::sync_dir;
 use crate::disk::manifest::{Staging, create_dir_synced, gen_dir_name, read_manifest};
 use crate::disk::wal::DirLock;
@@ -37,7 +37,8 @@ impl VerifiedStore {
     /// handle then stays usable and the call can be repeated, unless the failure came while
     /// switching `manifest.json`, or before the first checkpoint of a [`StoreOptions::create`]
     /// store: those poison it, because disk and memory may differ. [`Self::stats`] keeps the
-    /// error until a later attempt succeeds.
+    /// error until a later attempt succeeds. `InvalidParameter`, naming the record, for a payload
+    /// of 4 GiB or more in a [`Durability::Manual`] store: replace or delete it and call again.
     pub fn checkpoint(&self) -> Result<()> {
         let writer = self.lock_writer();
         self.checkpoint_holding_writer(&writer)?;
@@ -67,7 +68,7 @@ impl VerifiedStore {
         guard
             .checkpoint_install(&dir, written.files)
             .map_err(|e| guard.wal_sync.poison(e))?;
-        self.maintenance_succeeded(Task::Checkpoint);
+        self.checkpoint_succeeded(&guard);
         Ok(())
     }
 

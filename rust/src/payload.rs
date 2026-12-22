@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::disk::durable::frame_len_u32;
 use crate::error::{Result, UltrafineError};
+use crate::record_id::RecordId;
 use crate::util::cow_vec::{ChunkedVec, CowMap};
 
 pub const PAYLOAD_MAGIC: &[u8; 4] = b"UFP1";
@@ -164,8 +165,8 @@ fn verify_full_frame(base: &[u8], span: PayloadSpan) -> Result<&[u8]> {
     Ok(frame)
 }
 
-fn write_frame<W: Write>(w: &mut W, json_bytes: &[u8]) -> Result<u32> {
-    let len = frame_len_u32(json_bytes.len())?;
+fn write_frame<W: Write>(w: &mut W, json_bytes: &[u8], id: RecordId) -> Result<u32> {
+    let len = frame_len_u32(json_bytes.len(), id)?;
     let len_le = len.to_le_bytes();
     let mut hasher = crc32fast::Hasher::new();
     hasher.update(&len_le);
@@ -454,11 +455,13 @@ impl PayloadStore {
     }
 
     /// Stream payloads for `slots_to_write` (`None` = tombstone) into `out_path` atomically,
-    /// copying untouched disk frames raw without JSON re-parse/re-serialize.
+    /// copying untouched disk frames raw without JSON re-parse/re-serialize. `id_of(slot)` names
+    /// the record in the error for a payload of 4 GiB or more.
     pub fn write_generation(
         &self,
         slots_to_write: &[Option<usize>],
         out_path: &Path,
+        id_of: impl Fn(usize) -> RecordId,
     ) -> Result<Vec<Option<PayloadSpan>>> {
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent)?;
@@ -487,7 +490,7 @@ impl PayloadStore {
                         let val = vec[old_slot].as_deref().unwrap_or(&Value::Null);
                         let bytes = serde_json::to_vec(val)
                             .expect("serde_json::Value serialization is infallible");
-                        let len = write_frame(&mut w, &bytes)?;
+                        let len = write_frame(&mut w, &bytes, id_of(old_slot))?;
                         spans.push(Some(PayloadSpan { offset, len }));
                         offset += 4 + (len as u64) + 4;
                     }
@@ -500,7 +503,7 @@ impl PayloadStore {
                         if let Some(val) = delta.get(&old_slot) {
                             let bytes = serde_json::to_vec(&**val)
                                 .expect("serde_json::Value serialization is infallible");
-                            let len = write_frame(&mut w, &bytes)?;
+                            let len = write_frame(&mut w, &bytes, id_of(old_slot))?;
                             spans.push(Some(PayloadSpan { offset, len }));
                             offset += 4 + (len as u64) + 4;
                         } else if let Some(span) = base_spans.get(old_slot).copied().flatten() {
@@ -514,7 +517,7 @@ impl PayloadStore {
                             offset += full_frame.len() as u64;
                         } else {
                             let bytes = b"null";
-                            let len = write_frame(&mut w, bytes)?;
+                            let len = write_frame(&mut w, bytes, id_of(old_slot))?;
                             spans.push(Some(PayloadSpan { offset, len }));
                             offset += 4 + (len as u64) + 4;
                         }

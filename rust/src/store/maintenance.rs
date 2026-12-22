@@ -105,6 +105,16 @@ impl VerifiedStore {
         self.maintenance().succeeded(task);
     }
 
+    /// A checkpoint was installed, which gave `inner`. A full one leaves no chunks, so a fold that
+    /// failed has nothing left to do.
+    pub(super) fn checkpoint_succeeded(&self, inner: &StoreInner) {
+        let mut m = self.maintenance();
+        m.succeeded(Task::Checkpoint);
+        if inner.disk.chunks.is_empty() {
+            m.succeeded(Task::Fold);
+        }
+    }
+
     pub(super) fn admit_maintenance(
         &self,
         task: Task,

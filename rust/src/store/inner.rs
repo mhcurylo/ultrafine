@@ -12,7 +12,7 @@ use crate::disk::manifest::{
     wal_file_name,
 };
 use crate::disk::segment::Segment;
-use crate::disk::wal::{WalOp, WalSync, WalWriter, check_frame_lens};
+use crate::disk::wal::{WalOp, WalSync, WalWriter};
 use crate::engine::{DocRec, UfvCheck, VerifiedIndex, padded_dim_for, u_sq_bound};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::MetaLayers;
@@ -155,8 +155,8 @@ pub(super) struct Appended {
 }
 
 /// Append one call's frames with no store lock held; the caller holds the writer mutex. A
-/// failed write poisons the store (a torn frame would hide every later one from replay). A
-/// record too long for the format is refused before anything is written.
+/// failed write poisons the store (a torn frame would hide every later one from replay).
+/// Pre: `ops` pass `check_frame_lens`.
 pub(super) fn append_frames(
     wal: &Mutex<WalWriter>,
     sync: &WalSync,
@@ -164,7 +164,6 @@ pub(super) fn append_frames(
     ops: &[WalOp],
 ) -> Result<Appended> {
     sync.check()?;
-    check_frame_lens(ops)?;
     let mut wal = wal.lock().unwrap_or_else(PoisonError::into_inner);
     let before = wal.bytes_written();
     wal.note_durable(sync.synced_seq());
@@ -486,9 +485,11 @@ impl StoreInner {
         let slots_to_write: Vec<Option<usize>> = (0..self.tombstones.len())
             .map(|s| (!self.tombstones.get(s)).then_some(s))
             .collect();
-        let spans = self
-            .payloads
-            .write_generation(&slots_to_write, &gen_dir.join("payloads.bin"))?;
+        let spans = self.payloads.write_generation(
+            &slots_to_write,
+            &gen_dir.join("payloads.bin"),
+            |s| self.slot_to_id[s],
+        )?;
         let segment = Segment {
             from: 0,
             dim: self.dim,
@@ -720,9 +721,11 @@ impl StoreInner {
         self.durability == Durability::Wal
     }
 
-    /// Whether writes are logged: a [`Durability::Wal`] store with an open WAL.
+    /// Whether writes build WAL frames: a [`Durability::Wal`] store with a directory. Before its
+    /// first checkpoint there is no WAL to append them to; their lengths are checked all the same,
+    /// because a record that this checkpoint then refused would poison the store.
     pub(super) fn logs_to_wal(&self) -> bool {
-        self.wal_durable() && self.persist_dir.is_some() && self.wal.is_some()
+        self.wal_durable() && self.persist_dir.is_some()
     }
 
     /// The WAL writer, locked (`None` without a WAL).
@@ -889,7 +892,9 @@ impl StoreInner {
             })?;
             let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
             let payload_path = gen_dir.join("payloads.bin");
-            let spans = self.payloads.write_generation(&opt_slots, &payload_path)?;
+            let spans = self
+                .payloads
+                .write_generation(&opt_slots, &payload_path, |s| self.slot_to_id[s])?;
             let segment = Segment {
                 from: 0,
                 dim: self.dim,

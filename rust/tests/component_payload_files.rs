@@ -16,7 +16,7 @@ fn file_of(path: &Path, n: usize, tag: &str) -> (PayloadFile, Vec<PayloadSpan>) 
         mem.push(json!({ "tag": tag, "i": i }));
     }
     let write: Vec<Option<usize>> = (0..n).map(Some).collect();
-    let spans = mem.write_generation(&write, path).unwrap();
+    let spans = mem.write_generation(&write, path, |_| 0.into()).unwrap();
     let spans: Vec<PayloadSpan> = spans.into_iter().map(Option::unwrap).collect();
     (PayloadFile::open(path).unwrap(), spans)
 }

@@ -3,6 +3,8 @@
 use super::VerifiedStore;
 use super::inner::validate_exact_vector;
 #[cfg(doc)]
+use super::options::Durability;
+#[cfg(doc)]
 use super::types::ExactVector;
 use super::types::{ExactRecord, UpsertRecord};
 use super::version::{Planned, Update, plan_tombstones};
@@ -75,9 +77,9 @@ impl VerifiedStore {
     /// # Errors
     /// `DimMismatch` when a vector's length differs from the store's dimension (or, on an empty
     /// store, from the first record's); `NonFiniteVector`, `NormOutOfRange`; `InvalidParameter`
-    /// for a payload that is not an object or has a bad expiry, or a logged record of 4 GiB or
-    /// more; `Io` / `CorruptIndex` when a replaced record's payload cannot be read. Nothing is
-    /// written on error.
+    /// for a payload that is not an object or has a bad expiry, or a record of 4 GiB or more
+    /// (with [`Durability::Manual`], only at the checkpoint); `Io` / `CorruptIndex` when a
+    /// replaced record's payload cannot be read. Nothing is written on error.
     ///
     /// Every write also fails with `ReadOnlyStore`, `StoreClosed` or `StorePoisoned` on a
     /// handle that cannot write, and with `Io` when the WAL append or sync fails, which poisons
@@ -559,6 +561,7 @@ impl VerifiedStore {
         guard.build_payload_index(field, kind)?;
         if guard.wal_durable() {
             guard.checkpoint_inner()?;
+            self.checkpoint_succeeded(&guard);
         }
         Ok(())
     }
@@ -573,6 +576,7 @@ impl VerifiedStore {
         let removed = Arc::make_mut(&mut guard.meta_index).drop_field(field);
         if removed && guard.wal_durable() {
             guard.checkpoint_inner()?;
+            self.checkpoint_succeeded(&guard);
         }
         Ok(removed)
     }

@@ -523,6 +523,11 @@ fn an_oversized_record_changes_nothing() {
         assert!(matches!(e, UltrafineError::InvalidParameter(_)), "{e}");
         assert!(e.to_string().contains("the limit is 200"), "{e}");
     }
+    let e = s.replace_payload(rid("x"), long()).unwrap_err();
+    assert!(
+        e.to_string().contains(&format!("record {} ", rid("x"))),
+        "{e}"
+    );
     assert_eq!(hash(&s), want);
     assert_eq!(fs::read(&wal).unwrap(), bytes);
     s.upsert(vec![rec("ok", 1)]).unwrap();
@@ -535,13 +540,71 @@ fn an_oversized_record_changes_nothing() {
         .create(&dir)
         .unwrap();
     m.upsert(vec![rec("x", 0).with_payload(long())]).unwrap();
-    assert!(matches!(
-        m.checkpoint(),
-        Err(UltrafineError::InvalidParameter(_))
-    ));
+    for res in [m.checkpoint(), m.compact()] {
+        let e = res.unwrap_err();
+        assert!(matches!(e, UltrafineError::InvalidParameter(_)), "{e}");
+        assert!(
+            e.to_string().contains(&format!("record {} ", rid("x"))),
+            "{e}"
+        );
+    }
     m.replace_payload(rid("x"), json!({})).unwrap();
     m.checkpoint().unwrap();
+
+    // Before the first checkpoint there is no WAL either, and a failed one would poison.
+    let w = options(true).create(tmp.path().join("wal")).unwrap();
+    let e = w
+        .upsert(vec![rec("y", 1).with_payload(long())])
+        .unwrap_err();
+    assert!(
+        e.to_string().contains(&format!("record {} ", rid("y"))),
+        "{e}"
+    );
+    assert!(w.is_empty());
+    w.upsert(vec![rec("y", 1)]).unwrap();
+    assert!(w.get(rid("y")).unwrap().is_some());
     inject_max_frame_len(u32::MAX);
+}
+
+/// An error is dropped once other work has done what the failed task was for.
+#[test]
+fn a_maintenance_error_ends_with_its_cause() {
+    let _serial = serial();
+    let tmp = TempDir::new().unwrap();
+    let s = open(tmp.path(), true);
+    s.upsert(recs("b", 1100)).unwrap();
+    s.checkpoint().unwrap();
+
+    // A payload index is recorded by a checkpoint of its own.
+    for create in [true, false] {
+        s.upsert(vec![rec("x", 0)]).unwrap();
+        inject_sync_failure(Some(0));
+        assert!(is_io(&s.checkpoint()));
+        assert!(s.stats().maintenance_error.is_some());
+        if create {
+            s.create_payload_index("i", FieldIndexType::Integer)
+                .unwrap();
+        } else {
+            assert!(s.drop_payload_index("i").unwrap());
+        }
+        assert_eq!(s.stats().maintenance_error, None);
+    }
+
+    // A fold fails after its checkpoint; a delta checkpoint leaves its chunks, a full one none.
+    s.upsert(vec![rec("y", 0)]).unwrap();
+    trace_io_steps();
+    s.checkpoint().unwrap();
+    let is_sync = |s: &&IoStep| !matches!(s, IoStep::Rename(_));
+    let checkpoint_syncs = trace_io_steps().iter().filter(is_sync).count() as u64;
+    s.upsert(recs("c", 1500)).unwrap();
+    inject_sync_failure(Some(checkpoint_syncs));
+    assert!(is_io(&s.checkpoint()));
+    let e = s.stats().maintenance_error.unwrap();
+    assert!(e.starts_with("Fold failed"), "{e}");
+    s.clear().unwrap();
+    assert!(s.stats().maintenance_error.is_some());
+    s.checkpoint().unwrap();
+    assert_eq!(s.stats().maintenance_error, None);
 }
 
 /// A failed compaction of a store with payload indexes and a cluster key: the key stays, and

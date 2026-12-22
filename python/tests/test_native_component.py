@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 from typing import Any, Callable
 import uuid
@@ -618,6 +619,28 @@ def test_damage_to_synced_wal_writes_is_refused_and_recoverable(tmp_path: Path) 
         assert reader.backup(tmp_path / "recovered") == 2
     with VerifiedStore.load(tmp_path / "recovered") as recovered:
         assert len(recovered) == 2 and recovered.get(1) and not recovered.get(2)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores directory permissions"
+)
+def test_maintenance_error_is_reported_until_a_compaction_succeeds(tmp_path: Path) -> None:
+    store_dir = tmp_path / "s"
+    with VerifiedStore.open_or_create(store_dir, dim=8) as store:
+        store.upsert(np.eye(8, dtype=np.float32), ids=range(8))
+        mode = store_dir.stat().st_mode
+        store_dir.chmod(0o555)
+        try:
+            with pytest.raises(OSError):
+                store.compact()
+            error = store.stats()["maintenance_error"]
+            assert error is not None and error.startswith("Compaction failed: ")
+            assert store.delete([0]) == 1 and store.get(1)
+        finally:
+            store_dir.chmod(mode)
+        store.compact()
+        assert store.stats()["maintenance_error"] is None
+        assert len(store) == 7
 
 
 def test_index_load_refuses_a_damaged_file(tmp_path: Path) -> None:

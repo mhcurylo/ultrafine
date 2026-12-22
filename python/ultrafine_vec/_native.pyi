@@ -790,6 +790,9 @@ class VerifiedStore:
         and every 64 KiB block of every generation file against ``checksums.bin``. Damage is
         reported, not raised. Only flushed WAL frames are seen.
 
+        Damage to the last synced writes cannot be told from a crash when nothing was written
+        after their sync: it is reported as ``wal_torn_tail``, with ``ok`` true.
+
         Raises:
             UltrafineValueError: the store has no directory.
         """
@@ -810,6 +813,8 @@ class VerifiedStore:
     def verify_dir(path: str | os.PathLike[str], /) -> VerifyReport:
         """Like ``verify()`` without opening the store (works on stores too damaged to open).
 
+        Damage to the last synced writes reads as a torn tail here too.
+
         Raises:
             FileNotFoundError: `path` holds no store.
             StoreLockedError: a writer has `path` open.
@@ -820,6 +825,8 @@ class VerifiedStore:
 
         Raises:
             OSError: as for ``compact``.
+            UltrafineValueError: a payload of 4 GiB or more in a ``durability="manual"`` store.
+                The message names its record; replace or delete it and call again.
         """
     def flush(self) -> None:
         """Flush pending WAL writes to disk."""

@@ -74,7 +74,8 @@ FsyncPolicy = Literal["every_op", "group_commit", "batched", "none"]
 Durability = Literal["wal", "manual"]
 """``wal``: every write is logged (synced per ``fsync_policy``) before it returns. ``manual``:
 writes reach the directory only through ``checkpoint()`` or ``save()``; a crash or ``close()``
-loses the rest."""
+loses the rest. A payload of 4 GiB or more is refused by those calls, not by the write; the error
+names its record."""
 PayloadIndexKind = Literal["keyword", "integer", "float", "bool", "datetime"]
 CheckStatus = Literal["ok", "corrupt", "missing", "unchecked"]
 
@@ -290,7 +291,7 @@ class StoreStats(TypedDict):
     expired_unpurged: int
     maintenance_error: str | None
     """Compactions, checkpoints and folds that failed without harming the store, until one of
-    the same kind (or a compaction) succeeds. The write that made one due succeeded; later
+    the same kind (or a compaction) succeeds, or for a fold a full checkpoint. The write that made one due succeeded; later
     writes try again, at growing intervals."""
 
 

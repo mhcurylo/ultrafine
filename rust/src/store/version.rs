@@ -4,7 +4,7 @@ use super::VerifiedStore;
 use super::inner::{StoreInner, append_frames};
 use super::maintenance::Task;
 use crate::disk::config::FsyncPolicy;
-use crate::disk::wal::{WalOp, WalSync};
+use crate::disk::wal::{WalOp, WalSync, check_frame_lens};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::sparse::SparseVector;
@@ -202,7 +202,8 @@ impl VerifiedStore {
 
     /// Every write, in one order for every `FsyncPolicy`, under the writer mutex:
     ///
-    /// 1. `plan` validates and builds the call's WAL frames from a shared view (read lock).
+    /// 1. `plan` validates and builds the call's WAL frames from a shared view (read lock); a
+    ///    record too long for the format is refused.
     /// 2. The frames are appended with no store lock held.
     /// 3. `EveryOp`: they are synced, still with no store lock held.
     /// 4. `apply` changes the state under the write lock.
@@ -212,7 +213,7 @@ impl VerifiedStore {
     /// Memory is never ahead of the log. Under `EveryOp` a write is visible only once durable;
     /// under `GroupCommit` and `Batched` it is visible after step 4 and durable after step 5.
     ///
-    /// Every error a write can return for its input or the stored data comes from `plan`, before
+    /// Every error a write can return for its input or the stored data comes from step 1, before
     /// anything is logged or applied. A failed append or sync poisons the store with nothing
     /// applied. `apply` fails only on an I/O fault (re-reading a payload `plan` read, creating
     /// the first index file); that, or a panic anywhere after step 2, poisons the store, and
@@ -241,6 +242,7 @@ impl VerifiedStore {
             Planned::Done(out) => return Ok(out),
             Planned::Apply { ops, change } => (ops, change),
         };
+        check_frame_lens(&ops)?;
         guard
             .ids
             .warm(&guard.slot_to_id, &guard.slot_to_doc_id, &guard.tombstones);

@@ -22,7 +22,8 @@ pub enum Durability {
     Wal,
     /// Writes are not logged. They reach the directory only through
     /// [`VerifiedStore::checkpoint`] or [`VerifiedStore::save`]; a crash, a drop or a
-    /// [`VerifiedStore::close`] loses every write after the last of those calls.
+    /// [`VerifiedStore::close`] loses every write after the last of those calls. A payload of
+    /// 4 GiB or more is refused by those calls, not by the write; the error names its record.
     Manual,
 }
 

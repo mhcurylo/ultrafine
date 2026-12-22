@@ -124,10 +124,14 @@ pub(super) fn frame_len(op: &WalOp) -> usize {
 /// Whether every frame's body, and so every length inside it, fits its `u32` prefix.
 ///
 /// # Errors
-/// `InvalidParameter` for the first that does not.
+/// `InvalidParameter`, naming its record, for the first that does not.
 pub(crate) fn check_frame_lens(ops: &[WalOp]) -> Result<()> {
-    ops.iter()
-        .try_for_each(|op| crate::disk::durable::frame_len_u32(frame_len(op) - 8).map(drop))
+    ops.iter().try_for_each(|op| match op {
+        WalOp::Upsert { id, .. } | WalOp::Delete { id } | WalOp::UpdatePayload { id, .. } => {
+            crate::disk::durable::frame_len_u32(frame_len(op) - 8, *id).map(drop)
+        }
+        WalOp::Clear => Ok(()),
+    })
 }
 
 /// Pre: `op` passes [`check_frame_lens`].

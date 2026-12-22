@@ -317,7 +317,9 @@ fn component_payload_corruption_failures_caught() {
     let mut ps = PayloadStore::open_disk(&pbin, vec![None]).unwrap();
     assert_eq!(ps.read_value(0).unwrap(), Value::Null);
     let out_p = tmp.path().join("null_out.bin");
-    let out_spans = ps.write_generation(&[Some(0)], &out_p).unwrap();
+    let out_spans = ps
+        .write_generation(&[Some(0)], &out_p, |_| 0.into())
+        .unwrap();
     assert_eq!(out_spans.len(), 1);
     ps.clear();
     assert!(!ps.is_disk_backed());

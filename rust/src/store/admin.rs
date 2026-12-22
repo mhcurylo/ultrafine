@@ -119,6 +119,10 @@ impl VerifiedStore {
     /// Only what is on disk is checked: WAL frames still buffered under
     /// [`FsyncPolicy::Batched`](crate::FsyncPolicy) / `None` are not seen until [`Self::flush`].
     ///
+    /// Damage to the last synced WAL frames cannot be told from a crash when nothing was written
+    /// after their sync: it is reported as [`VerifyReport::wal_torn_tail`], with
+    /// [`VerifyReport::is_ok`] true.
+    ///
     /// # Errors
     /// `InvalidParameter` for an in-memory store; `Io` when the directory cannot be reached;
     /// `UnsupportedFormat` for a store of another format version. Damage is reported in
@@ -136,7 +140,7 @@ impl VerifiedStore {
 
     /// [`Self::verify`] a store directory without opening it, under a shared `.lock` (fails
     /// with [`UltrafineError::StoreLocked`] while a writer holds it). Works on stores too
-    /// damaged to open.
+    /// damaged to open. Damage to the last synced WAL frames reads as a torn tail here too.
     ///
     /// # Errors
     /// `StoreLocked`; `UnsupportedFormat`; `Io` when `dir` does not exist or the lock file cannot be opened. Damaged

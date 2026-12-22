@@ -150,12 +150,15 @@ pub fn inject_max_frame_len(bytes: u32) {
     MAX_FRAME_LEN.set(bytes);
 }
 
-/// `len` as the `u32` length prefix of a WAL frame body or payload.
+/// `len` as the `u32` length prefix of the WAL frame body or payload of record `id`.
 ///
 /// # Errors
-/// `InvalidParameter` when it does not fit.
+/// `InvalidParameter`, naming `id`, when it does not fit.
 #[inline]
-pub(crate) fn frame_len_u32(len: usize) -> crate::error::Result<u32> {
+pub(crate) fn frame_len_u32(
+    len: usize,
+    id: crate::record_id::RecordId,
+) -> crate::error::Result<u32> {
     #[cfg(feature = "test-nosync")]
     let max = MAX_FRAME_LEN.get();
     #[cfg(not(feature = "test-nosync"))]
@@ -165,7 +168,7 @@ pub(crate) fn frame_len_u32(len: usize) -> crate::error::Result<u32> {
         .filter(|&l| l <= max)
         .ok_or_else(|| {
             crate::error::UltrafineError::InvalidParameter(format!(
-                "a record takes {len} bytes on disk; the limit is {max}"
+                "record {id} takes {len} bytes on disk; the limit is {max}"
             ))
         })
 }
