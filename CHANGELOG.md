@@ -24,6 +24,7 @@ Data safety:
 - Writes after `load(...)`, or to a Python `VerifiedStore` with a directory, were lost on close or crash unless you saved. They are logged by default.
 - Creating a store in a directory that already held one started an empty store over it. It fails.
 - When several threads or processes created a store in one directory at the same time, one could start an empty store over records that another had already stored. The directory is locked before it is checked. `create` on a store that another handle holds fails with `StoreLocked`.
+- `backup` could overwrite a store that another process created in the destination at the same moment. It locks the destination and checks again that it is empty.
 - `StoreManager.delete_collection` could delete the directory while another process had just opened it. It fails with `StoreLocked` and deletes nothing.
 - Opening a store with the wrong `dim` or `metric` ignored the mismatch. It fails.
 - `rig-ultrafine`: when replacing a document failed, for example on a vector of the wrong size, the old document was already deleted. It is kept, and searches no longer see a moment without it.

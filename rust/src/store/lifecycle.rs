@@ -28,6 +28,19 @@ fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
     )
 }
 
+/// Refuse a backup destination that holds anything but a `.lock`.
+fn check_empty(dest: &Path) -> Result<()> {
+    for entry in fs::read_dir(dest)? {
+        if entry?.file_name() != ".lock" {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "backup destination '{}' is not empty",
+                dest.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl VerifiedStore {
     /// Checkpoint current state atomically (a delta chunk, or a new generation; see
     /// `store::chunks`) and reset the WAL; then fold the chunks into a new Main if they are due.
@@ -310,7 +323,7 @@ impl VerifiedStore {
         guard.write_copy(dst_path)
     }
 
-    /// Live backup into a new (or empty) directory `dest`: the immutable Main generation
+    /// Live backup into a new (or empty, but for a `.lock`) directory `dest`, locked meanwhile: the immutable Main generation
     /// and delta chunks are hard-linked (copied when linking fails, e.g. across filesystems) and the
     /// WAL is copied up to this handle's `last_seq`; `manifest.json` is written last, so a
     /// crash mid-backup leaves no openable half-store. Returns the backup's `last_seq`.
@@ -325,7 +338,8 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `InvalidParameter` for an in-memory / non-WAL-persisted store (use `snapshot`), a
-    /// non-empty `dest`, or `dest` inside / equal to the store directory; `Io`.
+    /// non-empty `dest`, or `dest` inside / equal to the store directory; `StoreLocked` when
+    /// another handle holds `dest`; `Io`.
     pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
         self.backup_to(dest.as_ref())
     }
@@ -350,13 +364,9 @@ impl VerifiedStore {
                 ));
             }
         };
+        // Before the lock, so that a refused directory gets no `.lock`.
         if dest.exists() {
-            if fs::read_dir(dest)?.next().is_some() {
-                return Err(UltrafineError::InvalidParameter(format!(
-                    "backup destination '{}' is not empty",
-                    dest.display()
-                )));
-            }
+            check_empty(dest)?;
         } else {
             create_dir_synced(dest)?;
         }
@@ -366,6 +376,8 @@ impl VerifiedStore {
                 "backup destination must be outside the store directory".to_string(),
             ));
         }
+        let _dest_lock = DirLock::acquire(dest)?;
+        check_empty(dest)?;
 
         let manifest = read_manifest(&src)?;
         if manifest.gen_id != guard.gen_id {

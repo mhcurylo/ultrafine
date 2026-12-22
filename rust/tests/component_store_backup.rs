@@ -5,6 +5,7 @@ use ids::{IdName, rid};
 
 use std::fs;
 use std::path::Path;
+use std::sync::Barrier;
 
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
@@ -289,4 +290,69 @@ fn backup_rejects_bad_sources_and_destinations() {
         ro.backup(tmp.path().join("e")),
         Err(UltrafineError::CorruptIndex(_))
     ));
+}
+
+/// A destination is refused before it is touched when it holds files, and while a handle that
+/// has not written yet holds it; a `.lock` left behind does not count as content.
+#[test]
+fn a_refused_backup_destination_is_left_alone() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(&tmp.path().join("src"));
+    s.upsert(vec![rec("a", 1)]).unwrap();
+
+    let other = tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("notes.txt"), b"mine").unwrap();
+    assert!(matches!(
+        s.backup(&other),
+        Err(UltrafineError::InvalidParameter(m)) if m.contains("not empty")
+    ));
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+
+    let dest = tmp.path().join("dest");
+    let held = VerifiedStore::options().create(&dest).unwrap();
+    assert!(matches!(
+        s.backup(&dest),
+        Err(UltrafineError::StoreLocked { .. })
+    ));
+    drop(held);
+    s.backup(&dest).unwrap();
+    assert_eq!(state(&open(&dest)), state(&s));
+}
+
+/// Whoever comes first, a write acknowledged at the destination stays there.
+#[test]
+fn a_backup_racing_with_a_creator_keeps_its_writes() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(&tmp.path().join("src"));
+    s.upsert(vec![rec("a", 1)]).unwrap();
+    for round in 0..100 {
+        let dest = tmp.path().join(format!("dest{round}"));
+        fs::create_dir(&dest).unwrap();
+        let start = Barrier::new(2);
+        let (backed_up, written) = std::thread::scope(|sc| {
+            let creator = sc.spawn(|| {
+                start.wait();
+                let made = VerifiedStore::options()
+                    .dim(DIM)
+                    .metric(Metric::Dot)
+                    .open_or_create(&dest)?;
+                made.upsert(vec![rec("mine", 2)])
+            });
+            start.wait();
+            (s.backup(&dest).is_ok(), creator.join().unwrap().is_ok())
+        });
+        assert!(backed_up || written, "round {round}: neither got the lock");
+        let end = open(&dest);
+        assert_eq!(
+            end.get(rid("mine")).unwrap().is_some(),
+            written,
+            "round {round}"
+        );
+        assert_eq!(
+            end.get(rid("a")).unwrap().is_some(),
+            backed_up,
+            "round {round}"
+        );
+    }
 }

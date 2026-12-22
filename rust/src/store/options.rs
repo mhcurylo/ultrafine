@@ -272,7 +272,8 @@ impl StoreOptions {
     ///
     /// # Errors
     /// `Io` with [`std::io::ErrorKind::AlreadyExists`] if `dir` already holds a store
-    /// (`manifest.json`); `StoreLocked` if another handle holds `dir`; `InvalidDim` and
+    /// (`manifest.json`); `StoreLocked` if another handle holds `dir`, whether or not a store is
+    /// there yet; `InvalidDim` and
     /// `InvalidParameter` as for [`Self::in_memory`]; `Io` if `dir` cannot be created.
     pub fn create(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
         let dir = dir.as_ref();

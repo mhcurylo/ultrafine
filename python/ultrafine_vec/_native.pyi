@@ -538,8 +538,8 @@ class VerifiedStore:
         ``sparse`` rows are the stored integer weights (``list_page``'s ``sparse``), never rescaled.
 
         Raises:
-            UltrafineValueError: a code or norm is out of range, or a column's length differs from
-                the number of rows.
+            UltrafineValueError: a code or norm is out of range, a column's length differs from
+                the number of rows, or a payload nests too deeply (see ``upsert``).
         """
     def update(
         self,
@@ -552,7 +552,7 @@ class VerifiedStore:
         """Replace the vector, the payload or both of an existing record; False if missing.
 
         Raises:
-            UltrafineValueError: neither is given.
+            UltrafineValueError: neither is given, or `payload` nests too deeply (see ``upsert``).
         """
     def delete(self, ids: Sequence[RecordIdLike], /) -> int:
         """Delete records by id; returns the number deleted."""
@@ -719,10 +719,15 @@ class VerifiedStore:
 
         Raises:
             UltrafineValueError: the store has no WAL directory (use ``snapshot``), or `path` is
-                not empty.
+                not empty (a ``.lock`` file aside).
+            StoreLockedError: another handle has `path` open.
         """
     def patch_payload(self, id: RecordIdLike, patch: Mapping[str, object], /) -> bool:
-        """Merge `patch` into a record's payload; False if the record is missing."""
+        """Merge `patch` into a record's payload; False if the record is missing.
+
+        Raises:
+            UltrafineValueError: `patch` or the merged payload nests too deeply (see ``upsert``).
+        """
     def create_payload_index(self, field: str, kind: PayloadIndexKind, /) -> None:
         """Create a payload index on `field`."""
     def drop_payload_index(self, field: str, /) -> bool:
