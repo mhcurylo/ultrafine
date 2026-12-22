@@ -36,6 +36,7 @@ mod component_store_cluster;
 mod component_store_concurrent;
 mod component_store_delta;
 mod component_store_errors;
+mod component_store_fuzz;
 mod component_store_io_errors;
 mod component_store_lifecycle;
 mod component_store_maintenance;
