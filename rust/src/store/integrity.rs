@@ -5,7 +5,7 @@ use crate::disk::checksum;
 use crate::disk::manifest::{delta_dir_name, gen_dir_name, read_manifest};
 use crate::disk::segment::{self, SEGMENT_FILE};
 use crate::disk::wal::replay_wal_with;
-use crate::engine::VerifiedIndex;
+use crate::engine::{UfvCheck, VerifiedIndex};
 use crate::error::{Result, UltrafineError};
 use crate::payload::{PayloadSpan, PayloadStore};
 use std::io;
@@ -257,11 +257,11 @@ fn verify_segment(dir: &Path, name: &str, next_from: &mut Option<u64>, report: &
                 }
             }
 
-            // Header, layout sizes and row count; the vector bytes are covered by the checksums.
+            // Header, layout sizes, value ranges and row count. `verify_block_checksums` hashes
+            // the bytes, so they are not hashed here too.
             if seg_dir.join("index.ufv").exists() {
-                report
-                    .checks
-                    .push(match VerifiedIndex::load(&seg_dir, true) {
+                report.checks.push(
+                    match VerifiedIndex::load_checked(&seg_dir, true, UfvCheck::Unchecked) {
                         Err(e) => check_from_err(format!("{prefix}index.ufv"), &e),
                         Ok(idx) if idx.len() != rows => check(
                             "index.ufv",
@@ -280,7 +280,8 @@ fn verify_segment(dir: &Path, name: &str, next_from: &mut Option<u64>, report: &
                                 idx.len()
                             ),
                         ),
-                    });
+                    },
+                );
             } else if rows > 0 {
                 let why = format!("{SEGMENT_FILE} has {rows} slots but no index.ufv");
                 report

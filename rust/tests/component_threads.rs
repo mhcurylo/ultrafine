@@ -9,8 +9,9 @@ use std::num::NonZeroUsize;
 
 use serde_json::json;
 use ultrafine_vec::{
-    FilterExpr, INLINE, Metric, SearchOptions, SparseVector, StoreManager, ThreadBudget, Threads,
-    UltrafineError, UpsertRecord, VerifiedStore, threads_from,
+    ExactRecord, ExactVector, FilterExpr, INLINE, Metric, SearchCertificate, SearchOptions,
+    SparseVector, StoreManager, ThreadBudget, Threads, UltrafineError, UpsertRecord, VerifiedStore,
+    threads_from,
 };
 
 mod common;
@@ -359,6 +360,64 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
                     }
                 }
             }
+        }
+    }
+}
+
+/// Keys one unit apart around the `(k + 1)`-th: the certificate, `sigma` included, is that of the
+/// inline scan for every run on 8 threads. Rows have norm `2^-20` and small codes, so the engine's
+/// `i64` keys are the exact keys (shift 0) and one row's upper end is one unit above all others'.
+#[test]
+fn certificate_is_stable_on_near_equal_keys() {
+    const DIM: usize = 96;
+    const N: u64 = 20_000;
+    let mut q = vec![0f64; DIM];
+    q[0] = 32766.0;
+    q[32..64].fill(45.2);
+    q[64] = 1.0;
+    // The query's codes are `q` rounded; its norm is `2^-20`, the smallest nonzero one.
+    let len = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let tiny: Vec<f64> = q.iter().map(|x| x / len / f64::from(1 << 20)).collect();
+
+    // Code 64 of a filler row and of the one row above them. With query code 1 the keys are the
+    // code itself (dot, hybrid) and `2x - x^2` (L2).
+    for (metric, filler, above, sigma) in [
+        (Metric::Dot, 199i16, 200i16, 202),
+        (Metric::L2, 2, 1, 3),
+        (Metric::Cosine, 199, 200, 202),
+    ] {
+        let s = VerifiedStore::in_memory(Some(DIM), metric).unwrap();
+        let recs = (0..N)
+            .map(|i| {
+                let mut codes = vec![0i16; DIM];
+                match i {
+                    0 | 1 => codes[0] = 32000,
+                    _ if i == N / 2 + 5 => codes[64] = above,
+                    _ => codes[64] = filler,
+                }
+                ExactRecord::new(i, ExactVector { codes, norm_q20: 1 })
+            })
+            .collect();
+        s.upsert_exact(recs).unwrap();
+        let run = |cap: Threads| -> (Vec<String>, SearchCertificate) {
+            let opts = SearchOptions::default().with_k(2).with_threads(cap);
+            if metric == Metric::Cosine {
+                // No row has the term, so the hybrid key is the dot.
+                let sq = SparseVector::new(vec![9], vec![1]).unwrap();
+                let r = s
+                    .search_hybrid(&tiny, &sq, &hybrid_of(&opts, 1, 1))
+                    .unwrap();
+                (r.hits.iter().map(|h| h.id.to_string()).collect(), r.cert)
+            } else {
+                let r = s.search(&tiny, &opts).unwrap();
+                (r.hits.iter().map(|h| h.id.to_string()).collect(), r.cert)
+            }
+        };
+        let want = run(INLINE);
+        assert_eq!(want.0, ["0", "1"], "{metric:?}");
+        assert_eq!(want.1.sigma, sigma, "{metric:?}: {:?}", want.1);
+        for _ in 0..200 {
+            assert_eq!(run(NonZeroUsize::new(8)), want, "{metric:?}");
         }
     }
 }

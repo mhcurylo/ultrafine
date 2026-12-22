@@ -12,6 +12,10 @@ pub(super) struct TopKCollector {
     thresh: u64,
     heap: BinaryHeap<Reverse<u64>>,
     kept: Vec<(u64, usize)>,
+    /// Length of `kept` at which entries below `thresh` are next dropped. At least twice what the
+    /// last drop kept, so all drops together read `O(pushes)` entries however large the tie
+    /// class is.
+    compact_at: usize,
 }
 
 impl TopKCollector {
@@ -22,7 +26,12 @@ impl TopKCollector {
             thresh: 1,
             heap: BinaryHeap::with_capacity(cap),
             kept: Vec::with_capacity(cap),
+            compact_at: Self::min_compact_at(k),
         }
+    }
+
+    fn min_compact_at(k: usize) -> usize {
+        k.saturating_mul(8).max(64)
     }
 
     pub(super) fn push(&mut self, score: u64, slot: usize) {
@@ -38,8 +47,9 @@ impl TopKCollector {
             *self.heap.peek_mut().unwrap() = Reverse(score);
             self.thresh = self.heap.peek().unwrap().0;
             self.kept.push((score, slot));
-            if self.kept.len() >= self.k.saturating_mul(8).max(64) {
+            if self.kept.len() >= self.compact_at {
                 self.kept.retain(|x| x.0 >= self.thresh);
+                self.compact_at = (self.kept.len() * 2).max(Self::min_compact_at(self.k));
             }
         }
     }
@@ -99,16 +109,66 @@ pub(super) fn top_k_with_ties<K: Ord>(
         .into_iter()
         .map(|(sc, slot)| (sc, Reverse(tie_key(slot)), slot))
         .collect();
-    ranked.sort_unstable_by(|a, b| b.cmp(a));
     let beyond = ranked.len().saturating_sub(k);
     let take = match policy {
         TiePolicy::Cut => 0,
         TiePolicy::IncludeAll => beyond,
         TiePolicy::IncludeUpTo(cap) => beyond.min(cap.saturating_sub(k)),
     };
-    ranked.truncate(k + take);
+    // A tie class can be far larger than the result: order only the rows returned.
+    if ranked.len() > k + take {
+        ranked.select_nth_unstable_by(k + take, |a, b| b.cmp(a));
+        ranked.truncate(k + take);
+    }
+    ranked.sort_unstable_by(|a, b| b.cmp(a));
     (
         ranked.into_iter().map(|(s, _, slot)| (slot, s)).collect(),
         beyond - take,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Entries read by `retain` while `scores` are pushed: all of `kept`, at each score above the
+    /// `k`-th that finds `kept` at `compact_at`.
+    fn entries_rescanned(top: &mut TopKCollector, scores: impl Iterator<Item = u64>) -> usize {
+        let mut read = 0;
+        for (slot, s) in scores.enumerate() {
+            if s < top.thresh {
+                continue;
+            }
+            let len = top.kept.len() + 1;
+            if top.heap.len() == top.k && s > top.thresh && len >= top.compact_at {
+                read += len;
+            }
+            top.push(s, slot);
+        }
+        read
+    }
+
+    /// A large tie class at the `k`-th score, then higher scores one by one, each of which leaves
+    /// the class in place: the rescans together stay linear in the pushes.
+    #[test]
+    fn late_higher_scores_do_not_rescan_a_large_tie_class() {
+        let (k, ties) = (1000usize, 100_000usize);
+        let mut top = TopKCollector::new(k);
+        let scores = std::iter::repeat_n(1, ties).chain((2..).take(k - 1));
+        let read = entries_rescanned(&mut top, scores);
+        assert!(read <= 3 * (ties + k), "{read} entries rescanned");
+        assert_eq!(top.finish().len(), ties + k - 1);
+    }
+
+    /// Once the class is dropped the next rescan comes at the small size again.
+    #[test]
+    fn dropping_the_tie_class_lowers_the_next_rescan() {
+        let k = 10;
+        let mut top = TopKCollector::new(k);
+        let ties = std::iter::repeat_n(1u64, 50_000);
+        entries_rescanned(&mut top, ties.chain((2..).take(200_000)));
+        assert_eq!(top.compact_at, 8 * k);
+        assert!(top.kept.len() <= 8 * k);
+        assert_eq!(top.finish().len(), k);
+    }
 }

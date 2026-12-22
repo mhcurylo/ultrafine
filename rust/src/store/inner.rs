@@ -13,7 +13,7 @@ use crate::disk::manifest::{
 };
 use crate::disk::segment::Segment;
 use crate::disk::wal::{WalOp, WalSync, WalWriter};
-use crate::engine::{DocRec, VerifiedIndex, padded_dim_for, u_sq_bound};
+use crate::engine::{DocRec, UfvCheck, VerifiedIndex, padded_dim_for, u_sq_bound};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::MetaLayers;
 use crate::payload::{PayloadSpan, PayloadStore};
@@ -575,7 +575,7 @@ impl StoreInner {
         let gen_dir = dir.join(gen_dir_name(manifest.gen_id));
         let vectors = match self.vectors.as_ref() {
             Some(_) if self.use_mmap => {
-                let main = VerifiedIndex::load(&gen_dir, true)?;
+                let main = VerifiedIndex::load_checked(&gen_dir, true, UfvCheck::Unchecked)?;
                 Some(Vectors::new(main, &self.doc_norms_q20.to_vec())?)
             }
             _ => None,

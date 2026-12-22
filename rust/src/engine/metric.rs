@@ -1,8 +1,10 @@
 //! Score maps: how Stage-1 dot intervals and exact dots become ranking keys.
 
 use super::VerifiedIndex;
+use super::ceilsqrt_u64;
 use super::certify::StreamingTopK;
 use super::query::PreparedQuery;
+use crate::quant::NORM_Q20_LIMIT;
 use crate::types::S_REF;
 
 /// Per-doc record of the integer Dot / L2 map: one 16-byte stream per doc, so
@@ -62,14 +64,21 @@ pub(crate) trait ScoreMap: Sync {
     }
 }
 
-/// Live cutoffs are Stage-1 values (`|x| < 2^61 + 3`), so `c << shift` fits in `i128` below `M`;
-/// the not-yet-pruning sentinel `i64::MIN` maps to `i128::MIN`.
+/// The lazy-skip threshold `(c - 2) << shift` of running cutoff `c`: a doc whose exact upper key
+/// `ub` is below it is one [`StreamingTopK::push`] drops. `push` tests the shifted upper end
+/// `hi = (c' >> s) + (r >> s) + 2` of the key interval `c' -+ r`, and `ub = c' + r` gives
+/// `floor(ub / 2^s) <= hi <= floor(ub / 2^s) + 2`, so `floor(ub / 2^s) < c - 2` implies `hi < c`
+/// (Lean `lazy_skip_implies_push_drop`). A threshold of `c << shift` would also skip docs `push`
+/// keeps, whose `hi` can be the certificate's `sigma`.
+///
+/// Live cutoffs are Stage-1 values (`|x| < 2^61 + 4`), so the shifted value fits in `i128`; the
+/// not-yet-pruning sentinel `i64::MIN` maps to `i128::MIN`.
 #[inline(always)]
-fn cutoff_threshold(c: i64, shift: u32) -> i128 {
+fn skip_threshold(c: i64, shift: u32) -> i128 {
     if c == i64::MIN {
         i128::MIN
     } else {
-        i128::from(c) << shift
+        i128::from(c.saturating_sub(2)) << shift
     }
 }
 
@@ -140,6 +149,27 @@ impl MapBounds {
     }
 }
 
+impl MapBounds {
+    /// Whether every key bound `M` of [`IntMapSpec`] and [`HybridMapSpec`] over docs with these
+    /// bounds is below `2^127`, for any query, any norms `< 2^40` and any weights. The bounds of
+    /// quantized unit rows pass up to dimension `2^30`; loaded columns are checked against it.
+    #[must_use]
+    pub(crate) fn maps_fit(self) -> bool {
+        let u = u128::from(u_sq_bound(self.logical_dim));
+        // `prepare_query` rounds each coordinate to a multiple of its scale (`<= 259`), so the
+        // query residual is at most 130 per coordinate; `q_l2^2 <= U`.
+        let q_res = u128::from(ceilsqrt_u64(self.logical_dim as u64 * 130 * 130));
+        let q_l2 = u128::from(ceilsqrt_u64(u_sq_bound(self.logical_dim)));
+        let (max_r, max_dh) = self.max_rd;
+        let e_max = q_res * u128::from(max_dh) + q_l2 * u128::from(max_r);
+        let n = u128::from(NORM_Q20_LIMIT);
+        let l2 = (2 * n * n)
+            .checked_mul(u + 2 * e_max)
+            .and_then(|m| m.checked_add(n * n * u));
+        l2.is_some_and(|m| m < 1 << 127)
+    }
+}
+
 impl VerifiedIndex {
     /// This index's [`MapBounds`].
     #[must_use]
@@ -178,6 +208,7 @@ impl<'a, const L2: bool> MapSpec for IntMapSpec<'a, L2> {
         let n = u128::from(self.max_norm_q20);
         let a: u128 = if L2 { 2 * u128::from(n_q) } else { 1 };
         // |c| + r <= a n B + (L2) n^2 U = M  (~2^115 at the extremes: N < 2^40, B < 2^34).
+        // `MapBounds::maps_fit` (checked when a segment is loaded) gives M < 2^127.
         let m = a
             .checked_mul(n)
             .and_then(|x| x.checked_mul(b))
@@ -199,12 +230,10 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
         self.stage_rec(self.recs[doc], v, e)
     }
     /// Lazy upper-bound pruning: the exact key is monotone non-decreasing in `D` (`a, N_d >= 0`),
-    /// so `ub = key(v + e)` is its exact upper bound. A doc with `ub < cutoff * 2^s`, i.e.
-    /// `floor(ub / 2^s) < cutoff`, is skipped before the full `(c, r)` map and both shifts; this
-    /// prunes a superset of what the shifted `hi < cutoff` test in `push` would (`floor(ub/2^s)
-    /// <= (c >> s) + (r >> s) + 1`) and is sound for the same reason: `cutoff * 2^s` is at most
-    /// the exact key of a doc already held. Results are unchanged (exact); prune counts can only
-    /// rise. `cutoff << s` is recomputed only when the running cutoff moves.
+    /// so `ub = key(v + e)` is its exact upper bound. A doc with `ub` below [`skip_threshold`] is
+    /// skipped before the full `(c, r)` map and both shifts. `push` would drop every such doc, so
+    /// the partition and the certificate are those of pushing all docs. The threshold is
+    /// recomputed only when the running cutoff moves.
     #[inline(always)]
     fn push_range(
         &self,
@@ -214,12 +243,12 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
         buf: &[(i64, u64)],
     ) {
         let mut cut = acc.running_cutoff();
-        let mut tau = cutoff_threshold(cut, self.shift);
+        let mut tau = skip_threshold(cut, self.shift);
         for (j, &(v, e)) in buf.iter().enumerate() {
             let c = acc.running_cutoff();
             if c != cut {
                 cut = c;
-                tau = cutoff_threshold(c, self.shift);
+                tau = skip_threshold(c, self.shift);
             }
             let rec = self.recs[doc_of(j)];
             if self.skips(rec, v, e, tau) {
@@ -240,7 +269,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
     ) {
         debug_assert_eq!(dead.len(), buf.len());
         let mut cut = acc.running_cutoff();
-        let mut tau = cutoff_threshold(cut, self.shift);
+        let mut tau = skip_threshold(cut, self.shift);
         for (j, (&is_dead, &(v, e))) in dead.iter().zip(buf.iter()).enumerate() {
             if is_dead {
                 continue;
@@ -248,7 +277,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
             let c = acc.running_cutoff();
             if c != cut {
                 cut = c;
-                tau = cutoff_threshold(c, self.shift);
+                tau = skip_threshold(c, self.shift);
             }
             let rec = self.recs[doc0 + j];
             if self.skips(rec, v, e, tau) {
@@ -276,7 +305,7 @@ impl<const L2: bool> IntMap<'_, L2> {
         }
     }
 
-    /// Lazy-prune test at threshold `tau = cutoff << s`: the key at the upper end `v + e`.
+    /// Lazy-prune test at `tau` from [`skip_threshold`]: the key at the upper end `v + e`.
     #[inline(always)]
     fn skips(&self, rec: DocRec, v: i64, e: u64, tau: i128) -> bool {
         self.key(rec, v + e as i64) < tau
@@ -365,12 +394,12 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
         buf: &[(i64, u64)],
     ) {
         let mut cut = acc.running_cutoff();
-        let mut tau = cutoff_threshold(cut, self.shift);
+        let mut tau = skip_threshold(cut, self.shift);
         for (j, &(v, e)) in buf.iter().enumerate() {
             let c = acc.running_cutoff();
             if c != cut {
                 cut = c;
-                tau = cutoff_threshold(c, self.shift);
+                tau = skip_threshold(c, self.shift);
             }
             let doc = doc_of(j);
             if self.skips(doc, v, e, tau) {
@@ -391,7 +420,7 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
     ) {
         debug_assert_eq!(dead.len(), buf.len());
         let mut cut = acc.running_cutoff();
-        let mut tau = cutoff_threshold(cut, self.shift);
+        let mut tau = skip_threshold(cut, self.shift);
         for (j, (&is_dead, &(v, e))) in dead.iter().zip(buf.iter()).enumerate() {
             if is_dead {
                 continue;
@@ -399,7 +428,7 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
             let c = acc.running_cutoff();
             if c != cut {
                 cut = c;
-                tau = cutoff_threshold(c, self.shift);
+                tau = skip_threshold(c, self.shift);
             }
             let doc = doc0 + j;
             if self.skips(doc, v, e, tau) {
@@ -416,7 +445,7 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
 }
 
 impl<A: Copy + Into<u64> + Sync> HybridMap<'_, A> {
-    /// Lazy-prune test at threshold `tau = cutoff << s`: the key at the upper end `v + e`.
+    /// Lazy-prune test at `tau` from [`skip_threshold`]: the key at the upper end `v + e`.
     #[inline(always)]
     fn skips(&self, doc: usize, v: i64, e: u64, tau: i128) -> bool {
         self.exact(doc, v + e as i64) < tau
@@ -430,7 +459,7 @@ impl<A: Copy + Into<u64> + Sync> HybridMap<'_, A> {
 #[doc(hidden)]
 #[cfg(feature = "__internals")]
 pub mod lean_bridge {
-    use super::{DocRec, HybridMap, IntMap, ScoreMap, cutoff_threshold};
+    use super::{DocRec, HybridMap, IntMap, ScoreMap, skip_threshold};
 
     /// Dot (`l2 == false`, key `N d`) or L2 (key `(a d - N U) N`) with `N = norm_q20`,
     /// `U = u_sq`.
@@ -447,7 +476,7 @@ pub mod lean_bridge {
         cut: i64,
     ) -> (i64, u64, bool) {
         let recs = [DocRec { norm_q20, u_sq }];
-        let tau = cutoff_threshold(cut, shift);
+        let tau = skip_threshold(cut, shift);
         if l2 {
             let m = IntMap::<true> {
                 recs: &recs,
@@ -486,7 +515,7 @@ pub mod lean_bridge {
             shift,
         };
         let (cq, rq) = m.stage(0, v, e);
-        (cq, rq, m.skips(0, v, e, cutoff_threshold(cut, shift)))
+        (cq, rq, m.skips(0, v, e, skip_threshold(cut, shift)))
     }
 }
 
@@ -501,4 +530,156 @@ pub fn u_sq_bound(dim: usize) -> u64 {
     let h = ((dim as u64).isqrt() + 1).div_ceil(2);
     let n = S_REF as u64 + h + 1;
     n * n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::certify::{StreamingPartition, certify_topk_scores};
+    use super::*;
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    /// Push `scores` through the scan loop's `push_range` in the piece order and with the shared
+    /// cutoff of a parallel scan, and compare the partition with certifying every mapped interval.
+    fn assert_partition_is_certify<M: ScoreMap>(
+        map: &M,
+        scores: &[(i64, u64)],
+        k: usize,
+        rng: &mut Lcg,
+        what: &str,
+    ) {
+        let n = scores.len();
+        let staged: Vec<(i64, u64)> = (0..n)
+            .map(|d| map.stage(d, scores[d].0, scores[d].1))
+            .collect();
+        let want = certify_topk_scores(k, &staged);
+
+        let n_pieces = 1 + rng.below(8) as usize;
+        let piece = n.div_ceil(n_pieces);
+        let mut order: Vec<usize> = (0..n.div_ceil(piece)).collect();
+        for i in (1..order.len()).rev() {
+            order.swap(i, rng.below(i as u64 + 1) as usize);
+        }
+        let shared = std::sync::atomic::AtomicI64::new(i64::MIN);
+        let masked = rng.below(2) == 0;
+        let mut pieces: Vec<Option<StreamingTopK>> = order.iter().map(|_| None).collect();
+        for &p in &order {
+            let mut acc = StreamingTopK::new(k, n);
+            let end = ((p + 1) * piece).min(n);
+            let mut at = p * piece;
+            while at < end {
+                let to = (at + 1 + rng.below(40) as usize).min(end);
+                acc.sync_cutoff(&shared);
+                if masked {
+                    let dead = vec![false; to - at];
+                    map.push_range_masked(&mut acc, at, at, &dead, &scores[at..to]);
+                } else {
+                    map.push_range(&mut acc, at, |j| at + j, &scores[at..to]);
+                }
+                acc.sync_cutoff(&shared);
+                at = to;
+            }
+            pieces[p] = Some(acc);
+        }
+        let mut all = pieces.into_iter().flatten();
+        let mut acc = all.next().unwrap();
+        all.for_each(|p| acc.merge(p));
+        let StreamingPartition {
+            sure_winners,
+            boundary,
+            tau,
+            sigma,
+            pruned_count,
+        } = acc.finalize(n);
+        let winners: Vec<usize> = sure_winners.iter().map(|w| w.0).collect();
+        assert_eq!(
+            (winners, boundary, tau, sigma, pruned_count),
+            (
+                want.sure_winners,
+                want.boundary,
+                want.tau,
+                want.sigma,
+                want.pruned_count
+            ),
+            "{what} k={k} n={n}"
+        );
+    }
+
+    /// The lazy skip never changes the certificate, for any split of the docs into pieces and any
+    /// shared cutoff. Keys lie a few units apart, where the exact upper key and the shifted upper
+    /// end straddle a cutoff, at shift 0 and above.
+    #[test]
+    fn lazy_skip_leaves_the_certificate_unchanged() {
+        let mut rng = Lcg(17);
+        for round in 0..600 {
+            let n = 2 + rng.below(200) as usize;
+            let k = 1 + rng.below(12.min(n as u64)) as usize;
+            let shift = [0, 0, 1, 5][round % 4];
+            let scores: Vec<(i64, u64)> = (0..n)
+                .map(|_| (rng.below(12) as i64 - 6, rng.below(3)))
+                .collect();
+            let recs: Vec<DocRec> = (0..n)
+                .map(|_| DocRec {
+                    norm_q20: 1 + rng.below(3),
+                    u_sq: rng.below(9) as u32,
+                })
+                .collect();
+            let sparse: Vec<u32> = (0..n).map(|_| rng.below(3) as u32).collect();
+            let dot = IntMap::<false> {
+                recs: &recs,
+                a: 1,
+                shift,
+            };
+            let l2 = IntMap::<true> {
+                recs: &recs,
+                a: 2,
+                shift,
+            };
+            let hybrid = HybridMap {
+                sparse: &sparse,
+                w_d: 3,
+                c: 2,
+                shift,
+            };
+            assert_partition_is_certify(&dot, &scores, k, &mut rng, "dot");
+            assert_partition_is_certify(&l2, &scores, k, &mut rng, "l2");
+            assert_partition_is_certify(&hybrid, &scores, k, &mut rng, "hybrid");
+            assert_partition_is_certify(&Identity, &scores, k, &mut rng, "cosine");
+        }
+    }
+
+    #[test]
+    fn skip_threshold_does_not_underflow() {
+        assert_eq!(skip_threshold(i64::MIN, 7), i128::MIN);
+        assert_eq!(skip_threshold(i64::MIN + 1, 7), i128::from(i64::MIN) << 7);
+        assert_eq!(skip_threshold(5, 3), 24);
+        assert_eq!(skip_threshold(1, 3), -8);
+    }
+
+    #[test]
+    fn maps_fit_accepts_unit_rows_and_refuses_forged_bounds() {
+        for dim in [1usize, 384, 4096, 1 << 20, 1 << 30] {
+            let r = ceilsqrt_u64(dim as u64 * 128 * 128) as u32;
+            let max_rd = (r, ceilsqrt_u64(u_sq_bound(dim)) as u32 + r);
+            let b = MapBounds {
+                max_rd,
+                logical_dim: dim,
+            };
+            assert!(b.maps_fit(), "dim {dim}");
+        }
+        let forged = MapBounds {
+            max_rd: (u32::MAX, u32::MAX),
+            logical_dim: 384,
+        };
+        assert!(!forged.maps_fit());
+    }
 }

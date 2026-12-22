@@ -7,6 +7,7 @@ import Ultrafine.Guard.Vertical
 import Ultrafine.Guard.Rrf
 import Ultrafine.Guard.TieClass
 import Ultrafine.Guard.MetricCheck
+import Ultrafine.Guard.Streaming
 import Ultrafine.Guard.Segments
 import Ultrafine.Guard.Layers
 

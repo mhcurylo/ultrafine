@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
-use ultrafine_vec::disk::checksum::{BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES, read_checksums};
+use ultrafine_vec::disk::checksum::{
+    BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES, read_checksums, write_checksums,
+};
 use ultrafine_vec::{
-    CheckStatus, Metric, ScrubCursor, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
-    VerifyReport,
+    CheckStatus, Metric, ScrubCursor, SparseVector, UltrafineError, UpsertRecord, VerifiedIndex,
+    VerifiedStore, VerifyReport,
 };
 
 fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
@@ -497,4 +499,68 @@ fn open_rejects_a_sidecar_recording_another_index_length() {
             .len(),
         3000
     );
+}
+
+/// A store checks `index.ufv` against `checksums.bin` only: with a wrong trailer that the sidecar
+/// covers, it opens and verifies, while `VerifiedIndex::load` refuses the file. Every byte of the
+/// file is hashed once per open.
+#[test]
+fn store_does_not_hash_the_index_twice() {
+    let tmp = build(40, 48);
+    let g = gen_dir(tmp.path());
+    let ufv = g.join("index.ufv");
+    let len = fs::metadata(&ufv).unwrap().len() as usize;
+    assert!(VerifiedIndex::load(&g, false).is_ok());
+    flip(&ufv, len - 1);
+    assert!(
+        matches!(VerifiedIndex::load(&g, false), Err(UltrafineError::CorruptIndex(m)) if m.contains("CRC32"))
+    );
+    assert!(!VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());
+    write_checksums(&g).unwrap();
+    assert!(VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());
+    assert_eq!(open(tmp.path(), Some(48)).len(), 40);
+}
+
+/// Forged metadata under matching checksums is an error, not a panic: `r_l2`, `d_hat_l2` and
+/// `u_sq` that would overflow the `i128` keys of a Dot / L2 store.
+#[test]
+fn open_rejects_forged_index_bounds() {
+    let (n, dim) = (40usize, 48usize);
+    for metric in [Metric::Dot, Metric::L2, Metric::Cosine] {
+        let tmp = TempDir::new().unwrap();
+        let store = VerifiedStore::options()
+            .dim(dim)
+            .metric(metric)
+            .create(tmp.path())
+            .unwrap();
+        let recs = (0..n).map(|i| UpsertRecord::new(vec_for(i as u64, dim)));
+        store.upsert(recs.collect::<Vec<_>>()).unwrap();
+        store.checkpoint().unwrap();
+        store.close().unwrap();
+
+        let g = gen_dir(tmp.path());
+        let ufv = g.join("index.ufv");
+        let good = fs::read(&ufv).unwrap();
+        let end = good.len() - 4;
+        let (u_sq, d_hat, r) = (end - 8 * n, end - 12 * n, end - 16 * n);
+        // The last value is a legal squared norm of an `i16` row, but not of a unit row.
+        let unit_bound = 1u64 << 31;
+        for (what, at, value) in [
+            ("r_l2", r, u32::MAX.to_le_bytes().to_vec()),
+            ("d_hat_l2", d_hat, u32::MAX.to_le_bytes().to_vec()),
+            ("u_sq", u_sq, u64::MAX.to_le_bytes().to_vec()),
+            ("u_sq", u_sq, unit_bound.to_le_bytes().to_vec()),
+        ] {
+            let mut b = good.clone();
+            b[at..at + value.len()].copy_from_slice(&value);
+            fs::write(&ufv, &b).unwrap();
+            write_checksums(&g).unwrap();
+            let opened = VerifiedStore::options().load(tmp.path());
+            assert!(
+                matches!(&opened, Err(UltrafineError::CorruptIndex(m)) if m.contains(what)),
+                "{metric:?} {what}: {:?}",
+                opened.err()
+            );
+        }
+    }
 }

@@ -42,6 +42,7 @@ pub(crate) use scan::{SCAN_PAR_MIN_DOCS, ScanMask};
 #[cfg(feature = "__internals")]
 pub use segments::search_segments_f32;
 pub(crate) use segments::{Segment, search_segments, search_segments_batch};
+pub(crate) use ufv::UfvCheck;
 
 /// Compute `padded_dim = logical_dim.next_multiple_of(BLOCK_SIZE)` with validation.
 #[inline]

@@ -2,8 +2,8 @@
 //!
 //! Every file of an immutable checkpoint generation is split into fixed 64 KiB blocks and each
 //! block's CRC32 (hardware-accelerated via `crc32fast`) is recorded, so offline `verify()` and
-//! incremental `scrub()` can detect bit rot anywhere — including inside `UFV3` vector data,
-//! which has no inline checksum.
+//! incremental `scrub()` can detect bit rot anywhere and name the damaged block. `index.ufv` also
+//! ends in a CRC32 of its own, which a store does not check: the blocks cover the whole file.
 //!
 //! Layout (little-endian):
 //! ```text

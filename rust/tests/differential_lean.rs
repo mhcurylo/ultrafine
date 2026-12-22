@@ -752,8 +752,9 @@ fn min_shift(c: i128, r: i128) -> u32 {
     (128 - m.leading_zeros()).saturating_sub(61)
 }
 
-/// Shifts at and above the minimum, and cutoffs around `floor(ub / 2^s)`: one below, equal
-/// (an exact tie `ub = cut 2^s` when `2^s` divides `ub`), one above, and the sentinel.
+/// Shifts at and above the minimum, and cutoffs around the skip boundary `floor(ub / 2^s) + 2`:
+/// one below, equal (an exact tie `ub = (cut - 2) 2^s` when `2^s` divides `ub`), one above, and
+/// the sentinel.
 fn metric_cases(
     kind: &'static str,
     params: &str,
@@ -767,7 +768,7 @@ fn metric_cases(
     let mut out = Vec::new();
     for shift in [s0, s0 + 1, s0 + 6] {
         let q = i64::try_from(ub >> shift).expect("shifted key fits i64");
-        for cut in [q - 1, q, q + 1, i64::MIN] {
+        for cut in [q, q + 1, q + 2, q + 3, i64::MIN] {
             out.push(MetricCase {
                 kind,
                 params: params.to_string(),
@@ -782,7 +783,8 @@ fn metric_cases(
 }
 
 /// Every Dot / L2 / hybrid stage-and-skip step of the engine equals the Lean specification
-/// (`StepOk`): floored centre, `floor + 2` radius, and the strict skip `key(v + e) < cut 2^s`.
+/// (`StepOk`): floored centre, `floor + 2` radius, and the strict skip
+/// `key(v + e) < (cut - 2) 2^s`.
 /// Inputs span the engine's ranges (`N < 2^40`, `U < 2^32`, `a < 2^41`, `|v|, e < 2^36`,
 /// `w < 2^32`, `S < 2^64`), including exact ties at the cutoff.
 #[test]

@@ -61,17 +61,16 @@ pub(crate) fn prefetch_doc_in_tile(
     let sub = lane >> 2;
     let base = tile * tile_code_stride + sub * SUBTILE_BLOCK_BYTES;
     let meta = tile * tile_meta_stride + lane;
-    // SAFETY: `tile` bounds are checked above for all `b in 0..n_blocks` and `lane < TILE_DOCS`.
-    unsafe {
-        prefetch_read_l1(tile_zps.as_ptr().add(meta) as *const u8);
-        prefetch_read_l1(tile_steps.as_ptr().add(meta) as *const u8);
-        let cp = tile_codes.as_ptr().add(base);
-        for b in 0..n_blocks.min(4) {
-            let p = cp.add(b * TILE_BLOCK_BYTES) as *const u8;
-            prefetch_read_l1(p);
-            #[cfg(not(target_vendor = "apple"))]
-            prefetch_read_l1(p.add(64));
-        }
+    // `wrapping_add`: callers prefetch ids they have not bounds-checked yet, so the address may
+    // lie outside the slices. It is only a hint and is never dereferenced.
+    prefetch_read_l1(tile_zps.as_ptr().wrapping_add(meta).cast());
+    prefetch_read_l1(tile_steps.as_ptr().wrapping_add(meta).cast());
+    let cp = tile_codes.as_ptr().cast::<u8>().wrapping_add(base);
+    for b in 0..n_blocks.min(4) {
+        let p = cp.wrapping_add(b * TILE_BLOCK_BYTES);
+        prefetch_read_l1(p);
+        #[cfg(not(target_vendor = "apple"))]
+        prefetch_read_l1(p.wrapping_add(64));
     }
 }
 
@@ -134,6 +133,35 @@ pub(crate) fn pack_doc_into_scratch_tile(
             let mo = b * TILE_DOCS;
             *d_zps.add(mo) = *s_zps.add(mo);
             *d_steps.add(mo) = *s_steps.add(mo);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The addresses of an id past the arrays are formed without pointer overflow and never read.
+    /// Release builds only: the debug assertions refuse such an id.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn prefetching_an_unchecked_id_is_harmless() {
+        for doc in [TILE_DOCS * 5, usize::MAX / 1024] {
+            prefetch_doc_in_tile(1, TILE_BLOCK_BYTES, TILE_DOCS, &[], &[], &[], 0, doc);
+        }
+    }
+
+    #[test]
+    fn prefetching_every_doc_stays_in_bounds() {
+        let (n_blocks, tiles) = (6, 5);
+        let codes = vec![0i8; tiles * n_blocks * TILE_BLOCK_BYTES];
+        let (zps, steps) = (
+            vec![0i16; tiles * n_blocks * TILE_DOCS],
+            vec![1u16; tiles * n_blocks * TILE_DOCS],
+        );
+        for doc in 0..tiles * TILE_DOCS {
+            let (cs, ms) = (n_blocks * TILE_BLOCK_BYTES, n_blocks * TILE_DOCS);
+            prefetch_doc_in_tile(n_blocks, cs, ms, &codes, &zps, &steps, 100, doc);
         }
     }
 }

@@ -1,8 +1,13 @@
-//! `UFV3` index file format: header, layout and (de)serialization.
+//! `UFV3` index file format (version 4): header, layout and (de)serialization.
+//!
+//! Little-endian: the 44-byte header (magic, version, logical and padded dimension, row count,
+//! block size, tile width, `S_REF`), then the columns `tile_codes`, `tile_zps`, `tile_steps`,
+//! `r_l2`, `d_hat_l2`, `u_sq`, then a trailer: the CRC32 of every preceding byte.
 
-use super::VerifiedIndex;
-use super::build::huge_vec;
+use super::build::{MAX_STEP, huge_vec};
 use super::exact::{ExactStore, open_exact_file};
+use super::{VerifiedIndex, ceilsqrt_u64};
+use crate::disk::checksum::{FileChecksums, VerifyingReader};
 use crate::error::{Result, UltrafineError};
 use crate::simd::{TILE_BLOCK_BYTES, TILE_DOCS};
 use crate::types::{BLOCK_SIZE, S_REF};
@@ -14,9 +19,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const UFV3_MAGIC: &[u8; 8] = b"UFV3\0\0\0\0";
 
-const UFV3_VERSION: u32 = 3;
+const UFV3_VERSION: u32 = 4;
 
 const UFV3_HEADER_LEN: usize = 44;
+
+const UFV3_TRAILER_LEN: usize = 4;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -68,7 +75,8 @@ fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout>
     let expected_ufv_len = (UFV3_HEADER_LEN as u64)
         + tile_codes_bytes as u64
         + (tile_meta_bytes as u64) * 2
-        + (r_bytes as u64) * 4;
+        + (r_bytes as u64) * 4
+        + UFV3_TRAILER_LEN as u64;
     let expected_exact_bytes = n_docs * padded_dim * 2;
     Ok(Ufv3Layout {
         n_docs,
@@ -155,6 +163,79 @@ fn read_le_slice<T: LeInt, R: Read>(r: &mut R, slice: &mut [T]) -> std::io::Resu
     }
 }
 
+/// Hashes every byte written through it.
+struct CrcWriter<W> {
+    inner: W,
+    hasher: crc32fast::Hasher,
+}
+
+impl<W: Write> Write for CrcWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// How a load checks the bytes of `index.ufv`. Each choice hashes them at most once.
+#[derive(Clone, Copy)]
+pub(crate) enum UfvCheck<'a> {
+    /// Against the file's own CRC32 trailer.
+    Trailer,
+    /// Against the per-block CRC32s (of the given block size) that `checksums.bin` records for
+    /// the whole file, trailer included. The trailer is not compared.
+    Blocks(&'a FileChecksums, usize),
+    /// Not at all: this process just wrote the file, or the caller checks its blocks separately.
+    Unchecked,
+}
+
+/// Hashes every byte read through it when `hasher` is set.
+struct CrcReader<R> {
+    inner: R,
+    hasher: Option<crc32fast::Hasher>,
+}
+
+impl<R: Read> Read for CrcReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if let Some(h) = &mut self.hasher {
+            h.update(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
+/// Check that each per-row bound is one the quantizer can produce for `i16` rows of `padded_dim`
+/// coordinates. A block step is at most `257` ([`MAX_STEP`]) and rounding is to nearest, so a
+/// coordinate's residual is at most `128`.
+///
+/// Passing does not make a bound right: a value that is too small for its row prunes wrongly and
+/// is caught only by a checksum.
+fn check_row_bounds(padded_dim: usize, r_l2: &[u32], d_hat_l2: &[u32], u_sq: &[u64]) -> Result<()> {
+    const MAX_ABS: u64 = 1 << 15;
+    const MAX_RESIDUAL: u64 = 128;
+    let d = padded_dim as u64;
+    let max_r = ceilsqrt_u64(d * MAX_RESIDUAL * MAX_RESIDUAL);
+    let max_dh = ceilsqrt_u64(d * (MAX_ABS + MAX_RESIDUAL) * (MAX_ABS + MAX_RESIDUAL));
+    let max_u = d * MAX_ABS * MAX_ABS;
+    let max = |col: &[u32]| u64::from(col.iter().copied().max().unwrap_or(0));
+    for (name, got, bound) in [
+        ("r_l2", max(r_l2), max_r),
+        ("d_hat_l2", max(d_hat_l2), max_dh),
+        ("u_sq", u_sq.iter().copied().max().unwrap_or(0), max_u),
+    ] {
+        if got > bound {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "index.ufv {name} {got} exceeds the bound {bound} for dimension {padded_dim}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_ufv3_file(
     ufv_path: &Path,
@@ -175,7 +256,10 @@ pub(super) fn write_ufv3_file(
             .write(true)
             .truncate(true)
             .open(&ufv_tmp)?;
-        let mut w = BufWriter::with_capacity(4 * 1024 * 1024, file);
+        let mut w = CrcWriter {
+            inner: BufWriter::with_capacity(4 * 1024 * 1024, file),
+            hasher: crc32fast::Hasher::new(),
+        };
 
         w.write_all(UFV3_MAGIC)?;
         w.write_all(&UFV3_VERSION.to_le_bytes())?;
@@ -196,6 +280,9 @@ pub(super) fn write_ufv3_file(
         write_le_slice(&mut w, r_l2)?;
         write_le_slice(&mut w, d_hat_l2)?;
         write_le_slice(&mut w, u_sq)?;
+        let crc = w.hasher.finalize();
+        let mut w = w.inner;
+        w.write_all(&crc.to_le_bytes())?;
         w.flush()?;
         crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
@@ -270,23 +357,26 @@ impl VerifiedIndex {
         Ok(())
     }
 
-    /// Load a persisted index from `dir` (`index.ufv` + `exact_i16.bin`, `UFV3`) with strict
-    /// header and body validation.
+    /// Load an index saved by [`Self::save`] from `dir` (`index.ufv` + `exact_i16.bin`).
+    ///
+    /// `index.ufv` ends in a CRC32 of its contents, which is checked here. That catches bit rot
+    /// and truncated or partial writes. It does not authenticate the file: whoever can edit it can
+    /// recompute the CRC32, and altered error bounds that pass the range checks give wrong results
+    /// without an error. Load only files from a source you trust.
+    ///
+    /// `exact_i16.bin` has no checksum here; only its length is checked. A
+    /// [`VerifiedStore`](crate::VerifiedStore) records checksums of both files.
     ///
     /// # Errors
-    /// `CorruptIndex` for a header or body that fails validation; `Io`.
+    /// `CorruptIndex` when `index.ufv` fails its CRC32, was written by another format version, or
+    /// holds values no index has, and when a file has the wrong length; `Io`.
     pub fn load(dir: &Path, use_mmap: bool) -> Result<Self> {
-        Self::load_checked(dir, use_mmap, None)
+        Self::load_checked(dir, use_mmap, UfvCheck::Trailer)
     }
 
-    /// [`Self::load`], also checking every byte of `index.ufv` against its block CRC32s (of
-    /// `block_bytes` each) when `expected` is given (one pass over bytes already in RAM). `exact_i16.bin` is not read
-    /// here; `scrub()` checks it.
-    pub(crate) fn load_checked(
-        dir: &Path,
-        use_mmap: bool,
-        expected: Option<(&crate::disk::checksum::FileChecksums, usize)>,
-    ) -> Result<Self> {
+    /// [`Self::load`] with the bytes of `index.ufv` checked as `check` says. `exact_i16.bin` is
+    /// not read here; `scrub()` checks it.
+    pub(crate) fn load_checked(dir: &Path, use_mmap: bool, check: UfvCheck<'_>) -> Result<Self> {
         let ufv_path = dir.join("index.ufv");
         let exact_path = dir.join("exact_i16.bin");
 
@@ -297,7 +387,11 @@ impl VerifiedIndex {
                 "index.ufv truncated header".to_string(),
             ));
         }
-        if let Some((e, _)) = expected
+        let blocks = match check {
+            UfvCheck::Blocks(e, block_bytes) => Some((e, block_bytes)),
+            UfvCheck::Trailer | UfvCheck::Unchecked => None,
+        };
+        if let Some((e, _)) = blocks
             && e.file_len != ufv_len
         {
             return Err(UltrafineError::CorruptIndex(format!(
@@ -306,11 +400,14 @@ impl VerifiedIndex {
             )));
         }
 
-        let mut reader = crate::disk::checksum::VerifyingReader::new(
-            BufReader::with_capacity(4 * 1024 * 1024, ufv_file),
-            expected.map(|(e, _)| e),
-            expected.map_or(1, |(_, b)| b),
-        );
+        let mut reader = CrcReader {
+            inner: VerifyingReader::new(
+                BufReader::with_capacity(4 * 1024 * 1024, ufv_file),
+                blocks.map(|(e, _)| e),
+                blocks.map_or(1, |(_, b)| b),
+            ),
+            hasher: matches!(check, UfvCheck::Trailer).then(crc32fast::Hasher::new),
+        };
         let mut magic = [0u8; 8];
         reader.read_exact(&mut magic)?;
 
@@ -320,7 +417,8 @@ impl VerifiedIndex {
             let version = u32::from_le_bytes(rest[0..4].try_into().unwrap());
             if version != UFV3_VERSION {
                 return Err(UltrafineError::CorruptIndex(format!(
-                    "unsupported UFV3 version {version}"
+                    "index.ufv has version {version}, this build reads version {UFV3_VERSION}: \
+                     rebuild the index from its vectors"
                 )));
             }
             let logical_dim = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as usize;
@@ -373,11 +471,6 @@ impl VerifiedIndex {
 
             let mut tile_steps = huge_vec(layout.tile_meta_elems, 0u16);
             read_le_slice(&mut reader, &mut tile_steps)?;
-            if tile_steps.contains(&0) {
-                return Err(UltrafineError::CorruptIndex(
-                    "invalid zero step in index.ufv".to_string(),
-                ));
-            }
 
             let mut r_l2 = vec![0u32; layout.n_docs];
             read_le_slice(&mut reader, &mut r_l2)?;
@@ -387,7 +480,22 @@ impl VerifiedIndex {
 
             let mut u_sq = vec![0u64; layout.n_docs];
             read_le_slice(&mut reader, &mut u_sq)?;
-            reader.finish()?;
+            let crc = reader.hasher.take().map(crc32fast::Hasher::finalize);
+            let mut trailer = [0u8; UFV3_TRAILER_LEN];
+            reader.read_exact(&mut trailer)?;
+            if crc.is_some_and(|crc| crc != u32::from_le_bytes(trailer)) {
+                return Err(UltrafineError::CorruptIndex(
+                    "index.ufv fails its CRC32".to_string(),
+                ));
+            }
+            reader.inner.finish()?;
+
+            if let Some(step) = tile_steps.iter().find(|&&s| s == 0 || s > MAX_STEP) {
+                return Err(UltrafineError::CorruptIndex(format!(
+                    "index.ufv block step {step} is not in 1..={MAX_STEP}"
+                )));
+            }
+            check_row_bounds(padded_dim, &r_l2, &d_hat_l2, &u_sq)?;
 
             let exact = open_exact_file(
                 exact_path,

@@ -210,8 +210,12 @@ class VerifiedIndex:
     def load(path: str | os.PathLike[str], /, *, mmap: bool = True) -> VerifiedIndex:
         """Load the index saved in the directory `path`.
 
+        The CRC32 of `index.ufv` is checked, which finds damage but not a deliberate edit that
+        updates it. `exact_i16.bin` is checked for its length only.
+
         Raises:
-            CorruptIndexError: a file is damaged.
+            CorruptIndexError: `index.ufv` is damaged or of another version, or `exact_i16.bin`
+                has the wrong length.
             OSError: a file is missing or cannot be read.
         """
     @property

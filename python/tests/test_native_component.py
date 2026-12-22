@@ -597,6 +597,25 @@ def test_store_verify_reports_and_strict_reads_raise(tmp_path: Path) -> None:
             reopened.get_many([1, 2, 3, 4])
 
 
+def test_index_load_refuses_a_damaged_file(tmp_path: Path) -> None:
+    rng = np.random.default_rng(5)
+    rows = rng.standard_normal((40, 32)).astype(np.float32)
+    rows /= np.linalg.norm(rows, axis=1, keepdims=True)
+    index = VerifiedIndex.from_numpy(rows)
+    index.save(tmp_path)
+    assert len(VerifiedIndex.load(tmp_path)) == 40
+
+    ufv = tmp_path / "index.ufv"
+    good = ufv.read_bytes()
+    for damaged in (good[:-1], good[:200] + bytes([good[200] ^ 1]) + good[201:]):
+        ufv.write_bytes(damaged)
+        for mmap in (True, False):
+            with pytest.raises(CorruptIndexError):
+                VerifiedIndex.load(tmp_path, mmap=mmap)
+    ufv.write_bytes(good)
+    assert len(VerifiedIndex.load(tmp_path)) == 40
+
+
 def test_store_scrub_resumes_and_locates_bit_rot(tmp_path: Path) -> None:
     with pytest.raises(UltrafineValueError):
         VerifiedStore(dim=8).scrub()

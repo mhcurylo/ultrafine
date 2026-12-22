@@ -5,7 +5,7 @@ import Ultrafine.Guard.Metric
 
 For one document the engine (`rust/src/engine/metric.rs`) takes a Stage-1 dot interval
 `⟨v, e⟩`, a shift `s` and the running cutoff `cut`, and produces the shifted key interval
-`⟨c >> s, (r >> s) + 2⟩` and a lazy-prune decision `key(v + e) < cut·2^s`. `ultrafine-guard
+`⟨c >> s, (r >> s) + 2⟩` and a lazy-prune decision `key(v + e) < (cut − 2)·2^s`. `ultrafine-guard
 --mode metric` receives those three outputs and checks them against `StepOk`:
 
 * `FloorCert`: the centre is `⌊c / 2^s⌋`, stated as `c = 2^s·cq + rem`, `rem < 2^s`;
@@ -15,6 +15,8 @@ For one document the engine (`rust/src/engine/metric.rs`) takes a Stage-1 dot in
 The checks use no division, and Lean `Int` is unbounded, so an `i64` / `i128` overflow in the
 engine fails the check. `*_step_encloses` and `*_skip_sound` show that a passing step meets the
 hypotheses of `*_shifted_contains` and `*_lazy_prune_sound` (`Guard/Metric.lean`).
+`lazy_skip_implies_push_drop` shows that a passing step skips only what the accumulator's own
+test `hi < cut` would drop, so the skip cannot change a certificate (`Guard/Streaming.lean`).
 -/
 
 namespace Ultrafine
@@ -52,11 +54,12 @@ def RadiusCert (P r rq2 : Nat) : Prop :=
 instance instDecidableRadiusCert (P r rq2 : Nat) : Decidable (RadiusCert P r rq2) :=
   inferInstanceAs (Decidable (_ ∧ _ ∧ _))
 
-/-- The skip decision at upper-bound key `ub`: skip iff `ub < P·cut`. `none` is the empty-heap
-    sentinel (`i64::MIN` in the engine): never skip. -/
+/-- The skip decision at upper-bound key `ub`: skip iff `ub < P·(cut − 2)`. The `2` is the slack
+    of the shifted radius. `none` is the empty-heap sentinel (`i64::MIN` in the engine): never
+    skip. -/
 def skipSpec (P : Nat) (ub : Int) : Option Int → Bool
   | none => false
-  | some cut => decide (ub < Int.ofNat P * cut)
+  | some cut => decide (ub < Int.ofNat P * (cut - 2))
 
 /-- One engine step: shifted centre, shifted radius (including the `+ 2`), skip bit. -/
 structure MetricStep where
@@ -112,13 +115,21 @@ theorem hybrid_step_encloses (P W C S : Nat) (v : Int) (e : Nat) (cq : Int) (rq2
   | ⟨rq, rr, h2, hr', hrr⟩ =>
     h2 ▸ hybrid_shifted_contains P W C S v D e hD cq kq _ kr rq rr hc.1 hc.2 hk hkr hr' hrr
 
+/-- `cut − 2 ≤ cut`. -/
+theorem int_sub_two_le (cut : Int) : cut - 2 ≤ cut := by
+  have h := int_le_add_ofNat_right (cut - 2) 2
+  have h2 : cut - 2 + Int.ofNat 2 = cut := int_sub_add_cancel cut 2
+  rw [h2] at h
+  exact h
+
 /-- A skip allowed by `skipSpec` drops only a document whose exact key is strictly below a held
     key `K_held` with `cut ≤ ⌊K_held / P⌋`. Generic in the key: it needs `key` monotone at the
     true dot, which `*_lazy_prune_sound` supply for the three kinds. -/
 theorem skip_sound (P : Nat) (k ub cut kq : Int) (kr : Nat) (Kheld : Int)
     (hs : skipSpec P ub (some cut) = true) (hk : k ≤ ub) (hcut : cut ≤ kq)
     (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) : k < Kheld :=
-  lazy_prune_sound P k ub cut kq kr Kheld hk (of_decide_eq_true hs) hcut hK
+  lazy_prune_sound P k ub (cut - 2) kq kr Kheld hk (of_decide_eq_true hs)
+    (int_le_trans (int_sub_two_le cut) hcut) hK
 
 /-- Dot: a checked skip drops only a document strictly below a held key. -/
 theorem dot_skip_sound (P N : Nat) (v : Int) (e : Nat) (cut kq : Int) (kr : Nat) (Kheld : Int)
@@ -126,7 +137,8 @@ theorem dot_skip_sound (P N : Nat) (v : Int) (e : Nat) (cut kq : Int) (kr : Nat)
     (D : Int) (hD : tvContains ⟨v, e⟩ D)
     (hcut : cut ≤ kq) (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) :
     (MetricKind.dot N).key D < Kheld :=
-  dot_lazy_prune_sound P N v D e cut kq kr Kheld hD (of_decide_eq_true hs) hcut hK
+  dot_lazy_prune_sound P N v D e (cut - 2) kq kr Kheld hD (of_decide_eq_true hs)
+    (int_le_trans (int_sub_two_le cut) hcut) hK
 
 /-- L2: a checked skip drops only a document strictly below a held key. -/
 theorem l2_skip_sound (P a N U : Nat) (v : Int) (e : Nat) (cut kq : Int) (kr : Nat)
@@ -135,7 +147,8 @@ theorem l2_skip_sound (P a N U : Nat) (v : Int) (e : Nat) (cut kq : Int) (kr : N
     (D : Int) (hD : tvContains ⟨v, e⟩ D)
     (hcut : cut ≤ kq) (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) :
     (MetricKind.l2 a N U).key D < Kheld :=
-  l2_lazy_prune_sound P a N U v D e cut kq kr Kheld hD (of_decide_eq_true hs) hcut hK
+  l2_lazy_prune_sound P a N U v D e (cut - 2) kq kr Kheld hD (of_decide_eq_true hs)
+    (int_le_trans (int_sub_two_le cut) hcut) hK
 
 /-- Hybrid: a checked skip drops only a document strictly below a held key. -/
 theorem hybrid_skip_sound (P W C S : Nat) (v : Int) (e : Nat) (cut kq : Int) (kr : Nat)
@@ -144,6 +157,45 @@ theorem hybrid_skip_sound (P W C S : Nat) (v : Int) (e : Nat) (cut kq : Int) (kr
     (D : Int) (hD : tvContains ⟨v, e⟩ D)
     (hcut : cut ≤ kq) (hK : Kheld = Int.ofNat P * kq + Int.ofNat kr) :
     (MetricKind.hybrid W C S).key D < Kheld :=
-  hybrid_lazy_prune_sound P W C S v D e cut kq kr Kheld hD (of_decide_eq_true hs) hcut hK
+  hybrid_lazy_prune_sound P W C S v D e (cut - 2) kq kr Kheld hD (of_decide_eq_true hs)
+    (int_le_trans (int_sub_two_le cut) hcut) hK
+
+/-- The key at the upper end of the dot interval is the key at its centre plus the key radius. -/
+theorem MetricKind.key_upper (m : MetricKind) (v : Int) (e : Nat) :
+    m.key (v + Int.ofNat e) = m.key v + Int.ofNat (m.radius e) := by
+  cases m with
+  | dot N => exact int_mul_add (Int.ofNat N) v (Int.ofNat e)
+  | l2 a N U =>
+    change (Int.ofNat a * (v + Int.ofNat e) + -(Int.ofNat N * Int.ofNat U)) * Int.ofNat N =
+      (Int.ofNat a * v + -(Int.ofNat N * Int.ofNat U)) * Int.ofNat N +
+        (Int.ofNat a * Int.ofNat e) * Int.ofNat N
+    rw [int_mul_add, int_add_assoc, int_add_comm (Int.ofNat a * Int.ofNat e), ← int_add_assoc,
+      int_add_mul]
+  | hybrid W C S =>
+    change Int.ofNat W * (v + Int.ofNat e) + Int.ofNat C * Int.ofNat S =
+      (Int.ofNat W * v + Int.ofNat C * Int.ofNat S) + Int.ofNat W * Int.ofNat e
+    rw [int_mul_add, int_add_assoc, int_add_comm (Int.ofNat W * Int.ofNat e), ← int_add_assoc]
+
+/-- A checked step that skips has a shifted upper end below the cutoff: the accumulator's test
+    `hi < cut` drops the document too. -/
+theorem lazy_skip_implies_push_drop (m : MetricKind) (s : Nat) (v : Int) (e : Nat) (cut : Int)
+    (st : MetricStep) (h : StepOk m s v e (some cut) st) (hs : st.skip = true) :
+    st.cq + Int.ofNat st.rq2 < cut := by
+  have hc := h.1
+  have hskip : skipSpec (2 ^ s) (m.key (v + Int.ofNat e)) (some cut) = true := h.2.2 ▸ hs
+  have hub : m.key (v + Int.ofNat e) < Int.ofNat (2 ^ s) * (cut - 2) := of_decide_eq_true hskip
+  rw [m.key_upper v e] at hub
+  match radiusCert_spec h.2.1 with
+  | ⟨rq, rr, h2, hr, _⟩ =>
+    have hle : Int.ofNat (2 ^ s) * (st.cq + Int.ofNat rq) ≤
+        m.key v + Int.ofNat (m.radius e) := by
+      rw [hc.1, hr, int_mul_add]
+      exact int_add_le_add (int_le_add_ofNat_right _ _) (int_le_add_ofNat_right _ rr)
+    have hq : st.cq + Int.ofNat rq < cut - 2 :=
+      int_lt_of_ofNat_mul_lt_mul (2 ^ s) (int_lt_of_le_of_lt hle hub)
+    have h3 := int_add_lt_add_right hq 2
+    rw [int_sub_add_cancel, int_add_assoc] at h3
+    rw [h2]
+    exact h3
 
 end Ultrafine

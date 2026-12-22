@@ -100,6 +100,138 @@ fn component_ufv_save_load_roundtrip_and_inplace() {
     }
 }
 
+/// `index.ufv` bytes with the CRC32 trailer recomputed, so a changed value reaches the checks
+/// behind it.
+fn reseal_ufv(mut b: Vec<u8>) -> Vec<u8> {
+    let n = b.len() - 4;
+    let crc = crc32fast::hash(&b[..n]);
+    b[n..].copy_from_slice(&crc.to_le_bytes());
+    b
+}
+
+/// Byte offsets of the `tile_steps`, `r_l2`, `d_hat_l2` and `u_sq` columns of an index of
+/// `n` rows of `padded_dim`.
+fn ufv_columns(n: usize, padded_dim: usize) -> [usize; 4] {
+    let (tiles, blocks) = (n.div_ceil(16), padded_dim / 32);
+    let steps = 44 + tiles * blocks * 512 + tiles * blocks * 16 * 2;
+    let r = steps + tiles * blocks * 16 * 2;
+    [steps, r, r + 4 * n, r + 8 * n]
+}
+
+fn corrupt_message(dir: &std::path::Path) -> String {
+    match VerifiedIndex::load(dir, true) {
+        Err(UltrafineError::CorruptIndex(m)) => m,
+        Err(e) => panic!("expected CorruptIndex, got {e}"),
+        Ok(_) => panic!("damaged index loaded"),
+    }
+}
+
+/// `VerifiedIndex::load` checks the CRC32 at the end of `index.ufv`: one flipped bit in any column
+/// or in the trailer fails the load, zeroed error bounds included.
+#[test]
+fn index_load_rejects_flipped_bytes() {
+    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+    let tmp = TempDir::new().unwrap();
+    let (n, dim) = (40, 384);
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs[..dim * n]).unwrap();
+    idx.save(tmp.path()).unwrap();
+    let ufv = tmp.path().join("index.ufv");
+    let good = std::fs::read(&ufv).unwrap();
+    let cols = ufv_columns(n, dim);
+    assert_eq!(cols[3] + 8 * n + 4, good.len());
+
+    let zps = cols[0] - 2;
+    for at in [
+        44,
+        5000,
+        zps,
+        cols[0],
+        cols[1],
+        cols[2],
+        cols[3],
+        good.len() - 1,
+    ] {
+        for bit in [0x01, 0x80] {
+            let mut b = good.clone();
+            b[at] ^= bit;
+            std::fs::write(&ufv, &b).unwrap();
+            assert!(corrupt_message(tmp.path()).contains("CRC32"), "byte {at}");
+        }
+    }
+    let mut b = good.clone();
+    b[cols[1]..cols[3]].fill(0);
+    std::fs::write(&ufv, &b).unwrap();
+    assert!(corrupt_message(tmp.path()).contains("CRC32"));
+
+    std::fs::write(&ufv, &good).unwrap();
+    assert_eq!(VerifiedIndex::load(tmp.path(), true).unwrap().len(), n);
+}
+
+/// Values no index has are refused even under a matching CRC32, and a file of the previous
+/// version is named as such.
+#[test]
+fn index_load_range_checks_resealed_columns() {
+    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
+    let tmp = TempDir::new().unwrap();
+    let (n, dim) = (20, 384);
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs[..dim * n]).unwrap();
+    idx.save(tmp.path()).unwrap();
+    let ufv = tmp.path().join("index.ufv");
+    let good = std::fs::read(&ufv).unwrap();
+    assert_eq!(reseal_ufv(good.clone()), good, "the trailer is the CRC32");
+    let [steps, r, d_hat, u_sq] = ufv_columns(n, dim);
+    let last = 4 * (n - 1);
+    let cases: [(&str, usize, Vec<u8>); 6] = [
+        ("block step 0", steps, 0u16.to_le_bytes().to_vec()),
+        ("block step 258", steps, 258u16.to_le_bytes().to_vec()),
+        ("r_l2", r + last, u32::MAX.to_le_bytes().to_vec()),
+        ("r_l2", r, 2510u32.to_le_bytes().to_vec()),
+        ("d_hat_l2", d_hat + last, u32::MAX.to_le_bytes().to_vec()),
+        ("u_sq", u_sq, u64::MAX.to_le_bytes().to_vec()),
+    ];
+    for (what, at, value) in cases {
+        let mut b = good.clone();
+        b[at..at + value.len()].copy_from_slice(&value);
+        std::fs::write(&ufv, reseal_ufv(b)).unwrap();
+        let m = corrupt_message(tmp.path());
+        assert!(m.contains(what) && !m.contains("CRC32"), "{what}: {m}");
+    }
+
+    // Version 3 had no trailer.
+    let mut old = good[..good.len() - 4].to_vec();
+    old[8..12].copy_from_slice(&3u32.to_le_bytes());
+    std::fs::write(&ufv, &old).unwrap();
+    let m = corrupt_message(tmp.path());
+    assert!(m.contains("version 3") && m.contains("rebuild"), "{m}");
+}
+
+/// The range checks accept every index the quantizer can build: rows over the whole `i16` range,
+/// far above a unit vector's norm, load and search as saved.
+#[test]
+fn index_load_accepts_extreme_i16_rows() {
+    let dim = 64;
+    let mut rows = vec![i16::MIN; dim];
+    rows.extend(vec![i16::MAX; dim]);
+    // Spans of 65535 take the largest step, 257; `128 + 257 j` lies halfway between two codes.
+    rows.extend((0..dim).map(|j| match j % 32 {
+        0 => i16::MIN,
+        1 => i16::MAX,
+        j => (-32768 + 128 + 257 * (j as i32 * 8)) as i16,
+    }));
+    rows.extend(vec![0; dim]);
+    let idx = VerifiedIndex::from_i16_in_memory(dim, rows.clone()).unwrap();
+    let tmp = TempDir::new().unwrap();
+    idx.save(tmp.path()).unwrap();
+    let loaded = VerifiedIndex::load(tmp.path(), true).unwrap();
+    for q in rows.chunks(dim) {
+        let (a, b) = (
+            idx.search_i16(q, 2, INLINE).unwrap(),
+            loaded.search_i16(q, 2, INLINE).unwrap(),
+        );
+        assert_eq!((a.indices, a.raw_scores_i64), (b.indices, b.raw_scores_i64));
+    }
+}
+
 #[test]
 fn component_hostile_corrupt_files_rejected() {
     let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
@@ -171,7 +303,7 @@ fn component_hostile_corrupt_files_rejected() {
     let steps_offset = 44 + n_tiles * 16 * padded_dim + n_tiles * 16 * n_blocks * 2;
     let mut zero_step = orig_ufv.clone();
     zero_step[steps_offset..steps_offset + 2].copy_from_slice(&0u16.to_le_bytes());
-    try_corrupt("zero_step", &zero_step, Some(&orig_exact));
+    try_corrupt("zero_step", &reseal_ufv(zero_step), Some(&orig_exact));
     // Missing exact_i16.bin
     try_corrupt("missing_exact", &orig_ufv, None);
     // Mismatched exact_i16.bin size

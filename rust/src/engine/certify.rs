@@ -143,7 +143,7 @@ impl StreamingTopK {
     /// raises `shared` to this piece's cutoff, or this piece's cutoff to `shared`. Every piece's
     /// cutoff is `min(k-th lo, (k+1)-th hi)` of a subset of the docs, so it never exceeds the
     /// final cutoff, and a doc it prunes is outside the global top-k lo and top-(k+1) hi, as
-    /// with a piece's own cutoff; the partition is unchanged.
+    /// with a piece's own cutoff; the partition is unchanged (Lean `streaming_eq_certify`).
     #[inline]
     pub(crate) fn sync_cutoff(&mut self, shared: &std::sync::atomic::AtomicI64) {
         if !self.allow_prune {

@@ -186,6 +186,18 @@ open Ultrafine Blur
 #print axioms dot_skip_sound
 #print axioms l2_skip_sound
 #print axioms hybrid_skip_sound
+#print axioms lazy_skip_implies_push_drop
+
+-- `Guard/Streaming.lean`: the scan in pieces against `certifyTopK`
+#print axioms Stream.push
+#print axioms Stream.sync
+#print axioms Stream.merge
+#print axioms Stream.finalize
+#print axioms cnt_insertTopDesc
+#print axioms reach_inv
+#print axioms finalize_same
+#print axioms streaming_eq_certify
+#print axioms lazy_skip_is_push
 
 -- `Ultrafine/Spec/*.lean`: headline theorems of the checked specification
 -- Spec/Interval
@@ -225,6 +237,9 @@ open Ultrafine Blur
 #print axioms Spec.dot_checked_skip
 #print axioms Spec.l2_checked_skip
 #print axioms Spec.hybrid_checked_skip
+-- Spec/Streaming
+#print axioms Spec.streaming_certificate
+#print axioms Spec.lazy_skip_is_push
 -- Spec/Rrf
 #print axioms Spec.rrf_before_irrefl
 #print axioms Spec.rrf_before_trans

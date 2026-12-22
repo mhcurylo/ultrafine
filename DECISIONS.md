@@ -892,3 +892,11 @@ Closes D-084. Supersedes D-109.
 **Rejected:** a `migrate_dir` in `ultrafine-vec` (the crate would depend on its own old release, and `cargo -p ultrafine-vec` becomes ambiguous); `state_hash` parity as the check (D-084; the hash covers the ids, which changed from strings to 16 bytes); numbering string ids 0, 1, 2 (the adapters could not find their records).
 **Costs:** The new store is built in memory: 300k x 768 (854 MB on disk) peaks at 2.4 GB. Stores more than one format behind go through each tool in turn.
 **Refs:** 23aec73; `crates/ultrafine-migrate`, `cargo xtask verify-migrate`.
+
+## D-132 IMPLEMENTED: `index.ufv` ends in a CRC32, checked once per load (2026-12-22)
+Amends D-131.
+**Decision:** The `UFV3` file is version 4: a CRC32 of everything before it is the last field. `VerifiedIndex::load` checks it and the range of every error bound. A store checks the same file against `checksums.bin` instead, so no load hashes it twice. Files of other versions are refused, and a saved `VerifiedIndex` is rebuilt from its vectors. `exact_i16.bin` has no checksum outside a store.
+**Why:** The error bounds decide what is pruned. With the bounds of a saved index zeroed, it loaded and gave wrong top-10 results for 6 of 50 queries. The store format changes in the same release, so users rebuild once.
+**Rejected:** deferring it to a later format change (the user's call: one break); checking the trailer in stores too (a second pass over the same bytes); requiring unit-norm rows on load (`from_i16_in_memory` accepts other rows; the store checks its own); a reader for version 3 (D-131: the engine keeps no old readers).
+**Costs:** A CRC finds damage, not an edit that recomputes it. Files from others must be trusted. `ultrafine-migrate` does not convert standalone index directories.
+**Refs:** `rust/src/engine/ufv.rs`, `rust/tests/component_persistence.rs`, `rust/tests/component_store_checksums.rs`.

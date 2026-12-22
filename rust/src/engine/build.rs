@@ -18,6 +18,10 @@ use std::sync::{Arc, OnceLock};
 
 const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
 
+/// Largest block step [`quantize_doc_i16`] writes: `ceil(65535 / Q_RANGE)`, for a block that spans
+/// the whole `i16` range.
+pub(super) const MAX_STEP: u16 = 257;
+
 /// Quantize each `logical_dim` row of `src` into the matching `padded_dim` row of `dst` with
 /// `quantize`. Returns the error of the lowest failing row, with `NonFiniteVector::index` into
 /// `src`; `dst` is then partly written.

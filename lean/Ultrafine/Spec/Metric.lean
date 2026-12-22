@@ -125,8 +125,10 @@ theorem metric_topk_tie_class_survives (P k : Nat) (scores : List TrackedVal)
 
 /-! ## Headline theorems: lazy pruning in the scan loop
 
-The engine skips a document when `key(v + e) < cut·2^s`. Here `cut` is the running shifted
-cutoff, and it is at most `⌊K_held / P⌋` for a document already held.
+A document may be skipped when `key(v + e) < cut·2^s`, where `cut` is at most `⌊K_held / P⌋` for
+a document already held. The engine tests against `cut − 2`, the running shifted cutoff less the
+slack of the radius `+ 2`: then it skips only documents that the accumulator would drop itself
+(`Spec.lazy_skip_is_push`, `Spec/Streaming`), and the certificate does not depend on the skips.
 -/
 
 /-- The unshifted test is the shifted test: `ub < P·cut ↔ ⌊ub / P⌋ < cut`. -/
@@ -204,7 +206,7 @@ example (P r rq2 : Nat) :
 /-- `none` is the engine's empty-heap sentinel `i64::MIN`: nothing is skipped. -/
 example (P : Nat) (ub : Int) : skipSpec P ub none = false := rfl
 example (P : Nat) (ub cut : Int) :
-    skipSpec P ub (some cut) = decide (ub < Int.ofNat P * cut) := rfl
+    skipSpec P ub (some cut) = decide (ub < Int.ofNat P * (cut - 2)) := rfl
 
 example (cq : Int) (rq2 : Nat) (skip : Bool) :
     (MetricStep.mk cq rq2 skip).cq = cq ∧ (MetricStep.mk cq rq2 skip).rq2 = rq2 ∧

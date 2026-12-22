@@ -413,6 +413,36 @@ fn forward_and_taat_agree() {
     }
 }
 
+/// Large tie classes with higher scores arriving late, over every policy: the collector's hits and
+/// tie counts equal ranking every score.
+#[test]
+fn late_higher_scores_over_large_ties_match_full_ranking() {
+    let n = 6000usize;
+    for (k, late) in [(1usize, 1usize), (10, 9), (10, 10), (100, 99), (100, 250)] {
+        let mut ix = SparseIndex::with_empty_rows(0);
+        for slot in 0..n {
+            let w = if slot >= n - late {
+                2 + (slot % 3) as u16
+            } else {
+                1
+            };
+            ix.push_row(Some(&sv(&[(3, w)])));
+        }
+        let every: Vec<(u64, usize)> = (0..n)
+            .map(|s| (u64::from(ix.row_parts(s).1[0]), s))
+            .collect();
+        for p in [
+            TiePolicy::Cut,
+            TiePolicy::IncludeAll,
+            TiePolicy::IncludeUpTo(k + 7),
+        ] {
+            let (got, st) = ix.search_by(&sv(&[(3, 1)]), k, None, |_| true, Reverse, p);
+            let (want, beyond) = top_k_with_ties(every.clone(), k, Reverse, p);
+            assert_eq!((got, st.ties_beyond_k), (want, beyond), "k={k} late={late}");
+        }
+    }
+}
+
 #[test]
 fn default_index_grows_from_no_rows() {
     let mut idx = SparseIndex::default();

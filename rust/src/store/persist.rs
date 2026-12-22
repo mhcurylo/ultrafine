@@ -4,7 +4,7 @@
 use crate::disk::checksum;
 use crate::disk::manifest::sync_dir;
 use crate::disk::segment::{self, Segment};
-use crate::engine::VerifiedIndex;
+use crate::engine::{UfvCheck, VerifiedIndex};
 use crate::error::{Result, UltrafineError};
 use crate::sparse::{SPARSE_FILE, SparseIndex};
 use std::fs;
@@ -60,10 +60,11 @@ pub(super) fn read_segment(
     let rows = s.ids.len();
     let table = checksum::read_checksums(dir)?;
     let index = if dir.join("index.ufv").exists() {
-        let Some(expected) = table.file("index.ufv") else {
+        let Some((expected, block_bytes)) = table.file("index.ufv") else {
             return corrupt("index.ufv is not covered by checksums.bin".to_string());
         };
-        let index = VerifiedIndex::load_checked(dir, use_mmap, Some(expected))?;
+        let check = UfvCheck::Blocks(expected, block_bytes);
+        let index = VerifiedIndex::load_checked(dir, use_mmap, check)?;
         if index.len() != rows || Some(index.dim()) != s.dim {
             return corrupt(format!(
                 "index has {} rows of dim {}, segment.bin {rows} of dim {:?}",
@@ -71,6 +72,10 @@ pub(super) fn read_segment(
                 index.dim(),
                 s.dim
             ));
+        }
+        // The Dot / L2 / hybrid maps size their `i128` keys from these columns.
+        if !index.map_bounds().maps_fit() {
+            return corrupt("index.ufv error bounds are too large for its dimension".to_string());
         }
         Some(index)
     } else if rows > 0 {

@@ -3,6 +3,7 @@ import Ultrafine.Spec.Interval
 import Ultrafine.Spec.Dot
 import Ultrafine.Spec.TopK
 import Ultrafine.Spec.Metric
+import Ultrafine.Spec.Streaming
 import Ultrafine.Spec.Rrf
 import Ultrafine.Spec.Wal
 import Ultrafine.Spec.Ttl
@@ -30,6 +31,7 @@ Reading order:
 | `Spec/Dot`         | exact and quantized dot products, error bounds          |
 | `Spec/TopK`        | top-1 / top-k certificates and tie classes              |
 | `Spec/Metric`      | Dot / L2 / hybrid keys, floor shift, lazy prune         |
+| `Spec/Streaming`   | the scan in pieces: shared cutoffs, merges, lazy skips  |
 | `Spec/Rrf`         | exact RRF fraction order                                |
 | `Spec/Wal`         | logical WAL replay, checkpoint, compaction              |
 | `Spec/Ttl`         | read-time expiry and purge                              |
@@ -53,7 +55,7 @@ Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
   (`rust/tests/differential_lean.rs`).
 * `--mode metric`: the per-document Dot / L2 / hybrid stage (floored centre, radius `+ 2`)
   and lazy-prune decision against `StepOk` (`Spec/Metric`), over the engine's input ranges and
-  exact cutoff ties (`rust/tests/differential_lean.rs`). It checks the `lean_bridge` entry
+  cutoffs at and up to 3 above the floored upper key (`rust/tests/differential_lean.rs`). It checks the `lean_bridge` entry
   points, which run the scan loop's `stage` / `skips`; the loop's arguments to them are covered
   by the brute-force component tests only.
 * `--mode scores` and `--mode dot-blockwise`: `certifyTop1` and `trackedDotScaled` /
@@ -63,6 +65,10 @@ Proved, but the Rust code is not compared against Lean:
 
 * `Spec/Dot`: the Cauchy–Schwarz error bounds and the shifted vertical-tile kernel
   (`rust/src/simd/`).
+* `Spec/Streaming`: a scan split over threads returns the certificate of `certifyTopK`. The
+  shared cutoff is any cutoff an accumulator had, however stale; that the relaxed atomic returns
+  only such values is assumed. `rust/tests/component_threads.rs` compares the certificates of
+  1 and 8 threads.
 * `Spec/Rrf`: the fraction order (`rust/src/rrf.rs`; the accumulation has a Rust-side rational
   oracle).
 * `Spec/Ttl`: purge (`rust/src/ttl.rs`).
