@@ -8,14 +8,13 @@ use ids::{IdName, rid, rids};
 
 use std::path::Path;
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::FsyncPolicy;
 use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter};
 use ultrafine_vec::{
     ExactRecord, ExactVector, FieldIndexType, FilterExpr, ListCursor, Metric, SearchOptions,
-    StoredRecord, UltrafineError, UpsertRecord, VerifiedStore,
+    StoredRecord, UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
 
 fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
@@ -34,7 +33,7 @@ fn rec(i: usize, dim: usize) -> UpsertRecord {
     let scale = 0.25 + (i % 5) as f32;
     let mut r = UpsertRecord::new(vec_for(i as u64, dim).iter().map(|x| x * scale).collect())
         .with_id(rid(format!("r{i}")))
-        .with_payload(json!({"i": i, "even": i.is_multiple_of(2)}));
+        .with_payload(payload!({"i": i, "even": i.is_multiple_of(2)}));
     r.doc_id = i.is_multiple_of(3).then(|| format!("d{}", i / 3));
     r
 }
@@ -140,7 +139,7 @@ fn exact_export_import_is_bit_identical() {
         src.upsert(vec![
             UpsertRecord::new(vec![0.0; 40])
                 .with_id(rid("zero"))
-                .with_payload(json!({})),
+                .with_payload(payload!({})),
         ])
         .unwrap();
         let (recs, vecs) = walk(&src, None, 37);
@@ -243,14 +242,15 @@ fn cursors_are_invalidated_by_renumbering() {
 
     // Same epoch, past the end: empty, exhausted page.
     let c = store.list_page(None, 5, None, false).unwrap().next.unwrap();
+    let (epoch, _) = <(u64, u64)>::from(c);
     for slot in [20, u64::MAX] {
         let page = store
-            .list_page(None, 5, Some(ListCursor { slot, ..c }), false)
+            .list_page(None, 5, Some(ListCursor::from((epoch, slot))), false)
             .unwrap();
         assert!(page.records.is_empty() && page.next.is_none());
     }
     let page = store
-        .list_page(Some(&even()), 5, Some(ListCursor { slot: 20, ..c }), false)
+        .list_page(Some(&even()), 5, Some(ListCursor::from((epoch, 20))), false)
         .unwrap();
     assert!(page.records.is_empty() && page.next.is_none());
 
@@ -409,7 +409,7 @@ fn ingest_norms_are_q20_and_range_checked() {
         store.upsert(vec![
             UpsertRecord::new(v)
                 .with_id(rid(id))
-                .with_payload(json!({})),
+                .with_payload(payload!({})),
         ])
     };
     // Exact Q20.20 values: 3-4-5 triangle, the zero vector, a tiny nonzero vector (clamped to

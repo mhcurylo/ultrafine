@@ -13,7 +13,6 @@ mod ids;
 use ids::{IdName, rid};
 
 use proptest::prelude::*;
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::simd::{
@@ -21,7 +20,7 @@ use ultrafine_vec::simd::{
     dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar,
     score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
 };
-use ultrafine_vec::{INLINE, Threads};
+use ultrafine_vec::{INLINE, Threads, payload};
 use ultrafine_vec::{Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
@@ -282,7 +281,7 @@ proptest! {
         for i in 0..n_docs {
             let v: Vec<f32> = (0..dim).map(|_| next_f32()).collect();
             raw_vecs.push(v.clone());
-            recs.push(UpsertRecord::new(v).with_id(rid(format!("d{i}"))).with_payload(json!({"i": i})));
+            recs.push(UpsertRecord::new(v).with_id(rid(format!("d{i}"))).with_payload(payload!({"i": i})));
         }
         store.upsert(recs).unwrap();
 

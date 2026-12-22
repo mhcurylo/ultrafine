@@ -13,12 +13,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, StoreOptions, UltrafineError, UpsertRecord, VerifiedStore,
-    inject_apply_panic, inject_sync_delay_ms, inject_sync_failure,
+    inject_apply_panic, inject_sync_delay_ms, inject_sync_failure, payload,
 };
 
 const DIM: usize = 8;
@@ -35,7 +34,7 @@ fn rec(id: &str, i: usize) -> UpsertRecord {
     v[i % DIM] = 1.0;
     UpsertRecord::new(v)
         .with_id(rid(id))
-        .with_payload(json!({ "i": i }))
+        .with_payload(payload!({ "i": i }))
 }
 
 fn open(dir: &Path, cfg: StoreOptions) -> VerifiedStore {
@@ -172,7 +171,7 @@ fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
                     let id = format!("t{t}_{i}");
                     store.upsert(vec![rec(&id, t * PER + i)]).unwrap();
                     if i % 3 == 0 {
-                        assert!(store.patch_payload(rid(&id), json!({ "p": i })).unwrap());
+                        assert!(store.patch_payload(rid(&id), payload!({ "p": i })).unwrap());
                     }
                     if i % 5 == 4 {
                         assert_eq!(store.delete(&[rid(format!("t{t}_{}", i - 1))]).unwrap(), 1);
@@ -199,7 +198,7 @@ fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
     assert_eq!(re.state_hash(Some(0)).unwrap(), live_hash);
     assert_eq!(re.last_seq(), seq);
     let hit = re.get(rid("t0_0")).unwrap().unwrap();
-    assert_eq!(hit.payload, json!({ "i": 0, "p": 0 }));
+    assert_eq!(hit.payload, payload!({ "i": 0, "p": 0 }));
 }
 
 /// A WAL with a whole call torn off its end recovers the calls before it, never part of it.
@@ -668,7 +667,7 @@ fn change(s: &VerifiedStore, tag: &str, n: usize) {
         .unwrap();
     for i in (0..n).step_by(9) {
         // `false` for ids an earlier call deleted.
-        s.replace_payload(rid(format!("b{i}")), json!({ "p": tag }))
+        s.update_payload(rid(format!("b{i}")), payload!({ "p": tag }))
             .unwrap();
     }
     s.delete(&rids((0..n).step_by(13).map(|i| format!("b{}", i + 1))))

@@ -5,6 +5,7 @@ use super::metric::Identity;
 use super::scan::ScanMask;
 use super::{PassTimings, SearchResult, VerifiedIndex, elapsed_ns};
 use crate::error::{Result, UltrafineError};
+use crate::quant::FloatElem;
 use crate::threads::Threads;
 use std::time::Instant;
 
@@ -19,7 +20,7 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> Result<SearchResult> {
-        let q_padded = self.pad_f32_query(query_f32)?;
+        let q_padded = self.pad_float_query(query_f32)?;
         Ok(self.search_indexed_i16(&q_padded, None, k, threads))
     }
 
@@ -33,7 +34,7 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> Result<SearchResult> {
-        let q_padded = self.pad_f64_query(query_f64)?;
+        let q_padded = self.pad_float_query(query_f64)?;
         Ok(self.search_indexed_i16(&q_padded, None, k, threads))
     }
 
@@ -48,8 +49,30 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> Result<(SearchResult, PassTimings)> {
+        self.search_float_timed(query_f32, k, threads)
+    }
+
+    /// [`Self::search_f32_timed`] for `f64` queries.
+    ///
+    /// # Errors
+    /// As [`Self::search_f32_timed`].
+    pub fn search_f64_timed(
+        &self,
+        query_f64: &[f64],
+        k: usize,
+        threads: Threads,
+    ) -> Result<(SearchResult, PassTimings)> {
+        self.search_float_timed(query_f64, k, threads)
+    }
+
+    fn search_float_timed<T: FloatElem>(
+        &self,
+        query: &[T],
+        k: usize,
+        threads: Threads,
+    ) -> Result<(SearchResult, PassTimings)> {
         let t0 = Instant::now();
-        let q_padded = self.pad_f32_query(query_f32)?;
+        let q_padded = self.pad_float_query(query)?;
         let mut t = PassTimings::default();
         let res = self.search_indexed_i16_timed(
             &q_padded,
@@ -78,7 +101,29 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> Result<Vec<SearchResult>> {
-        let padded = self.pad_f32_batch(queries)?;
+        self.search_batch_float(queries, k, threads)
+    }
+
+    /// [`Self::search_batch_f32`] for `f64` queries.
+    ///
+    /// # Errors
+    /// As [`Self::search_batch_f32`].
+    pub fn search_batch_f64(
+        &self,
+        queries: &[f64],
+        k: usize,
+        threads: Threads,
+    ) -> Result<Vec<SearchResult>> {
+        self.search_batch_float(queries, k, threads)
+    }
+
+    fn search_batch_float<T: FloatElem>(
+        &self,
+        queries: &[T],
+        k: usize,
+        threads: Threads,
+    ) -> Result<Vec<SearchResult>> {
+        let padded = self.pad_float_batch(queries)?;
         Ok(self.search_batch_indexed_i16(&padded, None, k, threads))
     }
 
@@ -94,7 +139,31 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> Result<Vec<SearchResult>> {
-        let padded = self.pad_f32_batch(queries)?;
+        self.search_batch_filtered_float(queries, allowed_ids, k, threads)
+    }
+
+    /// [`Self::search_batch_filtered_f32`] for `f64` queries.
+    ///
+    /// # Errors
+    /// As [`Self::search_batch_filtered_f32`].
+    pub fn search_batch_filtered_f64(
+        &self,
+        queries: &[f64],
+        allowed_ids: &[usize],
+        k: usize,
+        threads: Threads,
+    ) -> Result<Vec<SearchResult>> {
+        self.search_batch_filtered_float(queries, allowed_ids, k, threads)
+    }
+
+    fn search_batch_filtered_float<T: FloatElem>(
+        &self,
+        queries: &[T],
+        allowed_ids: &[usize],
+        k: usize,
+        threads: Threads,
+    ) -> Result<Vec<SearchResult>> {
+        let padded = self.pad_float_batch(queries)?;
         self.validate_allowed_ids(allowed_ids)?;
         Ok(self.search_batch_indexed_i16(&padded, Some(allowed_ids), k, threads))
     }
@@ -119,7 +188,7 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> Result<SearchResult> {
-        let q_padded = self.pad_f32_query(query_f32)?;
+        let q_padded = self.pad_float_query(query_f32)?;
         self.validate_allowed_ids(allowed_ids)?;
         Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
     }
@@ -135,7 +204,7 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> Result<SearchResult> {
-        let q_padded = self.pad_f64_query(query_f64)?;
+        let q_padded = self.pad_float_query(query_f64)?;
         self.validate_allowed_ids(allowed_ids)?;
         Ok(self.search_indexed_i16(&q_padded, Some(allowed_ids), k, threads))
     }
@@ -167,13 +236,37 @@ impl VerifiedIndex {
         k: usize,
         threads: Threads,
     ) -> Result<SearchResult> {
+        self.search_filtered_mask_float(query_f32, allowed_mask, k, threads)
+    }
+
+    /// [`Self::search_filtered_mask_f32`] for `f64` queries.
+    ///
+    /// # Errors
+    /// As [`Self::search_filtered_mask_f32`].
+    pub fn search_filtered_mask_f64(
+        &self,
+        query_f64: &[f64],
+        allowed_mask: &[bool],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
+        self.search_filtered_mask_float(query_f64, allowed_mask, k, threads)
+    }
+
+    fn search_filtered_mask_float<T: FloatElem>(
+        &self,
+        query: &[T],
+        allowed_mask: &[bool],
+        k: usize,
+        threads: Threads,
+    ) -> Result<SearchResult> {
         if allowed_mask.len() != self.n_docs {
             return Err(UltrafineError::MaskLengthMismatch {
                 expected: self.n_docs,
                 got: allowed_mask.len(),
             });
         }
-        let q_padded = self.pad_f32_query(query_f32)?;
+        let q_padded = self.pad_float_query(query)?;
         let allowed_ids: Vec<usize> = allowed_mask
             .iter()
             .enumerate()

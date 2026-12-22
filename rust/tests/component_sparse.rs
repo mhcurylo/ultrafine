@@ -5,11 +5,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
-    ExactRecord, FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, StoreOptions,
-    UltrafineError, UpsertRecord, VerifiedStore,
+    ExactRecord, FilterExpr, ManualClock, Metric, Payload, SearchOptions, SparseVector,
+    StoreOptions, UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
 
 mod common;
@@ -39,7 +39,7 @@ fn sparse_for(rng: &mut Lcg, vocab: u64, max_nnz: u64, max_w: u64) -> SparseVect
     SparseVector::new(idx, ws).unwrap()
 }
 
-fn rec(i: usize, sparse: Option<SparseVector>, payload: Value) -> UpsertRecord {
+fn rec(i: usize, sparse: Option<SparseVector>, payload: Payload) -> UpsertRecord {
     UpsertRecord::new(vec![1.0 + i as f32, 0.5, -0.25, (i % 3) as f32])
         .with_id(rid(format!("r{i}")))
         .with_doc_id(format!("d{}", i % 5))
@@ -53,7 +53,7 @@ fn brute(
     store: &VerifiedStore,
     q: &SparseVector,
     k: usize,
-    keep: impl Fn(&Value) -> bool,
+    keep: impl Fn(&Payload) -> bool,
 ) -> Vec<(String, u64)> {
     let page = store.list_page(None, 1 << 20, None, true).unwrap();
     let sparse = page.sparse.unwrap();
@@ -122,7 +122,7 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     let recs: Vec<UpsertRecord> = (0..600)
         .map(|i| {
             let sv = (i % 3 != 0).then(|| sparse_for(&mut rng, 40, 10, 200));
-            rec(i, sv, json!({"even": i % 2 == 0}))
+            rec(i, sv, payload!({"even": i % 2 == 0}))
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -132,7 +132,7 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     let before = store.get_sparse(rid("r7")).unwrap();
     assert!(before.is_some());
     store
-        .update(rid("r7"), Some(&[0.0, 1.0, 0.0, 0.0]), None)
+        .update_vector(rid("r7"), &[0.0, 1.0, 0.0, 0.0])
         .unwrap();
     assert_eq!(
         store.get_sparse(rid("r7")).unwrap(),
@@ -146,7 +146,7 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
                     rec(
                         i * 5,
                         Some(sparse_for(&mut rng, 40, 10, 200)),
-                        json!({"even": true}),
+                        payload!({"even": true}),
                     )
                 })
                 .collect(),
@@ -204,11 +204,11 @@ fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
     let sv = |w: u16| Some(SparseVector::new(vec![3], vec![w]).unwrap());
     store
         .upsert(vec![
-            rec(0, sv(5), json!({})),
-            rec(1, sv(9), json!({"expires_at_ms": 100})),
-            rec(2, sv(9), json!({})),
-            rec(3, None, json!({})),
-            rec(4, sv(1), json!({})),
+            rec(0, sv(5), payload!({})),
+            rec(1, sv(9), payload!({"expires_at_ms": 100})),
+            rec(2, sv(9), payload!({})),
+            rec(3, None, payload!({})),
+            rec(4, sv(1), payload!({})),
         ])
         .unwrap();
     let q = SparseVector::new(vec![3, 8], vec![2, 7]).unwrap();
@@ -232,7 +232,7 @@ fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
     assert_eq!(ids(&o), ["r4"]);
     // An empty sparse part is stored as none.
     store
-        .upsert(vec![rec(9, Some(SparseVector::default()), json!({}))])
+        .upsert(vec![rec(9, Some(SparseVector::default()), payload!({}))])
         .unwrap();
     assert_eq!(store.get_sparse(rid("r9")).unwrap(), None);
     assert_eq!(store.get_sparse(rid("missing")).unwrap(), None);
@@ -255,7 +255,7 @@ fn sparse_scale_is_fixed_per_collection_and_quantizes_at_the_boundary() {
         assert!(store.quantize_sparse(vec![1], &[bad]).is_err(), "{bad}");
     }
     assert!(store.quantize_sparse(vec![1], &[655.35]).is_ok());
-    store.upsert(vec![rec(0, Some(v), json!({}))]).unwrap();
+    store.upsert(vec![rec(0, Some(v), payload!({}))]).unwrap();
     drop(store);
 
     // Persisted (through the first WAL write's checkpoint): reopening without a scale keeps it,
@@ -282,7 +282,7 @@ fn sparse_scale_is_fixed_per_collection_and_quantizes_at_the_boundary() {
         store.quantize_sparse(vec![1], &[1.0]).is_err(),
         "no scale yet"
     );
-    store.upsert(vec![rec(0, None, json!({}))]).unwrap();
+    store.upsert(vec![rec(0, None, payload!({}))]).unwrap();
     drop(store);
     drop(open(tmp2.path(), VerifiedStore::options().sparse_scale(7)).unwrap());
     assert_eq!(
@@ -305,26 +305,38 @@ fn sparse_state_hash_is_history_independent_and_export_round_trips() {
     };
     let sv = |a: u32| Some(SparseVector::new(vec![a, a + 1], vec![3, 4]).unwrap());
     let a = mk();
-    a.upsert(vec![rec(0, sv(1), json!({})), rec(1, None, json!({}))])
-        .unwrap();
+    a.upsert(vec![
+        rec(0, sv(1), payload!({})),
+        rec(1, None, payload!({})),
+    ])
+    .unwrap();
     let b = mk();
-    b.upsert(vec![rec(1, sv(9), json!({}))]).unwrap();
-    b.upsert(vec![rec(0, sv(1), json!({})), rec(1, None, json!({}))])
-        .unwrap();
+    b.upsert(vec![rec(1, sv(9), payload!({}))]).unwrap();
+    b.upsert(vec![
+        rec(0, sv(1), payload!({})),
+        rec(1, None, payload!({})),
+    ])
+    .unwrap();
     b.compact().unwrap();
     assert_eq!(a.state_hash(None).unwrap(), b.state_hash(None).unwrap());
     // The sparse part is hashed; a sparse-free state keeps the sparse-free encoding.
     let c = mk();
-    c.upsert(vec![rec(0, sv(2), json!({})), rec(1, None, json!({}))])
-        .unwrap();
+    c.upsert(vec![
+        rec(0, sv(2), payload!({})),
+        rec(1, None, payload!({})),
+    ])
+    .unwrap();
     assert_ne!(a.state_hash(None).unwrap(), c.state_hash(None).unwrap());
     let d = mk();
-    d.upsert(vec![rec(0, None, json!({})), rec(1, None, json!({}))])
+    d.upsert(vec![rec(0, None, payload!({})), rec(1, None, payload!({}))])
         .unwrap();
     let e = mk();
-    e.upsert(vec![rec(0, sv(2), json!({})), rec(1, None, json!({}))])
-        .unwrap();
-    e.upsert(vec![rec(0, None, json!({}))]).unwrap();
+    e.upsert(vec![
+        rec(0, sv(2), payload!({})),
+        rec(1, None, payload!({})),
+    ])
+    .unwrap();
+    e.upsert(vec![rec(0, None, payload!({}))]).unwrap();
     assert_eq!(d.state_hash(None).unwrap(), e.state_hash(None).unwrap());
 
     // Export → upsert_exact is lossless, sparse part included.
@@ -356,7 +368,7 @@ fn missing_or_corrupt_sparse_file_is_detected() {
         .upsert(vec![rec(
             0,
             Some(SparseVector::new(vec![1], vec![2]).unwrap()),
-            json!({}),
+            payload!({}),
         )])
         .unwrap();
     store.checkpoint().unwrap();
@@ -402,7 +414,7 @@ fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
         .upsert(vec![rec(
             0,
             Some(SparseVector::new(vec![1, 2], vec![2, 3]).unwrap()),
-            json!({}),
+            payload!({}),
         )])
         .unwrap();
     store_a.checkpoint().unwrap();
@@ -414,7 +426,7 @@ fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
         .upsert(vec![rec(
             0,
             Some(SparseVector::new(vec![1], vec![2]).unwrap()),
-            json!({}),
+            payload!({}),
         )])
         .unwrap();
     store_b.checkpoint().unwrap();
@@ -448,7 +460,7 @@ fn sparse_tail_layers_match_an_unshared_store() {
     let mut rng = Lcg(11);
     let write = |store: &VerifiedStore, i: usize, rng: &mut Lcg| {
         let sv = (i % 4 != 3).then(|| sparse_for(rng, 40, 8, 300));
-        let r = rec(i, sv, json!({ "even": i.is_multiple_of(2) }));
+        let r = rec(i, sv, payload!({ "even": i.is_multiple_of(2) }));
         store.upsert(vec![r.clone()]).unwrap();
         oracle.upsert(vec![r]).unwrap();
     };

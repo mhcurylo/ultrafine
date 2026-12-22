@@ -756,36 +756,60 @@ fn search_batch_parity_k_above_n_wide_boundary_and_errors() {
     );
 }
 
-/// `u_sq` (`||u_d||^2` of the exact `i16` row) is computed at build, persisted in `index.ufv`
-/// and read back on open, so an mmap open needs no pass over `exact_i16.bin`.
+/// Every `f64` entry point returns what its `f32` form returns for the same values: ids, score
+/// bits, certificate, and errors.
 #[test]
-fn u_sq_is_exact_and_persisted() {
-    let dim = 40;
-    let n_docs = 37;
-    let docs: Vec<f32> = (0..n_docs * dim)
-        .map(|i| ((i * 2_654_435_761usize % 4096) as f32) / 2048.0 - 1.0)
-        .collect();
-    let mut row = vec![0i16; 64];
-    let want: Vec<u64> = docs
-        .chunks(dim)
-        .map(|d| {
-            ultrafine_vec::quantize_f32_to_i16_padded(d, &mut row).unwrap();
-            row.iter()
-                .map(|&x| (i64::from(x) * i64::from(x)) as u64)
-                .sum()
-        })
-        .collect();
+fn f64_entry_points_equal_f32() {
+    let (dim, n) = (40, 700);
+    let docs = gen_unit_f32(n, dim, 3);
+    let qs = gen_unit_f32(9, dim, 4);
+    let wide = |v: &[f32]| v.iter().map(|&x| f64::from(x)).collect::<Vec<f64>>();
+    let (docs64, qs64) = (wide(&docs), wide(&qs));
     let tmp = tempfile::TempDir::new().unwrap();
-    let idx = VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("exact_i16.bin")).unwrap();
-    idx.save(tmp.path()).unwrap();
-    for (name, idx) in [
-        ("built", idx),
-        ("mmap", VerifiedIndex::load(tmp.path(), true).unwrap()),
-        ("memory", VerifiedIndex::load(tmp.path(), false).unwrap()),
+    let a = VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("a.bin")).unwrap();
+    let b = VerifiedIndex::from_f64_mmap(dim, &docs64, &tmp.path().join("b.bin")).unwrap();
+    assert!(b.is_mmap_backed());
+    assert_eq!(
+        std::fs::read(tmp.path().join("a.bin")).unwrap(),
+        std::fs::read(tmp.path().join("b.bin")).unwrap()
+    );
+    let same = |x: &ultrafine_vec::SearchResult, y: &ultrafine_vec::SearchResult| {
+        let bits = |r: &ultrafine_vec::SearchResult| -> Vec<u32> {
+            r.scores.iter().map(|s| s.to_bits()).collect()
+        };
+        assert_eq!((&x.indices, bits(x)), (&y.indices, bits(y)));
+        assert_eq!(format!("{:?}", x.cert), format!("{:?}", y.cert));
+    };
+    let ids: Vec<usize> = (0..n).step_by(3).collect();
+    let mask: Vec<bool> = (0..n).map(|i| i % 3 == 0).collect();
+    let (q, q64) = (&qs[..dim], &qs64[..dim]);
+    same(
+        &a.search_f32_timed(q, 7, None).unwrap().0,
+        &b.search_f64_timed(q64, 7, None).unwrap().0,
+    );
+    same(
+        &a.search_filtered_mask_f32(q, &mask, 7, None).unwrap(),
+        &b.search_filtered_mask_f64(q64, &mask, 7, None).unwrap(),
+    );
+    for (x, y) in [
+        (
+            a.search_batch_f32(&qs, 7, None).unwrap(),
+            b.search_batch_f64(&qs64, 7, None).unwrap(),
+        ),
+        (
+            a.search_batch_filtered_f32(&qs, &ids, 7, None).unwrap(),
+            b.search_batch_filtered_f64(&qs64, &ids, 7, None).unwrap(),
+        ),
     ] {
-        let got: Vec<u64> = (0..n_docs).map(|d| idx.u_sq(d)).collect();
-        assert_eq!(got, want, "{name}");
+        assert_eq!((x.len(), y.len()), (9, 9));
+        x.iter().zip(&y).for_each(|(x, y)| same(x, y));
     }
+    assert!(b.search_batch_f64(&qs64[..dim + 1], 7, None).is_err());
+    assert!(b.search_f64_timed(&vec![f64::NAN; dim], 7, None).is_err());
+    assert!(
+        b.search_filtered_mask_f64(q64, &mask[1..], 7, None)
+            .is_err()
+    );
 }
 
 /// Sparse scratch-tile packing, direct `run >= 4` tile streaks, and medium/large batch chunking

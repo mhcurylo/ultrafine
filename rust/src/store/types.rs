@@ -8,21 +8,21 @@ use crate::filter::FilterExpr;
 use crate::filter::index::FieldIndexType;
 use crate::quant::q20_to_f64;
 use crate::record_id::RecordId;
+use crate::record_payload::Payload;
 use crate::sparse::{SparseSearchStats, SparseVector};
 use crate::types::{Metric, S_REF, TiePolicy};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Input record for [`VerifiedStore::upsert`], with `f32` (default) or `f64` coordinates.
 ///
 /// Built with [`UpsertRecord::new`] and the `with_*` setters:
 ///
 /// ```
-/// use ultrafine_vec::UpsertRecord;
+/// use ultrafine_vec::{UpsertRecord, payload};
 ///
 /// let r = UpsertRecord::new(vec![1.0f32, 0.0])
 ///     .with_id(1)
-///     .with_payload(serde_json::json!({"tenant": "acme"}));
+///     .with_payload(payload!({"tenant": "acme"}));
 /// assert_eq!(r.id, Some(1.into()));
 /// ```
 #[derive(Debug, Clone)]
@@ -35,8 +35,8 @@ pub struct UpsertRecord<T = f32> {
     pub doc_id: Option<String>,
     /// Coordinates, as many as the store's dimension.
     pub vector: Vec<T>,
-    /// Payload, a JSON object.
-    pub payload: Value,
+    /// Payload.
+    pub payload: Payload,
     /// Optional sparse part (integer weights; see [`VerifiedStore::quantize_sparse`]).
     pub sparse: Option<SparseVector>,
 }
@@ -49,7 +49,7 @@ impl<T> UpsertRecord<T> {
             id: None,
             doc_id: None,
             vector,
-            payload: Value::Object(serde_json::Map::new()),
+            payload: Payload::new(),
             sparse: None,
         }
     }
@@ -68,10 +68,10 @@ impl<T> UpsertRecord<T> {
         self
     }
 
-    /// Set the payload, which must be a JSON object.
+    /// Set the payload.
     #[must_use]
-    pub fn with_payload(mut self, payload: Value) -> Self {
-        self.payload = payload;
+    pub fn with_payload(mut self, payload: impl Into<Payload>) -> Self {
+        self.payload = payload.into();
         self
     }
 
@@ -91,8 +91,8 @@ pub struct StoredRecord {
     pub id: RecordId,
     /// Document id, if the record has one.
     pub doc_id: Option<String>,
-    /// Payload, a JSON object.
-    pub payload: Value,
+    /// Payload.
+    pub payload: Payload,
 }
 
 /// Exact stored form of a vector: the unpadded unit `INT16` codes the index scores with
@@ -132,8 +132,8 @@ pub struct ExactRecord {
     pub doc_id: Option<String>,
     /// Exact `INT16` codes and norm.
     pub vector: ExactVector,
-    /// Payload, a JSON object.
-    pub payload: Value,
+    /// Payload.
+    pub payload: Payload,
     /// Optional sparse part.
     pub sparse: Option<SparseVector>,
 }
@@ -146,7 +146,7 @@ impl ExactRecord {
             id: id.into(),
             doc_id: None,
             vector,
-            payload: Value::Object(serde_json::Map::new()),
+            payload: Payload::new(),
             sparse: None,
         }
     }
@@ -158,10 +158,10 @@ impl ExactRecord {
         self
     }
 
-    /// Set the payload, which must be a JSON object.
+    /// Set the payload.
     #[must_use]
-    pub fn with_payload(mut self, payload: Value) -> Self {
-        self.payload = payload;
+    pub fn with_payload(mut self, payload: impl Into<Payload>) -> Self {
+        self.payload = payload.into();
         self
     }
 
@@ -173,17 +173,32 @@ impl ExactRecord {
     }
 }
 
-/// Opaque resume point for [`VerifiedStore::list_page`]: `(layout epoch, next slot)`.
+/// Opaque resume point for [`VerifiedStore::list_page`], from [`ListPage::next`].
 ///
 /// Valid for the open handle until `compact()` / `clear()` renumbers slots (or the store is
 /// reopened); a stale cursor is rejected with `InvalidParameter` instead of silently skipping
 /// or repeating records.
+///
+/// To keep one outside Rust, use serde or the conversions to and from `(u64, u64)`. The meaning of
+/// the two numbers is not part of the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListCursor {
     /// Slot layout epoch; `compact()` / `clear()` start a new one.
-    pub epoch: u64,
+    pub(super) epoch: u64,
     /// First slot of the next page.
-    pub slot: u64,
+    pub(super) slot: u64,
+}
+
+impl From<ListCursor> for (u64, u64) {
+    fn from(c: ListCursor) -> Self {
+        (c.epoch, c.slot)
+    }
+}
+
+impl From<(u64, u64)> for ListCursor {
+    fn from((epoch, slot): (u64, u64)) -> Self {
+        Self { epoch, slot }
+    }
 }
 
 /// One page of [`VerifiedStore::list_page`].
@@ -200,8 +215,7 @@ pub struct ListPage {
     pub next: Option<ListCursor>,
 }
 
-/// Options for the dense searches: [`VerifiedStore::search`], `search_batch*` and
-/// [`VerifiedStore::search_mmr`], which rejects `with_ties` and `max_results`.
+/// Options for the dense searches [`VerifiedStore::search`] and `search_batch*`.
 ///
 /// [`SearchOptions::default`] plus the `with_*` setters, or assignment to the fields.
 #[derive(Debug, Clone)]
@@ -216,7 +230,7 @@ pub struct SearchOptions {
     /// Restrict the candidates to records of these document IDs.
     pub allowed_doc_ids: Option<Vec<String>>,
     /// Keep only hits whose `score` is `>= threshold`, decided on the exact integer key.
-    /// `threshold_on_raw` compares `raw_score` instead.
+    /// `threshold_on_raw` compares `raw_score` instead. Must be finite.
     pub score_threshold: Option<f64>,
     /// Compare `score_threshold` with `raw_score` instead of `score`: `raw_score >= threshold` on
     /// Cosine and Dot stores, `raw_score <= threshold` on L2 stores, where it is a distance. No
@@ -229,27 +243,41 @@ pub struct SearchOptions {
     ///
     /// [`ThreadBudget`]: crate::ThreadBudget
     pub threads: crate::Threads,
-    /// Also return the rest of the `k`-th exact key's tie class.
-    pub with_ties: bool,
-    /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
-    pub max_results: Option<usize>,
+    /// What happens to the candidates tied with the `k`-th exact key (default [`TiePolicy::Cut`]). The
+    /// cap of [`TiePolicy::IncludeUpTo`] must be `> k`.
+    pub ties: TiePolicy,
     /// Read each hit's payload (default `true`). `false` skips the reads and leaves
     /// `payload` `None`; ids, scores and certificate are the same.
     pub with_payload: bool,
 }
 
-/// Parse `with_ties` / `max_results` into a [`TiePolicy`] (the only place it happens).
-fn tie_policy(k: usize, with_ties: bool, max_results: Option<usize>) -> Result<TiePolicy> {
-    match (with_ties, max_results) {
-        (false, None) => Ok(TiePolicy::Cut),
-        (false, Some(_)) => Err(UltrafineError::InvalidParameter(
-            "max_results requires with_ties=true (without ties the cap is k)".to_string(),
-        )),
-        (true, None) => Ok(TiePolicy::IncludeAll),
-        (true, Some(m)) if m > k => Ok(TiePolicy::IncludeUpTo(m)),
-        (true, Some(m)) => Err(UltrafineError::InvalidParameter(format!(
+/// `InvalidParameter` for a cap that leaves no room for a tie.
+fn check_ties(k: usize, ties: TiePolicy) -> Result<TiePolicy> {
+    match ties {
+        TiePolicy::IncludeUpTo(m) if m <= k => Err(UltrafineError::InvalidParameter(format!(
             "max_results ({m}) must be greater than k ({k}) to include any tie"
         ))),
+        _ => Ok(ties),
+    }
+}
+
+/// The hits a dense search keeps of its ranked candidates.
+#[derive(Clone, Copy)]
+pub(super) struct PostFilter {
+    pub(super) score_threshold: Option<f64>,
+    pub(super) threshold_on_raw: bool,
+    pub(super) dedup_by_doc_id: bool,
+}
+
+impl PostFilter {
+    /// `InvalidParameter` for a threshold that is not finite.
+    pub(super) fn check(self) -> Result<Self> {
+        match self.score_threshold {
+            Some(t) if !t.is_finite() => Err(UltrafineError::InvalidParameter(format!(
+                "score_threshold must be finite, got {t}"
+            ))),
+            _ => Ok(self),
+        }
     }
 }
 
@@ -262,16 +290,8 @@ pub(super) struct Scope<'a> {
 }
 
 macro_rules! search_scope {
-    ($ty:ty) => {
+    ($($ty:ty),*) => {$(
         impl $ty {
-            /// Parse `with_ties` / `max_results` into a [`TiePolicy`].
-            ///
-            /// # Errors
-            /// `InvalidParameter` for `max_results` without `with_ties`, or `max_results <= k`.
-            pub fn tie_policy(&self) -> Result<TiePolicy> {
-                tie_policy(self.k, self.with_ties, self.max_results)
-            }
-
             /// Set the number of hits.
             #[must_use]
             pub fn with_k(mut self, k: usize) -> Self {
@@ -306,20 +326,6 @@ macro_rules! search_scope {
                 self
             }
 
-            /// Set whether the rest of the `k`-th key's tie class is returned.
-            #[must_use]
-            pub fn with_ties(mut self, with_ties: bool) -> Self {
-                self.with_ties = with_ties;
-                self
-            }
-
-            /// Set the total hit cap with `with_ties` (must be `> k`; `None` clears it).
-            #[must_use]
-            pub fn with_max_results(mut self, max_results: impl Into<Option<usize>>) -> Self {
-                self.max_results = max_results.into();
-                self
-            }
-
             /// Set whether hits carry their payload (default `true`).
             #[must_use]
             pub fn with_payload(mut self, with_payload: bool) -> Self {
@@ -335,43 +341,78 @@ macro_rules! search_scope {
                 }
             }
         }
-    };
+    )*};
 }
-search_scope!(SearchOptions);
-search_scope!(SparseSearchOptions);
-search_scope!(HybridSearchOptions);
+search_scope!(
+    SearchOptions,
+    SparseSearchOptions,
+    HybridSearchOptions,
+    MmrSearchOptions
+);
 
-impl SearchOptions {
-    /// Set the cap on the scan's threads (see [`SearchOptions::threads`]).
-    #[must_use]
-    pub fn with_threads(mut self, threads: crate::Threads) -> Self {
-        self.threads = threads;
-        self
-    }
+macro_rules! tie_option {
+    ($($ty:ty),*) => {$(
+        impl $ty {
+            /// Set what happens to the candidates tied with the `k`-th hit.
+            #[must_use]
+            pub fn with_ties(mut self, ties: TiePolicy) -> Self {
+                self.ties = ties;
+                self
+            }
 
-    /// Set the threshold hits must reach (see [`SearchOptions::score_threshold`]; `None` clears
-    /// it).
-    #[must_use]
-    pub fn with_score_threshold(mut self, threshold: impl Into<Option<f64>>) -> Self {
-        self.score_threshold = threshold.into();
-        self
-    }
-
-    /// Set whether `score_threshold` compares `raw_score` instead of `score` (see
-    /// [`SearchOptions::threshold_on_raw`]).
-    #[must_use]
-    pub fn with_threshold_on_raw(mut self, on_raw: bool) -> Self {
-        self.threshold_on_raw = on_raw;
-        self
-    }
-
-    /// Set whether only the best-ranked hit of each `doc_id` is kept.
-    #[must_use]
-    pub fn with_dedup_by_doc_id(mut self, dedup: bool) -> Self {
-        self.dedup_by_doc_id = dedup;
-        self
-    }
+            /// The tie policy.
+            pub(super) fn checked_ties(&self) -> Result<TiePolicy> {
+                check_ties(self.k, self.ties)
+            }
+        }
+    )*};
 }
+tie_option!(SearchOptions, SparseSearchOptions, HybridSearchOptions);
+
+macro_rules! post_filter_options {
+    ($($ty:ty),*) => {$(
+        impl $ty {
+            /// Set the cap on the scan's threads (see [`SearchOptions::threads`]).
+            #[must_use]
+            pub fn with_threads(mut self, threads: crate::Threads) -> Self {
+                self.threads = threads;
+                self
+            }
+
+            /// Set the threshold hits must reach (see [`SearchOptions::score_threshold`]; `None` clears
+            /// it).
+            #[must_use]
+            pub fn with_score_threshold(mut self, threshold: impl Into<Option<f64>>) -> Self {
+                self.score_threshold = threshold.into();
+                self
+            }
+
+            /// Set whether `score_threshold` compares `raw_score` instead of `score` (see
+            /// [`SearchOptions::threshold_on_raw`]).
+            #[must_use]
+            pub fn with_threshold_on_raw(mut self, on_raw: bool) -> Self {
+                self.threshold_on_raw = on_raw;
+                self
+            }
+
+            /// Set whether only the best-ranked hit of each `doc_id` is kept.
+            #[must_use]
+            pub fn with_dedup_by_doc_id(mut self, dedup: bool) -> Self {
+                self.dedup_by_doc_id = dedup;
+                self
+            }
+
+            pub(super) fn post_filter(&self) -> PostFilter {
+                PostFilter {
+                    score_threshold: self.score_threshold,
+                    threshold_on_raw: self.threshold_on_raw,
+                    dedup_by_doc_id: self.dedup_by_doc_id,
+                }
+            }
+        }
+    )*};
+}
+post_filter_options!(SearchOptions, MmrSearchOptions);
 
 impl HybridSearchOptions {
     /// Set the cap on the scan's threads (see [`SearchOptions::threads`]).
@@ -390,6 +431,70 @@ impl HybridSearchOptions {
     }
 }
 
+/// Options for [`VerifiedStore::search_mmr`]: [`MmrSearchOptions::default`] plus the `with_*`
+/// setters, or assignment to the fields.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MmrSearchOptions {
+    /// Number of hits the re-rank picks (default `10`).
+    pub k: usize,
+    /// Number of nearest candidates to re-rank (default `20`), at least `k`.
+    pub fetch_k: usize,
+    /// Weight of relevance against redundancy, in `[0, 1]` (default `0.5`): `1` ranks by
+    /// relevance alone.
+    pub lambda_mult: f32,
+    /// Payload filter on the candidates.
+    pub filter: Option<FilterExpr>,
+    /// Restrict the candidates to these record IDs.
+    pub allowed_ids: Option<Vec<RecordId>>,
+    /// Restrict the candidates to records of these document IDs.
+    pub allowed_doc_ids: Option<Vec<String>>,
+    /// Re-rank only candidates that reach this, as [`SearchOptions::score_threshold`].
+    pub score_threshold: Option<f64>,
+    /// As [`SearchOptions::threshold_on_raw`].
+    pub threshold_on_raw: bool,
+    /// Re-rank only the nearest candidate of each `doc_id`, as [`SearchOptions::dedup_by_doc_id`].
+    pub dedup_by_doc_id: bool,
+    /// Cap on the threads this query's scan may use, as [`SearchOptions::threads`].
+    pub threads: crate::Threads,
+    /// Read each hit's payload (default `true`), as [`SearchOptions::with_payload`].
+    pub with_payload: bool,
+}
+
+impl Default for MmrSearchOptions {
+    fn default() -> Self {
+        Self {
+            k: 10,
+            fetch_k: 20,
+            lambda_mult: 0.5,
+            filter: None,
+            allowed_ids: None,
+            allowed_doc_ids: None,
+            score_threshold: None,
+            threshold_on_raw: false,
+            dedup_by_doc_id: false,
+            threads: None,
+            with_payload: true,
+        }
+    }
+}
+
+impl MmrSearchOptions {
+    /// Set the number of nearest candidates to re-rank.
+    #[must_use]
+    pub fn with_fetch_k(mut self, fetch_k: usize) -> Self {
+        self.fetch_k = fetch_k;
+        self
+    }
+
+    /// Set the weight of relevance against redundancy.
+    #[must_use]
+    pub fn with_lambda_mult(mut self, lambda_mult: f32) -> Self {
+        self.lambda_mult = lambda_mult;
+        self
+    }
+}
+
 /// Options for [`VerifiedStore::search_sparse`]: [`SparseSearchOptions::default`] plus the
 /// `with_*` setters, or assignment to the fields.
 #[derive(Debug, Clone)]
@@ -403,10 +508,9 @@ pub struct SparseSearchOptions {
     pub allowed_ids: Option<Vec<RecordId>>,
     /// Restrict the candidates to records of these document IDs.
     pub allowed_doc_ids: Option<Vec<String>>,
-    /// Also return the rest of the `k`-th score's tie class.
-    pub with_ties: bool,
-    /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
-    pub max_results: Option<usize>,
+    /// What happens to the candidates tied with the `k`-th score (default [`TiePolicy::Cut`]). The
+    /// cap of [`TiePolicy::IncludeUpTo`] must be `> k`.
+    pub ties: TiePolicy,
     /// Read each hit's payload (default `true`). `false` skips the reads and leaves
     /// `payload` `None`; ids, scores and certificate are the same.
     pub with_payload: bool,
@@ -419,8 +523,7 @@ impl Default for SparseSearchOptions {
             filter: None,
             allowed_ids: None,
             allowed_doc_ids: None,
-            with_ties: false,
-            max_results: None,
+            ties: TiePolicy::Cut,
             with_payload: true,
         }
     }
@@ -445,10 +548,9 @@ pub struct HybridSearchOptions {
     pub w_sparse: u32,
     /// Cap on the threads this query's scan may use, as [`SearchOptions::threads`].
     pub threads: crate::Threads,
-    /// Also return the rest of the `k`-th exact key's tie class.
-    pub with_ties: bool,
-    /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
-    pub max_results: Option<usize>,
+    /// What happens to the candidates tied with the `k`-th exact key (default [`TiePolicy::Cut`]). The
+    /// cap of [`TiePolicy::IncludeUpTo`] must be `> k`.
+    pub ties: TiePolicy,
     /// Read each hit's payload (default `true`). `false` skips the reads and leaves
     /// `payload` `None`; ids, scores and certificate are the same.
     pub with_payload: bool,
@@ -464,8 +566,7 @@ impl Default for HybridSearchOptions {
             w_dense: 1,
             w_sparse: 1,
             threads: None,
-            with_ties: false,
-            max_results: None,
+            ties: TiePolicy::Cut,
             with_payload: true,
         }
     }
@@ -482,8 +583,7 @@ impl Default for SearchOptions {
             threshold_on_raw: false,
             dedup_by_doc_id: false,
             threads: None,
-            with_ties: false,
-            max_results: None,
+            ties: TiePolicy::Cut,
             with_payload: true,
         }
     }
@@ -507,7 +607,7 @@ pub struct StoreSearchHit {
     /// `raw_score <= t`.
     pub raw_score: f64,
     /// Payload, a JSON object; `None` when the search ran without `with_payload`.
-    pub payload: Option<Value>,
+    pub payload: Option<Payload>,
 }
 
 /// One hit of [`VerifiedStore::search_sparse`].
@@ -521,7 +621,7 @@ pub struct SparseSearchHit {
     /// Exact integer score `Σ q_j·w_j` (> 0).
     pub score: u64,
     /// Payload, a JSON object; `None` when the search ran without `with_payload`.
-    pub payload: Option<Value>,
+    pub payload: Option<Payload>,
 }
 
 /// Response of [`VerifiedStore::search_sparse`]: hits ordered by (score desc, id asc).
@@ -551,7 +651,7 @@ pub struct HybridSearchHit {
     /// Exact integer sparse score (`0` without a shared term).
     pub sparse_score: u64,
     /// Payload, a JSON object; `None` when the search ran without `with_payload`.
-    pub payload: Option<Value>,
+    pub payload: Option<Payload>,
 }
 
 /// Response of [`VerifiedStore::search_hybrid`]: hits ordered by (exact key desc, id asc).

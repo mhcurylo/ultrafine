@@ -8,13 +8,12 @@ use std::path::PathBuf;
 use ultrafine_vec::Durability;
 use ultrafine_vec::INLINE;
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::disk::segment::{self, Segment};
 use ultrafine_vec::payload::PayloadSpan;
 use ultrafine_vec::{
-    Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore,
+    Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore, payload,
 };
 
 /// An encoded `segment.bin` with one live slot (the store has no index file).
@@ -337,7 +336,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         .map(|i| {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
                 .with_id(rid(format!("id_{i}")))
-                .with_payload(json!({"i": i}))
+                .with_payload(payload!({"i": i}))
         })
         .collect();
     store.upsert(initial).unwrap();
@@ -353,10 +352,10 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
         .upsert(vec![
             UpsertRecord::new(docs[12 * 384..13 * 384].to_vec())
                 .with_id(rid("id_12"))
-                .with_payload(json!({"i": 12})),
+                .with_payload(payload!({"i": 12})),
             UpsertRecord::new(docs[13 * 384..14 * 384].to_vec())
                 .with_id(rid("id_13"))
-                .with_payload(json!({"i": 13})),
+                .with_payload(payload!({"i": 13})),
         ])
         .unwrap();
     loaded.delete(&[rid("id_0"), rid("id_1")]).unwrap();

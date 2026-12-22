@@ -7,8 +7,6 @@ use crate::disk::config::FsyncPolicy;
 use crate::disk::wal::{WalOp, WalSync, check_frame_lens};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
-use crate::sparse::SparseVector;
-use serde_json::Value;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// What a write's `plan` step decided (`VerifiedStore::mutate`).
@@ -17,23 +15,6 @@ pub(super) enum Planned<P, T> {
     Done(T),
     /// Log `ops`, then apply `change`.
     Apply { ops: Vec<WalOp>, change: P },
-}
-
-/// An `update` change of one live record.
-pub(super) enum Update {
-    Vector {
-        doc_id: Option<String>,
-        padded_i16: Vec<i16>,
-        norm: u64,
-        payload: Value,
-        sparse: Option<SparseVector>,
-    },
-    Payload {
-        slot: usize,
-        payload: Value,
-        /// The current payload, when payload indexes need it.
-        old: Option<Value>,
-    },
 }
 
 /// Tombstone `slots` (live, distinct), logged as one `Delete` per slot; nothing if empty.
@@ -183,6 +164,7 @@ impl VerifiedStore {
         &self,
         filters: impl Iterator<Item = &'a FilterExpr> + Clone,
     ) -> Result<Arc<StoreInner>> {
+        filters.clone().try_for_each(FilterExpr::check_operands)?;
         let guard = self.read_healthy()?;
         if filters
             .clone()

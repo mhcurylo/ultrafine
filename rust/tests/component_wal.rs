@@ -22,6 +22,7 @@ use ultrafine_vec::disk::wal::{
 };
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
+    payload,
 };
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
@@ -53,7 +54,7 @@ fn component_lock_contention_and_release() {
     s1.upsert(vec![
         UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
             .with_id(rid("a"))
-            .with_payload(json!({"v": 1})),
+            .with_payload(payload!({"v": 1})),
     ])
     .unwrap();
 
@@ -101,7 +102,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
                 UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
                     .with_id(rid(format!("d{i}")))
                     .with_doc_id(format!("doc_{}", i / 2))
-                    .with_payload(json!({"i": i})),
+                    .with_payload(payload!({"i": i})),
             ])
             .unwrap();
     }
@@ -111,7 +112,11 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     assert!(dir.join("gen_000002").exists());
     assert!(dir.join("wal_000002.bin").exists());
 
-    assert!(store.replace_payload(rid("d0"), json!({"i": 99})).unwrap());
+    assert!(
+        store
+            .update_payload(rid("d0"), payload!({"i": 99}))
+            .unwrap()
+    );
     store.flush().unwrap();
     store.close().unwrap();
     drop(store);
@@ -141,7 +146,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         .upsert(vec![
             UpsertRecord::<f64>::new(docs[4 * 384..5 * 384].iter().map(|&x| x as f64).collect())
                 .with_id(rid("d4"))
-                .with_payload(json!({"i": 4})),
+                .with_payload(payload!({"i": 4})),
         ])
         .unwrap();
     assert_eq!(reloaded.gen_id(), 3);
@@ -157,7 +162,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         .upsert(vec![
             UpsertRecord::new(docs[..384].to_vec())
                 .with_id(rid("post_clear"))
-                .with_payload(json!({"ok": true})),
+                .with_payload(payload!({"ok": true})),
         ])
         .unwrap();
     let export_dir = tmp.path().join("exported_snapshot");
@@ -217,11 +222,11 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
             UpsertRecord::new(docs[..384].to_vec())
                 .with_id(rid("f32_a"))
                 .with_doc_id("grp_1")
-                .with_payload(json!({"tag": "keep", "n": 1})),
+                .with_payload(payload!({"tag": "keep", "n": 1})),
             UpsertRecord::new(docs[384..2 * 384].to_vec())
                 .with_id(rid("f32_b"))
                 .with_doc_id("grp_2")
-                .with_payload(json!({"tag": "drop_filter", "n": 2})),
+                .with_payload(payload!({"tag": "drop_filter", "n": 2})),
         ])
         .unwrap();
     store
@@ -229,33 +234,30 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
             UpsertRecord::<f64>::new(docs[2 * 384..3 * 384].iter().map(|&x| x as f64).collect())
                 .with_id(rid("f64_c"))
                 .with_doc_id("grp_3")
-                .with_payload(json!({"tag": "keep", "n": 3})),
+                .with_payload(payload!({"tag": "keep", "n": 3})),
         ])
         .unwrap();
     store
         .update(
             rid("f32_a"),
-            Some(&docs[3 * 384..4 * 384]),
-            Some(json!({"tag": "updated", "n": 10})),
+            &docs[3 * 384..4 * 384],
+            payload!({"tag": "updated", "n": 10}),
         )
         .unwrap();
     store
-        .replace_payload(rid("f64_c"), json!({"tag": "patched", "n": 30}))
+        .update_payload(rid("f64_c"), payload!({"tag": "patched", "n": 30}))
         .unwrap();
     store.delete_by_doc_id("grp_2").unwrap();
     store
         .upsert(vec![
             UpsertRecord::new(docs[4 * 384..5 * 384].to_vec())
                 .with_id(rid("f32_d"))
-                .with_payload(json!({"tag": "drop_filter", "n": 4})),
+                .with_payload(payload!({"tag": "drop_filter", "n": 4})),
         ])
         .unwrap();
     assert_eq!(
         store
-            .delete_by_filter(&ultrafine_vec::FilterExpr::Eq {
-                key: "tag".into(),
-                value: json!("drop_filter"),
-            })
+            .delete_by_filter(&ultrafine_vec::FilterExpr::eq("tag", json!("drop_filter")))
             .unwrap(),
         1
     );
@@ -326,17 +328,17 @@ fn component_wal_and_manifest_corruption_error_paths() {
         .upsert(vec![
             UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
                 .with_id(rid("a"))
-                .with_payload(json!({"k": 1})),
+                .with_payload(payload!({"k": 1})),
             UpsertRecord::new(vec![0.0, 1.0, 0.0, 0.0])
                 .with_id(rid("b"))
-                .with_payload(json!({"k": 2})),
+                .with_payload(payload!({"k": 2})),
         ])
         .unwrap();
     store
         .upsert(vec![
             UpsertRecord::new(vec![0.0, 0.0, 1.0, 0.0])
                 .with_id(rid("c"))
-                .with_payload(json!({"k": 3})),
+                .with_payload(payload!({"k": 3})),
         ])
         .unwrap();
     store.close().unwrap();
@@ -955,10 +957,10 @@ proptest! {
         for act in &actions {
             match *act {
                 PropAction::Upsert(id_i, vec_i, v) => {
-                    store.upsert(vec![UpsertRecord::new(docs[vec_i * 384..(vec_i + 1) * 384].to_vec()).with_id(rid(format!("k{id_i}"))).with_payload(json!({"v": v}))]).unwrap();
+                    store.upsert(vec![UpsertRecord::new(docs[vec_i * 384..(vec_i + 1) * 384].to_vec()).with_id(rid(format!("k{id_i}"))).with_payload(payload!({"v": v}))]).unwrap();
                 }
                 PropAction::UpdatePayload(id_i, v) => {
-                    store.replace_payload(rid(format!("k{id_i}")), json!({"v": v})).unwrap();
+                    store.update_payload(rid(format!("k{id_i}")), payload!({"v": v})).unwrap();
                 }
                 PropAction::Delete(id_i) => {
                     store.delete(&[rid(format!("k{id_i}"))]).unwrap();
@@ -1012,7 +1014,7 @@ proptest! {
         }
 
         // Verify recovered store remains cleanly writable after crash truncation!
-        recovered.upsert(vec![UpsertRecord::new(docs[..384].to_vec()).with_id(rid("after_crash")).with_payload(json!({"v": 777}))]).unwrap();
+        recovered.upsert(vec![UpsertRecord::new(docs[..384].to_vec()).with_id(rid("after_crash")).with_payload(payload!({"v": 777}))]).unwrap();
         recovered.close().unwrap();
         drop(recovered);
 
@@ -1205,7 +1207,7 @@ fn replace_documents_is_atomic_across_a_crash() {
         UpsertRecord::new(vec![1.0f32, id as f32])
             .with_id(id)
             .with_doc_id(doc)
-            .with_payload(json!({"v": v}))
+            .with_payload(payload!({"v": v}))
     };
     let state = |s: &VerifiedStore| -> Vec<(u64, String, i64)> {
         let records = s.list(None, None).unwrap();

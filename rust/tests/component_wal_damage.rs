@@ -12,12 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::disk::wal::{WAL_HEADER_LEN, replay_wal_with};
 use ultrafine_vec::{
-    CheckStatus, FsyncPolicy, UltrafineError, UpsertRecord, VerifiedStore, set_fsync_enabled,
+    CheckStatus, FsyncPolicy, UltrafineError, UpsertRecord, VerifiedStore, payload,
+    set_fsync_enabled,
 };
 
 /// Serializes this file's tests and turns syncs on.
@@ -33,7 +33,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 fn rec(id: &str) -> UpsertRecord {
     UpsertRecord::new(vec![0.5, 1.0, -0.25, 0.75])
         .with_id(rid(id))
-        .with_payload(json!({ "id": id }))
+        .with_payload(payload!({ "id": id }))
 }
 
 fn open(dir: &Path, policy: FsyncPolicy) -> ultrafine_vec::Result<VerifiedStore> {

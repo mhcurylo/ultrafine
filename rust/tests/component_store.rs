@@ -7,11 +7,13 @@ use ultrafine_vec::INLINE;
 use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
-    FilterExpr, Metric, SearchOptions, StoreManager, UltrafineError, UpsertRecord, VerifiedStore,
+    FilterExpr, Metric, SearchOptions, StoreManager, TiePolicy, UltrafineError, UpsertRecord,
+    VerifiedStore, payload,
 };
 
 mod common;
 use common::ids::{IdName, rid, rids};
+use common::mmr_of;
 use common::{SearchRows, hybrid_of, sparse_of};
 
 fn make_vec(dim: usize, seed: u64, scale: f32) -> Vec<f32> {
@@ -51,14 +53,14 @@ fn component_store_crud_strict_update_and_compact() {
             UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
                 .with_id(rid("a"))
                 .with_doc_id("parent_1")
-                .with_payload(json!({"text": "alpha", "k": 1})),
+                .with_payload(payload!({"text": "alpha", "k": 1})),
             UpsertRecord::new(vec![0.9, 0.1, 0.0, 0.0, 0.0, 0.0])
                 .with_id(rid("b"))
                 .with_doc_id("parent_1")
-                .with_payload(json!({"text": "beta", "k": 2})),
+                .with_payload(payload!({"text": "beta", "k": 2})),
             UpsertRecord::new(vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
                 .with_doc_id("parent_2")
-                .with_payload(json!({"text": "gamma", "k": 3})),
+                .with_payload(payload!({"text": "gamma", "k": 3})),
         ])
         .unwrap();
     assert_eq!(ids.len(), 3);
@@ -70,7 +72,7 @@ fn component_store_crud_strict_update_and_compact() {
             UpsertRecord::new(vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
                 .with_id(rid("a"))
                 .with_doc_id("parent_1")
-                .with_payload(json!({"text": "alpha-updated", "k": 10})),
+                .with_payload(payload!({"text": "alpha-updated", "k": 10})),
         ])
         .unwrap();
     assert_eq!(store.len(), 3);
@@ -81,15 +83,19 @@ fn component_store_crud_strict_update_and_compact() {
 
     assert!(
         store
-            .replace_payload(rid("b"), json!({"text": "beta-2", "k": 2}))
+            .update_payload(rid("b"), payload!({"text": "beta-2", "k": 2}))
             .unwrap()
     );
     assert!(
         store
-            .update(rid("b"), Some(&[0.0, 0.0, 0.9, 0.1, 0.0, 0.0]), None)
+            .update_vector(rid("b"), &[0.0, 0.0, 0.9, 0.1, 0.0, 0.0])
             .unwrap()
     );
-    assert!(!store.replace_payload(rid("missing_id"), json!({})).unwrap());
+    assert!(
+        !store
+            .update_payload(rid("missing_id"), payload!({}))
+            .unwrap()
+    );
     assert!(store.get(rid("missing_id")).unwrap().is_none());
 
     let many = store
@@ -127,14 +133,15 @@ fn component_store_crud_strict_update_and_compact() {
     );
 
     assert_eq!(reloaded.delete_by_doc_id("parent_1").unwrap(), 2);
-    assert!(!reloaded.replace_payload(rid("a"), json!({"x": 1})).unwrap());
+    assert!(
+        !reloaded
+            .update_payload(rid("a"), payload!({"x": 1}))
+            .unwrap()
+    );
     assert_eq!(reloaded.delete(&[rid("nonexistent")]).unwrap(), 0);
     assert_eq!(
         reloaded
-            .delete_by_filter(&FilterExpr::Eq {
-                key: "k".into(),
-                value: json!(3),
-            })
+            .delete_by_filter(&FilterExpr::eq("k", json!(3)))
             .unwrap(),
         1
     );
@@ -169,16 +176,16 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
             .upsert(vec![
                 UpsertRecord::new(close.clone())
                     .with_id(rid("close"))
-                    .with_payload(json!({"lbl": "close"})),
+                    .with_payload(payload!({"lbl": "close"})),
                 UpsertRecord::new(mid.clone())
                     .with_id(rid("mid"))
-                    .with_payload(json!({"lbl": "mid"})),
+                    .with_payload(payload!({"lbl": "mid"})),
                 UpsertRecord::new(far.clone())
                     .with_id(rid("far"))
-                    .with_payload(json!({"lbl": "far"})),
+                    .with_payload(payload!({"lbl": "far"})),
                 UpsertRecord::new(zero.clone())
                     .with_id(rid("zero"))
-                    .with_payload(json!({"lbl": "zero"})),
+                    .with_payload(payload!({"lbl": "zero"})),
             ])
             .unwrap();
 
@@ -258,9 +265,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     let mmr = f64_store
         .search_mmr(
             &[1.0, 0.0, 0.0, 0.0],
-            3,
-            0.5,
-            &SearchOptions::default().with_k(2),
+            &mmr_of(&SearchOptions::default().with_k(2), 3, 0.5),
         )
         .unwrap();
     assert_eq!(mmr.hits.len(), 2);
@@ -297,7 +302,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     );
     assert!(
         empty
-            .search_mmr(&[1.0, 2.0], 4, 0.5, &SearchOptions::default())
+            .search_mmr(&[1.0, 2.0], &mmr_of(&SearchOptions::default(), 4, 0.5))
             .unwrap()
             .hits
             .is_empty()
@@ -362,14 +367,14 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         })
     ));
     assert!(matches!(
-        f64_store.search_mmr(&[1.0, 0.0], 2, 0.5, &SearchOptions::default()),
+        f64_store.search_mmr(&[1.0, 0.0], &mmr_of(&SearchOptions::default(), 2, 0.5)),
         Err(UltrafineError::DimMismatch {
             expected: 4,
             got: 2
         })
     ));
     assert!(matches!(
-        f64_store.update(rid("d1"), Some(&[1.0, 0.0]), None),
+        f64_store.update_vector(rid("d1"), &[1.0, 0.0]),
         Err(UltrafineError::DimMismatch {
             expected: 4,
             got: 2
@@ -413,7 +418,7 @@ fn component_store_manager_and_concurrent_rw_stress() {
             .map(|i| {
                 UpsertRecord::new(make_vec(32, 100 + i, 1.0))
                     .with_id(rid(format!("id_{i}")))
-                    .with_payload(json!({"i": i}))
+                    .with_payload(payload!({"i": i}))
             })
             .collect(),
     )
@@ -431,7 +436,7 @@ fn component_store_manager_and_concurrent_rw_stress() {
                             .upsert(vec![
                                 UpsertRecord::new(make_vec(32, 900 + r as u64, 1.0))
                                     .with_id(rid(format!("w_{r}")))
-                                    .with_payload(json!({"w": r})),
+                                    .with_payload(payload!({"w": r})),
                             ])
                             .unwrap();
                     } else {
@@ -519,17 +524,16 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         UpsertRecord::<f64>::new(vec![0.0, 0.0, 0.0, 0.0])
             .with_id(rid("z0"))
             .with_doc_id("shared")
-            .with_payload(json!({"k": 1})),
+            .with_payload(payload!({"k": 1})),
         UpsertRecord::<f64>::new(vec![1.0, 0.0, 0.0, 0.0])
             .with_id(rid("u1"))
             .with_doc_id("shared")
-            .with_payload(json!({"k": 2})),
+            .with_payload(payload!({"k": 2})),
         UpsertRecord::<f64>::new(vec![0.0, 1.0, 0.0, 0.0])
             .with_id(rid("no_doc"))
-            .with_payload(json!({"k": 3})),
+            .with_payload(payload!({"k": 3})),
     ])
     .unwrap();
-    assert!(s.update::<f32>(rid("u1"), None, None).unwrap());
     let zres = s
         .search(&[0.0, 0.0, 0.0, 0.0], &SearchOptions::default())
         .unwrap();
@@ -546,9 +550,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
     let mmr0 = s
         .search_mmr(
             &[1.0, 0.0, 0.0, 0.0],
-            4,
-            0.5,
-            &SearchOptions::default().with_k(0),
+            &mmr_of(&SearchOptions::default().with_k(0), 4, 0.5),
         )
         .unwrap();
     assert!(mmr0.hits.is_empty());
@@ -700,7 +702,7 @@ fn store_search_batch_matches_single_query_search() {
                 UpsertRecord::new(make_vec(dim, i as u64 + 1, 1.0 + (i % 5) as f32))
                     .with_id(rid(format!("id{i}")))
                     .with_doc_id(format!("doc{}", i / 3))
-                    .with_payload(json!({"g": i % 4}))
+                    .with_payload(payload!({"g": i % 4}))
             })
             .collect();
         store.upsert(records).unwrap();
@@ -708,10 +710,7 @@ fn store_search_batch_matches_single_query_search() {
         store.delete(&rids(&dead)).unwrap();
 
         let queries: Vec<Vec<f32>> = (0..9).map(|i| make_vec(dim, 9000 + i, 1.0)).collect();
-        let filter = FilterExpr::Eq {
-            key: "g".into(),
-            value: json!(1),
-        };
+        let filter = FilterExpr::eq("g", json!(1));
         let option_sets = [
             SearchOptions::default().with_k(10),
             SearchOptions::default()
@@ -776,25 +775,16 @@ fn search_batch_filters_equals_search_per_query() {
             .map(|i| {
                 UpsertRecord::new(make_vec(dim, i as u64 + 1, 1.0))
                     .with_id(rid(format!("r{i}")))
-                    .with_payload(json!({"g": i % 100, "t": i % 2}))
+                    .with_payload(payload!({"g": i % 100, "t": i % 2}))
             })
             .collect();
         store.upsert(recs).unwrap();
         // 300 records per `g` value (small groups), 15,000 per `t` value (large), unfiltered.
         let filter = |i: usize| match i % 5 {
             0 => None,
-            1 | 2 => Some(FilterExpr::Eq {
-                key: "g".into(),
-                value: json!(i % 7),
-            }),
-            3 => Some(FilterExpr::Eq {
-                key: "t".into(),
-                value: json!(i % 2),
-            }),
-            _ => Some(FilterExpr::Eq {
-                key: "g".into(),
-                value: json!(50 + i % 3),
-            }),
+            1 | 2 => Some(FilterExpr::eq("g", json!(i % 7))),
+            3 => Some(FilterExpr::eq("t", json!(i % 2))),
+            _ => Some(FilterExpr::eq("g", json!(50 + i % 3))),
         };
         for nq in [1, 7, 64, 256] {
             let queries: Vec<Vec<f32>> = (0..nq)
@@ -846,13 +836,7 @@ fn search_batch_filters_empty_unindexed_and_f64() {
 
     let empty = VerifiedStore::in_memory(None, Metric::Cosine).unwrap();
     let q_f64 = vec![vec![1.0f64, 0.0, 0.0, 0.0], vec![0.0, 1.0, 0.0, 0.0]];
-    let f_pair = vec![
-        None,
-        Some(FilterExpr::Eq {
-            key: "tag".into(),
-            value: json!("a"),
-        }),
-    ];
+    let f_pair = vec![None, Some(FilterExpr::eq("tag", json!("a")))];
     let res_empty = empty
         .search_rows_filters(&q_f64, &f_pair, &SearchOptions::default())
         .unwrap();
@@ -876,7 +860,7 @@ fn search_batch_filters_empty_unindexed_and_f64() {
                     .collect(),
             )
             .with_id(rid(format!("r{i}")))
-            .with_payload(json!({
+            .with_payload(payload!({
                 "tag": if i % 2 == 0 { "a" } else { "b" },
                 "bucket": i % 5,
             }))
@@ -895,19 +879,10 @@ fn search_batch_filters_empty_unindexed_and_f64() {
         .collect();
     let filters = vec![
         None,
-        Some(FilterExpr::Eq {
-            key: "tag".into(),
-            value: json!("a"),
-        }),
+        Some(FilterExpr::eq("tag", json!("a"))),
         None,
-        Some(FilterExpr::Eq {
-            key: "tag".into(),
-            value: json!("a"),
-        }),
-        Some(FilterExpr::Eq {
-            key: "bucket".into(),
-            value: json!(3),
-        }),
+        Some(FilterExpr::eq("tag", json!("a"))),
+        Some(FilterExpr::eq("bucket", json!(3))),
     ];
     let opts = SearchOptions::default().with_k(5);
     let batch = store
@@ -962,7 +937,7 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
     };
 
     let make_rec = |i: usize, ttl: Option<u64>, with_sparse: bool| {
-        let mut payload = json!({"grp": if i.is_multiple_of(5) { "g0" } else { "g1" }});
+        let mut payload = payload!({"grp": if i.is_multiple_of(5) { "g0" } else { "g1" }});
         if let Some(t) = ttl {
             payload[EXPIRES_AT_KEY] = json!(t);
         }
@@ -1015,15 +990,7 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         store.upsert(recs).unwrap();
 
         let queries: Vec<Vec<f32>> = (0..4).map(|q| make_vec(dim, 9000 + q, 1.0)).collect();
-        let filters = vec![
-            None,
-            Some(FilterExpr::Eq {
-                key: "grp".into(),
-                value: json!("g0"),
-            }),
-            None,
-            None,
-        ];
+        let filters = vec![None, Some(FilterExpr::eq("grp", json!("g0"))), None, None];
         let opts = SearchOptions::default().with_k(6);
 
         let check_against_compacted = |tag: &str, snap_idx: usize| {
@@ -1081,8 +1048,12 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
                     .unwrap();
                 assert_eq!(hy_sig(&hy_got), hy_sig(&hy_want), "hybrid {tag}");
 
-                let mmr_got = store.search_mmr(&queries[0], 15, 0.5, &opts).unwrap();
-                let mmr_want = ref_store.search_mmr(&queries[0], 15, 0.5, &opts).unwrap();
+                let mmr_got = store
+                    .search_mmr(&queries[0], &mmr_of(&opts, 15, 0.5))
+                    .unwrap();
+                let mmr_want = ref_store
+                    .search_mmr(&queries[0], &mmr_of(&opts, 15, 0.5))
+                    .unwrap();
                 assert_eq!(hit_sig(&mmr_got), hit_sig(&mmr_want), "mmr {tag}");
 
                 let sp_got = store.search_sparse(&sp_q, &sparse_of(&opts)).unwrap();
@@ -1223,7 +1194,7 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
         UpsertRecord::new(vector)
             .with_id(rid(id))
             .with_doc_id(format!("doc_{}", idx % 40))
-            .with_payload(json!({"tag": tag, "grp": idx % 7}))
+            .with_payload(payload!({"tag": tag, "grp": idx % 7}))
             .with_sparse(sparse)
     };
 
@@ -1332,7 +1303,7 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
                     .map(f64::from)
                     .collect(),
             )
-            .with_payload(json!({"f64": i}));
+            .with_payload(payload!({"f64": i}));
             o.id = (i % 3 != 0).then(|| rid(format!("f64_{i:04}")));
             o
         })
@@ -1415,7 +1386,7 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
     ));
 
     let mut bad_ttl = bulk_f32[..260].to_vec();
-    bad_ttl[259].payload = json!({"expires_at_ms": "bad"});
+    bad_ttl[259].payload = payload!({"expires_at_ms": "bad"});
     assert!(matches!(
         bulk_inline.upsert(bad_ttl),
         Err(UltrafineError::InvalidParameter(_))
@@ -1438,7 +1409,7 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
             UpsertRecord::new(make_vec(dim, 20_000 + i as u64, 1.0))
                 .with_id(rid(format!("c_{i:04}")))
                 .with_doc_id(format!("d_{}", i % 50))
-                .with_payload(json!({"i": i}))
+                .with_payload(payload!({"i": i}))
         })
         .collect();
 
@@ -1593,7 +1564,7 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
                         let mut o =
                             UpsertRecord::new(make_vec(dim, seed, 1.0 + ((i % 4) as f32) * 0.1))
                                 .with_id(rid(format!("rec_{i:02}")))
-                                .with_payload(json!({"g": i % 2}));
+                                .with_payload(payload!({"g": i % 2}));
                         o.doc_id = all_some.then(|| format!("doc_{i:02}"));
                         o
                     }
@@ -1603,18 +1574,16 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
             recs[2].vector = recs[0].vector.clone();
             store.upsert(recs).unwrap();
 
-            for (with_ties, max_results) in [(false, None), (true, None), (true, Some(5))] {
-                let off = SearchOptions::default()
-                    .with_k(3)
-                    .with_ties(with_ties)
-                    .with_max_results(max_results);
+            for ties in [
+                TiePolicy::Cut,
+                TiePolicy::IncludeAll,
+                TiePolicy::IncludeUpTo(5),
+            ] {
+                let off = SearchOptions::default().with_k(3).with_ties(ties);
                 let on = off.clone().with_dedup_by_doc_id(true);
                 let r_off = store.search(&q, &off).unwrap();
                 let r_on = store.search(&q, &on).unwrap();
-                assert_eq!(
-                    r_on.cert.k, 3,
-                    "{metric:?} all_some={all_some} with_ties={with_ties} max={max_results:?}"
-                );
+                assert_eq!(r_on.cert.k, 3, "{metric:?} all_some={all_some} {ties:?}");
                 assert_eq!(r_on.cert.ties_beyond_k, r_off.cert.ties_beyond_k);
                 let ids_off: Vec<_> = r_off
                     .hits
@@ -1641,10 +1610,7 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
                 }
             }
 
-            let filter = FilterExpr::Eq {
-                key: "g".into(),
-                value: json!(1),
-            };
+            let filter = FilterExpr::eq("g", json!(1));
             let bf_off = store
                 .search_rows_filters(
                     &[q.clone(), q2.clone()],
@@ -1929,7 +1895,7 @@ fn cosine_raw_score_separates_adjacent_dots() {
             .search_rows(std::slice::from_ref(&q), &opts)
             .unwrap()
             .remove(0),
-        store.search_mmr(&q, 2, 1.0, &opts).unwrap(),
+        store.search_mmr(&q, &mmr_of(&opts, 2, 1.0)).unwrap(),
     ];
     for res in results {
         let got: Vec<(String, f64)> = res
@@ -2010,14 +1976,14 @@ fn search_batch_takes_flat_rows() {
 fn record_constructors_round_trip_through_list_page() {
     let r = UpsertRecord::new(vec![0.6f32, 0.8, 0.0]);
     assert!(r.id.is_none() && r.doc_id.is_none() && r.sparse.is_none());
-    assert_eq!(r.payload, json!({}));
+    assert_eq!(r.payload, payload!({}));
 
     let src = VerifiedStore::in_memory(Some(3), Metric::Cosine).unwrap();
     src.upsert(vec![
         r.with_id(rid("a")).with_doc_id("d"),
         UpsertRecord::new(vec![0.0f32, 1.0, 0.0])
             .with_id(rid("b"))
-            .with_payload(json!({"t": 1})),
+            .with_payload(payload!({"t": 1})),
     ])
     .unwrap();
     let page = src.list_page(None, 10, None, true).unwrap();
@@ -2055,7 +2021,7 @@ fn mmr_candidates_are_the_hits_of_search() {
         .map(|i| {
             let mut rec = UpsertRecord::new(make_vec(dim, 1 + i, 1.0))
                 .with_id(i)
-                .with_payload(json!({"g": i % 2}));
+                .with_payload(payload!({"g": i % 2}));
             rec.doc_id = (i % 5 != 0).then(|| format!("doc_{}", i % 12));
             rec
         })
@@ -2089,12 +2055,14 @@ fn mmr_candidates_are_the_hits_of_search() {
                     narrowed += usize::from(ids != top.iter().map(|h| h.id).collect::<Vec<_>>());
                     for lambda in [0.0, 0.5, 1.0] {
                         let got = store
-                            .search_mmr(&q, fetch_k, lambda, &opts.clone().with_k(k))
+                            .search_mmr(&q, &mmr_of(&opts.clone().with_k(k), fetch_k, lambda))
                             .unwrap();
                         let only = SearchOptions::default()
                             .with_k(k)
                             .with_allowed_ids(ids.clone());
-                        let want = store.search_mmr(&q, fetch_k, lambda, &only).unwrap();
+                        let want = store
+                            .search_mmr(&q, &mmr_of(&only, fetch_k, lambda))
+                            .unwrap();
                         assert_eq!(key(&got), key(&want), "{opts:?} lambda={lambda}");
                         assert_eq!(got.hits.len(), k.min(ids.len()));
                         assert_eq!((got.cert.k, got.cert.ties_beyond_k), (got.hits.len(), 0));
@@ -2103,7 +2071,7 @@ fn mmr_candidates_are_the_hits_of_search() {
             }
         }
         let none = SearchOptions::default().with_k(k).with_score_threshold(1.5);
-        let r = store.search_mmr(&q, fetch_k, 0.5, &none).unwrap();
+        let r = store.search_mmr(&q, &mmr_of(&none, fetch_k, 0.5)).unwrap();
         assert!(r.hits.is_empty() && r.cert.k == 0);
     }
     assert_eq!(
@@ -2139,7 +2107,7 @@ fn l2_raw_threshold_keeps_near_hits_for_every_k() {
         (5.5, 5),
         (30.0, 30),
         (1e9, 40),
-        (f64::INFINITY, 40),
+        (f64::MAX, 40),
     ] {
         let all = ids(&q, 40, t);
         assert_eq!(all, (1..=within).collect::<Vec<_>>(), "t={t}");

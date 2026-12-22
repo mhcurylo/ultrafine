@@ -9,12 +9,13 @@ use ids::{IdName, rid};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, Metric, SearchOptions, UpsertRecord, VerifiedStore,
+    FieldIndexType, FilterExpr, Metric, Payload, SearchOptions, UpsertRecord, VerifiedStore,
+    payload,
 };
 
 const TAGS: [&str; 3] = ["a", "b", "c"];
 
-fn payload(i: usize) -> Value {
+fn payload(i: usize) -> Payload {
     // `n` is mostly an integer, sometimes a float, string or missing; `when` an ISO datetime.
     let n = match i % 9 {
         0 => json!(i as f64 + 0.5),
@@ -22,7 +23,7 @@ fn payload(i: usize) -> Value {
         2 => Value::Null,
         _ => json!(i % 13),
     };
-    json!({
+    payload!({
         "n": n,
         "tag": TAGS[i % 3],
         "flag": i.is_multiple_of(4),
@@ -86,7 +87,7 @@ fn ids(s: &VerifiedStore, f: &FilterExpr) -> Vec<String> {
 #[test]
 fn filters_index_their_keys_and_match_a_payload_scan() {
     let s = store();
-    let all: Vec<(String, Value)> = s
+    let all: Vec<(String, Payload)> = s
         .list(None, None)
         .unwrap()
         .into_iter()

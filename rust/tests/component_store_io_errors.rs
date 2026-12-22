@@ -8,17 +8,16 @@ use ids::rid;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name, write_manifest_atomic};
-use ultrafine_vec::{Metric, UltrafineError, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, UltrafineError, UpsertRecord, VerifiedStore, payload};
 
 const DIM: usize = 4;
 
 fn rec(id: &str, x: f32) -> UpsertRecord {
     UpsertRecord::new(vec![x, 1.0, 0.0, 0.0])
         .with_id(rid(id))
-        .with_payload(json!({"id": id}))
+        .with_payload(payload!({"id": id}))
 }
 
 fn open(dir: &Path) -> VerifiedStore {

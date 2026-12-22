@@ -6,8 +6,8 @@ use super::view::Versioned;
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::record_id::RecordId;
+use crate::record_payload::Payload;
 use crate::sparse::SparseVector;
-use serde_json::Value;
 
 /// The bodies of the record reads that [`read_api!`](super::view) puts on a store and a view.
 pub(super) trait Reads: Versioned {
@@ -72,7 +72,7 @@ pub(super) trait Reads: Versioned {
                 ));
             }
         };
-        let mut picked: Vec<(usize, Value)> = Vec::new();
+        let mut picked: Vec<(usize, Payload)> = Vec::new();
         let expired = guard.expired_now().unwrap_or_default();
         let next_slot = if let Some(f) = filter {
             let plan = guard.meta_index.evaluate(f);
@@ -223,7 +223,8 @@ pub(super) trait Reads: Versioned {
             let v = guard.exact_vector(slot, &mut scratch);
             h.i16s(&v.codes);
             h.u64(v.norm_q20);
-            h.json(&guard.payloads.read_value(slot)?);
+            let payload = guard.payloads.read_value(slot)?;
+            h.object(&payload);
             let (dims, ws) = guard.sparse.row_parts(slot);
             h.u64(dims.len() as u64);
             for (&d, &w) in dims.iter().zip(ws) {

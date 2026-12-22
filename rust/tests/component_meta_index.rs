@@ -5,6 +5,7 @@
 mod common;
 use common::SearchRows;
 use common::ids::{IdName, rid};
+use common::mmr_of;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -16,7 +17,8 @@ use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
+    FieldIndexType, FilterExpr, Metric, Payload, SearchOptions, UltrafineError, UpsertRecord,
+    VerifiedStore, payload,
 };
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
@@ -41,7 +43,7 @@ enum MutationOp {
     Delete { doc_idx: usize },
 }
 
-fn gen_rich_payload(seed: u64) -> Value {
+fn gen_rich_payload(seed: u64) -> Payload {
     let mut m = Map::new();
     match seed % 6 {
         0 => {
@@ -141,7 +143,7 @@ fn gen_rich_payload(seed: u64) -> Value {
         m.insert("meta".to_string(), json!({ "tier": Value::Null }));
     }
 
-    Value::Object(m)
+    m.into()
 }
 
 fn leaf_filter_strategy() -> impl Strategy<Value = FilterExpr> {
@@ -174,106 +176,34 @@ fn leaf_filter_strategy() -> impl Strategy<Value = FilterExpr> {
     ];
 
     prop_oneof![
-        tag_vals.clone().prop_map(|v| FilterExpr::Eq {
-            key: "tag".into(),
-            value: v
-        }),
-        tag_vals.clone().prop_map(|v| FilterExpr::Ne {
-            key: "tag".into(),
-            value: v
-        }),
-        prop::collection::vec(tag_vals.clone(), 0..=3).prop_map(|vs| FilterExpr::In {
-            key: "tag".into(),
-            values: vs
-        }),
-        prop::collection::vec(tag_vals.clone(), 0..=3).prop_map(|vs| FilterExpr::Nin {
-            key: "tag".into(),
-            values: vs
-        }),
-        prop::collection::vec(tag_vals.clone(), 0..=3).prop_map(|vs| FilterExpr::Any {
-            key: "tag".into(),
-            values: vs
-        }),
-        prop::collection::vec(tag_vals, 0..=2).prop_map(|vs| FilterExpr::All {
-            key: "tag".into(),
-            values: vs
-        }),
-        Just(FilterExpr::IsEmpty { key: "tag".into() }),
-        Just(FilterExpr::Contains {
-            key: "tag".into(),
-            value: json!("ml")
-        }),
-        Just(FilterExpr::IContains {
-            key: "tag".into(),
-            value: "ML".into()
-        }),
-        rank_vals.clone().prop_map(|v| FilterExpr::Eq {
-            key: "rank".into(),
-            value: v
-        }),
-        rank_vals.clone().prop_map(|v| FilterExpr::Ne {
-            key: "rank".into(),
-            value: v
-        }),
-        rank_vals.clone().prop_map(|v| FilterExpr::Gt {
-            key: "rank".into(),
-            value: v
-        }),
-        rank_vals.clone().prop_map(|v| FilterExpr::Gte {
-            key: "rank".into(),
-            value: v
-        }),
-        rank_vals.clone().prop_map(|v| FilterExpr::Lt {
-            key: "rank".into(),
-            value: v
-        }),
-        rank_vals.clone().prop_map(|v| FilterExpr::Lte {
-            key: "rank".into(),
-            value: v
-        }),
-        prop::collection::vec(rank_vals.clone(), 0..=3).prop_map(|vs| FilterExpr::All {
-            key: "rank".into(),
-            values: vs
-        }),
-        score_vals.clone().prop_map(|v| FilterExpr::Gte {
-            key: "score".into(),
-            value: v
-        }),
-        score_vals.prop_map(|v| FilterExpr::Lt {
-            key: "score".into(),
-            value: v
-        }),
-        bool_vals.clone().prop_map(|v| FilterExpr::Eq {
-            key: "active".into(),
-            value: v
-        }),
-        bool_vals.prop_map(|v| FilterExpr::Gt {
-            key: "active".into(),
-            value: v
-        }),
-        date_vals.clone().prop_map(|v| FilterExpr::Eq {
-            key: "created".into(),
-            value: v
-        }),
-        date_vals.clone().prop_map(|v| FilterExpr::Gte {
-            key: "created".into(),
-            value: v
-        }),
-        date_vals.prop_map(|v| FilterExpr::Lte {
-            key: "created".into(),
-            value: v
-        }),
-        Just(FilterExpr::Eq {
-            key: "meta.tier".into(),
-            value: json!("pro")
-        }),
-        Just(FilterExpr::IsEmpty {
-            key: "meta.tier".into()
-        }),
-        Just(FilterExpr::Eq {
-            key: "unindexed_col".into(),
-            value: json!(1)
-        }),
+        tag_vals.clone().prop_map(|v| FilterExpr::eq("tag", v)),
+        tag_vals.clone().prop_map(|v| FilterExpr::ne("tag", v)),
+        prop::collection::vec(tag_vals.clone(), 0..=3).prop_map(|vs| FilterExpr::is_in("tag", vs)),
+        prop::collection::vec(tag_vals.clone(), 0..=3).prop_map(|vs| FilterExpr::not_in("tag", vs)),
+        prop::collection::vec(tag_vals.clone(), 0..=3).prop_map(|vs| FilterExpr::any("tag", vs)),
+        prop::collection::vec(tag_vals, 0..=2).prop_map(|vs| FilterExpr::all("tag", vs)),
+        Just(FilterExpr::is_empty("tag")),
+        Just(FilterExpr::contains("tag", json!("ml"))),
+        Just(FilterExpr::icontains("tag", "ML")),
+        rank_vals.clone().prop_map(|v| FilterExpr::eq("rank", v)),
+        rank_vals.clone().prop_map(|v| FilterExpr::ne("rank", v)),
+        rank_vals.clone().prop_map(|v| FilterExpr::gt("rank", v)),
+        rank_vals.clone().prop_map(|v| FilterExpr::gte("rank", v)),
+        rank_vals.clone().prop_map(|v| FilterExpr::lt("rank", v)),
+        rank_vals.clone().prop_map(|v| FilterExpr::lte("rank", v)),
+        prop::collection::vec(rank_vals.clone(), 0..=3).prop_map(|vs| FilterExpr::all("rank", vs)),
+        score_vals.clone().prop_map(|v| FilterExpr::gte("score", v)),
+        score_vals.prop_map(|v| FilterExpr::lt("score", v)),
+        bool_vals.clone().prop_map(|v| FilterExpr::eq("active", v)),
+        bool_vals.prop_map(|v| FilterExpr::gt("active", v)),
+        date_vals.clone().prop_map(|v| FilterExpr::eq("created", v)),
+        date_vals
+            .clone()
+            .prop_map(|v| FilterExpr::gte("created", v)),
+        date_vals.prop_map(|v| FilterExpr::lte("created", v)),
+        Just(FilterExpr::eq("meta.tier", json!("pro"))),
+        Just(FilterExpr::is_empty("meta.tier")),
+        Just(FilterExpr::eq("unindexed_col", json!(1))),
         Just(FilterExpr::Wildcard { key: "*".into() }),
     ]
 }
@@ -370,7 +300,7 @@ proptest! {
                 }
                 MutationOp::Patch { doc_idx, score_bump } => {
                     let id = format!("id_{:02}", doc_idx % n_init);
-                    let patch = json!({
+                    let patch = payload!({
                         "rank": score_bump,
                         "meta": { "tier": if score_bump >= 0 { "pro" } else { "free" } }
                     });
@@ -380,14 +310,14 @@ proptest! {
                 }
                 MutationOp::UpdatePayload { doc_idx, active } => {
                     let id = format!("id_{:02}", doc_idx % n_init);
-                    let p = json!({
+                    let p = payload!({
                         "tag": (["ml", "rust"][doc_idx % 2]),
                         "active": active,
                         "rank": doc_idx as i64,
                         "created": "2025-03-10T12:00:00Z",
                     });
-                    let r1 = oracle.replace_payload(rid(&id), p.clone()).unwrap();
-                    let r2 = indexed.replace_payload(rid(&id), p).unwrap();
+                    let r1 = oracle.update_payload(rid(&id), p.clone()).unwrap();
+                    let r2 = indexed.update_payload(rid(&id), p).unwrap();
                     prop_assert_eq!(r1, r2);
                 }
                 MutationOp::Delete { doc_idx } => {
@@ -500,7 +430,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
                 .with_id(rid(format!("rec_{i:02}")))
                 .with_doc_id(format!("doc_{}", i / 3))
-                .with_payload(json!({
+                .with_payload(payload!({
                     "tenant": if i % 3 == 0 { "acme" } else { "beta" },
                     "year": 2020 + (i as i64 % 5),
                     "weight": if i == 5 { json!(5) } else { json!((i as f64) * 0.25) },
@@ -542,86 +472,32 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     assert_eq!(store.list_payload_indexes().len(), 7);
 
     let extra_filters = vec![
-        FilterExpr::In {
-            key: "weight".into(),
-            values: vec![json!(0.25), json!(999.5)],
-        },
-        FilterExpr::In {
-            key: "weight".into(),
-            values: vec![json!("bad")],
-        },
-        FilterExpr::Nin {
-            key: "weight".into(),
-            values: vec![json!(0.25), json!(999.5), json!(9_007_199_254_740_993_i64)],
-        },
-        FilterExpr::Nin {
-            key: "weight".into(),
-            values: vec![json!(0.25), json!(999.5)],
-        },
-        FilterExpr::Gt {
-            key: "tenant".into(),
-            value: json!("a"),
-        },
-        FilterExpr::All {
-            key: "tags".into(),
-            values: vec![json!("t_0"), json!("common")],
-        },
-        FilterExpr::Nin {
-            key: "year".into(),
-            values: vec![json!(2020), json!(2024)],
-        },
-        FilterExpr::All {
-            key: "year".into(),
-            values: vec![json!(2020), json!(2021)],
-        },
-        FilterExpr::All {
-            key: "tags".into(),
-            values: vec![json!("missing_tag"), json!("common")],
-        },
-        FilterExpr::All {
-            key: "tags".into(),
-            values: vec![json!("t_0"), json!("missing_tag")],
-        },
-        FilterExpr::Nin {
-            key: "tags".into(),
-            values: vec![json!("t_0"), json!("missing_tag"), json!("common")],
-        },
-        FilterExpr::Ne {
-            key: "weight".into(),
-            value: json!(999.5),
-        },
-        FilterExpr::Ne {
-            key: "year".into(),
-            value: json!(9999),
-        },
-        FilterExpr::Ne {
-            key: "published".into(),
-            value: json!("2099-01-01T00:00:00Z"),
-        },
-        FilterExpr::Ne {
-            key: "active".into(),
-            value: json!(true),
-        },
-        FilterExpr::Contains {
-            key: "year".into(),
-            value: json!(2020),
-        },
-        FilterExpr::Contains {
-            key: "tenant".into(),
-            value: json!("ac"),
-        },
-        FilterExpr::Eq {
-            key: "published".into(),
-            value: json!(123),
-        },
-        FilterExpr::Lt {
-            key: "published".into(),
-            value: json!("2022-01-01T00:00:00Z"),
-        },
-        FilterExpr::Gt {
-            key: "active".into(),
-            value: json!(false),
-        },
+        FilterExpr::is_in("weight", vec![json!(0.25), json!(999.5)]),
+        FilterExpr::is_in("weight", vec![json!("bad")]),
+        FilterExpr::not_in(
+            "weight",
+            vec![json!(0.25), json!(999.5), json!(9_007_199_254_740_993_i64)],
+        ),
+        FilterExpr::not_in("weight", vec![json!(0.25), json!(999.5)]),
+        FilterExpr::gt("tenant", json!("a")),
+        FilterExpr::all("tags", vec![json!("t_0"), json!("common")]),
+        FilterExpr::not_in("year", vec![json!(2020), json!(2024)]),
+        FilterExpr::all("year", vec![json!(2020), json!(2021)]),
+        FilterExpr::all("tags", vec![json!("missing_tag"), json!("common")]),
+        FilterExpr::all("tags", vec![json!("t_0"), json!("missing_tag")]),
+        FilterExpr::not_in(
+            "tags",
+            vec![json!("t_0"), json!("missing_tag"), json!("common")],
+        ),
+        FilterExpr::ne("weight", json!(999.5)),
+        FilterExpr::ne("year", json!(9999)),
+        FilterExpr::ne("published", json!("2099-01-01T00:00:00Z")),
+        FilterExpr::ne("active", json!(true)),
+        FilterExpr::contains("year", json!(2020)),
+        FilterExpr::contains("tenant", json!("ac")),
+        FilterExpr::eq("published", json!(123)),
+        FilterExpr::lt("published", json!("2022-01-01T00:00:00Z")),
+        FilterExpr::gt("active", json!(false)),
         FilterExpr::And { filters: vec![] },
         FilterExpr::Or { filters: vec![] },
     ];
@@ -631,14 +507,8 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
 
     let f = FilterExpr::And {
         filters: vec![
-            FilterExpr::Eq {
-                key: "tenant".into(),
-                value: json!("acme"),
-            },
-            FilterExpr::Gte {
-                key: "year".into(),
-                value: json!(2022),
-            },
+            FilterExpr::eq("tenant", json!("acme")),
+            FilterExpr::gte("year", json!(2022)),
         ],
     };
     let expected_cnt = store.count(Some(&f)).unwrap();
@@ -654,9 +524,11 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     let mmr = store
         .search_mmr(
             q,
-            10,
-            0.5,
-            &SearchOptions::default().with_k(3).with_filter(f.clone()),
+            &mmr_of(
+                &SearchOptions::default().with_k(3).with_filter(f.clone()),
+                10,
+                0.5,
+            ),
         )
         .unwrap();
     assert!(!mmr.hits.is_empty());
@@ -665,8 +537,8 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     store
         .update(
             rid("rec_05"),
-            Some(&docs[0..384]),
-            Some(json!({
+            &docs[0..384],
+            payload!({
                 "tenant": "acme",
                 "year": 2024,
                 "weight": 9.5,
@@ -674,13 +546,13 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
                 "published": "2024-01-01T00:00:00Z",
                 "tags": ["t_1", "common"],
                 "nested": { "tier": "gold" }
-            })),
+            }),
         )
         .unwrap();
     store
-        .replace_payload(
+        .update_payload(
             rid("rec_01"),
-            json!({
+            payload!({
                 "tenant": "acme",
                 "year": 2024,
                 "weight": 9.5,
@@ -690,10 +562,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
             }),
         )
         .unwrap();
-    let del_old = FilterExpr::Lt {
-        key: "weight".into(),
-        value: json!(0.5),
-    };
+    let del_old = FilterExpr::lt("weight", json!(0.5));
     let deleted = store.delete_by_filter(&del_old).unwrap();
     assert!(deleted >= 1);
     assert_eq!(store.delete(&[rid("rec_02"), rid("rec_03")]).unwrap(), 2);
@@ -729,7 +598,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     mem.upsert(vec![
         UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
             .with_id(rid("m1"))
-            .with_payload(json!({"k": "v"})),
+            .with_payload(payload!({"k": "v"})),
     ])
     .unwrap();
     mem.create_payload_index("k", FieldIndexType::Keyword)
@@ -772,9 +641,9 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
                 .with_id(rid(format!("p_{i:02}")))
                 .with_payload(if i == 15 {
-                    json!({ "nested": 1 })
+                    payload!({ "nested": 1 })
                 } else {
-                    json!({
+                    payload!({
                         "nested": { "a": 1, "b": "keep" },
                         "tag": if i % 2 == 0 { "even" } else { "odd" },
                     })
@@ -786,26 +655,25 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         .create_payload_index("tag", FieldIndexType::Keyword)
         .unwrap();
 
-    assert!(matches!(
-        store.patch_payload(rid("p_00"), json!([1, 2])),
-        Err(UltrafineError::InvalidParameter(_))
-    ));
     assert!(
         !store
-            .patch_payload(rid("does_not_exist"), json!({"a": 1}))
+            .patch_payload(rid("does_not_exist"), payload!({"a": 1}))
             .unwrap()
     );
     assert!(
         store
             .patch_payload(
                 rid("p_00"),
-                json!({"nested": {"a": 99, "c": true}, "tag": "odd"})
+                payload!({"nested": {"a": 99, "c": true}, "tag": "odd"})
             )
             .unwrap()
     );
     assert!(
         store
-            .patch_payload(rid("p_15"), json!({"tag": "converted", "nested": {"a": 2}}))
+            .patch_payload(
+                rid("p_15"),
+                payload!({"tag": "converted", "nested": {"a": 2}})
+            )
             .unwrap()
     );
     let rec0 = store.get(rid("p_00")).unwrap().unwrap();
@@ -814,7 +682,7 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     assert_eq!(rec0.payload["nested"]["c"], true);
     assert_eq!(
         store.get(rid("p_15")).unwrap().unwrap().payload,
-        json!({"tag": "converted", "nested": {"a": 2}})
+        payload!({"tag": "converted", "nested": {"a": 2}})
     );
 
     let mem = VerifiedStore::options()
@@ -826,24 +694,18 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     mem.upsert(vec![
         UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
             .with_id(rid("x"))
-            .with_payload(json!({"a": 1})),
+            .with_payload(payload!({"a": 1})),
     ])
     .unwrap();
-    assert!(mem.patch_payload(rid("x"), json!({"b": 2})).unwrap());
+    assert!(mem.patch_payload(rid("x"), payload!({"b": 2})).unwrap());
     assert_eq!(
         mem.get(rid("x")).unwrap().unwrap().payload,
-        json!({"a": 1, "b": 2})
+        payload!({"a": 1, "b": 2})
     );
-    assert!(
-        mem.update(rid("x"), Some(&[0.0, 1.0, 0.0, 0.0]), None)
-            .unwrap()
-    );
+    assert!(mem.update_vector(rid("x"), &[0.0, 1.0, 0.0, 0.0]).unwrap());
     assert_eq!(
-        mem.delete_by_filter(&FilterExpr::Eq {
-            key: "a".into(),
-            value: json!(1)
-        })
-        .unwrap(),
+        mem.delete_by_filter(&FilterExpr::eq("a", json!(1)))
+            .unwrap(),
         1
     );
 
@@ -937,7 +799,7 @@ fn eval_plan_and_uncertain_and_empty_combinations() {
         .map(|i| {
             UpsertRecord::new(vec![1.0, (i as f32) * 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
                 .with_id(rid(format!("id_{i:02}")))
-                .with_payload(json!({
+                .with_payload(payload!({
                     "tenant": if i < 5 { "acme" } else { "beta" },
                     "year": if i == 4 || i == 9 { 2022 } else { 2020 },
                     "note": if i % 2 == 0 { "hit" } else { "miss" },
@@ -948,28 +810,13 @@ fn eval_plan_and_uncertain_and_empty_combinations() {
 
     let small_unc = FilterExpr::And {
         filters: vec![
-            FilterExpr::Eq {
-                key: "year".into(),
-                value: json!(2022),
-            },
-            FilterExpr::Contains {
-                key: "note".into(),
-                value: json!("hit"),
-            },
+            FilterExpr::eq("year", json!(2022)),
+            FilterExpr::contains("note", json!("hit")),
         ],
     };
-    let med_def = FilterExpr::Eq {
-        key: "tenant".into(),
-        value: json!("acme"),
-    };
+    let med_def = FilterExpr::eq("tenant", json!("acme"));
     let med_unc = FilterExpr::And {
-        filters: vec![
-            med_def.clone(),
-            FilterExpr::Contains {
-                key: "note".into(),
-                value: json!("hit"),
-            },
-        ],
+        filters: vec![med_def.clone(), FilterExpr::contains("note", json!("hit"))],
     };
 
     // unc non-empty + p.uncertain empty
@@ -995,14 +842,8 @@ fn eval_plan_and_uncertain_and_empty_combinations() {
         store
             .count(Some(&FilterExpr::And {
                 filters: vec![
-                    FilterExpr::Contains {
-                        key: "note".into(),
-                        value: json!("hit"),
-                    },
-                    FilterExpr::Eq {
-                        key: "year".into(),
-                        value: json!(2022),
-                    },
+                    FilterExpr::contains("note", json!("hit")),
+                    FilterExpr::eq("year", json!(2022)),
                 ],
             }))
             .unwrap(),
@@ -1013,10 +854,7 @@ fn eval_plan_and_uncertain_and_empty_combinations() {
         store
             .count(Some(&FilterExpr::And {
                 filters: vec![
-                    FilterExpr::Eq {
-                        key: "tenant".into(),
-                        value: json!("nobody"),
-                    },
+                    FilterExpr::eq("tenant", json!("nobody")),
                     med_def,
                     small_unc,
                 ],
@@ -1059,7 +897,11 @@ fn layer_rec(id: String, seed: u64, dim: usize) -> UpsertRecord {
 }
 
 /// Live payloads read back by id (not through any payload index).
-fn refresh(store: &VerifiedStore, model: &mut std::collections::HashMap<String, Value>, id: &str) {
+fn refresh(
+    store: &VerifiedStore,
+    model: &mut std::collections::HashMap<String, Payload>,
+    id: &str,
+) {
     match store.get(rid(id)).unwrap() {
         Some(r) => model.insert(id.to_string(), r.payload),
         None => model.remove(id),
@@ -1068,7 +910,7 @@ fn refresh(store: &VerifiedStore, model: &mut std::collections::HashMap<String, 
 
 fn assert_filters_match(
     store: &VerifiedStore,
-    model: &std::collections::HashMap<String, Value>,
+    model: &std::collections::HashMap<String, Payload>,
     filters: &[FilterExpr],
 ) -> std::result::Result<(), TestCaseError> {
     for f in filters {
@@ -1135,14 +977,14 @@ proptest! {
                         }
                         MutationOp::Patch { doc_idx, score_bump } => {
                             let id = format!("id_{:02}", doc_idx % n_init);
-                            let patch = json!({ "rank": score_bump, "tag": ["ml", "simd"] });
+                            let patch = payload!({ "rank": score_bump, "tag": ["ml", "simd"] });
                             store.patch_payload(rid(&id), patch).unwrap();
                             id
                         }
                         MutationOp::UpdatePayload { doc_idx, active } => {
                             let id = format!("id_{:02}", doc_idx % n_init);
-                            let p = json!({ "tag": "rust", "active": active, "score": 2.5 });
-                            store.replace_payload(rid(&id), p).unwrap();
+                            let p = payload!({ "tag": "rust", "active": active, "score": 2.5 });
+                            store.update_payload(rid(&id), p).unwrap();
                             id
                         }
                         MutationOp::Delete { doc_idx } => {
@@ -1168,7 +1010,7 @@ proptest! {
                         if k % 2 == 0 {
                             store.delete(&[rid(&id)]).unwrap();
                         } else {
-                            store.replace_payload(rid(&id), gen_rich_payload(seed * 3 + k)).unwrap();
+                            store.update_payload(rid(&id), gen_rich_payload(seed * 3 + k)).unwrap();
                         }
                         refresh(&store, &mut model, &id);
                     }
@@ -1234,7 +1076,7 @@ fn layered_meta_index_survives_concurrent_folds() {
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let id = format!("w{}", (k * 13) % 4000);
                 store
-                    .replace_payload(rid(&id), gen_rich_payload(k * 5 + 1))
+                    .update_payload(rid(&id), gen_rich_payload(k * 5 + 1))
                     .unwrap();
                 k += 1;
             }

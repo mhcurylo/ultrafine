@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::error::{Result, UltrafineError};
 use crate::filter::{FilterExpr, lookup_field, number_as_i128, parse_iso_datetime_nanos};
+use crate::record_payload::Payload;
 
 use super::eval::{
     EvalPlan, FieldLeaf, estimate_keyword, estimate_ordered_map, evaluate_keyword,
@@ -696,6 +697,9 @@ impl MetadataIndex {
         if self.fields.contains_key(key) || out.iter().any(|(k, _)| k == key) {
             return;
         }
+        let Some(value) = value.as_json() else {
+            return;
+        };
         let kind = match value {
             Value::Number(n) if number_as_i128(n).is_some() => FieldIndexType::Integer,
             Value::Number(_) => FieldIndexType::Float,
@@ -718,7 +722,7 @@ impl MetadataIndex {
         self.live.iter().map(|s| s as usize).collect()
     }
 
-    pub fn insert_slot(&mut self, slot: usize, payload: &Value) {
+    pub fn insert_slot(&mut self, slot: usize, payload: &Payload) {
         let s = slot as u32;
         self.live.insert(s);
         for (field, idx) in &mut self.fields {
@@ -730,7 +734,7 @@ impl MetadataIndex {
         self.live.insert(slot as u32);
     }
 
-    pub fn remove_slot(&mut self, slot: usize, old_payload: Option<&Value>) {
+    pub fn remove_slot(&mut self, slot: usize, old_payload: Option<&Payload>) {
         let s = slot as u32;
         self.live.remove(s);
         if let Some(payload) = old_payload {
@@ -740,7 +744,7 @@ impl MetadataIndex {
         }
     }
 
-    pub fn update_slot(&mut self, slot: usize, old_payload: &Value, new_payload: &Value) {
+    pub fn update_slot(&mut self, slot: usize, old_payload: &Payload, new_payload: &Payload) {
         let s = slot as u32;
         for (field, idx) in &mut self.fields {
             idx.remove(s, lookup_field(old_payload, field));
@@ -752,7 +756,7 @@ impl MetadataIndex {
         self.fields.insert(field, FieldIndex::new(kind));
     }
 
-    pub fn index_slot_for_field(&mut self, field: &str, slot: usize, payload: &Value) {
+    pub fn index_slot_for_field(&mut self, field: &str, slot: usize, payload: &Payload) {
         self.fields
             .get_mut(field)
             .expect("indexed field created before indexing slots")

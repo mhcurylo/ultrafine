@@ -63,15 +63,15 @@ impl Metric {
     }
 }
 
-/// What a top-`k` search does with the tie class of the `k`-th exact key. Parsed
-/// once at the boundary (`SearchOptions::tie_policy`); invalid combinations never get here.
+/// What a top-`k` search does with the tie class of the `k`-th exact key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum TiePolicy {
     /// Exactly `k` hits under `(key desc, tie order)`.
     #[default]
     Cut,
     /// Every candidate whose key is `>= key_k`, unbounded.
     IncludeAll,
-    /// [`TiePolicy::IncludeAll`] cut to this many hits in total (invariant: `> k`).
+    /// [`TiePolicy::IncludeAll`] cut to this many hits in total, which must be `> k`.
     IncludeUpTo(usize),
 }

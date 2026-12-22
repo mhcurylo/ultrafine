@@ -2,9 +2,9 @@
 //! manifest that cannot be rewritten, an unreadable lock file, damaged WAL frames, filters an
 //! index cannot answer, and stale scrub cursors.
 
-#[path = "common/ids.rs"]
-mod ids;
-use ids::{IdName, rid};
+mod common;
+use common::ids::{IdName, rid};
+use common::mmr_of;
 
 use std::fs;
 use std::path::Path;
@@ -15,9 +15,9 @@ use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
 use ultrafine_vec::engine::ExactStore;
 use ultrafine_vec::{
-    CheckStatus, ExactRecord, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, INLINE,
-    Metric, ScrubCursor, SearchOptions, SparseVector, UltrafineError, UpsertRecord, VerifiedIndex,
-    VerifiedStore,
+    CheckStatus, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, INLINE, Metric,
+    Payload, ScrubCursor, SearchOptions, SparseSearchOptions, SparseVector, UltrafineError,
+    UpsertRecord, VerifiedIndex, VerifiedStore, payload,
 };
 
 const DIM: usize = 4;
@@ -25,7 +25,7 @@ const DIM: usize = 4;
 fn rec(id: &str, x: f32) -> UpsertRecord {
     UpsertRecord::new(vec![x, 1.0, 0.0, 0.0])
         .with_id(rid(id))
-        .with_payload(json!({"k": id}))
+        .with_payload(payload!({"k": id}))
 }
 
 fn open(dir: &Path) -> VerifiedStore {
@@ -46,7 +46,7 @@ fn mmr_rejects_lambda_outside_the_unit_interval() {
         .unwrap();
     let q = [1.0f32, 1.0, 0.0, 0.0];
     for bad in [-0.1f32, 1.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let r = s.search_mmr(&q, 3, bad, &SearchOptions::default().with_k(2));
+        let r = s.search_mmr(&q, &mmr_of(&SearchOptions::default().with_k(2), 3, bad));
         assert!(
             matches!(r, Err(UltrafineError::InvalidParameter(m)) if m.contains("lambda_mult")),
             "{bad}"
@@ -54,7 +54,7 @@ fn mmr_rejects_lambda_outside_the_unit_interval() {
     }
     for ok in [0.0f32, 0.5, 1.0] {
         let r = s
-            .search_mmr(&q, 3, ok, &SearchOptions::default().with_k(2))
+            .search_mmr(&q, &mmr_of(&SearchOptions::default().with_k(2), 3, ok))
             .unwrap();
         assert_eq!(r.hits.len(), 2);
     }
@@ -169,7 +169,7 @@ fn payload_rec(i: usize) -> UpsertRecord {
     let colors = ["red", "green", "blue"];
     UpsertRecord::new(vec![1.0, i as f32, 0.0, 0.0])
         .with_id(rid(format!("r{i}")))
-        .with_payload(json!({
+        .with_payload(payload!({
             "kw": colors[i % 3],
             "int": i as i64 - 3,
             "flt": i as f64 / 4.0,
@@ -210,30 +210,12 @@ fn indexed_and_unindexed_stores_agree_on_unusual_filters() {
             json!(null),
         ] {
             for build in [
-                |key: &str, v: serde_json::Value| FilterExpr::Gt {
-                    key: key.into(),
-                    value: v,
-                },
-                |key: &str, v: serde_json::Value| FilterExpr::Gte {
-                    key: key.into(),
-                    value: v,
-                },
-                |key: &str, v: serde_json::Value| FilterExpr::Lt {
-                    key: key.into(),
-                    value: v,
-                },
-                |key: &str, v: serde_json::Value| FilterExpr::Lte {
-                    key: key.into(),
-                    value: v,
-                },
-                |key: &str, v: serde_json::Value| FilterExpr::Eq {
-                    key: key.into(),
-                    value: v,
-                },
-                |key: &str, v: serde_json::Value| FilterExpr::Ne {
-                    key: key.into(),
-                    value: v,
-                },
+                |key: &str, v: serde_json::Value| FilterExpr::gt(key, v),
+                |key: &str, v: serde_json::Value| FilterExpr::gte(key, v),
+                |key: &str, v: serde_json::Value| FilterExpr::lt(key, v),
+                |key: &str, v: serde_json::Value| FilterExpr::lte(key, v),
+                |key: &str, v: serde_json::Value| FilterExpr::eq(key, v),
+                |key: &str, v: serde_json::Value| FilterExpr::ne(key, v),
             ] {
                 filters.push(build(key, v.clone()));
             }
@@ -243,14 +225,8 @@ fn indexed_and_unindexed_stores_agree_on_unusual_filters() {
             vec![json!(1), json!(2.5)],
             vec![json!(true)],
         ] {
-            filters.push(FilterExpr::In {
-                key: key.into(),
-                values: values.clone(),
-            });
-            filters.push(FilterExpr::Nin {
-                key: key.into(),
-                values,
-            });
+            filters.push(FilterExpr::is_in(key, values.clone()));
+            filters.push(FilterExpr::not_in(key, values));
         }
     }
     // Two bounds on one field, in both orders, and `Or` chains.
@@ -261,22 +237,10 @@ fn indexed_and_unindexed_stores_agree_on_unusual_filters() {
             "when" => (json!("2024-01-03T00:00:00Z"), json!("2024-01-09T00:00:00Z")),
             _ => (json!(false), json!(true)),
         };
-        let gt = FilterExpr::Gt {
-            key: k(key),
-            value: lo.clone(),
-        };
-        let lt = FilterExpr::Lt {
-            key: k(key),
-            value: hi.clone(),
-        };
-        let gte = FilterExpr::Gte {
-            key: k(key),
-            value: lo,
-        };
-        let lte = FilterExpr::Lte {
-            key: k(key),
-            value: hi,
-        };
+        let gt = FilterExpr::gt(k(key), lo.clone());
+        let lt = FilterExpr::lt(k(key), hi.clone());
+        let gte = FilterExpr::gte(k(key), lo);
+        let lte = FilterExpr::lte(k(key), hi);
         filters.push(FilterExpr::And {
             filters: vec![gt.clone(), lt.clone()],
         });
@@ -445,12 +409,6 @@ fn mmr_and_hybrid_reject_bad_queries_and_answer_empty_stores() {
 
     let s = VerifiedStore::options().dim(DIM).in_memory().unwrap();
     s.upsert(vec![rec("a", 0.0), rec("b", 1.0)]).unwrap();
-    for o in [
-        opts.clone().with_ties(true),
-        opts.clone().with_max_results(5),
-    ] {
-        invalid(s.search_mmr(&q, 3, 0.5, &o).unwrap_err(), "with_ties");
-    }
     let mismatch = |e| {
         matches!(
             e,
@@ -460,13 +418,15 @@ fn mmr_and_hybrid_reject_bad_queries_and_answer_empty_stores() {
             }
         )
     };
-    assert!(mismatch(s.search_mmr(&q[..3], 3, 0.5, &opts).unwrap_err()));
+    assert!(mismatch(
+        s.search_mmr(&q[..3], &mmr_of(&opts, 3, 0.5)).unwrap_err()
+    ));
     let hybrid = HybridSearchOptions::default();
     assert!(mismatch(
         s.search_hybrid(&q[..3], &sparse, &hybrid).unwrap_err()
     ));
     let none = opts.clone().with_allowed_ids([rid("ghost")]);
-    let r = s.search_mmr(&q, 3, 0.5, &none).unwrap();
+    let r = s.search_mmr(&q, &mmr_of(&none, 3, 0.5)).unwrap();
     assert!(r.hits.is_empty());
 
     let dot = VerifiedStore::options()
@@ -474,19 +434,22 @@ fn mmr_and_hybrid_reject_bad_queries_and_answer_empty_stores() {
         .metric(Metric::Dot)
         .in_memory()
         .unwrap();
-    invalid(dot.search_mmr(&q, 3, 0.5, &opts).unwrap_err(), "cosine");
+    invalid(
+        dot.search_mmr(&q, &mmr_of(&opts, 3, 0.5)).unwrap_err(),
+        "cosine",
+    );
     invalid(
         dot.search_hybrid(&q, &sparse, &hybrid).unwrap_err(),
         "cosine",
     );
 
     let empty = VerifiedStore::options().in_memory().unwrap();
-    let r = empty.search_mmr(&q, 3, 0.5, &opts).unwrap();
+    let r = empty.search_mmr(&q, &mmr_of(&opts, 3, 0.5)).unwrap();
     assert!(r.hits.is_empty());
     let r = empty.search_hybrid(&q, &sparse, &hybrid).unwrap();
     assert!(r.hits.is_empty() && r.postings_scored == 0);
     let nan = [f32::NAN, 0.0, 0.0, 0.0];
-    assert!(empty.search_mmr(&nan, 3, 0.5, &opts).is_err());
+    assert!(empty.search_mmr(&nan, &mmr_of(&opts, 3, 0.5)).is_err());
     assert!(empty.search_hybrid(&nan, &sparse, &hybrid).is_err());
 }
 
@@ -496,15 +459,14 @@ fn mmr_and_hybrid_reject_bad_queries_and_answer_empty_stores() {
 fn update_replaces_only_the_given_parts() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("s");
-    let none = None::<&[f32]>;
     let sparse = SparseVector::new(vec![3], vec![2]).unwrap();
     let check = |s: &VerifiedStore| {
         let a = s.get(rid("a")).unwrap().unwrap();
-        assert_eq!(a.payload, json!({"k": "a"}));
+        assert_eq!(a.payload, payload!({"k": "a"}));
         assert_eq!(a.doc_id.as_deref(), Some("doc"));
         assert_eq!(s.get_sparse(rid("a")).unwrap().as_ref(), Some(&sparse));
         let b = s.get(rid("b")).unwrap().unwrap();
-        assert_eq!(b.payload, json!({"k": "new"}));
+        assert_eq!(b.payload, payload!({"k": "new"}));
         // "a" moved onto the query; "b" kept its vector.
         let hits = s
             .search(&[0.0f32, 0.0, 0.0, 1.0], &SearchOptions::default())
@@ -525,60 +487,132 @@ fn update_replaces_only_the_given_parts() {
             rec("b", 1.0),
         ])
         .unwrap();
-        assert!(!s.update(rid("ghost"), none, Some(json!({}))).unwrap());
-        assert!(s.update(rid("a"), none, None).unwrap());
+        assert!(!s.update_payload(rid("ghost"), payload!({})).unwrap());
+        assert!(!s.update_vector(rid("ghost"), &[1.0f32]).unwrap());
+        assert!(!s.update(rid("ghost"), &[1.0f32], payload!({})).unwrap());
         assert!(matches!(
-            s.update(rid("a"), Some(&[1.0f32][..]), None),
+            s.update_vector(rid("a"), &[1.0f32][..]),
             Err(UltrafineError::DimMismatch {
                 expected: DIM,
                 got: 1
             })
         ));
         assert!(matches!(
-            s.update(rid("a"), none, Some(json!({"expires_at_ms": "soon"}))),
+            s.update_payload(rid("a"), payload!({"expires_at_ms": "soon"})),
             Err(UltrafineError::InvalidParameter(_))
         ));
         assert!(
-            s.update(rid("a"), Some(&[0.0f32, 0.0, 0.0, 1.0][..]), None)
+            s.update_vector(rid("a"), &[0.0f32, 0.0, 0.0, 1.0][..])
                 .unwrap()
         );
-        assert!(s.update(rid("b"), none, Some(json!({"k": "new"}))).unwrap());
+        assert!(s.update_payload(rid("b"), payload!({"k": "new"})).unwrap());
         check(&s);
-        let renamed = FilterExpr::Eq {
-            key: "k".into(),
-            value: json!("new"),
-        };
+        let renamed = FilterExpr::eq("k", json!("new"));
         assert_eq!(s.count(Some(&renamed)).unwrap(), 1);
     }
     check(&open(&dir));
 }
 
-/// Every write refuses a payload that is not a JSON object and leaves the store as it was.
+/// Every way a filter or a threshold reaches the store refuses a float that is not finite, before
+/// any work and on an empty store too; a NaN operand never stands for `null`.
 #[test]
-fn payloads_must_be_objects() {
-    let tmp = TempDir::new().unwrap();
-    let s = open(&tmp.path().join("s"));
-    s.upsert(vec![rec("a", 0.0)]).unwrap();
-    let before = (s.last_seq(), s.state_hash(Some(0)).unwrap());
-    let page = s.list_page(None, 1, None, true).unwrap();
-    let vector = page.vectors.unwrap().remove(0);
-    let refused = |r: ultrafine_vec::Result<()>| {
+fn non_finite_filters_and_thresholds_are_refused() {
+    let q = [1.0f32, 0.0, 0.0, 0.0];
+    let empty = VerifiedStore::options().in_memory().unwrap();
+    let s = VerifiedStore::options().dim(DIM).in_memory().unwrap();
+    s.upsert(vec![
+        rec("a", 0.0).with_payload(payload!({"x": null})),
+        rec("b", 1.0),
+    ])
+    .unwrap();
+    assert_eq!(s.count(Some(&FilterExpr::eq("x", None::<f64>))).unwrap(), 1);
+    let sparse = SparseVector::new(vec![1], vec![1]).unwrap();
+    let bad_filter = |e: UltrafineError| {
         assert!(
-            matches!(&r, Err(UltrafineError::InvalidParameter(m)) if m.contains("JSON object")),
-            "{r:?}"
+            matches!(&e, UltrafineError::FilterError(m) if m.contains("non-finite")),
+            "{e}"
         );
     };
-    for bad in [json!([1]), json!("text"), json!(1), json!(null)] {
-        refused(
-            s.upsert(vec![rec("b", 1.0), rec("c", 1.0).with_payload(bad.clone())])
-                .map(drop),
-        );
-        let exact = ExactRecord::new(rid("b"), vector.clone()).with_payload(bad.clone());
-        refused(s.upsert_exact(vec![exact]).map(drop));
-        refused(s.replace_payload(rid("a"), bad.clone()).map(drop));
-        let v = [1.0f32, 0.0, 0.0, 0.0];
-        refused(s.update(rid("a"), Some(&v), Some(bad.clone())).map(drop));
-        refused(s.patch_payload(rid("a"), bad).map(drop));
+    let bad = [
+        FilterExpr::eq("x", f64::NAN),
+        FilterExpr::ne("x", f32::INFINITY),
+        FilterExpr::gt("x", f64::NEG_INFINITY),
+        FilterExpr::contains("x", Some(f64::NAN)),
+        FilterExpr::is_in("x", [1.0, f64::NAN]),
+        FilterExpr::all("x", [vec![0.5, f64::INFINITY]]),
+        FilterExpr::eq("y", 1).and(!FilterExpr::lt("x", f64::NAN)),
+        FilterExpr::eq("y", 1).or(FilterExpr::not_in("x", [f64::NAN])),
+    ];
+    for f in bad {
+        assert!(serde_json::to_string(&f).is_err());
+        let o = SearchOptions::default().with_filter(f.clone());
+        for s in [&s, &empty] {
+            let view = s.view().unwrap();
+            bad_filter(s.search(&q, &o).unwrap_err());
+            bad_filter(view.search(&q, &o).unwrap_err());
+            bad_filter(s.search_batch(&q, DIM, &o).unwrap_err());
+            bad_filter(
+                s.search_batch_filters(&q, DIM, &[Some(f.clone())], &SearchOptions::default())
+                    .unwrap_err(),
+            );
+            bad_filter(s.search_mmr(&q, &mmr_of(&o, 3, 0.5)).unwrap_err());
+            let so = SparseSearchOptions::default().with_filter(f.clone());
+            bad_filter(s.search_sparse(&sparse, &so).unwrap_err());
+            let ho = HybridSearchOptions::default().with_filter(f.clone());
+            bad_filter(s.search_hybrid(&q, &sparse, &ho).unwrap_err());
+            bad_filter(s.count(Some(&f)).unwrap_err());
+            bad_filter(s.list(Some(&f), None).unwrap_err());
+            bad_filter(s.list_page(Some(&f), 10, None, false).unwrap_err());
+            bad_filter(s.delete_by_filter(&f).unwrap_err());
+        }
     }
-    assert_eq!((s.last_seq(), s.state_hash(Some(0)).unwrap()), before);
+    assert_eq!(s.len(), 2);
+    // Outside a store, such an operand equals and orders nothing.
+    let p = payload!({"x": null, "y": 1.0});
+    assert!(!FilterExpr::eq("x", f64::NAN).matches(&p));
+    assert!(FilterExpr::ne("x", f64::NAN).matches(&p));
+    assert!(!FilterExpr::lt("y", f64::INFINITY).matches(&p));
+    assert!(!FilterExpr::contains("y", f64::NAN).matches(&p));
+
+    for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let o = SearchOptions::default().with_score_threshold(t);
+        for r in [
+            s.search(&q, &o).map(drop),
+            empty.search(&q, &o).map(drop),
+            s.search_batch(&q, DIM, &o).map(drop),
+            s.search_batch_filters(&q, DIM, &[None], &o).map(drop),
+            s.search_mmr(&q, &mmr_of(&o, 3, 0.5)).map(drop),
+        ] {
+            assert!(
+                matches!(&r, Err(UltrafineError::InvalidParameter(m)) if m.contains("finite")),
+                "{r:?}"
+            );
+        }
+    }
+}
+
+/// `Payload` holds objects only, whichever way it is made.
+#[test]
+fn payloads_must_be_objects() {
+    for bad in [json!([1]), json!("text"), json!(1), json!(null)] {
+        assert!(matches!(
+            Payload::try_from(bad.clone()),
+            Err(UltrafineError::InvalidParameter(m)) if m.contains("JSON object")
+        ));
+        assert!(serde_json::from_value::<Payload>(bad.clone()).is_err());
+        assert_ne!(payload!({}), bad);
+    }
+    let mut p: Payload = [("a", 1), ("b", 2)].into_iter().collect();
+    assert_eq!(p, json!({"b": 2, "a": 1}));
+    assert_eq!((&p["a"], &p["none"]), (&json!(1), &json!(null)));
+    p["c"] = json!([true]);
+    p.remove("a");
+    assert_eq!(p, payload!({"b": 2, "c": [true]}));
+    assert_eq!(format!("{p:?}"), format!("{:?}", p.clone().into_map()));
+    let (map, value) = (
+        serde_json::Map::from(p.clone()),
+        json!({"b": 2, "c": [true]}),
+    );
+    assert_eq!(serde_json::Value::from(p.clone()), value);
+    assert_eq!(Payload::from(map), p);
 }

@@ -196,8 +196,7 @@ impl VerifiedIndex {
     }
 
     /// Exact `||u_d||_2^2` of doc `doc_idx`'s reference `i16` row (persisted, no exact read).
-    #[must_use]
-    pub fn u_sq(&self, doc_idx: usize) -> u64 {
+    pub(crate) fn u_sq(&self, doc_idx: usize) -> u64 {
         self.u_sq[doc_idx]
     }
 

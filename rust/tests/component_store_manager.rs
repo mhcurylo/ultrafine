@@ -8,9 +8,8 @@ use ids::rid;
 use std::fs;
 use std::path::Path;
 
-use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::{Metric, StoreManager, UltrafineError, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, StoreManager, UltrafineError, UpsertRecord, VerifiedStore, payload};
 
 /// An outer tempdir holding `base/`; an escape from `base` stays inside the outer directory.
 fn nested() -> (TempDir, std::path::PathBuf) {
@@ -34,7 +33,7 @@ fn store_at(dir: &Path, internal_name: &str) {
     s.upsert(vec![
         UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
             .with_id(rid("r"))
-            .with_payload(json!({})),
+            .with_payload(payload!({})),
     ])
     .unwrap();
     s.close().unwrap();

@@ -11,12 +11,12 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, UltrafineError,
-    UpsertRecord, VerifiedStore,
+    FieldIndexType, FilterExpr, ManualClock, Metric, Payload, SearchOptions, SparseVector,
+    UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
 
 const DIM: usize = 8;
@@ -28,7 +28,7 @@ fn vector(seed: u64) -> Vec<f32> {
         .collect()
 }
 
-fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
+fn rec(id: &str, seed: u64, payload: Payload) -> UpsertRecord {
     UpsertRecord::new(vector(seed))
         .with_id(rid(id))
         .with_doc_id(format!("d{}", seed % 7))
@@ -82,14 +82,11 @@ impl Lcg {
 fn tag_count(store: &VerifiedStore, tag: &str) -> usize {
     let opts = SearchOptions::default()
         .with_k(10_000)
-        .with_filter(FilterExpr::Eq {
-            key: "tag".into(),
-            value: json!(tag),
-        });
+        .with_filter(FilterExpr::eq("tag", json!(tag)));
     store.search(&vector(1), &opts).unwrap().hits.len()
 }
 
-fn check_model(store: &VerifiedStore, model: &BTreeMap<String, Value>) {
+fn check_model(store: &VerifiedStore, model: &BTreeMap<String, Payload>) {
     assert_eq!(store.info().count, model.len());
     for (id, p) in model {
         assert_eq!(
@@ -117,7 +114,7 @@ fn chunks_merge_fold_and_reopen_to_the_model() {
         let mut model = BTreeMap::new();
         let base: Vec<UpsertRecord> = (0..BASE)
             .map(|i| {
-                let p = json!({ "i": i, "tag": format!("t{}", i % 3) });
+                let p = payload!({ "i": i, "tag": format!("t{}", i % 3) });
                 model.insert(format!("k{i}"), p.clone());
                 rec(&format!("k{i}"), i as u64, p)
             })
@@ -139,24 +136,24 @@ fn chunks_merge_fold_and_reopen_to_the_model() {
                 0..=3 => {
                     let id = format!("k{next_id}");
                     next_id += 1;
-                    let p = json!({ "i": next_id, "tag": format!("t{}", step % 3) });
+                    let p = payload!({ "i": next_id, "tag": format!("t{}", step % 3) });
                     store.upsert(vec![rec(&id, step, p.clone())]).unwrap();
                     model.insert(id, p);
                 }
                 4 | 5 => {
                     let id = pick(&mut rng);
-                    let p = json!({ "over": step, "tag": "t1" });
+                    let p = payload!({ "over": step, "tag": "t1" });
                     store.upsert(vec![rec(&id, step + 9, p.clone())]).unwrap();
                     model.insert(id, p);
                 }
                 6 | 7 => {
                     let id = pick(&mut rng);
                     let p = if step % 2 == 0 {
-                        json!({ "upd": step, "tag": "t2", "expires_at_ms": 1u64 << 50 })
+                        payload!({ "upd": step, "tag": "t2", "expires_at_ms": 1u64 << 50 })
                     } else {
-                        json!({ "upd": step, "tag": "t0" })
+                        payload!({ "upd": step, "tag": "t0" })
                     };
-                    assert!(store.replace_payload(rid(&id), p.clone()).unwrap());
+                    assert!(store.update_payload(rid(&id), p.clone()).unwrap());
                     model.insert(id, p);
                 }
                 _ => {
@@ -255,7 +252,7 @@ fn crash_after_chunks_recovers_and_drops_orphans() {
             .upsert(
                 (0..BASE)
                     .map(|i| {
-                        let p = json!({ "i": i, "tag": "t0" });
+                        let p = payload!({ "i": i, "tag": "t0" });
                         model.insert(format!("k{i}"), p.clone());
                         rec(&format!("k{i}"), i as u64, p)
                     })
@@ -265,8 +262,8 @@ fn crash_after_chunks_recovers_and_drops_orphans() {
         store.checkpoint().unwrap();
         for i in 0..100u64 {
             let id = format!("k{}", i * 7);
-            let p = json!({ "late": i, "tag": "t1" });
-            store.replace_payload(rid(&id), p.clone()).unwrap();
+            let p = payload!({ "late": i, "tag": "t1" });
+            store.update_payload(rid(&id), p.clone()).unwrap();
             model.insert(id, p);
             if i % 10 == 9 {
                 store.delete(&[rid(format!("k{}", 1000 + i))]).unwrap();
@@ -308,7 +305,7 @@ fn damaged_chunk_is_detected() {
         store
             .upsert(
                 (0..BASE)
-                    .map(|i| rec(&format!("k{i}"), i as u64, json!({ "i": i })))
+                    .map(|i| rec(&format!("k{i}"), i as u64, payload!({ "i": i })))
                     .collect(),
             )
             .unwrap();
@@ -316,7 +313,7 @@ fn damaged_chunk_is_detected() {
         store
             .upsert(
                 (0..10)
-                    .map(|i| rec(&format!("n{i}"), i, json!({ "n": i })))
+                    .map(|i| rec(&format!("n{i}"), i, payload!({ "n": i })))
                     .collect(),
             )
             .unwrap();
@@ -355,7 +352,7 @@ fn folds_keep_chunks_written_meanwhile() {
         store
             .upsert(
                 (0..1100)
-                    .map(|i| rec(&format!("k{i}"), i, json!({ "w": 9, "i": i })))
+                    .map(|i| rec(&format!("k{i}"), i, payload!({ "w": 9, "i": i })))
                     .collect(),
             )
             .unwrap();
@@ -382,11 +379,11 @@ fn folds_keep_chunks_written_meanwhile() {
                         for i in (w..4000).step_by(4) {
                             let id = format!("w{w}x{i}");
                             store
-                                .upsert(vec![rec(&id, i, json!({ "w": w, "i": i }))])
+                                .upsert(vec![rec(&id, i, payload!({ "w": w, "i": i }))])
                                 .unwrap();
                             if i % 5 == 0 {
                                 store
-                                    .replace_payload(rid(&id), json!({ "w": w, "i": i, "u": 1 }))
+                                    .update_payload(rid(&id), payload!({ "w": w, "i": i, "u": 1 }))
                                     .unwrap();
                             }
                             if i % 7 == 0 {
@@ -409,19 +406,19 @@ fn folds_keep_chunks_written_meanwhile() {
         let mut model = BTreeMap::new();
         for i in 0..1100u64 {
             if !(0..4000u64).any(|j| j % 7 == 0 && j % 1100 == i) {
-                model.insert(format!("k{i}"), json!({ "w": 9, "i": i }));
+                model.insert(format!("k{i}"), payload!({ "w": 9, "i": i }));
             }
         }
         for i in 0..4000u64 {
             let p = if i % 5 == 0 {
-                json!({ "w": i % 4, "i": i, "u": 1 })
+                payload!({ "w": i % 4, "i": i, "u": 1 })
             } else {
-                json!({ "w": i % 4, "i": i })
+                payload!({ "w": i % 4, "i": i })
             };
             model.insert(format!("w{}x{i}", i % 4), p);
         }
         let opts = SearchOptions::default().with_k(10_000);
-        let live: BTreeMap<String, Value> = store
+        let live: BTreeMap<String, Payload> = store
             .search(&vector(1), &opts)
             .unwrap()
             .hits

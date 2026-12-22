@@ -5,8 +5,8 @@
 pub mod ids;
 
 use ultrafine_vec::{
-    FilterExpr, FloatElem, HybridSearchOptions, Result, SearchOptions, SparseSearchOptions,
-    StoreSearchResult, VerifiedStore,
+    FilterExpr, FloatElem, HybridSearchOptions, MmrSearchOptions, Result, SearchOptions,
+    SparseSearchOptions, StoreSearchResult, VerifiedStore,
 };
 
 /// Sparse options with the `k`, candidate scope and tie options of dense `o`.
@@ -14,8 +14,7 @@ pub fn sparse_of(o: &SearchOptions) -> SparseSearchOptions {
     let mut s = SparseSearchOptions::default()
         .with_k(o.k)
         .with_filter(o.filter.clone())
-        .with_ties(o.with_ties)
-        .with_max_results(o.max_results);
+        .with_ties(o.ties);
     s.allowed_ids.clone_from(&o.allowed_ids);
     s.allowed_doc_ids.clone_from(&o.allowed_doc_ids);
     s
@@ -29,11 +28,28 @@ pub fn hybrid_of(o: &SearchOptions, w_dense: u32, w_sparse: u32) -> HybridSearch
         .with_filter(o.filter.clone())
         .with_weights(w_dense, w_sparse)
         .with_threads(o.threads)
-        .with_ties(o.with_ties)
-        .with_max_results(o.max_results);
+        .with_ties(o.ties);
     h.allowed_ids.clone_from(&o.allowed_ids);
     h.allowed_doc_ids.clone_from(&o.allowed_doc_ids);
     h
+}
+
+/// MMR options over the `fetch_k` nearest candidates, with the `k`, candidate scope, post-filters,
+/// threads and payload option of dense `o`.
+pub fn mmr_of(o: &SearchOptions, fetch_k: usize, lambda_mult: f32) -> MmrSearchOptions {
+    let mut m = MmrSearchOptions::default()
+        .with_k(o.k)
+        .with_fetch_k(fetch_k)
+        .with_lambda_mult(lambda_mult)
+        .with_filter(o.filter.clone())
+        .with_score_threshold(o.score_threshold)
+        .with_threshold_on_raw(o.threshold_on_raw)
+        .with_dedup_by_doc_id(o.dedup_by_doc_id)
+        .with_threads(o.threads)
+        .with_payload(o.with_payload);
+    m.allowed_ids.clone_from(&o.allowed_ids);
+    m.allowed_doc_ids.clone_from(&o.allowed_doc_ids);
+    m
 }
 
 /// [`VerifiedStore::search_batch`] / [`VerifiedStore::search_batch_filters`] over a slice of

@@ -2,8 +2,8 @@
 
 use super::search::{ById, OwnedCandidates, cosine_score, empty_cert};
 use super::types::{
-    HybridSearchHit, HybridSearchOptions, HybridSearchResult, SearchOptions, SparseSearchHit,
-    SparseSearchOptions, SparseSearchResult, StoreSearchResult,
+    HybridSearchHit, HybridSearchOptions, HybridSearchResult, MmrSearchOptions, SearchOptions,
+    SparseSearchHit, SparseSearchOptions, SparseSearchResult, StoreSearchResult,
 };
 use super::vectors::VectorPart;
 use super::view::Versioned;
@@ -104,7 +104,8 @@ pub(super) trait Searches: Versioned {
     }
 
     fn search<T: FloatElem>(&self, query: &[T], opts: &SearchOptions) -> Result<StoreSearchResult> {
-        opts.tie_policy()?;
+        opts.checked_ties()?;
+        opts.post_filter().check()?;
         let guard = self.version_for(opts.filter.iter())?;
         let Some(dim) = guard.dim else {
             T::validate_finite(query)?;
@@ -135,7 +136,7 @@ pub(super) trait Searches: Versioned {
         query: &SparseVector,
         opts: &SparseSearchOptions,
     ) -> Result<SparseSearchResult> {
-        let policy = opts.tie_policy()?;
+        let policy = opts.checked_ties()?;
         let guard = self.version_for(opts.filter.iter())?;
         let cands = guard.scan_candidates(opts.scope())?;
         let ids = &guard.slot_to_id;
@@ -177,7 +178,7 @@ pub(super) trait Searches: Versioned {
     ) -> Result<HybridSearchResult> {
         let bad = |m: &str| Err(UltrafineError::InvalidParameter(m.to_string()));
         let (w_dense, w_sparse) = (opts.w_dense, opts.w_sparse);
-        let policy = opts.tie_policy()?;
+        let policy = opts.checked_ties()?;
         let guard = self.version_for(opts.filter.iter())?;
         if guard.metric != Metric::Cosine {
             return bad("search_hybrid needs a cosine store");
@@ -276,7 +277,8 @@ pub(super) trait Searches: Versioned {
         dim: usize,
         opts: &SearchOptions,
     ) -> Result<Vec<StoreSearchResult>> {
-        opts.tie_policy()?;
+        opts.checked_ties()?;
+        opts.post_filter().check()?;
         let n = batch_rows(queries, dim)?;
         let guard = self.version_for(opts.filter.iter())?;
         let Some(store_dim) = guard.dim else {
@@ -316,7 +318,12 @@ pub(super) trait Searches: Versioned {
                 "per-query filters replace opts.filter".into(),
             ));
         }
-        opts.tie_policy()?;
+        opts.checked_ties()?;
+        opts.post_filter().check()?;
+
+        for expr in filters.iter().flatten() {
+            expr.check_operands()?;
+        }
 
         let mut groups: Vec<FilterGroup> = Vec::new();
         let mut none_idx: Option<usize> = None;
@@ -332,7 +339,7 @@ pub(super) trait Searches: Versioned {
                 },
                 Some(expr) => {
                     let key = serde_json::to_string(expr)
-                        .expect("FilterExpr serialization is infallible");
+                        .expect("a filter with checked operands serializes");
                     if let Some(&g) = by_json.get(&key) {
                         groups[g].1.push(i);
                     } else {
@@ -464,15 +471,14 @@ pub(super) trait Searches: Versioned {
     fn search_mmr<T: FloatElem>(
         &self,
         query: &[T],
-        fetch_k: usize,
-        lambda_mult: f32,
-        opts: &SearchOptions,
+        opts: &MmrSearchOptions,
     ) -> Result<StoreSearchResult> {
-        if opts.with_ties || opts.max_results.is_some() {
-            return Err(UltrafineError::InvalidParameter(
-                "search_mmr re-ranks with its own k: with_ties / max_results are not supported"
-                    .to_string(),
-            ));
+        let post = opts.post_filter().check()?;
+        let lambda_mult = opts.lambda_mult;
+        if !(0.0..=1.0).contains(&lambda_mult) {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "lambda_mult must be in [0.0, 1.0], got {lambda_mult}"
+            )));
         }
         let guard = self.version_for(opts.filter.iter())?;
         if guard.metric != Metric::Cosine {
@@ -508,17 +514,12 @@ pub(super) trait Searches: Versioned {
             return Ok(res);
         }
         let mask = cands.as_mask(&guard.tombstones);
-        if !lambda_mult.is_finite() || !(0.0..=1.0).contains(&lambda_mult) {
-            return Err(UltrafineError::InvalidParameter(format!(
-                "lambda_mult must be in [0.0, 1.0], got {lambda_mult}"
-            )));
-        }
-        let fetch = fetch_k.max(opts.k);
+        let fetch = opts.fetch_k.max(opts.k);
         let (pool, cert) = self.budget().run(opts.threads, |t| {
             guard.ranked_in(
                 &q_padded,
                 q_norm,
-                opts,
+                post,
                 fetch,
                 TiePolicy::Cut,
                 t,

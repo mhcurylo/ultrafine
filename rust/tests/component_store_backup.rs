@@ -7,12 +7,12 @@ use ids::{IdName, rid};
 use std::fs;
 use std::path::Path;
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
 use ultrafine_vec::{
     ExactVector, Metric, SearchOptions, StoredRecord, UltrafineError, UpsertRecord, VerifiedStore,
+    payload,
 };
 
 const DIM: usize = 16;
@@ -32,7 +32,7 @@ fn vec_for(seed: u64) -> Vec<f32> {
 fn rec(id: &str, seed: u64) -> UpsertRecord {
     UpsertRecord::new(vec_for(seed))
         .with_id(rid(id))
-        .with_payload(json!({"seed": seed}))
+        .with_payload(payload!({"seed": seed}))
 }
 
 fn open(dir: &Path) -> VerifiedStore {
@@ -86,10 +86,10 @@ fn build_history(dir: &Path) -> Vec<Snapshot> {
         s.delete(&[rid("r1")]).unwrap();
     });
     step(&|s| {
-        s.patch_payload(rid("r2"), json!({"tag": "x"})).unwrap();
+        s.patch_payload(rid("r2"), payload!({"tag": "x"})).unwrap();
     });
     step(&|s| {
-        s.update(rid("r3"), Some(&vec_for(33)), None).unwrap();
+        s.update_vector(rid("r3"), &vec_for(33)).unwrap();
     });
     step(&|s| {
         s.upsert(vec![rec("r7", 7), rec("r8", 8)]).unwrap();

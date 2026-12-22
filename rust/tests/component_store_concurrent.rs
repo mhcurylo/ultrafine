@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, Payload, SearchOptions, UpsertRecord, VerifiedStore, payload};
 
 const DIM: usize = 12;
 const STEPS: usize = 400;
@@ -24,7 +24,7 @@ fn vector(seed: usize) -> Vec<f32> {
         .collect()
 }
 
-fn rec(id: &str, seed: usize, payload: Value) -> UpsertRecord {
+fn rec(id: &str, seed: usize, payload: Payload) -> UpsertRecord {
     UpsertRecord::new(vector(seed))
         .with_id(rid(id))
         .with_payload(payload)
@@ -46,9 +46,9 @@ enum Op {
 }
 
 /// The writer's calls and the state after each prefix (`states[i]` after `ops[..i]`).
-fn script() -> (Vec<Op>, Vec<BTreeMap<String, Value>>) {
+fn script() -> (Vec<Op>, Vec<BTreeMap<String, Payload>>) {
     let mut ops = Vec::new();
-    let mut state: BTreeMap<String, Value> = BTreeMap::new();
+    let mut state: BTreeMap<String, Payload> = BTreeMap::new();
     let mut states = vec![state.clone()];
     for k in 0..STEPS {
         let id = format!("r{:02}", (k * 17) % IDS);
@@ -63,14 +63,14 @@ fn script() -> (Vec<Op>, Vec<BTreeMap<String, Value>>) {
         };
         match &op {
             Op::Upsert { step, id } => {
-                state.insert("clock".into(), json!({ "step": step }));
-                state.insert(id.clone(), json!({ "v": step }));
+                state.insert("clock".into(), payload!({ "step": step }));
+                state.insert(id.clone(), payload!({ "v": step }));
             }
             Op::Delete(id) => {
                 state.remove(id);
             }
             Op::Patch { id, step } => {
-                state.insert(id.clone(), json!({ "v": step, "patched": true }));
+                state.insert(id.clone(), payload!({ "v": step, "patched": true }));
             }
             Op::Compact => {}
         }
@@ -85,8 +85,8 @@ fn apply(store: &VerifiedStore, op: &Op) {
         Op::Upsert { step, id } => {
             store
                 .upsert(vec![
-                    rec("clock", 0, json!({ "step": step })),
-                    rec(id, *step, json!({ "v": step })),
+                    rec("clock", 0, payload!({ "step": step })),
+                    rec(id, *step, payload!({ "v": step })),
                 ])
                 .unwrap();
         }
@@ -94,7 +94,7 @@ fn apply(store: &VerifiedStore, op: &Op) {
         Op::Patch { id, step } => {
             assert!(
                 store
-                    .replace_payload(rid(id), json!({ "v": step, "patched": true }))
+                    .update_payload(rid(id), payload!({ "v": step, "patched": true }))
                     .unwrap()
             );
         }
@@ -102,7 +102,7 @@ fn apply(store: &VerifiedStore, op: &Op) {
     }
 }
 
-fn observe(store: &VerifiedStore) -> BTreeMap<String, Value> {
+fn observe(store: &VerifiedStore) -> BTreeMap<String, Payload> {
     let mut allowed: Vec<String> = (0..IDS).map(|i| format!("r{i:02}")).collect();
     allowed.push("clock".into());
     let opts = SearchOptions::default()
@@ -115,7 +115,7 @@ fn observe(store: &VerifiedStore) -> BTreeMap<String, Value> {
         .collect()
 }
 
-fn clock(state: &BTreeMap<String, Value>) -> i64 {
+fn clock(state: &BTreeMap<String, Payload>) -> i64 {
     state
         .get("clock")
         .map_or(-1, |v| v["step"].as_i64().unwrap())
@@ -181,7 +181,7 @@ fn preload(store: &VerifiedStore, n: usize) {
     store
         .upsert(
             (0..n)
-                .map(|i| rec(&format!("b{i}"), i + 1000, json!({ "b": i })))
+                .map(|i| rec(&format!("b{i}"), i + 1000, payload!({ "b": i })))
                 .collect(),
         )
         .unwrap();
@@ -246,7 +246,7 @@ fn id_lookups_stay_exact_across_folds() {
         UpsertRecord::new(vector(i))
             .with_id(rid(format!("k{i}")))
             .with_doc_id(format!("d{}", i % 50))
-            .with_payload(json!({ "id": i, "v": v }))
+            .with_payload(payload!({ "id": i, "v": v }))
     };
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -332,7 +332,7 @@ fn id_fold_with_a_pinned_version() {
             UpsertRecord::new(vector(i))
                 .with_id(rid(format!("k{i}")))
                 .with_doc_id(format!("d{}", i % 50))
-                .with_payload(json!({ "v": v }))
+                .with_payload(payload!({ "v": v }))
         };
         store
             .upsert((0..100).map(|i| rec_of(i, 0)).collect())

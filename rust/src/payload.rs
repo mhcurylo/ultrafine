@@ -11,11 +11,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::disk::durable::frame_len_u32;
 use crate::error::{Result, UltrafineError};
 use crate::record_id::RecordId;
+use crate::record_payload::Payload;
 use crate::util::cow_vec::{ChunkedVec, CowMap};
 
 pub const PAYLOAD_MAGIC: &[u8; 4] = b"UFP1";
@@ -112,12 +112,12 @@ impl PayloadFile {
 /// mappings.
 #[derive(Clone)]
 pub enum PayloadStore {
-    Memory(ChunkedVec<Option<Arc<Value>>>),
+    Memory(ChunkedVec<Option<Arc<Payload>>>),
     DiskBacked {
         /// `None` once no span refers to the file.
         files: Vec<Option<PayloadFile>>,
         base_spans: ChunkedVec<Option<FileSpan>>,
-        delta: CowMap<usize, Arc<Value>>,
+        delta: CowMap<usize, Arc<Payload>>,
         total_slots: usize,
     },
 }
@@ -178,6 +178,11 @@ fn write_frame<W: Write>(w: &mut W, json_bytes: &[u8], id: RecordId) -> Result<u
     Ok(len)
 }
 
+/// The JSON bytes of `p`.
+pub(crate) fn encode_json(p: &Payload) -> Vec<u8> {
+    serde_json::to_vec(p).expect("a map with string keys serializes")
+}
+
 impl PayloadStore {
     #[must_use]
     pub fn new_memory() -> Self {
@@ -185,7 +190,7 @@ impl PayloadStore {
     }
 
     #[must_use]
-    pub fn from_memory_values(values: Vec<Option<Value>>) -> Self {
+    pub fn from_memory_values(values: Vec<Option<Payload>>) -> Self {
         Self::Memory(ChunkedVec::from_vec(
             values.into_iter().map(|v| v.map(Arc::new)).collect(),
         ))
@@ -342,7 +347,7 @@ impl PayloadStore {
         }
     }
 
-    pub fn push(&mut self, val: Value) {
+    pub fn push(&mut self, val: Payload) {
         match self {
             Self::Memory(vec) => vec.push(Some(Arc::new(val))),
             Self::DiskBacked {
@@ -355,7 +360,7 @@ impl PayloadStore {
         }
     }
 
-    pub fn set(&mut self, slot: usize, val: Value) {
+    pub fn set(&mut self, slot: usize, val: Payload) {
         match self {
             Self::Memory(vec) => vec.set(slot, Some(Arc::new(val))),
             Self::DiskBacked { delta, .. } => {
@@ -383,10 +388,13 @@ impl PayloadStore {
         *self = Self::Memory(ChunkedVec::new());
     }
 
-    /// `pred(payload)` for a live `slot` without cloning in-memory payloads (missing = `Null`).
-    pub fn with_value<R>(&self, slot: usize, pred: impl FnOnce(&Value) -> R) -> Result<R> {
+    /// `pred(payload)` for a live `slot` without cloning in-memory payloads (missing = `{}`).
+    pub fn with_value<R>(&self, slot: usize, pred: impl FnOnce(&Payload) -> R) -> Result<R> {
         match self {
-            Self::Memory(vec) => Ok(pred(vec[slot].as_deref().unwrap_or(&Value::Null))),
+            Self::Memory(vec) => match vec[slot].as_deref() {
+                Some(val) => Ok(pred(val)),
+                None => Ok(pred(&Payload::new())),
+            },
             Self::DiskBacked { delta, .. } => match delta.get(&slot) {
                 Some(val) => Ok(pred(val)),
                 None => Ok(pred(&self.read_value(slot)?)),
@@ -395,9 +403,9 @@ impl PayloadStore {
     }
 
     /// Read and deserialize the JSON payload for a live `slot`.
-    pub fn read_value(&self, slot: usize) -> Result<Value> {
+    pub fn read_value(&self, slot: usize) -> Result<Payload> {
         match self {
-            Self::Memory(vec) => Ok(vec[slot].as_deref().cloned().unwrap_or(Value::Null)),
+            Self::Memory(vec) => Ok(vec[slot].as_deref().cloned().unwrap_or_default()),
             Self::DiskBacked {
                 files,
                 base_spans,
@@ -405,10 +413,10 @@ impl PayloadStore {
                 ..
             } => {
                 if let Some(val) = delta.get(&slot) {
-                    return Ok(Value::clone(val));
+                    return Ok(Payload::clone(val));
                 }
                 let Some(fs) = base_spans.get(slot).copied().flatten() else {
-                    return Ok(Value::Null);
+                    return Ok(Payload::new());
                 };
                 let frame = frame_at(files, fs)?;
                 let json_bytes = &frame[4..4 + fs.len as usize];
@@ -487,9 +495,9 @@ impl PayloadStore {
                 };
                 match self {
                     Self::Memory(vec) => {
-                        let val = vec[old_slot].as_deref().unwrap_or(&Value::Null);
-                        let bytes = serde_json::to_vec(val)
-                            .expect("serde_json::Value serialization is infallible");
+                        let bytes = vec[old_slot]
+                            .as_deref()
+                            .map_or_else(|| b"{}".to_vec(), encode_json);
                         let len = write_frame(&mut w, &bytes, id_of(old_slot))?;
                         spans.push(Some(PayloadSpan { offset, len }));
                         offset += 4 + (len as u64) + 4;
@@ -501,8 +509,7 @@ impl PayloadStore {
                         ..
                     } => {
                         if let Some(val) = delta.get(&old_slot) {
-                            let bytes = serde_json::to_vec(&**val)
-                                .expect("serde_json::Value serialization is infallible");
+                            let bytes = encode_json(val);
                             let len = write_frame(&mut w, &bytes, id_of(old_slot))?;
                             spans.push(Some(PayloadSpan { offset, len }));
                             offset += 4 + (len as u64) + 4;
@@ -516,7 +523,7 @@ impl PayloadStore {
                             }));
                             offset += full_frame.len() as u64;
                         } else {
-                            let bytes = b"null";
+                            let bytes = b"{}";
                             let len = write_frame(&mut w, bytes, id_of(old_slot))?;
                             spans.push(Some(PayloadSpan { offset, len }));
                             offset += 4 + (len as u64) + 4;

@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::{
-    FieldIndexType, ManualClock, Metric, S_REF, SparseVector, UpsertRecord, Uuid, VerifiedStore,
+    FieldIndexType, ManualClock, Metric, Payload, S_REF, SparseVector, UpsertRecord, Uuid,
+    VerifiedStore, payload,
 };
 
 const DIM: usize = 24;
@@ -35,7 +36,7 @@ fn rec(i: usize) -> UpsertRecord {
     let scale = 0.25 + (i % 5) as f32;
     let mut r = UpsertRecord::new(vec_for(i as u64, DIM).iter().map(|x| x * scale).collect())
         .with_id(rid(format!("r{i:03}")))
-        .with_payload(json!({
+        .with_payload(payload!({
             "i": i,
             "even": i.is_multiple_of(2),
             "tags": ["a", i.to_string()],
@@ -98,7 +99,7 @@ fn hash_is_independent_of_physical_layout() {
         s.upsert(vec![junk]).unwrap();
         let mut over = rec(3);
         over.vector = vec_for(999, DIM);
-        over.payload = json!({"x": 1});
+        over.payload = payload!({"x": 1});
         s.upsert(vec![over]).unwrap();
         s.upsert(vec![rec(3)]).unwrap();
         s.delete(&[rid("junk"), rid("r010")]).unwrap();
@@ -169,7 +170,7 @@ fn hash_sees_every_logical_field() {
 
 #[test]
 fn hash_canonicalizes_payload_and_separates_norms() {
-    let one = |payload: Value, v: Vec<f32>, metric| {
+    let one = |payload: Payload, v: Vec<f32>, metric| {
         let s = mem(metric);
         s.upsert(vec![
             UpsertRecord::new(v).with_id(rid("a")).with_payload(payload),
@@ -177,8 +178,8 @@ fn hash_canonicalizes_payload_and_separates_norms() {
         .unwrap();
         s.state_hash(NOW).unwrap()
     };
-    let p1: Value = serde_json::from_str(r#"{"b":{"y":0.0,"x":[1]},"a":"s"}"#).unwrap();
-    let p2: Value = serde_json::from_str(r#"{"a":"s","b":{"x":[1],"y":-0.0}}"#).unwrap();
+    let p1: Payload = serde_json::from_str(r#"{"b":{"y":0.0,"x":[1]},"a":"s"}"#).unwrap();
+    let p2: Payload = serde_json::from_str(r#"{"a":"s","b":{"x":[1],"y":-0.0}}"#).unwrap();
     assert_eq!(
         one(p1, vec![1.0, 0.0], Metric::Dot),
         one(p2, vec![1.0, 0.0], Metric::Dot)
@@ -186,8 +187,8 @@ fn hash_canonicalizes_payload_and_separates_norms() {
     // Same unit row, different norm: must differ under every metric (norms are always hashed).
     for m in [Metric::Cosine, Metric::Dot, Metric::L2] {
         assert_ne!(
-            one(json!({}), vec![1.0, 0.0], m),
-            one(json!({}), vec![100.0, 0.0], m),
+            one(payload!({}), vec![1.0, 0.0], m),
+            one(payload!({}), vec![100.0, 0.0], m),
             "{m:?}"
         );
     }
@@ -241,11 +242,11 @@ fn hash_is_the_documented_encoding() {
     s.upsert(vec![
         UpsertRecord::new(vec![0.0f32, -2.0])
             .with_id(uuid)
-            .with_payload(json!({ "k": [true, -1] })),
+            .with_payload(payload!({ "k": [true, -1] })),
         UpsertRecord::new(vec![1.0f32, 0.0])
             .with_id(7)
             .with_doc_id("d")
-            .with_payload(json!({}))
+            .with_payload(payload!({}))
             .with_sparse(SparseVector::new(vec![3, 9], vec![5, 6]).unwrap()),
     ])
     .unwrap();

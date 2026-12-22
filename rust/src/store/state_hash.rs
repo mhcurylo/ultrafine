@@ -6,7 +6,7 @@
 //! checkpoint, mmap vs memory, payload indexes) never enters the hash.
 
 use crate::record_id::RecordId;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Format tag hashed first; change it whenever the encoding below changes.
 pub(crate) const STATE_HASH_DOMAIN: &[u8] = b"ultrafine-vec/state_hash/v2";
@@ -101,16 +101,19 @@ impl StateHasher {
                     self.json(x);
                 }
             }
-            Value::Object(m) => {
-                self.u8(6);
-                self.u64(m.len() as u64);
-                let mut entries: Vec<(&String, &Value)> = m.iter().collect();
-                entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
-                for (k, x) in entries {
-                    self.bytes(k.as_bytes());
-                    self.json(x);
-                }
-            }
+            Value::Object(m) => self.object(m),
+        }
+    }
+
+    /// The object arm of [`Self::json`].
+    pub(crate) fn object(&mut self, m: &Map<String, Value>) {
+        self.u8(6);
+        self.u64(m.len() as u64);
+        let mut entries: Vec<(&String, &Value)> = m.iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        for (k, x) in entries {
+            self.bytes(k.as_bytes());
+            self.json(x);
         }
     }
 

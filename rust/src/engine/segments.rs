@@ -260,7 +260,7 @@ pub fn search_segments_f32(
             "allowed must hold one id list per index".to_string(),
         ));
     }
-    let padded = first.pad_f32_batch(queries)?;
+    let padded = first.pad_float_batch(queries)?;
     let mut parts = Vec::with_capacity(indexes.len());
     let mut doc_base = 0usize;
     for (i, ix) in indexes.iter().enumerate() {

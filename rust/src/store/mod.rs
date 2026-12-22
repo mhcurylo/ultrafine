@@ -25,9 +25,10 @@ pub use manager::StoreManager;
 pub use options::{Durability, StoreOptions};
 pub use types::{
     CheckStatus, CollectionInfo, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
-    HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue,
-    ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions, SparseSearchResult,
-    StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, VerifyReport,
+    HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, MmrSearchOptions, ScrubCursor,
+    ScrubIssue, ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions,
+    SparseSearchResult, StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord, UpsertRecord,
+    VerifyReport,
 };
 pub use view::StoreView;
 

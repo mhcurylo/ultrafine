@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 use ultrafine_vec::INLINE;
 
 use ultrafine_vec::engine::certify_topk_scores;
-use ultrafine_vec::{Metric, SearchOptions, SparseVector, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{
+    Metric, SearchOptions, SparseVector, TiePolicy, UpsertRecord, VerifiedStore, payload,
+};
 use ultrafine_vec::{VerifiedIndex, quantize_f32_to_i16};
 
 mod common;
@@ -278,7 +280,7 @@ fn differential_rust_vs_lean_post_tombstone_store() {
         .map(|i| {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
                 .with_id(rid(format!("doc_{i:02}")))
-                .with_payload(serde_json::json!({"i": i}))
+                .with_payload(payload!({"i": i}))
         })
         .collect();
     store.upsert(recs).unwrap();
@@ -321,7 +323,7 @@ enum DiffWalStep {
     Upsert(String, usize, usize),
     Delete(String),
     /// Payload-only update (`WalOp::UpdatePayload`) ↔ Lean `.updatePayload id "p<ptag>"`.
-    /// Even tags go through `patch_payload`, odd tags through `update(id, None, Some(..))`.
+    /// Even tags go through `patch_payload`, odd tags through `update_payload`.
     UpdatePayload(String, usize),
     /// `clear()` (`WalOp::Clear`) ↔ Lean `.clear`.
     Clear,
@@ -409,7 +411,7 @@ fn run_rust_wal_steps(docs: &[f32], dir: &std::path::Path, steps: &[DiffWalStep]
                     .upsert(vec![
                         UpsertRecord::new(docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec())
                             .with_id(rid(id.clone()))
-                            .with_payload(serde_json::json!({ "vidx": vidx, "ptag": ptag })),
+                            .with_payload(payload!({ "vidx": vidx, "ptag": ptag })),
                     ])
                     .unwrap();
             }
@@ -419,16 +421,16 @@ fn run_rust_wal_steps(docs: &[f32], dir: &std::path::Path, steps: &[DiffWalStep]
             DiffWalStep::UpdatePayload(id, ptag) => {
                 if ptag % 2 == 0 {
                     store
-                        .patch_payload(rid(id), serde_json::json!({ "ptag": ptag }))
+                        .patch_payload(rid(id), payload!({ "ptag": ptag }))
                         .unwrap();
                 } else {
                     // Full replacement payload, preserving the stored `vidx` when present.
                     let mut full = store
                         .get(rid(id))
                         .unwrap()
-                        .map_or_else(|| serde_json::json!({}), |r| r.payload);
+                        .map_or_else(|| payload!({}), |r| r.payload);
                     full["ptag"] = serde_json::json!(ptag);
-                    store.replace_payload(rid(id), full).unwrap();
+                    store.update_payload(rid(id), full).unwrap();
                 }
             }
             DiffWalStep::Clear => store.clear().unwrap(),
@@ -510,7 +512,7 @@ fn differential_rust_vs_lean_wal_replay_and_search_parity() {
         .map(|(id, vidx, ptag)| {
             UpsertRecord::new(docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec())
                 .with_id(rid(id.clone()))
-                .with_payload(serde_json::json!({ "vidx": vidx, "ptag": ptag }))
+                .with_payload(payload!({ "vidx": vidx, "ptag": ptag }))
         })
         .collect();
     oracle_store.upsert(oracle_recs).unwrap();
@@ -1003,7 +1005,9 @@ fn differential_rust_layered_sparse_vs_lean_top_k_with_ties() {
             .collect();
         let layers: Vec<Vec<(usize, u64)>> = scored.chunks(700).map(<[_]>::to_vec).collect();
         for k in [1, 3, 10, 50] {
-            let opts = SearchOptions::default().with_k(k).with_ties(true);
+            let opts = SearchOptions::default()
+                .with_k(k)
+                .with_ties(TiePolicy::IncludeAll);
             let mut rust: Vec<(usize, u64)> = store
                 .search_sparse(&q, &sparse_of(&opts))
                 .unwrap()

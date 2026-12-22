@@ -682,7 +682,6 @@ mod tests {
     }
 
     mod store {
-        use serde_json::json;
 
         use crate::store::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
 
@@ -696,7 +695,7 @@ mod tests {
                     id: Some((i as u64).into()),
                     doc_id: Some(format!("d{}", i % 3)),
                     vector: vec![1.0, i as f32, 0.5],
-                    payload: json!({"g": i % 2}),
+                    payload: crate::payload!({"g": i % 2}),
                     sparse: None,
                 })
                 .collect()
@@ -767,7 +766,7 @@ mod tests {
                     id: Some((i as u64).into()),
                     doc_id: Some(format!("doc{i}")),
                     vector: vec![1.0, i as f32, 0.5],
-                    payload: json!({}),
+                    payload: crate::payload!({}),
                     sparse: None,
                 })
                 .collect();

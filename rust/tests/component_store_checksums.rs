@@ -7,7 +7,6 @@ use ids::rid;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::disk::checksum::{
@@ -15,7 +14,7 @@ use ultrafine_vec::disk::checksum::{
 };
 use ultrafine_vec::{
     CheckStatus, Metric, ScrubCursor, SparseVector, UltrafineError, UpsertRecord, VerifiedIndex,
-    VerifiedStore, VerifyReport,
+    VerifiedStore, VerifyReport, payload,
 };
 
 fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
@@ -48,7 +47,7 @@ fn build(n: usize, dim: usize) -> TempDir {
         .map(|i| {
             UpsertRecord::new(vec_for(i as u64, dim))
                 .with_id(rid(format!("r{i}")))
-                .with_payload(json!({"i": i, "text": format!("chunk number {i}")}))
+                .with_payload(payload!({"i": i, "text": format!("chunk number {i}")}))
                 .with_sparse((i % 2 == 0).then(|| {
                     SparseVector::new(vec![i as u32, 100_000], vec![1 + i as u16, 7]).unwrap()
                 }))

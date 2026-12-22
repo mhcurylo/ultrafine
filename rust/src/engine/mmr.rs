@@ -82,7 +82,7 @@ impl VerifiedIndex {
         lambda_mult: f32,
         threads: Threads,
     ) -> Result<SearchResult> {
-        let q_padded = self.pad_f32_query(query_f32)?;
+        let q_padded = self.pad_float_query(query_f32)?;
         if let Some(ids) = allowed_ids {
             self.validate_allowed_ids(ids)?;
         }
@@ -110,7 +110,7 @@ impl VerifiedIndex {
         lambda_mult: f32,
         threads: Threads,
     ) -> Result<SearchResult> {
-        let q_padded = self.pad_f64_query(query_f64)?;
+        let q_padded = self.pad_float_query(query_f64)?;
         if let Some(ids) = allowed_ids {
             self.validate_allowed_ids(ids)?;
         }

@@ -10,11 +10,12 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
     FilterExpr, Metric, RecordId, SearchOptions, SparseVector, StoreSearchResult, UpsertRecord,
-    Uuid, VerifiedStore,
+    Uuid, VerifiedStore, payload,
 };
 use ultrafine_vec::{INLINE, Threads};
 
 mod common;
+use common::mmr_of;
 use common::{SearchRows, sparse_of};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
@@ -56,7 +57,7 @@ fn records() -> Vec<UpsertRecord> {
         UpsertRecord::new(v)
             .with_id(id)
             .with_doc_id(if g == 1 { "D" } else { "x" })
-            .with_payload(json!({ "g": g }))
+            .with_payload(payload!({ "g": g }))
             .with_sparse(sparse)
     };
     out.push(rec(
@@ -158,13 +159,7 @@ fn opts(k: usize, parallel: bool, filter: Option<FilterExpr>) -> SearchOptions {
 }
 
 fn filters() -> [Option<FilterExpr>; 2] {
-    [
-        None,
-        Some(FilterExpr::Lt {
-            key: "g".into(),
-            value: json!(3),
-        }),
-    ]
+    [None, Some(FilterExpr::lt("g", json!(3)))]
 }
 
 #[test]
@@ -266,7 +261,7 @@ fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
             .into_iter()
             .find(|r| r.id == Some(2.into()))
             .unwrap();
-        b.payload = json!({"g": 1, "v": 2});
+        b.payload = payload!({"g": 1, "v": 2});
         s.upsert(vec![b]).unwrap();
         assert_eq!(ids(&s.search(&q, &opts(2, false, None)).unwrap()), want2);
         s.compact().unwrap();
@@ -277,7 +272,7 @@ fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
             .into_iter()
             .find(|r| r.id == Some(9.into()))
             .unwrap();
-        m.payload = json!({"g": 1, "v": 3});
+        m.payload = payload!({"g": 1, "v": 3});
         s.upsert(vec![m]).unwrap();
         assert_eq!(ids(&s.search(&q, &opts(3, false, None)).unwrap()), best(3));
     }
@@ -318,7 +313,9 @@ fn dedup_threshold_and_mmr_follow_the_id_order() {
                 )
                 .unwrap();
             assert_eq!(ids(&th), best(3));
-            let mmr = s.search_mmr(&q, 6, 1.0, &opts(3, false, None)).unwrap();
+            let mmr = s
+                .search_mmr(&q, &mmr_of(&opts(3, false, None), 6, 1.0))
+                .unwrap();
             (key(&dd), key(&th), key(&mmr))
         })
         .collect();

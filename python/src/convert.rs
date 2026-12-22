@@ -10,7 +10,7 @@ use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
 use ultrafine_vec::FsyncPolicy;
 use ultrafine_vec::widen_f32;
-use ultrafine_vec::{FilterExpr, UltrafineError};
+use ultrafine_vec::{FilterExpr, Payload, TiePolicy, UltrafineError};
 
 /// Records per sync of `fsync_policy="batched"` when `fsync_batch_size` is not given.
 const DEFAULT_FSYNC_BATCH_SIZE: usize = 64;
@@ -58,15 +58,27 @@ pub(super) fn arg<'py, T: FromPyObjectOwned<'py>>(obj: &Bound<'py, PyAny>) -> Py
     })
 }
 
+/// What happens to the hits tied with the `k`-th.
+pub(super) fn tie_policy(with_ties: bool, max_results: Option<usize>) -> PyResult<TiePolicy> {
+    match (with_ties, max_results) {
+        (false, None) => Ok(TiePolicy::Cut),
+        (true, None) => Ok(TiePolicy::IncludeAll),
+        (true, Some(m)) => Ok(TiePolicy::IncludeUpTo(m)),
+        (false, Some(_)) => Err(value_err(
+            "max_results requires with_ties=True (without ties the cap is k)",
+        )),
+    }
+}
+
 /// A payload or payload patch: any mapping; `TypeError` for anything else.
-pub(super) fn object_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+pub(super) fn object_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Payload> {
     if !is_mapping(obj) {
         return Err(PyTypeError::new_err(format!(
             "a payload must be a dict or another mapping, not {}",
             obj.get_type().name()?
         )));
     }
-    py_to_json(obj)
+    Payload::try_from(py_to_json(obj)?).map_err(to_py_err)
 }
 
 fn is_mapping(obj: &Bound<'_, PyAny>) -> bool {
@@ -135,7 +147,15 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     )))
 }
 
-pub(super) fn json_to_py(py: Python<'_>, val: &Value) -> PyResult<Py<PyAny>> {
+pub(super) fn object_to_py(py: Python<'_>, map: &Map<String, Value>) -> PyResult<Py<PyAny>> {
+    let dict = PyDict::new(py);
+    for (k, v) in map {
+        dict.set_item(k, json_to_py(py, v)?)?;
+    }
+    Ok(dict.into_any().unbind())
+}
+
+fn json_to_py(py: Python<'_>, val: &Value) -> PyResult<Py<PyAny>> {
     match val {
         Value::Null => Ok(py.None()),
         Value::Bool(b) => Ok(b.into_pyobject(py)?.to_owned().into_any().unbind()),
@@ -157,13 +177,7 @@ pub(super) fn json_to_py(py: Python<'_>, val: &Value) -> PyResult<Py<PyAny>> {
             }
             Ok(list.into_any().unbind())
         }
-        Value::Object(map) => {
-            let dict = PyDict::new(py);
-            for (k, v) in map {
-                dict.set_item(k, json_to_py(py, v)?)?;
-            }
-            Ok(dict.into_any().unbind())
-        }
+        Value::Object(map) => object_to_py(py, map),
     }
 }
 
@@ -271,9 +285,9 @@ pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<Vectors2D> 
 pub(super) fn payloads_from_py(
     payloads: Option<Vec<Option<Bound<'_, PyAny>>>>,
     n: usize,
-) -> PyResult<Vec<Value>> {
+) -> PyResult<Vec<Payload>> {
     let Some(list) = payloads else {
-        return Ok(vec![Value::Object(Map::new()); n]);
+        return Ok(vec![Payload::new(); n]);
     };
     if list.len() != n {
         return Err(value_err(format!(
@@ -284,7 +298,7 @@ pub(super) fn payloads_from_py(
     list.iter()
         .map(|item| {
             item.as_ref()
-                .map_or_else(|| Ok(Value::Object(Map::new())), object_to_json)
+                .map_or_else(|| Ok(Payload::new()), object_to_json)
         })
         .collect()
 }

@@ -6,7 +6,7 @@ use std::ops::Bound;
 use roaring::{MultiOps, RoaringBitmap};
 use serde_json::Value;
 
-use crate::filter::FilterExpr;
+use crate::filter::{FilterExpr, FilterValue};
 
 use super::field::non_iso_keyword;
 use super::ordered::OrderedKeys;
@@ -100,16 +100,16 @@ impl EvalPlan {
 }
 
 pub(super) enum OrderedOp<'a> {
-    Eq(&'a Value),
-    Ne(&'a Value),
-    Gt(&'a Value),
-    Gte(&'a Value),
-    Lt(&'a Value),
-    Lte(&'a Value),
-    In(&'a [Value]),
-    Nin(&'a [Value]),
-    Any(&'a [Value]),
-    All(&'a [Value]),
+    Eq(&'a FilterValue),
+    Ne(&'a FilterValue),
+    Gt(&'a FilterValue),
+    Gte(&'a FilterValue),
+    Lt(&'a FilterValue),
+    Lte(&'a FilterValue),
+    In(&'a [FilterValue]),
+    Nin(&'a [FilterValue]),
+    Any(&'a [FilterValue]),
+    All(&'a [FilterValue]),
 }
 
 pub(super) fn evaluate_keyword(
@@ -123,7 +123,7 @@ pub(super) fn evaluate_keyword(
     let unc = fallback.clone();
     match expr {
         FilterExpr::Eq { value, .. } => {
-            let Some(s) = non_iso_keyword(value) else {
+            let Some(s) = keyword(value) else {
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
@@ -132,7 +132,7 @@ pub(super) fn evaluate_keyword(
             }
         }
         FilterExpr::Ne { value, .. } => {
-            let Some(s) = non_iso_keyword(value) else {
+            let Some(s) = keyword(value) else {
                 return EvalPlan::uncovered(live);
             };
             let mut def = live - fallback;
@@ -145,11 +145,7 @@ pub(super) fn evaluate_keyword(
             }
         }
         FilterExpr::In { values, .. } | FilterExpr::Any { values, .. } => {
-            let Some(keys) = values
-                .iter()
-                .map(non_iso_keyword)
-                .collect::<Option<Vec<_>>>()
-            else {
+            let Some(keys) = values.iter().map(keyword).collect::<Option<Vec<_>>>() else {
                 return EvalPlan::uncovered(live);
             };
             let mut def = RoaringBitmap::new();
@@ -164,11 +160,7 @@ pub(super) fn evaluate_keyword(
             }
         }
         FilterExpr::Nin { values, .. } => {
-            let Some(keys) = values
-                .iter()
-                .map(non_iso_keyword)
-                .collect::<Option<Vec<_>>>()
-            else {
+            let Some(keys) = values.iter().map(keyword).collect::<Option<Vec<_>>>() else {
                 return EvalPlan::uncovered(live);
             };
             let mut excluded = RoaringBitmap::new();
@@ -183,11 +175,7 @@ pub(super) fn evaluate_keyword(
             }
         }
         FilterExpr::All { values, .. } => {
-            let Some(keys) = values
-                .iter()
-                .map(non_iso_keyword)
-                .collect::<Option<Vec<_>>>()
-            else {
+            let Some(keys) = values.iter().map(keyword).collect::<Option<Vec<_>>>() else {
                 return EvalPlan::uncovered(live);
             };
             if keys.is_empty() {
@@ -274,13 +262,14 @@ pub(super) fn range_bounds<K: Ord + Copy>(
     leaves: &[&FilterExpr],
     extract: fn(&Value) -> Option<K>,
 ) -> Option<(Bound<K>, Bound<K>)> {
+    let key_of = |v: &FilterValue| v.as_json().and_then(extract);
     let (mut lo, mut hi) = (Bound::Unbounded, Bound::Unbounded);
     for leaf in leaves {
         match leaf {
-            FilterExpr::Gt { value, .. } => lo = tighter_lo(lo, Bound::Excluded(extract(value)?)),
-            FilterExpr::Gte { value, .. } => lo = tighter_lo(lo, Bound::Included(extract(value)?)),
-            FilterExpr::Lt { value, .. } => hi = tighter_hi(hi, Bound::Excluded(extract(value)?)),
-            FilterExpr::Lte { value, .. } => hi = tighter_hi(hi, Bound::Included(extract(value)?)),
+            FilterExpr::Gt { value, .. } => lo = tighter_lo(lo, Bound::Excluded(key_of(value)?)),
+            FilterExpr::Gte { value, .. } => lo = tighter_lo(lo, Bound::Included(key_of(value)?)),
+            FilterExpr::Lt { value, .. } => hi = tighter_hi(hi, Bound::Excluded(key_of(value)?)),
+            FilterExpr::Lte { value, .. } => hi = tighter_hi(hi, Bound::Included(key_of(value)?)),
             _ => return None,
         }
     }
@@ -308,7 +297,8 @@ fn op_range<K: Copy>(
     op: &OrderedOp<'_>,
     extract: fn(&Value) -> Option<K>,
 ) -> Option<Option<(Bound<K>, Bound<K>)>> {
-    let one = |v: &Value, f: fn(K) -> (Bound<K>, Bound<K>)| extract(v).map(f);
+    let key_of = |v: &FilterValue| v.as_json().and_then(extract);
+    let one = |v: &FilterValue, f: fn(K) -> (Bound<K>, Bound<K>)| key_of(v).map(f);
     Some(match op {
         OrderedOp::Eq(v) | OrderedOp::Ne(v) => one(v, |k| (Bound::Included(k), Bound::Included(k))),
         OrderedOp::Gt(v) => one(v, |k| (Bound::Excluded(k), Bound::Unbounded)),
@@ -333,9 +323,10 @@ pub(super) fn probe_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
         definite: RoaringBitmap::new(),
         uncertain: cand.clone(),
     };
+    let key_of = |v: &FilterValue| v.as_json().and_then(extract);
     let key = |k: K| map.probe_slots(keyed, cand, Bound::Included(k), Bound::Included(k));
-    let keys_in = |values: &[Value]| -> Option<RoaringBitmap> {
-        let keys = values.iter().map(extract).collect::<Option<Vec<_>>>()?;
+    let keys_in = |values: &[FilterValue]| -> Option<RoaringBitmap> {
+        let keys = values.iter().map(key_of).collect::<Option<Vec<_>>>()?;
         Some(keys.into_iter().map(key).union())
     };
     let definite = match &op {
@@ -356,7 +347,7 @@ pub(super) fn probe_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             None => return uncovered(),
         },
         OrderedOp::All(values) => {
-            let Some(keys) = values.iter().map(extract).collect::<Option<Vec<_>>>() else {
+            let Some(keys) = values.iter().map(key_of).collect::<Option<Vec<_>>>() else {
                 return uncovered();
             };
             match keys.first() {
@@ -384,16 +375,17 @@ pub(super) fn estimate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     map: &M,
     extract: fn(&Value) -> Option<K>,
 ) -> u64 {
+    let key_of = |v: &FilterValue| v.as_json().and_then(extract);
     let key = |k: K| map.range_len(Bound::Included(k), Bound::Included(k));
     let n = match &op {
         OrderedOp::Ne(_) | OrderedOp::Nin(_) => return live,
         OrderedOp::In(values) | OrderedOp::Any(values) => {
-            match values.iter().map(extract).collect::<Option<Vec<_>>>() {
+            match values.iter().map(key_of).collect::<Option<Vec<_>>>() {
                 Some(keys) => keys.into_iter().map(key).sum(),
                 None => return live,
             }
         }
-        OrderedOp::All(values) => match values.iter().map(extract).collect::<Option<Vec<_>>>() {
+        OrderedOp::All(values) => match values.iter().map(key_of).collect::<Option<Vec<_>>>() {
             Some(keys) => keys.first().map_or(0, |&k| key(k)),
             None => return live,
         },
@@ -405,8 +397,13 @@ pub(super) fn estimate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     (n + fallback).min(live)
 }
 
-fn keywords(values: &[Value]) -> Option<Vec<&str>> {
-    values.iter().map(non_iso_keyword).collect()
+/// The string of an operand a keyword index can look up.
+fn keyword(v: &FilterValue) -> Option<&str> {
+    non_iso_keyword(v.as_json()?)
+}
+
+fn keywords(values: &[FilterValue]) -> Option<Vec<&str>> {
+    values.iter().map(keyword).collect()
 }
 
 /// [`evaluate_keyword`] restricted to `cand`, a subset of `live`.
@@ -429,11 +426,11 @@ pub(super) fn probe_keyword(
             .union()
     };
     let definite = match expr {
-        FilterExpr::Eq { value, .. } => match non_iso_keyword(value) {
+        FilterExpr::Eq { value, .. } => match keyword(value) {
             Some(s) => scalar.get(s).map(|bm| cand & bm).unwrap_or_default(),
             None => return uncovered(),
         },
-        FilterExpr::Ne { value, .. } => match non_iso_keyword(value) {
+        FilterExpr::Ne { value, .. } => match keyword(value) {
             Some(s) => match scalar.get(s) {
                 Some(bm) => (cand - fallback) - bm,
                 None => cand - fallback,
@@ -485,26 +482,18 @@ pub(super) fn estimate_keyword(
 ) -> u64 {
     let len = |m: &HashMap<String, RoaringBitmap>, s: &str| m.get(s).map_or(0, RoaringBitmap::len);
     let n = match expr {
-        FilterExpr::Eq { value, .. } => match non_iso_keyword(value) {
+        FilterExpr::Eq { value, .. } => match keyword(value) {
             Some(s) => len(scalar, s),
             None => return live,
         },
         FilterExpr::In { values, .. } | FilterExpr::Any { values, .. } => {
-            match values
-                .iter()
-                .map(non_iso_keyword)
-                .collect::<Option<Vec<_>>>()
-            {
+            match values.iter().map(keyword).collect::<Option<Vec<_>>>() {
                 Some(k) => k.into_iter().map(|s| len(elem, s)).sum(),
                 None => return live,
             }
         }
         FilterExpr::All { values, .. } => {
-            match values
-                .iter()
-                .map(non_iso_keyword)
-                .collect::<Option<Vec<_>>>()
-            {
+            match values.iter().map(keyword).collect::<Option<Vec<_>>>() {
                 Some(k) => k.first().map_or(arrays.len(), |s| len(elem, s)),
                 None => return live,
             }
@@ -533,10 +522,11 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     map: &M,
     extract: fn(&Value) -> Option<K>,
 ) -> EvalPlan {
+    let key_of = |v: &FilterValue| v.as_json().and_then(extract);
     let unc = fallback.clone();
     match op {
         OrderedOp::Eq(value) => {
-            let Some(k) = extract(value) else {
+            let Some(k) = key_of(value) else {
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
@@ -545,7 +535,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             }
         }
         OrderedOp::Ne(value) => {
-            let Some(k) = extract(value) else {
+            let Some(k) = key_of(value) else {
                 return EvalPlan::uncovered(live);
             };
             let mut def = live - fallback;
@@ -556,7 +546,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             }
         }
         OrderedOp::Gt(value) => {
-            let Some(k) = extract(value) else {
+            let Some(k) = key_of(value) else {
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
@@ -565,7 +555,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             }
         }
         OrderedOp::Gte(value) => {
-            let Some(k) = extract(value) else {
+            let Some(k) = key_of(value) else {
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
@@ -574,7 +564,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             }
         }
         OrderedOp::Lt(value) => {
-            let Some(k) = extract(value) else {
+            let Some(k) = key_of(value) else {
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
@@ -583,7 +573,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             }
         }
         OrderedOp::Lte(value) => {
-            let Some(k) = extract(value) else {
+            let Some(k) = key_of(value) else {
                 return EvalPlan::uncovered(live);
             };
             EvalPlan {
@@ -592,7 +582,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             }
         }
         OrderedOp::In(values) | OrderedOp::Any(values) => {
-            let Some(keys) = values.iter().map(extract).collect::<Option<Vec<_>>>() else {
+            let Some(keys) = values.iter().map(key_of).collect::<Option<Vec<_>>>() else {
                 return EvalPlan::uncovered(live);
             };
             let mut def = RoaringBitmap::new();
@@ -605,7 +595,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             }
         }
         OrderedOp::Nin(values) => {
-            let Some(keys) = values.iter().map(extract).collect::<Option<Vec<_>>>() else {
+            let Some(keys) = values.iter().map(key_of).collect::<Option<Vec<_>>>() else {
                 return EvalPlan::uncovered(live);
             };
             let mut excluded = RoaringBitmap::new();
@@ -618,7 +608,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             }
         }
         OrderedOp::All(values) => {
-            let Some(keys) = values.iter().map(extract).collect::<Option<Vec<_>>>() else {
+            let Some(keys) = values.iter().map(key_of).collect::<Option<Vec<_>>>() else {
                 return EvalPlan::uncovered(live);
             };
             let def = if let Some(&first) = keys.first() {

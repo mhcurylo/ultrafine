@@ -2,7 +2,7 @@
 
 use super::{VerifiedIndex, ceilsqrt_u64};
 use crate::error::{Result, UltrafineError};
-use crate::quant::{quantize_f32_to_i16_padded, quantize_f64_to_i16_padded};
+use crate::quant::FloatElem;
 use crate::simd::{
     QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16,
     score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
@@ -63,27 +63,15 @@ impl VerifiedIndex {
         Ok(padded)
     }
 
-    pub(super) fn pad_f32_query(&self, query_f32: &[f32]) -> Result<Vec<i16>> {
-        if query_f32.len() != self.logical_dim {
+    pub(super) fn pad_float_query<T: FloatElem>(&self, query: &[T]) -> Result<Vec<i16>> {
+        if query.len() != self.logical_dim {
             return Err(UltrafineError::DimMismatch {
                 expected: self.logical_dim,
-                got: query_f32.len(),
+                got: query.len(),
             });
         }
         let mut q_i16 = vec![0i16; self.padded_dim];
-        quantize_f32_to_i16_padded(query_f32, &mut q_i16)?;
-        Ok(q_i16)
-    }
-
-    pub(super) fn pad_f64_query(&self, query_f64: &[f64]) -> Result<Vec<i16>> {
-        if query_f64.len() != self.logical_dim {
-            return Err(UltrafineError::DimMismatch {
-                expected: self.logical_dim,
-                got: query_f64.len(),
-            });
-        }
-        let mut q_i16 = vec![0i16; self.padded_dim];
-        quantize_f64_to_i16_padded(query_f64, &mut q_i16)?;
+        T::prepare_unit_into(query, &mut q_i16)?;
         Ok(q_i16)
     }
 
@@ -294,7 +282,7 @@ impl VerifiedIndex {
         }
     }
 
-    pub(super) fn pad_f32_batch(&self, queries: &[f32]) -> Result<Vec<Vec<i16>>> {
+    pub(super) fn pad_float_batch<T: FloatElem>(&self, queries: &[T]) -> Result<Vec<Vec<i16>>> {
         if self.logical_dim == 0 || !queries.len().is_multiple_of(self.logical_dim) {
             return Err(UltrafineError::DimMismatch {
                 expected: self.logical_dim,
@@ -303,7 +291,7 @@ impl VerifiedIndex {
         }
         queries
             .chunks_exact(self.logical_dim)
-            .map(|q| self.pad_f32_query(q))
+            .map(|q| self.pad_float_query(q))
             .collect()
     }
 }

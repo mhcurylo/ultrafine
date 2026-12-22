@@ -35,7 +35,8 @@ use serde_json::Value;
 use ultrafine_vec::FilterExpr;
 use ultrafine_vec::INLINE;
 use ultrafine_vec::{
-    Metric, RecordId, SearchOptions, StoreOptions, StoreSearchHit, UpsertRecord, VerifiedStore,
+    Metric, Payload, RecordId, SearchOptions, StoreOptions, StoreSearchHit, UpsertRecord,
+    VerifiedStore,
 };
 use uuid::Uuid;
 
@@ -72,18 +73,9 @@ async fn blocking<R: Send + 'static>(
 #[must_use]
 pub fn rig_filter_to_expr(filter: &Filter<Value>) -> FilterExpr {
     match filter {
-        Filter::Eq(key, value) => FilterExpr::Eq {
-            key: key.clone(),
-            value: value.clone(),
-        },
-        Filter::Gt(key, value) => FilterExpr::Gt {
-            key: key.clone(),
-            value: value.clone(),
-        },
-        Filter::Lt(key, value) => FilterExpr::Lt {
-            key: key.clone(),
-            value: value.clone(),
-        },
+        Filter::Eq(key, value) => FilterExpr::eq(key.clone(), value.clone()),
+        Filter::Gt(key, value) => FilterExpr::gt(key.clone(), value.clone()),
+        Filter::Lt(key, value) => FilterExpr::lt(key.clone(), value.clone()),
         Filter::And(lhs, rhs) => FilterExpr::And {
             filters: vec![rig_filter_to_expr(lhs), rig_filter_to_expr(rhs)],
         },
@@ -296,13 +288,12 @@ impl InsertDocuments for UltrafineVectorStore {
         let mut docs = Vec::with_capacity(documents.len());
         let mut last = HashMap::with_capacity(documents.len());
         for (doc, embeddings) in documents {
-            let json_doc = serde_json::to_value(&doc)?;
-            if !json_doc.is_object() {
-                return Err(invalid_document(
+            let json_doc = Payload::try_from(serde_json::to_value(&doc)?).map_err(|_| {
+                invalid_document(
                     "a document must serialize to a JSON object, such as a struct with named fields"
                         .to_string(),
-                ));
-            }
+                )
+            })?;
             let doc_id = match json_doc.get("id") {
                 Some(Value::String(id)) => id.clone(),
                 Some(Value::Number(id)) if id.is_i64() || id.is_u64() => id.to_string(),
@@ -350,7 +341,7 @@ impl VectorStoreIndex for UltrafineVectorStore {
             .map(|h| {
                 let score = self.hit_score(&h);
                 let id = h.doc_id.unwrap_or_else(|| h.id.to_string());
-                let document = serde_json::from_value(h.payload.unwrap_or_default())?;
+                let document = serde_json::from_value(h.payload.unwrap_or_default().into())?;
                 Ok(VectorSearchResult {
                     score,
                     id,

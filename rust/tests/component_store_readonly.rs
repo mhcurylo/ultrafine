@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
+    payload,
 };
 
 const DIM: usize = 8;
@@ -32,7 +33,7 @@ fn vec_for(seed: u64) -> Vec<f32> {
 fn rec(id: &str, seed: u64) -> UpsertRecord {
     UpsertRecord::new(vec_for(seed))
         .with_id(rid(id))
-        .with_payload(json!({"k": seed}))
+        .with_payload(payload!({"k": seed}))
 }
 
 fn open(dir: &Path, dim: Option<usize>, use_mmap: bool) -> VerifiedStore {
@@ -168,19 +169,16 @@ fn rejects_every_mutator_then_closed() {
         .open_readonly(&dir)
         .unwrap();
     let before = tree(&dir);
-    let eq = FilterExpr::Eq {
-        key: "k".into(),
-        value: json!(1),
-    };
+    let eq = FilterExpr::eq("k", json!(1));
     macro_rules! all {
         ($pred:ident) => {{
             assert!($pred(r.upsert(vec![rec("x", 3)])));
             assert!($pred(r.upsert::<f32>(Vec::new())));
             assert!($pred(r.upsert(vec![UpsertRecord::<f64>::new(vec![0.5; DIM]).with_id(rid("y"))])));
-            assert!($pred(r.update(rid("b"), Some(&vec_for(9)), None)));
-            assert!($pred(r.update::<f32>(rid("missing"), None, None)));
-            assert!($pred(r.replace_payload(rid("b"), json!({"z": 2}))));
-            assert!($pred(r.patch_payload(rid("b"), json!({"z": 1}))));
+            assert!($pred(r.update_vector(rid("b"), &vec_for(9))));
+            assert!($pred(r.update_payload(rid("missing"), payload!({}))));
+            assert!($pred(r.update_payload(rid("b"), payload!({"z": 2}))));
+            assert!($pred(r.patch_payload(rid("b"), payload!({"z": 1}))));
             assert!($pred(r.create_payload_index("k", FieldIndexType::Integer)));
             assert!($pred(r.drop_payload_index("k")));
             assert!($pred(r.delete(&[rid("b")])));

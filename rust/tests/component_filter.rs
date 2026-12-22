@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use ultrafine_vec::{
-    FilterExpr, Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
+    FilterExpr, Metric, Payload, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
+    payload,
 };
 
 fn load_fixture_json() -> Value {
@@ -53,7 +54,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
             UpsertRecord::new(docs_vec[i * 384..(i + 1) * 384].to_vec())
                 .with_id(rid(d["id"].as_str().unwrap()))
                 .with_doc_id(d["doc_id"].as_str().unwrap().to_string())
-                .with_payload(d.clone())
+                .with_payload(Payload::try_from(d.clone()).unwrap())
         })
         .collect();
     store.upsert(records).unwrap();
@@ -67,111 +68,57 @@ fn component_filter_all_14_ops_on_scifact_mini() {
             .collect()
     };
 
-    let eq_alpha = list_ids(FilterExpr::Eq {
-        key: "tenant".into(),
-        value: json!("alpha"),
-    });
+    let eq_alpha = list_ids(FilterExpr::eq("tenant", json!("alpha")));
     assert_eq!(eq_alpha.len(), 22);
-    let ne_alpha = list_ids(FilterExpr::Ne {
-        key: "tenant".into(),
-        value: json!("alpha"),
-    });
+    let ne_alpha = list_ids(FilterExpr::ne("tenant", json!("alpha")));
     assert_eq!(ne_alpha.len(), 42);
 
     // Missing key on Ne returns true (doc_02 included)
-    let ne_tags = list_ids(FilterExpr::Ne {
-        key: "tags".into(),
-        value: json!([]),
-    });
+    let ne_tags = list_ids(FilterExpr::ne("tags", json!([])));
     assert!(ne_tags.contains(&"doc_02".to_string()));
     assert!(!ne_tags.contains(&"doc_00".to_string()));
 
     // Numeric int/float equality (5 == 5.0)
-    let eq_num = list_ids(FilterExpr::Eq {
-        key: "score_rank".into(),
-        value: json!(5.0),
-    });
+    let eq_num = list_ids(FilterExpr::eq("score_rank", json!(5.0)));
     assert_eq!(eq_num, vec!["doc_05"]);
 
-    assert_eq!(
-        list_ids(FilterExpr::Gt {
-            key: "score_rank".into(),
-            value: json!(60)
-        })
-        .len(),
-        3
-    );
-    assert_eq!(
-        list_ids(FilterExpr::Gte {
-            key: "score_rank".into(),
-            value: json!(60)
-        })
-        .len(),
-        4
-    );
-    assert_eq!(
-        list_ids(FilterExpr::Lt {
-            key: "weight".into(),
-            value: json!(0.35)
-        })
-        .len(),
-        4
-    );
-    assert_eq!(
-        list_ids(FilterExpr::Lte {
-            key: "weight".into(),
-            value: json!(0.3)
-        })
-        .len(),
-        4
-    );
+    assert_eq!(list_ids(FilterExpr::gt("score_rank", json!(60))).len(), 3);
+    assert_eq!(list_ids(FilterExpr::gte("score_rank", json!(60))).len(), 4);
+    assert_eq!(list_ids(FilterExpr::lt("weight", json!(0.35))).len(), 4);
+    assert_eq!(list_ids(FilterExpr::lte("weight", json!(0.3))).len(), 4);
 
     // In & Nin (missing key returns false for In, true for Nin)
-    let in_res = list_ids(FilterExpr::In {
-        key: "tenant".into(),
-        values: vec![json!("alpha"), json!("gamma")],
-    });
+    let in_res = list_ids(FilterExpr::is_in(
+        "tenant",
+        vec![json!("alpha"), json!("gamma")],
+    ));
     assert_eq!(in_res.len(), 43);
-    let nin_res = list_ids(FilterExpr::Nin {
-        key: "tags".into(),
-        values: vec![json!("biomed")],
-    });
+    let nin_res = list_ids(FilterExpr::not_in("tags", vec![json!("biomed")]));
     assert!(nin_res.contains(&"doc_02".to_string()));
     assert!(nin_res.contains(&"doc_00".to_string()));
 
-    let contains_arr = list_ids(FilterExpr::Contains {
-        key: "tags".into(),
-        value: json!("clinical"),
-    });
+    let contains_arr = list_ids(FilterExpr::contains("tags", json!("clinical")));
     assert!(!contains_arr.is_empty());
-    let icontains_title = list_ids(FilterExpr::IContains {
-        key: "title".into(),
-        value: "CELL".into(),
-    });
-    let contains_title = list_ids(FilterExpr::Contains {
-        key: "title".into(),
-        value: json!("cell"),
-    });
+    let icontains_title = list_ids(FilterExpr::icontains("title", "CELL"));
+    let contains_title = list_ids(FilterExpr::contains("title", json!("cell")));
     assert!(icontains_title.len() >= contains_title.len());
 
-    let any_res = list_ids(FilterExpr::Any {
-        key: "tags".into(),
-        values: vec![json!("genetics"), json!("verified")],
-    });
+    let any_res = list_ids(FilterExpr::any(
+        "tags",
+        vec![json!("genetics"), json!("verified")],
+    ));
     assert!(!any_res.is_empty());
-    let all_res = list_ids(FilterExpr::All {
-        key: "tags".into(),
-        values: vec![json!("biomed"), json!("clinical")],
-    });
+    let all_res = list_ids(FilterExpr::all(
+        "tags",
+        vec![json!("biomed"), json!("clinical")],
+    ));
     assert!(!all_res.is_empty());
     assert!(all_res.len() <= any_res.len());
 
     // IsEmpty (doc_00 has []/"", doc_01 has null, doc_02 is missing)
-    let empty_note = list_ids(FilterExpr::IsEmpty {
-        key: "optional_note".into(),
-    });
+    let empty_note = list_ids(FilterExpr::is_empty("optional_note"));
     assert_eq!(empty_note, vec!["doc_00", "doc_01", "doc_02"]);
-    let empty_tags = list_ids(FilterExpr::IsEmpty { key: "tags".into() });
+    let empty_tags = list_ids(FilterExpr::is_empty("tags"));
     assert_eq!(empty_tags, vec!["doc_00", "doc_01", "doc_02"]);
 
     assert_eq!(
@@ -186,21 +133,12 @@ fn component_filter_all_14_ops_on_scifact_mini() {
         filters: vec![
             FilterExpr::Or {
                 filters: vec![
-                    FilterExpr::Eq {
-                        key: "tenant".into(),
-                        value: json!("alpha"),
-                    },
-                    FilterExpr::Eq {
-                        key: "tenant".into(),
-                        value: json!("beta"),
-                    },
+                    FilterExpr::eq("tenant", json!("alpha")),
+                    FilterExpr::eq("tenant", json!("beta")),
                 ],
             },
             FilterExpr::Not {
-                filter: Box::new(FilterExpr::Lt {
-                    key: "score_rank".into(),
-                    value: json!(30),
-                }),
+                filter: Box::new(FilterExpr::lt("score_rank", json!(30))),
             },
         ],
     };
@@ -222,10 +160,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
             &queries_vec[..384],
             &SearchOptions::default()
                 .with_k(5)
-                .with_filter(FilterExpr::Eq {
-                    key: "tenant".into(),
-                    value: json!("nonexistent"),
-                }),
+                .with_filter(FilterExpr::eq("tenant", json!("nonexistent"))),
         )
         .unwrap();
     assert!(none_res.hits.is_empty());
@@ -235,7 +170,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
 #[test]
 fn component_filter_iso_dates_dotted_keys_and_json_errors() {
     // ISO-8601 comparison across timezones, fractional seconds, leap year, date-only, invalid date fallback
-    let payload = json!({
+    let payload = payload!({
         "ts_utc": "2024-02-29T10:00:00.500Z",
         "ts_plus2": "2024-02-29T12:00:00.500+02:00",
         "ts_minus": "2024-02-29 09:30-0100",
@@ -247,154 +182,29 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         "null_val": null
     });
 
-    assert!(
-        FilterExpr::Eq {
-            key: "ts_utc".into(),
-            value: json!("2024-02-29T12:00:00.5+02:00")
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::Lt {
-            key: "ts_utc".into(),
-            value: json!("2024-02-29T09:30-0100")
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::Gt {
-            key: "date_only".into(),
-            value: json!("2024-02-29T23:59:59Z")
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::Eq {
-            key: "nested.owner".into(),
-            value: json!("alice")
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::IsEmpty {
-            key: "nested.obj".into()
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::Eq {
-            key: "flag".into(),
-            value: json!(true)
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::Gt {
-            key: "flag".into(),
-            value: json!(false)
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::IContains {
-            key: "arr".into(),
-            value: "hi".into()
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::In {
-            key: "arr".into(),
-            values: vec![json!(2.0)]
-        }
-        .matches(&payload)
-    );
-    assert!(
-        !FilterExpr::In {
-            key: "arr".into(),
-            values: vec![json!(99)]
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::Nin {
-            key: "arr".into(),
-            values: vec![json!(99)]
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::Eq {
-            key: "null_val".into(),
-            value: Value::Null
-        }
-        .matches(&payload)
-    );
-    assert!(
-        !FilterExpr::Gt {
-            key: "null_val".into(),
-            value: json!(0)
-        }
-        .matches(&payload)
-    );
-    assert!(
-        !FilterExpr::Any {
-            key: "null_val".into(),
-            values: vec![json!(1)]
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::Any {
-            key: "nested.owner".into(),
-            values: vec![json!("alice"), json!("bob")]
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::All {
-            key: "nested.owner".into(),
-            values: vec![json!("alice")]
-        }
-        .matches(&payload)
-    );
-    assert!(
-        !FilterExpr::Contains {
-            key: "null_val".into(),
-            value: json!("a")
-        }
-        .matches(&payload)
-    );
-    assert!(
-        !FilterExpr::IContains {
-            key: "null_val".into(),
-            value: "a".into()
-        }
-        .matches(&payload)
-    );
+    assert!(FilterExpr::eq("ts_utc", json!("2024-02-29T12:00:00.5+02:00")).matches(&payload));
+    assert!(FilterExpr::lt("ts_utc", json!("2024-02-29T09:30-0100")).matches(&payload));
+    assert!(FilterExpr::gt("date_only", json!("2024-02-29T23:59:59Z")).matches(&payload));
+    assert!(FilterExpr::eq("nested.owner", json!("alice")).matches(&payload));
+    assert!(FilterExpr::is_empty("nested.obj").matches(&payload));
+    assert!(FilterExpr::eq("flag", json!(true)).matches(&payload));
+    assert!(FilterExpr::gt("flag", json!(false)).matches(&payload));
+    assert!(FilterExpr::icontains("arr", "hi").matches(&payload));
+    assert!(FilterExpr::is_in("arr", vec![json!(2.0)]).matches(&payload));
+    assert!(!FilterExpr::is_in("arr", vec![json!(99)]).matches(&payload));
+    assert!(FilterExpr::not_in("arr", vec![json!(99)]).matches(&payload));
+    assert!(FilterExpr::eq("null_val", Value::Null).matches(&payload));
+    assert!(!FilterExpr::gt("null_val", json!(0)).matches(&payload));
+    assert!(!FilterExpr::any("null_val", vec![json!(1)]).matches(&payload));
+    assert!(FilterExpr::any("nested.owner", vec![json!("alice"), json!("bob")]).matches(&payload));
+    assert!(FilterExpr::all("nested.owner", vec![json!("alice")]).matches(&payload));
+    assert!(!FilterExpr::contains("null_val", json!("a")).matches(&payload));
+    assert!(!FilterExpr::icontains("null_val", "a").matches(&payload));
     // Non-date fallback lexical comparison (Feb 30 is invalid date -> string comparison)
-    assert!(
-        FilterExpr::Gt {
-            key: "not_date".into(),
-            value: json!("2024-02-29")
-        }
-        .matches(&payload)
-    );
-    assert!(
-        FilterExpr::Eq {
-            key: "arr".into(),
-            value: json!([1, 2, "Hi"])
-        }
-        .matches(&payload)
-    );
-    assert!(
-        !FilterExpr::Eq {
-            key: "nested.missing.deep".into(),
-            value: json!(1)
-        }
-        .matches(&payload)
-    );
-    let edge_payload = json!({
+    assert!(FilterExpr::gt("not_date", json!("2024-02-29")).matches(&payload));
+    assert!(FilterExpr::eq("arr", json!([1, 2, "Hi"])).matches(&payload));
+    assert!(!FilterExpr::eq("nested.missing.deep", json!(1)).matches(&payload));
+    let edge_payload = payload!({
         "big": u64::MAX,
         "bad_m": "2024-13-01",
         "bad_sep": "2024-02-29X10:00:00Z",
@@ -405,111 +215,33 @@ fn component_filter_iso_dates_dotted_keys_and_json_errors() {
         "tz_utc": "2024-02-29T08:00:00Z",
         "bad_tz_fmt": "2024-02-29T10:00:00+1"
     });
-    assert!(
-        FilterExpr::Gt {
-            key: "big".into(),
-            value: json!(1)
-        }
-        .matches(&edge_payload)
-    );
-    assert!(
-        FilterExpr::Eq {
-            key: "tz_2digit".into(),
-            value: json!("2024-02-29T08:00:00Z")
-        }
-        .matches(&edge_payload)
-    );
-    assert!(
-        !FilterExpr::Eq {
-            key: "bad_m".into(),
-            value: json!("2024-12-31")
-        }
-        .matches(&edge_payload)
-    );
-    assert!(
-        !FilterExpr::Eq {
-            key: "bad_sep".into(),
-            value: json!("2024-02-29T10:00:00Z")
-        }
-        .matches(&edge_payload)
-    );
-    assert!(
-        !FilterExpr::Eq {
-            key: "bad_hms".into(),
-            value: json!("2024-02-29T10:01:39Z")
-        }
-        .matches(&edge_payload)
-    );
-    assert!(
-        !FilterExpr::Eq {
-            key: "bad_frac".into(),
-            value: json!("2024-02-29T10:00:00Z")
-        }
-        .matches(&edge_payload)
-    );
-    assert!(
-        !FilterExpr::Eq {
-            key: "bad_tz".into(),
-            value: json!("2024-02-29T10:00:00Z")
-        }
-        .matches(&edge_payload)
-    );
-    assert!(
-        !FilterExpr::Eq {
-            key: "bad_tz_fmt".into(),
-            value: json!("2024-02-29T10:00:00Z")
-        }
-        .matches(&edge_payload)
-    );
+    assert!(FilterExpr::gt("big", json!(1)).matches(&edge_payload));
+    assert!(FilterExpr::eq("tz_2digit", json!("2024-02-29T08:00:00Z")).matches(&edge_payload));
+    assert!(!FilterExpr::eq("bad_m", json!("2024-12-31")).matches(&edge_payload));
+    assert!(!FilterExpr::eq("bad_sep", json!("2024-02-29T10:00:00Z")).matches(&edge_payload));
+    assert!(!FilterExpr::eq("bad_hms", json!("2024-02-29T10:01:39Z")).matches(&edge_payload));
+    assert!(!FilterExpr::eq("bad_frac", json!("2024-02-29T10:00:00Z")).matches(&edge_payload));
+    assert!(!FilterExpr::eq("bad_tz", json!("2024-02-29T10:00:00Z")).matches(&edge_payload));
+    assert!(!FilterExpr::eq("bad_tz_fmt", json!("2024-02-29T10:00:00Z")).matches(&edge_payload));
 
     let parsed = FilterExpr::from_json(r#"{"op":"eq","key":"k","value":1}"#).unwrap();
-    assert_eq!(
-        parsed,
-        FilterExpr::Eq {
-            key: "k".into(),
-            value: json!(1)
-        }
-    );
+    assert_eq!(parsed, FilterExpr::eq("k", json!(1)));
     assert!(matches!(
         FilterExpr::from_json("{bad json"),
         Err(UltrafineError::FilterError(_))
     ));
 
-    let extra = json!({
+    let extra = payload!({
         "flag": false,
         "naive": "2024-04-15T12:30:00",
         "bad_hms_len": "2023-02-28T1:2",
         "bad_tz_min": "2023-02-28T10:00:00+02:99"
     });
-    assert!(!FilterExpr::IsEmpty { key: "flag".into() }.matches(&extra));
-    assert!(
-        !FilterExpr::In {
-            key: "missing".into(),
-            values: vec![json!(1)]
-        }
-        .matches(&extra)
-    );
-    assert!(
-        FilterExpr::Eq {
-            key: "naive".into(),
-            value: json!("2024-04-15T12:30:00Z")
-        }
-        .matches(&extra)
-    );
-    assert!(
-        !FilterExpr::Eq {
-            key: "bad_hms_len".into(),
-            value: json!("2023-02-28T01:02:00Z")
-        }
-        .matches(&extra)
-    );
-    assert!(
-        !FilterExpr::Eq {
-            key: "bad_tz_min".into(),
-            value: json!("2023-02-28T08:00:00Z")
-        }
-        .matches(&extra)
-    );
+    assert!(!FilterExpr::is_empty("flag").matches(&extra));
+    assert!(!FilterExpr::is_in("missing", vec![json!(1)]).matches(&extra));
+    assert!(FilterExpr::eq("naive", json!("2024-04-15T12:30:00Z")).matches(&extra));
+    assert!(!FilterExpr::eq("bad_hms_len", json!("2023-02-28T01:02:00Z")).matches(&extra));
+    assert!(!FilterExpr::eq("bad_tz_min", json!("2023-02-28T08:00:00Z")).matches(&extra));
 }
 
 #[test]
@@ -595,7 +327,7 @@ fn constructors_build_the_json_forms() {
     );
     assert_eq!(a.clone().not(), !a.clone());
 
-    let payload = json!({"a": 1, "b": 5, "c": 3});
+    let payload = payload!({"a": 1, "b": 5, "c": 3});
     assert!(a.clone().and(c.clone()).matches(&payload));
     assert!(!a.clone().and(b.clone()).matches(&payload));
     assert!(b.clone().or(c).matches(&payload));

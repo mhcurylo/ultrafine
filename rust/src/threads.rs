@@ -17,8 +17,36 @@ pub type Threads = Option<NonZeroUsize>;
 /// `Some(1)`: run inline.
 pub const INLINE: Threads = Some(NonZeroUsize::MIN);
 
+/// A thread pool owned by a [`ThreadBudget`], made by [`ThreadBudget::new`]. Clones share its
+/// threads and are equal; two pools never are.
+#[derive(Clone)]
+pub struct ThreadPool(Arc<rayon::ThreadPool>);
+
+impl ThreadPool {
+    /// Number of threads.
+    #[must_use]
+    pub fn threads(&self) -> usize {
+        self.0.current_num_threads()
+    }
+}
+
+impl PartialEq for ThreadPool {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ThreadPool {}
+
+impl std::fmt::Debug for ThreadPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ThreadPool({})", self.threads())
+    }
+}
+
 /// Where a store's scans run. Cloning shares the same pool.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub enum ThreadBudget {
     /// Rayon's global pool (`RAYON_NUM_THREADS`, else one thread per CPU), created lazily by
     /// rayon on the first parallel scan.
@@ -27,7 +55,7 @@ pub enum ThreadBudget {
     /// Every scan runs on the calling thread; no thread is ever spawned (fork-safe).
     Inline,
     /// A pool owned by this budget. Its threads live as long as the last clone; not fork-safe.
-    Pool(Arc<rayon::ThreadPool>),
+    Pool(ThreadPool),
 }
 
 impl std::fmt::Debug for ThreadBudget {
@@ -35,7 +63,7 @@ impl std::fmt::Debug for ThreadBudget {
         match self {
             Self::Global => f.write_str("Global"),
             Self::Inline => f.write_str("Inline"),
-            Self::Pool(p) => write!(f, "Pool({})", p.current_num_threads()),
+            Self::Pool(p) => write!(f, "Pool({})", p.threads()),
         }
     }
 }
@@ -53,7 +81,7 @@ impl ThreadBudget {
                 .num_threads(n.get())
                 .thread_name(|i| format!("ultrafine-{i}"))
                 .build()
-                .map(|p| Self::Pool(Arc::new(p)))
+                .map(|p| Self::Pool(ThreadPool(Arc::new(p))))
                 .map_err(|e| {
                     UltrafineError::InvalidParameter(format!("cannot build a {n}-thread pool: {e}"))
                 }),
@@ -66,7 +94,7 @@ impl ThreadBudget {
         match self {
             Self::Global => None,
             Self::Inline => INLINE,
-            Self::Pool(p) => NonZeroUsize::new(p.current_num_threads()),
+            Self::Pool(p) => NonZeroUsize::new(p.threads()),
         }
     }
 
@@ -77,7 +105,7 @@ impl ThreadBudget {
             _ if query == INLINE => f(INLINE),
             Self::Inline => f(INLINE),
             Self::Global => f(query),
-            Self::Pool(p) => p.install(|| f(query)),
+            Self::Pool(p) => p.0.install(|| f(query)),
         }
     }
 }

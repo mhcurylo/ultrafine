@@ -9,7 +9,6 @@ use ids::{IdName, rid, rids};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::VerifiedIndex;
@@ -17,13 +16,14 @@ use ultrafine_vec::disk::checksum::write_checksums;
 use ultrafine_vec::disk::manifest::{Manifest, read_manifest, write_manifest_atomic};
 use ultrafine_vec::disk::segment::{self, Segment};
 use ultrafine_vec::{
-    FieldIndexType, Metric, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
+    FieldIndexType, Metric, Payload, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
+    payload,
 };
 
 const DIM: usize = 8;
 const BASE: usize = 1500;
 
-fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
+fn rec(id: &str, seed: u64, payload: Payload) -> UpsertRecord {
     UpsertRecord::new(
         (0..DIM as u64)
             .map(|d| (((seed * 131 + d * 17) % 41) as f32) - 20.0)
@@ -72,7 +72,7 @@ fn fixture(dir: &Path) -> [u8; 32] {
     s.upsert(
         (0..BASE)
             .map(|i| {
-                let p = json!({ "tag": "a", "i": i, "x": i as f64 / 2.0, "on": i % 2 == 0,
+                let p = payload!({ "tag": "a", "i": i, "x": i as f64 / 2.0, "on": i % 2 == 0,
                     "at": "2026-12-18T00:00:00Z" });
                 rec(&format!("k{i}"), i as u64, p)
             })
@@ -87,20 +87,20 @@ fn fixture(dir: &Path) -> [u8; 32] {
                 rec(
                     &format!("n{i}"),
                     i,
-                    json!({ "tag": "b", "expires_at_ms": 1u64 << 50 }),
+                    payload!({ "tag": "b", "expires_at_ms": 1u64 << 50 }),
                 )
             })
             .collect(),
     )
     .unwrap();
     for i in 1..6 {
-        s.replace_payload(rid(format!("k{i}")), json!({ "tag": "c" }))
+        s.update_payload(rid(format!("k{i}")), payload!({ "tag": "c" }))
             .unwrap();
     }
     s.delete(&[rid("k10"), rid("k11")]).unwrap();
     s.checkpoint().unwrap();
     for i in [20, 40, 60] {
-        s.replace_payload(rid(format!("k{i}")), json!({ "tag": "d" }))
+        s.update_payload(rid(format!("k{i}")), payload!({ "tag": "d" }))
             .unwrap();
     }
     s.checkpoint().unwrap();
@@ -375,19 +375,19 @@ fn large_and_patch_only_chunks_reopen() {
     let s = open(tmp.path(), true);
     s.upsert(
         (0..6000)
-            .map(|i| rec(&format!("k{i}"), i, json!({ "i": i })))
+            .map(|i| rec(&format!("k{i}"), i, payload!({ "i": i })))
             .collect(),
     )
     .unwrap();
     s.checkpoint().unwrap();
     s.upsert(
         (0..4500)
-            .map(|i| rec(&format!("n{i}"), i + 7, json!({ "n": i })))
+            .map(|i| rec(&format!("n{i}"), i + 7, payload!({ "n": i })))
             .collect(),
     )
     .unwrap();
     s.checkpoint().unwrap();
-    s.replace_payload(rid("k5"), json!({ "p": 1 })).unwrap();
+    s.update_payload(rid("k5"), payload!({ "p": 1 })).unwrap();
     s.checkpoint().unwrap();
     let m = read_manifest(tmp.path()).unwrap();
     assert_eq!(m.chunks.len(), 2, "{m:?}");
@@ -399,7 +399,7 @@ fn large_and_patch_only_chunks_reopen() {
         assert_eq!(re.state_hash(Some(0)).unwrap(), hash);
         assert_eq!(
             re.get(rid("k5")).unwrap().unwrap().payload,
-            json!({ "p": 1 })
+            payload!({ "p": 1 })
         );
         re.close().unwrap();
     }
@@ -424,7 +424,7 @@ fn scrub_cursor_survives_a_chunk_merge() {
     };
     s.upsert(
         (0..200)
-            .map(|i| rec(&format!("m{i}"), i, json!({ "tag": "m" })))
+            .map(|i| rec(&format!("m{i}"), i, payload!({ "tag": "m" })))
             .collect(),
     )
     .unwrap();
@@ -498,7 +498,7 @@ fn leftover_work_directories_are_replaced() {
     let s = open(tmp.path(), false);
     s.upsert(
         (0..1100)
-            .map(|i| rec(&format!("k{i}"), i, json!({ "i": i })))
+            .map(|i| rec(&format!("k{i}"), i, payload!({ "i": i })))
             .collect(),
     )
     .unwrap();
@@ -513,7 +513,7 @@ fn leftover_work_directories_are_replaced() {
         }
         s.upsert(
             (0..500)
-                .map(|i| rec(&format!("r{round}x{i}"), i, json!({ "r": round })))
+                .map(|i| rec(&format!("r{round}x{i}"), i, payload!({ "r": round })))
                 .collect(),
         )
         .unwrap();
@@ -545,7 +545,7 @@ fn manual_persist_rewrites_main_past_the_cap() {
         .unwrap();
     s.upsert(
         (0..1100)
-            .map(|i| rec(&format!("k{i}"), i, json!({ "i": i })))
+            .map(|i| rec(&format!("k{i}"), i, payload!({ "i": i })))
             .collect(),
     )
     .unwrap();
@@ -555,7 +555,7 @@ fn manual_persist_rewrites_main_past_the_cap() {
     for round in 0..4u64 {
         s.upsert(
             (0..400)
-                .map(|i| rec(&format!("r{round}x{i}"), i, json!({ "r": round })))
+                .map(|i| rec(&format!("r{round}x{i}"), i, payload!({ "r": round })))
                 .collect(),
         )
         .unwrap();

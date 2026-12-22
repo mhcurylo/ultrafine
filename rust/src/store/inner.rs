@@ -19,6 +19,7 @@ use crate::filter::index::MetaLayers;
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::quant::NORM_Q20_LIMIT;
 use crate::record_id::RecordId;
+use crate::record_payload::Payload;
 use crate::sparse::{SparseLayers, SparseVector};
 use crate::threads::{INLINE, ThreadBudget};
 use crate::ttl::{Clock, ExpiryLayers, expiry_of};
@@ -26,7 +27,6 @@ use crate::types::{Metric, S_REF};
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
 use roaring::RoaringBitmap;
-use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -432,7 +432,7 @@ impl StoreInner {
         id: RecordId,
         doc_id: Option<String>,
         norm_q20: u64,
-        payload: Value,
+        payload: Payload,
         sparse: Option<&SparseVector>,
     ) -> Result<()> {
         if let Some(old_slot) = self.slot_of(id) {
@@ -464,7 +464,7 @@ impl StoreInner {
         doc_id: Option<String>,
         padded_i16: &[i16],
         norm_q20: u64,
-        payload: Value,
+        payload: Payload,
         sparse: Option<&SparseVector>,
     ) -> Result<()> {
         self.check_slot_capacity(1)?;
@@ -740,8 +740,8 @@ impl StoreInner {
     pub(super) fn replace_payload(
         &mut self,
         slot: usize,
-        new: Value,
-        old: Option<Value>,
+        new: Payload,
+        old: Option<Payload>,
     ) -> Result<()> {
         if self.meta_index.has_fields() {
             let old = match old {
@@ -786,7 +786,7 @@ impl StoreInner {
                 payload_json,
                 sparse,
             } => {
-                let payload: Value = serde_json::from_slice(&payload_json).map_err(|e| {
+                let payload: Payload = serde_json::from_slice(&payload_json).map_err(|e| {
                     UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
                 })?;
                 let raw_dim = vec.dim();
@@ -812,7 +812,7 @@ impl StoreInner {
                 }
             }
             WalOp::UpdatePayload { id, payload_json } => {
-                let payload: Value = serde_json::from_slice(&payload_json).map_err(|e| {
+                let payload: Payload = serde_json::from_slice(&payload_json).map_err(|e| {
                     UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
                 })?;
                 if let Some(slot) = self.slot_of(id) {

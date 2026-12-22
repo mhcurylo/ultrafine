@@ -238,7 +238,8 @@ impl StoreOptions {
         )
     }
 
-    /// A store with no directory. `mmap` and `durability` do not apply.
+    /// A store with no directory. `mmap`, `durability`, `fsync_policy` and the
+    /// `wal_*` limits have no effect.
     ///
     /// # Errors
     /// `InvalidDim` for a zero or oversized `dim`; `InvalidParameter` for a batched `fsync_policy`

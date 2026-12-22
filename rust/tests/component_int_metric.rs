@@ -7,7 +7,9 @@ mod common;
 use common::SearchRows;
 use common::ids::{IdName, rid};
 use serde_json::json;
-use ultrafine_vec::{FilterExpr, Metric, S_REF, SearchOptions, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{
+    FilterExpr, Metric, S_REF, SearchOptions, UpsertRecord, VerifiedStore, payload,
+};
 use ultrafine_vec::{INLINE, Threads};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
@@ -55,7 +57,7 @@ fn store_of(metric: Metric, docs: &[Vec<f32>]) -> VerifiedStore {
             .map(|(i, v)| {
                 UpsertRecord::new(v.clone())
                     .with_id(rid(format!("r{i:04}")))
-                    .with_payload(json!({"g": i % 5}))
+                    .with_payload(payload!({"g": i % 5}))
             })
             .collect(),
     )
@@ -138,10 +140,7 @@ fn integer_dot_and_l2_match_brute_force() {
             for (filter, allowed) in [
                 (None, Box::new(|_| true) as Box<dyn Fn(usize) -> bool>),
                 (
-                    Some(FilterExpr::Eq {
-                        key: "g".into(),
-                        value: json!(2),
-                    }),
+                    Some(FilterExpr::eq("g", json!(2))),
                     Box::new(|i| i % 5 == 2),
                 ),
             ] {
@@ -182,13 +181,7 @@ fn integer_metric_batches_equal_single_queries() {
         .collect();
     for metric in [Metric::Dot, Metric::L2] {
         let store = store_of(metric, &docs);
-        for filter in [
-            None,
-            Some(FilterExpr::Eq {
-                key: "g".into(),
-                value: json!(1),
-            }),
-        ] {
+        for filter in [None, Some(FilterExpr::eq("g", json!(1)))] {
             for parallel in [false, true] {
                 let opts = SearchOptions::default()
                     .with_k(15)

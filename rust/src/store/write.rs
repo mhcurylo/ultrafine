@@ -7,14 +7,16 @@ use super::options::Durability;
 #[cfg(doc)]
 use super::types::ExactVector;
 use super::types::{ExactRecord, UpsertRecord};
-use super::version::{Planned, Update, plan_tombstones};
+use super::version::{Planned, plan_tombstones};
 use crate::disk::wal::{WalOp, WalVector};
 use crate::engine::{BULK_PAR_MIN_DOCS, padded_dim_for};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::filter::index::FieldIndexType;
+use crate::payload::encode_json;
 use crate::quant::FloatElem;
 use crate::record_id::RecordId;
+use crate::record_payload::Payload;
 use crate::threads::fan_out;
 use crate::ttl::validate_expiry;
 use rayon::prelude::{
@@ -55,20 +57,6 @@ fn merge_json_patch(dst: &mut Map<String, Value>, patch: Map<String, Value>) {
     }
 }
 
-/// A payload must be a JSON object with a valid reserved expiry key.
-fn validate_payload(payload: &Value) -> Result<()> {
-    if !payload.is_object() {
-        return Err(UltrafineError::InvalidParameter(
-            "a payload must be a JSON object".to_string(),
-        ));
-    }
-    validate_expiry(payload)
-}
-
-fn encode_payload_json(payload: &Value) -> Vec<u8> {
-    serde_json::to_vec(payload).expect("serde_json::Value serialization is infallible")
-}
-
 impl VerifiedStore {
     /// Idempotent upsert: creates new records (a UUID v4 id when `id` is `None`) and overwrites
     /// existing ids, returning the ids in input order. `f32` and `f64` records holding the same
@@ -77,7 +65,7 @@ impl VerifiedStore {
     /// # Errors
     /// `DimMismatch` when a vector's length differs from the store's dimension (or, on an empty
     /// store, from the first record's); `NonFiniteVector`, `NormOutOfRange`; `InvalidParameter`
-    /// for a payload that is not an object or has a bad expiry, or a record of 4 GiB or more
+    /// for a payload with a bad expiry, or a record of 4 GiB or more
     /// (with [`Durability::Manual`], only at the checkpoint); `Io` / `CorruptIndex` when a
     /// replaced record's payload cannot be read. Nothing is written on error.
     ///
@@ -167,7 +155,7 @@ impl VerifiedStore {
                             got: rec.vector.len(),
                         });
                     }
-                    validate_payload(&rec.payload)?;
+                    validate_expiry(&rec.payload)?;
                 }
 
                 let mut padded_all = vec![0i16; n * padded_dim];
@@ -214,7 +202,7 @@ impl VerifiedStore {
                             codes: padded[..first_dim].to_vec(),
                             norm_q20: norm,
                         },
-                        payload_json: encode_payload_json(&rec.payload),
+                        payload_json: encode_json(&rec.payload),
                         sparse: rec.sparse.as_ref().filter(|v| v.nnz() > 0).cloned(),
                     };
                     self.threads.run(None, |t| {
@@ -293,7 +281,7 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `DimMismatch`; `InvalidParameter` for a code outside `[-S_REF, S_REF]`, a norm outside the
-    /// Q20.20 range, or a payload that is not an object or has a bad expiry; the read and write
+    /// Q20.20 range, or a payload with a bad expiry; the read and write
     /// errors listed on [`Self::upsert`]. Nothing is written for an invalid record.
     pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<RecordId>> {
         self.mutate(
@@ -314,7 +302,7 @@ impl VerifiedStore {
                         });
                     }
                     validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
-                    validate_payload(&rec.payload)?;
+                    validate_expiry(&rec.payload)?;
                 }
                 let ids: Vec<RecordId> = records.iter().map(|rec| rec.id).collect();
                 guard.precheck_overwrite_payloads(&ids)?;
@@ -328,7 +316,7 @@ impl VerifiedStore {
                                 codes: rec.vector.codes.clone(),
                                 norm_q20: rec.vector.norm_q20,
                             },
-                            payload_json: encode_payload_json(&rec.payload),
+                            payload_json: encode_json(&rec.payload),
                             sparse: rec.sparse.clone().filter(|v| v.nnz() > 0),
                         })
                         .collect()
@@ -369,22 +357,40 @@ impl VerifiedStore {
         )
     }
 
-    /// Strict update-only: replaces the vector (keeping the payload when `payload` is `None`)
-    /// and/or the payload of `id`. Returns `Ok(false)` if `id` does not exist, was deleted or
-    /// has expired; never creates or resurrects a record. [`Self::replace_payload`] is the
-    /// payload-only form, which needs no vector type.
+    /// Replace the vector and the payload of `id`, in one write. Returns `Ok(false)` if `id` does
+    /// not exist, was deleted or has expired; never creates or resurrects a record.
     ///
     /// # Errors
     /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for the vector; `InvalidParameter`
-    /// for a payload that is not an object or has a bad expiry; `Io` / `CorruptIndex` when the
-    /// old payload cannot be read; the write errors listed on [`Self::upsert`].
+    /// for a payload with a bad expiry; `Io` / `CorruptIndex` when the old payload cannot be read;
+    /// the write errors listed on [`Self::upsert`].
     pub fn update<T: FloatElem>(
         &self,
         id: impl Into<RecordId>,
-        vector: Option<&[T]>,
-        payload: Option<Value>,
+        vector: &[T],
+        payload: impl Into<Payload>,
     ) -> Result<bool> {
-        let id = id.into();
+        self.replace_vector(id.into(), vector, Some(payload.into()))
+    }
+
+    /// Replace the vector of `id` and keep its payload. Returns as [`Self::update`].
+    ///
+    /// # Errors
+    /// As [`Self::update`].
+    pub fn update_vector<T: FloatElem>(
+        &self,
+        id: impl Into<RecordId>,
+        vector: &[T],
+    ) -> Result<bool> {
+        self.replace_vector(id.into(), vector, None)
+    }
+
+    fn replace_vector<T: FloatElem>(
+        &self,
+        id: RecordId,
+        vector: &[T],
+        payload: Option<Payload>,
+    ) -> Result<bool> {
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
@@ -392,125 +398,109 @@ impl VerifiedStore {
                     return Ok(Planned::Done(false));
                 };
                 if let Some(ref p) = payload {
-                    validate_payload(p)?;
+                    validate_expiry(p)?;
                 }
-                let need_wal = guard.logs_to_wal();
-                if let Some(vec) = vector {
-                    let dim = guard.dim.expect("dim set for existing record");
-                    if vec.len() != dim {
-                        return Err(UltrafineError::DimMismatch {
-                            expected: dim,
-                            got: vec.len(),
-                        });
-                    }
-                    let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
-                    let (padded_i16, norm) = T::prepare_unit_padded(vec, padded_dim)?;
-                    // The new vector takes a fresh slot and tombstones `slot`.
-                    guard.check_slot_capacity(1)?;
-                    guard.precheck_slot_payloads([slot])?;
-                    let doc_id = guard.slot_to_doc_id[slot].clone();
-                    let new_payload = match payload {
-                        Some(p) => p,
-                        None => guard.payloads.read_value(slot)?,
-                    };
-                    let sparse = guard.sparse.row(slot);
-                    let ops = if need_wal {
-                        vec![WalOp::Upsert {
-                            id,
-                            doc_id: doc_id.clone(),
-                            vec: WalVector {
-                                codes: padded_i16[..dim].to_vec(),
-                                norm_q20: norm,
-                            },
-                            payload_json: encode_payload_json(&new_payload),
-                            sparse: sparse.clone(),
-                        }]
-                    } else {
-                        Vec::new()
-                    };
-                    let change = Update::Vector {
-                        doc_id,
-                        padded_i16,
-                        norm,
-                        payload: new_payload,
-                        sparse,
-                    };
-                    Ok(Planned::Apply { ops, change })
-                } else if let Some(new_payload) = payload {
-                    let ops = if need_wal {
-                        vec![WalOp::UpdatePayload {
-                            id,
-                            payload_json: encode_payload_json(&new_payload),
-                        }]
-                    } else {
-                        Vec::new()
-                    };
-                    let old = if guard.meta_index.has_fields() {
-                        Some(guard.payloads.read_value(slot)?)
-                    } else {
-                        None
-                    };
-                    let change = Update::Payload {
-                        slot,
-                        payload: new_payload,
-                        old,
-                    };
-                    Ok(Planned::Apply { ops, change })
+                let dim = guard.dim.expect("dim set for existing record");
+                if vector.len() != dim {
+                    return Err(UltrafineError::DimMismatch {
+                        expected: dim,
+                        got: vector.len(),
+                    });
+                }
+                let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
+                let (padded_i16, norm) = T::prepare_unit_padded(vector, padded_dim)?;
+                // The new vector takes a fresh slot and tombstones `slot`.
+                guard.check_slot_capacity(1)?;
+                guard.precheck_slot_payloads([slot])?;
+                let doc_id = guard.slot_to_doc_id[slot].clone();
+                let payload = match payload {
+                    Some(p) => p,
+                    None => guard.payloads.read_value(slot)?,
+                };
+                let sparse = guard.sparse.row(slot);
+                let ops = if guard.logs_to_wal() {
+                    vec![WalOp::Upsert {
+                        id,
+                        doc_id: doc_id.clone(),
+                        vec: WalVector {
+                            codes: padded_i16[..dim].to_vec(),
+                            norm_q20: norm,
+                        },
+                        payload_json: encode_json(&payload),
+                        sparse: sparse.clone(),
+                    }]
                 } else {
-                    Ok(Planned::Done(true))
-                }
+                    Vec::new()
+                };
+                Ok(Planned::Apply {
+                    ops,
+                    change: (doc_id, padded_i16, norm, payload, sparse),
+                })
             },
-            |guard, change| {
-                match change {
-                    Update::Vector {
-                        doc_id,
-                        padded_i16,
-                        norm,
-                        payload,
-                        sparse,
-                    } => {
-                        guard.insert_slot(
-                            id,
-                            doc_id,
-                            &padded_i16,
-                            norm,
-                            payload,
-                            sparse.as_ref(),
-                        )?;
-                        guard.maybe_auto_compact();
-                    }
-                    Update::Payload { slot, payload, old } => {
-                        guard.replace_payload(slot, payload, old)?;
-                    }
-                }
+            |guard, (doc_id, padded_i16, norm, payload, sparse)| {
+                guard.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
+                guard.maybe_auto_compact();
                 Ok(true)
             },
         )
     }
 
-    /// Strict payload replacement: [`Self::update`] with no vector. Returns `Ok(false)` if `id`
-    /// does not exist, was deleted or has expired.
+    /// Replace the payload of `id` and keep its vector. Returns as [`Self::update`].
     ///
     /// # Errors
     /// Those of [`Self::update`] for the payload.
-    pub fn replace_payload(&self, id: impl Into<RecordId>, payload: Value) -> Result<bool> {
-        self.update::<f32>(id, None, Some(payload))
+    pub fn update_payload(
+        &self,
+        id: impl Into<RecordId>,
+        payload: impl Into<Payload>,
+    ) -> Result<bool> {
+        let id = id.into();
+        let payload = payload.into();
+        self.mutate(
+            |guard| {
+                guard.ensure_writable()?;
+                let Some(slot) = guard.visible_slot(id) else {
+                    return Ok(Planned::Done(false));
+                };
+                validate_expiry(&payload)?;
+                let ops = if guard.logs_to_wal() {
+                    vec![WalOp::UpdatePayload {
+                        id,
+                        payload_json: encode_json(&payload),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let old = if guard.meta_index.has_fields() {
+                    Some(guard.payloads.read_value(slot)?)
+                } else {
+                    None
+                };
+                Ok(Planned::Apply {
+                    ops,
+                    change: (slot, payload, old),
+                })
+            },
+            |guard, (slot, payload, old)| {
+                guard.replace_payload(slot, payload, old)?;
+                Ok(true)
+            },
+        )
     }
 
-    /// Strict partial payload merge (`patch` must be a JSON object): deep-merges keys into the
-    /// existing payload for `id`. Returns `Ok(false)` if `id` is missing or deleted.
+    /// Merge `patch` into the payload of `id`: each key is set, and where both sides hold an
+    /// object those are merged. Returns as [`Self::update`].
     ///
     /// # Errors
-    /// `InvalidParameter` when `patch` is not an object or the merged payload has a bad expiry;
-    /// `Io` / `CorruptIndex` when the old payload cannot be read; the write errors listed on
-    /// [`Self::upsert`].
-    pub fn patch_payload(&self, id: impl Into<RecordId>, patch: Value) -> Result<bool> {
+    /// `InvalidParameter` when the merged payload has a bad expiry; `Io` / `CorruptIndex` when
+    /// the old payload cannot be read; the write errors listed on [`Self::upsert`].
+    pub fn patch_payload(
+        &self,
+        id: impl Into<RecordId>,
+        patch: impl Into<Payload>,
+    ) -> Result<bool> {
         let id = id.into();
-        let Value::Object(patch) = patch else {
-            return Err(UltrafineError::InvalidParameter(
-                "patch_payload requires a JSON object".to_string(),
-            ));
-        };
+        let patch = patch.into();
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
@@ -519,14 +509,12 @@ impl VerifiedStore {
                 };
                 let old_payload = guard.payloads.read_value(slot)?;
                 let mut new_payload = old_payload.clone();
-                if let Value::Object(fields) = &mut new_payload {
-                    merge_json_patch(fields, patch);
-                }
+                merge_json_patch(&mut new_payload, patch.into_map());
                 validate_expiry(&new_payload)?;
                 let ops = if guard.logs_to_wal() {
                     vec![WalOp::UpdatePayload {
                         id,
-                        payload_json: encode_payload_json(&new_payload),
+                        payload_json: encode_json(&new_payload),
                     }]
                 } else {
                     Vec::new()
@@ -632,6 +620,7 @@ impl VerifiedStore {
     /// `Io` / `CorruptIndex` when `filter` needs a payload that cannot be read; the write errors
     /// listed on [`Self::upsert`].
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
+        filter.check_operands()?;
         let writer = self.lock_writer();
         let missing = !self
             .read_inner()

@@ -512,7 +512,7 @@ fn copy(source: &v1::VerifiedStore, dir: &Path, key_map: &mut KeyMap) -> Result<
                     payload.insert(ID_KEY.to_owned(), Value::String(rec.id));
                 }
                 let record = ExactRecord::new(id, vector)
-                    .with_payload(Value::Object(payload))
+                    .with_payload(payload)
                     .with_sparse(sparse.map(|(i, w)| SparseVector::new(i, w)).transpose()?);
                 Ok(match rec.doc_id {
                     Some(doc_id) => record.with_doc_id(doc_id),
@@ -648,7 +648,7 @@ fn check(
                     || differs("key map line"),
                 )?;
                 if old.doc_id.is_none() {
-                    let name = payload.as_object_mut().and_then(|p| p.remove(ID_KEY));
+                    let name = payload.remove(ID_KEY);
                     ensure(
                         name.as_ref().and_then(Value::as_str) == Some(&old.id),
                         || differs("name in the payload"),
@@ -656,8 +656,8 @@ fn check(
                 }
             }
             let same = match &old.payload {
-                Value::Object(_) => payload == old.payload,
-                Value::Null => payload == json!({}),
+                Value::Object(old) => *payload == *old,
+                Value::Null => payload.is_empty(),
                 bare => payload == json!({ VALUE_KEY: bare }),
             };
             ensure(same, || differs("payload"))?;
@@ -684,6 +684,7 @@ fn ensure(ok: bool, message: impl FnOnce() -> String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ultrafine_vec::payload;
 
     fn source(dir: &Path) -> v1::VerifiedStore {
         let store =
@@ -710,7 +711,7 @@ mod tests {
         ultrafine_vec::quantize_f32_to_i16(&[1.0, 1.0, 0.0, 2.0], &mut codes).unwrap();
         let norm_q20 = (6f64.sqrt() * f64::from(1 << 20)).round() as u64;
         ExactRecord::new(RecordId::from_name("r1"), ExactVector { codes, norm_q20 })
-            .with_payload(json!({"i": 1, ID_KEY: "r1"}))
+            .with_payload(payload!({"i": 1, ID_KEY: "r1"}))
             .with_sparse(SparseVector::new(vec![1], vec![7]).unwrap())
     }
 
@@ -771,8 +772,11 @@ mod tests {
             (norm, "vector"),
             (r1().with_doc_id("x"), "doc_id"),
             (r1().with_sparse(None), "sparse part"),
-            (r1().with_payload(json!({"i": 2, ID_KEY: "r1"})), "payload"),
-            (r1().with_payload(json!({"i": 1})), "name in the payload"),
+            (
+                r1().with_payload(payload!({"i": 2, ID_KEY: "r1"})),
+                "payload",
+            ),
+            (r1().with_payload(payload!({"i": 1})), "name in the payload"),
         ];
         for (changed, what) in cases {
             let got = message(&|s, _| rewrite(s, changed.clone()));

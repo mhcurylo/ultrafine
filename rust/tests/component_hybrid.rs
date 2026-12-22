@@ -3,9 +3,9 @@
 //! TTL, deletes, overwrites, compaction, tie policies and extreme weights.
 
 use std::sync::Arc;
-use ultrafine_vec::{INLINE, Threads};
+use ultrafine_vec::{INLINE, Payload, Threads, TiePolicy, payload};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, ManualClock, Metric, S_REF, SearchOptions, SparseVector, UltrafineError,
     UpsertRecord, VerifiedStore,
@@ -54,7 +54,7 @@ fn dense_for(rng: &mut Lcg) -> Vec<f32> {
     v
 }
 
-fn rec(i: usize, rng: &mut Lcg, payload: Value) -> UpsertRecord {
+fn rec(i: usize, rng: &mut Lcg, payload: Payload) -> UpsertRecord {
     UpsertRecord::new(dense_for(rng))
         .with_id(rid(format!("r{i:03}")))
         .with_doc_id(format!("d{}", i % 7))
@@ -86,7 +86,7 @@ fn brute(
     q: &[f32],
     sq: &SparseVector,
     w: (u32, u32),
-    keep: impl Fn(&Value) -> bool,
+    keep: impl Fn(&Payload) -> bool,
 ) -> Vec<(String, i128)> {
     let qc = query_codes(q);
     let page = store.list_page(None, 1 << 20, None, true).unwrap();
@@ -172,7 +172,11 @@ fn check_all(store: &VerifiedStore, rng: &mut Lcg, label: &str) {
                     for parallel in [false, true] {
                         let opts = SearchOptions::default()
                             .with_k(k)
-                            .with_ties(with_ties)
+                            .with_ties(if with_ties {
+                                TiePolicy::IncludeAll
+                            } else {
+                                TiePolicy::Cut
+                            })
                             .with_threads(threads(parallel));
                         let (want, beyond) = cut(&all, k, with_ties);
                         assert_eq!(
@@ -205,7 +209,7 @@ fn hybrid_equals_brute_force_over_exact_keys() {
     store
         .upsert(
             (0..300)
-                .map(|i| rec(i, &mut rng, json!({"even": i % 2 == 0})))
+                .map(|i| rec(i, &mut rng, payload!({"even": i % 2 == 0})))
                 .collect(),
         )
         .unwrap();
@@ -214,7 +218,7 @@ fn hybrid_equals_brute_force_over_exact_keys() {
     store
         .upsert(
             (0..40)
-                .map(|i| rec(i * 3, &mut rng, json!({"even": true})))
+                .map(|i| rec(i * 3, &mut rng, payload!({"even": true})))
                 .collect(),
         )
         .unwrap();
@@ -246,10 +250,10 @@ fn hybrid_scopes_ttl_and_rejections() {
     };
     store
         .upsert(vec![
-            r(0, [1.0, 0.0], sv(1), json!({})),
-            r(1, [0.0, 1.0], sv(9), json!({"expires_at_ms": 100})),
-            r(2, [0.0, 1.0], None, json!({})),
-            r(3, [-1.0, 0.0], sv(2), json!({})),
+            r(0, [1.0, 0.0], sv(1), payload!({})),
+            r(1, [0.0, 1.0], sv(9), payload!({"expires_at_ms": 100})),
+            r(2, [0.0, 1.0], None, payload!({})),
+            r(3, [-1.0, 0.0], sv(2), payload!({})),
         ])
         .unwrap();
     let q = [1.0f32, 0.0];
@@ -293,8 +297,8 @@ fn hybrid_scopes_ttl_and_rejections() {
         .unwrap();
     let full = SparseVector::new((0..64).collect(), vec![u16::MAX; 64]).unwrap();
     big.upsert(vec![
-        r(0, [1.0, 0.0], Some(full.clone()), json!({})),
-        r(1, [-1.0, 0.0], Some(full.clone()), json!({})),
+        r(0, [1.0, 0.0], Some(full.clone()), payload!({})),
+        r(1, [-1.0, 0.0], Some(full.clone()), payload!({})),
     ])
     .unwrap();
     let res = big

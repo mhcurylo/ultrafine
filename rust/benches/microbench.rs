@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::engine::{certify_topk_scores, partition_with_thresholds};
+use ultrafine_vec::payload;
 use ultrafine_vec::simd::{
     TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16, dot_i16_i16_scalar, score_tile_sdot,
     score_tile_sdot_scalar,
@@ -256,7 +257,7 @@ mod meta_index_filter {
             .map(|i| {
                 UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
                     .with_id(i as u64)
-                    .with_payload(json!({
+                    .with_payload(payload!({
                         "category": format!("cat_{}", i % 50),
                         "year": 2015 + (i % 10) as i64,
                     }))
@@ -275,14 +276,8 @@ mod meta_index_filter {
         // Selectivity ~1% (1/50 * 1/2)
         let filter = FilterExpr::And {
             filters: vec![
-                FilterExpr::Eq {
-                    key: "category".into(),
-                    value: json!("cat_0"),
-                },
-                FilterExpr::Gte {
-                    key: "year".into(),
-                    value: json!(2020),
-                },
+                FilterExpr::eq("category", json!("cat_0")),
+                FilterExpr::gte("year", json!(2020)),
             ],
         };
         (tmp, store, q, filter)
@@ -323,7 +318,6 @@ mod meta_index_filter {
 #[divan::bench_group(name = "5_wal_durability")]
 mod wal_durability {
     use super::*;
-    use serde_json::json;
     use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
     use ultrafine_vec::{FieldIndexType, FsyncPolicy, Metric, UpsertRecord, VerifiedStore};
 
@@ -367,7 +361,7 @@ mod wal_durability {
             .map(|i| {
                 UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
                     .with_id(i as u64)
-                    .with_payload(json!({
+                    .with_payload(payload!({
                         "category": format!("cat_{}", i % 50),
                         "year": 2015 + (i % 10) as i64,
                     }))
@@ -497,7 +491,7 @@ mod wal_durability {
         let (_tmp, store, q) = build_10k_store_for_wal(FsyncPolicy::None, false);
         let rec = UpsertRecord::new(q)
             .with_id(0)
-            .with_payload(json!({"category": "cat_0", "year": 2024}));
+            .with_payload(payload!({"category": "cat_0", "year": 2024}));
         bencher
             .with_inputs(|| vec![rec.clone()])
             .bench_local_values(|recs| store.upsert(black_box(recs)).unwrap());
@@ -508,7 +502,7 @@ mod wal_durability {
         let (_tmp, store, q) = build_10k_store_for_wal(FsyncPolicy::EveryOp, false);
         let rec = UpsertRecord::new(q)
             .with_id(0)
-            .with_payload(json!({"category": "cat_0", "year": 2024}));
+            .with_payload(payload!({"category": "cat_0", "year": 2024}));
         bencher
             .with_inputs(|| vec![rec.clone()])
             .bench_local_values(|recs| store.upsert(black_box(recs)).unwrap());
@@ -569,7 +563,7 @@ mod wal_durability {
                 let s = i % 256;
                 UpsertRecord::new(vecs[s * dim..(s + 1) * dim].to_vec())
                     .with_id(1_000_000 + i as u64)
-                    .with_payload(json!({
+                    .with_payload(payload!({
                         "category": format!("cat_{}", i % 50),
                         "year": 2015 + (i % 10) as i64,
                     }))

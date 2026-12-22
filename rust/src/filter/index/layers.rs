@@ -6,6 +6,7 @@ use roaring::{MultiOps, RoaringBitmap};
 use serde_json::Value;
 
 use crate::filter::{FilterExpr, lookup_field};
+use crate::record_payload::Payload;
 
 use super::eval::EvalPlan;
 use super::field::{FieldIndexType, MetadataIndex};
@@ -178,7 +179,7 @@ impl MetaLayers {
 
     /// The layer that takes a write to live or new `slot` whose payload is `old`: Main while no
     /// other version shares it and no Delta layer decides the slot, else `active`.
-    fn target(&mut self, slot: u32, old: Option<&Value>) -> Target<'_> {
+    fn target(&mut self, slot: u32, old: Option<&Payload>) -> Target<'_> {
         if self.active.decides(slot) {
             return Target::Active(&mut self.active.get_mut(slot).idx);
         }
@@ -205,20 +206,20 @@ impl MetaLayers {
         Target::Hidden(&mut d.idx)
     }
 
-    pub fn insert_slot(&mut self, slot: usize, payload: &Value) {
+    pub fn insert_slot(&mut self, slot: usize, payload: &Payload) {
         match self.target(slot as u32, None) {
             Target::Main(m) | Target::Active(m) | Target::Hidden(m) => m.insert_slot(slot, payload),
         }
     }
 
-    pub fn remove_slot(&mut self, slot: usize, old_payload: Option<&Value>) {
+    pub fn remove_slot(&mut self, slot: usize, old_payload: Option<&Payload>) {
         match self.target(slot as u32, old_payload) {
             Target::Main(m) | Target::Active(m) => m.remove_slot(slot, old_payload),
             Target::Hidden(_) => {}
         }
     }
 
-    pub fn update_slot(&mut self, slot: usize, old_payload: &Value, new_payload: &Value) {
+    pub fn update_slot(&mut self, slot: usize, old_payload: &Payload, new_payload: &Payload) {
         match self.target(slot as u32, Some(old_payload)) {
             Target::Main(m) | Target::Active(m) => m.update_slot(slot, old_payload, new_payload),
             Target::Hidden(m) => m.insert_slot(slot, new_payload),

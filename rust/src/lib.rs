@@ -21,14 +21,14 @@
 //! # Example
 //!
 //! ```
-//! use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
+//! use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore, payload};
 //!
 //! # fn main() -> ultrafine_vec::Result<()> {
 //! let store = VerifiedStore::in_memory(None, Metric::Cosine)?;
 //! store.upsert(vec![
 //!     UpsertRecord::new(vec![1.0f32, 0.0, 0.0, 0.0])
 //!         .with_id(1)
-//!         .with_payload(serde_json::json!({"tenant": "acme"})),
+//!         .with_payload(payload!({"tenant": "acme"})),
 //! ])?;
 //! let opts = SearchOptions::default().with_k(5);
 //! let res = store.search(&[1.0f32, 0.0, 0.0, 0.0], &opts)?;
@@ -45,6 +45,7 @@
 #![warn(clippy::wildcard_imports)]
 
 mod record_id;
+mod record_payload;
 mod threshold;
 mod types;
 mod util;
@@ -121,23 +122,28 @@ pub use disk::durable::{
 pub use disk::durable::{fsync_enabled, set_fsync_enabled};
 pub use engine::{PassTimings, SearchCertificate, SearchResult, VerifiedIndex};
 pub use error::{Result, UltrafineError};
-pub use filter::FilterExpr;
 pub use filter::index::FieldIndexType;
+pub use filter::{FilterExpr, FilterValue};
 pub use quant::{
     FloatElem, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
     widen_f32,
 };
 pub use record_id::RecordId;
+pub use record_payload::Payload;
 pub use rrf::{FusedHit, RankedList, rrf_fuse};
 pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
 pub use store::{
     CheckStatus, CollectionInfo, Durability, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
-    HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue,
-    ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions, SparseSearchResult,
-    StoreManager, StoreOptions, StoreSearchHit, StoreSearchResult, StoreStats, StoreView,
-    StoredRecord, UpsertRecord, VerifiedStore, VerifyReport,
+    HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, MmrSearchOptions, ScrubCursor,
+    ScrubIssue, ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions,
+    SparseSearchResult, StoreManager, StoreOptions, StoreSearchHit, StoreSearchResult, StoreStats,
+    StoreView, StoredRecord, UpsertRecord, VerifiedStore, VerifyReport,
 };
-pub use threads::{INLINE, ThreadBudget, Threads, threads_from};
+pub use threads::{INLINE, ThreadBudget, ThreadPool, Threads, threads_from};
 pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};
 pub use types::{BLOCK_SIZE, Metric, S_REF, TiePolicy};
 pub use uuid::Uuid;
+
+/// `serde_json` for the expansion of [`payload!`].
+#[doc(hidden)]
+pub use serde_json as __serde_json;

@@ -1,16 +1,18 @@
 //! `StoreView`: several reads of one version while the store is written, compacted, cleared and
 //! closed. `with_payload = false`: the same hits without a payload read.
 
+mod common;
+use common::mmr_of;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
     Durability, FilterExpr, HybridSearchOptions, ManualClock, RecordId, SearchOptions,
     SparseSearchOptions, SparseVector, StoreView, UltrafineError, UpsertRecord, VerifiedStore,
+    payload,
 };
 
 const DIM: usize = 16;
@@ -42,7 +44,7 @@ fn rec(id: u64, rev: u64) -> UpsertRecord {
         .with_id(id)
         .with_doc_id(format!("d{}", id % 40))
         .with_sparse(terms(id + rev))
-        .with_payload(json!({"id": id, "rev": rev, "g": id % 4}))
+        .with_payload(payload!({"id": id, "rev": rev, "g": id % 4}))
 }
 
 fn stores(tmp: &TempDir) -> Vec<VerifiedStore> {
@@ -91,7 +93,7 @@ fn answers(v: &StoreView) -> Vec<String> {
             v.search_batch_filters(&batch, DIM, &[Some(g(2)), None], &dense)
                 .unwrap()
         ),
-        format!("{:?}", v.search_mmr(&q, 30, 0.5, &dense).unwrap()),
+        format!("{:?}", v.search_mmr(&q, &mmr_of(&dense, 30, 0.5)).unwrap()),
         format!(
             "{:?}",
             v.search_sparse(&terms(3), &SparseSearchOptions::default())
@@ -132,7 +134,7 @@ fn a_view_never_changes() {
         assert_eq!(view.last_seq(), s.last_seq());
 
         s.upsert((0..100).map(|i| rec(i, 2)).collect()).unwrap();
-        s.patch_payload(150u64, json!({"g": 9})).unwrap();
+        s.patch_payload(150u64, payload!({"g": 9})).unwrap();
         s.delete(&[RecordId::from(5u64), RecordId::from(151u64)])
             .unwrap();
         assert_eq!(answers(&view), before, "after writes");
@@ -183,7 +185,7 @@ fn a_view_keeps_its_time() {
     s.upsert(vec![
         UpsertRecord::new(vector(1))
             .with_id(1)
-            .with_payload(json!({"expires_at_ms": 150})),
+            .with_payload(payload!({"expires_at_ms": 150})),
         UpsertRecord::new(vector(2)).with_id(2),
     ])
     .unwrap();
@@ -279,8 +281,8 @@ fn without_payload_everything_else_is_equal() {
                 s.search(&q, &without).unwrap(),
             );
             same(
-                s.search_mmr(&q, 40, 0.4, &with).unwrap(),
-                s.search_mmr(&q, 40, 0.4, &without).unwrap(),
+                s.search_mmr(&q, &mmr_of(&with, 40, 0.4)).unwrap(),
+                s.search_mmr(&q, &mmr_of(&without, 40, 0.4)).unwrap(),
             );
             let rows = s.search_batch(&batch, DIM, &with).unwrap();
             for (a, b) in rows
@@ -356,7 +358,7 @@ fn a_damaged_payload() {
             .map(|i| {
                 UpsertRecord::new(vector(i))
                     .with_id(i)
-                    .with_payload(json!({"name": format!("record-{i}"), "g": 1}))
+                    .with_payload(payload!({"name": format!("record-{i}"), "g": 1}))
             })
             .collect(),
     )

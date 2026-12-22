@@ -1,4 +1,4 @@
-//! Roadmap 16d: `with_ties` / `max_results` (`TiePolicy`) and `cert.ties_beyond_k`.
+//! `TiePolicy` and `cert.ties_beyond_k`.
 //!
 //! Every result is checked against a brute-force oracle over the stored integers (unit `i16`
 //! codes + Q20.20 norms, read back with `list_page`): candidates ranked by the exact key, ties by
@@ -9,12 +9,13 @@
 use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, TiePolicy, UltrafineError, UpsertRecord, VerifiedStore,
+    payload,
 };
 use ultrafine_vec::{INLINE, Threads};
 
 mod common;
 use common::ids::{IdName, rid};
-use common::{SearchRows, sparse_of};
+use common::{SearchRows, hybrid_of, sparse_of};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
@@ -81,7 +82,7 @@ fn store(metric: Metric, docs: &[(String, String, Vec<f32>, u64)]) -> VerifiedSt
                     UpsertRecord::new(docs[i].2.clone())
                         .with_id(rid(docs[i].0.clone()))
                         .with_doc_id(docs[i].1.clone())
-                        .with_payload(json!({ "g": docs[i].3 }))
+                        .with_payload(payload!({ "g": docs[i].3 }))
                 })
                 .collect(),
         )
@@ -161,6 +162,7 @@ fn cut(mut ranked: Vec<(i128, String)>, k: usize, policy: TiePolicy) -> (Vec<Str
         TiePolicy::Cut => 0,
         TiePolicy::IncludeAll => run,
         TiePolicy::IncludeUpTo(m) => run.min(m - k),
+        p => panic!("no oracle for {p:?}"),
     };
     let ids = ranked
         .into_iter()
@@ -182,17 +184,11 @@ fn dedup(mut ranked: Vec<(i128, String, String)>) -> Vec<(i128, String)> {
 }
 
 fn opts(k: usize, policy: TiePolicy, parallel: bool, filter: Option<FilterExpr>) -> SearchOptions {
-    let (with_ties, max_results) = match policy {
-        TiePolicy::Cut => (false, None),
-        TiePolicy::IncludeAll => (true, None),
-        TiePolicy::IncludeUpTo(m) => (true, Some(m)),
-    };
     SearchOptions::default()
         .with_k(k)
         .with_filter(filter)
         .with_threads(threads(parallel))
-        .with_ties(with_ties)
-        .with_max_results(max_results)
+        .with_ties(policy)
 }
 
 fn policies(k: usize) -> [TiePolicy; 4] {
@@ -219,63 +215,34 @@ fn ids(r: &ultrafine_vec::StoreSearchResult) -> Vec<String> {
 }
 
 #[test]
-fn policy_parse_table() {
-    let o = |k, with_ties, max_results| {
-        SearchOptions::default()
-            .with_k(k)
-            .with_ties(with_ties)
-            .with_max_results(max_results)
-    };
-    assert_eq!(o(5, false, None).tie_policy().unwrap(), TiePolicy::Cut);
-    assert_eq!(
-        o(5, true, None).tie_policy().unwrap(),
-        TiePolicy::IncludeAll
-    );
-    assert_eq!(
-        o(5, true, Some(6)).tie_policy().unwrap(),
-        TiePolicy::IncludeUpTo(6)
-    );
-    assert_eq!(
-        o(0, true, Some(1)).tie_policy().unwrap(),
-        TiePolicy::IncludeUpTo(1)
-    );
-    for bad in [
-        o(5, false, Some(9)),
-        o(5, true, Some(5)),
-        o(5, true, Some(4)),
-    ] {
-        assert!(matches!(
-            bad.tie_policy(),
-            Err(UltrafineError::InvalidParameter(_))
-        ));
-    }
-
+fn a_tie_cap_must_exceed_k() {
     let docs = corpus(1);
     let s = store(Metric::Cosine, &docs);
     let q = &docs[1].2;
     // Rejected by every entry point, before any work (and on an empty store too).
-    let bad = o(3, true, Some(3));
-    assert!(s.search(q, &bad).is_err());
-    assert!(
-        s.search(&q.iter().map(|&x| f64::from(x)).collect::<Vec<_>>(), &bad)
-            .is_err()
-    );
-    assert!(s.search_rows(std::slice::from_ref(q), &bad).is_err());
     let empty = VerifiedStore::options()
         .name("e")
         .metric(Metric::Cosine)
         .in_memory()
         .unwrap();
-    assert!(empty.search(q, &bad).is_err());
-    assert!(empty.search_rows(std::slice::from_ref(q), &bad).is_err());
     let sparse_q = ultrafine_vec::SparseVector::new(vec![1], vec![1]).unwrap();
-    assert!(s.search_sparse(&sparse_q, &sparse_of(&bad)).is_err());
-    // MMR re-ranks with its own k: ties are rejected outright.
-    for o in [o(3, true, None), o(3, false, Some(9))] {
-        assert!(matches!(
-            s.search_mmr(q, 10, 0.5, &o),
-            Err(UltrafineError::InvalidParameter(_))
-        ));
+    for cap in [0, 2, 3] {
+        let bad = opts(3, TiePolicy::IncludeUpTo(cap), false, None);
+        let wide: Vec<f64> = q.iter().map(|&x| f64::from(x)).collect();
+        for s in [&s, &empty] {
+            for r in [
+                s.search(q, &bad).map(drop),
+                s.search(&wide, &bad).map(drop),
+                s.search_rows(std::slice::from_ref(q), &bad).map(drop),
+                s.search_rows_filters(std::slice::from_ref(q), &[None], &bad)
+                    .map(drop),
+                s.search_sparse(&sparse_q, &sparse_of(&bad)).map(drop),
+                s.search_hybrid(q, &sparse_q, &hybrid_of(&bad, 1, 1))
+                    .map(drop),
+            ] {
+                assert!(matches!(r, Err(UltrafineError::InvalidParameter(_))));
+            }
+        }
     }
     // k = 0: nothing, under any policy that parses.
     for p in policies(0) {
@@ -289,10 +256,7 @@ fn policy_parse_table() {
 fn dense_policies_match_brute_force_for_every_metric() {
     let docs = corpus(3);
     let qs = queries(&docs);
-    let filter = FilterExpr::Eq {
-        key: "g".into(),
-        value: json!(1),
-    };
+    let filter = FilterExpr::eq("g", json!(1));
     let mut straddles = 0usize;
     for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
         let s = store(metric, &docs);
@@ -425,7 +389,7 @@ fn sparse_policies_match_brute_force() {
                 .map(|(id, g, t)| {
                     UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
                         .with_id(rid(id.clone()))
-                        .with_payload(json!({ "g": g }))
+                        .with_payload(payload!({ "g": g }))
                         .with_sparse(
                             ultrafine_vec::SparseVector::new(
                                 t.iter().map(|x| x.0).collect(),
@@ -471,10 +435,7 @@ fn sparse_policies_match_brute_force() {
                     let (want, ties) = cut(cands.clone(), k, p);
                     let mut o = opts(k, p, true, None);
                     if filtered {
-                        o.filter = Some(FilterExpr::Eq {
-                            key: "g".into(),
-                            value: json!(1),
-                        });
+                        o.filter = Some(FilterExpr::eq("g", json!(1)));
                     }
                     let r = s.search_sparse(&q, &sparse_of(&o)).unwrap();
                     let got: Vec<String> = r.hits.iter().map(|h| h.id.name()).collect();

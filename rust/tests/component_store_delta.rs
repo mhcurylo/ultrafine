@@ -6,11 +6,12 @@
 use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, INLINE, Metric, SearchOptions, SparseVector, StoreSearchResult, UpsertRecord,
-    VerifiedStore,
+    VerifiedStore, payload,
 };
 
 mod common;
 use common::ids::{IdName, rid};
+use common::mmr_of;
 use common::{SearchRows, hybrid_of};
 
 const DIM: usize = 40;
@@ -33,7 +34,7 @@ fn record(i: usize, s: &mut u64, version: u32) -> UpsertRecord {
         .then(|| SparseVector::new(vec![(i % 7) as u32, 9], vec![(i % 5 + 1) as u16, 2]).unwrap());
     UpsertRecord::new(vector)
         .with_id(rid(format!("r{i:05}")))
-        .with_payload(json!({"g": i % 5, "v": version}))
+        .with_payload(payload!({"g": i % 5, "v": version}))
         .with_sparse(sparse)
 }
 
@@ -80,13 +81,7 @@ fn check(metric: Metric, n: usize) {
         .collect();
     queries.push((0..DIM).map(|d| d as f32 - 7.0).collect());
     let sq = SparseVector::new(vec![2, 9], vec![3, 1]).unwrap();
-    for filter in [
-        None,
-        Some(FilterExpr::Eq {
-            key: "g".into(),
-            value: json!(2),
-        }),
-    ] {
+    for filter in [None, Some(FilterExpr::eq("g", json!(2)))] {
         for threads in [INLINE, None] {
             for k in [1usize, 10, 100] {
                 let opts = SearchOptions::default()
@@ -99,8 +94,8 @@ fn check(metric: Metric, n: usize) {
                     let b = main.search(q, &opts).unwrap();
                     assert_eq!(hits(&a), hits(&b), "search {ctx}");
                     if metric == Metric::Cosine {
-                        let a = delta.search_mmr(q, 3 * k, 0.6, &opts).unwrap();
-                        let b = main.search_mmr(q, 3 * k, 0.6, &opts).unwrap();
+                        let a = delta.search_mmr(q, &mmr_of(&opts, 3 * k, 0.6)).unwrap();
+                        let b = main.search_mmr(q, &mmr_of(&opts, 3 * k, 0.6)).unwrap();
                         assert_eq!(hits(&a), hits(&b), "mmr {ctx}");
                         let a = delta
                             .search_hybrid(q, &sq, &hybrid_of(&opts, 3, 5))

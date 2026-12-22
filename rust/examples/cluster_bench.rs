@@ -44,7 +44,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use ultrafine_vec::{
     ExactRecord, FieldIndexType, FilterExpr, INLINE, Metric, RecordId, SearchOptions,
-    StoreSearchResult, Threads, VerifiedStore,
+    StoreSearchResult, Threads, VerifiedStore, payload,
 };
 
 const K: usize = 10;
@@ -300,10 +300,7 @@ fn measured_json(m: &Measured) -> Value {
 }
 
 fn eq(key: &str, v: Value) -> FilterExpr {
-    FilterExpr::Eq {
-        key: key.into(),
-        value: v,
-    }
+    FilterExpr::eq(key, v)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -365,14 +362,11 @@ fn main() {
             Some(b) => json!([tenant_name(a), tenant_name(b)]),
             None => json!(tenant_name(a)),
         };
-        json!({"tenant": tenant, "t": row, "cat": cat, "archived": archived})
+        payload!({"tenant": tenant, "t": row, "cat": cat, "archived": archived})
     };
     let tenant_filter = |k: usize| {
         if shared > 0.0 {
-            FilterExpr::In {
-                key: "tenant".into(),
-                values: vec![json!(tenant_name(k))],
-            }
+            FilterExpr::is_in("tenant", vec![json!(tenant_name(k))])
         } else {
             eq("tenant", json!(tenant_name(k)))
         }
@@ -429,7 +423,7 @@ fn main() {
             }
             let p = rows[row];
             if template.len() < tail {
-                template.push(ExactRecord::new(0, v.clone()).with_payload(json!(null)));
+                template.push(ExactRecord::new(0, v.clone()));
             }
             let rec = ExactRecord::new(r.id, v).with_payload(payload(row, p));
             for (f, &k) in floor_of.iter().enumerate() {
@@ -518,20 +512,14 @@ fn main() {
         push(
             "tenant AND t >= n/2",
             ms.iter().map(|m| m / 2).collect(),
-            tf(Some(FilterExpr::Gte {
-                key: "t".into(),
-                value: json!(n / 2),
-            })),
+            tf(Some(FilterExpr::gte("t", json!(n / 2)))),
             Vec::new(),
             false,
         );
         push(
             "tenant AND cat < 10",
             ms.iter().map(|m| m / 10).collect(),
-            tf(Some(FilterExpr::Lt {
-                key: "cat".into(),
-                value: json!(10),
-            })),
+            tf(Some(FilterExpr::lt("cat", json!(10)))),
             Vec::new(),
             true,
         );
@@ -550,14 +538,8 @@ fn main() {
                 let start = (next(&mut rng) as usize) % (n - m);
                 Some(FilterExpr::And {
                     filters: vec![
-                        FilterExpr::Gte {
-                            key: "t".into(),
-                            value: json!(start),
-                        },
-                        FilterExpr::Lt {
-                            key: "t".into(),
-                            value: json!(start + m),
-                        },
+                        FilterExpr::gte("t", json!(start)),
+                        FilterExpr::lt("t", json!(start + m)),
                     ],
                 })
             })
@@ -569,10 +551,7 @@ fn main() {
             shape: format!("cat < {s} (no tenant)"),
             target: 0,
             ms: vec![n * s as usize / 100],
-            filters: vec![Some(FilterExpr::Lt {
-                key: "cat".into(),
-                value: json!(s),
-            })],
+            filters: vec![Some(FilterExpr::lt("cat", json!(s)))],
             floor: Vec::new(),
             batch: false,
         });
@@ -590,10 +569,7 @@ fn main() {
                     }
                 }
                 ms.push(set.iter().map(|&t| members[t]).sum());
-                FilterExpr::In {
-                    key: "tenant".into(),
-                    values: set.iter().map(|&t| json!(tenant_name(t))).collect(),
-                }
+                FilterExpr::is_in("tenant", set.iter().map(|&t| tenant_name(t)))
             })
             .collect();
         let and = |extra: &FilterExpr| -> Vec<Option<FilterExpr>> {
@@ -605,14 +581,8 @@ fn main() {
                 })
                 .collect()
         };
-        let half = and(&FilterExpr::Gte {
-            key: "t".into(),
-            value: json!(n / 2),
-        });
-        let low_cat = and(&FilterExpr::Lt {
-            key: "cat".into(),
-            value: json!(10),
-        });
+        let half = and(&FilterExpr::gte("t", json!(n / 2)));
+        let low_cat = and(&FilterExpr::lt("cat", json!(10)));
         for (shape, ms, filters, batch) in [
             (
                 "",
@@ -770,7 +740,7 @@ fn main() {
             fmt2(&b.q8, &a.q8),
             fmt2(&b.q256, &a.q256),
         );
-        json_rows.push(json!({
+        json_rows.push(payload!({
             "shape": p.shape,
             "band_m": p.target,
             "ms": p.ms,
@@ -781,7 +751,7 @@ fn main() {
         }));
     }
     if let Some(path) = out {
-        let doc = json!({
+        let doc = payload!({
             "bench": "cluster_bench",
             "n": n, "dim": dim, "tenants": n_tenants, "zipf": zipf_s, "shared": shared,
             "queries": queries.len(), "reps": reps, "band": band, "tail": tail_n,

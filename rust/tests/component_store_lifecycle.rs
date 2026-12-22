@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreOptions, UltrafineError,
-    UpsertRecord, VerifiedStore,
+    UpsertRecord, VerifiedStore, payload,
 };
 
 const DIM: usize = 8;
@@ -32,7 +32,7 @@ fn vec_for(seed: u64) -> Vec<f32> {
 fn rec(id: &str, seed: u64) -> UpsertRecord {
     UpsertRecord::new(vec_for(seed))
         .with_id(rid(id))
-        .with_payload(json!({"k": seed}))
+        .with_payload(payload!({"k": seed}))
 }
 
 fn open(dir: &Path, durability: Durability, config: StoreOptions) -> VerifiedStore {
@@ -112,20 +112,23 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
         assert!(is_closed(store.upsert(vec![
             UpsertRecord::<f64>::new(vec![0.5; DIM]).with_id(rid("y"))
         ])));
-        assert!(is_closed(store.update(rid("a"), Some(&vec_for(9)), None)));
-        assert!(is_closed(store.update::<f32>(rid("missing"), None, None)));
-        assert!(is_closed(store.replace_payload(rid("a"), json!({"z": 2}))));
-        assert!(is_closed(store.patch_payload(rid("a"), json!({"z": 1}))));
+        assert!(is_closed(store.update_vector(rid("a"), &vec_for(9))));
+        assert!(is_closed(
+            store.update_payload(rid("missing"), payload!({}))
+        ));
+        assert!(is_closed(
+            store.update_payload(rid("a"), payload!({"z": 2}))
+        ));
+        assert!(is_closed(store.patch_payload(rid("a"), payload!({"z": 1}))));
         assert!(is_closed(
             store.create_payload_index("k", FieldIndexType::Integer)
         ));
         assert!(is_closed(store.drop_payload_index("k")));
         assert!(is_closed(store.delete(&[rid("a")])));
         assert!(is_closed(store.delete_by_doc_id("d")));
-        assert!(is_closed(store.delete_by_filter(&FilterExpr::Eq {
-            key: "k".into(),
-            value: json!(1)
-        })));
+        assert!(is_closed(
+            store.delete_by_filter(&FilterExpr::eq("k", json!(1)))
+        ));
         assert!(is_closed(store.clear()));
         assert!(is_closed(store.compact()));
         assert!(is_closed(store.checkpoint()));

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use roaring::RoaringBitmap;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::error::{Result, UltrafineError};
 
@@ -68,12 +68,12 @@ impl Clock for ManualClock {
 }
 
 /// The expiry instant of a payload, if it carries a valid one.
-pub(crate) fn expiry_of(payload: &Value) -> Option<u64> {
+pub(crate) fn expiry_of(payload: &Map<String, Value>) -> Option<u64> {
     payload.get(EXPIRES_AT_KEY).and_then(Value::as_u64)
 }
 
 /// Reject a payload whose reserved key is neither absent, `null`, nor a non-negative integer.
-pub(crate) fn validate_expiry(payload: &Value) -> Result<()> {
+pub(crate) fn validate_expiry(payload: &Map<String, Value>) -> Result<()> {
     match payload.get(EXPIRES_AT_KEY) {
         None | Some(Value::Null) => Ok(()),
         Some(v) if v.as_u64().is_some() => Ok(()),
@@ -393,16 +393,17 @@ mod tests {
 
     #[test]
     fn expiry_parsing_and_validation() {
-        assert_eq!(expiry_of(&json!({"expires_at_ms": 5})), Some(5));
-        assert_eq!(expiry_of(&json!({"expires_at_ms": null})), None);
-        assert_eq!(expiry_of(&json!({"nested": {"expires_at_ms": 5}})), None);
-        assert_eq!(expiry_of(&json!(7)), None);
-        assert!(validate_expiry(&json!({})).is_ok());
-        assert!(validate_expiry(&json!(null)).is_ok());
-        assert!(validate_expiry(&json!({"expires_at_ms": null})).is_ok());
-        assert!(validate_expiry(&json!({"expires_at_ms": 0})).is_ok());
+        assert_eq!(expiry_of(&crate::payload!({"expires_at_ms": 5})), Some(5));
+        assert_eq!(expiry_of(&crate::payload!({"expires_at_ms": null})), None);
+        assert_eq!(
+            expiry_of(&crate::payload!({"nested": {"expires_at_ms": 5}})),
+            None
+        );
+        assert!(validate_expiry(&crate::payload!({})).is_ok());
+        assert!(validate_expiry(&crate::payload!({"expires_at_ms": null})).is_ok());
+        assert!(validate_expiry(&crate::payload!({"expires_at_ms": 0})).is_ok());
         for bad in [json!(-1), json!(1.5), json!("1"), json!(true), json!([1])] {
-            assert!(validate_expiry(&json!({ "expires_at_ms": bad })).is_err());
+            assert!(validate_expiry(&crate::payload!({ "expires_at_ms": bad })).is_err());
         }
     }
 

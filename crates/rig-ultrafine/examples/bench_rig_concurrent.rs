@@ -69,7 +69,7 @@ use rig_ultrafine::UltrafineVectorStore;
 use serde_json::{Value, json};
 use ultrafine_vec::Durability;
 use ultrafine_vec::{FilterExpr, INLINE, ThreadBudget};
-use ultrafine_vec::{Metric, RecordId, SearchOptions, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, RecordId, SearchOptions, UpsertRecord, VerifiedStore, payload};
 
 const DIM: usize = 768;
 const K: usize = 10;
@@ -238,10 +238,9 @@ async fn run(
                         .with_k(K)
                         .with_threshold_on_raw(true)
                         .with_dedup_by_doc_id(true)
-                        .with_filter(filtered.then(|| FilterExpr::Eq {
-                            key: "g".into(),
-                            value: json!((qi % 100) as i64),
-                        }))
+                        .with_filter(
+                            filtered.then(|| FilterExpr::eq("g", json!((qi % 100) as i64))),
+                        )
                         .with_threads(if mode == Mode::B { INLINE } else { None });
                     let r = if mode == Mode::A {
                         store.search(&queries[qi], &opts).unwrap()
@@ -895,7 +894,7 @@ fn main() {
                 UpsertRecord::<f64>::new(v)
                     .with_id(RecordId::from_name(&format!("d{i:06}#0")))
                     .with_doc_id(format!("d{i:06}"))
-                    .with_payload(json!({"g": (i % 100) as i64}))
+                    .with_payload(payload!({"g": (i % 100) as i64}))
             })
             .collect();
         store.upsert(recs).unwrap();

@@ -6,8 +6,8 @@
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, Metric, SearchOptions, SparseVector, StoredRecord, UltrafineError,
-    UpsertRecord, VerifiedStore,
+    FieldIndexType, FilterExpr, Metric, SearchOptions, SparseVector, StoredRecord, TiePolicy,
+    UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
 
 mod common;
@@ -41,7 +41,7 @@ fn record(i: usize, s: &mut u64) -> UpsertRecord {
     };
     UpsertRecord::new(vector)
         .with_id(rid(format!("r{i:05}")))
-        .with_payload(json!({"tenant": tenant, "year": 2000 + (i % 7), "i": i}))
+        .with_payload(payload!({"tenant": tenant, "year": 2000 + (i % 7), "i": i}))
         .with_sparse(
             SparseVector::new(vec![(i % 5) as u32, 9], vec![(i % 3 + 1) as u16, 2]).unwrap(),
         )
@@ -54,10 +54,7 @@ fn listed(store: &VerifiedStore) -> Vec<StoredRecord> {
 }
 
 fn eq(key: &str, value: Value) -> FilterExpr {
-    FilterExpr::Eq {
-        key: key.into(),
-        value,
-    }
+    FilterExpr::eq(key, value)
 }
 
 /// Dense, filtered dense, sparse and hybrid answers as `(id, score bits)`, plus filter counts.
@@ -66,10 +63,7 @@ fn answers(store: &VerifiedStore, seed: u64) -> Vec<Vec<(String, u64)>> {
     let filters = [
         None,
         Some(eq("tenant", json!("a"))),
-        Some(FilterExpr::Gte {
-            key: "year".into(),
-            value: json!(2004),
-        }),
+        Some(FilterExpr::gte("year", json!(2004))),
     ];
     let sparse = SparseVector::new(vec![1, 9], vec![3, 1]).unwrap();
     let mut out = Vec::new();
@@ -79,7 +73,7 @@ fn answers(store: &VerifiedStore, seed: u64) -> Vec<Vec<(String, u64)>> {
             let opts = SearchOptions::default()
                 .with_k(12)
                 .with_filter(f.clone())
-                .with_ties(true);
+                .with_ties(TiePolicy::IncludeAll);
             let r = store.search(&q, &opts).unwrap();
             out.push(
                 r.hits
@@ -208,7 +202,7 @@ fn cluster_by_over_delta_layers_held_by_a_reader() {
     let more: Vec<UpsertRecord> = (300..360).map(|i| record(i, &mut s)).collect();
     store.upsert(more).unwrap();
     store
-        .replace_payload(rid("r00002"), json!({"tenant": "a", "year": 1999}))
+        .update_payload(rid("r00002"), payload!({"tenant": "a", "year": 1999}))
         .unwrap();
     let before = answers(&store, 8);
     store.cluster_by(Some("tenant")).unwrap();
@@ -277,7 +271,7 @@ fn cluster_by_orders_each_index_kind() {
         let recs: Vec<UpsertRecord> = values
             .iter()
             .enumerate()
-            .map(|(i, v)| record(i + 1, &mut s).with_payload(json!({ "f": v })))
+            .map(|(i, v)| record(i + 1, &mut s).with_payload(payload!({ "f": v })))
             .collect();
         store.upsert(recs).unwrap();
         store.cluster_by(Some("f")).unwrap();

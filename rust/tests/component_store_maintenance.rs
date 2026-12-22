@@ -12,13 +12,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::{
     Durability, FieldIndexType, FsyncPolicy, IoStep, SearchOptions, StoreOptions, UltrafineError,
     UpsertRecord, VerifiedStore, inject_max_frame_len, inject_sync_delay_ms, inject_sync_failure,
-    trace_io_steps,
+    payload, trace_io_steps,
 };
 
 const DIM: usize = 8;
@@ -38,7 +37,7 @@ fn rec(id: &str, i: usize) -> UpsertRecord {
     v[i % DIM] = 1.0;
     UpsertRecord::new(v)
         .with_id(rid(id))
-        .with_payload(json!({ "i": i }))
+        .with_payload(payload!({ "i": i }))
 }
 
 fn recs(tag: &str, n: usize) -> Vec<UpsertRecord> {
@@ -69,7 +68,7 @@ fn is_io<T>(r: &ultrafine_vec::Result<T>) -> bool {
 fn change(s: &VerifiedStore, tag: &str, n: usize) {
     s.upsert(recs(tag, n)).unwrap();
     for i in (0..n).step_by(9) {
-        s.replace_payload(rid(format!("b{i}")), json!({ "p": tag }))
+        s.update_payload(rid(format!("b{i}")), payload!({ "p": tag }))
             .unwrap();
     }
     s.delete(&rids((0..n).step_by(13).map(|i| format!("b{}", i + 1))))
@@ -513,17 +512,17 @@ fn an_oversized_record_changes_nothing() {
     let wal = tmp.path().join(read_manifest(tmp.path()).unwrap().wal_file);
     let (want, bytes) = (hash(&s), fs::read(&wal).unwrap());
     inject_max_frame_len(200);
-    let long = || json!({ "text": "x".repeat(200) });
+    let long = || payload!({ "text": "x".repeat(200) });
     for res in [
         s.upsert(vec![rec("ok", 1), rec("y", 1).with_payload(long())])
             .map(drop),
-        s.replace_payload(rid("x"), long()).map(drop),
+        s.update_payload(rid("x"), long()).map(drop),
     ] {
         let e = res.unwrap_err();
         assert!(matches!(e, UltrafineError::InvalidParameter(_)), "{e}");
         assert!(e.to_string().contains("the limit is 200"), "{e}");
     }
-    let e = s.replace_payload(rid("x"), long()).unwrap_err();
+    let e = s.update_payload(rid("x"), long()).unwrap_err();
     assert!(
         e.to_string().contains(&format!("record {} ", rid("x"))),
         "{e}"
@@ -548,7 +547,7 @@ fn an_oversized_record_changes_nothing() {
             "{e}"
         );
     }
-    m.replace_payload(rid("x"), json!({})).unwrap();
+    m.update_payload(rid("x"), payload!({})).unwrap();
     m.checkpoint().unwrap();
 
     // Before the first checkpoint there is no WAL either, and a failed one would poison.

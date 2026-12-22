@@ -3,11 +3,13 @@
 use roaring::RoaringBitmap;
 use serde_json::{Value, json};
 
+use crate::record_payload::Payload;
+
 use crate::filter::FilterExpr;
 
 use super::*;
 
-fn flat(payloads: &[Option<Value>]) -> MetadataIndex {
+fn flat(payloads: &[Option<Payload>]) -> MetadataIndex {
     let mut m = MetadataIndex::new();
     m.create_empty_field("tag".into(), FieldIndexType::Keyword);
     m.create_empty_field("n".into(), FieldIndexType::Integer);
@@ -20,7 +22,7 @@ fn flat(payloads: &[Option<Value>]) -> MetadataIndex {
 }
 
 /// Layered and flat indexes over the same payloads answer every filter alike.
-fn same(l: &MetaLayers, payloads: &[Option<Value>]) {
+fn same(l: &MetaLayers, payloads: &[Option<Payload>]) {
     let f = flat(payloads);
     assert_eq!(l.live_slots_vec(), f.live_slots_vec());
     for j in [
@@ -39,11 +41,11 @@ fn same(l: &MetaLayers, payloads: &[Option<Value>]) {
 /// and a fold installs an index equal to the flat one (or gives up after a reset).
 #[test]
 fn layers_mask_fold_and_give_up() {
-    let p = |t: &str, n: i64| Some(json!({"tag": t, "n": n}));
+    let p = |t: &str, n: i64| Some(crate::payload!({"tag": t, "n": n}));
     let mut payloads = vec![p("a", 1), p("b", 2), p("a", 3)];
     let mut l = MetaLayers::from_main(flat(&payloads));
     let reader = l.clone();
-    let write = |l: &mut MetaLayers, payloads: &mut Vec<Option<Value>>, s: usize, v| {
+    let write = |l: &mut MetaLayers, payloads: &mut Vec<Option<Payload>>, s: usize, v| {
         match (payloads.get(s).cloned().flatten(), &v) {
             (Some(old), Some(new)) => l.update_slot(s, &old, new),
             (Some(old), None) => l.remove_slot(s, Some(&old)),
@@ -105,7 +107,7 @@ fn and_merges_same_field_ranges() {
             9 => json!("seven"),
             _ => json!(i % 7),
         };
-        payloads.push(json!({
+        payloads.push(crate::payload!({
             "n": n,
             "x": (i % 5) as f64 - 1.5,
             "d": format!("2026-01-{:02}T00:00:00Z", 1 + i % 6),
@@ -113,7 +115,7 @@ fn and_merges_same_field_ranges() {
             "tag": if i % 2 == 0 { "a" } else { "b" },
         }));
     }
-    payloads.push(json!({"tag": "a"}));
+    payloads.push(crate::payload!({"tag": "a"}));
     for (s, p) in payloads.iter().enumerate() {
         m.insert_slot(s, p);
     }
@@ -207,14 +209,14 @@ fn sorted_keys_match_brute_force() {
     m.create_empty_field("n".into(), FieldIndexType::Integer);
     m.create_empty_field("x".into(), FieldIndexType::Float);
     let mut l = MetaLayers::from_main(m);
-    let mut payloads: Vec<Option<Value>> = Vec::new();
+    let mut payloads: Vec<Option<Payload>> = Vec::new();
     let mut reader: Option<MetaLayers> = None;
     let payload = |next: &mut dyn FnMut(u64) -> u64| {
         let n = next(400) as i64 - 50;
         let x = (next(300) as f64 - 100.0) / 4.0;
-        json!({"n": n, "x": x})
+        crate::payload!({"n": n, "x": x})
     };
-    let check = |l: &MetaLayers, payloads: &[Option<Value>], next: &mut dyn FnMut(u64) -> u64| {
+    let check = |l: &MetaLayers, payloads: &[Option<Payload>], next: &mut dyn FnMut(u64) -> u64| {
         for _ in 0..12 {
             let (a, b) = (next(420) as i64 - 60, next(420) as i64 - 60);
             let (xa, xb) = (
@@ -388,7 +390,7 @@ fn and_probe_matches_full_evaluation() {
                 p.insert(f.into(), v);
             }
         }
-        Value::Object(p)
+        Payload::from(p)
     };
     fn leaf(next: &mut dyn FnMut(u64) -> u64) -> Value {
         match next(31) {
@@ -477,11 +479,11 @@ fn and_probe_matches_full_evaluation() {
         }
     }
     let mut l = MetaLayers::from_main(new_index());
-    let mut payloads: Vec<Option<Value>> = Vec::new();
+    let mut payloads: Vec<Option<Payload>> = Vec::new();
     let mut reader: Option<MetaLayers> = None;
     let mut checked = 0;
     let mut check =
-        |l: &MetaLayers, payloads: &[Option<Value>], next: &mut dyn FnMut(u64) -> u64| {
+        |l: &MetaLayers, payloads: &[Option<Payload>], next: &mut dyn FnMut(u64) -> u64| {
             let mut flat = new_index();
             for (s, p) in payloads.iter().enumerate() {
                 if let Some(p) = p {

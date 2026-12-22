@@ -5,7 +5,7 @@ use super::ufv;
 use super::ufv::{create_parent_dir, temp_sibling_path};
 use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
 use crate::error::{Result, UltrafineError};
-use crate::quant::{in_row, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded};
+use crate::quant::{FloatElem, in_row};
 use crate::simd::{QUADS_PER_BLOCK, TILE_BLOCK_BYTES, TILE_DOCS, tile_code_offset};
 use crate::threads::{Threads, fan_out};
 use crate::types::BLOCK_SIZE;
@@ -22,20 +22,22 @@ const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
 /// the whole `i16` range.
 pub(super) const MAX_STEP: u16 = 257;
 
-/// Quantize each `logical_dim` row of `src` into the matching `padded_dim` row of `dst` with
-/// `quantize`. Returns the error of the lowest failing row, with `NonFiniteVector::index` into
+/// Quantize each `logical_dim` row of `src` into the matching `padded_dim` row of `dst`. Returns the error of the lowest failing row, with `NonFiniteVector::index` into
 /// `src`; `dst` is then partly written.
-fn quantize_rows<T: Sync>(
+fn quantize_rows<T: FloatElem>(
     src: &[T],
     logical_dim: usize,
     dst: &mut [i16],
     padded_dim: usize,
-    quantize: impl Fn(&[T], &mut [i16]) -> Result<()> + Sync,
 ) -> Result<()> {
     dst.par_chunks_mut(padded_dim)
         .zip(src.par_chunks(logical_dim))
         .enumerate()
-        .map(|(row, (d, s))| quantize(s, d).map_err(|e| in_row(e, row, logical_dim)))
+        .map(|(row, (d, s))| {
+            T::prepare_unit_into(s, d)
+                .map(|_| ())
+                .map_err(|e| in_row(e, row, logical_dim))
+        })
         .find_first(Result::is_err)
         .unwrap_or(Ok(()))
 }
@@ -280,23 +282,7 @@ impl VerifiedIndex {
     /// `InvalidDim` for `logical_dim == 0`; `BufferLengthMismatch` when the buffer length is not a
     /// multiple of `logical_dim`; `NonFiniteVector`, `NormOutOfRange` for a row.
     pub fn from_f32_in_memory(logical_dim: usize, docs_f32: &[f32]) -> Result<Self> {
-        let padded_dim = padded_dim_for(logical_dim)?;
-        if !docs_f32.len().is_multiple_of(logical_dim) {
-            return Err(UltrafineError::BufferLengthMismatch {
-                len: docs_f32.len(),
-                dim: logical_dim,
-            });
-        }
-        let n_docs = docs_f32.len() / logical_dim;
-        let mut exact_i16 = vec![0i16; n_docs * padded_dim];
-        quantize_rows(
-            docs_f32,
-            logical_dim,
-            &mut exact_i16,
-            padded_dim,
-            quantize_f32_to_i16_padded,
-        )?;
-        Self::from_padded_i16_in_memory(logical_dim, padded_dim, exact_i16)
+        Self::from_float_in_memory(logical_dim, docs_f32)
     }
 
     /// Build an in-memory index from `f64` vectors (`[n_docs * logical_dim]`).
@@ -304,22 +290,20 @@ impl VerifiedIndex {
     /// # Errors
     /// As [`Self::from_f32_in_memory`].
     pub fn from_f64_in_memory(logical_dim: usize, docs_f64: &[f64]) -> Result<Self> {
+        Self::from_float_in_memory(logical_dim, docs_f64)
+    }
+
+    fn from_float_in_memory<T: FloatElem>(logical_dim: usize, docs: &[T]) -> Result<Self> {
         let padded_dim = padded_dim_for(logical_dim)?;
-        if !docs_f64.len().is_multiple_of(logical_dim) {
+        if !docs.len().is_multiple_of(logical_dim) {
             return Err(UltrafineError::BufferLengthMismatch {
-                len: docs_f64.len(),
+                len: docs.len(),
                 dim: logical_dim,
             });
         }
-        let n_docs = docs_f64.len() / logical_dim;
+        let n_docs = docs.len() / logical_dim;
         let mut exact_i16 = vec![0i16; n_docs * padded_dim];
-        quantize_rows(
-            docs_f64,
-            logical_dim,
-            &mut exact_i16,
-            padded_dim,
-            quantize_f64_to_i16_padded,
-        )?;
+        quantize_rows(docs, logical_dim, &mut exact_i16, padded_dim)?;
         Self::from_padded_i16_in_memory(logical_dim, padded_dim, exact_i16)
     }
 
@@ -329,14 +313,30 @@ impl VerifiedIndex {
     /// # Errors
     /// As [`Self::from_f32_in_memory`]; `Io` when `exact_path` cannot be written or mapped.
     pub fn from_f32_mmap(logical_dim: usize, docs_f32: &[f32], exact_path: &Path) -> Result<Self> {
+        Self::from_float_mmap(logical_dim, docs_f32, exact_path)
+    }
+
+    /// [`Self::from_f32_mmap`] for `f64` vectors.
+    ///
+    /// # Errors
+    /// As [`Self::from_f32_mmap`].
+    pub fn from_f64_mmap(logical_dim: usize, docs_f64: &[f64], exact_path: &Path) -> Result<Self> {
+        Self::from_float_mmap(logical_dim, docs_f64, exact_path)
+    }
+
+    fn from_float_mmap<T: FloatElem>(
+        logical_dim: usize,
+        docs: &[T],
+        exact_path: &Path,
+    ) -> Result<Self> {
         let padded_dim = padded_dim_for(logical_dim)?;
-        if !docs_f32.len().is_multiple_of(logical_dim) {
+        if !docs.len().is_multiple_of(logical_dim) {
             return Err(UltrafineError::BufferLengthMismatch {
-                len: docs_f32.len(),
+                len: docs.len(),
                 dim: logical_dim,
             });
         }
-        let n_docs = docs_f32.len() / logical_dim;
+        let n_docs = docs.len() / logical_dim;
         let n_blocks = padded_dim / BLOCK_SIZE;
         let n_tiles = n_docs.div_ceil(TILE_DOCS);
 
@@ -385,14 +385,14 @@ impl VerifiedIndex {
             let mut offset = 0usize;
             while offset < n_docs {
                 let count = (n_docs - offset).min(CHUNK_DOCS);
-                let f32_slice = &docs_f32[offset * logical_dim..(offset + count) * logical_dim];
+                let float_slice = &docs[offset * logical_dim..(offset + count) * logical_dim];
                 let i16_slice = &mut chunk_i16[..count * padded_dim];
                 let tile_start = offset / TILE_DOCS;
                 let tile_end = tile_start + count.div_ceil(TILE_DOCS);
 
                 i16_slice
                     .par_chunks_mut(TILE_DOCS * padded_dim)
-                    .zip(f32_slice.par_chunks(TILE_DOCS * logical_dim))
+                    .zip(float_slice.par_chunks(TILE_DOCS * logical_dim))
                     .zip(
                         tile_codes[tile_start * tile_code_stride..tile_end * tile_code_stride]
                             .par_chunks_mut(tile_code_stride),
@@ -412,7 +412,7 @@ impl VerifiedIndex {
                     .map(
                         |(
                             tile,
-                            (((((((i16_blk, f32_blk), tc), tz), ts), r_out), dh_out), u_out),
+                            (((((((i16_blk, float_blk), tc), tz), ts), r_out), dh_out), u_out),
                         )|
                          -> Result<()> {
                             let lane_count = r_out.len();
@@ -422,9 +422,9 @@ impl VerifiedIndex {
                             for lane in 0..lane_count {
                                 let doc_i16 =
                                     &mut i16_blk[lane * padded_dim..(lane + 1) * padded_dim];
-                                let doc_f32 =
-                                    &f32_blk[lane * logical_dim..(lane + 1) * logical_dim];
-                                quantize_f32_to_i16_padded(doc_f32, doc_i16).map_err(|e| {
+                                let doc_float =
+                                    &float_blk[lane * logical_dim..(lane + 1) * logical_dim];
+                                T::prepare_unit_into(doc_float, doc_i16).map_err(|e| {
                                     in_row(e, offset + tile * TILE_DOCS + lane, logical_dim)
                                 })?;
                                 let (r, dh, u) = quantize_doc_i16(

@@ -11,11 +11,12 @@ use serde_json::json;
 use ultrafine_vec::{
     ExactRecord, ExactVector, FilterExpr, INLINE, Metric, SearchCertificate, SearchOptions,
     SparseVector, StoreManager, ThreadBudget, Threads, UltrafineError, UpsertRecord, VerifiedStore,
-    threads_from,
+    payload, threads_from,
 };
 
 mod common;
 use common::ids::rid;
+use common::mmr_of;
 use common::{SearchRows, hybrid_of};
 
 const DIM: usize = 40;
@@ -62,7 +63,7 @@ fn store(metric: Metric, threads: Threads) -> VerifiedStore {
             UpsertRecord::new(rng.vec())
                 .with_id(rid(format!("r{i:05}")))
                 .with_doc_id(format!("d{}", i % 1000))
-                .with_payload(json!({"g": i % 3}))
+                .with_payload(payload!({"g": i % 3}))
                 .with_sparse((nnz > 0).then(|| SparseVector::new(idx, ws).unwrap()))
         })
         .collect();
@@ -73,13 +74,7 @@ fn store(metric: Metric, threads: Threads) -> VerifiedStore {
 /// Everything a search returns that must not depend on threads: ids, score bits, certificate.
 fn transcript(s: &VerifiedStore, cap: Threads, qs: &[Vec<f32>]) -> String {
     let mut out = String::new();
-    let filters = [
-        None,
-        Some(FilterExpr::Eq {
-            key: "g".into(),
-            value: json!(1),
-        }),
-    ];
+    let filters = [None, Some(FilterExpr::eq("g", json!(1)))];
     for filter in filters {
         for k in [1usize, 10, 50] {
             let opts = SearchOptions::default()
@@ -111,7 +106,7 @@ fn transcript(s: &VerifiedStore, cap: Threads, qs: &[Vec<f32>]) -> String {
                     out += &format!("{} {:x};", h.id, h.score.to_bits());
                 }
                 out += &format!("\n{:?}\n", r.cert);
-                let r = s.search_mmr(&qs[0], 3 * k, 0.5, &opts).unwrap();
+                let r = s.search_mmr(&qs[0], &mmr_of(&opts, 3 * k, 0.5)).unwrap();
                 out += &format!("{:?}\n", r.hits.iter().map(|h| &h.id).collect::<Vec<_>>());
             }
         }
@@ -199,7 +194,7 @@ fn manager_collections_share_one_budget() {
     let ThreadBudget::Pool(pa) = a.thread_budget() else {
         panic!("collection did not get the manager's pool")
     };
-    assert!(std::sync::Arc::ptr_eq(p, pa));
+    assert_eq!((p, p.threads()), (pa, 2));
     drop(a);
     drop(m);
     // Collections loaded from disk get the budget too.
@@ -207,7 +202,12 @@ fn manager_collections_share_one_budget() {
     let ThreadBudget::Pool(pa) = m.get_collection("a").unwrap().thread_budget().clone() else {
         panic!("loaded collection did not get the manager's pool")
     };
-    assert!(std::sync::Arc::ptr_eq(p, &pa));
+    assert_eq!(p, &pa);
+    let ThreadBudget::Pool(other) = budget(NonZeroUsize::new(2)) else {
+        unreachable!()
+    };
+    assert_ne!(p, &other);
+    assert_eq!(format!("{other:?}"), "ThreadPool(2)");
 }
 
 /// An inline store never starts a thread: no rayon pool, not even the global one. Counted from
@@ -251,23 +251,11 @@ fn f64_search_batch_equals_search() {
         }
         let filters = vec![
             None,
-            Some(FilterExpr::Eq {
-                key: "g".into(),
-                value: json!(1),
-            }),
-            Some(FilterExpr::Eq {
-                key: "g".into(),
-                value: json!(99),
-            }),
-            Some(FilterExpr::Eq {
-                key: "g".into(),
-                value: json!(1),
-            }),
+            Some(FilterExpr::eq("g", json!(1))),
+            Some(FilterExpr::eq("g", json!(99))),
+            Some(FilterExpr::eq("g", json!(1))),
             None,
-            Some(FilterExpr::Eq {
-                key: "g".into(),
-                value: json!(2),
-            }),
+            Some(FilterExpr::eq("g", json!(2))),
         ];
         let grouped = s.search_rows_filters(&qs, &filters, &opts).unwrap();
         for ((q, flt), g) in qs.iter().zip(filters).zip(grouped) {
@@ -293,14 +281,8 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
     let qs: Vec<Vec<f32>> = (0..20).map(|_| rng.vec()).collect();
     // Payload filter ~5% of N=12_000 (600 docs): exercises `m >= 512 && m * nq >= 4096`
     // parallel batching as well as sparse scratch-tile packing across all 3 metrics.
-    let sparse_filter = FilterExpr::Eq {
-        key: "doc_id_mod".into(),
-        value: json!(0),
-    };
-    let clustered_filter = FilterExpr::Lt {
-        key: "slot".into(),
-        value: json!(600),
-    };
+    let sparse_filter = FilterExpr::eq("doc_id_mod", json!(0));
+    let clustered_filter = FilterExpr::lt("slot", json!(600));
     for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
         let mut r = Lcg(23);
         let s = VerifiedStore::options()
@@ -315,7 +297,7 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
                 UpsertRecord::new(r.vec())
                     .with_id(rid(format!("r{i:05}")))
                     .with_doc_id(format!("d{}", i % 1000))
-                    .with_payload(json!({"doc_id_mod": i % 20, "slot": i}))
+                    .with_payload(payload!({"doc_id_mod": i % 20, "slot": i}))
             })
             .collect();
         s.upsert(recs).unwrap();

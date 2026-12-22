@@ -8,12 +8,12 @@ use ids::{rid, rids};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::disk::wal::WAL_HEADER_LEN;
 use ultrafine_vec::{
     CheckStatus, FieldIndexType, Metric, UltrafineError, UpsertRecord, VerifiedStore, VerifyReport,
+    payload,
 };
 
 const DIM: usize = 8;
@@ -35,7 +35,7 @@ fn vec_for(seed: u64) -> Vec<f32> {
 fn rec(id: &str, seed: u64) -> UpsertRecord {
     UpsertRecord::new(vec_for(seed))
         .with_id(rid(id))
-        .with_payload(json!({"k": seed, "text": format!("chunk {seed}")}))
+        .with_payload(payload!({"k": seed, "text": format!("chunk {seed}")}))
 }
 
 fn open(dir: &Path) -> VerifiedStore {
@@ -326,11 +326,7 @@ fn write_over_a_damaged_payload_fails_before_logging() {
         store.delete(&[rid(&damaged)]),
         Err(UltrafineError::CorruptIndex(_))
     ));
-    assert!(
-        store
-            .update(rid(&damaged), Some(&vec_for(7)), None)
-            .is_err()
-    );
+    assert!(store.update_vector(rid(&damaged), &vec_for(7)).is_err());
     assert_eq!(store.len(), n);
     store.upsert(vec![rec("after", 9)]).unwrap();
     store.close().unwrap();

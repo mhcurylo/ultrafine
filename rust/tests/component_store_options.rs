@@ -8,10 +8,9 @@ use ids::rid;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
-    Durability, Metric, StoreManager, UltrafineError, UpsertRecord, VerifiedStore,
+    Durability, Metric, StoreManager, UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
 
 const DIM: usize = 4;
@@ -19,7 +18,7 @@ const DIM: usize = 4;
 fn rec(id: &str, x: f32) -> UpsertRecord {
     UpsertRecord::new(vec![x, 1.0, 0.0, 0.0])
         .with_id(rid(id))
-        .with_payload(json!({"id": id}))
+        .with_payload(payload!({"id": id}))
 }
 
 fn seeded(dir: &Path) {

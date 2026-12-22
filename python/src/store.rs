@@ -19,17 +19,18 @@ use pyo3::prelude::*;
 use pyo3::types::PyString;
 use ultrafine_vec::FieldIndexType;
 use ultrafine_vec::SparseVector;
+use ultrafine_vec::UltrafineError;
 use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 use ultrafine_vec::{Durability, FsyncPolicy, StoreOptions, ThreadBudget, threads_from};
 use ultrafine_vec::{
-    ExactRecord, ExactVector, FloatElem, Metric, RecordId, ScrubCursor, UpsertRecord,
+    ExactRecord, ExactVector, FloatElem, Metric, Payload, RecordId, ScrubCursor, UpsertRecord,
     VerifiedStore as RustStore,
 };
 
 /// One record per row of `rows`, zipped with the per-row columns (all of length `rows.n`).
 fn upsert_records<T: Copy>(
     rows: Rows<T>,
-    payloads: Vec<serde_json::Value>,
+    payloads: Vec<Payload>,
     ids: Vec<Option<RecordId>>,
     doc_ids: Vec<Option<String>>,
     sparse: Vec<Option<SparseVector>>,
@@ -480,12 +481,16 @@ impl PyVerifiedStore {
     ) -> PyResult<bool> {
         // Kept as `f64`: narrowing to `f32` would round the values a second time.
         let vec: Option<Vec<f64>> = vector.map(extract_vector_f32_or_f64).transpose()?;
-        let json_payload = match payload {
-            Some(obj) if !obj.is_none() => Some(object_to_json(obj)?),
-            _ => None,
-        };
-        py.detach_checked(|| self.inner.update(id.0, vec.as_deref(), json_payload))
-            .map_err(to_py_err)
+        let payload = payload.map(object_to_json).transpose()?;
+        py.detach_checked(|| match (vec, payload) {
+            (Some(v), Some(p)) => self.inner.update(id.0, &v, p),
+            (Some(v), None) => self.inner.update_vector(id.0, &v),
+            (None, Some(p)) => self.inner.update_payload(id.0, p),
+            (None, None) => Err(UltrafineError::InvalidParameter(
+                "update needs a vector, a payload or both".to_string(),
+            )),
+        })
+        .map_err(to_py_err)
     }
 
     #[doc = stub_doc!("VerifiedStore.delete")]

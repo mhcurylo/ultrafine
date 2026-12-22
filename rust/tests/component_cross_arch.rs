@@ -12,9 +12,10 @@
 mod common;
 use common::SearchRows;
 use common::ids::{IdName, rid};
+use common::mmr_of;
 use serde_json::json;
 use ultrafine_vec::{
-    FilterExpr, Metric, SearchOptions, StoreSearchResult, UpsertRecord, VerifiedStore,
+    FilterExpr, Metric, SearchOptions, StoreSearchResult, UpsertRecord, VerifiedStore, payload,
 };
 use ultrafine_vec::{INLINE, Threads, UltrafineError};
 
@@ -73,7 +74,7 @@ fn store(metric: Metric) -> VerifiedStore {
             .map(|(i, v)| {
                 UpsertRecord::new(v)
                     .with_id(rid(format!("d{i:05}")))
-                    .with_payload(json!({"g": i % 7}))
+                    .with_payload(payload!({"g": i % 7}))
             })
             .collect(),
     )
@@ -113,13 +114,7 @@ fn transcript(metric: Metric) -> String {
     let s = store(metric);
     let qs = queries();
     let mut out = String::new();
-    for filter in [
-        None,
-        Some(FilterExpr::Eq {
-            key: "g".into(),
-            value: json!(3),
-        }),
-    ] {
+    for filter in [None, Some(FilterExpr::eq("g", json!(3)))] {
         for k in [1usize, 10, 50] {
             let opts = |parallel| {
                 SearchOptions::default()
@@ -184,13 +179,7 @@ fn mmr_transcript() -> String {
     let s = store(Metric::Cosine);
     let qs = queries();
     let mut out = String::new();
-    for filter in [
-        None,
-        Some(FilterExpr::Eq {
-            key: "g".into(),
-            value: json!(3),
-        }),
-    ] {
+    for filter in [None, Some(FilterExpr::eq("g", json!(3)))] {
         for (k, fetch_k) in [(5usize, 20usize), (10, 50), (20, 200)] {
             for lambda in [0.0f32, 0.3, 0.5, 0.9, 1.0] {
                 let opts = |parallel| {
@@ -201,8 +190,14 @@ fn mmr_transcript() -> String {
                 };
                 out += &format!("== {filter:?} k={k} fetch_k={fetch_k} lambda={lambda}\n");
                 for q in &qs {
-                    let a = line(&s.search_mmr(q, fetch_k, lambda, &opts(false)).unwrap());
-                    let b = line(&s.search_mmr(q, fetch_k, lambda, &opts(true)).unwrap());
+                    let a = line(
+                        &s.search_mmr(q, &mmr_of(&opts(false), fetch_k, lambda))
+                            .unwrap(),
+                    );
+                    let b = line(
+                        &s.search_mmr(q, &mmr_of(&opts(true), fetch_k, lambda))
+                            .unwrap(),
+                    );
                     assert_eq!(a, b, "parallel MMR differs from serial");
                     out += &a;
                 }
@@ -232,7 +227,7 @@ fn mmr_rejects_dot_and_l2_stores() {
             .in_memory()
             .unwrap();
         let err = s
-            .search_mmr(&queries()[0], 20, 0.5, &SearchOptions::default())
+            .search_mmr(&queries()[0], &mmr_of(&SearchOptions::default(), 20, 0.5))
             .unwrap_err();
         assert!(
             matches!(&err, UltrafineError::InvalidParameter(m) if m.contains("cosine store")),

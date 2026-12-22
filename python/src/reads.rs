@@ -2,7 +2,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::convert::{Vectors2D, arg, extract_vector_f32_or_f64, extract_vectors_2d, parse_filter};
+use crate::convert::{
+    Vectors2D, arg, extract_vector_f32_or_f64, extract_vectors_2d, parse_filter, tie_policy,
+};
 use crate::errors::{DetachChecked, to_py_err, value_err};
 use crate::ids::{PyId, record_ids};
 use crate::store::{PySparse, PyVerifiedStore, sparse_vector};
@@ -13,8 +15,8 @@ use crate::to_py::{
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
 use ultrafine_vec::{
-    HybridSearchOptions, ListCursor, SearchOptions, SparseSearchOptions, StoreView, UltrafineError,
-    threads_from,
+    HybridSearchOptions, ListCursor, MmrSearchOptions, SearchOptions, SparseSearchOptions,
+    StoreView, UltrafineError, threads_from,
 };
 
 /// The read methods of `$ty`, whose `reads()` gives the Rust store or view to call.
@@ -71,7 +73,7 @@ macro_rules! read_methods {
             ) -> PyResult<Py<PyAny>> {
                 let source = self.reads()?;
                 let filter = parse_filter(filter.as_ref())?;
-                let cursor = cursor.map(|(epoch, slot)| ListCursor { epoch, slot });
+                let cursor = cursor.map(ListCursor::from);
                 let page = py
                     .detach_checked(|| {
                         source
@@ -110,8 +112,7 @@ macro_rules! read_methods {
                     .with_threshold_on_raw(threshold_on_raw)
                     .with_dedup_by_doc_id(dedup_by_doc_id)
                     .with_threads(threads_from(threads).map_err(to_py_err)?)
-                    .with_ties(with_ties)
-                    .with_max_results(max_results)
+                    .with_ties(tie_policy(with_ties, max_results)?)
                     .with_payload(with_payload);
                 opts.allowed_ids = allowed_ids.map(record_ids);
                 opts.allowed_doc_ids = allowed_doc_ids;
@@ -161,8 +162,7 @@ macro_rules! read_methods {
                     .with_threshold_on_raw(threshold_on_raw)
                     .with_dedup_by_doc_id(dedup_by_doc_id)
                     .with_threads(threads_from(threads).map_err(to_py_err)?)
-                    .with_ties(with_ties)
-                    .with_max_results(max_results)
+                    .with_ties(tie_policy(with_ties, max_results)?)
                     .with_payload(with_payload);
                 opts.allowed_ids = allowed_ids.map(record_ids);
                 opts.allowed_doc_ids = allowed_doc_ids;
@@ -206,8 +206,10 @@ macro_rules! read_methods {
                 let source = self.reads()?;
                 let q = extract_vector_f32_or_f64(query)?;
                 let filter = parse_filter(filter.as_ref())?;
-                let mut opts = SearchOptions::default()
+                let mut opts = MmrSearchOptions::default()
                     .with_k(k)
+                    .with_fetch_k(fetch_k)
+                    .with_lambda_mult(lambda_mult)
                     .with_filter(filter)
                     .with_score_threshold(score_threshold)
                     .with_threshold_on_raw(threshold_on_raw)
@@ -217,7 +219,7 @@ macro_rules! read_methods {
                 opts.allowed_ids = allowed_ids.map(record_ids);
                 opts.allowed_doc_ids = allowed_doc_ids;
                 let res = py
-                    .detach_checked(|| source.search_mmr(&q, fetch_k, lambda_mult, &opts))
+                    .detach_checked(|| source.search_mmr(&q, &opts))
                     .map_err(to_py_err)?;
                 search_result_to_py(py, res)
             }
@@ -252,8 +254,7 @@ macro_rules! read_methods {
                 let mut opts = SparseSearchOptions::default()
                     .with_k(k)
                     .with_filter(parse_filter(filter.as_ref())?)
-                    .with_ties(with_ties)
-                    .with_max_results(max_results)
+                    .with_ties(tie_policy(with_ties, max_results)?)
                     .with_payload(with_payload);
                 opts.allowed_ids = allowed_ids.map(record_ids);
                 opts.allowed_doc_ids = allowed_doc_ids;
@@ -291,8 +292,7 @@ macro_rules! read_methods {
                     .with_filter(parse_filter(filter.as_ref())?)
                     .with_weights(w_dense, w_sparse)
                     .with_threads(threads_from(threads).map_err(to_py_err)?)
-                    .with_ties(with_ties)
-                    .with_max_results(max_results)
+                    .with_ties(tie_policy(with_ties, max_results)?)
                     .with_payload(with_payload);
                 opts.allowed_ids = allowed_ids.map(record_ids);
                 opts.allowed_doc_ids = allowed_doc_ids;

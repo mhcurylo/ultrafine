@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::{Metric, RecordId, SearchOptions, UpsertRecord, Uuid, VerifiedStore};
+use ultrafine_vec::{Metric, RecordId, SearchOptions, UpsertRecord, Uuid, VerifiedStore, payload};
 
 fn v4() -> Uuid {
     Uuid::parse_str("6f2c1f6e-0a53-4c4e-9d0a-3f5b7c1d2e4f").unwrap()
@@ -32,7 +32,7 @@ fn edge_ids() -> Vec<RecordId> {
 fn rec(id: RecordId, v: u64) -> UpsertRecord {
     UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
         .with_id(id)
-        .with_payload(json!({ "id": id.to_string(), "v": v }))
+        .with_payload(payload!({ "id": id.to_string(), "v": v }))
 }
 
 fn open(dir: &Path) -> VerifiedStore {

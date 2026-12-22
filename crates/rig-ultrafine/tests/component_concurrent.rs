@@ -147,14 +147,7 @@ fn reference(s: &UltrafineVectorStore, i: usize) -> Ranked {
         0 => (10, None, None),
         1 => (3, None, None),
         2 => (10, Some(0.2), None),
-        _ => (
-            10,
-            None,
-            Some(FilterExpr::Eq {
-                key: "g".into(),
-                value: json!((i % 100) as i64),
-            }),
-        ),
+        _ => (10, None, Some(FilterExpr::eq("g", json!((i % 100) as i64)))),
     };
     let opts = SearchOptions::default()
         .with_k(k)
@@ -251,10 +244,7 @@ async fn same_filter_calls_coalesce_and_equal_sequential() {
         .map(|i| {
             let opts = SearchOptions::default()
                 .with_k(10)
-                .with_filter(FilterExpr::Eq {
-                    key: "g".into(),
-                    value: json!((i % 2) as i64),
-                })
+                .with_filter(FilterExpr::eq("g", json!((i % 2) as i64)))
                 .with_threshold_on_raw(true)
                 .with_dedup_by_doc_id(true)
                 .with_threads(INLINE);

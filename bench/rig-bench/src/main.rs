@@ -49,7 +49,7 @@ use serde::Serialize;
 use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{Durability, FieldIndexType, ThreadBudget};
-use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore, payload};
 use zip::ZipArchive;
 
 const MOD_BUCKET: usize = 100;
@@ -1590,7 +1590,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map(|i| {
                     UpsertRecord::new(docs_flat[i * dim..(i + 1) * dim].to_vec())
                         .with_id(i as u64)
-                        .with_payload(json!({ "g": (i % MOD_BUCKET) as i64 }))
+                        .with_payload(payload!({ "g": (i % MOD_BUCKET) as i64 }))
                 })
                 .collect();
             store.upsert(recs).map_err(|e| format!("uf upsert: {e}"))?;

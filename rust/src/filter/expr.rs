@@ -3,8 +3,9 @@
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use super::value::FilterValue;
 use crate::error::{Result, UltrafineError};
 
 /// Recursive metadata filter expression over JSON payloads.
@@ -32,6 +33,9 @@ use crate::error::{Result, UltrafineError};
 /// order comparison across types is false. A missing `key` matches only `Ne`, `Nin`, `IsEmpty`
 /// and `Wildcard`. A dotted key `a.b` reads nested objects when the payload has no top-level
 /// key `a.b`.
+///
+/// A float operand must be finite: every store call that takes a filter with `NaN` or `±Inf` fails
+/// with `FilterError`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -41,63 +45,63 @@ pub enum FilterExpr {
         /// Payload key.
         key: String,
         /// Operand compared with the field.
-        value: Value,
+        value: FilterValue,
     },
     /// `key` is missing or differs from `value` ([`Self::ne`]).
     Ne {
         /// Payload key.
         key: String,
         /// Operand compared with the field.
-        value: Value,
+        value: FilterValue,
     },
     /// `key` is greater than `value` ([`Self::gt`]).
     Gt {
         /// Payload key.
         key: String,
         /// Operand compared with the field.
-        value: Value,
+        value: FilterValue,
     },
     /// `key` is greater than or equal to `value` ([`Self::gte`]).
     Gte {
         /// Payload key.
         key: String,
         /// Operand compared with the field.
-        value: Value,
+        value: FilterValue,
     },
     /// `key` is less than `value` ([`Self::lt`]).
     Lt {
         /// Payload key.
         key: String,
         /// Operand compared with the field.
-        value: Value,
+        value: FilterValue,
     },
     /// `key` is less than or equal to `value` ([`Self::lte`]).
     Lte {
         /// Payload key.
         key: String,
         /// Operand compared with the field.
-        value: Value,
+        value: FilterValue,
     },
     /// `key`, or an element of an array `key`, equals one of `values` ([`Self::is_in`]).
     In {
         /// Payload key.
         key: String,
         /// Operands compared with the field.
-        values: Vec<Value>,
+        values: Vec<FilterValue>,
     },
     /// `key` is missing, or neither it nor an element of an array `key` equals one of `values` ([`Self::not_in`]).
     Nin {
         /// Payload key.
         key: String,
         /// Operands compared with the field.
-        values: Vec<Value>,
+        values: Vec<FilterValue>,
     },
     /// An array `key` has an element equal to `value`, or a string `key` contains the string `value` ([`Self::contains`]).
     Contains {
         /// Payload key.
         key: String,
         /// Operand compared with the field.
-        value: Value,
+        value: FilterValue,
     },
     /// A string `key`, or a string element of an array `key`, contains `value` ignoring case ([`Self::icontains`]).
     #[serde(rename = "icontains")]
@@ -112,14 +116,14 @@ pub enum FilterExpr {
         /// Payload key.
         key: String,
         /// Operands compared with the field.
-        values: Vec<Value>,
+        values: Vec<FilterValue>,
     },
     /// An array `key` holds every one of `values`, or a scalar `key` equals each of a non-empty `values` ([`Self::all`]).
     All {
         /// Payload key.
         key: String,
         /// Operands compared with the field.
-        values: Vec<Value>,
+        values: Vec<FilterValue>,
     },
     /// `key` is missing, `null`, or an empty string, array or object ([`Self::is_empty`]).
     IsEmpty {
@@ -160,7 +164,7 @@ impl FilterExpr {
 
     /// `key` equals `value`.
     #[must_use]
-    pub fn eq(key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn eq(key: impl Into<String>, value: impl Into<FilterValue>) -> Self {
         Self::Eq {
             key: key.into(),
             value: value.into(),
@@ -169,7 +173,7 @@ impl FilterExpr {
 
     /// `key` is missing or differs from `value`.
     #[must_use]
-    pub fn ne(key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn ne(key: impl Into<String>, value: impl Into<FilterValue>) -> Self {
         Self::Ne {
             key: key.into(),
             value: value.into(),
@@ -178,7 +182,7 @@ impl FilterExpr {
 
     /// `key` is greater than `value`.
     #[must_use]
-    pub fn gt(key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn gt(key: impl Into<String>, value: impl Into<FilterValue>) -> Self {
         Self::Gt {
             key: key.into(),
             value: value.into(),
@@ -187,7 +191,7 @@ impl FilterExpr {
 
     /// `key` is greater than or equal to `value`.
     #[must_use]
-    pub fn gte(key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn gte(key: impl Into<String>, value: impl Into<FilterValue>) -> Self {
         Self::Gte {
             key: key.into(),
             value: value.into(),
@@ -196,7 +200,7 @@ impl FilterExpr {
 
     /// `key` is less than `value`.
     #[must_use]
-    pub fn lt(key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn lt(key: impl Into<String>, value: impl Into<FilterValue>) -> Self {
         Self::Lt {
             key: key.into(),
             value: value.into(),
@@ -205,7 +209,7 @@ impl FilterExpr {
 
     /// `key` is less than or equal to `value`.
     #[must_use]
-    pub fn lte(key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn lte(key: impl Into<String>, value: impl Into<FilterValue>) -> Self {
         Self::Lte {
             key: key.into(),
             value: value.into(),
@@ -216,7 +220,7 @@ impl FilterExpr {
     #[must_use]
     pub fn is_in(
         key: impl Into<String>,
-        values: impl IntoIterator<Item = impl Into<Value>>,
+        values: impl IntoIterator<Item = impl Into<FilterValue>>,
     ) -> Self {
         Self::In {
             key: key.into(),
@@ -229,7 +233,7 @@ impl FilterExpr {
     #[must_use]
     pub fn not_in(
         key: impl Into<String>,
-        values: impl IntoIterator<Item = impl Into<Value>>,
+        values: impl IntoIterator<Item = impl Into<FilterValue>>,
     ) -> Self {
         Self::Nin {
             key: key.into(),
@@ -240,7 +244,7 @@ impl FilterExpr {
     /// `key` is an array with an element equal to `value`, or a string containing the string
     /// `value`.
     #[must_use]
-    pub fn contains(key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn contains(key: impl Into<String>, value: impl Into<FilterValue>) -> Self {
         Self::Contains {
             key: key.into(),
             value: value.into(),
@@ -258,7 +262,10 @@ impl FilterExpr {
 
     /// An array `key` holds one of `values`, or a scalar `key` equals one of them.
     #[must_use]
-    pub fn any(key: impl Into<String>, values: impl IntoIterator<Item = impl Into<Value>>) -> Self {
+    pub fn any(
+        key: impl Into<String>,
+        values: impl IntoIterator<Item = impl Into<FilterValue>>,
+    ) -> Self {
         Self::Any {
             key: key.into(),
             values: values.into_iter().map(Into::into).collect(),
@@ -268,7 +275,10 @@ impl FilterExpr {
     /// An array `key` holds every one of `values`, or a scalar `key` equals each of a non-empty
     /// `values`.
     #[must_use]
-    pub fn all(key: impl Into<String>, values: impl IntoIterator<Item = impl Into<Value>>) -> Self {
+    pub fn all(
+        key: impl Into<String>,
+        values: impl IntoIterator<Item = impl Into<FilterValue>>,
+    ) -> Self {
         Self::All {
             key: key.into(),
             values: values.into_iter().map(Into::into).collect(),
@@ -321,9 +331,32 @@ impl FilterExpr {
         }
     }
 
-    /// Evaluate this filter against a JSON metadata object.
+    /// `FilterError` if a float operand is not finite.
+    pub(crate) fn check_operands(&self) -> Result<()> {
+        match self {
+            Self::And { filters } | Self::Or { filters } => {
+                filters.iter().try_for_each(Self::check_operands)
+            }
+            Self::Not { filter } => filter.check_operands(),
+            Self::Eq { value, .. }
+            | Self::Ne { value, .. }
+            | Self::Gt { value, .. }
+            | Self::Gte { value, .. }
+            | Self::Lt { value, .. }
+            | Self::Lte { value, .. }
+            | Self::Contains { value, .. } => value.check().map(|_| ()),
+            Self::In { values, .. }
+            | Self::Nin { values, .. }
+            | Self::Any { values, .. }
+            | Self::All { values, .. } => values.iter().try_for_each(|v| v.check().map(|_| ())),
+            Self::IContains { .. } | Self::IsEmpty { .. } | Self::Wildcard { .. } => Ok(()),
+        }
+    }
+
+    /// Evaluate this filter against a JSON metadata object. A float operand that is
+    /// not finite is unequal and unordered to every field.
     #[must_use]
-    pub fn matches(&self, payload: &Value) -> bool {
+    pub fn matches(&self, payload: &Map<String, Value>) -> bool {
         match self {
             FilterExpr::And { filters } => filters.iter().all(|f| f.matches(payload)),
             FilterExpr::Or { filters } => filters.iter().any(|f| f.matches(payload)),
@@ -338,11 +371,11 @@ impl FilterExpr {
             },
             FilterExpr::Eq { key, value } => match lookup_field(payload, key) {
                 None => false,
-                Some(field) => values_equal(field, value),
+                Some(field) => operand_equals(field, value),
             },
             FilterExpr::Ne { key, value } => match lookup_field(payload, key) {
                 None => true,
-                Some(field) => !values_equal(field, value),
+                Some(field) => !operand_equals(field, value),
             },
             FilterExpr::Gt { key, value } => {
                 compare_field(payload, key, value) == Some(Ordering::Greater)
@@ -366,21 +399,21 @@ impl FilterExpr {
                 None => false,
                 Some(Value::Array(arr)) => arr
                     .iter()
-                    .any(|elem| values.iter().any(|v| values_equal(elem, v))),
-                Some(field) => values.iter().any(|v| values_equal(field, v)),
+                    .any(|elem| values.iter().any(|v| operand_equals(elem, v))),
+                Some(field) => values.iter().any(|v| operand_equals(field, v)),
             },
             FilterExpr::Nin { key, values } => match lookup_field(payload, key) {
                 None => true,
                 Some(Value::Array(arr)) => !arr
                     .iter()
-                    .any(|elem| values.iter().any(|v| values_equal(elem, v))),
-                Some(field) => !values.iter().any(|v| values_equal(field, v)),
+                    .any(|elem| values.iter().any(|v| operand_equals(elem, v))),
+                Some(field) => !values.iter().any(|v| operand_equals(field, v)),
             },
             FilterExpr::Contains { key, value } => match lookup_field(payload, key) {
                 Some(Value::String(s)) => {
-                    matches!(value, Value::String(sub) if s.contains(sub.as_str()))
+                    matches!(value.as_json(), Some(Value::String(sub)) if s.contains(sub.as_str()))
                 }
-                Some(Value::Array(arr)) => arr.iter().any(|elem| values_equal(elem, value)),
+                Some(Value::Array(arr)) => arr.iter().any(|elem| operand_equals(elem, value)),
                 _ => false,
             },
             FilterExpr::IContains { key, value } => {
@@ -396,16 +429,18 @@ impl FilterExpr {
             FilterExpr::Any { key, values } => match lookup_field(payload, key) {
                 Some(Value::Array(arr)) => values
                     .iter()
-                    .any(|v| arr.iter().any(|elem| values_equal(elem, v))),
+                    .any(|v| arr.iter().any(|elem| operand_equals(elem, v))),
                 Some(Value::Null) | None => false,
-                Some(field) => values.iter().any(|v| values_equal(field, v)),
+                Some(field) => values.iter().any(|v| operand_equals(field, v)),
             },
             FilterExpr::All { key, values } => match lookup_field(payload, key) {
                 Some(Value::Array(arr)) => values
                     .iter()
-                    .all(|v| arr.iter().any(|elem| values_equal(elem, v))),
+                    .all(|v| arr.iter().any(|elem| operand_equals(elem, v))),
                 Some(Value::Null) | None => false,
-                Some(field) => !values.is_empty() && values.iter().all(|v| values_equal(field, v)),
+                Some(field) => {
+                    !values.is_empty() && values.iter().all(|v| operand_equals(field, v))
+                }
             },
         }
     }
@@ -419,23 +454,24 @@ impl std::ops::Not for FilterExpr {
     }
 }
 
-pub(crate) fn lookup_field<'a>(payload: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn lookup_field<'a>(payload: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     if let Some(v) = payload.get(key) {
         return Some(v);
     }
     if key.contains('.') {
-        let mut cur = payload;
-        for part in key.split('.') {
-            cur = cur.get(part)?;
-        }
-        return Some(cur);
+        let mut parts = key.split('.');
+        let first = payload.get(parts.next()?)?;
+        return parts.try_fold(first, |cur, part| cur.get(part));
     }
     None
 }
 
-fn compare_field(payload: &Value, key: &str, rhs: &Value) -> Option<Ordering> {
-    let field = lookup_field(payload, key)?;
-    compare_values(field, rhs)
+fn compare_field(payload: &Map<String, Value>, key: &str, rhs: &FilterValue) -> Option<Ordering> {
+    compare_values(lookup_field(payload, key)?, rhs.as_json()?)
+}
+
+fn operand_equals(field: &Value, operand: &FilterValue) -> bool {
+    operand.as_json().is_some_and(|v| values_equal(field, v))
 }
 
 fn values_equal(a: &Value, b: &Value) -> bool {

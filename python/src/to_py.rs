@@ -1,7 +1,7 @@
 //! Rust result types -> Python `dict` / `list` builders for `VerifiedStore`.
 
 use crate::certificate::PySearchCertificate;
-use crate::convert::json_to_py;
+use crate::convert::object_to_py;
 use crate::errors::value_err;
 use crate::ids::PyId;
 use crate::results::{hybrid_result_type, search_result_type, sparse_result_type};
@@ -9,9 +9,9 @@ use numpy::{IntoPyArray, PyArray1, PyArrayMethods};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use ultrafine_vec::{
-    CheckStatus, CollectionInfo, FieldIndexType, HybridSearchResult, ListPage, ScrubProgress,
-    SparseSearchResult, SparseVector, StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord,
-    VerifyReport,
+    CheckStatus, CollectionInfo, FieldIndexType, HybridSearchResult, ListPage, Payload,
+    ScrubProgress, SparseSearchResult, SparseVector, StoreSearchHit, StoreSearchResult, StoreStats,
+    StoredRecord, VerifyReport,
 };
 
 pub(crate) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResult<Py<PyAny>> {
@@ -45,11 +45,8 @@ pub(crate) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResul
 }
 
 /// A hit's payload; `None` for a search without `with_payload`.
-fn payload_to_py(
-    py: Python<'_>,
-    payload: Option<&serde_json::Value>,
-) -> PyResult<Option<Py<PyAny>>> {
-    payload.map(|p| json_to_py(py, p)).transpose()
+fn payload_to_py(py: Python<'_>, payload: Option<&Payload>) -> PyResult<Option<Py<PyAny>>> {
+    payload.map(|p| object_to_py(py, p)).transpose()
 }
 
 pub(crate) fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<Py<PyAny>> {
@@ -67,7 +64,7 @@ pub(crate) fn record_to_py(py: Python<'_>, r: &StoredRecord) -> PyResult<Py<PyAn
     let d = PyDict::new(py);
     d.set_item("id", PyId(r.id))?;
     d.set_item("doc_id", r.doc_id.as_deref())?;
-    d.set_item("payload", json_to_py(py, &r.payload)?)?;
+    d.set_item("payload", object_to_py(py, &r.payload)?)?;
     Ok(d.into_any().unbind())
 }
 
@@ -162,7 +159,7 @@ pub(crate) fn list_page_to_py(py: Python<'_>, page: ListPage, dim: usize) -> PyR
                 .collect::<Vec<_>>()
         }),
     )?;
-    d.set_item("next", page.next.map(|c| (c.epoch, c.slot)))?;
+    d.set_item("next", page.next.map(<(u64, u64)>::from))?;
     Ok(d.into_any().unbind())
 }
 

@@ -9,7 +9,7 @@ use super::read::Reads;
 #[cfg(doc)]
 use super::types::ExactVector;
 use super::types::{
-    HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, SearchOptions,
+    HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, MmrSearchOptions, SearchOptions,
     SparseSearchOptions, SparseSearchResult, StoreSearchResult, StoredRecord,
 };
 #[cfg(doc)]
@@ -163,7 +163,7 @@ macro_rules! read_api {
         ///
         /// # Errors
         /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for the query; `InvalidParameter` for
-        /// a bad `with_ties` / `max_results` pair; `StorePoisoned`; `Io` / `CorruptIndex` when a
+        /// a tie cap `<= k`; `StorePoisoned`; `Io` / `CorruptIndex` when a
         /// payload cannot be read.
         pub fn search<T: FloatElem>(
             &self,
@@ -178,7 +178,7 @@ macro_rules! read_api {
         /// and equal to brute force. Expired records are skipped.
         ///
         /// # Errors
-        /// `InvalidParameter` for a bad `with_ties` / `max_results` pair; `StorePoisoned`; `Io` /
+        /// `InvalidParameter` for a tie cap `<= k`; `StorePoisoned`; `Io` /
         /// `CorruptIndex` when a payload cannot be read.
         pub fn search_sparse(
             &self,
@@ -196,7 +196,7 @@ macro_rules! read_api {
         /// `w_sparse` come from `opts`; expired records are skipped.
         ///
         /// # Errors
-        /// `InvalidParameter` for a non-cosine store or a bad `with_ties` / `max_results` pair;
+        /// `InvalidParameter` for a non-cosine store or a tie cap `<= k`;
         /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for `query`; `StorePoisoned`; `Io` /
         /// `CorruptIndex` when a payload cannot be read. Every weight pair is valid: the exact key
         /// stays below `2^127`.
@@ -263,25 +263,23 @@ macro_rules! read_api {
 
         /// Exact `i16` Maximal Marginal Relevance (MMR) search, on cosine stores only.
         ///
-        /// The candidates are the hits [`Self::search`] returns for `k = max(fetch_k, opts.k)` and the
-        /// same options: `score_threshold` and `dedup_by_doc_id` apply before the re-rank, which then
+        /// The candidates are the hits [`Self::search`] returns for `k = max(opts.fetch_k, opts.k)`
+        /// and the same options: `score_threshold` and `dedup_by_doc_id` apply before the re-rank, which then
         /// picks `opts.k` of them.
         ///
-        /// Relevance and redundancy are both cosine, so `lambda_mult` weighs two quantities on the
+        /// Relevance and redundancy are both cosine, so `opts.lambda_mult` weighs two quantities on the
         /// same [-1, 1] scale. Dot / L2 stores are rejected rather than silently ranked by cosine.
         ///
         /// # Errors
-        /// `InvalidParameter` on a Dot or L2 store, with `with_ties` / `max_results`, or for
-        /// `lambda_mult` outside `[0, 1]`; `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for
+        /// `InvalidParameter` on a Dot or L2 store, for `lambda_mult` outside `[0, 1]` or a
+        /// `score_threshold` that is not finite; `FilterError`; `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for
         /// `query`; `StorePoisoned`; `Io` / `CorruptIndex` when a payload cannot be read.
         pub fn search_mmr<T: FloatElem>(
             &self,
             query: &[T],
-            fetch_k: usize,
-            lambda_mult: f32,
-            opts: &SearchOptions,
+            opts: &MmrSearchOptions,
         ) -> Result<StoreSearchResult> {
-            Searches::search_mmr(self, query, fetch_k, lambda_mult, opts)
+            Searches::search_mmr(self, query, opts)
         }
     };
 }
@@ -353,6 +351,7 @@ impl Versioned for StoreView {
         &self,
         filters: impl Iterator<Item = &'a FilterExpr> + Clone,
     ) -> Result<Arc<StoreInner>> {
+        filters.clone().try_for_each(FilterExpr::check_operands)?;
         let mut version = self.version.lock().unwrap_or_else(PoisonError::into_inner);
         version.wal_sync.check()?;
         for expr in filters {
