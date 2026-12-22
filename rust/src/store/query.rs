@@ -1,7 +1,7 @@
 //! Dense, sparse, hybrid, batch and MMR search entry points of `VerifiedStore`.
 
 use super::VerifiedStore;
-use super::search::{ById, OwnedCandidates, empty_cert};
+use super::search::{ById, OwnedCandidates, cosine_score, empty_cert};
 use super::types::{
     HybridSearchHit, HybridSearchOptions, HybridSearchResult, SearchOptions, SparseSearchHit,
     SparseSearchOptions, SparseSearchResult, StoreSearchResult,
@@ -276,7 +276,7 @@ impl VerifiedStore {
                 id: guard.slot_to_id[slot],
                 doc_id: guard.slot_to_doc_id[slot].clone(),
                 score: key as f64 / s_ref_sq,
-                dense_score: dot as f64 / s_ref_sq,
+                dense_score: cosine_score(dot),
                 sparse_score: s,
                 payload: guard.payloads.read_value(slot)?,
             });

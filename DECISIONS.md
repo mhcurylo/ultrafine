@@ -830,3 +830,12 @@ Amends D-121.
 **Costs:** `get` from Python 0.46 -> 0.79 us, from building a `uuid.UUID`; 0.20 us with integer ids. The nil UUID equals 0. `from_name` is not collision-proof for names an attacker chooses.
 **Revive if:** users need arbitrary string ids back from the core store, not only from the adapters.
 **Refs:** a32d584; `rust/src/record_id.rs`, `python/src/ids.rs`.
+
+## D-124 IMPLEMENTED: Emitted scores are rounded toward the side that passes their own threshold; an L2 raw threshold is `distance <= t` (2026-12-22)
+Amends D-022.
+**Decision:** Thresholds stay exact integer predicates. `score` and `raw_score` are the last `f64` that passes them: Cosine, Dot, the L2 `score` and the hybrid `dense_score` round down, the L2 distance rounds up. So a hit is kept exactly when its emitted value compares with `t`. With `threshold_on_raw`, an L2 store keeps `raw_score <= t`; `t < 0` keeps nothing. The hybrid `score` (no threshold) stays the plain `f64` conversion of its key. `VerifiedIndex` `f32` scores, which MMR ranks by, are unchanged.
+**Why:** Scores took one (Cosine) to five (L2 `score`) nearest roundings, so 46% of hits failed a threshold equal to their own score (2,740 of 6,000 checks, 200 records, dim 8); with directed rounding none do. The L2 raw threshold kept `raw_score >= t`, the far records, and the fetch loop's stop rule assumes that lower-ranked hits fail once one fails: `t = 30` on distances 1 to 40 gave 11 hits for `k = 40` and none for `k = 2`. LangChain's FAISS store also uses `<=` for L2.
+**Rejected:** comparing thresholds in `f64` (gives up the exact predicate); documenting the mismatch with a `nextafter` workaround (every caller has to know it); a fixed correction of one or two steps (the L2 `score` was up to three off).
+**Costs:** About 15 to 30 ns per returned hit. Python, 20k x 384, 1 thread, Apple M5 (smoke only): `k = 10` within 1%, `k = 100` over a 400-record filter up to 5% (L2, 62.7 -> 65.8 us). The L2 `score` no longer equals `1 / (1 + raw_score)` to the last bit.
+**Revive if:** never for the exact predicate (D-022); the rounding, if scores are ever emitted in a type other than `f64`.
+**Refs:** 9649959 (L2 threshold); `rust/src/store/search.rs` (`ExactScore::emitted`), `rust/src/threshold.rs`, golden transcripts in `rust/tests/component_cross_arch.rs`; D-022, D-068.

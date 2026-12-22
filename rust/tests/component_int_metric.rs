@@ -80,7 +80,8 @@ fn dot(a: &[i16], b: &[i16]) -> i128 {
         .sum()
 }
 
-/// Brute-force top-k `(slot, score)` under the exact integer key.
+/// Brute-force top-k `(slot, score)` under the exact integer key; `score` is the plain `f64`
+/// formula, up to four `f64` steps from the exact value.
 fn oracle(
     metric: Metric,
     docs: &[(Vec<i16>, u64)],
@@ -155,7 +156,13 @@ fn integer_dot_and_l2_match_brute_force() {
                         want.iter().map(|&(i, _)| format!("r{i:04}")).collect();
                     assert_eq!(got_ids, want_ids, "{metric:?} q{qi} k{k} {filter:?}");
                     for (h, &(_, sc)) in got.hits.iter().zip(&want) {
-                        assert_eq!(h.score.to_bits(), sc.to_bits(), "{metric:?} q{qi}");
+                        let steps =
+                            |a: f64, b: f64| (a.to_bits() as i64 - b.to_bits() as i64).abs();
+                        assert!(
+                            steps(h.score, sc) <= 4,
+                            "{metric:?} q{qi}: {} {sc}",
+                            h.score
+                        );
                     }
                 }
             }

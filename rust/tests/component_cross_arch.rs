@@ -173,9 +173,9 @@ fn golden_search_transcript() {
 }
 
 const GOLDEN: [&str; 3] = [
-    "c75e75847264195889489d18dfd5ccf55062c49719dbc16a7f5a738ed1c33fac",
-    "13b5af8b3f9062f34684458974ff9d5f0b408cb69d7608e5627784fccc09289e",
-    "6a1ab25589a20215bef064ce25fdb063fadc711e28ed76853845f23d7daab954",
+    "666f2465740a64dd142cc5ee83e22eaba0e54fad9d42e02a64c6688a3e438d76",
+    "05da8c36dca1b5bae8234356d4d5dfa036aa6cff20e84069967cb042a6b99425",
+    "ee519f3893884464dba1fcf70a14b935488b13172899d376e7dd7ce69ea292a1",
 ];
 
 /// MMR transcript (cosine stores only): filtered and unfiltered, several `lambda_mult` values
@@ -241,4 +241,4 @@ fn mmr_rejects_dot_and_l2_stores() {
     }
 }
 
-const GOLDEN_MMR: &str = "dca9e5689cceb981dc86c2a8fc67f40d290c63ff2f9d178c1b213cc2b825aed8";
+const GOLDEN_MMR: &str = "c4bfeeaa2f4f4a323373708d7691d0e9c5aa1865b6ce4f13f090ceb4b11be13a";

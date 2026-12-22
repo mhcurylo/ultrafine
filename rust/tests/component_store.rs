@@ -1891,7 +1891,7 @@ fn delete_last_record_of_a_doc_id_in_main_and_delta() {
     check(&model);
 }
 
-/// Cosine `raw_score` is `D / S_REF^2` rounded once from the exact dot `D`: dots `S_REF^2 - 1`
+/// Cosine `raw_score` is `D / S_REF^2` rounded down from the exact dot `D`: dots `S_REF^2 - 1`
 /// and `S_REF^2 - 2` differ by 1 part in 2^30, collide in `f32` (both `1.0`), and stay distinct
 /// and ordered in `search`, `search_batch` and `search_mmr`.
 #[test]
@@ -1915,11 +1915,10 @@ fn cosine_raw_score_separates_adjacent_dots() {
 
     // Query codes `(S_REF, 1)`: `D = S_REF^2 + y`.
     let q = vec![s, 1.0];
-    let s_ref_sq = (S_REF * S_REF) as f64;
-    let want = [
-        ("a", (S_REF * S_REF - 1) as f64 / s_ref_sq),
-        ("b", (S_REF * S_REF - 2) as f64 / s_ref_sq),
-    ];
+    // In [1/2, 1) an `f64` is `m / 2^53`; rounded down, `m = floor(D 2^53 / S_REF^2)`.
+    let s2 = i128::from(S_REF * S_REF);
+    let floor = |d: i128| ((d << 53) / s2) as f64 / (1u64 << 53) as f64;
+    let want = [("a", floor(s2 - 1)), ("b", floor(s2 - 2))];
     assert_eq!(want[0].1 as f32, want[1].1 as f32);
     assert!(want[0].1 > want[1].1 && want[0].1 < 1.0);
 
@@ -2153,4 +2152,91 @@ fn l2_raw_threshold_keeps_near_hits_for_every_k() {
     assert_eq!(ids(&at_7, 2, 0.0), [7]);
     assert_eq!(ids(&at_7, 2, -0.0), [7]);
     assert!(ids(&at_7, 2, -5e-324).is_empty());
+}
+
+/// `score_threshold` keeps exactly the hits whose emitted value compares with it, thresholds
+/// taken from the hits themselves and their `f64` neighbours included.
+#[test]
+fn thresholds_agree_with_the_emitted_scores() {
+    let dim = 8;
+    for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+        let store = VerifiedStore::in_memory(Some(dim), metric).unwrap();
+        let recs = (0..60u64)
+            .map(|i| UpsertRecord::new(make_vec(dim, 1 + i, 0.5 + i as f32 * 0.1)).with_id(i))
+            .collect();
+        store.upsert(recs).unwrap();
+        for seed in 0..3 {
+            let q = make_vec(dim, 900 + seed, 2.0);
+            let all = SearchOptions::default().with_k(60);
+            let hits = store.search(&q, &all).unwrap().hits;
+            for on_raw in [false, true] {
+                let value = |h: &ultrafine_vec::StoreSearchHit| {
+                    if on_raw { h.raw_score } else { h.score }
+                };
+                let keeps = |v: f64, t: f64| {
+                    if on_raw && metric == Metric::L2 {
+                        v <= t
+                    } else {
+                        v >= t
+                    }
+                };
+                for h in &hits {
+                    let v = value(h);
+                    for t in [v.next_down(), v, v.next_up()] {
+                        let opts = all
+                            .clone()
+                            .with_score_threshold(t)
+                            .with_threshold_on_raw(on_raw);
+                        let got = store.search(&q, &opts).unwrap().hits;
+                        let want = hits.iter().filter(|h| keeps(value(h), t));
+                        assert!(got.iter().eq(want), "{metric:?} on_raw={on_raw} t={t:e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The codes of `(1, 1, 1, 1) / 2` have a squared norm above `S_REF^2`: the cosine of the vector
+/// with itself is emitted as exactly 1, with its negative as -1, by `search` and `search_hybrid`.
+#[test]
+fn identical_vectors_score_one() {
+    let store = VerifiedStore::in_memory(Some(4), Metric::Cosine).unwrap();
+    let recs = [1.0f32, -1.0]
+        .iter()
+        .zip(1u64..)
+        .map(|(&x, id)| UpsertRecord::new(vec![x; 4]).with_id(id))
+        .collect();
+    store.upsert(recs).unwrap();
+    let codes = store
+        .list_page(None, 1, None, true)
+        .unwrap()
+        .vectors
+        .unwrap()[0]
+        .codes
+        .clone();
+    let s2 = ultrafine_vec::S_REF * ultrafine_vec::S_REF;
+    let sum: i64 = codes.iter().map(|&c| i64::from(c) * i64::from(c)).sum();
+    assert!(sum > s2, "{sum}");
+
+    let q = [1.0f32; 4];
+    let raw = |t: Option<f64>| -> Vec<(f64, f64)> {
+        let opts = SearchOptions::default()
+            .with_score_threshold(t)
+            .with_threshold_on_raw(true);
+        let hits = store.search(&q, &opts).unwrap().hits;
+        hits.iter().map(|h| (h.score, h.raw_score)).collect()
+    };
+    assert_eq!(raw(None), [(1.0, 1.0), (0.0, -1.0)]);
+    assert_eq!(raw(Some(1.0)), [(1.0, 1.0)]);
+    assert_eq!(raw(Some(-1.0)).len(), 2);
+    assert!(raw(Some(1.0f64.next_up())).is_empty());
+
+    let sparse = ultrafine_vec::SparseVector::new(vec![1], vec![1]).unwrap();
+    let hybrid = ultrafine_vec::HybridSearchOptions::default().with_weights(1, 0);
+    let hits = store.search_hybrid(&q, &sparse, &hybrid).unwrap().hits;
+    let dense: Vec<f64> = hits.iter().map(|h| h.dense_score).collect();
+    assert_eq!(dense, [1.0, -1.0]);
+    // The key itself is not clamped.
+    assert_eq!(hits[0].score, sum as f64 / s2 as f64);
 }

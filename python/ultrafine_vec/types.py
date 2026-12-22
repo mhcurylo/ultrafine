@@ -165,7 +165,12 @@ class SearchHit(TypedDict):
     id: RecordId
     doc_id: str | None
     score: float
+    """Higher is better: cosine and L2 in ``[0, 1]``, dot the inner product. Rounded down from the
+    exact value: ``score_threshold=t`` keeps the hit exactly when ``score >= t``."""
     raw_score: float
+    """Cosine in ``[-1, 1]``, inner product or L2 distance. Cosine and dot are rounded down, the
+    distance up: with ``threshold_on_raw``, ``score_threshold=t`` keeps the hit exactly when
+    ``raw_score >= t``, on L2 stores when ``raw_score <= t``."""
     payload: dict[str, JsonValue]
 
 
@@ -192,9 +197,10 @@ class HybridHit(TypedDict):
     id: RecordId
     doc_id: str | None
     score: float
-    """``w_dense * dense_score + w_sparse * sparse_score`` (a rounding of the exact key)."""
+    """``w_dense * dense_score + w_sparse * sparse_score``: the exact key converted to a float
+    with at most two roundings, not clamped. With weights 1 and 0 it can differ from ``dense_score`` in the last bits."""
     dense_score: float
-    """Exact INT16-ref cosine, as ``search`` returns it."""
+    """Exact INT16-ref cosine, as ``raw_score`` of ``search``."""
     sparse_score: int
     """Exact integer ``sum(q_j * w_j)`` (``0`` without a shared term)."""
     payload: dict[str, JsonValue]

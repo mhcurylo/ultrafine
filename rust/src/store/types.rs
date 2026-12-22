@@ -478,9 +478,14 @@ pub struct StoreSearchHit {
     pub id: RecordId,
     /// Document id, if the record has one.
     pub doc_id: Option<String>,
-    /// Canonical higher-is-better score (`[0, 1]` for Cosine and L2; raw inner product for Dot).
+    /// Canonical higher-is-better score (`[0, 1]` for Cosine and L2; raw inner product for Dot):
+    /// the exact value rounded down to `f64`. A `score_threshold` of `t` keeps the hit exactly
+    /// when `score >= t`.
     pub score: f64,
-    /// Raw metric value (`cosine` in `[-1, 1]`, `dot` inner product, or `l2` Euclidean distance `>= 0`).
+    /// Raw metric value (`cosine` in `[-1, 1]`, `dot` inner product, or `l2` Euclidean distance `>= 0`):
+    /// the exact value rounded to `f64`, down for Cosine and Dot, up for L2. A `score_threshold`
+    /// of `t` with `threshold_on_raw` keeps the hit exactly when `raw_score >= t`, on L2 when
+    /// `raw_score <= t`.
     pub raw_score: f64,
     /// Payload, a JSON object.
     pub payload: Value,
@@ -518,9 +523,11 @@ pub struct HybridSearchHit {
     pub id: RecordId,
     /// Document id, if the record has one.
     pub doc_id: Option<String>,
-    /// `w_dense·dense_score + w_sparse·sparse_score`, a rounding of the exact key.
+    /// `w_dense·dense_score + w_sparse·sparse_score`: the exact key converted to `f64` with at
+    /// most two roundings, not clamped. With weights `(1, 0)` it can differ from `dense_score` in the last bits.
     pub score: f64,
-    /// Exact `INT16`-ref cosine (`D / S_REF^2`).
+    /// Exact `INT16`-ref cosine `D / S_REF^2`, clamped to `[-1, 1]` and rounded down, as
+    /// [`StoreSearchHit::raw_score`].
     pub dense_score: f64,
     /// Exact integer sparse score (`0` without a shared term).
     pub sparse_score: u64,

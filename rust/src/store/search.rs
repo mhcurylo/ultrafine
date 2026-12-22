@@ -22,14 +22,12 @@ pub(super) struct RankedHit {
     pub(super) slot: usize,
     pub(super) id: RecordId,
     pub(super) doc_id: Option<String>,
-    pub(super) score: f64,
-    pub(super) raw_score: f64,
-    /// The exact integer behind `score` / `raw_score` (`score_threshold` compares this).
     pub(super) exact: ExactScore,
 }
 
-/// What a presented score is a rounding of. Equal values are an exact tie.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What a hit is ranked by, `score_threshold` compares and the emitted scores are roundings of.
+/// Equal values are an exact tie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ExactScore {
     /// Cosine: the exact `INT16`-ref dot `D` (value `D / S_REF^2`; `0` for a zero vector).
     Cosine(i64),
@@ -39,11 +37,37 @@ pub(super) enum ExactScore {
     L2(u128),
 }
 
-/// Cosine value `D / S_REF^2` of an exact `INT16`-ref dot, unclamped. Unit codes give
-/// `|D| <= ‖c_q‖ ‖c_d‖ ≈ S_REF^2 < 2^53`, so both conversions are exact and the result is one
-/// correctly rounded IEEE-754 division: distinct `D` map to distinct values, on every target.
-pub(super) fn cosine_value(d: i64) -> f64 {
-    d as f64 / (S_REF * S_REF) as f64
+/// Move the estimate `t` to the last `f64` that `passes` before it fails at `beyond(t)`.
+/// `passes` flips once along `beyond`; `back` is the inverse of `beyond`. The estimates of
+/// [`ExactScore::emitted`] have at most five IEEE-754 roundings, which puts them at most four
+/// steps away.
+fn last_passing(
+    mut t: f64,
+    beyond: impl Fn(f64) -> f64,
+    back: impl Fn(f64) -> f64,
+    passes: impl Fn(f64) -> bool,
+) -> f64 {
+    let mut steps = 0;
+    while !passes(t) {
+        t = back(t);
+        steps += 1;
+        debug_assert!(steps <= 8, "estimate too far from the exact score");
+    }
+    while passes(beyond(t)) {
+        t = beyond(t);
+        steps += 1;
+        debug_assert!(steps <= 8, "estimate too far from the exact score");
+    }
+    t
+}
+
+/// Cosine `D / S_REF^2` of an exact `INT16`-ref dot, clamped to `[-1, 1]` and rounded down:
+/// distinct `D` in `[-S_REF^2, S_REF^2]` give distinct values (their spacing is above `2^-30`).
+pub(super) fn cosine_score(d: i64) -> f64 {
+    let estimate = (d as f64 / (S_REF * S_REF) as f64).clamp(-1.0, 1.0);
+    last_passing(estimate, f64::next_up, f64::next_down, |t| {
+        threshold::cosine_at_least(d, t, -1.0)
+    })
 }
 
 impl ExactScore {
@@ -54,20 +78,45 @@ impl ExactScore {
             Self::Dot(_) | Self::L2(_) => unreachable!("hit of a cosine store"),
         }
     }
-}
 
-impl RankedHit {
+    /// `(score, raw_score)` in `f64`. Each is the last `t` for which [`Self::passes`] holds: the
+    /// exact value rounded down, for the L2 distance rounded up. So a hit passes `t` exactly when
+    /// its emitted value is `>= t`, for the L2 distance `<= t`.
+    pub(super) fn emitted(self) -> (f64, f64) {
+        /// `S_REF^2 2^40`, exact.
+        const Q: f64 = (S_REF as f64) * (S_REF as f64) * ((1u64 << 40) as f64);
+        let last = |estimate, on_raw| {
+            last_passing(estimate, f64::next_up, f64::next_down, |t| {
+                self.passes(t, on_raw)
+            })
+        };
+        match self {
+            Self::Cosine(d) => {
+                let cos = cosine_score(d);
+                (cos.max(0.0), cos)
+            }
+            Self::Dot(p) => {
+                let s = last(p as f64 / Q, false);
+                (s, s)
+            }
+            Self::L2(num) => {
+                let dist = (num as f64 / Q).sqrt();
+                let raw =
+                    last_passing(dist, f64::next_down, f64::next_up, |t| self.passes(t, true));
+                (last(1.0 / (1.0 + dist), false), raw)
+            }
+        }
+    }
+
     /// `score >= t`; with `on_raw`, `raw_score >= t` (Cosine, Dot) or `raw_score <= t` (L2, a
     /// distance). Decided on the exact integers. A hit that fails implies that every hit ranked
     /// below it fails, which the fetch loop of [`StoreInner::ranked_in`] relies on to stop.
-    pub(super) fn passes(&self, t: f64, on_raw: bool) -> bool {
-        match self.exact {
-            ExactScore::Cosine(d) => {
-                threshold::cosine_at_least(d, t, if on_raw { -1.0 } else { 0.0 })
-            }
-            ExactScore::Dot(p) => threshold::dot_at_least(p, t),
-            ExactScore::L2(num) if on_raw => threshold::l2_dist_at_most(num, t),
-            ExactScore::L2(num) => threshold::l2_score_at_least(num, t),
+    pub(super) fn passes(self, t: f64, on_raw: bool) -> bool {
+        match self {
+            Self::Cosine(d) => threshold::cosine_at_least(d, t, if on_raw { -1.0 } else { 0.0 }),
+            Self::Dot(p) => threshold::dot_at_least(p, t),
+            Self::L2(num) if on_raw => threshold::l2_dist_at_most(num, t),
+            Self::L2(num) => threshold::l2_score_at_least(num, t),
         }
     }
 }
@@ -364,16 +413,17 @@ impl StoreInner {
         })
     }
 
-    /// Read the payloads of `ranked`.
+    /// Read the payloads and round the scores of `ranked`.
     pub(super) fn read_hits(&self, ranked: Vec<RankedHit>) -> Result<Vec<StoreSearchHit>> {
         let mut hits = Vec::with_capacity(ranked.len());
         for r in ranked {
             let payload = self.payloads.read_value(r.slot)?;
+            let (score, raw_score) = r.exact.emitted();
             hits.push(StoreSearchHit {
                 id: r.id,
                 doc_id: r.doc_id,
-                score: r.score,
-                raw_score: r.raw_score,
+                score,
+                raw_score,
                 payload,
             });
         }
@@ -423,7 +473,7 @@ impl StoreInner {
             let lowest_below_thresh = opts.score_threshold.is_some_and(|t| {
                 raw_hits
                     .last()
-                    .is_some_and(|h| !h.passes(t, opts.threshold_on_raw))
+                    .is_some_and(|h| !h.exact.passes(t, opts.threshold_on_raw))
             });
 
             let mut ranked = if plan.needs_dedup {
@@ -433,7 +483,7 @@ impl StoreInner {
             };
 
             if let Some(thresh) = opts.score_threshold {
-                ranked.retain(|h| h.passes(thresh, opts.threshold_on_raw));
+                ranked.retain(|h| h.exact.passes(thresh, opts.threshold_on_raw));
             }
 
             if ranked.len() >= k || target_fetch >= total_candidates || lowest_below_thresh {
@@ -449,7 +499,7 @@ impl StoreInner {
         }
     }
 
-    /// Map an engine cosine result onto store hits (ids, clamped scores).
+    /// Map an engine cosine result onto store hits; the cosine with a zero vector is 0.
     pub(super) fn cosine_hits(
         &self,
         n_q: u64,
@@ -458,18 +508,11 @@ impl StoreInner {
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, d) in res.indices.into_iter().zip(res.raw_scores_i64) {
             let zero = n_q == 0 || self.doc_norms_q20[slot] == 0;
-            let (cos, d) = if zero {
-                (0.0, 0)
-            } else {
-                (cosine_value(d).clamp(-1.0, 1.0), d)
-            };
             hits.push(RankedHit {
                 slot,
                 id: self.slot_to_id[slot],
                 doc_id: self.slot_to_doc_id[slot].clone(),
-                score: cos.clamp(0.0, 1.0),
-                raw_score: cos,
-                exact: ExactScore::Cosine(d),
+                exact: ExactScore::Cosine(if zero { 0 } else { d }),
             });
         }
         (hits, res.cert)
@@ -582,7 +625,7 @@ impl StoreInner {
     }
 
     /// Map an engine Dot / L2 result (already ranked by the exact integer key) onto store hits.
-    /// Scores are presentations of exact integers: with `x = N u / (2^20 S_REF)`,
+    /// Hits carry exact integers: with `x = N u / (2^20 S_REF)`,
     /// `<x_q, x_d> = N_q N_d D / (S_REF^2 2^40)` and
     /// `||x_q - x_d||^2 = (N_q^2 U_q + N_d^2 U_d - 2 N_q N_d D) / (S_REF^2 2^40)`.
     pub(super) fn metric_hits(
@@ -591,7 +634,6 @@ impl StoreInner {
         n_q: u64,
         res: crate::SearchResult,
     ) -> (Vec<RankedHit>, SearchCertificate) {
-        let denom = (S_REF as f64) * (S_REF as f64) * ((1u64 << 40) as f64);
         let nq = i128::from(n_q);
         let u_q: i128 = q_padded
             .iter()
@@ -606,24 +648,90 @@ impl StoreInner {
                 .rec(slot);
             let nd = i128::from(rec.norm_q20);
             let cross = nq * nd * i128::from(dot);
-            let (score, raw_score, exact) = if self.metric == Metric::Dot {
-                let d = cross as f64 / denom;
-                (d, d, ExactScore::Dot(cross))
+            let exact = if self.metric == Metric::Dot {
+                ExactScore::Dot(cross)
             } else {
                 // Exactly `||N_q u_q - N_d u_d||^2 >= 0`: every returned dot is exact.
                 let num = (nq * nq * u_q + nd * nd * i128::from(rec.u_sq) - 2 * cross).max(0);
-                let dist = (num as f64 / denom).sqrt();
-                (1.0 / (1.0 + dist), dist, ExactScore::L2(num as u128))
+                ExactScore::L2(num as u128)
             };
             hits.push(RankedHit {
                 slot,
                 id: self.slot_to_id[slot],
                 doc_id: self.slot_to_doc_id[slot].clone(),
-                score,
-                raw_score,
                 exact,
             });
         }
         (hits, res.cert)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Both emitted values pass, the next `f64` beyond fails, and neither is `-0.0`.
+    fn assert_flips_at_emitted(x: ExactScore) {
+        let (score, raw) = x.emitted();
+        let l2 = matches!(x, ExactScore::L2(_));
+        for (t, on_raw) in [(score, false), (raw, true)] {
+            let beyond = if l2 && on_raw {
+                t.next_down()
+            } else {
+                t.next_up()
+            };
+            assert!(x.passes(t, on_raw), "{x:?} on_raw={on_raw} t={t:e}");
+            assert!(!x.passes(beyond, on_raw), "{x:?} on_raw={on_raw} t={t:e}");
+            assert!(t != 0.0 || t.is_sign_positive(), "{x:?} on_raw={on_raw}");
+        }
+    }
+
+    #[test]
+    fn emitted_scores_at_the_edges() {
+        let s2 = S_REF * S_REF;
+        for d in [0, 1, s2 / 2, s2 - 1, s2, s2 + 1, 2 * s2] {
+            assert_flips_at_emitted(ExactScore::Cosine(d));
+            assert_flips_at_emitted(ExactScore::Cosine(-d));
+        }
+        // |D| >= S_REF^2 clamps, and D < 0 has the canonical score 0.
+        assert_eq!(ExactScore::Cosine(s2 + 1).emitted(), (1.0, 1.0));
+        assert_eq!(ExactScore::Cosine(-s2 - 1).emitted(), (0.0, -1.0));
+        // Integers whose estimates are the farthest from the exact value seen in a random search
+        // of 6e7: one step low / two high (Dot, L2 distance), two low / three high (L2 score).
+        for n in [
+            0,
+            1,
+            154_742_504_917_671_973_845_204_991,
+            2_305_843_009_336_276_736,
+            604_462_909_907_322_565_296_129,
+            1_237_940_039_391_122_094_848_737_280,
+            1_237_940_039_311_026_246_178_045_953,
+            19_807_040_631_906_587_640_546_197_504,
+        ] {
+            assert_flips_at_emitted(ExactScore::Dot(n));
+            assert_flips_at_emitted(ExactScore::Dot(-n));
+            assert_flips_at_emitted(ExactScore::L2(n as u128));
+        }
+        assert_eq!(ExactScore::Dot(0).emitted(), (0.0, 0.0));
+        assert_eq!(ExactScore::L2(0).emitted(), (1.0, 0.0));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// Stored norms are below `2^40`, so `|P| < 2^111` and `num < 2^113`.
+        #[test]
+        fn thresholds_flip_exactly_at_the_emitted_score(
+            d in -2 * S_REF * S_REF..=2 * S_REF * S_REF,
+            n in any::<u128>(),
+            bits in 1u32..=113,
+        ) {
+            let n = n >> (128 - bits);
+            assert_flips_at_emitted(ExactScore::Cosine(d));
+            assert_flips_at_emitted(ExactScore::Dot((n >> 2) as i128));
+            assert_flips_at_emitted(ExactScore::Dot(-((n >> 2) as i128)));
+            assert_flips_at_emitted(ExactScore::L2(n));
+        }
     }
 }
