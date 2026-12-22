@@ -1892,21 +1892,32 @@ def test_update_needs_a_vector_or_a_payload() -> None:
     assert not store.update(9, vector=[0.0, 1.0]) and not store.update(9, payload={})
 
 
-def test_fortran_ordered_matrices_are_refused() -> None:
+def test_matrices_not_in_row_major_order_are_refused() -> None:
     v = np.arange(1, 13, dtype=np.float32).reshape(3, 4)
     store = VerifiedStore.in_memory(dim=4)
     index = VerifiedIndex.from_numpy(v)
     rows = np.zeros(1, dtype=np.int64)
-    for m in (np.asfortranarray(v), np.asfortranarray(v.astype(np.float64)), v.reshape(4, 3).T):
+    # Every matrix has 4 columns, so only its layout is wrong.
+    layouts: list[Callable[[np.ndarray], np.ndarray]] = [
+        np.asfortranarray,
+        lambda x: x.reshape(4, 3).T,
+        lambda x: np.repeat(x, 2, axis=1)[:, ::2],
+        lambda x: np.repeat(x, 2, axis=0)[::2, :],
+        lambda x: x[::-1],
+        lambda x: x[:, ::-1],
+    ]
+    for m in [f(x) for f in layouts for x in (v, v.astype(np.float64))]:
         calls: list[Callable[[], object]] = [
             lambda: store.upsert(m),
             lambda: store.search_batch(m),
             lambda: VerifiedIndex.from_numpy(m),
             lambda: index.search_batch(m),
             lambda: index.search_batch_filtered(m, rows),
+            lambda: store.search(v[0, ::-1]),
+            lambda: index.search(v[0, ::-1]),
         ]
         for call in calls:
-            with pytest.raises(UltrafineValueError, match="C-contiguous"):
+            with pytest.raises(UltrafineValueError, match=r"C-contiguous: use np\.ascontiguousarray"):
                 call()
     assert len(store) == 0
     # Read by row, whatever the layout.

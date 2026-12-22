@@ -67,7 +67,7 @@ Crashes and errors:
 - Rust: a payload is a `Payload`, a JSON object by type. Build one with `payload!({"a": 1})`, from a `serde_json::Map`, or with `Payload::try_from(value)`. Indexing a missing key gives `null`, as with `serde_json::Value`. A NaN or infinite number inside `payload!` or `json!` still becomes `null`: `serde_json` converts it before this crate sees it.
 - Rust: `update` takes a vector and a payload; `update_vector` and `update_payload` change one of them.
 - Rust: `with_ties` takes a `TiePolicy` (`Cut`, `IncludeAll`, `IncludeUpTo(n)`), and `search_mmr` takes `MmrSearchOptions`.
-- Rust: `ThreadBudget::Pool` holds a `ThreadPool` of this crate instead of rayon's, so a budget no longer takes a pool that you built, and the fields of `ListCursor` are private.
+- Rust: `ThreadBudget::Pool` holds a `ThreadPool` of this crate instead of rayon's, so a budget no longer takes a pool that you built, and the fields of `ListCursor` and `ScrubCursor` are private. Both convert to and from tuples of integers.
 - Rust: `VerifiedStore::options()` replaces the separate constructors and `StoreConfig`. Reads return `Result`. `f32` and `f64` share one set of methods. Sparse and hybrid search have their own option types.
 - Rust: most public structs and enums are `#[non_exhaustive]`, so later releases can add fields without breaking code.
 - `score` and `raw_score` change in their last digits. `state_hash` changes for every store.

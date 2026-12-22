@@ -815,18 +815,38 @@ impl VerifyReport {
     }
 }
 
-/// Resume point for [`VerifiedStore::scrub`].
+/// Opaque resume point for [`VerifiedStore::scrub`], from [`ScrubProgress::next`].
+///
+/// To keep one outside Rust, use serde or the conversions to and from `(u64, u64, usize, usize)`.
+/// The meaning of the four numbers is not part of the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrubCursor {
     /// Main generation the cursor belongs to; a different Main restarts the scrub.
-    pub gen_id: u64,
+    pub(super) gen_id: u64,
     /// Delta chunk id the cursor is in, `0` for Main. A chunk merged away between steps
     /// resumes at the start of the first chunk with a larger id (the one it was merged into).
-    pub chunk: u64,
+    pub(super) chunk: u64,
     /// Index into the checksummed files of that directory.
-    pub file: usize,
+    pub(super) file: usize,
     /// Next block of that file.
-    pub block: usize,
+    pub(super) block: usize,
+}
+
+impl From<ScrubCursor> for (u64, u64, usize, usize) {
+    fn from(c: ScrubCursor) -> Self {
+        (c.gen_id, c.chunk, c.file, c.block)
+    }
+}
+
+impl From<(u64, u64, usize, usize)> for ScrubCursor {
+    fn from((gen_id, chunk, file, block): (u64, u64, usize, usize)) -> Self {
+        Self {
+            gen_id,
+            chunk,
+            file,
+            block,
+        }
+    }
 }
 
 /// A damaged block or file found by [`VerifiedStore::scrub`].

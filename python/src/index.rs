@@ -36,16 +36,16 @@ type SearchBatch<'py> = (
 );
 
 /// `$f32` or `$f64` with `$s` bound to the contiguous values of `$array`, a [`FloatArray`];
-/// `UltrafineValueError` with `$message` if they are not in row-major order.
+/// `UltrafineValueError` naming the array as `$what` if they are not in row-major order.
 macro_rules! by_dtype {
-    ($array:expr, $message:literal, |$s:ident| $f32:expr, $f64:expr) => {
+    ($array:expr, $what:literal, |$s:ident| $f32:expr, $f64:expr) => {
         match &$array {
             FloatArray::F32(a) => {
-                let $s = c_slice(a, $message)?;
+                let $s = c_slice(a, $what)?;
                 $f32
             }
             FloatArray::F64(a) => {
-                let $s = c_slice(a, $message)?;
+                let $s = c_slice(a, $what)?;
                 $f64
             }
         }
@@ -75,7 +75,7 @@ impl PyVerifiedIndex {
         }
         let inner = by_dtype!(
             embeddings,
-            "embeddings must be C-contiguous (use np.ascontiguousarray)",
+            "embeddings",
             |rows| py.detach_checked(|| match mmap_path {
                 Some(ref p) => RustIndex::from_f32_mmap(dim, rows, p),
                 None => RustIndex::from_f32_in_memory(dim, rows),
@@ -152,7 +152,7 @@ impl PyVerifiedIndex {
         let threads = threads_from(threads).map_err(to_py_err)?;
         let res = by_dtype!(
             query,
-            "query must be contiguous",
+            "query",
             |q| py.detach_checked(|| self.inner.search_f32(q, k, threads)),
             py.detach_checked(|| self.inner.search_f64(q, k, threads))
         )
@@ -177,7 +177,7 @@ impl PyVerifiedIndex {
         let threads = threads_from(threads).map_err(to_py_err)?;
         let (res, t) = by_dtype!(
             query,
-            "query must be contiguous",
+            "query",
             |q| py.detach_checked(|| self.inner.search_f32_timed(q, k, threads)),
             py.detach_checked(|| self.inner.search_f64_timed(q, k, threads))
         )
@@ -222,7 +222,7 @@ impl PyVerifiedIndex {
         // One batched pass-1 scan over the codes (identical to per-query search).
         let results = by_dtype!(
             queries,
-            "queries must be C-contiguous",
+            "queries",
             |q| py.detach_checked(|| self.inner.search_batch_f32(q, eff_k, threads)),
             py.detach_checked(|| self.inner.search_batch_f64(q, eff_k, threads))
         )
@@ -280,7 +280,7 @@ impl PyVerifiedIndex {
         }
         let results = by_dtype!(
             queries,
-            "queries must be C-contiguous",
+            "queries",
             |q| py.detach_checked(|| self
                 .inner
                 .search_batch_filtered_f32(q, &ids_usize, k, threads)),
@@ -334,7 +334,7 @@ impl PyVerifiedIndex {
         }
         let res = by_dtype!(
             query,
-            "query must be contiguous",
+            "query",
             |q| py.detach_checked(|| self.inner.search_filtered_f32(q, &ids_usize, k, threads)),
             py.detach_checked(|| self.inner.search_filtered_f64(q, &ids_usize, k, threads))
         )
@@ -363,7 +363,7 @@ impl PyVerifiedIndex {
             .map_err(|_| value_err("mask must be a contiguous 1D bool array"))?;
         let res = by_dtype!(
             query,
-            "query must be contiguous",
+            "query",
             |q| py.detach_checked(|| self
                 .inner
                 .search_filtered_mask_f32(q, mask_slice, k, threads)),
@@ -398,7 +398,7 @@ impl PyVerifiedIndex {
         let mut q_i16 = vec![0i16; dim];
         by_dtype!(
             query,
-            "query must be contiguous",
+            "query",
             |q| quantize_f32_to_i16_padded(q, &mut q_i16),
             quantize_f64_to_i16_padded(q, &mut q_i16)
         )

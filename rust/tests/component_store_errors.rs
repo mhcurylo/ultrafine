@@ -282,12 +282,7 @@ fn scrub_resumes_from_a_cursor_in_an_unknown_chunk() {
     s.upsert(vec![rec("a", 0.0), rec("b", 1.0)]).unwrap();
     s.checkpoint().unwrap();
     let first = s.scrub(None, u64::MAX).unwrap();
-    let cursor = ScrubCursor {
-        gen_id: first.gen_id,
-        chunk: 9_999,
-        file: 0,
-        block: 0,
-    };
+    let cursor = ScrubCursor::from((first.gen_id, 9_999, 0, 0));
     let again = s.scrub(Some(cursor), u64::MAX).unwrap();
     assert!(again.issues.is_empty());
     assert!(!again.restarted);

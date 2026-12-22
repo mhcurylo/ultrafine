@@ -721,12 +721,7 @@ impl PyVerifiedStore {
         #[pyo3(from_py_with = arg)] cursor: Option<(u64, u64, usize, usize)>,
         #[pyo3(from_py_with = arg)] max_bytes: u64,
     ) -> PyResult<Py<PyAny>> {
-        let cursor = cursor.map(|(gen_id, chunk, file, block)| ScrubCursor {
-            gen_id,
-            chunk,
-            file,
-            block,
-        });
+        let cursor = cursor.map(ScrubCursor::from);
         let p = py
             .detach_checked(|| self.inner.scrub(cursor, max_bytes))
             .map_err(to_py_err)?;

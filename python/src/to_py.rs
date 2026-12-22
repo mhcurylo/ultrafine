@@ -235,6 +235,7 @@ pub(crate) fn scrub_to_py(py: Python<'_>, p: &ScrubProgress) -> PyResult<Py<PyAn
         issues.append(id)?;
     }
     d.set_item("issues", issues)?;
-    d.set_item("next", p.next.map(|c| (c.gen_id, c.chunk, c.file, c.block)))?;
+    let next = p.next.map(<(u64, u64, usize, usize)>::from);
+    d.set_item("next", next)?;
     Ok(d.into_any().unbind())
 }

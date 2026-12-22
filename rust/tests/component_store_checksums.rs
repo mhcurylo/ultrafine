@@ -200,7 +200,7 @@ fn scrub_restarts_when_a_checkpoint_replaces_the_generation() {
     // A delta checkpoint keeps Main: the scrub resumes and then covers the new chunk.
     let p = store.scrub(Some(cursor), u64::MAX).unwrap();
     assert!(!p.restarted);
-    assert_eq!(p.gen_id, cursor.gen_id);
+    assert_eq!(p.gen_id, first.gen_id);
     assert!(p.issues.is_empty() && p.next.is_none());
     assert!(p.blocks_checked > 0);
     assert!(tmp.path().join("delta_000003").join("segment.bin").exists());
@@ -209,7 +209,7 @@ fn scrub_restarts_when_a_checkpoint_replaces_the_generation() {
     store.compact().unwrap();
     let p = store.scrub(Some(cursor), u64::MAX).unwrap();
     assert!(p.restarted);
-    assert_eq!(p.gen_id, cursor.gen_id + 2);
+    assert_eq!(p.gen_id, first.gen_id + 2);
     assert!(p.issues.is_empty() && p.next.is_none());
 
     // Compaction writes a fresh, fully covered generation too.
@@ -218,22 +218,12 @@ fn scrub_restarts_when_a_checkpoint_replaces_the_generation() {
     assert_eq!(check(&rep, CHECKSUMS_FILE).status, CheckStatus::Ok);
 
     // A stale cursor from a different generation pointing past the end is harmless.
-    let bogus = ScrubCursor {
-        gen_id: 999,
-        chunk: 0,
-        file: 99,
-        block: 99,
-    };
+    let bogus = ScrubCursor::from((999, 0, 99, 99));
     assert!(store.scrub(Some(bogus), u64::MAX).unwrap().restarted);
 
     // A same-generation cursor past the end of a file moves on to the next file.
     let gen_id = store.verify().unwrap().gen_id.unwrap();
-    let past_end = ScrubCursor {
-        gen_id,
-        chunk: 0,
-        file: 0,
-        block: 1_000_000,
-    };
+    let past_end = ScrubCursor::from((gen_id, 0, 0, 1_000_000));
     let p = store.scrub(Some(past_end), u64::MAX).unwrap();
     assert!(!p.restarted && p.issues.is_empty() && p.next.is_none());
     let full = store.scrub(None, u64::MAX).unwrap();

@@ -416,7 +416,8 @@ fn scrub_cursor_survives_a_chunk_merge() {
     let inside = loop {
         let p = s.scrub(cursor, 4096).unwrap();
         let next = p.next.expect("the chunks are not reached in one block");
-        if next.chunk != 0 {
+        let (_, chunk, _, _) = next.into();
+        if chunk != 0 {
             break next;
         }
         cursor = Some(next);
@@ -429,7 +430,8 @@ fn scrub_cursor_survives_a_chunk_merge() {
     .unwrap();
     s.checkpoint().unwrap();
     let ids = read_manifest(tmp.path()).unwrap().chunks;
-    assert!(!ids.contains(&inside.chunk), "merged away: {ids:?}");
+    let (_, chunk, _, _) = inside.into();
+    assert!(!ids.contains(&chunk), "merged away: {ids:?}");
     let mut cursor = Some(inside);
     let mut steps = 0;
     while let Some(c) = cursor {

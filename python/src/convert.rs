@@ -271,13 +271,12 @@ pub(super) fn extract_vector_f32_or_f64(obj: &Bound<'_, PyAny>) -> PyResult<Vec<
     if !obj.is_instance_of::<PyUntypedArray>() {
         return arg(obj);
     }
-    let contiguous = |_| value_err("query/vector must be contiguous");
     Ok(match obj.extract::<FloatArray<'_, Ix1>>()? {
         FloatArray::F32(a) => {
-            let s = a.as_slice().map_err(contiguous)?;
+            let s = c_slice(&a, "query/vector")?;
             s.iter().map(|&x| widen_f32(x)).collect()
         }
-        FloatArray::F64(a) => a.as_slice().map_err(contiguous)?.to_vec(),
+        FloatArray::F64(a) => c_slice(&a, "query/vector")?.to_vec(),
     })
 }
 
@@ -322,24 +321,28 @@ impl Vectors2D {
     }
 }
 
-/// The values of `arr` in row-major order; `UltrafineValueError` with `message` unless they are laid
-/// out that way. `as_slice` alone also takes a Fortran-ordered matrix, in column order.
+/// The values of `arr` in row-major order; `UltrafineValueError` naming the array as `what` unless
+/// they are laid out that way. `as_slice` alone also takes a Fortran-ordered matrix, in column order.
 pub(super) fn c_slice<'a, T: numpy::Element, D: Dimension>(
     arr: &'a PyReadonlyArray<'_, T, D>,
-    message: &str,
+    what: &str,
 ) -> PyResult<&'a [T]> {
+    let refused = || {
+        value_err(format!(
+            "{what} must be C-contiguous: use np.ascontiguousarray"
+        ))
+    };
     if !arr.is_c_contiguous() {
-        return Err(value_err(message));
+        return Err(refused());
     }
-    arr.as_slice().map_err(|_| value_err(message))
+    arr.as_slice().map_err(|_| refused())
 }
 
 fn extract_rows_contiguous<T: Copy + numpy::Element>(
     arr: &PyReadonlyArray2<'_, T>,
-    err_msg: &str,
 ) -> PyResult<Rows<T>> {
     let shape = arr.shape();
-    let s = c_slice(arr, err_msg)?;
+    let s = c_slice(arr, "vectors")?;
     Ok(Rows {
         data: s.to_vec(),
         n: shape[0],
@@ -352,14 +355,8 @@ fn extract_rows_contiguous<T: Copy + numpy::Element>(
 pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<Vectors2D> {
     if obj.is_instance_of::<PyUntypedArray>() {
         return Ok(match obj.extract::<FloatArray<'_, Ix2>>()? {
-            FloatArray::F32(a) => Vectors2D::F32(extract_rows_contiguous(
-                &a,
-                "vectors must be C-contiguous float32",
-            )?),
-            FloatArray::F64(a) => Vectors2D::F64(extract_rows_contiguous(
-                &a,
-                "vectors must be C-contiguous float64",
-            )?),
+            FloatArray::F32(a) => Vectors2D::F32(extract_rows_contiguous(&a)?),
+            FloatArray::F64(a) => Vectors2D::F64(extract_rows_contiguous(&a)?),
         });
     }
     let rows = arg::<Vec<Bound<'_, PyAny>>>(obj)?
