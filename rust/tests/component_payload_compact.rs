@@ -133,7 +133,11 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
         )
         .unwrap();
     assert_eq!(res.hits.len(), 4);
-    assert!(res.hits.iter().all(|h| h.payload["tenant"] == "acme"));
+    assert!(
+        res.hits
+            .iter()
+            .all(|h| h.payload.as_ref().unwrap()["tenant"] == "acme")
+    );
 
     let mmr = store
         .search_mmr(&queries[..384], 4, 0.5, &SearchOptions::default().with_k(3))
@@ -561,7 +565,7 @@ proptest! {
         let expected: Vec<_> = all.hits.into_iter().filter(|h| {
             id_set.as_ref().is_none_or(|s| s.contains(&h.id.name()))
                 && doc_set.as_ref().is_none_or(|s| h.doc_id.as_ref().is_some_and(|d| s.contains(d)))
-                && filter.as_ref().is_none_or(|f| f.matches(&h.payload))
+                && filter.as_ref().is_none_or(|f| f.matches(h.payload.as_ref().unwrap()))
         }).take(k).collect();
 
         prop_assert_eq!(got.hits, expected);

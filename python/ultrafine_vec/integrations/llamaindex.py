@@ -251,7 +251,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             sims = [float(h["raw_score"]) for h in hits]
         else:
             raise ValueError(f"Unsupported query mode for UltrafineLlamaIndexVectorStore: {mode}")
-        nodes = [metadata_dict_to_node(h["payload"]) for h in hits]
+        nodes = [metadata_dict_to_node(h["payload"] or {}) for h in hits]
         return VectorStoreQueryResult(
             nodes=nodes, similarities=sims, ids=[n.node_id for n in nodes]
         )

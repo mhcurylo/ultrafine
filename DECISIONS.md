@@ -875,3 +875,12 @@ Amends D-026.
 **Why:** One breaking release collects the API changes, so that later upgrades come with a warning first.
 **Open:** no tool compares the Python API with the last release; the rule covers APIs, not on-disk formats.
 **Refs:** ceecf9a; `CONTRIBUTING.md`, `xtask/src/main.rs`; D-110.
+
+## D-130 IMPLEMENTED: `store.view()` for reads that must agree, and `with_payload` on every search (2026-12-22)
+Supersedes D-108.
+**Decision:** `VerifiedStore::view()` returns a `StoreView`: one published version with the TTL clock fixed, offering every read of the store. The caller holds the version and releases it; the store keeps no old versions and no search takes `at_seq`. Every search takes `with_payload` (default true); false returns the same hits without reading payloads, and a hit's `payload` is optional in the types.
+**Why:** D-108's condition holds: a dense search, a sparse search and `get_many` around a write could read different versions. Measured at 200k x 384 (M-series Mac, smoke): keeping even the last version for every write raises single-row write p50 from 1.5 to 4.5 µs and p99 from about 3 to 21 µs. A held version costs about 1 MB after 1,000 writes, but after a compaction it keeps the old index: about 550 MB in memory, 305 MB with mmap. So only callers who need a version pay for one. `with_payload` is a standard option of vector databases (the user's call) and lets an over-fetch read only the winners' payloads.
+**Rejected:** D-108's automatic retention window (the costs above, paid by every store); a `search_rrf` call (covers only RRF, not `search` plus `get_many`); choosing payload fields (one JSON blob per record, so the read and parse remain); separate hit types or overloads for `with_payload=False` (D-127).
+**Costs:** typed callers must handle `payload` being `None`. The Python bindings use pyo3's `multiple-pymethods`, which adds the `inventory` crate, so that the store and the view share one set of read methods.
+**Revive if:** a caller needs a past `seq` it did not hold a view of (`open_readonly_at` replays a WAL prefix on disk).
+**Refs:** `rust/src/store/view.rs`, `python/src/reads.rs`, `rust/tests/component_store_view.rs`; b095aa9 (index build fix found on the way); D-103, D-108, D-127.

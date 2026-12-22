@@ -12,6 +12,7 @@ from ultrafine_vec import (
     FilterDict,
     FusedHit,
     HybridHit,
+    JsonValue,
     ListCursor,
     ListPage,
     ListPageWithVectors,
@@ -20,6 +21,7 @@ from ultrafine_vec import (
     SearchResult,
     SparseHit,
     StoredRecord,
+    StoreView,
     VerifiedIndex,
     VerifiedStore,
     rrf_fuse,
@@ -50,6 +52,8 @@ assert_type(hits, list[SearchHit])
 assert_type(certificate, SearchCertificate)
 assert_type(hits[0]["id"], int | UUID)
 assert_type(hits[0]["score"], float)
+assert_type(hits[0]["payload"], dict[str, JsonValue] | None)
+assert_type(store.search(row, with_payload=False), SearchResult)
 assert_type(store.get(1), StoredRecord | None)
 assert_type(store.get_many([1, "7", uuid4()]), list[StoredRecord])
 assert_type(store.list(limit=3), list[StoredRecord])
@@ -66,6 +70,20 @@ store.search(row, filter={"op": "in", "key": "a", "values": values})
 store.search(row, filter={"op": "and", "filters": [by_key, {"op": "is_empty", "key": "a"}]})
 store.search(row, filter={"op": "not", "filter": by_key})
 store.search_batch(matrix, filters=[by_key, None])
+
+# Views.
+with store.view() as view:
+    assert_type(view, StoreView)
+    dense = view.search(row, k=100, filter=by_key, with_payload=False).hits
+    sparse = view.search_sparse(([1], [1.0]), k=100, with_payload=False).hits
+    fused = rrf_fuse([[h["id"] for h in dense], [h["id"] for h in sparse]], limit=10)
+    records = view.get_many([f["id"] for f in fused])
+    assert_type(records[0]["payload"], dict[str, JsonValue])
+    assert_type(view.search_batch(matrix, filters=[by_key, None]), list[SearchResult])
+    assert_type(view.search_hybrid(row, ([1], [1.0])).hits, list[HybridHit])
+    assert_type(view.list_page(), ListPage)
+    assert_type(view.list_page(with_vectors=True), ListPageWithVectors)
+    assert_type(view.dim, int | None)
 
 # Pages and cursors.
 page = store.list_page()

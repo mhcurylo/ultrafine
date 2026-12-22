@@ -17,6 +17,7 @@ mod state_hash;
 mod types;
 mod vectors;
 mod version;
+mod view;
 mod write;
 
 pub use manager::StoreManager;
@@ -27,6 +28,7 @@ pub use types::{
     ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions, SparseSearchResult,
     StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord, UpsertRecord, VerifyReport,
 };
+pub use view::StoreView;
 
 use crate::disk::wal::DirLock;
 use crate::threads::ThreadBudget;
@@ -51,7 +53,7 @@ pub struct VerifiedStore {
     fold: Mutex<()>,
     /// The exclusive directory lock of a writable persisted store, released by `close()`.
     dir_lock: Mutex<Option<DirLock>>,
-    telemetry: SearchTelemetry,
+    telemetry: Arc<SearchTelemetry>,
     /// Where scans run; queries cap their share with `SearchOptions::threads`.
     threads: ThreadBudget,
     /// Process that opened the handle: a forked child never syncs an inherited WAL on drop.

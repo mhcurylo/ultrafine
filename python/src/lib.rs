@@ -8,6 +8,7 @@ mod convert;
 mod errors;
 mod ids;
 mod index;
+mod reads;
 mod results;
 mod store;
 mod to_py;
@@ -21,6 +22,7 @@ use crate::errors::{
 };
 use crate::ids::{PyId, record_id_from_name, record_ids};
 use crate::index::PyVerifiedIndex;
+use crate::reads::PyStoreView;
 use crate::store::{_close_open_stores, PyVerifiedStore};
 
 use pyo3::prelude::*;
@@ -103,6 +105,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("UnsupportedFormatError", unsupported_format_error(py)?)?;
     m.add_class::<PyVerifiedIndex>()?;
     m.add_class::<PyVerifiedStore>()?;
+    m.add_class::<PyStoreView>()?;
     m.add_class::<PySearchCertificate>()?;
     m.add("SearchResult", results::search_result_type(py)?)?;
     m.add("SparseSearchResult", results::sparse_result_type(py)?)?;

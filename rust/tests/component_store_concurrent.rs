@@ -111,7 +111,7 @@ fn observe(store: &VerifiedStore) -> BTreeMap<String, Value> {
     let res = store.search(&vector(1), &opts).unwrap();
     res.hits
         .into_iter()
-        .map(|h| (h.id.name(), h.payload))
+        .map(|h| (h.id.name(), h.payload.unwrap()))
         .collect()
 }
 

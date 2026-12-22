@@ -118,6 +118,23 @@ with VerifiedStore.open_or_create(
     fused = rrf_fuse([[0, 1], [1, 0]], k=60)
 ```
 
+### Consistent Reads (`view`) and `with_payload`
+
+Each call on a store reads its newest version, so a write between two calls can make them disagree. `store.view()` returns a `StoreView` of the store as it is at that moment. All its reads (`search*`, `get`, `get_many`, `get_sparse`, `list`, `list_page`, `count`, `state_hash`) see the same records at the same TTL time.
+
+```python
+query, terms = vecs[0], ([1, 7], [1.0, 1.0])
+with store.view() as view:
+    dense = view.search(query, k=100, with_payload=False).hits
+    sparse = view.search_sparse(terms, k=100, with_payload=False).hits
+    fused = rrf_fuse([[h["id"] for h in dense], [h["id"] for h in sparse]], limit=10)
+    records = view.get_many([f["id"] for f in fused])  # payloads of the 10 winners only
+```
+
+`with_payload=False` skips the payload reads: each hit's `payload` is `None`; ids, scores and certificate are unchanged. For a single search whose hits are all used, keep the default.
+
+Writers do not wait for a view. An open view keeps its version in memory: usually the parts written since, but after a compaction a full copy of the old index. Close it (`with`, or `close()`) when the reads are done.
+
 ### Low-Level NumPy API (`VerifiedIndex`)
 
 ```python

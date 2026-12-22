@@ -174,14 +174,10 @@ impl VerifiedStore {
         Ok(guard)
     }
 
-    /// [`Self::read_healthy`] after indexing every key `filter` uses that has no payload index
+    /// [`Self::read_healthy`] after indexing every key `filters` use that has no payload index
     /// yet (kind implied by the filter value, [`MetaLayers::missing_indexes`]), so every filter
     /// is served from indexes. Indexes are access paths, not state:
     /// results are unchanged, and a read-only store indexes in memory only.
-    pub(super) fn read_filtered(&self, filter: Option<&FilterExpr>) -> Result<Arc<StoreInner>> {
-        self.read_filtered_many(filter.into_iter())
-    }
-
     pub(super) fn read_filtered_many<'a>(
         &self,
         filters: impl Iterator<Item = &'a FilterExpr> + Clone,

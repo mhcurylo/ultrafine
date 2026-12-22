@@ -125,8 +125,8 @@ pub use store::{
     CheckStatus, CollectionInfo, Durability, ExactRecord, ExactVector, FileCheck, HybridSearchHit,
     HybridSearchOptions, HybridSearchResult, ListCursor, ListPage, ScrubCursor, ScrubIssue,
     ScrubProgress, SearchOptions, SparseSearchHit, SparseSearchOptions, SparseSearchResult,
-    StoreManager, StoreOptions, StoreSearchHit, StoreSearchResult, StoreStats, StoredRecord,
-    UpsertRecord, VerifiedStore, VerifyReport,
+    StoreManager, StoreOptions, StoreSearchHit, StoreSearchResult, StoreStats, StoreView,
+    StoredRecord, UpsertRecord, VerifiedStore, VerifyReport,
 };
 pub use threads::{INLINE, ThreadBudget, Threads, threads_from};
 pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};

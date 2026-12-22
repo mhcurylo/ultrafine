@@ -29,6 +29,7 @@ from ultrafine_vec import (
     StoreClosedError,
     StoreLockedError,
     StorePoisonedError,
+    StoreView,
     StoredRecord,
     UltrafineError,
     UltrafineIndexError,
@@ -239,7 +240,7 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
     hits, cert = store.search(Q[0], k=3, filter=filt, dedup_by_doc_id=True)
     assert len(hits) <= 3
     assert cert.total_docs > 0
-    assert all(h["payload"]["tenant"] == "alpha" for h in hits)
+    assert all((h["payload"] or {})["tenant"] == "alpha" for h in hits)
 
     mmr_hits, _ = store.search_mmr(Q[0], k=3, fetch_k=10, lambda_mult=0.5)
     assert len(mmr_hits) == 3
@@ -1529,3 +1530,95 @@ def test_replace_documents_leaves_only_the_new_records(tmp_path: Path) -> None:
         assert stored(store) == new
     with VerifiedStore.load(tmp_path / "s") as store:
         assert stored(store) == new
+
+
+def _view_store(**options: Any) -> VerifiedStore:
+    store = VerifiedStore(dim=3, sparse_scale=10, **options)
+    store.upsert(
+        [[1.0, 0.0, 0.0], [0.9, 0.1, 0.0], [0.0, 1.0, 0.0]],
+        ids=[1, 2, 3],
+        doc_ids=["a", "a", "b"],
+        payloads=[{"n": 1}, {"n": 2}, {"n": 3, "expires_at_ms": 2**60}],
+        sparse=[([1], [1.0]), ([1, 2], [0.5, 1.0]), ([2], [2.0])],
+    )
+    return store
+
+
+def test_store_view_is_one_version(tmp_path: Path) -> None:
+    query, terms = np.array([1.0, 0.2, 0.0], dtype=np.float32), ([1, 2], [1.0, 1.0])
+    for store in (_view_store(), _view_store(path=tmp_path / "s")):
+
+        def answers(view: StoreView) -> list[Any]:
+            page = view.list_page(with_vectors=True)
+            dense, certificate = view.search(query, filter={"op": "gt", "key": "n", "value": 0})
+            return [
+                dense,
+                certificate.total_docs,
+                [r.hits for r in view.search_batch([query, query], filters=[None, None])],
+                view.search_mmr(query, k=2, fetch_k=3).hits,
+                view.search_sparse(terms).hits,
+                view.search_hybrid(query, terms).hits,
+                view.get(1),
+                view.get_many([h["id"] for h in dense]),
+                view.get_sparse(2),
+                view.list(limit=2),
+                page["codes"].tolist(),
+                view.count(filter={"op": "eq", "key": "n", "value": 2}),
+                view.state_hash(),
+                (len(view), view.dim, view.metric, view.last_seq),
+            ]
+
+        with store.view() as view:
+            before = answers(view)
+            assert before[-1] == (3, 3, "cosine", store.last_seq)
+            assert before[-2] == store.state_hash()
+            assert "count=3" in repr(view) and not view.closed
+            now = view.now_ms()
+            store.set_clock(now_ms=2**61)
+            store.delete([1])
+            store.upsert([[0.0, 0.0, 1.0]], ids=[2], payloads=[{"n": 20}])
+            store.compact()
+            assert (len(store), len(view)) == (1, 3)
+            assert answers(view) == before
+            assert view.now_ms() == now
+            store.close()
+            assert answers(view) == before
+        assert view.closed
+        view.close()
+        assert "closed=True" in repr(view)
+        for read in (lambda: view.search(query), lambda: view.get(1), lambda: len(view),
+                     lambda: view.dim, view.now_ms):
+            with pytest.raises(StoreClosedError):
+                read()
+        with pytest.raises(UltrafineValueError):
+            store.view().search(query, k=1, max_results=5)
+    with pytest.raises(TypeError):
+        StoreView()
+
+
+def test_with_payload_false_changes_only_the_payload() -> None:
+    store = _view_store()
+    query, terms = np.array([1.0, 0.2, 0.0], dtype=np.float32), ([1, 2], [1.0, 1.0])
+
+    def searches(s: VerifiedStore | StoreView) -> list[Callable[[bool], list[Any]]]:
+        return [
+            lambda p: s.search(query, with_payload=p).hits,
+            lambda p: s.search(query, dedup_by_doc_id=True, with_payload=p).hits,
+            lambda p: s.search_batch([query], with_payload=p)[0].hits,
+            lambda p: s.search_mmr(query, k=2, with_payload=p).hits,
+            lambda p: s.search_sparse(terms, with_payload=p).hits,
+            lambda p: s.search_hybrid(query, terms, with_payload=p).hits,
+        ]
+
+    with store.view() as view:
+        for search in searches(store) + searches(view):
+            full, bare = search(True), search(False)
+            assert full and all(h["payload"]["n"] for h in full)
+            assert bare == [{**h, "payload": None} for h in full]
+        # The documented use: over-fetch without payloads, fuse, then read the winners.
+        dense = view.search(query, with_payload=False).hits
+        sparse = view.search_sparse(terms, with_payload=False).hits
+        fused = rrf_fuse([[h["id"] for h in dense], [h["id"] for h in sparse]], limit=2)
+        records = view.get_many([f["id"] for f in fused])
+        assert [r["id"] for r in records] == [f["id"] for f in fused]
+        assert all(r["payload"]["n"] == r["id"] for r in records)

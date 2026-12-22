@@ -173,7 +173,8 @@ class SearchHit(TypedDict):
     """Cosine in ``[-1, 1]``, inner product or L2 distance. Cosine and dot are rounded down, the
     distance up: with ``threshold_on_raw``, ``score_threshold=t`` keeps the hit exactly when
     ``raw_score >= t``, on L2 stores when ``raw_score <= t``."""
-    payload: dict[str, JsonValue]
+    payload: dict[str, JsonValue] | None
+    """``None`` when the search ran with ``with_payload=False``."""
 
 
 class SparseHit(TypedDict):
@@ -183,7 +184,8 @@ class SparseHit(TypedDict):
     doc_id: str | None
     score: int
     """Exact integer ``sum(q_j * w_j)`` (always > 0)."""
-    payload: dict[str, JsonValue]
+    payload: dict[str, JsonValue] | None
+    """``None`` when the search ran with ``with_payload=False``."""
 
 
 class SparseStats(TypedDict):
@@ -205,7 +207,8 @@ class HybridHit(TypedDict):
     """Exact INT16-ref cosine, as ``raw_score`` of ``search``."""
     sparse_score: int
     """Exact integer ``sum(q_j * w_j)`` (``0`` without a shared term)."""
-    payload: dict[str, JsonValue]
+    payload: dict[str, JsonValue] | None
+    """``None`` when the search ran with ``with_payload=False``."""
 
 
 class FusedHit(TypedDict):

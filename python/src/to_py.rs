@@ -44,13 +44,21 @@ pub(crate) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResul
     Ok(d.into_any().unbind())
 }
 
+/// A hit's payload; `None` for a search without `with_payload`.
+fn payload_to_py(
+    py: Python<'_>,
+    payload: Option<&serde_json::Value>,
+) -> PyResult<Option<Py<PyAny>>> {
+    payload.map(|p| json_to_py(py, p)).transpose()
+}
+
 pub(crate) fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     d.set_item("id", PyId(hit.id))?;
     d.set_item("doc_id", hit.doc_id.as_deref())?;
     d.set_item("score", hit.score)?;
     d.set_item("raw_score", hit.raw_score)?;
-    d.set_item("payload", json_to_py(py, &hit.payload)?)?;
+    d.set_item("payload", payload_to_py(py, hit.payload.as_ref())?)?;
     Ok(d.into_any().unbind())
 }
 
@@ -85,7 +93,7 @@ pub(crate) fn sparse_result_to_py(py: Python<'_>, res: &SparseSearchResult) -> P
         d.set_item("id", PyId(h.id))?;
         d.set_item("doc_id", h.doc_id.as_deref())?;
         d.set_item("score", h.score)?;
-        d.set_item("payload", json_to_py(py, &h.payload)?)?;
+        d.set_item("payload", payload_to_py(py, h.payload.as_ref())?)?;
         hits.push(d.into_any().unbind());
     }
     let st = PyDict::new(py);
@@ -104,7 +112,7 @@ pub(crate) fn hybrid_result_to_py(py: Python<'_>, res: HybridSearchResult) -> Py
         d.set_item("score", h.score)?;
         d.set_item("dense_score", h.dense_score)?;
         d.set_item("sparse_score", h.sparse_score)?;
-        d.set_item("payload", json_to_py(py, &h.payload)?)?;
+        d.set_item("payload", payload_to_py(py, h.payload.as_ref())?)?;
         hits.push(d.into_any().unbind());
     }
     let mut cert = PySearchCertificate::from(res.cert);

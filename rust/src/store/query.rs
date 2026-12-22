@@ -1,14 +1,12 @@
 //! Dense, sparse, hybrid, batch and MMR search entry points of `VerifiedStore`.
 
-#[cfg(doc)]
-use super::StoreOptions;
-use super::VerifiedStore;
 use super::search::{ById, OwnedCandidates, cosine_score, empty_cert};
 use super::types::{
     HybridSearchHit, HybridSearchOptions, HybridSearchResult, SearchOptions, SparseSearchHit,
     SparseSearchOptions, SparseSearchResult, StoreSearchResult,
 };
 use super::vectors::VectorPart;
+use super::view::Versioned;
 use crate::engine::{HybridMapSpec, SCAN_PAR_MIN_DOCS, SearchCertificate, mmr_select};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -83,7 +81,8 @@ fn prepare_batch_queries<T: FloatElem>(
         .map(|pairs| pairs.into_iter().unzip())
 }
 
-impl VerifiedStore {
+/// The bodies of the searches that [`read_api!`](super::view) puts on a store and a view.
+pub(super) trait Searches: Versioned {
     fn empty_batch_results<T: FloatElem>(
         &self,
         queries: &[T],
@@ -97,35 +96,23 @@ impl VerifiedStore {
                     hits: Vec::new(),
                     cert: empty_cert(opts.k, 0),
                 };
-                self.telemetry.record(&res.cert);
+                self.telemetry().record(&res.cert);
                 res
             })
             .collect();
         Ok(out)
     }
 
-    /// Top-k for one query, exact relative to `INT16` brute force over the records that pass
-    /// `opts`: hits ordered by (exact key desc, id asc), with a [`SearchCertificate`]. An `f32`
-    /// query and its `f64` widening return the same result.
-    ///
-    /// # Errors
-    /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for the query; `InvalidParameter` for
-    /// a bad `with_ties` / `max_results` pair; `StorePoisoned`; `Io` / `CorruptIndex` when a
-    /// payload cannot be read.
-    pub fn search<T: FloatElem>(
-        &self,
-        query: &[T],
-        opts: &SearchOptions,
-    ) -> Result<StoreSearchResult> {
+    fn search<T: FloatElem>(&self, query: &[T], opts: &SearchOptions) -> Result<StoreSearchResult> {
         opts.tie_policy()?;
-        let guard = self.read_filtered(opts.filter.as_ref())?;
+        let guard = self.version_for(opts.filter.iter())?;
         let Some(dim) = guard.dim else {
             T::validate_finite(query)?;
             let res = StoreSearchResult {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, 0),
             };
-            self.telemetry.record(&res.cert);
+            self.telemetry().record(&res.cert);
             return Ok(res);
         };
         if query.len() != dim {
@@ -136,27 +123,20 @@ impl VerifiedStore {
         }
         let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
         let (q_padded, q_norm) = T::prepare_unit_padded(query, padded_dim)?;
-        let res = self.threads.run(opts.threads, |t| {
+        let res = self.budget().run(opts.threads, |t| {
             guard.search_padded(&q_padded, q_norm, opts, t)
         })?;
-        self.telemetry.record(&res.cert);
+        self.telemetry().record(&res.cert);
         Ok(res)
     }
 
-    /// Exact sparse top-`k`: `Σ q_j·w_j` over the records' sparse parts, only
-    /// records scoring > 0 (so fewer than `k` may come back), ordered by (score desc, id asc)
-    /// and equal to brute force. Expired records are skipped.
-    ///
-    /// # Errors
-    /// `InvalidParameter` for a bad `with_ties` / `max_results` pair; `StorePoisoned`; `Io` /
-    /// `CorruptIndex` when a payload cannot be read.
-    pub fn search_sparse(
+    fn search_sparse(
         &self,
         query: &SparseVector,
         opts: &SparseSearchOptions,
     ) -> Result<SparseSearchResult> {
         let policy = opts.tie_policy()?;
-        let guard = self.read_filtered(opts.filter.as_ref())?;
+        let guard = self.version_for(opts.filter.iter())?;
         let cands = guard.scan_candidates(opts.scope())?;
         let ids = &guard.slot_to_id;
         let (cand_slots, expired) = match &cands {
@@ -183,25 +163,13 @@ impl VerifiedStore {
                 id: guard.slot_to_id[slot],
                 doc_id: guard.slot_to_doc_id[slot].clone(),
                 score,
-                payload: guard.payloads.read_value(slot)?,
+                payload: guard.hit_payload(slot, opts.with_payload)?,
             });
         }
         Ok(SparseSearchResult { hits, stats })
     }
 
-    /// Exact linear hybrid top-`k` (cosine stores only): records ranked by
-    /// `w_dense·cos + w_sparse·S`, where `cos` is the exact `INT16`-ref cosine `search` returns
-    /// and `S` the exact integer score `search_sparse` returns (`0` for a record without a
-    /// shared term). Computed as the exact integer key `w_dense·D + w_sparse·S_REF²·S` over the
-    /// whole candidate set, not by fusing two truncated lists; ties by id. `w_dense` and
-    /// `w_sparse` come from `opts`; expired records are skipped.
-    ///
-    /// # Errors
-    /// `InvalidParameter` for a non-cosine store or a bad `with_ties` / `max_results` pair;
-    /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for `query`; `StorePoisoned`; `Io` /
-    /// `CorruptIndex` when a payload cannot be read. Every weight pair is valid: the exact key
-    /// stays below `2^127`.
-    pub fn search_hybrid<T: FloatElem>(
+    fn search_hybrid<T: FloatElem>(
         &self,
         query: &[T],
         sparse: &SparseVector,
@@ -210,7 +178,7 @@ impl VerifiedStore {
         let bad = |m: &str| Err(UltrafineError::InvalidParameter(m.to_string()));
         let (w_dense, w_sparse) = (opts.w_dense, opts.w_sparse);
         let policy = opts.tie_policy()?;
-        let guard = self.read_filtered(opts.filter.as_ref())?;
+        let guard = self.version_for(opts.filter.iter())?;
         if guard.metric != Metric::Cosine {
             return bad("search_hybrid needs a cosine store");
         }
@@ -246,7 +214,7 @@ impl VerifiedStore {
         let tie = ById::new(&guard.slot_to_id, policy);
         let k = opts.k.min(total);
         let (q, mask) = (&q_padded, cands.as_mask(&guard.tombstones));
-        let res = self.threads.run(opts.threads, |par| match &scores {
+        let res = self.budget().run(opts.threads, |par| match &scores {
             SlotScores::U32(v) => {
                 let spec = |p, b| HybridMapSpec {
                     sparse: &v[b..b + VectorPart::len(p)],
@@ -278,10 +246,10 @@ impl VerifiedStore {
                 score: key as f64 / s_ref_sq,
                 dense_score: cosine_score(dot),
                 sparse_score: s,
-                payload: guard.payloads.read_value(slot)?,
+                payload: guard.hit_payload(slot, opts.with_payload)?,
             });
         }
-        self.telemetry.record(&res.cert);
+        self.telemetry().record(&res.cert);
         Ok(HybridSearchResult {
             hits,
             cert: res.cert,
@@ -289,18 +257,11 @@ impl VerifiedStore {
         })
     }
 
-    /// The collection's sparse weight scale (set by [`StoreOptions::sparse_scale`]).
-    #[must_use]
-    pub fn sparse_scale(&self) -> Option<u32> {
-        self.read_inner().sparse_scale
+    fn sparse_scale(&self) -> Option<u32> {
+        self.current().sparse_scale
     }
 
-    /// Quantize float sparse weights with the collection's scale (documents and queries alike):
-    /// `round_ties_even(w·scale)` → `u16`, rejecting non-finite, negative or overflowing weights.
-    ///
-    /// # Errors
-    /// `InvalidParameter` when the store has no `sparse_scale`, or on a bad weight.
-    pub fn quantize_sparse(&self, indices: Vec<u32>, weights: &[f64]) -> Result<SparseVector> {
+    fn quantize_sparse(&self, indices: Vec<u32>, weights: &[f64]) -> Result<SparseVector> {
         let scale = self.sparse_scale().ok_or_else(|| {
             UltrafineError::InvalidParameter(
                 "the store has no sparse_scale (set it when opening the store)".to_string(),
@@ -309,15 +270,7 @@ impl VerifiedStore {
         crate::sparse::quantize_weights(indices, weights, scale)
     }
 
-    /// [`Self::search`] for each `dim`-wide row of the row-major `queries`, with one shared
-    /// scan; result `i` equals `search` on row `i`. `queries.len()` must be a multiple of `dim`;
-    /// an empty store returns one empty result per row.
-    ///
-    /// # Errors
-    /// `InvalidParameter` when `queries` is not a whole number of rows; `DimMismatch` when
-    /// `dim` is not the store's dimension; `NonFiniteVector` (index into `queries`),
-    /// `NormOutOfRange`; otherwise as [`Self::search`].
-    pub fn search_batch<T: FloatElem>(
+    fn search_batch<T: FloatElem>(
         &self,
         queries: &[T],
         dim: usize,
@@ -325,7 +278,7 @@ impl VerifiedStore {
     ) -> Result<Vec<StoreSearchResult>> {
         opts.tie_policy()?;
         let n = batch_rows(queries, dim)?;
-        let guard = self.read_filtered(opts.filter.as_ref())?;
+        let guard = self.version_for(opts.filter.iter())?;
         let Some(store_dim) = guard.dim else {
             return self.empty_batch_results(queries, n, opts);
         };
@@ -335,26 +288,16 @@ impl VerifiedStore {
         check_batch_dim(dim, store_dim)?;
         let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
         let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim)?;
-        let results = self.threads.run(opts.threads, |t| {
+        let results = self.budget().run(opts.threads, |t| {
             guard.search_batch_padded(&padded, &q_norms, opts, t)
         })?;
         for res in &results {
-            self.telemetry.record(&res.cert);
+            self.telemetry().record(&res.cert);
         }
         Ok(results)
     }
 
-    /// [`Self::search_batch`] where row `i` carries its own filter, `filters[i]` (`None`:
-    /// unfiltered); `opts.filter` must be `None`. Rows with equal filters share one scan. A group
-    /// holding more than its share of the work (allowed records x rows, over the budget's
-    /// threads) runs alone on the whole budget, if it is big enough to fan out; the other groups
-    /// run side by side, one thread each. Result `i` equals [`Self::search`] with `opts` and
-    /// filter `i`; all groups read one snapshot.
-    ///
-    /// # Errors
-    /// `InvalidParameter` if `filters.len()` is not the number of rows or `opts.filter` is set;
-    /// otherwise as [`Self::search_batch`].
-    pub fn search_batch_filters<T: FloatElem>(
+    fn search_batch_filters<T: FloatElem>(
         &self,
         queries: &[T],
         dim: usize,
@@ -400,7 +343,7 @@ impl VerifiedStore {
             }
         }
 
-        let guard = self.read_filtered_many(groups.iter().filter_map(|(f, _)| *f))?;
+        let guard = self.version_for(groups.iter().filter_map(|(f, _)| *f))?;
         let Some(store_dim) = guard.dim else {
             return self.empty_batch_results(queries, n, opts);
         };
@@ -465,7 +408,7 @@ impl VerifiedStore {
         };
 
         let total: usize = sized.iter().map(|s| s.1).sum();
-        let (wide_done, small_done) = self.threads.run(opts.threads, |t| {
+        let (wide_done, small_done) = self.budget().run(opts.threads, |t| {
             let pool = rayon::current_num_threads();
             let workers = t.map_or(pool, |n| n.get().min(pool));
             let (mut small, mut large) = (Vec::new(), Vec::new());
@@ -512,26 +455,13 @@ impl VerifiedStore {
             .into_iter()
             .map(|r| {
                 let res = r.expect("every query is in one group");
-                self.telemetry.record(&res.cert);
+                self.telemetry().record(&res.cert);
                 res
             })
             .collect())
     }
 
-    /// Exact `i16` Maximal Marginal Relevance (MMR) search, on cosine stores only.
-    ///
-    /// The candidates are the hits [`Self::search`] returns for `k = max(fetch_k, opts.k)` and the
-    /// same options: `score_threshold` and `dedup_by_doc_id` apply before the re-rank, which then
-    /// picks `opts.k` of them.
-    ///
-    /// Relevance and redundancy are both cosine, so `lambda_mult` weighs two quantities on the
-    /// same [-1, 1] scale. Dot / L2 stores are rejected rather than silently ranked by cosine.
-    ///
-    /// # Errors
-    /// `InvalidParameter` on a Dot or L2 store, with `with_ties` / `max_results`, or for
-    /// `lambda_mult` outside `[0, 1]`; `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for
-    /// `query`; `StorePoisoned`; `Io` / `CorruptIndex` when a payload cannot be read.
-    pub fn search_mmr<T: FloatElem>(
+    fn search_mmr<T: FloatElem>(
         &self,
         query: &[T],
         fetch_k: usize,
@@ -544,7 +474,7 @@ impl VerifiedStore {
                     .to_string(),
             ));
         }
-        let guard = self.read_filtered(opts.filter.as_ref())?;
+        let guard = self.version_for(opts.filter.iter())?;
         if guard.metric != Metric::Cosine {
             return Err(UltrafineError::InvalidParameter(
                 "search_mmr needs a cosine store".to_string(),
@@ -556,7 +486,7 @@ impl VerifiedStore {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, 0),
             };
-            self.telemetry.record(&res.cert);
+            self.telemetry().record(&res.cert);
             return Ok(res);
         };
         if query.len() != dim {
@@ -574,7 +504,7 @@ impl VerifiedStore {
                 hits: Vec::new(),
                 cert: empty_cert(opts.k, total_candidates),
             };
-            self.telemetry.record(&res.cert);
+            self.telemetry().record(&res.cert);
             return Ok(res);
         }
         let mask = cands.as_mask(&guard.tombstones);
@@ -584,7 +514,7 @@ impl VerifiedStore {
             )));
         }
         let fetch = fetch_k.max(opts.k);
-        let (pool, cert) = self.threads.run(opts.threads, |t| {
+        let (pool, cert) = self.budget().run(opts.threads, |t| {
             guard.ranked_in(
                 &q_padded,
                 q_norm,
@@ -602,10 +532,15 @@ impl VerifiedStore {
             vectors.exact_row(pool[pos].slot, &mut scratch).to_vec()
         });
         let res = StoreSearchResult {
-            hits: guard.read_hits(selected.iter().map(|&p| pool[p].clone()).collect())?,
+            hits: guard.read_hits(
+                selected.iter().map(|&p| pool[p].clone()).collect(),
+                opts.with_payload,
+            )?,
             cert: cert.for_mmr(selected.len()),
         };
-        self.telemetry.record(&res.cert);
+        self.telemetry().record(&res.cert);
         Ok(res)
     }
 }
+
+impl<V: Versioned> Searches for V {}

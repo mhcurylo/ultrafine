@@ -6,7 +6,6 @@ use super::ids::LazyIds;
 use super::inner::StoreInner;
 use super::options::Durability;
 use super::persist::fresh_layout_epoch;
-use super::query::SearchTelemetry;
 use super::write::resolve_sparse_scale;
 use crate::disk::config::StoreConfig;
 use crate::disk::manifest::{read_manifest, write_manifest_atomic};
@@ -89,7 +88,7 @@ impl VerifiedStore {
             writer: Mutex::new(()),
             fold: Mutex::new(()),
             dir_lock: Mutex::new(dir_lock),
-            telemetry: SearchTelemetry::default(),
+            telemetry: Arc::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
         })
@@ -225,7 +224,7 @@ impl VerifiedStore {
             writer: Mutex::new(()),
             fold: Mutex::new(()),
             dir_lock: Mutex::new(dir_lock),
-            telemetry: SearchTelemetry::default(),
+            telemetry: Arc::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
         })

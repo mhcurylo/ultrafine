@@ -211,6 +211,7 @@ impl UltrafineVectorStore {
     async fn search_hits(
         &self,
         req: &VectorSearchRequest<Filter<Value>>,
+        with_payload: bool,
     ) -> Result<Vec<StoreSearchHit>, VectorStoreError> {
         if req.samples() > self.max_samples {
             return Err(VectorStoreError::SamplesOutOfRange {
@@ -226,7 +227,8 @@ impl UltrafineVectorStore {
             .with_filter(req.filter().map(rig_filter_to_expr))
             .with_score_threshold(req.threshold())
             .with_threshold_on_raw(use_raw)
-            .with_dedup_by_doc_id(true);
+            .with_dedup_by_doc_id(true)
+            .with_payload(with_payload);
         let query = prompt_embedding.vec;
         if opts.filter.is_none() {
             return match self.batcher.search(&self.store, query, opts).await {
@@ -343,12 +345,12 @@ impl VectorStoreIndex for UltrafineVectorStore {
         &self,
         req: VectorSearchRequest<Self::Filter>,
     ) -> Result<Vec<VectorSearchResult<T>>, VectorStoreError> {
-        let hits = self.search_hits(&req).await?;
+        let hits = self.search_hits(&req, true).await?;
         hits.into_iter()
             .map(|h| {
                 let score = self.hit_score(&h);
                 let id = h.doc_id.unwrap_or_else(|| h.id.to_string());
-                let document = serde_json::from_value(h.payload)?;
+                let document = serde_json::from_value(h.payload.unwrap_or_default())?;
                 Ok(VectorSearchResult {
                     score,
                     id,
@@ -362,7 +364,7 @@ impl VectorStoreIndex for UltrafineVectorStore {
         &self,
         req: VectorSearchRequest<Self::Filter>,
     ) -> Result<Vec<VectorSearchIdResult>, VectorStoreError> {
-        let hits = self.search_hits(&req).await?;
+        let hits = self.search_hits(&req, false).await?;
         Ok(hits
             .into_iter()
             .map(|h| {

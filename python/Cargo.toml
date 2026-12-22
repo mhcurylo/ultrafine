@@ -14,6 +14,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ultrafine-vec = { path = "../rust", version = "0.3.2" }
-pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311", "uuid"] }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311", "multiple-pymethods", "uuid"] }
 numpy = "0.30"
 serde_json = { version = "1", features = ["float_roundtrip"] }

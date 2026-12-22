@@ -426,7 +426,7 @@ fn folds_keep_chunks_written_meanwhile() {
             .unwrap()
             .hits
             .into_iter()
-            .map(|h| (h.id.name(), h.payload))
+            .map(|h| (h.id.name(), h.payload.unwrap()))
             .collect();
         assert_eq!(live, model);
         let hash = store.state_hash(Some(1_000)).unwrap();

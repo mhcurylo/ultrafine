@@ -51,5 +51,5 @@ def split_record(
     rec: StoredRecord | SearchHit,
 ) -> tuple[str, dict[str, Any]]:
     """The caller's id of `rec` and its payload without the reserved key."""
-    payload: dict[str, Any] = dict(rec["payload"])
+    payload: dict[str, Any] = dict(rec["payload"] or {})
     return str(payload.pop(ID_KEY, rec["id"])), payload

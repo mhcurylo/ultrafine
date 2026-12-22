@@ -233,6 +233,9 @@ pub struct SearchOptions {
     pub with_ties: bool,
     /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
     pub max_results: Option<usize>,
+    /// Read each hit's payload (default `true`). `false` skips the reads and leaves
+    /// `payload` `None`; ids, scores and certificate are the same.
+    pub with_payload: bool,
 }
 
 /// Parse `with_ties` / `max_results` into a [`TiePolicy`] (the only place it happens).
@@ -317,6 +320,13 @@ macro_rules! search_scope {
                 self
             }
 
+            /// Set whether hits carry their payload (default `true`).
+            #[must_use]
+            pub fn with_payload(mut self, with_payload: bool) -> Self {
+                self.with_payload = with_payload;
+                self
+            }
+
             pub(super) fn scope(&self) -> Scope<'_> {
                 Scope {
                     filter: self.filter.as_ref(),
@@ -397,6 +407,9 @@ pub struct SparseSearchOptions {
     pub with_ties: bool,
     /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
     pub max_results: Option<usize>,
+    /// Read each hit's payload (default `true`). `false` skips the reads and leaves
+    /// `payload` `None`; ids, scores and certificate are the same.
+    pub with_payload: bool,
 }
 
 impl Default for SparseSearchOptions {
@@ -408,6 +421,7 @@ impl Default for SparseSearchOptions {
             allowed_doc_ids: None,
             with_ties: false,
             max_results: None,
+            with_payload: true,
         }
     }
 }
@@ -435,6 +449,9 @@ pub struct HybridSearchOptions {
     pub with_ties: bool,
     /// Total hit cap with `with_ties` (must be `> k`); rejected without it.
     pub max_results: Option<usize>,
+    /// Read each hit's payload (default `true`). `false` skips the reads and leaves
+    /// `payload` `None`; ids, scores and certificate are the same.
+    pub with_payload: bool,
 }
 
 impl Default for HybridSearchOptions {
@@ -449,6 +466,7 @@ impl Default for HybridSearchOptions {
             threads: None,
             with_ties: false,
             max_results: None,
+            with_payload: true,
         }
     }
 }
@@ -466,6 +484,7 @@ impl Default for SearchOptions {
             threads: None,
             with_ties: false,
             max_results: None,
+            with_payload: true,
         }
     }
 }
@@ -487,8 +506,8 @@ pub struct StoreSearchHit {
     /// of `t` with `threshold_on_raw` keeps the hit exactly when `raw_score >= t`, on L2 when
     /// `raw_score <= t`.
     pub raw_score: f64,
-    /// Payload, a JSON object.
-    pub payload: Value,
+    /// Payload, a JSON object; `None` when the search ran without `with_payload`.
+    pub payload: Option<Value>,
 }
 
 /// One hit of [`VerifiedStore::search_sparse`].
@@ -501,8 +520,8 @@ pub struct SparseSearchHit {
     pub doc_id: Option<String>,
     /// Exact integer score `Σ q_j·w_j` (> 0).
     pub score: u64,
-    /// Payload, a JSON object.
-    pub payload: Value,
+    /// Payload, a JSON object; `None` when the search ran without `with_payload`.
+    pub payload: Option<Value>,
 }
 
 /// Response of [`VerifiedStore::search_sparse`]: hits ordered by (score desc, id asc).
@@ -531,8 +550,8 @@ pub struct HybridSearchHit {
     pub dense_score: f64,
     /// Exact integer sparse score (`0` without a shared term).
     pub sparse_score: u64,
-    /// Payload, a JSON object.
-    pub payload: Value,
+    /// Payload, a JSON object; `None` when the search ran without `with_payload`.
+    pub payload: Option<Value>,
 }
 
 /// Response of [`VerifiedStore::search_hybrid`]: hits ordered by (exact key desc, id asc).

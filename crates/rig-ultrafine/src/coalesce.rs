@@ -26,11 +26,15 @@ struct Pending {
 }
 
 impl Pending {
-    /// Queries share a batch only when one `SearchOptions` serves them all: the same `k` and
-    /// threshold. Each coalescer holds one filter (none, or one per-filter coalescer in the
-    /// adapter); the rest of the options are fixed per store by the adapter.
-    fn key(&self) -> (usize, Option<u64>) {
-        (self.opts.k, self.opts.score_threshold.map(f64::to_bits))
+    /// Queries share a batch only when one `SearchOptions` serves them all: the same `k`,
+    /// threshold and `with_payload`. Each coalescer holds one filter (none, or one per-filter
+    /// coalescer in the adapter); the rest of the options are fixed per store by the adapter.
+    fn key(&self) -> (usize, Option<u64>, bool) {
+        (
+            self.opts.k,
+            self.opts.score_threshold.map(f64::to_bits),
+            self.opts.with_payload,
+        )
     }
 }
 

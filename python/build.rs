@@ -1,5 +1,6 @@
-//! Generates `stub_doc!`, which maps a stub member such as `"VerifiedStore.search"` to its docstring,
-//! so `help()` shows the text of `_native.pyi` without a second copy in the Rust sources.
+//! Generates `stub_doc!`, which maps a stub member such as `"VerifiedStore.search"` (or
+//! `"VerifiedStore", "search"`) to its docstring, so `help()` shows the text of `_native.pyi`
+//! without a second copy in the Rust sources.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,10 @@ fn main() {
     let mut out = String::from("macro_rules! stub_doc {\n");
     for (name, doc) in docstrings(&text) {
         writeln!(out, "    ({name:?}) => {{ {doc:?} }};").expect("writing to a String");
+        if let Some((class, member)) = name.split_once('.') {
+            writeln!(out, "    ({class:?}, {member:?}) => {{ {doc:?} }};")
+                .expect("writing to a String");
+        }
     }
     out.push_str("}\n");
     let out_dir = env::var_os("OUT_DIR").expect("set by cargo");

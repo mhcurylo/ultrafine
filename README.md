@@ -109,6 +109,7 @@ On unfiltered exact scans, single-query latency ($Q = 1$) is bounded by DRAM ban
 - Pre-filtered top-$k$ (`eq`, ranges, `in`, `and`/`or`/`not`) with keyword, integer, float, bool, and ISO datetime payload indexes.
 - `cluster_by(field)`: compaction orders rows by one indexed payload field, so a filter on it (a tenant id) scans contiguous rows; results are unchanged.
 - Exact sparse search (SPLADE, BM25 weights), exact reciprocal-rank fusion (`rrf_fuse`), and exact weighted hybrid scoring on cosine stores (`search_hybrid`: $w_{\text{dense}} \cdot \text{cos} + w_{\text{sparse}} \cdot \text{sparse}$).
+- `store.view()`: several reads (dense, sparse, `get_many`) of one version while writers continue.
 - Write-ahead log with selectable fsync policy, crash recovery, checkpoints, snapshots, and hard-link backups.
 - Read-only opens, point-in-time reads (`open_readonly(dir, at_seq=N)`), offline `verify_dir`, incremental `scrub`, and `ultrafine inspect DIR --verify`.
 - Record ids are 16 bytes: a `u64` or a UUID. `record_id_from_name` (Rust `RecordId::from_name`) maps any other name to a UUIDv5.

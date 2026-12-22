@@ -44,6 +44,7 @@ Crashes and errors:
 - Python types: list and scrub cursors are their own types, and `list_page(with_vectors=True)` returns `ListPageWithVectors`, whose arrays are never `None`. Lists of NumPy vectors are accepted. All types are checked with mypy, Pyright, ty and Pyrefly.
 - Python: options are keyword-only, also in the mem0 adapter, and the directory comes first and is called `path`.
 - Python: searches return named results that still unpack as `hits, certificate`.
+- The `payload` of a search hit is optional: `dict | None` in Python, `Option<Value>` in Rust. It is `None` only for a search with `with_payload=False`. `get`, `get_many` and `list` always return a payload.
 - Rust: `VerifiedStore::options()` replaces the separate constructors and `StoreConfig`. Reads return `Result`. `f32` and `f64` share one set of methods. Sparse and hybrid search have their own option types.
 - Rust: most public structs and enums are `#[non_exhaustive]`, so later releases can add fields without breaking code.
 - `score` and `raw_score` change in their last digits. `state_hash` changes for every store.
@@ -53,6 +54,8 @@ Crashes and errors:
 - Python: every type in the signatures can be imported from `ultrafine_vec`, `help()` shows the documentation, and paths can be `pathlib.Path`.
 - Python: `search_batch` takes every option of `search`, and `search_mmr` takes thresholds and `dedup_by_doc_id`.
 - Rust: filter constructors such as `FilterExpr::eq("tenant", "acme")`, combined with `and`, `or` and `!`.
+- `store.view()` (`StoreView`): several reads that agree with each other while the store is written, for example a dense and a sparse search fused with `rrf_fuse`, then `get_many`.
+- `with_payload=False` on every search returns hits without reading their payloads. `rig-ultrafine` uses it for `top_n_ids`.
 - `replace_documents` stores a new version of a document that is split into several records, and deletes the records left over from the old one, in one write.
 - Rust: `replace_payload`, and `parse()` / `Display` for `Metric`, `FieldIndexType` and `FsyncPolicy`.
 - Rust: every public item is documented, with the errors it returns.

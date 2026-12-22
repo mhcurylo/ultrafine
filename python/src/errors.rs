@@ -69,7 +69,7 @@ mixed_exception!(
     store_closed_error,
     "StoreClosedError",
     "ValueError",
-    "Mutation attempted on a closed store; also a `ValueError`."
+    "A write to a closed store, or a read of a closed view; also a `ValueError`."
 );
 mixed_exception!(
     READONLY_ERROR_TY,

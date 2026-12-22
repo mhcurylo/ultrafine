@@ -52,6 +52,7 @@ __all__ = [
     "UnsupportedFormatError",
     "VerifiedIndex",
     "VerifiedStore",
+    "StoreView",
     "SearchCertificate",
     "SearchResult",
     "SparseSearchResult",
@@ -81,7 +82,7 @@ class StoreLockedError(UltrafineError, builtins.BlockingIOError):
     """The store directory is locked by another writer."""
 
 class StoreClosedError(UltrafineError, builtins.ValueError):
-    """A mutation was attempted on a closed store."""
+    """A write to a closed store, or a read of a closed view."""
 
 class StorePoisonedError(UltrafineError, builtins.OSError):
     """An earlier WAL write, sync or checkpoint failed: memory may be ahead of the disk, so the
@@ -567,6 +568,7 @@ class VerifiedStore:
         threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
+        with_payload: bool = True,
     ) -> SearchResult:
         """Top-k with optional filters, exact relative to `INT16` brute force over the
         matching records.
@@ -578,6 +580,10 @@ class VerifiedStore:
         ``score_threshold`` keeps the hits with ``score >= score_threshold``, decided on the
         exact integers. ``threshold_on_raw=True`` compares ``raw_score`` instead: ``>=`` on cosine
         and dot stores, ``<=`` on L2 stores, where ``raw_score`` is a distance.
+
+        ``with_payload=False`` does not read the payloads: every hit's ``payload`` is ``None``,
+        and everything else is the same. To fetch them later for some of the hits, search and
+        ``get_many`` on one ``view()``.
 
         Raises:
             UltrafineValueError: ``max_results`` is given without ``with_ties`` or is not
@@ -599,6 +605,7 @@ class VerifiedStore:
         threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
+        with_payload: bool = True,
     ) -> builtins.list[SearchResult]:
         """`search` for each row of `queries`, with one shared scan; options as in `search`.
 
@@ -628,6 +635,7 @@ class VerifiedStore:
         threshold_on_raw: bool = False,
         dedup_by_doc_id: bool = False,
         threads: int | None = None,
+        with_payload: bool = True,
     ) -> SearchResult:
         """Maximal-marginal-relevance search on a cosine store.
 
@@ -639,6 +647,18 @@ class VerifiedStore:
 
         Raises:
             UltrafineValueError: the store's metric is not ``cosine``.
+        """
+    def view(self) -> StoreView:
+        """The store as it is now, for several reads that must agree with each other::
+
+            with store.view() as view:
+                dense = view.search(query, k=100, with_payload=False).hits
+                sparse = view.search_sparse(terms, k=100, with_payload=False).hits
+                fused = rrf_fuse([[h["id"] for h in dense], [h["id"] for h in sparse]], limit=10)
+                records = view.get_many([f["id"] for f in fused])
+
+        Use ``with store.view() as view:``, or call ``close()``. Across a compaction an open view
+        keeps the old index in memory, up to a second copy of the store.
         """
     def clear(self) -> None:
         """Remove all records."""
@@ -698,6 +718,7 @@ class VerifiedStore:
         allowed_doc_ids: Sequence[str] | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
+        with_payload: bool = True,
     ) -> SparseSearchResult:
         """Exact sparse top-k by integer dot product; only records scoring > 0 are returned,
         ordered by (score desc, id asc). Equal to brute force. ``with_ties`` / ``max_results`` as
@@ -722,6 +743,7 @@ class VerifiedStore:
         threads: int | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
+        with_payload: bool = True,
     ) -> HybridSearchResult:
         """Exact linear hybrid top-k (cosine stores), ranked by
         ``w_dense * cos + w_sparse * sparse`` over every candidate (not a fusion of two truncated
@@ -893,6 +915,185 @@ class VerifiedStore:
         cursor: ListCursor | None = None,
         with_vectors: bool,
     ) -> ListPage | ListPageWithVectors: ...
+
+@final
+class StoreView:
+    """One version of a ``VerifiedStore``, read-only: from ``VerifiedStore.view()``.
+
+    Every call sees the same records, at the same time for ``expires_at_ms``, whatever is written,
+    compacted or cleared in the store meanwhile. The searches of a view agree with each other and
+    with ``get_many``.
+
+    Writers do not wait for a view. While it is open they copy the parts of the store they change,
+    and a compaction leaves the view the only owner of the old index, so a long-lived view can
+    hold as much memory as the store itself. Use ``with``, or call ``close()``.
+
+    A filter on a key without a payload index builds that index in the view only. A view stays
+    readable after the store is closed.
+
+    Raises:
+        StoreClosedError: any read after ``close()`` of the view.
+        StorePoisonedError: any read after a write of the store failed.
+        TypeError, UltrafineValueError, CorruptIndexError, OSError: as for ``VerifiedStore``.
+    """
+    def get(self, id: RecordIdLike, /) -> StoredRecord | None:
+        """As ``VerifiedStore.get``."""
+    def get_many(self, ids: Sequence[RecordIdLike], /) -> builtins.list[StoredRecord]:
+        """As ``VerifiedStore.get_many``."""
+    def list(
+        self,
+        *,
+        filter: FilterLike | None = None,
+        limit: int | None = None,
+    ) -> builtins.list[StoredRecord]:
+        """As ``VerifiedStore.list``."""
+    @overload
+    def list_page(
+        self,
+        *,
+        filter: FilterLike | None = None,
+        limit: int = 1000,
+        cursor: ListCursor | None = None,
+        with_vectors: Literal[False] = False,
+    ) -> ListPage:
+        """As ``VerifiedStore.list_page``. A cursor stays valid for the life of the view."""
+    @overload
+    def list_page(
+        self,
+        *,
+        filter: FilterLike | None = None,
+        limit: int = 1000,
+        cursor: ListCursor | None = None,
+        with_vectors: Literal[True],
+    ) -> ListPageWithVectors: ...
+    @overload
+    def list_page(
+        self,
+        *,
+        filter: FilterLike | None = None,
+        limit: int = 1000,
+        cursor: ListCursor | None = None,
+        with_vectors: bool,
+    ) -> ListPage | ListPageWithVectors: ...
+    def count(self, *, filter: FilterLike | None = None) -> int:
+        """As ``VerifiedStore.count``."""
+    def get_sparse(self, id: RecordIdLike, /) -> SparseRow | None:
+        """As ``VerifiedStore.get_sparse``."""
+    def state_hash(self, *, now_ms: int | None = None) -> bytes:
+        """As ``VerifiedStore.state_hash``; ``now_ms`` defaults to the view's time."""
+    def search(
+        self,
+        query: VectorLike,
+        /,
+        *,
+        k: int = 10,
+        filter: FilterLike | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+        score_threshold: float | None = None,
+        threshold_on_raw: bool = False,
+        dedup_by_doc_id: bool = False,
+        threads: int | None = None,
+        with_ties: bool = False,
+        max_results: int | None = None,
+        with_payload: bool = True,
+    ) -> SearchResult:
+        """As ``VerifiedStore.search``."""
+    def search_batch(
+        self,
+        queries: MatrixLike,
+        /,
+        *,
+        k: int = 10,
+        filter: FilterLike | None = None,
+        filters: Sequence[FilterLike | None] | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+        score_threshold: float | None = None,
+        threshold_on_raw: bool = False,
+        dedup_by_doc_id: bool = False,
+        threads: int | None = None,
+        with_ties: bool = False,
+        max_results: int | None = None,
+        with_payload: bool = True,
+    ) -> builtins.list[SearchResult]:
+        """As ``VerifiedStore.search_batch``."""
+    def search_mmr(
+        self,
+        query: VectorLike,
+        /,
+        *,
+        k: int = 10,
+        fetch_k: int = 20,
+        lambda_mult: float = 0.5,
+        filter: FilterLike | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+        score_threshold: float | None = None,
+        threshold_on_raw: bool = False,
+        dedup_by_doc_id: bool = False,
+        threads: int | None = None,
+        with_payload: bool = True,
+    ) -> SearchResult:
+        """As ``VerifiedStore.search_mmr``."""
+    def search_sparse(
+        self,
+        query: SparseInput,
+        /,
+        *,
+        k: int = 10,
+        filter: FilterLike | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+        with_ties: bool = False,
+        max_results: int | None = None,
+        with_payload: bool = True,
+    ) -> SparseSearchResult:
+        """As ``VerifiedStore.search_sparse``."""
+    def search_hybrid(
+        self,
+        query: VectorLike,
+        sparse: SparseInput,
+        /,
+        *,
+        k: int = 10,
+        w_dense: int = 1,
+        w_sparse: int = 1,
+        filter: FilterLike | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
+        allowed_doc_ids: Sequence[str] | None = None,
+        threads: int | None = None,
+        with_ties: bool = False,
+        max_results: int | None = None,
+        with_payload: bool = True,
+    ) -> HybridSearchResult:
+        """As ``VerifiedStore.search_hybrid``."""
+    def now_ms(self) -> int:
+        """The TTL clock's time when the view was taken, in Unix milliseconds."""
+    @property
+    def dim(self) -> int | None:
+        """Dimension of the vectors, or ``None`` if the store had none yet."""
+    @property
+    def metric(self) -> Metric:
+        """The store's metric."""
+    @property
+    def last_seq(self) -> int:
+        """``VerifiedStore.last_seq`` when the view was taken."""
+    def close(self) -> None:
+        """Release the version. Idempotent; a search in progress in another thread finishes."""
+    @property
+    def closed(self) -> bool:
+        """True after ``close()``."""
+    def __len__(self) -> int: ...
+    def __repr__(self) -> str: ...
+    def __enter__(self) -> StoreView: ...
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        exc_tb: TracebackType | None = None,
+        /,
+    ) -> bool: ...
 
 def _close_open_stores() -> None:
     """Close every store this process still has open (registered with ``atexit``)."""

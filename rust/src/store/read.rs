@@ -1,25 +1,19 @@
 //! Point lookups, listing, counting and state hashing of `VerifiedStore`.
 
-use super::VerifiedStore;
 use super::state_hash::StateHasher;
-#[cfg(doc)]
-use super::types::ExactVector;
 use super::types::{ListCursor, ListPage, StoredRecord};
+use super::view::Versioned;
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::record_id::RecordId;
 use crate::sparse::SparseVector;
 use serde_json::Value;
 
-impl VerifiedStore {
-    /// The live record `id`, or `None` if it is missing, deleted or expired.
-    ///
-    /// # Errors
-    /// `StorePoisoned`; `Io` / `CorruptIndex` when its on-disk payload cannot be read or
-    /// fails its CRC32 / JSON check.
-    pub fn get(&self, id: impl Into<RecordId>) -> Result<Option<StoredRecord>> {
+/// The bodies of the record reads that [`read_api!`](super::view) puts on a store and a view.
+pub(super) trait Reads: Versioned {
+    fn get(&self, id: impl Into<RecordId>) -> Result<Option<StoredRecord>> {
         let id = id.into();
-        let guard = self.read_healthy()?;
+        let guard = self.version()?;
         let Some(slot) = guard.visible_slot(id) else {
             return Ok(None);
         };
@@ -31,12 +25,8 @@ impl VerifiedStore {
         }))
     }
 
-    /// The live records among `ids`, in input order; missing IDs are skipped.
-    ///
-    /// # Errors
-    /// Those of [`Self::get`].
-    pub fn get_many(&self, ids: &[RecordId]) -> Result<Vec<StoredRecord>> {
-        let guard = self.read_healthy()?;
+    fn get_many(&self, ids: &[RecordId]) -> Result<Vec<StoredRecord>> {
+        let guard = self.version()?;
         let mut out = Vec::new();
         for &id in ids {
             if let Some(slot) = guard.visible_slot(id) {
@@ -51,31 +41,11 @@ impl VerifiedStore {
         Ok(out)
     }
 
-    /// Live records matching `filter` (all if `None`), in slot order, at most `limit`.
-    ///
-    /// # Errors
-    /// Those of [`Self::get`].
-    pub fn list(
-        &self,
-        filter: Option<&FilterExpr>,
-        limit: Option<usize>,
-    ) -> Result<Vec<StoredRecord>> {
+    fn list(&self, filter: Option<&FilterExpr>, limit: Option<usize>) -> Result<Vec<StoredRecord>> {
         self.list_impl(filter, limit)
     }
 
-    /// Cursor-paginated listing in slot order, optionally with each record's [`ExactVector`].
-    ///
-    /// Pass `cursor = None` for the first page and the returned `next` for the following ones.
-    /// Every page costs `O(limit)` work plus skipped tombstones/non-matches, not `O(n)`.
-    /// Within one layout epoch, records alive and unmodified for the whole walk appear exactly
-    /// once, in the same order as [`Self::list`]; a record re-upserted mid-walk moves to a
-    /// new, later slot and may appear again. With a filter, `next` points at the next
-    /// candidate slot, so the final page can be empty.
-    ///
-    /// # Errors
-    /// `InvalidParameter` for `limit == 0` or a stale cursor (see [`ListCursor`]); those of
-    /// [`Self::get`].
-    pub fn list_page(
+    fn list_page(
         &self,
         filter: Option<&FilterExpr>,
         limit: usize,
@@ -87,7 +57,7 @@ impl VerifiedStore {
                 "list_page limit must be > 0".to_string(),
             ));
         }
-        let guard = self.read_filtered(filter)?;
+        let guard = self.version_for(filter.into_iter())?;
         let n_slots = guard.tombstones.len();
         let start = match cursor {
             None => 0,
@@ -165,7 +135,7 @@ impl VerifiedStore {
         filter: Option<&FilterExpr>,
         limit: Option<usize>,
     ) -> Result<Vec<StoredRecord>> {
-        let guard = self.read_filtered(filter)?;
+        let guard = self.version_for(filter.into_iter())?;
         let mut out = Vec::new();
         let cap = limit.unwrap_or(usize::MAX);
         if cap == 0 {
@@ -208,13 +178,8 @@ impl VerifiedStore {
         Ok(out)
     }
 
-    /// Count live, unexpired records, optionally matching `filter` (zero disk payload reads when
-    /// covered by opt-in metadata indexes).
-    ///
-    /// # Errors
-    /// Those of [`Self::get`].
-    pub fn count(&self, filter: Option<&FilterExpr>) -> Result<usize> {
-        let guard = self.read_filtered(filter)?;
+    fn count(&self, filter: Option<&FilterExpr>) -> Result<usize> {
+        let guard = self.version_for(filter.into_iter())?;
         let expired = guard.expired_now();
         match filter {
             None => Ok(guard.visible_count()),
@@ -228,21 +193,8 @@ impl VerifiedStore {
         }
     }
 
-    /// BLAKE3 fingerprint of the logical live state: equal iff the stores hold
-    /// the same visible records, independent of upsert order, tombstones, `compact()`,
-    /// generations, WAL vs checkpoint and mmap vs memory. Records expired at `now_ms`
-    /// (default: the store clock) are excluded, so replicas compare at one shared instant.
-    ///
-    /// Encoding (all integers LE, variable fields length-prefixed): domain tag, `metric`,
-    /// tagged `dim`, record count, then per record in id order: the id (16 bytes), tagged
-    /// `doc_id`, the exact `i16` reference row at logical `dim`, the Q20.20 norm, the canonical
-    /// payload, and the sparse term count and terms.
-    /// Payload indexes are access paths, not state, so they are excluded.
-    ///
-    /// # Errors
-    /// Those of [`Self::get`].
-    pub fn state_hash(&self, now_ms: Option<u64>) -> Result<[u8; 32]> {
-        let guard = self.read_healthy()?;
+    fn state_hash(&self, now_ms: Option<u64>) -> Result<[u8; 32]> {
+        let guard = self.version()?;
         let now = now_ms.unwrap_or_else(|| guard.clock.now_ms());
         let expired = guard.expiry.expired_bitmap(now).unwrap_or_default();
         let mut live: Vec<(RecordId, usize)> = guard
@@ -281,14 +233,12 @@ impl VerifiedStore {
         Ok(h.finalize())
     }
 
-    /// The sparse part of a visible record (`None` if absent, expired or without one).
-    ///
-    /// # Errors
-    /// `StorePoisoned`.
-    pub fn get_sparse(&self, id: impl Into<RecordId>) -> Result<Option<SparseVector>> {
-        let guard = self.read_healthy()?;
+    fn get_sparse(&self, id: impl Into<RecordId>) -> Result<Option<SparseVector>> {
+        let guard = self.version()?;
         Ok(guard
             .visible_slot(id.into())
             .and_then(|slot| guard.sparse.row(slot)))
     }
 }
+
+impl<V: Versioned> Reads for V {}

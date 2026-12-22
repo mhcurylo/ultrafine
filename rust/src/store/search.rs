@@ -14,6 +14,7 @@ use crate::types::{Metric, S_REF, TiePolicy};
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
 use roaring::RoaringBitmap;
+use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -413,16 +414,27 @@ impl StoreInner {
         let (ranked, cert) =
             self.ranked_in(q_padded, n_q, opts, opts.k, policy, threads, mask, first);
         Ok(StoreSearchResult {
-            hits: self.read_hits(ranked)?,
+            hits: self.read_hits(ranked, opts.with_payload)?,
             cert,
         })
     }
 
-    /// Read the payloads and round the scores of `ranked`.
-    pub(super) fn read_hits(&self, ranked: Vec<RankedHit>) -> Result<Vec<StoreSearchHit>> {
+    /// The payload of a hit, or `None` without a read unless `with_payload`.
+    pub(super) fn hit_payload(&self, slot: usize, with_payload: bool) -> Result<Option<Value>> {
+        with_payload
+            .then(|| self.payloads.read_value(slot))
+            .transpose()
+    }
+
+    /// Round the scores of `ranked`, and read the payloads if `with_payload`.
+    pub(super) fn read_hits(
+        &self,
+        ranked: Vec<RankedHit>,
+        with_payload: bool,
+    ) -> Result<Vec<StoreSearchHit>> {
         let mut hits = Vec::with_capacity(ranked.len());
         for r in ranked {
-            let payload = self.payloads.read_value(r.slot)?;
+            let payload = self.hit_payload(r.slot, with_payload)?;
             let (score, raw_score) = r.exact.emitted();
             hits.push(StoreSearchHit {
                 id: r.id,

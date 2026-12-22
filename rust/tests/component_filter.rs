@@ -212,9 +212,9 @@ fn component_filter_all_14_ops_on_scifact_mini() {
         .unwrap();
     assert_eq!(sres.hits.len(), 5);
     for h in &sres.hits {
-        let t = h.payload["tenant"].as_str().unwrap();
+        let t = h.payload.as_ref().unwrap()["tenant"].as_str().unwrap();
         assert!(t == "alpha" || t == "beta");
-        assert!(h.payload["score_rank"].as_i64().unwrap() >= 30);
+        assert!(h.payload.as_ref().unwrap()["score_rank"].as_i64().unwrap() >= 30);
     }
 
     let none_res = store
