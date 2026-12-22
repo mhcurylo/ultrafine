@@ -272,14 +272,20 @@ impl UltrafineVectorStore {
     }
 }
 
+fn invalid_document(message: String) -> VectorStoreError {
+    VectorStoreError::datastore(ultrafine_vec::UltrafineError::InvalidParameter(message))
+}
+
 /// A document is stored as the payload of its embeddings, so it must serialize to a JSON object:
-/// a struct or a map, not a `String` or a number. `insert_documents` fails with
-/// [`VectorStoreError::DatastoreError`] for any other document.
+/// a struct or a map, not a `String` or a number. Its `id` field, if present and not null, must be
+/// a string or an integer. `insert_documents` fails with [`VectorStoreError::DatastoreError`] for
+/// any other document.
 ///
-/// A document whose `id` field is a string or an integer replaces the stored document of that id,
-/// with all its embeddings; any other document is added. The integer `7` and the string `"7"` are
-/// the same id. Of several documents with one id in a call, the last is stored. One call is one
-/// write: if it fails, the stored documents are unchanged.
+/// A document with an id replaces the stored document of that id, with all its embeddings; one
+/// without is added under a random UUID. Ids are kept as strings: the integer `7` and the string
+/// `"7"` are the same id. The document itself is stored as given. Of several documents with one id
+/// in a call, the last is stored. One call is one write: if it fails, the stored documents are
+/// unchanged.
 impl InsertDocuments for UltrafineVectorStore {
     async fn insert_documents<Doc: Serialize + Embed + WasmCompatSend>(
         &self,
@@ -290,18 +296,20 @@ impl InsertDocuments for UltrafineVectorStore {
         for (doc, embeddings) in documents {
             let json_doc = serde_json::to_value(&doc)?;
             if !json_doc.is_object() {
-                return Err(VectorStoreError::datastore(
-                    ultrafine_vec::UltrafineError::InvalidParameter(
-                        "a document must serialize to a JSON object, such as a struct with named \
-                         fields"
-                            .to_string(),
-                    ),
+                return Err(invalid_document(
+                    "a document must serialize to a JSON object, such as a struct with named fields"
+                        .to_string(),
                 ));
             }
             let doc_id = match json_doc.get("id") {
                 Some(Value::String(id)) => id.clone(),
                 Some(Value::Number(id)) if id.is_i64() || id.is_u64() => id.to_string(),
-                _ => Uuid::new_v4().to_string(),
+                None | Some(Value::Null) => Uuid::new_v4().to_string(),
+                Some(id) => {
+                    return Err(invalid_document(format!(
+                        "a document's `id` must be a string or an integer, got {id}"
+                    )));
+                }
             };
             last.insert(doc_id.clone(), docs.len());
             docs.push((doc_id, json_doc, embeddings));

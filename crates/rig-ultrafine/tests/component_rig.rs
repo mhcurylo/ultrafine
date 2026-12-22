@@ -626,47 +626,71 @@ async fn component_last_document_of_an_id_wins_within_a_call() {
     assert!(store.store().is_empty());
 }
 
-/// Integer ids identify a document like their decimal text; other `id` values do not.
+/// Integer ids identify a document like their decimal text, a missing or null id adds one, and
+/// any other `id` refuses the whole call.
 #[tokio::test]
-async fn component_integer_document_ids_replace() {
+async fn component_document_ids_are_strings_or_integers() {
     let data = load_fixture();
     let store = UltrafineVectorStore::in_memory(
         VerifiedStore::options().dim(384),
         FixtureTransport::from_fixture(&data).into_model(),
     )
     .unwrap();
-    let insert = async |id: serde_json::Value, v: i32| {
+    let with_vector = |doc: serde_json::Value| {
         let embedding = Embedding {
             document: "d".into(),
             vec: data.doc_vecs[0].clone(),
         };
-        let doc = serde_json::json!({"id": id, "v": v});
-        store
-            .insert_documents(vec![(doc, vec![embedding])])
-            .await
-            .unwrap();
+        (doc, vec![embedding])
     };
+    let insert = async |id: serde_json::Value, v: i32| {
+        let doc = with_vector(serde_json::json!({"id": id, "v": v}));
+        store.insert_documents(vec![doc]).await
+    };
+    let max = u64::MAX;
     for (id, v) in [
         (7.into(), 1),
         (7.into(), 2),
         ((-1).into(), 1),
-        (u64::MAX.into(), 1),
+        (max.into(), 1),
     ] {
-        insert(id, v).await;
+        insert(id, v).await.unwrap();
     }
     let mut want = vec![
         ("-1".to_string(), 1),
-        (u64::MAX.to_string(), 1),
+        (max.to_string(), 1),
         ("7".to_string(), 2),
     ];
     assert_eq!(stored_versions(&store), want);
-    insert("7".into(), 3).await;
+    let seven = ultrafine_vec::FilterExpr::eq("id", 7);
+    let stored = store.store().list(Some(&seven), None).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].payload, serde_json::json!({"id": 7, "v": 2}));
+    insert("7".into(), 3).await.unwrap();
     want[2].1 = 3;
     assert_eq!(stored_versions(&store), want);
 
-    for id in [serde_json::json!(7.5), serde_json::json!(null)] {
-        insert(id.clone(), 4).await;
-        insert(id, 4).await;
+    for id in [
+        serde_json::json!(7.5),
+        serde_json::json!(true),
+        serde_json::json!([7]),
+        serde_json::json!({"n": 7}),
+    ] {
+        let good = with_vector(serde_json::json!({"id": 7, "v": 4}));
+        let bad = with_vector(serde_json::json!({"id": id, "v": 4}));
+        let err = store.insert_documents(vec![good, bad]).await.unwrap_err();
+        assert!(err.to_string().contains(&format!("got {id}")), "{err}");
+        assert_eq!(stored_versions(&store), want);
+    }
+
+    for doc in [
+        serde_json::json!({"id": null, "v": 5}),
+        serde_json::json!({"v": 5}),
+    ] {
+        for _ in 0..2 {
+            let doc = with_vector(doc.clone());
+            store.insert_documents(vec![doc]).await.unwrap();
+        }
     }
     assert_eq!(store.store().len(), 7);
 }
