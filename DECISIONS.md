@@ -884,3 +884,11 @@ Supersedes D-108.
 **Costs:** typed callers must handle `payload` being `None`. The Python bindings use pyo3's `multiple-pymethods`, which adds the `inventory` crate, so that the store and the view share one set of read methods.
 **Revive if:** a caller needs a past `seq` it did not hold a view of (`open_readonly_at` replays a WAL prefix on disk).
 **Refs:** `rust/src/store/view.rs`, `python/src/reads.rs`, `rust/tests/component_store_view.rs`; b095aa9 (index build fix found on the way); D-103, D-108, D-127.
+
+## D-131 IMPLEMENTED: `ultrafine-migrate` converts stores of the previous on-disk format (2026-12-22)
+Closes D-084. Supersedes D-109.
+**Decision:** A release that changes the store format ships a tool that converts stores of the previous format into a new directory. `ultrafine-migrate` (crate and Python wheel, outside the workspace) reads 0.2.x and 0.3.x stores with the published 0.3.2 and writes with the current crate, both through public API. The new store appears only after every record was compared with the source; the source is never modified. The engine keeps no old readers.
+**Why:** People who stored data with a release are to be taken seriously (the user's call). D-109's reason, that no users have stores to migrate, was an excuse and should not have been a decision.
+**Rejected:** a `migrate_dir` in `ultrafine-vec` (the crate would depend on its own old release, and `cargo -p ultrafine-vec` becomes ambiguous); `state_hash` parity as the check (D-084; the hash covers the ids, which changed from strings to 16 bytes); numbering string ids 0, 1, 2 (the adapters could not find their records).
+**Costs:** The new store is built in memory: 300k x 768 (854 MB on disk) peaks at 2.4 GB. Stores more than one format behind go through each tool in turn.
+**Refs:** 23aec73; `crates/ultrafine-migrate`, `cargo xtask verify-migrate`.
