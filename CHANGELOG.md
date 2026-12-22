@@ -50,7 +50,6 @@ Crashes and errors:
 - Python: `True` and `False` were accepted as numbers, for example `k=True`. They raise `TypeError`.
 - Python: arrays of integers, bools or `float16` were converted as vectors. They raise `TypeError`: use `astype(np.float32)`.
 - Python: `VerifiedStore(...)` without `path` ignored `durability`, `mmap`, `fsync_*` and `wal_*`. It raises `UltrafineValueError`.
-- Python: type checkers reported a missing return after `with store.view() as view: return ...`.
 - Python: out-of-range numbers raise `UltrafineValueError` instead of `OverflowError`.
 - Python: payloads can be any mapping, and columns such as `payloads` any sequence, as the types promised.
 
@@ -63,12 +62,12 @@ Crashes and errors:
 - Python: options are keyword-only, also in the mem0 adapter, and the directory comes first and is called `path`.
 - Python: searches return named results that still unpack as `hits, certificate`.
 - The `payload` of a search hit is optional: `dict | None` in Python, `Option<Payload>` in Rust. It is `None` only for a search with `with_payload=False`. `get`, `get_many` and `list` always return a payload.
-- Python: option names must match exactly: `metric="ip"`, `" COSINE "` or `fsync_policy="batched:8"` are errors. Use `"dot"`, `"cosine"`, and `fsync_policy="batched"` with `fsync_batch_size=8`. The mem0 adapter still takes `euclidean` and `inner_product`.
+- Python: option names must match exactly: `metric="ip"` and `" COSINE "` are errors. Use `"dot"` and `"cosine"`. The mem0 adapter still takes `euclidean` and `inner_product`.
 - Python: `update()` with neither `vector` nor `payload` is an error.
-- Rust: a payload is a `Payload`, a JSON object by type. Build one with `payload!({"a": 1})`, from a `serde_json::Map`, or with `Payload::try_from(value)`.
+- Rust: a payload is a `Payload`, a JSON object by type. Build one with `payload!({"a": 1})`, from a `serde_json::Map`, or with `Payload::try_from(value)`. Indexing a missing key gives `null`, as with `serde_json::Value`. A NaN or infinite number inside `payload!` or `json!` still becomes `null`: `serde_json` converts it before this crate sees it.
 - Rust: `update` takes a vector and a payload; `update_vector` and `update_payload` change one of them.
 - Rust: `with_ties` takes a `TiePolicy` (`Cut`, `IncludeAll`, `IncludeUpTo(n)`), and `search_mmr` takes `MmrSearchOptions`.
-- Rust: `ThreadBudget::Pool` holds a `ThreadPool` of this crate instead of rayon's, and the fields of `ListCursor` are private.
+- Rust: `ThreadBudget::Pool` holds a `ThreadPool` of this crate instead of rayon's, so a budget no longer takes a pool that you built, and the fields of `ListCursor` are private.
 - Rust: `VerifiedStore::options()` replaces the separate constructors and `StoreConfig`. Reads return `Result`. `f32` and `f64` share one set of methods. Sparse and hybrid search have their own option types.
 - Rust: most public structs and enums are `#[non_exhaustive]`, so later releases can add fields without breaking code.
 - `score` and `raw_score` change in their last digits. `state_hash` changes for every store.
@@ -78,7 +77,7 @@ Crashes and errors:
 - Python: every type in the signatures can be imported from `ultrafine_vec`, `help()` shows the documentation, and paths can be `pathlib.Path`.
 - Python: `search_batch` takes every option of `search`, and `search_mmr` takes thresholds and `dedup_by_doc_id`.
 - Python: `VerifiedIndex` takes `float64` arrays as well as `float32`, without narrowing them, and `search_timed` returns a typed dict (`SearchTimings`).
-- Python: filter values can be any sequence or mapping of JSON values, such as a `list[str]` variable (`JsonInput`).
+- Python: filter values can be any sequence or mapping of JSON values, such as a `list[str]` variable (`JsonInput`), and type checkers refuse a `datetime` or a set there. Payload arguments stay `Mapping[str, object]`, so in a payload those are found only when the call runs, with `UltrafineValueError`. Type checkers accept `bytes` as a filter value, because it is a sequence of `int`; the call raises `TypeError`.
 - Rust: `VerifiedIndex` has `f64` forms of every query method.
 - Rust: filter constructors such as `FilterExpr::eq("tenant", "acme")`, combined with `and`, `or` and `!`.
 - `store.view()` (`StoreView`): several reads that agree with each other while the store is written, for example a dense and a sparse search fused with `rrf_fuse`, then `get_many`.
@@ -107,6 +106,11 @@ Python:
 | `use_mmap=` (also in the mem0 adapter), `auto_persist=False` | `mmap=`, `durability="manual"` |
 | `search_sparse(indices, weights)` | `search_sparse((indices, weights))` |
 | `hits, cert, n = search_hybrid(q, indices, weights)` | `hits, cert = search_hybrid(q, (indices, weights))`, `n = cert.postings_scored` |
+| `metric="ip"`, `"inner_product"`; `metric="euclidean"` | `metric="dot"`; `metric="l2"` |
+| `search(q)` with an integer, bool or `float16` array | `search(q.astype(np.float32))` |
+| `upsert(matrix.T)` | `upsert(np.ascontiguousarray(matrix.T))` |
+| `VerifiedStore(fsync_policy=..)` without a directory | `VerifiedStore()`, or add `path=` |
+| `update(id)` with no vector or payload | remove the call; `get(id) is not None` tells whether the record exists |
 
 Rust:
 
@@ -124,7 +128,7 @@ Rust:
 | `UpsertRecord { .. }`, `SearchOptions { .. }` | `UpsertRecord::new(vector)`, `SearchOptions::default()`, then `with_*` |
 | `search_f64`, `UpsertRecordF64` | `search`, `UpsertRecord<f64>` |
 | `search_batch(&rows, &opts)` | `search_batch(&rows.concat(), dim, &opts)` |
-| `.with_payload(json!({..}))` | `.with_payload(payload!({..}))` |
+| `.with_payload(json!({..}))`, `.with_payload(value)` | `.with_payload(payload!({..}))`, `.with_payload(Payload::try_from(value)?)` |
 | `update(id, Some(v), Some(p))`, `update(id, Some(v), None)`, `update(id, None, Some(p))` | `update(id, v, p)`, `update_vector(id, v)`, `update_payload(id, p)` |
 | `SearchOptions { with_ties: true, .. }`, `{ with_ties: true, max_results: Some(n), .. }` | `.with_ties(TiePolicy::IncludeAll)`, `.with_ties(TiePolicy::IncludeUpTo(n))` |
 | `search_mmr(&q, fetch_k, lambda, &opts)` | `search_mmr(&q, &MmrSearchOptions::default().with_fetch_k(fetch_k).with_lambda_mult(lambda))` |
@@ -133,6 +137,7 @@ Rust:
 | `search_batch_filters(&rows, &filters, &opts)` | `search_batch_filters(&rows.concat(), dim, &filters, &opts)` |
 | `Metric::from_str_name(s)`, also on `FieldIndexType` and `FsyncPolicy` | `s.parse::<Metric>()` |
 | `StoreError` | `UltrafineError` |
+| `ThreadBudget::Pool(Arc::new(pool))` | `ThreadBudget::new(NonZeroUsize::new(n))?` |
 | `rig_ultrafine::rig_fastembed` | depend on `rig-fastembed` |
 
 A Rust `match` on a public enum needs a `_ =>` arm, and destructuring a public struct needs `..`. These exports are gone without a replacement: `ExactStore`, `TopKPartition`, `search_segments_f32`, `ceilsqrt_u64`, `u_sq_bound`, `PayloadSpan`, `Manifest` and `ScrubProgress.has_checksums`.
