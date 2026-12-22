@@ -33,3 +33,16 @@ done
 [tasks.lock]
 description = "Re-resolve both lockfiles after editing python/pyproject.toml or bench/pyproject.toml"
 run = ["cd python && uv lock", "cd bench && uv lock"]
+
+# Zig is the C cross-compiler (blake3 has C code); uvx keeps both tools in uv's cache. Needs the
+# two Rust targets: `rustup target add <target>`.
+[tasks.check-linux]
+description = "Compile and link the Python extension for Linux x86_64 and aarch64 (runs no tests)"
+env = { PYO3_CROSS_PYTHON_VERSION = "3.11" }
+run = '''
+set -e
+for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+  uvx --from cargo-zigbuild==0.25.1 --with ziglang==0.17.1 \
+    cargo-zigbuild zigbuild -p ultrafine-vec-py --target "$t"
+done
+'''
