@@ -24,6 +24,7 @@ import argparse
 import json
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -353,6 +354,19 @@ def active(row: dict[str, Any]) -> str:
     return fmt(row.get("observed_cores_mean", row.get("cores_used")), 2)
 
 
+def layout_note(rows: Iterable[dict[str, Any]], anon: Anonymizer, indexed: bool) -> list[str]:
+    """Footnote for a section with Qdrant HNSW rows: whether their graph was built with payload
+    indexes, which add links to it. Empty without such rows. Goes after the section's tables, where
+    the codename is already assigned."""
+    if not any(re.search(r"\bQdrant\b.*HNSW", str(r.get("engine"))) for r in rows):
+        return []
+    here, there = (("with payload indexes", "Standalone Pareto builds it without") if indexed
+                   else ("without payload indexes", "Batch Throughput and the Filter Selectivity Cliff build it with them"))
+    return [f"{anon.engine('Qdrant')} HNSW graphs in this section are built {here}; {there}. Its default settings add "
+            "graph links per payload index, so filtered search keeps its recall and unfiltered search visits more points: "
+            "slower, with higher recall. Unfiltered rows are not comparable between these sections.", ""]
+
+
 def render_table(headers: list[str], rows: list[tuple[str, list[str]]], dirty_runs: set[str],
                  keys: list[TrackKey] | None = None) -> list[str]:
     """One Markdown table; `keys` (one per row) must all be equal, else a `TRACK_PROBLEMS` entry."""
@@ -643,6 +657,8 @@ def main() -> None:
                             rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                         ))
 
+                md.extend(layout_note((r for _, r in secs["pareto"].values()), anon, indexed=False))
+
             # 2. Early-termination Head-to-Head
             if secs.get("pdx"):
                 md.append("#### Early-Termination Head-to-Head")
@@ -707,6 +723,8 @@ def main() -> None:
                             rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                         ))
 
+                md.extend(layout_note((r for _, r in secs["batch"].values()), anon, indexed=True))
+
             # 4. Filtered Results
             if secs.get("filtered"):
                 md.append("#### Filtered Search (Selectivity Sweep)")
@@ -760,6 +778,8 @@ def main() -> None:
                         ["Selectivity", "Engine", "Threads", "p50 ms", "p99 ms", "QPS", "Active Cores", "Recall", "ExSet"],
                         rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                     ))
+
+                md.extend(layout_note((r for _, r in secs["cliff"].values()), anon, indexed=True))
 
             if secs.get("cold"):
                 md.append("#### Fresh-Process Open & RSS (median of runs)")

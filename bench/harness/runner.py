@@ -14,8 +14,10 @@ or that belongs to no track. A row timed at an N-core budget comes from an engin
 N cores. Callers (`nt_concurrent`): with `callers > 1`, Q = 1 is also timed from that many Python
 threads, the way an application's threads share one library handle: each thread is a closed loop
 over the timing queries rotated by its index, started from one barrier inside the same pinned
-budget. Such a row's `threads` reads `<engine threads>/<callers>C`; latencies are per call in every
-thread, `qps` counts queries over wall time, and caller 0's first pass is graded.
+budget. Such a row's `threads` reads `<engine threads>/<callers>C`, `qps` counts queries over wall
+time, and caller 0's first pass is graded. Requests are built before the clock starts and a caller's
+latency runs from its previous result to this one (`closed_loop`), so waiting for the GIL or an
+engine lock counts wherever it falls, and `qps * mean latency = callers` (Little's law).
 """
 
 from __future__ import annotations
@@ -87,6 +89,40 @@ def _pass(eng: Engine[Any], Q: np.ndarray, flt: Filter, k: int, q: int) -> tuple
 
 
 Pass = tuple[list[float], float, list[list[int]]]
+
+
+def closed_loop(eng: Engine[Any], reqs: Sequence[Any], prep_s: float) -> Callable[[], Pass]:
+    """One caller's pass over prebuilt `reqs`, no think time. A call's latency runs from the
+    caller's previous result, across passes: an engine that holds the GIL makes other callers wait
+    outside `Engine.run`, where a timer around `run` alone would miss it. `prep_s` is the time
+    spent building `reqs`, returned as every pass's preparation."""
+    last: list[float] = []
+
+    def one_pass() -> Pass:
+        prev = last[0] if last else time.perf_counter()
+        lats: list[float] = []
+        preds: list[list[int]] = []
+        for req in reqs:
+            preds += eng.run(req)
+            now = time.perf_counter()
+            lats.append((now - prev) * 1e3)
+            prev = now
+        last[:] = [prev]
+        return lats, prep_s, preds
+
+    return one_pass
+
+
+def callers_loop(eng: Engine[Any], blocks: Sequence[tuple[np.ndarray, Filter]], k: int,
+                 callers: int) -> Callable[[int], Pass]:
+    """`one_pass(caller)` for `timed`: a `closed_loop` per caller over the same requests, caller
+    `i` starting at block `i * len(blocks) // callers`."""
+    t0 = time.perf_counter()
+    reqs = [eng.prepare(Qb, flt, k) for Qb, flt in blocks]
+    prep_s = time.perf_counter() - t0
+    starts = [i * len(reqs) // callers for i in range(callers)]
+    loops = [closed_loop(eng, reqs[s:] + reqs[:s], prep_s) for s in starts]
+    return lambda i: loops[i]()
 
 
 class _Peak:
@@ -247,11 +283,13 @@ def measure(eng: Engine[Any], ref: Reference, flt: Filter = NO_FILTER, batches: 
     n_allowed = ref.ds.n if flt.allowed is None else len(flt.allowed)
     for q, c, track in cells:
         eng.track = track
-        if c == 1:
-            _pass(eng, Q, flt, k, q)  # full untimed pass at this block size: batch paths warm their own pools
-        rolled = [np.roll(Q, -(i * len(Q) // c), axis=0) for i in range(c)]
+        # Full untimed pass at this block size: batch paths warm their own pools. Also before callers,
+        # whose cell can be the engine's only one: a memory-mapped index would read its pages there.
+        _pass(eng, Q, flt, k, q)
+        loop = ((lambda _: _pass(eng, Q, flt, k, q)) if c == 1
+                else callers_loop(eng, [(Q[i : i + q], flt) for i in range(0, len(Q), q)], k, c))
         eng.reads.clear()
-        lats, prep, reps, wall, cpu, first, peak = timed(lambda i: _pass(eng, rolled[i], flt, k, q), c, eng.activate)
+        lats, prep, reps, wall, cpu, first, peak = timed(loop, c, eng.activate)
         graded = first[2][:nd]
         gt = ref.fp[flt.name]
         r16 = ref.int16(flt)

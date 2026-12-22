@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from typing import Any
 
 _QOS = {"interactive": 0x21, "initiated": 0x19, "default": 0x15, "utility": 0x11, "background": 0x09}
 
@@ -128,8 +129,10 @@ def isolate(argv: Sequence[str], cores: Sequence[int]) -> int:
 
 
 def tree_cpu_s() -> float:
-    """User + system CPU seconds of this process and its live descendants (servers it started),
-    excluding the `CoreBudget` monitor. Exited children are not counted."""
+    """User + system CPU seconds of this process and its descendants (servers it started),
+    excluding the `CoreBudget` monitor. On Linux a descendant that exited counts once its parent
+    has waited for it (`cutime`): Postgres starts its parallel workers per query. psutil reports
+    no child time on macOS, so such workers are missed there."""
     import psutil
 
     me = psutil.Process()
@@ -141,8 +144,13 @@ def tree_cpu_s() -> float:
             t = p.cpu_times()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-        total += float(t.user + t.system)
+        total += _with_reaped(t)
     return total
+
+
+def _with_reaped(t: Any) -> float:
+    """CPU seconds in a psutil `cpu_times`, plus those of the children the process has waited for."""
+    return float(t.user + t.system + getattr(t, "children_user", 0.0) + getattr(t, "children_system", 0.0))
 
 
 class CoreBudget:
@@ -153,7 +161,7 @@ class CoreBudget:
 
         self.n, self.root, self.interval = n, psutil.Process(root), interval
         self.me = os.getpid()
-        self.cpu: dict[int, float] = {}
+        self.total: float | None = None
         self.threads: dict[str, int] = {}
         self.peak, self.t_peak, self.over, self.windows = 0.0, 0.0, 0, 0
         self.t0 = time.monotonic()
@@ -161,7 +169,7 @@ class CoreBudget:
     def tick(self, dt: float) -> None:
         import psutil
 
-        delta = 0.0
+        total = 0.0
         try:
             procs = [self.root, *self.root.children(recursive=True)]
         except psutil.NoSuchProcess:
@@ -172,14 +180,15 @@ class CoreBudget:
             try:
                 with p.oneshot():
                     t = p.cpu_times()
-                    cpu, nthr, name = float(t.user + t.system), int(p.num_threads()), str(p.name())
+                    cpu, nthr, name = _with_reaped(t), int(p.num_threads()), str(p.name())
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
-            delta += cpu - self.cpu.get(p.pid, 0.0 if p.pid != self.root.pid else cpu)
-            self.cpu[p.pid] = cpu
+            total += cpu
             key = "main" if p.pid == self.root.pid else name
             self.threads[key] = max(self.threads.get(key, 0), nthr)
-        util = delta / dt
+        # A reaped child's time moves to its parent, so only the tree's total can be differenced.
+        util = 0.0 if self.total is None else max(0.0, total - self.total) / dt
+        self.total = total
         self.windows += 1
         if util > self.peak:
             self.peak, self.t_peak = util, time.monotonic() - self.t0

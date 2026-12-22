@@ -87,7 +87,7 @@ class Gate:
 
     def batch(self) -> list[dict[str, Any]] | None:
         rc, _ = self.once("batch", "batch.log", "batch", "arxiv768_100k", "--cores", f"1,{self.cores}",
-                          "--queries", "256", "--batches", "1,256")
+                          "--queries", "256", "--batches", "1,256", "--callers", "cores")
         if rc:
             return None
         rows: list[dict[str, Any]] = []
@@ -107,13 +107,19 @@ def pick(rows: list[dict[str, Any]], budget: int, engine: str, flt: str = "none"
     return next(r for r in rows if r["budget"] == budget and r["engine"] == engine and r["filter"] == flt and r["q"] == q)
 
 
+def capped(r: dict[str, Any]) -> bool:
+    """Whether the core budget can bind on this row. Not on a server's own row, and not on callers
+    rows on macOS: it has no CPU affinity, so callers that each start a thread team spill over."""
+    return bool(r["threads"] != "srv" and not (sys.platform == "darwin" and r["track"] == "nt_concurrent"))
+
+
 def check1(g: Gate) -> Check:
     rows = g.batch()
     if rows is None:
         return False, "batch run failed (batch.log)"
     prov_ok = all(r["prov_cores"] == r["budget"] for r in rows)
     over = [f"{r['engine']} {r['budget']}T Q={r['q']} {r['cores_used']:.2f}" for r in rows
-            if r["threads"] != "srv" and r["cores_used"] > r["budget"] * 1.1]
+            if capped(r) and r["cores_used"] > r["budget"] * 1.1]
     uf = pick(rows, g.cores, "ultrafine VerifiedStore (mmap)", q=256)
     ok = prov_ok and not over and uf["cores_used"] >= 2.0
     return ok, (f"provenance cores match budget: {prov_ok}; over budget: {over or 'none'}; "
@@ -331,10 +337,14 @@ def check13(g: Gate) -> Check:
             bad.append(f"{name}: track {r.get('track')} at {r.get('requested_cores')} cores")
             continue
         cap = budget_cap(r["requested_cores"])
-        if r["threads"] != "srv" and r["observed_cores_peak"] > cap:
+        if capped(r) and r["observed_cores_peak"] > cap:
             bad.append(f"{name}: peak {r['observed_cores_peak']:.2f} > {cap:.2f}")
         if r["q"] > 1 and r["prep_share"] >= 0.05:
             (bad if r["filter"] == "none" else prep).append(f"{name}: prep_share {r['prep_share']:.1%}")
+        if r["track"] == "nt_concurrent" and not 0.9 <= r["qps"] * r["mean_ms"] / 1e3 / r["callers"] <= 1.02:
+            bad.append(f"{name}: {r['qps'] * r['mean_ms'] / 1e3:.2f} calls in flight from {r['callers']} callers")
+    if g.cores > 1 and not any(r["track"] == "nt_concurrent" for r in rows):
+        bad.append("no nt_concurrent rows")
     skipped = g.load(f"t{g.cores}/batch_competitors.json")["skipped_ineligible"]
     need = {e for e in ("zvec Flat (FP32)", "zvec HNSW+INT8 ef128 3x", "PDX IVF F32 all probes", "PDX IVF SQ8 all probes")
             if not any(s["engine"] == e and s["track"] == "nt_q1" for s in skipped)}
@@ -399,7 +409,7 @@ CHECKS: dict[int, tuple[str, Callable[[Gate], Check]]] = {
     10: ("Churn >= 3 s on public fsync policies; compaction p99 recorded; Mem0", check10),
     11: ("LangChain first query after build timed; competitor labels", check11),
     12: ("report.py selects latest commit+version or --commit; refuses mixed / dirty runs; --allow-mixed banner", check12),
-    13: ("Every row in a track; peak within budget; prep < 5%", check13),
+    13: ("Every row in a track; peak within budget; prep < 5%; callers rows obey Little's law", check13),
     14: ("report.py splits tracks, Active Cores, refuses track violations and over-budget rows", check14),
 }
 

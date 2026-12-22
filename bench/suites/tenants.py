@@ -140,10 +140,9 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, c
     blocks = [(Qt[i : i + q], b.filters[(i // q) % len(b.filters)]) for i in range(0, len(Qt), q)]
     eng.activate()
 
-    def one_pass(c: int = 0) -> tuple[list[float], float, list[list[int]]]:
+    def one_pass(_: int = 0) -> runner.Pass:
         lats, prep, preds = [], 0.0, []
-        s = c * len(blocks) // callers
-        for Qb, f in blocks[s:] + blocks[:s]:
+        for Qb, f in blocks:
             t0 = time.perf_counter()
             req = eng.prepare(Qb, f, K)
             t1 = time.perf_counter()
@@ -154,10 +153,10 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, c
             preds += out
         return lats, prep, preds
 
-    if callers == 1:
-        one_pass()
+    one_pass()
+    loop = one_pass if callers == 1 else runner.callers_loop(eng, blocks, K, callers)
     eng.reads.clear()
-    lats, prep, reps, wall, cpu, first, peak = runner.timed(one_pass, callers, eng.activate)
+    lats, prep, reps, wall, cpu, first, peak = runner.timed(loop, callers, eng.activate)
     eng.track = None
     graded = first[2][:nd]
     fp, r16, which = truth(ds, qs.distinct, b, q)
