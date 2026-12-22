@@ -804,6 +804,8 @@ dependencies = [
 [[package]]
 name = "rig-ultrafine"
 version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f441a1ce4247bb42ba7e489d0031f959fec221e559867dad12f86d7bb2a6ac7"
 dependencies = [
  "rig-core",
  "serde",
@@ -815,15 +817,13 @@ dependencies = [
 
 [[package]]
 name = "rig-ultrafine"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f441a1ce4247bb42ba7e489d0031f959fec221e559867dad12f86d7bb2a6ac7"
+version = "0.4.0"
 dependencies = [
  "rig-core",
  "serde",
  "serde_json",
  "tokio",
- "ultrafine-vec 0.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "ultrafine-vec 0.4.0",
  "uuid",
 ]
 
@@ -1158,24 +1158,26 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ultrafine-migrate"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "futures",
  "rig-core",
  "rig-ultrafine 0.3.2",
- "rig-ultrafine 0.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "rig-ultrafine 0.4.0",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "ultrafine-vec 0.3.2",
- "ultrafine-vec 0.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "ultrafine-vec 0.4.0",
 ]
 
 [[package]]
 name = "ultrafine-vec"
 version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db73ce883827bf700034d75b680f20547ba7e183f2216c998477bda9f6cd76c4"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -1192,9 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "ultrafine-vec"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db73ce883827bf700034d75b680f20547ba7e183f2216c998477bda9f6cd76c4"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "crc32fast",

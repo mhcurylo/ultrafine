@@ -4,7 +4,7 @@ members = ["rust", "python", "crates/rig-ultrafine", "xtask"]
 exclude = ["terrarium", "bench/rig-bench", "crates/ultrafine-migrate"]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"

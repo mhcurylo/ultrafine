@@ -4,123 +4,48 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-23
 
-A breaking release. The Rust and Python APIs are stricter, writes are logged by default, and record ids are numbers or UUIDs. Stores from earlier releases must be migrated or rebuilt: see Upgrade below.
-
-### Fixed
-Search results:
-- L2 distance thresholds kept the wrong records. `score_threshold` with `threshold_on_raw` kept records farther than the threshold, and could return nothing for a small `k`. It keeps records within the distance. LangChain's `score_threshold` on L2 stores had the same bug.
-- A hit could fail a threshold equal to its own score; about half did. A hit is kept exactly when its reported score meets the threshold.
-- Cosine scores that differed only slightly were reported as equal. Ranking was already exact.
-- A filter with an unknown key ignored that key, so it could match too much. It is an error.
-- Rust `search_mmr` ignored `score_threshold`, `threshold_on_raw` and `dedup_by_doc_id`.
-- Rust: a NaN or infinite number in a filter became `null` and matched null fields. It is an error, as in Python.
-- A NaN or infinite `score_threshold` was accepted. It is an error.
-- `search_hybrid` could report a `dense_score` slightly above 1.
-- The `sigma` of a certificate, and the counts that depend on it, could differ between runs of the same Dot, L2 or hybrid search on several threads. They are the same for any number of threads. Hits were always the same.
-
-- `search_batch` with one filter per query read the clock once per group of equal filters, so a record that expired during the call could be in some results and not in others. One call uses one instant.
-- The `k` of a certificate was the requested `k` when there were no candidates. It is 0, capped at the number of candidates like every other certificate's.
-
-Data safety:
-- `VerifiedIndex.save` into the directory whose `exact_i16.bin` the index maps wrote no vectors if another build had replaced that file, which paired the index with the other build's vectors. It writes its own.
-- Building an empty `VerifiedIndex` over a vector file that a live index maps shortened that file, and the next search of the live index crashed the process. The file is replaced instead.
-- Writes after `load(...)`, or to a Python `VerifiedStore` with a directory, were lost on close or crash unless you saved. They are logged by default.
-- Creating a store in a directory that already held one started an empty store over it. It fails.
-- When several threads or processes created a store in one directory at the same time, one could start an empty store over records that another had already stored. The directory is locked before it is checked. `create` on a store that another handle holds fails with `StoreLocked`.
-- `backup` could overwrite a store that another process created in the destination at the same moment. It locks the destination and checks again that it is empty.
-- `StoreManager.delete_collection` could delete the directory while another process had just opened it. It fails with `StoreLocked` and deletes nothing.
-- Opening a store with the wrong `dim` or `metric` ignored the mismatch. It fails.
-- `rig-ultrafine`: when replacing a document failed, for example on a vector of the wrong size, the old document was already deleted. It is kept, and searches no longer see a moment without it.
-- `rig-ultrafine`: two documents with the same id in one insert could be stored as a mix of both. The last one is stored.
-- `rig-ultrafine`: inserting a document with an integer `id` again added a copy. It replaces the document, as with a string `id`. Any other `id`, such as `7.5` or a list, is refused; a missing or null one still gets a random id.
-- `StoreManager` accepted collection names such as `""` or `"../x"`: it could write outside its directory, and `delete_collection("")` deleted the whole directory. Such names are refused. Two collections with the same internal name no longer overwrite each other, and creating an existing collection with another `dim` or `metric` fails.
-- A damaged `index.ufv` could load through `VerifiedIndex.load` and then return wrong results. The file carries a CRC32, and loading a damaged or truncated one fails. `exact_i16.bin` is still checked for its length only.
-- Damage in the middle of a write-ahead log dropped every later write, even synced ones, and opening the store then deleted them from disk. Such a store is refused with `CorruptWal` (Python `CorruptIndexError`) and its files are left alone, and `verify` reports the log as corrupt. The error names the last sequence number that can be recovered with `open_readonly(path, at_seq=n).backup(new_path)`. Damage to the last synced writes still reads as a crash if nothing was written after them.
-- A compaction or checkpoint that failed, for example on a full disk, blocked every later read and write until the store was reopened, although nothing had changed. The store stays usable and the call can be repeated. Only a failure that may leave memory and disk different still blocks it, such as a failed write to the log.
-- A write returned an error when the compaction or checkpoint it triggered failed, although the write itself was stored. Repeating it could store records twice. It succeeds, `stats()` reports the failure as `maintenance_error`, and later writes try again at growing intervals.
-- After a power loss during a checkpoint, `manifest.json` could name files that were missing, on file systems that reorder such changes. The new files are synced into the directory first. The directory entry of a new store is synced too.
-- A record of 4 GiB or more was logged with a wrong length, which ended the log there. It is refused; with `durability="manual"`, at the checkpoint instead of the write.
-- Closing a store from another thread while a checkpoint merged its files could change the directory after its lock was released, and that checkpoint could return an I/O error although it was written. `close` cancels the merge and waits until its files are gone.
-- `StoreManager.delete_collection` during such a merge could fail with half the directory deleted, and the manager could then not open any collection of that base directory.
-- `open_readonly` or `verify_dir` that waited while the store was deleted and created again could open the new store beside its writer. It fails with `StoreLocked`.
-- `verify` and `scrub` on a closed store read the directory without its lock, and could report damage while another handle compacted it. They fail with `StoreClosed` (Python `StoreClosedError`), as `backup` does.
-- Rust reads returned an empty payload or nothing for damaged data. They return an error.
-- After a filter on an unindexed key failed on a damaged payload, later searches with that filter silently missed records. Each of them fails until the payload is replaced.
-- Payloads that were not JSON objects were accepted. They are refused. The same holds for `rig-ultrafine` documents, such as a plain `String`.
-- A payload nested more than 127 levels deep was accepted, but the store could not be opened again, or the record could not be read after a checkpoint. A payload may nest at most 64 objects and arrays, itself included (Rust `MAX_PAYLOAD_DEPTH`); a deeper one is refused with `InvalidParameter` (Python `UltrafineValueError`). In Python, a list that contains itself is refused the same way instead of crashing the process.
-- Python (LangChain): a metadata entry named `"__ultrafine_page_content__"` was silently overwritten by the document text. `add_documents` and `add_texts` raise `ValueError`, as for `"__ultrafine_id__"`.
-- `ultrafine-migrate`: records with `expires_at_ms == 0` in a `0.2.x` or `0.3.x` store were hidden from the source reader and silently dropped. Migration refuses such a store instead of dropping records.
-
-Crashes and errors:
-- A string that looks like a date with a non-ASCII UTC offset, such as `"2024-01-01T00:00+aéb"`, panicked in a filter or in the payload of an indexed key. It is compared as an ordinary string.
-- A string repeated in one array, such as `{"tags": ["a", "a"]}`, under a keyword payload index made a later delete or overwrite of that record panic. The store could then not be opened again.
-- An empty store with a dimension whose `index.ufv` was missing opened, and the next search or write panicked. It is refused with `CorruptIndex`.
-- A `manifest.json` or log with sequence or generation numbers near the 64-bit limit wrapped them to 0: writes were accepted and the store could not be opened again. It is refused, or the write is, with `CorruptWal` or `CorruptIndex`.
-- A store whose index file held out-of-range error bounds under valid checksums panicked during a search. It is refused when opened.
-- Sparse search was slow when very many records tied at the `k`-th score. With a million ties and `k=1000` it takes about 6 ms instead of 26 ms, or instead of 257 ms when higher scores came last (M-series Mac).
-- Rust: large `upsert` calls (256 records or more) made from tasks of the rayon pool that the store uses could wait for each other forever. A store does no parallel work while it holds its write lock: batches are quantized before it, and a compaction runs on the calling thread.
-- `VerifiedIndex` compaction panicked on an invalid or repeated row number, and `StoreManager` after a panic in another thread.
-- Writes made while searches or a checkpoint run could stop all other writes for seconds: merging many small in-memory parts quantized the same rows again and again. Each row is quantized at most once per merge.
-- Batched-sync settings were ignored without `fsync_policy="batched"` (Python), and a batch size of 0 was accepted (Rust). Both are errors.
-- Python: a two-dimensional array in Fortran order, such as `matrix.T`, was read in the wrong order, so other vectors were stored or searched. It raises `UltrafineValueError`: use `np.ascontiguousarray`.
-- Python: `VerifiedIndex` read borrowed NumPy arrays and masks after releasing the GIL, so mutating them from another thread could race with building or searching an index. It copies them while holding the GIL; `VerifiedIndex.from_numpy` copies and quantizes in tile-aligned ~12 MiB row chunks instead of duplicating the full input matrix.
-- Python: `bytes`, `bytearray` and `memoryview` in a payload, filter or nested numeric argument were treated as sequences of integers. They raise `TypeError`.
-- Python: `True` and `False` were accepted as numbers, including inside vectors, sparse tuples, weights and cursors. They raise `TypeError`.
-- Python: arrays of integers, bools or `float16` were converted as vectors. They raise `TypeError`: use `astype(np.float32)`.
-- Python: `VerifiedStore(...)` without `path` ignored `durability`, `mmap`, `fsync_*` and `wal_*`. It raises `UltrafineValueError`.
-- Python: out-of-range numbers raise `UltrafineValueError` instead of `OverflowError`.
-- Python: payloads can be any mapping, and columns such as `payloads` any sequence, as the types promised.
-- Python (mem0): `search_batch` failed with `ValueError` on a NumPy array of query vectors, and a filter with two aliases for the same logical operator (such as `AND` and `$and`) silently dropped one. `search_batch` accepts NumPy arrays, and duplicate operator aliases raise `ValueError`.
-- A dimension above `MAX_DIM` (`16_777_216`) could overflow when rounded to the block size or truncate in a 32-bit index header, and an empty memory-mapped store allocated a full chunk buffer for its dimension. Dimensions above `MAX_DIM` are refused with `InvalidDim` (Python `UltrafineValueError`).
-- `rig-ultrafine`: two or more concurrent queries with an empty vector failed with a closed coalescer channel instead of matching a single query.
-- `ultrafine-migrate`: migrating a store whose `cluster_key` payload index had been dropped failed when setting the cluster key on the destination. The dropped cluster key is skipped.
-
-### Changed
-- Record ids are integers or UUIDs instead of strings, which takes less memory. `record_id_from_name(name)` (Rust `RecordId::from_name`) turns any string into an id. The LangChain, LlamaIndex and mem0 adapters still take and return any string.
-- Equal scores are ordered by id as a number, not as text: 9 comes before 10.
-- Stores use a new on-disk format. Older stores are refused with `UnsupportedFormat` (Python `UnsupportedFormatError`) and left untouched. Saved `VerifiedIndex` directories are refused as well, with `CorruptIndex` (`CorruptIndexError`).
-- `durability="wal"` or `"manual"` (Rust `Durability`) replaces `auto_persist`. `mmap` is on by default.
-- Python types: list and scrub cursors are their own types, and `list_page(with_vectors=True)` returns `ListPageWithVectors`, whose arrays are never `None`. Lists of NumPy vectors are accepted. All types are checked with mypy, Pyright, ty and Pyrefly.
-- Python: options are keyword-only, also in the mem0 adapter, and the directory comes first and is called `path`.
-- Python: searches return named results that still unpack as `hits, certificate`.
-- The `payload` of a search hit is optional: `dict | None` in Python, `Option<Payload>` in Rust. It is `None` only for a search with `with_payload=False`. `get`, `get_many` and `list` always return a payload.
-- Python: option names must match exactly: `metric="ip"` and `" COSINE "` are errors. Use `"dot"` and `"cosine"`. The mem0 adapter still takes `euclidean` and `inner_product`.
-- Python: `update()` with neither `vector` nor `payload` is an error.
-- Rust: a payload is a `Payload`, a JSON object by type. Build one with `payload!({"a": 1})`, from a `serde_json::Map`, or with `Payload::try_from(value)`. Indexing a missing key gives `null`, as with `serde_json::Value`. A NaN or infinite number inside `payload!` or `json!` still becomes `null`: `serde_json` converts it before this crate sees it.
-- Rust: `update` takes a vector and a payload; `update_vector` and `update_payload` change one of them.
-- Rust: `with_ties` takes a `TiePolicy` (`Cut`, `IncludeAll`, `IncludeUpTo(n)`), and `search_mmr` takes `MmrSearchOptions`.
-- Rust: `ThreadBudget::Pool` holds a `ThreadPool` of this crate instead of rayon's, so a budget no longer takes a pool that you built, and the fields of `ListCursor` and `ScrubCursor` are private. Both convert to and from tuples of integers.
-- Rust: `VerifiedStore::options()` replaces the separate constructors and `StoreConfig`. Reads return `Result`. `f32` and `f64` share one set of methods. Sparse and hybrid search have their own option types.
-- Rust: most public structs and enums are `#[non_exhaustive]`, so later releases can add fields without breaking code.
-- `score` and `raw_score` change in their last digits. `state_hash` changes for every store.
+A breaking release. The Rust and Python APIs are stricter, directory stores are WAL-logged by default, record IDs are integers or UUIDs, and the on-disk store and index formats have been upgraded. Existing `0.2.x` and `0.3.x` stores can be migrated with `ultrafine-migrate` or rebuilt—see **Upgrade** below.
 
 ### Added
-- Python: filters can be plain dicts. Type checkers catch a wrong `op`, key or value (`FilterDict`).
-- Python: every type in the signatures can be imported from `ultrafine_vec`, `help()` shows the documentation, and paths can be `pathlib.Path`.
-- Python: `search_batch` takes every option of `search`, and `search_mmr` takes thresholds and `dedup_by_doc_id`.
-- Python: `VerifiedIndex` takes `float64` arrays as well as `float32`, without narrowing them, and `search_timed` returns a typed dict (`SearchTimings`).
-- Python: filter values can be any sequence or mapping of JSON values, such as a `list[str]` variable (`JsonInput`), and type checkers refuse a `datetime` or a set there. Payload arguments stay `Mapping[str, object]`, so in a payload those are found only when the call runs, with `UltrafineValueError`. Type checkers accept `bytes` as a filter value, because it is a sequence of `int`; the call raises `TypeError`.
-- Rust: `VerifiedIndex` has `f64` forms of every query method.
-- Rust: `VerifiedIndexBuilder` (`in_memory` and `mmap`) builds a `VerifiedIndex` incrementally from tile-aligned `f32`/`f64` chunks (`TILE_DOCS = 16`) without materializing the full float matrix.
-- Rust: filter constructors such as `FilterExpr::eq("tenant", "acme")`, combined with `and`, `or` and `!`.
-- `store.view()` (`StoreView`): several reads that agree with each other while the store is written, for example a dense and a sparse search fused with `rrf_fuse`, then `get_many`.
-- `with_payload=False` on every search returns hits without reading their payloads. `rig-ultrafine` uses it for `top_n_ids`.
-- `replace_documents` stores a new version of a document that is split into several records, and deletes the records left over from the old one, in one write.
-- Rust: `parse()` / `Display` for `Metric`, `FieldIndexType` and `FsyncPolicy`.
-- Rust: every public item is documented, with the errors it returns.
+- **`ultrafine-migrate`:** Migration crate and CLI for converting `0.2.x` and `0.3.x` stores to the `0.4.0` format (refuses stores with unpurged expired records rather than dropping them).
+- **Consistent read views (`store.view()` / `StoreView`):** Run multiple reads—such as dense + sparse searches fused with `rrf_fuse` followed by `get_many`—against one consistent snapshot while writers continue.
+- **Payload-free search (`with_payload=False` / `.with_payload(false)`):** Skip reading payloads during search when only IDs and scores are needed (used by `rig-ultrafine` for `top_n_ids`).
+- **Atomic multi-chunk replacement (`replace_documents`):** Upsert a new version of a multi-record document and remove leftover chunks from the previous version in one write.
+- **Non-fatal maintenance visibility (`StoreStats::maintenance_error`):** Exposes failed automatic compaction, checkpoint, or disk-fold errors until cleared by a subsequent success.
+- **Python ergonomics & typing:** Plain-dict filters (`FilterDict` with `JsonInput` values), `pathlib.Path` arguments, full top-level type exports with `help()` docstrings, `search_batch` option parity, `search_mmr` thresholds and `dedup_by_doc_id`, native `float64` support on `VerifiedIndex`, and a typed `SearchTimings` return dict for `search_timed`.
+- **Rust ergonomics:** `f64` query methods on `VerifiedIndex`, `FilterExpr` constructors (`eq`, `and`, `or`, `!`) with `FilterValue`, `FromStr`/`Display` for `Metric`, `FieldIndexType`, and `FsyncPolicy`, and full public API documentation.
+
+### Changed
+- **Integer and UUID record IDs:** Record IDs are now `u64` integers or UUIDs instead of arbitrary strings, reducing memory usage and breaking score ties numerically (`9` before `10`). Use `record_id_from_name(name)` (`RecordId::from_name`) to hash arbitrary strings; the LangChain, LlamaIndex, and Mem0 adapters continue to accept and return any string.
+- **On-disk formats:** Store format v2, WAL v3 (records `durable_seq` per frame and refuses damaged synced frames with `CorruptWal` instead of silently truncating), and `index.ufv` v4 (CRC32 trailer verified on `VerifiedIndex::load`). Older stores are refused untouched with `UnsupportedFormat` (`UnsupportedFormatError`); older standalone `VerifiedIndex` directories fail with `CorruptIndex` (`CorruptIndexError`).
+- **Durability and mmap defaults:** `durability="wal"` (default) or `"manual"` (`Durability` in Rust) replaces `auto_persist`. `mmap` is enabled by default.
+- **Scoped poisoning & maintenance backoff:** Failed pre-commit compactions, checkpoints, and disk folds leave the store usable and retry with automatic backoff instead of poisoning the handle; only failures where RAM and disk may have diverged poison the store.
+- **Stricter input validation:**
+  - Payloads must be JSON objects (`Payload` / `payload!` in Rust), capped at 64 nesting levels; dimensions are bounded to `1..=16_777_216`.
+  - Python option names match exactly (`"dot"` and `"cosine"`, not `"ip"` or `" COSINE "`; Mem0 still accepts `"euclidean"` and `"inner_product"`).
+  - Python rejects `bool` as a number and `bytes`/`bytearray`/`memoryview` as integer sequences or JSON at any nesting depth, enforces C-contiguous `float32`/`float64` NumPy arrays, rejects disk-only options when `path` is omitted, and rejects empty `update()` calls.
+  - Adapters reject reserved metadata keys (`"__ultrafine_id__"`, `"__ultrafine_page_content__"`) and duplicate logical filter aliases in Mem0 (`AND` + `$and`, etc.).
+- **Python API & type-checker parity:** Options are keyword-only (including Mem0), `path` is the first positional argument, search results are named tuples (still unpacking as `(hits, certificate)`), search hit `payload` is `None` when `with_payload=False`, cursors and `ListPageWithVectors` are typed, and stubs are verified across `mypy`, `basedpyright`, `ty`, and `pyrefly`.
+- **Rust API & SemVer hardening:** `VerifiedStore::options()` replaces separate constructors and `StoreConfig`; all reads return `Result`; `f32`/`f64` share generic methods; `update` splits into `update`, `update_vector`, and `update_payload`; `TiePolicy`, `SparseSearchOptions`, `HybridSearchOptions`, and `MmrSearchOptions` replace loose option combinations; `ThreadPool`, `ListCursor`, and `ScrubCursor` are opaque; and public structs/enums are `#[non_exhaustive]`.
+- **Scores & hashes:** `score` and `raw_score` can differ in their last digits from `0.3.2`, and `state_hash` values change for every store.
+
+### Fixed
+- **L2 thresholds:** `threshold_on_raw` on L2 stores and LangChain's `score_threshold` on L2 stores now return near records (`<= distance`) instead of far records.
+- **NumPy buffer safety & layout:** Fortran-ordered (`matrix.T`) and non-C-contiguous arrays now raise a clear error instead of silently reading vectors in the wrong order, and `VerifiedIndex` copies borrowed NumPy buffers under the GIL (streaming `from_numpy` in 12 MiB chunks) instead of reading Python memory after releasing the GIL.
+- **Locking & closed handles:** Locked target directories before manifest/emptiness checks on `create()` and `backup()`, added inode verification to shared read-only locks (`acquire_shared`), made `verify()` and `scrub()` fail with `StoreClosed` on closed handles, and prevented Rayon fan-out while holding the writer lock.
+- **Indexing, payloads & persistence edge cases:** Deduplicated repeated array values in keyword payload indexes, rejected self-referential Python payloads cleanly instead of crashing, handled non-ASCII UTC offsets safely in datetime filters, used atomic temp-file renames for empty mmap builds and device/inode checks in `save()`, and evaluated batch filter groups against one consistent clock reading.
+- **Adapters:** Fixed Mem0 `search_batch` crashing on `numpy.ndarray` inputs and `rig-ultrafine` coalescing when multiple empty (`dim == 0`) queries arrive together.
 
 ### Upgrade
-1. Convert every store into a new directory with `ultrafine-migrate`, which ships with this release and reads `0.2.x` and `0.3.x` stores, or rebuild it from its source data. To keep the exact vectors without the tool, export with `list_page(with_vectors=True)` under `0.3.2`, convert the ids, and import with `upsert_exact`.
-2. Rebuild saved `VerifiedIndex` directories from their vectors and save them again.
-3. Check L2 thresholds. `threshold_on_raw` on an L2 store, and LangChain's `score_threshold` there, return the near records instead of the far ones, without an error.
-4. Convert ids. Results hold `int` or `uuid.UUID`. For other strings use `record_id_from_name(name)`, and keep the name in the payload if you need it back.
-5. Check bulk writers. Each write is synced to disk by default. Use `durability="manual"` with `checkpoint()`, or a batched `fsync_policy`, for the earlier speed.
-6. Wrap payloads that are not objects, for example `{"value": payload}`. With `rig-ultrafine`, insert structs with named fields instead of plain strings.
-7. Recompute stored `state_hash` values, and do not compare scores bit for bit with `0.3.2`.
-
-Python:
+1. Migrate existing `0.2.x`/`0.3.x` stores into a new directory with `ultrafine-migrate`, or rebuild from source data (to preserve exact vectors without the CLI, export via `list_page(with_vectors=True)` under `0.3.2`, convert IDs, and import via `upsert_exact`).
+2. Rebuild saved standalone `VerifiedIndex` directories from their vectors and save them again.
+3. Review L2 `threshold_on_raw` and LangChain `score_threshold` usage now that near records are returned.
+4. Update ID handling for `int` / `uuid.UUID` results (use `record_id_from_name` for arbitrary strings and store the original string in the payload if needed back).
+5. Review bulk write workloads: writes sync to disk by default; use `durability="manual"` with `checkpoint()`, or a batched `fsync_policy`, for bulk ingest speed.
+6. Wrap non-object payloads (e.g. `{"value": payload}`); in `rig-ultrafine`, insert structs with named fields rather than bare strings.
+7. Recompute any stored `state_hash` values and do not compare floating-point scores bit-for-bit against `0.3.2`.Python:
 
 | `0.3.2` | This release |
 |---|---|
