@@ -239,10 +239,10 @@ jobs:
           import tempfile, numpy as np
           from ultrafine_vec import VerifiedStore
           with tempfile.TemporaryDirectory() as td:
-              with VerifiedStore.open_or_create("abi3", td, metric="cosine") as s:
-                  s.upsert(np.eye(3, dtype=np.float32), ids=["a", "b", "c"])
+              with VerifiedStore.open_or_create(td, name="abi3", metric="cosine") as s:
+                  s.upsert(np.eye(3, dtype=np.float32), ids=[1, 2, 3])
                   hits, cert = s.search(np.array([1.0, 0.0, 0.0], dtype=np.float32), k=1)
-                  assert hits[0]["id"] == "a" and cert.total_docs == 3
+                  assert hits[0]["id"] == 1 and cert.total_docs == 3
               assert VerifiedStore.verify_dir(td)["ok"]
           PY
           done
@@ -289,10 +289,10 @@ jobs:
           import tempfile, numpy as np
           from ultrafine_vec import VerifiedStore
           with tempfile.TemporaryDirectory() as td:
-              with VerifiedStore.open_or_create("sdist", td, metric="cosine") as s:
-                  s.upsert(np.eye(3, dtype=np.float32), ids=["a", "b", "c"])
+              with VerifiedStore.open_or_create(td, name="sdist", metric="cosine") as s:
+                  s.upsert(np.eye(3, dtype=np.float32), ids=[1, 2, 3])
                   hits, cert = s.search(np.array([1.0, 0.0, 0.0], dtype=np.float32), k=1)
-                  assert hits[0]["id"] == "a" and cert.total_docs == 3
+                  assert hits[0]["id"] == 1 and cert.total_docs == 3
               assert VerifiedStore.verify_dir(td)["ok"]
           PY
 
@@ -377,10 +377,10 @@ jobs:
           import tempfile, numpy as np
           from ultrafine_vec import VerifiedStore
           with tempfile.TemporaryDirectory() as td:
-              with VerifiedStore.open_or_create("abi3", td, metric="cosine") as s:
-                  s.upsert(np.eye(3, dtype=np.float32), ids=["a", "b", "c"])
+              with VerifiedStore.open_or_create(td, name="abi3", metric="cosine") as s:
+                  s.upsert(np.eye(3, dtype=np.float32), ids=[1, 2, 3])
                   hits, cert = s.search(np.array([1.0, 0.0, 0.0], dtype=np.float32), k=1)
-                  assert hits[0]["id"] == "a" and cert.total_docs == 3
+                  assert hits[0]["id"] == 1 and cert.total_docs == 3
               assert VerifiedStore.verify_dir(td)["ok"]
           PY
           done

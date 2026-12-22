@@ -8,6 +8,10 @@
 //! 3. Top-k & filtered exactness vs brute-force `INT16`-ref (`k > N`, empty filters, ties).
 //! 4. `UFV3` + `mmap` persistence round-trip exactness (identical results & certificates).
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid};
+
 use proptest::prelude::*;
 use serde_json::json;
 use tempfile::TempDir;
@@ -278,7 +282,7 @@ proptest! {
         for i in 0..n_docs {
             let v: Vec<f32> = (0..dim).map(|_| next_f32()).collect();
             raw_vecs.push(v.clone());
-            recs.push(UpsertRecord::new(v).with_id(format!("d{i}")).with_payload(json!({"i": i})));
+            recs.push(UpsertRecord::new(v).with_id(rid(format!("d{i}"))).with_payload(json!({"i": i})));
         }
         store.upsert(recs).unwrap();
 
@@ -298,14 +302,14 @@ proptest! {
             page.records
                 .into_iter()
                 .zip(page.vectors.unwrap())
-                .map(|(r, v)| (r.id, v.codes, v.norm_q20))
+                .map(|(r, v)| (r.id.name(), v.codes, v.norm_q20))
                 .collect()
         };
         let idot = |a: &[i16], b: &[i16]| -> i128 {
             a.iter().zip(b).map(|(&x, &y)| i128::from(x) * i128::from(y)).sum()
         };
         let qs = VerifiedStore::options().name("q").dim(dim).metric(metric).in_memory().unwrap();
-        qs.upsert(vec![UpsertRecord::new(q.clone()).with_id("q")])
+        qs.upsert(vec![UpsertRecord::new(q.clone()).with_id(rid("q"))])
         .unwrap();
         let (_, q_i16, n_q) = ints_of(&qs).pop().unwrap();
         let n_q = i128::from(n_q);
@@ -334,7 +338,7 @@ proptest! {
         let eff_k = k.min(n_docs);
         gt.truncate(eff_k);
 
-        let pred_ids: Vec<String> = res.hits.iter().map(|h| h.id.clone()).collect();
+        let pred_ids: Vec<String> = res.hits.iter().map(|h| h.id.name()).collect();
         let gt_ids: Vec<String> = gt.into_iter().map(|(id, _)| id).collect();
         prop_assert_eq!(pred_ids, gt_ids);
     }
@@ -695,7 +699,7 @@ fn test_stage15_boundary_refinement_exactness() {
         let recs: Vec<UpsertRecord> = (0..n_docs)
             .map(|i| {
                 UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
-                    .with_id(format!("d{i}"))
+                    .with_id(rid(format!("d{i}")))
                     .with_doc_id(format!("doc_{}", i % 10))
             })
             .collect();

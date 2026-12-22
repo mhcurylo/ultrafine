@@ -11,6 +11,7 @@ use ultrafine_vec::{
 };
 
 mod common;
+use common::ids::{IdName, rid, rids};
 use common::{SearchRows, hybrid_of, sparse_of};
 
 fn make_vec(dim: usize, seed: u64, scale: f32) -> Vec<f32> {
@@ -48,11 +49,11 @@ fn component_store_crud_strict_update_and_compact() {
     let ids = store
         .upsert(vec![
             UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-                .with_id("a")
+                .with_id(rid("a"))
                 .with_doc_id("parent_1")
                 .with_payload(json!({"text": "alpha", "k": 1})),
             UpsertRecord::new(vec![0.9, 0.1, 0.0, 0.0, 0.0, 0.0])
-                .with_id("b")
+                .with_id(rid("b"))
                 .with_doc_id("parent_1")
                 .with_payload(json!({"text": "beta", "k": 2})),
             UpsertRecord::new(vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
@@ -67,31 +68,33 @@ fn component_store_crud_strict_update_and_compact() {
     store
         .upsert(vec![
             UpsertRecord::new(vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
-                .with_id("a")
+                .with_id(rid("a"))
                 .with_doc_id("parent_1")
                 .with_payload(json!({"text": "alpha-updated", "k": 10})),
         ])
         .unwrap();
     assert_eq!(store.len(), 3);
     assert_eq!(
-        store.get("a").unwrap().unwrap().payload["text"],
+        store.get(rid("a")).unwrap().unwrap().payload["text"],
         "alpha-updated"
     );
 
     assert!(
         store
-            .replace_payload("b", json!({"text": "beta-2", "k": 2}))
+            .replace_payload(rid("b"), json!({"text": "beta-2", "k": 2}))
             .unwrap()
     );
     assert!(
         store
-            .update("b", Some(&[0.0, 0.0, 0.9, 0.1, 0.0, 0.0]), None)
+            .update(rid("b"), Some(&[0.0, 0.0, 0.9, 0.1, 0.0, 0.0]), None)
             .unwrap()
     );
-    assert!(!store.replace_payload("missing_id", json!({})).unwrap());
-    assert!(store.get("missing_id").unwrap().is_none());
+    assert!(!store.replace_payload(rid("missing_id"), json!({})).unwrap());
+    assert!(store.get(rid("missing_id")).unwrap().is_none());
 
-    let many = store.get_many(&["a", "missing", "b"]).unwrap();
+    let many = store
+        .get_many(&[rid("a"), rid("missing"), rid("b")])
+        .unwrap();
     assert_eq!(many.len(), 2);
     assert_eq!(store.list(None, Some(2)).unwrap().len(), 2);
     assert_eq!(store.list(None, Some(0)).unwrap().len(), 0);
@@ -119,13 +122,13 @@ fn component_store_crud_strict_update_and_compact() {
         .unwrap();
     assert_eq!(reloaded.len(), 3);
     assert_eq!(
-        reloaded.get("a").unwrap().unwrap().payload["text"],
+        reloaded.get(rid("a")).unwrap().unwrap().payload["text"],
         "alpha-updated"
     );
 
     assert_eq!(reloaded.delete_by_doc_id("parent_1").unwrap(), 2);
-    assert!(!reloaded.replace_payload("a", json!({"x": 1})).unwrap());
-    assert_eq!(reloaded.delete(&["nonexistent"]).unwrap(), 0);
+    assert!(!reloaded.replace_payload(rid("a"), json!({"x": 1})).unwrap());
+    assert_eq!(reloaded.delete(&[rid("nonexistent")]).unwrap(), 0);
     assert_eq!(
         reloaded
             .delete_by_filter(&FilterExpr::Eq {
@@ -139,7 +142,7 @@ fn component_store_crud_strict_update_and_compact() {
 
     reloaded
         .upsert(vec![
-            UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0]).with_id("x"),
+            UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0]).with_id(rid("x")),
         ])
         .unwrap();
     reloaded.clear().unwrap();
@@ -165,16 +168,16 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         store
             .upsert(vec![
                 UpsertRecord::new(close.clone())
-                    .with_id("close")
+                    .with_id(rid("close"))
                     .with_payload(json!({"lbl": "close"})),
                 UpsertRecord::new(mid.clone())
-                    .with_id("mid")
+                    .with_id(rid("mid"))
                     .with_payload(json!({"lbl": "mid"})),
                 UpsertRecord::new(far.clone())
-                    .with_id("far")
+                    .with_id(rid("far"))
                     .with_payload(json!({"lbl": "far"})),
                 UpsertRecord::new(zero.clone())
-                    .with_id("zero")
+                    .with_id(rid("zero"))
                     .with_payload(json!({"lbl": "zero"})),
             ])
             .unwrap();
@@ -182,8 +185,8 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         let res = store
             .search(&q, &SearchOptions::default().with_k(4))
             .unwrap();
-        assert_eq!(res.hits[0].id, "close");
-        assert_eq!(res.hits.last().unwrap().id, "far");
+        assert_eq!(res.hits[0].id, rid("close"));
+        assert_eq!(res.hits.last().unwrap().id, rid("far"));
         assert!(res.hits[0].score >= res.hits[1].score);
         if metric == Metric::L2 {
             assert!(res.hits.iter().all(|h| h.score > 0.0 && h.score <= 1.0));
@@ -211,13 +214,13 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     f64_store
         .upsert(vec![
             UpsertRecord::<f64>::new(vec![1.0, 0.0, 0.0, 0.0])
-                .with_id("d1")
+                .with_id(rid("d1"))
                 .with_doc_id("p1"),
             UpsertRecord::<f64>::new(vec![0.8, 0.6, 0.0, 0.0])
-                .with_id("d2")
+                .with_id(rid("d2"))
                 .with_doc_id("p2"),
             UpsertRecord::<f64>::new(vec![0.0, 1.0, 0.0, 0.0])
-                .with_id("d3")
+                .with_id(rid("d3"))
                 .with_doc_id("p3"),
         ])
         .unwrap();
@@ -227,11 +230,11 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
             &[1.0, 0.0, 0.0, 0.0],
             &SearchOptions::default()
                 .with_k(2)
-                .with_allowed_ids(vec!["d2", "d3"]),
+                .with_allowed_ids(rids(["d2", "d3"])),
         )
         .unwrap();
     assert_eq!(r64.hits.len(), 2);
-    assert_eq!(r64.hits[0].id, "d2");
+    assert_eq!(r64.hits[0].id, rid("d2"));
 
     let r_doc = f64_store
         .search(
@@ -241,7 +244,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
                 .with_allowed_doc_ids(vec!["p3"]),
         )
         .unwrap();
-    assert_eq!(r_doc.hits[0].id, "d3");
+    assert_eq!(r_doc.hits[0].id, rid("d3"));
 
     let batch = f64_store
         .search_rows(
@@ -249,8 +252,8 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
             &SearchOptions::default().with_k(1),
         )
         .unwrap();
-    assert_eq!(batch[0].hits[0].id, "d1");
-    assert_eq!(batch[1].hits[0].id, "d3");
+    assert_eq!(batch[0].hits[0].id, rid("d1"));
+    assert_eq!(batch[1].hits[0].id, rid("d3"));
 
     let mmr = f64_store
         .search_mmr(
@@ -317,13 +320,13 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
     for i in 0..6 {
         expand_recs.push(
             UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
-                .with_id(format!("c{i}"))
+                .with_id(rid(format!("c{i}")))
                 .with_doc_id("same_parent"),
         );
     }
     expand_recs.push(
         UpsertRecord::new(vec![0.0, 1.0, 0.0, 0.0])
-            .with_id("other")
+            .with_id(rid("other"))
             .with_doc_id("other_parent"),
     );
     dedup_expand.upsert(expand_recs).unwrap();
@@ -366,7 +369,7 @@ fn component_store_metrics_dot_l2_f64_mmr_batch_and_threshold() {
         })
     ));
     assert!(matches!(
-        f64_store.update("d1", Some(&[1.0, 0.0]), None),
+        f64_store.update(rid("d1"), Some(&[1.0, 0.0]), None),
         Err(UltrafineError::DimMismatch {
             expected: 4,
             got: 2
@@ -409,7 +412,7 @@ fn component_store_manager_and_concurrent_rw_stress() {
         (0..20)
             .map(|i| {
                 UpsertRecord::new(make_vec(32, 100 + i, 1.0))
-                    .with_id(format!("id_{i}"))
+                    .with_id(rid(format!("id_{i}")))
                     .with_payload(json!({"i": i}))
             })
             .collect(),
@@ -427,7 +430,7 @@ fn component_store_manager_and_concurrent_rw_stress() {
                         let _ = st
                             .upsert(vec![
                                 UpsertRecord::new(make_vec(32, 900 + r as u64, 1.0))
-                                    .with_id(format!("w_{r}"))
+                                    .with_id(rid(format!("w_{r}")))
                                     .with_payload(json!({"w": r})),
                             ])
                             .unwrap();
@@ -514,24 +517,24 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
 
     s.upsert(vec![
         UpsertRecord::<f64>::new(vec![0.0, 0.0, 0.0, 0.0])
-            .with_id("z0")
+            .with_id(rid("z0"))
             .with_doc_id("shared")
             .with_payload(json!({"k": 1})),
         UpsertRecord::<f64>::new(vec![1.0, 0.0, 0.0, 0.0])
-            .with_id("u1")
+            .with_id(rid("u1"))
             .with_doc_id("shared")
             .with_payload(json!({"k": 2})),
         UpsertRecord::<f64>::new(vec![0.0, 1.0, 0.0, 0.0])
-            .with_id("no_doc")
+            .with_id(rid("no_doc"))
             .with_payload(json!({"k": 3})),
     ])
     .unwrap();
-    assert!(s.update::<f32>("u1", None, None).unwrap());
+    assert!(s.update::<f32>(rid("u1"), None, None).unwrap());
     let zres = s
         .search(&[0.0, 0.0, 0.0, 0.0], &SearchOptions::default())
         .unwrap();
     assert_eq!(zres.hits.len(), 3);
-    assert_eq!(s.delete(&["z0"]).unwrap(), 1);
+    assert_eq!(s.delete(&[rid("z0")]).unwrap(), 1);
     let doc_filtered = s
         .search(
             &[1.0, 0.0, 0.0, 0.0],
@@ -539,7 +542,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         )
         .unwrap();
     assert_eq!(doc_filtered.hits.len(), 1);
-    assert_eq!(doc_filtered.hits[0].id, "u1");
+    assert_eq!(doc_filtered.hits[0].id, rid("u1"));
     let mmr0 = s
         .search_mmr(
             &[1.0, 0.0, 0.0, 0.0],
@@ -562,13 +565,13 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
     for i in 0..10 {
         batch.push(
             UpsertRecord::new(vec![1.0, 0.01 * (i as f32), 0.0, 0.0])
-                .with_id(format!("p1_{i}"))
+                .with_id(rid(format!("p1_{i}")))
                 .with_doc_id("p1"),
         );
     }
     batch.push(
         UpsertRecord::new(vec![0.0, 1.0, 0.0, 0.0])
-            .with_id("p2_0")
+            .with_id(rid("p2_0"))
             .with_doc_id("p2"),
     );
     dedup_store.upsert(batch).unwrap();
@@ -595,7 +598,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
             .map(|i| {
                 let mut v = make_vec(32, 42, 1.0);
                 v[0] += (i as f32) * 1e-6;
-                UpsertRecord::new(v).with_id(format!("t_{i}"))
+                UpsertRecord::new(v).with_id(rid(format!("t_{i}")))
             })
             .collect();
         mstore.upsert(recs).unwrap();
@@ -617,7 +620,7 @@ fn component_store_edge_paths_zero_f64_dedup_retry_and_metric_boundary() {
         let recs: Vec<UpsertRecord> = (0..8200)
             .map(|i| {
                 UpsertRecord::new(make_vec(32, i as u64 + 1, 1.0 + (i % 7) as f32 * 0.1))
-                    .with_id(format!("p_{i}"))
+                    .with_id(rid(format!("p_{i}")))
             })
             .collect();
         pstore.upsert(recs).unwrap();
@@ -643,8 +646,8 @@ fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
         .unwrap();
     store
         .upsert(vec![
-            UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id("a"),
-            UpsertRecord::new(vec![0.9, 0.1, 0.0, 0.0]).with_id("b"),
+            UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id(rid("a")),
+            UpsertRecord::new(vec![0.9, 0.1, 0.0, 0.0]).with_id(rid("b")),
         ])
         .unwrap();
     let res = store
@@ -655,7 +658,7 @@ fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
                 .with_dedup_by_doc_id(true),
         )
         .unwrap();
-    let ids: Vec<&str> = res.hits.iter().map(|h| h.id.as_str()).collect();
+    let ids: Vec<String> = res.hits.iter().map(|h| h.id.name()).collect();
     assert_eq!(ids, ["a", "b"]);
 
     // An f64 upsert without an id assigns a fresh, distinct, retrievable id per record.
@@ -675,7 +678,7 @@ fn dedup_without_doc_id_keys_on_id_and_f64_upsert_assigns_ids() {
     assert!(
         assigned
             .iter()
-            .all(|id| f64_store.get(id).unwrap().is_some())
+            .all(|id| f64_store.get(*id).unwrap().is_some())
     );
 }
 
@@ -695,14 +698,14 @@ fn store_search_batch_matches_single_query_search() {
         let records = (0..n)
             .map(|i| {
                 UpsertRecord::new(make_vec(dim, i as u64 + 1, 1.0 + (i % 5) as f32))
-                    .with_id(format!("id{i}"))
+                    .with_id(rid(format!("id{i}")))
                     .with_doc_id(format!("doc{}", i / 3))
                     .with_payload(json!({"g": i % 4}))
             })
             .collect();
         store.upsert(records).unwrap();
         let dead: Vec<String> = (0..n).step_by(7).map(|i| format!("id{i}")).collect();
-        store.delete(&dead).unwrap();
+        store.delete(&rids(&dead)).unwrap();
 
         let queries: Vec<Vec<f32>> = (0..9).map(|i| make_vec(dim, 9000 + i, 1.0)).collect();
         let filter = FilterExpr::Eq {
@@ -722,7 +725,7 @@ fn store_search_batch_matches_single_query_search() {
                 .with_score_threshold(0.1),
             SearchOptions::default()
                 .with_k(4)
-                .with_allowed_ids((0..200).map(|i| format!("id{i}"))),
+                .with_allowed_ids(rids((0..200).map(|i| format!("id{i}")))),
             SearchOptions::default().with_k(0),
         ];
         for opts in &option_sets {
@@ -772,7 +775,7 @@ fn search_batch_filters_equals_search_per_query() {
         let recs: Vec<UpsertRecord> = (0..n)
             .map(|i| {
                 UpsertRecord::new(make_vec(dim, i as u64 + 1, 1.0))
-                    .with_id(format!("r{i}"))
+                    .with_id(rid(format!("r{i}")))
                     .with_payload(json!({"g": i % 100, "t": i % 2}))
             })
             .collect();
@@ -815,7 +818,7 @@ fn search_batch_filters_equals_search_per_query() {
                     .unwrap();
                 let key = |h: &[ultrafine_vec::StoreSearchHit]| -> Vec<(String, u64)> {
                     h.iter()
-                        .map(|h| (h.id.clone(), h.raw_score.to_bits()))
+                        .map(|h| (h.id.name(), h.raw_score.to_bits()))
                         .collect()
                 };
                 assert_eq!(key(&r.hits), key(&want.hits), "nq {nq} query {i}");
@@ -872,7 +875,7 @@ fn search_batch_filters_empty_unindexed_and_f64() {
                     .map(f64::from)
                     .collect(),
             )
-            .with_id(format!("r{i}"))
+            .with_id(rid(format!("r{i}")))
             .with_payload(json!({
                 "tag": if i % 2 == 0 { "a" } else { "b" },
                 "bucket": i % 5,
@@ -923,7 +926,7 @@ fn search_batch_filters_empty_unindexed_and_f64() {
             .unwrap();
         let ids = |hits: &[ultrafine_vec::StoreSearchHit]| -> Vec<(String, u64)> {
             hits.iter()
-                .map(|h| (h.id.clone(), h.raw_score.to_bits()))
+                .map(|h| (h.id.name(), h.raw_score.to_bits()))
                 .collect()
         };
         assert_eq!(ids(&res.hits), ids(&single.hits));
@@ -942,7 +945,7 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         (
             r.hits
                 .iter()
-                .map(|h| (h.id.clone(), h.score.to_bits(), h.raw_score.to_bits()))
+                .map(|h| (h.id.name(), h.score.to_bits(), h.raw_score.to_bits()))
                 .collect::<Vec<_>>(),
             r.cert.clone(),
         )
@@ -952,7 +955,7 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         (
             r.hits
                 .iter()
-                .map(|h| (h.id.clone(), h.score.to_bits()))
+                .map(|h| (h.id.name(), h.score.to_bits()))
                 .collect::<Vec<_>>(),
             r.cert.clone(),
         )
@@ -971,7 +974,7 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
             .unwrap()
         });
         UpsertRecord::new(make_vec(dim, i as u64 + 1, 1.0 + (i % 4) as f32 * 0.25))
-            .with_id(format!("id_{i:05}"))
+            .with_id(rid(format!("id_{i:05}")))
             .with_doc_id(format!("doc_{:05}", i / 2))
             .with_payload(payload)
             .with_sparse(sparse)
@@ -1103,7 +1106,7 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
 
         // 1) 5% tombstones, 0 expired
         let del1: Vec<String> = (0..6).map(|i| format!("id_{:05}", i * 17)).collect();
-        store.delete(&del1).unwrap();
+        store.delete(&rids(&del1)).unwrap();
         check_against_compacted("5pct_tombstones", 1);
 
         // 2) Add TTL expiry (~10% expired alongside tombstones -> ~85% visible)
@@ -1114,10 +1117,10 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         let extra_need = store.len() - 60;
         let del_exact: Vec<String> = (0..n)
             .map(|i| format!("id_{i:05}"))
-            .filter(|id| store.get(id).unwrap().is_some())
+            .filter(|id| store.get(rid(id)).unwrap().is_some())
             .take(extra_need)
             .collect();
-        store.delete(&del_exact).unwrap();
+        store.delete(&rids(&del_exact)).unwrap();
         assert_eq!(store.len(), 60);
         check_against_compacted("exact_50pct", 3);
 
@@ -1150,7 +1153,7 @@ fn d089_masked_scan_matches_compacted_across_metrics_and_entrypoints() {
         .collect();
     par_store.upsert(par_recs).unwrap();
     let dead_lead: Vec<String> = (0..2500).map(|i| format!("id_{i:05}")).collect();
-    par_store.delete(&dead_lead).unwrap();
+    par_store.delete(&rids(&dead_lead)).unwrap();
     par_clock.set(60); // ~5778 visible (>= 50% of 9000)
 
     let ref_par_dir = tmp.path().join("ref_par_dead_lead");
@@ -1218,7 +1221,7 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
             .is_multiple_of(11)
             .then(|| SparseVector::new(vec![1, (idx % 17) as u32 + 2], vec![2, 5]).unwrap());
         UpsertRecord::new(vector)
-            .with_id(id.to_string())
+            .with_id(rid(id))
             .with_doc_id(format!("doc_{}", idx % 40))
             .with_payload(json!({"tag": tag, "grp": idx % 7}))
             .with_sparse(sparse)
@@ -1330,7 +1333,7 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
                     .collect(),
             )
             .with_payload(json!({"f64": i}));
-            o.id = (i % 3 != 0).then(|| format!("f64_{i:04}"));
+            o.id = (i % 3 != 0).then(|| rid(format!("f64_{i:04}")));
             o
         })
         .collect();
@@ -1350,7 +1353,7 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
     let mut f64_det = bulk_f64.clone();
     for (i, rec) in f64_det.iter_mut().enumerate() {
         if rec.id.is_none() {
-            rec.id = Some(format!("auto_{i}"));
+            rec.id = Some(rid(format!("auto_{i}")));
         }
     }
     f64_pool.upsert(f64_det.clone()).unwrap();
@@ -1389,8 +1392,8 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
     exact_pool.upsert_exact(exact_recs).unwrap();
     let exact_hit = exact_pool.search(&q, &opts).unwrap();
     assert_eq!(exact_hit.cert, want.cert);
-    let exact_ids: Vec<String> = exact_hit.hits.into_iter().map(|h| h.id).collect();
-    let want_ids: Vec<String> = want.hits.into_iter().map(|h| h.id).collect();
+    let exact_ids: Vec<String> = exact_hit.hits.into_iter().map(|h| h.id.name()).collect();
+    let want_ids: Vec<String> = want.hits.into_iter().map(|h| h.id.name()).collect();
     assert_eq!(exact_ids, want_ids);
 
     // Error atomicity on >= 256 batches: dim mismatch, non-finite vector, and invalid expiry late in batch.
@@ -1433,7 +1436,7 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
     let recs: Vec<UpsertRecord> = (0..n)
         .map(|i| {
             UpsertRecord::new(make_vec(dim, 20_000 + i as u64, 1.0))
-                .with_id(format!("c_{i:04}"))
+                .with_id(rid(format!("c_{i:04}")))
                 .with_doc_id(format!("d_{}", i % 50))
                 .with_payload(json!({"i": i}))
         })
@@ -1473,8 +1476,8 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
 
         s_in.upsert(recs.clone()).unwrap();
         s_par.upsert(recs.clone()).unwrap();
-        s_in.delete(&deletes).unwrap();
-        s_par.delete(&deletes).unwrap();
+        s_in.delete(&rids(&deletes)).unwrap();
+        s_par.delete(&rids(&deletes)).unwrap();
 
         let q = make_vec(dim, 31_337, 1.0);
         let opts = SearchOptions::default().with_k(10);
@@ -1491,8 +1494,8 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
         let after_par = s_par.search(&q, &opts).unwrap();
         assert_eq!(after_in.cert.total_docs, before.cert.total_docs);
         assert_eq!(after_par.cert, after_in.cert);
-        let ids_in: Vec<String> = after_in.hits.iter().map(|h| h.id.clone()).collect();
-        let ids_par: Vec<String> = after_par.hits.iter().map(|h| h.id.clone()).collect();
+        let ids_in: Vec<String> = after_in.hits.iter().map(|h| h.id.name()).collect();
+        let ids_par: Vec<String> = after_par.hits.iter().map(|h| h.id.name()).collect();
         assert_eq!(ids_par, ids_in);
 
         // In-memory store compaction under `Inline` vs `Pool(4)`.
@@ -1510,8 +1513,8 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
             .unwrap();
         mem_in.upsert(recs.clone()).unwrap();
         mem_par.upsert(recs.clone()).unwrap();
-        mem_in.delete(&deletes).unwrap();
-        mem_par.delete(&deletes).unwrap();
+        mem_in.delete(&rids(&deletes)).unwrap();
+        mem_par.delete(&rids(&deletes)).unwrap();
         mem_in.compact().unwrap();
         mem_par.compact().unwrap();
         assert_eq!(
@@ -1589,7 +1592,7 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
                     {
                         let mut o =
                             UpsertRecord::new(make_vec(dim, seed, 1.0 + ((i % 4) as f32) * 0.1))
-                                .with_id(format!("rec_{i:02}"))
+                                .with_id(rid(format!("rec_{i:02}")))
                                 .with_payload(json!({"g": i % 2}));
                         o.doc_id = all_some.then(|| format!("doc_{i:02}"));
                         o
@@ -1716,7 +1719,7 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
             } else {
                 vec![0.1, (i as f32) * 0.1, 1.0, 0.0]
             })
-            .with_id(format!("id_{i}"))
+            .with_id(rid(format!("id_{i}")))
             .with_doc_id(format!("doc_{i}"))
         })
         .collect();
@@ -1733,7 +1736,7 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
     store
         .upsert(vec![
             UpsertRecord::new(vec![0.99, 0.1, 0.0, 0.0])
-                .with_id("id_0_chunk2")
+                .with_id(rid("id_0_chunk2"))
                 .with_doc_id("doc_0"),
         ])
         .unwrap();
@@ -1747,41 +1750,38 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
     assert_ne!(dup_res.hits[1].doc_id.as_deref(), Some("doc_0"));
 
     // Overwrite-delete removes the extra chunk -> fast-path restores.
-    store.delete(&["id_0_chunk2".to_string()]).unwrap();
+    store.delete(&[rid("id_0_chunk2")]).unwrap();
     let restored = store.search(&q4, &dd_opts).unwrap();
     assert_eq!(
         restored.cert.k, 2,
         "fast-path restores after removing duplicate"
     );
 
-    // Mixed Some/None collision: (id: "doc_0", doc_id: None) collides with doc_id: Some("doc_0").
+    // A record without a doc id is in no group: it is kept beside others and leaves the fast path
+    // on, before and after a compaction.
     store
         .upsert(vec![
-            UpsertRecord::new(vec![0.99, 0.1, 0.0, 0.0]).with_id("doc_0"),
+            UpsertRecord::new(vec![0.99, 0.1, 0.0, 0.0]).with_id(rid("doc_0")),
         ])
         .unwrap();
-    let mixed_res = store.search(&q4, &dd_opts).unwrap();
-    assert_eq!(mixed_res.cert.k, 8, "mixed Some/None disables fast-path");
-    assert_eq!(mixed_res.hits.len(), 2);
-    let keys: Vec<_> = mixed_res
-        .hits
-        .iter()
-        .map(|h| h.doc_id.as_deref().unwrap_or(&h.id))
-        .collect();
-    assert_eq!(keys[0], "doc_0");
-    assert_ne!(keys[1], "doc_0", "colliding None/Some doc_0 deduplicated");
+    for _ in 0..2 {
+        let res = store.search(&q4, &dd_opts).unwrap();
+        assert_eq!(res.cert.k, 2);
+        let got: Vec<_> = res
+            .hits
+            .iter()
+            .map(|h| (h.id.name(), h.doc_id.is_some()))
+            .collect();
+        assert_eq!(got, [("id_0".into(), true), ("doc_0".into(), false)]);
+        store.compact().unwrap();
+    }
+    store.delete(&[rid("doc_0")]).unwrap();
 
-    // Compacting keeps mixed state accurate; deleting the None record restores fast-path.
-    store.compact().unwrap();
-    assert_eq!(store.search(&q4, &dd_opts).unwrap().cert.k, 8);
-    store.delete(&["doc_0".to_string()]).unwrap();
-    assert_eq!(store.search(&q4, &dd_opts).unwrap().cert.k, 2);
-
-    // 3. Persisted legacy manifest (no unique_doc_ids) on a multi-chunk store still deduplicates.
+    // 3. A persisted duplicate still disables the fast path after a read-only open.
     store
         .upsert(vec![
             UpsertRecord::new(vec![0.98, 0.1, 0.0, 0.0])
-                .with_id("id_0_chunk3")
+                .with_id(rid("id_0_chunk3"))
                 .with_doc_id("doc_0"),
         ])
         .unwrap();
@@ -1789,21 +1789,12 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
     store.close().unwrap();
     drop(store);
 
-    let manifest_path = dir.join("manifest.json");
-    let mut m: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    m.as_object_mut().unwrap().remove("unique_doc_ids");
-    std::fs::write(&manifest_path, serde_json::to_vec(&m).unwrap()).unwrap();
-
     let ro = VerifiedStore::options()
         .mmap(false)
         .open_readonly(&dir)
         .unwrap();
     let ro_res = ro.search(&q4, &dd_opts).unwrap();
-    assert_eq!(
-        ro_res.cert.k, 8,
-        "legacy multi-chunk manifest disables fast-path"
-    );
+    assert_eq!(ro_res.cert.k, 8);
     assert_eq!(ro_res.hits[0].doc_id.as_deref(), Some("doc_0"));
     assert_ne!(ro_res.hits[1].doc_id.as_deref(), Some("doc_0"));
     drop(ro);
@@ -1814,10 +1805,10 @@ fn d091_unique_doc_id_dedup_fast_path_and_transitions() {
     rw.clear().unwrap();
     rw.upsert(vec![
         UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
-            .with_id("x0")
+            .with_id(rid("x0"))
             .with_doc_id("dx0"),
         UpsertRecord::new(vec![0.0, 1.0, 0.0, 0.0])
-            .with_id("x1")
+            .with_id(rid("x1"))
             .with_doc_id("dx1"),
     ])
     .unwrap();
@@ -1834,7 +1825,7 @@ fn delete_last_record_of_a_doc_id_in_main_and_delta() {
     let doc = |i: usize| format!("d{}", if i.is_multiple_of(4) { i + 1 } else { i });
     let rec = |i: usize| {
         UpsertRecord::new(make_vec(dim, i as u64, 1.0))
-            .with_id(format!("r{i}"))
+            .with_id(rid(format!("r{i}")))
             .with_doc_id(doc(i))
     };
     store.upsert((0..400).map(rec).collect()).unwrap();
@@ -1867,7 +1858,7 @@ fn delete_last_record_of_a_doc_id_in_main_and_delta() {
         |i: usize,
          model: &mut std::collections::BTreeMap<_, std::collections::BTreeSet<String>>| {
             let id = format!("r{i}");
-            assert_eq!(store.delete(std::slice::from_ref(&id)).unwrap(), 1);
+            assert_eq!(store.delete(&[rid(&id)]).unwrap(), 1);
             model.get_mut(&doc(i)).unwrap().remove(&id);
         };
     for i in (0..100).step_by(3) {
@@ -1912,7 +1903,7 @@ fn cosine_raw_score_separates_adjacent_dots() {
     store
         .upsert(
             [("a", -1.0f32), ("b", -2.0)]
-                .map(|(id, y)| UpsertRecord::new(vec![s, y]).with_id(id))
+                .map(|(id, y)| UpsertRecord::new(vec![s, y]).with_id(rid(id)))
                 .to_vec(),
         )
         .unwrap();
@@ -1942,12 +1933,12 @@ fn cosine_raw_score_separates_adjacent_dots() {
         store.search_mmr(&q, 2, 1.0, &opts).unwrap(),
     ];
     for res in results {
-        let got: Vec<(&str, f64)> = res
+        let got: Vec<(String, f64)> = res
             .hits
             .iter()
-            .map(|h| (h.id.as_str(), h.raw_score))
+            .map(|h| (h.id.name(), h.raw_score))
             .collect();
-        assert_eq!(got, want);
+        assert_eq!(got, want.map(|(id, s)| (id.to_string(), s)));
         for h in &res.hits {
             assert_eq!(h.score, h.raw_score);
         }
@@ -1970,7 +1961,7 @@ fn search_batch_takes_flat_rows() {
 
     let s = VerifiedStore::in_memory(Some(4), Metric::Cosine).unwrap();
     s.upsert(vec![
-        UpsertRecord::new(vec![1.0f32, 0.0, 0.0, 0.0]).with_id("a"),
+        UpsertRecord::new(vec![1.0f32, 0.0, 0.0, 0.0]).with_id(rid("a")),
     ])
     .unwrap();
     assert!(s.search_batch::<f32>(&[], 4, &opts).unwrap().is_empty());
@@ -2009,7 +2000,7 @@ fn search_batch_takes_flat_rows() {
         .search_batch(&[1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], 4, &opts)
         .unwrap();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].hits[0].id, "a");
+    assert_eq!(rows[0].hits[0].id, rid("a"));
     assert_eq!(
         rows[1].cert,
         s.search(&[0.0f32, 1.0, 0.0, 0.0], &opts).unwrap().cert
@@ -2024,9 +2015,9 @@ fn record_constructors_round_trip_through_list_page() {
 
     let src = VerifiedStore::in_memory(Some(3), Metric::Cosine).unwrap();
     src.upsert(vec![
-        r.with_id("a").with_doc_id("d"),
+        r.with_id(rid("a")).with_doc_id("d"),
         UpsertRecord::new(vec![0.0f32, 1.0, 0.0])
-            .with_id("b")
+            .with_id(rid("b"))
             .with_payload(json!({"t": 1})),
     ])
     .unwrap();
@@ -2049,5 +2040,8 @@ fn record_constructors_round_trip_through_list_page() {
         dst.state_hash(Some(0)).unwrap(),
         src.state_hash(Some(0)).unwrap()
     );
-    assert_eq!(dst.get("a").unwrap().unwrap().doc_id.as_deref(), Some("d"));
+    assert_eq!(
+        dst.get(rid("a")).unwrap().unwrap().doc_id.as_deref(),
+        Some("d")
+    );
 }

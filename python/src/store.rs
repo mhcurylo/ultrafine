@@ -1,13 +1,14 @@
 //! `VerifiedStore` Python class and the process-wide open-store registry.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::convert::{
     Rows, Vectors2D, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d,
-    parse_filter, payloads_from_py, py_to_json,
+    parse_filter, payloads_from_py, py_to_json, string_map,
 };
 use crate::errors::{DetachChecked, to_py_err, value_err};
+use crate::ids::{GivenId, PyId, py_ids, record_ids, returned_ids};
 use crate::to_py::{
     hybrid_result_to_py, info_to_py, list_page_to_py, payload_indexes_to_py, record_to_py,
     records_to_py, scrub_to_py, search_result_to_py, sparse_result_to_py, sparse_to_py,
@@ -16,21 +17,21 @@ use crate::to_py::{
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList, PyString};
+use pyo3::types::{PyBytes, PyString};
 use ultrafine_vec::FieldIndexType;
 use ultrafine_vec::SparseVector;
 use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 use ultrafine_vec::{Durability, StoreConfig, StoreOptions, ThreadBudget, threads_from};
 use ultrafine_vec::{
-    ExactRecord, ExactVector, HybridSearchOptions, ListCursor, Metric, ScrubCursor, SearchOptions,
-    SparseSearchOptions, UpsertRecord, VerifiedStore as RustStore,
+    ExactRecord, ExactVector, HybridSearchOptions, ListCursor, Metric, RecordId, ScrubCursor,
+    SearchOptions, SparseSearchOptions, UpsertRecord, VerifiedStore as RustStore,
 };
 
 /// One record per row of `rows`, zipped with the per-row columns (all of length `rows.n`).
 fn upsert_records<T: Copy>(
     rows: Rows<T>,
     payloads: Vec<serde_json::Value>,
-    ids: Vec<Option<String>>,
+    ids: Vec<Option<RecordId>>,
     doc_ids: Vec<Option<String>>,
     sparse: Vec<Option<SparseVector>>,
 ) -> Vec<UpsertRecord<T>> {
@@ -148,7 +149,7 @@ impl PyVerifiedStore {
 
 /// An optional per-record column of `n` entries; a missing column is `n` `None`s. A wrong length is
 /// a `ValueError` reading `"{name} length (L) != {against} ({n})"`.
-fn column_or_none<T: Clone>(
+fn column_or_none<T>(
     name: &str,
     col: Option<Vec<Option<T>>>,
     n: usize,
@@ -160,7 +161,7 @@ fn column_or_none<T: Clone>(
             v.len()
         ))),
         Some(v) => Ok(v),
-        None => Ok(vec![None; n]),
+        None => Ok(std::iter::repeat_with(|| None).take(n).collect()),
     }
 }
 
@@ -187,15 +188,15 @@ fn store_options(
 impl PyVerifiedStore {
     #[new]
     #[pyo3(signature = (
+        *,
+        path=None,
         name="default",
         dim=None,
         metric="cosine",
-        *,
-        persist_dir=None,
         durability="wal",
         mmap=true,
         fsync_policy="every_op",
-        fsync_batch_size=64,
+        fsync_batch_size=None,
         fsync_batch_ms=None,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
@@ -206,14 +207,14 @@ impl PyVerifiedStore {
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
+        path: Option<PathBuf>,
         name: &str,
         dim: Option<usize>,
         metric: &str,
-        persist_dir: Option<String>,
         durability: &str,
         mmap: bool,
         fsync_policy: &str,
-        fsync_batch_size: usize,
+        fsync_batch_size: Option<usize>,
         fsync_batch_ms: Option<u64>,
         wal_max_bytes: u64,
         wal_max_ops: usize,
@@ -234,8 +235,8 @@ impl PyVerifiedStore {
             .name(name)
             .dim(dim)
             .metric(metric.parse::<Metric>().map_err(to_py_err)?);
-        let inner = match persist_dir {
-            Some(dir) => py.detach_checked(|| opts.create(Path::new(&dir))),
+        let inner = match path {
+            Some(dir) => py.detach_checked(|| opts.create(&dir)),
             None => opts.in_memory(),
         }
         .map_err(to_py_err)?;
@@ -244,12 +245,13 @@ impl PyVerifiedStore {
 
     #[staticmethod]
     #[pyo3(signature = (
-        dir_path,
+        path,
+        /,
         *,
         mmap=true,
         durability="wal",
         fsync_policy="every_op",
-        fsync_batch_size=64,
+        fsync_batch_size=None,
         fsync_batch_ms=None,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
@@ -260,11 +262,11 @@ impl PyVerifiedStore {
     #[allow(clippy::too_many_arguments)]
     fn load(
         py: Python<'_>,
-        dir_path: String,
+        path: PathBuf,
         mmap: bool,
         durability: &str,
         fsync_policy: &str,
-        fsync_batch_size: usize,
+        fsync_batch_size: Option<usize>,
         fsync_batch_ms: Option<u64>,
         wal_max_bytes: u64,
         wal_max_ops: usize,
@@ -282,14 +284,12 @@ impl PyVerifiedStore {
             sparse_scale,
         )?;
         let opts = store_options(durability, mmap, cfg, threads)?;
-        let inner = py
-            .detach_checked(|| opts.load(Path::new(&dir_path)))
-            .map_err(to_py_err)?;
+        let inner = py.detach_checked(|| opts.load(&path)).map_err(to_py_err)?;
         Ok(Self::registered(inner))
     }
 
     #[staticmethod]
-    #[pyo3(signature = (name="memory", dim=None, metric="cosine", *, threads=None))]
+    #[pyo3(signature = (*, name="memory", dim=None, metric="cosine", threads=None))]
     fn in_memory(
         name: &str,
         dim: Option<usize>,
@@ -307,10 +307,10 @@ impl PyVerifiedStore {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (dir_path, *, mmap=true, at_seq=None, threads=None))]
+    #[pyo3(signature = (path, /, *, mmap=true, at_seq=None, threads=None))]
     fn open_readonly(
         py: Python<'_>,
-        dir_path: String,
+        path: PathBuf,
         mmap: bool,
         at_seq: Option<u64>,
         threads: Option<usize>,
@@ -320,8 +320,8 @@ impl PyVerifiedStore {
             .threads(thread_budget(threads)?);
         let inner = py
             .detach_checked(|| match at_seq {
-                Some(n) => opts.open_readonly_at(Path::new(&dir_path), n),
-                None => opts.open_readonly(Path::new(&dir_path)),
+                Some(n) => opts.open_readonly_at(&path, n),
+                None => opts.open_readonly(&path),
             })
             .map_err(to_py_err)?;
         Ok(Self::registered(inner))
@@ -329,15 +329,16 @@ impl PyVerifiedStore {
 
     #[staticmethod]
     #[pyo3(signature = (
-        name,
-        dir_path,
+        path,
+        /,
+        *,
+        name="default",
         dim=None,
         metric=None,
-        *,
         durability="wal",
         mmap=true,
         fsync_policy="every_op",
-        fsync_batch_size=64,
+        fsync_batch_size=None,
         fsync_batch_ms=None,
         wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
         wal_max_ops=DEFAULT_WAL_MAX_OPS,
@@ -348,14 +349,14 @@ impl PyVerifiedStore {
     #[allow(clippy::too_many_arguments)]
     fn open_or_create(
         py: Python<'_>,
-        name: String,
-        dir_path: String,
+        path: PathBuf,
+        name: &str,
         dim: Option<usize>,
         metric: Option<&str>,
         durability: &str,
         mmap: bool,
         fsync_policy: &str,
-        fsync_batch_size: usize,
+        fsync_batch_size: Option<usize>,
         fsync_batch_ms: Option<u64>,
         wal_max_bytes: u64,
         wal_max_ops: usize,
@@ -379,28 +380,31 @@ impl PyVerifiedStore {
             opts = opts.metric(m.parse::<Metric>().map_err(to_py_err)?);
         }
         let inner = py
-            .detach_checked(|| opts.open_or_create(Path::new(&dir_path)))
+            .detach_checked(|| opts.open_or_create(&path))
             .map_err(to_py_err)?;
         Ok(Self::registered(inner))
     }
 
-    #[pyo3(signature = (vectors, payloads=None, ids=None, doc_ids=None, sparse=None))]
+    #[pyo3(signature = (vectors, /, *, payloads=None, ids=None, doc_ids=None, sparse=None))]
     fn upsert(
         &self,
         py: Python<'_>,
         vectors: &Bound<'_, PyAny>,
-        payloads: Option<&Bound<'_, PyList>>,
-        ids: Option<Vec<Option<String>>>,
+        payloads: Option<Vec<Option<Bound<'_, PyAny>>>>,
+        ids: Option<Vec<Option<GivenId>>>,
         doc_ids: Option<Vec<Option<String>>>,
         sparse: Option<Vec<Option<PySparse>>>,
-    ) -> PyResult<Vec<String>> {
+    ) -> PyResult<Vec<Py<PyAny>>> {
         let rows = extract_vectors_2d(vectors)?;
         let n = rows.len();
         let sparse_list = self.sparse_rows(sparse, n, false)?;
 
         let json_payloads = payloads_from_py(payloads, n)?;
 
-        let id_list = column_or_none("ids", ids, n, "vectors length")?;
+        let (id_list, given): (Vec<_>, Vec<_>) = column_or_none("ids", ids, n, "vectors length")?
+            .into_iter()
+            .map(|g| g.map_or((None, None), |g| (Some(g.id), g.obj)))
+            .unzip();
         let doc_id_list = column_or_none("doc_ids", doc_ids, n, "vectors length")?;
 
         py.detach_checked(|| match rows {
@@ -420,13 +424,14 @@ impl PyVerifiedStore {
             )),
         })
         .map_err(to_py_err)
+        .and_then(|ids| returned_ids(py, ids, given))
     }
 
-    #[pyo3(signature = (id, vector=None, payload=None))]
+    #[pyo3(signature = (id, /, *, vector=None, payload=None))]
     fn update(
         &self,
         py: Python<'_>,
-        id: String,
+        id: PyId,
         vector: Option<&Bound<'_, PyAny>>,
         payload: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<bool> {
@@ -436,11 +441,13 @@ impl PyVerifiedStore {
             Some(obj) if !obj.is_none() => Some(py_to_json(obj)?),
             _ => None,
         };
-        py.detach_checked(|| self.inner.update(&id, vec.as_deref(), json_payload))
+        py.detach_checked(|| self.inner.update(id.0, vec.as_deref(), json_payload))
             .map_err(to_py_err)
     }
 
-    fn delete(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<usize> {
+    #[pyo3(signature = (ids, /))]
+    fn delete(&self, py: Python<'_>, ids: Vec<PyId>) -> PyResult<usize> {
+        let ids = record_ids(ids);
         py.detach_checked(|| self.inner.delete(&ids))
             .map_err(to_py_err)
     }
@@ -450,7 +457,7 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (now_ms=None))]
+    #[pyo3(signature = (*, now_ms=None))]
     fn set_clock(&self, now_ms: Option<u64>) {
         let clock: std::sync::Arc<dyn ultrafine_vec::Clock> = match now_ms {
             Some(ms) => std::sync::Arc::new(ultrafine_vec::ManualClock::new(ms)),
@@ -463,11 +470,13 @@ impl PyVerifiedStore {
         self.inner.now_ms()
     }
 
+    #[pyo3(signature = (doc_id, /))]
     fn delete_by_doc_id(&self, py: Python<'_>, doc_id: String) -> PyResult<usize> {
         py.detach_checked(|| self.inner.delete_by_doc_id(&doc_id))
             .map_err(to_py_err)
     }
 
+    #[pyo3(signature = (filter, /))]
     fn delete_by_filter(&self, py: Python<'_>, filter: &Bound<'_, PyAny>) -> PyResult<usize> {
         let filter = parse_filter(Some(filter))?
             .ok_or_else(|| PyTypeError::new_err("delete_by_filter needs a filter, not None"))?;
@@ -475,21 +484,24 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    fn get(&self, py: Python<'_>, id: String) -> PyResult<Option<Py<PyAny>>> {
+    #[pyo3(signature = (id, /))]
+    fn get(&self, py: Python<'_>, id: PyId) -> PyResult<Option<Py<PyAny>>> {
         let rec = py
-            .detach_checked(|| self.inner.get(&id))
+            .detach_checked(|| self.inner.get(id.0))
             .map_err(to_py_err)?;
         rec.map(|r| record_to_py(py, &r)).transpose()
     }
 
-    fn get_many(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<Vec<Py<PyAny>>> {
+    #[pyo3(signature = (ids, /))]
+    fn get_many(&self, py: Python<'_>, ids: Vec<PyId>) -> PyResult<Vec<Py<PyAny>>> {
+        let ids = record_ids(ids);
         let recs = py
             .detach_checked(|| self.inner.get_many(&ids))
             .map_err(to_py_err)?;
         records_to_py(py, &recs)
     }
 
-    #[pyo3(signature = (filter=None, limit=None))]
+    #[pyo3(signature = (*, filter=None, limit=None))]
     fn list(
         &self,
         py: Python<'_>,
@@ -503,7 +515,7 @@ impl PyVerifiedStore {
         records_to_py(py, &recs)
     }
 
-    #[pyo3(signature = (filter=None, limit=1000, cursor=None, with_vectors=false))]
+    #[pyo3(signature = (*, filter=None, limit=1000, cursor=None, with_vectors=false))]
     fn list_page(
         &self,
         py: Python<'_>,
@@ -523,18 +535,18 @@ impl PyVerifiedStore {
         list_page_to_py(py, page, self.inner.dim().unwrap_or(0))
     }
 
-    #[pyo3(signature = (codes, norms_q20, ids, payloads=None, doc_ids=None, sparse=None))]
+    #[pyo3(signature = (codes, norms_q20, ids, /, *, payloads=None, doc_ids=None, sparse=None))]
     #[allow(clippy::too_many_arguments)]
     fn upsert_exact(
         &self,
         py: Python<'_>,
         codes: PyReadonlyArray2<'_, i16>,
         norms_q20: PyReadonlyArray1<'_, u64>,
-        ids: Vec<String>,
-        payloads: Option<&Bound<'_, PyList>>,
+        ids: Vec<PyId>,
+        payloads: Option<Vec<Option<Bound<'_, PyAny>>>>,
         doc_ids: Option<Vec<Option<String>>>,
         sparse: Option<Vec<Option<PySparse>>>,
-    ) -> PyResult<Vec<String>> {
+    ) -> PyResult<Vec<PyId>> {
         let codes = codes.as_array();
         let norms = norms_q20.as_slice().map_err(|e| value_err(e.to_string()))?;
         let n = codes.nrows();
@@ -560,7 +572,7 @@ impl PyVerifiedStore {
                     codes: row.to_vec(),
                     norm_q20,
                 };
-                let mut r = ExactRecord::new(id, vector)
+                let mut r = ExactRecord::new(id.0, vector)
                     .with_payload(payload)
                     .with_sparse(sparse);
                 r.doc_id = doc_id;
@@ -568,10 +580,11 @@ impl PyVerifiedStore {
             })
             .collect();
         py.detach_checked(|| self.inner.upsert_exact(records))
+            .map(py_ids)
             .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (query, k=10, *, filter=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, /, *, k=10, filter=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
@@ -579,7 +592,7 @@ impl PyVerifiedStore {
         query: &Bound<'_, PyAny>,
         k: usize,
         filter: Option<Bound<'_, PyAny>>,
-        allowed_ids: Option<Vec<String>>,
+        allowed_ids: Option<Vec<PyId>>,
         allowed_doc_ids: Option<Vec<String>>,
         score_threshold: Option<f64>,
         threshold_on_raw: bool,
@@ -599,7 +612,7 @@ impl PyVerifiedStore {
             .with_threads(threads_from(threads).map_err(to_py_err)?)
             .with_ties(with_ties)
             .with_max_results(max_results);
-        opts.allowed_ids = allowed_ids;
+        opts.allowed_ids = allowed_ids.map(record_ids);
         opts.allowed_doc_ids = allowed_doc_ids;
         let res = py
             .detach_checked(|| self.inner.search(&q, &opts))
@@ -607,7 +620,7 @@ impl PyVerifiedStore {
         search_result_to_py(py, res)
     }
 
-    #[pyo3(signature = (queries, k=10, *, filter=None, filters=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (queries, /, *, k=10, filter=None, filters=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_batch(
         &self,
@@ -616,7 +629,7 @@ impl PyVerifiedStore {
         k: usize,
         filter: Option<Bound<'_, PyAny>>,
         filters: Option<Vec<Option<Bound<'_, PyAny>>>>,
-        allowed_ids: Option<Vec<String>>,
+        allowed_ids: Option<Vec<PyId>>,
         allowed_doc_ids: Option<Vec<String>>,
         score_threshold: Option<f64>,
         threshold_on_raw: bool,
@@ -646,7 +659,7 @@ impl PyVerifiedStore {
             .with_threads(threads_from(threads).map_err(to_py_err)?)
             .with_ties(with_ties)
             .with_max_results(max_results);
-        opts.allowed_ids = allowed_ids;
+        opts.allowed_ids = allowed_ids.map(record_ids);
         opts.allowed_doc_ids = allowed_doc_ids;
         let results = py
             .detach_checked(|| match (&rows, &per_query) {
@@ -666,7 +679,7 @@ impl PyVerifiedStore {
             .collect()
     }
 
-    #[pyo3(signature = (query, k=10, *, fetch_k=20, lambda_mult=0.5, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None))]
+    #[pyo3(signature = (query, /, *, k=10, fetch_k=20, lambda_mult=0.5, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_mmr(
         &self,
@@ -676,7 +689,7 @@ impl PyVerifiedStore {
         fetch_k: usize,
         lambda_mult: f32,
         filter: Option<Bound<'_, PyAny>>,
-        allowed_ids: Option<Vec<String>>,
+        allowed_ids: Option<Vec<PyId>>,
         allowed_doc_ids: Option<Vec<String>>,
         threads: Option<usize>,
     ) -> PyResult<Py<PyAny>> {
@@ -686,7 +699,7 @@ impl PyVerifiedStore {
             .with_k(k)
             .with_filter(filter)
             .with_threads(threads_from(threads).map_err(to_py_err)?);
-        opts.allowed_ids = allowed_ids;
+        opts.allowed_ids = allowed_ids.map(record_ids);
         opts.allowed_doc_ids = allowed_doc_ids;
         let res = py
             .detach_checked(|| self.inner.search_mmr(&q, fetch_k, lambda_mult, &opts))
@@ -703,7 +716,7 @@ impl PyVerifiedStore {
             .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (field))]
+    #[pyo3(signature = (field, /))]
     fn cluster_by(&self, py: Python<'_>, field: Option<String>) -> PyResult<()> {
         py.detach_checked(|| self.inner.cluster_by(field.as_deref()))
             .map_err(to_py_err)
@@ -714,38 +727,39 @@ impl PyVerifiedStore {
         self.inner.cluster_key()
     }
 
-    fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
-        py.detach_checked(|| self.inner.save(Path::new(&dir_path)))
+    #[pyo3(signature = (path, /))]
+    fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        py.detach_checked(|| self.inner.save(&path))
             .map_err(to_py_err)
     }
 
-    fn snapshot(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
-        py.detach_checked(|| self.inner.snapshot(Path::new(&dir_path)))
+    #[pyo3(signature = (path, /))]
+    fn snapshot(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        py.detach_checked(|| self.inner.snapshot(&path))
             .map_err(to_py_err)
     }
 
-    fn backup(&self, py: Python<'_>, dest: String) -> PyResult<u64> {
-        py.detach_checked(|| self.inner.backup(Path::new(&dest)))
+    #[pyo3(signature = (path, /))]
+    fn backup(&self, py: Python<'_>, path: PathBuf) -> PyResult<u64> {
+        py.detach_checked(|| self.inner.backup(&path))
             .map_err(to_py_err)
     }
 
-    fn patch_payload(
-        &self,
-        py: Python<'_>,
-        id: String,
-        patch: &Bound<'_, PyAny>,
-    ) -> PyResult<bool> {
+    #[pyo3(signature = (id, patch, /))]
+    fn patch_payload(&self, py: Python<'_>, id: PyId, patch: &Bound<'_, PyAny>) -> PyResult<bool> {
         let json_patch = py_to_json(patch)?;
-        py.detach_checked(|| self.inner.patch_payload(&id, json_patch))
+        py.detach_checked(|| self.inner.patch_payload(id.0, json_patch))
             .map_err(to_py_err)
     }
 
+    #[pyo3(signature = (field, kind, /))]
     fn create_payload_index(&self, py: Python<'_>, field: String, kind: &str) -> PyResult<()> {
         let idx_type = kind.parse::<FieldIndexType>().map_err(to_py_err)?;
         py.detach_checked(|| self.inner.create_payload_index(&field, idx_type))
             .map_err(to_py_err)
     }
 
+    #[pyo3(signature = (field, /))]
     fn drop_payload_index(&self, py: Python<'_>, field: String) -> PyResult<bool> {
         py.detach_checked(|| self.inner.drop_payload_index(&field))
             .map_err(to_py_err)
@@ -756,7 +770,7 @@ impl PyVerifiedStore {
         payload_indexes_to_py(py, schema)
     }
 
-    #[pyo3(signature = (filter=None))]
+    #[pyo3(signature = (*, filter=None))]
     fn count(&self, py: Python<'_>, filter: Option<Bound<'_, PyAny>>) -> PyResult<usize> {
         let filter = parse_filter(filter.as_ref())?;
         py.detach_checked(|| self.inner.count(filter.as_ref()))
@@ -768,7 +782,7 @@ impl PyVerifiedStore {
         self.inner.sparse_scale()
     }
 
-    #[pyo3(signature = (query, k=10, *, filter=None, allowed_ids=None, allowed_doc_ids=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, /, *, k=10, filter=None, allowed_ids=None, allowed_doc_ids=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_sparse(
         &self,
@@ -776,7 +790,7 @@ impl PyVerifiedStore {
         query: PySparse,
         k: usize,
         filter: Option<Bound<'_, PyAny>>,
-        allowed_ids: Option<Vec<String>>,
+        allowed_ids: Option<Vec<PyId>>,
         allowed_doc_ids: Option<Vec<String>>,
         with_ties: bool,
         max_results: Option<usize>,
@@ -788,7 +802,7 @@ impl PyVerifiedStore {
             .with_filter(parse_filter(filter.as_ref())?)
             .with_ties(with_ties)
             .with_max_results(max_results);
-        opts.allowed_ids = allowed_ids;
+        opts.allowed_ids = allowed_ids.map(record_ids);
         opts.allowed_doc_ids = allowed_doc_ids;
         let res = py
             .detach_checked(|| self.inner.search_sparse(&q, &opts))
@@ -796,7 +810,7 @@ impl PyVerifiedStore {
         sparse_result_to_py(py, &res)
     }
 
-    #[pyo3(signature = (query, sparse, k=10, *, w_dense=1, w_sparse=1, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None, with_ties=false, max_results=None))]
+    #[pyo3(signature = (query, sparse, /, *, k=10, w_dense=1, w_sparse=1, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None, with_ties=false, max_results=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_hybrid(
         &self,
@@ -807,7 +821,7 @@ impl PyVerifiedStore {
         w_dense: u32,
         w_sparse: u32,
         filter: Option<Bound<'_, PyAny>>,
-        allowed_ids: Option<Vec<String>>,
+        allowed_ids: Option<Vec<PyId>>,
         allowed_doc_ids: Option<Vec<String>>,
         threads: Option<usize>,
         with_ties: bool,
@@ -823,7 +837,7 @@ impl PyVerifiedStore {
             .with_threads(threads_from(threads).map_err(to_py_err)?)
             .with_ties(with_ties)
             .with_max_results(max_results);
-        opts.allowed_ids = allowed_ids;
+        opts.allowed_ids = allowed_ids.map(record_ids);
         opts.allowed_doc_ids = allowed_doc_ids;
         let res = py
             .detach_checked(|| self.inner.search_hybrid(&q, &sq, &opts))
@@ -831,12 +845,13 @@ impl PyVerifiedStore {
         hybrid_result_to_py(py, res)
     }
 
-    fn get_sparse(&self, id: &str) -> PyResult<Option<(Vec<u32>, Vec<u16>)>> {
-        let row = self.inner.get_sparse(id).map_err(to_py_err)?;
+    #[pyo3(signature = (id, /))]
+    fn get_sparse(&self, id: PyId) -> PyResult<Option<(Vec<u32>, Vec<u16>)>> {
+        let row = self.inner.get_sparse(id.0).map_err(to_py_err)?;
         Ok(row.as_ref().map(sparse_to_py))
     }
 
-    #[pyo3(signature = (now_ms=None))]
+    #[pyo3(signature = (*, now_ms=None))]
     fn state_hash<'py>(
         &self,
         py: Python<'py>,
@@ -860,7 +875,7 @@ impl PyVerifiedStore {
         verify_report_to_py(py, &rep)
     }
 
-    #[pyo3(signature = (cursor=None, max_bytes=64 * 1024 * 1024))]
+    #[pyo3(signature = (*, cursor=None, max_bytes=64 * 1024 * 1024))]
     fn scrub(
         &self,
         py: Python<'_>,
@@ -880,9 +895,10 @@ impl PyVerifiedStore {
     }
 
     #[staticmethod]
-    fn verify_dir(py: Python<'_>, dir_path: String) -> PyResult<Py<PyAny>> {
+    #[pyo3(signature = (path, /))]
+    fn verify_dir(py: Python<'_>, path: PathBuf) -> PyResult<Py<PyAny>> {
         let rep = py
-            .detach_checked(|| RustStore::verify_dir(&dir_path))
+            .detach_checked(|| RustStore::verify_dir(&path))
             .map_err(to_py_err)?;
         verify_report_to_py(py, &rep)
     }
@@ -915,12 +931,10 @@ impl PyVerifiedStore {
         self.inner.metadata()
     }
 
-    fn set_metadata(
-        &self,
-        py: Python<'_>,
-        mapping: std::collections::BTreeMap<String, String>,
-    ) -> PyResult<()> {
-        py.detach_checked(|| self.inner.set_metadata(mapping))
+    #[pyo3(signature = (metadata, /))]
+    fn set_metadata(&self, py: Python<'_>, metadata: &Bound<'_, PyAny>) -> PyResult<()> {
+        let metadata = string_map(metadata)?;
+        py.detach_checked(|| self.inner.set_metadata(metadata))
             .map_err(to_py_err)
     }
 
@@ -928,14 +942,15 @@ impl PyVerifiedStore {
         slf
     }
 
-    #[pyo3(signature = (_exc_type=None, _exc_val=None, _exc_tb=None))]
+    #[pyo3(signature = (exc_type=None, exc_val=None, exc_tb=None, /))]
     fn __exit__(
         &self,
         py: Python<'_>,
-        _exc_type: Option<&Bound<'_, PyAny>>,
-        _exc_val: Option<&Bound<'_, PyAny>>,
-        _exc_tb: Option<&Bound<'_, PyAny>>,
+        exc_type: Option<&Bound<'_, PyAny>>,
+        exc_val: Option<&Bound<'_, PyAny>>,
+        exc_tb: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<bool> {
+        let _ = (exc_type, exc_val, exc_tb);
         self.close(py)?;
         Ok(false)
     }

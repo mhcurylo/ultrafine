@@ -13,6 +13,7 @@ use ultrafine_vec::{
 };
 
 mod common;
+use common::ids::{IdName, rid, rids};
 use common::{hybrid_of, sparse_of};
 
 const DIM: usize = 4;
@@ -40,7 +41,7 @@ fn sparse_for(rng: &mut Lcg, vocab: u64, max_nnz: u64, max_w: u64) -> SparseVect
 
 fn rec(i: usize, sparse: Option<SparseVector>, payload: Value) -> UpsertRecord {
     UpsertRecord::new(vec![1.0 + i as f32, 0.5, -0.25, (i % 3) as f32])
-        .with_id(format!("r{i}"))
+        .with_id(rid(format!("r{i}")))
         .with_doc_id(format!("d{}", i % 5))
         .with_payload(payload)
         .with_sparse(sparse)
@@ -63,7 +64,7 @@ fn brute(
         .filter(|(r, _)| keep(&r.payload))
         .filter_map(|(r, sv)| {
             let s = sv.map_or(0, |v| v.dot(q));
-            (s > 0).then_some((r.id, s))
+            (s > 0).then_some((r.id.name(), s))
         })
         .collect();
     all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -77,7 +78,7 @@ fn got(store: &VerifiedStore, q: &SparseVector, opts: &SearchOptions) -> Vec<(St
         .unwrap()
         .hits
         .into_iter()
-        .map(|h| (h.id, h.score))
+        .map(|h| (h.id.name(), h.score))
         .collect()
 }
 
@@ -129,13 +130,13 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     check_all(&store, &mut rng, "fresh");
 
     // Overwrites (new slot, new sparse), deletes, an update that keeps the sparse part.
-    let before = store.get_sparse("r7").unwrap();
+    let before = store.get_sparse(rid("r7")).unwrap();
     assert!(before.is_some());
     store
-        .update("r7", Some(&[0.0, 1.0, 0.0, 0.0]), None)
+        .update(rid("r7"), Some(&[0.0, 1.0, 0.0, 0.0]), None)
         .unwrap();
     assert_eq!(
-        store.get_sparse("r7").unwrap(),
+        store.get_sparse(rid("r7")).unwrap(),
         before,
         "update keeps the sparse part"
     );
@@ -153,11 +154,7 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
         )
         .unwrap();
     store
-        .delete(
-            &(0..60)
-                .map(|i| format!("r{}", i * 7 + 1))
-                .collect::<Vec<_>>(),
-        )
+        .delete(&rids((0..60).map(|i| format!("r{}", i * 7 + 1))))
         .unwrap();
     check_all(&store, &mut rng, "mutated");
     let hash = store.state_hash(None).unwrap();
@@ -230,7 +227,7 @@ fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
         ["r2", "r0", "r4"],
         "TTL hides r1"
     );
-    let o = SearchOptions::default().with_allowed_ids(vec!["r4", "r0", "r3"]);
+    let o = SearchOptions::default().with_allowed_ids(rids(["r4", "r0", "r3"]));
     assert_eq!(ids(&o), ["r0", "r4"]);
     let o = SearchOptions::default().with_allowed_doc_ids(vec!["d4"]);
     assert_eq!(ids(&o), ["r4"]);
@@ -238,8 +235,8 @@ fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
     store
         .upsert(vec![rec(9, Some(SparseVector::default()), json!({}))])
         .unwrap();
-    assert_eq!(store.get_sparse("r9").unwrap(), None);
-    assert_eq!(store.get_sparse("missing").unwrap(), None);
+    assert_eq!(store.get_sparse(rid("r9")).unwrap(), None);
+    assert_eq!(store.get_sparse(rid("missing")).unwrap(), None);
 }
 
 #[test]
@@ -393,7 +390,6 @@ fn missing_or_corrupt_sparse_file_is_detected() {
 fn store_verify_covers(gen_path: &Path) -> bool {
     ultrafine_vec::disk::checksum::read_checksums(gen_path)
         .unwrap()
-        .expect("checksum sidecar")
         .files
         .iter()
         .any(|f| f.name == "sparse.bin")
@@ -471,7 +467,7 @@ fn sparse_tail_layers_match_an_unshared_store() {
                     .unwrap()
                     .hits
                     .into_iter()
-                    .map(|h| (h.id, h.score))
+                    .map(|h| (h.id.name(), h.score))
                     .collect()
             };
             assert_eq!(hits(store), hits(&oracle), "{label} hybrid");
@@ -484,8 +480,8 @@ fn sparse_tail_layers_match_an_unshared_store() {
             write(&store, id, &mut rng);
             if i % 9 == 0 {
                 let old = format!("r{}", (id * 7) % (300 + round * 1500));
-                store.delete(std::slice::from_ref(&old)).unwrap();
-                oracle.delete(&[old]).unwrap();
+                store.delete(&[rid(&old)]).unwrap();
+                oracle.delete(&[rid(old)]).unwrap();
             }
         }
         compare(&store, &mut rng, &format!("round {round} pinned"));

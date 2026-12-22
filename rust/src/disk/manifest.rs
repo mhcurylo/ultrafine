@@ -6,58 +6,58 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{Result, UltrafineError};
 use crate::types::Metric;
 
-pub const MANIFEST_FORMAT_VERSION: u32 = 1;
+/// Version of the whole store directory: manifest, segments, WAL and checksums.
+pub const FORMAT_VERSION: u32 = 2;
 
 static MANIFEST_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Atomic pointer to the active immutable checkpoint generation and its WAL tail.
+/// Requires the key to be present: a derived `Option` field alone reads a missing key as `None`.
+fn present<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(d)
+}
+
+/// Atomic pointer to the active immutable checkpoint generation and its WAL tail. Every field
+/// is written and required.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
-    /// Manifest format version (`1`).
+    /// [`FORMAT_VERSION`].
     pub format_version: u32,
-    /// Main generation directory number.
+    /// Collection name.
+    pub name: String,
+    /// Id of the last checkpoint: the last of `chunks`, or `main_gen` without any.
     pub gen_id: u64,
+    /// The generation directory (`gen_NNNNNN/`) holding Main.
+    pub main_gen: u64,
+    /// Delta chunks (`delta_NNNNNN/`) on top of Main, ascending.
+    pub chunks: Vec<u64>,
     /// WAL file name, relative to the store directory.
     pub wal_file: String,
+    /// Sequence number of the last WAL frame the checkpoint covers; replay starts after it.
+    pub last_seq: u64,
     /// Vector dimension; `None` for a store that never held a vector.
+    #[serde(deserialize_with = "present")]
     pub dim: Option<usize>,
     /// Similarity metric.
     pub metric: Metric,
-    /// Sequence number of the last WAL frame the checkpoint covers; replay starts after it.
-    pub last_seq: u64,
-    /// Free-form user metadata (see `VerifiedStore::set_metadata`). Absent in older manifests.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// Free-form user metadata (see `VerifiedStore::set_metadata`).
     pub metadata: BTreeMap<String, String>,
-    /// Payload field compaction orders slots by (`VerifiedStore::cluster_by`). Absent in older
-    /// manifests.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Payload field compaction orders slots by (`VerifiedStore::cluster_by`).
+    #[serde(deserialize_with = "present")]
     pub cluster_key: Option<String>,
     /// The collection's sparse weight scale, if one was set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "present")]
     pub sparse_scale: Option<u32>,
-    /// Cached uniqueness of live dedup keys (`doc_id.unwrap_or(id)`) at this checkpoint.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unique_doc_ids: Option<bool>,
-    /// Generation holding Main (`gen_NNNNNN/`) when it is older than `gen_id`; absent means
-    /// `gen_id`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main_gen: Option<u64>,
-    /// Delta chunks (`delta_NNNNNN/`) on top of Main, ascending; the last is `gen_id`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub chunks: Vec<u64>,
-}
-
-impl Manifest {
-    /// The generation directory holding Main.
-    #[must_use]
-    pub fn main_gen(&self) -> u64 {
-        self.main_gen.unwrap_or(self.gen_id)
-    }
+    /// No `doc_id` has two live records at this checkpoint.
+    pub unique_doc_ids: bool,
 }
 
 /// Directory name of the delta chunk written by checkpoint `id`.
@@ -90,27 +90,36 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
 }
 
 /// Read and validate `manifest.json` from `dir`.
+///
+/// # Errors
+/// `UnsupportedFormat` for any `format_version` but [`FORMAT_VERSION`]; `CorruptIndex` for
+/// invalid JSON, a missing field or fields that disagree; `Io` when it cannot be read.
 pub fn read_manifest(dir: &Path) -> Result<Manifest> {
-    let file = File::open(dir.join("manifest.json"))?;
-    let manifest: Manifest = serde_json::from_reader(file)
-        .map_err(|e| UltrafineError::CorruptIndex(format!("corrupt manifest.json: {e}")))?;
-    if manifest.format_version != MANIFEST_FORMAT_VERSION || manifest.gen_id == 0 {
-        return Err(UltrafineError::CorruptIndex(format!(
-            "unsupported manifest format_version={} gen_id={}",
-            manifest.format_version, manifest.gen_id
-        )));
+    #[derive(Deserialize)]
+    struct Version {
+        format_version: u32,
     }
-    let main = manifest.main_gen();
+    let corrupt =
+        |e: serde_json::Error| UltrafineError::CorruptIndex(format!("corrupt manifest.json: {e}"));
+    let bytes = fs::read(dir.join("manifest.json"))?;
+    let Version { format_version } = serde_json::from_slice(&bytes).map_err(corrupt)?;
+    if format_version != FORMAT_VERSION {
+        return Err(UltrafineError::UnsupportedFormat {
+            found: format_version,
+            supported: FORMAT_VERSION,
+        });
+    }
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(corrupt)?;
+    let main = manifest.main_gen;
     let chunks_ok = match manifest.chunks.last() {
         None => main == manifest.gen_id,
         Some(&last) => {
             last == manifest.gen_id
-                && main > 0
                 && manifest.chunks[0] > main
                 && manifest.chunks.windows(2).all(|w| w[0] < w[1])
         }
     };
-    if !chunks_ok {
+    if main == 0 || !chunks_ok {
         return Err(UltrafineError::CorruptIndex(format!(
             "manifest main_gen {main} and chunks {:?} do not end at gen_id {}",
             manifest.chunks, manifest.gen_id
@@ -161,7 +170,7 @@ pub fn cleanup_at_open(dir: &Path, manifest: &Manifest) -> Result<()> {
 }
 
 fn cleanup_unnamed(dir: &Path, manifest: &Manifest, at_open: bool) -> Result<()> {
-    let main = gen_dir_name(manifest.main_gen());
+    let main = gen_dir_name(manifest.main_gen);
     let active_wal = wal_file_name(manifest.gen_id);
     let chunks: Vec<String> = manifest.chunks.iter().map(|&c| delta_dir_name(c)).collect();
     for entry in fs::read_dir(dir)? {

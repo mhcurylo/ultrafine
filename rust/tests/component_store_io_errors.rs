@@ -1,6 +1,10 @@
 //! `save`, `snapshot` and `backup` against destinations and sources the filesystem refuses:
 //! each failure is a typed error and leaves the open store usable.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::rid;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +17,7 @@ const DIM: usize = 4;
 
 fn rec(id: &str, x: f32) -> UpsertRecord {
     UpsertRecord::new(vec![x, 1.0, 0.0, 0.0])
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_payload(json!({"id": id}))
 }
 
@@ -45,7 +49,7 @@ fn is_io<T>(r: ultrafine_vec::Result<T>) -> bool {
 
 fn assert_usable(s: &VerifiedStore) {
     assert_eq!(s.len(), 2);
-    assert!(s.get("a").unwrap().is_some());
+    assert!(s.get(rid("a")).unwrap().is_some());
 }
 
 #[test]
@@ -102,6 +106,7 @@ fn backup_reports_a_damaged_source_directory() {
     // Manifest names another generation than the open one.
     let mut m = read_manifest(&src).unwrap();
     m.gen_id += 1;
+    m.main_gen = m.gen_id;
     m.wal_file = wal_file_name(m.gen_id);
     write_manifest_atomic(&src, &m).unwrap();
     let err = s.backup(tmp.path().join("b2")).unwrap_err();
@@ -119,7 +124,7 @@ fn backup_reports_a_damaged_source_directory() {
     fs::write(&wal, &full).unwrap();
 
     // Generation directory gone.
-    let gen_dir = src.join(format!("gen_{:06}", m.main_gen()));
+    let gen_dir = src.join(format!("gen_{:06}", m.main_gen));
     let moved = tmp.path().join("moved_gen");
     fs::rename(&gen_dir, &moved).unwrap();
     assert!(is_io(s.backup(tmp.path().join("b5"))));

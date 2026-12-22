@@ -1,15 +1,16 @@
-//! Roadmap 16c: store search breaks exact-key ties by record id (`str` byte order), never by
-//! storage slot, so the same logical records give the same results whatever the insertion
-//! order, re-upserts, compaction, checkpoint / reopen or WAL replay.
+//! Store search breaks exact-key ties by record id (as a number), never by storage slot, so the
+//! same logical records give the same results whatever the insertion order, re-upserts,
+//! compaction, checkpoint / reopen or WAL replay.
 //!
-//! Corpus: `q = e0`. `top = 1.5·e0` beats everything; a tie class (`e0 + e1`, identical vectors)
-//! with ids in mixed case and non-ASCII sits right below it; fillers point away from `q`. So
-//! `k = 2..4` cuts through the tie class, and only the id order can decide who is kept.
+//! Corpus: `q = e0`. `TOP = 1.5·e0` beats everything; a tie class (`e0 + e1`, identical vectors)
+//! sits right below it; fillers point away from `q`. So `k = 2..4` cuts through the tie class,
+//! and only the id order can decide who is kept.
 
 use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::{
-    FilterExpr, Metric, SearchOptions, SparseVector, StoreSearchResult, UpsertRecord, VerifiedStore,
+    FilterExpr, Metric, RecordId, SearchOptions, SparseVector, StoreSearchResult, UpsertRecord,
+    Uuid, VerifiedStore,
 };
 use ultrafine_vec::{INLINE, Threads};
 
@@ -23,10 +24,25 @@ fn threads(parallel: bool) -> Threads {
 
 const DIM: usize = 8;
 const N_FILL: usize = 300;
-/// Tied ids, mixed case and non-ASCII, in neither insertion nor byte order.
-const TIES: [&str; 5] = ["é", "m", "B", "ä", "z"];
-/// `TIES` in `str` byte order: "B" 0x42 < "m" 0x6d < "z" 0x7a < "ä" 0xc3a4 < "é" 0xc3a9.
-const TIES_SORTED: [&str; 5] = ["B", "m", "z", "ä", "é"];
+/// The best record; its id is above every other number.
+const TOP: u64 = u64::MAX;
+/// Tied ids in neither insertion, numeric nor decimal-string order. [`UUID`] ties with them.
+const TIES: [u64; 4] = [100, 9, 10, 2];
+/// A UUID whose text (`0000…`) sorts before "2" and whose value is above every number.
+const UUID: Uuid = Uuid::from_u128(0x0000_0001_0000_4000_8000_0000_0000_0000);
+
+/// The tie class in id order.
+fn ties_sorted() -> [RecordId; 5] {
+    [2.into(), 9.into(), 10.into(), 100.into(), UUID.into()]
+}
+
+/// The first `k` of [`TOP`] and the tie class.
+fn best(k: usize) -> Vec<RecordId> {
+    std::iter::once(TOP.into())
+        .chain(ties_sorted())
+        .take(k)
+        .collect()
+}
 
 fn unit(i: usize) -> Vec<f32> {
     let mut v = vec![0.0; DIM];
@@ -36,7 +52,7 @@ fn unit(i: usize) -> Vec<f32> {
 
 fn records() -> Vec<UpsertRecord> {
     let mut out = Vec::new();
-    let rec = |id: String, v: Vec<f32>, g: usize, sparse: Option<SparseVector>| {
+    let rec = |id: RecordId, v: Vec<f32>, g: usize, sparse: Option<SparseVector>| {
         UpsertRecord::new(v)
             .with_id(id)
             .with_doc_id(if g == 1 { "D" } else { "x" })
@@ -44,17 +60,17 @@ fn records() -> Vec<UpsertRecord> {
             .with_sparse(sparse)
     };
     out.push(rec(
-        "top".into(),
+        TOP.into(),
         // 1.5·e0: cosine 1, dot 1.5, L2 distance 0.5; the tie class has 0.71 / 1 / 1.
         unit(0).iter().map(|x| x * 1.5).collect(),
         0,
         Some(SparseVector::new(vec![0, 1], vec![9, 9]).unwrap()),
     ));
-    for id in TIES {
+    for id in TIES.map(RecordId::from).into_iter().chain([UUID.into()]) {
         let mut v = unit(0);
         v[1] = 1.0;
         out.push(rec(
-            (*id).into(),
+            id,
             v,
             1,
             Some(SparseVector::new(vec![0, 1], vec![5, 5]).unwrap()),
@@ -65,7 +81,7 @@ fn records() -> Vec<UpsertRecord> {
         v[0] = -1.0 - (j % 5) as f32;
         v[2 + j % 6] = 0.25 * (1 + j % 3) as f32;
         let sp = SparseVector::new(vec![0, 7], vec![1 + (j % 3) as u16, 1]).unwrap();
-        out.push(rec(format!("f{j:04}"), v, 2 + j % 3, Some(sp)));
+        out.push(rec((1000 + j as u64).into(), v, 2 + j % 3, Some(sp)));
     }
     out
 }
@@ -130,8 +146,8 @@ fn key(r: &StoreSearchResult) -> Vec<String> {
         .collect()
 }
 
-fn ids(r: &StoreSearchResult) -> Vec<&str> {
-    r.hits.iter().map(|h| h.id.as_str()).collect()
+fn ids(r: &StoreSearchResult) -> Vec<RecordId> {
+    r.hits.iter().map(|h| h.id).collect()
 }
 
 fn opts(k: usize, parallel: bool, filter: Option<FilterExpr>) -> SearchOptions {
@@ -160,10 +176,8 @@ fn boundary_ties_go_to_the_smallest_id_for_every_metric_and_mode() {
             for filter in filters() {
                 for parallel in [false, true] {
                     for k in 1..=6 {
-                        let want: Vec<&str> =
-                            std::iter::once("top").chain(TIES_SORTED).take(k).collect();
                         let r = s.search(&q, &opts(k, parallel, filter.clone())).unwrap();
-                        assert_eq!(ids(&r), want, "{metric:?} k={k}");
+                        assert_eq!(ids(&r), best(k), "{metric:?} k={k}");
                     }
                     // Batch: each result equals the single search.
                     let qs = vec![q.clone(), unit(1), q.clone()];
@@ -172,7 +186,7 @@ fn boundary_ties_go_to_the_smallest_id_for_every_metric_and_mode() {
                     for (qq, rb) in qs.iter().zip(&b) {
                         assert_eq!(key(rb), key(&s.search(qq, &o).unwrap()));
                     }
-                    assert_eq!(ids(&b[0]), ["top", "B", "m"]);
+                    assert_eq!(ids(&b[0]), best(3));
                 }
             }
         }
@@ -191,14 +205,14 @@ fn cosine_quantization_collisions_are_decided_by_id() {
     let mut v = unit(0);
     v[1] = 1.0;
     let mk =
-        |id: &str, scale: f32| UpsertRecord::new(v.iter().map(|x| x * scale).collect()).with_id(id);
-    for (id, sc) in [("c", 1.0f32), ("b", 4.0), ("a", 0.5)] {
+        |id: u64, scale: f32| UpsertRecord::new(v.iter().map(|x| x * scale).collect()).with_id(id);
+    for (id, sc) in [(30, 1.0f32), (4, 4.0), (3, 0.5)] {
         s.upsert(vec![mk(id, sc)]).unwrap();
     }
     let r = s.search(&unit(0), &opts(1, false, None)).unwrap();
-    assert_eq!(ids(&r), ["a"]);
+    assert_eq!(ids(&r), [3.into()]);
     let r = s.search(&unit(0), &opts(2, true, None)).unwrap();
-    assert_eq!(ids(&r), ["a", "b"]);
+    assert_eq!(ids(&r), [3.into(), 4.into()]);
 }
 
 #[test]
@@ -237,7 +251,7 @@ fn insert_order_does_not_change_state_hash_or_results() {
 fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
     let tmp = TempDir::new().unwrap();
     let q = unit(0);
-    let want2 = ["top", "B"];
+    let want2 = best(2);
     {
         let s = VerifiedStore::options()
             .name("t")
@@ -247,10 +261,10 @@ fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
             .open_or_create(tmp.path())
             .unwrap();
         fill(&s, &(0..records().len()).collect::<Vec<_>>());
-        // Move "B" (the tied winner) past every other tie: a payload-only re-upsert.
+        // Move 2 (the tied winner) past every other tie: a payload-only re-upsert.
         let mut b = records()
             .into_iter()
-            .find(|r| r.id.as_deref() == Some("B"))
+            .find(|r| r.id == Some(2.into()))
             .unwrap();
         b.payload = json!({"g": 1, "v": 2});
         s.upsert(vec![b]).unwrap();
@@ -258,17 +272,14 @@ fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
         s.compact().unwrap();
         assert_eq!(ids(&s.search(&q, &opts(2, false, None)).unwrap()), want2);
         s.checkpoint().unwrap();
-        // A post-checkpoint re-upsert of "m" lives only in the WAL: replayed on reopen.
+        // A post-checkpoint re-upsert of 9 lives only in the WAL: replayed on reopen.
         let mut m = records()
             .into_iter()
-            .find(|r| r.id.as_deref() == Some("m"))
+            .find(|r| r.id == Some(9.into()))
             .unwrap();
         m.payload = json!({"g": 1, "v": 3});
         s.upsert(vec![m]).unwrap();
-        assert_eq!(
-            ids(&s.search(&q, &opts(3, false, None)).unwrap()),
-            ["top", "B", "m"]
-        );
+        assert_eq!(ids(&s.search(&q, &opts(3, false, None)).unwrap()), best(3));
     }
     let s = VerifiedStore::options()
         .name("t")
@@ -277,11 +288,8 @@ fn re_upsert_compact_reopen_and_replay_keep_the_id_order() {
         .mmap(false)
         .open_or_create(tmp.path())
         .unwrap();
-    assert_eq!(
-        ids(&s.search(&q, &opts(3, true, None)).unwrap()),
-        ["top", "B", "m"]
-    );
-    assert_eq!(ids(&s.search(&q, &opts(2, true, None)).unwrap()).len(), 2);
+    assert_eq!(ids(&s.search(&q, &opts(3, true, None)).unwrap()), best(3));
+    assert_eq!(ids(&s.search(&q, &opts(2, true, None)).unwrap()), best(2));
 }
 
 #[test]
@@ -300,8 +308,8 @@ fn dedup_threshold_and_mmr_follow_the_id_order() {
                         .with_dedup_by_doc_id(true),
                 )
                 .unwrap();
-            // Every other record has doc_id "x" (kept once, by "top").
-            assert_eq!(ids(&dd), ["top", "B"]);
+            // Every other record has doc_id "x" (kept once, by `TOP`).
+            assert_eq!(ids(&dd), best(2));
             // A threshold that keeps the tie class: over-fetch with ties at the fetch edge.
             let th = s
                 .search(
@@ -309,7 +317,7 @@ fn dedup_threshold_and_mmr_follow_the_id_order() {
                     &SearchOptions::default().with_k(3).with_score_threshold(0.5),
                 )
                 .unwrap();
-            assert_eq!(ids(&th), ["top", "B", "m"]);
+            assert_eq!(ids(&th), best(3));
             let mmr = s.search_mmr(&q, 6, 1.0, &opts(3, false, None)).unwrap();
             (key(&dd), key(&th), key(&mmr))
         })
@@ -329,14 +337,13 @@ fn sparse_ties_go_to_the_smallest_id() {
             let r = s
                 .search_sparse(&q, &sparse_of(&SearchOptions::default().with_k(k)))
                 .unwrap();
-            let got: Vec<&str> = r.hits.iter().map(|h| h.id.as_str()).collect();
-            let want: Vec<&str> = std::iter::once("top").chain(TIES_SORTED).take(k).collect();
-            assert_eq!(got, want, "k={k}");
+            let got: Vec<RecordId> = r.hits.iter().map(|h| h.id).collect();
+            assert_eq!(got, best(k), "k={k}");
         }
         let all = s
             .search_sparse(&q, &sparse_of(&SearchOptions::default().with_k(50)))
             .unwrap();
-        let t: Vec<(String, u64)> = all.hits.iter().map(|h| (h.id.clone(), h.score)).collect();
+        let t: Vec<(RecordId, u64)> = all.hits.iter().map(|h| (h.id, h.score)).collect();
         match &first {
             None => first = Some(t),
             Some(f) => assert_eq!(&t, f),

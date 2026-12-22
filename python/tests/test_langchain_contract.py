@@ -160,6 +160,33 @@ def test_vectorstore_and_retriever_with_real_fastembed() -> None:
     assert "HMG-CoA reductase" in ret_res[0].page_content
 
 
+@pytest.mark.parametrize("doc_id", ["1", "007", "doc#3", "6F1C2A34-5B6D-4E7F-8A9B-0C1D2E3F4A5B", "ż"])
+def test_document_ids_come_back_as_given(doc_id: str) -> None:
+    emb = DeterministicFakeEmbedding(size=8)
+    vs = UltrafineVectorStore(embedding=emb)
+    assert vs.add_texts(["a", "b"], metadatas=[{"t": 1}, {"t": 2}], ids=[doc_id, "other"]) == [doc_id, "other"]
+    seen: list[dict[str, Any]] = []
+
+    def keep(metadata: dict[str, Any]) -> bool:
+        seen.append(metadata)
+        return bool(metadata["t"] == 1)
+
+    want = Document(id=doc_id, page_content="a", metadata={"t": 1})
+    assert vs.similarity_search("a", k=2, filter=keep) == [want]
+    assert seen == [{"t": 1}, {"t": 2}]
+    assert vs.max_marginal_relevance_search("a", k=1) == [want]
+    assert vs.get_by_ids([doc_id]) == [want]
+    assert vs.delete([doc_id]) and vs.get_by_ids([doc_id]) == []
+    assert len(vs.client) == 1
+
+
+def test_reserved_metadata_key_is_refused() -> None:
+    vs = UltrafineVectorStore(embedding=DeterministicFakeEmbedding(size=8))
+    with pytest.raises(ValueError, match="reserved"):
+        vs.add_texts(["a"], metadatas=[{"__ultrafine_id__": "x"}])
+    assert len(vs.client) == 0
+
+
 def test_unsupported_kwargs_raise() -> None:
     emb = DeterministicFakeEmbedding(size=8)
     vs = UltrafineVectorStore(embedding=emb)

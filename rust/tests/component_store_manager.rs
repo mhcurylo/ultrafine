@@ -1,6 +1,10 @@
 //! `StoreManager`: collection names are single path components, collections are keyed by
 //! directory name, and re-creating an existing collection checks `dim` and `metric`.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::rid;
+
 use std::fs;
 use std::path::Path;
 
@@ -29,7 +33,7 @@ fn store_at(dir: &Path, internal_name: &str) {
         .unwrap();
     s.upsert(vec![
         UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
-            .with_id("r".to_string())
+            .with_id(rid("r"))
             .with_payload(json!({})),
     ])
     .unwrap();

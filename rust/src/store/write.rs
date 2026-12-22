@@ -12,6 +12,7 @@ use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::filter::index::FieldIndexType;
 use crate::quant::FloatElem;
+use crate::record_id::RecordId;
 use crate::threads::fan_out;
 use crate::ttl::validate_expiry;
 use rayon::prelude::{
@@ -21,7 +22,6 @@ use rayon::prelude::{
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
-use uuid::Uuid;
 
 /// The stored scale wins; a different requested one is an error (it would silently change the
 /// meaning of every stored weight). A store without one adopts the requested scale.
@@ -39,7 +39,7 @@ pub(super) fn resolve_sparse_scale(
 }
 
 /// One upsert's record and id, with its padded codes and Q20.20 norm.
-type OpInput<'a, T> = ((&'a UpsertRecord<T>, &'a String), (&'a [i16], &'a u64));
+type OpInput<'a, T> = ((&'a UpsertRecord<T>, &'a RecordId), (&'a [i16], &'a u64));
 
 fn merge_json_patch(existing: &Value, patch: &Value) -> Value {
     match (existing, patch) {
@@ -75,7 +75,7 @@ impl VerifiedStore {
     /// Every write also fails with `ReadOnlyStore`, `StoreClosed` or `StorePoisoned` on a
     /// handle that cannot write, and with `Io` when the WAL append or sync fails, which poisons
     /// the handle.
-    pub fn upsert<T: FloatElem>(&self, mut records: Vec<UpsertRecord<T>>) -> Result<Vec<String>> {
+    pub fn upsert<T: FloatElem>(&self, records: Vec<UpsertRecord<T>>) -> Result<Vec<RecordId>> {
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
@@ -124,15 +124,15 @@ impl VerifiedStore {
                     }
                 })?;
 
-                let ids: Vec<String> = records
-                    .iter_mut()
-                    .map(|rec| rec.id.take().unwrap_or_else(|| Uuid::new_v4().to_string()))
+                let ids: Vec<RecordId> = records
+                    .iter()
+                    .map(|rec| rec.id.unwrap_or_else(RecordId::random))
                     .collect();
                 guard.precheck_overwrite_payloads(&ids)?;
 
                 let wal_ops: Vec<WalOp> = if guard.logs_to_wal() {
-                    let build_op = |((rec, id), (padded, &norm)): OpInput<'_, T>| WalOp::Upsert {
-                        id: id.clone(),
+                    let build_op = |((rec, &id), (padded, &norm)): OpInput<'_, T>| WalOp::Upsert {
+                        id,
                         doc_id: rec.doc_id.clone(),
                         vec: WalVector {
                             codes: padded[..first_dim].to_vec(),
@@ -178,7 +178,7 @@ impl VerifiedStore {
                     .threads
                     .run(None, |t| vectors.push_batch(&padded_all, &norms, t))?;
                 guard.reserve_slots(n);
-                for (i, ((rec, id), &norm)) in records
+                for (i, ((rec, &id), &norm)) in records
                     .into_iter()
                     .zip(ids.iter())
                     .zip(norms.iter())
@@ -193,7 +193,7 @@ impl VerifiedStore {
                     let sparse = sparse.filter(|v| v.nnz() > 0);
                     guard.register_pushed_slot(
                         start_slot + i,
-                        id.clone(),
+                        id,
                         doc_id,
                         norm,
                         payload,
@@ -213,7 +213,7 @@ impl VerifiedStore {
     /// # Errors
     /// `DimMismatch`; `InvalidParameter` for a code outside `[-S_REF, S_REF]` or a negative /
     /// non-finite norm (nothing is written then).
-    pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<String>> {
+    pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<RecordId>> {
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
@@ -234,13 +234,13 @@ impl VerifiedStore {
                     validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
                     validate_expiry(&rec.payload)?;
                 }
-                let ids: Vec<String> = records.iter().map(|rec| rec.id.clone()).collect();
+                let ids: Vec<RecordId> = records.iter().map(|rec| rec.id).collect();
                 guard.precheck_overwrite_payloads(&ids)?;
                 let wal_ops: Vec<WalOp> = if guard.logs_to_wal() {
                     records
                         .iter()
                         .map(|rec| WalOp::Upsert {
-                            id: rec.id.clone(),
+                            id: rec.id,
                             doc_id: rec.doc_id.clone(),
                             vec: WalVector {
                                 codes: rec.vector.codes.clone(),
@@ -297,10 +297,11 @@ impl VerifiedStore {
     /// for a bad expiry payload; payload read errors when the old payload is kept.
     pub fn update<T: FloatElem>(
         &self,
-        id: &str,
+        id: impl Into<RecordId>,
         vector: Option<&[T]>,
         payload: Option<Value>,
     ) -> Result<bool> {
+        let id = id.into();
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
@@ -332,7 +333,7 @@ impl VerifiedStore {
                     let sparse = guard.sparse.row(slot);
                     let ops = if need_wal {
                         vec![WalOp::Upsert {
-                            id: id.to_string(),
+                            id,
                             doc_id: doc_id.clone(),
                             vec: WalVector {
                                 codes: padded_i16[..dim].to_vec(),
@@ -355,7 +356,7 @@ impl VerifiedStore {
                 } else if let Some(new_payload) = payload {
                     let ops = if need_wal {
                         vec![WalOp::UpdatePayload {
-                            id: id.to_string(),
+                            id,
                             payload_json: encode_payload_json(&new_payload),
                         }]
                     } else {
@@ -386,7 +387,7 @@ impl VerifiedStore {
                         sparse,
                     } => {
                         guard.insert_slot(
-                            id.to_string(),
+                            id,
                             doc_id,
                             &padded_i16,
                             norm,
@@ -409,7 +410,7 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `InvalidParameter` for a bad expiry payload; the write errors listed on [`Self::upsert`].
-    pub fn replace_payload(&self, id: &str, payload: Value) -> Result<bool> {
+    pub fn replace_payload(&self, id: impl Into<RecordId>, payload: Value) -> Result<bool> {
         self.update::<f32>(id, None, Some(payload))
     }
 
@@ -419,7 +420,8 @@ impl VerifiedStore {
     /// # Errors
     /// `InvalidParameter` when `patch` is not an object or the merged payload has a bad expiry;
     /// the write errors listed on [`Self::upsert`].
-    pub fn patch_payload(&self, id: &str, patch: Value) -> Result<bool> {
+    pub fn patch_payload(&self, id: impl Into<RecordId>, patch: Value) -> Result<bool> {
+        let id = id.into();
         if !patch.is_object() {
             return Err(UltrafineError::InvalidParameter(
                 "patch_payload requires a JSON object".to_string(),
@@ -436,7 +438,7 @@ impl VerifiedStore {
                 validate_expiry(&new_payload)?;
                 let ops = if guard.logs_to_wal() {
                     vec![WalOp::UpdatePayload {
-                        id: id.to_string(),
+                        id,
                         payload_json: encode_payload_json(&new_payload),
                     }]
                 } else {
@@ -495,18 +497,18 @@ impl VerifiedStore {
         self.read_inner().meta_index.schema()
     }
 
-    /// Delete records by external ID (silent on missing IDs). Returns count deleted.
+    /// Delete records by id (silent on missing IDs). Returns count deleted.
     ///
     /// # Errors
     /// The write errors listed on [`Self::upsert`].
-    pub fn delete<S: AsRef<str>>(&self, ids: &[S]) -> Result<usize> {
+    pub fn delete(&self, ids: &[RecordId]) -> Result<usize> {
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
                 let mut seen = HashSet::new();
                 let slots: Vec<usize> = ids
                     .iter()
-                    .filter_map(|id| guard.slot_of(id.as_ref()))
+                    .filter_map(|&id| guard.slot_of(id))
                     .filter(|&slot| seen.insert(slot))
                     .collect();
                 plan_tombstones(guard, slots)

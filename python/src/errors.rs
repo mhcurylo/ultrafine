@@ -93,6 +93,14 @@ mixed_exception!(
     "Index or WAL data on disk is corrupt; also an `OSError`."
 );
 
+mixed_exception!(
+    UNSUPPORTED_FORMAT_TY,
+    unsupported_format_error,
+    "UnsupportedFormatError",
+    "OSError",
+    "The store directory has another on-disk format version; also an `OSError`."
+);
+
 pub(super) fn raise(
     getter: for<'py> fn(Python<'py>) -> PyResult<&'py Bound<'py, PyType>>,
     msg: String,
@@ -173,6 +181,7 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         E::StoreClosed { .. } => raise(store_closed_error, msg),
         E::ReadOnlyStore { .. } => raise(read_only_store_error, msg),
         E::CorruptIndex(_) | E::CorruptWal(_) => raise(corrupt_index_error, msg),
+        E::UnsupportedFormat { .. } => raise(unsupported_format_error, msg),
         E::StorePoisoned { .. } => raise(store_poisoned_error, msg),
         E::Internal(_) => PyErr::new::<exc::UltrafineError, _>(msg),
         E::Io(e) => match (e.raw_os_error(), e.kind()) {

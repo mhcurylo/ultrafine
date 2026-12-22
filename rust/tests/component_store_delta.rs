@@ -10,6 +10,7 @@ use ultrafine_vec::{
 };
 
 mod common;
+use common::ids::{IdName, rid};
 use common::{SearchRows, hybrid_of};
 
 const DIM: usize = 40;
@@ -31,7 +32,7 @@ fn record(i: usize, s: &mut u64, version: u32) -> UpsertRecord {
     let sparse = (!i.is_multiple_of(4))
         .then(|| SparseVector::new(vec![(i % 7) as u32, 9], vec![(i % 5 + 1) as u16, 2]).unwrap());
     UpsertRecord::new(vector)
-        .with_id(format!("r{i:05}"))
+        .with_id(rid(format!("r{i:05}")))
         .with_payload(json!({"g": i % 5, "v": version}))
         .with_sparse(sparse)
 }
@@ -54,7 +55,7 @@ fn build(metric: Metric, n: usize) -> VerifiedStore {
             .unwrap();
         if i.is_multiple_of(5) && i > 0 {
             store.upsert(vec![record(i / 2, &mut s, 1)]).unwrap();
-            store.delete(&[format!("r{:05}", i / 3)]).unwrap();
+            store.delete(&[rid(format!("r{:05}", i / 3))]).unwrap();
         }
         i = end;
         step = step % 37 + 1;
@@ -65,7 +66,7 @@ fn build(metric: Metric, n: usize) -> VerifiedStore {
 fn hits(r: &StoreSearchResult) -> Vec<(String, u64)> {
     r.hits
         .iter()
-        .map(|h| (h.id.clone(), h.score.to_bits()))
+        .map(|h| (h.id.name(), h.score.to_bits()))
         .collect()
 }
 
@@ -109,9 +110,9 @@ fn check(metric: Metric, n: usize) {
                             r.into_iter().map(|(i, s)| (i, s.to_bits())).collect()
                         };
                         let a: Vec<(String, f64)> =
-                            a.hits.iter().map(|h| (h.id.clone(), h.score)).collect();
+                            a.hits.iter().map(|h| (h.id.name(), h.score)).collect();
                         let b: Vec<(String, f64)> =
-                            b.hits.iter().map(|h| (h.id.clone(), h.score)).collect();
+                            b.hits.iter().map(|h| (h.id.name(), h.score)).collect();
                         assert_eq!(ids(a), ids(b), "hybrid {ctx}");
                     }
                 }

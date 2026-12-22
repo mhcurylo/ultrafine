@@ -60,7 +60,7 @@ for name in {datasets!r}:
         name=name,
         dim=dim,
         metric="cosine",
-        persist_dir=str(sdir),
+        path=sdir,
         durability="manual",
         mmap=True,
         fsync_policy="none",
@@ -71,7 +71,7 @@ for name in {datasets!r}:
     for s in range(0, n, 50_000):
         e = min(n, s + 50_000)
         payloads = [{{"g": int(g[j]), "c": int(c[j]), "t": int(t[j])}} for j in range(s, e)]
-        store.upsert(D[s:e], payloads=payloads, ids=[str(j) for j in range(s, e)])
+        store.upsert(D[s:e], payloads=payloads, ids=range(s, e))
     store.compact()
     del store
     marker.write_text("ok\n")
@@ -136,7 +136,7 @@ for name in {datasets!r}:
                     lats.append((time.perf_counter() - t0) * 1e3)
                     for hits, _ in res:
                         for hit in hits:
-                            h.update(hit["id"].encode())
+                            h.update(str(hit["id"]).encode())
                             h.update(struct.pack("<d", float(hit["score"])))
                 lats.sort()
                 p50 = float(np.percentile(lats, 50))

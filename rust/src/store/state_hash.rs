@@ -5,10 +5,11 @@
 //! iff they hold the same records. Physical layout (slots, tombstones, generations, WAL vs
 //! checkpoint, mmap vs memory, payload indexes) never enters the hash.
 
+use crate::record_id::RecordId;
 use serde_json::Value;
 
 /// Format tag hashed first; change it whenever the encoding below changes.
-pub(crate) const STATE_HASH_DOMAIN: &[u8] = b"ultrafine-vec/state_hash/v1";
+pub(crate) const STATE_HASH_DOMAIN: &[u8] = b"ultrafine-vec/state_hash/v2";
 
 /// A `blake3::Hasher` with the length-prefix / tag helpers the encoding uses.
 pub(crate) struct StateHasher(blake3::Hasher);
@@ -28,6 +29,11 @@ impl StateHasher {
     #[inline]
     pub(crate) fn u64(&mut self, v: u64) {
         self.0.update(&v.to_le_bytes());
+    }
+
+    /// A record id: 16 bytes, no prefix.
+    pub(crate) fn id(&mut self, id: RecordId) {
+        self.0.update(&id.to_le_bytes());
     }
 
     /// Length-prefixed bytes.

@@ -1,6 +1,6 @@
 //! `VerifiedIndex` Python class.
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use crate::certificate::PySearchCertificate;
 use crate::errors::{DetachChecked, raise, to_py_err, ultrafine_index_error, value_err};
@@ -45,11 +45,11 @@ pub struct PyVerifiedIndex {
 #[pymethods]
 impl PyVerifiedIndex {
     #[staticmethod]
-    #[pyo3(signature = (embeddings, mmap_path=None))]
+    #[pyo3(signature = (embeddings, /, *, mmap_path=None))]
     fn from_numpy(
         py: Python<'_>,
         embeddings: PyReadonlyArray2<'_, f32>,
-        mmap_path: Option<String>,
+        mmap_path: Option<PathBuf>,
     ) -> PyResult<Self> {
         let shape = embeddings.shape();
         let dim = shape[1];
@@ -62,23 +62,24 @@ impl PyVerifiedIndex {
 
         let inner = py
             .detach_checked(|| match mmap_path {
-                Some(ref p) => RustIndex::from_f32_mmap(dim, slice, Path::new(p)),
+                Some(ref p) => RustIndex::from_f32_mmap(dim, slice, p),
                 None => RustIndex::from_f32_in_memory(dim, slice),
             })
             .map_err(to_py_err)?;
         Ok(Self { inner })
     }
 
-    fn save(&self, py: Python<'_>, dir_path: String) -> PyResult<()> {
-        py.detach_checked(|| self.inner.save(Path::new(&dir_path)))
+    #[pyo3(signature = (path, /))]
+    fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        py.detach_checked(|| self.inner.save(&path))
             .map_err(to_py_err)
     }
 
     #[staticmethod]
-    #[pyo3(signature = (dir_path, mmap=true))]
-    fn load(py: Python<'_>, dir_path: String, mmap: bool) -> PyResult<Self> {
+    #[pyo3(signature = (path, /, *, mmap=true))]
+    fn load(py: Python<'_>, path: PathBuf, mmap: bool) -> PyResult<Self> {
         let inner = py
-            .detach_checked(|| RustIndex::load(Path::new(&dir_path), mmap))
+            .detach_checked(|| RustIndex::load(&path, mmap))
             .map_err(to_py_err)?;
         Ok(Self { inner })
     }
@@ -112,7 +113,7 @@ impl PyVerifiedIndex {
         self.inner.len()
     }
 
-    #[pyo3(signature = (query, k=10, threads=None))]
+    #[pyo3(signature = (query, /, *, k=10, threads=None))]
     fn search<'py>(
         &self,
         py: Python<'py>,
@@ -135,7 +136,7 @@ impl PyVerifiedIndex {
         ))
     }
 
-    #[pyo3(signature = (query, k=10, threads=None))]
+    #[pyo3(signature = (query, /, *, k=10, threads=None))]
     fn search_timed<'py>(
         &self,
         py: Python<'py>,
@@ -166,7 +167,7 @@ impl PyVerifiedIndex {
         ))
     }
 
-    #[pyo3(signature = (queries, k=10, threads=None))]
+    #[pyo3(signature = (queries, /, *, k=10, threads=None))]
     fn search_batch<'py>(
         &self,
         py: Python<'py>,
@@ -215,7 +216,7 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
-    #[pyo3(signature = (queries, allowed_ids, k=10, threads=None))]
+    #[pyo3(signature = (queries, allowed_ids, /, *, k=10, threads=None))]
     fn search_batch_filtered<'py>(
         &self,
         py: Python<'py>,
@@ -274,7 +275,7 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
-    #[pyo3(signature = (query, allowed_ids, k=10, threads=None))]
+    #[pyo3(signature = (query, allowed_ids, /, *, k=10, threads=None))]
     fn search_filtered<'py>(
         &self,
         py: Python<'py>,
@@ -315,7 +316,7 @@ impl PyVerifiedIndex {
         ))
     }
 
-    #[pyo3(signature = (query, mask, k=10, threads=None))]
+    #[pyo3(signature = (query, mask, /, *, k=10, threads=None))]
     fn search_filtered_mask<'py>(
         &self,
         py: Python<'py>,
@@ -345,7 +346,7 @@ impl PyVerifiedIndex {
         ))
     }
 
-    #[pyo3(signature = (query, k=10))]
+    #[pyo3(signature = (query, /, *, k=10))]
     fn exact_brute_force<'py>(
         &self,
         py: Python<'py>,

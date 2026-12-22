@@ -3,6 +3,7 @@
 mod certificate;
 mod convert;
 mod errors;
+mod ids;
 mod index;
 mod results;
 mod store;
@@ -11,8 +12,10 @@ mod to_py;
 use crate::certificate::PySearchCertificate;
 use crate::errors::{
     corrupt_index_error, exc, read_only_store_error, store_closed_error, store_locked_error,
-    store_poisoned_error, to_py_err, ultrafine_index_error, ultrafine_value_error, value_err,
+    store_poisoned_error, to_py_err, ultrafine_index_error, ultrafine_value_error,
+    unsupported_format_error, value_err,
 };
+use crate::ids::{PyId, record_id_from_name, record_ids};
 use crate::index::PyVerifiedIndex;
 use crate::store::{_close_open_stores, PyVerifiedStore};
 
@@ -22,15 +25,16 @@ use pyo3::types::PyDict;
 use ultrafine_vec::{BLOCK_SIZE, S_REF};
 
 #[pyfunction]
+#[pyo3(signature = (enabled, /))]
 fn set_fsync_enabled(enabled: bool) {
     ultrafine_vec::set_fsync_enabled(enabled);
 }
 
 #[pyfunction]
-#[pyo3(signature = (lists, k=60, weights=None, limit=None))]
+#[pyo3(signature = (lists, /, *, k=60, weights=None, limit=None))]
 fn rrf_fuse(
     py: Python<'_>,
-    lists: Vec<Vec<String>>,
+    lists: Vec<Vec<PyId>>,
     k: u32,
     weights: Option<Vec<u32>>,
     limit: Option<usize>,
@@ -49,14 +53,17 @@ fn rrf_fuse(
     let lists: Vec<ultrafine_vec::RankedList> = lists
         .into_iter()
         .zip(weights)
-        .map(|(ids, weight)| ultrafine_vec::RankedList { ids, weight })
+        .map(|(ids, weight)| ultrafine_vec::RankedList {
+            ids: record_ids(ids),
+            weight,
+        })
         .collect();
     let hits =
         ultrafine_vec::rrf_fuse(&lists, k, limit.unwrap_or(usize::MAX)).map_err(to_py_err)?;
     hits.iter()
         .map(|h| {
             let d = PyDict::new(py);
-            d.set_item("id", &h.id)?;
+            d.set_item("id", PyId(h.id))?;
             d.set_item("num", h.num)?;
             d.set_item("den", h.den)?;
             d.set_item("score", h.score())?;
@@ -86,6 +93,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .call_method1("register", (close_hook,))?;
     m.add("ReadOnlyStoreError", read_only_store_error(py)?)?;
     m.add("CorruptIndexError", corrupt_index_error(py)?)?;
+    m.add("UnsupportedFormatError", unsupported_format_error(py)?)?;
     m.add_class::<PyVerifiedIndex>()?;
     m.add_class::<PyVerifiedStore>()?;
     m.add_class::<PySearchCertificate>()?;
@@ -97,5 +105,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(set_fsync_enabled, m)?)?;
     m.add_function(wrap_pyfunction!(fsync_enabled, m)?)?;
     m.add_function(wrap_pyfunction!(rrf_fuse, m)?)?;
+    m.add_function(wrap_pyfunction!(record_id_from_name, m)?)?;
     Ok(())
 }

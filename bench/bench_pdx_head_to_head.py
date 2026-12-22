@@ -230,7 +230,7 @@ def run_suite(
         st = VerifiedStore(name=name, dim=dim, metric="l2")
         for start in range(0, n_d, 50_000):
             end = min(n_d, start + 50_000)
-            st.upsert(D[start:end], ids=[str(i) for i in range(start, end)])
+            st.upsert(D[start:end], ids=range(start, end))
         st.save(str(uf_store_dir))
         st.close()
         del st
@@ -249,7 +249,7 @@ def run_suite(
                     t0 = time.perf_counter()
                     hits, cert = st.search(Q[qi], k=k, threads=None if par else 1)
                     lats.append((time.perf_counter() - t0) * 1000.0)
-                    preds.append([int(h["id"]) for h in hits])
+                    preds.append([h["id"] for h in hits])
                     rds.append(cert.exact_reads_performed)
                 mode_lbl = "ord" if ordered else "set"
                 record(

@@ -108,7 +108,7 @@ def main_store(a) -> None:
                 n_f = 20
                 t0 = time.perf_counter()
                 for _ in range(n_f if filt else 0):
-                    store.count(filt)
+                    store.count(filter=filt)
                 filter_ms = (time.perf_counter() - t0) / n_f * 1e3
                 total_ms = t_s / a.queries * 1e3
                 print(

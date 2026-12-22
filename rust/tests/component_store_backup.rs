@@ -1,5 +1,9 @@
 //! Point-in-time reads (`open_readonly_at`) and fast live backups (`backup`).
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid};
+
 use std::fs;
 use std::path::Path;
 
@@ -27,7 +31,7 @@ fn vec_for(seed: u64) -> Vec<f32> {
 
 fn rec(id: &str, seed: u64) -> UpsertRecord {
     UpsertRecord::new(vec_for(seed))
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_payload(json!({"seed": seed}))
 }
 
@@ -48,7 +52,7 @@ fn state(store: &VerifiedStore) -> (Vec<StoredRecord>, Vec<ExactVector>, Vec<(St
         .unwrap()
         .hits
         .into_iter()
-        .map(|h| (h.id, h.score.to_bits()))
+        .map(|h| (h.id.name(), h.score.to_bits()))
         .collect();
     (page.records, page.vectors.unwrap(), hits)
 }
@@ -65,7 +69,7 @@ fn build_history(dir: &Path) -> Vec<Snapshot> {
     store
         .upsert((0..6).map(|i| rec(&format!("r{i}"), i)).collect())
         .unwrap();
-    store.delete(&["r5"]).unwrap();
+    store.delete(&[rid("r5")]).unwrap();
     store.checkpoint().unwrap();
     let mut seen = vec![(store.last_seq(), state(&store))];
     let mut step = |f: &dyn Fn(&VerifiedStore)| {
@@ -79,13 +83,13 @@ fn build_history(dir: &Path) -> Vec<Snapshot> {
         s.upsert(vec![rec("r0", 100)]).unwrap();
     });
     step(&|s| {
-        s.delete(&["r1"]).unwrap();
+        s.delete(&[rid("r1")]).unwrap();
     });
     step(&|s| {
-        s.patch_payload("r2", json!({"tag": "x"})).unwrap();
+        s.patch_payload(rid("r2"), json!({"tag": "x"})).unwrap();
     });
     step(&|s| {
-        s.update("r3", Some(&vec_for(33)), None).unwrap();
+        s.update(rid("r3"), Some(&vec_for(33)), None).unwrap();
     });
     step(&|s| {
         s.upsert(vec![rec("r7", 7), rec("r8", 8)]).unwrap();
@@ -157,7 +161,7 @@ fn live_backup_links_generation_and_copies_wal_tail() {
         .unwrap();
     store.checkpoint().unwrap();
     store.upsert(vec![rec("tail", 999)]).unwrap();
-    store.delete(&["r3"]).unwrap();
+    store.delete(&[rid("r3")]).unwrap();
     let at_backup = state(&store);
 
     // A stray sub-directory inside the generation is not part of the store and is skipped.
@@ -194,15 +198,15 @@ fn live_backup_links_generation_and_copies_wal_tail() {
     let restored = open(&dest);
     assert_eq!(state(&restored), at_backup);
     restored.upsert(vec![rec("restored", 5)]).unwrap();
-    assert!(restored.get("after").unwrap().is_none());
+    assert!(restored.get(rid("after")).unwrap().is_none());
     drop(restored);
-    assert!(open(&dest).get("restored").unwrap().is_some());
+    assert!(open(&dest).get(rid("restored")).unwrap().is_some());
 
     // An existing empty directory is accepted.
     let empty = tmp.path().join("empty");
     fs::create_dir(&empty).unwrap();
     store.backup(&empty).unwrap();
-    assert!(open(&empty).get("after").unwrap().is_some());
+    assert!(open(&empty).get(rid("after")).unwrap().is_some());
 }
 
 #[test]

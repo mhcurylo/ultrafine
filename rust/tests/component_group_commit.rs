@@ -4,6 +4,10 @@
 //! process-wide. nextest runs every test in its own process; plain `cargo test` runs them as
 //! threads of one process, so every test here takes `serial()` first and they never overlap.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid, rids};
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -30,7 +34,7 @@ fn rec(id: &str, i: usize) -> UpsertRecord {
     let mut v = vec![0.25f32; DIM];
     v[i % DIM] = 1.0;
     UpsertRecord::new(v)
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_payload(json!({ "i": i }))
 }
 
@@ -49,7 +53,7 @@ fn ids(s: &VerifiedStore) -> BTreeSet<String> {
     s.list(None, None)
         .unwrap()
         .into_iter()
-        .map(|r| r.id)
+        .map(|r| r.id.name())
         .collect()
 }
 
@@ -172,10 +176,10 @@ fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
                     let id = format!("t{t}_{i}");
                     store.upsert(vec![rec(&id, t * PER + i)]).unwrap();
                     if i % 3 == 0 {
-                        assert!(store.patch_payload(&id, json!({ "p": i })).unwrap());
+                        assert!(store.patch_payload(rid(&id), json!({ "p": i })).unwrap());
                     }
                     if i % 5 == 4 {
-                        assert_eq!(store.delete(&[format!("t{t}_{}", i - 1)]).unwrap(), 1);
+                        assert_eq!(store.delete(&[rid(format!("t{t}_{}", i - 1))]).unwrap(), 1);
                     }
                 }
             });
@@ -198,7 +202,7 @@ fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
     assert_eq!(ids(&re), want);
     assert_eq!(re.state_hash(Some(0)).unwrap(), live_hash);
     assert_eq!(re.last_seq(), seq);
-    let hit = re.get("t0_0").unwrap().unwrap();
+    let hit = re.get(rid("t0_0")).unwrap().unwrap();
     assert_eq!(hit.payload, json!({ "i": 0, "p": 0 }));
 }
 
@@ -275,9 +279,9 @@ fn assert_fully_poisoned(s: &VerifiedStore, dest: &Path) {
 
 fn assert_poisoned_by(s: &VerifiedStore, dest: &Path, reason: &str) {
     assert!(poisoned(s.upsert(vec![rec("later", 9)])));
-    assert!(poisoned(s.delete(&["x".to_string()])));
-    assert!(poisoned(s.get("x")));
-    assert!(poisoned(s.get_sparse("x")));
+    assert!(poisoned(s.delete(&[rid("x")])));
+    assert!(poisoned(s.get(rid("x"))));
+    assert!(poisoned(s.get_sparse(rid("x"))));
     assert!(poisoned(s.search(&[1.0; DIM], &SearchOptions::default())));
     assert!(poisoned(s.count(None)));
     assert!(poisoned(s.state_hash(Some(0))));
@@ -288,8 +292,8 @@ fn assert_poisoned_by(s: &VerifiedStore, dest: &Path, reason: &str) {
     assert!(poisoned(s.save(dest)));
     assert!(poisoned(s.verify()));
     assert!(poisoned(s.list(None, None)));
-    assert!(poisoned(s.get_many(&["x".to_string()])));
-    let err = s.get("x").unwrap_err().to_string();
+    assert!(poisoned(s.get_many(&[rid("x")])));
+    let err = s.get(rid("x")).unwrap_err().to_string();
     assert!(err.contains(reason) && err.contains("reopen"), "{err}");
 }
 
@@ -383,7 +387,7 @@ fn failed_checkpoint_poisons_and_failed_close_still_closes() {
     assert!(s.close().is_ok());
     drop(s);
     let re = open(tmp.path(), StoreConfig::default());
-    assert!(re.get("y").unwrap().is_some());
+    assert!(re.get(rid("y")).unwrap().is_some());
 }
 
 /// A compaction that fails at any sync, building or installing the new generation, poisons the
@@ -395,7 +399,7 @@ fn failed_compaction_poisons() {
         let tmp = TempDir::new().unwrap();
         let s = open(tmp.path(), StoreConfig::default());
         s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
-        s.delete(&["y".to_string()]).unwrap();
+        s.delete(&[rid("y")]).unwrap();
         inject_sync_failure(Some(ok_before));
         let res = s.compact();
         if inject_sync_failure(None).is_some() {
@@ -487,7 +491,7 @@ fn group_commit_waiter_after_failed_leader_is_poisoned() {
             r,
             Err(UltrafineError::Io(_) | UltrafineError::StorePoisoned { .. })
         )));
-    assert!(poisoned(s.get("x")));
+    assert!(poisoned(s.get(rid("x"))));
 }
 
 /// `Batched { max_ms }` syncs at the next write once the oldest pending frame is that old;
@@ -549,7 +553,7 @@ fn batched_sync_runs_outside_the_store_lock() {
         })
     };
     // Wait until the write is visible, i.e. appended and the store lock released.
-    while s.get("y").unwrap().is_none() {
+    while s.get(rid("y")).unwrap().is_none() {
         std::thread::yield_now();
     }
     let t0 = std::time::Instant::now();
@@ -595,7 +599,7 @@ fn every_op_sync_runs_outside_the_store_lock_before_the_write_is_visible() {
     let t0 = std::time::Instant::now();
     let res = s.search(&[1.0; DIM], &SearchOptions::default()).unwrap();
     let search_took = t0.elapsed();
-    let visible_during_sync = s.get("y").unwrap().is_some();
+    let visible_during_sync = s.get(rid("y")).unwrap().is_some();
     let second = s
         .upsert(vec![rec("z", 2)])
         .map(|_| std::time::Instant::now());
@@ -624,7 +628,7 @@ fn search_runs_during_compaction_and_writes_wait() {
     let s = Arc::new(open(tmp.path(), StoreConfig::default()));
     s.upsert((0..20).map(|i| rec(&format!("d{i}"), i)).collect())
         .unwrap();
-    s.delete(&["d0".to_string()]).unwrap();
+    s.delete(&[rid("d0")]).unwrap();
     let dirs = || {
         fs::read_dir(tmp.path())
             .unwrap()
@@ -663,7 +667,7 @@ fn search_runs_during_compaction_and_writes_wait() {
         "a write landed during the compaction"
     );
     assert_eq!(s.len(), 20);
-    assert!(s.get("late").unwrap().is_some() && s.get("d0").unwrap().is_none());
+    assert!(s.get(rid("late")).unwrap().is_some() && s.get(rid("d0")).unwrap().is_none());
     drop(s);
     let reopened = open(tmp.path(), StoreConfig::default());
     assert_eq!(reopened.len(), 20);
@@ -748,16 +752,11 @@ fn change(s: &VerifiedStore, tag: &str, n: usize) {
         .unwrap();
     for i in (0..n).step_by(9) {
         // `false` for ids an earlier call deleted.
-        s.replace_payload(&format!("b{i}"), json!({ "p": tag }))
+        s.replace_payload(rid(format!("b{i}")), json!({ "p": tag }))
             .unwrap();
     }
-    s.delete(
-        &(0..n)
-            .step_by(13)
-            .map(|i| format!("b{}", i + 1))
-            .collect::<Vec<_>>(),
-    )
-    .unwrap();
+    s.delete(&rids((0..n).step_by(13).map(|i| format!("b{}", i + 1))))
+        .unwrap();
 }
 
 /// Reopen in both modes: the same state as before the failed call, and a clean verify.
@@ -823,7 +822,7 @@ fn failed_disk_fold_poisons() {
             if inject_sync_failure(None).is_some() {
                 res.unwrap();
                 let m = read_manifest(tmp.path()).unwrap();
-                assert!(m.chunks.is_empty() && m.main_gen.is_none(), "{m:?}");
+                assert!(m.chunks.is_empty() && m.main_gen == m.gen_id, "{m:?}");
                 assert_eq!(s.state_hash(Some(0)).unwrap(), hash);
                 s.close().unwrap();
                 drop(s);
@@ -917,13 +916,16 @@ fn fold_cut_inside_a_vector_part() {
         });
         inject_sync_delay_ms(0);
         let m = read_manifest(tmp.path()).unwrap();
-        assert!(m.main_gen.is_some_and(|g| g > 1), "fold installed: {m:?}");
+        assert!(
+            m.main_gen != m.gen_id && m.main_gen > 1,
+            "fold installed: {m:?}"
+        );
         assert_eq!(s.info().count, 1100 + 1200 + 6000);
         let opts = SearchOptions::default().with_k(50);
         let q: Vec<f32> = (0..DIM).map(|d| d as f32 + 0.5).collect();
         let hits = |s: &VerifiedStore| {
             let r = s.search(&q, &opts).unwrap();
-            r.hits.iter().map(|h| h.id.clone()).collect::<Vec<_>>()
+            r.hits.iter().map(|h| h.id.name()).collect::<Vec<_>>()
         };
         let before = hits(&s);
         let hash = s.state_hash(Some(0)).unwrap();

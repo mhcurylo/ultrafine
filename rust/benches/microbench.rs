@@ -255,7 +255,7 @@ mod meta_index_filter {
         let recs: Vec<UpsertRecord> = (0..n)
             .map(|i| {
                 UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
-                    .with_id(format!("d_{i}"))
+                    .with_id(i as u64)
                     .with_payload(json!({
                         "category": format!("cat_{}", i % 50),
                         "year": 2015 + (i % 10) as i64,
@@ -329,9 +329,9 @@ mod wal_durability {
         FieldIndexType, FsyncPolicy, Metric, StoreConfig, UpsertRecord, VerifiedStore,
     };
 
-    fn make_upsert_op(id: &str, vec: &[f32]) -> WalOp {
+    fn make_upsert_op(id: u64, vec: &[f32]) -> WalOp {
         WalOp::Upsert {
-            id: id.to_string(),
+            id: id.into(),
             doc_id: None,
             vec: WalVector {
                 codes: {
@@ -369,7 +369,7 @@ mod wal_durability {
         let recs: Vec<UpsertRecord> = (0..n)
             .map(|i| {
                 UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
-                    .with_id(format!("d_{i}"))
+                    .with_id(i as u64)
                     .with_payload(json!({
                         "category": format!("cat_{}", i % 50),
                         "year": 2015 + (i % 10) as i64,
@@ -397,13 +397,13 @@ mod wal_durability {
             let slot = i % 256;
             let op = match i % 10 {
                 8 => WalOp::UpdatePayload {
-                    id: format!("d_{slot}"),
+                    id: (slot as u64).into(),
                     payload_json: br#"{"category":"cat_1","year":2025}"#.to_vec(),
                 },
                 9 => WalOp::Delete {
-                    id: format!("d_{slot}"),
+                    id: (slot as u64).into(),
                 },
-                _ => make_upsert_op(&format!("w_{i}"), &vecs[slot * dim..(slot + 1) * dim]),
+                _ => make_upsert_op(1_000_000 + i as u64, &vecs[slot * dim..(slot + 1) * dim]),
             };
             ops.push(op);
         }
@@ -417,7 +417,7 @@ mod wal_durability {
             WalWriter::create_new(&tmp.path().join("wal_000001.bin"), 1, 0, FsyncPolicy::None)
                 .unwrap();
         let vec = gen_unit_f32(1, dim, 0x1234_5678);
-        let op = make_upsert_op("doc_0", &vec);
+        let op = make_upsert_op(0, &vec);
         bencher.bench_local(|| wal.append(black_box(&op)).unwrap());
     }
 
@@ -428,7 +428,7 @@ mod wal_durability {
             WalWriter::create_new(&tmp.path().join("wal_000001.bin"), 1, 0, FsyncPolicy::None)
                 .unwrap();
         let vec = gen_unit_f32(1, 384, 0x2222_3333);
-        let op = make_upsert_op("doc_0", &vec);
+        let op = make_upsert_op(0, &vec);
         bencher.bench_local(|| wal.append(black_box(&op)).unwrap());
     }
 
@@ -446,7 +446,7 @@ mod wal_durability {
         )
         .unwrap();
         let vec = gen_unit_f32(1, 384, 0x2222_3333);
-        let op = make_upsert_op("doc_0", &vec);
+        let op = make_upsert_op(0, &vec);
         bencher.bench_local(|| wal.append(black_box(&op)).unwrap());
     }
 
@@ -461,7 +461,7 @@ mod wal_durability {
         )
         .unwrap();
         let vec = gen_unit_f32(1, 384, 0x2222_3333);
-        let op = make_upsert_op("doc_0", &vec);
+        let op = make_upsert_op(0, &vec);
         bencher.bench_local(|| wal.append(black_box(&op)).unwrap());
     }
 
@@ -473,7 +473,7 @@ mod wal_durability {
                 .unwrap();
         let vecs = gen_unit_f32(64, 384, 0x3333_4444);
         let batch: Vec<WalOp> = (0..64)
-            .map(|i| make_upsert_op(&format!("d_{i}"), &vecs[i * 384..(i + 1) * 384]))
+            .map(|i| make_upsert_op(i as u64, &vecs[i * 384..(i + 1) * 384]))
             .collect();
         bencher.bench_local(|| wal.append_batch(black_box(&batch)).unwrap());
     }
@@ -490,7 +490,7 @@ mod wal_durability {
         .unwrap();
         let vecs = gen_unit_f32(64, 384, 0x3333_4444);
         let batch: Vec<WalOp> = (0..64)
-            .map(|i| make_upsert_op(&format!("d_{i}"), &vecs[i * 384..(i + 1) * 384]))
+            .map(|i| make_upsert_op(i as u64, &vecs[i * 384..(i + 1) * 384]))
             .collect();
         bencher.bench_local(|| wal.append_batch(black_box(&batch)).unwrap());
     }
@@ -499,7 +499,7 @@ mod wal_durability {
     fn store_10k_upsert_1op_wal_none(bencher: Bencher) {
         let (_tmp, store, q) = build_10k_store_for_wal(FsyncPolicy::None, false);
         let rec = UpsertRecord::new(q)
-            .with_id("d_0")
+            .with_id(0)
             .with_payload(json!({"category": "cat_0", "year": 2024}));
         bencher
             .with_inputs(|| vec![rec.clone()])
@@ -510,7 +510,7 @@ mod wal_durability {
     fn store_10k_upsert_1op_wal_every_op(bencher: Bencher) {
         let (_tmp, store, q) = build_10k_store_for_wal(FsyncPolicy::EveryOp, false);
         let rec = UpsertRecord::new(q)
-            .with_id("d_0")
+            .with_id(0)
             .with_payload(json!({"category": "cat_0", "year": 2024}));
         bencher
             .with_inputs(|| vec![rec.clone()])
@@ -571,7 +571,7 @@ mod wal_durability {
             .map(|i| {
                 let s = i % 256;
                 UpsertRecord::new(vecs[s * dim..(s + 1) * dim].to_vec())
-                    .with_id(format!("wal_rec_{i}"))
+                    .with_id(1_000_000 + i as u64)
                     .with_payload(json!({
                         "category": format!("cat_{}", i % 50),
                         "year": 2015 + (i % 10) as i64,

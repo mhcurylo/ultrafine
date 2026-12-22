@@ -48,9 +48,7 @@ pub(super) fn plan_tombstones(
         slots
             .iter()
             .map(|&slot| WalOp::Delete {
-                id: guard.slot_to_id[slot]
-                    .clone()
-                    .expect("live slot must have id"),
+                id: guard.slot_to_id[slot],
             })
             .collect()
     } else {

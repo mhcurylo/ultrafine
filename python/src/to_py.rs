@@ -3,6 +3,7 @@
 use crate::certificate::PySearchCertificate;
 use crate::convert::json_to_py;
 use crate::errors::value_err;
+use crate::ids::PyId;
 use crate::results::{hybrid_result_type, search_result_type, sparse_result_type};
 use numpy::{IntoPyArray, PyArray1, PyArrayMethods};
 use pyo3::prelude::*;
@@ -45,7 +46,7 @@ pub(crate) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResul
 
 pub(crate) fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
-    d.set_item("id", &hit.id)?;
+    d.set_item("id", PyId(hit.id))?;
     d.set_item("doc_id", hit.doc_id.as_deref())?;
     d.set_item("score", hit.score)?;
     d.set_item("raw_score", hit.raw_score)?;
@@ -56,7 +57,7 @@ pub(crate) fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<P
 /// `{id, doc_id, payload}`.
 pub(crate) fn record_to_py(py: Python<'_>, r: &StoredRecord) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
-    d.set_item("id", &r.id)?;
+    d.set_item("id", PyId(r.id))?;
     d.set_item("doc_id", r.doc_id.as_deref())?;
     d.set_item("payload", json_to_py(py, &r.payload)?)?;
     Ok(d.into_any().unbind())
@@ -81,7 +82,7 @@ pub(crate) fn sparse_result_to_py(py: Python<'_>, res: &SparseSearchResult) -> P
     let mut hits = Vec::with_capacity(res.hits.len());
     for h in &res.hits {
         let d = PyDict::new(py);
-        d.set_item("id", &h.id)?;
+        d.set_item("id", PyId(h.id))?;
         d.set_item("doc_id", h.doc_id.as_deref())?;
         d.set_item("score", h.score)?;
         d.set_item("payload", json_to_py(py, &h.payload)?)?;
@@ -98,7 +99,7 @@ pub(crate) fn hybrid_result_to_py(py: Python<'_>, res: HybridSearchResult) -> Py
     let mut hits = Vec::with_capacity(res.hits.len());
     for h in &res.hits {
         let d = PyDict::new(py);
-        d.set_item("id", &h.id)?;
+        d.set_item("id", PyId(h.id))?;
         d.set_item("doc_id", h.doc_id.as_deref())?;
         d.set_item("score", h.score)?;
         d.set_item("dense_score", h.dense_score)?;
@@ -216,7 +217,6 @@ pub(crate) fn info_to_py(py: Python<'_>, info: &CollectionInfo) -> PyResult<Py<P
 pub(crate) fn scrub_to_py(py: Python<'_>, p: &ScrubProgress) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     d.set_item("gen_id", p.gen_id)?;
-    d.set_item("has_checksums", p.has_checksums)?;
     d.set_item("restarted", p.restarted)?;
     d.set_item("blocks_checked", p.blocks_checked)?;
     d.set_item("bytes_checked", p.bytes_checked)?;

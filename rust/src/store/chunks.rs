@@ -12,31 +12,31 @@
 //! meanwhile: Main at least doubles while it is below the cap, and is rewritten once per
 //! `DELTA_CAP` rows after that.
 //!
-//! Recovery reads Main, then each chunk in manifest order (rows extend the columns, patches
-//! replace payloads), then the last chunk's bitmap, then replays the WAL. Deletion only ever
+//! Main and the chunks are segments of one format ([`crate::disk::segment`]). Recovery reads them
+//! in manifest order (rows extend the columns, patches replace payloads), applies the last
+//! bitmap, then replays the WAL. Deletion only ever
 //! sets bits between full generations (clear and compaction write one), so each bitmap is a
 //! superset of the deletions every earlier file records.
 
 use super::inner::{DELTA_CAP, DELTA_MIN, StoreInner};
-use super::persist::{PersistedStoreState, load_state_and_index};
+use super::persist::{in_segment, read_segment, write_segment};
 use super::vectors::{VectorPart, Vectors};
-use crate::disk::checksum;
 use crate::disk::manifest::delta_dir_name;
 use crate::disk::manifest::{
-    Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, wal_file_name,
+    Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest, wal_file_name,
     write_manifest_atomic,
 };
-use crate::disk::state_file::{DeltaState, read_delta, write_delta};
+use crate::disk::segment::Segment;
 use crate::disk::wal::WalWriter;
 use crate::engine::VerifiedIndex;
 use crate::error::{Result, UltrafineError};
+use crate::filter::index::FieldIndexType;
 use crate::payload::{FileSpan, PayloadFile};
 use crate::payload::{PayloadSpan, PayloadStore};
-use crate::quant::NORM_Q20_LIMIT;
-use crate::sparse::{SPARSE_FILE, SparseIndex};
+use crate::record_id::RecordId;
+use crate::sparse::SparseIndex;
 use crate::threads::INLINE;
 use crate::util::bitset::ChunkedBitset;
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -212,9 +212,6 @@ impl StoreInner {
         for s in rows.clone() {
             sparse.push_row(self.sparse.row(s).as_ref());
         }
-        if sparse.nnz() > 0 {
-            sparse.write(&cdir.join(SPARSE_FILE))?;
-        }
         let expiries = rows
             .clone()
             .chain(patches.iter().map(|&s| s as usize))
@@ -225,13 +222,13 @@ impl StoreInner {
             .zip(patch_spans)
             .map(|(&s, sp)| (s, sp.expect("patched slots are live")))
             .collect();
-        let state = DeltaState {
+        let segment = Segment {
             from: from as u64,
             dim: self.dim,
             sparse_nnz: sparse.nnz() as u64,
             indexed_fields: self.meta_index.schema(),
-            slot_to_id: rows.clone().map(|s| self.slot_to_id[s].clone()).collect(),
-            slot_to_doc_id: rows
+            ids: rows.clone().map(|s| self.slot_to_id[s]).collect(),
+            doc_ids: rows
                 .clone()
                 .map(|s| self.slot_to_doc_id[s].clone())
                 .collect(),
@@ -240,11 +237,8 @@ impl StoreInner {
             patches: patch_entries.clone(),
             expiries,
             tombstone_words: self.tombstones.words(),
-            n_total: n as u64,
         };
-        write_delta(&cdir, &state)?;
-        checksum::write_checksums_of(&cdir, &checksum::CHUNK_FILES)?;
-        sync_dir(&cdir)?;
+        write_segment(&cdir, &segment, |path| sparse.write(path))?;
         let file = PayloadFile::open(&cdir.join("payloads.bin"))?;
         let spans = rows
             .zip(row_spans)
@@ -383,7 +377,7 @@ impl StoreInner {
             dir.join(gen_dir_name(f.main_id)),
         )?;
         let mut manifest = read_manifest(dir)?;
-        manifest.main_gen = (f.main_id != manifest.gen_id).then_some(f.main_id);
+        manifest.main_gen = f.main_id;
         manifest.chunks = d.chunks[k..].iter().map(|c| c.id).collect();
         write_manifest_atomic(dir, &manifest)?;
         let unmapped: Vec<u32> = std::iter::once(d.main_file)
@@ -403,10 +397,16 @@ impl StoreInner {
     }
 }
 
-/// A persisted store read from disk: Main plus every chunk, with the last bitmap applied.
+/// A persisted store read from disk: Main plus every chunk, with the last bitmap applied. The
+/// columns have one entry per slot.
 pub(super) struct Loaded {
-    /// Every slot's columns; `payload_spans` is empty (see `payloads`).
-    pub(super) state: PersistedStoreState,
+    pub(super) ids: Vec<RecordId>,
+    pub(super) doc_ids: Vec<Option<String>>,
+    pub(super) norms: Vec<u64>,
+    pub(super) tombstones: ChunkedBitset,
+    /// `(slot, expires_at_ms)` of live slots, ascending.
+    pub(super) expiries: Vec<(u32, u64)>,
+    pub(super) indexed_fields: Vec<(String, FieldIndexType)>,
     pub(super) vectors: Option<Vectors>,
     pub(super) payloads: PayloadStore,
     pub(super) sparse: SparseIndex,
@@ -414,189 +414,136 @@ pub(super) struct Loaded {
     pub(super) disk: DiskLayout,
 }
 
-fn corrupt_chunk(id: u64, why: impl std::fmt::Display) -> UltrafineError {
-    UltrafineError::CorruptIndex(format!("{}: {why}", delta_dir_name(id)))
+/// Append `src`, taking its buffer when `dst` is empty (the only segment of most stores).
+fn append<T>(dst: &mut Vec<T>, src: Vec<T>) {
+    if dst.is_empty() {
+        *dst = src;
+    } else {
+        dst.extend(src);
+    }
 }
 
-/// Read the layout `manifest` names in `dir`.
+/// Read the segments `manifest` names in `dir`.
 pub(super) fn load_layout(dir: &Path, manifest: &Manifest, use_mmap: bool) -> Result<Loaded> {
-    let main_gen = manifest.main_gen();
-    let main_dir = dir.join(gen_dir_name(main_gen));
-    let (mut state, index, mut sparse) = load_state_and_index(&main_dir, use_mmap)?;
-    let main_slots = state.slot_to_id.len();
-    let main_payloads = main_dir.join("payloads.bin");
-    if manifest.chunks.is_empty() {
-        let spans = std::mem::take(&mut state.payload_spans);
-        let payloads = PayloadStore::open_disk(&main_payloads, spans)?;
-        let vectors = index
-            .map(|ix| Vectors::new(ix, &state.doc_norms_q20))
-            .transpose()?;
-        return Ok(Loaded {
-            state,
-            vectors,
-            payloads,
-            sparse,
-            disk: DiskLayout::full(main_gen, main_slots, 0, manifest.last_seq),
-        });
-    }
-    if index.is_none() {
-        return Err(UltrafineError::CorruptIndex(
-            "delta chunks on top of a Main without vectors".to_string(),
-        ));
-    }
-    let mut spans: Vec<Option<FileSpan>> = std::mem::take(&mut state.payload_spans)
-        .into_iter()
-        .map(|s| s.map(|s| FileSpan::new(0, s)))
-        .collect();
-    let mut paths = vec![main_payloads];
+    let main_dir = dir.join(gen_dir_name(manifest.main_gen));
+    let (main, main_index, mut sparse) =
+        read_segment(&main_dir, use_mmap).map_err(|e| in_segment(&main_dir, e))?;
+    let main_slots = main.ids.len();
+    let mut paths = vec![main_dir.join("payloads.bin")];
     let mut chunks = Vec::with_capacity(manifest.chunks.len());
     let mut parts: Vec<(VerifiedIndex, usize)> = Vec::new();
-    let mut expiry: HashMap<u32, u64> = state.expiries.drain(..).collect();
-    let mut bitmap = Vec::new();
-    let main_file = 0;
-    for (k, &id) in manifest.chunks.iter().enumerate() {
-        let cdir = dir.join(delta_dir_name(id));
-        let d = read_delta(&cdir)?;
-        let from = state.slot_to_id.len();
-        if d.from != from as u64 {
-            return Err(corrupt_chunk(
-                id,
-                format!(
-                    "starts at slot {} but the chunks before end at {from}",
-                    d.from
-                ),
+    let mut ids = Vec::new();
+    let mut doc_ids = Vec::new();
+    let mut norms = Vec::new();
+    let mut spans: Vec<Option<FileSpan>> = Vec::new();
+    let mut expiries = Vec::new();
+    let mut indexed_fields = Vec::new();
+    let mut deleted: Vec<u64> = Vec::new();
+    let mut add = |seg_dir: &Path, file: u32, s: Segment| -> Result<Arc<[u32]>> {
+        let from = ids.len();
+        let bad = |why: String| Err(in_segment(seg_dir, UltrafineError::CorruptIndex(why)));
+        if s.from != from as u64 {
+            return bad(format!(
+                "starts at slot {} but the segments before end at {from}",
+                s.from
             ));
         }
-        let rows = d.slot_to_id.len();
-        if d.dim != state.dim {
-            return Err(corrupt_chunk(
-                id,
-                format!("dim {:?} != Main dim {:?}", d.dim, state.dim),
+        if s.dim != manifest.dim {
+            return bad(format!(
+                "dim {:?} != manifest dim {:?}",
+                s.dim, manifest.dim
             ));
         }
-        if let Some(q) = d.doc_norms_q20.iter().find(|&&q| q >= NORM_Q20_LIMIT) {
-            return Err(corrupt_chunk(id, format!("norm_q20 {q} is not below 2^40")));
+        if deleted
+            .iter()
+            .zip(&s.tombstone_words)
+            .any(|(before, now)| before & !now != 0)
+        {
+            return bad("a slot deleted in an earlier segment is live".to_string());
         }
-        if rows > 0 {
-            let table = checksum::read_checksums(&cdir)?;
-            let expected = table.as_ref().and_then(|t| {
-                t.files
-                    .iter()
-                    .find(|f| f.name == "index.ufv")
-                    .map(|f| (f, t.block_bytes))
-            });
-            let idx = VerifiedIndex::load_checked(&cdir, use_mmap, expected)?;
-            if idx.len() != rows || Some(idx.dim()) != state.dim {
-                return Err(corrupt_chunk(
-                    id,
-                    format!(
-                        "index has {} rows of dim {}, delta.bin {rows}",
-                        idx.len(),
-                        idx.dim()
-                    ),
-                ));
-            }
-            parts.push((idx, from));
-        }
-        let file = u32::try_from(k + 1).expect("chunk count fits u32");
-        state.slot_to_id.extend(d.slot_to_id);
-        state.slot_to_doc_id.extend(d.slot_to_doc_id);
-        state.doc_norms_q20.extend(d.doc_norms_q20);
-        state.tombstones.resize(from + rows, false);
+        append(&mut ids, s.ids);
+        append(&mut doc_ids, s.doc_ids);
+        append(&mut norms, s.doc_norms_q20);
         spans.extend(
-            d.payload_spans
+            s.payload_spans
                 .into_iter()
-                .map(|s| s.map(|s| FileSpan::new(file, s))),
+                .map(|sp| sp.map(|sp| FileSpan::new(file, sp))),
         );
-        for &(slot, span) in &d.patches {
+        let patched: Arc<[u32]> = s.patches.iter().map(|&(slot, _)| slot).collect();
+        for &(slot, span) in &s.patches {
             spans[slot as usize] = Some(FileSpan::new(file, span));
-            expiry.remove(&slot);
         }
-        for &(slot, at) in &d.expiries {
-            expiry.insert(slot, at);
+        // A patched slot's expiry is the one this segment gives it, if any.
+        expiries.retain(|(slot, _)| patched.binary_search(slot).is_err());
+        append(&mut expiries, s.expiries);
+        indexed_fields = s.indexed_fields;
+        deleted = s.tombstone_words;
+        Ok(patched)
+    };
+    add(&main_dir, 0, main)?;
+    for (file, &id) in (1u32..).zip(&manifest.chunks) {
+        let cdir = dir.join(delta_dir_name(id));
+        let (s, index, rows) = read_segment(&cdir, use_mmap).map_err(|e| in_segment(&cdir, e))?;
+        let (from, n) = (s.from as usize, s.ids.len());
+        let patches = add(&cdir, file, s)?;
+        parts.extend(index.map(|ix| (ix, from)));
+        for i in 0..n {
+            sparse.push_row(rows.row(i).as_ref());
         }
-        if d.sparse_nnz > 0 {
-            let sp = SparseIndex::read(&cdir.join(SPARSE_FILE), rows)?;
-            if sp.nnz() as u64 != d.sparse_nnz {
-                return Err(corrupt_chunk(
-                    id,
-                    format!("sparse_nnz {} != sparse.bin nnz {}", d.sparse_nnz, sp.nnz()),
-                ));
-            }
-            for i in 0..rows {
-                sparse.push_row(sp.row(i).as_ref());
-            }
-        } else {
-            for _ in 0..rows {
-                sparse.push_row(None);
-            }
-        }
-        state.indexed_fields = d.indexed_fields;
-        state.sparse_nnz += d.sparse_nnz;
         paths.push(cdir.join("payloads.bin"));
         chunks.push(Chunk {
             id,
             from,
-            rows,
-            patches: d.patches.iter().map(|&(s, _)| s).collect(),
+            rows: n,
+            patches,
             file,
         });
-        bitmap = d.tombstone_words;
     }
-    let n = state.slot_to_id.len();
-    let dead = ChunkedBitset::from_words(&bitmap, n);
-    for s in 0..n {
-        let is_dead = dead.get(s);
-        if state.tombstones[s] && !is_dead {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "slot {s} is deleted in Main but live in the last chunk's bitmap"
-            )));
+    let slots = ids.len();
+    let tombstones = ChunkedBitset::from_words(&deleted, slots);
+    if !chunks.is_empty() {
+        // Later segments delete slots of earlier ones.
+        for slot in (0..slots).filter(|&s| tombstones.get(s)) {
+            doc_ids[slot] = None;
+            spans[slot] = None;
         }
-        if is_dead {
-            state.tombstones[s] = true;
-            state.slot_to_id[s] = None;
-            state.slot_to_doc_id[s] = None;
-            spans[s] = None;
-            expiry.remove(&(s as u32));
-        } else if state.slot_to_id[s].is_none() || spans[s].is_none() {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "slot {s} is live but has no id or payload"
-            )));
-        }
+        expiries.retain(|&(slot, _)| !tombstones.get(slot as usize));
+        expiries.sort_unstable();
     }
-    let mut expiries: Vec<(u32, u64)> = expiry.into_iter().collect();
-    expiries.sort_unstable();
-    state.expiries = expiries;
-
     let path_refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let payloads = PayloadStore::open_disk_files(&path_refs, spans)?;
-    let norms = &state.doc_norms_q20;
-    let vectors = Vectors::from_parts(
-        index.expect("checked above"),
-        &norms[..main_slots],
-        parts
-            .into_iter()
-            .map(|(ix, from)| {
-                let len = ix.len();
-                (ix, &norms[from..from + len])
-            })
-            .collect(),
-    )?;
-    let disk = DiskLayout {
-        main_gen,
-        main_slots,
-        chunks,
-        slots: n,
-        epoch: 0,
-        main_file,
-        ckpt_seq: manifest.last_seq,
-        folding: 0,
+    let vectors = match main_index {
+        Some(main) => {
+            let parts = parts
+                .into_iter()
+                .map(|(ix, from)| {
+                    let len = ix.len();
+                    (ix, &norms[from..from + len])
+                })
+                .collect();
+            Some(Vectors::from_parts(main, &norms[..main_slots], parts)?)
+        }
+        None if parts.is_empty() => None,
+        None => {
+            return Err(UltrafineError::CorruptIndex(
+                "delta chunks on top of a Main without vectors".to_string(),
+            ));
+        }
     };
     Ok(Loaded {
-        state,
-        vectors: Some(vectors),
+        ids,
+        doc_ids,
+        norms,
+        tombstones,
+        expiries,
+        indexed_fields,
+        vectors,
         payloads,
         sparse,
-        disk,
+        disk: DiskLayout {
+            chunks,
+            slots,
+            ..DiskLayout::full(manifest.main_gen, main_slots, 0, manifest.last_seq)
+        },
     })
 }

@@ -11,6 +11,7 @@
 
 mod common;
 use common::SearchRows;
+use common::ids::{IdName, rid};
 use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, StoreSearchResult, UpsertRecord, VerifiedStore,
@@ -71,7 +72,7 @@ fn store(metric: Metric) -> VerifiedStore {
             .enumerate()
             .map(|(i, v)| {
                 UpsertRecord::new(v)
-                    .with_id(format!("d{i:05}"))
+                    .with_id(rid(format!("d{i:05}")))
                     .with_payload(json!({"g": i % 7}))
             })
             .collect(),
@@ -97,7 +98,7 @@ fn line(r: &StoreSearchResult) -> String {
     for h in &r.hits {
         out += &format!(
             "  {} {:016x} {:016x}\n",
-            h.id,
+            h.id.name(),
             h.score.to_bits(),
             h.raw_score.to_bits()
         );

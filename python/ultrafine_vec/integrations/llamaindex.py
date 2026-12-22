@@ -25,10 +25,11 @@ from llama_index.core.vector_stores.utils import (
 )
 
 from .._native import VerifiedStore
+from ._ids import to_record_id
 from ._kwargs import reject_unknown_kwargs
 
 if TYPE_CHECKING:
-    from .._native import Durability, Metric, SearchHit
+    from ..types import Durability, Metric, SearchHit
 
 DEFAULT_PERSIST_FNAME = "vector_store.json"
 NAMESPACE_SEP = "__"
@@ -94,7 +95,8 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
 
     Nodes are stored in full (`stores_text=True`) so `VectorStoreIndex.from_vector_store(...)`
     works without a separate docstore. `node.ref_doc_id` maps to the native `doc_id`, giving
-    1:N cascade deletes and `doc_ids` query restriction.
+    1:N cascade deletes and `doc_ids` query restriction. A node id that is not itself a record id
+    (a decimal or a lowercase hyphenated UUID) is stored under `record_id_from_name(node_id)`.
     """
 
     stores_text: bool = True
@@ -134,15 +136,17 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             self._store = verified_store
         elif persist_dir is not None:
             self._store = VerifiedStore.open_or_create(
-                collection_name,
-                str(persist_dir),
+                persist_dir,
+                name=collection_name,
                 dim=dim,
                 metric=metric,
                 durability=durability,
                 mmap=mmap,
             )
         else:
-            self._store = VerifiedStore.in_memory(collection_name, dim=dim, metric=metric)
+            self._store = VerifiedStore.in_memory(
+                name=collection_name, dim=dim, metric=metric
+            )
 
     @classmethod
     def class_name(cls) -> str:
@@ -163,8 +167,13 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             for n in nodes
         ]
         ids = [n.node_id for n in nodes]
-        doc_ids = [n.ref_doc_id for n in nodes]
-        return self._store.upsert(vecs, payloads=payloads, ids=ids, doc_ids=doc_ids)
+        self._store.upsert(
+            vecs,
+            payloads=payloads,
+            ids=[to_record_id(i) for i in ids],
+            doc_ids=[n.ref_doc_id for n in nodes],
+        )
+        return ids
 
     def delete(self, ref_doc_id: str, **delete_kwargs: Any) -> None:
         reject_unknown_kwargs("delete", delete_kwargs)
@@ -177,20 +186,16 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         **delete_kwargs: Any,
     ) -> None:
         reject_unknown_kwargs("delete_nodes", delete_kwargs)
-        node_ids = node_ids or None  # LlamaIndex convention: `[]` means "no restriction".
+        wanted = [to_record_id(i) for i in node_ids or ()]
         expr = metadata_filters_to_expr(filters)
-        if node_ids is None and expr is None:
+        if not wanted:  # LlamaIndex convention: `[]` means "no restriction".
+            if expr is not None:
+                self._store.delete_by_filter(expr)
             return
-        if expr is None:
-            assert node_ids is not None
-            self._store.delete(list(node_ids))
-            return
-        if node_ids is None:
-            self._store.delete_by_filter(expr)
-            return
-        wanted = set(node_ids)
-        matching = [r["id"] for r in self._store.list(filter=expr) if r["id"] in wanted]
-        self._store.delete(matching)
+        if expr is not None:
+            matching = {r["id"] for r in self._store.list(filter=expr)}
+            wanted = [i for i in wanted if i in matching]
+        self._store.delete(wanted)
 
     def clear(self) -> None:
         self._store.clear()
@@ -201,15 +206,15 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         node_ids: Optional[List[str]] = None,
         filters: Optional[MetadataFilters] = None,
     ) -> List[BaseNode]:
-        node_ids = node_ids or None
+        wanted = [to_record_id(i) for i in node_ids or ()]
         expr = metadata_filters_to_expr(filters)
-        if node_ids is not None and expr is None:
-            recs = self._store.get_many(list(node_ids))
+        if wanted and expr is None:
+            recs = self._store.get_many(wanted)
         else:
             recs = self._store.list(filter=expr)
-            if node_ids is not None:
-                wanted = set(node_ids)
-                recs = [r for r in recs if r["id"] in wanted]
+            if wanted:
+                wanted_set = set(wanted)
+                recs = [r for r in recs if r["id"] in wanted_set]
         return [metadata_dict_to_node(r["payload"]) for r in recs]
 
     def _similarity(self, hit: SearchHit) -> float:
@@ -228,7 +233,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             "filter": metadata_filters_to_expr(query.filters),
             # `VectorStoreIndex.from_vector_store(...).as_retriever()` passes `node_ids=[]` for
             # text-storing backends; like other LlamaIndex stores, empty means "no restriction".
-            "allowed_ids": list(query.node_ids) if query.node_ids else None,
+            "allowed_ids": [to_record_id(i) for i in query.node_ids or ()] or None,
             "allowed_doc_ids": list(query.doc_ids) if query.doc_ids else None,
         }
         mode = VectorStoreQueryMode(query.mode)
@@ -243,10 +248,9 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             sims = [float(h["raw_score"]) for h in hits]
         else:
             raise ValueError(f"Unsupported query mode for UltrafineLlamaIndexVectorStore: {mode}")
+        nodes = [metadata_dict_to_node(h["payload"]) for h in hits]
         return VectorStoreQueryResult(
-            nodes=[metadata_dict_to_node(h["payload"]) for h in hits],
-            similarities=sims,
-            ids=[h["id"] for h in hits],
+            nodes=nodes, similarities=sims, ids=[n.node_id for n in nodes]
         )
 
     @staticmethod
@@ -270,7 +274,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
     def persist(self, persist_path: str, fs: Optional[Any] = None) -> None:
         """Atomically save the store as a directory at `persist_path` (local filesystem only)."""
         _require_local_fs(fs)
-        self._store.save(str(persist_path))
+        self._store.save(persist_path)
 
     @classmethod
     def from_persist_path(
@@ -282,7 +286,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         durability: Durability = "wal",
     ) -> "UltrafineLlamaIndexVectorStore":
         _require_local_fs(fs)
-        native = VerifiedStore.load(str(persist_path), mmap=mmap, durability=durability)
+        native = VerifiedStore.load(persist_path, mmap=mmap, durability=durability)
         return cls(
             collection_name=native.info()["name"],
             verified_store=native,

@@ -2,6 +2,10 @@
 //! damaging a chunk or the manifest that names it is refused at open with `CorruptIndex` (and,
 //! where the file layer can see it, reported by `verify_dir`), never a panic or a wrong read.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid, rids};
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,9 +13,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::VerifiedIndex;
-use ultrafine_vec::disk::checksum::{CHUNK_FILES, write_checksums, write_checksums_of};
+use ultrafine_vec::disk::checksum::write_checksums;
 use ultrafine_vec::disk::manifest::{Manifest, read_manifest, write_manifest_atomic};
-use ultrafine_vec::disk::state_file::{self, DeltaState, read_delta, write_delta};
+use ultrafine_vec::disk::segment::{self, Segment};
 use ultrafine_vec::{
     FieldIndexType, Metric, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
 };
@@ -25,7 +29,7 @@ fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
             .map(|d| (((seed * 131 + d * 17) % 41) as f32) - 20.0)
             .collect(),
     )
-    .with_id(id.to_string())
+    .with_id(rid(id))
     .with_doc_id(format!("d{}", seed % 5))
     .with_payload(payload)
     .with_sparse(
@@ -75,7 +79,7 @@ fn fixture(dir: &Path) -> [u8; 32] {
             .collect(),
     )
     .unwrap();
-    s.delete(&["k0".to_string()]).unwrap();
+    s.delete(&[rid("k0")]).unwrap();
     s.checkpoint().unwrap();
     s.upsert(
         (0..30)
@@ -90,13 +94,13 @@ fn fixture(dir: &Path) -> [u8; 32] {
     )
     .unwrap();
     for i in 1..6 {
-        s.replace_payload(&format!("k{i}"), json!({ "tag": "c" }))
+        s.replace_payload(rid(format!("k{i}")), json!({ "tag": "c" }))
             .unwrap();
     }
-    s.delete(&["k10".to_string(), "k11".to_string()]).unwrap();
+    s.delete(&[rid("k10"), rid("k11")]).unwrap();
     s.checkpoint().unwrap();
     for i in [20, 40, 60] {
-        s.replace_payload(&format!("k{i}"), json!({ "tag": "d" }))
+        s.replace_payload(rid(format!("k{i}")), json!({ "tag": "d" }))
             .unwrap();
     }
     s.checkpoint().unwrap();
@@ -140,27 +144,26 @@ fn assert_reported(dir: &Path, what: &str) {
     assert!(!rep.is_ok(), "{what}: {rep:#?}");
 }
 
-/// Rewrite chunk `i`'s `delta.bin` from an edited decode, with fresh block checksums.
-fn edit_delta(dir: &Path, i: usize, f: impl FnOnce(&mut DeltaState)) {
+/// Rewrite chunk `i`'s `segment.bin` from an edited decode, with fresh block checksums.
+fn edit_delta(dir: &Path, i: usize, f: impl FnOnce(&mut Segment)) {
     let c = &chunk_dirs(dir)[i];
-    let mut d = read_delta(c).unwrap();
-    f(&mut d);
-    fs::remove_file(c.join("delta.bin")).unwrap();
-    write_delta(c, &d).unwrap();
-    write_checksums_of(c, &CHUNK_FILES).unwrap();
+    let mut s = segment::read(c).unwrap();
+    f(&mut s);
+    segment::write(c, &s).unwrap();
+    write_checksums(c).unwrap();
 }
 
-/// Edit chunk `i`'s `delta.bin` body bytes and restore its CRC, with fresh block checksums.
+/// Edit chunk `i`'s `segment.bin` body bytes and restore its CRC, with fresh block checksums.
 fn edit_bytes(dir: &Path, i: usize, f: impl FnOnce(&mut Vec<u8>)) {
     let c = &chunk_dirs(dir)[i];
-    let path = c.join("delta.bin");
+    let path = c.join("segment.bin");
     let bytes = fs::read(&path).unwrap();
     let mut body = bytes[..bytes.len() - 4].to_vec();
     f(&mut body);
     let crc = crc32fast::hash(&body);
     body.extend_from_slice(&crc.to_le_bytes());
     fs::write(&path, &body).unwrap();
-    write_checksums_of(c, &CHUNK_FILES).unwrap();
+    write_checksums(c).unwrap();
 }
 
 #[test]
@@ -200,7 +203,7 @@ fn damaged_delta_files_are_refused() {
         (
             "truncated",
             true,
-            Box::new(|d| fs::write(chunk_dirs(d)[0].join("delta.bin"), [1u8, 2]).unwrap()),
+            Box::new(|d| fs::write(chunk_dirs(d)[0].join("segment.bin"), [1u8, 2]).unwrap()),
         ),
         (
             "bad magic",
@@ -224,10 +227,18 @@ fn damaged_delta_files_are_refused() {
             Box::new(|d| edit_bytes(d, 0, |b| b.push(0))),
         ),
         (
-            "bitmap length",
+            "bitmap a word short",
+            true,
+            Box::new(|d| edit_bytes(d, 1, |b| b.truncate(b.len() - 8))),
+        ),
+        (
+            "expiry count",
             true,
             Box::new(|d| {
-                let words = read_delta(&chunk_dirs(d)[1]).unwrap().tombstone_words.len();
+                let words = segment::read(&chunk_dirs(d)[1])
+                    .unwrap()
+                    .tombstone_words
+                    .len();
                 edit_bytes(d, 1, |b| {
                     let at = b.len() - 8 * words - 8;
                     b[at] ^= 1;
@@ -239,7 +250,7 @@ fn damaged_delta_files_are_refused() {
             true,
             Box::new(|d| {
                 edit_delta(d, 1, |s| {
-                    assert_ne!(s.n_total % 64, 0);
+                    assert_ne!(s.end() % 64, 0);
                     *s.tombstone_words.last_mut().unwrap() |= 1 << 63;
                 })
             }),
@@ -260,8 +271,7 @@ fn damaged_delta_files_are_refused() {
             Box::new(|d| {
                 edit_delta(d, 0, |s| {
                     s.from += 1;
-                    s.n_total += 1;
-                    if s.tombstone_words.len() as u64 != s.n_total.div_ceil(64) {
+                    if s.tombstone_words.len() as u64 != s.end().div_ceil(64) {
                         s.tombstone_words.push(0);
                     }
                 })
@@ -272,12 +282,11 @@ fn damaged_delta_files_are_refused() {
             true,
             Box::new(|d| {
                 edit_delta(d, 0, |s| {
-                    s.slot_to_id.push(Some("ghost".into()));
-                    s.slot_to_doc_id.push(None);
-                    s.payload_spans.push(None);
+                    s.ids.push(rid("ghost"));
+                    s.doc_ids.push(None);
+                    s.payload_spans.push(s.payload_spans[0]);
                     s.doc_norms_q20.push(0);
-                    s.n_total += 1;
-                    if s.tombstone_words.len() as u64 != s.n_total.div_ceil(64) {
+                    if s.tombstone_words.len() as u64 != s.end().div_ceil(64) {
                         s.tombstone_words.push(0);
                     }
                 })
@@ -289,8 +298,18 @@ fn damaged_delta_files_are_refused() {
             Box::new(|d| edit_delta(d, 0, |s| s.dim = Some(DIM + 1))),
         ),
         (
-            "norm out of range",
+            "dim of a chunk without rows",
             false,
+            Box::new(|d| {
+                edit_delta(d, 1, |s| {
+                    assert!(s.ids.is_empty());
+                    s.dim = Some(DIM + 1);
+                })
+            }),
+        ),
+        (
+            "norm out of range",
+            true,
             Box::new(|d| edit_delta(d, 0, |s| s.doc_norms_q20[0] = 1 << 40)),
         ),
         (
@@ -304,9 +323,9 @@ fn damaged_delta_files_are_refused() {
             Box::new(|d| edit_delta(d, 1, |s| s.tombstone_words[0] &= !1)),
         ),
         (
-            "live slot without id",
-            false,
-            Box::new(|d| edit_delta(d, 0, |s| s.slot_to_id[0] = None)),
+            "live slot without payload",
+            true,
+            Box::new(|d| edit_delta(d, 0, |s| s.payload_spans[0] = None)),
         ),
     ];
     for (what, file_level, damage) in cases {
@@ -325,7 +344,7 @@ fn inconsistent_manifests_are_refused() {
     let tmp = TempDir::new().unwrap();
     fixture(tmp.path());
     let m0 = read_manifest(tmp.path()).unwrap();
-    let main = m0.main_gen.unwrap();
+    let main = m0.main_gen;
     type Edit = Box<dyn Fn(&mut Manifest)>;
     let cases: Vec<(&str, Edit)> = vec![
         ("chunks end before gen_id", Box::new(|m| m.gen_id += 1)),
@@ -335,7 +354,7 @@ fn inconsistent_manifests_are_refused() {
         ),
         ("chunks not increasing", Box::new(|m| m.chunks.swap(0, 1))),
         ("Main without chunks", Box::new(|m| m.chunks.clear())),
-        ("Main generation zero", Box::new(|m| m.main_gen = Some(0))),
+        ("Main generation zero", Box::new(|m| m.main_gen = 0)),
     ];
     for (what, edit) in cases {
         let case = TempDir::new().unwrap();
@@ -368,7 +387,7 @@ fn large_and_patch_only_chunks_reopen() {
     )
     .unwrap();
     s.checkpoint().unwrap();
-    s.replace_payload("k5", json!({ "p": 1 })).unwrap();
+    s.replace_payload(rid("k5"), json!({ "p": 1 })).unwrap();
     s.checkpoint().unwrap();
     let m = read_manifest(tmp.path()).unwrap();
     assert_eq!(m.chunks.len(), 2, "{m:?}");
@@ -378,7 +397,10 @@ fn large_and_patch_only_chunks_reopen() {
     for mmap in [false, true] {
         let re = open(tmp.path(), mmap);
         assert_eq!(re.state_hash(Some(0)).unwrap(), hash);
-        assert_eq!(re.get("k5").unwrap().unwrap().payload, json!({ "p": 1 }));
+        assert_eq!(
+            re.get(rid("k5")).unwrap().unwrap().payload,
+            json!({ "p": 1 })
+        );
         re.close().unwrap();
     }
     assert!(VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());
@@ -431,9 +453,9 @@ fn all_deleted_parts_search_empty() {
         .list(None, None)
         .unwrap()
         .into_iter()
-        .map(|r| r.id)
+        .map(|r| r.id.name())
         .collect();
-    s.delete(&ids).unwrap();
+    s.delete(&rids(&ids)).unwrap();
     let opts = ultrafine_vec::SearchOptions::default();
     let res = s.search(&[1.0; DIM], &opts).unwrap();
     assert!(res.hits.is_empty());
@@ -452,10 +474,10 @@ fn rows_past_the_unit_bound_are_refused() {
         VerifiedIndex::from_i16_in_memory(DIM, codes).unwrap()
     };
     let m = read_manifest(tmp.path()).unwrap();
-    let main = tmp.path().join(format!("gen_{:06}", m.main_gen.unwrap()));
+    let main = tmp.path().join(format!("gen_{:06}", m.main_gen));
     let chunk = chunk_dirs(tmp.path())[0].clone();
-    let rows = read_delta(&chunk).unwrap().slot_to_id.len();
-    for (dir, n, chunk_files) in [(main, BASE, false), (chunk, rows, true)] {
+    let rows = segment::read(&chunk).unwrap().ids.len();
+    for (dir, n) in [(main, BASE), (chunk, rows)] {
         let case = TempDir::new().unwrap();
         copy_dir(tmp.path(), case.path());
         let at = case.path().join(dir.file_name().unwrap());
@@ -463,11 +485,7 @@ fn rows_past_the_unit_bound_are_refused() {
             fs::remove_file(at.join(f)).unwrap();
         }
         huge(n).save(&at).unwrap();
-        if chunk_files {
-            write_checksums_of(&at, &CHUNK_FILES).unwrap();
-        } else {
-            write_checksums(&at).unwrap();
-        }
+        write_checksums(&at).unwrap();
         assert_refused(case.path(), &format!("{at:?}"));
     }
 }
@@ -491,7 +509,7 @@ fn leftover_work_directories_are_replaced() {
         for name in [format!("delta_{next:06}"), format!(".fold_gen_{next:06}")] {
             let junk = tmp.path().join(name);
             fs::create_dir_all(&junk).unwrap();
-            fs::write(junk.join("delta.bin"), b"junk").unwrap();
+            fs::write(junk.join("segment.bin"), b"junk").unwrap();
         }
         s.upsert(
             (0..500)
@@ -545,24 +563,11 @@ fn manual_persist_rewrites_main_past_the_cap() {
         saw_chunk |= !read_manifest(tmp.path()).unwrap().chunks.is_empty();
     }
     let m = read_manifest(tmp.path()).unwrap();
-    assert!(
-        saw_chunk && m.main_gen.unwrap_or(m.gen_id) > first,
-        "Main rewritten: {m:?}"
-    );
+    assert!(saw_chunk && m.main_gen > first, "Main rewritten: {m:?}");
     let hash = s.state_hash(Some(0)).unwrap();
     drop(s);
     let re = open(tmp.path(), false);
     assert_eq!(re.state_hash(Some(0)).unwrap(), hash);
-}
-
-/// The encoder refuses a chunk whose columns disagree in length.
-#[test]
-fn encoder_refuses_ragged_columns() {
-    let tmp = TempDir::new().unwrap();
-    fixture(tmp.path());
-    let mut d = read_delta(&chunk_dirs(tmp.path())[0]).unwrap();
-    d.doc_norms_q20.pop();
-    assert!(ultrafine_vec::disk::state_file::encode_delta(&d, Vec::new()).is_err());
 }
 
 /// Main files that disagree with each other or with `checksums.bin` are refused at open.
@@ -571,7 +576,7 @@ fn inconsistent_main_files_are_refused() {
     let tmp = TempDir::new().unwrap();
     fixture(tmp.path());
     let m = read_manifest(tmp.path()).unwrap();
-    let main_name = format!("gen_{:06}", m.main_gen.unwrap());
+    let main_name = format!("gen_{:06}", m.main_gen);
     type Damage = Box<dyn Fn(&Path)>;
     let cases: Vec<(&str, Damage)> = vec![
         (
@@ -597,13 +602,21 @@ fn inconsistent_main_files_are_refused() {
             }),
         ),
         (
+            "index.ufv without a checksum entry",
+            Box::new(|g| {
+                let (ufv, aside) = (g.join("index.ufv"), g.with_extension("aside"));
+                fs::rename(&ufv, &aside).unwrap();
+                write_checksums(g).unwrap();
+                fs::rename(&aside, &ufv).unwrap();
+            }),
+        ),
+        (
             "live slot marked deleted",
             Box::new(|g| {
-                let mut st =
-                    state_file::decode(&fs::read(g.join("store_state.bin")).unwrap()).unwrap();
-                let s = st.tombstones.iter().position(|&t| !t).unwrap();
-                st.tombstones[s] = true;
-                state_file::write(g, &st.as_ref()).unwrap();
+                let mut s = segment::read(g).unwrap();
+                assert!(!s.is_deleted(1));
+                s.tombstone_words[0] |= 1 << 1;
+                segment::write(g, &s).unwrap();
                 write_checksums(g).unwrap();
             }),
         ),
@@ -629,7 +642,7 @@ fn damaged_chunk_payloads_and_index_are_reported() {
         let mut b = fs::read(c.join(file)).unwrap();
         f(&mut b);
         fs::write(c.join(file), &b).unwrap();
-        write_checksums_of(c, &CHUNK_FILES).unwrap();
+        write_checksums(c).unwrap();
     };
     let cases: Vec<Case> = vec![
         (

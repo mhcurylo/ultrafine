@@ -3,6 +3,7 @@
 
 mod common;
 use common::SearchRows;
+use common::ids::{IdName, rid, rids};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -31,7 +32,7 @@ fn vec_for(seed: u64) -> Vec<f32> {
 
 fn rec(i: usize, payload: Value) -> UpsertRecord {
     UpsertRecord::new(vec_for(i as u64))
-        .with_id(format!("r{i}"))
+        .with_id(rid(format!("r{i}")))
         .with_payload(payload)
 }
 
@@ -69,7 +70,7 @@ fn ids(store: &VerifiedStore, filter: Option<&FilterExpr>) -> Vec<String> {
         .list(filter, None)
         .unwrap()
         .into_iter()
-        .map(|r| r.id)
+        .map(|r| r.id.name())
         .collect()
 }
 
@@ -79,7 +80,7 @@ fn hit_ids(store: &VerifiedStore, q: &[f32], opts: &SearchOptions) -> Vec<(Strin
         .unwrap()
         .hits
         .into_iter()
-        .map(|h| (h.id, h.score.to_bits()))
+        .map(|h| (h.id.name(), h.score.to_bits()))
         .collect()
 }
 
@@ -118,16 +119,16 @@ fn reads_hide_expired_records_everywhere() {
         );
         let all: Vec<String> = (0..n).map(|i| format!("r{i}")).collect();
         let got: Vec<String> = store
-            .get_many(&all)
+            .get_many(&rids(&all))
             .unwrap()
             .into_iter()
-            .map(|r| r.id)
+            .map(|r| r.id.name())
             .collect();
         assert_eq!(got, want);
         for i in 0..n {
             let id = format!("r{i}");
             assert_eq!(
-                store.get(&id).unwrap().is_some(),
+                store.get(rid(&id)).unwrap().is_some(),
                 want.contains(&id),
                 "get {id} now={now}"
             );
@@ -142,9 +143,9 @@ fn reads_hide_expired_records_everywhere() {
                 None => break,
             }
         }
-        assert_eq!(paged, want, "list_page now={now}");
+        assert_eq!(paged, rids(&want), "list_page now={now}");
         let fpage = store.list_page(Some(&even), 1000, None, false).unwrap();
-        let fids: Vec<String> = fpage.records.into_iter().map(|r| r.id).collect();
+        let fids: Vec<String> = fpage.records.into_iter().map(|r| r.id.name()).collect();
         assert_eq!(fids, want);
     }
 }
@@ -185,13 +186,13 @@ fn search_hides_expired_before_top_k() {
                 .unwrap()
                 .hits
                 .into_iter()
-                .map(|h| h.id)
+                .map(|h| h.id.name())
                 .collect();
             assert!(mmr.iter().all(|id| visible.contains(id)));
             assert_eq!(mmr.len(), k.min(visible.len()));
             let filtered = SearchOptions::default()
                 .with_k(k)
-                .with_allowed_ids((0..n).map(|i| format!("r{i}")))
+                .with_allowed_ids(rids((0..n).map(|i| format!("r{i}"))))
                 .with_filter(FilterExpr::from_json(r#"{"op":"gte","key":"i","value":0}"#).unwrap());
             assert_eq!(hit_ids(&store, &q, &filtered), got);
             let batch = store.search_rows(std::slice::from_ref(&q), &opts).unwrap();
@@ -210,36 +211,39 @@ fn expired_records_cannot_be_updated_but_can_be_replaced() {
     // Extend the TTL while visible.
     assert!(
         store
-            .patch_payload("r1", json!({"expires_at_ms": 200}))
+            .patch_payload(rid("r1"), json!({"expires_at_ms": 200}))
             .unwrap()
     );
     clock.set(150);
-    assert!(store.get("r1").unwrap().is_some());
+    assert!(store.get(rid("r1")).unwrap().is_some());
     clock.set(200);
-    assert!(store.get("r1").unwrap().is_none());
-    assert!(!store.patch_payload("r1", json!({"a": 1})).unwrap());
-    assert!(!store.replace_payload("r1", json!({})).unwrap());
-    assert!(!store.update("r1", Some(&vec_for(5)), None).unwrap());
+    assert!(store.get(rid("r1")).unwrap().is_none());
+    assert!(!store.patch_payload(rid("r1"), json!({"a": 1})).unwrap());
+    assert!(!store.replace_payload(rid("r1"), json!({})).unwrap());
+    assert!(!store.update(rid("r1"), Some(&vec_for(5)), None).unwrap());
     // Upsert resurrects it (a new record), without expiry.
     store.upsert(vec![rec(1, json!({"v": 2}))]).unwrap();
-    assert_eq!(store.get("r1").unwrap().unwrap().payload, json!({"v": 2}));
+    assert_eq!(
+        store.get(rid("r1")).unwrap().unwrap().payload,
+        json!({"v": 2})
+    );
     // Removing the key with a merge-patch null clears the expiry.
     store
-        .patch_payload("r1", json!({"expires_at_ms": 300}))
+        .patch_payload(rid("r1"), json!({"expires_at_ms": 300}))
         .unwrap();
     store
-        .patch_payload("r1", json!({"expires_at_ms": null}))
+        .patch_payload(rid("r1"), json!({"expires_at_ms": null}))
         .unwrap();
     clock.set(u64::MAX);
-    assert!(store.get("r1").unwrap().is_some());
+    assert!(store.get(rid("r1")).unwrap().is_some());
     assert_eq!(store.stats().ttl_records, 0);
     // update() replacing the payload re-derives the expiry.
     store
-        .replace_payload("r1", json!({"expires_at_ms": 5}))
+        .replace_payload(rid("r1"), json!({"expires_at_ms": 5}))
         .unwrap();
-    assert!(store.get("r1").unwrap().is_none());
+    assert!(store.get(rid("r1")).unwrap().is_none());
     // delete() still removes an expired-but-unpurged record.
-    assert_eq!(store.delete(&["r1".to_string()]).unwrap(), 1);
+    assert_eq!(store.delete(&[rid("r1")]).unwrap(), 1);
     assert_eq!(store.stats().total_slots - store.stats().tombstones, 0);
 }
 
@@ -259,22 +263,22 @@ fn invalid_expiry_is_rejected_before_writing() {
     }
     store.upsert(vec![rec(0, json!({}))]).unwrap();
     let bad = json!({"expires_at_ms": "soon"});
-    assert!(store.patch_payload("r0", bad.clone()).is_err());
-    assert!(store.replace_payload("r0", bad.clone()).is_err());
+    assert!(store.patch_payload(rid("r0"), bad.clone()).is_err());
+    assert!(store.replace_payload(rid("r0"), bad.clone()).is_err());
     assert!(
         store
             .upsert(vec![
                 ultrafine_vec::UpsertRecord::<f64>::new(vec![1.0; DIM])
-                    .with_id("f")
+                    .with_id(rid("f"))
                     .with_payload(bad.clone())
             ])
             .is_err()
     );
     let page = store.list_page(None, 10, None, true).unwrap();
-    let exact =
-        ultrafine_vec::ExactRecord::new("x", page.vectors.unwrap()[0].clone()).with_payload(bad);
+    let exact = ultrafine_vec::ExactRecord::new(rid("x"), page.vectors.unwrap()[0].clone())
+        .with_payload(bad);
     assert!(store.upsert_exact(vec![exact]).is_err());
-    assert_eq!(store.get("r0").unwrap().unwrap().payload, json!({}));
+    assert_eq!(store.get(rid("r0")).unwrap().unwrap().payload, json!({}));
     assert_eq!(store.len(), 1);
 }
 
@@ -314,7 +318,7 @@ fn purge_emits_plain_deletes_and_is_unobservable() {
             .ops
             .iter()
             .map(|op| match op {
-                WalOp::Delete { id } => id.clone(),
+                WalOp::Delete { id } => id.name(),
                 other => panic!("purge wrote a non-Delete op: {other:?}"),
             })
             .collect();
@@ -371,18 +375,18 @@ fn purge_at_t_is_invisible_at_every_later_time() {
             let id = format!("r{}", next(n as u64));
             match next(3) {
                 0 => {
-                    a.delete(std::slice::from_ref(&id)).unwrap();
-                    b.delete(&[id]).unwrap();
+                    a.delete(&[rid(&id)]).unwrap();
+                    b.delete(&[rid(id)]).unwrap();
                 }
                 1 => {
                     let p = json!({"expires_at_ms": next(100)});
-                    a.patch_payload(&id, p.clone()).unwrap();
-                    b.patch_payload(&id, p).unwrap();
+                    a.patch_payload(rid(&id), p.clone()).unwrap();
+                    b.patch_payload(rid(&id), p).unwrap();
                 }
                 _ => {
                     let i: usize = id[1..].parse().unwrap();
                     let r = rec(i + 1000, json!({"expires_at_ms": next(100)}));
-                    let r = r.with_id(id);
+                    let r = r.with_id(rid(id));
                     a.upsert(vec![r.clone()]).unwrap();
                     b.upsert(vec![r]).unwrap();
                 }
@@ -402,7 +406,10 @@ fn purge_at_t_is_invisible_at_every_later_time() {
             }
             assert_eq!(ids(&a, None), ids(&b, None), "seed={seed} t={t} t2={t2}");
             assert_eq!(a.count(None).unwrap(), b.count(None).unwrap());
-            assert_eq!(a.get_many(&all).unwrap(), b.get_many(&all).unwrap());
+            assert_eq!(
+                a.get_many(&rids(&all)).unwrap(),
+                b.get_many(&rids(&all)).unwrap()
+            );
         }
     }
 }
@@ -417,7 +424,7 @@ fn expiries_survive_checkpoint_and_compaction() {
         store
             .upsert((0..n).map(|i| rec(i, ttl_payload(i))).collect())
             .unwrap();
-        store.delete(&["r0", "r3"]).unwrap();
+        store.delete(&[rid("r0"), rid("r3")]).unwrap();
         store.checkpoint().unwrap();
     }
     let want = |now| -> Vec<String> {
@@ -452,9 +459,9 @@ fn expiries_survive_checkpoint_and_compaction() {
     // A persisted expiry pointing at a dead slot is corruption.
     let manifest = read_manifest(tmp.path()).unwrap();
     let gen_path = tmp.path().join(format!("gen_{:06}", manifest.gen_id));
-    let mut state = ultrafine_vec::disk::state_file::read(&gen_path).unwrap();
+    let mut state = ultrafine_vec::disk::segment::read(&gen_path).unwrap();
     state.expiries = vec![(9999, 1)];
-    ultrafine_vec::disk::state_file::write(&gen_path, &state.as_ref()).unwrap();
+    ultrafine_vec::disk::segment::write(&gen_path, &state).unwrap();
     let err = VerifiedStore::options()
         .open_readonly(tmp.path())
         .err()
@@ -475,10 +482,10 @@ fn wal_replay_and_clear_track_expiry() {
             ])
             .unwrap();
         store
-            .patch_payload("r2", json!({"expires_at_ms": 5}))
+            .patch_payload(rid("r2"), json!({"expires_at_ms": 5}))
             .unwrap();
         store
-            .replace_payload("r1", json!({"expires_at_ms": 30}))
+            .replace_payload(rid("r1"), json!({"expires_at_ms": 30}))
             .unwrap();
     }
     let store = open(tmp.path(), &clock);
@@ -585,7 +592,7 @@ proptest::proptest! {
                     let id = format!("r{i}");
                     // An expired record is invisible, so `update` leaves it alone.
                     let visible = model.get(&id).is_some_and(|x| x.is_none_or(|at| at > clock.now_ms()));
-                    let changed = store.replace_payload(&id, exp_payload(i, e)).unwrap();
+                    let changed = store.replace_payload(rid(&id), exp_payload(i, e)).unwrap();
                     proptest::prop_assert_eq!(changed, visible);
                     if changed {
                         model.insert(id, e);
@@ -593,7 +600,7 @@ proptest::proptest! {
                 }
                 TtlOp::Delete(i) => {
                     let id = format!("r{i}");
-                    store.delete(std::slice::from_ref(&id)).unwrap();
+                    store.delete(&[rid(&id)]).unwrap();
                     model.remove(&id);
                 }
                 TtlOp::Pin => pin = Some(store.pin_version()),
@@ -652,7 +659,7 @@ fn layered_expiry_survives_concurrent_folds() {
         spawn(Box::new(|s, k| {
             let i = ((k * 13) % 4000) as usize;
             let e = (k % 4 != 0).then_some(1 + (k * 7) % 500);
-            s.replace_payload(&format!("r{i}"), exp_payload(i, e))
+            s.replace_payload(rid(format!("r{i}")), exp_payload(i, e))
                 .unwrap();
         })),
         spawn(Box::new(|s, _| {
@@ -669,7 +676,9 @@ fn layered_expiry_survives_concurrent_folds() {
         let e = (k % 3 != 0).then_some(1 + (k as u64 * 11) % 500);
         store.upsert(vec![rec(i, exp_payload(i, e))]).unwrap();
         if k % 5 == 0 {
-            store.delete(&[format!("r{}", (k * 7) % 4000)]).unwrap();
+            store
+                .delete(&[rid(format!("r{}", (k * 7) % 4000))])
+                .unwrap();
         }
     }
     drop(pin);
@@ -678,8 +687,13 @@ fn layered_expiry_survives_concurrent_folds() {
         t.join().unwrap();
     }
     let model: std::collections::HashMap<String, Option<u64>> = (0..4000)
-        .filter_map(|i| store.get(&format!("r{i}")).unwrap())
-        .map(|r| (r.id, r.payload.get("expires_at_ms").and_then(Value::as_u64)))
+        .filter_map(|i| store.get(rid(format!("r{i}"))).unwrap())
+        .map(|r| {
+            (
+                r.id.name(),
+                r.payload.get("expires_at_ms").and_then(Value::as_u64),
+            )
+        })
         .collect();
     for now in [0, 250, 600] {
         clock.set(now);
@@ -711,7 +725,7 @@ fn expiry_delta_folds_under_a_held_snapshot() {
         let e = (!i.is_multiple_of(3)).then_some(150 + (i as u64 % 200));
         assert!(
             store
-                .replace_payload(&format!("r{i}"), exp_payload(i, e))
+                .replace_payload(rid(format!("r{i}")), exp_payload(i, e))
                 .unwrap()
         );
         model.insert(format!("r{i}"), e);
@@ -724,7 +738,7 @@ fn expiry_delta_folds_under_a_held_snapshot() {
     check_ttl_model(&store, &model, 250);
     drop(pin);
     let e = Some(400);
-    assert!(store.replace_payload("r3", exp_payload(3, e)).unwrap());
+    assert!(store.replace_payload(rid("r3"), exp_payload(3, e)).unwrap());
     model.insert("r3".to_string(), e);
     check_ttl_model(&store, &model, 250);
     clock.set(500);

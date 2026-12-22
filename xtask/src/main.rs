@@ -167,6 +167,62 @@ fn typecheck(root: &Path, venv: &Path) {
         ],
         &[],
     );
+    // No `Any` in the public API. The integrations are exempt: upstream signatures need it.
+    run_cmd(
+        root,
+        &mypy,
+        &[
+            "--config-file",
+            "python/pyproject.toml",
+            "--disallow-any-explicit",
+            "python/ultrafine_vec/__init__.py",
+            "python/ultrafine_vec/_native.pyi",
+            "python/ultrafine_vec/texts.py",
+            "python/ultrafine_vec/types.py",
+        ],
+        &[],
+    );
+    let py = venv.join("bin/python");
+    // The stub's names, signatures and defaults against the built extension.
+    run_cmd(
+        root,
+        &py,
+        &[
+            "-m",
+            "mypy.stubtest",
+            "--mypy-config-file",
+            "python/pyproject.toml",
+            "ultrafine_vec._native",
+        ],
+        &[],
+    );
+    verify_type_completeness(root, &py);
+}
+
+/// Fails unless every symbol a type checker sees in the installed package has a known type.
+///
+/// basedpyright finds third-party packages through the `python` on `PATH`, and does not follow
+/// the editable install's `.pth`, hence the two variables.
+fn verify_type_completeness(root: &Path, py: &Path) {
+    let script = r#"import json, os, subprocess, sys
+bin_dir = os.path.dirname(sys.executable)
+env = {**os.environ, 'PATH': bin_dir + os.pathsep + os.environ['PATH'], 'PYTHONPATH': os.path.abspath('python')}
+out = subprocess.run(
+    [os.path.join(bin_dir, 'basedpyright'), '--verifytypes', 'ultrafine_vec', '--ignoreexternal', '--outputjson'],
+    env=env, capture_output=True, text=True)
+report = json.loads(out.stdout)['typeCompleteness']
+symbols = {s['name']: s for s in report['symbols'] if s['isExported']}
+if 'ultrafine_vec.VerifiedStore' not in symbols and 'ultrafine_vec._native.VerifiedStore' not in symbols:
+    sys.exit('type completeness: ultrafine_vec was not found')
+# mem0 ships no type information, so the base class of its adapter is unknown.
+unknown = [s for n, s in symbols.items()
+           if not s['isTypeKnown'] and n != 'ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore']
+for s in unknown:
+    print(s['name'], *(d['message'] for d in s['diagnostics']), sep='\n    ')
+if unknown:
+    sys.exit(f'type completeness: {len(unknown)} of {len(symbols)} symbols lack a known type')
+print(f'type completeness: {len(symbols)} symbols known')"#;
+    run_cmd(root, py, &["-c", script], &[]);
 }
 
 /// mypy and unit tests for `bench/invariance`, resolved against `bench/.venv` (mypy itself runs

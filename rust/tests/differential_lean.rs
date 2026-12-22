@@ -11,6 +11,7 @@ use ultrafine_vec::{Metric, SearchOptions, SparseVector, UpsertRecord, VerifiedS
 use ultrafine_vec::{VerifiedIndex, quantize_f32_to_i16};
 
 mod common;
+use common::ids::{IdName, rid, rids};
 use common::sparse_of;
 
 fn lean_bin_path() -> PathBuf {
@@ -276,13 +277,13 @@ fn differential_rust_vs_lean_post_tombstone_store() {
     let recs: Vec<UpsertRecord> = (0..32)
         .map(|i| {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
-                .with_id(format!("doc_{i:02}"))
+                .with_id(rid(format!("doc_{i:02}")))
                 .with_payload(serde_json::json!({"i": i}))
         })
         .collect();
     store.upsert(recs).unwrap();
     let del_ids: Vec<String> = (0..10).map(|i| format!("doc_{i:02}")).collect();
-    store.delete(&del_ids).unwrap();
+    store.delete(&rids(&del_ids)).unwrap();
 
     let remaining_docs = &docs[10 * 384..32 * 384];
     let ref_idx = VerifiedIndex::from_f32_in_memory(384, remaining_docs).unwrap();
@@ -407,27 +408,27 @@ fn run_rust_wal_steps(docs: &[f32], dir: &std::path::Path, steps: &[DiffWalStep]
                 store
                     .upsert(vec![
                         UpsertRecord::new(docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec())
-                            .with_id(id.clone())
+                            .with_id(rid(id.clone()))
                             .with_payload(serde_json::json!({ "vidx": vidx, "ptag": ptag })),
                     ])
                     .unwrap();
             }
             DiffWalStep::Delete(id) => {
-                store.delete(std::slice::from_ref(id)).unwrap();
+                store.delete(&[rid(id)]).unwrap();
             }
             DiffWalStep::UpdatePayload(id, ptag) => {
                 if ptag % 2 == 0 {
                     store
-                        .patch_payload(id, serde_json::json!({ "ptag": ptag }))
+                        .patch_payload(rid(id), serde_json::json!({ "ptag": ptag }))
                         .unwrap();
                 } else {
                     // Full replacement payload, preserving the stored `vidx` when present.
                     let mut full = store
-                        .get(id)
+                        .get(rid(id))
                         .unwrap()
                         .map_or_else(|| serde_json::json!({}), |r| r.payload);
                     full["ptag"] = serde_json::json!(ptag);
-                    store.replace_payload(id, full).unwrap();
+                    store.replace_payload(rid(id), full).unwrap();
                 }
             }
             DiffWalStep::Clear => store.clear().unwrap(),
@@ -451,7 +452,7 @@ fn assert_rust_matches_lean(reloaded: &VerifiedStore, lean_live: &[(String, usiz
     );
     for (id, vidx, ptag) in lean_live {
         let rec = reloaded
-            .get(id)
+            .get(rid(id))
             .unwrap()
             .unwrap_or_else(|| panic!("Lean live ID {id} missing in Rust store"));
         assert_eq!(
@@ -508,7 +509,7 @@ fn differential_rust_vs_lean_wal_replay_and_search_parity() {
         .iter()
         .map(|(id, vidx, ptag)| {
             UpsertRecord::new(docs[vidx * WAL_DIM..(vidx + 1) * WAL_DIM].to_vec())
-                .with_id(id.clone())
+                .with_id(rid(id.clone()))
                 .with_payload(serde_json::json!({ "vidx": vidx, "ptag": ptag }))
         })
         .collect();
@@ -519,8 +520,8 @@ fn differential_rust_vs_lean_wal_replay_and_search_parity() {
         let opts = SearchOptions::default().with_k(4);
         let got = reloaded.search(q, &opts).unwrap();
         let exp = oracle_store.search(q, &opts).unwrap();
-        let got_ids: Vec<&str> = got.hits.iter().map(|h| h.id.as_str()).collect();
-        let exp_ids: Vec<&str> = exp.hits.iter().map(|h| h.id.as_str()).collect();
+        let got_ids: Vec<String> = got.hits.iter().map(|h| h.id.name()).collect();
+        let exp_ids: Vec<String> = exp.hits.iter().map(|h| h.id.name()).collect();
         assert_eq!(got_ids, exp_ids, "search parity mismatch on query {qi}");
     }
 }
@@ -958,7 +959,7 @@ fn differential_rust_layered_sparse_vs_lean_top_k_with_ties() {
     };
     let rec = |i: usize, sv: SparseVector| {
         UpsertRecord::new(vec![1.0, (i % 7) as f32, 0.5, -1.0])
-            .with_id(format!("r{i}"))
+            .with_id(rid(format!("r{i}")))
             .with_sparse(sv)
     };
     let store = VerifiedStore::in_memory(Some(4), Metric::Cosine).unwrap();
@@ -979,7 +980,7 @@ fn differential_rust_layered_sparse_vs_lean_top_k_with_ties() {
         if i % 11 == 0 {
             let old = (i * 7) % i;
             if live.remove(&old).is_some() {
-                store.delete(&[format!("r{old}")]).unwrap();
+                store.delete(&[rid(format!("r{old}"))]).unwrap();
             }
         }
         if i % 17 == 0 {
@@ -1006,7 +1007,7 @@ fn differential_rust_layered_sparse_vs_lean_top_k_with_ties() {
                 .unwrap()
                 .hits
                 .into_iter()
-                .map(|h| (h.id[1..].parse().unwrap(), h.score))
+                .map(|h| (h.id.name()[1..].parse().unwrap(), h.score))
                 .collect();
             rust.sort_unstable();
             let score: std::collections::HashMap<usize, u64> = scored.iter().copied().collect();

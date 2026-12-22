@@ -43,8 +43,8 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use ultrafine_vec::{
-    ExactRecord, FieldIndexType, FilterExpr, INLINE, Metric, SearchOptions, StoreSearchResult,
-    Threads, VerifiedStore,
+    ExactRecord, FieldIndexType, FilterExpr, INLINE, Metric, RecordId, SearchOptions,
+    StoreSearchResult, Threads, VerifiedStore,
 };
 
 const K: usize = 10;
@@ -142,7 +142,7 @@ struct Probe {
     batch: bool,
 }
 
-type Answers = Vec<Vec<(String, u64)>>;
+type Answers = Vec<Vec<(RecordId, u64)>>;
 
 #[derive(Clone)]
 struct Stat {
@@ -170,11 +170,8 @@ fn stat(mut lat: Vec<f64>, queries_per_call: usize) -> Stat {
     }
 }
 
-fn hits(r: &StoreSearchResult) -> Vec<(String, u64)> {
-    r.hits
-        .iter()
-        .map(|h| (h.id.clone(), h.score.to_bits()))
-        .collect()
+fn hits(r: &StoreSearchResult) -> Vec<(RecordId, u64)> {
+    r.hits.iter().map(|h| (h.id, h.score.to_bits())).collect()
 }
 
 fn opts(filter: Option<FilterExpr>, threads: Threads) -> SearchOptions {
@@ -432,7 +429,7 @@ fn main() {
             }
             let p = rows[row];
             if template.len() < tail {
-                template.push(ExactRecord::new(String::new(), v.clone()).with_payload(json!(null)));
+                template.push(ExactRecord::new(0, v.clone()).with_payload(json!(null)));
             }
             let rec = ExactRecord::new(r.id, v).with_payload(payload(row, p));
             for (f, &k) in floor_of.iter().enumerate() {
@@ -729,7 +726,7 @@ fn main() {
             let a = zipf.sample(&mut rng);
             let cat = next(&mut rng) % 100;
             let archived = next(&mut rng).is_multiple_of(10);
-            r.id = format!("tail{i:06}");
+            r.id = ((n + i) as u64).into();
             r.payload = payload(n + i, (a, None, cat, archived));
             r
         })

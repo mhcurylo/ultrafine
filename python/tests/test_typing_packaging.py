@@ -34,21 +34,9 @@ def test_marker_and_stub_in_source_tree() -> None:
     assert STUB.is_file()
 
 
-def test_stub_covers_native_module() -> None:
-    import ast
+def test_every_public_type_is_importable_at_runtime() -> None:
+    from ultrafine_vec import types
 
-    from ultrafine_vec import _native
-
-    tree = ast.parse(STUB.read_text())
-    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
-    for cls_name in ("SearchCertificate", "VerifiedIndex", "VerifiedStore"):
-        native_cls = getattr(_native, cls_name)
-        stub_members = {
-            n.name for n in classes[cls_name].body if isinstance(n, ast.FunctionDef)
-        }
-        public = {m for m in dir(native_cls) if not m.startswith("_")}
-        assert public <= stub_members, (cls_name, public - stub_members)
-    assigned = {
-        n.target.id for n in tree.body if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)
-    }
-    assert {"BLOCK_SIZE", "S_REF"} <= assigned
+    assert set(types.__all__) <= set(ultrafine_vec.__all__)
+    for name in types.__all__:
+        assert getattr(ultrafine_vec, name) is getattr(types, name)

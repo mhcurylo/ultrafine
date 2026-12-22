@@ -37,7 +37,7 @@ from ultrafine_vec.integrations.llamaindex import (
 )
 
 if TYPE_CHECKING:
-    from ultrafine_vec._native import Metric
+    from ultrafine_vec import Metric
 
 
 
@@ -126,6 +126,22 @@ def test_add_is_idempotent_upsert(store: UltrafineLlamaIndexVectorStore) -> None
     (n,) = store.get_nodes(node_ids=["doc_00"])
     assert n.get_content() == "rewritten" and n.metadata == {"tenant": "zeta"}
     assert n.ref_doc_id is None
+
+
+@pytest.mark.parametrize("node_id", ["1", "007", "doc#3", "6F1C2A34-5B6D-4E7F-8A9B-0C1D2E3F4A5B", "ż"])
+def test_node_ids_come_back_as_given(node_id: str) -> None:
+    s = UltrafineLlamaIndexVectorStore()
+    s.add([TextNode(id_="other", text="o", metadata={"t": 1}, embedding=D[1].tolist())])
+    node = TextNode(id_=node_id, text="x", metadata={"t": 1}, embedding=D[0].tolist())
+    assert s.add([node]) == [node_id]
+    query = VectorStoreQuery(query_embedding=D[0].tolist(), similarity_top_k=1, node_ids=[node_id])
+    assert s.query(query).ids == [node_id]
+    same_tenant = _f("t", 1, FilterOperator.EQ)
+    for filters in (None, same_tenant):
+        (got,) = s.get_nodes(node_ids=[node_id], filters=filters)
+        assert got.node_id == node_id and got.metadata == {"t": 1}
+    s.delete_nodes(node_ids=[node_id], filters=same_tenant)
+    assert [n.node_id for n in s.get_nodes()] == ["other"]
 
 
 def test_add_without_embedding_raises() -> None:
@@ -425,7 +441,7 @@ def test_non_local_fs_rejected(store: UltrafineLlamaIndexVectorStore, tmp_path: 
         UltrafineLlamaIndexVectorStore.from_persist_path("/vs", fs=mem_fs)
     store.persist(str(tmp_path / "local"), fs=fsspec.filesystem("file"))
     assert (tmp_path / "local" / "manifest.json").exists()
-    assert (tmp_path / "local" / "gen_000001" / "store_state.bin").exists()
+    assert (tmp_path / "local" / "gen_000001" / "segment.bin").exists()
 
 
 def test_wal_reopen(tmp_path: Path) -> None:

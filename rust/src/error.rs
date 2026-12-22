@@ -67,10 +67,22 @@ pub enum UltrafineError {
         index: usize,
     },
 
-    /// An index, manifest, state, payload or checksum file failed its structural or checksum
-    /// check, or has an unsupported format version.
-    #[error("corrupt or unsupported index data: {0}")]
+    /// An index, manifest, segment, payload or checksum file failed its structural or checksum
+    /// check.
+    #[error("corrupt index data: {0}")]
     CorruptIndex(String),
+
+    /// A store directory in a format this build does not read.
+    #[error(
+        "store format version {found} is not supported (this build reads version {supported}); \
+         stores written before 0.4.0 use version 1 and must be rebuilt from their source data"
+    )]
+    UnsupportedFormat {
+        /// The directory's `format_version`.
+        found: u32,
+        /// The version this build reads and writes.
+        supported: u32,
+    },
 
     /// Filter JSON that does not parse as a [`FilterExpr`](crate::FilterExpr).
     #[error("invalid filter expression: {0}")]

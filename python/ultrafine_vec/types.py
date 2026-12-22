@@ -1,0 +1,251 @@
+"""Types of the arguments and results of `ultrafine_vec`."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Literal, SupportsIndex, TypedDict, Union
+from uuid import UUID
+
+import numpy as np
+from numpy.typing import NDArray
+
+__all__ = [
+    "CheckStatus",
+    "Durability",
+    "FileCheck",
+    "FilterLike",
+    "FsyncPolicy",
+    "FusedHit",
+    "HybridHit",
+    "JsonValue",
+    "ListCursor",
+    "ListPage",
+    "MatrixLike",
+    "Metric",
+    "PayloadIndexKind",
+    "RecordId",
+    "RecordIdLike",
+    "ScrubCursor",
+    "ScrubIssue",
+    "ScrubProgress",
+    "SearchHit",
+    "SparseHit",
+    "SparseInput",
+    "SparseRow",
+    "SparseStats",
+    "StoreInfo",
+    "StoreStats",
+    "StoredRecord",
+    "VectorLike",
+    "VerifyReport",
+]
+
+RecordId = Union[int, UUID]
+"""A record id as the store returns it: an ``int`` below ``2**64``, otherwise a ``uuid.UUID``.
+
+Both are one 128-bit value, so the nil UUID is the id ``0`` and comes back as ``0``."""
+
+RecordIdLike = Union[SupportsIndex, UUID, str]
+"""A record id argument: an integer in ``0..2**64``, a ``uuid.UUID``, or the text of either
+(decimal, or hyphenated in any letter case). ``bool`` is a ``TypeError``. Any other string is an
+``UltrafineValueError``; map names to ids with ``record_id_from_name``."""
+
+VectorLike = Union[NDArray[np.float32], NDArray[np.float64], Sequence[float]]
+"""One vector: a contiguous 1-D float array or a sequence of floats."""
+
+MatrixLike = Union[NDArray[np.float32], NDArray[np.float64], Sequence[Sequence[float]]]
+"""One vector per row: a C-contiguous 2-D float array or equal-length sequences of floats."""
+
+JsonValue = Union[None, bool, int, float, str, list["JsonValue"], dict[str, "JsonValue"]]
+"""A payload value as the store returns it."""
+
+Metric = Literal["cosine", "dot", "l2"]
+FsyncPolicy = Literal["every_op", "group_commit", "batched", "none"]
+Durability = Literal["wal", "manual"]
+"""``wal``: every write is logged (synced per ``fsync_policy``) before it returns. ``manual``:
+writes reach the directory only through ``checkpoint()`` or ``save()``; a crash or ``close()``
+loses the rest."""
+PayloadIndexKind = Literal["keyword", "integer", "float", "bool", "datetime"]
+CheckStatus = Literal["ok", "corrupt", "missing", "unchecked"]
+
+FilterLike = Union[Mapping[str, object], str]
+"""A filter expression: a mapping such as ``{"op": "eq", "key": "tenant", "value": "acme"}``
+(nested through ``and`` / ``or`` / ``not``), or the same as a JSON string."""
+
+SparseInput = tuple[Sequence[int], Sequence[float]]
+"""``(indices, weights)``: float weights are quantized with the store's ``sparse_scale``
+(``round_half_even(w * scale)``); without one they must be integers in ``0..=65535``."""
+
+SparseRow = tuple[list[int], list[int]]
+"""A stored sparse part: strictly increasing term ids and their nonzero integer weights."""
+
+ListCursor = tuple[int, int]
+"""Opaque ``(layout_epoch, slot)`` resume point returned by ``VerifiedStore.list_page``."""
+
+ScrubCursor = tuple[int, int, int, int]
+"""Opaque ``(main gen_id, chunk id or 0 for Main, file, block)`` resume point returned by
+``VerifiedStore.scrub``."""
+
+
+class StoredRecord(TypedDict):
+    """A record without its vector."""
+
+    id: RecordId
+    doc_id: str | None
+    payload: dict[str, JsonValue]
+
+
+class SearchHit(TypedDict):
+    """One hit of a dense search."""
+
+    id: RecordId
+    doc_id: str | None
+    score: float
+    raw_score: float
+    payload: dict[str, JsonValue]
+
+
+class SparseHit(TypedDict):
+    """One hit of ``VerifiedStore.search_sparse``."""
+
+    id: RecordId
+    doc_id: str | None
+    score: int
+    """Exact integer ``sum(q_j * w_j)`` (always > 0)."""
+    payload: dict[str, JsonValue]
+
+
+class SparseStats(TypedDict):
+    """Posting statistics of one sparse search."""
+
+    postings_scored: int
+    ties_beyond_k: int
+
+
+class HybridHit(TypedDict):
+    """One hit of ``VerifiedStore.search_hybrid``."""
+
+    id: RecordId
+    doc_id: str | None
+    score: float
+    """``w_dense * dense_score + w_sparse * sparse_score`` (a rounding of the exact key)."""
+    dense_score: float
+    """Exact INT16-ref cosine, as ``search`` returns it."""
+    sparse_score: int
+    """Exact integer ``sum(q_j * w_j)`` (``0`` without a shared term)."""
+    payload: dict[str, JsonValue]
+
+
+class FusedHit(TypedDict):
+    """One id of ``rrf_fuse``."""
+
+    id: RecordId
+    num: int
+    den: int
+    """The exact fused score is ``num / den`` (reduced); order and ties use the fraction."""
+    score: float
+    """``num / den`` as a float, for display only."""
+    ranks: list[int | None]
+    """1-based rank in each input list, ``None`` where absent."""
+
+
+class ListPage(TypedDict):
+    """One page of ``VerifiedStore.list_page``."""
+
+    records: list[StoredRecord]
+    codes: NDArray[np.int16] | None
+    """``(n, dim)`` exact unit INT16 codes (``with_vectors=True``), row-aligned with ``records``."""
+    norms_q20: NDArray[np.uint64] | None
+    """``(n,)`` L2 norms in Q20.20 fixed point (``round(‖x‖ · 2**20)``, ``>= 1`` for a nonzero
+    vector); ``codes / S_REF * (norms_q20 / 2**20)[:, None]`` reconstructs the vectors."""
+    sparse: list[SparseRow | None] | None
+    """Each record's stored sparse part (``with_vectors=True``); feed back to ``upsert_exact``."""
+    next: ListCursor | None
+    """Cursor for the next page; ``None`` once exhausted (a filtered last page can be empty)."""
+
+
+class StoreInfo(TypedDict):
+    """Result of ``VerifiedStore.info``."""
+
+    name: str
+    count: int
+    dim: int | None
+    metric: Metric
+    tombstones: int
+    is_mmap: bool
+
+
+class StoreStats(TypedDict):
+    """Result of ``VerifiedStore.stats``."""
+
+    name: str
+    count: int
+    total_slots: int
+    tombstones: int
+    tombstone_ratio: float
+    dim: int | None
+    metric: Metric
+    gen_id: int
+    last_seq: int
+    wal_bytes: int
+    wal_ops: int
+    is_mmap: bool
+    is_payload_disk_backed: bool
+    quantized_ram_bytes: int
+    exact_store_bytes: int
+    payload_disk_bytes: int
+    indexed_fields: dict[str, PayloadIndexKind]
+    total_queries: int
+    total_candidates_scanned: int
+    total_exact_reads: int
+    total_pruned: int
+    overall_pruning_ratio: float
+    ttl_records: int
+    expired_unpurged: int
+
+
+class FileCheck(TypedDict):
+    """One check of a ``VerifyReport``."""
+
+    file: str
+    """Path relative to the store directory, e.g. ``gen_000002/payloads.bin``."""
+    status: CheckStatus
+    """``"unchecked"``: another damaged file prevents the check."""
+    detail: str
+
+
+class VerifyReport(TypedDict):
+    """Result of ``VerifiedStore.verify`` and ``verify_dir``."""
+
+    ok: bool
+    """``True`` when no check is ``"corrupt"`` or ``"missing"``."""
+    format_version: int | None
+    gen_id: int | None
+    payload_frames_checked: int
+    blocks_checked: int
+    """64 KiB blocks re-hashed against the generation's ``checksums.bin``."""
+    wal_frames: int
+    wal_torn_tail: bool
+    checks: list[FileCheck]
+
+
+class ScrubIssue(TypedDict):
+    """Damage found by ``VerifiedStore.scrub``."""
+
+    file: str
+    block: int | None
+    """Damaged 64 KiB block, or ``None`` when the whole file is unreadable or resized."""
+    detail: str
+
+
+class ScrubProgress(TypedDict):
+    """Result of one ``VerifiedStore.scrub`` step."""
+
+    gen_id: int
+    restarted: bool
+    """The cursor came from an older Main generation, so this step started over."""
+    blocks_checked: int
+    bytes_checked: int
+    issues: list[ScrubIssue]
+    next: ScrubCursor | None
+    """Pass back as ``cursor``; ``None`` once Main and every delta chunk are scrubbed."""

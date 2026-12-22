@@ -2,6 +2,10 @@
 //! see exactly the state after some prefix of the writer's calls (a sequential replay), never
 //! a torn one, and a reader never sees an older prefix than one it saw before.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid, rids};
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +26,7 @@ fn vector(seed: usize) -> Vec<f32> {
 
 fn rec(id: &str, seed: usize, payload: Value) -> UpsertRecord {
     UpsertRecord::new(vector(seed))
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_payload(payload)
 }
 
@@ -86,11 +90,11 @@ fn apply(store: &VerifiedStore, op: &Op) {
                 ])
                 .unwrap();
         }
-        Op::Delete(id) => assert_eq!(store.delete(std::slice::from_ref(id)).unwrap(), 1),
+        Op::Delete(id) => assert_eq!(store.delete(&[rid(id)]).unwrap(), 1),
         Op::Patch { id, step } => {
             assert!(
                 store
-                    .replace_payload(id, json!({ "v": step, "patched": true }))
+                    .replace_payload(rid(id), json!({ "v": step, "patched": true }))
                     .unwrap()
             );
         }
@@ -103,9 +107,12 @@ fn observe(store: &VerifiedStore) -> BTreeMap<String, Value> {
     allowed.push("clock".into());
     let opts = SearchOptions::default()
         .with_k(4 * IDS)
-        .with_allowed_ids(allowed);
+        .with_allowed_ids(rids(allowed));
     let res = store.search(&vector(1), &opts).unwrap();
-    res.hits.into_iter().map(|h| (h.id, h.payload)).collect()
+    res.hits
+        .into_iter()
+        .map(|h| (h.id.name(), h.payload))
+        .collect()
 }
 
 fn clock(state: &BTreeMap<String, Value>) -> i64 {
@@ -238,7 +245,7 @@ fn id_lookups_stay_exact_across_folds() {
         .unwrap();
     let rec_of = |i: usize, v: usize| {
         UpsertRecord::new(vector(i))
-            .with_id(format!("k{i}"))
+            .with_id(rid(format!("k{i}")))
             .with_doc_id(format!("d{}", i % 50))
             .with_payload(json!({ "id": i, "v": v }))
     };
@@ -250,7 +257,7 @@ fn id_lookups_stay_exact_across_folds() {
                 let mut i = r;
                 while !done.load(Ordering::Acquire) {
                     i = (i * 7919 + 13) % N;
-                    if let Some(hit) = store.get(&format!("k{i}")).unwrap() {
+                    if let Some(hit) = store.get(rid(format!("k{i}"))).unwrap() {
                         assert_eq!(hit.payload["id"], json!(i));
                     }
                     if i % 11 == 0 {
@@ -267,7 +274,7 @@ fn id_lookups_stay_exact_across_folds() {
                 .unwrap();
             if i > 0 && i % 3 == 0 {
                 store.upsert(vec![rec_of(i / 2, 1)]).unwrap();
-                store.delete(&[format!("k{}", i / 3)]).unwrap();
+                store.delete(&[rid(format!("k{}", i / 3))]).unwrap();
             }
             i = end;
         }
@@ -288,14 +295,14 @@ fn id_lookups_stay_exact_across_folds() {
     }
     for j in 0..N {
         let got = store
-            .get(&format!("k{j}"))
+            .get(rid(format!("k{j}")))
             .unwrap()
             .map(|h| h.payload["v"].clone());
         assert_eq!(got, model.get(&j).map(|&v| json!(v)), "k{j}");
     }
     let doc7 = model.keys().filter(|&&j| j % 50 == 7).count();
     assert_eq!(store.delete_by_doc_id("d7").unwrap(), doc7);
-    assert!(store.get("k7").unwrap().is_none());
+    assert!(store.get(rid("k7")).unwrap().is_none());
     assert_eq!(store.info().count, model.len() - doc7);
 }
 
@@ -324,7 +331,7 @@ fn id_fold_with_a_pinned_version() {
         };
         let rec_of = |i: usize, v: usize| {
             UpsertRecord::new(vector(i))
-                .with_id(format!("k{i}"))
+                .with_id(rid(format!("k{i}")))
                 .with_doc_id(format!("d{}", i % 50))
                 .with_payload(json!({ "v": v }))
         };
@@ -345,15 +352,15 @@ fn id_fold_with_a_pinned_version() {
             if i % 7 == 0 {
                 store.upsert(vec![rec_of(i / 2, 1)]).unwrap();
                 model.insert(i / 2, 1);
-                store.delete(&[format!("k{}", i / 3)]).unwrap();
+                store.delete(&[rid(format!("k{}", i / 3))]).unwrap();
                 model.remove(&(i / 3));
             }
-            assert!(store.get(&format!("k{i}")).unwrap().is_some());
+            assert!(store.get(rid(format!("k{i}"))).unwrap().is_some());
         }
         drop(pin);
         for j in 0..3000 {
             let got = store
-                .get(&format!("k{j}"))
+                .get(rid(format!("k{j}")))
                 .unwrap()
                 .map(|h| h.payload["v"].clone());
             assert_eq!(got, model.get(&j).map(|&v| json!(v)), "k{j}");

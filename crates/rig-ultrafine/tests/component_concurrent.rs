@@ -166,7 +166,12 @@ fn reference(s: &UltrafineVectorStore, i: usize) -> Ranked {
     let r = s.store().search(q, &opts).unwrap();
     r.hits
         .into_iter()
-        .map(|h| (h.doc_id.unwrap_or(h.id), h.raw_score.to_bits()))
+        .map(|h| {
+            (
+                h.doc_id.unwrap_or_else(|| h.id.to_string()),
+                h.raw_score.to_bits(),
+            )
+        })
         .collect()
 }
 
@@ -259,7 +264,12 @@ async fn same_filter_calls_coalesce_and_equal_sequential() {
                 .unwrap()
                 .hits
                 .into_iter()
-                .map(|h| (h.doc_id.unwrap_or(h.id), h.raw_score.to_bits()))
+                .map(|h| {
+                    (
+                        h.doc_id.unwrap_or_else(|| h.id.to_string()),
+                        h.raw_score.to_bits(),
+                    )
+                })
                 .collect()
         })
         .collect();

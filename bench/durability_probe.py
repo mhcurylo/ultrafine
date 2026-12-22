@@ -45,8 +45,8 @@ V /= np.linalg.norm(V, axis=1, keepdims=True)
 if kind.startswith("ultrafine"):
     import ultrafine_vec as uf
     pol = kind.split(":")[1]
-    st = uf.VerifiedStore.open_or_create("p", path, dim=dim, fsync_policy=pol)
-    w = lambda i: st.upsert(V[i:i+1], ids=[str(i)])
+    st = uf.VerifiedStore.open_or_create(path, name="p", dim=dim, fsync_policy=pol)
+    w = lambda i: st.upsert(V[i:i+1], ids=[i])
 elif kind == "chroma":
     import chromadb
     col = chromadb.PersistentClient(path=path).get_or_create_collection("probe")

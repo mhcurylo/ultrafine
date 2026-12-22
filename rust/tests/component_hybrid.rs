@@ -13,6 +13,7 @@ use ultrafine_vec::{
 
 mod common;
 use common::hybrid_of;
+use common::ids::{IdName, rid, rids};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
@@ -55,7 +56,7 @@ fn dense_for(rng: &mut Lcg) -> Vec<f32> {
 
 fn rec(i: usize, rng: &mut Lcg, payload: Value) -> UpsertRecord {
     UpsertRecord::new(dense_for(rng))
-        .with_id(format!("r{i:03}"))
+        .with_id(rid(format!("r{i:03}")))
         .with_doc_id(format!("d{}", i % 7))
         .with_payload(payload)
         .with_sparse(sparse_for(rng))
@@ -69,7 +70,7 @@ fn query_codes(q: &[f32]) -> Vec<i64> {
         .metric(Metric::Cosine)
         .in_memory()
         .unwrap();
-    s.upsert(vec![UpsertRecord::new(q.to_vec()).with_id("q")])
+    s.upsert(vec![UpsertRecord::new(q.to_vec()).with_id(rid("q"))])
         .unwrap();
     let page = s.list_page(None, 1, None, true).unwrap();
     page.vectors.unwrap()[0]
@@ -105,7 +106,7 @@ fn brute(
             let s = sv.map_or(0, |v| v.dot(sq));
             let key = i128::from(w.0) * i128::from(d)
                 + i128::from(w.1) * i128::from(S_REF) * i128::from(S_REF) * i128::from(s);
-            (r.id, key)
+            (r.id.name(), key)
         })
         .collect();
     all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -135,7 +136,7 @@ fn got(
                     * i128::from(S_REF)
                     * i128::from(h.sparse_score);
             assert_eq!(h.score, key as f64 / s2);
-            (h.id, key)
+            (h.id.name(), key)
         })
         .collect();
     (hits, res.cert.ties_beyond_k)
@@ -218,11 +219,7 @@ fn hybrid_equals_brute_force_over_exact_keys() {
         )
         .unwrap();
     store
-        .delete(
-            &(0..30)
-                .map(|i| format!("r{:03}", i * 7 + 1))
-                .collect::<Vec<_>>(),
-        )
+        .delete(&rids((0..30).map(|i| format!("r{:03}", i * 7 + 1))))
         .unwrap();
     check_all(&store, &mut rng, "mutated");
     store.compact().unwrap();
@@ -242,7 +239,7 @@ fn hybrid_scopes_ttl_and_rejections() {
     let sv = |w: u16| Some(SparseVector::new(vec![3], vec![w]).unwrap());
     let r = |i: usize, v: [f32; 2], s, p| {
         UpsertRecord::new(v.to_vec())
-            .with_id(format!("r{i}"))
+            .with_id(rid(format!("r{i}")))
             .with_doc_id(format!("d{i}"))
             .with_payload(p)
             .with_sparse(s)
@@ -269,16 +266,16 @@ fn hybrid_scopes_ttl_and_rejections() {
     let all = SearchOptions::default();
     assert_eq!(
         ids(0, &all),
-        ["r0", "r1", "r2", "r3"],
+        rids(["r0", "r1", "r2", "r3"]),
         "dense only: r1/r2 tie by id"
     );
-    assert_eq!(ids(1, &all), ["r1", "r0", "r3", "r2"], "cos + sparse");
+    assert_eq!(ids(1, &all), rids(["r1", "r0", "r3", "r2"]), "cos + sparse");
     clock.set(100);
-    assert_eq!(ids(1, &all), ["r0", "r3", "r2"], "TTL hides r1");
-    let o = SearchOptions::default().with_allowed_ids(vec!["r2", "r0"]);
-    assert_eq!(ids(1, &o), ["r0", "r2"]);
+    assert_eq!(ids(1, &all), rids(["r0", "r3", "r2"]), "TTL hides r1");
+    let o = SearchOptions::default().with_allowed_ids(rids(["r2", "r0"]));
+    assert_eq!(ids(1, &o), rids(["r0", "r2"]));
     let o = SearchOptions::default().with_allowed_doc_ids(vec!["d3"]);
-    assert_eq!(ids(1, &o), ["r3"]);
+    assert_eq!(ids(1, &o), rids(["r3"]));
     let o = SearchOptions::default().with_k(0);
     assert!(ids(1, &o).is_empty());
 
@@ -303,7 +300,7 @@ fn hybrid_scopes_ttl_and_rejections() {
     let res = big
         .search_hybrid(&q, &full, &hybrid_of(&all, u32::MAX, u32::MAX))
         .unwrap();
-    assert_eq!(res.hits[0].id, "r0");
+    assert_eq!(res.hits[0].id, rid("r0"));
     assert_eq!(res.hits[0].sparse_score, 64 * 65535 * 65535);
 
     for metric in [Metric::Dot, Metric::L2] {
@@ -325,7 +322,7 @@ fn hybrid_scopes_ttl_and_rejections() {
         .unwrap()
         .hits
         .into_iter()
-        .map(|h| h.id)
+        .map(|h| h.id.name())
         .collect();
     assert_eq!(f64_ids, ["r0", "r3", "r2"]);
 

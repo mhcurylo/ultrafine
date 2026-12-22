@@ -86,7 +86,7 @@ def evaluate_dataset(ds: str, cache_dir: Path, k: int = 10) -> dict[str, float]:
 
     idx = VerifiedIndex.from_numpy(D_fp32)
     store = VerifiedStore(name=ds, dim=int(D_fp32.shape[1]), metric="cosine")
-    store.upsert(D_fp32, ids=doc_ids)
+    store.upsert(D_fp32, ids=range(len(doc_ids)))
 
     idx_ranked: list[list[str]] = []
     store_ranked: list[list[str]] = []
@@ -108,7 +108,7 @@ def evaluate_dataset(ds: str, cache_dir: Path, k: int = 10) -> dict[str, float]:
 
         got_list = [int(x) for x in got_ids]
         ref_list = [int(x) for x in ref_ids]
-        store_list = [h["id"] for h in store_hits]
+        store_list = [doc_ids[int(h["id"])] for h in store_hits]
 
         idx_ranked.append([doc_ids[i] for i in got_list])
         ref_ranked.append([doc_ids[i] for i in ref_list])

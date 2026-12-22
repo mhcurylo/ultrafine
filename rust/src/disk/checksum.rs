@@ -12,8 +12,7 @@
 //! trailer: crc32 of every preceding byte
 //! ```
 //! The sidecar is written into the generation directory before `manifest.json` points at it,
-//! so a committed generation either has a complete sidecar or (written by an older build)
-//! none at all.
+//! so every committed generation has one.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
@@ -25,17 +24,9 @@ use crate::error::{Result, UltrafineError};
 pub const CHECKSUMS_FILE: &str = "checksums.bin";
 /// Checksummed block size in bytes.
 pub const BLOCK_BYTES: usize = 64 * 1024;
-/// Generation files covered by the sidecar, in scrub order (absent files are skipped).
+/// Files of a segment directory covered by the sidecar, in scrub order (absent files are skipped).
 pub const COVERED_FILES: [&str; 5] = [
-    "store_state.bin",
-    "index.ufv",
-    "exact_i16.bin",
-    "payloads.bin",
-    "sparse.bin",
-];
-/// Delta chunk files covered by the sidecar, in scrub order (absent files are skipped).
-pub const CHUNK_FILES: [&str; 5] = [
-    "delta.bin",
+    "segment.bin",
     "index.ufv",
     "exact_i16.bin",
     "payloads.bin",
@@ -58,6 +49,16 @@ pub struct FileChecksums {
 pub struct ChecksumTable {
     pub block_bytes: usize,
     pub files: Vec<FileChecksums>,
+}
+
+impl ChecksumTable {
+    /// The entry of file `name` and the block size.
+    pub(crate) fn file(&self, name: &str) -> Option<(&FileChecksums, usize)> {
+        self.files
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| (f, self.block_bytes))
+    }
 }
 
 fn blocks_for(len: u64, block_bytes: usize) -> usize {
@@ -96,13 +97,8 @@ fn hash_file_blocks(path: &Path, block_bytes: usize) -> Result<FileChecksums> {
 /// Hash every present [`COVERED_FILES`] entry of `gen_dir` and durably write the sidecar
 /// (temp file + `sync_all` + rename). The caller syncs the directory.
 pub fn write_checksums(gen_dir: &Path) -> Result<()> {
-    write_checksums_of(gen_dir, &COVERED_FILES)
-}
-
-/// [`write_checksums`] over the present entries of `names`.
-pub fn write_checksums_of(gen_dir: &Path, names: &[&str]) -> Result<()> {
     let mut files = Vec::new();
-    for &name in names {
+    for name in COVERED_FILES {
         let path = gen_dir.join(name);
         if path.exists() {
             files.push(hash_file_blocks(&path, BLOCK_BYTES)?);
@@ -168,14 +164,15 @@ impl Reader<'_> {
     }
 }
 
-/// Parse the sidecar of `gen_dir`: `Ok(None)` when absent (generation written by an older
-/// build), `Err(CorruptIndex)` when present but damaged.
-pub fn read_checksums(gen_dir: &Path) -> Result<Option<ChecksumTable>> {
-    let path = gen_dir.join(CHECKSUMS_FILE);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = fs::read(&path)?;
+/// Parse the sidecar of `gen_dir`.
+///
+/// # Errors
+/// `CorruptIndex` when it is missing or damaged; `Io` when it cannot be read.
+pub fn read_checksums(gen_dir: &Path) -> Result<ChecksumTable> {
+    let bytes = fs::read(gen_dir.join(CHECKSUMS_FILE)).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => corrupt("missing"),
+        _ => e.into(),
+    })?;
     if bytes.len() < 4 {
         return Err(corrupt("truncated"));
     }
@@ -205,7 +202,7 @@ pub fn read_checksums(gen_dir: &Path) -> Result<Option<ChecksumTable>> {
         let name = std::str::from_utf8(r.take(name_len)?)
             .map_err(|_| corrupt("non-utf8 file name"))?
             .to_string();
-        if !COVERED_FILES.contains(&name.as_str()) && !CHUNK_FILES.contains(&name.as_str()) {
+        if !COVERED_FILES.contains(&name.as_str()) {
             return Err(corrupt(format!("unexpected file name {name:?}")));
         }
         let file_len = r.u64()?;
@@ -223,7 +220,7 @@ pub fn read_checksums(gen_dir: &Path) -> Result<Option<ChecksumTable>> {
     if r.pos != body.len() {
         return Err(corrupt("trailing bytes"));
     }
-    Ok(Some(ChecksumTable { block_bytes, files }))
+    Ok(ChecksumTable { block_bytes, files })
 }
 
 /// A reader that CRCs every byte it passes in `block_bytes` blocks and compares each block with

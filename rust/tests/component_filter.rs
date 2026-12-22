@@ -1,5 +1,9 @@
 //! Component tests for `FilterExpr` over real `scifact_mini_bge` metadata and edge cases.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid};
+
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -47,7 +51,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
         .enumerate()
         .map(|(i, d)| {
             UpsertRecord::new(docs_vec[i * 384..(i + 1) * 384].to_vec())
-                .with_id(d["id"].as_str().unwrap().to_string())
+                .with_id(rid(d["id"].as_str().unwrap()))
                 .with_doc_id(d["doc_id"].as_str().unwrap().to_string())
                 .with_payload(d.clone())
         })
@@ -59,7 +63,7 @@ fn component_filter_all_14_ops_on_scifact_mini() {
             .list(Some(&expr), None)
             .unwrap()
             .into_iter()
-            .map(|r| r.id)
+            .map(|r| r.id.name())
             .collect()
     };
 

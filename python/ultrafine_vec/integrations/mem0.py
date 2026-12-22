@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import threading
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
@@ -12,9 +13,10 @@ from mem0.vector_stores.base import VectorStoreBase
 from pydantic import BaseModel
 
 from .._native import VerifiedStore
+from ._ids import split_record, tag_payload, to_record_id
 
 if TYPE_CHECKING:
-    from .._native import FsyncPolicy, Metric
+    from ..types import FsyncPolicy, Metric, SearchHit, StoredRecord
 
 _LOGICAL_KEY_MAP = {"$and": "AND", "$or": "OR", "$not": "NOT"}
 # Mem0 scopes every call by these keys; without an index a filter reads and parses each payload.
@@ -29,6 +31,11 @@ class OutputData(BaseModel):
     id: Optional[str] = None
     score: Optional[float] = None
     payload: Optional[dict[str, Any]] = None
+
+
+def _output(rec: StoredRecord | SearchHit, score: Optional[float] = None) -> OutputData:
+    caller_id, payload = split_record(rec)
+    return OutputData(id=caller_id, score=score, payload=payload)
 
 
 def _combine_and(parts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -137,7 +144,11 @@ def mem0_filters_to_expr(filters: Optional[dict[str, Any]]) -> Optional[dict[str
 
 
 class UltrafineMem0VectorStore(VectorStoreBase):
-    """Thread-safe local Mem0 vector store backed by `ultrafine_vec.VerifiedStore`."""
+    """Thread-safe local Mem0 vector store backed by `ultrafine_vec.VerifiedStore`.
+
+    Any string is an id. One that is not itself a record id (a decimal or a lowercase hyphenated
+    UUID) is stored under `record_id_from_name(id)`.
+    """
 
     def __init__(
         self,
@@ -148,10 +159,10 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         mmap: bool = True,
         fsync_policy: FsyncPolicy = "every_op",
     ) -> None:
-        self.collection_name = collection_name
+        self.collection_name: str = collection_name
         self.embedding_model_dims = embedding_model_dims
-        self.path = None if path is None else str(path)
-        self.distance_strategy = distance_strategy
+        self.path: Optional[str] = None if path is None else str(path)
+        self.distance_strategy: str = distance_strategy
         self.mmap = mmap
         self.fsync_policy: FsyncPolicy = fsync_policy
         self._lock = threading.RLock()
@@ -192,8 +203,8 @@ class UltrafineMem0VectorStore(VectorStoreBase):
                 col_dir = self._col_dir(name)
                 col_dir.mkdir(parents=True, exist_ok=True)
                 self._store = VerifiedStore.open_or_create(
-                    name,
-                    str(col_dir),
+                    col_dir,
+                    name=name,
                     dim=self.embedding_model_dims,
                     metric=cast("Metric", self.distance_strategy),
                     mmap=self.mmap,
@@ -201,7 +212,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
                 )
             else:
                 self._store = VerifiedStore.in_memory(
-                    name,
+                    name=name,
                     dim=self.embedding_model_dims,
                     metric=cast("Metric", self.distance_strategy),
                 )
@@ -226,13 +237,13 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         if n == 0:
             return []
         vecs = np.ascontiguousarray(vectors, dtype=np.float32)
-        norm_payloads = (
-            [dict(p) if p is not None else {} for p in payloads]
-            if payloads is not None
-            else None
+        caller_ids = [str(uuid.uuid4() if i is None else i) for i in ids or [None] * n]
+        store.upsert(
+            vecs,
+            payloads=[tag_payload(p or {}, i) for p, i in zip(payloads or [None] * n, caller_ids)],
+            ids=[to_record_id(i) for i in caller_ids],
         )
-        norm_ids = [None if vid is None else str(vid) for vid in ids] if ids is not None else None
-        return store.upsert(vecs, payloads=norm_payloads, ids=norm_ids)
+        return caller_ids
 
     def search(
         self,
@@ -245,10 +256,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         store = self._require_store()
         q = np.ascontiguousarray(vectors, dtype=np.float32).reshape(-1)
         hits, _ = store.search(q, k=top_k, filter=mem0_filters_to_expr(filters))
-        return [
-            OutputData(id=h["id"], score=float(h["score"]), payload=dict(h["payload"]))
-            for h in hits
-        ]
+        return [_output(h, h["score"]) for h in hits]
 
     def search_batch(
         self,
@@ -263,17 +271,11 @@ class UltrafineMem0VectorStore(VectorStoreBase):
             return []
         vecs = np.ascontiguousarray(vectors_list, dtype=np.float32)
         batch_hits = store.search_batch(vecs, k=top_k, filter=mem0_filters_to_expr(filters))
-        return [
-            [
-                OutputData(id=h["id"], score=float(h["score"]), payload=dict(h["payload"]))
-                for h in hits
-            ]
-            for hits, _ in batch_hits
-        ]
+        return [[_output(h, h["score"]) for h in hits] for hits, _ in batch_hits]
 
     def delete(self, vector_id: str) -> None:
         store = self._require_store()
-        store.delete([str(vector_id)])
+        store.delete([to_record_id(str(vector_id))])
 
     def update(
         self,
@@ -287,15 +289,17 @@ class UltrafineMem0VectorStore(VectorStoreBase):
             if vector is None
             else np.ascontiguousarray(vector, dtype=np.float32).reshape(-1)
         )
-        payload_dict = None if payload is None else dict(payload)
-        return bool(store.update(str(vector_id), vector=vec, payload=payload_dict))
+        caller_id = str(vector_id)
+        return store.update(
+            to_record_id(caller_id),
+            vector=vec,
+            payload=None if payload is None else tag_payload(payload, caller_id),
+        )
 
     def get(self, vector_id: str) -> Optional[OutputData]:
         store = self._require_store()
-        rec = store.get(str(vector_id))
-        if rec is None:
-            return None
-        return OutputData(id=rec["id"], score=None, payload=dict(rec["payload"]))
+        rec = store.get(to_record_id(str(vector_id)))
+        return None if rec is None else _output(rec)
 
     def list_cols(self) -> list[str]:
         with self._lock:
@@ -344,12 +348,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
             if self._store is None:
                 return [[]]
             recs = self._store.list(filter=mem0_filters_to_expr(filters), limit=top_k)
-            return [
-                [
-                    OutputData(id=r["id"], score=None, payload=dict(r["payload"]))
-                    for r in recs
-                ]
-            ]
+            return [[_output(r) for r in recs]]
 
     def reset(self) -> None:
         with self._lock:

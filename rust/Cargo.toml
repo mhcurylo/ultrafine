@@ -32,7 +32,7 @@ serde = { version = "1", features = ["derive"] }
 # float_roundtrip: f64 values in user payloads (payloads.bin / WAL) must reload bit-exactly.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 # `state_hash` domain-separated BLAKE3 digest.
 blake3 = "1.8"
 

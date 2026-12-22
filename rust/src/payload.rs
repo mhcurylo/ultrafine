@@ -189,7 +189,7 @@ impl PayloadStore {
         ))
     }
 
-    /// Open and validate a persisted `payloads.bin` against its `store_state.bin` spans.
+    /// Open and validate a persisted `payloads.bin` against the spans of its `segment.bin`.
     pub fn open_disk(path: &Path, spans: Vec<Option<PayloadSpan>>) -> Result<Self> {
         let spans = spans
             .into_iter()

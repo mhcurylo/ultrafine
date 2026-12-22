@@ -2,25 +2,29 @@
 //! manifest that cannot be rewritten, an unreadable lock file, damaged WAL frames, filters an
 //! index cannot answer, and stale scrub cursors.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid};
+
 use std::fs;
 use std::path::Path;
 
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::Durability;
 use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
 use ultrafine_vec::engine::ExactStore;
 use ultrafine_vec::{
-    CheckStatus, FieldIndexType, FilterExpr, FsyncPolicy, INLINE, Metric, ScrubCursor,
-    SearchOptions, SparseVector, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore,
+    CheckStatus, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, INLINE, Metric,
+    ScrubCursor, SearchOptions, SparseVector, UltrafineError, UpsertRecord, VerifiedIndex,
+    VerifiedStore,
 };
 
 const DIM: usize = 4;
 
 fn rec(id: &str, x: f32) -> UpsertRecord {
     UpsertRecord::new(vec![x, 1.0, 0.0, 0.0])
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_payload(json!({"k": id}))
 }
 
@@ -124,9 +128,9 @@ fn unreadable_lock_file_fails_a_read_only_open() {
     );
 }
 
-/// A sparse part with no entries is never written by a store; replay refuses it.
+/// The WAL encodes a sparse part without entries as no sparse part.
 #[test]
-fn wal_upsert_with_an_empty_sparse_part_is_corrupt() {
+fn wal_upsert_with_an_empty_sparse_part_has_none() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("s");
     let s = open(&dir);
@@ -139,7 +143,7 @@ fn wal_upsert_with_an_empty_sparse_part_is_corrupt() {
     let wal = dir.join(&m.wal_file);
     let mut w = WalWriter::open_existing(&wal, m.last_seq, 0, FsyncPolicy::EveryOp).unwrap();
     w.append_batch(&[WalOp::Upsert {
-        id: "bad".into(),
+        id: rid("bad"),
         doc_id: None,
         vec: WalVector {
             codes: vec![16384, 0, 0, 0],
@@ -151,23 +155,20 @@ fn wal_upsert_with_an_empty_sparse_part_is_corrupt() {
     .unwrap();
     drop(w);
 
-    assert!(matches!(
-        replay_wal(&wal, m.gen_id, m.last_seq),
-        Err(UltrafineError::CorruptWal(msg)) if msg.contains("sparse")
-    ));
-    assert!(matches!(
-        VerifiedStore::options()
-            .mmap(false)
-            .durability(Durability::Manual)
-            .load(&dir),
-        Err(UltrafineError::CorruptWal(_))
-    ));
+    let ops = replay_wal(&wal, m.gen_id, m.last_seq).unwrap().ops;
+    assert!(
+        matches!(&ops[..], [WalOp::Upsert { sparse: None, .. }]),
+        "{ops:?}"
+    );
+    let s = open(&dir);
+    assert_eq!(s.len(), 2);
+    assert!(s.get_sparse(rid("bad")).unwrap().is_none());
 }
 
 fn payload_rec(i: usize) -> UpsertRecord {
     let colors = ["red", "green", "blue"];
     UpsertRecord::new(vec![1.0, i as f32, 0.0, 0.0])
-        .with_id(format!("r{i}"))
+        .with_id(rid(format!("r{i}")))
         .with_payload(json!({
             "kw": colors[i % 3],
             "int": i as i64 - 3,
@@ -293,7 +294,7 @@ fn indexed_and_unindexed_stores_agree_on_unusual_filters() {
             .list(Some(f), None)
             .unwrap()
             .into_iter()
-            .map(|r| r.id)
+            .map(|r| r.id.name())
             .collect();
         v.sort();
         v
@@ -373,7 +374,7 @@ fn save_over_a_sparse_generation_drops_the_sparse_file() {
         .unwrap();
     with_sparse.save(&dst).unwrap();
     let gen_dir = |m: &ultrafine_vec::disk::manifest::Manifest| {
-        dst.join(ultrafine_vec::disk::manifest::gen_dir_name(m.main_gen()))
+        dst.join(ultrafine_vec::disk::manifest::gen_dir_name(m.main_gen))
     };
     let m = read_manifest(&dst).unwrap();
     assert!(gen_dir(&m).join("sparse.bin").exists());
@@ -385,7 +386,7 @@ fn save_over_a_sparse_generation_drops_the_sparse_file() {
     assert!(!gen_dir(&m).join("sparse.bin").exists());
     let re = VerifiedStore::options().mmap(false).load(&dst).unwrap();
     assert_eq!(re.len(), 1);
-    assert!(re.get("b").unwrap().is_some());
+    assert!(re.get(rid("b")).unwrap().is_some());
 }
 
 /// Writes that change nothing append no WAL frame and succeed.
@@ -394,7 +395,7 @@ fn deleting_and_updating_missing_ids_is_a_no_op() {
     let tmp = TempDir::new().unwrap();
     let s = open(&tmp.path().join("s"));
     s.upsert(vec![rec("a", 0.0)]).unwrap();
-    assert_eq!(s.delete(&["ghost".to_string()]).unwrap(), 0);
+    assert_eq!(s.delete(&[rid("ghost")]).unwrap(), 0);
     assert!(
         s.upsert(Vec::<UpsertRecord<f32>>::new())
             .unwrap()
@@ -426,4 +427,128 @@ fn index_mmr_without_an_allowed_list_ranks_every_row() {
     let b = idx.search_mmr_f64(&q64, None, 3, 6, 0.7, INLINE).unwrap();
     assert_eq!(a.indices, b.indices);
     assert_eq!(a.indices.len(), 3);
+}
+
+/// Every rejected MMR or hybrid query names its cause, and a store without vectors answers a
+/// valid one with no hits.
+#[test]
+fn mmr_and_hybrid_reject_bad_queries_and_answer_empty_stores() {
+    let q = [1.0f32, 1.0, 0.0, 0.0];
+    let opts = SearchOptions::default().with_k(2);
+    let sparse = SparseVector::new(vec![1], vec![1]).unwrap();
+    let invalid = |e: UltrafineError, what: &str| {
+        assert!(
+            matches!(&e, UltrafineError::InvalidParameter(m) if m.contains(what)),
+            "{e}"
+        );
+    };
+
+    let s = VerifiedStore::options().dim(DIM).in_memory().unwrap();
+    s.upsert(vec![rec("a", 0.0), rec("b", 1.0)]).unwrap();
+    for o in [
+        opts.clone().with_ties(true),
+        opts.clone().with_max_results(5),
+    ] {
+        invalid(s.search_mmr(&q, 3, 0.5, &o).unwrap_err(), "with_ties");
+    }
+    let mismatch = |e| {
+        matches!(
+            e,
+            UltrafineError::DimMismatch {
+                expected: DIM,
+                got: 3
+            }
+        )
+    };
+    assert!(mismatch(s.search_mmr(&q[..3], 3, 0.5, &opts).unwrap_err()));
+    let hybrid = HybridSearchOptions::default();
+    assert!(mismatch(
+        s.search_hybrid(&q[..3], &sparse, &hybrid).unwrap_err()
+    ));
+    let none = opts.clone().with_allowed_ids([rid("ghost")]);
+    let r = s.search_mmr(&q, 3, 0.5, &none).unwrap();
+    assert!(r.hits.is_empty());
+
+    let dot = VerifiedStore::options()
+        .dim(DIM)
+        .metric(Metric::Dot)
+        .in_memory()
+        .unwrap();
+    invalid(dot.search_mmr(&q, 3, 0.5, &opts).unwrap_err(), "cosine");
+    invalid(
+        dot.search_hybrid(&q, &sparse, &hybrid).unwrap_err(),
+        "cosine",
+    );
+
+    let empty = VerifiedStore::options().in_memory().unwrap();
+    let r = empty.search_mmr(&q, 3, 0.5, &opts).unwrap();
+    assert!(r.hits.is_empty());
+    let r = empty.search_hybrid(&q, &sparse, &hybrid).unwrap();
+    assert!(r.hits.is_empty() && r.postings_scored == 0);
+    let nan = [f32::NAN, 0.0, 0.0, 0.0];
+    assert!(empty.search_mmr(&nan, 3, 0.5, &opts).is_err());
+    assert!(empty.search_hybrid(&nan, &sparse, &hybrid).is_err());
+}
+
+/// `update` replaces only what it is given, in memory and through a reopened WAL; a rejected
+/// update changes nothing.
+#[test]
+fn update_replaces_only_the_given_parts() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("s");
+    let none = None::<&[f32]>;
+    let sparse = SparseVector::new(vec![3], vec![2]).unwrap();
+    let check = |s: &VerifiedStore| {
+        let a = s.get(rid("a")).unwrap().unwrap();
+        assert_eq!(a.payload, json!({"k": "a"}));
+        assert_eq!(a.doc_id.as_deref(), Some("doc"));
+        assert_eq!(s.get_sparse(rid("a")).unwrap().as_ref(), Some(&sparse));
+        let b = s.get(rid("b")).unwrap().unwrap();
+        assert_eq!(b.payload, json!({"k": "new"}));
+        // "a" moved onto the query; "b" kept its vector.
+        let hits = s
+            .search(&[0.0f32, 0.0, 0.0, 1.0], &SearchOptions::default())
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].id, rid("a"));
+        assert!(hits[0].score > 0.999 && hits[1].score.abs() < 1e-3);
+    };
+    for s in [
+        open(&dir),
+        VerifiedStore::options().dim(DIM).in_memory().unwrap(),
+    ] {
+        s.create_payload_index("k", FieldIndexType::Keyword)
+            .unwrap();
+        s.upsert(vec![
+            rec("a", 0.0).with_doc_id("doc").with_sparse(sparse.clone()),
+            rec("b", 1.0),
+        ])
+        .unwrap();
+        assert!(!s.update(rid("ghost"), none, Some(json!({}))).unwrap());
+        assert!(s.update(rid("a"), none, None).unwrap());
+        assert!(matches!(
+            s.update(rid("a"), Some(&[1.0f32][..]), None),
+            Err(UltrafineError::DimMismatch {
+                expected: DIM,
+                got: 1
+            })
+        ));
+        assert!(matches!(
+            s.update(rid("a"), none, Some(json!({"expires_at_ms": "soon"}))),
+            Err(UltrafineError::InvalidParameter(_))
+        ));
+        assert!(
+            s.update(rid("a"), Some(&[0.0f32, 0.0, 0.0, 1.0][..]), None)
+                .unwrap()
+        );
+        assert!(s.update(rid("b"), none, Some(json!({"k": "new"}))).unwrap());
+        check(&s);
+        let renamed = FilterExpr::Eq {
+            key: "k".into(),
+            value: json!("new"),
+        };
+        assert_eq!(s.count(Some(&renamed)).unwrap(), 1);
+    }
+    check(&open(&dir));
 }

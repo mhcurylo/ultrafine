@@ -7,6 +7,7 @@ use super::types::ExactVector;
 use super::types::{ListCursor, ListPage, StoredRecord};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
+use crate::record_id::RecordId;
 use crate::sparse::SparseVector;
 use serde_json::Value;
 
@@ -16,14 +17,15 @@ impl VerifiedStore {
     /// # Errors
     /// `StorePoisoned`; `Io` / `CorruptPayload` when its on-disk payload cannot be read or
     /// fails its CRC32 / JSON check.
-    pub fn get(&self, id: &str) -> Result<Option<StoredRecord>> {
+    pub fn get(&self, id: impl Into<RecordId>) -> Result<Option<StoredRecord>> {
+        let id = id.into();
         let guard = self.read_healthy()?;
         let Some(slot) = guard.visible_slot(id) else {
             return Ok(None);
         };
         let payload = guard.payloads.read_value(slot)?;
         Ok(Some(StoredRecord {
-            id: id.to_string(),
+            id,
             doc_id: guard.slot_to_doc_id[slot].clone(),
             payload,
         }))
@@ -33,15 +35,14 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// Those of [`Self::get`].
-    pub fn get_many<S: AsRef<str>>(&self, ids: &[S]) -> Result<Vec<StoredRecord>> {
+    pub fn get_many(&self, ids: &[RecordId]) -> Result<Vec<StoredRecord>> {
         let guard = self.read_healthy()?;
         let mut out = Vec::new();
-        for id in ids {
-            let id = id.as_ref();
+        for &id in ids {
             if let Some(slot) = guard.visible_slot(id) {
                 let payload = guard.payloads.read_value(slot)?;
                 out.push(StoredRecord {
-                    id: id.to_string(),
+                    id,
                     doc_id: guard.slot_to_doc_id[slot].clone(),
                     payload,
                 });
@@ -143,7 +144,7 @@ impl VerifiedStore {
         let records = picked
             .into_iter()
             .map(|(slot, payload)| StoredRecord {
-                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                id: guard.slot_to_id[slot],
                 doc_id: guard.slot_to_doc_id[slot].clone(),
                 payload,
             })
@@ -180,7 +181,7 @@ impl VerifiedStore {
                     continue;
                 }
                 out.push(StoredRecord {
-                    id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                    id: guard.slot_to_id[slot],
                     doc_id: guard.slot_to_doc_id[slot].clone(),
                     payload,
                 });
@@ -195,7 +196,7 @@ impl VerifiedStore {
                 }
                 let payload = guard.payloads.read_value(slot)?;
                 out.push(StoredRecord {
-                    id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                    id: guard.slot_to_id[slot],
                     doc_id: guard.slot_to_doc_id[slot].clone(),
                     payload,
                 });
@@ -233,8 +234,9 @@ impl VerifiedStore {
     /// (default: the store clock) are excluded, so replicas compare at one shared instant.
     ///
     /// Encoding (all integers LE, variable fields length-prefixed): domain tag, `metric`,
-    /// tagged `dim`, record count, then per record sorted by `id`: `id`, tagged `doc_id`, the
-    /// exact `i16` reference row at logical `dim`, the Q20.20 norm, and the canonical payload.
+    /// tagged `dim`, record count, then per record in id order: the id (16 bytes), tagged
+    /// `doc_id`, the exact `i16` reference row at logical `dim`, the Q20.20 norm, the canonical
+    /// payload, and the sparse term count and terms.
     /// Payload indexes are access paths, not state, so they are excluded.
     ///
     /// # Errors
@@ -243,14 +245,14 @@ impl VerifiedStore {
         let guard = self.read_healthy()?;
         let now = now_ms.unwrap_or_else(|| guard.clock.now_ms());
         let expired = guard.expiry.expired_bitmap(now).unwrap_or_default();
-        let mut live: Vec<(&str, usize)> = guard
+        let mut live: Vec<(RecordId, usize)> = guard
             .slot_to_id
             .iter()
             .enumerate()
             .filter(|&(slot, _)| !guard.tombstones.get(slot) && !expired.contains(slot as u32))
-            .map(|(slot, id)| (id.as_deref().expect("live slot has an id"), slot))
+            .map(|(slot, id)| (*id, slot))
             .collect();
-        live.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        live.sort_unstable();
 
         let mut h = StateHasher::new();
         h.bytes(guard.metric.as_str().as_bytes());
@@ -264,24 +266,16 @@ impl VerifiedStore {
         h.u64(live.len() as u64);
         let mut scratch = Vec::new();
         for &(id, slot) in &live {
-            h.bytes(id.as_bytes());
+            h.id(id);
             h.opt_str(guard.slot_to_doc_id[slot].as_deref());
             let v = guard.exact_vector(slot, &mut scratch);
             h.i16s(&v.codes);
             h.u64(v.norm_q20);
             h.json(&guard.payloads.read_value(slot)?);
-        }
-        // Sparse section, appended (after the length-prefixed record section) only when a
-        // visible record has a sparse part, so sparse-free states hash as before. Rows are
-        // canonical, hence history-independent.
-        if live.iter().any(|&(_, s)| guard.sparse.row_nnz(s) > 0) {
-            h.u8(b'S');
-            for &(_, slot) in &live {
-                let (dims, ws) = guard.sparse.row_parts(slot);
-                h.u64(dims.len() as u64);
-                for (&d, &w) in dims.iter().zip(ws) {
-                    h.u64((u64::from(d) << 16) | u64::from(w));
-                }
+            let (dims, ws) = guard.sparse.row_parts(slot);
+            h.u64(dims.len() as u64);
+            for (&d, &w) in dims.iter().zip(ws) {
+                h.u64((u64::from(d) << 16) | u64::from(w));
             }
         }
         Ok(h.finalize())
@@ -291,10 +285,10 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `StorePoisoned`.
-    pub fn get_sparse(&self, id: &str) -> Result<Option<SparseVector>> {
+    pub fn get_sparse(&self, id: impl Into<RecordId>) -> Result<Option<SparseVector>> {
         let guard = self.read_healthy()?;
         Ok(guard
-            .visible_slot(id)
+            .visible_slot(id.into())
             .and_then(|slot| guard.sparse.row(slot)))
     }
 }

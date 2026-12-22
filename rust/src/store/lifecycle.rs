@@ -307,7 +307,10 @@ impl VerifiedStore {
     /// `InvalidParameter` for an in-memory / non-WAL-persisted store (use `snapshot`), a
     /// non-empty `dest`, or `dest` inside / equal to the store directory; I/O errors.
     pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
-        let dest = dest.as_ref();
+        self.backup_to(dest.as_ref())
+    }
+
+    fn backup_to(&self, dest: &Path) -> Result<u64> {
         let _writer = self.lock_writer();
         let guard = self.read_inner();
         guard.wal_sync.check()?;
@@ -359,7 +362,7 @@ impl VerifiedStore {
             }
         };
 
-        let dirs = std::iter::once(gen_dir_name(manifest.main_gen())).chain(
+        let dirs = std::iter::once(gen_dir_name(manifest.main_gen)).chain(
             manifest
                 .chunks
                 .iter()

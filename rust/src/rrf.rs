@@ -16,12 +16,13 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use crate::error::{Result, UltrafineError};
+use crate::record_id::RecordId;
 
 /// One ranked input list (best first) and its integer weight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankedList {
-    /// Document ids, best first.
-    pub ids: Vec<String>,
+    /// Record ids, best first.
+    pub ids: Vec<RecordId>,
     /// Weight `w_m` of this list.
     pub weight: u32,
 }
@@ -30,8 +31,8 @@ pub struct RankedList {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FusedHit {
-    /// Document id.
-    pub id: String,
+    /// Record id.
+    pub id: RecordId,
     /// Numerator of the reduced score.
     pub num: u128,
     /// Denominator of the reduced score (`> 0`).
@@ -89,19 +90,19 @@ pub fn rrf_fuse(lists: &[RankedList], k: u32, limit: usize) -> Result<Vec<FusedH
         )));
     }
 
-    let mut slot_of: HashMap<&str, usize> = HashMap::new();
+    let mut slot_of: HashMap<RecordId, usize> = HashMap::new();
     let mut ranks: Vec<Vec<Option<u32>>> = Vec::new();
-    let mut ids: Vec<&str> = Vec::new();
+    let mut ids: Vec<RecordId> = Vec::new();
     for (li, list) in lists.iter().enumerate() {
-        for (r, id) in list.ids.iter().enumerate() {
-            let s = *slot_of.entry(id.as_str()).or_insert_with(|| {
-                ids.push(id.as_str());
+        for (r, &id) in list.ids.iter().enumerate() {
+            let s = *slot_of.entry(id).or_insert_with(|| {
+                ids.push(id);
                 ranks.push(vec![None; m]);
                 ids.len() - 1
             });
             if ranks[s][li].is_some() {
                 return Err(UltrafineError::InvalidParameter(format!(
-                    "rrf list {li} contains id {id:?} more than once"
+                    "rrf list {li} contains id {id} more than once"
                 )));
             }
             ranks[s][li] = Some(r as u32 + 1);
@@ -123,7 +124,7 @@ pub fn rrf_fuse(lists: &[RankedList], k: u32, limit: usize) -> Result<Vec<FusedH
             }
             let g = gcd(num, den).max(1);
             FusedHit {
-                id: id.to_string(),
+                id,
                 num: num / g,
                 den: den / g,
                 ranks: rk,
@@ -139,21 +140,21 @@ pub fn rrf_fuse(lists: &[RankedList], k: u32, limit: usize) -> Result<Vec<FusedH
 mod tests {
     use super::*;
 
-    fn list(ids: &[&str], weight: u32) -> RankedList {
+    fn list(ids: &[u64], weight: u32) -> RankedList {
         RankedList {
-            ids: ids.iter().map(|s| s.to_string()).collect(),
+            ids: ids.iter().map(|&i| i.into()).collect(),
             weight,
         }
     }
 
     #[test]
     fn exact_ties_are_broken_by_id_and_fusion_ignores_list_order() {
-        // b: ranks (3, 1), a: ranks (1, 3) -> exactly equal; tie -> id order.
-        let l1 = list(&["a", "x", "b"], 1);
-        let l2 = list(&["b", "y", "a"], 1);
+        // 10: ranks (3, 1), 9: ranks (1, 3) -> exactly equal; tie -> id order.
+        let l1 = list(&[9, 20, 10], 1);
+        let l2 = list(&[10, 21, 9], 1);
         let f = rrf_fuse(&[l1.clone(), l2.clone()], 60, 10).unwrap();
-        let ids: Vec<&str> = f.iter().map(|h| h.id.as_str()).collect();
-        assert_eq!(ids, ["a", "b", "x", "y"]);
+        let ids: Vec<u64> = f.iter().map(|h| h.id.as_u64().unwrap()).collect();
+        assert_eq!(ids, [9, 10, 20, 21]);
         assert_eq!((f[0].num, f[0].den), (f[1].num, f[1].den));
         // 1/61 + 1/63 = 124/3843.
         assert_eq!((f[0].num, f[0].den), (124, 3843));
@@ -168,23 +169,23 @@ mod tests {
 
     #[test]
     fn weights_missing_lists_limit_and_errors() {
-        let f = rrf_fuse(&[list(&["a", "b"], 3), list(&["b"], 1), list(&[], 9)], 1, 1).unwrap();
-        // a: 3/2; b: 3/3 + 1/2 = 3/2 -> tie, id order.
+        let f = rrf_fuse(&[list(&[1, 2], 3), list(&[2], 1), list(&[], 9)], 1, 1).unwrap();
+        // 1: 3/2; 2: 3/3 + 1/2 = 3/2 -> tie, id order.
         assert_eq!(f.len(), 1);
-        assert_eq!((f[0].id.as_str(), f[0].num, f[0].den), ("a", 3, 2));
+        assert_eq!((f[0].id, f[0].num, f[0].den), (1.into(), 3, 2));
         assert_eq!(rrf_fuse(&[], 60, 5).unwrap(), Vec::new());
-        assert!(rrf_fuse(&[list(&["a"], 1)], 0, 5).is_err());
-        assert!(rrf_fuse(&[list(&["a", "a"], 1)], 60, 5).is_err());
+        assert!(rrf_fuse(&[list(&[1], 1)], 0, 5).is_err());
+        assert!(rrf_fuse(&[list(&[1, 1], 1)], 60, 5).is_err());
         // Zero weights give zero scores, still ordered by id.
-        let z = rrf_fuse(&[list(&["b", "a"], 0)], 60, 5).unwrap();
-        assert_eq!((z[0].id.as_str(), z[0].num, z[0].den), ("a", 0, 1));
+        let z = rrf_fuse(&[list(&[2, 1], 0)], 60, 5).unwrap();
+        assert_eq!((z[0].id, z[0].num, z[0].den), (1.into(), 0, 1));
         // Overflow precondition (M·W·D^(2M−1) ≤ u128::MAX), probed through k: M = 2 fits at
         // any k; M = 3 fits at D ≈ 10^7 but not 10^8; zero weights still bound den = D^M.
-        let one = list(&["a"], 1);
+        let one = list(&[1], 1);
         assert!(rrf_fuse(&[one.clone(), one.clone()], u32::MAX - 1, 3).is_ok());
         assert!(rrf_fuse(&[one.clone(), one.clone(), one.clone()], 10_000_000, 3).is_ok());
         assert!(rrf_fuse(&[one.clone(), one.clone(), one.clone()], 100_000_000, 3).is_err());
-        assert!(rrf_fuse(&vec![list(&["a"], 0); 40], 60, 3).is_err());
+        assert!(rrf_fuse(&vec![list(&[1], 0); 40], 60, 3).is_err());
     }
 
     #[test]
@@ -202,7 +203,7 @@ mod tests {
             let m = 1 + (next() % 3) as usize;
             let lists: Vec<RankedList> = (0..m)
                 .map(|_| {
-                    let mut ids: Vec<String> = (0..30).map(|i| format!("d{i:02}")).collect();
+                    let mut ids: Vec<RecordId> = (0..30).map(RecordId::from).collect();
                     for i in (1..ids.len()).rev() {
                         ids.swap(i, (next() % (i as u64 + 1)) as usize);
                     }
@@ -221,7 +222,7 @@ mod tests {
                 let g = gcd(a, q);
                 a / g * q
             });
-            let mut want: Vec<(u128, String)> = got
+            let mut want: Vec<(u128, RecordId)> = got
                 .iter()
                 .map(|h| {
                     let v: u128 = lists
@@ -233,12 +234,12 @@ mod tests {
                             })
                         })
                         .sum();
-                    (v, h.id.clone())
+                    (v, h.id)
                 })
                 .collect();
             want.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            let got_ids: Vec<&String> = got.iter().map(|h| &h.id).collect();
-            let want_ids: Vec<&String> = want.iter().map(|w| &w.1).collect();
+            let got_ids: Vec<RecordId> = got.iter().map(|h| h.id).collect();
+            let want_ids: Vec<RecordId> = want.iter().map(|w| w.1).collect();
             assert_eq!(got_ids, want_ids);
             for (h, w) in got.iter().zip(&want) {
                 assert_eq!(h.num * big, w.0 * h.den, "fraction value");

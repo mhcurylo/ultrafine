@@ -192,6 +192,7 @@ fn run_group(store: &VerifiedStore, group: Vec<Pending>) -> Vec<(oneshot::Sender
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ultrafine_vec::RecordId;
     use ultrafine_vec::{Metric, UpsertRecord};
 
     fn store() -> Arc<VerifiedStore> {
@@ -204,7 +205,7 @@ mod tests {
         let recs = (0..50)
             .map(|i| {
                 UpsertRecord::<f64>::new(vec![1.0, f64::from(i % 7), f64::from(i % 3), 0.5])
-                    .with_id(format!("r{i:02}"))
+                    .with_id(i as u64)
             })
             .collect();
         s.upsert(recs).unwrap();
@@ -235,12 +236,12 @@ mod tests {
             .collect()
     }
 
-    fn alone(s: &VerifiedStore, q: &[f64], k: usize) -> Vec<String> {
+    fn alone(s: &VerifiedStore, q: &[f64], k: usize) -> Vec<RecordId> {
         let r = s.search(q, &opts(k)).unwrap();
         r.hits.into_iter().map(|h| h.id).collect()
     }
 
-    fn ids(rx: oneshot::Receiver<Hits>) -> Result<Vec<String>, Arc<UltrafineError>> {
+    fn ids(rx: oneshot::Receiver<Hits>) -> Result<Vec<RecordId>, Arc<UltrafineError>> {
         rx.blocking_recv()
             .unwrap()
             .map(|h| h.into_iter().map(|h| h.id).collect())
@@ -288,8 +289,8 @@ mod tests {
                 queries: 4
             }
         );
-        let want: Vec<Vec<String>> = [0, 1, 3, 4].iter().map(|&i| alone(&s, &qs[i], 4)).collect();
-        let got: Vec<Vec<String>> = rxs.into_iter().map(|rx| ids(rx).unwrap()).collect();
+        let want: Vec<Vec<RecordId>> = [0, 1, 3, 4].iter().map(|&i| alone(&s, &qs[i], 4)).collect();
+        let got: Vec<Vec<RecordId>> = rxs.into_iter().map(|rx| ids(rx).unwrap()).collect();
         assert_eq!(got, want);
     }
 

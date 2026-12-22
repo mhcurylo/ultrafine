@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::frame::{WAL_HEADER_LEN, WalOp, encode_frame_into, estimate_frame_len, wal_header};
+use super::frame::{WAL_HEADER_LEN, WalOp, encode_frame_into, frame_len, wal_header};
 use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::error::Result;
 
@@ -118,7 +118,7 @@ impl WalWriter {
         if ops.is_empty() {
             return Ok(self.next_seq.saturating_sub(1));
         }
-        let total_bytes: usize = ops.iter().map(estimate_frame_len).sum();
+        let total_bytes: usize = ops.iter().map(frame_len).sum();
         let mut buf = Vec::with_capacity(total_bytes);
         let mut seq = self.next_seq;
         let mut last_seq = seq;

@@ -23,7 +23,7 @@ An embedded Python + SIMD Rust exact vector search library that stores block-32 
 ## 2. Supported Platforms & Honest Boundaries
 
 - **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.89`. Windows is not supported.
-- **Format stability (`0.x`):** During `0.x`, on-disk formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `UFD1`, `store_state.bin`, `UFS1`) may change between minor releases, and no migration tool ships (see [`DECISIONS.md` D-109](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). `0.3.2` opens stores written by `0.2.x`; `0.2.x` does not open a store that `0.3.2` has checkpointed into delta chunks. `list_page` and `upsert_exact` provide logical export and import.
+- **Format stability (`0.x`):** During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. `VerifiedIndex` directories from `0.3.x` still load. `list_page` and `upsert_exact` provide logical export and import.
 - **Single-node embedded library:** Single-writer advisory `.lock` (`File::try_lock`), checksummed `UFW1` WAL crash recovery, atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and `roaring` + `BTreeMap` payload indexes. No distributed sharding or replication.
 - **Reference precision:** The top-`k` ids and their order equal an `INT16` brute-force search (`S_REF = 32767`); exact-score ties break by `id` ascending.
 - **Linear scan scaling:** Unfiltered exact scan is `O(n)`. Above ~100k–1M vectors, approximate HNSW indexes are faster at the cost of exactness and determinism (see [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)).
@@ -39,8 +39,8 @@ import numpy as np
 from ultrafine_vec import VerifiedStore
 
 with VerifiedStore.open_or_create(
-    "docs",
     "./db",
+    name="docs",
     dim=384,
     metric="cosine",
     fsync_policy="batched",
@@ -50,17 +50,17 @@ with VerifiedStore.open_or_create(
     store.upsert(
         vecs,
         payloads=[{"tenant": "acme", "rank": i} for i in range(4)],
-        ids=["d0", "d1", "d2", "d3"],
+        ids=[0, 1, 2, 3],
         doc_ids=["doc_a", "doc_a", "doc_b", "doc_c"],
     )
 
     # Opt-in roaring/BTreeMap payload indexes (missing keys are also auto-indexed on filter use)
     store.create_payload_index("tenant", "keyword")
     store.create_payload_index("rank", "integer")
-    assert store.patch_payload("d0", {"rank": 99}) is True
+    assert store.patch_payload(0, {"rank": 99}) is True
 
     flt = {"op": "eq", "key": "tenant", "value": "acme"}  # or the same as a JSON string
-    assert store.count(flt) >= 1
+    assert store.count(filter=flt) >= 1
     hits, cert = store.search(vecs[0], k=2, filter=flt, dedup_by_doc_id=True)
     # Ties at the k-th exact score: cert.ties_beyond_k says how many were left out;
     # with_ties=True returns them all (max_results=N caps the total, N > k).
@@ -70,9 +70,15 @@ with VerifiedStore.open_or_create(
     store.snapshot("./db_backup")
 ```
 
-**Results.** Every `VerifiedStore` search returns a NamedTuple that unpacks as a 2-tuple: `SearchResult(hits, certificate)` from `search`, `search_mmr` and each row of `search_batch`; `SparseSearchResult(hits, stats)` from `search_sparse`; `HybridSearchResult(hits, certificate)` from `search_hybrid`, with `certificate.postings_scored` set. Options after `k` are keyword-only. `search_batch` takes the same options as `search`, plus `filters` (one filter per query).
+**Ids.** A record id is 16 bytes: an integer in `0..2**64` or a `uuid.UUID`. Arguments take either one or its exact text (`"7"`, `"550e8400-e29b-41d4-a716-446655440000"`); results return an `int` or a `UUID`, equal to what was passed in, except that the nil UUID is the id `0`. `ids=None` gives each record a random UUID. For any other name use `record_id_from_name(name)`, the name's version 5 UUID under a fixed namespace, and keep the name in the payload if it is needed back: the store holds only the id. `bool` raises `TypeError`; a string that is no id raises `UltrafineValueError`. Exact-score ties sort by the id's 128-bit value, so numbers sort numerically and before UUIDs. `doc_id` is a separate, optional string that groups the records of one source document.
 
-**Persistence.** A writable directory store logs every write to its WAL before the call returns (`durability="wal"`, the default; synced per `fsync_policy`). With `durability="manual"` writes reach the directory only through `checkpoint()` or `save()`; a crash or `close()` loses the rest. `mmap=True` (the default) maps the `INT16` exact rows instead of reading them into memory. `VerifiedStore(persist_dir=...)` creates a store and raises `FileExistsError` if the directory already holds one; `load` opens an existing store; `open_or_create` does either, and raises `UltrafineValueError` when a given `dim` or `metric` differs from the stored one.
+**Signatures.** What a method acts on is positional-only, and every option, `k` included, is keyword-only: `store.search(query, k=5)`, `store.list(filter=...)`. Paths are `str` or `os.PathLike`. `ids`, `payloads` and the other per-record columns take any `Sequence`; a NumPy array of ids needs `.tolist()`.
+
+**Types.** Every type in the signatures (`RecordId`, `RecordIdLike`, `SearchHit`, `StoredRecord`, `FilterLike`, `Metric`, ...) can be imported from `ultrafine_vec` at runtime.
+
+**Results.** Every `VerifiedStore` search returns a NamedTuple that unpacks as a 2-tuple: `SearchResult(hits, certificate)` from `search`, `search_mmr` and each row of `search_batch`; `SparseSearchResult(hits, stats)` from `search_sparse`; `HybridSearchResult(hits, certificate)` from `search_hybrid`, with `certificate.postings_scored` set. `search_batch` takes the same options as `search`, plus `filters` (one filter per query).
+
+**Persistence.** A writable directory store logs every write to its WAL before the call returns (`durability="wal"`, the default; synced per `fsync_policy`). With `durability="manual"` writes reach the directory only through `checkpoint()` or `save()`; a crash or `close()` loses the rest. `mmap=True` (the default) maps the `INT16` exact rows instead of reading them into memory. `VerifiedStore(path=...)` creates a store and raises `FileExistsError` if the directory already holds one; `load` opens an existing store; `open_or_create` does either, and raises `UltrafineValueError` when a given `dim` or `metric` differs from the stored one. `fsync_batch_size` and `fsync_batch_ms` need `fsync_policy="batched"`.
 
 **Clustering.** `store.cluster_by("tenant")` sets a cluster key and compacts. Every later compaction (`compact()`, or the one `auto_compact_tombstone_ratio` triggers) orders records by that field's key, so `tenant == X` scans one contiguous run instead of scattered rows. On arXiv 1M x 768 (4 P cores, 1 thread per query, Zipf tenants), tenant-filter p99 fell 3.4x at 256 rows and 11-16x at 17k-62k rows; unfiltered search was unchanged. Records written after a compaction stay in write order until the next one. Search results, `state_hash` and filter counts do not change. The field needs a payload index (`ValueError` otherwise); `store.cluster_key` reads the key back and `cluster_by(None)` clears it. A filter on any other field gains nothing, and one that matched contiguous rows before (an insertion-time range) may scan more scattered rows after.
 
@@ -93,21 +99,21 @@ hits, cert = store.search(embed(["query"])[0], k=5)
 from ultrafine_vec import VerifiedStore, rrf_fuse
 
 with VerifiedStore.open_or_create(
-    "hybrid",
     "./hybrid_db",
+    name="hybrid",
     dim=384,
     metric="cosine",
     sparse_scale=1000,
 ) as store:
     store.upsert(
         vecs,
-        ids=["d0", "d1", "d2", "d3"],
+        ids=[0, 1, 2, 3],
         sparse=[([1, 7], [1.2, 0.5]), ([7], [2.0]), None, ([1], [0.9])],
     )
     sparse_hits, stats = store.search_sparse(([1, 7], [1.0, 1.0]), k=2)
     hybrid_hits, cert = store.search_hybrid(vecs[0], ([1, 7], [1.0, 1.0]), k=2, w_dense=1, w_sparse=1)
     print(cert.postings_scored)  # sparse postings the hybrid scan scored
-    fused = rrf_fuse([["d0", "d1"], ["d1", "d0"]], k=60)
+    fused = rrf_fuse([[0, 1], [1, 0]], k=60)
 ```
 
 ### Low-Level NumPy API (`VerifiedIndex`)
@@ -134,6 +140,8 @@ python -m ultrafine_vec inspect ./db --verify --json
 
 ### Consumer Framework Integrations
 
+The adapters take and return any string id. One that is not itself a record id is stored under `record_id_from_name(id)`, which is the id the backing `VerifiedStore` shows.
+
 - **LangChain:** `ultrafine_vec.integrations.langchain.UltrafineVectorStore` (`pip install "ultrafine-vec[langchain]"`) — passes `VectorStoreIntegrationTests`; `as_retriever()` gives a `VectorStoreRetriever`, and `.client` is the backing `VerifiedStore`.
 - **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`.
 - **Mem0:** `ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore` (`pip install "ultrafine-vec[mem0]"`) — 11-method `VectorStoreBase` + `search_batch`, strict no-upsert `update`, auto-persist, enhanced filter dict, and `[0, 1]` score normalization.
@@ -143,5 +151,5 @@ python -m ultrafine_vec inspect ./db --verify --json
 
 ## 4. Verification & Releases
 
-- **Automated workspace gate:** `cargo xtask verify --coverage` runs `rustfmt`, `clippy -D warnings`, `cargo doc -D warnings`, `cargo test --doc`, Lean 4 zero-axiom gate (`AxiomCheck.lean` + `ultrafine-guard --self-test`), `cargo-nextest` + `cargo-llvm-cov` (`>= 99%` Rust line coverage), `maturin develop`, `mypy --strict`, and `pytest --cov-branch` (`>= 99%` Python branch coverage).
+- **Automated workspace gate:** `cargo xtask verify --coverage` runs `rustfmt`, `clippy -D warnings`, `cargo doc -D warnings`, `cargo test --doc`, Lean 4 zero-axiom gate (`AxiomCheck.lean` + `ultrafine-guard --self-test`), `cargo-nextest` + `cargo-llvm-cov` (`>= 99%` Rust line coverage), `maturin develop`, `mypy --strict`, `mypy.stubtest`, `basedpyright --verifytypes`, and `pytest --cov-branch` (`>= 99%` Python branch coverage).
 - **CI & Releases:** [`.github/workflows/ci.yml`](https://github.com/mhcurylo/ultrafine/blob/main/.github/workflows/ci.yml) and [`.github/workflows/release.yml`](https://github.com/mhcurylo/ultrafine/blob/main/.github/workflows/release.yml) share [`.github/workflows/_pipeline.yml`](https://github.com/mhcurylo/ultrafine/blob/main/.github/workflows/_pipeline.yml), building and testing `abi3-py311` wheels for Linux (`x86_64`, `aarch64`), macOS (`arm64`, `x86_64`), and `sdist` across Python `3.11+` before publishing on `v*` tags.

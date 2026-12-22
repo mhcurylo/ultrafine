@@ -11,6 +11,7 @@ use ultrafine_vec::{
 };
 
 mod common;
+use common::ids::{IdName, rid, rids};
 use common::{hybrid_of, sparse_of};
 
 const DIM: usize = 40;
@@ -39,7 +40,7 @@ fn record(i: usize, s: &mut u64) -> UpsertRecord {
         json!(TENANTS[i % 3])
     };
     UpsertRecord::new(vector)
-        .with_id(format!("r{i:05}"))
+        .with_id(rid(format!("r{i:05}")))
         .with_payload(json!({"tenant": tenant, "year": 2000 + (i % 7), "i": i}))
         .with_sparse(
             SparseVector::new(vec![(i % 5) as u32, 9], vec![(i % 3 + 1) as u16, 2]).unwrap(),
@@ -83,19 +84,19 @@ fn answers(store: &VerifiedStore, seed: u64) -> Vec<Vec<(String, u64)>> {
             out.push(
                 r.hits
                     .iter()
-                    .map(|h| (h.id.clone(), h.score.to_bits()))
+                    .map(|h| (h.id.name(), h.score.to_bits()))
                     .collect(),
             );
             let opts = SearchOptions::default().with_k(12).with_filter(f.clone());
             let r = store.search_sparse(&sparse, &sparse_of(&opts)).unwrap();
-            out.push(r.hits.iter().map(|h| (h.id.clone(), h.score)).collect());
+            out.push(r.hits.iter().map(|h| (h.id.name(), h.score)).collect());
             let r = store
                 .search_hybrid(&q, &sparse, &hybrid_of(&opts, 2, 1))
                 .unwrap();
             out.push(
                 r.hits
                     .iter()
-                    .map(|h| (h.id.clone(), h.score.to_bits()))
+                    .map(|h| (h.id.name(), h.score.to_bits()))
                     .collect(),
             );
             let n = store.count(f.as_ref()).unwrap();
@@ -144,7 +145,7 @@ fn populated(store: &VerifiedStore, n: usize) {
         store.upsert(chunk.to_vec()).unwrap();
     }
     let dead: Vec<String> = (0..n).step_by(9).map(|i| format!("r{i:05}")).collect();
-    store.delete(&dead).unwrap();
+    store.delete(&rids(&dead)).unwrap();
 }
 
 #[test]
@@ -170,13 +171,13 @@ fn cluster_by_groups_slots_and_keeps_every_answer() {
     let mut s = 99;
     let more: Vec<UpsertRecord> = (600..700).map(|i| record(i, &mut s)).collect();
     store.upsert(more).unwrap();
-    store.delete(&["r00001".to_string()]).unwrap();
+    store.delete(&[rid("r00001")]).unwrap();
     let before = answers(&store, 5);
     let tail: Vec<String> = listed(&store)[..]
         .iter()
         .rev()
         .take(5)
-        .map(|r| r.id.clone())
+        .map(|r| r.id.name())
         .collect();
     assert!(tail.iter().all(|id| id.as_str() >= "r00695"), "{tail:?}");
     store.compact().unwrap();
@@ -186,9 +187,9 @@ fn cluster_by_groups_slots_and_keeps_every_answer() {
     // Clearing the key keeps the current order through later compactions.
     store.cluster_by(None).unwrap();
     assert_eq!(store.cluster_key(), None);
-    let order: Vec<String> = listed(&store).into_iter().map(|r| r.id).collect();
+    let order: Vec<String> = listed(&store).into_iter().map(|r| r.id.name()).collect();
     store.compact().unwrap();
-    let after: Vec<String> = listed(&store).into_iter().map(|r| r.id).collect();
+    let after: Vec<String> = listed(&store).into_iter().map(|r| r.id.name()).collect();
     assert_eq!(after, order);
 }
 
@@ -207,7 +208,7 @@ fn cluster_by_over_delta_layers_held_by_a_reader() {
     let more: Vec<UpsertRecord> = (300..360).map(|i| record(i, &mut s)).collect();
     store.upsert(more).unwrap();
     store
-        .replace_payload("r00002", json!({"tenant": "a", "year": 1999}))
+        .replace_payload(rid("r00002"), json!({"tenant": "a", "year": 1999}))
         .unwrap();
     let before = answers(&store, 8);
     store.cluster_by(Some("tenant")).unwrap();
@@ -297,23 +298,23 @@ fn cluster_by_rejects_an_unindexed_field_and_read_only_handles() {
         .in_memory()
         .unwrap();
     populated(&store, 50);
-    let order: Vec<String> = listed(&store).into_iter().map(|r| r.id).collect();
+    let order: Vec<String> = listed(&store).into_iter().map(|r| r.id.name()).collect();
     let err = store.cluster_by(Some("i")).unwrap_err();
     assert!(
         matches!(err, UltrafineError::InvalidParameter(_)),
         "{err:?}"
     );
     assert_eq!(store.cluster_key(), None);
-    let after: Vec<String> = listed(&store).into_iter().map(|r| r.id).collect();
+    let after: Vec<String> = listed(&store).into_iter().map(|r| r.id.name()).collect();
     assert_eq!(after, order);
 
     // Dropping the key's index: compactions keep slot order until it is created again.
     store.cluster_by(Some("year")).unwrap();
     assert!(store.drop_payload_index("year").unwrap());
     store.upsert(vec![record(9001, &mut 1)]).unwrap();
-    let order: Vec<String> = listed(&store).into_iter().map(|r| r.id).collect();
+    let order: Vec<String> = listed(&store).into_iter().map(|r| r.id.name()).collect();
     store.compact().unwrap();
-    let after: Vec<String> = listed(&store).into_iter().map(|r| r.id).collect();
+    let after: Vec<String> = listed(&store).into_iter().map(|r| r.id.name()).collect();
     assert_eq!(after, order);
     assert_eq!(store.cluster_key().as_deref(), Some("year"));
 
@@ -375,12 +376,12 @@ fn cluster_key_persists_and_auto_compaction_keeps_clustering() {
         .filter(|i| i % 9 != 0 && i % 3 == 1)
         .map(|i| format!("r{i:05}"))
         .collect();
-    store.delete(&dead).unwrap();
+    store.delete(&rids(&dead)).unwrap();
     assert!(store.gen_id() > gen_before);
     assert_eq!(store.info().tombstones, 0);
     assert_clustered(&listed(&store));
 
     store.cluster_by(None).unwrap();
     let manifest = std::fs::read_to_string(dir.join("manifest.json")).unwrap();
-    assert!(!manifest.contains("cluster_key"), "{manifest}");
+    assert!(manifest.contains(r#""cluster_key":null"#), "{manifest}");
 }

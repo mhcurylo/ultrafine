@@ -147,7 +147,7 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
     st = uf.VerifiedStore(name=ds, dim=dim, metric="cosine", sparse_scale=SPARSE_SCALE)
     for s in range(0, n_d, 10_000):
         e = min(n_d, s + 10_000)
-        st.upsert(D[s:e], ids=[str(i) for i in range(s, e)], sparse=[(dsp[i][0].tolist(), dsp[i][1].tolist()) for i in range(s, e)])
+        st.upsert(D[s:e], ids=range(s, e), sparse=[(dsp[i][0].tolist(), dsp[i][1].tolist()) for i in range(s, e)])
     st.save(str(tmp / f"{ds}_uf"))
     st.close()
     st = uf.VerifiedStore.load(str(tmp / f"{ds}_uf"), mmap=True, durability="manual")
@@ -155,13 +155,13 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
 
     def uf_sparse(qi, k=K):
         hits, _ = st.search_sparse((qsp[qi][0].tolist(), qsp[qi][1].tolist()), k=k)
-        return [int(h["id"]) for h in hits]
+        return [h["id"] for h in hits]
 
     def uf_hybrid(qi, parallel):
         dh, _ = st.search(Q[qi], k=H, threads=None if parallel else 1)
         sh, _ = st.search_sparse((qsp[qi][0].tolist(), qsp[qi][1].tolist()), k=H)
         fused = uf.rrf_fuse([[h["id"] for h in dh], [h["id"] for h in sh]], k=RRF_K, limit=K)
-        return [int(f["id"]) for f in fused]
+        return [f["id"] for f in fused]
 
     record("sparse", "ultrafine search_sparse (exact int)", "1T", uf_build, uf_sparse, gt_sparse)
     record("hybrid", "ultrafine dense + sparse + rrf_fuse", "1T", uf_build, lambda qi: uf_hybrid(qi, False), gt_hybrid)

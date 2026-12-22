@@ -1,13 +1,19 @@
 //! `VerifiedStore::state_hash` (roadmap 16a): invariance under physical layout, sensitivity to
 //! every logical field, and a golden corpus pinned across architectures.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::rid;
+
 use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
-use ultrafine_vec::{FieldIndexType, ManualClock, Metric, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{
+    FieldIndexType, ManualClock, Metric, S_REF, SparseVector, UpsertRecord, Uuid, VerifiedStore,
+};
 
 const DIM: usize = 24;
 
@@ -28,7 +34,7 @@ fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
 fn rec(i: usize) -> UpsertRecord {
     let scale = 0.25 + (i % 5) as f32;
     let mut r = UpsertRecord::new(vec_for(i as u64, DIM).iter().map(|x| x * scale).collect())
-        .with_id(format!("r{i:03}"))
+        .with_id(rid(format!("r{i:03}")))
         .with_payload(json!({
             "i": i,
             "even": i.is_multiple_of(2),
@@ -88,14 +94,14 @@ fn hash_is_independent_of_physical_layout() {
             s.upsert(recs.drain(..take).collect()).unwrap();
         }
         let mut junk = rec(500);
-        junk.id = Some("junk".into());
+        junk.id = Some(rid("junk"));
         s.upsert(vec![junk]).unwrap();
         let mut over = rec(3);
         over.vector = vec_for(999, DIM);
         over.payload = json!({"x": 1});
         s.upsert(vec![over]).unwrap();
         s.upsert(vec![rec(3)]).unwrap();
-        s.delete(&["junk", "r010"]).unwrap();
+        s.delete(&[rid("junk"), rid("r010")]).unwrap();
         s.upsert(vec![rec(10)]).unwrap();
         s.create_payload_index("i", FieldIndexType::Integer)
             .unwrap();
@@ -130,7 +136,7 @@ fn hash_sees_every_logical_field() {
     let base = canonical(Metric::Dot).state_hash(NOW).unwrap();
     type Edit = Box<dyn Fn(&mut UpsertRecord)>;
     let edits: Vec<(&str, Edit)> = vec![
-        ("id", Box::new(|r| r.id = Some("r005x".into()))),
+        ("id", Box::new(|r| r.id = Some(rid("r005x")))),
         ("doc_id added", Box::new(|r| r.doc_id = Some("d".into()))),
         ("vector", Box::new(|r| r.vector[7] += 0.01)),
         (
@@ -166,7 +172,7 @@ fn hash_canonicalizes_payload_and_separates_norms() {
     let one = |payload: Value, v: Vec<f32>, metric| {
         let s = mem(metric);
         s.upsert(vec![
-            UpsertRecord::new(v).with_id("a").with_payload(payload),
+            UpsertRecord::new(v).with_id(rid("a")).with_payload(payload),
         ])
         .unwrap();
         s.state_hash(NOW).unwrap()
@@ -221,13 +227,70 @@ fn empty_store_hashes_its_dim_and_metric() {
     assert_ne!(none, mem(Metric::L2).state_hash(NOW).unwrap());
     // Emptied by deletes: the dim learned at first upsert stays.
     let s = mem(Metric::Cosine);
-    s.upsert(vec![UpsertRecord::new(vec![0.0; 4]).with_id("a")])
+    s.upsert(vec![UpsertRecord::new(vec![0.0; 4]).with_id(rid("a"))])
         .unwrap();
-    s.delete(&["a"]).unwrap();
+    s.delete(&[rid("a")]).unwrap();
     assert_eq!(s.state_hash(NOW).unwrap(), dim);
 }
 
-/// Golden corpus: pinned on every CI architecture (roadmap 16). Changing it means the hash
+/// The digest of the bytes [`VerifiedStore::state_hash`] documents, built here by hand.
+#[test]
+fn hash_is_the_documented_encoding() {
+    let s = mem(Metric::Dot);
+    let uuid = Uuid::from_u128(0x1122_3344_5566_4788_99aa_bbcc_ddee_ff00);
+    s.upsert(vec![
+        UpsertRecord::new(vec![0.0f32, -2.0])
+            .with_id(uuid)
+            .with_payload(json!({ "k": [true, -1] })),
+        UpsertRecord::new(vec![1.0f32, 0.0])
+            .with_id(7)
+            .with_doc_id("d")
+            .with_payload(json!({}))
+            .with_sparse(SparseVector::new(vec![3, 9], vec![5, 6]).unwrap()),
+    ])
+    .unwrap();
+    let mut b: Vec<u8> = Vec::new();
+    let str8 = |b: &mut Vec<u8>, s: &[u8]| {
+        b.extend((s.len() as u64).to_le_bytes());
+        b.extend(s);
+    };
+    str8(&mut b, b"ultrafine-vec/state_hash/v2");
+    str8(&mut b, b"dot");
+    b.push(1);
+    b.extend(2u64.to_le_bytes());
+    b.extend(2u64.to_le_bytes());
+    // Record 7: doc id, codes, norm 1.0 in Q20.20, `{}`, two sparse terms.
+    b.extend(7u128.to_le_bytes());
+    b.push(1);
+    str8(&mut b, b"d");
+    b.extend(2u64.to_le_bytes());
+    b.extend((S_REF as i16).to_le_bytes());
+    b.extend(0i16.to_le_bytes());
+    b.extend((1u64 << 20).to_le_bytes());
+    b.push(6);
+    b.extend(0u64.to_le_bytes());
+    b.extend(2u64.to_le_bytes());
+    b.extend((3u64 << 16 | 5).to_le_bytes());
+    b.extend((9u64 << 16 | 6).to_le_bytes());
+    // The UUID record: no doc id, codes, norm 2.0, `{"k": [true, -1]}`, no sparse term.
+    b.extend(uuid.as_u128().to_le_bytes());
+    b.push(0);
+    b.extend(2u64.to_le_bytes());
+    b.extend(0i16.to_le_bytes());
+    b.extend((-S_REF as i16).to_le_bytes());
+    b.extend((2u64 << 20).to_le_bytes());
+    b.push(6);
+    b.extend(1u64.to_le_bytes());
+    str8(&mut b, b"k");
+    b.push(5);
+    b.extend(2u64.to_le_bytes());
+    b.extend([1, 1, 2]);
+    b.extend((-1i128).to_le_bytes());
+    b.extend(0u64.to_le_bytes());
+    assert_eq!(s.state_hash(NOW).unwrap(), *blake3::hash(&b).as_bytes());
+}
+
+/// Golden corpus: pinned on every CI architecture. Changing it means the hash
 /// encoding or the f32 -> i16 / Q20.20 ingest changed: update deliberately.
 #[test]
 fn golden_state_hash() {
@@ -239,7 +302,7 @@ fn golden_state_hash() {
 }
 
 const GOLDEN: [&str; 3] = [
-    "90a8277fb7ceab8dad12f57aad246ab164170e7e9a4291aa73482480d42211fb",
-    "0809606927e2758d27468af7d3bdf6a96645c79fe0e056bfc4a3a440c93c518d",
-    "d9fc656a87377e52deeeae1ea3725a5edcc31faaa3fdbf19461a5043a68eeac7",
+    "17a4fad48a18534a56cdeab14f24ff1657d709091205078e2a58704aff657614",
+    "c456b97b7550156b9fffe1d89803c74a363daf379558abe9a34c647971f01803",
+    "53f20a1284426b8a7bb1d91e0455dee073fc58e4278db3475be2aebe91db77c7",
 ];

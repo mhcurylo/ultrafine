@@ -3,21 +3,22 @@
 use super::chunks::{self, DiskLayout};
 use super::ids::LazyIds;
 use super::options::Durability;
-use super::persist::{fresh_layout_epoch, write_store_state};
+use super::persist::{fresh_layout_epoch, write_segment};
 use super::types::ExactVector;
 use super::vectors::Vectors;
-use crate::disk::checksum;
 use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::disk::manifest::{
-    MANIFEST_FORMAT_VERSION, Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest,
-    sync_dir, wal_file_name, write_manifest_atomic,
+    FORMAT_VERSION, Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest, wal_file_name,
+    write_manifest_atomic,
 };
+use crate::disk::segment::Segment;
 use crate::disk::wal::{WalOp, WalSync, WalWriter};
 use crate::engine::{DocRec, VerifiedIndex, padded_dim_for, u_sq_bound};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::MetaLayers;
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::quant::NORM_Q20_LIMIT;
+use crate::record_id::RecordId;
 use crate::sparse::{SparseLayers, SparseVector};
 use crate::threads::{INLINE, ThreadBudget};
 use crate::ttl::{Clock, ExpiryLayers, expiry_of};
@@ -40,7 +41,8 @@ pub(super) struct StoreInner {
     pub(super) dim: Option<usize>,
     /// Main plus Delta vector parts; `None` until the dimension is known.
     pub(super) vectors: Option<Vectors>,
-    pub(super) slot_to_id: ChunkedVec<Option<String>>,
+    /// A deleted slot keeps its id until compaction; `tombstones` says which slots are live.
+    pub(super) slot_to_id: ChunkedVec<RecordId>,
     pub(super) slot_to_doc_id: ChunkedVec<Option<String>>,
     /// id / doc id → slots, built on first use.
     pub(super) ids: LazyIds,
@@ -127,13 +129,12 @@ pub(super) struct Compacted {
     n_slots: usize,
     index: VerifiedIndex,
     payloads: PayloadStore,
-    slot_to_id: Vec<Option<String>>,
+    slot_to_id: Vec<RecordId>,
     slot_to_doc_id: Vec<Option<String>>,
     norms: Vec<u64>,
     tombstones: ChunkedBitset,
     expiry: ExpiryLayers,
     sparse: SparseLayers,
-    unique_doc_ids: Option<bool>,
     /// Persisted stores: the generation written to disk (everything but its WAL and manifest).
     disk: Option<CompactedGen>,
 }
@@ -275,7 +276,7 @@ impl StoreInner {
     /// Single choke point for every mutation: rejects writes once the store is closed.
     /// Also rejects writes on stores opened with `StoreOptions::open_readonly`.
     /// Slot of `id` if it is live and not expired at the store clock's `now`.
-    pub(super) fn visible_slot(&self, id: &str) -> Option<usize> {
+    pub(super) fn visible_slot(&self, id: RecordId) -> Option<usize> {
         let slot = self.slot_of(id)?;
         (!self.expiry.is_expired(slot, self.clock.now_ms())).then_some(slot)
     }
@@ -325,7 +326,7 @@ impl StoreInner {
     }
 
     /// Live slot of `id` (expired or not).
-    pub(super) fn slot_of(&self, id: &str) -> Option<usize> {
+    pub(super) fn slot_of(&self, id: RecordId) -> Option<usize> {
         self.ids
             .slot(id, &self.slot_to_id, &self.slot_to_doc_id, &self.tombstones)
     }
@@ -365,7 +366,6 @@ impl StoreInner {
         self.tombstones.set(slot, true);
         self.live_count -= 1;
         self.payloads.clear_slot(slot);
-        self.slot_to_id.set(slot, None);
         self.slot_to_doc_id.set(slot, None);
         Ok(())
     }
@@ -380,8 +380,8 @@ impl StoreInner {
         Ok(())
     }
 
-    pub(super) fn precheck_overwrite_payloads(&self, ids: &[String]) -> Result<()> {
-        self.precheck_slot_payloads(ids.iter().filter_map(|id| self.slot_of(id)))
+    pub(super) fn precheck_overwrite_payloads(&self, ids: &[RecordId]) -> Result<()> {
+        self.precheck_slot_payloads(ids.iter().filter_map(|&id| self.slot_of(id)))
     }
 
     /// Read the disk payloads that tombstoning `slots` reads for payload-index maintenance, so a
@@ -405,18 +405,19 @@ impl StoreInner {
     pub(super) fn register_pushed_slot(
         &mut self,
         slot: usize,
-        id: String,
+        id: RecordId,
         doc_id: Option<String>,
         norm_q20: u64,
         payload: Value,
         sparse: Option<&SparseVector>,
     ) -> Result<()> {
-        if let Some(old_slot) = self.slot_of(&id) {
+        if let Some(old_slot) = self.slot_of(id) {
             self.tombstone_slot(old_slot)?;
         }
         debug_assert_eq!(slot, self.slot_to_id.len());
-        self.slot_to_id.push(Some(id));
+        self.slot_to_id.push(id);
         self.slot_to_doc_id.push(doc_id);
+        self.tombstones.push(false);
         self.ids.insert(
             slot,
             &self.slot_to_id,
@@ -428,7 +429,6 @@ impl StoreInner {
         self.payloads.push(payload);
         self.max_norm_q20 = self.max_norm_q20.max(norm_q20);
         self.doc_norms_q20.push(norm_q20);
-        self.tombstones.push(false);
         Arc::make_mut(&mut self.sparse).push_row(sparse);
         self.live_count += 1;
         Ok(())
@@ -436,7 +436,7 @@ impl StoreInner {
 
     pub(super) fn insert_slot(
         &mut self,
-        id: String,
+        id: RecordId,
         doc_id: Option<String>,
         padded_i16: &[i16],
         norm_q20: u64,
@@ -464,24 +464,21 @@ impl StoreInner {
         let spans = self
             .payloads
             .write_generation(&slots_to_write, &gen_dir.join("payloads.bin"))?;
-        let indexed_fields = self.meta_index.schema();
-        write_store_state(
-            gen_dir,
-            &self.name,
-            self.metric,
-            self.dim,
-            &self.slot_to_id.to_vec(),
-            &self.slot_to_doc_id.to_vec(),
-            &spans,
-            &self.doc_norms_q20.to_vec(),
-            &self.tombstones.to_bools(),
-            &indexed_fields,
-            &self.expiry.entries(),
-            &self.sparse,
-        )?;
-        checksum::write_checksums(gen_dir)?;
-        sync_dir(gen_dir)?;
-        Ok(spans)
+        let segment = Segment {
+            from: 0,
+            dim: self.dim,
+            sparse_nnz: self.sparse.nnz() as u64,
+            indexed_fields: self.meta_index.schema(),
+            ids: self.slot_to_id.to_vec(),
+            doc_ids: self.slot_to_doc_id.to_vec(),
+            payload_spans: spans,
+            doc_norms_q20: self.doc_norms_q20.to_vec(),
+            patches: Vec::new(),
+            expiries: self.expiry.entries(),
+            tombstone_words: self.tombstones.words(),
+        };
+        write_segment(gen_dir, &segment, |path| self.sparse.write(path))?;
+        Ok(segment.payload_spans)
     }
 
     pub(super) fn write_generation_snapshot(
@@ -511,8 +508,11 @@ impl StoreInner {
     /// The manifest naming checkpoint `gen_id` over Main `main_gen` and `chunks`.
     pub(super) fn manifest(&self, gen_id: u64, main_gen: u64, chunks: Vec<u64>) -> Manifest {
         Manifest {
-            format_version: MANIFEST_FORMAT_VERSION,
+            format_version: FORMAT_VERSION,
+            name: self.name.clone(),
             gen_id,
+            main_gen,
+            chunks,
             wal_file: wal_file_name(gen_id),
             dim: self.dim,
             metric: self.metric,
@@ -520,9 +520,7 @@ impl StoreInner {
             metadata: self.metadata.clone(),
             cluster_key: self.cluster_key.clone(),
             sparse_scale: self.sparse_scale,
-            unique_doc_ids: self.ids.doc_ids_unique_if_known(),
-            main_gen: (main_gen != gen_id).then_some(main_gen),
-            chunks,
+            unique_doc_ids: self.ids.doc_ids_unique(),
         }
     }
 
@@ -777,7 +775,7 @@ impl StoreInner {
                 self.insert_slot(id, doc_id, &padded_i16, norm, payload, sparse.as_ref())?;
             }
             WalOp::Delete { id } => {
-                if let Some(slot) = self.slot_of(&id) {
+                if let Some(slot) = self.slot_of(id) {
                     self.tombstone_slot(slot)?;
                 }
             }
@@ -785,7 +783,7 @@ impl StoreInner {
                 let payload: Value = serde_json::from_slice(&payload_json).map_err(|e| {
                     UltrafineError::CorruptWal(format!("invalid WAL payload JSON: {e}"))
                 })?;
-                if let Some(slot) = self.slot_of(&id) {
+                if let Some(slot) = self.slot_of(id) {
                     self.replace_payload(slot, payload, None)?;
                 }
             }
@@ -800,7 +798,7 @@ impl StoreInner {
         self.vectors = None;
         self.slot_to_id.clear();
         self.slot_to_doc_id.clear();
-        self.ids.reset(Some(true));
+        self.ids.reset(true);
         self.payloads.clear();
         Arc::make_mut(&mut self.meta_index).clear_data();
         Arc::make_mut(&mut self.expiry).clear();
@@ -840,17 +838,14 @@ impl StoreInner {
         let mut slot_to_doc_id = Vec::with_capacity(self.live_count);
         let mut norms = Vec::with_capacity(self.live_count);
         for &old_slot in &live_slots {
-            let id = self.slot_to_id[old_slot]
-                .clone()
-                .expect("live slot must have id");
-            slot_to_id.push(Some(id));
+            slot_to_id.push(self.slot_to_id[old_slot]);
             slot_to_doc_id.push(self.slot_to_doc_id[old_slot].clone());
             norms.push(self.doc_norms_q20[old_slot]);
         }
-        let tombstones = vec![false; self.live_count];
+        let tombstone_words = vec![0u64; self.live_count.div_ceil(64)];
+        let tombstones = ChunkedBitset::from_words(&tombstone_words, self.live_count);
         let expiry = self.expiry.remapped(&live_slots);
         let sparse = self.sparse.compacted(&live_slots);
-        let unique_doc_ids = self.ids.doc_ids_unique_if_known();
 
         let (index, payloads, disk) = if let Some(dir) = self
             .persist_dir
@@ -865,23 +860,24 @@ impl StoreInner {
             let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
             let payload_path = gen_dir.join("payloads.bin");
             let spans = self.payloads.write_generation(&opt_slots, &payload_path)?;
-            write_store_state(
-                &gen_dir,
-                &self.name,
-                self.metric,
-                self.dim,
-                &slot_to_id,
-                &slot_to_doc_id,
-                &spans,
-                &norms,
-                &tombstones,
-                &self.meta_index.schema(),
-                &expiry.entries(),
-                &sparse,
-            )?;
-            checksum::write_checksums(&gen_dir)?;
-            sync_dir(&gen_dir)?;
-            let payloads = PayloadStore::open_disk(&payload_path, spans)?;
+            let segment = Segment {
+                from: 0,
+                dim: self.dim,
+                sparse_nnz: sparse.nnz() as u64,
+                indexed_fields: self.meta_index.schema(),
+                ids: slot_to_id,
+                doc_ids: slot_to_doc_id,
+                payload_spans: spans,
+                doc_norms_q20: norms,
+                patches: Vec::new(),
+                expiries: expiry.entries(),
+                tombstone_words,
+            };
+            write_segment(&gen_dir, &segment, |path| sparse.write(path))?;
+            slot_to_id = segment.ids;
+            slot_to_doc_id = segment.doc_ids;
+            norms = segment.doc_norms_q20;
+            let payloads = PayloadStore::open_disk(&payload_path, segment.payload_spans)?;
             let disk = CompactedGen { dir, next_gen };
             (index, payloads, Some(disk))
         } else {
@@ -900,10 +896,9 @@ impl StoreInner {
             slot_to_id,
             slot_to_doc_id,
             norms,
-            tombstones: ChunkedBitset::from_bools(&tombstones),
+            tombstones,
             expiry,
             sparse,
-            unique_doc_ids,
             disk,
         }))
     }
@@ -923,7 +918,6 @@ impl StoreInner {
             tombstones,
             expiry,
             sparse,
-            unique_doc_ids,
             disk,
         } = c;
         let new_wal = match &disk {
@@ -934,8 +928,7 @@ impl StoreInner {
                     self.last_seq,
                     self.config.fsync_policy,
                 )?;
-                let mut manifest = self.manifest(d.next_gen, d.next_gen, Vec::new());
-                manifest.unique_doc_ids = unique_doc_ids;
+                let manifest = self.manifest(d.next_gen, d.next_gen, Vec::new());
                 write_manifest_atomic(&d.dir, &manifest)?;
                 Some((wal, manifest))
             }
@@ -949,7 +942,7 @@ impl StoreInner {
         self.slot_to_id = ChunkedVec::from_vec(slot_to_id);
         self.slot_to_doc_id = ChunkedVec::from_vec(slot_to_doc_id);
         // Slots are renumbered: rebuild on the next id use.
-        self.ids = LazyIds::with_unique_hint(unique_doc_ids);
+        self.ids = LazyIds::new(self.ids.doc_ids_unique());
         self.set_norms(norms)?;
         self.tombstones = tombstones;
         self.expiry = Arc::new(expiry);

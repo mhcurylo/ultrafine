@@ -69,7 +69,7 @@ use rig_ultrafine::UltrafineVectorStore;
 use serde_json::{Value, json};
 use ultrafine_vec::Durability;
 use ultrafine_vec::{FilterExpr, INLINE, ThreadBudget};
-use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, RecordId, SearchOptions, UpsertRecord, VerifiedStore};
 
 const DIM: usize = 768;
 const K: usize = 10;
@@ -252,7 +252,7 @@ async fn run(
                             .unwrap()
                             .unwrap()
                     };
-                    r.hits.into_iter().map(|h| h.id).collect()
+                    r.hits.into_iter().map(|h| h.id.to_string()).collect()
                 } else {
                     let b = VectorSearchRequest::builder()
                         .query(format!("q{qi}"))
@@ -755,7 +755,9 @@ fn adapter_opts(threads: ultrafine_vec::Threads) -> SearchOptions {
 
 /// One wave as the coalescer runs it: Q = 1 alone, Q > 1 as one `search_batch`.
 fn wave(store: &VerifiedStore, qs: &[Vec<f64>], opts: &SearchOptions) -> Vec<Vec<String>> {
-    let ids = |hits: Vec<ultrafine_vec::StoreSearchHit>| hits.into_iter().map(|h| h.id).collect();
+    let ids = |hits: Vec<ultrafine_vec::StoreSearchHit>| {
+        hits.into_iter().map(|h| h.id.to_string()).collect()
+    };
     if qs.len() == 1 {
         vec![ids(store.search(&qs[0], opts).unwrap().hits)]
     } else {
@@ -891,7 +893,7 @@ fn main() {
             // adapter's `dedup_by_doc_id` does real work (4×k fetch, as in production).
             .map(|(i, v)| {
                 UpsertRecord::<f64>::new(v)
-                    .with_id(format!("d{i:06}#0"))
+                    .with_id(RecordId::from_name(&format!("d{i:06}#0")))
                     .with_doc_id(format!("d{i:06}"))
                     .with_payload(json!({"g": (i % 100) as i64}))
             })
@@ -923,7 +925,7 @@ fn main() {
             let r = store.search(q, &adapter_opts(INLINE)).unwrap();
             r.hits
                 .into_iter()
-                .map(|h| h.doc_id.unwrap_or(h.id))
+                .map(|h| h.doc_id.unwrap_or_else(|| h.id.to_string()))
                 .collect()
         })
         .collect();

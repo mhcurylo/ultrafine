@@ -21,6 +21,7 @@ impl ChunkedBitset {
         Self::default()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn from_bools(bits: &[bool]) -> Self {
         let mut s = Self::new();
@@ -158,6 +159,7 @@ impl ChunkedBitset {
         (0..self.len).map(|i| self.get(i))
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn to_bools(&self) -> Vec<bool> {
         self.iter().collect()

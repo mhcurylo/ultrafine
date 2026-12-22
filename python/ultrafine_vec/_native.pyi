@@ -3,11 +3,65 @@
 from __future__ import annotations
 
 import builtins
+import os
 from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Literal, NamedTuple, TypedDict, Union
+from typing import Literal, NamedTuple, final
 
-JsonValue = Union[None, bool, int, float, str, list["JsonValue"], dict[str, "JsonValue"]]
+import numpy as np
+from numpy.typing import NDArray
+
+from .types import (
+    Durability,
+    FilterLike,
+    FsyncPolicy,
+    FusedHit,
+    HybridHit,
+    ListCursor,
+    ListPage,
+    MatrixLike,
+    Metric,
+    PayloadIndexKind,
+    RecordId,
+    RecordIdLike,
+    ScrubCursor,
+    ScrubProgress,
+    SearchHit,
+    SparseHit,
+    SparseInput,
+    SparseRow,
+    SparseStats,
+    StoredRecord,
+    StoreInfo,
+    StoreStats,
+    VectorLike,
+    VerifyReport,
+)
+
+__all__ = [
+    "UltrafineError",
+    "UltrafineValueError",
+    "UltrafineIndexError",
+    "StoreLockedError",
+    "StoreClosedError",
+    "StorePoisonedError",
+    "_close_open_stores",
+    "ReadOnlyStoreError",
+    "CorruptIndexError",
+    "UnsupportedFormatError",
+    "VerifiedIndex",
+    "VerifiedStore",
+    "SearchCertificate",
+    "SearchResult",
+    "SparseSearchResult",
+    "HybridSearchResult",
+    "BLOCK_SIZE",
+    "S_REF",
+    "set_fsync_enabled",
+    "fsync_enabled",
+    "rrf_fuse",
+    "record_id_from_name",
+]
 
 class UltrafineError(Exception):
     """Base class of every error raised by ultrafine-vec (``except UltrafineError``).
@@ -17,10 +71,10 @@ class UltrafineError(Exception):
     """
 
 class UltrafineValueError(UltrafineError, builtins.ValueError):
-    """Invalid dimension, vector, parameter, mask, filter or argument."""
+    """Invalid dimension, vector, record id, parameter, mask or filter."""
 
 class UltrafineIndexError(UltrafineError, builtins.IndexError):
-    """A document id is out of range."""
+    """A ``VerifiedIndex`` row position is out of range."""
 
 class StoreLockedError(UltrafineError, builtins.BlockingIOError):
     """The store directory is locked by another writer."""
@@ -36,12 +90,13 @@ class ReadOnlyStoreError(UltrafineError, builtins.PermissionError):
     """A mutation was attempted on a store opened with ``open_readonly``."""
 
 class CorruptIndexError(UltrafineError, builtins.OSError):
-    """Index or WAL data on disk is corrupt or unsupported (not merely missing)."""
+    """Index, store or WAL data on disk is corrupt or incomplete."""
+
+class UnsupportedFormatError(UltrafineError, builtins.OSError):
+    """The store directory has another on-disk format version. Nothing in it was modified; stores
+    written before 0.4.0 must be rebuilt from their source data."""
 
 # I/O failures are raised as plain ``OSError`` (with ``errno`` set when available).
-
-import numpy as np
-from numpy.typing import ArrayLike, NDArray
 
 BLOCK_SIZE: int
 """Quantization block size (number of dimensions per INT8 block)."""
@@ -49,150 +104,7 @@ BLOCK_SIZE: int
 S_REF: int
 """Scale of the INT16 reference quantization."""
 
-Metric = Literal["cosine", "dot", "l2"]
-"""Canonical metric names. Aliases ``ip``/``inner_product`` (dot) and ``euclidean`` (l2) are also accepted at runtime."""
-
-FsyncPolicy = Literal["every_op", "group_commit", "batched", "none"]
-Durability = Literal["wal", "manual"]
-"""``wal``: every write is logged (synced per ``fsync_policy``) before it returns. ``manual``:
-writes reach the directory only through ``checkpoint()`` or ``save()``; a crash or ``close()``
-loses the rest."""
-PayloadIndexKind = Literal["keyword", "integer", "float", "bool", "datetime"]
-FilterLike = Union[Mapping[str, object], str]
-"""A filter expression: a mapping such as ``{"op": "eq", "key": "tenant", "value": "acme"}``
-(nested through ``and`` / ``or`` / ``not``), or the same as a JSON string."""
-
-class StoredRecord(TypedDict):
-    id: str
-    doc_id: str | None
-    payload: dict[str, JsonValue]
-
-class SearchHit(TypedDict):
-    id: str
-    doc_id: str | None
-    score: float
-    raw_score: float
-    payload: dict[str, JsonValue]
-
-class StoreInfo(TypedDict):
-    name: str
-    count: int
-    dim: int | None
-    metric: Metric
-    tombstones: int
-    is_mmap: bool
-
-class StoreStats(TypedDict):
-    name: str
-    count: int
-    total_slots: int
-    tombstones: int
-    tombstone_ratio: float
-    dim: int | None
-    metric: Metric
-    gen_id: int
-    last_seq: int
-    wal_bytes: int
-    wal_ops: int
-    is_mmap: bool
-    is_payload_disk_backed: bool
-    quantized_ram_bytes: int
-    exact_store_bytes: int
-    payload_disk_bytes: int
-    indexed_fields: dict[str, str]
-    total_queries: int
-    total_candidates_scanned: int
-    total_exact_reads: int
-    total_pruned: int
-    overall_pruning_ratio: float
-    ttl_records: int
-    expired_unpurged: int
-
-CheckStatus = Literal["ok", "corrupt", "missing", "unchecked"]
-
-class FileCheck(TypedDict):
-    file: str
-    """Path relative to the store directory, e.g. ``gen_000002/payloads.bin``."""
-    status: CheckStatus
-    detail: str
-
-class VerifyReport(TypedDict):
-    ok: bool
-    """``True`` when no check is ``"corrupt"`` or ``"missing"``."""
-    format_version: int | None
-    gen_id: int | None
-    payload_frames_checked: int
-    blocks_checked: int
-    """64 KiB blocks re-hashed against the generation's ``checksums.bin``."""
-    wal_frames: int
-    wal_torn_tail: bool
-    checks: list[FileCheck]
-
-ListCursor = tuple[int, int]
-"""Opaque ``(layout_epoch, slot)`` resume point returned by ``list_page``."""
-
-SparseInput = tuple[Sequence[int], Sequence[float]]
-"""``(indices, weights)``: float weights are quantized with the store's ``sparse_scale``
-(``round_half_even(w * scale)``); without one they must be integers in ``0..=65535``."""
-
-SparseRow = tuple[list[int], list[int]]
-"""A stored sparse part: strictly increasing term ids and their nonzero integer weights."""
-
-class SparseHit(TypedDict):
-    id: str
-    doc_id: str | None
-    score: int
-    """Exact integer ``sum(q_j * w_j)`` (always > 0)."""
-    payload: dict[str, JsonValue]
-
-class SparseStats(TypedDict):
-    postings_scored: int
-    ties_beyond_k: int
-
-class HybridHit(TypedDict):
-    id: str
-    doc_id: str | None
-    score: float
-    """``w_dense * dense_score + w_sparse * sparse_score`` (a rounding of the exact key)."""
-    dense_score: float
-    """Exact INT16-ref cosine, as ``search`` returns it."""
-    sparse_score: int
-    """Exact integer ``sum(q_j * w_j)`` (``0`` without a shared term)."""
-    payload: dict[str, JsonValue]
-
-class ListPage(TypedDict):
-    records: list[StoredRecord]
-    codes: NDArray[np.int16] | None
-    """``(n, dim)`` exact unit INT16 codes (``with_vectors=True``), row-aligned with ``records``."""
-    norms_q20: NDArray[np.uint64] | None
-    """``(n,)`` L2 norms in Q20.20 fixed point (``round(‖x‖ · 2**20)``, ``>= 1`` for a nonzero
-    vector); ``codes / S_REF * (norms_q20 / 2**20)[:, None]`` reconstructs the vectors."""
-    sparse: list[SparseRow | None] | None
-    """Each record's stored sparse part (``with_vectors=True``); feed back to ``upsert_exact``."""
-    next: ListCursor | None
-    """Cursor for the next page; ``None`` once exhausted (a filtered last page can be empty)."""
-
-ScrubCursor = tuple[int, int, int, int]
-"""Opaque ``(main gen_id, chunk id or 0 for Main, file, block)`` resume point returned by
-``VerifiedStore.scrub``."""
-
-class ScrubIssue(TypedDict):
-    file: str
-    block: int | None
-    """Damaged 64 KiB block, or ``None`` when the whole file is unreadable or resized."""
-    detail: str
-
-class ScrubProgress(TypedDict):
-    gen_id: int
-    has_checksums: bool
-    restarted: bool
-    """The cursor came from an older Main generation, so this step started over."""
-    blocks_checked: int
-    bytes_checked: int
-    issues: list[ScrubIssue]
-    next: ScrubCursor | None
-    """Pass back as ``cursor``; ``None`` once Main and every delta chunk are scrubbed."""
-
+@final
 class SearchCertificate:
     """Counts and bounds from the trichotomy that certified a Top-k result (read-only)."""
 
@@ -259,25 +171,47 @@ class HybridSearchResult(NamedTuple):
     hits: list[HybridHit]
     certificate: SearchCertificate
 
+@final
 class VerifiedIndex:
     """Immutable Top-k index over float32 vectors, addressed by row position.
 
     Each row is stored as unit-length INT16 codes and its length is discarded, so scores are
     cosine, exact relative to `INT16` brute force; equal scores go to the lower row. Use
-    ``VerifiedStore`` for dot or L2, string ids, payload filters or a WAL.
+    ``VerifiedStore`` for dot or L2, record ids, payload filters or a WAL.
+
+    Raises:
+        TypeError: an array has another dtype or number of dimensions.
+        UltrafineValueError: an array is not contiguous, a query is not finite or has another
+            dimension than the index, or ``threads`` is ``0``.
     """
 
     @staticmethod
     def from_numpy(
         embeddings: NDArray[np.float32],
-        mmap_path: str | None = None,
+        /,
+        *,
+        mmap_path: str | os.PathLike[str] | None = None,
     ) -> VerifiedIndex:
-        """Build a verified index from a 2D float32 NumPy array `(N, dim)`."""
-    def save(self, dir_path: str) -> None:
-        """Persist `index.ufv` and `exact_i16.bin` to `dir_path`."""
+        """Build an index from `(N, dim)` rows; with `mmap_path` the exact rows live in that file.
+
+        Raises:
+            UltrafineValueError: ``dim`` is ``0``, or `embeddings` is not C-contiguous or finite.
+            OSError: `mmap_path` cannot be written.
+        """
+    def save(self, path: str | os.PathLike[str], /) -> None:
+        """Write `index.ufv` and `exact_i16.bin` to the directory `path`.
+
+        Raises:
+            OSError: a file cannot be written.
+        """
     @staticmethod
-    def load(dir_path: str, mmap: bool = True) -> VerifiedIndex:
-        """Load a persisted index from `dir_path` (`index.ufv` + `exact_i16.bin`)."""
+    def load(path: str | os.PathLike[str], /, *, mmap: bool = True) -> VerifiedIndex:
+        """Load the index saved in the directory `path`.
+
+        Raises:
+            CorruptIndexError: a file is damaged.
+            OSError: a file is missing or cannot be read.
+        """
     @property
     def dim(self) -> int: ...
     @property
@@ -292,6 +226,8 @@ class VerifiedIndex:
     def search(
         self,
         query: NDArray[np.float32],
+        /,
+        *,
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
@@ -299,6 +235,8 @@ class VerifiedIndex:
     def search_timed(
         self,
         query: NDArray[np.float32],
+        /,
+        *,
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate, dict[str, int]]:
@@ -309,6 +247,8 @@ class VerifiedIndex:
     def search_batch(
         self,
         queries: NDArray[np.float32],
+        /,
+        *,
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
@@ -320,6 +260,8 @@ class VerifiedIndex:
         self,
         queries: NDArray[np.float32],
         allowed_ids: NDArray[np.int64],
+        /,
+        *,
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
@@ -327,42 +269,57 @@ class VerifiedIndex:
 
         Each 128-candidate slice is scored for every query while its codes are cached;
         every row equals `search_filtered` on that query.
+
+        Raises:
+            UltrafineIndexError: a row in `allowed_ids` is out of range.
+            UltrafineValueError: `allowed_ids` repeats a row.
         """
     def search_filtered(
         self,
         query: NDArray[np.float32],
         allowed_ids: NDArray[np.int64],
+        /,
+        *,
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
-        """Top-k over `allowed_ids` (1D int64 array), exact relative to `INT16` brute force
-        over those ids.
+        """Top-k over the rows in `allowed_ids` (1D int64 array), exact relative to `INT16`
+        brute force over those rows.
 
         Raises:
-            UltrafineIndexError: an id is out of range.
-            UltrafineValueError: duplicate ids, non-finite query or wrong dimension.
+            UltrafineIndexError: a row in `allowed_ids` is out of range.
+            UltrafineValueError: `allowed_ids` repeats a row.
         """
     def search_filtered_mask(
         self,
         query: NDArray[np.float32],
         mask: NDArray[np.bool_],
+        /,
+        *,
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
         """Top-k over the rows where `mask` (1D bool, length `len(index)`) is true, exact
-        relative to `INT16` brute force."""
+        relative to `INT16` brute force.
+
+        Raises:
+            UltrafineValueError: `mask` has another length than the index.
+        """
     def exact_brute_force(
         self,
         query: NDArray[np.float32],
+        /,
+        *,
         k: int = 10,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32]]:
         """Exact brute-force `INT16`-ref Top-k search (ground-truth oracle for verification/benchmarking)."""
 
+@final
 class VerifiedStore:
     """Mutable, optionally persistent vector store with payloads, filters and a WAL.
 
     The metric (``cosine``, ``dot`` or ``l2``) is fixed per store. Hits are best first, ties by
-    ``id`` ascending in UTF-8 byte order.
+    ``id`` ascending as a 128-bit number.
 
     ``threads`` (constructors) is the store's thread budget: ``None`` uses rayon's global
     pool, ``1`` runs every scan on the calling thread and never starts a thread (fork-safe),
@@ -372,47 +329,32 @@ class VerifiedStore:
 
     ``mmap`` (directory stores) maps the ``INT16`` exact rows instead of reading them into
     memory. ``durability`` (writable directory stores) is ``"wal"`` or ``"manual"``; see
-    ``Durability``.
+    ``Durability``. ``fsync_batch_size`` (default 64) and ``fsync_batch_ms`` need
+    ``fsync_policy="batched"``. A checkpoint runs once the WAL holds ``wal_max_bytes`` (default
+    16 MiB) or ``wal_max_ops`` (default 4096).
 
     Raises:
-        StoreLockedError: (constructor / ``load``) another writer holds the directory.
-        CorruptIndexError: (``load``) on-disk index or WAL is corrupt.
-        OSError: other I/O failures.
-        UltrafineValueError: invalid arguments, filters or vectors.
+        TypeError: any method, for an argument of the wrong type.
+        UltrafineValueError: any method, for a malformed record id or filter, a vector that is not
+            finite or has another dimension than the store, or an option out of range.
+        StorePoisonedError: any read or write after a failed WAL write, sync or checkpoint.
+        CorruptIndexError: any read of a damaged payload from disk.
+        StoreClosedError: any write after ``close()``.
+        ReadOnlyStoreError: any write on a store from ``open_readonly``.
+        OSError: any I/O failure.
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
+        *,
+        path: str | os.PathLike[str] | None = None,
         name: str = "default",
         dim: int | None = None,
         metric: Metric = "cosine",
-        *,
-        persist_dir: str | None = None,
         durability: Durability = "wal",
         mmap: bool = True,
         fsync_policy: FsyncPolicy = "every_op",
-        fsync_batch_size: int = 64,
-        fsync_batch_ms: int | None = None,
-        wal_max_bytes: int = ...,
-        wal_max_ops: int = ...,
-        auto_compact_tombstone_ratio: float | None = None,
-        sparse_scale: int | None = None,
-        threads: int | None = None,
-    ) -> None:
-        """A new store: in memory, or in ``persist_dir`` (created if missing).
-
-        Raises:
-            FileExistsError: ``persist_dir`` already holds a store (use ``load`` or
-                ``open_or_create``).
-        """
-    @staticmethod
-    def load(
-        dir_path: str,
-        *,
-        mmap: bool = True,
-        durability: Durability = "wal",
-        fsync_policy: FsyncPolicy = "every_op",
-        fsync_batch_size: int = 64,
+        fsync_batch_size: int | None = None,
         fsync_batch_ms: int | None = None,
         wal_max_bytes: int = ...,
         wal_max_ops: int = ...,
@@ -420,19 +362,50 @@ class VerifiedStore:
         sparse_scale: int | None = None,
         threads: int | None = None,
     ) -> VerifiedStore:
-        """Open the existing store in `dir_path` for writing, replaying its WAL."""
+        """A new store: in memory, or in the directory ``path`` (created if missing). ``dim=None``
+        takes the dimension of the first upsert.
+
+        Raises:
+            FileExistsError: ``path`` already holds a store (use ``load`` or ``open_or_create``).
+            StoreLockedError: another handle has ``path`` open.
+        """
+    @staticmethod
+    def load(
+        path: str | os.PathLike[str],
+        /,
+        *,
+        mmap: bool = True,
+        durability: Durability = "wal",
+        fsync_policy: FsyncPolicy = "every_op",
+        fsync_batch_size: int | None = None,
+        fsync_batch_ms: int | None = None,
+        wal_max_bytes: int = ...,
+        wal_max_ops: int = ...,
+        auto_compact_tombstone_ratio: float | None = None,
+        sparse_scale: int | None = None,
+        threads: int | None = None,
+    ) -> VerifiedStore:
+        """Open the existing store in the directory `path` for writing, replaying its WAL.
+
+        Raises:
+            FileNotFoundError: `path` holds no store.
+            StoreLockedError: another handle has `path` open.
+            UnsupportedFormatError: the store has another on-disk format version.
+            CorruptIndexError: a file is damaged or missing.
+        """
     @staticmethod
     def in_memory(
+        *,
         name: str = "memory",
         dim: int | None = None,
         metric: Metric = "cosine",
-        *,
         threads: int | None = None,
     ) -> VerifiedStore:
         """A store with no directory and no WAL; ``dim=None`` infers it on first upsert."""
     @staticmethod
     def open_readonly(
-        dir_path: str,
+        path: str | os.PathLike[str],
+        /,
         *,
         mmap: bool = True,
         at_seq: int | None = None,
@@ -441,25 +414,31 @@ class VerifiedStore:
         """Open a persisted store read-only under a shared lock.
 
         With ``at_seq``, replay only WAL ops with ``seq <= at_seq`` (a point-in-time view);
-        reachable seqs run from the last checkpoint's ``last_seq`` to the final WAL frame,
-        anything else raises ``UltrafineValueError``.
+        reachable seqs run from the last checkpoint's ``last_seq`` to the final WAL frame.
 
         Any number of read-only handles may coexist, but they exclude (and are excluded by) a
-        writer: ``StoreLockedError`` is raised on conflict. Never modifies the directory (a
-        torn WAL tail is skipped in memory, not repaired). All mutations raise
-        ``ReadOnlyStoreError``. If the directory has no ``.lock`` file, no lock is taken.
+        writer. Never modifies the directory (a torn WAL tail is skipped in memory, not
+        repaired). If the directory has no ``.lock`` file, no lock is taken.
+
+        Raises:
+            FileNotFoundError: `path` holds no store.
+            StoreLockedError: a writer has `path` open.
+            UnsupportedFormatError: the store has another on-disk format version.
+            CorruptIndexError: a file is damaged or missing.
+            UltrafineValueError: ``at_seq`` is not reachable.
         """
     @staticmethod
     def open_or_create(
-        name: str,
-        dir_path: str,
+        path: str | os.PathLike[str],
+        /,
+        *,
+        name: str = "default",
         dim: int | None = None,
         metric: Metric | None = None,
-        *,
         durability: Durability = "wal",
         mmap: bool = True,
         fsync_policy: FsyncPolicy = "every_op",
-        fsync_batch_size: int = 64,
+        fsync_batch_size: int | None = None,
         fsync_batch_ms: int | None = None,
         wal_max_bytes: int = ...,
         wal_max_ops: int = ...,
@@ -467,48 +446,65 @@ class VerifiedStore:
         sparse_scale: int | None = None,
         threads: int | None = None,
     ) -> VerifiedStore:
-        """Open the store at `dir_path` if it exists, otherwise create it (metric ``cosine``
-        unless given).
+        """Open the store in the directory `path` if there is one, otherwise create it (metric
+        ``cosine`` unless given). An existing store keeps its own ``name``.
 
         Raises:
-            UltrafineValueError: ``dim`` or ``metric`` is given and differs from the existing
-                store's.
+            UltrafineValueError: ``dim``, ``metric`` or ``sparse_scale`` is given and differs
+                from the existing store's.
+            StoreLockedError: another handle has `path` open.
+            UnsupportedFormatError: the store has another on-disk format version.
+            CorruptIndexError: a file is damaged or missing.
         """
     def upsert(
         self,
-        vectors: ArrayLike | Sequence[Sequence[float]],
+        vectors: MatrixLike,
+        /,
+        *,
         payloads: Sequence[Mapping[str, object] | None] | None = None,
-        ids: Sequence[str | None] | None = None,
+        ids: Sequence[RecordIdLike | None] | None = None,
         doc_ids: Sequence[str | None] | None = None,
         sparse: Sequence[SparseInput | None] | None = None,
-    ) -> list[str]:
-        """Insert or replace records; returns the record ids (generated when not given).
+    ) -> list[RecordId]:
+        """Insert or replace records; returns the record ids. A missing id becomes a random
+        (version 4) UUID.
 
         ``sparse`` optionally gives each record a sparse part (see ``search_sparse``).
+
+        Raises:
+            UltrafineValueError: a column's length differs from the number of vectors.
         """
     def upsert_exact(
         self,
         codes: NDArray[np.int16],
         norms_q20: NDArray[np.uint64],
-        ids: Sequence[str],
+        ids: Sequence[RecordIdLike],
+        /,
+        *,
         payloads: Sequence[Mapping[str, object] | None] | None = None,
         doc_ids: Sequence[str | None] | None = None,
         sparse: Sequence[SparseInput | None] | None = None,
-    ) -> list[str]:
+    ) -> list[RecordId]:
         """Insert or replace records from exact INT16 codes + Q20.20 norms (as exported by
         ``list_page(with_vectors=True)``); the round trip is bit-identical, scores included.
 
         Codes must lie in ``[-S_REF, S_REF]`` and ``norms_q20`` below ``2**40`` (``‖x‖ < 2**20``).
         ``sparse`` rows are the stored integer weights (``list_page``'s ``sparse``), never rescaled.
+
+        Raises:
+            UltrafineValueError: a code or norm is out of range, or a column's length differs from
+                the number of rows.
         """
     def update(
         self,
-        id: str,
-        vector: ArrayLike | None = None,
+        id: RecordIdLike,
+        /,
+        *,
+        vector: VectorLike | None = None,
         payload: Mapping[str, object] | None = None,
     ) -> bool:
         """Replace the vector and/or payload of an existing record; False if missing."""
-    def delete(self, ids: Sequence[str]) -> int:
+    def delete(self, ids: Sequence[RecordIdLike], /) -> int:
         """Delete records by id; returns the number deleted."""
     def purge_expired(self) -> int:
         """Delete every record whose ``expires_at_ms <= now_ms()`` (ordinary deletes in the WAL).
@@ -516,25 +512,26 @@ class VerifiedStore:
         Expired records are already hidden from search/get/list/count, so this only reclaims
         space; returns the number purged.
         """
-    def set_clock(self, now_ms: int | None = None) -> None:
+    def set_clock(self, *, now_ms: int | None = None) -> None:
         """Freeze the TTL clock at ``now_ms`` (Unix ms), or restore the system clock."""
     def now_ms(self) -> int:
         """The TTL clock's current time in Unix milliseconds."""
-    def delete_by_doc_id(self, doc_id: str) -> int:
+    def delete_by_doc_id(self, doc_id: str, /) -> int:
         """Delete all records of a document; returns the number deleted."""
-    def delete_by_filter(self, filter: FilterLike) -> int:
+    def delete_by_filter(self, filter: FilterLike, /) -> int:
         """Delete all records matching ``filter``; returns the number deleted."""
-    def get(self, id: str) -> StoredRecord | None:
+    def get(self, id: RecordIdLike, /) -> StoredRecord | None:
         """Fetch one record by id, or None."""
-    def get_many(self, ids: Sequence[str]) -> list[StoredRecord]:
+    def get_many(self, ids: Sequence[RecordIdLike], /) -> list[StoredRecord]:
         """Fetch the existing records among `ids`."""
     def search(
         self,
-        query: ArrayLike,
-        k: int = 10,
+        query: VectorLike,
+        /,
         *,
+        k: int = 10,
         filter: FilterLike | None = None,
-        allowed_ids: Sequence[str] | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         score_threshold: float | None = None,
         threshold_on_raw: bool = False,
@@ -548,16 +545,21 @@ class VerifiedStore:
 
         Hits are ordered by (exact score desc, id asc). ``with_ties=True`` also returns every
         candidate whose exact key equals the k-th hit's (all of them, or up to ``max_results``
-        hits in total, which must be ``> k``). ``max_results`` without ``with_ties`` is rejected.
+        hits in total).
+
+        Raises:
+            UltrafineValueError: ``max_results`` is given without ``with_ties`` or is not
+                ``> k``.
         """
     def search_batch(
         self,
-        queries: ArrayLike | Sequence[Sequence[float]],
-        k: int = 10,
+        queries: MatrixLike,
+        /,
         *,
+        k: int = 10,
         filter: FilterLike | None = None,
         filters: Sequence[FilterLike | None] | None = None,
-        allowed_ids: Sequence[str] | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         score_threshold: float | None = None,
         threshold_on_raw: bool = False,
@@ -574,28 +576,36 @@ class VerifiedStore:
         ``filters`` gives each query its own filter (``None``: unfiltered) in place of
         ``filter``: queries with equal filters share one scan, and groups whose filter
         keeps few records run side by side on one thread each.
+
+        Raises:
+            UltrafineValueError: as in ``search``, or ``filters`` has another length than
+                `queries` or is given together with ``filter``.
         """
     def search_mmr(
         self,
-        query: ArrayLike,
-        k: int = 10,
+        query: VectorLike,
+        /,
         *,
+        k: int = 10,
         fetch_k: int = 20,
         lambda_mult: float = 0.5,
         filter: FilterLike | None = None,
-        allowed_ids: Sequence[str] | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         threads: int | None = None,
     ) -> SearchResult:
         """Maximal-marginal-relevance search over the `fetch_k` nearest candidates (cosine stores).
 
-        Relevance and redundancy are both cosine. Dot and L2 stores raise ``ValueError``.
+        Relevance and redundancy are both cosine.
+
+        Raises:
+            UltrafineValueError: the store's metric is not ``cosine``.
         """
     def clear(self) -> None:
         """Remove all records."""
     def compact(self) -> None:
         """Rebuild storage, dropping tombstones; ordered by ``cluster_key`` when one is set."""
-    def cluster_by(self, field: str | None) -> None:
+    def cluster_by(self, field: str | None, /) -> None:
         """Set the cluster key to `field` and compact, or with ``None`` clear it.
 
         Every later compaction (``compact`` and tombstone-ratio auto-compaction) orders records
@@ -606,57 +616,69 @@ class VerifiedStore:
         are invalidated. Stored in ``manifest.json`` like ``set_metadata``. While `field` has
         no payload index, compactions keep the current order.
 
-        Raises ``ValueError`` when `field` has no payload index, and the errors of ``compact``.
+        Raises:
+            UltrafineValueError: `field` has no payload index.
         """
     @property
     def cluster_key(self) -> str | None:
         """The payload field compaction orders records by, or ``None``."""
-    def save(self, dir_path: str) -> None:
-        """Persist the store to `dir_path`."""
-    def snapshot(self, dir_path: str) -> None:
-        """Write a consistent snapshot to `dir_path`."""
-    def backup(self, dest: str) -> int:
+    def save(self, path: str | os.PathLike[str], /) -> None:
+        """Write the store to the directory `path`."""
+    def snapshot(self, path: str | os.PathLike[str], /) -> None:
+        """Write a consistent snapshot to the directory `path`."""
+    def backup(self, path: str | os.PathLike[str], /) -> int:
         """Live backup into a new or empty directory: hard-link the current generation and copy
-        the WAL up to this handle's ``last_seq`` (returned). Needs a WAL-persisted store; use
-        ``snapshot`` otherwise. On ``open_readonly(dir, at_seq=N)`` it backs up the state at N.
+        the WAL up to this handle's ``last_seq`` (returned). On ``open_readonly(dir, at_seq=N)``
+        it backs up the state at N.
+
+        Raises:
+            UltrafineValueError: the store has no WAL directory (use ``snapshot``), or `path` is
+                not empty.
         """
-    def patch_payload(self, id: str, patch: Mapping[str, object]) -> bool:
+    def patch_payload(self, id: RecordIdLike, patch: Mapping[str, object], /) -> bool:
         """Merge `patch` into a record's payload; False if the record is missing."""
-    def create_payload_index(self, field: str, kind: PayloadIndexKind) -> None:
+    def create_payload_index(self, field: str, kind: PayloadIndexKind, /) -> None:
         """Create a payload index on `field`."""
-    def drop_payload_index(self, field: str) -> bool:
+    def drop_payload_index(self, field: str, /) -> bool:
         """Drop the payload index on `field`; False if none existed."""
-    def list_payload_indexes(self) -> dict[str, str]:
+    def list_payload_indexes(self) -> dict[str, PayloadIndexKind]:
         """Map of indexed field name to index kind."""
-    def count(self, filter: FilterLike | None = None) -> int:
-        """Count records, optionally restricted by a JSON filter."""
+    def count(self, *, filter: FilterLike | None = None) -> int:
+        """Count records, optionally restricted by a filter."""
     @property
     def sparse_scale(self) -> int | None:
         """Float → integer sparse weight scale, fixed per collection once persisted."""
     def search_sparse(
         self,
         query: SparseInput,
-        k: int = 10,
+        /,
         *,
+        k: int = 10,
         filter: FilterLike | None = None,
-        allowed_ids: Sequence[str] | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         with_ties: bool = False,
         max_results: int | None = None,
     ) -> SparseSearchResult:
         """Exact sparse top-k by integer dot product; only records scoring > 0 are returned,
-        ordered by (score desc, id asc). Equal to brute force. ``with_ties`` / ``max_results`` as in ``search``; the count of k-th-score
-        ties left out is ``stats["ties_beyond_k"]``."""
+        ordered by (score desc, id asc). Equal to brute force. ``with_ties`` / ``max_results`` as
+        in ``search``; the count of k-th-score ties left out is ``stats["ties_beyond_k"]``.
+
+        Raises:
+            UltrafineValueError: a weight is negative or does not fit the store's scale (see
+                ``SparseInput``), or ``max_results`` as in ``search``.
+        """
     def search_hybrid(
         self,
-        query: ArrayLike,
+        query: VectorLike,
         sparse: SparseInput,
-        k: int = 10,
+        /,
         *,
+        k: int = 10,
         w_dense: int = 1,
         w_sparse: int = 1,
         filter: FilterLike | None = None,
-        allowed_ids: Sequence[str] | None = None,
+        allowed_ids: Sequence[RecordIdLike] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
         threads: int | None = None,
         with_ties: bool = False,
@@ -667,17 +689,18 @@ class VerifiedStore:
         lists), ties by id. ``w_dense`` / ``w_sparse`` are integers in ``0..2**32`` over the
         presented scores: ``cos`` in ``[-1, 1]``, ``sparse`` the integer ``search_sparse`` score.
         Options as in ``search``, without ``score_threshold``, ``threshold_on_raw`` and
-        ``dedup_by_doc_id``."""
-    def get_sparse(self, id: str) -> SparseRow | None:
-        """The stored sparse part of a visible record, or ``None``.
+        ``dedup_by_doc_id``.
 
         Raises:
-            StorePoisonedError: the handle is poisoned."""
-    def state_hash(self, now_ms: int | None = None) -> bytes:
+            UltrafineValueError: the store's metric is not ``cosine``, or as in ``search_sparse``.
+        """
+    def get_sparse(self, id: RecordIdLike, /) -> SparseRow | None:
+        """The stored sparse part of a visible record, or ``None``."""
+    def state_hash(self, *, now_ms: int | None = None) -> bytes:
         """32-byte BLAKE3 fingerprint of the logical live state.
 
         Equal iff two stores hold the same visible records (id, doc_id, exact vector, norm,
-        payload), regardless of upsert order, deletes, ``compact()``, checkpoints, reopen or
+        sparse part, payload), regardless of upsert order, deletes, ``compact()``, checkpoints, reopen or
         mmap. Payload key order and ``-0.0`` vs ``0.0`` do not matter; payload indexes are not
         state. Records expired at ``now_ms`` (default: the store clock) are excluded, so
         replicas should pass one shared instant.
@@ -689,24 +712,33 @@ class VerifiedStore:
 
         Re-checks every ``payloads.bin`` frame (CRC32 + JSON), every WAL frame (CRC32,
         sequence, decoding), the ``index.ufv`` / ``exact_i16.bin`` header and layout sizes,
-        and every 64 KiB block of every generation file against ``checksums.bin`` (older
-        generations without it report ``"unchecked"``). Damage is reported, not raised.
-        Only flushed WAL frames are seen. Raises ``UltrafineValueError`` for in-memory stores.
+        and every 64 KiB block of every generation file against ``checksums.bin``. Damage is
+        reported, not raised. Only flushed WAL frames are seen.
+
+        Raises:
+            UltrafineValueError: the store has no directory.
         """
     def scrub(
-        self, cursor: ScrubCursor | None = None, max_bytes: int = 64 * 1024 * 1024
+        self, *, cursor: ScrubCursor | None = None, max_bytes: int = ...
     ) -> ScrubProgress:
-        """Re-hash up to ``max_bytes`` (at least one block) of Main and its delta chunks.
+        """Re-hash up to ``max_bytes`` (default 64 MiB, at least one block) of Main and its delta
+        chunks.
 
         Resume with ``cursor=progress["next"]`` until it is ``None``; each call holds the
-        read lock only for its own budget. Raises ``CorruptIndexError`` if ``checksums.bin``
-        itself is damaged and ``UltrafineValueError`` for in-memory stores.
+        read lock only for its own budget.
+
+        Raises:
+            CorruptIndexError: ``checksums.bin`` itself is damaged or missing.
+            UltrafineValueError: the store has no directory.
         """
     @staticmethod
-    def verify_dir(dir_path: str) -> VerifyReport:
+    def verify_dir(path: str | os.PathLike[str], /) -> VerifyReport:
         """Like ``verify()`` without opening the store (works on stores too damaged to open).
 
-        Takes a shared lock, so raises ``StoreLockedError`` while a writer is open.
+        Raises:
+            FileNotFoundError: `path` holds no store.
+            StoreLockedError: a writer has `path` open.
+            UnsupportedFormatError: the store has another on-disk format version.
         """
     def checkpoint(self) -> None:
         """Write a checkpoint and truncate the WAL."""
@@ -715,8 +747,11 @@ class VerifiedStore:
     def close(self) -> None:
         """Sync the WAL and release the directory lock. Idempotent.
 
-        If the final sync fails the store is poisoned, closed anyway and the error raised; the
-        sync is never retried. Reopen the store to recover what reached disk.
+        If the final sync fails the store is poisoned and closed anyway; the sync is never
+        retried. Reopen the store to recover what reached disk.
+
+        Raises:
+            OSError: the final sync failed.
         """
     def __enter__(self) -> VerifiedStore: ...
     @property
@@ -728,18 +763,21 @@ class VerifiedStore:
     @property
     def metadata(self) -> dict[str, str]:
         """User metadata stored in ``manifest.json`` (a copy; empty if unset)."""
-    def set_metadata(self, mapping: dict[str, str]) -> None:
+    def set_metadata(self, metadata: Mapping[str, str], /) -> None:
         """Replace all user metadata (<=64 keys, keys 1..=128 bytes, values <=4096 bytes).
 
-        Persisted by rewriting only the manifest's metadata when a manifest exists; a fresh
-        ``auto_persist`` store checkpoints instead. Raises ``StoreClosedError`` after close.
+        A directory store persists it before returning.
+
+        Raises:
+            UltrafineValueError: a limit is exceeded or a key is empty.
         """
     def __exit__(
         self,
-        _exc_type: type[BaseException] | None = None,
-        _exc_val: BaseException | None = None,
-        _exc_tb: TracebackType | None = None,
-    ) -> bool: ...
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        exc_tb: TracebackType | None = None,
+        /,
+    ) -> Literal[False]: ...
     def info(self) -> StoreInfo:
         """Brief store summary."""
     def __len__(self) -> int: ...
@@ -760,12 +798,14 @@ class VerifiedStore:
     def is_payload_disk_backed(self) -> bool: ...
     def list(
         self,
+        *,
         filter: FilterLike | None = None,
         limit: int | None = None,
     ) -> builtins.list[StoredRecord]:
         """List records, optionally filtered and limited."""
     def list_page(
         self,
+        *,
         filter: FilterLike | None = None,
         limit: int = 1000,
         cursor: ListCursor | None = None,
@@ -775,7 +815,10 @@ class VerifiedStore:
 
         Each page costs O(limit), not O(n). Records unchanged during the walk appear exactly
         once; a record re-upserted mid-walk may appear again (it moves to a later slot).
-        ``compact()``, ``clear()`` or reopening invalidates cursors (``UltrafineValueError``).
+        ``compact()``, ``clear()`` or reopening invalidates cursors.
+
+        Raises:
+            UltrafineValueError: ``cursor`` is stale or ``limit`` is ``0``.
 
         Example::
 
@@ -790,7 +833,7 @@ class VerifiedStore:
 def _close_open_stores() -> None:
     """Close every store this process still has open (registered with ``atexit``)."""
 
-def set_fsync_enabled(enabled: bool) -> None:
+def set_fsync_enabled(enabled: bool, /) -> None:
     """Enable (default) or disable every fsync / fdatasync barrier, process-wide.
 
     Disabled, nothing is synced: not WAL appends, checkpoints, index / payload / manifest
@@ -802,24 +845,28 @@ def set_fsync_enabled(enabled: bool) -> None:
 def fsync_enabled() -> bool:
     """Whether durability barriers are currently issued."""
 
+def record_id_from_name(name: str, /) -> RecordId:
+    """The record id of any string: its version 5 UUID under a fixed ultrafine-vec namespace.
 
-class FusedHit(TypedDict):
-    id: str
-    num: int
-    den: int
-    """The exact fused score is ``num / den`` (reduced); order and ties use the fraction."""
-    score: float
-    """``num / den`` as a float, for display only."""
-    ranks: list[int | None]
-    """1-based rank in each input list, ``None`` where absent."""
+    The store does not keep `name`. 122 bits of a SHA-1 digest: two names collide by chance with
+    probability about ``n**2 / 2**123`` among ``n`` names, but someone who chooses the names can
+    construct a collision.
+    """
 
 def rrf_fuse(
-    lists: Sequence[Sequence[str]],
+    lists: Sequence[Sequence[RecordIdLike]],
+    /,
+    *,
     k: int = 60,
     weights: Sequence[int] | None = None,
     limit: int | None = None,
 ) -> list[FusedHit]:
     """Exact weighted Reciprocal Rank Fusion: ``sum_m w_m / (k + rank_m)`` over the lists
     holding each id, compared by exact integer cross-multiplication, ties by id. The result is
-    independent of the order of ``lists``. Raises ``UltrafineValueError`` on a repeated id
-    within a list or inputs that could overflow the exact comparison (e.g. many long lists)."""
+    independent of the order of ``lists``.
+
+    Raises:
+        UltrafineValueError: an id repeats within a list, ``k`` is ``0``, ``weights`` has another
+            length than ``lists``, or the inputs could overflow the exact comparison (e.g. many
+            long lists).
+    """

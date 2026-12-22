@@ -1,22 +1,22 @@
 //! Construction and the open/load path of `VerifiedStore` (entry point: `StoreOptions`).
 
 use super::VerifiedStore;
-use super::chunks::{DiskLayout, load_layout};
+use super::chunks::{DiskLayout, Loaded, load_layout};
 use super::ids::LazyIds;
 use super::inner::StoreInner;
 use super::options::Durability;
-use super::persist::{build_loaded_slot_maps, fresh_layout_epoch};
+use super::persist::fresh_layout_epoch;
 use super::query::SearchTelemetry;
 use super::write::resolve_sparse_scale;
 use crate::disk::config::StoreConfig;
 use crate::disk::manifest::{read_manifest, write_manifest_atomic};
 use crate::disk::wal::{DirLock, WalWriter, replay_wal_with};
 use crate::error::{Result, UltrafineError};
-use crate::filter::index::MetaLayers;
+use crate::filter::index::{MetaLayers, MetadataIndex};
 use crate::payload::PayloadStore;
 use crate::sparse::SparseLayers;
 use crate::threads::ThreadBudget;
-use crate::ttl::SystemClock;
+use crate::ttl::{ExpiryLayers, SystemClock};
 use crate::types::Metric;
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
@@ -51,7 +51,7 @@ impl VerifiedStore {
             vectors: None,
             slot_to_id: ChunkedVec::new(),
             slot_to_doc_id: ChunkedVec::new(),
-            ids: LazyIds::with_unique_hint(Some(true)),
+            ids: LazyIds::new(true),
             payloads: PayloadStore::new_memory(),
             meta_index: Arc::new(MetaLayers::new()),
             doc_norms_q20: ChunkedVec::new(),
@@ -121,23 +121,8 @@ impl VerifiedStore {
         }
         let sparse_scale = resolve_sparse_scale(manifest.sparse_scale, config.sparse_scale)?;
         let loaded = load_layout(dir_path, &manifest, use_mmap)?;
-        let (state, vectors, payloads, sparse, mut disk) = (
-            loaded.state,
-            loaded.vectors,
-            loaded.payloads,
-            loaded.sparse,
-            loaded.disk,
-        );
-        let (meta_index, live_count, some_doc_id_count, expiry) =
-            build_loaded_slot_maps(&state, &payloads)?;
-        let unique_hint = if some_doc_id_count == 0 {
-            Some(true)
-        } else if some_doc_id_count < live_count {
-            Some(false)
-        } else {
-            manifest.unique_doc_ids
-        };
-
+        let live_count = loaded.ids.len() - loaded.tombstones.count_ones_range(0..loaded.ids.len());
+        let meta_index = index_payloads(&loaded)?;
         let wal_path = dir_path.join(&manifest.wal_file);
         let mut replay =
             replay_wal_with(&wal_path, manifest.gen_id, manifest.last_seq, !read_only)?;
@@ -170,22 +155,23 @@ impl VerifiedStore {
                 .unwrap_or(crate::disk::wal::WAL_HEADER_LEN as u64)
         });
 
-        let max_norm_q20 = state.doc_norms_q20.iter().copied().max().unwrap_or(0);
+        let max_norm_q20 = loaded.norms.iter().copied().max().unwrap_or(0);
         let layout_epoch = fresh_layout_epoch();
+        let mut disk = loaded.disk;
         disk.epoch = layout_epoch;
         let mut inner = StoreInner {
-            name: state.name,
-            metric: state.metric,
-            dim: state.dim,
-            vectors,
-            slot_to_id: ChunkedVec::from_vec(state.slot_to_id),
-            slot_to_doc_id: ChunkedVec::from_vec(state.slot_to_doc_id),
-            ids: LazyIds::with_unique_hint(unique_hint),
-            payloads,
+            name: manifest.name.clone(),
+            metric: manifest.metric,
+            dim: manifest.dim,
+            vectors: loaded.vectors,
+            slot_to_id: ChunkedVec::from_vec(loaded.ids),
+            slot_to_doc_id: ChunkedVec::from_vec(loaded.doc_ids),
+            ids: LazyIds::new(manifest.unique_doc_ids),
+            payloads: loaded.payloads,
             meta_index: Arc::new(MetaLayers::from_main(meta_index)),
-            doc_norms_q20: ChunkedVec::from_vec(state.doc_norms_q20),
+            doc_norms_q20: ChunkedVec::from_vec(loaded.norms),
             max_norm_q20,
-            tombstones: ChunkedBitset::from_bools(&state.tombstones),
+            tombstones: loaded.tombstones,
             live_count,
             persist_dir: Some(dir_path.to_path_buf()),
             durability,
@@ -199,10 +185,10 @@ impl VerifiedStore {
             metadata: manifest.metadata.clone(),
             cluster_key: manifest.cluster_key.clone(),
             layout_epoch,
-            expiry: Arc::new(expiry),
+            expiry: Arc::new(ExpiryLayers::from_entries(&loaded.expiries)),
             clock: Arc::new(SystemClock),
             applied_wal_len,
-            sparse: Arc::new(SparseLayers::from_main(sparse)),
+            sparse: Arc::new(SparseLayers::from_main(loaded.sparse)),
             sparse_scale,
             wal_sync: Arc::default(),
             pending_sync: None,
@@ -244,4 +230,24 @@ impl VerifiedStore {
             owner_pid: std::process::id(),
         })
     }
+}
+
+/// The payload indexes of a loaded store. The id index is not built here: it is built on first
+/// use (`StoreInner::ids`).
+fn index_payloads(loaded: &Loaded) -> Result<MetadataIndex> {
+    let mut index = MetadataIndex::new();
+    for (field, kind) in &loaded.indexed_fields {
+        index.create_empty_field(field.clone(), *kind);
+    }
+    let has_fields = index.has_fields();
+    for slot in (0..loaded.ids.len()).filter(|&s| !loaded.tombstones.get(s)) {
+        if has_fields {
+            loaded
+                .payloads
+                .with_value(slot, |payload| index.insert_slot(slot, payload))?;
+        } else {
+            index.mark_live_only(slot);
+        }
+    }
+    Ok(index)
 }

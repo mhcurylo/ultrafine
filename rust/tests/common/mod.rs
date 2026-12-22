@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod ids;
+
 use ultrafine_vec::{
     FilterExpr, FloatElem, HybridSearchOptions, Result, SearchOptions, SparseSearchOptions,
     StoreSearchResult, VerifiedStore,

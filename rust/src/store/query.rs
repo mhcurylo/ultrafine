@@ -173,13 +173,13 @@ impl VerifiedStore {
                     || (!guard.tombstones.get(slot)
                         && expired.is_none_or(|e| !e.contains(slot as u32)))
             },
-            |slot| ids[slot].as_deref(),
+            |slot| ids[slot],
             policy,
         );
         let mut hits = Vec::with_capacity(top.len());
         for (slot, score) in top {
             hits.push(SparseSearchHit {
-                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                id: guard.slot_to_id[slot],
                 doc_id: guard.slot_to_doc_id[slot].clone(),
                 score,
                 payload: guard.payloads.read_value(slot)?,
@@ -271,7 +271,7 @@ impl VerifiedStore {
             let key = i128::from(w_dense) * i128::from(dot)
                 + i128::from(w_sparse) * i128::from(S_REF) * i128::from(S_REF) * i128::from(s);
             hits.push(HybridSearchHit {
-                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                id: guard.slot_to_id[slot],
                 doc_id: guard.slot_to_doc_id[slot].clone(),
                 score: key as f64 / s_ref_sq,
                 dense_score: dot as f64 / s_ref_sq,
@@ -590,7 +590,7 @@ impl VerifiedStore {
             let cos = cosine_value(d).clamp(-1.0, 1.0);
             let payload = guard.payloads.read_value(slot)?;
             hits.push(StoreSearchHit {
-                id: guard.slot_to_id[slot].clone().unwrap_or_default(),
+                id: guard.slot_to_id[slot],
                 doc_id: guard.slot_to_doc_id[slot].clone(),
                 score: cos.clamp(0.0, 1.0),
                 raw_score: cos,

@@ -1,5 +1,9 @@
 //! Closed-store semantics and manifest user metadata.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::rid;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -27,7 +31,7 @@ fn vec_for(seed: u64) -> Vec<f32> {
 
 fn rec(id: &str, seed: u64) -> UpsertRecord {
     UpsertRecord::new(vec_for(seed))
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_payload(json!({"k": seed}))
 }
 
@@ -73,7 +77,7 @@ fn close_is_idempotent_and_reads_keep_working() {
     store.flush().unwrap();
 
     assert_eq!(store.len(), 2);
-    assert!(store.get("a").unwrap().is_some());
+    assert!(store.get(rid("a")).unwrap().is_some());
     assert_eq!(store.count(None).unwrap(), 2);
     let res = store
         .search(&vec_for(1), &SearchOptions::default())
@@ -111,17 +115,17 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
         assert!(is_closed(store.upsert(vec![rec("x", 3)])));
         assert!(is_closed(store.upsert::<f32>(Vec::new())));
         assert!(is_closed(store.upsert(vec![
-            UpsertRecord::<f64>::new(vec![0.5; DIM]).with_id("y")
+            UpsertRecord::<f64>::new(vec![0.5; DIM]).with_id(rid("y"))
         ])));
-        assert!(is_closed(store.update("a", Some(&vec_for(9)), None)));
-        assert!(is_closed(store.update::<f32>("missing", None, None)));
-        assert!(is_closed(store.replace_payload("a", json!({"z": 2}))));
-        assert!(is_closed(store.patch_payload("a", json!({"z": 1}))));
+        assert!(is_closed(store.update(rid("a"), Some(&vec_for(9)), None)));
+        assert!(is_closed(store.update::<f32>(rid("missing"), None, None)));
+        assert!(is_closed(store.replace_payload(rid("a"), json!({"z": 2}))));
+        assert!(is_closed(store.patch_payload(rid("a"), json!({"z": 1}))));
         assert!(is_closed(
             store.create_payload_index("k", FieldIndexType::Integer)
         ));
         assert!(is_closed(store.drop_payload_index("k")));
-        assert!(is_closed(store.delete(&["a".to_string()])));
+        assert!(is_closed(store.delete(&[rid("a")])));
         assert!(is_closed(store.delete_by_doc_id("d")));
         assert!(is_closed(store.delete_by_filter(&FilterExpr::Eq {
             key: "k".into(),
@@ -139,7 +143,7 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
         // lock released: a new writer can load and sees the pre-close state.
         let again = VerifiedStore::options().mmap(false).load(&dir).unwrap();
         assert_eq!(again.len(), 1);
-        assert!(again.get("a").unwrap().is_some());
+        assert!(again.get(rid("a")).unwrap().is_some());
         again.upsert(vec![rec("b", 2)]).unwrap();
     }
 }
@@ -159,7 +163,7 @@ fn ops_before_close_survive_with_relaxed_fsync() {
         store.upsert(vec![rec("a", 1)]).unwrap();
         store.checkpoint().unwrap();
         store.upsert(vec![rec("b", 2), rec("c", 3)]).unwrap();
-        store.delete(&["a".to_string()]).unwrap();
+        store.delete(&[rid("a")]).unwrap();
         store.close().unwrap();
         let reloaded = VerifiedStore::options()
             .mmap(false)
@@ -167,8 +171,10 @@ fn ops_before_close_survive_with_relaxed_fsync() {
             .load(tmp.path())
             .unwrap();
         assert_eq!(reloaded.len(), 2);
-        assert!(reloaded.get("a").unwrap().is_none());
-        assert!(reloaded.get("b").unwrap().is_some() && reloaded.get("c").unwrap().is_some());
+        assert!(reloaded.get(rid("a")).unwrap().is_none());
+        assert!(
+            reloaded.get(rid("b")).unwrap().is_some() && reloaded.get(rid("c")).unwrap().is_some()
+        );
     }
 }
 
@@ -257,7 +263,7 @@ fn metadata_survives_checkpoint_compact_and_save() {
     store.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
     store.set_metadata(md(&[("m", "1")])).unwrap();
     store.checkpoint().unwrap();
-    store.delete(&["a".to_string()]).unwrap();
+    store.delete(&[rid("a")]).unwrap();
     store.compact().unwrap();
     let other = tmp.path().join("other");
     store.save(&other).unwrap();
@@ -292,29 +298,64 @@ fn metadata_without_auto_persist_updates_existing_manifest_only() {
     assert_eq!(r.metadata(), md(&[("a", "2")]));
 }
 
+/// A directory of another format version is refused by every way in, and left as it was.
 #[test]
-fn manifest_without_metadata_key_loads() {
+fn other_format_versions_are_refused_and_left_alone() {
     let tmp = TempDir::new().unwrap();
     let store = open(tmp.path(), true, StoreConfig::default());
     store.upsert(vec![rec("a", 1)]).unwrap();
-    store.checkpoint().unwrap();
     store.close().unwrap();
+    drop(store);
     let path = tmp.path().join("manifest.json");
-    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    // empty metadata is not serialized at all (old-format manifest)
-    assert!(v.get("metadata").is_none());
-    v.as_object_mut().unwrap().remove("metadata");
-    std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
-    let r = VerifiedStore::options()
-        .mmap(false)
-        .load(tmp.path())
-        .unwrap();
-    assert!(r.metadata().is_empty());
-    assert_eq!(r.len(), 1);
-    r.set_metadata(md(&[("k", "v")])).unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(v["metadata"]["k"], "v");
-    assert_eq!(v["format_version"], 1);
+    // The manifest of version 1 has fields this version does not know, and lacks others.
+    let old = br#"{"format_version":1,"gen_id":7,"wal_file":"wal_000007.bin","dim":4,"metric":"cosine","last_seq":0}"#;
+    // A generation the manifest does not name: opening a readable store would remove it.
+    std::fs::create_dir(tmp.path().join("gen_000099")).unwrap();
+    let names = || {
+        let mut v: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        v.sort();
+        v
+    };
+    let mut newer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    newer["format_version"] = json!(3);
+    for (want, manifest) in [(1, old.to_vec()), (3, serde_json::to_vec(&newer).unwrap())] {
+        std::fs::write(&path, &manifest).unwrap();
+        let before = names();
+        let o = || VerifiedStore::options().mmap(false);
+        let refused = |what: &str, r: ultrafine_vec::Result<()>| match r {
+            Err(UltrafineError::UnsupportedFormat { found, supported }) => {
+                assert_eq!((found, supported), (want, 2), "{what}");
+            }
+            other => panic!("{what}: {other:?}"),
+        };
+        refused("load", o().load(tmp.path()).map(|_| ()));
+        refused(
+            "open_or_create",
+            o().name("s")
+                .dim(DIM)
+                .metric(Metric::Cosine)
+                .open_or_create(tmp.path())
+                .map(|_| ()),
+        );
+        refused("open_readonly", o().open_readonly(tmp.path()).map(|_| ()));
+        refused(
+            "verify_dir",
+            VerifiedStore::verify_dir(tmp.path()).map(|_| ()),
+        );
+        let mem = VerifiedStore::options()
+            .name("m")
+            .dim(DIM)
+            .metric(Metric::Cosine)
+            .in_memory()
+            .unwrap();
+        refused("save over it", mem.save(tmp.path()));
+        assert_eq!(names(), before);
+        assert_eq!(std::fs::read(&path).unwrap(), manifest);
+    }
 }
 
 #[test]

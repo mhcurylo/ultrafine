@@ -1,6 +1,5 @@
 """ultrafine `VerifiedStore`, cosine, f32 ingest. Scores are `raw_score` (not the clamped
-`score`). Ids are zero-padded strings, so the store's `(score desc, id asc)` order equals
-integer id order on ties."""
+`score`). Ties are in integer id order."""
 
 from __future__ import annotations
 
@@ -9,14 +8,6 @@ from pathlib import Path
 from ultrafine_vec import VerifiedStore
 
 from . import F32, I64, Hits
-
-WIDTH = 6
-
-
-def _sid(i: int) -> str:
-    if not 0 <= i < 10**WIDTH:
-        raise ValueError(f"id {i} does not fit {WIDTH} digits")
-    return f"{i:0{WIDTH}d}"
 
 
 class Uf:
@@ -37,10 +28,10 @@ class Uf:
         self.add(D, ids)
 
     def add(self, D: F32, ids: I64) -> None:
-        self.st.upsert(D, ids=[_sid(int(i)) for i in ids])
+        self.st.upsert(D, ids=ids.tolist())
 
     def delete(self, ids: I64) -> None:
-        n = self.st.delete([_sid(int(i)) for i in ids])
+        n = self.st.delete(ids.tolist())
         if n != len(ids):
             raise RuntimeError(f"deleted {n} of {len(ids)} ids")
 

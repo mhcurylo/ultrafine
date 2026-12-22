@@ -41,10 +41,10 @@ from ultrafine_vec import VerifiedStore
 
 vecs = np.random.randn(4, 384).astype(np.float32)
 
-with VerifiedStore.open_or_create("docs", "./db", metric="cosine") as store:
+with VerifiedStore.open_or_create("./db", metric="cosine") as store:
     store.upsert(
         vecs,
-        ids=["d0", "d1", "d2", "d3"],
+        ids=[0, 1, 2, 3],
         payloads=[
             {"tenant": "acme", "year": 2025}, {"tenant": "beta", "year": 2024},
             {"tenant": "acme", "year": 2026}, {"tenant": "acme", "year": 2023},
@@ -69,7 +69,7 @@ Full API, sparse/hybrid search, and adapter documentation: [`PYTHON_LIBRARY.md`]
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `UFD1`, `store_state.bin`, `UFS1`) may change between minor releases, and no migration tool ships (see [`DECISIONS.md` D-109](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). `0.3.1` opens stores written by `0.2.x`; `0.2.x` does not open a store that `0.3.1` has checkpointed into delta chunks. `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. `VerifiedIndex` directories from `0.3.x` still load. `list_page` and `upsert_exact` provide logical export and import.
 
 ## Links
 

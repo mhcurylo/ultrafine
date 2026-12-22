@@ -13,6 +13,7 @@ use ultrafine_vec::{
 use ultrafine_vec::{INLINE, Threads};
 
 mod common;
+use common::ids::{IdName, rid};
 use common::{SearchRows, sparse_of};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
@@ -78,7 +79,7 @@ fn store(metric: Metric, docs: &[(String, String, Vec<f32>, u64)]) -> VerifiedSt
                 .iter()
                 .map(|&i| {
                     UpsertRecord::new(docs[i].2.clone())
-                        .with_id(docs[i].0.clone())
+                        .with_id(rid(docs[i].0.clone()))
                         .with_doc_id(docs[i].1.clone())
                         .with_payload(json!({ "g": docs[i].3 }))
                 })
@@ -111,7 +112,7 @@ fn records(s: &VerifiedStore) -> Vec<Rec> {
         .zip(page.vectors.unwrap())
         .map(|(r, v)| Rec {
             g: r.payload["g"].as_u64().unwrap_or(0),
-            id: r.id,
+            id: r.id.name(),
             doc_id: r.doc_id.unwrap_or_default(),
             codes: v.codes,
             norm: v.norm_q20,
@@ -139,7 +140,7 @@ fn query_ints(q: &[f32]) -> (Vec<i16>, u64) {
         .metric(Metric::Dot)
         .in_memory()
         .unwrap();
-    s.upsert(vec![UpsertRecord::new(q.to_vec()).with_id("q")])
+    s.upsert(vec![UpsertRecord::new(q.to_vec()).with_id(rid("q"))])
         .unwrap();
     let r = records(&s).pop().unwrap();
     (r.codes, r.norm)
@@ -214,7 +215,7 @@ fn queries(docs: &[(String, String, Vec<f32>, u64)]) -> Vec<Vec<f32>> {
 }
 
 fn ids(r: &ultrafine_vec::StoreSearchResult) -> Vec<String> {
-    r.hits.iter().map(|h| h.id.clone()).collect()
+    r.hits.iter().map(|h| h.id.name()).collect()
 }
 
 #[test]
@@ -362,7 +363,7 @@ fn dedup_and_threshold_count_post_filter_ties() {
                 .hits
                 .iter()
                 .filter(|h| thresh.is_none_or(|t| h.score > t))
-                .map(|h| h.id.clone())
+                .map(|h| h.id.name())
                 .collect();
             for k in [1usize, 2, 4, 7, 20] {
                 for p in policies(k) {
@@ -423,7 +424,7 @@ fn sparse_policies_match_brute_force() {
                 .iter()
                 .map(|(id, g, t)| {
                     UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
-                        .with_id(id.clone())
+                        .with_id(rid(id.clone()))
                         .with_payload(json!({ "g": g }))
                         .with_sparse(
                             ultrafine_vec::SparseVector::new(
@@ -476,7 +477,7 @@ fn sparse_policies_match_brute_force() {
                         });
                     }
                     let r = s.search_sparse(&q, &sparse_of(&o)).unwrap();
-                    let got: Vec<String> = r.hits.iter().map(|h| h.id.clone()).collect();
+                    let got: Vec<String> = r.hits.iter().map(|h| h.id.name()).collect();
                     assert_eq!(got, want, "sparse k={k} {p:?} filt={filtered}");
                     assert_eq!(r.stats.ties_beyond_k, ties, "sparse k={k} {p:?}");
                 }

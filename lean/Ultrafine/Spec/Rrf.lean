@@ -4,8 +4,8 @@ import Ultrafine.Guard.Rrf
 # Spec: exact reciprocal-rank-fusion order
 
 Each fused score is a fraction `num / den` plus a record id. Records sort by value, larger
-first, compared by cross-multiplication; equal values sort by smaller id. Ids are `Nat` here.
-Rust compares id strings lexicographically, which is also a strict total order.
+first, compared by cross-multiplication; equal values sort by smaller id. Ids are `Nat`, as Rust's
+128-bit `RecordId` values.
 
 Rust: `rust/src/rrf.rs`. The accumulation of `num / den` is checked in Rust against a
 common-denominator oracle (`rrf::tests::exact_order_matches_rational_brute_force`). It is

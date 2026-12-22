@@ -13,18 +13,19 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore
 
 from .._native import VerifiedStore
+from ._ids import split_record, tag_payload, to_record_id
 from ._kwargs import reject_unknown_kwargs
 
 if TYPE_CHECKING:
-    from .._native import Durability, Metric, SearchHit, StoredRecord
+    from ..types import Durability, Metric, RecordId, SearchHit, StoredRecord
 
 _CONTENT_KEY = "__ultrafine_page_content__"
 
 
 def _record_to_document(rec: StoredRecord | SearchHit) -> Document:
-    payload = dict(rec.get("payload") or {})
+    caller_id, payload = split_record(rec)
     page_content = str(payload.pop(_CONTENT_KEY, ""))
-    return Document(id=rec["id"], page_content=page_content, metadata=payload)
+    return Document(id=caller_id, page_content=page_content, metadata=payload)
 
 
 def _translate_lc_filter(
@@ -51,7 +52,11 @@ def _translate_lc_filter(
 
 
 class UltrafineVectorStore(VectorStore):
-    """LangChain `VectorStore` backed by `ultrafine_vec.VerifiedStore`."""
+    """LangChain `VectorStore` backed by `ultrafine_vec.VerifiedStore`.
+
+    Any string is a document id. One that is not itself a record id (a decimal or a lowercase
+    hyphenated UUID) is stored under `record_id_from_name(id)`; that is the id `client` shows.
+    """
 
     def __init__(
         self,
@@ -69,15 +74,15 @@ class UltrafineVectorStore(VectorStore):
             self._store = _store
         elif persist_directory is not None:
             self._store = VerifiedStore.open_or_create(
-                "langchain",
-                str(persist_directory),
+                persist_directory,
+                name="langchain",
                 dim=dim,
                 metric=metric,
                 durability=durability,
                 mmap=mmap,
             )
         else:
-            self._store = VerifiedStore.in_memory("langchain", dim=dim, metric=metric)
+            self._store = VerifiedStore.in_memory(name="langchain", dim=dim, metric=metric)
 
     @property
     def embeddings(self) -> Embeddings:
@@ -114,8 +119,14 @@ class UltrafineVectorStore(VectorStore):
         vecs = np.ascontiguousarray(
             self._embedding.embed_documents(texts), dtype=np.float32
         )
-        payloads = [{**doc.metadata, _CONTENT_KEY: doc.page_content} for doc in documents]
-        return self._store.upsert(vecs, payloads=payloads, ids=resolved_ids)
+        payloads = [
+            tag_payload({**doc.metadata, _CONTENT_KEY: doc.page_content}, doc_id)
+            for doc, doc_id in zip(documents, resolved_ids)
+        ]
+        self._store.upsert(
+            vecs, payloads=payloads, ids=[to_record_id(i) for i in resolved_ids]
+        )
+        return resolved_ids
 
     def add_texts(
         self,
@@ -148,23 +159,23 @@ class UltrafineVectorStore(VectorStore):
         if ids is None:
             self._store.clear()
             return True
-        self._store.delete([str(i) for i in ids])
+        self._store.delete([to_record_id(str(i)) for i in ids])
         return True
 
     def get_by_ids(self, ids: Sequence[str], /) -> list[Document]:
-        recs = self._store.get_many([str(i) for i in ids])
+        recs = self._store.get_many([to_record_id(str(i)) for i in ids])
         return [_record_to_document(r) for r in recs]
 
     def _resolve_filter(
         self, filter: Any
-    ) -> tuple[dict[str, Any] | None, list[str] | None, bool]:
+    ) -> tuple[dict[str, Any] | None, list[RecordId] | None, bool]:
         expr, pred = _translate_lc_filter(filter)
         if pred is None:
             return expr, None, False
         allowed = [
             rec["id"]
             for rec in self._store.list()
-            if pred({k: v for k, v in rec["payload"].items() if k != _CONTENT_KEY})
+            if pred(_record_to_document(rec).metadata)
         ]
         return None, allowed, len(allowed) == 0
 
@@ -296,7 +307,7 @@ class UltrafineVectorStore(VectorStore):
         return store
 
     def save(self, dir_path: str | Path) -> None:
-        self._store.save(str(dir_path))
+        self._store.save(dir_path)
 
     @classmethod
     def load(
@@ -307,5 +318,5 @@ class UltrafineVectorStore(VectorStore):
         mmap: bool = True,
         durability: Durability = "wal",
     ) -> "UltrafineVectorStore":
-        native = VerifiedStore.load(str(dir_path), mmap=mmap, durability=durability)
+        native = VerifiedStore.load(dir_path, mmap=mmap, durability=durability)
         return cls(embedding=embedding, _store=native)

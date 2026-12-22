@@ -2,6 +2,10 @@
 //! index (kind implied by the filter value). Results equal a payload scan for every filter
 //! shape, including values whose type differs from the implied kind.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid};
+
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::{
@@ -40,7 +44,7 @@ fn store() -> VerifiedStore {
         (0..400)
             .map(|i| {
                 UpsertRecord::new(vec![1.0, (i % 7) as f32, (i % 3) as f32 - 1.0])
-                    .with_id(format!("r{i:03}"))
+                    .with_id(rid(format!("r{i:03}")))
                     .with_payload(payload(i))
             })
             .collect(),
@@ -75,7 +79,7 @@ fn ids(s: &VerifiedStore, f: &FilterExpr) -> Vec<String> {
     s.list(Some(f), None)
         .unwrap()
         .into_iter()
-        .map(|r| r.id)
+        .map(|r| r.id.name())
         .collect()
 }
 
@@ -86,7 +90,7 @@ fn filters_index_their_keys_and_match_a_payload_scan() {
         .list(None, None)
         .unwrap()
         .into_iter()
-        .map(|r| (r.id, r.payload))
+        .map(|r| (r.id.name(), r.payload))
         .collect();
     for js in FILTERS {
         let f = FilterExpr::from_json(js).unwrap();
@@ -99,7 +103,7 @@ fn filters_index_their_keys_and_match_a_payload_scan() {
         assert_eq!(ids(&s, &f), want, "indexed {js}");
         assert_eq!(s.count(Some(&f)).unwrap(), want.len(), "{js}");
         let page = s.list_page(Some(&f), 1000, None, false).unwrap();
-        let paged: Vec<String> = page.records.into_iter().map(|r| r.id).collect();
+        let paged: Vec<String> = page.records.into_iter().map(|r| r.id.name()).collect();
         assert_eq!(paged, want, "list_page {js}");
         let opts = SearchOptions::default().with_k(1000).with_filter(f.clone());
         let mut got: Vec<String> = s
@@ -107,7 +111,7 @@ fn filters_index_their_keys_and_match_a_payload_scan() {
             .unwrap()
             .hits
             .into_iter()
-            .map(|h| h.id)
+            .map(|h| h.id.name())
             .collect();
         got.sort();
         assert_eq!(got, want, "search {js}");

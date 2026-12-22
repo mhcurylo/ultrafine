@@ -284,7 +284,7 @@ def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
 
         st = VerifiedStore(name=label, dim=ds.dim, metric=ds.metric)
         for s in range(0, ds.n, 50_000):
-            st.upsert(ds.D[s : s + 50_000], ids=[str(i) for i in range(s, min(ds.n, s + 50_000))])
+            st.upsert(ds.D[s : s + 50_000], ids=range(s, min(ds.n, s + 50_000)))
         st.save(str(work / "uf_store"))
         del st
         engines: list[tuple[str, Path]] = [("ultrafine_store_mmap", work / "uf_store")]
@@ -368,7 +368,7 @@ def _store(D: np.ndarray, d: Path, policy: Policy) -> Any:
     from ultrafine_vec import VerifiedStore
 
     st = VerifiedStore(name="churn", dim=D.shape[1], metric="cosine")
-    st.upsert(D, ids=[str(i) for i in range(len(D))])
+    st.upsert(D, ids=range(len(D)))
     st.save(str(d))
     del st
     return VerifiedStore.load(str(d), mmap=True, fsync_policy=policy)
@@ -439,13 +439,13 @@ def churn(a: Any, cores: int, tmp: Path, srv: Any) -> dict[str, Any]:
                     st.search(Q[(wave * 2000 + j) % len(Q)], k=K, threads=None)
                     op = "search"
                 elif r < 15:
-                    st.upsert(D[int(rng.integers(0, n))][None, :], ids=[str(int(rng.integers(0, n)))])
+                    st.upsert(D[int(rng.integers(0, n))][None, :], ids=[int(rng.integers(0, n))])
                     op = "upsert"
                 elif r < 18:
-                    st.update(str(int(rng.integers(0, n))), vector=D[int(rng.integers(0, n))], payload={"wave": wave})
+                    st.update(int(rng.integers(0, n)), vector=D[int(rng.integers(0, n))], payload={"wave": wave})
                     op = "update"
                 else:
-                    st.delete([str(n - 1 - deleted)])
+                    st.delete([n - 1 - deleted])
                     deleted += 1
                     op = "delete"
                 ops[op].append((time.perf_counter() - t0) * 1e3)
@@ -555,9 +555,9 @@ def reader_stalls(tmp: Path, interval_ms: float = 2.0, write_interval_ms: float 
                     time.sleep(wait)
                 t_send = time.perf_counter()
                 if j % 3 == 2:
-                    st.delete([str(n - 1 - j // 3)])
+                    st.delete([n - 1 - j // 3])
                 else:
-                    st.upsert(D[int(rng.integers(0, n))][None, :], ids=[str(int(rng.integers(0, n // 2)))])
+                    st.upsert(D[int(rng.integers(0, n))][None, :], ids=[int(rng.integers(0, n // 2))])
                 writes.append((t_sched, t_send, time.perf_counter()))
             marks.append((time.perf_counter(), "settle"))
             time.sleep(0.5)
@@ -637,13 +637,13 @@ def dims_and_mmr() -> dict[str, Any]:
     D50 = np.ascontiguousarray(ax.D[:50_000])
     st = VerifiedStore(name="mmr_50k", dim=ax.dim, metric="cosine")
     for s0 in range(0, 50_000, 25_000):
-        st.upsert(D50[s0 : s0 + 25_000], ids=[str(i) for i in range(s0, s0 + 25_000)])
+        st.upsert(D50[s0 : s0 + 25_000], ids=range(s0, s0 + 25_000))
 
-    def py_mmr(q: np.ndarray, k: int = 10, fetch_k: int = 40, lam: float = 0.5) -> list[str]:
+    def py_mmr(q: np.ndarray, k: int = 10, fetch_k: int = 40, lam: float = 0.5) -> list[int]:
         """LangChain's `maximal_marginal_relevance` loop over the top `fetch_k`."""
         hits, _ = st.search(q, k=fetch_k, threads=None)
-        ids = [h["id"] for h in hits]
-        E = D50[np.array([int(i) for i in ids], dtype=np.int64)]
+        ids = [int(h["id"]) for h in hits]
+        E = D50[np.array(ids, dtype=np.int64)]
         sim, pair = E @ q, E @ E.T
         sel = [int(np.argmax(sim))]
         rest = [i for i in range(len(ids)) if i != sel[0]]

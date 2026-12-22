@@ -38,10 +38,10 @@ def test_sentence_transformers_end_to_end() -> None:
 
     for metric in ("cosine", "l2"):
         store = VerifiedStore(name=f"st_{metric}", dim=doc_vecs.shape[1], metric=metric)
-        store.upsert(doc_vecs, payloads=metas, ids=[f"d{i}" for i in range(len(texts))])
+        store.upsert(doc_vecs, payloads=metas, ids=range(len(texts)))
         hits, _ = store.search(
             q_vec,
             k=2,
             filter=json.dumps({"op": "eq", "key": "topic", "value": "cardio"}),
         )
-        assert len(hits) == 1 and hits[0]["id"] == "d2"
+        assert len(hits) == 1 and hits[0]["id"] == 2

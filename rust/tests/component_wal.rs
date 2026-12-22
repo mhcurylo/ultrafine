@@ -4,6 +4,10 @@
 //! - Atomic `manifest.json` generation swap & mid-checkpoint crash recovery
 //! - Crash-truncation `proptest` across arbitrary byte offsets
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::rid;
+
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
@@ -49,7 +53,7 @@ fn component_lock_contention_and_release() {
         .unwrap();
     s1.upsert(vec![
         UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
-            .with_id("a")
+            .with_id(rid("a"))
             .with_payload(json!({"v": 1})),
     ])
     .unwrap();
@@ -66,7 +70,7 @@ fn component_lock_contention_and_release() {
 
     let s2 = VerifiedStore::options().mmap(false).load(&dir).unwrap();
     assert_eq!(s2.len(), 1);
-    assert_eq!(s2.get("a").unwrap().unwrap().payload["v"], 1);
+    assert_eq!(s2.get(rid("a")).unwrap().unwrap().payload["v"], 1);
 }
 
 #[test]
@@ -97,7 +101,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         store
             .upsert(vec![
                 UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
-                    .with_id(format!("d{i}"))
+                    .with_id(rid(format!("d{i}")))
                     .with_doc_id(format!("doc_{}", i / 2))
                     .with_payload(json!({"i": i})),
             ])
@@ -109,7 +113,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     assert!(dir.join("gen_000002").exists());
     assert!(dir.join("wal_000002.bin").exists());
 
-    assert!(store.replace_payload("d0", json!({"i": 99})).unwrap());
+    assert!(store.replace_payload(rid("d0"), json!({"i": 99})).unwrap());
     store.flush().unwrap();
     store.close().unwrap();
     drop(store);
@@ -118,7 +122,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     fs::write(dir.join("manifest.json.tmp"), b"{partial").unwrap();
     fs::write(dir.join(".manifest.json.tmp.999.0"), b"{partial").unwrap();
     fs::create_dir_all(dir.join("gen_000003")).unwrap();
-    fs::write(dir.join("gen_000003/store_state.bin"), b"{half").unwrap();
+    fs::write(dir.join("gen_000003/segment.bin"), b"{half").unwrap();
     fs::write(dir.join("wal_000003.bin"), b"UFW1").unwrap();
 
     // Reload with FsyncPolicy::None and verify recovery from gen_000002 + wal_000002.bin + orphan cleanup
@@ -133,7 +137,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         .unwrap();
     assert_eq!(reloaded.gen_id(), 2);
     assert_eq!(reloaded.len(), 4);
-    assert_eq!(reloaded.get("d0").unwrap().unwrap().payload["i"], 99);
+    assert_eq!(reloaded.get(rid("d0")).unwrap().unwrap().payload["i"], 99);
     assert!(!dir.join("manifest.json.tmp").exists());
     assert!(!dir.join("gen_000003").exists());
     assert!(!dir.join("wal_000003.bin").exists());
@@ -141,7 +145,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     reloaded
         .upsert(vec![
             UpsertRecord::<f64>::new(docs[4 * 384..5 * 384].iter().map(|&x| x as f64).collect())
-                .with_id("d4")
+                .with_id(rid("d4"))
                 .with_payload(json!({"i": 4})),
         ])
         .unwrap();
@@ -157,7 +161,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     reloaded
         .upsert(vec![
             UpsertRecord::new(docs[..384].to_vec())
-                .with_id("post_clear")
+                .with_id(rid("post_clear"))
                 .with_payload(json!({"ok": true})),
         ])
         .unwrap();
@@ -173,7 +177,7 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
         .load(&export_dir)
         .unwrap();
     assert_eq!(exported.len(), 1);
-    assert!(exported.get("post_clear").unwrap().is_some());
+    assert!(exported.get(rid("post_clear")).unwrap().is_some());
 }
 
 #[test]
@@ -216,11 +220,11 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
     store
         .upsert(vec![
             UpsertRecord::new(docs[..384].to_vec())
-                .with_id("f32_a")
+                .with_id(rid("f32_a"))
                 .with_doc_id("grp_1")
                 .with_payload(json!({"tag": "keep", "n": 1})),
             UpsertRecord::new(docs[384..2 * 384].to_vec())
-                .with_id("f32_b")
+                .with_id(rid("f32_b"))
                 .with_doc_id("grp_2")
                 .with_payload(json!({"tag": "drop_filter", "n": 2})),
         ])
@@ -228,26 +232,26 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
     store
         .upsert(vec![
             UpsertRecord::<f64>::new(docs[2 * 384..3 * 384].iter().map(|&x| x as f64).collect())
-                .with_id("f64_c")
+                .with_id(rid("f64_c"))
                 .with_doc_id("grp_3")
                 .with_payload(json!({"tag": "keep", "n": 3})),
         ])
         .unwrap();
     store
         .update(
-            "f32_a",
+            rid("f32_a"),
             Some(&docs[3 * 384..4 * 384]),
             Some(json!({"tag": "updated", "n": 10})),
         )
         .unwrap();
     store
-        .replace_payload("f64_c", json!({"tag": "patched", "n": 30}))
+        .replace_payload(rid("f64_c"), json!({"tag": "patched", "n": 30}))
         .unwrap();
     store.delete_by_doc_id("grp_2").unwrap();
     store
         .upsert(vec![
             UpsertRecord::new(docs[4 * 384..5 * 384].to_vec())
-                .with_id("f32_d")
+                .with_id(rid("f32_d"))
                 .with_payload(json!({"tag": "drop_filter", "n": 4})),
         ])
         .unwrap();
@@ -267,15 +271,15 @@ fn component_wal_replay_all_op_variants_and_in_memory_noops() {
     assert_eq!(replayed.gen_id(), 1);
     assert_eq!(replayed.len(), 2);
     assert_eq!(
-        replayed.get("f32_a").unwrap().unwrap().payload["tag"],
+        replayed.get(rid("f32_a")).unwrap().unwrap().payload["tag"],
         "updated"
     );
     assert_eq!(
-        replayed.get("f64_c").unwrap().unwrap().payload["tag"],
+        replayed.get(rid("f64_c")).unwrap().unwrap().payload["tag"],
         "patched"
     );
-    assert!(replayed.get("f32_b").unwrap().is_none());
-    assert!(replayed.get("f32_d").unwrap().is_none());
+    assert!(replayed.get(rid("f32_b")).unwrap().is_none());
+    assert!(replayed.get(rid("f32_d")).unwrap().is_none());
     let hits = replayed
         .search(&queries[..384], &SearchOptions::default())
         .unwrap();
@@ -326,17 +330,17 @@ fn component_wal_and_manifest_corruption_error_paths() {
     store
         .upsert(vec![
             UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
-                .with_id("a")
+                .with_id(rid("a"))
                 .with_payload(json!({"k": 1})),
             UpsertRecord::new(vec![0.0, 1.0, 0.0, 0.0])
-                .with_id("b")
+                .with_id(rid("b"))
                 .with_payload(json!({"k": 2})),
         ])
         .unwrap();
     store
         .upsert(vec![
             UpsertRecord::new(vec![0.0, 0.0, 1.0, 0.0])
-                .with_id("c")
+                .with_id(rid("c"))
                 .with_payload(json!({"k": 3})),
         ])
         .unwrap();
@@ -552,93 +556,92 @@ fn component_wal_and_manifest_corruption_error_paths() {
         v
     };
 
-    // Truncated Op payload (OP_DELETE with u32 len=10 but 0 bytes)
-    fs::write(
-        craft_dir.join("wal_000001.bin"),
-        craft_wal(2, 1, &10u32.to_le_bytes()),
-    )
-    .unwrap();
-    assert!(matches!(
-        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(UltrafineError::CorruptWal(_))
-    ));
+    let id = id_bytes("a");
+    // An upsert of `dim` zero codes, norm 1 and `payload`, up to the sparse count.
+    let upsert = |doc: &[u8], dim: u32, payload: &[u8]| {
+        [
+            &id[..],
+            doc,
+            &dim.to_le_bytes(),
+            &(1u64 << 20).to_le_bytes(),
+            &vec![0u8; 2 * dim as usize],
+            &len_bytes(payload),
+        ]
+        .concat()
+    };
+    let sparse = |dims: &[u32], ws: &[u16]| {
+        let mut b = (dims.len() as u32).to_le_bytes().to_vec();
+        b.extend(dims.iter().flat_map(|d| d.to_le_bytes()));
+        b.extend(ws.iter().flat_map(|w| w.to_le_bytes()));
+        b
+    };
+    let no_doc = [0u8];
+    let cases: Vec<(&str, u8, Vec<u8>)> = vec![
+        ("truncated", 2, id[..15].to_vec()),
+        ("trailing", 2, [&id[..], &[0]].concat()),
+        ("truncated", 3, [&id[..], &10u32.to_le_bytes()].concat()),
+        ("doc_id flag 2", 1, upsert(&[2], 4, b"{}")),
+        (
+            "UTF-8",
+            1,
+            upsert(&[&[1u8][..], &len_bytes(&[0xFF, 0xFE])].concat(), 4, b"{}"),
+        ),
+        ("truncated", 1, upsert(&no_doc, 4, b"{}")),
+        (
+            "non-canonical sparse",
+            1,
+            [upsert(&no_doc, 4, b"{}"), sparse(&[5, 5], &[1, 1])].concat(),
+        ),
+        ("op_tag 9", 9, Vec::new()),
+    ];
+    let craft_path = craft_dir.join("wal_000001.bin");
+    for (why, tag, payload) in cases {
+        fs::write(&craft_path, craft_wal(tag, 1, &payload)).unwrap();
+        match replay_wal(&craft_path, 1, 0) {
+            Err(UltrafineError::CorruptWal(m)) => assert!(m.contains(why), "{m} !~ {why}"),
+            other => panic!("{why}: {other:?}"),
+        }
+    }
+    let good = [upsert(&no_doc, 4, b"{}"), sparse(&[5, 6], &[1, 1])].concat();
+    fs::write(&craft_path, craft_wal(1, 1, &good)).unwrap();
+    assert_eq!(replay_wal(&craft_path, 1, 0).unwrap().ops.len(), 1);
 
-    // Invalid UTF-8 in OP_DELETE id
-    fs::write(
-        craft_dir.join("wal_000001.bin"),
-        craft_wal(2, 1, &len_bytes(&[0xFF, 0xFE])),
-    )
-    .unwrap();
-    assert!(matches!(
-        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(UltrafineError::CorruptWal(_))
-    ));
-
-    // OP_UPSERT invalid doc_id flag (2)
-    let mut p_doc_flag = len_bytes(b"id1");
-    p_doc_flag.push(2);
-    fs::write(
-        craft_dir.join("wal_000001.bin"),
-        craft_wal(1, 1, &p_doc_flag),
-    )
-    .unwrap();
-    assert!(matches!(
-        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(UltrafineError::CorruptWal(_))
-    ));
-
-    // OP_UPSERT unknown vec_kind (9)
-    let mut p_vec_kind = len_bytes(b"id1");
-    p_vec_kind.push(0); // doc_id = None
-    p_vec_kind.push(9); // bad vec_kind
-    p_vec_kind.extend_from_slice(&4u32.to_le_bytes());
-    fs::write(
-        craft_dir.join("wal_000001.bin"),
-        craft_wal(1, 1, &p_vec_kind),
-    )
-    .unwrap();
-    assert!(matches!(
-        replay_wal(&craft_dir.join("wal_000001.bin"), 1, 0),
-        Err(UltrafineError::CorruptWal(_))
-    ));
-
-    // OP_UPSERT with invalid payload JSON -> apply_wal_op CorruptWal on VerifiedStore::load
+    // A frame that decodes but holds invalid payload JSON fails the load.
     let bad_json_dir = tmp.path().join("bad_wal_json");
     copy_dir(&base_dir, &bad_json_dir);
-    let mut p_bad_json = len_bytes(b"id1");
-    p_bad_json.push(0);
-    p_bad_json.push(0); // f32
-    p_bad_json.extend_from_slice(&4u32.to_le_bytes());
-    p_bad_json.extend_from_slice(&[0u8; 16]);
-    p_bad_json.extend_from_slice(&len_bytes(b"{bad_json"));
-    fs::write(
-        bad_json_dir.join("wal_000001.bin"),
-        craft_wal(1, 1, &p_bad_json),
-    )
-    .unwrap();
-    assert!(matches!(
-        VerifiedStore::options()
+    for (tag, payload) in [
+        (
+            1,
+            [upsert(&no_doc, 4, b"{bad_json"), sparse(&[], &[])].concat(),
+        ),
+        (3, [&id[..], &len_bytes(b"{bad_json")].concat()),
+    ] {
+        let wal = match tag {
+            1 => craft_wal(tag, 1, &payload),
+            // The record to patch comes from the store's own frames.
+            _ => {
+                let seq = replay_wal(&base_dir.join("wal_000001.bin"), 1, 0)
+                    .unwrap()
+                    .ops
+                    .len() as u64
+                    + 1;
+                let frame = craft_wal(tag, seq, &payload);
+                [&wal_bytes[..], &frame[WAL_HEADER_LEN..]].concat()
+            }
+        };
+        fs::write(bad_json_dir.join("wal_000001.bin"), wal).unwrap();
+        match (VerifiedStore::options()
             .mmap(false)
             .durability(Durability::Manual)
-            .load(&bad_json_dir),
-        Err(UltrafineError::CorruptWal(_))
-    ));
-
-    // OP_UPDATE_PAYLOAD with invalid JSON -> apply_wal_op CorruptWal on VerifiedStore::load
-    let mut p_upd_bad = len_bytes(b"a");
-    p_upd_bad.extend_from_slice(&len_bytes(b"{bad_json"));
-    fs::write(
-        bad_json_dir.join("wal_000001.bin"),
-        craft_wal(3, 1, &p_upd_bad),
-    )
-    .unwrap();
-    assert!(matches!(
-        VerifiedStore::options()
-            .mmap(false)
-            .durability(Durability::Manual)
-            .load(&bad_json_dir),
-        Err(UltrafineError::CorruptWal(_))
-    ));
+            .load(&bad_json_dir))
+        .map(|_| ())
+        {
+            Err(UltrafineError::CorruptWal(m)) => {
+                assert!(m.contains("JSON") || m.contains("json"), "tag {tag}: {m}");
+            }
+            other => panic!("tag {tag}: {other:?}"),
+        }
+    }
 
     // OP_UPSERT with wrong dim after checkpoint (store dim=4, WAL upsert dim=2) -> CorruptWal
     let ckpt_dir = tmp.path().join("ckpt_dim_mismatch");
@@ -650,19 +653,14 @@ fn component_wal_and_manifest_corruption_error_paths() {
         .open_or_create(&ckpt_dir)
         .unwrap();
     cs.upsert(vec![
-        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id("x"),
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id(rid("x")),
     ])
     .unwrap();
     cs.checkpoint().unwrap();
     cs.close().unwrap();
     drop(cs);
 
-    let mut p_dim_bad = len_bytes(b"y");
-    p_dim_bad.push(0);
-    p_dim_bad.push(0); // f32
-    p_dim_bad.extend_from_slice(&2u32.to_le_bytes()); // dim=2 != 4
-    p_dim_bad.extend_from_slice(&[0u8; 8]);
-    p_dim_bad.extend_from_slice(&len_bytes(b"{}"));
+    let p_dim_bad = [upsert(&no_doc, 2, b"{}"), sparse(&[], &[])].concat();
     let mut wal_dm = wal_header_for(2);
     let mut frame_dm = Vec::new();
     let mut body_dm = vec![1u8 | 0x80];
@@ -679,7 +677,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
             .mmap(false)
             .durability(Durability::Manual)
             .load(&ckpt_dir),
-        Err(UltrafineError::CorruptWal(_))
+        Err(UltrafineError::CorruptWal(m)) if m.contains("dim")
     ));
 
     // Valid WAL Delete and UpdatePayload targeting missing IDs during replay (idempotent no-ops)
@@ -706,8 +704,8 @@ fn component_wal_and_manifest_corruption_error_paths() {
         frame.extend_from_slice(&crc.to_le_bytes());
         dst.extend_from_slice(&frame);
     };
-    append_crafted(&mut wal_noop, 2, 1, &len_bytes(b"ghost"));
-    let mut upd_ghost = len_bytes(b"ghost");
+    append_crafted(&mut wal_noop, 2, 1, &id_bytes("ghost"));
+    let mut upd_ghost = id_bytes("ghost").to_vec();
     upd_ghost.extend_from_slice(&len_bytes(b"{}"));
     append_crafted(&mut wal_noop, 3, 2, &upd_ghost);
     fs::write(noop_dir.join("wal_000001.bin"), &wal_noop).unwrap();
@@ -726,24 +724,37 @@ fn component_wal_and_manifest_corruption_error_paths() {
         read_manifest(&bad_manifest),
         Err(UltrafineError::CorruptIndex(_))
     ));
-    fs::write(
-        bad_manifest.join("manifest.json"),
-        br#"{"format_version":99,"gen_id":1,"wal_file":"wal_000001.bin","dim":4,"metric":"cosine","last_seq":0}"#,
-    )
-    .unwrap();
+    let good: Value =
+        serde_json::from_slice(&fs::read(base_dir.join("manifest.json")).unwrap()).unwrap();
+    let read_edited = |edit: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        let mut v = good.clone();
+        edit(v.as_object_mut().unwrap());
+        fs::write(
+            bad_manifest.join("manifest.json"),
+            serde_json::to_vec(&v).unwrap(),
+        )
+        .unwrap();
+        read_manifest(&bad_manifest)
+    };
+    assert!(read_edited(&|_| ()).is_ok());
     assert!(matches!(
-        read_manifest(&bad_manifest),
+        read_edited(&|m| {
+            m.insert("wal_file".into(), json!("wrong.bin"));
+        }),
         Err(UltrafineError::CorruptIndex(_))
     ));
-    fs::write(
-        bad_manifest.join("manifest.json"),
-        br#"{"format_version":1,"gen_id":1,"wal_file":"wrong.bin","dim":4,"metric":"cosine","last_seq":0}"#,
-    )
-    .unwrap();
-    assert!(matches!(
-        read_manifest(&bad_manifest),
-        Err(UltrafineError::CorruptIndex(_))
-    ));
+    // Every field is required, those that may be null included.
+    for key in good.as_object().unwrap().keys() {
+        assert!(
+            matches!(
+                read_edited(&|m| {
+                    m.remove(key);
+                }),
+                Err(UltrafineError::CorruptIndex(_))
+            ),
+            "{key}"
+        );
+    }
     let _ = frame1_len;
 }
 
@@ -752,7 +763,7 @@ fn component_wal_append_batch_parity_and_empty_noop() {
     let tmp = TempDir::new().unwrap();
     let ops = vec![
         WalOp::Upsert {
-            id: "a".into(),
+            id: rid("a"),
             doc_id: Some("doc_a".into()),
             vec: WalVector {
                 codes: vec![7000, 14000, -24500, 29750],
@@ -762,7 +773,7 @@ fn component_wal_append_batch_parity_and_empty_noop() {
             sparse: Some(SparseVector::new(vec![9, 2, 70000], vec![5, 1, 65535]).unwrap()),
         },
         WalOp::Upsert {
-            id: "b".into(),
+            id: rid("b"),
             doc_id: None,
             vec: WalVector {
                 codes: vec![-32767, 0, 1, 2],
@@ -772,10 +783,10 @@ fn component_wal_append_batch_parity_and_empty_noop() {
             sparse: None,
         },
         WalOp::UpdatePayload {
-            id: "a".into(),
+            id: rid("a"),
             payload_json: br#"{"k":99}"#.to_vec(),
         },
-        WalOp::Delete { id: "b".into() },
+        WalOp::Delete { id: rid("b") },
         WalOp::Clear,
     ];
 
@@ -849,10 +860,15 @@ fn component_wal_append_batch_parity_and_empty_noop() {
     }
 }
 
+/// The id [`rid`] makes of `name`, as the WAL stores it.
+fn id_bytes(name: &str) -> [u8; 16] {
+    rid(name).as_uuid().unwrap().as_u128().to_le_bytes()
+}
+
 fn wal_header_for(gen_id: u64) -> Vec<u8> {
     let mut h = Vec::with_capacity(16);
     h.extend_from_slice(b"UFW1");
-    h.extend_from_slice(&1u32.to_le_bytes());
+    h.extend_from_slice(&2u32.to_le_bytes());
     h.extend_from_slice(&gen_id.to_le_bytes());
     h
 }
@@ -940,13 +956,13 @@ proptest! {
         for act in &actions {
             match *act {
                 PropAction::Upsert(id_i, vec_i, v) => {
-                    store.upsert(vec![UpsertRecord::new(docs[vec_i * 384..(vec_i + 1) * 384].to_vec()).with_id(format!("k{id_i}")).with_payload(json!({"v": v}))]).unwrap();
+                    store.upsert(vec![UpsertRecord::new(docs[vec_i * 384..(vec_i + 1) * 384].to_vec()).with_id(rid(format!("k{id_i}"))).with_payload(json!({"v": v}))]).unwrap();
                 }
                 PropAction::UpdatePayload(id_i, v) => {
-                    store.replace_payload(&format!("k{id_i}"), json!({"v": v})).unwrap();
+                    store.replace_payload(rid(format!("k{id_i}")), json!({"v": v})).unwrap();
                 }
                 PropAction::Delete(id_i) => {
-                    store.delete(&[format!("k{id_i}")]).unwrap();
+                    store.delete(&[rid(format!("k{id_i}"))]).unwrap();
                 }
                 PropAction::Clear => store.clear().unwrap(),
                 PropAction::Checkpoint => store.checkpoint().unwrap(),
@@ -991,19 +1007,19 @@ proptest! {
         let recovered = VerifiedStore::options().load(&dir).unwrap();
         prop_assert_eq!(recovered.len(), expected.len());
         for (k, (_, val)) in &expected {
-            let rec = recovered.get(k).unwrap();
+            let rec = recovered.get(rid(k)).unwrap();
             prop_assert!(rec.is_some(), "missing recovered key {}", k);
             prop_assert_eq!(&rec.unwrap().payload, val);
         }
 
         // Verify recovered store remains cleanly writable after crash truncation!
-        recovered.upsert(vec![UpsertRecord::new(docs[..384].to_vec()).with_id("after_crash").with_payload(json!({"v": 777}))]).unwrap();
+        recovered.upsert(vec![UpsertRecord::new(docs[..384].to_vec()).with_id(rid("after_crash")).with_payload(json!({"v": 777}))]).unwrap();
         recovered.close().unwrap();
         drop(recovered);
 
         let reopened = VerifiedStore::options().durability(Durability::Manual).load(&dir).unwrap();
         prop_assert_eq!(reopened.len(), expected.len() + 1);
-        prop_assert_eq!(reopened.get("after_crash").unwrap().unwrap().payload["v"].clone(), json!(777));
+        prop_assert_eq!(reopened.get(rid("after_crash")).unwrap().unwrap().payload["v"].clone(), json!(777));
     }
 }
 
@@ -1060,7 +1076,7 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
         .open_or_create(&dir1)
         .unwrap();
     s1.upsert(vec![
-        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id("ok"),
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id(rid("ok")),
     ])
     .unwrap();
     s1.checkpoint().unwrap();
@@ -1075,7 +1091,7 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
     )
     .unwrap();
     w1.append_batch(&[WalOp::Upsert {
-        id: "bad".into(),
+        id: rid("bad"),
         doc_id: None,
         vec: WalVector {
             codes: vec![16384, 0, 0, 0],
@@ -1101,7 +1117,7 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
         .open_or_create(&dir2)
         .unwrap();
     s2.upsert(vec![
-        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id("ok"),
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id(rid("ok")),
     ])
     .unwrap();
     s2.checkpoint().unwrap();
@@ -1116,7 +1132,7 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
     )
     .unwrap();
     w2.append_batch(&[WalOp::Upsert {
-        id: "wrong_dim".into(),
+        id: rid("wrong_dim"),
         doc_id: None,
         vec: WalVector {
             codes: vec![16384, 0, 0, 0, 0],
@@ -1166,7 +1182,7 @@ fn component_fresh_auto_persist_store_checkpoints_on_metadata_and_first_upsert()
         .create(&dir2)
         .unwrap();
     s2.upsert(vec![
-        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id("a"),
+        UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0]).with_id(rid("a")),
     ])
     .unwrap();
     assert!(dir2.join("manifest.json").exists());

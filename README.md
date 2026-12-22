@@ -111,6 +111,7 @@ On unfiltered exact scans, single-query latency ($Q = 1$) is bounded by DRAM ban
 - Exact sparse search (SPLADE, BM25 weights), exact reciprocal-rank fusion (`rrf_fuse`), and exact weighted hybrid scoring on cosine stores (`search_hybrid`: $w_{\text{dense}} \cdot \text{cos} + w_{\text{sparse}} \cdot \text{sparse}$).
 - Write-ahead log with selectable fsync policy, crash recovery, checkpoints, snapshots, and hard-link backups.
 - Read-only opens, point-in-time reads (`open_readonly(dir, at_seq=N)`), offline `verify_dir`, incremental `scrub`, and `ultrafine inspect DIR --verify`.
+- Record ids are 16 bytes: a `u64` or a UUID. `record_id_from_name` (Rust `RecordId::from_name`) maps any other name to a UUIDv5.
 - TTL via `expires_at_ms`; paged export and bit-exact import (`list_page`, `upsert_exact`).
 - Adapters for LangChain, LlamaIndex, Mem0, and Rig (`rig-ultrafine`).
 
@@ -155,10 +156,10 @@ from ultrafine_vec import VerifiedStore
 
 vecs = np.random.randn(4, 384).astype(np.float32)
 
-with VerifiedStore.open_or_create("docs", "./db", metric="cosine") as store:
+with VerifiedStore.open_or_create("./db", metric="cosine") as store:
     store.upsert(
         vecs,
-        ids=["d0", "d1", "d2", "d3"],
+        ids=[0, 1, 2, 3],
         payloads=[
             {"tenant": "acme", "year": 2025}, {"tenant": "beta", "year": 2024},
             {"tenant": "acme", "year": 2026}, {"tenant": "acme", "year": 2023},
@@ -182,11 +183,11 @@ use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
 
 let store = VerifiedStore::in_memory(Some(3), Metric::Cosine)?;
 store.upsert(vec![
-    UpsertRecord::new(vec![1.0f32, 0.0, 0.0]).with_id("a"),
-    UpsertRecord::new(vec![0.6f32, 0.8, 0.0]).with_id("b"),
+    UpsertRecord::new(vec![1.0f32, 0.0, 0.0]).with_id(1),
+    UpsertRecord::new(vec![0.6f32, 0.8, 0.0]).with_id(2),
 ])?;
 let res = store.search(&[1.0f32, 0.1, 0.0], &SearchOptions::default().with_k(1))?;
-assert_eq!(res.hits[0].id, "a");
+assert_eq!(res.hits[0].id, 1.into());
 println!("ties_beyond_k = {}", res.cert.ties_beyond_k);
 ```
 
@@ -196,7 +197,7 @@ The Rust API is the set of items exported at the crate root (`ultrafine_vec::*`)
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `UFD1`, `store_state.bin`, `UFS1`) may change between minor releases, and no migration tool ships (see [`DECISIONS.md` D-109](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md)). `0.3.x` opens stores written by `0.2.x`; `0.2.x` does not open a store that `0.3.x` has checkpointed into delta chunks. `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormat` (Python `UnsupportedFormatError`), leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. `VerifiedIndex` directories from `0.3.x` still load. `list_page` and `upsert_exact` provide logical export and import.
 
 ## Limits
 

@@ -61,7 +61,7 @@ def run(ds: str, tmp: Path) -> list[dict]:
     st = uf.VerifiedStore(name=ds, dim=D.shape[1], metric="cosine", sparse_scale=SPARSE_SCALE)
     for s in range(0, n_d, 10_000):
         e = min(n_d, s + 10_000)
-        st.upsert(D[s:e], ids=[str(i) for i in range(s, e)], sparse=[(dsp[i][0].tolist(), dsp[i][1].tolist()) for i in range(s, e)])
+        st.upsert(D[s:e], ids=range(s, e), sparse=[(dsp[i][0].tolist(), dsp[i][1].tolist()) for i in range(s, e)])
     st.save(str(tmp / ds))
     st.close()
     st = uf.VerifiedStore.load(str(tmp / ds), mmap=True, durability="manual")
@@ -86,7 +86,7 @@ def run(ds: str, tmp: Path) -> list[dict]:
             wd, ws = round(w * C * SPARSE_SCALE**2 / (1 - w)), 1
         h_ms, h_out = timed(lambda qi: st.search_hybrid(Q[qi], qsp[qi], w_dense=wd, w_sparse=ws, k=K, threads=1), n_q)
         reads = [c.exact_reads_performed for _, c in h_out]
-        preds = [[int(h["id"]) for h in hs] for hs, _ in h_out]
+        preds = [[h["id"] for h in hs] for hs, _ in h_out]
         Qn = Q / np.linalg.norm(Q, axis=1, keepdims=True)
         Dn = D / np.linalg.norm(D, axis=1, keepdims=True)
         agree = np.mean([

@@ -2,6 +2,10 @@
 //! writes only the changes since the last one; chunks merge, fold into a new Main, and every
 //! reopen (mmap or not), backup and point-in-time open sees the state a sequential model says.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid};
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -26,7 +30,7 @@ fn vector(seed: u64) -> Vec<f32> {
 
 fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
     UpsertRecord::new(vector(seed))
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_doc_id(format!("d{}", seed % 7))
         .with_payload(payload)
         .with_sparse(seed.is_multiple_of(3).then(|| {
@@ -90,7 +94,7 @@ fn check_model(store: &VerifiedStore, model: &BTreeMap<String, Value>) {
     assert_eq!(store.info().count, model.len());
     for (id, p) in model {
         assert_eq!(
-            store.get(id).unwrap().map(|r| r.payload).as_ref(),
+            store.get(rid(id)).unwrap().map(|r| r.payload).as_ref(),
             Some(p),
             "{id}"
         );
@@ -153,12 +157,12 @@ fn chunks_merge_fold_and_reopen_to_the_model() {
                     } else {
                         json!({ "upd": step, "tag": "t0" })
                     };
-                    assert!(store.replace_payload(&id, p.clone()).unwrap());
+                    assert!(store.replace_payload(rid(&id), p.clone()).unwrap());
                     model.insert(id, p);
                 }
                 _ => {
                     let id = pick(&mut rng);
-                    assert_eq!(store.delete(std::slice::from_ref(&id)).unwrap(), 1);
+                    assert_eq!(store.delete(&[rid(&id)]).unwrap(), 1);
                     model.remove(&id);
                 }
             }
@@ -263,10 +267,10 @@ fn crash_after_chunks_recovers_and_drops_orphans() {
         for i in 0..100u64 {
             let id = format!("k{}", i * 7);
             let p = json!({ "late": i, "tag": "t1" });
-            store.replace_payload(&id, p.clone()).unwrap();
+            store.replace_payload(rid(&id), p.clone()).unwrap();
             model.insert(id, p);
             if i % 10 == 9 {
-                store.delete(&[format!("k{}", 1000 + i)]).unwrap();
+                store.delete(&[rid(format!("k{}", 1000 + i))]).unwrap();
                 model.remove(&format!("k{}", 1000 + i));
             }
         }
@@ -274,7 +278,7 @@ fn crash_after_chunks_recovers_and_drops_orphans() {
         std::mem::forget(store);
     }
     fs::create_dir(tmp.path().join("delta_999999")).unwrap();
-    fs::write(tmp.path().join("delta_999999").join("delta.bin"), b"half").unwrap();
+    fs::write(tmp.path().join("delta_999999").join("segment.bin"), b"half").unwrap();
     // The forgotten handle still holds the OS lock in this process; a read-only open sees it
     // as a writer, so reopen through a copy instead.
     let copy = TempDir::new().unwrap();
@@ -317,12 +321,12 @@ fn damaged_chunk_is_detected() {
                     .collect(),
             )
             .unwrap();
-        store.delete(&["k3".to_string()]).unwrap();
+        store.delete(&[rid("k3")]).unwrap();
         store.checkpoint().unwrap();
         store.close().unwrap();
     }
     let chunk = tmp.path().join(&dirs(tmp.path(), "delta_")[0]);
-    let path = chunk.join("delta.bin");
+    let path = chunk.join("segment.bin");
     let mut bytes = fs::read(&path).unwrap();
     let mid = bytes.len() / 2;
     bytes[mid] ^= 0x40;
@@ -332,7 +336,7 @@ fn damaged_chunk_is_detected() {
     assert!(
         rep.checks
             .iter()
-            .any(|c| c.file.ends_with("delta.bin") && c.detail.contains("checksum")),
+            .any(|c| c.file.ends_with("segment.bin") && c.detail.contains("checksum")),
         "{rep:#?}"
     );
     assert!(matches!(
@@ -366,7 +370,7 @@ fn folds_keep_chunks_written_meanwhile() {
                     let mut i = r;
                     while !done.load(std::sync::atomic::Ordering::Acquire) {
                         i = (i * 7919 + 13) % 4000;
-                        if let Some(hit) = store.get(&format!("w{}x{i}", i % 4)).unwrap() {
+                        if let Some(hit) = store.get(rid(format!("w{}x{i}", i % 4))).unwrap() {
                             assert_eq!(hit.payload["i"], json!(i));
                         }
                     }
@@ -383,11 +387,11 @@ fn folds_keep_chunks_written_meanwhile() {
                                 .unwrap();
                             if i % 5 == 0 {
                                 store
-                                    .replace_payload(&id, json!({ "w": w, "i": i, "u": 1 }))
+                                    .replace_payload(rid(&id), json!({ "w": w, "i": i, "u": 1 }))
                                     .unwrap();
                             }
                             if i % 7 == 0 {
-                                store.delete(&[format!("k{}", i % 1100)]).unwrap();
+                                store.delete(&[rid(format!("k{}", i % 1100))]).unwrap();
                             }
                         }
                     })
@@ -423,7 +427,7 @@ fn folds_keep_chunks_written_meanwhile() {
             .unwrap()
             .hits
             .into_iter()
-            .map(|h| (h.id, h.payload))
+            .map(|h| (h.id.name(), h.payload))
             .collect();
         assert_eq!(live, model);
         let hash = store.state_hash(Some(1_000)).unwrap();

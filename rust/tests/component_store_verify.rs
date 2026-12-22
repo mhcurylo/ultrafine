@@ -1,6 +1,10 @@
 //! Offline integrity scan (`VerifiedStore::verify` / `verify_dir`) and strict reads
 //! (`list` / `get_many`) that surface payload corruption instead of masking it.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{rid, rids};
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -30,7 +34,7 @@ fn vec_for(seed: u64) -> Vec<f32> {
 
 fn rec(id: &str, seed: u64) -> UpsertRecord {
     UpsertRecord::new(vec_for(seed))
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_payload(json!({"k": seed, "text": format!("chunk {seed}")}))
 }
 
@@ -90,13 +94,13 @@ fn clean_store_verifies_every_file() {
     let tmp = build_store();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert!(rep.is_ok(), "{rep:#?}");
-    assert_eq!(rep.format_version, Some(1));
+    assert_eq!(rep.format_version, Some(2));
     assert_eq!(rep.payload_frames_checked, CHECKPOINTED);
     assert_eq!(rep.wal_frames, WAL_TAIL);
     assert!(!rep.wal_torn_tail);
     for f in [
         "manifest.json",
-        "store_state.bin",
+        "segment.bin",
         "payloads.bin",
         "index.ufv",
         "wal_",
@@ -203,7 +207,7 @@ fn index_damage_is_reported_without_masking_other_files() {
 #[test]
 fn verify_dir_reports_on_stores_too_damaged_to_open() {
     let tmp = build_store();
-    fs::write(gen_dir(tmp.path()).join("store_state.bin"), b"{not json").unwrap();
+    fs::write(gen_dir(tmp.path()).join("segment.bin"), b"{not json").unwrap();
     assert!(
         VerifiedStore::options()
             .mmap(false)
@@ -213,7 +217,7 @@ fn verify_dir_reports_on_stores_too_damaged_to_open() {
     );
 
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
-    assert_eq!(status_of(&rep, "store_state.bin"), CheckStatus::Corrupt);
+    assert_eq!(status_of(&rep, "segment.bin"), CheckStatus::Corrupt);
     assert_eq!(status_of(&rep, "payloads.bin"), CheckStatus::Unchecked);
     assert_eq!(status_of(&rep, "index.ufv"), CheckStatus::Unchecked);
     // The WAL is still checked independently.
@@ -283,10 +287,10 @@ fn strict_reads_surface_payload_corruption() {
         Err(UltrafineError::CorruptIndex(_))
     ));
     let all_ids: Vec<String> = (0..CHECKPOINTED).map(|i| format!("r{i}")).collect();
-    assert!(store.get_many(&all_ids).is_err());
+    assert!(store.get_many(&rids(&all_ids)).is_err());
 
     // WAL-tail records live in RAM and stay readable strictly.
-    let tail = store.get_many(&["w0".to_string()]).unwrap();
+    let tail = store.get_many(&[rid("w0")]).unwrap();
     assert_eq!(tail[0].payload["k"], 100);
 }
 
@@ -313,15 +317,19 @@ fn write_over_a_damaged_payload_fails_before_logging() {
         .collect();
     let damaged = ids
         .iter()
-        .find(|id| store.get(id).is_err())
+        .find(|id| store.get(rid(id)).is_err())
         .unwrap()
         .clone();
     let n = store.len();
     assert!(matches!(
-        store.delete(std::slice::from_ref(&damaged)),
+        store.delete(&[rid(&damaged)]),
         Err(UltrafineError::CorruptIndex(_))
     ));
-    assert!(store.update(&damaged, Some(&vec_for(7)), None).is_err());
+    assert!(
+        store
+            .update(rid(&damaged), Some(&vec_for(7)), None)
+            .is_err()
+    );
     assert_eq!(store.len(), n);
     store.upsert(vec![rec("after", 9)]).unwrap();
     store.close().unwrap();
@@ -329,7 +337,7 @@ fn write_over_a_damaged_payload_fails_before_logging() {
     flip_byte(&payloads, len - 6);
     let re = open(tmp.path());
     assert_eq!(re.len(), n + 1);
-    assert!(re.get(&damaged).unwrap().is_some());
+    assert!(re.get(rid(&damaged)).unwrap().is_some());
 }
 
 #[test]
@@ -385,7 +393,7 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     assert!(check.detail.contains("corrupt JSON"), "{}", check.detail);
 
     // Error messages are capped while the total keeps counting.
-    let spans = ultrafine_vec::disk::state_file::read(&gen_path)
+    let spans = ultrafine_vec::disk::segment::read(&gen_path)
         .unwrap()
         .payload_spans;
     let disk = ultrafine_vec::payload::PayloadStore::open_disk(&payloads, spans).unwrap();
@@ -416,10 +424,10 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     );
     drop(store);
 
-    // A generation missing store_state.bin reports Missing, not Corrupt.
-    fs::remove_file(gen_path.join("store_state.bin")).unwrap();
+    // A generation missing segment.bin reports Missing, not Corrupt.
+    fs::remove_file(gen_path.join("segment.bin")).unwrap();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
-    assert_eq!(status_of(&rep, "store_state.bin"), CheckStatus::Missing);
+    assert_eq!(status_of(&rep, "segment.bin"), CheckStatus::Missing);
 
     // In-memory payload stores have no frames on disk.
     let mem = ultrafine_vec::payload::PayloadStore::new_memory();
@@ -461,7 +469,7 @@ fn verify_dir_reports_index_slot_count_mismatch() {
     assert!(
         rep.checks
             .iter()
-            .any(|c| c.file.ends_with("index.ufv") && c.detail.contains("store_state.bin has"))
+            .any(|c| c.file.ends_with("index.ufv") && c.detail.contains("segment.bin has"))
     );
 }
 

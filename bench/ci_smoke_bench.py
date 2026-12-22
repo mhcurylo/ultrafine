@@ -103,7 +103,7 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
         {"tenant": tenants[i % 5], "score_rank": i % 100, "bucket": i % 20}
         for i in range(n_10k)
     ]
-    store.upsert(D_10k, payloads=payloads, ids=[f"d_{i}" for i in range(n_10k)])
+    store.upsert(D_10k, payloads=payloads, ids=range(n_10k))
     filt = json.dumps({"op": "and", "filters": [{"op": "eq", "key": "bucket", "value": 0}, {"op": "gte", "key": "score_rank", "value": 0}]})
     filt_lats, mmr_lats = [], []
     for qi in range(len(Q_mini)):

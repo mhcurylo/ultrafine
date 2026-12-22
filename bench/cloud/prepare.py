@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ultrafine_vec import VerifiedStore
+from ultrafine_vec import VerifiedStore, record_id_from_name
 
 CACHE = Path(__file__).resolve().parents[1] / "cache"
 OUT = CACHE / "cloud"
@@ -42,7 +42,7 @@ def prepare(name: str, force: bool) -> None:
         store.upsert(
             docs[s:e],
             payloads=[{"g": i % 100} for i in range(s, e)],
-            ids=[f"d{i:06}#0" for i in range(s, e)],
+            ids=[record_id_from_name(f"d{i:06}#0") for i in range(s, e)],
             doc_ids=[f"d{i:06}" for i in range(s, e)],
         )
     if out.exists():

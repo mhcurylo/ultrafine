@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 from ._native import VerifiedStore
+from .types import RecordIdLike
 
 
 def store_from_texts(
     texts: Sequence[str],
     embed: Callable[[list[str]], ArrayLike],
+    /,
     *,
-    metadatas: Sequence[Mapping[str, Any]] | None = None,
-    ids: Sequence[str] | None = None,
+    metadatas: Sequence[Mapping[str, object]] | None = None,
+    ids: Sequence[RecordIdLike] | None = None,
     store: VerifiedStore | None = None,
     text_key: str = "text",
     batch_size: int = 1024,
@@ -38,8 +40,8 @@ def store_from_texts(
         raise ValueError(f"metadatas length ({len(metadatas)}) != texts length ({n})")
     if ids is not None and len(ids) != n:
         raise ValueError(f"ids length ({len(ids)}) != texts length ({n})")
-    metas: Sequence[Mapping[str, Any]] = metadatas if metadatas is not None else [{}] * n
-    payloads: list[dict[str, Any]] = []
+    metas: Sequence[Mapping[str, object]] = metadatas if metadatas is not None else [{}] * n
+    payloads: list[dict[str, object]] = []
     for i, (text, meta) in enumerate(zip(texts, metas)):
         if text_key in meta:
             raise ValueError(f"metadatas[{i}] already has the text key {text_key!r}")
@@ -56,6 +58,6 @@ def store_from_texts(
         out.upsert(
             vecs,
             payloads=payloads[lo : lo + batch_size],
-            ids=None if ids is None else list(ids[lo : lo + batch_size]),
+            ids=None if ids is None else ids[lo : lo + batch_size],
         )
     return out

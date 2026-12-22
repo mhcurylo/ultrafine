@@ -7,6 +7,7 @@ use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::filter::index::FieldIndexType;
 use crate::quant::q20_to_f64;
+use crate::record_id::RecordId;
 use crate::sparse::{SparseSearchStats, SparseVector};
 use crate::types::{Metric, S_REF, TiePolicy};
 use serde::{Deserialize, Serialize};
@@ -20,15 +21,15 @@ use serde_json::Value;
 /// use ultrafine_vec::UpsertRecord;
 ///
 /// let r = UpsertRecord::new(vec![1.0f32, 0.0])
-///     .with_id("a")
+///     .with_id(1)
 ///     .with_payload(serde_json::json!({"tenant": "acme"}));
-/// assert_eq!(r.id.as_deref(), Some("a"));
+/// assert_eq!(r.id, Some(1.into()));
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct UpsertRecord<T = f32> {
     /// Record id; `None` assigns a random UUID v4.
-    pub id: Option<String>,
+    pub id: Option<RecordId>,
     /// Document id shared by the records of one source document (`delete_by_doc_id`,
     /// `dedup_by_doc_id`, `allowed_doc_ids`).
     pub doc_id: Option<String>,
@@ -55,7 +56,7 @@ impl<T> UpsertRecord<T> {
 
     /// Set the record id.
     #[must_use]
-    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+    pub fn with_id(mut self, id: impl Into<RecordId>) -> Self {
         self.id = Some(id.into());
         self
     }
@@ -87,7 +88,7 @@ impl<T> UpsertRecord<T> {
 #[non_exhaustive]
 pub struct StoredRecord {
     /// Record id.
-    pub id: String,
+    pub id: RecordId,
     /// Document id, if the record has one.
     pub doc_id: Option<String>,
     /// JSON payload.
@@ -126,7 +127,7 @@ impl ExactVector {
 #[non_exhaustive]
 pub struct ExactRecord {
     /// Record id.
-    pub id: String,
+    pub id: RecordId,
     /// Document id, as [`UpsertRecord::doc_id`].
     pub doc_id: Option<String>,
     /// Exact `INT16` codes and norm.
@@ -140,7 +141,7 @@ pub struct ExactRecord {
 impl ExactRecord {
     /// A record `id` of `vector` with no `doc_id`, payload `{}` and no sparse part.
     #[must_use]
-    pub fn new(id: impl Into<String>, vector: ExactVector) -> Self {
+    pub fn new(id: impl Into<RecordId>, vector: ExactVector) -> Self {
         Self {
             id: id.into(),
             doc_id: None,
@@ -210,7 +211,7 @@ pub struct SearchOptions {
     /// Payload filter on the candidates.
     pub filter: Option<FilterExpr>,
     /// Restrict the candidates to these record IDs.
-    pub allowed_ids: Option<Vec<String>>,
+    pub allowed_ids: Option<Vec<RecordId>>,
     /// Restrict the candidates to records of these document IDs.
     pub allowed_doc_ids: Option<Vec<String>>,
     /// Keep only hits whose `score` (`raw_score` with `threshold_on_raw`) is `>= threshold`,
@@ -218,7 +219,7 @@ pub struct SearchOptions {
     pub score_threshold: Option<f64>,
     /// Compare `score_threshold` with `raw_score` instead of `score`.
     pub threshold_on_raw: bool,
-    /// Keep only the best-ranked hit per dedup key (`doc_id`, else `id`).
+    /// Keep only the best-ranked hit of each `doc_id`; hits without one are all kept.
     pub dedup_by_doc_id: bool,
     /// Cap on the threads this query's scan may use, clamped to the store's [`ThreadBudget`]:
     /// `None` uses the whole budget, `Some(1)` runs inline on the calling thread.
@@ -250,7 +251,7 @@ fn tie_policy(k: usize, with_ties: bool, max_results: Option<usize>) -> Result<T
 #[derive(Clone, Copy)]
 pub(super) struct Scope<'a> {
     pub(super) filter: Option<&'a FilterExpr>,
-    pub(super) allowed_ids: Option<&'a [String]>,
+    pub(super) allowed_ids: Option<&'a [RecordId]>,
     pub(super) allowed_doc_ids: Option<&'a [String]>,
 }
 
@@ -281,9 +282,9 @@ macro_rules! search_scope {
 
             /// Restrict the candidates to these record IDs.
             #[must_use]
-            pub fn with_allowed_ids<S: Into<String>>(
+            pub fn with_allowed_ids<I: Into<RecordId>>(
                 mut self,
-                ids: impl IntoIterator<Item = S>,
+                ids: impl IntoIterator<Item = I>,
             ) -> Self {
                 self.allowed_ids = Some(ids.into_iter().map(Into::into).collect());
                 self
@@ -385,7 +386,7 @@ pub struct SparseSearchOptions {
     /// Payload filter on the candidates.
     pub filter: Option<FilterExpr>,
     /// Restrict the candidates to these record IDs.
-    pub allowed_ids: Option<Vec<String>>,
+    pub allowed_ids: Option<Vec<RecordId>>,
     /// Restrict the candidates to records of these document IDs.
     pub allowed_doc_ids: Option<Vec<String>>,
     /// Also return the rest of the `k`-th score's tie class.
@@ -417,7 +418,7 @@ pub struct HybridSearchOptions {
     /// Payload filter on the candidates.
     pub filter: Option<FilterExpr>,
     /// Restrict the candidates to these record IDs.
-    pub allowed_ids: Option<Vec<String>>,
+    pub allowed_ids: Option<Vec<RecordId>>,
     /// Restrict the candidates to records of these document IDs.
     pub allowed_doc_ids: Option<Vec<String>>,
     /// Weight of the exact dense cosine in the ranking key (default `1`).
@@ -470,7 +471,7 @@ impl Default for SearchOptions {
 #[non_exhaustive]
 pub struct StoreSearchHit {
     /// Record id.
-    pub id: String,
+    pub id: RecordId,
     /// Document id, if the record has one.
     pub doc_id: Option<String>,
     /// Canonical higher-is-better score (`[0, 1]` for Cosine and L2; raw inner product for Dot).
@@ -486,7 +487,7 @@ pub struct StoreSearchHit {
 #[non_exhaustive]
 pub struct SparseSearchHit {
     /// Record id.
-    pub id: String,
+    pub id: RecordId,
     /// Document id, if the record has one.
     pub doc_id: Option<String>,
     /// Exact integer score `Σ q_j·w_j` (> 0).
@@ -510,7 +511,7 @@ pub struct SparseSearchResult {
 #[non_exhaustive]
 pub struct HybridSearchHit {
     /// Record id.
-    pub id: String,
+    pub id: RecordId,
     /// Document id, if the record has one.
     pub doc_id: Option<String>,
     /// `w_dense·dense_score + w_sparse·sparse_score`, a rounding of the exact key.
@@ -708,8 +709,6 @@ pub struct ScrubIssue {
 pub struct ScrubProgress {
     /// Main generation scrubbed (`0` when nothing is checkpointed).
     pub gen_id: u64,
-    /// `false` when the generation has no `checksums.bin` (nothing to scrub).
-    pub has_checksums: bool,
     /// The passed cursor belonged to an older Main, so this step started over.
     pub restarted: bool,
     /// 64 KiB blocks re-hashed in this step.

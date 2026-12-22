@@ -21,5 +21,5 @@ Include a description of the issue, steps to reproduce (or a minimal Rust/Python
 Security-relevant areas include:
 
 - Memory safety (`unsafe` SIMD kernels, `mmap` handling, raw pointer offsets).
-- Parsing and validation of untrusted on-disk store files (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `store_state.bin`, `UFS1`) and `FilterExpr` JSON.
+- Parsing and validation of untrusted on-disk store files (`manifest.json`, `UFW1`, `UFV3`, `UFP1`, `segment.bin`, `UFS1`) and `FilterExpr` JSON.
 - File locking, atomic writes, and symlink/path handling in `backup` and `snapshot`.

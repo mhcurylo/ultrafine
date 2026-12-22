@@ -3,6 +3,10 @@
 //! - Streaming compaction (`compact_streaming_to_dir` & `compact_in_memory`) + `auto_compact_tombstone_ratio`
 //! - Fast-path `allowed_ids` / `allowed_doc_ids` candidate resolution + brute-force `proptest`
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid, rids};
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -59,7 +63,7 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     let recs: Vec<UpsertRecord> = (0..20)
         .map(|i| {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
-                .with_id(format!("doc_{i:02}"))
+                .with_id(rid(format!("doc_{i:02}")))
                 .with_doc_id(format!("parent_{}", i / 3))
                 .with_payload(json!({
                     "idx": i,
@@ -75,17 +79,17 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     let gen_cur = dir.join(format!("gen_{:06}", store.gen_id()));
     assert!(gen_cur.join("payloads.bin").exists());
     // Payloads live in payloads.bin; the state file only points at them.
-    let state_bytes = fs::read(gen_cur.join("store_state.bin")).unwrap();
+    let state_bytes = fs::read(gen_cur.join("segment.bin")).unwrap();
     let needle = b"ultrafine certified exact vector search payload chunk";
     assert!(!state_bytes.windows(needle.len()).any(|w| w == needle));
-    let state = ultrafine_vec::disk::state_file::read(&gen_cur).unwrap();
+    let state = ultrafine_vec::disk::segment::read(&gen_cur).unwrap();
     assert!(state.payload_spans.iter().all(Option::is_some));
 
     // Mutate on top of DiskBacked (delta payload update, new upsert, overwrite, delete) then checkpoint gen 2
     assert!(
         store
             .replace_payload(
-                "doc_00",
+                rid("doc_00"),
                 json!({"idx": 0, "tenant": "acme", "text": "patched_00"})
             )
             .unwrap()
@@ -93,23 +97,29 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     store
         .upsert(vec![
             UpsertRecord::new(docs[20 * 384..21 * 384].to_vec())
-                .with_id("doc_20")
+                .with_id(rid("doc_20"))
                 .with_doc_id("parent_x")
                 .with_payload(json!({"idx": 20, "tenant": "acme", "text": "delta_new_20"})),
         ])
         .unwrap();
-    assert_eq!(store.delete(&["doc_01", "doc_02"]).unwrap(), 2);
+    assert_eq!(store.delete(&[rid("doc_01"), rid("doc_02")]).unwrap(), 2);
 
     assert_eq!(
-        store.get("doc_00").unwrap().unwrap().payload["text"],
+        store.get(rid("doc_00")).unwrap().unwrap().payload["text"],
         "patched_00"
     );
     assert_eq!(
-        store.get("doc_20").unwrap().unwrap().payload["text"],
+        store.get(rid("doc_20")).unwrap().unwrap().payload["text"],
         "delta_new_20"
     );
-    assert!(store.get("doc_01").unwrap().is_none());
-    assert_eq!(store.get_many(&["doc_00", "doc_03"]).unwrap().len(), 2);
+    assert!(store.get(rid("doc_01")).unwrap().is_none());
+    assert_eq!(
+        store
+            .get_many(&[rid("doc_00"), rid("doc_03")])
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(store.list(None, Some(5)).unwrap().len(), 5);
 
     let res = store
@@ -141,15 +151,15 @@ fn component_disk_backed_payloads_lifecycle_and_generation_streaming() {
     let reloaded = VerifiedStore::options().load(&dir).unwrap();
     assert_eq!(reloaded.len(), 19);
     assert_eq!(
-        reloaded.get("doc_00").unwrap().unwrap().payload["text"],
+        reloaded.get(rid("doc_00")).unwrap().unwrap().payload["text"],
         "patched_00"
     );
     assert_eq!(
-        reloaded.get("doc_20").unwrap().unwrap().payload["text"],
+        reloaded.get(rid("doc_20")).unwrap().unwrap().payload["text"],
         "delta_new_20"
     );
     assert!(
-        reloaded.get("doc_04").unwrap().unwrap().payload["text"]
+        reloaded.get(rid("doc_04")).unwrap().unwrap().payload["text"]
             .as_str()
             .unwrap()
             .starts_with("chunk_04:")
@@ -172,7 +182,7 @@ fn component_payload_corruption_failures_caught() {
     store
         .upsert(vec![
             UpsertRecord::new(docs[..384].to_vec())
-                .with_id("k0")
+                .with_id(rid("k0"))
                 .with_payload(json!({"msg": "hello_world"})),
         ])
         .unwrap();
@@ -196,7 +206,7 @@ fn component_payload_corruption_failures_caught() {
         .load(&crc_dir)
         .unwrap();
     assert!(matches!(
-        s_crc.get("k0"),
+        s_crc.get(rid("k0")),
         Err(UltrafineError::CorruptIndex(_))
     ));
     assert!(matches!(
@@ -250,7 +260,7 @@ fn component_payload_corruption_failures_caught() {
         .load(&len_mis)
         .unwrap();
     assert!(matches!(
-        s_lm.get("k0"),
+        s_lm.get(rid("k0")),
         Err(UltrafineError::CorruptIndex(_))
     ));
     s_lm.close().unwrap();
@@ -268,12 +278,12 @@ fn component_payload_corruption_failures_caught() {
     crafted.extend_from_slice(&fpart);
     crafted.extend_from_slice(&crc.to_le_bytes());
     let json_gen = json_dir.join(&gen_name);
-    let mut state = ultrafine_vec::disk::state_file::read(&json_gen).unwrap();
+    let mut state = ultrafine_vec::disk::segment::read(&json_gen).unwrap();
     state.payload_spans[0] = Some(PayloadSpan {
         offset: PAYLOAD_HEADER_LEN,
         len: raw_bad.len() as u32,
     });
-    ultrafine_vec::disk::state_file::write(&json_gen, &state.as_ref()).unwrap();
+    ultrafine_vec::disk::segment::write(&json_gen, &state).unwrap();
     fs::write(json_dir.join(format!("{gen_name}/payloads.bin")), &crafted).unwrap();
     let s_badj = VerifiedStore::options()
         .mmap(false)
@@ -281,15 +291,15 @@ fn component_payload_corruption_failures_caught() {
         .load(&json_dir)
         .unwrap();
     assert!(matches!(
-        s_badj.get("k0"),
+        s_badj.get(rid("k0")),
         Err(UltrafineError::CorruptIndex(_))
     ));
     s_badj.close().unwrap();
 
-    // A truncated store_state.bin -> CorruptIndex
+    // A truncated segment.bin -> CorruptIndex
     let span_mis = tmp.path().join("span_mis");
     copy_dir_all(&base, &span_mis);
-    let state_path = span_mis.join(&gen_name).join("store_state.bin");
+    let state_path = span_mis.join(&gen_name).join("segment.bin");
     let bytes = fs::read(&state_path).unwrap();
     fs::write(&state_path, &bytes[..bytes.len() / 2]).unwrap();
     assert!(matches!(
@@ -351,7 +361,7 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
         let recs: Vec<UpsertRecord> = (0..30)
             .map(|i| {
                 UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
-                    .with_id(format!("id_{i:02}"))
+                    .with_id(rid(format!("id_{i:02}")))
                     .with_doc_id(format!("p_{}", i / 3))
                     .with_payload(json!({"i": i, "keep": i >= 10}))
             })
@@ -361,14 +371,14 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
             store
                 .upsert(vec![
                     UpsertRecord::new(docs[(i + 20) * 384..(i + 21) * 384].to_vec())
-                        .with_id(format!("id_{i:02}"))
+                        .with_id(rid(format!("id_{i:02}")))
                         .with_doc_id(format!("p_{}", i / 3))
                         .with_payload(json!({"i": i, "keep": true, "overwritten": true})),
                 ])
                 .unwrap();
         }
         let del_ids: Vec<String> = (0..10).map(|i| format!("id_{i:02}")).collect();
-        store.delete(&del_ids).unwrap();
+        store.delete(&rids(&del_ids)).unwrap();
 
         let pre_hits = store
             .search(&queries[..384], &SearchOptions::default().with_k(8))
@@ -412,18 +422,18 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
     let recs: Vec<UpsertRecord> = (0..8)
         .map(|i| {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
-                .with_id(format!("a_{i}"))
+                .with_id(rid(format!("a_{i}")))
                 .with_payload(json!({"i": i}))
         })
         .collect();
     auto_store.upsert(recs).unwrap();
     assert_eq!(auto_store.gen_id(), 1);
     // 1 / 8 = 0.125 < 0.25 -> no auto-compact yet
-    auto_store.delete(&["a_0"]).unwrap();
+    auto_store.delete(&[rid("a_0")]).unwrap();
     assert_eq!(auto_store.info().tombstones, 1);
     assert_eq!(auto_store.gen_id(), 1);
     // 2 / 8 = 0.25 >= 0.25 -> triggers streaming compaction automatically!
-    auto_store.delete(&["a_1"]).unwrap();
+    auto_store.delete(&[rid("a_1")]).unwrap();
     assert_eq!(auto_store.info().tombstones, 0);
     assert_eq!(auto_store.len(), 6);
     assert_eq!(auto_store.gen_id(), 2);
@@ -445,7 +455,7 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
     let recs: Vec<UpsertRecord> = (0..16)
         .map(|i| {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
-                .with_id(format!("s_{i:02}"))
+                .with_id(rid(format!("s_{i:02}")))
                 .with_doc_id(format!("doc_{}", i % 4))
                 .with_payload(json!({"even": i % 2 == 0, "i": i}))
         })
@@ -458,7 +468,7 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
             &queries[..384],
             &SearchOptions::default()
                 .with_k(10)
-                .with_allowed_ids(vec!["s_00", "s_00", "missing", "s_02", "s_04", "s_05"])
+                .with_allowed_ids(rids(["s_00", "s_00", "missing", "s_02", "s_04", "s_05"]))
                 .with_allowed_doc_ids(vec!["doc_0", "doc_2"])
                 .with_filter(FilterExpr::Eq {
                     key: "even".into(),
@@ -466,8 +476,11 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
                 }),
         )
         .unwrap();
-    let ids1: HashSet<&str> = res1.hits.iter().map(|h| h.id.as_str()).collect();
-    assert_eq!(ids1, HashSet::from(["s_00", "s_02", "s_04"]));
+    let ids1: HashSet<String> = res1.hits.iter().map(|h| h.id.name()).collect();
+    assert_eq!(
+        ids1,
+        HashSet::from(["s_00", "s_02", "s_04"].map(String::from))
+    );
 
     let res2 = store
         .search(
@@ -481,8 +494,11 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
                 }),
         )
         .unwrap();
-    let ids2: HashSet<&str> = res2.hits.iter().map(|h| h.id.as_str()).collect();
-    assert_eq!(ids2, HashSet::from(["s_05", "s_09", "s_13"]));
+    let ids2: HashSet<String> = res2.hits.iter().map(|h| h.id.name()).collect();
+    assert_eq!(
+        ids2,
+        HashSet::from(["s_05", "s_09", "s_13"].map(String::from))
+    );
 
     let res3 = store
         .search(
@@ -492,8 +508,11 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
                 .with_allowed_doc_ids(vec!["doc_3"]),
         )
         .unwrap();
-    let ids3: HashSet<&str> = res3.hits.iter().map(|h| h.id.as_str()).collect();
-    assert_eq!(ids3, HashSet::from(["s_03", "s_07", "s_11", "s_15"]));
+    let ids3: HashSet<String> = res3.hits.iter().map(|h| h.id.name()).collect();
+    assert_eq!(
+        ids3,
+        HashSet::from(["s_03", "s_07", "s_11", "s_15"].map(String::from))
+    );
 }
 
 proptest! {
@@ -515,12 +534,12 @@ proptest! {
 
         let store = VerifiedStore::options().name("p").dim(384).metric(Metric::Cosine).open_or_create(&dir).unwrap();
         let recs: Vec<UpsertRecord> = (0..20)
-            .map(|i| UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec()).with_id(format!("id_{i:02}")).with_doc_id(format!("grp_{}", i % 4)).with_payload(json!({"bucket": i % 3, "i": i})))
+            .map(|i| UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec()).with_id(rid(format!("id_{i:02}"))).with_doc_id(format!("grp_{}", i % 4)).with_payload(json!({"bucket": i % 3, "i": i})))
             .collect();
         store.upsert(recs).unwrap();
         store.checkpoint().unwrap();
-        store.delete(&["id_01", "id_07"]).unwrap();
-        store.replace_payload("id_02", json!({"bucket": 0, "i": 2})).unwrap();
+        store.delete(&[rid("id_01"), rid("id_07")]).unwrap();
+        store.replace_payload(rid("id_02"), json!({"bucket": 0, "i": 2})).unwrap();
 
         let allowed_ids = use_id_filter.then(|| {
             mask_ids.iter().map(|i| format!("id_{i:02}")).collect::<Vec<_>>()
@@ -534,7 +553,7 @@ proptest! {
         });
 
         let mut opts = SearchOptions::default().with_k(k).with_filter(filter.clone());
-        opts.allowed_ids.clone_from(&allowed_ids);
+        opts.allowed_ids = allowed_ids.as_ref().map(rids);
         opts.allowed_doc_ids.clone_from(&allowed_doc_ids);
         let got = store.search(&queries[query_idx * 384..(query_idx + 1) * 384], &opts).unwrap();
 
@@ -546,7 +565,7 @@ proptest! {
         let id_set: Option<HashSet<String>> = allowed_ids.map(|v| v.into_iter().collect());
         let doc_set: Option<HashSet<String>> = allowed_doc_ids.map(|v| v.into_iter().collect());
         let expected: Vec<_> = all.hits.into_iter().filter(|h| {
-            id_set.as_ref().is_none_or(|s| s.contains(&h.id))
+            id_set.as_ref().is_none_or(|s| s.contains(&h.id.name()))
                 && doc_set.as_ref().is_none_or(|s| h.doc_id.as_ref().is_some_and(|d| s.contains(d)))
                 && filter.as_ref().is_none_or(|f| f.matches(&h.payload))
         }).take(k).collect();

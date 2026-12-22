@@ -3,6 +3,10 @@
 //! the Python thread that calls us; the stored state must be the same as in a default thread.
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::rid;
+
 use std::hint::black_box;
 
 use ultrafine_vec::engine::u_sq_bound;
@@ -51,13 +55,13 @@ fn state(dim: usize) -> [u8; 32] {
     let recs = black_box(f32_rows)
         .into_iter()
         .enumerate()
-        .map(|(i, vector)| UpsertRecord::new(vector).with_id(format!("f32_{i}")))
+        .map(|(i, vector)| UpsertRecord::new(vector).with_id(rid(format!("f32_{i}"))))
         .collect();
     store.upsert(recs).unwrap();
     let recs = black_box(f64_rows)
         .into_iter()
         .enumerate()
-        .map(|(i, vector)| UpsertRecord::<f64>::new(vector).with_id(format!("f64_{i}")))
+        .map(|(i, vector)| UpsertRecord::<f64>::new(vector).with_id(rid(format!("f64_{i}"))))
         .collect();
     store.upsert(recs).unwrap();
     store.state_hash(None).unwrap()
@@ -80,7 +84,7 @@ fn tiny_f64_coordinates_keep_unit_length() {
         let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
         let vector = [vec![TWO_POW_M511], vec![BELOW_TWO_POW_M511; dim - 1]].concat();
         store
-            .upsert(vec![UpsertRecord::<f64>::new(vector).with_id("x")])
+            .upsert(vec![UpsertRecord::<f64>::new(vector).with_id(rid("x"))])
             .unwrap();
         let page = store.list_page(None, 1, None, true).unwrap();
         let codes = &page.vectors.unwrap()[0].codes;

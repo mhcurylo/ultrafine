@@ -14,6 +14,7 @@ use ultrafine_vec::{
 };
 
 mod common;
+use common::ids::rid;
 use common::{SearchRows, hybrid_of};
 
 const DIM: usize = 40;
@@ -58,7 +59,7 @@ fn store(metric: Metric, threads: Threads) -> VerifiedStore {
             let idx: Vec<u32> = (0..nnz).map(|j| j * 5 + (rng.next() % 5) as u32).collect();
             let ws = idx.iter().map(|_| 1 + (rng.next() % 3) as u16).collect();
             UpsertRecord::new(rng.vec())
-                .with_id(format!("r{i:05}"))
+                .with_id(rid(format!("r{i:05}")))
                 .with_doc_id(format!("d{}", i % 1000))
                 .with_payload(json!({"g": i % 3}))
                 .with_sparse((nnz > 0).then(|| SparseVector::new(idx, ws).unwrap()))
@@ -311,7 +312,7 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
         let recs = (0..N)
             .map(|i| {
                 UpsertRecord::new(r.vec())
-                    .with_id(format!("r{i:05}"))
+                    .with_id(rid(format!("r{i:05}")))
                     .with_doc_id(format!("d{}", i % 1000))
                     .with_payload(json!({"doc_id_mod": i % 20, "slot": i}))
             })

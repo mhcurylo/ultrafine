@@ -2,6 +2,10 @@
 //! (`ExactVector` + `VerifiedStore::upsert_exact`).
 
 #![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid, rids};
+
 use std::path::Path;
 
 use serde_json::json;
@@ -29,7 +33,7 @@ fn vec_for(seed: u64, dim: usize) -> Vec<f32> {
 fn rec(i: usize, dim: usize) -> UpsertRecord {
     let scale = 0.25 + (i % 5) as f32;
     let mut r = UpsertRecord::new(vec_for(i as u64, dim).iter().map(|x| x * scale).collect())
-        .with_id(format!("r{i}"))
+        .with_id(rid(format!("r{i}")))
         .with_payload(json!({"i": i, "even": i.is_multiple_of(2)}));
     r.doc_id = i.is_multiple_of(3).then(|| format!("d{}", i / 3));
     r
@@ -84,7 +88,7 @@ fn pages_concatenate_to_full_list() {
         .upsert((0..300).map(|i| rec(i, 24)).collect())
         .unwrap();
     let dead: Vec<String> = (0..300).step_by(7).map(|i| format!("r{i}")).collect();
-    store.delete(&dead).unwrap();
+    store.delete(&rids(&dead)).unwrap();
     // An upsert of an existing id moves it to a new, later slot.
     store.upsert(vec![rec(1, 24)]).unwrap();
 
@@ -135,7 +139,7 @@ fn exact_export_import_is_bit_identical() {
             .unwrap();
         src.upsert(vec![
             UpsertRecord::new(vec![0.0; 40])
-                .with_id("zero")
+                .with_id(rid("zero"))
                 .with_payload(json!(null)),
         ])
         .unwrap();
@@ -144,7 +148,7 @@ fn exact_export_import_is_bit_identical() {
 
         // Codes are the stored integers; the reconstruction is within half a step of the input.
         let r7 = rec(7, 40);
-        let v7 = &vecs[recs.iter().position(|r| r.id == "r7").unwrap()];
+        let v7 = &vecs[recs.iter().position(|r| r.id == rid("r7")).unwrap()];
         let n7 = r7
             .vector
             .iter()
@@ -165,8 +169,7 @@ fn exact_export_import_is_bit_identical() {
             .iter()
             .zip(&vecs)
             .map(|(r, v)| {
-                let mut o =
-                    ExactRecord::new(r.id.clone(), v.clone()).with_payload(r.payload.clone());
+                let mut o = ExactRecord::new(r.id, v.clone()).with_payload(r.payload.clone());
                 o.doc_id = r.doc_id.clone();
                 o
             })
@@ -257,13 +260,13 @@ fn cursors_are_invalidated_by_renumbering() {
     p.upsert((0..20).map(|i| rec(i, 8)).collect()).unwrap();
     let page = p.list_page(None, 5, None, false).unwrap();
     p.checkpoint().unwrap();
-    p.delete(&["r6".to_string()]).unwrap();
+    p.delete(&[rid("r6")]).unwrap();
     p.upsert(vec![rec(99, 8)]).unwrap();
     let rest = p.list_page(None, 100, page.next, false).unwrap();
-    let ids: Vec<&str> = rest.records.iter().map(|r| r.id.as_str()).collect();
+    let ids: Vec<String> = rest.records.iter().map(|r| r.id.name()).collect();
     assert_eq!(ids.len(), 15);
-    assert!(!ids.contains(&"r6"));
-    assert_eq!(ids.last(), Some(&"r99"));
+    assert!(!ids.contains(&"r6".to_string()));
+    assert_eq!(ids.last().unwrap(), "r99");
 
     assert!(matches!(
         store.list_page(None, 0, None, false),
@@ -274,8 +277,9 @@ fn cursors_are_invalidated_by_renumbering() {
 #[test]
 fn upsert_exact_validates_before_writing() {
     let store = mem(Metric::Dot);
-    let ok =
-        |codes: Vec<i16>, norm_q20: u64| ExactRecord::new("x", ExactVector { codes, norm_q20 });
+    let ok = |codes: Vec<i16>, norm_q20: u64| {
+        ExactRecord::new(rid("x"), ExactVector { codes, norm_q20 })
+    };
     assert!(store.upsert_exact(Vec::new()).unwrap().is_empty());
     for (codes, norm) in [
         (vec![-32768, 0, 0], 1 << 20),
@@ -299,7 +303,7 @@ fn upsert_exact_validates_before_writing() {
         store
             .upsert_exact(vec![ok(vec![32767, 1, -1], (1 << 40) - 1)])
             .unwrap(),
-        vec!["x".to_string()]
+        rids(["x"])
     );
     assert!(matches!(
         store.upsert_exact(vec![ok(vec![1, 2], 1 << 20)]),
@@ -342,7 +346,7 @@ fn invalid_exact_codes_in_wal_are_corruption() {
     )
     .unwrap();
     w.append(&WalOp::Upsert {
-        id: "bad".into(),
+        id: rid("bad"),
         doc_id: None,
         vec: WalVector {
             codes: vec![i16::MIN, 0, 0, 0],
@@ -378,7 +382,7 @@ fn out_of_range_exact_norm_in_wal_is_corruption() {
     )
     .unwrap();
     w.append(&WalOp::Upsert {
-        id: "bad".into(),
+        id: rid("bad"),
         doc_id: None,
         vec: WalVector {
             codes: vec![32767, 0, 0, 0],
@@ -403,7 +407,9 @@ fn ingest_norms_are_q20_and_range_checked() {
     let store = mem(Metric::L2);
     let up = |id: &str, v: Vec<f32>| {
         store.upsert(vec![
-            UpsertRecord::new(v).with_id(id).with_payload(json!(null)),
+            UpsertRecord::new(v)
+                .with_id(rid(id))
+                .with_payload(json!(null)),
         ])
     };
     // Exact Q20.20 values: 3-4-5 triangle, the zero vector, a tiny nonzero vector (clamped to
@@ -424,7 +430,7 @@ fn ingest_norms_are_q20_and_range_checked() {
         ));
     }
     let page = store.list_page(None, 10, None, true).unwrap();
-    let ids: Vec<&str> = page.records.iter().map(|r| r.id.as_str()).collect();
+    let ids: Vec<String> = page.records.iter().map(|r| r.id.name()).collect();
     assert_eq!(ids, ["a", "z", "t", "b"]);
     let q20: Vec<u64> = page.vectors.unwrap().iter().map(|v| v.norm_q20).collect();
     assert_eq!(q20, [5 << 20, 0, 1, (1 << 40) - (1 << 20)]);
@@ -436,7 +442,7 @@ fn ingest_norms_are_q20_and_range_checked() {
     let opts = SearchOptions::default().with_k(1);
     assert_eq!(
         store.search(&[3.0, 4.0, 0.0], &opts).unwrap().hits[0].id,
-        "a"
+        rid("a")
     );
 }
 
@@ -456,7 +462,7 @@ fn ingested_rows_obey_u_sq_bound() {
                     2 => vec_for(dim as u64, dim),
                     _ => (0..dim).map(|i| 1.0 + (i % 3) as f32 / 1024.0).collect(),
                 })
-                .with_id(format!("{k}"))
+                .with_id(rid(format!("{k}")))
             })
             .collect();
         store.upsert(recs).unwrap();

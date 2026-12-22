@@ -4,6 +4,7 @@
 
 mod common;
 use common::SearchRows;
+use common::ids::{IdName, rid};
 use serde_json::json;
 use ultrafine_vec::{Metric, SearchOptions, StoreSearchResult, UpsertRecord, VerifiedStore};
 
@@ -40,7 +41,7 @@ fn stores(docs: &[Vec<f32>]) -> (VerifiedStore, VerifiedStore) {
             .enumerate()
             .map(|(i, v)| {
                 UpsertRecord::new(v.clone())
-                    .with_id(format!("d{i:04}"))
+                    .with_id(rid(format!("d{i:04}")))
                     .with_doc_id(format!("doc{}", i / 3))
                     .with_payload(json!({"g": i % 10}))
             })
@@ -52,7 +53,7 @@ fn stores(docs: &[Vec<f32>]) -> (VerifiedStore, VerifiedStore) {
             .enumerate()
             .map(|(i, v)| {
                 UpsertRecord::<f64>::new(wide(v))
-                    .with_id(format!("d{i:04}"))
+                    .with_id(rid(format!("d{i:04}")))
                     .with_doc_id(format!("doc{}", i / 3))
                     .with_payload(json!({"g": i % 10}))
             })
@@ -66,7 +67,7 @@ fn stores(docs: &[Vec<f32>]) -> (VerifiedStore, VerifiedStore) {
 fn key(r: &StoreSearchResult) -> Vec<(String, u64, u64)> {
     r.hits
         .iter()
-        .map(|h| (h.id.clone(), h.score.to_bits(), h.raw_score.to_bits()))
+        .map(|h| (h.id.name(), h.score.to_bits(), h.raw_score.to_bits()))
         .collect()
 }
 
@@ -99,8 +100,8 @@ fn f32_and_f64_entry_points_agree_bit_for_bit() {
 
     for (i, v) in rows(20, 0x1234_5678_9abc_def1).iter().enumerate() {
         let id = format!("d{:04}", i * 7);
-        assert!(a.update(&id, Some(v), None).unwrap());
-        assert!(b.update(&id, Some(&wide(v)), None).unwrap());
+        assert!(a.update(rid(&id), Some(v), None).unwrap());
+        assert!(b.update(rid(&id), Some(&wide(v)), None).unwrap());
     }
     assert_eq!(a.state_hash(None).unwrap(), b.state_hash(None).unwrap());
 }

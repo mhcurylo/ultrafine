@@ -1,6 +1,10 @@
 //! `StoreOptions`: which terminal touches the directory how, the WAL default, and the checks a
 //! reopen makes against the stored dimension and metric.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::rid;
+
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -14,7 +18,7 @@ const DIM: usize = 4;
 
 fn rec(id: &str, x: f32) -> UpsertRecord {
     UpsertRecord::new(vec![x, 1.0, 0.0, 0.0])
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_payload(json!({"id": id}))
 }
 
@@ -39,7 +43,7 @@ fn load_logs_writes_by_default_and_manual_loses_them() {
     s.upsert(vec![rec("logged", 0.1)]).unwrap();
     drop(s);
     let s = VerifiedStore::options().load(&dir).unwrap();
-    assert!(s.get("logged").unwrap().is_some());
+    assert!(s.get(rid("logged")).unwrap().is_some());
 
     drop(s);
     let s = VerifiedStore::options()
@@ -50,7 +54,7 @@ fn load_logs_writes_by_default_and_manual_loses_them() {
     s.close().unwrap();
     drop(s);
     let s = VerifiedStore::options().open_readonly(&dir).unwrap();
-    assert!(s.get("lost").unwrap().is_none());
+    assert!(s.get(rid("lost")).unwrap().is_none());
     assert_eq!(s.len(), 2);
 }
 

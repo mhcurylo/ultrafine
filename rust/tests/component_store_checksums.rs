@@ -1,5 +1,9 @@
 //! Per-generation block checksums (`checksums.bin`) and budgeted `VerifiedStore::scrub`.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::rid;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -41,7 +45,7 @@ fn build(n: usize, dim: usize) -> TempDir {
     let recs: Vec<UpsertRecord> = (0..n)
         .map(|i| {
             UpsertRecord::new(vec_for(i as u64, dim))
-                .with_id(format!("r{i}"))
+                .with_id(rid(format!("r{i}")))
                 .with_payload(json!({"i": i, "text": format!("chunk number {i}")}))
                 .with_sparse((i % 2 == 0).then(|| {
                     SparseVector::new(vec![i as u32, 100_000], vec![1 + i as u16, 7]).unwrap()
@@ -83,7 +87,7 @@ fn reseal(body: &[u8]) -> Vec<u8> {
 fn checkpoint_writes_sidecar_covering_every_generation_file() {
     let tmp = build(6, 8);
     let gen_path = gen_dir(tmp.path());
-    let table = read_checksums(&gen_path).unwrap().expect("sidecar written");
+    let table = read_checksums(&gen_path).unwrap();
     assert_eq!(table.block_bytes, BLOCK_BYTES);
     let names: Vec<&str> = table.files.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, COVERED_FILES);
@@ -152,7 +156,7 @@ fn vector_bit_rot_invisible_to_structure_checks_is_caught_and_located() {
 
     // Scrub in one-block steps finds the same block and visits every block exactly once.
     let store = VerifiedStore::options().open_readonly(tmp.path()).unwrap();
-    let table = read_checksums(&gen_path).unwrap().unwrap();
+    let table = read_checksums(&gen_path).unwrap();
     let total_blocks: usize = table.files.iter().map(|f| f.block_crcs.len()).sum();
     let mut cursor = None;
     let mut steps = 0;
@@ -160,7 +164,7 @@ fn vector_bit_rot_invisible_to_structure_checks_is_caught_and_located() {
     let mut issues = Vec::new();
     loop {
         let p = store.scrub(cursor, BLOCK_BYTES as u64).unwrap();
-        assert!(p.has_checksums && !p.restarted);
+        assert!(!p.restarted);
         assert!(p.blocks_checked <= 1);
         steps += 1;
         blocks_seen += p.blocks_checked;
@@ -190,7 +194,7 @@ fn scrub_restarts_when_a_checkpoint_replaces_the_generation() {
     let store = open(tmp.path(), Some(64));
     let first = store.scrub(None, BLOCK_BYTES as u64).unwrap();
     let cursor = first.next.expect("more to scrub");
-    store.delete(&["r0".to_string()]).unwrap();
+    store.delete(&[rid("r0")]).unwrap();
     store.checkpoint().unwrap();
 
     // A delta checkpoint keeps Main: the scrub resumes and then covers the new chunk.
@@ -199,7 +203,7 @@ fn scrub_restarts_when_a_checkpoint_replaces_the_generation() {
     assert_eq!(p.gen_id, cursor.gen_id);
     assert!(p.issues.is_empty() && p.next.is_none());
     assert!(p.blocks_checked > 0);
-    assert!(tmp.path().join("delta_000003").join("delta.bin").exists());
+    assert!(tmp.path().join("delta_000003").join("segment.bin").exists());
 
     // A full checkpoint (compaction) replaces Main: a cursor from before restarts.
     store.compact().unwrap();
@@ -274,23 +278,25 @@ fn scrub_reports_unreadable_or_resized_files_and_continues() {
 }
 
 #[test]
-fn generations_without_sidecar_are_unchecked_until_next_checkpoint() {
+fn a_missing_sidecar_is_corruption() {
     let tmp = build(6, 8);
-    let gen_path = gen_dir(tmp.path());
-    fs::remove_file(gen_path.join(CHECKSUMS_FILE)).unwrap();
-
-    let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
-    assert!(rep.is_ok());
-    assert_eq!(check(&rep, CHECKSUMS_FILE).status, CheckStatus::Unchecked);
-    assert_eq!(rep.blocks_checked, 0);
-
+    let sidecar = gen_dir(tmp.path()).join(CHECKSUMS_FILE);
     let store = open(tmp.path(), Some(8));
-    let p = store.scrub(None, u64::MAX).unwrap();
-    assert!(!p.has_checksums && p.next.is_none());
-    store.checkpoint().unwrap();
+    fs::remove_file(sidecar).unwrap();
+
     let rep = store.verify().unwrap();
-    assert_eq!(check(&rep, CHECKSUMS_FILE).status, CheckStatus::Ok);
-    assert!(store.scrub(None, u64::MAX).unwrap().has_checksums);
+    assert!(!rep.is_ok());
+    assert_eq!(check(&rep, CHECKSUMS_FILE).status, CheckStatus::Missing);
+    assert_eq!(rep.blocks_checked, 0);
+    assert!(matches!(
+        store.scrub(None, u64::MAX),
+        Err(UltrafineError::CorruptIndex(_))
+    ));
+    drop(store);
+    assert!(matches!(
+        VerifiedStore::options().load(tmp.path()),
+        Err(UltrafineError::CorruptIndex(m)) if m.contains(CHECKSUMS_FILE)
+    ));
 }
 
 #[test]
@@ -306,7 +312,7 @@ fn damaged_sidecar_is_reported_by_verify_and_fails_scrub() {
     let mut bad_block = body.to_vec();
     bad_block[8..12].copy_from_slice(&0u32.to_le_bytes());
     let mut bad_name = body.to_vec();
-    bad_name[18] = b'X'; // first byte of the first file name ("store_state.bin")
+    bad_name[18] = b'X'; // first byte of the first file name ("segment.bin")
     let mut non_utf8 = body.to_vec();
     non_utf8[18] = 0xFF;
     let mut trailing = body.to_vec();
@@ -377,7 +383,7 @@ fn uncovered_file_scrub_edge_cases() {
         .unwrap();
     let p = fresh.scrub(None, 1).unwrap();
     assert_eq!(p.gen_id, 0);
-    assert!(!p.has_checksums && p.next.is_none());
+    assert!(p.blocks_checked == 0 && p.next.is_none());
 }
 
 /// Open checks every byte of `index.ufv` against `checksums.bin`: a flipped bit in a pruning
@@ -422,7 +428,7 @@ fn open_rejects_a_sidecar_recording_another_index_length() {
     let g = gen_dir(tmp.path());
     let side = g.join(CHECKSUMS_FILE);
     let pristine = fs::read(&side).unwrap();
-    let table = read_checksums(&g).unwrap().unwrap();
+    let table = read_checksums(&g).unwrap();
     let ufv_len = fs::metadata(g.join("index.ufv")).unwrap().len();
     assert!(
         ufv_len > 2 * BLOCK_BYTES as u64,

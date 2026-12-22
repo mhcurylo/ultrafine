@@ -163,6 +163,22 @@ def test_strict_no_upsert_update_and_concurrency() -> None:
             assert rec.payload["ok"] is True
 
 
+@pytest.mark.parametrize("vid", ["1", "007", "doc#3", "6F1C2A34-5B6D-4E7F-8A9B-0C1D2E3F4A5B", "ż"])
+def test_ids_come_back_as_given(vid: str) -> None:
+    s = UltrafineMem0VectorStore(embedding_model_dims=384)
+    assert s.insert([D[0].tolist(), D[1].tolist()], [{"v": 0}, {"v": 1}], [vid, "other"]) == [vid, "other"]
+    assert s.update(vid, vector=D[2].tolist()) and s.update(vid, payload={"v": 2})
+    want = {"v": 2}
+    rec = s.get(vid)
+    assert rec is not None and (rec.id, rec.payload) == (vid, want)
+    (hit,) = s.search("", D[2].tolist(), top_k=1)
+    ((batch_hit,),) = s.search_batch([""], [D[2].tolist()], top_k=1)
+    (listed,) = s.list(filters=want)[0]
+    assert [(h.id, h.payload) for h in (hit, batch_hit, listed)] == [(vid, want)] * 3
+    s.delete(vid)
+    assert s.get(vid) is None and s.col_info()["count"] == 1
+
+
 def test_collection_lifecycle_and_wal_reopen(tmp_path: Path) -> None:
     s = UltrafineMem0VectorStore(
         collection_name="col_a",

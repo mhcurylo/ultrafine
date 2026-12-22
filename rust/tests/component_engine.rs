@@ -1,6 +1,10 @@
 //! Component tests for `VerifiedIndex` across arbitrary dims, Rayon thresholds, mmap vs memory,
 //! MMR, `f64` inputs, typed errors, and concurrent multi-threaded reads.
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid};
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use ultrafine_vec::{INLINE, Threads};
@@ -524,7 +528,8 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_store_metrics() {
             .unwrap();
         let recs: Vec<UpsertRecord> = (0..n_docs)
             .map(|i| {
-                UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec()).with_id(format!("d{i}"))
+                UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
+                    .with_id(rid(format!("d{i}")))
             })
             .collect();
         store.upsert(recs).unwrap();
@@ -545,7 +550,7 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_store_metrics() {
                     + res.cert.pruned_count,
                 n_docs
             );
-            let ids: HashSet<&str> = res.hits.iter().map(|h| h.id.as_str()).collect();
+            let ids: HashSet<String> = res.hits.iter().map(|h| h.id.name()).collect();
             assert!(ids.contains("d0") && ids.contains("d1") && ids.contains("d2"));
         }
     }
@@ -957,7 +962,7 @@ fn component_index_and_store_agree_on_non_unit_input() {
             (0..n)
                 .map(|i| {
                     UpsertRecord::new(docs[i * dim..(i + 1) * dim].to_vec())
-                        .with_id(format!("d{i}"))
+                        .with_id(rid(format!("d{i}")))
                 })
                 .collect(),
         )
@@ -976,7 +981,7 @@ fn component_index_and_store_agree_on_non_unit_input() {
             .unwrap()
             .hits
             .into_iter()
-            .map(|h| h.id)
+            .map(|h| h.id.name())
             .collect();
         assert_eq!(from_index, from_store);
     }

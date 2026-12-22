@@ -5,6 +5,7 @@
 #![allow(clippy::disallowed_methods)] // oracle / workload math, outside the ingest boundary
 mod common;
 use common::SearchRows;
+use common::ids::{IdName, rid};
 use serde_json::json;
 use ultrafine_vec::{FilterExpr, Metric, S_REF, SearchOptions, UpsertRecord, VerifiedStore};
 use ultrafine_vec::{INLINE, Threads};
@@ -53,7 +54,7 @@ fn store_of(metric: Metric, docs: &[Vec<f32>]) -> VerifiedStore {
             .enumerate()
             .map(|(i, v)| {
                 UpsertRecord::new(v.clone())
-                    .with_id(format!("r{i:04}"))
+                    .with_id(rid(format!("r{i:04}")))
                     .with_payload(json!({"g": i % 5}))
             })
             .collect(),
@@ -149,7 +150,7 @@ fn integer_dot_and_l2_match_brute_force() {
                         .with_k(k)
                         .with_filter(filter.clone());
                     let got = store.search(&q, &opts).unwrap();
-                    let got_ids: Vec<String> = got.hits.iter().map(|h| h.id.clone()).collect();
+                    let got_ids: Vec<String> = got.hits.iter().map(|h| h.id.name()).collect();
                     let want_ids: Vec<String> =
                         want.iter().map(|&(i, _)| format!("r{i:04}")).collect();
                     assert_eq!(got_ids, want_ids, "{metric:?} q{qi} k{k} {filter:?}");
@@ -192,7 +193,7 @@ fn integer_metric_batches_equal_single_queries() {
                     let ids = |r: &ultrafine_vec::StoreSearchResult| -> Vec<(String, u64)> {
                         r.hits
                             .iter()
-                            .map(|h| (h.id.clone(), h.score.to_bits()))
+                            .map(|h| (h.id.name(), h.score.to_bits()))
                             .collect()
                     };
                     assert_eq!(ids(b), ids(&s), "{metric:?} {filter:?} {parallel}");
@@ -223,7 +224,7 @@ fn integer_map_handles_extreme_norms() {
         let got = store
             .search(&q, &SearchOptions::default().with_k(10))
             .unwrap();
-        let ids: Vec<String> = got.hits.iter().map(|h| h.id.clone()).collect();
+        let ids: Vec<String> = got.hits.iter().map(|h| h.id.name()).collect();
         let want_ids: Vec<String> = want.iter().map(|&(i, _)| format!("r{i:04}")).collect();
         assert_eq!(ids, want_ids, "{metric:?}");
         assert!(
@@ -297,7 +298,7 @@ fn exact_score_threshold_matches_integer_oracle() {
                         &SearchOptions::default().with_k(25).with_score_threshold(t),
                     )
                     .unwrap();
-                let got: Vec<String> = got.hits.into_iter().map(|h| h.id).collect();
+                let got: Vec<String> = got.hits.into_iter().map(|h| h.id.name()).collect();
                 assert_eq!(got, want, "{metric:?} q{qi} t={t}");
             }
         }
@@ -329,7 +330,7 @@ fn exact_cosine_threshold_matches_integer_oracle() {
             // Thresholds at the 2^-20 grid just below / at / above real top scores, plus edges.
             let mut ts: Vec<i128> = Vec::new();
             for h in &full.hits[..15] {
-                let c = (d_of(&h.id) << 20) / s2;
+                let c = (d_of(&h.id.name()) << 20) / s2;
                 ts.extend([c - 1, c, c + 1]);
             }
             ts.extend([-(2 << 20), lo, 0, 1, 1 << 19, 1 << 20, (1 << 20) + 1]);
@@ -344,12 +345,12 @@ fn exact_cosine_threshold_matches_integer_oracle() {
                         (d_of(id) << 20) >= j * s2
                     }
                 };
-                let want: Vec<&str> = full
+                let want: Vec<String> = full
                     .hits
                     .iter()
-                    .filter(|h| pass(&h.id))
+                    .filter(|h| pass(&h.id.name()))
                     .take(25)
-                    .map(|h| h.id.as_str())
+                    .map(|h| h.id.name())
                     .collect();
                 let got = store
                     .search(
@@ -360,7 +361,7 @@ fn exact_cosine_threshold_matches_integer_oracle() {
                             .with_threshold_on_raw(on_raw),
                     )
                     .unwrap();
-                let got: Vec<&str> = got.hits.iter().map(|h| h.id.as_str()).collect();
+                let got: Vec<String> = got.hits.iter().map(|h| h.id.name()).collect();
                 assert_eq!(got, want, "q{qi} raw={on_raw} t={t}");
             }
         }

@@ -51,9 +51,10 @@ def corpus(data):
 D, Q = corpus({data!r})
 n = len(D)
 s = uf.VerifiedStore.in_memory(dim=D.shape[1])
+# Decimal text of one width is an id in every release, with one tie order as text or as a number.
 for i in range(0, n, 20000):
     j = min(n, i + 20000)
-    s.upsert(D[i:j], ids=[f"r{{x:07d}}" for x in range(i, j)],
+    s.upsert(D[i:j], ids=[str(10_000_000 + x) for x in range(i, j)],
              payloads=[{{"g": x % 10}} for x in range(i, j)],
              doc_ids=[f"d{{x // 4}}" for x in range(i, j)])
 flt = json.dumps({{"op": "eq", "key": "g", "value": 0}})
@@ -76,7 +77,7 @@ for name, kw in SC.items():
             hits, _ = s.search(q, **kw)
         best = max(best, len(Q) / (time.perf_counter() - t0))
     for q in Q:
-        h.update("|".join(x["id"] for x in s.search(q, **kw)[0]).encode())
+        h.update("|".join(str(x["id"]) for x in s.search(q, **kw)[0]).encode())
     out["qps"][name] = best
     out["digest"][name] = h.hexdigest()
 
@@ -86,7 +87,7 @@ if {ties}:
     base = D[rng.choice(n, 2000, replace=False)]
     T = np.repeat(base, 8, axis=0)
     t = uf.VerifiedStore.in_memory(dim=D.shape[1])
-    t.upsert(T, ids=[f"t{{x:06d}}" for x in range(len(T))], payloads=[{{"x": x}} for x in range(len(T))])
+    t.upsert(T, ids=[str(10_000_000 + x) for x in range(len(T))], payloads=[{{"x": x}} for x in range(len(T))])
     for name, kw in {{"cut": {{}}, "with_ties": {{"with_ties": True}}}}.items():
         best, hits_n = 0.0, 0
         for _ in range(3):

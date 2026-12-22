@@ -1,10 +1,11 @@
 //! `UFW1` frame encoding and decoding.
 
 use crate::error::{Result, UltrafineError};
+use crate::record_id::RecordId;
 use crate::sparse::SparseVector;
 
 pub const WAL_MAGIC: &[u8; 4] = b"UFW1";
-pub const WAL_VERSION: u32 = 1;
+pub const WAL_VERSION: u32 = 2;
 pub const WAL_HEADER_LEN: usize = 16;
 const OP_UPSERT: u8 = 1;
 const OP_DELETE: u8 = 2;
@@ -36,19 +37,19 @@ impl WalVector {
 #[derive(Debug, Clone, PartialEq)]
 pub enum WalOp {
     Upsert {
-        id: String,
+        id: RecordId,
         doc_id: Option<String>,
         vec: WalVector,
         payload_json: Vec<u8>,
-        /// Optional tail `(u32 nnz ≥ 1, nnz × u32 dim, nnz × u16 weight)`; frames without it
-        /// are byte-identical to the sparse-free format.
+        /// `(u32 nnz, nnz × u32 dim, nnz × u16 weight)`; `None` and an empty vector are both
+        /// `nnz = 0`, which reads back as `None`.
         sparse: Option<SparseVector>,
     },
     Delete {
-        id: String,
+        id: RecordId,
     },
     UpdatePayload {
-        id: String,
+        id: RecordId,
         payload_json: Vec<u8>,
     },
     Clear,
@@ -68,31 +69,35 @@ fn push_len_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
     buf.extend_from_slice(bytes);
 }
 
-pub(super) fn estimate_frame_len(op: &WalOp) -> usize {
+pub(super) fn frame_len(op: &WalOp) -> usize {
     // 4-byte body_len + 1-byte op_tag + 8-byte seq + 4-byte crc32
     const BASE: usize = 4 + 1 + 8 + 4;
+    const ID: usize = 16;
     match op {
         WalOp::Upsert {
-            id,
+            id: _,
             doc_id,
             vec,
             payload_json,
             sparse,
         } => {
-            let sparse_len = sparse.as_ref().map_or(0, |v| 4 + v.nnz() * 6);
+            let sparse_len = 4 + sparse.as_ref().map_or(0, |v| v.nnz() * 6);
             let doc_id_len = doc_id.as_ref().map_or(0, |d| 4 + d.len());
             // u32 dim + u64 norm_q20 + i16 codes
             let vec_bytes = 4 + 8 + vec.codes.len() * 2;
-            BASE + 4 + id.len() + 1 + doc_id_len + vec_bytes + 4 + payload_json.len() + sparse_len
+            BASE + ID + 1 + doc_id_len + vec_bytes + 4 + payload_json.len() + sparse_len
         }
-        WalOp::Delete { id } => BASE + 4 + id.len(),
-        WalOp::UpdatePayload { id, payload_json } => BASE + 4 + id.len() + 4 + payload_json.len(),
+        WalOp::Delete { id: _ } => BASE + ID,
+        WalOp::UpdatePayload {
+            id: _,
+            payload_json,
+        } => BASE + ID + 4 + payload_json.len(),
         WalOp::Clear => BASE,
     }
 }
 
 pub(super) fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp, call_end: bool) {
-    let expected_len = estimate_frame_len(op);
+    let expected_len = frame_len(op);
     dst.reserve(expected_len);
     let start = dst.len();
     dst.extend_from_slice(&0u32.to_le_bytes());
@@ -115,7 +120,7 @@ pub(super) fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp, call_en
             payload_json,
             sparse,
         } => {
-            push_len_bytes(dst, id.as_bytes());
+            dst.extend_from_slice(&id.to_le_bytes());
             match doc_id {
                 Some(did) => {
                     dst.push(1);
@@ -130,8 +135,9 @@ pub(super) fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp, call_en
                 dst.extend_from_slice(&x.to_le_bytes());
             }
             push_len_bytes(dst, payload_json);
+            let nnz = sparse.as_ref().map_or(0, SparseVector::nnz);
+            dst.extend_from_slice(&(nnz as u32).to_le_bytes());
             if let Some(v) = sparse {
-                dst.extend_from_slice(&(v.nnz() as u32).to_le_bytes());
                 for &d in v.indices() {
                     dst.extend_from_slice(&d.to_le_bytes());
                 }
@@ -141,10 +147,10 @@ pub(super) fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp, call_en
             }
         }
         WalOp::Delete { id } => {
-            push_len_bytes(dst, id.as_bytes());
+            dst.extend_from_slice(&id.to_le_bytes());
         }
         WalOp::UpdatePayload { id, payload_json } => {
-            push_len_bytes(dst, id.as_bytes());
+            dst.extend_from_slice(&id.to_le_bytes());
             push_len_bytes(dst, payload_json);
         }
         WalOp::Clear => {}
@@ -187,6 +193,11 @@ impl<'a> Cursor<'a> {
         Ok(u32::from_le_bytes(b.try_into().unwrap()))
     }
 
+    fn read_id(&mut self) -> Result<RecordId> {
+        let b = self.read_exact(16)?;
+        Ok(RecordId::from_le_bytes(b.try_into().unwrap()))
+    }
+
     fn read_len_bytes(&mut self) -> Result<&'a [u8]> {
         let len = self.read_u32()? as usize;
         self.read_exact(len)
@@ -204,7 +215,7 @@ pub(super) fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
     let mut c = Cursor::new(payload);
     let op = match tag {
         OP_UPSERT => {
-            let id = c.read_string()?;
+            let id = c.read_id()?;
             let doc_id = match c.read_u8()? {
                 0 => None,
                 1 => Some(c.read_string()?),
@@ -225,8 +236,8 @@ pub(super) fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
                 .collect();
             let vec = WalVector { codes, norm_q20 };
             let payload_json = c.read_len_bytes()?.to_vec();
-            let sparse = if c.pos < payload.len() {
-                let nnz = c.read_u32()? as usize;
+            let nnz = c.read_u32()? as usize;
+            let sparse = if nnz > 0 {
                 let dims_raw = c.read_exact(nnz.saturating_mul(4))?;
                 let ws_raw = c.read_exact(nnz.saturating_mul(2))?;
                 let dims: Vec<u32> = dims_raw
@@ -241,7 +252,7 @@ pub(super) fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
                     .iter()
                     .map(|b| u16::from_le_bytes(*b))
                     .collect();
-                if nnz == 0 || !SparseVector::check_canonical(&dims, &ws) {
+                if !SparseVector::check_canonical(&dims, &ws) {
                     return Err(UltrafineError::CorruptWal(
                         "non-canonical sparse vector in WAL upsert".to_string(),
                     ));
@@ -258,11 +269,9 @@ pub(super) fn decode_op(tag: u8, payload: &[u8]) -> Result<WalOp> {
                 sparse,
             }
         }
-        OP_DELETE => WalOp::Delete {
-            id: c.read_string()?,
-        },
+        OP_DELETE => WalOp::Delete { id: c.read_id()? },
         OP_UPDATE_PAYLOAD => WalOp::UpdatePayload {
-            id: c.read_string()?,
+            id: c.read_id()?,
             payload_json: c.read_len_bytes()?.to_vec(),
         },
         OP_CLEAR => WalOp::Clear,

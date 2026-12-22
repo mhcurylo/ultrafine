@@ -68,6 +68,7 @@ impl SparseLayers {
         self.layers().map(|(_, l)| l.nnz()).sum()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn row_nnz(&self, slot: usize) -> usize {
         self.locate(slot).map_or(0, |(l, s)| l.row_nnz(s))

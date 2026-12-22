@@ -109,10 +109,10 @@ impl VerifiedStore {
         }
     }
 
-    /// Offline integrity scan of this store's persisted directory: manifest, `store_state.bin`,
+    /// Offline integrity scan of this store's persisted directory: manifest, `segment.bin`,
     /// every `payloads.bin` frame (length, CRC32, JSON), `index.ufv` / `exact_i16.bin` header
     /// and layout sizes, every 64 KiB block of every generation file against `checksums.bin`, the
-    /// same for each delta chunk (`delta.bin`, slot ranges contiguous with Main), and every WAL
+    /// same for each delta chunk (slot ranges contiguous with Main), and every WAL
     /// frame (CRC32, sequence, op decoding). Read-only: nothing is repaired. Writers wait for the
     /// duration; searches do not.
     ///
@@ -121,7 +121,8 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// [`UltrafineError::InvalidParameter`] for an in-memory store; I/O errors reaching the
-    /// directory. Damage is reported in the [`VerifyReport`], not as an error.
+    /// directory; `UnsupportedFormat` for a store of another format version. Damage is reported in
+    /// the [`VerifyReport`], not as an error.
     pub fn verify(&self) -> Result<VerifyReport> {
         let _writer = self.lock_writer();
         let guard = self.read_healthy()?;
@@ -138,7 +139,7 @@ impl VerifiedStore {
     /// damaged to open.
     ///
     /// # Errors
-    /// `StoreLocked`; `Io` when `dir` does not exist or the lock file cannot be opened. Damaged
+    /// `StoreLocked`; `UnsupportedFormat`; `Io` when `dir` does not exist or the lock file cannot be opened. Damaged
     /// files are reported in the [`VerifyReport`], not as errors.
     pub fn verify_dir(dir: impl AsRef<Path>) -> Result<VerifyReport> {
         let dir = dir.as_ref();
@@ -160,8 +161,8 @@ impl VerifiedStore {
     /// it, so a scrub that runs between checkpoints covers every chunk once.
     ///
     /// # Errors
-    /// [`UltrafineError::InvalidParameter`] for an in-memory store; `CorruptIndex` when
-    /// `checksums.bin` itself is damaged (see [`Self::verify`] for a full report).
+    /// [`UltrafineError::InvalidParameter`] for an in-memory store; `CorruptIndex` when a
+    /// `checksums.bin` is missing or damaged (see [`Self::verify`] for a full report).
     pub fn scrub(&self, cursor: Option<ScrubCursor>, max_bytes: u64) -> Result<ScrubProgress> {
         let _writer = self.lock_writer();
         let guard = self.read_healthy()?;
@@ -173,7 +174,6 @@ impl VerifiedStore {
         let gen_id = guard.disk.main_gen;
         let mut progress = ScrubProgress {
             gen_id,
-            has_checksums: false,
             restarted: false,
             blocks_checked: 0,
             bytes_checked: 0,
@@ -188,18 +188,12 @@ impl VerifiedStore {
         let mut block_bytes = checksum::BLOCK_BYTES;
         let ids = std::iter::once(0).chain(guard.disk.chunk_ids());
         for (id, name) in ids.zip(guard.disk.dir_names()) {
-            let Some(table) = checksum::read_checksums(&dir.join(&name))? else {
-                if id == 0 {
-                    return Ok(progress);
-                }
-                continue;
-            };
+            let table = checksum::read_checksums(&dir.join(&name))?;
             if id == 0 {
                 block_bytes = table.block_bytes;
             }
             dirs.push((id, name, table.files));
         }
-        progress.has_checksums = true;
         let (mut d, mut file_idx, mut block) = match cursor {
             Some(c) if c.gen_id == gen_id => {
                 // Chunk ids grow, and a merge replaces a suffix of the chunks by one newer id.

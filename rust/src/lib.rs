@@ -21,7 +21,7 @@
 //! let store = VerifiedStore::in_memory(None, Metric::Cosine)?;
 //! store.upsert(vec![
 //!     UpsertRecord::new(vec![1.0f32, 0.0, 0.0, 0.0])
-//!         .with_id("a")
+//!         .with_id(1)
 //!         .with_payload(serde_json::json!({"tenant": "acme"})),
 //! ])?;
 //! let opts = SearchOptions::default().with_k(5);
@@ -38,6 +38,7 @@
 )]
 #![warn(clippy::wildcard_imports)]
 
+mod record_id;
 mod threshold;
 mod types;
 mod util;
@@ -117,6 +118,7 @@ pub use quant::{
     FloatElem, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
     widen_f32,
 };
+pub use record_id::RecordId;
 pub use rrf::{FusedHit, RankedList, rrf_fuse};
 pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
 pub use store::{
@@ -129,3 +131,4 @@ pub use store::{
 pub use threads::{INLINE, ThreadBudget, Threads, threads_from};
 pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};
 pub use types::{BLOCK_SIZE, Metric, S_REF, TiePolicy};
+pub use uuid::Uuid;

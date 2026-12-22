@@ -4,6 +4,7 @@
 
 mod common;
 use common::SearchRows;
+use common::ids::{IdName, rid};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -352,7 +353,7 @@ proptest! {
             let mut v = vec![0.0f32; dim];
             v[i % dim] = 1.0;
             v[(i + 1) % dim] = 0.25 * ((seed % 4) as f32);
-            init_recs.push(UpsertRecord::new(v).with_id(format!("id_{i:02}")).with_doc_id(format!("doc_{}", i / 3)).with_payload(gen_rich_payload(seed)));
+            init_recs.push(UpsertRecord::new(v).with_id(rid(format!("id_{i:02}"))).with_doc_id(format!("doc_{}", i / 3)).with_payload(gen_rich_payload(seed)));
         }
         oracle.upsert(init_recs.clone()).unwrap();
         indexed.upsert(init_recs).unwrap();
@@ -363,7 +364,7 @@ proptest! {
                     let i = doc_idx % n_init;
                     let mut v = vec![0.0f32; dim];
                     v[(i + gen_tag) % dim] = 1.0;
-                    let rec = UpsertRecord::new(v).with_id(format!("id_{i:02}")).with_doc_id(format!("doc_{}", i / 3)).with_payload(gen_rich_payload((doc_idx as u64) * 31 + gen_tag as u64));
+                    let rec = UpsertRecord::new(v).with_id(rid(format!("id_{i:02}"))).with_doc_id(format!("doc_{}", i / 3)).with_payload(gen_rich_payload((doc_idx as u64) * 31 + gen_tag as u64));
                     oracle.upsert(vec![rec.clone()]).unwrap();
                     indexed.upsert(vec![rec]).unwrap();
                 }
@@ -373,8 +374,8 @@ proptest! {
                         "rank": score_bump,
                         "meta": { "tier": if score_bump >= 0 { "pro" } else { "free" } }
                     });
-                    let r1 = oracle.patch_payload(&id, patch.clone()).unwrap();
-                    let r2 = indexed.patch_payload(&id, patch).unwrap();
+                    let r1 = oracle.patch_payload(rid(&id), patch.clone()).unwrap();
+                    let r2 = indexed.patch_payload(rid(&id), patch).unwrap();
                     prop_assert_eq!(r1, r2);
                 }
                 MutationOp::UpdatePayload { doc_idx, active } => {
@@ -385,14 +386,14 @@ proptest! {
                         "rank": doc_idx as i64,
                         "created": "2025-03-10T12:00:00Z",
                     });
-                    let r1 = oracle.replace_payload(&id, p.clone()).unwrap();
-                    let r2 = indexed.replace_payload(&id, p).unwrap();
+                    let r1 = oracle.replace_payload(rid(&id), p.clone()).unwrap();
+                    let r2 = indexed.replace_payload(rid(&id), p).unwrap();
                     prop_assert_eq!(r1, r2);
                 }
                 MutationOp::Delete { doc_idx } => {
                     let id = format!("id_{:02}", doc_idx % n_init);
-                    let d1 = oracle.delete(std::slice::from_ref(&id)).unwrap();
-                    let d2 = indexed.delete(&[id]).unwrap();
+                    let d1 = oracle.delete(&[rid(&id)]).unwrap();
+                    let d2 = indexed.delete(&[rid(id)]).unwrap();
                     prop_assert_eq!(d1, d2);
                 }
             }
@@ -419,17 +420,17 @@ proptest! {
             let list_oracle: HashSet<String> = oracle
                 .list(Some(f), None).unwrap()
                 .into_iter()
-                .map(|r| r.id)
+                .map(|r| r.id.name())
                 .collect();
             let list_indexed: HashSet<String> = indexed
                 .list(Some(f), None).unwrap()
                 .into_iter()
-                .map(|r| r.id)
+                .map(|r| r.id.name())
                 .collect();
             prop_assert_eq!(list_oracle, list_indexed, "list mismatch for filter {:?}", f);
 
             let allowed_ids = if use_allowed == 1 {
-                Some((0..n_init).step_by(2).map(|i| format!("id_{i:02}")).collect())
+                Some((0..n_init).step_by(2).map(|i| rid(format!("id_{i:02}"))).collect())
             } else {
                 None
             };
@@ -444,8 +445,8 @@ proptest! {
             let res_oracle = oracle.search(&q, &opts).unwrap();
             let res_indexed = indexed.search(&q, &opts).unwrap();
             prop_assert_eq!(res_oracle.cert.total_docs, res_indexed.cert.total_docs);
-            let ids_o: Vec<String> = res_oracle.hits.iter().map(|h| h.id.clone()).collect();
-            let ids_i: Vec<String> = res_indexed.hits.iter().map(|h| h.id.clone()).collect();
+            let ids_o: Vec<String> = res_oracle.hits.iter().map(|h| h.id.name()).collect();
+            let ids_i: Vec<String> = res_indexed.hits.iter().map(|h| h.id.name()).collect();
             prop_assert_eq!(ids_o, ids_i, "search hits mismatch for filter {:?}", f);
         }
     }
@@ -497,7 +498,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     let recs: Vec<UpsertRecord> = (0..30)
         .map(|i| {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
-                .with_id(format!("rec_{i:02}"))
+                .with_id(rid(format!("rec_{i:02}")))
                 .with_doc_id(format!("doc_{}", i / 3))
                 .with_payload(json!({
                     "tenant": if i % 3 == 0 { "acme" } else { "beta" },
@@ -663,7 +664,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     // WAL mutations AFTER checkpoint (without another checkpoint yet) to test load() WAL replay with indexes!
     store
         .update(
-            "rec_05",
+            rid("rec_05"),
             Some(&docs[0..384]),
             Some(json!({
                 "tenant": "acme",
@@ -678,7 +679,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
         .unwrap();
     store
         .replace_payload(
-            "rec_01",
+            rid("rec_01"),
             json!({
                 "tenant": "acme",
                 "year": 2024,
@@ -695,12 +696,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
     };
     let deleted = store.delete_by_filter(&del_old).unwrap();
     assert!(deleted >= 1);
-    assert_eq!(
-        store
-            .delete(&["rec_02".to_string(), "rec_03".to_string()])
-            .unwrap(),
-        2
-    );
+    assert_eq!(store.delete(&[rid("rec_02"), rid("rec_03")]).unwrap(), 2);
     let pre_reload_cnt = store.count(Some(&f)).unwrap();
     let pre_reload_all = store.count(None).unwrap();
     store.close().unwrap();
@@ -732,7 +728,7 @@ fn component_meta_index_lifecycle_persistence_and_compact() {
         .unwrap();
     mem.upsert(vec![
         UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
-            .with_id("m1")
+            .with_id(rid("m1"))
             .with_payload(json!({"k": "v"})),
     ])
     .unwrap();
@@ -774,7 +770,7 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     let recs: Vec<UpsertRecord> = (0..16)
         .map(|i| {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
-                .with_id(format!("p_{i:02}"))
+                .with_id(rid(format!("p_{i:02}")))
                 .with_payload(if i == 15 {
                     Value::String("scalar_payload".to_string())
                 } else {
@@ -791,33 +787,33 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         .unwrap();
 
     assert!(matches!(
-        store.patch_payload("p_00", json!([1, 2])),
+        store.patch_payload(rid("p_00"), json!([1, 2])),
         Err(UltrafineError::InvalidParameter(_))
     ));
     assert!(
         !store
-            .patch_payload("does_not_exist", json!({"a": 1}))
+            .patch_payload(rid("does_not_exist"), json!({"a": 1}))
             .unwrap()
     );
     assert!(
         store
             .patch_payload(
-                "p_00",
+                rid("p_00"),
                 json!({"nested": {"a": 99, "c": true}, "tag": "odd"})
             )
             .unwrap()
     );
     assert!(
         store
-            .patch_payload("p_15", json!({"tag": "converted"}))
+            .patch_payload(rid("p_15"), json!({"tag": "converted"}))
             .unwrap()
     );
-    let rec0 = store.get("p_00").unwrap().unwrap();
+    let rec0 = store.get(rid("p_00")).unwrap().unwrap();
     assert_eq!(rec0.payload["nested"]["a"], 99);
     assert_eq!(rec0.payload["nested"]["b"], "keep");
     assert_eq!(rec0.payload["nested"]["c"], true);
     assert_eq!(
-        store.get("p_15").unwrap().unwrap().payload["tag"],
+        store.get(rid("p_15")).unwrap().unwrap().payload["tag"],
         "converted"
     );
 
@@ -829,16 +825,19 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         .unwrap();
     mem.upsert(vec![
         UpsertRecord::new(vec![1.0, 0.0, 0.0, 0.0])
-            .with_id("x")
+            .with_id(rid("x"))
             .with_payload(json!({"a": 1})),
     ])
     .unwrap();
-    assert!(mem.patch_payload("x", json!({"b": 2})).unwrap());
+    assert!(mem.patch_payload(rid("x"), json!({"b": 2})).unwrap());
     assert_eq!(
-        mem.get("x").unwrap().unwrap().payload,
+        mem.get(rid("x")).unwrap().unwrap().payload,
         json!({"a": 1, "b": 2})
     );
-    assert!(mem.update("x", Some(&[0.0, 1.0, 0.0, 0.0]), None).unwrap());
+    assert!(
+        mem.update(rid("x"), Some(&[0.0, 1.0, 0.0, 0.0]), None)
+            .unwrap()
+    );
     assert_eq!(
         mem.delete_by_filter(&FilterExpr::Eq {
             key: "a".into(),
@@ -897,7 +896,7 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         .unwrap();
     assert_eq!(snap_loaded.count(None).unwrap(), 16);
     assert_eq!(
-        snap_loaded.get("p_00").unwrap().unwrap().payload["nested"]["a"],
+        snap_loaded.get(rid("p_00")).unwrap().unwrap().payload["nested"]["a"],
         99
     );
     assert_eq!(
@@ -912,11 +911,11 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
         .load(&live_dir)
         .unwrap();
     assert_eq!(
-        live_reloaded.get("p_00").unwrap().unwrap().payload["nested"]["a"],
+        live_reloaded.get(rid("p_00")).unwrap().unwrap().payload["nested"]["a"],
         99
     );
     assert_eq!(
-        live_reloaded.get("p_15").unwrap().unwrap().payload["tag"],
+        live_reloaded.get(rid("p_15")).unwrap().unwrap().payload["tag"],
         "converted"
     );
 }
@@ -937,7 +936,7 @@ fn eval_plan_and_uncertain_and_empty_combinations() {
     let recs: Vec<UpsertRecord> = (0..12)
         .map(|i| {
             UpsertRecord::new(vec![1.0, (i as f32) * 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-                .with_id(format!("id_{i:02}"))
+                .with_id(rid(format!("id_{i:02}")))
                 .with_payload(json!({
                     "tenant": if i < 5 { "acme" } else { "beta" },
                     "year": if i == 4 || i == 9 { 2022 } else { 2020 },
@@ -1055,13 +1054,13 @@ fn layer_rec(id: String, seed: u64, dim: usize) -> UpsertRecord {
     v[seed as usize % dim] = 1.0;
     v[(seed as usize + 1) % dim] = 0.5;
     UpsertRecord::new(v)
-        .with_id(id)
+        .with_id(rid(id))
         .with_payload(gen_rich_payload(seed))
 }
 
 /// Live payloads read back by id (not through any payload index).
 fn refresh(store: &VerifiedStore, model: &mut std::collections::HashMap<String, Value>, id: &str) {
-    match store.get(id).unwrap() {
+    match store.get(rid(id)).unwrap() {
         Some(r) => model.insert(id.to_string(), r.payload),
         None => model.remove(id),
     };
@@ -1082,7 +1081,7 @@ fn assert_filters_match(
             .list(Some(f), None)
             .unwrap()
             .into_iter()
-            .map(|r| r.id)
+            .map(|r| r.id.name())
             .collect();
         prop_assert_eq!(&got, &want, "list mismatch for filter {:?}", f);
         prop_assert_eq!(store.count(Some(f)).unwrap(), want.len());
@@ -1091,7 +1090,7 @@ fn assert_filters_match(
         .list(None, None)
         .unwrap()
         .into_iter()
-        .map(|r| r.id)
+        .map(|r| r.id.name())
         .collect();
     prop_assert_eq!(all, model.keys().cloned().collect::<HashSet<_>>());
     Ok(())
@@ -1137,18 +1136,18 @@ proptest! {
                         MutationOp::Patch { doc_idx, score_bump } => {
                             let id = format!("id_{:02}", doc_idx % n_init);
                             let patch = json!({ "rank": score_bump, "tag": ["ml", "simd"] });
-                            store.patch_payload(&id, patch).unwrap();
+                            store.patch_payload(rid(&id), patch).unwrap();
                             id
                         }
                         MutationOp::UpdatePayload { doc_idx, active } => {
                             let id = format!("id_{:02}", doc_idx % n_init);
                             let p = json!({ "tag": "rust", "active": active, "score": 2.5 });
-                            store.replace_payload(&id, p).unwrap();
+                            store.replace_payload(rid(&id), p).unwrap();
                             id
                         }
                         MutationOp::Delete { doc_idx } => {
                             let id = format!("id_{:02}", doc_idx % n_init);
-                            store.delete(std::slice::from_ref(&id)).unwrap();
+                            store.delete(&[rid(&id)]).unwrap();
                             id
                         }
                     };
@@ -1167,9 +1166,9 @@ proptest! {
                     for k in (0..1100u64).step_by(7) {
                         let id = format!("b{bursts}_{k}");
                         if k % 2 == 0 {
-                            store.delete(std::slice::from_ref(&id)).unwrap();
+                            store.delete(&[rid(&id)]).unwrap();
                         } else {
-                            store.replace_payload(&id, gen_rich_payload(seed * 3 + k)).unwrap();
+                            store.replace_payload(rid(&id), gen_rich_payload(seed * 3 + k)).unwrap();
                         }
                         refresh(&store, &mut model, &id);
                     }
@@ -1235,7 +1234,7 @@ fn layered_meta_index_survives_concurrent_folds() {
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let id = format!("w{}", (k * 13) % 4000);
                 store
-                    .replace_payload(&id, gen_rich_payload(k * 5 + 1))
+                    .replace_payload(rid(&id), gen_rich_payload(k * 5 + 1))
                     .unwrap();
                 k += 1;
             }
@@ -1250,7 +1249,9 @@ fn layered_meta_index_survives_concurrent_folds() {
             .upsert(vec![layer_rec(format!("w{}", k % 4000), k, dim)])
             .unwrap();
         if k % 5 == 0 {
-            store.delete(&[format!("w{}", (k * 7) % 4000)]).unwrap();
+            store
+                .delete(&[rid(format!("w{}", (k * 7) % 4000))])
+                .unwrap();
         }
     }
     drop(pin);

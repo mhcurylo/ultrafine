@@ -35,7 +35,7 @@ use serde_json::Value;
 use ultrafine_vec::FilterExpr;
 use ultrafine_vec::INLINE;
 use ultrafine_vec::{
-    Metric, SearchOptions, StoreOptions, StoreSearchHit, UpsertRecord, VerifiedStore,
+    Metric, RecordId, SearchOptions, StoreOptions, StoreSearchHit, UpsertRecord, VerifiedStore,
 };
 use uuid::Uuid;
 
@@ -290,7 +290,7 @@ impl InsertDocuments for UltrafineVectorStore {
             for (idx, emb) in embeddings.into_iter().enumerate() {
                 records.push(
                     UpsertRecord::<f64>::new(emb.vec)
-                        .with_id(format!("{doc_id}#{idx}"))
+                        .with_id(RecordId::from_name(&format!("{doc_id}#{idx}")))
                         .with_doc_id(doc_id.clone())
                         .with_payload(json_doc.clone()),
                 );
@@ -322,7 +322,7 @@ impl VectorStoreIndex for UltrafineVectorStore {
         hits.into_iter()
             .map(|h| {
                 let score = self.hit_score(&h);
-                let id = h.doc_id.unwrap_or(h.id);
+                let id = h.doc_id.unwrap_or_else(|| h.id.to_string());
                 let document = serde_json::from_value(h.payload)?;
                 Ok(VectorSearchResult {
                     score,
@@ -342,7 +342,7 @@ impl VectorStoreIndex for UltrafineVectorStore {
             .into_iter()
             .map(|h| {
                 let score = self.hit_score(&h);
-                let id = h.doc_id.unwrap_or(h.id);
+                let id = h.doc_id.unwrap_or_else(|| h.id.to_string());
                 VectorSearchIdResult { score, id }
             })
             .collect())

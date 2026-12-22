@@ -3,8 +3,7 @@
 `threads=1` runs every scan on the calling thread ("1T"); `threads=None` uses the budget's
 rayon pool (`RAYON_NUM_THREADS = cores`). Q > 1 goes through the native `search_batch` /
 `search_batch_filtered`. Exact reads come from each query's certificate. Store ids are the row
-numbers as strings, and the store breaks score ties by id string, so a tie can differ from the
-INT16 reference's row order (`"10" < "9"`).
+numbers, so the store breaks score ties in the INT16 reference's row order.
 """
 
 from __future__ import annotations
@@ -99,7 +98,7 @@ def build_store(ds: Dataset, d: Path, indexes: Mapping[str, PayloadKind] | None 
     for s in range(0, ds.n, chunk):
         e = min(ds.n, s + chunk)
         pl = None if ds.payloads is None else [dict(p) for p in ds.payloads[s:e]]
-        st.upsert(ds.D[s:e], payloads=pl, ids=[str(i) for i in range(s, e)])
+        st.upsert(ds.D[s:e], payloads=pl, ids=range(s, e))
     extra: dict[str, object] = {}
     if cluster is not None:
         t1 = time.perf_counter()

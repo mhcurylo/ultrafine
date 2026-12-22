@@ -1,5 +1,9 @@
 //! Read-only shared open mode (`VerifiedStore::open_readonly`).
 
+#[path = "common/ids.rs"]
+mod ids;
+use ids::{IdName, rid};
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -27,7 +31,7 @@ fn vec_for(seed: u64) -> Vec<f32> {
 
 fn rec(id: &str, seed: u64) -> UpsertRecord {
     UpsertRecord::new(vec_for(seed))
-        .with_id(id.to_string())
+        .with_id(rid(id))
         .with_payload(json!({"k": seed}))
 }
 
@@ -66,7 +70,7 @@ fn seeded(dir: &Path) {
     s.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
     s.checkpoint().unwrap();
     s.upsert(vec![rec("c", 3)]).unwrap();
-    s.delete(&["a".to_string()]).unwrap();
+    s.delete(&[rid("a")]).unwrap();
     s.close().unwrap();
 }
 
@@ -109,12 +113,12 @@ fn many_readers_match_writer_and_exclude_writers() {
         let w = open(&dir, Some(DIM), mmap);
         w.upsert(vec![rec("a", 1), rec("b", 2), rec("c", 3)])
             .unwrap();
-        w.delete(&["a".to_string()]).unwrap();
+        w.delete(&[rid("a")]).unwrap();
         let q = vec_for(2);
         let expect = w.search(&q, &SearchOptions::default()).unwrap();
-        let expect_ids: Vec<_> = expect.hits.iter().map(|h| h.id.clone()).collect();
+        let expect_ids: Vec<_> = expect.hits.iter().map(|h| h.id.name()).collect();
         let expect_len = w.len();
-        let expect_b = w.get("b").unwrap();
+        let expect_b = w.get(rid("b")).unwrap();
         assert!(is_locked(
             VerifiedStore::options().mmap(mmap).open_readonly(&dir)
         ));
@@ -131,10 +135,10 @@ fn many_readers_match_writer_and_exclude_writers() {
         for r in [&r1, &r2] {
             assert!(r.is_read_only());
             assert_eq!(r.len(), expect_len);
-            assert_eq!(r.get("b").unwrap(), expect_b);
-            assert!(r.get("a").unwrap().is_none());
+            assert_eq!(r.get(rid("b")).unwrap(), expect_b);
+            assert!(r.get(rid("a")).unwrap().is_none());
             let got = r.search(&q, &SearchOptions::default()).unwrap();
-            let ids: Vec<_> = got.hits.iter().map(|h| h.id.clone()).collect();
+            let ids: Vec<_> = got.hits.iter().map(|h| h.id.name()).collect();
             assert_eq!(ids, expect_ids);
         }
         assert!(is_locked(VerifiedStore::options().mmap(mmap).load(&dir)));
@@ -172,14 +176,14 @@ fn rejects_every_mutator_then_closed() {
         ($pred:ident) => {{
             assert!($pred(r.upsert(vec![rec("x", 3)])));
             assert!($pred(r.upsert::<f32>(Vec::new())));
-            assert!($pred(r.upsert(vec![UpsertRecord::<f64>::new(vec![0.5; DIM]).with_id("y")])));
-            assert!($pred(r.update("b", Some(&vec_for(9)), None)));
-            assert!($pred(r.update::<f32>("missing", None, None)));
-            assert!($pred(r.replace_payload("b", json!({"z": 2}))));
-            assert!($pred(r.patch_payload("b", json!({"z": 1}))));
+            assert!($pred(r.upsert(vec![UpsertRecord::<f64>::new(vec![0.5; DIM]).with_id(rid("y"))])));
+            assert!($pred(r.update(rid("b"), Some(&vec_for(9)), None)));
+            assert!($pred(r.update::<f32>(rid("missing"), None, None)));
+            assert!($pred(r.replace_payload(rid("b"), json!({"z": 2}))));
+            assert!($pred(r.patch_payload(rid("b"), json!({"z": 1}))));
             assert!($pred(r.create_payload_index("k", FieldIndexType::Integer)));
             assert!($pred(r.drop_payload_index("k")));
-            assert!($pred(r.delete(&["b".to_string()])));
+            assert!($pred(r.delete(&[rid("b")])));
             assert!($pred(r.delete_by_doc_id("d")));
             assert!($pred(r.delete_by_filter(&eq)));
             assert!($pred(r.clear()));
@@ -270,7 +274,7 @@ fn torn_wal_tail_is_skipped_without_repair() {
             .open_readonly(&dir)
             .unwrap();
         assert_eq!(r.len(), 2, "intact ops visible (b, c)");
-        assert!(r.get("c").unwrap().is_some() && r.get("a").unwrap().is_none());
+        assert!(r.get(rid("c")).unwrap().is_some() && r.get(rid("a")).unwrap().is_none());
         drop(r);
         assert_eq!(std::fs::read(&wal).unwrap(), bytes_before);
         assert_eq!(tree(&dir), tree_before);

@@ -7,6 +7,7 @@ use crate::engine::{Identity, IntMapSpec, ScanMask, SearchCertificate, TieOrder}
 use crate::error::Result;
 use crate::filter::FilterExpr;
 use crate::filter::index::{EvalPlan, FieldIndexType};
+use crate::record_id::RecordId;
 use crate::threads::Threads;
 use crate::threshold;
 use crate::types::{Metric, S_REF, TiePolicy};
@@ -18,7 +19,7 @@ use std::sync::Arc;
 
 pub(super) struct RankedHit {
     pub(super) slot: usize,
-    pub(super) id: String,
+    pub(super) id: RecordId,
     pub(super) doc_id: Option<String>,
     pub(super) score: f64,
     pub(super) raw_score: f64,
@@ -73,17 +74,16 @@ pub(super) fn empty_cert(k: usize, total_docs: usize) -> SearchCertificate {
     }
 }
 
-/// Store tie order: equal exact keys rank by record id (`str` byte order), never by
-/// slot, so results do not depend on insertion order, re-upserts or compaction. Candidates are
-/// live slots, so both ids are present.
+/// Store tie order: equal exact keys rank by record id, never by slot, so results do not depend
+/// on insertion order, re-upserts or compaction.
 /// It also carries the search's [`TiePolicy`] into Pass 2.
 pub(super) struct ById<'a> {
-    pub(super) ids: &'a ChunkedVec<Option<String>>,
+    pub(super) ids: &'a ChunkedVec<RecordId>,
     pub(super) policy: TiePolicy,
 }
 
 impl<'a> ById<'a> {
-    pub(super) fn new(ids: &'a ChunkedVec<Option<String>>, policy: TiePolicy) -> Self {
+    pub(super) fn new(ids: &'a ChunkedVec<RecordId>, policy: TiePolicy) -> Self {
         Self { ids, policy }
     }
 }
@@ -91,7 +91,7 @@ impl<'a> ById<'a> {
 impl TieOrder for ById<'_> {
     #[inline]
     fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering {
-        self.ids[a].as_deref().cmp(&self.ids[b].as_deref())
+        self.ids[a].cmp(&self.ids[b])
     }
 
     #[inline]
@@ -118,16 +118,11 @@ pub(super) fn cut_tie_class(ranked: &mut Vec<RankedHit>, k: usize, policy: TiePo
     run - take
 }
 
-pub(super) fn dedup_ranked_by_doc_id(hits: Vec<RankedHit>) -> Vec<RankedHit> {
+/// Keep the best hit of each doc id; a hit without one is always kept.
+pub(super) fn dedup_ranked_by_doc_id(mut hits: Vec<RankedHit>) -> Vec<RankedHit> {
     let mut seen: HashSet<String> = HashSet::with_capacity(hits.len());
-    let mut out = Vec::with_capacity(hits.len());
-    for hit in hits {
-        let key = hit.doc_id.clone().unwrap_or_else(|| hit.id.clone());
-        if seen.insert(key) {
-            out.push(hit);
-        }
-    }
-    out
+    hits.retain(|h| h.doc_id.as_ref().is_none_or(|d| seen.insert(d.clone())));
+    hits
 }
 
 /// Resolved search candidates: full scan, live-masked scan, or an explicit slot list.
@@ -253,7 +248,7 @@ impl StoreInner {
         let mut id_scope: Option<RoaringBitmap> = None;
         if let Some(ids) = scope.allowed_ids {
             let mut bm = RoaringBitmap::new();
-            for id in ids {
+            for &id in ids {
                 if let Some(slot) = self.slot_of(id) {
                     bm.insert(slot as u32);
                 }
@@ -304,8 +299,7 @@ impl StoreInner {
 
     /// Resolve post-filtering and the engine fetch policy/size for a query.
     ///
-    /// When `dedup_by_doc_id` is set and every live slot has a unique dedup key (`doc_id` or `id`
-    /// when all `doc_id`s are `None`), dedup is the identity, so we bypass `4×k` overfetch and
+    /// When `dedup_by_doc_id` is set and no `doc_id` has two live slots, dedup is the identity, so we bypass `4×k` overfetch and
     /// `IncludeAll` expansion for dedup. `score_threshold` still uses `IncludeAll` so the fetch
     /// stays key-closed down to its last key and holds the whole `k`-th tie class.
     pub(super) fn fetch_plan(
@@ -314,10 +308,7 @@ impl StoreInner {
         policy: TiePolicy,
         total_candidates: usize,
     ) -> FetchPlan {
-        let needs_dedup = opts.dedup_by_doc_id
-            && !self
-                .ids
-                .doc_ids_unique(&self.slot_to_id, &self.slot_to_doc_id, &self.tombstones);
+        let needs_dedup = opts.dedup_by_doc_id && !self.ids.doc_ids_unique();
         let post_filters = needs_dedup || opts.score_threshold.is_some();
         let policy = if post_filters {
             TiePolicy::IncludeAll
@@ -435,7 +426,7 @@ impl StoreInner {
             };
             hits.push(RankedHit {
                 slot,
-                id: self.slot_to_id[slot].clone().unwrap_or_default(),
+                id: self.slot_to_id[slot],
                 doc_id: self.slot_to_doc_id[slot].clone(),
                 score: cos.clamp(0.0, 1.0),
                 raw_score: cos,
@@ -587,7 +578,7 @@ impl StoreInner {
             };
             hits.push(RankedHit {
                 slot,
-                id: self.slot_to_id[slot].clone().unwrap_or_default(),
+                id: self.slot_to_id[slot],
                 doc_id: self.slot_to_doc_id[slot].clone(),
                 score,
                 raw_score,
