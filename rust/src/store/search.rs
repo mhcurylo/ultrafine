@@ -57,14 +57,16 @@ impl ExactScore {
 }
 
 impl RankedHit {
-    /// `score >= t` (or `raw_score >= t`), decided exactly for Dot / L2.
+    /// `score >= t`; with `on_raw`, `raw_score >= t` (Cosine, Dot) or `raw_score <= t` (L2, a
+    /// distance). Decided on the exact integers. A hit that fails implies that every hit ranked
+    /// below it fails, which the fetch loop of [`StoreInner::ranked_in`] relies on to stop.
     pub(super) fn passes(&self, t: f64, on_raw: bool) -> bool {
         match self.exact {
             ExactScore::Cosine(d) => {
                 threshold::cosine_at_least(d, t, if on_raw { -1.0 } else { 0.0 })
             }
             ExactScore::Dot(p) => threshold::dot_at_least(p, t),
-            ExactScore::L2(num) if on_raw => threshold::l2_dist_at_least(num, t),
+            ExactScore::L2(num) if on_raw => threshold::l2_dist_at_most(num, t),
             ExactScore::L2(num) => threshold::l2_score_at_least(num, t),
         }
     }

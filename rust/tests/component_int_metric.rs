@@ -235,7 +235,8 @@ fn integer_map_handles_extreme_norms() {
 }
 
 /// 17.3: `score_threshold` is decided on the exact integers. Dyadic `t = j / 2^10` gives an
-/// independent integer oracle: Dot `P 2^10 >= j Q`; L2 `1/(1+dist) >= t` <=> `num j^2 <= Q (2^10 - j)^2`.
+/// independent integer oracle: Dot `P 2^10 >= j Q`; L2 `1/(1+dist) >= t` <=> `num j^2 <= Q (2^10 - j)^2`;
+/// L2 on raw `dist <= t` <=> `j >= 0` and `num 2^20 <= Q j^2`.
 #[test]
 fn exact_score_threshold_matches_integer_oracle() {
     let docs = corpus(700, 17);
@@ -269,10 +270,25 @@ fn exact_score_threshold_matches_integer_oracle() {
                 .map(|&(_, sc)| (sc * 1024.0).floor() as i128)
                 .collect();
             ts.extend([-3, 0, 1, 512, 1023, 1024, 4096]);
-            for j in ts {
+            // L2 distances of the top hits on the same grid.
+            let raw_ts: Vec<i128> = all[..20]
+                .iter()
+                .flat_map(|&(i, _)| {
+                    let c = ((exact(i) as f64 / q_big as f64).sqrt() * 1024.0) as i128;
+                    [c, c + 1]
+                })
+                .chain([-3, 0, 1, 1 << 30])
+                .collect();
+            let on_raw = std::iter::repeat_n(true, raw_ts.len());
+            let cases = ts.into_iter().map(|j| (j, false));
+            for (j, on_raw) in cases.chain(raw_ts.into_iter().zip(on_raw)) {
                 let t = j as f64 / 1024.0;
                 let pass = |i: usize| {
                     let x = exact(i);
+                    if metric == Metric::L2 && on_raw {
+                        // Q is a multiple of 2^20.
+                        return j >= 0 && x <= (q_big >> 20) * j * j;
+                    }
                     if metric == Metric::Dot {
                         // Q is a multiple of 2^40, so `x 2^10 >= j Q` <=> `x >= j (Q / 2^10)`.
                         x >= j * (q_big >> 10)
@@ -295,11 +311,14 @@ fn exact_score_threshold_matches_integer_oracle() {
                 let got = store
                     .search(
                         &q,
-                        &SearchOptions::default().with_k(25).with_score_threshold(t),
+                        &SearchOptions::default()
+                            .with_k(25)
+                            .with_score_threshold(t)
+                            .with_threshold_on_raw(on_raw),
                     )
                     .unwrap();
                 let got: Vec<String> = got.hits.into_iter().map(|h| h.id.name()).collect();
-                assert_eq!(got, want, "{metric:?} q{qi} t={t}");
+                assert_eq!(got, want, "{metric:?} q{qi} raw={on_raw} t={t}");
             }
         }
     }

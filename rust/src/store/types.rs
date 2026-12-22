@@ -215,10 +215,12 @@ pub struct SearchOptions {
     pub allowed_ids: Option<Vec<RecordId>>,
     /// Restrict the candidates to records of these document IDs.
     pub allowed_doc_ids: Option<Vec<String>>,
-    /// Keep only hits whose `score` (`raw_score` with `threshold_on_raw`) is `>= threshold`,
-    /// decided on the exact integer key.
+    /// Keep only hits whose `score` is `>= threshold`, decided on the exact integer key.
+    /// `threshold_on_raw` compares `raw_score` instead.
     pub score_threshold: Option<f64>,
-    /// Compare `score_threshold` with `raw_score` instead of `score`.
+    /// Compare `score_threshold` with `raw_score` instead of `score`: `raw_score >= threshold` on
+    /// Cosine and Dot stores, `raw_score <= threshold` on L2 stores, where it is a distance. No
+    /// distance is below a negative threshold, so one keeps no hit.
     pub threshold_on_raw: bool,
     /// Keep only the best-ranked hit of each `doc_id`; hits without one are all kept.
     pub dedup_by_doc_id: bool,
@@ -337,15 +339,16 @@ impl SearchOptions {
         self
     }
 
-    /// Keep only hits whose score (raw value with `threshold_on_raw`) is `>= threshold`
-    /// (`None` clears it).
+    /// Set the threshold hits must reach (see [`SearchOptions::score_threshold`]; `None` clears
+    /// it).
     #[must_use]
     pub fn with_score_threshold(mut self, threshold: impl Into<Option<f64>>) -> Self {
         self.score_threshold = threshold.into();
         self
     }
 
-    /// Set whether `score_threshold` compares `raw_score` instead of `score`.
+    /// Set whether `score_threshold` compares `raw_score` instead of `score` (see
+    /// [`SearchOptions::threshold_on_raw`]).
     #[must_use]
     pub fn with_threshold_on_raw(mut self, on_raw: bool) -> Self {
         self.threshold_on_raw = on_raw;

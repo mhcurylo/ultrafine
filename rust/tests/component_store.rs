@@ -2113,3 +2113,44 @@ fn mmr_candidates_are_the_hits_of_search() {
         "every option set but the plain one changes the candidates"
     );
 }
+
+/// An L2 threshold on the raw score keeps the records within that distance, and a smaller `k`
+/// returns a prefix of a larger one. Record `i` lies at distance exactly `i` from the query.
+#[test]
+fn l2_raw_threshold_keeps_near_hits_for_every_k() {
+    let store = VerifiedStore::in_memory(Some(2), Metric::L2).unwrap();
+    let recs = (1..=40u64)
+        .map(|i| UpsertRecord::new(vec![i as f32, 0.0]).with_id(i))
+        .collect();
+    store.upsert(recs).unwrap();
+    let ids = |q: &[f32], k: usize, t: f64| -> Vec<u64> {
+        let opts = SearchOptions::default()
+            .with_k(k)
+            .with_score_threshold(t)
+            .with_threshold_on_raw(true);
+        let res = store.search(q, &opts).unwrap();
+        res.hits.iter().filter_map(|h| h.id.as_u64()).collect()
+    };
+    let q = [0.0f32, 0.0];
+    for (t, within) in [
+        (-1.0, 0u64),
+        (0.0, 0),
+        (0.5, 0),
+        (5.0, 5),
+        (5.5, 5),
+        (30.0, 30),
+        (1e9, 40),
+        (f64::INFINITY, 40),
+    ] {
+        let all = ids(&q, 40, t);
+        assert_eq!(all, (1..=within).collect::<Vec<_>>(), "t={t}");
+        for k in [1, 2, 7, 39] {
+            assert_eq!(ids(&q, k, t), all[..k.min(all.len())], "t={t} k={k}");
+        }
+    }
+    // Distance 0: kept by a bound of either zero, refused by a negative one.
+    let at_7 = [7.0f32, 0.0];
+    assert_eq!(ids(&at_7, 2, 0.0), [7]);
+    assert_eq!(ids(&at_7, 2, -0.0), [7]);
+    assert!(ids(&at_7, 2, -5e-324).is_empty());
+}

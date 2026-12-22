@@ -553,6 +553,10 @@ class VerifiedStore:
         candidate whose exact key equals the k-th hit's (all of them, or up to ``max_results``
         hits in total).
 
+        ``score_threshold`` keeps the hits with ``score >= score_threshold``, decided on the
+        exact integers. ``threshold_on_raw=True`` compares ``raw_score`` instead: ``>=`` on cosine
+        and dot stores, ``<=`` on L2 stores, where ``raw_score`` is a distance.
+
         Raises:
             UltrafineValueError: ``max_results`` is given without ``with_ties`` or is not
                 ``> k``.

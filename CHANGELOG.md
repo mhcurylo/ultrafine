@@ -41,6 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A filter in JSON or dict form fails with `FilterError` (Python `UltrafineValueError`) if it has a key its `op` does not define. The key was ignored: `{"op": "eq", "key": "a", "value": 1, "and": [...]}` matched every record with `a = 1`.
 - Python: a number out of an argument's range, such as `k=-1`, `dim=-1` or `w_dense=2**32`, raises `UltrafineValueError`; it raised `OverflowError`. So does an integer outside `-2**63..2**64` in a payload, a patch or a filter.
 - `search_mmr` applies `score_threshold`, `threshold_on_raw` and `dedup_by_doc_id`: its candidates are the hits `search` returns for `k = max(fetch_k, k)` and the same options. Rust ignored the three options there; Python's `search_mmr` takes them as keyword arguments.
+- On an L2 store, `score_threshold` with `threshold_on_raw` keeps the hits with `raw_score <= threshold`; a negative threshold keeps none. It kept `raw_score >= threshold`, the far records, and missed those when the nearest `4 * k` candidates were all closer. LangChain's `score_threshold` on `similarity_search_with_score` uses this option. Cosine, Dot and thresholds on `score` are unchanged.
 - `rig-ultrafine`: `BatchStats` is `#[non_exhaustive]`.
 
 ### Record ids
@@ -74,6 +75,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `VerifiedStore` cosine `score` / `raw_score` (`search`, `search_batch`, `search_mmr`; Python `score` / `raw_score`) were the exact value `D / S_REF^2` rounded to `f32`, then widened to `f64`, so exact dots up to one `f32` step apart (`2^-24` relative near 1) reported equal scores. They are now `D / S_REF^2` rounded once to `f64` (one IEEE-754 division of exactly converted integers, bit-identical on every target), so distinct dots report distinct scores. Hit order, `score_threshold` and certificates were already decided on the exact integer and are unchanged. `VerifiedIndex` scores stay `f32`.
 
 ### Upgrade
+- L2 stores: check every `threshold_on_raw` call and every LangChain `score_threshold`. The same call returns the records within that distance, where it returned those beyond it, and raises no error.
 - Wrap payloads that are not objects before writing them, for example `{"value": payload}`.
 - Rebuild every store from its source data into a new directory; `0.4.0` does not open stores of earlier releases. To keep the exact codes, export with `list_page(with_vectors=True)` under `0.3.2`, convert the ids, and import with `upsert_exact` under `0.4.0`.
 - Ids: pass integers or UUIDs. Decimal and hyphenated UUID strings keep working as Python arguments, but results are `int` or `uuid.UUID`: compare with those, or use `str(hit["id"])`. For other strings use `record_id_from_name(name)` / `RecordId::from_name(name)` and keep the name in the payload if you read it back. In Rust, `.with_id("a")` becomes `.with_id(1)` or `.with_id(RecordId::from_name("a"))`, and `delete(&["a"])` becomes `delete(&[id])`.

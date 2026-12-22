@@ -138,31 +138,28 @@ pub(crate) fn l2_score_at_least(num: u128, t: f64) -> bool {
     mul_wide(num, m * m) <= rhs
 }
 
-/// L2 raw (`raw = dist`): `dist >= t`, i.e. `num >= Q t^2`.
-pub(crate) fn l2_dist_at_least(num: u128, t: f64) -> bool {
-    if t.is_nan() {
-        return false;
-    }
-    if t <= 0.0 {
-        return true; // dist >= 0 (and -inf)
+/// L2 raw (`raw = dist`, lower is nearer): `dist <= t`, i.e. `t >= 0` and `num <= Q t^2`.
+pub(crate) fn l2_dist_at_most(num: u128, t: f64) -> bool {
+    if t.is_nan() || t < 0.0 {
+        return false; // dist >= 0; squaring would lose the sign
     }
     if t.is_infinite() {
-        return false;
+        return true;
     }
     let (_, m, e) = decompose(t);
     let m = u128::from(m);
     let qm2 = mul_wide(Q, m * m); // < 2^176
     if e >= 0 {
-        // num >= Q m^2 2^(2e); num < 2^128.
+        // num <= Q m^2 2^(2e); num < 2^128.
         match shl(qm2, 2 * e as u32) {
-            Some(rhs) => (0, num) >= rhs,
-            None => false,
+            Some(rhs) => (0, num) <= rhs,
+            None => true,
         }
     } else {
-        // num 2^(2k) >= Q m^2.
+        // num 2^(2k) <= Q m^2.
         match shl((0, num), 2 * (-e) as u32) {
-            Some(lhs) => lhs >= qm2,
-            None => true, // lhs >= 2^256 > qm2 (num > 0 here, else shl fits)
+            Some(lhs) => lhs <= qm2,
+            None => false, // lhs >= 2^256 > qm2 (num > 0 here, else shl fits)
         }
     }
 }
@@ -292,18 +289,19 @@ mod tests {
 
     #[test]
     fn l2_dist_boundaries_are_exact() {
-        // dist >= 3 <=> num >= 9Q.
-        assert!(l2_dist_at_least(9 * Q, 3.0) && !l2_dist_at_least(9 * Q - 1, 3.0));
-        // dist >= 1/2 <=> 4 num >= Q.
-        assert!(l2_dist_at_least(Q / 4, 0.5) && !l2_dist_at_least(Q / 4 - 1, 0.5));
-        assert!(l2_dist_at_least(0, 0.0) && l2_dist_at_least(0, -3.0));
-        assert!(!l2_dist_at_least(0, 5e-324) && l2_dist_at_least(1, 5e-324));
-        assert!(!l2_dist_at_least(u128::MAX, 1e300) && !l2_dist_at_least(u128::MAX, f64::INFINITY));
-        assert!(!l2_dist_at_least(0, f64::NAN) && l2_dist_at_least(0, f64::NEG_INFINITY));
+        let le = l2_dist_at_most;
+        // dist <= 3 <=> num <= 9Q.
+        assert!(le(9 * Q, 3.0) && !le(9 * Q + 1, 3.0));
+        // dist <= 1/2 <=> 4 num <= Q.
+        assert!(le(Q / 4, 0.5) && !le(Q / 4 + 1, 0.5));
+        // Zero of either sign admits only distance 0; a negative bound admits nothing.
+        assert!(le(0, 0.0) && le(0, -0.0) && !le(1, 0.0) && !le(1, -0.0));
+        assert!(!le(0, -5e-324) && !le(0, -3.0) && !le(0, f64::NEG_INFINITY));
+        assert!(le(0, 5e-324) && !le(1, 5e-324));
+        assert!(le(u128::MAX, 1e300) && le(u128::MAX, f64::INFINITY) && !le(0, f64::NAN));
         // e >= 0 (t >= 2^53, m = 2^52): Q m^2 2^(2e) > 2^128 > num, decided in 256 bits.
-        assert!(!l2_dist_at_least(u128::MAX, 2f64.powi(53)));
-        // Large e that still fits: t = 2^20 -> num >= Q 2^40.
-        assert!(l2_dist_at_least(Q << 40, 2f64.powi(20)));
-        assert!(!l2_dist_at_least((Q << 40) - 1, 2f64.powi(20)));
+        assert!(le(u128::MAX, 2f64.powi(53)));
+        // Large t that still fits: t = 2^20 -> num <= Q 2^40.
+        assert!(le(Q << 40, 2f64.powi(20)) && !le((Q << 40) + 1, 2f64.powi(20)));
     }
 }

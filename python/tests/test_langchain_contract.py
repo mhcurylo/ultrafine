@@ -9,7 +9,7 @@ import warnings
 import numpy as np
 import pytest
 from langchain_core.documents import Document
-from langchain_core.embeddings import DeterministicFakeEmbedding
+from langchain_core.embeddings import DeterministicFakeEmbedding, Embeddings
 from langchain_tests.integration_tests.vectorstores import VectorStoreIntegrationTests
 
 from ultrafine_vec.integrations.langchain import UltrafineVectorStore
@@ -205,3 +205,25 @@ def test_unsupported_kwargs_raise() -> None:
         with pytest.raises(TypeError, match="does not support"):
             call()
     assert len(vs.similarity_search_with_score_by_vector(q, k=2)) == 2
+
+
+class PointEmbeddings(Embeddings):
+    """Text ``"3"`` is the point ``(3, 0)``, at L2 distance 3 from ``"0"``."""
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed_query(t) for t in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return [float(text), 0.0]
+
+
+def test_l2_score_threshold_is_a_distance_bound() -> None:
+    texts = [str(i) for i in range(1, 41)]
+    vs = UltrafineVectorStore.from_texts(texts, embedding=PointEmbeddings(), ids=texts, metric="l2")
+    for k in (2, 40):
+        near = vs.similarity_search_with_score("0", k=k, score_threshold=30.0)
+        assert [(d.id, s) for d, s in near] == [(str(i), float(i)) for i in range(1, min(k, 30) + 1)]
+    assert vs.similarity_search_with_score("0", k=2, score_threshold=0.5) == []
+    # LangChain applies this threshold itself, to relevance scores: 1 / (1 + distance) here.
+    rel = vs.similarity_search_with_relevance_scores("0", k=40, score_threshold=0.25)
+    assert [d.id for d, _ in rel] == ["1", "2", "3"]
