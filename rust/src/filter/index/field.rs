@@ -177,10 +177,22 @@ impl SlotMap<'_> {
     }
 }
 
+/// The distinct strings of `arr`, sorted; `None` if an item has no keyword key.
+fn keyword_items(arr: &[Value]) -> Option<Vec<&str>> {
+    let mut items = arr
+        .iter()
+        .map(non_iso_keyword)
+        .collect::<Option<Vec<_>>>()?;
+    items.sort_unstable();
+    items.dedup();
+    Some(items)
+}
+
+/// Remove `(key, slot)`; no effect if it is not an entry.
 fn hash_remove_slot(map: &mut HashMap<String, RoaringBitmap>, key: &str, slot: u32) {
-    let bm = map
-        .get_mut(key)
-        .expect("indexed slot key present in HashMap");
+    let Some(bm) = map.get_mut(key) else {
+        return;
+    };
     bm.remove(slot);
     if bm.is_empty() {
         map.remove(key);
@@ -252,16 +264,7 @@ impl FieldIndex {
                 if let Some(s) = non_iso_keyword(val) {
                     scalar.entry(s.to_owned()).or_default().insert(slot);
                     elem.entry(s.to_owned()).or_default().insert(slot);
-                } else if let Value::Array(arr) = val {
-                    let mut items = Vec::with_capacity(arr.len());
-                    for item in arr {
-                        if let Some(s) = non_iso_keyword(item) {
-                            items.push(s);
-                        } else {
-                            self.fallback.insert(slot);
-                            return;
-                        }
-                    }
+                } else if let Some(items) = val.as_array().and_then(|a| keyword_items(a)) {
                     arrays.insert(slot);
                     for s in items {
                         elem.entry(s.to_owned()).or_default().insert(slot);
@@ -309,6 +312,7 @@ impl FieldIndex {
         }
     }
 
+    /// Remove the entries of `slot`, whose value is `raw_val`. No effect on a slot without any.
     fn remove(&mut self, slot: u32, raw_val: Option<&Value>) {
         self.non_empty.remove(slot);
         let Some(val) = raw_val else {
@@ -320,7 +324,7 @@ impl FieldIndex {
         if self.fallback.remove(slot) {
             return;
         }
-        self.keyed.remove(slot);
+        let keyed = self.keyed.remove(slot);
         match &mut self.data {
             FieldIndexData::Keyword {
                 scalar,
@@ -330,18 +334,15 @@ impl FieldIndex {
                 if let Some(s) = non_iso_keyword(val) {
                     hash_remove_slot(scalar, s, slot);
                     hash_remove_slot(elem, s, slot);
-                } else {
-                    let arr = val
-                        .as_array()
-                        .expect("non-fallback keyword is string or array");
-                    arrays.remove(slot);
-                    for item in arr {
-                        let s =
-                            non_iso_keyword(item).expect("non-fallback array contains keywords");
+                } else if arrays.remove(slot) {
+                    let items = val.as_array().and_then(|a| keyword_items(a));
+                    for s in items.into_iter().flatten() {
                         hash_remove_slot(elem, s, slot);
                     }
                 }
             }
+            // An ordered kind holds an entry exactly for its `keyed` slots.
+            _ if !keyed => {}
             FieldIndexData::Integer(map) => {
                 OrderedKeys::remove(map, exact_i128_key(val).expect("non-fallback i128"), slot);
             }

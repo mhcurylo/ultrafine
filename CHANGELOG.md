@@ -40,6 +40,7 @@ Data safety:
 - Payloads that were not JSON objects were accepted. They are refused. The same holds for `rig-ultrafine` documents, such as a plain `String`.
 
 Crashes and errors:
+- A string repeated in one array, such as `{"tags": ["a", "a"]}`, under a keyword payload index made a later delete or overwrite of that record panic. The store could then not be opened again.
 - A store whose index file held out-of-range error bounds under valid checksums panicked during a search. It is refused when opened.
 - Sparse search was slow when very many records tied at the `k`-th score. With a million ties and `k=1000` it takes about 6 ms instead of 26 ms, or instead of 257 ms when higher scores came last (M-series Mac).
 - `VerifiedIndex` compaction panicked on an invalid or repeated row number, and `StoreManager` after a panic in another thread.

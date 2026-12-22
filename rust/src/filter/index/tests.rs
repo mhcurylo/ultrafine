@@ -567,3 +567,78 @@ fn and_probe_matches_full_evaluation() {
     }
     assert!(checked >= 900);
 }
+
+/// Every kind keys an array's repeated items once or not at all, and removing a slot that holds
+/// nothing changes nothing.
+#[test]
+fn repeated_items_are_unindexed_once_and_removal_is_idempotent() {
+    let ts = "2024-01-01T00:00:00Z";
+    for (kind, scalar, other) in [
+        (FieldIndexType::Keyword, json!("a"), json!("b")),
+        (FieldIndexType::Integer, json!(1), json!(2)),
+        (FieldIndexType::Float, json!(1.5), json!(2.5)),
+        (FieldIndexType::Bool, json!(true), json!(false)),
+        (
+            FieldIndexType::Datetime,
+            json!(ts),
+            json!("2025-01-01T00:00:00Z"),
+        ),
+    ] {
+        let values = [
+            scalar.clone(),
+            json!([scalar, scalar]),
+            json!([scalar, other, scalar]),
+            json!([[scalar], [scalar]]),
+            json!([]),
+        ];
+        let payload = |v: &Value| crate::payload!({"k": v});
+        let filters = [
+            FilterExpr::eq("k", scalar.clone()),
+            FilterExpr::eq("k", other.clone()),
+            FilterExpr::gte("k", scalar.clone()),
+            FilterExpr::Any {
+                key: "k".into(),
+                values: vec![scalar.clone().into()],
+            },
+            FilterExpr::IsEmpty { key: "k".into() },
+        ];
+        let index = |vals: &[Option<&Value>]| {
+            let mut m = MetadataIndex::new();
+            m.create_empty_field("k".into(), kind);
+            for (slot, v) in vals.iter().enumerate() {
+                if let Some(v) = v {
+                    m.insert_slot(slot, &payload(v));
+                }
+            }
+            m
+        };
+        let answers = |m: &MetadataIndex| -> Vec<_> {
+            filters
+                .iter()
+                .map(|f| m.evaluate(f))
+                .map(|p| (p.definite, p.uncertain))
+                .collect()
+        };
+        for gone in 0..values.len() {
+            let mut kept: Vec<Option<&Value>> = values.iter().map(Some).collect();
+            let mut m = index(&kept);
+            kept[gone] = None;
+            for time in 1..=2 {
+                m.remove_slot(gone, Some(&payload(&values[gone])));
+                assert_eq!(
+                    answers(&m),
+                    answers(&index(&kept)),
+                    "{kind}: {} removed {time} times",
+                    values[gone]
+                );
+            }
+        }
+        // The only holder of its keys, so that each one's entry goes with it.
+        for v in &values {
+            let mut m = index(&[Some(v)]);
+            m.remove_slot(0, Some(&payload(v)));
+            m.remove_slot(0, Some(&payload(v)));
+            assert_eq!(answers(&m), answers(&index(&[])), "{kind}: {v}");
+        }
+    }
+}

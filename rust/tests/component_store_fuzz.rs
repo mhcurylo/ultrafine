@@ -108,6 +108,7 @@ fn payload_strategy(repeats: bool) -> impl Strategy<Value = Payload> {
         1 => Just(json!(2.5)),
         1 => Just(json!(u64::MAX)),
         1 => Just(json!(true)),
+        1 => Just(json!([3, 3])),
         1 => Just(json!("x")),
     ];
     (tag, n, any::<bool>()).prop_map(|(tag, n, ttl)| {
@@ -376,7 +377,6 @@ proptest! {
 proptest! {
     #![proptest_config(cases(64))]
     #[test]
-    #[ignore = "removing a payload whose keyword array repeats an item panics"]
     fn repeated_array_items_match_the_model(ops in ops(true), mmap: bool) {
         run(&ops, 0, FsyncPolicy::EveryOp, mmap);
     }
