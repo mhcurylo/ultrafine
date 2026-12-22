@@ -22,7 +22,7 @@ from ..types import F32, I64, BuildInfo, Capabilities, Cond, Dataset, Filter
 from . import Engine
 
 PayloadKind = Literal["integer", "float", "keyword", "datetime", "bool"]
-GUARANTEE = "YES (Lean 0-ax)"
+GUARANTEE = "Exact INT16 (Lean spec)"
 
 
 def filter_json(flt: Filter) -> str | None:

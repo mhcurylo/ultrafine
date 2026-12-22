@@ -5,7 +5,7 @@ Compares ONLY `ultrafine-vec` and `pdxearch` across the cached datasets:
   - BEIR `scifact` (`5,183 x 384d`, Cosine, 300q)
   - arXiv InstructorXL (`100,000 x 768d`, Cosine, 100q)
   - DBpedia OpenAI-3-large (`100,000 x 1536d`, Cosine, 100q)
-  - SIFT-1M (`1,000,000 x 128d`, L2, 500q, official HDF5 ground truth)
+  - SIFT-1M (`1,000,000 x 128d`, L2, 500q)
   - Optional `--include-large`: `arxiv_1m_768d` (200q) & `dbpedia_500k_1536d` (200q)
 """
 
@@ -39,6 +39,7 @@ from ultrafine_vec import VerifiedIndex, VerifiedStore
 
 from harness import metrics
 from harness.adapters import pdx_
+from harness.adapters.uf import GUARANTEE
 from harness.provenance import hardware, provenance, results_dir
 
 
@@ -123,7 +124,6 @@ def run_suite(
     metric: str,
     k: int,
     tmp_dir: Path,
-    gt_fp_override: list[list[int]] | None = None,
 ) -> list[dict[str, Any]]:
     n_d, dim = D.shape
     n_q = Q.shape[0]
@@ -138,10 +138,9 @@ def run_suite(
         uf_build = time.perf_counter() - t0
         gt_fp_ranked, gt_ref_sets = compute_gt_cosine(D, Q, uf, k)
     else:
-        assert gt_fp_override is not None
-        gt_fp_ranked = gt_fp_override
-        # No INT16 reference for L2 (the store's L2 oracle is not exposed to Python): ExRef "—".
-        gt_ref_sets = None
+        # Not the HDF5 file's neighbours: those break distance ties arbitrarily, `topk_f64` by row.
+        gt_fp_ranked = metrics.topk_f64(D, Q, k, metric="l2").tolist()
+        gt_ref_sets = [set(r) for r in metrics.int16_ref(D, Q, k, metric="l2").tolist()]
         uf = None
         uf_build = 0.0
 
@@ -160,7 +159,7 @@ def run_suite(
     ) -> None:
         st = latency_stats(lats)
         ev = eval_predictions(preds, gt_fp_ranked, gt_ref_sets, k)
-        # SIFT's official neighbours break distance ties arbitrarily: count any tie-break at rank k.
+        # Any tie-break at rank k counts.
         ev["exact_set_fp32"] = metrics.exset_tie_safe(
             D, Q, preds, np.asarray(gt_fp_ranked, dtype=np.int64)[:, :k], metric="l2" if metric == "l2" else "ip"
         )
@@ -217,7 +216,7 @@ def run_suite(
                     lats,
                     preds,
                     float(np.mean(rds)),
-                    "YES (Lean 0-ax)",
+                    GUARANTEE,
                     build_threads=MT_THREADS,
                 )
         del uf
@@ -251,9 +250,8 @@ def run_suite(
                     lats.append((time.perf_counter() - t0) * 1000.0)
                     preds.append([h["id"] for h in hits])
                     rds.append(cert.exact_reads_performed)
-                mode_lbl = "ord" if ordered else "set"
                 record(
-                    f"ultrafine VerifiedStore ({mode_lbl}, mmap)",
+                    "ultrafine VerifiedStore (l2, mmap)",
                     thr_lbl,
                     uf_ram,
                     "RAM",
@@ -262,7 +260,7 @@ def run_suite(
                     lats,
                     preds,
                     float(np.mean(rds)),
-                    "YES (Lean 0-ax)",
+                    GUARANTEE,
                     build_threads=MT_THREADS,
                 )
         st.close()
@@ -440,15 +438,12 @@ def main() -> None:
         del db100, D_db100, Q_db100
         gc.collect()
 
-        # 4. SIFT-1M (1,000,000 x 128d, L2, 500q, official ground truth)
+        # 4. SIFT-1M (1,000,000 x 128d, L2, 500q)
         with h5py.File(CACHE_DIR / "sift-128-euclidean.hdf5", "r") as f:
             D_sift = np.ascontiguousarray(f["train"][:], dtype=np.float32)
             Q_sift = np.ascontiguousarray(f["test"][:500], dtype=np.float32)
-            gt_sift = [[int(x) for x in row[:10]] for row in f["neighbors"][:500]]
-        all_rows.extend(
-            run_suite("sift_1m_128d_l2", D_sift, Q_sift, "l2", 10, tmp_dir, gt_fp_override=gt_sift)
-        )
-        del D_sift, Q_sift, gt_sift
+        all_rows.extend(run_suite("sift_1m_128d_l2", D_sift, Q_sift, "l2", 10, tmp_dir))
+        del D_sift, Q_sift
         gc.collect()
 
         if args.include_large:

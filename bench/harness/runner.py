@@ -7,7 +7,7 @@ misses and lazy pool start-up never land on a timed pass; every filter change re
 re-warms. Timed passes repeat until `MIN_TIMED_S` of wall time: `cores_used` (process-tree CPU
 over wall) is noise on a pass of a few ms, and a Q = 256 block needs more than one sample.
 Grading: only the `QuerySet.distinct` prefix is graded (tiled repeats are timed, not counted),
-against the f64 top-k and, for cosine / dot, the INT16 reference, both over `Filter.allowed`.
+against the f64 top-k and the INT16 reference, both over `Filter.allowed`.
 Tracks (`capabilities`): `plan` maps each (block size, callers) cell at the core budget to its
 track and drops, with a `skipped_ineligible` record, every cell the engine's capabilities exclude
 or that belongs to no track. A row timed at an N-core budget comes from an engine configured for
@@ -55,20 +55,20 @@ class Reference:
     def kind(self) -> str:
         return "l2" if self.ds.metric == "l2" else "ip"
 
-    def int16(self, flt: Filter) -> I64 | None:
-        """The INT16 reference for `flt` (None unless cosine)."""
-        return self.ref.get(flt.name)
+    def int16(self, flt: Filter) -> I64:
+        """The INT16 reference for `flt`."""
+        return self.ref[flt.name]
 
 
 def reference(ds: Dataset, qs: QuerySet, k: int, filters: Iterable[Filter] = (NO_FILTER,)) -> Reference:
-    """f64 top-k (and INT16 top-k for cosine) of the distinct queries for each filter."""
+    """f64 and INT16 top-k of the distinct queries for each filter. The only INT16 engine timed on a
+    "dot" dataset is `VerifiedIndex`, which ranks by cosine, so "dot" is graded by the cosine reference."""
     kind = "l2" if ds.metric == "l2" else "ip"
     fp: dict[str, I64] = {}
     ref: dict[str, I64] = {}
     for f in filters:
         fp[f.name] = metrics.topk_f64(ds.D, qs.distinct, k, rows=f.allowed, metric=kind)
-        if ds.metric == "cosine":
-            ref[f.name] = metrics.int16_ref(ds.D, qs.distinct, k, rows=f.allowed)
+        ref[f.name] = metrics.int16_ref(ds.D, qs.distinct, k, rows=f.allowed, metric=kind)
     return Reference(ds, qs, k, fp, ref)
 
 
@@ -305,8 +305,8 @@ def measure(eng: Engine[Any], ref: Reference, flt: Filter = NO_FILTER, batches: 
             cores_used=cpu / wall if wall > 0 else 0.0, callers=c, cores_peak=peak, track=track, requested_cores=cores,
             exact_set_fp32=metrics.exset_tie_safe(ref.ds.D, ref.qs.distinct, graded, gt, flt.allowed, ref.kind),
             recall_fp32=metrics.recall_at_k(graded, gt),
-            exact_set_ref=None if r16 is None else metrics.set_match(graded, r16),
-            recall_ref=None if r16 is None else metrics.recall_at_k(graded, r16),
+            exact_set_ref=metrics.set_match(graded, r16),
+            recall_ref=metrics.recall_at_k(graded, r16),
             exact_reads=reads,
         )
         out.append((t, graded))

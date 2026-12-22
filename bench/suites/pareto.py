@@ -2,9 +2,8 @@
 
 Corpora: BEIR scifact (5,183 x 384d, 300 q, qrel nDCG@10), arXiv 100k x 768d and DBpedia 100k x
 1536d (100 q each); unless `--skip-1m`, SIFT-1M (L2, 500 q), arXiv 1M x 768d and DBpedia 500k x
-1536d (200 q). Every row is graded against the f64 oracle; cosine rows also against the INT16
-reference (`ref_kind` "int16"); L2 rows carry `exact_set_ref` = set equality with the f64 top-k
-(`ref_kind` "fp64"). Exact competitor scans (FAISS Flat aside) run on corpora up to 100k only.
+1536d (200 q). Every row is graded against the f64 oracle and the INT16 reference (`ref_kind`
+"int16"). Exact competitor scans (FAISS Flat aside) run on corpora up to 100k only.
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ class Ctx:
     def __init__(self, a: Any, cores: int, ds: Dataset, ref: Reference, rows: list[dict[str, Any]], tmp: Path) -> None:
         self.a, self.cores, self.ds, self.ref, self.rows, self.tmp = a, cores, ds, ref, rows, tmp
         self.meta = {"suite": ds.name, "n_docs": ds.n, "dim": ds.dim, "metric": ds.metric,
-                     "n_queries": ref.qs.n_distinct, "k": K, "ref_kind": "fp64" if ds.metric == "l2" else "int16"}
+                     "n_queries": ref.qs.n_distinct, "k": K, "ref_kind": "int16"}
         self.beir: tuple[list[str], list[str], dict[str, dict[str, int]]] | None = None
 
     def run(self, engs: Iterable[Engine[Any]]) -> None:
@@ -53,8 +52,6 @@ class Ctx:
                 r = row(eng, t, NO_FILTER, **self.meta)
                 gt = self.ref.fp[NO_FILTER.name]
                 r["ndcg_fp32"] = metrics.ndcg_vs(preds, gt)
-                if self.ds.metric == "l2":
-                    r["exact_set_ref"], r["recall_ref"] = metrics.set_match(preds, gt), r["recall_fp32"]
                 if self.beir is not None:
                     r["beir_ndcg10"] = data.beir_ndcg10(preds, *self.beir, K)
                 self.rows.append(r)

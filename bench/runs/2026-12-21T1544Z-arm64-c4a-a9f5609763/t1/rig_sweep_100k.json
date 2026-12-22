@@ -1,0 +1,39 @@
+{
+  "arch": "aarch64",
+  "cores": 1,
+  "k": 10,
+  "label": "bench/cache/cloud/arxiv768_100k",
+  "n": 100000,
+  "queries": 100,
+  "repeats": 3,
+  "sweep": [
+    {
+      "batches": 791,
+      "exset": 1.0,
+      "ms_per_query": 3.739198,
+      "p50_ms": 3.739198,
+      "p99_ms": 3.951121,
+      "pass1_gb_s": 23.534458458739014,
+      "q": 1,
+      "qps": 266.4804023726698,
+      "qps_max": 266.5931275744759,
+      "qps_min": 263.5565393031623,
+      "repeats": 3
+    },
+    {
+      "batches": 243,
+      "exset": 1.0,
+      "ms_per_query": 1.524625625,
+      "p50_ms": 12.197005,
+      "p99_ms": 14.137235,
+      "pass1_gb_s": 7.214885949460544,
+      "q": 8,
+      "qps": 654.1565786933111,
+      "qps_max": 656.0419379988144,
+      "qps_min": 647.4827650837681,
+      "repeats": 3
+    }
+  ],
+  "table_bytes": 88000000.0,
+  "visible_cpus": 1
+}

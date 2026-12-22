@@ -1,0 +1,142 @@
+== Mon 21 Dec 2026 15:29:07 GMT ultrafine-arm-8: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+WARNING: Some requests generated warnings:
+ - Disk size: '200 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP    STATUS
+ultrafine-arm-8  europe-west4-a  c4a-standard-8               10.164.0.61  34.91.113.126  RUNNING
+a9f5609 bench: run_stage4 removes each pass's Edge shards after the pass
+started
+== Mon 21 Dec 2026 15:35:12 GMT ultrafine-arm-8 poll 1: setup
+== Mon 21 Dec 2026 15:40:16 GMT ultrafine-arm-8 poll 2: setup
+== Mon 21 Dec 2026 15:45:21 GMT ultrafine-arm-8 poll 3: == 15:45:02 t=8 batch_store
+== Mon 21 Dec 2026 15:50:26 GMT ultrafine-arm-8 poll 4: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 15:55:30 GMT ultrafine-arm-8 poll 5: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:00:35 GMT ultrafine-arm-8 poll 6: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:05:39 GMT ultrafine-arm-8 poll 7: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:10:43 GMT ultrafine-arm-8 poll 8: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:15:48 GMT ultrafine-arm-8 poll 9: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:20:53 GMT ultrafine-arm-8 poll 10: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:25:57 GMT ultrafine-arm-8 poll 11: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:31:01 GMT ultrafine-arm-8 poll 12: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:36:06 GMT ultrafine-arm-8 poll 13: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:41:10 GMT ultrafine-arm-8 poll 14: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:46:15 GMT ultrafine-arm-8 poll 15: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:51:19 GMT ultrafine-arm-8 poll 16: == 15:47:27 t=8 batch_competitors
+== Mon 21 Dec 2026 16:56:24 GMT ultrafine-arm-8 poll 17: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:01:28 GMT ultrafine-arm-8 poll 18: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:06:33 GMT ultrafine-arm-8 poll 19: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:11:37 GMT ultrafine-arm-8 poll 20: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:16:42 GMT ultrafine-arm-8 poll 21: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:21:46 GMT ultrafine-arm-8 poll 22: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:26:50 GMT ultrafine-arm-8 poll 23: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:31:55 GMT ultrafine-arm-8 poll 24: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:36:59 GMT ultrafine-arm-8 poll 25: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:42:04 GMT ultrafine-arm-8 poll 26: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:47:09 GMT ultrafine-arm-8 poll 27: == 16:55:22 t=8 standalone_systems
+== Mon 21 Dec 2026 17:52:13 GMT ultrafine-arm-8 poll 28: == 17:51:43 t=8 filtered
+== Mon 21 Dec 2026 17:57:17 GMT ultrafine-arm-8 poll 29: == 17:51:43 t=8 filtered
+== Mon 21 Dec 2026 18:02:22 GMT ultrafine-arm-8 poll 30: == 17:59:50 t=8 tenants
+== Mon 21 Dec 2026 18:07:26 GMT ultrafine-arm-8 poll 31: == 17:59:50 t=8 tenants
+== Mon 21 Dec 2026 18:12:31 GMT ultrafine-arm-8 poll 32: == 17:59:50 t=8 tenants
+== Mon 21 Dec 2026 18:17:36 GMT ultrafine-arm-8 poll 33: == 17:59:50 t=8 tenants
+== Mon 21 Dec 2026 18:22:41 GMT ultrafine-arm-8 poll 34: == 17:59:50 t=8 tenants
+== Mon 21 Dec 2026 18:27:45 GMT ultrafine-arm-8 poll 35: == 17:59:50 t=8 tenants
+== Mon 21 Dec 2026 18:32:49 GMT ultrafine-arm-8 poll 36: == 17:59:50 t=8 tenants
+== Mon 21 Dec 2026 18:37:53 GMT ultrafine-arm-8 poll 37: == 18:35:55 t=8 cluster_bench
+== Mon 21 Dec 2026 18:42:58 GMT ultrafine-arm-8 poll 38: == 18:42:43 t=8 tenant_load
+== Mon 21 Dec 2026 18:48:02 GMT ultrafine-arm-8 poll 39: == 18:42:43 t=8 tenant_load
+== Mon 21 Dec 2026 18:53:06 GMT ultrafine-arm-8 poll 40: == 18:42:43 t=8 tenant_load
+== Mon 21 Dec 2026 18:58:11 GMT ultrafine-arm-8 poll 41: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:03:16 GMT ultrafine-arm-8 poll 42: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:08:20 GMT ultrafine-arm-8 poll 43: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:13:26 GMT ultrafine-arm-8 poll 44: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:18:30 GMT ultrafine-arm-8 poll 45: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:23:35 GMT ultrafine-arm-8 poll 46: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:28:39 GMT ultrafine-arm-8 poll 47: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:33:44 GMT ultrafine-arm-8 poll 48: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:38:48 GMT ultrafine-arm-8 poll 49: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:43:53 GMT ultrafine-arm-8 poll 50: == 18:54:28 t=8 standalone_pareto
+== Mon 21 Dec 2026 19:48:58 GMT ultrafine-arm-8 poll 51: == 19:48:38 t=4 batch_store
+== Mon 21 Dec 2026 19:54:02 GMT ultrafine-arm-8 poll 52: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 19:59:06 GMT ultrafine-arm-8 poll 53: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:04:11 GMT ultrafine-arm-8 poll 54: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:09:15 GMT ultrafine-arm-8 poll 55: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:14:19 GMT ultrafine-arm-8 poll 56: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:19:23 GMT ultrafine-arm-8 poll 57: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:24:27 GMT ultrafine-arm-8 poll 58: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:29:32 GMT ultrafine-arm-8 poll 59: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:34:36 GMT ultrafine-arm-8 poll 60: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:39:39 GMT ultrafine-arm-8 poll 61: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:44:44 GMT ultrafine-arm-8 poll 62: == 19:51:41 t=4 batch_competitors
+== Mon 21 Dec 2026 20:49:48 GMT ultrafine-arm-8 poll 63: == 20:45:26 t=4 standalone_systems
+== Mon 21 Dec 2026 20:54:52 GMT ultrafine-arm-8 poll 64: == 20:45:26 t=4 standalone_systems
+== Mon 21 Dec 2026 20:59:56 GMT ultrafine-arm-8 poll 65: == 20:45:26 t=4 standalone_systems
+== Mon 21 Dec 2026 21:05:00 GMT ultrafine-arm-8 poll 66: == 20:45:26 t=4 standalone_systems
+== Mon 21 Dec 2026 21:10:04 GMT ultrafine-arm-8 poll 67: == 20:45:26 t=4 standalone_systems
+== Mon 21 Dec 2026 21:15:08 GMT ultrafine-arm-8 poll 68: == 20:45:26 t=4 standalone_systems
+== Mon 21 Dec 2026 21:20:12 GMT ultrafine-arm-8 poll 69: == 20:45:26 t=4 standalone_systems
+== Mon 21 Dec 2026 21:25:16 GMT ultrafine-arm-8 poll 70: == 21:23:58 t=4 filtered
+== Mon 21 Dec 2026 21:32:07 GMT ultrafine-arm-8 poll 71: == 21:28:55 t=4 tenants
+== Mon 21 Dec 2026 21:37:12 GMT ultrafine-arm-8 poll 72: == 21:28:55 t=4 tenants
+== Mon 21 Dec 2026 21:42:15 GMT ultrafine-arm-8 poll 73: == 21:28:55 t=4 tenants
+== Mon 21 Dec 2026 21:47:19 GMT ultrafine-arm-8 poll 74: == 21:28:55 t=4 tenants
+== Mon 21 Dec 2026 21:52:23 GMT ultrafine-arm-8 poll 75: == 21:28:55 t=4 tenants
+== Mon 21 Dec 2026 21:57:27 GMT ultrafine-arm-8 poll 76: == 21:56:36 t=4 cluster_bench
+== Mon 21 Dec 2026 22:02:31 GMT ultrafine-arm-8 poll 77: == 22:00:09 t=4 standalone_pareto
+== Mon 21 Dec 2026 22:07:35 GMT ultrafine-arm-8 poll 78: == 22:00:09 t=4 standalone_pareto
+== Mon 21 Dec 2026 22:12:39 GMT ultrafine-arm-8 poll 79: == 22:00:09 t=4 standalone_pareto
+== Mon 21 Dec 2026 22:17:43 GMT ultrafine-arm-8 poll 80: == 22:17:31 t=1 rig_sweep_100k
+== Mon 21 Dec 2026 22:22:47 GMT ultrafine-arm-8 poll 81: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 22:27:51 GMT ultrafine-arm-8 poll 82: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 22:32:55 GMT ultrafine-arm-8 poll 83: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 22:38:00 GMT ultrafine-arm-8 poll 84: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 22:43:04 GMT ultrafine-arm-8 poll 85: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 22:48:08 GMT ultrafine-arm-8 poll 86: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 22:53:12 GMT ultrafine-arm-8 poll 87: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 22:58:16 GMT ultrafine-arm-8 poll 88: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 23:03:20 GMT ultrafine-arm-8 poll 89: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 23:08:25 GMT ultrafine-arm-8 poll 90: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 23:13:29 GMT ultrafine-arm-8 poll 91: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 23:18:33 GMT ultrafine-arm-8 poll 92: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 23:23:37 GMT ultrafine-arm-8 poll 93: == 22:19:18 t=1 batch_competitors
+== Mon 21 Dec 2026 23:28:41 GMT ultrafine-arm-8 poll 94: == 23:28:32 t=1 standalone_systems
+== Mon 21 Dec 2026 23:33:45 GMT ultrafine-arm-8 poll 95: == 23:28:32 t=1 standalone_systems
+== Mon 21 Dec 2026 23:38:49 GMT ultrafine-arm-8 poll 96: == 23:28:32 t=1 standalone_systems
+== Mon 21 Dec 2026 23:43:53 GMT ultrafine-arm-8 poll 97: == 23:28:32 t=1 standalone_systems
+== Mon 21 Dec 2026 23:48:58 GMT ultrafine-arm-8 poll 98: == 23:28:32 t=1 standalone_systems
+== Mon 21 Dec 2026 23:54:02 GMT ultrafine-arm-8 poll 99: == 23:28:32 t=1 standalone_systems
+== Mon 21 Dec 2026 23:59:07 GMT ultrafine-arm-8 poll 100: == 23:28:32 t=1 standalone_systems
+== Tue 22 Dec 2026 00:04:11 GMT ultrafine-arm-8 poll 101: == 23:28:32 t=1 standalone_systems
+== Tue 22 Dec 2026 00:09:15 GMT ultrafine-arm-8 poll 102: == 00:09:03 t=1 filtered
+== Tue 22 Dec 2026 00:14:19 GMT ultrafine-arm-8 poll 103: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 00:19:23 GMT ultrafine-arm-8 poll 104: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 00:24:28 GMT ultrafine-arm-8 poll 105: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 00:29:32 GMT ultrafine-arm-8 poll 106: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 00:34:37 GMT ultrafine-arm-8 poll 107: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 00:39:40 GMT ultrafine-arm-8 poll 108: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 00:44:44 GMT ultrafine-arm-8 poll 109: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 00:49:48 GMT ultrafine-arm-8 poll 110: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 00:54:53 GMT ultrafine-arm-8 poll 111: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 00:59:57 GMT ultrafine-arm-8 poll 112: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 01:05:01 GMT ultrafine-arm-8 poll 113: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 01:10:06 GMT ultrafine-arm-8 poll 114: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 01:15:10 GMT ultrafine-arm-8 poll 115: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 01:20:14 GMT ultrafine-arm-8 poll 116: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 01:25:19 GMT ultrafine-arm-8 poll 117: == 00:12:24 t=1 tenants
+== Tue 22 Dec 2026 01:30:24 GMT ultrafine-arm-8 poll 118: == 01:25:28 t=1 cluster_bench
+== Tue 22 Dec 2026 01:35:28 GMT ultrafine-arm-8 poll 119: == 01:25:28 t=1 cluster_bench
+== Tue 22 Dec 2026 01:40:32 GMT ultrafine-arm-8 poll 120: == 01:35:48 t=1 standalone_pareto
+== Tue 22 Dec 2026 01:45:36 GMT ultrafine-arm-8 poll 121: == 01:35:48 t=1 standalone_pareto
+== Tue 22 Dec 2026 01:50:40 GMT ultrafine-arm-8 poll 122: == 01:35:48 t=1 standalone_pareto
+== Tue 22 Dec 2026 01:55:44 GMT ultrafine-arm-8 poll 123: == 01:35:48 t=1 standalone_pareto
+== Tue 22 Dec 2026 02:00:49 GMT ultrafine-arm-8 poll 124: == 01:35:48 t=1 standalone_pareto
+== Tue 22 Dec 2026 02:05:53 GMT ultrafine-arm-8 poll 125: == 01:35:48 t=1 standalone_pareto
+== Tue 22 Dec 2026 02:10:57 GMT ultrafine-arm-8 poll 126: == 01:35:48 t=1 standalone_pareto
+== Tue 22 Dec 2026 02:16:02 GMT ultrafine-arm-8 poll 127: == 01:35:48 t=1 standalone_pareto
+== Tue 22 Dec 2026 02:21:06 GMT ultrafine-arm-8 poll 128: == 01:35:48 t=1 standalone_pareto
+== Tue 22 Dec 2026 02:26:09 GMT ultrafine-arm-8: copy
+copied
+== Tue 22 Dec 2026 02:26:12 GMT ultrafine-arm-8: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-arm-8].
+Listed 0 items.

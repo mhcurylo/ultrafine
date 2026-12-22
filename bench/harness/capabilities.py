@@ -53,7 +53,9 @@ class EngineCapabilities:
     `index_threshold_kb`: segments holding fewer FP32 vector bytes than this stay unindexed and are
     answered by an exact scan (Qdrant's `indexing_threshold`), so an ANN row on such a corpus is a
     scan under an ANN label. `expected_1t_exceptions` are the documented cases where an N-core
-    row legitimately runs on about one core; the scaling floors do not apply to them."""
+    row legitimately runs on about one core; the scaling floors do not apply to them.
+    `holds_gil`: the Python binding keeps the GIL for a whole query call (measured: a second Python
+    thread gets no time during the call), so callers in one process run one at a time."""
 
     supports_intra_query_mt: bool
     supports_inter_query_mt: bool
@@ -61,6 +63,7 @@ class EngineCapabilities:
     index_threshold_kb: int | None = None
     expected_1t_exceptions: tuple[str, ...] = ()
     concurrent_callers: bool = True
+    holds_gil: bool = False
 
     def ineligible(self, track: Track) -> str | None:
         """Why this engine is not timed in `track`, or None when it is."""
@@ -88,10 +91,11 @@ CAPS: dict[str, EngineCapabilities] = {
     "usearch_exact": EngineCapabilities(False, True, "native"),
     "usearch_hnsw": EngineCapabilities(False, True, "native"),
     "qdrant_edge": EngineCapabilities(True, True, "native", 10_000, (
-        "a filter whose rows sit in one segment (1% clustered) searches that segment on one thread",)),
+        "a filter whose rows sit in one segment (1% clustered) searches that segment on one thread",),
+        holds_gil=True),
     "qdrant_srv": EngineCapabilities(True, True, "native", 10_000),
     "zvec": EngineCapabilities(False, True, "thread_pool"),
-    "pdx": EngineCapabilities(False, False, "none"),
+    "pdx": EngineCapabilities(False, False, "none", holds_gil=True),
     "lancedb": EngineCapabilities(True, True, "loop"),
     "pgvector_exact": EngineCapabilities(True, True, "loop", concurrent_callers=False),
     "pgvector_hnsw": EngineCapabilities(False, False, "loop", concurrent_callers=False),

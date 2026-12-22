@@ -1,0 +1,66 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+
+== scifact_384d: n=5,183 d=384 cosine q=300 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    0.083 p99    0.111 ms |   0.084 ms/q    11934 QPS | ExSet  99.00% (ref 100.00%) Rec  99.90% | reads     35.0 | prep 0.6% cores 0.99 peak 1.01 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    0.093 p99    0.122 ms |   0.094 ms/q    10614 QPS | ExSet  99.00% (ref 100.00%) Rec  99.90% | reads     35.0 | prep 0.8% cores 1.02 peak 1.01 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50    0.269 p99    0.285 ms |   0.268 ms/q     3727 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads   5183.0 | prep 0.2% cores 1.00 peak 0.99 nt_q1
+  [Qdrant Edge] 0 vectors HNSW-indexed (below indexing_threshold): HNSW+INT8 rows skipped
+          none | Qdrant Edge exact (FP32)                   |  4T Q=1   | p50    0.277 p99    0.297 ms |   0.277 ms/q     3611 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads   5183.0 | prep 4.9% cores 1.19 peak 1.19 nt_q1
+          none | pgvector exact (seq scan)                  | srv Q=1   | p50    1.161 p99    1.212 ms |   1.164 ms/q      859 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads   5183.0 | prep 0.1% cores 1.01 peak 1.03 nt_q1
+  [qdrant ready] {'status': 'grey', 'optimizer_status': 'ok', 'points_count': 5183, 'indexed_vectors_count': 0, 'min_indexed': 0, 'segments_count': 4}
+  [Qdrant 1.20] 0 vectors HNSW-indexed (below indexing_threshold): HNSW+INT8 rows skipped
+          none | Qdrant 1.20 exact=True (FP32, gRPC)        | srv Q=1   | p50    0.651 p99    0.757 ms |   0.658 ms/q     1520 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads   5183.0 | prep 4.4% cores 1.41 peak 1.42 nt_q1
+
+== arxiv_100k_768d: n=100,000 d=768 cosine q=100 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    1.032 p99    1.189 ms |   1.039 ms/q      962 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.2% cores 3.61 peak 3.65 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    1.074 p99    1.223 ms |   1.085 ms/q      922 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.3% cores 3.51 peak 3.51 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50    7.181 p99    7.261 ms |   7.169 ms/q      139 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.1% cores 3.97 peak 3.97 nt_q1
+          none | Qdrant Edge exact (FP32)                   |  4T Q=1   | p50    6.944 p99    7.012 ms |   6.945 ms/q      144 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.8% cores 2.02 peak 2.01 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=False)      |  4T Q=1   | p50    0.345 p99    0.450 ms |   0.350 ms/q     2861 QPS | ExSet  58.00% (ref  58.00%) Rec  95.00% | reads      0.0 | prep 9.8% cores 2.62 peak 2.63 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    0.361 p99    0.467 ms |   0.366 ms/q     2729 QPS | ExSet  97.00% (ref  97.00%) Rec  99.50% | reads     30.0 | prep 9.3% cores 2.65 peak 2.67 nt_q1
+          none | pgvector exact (seq scan)                  | srv Q=1   | p50   23.844 p99   24.222 ms |  23.865 ms/q       42 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 0.89 peak 0.89 nt_q1
+  [qdrant ready] {'status': 'grey', 'optimizer_status': 'ok', 'points_count': 100000, 'indexed_vectors_count': 97856, 'min_indexed': 96667, 'segments_count': 4}
+          none | Qdrant 1.20 exact=True (FP32, gRPC)        | srv Q=1   | p50    5.891 p99    6.271 ms |   5.936 ms/q      168 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 1.2% cores 2.59 peak 2.60 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=False)      | srv Q=1   | p50    1.061 p99    1.280 ms |   1.062 ms/q      942 QPS | ExSet  47.00% (ref  47.00%) Rec  94.30% | reads      0.0 | prep 4.6% cores 1.77 peak 1.76 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    1.103 p99    1.298 ms |   1.084 ms/q      922 QPS | ExSet  99.00% (ref  99.00%) Rec  99.90% | reads     30.0 | prep 4.5% cores 1.75 peak 1.77 nt_q1
+
+== dbpedia_100k_1536d: n=100,000 d=1536 cosine q=100 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    2.212 p99    2.325 ms |   2.219 ms/q      451 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.1% cores 3.81 peak 3.81 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    2.076 p99    2.327 ms |   2.100 ms/q      476 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.1% cores 3.72 peak 3.77 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50   13.680 p99   15.224 ms |  13.722 ms/q       73 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 3.95 peak 3.96 nt_q1
+          none | Qdrant Edge exact (FP32)                   |  4T Q=1   | p50   13.552 p99   14.199 ms |  13.599 ms/q       74 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.6% cores 2.02 peak 2.02 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=False)      |  4T Q=1   | p50    1.075 p99    1.326 ms |   1.045 ms/q      957 QPS | ExSet  83.00% (ref  83.00%) Rec  98.20% | reads      0.0 | prep 5.5% cores 2.72 peak 2.70 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    1.100 p99    1.362 ms |   1.073 ms/q      932 QPS | ExSet  97.00% (ref  97.00%) Rec  99.70% | reads     30.0 | prep 5.4% cores 2.71 peak 2.71 nt_q1
+  [qdrant ready] {'status': 'grey', 'optimizer_status': 'ok', 'points_count': 100000, 'indexed_vectors_count': 100000, 'min_indexed': 98334, 'segments_count': 4}
+          none | Qdrant 1.20 exact=True (FP32, gRPC)        | srv Q=1   | p50   14.442 p99   14.678 ms |  14.455 ms/q       69 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.7% cores 1.97 peak 1.97 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=False)      | srv Q=1   | p50    1.728 p99    2.074 ms |   1.709 ms/q      585 QPS | ExSet  82.00% (ref  82.00%) Rec  98.20% | reads      0.0 | prep 4.7% cores 2.09 peak 2.12 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    1.761 p99    2.686 ms |   1.760 ms/q      568 QPS | ExSet  96.00% (ref  96.00%) Rec  99.60% | reads     30.0 | prep 4.5% cores 2.11 peak 2.12 nt_q1
+
+== sift_1m_128d_l2: n=1,000,000 d=128 l2 q=500 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedStore (l2, mmap)         |  4T Q=1   | p50    2.361 p99    2.565 ms |   2.367 ms/q      422 QPS | ExSet  99.80% (ref  99.80%) Rec  99.98% | reads     37.4 | prep 0.2% cores 3.81 peak 3.82 nt_q1
+          none | FAISS IndexFlatL2 (FP32)                   |  4T Q=1   | p50   19.841 p99   22.032 ms |  19.865 ms/q       50 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 3.93 peak 3.94 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=False)      |  4T Q=1   | p50    0.251 p99    0.302 ms |   0.247 ms/q     4046 QPS | ExSet  68.40% (ref  68.00%) Rec  96.72% | reads      0.0 | prep 5.3% cores 2.76 peak 2.82 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    0.256 p99    0.313 ms |   0.253 ms/q     3947 QPS | ExSet  97.80% (ref  96.80%) Rec  99.68% | reads     30.0 | prep 5.2% cores 2.76 peak 2.80 nt_q1
+  [qdrant ready] {'status': 'grey', 'optimizer_status': 'ok', 'points_count': 1000000, 'indexed_vectors_count': 991920, 'min_indexed': 980000, 'segments_count': 4}
+          none | Qdrant 1.20 HNSW+INT8 (rescore=False)      | srv Q=1   | p50    0.994 p99    1.077 ms |   0.978 ms/q     1023 QPS | ExSet  70.80% (ref  70.40%) Rec  96.92% | reads      0.0 | prep 2.3% cores 1.61 peak 1.62 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    0.999 p99    1.094 ms |   0.984 ms/q     1016 QPS | ExSet  99.60% (ref  98.80%) Rec  99.88% | reads     30.0 | prep 2.2% cores 1.56 peak 1.57 nt_q1
+
+== arxiv_1m_768d: n=1,000,000 d=768 cosine q=200 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    9.977 p99   10.551 ms |   9.996 ms/q      100 QPS | ExSet  99.50% (ref 100.00%) Rec  99.95% | reads     41.8 | prep 0.0% cores 3.91 peak 3.91 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50   68.004 p99   70.176 ms |  68.147 ms/q       15 QPS | ExSet 100.00% (ref  99.00%) Rec  99.95% | reads 1000000.0 | prep 0.0% cores 3.96 peak 3.97 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=False)      |  4T Q=1   | p50    0.483 p99    0.677 ms |   0.488 ms/q     2048 QPS | ExSet  46.50% (ref  47.00%) Rec  94.05% | reads      0.0 | prep 7.1% cores 3.45 peak 3.50 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    0.501 p99    0.682 ms |   0.505 ms/q     1979 QPS | ExSet  97.00% (ref  96.50%) Rec  99.65% | reads     30.0 | prep 6.8% cores 3.46 peak 3.48 nt_q1
+  [qdrant ready] {'status': 'green', 'optimizer_status': 'ok', 'points_count': 1000000, 'indexed_vectors_count': 1000000, 'min_indexed': 996667, 'segments_count': 4}
+          none | Qdrant 1.20 HNSW+INT8 (rescore=False)      | srv Q=1   | p50    1.115 p99    1.373 ms |   1.118 ms/q      895 QPS | ExSet  40.50% (ref  41.00%) Rec  93.00% | reads      0.0 | prep 4.1% cores 1.91 peak 1.91 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    1.128 p99    1.518 ms |   1.135 ms/q      881 QPS | ExSet  95.50% (ref  95.00%) Rec  99.40% | reads     30.0 | prep 4.1% cores 1.92 peak 1.89 nt_q1
+
+== dbpedia_500k_1536d: n=500,000 d=1536 cosine q=200 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    9.473 p99    9.711 ms |   9.490 ms/q      105 QPS | ExSet  99.50% (ref 100.00%) Rec  99.95% | reads     18.5 | prep 0.0% cores 3.91 peak 3.91 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50   66.552 p99   68.983 ms |  66.680 ms/q       15 QPS | ExSet 100.00% (ref  99.50%) Rec 100.00% | reads 500000.0 | prep 0.0% cores 3.96 peak 3.96 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=False)      |  4T Q=1   | p50    1.181 p99    1.614 ms |   1.160 ms/q      862 QPS | ExSet  82.00% (ref  82.50%) Rec  98.15% | reads      0.0 | prep 5.0% cores 3.57 peak 3.61 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    1.213 p99    1.642 ms |   1.193 ms/q      838 QPS | ExSet  95.00% (ref  94.50%) Rec  99.45% | reads     30.0 | prep 4.9% cores 3.55 peak 3.59 nt_q1
+  [qdrant ready] {'status': 'green', 'optimizer_status': 'ok', 'points_count': 500000, 'indexed_vectors_count': 500000, 'min_indexed': 498334, 'segments_count': 4}
+          none | Qdrant 1.20 HNSW+INT8 (rescore=False)      | srv Q=1   | p50    1.954 p99    2.424 ms |   1.919 ms/q      521 QPS | ExSet  80.00% (ref  80.50%) Rec  97.70% | reads      0.0 | prep 4.2% cores 2.21 peak 2.23 nt_q1
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    1.962 p99    2.434 ms |   1.927 ms/q      519 QPS | ExSet  94.50% (ref  94.00%) Rec  99.20% | reads     30.0 | prep 4.2% cores 2.23 peak 2.27 nt_q1
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_pareto.json
+[cores] budget 4: peak 4.02 cores at t=785s (1-s windows, whole process tree) -> ok; max threads: main 58, postgres 1, qdrant 31

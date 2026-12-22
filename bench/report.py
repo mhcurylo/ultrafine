@@ -262,9 +262,11 @@ class Anonymizer:
         return s
 
     def guarantee(self, g: str) -> str:
+        # Archived rows carry the older wording `YES (Lean 0-ax)`.
+        g = re.sub(r"YES\s*\(Lean[^)]*\)", "Exact INT16 (Lean spec)", g)
         if self.mode == "none" or not g:
             return g or "—"
-        s = re.sub(r"YES\s*\(Lean[^)]*\)", "Formal exact", g)
+        s = g.replace("Exact INT16 (Lean spec)", "Formal exact")
         if self.mode == "all":
             s = s.replace("ADSampling", "Prob")
         return s
@@ -354,6 +356,22 @@ def active(row: dict[str, Any]) -> str:
     return fmt(row.get("observed_cores_mean", row.get("cores_used")), 2)
 
 
+# `suites/filtered.py` and `suites/systems.py` (`cliff_dataset`) each time one fixed corpus and filter.
+FILTERED_LAYOUT = (
+    "Corpus: arXiv 100k x 768d. Filter: `bucket < S` at S%, with `bucket` drawn uniformly from 0..99 per row, so the "
+    "allowed rows are scattered at random. Not comparable with the Filter Selectivity Cliff at equal selectivity: "
+    "its allowed rows are clustered.")
+CLIFF_LAYOUT = (
+    "Corpus: arXiv 100k x 768d. Filter: `bucket < 10 S` at S%, with `bucket = row % 1000`, so the allowed rows are runs "
+    "of 10 S consecutive rows, one run per 1,000 rows. Date and tenant / category conditions are also evaluated; every row "
+    "meets them. Not comparable with the Selectivity Sweep at equal selectivity: its allowed rows are scattered.")
+
+
+def exset_int16(row: dict[str, Any]) -> str:
+    """Share of queries equal to the INT16 reference; archived L2 rows hold an f64 comparison there."""
+    return "—" if row.get("ref_kind") == "fp64" else fmt(row.get("exact_set_ref"), 3)
+
+
 def layout_note(rows: Iterable[dict[str, Any]], anon: Anonymizer, indexed: bool) -> list[str]:
     """Footnote for a section with Qdrant HNSW rows: whether their graph was built with payload
     indexes, which add links to it. Empty without such rows. Goes after the section's tables, where
@@ -365,6 +383,21 @@ def layout_note(rows: Iterable[dict[str, Any]], anon: Anonymizer, indexed: bool)
     return [f"{anon.engine('Qdrant')} HNSW graphs in this section are built {here}; {there}. Its default settings add "
             "graph links per payload index, so filtered search keeps its recall and unfiltered search visits more points: "
             "slower, with higher recall. Unfiltered rows are not comparable between these sections.", ""]
+
+
+def callers_note(key: TrackKey, rows: Iterable[dict[str, Any]], anon: Anonymizer) -> list[str]:
+    """Footnotes for an `nt_concurrent` table: one per engine family whose binding holds the GIL."""
+    if key[0] != "nt_concurrent":
+        return []
+    names: dict[str, str] = {}
+    for r in rows:
+        eng = str(r.get("engine"))
+        fam = r.get("engine_family") or family_of(eng)
+        if fam in CAPS and CAPS[fam].holds_gil:
+            names[fam] = anon.engine({"qdrant_edge": "Qdrant Edge", "pdx": "PDX"}.get(fam, fam))
+    return [line for name in sorted(names.values()) for line in (
+        f"{name}: the Python binding holds the GIL during a query call, so callers in one process run one at a time. "
+        "These rows measure the binding; they do not show how the native engine scales with callers.", "")]
 
 
 def render_table(headers: list[str], rows: list[tuple[str, list[str]]], dirty_runs: set[str],
@@ -648,7 +681,7 @@ def main() -> None:
                                 active(row),
                                 fmt(row.get("recall_fp32"), 4),
                                 fmt(row.get("exact_set_fp32"), 3),
-                                fmt(row.get("exact_set_ref"), 3) if row.get("metric") != "l2" else "—",
+                                exset_int16(row),
                                 anon.guarantee(str(row.get("guarantee", "—"))),
                             ]))
                         md.extend(render_table(
@@ -684,7 +717,7 @@ def main() -> None:
                                 active(row),
                                 fmt(row.get("recall_fp32"), 4),
                                 fmt(row.get("exact_set_fp32"), 3),
-                                fmt(row.get("exact_set_ref"), 3) if row.get("metric") != "l2" else "—",
+                                exset_int16(row),
                                 anon.guarantee(str(row.get("guarantee", "—"))),
                             ]))
                         md.extend(render_table(
@@ -717,18 +750,20 @@ def main() -> None:
                                 fmt(row.get("qps"), 0),
                                 active(row),
                                 fmt(row.get("exset"), 3),
+                                exset_int16(row),
                             ]))
                         md.extend(render_table(
-                            ["Engine", "Q", "Batch Mode", "Batch p50 ms", "Batch p99 ms", "ms/q", "QPS", "Active Cores", "ExSet"],
+                            ["Engine", "Q", "Batch Mode", "Batch p50 ms", "Batch p99 ms", "ms/q", "QPS", "Active Cores", "ExSet",
+                             "ExSet INT16"],
                             rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                         ))
+                        md.extend(callers_note(tk, (r for _, r in titems), anon))
 
                 md.extend(layout_note((r for _, r in secs["batch"].values()), anon, indexed=True))
 
             # 4. Filtered Results
             if secs.get("filtered"):
-                md.append("#### Filtered Search (Selectivity Sweep)")
-                md.append("")
+                md += ["#### Filtered Search (Selectivity Sweep)", "", FILTERED_LAYOUT, ""]
                 fitems = [pair for _, pair in sorted(
                     secs["filtered"].items(), key=lambda x: (x[0][0], anon.engine(str(x[0][2])), x[0][1]))]
                 for tk, titems in by_track(fitems, cb, f"{mid}/{cb} filtered"):
@@ -744,7 +779,7 @@ def main() -> None:
                             active(row),
                             fmt(row.get("recall_fp32"), 3),
                             fmt(row.get("exact_set_fp32"), 3),
-                            fmt(row.get("exact_set_ref"), 3),
+                            exset_int16(row),
                             fmt(row.get("mean_exact_reads"), 1),
                         ]))
                     md.extend(render_table(
@@ -752,11 +787,11 @@ def main() -> None:
                          "Exact Reads"],
                         rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                     ))
+                    md.extend(callers_note(tk, (r for _, r in titems), anon))
 
             # 5. Selectivity Cliff & Systems Profile
             if secs.get("cliff"):
-                md.append("#### Filter Selectivity Cliff (Systems)")
-                md.append("")
+                md += ["#### Filter Selectivity Cliff (Systems)", "", CLIFF_LAYOUT, ""]
                 citems = [pair for _, pair in sorted(
                     secs["cliff"].items(), key=lambda x: (x[0][0], anon.engine(str(x[0][2])), x[0][1]))]
                 for tk, titems in by_track(citems, cb, f"{mid}/{cb} filter cliff"):
@@ -773,11 +808,14 @@ def main() -> None:
                             active(row),
                             fmt(row.get("recall_fp32"), 3),
                             fmt(row.get("exact_set_fp32"), 3),
+                            exset_int16(row),
                         ]))
                     md.extend(render_table(
-                        ["Selectivity", "Engine", "Threads", "p50 ms", "p99 ms", "QPS", "Active Cores", "Recall", "ExSet"],
+                        ["Selectivity", "Engine", "Threads", "p50 ms", "p99 ms", "QPS", "Active Cores", "Recall", "ExSet",
+                         "ExSet INT16"],
                         rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                     ))
+                    md.extend(callers_note(tk, (r for _, r in titems), anon))
 
                 md.extend(layout_note((r for _, r in secs["cliff"].values()), anon, indexed=True))
 

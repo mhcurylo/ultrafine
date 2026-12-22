@@ -3,10 +3,10 @@
 Two references:
   - `topk_f64`: scores in f64 (each f32 product is exact in f64; sums round at 53 bits), ties by
     row ascending. Every engine's `exact_set_fp32` / `recall_fp32` is against it.
-  - `int16_ref` (cosine only): the engine's INT16 fixed-point brute force recomputed here in
-    int64 (`round_ties_even(clamp(x / ‖x‖, -1, 1) * 32767)` in f64, the unit rule of
-    `quant::quantize_f32_to_i16_padded`), ties by row ascending. An `exact_int16_ref` engine must
-    match it on every query.
+  - `int16_ref`: the engine's INT16 fixed-point brute force recomputed here in integers
+    (`round_ties_even(clamp(x / ‖x‖, -1, 1) * 32767)` in f64, the unit rule of
+    `quant::prepare_unit_into`; for L2 also the Q20.20 norms), ties by row ascending. An
+    `exact_int16_ref` engine must match it on every query.
 """
 
 from __future__ import annotations
@@ -68,13 +68,46 @@ def _unit(x: np.ndarray) -> np.ndarray:
     return out
 
 
-def int16_ref(D: F32, Q: F32, k: int, rows: I64 | None = None) -> I64:
+def int16_ref(D: F32, Q: F32, k: int, rows: I64 | None = None, metric: str = "ip") -> I64:
     """`(len(Q), k)` INT16 brute-force top-k rows over `D[rows]` (int64 dot products of unit codes:
     every vector divided by its f64 norm before quantizing, as `VerifiedIndex` and `VerifiedStore`
-    do on write and query)."""
+    do on write and query). `metric`: "ip" (cosine) or "l2" (`_int16_ref_l2`)."""
+    if metric == "l2":
+        return _int16_ref_l2(D, Q, k, rows)
     Qi = _i16(_unit(Q))
     rows = np.arange(len(D), dtype=np.int64) if rows is None else np.asarray(rows, dtype=np.int64)
     return _chunked_topk(len(Qi), rows, k, lambda r: Qi @ _i16(_unit(D[r])).T)
+
+
+def _int16_ref_l2(D: F32, Q: F32, k: int, rows: I64 | None) -> I64:
+    """Top-k by the store's exact L2 key `N_d (2 N_q dot - N_d |u_d|^2)` (larger is nearer; `N` Q20.20
+    norms, `u` INT16 unit codes). The key needs about 90 bits, so each chunk is preselected in f64:
+    a row further below the chunk's k-th score than the f64 error bound cannot be in its top k; the
+    rest are compared as Python integers."""
+    def norms(x: np.ndarray) -> I64:
+        n: I64 = np.rint(np.linalg.norm(np.asarray(x, dtype=np.float64), axis=1) * 2.0**20).astype(np.int64)
+        return n
+
+    Qi, nq = _i16(_unit(Q)), norms(Q)
+    rows = np.arange(len(D), dtype=np.int64) if rows is None else np.asarray(rows, dtype=np.int64)
+    best: list[list[tuple[int, int]]] = [[] for _ in Qi]
+    for s in range(0, len(rows), _CHUNK):
+        r = rows[s : s + _CHUNK]
+        Di, nd = _i16(_unit(D[r])), norms(D[r])
+        # f64 products: exact, every partial sum is an integer below 2^53.
+        dots = (Qi.astype(np.float64) @ Di.T.astype(np.float64)).astype(np.int64)
+        u = np.einsum("ij,ij->i", Di, Di)
+        cross, own = 2.0 * nq[:, None] * nd * dots, nd.astype(np.float64) ** 2 * u
+        key = cross - own
+        slack = (np.abs(cross) + own).max(axis=1) * 2.0**-48
+        kk = min(k, len(r))
+        floor = -np.partition(-key, kk - 1, axis=1)[:, kk - 1] - slack
+        for i, b in enumerate(best):
+            for j in np.flatnonzero(key[i] >= floor[i]).tolist():
+                n = int(nd[j])
+                b.append((-n * (2 * int(nq[i]) * int(dots[i, j]) - n * int(u[j])), int(r[j])))
+            best[i] = sorted(b)[:k]
+    return np.asarray([[row for _, row in b] for b in best], dtype=np.int64)
 
 
 def exset_tie_safe(
