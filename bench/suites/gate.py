@@ -22,14 +22,17 @@ then checks the JSON they wrote. Checks:
   9. fresh-process open: >= 3 subprocesses, labelled warm cache, faiss_mmap maps lazily
  10. churn: >= 3 s per policy on public fsync policies, compaction reader p99 recorded; Mem0 churn
  11. LangChain 10k / 50k: first query after build timed with RSS; Qdrant local / fetch_k labels
- 12. report.py refuses mixed or dirty runs; renders them with --allow-mixed under a banner
+ 12. report.py takes the latest run and the runs sharing its commit and version (or the latest run
+     of `--commit`); with `--all`, refuses mixed or dirty runs and renders them with --allow-mixed
+     under a banner
  13. tracks (`harness/capabilities.py`), batch run: every row in a track; peak cores <= budget x
-     1.05 (+ one CPU-time tick per window; servers excluded as in 1); unfiltered 100k rows at N
-     >= 4: nt_batch mean >= min(1.5, 0.35 N), nt_q1 mean >= 1.3; unfiltered Q > 1 prep_share
+     1.05 (+ one CPU-time tick per window; servers excluded as in 1), fewer cores than the
+     budget allowed; unfiltered Q > 1 prep_share
      < 5% (filtered shares reported: a cheap filtered search makes request building, timed
      outside `run`, a large share); zvec and PDX skipped from nt_q1 with a reason
  14. report.py splits tables by track, prints Active Cores, refuses nt_q1 rows of engines without
-     intra-query parallelism and unfiltered N-core rows under 1.2 cores
+     intra-query parallelism and rows whose mean cores exceed the budget cap; a 1.0-core row at 4
+     cores renders
 
 `--only 1,3` runs a subset. Exits 1 when any check fails.
 """
@@ -276,23 +279,26 @@ def check11(g: Gate) -> Check:
 def check12(g: Gate) -> Check:
     root = Path(tempfile.mkdtemp(prefix="report_", dir=g.out))
 
-    def mk(name: str, commit: str, dirty: bool) -> Path:
+    def mk(name: str, commit: str, dirty: bool, done: str) -> Path:
         d = root / name
         (d / "t4").mkdir(parents=True)
         (d / "machine.txt").write_text("Architecture: arm64\nModel name: Test CPU\nCPU(s): 4\n")
-        (d / "manifest.json").write_text(json.dumps({"x": {"ultrafine": {"commit": commit[:10], "dirty": dirty}}}))
+        (d / "DONE").write_text(done)
+        (d / "manifest.json").write_text(json.dumps({"x": {"ultrafine": {"commit": commit[:10], "version": "0.0.1",
+                                                                          "dirty": dirty}}}))
         prov = {"git_commit": commit, "dirty": dirty, "cores": 4, "engine_versions": {}}
         row = {"dataset": "d", "filter": "none", "q": 1, "engine": "E", "ms_per_q": 1.0}
         (d / "t4" / "batch_competitors.json").write_text(json.dumps({"provenance": prov, "rows": [row]}))
         return d
 
-    a = mk("20261218T000000Z-arm64-aaaaaaaaaa", "a" * 40, False)
-    b = mk("20261218T010000Z-arm64-bbbbbbbbbb", "b" * 40, False)
-    c = mk("20261218T020000Z-arm64-aaaaaaaaaa", "a" * 40, True)
+    a = mk("20261218T000000Z-arm64-aaaaaaaaaa", "a" * 40, False, "Fri Dec 18 00:00:00 UTC 2026")
+    b = mk("20261218T010000Z-arm64-bbbbbbbbbb", "b" * 40, False, "Fri Dec 18 01:00:00 UTC 2026")
+    c = mk("20261218T020000Z-arm64-aaaaaaaaaa", "a" * 40, True, "Fri Dec 18 02:00:00 UTC 2026")
 
-    def report(*paths: Path, allow: bool = False) -> tuple[int, str, str]:
+    def report(*paths: Path, allow: bool = False, extra: tuple[str, ...] = ("--all",)) -> tuple[int, str, str]:
         o = root / f"out_{len(list(root.glob('out_*')))}.md"
-        cmd = [PY, "report.py", *map(str, paths), "-o", str(o), "--key", str(root / "key.md"), *(["--allow-mixed"] if allow else [])]
+        cmd = [PY, "report.py", *map(str, paths), "-o", str(o), "--key", str(root / "key.md"), *extra,
+               *(["--allow-mixed"] if allow else [])]
         r = subprocess.run(cmd, cwd=BENCH, capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr, o.read_text() if o.exists() else ""
 
@@ -300,10 +306,17 @@ def check12(g: Gate) -> Check:
     mixed_rc, mixed_err, _ = report(a, b)
     dirty_rc, dirty_err, _ = report(a, c)
     allow_rc, _, allowed = report(a, b, c, allow=True)
+    # Default selection: latest run (b) and its commit only; --commit aaaa: latest a-run (c) plus a.
+    latest_rc, latest_out, latest = report(a, b, extra=())
+    pick_rc, pick_out, _ = report(a, b, c, allow=True, extra=("--commit", "aaaa"))
+    sel_ok = (latest_rc == 0 and "Runs ingested:** 1" in latest and "bbbbbbbbbb" in latest_out
+              and pick_rc == 0 and "Selected 2 run(s) at commit aaaaaaaaaa" in pick_out)
     ok = (clean_rc == 0 and "MIXED/DIRTY" not in clean and mixed_rc != 0 and "refusing" in mixed_err
-          and dirty_rc != 0 and "dirty tree" in dirty_err and allow_rc == 0 and "MIXED/DIRTY RUNS" in allowed and "(!)" in allowed)
-    return ok, (f"clean rc={clean_rc}; mixed rc={mixed_rc}; dirty rc={dirty_rc}; --allow-mixed rc={allow_rc} "
-                f"banner={'MIXED/DIRTY RUNS' in allowed} row tags={'(!)' in allowed}")
+          and dirty_rc != 0 and "dirty tree" in dirty_err and allow_rc == 0 and "MIXED/DIRTY RUNS" in allowed and "(!)" in allowed
+          and sel_ok)
+    return ok, (f"clean rc={clean_rc}; --all mixed rc={mixed_rc}; dirty rc={dirty_rc}; --all --allow-mixed rc={allow_rc} "
+                f"banner={'MIXED/DIRTY RUNS' in allowed} row tags={'(!)' in allowed}; "
+                f"default picks latest commit only rc={latest_rc}; --commit aaaa rc={pick_rc} selection={sel_ok}")
 
 
 def check13(g: Gate) -> Check:
@@ -385,7 +398,7 @@ CHECKS: dict[int, tuple[str, Callable[[Gate], Check]]] = {
     9: ("Fresh-process open: >= 3 runs, warm-cache label, faiss_mmap lazy", check9),
     10: ("Churn >= 3 s on public fsync policies; compaction p99 recorded; Mem0", check10),
     11: ("LangChain first query after build timed; competitor labels", check11),
-    12: ("report.py refuses mixed / dirty runs; --allow-mixed banner", check12),
+    12: ("report.py selects latest commit+version or --commit; refuses mixed / dirty runs; --allow-mixed banner", check12),
     13: ("Every row in a track; peak within budget; prep < 5%", check13),
     14: ("report.py splits tracks, Active Cores, refuses track violations and over-budget rows", check14),
 }

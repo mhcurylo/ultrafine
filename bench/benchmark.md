@@ -49,11 +49,13 @@ for all N cores; a 1-thread configuration is timed under the 1-core budget only.
   time), `observed_cores_peak` (over 0.25 s windows), `batch_size`, `batch_mode` and
   `prep_share`; `fallback_exact_expected` marks an ANN row on a corpus whose segments stay under
   the engine's indexing threshold (scanned, not searched by HNSW).
-- `run.py gate` (check 13) fails a row outside its budget (peak > 1.05 N), an unfiltered
-  100k-row row at N >= 4 under the active-core floor (`nt_batch` min(1.5, 0.35 N), `nt_q1` 1.3),
-  and unfiltered Q > 1 prep over 5%. `report.py` splits tables by track, prints Active Cores, and refuses
-  (`--allow-mixed` renders under a banner) a mixed table, an `nt_q1` row of an engine without
-  intra-query parallelism, a row in no track, and an unfiltered N-core row under 1.2 cores.
+- `run.py gate` (check 13) fails a row over its budget (peak > 1.05 N) and unfiltered Q > 1 prep
+  over 5%. A row using fewer cores than N is the engine's choice and fails nothing.
+- `report.py` takes the run with the latest timestamp and every run with the same ultrafine commit
+  and version (`--commit PREFIX`: the latest run of that commit; `--all`: every run found). It
+  splits tables by track, prints Active Cores, and refuses (`--allow-mixed` renders under a banner)
+  mixed commits or dirty runs, a mixed table, an `nt_q1` row of an engine without intra-query
+  parallelism, a row in no track, and a row whose mean cores exceed 1.05 N.
 - Callers (`nt_concurrent`): `run.py --callers cores` (the cloud default in `run_stage4.sh`) times
   Q=1 again from as many Python threads as the core budget, sharing one engine handle inside the
   same pinned budget, the way an application's threads call a library. Rows read `threads` as

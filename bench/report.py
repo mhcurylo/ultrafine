@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Render benchmark run directories (JSON) as one lossless, optionally anonymized Markdown report.
 
+Run selection: the run with the latest timestamp, plus every other found run with the same ultrafine
+commit and version (`manifest.json`); `--commit PREFIX` starts from the latest run of that commit
+instead; `--all` takes every found run.
+
 Refuses runs from more than one commit, dirty trees, or files without a recorded commit; with
 `--allow-mixed` it renders them under a MIXED/DIRTY RUNS banner and tags their rows `(!)`.
 
@@ -177,9 +181,11 @@ def parse_machine(run_dir: Path) -> dict[str, Any]:
     }
 
 
-def parse_manifest_and_comments(run_dir: Path) -> tuple[bool, str, str]:
+def parse_manifest_and_comments(run_dir: Path) -> tuple[bool, str, str, str]:
+    """`(dirty, commit[:10], ultrafine version, comments)` of a run; "unknown" when not recorded."""
     dirty = False
     commit = "unknown"
+    version = "unknown"
     mf = run_dir / "manifest.json"
     if mf.is_file():
         try:
@@ -190,6 +196,8 @@ def parse_manifest_and_comments(run_dir: Path) -> tuple[bool, str, str]:
                         dirty = True
                     if commit == "unknown" and v["ultrafine"].get("commit"):
                         commit = str(v["ultrafine"]["commit"])[:10]
+                    if version == "unknown" and v["ultrafine"].get("version"):
+                        version = str(v["ultrafine"]["version"])
         except Exception:
             pass
 
@@ -203,7 +211,7 @@ def parse_manifest_and_comments(run_dir: Path) -> tuple[bool, str, str]:
         ]
         if lines:
             note = " ".join(lines)
-    return dirty, commit, note
+    return dirty, commit, version, note
 
 
 class Anonymizer:
@@ -378,6 +386,8 @@ def main() -> None:
     ap.add_argument("--key", type=Path, default=Path("bench_key.md"), help="Separate deanonymization key path")
     ap.add_argument("--anon", choices=["all", "target", "none"], default="all", help="Anonymization level")
     ap.add_argument("--skip-dirty", action="store_true", help="Exclude runs with dirty=true in manifest.json")
+    ap.add_argument("--commit", help="Commit prefix: start from the latest run of this commit instead of the latest run")
+    ap.add_argument("--all", action="store_true", help="Take every found run instead of one commit and version")
     ap.add_argument(
         "--allow-mixed", action="store_true",
         help="Render runs from several commits, dirty trees or partially updated files, under a MIXED/DIRTY RUNS banner",
@@ -392,7 +402,7 @@ def main() -> None:
     for rd in run_dirs:
         dt, dt_str = parse_timestamp(rd)
         mach = parse_machine(rd)
-        dirty, commit, note = parse_manifest_and_comments(rd)
+        dirty, commit, version, note = parse_manifest_and_comments(rd)
         file_commits, file_dirty = run_provenance(rd)
         dirty = dirty or file_dirty
         if args.skip_dirty and dirty:
@@ -402,10 +412,29 @@ def main() -> None:
         commits = {c[:10] for c in commits} or {"unknown"}
         runs.append({
             "dir": rd, "dt": dt, "dt_str": dt_str, "mach": mach,
-            "dirty": dirty, "commit": commit, "note": note, "commits": commits,
+            "dirty": dirty, "commit": commit, "version": version, "note": note, "commits": commits,
         })
 
     runs.sort(key=lambda r: (r["dt"], r["dir"].name))
+    if not runs:
+        raise SystemExit("No benchmark runs left after --skip-dirty.")
+    if args.all and args.commit:
+        raise SystemExit("--all and --commit exclude each other.")
+    sel_note = "every found run (`--all`)"
+    if not args.all:
+        pool = [r for r in runs if any(c.startswith(args.commit) for c in r["commits"])] if args.commit else runs
+        if not pool:
+            avail = sorted({c for r in runs for c in r["commits"]})
+            raise SystemExit(f"no run with commit {args.commit!r}; found: {', '.join(avail)}")
+        anchor = pool[-1]
+        sel = (anchor["commits"], anchor["version"])
+        runs = [r for r in runs if (r["commits"], r["version"]) == sel]
+        sel_note = (f"latest run{' of commit `' + args.commit + '`' if args.commit else ''} "
+                    f"(`{anchor['dir'].name}`) and runs with its commit `{'/'.join(sorted(sel[0]))}` and version `{sel[1]}`")
+        print(f"Selected {len(runs)} run(s) at commit {'/'.join(sorted(sel[0]))}, version {sel[1]} "
+              f"(latest: {anchor['dir'].name}):")
+        for r in runs:
+            print(f"  {r['dir'].name}")
     all_commits = sorted({c for r in runs for c in r["commits"]})
     problems = []
     if len(all_commits) > 1:
@@ -540,6 +569,7 @@ def main() -> None:
         "",
         f"- **Deduplication rule:** latest run timestamp per `(machine, core_budget, benchmark, workload, engine)`",
         f"- **Anonymization mode:** `{args.anon}`",
+        f"- **Run selection:** {sel_note}",
         f"- **Runs ingested:** {len(runs)}",
         "",
     ]
