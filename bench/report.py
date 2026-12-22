@@ -9,8 +9,10 @@ and core budget (`harness.capabilities`): one table per (track, requested cores)
 Cores column (`observed_cores_mean`). Rows without a `track` field (archived runs) get one from
 their `threads` label, block size and callers. Also refused, unless `--allow-mixed` (TRACK
 VIOLATIONS banner): a table mixing tracks or budgets, an `nt_q1` row of an engine without
-intra-query parallelism, a row in no track, and an unfiltered N-core row (N >= 4, corpus >= 100k)
-under 1.2 active cores."""
+intra-query parallelism, a row in no track, and a row over its core budget (`observed_cores_mean`
+above `budget_cap`; server rows exempt). A row under its budget is the engine's choice and is not
+refused. `observed_cores_peak` is not used: on `nt_concurrent` rows it reads far above the host's
+core count."""
 
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from harness.capabilities import CAPS, FLOOR_MIN_CORES, FLOOR_MIN_DOCS, REPORT_FLOOR, TRACKS, family_of, legacy_track
+from harness.capabilities import CAPS, TRACKS, budget_cap, family_of, legacy_track
 
 MONTHS = {m: i for i, m in enumerate(
     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], 1
@@ -297,7 +299,6 @@ def run_provenance(run_dir: Path) -> tuple[set[str], bool]:
 FLAGGED_RUNS: set[str] = set()  # dirty, internally mixed, or off the majority commit (with --allow-mixed)
 TRACK_PROBLEMS: list[str] = []
 TrackKey = tuple[str, int]
-DOCS = {"100k": 100_000, "500k": 500_000, "1m": 1_000_000}
 
 
 def track_key(row: dict[str, Any], cb: str) -> TrackKey:
@@ -307,13 +308,6 @@ def track_key(row: dict[str, Any], cb: str) -> TrackKey:
         return str(row["track"] or "none"), int(row.get("requested_cores") or cb[1:])
     t, n = legacy_track(str(row.get("threads", "")), int(cb[1:]), int(row.get("q", 1) or 1), int(row.get("callers", 1) or 1))
     return t or "none", n
-
-
-def n_docs(row: dict[str, Any]) -> int | None:
-    if row.get("n_docs") is not None:
-        return int(row["n_docs"])
-    m = re.search(r"_(\d+[km])(?:_|$)", str(row.get("dataset") or row.get("suite") or ""))
-    return DOCS.get(m.group(1)) if m else None
 
 
 def check_track_row(row: dict[str, Any], key: TrackKey, where: str) -> None:
@@ -327,12 +321,9 @@ def check_track_row(row: dict[str, Any], key: TrackKey, where: str) -> None:
     if track == "nt_q1" and fam in CAPS and not CAPS[fam].supports_intra_query_mt:
         TRACK_PROBLEMS.append(f"{where}: {eng} in nt_q1, but {fam} has no intra-query parallelism")
     obs = row.get("observed_cores_mean", row.get("cores_used"))
-    nd = n_docs(row)
-    unfiltered = str(row.get("filter", "none")) in ("none", "100%") or row.get("selectivity_pct") in (None, 100, 100.0)
-    if (track in ("nt_q1", "nt_batch") and obs is not None and float(obs) < REPORT_FLOOR and cores >= FLOOR_MIN_CORES
-            and unfiltered and nd is not None and nd >= FLOOR_MIN_DOCS):
-        TRACK_PROBLEMS.append(f"{where}: {eng} {track} at {cores} cores, unfiltered on {nd:,} rows, "
-                              f"uses {float(obs):.2f} cores (< {REPORT_FLOOR})")
+    cap = budget_cap(cores)
+    if str(row.get("threads")) != "srv" and obs is not None and float(obs) > cap:
+        TRACK_PROBLEMS.append(f"{where}: {eng} {track} uses {float(obs):.2f} cores, over its {cores}-core budget (> {cap:.2f})")
 
 
 def by_track(items: list[tuple[str, dict[str, Any]]], cb: str, where: str) -> list[tuple[TrackKey, list[tuple[str, dict[str, Any]]]]]:

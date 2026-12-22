@@ -17,6 +17,7 @@ use roaring::RoaringBitmap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(super) struct RankedHit {
     pub(super) slot: usize,
     pub(super) id: RecordId,
@@ -43,6 +44,16 @@ pub(super) enum ExactScore {
 /// correctly rounded IEEE-754 division: distinct `D` map to distinct values, on every target.
 pub(super) fn cosine_value(d: i64) -> f64 {
     d as f64 / (S_REF * S_REF) as f64
+}
+
+impl ExactScore {
+    /// The exact dot of a cosine hit.
+    pub(super) fn cosine_dot(self) -> i64 {
+        match self {
+            Self::Cosine(d) => d,
+            Self::Dot(_) | Self::L2(_) => unreachable!("hit of a cosine store"),
+        }
+    }
 }
 
 impl RankedHit {
@@ -305,6 +316,7 @@ impl StoreInner {
     pub(super) fn fetch_plan(
         &self,
         opts: &SearchOptions,
+        k: usize,
         policy: TiePolicy,
         total_candidates: usize,
     ) -> FetchPlan {
@@ -316,11 +328,11 @@ impl StoreInner {
             policy
         };
         let initial_fetch = if post_filters {
-            (opts.k.saturating_mul(4))
+            (k.saturating_mul(4))
                 .min(total_candidates)
-                .max(opts.k.min(total_candidates))
+                .max(k.min(total_candidates))
         } else {
-            opts.k.min(total_candidates)
+            k.min(total_candidates)
         };
         FetchPlan {
             needs_dedup,
@@ -339,22 +351,58 @@ impl StoreInner {
         opts: &SearchOptions,
         threads: Threads,
         mask: ScanMask<'_>,
-        mut first: Option<(Vec<RankedHit>, SearchCertificate)>,
+        first: Option<(Vec<RankedHit>, SearchCertificate)>,
     ) -> Result<StoreSearchResult> {
+        let policy = opts.tie_policy()?;
+        let (ranked, cert) =
+            self.ranked_in(q_padded, n_q, opts, opts.k, policy, threads, mask, first);
+        Ok(StoreSearchResult {
+            hits: self.read_hits(ranked)?,
+            cert,
+        })
+    }
+
+    /// Read the payloads of `ranked`.
+    pub(super) fn read_hits(&self, ranked: Vec<RankedHit>) -> Result<Vec<StoreSearchHit>> {
+        let mut hits = Vec::with_capacity(ranked.len());
+        for r in ranked {
+            let payload = self.payloads.read_value(r.slot)?;
+            hits.push(StoreSearchHit {
+                id: r.id,
+                doc_id: r.doc_id,
+                score: r.score,
+                raw_score: r.raw_score,
+                payload,
+            });
+        }
+        Ok(hits)
+    }
+
+    /// The top `k` of `mask` under `policy`, after the `score_threshold` and `dedup_by_doc_id` of
+    /// `opts`. The `k` and tie options of `opts` are not read. `first` as in
+    /// [`Self::search_padded_in`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ranked_in(
+        &self,
+        q_padded: &[i16],
+        n_q: u64,
+        opts: &SearchOptions,
+        k: usize,
+        policy: TiePolicy,
+        threads: Threads,
+        mask: ScanMask<'_>,
+        mut first: Option<(Vec<RankedHit>, SearchCertificate)>,
+    ) -> (Vec<RankedHit>, SearchCertificate) {
         let vectors = self
             .vectors
             .as_ref()
             .expect("vectors initialized when dim is set");
-        let policy = opts.tie_policy()?;
         let total_candidates = mask.candidate_count(vectors.len());
-        if total_candidates == 0 || opts.k == 0 {
-            return Ok(StoreSearchResult {
-                hits: Vec::new(),
-                cert: empty_cert(opts.k, total_candidates),
-            });
+        if total_candidates == 0 || k == 0 {
+            return (Vec::new(), empty_cert(k, total_candidates));
         }
 
-        let plan = self.fetch_plan(opts, policy, total_candidates);
+        let plan = self.fetch_plan(opts, k, policy, total_candidates);
         let mut target_fetch = plan.initial_fetch;
 
         loop {
@@ -386,25 +434,14 @@ impl StoreInner {
                 ranked.retain(|h| h.passes(thresh, opts.threshold_on_raw));
             }
 
-            if ranked.len() >= opts.k || target_fetch >= total_candidates || lowest_below_thresh {
+            if ranked.len() >= k || target_fetch >= total_candidates || lowest_below_thresh {
                 // Without post-filters the engine already applied the policy. With them the
                 // fetch is key-closed, so `ranked` is exact down to its last key and holds the
                 // whole `k`-th tie class: cut it here.
                 if plan.post_filters {
-                    cert.ties_beyond_k = cut_tie_class(&mut ranked, opts.k, policy);
+                    cert.ties_beyond_k = cut_tie_class(&mut ranked, k, policy);
                 }
-                let mut hits = Vec::with_capacity(ranked.len());
-                for r in ranked {
-                    let payload = self.payloads.read_value(r.slot)?;
-                    hits.push(StoreSearchHit {
-                        id: r.id,
-                        doc_id: r.doc_id,
-                        score: r.score,
-                        raw_score: r.raw_score,
-                        payload,
-                    });
-                }
-                return Ok(StoreSearchResult { hits, cert });
+                return (ranked, cert);
             }
             target_fetch = (target_fetch * 2).min(total_candidates);
         }
@@ -471,7 +508,7 @@ impl StoreInner {
             .as_ref()
             .expect("vectors initialized when dim is set");
         let total_candidates = mask.candidate_count(vectors.len());
-        let plan = self.fetch_plan(opts, opts.tie_policy()?, total_candidates);
+        let plan = self.fetch_plan(opts, opts.k, opts.tie_policy()?, total_candidates);
         let tie = ById::new(&self.slot_to_id, plan.policy);
         let mut firsts: Vec<Option<(Vec<RankedHit>, SearchCertificate)>> = if queries.len() > 1
             && total_candidates > 0

@@ -40,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A payload is a JSON object. `upsert`, `upsert_exact`, `update` and `replace_payload` refuse any other value with `InvalidParameter` (Python: `TypeError` for anything but a mapping, also in `patch_payload`); it was stored, and Python returned it where the types promise a `dict`. `rig-ultrafine` still takes documents that do not serialize to an object, such as `String`, and returns them unchanged.
 - A filter in JSON or dict form fails with `FilterError` (Python `UltrafineValueError`) if it has a key its `op` does not define. The key was ignored: `{"op": "eq", "key": "a", "value": 1, "and": [...]}` matched every record with `a = 1`.
 - Python: a number out of an argument's range, such as `k=-1`, `dim=-1` or `w_dense=2**32`, raises `UltrafineValueError`; it raised `OverflowError`. So does an integer outside `-2**63..2**64` in a payload, a patch or a filter.
+- `search_mmr` applies `score_threshold`, `threshold_on_raw` and `dedup_by_doc_id`: its candidates are the hits `search` returns for `k = max(fetch_k, k)` and the same options. Rust ignored the three options there; Python's `search_mmr` takes them as keyword arguments.
 - `rig-ultrafine`: `BatchStats` is `#[non_exhaustive]`.
 
 ### Record ids

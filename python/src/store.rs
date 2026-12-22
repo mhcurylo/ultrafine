@@ -700,7 +700,7 @@ impl PyVerifiedStore {
     }
 
     #[doc = stub_doc!("VerifiedStore.search_mmr")]
-    #[pyo3(signature = (query, /, *, k=10, fetch_k=20, lambda_mult=0.5, filter=None, allowed_ids=None, allowed_doc_ids=None, threads=None))]
+    #[pyo3(signature = (query, /, *, k=10, fetch_k=20, lambda_mult=0.5, filter=None, allowed_ids=None, allowed_doc_ids=None, score_threshold=None, threshold_on_raw=false, dedup_by_doc_id=false, threads=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_mmr(
         &self,
@@ -712,6 +712,9 @@ impl PyVerifiedStore {
         filter: Option<Bound<'_, PyAny>>,
         allowed_ids: Option<Vec<PyId>>,
         allowed_doc_ids: Option<Vec<String>>,
+        #[pyo3(from_py_with = arg)] score_threshold: Option<f64>,
+        threshold_on_raw: bool,
+        dedup_by_doc_id: bool,
         #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Py<PyAny>> {
         let q = extract_vector_f32_or_f64(query)?;
@@ -719,6 +722,9 @@ impl PyVerifiedStore {
         let mut opts = SearchOptions::default()
             .with_k(k)
             .with_filter(filter)
+            .with_score_threshold(score_threshold)
+            .with_threshold_on_raw(threshold_on_raw)
+            .with_dedup_by_doc_id(dedup_by_doc_id)
             .with_threads(threads_from(threads).map_err(to_py_err)?);
         opts.allowed_ids = allowed_ids.map(record_ids);
         opts.allowed_doc_ids = allowed_doc_ids;

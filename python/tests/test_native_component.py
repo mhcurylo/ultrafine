@@ -1473,3 +1473,21 @@ def test_out_of_range_numbers_are_value_errors(tmp_path: Path) -> None:
     with pytest.raises(TypeError):
         store.search(q, k=1.5)  # type: ignore[arg-type]
     assert list(tmp_path.iterdir()) == []
+
+
+def test_search_mmr_applies_threshold_and_dedup() -> None:
+    rng = np.random.default_rng(3)
+    store = VerifiedStore.in_memory(dim=8)
+    store.upsert(
+        rng.standard_normal((40, 8)).astype(np.float32),
+        ids=list(range(40)),
+        doc_ids=[f"doc_{i % 8}" for i in range(40)],
+    )
+    q = rng.standard_normal(8).astype(np.float32)
+    deduped, _ = store.search_mmr(q, k=8, fetch_k=8, dedup_by_doc_id=True)
+    assert len({h["doc_id"] for h in deduped}) == 8
+    cut = store.search(q, k=6).hits[-1]["raw_score"]
+    above, _ = store.search_mmr(q, k=10, score_threshold=cut, threshold_on_raw=True)
+    want, _ = store.search(q, k=10, score_threshold=cut, threshold_on_raw=True)
+    assert 5 <= len(above) <= 6
+    assert {h["id"] for h in above} == {h["id"] for h in want}

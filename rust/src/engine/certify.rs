@@ -68,6 +68,18 @@ pub struct SearchCertificate {
     pub ties_beyond_k: usize,
 }
 
+impl SearchCertificate {
+    /// The candidate scan's certificate for an MMR result of `k` hits. MMR re-ranks with its own
+    /// `k` and has no score cut, so no tie is left out.
+    pub(crate) fn for_mmr(self, k: usize) -> Self {
+        Self {
+            k,
+            ties_beyond_k: 0,
+            ..self
+        }
+    }
+}
+
 /// Maintain a small descending top-`cap` buffer of `i64` values (matches Lean `insertTopDesc`).
 #[inline]
 fn insert_top_desc(buf: &mut Vec<i64>, cap: usize, v: i64) {

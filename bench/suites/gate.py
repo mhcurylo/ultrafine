@@ -47,8 +47,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from harness.capabilities import (BUDGET_SLACK, FLOOR_MIN_CORES, FLOOR_MIN_DOCS, NT_Q1_FLOOR, PEAK_TICK_SLACK,
-                                  batch_floor)
+from harness.capabilities import budget_cap
 from harness.cores import BUDGET_ENV
 from harness.provenance import BENCH
 
@@ -318,15 +317,9 @@ def check13(g: Gate) -> Check:
         if r.get("track") not in ("1t_q1", "nt_q1", "nt_batch", "nt_concurrent") or r["requested_cores"] != r["budget"]:
             bad.append(f"{name}: track {r.get('track')} at {r.get('requested_cores')} cores")
             continue
-        cap = r["requested_cores"] * BUDGET_SLACK + PEAK_TICK_SLACK
+        cap = budget_cap(r["requested_cores"])
         if r["threads"] != "srv" and r["observed_cores_peak"] > cap:
             bad.append(f"{name}: peak {r['observed_cores_peak']:.2f} > {cap:.2f}")
-        floor = None
-        if r["filter"] == "none" and r["requested_cores"] >= FLOOR_MIN_CORES and r["n_docs"] >= FLOOR_MIN_DOCS:
-            floor = (batch_floor(r["requested_cores"]) if r["track"] == "nt_batch"
-                     else NT_Q1_FLOOR if r["track"] == "nt_q1" else None)
-        if floor is not None and r["observed_cores_mean"] < floor:
-            bad.append(f"{name}: {r['track']} mean {r['observed_cores_mean']:.2f} < {floor:.2f}")
         if r["q"] > 1 and r["prep_share"] >= 0.05:
             (bad if r["filter"] == "none" else prep).append(f"{name}: prep_share {r['prep_share']:.1%}")
     skipped = g.load(f"t{g.cores}/batch_competitors.json")["skipped_ineligible"]
@@ -357,9 +350,9 @@ def check14(g: Gate) -> Check:
                 "observed_cores_mean": mean, "ms_per_q": 1.0}
 
     clean = mk("20261218T000000Z-arm64-aaaaaaaaaa", [r("E1", "ultrafine", "nt_q1", 1, 3.9), r("E1", "ultrafine", "nt_batch", 8, 3.9),
-                                                     r("E2", "zvec", "nt_batch", 8, 3.5)])
+                                                     r("E2", "zvec", "nt_batch", 8, 3.5), r("E3", "faiss_flat", "nt_batch", 8, 1.0)])
     intra = mk("20261218T010000Z-arm64-aaaaaaaaaa", [r("E2", "zvec", "nt_q1", 1, 1.0)])
-    low = mk("20261218T020000Z-arm64-aaaaaaaaaa", [r("E3", "faiss_flat", "nt_batch", 8, 1.0)])
+    over = mk("20261218T020000Z-arm64-aaaaaaaaaa", [r("E3", "faiss_flat", "nt_batch", 8, 4.6)])
 
     def report(path: Path, allow: bool = False) -> tuple[int, str, str]:
         o = root / f"out_{path.name}_{allow}.md"
@@ -369,13 +362,14 @@ def check14(g: Gate) -> Check:
 
     c_rc, _, c_md = report(clean)
     i_rc, i_err, _ = report(intra)
-    l_rc, l_err, _ = report(low)
-    a_rc, _, a_md = report(low, allow=True)
+    o_rc, o_err, _ = report(over)
+    a_rc, _, a_md = report(over, allow=True)
     split = c_md.count("*Track `nt_q1`, 4 cores*") == 1 and c_md.count("*Track `nt_batch`, 4 cores*") == 1
     ok = (c_rc == 0 and split and "Active Cores" in c_md and "TRACK VIOLATIONS" not in c_md
-          and i_rc != 0 and "intra-query" in i_err and l_rc != 0 and "< 1.2" in l_err
+          and i_rc != 0 and "intra-query" in i_err and o_rc != 0 and "over its 4-core budget" in o_err
           and a_rc == 0 and "TRACK VIOLATIONS" in a_md)
-    return ok, (f"clean rc={c_rc} split={split}; zvec nt_q1 rc={i_rc}; 1.0-core nt_batch rc={l_rc}; "
+    return ok, (f"clean rc={c_rc} split={split} (incl. a 1.0-core nt_batch row); zvec nt_q1 rc={i_rc}; "
+                f"4.6-core mean at 4 cores rc={o_rc}; "
                 f"--allow-mixed rc={a_rc} banner={'TRACK VIOLATIONS' in a_md}")
 
 
@@ -392,8 +386,8 @@ CHECKS: dict[int, tuple[str, Callable[[Gate], Check]]] = {
     10: ("Churn >= 3 s on public fsync policies; compaction p99 recorded; Mem0", check10),
     11: ("LangChain first query after build timed; competitor labels", check11),
     12: ("report.py refuses mixed / dirty runs; --allow-mixed banner", check12),
-    13: ("Every row in a track; peak within budget; active-core floors; prep < 5%", check13),
-    14: ("report.py splits tracks, Active Cores, refuses track violations", check14),
+    13: ("Every row in a track; peak within budget; prep < 5%", check13),
+    14: ("report.py splits tracks, Active Cores, refuses track violations and over-budget rows", check14),
 }
 
 

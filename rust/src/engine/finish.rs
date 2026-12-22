@@ -13,6 +13,13 @@ const STAGE15_REFINE_THRESHOLD: usize = 64;
 /// Minimum candidate count for finishing a query batch (stages 2-3) across rayon workers.
 pub(super) const FINISH_PAR_MIN_DOCS: usize = 4096;
 
+/// `f32` presentation of an exact `INT16` dot: `dot / S_REF^2`.
+#[inline]
+pub(super) fn dot_score(dot: i64) -> f32 {
+    const INV_SCALE_SQ: f64 = 1.0 / ((S_REF as f64) * (S_REF as f64));
+    (dot as f64 * INV_SCALE_SQ) as f32
+}
+
 impl VerifiedIndex {
     /// Stage 1.5 (in-RAM `i16` refine) and Stage 2 (exact reads) for query `qi`'s partition over
     /// `segs` (`maps[qi]` of each). Returned indices are global docs; ties order by global doc.
@@ -173,13 +180,9 @@ impl VerifiedIndex {
         }
         mark(|t| &mut t.exact_ns);
 
-        let inv_scale_sq = 1.0f64 / ((S_REF as f64) * (S_REF as f64));
         let indices: Vec<usize> = final_pairs.iter().map(|&(i, _, _)| i).collect();
         let raw_scores_i64: Vec<i64> = final_pairs.iter().map(|&(_, s, _)| s).collect();
-        let scores: Vec<f32> = raw_scores_i64
-            .iter()
-            .map(|&s| (s as f64 * inv_scale_sq) as f32)
-            .collect();
+        let scores: Vec<f32> = raw_scores_i64.iter().map(|&s| dot_score(s)).collect();
 
         let cert = SearchCertificate {
             k: eff_k,

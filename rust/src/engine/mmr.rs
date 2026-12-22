@@ -1,6 +1,7 @@
 //! Maximal-marginal-relevance search and re-rank.
 
-use super::certify::{BySlot, SearchCertificate, TieOrder};
+use super::certify::{BySlot, TieOrder};
+use super::finish::dot_score;
 use super::metric::Identity;
 use super::scan::ScanMask;
 use super::{SearchResult, VerifiedIndex};
@@ -8,37 +9,25 @@ use crate::error::{Result, UltrafineError};
 use crate::simd::dot_i16_i16;
 use crate::threads::Threads;
 
-/// Maximal-marginal-relevance re-rank of `base_res` (candidates in score order) to `k` hits;
-/// `row(i)` is the padded exact row of hit index `i`. `lambda_mult` must be in `[0, 1]`.
+/// Maximal-marginal-relevance re-rank of candidates in score order. `dots` holds their exact
+/// query dots, `row(i)` is the padded exact row of candidate `i`. Returns the positions of the
+/// `min(k, dots.len())` selected candidates in selection order. `lambda_mult` must be in `[0, 1]`.
 pub(crate) fn mmr_select(
-    base_res: SearchResult,
+    dots: &[i64],
     k: usize,
     lambda_mult: f32,
-    mut row: impl FnMut(usize) -> Vec<i16>,
-) -> SearchResult {
-    if k == 0 || base_res.indices.is_empty() {
-        return SearchResult {
-            indices: Vec::new(),
-            scores: Vec::new(),
-            raw_scores_i64: Vec::new(),
-            cert: SearchCertificate {
-                k: 0,
-                ties_beyond_k: 0,
-                ..base_res.cert
-            },
-        };
-    }
-
-    let m = base_res.indices.len();
+    row: impl FnMut(usize) -> Vec<i16>,
+) -> Vec<usize> {
+    let m = dots.len();
     let out_k = k.min(m);
-    let mut cand_vecs: Vec<Vec<i16>> = Vec::with_capacity(m);
-    let mut cand_norms: Vec<f64> = Vec::with_capacity(m);
-    for &idx in &base_res.indices {
-        let v = row(idx);
-        let norm_sq = dot_i16_i16(&v, &v) as f64;
-        cand_norms.push(norm_sq.sqrt());
-        cand_vecs.push(v);
+    if out_k == 0 {
+        return Vec::new();
     }
+    let cand_vecs: Vec<Vec<i16>> = (0..m).map(row).collect();
+    let cand_norms: Vec<f64> = cand_vecs
+        .iter()
+        .map(|v| (dot_i16_i16(v, v) as f64).sqrt())
+        .collect();
 
     let lam = lambda_mult as f64;
     let mut selected: Vec<usize> = Vec::with_capacity(out_k);
@@ -65,7 +54,7 @@ pub(crate) fn mmr_select(
             if sim_last > max_sim_to_sel[pos] {
                 max_sim_to_sel[pos] = sim_last;
             }
-            let q_sim = base_res.scores[pos] as f64;
+            let q_sim = dot_score(dots[pos]) as f64;
             let mmr = lam * q_sim - (1.0 - lam) * max_sim_to_sel[pos];
             if best_pos.is_none() || mmr > best_mmr {
                 best_mmr = mmr;
@@ -76,27 +65,7 @@ pub(crate) fn mmr_select(
         used[p] = true;
         selected.push(p);
     }
-
-    let mut indices = Vec::with_capacity(out_k);
-    let mut scores = Vec::with_capacity(out_k);
-    let mut raw_scores_i64 = Vec::with_capacity(out_k);
-    for &pos in &selected {
-        indices.push(base_res.indices[pos]);
-        scores.push(base_res.scores[pos]);
-        raw_scores_i64.push(base_res.raw_scores_i64[pos]);
-    }
-
-    SearchResult {
-        indices,
-        scores,
-        raw_scores_i64,
-        cert: SearchCertificate {
-            k: out_k,
-            // MMR re-ranks with its own `k` and has no score cut.
-            ties_beyond_k: 0,
-            ..base_res.cert
-        },
-    }
+    selected
 }
 
 impl VerifiedIndex {
@@ -176,10 +145,19 @@ impl VerifiedIndex {
         let base_res = self
             .search_indexed_i16_timed(q_padded, mask, eff_fetch, threads, None, &Identity, 0, tie);
         let mut scratch = vec![0i16; self.padded_dim];
-        Ok(mmr_select(base_res, k, lambda_mult, |idx| {
+        let selected = mmr_select(&base_res.raw_scores_i64, k, lambda_mult, |pos| {
             self.exact
-                .doc_slice(idx, self.padded_dim, &mut scratch)
+                .doc_slice(base_res.indices[pos], self.padded_dim, &mut scratch)
                 .to_vec()
-        }))
+        });
+        Ok(SearchResult {
+            indices: selected.iter().map(|&p| base_res.indices[p]).collect(),
+            scores: selected.iter().map(|&p| base_res.scores[p]).collect(),
+            raw_scores_i64: selected
+                .iter()
+                .map(|&p| base_res.raw_scores_i64[p])
+                .collect(),
+            cert: base_res.cert.for_mmr(selected.len()),
+        })
     }
 }

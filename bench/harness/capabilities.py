@@ -27,22 +27,18 @@ TRACKS: tuple[Track, ...] = ("1t_q1", "nt_q1", "nt_batch", "nt_concurrent")
 # engine releases the GIL); loop: single-query calls in sequence, each spread over the budget by
 # the engine itself; none: no way to put Q > 1 queries on more than one core.
 BatchMode = Literal["native", "thread_pool", "loop", "none"]
-# Scaling floors (`gate.py`, `report.py`): unfiltered rows on corpora of at least FLOOR_MIN_DOCS at
-# a budget of at least FLOOR_MIN_CORES. `observed_cores_mean` is process-tree CPU over wall time,
-# so a bandwidth-bound scan that keeps N cores busy passes; a serial loop does not.
-FLOOR_MIN_DOCS = 100_000
-FLOOR_MIN_CORES = 4
-NT_Q1_FLOOR = 1.3
-REPORT_FLOOR = 1.2
+# Budget cap: a row over N cores fails (`gate.py` on `observed_cores_peak`, `report.py` on
+# `observed_cores_mean`, each above budget_cap(N)). Using fewer cores than N is the engine's
+# choice and never fails a row.
 BUDGET_SLACK = 1.05
 # psutil reads Linux CPU time in 10 ms ticks: one tick per 0.25 s window is 0.04 cores.
 PEAK_WINDOW_S = 0.25
 PEAK_TICK_SLACK = 0.05
 
 
-def batch_floor(cores: int) -> float:
-    """`nt_batch` lower bound on `observed_cores_mean` at `cores`."""
-    return min(1.5, 0.35 * cores)
+def budget_cap(cores: int) -> float:
+    """Upper bound on `observed_cores_peak` (0.25 s windows) at a budget of `cores`."""
+    return cores * BUDGET_SLACK + PEAK_TICK_SLACK
 
 
 def min_batch(cores: int) -> int:

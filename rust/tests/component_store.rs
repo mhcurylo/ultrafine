@@ -2045,3 +2045,71 @@ fn record_constructors_round_trip_through_list_page() {
         Some("d")
     );
 }
+
+/// `search_mmr` re-ranks the hits of `search` for `k = fetch_k` and the same options: it equals
+/// a plain MMR over exactly those records, for every threshold, dedup, filter and lambda.
+#[test]
+fn mmr_candidates_are_the_hits_of_search() {
+    let (dim, k, fetch_k) = (16, 5, 15);
+    let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
+    let recs = (0..90u64)
+        .map(|i| {
+            let mut rec = UpsertRecord::new(make_vec(dim, 1 + i, 1.0))
+                .with_id(i)
+                .with_payload(json!({"g": i % 2}));
+            rec.doc_id = (i % 5 != 0).then(|| format!("doc_{}", i % 12));
+            rec
+        })
+        .collect();
+    store.upsert(recs).unwrap();
+
+    let key = |r: &ultrafine_vec::StoreSearchResult| -> Vec<_> {
+        let bits = |h: &ultrafine_vec::StoreSearchHit| (h.id, h.raw_score.to_bits());
+        r.hits.iter().map(bits).collect()
+    };
+    let mut narrowed = 0;
+    for seed in 0..4 {
+        let q = make_vec(dim, 500 + seed, 1.0);
+        let plain = SearchOptions::default().with_k(fetch_k);
+        let top = store.search(&q, &plain).unwrap().hits;
+        for threshold in [
+            None,
+            Some((top[9].raw_score, true)),
+            Some((top[9].score, false)),
+        ] {
+            for dedup in [false, true] {
+                for filter in [None, Some(FilterExpr::eq("g", 1))] {
+                    let mut opts = SearchOptions::default()
+                        .with_filter(filter)
+                        .with_dedup_by_doc_id(dedup);
+                    if let Some((t, on_raw)) = threshold {
+                        opts = opts.with_score_threshold(t).with_threshold_on_raw(on_raw);
+                    }
+                    let pool = store.search(&q, &opts.clone().with_k(fetch_k)).unwrap();
+                    let ids: Vec<_> = pool.hits.iter().map(|h| h.id).collect();
+                    narrowed += usize::from(ids != top.iter().map(|h| h.id).collect::<Vec<_>>());
+                    for lambda in [0.0, 0.5, 1.0] {
+                        let got = store
+                            .search_mmr(&q, fetch_k, lambda, &opts.clone().with_k(k))
+                            .unwrap();
+                        let only = SearchOptions::default()
+                            .with_k(k)
+                            .with_allowed_ids(ids.clone());
+                        let want = store.search_mmr(&q, fetch_k, lambda, &only).unwrap();
+                        assert_eq!(key(&got), key(&want), "{opts:?} lambda={lambda}");
+                        assert_eq!(got.hits.len(), k.min(ids.len()));
+                        assert_eq!((got.cert.k, got.cert.ties_beyond_k), (got.hits.len(), 0));
+                    }
+                }
+            }
+        }
+        let none = SearchOptions::default().with_k(k).with_score_threshold(1.5);
+        let r = store.search_mmr(&q, fetch_k, 0.5, &none).unwrap();
+        assert!(r.hits.is_empty() && r.cert.k == 0);
+    }
+    assert_eq!(
+        narrowed,
+        4 * 11,
+        "every option set but the plain one changes the candidates"
+    );
+}

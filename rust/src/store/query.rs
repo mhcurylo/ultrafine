@@ -1,15 +1,15 @@
 //! Dense, sparse, hybrid, batch and MMR search entry points of `VerifiedStore`.
 
 use super::VerifiedStore;
-use super::search::{ById, OwnedCandidates, cosine_value, empty_cert};
+use super::search::{ById, OwnedCandidates, empty_cert};
 use super::types::{
     HybridSearchHit, HybridSearchOptions, HybridSearchResult, SearchOptions, SparseSearchHit,
-    SparseSearchOptions, SparseSearchResult, StoreSearchHit, StoreSearchResult,
+    SparseSearchOptions, SparseSearchResult, StoreSearchResult,
 };
 use super::vectors::VectorPart;
 #[cfg(doc)]
 use crate::disk::config::StoreConfig;
-use crate::engine::{HybridMapSpec, Identity, SCAN_PAR_MIN_DOCS, SearchCertificate, mmr_select};
+use crate::engine::{HybridMapSpec, SCAN_PAR_MIN_DOCS, SearchCertificate, mmr_select};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::quant::{FloatElem, in_row};
@@ -520,6 +520,10 @@ impl VerifiedStore {
 
     /// Exact `i16` Maximal Marginal Relevance (MMR) search, on cosine stores only.
     ///
+    /// The candidates are the hits [`Self::search`] returns for `k = max(fetch_k, opts.k)` and the
+    /// same options: `score_threshold` and `dedup_by_doc_id` apply before the re-rank, which then
+    /// picks `opts.k` of them.
+    ///
     /// Relevance and redundancy are both cosine, so `lambda_mult` weighs two quantities on the
     /// same [-1, 1] scale. Dot / L2 stores are rejected rather than silently ranked by cosine.
     ///
@@ -562,7 +566,7 @@ impl VerifiedStore {
             });
         }
         let vectors = guard.vectors.as_ref().unwrap();
-        let (q_padded, _) = T::prepare_unit_padded(query, vectors.padded_dim())?;
+        let (q_padded, q_norm) = T::prepare_unit_padded(query, vectors.padded_dim())?;
         let cands = guard.scan_candidates(opts.scope())?;
         let total_candidates = cands.len(vectors.len());
         if total_candidates == 0 || opts.k == 0 {
@@ -573,7 +577,6 @@ impl VerifiedStore {
             self.telemetry.record(&res.cert);
             return Ok(res);
         }
-        let tie = ById::new(&guard.slot_to_id, TiePolicy::Cut);
         let mask = cands.as_mask(&guard.tombstones);
         if !lambda_mult.is_finite() || !(0.0..=1.0).contains(&lambda_mult) {
             return Err(UltrafineError::InvalidParameter(format!(
@@ -581,29 +584,28 @@ impl VerifiedStore {
             )));
         }
         let fetch = fetch_k.max(opts.k);
-        let base = self.threads.run(opts.threads, |t| {
-            vectors.search(mask, |_, _| Identity, &q_padded, 0, fetch, t, &tie)
+        let (pool, cert) = self.threads.run(opts.threads, |t| {
+            guard.ranked_in(
+                &q_padded,
+                q_norm,
+                opts,
+                fetch,
+                TiePolicy::Cut,
+                t,
+                mask,
+                None,
+            )
         });
+        let dots: Vec<i64> = pool.iter().map(|h| h.exact.cosine_dot()).collect();
         let mut scratch = vec![0i16; vectors.padded_dim()];
-        let res = mmr_select(base, opts.k, lambda_mult, |slot| {
-            vectors.exact_row(slot, &mut scratch).to_vec()
+        let selected = mmr_select(&dots, opts.k, lambda_mult, |pos| {
+            vectors.exact_row(pool[pos].slot, &mut scratch).to_vec()
         });
-        let mut hits = Vec::with_capacity(res.indices.len());
-        for (slot, d) in res.indices.into_iter().zip(res.raw_scores_i64) {
-            let cos = cosine_value(d).clamp(-1.0, 1.0);
-            let payload = guard.payloads.read_value(slot)?;
-            hits.push(StoreSearchHit {
-                id: guard.slot_to_id[slot],
-                doc_id: guard.slot_to_doc_id[slot].clone(),
-                score: cos.clamp(0.0, 1.0),
-                raw_score: cos,
-                payload,
-            });
-        }
+        let res = StoreSearchResult {
+            hits: guard.read_hits(selected.iter().map(|&p| pool[p].clone()).collect())?,
+            cert: cert.for_mmr(selected.len()),
+        };
         self.telemetry.record(&res.cert);
-        Ok(StoreSearchResult {
-            hits,
-            cert: res.cert,
-        })
+        Ok(res)
     }
 }

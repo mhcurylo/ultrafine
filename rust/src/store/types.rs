@@ -200,7 +200,8 @@ pub struct ListPage {
     pub next: Option<ListCursor>,
 }
 
-/// Options for the dense searches: [`VerifiedStore::search`], `search_batch*` and `search_mmr*`.
+/// Options for the dense searches: [`VerifiedStore::search`], `search_batch*` and
+/// [`VerifiedStore::search_mmr`], which rejects `with_ties` and `max_results`.
 ///
 /// [`SearchOptions::default`] plus the `with_*` setters, or assignment to the fields.
 #[derive(Debug, Clone)]

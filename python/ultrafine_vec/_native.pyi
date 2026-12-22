@@ -598,9 +598,16 @@ class VerifiedStore:
         filter: FilterLike | None = None,
         allowed_ids: Sequence[RecordIdLike] | None = None,
         allowed_doc_ids: Sequence[str] | None = None,
+        score_threshold: float | None = None,
+        threshold_on_raw: bool = False,
+        dedup_by_doc_id: bool = False,
         threads: int | None = None,
     ) -> SearchResult:
-        """Maximal-marginal-relevance search over the `fetch_k` nearest candidates (cosine stores).
+        """Maximal-marginal-relevance search on a cosine store.
+
+        The candidates are the hits ``search`` returns for ``k=max(fetch_k, k)`` and the same
+        options; MMR picks `k` of them. ``score_threshold`` and ``dedup_by_doc_id`` therefore
+        apply before the re-rank.
 
         Relevance and redundancy are both cosine.
 
