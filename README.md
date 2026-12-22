@@ -40,7 +40,7 @@ Search computes the error; it does not guess it:
 3. Reject any document whose interval lies entirely below the $k$-th best lower bound.
 4. Rescore the survivors on their `INT16` codes to get the exact top-$k$.
 
-Across the benchmarks (5 thousand to 1 million documents, $k = 10$), queries average 18–38 `INT16` row reads (at most 70), skipping 99.07–99.98% of the corpus ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)). The result matches `INT16` brute force; the pruning rule is proved in Lean 4 with zero axioms.
+Across the benchmarks (5 thousand to 1 million documents, $k = 10$), queries average 18–41 `INT16` row reads, skipping 99.07–99.99% of the corpus ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)). The result matches `INT16` brute force; the pruning rule is proved in Lean 4 with zero axioms.
 
 ## Determinism and history invariance
 
@@ -78,21 +78,25 @@ Verified in CI on Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`) agai
 
 ## Benchmark highlights
 
-*TODO: Fill in final post-audit numbers from [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md) (hardware, threads, warm page cache).*
+ultrafine 0.3.2, arXiv $1\text{M} \times 768$, $k = 10$, one query at a time, p50 ms, warm page cache:
 
-| Workload | ultrafine p50 | RAM | Exact reads | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| arXiv $100\text{k} \times 768$, unfiltered | *TBD* | *TBD* | *TBD* | vs. FAISS Flat FP32 / Qdrant Edge |
-| arXiv $100\text{k} \times 768$, 1% filter | *TBD* | *TBD* | *TBD* | Exact pre-filtered scan, zero recall collapse |
-| arXiv $1\text{M} \times 768$, unfiltered | *TBD* | *TBD* | *TBD* | ~3.5x less RAM than FP32 flat |
-| Local `rig-ultrafine` (async concurrent) | *TBD* | *TBD* | *TBD* | Coalesced `top_n` without external daemon |
+| Workload | Engine | Intel Xeon 8581C, 4 threads | AMD EPYC 9B45, 4 threads | arm Axion, 8 threads | Index RAM | Exact |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| Unfiltered | **ultrafine** | 17.9 | 17.3 | 5.63 | 880 MB | `INT16` |
+| | FAISS Flat | 120 | 69.7 | 35.1 | 3072 MB | `FP32` |
+| | Qdrant 1.20 exact | 66.0 | 60.2 | 52.5 | 3840 MB | `FP32` |
+| | Qdrant 1.20 HNSW+INT8 | 1.68 | 1.44 | 1.73 | 3840 MB | no |
+| 1% filter | **ultrafine** | 1.15 | 1.08 | 0.77 | 880 MB | `INT16` |
+| | FAISS Flat | 3.58 | 3.31 | 3.78 | 3072 MB | `FP32` |
+| | Qdrant 1.20 exact | 1.15 | 1.00 | 1.50 | 3840 MB | `FP32` |
+| | Qdrant 1.20 HNSW+INT8 | 0.95 | 0.67 | 1.24 | 3840 MB | no |
 
 ### Batching
 
 On unfiltered exact scans, single-query latency ($Q = 1$) is bounded by DRAM bandwidth. Batching (`search_batch` or concurrent `rig-ultrafine` `top_n` calls) scores multiple queries against each `INT8` tile while it sits in L1/L2 cache:
 
-- **Interactive batches ($Q = 8$–$32$):** Amortizes memory traffic and scales cleanly across cores while keeping the `INT8` RAM footprint (*TBD: post-audit 1T $\to$ 8T QPS*).
-- **Large offline query matrices ($Q \ge 256$ at $d = 768$):** `FAISS Flat` dispatches to BLAS `sgemm` ($n_q \cdot d \ge 128{,}000$) and pulls ahead on raw throughput, at the cost of full `FP32` RAM and the `P1q` batch rounding drift documented in [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md).
+- **Interactive batches ($Q = 8$–$32$):** Amortizes memory traffic and scales cleanly across cores while keeping the `INT8` RAM footprint (arXiv $1\text{M}$, $Q = 8$, arm: 75 QPS on 1 core, 543 on 8).
+- **Large offline query matrices ($Q \ge 256$ at $d = 768$):** `FAISS Flat` dispatches to BLAS `sgemm` ($n_q \cdot d \ge 128{,}000$) with full `FP32` RAM and the `P1q` batch rounding drift documented in [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md). On arXiv $1\text{M}$ at $Q = 256$ it takes 8.93 / 7.32 / 2.62 ms per query on Intel / AMD / arm; ultrafine takes 2.46 / 1.48 / 1.39 ms.
 
 ## Supported platforms
 

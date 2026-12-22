@@ -1,0 +1,17 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+arxiv768_100k: building index (100000 docs) ...
+arxiv768_100k: n=100000 d=768 queries=200
+   1T single   308.4 QPS | Q=1   320.1 (1.04x) Q=4   958.0 (3.11x) Q=8   943.3 (3.06x) Q=32   937.5 (3.04x) Q=100   968.1 (3.14x)
+   4T single  1026.7 QPS | Q=1  1040.3 (1.01x) Q=4  2918.3 (2.84x) Q=8  3099.8 (3.02x) Q=32  3283.6 (3.20x) Q=100  3315.7 (3.23x)
+  ids identical to single-query search on every query
+arxiv768_1m: building index (1000000 docs) ...
+arxiv768_1m: n=1000000 d=768 queries=200
+   1T single    13.7 QPS | Q=1    13.6 (1.00x) Q=4    41.4 (3.02x) Q=8    62.0 (4.52x) Q=32    90.6 (6.61x) Q=100   104.5 (7.63x)
+   4T single    51.7 QPS | Q=1    51.2 (0.99x) Q=4   154.5 (2.99x) Q=8   227.9 (4.41x) Q=32   336.8 (6.51x) Q=100   390.0 (7.54x)
+  ids identical to single-query search on every query
+dbpedia1536_100k: building index (100000 docs) ...
+dbpedia1536_100k: n=100000 d=1536 queries=200
+   1T single    79.8 QPS | Q=1    78.9 (0.99x) Q=4   234.4 (2.94x) Q=8   334.1 (4.19x) Q=32   474.4 (5.95x) Q=100   537.5 (6.74x)
+   4T single   334.7 QPS | Q=1   334.3 (1.00x) Q=4   969.2 (2.90x) Q=8  1319.8 (3.94x) Q=32  1713.2 (5.12x) Q=100  1891.3 (5.65x)
+  ids identical to single-query search on every query
+[cores] budget 4: peak 3.93 cores at t=69s (1-s windows, whole process tree) -> ok; max threads: main 8

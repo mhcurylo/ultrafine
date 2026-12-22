@@ -1,0 +1,69 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+  [qdrant ready] {'filt_pidx_fp32': {'status': 'green', 'optimizer_status': 'ok', 'points_count': 100000, 'indexed_vectors_count': 100000, 'min_indexed': 0, 'segments_count': 2}, 'filt_pidx_sq8': {'status': 'green', 'optimizer_status': 'ok', 'points_count': 100000, 'indexed_vectors_count': 100000, 'min_indexed': 96667, 'segments_count': 2}}
+
+== selectivity 1% (bucket < 1: 987 / 100,000 docs, k=10) (Linux: 1 threads pinned to CPUs [0])
+            1% | ultrafine_vec.search_filtered (ord)        |  1T Q=1   | p50    0.365 p99    0.408 ms |   0.369 ms/q     2714 QPS | ExSet 100.00% Rec 100.00% | reads     36.8 | prep 0.3% cores 1.00 peak 1.00 1t_q1
+            1% | FAISS IndexFlatIP + IDSelector             |  1T Q=1   | p50    0.461 p99    0.493 ms |   0.461 ms/q     2171 QPS | ExSet 100.00% Rec 100.00% | reads    987.0 | prep 2.3% cores 1.02 peak 1.03 1t_q1
+            1% | FAISS HNSW-f32 + IDSelector (efS=64)       |  1T Q=1   | p50    0.315 p99    0.425 ms |   0.317 ms/q     3150 QPS | ExSet   1.00% Rec  55.50% | reads      0.0 | prep 4.0% cores 0.99 peak 1.02 1t_q1
+            1% | FAISS HNSW-f32 + IDSelector (efS=128)      |  1T Q=1   | p50    0.552 p99    0.743 ms |   0.560 ms/q     1786 QPS | ExSet  10.00% Rec  74.30% | reads      0.0 | prep 2.5% cores 1.00 peak 1.01 1t_q1
+            1% | LanceDB Flat (prefilter=True)              | auto Q=1   | p50    8.151 p99    8.580 ms |   8.125 ms/q      123 QPS | ExSet 100.00% Rec 100.00% | reads    987.0 | prep 0.1% cores 0.99 peak 1.00 1t_q1
+            1% | LanceDB IVF_PQ (np=50, ref=5, prefilter=True) | auto Q=1   | p50    3.277 p99    3.642 ms |   3.292 ms/q      304 QPS | ExSet  73.00% Rec  94.80% | reads      0.0 | prep 0.2% cores 1.00 peak 1.00 1t_q1
+            1% | LanceDB IVF_PQ (np=50, ref=5, postfilter)  | auto Q=1   | p50    3.322 p99    3.652 ms |   3.346 ms/q      299 QPS | ExSet   0.00% Rec   0.40% | reads      0.0 | prep 0.2% cores 0.99 peak 1.02 1t_q1
+            1% | Qdrant 1.20 exact=True + Filter (gRPC)     | srv Q=1   | p50    0.796 p99    0.846 ms |   0.796 ms/q     1257 QPS | ExSet 100.00% Rec 100.00% | reads    987.0 | prep 6.3% cores 0.98 peak 0.99 1t_q1
+            1% | Qdrant 1.20 HNSW+INT8 (rescore=3x) + Filter | srv Q=1   | p50    0.691 p99    0.757 ms |   0.693 ms/q     1443 QPS | ExSet 100.00% Rec 100.00% | reads     30.0 | prep 7.3% cores 1.00 peak 0.97 1t_q1
+            1% | zvec Flat + filter                         |  1T Q=1   | p50    0.350 p99    0.396 ms |   0.357 ms/q     2799 QPS | ExSet 100.00% Rec 100.00% | reads    987.0 | prep 3.5% cores 1.02 peak 1.04 1t_q1
+            1% | zvec HNSW+INT8 (ef=128, refine=3x) + filter |  1T Q=1   | p50    0.199 p99    0.247 ms |   0.207 ms/q     4838 QPS | ExSet 100.00% Rec 100.00% | reads     30.0 | prep 4.5% cores 1.00 peak 1.00 1t_q1
+
+== selectivity 5% (bucket < 5: 5,110 / 100,000 docs, k=10) (Linux: 1 threads pinned to CPUs [0])
+            5% | ultrafine_vec.search_filtered (ord)        |  1T Q=1   | p50    1.398 p99    1.582 ms |   1.408 ms/q      710 QPS | ExSet 100.00% Rec 100.00% | reads     41.7 | prep 0.1% cores 1.01 peak 1.02 1t_q1
+            5% | FAISS IndexFlatIP + IDSelector             |  1T Q=1   | p50    1.013 p99    1.054 ms |   1.018 ms/q      982 QPS | ExSet 100.00% Rec 100.00% | reads   5110.0 | prep 1.3% cores 1.01 peak 1.00 1t_q1
+            5% | FAISS HNSW-f32 + IDSelector (efS=64)       |  1T Q=1   | p50    0.312 p99    0.424 ms |   0.318 ms/q     3145 QPS | ExSet  28.00% Rec  84.40% | reads      0.0 | prep 4.0% cores 1.01 peak 1.02 1t_q1
+            5% | FAISS HNSW-f32 + IDSelector (efS=128)      |  1T Q=1   | p50    0.556 p99    0.748 ms |   0.563 ms/q     1775 QPS | ExSet  60.00% Rec  93.30% | reads      0.0 | prep 2.5% cores 1.00 peak 1.00 1t_q1
+            5% | LanceDB Flat (prefilter=True)              | auto Q=1   | p50   36.301 p99   38.151 ms |  36.176 ms/q       28 QPS | ExSet 100.00% Rec 100.00% | reads   5110.0 | prep 0.0% cores 1.00 peak 1.00 1t_q1
+            5% | LanceDB IVF_PQ (np=50, ref=5, prefilter=True) | auto Q=1   | p50    3.545 p99    3.787 ms |   3.564 ms/q      281 QPS | ExSet  57.00% Rec  94.10% | reads      0.0 | prep 0.2% cores 1.02 peak 1.01 1t_q1
+            5% | LanceDB IVF_PQ (np=50, ref=5, postfilter)  | auto Q=1   | p50    3.489 p99    3.739 ms |   3.490 ms/q      286 QPS | ExSet   0.00% Rec   5.30% | reads      0.0 | prep 0.2% cores 1.00 peak 1.00 1t_q1
+            5% | Qdrant 1.20 exact=True + Filter (gRPC)     | srv Q=1   | p50    1.508 p99    1.617 ms |   1.517 ms/q      659 QPS | ExSet 100.00% Rec 100.00% | reads   5110.0 | prep 3.3% cores 1.00 peak 1.02 1t_q1
+            5% | Qdrant 1.20 HNSW+INT8 (rescore=3x) + Filter | srv Q=1   | p50    0.926 p99    1.019 ms |   0.931 ms/q     1074 QPS | ExSet 100.00% Rec 100.00% | reads     30.0 | prep 5.5% cores 1.00 peak 1.01 1t_q1
+            5% | zvec Flat + filter                         |  1T Q=1   | p50    1.299 p99    1.355 ms |   1.305 ms/q      766 QPS | ExSet 100.00% Rec 100.00% | reads   5110.0 | prep 1.1% cores 0.98 peak 0.99 1t_q1
+            5% | zvec HNSW+INT8 (ef=128, refine=3x) + filter |  1T Q=1   | p50    0.722 p99    0.758 ms |   0.719 ms/q     1391 QPS | ExSet 100.00% Rec 100.00% | reads     30.0 | prep 2.0% cores 0.99 peak 0.99 1t_q1
+
+== selectivity 10% (bucket < 10: 10,127 / 100,000 docs, k=10) (Linux: 1 threads pinned to CPUs [0])
+           10% | ultrafine_vec.search_filtered (ord)        |  1T Q=1   | p50    2.233 p99    2.432 ms |   2.244 ms/q      446 QPS | ExSet 100.00% Rec 100.00% | reads     40.3 | prep 0.1% cores 1.01 peak 1.03 1t_q1
+           10% | FAISS IndexFlatIP + IDSelector             |  1T Q=1   | p50    1.670 p99    1.720 ms |   1.678 ms/q      596 QPS | ExSet 100.00% Rec 100.00% | reads  10127.0 | prep 0.8% cores 1.00 peak 1.00 1t_q1
+           10% | FAISS HNSW-f32 + IDSelector (efS=64)       |  1T Q=1   | p50    0.316 p99    0.428 ms |   0.321 ms/q     3118 QPS | ExSet  50.00% Rec  91.50% | reads      0.0 | prep 4.0% cores 0.99 peak 1.01 1t_q1
+           10% | FAISS HNSW-f32 + IDSelector (efS=128)      |  1T Q=1   | p50    0.559 p99    0.753 ms |   0.566 ms/q     1766 QPS | ExSet  77.00% Rec  97.10% | reads      0.0 | prep 2.4% cores 1.03 peak 1.03 1t_q1
+           10% | LanceDB Flat (prefilter=True)              | auto Q=1   | p50   67.842 p99   70.969 ms |  67.733 ms/q       15 QPS | ExSet 100.00% Rec 100.00% | reads  10127.0 | prep 0.0% cores 1.00 peak 1.00 1t_q1
+           10% | LanceDB IVF_PQ (np=50, ref=5, prefilter=True) | auto Q=1   | p50    3.543 p99    3.801 ms |   3.557 ms/q      281 QPS | ExSet  43.00% Rec  91.80% | reads      0.0 | prep 0.2% cores 0.99 peak 1.00 1t_q1
+           10% | LanceDB IVF_PQ (np=50, ref=5, postfilter)  | auto Q=1   | p50    3.511 p99    3.761 ms |   3.522 ms/q      284 QPS | ExSet   0.00% Rec  10.20% | reads      0.0 | prep 0.2% cores 1.00 peak 1.03 1t_q1
+           10% | Qdrant 1.20 exact=True + Filter (gRPC)     | srv Q=1   | p50    2.379 p99    2.454 ms |   2.383 ms/q      420 QPS | ExSet 100.00% Rec 100.00% | reads  10127.0 | prep 2.1% cores 1.00 peak 1.01 1t_q1
+           10% | Qdrant 1.20 HNSW+INT8 (rescore=3x) + Filter | srv Q=1   | p50    0.996 p99    1.128 ms |   1.005 ms/q      995 QPS | ExSet 100.00% Rec 100.00% | reads     30.0 | prep 5.0% cores 0.96 peak 0.98 1t_q1
+           10% | zvec Flat + filter                         |  1T Q=1   | p50    3.147 p99    3.268 ms |   3.152 ms/q      317 QPS | ExSet 100.00% Rec 100.00% | reads  10127.0 | prep 0.5% cores 0.99 peak 1.00 1t_q1
+           10% | zvec HNSW+INT8 (ef=128, refine=3x) + filter |  1T Q=1   | p50    1.540 p99    2.042 ms |   1.549 ms/q      646 QPS | ExSet  98.00% Rec  99.80% | reads     30.0 | prep 1.1% cores 1.00 peak 1.02 1t_q1
+
+== selectivity 25% (bucket < 25: 25,109 / 100,000 docs, k=10) (Linux: 1 threads pinned to CPUs [0])
+           25% | ultrafine_vec.search_filtered (ord)        |  1T Q=1   | p50    3.222 p99    3.500 ms |   3.235 ms/q      309 QPS | ExSet  97.00% Rec  99.70% | reads     38.5 | prep 0.0% cores 1.01 peak 1.04 1t_q1
+           25% | FAISS IndexFlatIP + IDSelector             |  1T Q=1   | p50    3.523 p99    3.651 ms |   3.525 ms/q      284 QPS | ExSet 100.00% Rec 100.00% | reads  25109.0 | prep 0.4% cores 1.00 peak 1.02 1t_q1
+           25% | FAISS HNSW-f32 + IDSelector (efS=64)       |  1T Q=1   | p50    0.320 p99    0.436 ms |   0.326 ms/q     3066 QPS | ExSet  79.00% Rec  97.00% | reads      0.0 | prep 4.0% cores 0.99 peak 0.99 1t_q1
+           25% | FAISS HNSW-f32 + IDSelector (efS=128)      |  1T Q=1   | p50    0.569 p99    0.769 ms |   0.578 ms/q     1730 QPS | ExSet  94.00% Rec  99.20% | reads      0.0 | prep 2.4% cores 1.01 peak 1.01 1t_q1
+           25% | LanceDB Flat (prefilter=True)              | auto Q=1   | p50  139.746 p99  143.789 ms | 139.325 ms/q        7 QPS | ExSet 100.00% Rec 100.00% | reads  25109.0 | prep 0.0% cores 1.00 peak 1.00 1t_q1
+           25% | LanceDB IVF_PQ (np=50, ref=5, prefilter=True) | auto Q=1   | p50    3.874 p99    4.118 ms |   3.887 ms/q      257 QPS | ExSet  43.00% Rec  90.70% | reads      0.0 | prep 0.2% cores 1.00 peak 1.03 1t_q1
+           25% | LanceDB IVF_PQ (np=50, ref=5, postfilter)  | auto Q=1   | p50    3.553 p99    3.786 ms |   3.564 ms/q      281 QPS | ExSet   0.00% Rec  25.60% | reads      0.0 | prep 0.2% cores 1.00 peak 1.01 1t_q1
+           25% | Qdrant 1.20 exact=True + Filter (gRPC)     | srv Q=1   | p50    5.112 p99    5.483 ms |   5.144 ms/q      194 QPS | ExSet 100.00% Rec 100.00% | reads  25109.0 | prep 1.0% cores 1.04 peak 1.04 1t_q1
+           25% | Qdrant 1.20 HNSW+INT8 (rescore=3x) + Filter | srv Q=1   | p50    1.090 p99    1.257 ms |   1.095 ms/q      913 QPS | ExSet 100.00% Rec 100.00% | reads     30.0 | prep 4.8% cores 0.97 peak 0.98 1t_q1
+           25% | zvec Flat + filter                         |  1T Q=1   | p50    4.647 p99    4.815 ms |   4.660 ms/q      215 QPS | ExSet 100.00% Rec 100.00% | reads  25109.0 | prep 0.3% cores 1.00 peak 1.00 1t_q1
+           25% | zvec HNSW+INT8 (ef=128, refine=3x) + filter |  1T Q=1   | p50    0.829 p99    1.068 ms |   0.837 ms/q     1194 QPS | ExSet 100.00% Rec 100.00% | reads     30.0 | prep 1.8% cores 0.99 peak 1.02 1t_q1
+
+== selectivity 50% (bucket < 50: 50,059 / 100,000 docs, k=10) (Linux: 1 threads pinned to CPUs [0])
+           50% | ultrafine_vec.search_filtered (ord)        |  1T Q=1   | p50    3.529 p99    3.642 ms |   3.540 ms/q      282 QPS | ExSet 100.00% Rec 100.00% | reads     39.3 | prep 0.0% cores 1.00 peak 1.01 1t_q1
+           50% | FAISS IndexFlatIP + IDSelector             |  1T Q=1   | p50    8.818 p99    9.436 ms |   8.880 ms/q      113 QPS | ExSet 100.00% Rec 100.00% | reads  50059.0 | prep 0.2% cores 1.00 peak 0.99 1t_q1
+           50% | FAISS HNSW-f32 + IDSelector (efS=64)       |  1T Q=1   | p50    0.329 p99    0.447 ms |   0.334 ms/q     2998 QPS | ExSet  89.00% Rec  98.50% | reads      0.0 | prep 3.8% cores 0.99 peak 1.00 1t_q1
+           50% | FAISS HNSW-f32 + IDSelector (efS=128)      |  1T Q=1   | p50    0.580 p99    0.785 ms |   0.592 ms/q     1690 QPS | ExSet  94.00% Rec  99.40% | reads      0.0 | prep 2.4% cores 1.02 peak 1.05 1t_q1
+           50% | LanceDB Flat (prefilter=True)              | auto Q=1   | p50  170.914 p99  179.117 ms | 170.861 ms/q        6 QPS | ExSet  99.00% Rec 100.00% | reads  50059.0 | prep 0.0% cores 1.00 peak 1.00 1t_q1
+           50% | LanceDB IVF_PQ (np=50, ref=5, prefilter=True) | auto Q=1   | p50    4.527 p99    4.812 ms |   4.529 ms/q      221 QPS | ExSet  34.00% Rec  88.20% | reads      0.0 | prep 0.2% cores 0.99 peak 1.00 1t_q1
+           50% | LanceDB IVF_PQ (np=50, ref=5, postfilter)  | auto Q=1   | p50    3.626 p99    3.872 ms |   3.638 ms/q      275 QPS | ExSet   0.00% Rec  50.90% | reads      0.0 | prep 0.2% cores 1.01 peak 1.02 1t_q1
+           50% | Qdrant 1.20 exact=True + Filter (gRPC)     | srv Q=1   | p50   12.293 p99   14.368 ms |  12.373 ms/q       81 QPS | ExSet 100.00% Rec 100.00% | reads  50059.0 | prep 0.6% cores 0.99 peak 1.00 1t_q1
+           50% | Qdrant 1.20 HNSW+INT8 (rescore=3x) + Filter | srv Q=1   | p50    1.164 p99    1.338 ms |   1.168 ms/q      856 QPS | ExSet  98.00% Rec  99.90% | reads     30.0 | prep 4.5% cores 1.00 peak 1.01 1t_q1
+           50% | zvec Flat + filter                         |  1T Q=1   | p50    8.357 p99    9.205 ms |   8.437 ms/q      119 QPS | ExSet 100.00% Rec 100.00% | reads  50059.0 | prep 0.2% cores 1.00 peak 1.00 1t_q1
+           50% | zvec HNSW+INT8 (ef=128, refine=3x) + filter |  1T Q=1   | p50    0.572 p99    0.733 ms |   0.578 ms/q     1730 QPS | ExSet  96.00% Rec  99.70% | reads     30.0 | prep 2.5% cores 1.01 peak 0.98 1t_q1
+[saved] /home/mika/ultrafine/bench/cache/filtered_results.json
+[cores] budget 1: peak 1.02 cores at t=141s (1-s windows, whole process tree) -> ok; max threads: main 287, qdrant 16

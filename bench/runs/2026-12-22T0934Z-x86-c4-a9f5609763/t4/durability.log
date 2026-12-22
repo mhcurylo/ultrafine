@@ -1,0 +1,11 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+raw 512-B append p50: write only 0.000 ms, fsync 1.478 ms
+system                 p50 ms   p90 ms  survived kill -9
+ultrafine:every_op      0.979    1.205  200/200 (acked 200)
+ultrafine:batched       0.003    0.005  200/200 (acked 200)
+ultrafine:none          0.003    0.004  200/200 (acked 200)
+sqlite                  2.024    2.635  200/200 (acked 200)
+chroma                  9.400   10.156  200/200 (acked 200)
+qdrant                  0.770    1.717  200/200 (acked 200)
+lancedb                 1.465    1.630  200/200 (acked 199)
+[cores] budget 4: peak 0.79 cores at t=1s (1-s windows, whole process tree) -> ok; max threads: main 10, python 15, qdrant 24
