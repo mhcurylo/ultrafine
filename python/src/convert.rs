@@ -1,61 +1,72 @@
 //! Python <-> Rust value conversion helpers.
 
 use crate::errors::{to_py_err, value_err};
-use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::ndarray::{Dimension, Ix1, Ix2};
+use numpy::{PyReadonlyArray, PyReadonlyArray2, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::conversion::FromPyObjectOwned;
 use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyMapping, PyString};
+use pyo3::types::{
+    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyMapping, PyMemoryView, PyString,
+};
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
-use ultrafine_vec::FsyncPolicy;
-use ultrafine_vec::widen_f32;
-use ultrafine_vec::{FilterExpr, Payload, TiePolicy, UltrafineError};
+use std::str::FromStr;
+use ultrafine_vec::{FilterExpr, FsyncPolicy, Payload, TiePolicy, UltrafineError, widen_f32};
 
 /// Records per sync of `fsync_policy="batched"` when `fsync_batch_size` is not given.
 const DEFAULT_FSYNC_BATCH_SIZE: usize = 64;
+
+/// The option `s` names, spelled as `Display` writes it: `UltrafineValueError` for an unknown name
+/// and for the other spellings `FromStr` takes.
+pub(super) fn named<T>(s: &str) -> PyResult<T>
+where
+    T: FromStr<Err = UltrafineError> + ToString,
+{
+    let v = s.parse::<T>().map_err(to_py_err)?;
+    let name = v.to_string();
+    if name == s {
+        Ok(v)
+    } else {
+        Err(value_err(format!("unknown name {s:?}, use {name:?}")))
+    }
+}
 
 pub(super) fn parse_fsync_policy(
     fsync_policy: &str,
     fsync_batch_size: Option<usize>,
     fsync_batch_ms: Option<u64>,
 ) -> PyResult<FsyncPolicy> {
-    if fsync_policy.trim().eq_ignore_ascii_case("batched") {
+    if fsync_policy == "batched" {
         let max_ops = fsync_batch_size.unwrap_or(DEFAULT_FSYNC_BATCH_SIZE);
         if max_ops == 0 {
             return Err(value_err(
                 "fsync_batch_size must be >= 1 for batched policy",
             ));
         }
-        Ok(FsyncPolicy::Batched {
+        return Ok(FsyncPolicy::Batched {
             max_ops,
             max_ms: fsync_batch_ms,
-        })
-    } else {
-        let policy = fsync_policy.parse::<FsyncPolicy>().map_err(to_py_err)?;
-        if fsync_batch_size.is_some() || fsync_batch_ms.is_some() {
+        });
+    }
+    let policy = match fsync_policy {
+        "every_op" => FsyncPolicy::EveryOp,
+        "group_commit" => FsyncPolicy::GroupCommit,
+        "none" => FsyncPolicy::None,
+        _ => {
             return Err(value_err(format!(
-                "fsync_batch_size and fsync_batch_ms need fsync_policy=\"batched\", not \
-                 {fsync_policy:?}"
+                "unknown fsync_policy {fsync_policy:?}, use \"every_op\", \"group_commit\", \
+                 \"batched\" (with fsync_batch_size and fsync_batch_ms) or \"none\""
             )));
         }
-        Ok(policy)
+    };
+    if fsync_batch_size.is_some() || fsync_batch_ms.is_some() {
+        return Err(value_err(format!(
+            "fsync_batch_size and fsync_batch_ms need fsync_policy=\"batched\", not \
+             {fsync_policy:?}"
+        )));
     }
-}
-
-/// `from_py_with` of every argument that holds a number: `UltrafineValueError` in place of
-/// `OverflowError` for a number the Rust type cannot hold.
-pub(super) fn arg<'py, T: FromPyObjectOwned<'py>>(obj: &Bound<'py, PyAny>) -> PyResult<T> {
-    T::extract(obj.as_borrowed()).map_err(|e| {
-        let e: PyErr = e.into();
-        if !e.is_instance_of::<PyOverflowError>(obj.py()) {
-            return e;
-        }
-        match obj.cast::<PyInt>().ok().and_then(|n| n.str().ok()) {
-            Some(n) => value_err(format!("{n} is out of range for this argument")),
-            None => value_err("a number is out of range for this argument"),
-        }
-    })
+    Ok(policy)
 }
 
 /// What happens to the hits tied with the `k`-th.
@@ -68,6 +79,34 @@ pub(super) fn tie_policy(with_ties: bool, max_results: Option<usize>) -> PyResul
             "max_results requires with_ties=True (without ties the cap is k)",
         )),
     }
+}
+
+/// `bytes`, `bytearray` or `memoryview`: sequences of integers to Python, never meant as one here.
+fn is_binary(obj: &Bound<'_, PyAny>) -> bool {
+    obj.is_instance_of::<PyBytes>()
+        || obj.is_instance_of::<PyByteArray>()
+        || obj.is_instance_of::<PyMemoryView>()
+}
+
+/// `from_py_with` of every argument that holds a number: `TypeError` for a `bool` or binary data,
+/// and `UltrafineValueError` in place of `OverflowError` for a number the Rust type cannot hold.
+pub(super) fn arg<'py, T: FromPyObjectOwned<'py>>(obj: &Bound<'py, PyAny>) -> PyResult<T> {
+    if obj.is_instance_of::<PyBool>() || is_binary(obj) {
+        return Err(PyTypeError::new_err(format!(
+            "expected a number, not {}",
+            obj.get_type().name()?
+        )));
+    }
+    T::extract(obj.as_borrowed()).map_err(|e| {
+        let e: PyErr = e.into();
+        if !e.is_instance_of::<PyOverflowError>(obj.py()) {
+            return e;
+        }
+        match obj.cast::<PyInt>().ok().and_then(|n| n.str().ok()) {
+            Some(n) => value_err(format!("{n} is out of range for this argument")),
+            None => value_err("a number is out of range for this argument"),
+        }
+    })
 }
 
 /// A payload or payload patch: any mapping; `TypeError` for anything else.
@@ -134,6 +173,12 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         }
         return Ok(Value::Object(map));
     }
+    if is_binary(obj) {
+        return Err(PyTypeError::new_err(format!(
+            "{} is not a JSON value; decode it to a str or pass a list of integers",
+            obj.get_type().name()?
+        )));
+    }
     if let Ok(seq) = obj.extract::<Vec<Bound<'_, PyAny>>>() {
         let mut arr = Vec::with_capacity(seq.len());
         for item in seq {
@@ -181,20 +226,59 @@ fn json_to_py(py: Python<'_>, val: &Value) -> PyResult<Py<PyAny>> {
     }
 }
 
+/// A `float32` or `float64` NumPy array; `TypeError` for anything else.
+pub(super) enum FloatArray<'py, D: Dimension> {
+    F32(PyReadonlyArray<'py, f32, D>),
+    F64(PyReadonlyArray<'py, f64, D>),
+}
+
+impl<D: Dimension> FloatArray<'_, D> {
+    pub(super) fn shape(&self) -> &[usize] {
+        match self {
+            Self::F32(a) => a.shape(),
+            Self::F64(a) => a.shape(),
+        }
+    }
+}
+
+impl<'py, D: Dimension + 'static> FromPyObject<'_, 'py> for FloatArray<'py, D> {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(a) = obj.extract() {
+            return Ok(Self::F32(a));
+        }
+        if let Ok(a) = obj.extract() {
+            return Ok(Self::F64(a));
+        }
+        let want = D::NDIM.map_or_else(String::new, |n| format!("{n}-D "));
+        Err(PyTypeError::new_err(match obj.cast::<PyUntypedArray>() {
+            Ok(a) => format!(
+                "expected a {want}float32 or float64 array, not a {}-D {} array",
+                a.ndim(),
+                a.dtype()
+            ),
+            Err(_) => format!(
+                "expected a {want}float32 or float64 array, not {}",
+                obj.get_type().name()?
+            ),
+        }))
+    }
+}
+
+/// A 1-D `float32` / `float64` array (contiguous) or a sequence of numbers.
 pub(super) fn extract_vector_f32_or_f64(obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
-    if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f32>>() {
-        let s = arr
-            .as_slice()
-            .map_err(|_| value_err("query/vector must be contiguous"))?;
-        return Ok(s.iter().map(|&x| widen_f32(x)).collect());
+    if !obj.is_instance_of::<PyUntypedArray>() {
+        return arg(obj);
     }
-    if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f64>>() {
-        let s = arr
-            .as_slice()
-            .map_err(|_| value_err("query/vector must be contiguous"))?;
-        return Ok(s.to_vec());
-    }
-    arg(obj)
+    let contiguous = |_| value_err("query/vector must be contiguous");
+    Ok(match obj.extract::<FloatArray<'_, Ix1>>()? {
+        FloatArray::F32(a) => {
+            let s = a.as_slice().map_err(contiguous)?;
+            s.iter().map(|&x| widen_f32(x)).collect()
+        }
+        FloatArray::F64(a) => a.as_slice().map_err(contiguous)?.to_vec(),
+    })
 }
 
 /// A row-major batch of `n` rows of width `dim` (`data.len() == n * dim`).
@@ -238,12 +322,24 @@ impl Vectors2D {
     }
 }
 
+/// The values of `arr` in row-major order; `UltrafineValueError` with `message` unless they are laid
+/// out that way. `as_slice` alone also takes a Fortran-ordered matrix, in column order.
+pub(super) fn c_slice<'a, T: numpy::Element, D: Dimension>(
+    arr: &'a PyReadonlyArray<'_, T, D>,
+    message: &str,
+) -> PyResult<&'a [T]> {
+    if !arr.is_c_contiguous() {
+        return Err(value_err(message));
+    }
+    arr.as_slice().map_err(|_| value_err(message))
+}
+
 fn extract_rows_contiguous<T: Copy + numpy::Element>(
     arr: &PyReadonlyArray2<'_, T>,
     err_msg: &str,
 ) -> PyResult<Rows<T>> {
     let shape = arr.shape();
-    let s = arr.as_slice().map_err(|_| value_err(err_msg))?;
+    let s = c_slice(arr, err_msg)?;
     Ok(Rows {
         data: s.to_vec(),
         n: shape[0],
@@ -251,22 +347,25 @@ fn extract_rows_contiguous<T: Copy + numpy::Element>(
     })
 }
 
-/// A 2-D `float32` / `float64` array (C-contiguous) or a sequence of equal-length float
-/// sequences; `DimMismatch` for rows of different lengths.
+/// A 2-D `float32` / `float64` array (C-contiguous) or a sequence of equal-length vectors, each as
+/// [`extract_vector_f32_or_f64`] takes it; `DimMismatch` for rows of different lengths.
 pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<Vectors2D> {
-    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f32>>() {
-        return Ok(Vectors2D::F32(extract_rows_contiguous(
-            &arr,
-            "vectors must be C-contiguous float32",
-        )?));
+    if obj.is_instance_of::<PyUntypedArray>() {
+        return Ok(match obj.extract::<FloatArray<'_, Ix2>>()? {
+            FloatArray::F32(a) => Vectors2D::F32(extract_rows_contiguous(
+                &a,
+                "vectors must be C-contiguous float32",
+            )?),
+            FloatArray::F64(a) => Vectors2D::F64(extract_rows_contiguous(
+                &a,
+                "vectors must be C-contiguous float64",
+            )?),
+        });
     }
-    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f64>>() {
-        return Ok(Vectors2D::F64(extract_rows_contiguous(
-            &arr,
-            "vectors must be C-contiguous float64",
-        )?));
-    }
-    let rows = arg::<Vec<Vec<f64>>>(obj)?;
+    let rows = arg::<Vec<Bound<'_, PyAny>>>(obj)?
+        .iter()
+        .map(extract_vector_f32_or_f64)
+        .collect::<PyResult<Vec<_>>>()?;
     let dim = rows.first().map_or(0, Vec::len);
     if let Some(bad) = rows.iter().find(|r| r.len() != dim) {
         return Err(to_py_err(UltrafineError::DimMismatch {

@@ -158,8 +158,6 @@ def test_filtered_and_input_validation_errors(tmp_path: Path) -> None:
         VerifiedIndex.from_numpy(np.zeros((2, 0), dtype=np.float32))
     with pytest.raises(ValueError):
         VerifiedIndex.from_numpy(D[:, ::2])  # non-contiguous
-    with pytest.raises(TypeError):
-        VerifiedIndex.from_numpy(D.astype(np.float64))
     with pytest.raises(ValueError):
         idx.search(q[::2], k=5)
     with pytest.raises(ValueError):
@@ -323,9 +321,9 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             VerifiedStore(metric="invalid_metric")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
-            VerifiedStore(fsync_policy="bad_policy")  # type: ignore[arg-type]
+            VerifiedStore.open_or_create(tmp_path / "z", fsync_policy="bad_policy")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
-            VerifiedStore(fsync_policy="batched", fsync_batch_size=0)
+            VerifiedStore.open_or_create(tmp_path / "z", fsync_policy="batched", fsync_batch_size=0)
         with pytest.raises(ValueError):
             VerifiedStore(auto_compact_tombstone_ratio=0.0)
         with pytest.raises(ValueError):
@@ -1226,7 +1224,7 @@ def test_group_commit_batched_ms_poison_type_and_exit_hook(tmp_path: Path) -> No
     b.upsert(vecs[:2], ids=[1, 2])
     assert issubclass(StorePoisonedError, (UltrafineError, OSError))
     with pytest.raises(UltrafineValueError, match="group_commit"):
-        VerifiedStore(fsync_policy="sometimes")  # type: ignore[arg-type]
+        VerifiedStore.open_or_create(tmp_path / "c", fsync_policy="sometimes")  # type: ignore[arg-type]
 
     # The atexit hook closes (and syncs) every store this process still has open.
     assert not b.closed
@@ -1688,3 +1686,232 @@ def test_with_payload_false_changes_only_the_payload() -> None:
         records = view.get_many([f["id"] for f in fused])
         assert [r["id"] for r in records] == [f["id"] for f in fused]
         assert all(r["payload"]["n"] == r["id"] for r in records)
+
+
+def test_option_names_are_exact(tmp_path: Path) -> None:
+    for metric in ("ip", "inner_product", "euclidean", "COSINE", " cosine "):
+        with pytest.raises(UltrafineValueError, match="unknown"):
+            VerifiedStore.in_memory(metric=metric)  # type: ignore[arg-type]
+    for options in (
+        {"metric": "Dot"},
+        {"durability": "WAL"},
+        {"durability": " wal"},
+        {"fsync_policy": "every-op"},
+        {"fsync_policy": "Batched"},
+        {"fsync_policy": "batched:8"},
+        {"fsync_policy": "batched:8", "fsync_batch_size": 8},
+    ):
+        with pytest.raises(UltrafineValueError, match="unknown"):
+            VerifiedStore.open_or_create(tmp_path / "s", **options)
+    assert not (tmp_path / "s").exists()
+    store = VerifiedStore.in_memory(dim=2)
+    for kind in ("int", "Keyword", "integer "):
+        with pytest.raises(UltrafineValueError, match="unknown"):
+            store.create_payload_index("a", kind)  # type: ignore[arg-type]
+    assert store.list_payload_indexes() == {}
+
+
+def test_file_options_need_a_path(tmp_path: Path) -> None:
+    options: list[dict[str, object]] = [
+        {"durability": "wal"},
+        {"mmap": True},
+        {"fsync_policy": "every_op"},
+        {"fsync_batch_size": 8},
+        {"fsync_batch_ms": 5},
+        {"wal_max_bytes": 1 << 20},
+        {"wal_max_ops": 10},
+    ]
+    for option in options:
+        (name,) = option
+        with pytest.raises(UltrafineValueError, match=f"{name} needs path"):
+            VerifiedStore(dim=2, **option)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="unexpected keyword"):
+            VerifiedStore.in_memory(dim=2, **option)  # type: ignore[arg-type]
+    store = VerifiedStore(
+        path=tmp_path / "s", dim=2, mmap=False, fsync_policy="batched", fsync_batch_size=8, wal_max_ops=10
+    )
+    store.close()
+    assert len(VerifiedStore(dim=2, auto_compact_tombstone_ratio=0.5, sparse_scale=100)) == 0
+
+
+def test_bools_are_not_numbers() -> None:
+    store = VerifiedStore.in_memory(dim=2)
+    v = np.eye(2, dtype=np.float32)
+    store.upsert(v, ids=[1, 2], sparse=[([1], [1]), None])
+    index = VerifiedIndex.from_numpy(v)
+    rows = np.zeros(1, dtype=np.int64)
+    before = store.state_hash()
+    calls: list[Callable[[], object]] = [
+        lambda: VerifiedStore.in_memory(dim=True),
+        lambda: VerifiedStore.in_memory(threads=True),
+        lambda: VerifiedStore(auto_compact_tombstone_ratio=True),
+        lambda: store.search(v[0], k=True),
+        lambda: store.search(v[0], threads=True),
+        lambda: store.search(v[0], score_threshold=True),
+        lambda: store.search(v[0], with_ties=True, max_results=True),
+        lambda: store.search_batch(v, k=True),
+        lambda: store.search_mmr(v[0], fetch_k=True),
+        lambda: store.search_mmr(v[0], lambda_mult=True),
+        lambda: store.search_sparse(([1], [1.0]), k=True),
+        lambda: store.search_hybrid(v[0], ([1], [1.0]), w_dense=True),
+        lambda: store.list(limit=True),
+        lambda: store.set_clock(now_ms=True),
+        lambda: store.get(True),
+        lambda: index.search(v[0], k=True),
+        lambda: index.search_filtered(v[0], rows, k=True),
+        lambda: rrf_fuse([[1]], k=True),
+        lambda: rrf_fuse([[1]], limit=True),
+    ]
+    for call in calls:
+        with pytest.raises(TypeError):
+            call()
+    assert store.state_hash() == before
+
+
+def test_binary_data_is_not_json_or_a_vector() -> None:
+    store = VerifiedStore.in_memory(dim=2)
+    v = np.eye(2, dtype=np.float32)
+    store.upsert(v, ids=[1, 2], payloads=[{"a": [97, 98]}, None])
+    before = store.state_hash()
+    for data in (b"ab", bytearray(b"ab"), memoryview(b"ab")):
+        calls: list[Callable[[], object]] = [
+            lambda: store.upsert(v, payloads=[{"a": data}, None]),
+            lambda: store.update(1, payload={"a": {"b": [data]}}),
+            lambda: store.patch_payload(1, {"a": data}),
+            lambda: store.count(filter={"op": "eq", "key": "a", "value": data}),  # type: ignore[arg-type]
+            lambda: store.count(filter={"op": "in", "key": "a", "values": [data]}),  # type: ignore[arg-type]
+            lambda: store.count(filter={"op": "in", "key": "a", "values": data}),
+        ]
+        for call in calls:
+            with pytest.raises(TypeError, match=f"{type(data).__name__} is not a JSON value"):
+                call()
+        for vector in (lambda: store.search(data), lambda: store.upsert([data])):
+            with pytest.raises(TypeError, match=type(data).__name__):
+                vector()
+    assert store.state_hash() == before
+
+
+def test_vectors_are_float32_or_float64_arrays() -> None:
+    store = VerifiedStore.in_memory(dim=2)
+    v = np.eye(2, dtype=np.float32)
+    store.upsert(v, ids=[1, 2])
+    index = VerifiedIndex.from_numpy(v)
+    rows = np.zeros(1, dtype=np.int64)
+    mask = np.ones(2, dtype=np.bool_)
+    before = store.state_hash()
+    for dtype in (np.bool_, np.int32, np.int64, np.uint8, np.float16):
+        m: Any = np.eye(2, dtype=dtype)
+        q = m[0]
+        calls: list[Callable[[], object]] = [
+            lambda: store.upsert(m),
+            lambda: store.upsert([q]),
+            lambda: store.update(1, vector=q),
+            lambda: store.search(q),
+            lambda: store.search_mmr(q),
+            lambda: store.search_hybrid(q, ([1], [1.0])),
+            lambda: store.search_batch(m),
+            lambda: VerifiedIndex.from_numpy(m),
+            lambda: index.search(q),
+            lambda: index.search_timed(q),
+            lambda: index.search_batch(m),
+            lambda: index.search_batch_filtered(m, rows),
+            lambda: index.search_filtered(q, rows),
+            lambda: index.search_filtered_mask(q, mask),
+            lambda: index.exact_brute_force(q),
+        ]
+        for call in calls:
+            with pytest.raises(TypeError, match=f"float32 or float64 array, not .*{np.dtype(dtype)}"):
+                call()
+    wrong: Any = v
+    with pytest.raises(TypeError, match="1-D float32 or float64 array, not a 2-D"):
+        store.search(wrong)
+    not_an_array: Any = [1.0, 0.0]
+    with pytest.raises(TypeError, match="float64 array, not list"):
+        index.search(not_an_array)
+    assert store.state_hash() == before
+
+
+def test_index_takes_float64_without_narrowing() -> None:
+    rng = np.random.default_rng(3)
+    d64 = rng.standard_normal((300, 24))
+    q64 = rng.standard_normal((4, 24))
+    mask = np.zeros(300, dtype=np.bool_)
+    mask[::3] = True
+    rows = np.flatnonzero(mask).astype(np.int64)
+    allowed = [int(i) for i in rows]
+    store = VerifiedStore.in_memory(dim=24)
+    store.upsert(d64, ids=list(range(300)))
+    index = VerifiedIndex.from_numpy(d64)
+    batch = index.search_batch(q64, k=7)
+    filtered = index.search_batch_filtered(q64, rows, k=7)
+    for i, q in enumerate(q64):
+        want = [h["id"] for h in store.search(q, k=7).hits]
+        assert index.search(q, k=7)[0].tolist() == want
+        timed = index.search_timed(q, k=7)
+        assert timed[0].tolist() == want
+        assert set(timed[3]) == {"prepare_ns", "scan_ns", "refine_ns", "exact_ns", "total_ns"}
+        assert index.exact_brute_force(q, k=7)[0].tolist() == want
+        assert batch[0][i].tolist() == want
+        some = [h["id"] for h in store.search(q, k=7, allowed_ids=allowed).hits]
+        assert index.search_filtered(q, rows, k=7)[0].tolist() == some
+        assert index.search_filtered_mask(q, mask, k=7)[0].tolist() == some
+        assert filtered[0][i].tolist() == some
+    with pytest.raises(UltrafineValueError, match="contiguous"):
+        index.search_batch(np.asfortranarray(q64))
+    with pytest.raises(UltrafineValueError, match="contiguous"):
+        index.search(np.repeat(q64[0], 2)[::2])
+
+
+def test_thresholds_and_filter_numbers_are_finite() -> None:
+    store = VerifiedStore.in_memory(dim=2)
+    v = np.eye(2, dtype=np.float32)
+    store.upsert(v, payloads=[{"a": None}, {"a": 1}])
+    for x in (float("nan"), float("inf"), float("-inf")):
+        calls: list[Callable[[], object]] = [
+            lambda: store.search(v[0], score_threshold=x),
+            lambda: store.search_batch(v, score_threshold=x),
+            lambda: store.search_mmr(v[0], score_threshold=x),
+            lambda: store.count(filter={"op": "eq", "key": "a", "value": x}),
+            lambda: store.search(v[0], filter={"op": "gt", "key": "a", "value": x}),
+        ]
+        for call in calls:
+            with pytest.raises(UltrafineValueError, match="finite"):
+                call()
+
+
+def test_update_needs_a_vector_or_a_payload() -> None:
+    store = VerifiedStore.in_memory(dim=2)
+    store.upsert(np.eye(2, dtype=np.float32), ids=[1, 2], payloads=[{"a": 1}, None])
+    with pytest.raises(UltrafineValueError, match="needs a vector, a payload or both"):
+        store.update(1)
+    assert store.update(1, vector=[0.0, 1.0])
+    assert store.update(1, payload={"b": 2})
+    record = store.get(1)
+    assert record is not None and record["payload"] == {"b": 2}
+    assert [h["id"] for h in store.search([0.0, 1.0], k=2).hits] == [1, 2]
+    assert not store.update(9, vector=[0.0, 1.0]) and not store.update(9, payload={})
+
+
+def test_fortran_ordered_matrices_are_refused() -> None:
+    v = np.arange(1, 13, dtype=np.float32).reshape(3, 4)
+    store = VerifiedStore.in_memory(dim=4)
+    index = VerifiedIndex.from_numpy(v)
+    rows = np.zeros(1, dtype=np.int64)
+    for m in (np.asfortranarray(v), np.asfortranarray(v.astype(np.float64)), v.reshape(4, 3).T):
+        calls: list[Callable[[], object]] = [
+            lambda: store.upsert(m),
+            lambda: store.search_batch(m),
+            lambda: VerifiedIndex.from_numpy(m),
+            lambda: index.search_batch(m),
+            lambda: index.search_batch_filtered(m, rows),
+        ]
+        for call in calls:
+            with pytest.raises(UltrafineValueError, match="C-contiguous"):
+                call()
+    assert len(store) == 0
+    # Read by row, whatever the layout.
+    store.upsert(v, ids=[1, 2, 3])
+    page = store.list_page(with_vectors=True)
+    copy = VerifiedStore.in_memory(dim=4)
+    copy.upsert_exact(np.asfortranarray(page["codes"]), page["norms_q20"], [1, 2, 3])
+    assert copy.state_hash() == store.state_hash()

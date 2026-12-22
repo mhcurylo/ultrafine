@@ -17,6 +17,7 @@ __all__ = [
     "FileCheck",
     "FilterDict",
     "FilterLike",
+    "FloatArray",
     "FsyncPolicy",
     "FusedHit",
     "GroupFilter",
@@ -60,10 +61,14 @@ RecordIdLike = Union[SupportsIndex, UUID, str]
 (decimal, or hyphenated in any letter case). ``bool`` is a ``TypeError``. Any other string is an
 ``UltrafineValueError``; map names to ids with ``record_id_from_name``."""
 
-VectorLike = Union[NDArray[np.float32], NDArray[np.float64], Sequence[float]]
+FloatArray = Union[NDArray[np.float32], NDArray[np.float64]]
+"""A ``float32`` or ``float64`` array. Any other dtype, integers and ``float16`` included, is a
+``TypeError``: convert with ``astype``."""
+
+VectorLike = Union[FloatArray, Sequence[float]]
 """One vector: a contiguous 1-D float array or a sequence of floats."""
 
-MatrixLike = Union[NDArray[np.float32], NDArray[np.float64], Sequence[VectorLike]]
+MatrixLike = Union[FloatArray, Sequence[VectorLike]]
 """One vector per row: a C-contiguous 2-D float array or a sequence of equal-length vectors."""
 
 JsonValue = Union[None, bool, int, float, str, list["JsonValue"], dict[str, "JsonValue"]]

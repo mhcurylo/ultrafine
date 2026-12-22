@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::convert::{
-    Rows, Vectors2D, arg, extract_vector_f32_or_f64, extract_vectors_2d, object_to_json,
+    Rows, Vectors2D, arg, extract_vector_f32_or_f64, extract_vectors_2d, named, object_to_json,
     parse_filter, parse_fsync_policy, payloads_from_py, string_map,
 };
 use crate::errors::{DetachChecked, to_py_err, value_err};
@@ -234,7 +234,7 @@ fn store_options(
     threads: Option<usize>,
 ) -> PyResult<StoreOptions> {
     Ok(RustStore::options()
-        .durability(durability.parse::<Durability>().map_err(to_py_err)?)
+        .durability(named::<Durability>(durability)?)
         .mmap(mmap)
         .fsync_policy(fsync_policy)
         .threads(thread_budget(threads)?))
@@ -249,13 +249,13 @@ impl PyVerifiedStore {
         name="default",
         dim=None,
         metric="cosine",
-        durability="wal",
-        mmap=true,
-        fsync_policy="every_op",
+        durability=None,
+        mmap=None,
+        fsync_policy=None,
         fsync_batch_size=None,
         fsync_batch_ms=None,
-        wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
-        wal_max_ops=DEFAULT_WAL_MAX_OPS,
+        wal_max_bytes=None,
+        wal_max_ops=None,
         auto_compact_tombstone_ratio=None,
         sparse_scale=None,
         threads=None
@@ -267,26 +267,51 @@ impl PyVerifiedStore {
         name: &str,
         #[pyo3(from_py_with = arg)] dim: Option<usize>,
         metric: &str,
-        durability: &str,
-        mmap: bool,
-        fsync_policy: &str,
+        durability: Option<&str>,
+        mmap: Option<bool>,
+        fsync_policy: Option<&str>,
         #[pyo3(from_py_with = arg)] fsync_batch_size: Option<usize>,
         #[pyo3(from_py_with = arg)] fsync_batch_ms: Option<u64>,
-        #[pyo3(from_py_with = arg)] wal_max_bytes: u64,
-        #[pyo3(from_py_with = arg)] wal_max_ops: usize,
+        #[pyo3(from_py_with = arg)] wal_max_bytes: Option<u64>,
+        #[pyo3(from_py_with = arg)] wal_max_ops: Option<usize>,
         #[pyo3(from_py_with = arg)] auto_compact_tombstone_ratio: Option<f64>,
         #[pyo3(from_py_with = arg)] sparse_scale: Option<u32>,
         #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Self> {
-        let policy = parse_fsync_policy(fsync_policy, fsync_batch_size, fsync_batch_ms)?;
-        let opts = store_options(durability, mmap, policy, threads)?
-            .wal_max_bytes(wal_max_bytes)
-            .wal_max_ops(wal_max_ops)
-            .auto_compact_tombstone_ratio(auto_compact_tombstone_ratio)
-            .sparse_scale(sparse_scale)
-            .name(name)
-            .dim(dim)
-            .metric(metric.parse::<Metric>().map_err(to_py_err)?);
+        if path.is_none() {
+            let given = [
+                ("durability", durability.is_some()),
+                ("mmap", mmap.is_some()),
+                ("fsync_policy", fsync_policy.is_some()),
+                ("fsync_batch_size", fsync_batch_size.is_some()),
+                ("fsync_batch_ms", fsync_batch_ms.is_some()),
+                ("wal_max_bytes", wal_max_bytes.is_some()),
+                ("wal_max_ops", wal_max_ops.is_some()),
+            ];
+            if let Some((name, _)) = given.iter().find(|(_, given)| *given) {
+                return Err(value_err(format!(
+                    "{name} needs path: a store without a directory has no files and no WAL"
+                )));
+            }
+        }
+        let policy = parse_fsync_policy(
+            fsync_policy.unwrap_or("every_op"),
+            fsync_batch_size,
+            fsync_batch_ms,
+        )?;
+        let opts = store_options(
+            durability.unwrap_or("wal"),
+            mmap.unwrap_or(true),
+            policy,
+            threads,
+        )?
+        .wal_max_bytes(wal_max_bytes.unwrap_or(DEFAULT_WAL_MAX_BYTES))
+        .wal_max_ops(wal_max_ops.unwrap_or(DEFAULT_WAL_MAX_OPS))
+        .auto_compact_tombstone_ratio(auto_compact_tombstone_ratio)
+        .sparse_scale(sparse_scale)
+        .name(name)
+        .dim(dim)
+        .metric(named::<Metric>(metric)?);
         let inner = match path {
             Some(dir) => py.detach_checked(|| opts.create(&dir)),
             None => opts.in_memory(),
@@ -349,7 +374,7 @@ impl PyVerifiedStore {
         let inner = RustStore::options()
             .name(name)
             .dim(dim)
-            .metric(metric.parse::<Metric>().map_err(to_py_err)?)
+            .metric(named::<Metric>(metric)?)
             .threads(thread_budget(threads)?)
             .in_memory()
             .map_err(to_py_err)?;
@@ -425,7 +450,7 @@ impl PyVerifiedStore {
             .name(name)
             .dim(dim);
         if let Some(m) = metric {
-            opts = opts.metric(m.parse::<Metric>().map_err(to_py_err)?);
+            opts = opts.metric(named::<Metric>(m)?);
         }
         let inner = py
             .detach_checked(|| opts.open_or_create(&path))
@@ -650,7 +675,7 @@ impl PyVerifiedStore {
     #[doc = stub_doc!("VerifiedStore.create_payload_index")]
     #[pyo3(signature = (field, kind, /))]
     fn create_payload_index(&self, py: Python<'_>, field: String, kind: &str) -> PyResult<()> {
-        let idx_type = kind.parse::<FieldIndexType>().map_err(to_py_err)?;
+        let idx_type = named::<FieldIndexType>(kind)?;
         py.detach_checked(|| self.inner.create_payload_index(&field, idx_type))
             .map_err(to_py_err)
     }

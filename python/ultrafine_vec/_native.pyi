@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 from .types import (
     Durability,
     FilterLike,
+    FloatArray,
     FsyncPolicy,
     FusedHit,
     HybridHit,
@@ -176,7 +177,7 @@ class HybridSearchResult(NamedTuple):
 
 @final
 class VerifiedIndex:
-    """Immutable Top-k index over float32 vectors, addressed by row position.
+    """Immutable Top-k index over float32 or float64 vectors, addressed by row position.
 
     Each row is stored as unit-length INT16 codes and its length is discarded, so scores are
     cosine, exact relative to `INT16` brute force; equal scores go to the lower row. Use
@@ -190,7 +191,7 @@ class VerifiedIndex:
 
     @staticmethod
     def from_numpy(
-        embeddings: NDArray[np.float32],
+        embeddings: FloatArray,
         /,
         *,
         mmap_path: str | os.PathLike[str] | None = None,
@@ -237,40 +238,40 @@ class VerifiedIndex:
     def __len__(self) -> int: ...
     def search(
         self,
-        query: NDArray[np.float32],
+        query: FloatArray,
         /,
         *,
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
-        """Top-k for one float32 query `(dim,)`, exact relative to `INT16` brute force."""
+        """Top-k for one query `(dim,)`, exact relative to `INT16` brute force."""
     def search_timed(
         self,
-        query: NDArray[np.float32],
+        query: FloatArray,
         /,
         *,
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate, dict[str, int]]:
-        """`search` plus wall time per pass in ns: prepare / scan / refine / exact / total.
+        """`search` plus the wall time of each pass.
 
         A benchmarking aid; the ids, scores and certificate equal `search`.
         """
     def search_batch(
         self,
-        queries: NDArray[np.float32],
+        queries: FloatArray,
         /,
         *,
         k: int = 10,
         threads: int | None = None,
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
-        """Top-k for each row of a float32 batch `(Q, dim)`, exact relative to `INT16` brute force.
+        """Top-k for each row of a batch `(Q, dim)`, exact relative to `INT16` brute force.
 
         Pass 1 scans each code tile once for up to 8 queries; every row equals `search`.
         """
     def search_batch_filtered(
         self,
-        queries: NDArray[np.float32],
+        queries: FloatArray,
         allowed_ids: NDArray[np.int64],
         /,
         *,
@@ -288,7 +289,7 @@ class VerifiedIndex:
         """
     def search_filtered(
         self,
-        query: NDArray[np.float32],
+        query: FloatArray,
         allowed_ids: NDArray[np.int64],
         /,
         *,
@@ -304,7 +305,7 @@ class VerifiedIndex:
         """
     def search_filtered_mask(
         self,
-        query: NDArray[np.float32],
+        query: FloatArray,
         mask: NDArray[np.bool_],
         /,
         *,
@@ -319,7 +320,7 @@ class VerifiedIndex:
         """
     def exact_brute_force(
         self,
-        query: NDArray[np.float32],
+        query: FloatArray,
         /,
         *,
         k: int = 10,
@@ -347,7 +348,7 @@ class VerifiedStore:
 
     Raises:
         TypeError: any method, for an argument of the wrong type, such as a payload that is not a
-            mapping.
+            mapping or holds ``bytes``, a ``bool`` for a number, or an integer array of vectors.
         UltrafineValueError: any method, for a malformed record id or filter, a vector that is not
             finite or has another dimension than the store, or an option out of range.
         StorePoisonedError: any read or write after a failure that may have left memory and disk
@@ -365,13 +366,13 @@ class VerifiedStore:
         name: str = "default",
         dim: int | None = None,
         metric: Metric = "cosine",
-        durability: Durability = "wal",
-        mmap: bool = True,
-        fsync_policy: FsyncPolicy = "every_op",
+        durability: Durability | None = None,
+        mmap: bool | None = None,
+        fsync_policy: FsyncPolicy | None = None,
         fsync_batch_size: int | None = None,
         fsync_batch_ms: int | None = None,
-        wal_max_bytes: int = ...,
-        wal_max_ops: int = ...,
+        wal_max_bytes: int | None = None,
+        wal_max_ops: int | None = None,
         auto_compact_tombstone_ratio: float | None = None,
         sparse_scale: int | None = None,
         threads: int | None = None,
@@ -379,7 +380,11 @@ class VerifiedStore:
         """A new store: in memory, or in the directory ``path`` (created if missing). ``dim=None``
         takes the dimension of the first upsert.
 
+        ``durability``, ``mmap``, ``fsync_policy``, ``fsync_batch_*`` and ``wal_max_*`` need
+        ``path``; ``None`` is the default of ``open_or_create``.
+
         Raises:
+            UltrafineValueError: one of those options is given without ``path``.
             FileExistsError: ``path`` already holds a store (use ``load`` or ``open_or_create``).
             StoreLockedError: another handle has ``path`` open.
         """
@@ -542,7 +547,11 @@ class VerifiedStore:
         vector: VectorLike | None = None,
         payload: Mapping[str, object] | None = None,
     ) -> bool:
-        """Replace the vector and/or payload of an existing record; False if missing."""
+        """Replace the vector, the payload or both of an existing record; False if missing.
+
+        Raises:
+            UltrafineValueError: neither is given.
+        """
     def delete(self, ids: Sequence[RecordIdLike], /) -> int:
         """Delete records by id; returns the number deleted."""
     def purge_expired(self) -> int:
@@ -597,7 +606,7 @@ class VerifiedStore:
 
         Raises:
             UltrafineValueError: ``max_results`` is given without ``with_ties`` or is not
-                ``> k``.
+                ``> k``, or ``score_threshold`` is not finite.
         """
     def search_batch(
         self,
@@ -656,7 +665,8 @@ class VerifiedStore:
         Relevance and redundancy are both cosine.
 
         Raises:
-            UltrafineValueError: the store's metric is not ``cosine``.
+            UltrafineValueError: the store's metric is not ``cosine``, ``lambda_mult`` is not in
+                ``[0, 1]``, or ``score_threshold`` is not finite.
         """
     def view(self) -> StoreView:
         """The store as it is now, for several reads that must agree with each other::

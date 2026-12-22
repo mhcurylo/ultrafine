@@ -27,6 +27,13 @@ if TYPE_CHECKING:
     )
 
 DistanceStrategy = Literal["cosine", "euclidean", "inner_product", "l2", "dot"]
+_METRICS: dict[DistanceStrategy, Metric] = {
+    "cosine": "cosine",
+    "euclidean": "l2",
+    "inner_product": "dot",
+    "l2": "l2",
+    "dot": "dot",
+}
 """Mem0's distance names and the store's own: ``euclidean`` is ``l2``, ``inner_product`` is ``dot``."""
 
 _LOGICAL_KEY_MAP = {"$and": "AND", "$or": "OR", "$not": "NOT"}
@@ -221,7 +228,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
                     col_dir,
                     name=name,
                     dim=self.embedding_model_dims,
-                    metric=cast("Metric", self.distance_strategy),
+                    metric=_METRICS[self.distance_strategy],
                     mmap=self.mmap,
                     fsync_policy=self.fsync_policy,
                 )
@@ -229,7 +236,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
                 self._store = VerifiedStore.in_memory(
                     name=name,
                     dim=self.embedding_model_dims,
-                    metric=cast("Metric", self.distance_strategy),
+                    metric=_METRICS[self.distance_strategy],
                 )
             indexed = self._store.list_payload_indexes()
             for key in _SESSION_KEYS:
