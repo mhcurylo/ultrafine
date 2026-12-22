@@ -21,8 +21,7 @@ use ultrafine_vec::disk::wal::{
     WAL_HEADER_LEN, WalOp, WalVector, WalWriter, replay_wal, replay_wal_with,
 };
 use ultrafine_vec::{
-    FsyncPolicy, Metric, SearchOptions, SparseVector, StoreConfig, UltrafineError, UpsertRecord,
-    VerifiedStore,
+    FsyncPolicy, Metric, SearchOptions, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
 };
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
@@ -80,17 +79,16 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("wal_ckpt_store");
 
-    let cfg = StoreConfig::default()
-        .with_fsync_policy(FsyncPolicy::Batched {
+    let cfg = VerifiedStore::options()
+        .fsync_policy(FsyncPolicy::Batched {
             max_ops: 2,
             max_ms: None,
         })
-        .with_wal_max_bytes(16 * 1024 * 1024)
-        .with_wal_max_ops(3);
-    let store = VerifiedStore::options()
+        .wal_max_bytes(16 * 1024 * 1024)
+        .wal_max_ops(3);
+    let store = cfg
         .name("ckpt_test")
         .metric(Metric::Cosine)
-        .config(cfg)
         .open_or_create(&dir)
         .unwrap();
     assert_eq!(store.gen_id(), 1);
@@ -127,14 +125,11 @@ fn component_wal_fsync_policies_auto_checkpoint_and_mid_crash_recovery() {
 
     // Reload with FsyncPolicy::None and verify recovery from gen_000002 + wal_000002.bin + orphan cleanup
     // wal_max_bytes = 128 forces byte-threshold rollover on next upsert
-    let cfg_none = StoreConfig::default()
-        .with_fsync_policy(FsyncPolicy::None)
-        .with_wal_max_bytes(128)
-        .with_wal_max_ops(1000);
-    let reloaded = VerifiedStore::options()
-        .config(cfg_none)
-        .load(&dir)
-        .unwrap();
+    let cfg_none = VerifiedStore::options()
+        .fsync_policy(FsyncPolicy::None)
+        .wal_max_bytes(128)
+        .wal_max_ops(1000);
+    let reloaded = cfg_none.load(&dir).unwrap();
     assert_eq!(reloaded.gen_id(), 2);
     assert_eq!(reloaded.len(), 4);
     assert_eq!(reloaded.get(rid("d0")).unwrap().unwrap().payload["i"], 99);

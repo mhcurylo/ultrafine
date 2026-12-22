@@ -17,8 +17,7 @@ use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::payload::{PAYLOAD_HEADER_LEN, PayloadSpan, PayloadStore};
 use ultrafine_vec::{
-    FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError, UpsertRecord,
-    VerifiedStore,
+    FilterExpr, FsyncPolicy, Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
 };
 
 fn load_f32_fixture(filename: &str) -> Vec<f32> {
@@ -328,13 +327,9 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
     let tmp = TempDir::new().unwrap();
 
     for bad in [0.0, -0.2, 1.01, f64::NAN, f64::INFINITY] {
-        let cfg = StoreConfig::default().with_auto_compact(bad);
+        let cfg = VerifiedStore::options().auto_compact_tombstone_ratio(bad);
         assert!(matches!(
-            VerifiedStore::options()
-                .name("bad")
-                .metric(Metric::Cosine)
-                .config(cfg)
-                .in_memory(),
+            cfg.name("bad").metric(Metric::Cosine).in_memory(),
             Err(UltrafineError::InvalidParameter(_))
         ));
     }
@@ -409,14 +404,13 @@ fn component_streaming_compaction_and_auto_compact_threshold() {
     }
 
     let auto_dir = tmp.path().join("auto_compact");
-    let cfg = StoreConfig::default()
-        .with_fsync_policy(FsyncPolicy::None)
-        .with_auto_compact(0.25);
-    let auto_store = VerifiedStore::options()
+    let cfg = VerifiedStore::options()
+        .fsync_policy(FsyncPolicy::None)
+        .auto_compact_tombstone_ratio(0.25);
+    let auto_store = cfg
         .name("auto_cmp")
         .dim(384)
         .metric(Metric::Cosine)
-        .config(cfg)
         .open_or_create(&auto_dir)
         .unwrap();
     let recs: Vec<UpsertRecord> = (0..8)

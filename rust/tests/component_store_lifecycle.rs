@@ -11,7 +11,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError,
+    FieldIndexType, FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreOptions, UltrafineError,
     UpsertRecord, VerifiedStore,
 };
 
@@ -35,14 +35,13 @@ fn rec(id: &str, seed: u64) -> UpsertRecord {
         .with_payload(json!({"k": seed}))
 }
 
-fn open(dir: &Path, durability: Durability, config: StoreConfig) -> VerifiedStore {
-    VerifiedStore::options()
+fn open(dir: &Path, durability: Durability, config: StoreOptions) -> VerifiedStore {
+    config
         .name("s")
         .dim(DIM)
         .metric(Metric::Cosine)
         .durability(durability)
         .mmap(false)
-        .config(config)
         .open_or_create(dir)
         .unwrap()
 }
@@ -64,7 +63,7 @@ fn dir_listing(dir: &Path) -> Vec<String> {
 fn close_is_idempotent_and_reads_keep_working() {
     let tmp = TempDir::new().unwrap();
     let live = tmp.path().join("live");
-    let store = open(&live, Durability::Wal, StoreConfig::default());
+    let store = open(&live, Durability::Wal, VerifiedStore::options());
     store.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
     assert!(!store.is_closed());
     store.close().unwrap();
@@ -100,7 +99,7 @@ fn every_mutator_rejected_after_close_without_touching_disk() {
     for durability in [Durability::Wal, Durability::Manual] {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("store");
-        let store = open(&dir, durability, StoreConfig::default());
+        let store = open(&dir, durability, VerifiedStore::options());
         store.upsert(vec![rec("a", 1)]).unwrap();
         store.checkpoint().unwrap();
         store.close().unwrap();
@@ -154,18 +153,14 @@ fn ops_before_close_survive_with_relaxed_fsync() {
         FsyncPolicy::None,
     ] {
         let tmp = TempDir::new().unwrap();
-        let cfg = StoreConfig::default().with_fsync_policy(policy);
-        let store = open(tmp.path(), Durability::Wal, cfg);
+        let cfg = VerifiedStore::options().fsync_policy(policy);
+        let store = open(tmp.path(), Durability::Wal, cfg.clone());
         store.upsert(vec![rec("a", 1)]).unwrap();
         store.checkpoint().unwrap();
         store.upsert(vec![rec("b", 2), rec("c", 3)]).unwrap();
         store.delete(&[rid("a")]).unwrap();
         store.close().unwrap();
-        let reloaded = VerifiedStore::options()
-            .mmap(false)
-            .config(cfg)
-            .load(tmp.path())
-            .unwrap();
+        let reloaded = cfg.mmap(false).load(tmp.path()).unwrap();
         assert_eq!(reloaded.len(), 2);
         assert!(reloaded.get(rid("a")).unwrap().is_none());
         assert!(
@@ -199,7 +194,7 @@ fn md(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn metadata_roundtrip_and_interleaved_with_wal_ops() {
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), Durability::Wal, StoreConfig::default());
+    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
     assert!(store.metadata().is_empty());
     store
         .set_metadata(md(&[("embedder", "bge-small"), ("v", "1")]))
@@ -214,7 +209,7 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
 
     // set -> upsert -> reload (last_seq hazard: manifest.last_seq must stay the checkpoint base)
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), Durability::Wal, StoreConfig::default());
+    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
     store.upsert(vec![rec("a", 1)]).unwrap();
     store.checkpoint().unwrap();
     store.upsert(vec![rec("b", 2)]).unwrap();
@@ -230,7 +225,7 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
     drop(r);
 
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), Durability::Wal, StoreConfig::default());
+    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
     store
         .create_payload_index("k", FieldIndexType::Integer)
         .unwrap();
@@ -255,7 +250,7 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
 fn metadata_survives_checkpoint_compact_and_save() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("live");
-    let store = open(&dir, Durability::Wal, StoreConfig::default());
+    let store = open(&dir, Durability::Wal, VerifiedStore::options());
     store.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
     store.set_metadata(md(&[("m", "1")])).unwrap();
     store.checkpoint().unwrap();
@@ -278,7 +273,7 @@ fn metadata_survives_checkpoint_compact_and_save() {
 #[test]
 fn metadata_with_manual_durability_updates_existing_manifest_only() {
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), Durability::Manual, StoreConfig::default());
+    let store = open(tmp.path(), Durability::Manual, VerifiedStore::options());
     // no manifest yet and manual durability: stays in memory
     store.set_metadata(md(&[("a", "1")])).unwrap();
     assert!(!tmp.path().join("manifest.json").exists());
@@ -298,7 +293,7 @@ fn metadata_with_manual_durability_updates_existing_manifest_only() {
 #[test]
 fn other_format_versions_are_refused_and_left_alone() {
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), Durability::Wal, StoreConfig::default());
+    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
     store.upsert(vec![rec("a", 1)]).unwrap();
     store.close().unwrap();
     drop(store);

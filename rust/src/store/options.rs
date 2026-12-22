@@ -2,8 +2,8 @@
 
 use super::VerifiedStore;
 #[cfg(doc)]
-use crate::disk::config::FsyncPolicy;
-use crate::disk::config::StoreConfig;
+use crate::disk::config::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
+use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::error::{Result, UltrafineError};
 use crate::threads::ThreadBudget;
 use crate::types::Metric;
@@ -62,8 +62,9 @@ impl FromStr for Durability {
 /// [`VerifiedStore::options`].
 ///
 /// Defaults: metric [`Metric::Cosine`], dimension inferred from the first upsert, exact rows
-/// memory-mapped (`mmap(true)`), [`Durability::Wal`], [`StoreConfig::default`] and
-/// [`ThreadBudget::Global`]. The terminal method decides what happens to the directory.
+/// memory-mapped (`mmap(true)`), [`Durability::Wal`] with [`FsyncPolicy::EveryOp`], no automatic
+/// compaction and [`ThreadBudget::Global`]. The terminal method decides what happens to the
+/// directory.
 ///
 /// `name` names a store the call creates; an existing store keeps its own name. A `dim` or
 /// `metric` set here must match an existing store that has one, so reopening a directory with
@@ -148,9 +149,38 @@ impl StoreOptions {
         self
     }
 
-    /// WAL, fsync, compaction and sparse-scale settings (default [`StoreConfig::default`]).
-    pub fn config(mut self, config: StoreConfig) -> Self {
-        self.config = config;
+    /// When WAL appends are synced (default [`FsyncPolicy::EveryOp`]).
+    pub fn fsync_policy(mut self, policy: FsyncPolicy) -> Self {
+        self.config.fsync_policy = policy;
+        self
+    }
+
+    /// WAL file length, header included, at which the writing call checkpoints (default
+    /// [`DEFAULT_WAL_MAX_BYTES`]).
+    pub fn wal_max_bytes(mut self, bytes: u64) -> Self {
+        self.config.wal_max_bytes = bytes;
+        self
+    }
+
+    /// WAL frames since the last checkpoint at which the writing call checkpoints (default
+    /// [`DEFAULT_WAL_MAX_OPS`]).
+    pub fn wal_max_ops(mut self, ops: usize) -> Self {
+        self.config.wal_max_ops = ops;
+        self
+    }
+
+    /// Compact once `tombstoned / total slots >= ratio`, in `(0.0, 1.0]`; `None` (the default):
+    /// never automatically.
+    pub fn auto_compact_tombstone_ratio(mut self, ratio: impl Into<Option<f64>>) -> Self {
+        self.config.auto_compact_tombstone_ratio = ratio.into();
+        self
+    }
+
+    /// Integer scale of float sparse weights (see [`VerifiedStore::quantize_sparse`]), at least
+    /// 1 and fixed for the store's lifetime once persisted. `None` (the default) keeps the
+    /// stored one, or leaves the store integer-only.
+    pub fn sparse_scale(mut self, scale: impl Into<Option<u32>>) -> Self {
+        self.config.sparse_scale = scale.into();
         self
     }
 
@@ -210,7 +240,9 @@ impl StoreOptions {
     /// A store with no directory. `mmap` and `durability` do not apply.
     ///
     /// # Errors
-    /// `InvalidDim` for a zero or oversized `dim`; `InvalidParameter` for an invalid `config`.
+    /// `InvalidDim` for a zero or oversized `dim`; `InvalidParameter` for a batched `fsync_policy`
+    /// with `max_ops == 0`, an `auto_compact_tombstone_ratio` outside `(0.0, 1.0]` or a zero
+    /// `sparse_scale`.
     pub fn in_memory(self) -> Result<VerifiedStore> {
         let store = self.create_store(None, "memory")?;
         Ok(self.finish(store))
@@ -242,9 +274,9 @@ impl StoreOptions {
     /// # Errors
     /// `Io` with [`std::io::ErrorKind::NotFound`] if `dir` does not exist; `StoreLocked` if
     /// another handle holds `dir`; `DimMismatch` / `InvalidParameter` if a set `dim` /
-    /// `metric` differs from the store's; `InvalidParameter` if `config` sets a
-    /// `sparse_scale` other than the persisted one; `CorruptIndex` / `CorruptWal` if a
-    /// checked file fails validation; `Io` on read failure.
+    /// `metric` differs from the store's; `InvalidParameter` for a `sparse_scale` other than the
+    /// persisted one or a setting that [`Self::in_memory`] refuses; `CorruptIndex` /
+    /// `CorruptWal` if a checked file fails validation; `Io` on read failure.
     pub fn load(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
         let store = VerifiedStore::open_dir(
             dir.as_ref(),
@@ -276,7 +308,7 @@ impl StoreOptions {
     }
 
     /// Open the store in `dir` strictly read-only (shared lock, no repair, no writes);
-    /// `durability` and `config` do not apply.
+    /// `durability` and the WAL, compaction and sparse-scale settings do not apply.
     ///
     /// Many read-only handles may coexist, but they exclude (and are excluded by) a writer:
     /// a writer's `load` fails with `StoreLocked` while any reader is open, and vice versa.

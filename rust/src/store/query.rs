@@ -1,5 +1,7 @@
 //! Dense, sparse, hybrid, batch and MMR search entry points of `VerifiedStore`.
 
+#[cfg(doc)]
+use super::StoreOptions;
 use super::VerifiedStore;
 use super::search::{ById, OwnedCandidates, cosine_score, empty_cert};
 use super::types::{
@@ -7,8 +9,6 @@ use super::types::{
     SparseSearchOptions, SparseSearchResult, StoreSearchResult,
 };
 use super::vectors::VectorPart;
-#[cfg(doc)]
-use crate::disk::config::StoreConfig;
 use crate::engine::{HybridMapSpec, SCAN_PAR_MIN_DOCS, SearchCertificate, mmr_select};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
@@ -289,7 +289,7 @@ impl VerifiedStore {
         })
     }
 
-    /// The collection's sparse weight scale (set by [`StoreConfig::with_sparse_scale`]).
+    /// The collection's sparse weight scale (set by [`StoreOptions::sparse_scale`]).
     #[must_use]
     pub fn sparse_scale(&self) -> Option<u32> {
         self.read_inner().sparse_scale
@@ -303,7 +303,7 @@ impl VerifiedStore {
     pub fn quantize_sparse(&self, indices: Vec<u32>, weights: &[f64]) -> Result<SparseVector> {
         let scale = self.sparse_scale().ok_or_else(|| {
             UltrafineError::InvalidParameter(
-                "the store has no sparse_scale (StoreConfig::with_sparse_scale)".to_string(),
+                "the store has no sparse_scale (set it when opening the store)".to_string(),
             )
         })?;
         crate::sparse::quantize_weights(indices, weights, scale)

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::{
-    ExactRecord, FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, StoreConfig,
+    ExactRecord, FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, StoreOptions,
     UltrafineError, UpsertRecord, VerifiedStore,
 };
 
@@ -104,13 +104,12 @@ fn check_all(store: &VerifiedStore, rng: &mut Lcg, label: &str) {
     }
 }
 
-fn open(dir: &Path, config: StoreConfig) -> ultrafine_vec::Result<VerifiedStore> {
-    VerifiedStore::options()
+fn open(dir: &Path, config: StoreOptions) -> ultrafine_vec::Result<VerifiedStore> {
+    config
         .name("s")
         .dim(DIM)
         .metric(Metric::Cosine)
         .mmap(false)
-        .config(config)
         .open_or_create(dir)
 }
 
@@ -118,7 +117,7 @@ fn open(dir: &Path, config: StoreConfig) -> ultrafine_vec::Result<VerifiedStore>
 fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     let tmp = TempDir::new().unwrap();
     let mut rng = Lcg(11);
-    let store = open(tmp.path(), StoreConfig::default().with_wal_max_ops(1 << 20)).unwrap();
+    let store = open(tmp.path(), VerifiedStore::options().wal_max_ops(1 << 20)).unwrap();
     // ~600 records (several 128-slot windows), a third without a sparse part.
     let recs: Vec<UpsertRecord> = (0..600)
         .map(|i| {
@@ -160,13 +159,13 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     let hash = store.state_hash(None).unwrap();
 
     drop(store);
-    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    let store = open(tmp.path(), VerifiedStore::options()).unwrap();
     assert_eq!(store.state_hash(None).unwrap(), hash, "WAL replay");
     check_all(&store, &mut rng, "replayed");
 
     store.checkpoint().unwrap();
     drop(store);
-    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    let store = open(tmp.path(), VerifiedStore::options()).unwrap();
     assert_eq!(store.state_hash(None).unwrap(), hash, "checkpoint reload");
     check_all(&store, &mut rng, "checkpointed");
 
@@ -175,7 +174,7 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     assert_eq!(store.state_hash(None).unwrap(), hash, "compact");
     check_all(&store, &mut rng, "compacted");
     drop(store);
-    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    let store = open(tmp.path(), VerifiedStore::options()).unwrap();
     assert_eq!(store.state_hash(None).unwrap(), hash, "compact reload");
 
     store.clear().unwrap();
@@ -188,7 +187,7 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
             .is_empty()
     );
     drop(store);
-    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    let store = open(tmp.path(), VerifiedStore::options()).unwrap();
     assert_eq!(store.len(), 0);
 }
 
@@ -242,7 +241,7 @@ fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
 #[test]
 fn sparse_scale_is_fixed_per_collection_and_quantizes_at_the_boundary() {
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), StoreConfig::default().with_sparse_scale(100)).unwrap();
+    let store = open(tmp.path(), VerifiedStore::options().sparse_scale(100)).unwrap();
     assert_eq!(store.sparse_scale(), Some(100));
     let v = store
         .quantize_sparse(vec![7, 2, 5], &[0.125, 1.0, 0.004])
@@ -261,33 +260,33 @@ fn sparse_scale_is_fixed_per_collection_and_quantizes_at_the_boundary() {
 
     // Persisted (through the first WAL write's checkpoint): reopening without a scale keeps it,
     // a different one is refused, the same one is accepted.
-    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    let store = open(tmp.path(), VerifiedStore::options()).unwrap();
     assert_eq!(store.sparse_scale(), Some(100));
     drop(store);
     assert!(matches!(
-        open(tmp.path(), StoreConfig::default().with_sparse_scale(10)),
+        open(tmp.path(), VerifiedStore::options().sparse_scale(10)),
         Err(UltrafineError::InvalidParameter(_))
     ));
-    assert!(open(tmp.path(), StoreConfig::default().with_sparse_scale(100)).is_ok());
+    assert!(open(tmp.path(), VerifiedStore::options().sparse_scale(100)).is_ok());
     assert!(
-        StoreConfig::default()
-            .with_sparse_scale(0)
-            .validate()
+        VerifiedStore::options()
+            .sparse_scale(0)
+            .in_memory()
             .is_err()
     );
 
     // A store without a scale adopts one on open, durably.
     let tmp2 = TempDir::new().unwrap();
-    let store = open(tmp2.path(), StoreConfig::default()).unwrap();
+    let store = open(tmp2.path(), VerifiedStore::options()).unwrap();
     assert!(
         store.quantize_sparse(vec![1], &[1.0]).is_err(),
         "no scale yet"
     );
     store.upsert(vec![rec(0, None, json!({}))]).unwrap();
     drop(store);
-    drop(open(tmp2.path(), StoreConfig::default().with_sparse_scale(7)).unwrap());
+    drop(open(tmp2.path(), VerifiedStore::options().sparse_scale(7)).unwrap());
     assert_eq!(
-        open(tmp2.path(), StoreConfig::default())
+        open(tmp2.path(), VerifiedStore::options())
             .unwrap()
             .sparse_scale(),
         Some(7)
@@ -352,7 +351,7 @@ fn sparse_state_hash_is_history_independent_and_export_round_trips() {
 #[test]
 fn missing_or_corrupt_sparse_file_is_detected() {
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), StoreConfig::default()).unwrap();
+    let store = open(tmp.path(), VerifiedStore::options()).unwrap();
     store
         .upsert(vec![rec(
             0,
@@ -372,7 +371,7 @@ fn missing_or_corrupt_sparse_file_is_detected() {
     assert!(store_verify_covers(&gen_path));
     std::fs::remove_file(&file).unwrap();
     assert!(
-        open(tmp.path(), StoreConfig::default()).is_err(),
+        open(tmp.path(), VerifiedStore::options()).is_err(),
         "missing sparse.bin"
     );
     let mut bad = bytes.clone();
@@ -380,11 +379,11 @@ fn missing_or_corrupt_sparse_file_is_detected() {
     bad[n - 2..].fill(0); // a zero weight is not canonical
     std::fs::write(&file, &bad).unwrap();
     assert!(
-        open(tmp.path(), StoreConfig::default()).is_err(),
+        open(tmp.path(), VerifiedStore::options()).is_err(),
         "corrupt sparse.bin"
     );
     std::fs::write(&file, &bytes).unwrap();
-    assert!(open(tmp.path(), StoreConfig::default()).is_ok());
+    assert!(open(tmp.path(), VerifiedStore::options()).is_ok());
 }
 
 fn store_verify_covers(gen_path: &Path) -> bool {
@@ -398,7 +397,7 @@ fn store_verify_covers(gen_path: &Path) -> bool {
 #[test]
 fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
     let tmp_a = TempDir::new().unwrap();
-    let store_a = open(tmp_a.path(), StoreConfig::default()).unwrap();
+    let store_a = open(tmp_a.path(), VerifiedStore::options()).unwrap();
     store_a
         .upsert(vec![rec(
             0,
@@ -410,7 +409,7 @@ fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
     drop(store_a);
 
     let tmp_b = TempDir::new().unwrap();
-    let store_b = open(tmp_b.path(), StoreConfig::default()).unwrap();
+    let store_b = open(tmp_b.path(), VerifiedStore::options()).unwrap();
     store_b
         .upsert(vec![rec(
             0,
@@ -432,7 +431,7 @@ fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
     std::fs::copy(gen_b.join("sparse.bin"), gen_a.join("sparse.bin")).unwrap();
 
     assert!(matches!(
-        open(tmp_a.path(), StoreConfig::default()),
+        open(tmp_a.path(), VerifiedStore::options()),
         Err(UltrafineError::CorruptIndex(msg)) if msg.contains("sparse_nnz")
     ));
 }
@@ -444,7 +443,7 @@ fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
 fn sparse_tail_layers_match_an_unshared_store() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("s");
-    let mut store = open(&dir, StoreConfig::default()).unwrap();
+    let mut store = open(&dir, VerifiedStore::options()).unwrap();
     let oracle = VerifiedStore::in_memory(Some(DIM), Metric::Cosine).unwrap();
     let mut rng = Lcg(11);
     let write = |store: &VerifiedStore, i: usize, rng: &mut Lcg| {
@@ -497,7 +496,7 @@ fn sparse_tail_layers_match_an_unshared_store() {
     store.close().unwrap();
     drop(_pin);
     drop(store);
-    store = open(&dir, StoreConfig::default()).unwrap();
+    store = open(&dir, VerifiedStore::options()).unwrap();
     compare(&store, &mut rng, "reopened");
     store.compact().unwrap();
     oracle.compact().unwrap();

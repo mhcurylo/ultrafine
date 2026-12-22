@@ -325,9 +325,7 @@ mod wal_durability {
     use super::*;
     use serde_json::json;
     use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
-    use ultrafine_vec::{
-        FieldIndexType, FsyncPolicy, Metric, StoreConfig, UpsertRecord, VerifiedStore,
-    };
+    use ultrafine_vec::{FieldIndexType, FsyncPolicy, Metric, UpsertRecord, VerifiedStore};
 
     fn make_upsert_op(id: u64, vec: &[f32]) -> WalOp {
         WalOp::Upsert {
@@ -355,15 +353,14 @@ mod wal_durability {
         let docs = gen_unit_f32(n, dim, 0x5150_1234);
         let q = gen_unit_f32(1, dim, 0x9999_aaaa);
         let tmp = TempDir::new().unwrap();
-        let cfg = StoreConfig::default()
-            .with_fsync_policy(policy)
-            .with_wal_max_bytes(u64::MAX)
-            .with_wal_max_ops(usize::MAX);
-        let store = VerifiedStore::options()
+        let cfg = VerifiedStore::options()
+            .fsync_policy(policy)
+            .wal_max_bytes(u64::MAX)
+            .wal_max_ops(usize::MAX);
+        let store = cfg
             .name("wal_bench")
             .dim(dim)
             .metric(Metric::Cosine)
-            .config(cfg)
             .open_or_create(tmp.path())
             .unwrap();
         let recs: Vec<UpsertRecord> = (0..n)

@@ -8,33 +8,29 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyMapping, PyString};
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
+use ultrafine_vec::FsyncPolicy;
 use ultrafine_vec::widen_f32;
 use ultrafine_vec::{FilterExpr, UltrafineError};
-use ultrafine_vec::{FsyncPolicy, StoreConfig};
 
 /// Records per sync of `fsync_policy="batched"` when `fsync_batch_size` is not given.
 const DEFAULT_FSYNC_BATCH_SIZE: usize = 64;
 
-pub(super) fn build_store_config(
+pub(super) fn parse_fsync_policy(
     fsync_policy: &str,
     fsync_batch_size: Option<usize>,
     fsync_batch_ms: Option<u64>,
-    wal_max_bytes: u64,
-    wal_max_ops: usize,
-    auto_compact_tombstone_ratio: Option<f64>,
-    sparse_scale: Option<u32>,
-) -> PyResult<StoreConfig> {
-    let policy = if fsync_policy.trim().eq_ignore_ascii_case("batched") {
+) -> PyResult<FsyncPolicy> {
+    if fsync_policy.trim().eq_ignore_ascii_case("batched") {
         let max_ops = fsync_batch_size.unwrap_or(DEFAULT_FSYNC_BATCH_SIZE);
         if max_ops == 0 {
             return Err(value_err(
                 "fsync_batch_size must be >= 1 for batched policy",
             ));
         }
-        FsyncPolicy::Batched {
+        Ok(FsyncPolicy::Batched {
             max_ops,
             max_ms: fsync_batch_ms,
-        }
+        })
     } else {
         let policy = fsync_policy.parse::<FsyncPolicy>().map_err(to_py_err)?;
         if fsync_batch_size.is_some() || fsync_batch_ms.is_some() {
@@ -43,20 +39,8 @@ pub(super) fn build_store_config(
                  {fsync_policy:?}"
             )));
         }
-        policy
-    };
-    let mut cfg = StoreConfig::default()
-        .with_fsync_policy(policy)
-        .with_wal_max_bytes(wal_max_bytes)
-        .with_wal_max_ops(wal_max_ops);
-    if let Some(ratio) = auto_compact_tombstone_ratio {
-        cfg = cfg.with_auto_compact(ratio);
+        Ok(policy)
     }
-    if let Some(scale) = sparse_scale {
-        cfg = cfg.with_sparse_scale(scale);
-    }
-    cfg.validate().map_err(to_py_err)?;
-    Ok(cfg)
 }
 
 /// `from_py_with` of every argument that holds a number: `UltrafineValueError` in place of

@@ -41,7 +41,7 @@ Crashes and errors:
 - `durability="wal"` or `"manual"` (Rust `Durability`) replaces `auto_persist`. `mmap` is on by default.
 - Python: options are keyword-only, also in the mem0 adapter, and the directory comes first and is called `path`.
 - Python: searches return named results that still unpack as `hits, certificate`.
-- Rust: `VerifiedStore::options()` replaces the separate constructors. Reads return `Result`. `f32` and `f64` share one set of methods. Sparse and hybrid search have their own option types.
+- Rust: `VerifiedStore::options()` replaces the separate constructors and `StoreConfig`. Reads return `Result`. `f32` and `f64` share one set of methods. Sparse and hybrid search have their own option types.
 - Rust: most public structs and enums are `#[non_exhaustive]`, so later releases can add fields without breaking code.
 - `score` and `raw_score` change in their last digits. `state_hash` changes for every store.
 
@@ -79,7 +79,8 @@ Rust:
 |---|---|
 | `VerifiedStore::new(name, dim, metric, ..)` | `VerifiedStore::options().name(name).dim(dim).metric(metric).in_memory()` |
 | `load(dir, mmap, ..)`, `open_or_create(name, dir, ..)` | `options().mmap(mmap).load(dir)`, `options().name(name).open_or_create(dir)` |
-| `*_with_config(.., c)`, `with_threads(b)` | `options().config(c)`, `options().threads(b)` |
+| `*_with_config(.., c)`, `with_threads(b)` | the settings of `c` on `options()`, `options().threads(b)` |
+| `StoreConfig::default().with_fsync_policy(p)`, `with_wal_max_bytes(n)`, `with_wal_max_ops(n)`, `with_auto_compact(r)`, `with_sparse_scale(s)` | `options().fsync_policy(p)`, `wal_max_bytes(n)`, `wal_max_ops(n)`, `auto_compact_tombstone_ratio(r)`, `sparse_scale(s)` |
 | `StoreManager::open(base_dir, mmap, auto_persist)` | `StoreManager::open(base_dir, options)` |
 | `rig-ultrafine` store constructors | take the same `options` |
 | `get(id)`, `try_get(id)`, `get_sparse(id)` | `get(id)?`, `get(id)?`, `get_sparse(id)?` |

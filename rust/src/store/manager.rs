@@ -46,9 +46,8 @@ pub struct StoreManager {
 impl StoreManager {
     /// Open a manager over `base_dir` (`None`: in-memory collections), loading every store
     /// found in its subdirectories, each under its directory name whatever name its manifest
-    /// holds. `options` supplies `mmap`, `durability`, `config` and
-    /// `threads` for every collection, loaded or created later; its `name`, `dim` and `metric`
-    /// are ignored (each collection has its own).
+    /// holds. `options` applies to every collection, loaded or created later, except its `name`,
+    /// `dim` and `metric`, which are ignored (each collection has its own).
     ///
     /// # Errors
     /// Those of [`StoreOptions::load`] for any collection found; `Io` if `base_dir` cannot be

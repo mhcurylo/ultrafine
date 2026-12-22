@@ -1,12 +1,12 @@
-//! Durability and checkpoint configuration.
+//! Durability, checkpoint and compaction settings.
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, UltrafineError};
 
-/// Default [`StoreConfig::wal_max_bytes`]: 16 MiB.
+/// Default [`crate::StoreOptions::wal_max_bytes`]: 16 MiB.
 pub const DEFAULT_WAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
-/// Default [`StoreConfig::wal_max_ops`].
+/// Default [`crate::StoreOptions::wal_max_ops`].
 pub const DEFAULT_WAL_MAX_OPS: usize = 4096;
 
 /// Durability policy controlling `sync_data()` frequency on WAL appends.
@@ -96,26 +96,15 @@ impl std::fmt::Display for FsyncPolicy {
     }
 }
 
-/// Configuration for `VerifiedStore` durability, WAL checkpoint, and compaction thresholds.
-///
-/// `#[non_exhaustive]`: new knobs may be added in minor releases. Construct via
-/// [`StoreConfig::default`] plus the `with_*` builder methods.
+/// The WAL, compaction and sparse-scale part of [`crate::StoreOptions`], whose setters document
+/// each field.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
-pub struct StoreConfig {
-    /// When WAL appends are synced (default [`FsyncPolicy::EveryOp`]).
-    pub fsync_policy: FsyncPolicy,
-    /// WAL file length, header included, at which the writing call checkpoints.
-    pub wal_max_bytes: u64,
-    /// WAL frames since the last checkpoint at which the writing call checkpoints.
-    pub wal_max_ops: usize,
-    /// Compact once `tombstoned / total slots >= ratio`, in `(0.0, 1.0]`; `None`: never
-    /// automatically.
-    pub auto_compact_tombstone_ratio: Option<f64>,
-    /// Integer scale of float sparse weights (`round_ties_even(w·scale)` → `u16`), fixed for the
-    /// collection's lifetime once persisted in the manifest. `None` keeps the stored one (or
-    /// leaves the store integer-only).
-    pub sparse_scale: Option<u32>,
+pub(crate) struct StoreConfig {
+    pub(crate) fsync_policy: FsyncPolicy,
+    pub(crate) wal_max_bytes: u64,
+    pub(crate) wal_max_ops: usize,
+    pub(crate) auto_compact_tombstone_ratio: Option<f64>,
+    pub(crate) sparse_scale: Option<u32>,
 }
 
 impl Default for StoreConfig {
@@ -131,48 +120,9 @@ impl Default for StoreConfig {
 }
 
 impl StoreConfig {
-    /// Set the WAL durability policy.
-    #[must_use]
-    pub fn with_fsync_policy(mut self, policy: FsyncPolicy) -> Self {
-        self.fsync_policy = policy;
-        self
-    }
-
-    /// Set the collection's sparse weight scale (see [`crate::VerifiedStore::quantize_sparse`]).
-    #[must_use]
-    pub fn with_sparse_scale(mut self, scale: u32) -> Self {
-        self.sparse_scale = Some(scale);
-        self
-    }
-
-    /// Set the WAL byte size that triggers a checkpoint rollover.
-    #[must_use]
-    pub fn with_wal_max_bytes(mut self, bytes: u64) -> Self {
-        self.wal_max_bytes = bytes;
-        self
-    }
-
-    /// Set the WAL op count that triggers a checkpoint rollover.
-    #[must_use]
-    pub fn with_wal_max_ops(mut self, ops: usize) -> Self {
-        self.wal_max_ops = ops;
-        self
-    }
-
-    /// Enable auto-compaction at the given tombstone ratio (validated in `(0.0, 1.0]` on open).
-    #[must_use]
-    pub fn with_auto_compact(mut self, tombstone_ratio: f64) -> Self {
-        self.auto_compact_tombstone_ratio = Some(tombstone_ratio);
-        self
-    }
-
-    /// Validate configuration parameters: `auto_compact_tombstone_ratio` in `(0.0, 1.0]`,
-    /// `sparse_scale` positive, `Batched { max_ops }` at least 1.
-    ///
-    /// # Errors
     /// `InvalidParameter` for a ratio outside `(0.0, 1.0]`, `sparse_scale == Some(0)` or
     /// `FsyncPolicy::Batched { max_ops: 0, .. }`.
-    pub fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if let FsyncPolicy::Batched { max_ops: 0, .. } = self.fsync_policy {
             return Err(UltrafineError::InvalidParameter(
                 "batched fsync_policy needs max_ops >= 1".to_string(),

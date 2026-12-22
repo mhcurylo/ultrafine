@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::convert::{
-    Rows, Vectors2D, arg, build_store_config, extract_vector_f32_or_f64, extract_vectors_2d,
-    object_to_json, parse_filter, payloads_from_py, string_map,
+    Rows, Vectors2D, arg, extract_vector_f32_or_f64, extract_vectors_2d, object_to_json,
+    parse_filter, parse_fsync_policy, payloads_from_py, string_map,
 };
 use crate::errors::{DetachChecked, to_py_err, value_err};
 use crate::ids::{GivenId, PyId, py_ids, record_ids, returned_ids};
@@ -21,7 +21,7 @@ use pyo3::types::{PyBytes, PyString};
 use ultrafine_vec::FieldIndexType;
 use ultrafine_vec::SparseVector;
 use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
-use ultrafine_vec::{Durability, StoreConfig, StoreOptions, ThreadBudget, threads_from};
+use ultrafine_vec::{Durability, FsyncPolicy, StoreOptions, ThreadBudget, threads_from};
 use ultrafine_vec::{
     ExactRecord, ExactVector, HybridSearchOptions, ListCursor, Metric, RecordId, ScrubCursor,
     SearchOptions, SparseSearchOptions, UpsertRecord, VerifiedStore as RustStore,
@@ -175,13 +175,13 @@ fn thread_budget(threads: Option<usize>) -> PyResult<ThreadBudget> {
 fn store_options(
     durability: &str,
     mmap: bool,
-    config: StoreConfig,
+    fsync_policy: FsyncPolicy,
     threads: Option<usize>,
 ) -> PyResult<StoreOptions> {
     Ok(RustStore::options()
         .durability(durability.parse::<Durability>().map_err(to_py_err)?)
         .mmap(mmap)
-        .config(config)
+        .fsync_policy(fsync_policy)
         .threads(thread_budget(threads)?))
 }
 
@@ -223,16 +223,12 @@ impl PyVerifiedStore {
         #[pyo3(from_py_with = arg)] sparse_scale: Option<u32>,
         #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Self> {
-        let cfg = build_store_config(
-            fsync_policy,
-            fsync_batch_size,
-            fsync_batch_ms,
-            wal_max_bytes,
-            wal_max_ops,
-            auto_compact_tombstone_ratio,
-            sparse_scale,
-        )?;
-        let opts = store_options(durability, mmap, cfg, threads)?
+        let policy = parse_fsync_policy(fsync_policy, fsync_batch_size, fsync_batch_ms)?;
+        let opts = store_options(durability, mmap, policy, threads)?
+            .wal_max_bytes(wal_max_bytes)
+            .wal_max_ops(wal_max_ops)
+            .auto_compact_tombstone_ratio(auto_compact_tombstone_ratio)
+            .sparse_scale(sparse_scale)
             .name(name)
             .dim(dim)
             .metric(metric.parse::<Metric>().map_err(to_py_err)?);
@@ -276,16 +272,12 @@ impl PyVerifiedStore {
         #[pyo3(from_py_with = arg)] sparse_scale: Option<u32>,
         #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Self> {
-        let cfg = build_store_config(
-            fsync_policy,
-            fsync_batch_size,
-            fsync_batch_ms,
-            wal_max_bytes,
-            wal_max_ops,
-            auto_compact_tombstone_ratio,
-            sparse_scale,
-        )?;
-        let opts = store_options(durability, mmap, cfg, threads)?;
+        let policy = parse_fsync_policy(fsync_policy, fsync_batch_size, fsync_batch_ms)?;
+        let opts = store_options(durability, mmap, policy, threads)?
+            .wal_max_bytes(wal_max_bytes)
+            .wal_max_ops(wal_max_ops)
+            .auto_compact_tombstone_ratio(auto_compact_tombstone_ratio)
+            .sparse_scale(sparse_scale);
         let inner = py.detach_checked(|| opts.load(&path)).map_err(to_py_err)?;
         Ok(Self::registered(inner))
     }
@@ -369,16 +361,12 @@ impl PyVerifiedStore {
         #[pyo3(from_py_with = arg)] sparse_scale: Option<u32>,
         #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Self> {
-        let cfg = build_store_config(
-            fsync_policy,
-            fsync_batch_size,
-            fsync_batch_ms,
-            wal_max_bytes,
-            wal_max_ops,
-            auto_compact_tombstone_ratio,
-            sparse_scale,
-        )?;
-        let mut opts = store_options(durability, mmap, cfg, threads)?
+        let policy = parse_fsync_policy(fsync_policy, fsync_batch_size, fsync_batch_ms)?;
+        let mut opts = store_options(durability, mmap, policy, threads)?
+            .wal_max_bytes(wal_max_bytes)
+            .wal_max_ops(wal_max_ops)
+            .auto_compact_tombstone_ratio(auto_compact_tombstone_ratio)
+            .sparse_scale(sparse_scale)
             .name(name)
             .dim(dim);
         if let Some(m) = metric {

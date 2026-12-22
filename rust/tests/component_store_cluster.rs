@@ -6,8 +6,8 @@
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, Metric, SearchOptions, SparseVector, StoreConfig, StoredRecord,
-    UltrafineError, UpsertRecord, VerifiedStore,
+    FieldIndexType, FilterExpr, Metric, SearchOptions, SparseVector, StoredRecord, UltrafineError,
+    UpsertRecord, VerifiedStore,
 };
 
 mod common;
@@ -327,13 +327,13 @@ fn cluster_by_rejects_an_unindexed_field_and_read_only_handles() {
 fn cluster_key_persists_and_auto_compaction_keeps_clustering() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("s");
-    let config = StoreConfig::default().with_auto_compact(0.2);
+    let config = VerifiedStore::options().auto_compact_tombstone_ratio(0.2);
     let (before, hash) = {
-        let store = VerifiedStore::options()
+        let store = config
+            .clone()
             .name("p")
             .dim(DIM)
             .metric(Metric::Cosine)
-            .config(config)
             .open_or_create(&dir)
             .unwrap();
         populated(&store, 400);
@@ -359,11 +359,10 @@ fn cluster_key_persists_and_auto_compaction_keeps_clustering() {
     );
     drop(ro);
 
-    let store = VerifiedStore::options()
+    let store = config
         .name("p")
         .dim(DIM)
         .metric(Metric::Cosine)
-        .config(config)
         .open_or_create(&dir)
         .unwrap();
     assert_eq!(store.cluster_key().as_deref(), Some("tenant"));

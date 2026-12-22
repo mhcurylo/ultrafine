@@ -168,7 +168,7 @@ impl WalWriter {
     }
 
     #[must_use]
-    pub fn should_checkpoint(&self, cfg: &StoreConfig) -> bool {
+    pub(crate) fn should_checkpoint(&self, cfg: &StoreConfig) -> bool {
         self.bytes_written >= cfg.wal_max_bytes || self.ops_written >= cfg.wal_max_ops
     }
 }

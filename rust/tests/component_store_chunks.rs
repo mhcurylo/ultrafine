@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, StoreConfig,
-    UltrafineError, UpsertRecord, VerifiedStore,
+    FieldIndexType, FilterExpr, ManualClock, Metric, SearchOptions, SparseVector, UltrafineError,
+    UpsertRecord, VerifiedStore,
 };
 
 const DIM: usize = 8;
@@ -39,13 +39,12 @@ fn rec(id: &str, seed: u64, payload: Value) -> UpsertRecord {
 }
 
 fn open(dir: &Path, mmap: bool) -> VerifiedStore {
-    let cfg = StoreConfig::default().with_wal_max_ops(37);
-    let s = VerifiedStore::options()
+    let cfg = VerifiedStore::options().wal_max_ops(37);
+    let s = cfg
         .name("c")
         .dim(DIM)
         .metric(Metric::Cosine)
         .mmap(mmap)
-        .config(cfg)
         .open_or_create(dir)
         .unwrap();
     s.set_clock(Arc::new(ManualClock::new(1_000)));

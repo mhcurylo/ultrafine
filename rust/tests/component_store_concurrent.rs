@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use ultrafine_vec::{Metric, SearchOptions, StoreConfig, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
 
 const DIM: usize = 12;
 const STEPS: usize = 400;
@@ -192,13 +192,12 @@ fn preload(store: &VerifiedStore, n: usize) {
 fn readers_see_whole_prefixes_across_checkpoints() {
     for (use_mmap, base) in [(false, 0), (true, 0), (false, 1100), (true, 1100)] {
         let tmp = TempDir::new().unwrap();
-        let cfg = StoreConfig::default().with_wal_max_ops(13);
-        let store = VerifiedStore::options()
+        let cfg = VerifiedStore::options().wal_max_ops(13);
+        let store = cfg
             .name("c")
             .dim(DIM)
             .metric(Metric::Cosine)
             .mmap(use_mmap)
-            .config(cfg)
             .open_or_create(tmp.path())
             .unwrap();
         preload(&store, base);

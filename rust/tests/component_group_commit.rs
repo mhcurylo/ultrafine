@@ -17,7 +17,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
 use ultrafine_vec::{
-    FsyncPolicy, Metric, SearchOptions, StoreConfig, UltrafineError, UpsertRecord, VerifiedStore,
+    FsyncPolicy, Metric, SearchOptions, StoreOptions, UltrafineError, UpsertRecord, VerifiedStore,
     inject_apply_panic, inject_sync_delay_ms, inject_sync_failure,
 };
 
@@ -38,13 +38,11 @@ fn rec(id: &str, i: usize) -> UpsertRecord {
         .with_payload(json!({ "i": i }))
 }
 
-fn open(dir: &Path, cfg: StoreConfig) -> VerifiedStore {
-    VerifiedStore::options()
-        .name("g")
+fn open(dir: &Path, cfg: StoreOptions) -> VerifiedStore {
+    cfg.name("g")
         .dim(DIM)
         .metric(Metric::Cosine)
         .mmap(false)
-        .config(cfg)
         .open_or_create(dir)
         .unwrap()
 }
@@ -132,23 +130,21 @@ fn policy_names_parse() {
 fn batched_with_zero_max_ops_is_refused_at_open() {
     let _serial = serial();
     let tmp = TempDir::new().unwrap();
-    let zero = StoreConfig::default().with_fsync_policy(FsyncPolicy::Batched {
+    let zero = VerifiedStore::options().fsync_policy(FsyncPolicy::Batched {
         max_ops: 0,
         max_ms: Some(5),
     });
-    let try_open = |cfg| {
-        VerifiedStore::options()
-            .name("g")
+    let try_open = |cfg: StoreOptions| {
+        cfg.name("g")
             .dim(DIM)
             .metric(Metric::Cosine)
-            .config(cfg)
             .open_or_create(tmp.path())
     };
     assert!(matches!(
-        try_open(zero),
+        try_open(zero.clone()),
         Err(UltrafineError::InvalidParameter(m)) if m.contains("max_ops")
     ));
-    open(tmp.path(), StoreConfig::default()).close().unwrap();
+    open(tmp.path(), VerifiedStore::options()).close().unwrap();
     assert!(matches!(
         try_open(zero),
         Err(UltrafineError::InvalidParameter(_))
@@ -162,9 +158,9 @@ fn batched_with_zero_max_ops_is_refused_at_open() {
 fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
     let _serial = serial();
     let tmp = TempDir::new().unwrap();
-    let cfg = StoreConfig::default()
-        .with_fsync_policy(FsyncPolicy::GroupCommit)
-        .with_wal_max_ops(37);
+    let cfg = VerifiedStore::options()
+        .fsync_policy(FsyncPolicy::GroupCommit)
+        .wal_max_ops(37);
     let store = Arc::new(open(tmp.path(), cfg));
     const THREADS: usize = 8;
     const PER: usize = 60;
@@ -198,7 +194,7 @@ fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
     store.close().unwrap();
     drop(store);
 
-    let re = open(tmp.path(), StoreConfig::default());
+    let re = open(tmp.path(), VerifiedStore::options());
     assert_eq!(ids(&re), want);
     assert_eq!(re.state_hash(Some(0)).unwrap(), live_hash);
     assert_eq!(re.last_seq(), seq);
@@ -211,7 +207,7 @@ fn concurrent_group_commit_keeps_every_acked_call_across_rotations() {
 fn torn_multi_record_call_is_dropped_whole() {
     let _serial = serial();
     let tmp = TempDir::new().unwrap();
-    let cfg = StoreConfig::default().with_fsync_policy(FsyncPolicy::GroupCommit);
+    let cfg = VerifiedStore::options().fsync_policy(FsyncPolicy::GroupCommit);
     let s = open(tmp.path(), cfg);
     s.upsert(vec![rec("first", 0)]).unwrap();
     s.upsert(vec![rec("solo", 1)]).unwrap();
@@ -224,7 +220,7 @@ fn torn_multi_record_call_is_dropped_whole() {
     let wal = tmp.path().join(wal_file_name(gen_id));
     let bytes = fs::read(&wal).unwrap();
     fs::write(&wal, &bytes[..bytes.len() - 3]).unwrap();
-    let re = open(tmp.path(), StoreConfig::default());
+    let re = open(tmp.path(), VerifiedStore::options());
     assert_eq!(
         ids(&re),
         ["first", "solo"].iter().map(|s| s.to_string()).collect()
@@ -233,7 +229,7 @@ fn torn_multi_record_call_is_dropped_whole() {
     re.upsert(vec![rec("d", 5)]).unwrap();
     re.close().unwrap();
     drop(re);
-    let re2 = open(tmp.path(), StoreConfig::default());
+    let re2 = open(tmp.path(), VerifiedStore::options());
     assert_eq!(
         ids(&re2),
         ["d", "first", "solo"]
@@ -252,7 +248,7 @@ fn fresh_store_creates_wal_before_the_manifest_names_it() {
     let tmp = TempDir::new().unwrap();
     let s = open(
         tmp.path(),
-        StoreConfig::default().with_fsync_policy(FsyncPolicy::GroupCommit),
+        VerifiedStore::options().fsync_policy(FsyncPolicy::GroupCommit),
     );
     let m = read_manifest(tmp.path()).unwrap();
     assert_eq!(
@@ -308,7 +304,7 @@ fn panic_while_applying_poisons_reads_and_writes() {
         FsyncPolicy::None,
     ] {
         let tmp = TempDir::new().unwrap();
-        let s = open(tmp.path(), StoreConfig::default().with_fsync_policy(policy));
+        let s = open(tmp.path(), VerifiedStore::options().fsync_policy(policy));
         s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
         inject_apply_panic();
         let caught =
@@ -324,7 +320,7 @@ fn panic_while_applying_poisons_reads_and_writes() {
         );
         s.close().unwrap();
         drop(s);
-        let re = open(tmp.path(), StoreConfig::default());
+        let re = open(tmp.path(), VerifiedStore::options());
         let want: BTreeSet<String> = ["x", "y", "z"].iter().map(|s| s.to_string()).collect();
         assert_eq!(ids(&re), want, "{policy:?}");
     }
@@ -337,7 +333,7 @@ fn failed_wal_sync_poisons_the_handle_for_every_policy() {
     let _serial = serial();
     for policy in [FsyncPolicy::EveryOp, FsyncPolicy::GroupCommit] {
         let tmp = TempDir::new().unwrap();
-        let s = open(tmp.path(), StoreConfig::default().with_fsync_policy(policy));
+        let s = open(tmp.path(), VerifiedStore::options().fsync_policy(policy));
         s.upsert(vec![rec("x", 0)]).unwrap();
         s.upsert(vec![rec("y", 1)]).unwrap();
         inject_sync_failure(Some(0));
@@ -355,7 +351,7 @@ fn failed_wal_sync_poisons_the_handle_for_every_policy() {
         );
         drop(s);
         // "z" reached the page cache (no real fsync in tests): an unacked write may survive.
-        let re = open(tmp.path(), StoreConfig::default());
+        let re = open(tmp.path(), VerifiedStore::options());
         assert!(ids(&re).is_superset(&["x", "y"].iter().map(|s| s.to_string()).collect()));
     }
 }
@@ -366,7 +362,7 @@ fn failed_checkpoint_poisons_and_failed_close_still_closes() {
     let tmp = TempDir::new().unwrap();
     let s = open(
         tmp.path(),
-        StoreConfig::default().with_fsync_policy(FsyncPolicy::None),
+        VerifiedStore::options().fsync_policy(FsyncPolicy::None),
     );
     s.upsert(vec![rec("x", 0)]).unwrap();
     inject_sync_failure(Some(0));
@@ -378,7 +374,7 @@ fn failed_checkpoint_poisons_and_failed_close_still_closes() {
     // A failing final sync in close(): the error is returned, the store is closed anyway.
     let s = open(
         tmp.path(),
-        StoreConfig::default().with_fsync_policy(FsyncPolicy::None),
+        VerifiedStore::options().fsync_policy(FsyncPolicy::None),
     );
     s.upsert(vec![rec("y", 1)]).unwrap();
     inject_sync_failure(Some(0));
@@ -386,7 +382,7 @@ fn failed_checkpoint_poisons_and_failed_close_still_closes() {
     assert!(s.is_closed());
     assert!(s.close().is_ok());
     drop(s);
-    let re = open(tmp.path(), StoreConfig::default());
+    let re = open(tmp.path(), VerifiedStore::options());
     assert!(re.get(rid("y")).unwrap().is_some());
 }
 
@@ -397,7 +393,7 @@ fn failed_compaction_poisons() {
     let _serial = serial();
     for ok_before in 0.. {
         let tmp = TempDir::new().unwrap();
-        let s = open(tmp.path(), StoreConfig::default());
+        let s = open(tmp.path(), VerifiedStore::options());
         s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
         s.delete(&[rid("y")]).unwrap();
         inject_sync_failure(Some(ok_before));
@@ -413,7 +409,7 @@ fn failed_compaction_poisons() {
         );
         assert_fully_poisoned(&s, &tmp.path().join("dest"));
         drop(s);
-        let re = open(tmp.path(), StoreConfig::default());
+        let re = open(tmp.path(), VerifiedStore::options());
         assert_eq!(ids(&re), BTreeSet::from(["x".to_string()]), "{ok_before}");
     }
 }
@@ -426,7 +422,7 @@ fn failed_checkpoint_or_save_at_every_sync_loses_no_record() {
     for save in [false, true] {
         for ok_before in 0.. {
             let tmp = TempDir::new().unwrap();
-            let s = open(tmp.path(), StoreConfig::default());
+            let s = open(tmp.path(), VerifiedStore::options());
             s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
             s.checkpoint().unwrap();
             s.upsert(vec![rec("z", 2)]).unwrap();
@@ -449,7 +445,7 @@ fn failed_checkpoint_or_save_at_every_sync_loses_no_record() {
                 assert_fully_poisoned(&s, &tmp.path().join("dest"));
             }
             drop(s);
-            let re = open(tmp.path(), StoreConfig::default());
+            let re = open(tmp.path(), VerifiedStore::options());
             assert_eq!(
                 ids(&re),
                 ["x", "y", "z"].iter().map(|s| s.to_string()).collect(),
@@ -466,7 +462,7 @@ fn group_commit_waiter_after_failed_leader_is_poisoned() {
     let tmp = TempDir::new().unwrap();
     let s = Arc::new(open(
         tmp.path(),
-        StoreConfig::default().with_fsync_policy(FsyncPolicy::GroupCommit),
+        VerifiedStore::options().fsync_policy(FsyncPolicy::GroupCommit),
     ));
     s.upsert(vec![rec("x", 0)]).unwrap();
     inject_sync_failure(Some(0));
@@ -504,7 +500,7 @@ fn batched_max_ms_and_drop_sync() {
         max_ops: 1_000_000,
         max_ms: None,
     };
-    let s = open(tmp.path(), StoreConfig::default().with_fsync_policy(lazy));
+    let s = open(tmp.path(), VerifiedStore::options().fsync_policy(lazy));
     s.upsert(vec![rec("x", 0)]).unwrap();
     inject_sync_failure(Some(0));
     s.upsert(vec![rec("y", 1)]).unwrap(); // no sync due
@@ -516,7 +512,7 @@ fn batched_max_ms_and_drop_sync() {
         max_ops: 1_000_000,
         max_ms: Some(0),
     };
-    let s = open(tmp.path(), StoreConfig::default().with_fsync_policy(aged));
+    let s = open(tmp.path(), VerifiedStore::options().fsync_policy(aged));
     assert_eq!(ids(&s).len(), 2);
     s.upsert(vec![rec("z", 2)]).unwrap(); // pending since now: age 0 >= 0, sync
     inject_sync_failure(Some(0));
@@ -539,7 +535,7 @@ fn batched_sync_runs_outside_the_store_lock() {
     };
     let s = Arc::new(open(
         tmp.path(),
-        StoreConfig::default().with_fsync_policy(every),
+        VerifiedStore::options().fsync_policy(every),
     ));
     s.upsert(vec![rec("x", 0)]).unwrap();
     const SYNC_MS: u64 = 400;
@@ -578,7 +574,7 @@ fn batched_sync_runs_outside_the_store_lock() {
 fn every_op_sync_runs_outside_the_store_lock_before_the_write_is_visible() {
     let _serial = serial();
     let tmp = TempDir::new().unwrap();
-    let s = Arc::new(open(tmp.path(), StoreConfig::default()));
+    let s = Arc::new(open(tmp.path(), VerifiedStore::options()));
     s.upsert(vec![rec("x", 0)]).unwrap();
     let wal = tmp.path().join(read_manifest(tmp.path()).unwrap().wal_file);
     let wal_len = || fs::metadata(&wal).unwrap().len();
@@ -625,7 +621,7 @@ fn every_op_sync_runs_outside_the_store_lock_before_the_write_is_visible() {
 fn search_runs_during_compaction_and_writes_wait() {
     let _serial = serial();
     let tmp = TempDir::new().unwrap();
-    let s = Arc::new(open(tmp.path(), StoreConfig::default()));
+    let s = Arc::new(open(tmp.path(), VerifiedStore::options()));
     s.upsert((0..20).map(|i| rec(&format!("d{i}"), i)).collect())
         .unwrap();
     s.delete(&[rid("d0")]).unwrap();
@@ -669,7 +665,7 @@ fn search_runs_during_compaction_and_writes_wait() {
     assert_eq!(s.len(), 20);
     assert!(s.get(rid("late")).unwrap().is_some() && s.get(rid("d0")).unwrap().is_none());
     drop(s);
-    let reopened = open(tmp.path(), StoreConfig::default());
+    let reopened = open(tmp.path(), VerifiedStore::options());
     assert_eq!(reopened.len(), 20);
 }
 
@@ -681,7 +677,7 @@ fn open_syncs_a_replayed_tail() {
     let tmp = TempDir::new().unwrap();
     let s = open(
         tmp.path(),
-        StoreConfig::default().with_fsync_policy(FsyncPolicy::None),
+        VerifiedStore::options().fsync_policy(FsyncPolicy::None),
     );
     s.upsert(vec![rec("x", 0)]).unwrap();
     s.upsert(vec![rec("y", 1)]).unwrap();
@@ -698,7 +694,7 @@ fn open_syncs_a_replayed_tail() {
         .err()
         .expect("open must sync the replayed tail");
     assert!(matches!(err, UltrafineError::Io(_)), "{err}");
-    let re = open(&crashed, StoreConfig::default());
+    let re = open(&crashed, VerifiedStore::options());
     assert_eq!(ids(&re).len(), 2);
     drop(s);
 }
@@ -708,7 +704,7 @@ fn open_syncs_a_replayed_tail() {
 fn at_seq_respects_call_boundaries() {
     let _serial = serial();
     let tmp = TempDir::new().unwrap();
-    let s = open(tmp.path(), StoreConfig::default());
+    let s = open(tmp.path(), VerifiedStore::options());
     s.upsert(vec![rec("x", 0)]).unwrap();
     s.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
     let end = s.last_seq();
@@ -945,7 +941,7 @@ fn fold_cut_inside_a_vector_part() {
 fn failed_index_checkpoint_poisons() {
     let _serial = serial();
     let tmp = TempDir::new().unwrap();
-    let s = open(tmp.path(), StoreConfig::default());
+    let s = open(tmp.path(), VerifiedStore::options());
     s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
     inject_sync_failure(Some(0));
     let err = s
@@ -956,7 +952,7 @@ fn failed_index_checkpoint_poisons() {
     inject_sync_failure(None);
     s.close().unwrap();
     drop(s);
-    let re = open(tmp.path(), StoreConfig::default());
+    let re = open(tmp.path(), VerifiedStore::options());
     assert_eq!(ids(&re), ["x", "y"].iter().map(|s| s.to_string()).collect());
 }
 
@@ -1001,7 +997,7 @@ fn clear_during_disk_fold() {
 fn torn_batch_is_dropped_whole_at_every_cut_and_damaged_frame() {
     let _serial = serial();
     let tmp = TempDir::new().unwrap();
-    let cfg = StoreConfig::default().with_fsync_policy(FsyncPolicy::EveryOp);
+    let cfg = VerifiedStore::options().fsync_policy(FsyncPolicy::EveryOp);
     let s = open(tmp.path(), cfg);
     s.upsert(vec![rec("first", 0)]).unwrap();
     s.upsert(vec![rec("solo", 1)]).unwrap();
@@ -1036,7 +1032,7 @@ fn torn_batch_is_dropped_whole_at_every_cut_and_damaged_frame() {
     }
     for (what, bytes) in cases {
         fs::write(&wal, &bytes).unwrap();
-        let re = open(tmp.path(), StoreConfig::default());
+        let re = open(tmp.path(), VerifiedStore::options());
         assert_eq!(ids(&re), want, "{what}");
         assert_eq!(re.gen_id(), gen_id, "{what}: replay stays on the same WAL");
         re.close().unwrap();
@@ -1044,6 +1040,6 @@ fn torn_batch_is_dropped_whole_at_every_cut_and_damaged_frame() {
     }
     // Control: the intact WAL recovers the batch.
     fs::write(&wal, &pristine).unwrap();
-    let re = open(tmp.path(), StoreConfig::default());
+    let re = open(tmp.path(), VerifiedStore::options());
     assert_eq!(ids(&re).len(), 5);
 }
