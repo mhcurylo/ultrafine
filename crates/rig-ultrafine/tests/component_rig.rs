@@ -556,15 +556,6 @@ async fn component_failed_replacement_keeps_the_document() {
         vecs.iter().map(embedding).collect()
     };
     let doc = |id: &str, v: i32| serde_json::json!({"id": id, "v": v});
-    let versions = || -> Vec<(String, i64)> {
-        let records = store.store().list(None, None).unwrap();
-        let version = |r: &ultrafine_vec::StoredRecord| {
-            (r.doc_id.clone().unwrap(), r.payload["v"].as_i64().unwrap())
-        };
-        let mut all: Vec<_> = records.iter().map(version).collect();
-        all.sort();
-        all
-    };
     let of = |v: &[(&str, i64)]| -> Vec<(String, i64)> {
         v.iter().map(|&(id, v)| (id.to_string(), v)).collect()
     };
@@ -576,7 +567,7 @@ async fn component_failed_replacement_keeps_the_document() {
         .await
         .unwrap();
     let before = of(&[("a", 1), ("a", 1), ("a", 1), ("b", 1)]);
-    assert_eq!(versions(), before);
+    assert_eq!(stored_versions(&store), before);
 
     for bad in [vec![1.0; 3], vec![f64::NAN; 384]] {
         let batch = vec![
@@ -584,15 +575,100 @@ async fn component_failed_replacement_keeps_the_document() {
             (doc("b", 2), embeddings(&[bad])),
         ];
         store.insert_documents(batch).await.unwrap_err();
-        assert_eq!(versions(), before);
+        assert_eq!(stored_versions(&store), before);
     }
 
     let one = vec![(doc("a", 2), embeddings(&data.doc_vecs[..1]))];
     store.insert_documents(one).await.unwrap();
-    assert_eq!(versions(), of(&[("a", 2), ("b", 1)]));
+    assert_eq!(stored_versions(&store), of(&[("a", 2), ("b", 1)]));
     let none = vec![(doc("a", 3), Vec::new())];
     store.insert_documents(none).await.unwrap();
-    assert_eq!(versions(), of(&[("b", 1)]));
+    assert_eq!(stored_versions(&store), of(&[("b", 1)]));
+}
+
+/// `(doc_id, "v")` of every stored record, sorted.
+fn stored_versions(store: &UltrafineVectorStore) -> Vec<(String, i64)> {
+    let records = store.store().list(None, None).unwrap();
+    let mut all: Vec<_> = records
+        .iter()
+        .map(|r| (r.doc_id.clone().unwrap(), r.payload["v"].as_i64().unwrap()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// The last of several documents with one id in a call is stored, and nothing of the others.
+#[tokio::test]
+async fn component_last_document_of_an_id_wins_within_a_call() {
+    let data = load_fixture();
+    let store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options().dim(384),
+        FixtureTransport::from_fixture(&data).into_model(),
+    )
+    .unwrap();
+    let doc = |v: i32, n: usize| {
+        let embedding = |vec: &Vec<f64>| Embedding {
+            document: "d".into(),
+            vec: vec.clone(),
+        };
+        let embeddings: Vec<_> = data.doc_vecs[..n].iter().map(embedding).collect();
+        (serde_json::json!({"id": "a", "v": v}), embeddings)
+    };
+    store
+        .insert_documents(vec![doc(1, 3), doc(2, 1)])
+        .await
+        .unwrap();
+    assert_eq!(stored_versions(&store), [("a".to_string(), 2)]);
+    store
+        .insert_documents(vec![doc(3, 1), doc(4, 0)])
+        .await
+        .unwrap();
+    assert!(store.store().is_empty());
+}
+
+/// Integer ids identify a document like their decimal text; other `id` values do not.
+#[tokio::test]
+async fn component_integer_document_ids_replace() {
+    let data = load_fixture();
+    let store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options().dim(384),
+        FixtureTransport::from_fixture(&data).into_model(),
+    )
+    .unwrap();
+    let insert = async |id: serde_json::Value, v: i32| {
+        let embedding = Embedding {
+            document: "d".into(),
+            vec: data.doc_vecs[0].clone(),
+        };
+        let doc = serde_json::json!({"id": id, "v": v});
+        store
+            .insert_documents(vec![(doc, vec![embedding])])
+            .await
+            .unwrap();
+    };
+    for (id, v) in [
+        (7.into(), 1),
+        (7.into(), 2),
+        ((-1).into(), 1),
+        (u64::MAX.into(), 1),
+    ] {
+        insert(id, v).await;
+    }
+    let mut want = vec![
+        ("-1".to_string(), 1),
+        (u64::MAX.to_string(), 1),
+        ("7".to_string(), 2),
+    ];
+    assert_eq!(stored_versions(&store), want);
+    insert("7".into(), 3).await;
+    want[2].1 = 3;
+    assert_eq!(stored_versions(&store), want);
+
+    for id in [serde_json::json!(7.5), serde_json::json!(null)] {
+        insert(id.clone(), 4).await;
+        insert(id, 4).await;
+    }
+    assert_eq!(store.store().len(), 7);
 }
 
 #[tokio::test]

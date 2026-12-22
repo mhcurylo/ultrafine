@@ -276,16 +276,17 @@ impl UltrafineVectorStore {
 /// a struct or a map, not a `String` or a number. `insert_documents` fails with
 /// [`VectorStoreError::DatastoreError`] for any other document.
 ///
-/// A document whose `id` field is a string replaces the stored document of that id, with all its
-/// embeddings; any other document is added. One call is one write: if it fails, the stored
-/// documents are unchanged.
+/// A document whose `id` field is a string or an integer replaces the stored document of that id,
+/// with all its embeddings; any other document is added. The integer `7` and the string `"7"` are
+/// the same id. Of several documents with one id in a call, the last is stored. One call is one
+/// write: if it fails, the stored documents are unchanged.
 impl InsertDocuments for UltrafineVectorStore {
     async fn insert_documents<Doc: Serialize + Embed + WasmCompatSend>(
         &self,
         documents: Vec<(Doc, Vec<Embedding>)>,
     ) -> Result<(), VectorStoreError> {
-        let mut records = Vec::new();
-        let mut doc_ids = Vec::new();
+        let mut docs = Vec::with_capacity(documents.len());
+        let mut last = HashMap::with_capacity(documents.len());
         for (doc, embeddings) in documents {
             let json_doc = serde_json::to_value(&doc)?;
             if !json_doc.is_object() {
@@ -297,12 +298,19 @@ impl InsertDocuments for UltrafineVectorStore {
                     ),
                 ));
             }
-            let doc_id = json_doc
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| Uuid::new_v4().to_string());
-            doc_ids.push(doc_id.clone());
+            let doc_id = match json_doc.get("id") {
+                Some(Value::String(id)) => id.clone(),
+                Some(Value::Number(id)) if id.is_i64() || id.is_u64() => id.to_string(),
+                _ => Uuid::new_v4().to_string(),
+            };
+            last.insert(doc_id.clone(), docs.len());
+            docs.push((doc_id, json_doc, embeddings));
+        }
+        let mut records = Vec::new();
+        for (i, (doc_id, json_doc, embeddings)) in docs.into_iter().enumerate() {
+            if last[&doc_id] != i {
+                continue;
+            }
             for (idx, emb) in embeddings.into_iter().enumerate() {
                 records.push(
                     UpsertRecord::<f64>::new(emb.vec)
@@ -312,6 +320,7 @@ impl InsertDocuments for UltrafineVectorStore {
                 );
             }
         }
+        let doc_ids: Vec<String> = last.into_keys().collect();
         let store = Arc::clone(&self.store);
         blocking(move || store.replace_documents(&doc_ids, records).map(drop))
             .await?
