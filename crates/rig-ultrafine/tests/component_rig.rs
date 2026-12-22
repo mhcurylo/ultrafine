@@ -493,30 +493,49 @@ async fn component_multi_embedding_dedup_no_id_and_samples_range() {
     ));
 }
 
-/// Payloads are JSON objects, documents need not be: a `String` comes back as inserted.
+/// A document that is not a JSON object fails the whole call before anything is deleted or
+/// written, also when an earlier document of the batch replaces a stored one.
 #[tokio::test]
-async fn component_string_documents_round_trip() {
+async fn component_non_object_documents_are_refused() {
     let data = load_fixture();
     let store = UltrafineVectorStore::in_memory(
         VerifiedStore::options().dim(384),
         FixtureTransport::from_fixture(&data).into_model(),
     )
     .unwrap();
-    let embedding = Embedding {
-        document: "d".into(),
-        vec: data.doc_vecs[0].clone(),
+    let embedding = || {
+        vec![Embedding {
+            document: "d".into(),
+            vec: data.doc_vecs[0].clone(),
+        }]
     };
+    let doc = |text: &str| serde_json::json!({"id": "a", "text": text});
     store
-        .insert_documents(vec![("plain text".to_string(), vec![embedding])])
+        .insert_documents(vec![(doc("old"), embedding())])
         .await
         .unwrap();
+
+    let refused = |res: Result<(), VectorStoreError>| {
+        let err = res.unwrap_err();
+        assert!(matches!(err, VectorStoreError::DatastoreError(_)), "{err}");
+        assert!(err.to_string().contains("JSON object"), "{err}");
+    };
+    let text = "plain text".to_string();
+    refused(store.insert_documents(vec![(text, embedding())]).await);
+    refused(store.insert_documents(vec![(7i64, embedding())]).await);
+    let batch = vec![
+        (doc("new"), embedding()),
+        (serde_json::json!(["not", "an", "object"]), embedding()),
+    ];
+    refused(store.insert_documents(batch).await);
+
     let req = VectorSearchRequest::builder()
         .query(&data.queries[0])
-        .samples(1)
+        .samples(5)
         .build();
-    let hits = store.top_n::<String>(req).await.unwrap();
+    let hits = store.top_n::<serde_json::Value>(req).await.unwrap();
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].document, "plain text");
+    assert_eq!(hits[0].document, doc("old"));
 }
 
 #[tokio::test]

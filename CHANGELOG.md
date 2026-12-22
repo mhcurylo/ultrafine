@@ -23,7 +23,7 @@ Data safety:
 - Opening a store with the wrong `dim` or `metric` ignored the mismatch. It fails.
 - `StoreManager` accepted collection names such as `""` or `"../x"`: it could write outside its directory, and `delete_collection("")` deleted the whole directory. Such names are refused. Two collections with the same internal name no longer overwrite each other, and creating an existing collection with another `dim` or `metric` fails.
 - Rust reads returned an empty payload or nothing for damaged data. They return an error.
-- Payloads that were not JSON objects were accepted. They are refused.
+- Payloads that were not JSON objects were accepted. They are refused. The same holds for `rig-ultrafine` documents, such as a plain `String`.
 
 Crashes and errors:
 - `VerifiedIndex` compaction panicked on an invalid or repeated row number, and `StoreManager` after a panic in another thread.
@@ -55,7 +55,7 @@ Crashes and errors:
 2. Check L2 thresholds. `threshold_on_raw` on an L2 store, and LangChain's `score_threshold` there, return the near records instead of the far ones, without an error.
 3. Convert ids. Results hold `int` or `uuid.UUID`. For other strings use `record_id_from_name(name)`, and keep the name in the payload if you need it back.
 4. Check bulk writers. Each write is synced to disk by default. Use `durability="manual"` with `checkpoint()`, or a batched `fsync_policy`, for the earlier speed.
-5. Wrap payloads that are not objects, for example `{"value": payload}`.
+5. Wrap payloads that are not objects, for example `{"value": payload}`. With `rig-ultrafine`, insert structs with named fields instead of plain strings.
 6. Recompute stored `state_hash` values, and do not compare scores bit for bit with `0.3.2`.
 
 Python:
