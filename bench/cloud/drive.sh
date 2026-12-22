@@ -4,7 +4,8 @@
 # bench/cache/cloud/<COPY_REL> to bench/cache/cloud/<LABEL>/, delete the VM, check no disk is left.
 #   usage: drive.sh NAME MACHINE_TYPE IMAGE_FAMILY LABEL COPY_REL "CMD" [extra create flags...]
 #   env: ZONE (default europe-west4-a), MAX_HOURS (default 14), DISK_GB (default 300), DISK_IOPS (default 6000),
-#        DISK_THROUGHPUT (default 500 MB/s)
+#        DISK_THROUGHPUT (default 500 MB/s), BUNDLE_REF (default: main's tip; a commit on main that the
+#        VM checks out instead, so every machine of a fleet runs the same bench code)
 set -u
 NAME=$1 TYPE=$2 IMAGE=$3 LABEL=$4 COPY_REL=$5 CMD=$6; shift 6
 ZONE=${ZONE:-europe-west4-a}
@@ -13,6 +14,12 @@ DISK_GB=${DISK_GB:-300}
 DISK_IOPS=${DISK_IOPS:-6000}
 DISK_THROUGHPUT=${DISK_THROUGHPUT:-500}
 cd "$(dirname "$0")/../.."
+CHECKOUT=""
+if [[ -n ${BUNDLE_REF:-} ]]; then
+    ref=$(git rev-parse --verify -q "$BUNDLE_REF^{commit}") && git merge-base --is-ancestor "$ref" main \
+        || { echo "!! BUNDLE_REF=$BUNDLE_REF is not a commit on main"; exit 1; }
+    CHECKOUT=" && git reset -q --hard $ref"
+fi
 TMP=$(mktemp -d)
 CREATED=0
 cleanup() {
@@ -51,7 +58,7 @@ if (( copied == 0 )); then
     echo "!! $NAME: scp failed after 20 attempts"
     exit 1
 fi
-boot_out=$(ssh_ "git clone -q ~/ultrafine.bundle ultrafine && cd ultrafine && git checkout -q -b main origin/main \
+boot_out=$(ssh_ "git clone -q ~/ultrafine.bundle ultrafine && cd ultrafine && git checkout -q -b main origin/main$CHECKOUT \
     && mkdir -p bench/cache && tar xzf ~/beir.tgz -C bench/cache && git log --oneline -1 \
     && (setsid nohup bash -c '$CMD' >/dev/null 2>&1 &) && echo started")
 printf '%s\n' "$boot_out"

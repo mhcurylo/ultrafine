@@ -6,6 +6,7 @@
 #   env: UF_VERSION (default 0.3.2; empty builds ultrafine and rig-ultrafine from the shipped tree), MACHINES (default "arm amd intel"), ZONE (default europe-west4-a),
 #        MAX_HOURS (default 14), DISK_IOPS (default 6000), DISK_THROUGHPUT (default 500),
 #        TAG (default v<UF_VERSION without dots>), STAGE4_ENV (extra env prefix for run_stage4.sh)
+#        BUNDLE_REF (passed to drive.sh: the bench commit every VM checks out; default main's tip)
 set -u
 cd "$(dirname "$0")/../.."
 
