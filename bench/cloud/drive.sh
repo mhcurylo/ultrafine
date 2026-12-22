@@ -3,12 +3,13 @@
 # start `CMD`, poll every 5 min until bench/cache/cloud/<DONE_REL> exists, copy
 # bench/cache/cloud/<COPY_REL> to bench/cache/cloud/<LABEL>/, delete the VM, check no disk is left.
 #   usage: drive.sh NAME MACHINE_TYPE IMAGE_FAMILY LABEL COPY_REL "CMD" [extra create flags...]
-#   env: ZONE (default europe-west4-a), MAX_HOURS (default 14), DISK_IOPS (default 6000),
+#   env: ZONE (default europe-west4-a), MAX_HOURS (default 14), DISK_GB (default 300), DISK_IOPS (default 6000),
 #        DISK_THROUGHPUT (default 500 MB/s)
 set -u
 NAME=$1 TYPE=$2 IMAGE=$3 LABEL=$4 COPY_REL=$5 CMD=$6; shift 6
 ZONE=${ZONE:-europe-west4-a}
 MAX_HOURS=${MAX_HOURS:-14}
+DISK_GB=${DISK_GB:-300}
 DISK_IOPS=${DISK_IOPS:-6000}
 DISK_THROUGHPUT=${DISK_THROUGHPUT:-500}
 cd "$(dirname "$0")/../.."
@@ -31,7 +32,7 @@ tar czf "$TMP/beir.tgz" -C bench/cache scifact nfcorpus fiqa \
     scifact__BAAI__bge-small-en-v1.5.npz nfcorpus__BAAI__bge-small-en-v1.5.npz \
     fiqa__BAAI__bge-small-en-v1.5.npz scifact__splade.npz fiqa__splade.npz
 gcloud compute instances create "$NAME" --zone="$ZONE" --machine-type="$TYPE" \
-    --image-family="$IMAGE" --image-project=ubuntu-os-cloud --boot-disk-size=200GB \
+    --image-family="$IMAGE" --image-project=ubuntu-os-cloud --boot-disk-size="${DISK_GB}GB" \
     --boot-disk-type=hyperdisk-balanced \
     --boot-disk-provisioned-iops="$DISK_IOPS" \
     --boot-disk-provisioned-throughput="$DISK_THROUGHPUT" \
