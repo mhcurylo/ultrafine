@@ -2,8 +2,11 @@
 
 Converts a store written by `ultrafine-vec` 0.2.x or 0.3.x to the on-disk format of 0.4.0, which does not open older stores.
 
+Not published on crates.io or PyPI. Install it from a clone:
+
 ```sh
-cargo install --git https://github.com/mhcurylo/ultrafine --tag v0.4.0 ultrafine-migrate
+git clone https://github.com/mhcurylo/ultrafine
+cargo install --locked --path ultrafine/crates/ultrafine-migrate
 ultrafine-migrate SRC DST
 ```
 

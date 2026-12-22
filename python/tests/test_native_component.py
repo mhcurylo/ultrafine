@@ -1384,7 +1384,7 @@ def test_other_format_versions_are_refused(tmp_path: Path) -> None:
         lambda: VerifiedStore.verify_dir(tmp_path),
     ]
     for call in openers:
-        with pytest.raises(UnsupportedFormatError, match="version 1 .* ultrafine-migrate") as err:
+        with pytest.raises(UnsupportedFormatError, match="version 1 .* rebuilt") as err:
             call()
         assert isinstance(err.value, OSError) and isinstance(err.value, UltrafineError)
     assert json.loads(manifest.read_text()) == doc

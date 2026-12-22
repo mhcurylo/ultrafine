@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-A breaking release. The Rust and Python APIs are stricter, writes are logged by default, and record ids are numbers or UUIDs. Stores from earlier releases must be converted with `ultrafine-migrate`: see Upgrade below.
+A breaking release. The Rust and Python APIs are stricter, writes are logged by default, and record ids are numbers or UUIDs. Stores from earlier releases must be rebuilt: see Upgrade below.
 
 ### Fixed
 Search results:
@@ -39,7 +39,7 @@ Crashes and errors:
 ### Changed
 - Record ids are integers or UUIDs instead of strings, which takes less memory. `record_id_from_name(name)` (Rust `RecordId::from_name`) turns any string into an id. The LangChain, LlamaIndex and mem0 adapters still take and return any string.
 - Equal scores are ordered by id as a number, not as text: 9 comes before 10.
-- Stores use a new on-disk format. Older stores are refused and left untouched; `ultrafine-migrate` converts them. `VerifiedIndex` files still load.
+- Stores use a new on-disk format. Older stores are refused and left untouched. `VerifiedIndex` files still load.
 - `durability="wal"` or `"manual"` (Rust `Durability`) replaces `auto_persist`. `mmap` is on by default.
 - Python types: list and scrub cursors are their own types, and `list_page(with_vectors=True)` returns `ListPageWithVectors`, whose arrays are never `None`. Lists of NumPy vectors are accepted. All types are checked with mypy, Pyright, ty and Pyrefly.
 - Python: options are keyword-only, also in the mem0 adapter, and the directory comes first and is called `path`.
@@ -50,7 +50,6 @@ Crashes and errors:
 - `score` and `raw_score` change in their last digits. `state_hash` changes for every store.
 
 ### Added
-- `ultrafine-migrate`, a command-line tool, installed from the repository, that converts stores of `0.2.x` and `0.3.x`.
 - Python: filters can be plain dicts. Type checkers catch a wrong `op`, key or value (`FilterDict`).
 - Python: every type in the signatures can be imported from `ultrafine_vec`, `help()` shows the documentation, and paths can be `pathlib.Path`.
 - Python: `search_batch` takes every option of `search`, and `search_mmr` takes thresholds and `dedup_by_doc_id`.
@@ -62,11 +61,11 @@ Crashes and errors:
 - Rust: every public item is documented, with the errors it returns.
 
 ### Upgrade
-1. Convert every store into a new directory: `cargo install --git https://github.com/mhcurylo/ultrafine --tag v0.4.0 ultrafine-migrate`, then `ultrafine-migrate OLD NEW`. Vectors, payloads, metadata, indexes and expired records carry over exactly, the old store is not modified, and the new one appears only after every record was compared. Rebuilding from source data also works.
+1. Rebuild every store from its source data in a new directory. To keep the exact vectors, export with `list_page(with_vectors=True)` under `0.3.2`, convert the ids, and import with `upsert_exact`.
 2. Check L2 thresholds. `threshold_on_raw` on an L2 store, and LangChain's `score_threshold` there, return the near records instead of the far ones, without an error.
-3. Convert ids in your code. Results hold `int` or `uuid.UUID`. For other strings use `record_id_from_name(name)`, and keep the name in the payload if you need it back. `ultrafine-migrate` applies the same rule and writes the old names to `NEW.ids.jsonl`.
+3. Convert ids. Results hold `int` or `uuid.UUID`. For other strings use `record_id_from_name(name)`, and keep the name in the payload if you need it back.
 4. Check bulk writers. Each write is synced to disk by default. Use `durability="manual"` with `checkpoint()`, or a batched `fsync_policy`, for the earlier speed.
-5. Wrap payloads that are not objects, for example `{"value": payload}`; `ultrafine-migrate --wrap-payloads` does this for stored ones. With `rig-ultrafine`, insert structs with named fields instead of plain strings.
+5. Wrap payloads that are not objects, for example `{"value": payload}`. With `rig-ultrafine`, insert structs with named fields instead of plain strings.
 6. Recompute stored `state_hash` values, and do not compare scores bit for bit with `0.3.2`.
 
 Python:

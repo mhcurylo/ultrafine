@@ -44,7 +44,7 @@ See the runnable examples in [`crates/rig-ultrafine/examples/`](https://github.c
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases, and a release that changes the format ships a tool that converts stores of the previous one. A build opens one format version and refuses any other with `UnsupportedFormat`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. [`ultrafine-migrate`](https://github.com/mhcurylo/ultrafine/tree/main/crates/ultrafine-migrate) converts those (`cargo install --git https://github.com/mhcurylo/ultrafine --tag v0.4.0 ultrafine-migrate`, then `ultrafine-migrate SRC DST`); it leaves `SRC` unchanged and compares every record. `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormat`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.
 
 ## Links
 
