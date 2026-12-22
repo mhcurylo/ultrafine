@@ -28,6 +28,7 @@ pub struct RankedList {
 
 /// One fused result: the exact score `num / den` (reduced), and each input list's rank.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FusedHit {
     /// Document id.
     pub id: String,

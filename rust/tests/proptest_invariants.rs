@@ -324,6 +324,7 @@ proptest! {
                     }
                     Metric::Dot => n * d,
                     Metric::L2 => 2 * n_q * n * d - n * n * idot(&c, &c),
+                    _ => unreachable!("metric without a ranking key"),
                 };
                 (id, key)
             })

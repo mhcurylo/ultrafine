@@ -21,6 +21,7 @@ use super::ordered::{OrderedKeys, SortedKeys};
 /// instead, so filter results do not depend on the index type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FieldIndexType {
     /// Strings, by exact value.
     Keyword,

@@ -475,6 +475,9 @@ fn main() {
                     "xtask/|python/|rust/src/simd/avx512\\.rs"
                 };
                 write_coverage_state(&root, "rust", "failed");
+                // `--no-report` keeps earlier binaries and profiles, whose lines would be merged
+                // into this report.
+                run_cmd(&root, &llvm_cov, &["llvm-cov", "clean", "--workspace"], &[]);
                 run_cmd(
                     &root,
                     &llvm_cov,

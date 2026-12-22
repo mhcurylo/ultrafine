@@ -15,6 +15,7 @@ pub const S_REF: i64 = 32767;
 /// Distance/similarity metric supported by `VerifiedStore`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Metric {
     /// Cosine similarity.
     Cosine,

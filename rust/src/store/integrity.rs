@@ -129,7 +129,7 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
     };
 
     let has_manifest = dir.join("manifest.json").exists();
-    let (state_dir, prefix, manifest) = if has_manifest {
+    let (state_dir, prefix, m) = if has_manifest {
         match read_manifest(dir) {
             Ok(m) => {
                 report.format_version = Some(m.format_version);
@@ -143,7 +143,7 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                     ),
                 });
                 let gen_name = gen_dir_name(m.main_gen());
-                (dir.join(&gen_name), format!("{gen_name}/"), Some(m))
+                (dir.join(&gen_name), format!("{gen_name}/"), m)
             }
             Err(e) => {
                 report
@@ -246,43 +246,39 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
     }
 
     // Block checksums: every byte of every generation file, including UFV3 vector data.
-    if let Some(m) = &manifest {
-        verify_block_checksums(&state_dir, &prefix, &mut report);
-        for &id in &m.chunks {
-            verify_chunk(dir, id, &mut next_from, &mut report);
-        }
+    verify_block_checksums(&state_dir, &prefix, &mut report);
+    for &id in &m.chunks {
+        verify_chunk(dir, id, &mut next_from, &mut report);
     }
 
     // WAL tail: header, every frame's CRC32, sequence monotonicity and op decoding.
-    if let Some(m) = manifest {
-        let wal_path = dir.join(&m.wal_file);
-        match replay_wal_with(&wal_path, m.gen_id, m.last_seq, false) {
-            Ok(r) => {
-                report.wal_frames = r.ops.len();
-                report.wal_torn_tail = r.truncated_tail;
-                report.checks.push(FileCheck {
-                    file: m.wal_file.clone(),
-                    status: CheckStatus::Ok,
-                    detail: if r.truncated_tail {
-                        format!(
-                            "{} frames, last_seq {}; torn tail (truncated on next writable open)",
-                            r.ops.len(),
-                            r.last_seq
-                        )
-                    } else {
-                        format!("{} frames, last_seq {}", r.ops.len(), r.last_seq)
-                    },
-                });
-            }
-            Err(UltrafineError::CorruptWal(msg)) if !wal_path.exists() => {
-                report.checks.push(FileCheck {
-                    file: m.wal_file.clone(),
-                    status: CheckStatus::Missing,
-                    detail: msg,
-                });
-            }
-            Err(e) => report.checks.push(check_from_err(m.wal_file.clone(), &e)),
+    let wal_path = dir.join(&m.wal_file);
+    match replay_wal_with(&wal_path, m.gen_id, m.last_seq, false) {
+        Ok(r) => {
+            report.wal_frames = r.ops.len();
+            report.wal_torn_tail = r.truncated_tail;
+            report.checks.push(FileCheck {
+                file: m.wal_file.clone(),
+                status: CheckStatus::Ok,
+                detail: if r.truncated_tail {
+                    format!(
+                        "{} frames, last_seq {}; torn tail (truncated on next writable open)",
+                        r.ops.len(),
+                        r.last_seq
+                    )
+                } else {
+                    format!("{} frames, last_seq {}", r.ops.len(), r.last_seq)
+                },
+            });
         }
+        Err(UltrafineError::CorruptWal(msg)) if !wal_path.exists() => {
+            report.checks.push(FileCheck {
+                file: m.wal_file.clone(),
+                status: CheckStatus::Missing,
+                detail: msg,
+            });
+        }
+        Err(e) => report.checks.push(check_from_err(m.wal_file.clone(), &e)),
     }
     Ok(report)
 }

@@ -48,6 +48,62 @@ fn test_dot_i16_i16_extreme_and_tails() {
     }
 }
 
+/// `i16::MIN * i16::MIN` pairs overflow a lane-wise `madd` (2 * 2^30 = 2^31); every tier must
+/// still return the exact `i64` dot product.
+#[test]
+fn dot_i16_i16_i16_min_is_exact_on_every_tier() {
+    let mixes: [(i16, i16); 6] = [
+        (i16::MIN, i16::MIN),
+        (i16::MIN, i16::MAX),
+        (i16::MAX, i16::MAX),
+        (i16::MAX, i16::MIN),
+        (i16::MIN, 0),
+        (i16::MIN, -1),
+    ];
+    for len in [1usize, 15, 16, 31, 32, 33, 64, 384, 1024] {
+        for &(a, b) in &mixes {
+            let x = vec![a; len];
+            let y = vec![b; len];
+            let want = len as i64 * i64::from(a) * i64::from(b);
+            let y_le: Vec<u8> = y.iter().flat_map(|v| v.to_le_bytes()).collect();
+            assert_eq!(dot_i16_i16_scalar(&x, &y), want, "scalar {a} {b} len={len}");
+            assert_eq!(dot_i16_i16(&x, &y), want, "{a} {b} len={len}");
+            assert_eq!(dot_i16_le_bytes(&x, &y_le), want, "le {a} {b} len={len}");
+            for &t in &SimdTier::supported() {
+                assert_eq!(
+                    dot_i16_i16_with_tier(t, &x, &y),
+                    want,
+                    "{t:?} {a} {b} len={len}"
+                );
+                assert_eq!(
+                    dot_i16_le_bytes_with_tier(t, &x, &y_le),
+                    want,
+                    "{t:?} le {a} {b} len={len}"
+                );
+            }
+        }
+        // Alternating signs: partial sums of opposite sign.
+        let x: Vec<i16> = (0..len)
+            .map(|i| if i % 2 == 0 { i16::MIN } else { i16::MAX })
+            .collect();
+        let y: Vec<i16> = (0..len)
+            .map(|i| if i % 3 == 0 { i16::MIN } else { i16::MAX })
+            .collect();
+        let want: i64 = x
+            .iter()
+            .zip(&y)
+            .map(|(&a, &b)| i64::from(a) * i64::from(b))
+            .sum();
+        for &t in &SimdTier::supported() {
+            assert_eq!(
+                dot_i16_i16_with_tier(t, &x, &y),
+                want,
+                "{t:?} mixed len={len}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_ceilsqrt_u64_boundaries() {
     for n in 0u64..10_000 {

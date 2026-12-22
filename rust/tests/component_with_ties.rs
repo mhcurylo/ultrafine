@@ -128,6 +128,7 @@ fn key(metric: Metric, r: &Rec, q: &(Vec<i16>, u64)) -> i128 {
         Metric::Cosine => d,
         Metric::Dot => nd * d,
         Metric::L2 => 2 * nq * nd * d - nd * nd * dot(&r.codes, &r.codes),
+        _ => unreachable!("metric without a ranking key"),
     }
 }
 

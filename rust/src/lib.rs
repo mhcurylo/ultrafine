@@ -109,7 +109,6 @@ pub use disk::config::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy, 
 pub use disk::durable::{fsync_enabled, set_fsync_enabled};
 #[cfg(feature = "test-nosync")]
 pub use disk::durable::{inject_apply_panic, inject_sync_delay_ms, inject_sync_failure};
-pub use disk::manifest::Manifest;
 pub use engine::{PassTimings, SearchCertificate, SearchResult, VerifiedIndex};
 pub use error::{Result, UltrafineError};
 pub use filter::FilterExpr;

@@ -123,6 +123,34 @@ fn policy_names_parse() {
     }
 }
 
+/// `Batched { max_ops: 0 }` is refused at open, for a fresh and an existing directory.
+#[test]
+fn batched_with_zero_max_ops_is_refused_at_open() {
+    let _serial = serial();
+    let tmp = TempDir::new().unwrap();
+    let zero = StoreConfig::default().with_fsync_policy(FsyncPolicy::Batched {
+        max_ops: 0,
+        max_ms: Some(5),
+    });
+    let try_open = |cfg| {
+        VerifiedStore::options()
+            .name("g")
+            .dim(DIM)
+            .metric(Metric::Cosine)
+            .config(cfg)
+            .open_or_create(tmp.path())
+    };
+    assert!(matches!(
+        try_open(zero),
+        Err(UltrafineError::InvalidParameter(m)) if m.contains("max_ops")
+    ));
+    open(tmp.path(), StoreConfig::default()).close().unwrap();
+    assert!(matches!(
+        try_open(zero),
+        Err(UltrafineError::InvalidParameter(_))
+    ));
+}
+
 /// 8 writers × mixed single-record calls under `GroupCommit`, with a tiny `wal_max_ops` so
 /// rotations race the leader syncs. Every acknowledged call survives a reopen, and the replayed
 /// state hashes equal to the live one.
@@ -249,6 +277,7 @@ fn assert_poisoned_by(s: &VerifiedStore, dest: &Path, reason: &str) {
     assert!(poisoned(s.upsert(vec![rec("later", 9)])));
     assert!(poisoned(s.delete(&["x".to_string()])));
     assert!(poisoned(s.get("x")));
+    assert!(poisoned(s.get_sparse("x")));
     assert!(poisoned(s.search(&[1.0; DIM], &SearchOptions::default())));
     assert!(poisoned(s.count(None)));
     assert!(poisoned(s.state_hash(Some(0))));
@@ -382,6 +411,47 @@ fn failed_compaction_poisons() {
         drop(s);
         let re = open(tmp.path(), StoreConfig::default());
         assert_eq!(ids(&re), BTreeSet::from(["x".to_string()]), "{ok_before}");
+    }
+}
+
+/// A checkpoint (a delta chunk on top of an earlier generation) that fails at any sync poisons
+/// the store. After a failed checkpoint or `save`, a reopen serves every acknowledged record.
+#[test]
+fn failed_checkpoint_or_save_at_every_sync_loses_no_record() {
+    let _serial = serial();
+    for save in [false, true] {
+        for ok_before in 0.. {
+            let tmp = TempDir::new().unwrap();
+            let s = open(tmp.path(), StoreConfig::default());
+            s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
+            s.checkpoint().unwrap();
+            s.upsert(vec![rec("z", 2)]).unwrap();
+            inject_sync_failure(Some(ok_before));
+            let res = if save {
+                s.save(tmp.path().join("copy"))
+            } else {
+                s.checkpoint()
+            };
+            if inject_sync_failure(None).is_some() {
+                res.unwrap();
+                assert!(ok_before > 1, "a checkpoint syncs more than once");
+                break;
+            }
+            assert!(
+                matches!(res, Err(UltrafineError::Io(_))),
+                "save={save} {ok_before}: {res:?}"
+            );
+            if !save {
+                assert_fully_poisoned(&s, &tmp.path().join("dest"));
+            }
+            drop(s);
+            let re = open(tmp.path(), StoreConfig::default());
+            assert_eq!(
+                ids(&re),
+                ["x", "y", "z"].iter().map(|s| s.to_string()).collect(),
+                "save={save} {ok_before}"
+            );
+        }
     }
 }
 

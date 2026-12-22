@@ -69,6 +69,7 @@ pub fn ceilsqrt_u64(n: u64) -> u64 {
 
 /// Wall time per search pass, from [`VerifiedIndex::search_f32_timed`] (nanoseconds).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PassTimings {
     /// Query padding/quantization and per-query precomputation.
     pub prepare_ns: u64,
@@ -88,6 +89,7 @@ fn elapsed_ns(t0: Instant) -> u64 {
 
 /// Search output: exact Top-k indices, exact (or lower-bound) scores, and mathematical certificate.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SearchResult {
     /// Document indices of the hits, best first.
     pub indices: Vec<usize>,

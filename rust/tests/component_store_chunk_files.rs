@@ -8,10 +8,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
-use ultrafine_vec::Manifest;
 use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::disk::checksum::{CHUNK_FILES, write_checksums, write_checksums_of};
-use ultrafine_vec::disk::manifest::{read_manifest, write_manifest_atomic};
+use ultrafine_vec::disk::manifest::{Manifest, read_manifest, write_manifest_atomic};
 use ultrafine_vec::disk::state_file::{self, DeltaState, read_delta, write_delta};
 use ultrafine_vec::{
     FieldIndexType, Metric, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,

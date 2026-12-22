@@ -1029,3 +1029,67 @@ fn component_build_rejects_rows_and_mmap_keeps_existing_file() {
         Err(UltrafineError::Io(_))
     ));
 }
+
+/// Codes at `i16::MIN` / `i16::MAX` (the dot of two `i16::MIN` codes overflows a 32-bit lane
+/// pair-sum) give the scalar brute-force scores, ordered by (score desc, slot asc).
+#[test]
+fn search_i16_with_extreme_codes_equals_scalar_brute_force() {
+    let dim = 64usize;
+    let palette = [i16::MIN, i16::MAX, 0, -1, 1, i16::MIN + 1];
+    let mut state = 0x1234_5678_9abc_def0u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize
+    };
+    let mut docs: Vec<i16> = Vec::new();
+    docs.extend(std::iter::repeat_n(i16::MIN, dim));
+    docs.extend(std::iter::repeat_n(i16::MAX, dim));
+    docs.extend((0..dim).map(|i| if i % 2 == 0 { i16::MIN } else { i16::MAX }));
+    docs.extend(std::iter::repeat_n(i16::MIN, dim));
+    for _ in 0..60 {
+        docs.extend((0..dim).map(|_| palette[next() % palette.len()]));
+    }
+    let n = docs.len() / dim;
+    let idx = VerifiedIndex::from_i16_in_memory(dim, docs.clone()).unwrap();
+    let mut queries: Vec<Vec<i16>> = vec![
+        vec![i16::MIN; dim],
+        vec![i16::MAX; dim],
+        (0..dim)
+            .map(|i| if i % 2 == 0 { i16::MIN } else { i16::MAX })
+            .collect(),
+    ];
+    for _ in 0..5 {
+        queries.push((0..dim).map(|_| palette[next() % palette.len()]).collect());
+    }
+    for q in &queries {
+        let mut want: Vec<(usize, i64)> = (0..n)
+            .map(|s| {
+                let row = &docs[s * dim..(s + 1) * dim];
+                (
+                    s,
+                    row.iter()
+                        .zip(q)
+                        .map(|(&a, &b)| i64::from(a) * i64::from(b))
+                        .sum(),
+                )
+            })
+            .collect();
+        want.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        for k in [1usize, 10, n] {
+            let got = idx.search_i16(q, k, INLINE).unwrap();
+            let top = &want[..k];
+            assert_eq!(
+                got.indices,
+                top.iter().map(|t| t.0).collect::<Vec<_>>(),
+                "k={k}"
+            );
+            assert_eq!(
+                got.raw_scores_i64,
+                top.iter().map(|t| t.1).collect::<Vec<_>>(),
+                "k={k}"
+            );
+        }
+    }
+}

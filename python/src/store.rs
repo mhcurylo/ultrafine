@@ -831,8 +831,9 @@ impl PyVerifiedStore {
         hybrid_result_to_py(py, res)
     }
 
-    fn get_sparse(&self, id: &str) -> Option<(Vec<u32>, Vec<u16>)> {
-        self.inner.get_sparse(id).as_ref().map(sparse_to_py)
+    fn get_sparse(&self, id: &str) -> PyResult<Option<(Vec<u32>, Vec<u16>)>> {
+        let row = self.inner.get_sparse(id).map_err(to_py_err)?;
+        Ok(row.as_ref().map(sparse_to_py))
     }
 
     #[pyo3(signature = (now_ms=None))]

@@ -669,7 +669,10 @@ class VerifiedStore:
         Options as in ``search``, without ``score_threshold``, ``threshold_on_raw`` and
         ``dedup_by_doc_id``."""
     def get_sparse(self, id: str) -> SparseRow | None:
-        """The stored sparse part of a visible record, or ``None``."""
+        """The stored sparse part of a visible record, or ``None``.
+
+        Raises:
+            StorePoisonedError: the handle is poisoned."""
     def state_hash(self, now_ms: int | None = None) -> bytes:
         """32-byte BLAKE3 fingerprint of the logical live state.
 

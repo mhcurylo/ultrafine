@@ -7,27 +7,53 @@ use crate::error::{Result, UltrafineError};
 use crate::types::Metric;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::RwLock;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+type Collections = HashMap<String, Arc<VerifiedStore>>;
+
+/// A collection name is one normal path component: not empty, `.` or `..`, and free of path
+/// separators (`/` and `\`), drive prefixes and NUL.
+fn validate_name(name: &str) -> Result<()> {
+    let mut parts = Path::new(name).components();
+    let single = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(part)), None) if part == std::ffi::OsStr::new(name)
+    );
+    if single && !name.contains(['\\', '\0']) {
+        Ok(())
+    } else {
+        Err(UltrafineError::InvalidParameter(format!(
+            "invalid collection name {name:?}: it must be one path component without \
+             separators, and not empty, '.' or '..'"
+        )))
+    }
+}
 
 /// Multi-collection manager (`create`/`list`/`delete`/`info`/`reset`) over `VerifiedStore`.
+///
+/// A collection is addressed by its name: the name passed to
+/// [`create_collection`](Self::create_collection), or, for a store found in `base_dir`, the name
+/// of its directory. A collection lives in `base_dir/<name>`, so a name must be one path
+/// component: not empty, `.` or `..`, and without `/`, `\`, a drive prefix or NUL.
 pub struct StoreManager {
     base_dir: Option<PathBuf>,
-    collections: RwLock<HashMap<String, Arc<VerifiedStore>>>,
+    collections: RwLock<Collections>,
     /// Applied to every collection; its thread budget is one pool shared by all of them.
     options: StoreOptions,
 }
 
 impl StoreManager {
     /// Open a manager over `base_dir` (`None`: in-memory collections), loading every store
-    /// found in its subdirectories. `options` supplies `mmap`, `durability`, `config` and
+    /// found in its subdirectories, each under its directory name whatever name its manifest
+    /// holds. `options` supplies `mmap`, `durability`, `config` and
     /// `threads` for every collection, loaded or created later; its `name`, `dim` and `metric`
     /// are ignored (each collection has its own).
     ///
     /// # Errors
     /// Those of [`StoreOptions::load`] for any collection found; `Io` if `base_dir` cannot be
-    /// listed.
+    /// listed; `InvalidParameter` for a store directory whose name is not a valid collection
+    /// name.
     pub fn open(base_dir: Option<PathBuf>, options: StoreOptions) -> Result<Self> {
         let options = options.without_collection_fields();
         let mut collections = HashMap::new();
@@ -38,9 +64,17 @@ impl StoreManager {
                 let entry = entry?;
                 let path = entry.path();
                 if path.is_dir() && path.join("manifest.json").exists() {
+                    let file_name = entry.file_name();
+                    let name = file_name
+                        .to_str()
+                        .filter(|n| validate_name(n).is_ok())
+                        .ok_or_else(|| {
+                            UltrafineError::InvalidParameter(format!(
+                                "store directory {file_name:?} is not a valid collection name"
+                            ))
+                        })?;
                     let store = options.clone().load(&path)?;
-                    let name = store.info().name;
-                    collections.insert(name, Arc::new(store));
+                    collections.insert(name.to_string(), Arc::new(store));
                 }
             }
         }
@@ -52,21 +86,25 @@ impl StoreManager {
     }
 
     /// The collection `name`, created (in `base_dir/name`, or in memory) if it does not exist.
-    /// An existing collection is returned as is, whatever `dim` and `metric` say.
+    /// An existing collection is returned if `dim` (when `Some`) and `metric` equal its own.
     ///
     /// # Errors
-    /// Those of [`StoreOptions::open_or_create`] or [`StoreOptions::in_memory`].
+    /// `InvalidParameter` for an invalid `name` (see the type docs) or a `metric` that differs
+    /// from the existing collection's; `DimMismatch` for a different `dim`; otherwise those of
+    /// [`StoreOptions::open_or_create`] or [`StoreOptions::in_memory`].
     pub fn create_collection(
         &self,
         name: &str,
         dim: Option<usize>,
         metric: Metric,
     ) -> Result<Arc<VerifiedStore>> {
-        let mut guard = self.collections.write().expect("manager lock poisoned");
+        validate_name(name)?;
+        let mut guard = self.write();
+        let opts = self.options.clone().name(name).dim(dim).metric(metric);
         if let Some(existing) = guard.get(name) {
+            opts.check_existing(existing)?;
             return Ok(Arc::clone(existing));
         }
-        let opts = self.options.clone().name(name).dim(dim).metric(metric);
         let store = Arc::new(match self.base_dir {
             Some(ref base) => opts.open_or_create(base.join(name))?,
             None => opts.in_memory()?,
@@ -80,26 +118,15 @@ impl StoreManager {
     /// # Errors
     /// `CollectionError` when no collection has that name.
     pub fn get_collection(&self, name: &str) -> Result<Arc<VerifiedStore>> {
-        self.collections
-            .read()
-            .expect("manager lock poisoned")
-            .get(name)
-            .cloned()
-            .ok_or_else(|| {
-                UltrafineError::CollectionError(format!("collection '{name}' not found"))
-            })
+        self.read().get(name).cloned().ok_or_else(|| {
+            UltrafineError::CollectionError(format!("collection '{name}' not found"))
+        })
     }
 
     /// Collection names, sorted.
     #[must_use]
     pub fn list_collections(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .collections
-            .read()
-            .expect("manager lock poisoned")
-            .keys()
-            .cloned()
-            .collect();
+        let mut names: Vec<String> = self.read().keys().cloned().collect();
         names.sort();
         names
     }
@@ -111,7 +138,7 @@ impl StoreManager {
     /// `Io` when the directory cannot be removed. The collection leaves the manager in every
     /// case but the first.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
-        let mut guard = self.collections.write().expect("manager lock poisoned");
+        let mut guard = self.write();
         let Some(store) = guard.remove(name) else {
             return Err(UltrafineError::CollectionError(format!(
                 "collection '{name}' not found"
@@ -128,12 +155,15 @@ impl StoreManager {
         Ok(())
     }
 
-    /// [`VerifiedStore::info`] of collection `name`.
+    /// [`VerifiedStore::info`] of collection `name`, with `name` set to the collection's name
+    /// here (a store loaded from `base_dir` may hold another name in its manifest).
     ///
     /// # Errors
     /// `CollectionError` when no collection has that name.
     pub fn collection_info(&self, name: &str) -> Result<CollectionInfo> {
-        Ok(self.get_collection(name)?.info())
+        let mut info = self.get_collection(name)?.info();
+        info.name = name.to_string();
+        Ok(info)
     }
 
     /// Delete collection `name` and create an empty one with the same `dim` and `metric`.
@@ -146,5 +176,19 @@ impl StoreManager {
         drop(old);
         self.delete_collection(name)?;
         self.create_collection(name, info.dim, info.metric)
+    }
+
+    // The map is only changed by single `insert` / `remove` calls, so a panic elsewhere under
+    // the lock (store open, close) leaves it consistent.
+    fn read(&self) -> RwLockReadGuard<'_, Collections> {
+        self.collections
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Collections> {
+        self.collections
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }

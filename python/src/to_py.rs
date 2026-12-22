@@ -33,6 +33,7 @@ pub(crate) fn verify_report_to_py(py: Python<'_>, rep: &VerifyReport) -> PyResul
                 CheckStatus::Corrupt => "corrupt",
                 CheckStatus::Missing => "missing",
                 CheckStatus::Unchecked => "unchecked",
+                _ => return Err(value_err("unknown check status")),
             },
         )?;
         cd.set_item("detail", &c.detail)?;

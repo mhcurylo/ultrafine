@@ -129,13 +129,13 @@ fn sparse_search_equals_brute_force_through_the_store_lifecycle() {
     check_all(&store, &mut rng, "fresh");
 
     // Overwrites (new slot, new sparse), deletes, an update that keeps the sparse part.
-    let before = store.get_sparse("r7");
+    let before = store.get_sparse("r7").unwrap();
     assert!(before.is_some());
     store
         .update("r7", Some(&[0.0, 1.0, 0.0, 0.0]), None)
         .unwrap();
     assert_eq!(
-        store.get_sparse("r7"),
+        store.get_sparse("r7").unwrap(),
         before,
         "update keeps the sparse part"
     );
@@ -238,8 +238,8 @@ fn sparse_respects_ids_doc_ids_ttl_and_rejects_dense_only_options() {
     store
         .upsert(vec![rec(9, Some(SparseVector::default()), json!({}))])
         .unwrap();
-    assert_eq!(store.get_sparse("r9"), None);
-    assert_eq!(store.get_sparse("missing"), None);
+    assert_eq!(store.get_sparse("r9").unwrap(), None);
+    assert_eq!(store.get_sparse("missing").unwrap(), None);
 }
 
 #[test]

@@ -288,10 +288,13 @@ impl VerifiedStore {
     }
 
     /// The sparse part of a visible record (`None` if absent, expired or without one).
-    #[must_use]
-    pub fn get_sparse(&self, id: &str) -> Option<SparseVector> {
-        let guard = self.read_inner();
-        let slot = guard.visible_slot(id)?;
-        guard.sparse.row(slot)
+    ///
+    /// # Errors
+    /// `StorePoisoned`.
+    pub fn get_sparse(&self, id: &str) -> Result<Option<SparseVector>> {
+        let guard = self.read_healthy()?;
+        Ok(guard
+            .visible_slot(id)
+            .and_then(|slot| guard.sparse.row(slot)))
     }
 }

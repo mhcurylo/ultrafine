@@ -142,7 +142,7 @@ impl WalWriter {
             FsyncPolicy::Batched { max_ops, max_ms } => {
                 let oldest = *self.oldest_unsynced.get_or_insert_with(Instant::now);
                 let aged = max_ms.is_some_and(|ms| oldest.elapsed() >= Duration::from_millis(ms));
-                if aged || self.ops_since_sync >= max_ops.max(1) {
+                if aged || self.ops_since_sync >= max_ops {
                     if self.defer_sync {
                         // The sync starts after this call releases the store lock and covers
                         // every frame appended up to then.

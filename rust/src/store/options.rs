@@ -173,7 +173,7 @@ impl StoreOptions {
         store
     }
 
-    fn check_existing(&self, store: &VerifiedStore) -> Result<()> {
+    pub(super) fn check_existing(&self, store: &VerifiedStore) -> Result<()> {
         let (dim, metric) = (store.dim(), store.metric());
         if let (Some(want), Some(have)) = (self.dim, dim)
             && want != have

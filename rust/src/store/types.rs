@@ -547,6 +547,7 @@ pub struct StoreSearchResult {
 
 /// Summary information for a collection (`col_info`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CollectionInfo {
     /// Collection name.
     pub name: String,
@@ -564,6 +565,7 @@ pub struct CollectionInfo {
 
 /// Runtime observability metrics and storage footprint summary (`stats()`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct StoreStats {
     /// Collection name.
     pub name: String,
@@ -620,6 +622,7 @@ pub struct StoreStats {
 /// Outcome of one on-disk check in a [`VerifyReport`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum CheckStatus {
     /// Checked and intact.
     Ok,
@@ -633,6 +636,7 @@ pub enum CheckStatus {
 
 /// One file-level result of [`VerifiedStore::verify`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FileCheck {
     /// Path relative to the store directory (e.g. `gen_000002/payloads.bin`).
     pub file: String,
@@ -644,6 +648,7 @@ pub struct FileCheck {
 
 /// Offline integrity report over a store directory (see [`VerifiedStore::verify`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VerifyReport {
     /// Manifest `format_version` (`None` for an unreadable manifest).
     pub format_version: Option<u32>,
@@ -687,6 +692,7 @@ pub struct ScrubCursor {
 
 /// A damaged block or file found by [`VerifiedStore::scrub`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ScrubIssue {
     /// Path relative to the store directory.
     pub file: String,
@@ -698,6 +704,7 @@ pub struct ScrubIssue {
 
 /// Result of one budgeted [`VerifiedStore::scrub`] step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ScrubProgress {
     /// Main generation scrubbed (`0` when nothing is checkpointed).
     pub gen_id: u64,

@@ -12,6 +12,7 @@ pub const DEFAULT_WAL_MAX_OPS: usize = 4096;
 /// Durability policy controlling `sync_data()` frequency on WAL appends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FsyncPolicy {
     /// Sync each call's frames before applying them: an acknowledged write is durable, and a
     /// write is durable before any reader can see it (the default). In a store, the frames are
@@ -165,11 +166,18 @@ impl StoreConfig {
         self
     }
 
-    /// Validate configuration parameters (`auto_compact_tombstone_ratio` in `(0.0, 1.0]`).
+    /// Validate configuration parameters: `auto_compact_tombstone_ratio` in `(0.0, 1.0]`,
+    /// `sparse_scale` positive, `Batched { max_ops }` at least 1.
     ///
     /// # Errors
-    /// `InvalidParameter` for a ratio outside `(0.0, 1.0]` or `sparse_scale == Some(0)`.
+    /// `InvalidParameter` for a ratio outside `(0.0, 1.0]`, `sparse_scale == Some(0)` or
+    /// `FsyncPolicy::Batched { max_ops: 0, .. }`.
     pub fn validate(&self) -> Result<()> {
+        if let FsyncPolicy::Batched { max_ops: 0, .. } = self.fsync_policy {
+            return Err(UltrafineError::InvalidParameter(
+                "batched fsync_policy needs max_ops >= 1".to_string(),
+            ));
+        }
         if let Some(ratio) = self.auto_compact_tombstone_ratio
             && (!ratio.is_finite() || ratio <= 0.0 || ratio > 1.0)
         {

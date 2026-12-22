@@ -1,0 +1,153 @@
+//! `save`, `snapshot` and `backup` against destinations and sources the filesystem refuses:
+//! each failure is a typed error and leaves the open store usable.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use tempfile::TempDir;
+use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name, write_manifest_atomic};
+use ultrafine_vec::{Metric, UltrafineError, UpsertRecord, VerifiedStore};
+
+const DIM: usize = 4;
+
+fn rec(id: &str, x: f32) -> UpsertRecord {
+    UpsertRecord::new(vec![x, 1.0, 0.0, 0.0])
+        .with_id(id.to_string())
+        .with_payload(json!({"id": id}))
+}
+
+fn open(dir: &Path) -> VerifiedStore {
+    VerifiedStore::options()
+        .name("s")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .mmap(false)
+        .open_or_create(dir)
+        .unwrap()
+}
+
+/// A checkpointed store at `<tmp>/src` and a regular file at `<tmp>/file`.
+fn fixture() -> (TempDir, PathBuf, PathBuf, VerifiedStore) {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("src");
+    let file = tmp.path().join("file");
+    fs::write(&file, b"x").unwrap();
+    let s = open(&src);
+    s.upsert(vec![rec("a", 0.0), rec("b", 1.0)]).unwrap();
+    s.checkpoint().unwrap();
+    (tmp, src, file, s)
+}
+
+fn is_io<T>(r: ultrafine_vec::Result<T>) -> bool {
+    matches!(r, Err(UltrafineError::Io(_)))
+}
+
+fn assert_usable(s: &VerifiedStore) {
+    assert_eq!(s.len(), 2);
+    assert!(s.get("a").unwrap().is_some());
+}
+
+#[test]
+fn save_and_snapshot_refuse_a_destination_the_filesystem_rejects() {
+    let (tmp, _src, file, s) = fixture();
+    // A parent that is a file, and a destination that is a file.
+    assert!(is_io(s.save(file.join("dst"))));
+    assert!(is_io(s.save(&file)));
+    assert!(is_io(s.snapshot(file.join("dst"))));
+    assert!(is_io(s.snapshot(&file)));
+    assert!(is_io(s.backup(file.join("dst"))));
+    assert!(is_io(s.backup(&file)));
+
+    // A destination another writer holds.
+    let held = tmp.path().join("held");
+    let other = open(&held);
+    assert!(matches!(
+        s.save(&held),
+        Err(UltrafineError::StoreLocked { .. })
+    ));
+    assert!(matches!(
+        s.snapshot(&held),
+        Err(UltrafineError::StoreLocked { .. })
+    ));
+    drop(other);
+    assert_usable(&s);
+}
+
+#[test]
+fn snapshot_refuses_a_destination_with_an_unreadable_manifest() {
+    let (tmp, _src, _file, s) = fixture();
+    let dst = tmp.path().join("dst");
+    s.snapshot(&dst).unwrap();
+    fs::write(dst.join("manifest.json"), b"{ not json").unwrap();
+    assert!(matches!(
+        s.snapshot(&dst),
+        Err(UltrafineError::CorruptIndex(_))
+    ));
+    assert_usable(&s);
+}
+
+#[test]
+fn backup_reports_a_damaged_source_directory() {
+    // Manifest unreadable.
+    let (tmp, src, _file, s) = fixture();
+    let good = fs::read(src.join("manifest.json")).unwrap();
+    fs::write(src.join("manifest.json"), b"{ not json").unwrap();
+    assert!(matches!(
+        s.backup(tmp.path().join("b1")),
+        Err(UltrafineError::CorruptIndex(_))
+    ));
+    fs::write(src.join("manifest.json"), &good).unwrap();
+
+    // Manifest names another generation than the open one.
+    let mut m = read_manifest(&src).unwrap();
+    m.gen_id += 1;
+    m.wal_file = wal_file_name(m.gen_id);
+    write_manifest_atomic(&src, &m).unwrap();
+    let err = s.backup(tmp.path().join("b2")).unwrap_err();
+    assert!(matches!(err, UltrafineError::CorruptIndex(msg) if msg.contains("open generation")));
+    fs::write(src.join("manifest.json"), &good).unwrap();
+
+    let m = read_manifest(&src).unwrap();
+    s.upsert(vec![rec("c", 2.0)]).unwrap();
+    let wal = src.join(&m.wal_file);
+    let full = fs::read(&wal).unwrap();
+
+    // WAL file gone.
+    fs::remove_file(&wal).unwrap();
+    assert!(is_io(s.backup(tmp.path().join("b4"))));
+    fs::write(&wal, &full).unwrap();
+
+    // Generation directory gone.
+    let gen_dir = src.join(format!("gen_{:06}", m.main_gen()));
+    let moved = tmp.path().join("moved_gen");
+    fs::rename(&gen_dir, &moved).unwrap();
+    assert!(is_io(s.backup(tmp.path().join("b5"))));
+    fs::rename(&moved, &gen_dir).unwrap();
+
+    // Repaired: the same call now succeeds.
+    s.backup(tmp.path().join("b6")).unwrap();
+    assert_eq!(s.len(), 3);
+}
+
+/// A read-only handle copies exactly the WAL prefix it replayed; a WAL cut shorter afterwards
+/// is `CorruptWal`.
+#[test]
+fn backup_from_a_read_only_handle_detects_a_truncated_wal() {
+    let (tmp, src, _file, s) = fixture();
+    s.upsert(vec![rec("c", 2.0)]).unwrap();
+    s.close().unwrap();
+    drop(s);
+    let ro = VerifiedStore::options()
+        .mmap(false)
+        .open_readonly(&src)
+        .unwrap();
+    assert_eq!(ro.len(), 3);
+    let wal = src.join(read_manifest(&src).unwrap().wal_file);
+    let full = fs::read(&wal).unwrap();
+    fs::write(&wal, &full[..full.len() - 8]).unwrap();
+    let r = ro.backup(tmp.path().join("short"));
+    assert!(matches!(r, Err(UltrafineError::CorruptWal(_))), "{r:?}");
+    fs::write(&wal, &full).unwrap();
+    ro.backup(tmp.path().join("whole")).unwrap();
+}
