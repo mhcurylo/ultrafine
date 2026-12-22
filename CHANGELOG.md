@@ -6,99 +6,92 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### API redesign
-- Writable directory stores log every write by default. `Durability::{Wal, Manual}` (Python `durability="wal" | "manual"`) replaces the `auto_persist` flag, and `Wal` is the default everywhere. Before this, `load` (Python `VerifiedStore.load`) and `VerifiedStore(persist_dir=...)` defaulted to `auto_persist=False`: writes were not logged, `close()` did not checkpoint, and every write after the last `checkpoint()` / `save()` was lost on close or crash. `Manual` keeps that behaviour as an explicit opt-in.
-- Rust: `VerifiedStore::options()` returns a `StoreOptions` builder (`name`, `dim`, `metric`, `mmap`, `durability`, `config`, `threads`) with the terminals `in_memory`, `create`, `load`, `open_or_create`, `open_readonly` and `open_readonly_at`. It replaces `VerifiedStore::new`, `new_with_config`, `load`, `load_with_config`, `open_or_create`, `open_or_create_with_config`, `open_readonly`, `open_readonly_at` and `with_threads`. `VerifiedStore::in_memory(dim, metric)` remains as a shorthand.
-- `mmap` (memory-map the `INT16` exact rows) defaults to `true` for every directory store. Python `VerifiedStore(...)` and `open_or_create` defaulted to `use_mmap=False`.
-- `StoreOptions::create` (Python `VerifiedStore(path=...)`) fails with `Io` / `AlreadyExists` (Python `FileExistsError`) when the directory already holds a store. Before, it started an empty store over it.
-- When opening an existing store, any `dim` or `metric` you pass must match the stored one. A mismatch fails with `DimMismatch` / `InvalidParameter` (Python `UltrafineValueError`); before, the stored settings were used silently. Python `open_or_create` defaults to `metric=None`, which checks nothing.
-- `StoreManager::open(base_dir, options)` replaces `open(base_dir, use_mmap, auto_persist)` and `open_with_threads`. `create_collection(name, dim, metric)` applies the manager's options.
-- Python: what a method acts on is positional-only and every option is keyword-only, on `VerifiedStore`, `VerifiedIndex`, `rrf_fuse` and `store_from_texts`. The directory comes first and is called `path`: `load(path, *, ...)`, `open_readonly(path, *, ...)`, `open_or_create(path, *, name="default", dim=None, metric=None, ...)` (was `open_or_create(name, dir_path, ...)`), `VerifiedStore(*, path=None, name="default", ...)` (was `persist_dir=`). `in_memory(*, name="memory", ...)`. `use_mmap` is `mmap` everywhere. `metric` is typed `Metric` (`Literal["cosine", "dot", "l2"]`; the aliases still parse at runtime), and the new `Durability` type is `Literal["wal", "manual"]`. A missing or occupied directory raises `FileNotFoundError` / `FileExistsError` (both `OSError` subclasses).
-- Integrations take `durability=` and `mmap=` in place of `auto_persist=` and `use_mmap=`, with the same defaults: LangChain `UltrafineVectorStore(...)` and `.load(...)`, LlamaIndex `UltrafineLlamaIndexVectorStore(...)` and `.from_persist_path(...)`, mem0 `UltrafineMem0VectorStore(mmap=...)`. The mem0 constructor is keyword-only, as mem0 calls it.
-- `rig-ultrafine`: `UltrafineVectorStore::in_memory(options, model)`, `open_or_create(options, dir, model)` and `load(options, dir, model)` take a `StoreOptions` instead of name, metric, bool and thread arguments.
-- Rust: `VerifiedStore::get`, `get_many` and `list` return `Result` and fail on a payload that cannot be read or fails its CRC32 / JSON check, and on a poisoned store. The variants that returned `None`, a `null` payload or nothing in those cases are removed, and `try_get`, `try_get_many` and `try_list` are renamed to `get`, `get_many` and `list`. Python `get`, `get_many` and `list` already raised and are unchanged.
-- Rust: `FilterExpr` is `#[non_exhaustive]`: a `match` on it needs a wildcard arm. Constructors `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `is_in`, `not_in`, `contains`, `icontains`, `any`, `all` and `is_empty` build the leaves, and `and`, `or` and `not` (also `!filter`) combine them; `and` / `or` flatten nested `And` / `Or` operands.
-- Python: every filter argument takes a mapping such as `{"op": "eq", "key": "tenant", "value": "acme"}` or the same as a JSON string (type `FilterLike`). `filter_json=` is renamed `filter=` and `filters_json=` is renamed `filters=` on `search`, `search_batch`, `search_mmr`, `search_sparse`, `search_hybrid`, `count`, `list`, `list_page` and `delete_by_filter`. Any other type raises `TypeError`.
-- Rust: `search_sparse(query, &SparseSearchOptions)` and `search_hybrid(query, sparse, &HybridSearchOptions)` take their own option types; `SearchOptions` is for the dense searches only. `SparseSearchOptions` holds `k`, `filter`, `allowed_ids`, `allowed_doc_ids`, `with_ties` and `max_results`; `HybridSearchOptions` adds `w_dense`, `w_sparse` (both default `1`) and `threads`. The options the sparse and hybrid searches rejected at run time (`score_threshold`, `dedup_by_doc_id`) are no longer fields there, and `search_hybrid` no longer takes the weights as arguments.
-- Python: every `VerifiedStore` search returns a NamedTuple that unpacks as a 2-tuple: `SearchResult(hits, certificate)` from `search`, `search_mmr` and each row of `search_batch`, `SparseSearchResult(hits, stats)` from `search_sparse`, `HybridSearchResult(hits, certificate)` from `search_hybrid`. `search_hybrid` returned `(hits, cert, postings_scored)`; the count is `certificate.postings_scored` (`None` on dense certificates).
-- Python: `search_sparse(query, *, k=10, ...)` takes the sparse query as one `(indices, weights)` tuple, the `SparseInput` shape `upsert(sparse=...)` already takes, and `search_hybrid(query, sparse, *, k=10, w_dense=1, w_sparse=1, ...)` likewise.
-- Python: `search_batch` takes every option of `search` (`allowed_ids`, `allowed_doc_ids`, `threshold_on_raw` and `dedup_by_doc_id` were missing), plus `filters`; each row equals `search` on that query with the same options.
-- Rust: the sealed trait `FloatElem` (`f32`, `f64`) types the coordinates of `search`, `search_batch`, `search_batch_filters`, `search_mmr`, `search_hybrid`, `upsert` and `update`, which replace `search_f64`, `search_batch_f64`, `search_batch_filters_f64`, `search_mmr_f64`, `search_hybrid_f64`, `upsert_f64` and `update_f64`. `UpsertRecord<T = f32>` replaces `UpsertRecordF64` (now `UpsertRecord<f64>`). Results are unchanged: both types widen exactly to `f64` before quantization.
-- Rust: `search_batch(queries, dim, opts)` and `search_batch_filters(queries, dim, filters, opts)` take the queries as one row-major slice of rows `dim` wide, in place of `&[Vec<T>]`. An empty store returns one empty result per row. A slice that is not a whole number of rows fails with `InvalidParameter`, and `NonFiniteVector::index` counts from the start of the slice.
-- Rust: `replace_payload(id, payload)` replaces a payload without touching the vector, as `update(id, None, Some(payload))` does; the generic `update` cannot infer its vector type from `None`.
-- Rust: `Metric`, `FieldIndexType` and `FsyncPolicy` implement `FromStr` and `Display`, which replace `from_str_name`; `as_str` stays on `Metric` and `FieldIndexType`. `FsyncPolicy` reads and writes `every_op`, `group_commit`, `none`, `batched:<max_ops>` and `batched:<max_ops>:<max_ms>ms`.
-- Python: `search_batch` copies a 2-D array into one buffer instead of one list per row. A `NaN` / `Inf` error names the value's index in the whole batch, and rows of width 0 raise `UltrafineValueError`.
-- Rust: `UpsertRecord`, `ExactRecord`, `SearchOptions`, `SparseSearchOptions` and `HybridSearchOptions` are `#[non_exhaustive]`, so fields can be added without a breaking release. Outside the crate they are built with `UpsertRecord::new(vector)`, `ExactRecord::new(id, vector)` or `Default`, then `with_*` setters or assignment to the public fields; struct literals, including `..Default::default()`, no longer compile. `UpsertRecord::new` and `ExactRecord::new` set payload `{}` and no `doc_id` or sparse part. The setters of `Option` fields (`with_filter`, `with_max_results`, `with_score_threshold`, `with_sparse`) take a value or an `Option`; `with_allowed_ids` takes any iterator of `Into<RecordId>` and `with_allowed_doc_ids` any iterator of strings; `HybridSearchOptions::with_weights(w_dense, w_sparse)` sets both weights.
-- Rust: the result types `StoreSearchHit`, `StoreSearchResult`, `SparseSearchHit`, `SparseSearchResult`, `HybridSearchHit`, `HybridSearchResult`, `SearchCertificate`, `SparseSearchStats`, `StoredRecord` and `ListPage` are `#[non_exhaustive]`. Field access is unchanged; a destructuring pattern needs `..`.
-- Rust: the crate root no longer exports `ExactStore`, `TopKPartition`, `search_segments_f32`, `ceilsqrt_u64`, `u_sq_bound`, `PayloadSpan` or the `StoreError` alias of `UltrafineError`.
-- `rig-ultrafine`: the `real-embed` feature no longer re-exports `rig_fastembed`; it only enables this crate's end-to-end embedding test.
-- Rust: every public item of `ultrafine-vec` and `rig-ultrafine` is documented, and every public function returning `Result` lists its errors under `# Errors`; `missing_docs` and `clippy::missing_errors_doc` are enforced on the public surface.
-- Rust: `get_sparse(id)` returns `Result<Option<SparseVector>>` and fails with `StorePoisoned` on a poisoned store, as `get` does; it returned `None` there. Python `get_sparse` raises `StorePoisonedError` in that case.
-- Rust: the output types `StoreStats`, `VerifyReport`, `FileCheck`, `ScrubProgress`, `ScrubIssue`, `CollectionInfo`, `SearchResult`, `PassTimings` and `FusedHit`, and the enums `FsyncPolicy`, `FieldIndexType`, `CheckStatus` and `Metric`, are `#[non_exhaustive]`: a `match` on an enum needs a wildcard arm, and a destructuring pattern on a struct needs `..`. Types callers construct (`ExactVector`, `RankedList`, `ListCursor`, `ScrubCursor`) stay exhaustive. `Manifest` is no longer exported at the crate root.
-- Rust: `StoreConfig::validate`, and so every open, rejects `FsyncPolicy::Batched { max_ops: 0, .. }` with `InvalidParameter`. Before, Rust synced on every write for it, while Python and `FromStr` rejected it.
-- Rust: `StoreManager` collection names must be one path component: not empty, `.` or `..`, and without `/`, `\`, a drive prefix or NUL. `create_collection` rejects any other name with `InvalidParameter`, with or without a `base_dir`. Collections loaded from `base_dir` are keyed by their directory name, not the name in their manifest, and `collection_info(name).name` is that key. `open` fails with `InvalidParameter` for a store directory whose name is not a valid collection name. `create_collection` on an existing collection fails with `DimMismatch` or `InvalidParameter` when the given `dim` (if `Some`) or `metric` differs from the collection's; before, both were ignored. A poisoned manager lock is recovered instead of panicking.
-- A payload is a JSON object. `upsert`, `upsert_exact`, `update` and `replace_payload` refuse any other value with `InvalidParameter` (Python: `TypeError` for anything but a mapping, also in `patch_payload`); it was stored, and Python returned it where the types promise a `dict`. `rig-ultrafine` still takes documents that do not serialize to an object, such as `String`, and returns them unchanged.
-- A filter in JSON or dict form fails with `FilterError` (Python `UltrafineValueError`) if it has a key its `op` does not define. The key was ignored: `{"op": "eq", "key": "a", "value": 1, "and": [...]}` matched every record with `a = 1`.
-- Python: a number out of an argument's range, such as `k=-1`, `dim=-1` or `w_dense=2**32`, raises `UltrafineValueError`; it raised `OverflowError`. So does an integer outside `-2**63..2**64` in a payload, a patch or a filter.
-- `search_mmr` applies `score_threshold`, `threshold_on_raw` and `dedup_by_doc_id`: its candidates are the hits `search` returns for `k = max(fetch_k, k)` and the same options. Rust ignored the three options there; Python's `search_mmr` takes them as keyword arguments.
-- On an L2 store, `score_threshold` with `threshold_on_raw` keeps the hits with `raw_score <= threshold`; a negative threshold keeps none. It kept `raw_score >= threshold`, the far records, and missed those when the nearest `4 * k` candidates were all closer. LangChain's `score_threshold` on `similarity_search_with_score` uses this option. Cosine, Dot and thresholds on `score` are unchanged.
-- `rig-ultrafine`: `BatchStats` is `#[non_exhaustive]`.
-
-### Record ids
-- A record id is 16 bytes, a `u64` or a UUID, in place of a string: Rust `RecordId` (`From<u64>`, `From<Uuid>`, `FromStr`, `Display`), Python `int | uuid.UUID`. It is the id type of records, hits, options, `RankedList` and `FusedHit`. Python arguments also take the exact text of either form; `bool` raises `TypeError`, and a negative or `>= 2**64` integer or any other string raises `UltrafineValueError`. `doc_id` stays a string.
-- `RecordId::from_name(name)` (Python `record_id_from_name(name)`) maps any string to its version 5 UUID under a fixed namespace, the value Python's `uuid.uuid5` gives.
-- Exact-score ties, `rrf_fuse` ties and `state_hash` order ids by their 128-bit value; they ordered id strings by UTF-8 bytes (`"10"` before `"9"`).
-- The nil UUID and the number `0` are the same id, which Python returns as `0`.
-- `upsert` without an id still generates a random (version 4) UUID.
-- LangChain, LlamaIndex and mem0 adapters still take and return any string id. An id that is not the exact text of a record id is stored under `record_id_from_name(id)`; LangChain and mem0 keep the original in the payload key `__ultrafine_id__`, which is reserved: metadata that uses it raises `ValueError`. `rig-ultrafine` stores chunk `idx` of a document under `RecordId::from_name("{doc_id}#{idx}")`; its results are unchanged.
-
-### On-disk format
-- Store format version 2. A build opens exactly one version: stores written by `0.3.x` or earlier fail with `UnsupportedFormat { found, supported }` (Python `UnsupportedFormatError`, also an `OSError`) and are left unchanged.
-- One file type, `segment.bin`, holds the ids, norms, deletes and expiries of Main and of every delta chunk, in place of `store_state.bin` and `delta.bin`. Ids take 16 bytes in it and in the WAL. Every `manifest.json` field is required.
-- `checksums.bin` is required: a generation without one fails with `CorruptIndex`. `ScrubProgress.has_checksums` is removed.
-- `state_hash` values differ from `0.3.x` for every store, once: ids are hashed as 16 bytes and a record's sparse part together with the record.
-- `VerifiedIndex` directories (`UFV3`) are unchanged and still load.
-
-### Typing
-- Python: the types in the signatures (`SearchHit`, `StoredRecord`, `FilterLike`, `Metric`, ...) existed only in the type stub and could not be imported. They are in `ultrafine_vec.types` and exported by `ultrafine_vec`, with `RecordId`, `RecordIdLike`, `VectorLike` and `MatrixLike`.
-- Python: filters are typed as `FilterDict`, a union of one `TypedDict` per kind of `op`, so a type checker reports an unknown `op`, a missing or misspelled key and an operand of the wrong type. A filter built outside the call needs an annotation: `f: FilterDict = {...}`.
-- Python: `help()` shows the stub's documentation for `VerifiedStore`, `VerifiedIndex`, `SearchCertificate` and the module's functions; it was empty for most of them.
-- Python: paths take `str | os.PathLike[str]`; `payloads`, `ids`, `doc_ids` and `sparse` take any `Sequence`; `set_metadata` takes any `Mapping`. A tuple of payloads passed the type checker and raised `TypeError`; paths took `str` only.
-- Python: `fsync_batch_size` and `fsync_batch_ms` raise `UltrafineValueError` unless `fsync_policy="batched"`; they were ignored.
-- Python: `VerifiedStore`, `VerifiedIndex` and `SearchCertificate` are `@final` in the stub, as they are at runtime. The gate compares the stub with the built extension (`mypy.stubtest`) and requires a known type for every public symbol (`basedpyright --verifytypes`).
+A breaking release. The Rust and Python APIs are stricter, writes are logged by default, and record ids are numbers or UUIDs. Stores from earlier releases must be rebuilt: see Upgrade below.
 
 ### Fixed
-- `StoreManager::create_collection` and `delete_collection` took the collection name as a path unchecked: `""`, `"."`, `".."`, `"../x"` and an absolute path created a store outside `base_dir/<name>` (`""` and `".."` over `base_dir` itself or its parent), and `delete_collection("")` removed `base_dir`. Two directories whose stores held the same internal name overwrote each other in `list_collections`, so `delete_collection` could remove the wrong directory.
-- `VerifiedIndex::compact_in_memory` and `compact_streaming_to_dir` panicked on a slot `>= len()`; they return `OutOfBoundsId`, and `DuplicateAllowedId` for a repeated slot, before writing anything.
-- Python: a payload given as a mapping that is not a `dict` (such as `types.MappingProxyType`) failed with `UltrafineValueError("unsupported metadata value type")`, although the stubs accept `Mapping[str, object]`. It is converted as a `dict` is.
-- `score_threshold` agrees with the scores it is compared to: a hit is kept exactly when its reported `score` (or `raw_score` with `threshold_on_raw`) is `>= threshold`, for an L2 distance `<= threshold`. Thresholds were and are decided on exact integers, but scores were rounded to the nearest `f64` or by a few roundings, so about half of all hits failed a threshold equal to their own score. `score` and `raw_score` are rounded down to `f64`, an L2 distance up; they move by at most four `f64` steps.
-- `search_hybrid`: `dense_score` equals `raw_score` of `search`: rounded down and clamped to `[-1, 1]`. The hybrid `score` is unchanged.
-- Python stubs: `SparseHit.payload` and `HybridHit.payload` were typed `dict[str, object]`; they are `dict[str, JsonValue]`, as on `SearchHit`.
-- `VerifiedStore` cosine `score` / `raw_score` (`search`, `search_batch`, `search_mmr`; Python `score` / `raw_score`) were the exact value `D / S_REF^2` rounded to `f32`, then widened to `f64`, so exact dots up to one `f32` step apart (`2^-24` relative near 1) reported equal scores. They are now `D / S_REF^2` rounded down to `f64`, bit-identical on every target, so distinct dots report distinct scores. Hit order, `score_threshold` and certificates were already decided on the exact integer and are unchanged. `VerifiedIndex` scores stay `f32`.
+Search results:
+- L2 distance thresholds kept the wrong records. `score_threshold` with `threshold_on_raw` kept records farther than the threshold, and could return nothing for a small `k`. It keeps records within the distance. LangChain's `score_threshold` on L2 stores had the same bug.
+- A hit could fail a threshold equal to its own score; about half did. A hit is kept exactly when its reported score meets the threshold.
+- Cosine scores that differed only slightly were reported as equal. Ranking was already exact.
+- A filter with an unknown key ignored that key, so it could match too much. It is an error.
+- Rust `search_mmr` ignored `score_threshold`, `threshold_on_raw` and `dedup_by_doc_id`.
+- `search_hybrid` could report a `dense_score` slightly above 1.
+
+Data safety:
+- Writes after `load(...)`, or to a Python `VerifiedStore` with a directory, were lost on close or crash unless you saved. They are logged by default.
+- Creating a store in a directory that already held one started an empty store over it. It fails.
+- Opening a store with the wrong `dim` or `metric` ignored the mismatch. It fails.
+- `StoreManager` accepted collection names such as `""` or `"../x"`: it could write outside its directory, and `delete_collection("")` deleted the whole directory. Such names are refused. Two collections with the same internal name no longer overwrite each other, and creating an existing collection with another `dim` or `metric` fails.
+- Rust reads returned an empty payload or nothing for damaged data. They return an error.
+- Payloads that were not JSON objects were accepted. They are refused.
+
+Crashes and errors:
+- `VerifiedIndex` compaction panicked on an invalid or repeated row number, and `StoreManager` after a panic in another thread.
+- Batched-sync settings were ignored without `fsync_policy="batched"` (Python), and a batch size of 0 was accepted (Rust). Both are errors.
+- Python: out-of-range numbers raise `UltrafineValueError` instead of `OverflowError`.
+- Python: payloads can be any mapping, and columns such as `payloads` any sequence, as the types promised.
+
+### Changed
+- Record ids are integers or UUIDs instead of strings, which takes less memory. `record_id_from_name(name)` (Rust `RecordId::from_name`) turns any string into an id. The LangChain, LlamaIndex and mem0 adapters still take and return any string.
+- Equal scores are ordered by id as a number, not as text: 9 comes before 10.
+- Stores use a new on-disk format. Older stores are refused and left untouched. `VerifiedIndex` files still load.
+- `durability="wal"` or `"manual"` (Rust `Durability`) replaces `auto_persist`. `mmap` is on by default.
+- Python: options are keyword-only, also in the mem0 adapter, and the directory comes first and is called `path`.
+- Python: searches return named results that still unpack as `hits, certificate`.
+- Rust: `VerifiedStore::options()` replaces the separate constructors. Reads return `Result`. `f32` and `f64` share one set of methods. Sparse and hybrid search have their own option types.
+- Rust: most public structs and enums are `#[non_exhaustive]`, so later releases can add fields without breaking code.
+- `score` and `raw_score` change in their last digits. `state_hash` changes for every store.
+
+### Added
+- Python: filters can be plain dicts. Type checkers catch a wrong `op`, key or value (`FilterDict`).
+- Python: every type in the signatures can be imported from `ultrafine_vec`, `help()` shows the documentation, and paths can be `pathlib.Path`.
+- Python: `search_batch` takes every option of `search`, and `search_mmr` takes thresholds and `dedup_by_doc_id`.
+- Rust: filter constructors such as `FilterExpr::eq("tenant", "acme")`, combined with `and`, `or` and `!`.
+- Rust: `replace_payload`, and `parse()` / `Display` for `Metric`, `FieldIndexType` and `FsyncPolicy`.
+- Rust: every public item is documented, with the errors it returns.
 
 ### Upgrade
-- L2 stores: check every `threshold_on_raw` call and every LangChain `score_threshold`. The same call returns the records within that distance, where it returned those beyond it, and raises no error.
-- Wrap payloads that are not objects before writing them, for example `{"value": payload}`.
-- Rebuild every store from its source data into a new directory; `0.4.0` does not open stores of earlier releases. To keep the exact codes, export with `list_page(with_vectors=True)` under `0.3.2`, convert the ids, and import with `upsert_exact` under `0.4.0`.
-- Ids: pass integers or UUIDs. Decimal and hyphenated UUID strings keep working as Python arguments, but results are `int` or `uuid.UUID`: compare with those, or use `str(hit["id"])`. For other strings use `record_id_from_name(name)` / `RecordId::from_name(name)` and keep the name in the payload if you read it back. In Rust, `.with_id("a")` becomes `.with_id(1)` or `.with_id(RecordId::from_name("a"))`, and `delete(&["a"])` becomes `delete(&[id])`.
-- Recompute any stored `state_hash`, and expect ties between equal scores in numeric instead of text order.
-- Rust constructors: `new(name, dim, metric, None, ..)` becomes `VerifiedStore::options().name(name).dim(dim).metric(metric).in_memory()`. `load(dir, mmap, _)` becomes `options().mmap(mmap).load(dir)`. `open_or_create(name, dir, dim, metric, _, mmap)` becomes `options().name(name).dim(dim).metric(metric).mmap(mmap).open_or_create(dir)`. `open_readonly(dir, mmap)` becomes `options().mmap(mmap).open_readonly(dir)`. A `*_with_config(.., config)` call adds `.config(config)`, and `.with_threads(b)` becomes `.threads(b)` before the terminal. Where `auto_persist` was `false` and writes must stay unlogged, add `.durability(Durability::Manual)`.
-- Python: writes after `load(d)` are now logged and synced per `fsync_policy` (`every_op` by default). A bulk writer that relied on unlogged writes passes `durability="manual"` and calls `save()` / `checkpoint()`, or picks a batched `fsync_policy`. Drop `auto_persist=True`, rename `use_mmap=` to `mmap=`, and pass options by keyword (`in_memory(dim=4, metric="dot")`).
-- Rust reads: `try_get(id)` becomes `get(id)`, and a former `get(id)` becomes `get(id)?`; the same applies to `get_many` and `list`.
-- Rust filters: add a `_ =>` arm to any `match` on `FilterExpr`.
-- Python filters: rename `filter_json=` to `filter=` and `filters_json=` to `filters=`. `json.dumps` around the filter is optional.
-- Rust sparse and hybrid search: `search_sparse(&q, &SearchOptions { k, .. })` becomes `search_sparse(&q, &SparseSearchOptions::default().with_k(k))`, and `search_hybrid(&q, &sq, w_dense, w_sparse, &opts)` becomes `search_hybrid(&q, &sq, &HybridSearchOptions::default().with_weights(w_dense, w_sparse))` plus the remaining options of `opts`.
-- Python calls: pass every option by keyword, `k` included: `store.search(q, 5)` becomes `store.search(q, k=5)`, `store.count(f)` becomes `store.count(filter=f)`. `open_or_create("docs", d)` becomes `open_or_create(d, name="docs")`, and `VerifiedStore("docs", persist_dir=d)` becomes `VerifiedStore(path=d, name="docs")`. `store.search_sparse(indices, weights, ...)` becomes `store.search_sparse((indices, weights), ...)`. `hits, cert, postings = store.search_hybrid(q, indices, weights, ...)` becomes `hits, cert = store.search_hybrid(q, (indices, weights), ...)` with `postings = cert.postings_scored`. Code that indexes results (`res[0]`, `res[1]`) or unpacks `search` / `search_sparse` results is unchanged.
-- Rust float types: drop the `_f64` suffix (`search_f64` becomes `search`, `upsert_f64` becomes `upsert`, and so on) and replace `UpsertRecordF64` with `UpsertRecord<f64>`. `update(id, None, Some(p))` becomes `replace_payload(id, p)`, and an empty `upsert(Vec::new())` needs its type: `upsert::<f32>(Vec::new())`.
-- Rust batches: `search_batch(&rows, &opts)` over `rows: Vec<Vec<f32>>` becomes `search_batch(&rows.concat(), dim, &opts)`; `search_batch_filters` likewise.
-- Rust names: `Metric::from_str_name(s)` becomes `s.parse::<Metric>()`, and the same for `FieldIndexType`. `FsyncPolicy::from_str_name("batched", n, ms)` becomes `FsyncPolicy::Batched { max_ops: n, max_ms: ms }` or `"batched:<n>".parse()`.
-- Rust records and options: `UpsertRecord { id: Some(id), vector, payload, doc_id: None, sparse: None }` becomes `UpsertRecord::new(vector).with_id(id).with_payload(payload)`, and `SearchOptions { k: 5, filter: Some(f), ..Default::default() }` becomes `SearchOptions::default().with_k(5).with_filter(f)`. Assign an `Option` value for `id`, `doc_id`, `allowed_ids` or `allowed_doc_ids` to the field (`r.doc_id = doc_id;`). `ExactRecord { id, vector, .. }` becomes `ExactRecord::new(id, vector)` and the setters.
-- Rust removed exports: replace `StoreError` with `UltrafineError`. The other removed items are internals of the index and payload file and have no public replacement.
-- `rig-ultrafine`: code that used `rig_ultrafine::rig_fastembed` depends on `rig-fastembed` itself.
-- Rust `get_sparse`: add `?` and handle the `Option` inside. Rust `match` on `FsyncPolicy`, `FieldIndexType`, `CheckStatus` or `Metric` needs a `_ =>` arm; destructuring a result or report struct needs `..`. Code that imported `ultrafine_vec::Manifest` reads `manifest.json` through the `disk` module of the `__internals` feature or not at all.
-- Rust `StoreConfig` with `FsyncPolicy::Batched { max_ops: 0, .. }`: use `max_ops >= 1`.
-- Rust `StoreManager`: rename any collection whose name is not a single path component (`a/b`, `..`, an absolute path), and move its directory to match. A collection directory under `base_dir` whose store holds another name is now addressed by the directory name.
-- Cosine scores change in the bits below `f32` precision, Dot and L2 scores by at most four `f64` steps. Code that compares stored `0.3.2` scores bit for bit against new results sees differences.
+1. Rebuild every store from its source data in a new directory. To keep the exact vectors, export with `list_page(with_vectors=True)` under `0.3.2`, convert the ids, and import with `upsert_exact`.
+2. Check L2 thresholds. `threshold_on_raw` on an L2 store, and LangChain's `score_threshold` there, return the near records instead of the far ones, without an error.
+3. Convert ids. Results hold `int` or `uuid.UUID`. For other strings use `record_id_from_name(name)`, and keep the name in the payload if you need it back.
+4. Check bulk writers. Each write is synced to disk by default. Use `durability="manual"` with `checkpoint()`, or a batched `fsync_policy`, for the earlier speed.
+5. Wrap payloads that are not objects, for example `{"value": payload}`.
+6. Recompute stored `state_hash` values, and do not compare scores bit for bit with `0.3.2`.
+
+Python:
+
+| `0.3.2` | This release |
+|---|---|
+| `store.search(q, 5)` | `store.search(q, k=5)` |
+| `filter_json=`, `filters_json=` | `filter=`, `filters=` |
+| `open_or_create("docs", d)` | `open_or_create(d, name="docs")` |
+| `VerifiedStore("docs", persist_dir=d)` | `VerifiedStore(path=d, name="docs")` |
+| `use_mmap=`, `auto_persist=False` | `mmap=`, `durability="manual"` |
+| `search_sparse(indices, weights)` | `search_sparse((indices, weights))` |
+| `hits, cert, n = search_hybrid(q, indices, weights)` | `hits, cert = search_hybrid(q, (indices, weights))`, `n = cert.postings_scored` |
+
+Rust:
+
+| `0.3.2` | This release |
+|---|---|
+| `VerifiedStore::new(name, dim, metric, ..)` | `VerifiedStore::options().name(name).dim(dim).metric(metric).in_memory()` |
+| `load(dir, mmap, ..)`, `open_or_create(name, dir, ..)` | `options().mmap(mmap).load(dir)`, `options().name(name).open_or_create(dir)` |
+| `*_with_config(.., c)`, `with_threads(b)` | `options().config(c)`, `options().threads(b)` |
+| `StoreManager::open(base_dir, mmap, auto_persist)` | `StoreManager::open(base_dir, options)` |
+| `rig-ultrafine` store constructors | take the same `options` |
+| `get(id)`, `try_get(id)`, `get_sparse(id)` | `get(id)?`, `get(id)?`, `get_sparse(id)?` |
+| `.with_id("a")` | `.with_id(1)` or `.with_id(RecordId::from_name("a"))` |
+| `UpsertRecord { .. }`, `SearchOptions { .. }` | `UpsertRecord::new(vector)`, `SearchOptions::default()`, then `with_*` |
+| `search_f64`, `UpsertRecordF64` | `search`, `UpsertRecord<f64>` |
+| `search_batch(&rows, &opts)` | `search_batch(&rows.concat(), dim, &opts)` |
+| `update(id, None, Some(p))` | `replace_payload(id, p)` |
+| `search_sparse(&q, &SearchOptions)` | `search_sparse(&q, &SparseSearchOptions)` |
+| `search_hybrid(&q, &s, w_dense, w_sparse, &opts)` | `search_hybrid(&q, &s, &HybridSearchOptions::default().with_weights(w_dense, w_sparse))` |
+| `Metric::from_str_name(s)` | `s.parse::<Metric>()` |
+| `StoreError` | `UltrafineError` |
+| `rig_ultrafine::rig_fastembed` | depend on `rig-fastembed` |
+
+A Rust `match` on a public enum needs a `_ =>` arm, and destructuring a public struct needs `..`. These exports are gone without a replacement: `ExactStore`, `TopKPartition`, `search_segments_f32`, `ceilsqrt_u64`, `u_sq_bound`, `PayloadSpan`, `Manifest` and `ScrubProgress.has_checksums`.
 
 ## [0.3.2] - 2026-12-19
 
