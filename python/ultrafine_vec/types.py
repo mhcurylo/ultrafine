@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Literal, NewType, SupportsIndex, TypedDict, Union
 from uuid import UUID
 
@@ -22,6 +22,7 @@ __all__ = [
     "FusedHit",
     "GroupFilter",
     "HybridHit",
+    "JsonInput",
     "JsonValue",
     "KeyFilter",
     "ListCursor",
@@ -39,6 +40,7 @@ __all__ = [
     "ScrubIssue",
     "ScrubProgress",
     "SearchHit",
+    "SearchTimings",
     "SparseHit",
     "SparseInput",
     "SparseRow",
@@ -74,6 +76,11 @@ MatrixLike = Union[FloatArray, Sequence[VectorLike]]
 JsonValue = Union[None, bool, int, float, str, list["JsonValue"], dict[str, "JsonValue"]]
 """A payload value as the store returns it."""
 
+JsonInput = Union[None, bool, int, float, str, Sequence["JsonInput"], Mapping[str, "JsonInput"]]
+"""A value in a filter: any sequence is read as a list and any mapping as a dict. Floats must be
+finite. ``bytes``, ``bytearray`` and ``memoryview`` are a ``TypeError``, though
+type checkers take them for sequences of ``int``."""
+
 Metric = Literal["cosine", "dot", "l2"]
 FsyncPolicy = Literal["every_op", "group_commit", "batched", "none"]
 Durability = Literal["wal", "manual"]
@@ -93,7 +100,7 @@ class CompareFilter(TypedDict):
 
     op: CompareOp
     key: str
-    value: JsonValue
+    value: JsonInput
 
 
 class MembershipFilter(TypedDict):
@@ -101,7 +108,7 @@ class MembershipFilter(TypedDict):
 
     op: MembershipOp
     key: str
-    values: Sequence[JsonValue]
+    values: Sequence[JsonInput]
 
 
 class SubstringFilter(TypedDict):
@@ -181,6 +188,21 @@ class SearchHit(TypedDict):
     ``raw_score >= t``, on L2 stores when ``raw_score <= t``."""
     payload: dict[str, JsonValue] | None
     """``None`` when the search ran with ``with_payload=False``."""
+
+
+class SearchTimings(TypedDict):
+    """Wall time of each pass of ``VerifiedIndex.search_timed``, in nanoseconds."""
+
+    prepare_ns: int
+    """Query quantization."""
+    scan_ns: int
+    """INT8 scan of the codes."""
+    refine_ns: int
+    """Tighter bounds for the documents the scan left undecided."""
+    exact_ns: int
+    """Exact INT16 reads."""
+    total_ns: int
+    """The whole call."""
 
 
 class SparseHit(TypedDict):

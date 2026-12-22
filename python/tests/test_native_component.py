@@ -1778,8 +1778,8 @@ def test_binary_data_is_not_json_or_a_vector() -> None:
             lambda: store.upsert(v, payloads=[{"a": data}, None]),
             lambda: store.update(1, payload={"a": {"b": [data]}}),
             lambda: store.patch_payload(1, {"a": data}),
-            lambda: store.count(filter={"op": "eq", "key": "a", "value": data}),  # type: ignore[arg-type]
-            lambda: store.count(filter={"op": "in", "key": "a", "values": [data]}),  # type: ignore[arg-type]
+            lambda: store.count(filter={"op": "eq", "key": "a", "value": data}),
+            lambda: store.count(filter={"op": "in", "key": "a", "values": [data]}),
             lambda: store.count(filter={"op": "in", "key": "a", "values": data}),
         ]
         for call in calls:

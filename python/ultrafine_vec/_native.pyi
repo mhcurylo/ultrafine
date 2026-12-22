@@ -29,6 +29,7 @@ from .types import (
     ScrubCursor,
     ScrubProgress,
     SearchHit,
+    SearchTimings,
     SparseHit,
     SparseInput,
     SparseRow,
@@ -252,7 +253,7 @@ class VerifiedIndex:
         *,
         k: int = 10,
         threads: int | None = None,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate, dict[str, int]]:
+    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate, SearchTimings]:
         """`search` plus the wall time of each pass.
 
         A benchmarking aid; the ids, scores and certificate equal `search`.
@@ -1129,7 +1130,7 @@ class StoreView:
         exc_val: BaseException | None = None,
         exc_tb: TracebackType | None = None,
         /,
-    ) -> bool: ...
+    ) -> Literal[False]: ...
 
 def _close_open_stores() -> None:
     """Close every store this process still has open (registered with ``atexit``)."""

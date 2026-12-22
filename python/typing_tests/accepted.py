@@ -2,7 +2,7 @@
 (`test_typing_packaging.py`)."""
 
 from pathlib import Path
-from typing import assert_type
+from typing import TypedDict, assert_type
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -12,6 +12,7 @@ from ultrafine_vec import (
     FilterDict,
     FusedHit,
     HybridHit,
+    JsonInput,
     JsonValue,
     ListCursor,
     ListPage,
@@ -19,6 +20,7 @@ from ultrafine_vec import (
     SearchCertificate,
     SearchHit,
     SearchResult,
+    SearchTimings,
     SparseHit,
     StoredRecord,
     StoreView,
@@ -67,6 +69,26 @@ by_key: FilterDict = {"op": "gt", "key": "a", "value": 1}
 values = ["x", "y"]
 store.search(row, filter=by_key)
 store.search(row, filter={"op": "in", "key": "a", "values": values})
+store.search(row, filter={"op": "eq", "key": "a", "value": values})
+operand: JsonInput = values
+store.count(filter={"op": "eq", "key": "a", "value": operand})
+tagged: FilterDict = {"op": "in", "key": "a", "values": values}
+store.count(filter=tagged)
+
+# Payloads: any mapping with string keys, whatever a checker infers for its values.
+store.upsert(matrix, payloads=[{"tags": values}, None])
+mixed = [{"tenant": "a", "n": 1}, {"tenant": "b", "n": 2}]
+store.upsert(matrix, payloads=mixed)
+
+
+class Document(TypedDict):
+    title: str
+
+
+document: Document = {"title": "x"}
+store.update(1, payload=document)
+for record in store.list():
+    store.patch_payload(record["id"], record["payload"])
 store.search(row, filter={"op": "and", "filters": [by_key, {"op": "is_empty", "key": "a"}]})
 store.search(row, filter={"op": "not", "filter": by_key})
 store.search_batch(matrix, filters=[by_key, None])
@@ -84,6 +106,18 @@ with store.view() as view:
     assert_type(view.list_page(), ListPage)
     assert_type(view.list_page(with_vectors=True), ListPageWithVectors)
     assert_type(view.dim, int | None)
+
+
+def first_hit() -> SearchHit:
+    """`StoreView.__exit__` never swallows an exception, so no path falls through."""
+    with store.view() as v:
+        return v.search(row, k=1).hits[0]
+
+
+def first_record() -> StoredRecord:
+    with VerifiedStore.in_memory(dim=3) as s:
+        return s.list(limit=1)[0]
+
 
 # Pages and cursors.
 page = store.list_page()
@@ -107,4 +141,6 @@ index = VerifiedIndex.from_numpy(matrix)
 ids, scores, _ = index.search(row)
 assert_type(ids, NDArray[np.int64])
 assert_type(scores, NDArray[np.float32])
+assert_type(index.search_timed(row)[3], SearchTimings)
+assert_type(index.search_timed(row)[3]["scan_ns"], int)
 VerifiedIndex.from_numpy(np.ones((2, 3))).search(np.ones(3))

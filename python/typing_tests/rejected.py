@@ -1,6 +1,8 @@
 """Calls that every type checker must refuse, one per line. Checked, never run
 (`test_typing_packaging.py`)."""
 
+from datetime import datetime
+
 import numpy as np
 
 from ultrafine_vec import VerifiedIndex, VerifiedStore
@@ -42,4 +44,11 @@ store.list_page(cursor=(0, 1))
 store.list_page(cursor=store.scrub()["next"])
 store.scrub(cursor=(0, 0, 0, 0))
 store.create_payload_index("tenant", "text")
+store.upsert([[1.0, 2.0, 3.0]], payloads=[{1: "a"}])
+store.search(row, filter={"op": "eq", "key": "a", "value": datetime(2026, 1, 1)})
+store.search(row, filter={"op": "in", "key": "a", "values": [{"a", "b"}]})
+VerifiedStore(metric="ip")
+VerifiedStore(fsync_policy="batched:8")
 VerifiedIndex.from_numpy(np.ones((2, 3), dtype=np.int32))
+VerifiedIndex.from_numpy(np.ones((2, 3), dtype=np.float16))
+print(VerifiedIndex.from_numpy(np.ones((2, 3))).search_timed(row)[3]["scan"])
