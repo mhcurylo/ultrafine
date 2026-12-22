@@ -1,0 +1,73 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+
+==================== scifact_384d (5,183 x 384d, metric=cosine, Q=300, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)        | 1T  | RAM=   2.3MB (RAM, dRSS=   2.3) | bld= 0.02s | p50=  0.062ms (  16030 QPS) | Rec= 99.90% ExFP= 98.33% ExRef=100.00% | reads=   35.0 | YES (Lean 0-ax)
+  PDX IVF-F32 (nprobe=ALL/144, exh)          | 1T  | RAM=  57.1MB (RAM, dRSS=  35.1) | bld= 0.02s | p50=  0.102ms (   9708 QPS) | Rec= 99.83% ExFP= 98.33% ExRef= 97.33% | reads=    0.0 | Prob (ADSampling)
+  PDX IVF-F32 (nprobe=64)                    | 1T  | RAM=  57.1MB (RAM, dRSS=  35.1) | bld= 0.02s | p50=  0.061ms (  16478 QPS) | Rec= 99.10% ExFP= 93.00% ExRef= 92.00% | reads=    0.0 | No (IVF+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=ALL/144, exh)       | 1T  | RAM=  14.6MB (RAM, dRSS=  14.7) | bld= 0.01s | p50=  0.056ms (  17641 QPS) | Rec= 98.30% ExFP= 75.67% ExRef= 83.00% | reads=    0.0 | No (SQ8+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=64)                 | 1T  | RAM=  14.6MB (RAM, dRSS=  14.7) | bld= 0.01s | p50=  0.036ms (  27806 QPS) | Rec= 97.60% ExFP= 71.33% ExRef= 78.00% | reads=    0.0 | No (IVF-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=32)             | 1T  | RAM=  19.4MB (RAM, dRSS=   1.2) | bld= 0.01s | p50=  0.026ms (  39534 QPS) | Rec= 93.67% ExFP= 55.67% ExRef= 60.33% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=64)             | 1T  | RAM=  19.4MB (RAM, dRSS=   1.2) | bld= 0.01s | p50=  0.037ms (  26957 QPS) | Rec= 95.17% ExFP= 60.67% ExRef= 66.00% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVF-SAQ4 (nprobe=ALL/144, exh)         | 1T  | RAM=   8.1MB (RAM, dRSS=   3.9) | bld= 0.40s | p50=  0.038ms (  26116 QPS) | Rec= 95.27% ExFP= 44.67% ExRef= 57.00% | reads=    0.0 | No (SAQ4)
+  PDX IVF-SAQ4 (nprobe=64)                   | 1T  | RAM=   8.1MB (RAM, dRSS=   3.9) | bld= 0.40s | p50=  0.028ms (  35643 QPS) | Rec= 94.77% ExFP= 42.67% ExRef= 54.33% | reads=    0.0 | No (SAQ4)
+
+==================== arxiv_100k_768d (100,000 x 768d, metric=cosine, Q=100, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)        | 1T  | RAM=  88.0MB (RAM, dRSS=  88.0) | bld= 0.44s | p50=  2.526ms (    396 QPS) | Rec=100.00% ExFP=100.00% ExRef=100.00% | reads=   38.1 | YES (Lean 0-ax)
+  ultrafine VerifiedIndex (ord, mmap)        | 4T  | RAM=  88.0MB (RAM, dRSS=  88.0) | bld= 0.44s | p50=  1.324ms (    750 QPS) | Rec=100.00% ExFP=100.00% ExRef=100.00% | reads=   38.1 | YES (Lean 0-ax)
+  PDX IVF-F32 (nprobe=ALL/633, exh)          | 1T  | RAM= 526.0MB (RAM, dRSS= 376.3) | bld= 0.35s | p50=  1.117ms (    815 QPS) | Rec= 99.60% ExFP= 96.00% ExRef= 96.00% | reads=    0.0 | Prob (ADSampling)
+  PDX IVF-F32 (nprobe=64)                    | 1T  | RAM= 526.0MB (RAM, dRSS= 376.3) | bld= 0.35s | p50=  0.315ms (   3041 QPS) | Rec= 97.50% ExFP= 83.00% ExRef= 83.00% | reads=    0.0 | No (IVF+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=ALL/633, exh)       | 1T  | RAM= 134.2MB (RAM, dRSS= 119.3) | bld= 0.35s | p50=  0.442ms (   2030 QPS) | Rec= 97.80% ExFP= 67.00% ExRef= 78.00% | reads=    0.0 | No (SQ8+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=64)                 | 1T  | RAM= 134.2MB (RAM, dRSS= 119.3) | bld= 0.35s | p50=  0.156ms (   6258 QPS) | Rec= 95.70% ExFP= 55.00% ExRef= 65.00% | reads=    0.0 | No (IVF-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=32)             | 1T  | RAM= 154.0MB (RAM, dRSS= 127.3) | bld= 0.35s | p50=  0.124ms (   7863 QPS) | Rec= 91.40% ExFP= 41.00% ExRef= 49.00% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=64)             | 1T  | RAM= 154.0MB (RAM, dRSS= 127.3) | bld= 0.35s | p50=  0.161ms (   6001 QPS) | Rec= 95.80% ExFP= 55.00% ExRef= 66.00% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVF-SAQ4 (nprobe=ALL/633, exh)         | 1T  | RAM=  71.4MB (RAM, dRSS=  77.9) | bld= 1.12s | p50=  0.234ms (   4095 QPS) | Rec= 97.50% ExFP= 75.00% ExRef= 82.00% | reads=    0.0 | No (SAQ4)
+  PDX IVF-SAQ4 (nprobe=64)                   | 1T  | RAM=  71.4MB (RAM, dRSS=  77.9) | bld= 1.12s | p50=  0.099ms (   9834 QPS) | Rec= 95.50% ExFP= 65.00% ExRef= 72.00% | reads=    0.0 | No (SAQ4)
+
+==================== dbpedia_100k_1536d (100,000 x 1536d, metric=cosine, Q=100, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)        | 1T  | RAM= 174.4MB (RAM, dRSS= 174.4) | bld= 0.97s | p50=  4.844ms (    206 QPS) | Rec=100.00% ExFP=100.00% ExRef=100.00% | reads=   18.0 | YES (Lean 0-ax)
+  ultrafine VerifiedIndex (ord, mmap)        | 4T  | RAM= 174.4MB (RAM, dRSS= 174.4) | bld= 0.97s | p50=  2.964ms (    336 QPS) | Rec=100.00% ExFP=100.00% ExRef=100.00% | reads=   18.0 | YES (Lean 0-ax)
+  PDX IVF-F32 (nprobe=ALL/633, exh)          | 1T  | RAM=1073.8MB (RAM, dRSS= 801.4) | bld= 0.66s | p50=  2.026ms (    469 QPS) | Rec= 99.70% ExFP= 97.00% ExRef= 97.00% | reads=    0.0 | Prob (ADSampling)
+  PDX IVF-F32 (nprobe=64)                    | 1T  | RAM=1073.8MB (RAM, dRSS= 801.4) | bld= 0.66s | p50=  0.466ms (   2110 QPS) | Rec= 96.90% ExFP= 77.00% ExRef= 77.00% | reads=    0.0 | No (IVF+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=ALL/633, exh)       | 1T  | RAM= 272.7MB (RAM, dRSS= 242.0) | bld= 0.64s | p50=  0.811ms (   1170 QPS) | Rec= 98.80% ExFP= 83.00% ExRef= 88.00% | reads=    0.0 | No (SQ8+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=64)                 | 1T  | RAM= 272.7MB (RAM, dRSS= 242.0) | bld= 0.64s | p50=  0.233ms (   4148 QPS) | Rec= 96.20% ExFP= 67.00% ExRef= 70.00% | reads=    0.0 | No (IVF-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=32)             | 1T  | RAM= 312.2MB (RAM, dRSS= 256.2) | bld= 0.64s | p50=  0.183ms (   5285 QPS) | Rec= 92.30% ExFP= 51.00% ExRef= 54.00% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=64)             | 1T  | RAM= 312.2MB (RAM, dRSS= 256.2) | bld= 0.64s | p50=  0.239ms (   4000 QPS) | Rec= 95.90% ExFP= 67.00% ExRef= 70.00% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVF-SAQ4 (nprobe=ALL/633, exh)         | 1T  | RAM= 147.2MB (RAM, dRSS= 157.1) | bld= 2.61s | p50=  0.496ms (   1909 QPS) | Rec= 98.10% ExFP= 72.00% ExRef= 81.00% | reads=    0.0 | No (SAQ4)
+  PDX IVF-SAQ4 (nprobe=64)                   | 1T  | RAM= 147.2MB (RAM, dRSS= 157.1) | bld= 2.61s | p50=  0.271ms (   3595 QPS) | Rec= 95.00% ExFP= 56.00% ExRef= 63.00% | reads=    0.0 | No (SAQ4)
+
+==================== sift_1m_128d_l2 (1,000,000 x 128d, metric=l2, Q=500, k=10) ====================
+  ultrafine VerifiedStore (ord, mmap)        | 1T  | RAM= 156.0MB (RAM, dRSS= 518.0) | bld= 2.05s | p50=  5.069ms (    197 QPS) | Rec= 99.92% ExFP= 99.80% ExRef=     — | reads=   37.4 | YES (Lean 0-ax)
+  ultrafine VerifiedStore (ord, mmap)        | 4T  | RAM= 156.0MB (RAM, dRSS= 518.0) | bld= 2.05s | p50=  3.229ms (    309 QPS) | Rec= 99.92% ExFP= 99.80% ExRef=     — | reads=   37.4 | YES (Lean 0-ax)
+  PDX IVF-F32 (nprobe=ALL/4000, exh)         | 1T  | RAM= 694.3MB (RAM, dRSS=  42.8) | bld= 1.27s | p50=  5.323ms (    185 QPS) | Rec= 99.84% ExFP= 98.80% ExRef=     — | reads=    0.0 | Prob (ADSampling)
+  PDX IVF-F32 (nprobe=64)                    | 1T  | RAM= 694.3MB (RAM, dRSS=  42.8) | bld= 1.27s | p50=  0.243ms (   4121 QPS) | Rec= 95.78% ExFP= 71.80% ExRef=     — | reads=    0.0 | No (IVF+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=ALL/4000, exh)      | 1T  | RAM= 185.9MB (RAM, dRSS=   0.0) | bld= 1.25s | p50=  2.167ms (    451 QPS) | Rec= 96.88% ExFP= 69.60% ExRef=     — | reads=    0.0 | No (SQ8+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=64)                 | 1T  | RAM= 185.9MB (RAM, dRSS=   0.0) | bld= 1.25s | p50=  0.141ms (   7150 QPS) | Rec= 93.58% ExFP= 51.80% ExRef=     — | reads=    0.0 | No (IVF-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=32)             | 1T  | RAM= 194.3MB (RAM, dRSS=   0.0) | bld= 1.25s | p50=  0.086ms (  11716 QPS) | Rec= 87.90% ExFP= 35.40% ExRef=     — | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=64)             | 1T  | RAM= 194.3MB (RAM, dRSS=   0.0) | bld= 1.25s | p50=  0.128ms (   7865 QPS) | Rec= 93.58% ExFP= 51.80% ExRef=     — | reads=    0.0 | No (IVF2-SQ8)
+
+==================== arxiv_1m_768d (1,000,000 x 768d, metric=cosine, Q=200, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)        | 1T  | RAM= 880.0MB (RAM, dRSS= 880.0) | bld= 6.69s | p50= 24.050ms (     42 QPS) | Rec= 99.95% ExFP= 99.00% ExRef=100.00% | reads=   41.8 | YES (Lean 0-ax)
+  ultrafine VerifiedIndex (ord, mmap)        | 4T  | RAM= 880.0MB (RAM, dRSS= 880.0) | bld= 6.69s | p50= 17.306ms (     58 QPS) | Rec= 99.95% ExFP= 99.00% ExRef=100.00% | reads=   41.8 | YES (Lean 0-ax)
+  PDX IVF-F32 (nprobe=ALL/4000, exh)         | 1T  | RAM=4248.9MB (RAM, dRSS=3030.3) | bld= 4.96s | p50=  8.408ms (    112 QPS) | Rec= 99.35% ExFP= 94.50% ExRef= 93.50% | reads=    0.0 | Prob (ADSampling)
+  PDX IVF-F32 (nprobe=64)                    | 1T  | RAM=4248.9MB (RAM, dRSS=3030.3) | bld= 4.96s | p50=  0.543ms (   1802 QPS) | Rec= 94.80% ExFP= 72.00% ExRef= 71.00% | reads=    0.0 | No (IVF+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=ALL/4000, exh)      | 1T  | RAM=1082.4MB (RAM, dRSS= 450.1) | bld= 5.01s | p50=  4.858ms (    197 QPS) | Rec= 97.30% ExFP= 66.50% ExRef= 75.00% | reads=    0.0 | No (SQ8+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=64)                 | 1T  | RAM=1082.4MB (RAM, dRSS= 450.1) | bld= 5.01s | p50=  0.369ms (   2672 QPS) | Rec= 93.30% ExFP= 50.00% ExRef= 58.00% | reads=    0.0 | No (IVF-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=32)             | 1T  | RAM=1132.3MB (RAM, dRSS= 472.9) | bld= 5.01s | p50=  0.215ms (   4569 QPS) | Rec= 90.40% ExFP= 42.50% ExRef= 49.00% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=64)             | 1T  | RAM=1132.3MB (RAM, dRSS= 472.9) | bld= 5.01s | p50=  0.302ms (   3252 QPS) | Rec= 93.30% ExFP= 50.00% ExRef= 58.00% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVF-SAQ4 (nprobe=ALL/4000, exh)        | 1T  | RAM= 557.5MB (RAM, dRSS=   0.0) | bld=11.92s | p50=  4.029ms (    245 QPS) | Rec= 95.95% ExFP= 64.00% ExRef= 71.00% | reads=    0.0 | No (SAQ4)
+  PDX IVF-SAQ4 (nprobe=64)                   | 1T  | RAM= 557.5MB (RAM, dRSS=   0.0) | bld=11.92s | p50=  0.289ms (   3415 QPS) | Rec= 92.95% ExFP= 48.50% ExRef= 55.00% | reads=    0.0 | No (SAQ4)
+
+==================== dbpedia_500k_1536d (500,000 x 1536d, metric=cosine, Q=200, k=10) ====================
+  ultrafine VerifiedIndex (ord, mmap)        | 1T  | RAM= 872.0MB (RAM, dRSS= 872.0) | bld= 6.69s | p50= 23.997ms (     42 QPS) | Rec= 99.95% ExFP= 99.50% ExRef=100.00% | reads=   18.5 | YES (Lean 0-ax)
+  ultrafine VerifiedIndex (ord, mmap)        | 4T  | RAM= 872.0MB (RAM, dRSS= 872.0) | bld= 6.69s | p50= 16.850ms (     59 QPS) | Rec= 99.95% ExFP= 99.50% ExRef=100.00% | reads=   18.5 | YES (Lean 0-ax)
+  PDX IVF-F32 (nprobe=ALL/2829, exh)         | 1T  | RAM=4989.3MB (RAM, dRSS=2978.4) | bld= 3.94s | p50=  7.913ms (    123 QPS) | Rec= 99.80% ExFP= 98.00% ExRef= 97.50% | reads=    0.0 | Prob (ADSampling)
+  PDX IVF-F32 (nprobe=64)                    | 1T  | RAM=4989.3MB (RAM, dRSS=2978.4) | bld= 3.94s | p50=  0.694ms (   1365 QPS) | Rec= 93.90% ExFP= 65.00% ExRef= 65.00% | reads=    0.0 | No (IVF+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=ALL/2829, exh)      | 1T  | RAM=1266.4MB (RAM, dRSS= 167.7) | bld= 3.93s | p50=  4.438ms (    224 QPS) | Rec= 99.10% ExFP= 86.00% ExRef= 90.50% | reads=    0.0 | No (SQ8+ADSampling)
+  PDX IVF-SQ8 U8 (nprobe=64)                 | 1T  | RAM=1266.4MB (RAM, dRSS= 167.7) | bld= 3.93s | p50=  0.524ms (   1879 QPS) | Rec= 93.50% ExFP= 56.50% ExRef= 61.50% | reads=    0.0 | No (IVF-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=32)             | 1T  | RAM=1350.2MB (RAM, dRSS= 209.4) | bld= 3.92s | p50=  0.265ms (   3697 QPS) | Rec= 88.75% ExFP= 42.50% ExRef= 46.50% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVFTree-SQ8 U8 (nprobe=64)             | 1T  | RAM=1350.2MB (RAM, dRSS= 209.4) | bld= 3.92s | p50=  0.358ms (   2711 QPS) | Rec= 93.30% ExFP= 57.00% ExRef= 62.00% | reads=    0.0 | No (IVF2-SQ8)
+  PDX IVF-SAQ4 (nprobe=ALL/2829, exh)        | 1T  | RAM= 658.2MB (RAM, dRSS=  23.1) | bld=11.74s | p50=  2.794ms (    338 QPS) | Rec= 97.80% ExFP= 70.50% ExRef= 80.50% | reads=    0.0 | No (SAQ4)
+  PDX IVF-SAQ4 (nprobe=64)                   | 1T  | RAM= 658.2MB (RAM, dRSS=  23.1) | bld=11.74s | p50=  0.615ms (   1602 QPS) | Rec= 91.55% ExFP= 42.50% ExRef= 48.50% | reads=    0.0 | No (SAQ4)
+
+[saved] /home/mika/ultrafine/bench/cache/v3_pdx_head_to_head.json (57 rows)
+[cores] budget 4: peak 4.01 cores at t=85s (1-s windows, whole process tree) -> ok; max threads: main 11

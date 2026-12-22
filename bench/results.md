@@ -169,6 +169,17 @@ Q queries share one scan. ExSet is against ultrafine's sequential answers: batch
 | arXiv 100k | 1T | 4.32 / 2.71 / 3.95 | 2.68 / 1.19 / 1.98 | 1.000 |
 | arXiv 100k | 4T / 4T / 8T | 0.983 / 1.48 / 0.777 | 0.594 / 0.406 / 0.368 | 1.000 |
 
+### Limit: concurrent unfiltered callers on a large store
+
+When several threads each call `search` on one store with its default thread budget, their scans share one Rayon pool, and a worker waiting for its own scan can start another caller's. The first caller then waits for both. Throughput holds, but the tail grows. arXiv 1M, unfiltered, Q=1, arm `c4a-standard-8`, callers = cores (`runs/2026-12-21T1544Z-arm64-c4a-a9f5609763`, track `nt_concurrent`):
+
+| Cores = callers | p50 ms | p99 ms |
+| :--- | ---: | ---: |
+| 4 | 31.3 | 172 |
+| 8 | 17.3 | 475 |
+
+With as many callers as cores, pass `threads=1` per call, or combine queries with `search_batch` or the Rig adapter, which batches unfiltered queries.
+
 ## Reproducing
 
 ```sh

@@ -968,10 +968,11 @@ def main() -> None:
                         str(flt), str(conc), anon.engine(str(row.get("engine"))),
                         fmt(row.get("p50_ms"), 2), fmt(row.get("p99_ms"), 2),
                         fmt(row.get("qps"), 0), fmt(row.get("exset"), 3),
-                        fmt(row.get("heartbeat_max_ms"), 2),
+                        fmt(row.get("heartbeat_p99_ms"), 2), fmt(row.get("heartbeat_max_ms"), 2),
                     ]))
                 md.extend(render_table(
-                    ["Filter", "Conc", "Engine", "p50 ms", "p99 ms", "QPS", "ExSet", "Heartbeat Max ms"],
+                    ["Filter", "Conc", "Engine", "p50 ms", "p99 ms", "QPS", "ExSet", "Heartbeat p99 ms",
+                     "Heartbeat Max ms"],
                     rows, dirty_runs,
                 ))
 

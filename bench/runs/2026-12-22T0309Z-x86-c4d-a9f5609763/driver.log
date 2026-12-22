@@ -1,0 +1,88 @@
+== Tue 22 Dec 2026 02:52:14 GMT ultrafine-amd-4: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-amd-4].
+WARNING: Some requests generated warnings:
+ - Disk size: '300 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP    EXTERNAL_IP    STATUS
+ultrafine-amd-4  europe-west4-a  c4d-standard-8               10.164.15.192  34.91.113.126  RUNNING
+a9f5609 bench: run_stage4 removes each pass's Edge shards after the pass
+started
+== Tue 22 Dec 2026 02:58:33 GMT ultrafine-amd-4 poll 1: setup
+== Tue 22 Dec 2026 03:03:37 GMT ultrafine-amd-4 poll 2: setup
+== Tue 22 Dec 2026 03:08:41 GMT ultrafine-amd-4 poll 3: setup
+== Tue 22 Dec 2026 03:13:46 GMT ultrafine-amd-4 poll 4: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 03:18:50 GMT ultrafine-amd-4 poll 5: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 03:23:55 GMT ultrafine-amd-4 poll 6: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 03:29:00 GMT ultrafine-amd-4 poll 7: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 03:34:04 GMT ultrafine-amd-4 poll 8: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 03:39:09 GMT ultrafine-amd-4 poll 9: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 03:44:15 GMT ultrafine-amd-4 poll 10: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 03:49:21 GMT ultrafine-amd-4 poll 11: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 03:54:25 GMT ultrafine-amd-4 poll 12: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 03:59:30 GMT ultrafine-amd-4 poll 13: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 04:04:35 GMT ultrafine-amd-4 poll 14: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 04:09:40 GMT ultrafine-amd-4 poll 15: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 04:14:44 GMT ultrafine-amd-4 poll 16: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 04:19:49 GMT ultrafine-amd-4 poll 17: == 03:13:15 t=4 batch_competitors
+== Tue 22 Dec 2026 04:24:54 GMT ultrafine-amd-4 poll 18: == 04:19:49 t=4 standalone_systems
+== Tue 22 Dec 2026 04:29:59 GMT ultrafine-amd-4 poll 19: == 04:19:49 t=4 standalone_systems
+== Tue 22 Dec 2026 04:35:04 GMT ultrafine-amd-4 poll 20: == 04:19:49 t=4 standalone_systems
+== Tue 22 Dec 2026 04:40:07 GMT ultrafine-amd-4 poll 21: == 04:19:49 t=4 standalone_systems
+== Tue 22 Dec 2026 04:45:11 GMT ultrafine-amd-4 poll 22: == 04:19:49 t=4 standalone_systems
+== Tue 22 Dec 2026 04:50:15 GMT ultrafine-amd-4 poll 23: == 04:19:49 t=4 standalone_systems
+== Tue 22 Dec 2026 04:55:19 GMT ultrafine-amd-4 poll 24: == 04:55:02 t=4 tenants
+== Tue 22 Dec 2026 05:00:23 GMT ultrafine-amd-4 poll 25: == 04:55:02 t=4 tenants
+== Tue 22 Dec 2026 05:05:27 GMT ultrafine-amd-4 poll 26: == 04:55:02 t=4 tenants
+== Tue 22 Dec 2026 05:10:30 GMT ultrafine-amd-4 poll 27: == 04:55:02 t=4 tenants
+== Tue 22 Dec 2026 05:15:34 GMT ultrafine-amd-4 poll 28: == 04:55:02 t=4 tenants
+== Tue 22 Dec 2026 05:20:41 GMT ultrafine-amd-4 poll 29: == 04:55:02 t=4 tenants
+== Tue 22 Dec 2026 05:25:45 GMT ultrafine-amd-4 poll 30: == 05:25:35 t=4 cluster_bench
+== Tue 22 Dec 2026 05:30:49 GMT ultrafine-amd-4 poll 31: == 05:30:26 t=4 cluster_bench_shared
+== Tue 22 Dec 2026 05:35:53 GMT ultrafine-amd-4 poll 32: == 05:33:46 t=4 tenant_load
+== Tue 22 Dec 2026 05:40:57 GMT ultrafine-amd-4 poll 33: == 05:33:46 t=4 tenant_load
+== Tue 22 Dec 2026 05:46:01 GMT ultrafine-amd-4 poll 34: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 05:51:05 GMT ultrafine-amd-4 poll 35: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 05:56:08 GMT ultrafine-amd-4 poll 36: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:01:12 GMT ultrafine-amd-4 poll 37: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:06:16 GMT ultrafine-amd-4 poll 38: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:11:20 GMT ultrafine-amd-4 poll 39: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:16:23 GMT ultrafine-amd-4 poll 40: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:21:27 GMT ultrafine-amd-4 poll 41: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:26:32 GMT ultrafine-amd-4 poll 42: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:31:36 GMT ultrafine-amd-4 poll 43: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:36:40 GMT ultrafine-amd-4 poll 44: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:41:43 GMT ultrafine-amd-4 poll 45: == 05:45:32 t=4 standalone_pareto
+== Tue 22 Dec 2026 06:46:49 GMT ultrafine-amd-4 poll 46: == 06:44:48 t=4 pdx_head_to_head
+== Tue 22 Dec 2026 06:51:53 GMT ultrafine-amd-4 poll 47: == 06:50:27 t=1 batch_competitors
+== Tue 22 Dec 2026 06:56:56 GMT ultrafine-amd-4 poll 48: == 06:50:27 t=1 batch_competitors
+== Tue 22 Dec 2026 07:02:00 GMT ultrafine-amd-4 poll 49: == 06:50:27 t=1 batch_competitors
+== Tue 22 Dec 2026 07:07:05 GMT ultrafine-amd-4 poll 50: == 06:50:27 t=1 batch_competitors
+== Tue 22 Dec 2026 07:12:09 GMT ultrafine-amd-4 poll 51: == 06:50:27 t=1 batch_competitors
+== Tue 22 Dec 2026 07:17:13 GMT ultrafine-amd-4 poll 52: == 06:50:27 t=1 batch_competitors
+== Tue 22 Dec 2026 07:22:17 GMT ultrafine-amd-4 poll 53: == 06:50:27 t=1 batch_competitors
+== Tue 22 Dec 2026 07:27:21 GMT ultrafine-amd-4 poll 54: == 06:50:27 t=1 batch_competitors
+== Tue 22 Dec 2026 07:32:25 GMT ultrafine-amd-4 poll 55: == 07:29:06 t=1 standalone_systems
+== Tue 22 Dec 2026 07:37:29 GMT ultrafine-amd-4 poll 56: == 07:29:06 t=1 standalone_systems
+== Tue 22 Dec 2026 07:42:33 GMT ultrafine-amd-4 poll 57: == 07:29:06 t=1 standalone_systems
+== Tue 22 Dec 2026 07:47:37 GMT ultrafine-amd-4 poll 58: == 07:29:06 t=1 standalone_systems
+== Tue 22 Dec 2026 07:52:41 GMT ultrafine-amd-4 poll 59: == 07:29:06 t=1 standalone_systems
+== Tue 22 Dec 2026 07:57:45 GMT ultrafine-amd-4 poll 60: == 07:29:06 t=1 standalone_systems
+== Tue 22 Dec 2026 08:02:49 GMT ultrafine-amd-4 poll 61: == 08:01:42 t=1 tenants
+== Tue 22 Dec 2026 08:07:53 GMT ultrafine-amd-4 poll 62: == 08:01:42 t=1 tenants
+== Tue 22 Dec 2026 08:12:57 GMT ultrafine-amd-4 poll 63: == 08:01:42 t=1 tenants
+== Tue 22 Dec 2026 08:18:01 GMT ultrafine-amd-4 poll 64: == 08:01:42 t=1 tenants
+== Tue 22 Dec 2026 08:23:06 GMT ultrafine-amd-4 poll 65: == 08:01:42 t=1 tenants
+== Tue 22 Dec 2026 08:28:10 GMT ultrafine-amd-4 poll 66: == 08:01:42 t=1 tenants
+== Tue 22 Dec 2026 08:33:14 GMT ultrafine-amd-4 poll 67: == 08:01:42 t=1 tenants
+== Tue 22 Dec 2026 08:38:18 GMT ultrafine-amd-4 poll 68: == 08:01:42 t=1 tenants
+== Tue 22 Dec 2026 08:43:22 GMT ultrafine-amd-4 poll 69: == 08:38:46 t=1 cluster_bench
+== Tue 22 Dec 2026 08:48:27 GMT ultrafine-amd-4 poll 70: == 08:45:34 t=1 standalone_pareto
+== Tue 22 Dec 2026 08:53:31 GMT ultrafine-amd-4 poll 71: == 08:45:34 t=1 standalone_pareto
+== Tue 22 Dec 2026 08:58:36 GMT ultrafine-amd-4 poll 72: == 08:45:34 t=1 standalone_pareto
+== Tue 22 Dec 2026 09:03:40 GMT ultrafine-amd-4 poll 73: == 08:45:34 t=1 standalone_pareto
+== Tue 22 Dec 2026 09:08:44 GMT ultrafine-amd-4 poll 74: == 08:45:34 t=1 standalone_pareto
+== Tue 22 Dec 2026 09:13:46 GMT ultrafine-amd-4: copy
+copied
+== Tue 22 Dec 2026 09:13:50 GMT ultrafine-amd-4: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-amd-4].
+Listed 0 items.

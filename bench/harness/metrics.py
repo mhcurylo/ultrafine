@@ -69,14 +69,20 @@ def _unit(x: np.ndarray) -> np.ndarray:
 
 
 def int16_ref(D: F32, Q: F32, k: int, rows: I64 | None = None, metric: str = "ip") -> I64:
-    """`(len(Q), k)` INT16 brute-force top-k rows over `D[rows]` (int64 dot products of unit codes:
+    """`(len(Q), k)` INT16 brute-force top-k rows over `D[rows]` (exact dot products of unit codes:
     every vector divided by its f64 norm before quantizing, as `VerifiedIndex` and `VerifiedStore`
     do on write and query). `metric`: "ip" (cosine) or "l2" (`_int16_ref_l2`)."""
     if metric == "l2":
         return _int16_ref_l2(D, Q, k, rows)
     Qi = _i16(_unit(Q))
     rows = np.arange(len(D), dtype=np.int64) if rows is None else np.asarray(rows, dtype=np.int64)
-    return _chunked_topk(len(Qi), rows, k, lambda r: Qi @ _i16(_unit(D[r])).T)
+    return _chunked_topk(len(Qi), rows, k, lambda r: _dots(Qi, _i16(_unit(D[r]))))
+
+
+def _dots(a: I64, b: I64) -> I64:
+    """`a @ b.T` of INT16 codes, through f64 BLAS: exact, every partial sum is an integer below 2^53."""
+    out: I64 = (a.astype(np.float64) @ b.T.astype(np.float64)).astype(np.int64)
+    return out
 
 
 def _int16_ref_l2(D: F32, Q: F32, k: int, rows: I64 | None) -> I64:
@@ -94,8 +100,7 @@ def _int16_ref_l2(D: F32, Q: F32, k: int, rows: I64 | None) -> I64:
     for s in range(0, len(rows), _CHUNK):
         r = rows[s : s + _CHUNK]
         Di, nd = _i16(_unit(D[r])), norms(D[r])
-        # f64 products: exact, every partial sum is an integer below 2^53.
-        dots = (Qi.astype(np.float64) @ Di.T.astype(np.float64)).astype(np.int64)
+        dots = _dots(Qi, Di)
         u = np.einsum("ij,ij->i", Di, Di)
         cross, own = 2.0 * nq[:, None] * nd * dots, nd.astype(np.float64) ** 2 * u
         key = cross - own

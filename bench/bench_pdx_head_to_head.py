@@ -238,7 +238,7 @@ def run_suite(
         uf_build = time.perf_counter() - t0
         padded_dim = ((dim + 31) // 32) * 32
         n_blocks = padded_dim // 32
-        uf_ram = n_d * (padded_dim + 4 * n_blocks + 4 + 8) / 1e6
+        uf_ram = n_d * (padded_dim + 4 * n_blocks + 4 + 4 + 8) / 1e6
         rss_uf = max(0.0, rss_mb() - rss_before)
         for par, thr_lbl in ([(False, "1T")] if (n_d < 8192 or MT_THREADS == 1) else [(False, "1T"), (True, MT_LABEL)]):
             for ordered in (True,):

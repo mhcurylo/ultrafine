@@ -715,6 +715,7 @@ struct BenchRow {
     p99_ms: f64,
     qps: f64,
     exset: f64,
+    heartbeat_p99_ms: f64,
     heartbeat_max_ms: f64,
 }
 
@@ -862,22 +863,35 @@ struct ReportAccum {
     gt_cache: GtCache,
 }
 
-fn run_heartbeat() -> (Arc<AtomicBool>, tokio::task::JoinHandle<f64>) {
+/// Shortest closed-loop cell: about 1,000 heartbeats when the runtime keeps up, so the p99 rests
+/// on several samples.
+const MIN_CELL: Duration = Duration::from_secs(2);
+
+/// Lag of a task that sleeps 1 ms in a loop on the benchmarked runtime (time between wake-ups
+/// minus 1 ms), over one cell.
+#[derive(Clone, Copy, Default)]
+struct Heartbeat {
+    p99_ms: f64,
+    max_ms: f64,
+}
+
+fn run_heartbeat() -> (Arc<AtomicBool>, tokio::task::JoinHandle<Heartbeat>) {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_hb = Arc::clone(&stop);
     let hb = tokio::spawn(async move {
-        let mut max_lag_ms = 0.0f64;
+        let mut lags = Vec::with_capacity(8192);
         let mut prev = Instant::now();
         while !stop_hb.load(Ordering::Relaxed) {
             tokio::time::sleep(Duration::from_millis(1)).await;
             let now = Instant::now();
-            let lag = (now - prev).as_secs_f64() * 1000.0 - 1.0;
-            if lag > max_lag_ms {
-                max_lag_ms = lag;
-            }
+            lags.push(((now - prev).as_secs_f64() * 1000.0 - 1.0).max(0.0));
             prev = now;
         }
-        max_lag_ms.max(0.0)
+        lags.sort_by(f64::total_cmp);
+        Heartbeat {
+            p99_ms: percentile(&lags, 99.0),
+            max_ms: percentile(&lags, 100.0),
+        }
     });
     (stop, hb)
 }
@@ -971,9 +985,10 @@ where
     for &conc in conc_list {
         let (stop, hb) = run_heartbeat();
 
-        let total_calls = q_count.max(conc * 8);
+        let min_calls = q_count.max(conc * 8);
         let seq = Arc::new(AtomicUsize::new(0));
         let t_all = Instant::now();
+        let deadline = t_all + MIN_CELL;
         let mut set = tokio::task::JoinSet::new();
         for _ in 0..conc {
             let idx = Arc::clone(&index);
@@ -986,7 +1001,7 @@ where
                 let mut local = Vec::new();
                 loop {
                     let s = seq_ref.fetch_add(1, Ordering::Relaxed);
-                    if s >= total_calls {
+                    if s >= min_calls && Instant::now() >= deadline {
                         break;
                     }
                     let qi = s % q_count;
@@ -1004,35 +1019,37 @@ where
                         .map_err(|e| format!("{task_name} query {qi} tenant {tenant} failed: {e}"))?;
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     let ids: Vec<String> = res.into_iter().map(|r| r.id).collect();
-                    local.push((qi, tenant, ms, ids));
+                    local.push((s, tenant, ms, ids));
                 }
                 Ok::<_, String>(local)
             });
         }
 
-        let mut lats = Vec::with_capacity(total_calls);
+        let mut lats = Vec::with_capacity(min_calls);
         let mut per_pair: HashMap<(usize, usize), Vec<String>> = HashMap::with_capacity(q_count);
         while let Some(joined) = set.join_next().await {
             let entries = joined.map_err(|e| format!("{name} task join: {e}"))??;
-            for (qi, tenant, ms, ids) in entries {
+            for (s, tenant, ms, ids) in entries {
                 lats.push(ms);
-                if per_pair.len() < q_count && !per_pair.contains_key(&(qi, tenant)) {
-                    per_pair.insert((qi, tenant), ids);
+                // One pass over the queries, so every cell and engine is graded on the same pairs.
+                if s < q_count {
+                    per_pair.insert((s, tenant), ids);
                 }
             }
         }
         let elapsed_s = t_all.elapsed().as_secs_f64();
         stop.store(true, Ordering::Relaxed);
-        let hb_max = hb.await.unwrap_or(0.0);
+        let beat = hb.await.unwrap_or_default();
 
         lats.sort_by(|a, b| a.total_cmp(b));
         let p50 = percentile(&lats, 50.0);
         let p99 = percentile(&lats, 99.0);
-        let qps = total_calls as f64 / elapsed_s;
+        let qps = lats.len() as f64 / elapsed_s;
         let exset = compute_exset(eval, kind, &per_pair, &mut accum.gt_cache);
 
         println!(
-            "  {name:<30} | {filter_label:<4} | C={conc:<2} | p50={p50:7.3} p99={p99:7.3} ms | {qps:7.0} QPS | ExSet={exset:.3} | hb_max={hb_max:.2} ms"
+            "  {name:<30} | {filter_label:<4} | C={conc:<2} | p50={p50:7.3} p99={p99:7.3} ms | {qps:7.0} QPS | ExSet={exset:.3} | hb_p99={:.2} hb_max={:.2} ms",
+            beat.p99_ms, beat.max_ms
         );
         accum.rows.push(BenchRow {
             engine: name.to_string(),
@@ -1043,7 +1060,8 @@ where
             p99_ms: p99,
             qps,
             exset,
-            heartbeat_max_ms: hb_max,
+            heartbeat_p99_ms: beat.p99_ms,
+            heartbeat_max_ms: beat.max_ms,
         });
     }
     Ok(())
@@ -1131,7 +1149,7 @@ where
         }
         let elapsed_s = t_all.elapsed().as_secs_f64();
         stop.store(true, Ordering::Relaxed);
-        let hb_max = hb.await.unwrap_or(0.0);
+        let beat = hb.await.unwrap_or_default();
 
         lats.sort_by(|a, b| a.total_cmp(b));
         let p50 = percentile(&lats, 50.0);
@@ -1140,7 +1158,8 @@ where
         let exset = compute_exset(eval, kind, &per_pair, &mut accum.gt_cache);
 
         println!(
-            "  {name:<30} | {filter_label:<4} | C={conc:<2} | p50={p50:7.3} p99={p99:7.3} ms | {qps:7.0} QPS | ExSet={exset:.3} | hb_max={hb_max:.2} ms"
+            "  {name:<30} | {filter_label:<4} | C={conc:<2} | p50={p50:7.3} p99={p99:7.3} ms | {qps:7.0} QPS | ExSet={exset:.3} | hb_p99={:.2} hb_max={:.2} ms",
+            beat.p99_ms, beat.max_ms
         );
         accum.rows.push(BenchRow {
             engine: name.to_string(),
@@ -1151,7 +1170,8 @@ where
             p99_ms: p99,
             qps,
             exset,
-            heartbeat_max_ms: hb_max,
+            heartbeat_p99_ms: beat.p99_ms,
+            heartbeat_max_ms: beat.max_ms,
         });
 
         if qps > peak_qps {
@@ -1160,7 +1180,7 @@ where
             peak_p50 = p50;
             peak_p99 = p99;
             peak_exset = exset;
-            peak_hb = hb_max;
+            peak_hb = beat.max_ms;
         }
 
         if p99 > cli.timeout_ms {
@@ -1356,7 +1376,7 @@ where
         }
         let window_s = t_start.elapsed().as_secs_f64();
         stop_hb.store(true, Ordering::Relaxed);
-        let hb_max = hb.await.unwrap_or(0.0);
+        let hb_max = hb.await.unwrap_or_default().max_ms;
         if hb_max > max_heartbeat_ms {
             max_heartbeat_ms = hb_max;
         }
