@@ -2,6 +2,7 @@
 
 # Local agent
 handover.md
+handover-*.md
 
 # Lean 4
 lean/.lake/
