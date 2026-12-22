@@ -3,7 +3,7 @@
 Filter `bucket < S` for S in `--selectivities` (percent; bucket = rng(2026) uniform 0..99 per row).
 ultrafine (`search_filtered` over the allowed ids) must match the INT16 reference on every query
 (`contract_ok`; the run exits 1 otherwise). Competitors filter natively: FAISS `IDSelectorBatch`,
-LanceDB SQL with prefilter / postfilter, Qdrant and zvec payload indexes on `bucket`. Qdrant
+Qdrant and zvec payload indexes on `bucket`. Qdrant
 server on ports 16335/16336.
 """
 
@@ -43,22 +43,6 @@ def engines(a: Any, ds: Dataset, cores: int, tmp: Path, srv: Any, states: dict[s
         out += [fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32", reads="scan")]
         out += [fa.Faiss(h, f"FAISS HNSW-f32 + IDSelector (efS={ef})", hb, ds, cores, "ann", "No (ANN)", ef=ef)
                 for ef in (64, 128)]
-    if want(a, "LanceDB", family=True):
-        from harness.adapters import lance
-
-        def pq(t: Any) -> None:
-            t.create_index(metric="dot", index_type="IVF_PQ", num_partitions=256, num_sub_vectors=ds.dim // 8, replace=True)
-
-        db, lb = lance.db(ds, "filtered_100k", cores, {"docs_flat": lambda t: None, "docs_pq": pq}, {"bucket": "BTREE"})
-        tf, tp = db.open_table("docs_flat"), db.open_table("docs_pq")
-
-        def ivf(q: Any) -> Any:
-            return q.metric("dot").nprobes(50).refine_factor(5)
-
-        out += [lance.Lance(tf, "LanceDB Flat (prefilter=True)", lb, "exact_fp32", "Exact FP32",
-                            lambda q: q.metric("dot"), reads="scan"),
-                lance.Lance(tp, "LanceDB IVF_PQ (np=50, ref=5, prefilter=True)", lb, "ann_rescore", "No (ANN)", ivf),
-                lance.Lance(tp, "LanceDB IVF_PQ (np=50, ref=5, postfilter)", lb, "ann_rescore", "No (ANN)", ivf, prefilter=False)]
     if srv is not None:
         from harness.adapters import qdrant_ as qd
 

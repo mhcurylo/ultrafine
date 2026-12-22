@@ -5,15 +5,15 @@ then checks the JSON they wrote. Checks:
   1. budgets: `--cores 1,4` ran as two pinned subprocesses (t1/, t4/ with matching provenance);
      every row's measured `cores_used` <= budget + 10%; ultrafine Q=256 at 4T uses >= 2 cores
   2. grading: 256 timed, 100 distinct graded against the named f64 oracle; ultrafine rows meet the
-     INT16 contract; exact competitors (FAISS Flat, Edge / zvec exact) ExSet >= 0.998
+     INT16 contract; exact competitors (FAISS Flat, Edge exact) ExSet >= 0.998
   3. requests outside the timer: Edge / zvec Q=256 `prep_share` < 5%; Edge Q=256 through
      `query_batch`, zvec through a `cores`-thread pool; Edge exact Q=1 at 4T uses >= 2 cores
      (the 1T -> 4T speedup is reported, not gated: it is Edge's own segment parallelism)
-  4. filter indexes: Edge / zvec exact 1% filtered Q=1 mean <= 0.5x unfiltered at 1T (a scan
-     that post-filters cannot be faster); HNSW ratios are reported, not gated
-  5. pgvector: plan is the HNSW index scan (seq scan for exact), prewarmed; efS=64 p50 <= efS=128
-     (1-core Pareto: HNSW is not in nt_q1)
-  6. FAISS SQ8 / BLAS: BLAS and thread env in provenance; SQ8 Q=1 rows at 1T only, skipped from
+  4. filter indexes: Edge exact 1% filtered Q=1 mean <= 0.5x unfiltered at 1T (a scan that
+     post-filters cannot be faster); HNSW ratios are reported, not gated
+  5. pgvector (filter cliff, 1 core): unfiltered plan is the HNSW index scan (seq scan for exact),
+     prewarmed
+  6. FAISS SQ8 / BLAS: BLAS and thread env in provenance; SQ8 Q=1 row at 1T only, skipped from
      nt_q1 with a recorded reason
   7. Qdrant settled before timing: status, optimizer ok, HNSW covers all but one sub-threshold
      appendable segment (`min_indexed`); segment count recorded (filtered suite)
@@ -29,10 +29,16 @@ then checks the JSON they wrote. Checks:
      1.05 (+ one CPU-time tick per window; servers excluded as in 1), fewer cores than the
      budget allowed; unfiltered Q > 1 prep_share
      < 5% (filtered shares reported: a cheap filtered search makes request building, timed
-     outside `run`, a large share); zvec and PDX skipped from nt_q1 with a reason
+     outside `run`, a large share); zvec skipped from nt_q1, and Edge from nt_concurrent, with a
+     reason; unfiltered rows of N one-thread callers keep `callers_floor(N)` cores busy
  14. report.py splits tables by track, prints Active Cores, refuses nt_q1 rows of engines without
      intra-query parallelism and rows whose mean cores exceed the budget cap; a 1.0-core row at 4
      cores renders
+ 15. L2: SIFT-1M rows of ultrafine graded against the INT16 reference, all equal to it
+ 16. builds: the widest budget builds every index and the 1-core pass none (`BENCH_INDEX_CACHE` is
+     empty at the start); a reopened Qdrant server collection is the one built; 1-core Edge rows
+     come from a 1-segment graph built with all cores; each Qdrant row names its payload indexes,
+     and batch's are the ones on `g`
 
 `--only 1,3` runs a subset. Exits 1 when any check fails.
 """
@@ -42,6 +48,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,7 +57,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from harness.capabilities import budget_cap
+from harness.capabilities import budget_cap, callers_floor
 from harness.cores import BUDGET_ENV
 from harness.provenance import BENCH
 
@@ -69,7 +76,8 @@ class Gate:
         self._docs: dict[str, Any] = {}
 
     def run(self, log: str, *args: str, script: str = "run.py") -> tuple[int, float]:
-        env = {k: v for k, v in os.environ.items() if k != BUDGET_ENV} | {"BENCH_OUT_DIR": str(self.out)}
+        env = {k: v for k, v in os.environ.items() if k != BUDGET_ENV} | {
+            "BENCH_OUT_DIR": str(self.out), "BENCH_INDEX_CACHE": str(self.out / "idx")}
         t0 = time.perf_counter()
         with (self.out / log).open("w") as f:
             rc = subprocess.run([PY, script, *args], cwd=BENCH, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
@@ -86,7 +94,7 @@ class Gate:
         return r
 
     def batch(self) -> list[dict[str, Any]] | None:
-        rc, _ = self.once("batch", "batch.log", "batch", "arxiv768_100k", "--cores", f"1,{self.cores}",
+        rc, _ = self.once("batch", "batch.log", "batch", "arxiv768_100k", "--cores", f"{self.cores},1",
                           "--queries", "256", "--batches", "1,256", "--callers", "cores")
         if rc:
             return None
@@ -99,8 +107,16 @@ class Gate:
     def pareto(self, budget: int) -> Any:
         """The Pareto document of the 1-core or the `cores` budget (both run once)."""
         rc, _ = self.once("pareto", "pareto.log", "pareto", "--skip-1m", "--suites", "arxiv_100k_768d", "--cores",
-                          f"1,{self.cores}")
+                          f"{self.cores},1")
         return None if rc else self.load(f"t{budget}/v2_standalone_pareto.json")
+
+    def cliff(self, budget: int) -> list[dict[str, Any]] | None:
+        """Filter-cliff rows of the 1-core or the `cores` budget (both run once)."""
+        rc, _ = self.once("cliff", "cliff.log", "systems", "--only", "filter-cliff", "--cores", f"{self.cores},1")
+        if rc:
+            return None
+        rows: list[dict[str, Any]] = self.load(f"t{budget}/v2_standalone_systems.json")["filter_selectivity_cliff"]
+        return rows
 
 
 def pick(rows: list[dict[str, Any]], budget: int, engine: str, flt: str = "none", q: int = 1) -> dict[str, Any]:
@@ -126,7 +142,7 @@ def check1(g: Gate) -> Check:
                 f"ultrafine {g.cores}T Q=256 uses {uf['cores_used']:.2f} cores")
 
 
-EXACT = ("FAISS Flat (exact FP32)", "Qdrant Edge exact (FP32)", "zvec Flat (FP32)")
+EXACT = ("FAISS Flat (exact FP32)", "Qdrant Edge exact (FP32)")
 
 
 def check2(g: Gate) -> Check:
@@ -149,7 +165,7 @@ def check3(g: Gate) -> Check:
         return False, "batch run failed (batch.log)"
     c = g.cores
     parts, ok = [], True
-    for e in ("Qdrant Edge exact (FP32)", "Qdrant Edge HNSW+INT8 3x", "zvec Flat (FP32)", "zvec HNSW+INT8 ef128 3x"):
+    for e in ("Qdrant Edge exact (FP32)", "Qdrant Edge HNSW+INT8 3x", "zvec HNSW+INT8 ef128 3x"):
         r = pick(rows, c, e, q=256)
         good = r["prep_share"] < 0.05 and (("query_batch" in r["method"]) if "Edge" in e else ("ThreadPoolExecutor" in r["method"]))
         ok &= good
@@ -176,15 +192,13 @@ def check4(g: Gate) -> Check:
 
 
 def check5(g: Gate) -> Check:
-    doc = g.pareto(1)
-    if doc is None:
-        return False, "pareto run failed (pareto.log)"
-    pg = {r["engine"]: r for r in doc["rows"] if r["engine"].startswith("pgvector")}
-    e64, e128, ex = pg["pgvector HNSW (m=32, efS=64)"], pg["pgvector HNSW (m=32, efS=128)"], pg["pgvector exact (seq scan)"]
-    ok = (e64["p50_ms"] <= e128["p50_ms"] and "Index Scan using" in e64["pg_plan"] and "Index Scan using" in e128["pg_plan"]
-          and "Seq Scan" in ex["pg_plan"] and "error" not in e64["pg_prewarm"])
-    return ok, (f"p50 efS=64 {e64['p50_ms']:.3f} ms <= efS=128 {e128['p50_ms']:.3f} ms; plan {e64['pg_plan']!r}; "
-                f"exact {ex['pg_plan']!r}; prewarm {e64['pg_prewarm']}")
+    rows = g.cliff(1)
+    if rows is None:
+        return False, "filter-cliff run failed (cliff.log)"
+    pg = {r["engine_family"]: r for r in rows if r["engine"].startswith("pgvector") and r["filter"] == "100.0%"}
+    ex, hn = pg["pgvector_exact"], pg["pgvector_hnsw"]
+    ok = "Index Scan using" in hn["pg_plan"] and "Seq Scan" in ex["pg_plan"] and "error" not in hn["pg_prewarm"]
+    return ok, f"HNSW {hn['pg_plan']!r}, p50 {hn['p50_ms']:.3f} ms; exact {ex['pg_plan']!r}; prewarm {hn['pg_prewarm']}"
 
 
 def check6(g: Gate) -> Check:
@@ -196,7 +210,7 @@ def check6(g: Gate) -> Check:
     sq = [r for r in one["rows"] if r["engine"].startswith("FAISS SQ8")]
     skipped = [s for s in doc["skipped_ineligible"] if s["engine"].startswith("FAISS SQ8") and s["track"] == "nt_q1"]
     ok = (bool(blas.get("faiss")) and bool(blas.get("numpy")) and env.get("OMP_NUM_THREADS") == str(g.cores)
-          and len(sq) == 3 and all(r["threads"] == "1T" and r["q1_threads_used"] == 1 for r in sq) and len(skipped) == 3
+          and len(sq) == 1 and all(r["threads"] == "1T" and r["q1_threads_used"] == 1 for r in sq) and len(skipped) == 1
           and not any(r["engine"].startswith("FAISS SQ8") for r in doc["rows"]))
     return ok, (f"blas numpy={blas.get('numpy')} faiss={blas.get('faiss')}; OMP_NUM_THREADS={env.get('OMP_NUM_THREADS')}; "
                 f"{len(sq)} SQ8 1T rows, cores_used " + ", ".join(f"{r['cores_used']:.2f}" for r in sq)
@@ -205,7 +219,8 @@ def check6(g: Gate) -> Check:
 
 
 def filtered(g: Gate) -> Any:
-    rc, _ = g.once("filtered", "filtered.log", "filtered", "--selectivities", "10,25", "--cores", str(g.cores))
+    rc, _ = g.once("filtered", "filtered.log", "filtered", "--baseline", "Qdrant 1.20", "--selectivities", "10,25",
+                   "--cores", str(g.cores))
     return None if rc else g.load("filtered_results.json")
 
 
@@ -343,14 +358,24 @@ def check13(g: Gate) -> Check:
             (bad if r["filter"] == "none" else prep).append(f"{name}: prep_share {r['prep_share']:.1%}")
         if r["track"] == "nt_concurrent" and not 0.9 <= r["qps"] * r["mean_ms"] / 1e3 / r["callers"] <= 1.02:
             bad.append(f"{name}: {r['qps'] * r['mean_ms'] / 1e3:.2f} calls in flight from {r['callers']} callers")
-    if g.cores > 1 and not any(r["track"] == "nt_concurrent" for r in rows):
-        bad.append("no nt_concurrent rows")
+    # One thread per query: timed under callers only, and all callers at once.
+    ones = [r for r in rows if r["budget"] == g.cores and r["threads"].startswith("1T")]
+    for r in ones:
+        if r["track"] != "nt_concurrent" or r["threads"] != f"1T/{g.cores}C":
+            bad.append(f"{r['engine']}: {r['threads']} in {r['track']} at {g.cores} cores")
+        elif r["filter"] == "none" and r["observed_cores_mean"] < callers_floor(r["callers"]):
+            bad.append(f"{r['engine']}: {r['observed_cores_mean']:.2f} cores from {r['callers']} one-thread callers")
+    if {r["engine_family"] for r in ones} != {"ultrafine", "faiss_flat"}:
+        bad.append(f"one-thread callers rows of {sorted({r['engine_family'] for r in ones})}, expected ultrafine and faiss_flat")
     skipped = g.load(f"t{g.cores}/batch_competitors.json")["skipped_ineligible"]
-    need = {e for e in ("zvec Flat (FP32)", "zvec HNSW+INT8 ef128 3x", "PDX IVF F32 all probes", "PDX IVF SQ8 all probes")
-            if not any(s["engine"] == e and s["track"] == "nt_q1" for s in skipped)}
+    need = {(e, t) for e, t in (("zvec HNSW+INT8 ef128 3x", "nt_q1"), ("Qdrant Edge exact (FP32)", "nt_concurrent"),
+                                ("Qdrant Edge HNSW+INT8 3x", "nt_concurrent"))
+            if not any(s["engine"] == e and s["track"] == t for s in skipped)}
     nt = [r for r in rows if r["track"] in ("nt_q1", "nt_batch") and r["filter"] == "none"]
     return not bad and not need, (
-        f"{len(rows)} rows; violations: {bad or 'none'}; missing nt_q1 skip records: {sorted(need) or 'none'}; "
+        f"{len(rows)} rows; violations: {bad or 'none'}; missing skip records: {sorted(need) or 'none'}; "
+        "one-thread callers " + ", ".join(f"{r['engine']} {r['filter']} {r['observed_cores_mean']:.2f} cores" for r in ones) + "; "
+        f"highest callers peak {max((r['observed_cores_peak'] for r in rows if r['track'] == 'nt_concurrent'), default=0.0):.2f}; "
         f"filtered Q > 1 prep >= 5% (not gated): {prep or 'none'}; "
         "unfiltered N-core mean cores: " + ", ".join(f"{r['engine']} Q={r['q']} {r['observed_cores_mean']:.2f}" for r in nt))
 
@@ -396,12 +421,45 @@ def check14(g: Gate) -> Check:
                 f"--allow-mixed rc={a_rc} banner={'TRACK VIOLATIONS' in a_md}")
 
 
+def check15(g: Gate) -> Check:
+    rc, s = g.run("sift.log", "pareto", "--suites", "sift_1m_128d_l2", "--self-only", "--cores", str(g.cores))
+    if rc:
+        return False, f"rc={rc} (sift.log)"
+    rows = g.load("v2_standalone_pareto.json")["rows"]
+    ok = bool(rows) and all(r["metric"] == "l2" and r["ref_kind"] == "int16" and r["n_docs"] == 1_000_000
+                            and r["exact_set_ref"] == 1.0 for r in rows)
+    return ok, "; ".join(f"{r['engine']}: INT16 ExSet {r['exact_set_ref']} over {r['distinct_queries']} queries, "
+                         f"FP32 ExSet {r['exact_set_fp32']:.3f}" for r in rows) + f" ({s:.0f}s)"
+
+
+def check16(g: Gate) -> Check:
+    if g.pareto(1) is None or g.cliff(1) is None or g.batch() is None:
+        return False, "pareto, filter-cliff or batch run failed"
+    # Batch at one core times ultrafine and FAISS Flat on the VMs, so its other engines build there.
+    rows = {b: [*g.pareto(b)["rows"], *(g.cliff(b) or [])] for b in (1, g.cores)}
+    built = [ln for log in ("pareto.log", "cliff.log") for ln in (g.out / log).read_text().splitlines()
+             if ln.startswith("[cache] warning: building")]
+    built += [ln for ln in (g.out / "batch.log").read_text().splitlines() if ln.startswith("[cache] rebuilding")]
+    late = sorted({r["engine"] for r in rows[1] if not r["engine"].startswith(("ultrafine", "FAISS IndexFlat"))
+                   and r["build_threads"] != g.cores})
+    seg = {b: {r["edge_segments"] for r in rows[b] if "edge_segments" in r} for b in rows}
+    # One graph segment plus Edge's empty appendable one.
+    layout = seg[1] <= {1, 2} and bool(seg[1]) and max(seg[g.cores], default=0) >= g.cores
+    batch = [r for r in g.batch() or [] if r["engine"].startswith("Qdrant")]
+    late += sorted({r["engine"] for r in batch if r["engine_family"] == "qdrant_srv" and r["build_threads"] != g.cores})
+    named = (all("payload_indexes" in r for b in rows for r in rows[b] if r["engine"].startswith("Qdrant"))
+             and bool(batch) and all(r["payload_indexes"] == ["g"] for r in batch))
+    return not built and not late and layout and named, (
+        f"1-core builds: {built or 'none'}; 1-core rows not built at {g.cores}T: {late or 'none'}; "
+        f"Edge segments {({b: sorted(s) for b, s in seg.items()})}; payload indexes named: {named}")
+
+
 CHECKS: dict[int, tuple[str, Callable[[Gate], Check]]] = {
     1: ("One pinned subprocess per budget; measured CPU within budget", check1),
     2: ("Distinct-query grading vs f64 oracle; INT16 contract; exact competitors exact", check2),
     3: ("Requests built outside the timer; native batch / pool dispatch; Edge uses its threads", check3),
-    4: ("Edge / zvec payload indexes active (exact 1% filter <= 0.5x)", check4),
-    5: ("pgvector plan checked, prewarmed; efS=64 <= efS=128", check5),
+    4: ("Edge payload index active (exact 1% filter <= 0.5x)", check4),
+    5: ("pgvector plan checked, prewarmed", check5),
     6: ("FAISS SQ8 BLAS and thread env logged; Q=1 on one thread recorded", check6),
     7: ("Qdrant settled before timing (filtered collections)", check7),
     8: ("Qdrant filter applied: exact ExSet = 1.0 at 10% / 25%", check8),
@@ -411,6 +469,8 @@ CHECKS: dict[int, tuple[str, Callable[[Gate], Check]]] = {
     12: ("report.py selects latest commit+version or --commit; refuses mixed / dirty runs; --allow-mixed banner", check12),
     13: ("Every row in a track; peak within budget; prep < 5%; callers rows obey Little's law", check13),
     14: ("report.py splits tracks, Active Cores, refuses track violations and over-budget rows", check14),
+    15: ("SIFT-1M (L2) graded against INT16", check15),
+    16: ("Indexes built once, at the widest budget; Qdrant graph layout named", check16),
 }
 
 
@@ -430,6 +490,7 @@ def main(a: Any, cores: int, desc: str) -> int:
             ok, detail = False, f"{type(e).__name__}: {e}"
         results.append((n, title, ok, detail))
         print(f"[{'PASS' if ok else 'FAIL'}] {n}. {title}\n       {detail}", flush=True)
+    shutil.rmtree(out / "idx", ignore_errors=True)  # several GB; the JSON and logs stay
     print("\n| # | Check | Result | Evidence |\n|---|---|---|---|")
     for n, title, ok, detail in results:
         print(f"| {n} | {title} | {'PASS' if ok else 'FAIL'} | {detail} |")

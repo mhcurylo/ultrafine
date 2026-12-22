@@ -2,12 +2,14 @@
 
 The first build (at the widest budget, which runs first) is saved with its wall time and thread
 count; later runs load it and report that build. Keys name the dataset, engine, parameters and
-library version, so a version or parameter change builds a new entry.
+library version, so a version or parameter change builds a new entry. `BENCH_INDEX_CACHE` names
+another directory (the gate uses an empty one, to check that a later budget builds nothing).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import time
@@ -18,7 +20,7 @@ from typing import TypeVar
 from .cores import max_cores
 from .provenance import CACHE
 
-INDEX_CACHE = CACHE / "idx"
+INDEX_CACHE = Path(os.environ.get("BENCH_INDEX_CACHE") or CACHE / "idx")
 T = TypeVar("T")
 
 

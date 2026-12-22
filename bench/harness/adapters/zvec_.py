@@ -9,7 +9,7 @@ pool. `zvec.init` takes one configuration per process.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -97,17 +97,16 @@ def collection(ds: Dataset, key: str, kind: str, cores: int, int_fields: Mapping
     return col, d / "col", BuildInfo(s, bt, cache.dir_bytes(d / "col") / 1e6, "DISK")
 
 
-def expr(flt: Filter, rewrite: Callable[[Cond], Cond] | None = None) -> str | None:
+def expr(flt: Filter) -> str | None:
     """zvec filter expression for integer `must` conditions joined by AND (`"g = 0"`,
-    `"tenant = 3 AND cat < 10"`, `"tenant IN (1, 2)"`). `rewrite` maps each condition first
-    (e.g. a keyword tenant name to its integer field value)."""
+    `"tenant = 3 AND cat < 10"`, `"tenant IN (1, 2)"`)."""
     if flt.is_none:
         return None
     if not flt.must or flt.any_of:
         raise ValueError(f"zvec adapter: AND of eq/lt/gte/in conditions only, got {flt}")
 
     def one(c: Cond) -> str:
-        c = (rewrite(c) if rewrite else c).numeric()
+        c = c.numeric()
         if c.op == "in":
             vals = c.value if isinstance(c.value, tuple) else (c.value,)
             return f"{c.key} IN ({', '.join(str(v) for v in vals)})"
@@ -118,13 +117,12 @@ def expr(flt: Filter, rewrite: Callable[[Cond], Cond] | None = None) -> str | No
 
 class Zvec(Engine[Any]):
     def __init__(self, col: Any, label: str, build: BuildInfo, cores: int, exactness: Exactness, guarantee: str,
-                 ef: int | None = None, refine: float | None = None, reads: Any = 0.0, storage: Any = "mmap",
-                 rewrite: Callable[[Cond], Cond] | None = None) -> None:
+                 ef: int | None = None, refine: float | None = None, reads: Any = 0.0, storage: Any = "mmap") -> None:
         super().__init__(label, Capabilities(exactness, guarantee, f"{cores}T", storage, batch_method=BATCH_METHOD,
                                              reads=reads), build, family="zvec")
         import zvec
 
-        self.col, self.rewrite = col, rewrite
+        self.col = col
         self.param = (None if ef is None else zvec.HnswQueryParam(ef=ef) if refine is None
                       else zvec.HnswQueryParam(ef=ef, is_using_refiner=True, scale_factor=refine))
         self.cores = cores
@@ -132,7 +130,7 @@ class Zvec(Engine[Any]):
     def prepare(self, Qb: F32, flt: Filter, k: int) -> Any:
         import zvec
 
-        return [zvec.Query(field_name=FIELD, vector=q, param=self.param) for q in Qb], expr(flt, self.rewrite), k
+        return [zvec.Query(field_name=FIELD, vector=q, param=self.param) for q in Qb], expr(flt), k
 
     def _one(self, zq: Any, f: str | None, k: int) -> list[int]:
         return [int(doc.id) for doc in self.col.query(zq, topk=k, filter=f, output_fields=[])]

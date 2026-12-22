@@ -11,10 +11,10 @@ against the f64 top-k and the INT16 reference, both over `Filter.allowed`.
 Tracks (`capabilities`): `plan` maps each (block size, callers) cell at the core budget to its
 track and drops, with a `skipped_ineligible` record, every cell the engine's capabilities exclude
 or that belongs to no track. A row timed at an N-core budget comes from an engine configured for
-N cores. Callers (`nt_concurrent`): with `callers > 1`, Q = 1 is also timed from that many Python
+N cores, or under `nt_concurrent` from one whose threads times the callers are N. Callers (`nt_concurrent`): with `callers > 1`, Q = 1 is also timed from that many Python
 threads, the way an application's threads share one library handle: each thread is a closed loop
 over the timing queries rotated by its index, started from one barrier inside the same pinned
-budget. Such a row's `threads` reads `<engine threads>/<callers>C`, `qps` counts queries over wall
+budget, for at least `MIN_CALLERS_S`. Such a row's `threads` reads `<engine threads>/<callers>C`, `qps` counts queries over wall
 time, and caller 0's first pass is graded. Requests are built before the clock starts and a caller's
 latency runs from its previous result to this one (`closed_loop`), so waiting for the GIL or an
 engine lock counts wherever it falls, and `qps * mean latency = callers` (Little's law).
@@ -33,11 +33,12 @@ import numpy as np
 
 from . import metrics
 from .adapters import Engine
-from .capabilities import PEAK_WINDOW_S, Track, no_track, track_of
-from .cores import tree_cpu_s
+from .capabilities import Track, no_track, track_of
+from .cores import peak_begin, peak_end, tree_cpu_s
 from .types import I64, NO_FILTER, Dataset, Filter, QuerySet, Timing
 
 MIN_TIMED_S = 0.5
+MIN_CALLERS_S = 3.0  # p99 over all callers, and at least ten `PEAK_WINDOW_S` windows
 # Cells `plan` dropped since the last `take_skipped`, one record per (engine, cell, reason).
 _SKIPPED: dict[tuple[str, int, int, str], dict[str, Any]] = {}
 GROUND_TRUTH = "f64 oracle (topk_f64, ties by row; ExSet tie-safe, zero epsilon); *_ref: INT16 brute force (int16_ref)"
@@ -125,47 +126,33 @@ def callers_loop(eng: Engine[Any], blocks: Sequence[tuple[np.ndarray, Filter]], 
     return lambda i: loops[i]()
 
 
-class _Peak:
-    """Highest process-tree CPU over wall time across windows of at least `PEAK_WINDOW_S`."""
-
-    def __init__(self, cpu: float, wall: float) -> None:
-        self.cpu, self.wall, self.peak = cpu, wall, 0.0
-
-    def tick(self) -> None:
-        now = time.perf_counter()
-        if now - self.wall >= PEAK_WINDOW_S:
-            cpu = tree_cpu_s()
-            self.peak = max(self.peak, (cpu - self.cpu) / (now - self.wall))
-            self.cpu, self.wall = cpu, now
-
-    def result(self, cpu: float, wall: float) -> float:
-        """The peak, or the mean when the run was shorter than one window."""
-        return self.peak if self.peak > 0 else (cpu / wall if wall > 0 else 0.0)
+def _peak(cpu: float, wall: float) -> float:
+    """`peak_end()`, or the mean when the cell was shorter than one window."""
+    p = peak_end()
+    return p if p is not None else (cpu / wall if wall > 0 else 0.0)
 
 
 Timed = tuple[list[float], float, int, float, float, Pass, float]
 
 
 def timed(one_pass: Callable[[int], Pass], callers: int = 1, setup: Callable[[], None] = lambda: None) -> Timed:
-    """Timed passes of `one_pass(caller)` until `MIN_TIMED_S` of wall time: `(latencies ms,
-    prep s, passes over all callers, wall s, process-tree CPU s, caller 0's first pass, peak
+    """Timed passes of `one_pass(caller)` until `MIN_TIMED_S` (`MIN_CALLERS_S` with several callers)
+    of wall time: `(latencies ms, prep s, passes over all callers, wall s, process-tree CPU s, caller 0's first pass, peak
     cores)`. With `callers > 1` each Python thread runs `setup`, loops from one barrier and
     finishes the pass it is in at the deadline; an exception in any thread is raised after all
     have joined."""
     if callers == 1:
+        peak_begin()
         c0, w0 = tree_cpu_s(), time.perf_counter()
-        pk = _Peak(c0, w0)
         first = one_pass(0)
-        pk.tick()
         lats, prep, reps = list(first[0]), first[1], 1
         while time.perf_counter() - w0 < MIN_TIMED_S:
             more, p, _ = one_pass(0)
-            pk.tick()
             lats += more
             prep += p
             reps += 1
         wall, cpu = time.perf_counter() - w0, tree_cpu_s() - c0
-        return lats, prep, reps, wall, cpu, first, pk.result(cpu, wall)
+        return lats, prep, reps, wall, cpu, first, _peak(cpu, wall)
     done: list[tuple[list[float], float, int]] = [([], 0.0, 0)] * callers
     firsts: list[Pass | None] = [None] * callers
     errors: list[BaseException] = []
@@ -201,22 +188,20 @@ def timed(one_pass: Callable[[int], Pass], callers: int = 1, setup: Callable[[],
     for t in ts:
         t.start()
     ready.wait()
+    peak_begin()
     c0, w0 = tree_cpu_s(), time.perf_counter()
-    pk = _Peak(c0, w0)
-    deadline[0] = w0 + MIN_TIMED_S
+    deadline[0] = w0 + MIN_CALLERS_S
     go.wait()
     for t in ts:
-        while t.is_alive():
-            t.join(PEAK_WINDOW_S)
-            pk.tick()
+        t.join()
     wall, cpu = time.perf_counter() - w0, tree_cpu_s() - c0
+    peak = _peak(cpu, wall)
     if errors:
         raise errors[0]
     f0 = firsts[0]
     if f0 is None:
         raise RuntimeError("caller 0 finished no pass")
-    return ([x for d in done for x in d[0]], sum(d[1] for d in done), sum(d[2] for d in done), wall, cpu, f0,
-            pk.result(cpu, wall))
+    return [x for d in done for x in d[0]], sum(d[1] for d in done), sum(d[2] for d in done), wall, cpu, f0, peak
 
 
 def rates(lats: Sequence[float], prep: float, wall: float, n_queries: int, callers: int) -> tuple[float, float, float]:
@@ -233,7 +218,8 @@ def plan(eng: Engine[Any], cores: int, batches: Sequence[int], callers: int = 1)
     """`(block size, callers, track)` cells `eng` is timed in at a `cores` budget: every block
     size from one caller, plus Q = 1 from `callers` threads when `callers > 1`. A cell outside
     every track or excluded by `eng.ecaps` is recorded for `take_skipped` and dropped. Raises
-    when a cell would time an `<T>T` engine with T other than `cores`."""
+    when a cell would time an `<T>T` engine with T other than `cores`, except `nt_concurrent` with
+    T times `callers` equal to `cores`: the callers fill the budget, one query per core."""
     out: list[tuple[int, int, Track]] = []
     for q, c in [(q, 1) for q in batches] + ([(1, callers)] if callers > 1 else []):
         track = track_of(cores, q, c)
@@ -244,7 +230,8 @@ def plan(eng: Engine[Any], cores: int, batches: Sequence[int], callers: int = 1)
                 "requested_cores": cores, "reason": why})
             continue
         m = re.fullmatch(r"(\d+)T", eng.caps.threads)
-        if m and int(m.group(1)) != cores:
+        fills = track == "nt_concurrent" and m is not None and int(m.group(1)) * c == cores
+        if m and int(m.group(1)) != cores and not fills:
             raise ValueError(f"{eng.label}: a {eng.caps.threads} engine inside a {cores}-core budget; "
                              f"an N-core row must use all N cores ({track})")
         out.append((q, c, track))

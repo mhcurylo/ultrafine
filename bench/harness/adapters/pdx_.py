@@ -44,7 +44,7 @@ def ivf(ds: Dataset, key: str, kind: str, cores: int) -> tuple[Any, BuildInfo]:
     from pdxearch import IndexPDXIVF, IndexPDXIVFSQ8
 
     cls = IndexPDXIVF if kind == "f32" else IndexPDXIVFSQ8
-    kw = {"num_dimensions": ds.dim, "distance_metric": ds.metric, "normalize": ds.metric == "cosine", "n_threads": cores}
+    kw = {"num_dimensions": ds.dim, "distance_metric": "l2sq" if ds.metric == "l2" else ds.metric, "normalize": ds.metric == "cosine", "n_threads": cores}
     ix, s, bt = cached_cls(key, cls, kw, ds.D, cores)
     return ix, BuildInfo(s, bt, ds.n * ds.dim * (4 if kind == "f32" else 1) / 1e6, "EST")
 

@@ -7,7 +7,12 @@ Server: every thread pool capped at the core budget, storage under bench/cache/i
 collection is reused when its recipe and point count match, and no engine is returned before the
 collection is settled (`wait_ready`). Requests ask for ids only. Edge: `segments` data segments
 (default `cores`): Edge searches one segment per search-pool thread and serves concurrent `query`
-callers about one at a time, so a block goes through native `query_batch`.
+callers about one at a time, so a block goes through native `query_batch`. A budget of 1 core opens
+a 1-segment shard, a different graph from the N-segment one: `edge_shard(one_core=True)` builds both
+with all cores.
+
+Payload indexes add links to an HNSW graph, so a graph built with them is not comparable with a
+plain one on unfiltered queries. Rows name the indexed fields in `payload_indexes`.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -34,6 +40,9 @@ from . import Engine
 RECIPE = "m32-efc128-int8q0.99ram-pidx-before-points"  # change with any setting below
 HNSW_EF = 128
 OVERSAMPLING = 3.0
+# Qdrant flushes segments every 5 s (`flush_interval_sec`), not on SIGTERM. A server stopped sooner
+# after a build replays its log at the next start into extra, partly unindexed segments.
+FLUSH_WAIT_S = 15.0
 
 
 def server_env(n: int) -> dict[str, str]:
@@ -191,15 +200,24 @@ def int8() -> Any:
         type=models.ScalarType.INT8, quantile=0.99, always_ram=True))
 
 
+LAYOUT = ("segments_count", "indexed_vectors_count")
+
+
 def cached(client: Any, col: str, n: int, build: Callable[[], None], cores: int,
            need: int = 0) -> tuple[float, int | None, dict[str, Any]]:
     """`(build_s, build_threads, wait_ready state)` of `col`: reused when a `build()` with this
-    `RECIPE` completed with `n` points, else rebuilt. Returns once `wait_ready(need)` holds."""
+    `RECIPE` completed with `n` points and it still has the segments and indexed vectors it had then,
+    else rebuilt. Returns once `wait_ready(need)` holds and, after a build, the segments are on disk
+    (`FLUSH_WAIT_S`, not part of `build_s`)."""
     meta = cache.meta_path(f"qdrant_{col}")
     if meta.exists() and client.collection_exists(col) and client.count(col, exact=True).count == n:
         info = json.loads(meta.read_text())
         if info.get("recipe") == RECIPE:  # a restarted server may still be optimizing segments
-            return info["build_s"], info.get("build_threads"), wait_ready(client, col, need)
+            state = wait_ready(client, col, need)
+            changed = {k: (info[k], state[k]) for k in LAYOUT if k in info and info[k] != state[k]}
+            if not changed:
+                return info["build_s"], info.get("build_threads"), state
+            print(f"[cache] rebuilding {col}: (built, reopened) differ in {changed}", file=sys.stderr, flush=True)
     if client.collection_exists(col):
         client.delete_collection(col)
     cache.warn_1t_build(f"qdrant_{col}", cores)
@@ -207,7 +225,9 @@ def cached(client: Any, col: str, n: int, build: Callable[[], None], cores: int,
     build()
     state = wait_ready(client, col, need)
     build_s = time.perf_counter() - t0
-    meta.write_text(json.dumps({"build_s": build_s, "build_threads": cores, "recipe": RECIPE}))
+    time.sleep(FLUSH_WAIT_S)
+    meta.write_text(json.dumps({"build_s": build_s, "build_threads": cores, "recipe": RECIPE,
+                                **{k: state[k] for k in LAYOUT}}))
     return build_s, cores, state
 
 
@@ -241,7 +261,7 @@ def collection(srv: Server, ds: Dataset, col: str, cores: int, indexes: Mapping[
             c.upload_collection(col, vectors=ds.D[s:e], payload=pl, ids=list(range(s, e)), parallel=1, wait=True)
 
     s, bt, state = cached(c, col, ds.n, build, cores, min_indexed(ds.n, ds.dim) if hnsw else 0)
-    return BuildInfo(s, bt, _ram(ds, quantized), "EST"), state
+    return BuildInfo(s, bt, _ram(ds, quantized), "EST", {"payload_indexes": sorted(indexes or ())}), state
 
 
 def _ram(ds: Dataset, quantized: bool) -> float:
@@ -322,18 +342,23 @@ class ServerEngine(Engine[Any]):
 
 def edge_shard(ds: Dataset, key: str, cores: int, indexes: Mapping[str, str] | None = None,
                segments: int | None = None, batch: int = 4000, tenant: str | None = None,
-               m: int = 32, payload_m: int | None = None) -> tuple[Any, BuildInfo, int]:
+               m: int = 32, payload_m: int | None = None, one_core: bool = False) -> tuple[Any, BuildInfo, int]:
     """Edge shard with the server's settings, `cores` search and indexing threads, `segments`
     (default `cores`) data segments built as contiguous slices with `optimize()` after each
     (`default_segment_number = segments` keeps the merge optimizer from joining them). Cached
     under `edge<version>_<key>_seg<segments>`. `tenant` names a keyword field indexed with
     `is_tenant=True`; `m = 0, payload_m = 16` is Qdrant's multitenancy layout (no global graph,
-    one HNSW graph per value of each indexed keyword). Returns `(shard, build, segments_count)`."""
+    one HNSW graph per value of each indexed keyword). `one_core` first builds, with `cores`
+    threads, the 1-segment shard that the 1-core budget opens under the same `key`. Returns
+    `(shard, build, segments_count)`; the count includes Edge's empty appendable segment."""
     from importlib.metadata import version
 
     import qdrant_edge as qe
 
+    if one_core and cores > 1:
+        edge_shard(ds, key, cores, indexes, 1, batch, tenant, m, payload_m)[0].close()
     segments = cores if segments is None else segments
+    extra = {"payload_indexes": sorted(indexes or ())}
     cfg = qe.EdgeConfig(
         vectors=qe.EdgeVectorParams(size=ds.dim, distance=_dist(ds.metric, edge=True)),
         hnsw_config=qe.HnswIndexConfig(m=m, ef_construct=128, full_scan_threshold=10_000, max_indexing_threads=cores,
@@ -350,7 +375,7 @@ def edge_shard(ds: Dataset, key: str, cores: int, indexes: Mapping[str, str] | N
     if meta.exists():
         info = json.loads(meta.read_text())
         shard = qe.EdgeShard.load(str(path), cfg)
-        return shard, BuildInfo(info["build_s"], info.get("build_threads"), ram, "EST"), int(shard.info().segments_count)
+        return shard, BuildInfo(info["build_s"], info.get("build_threads"), ram, "EST", extra), int(shard.info().segments_count)
     shutil.rmtree(path, ignore_errors=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     cache.warn_1t_build(path.name, cores if cores < max_cores() else None)
@@ -372,7 +397,7 @@ def edge_shard(ds: Dataset, key: str, cores: int, indexes: Mapping[str, str] | N
     shard.flush()
     segs = int(shard.info().segments_count)
     meta.write_text(json.dumps({"build_s": build_s, "build_threads": cores, "segments": segs}))
-    return shard, BuildInfo(build_s, cores, ram, "EST"), segs
+    return shard, BuildInfo(build_s, cores, ram, "EST", extra), segs
 
 
 class EdgeEngine(Engine[Any]):

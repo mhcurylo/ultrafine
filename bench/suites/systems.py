@@ -2,8 +2,8 @@
 
 - `filter_selectivity_cliff`: compound filter `bucket < S*10 AND created_at >= 2024-01-01 AND
   (tenant IN 3 of 5 OR category IN all 4)` on arXiv 100k x 768d (bucket = row % 1000), S in
-  {0.1, 1, 5, 10, 25, 50, 100}%; engines filter natively (timestamp ranges as `created_ts`
-  integers where the engine has no string range). sqlite-vec times its first 25 queries.
+  {0.1, 1, 10, 100}%; engines filter natively (timestamp ranges as `created_ts` integers where
+  the engine has no string range).
 - `cold_start_mmap`: fresh-process open + first query, per engine, in `--cold-runs` subprocesses
   (median by load time, plus mean / min / max). RSS deltas from the process's own baseline are
   sampled after the open, after 1 query (`_1q`), after each distinct query once (`_100q`; every
@@ -19,8 +19,8 @@
 - `dimensions_and_mmr`: latency and RAM over dims 6..3072 (50k random unit rows), native MMR vs
   NumPy post-hoc MMR.
 
-`--only SECTION` updates that section of the existing JSON (its provenance under
-`section_provenance`); `--only filter-cliff` also writes `v3_filter_cliff.json`.
+`--only SECTION[,SECTION]` updates those sections of the existing JSON (their provenance under
+`section_provenance`).
 """
 
 from __future__ import annotations
@@ -52,16 +52,22 @@ K = 10
 SECTIONS = ("filter_selectivity_cliff", "cold_start_mmap", "churn_compact", "reader_stalls",
             "certificate_histogram", "dimensions_and_mmr")
 ONLY = {"filter-cliff": "filter_selectivity_cliff", "cold-start": "cold_start_mmap", "churn": "churn_compact",
-        "reader-stalls": "reader_stalls"}
+        "reader-stalls": "reader_stalls", "certificates": "certificate_histogram"}
 TENANTS = ("acme", "globex", "initech", "umbrella", "soylent")
 CATS = ("cs.LG", "cs.CL", "cs.CV", "stat.ML")
-CLIFF = (0.1, 1.0, 5.0, 10.0, 25.0, 50.0, 100.0)
+CLIFF = (0.1, 1.0, 10.0, 100.0)
+
+
+def only_sections(arg: str) -> set[str]:
+    names = arg.split(",")
+    if bad := sorted(set(names) - set(ONLY)):
+        raise argparse.ArgumentTypeError(f"unknown section {', '.join(bad)} (of {', '.join(sorted(ONLY))})")
+    return {ONLY[n] for n in names}
 
 
 def add_args(ap: argparse.ArgumentParser) -> None:
-    ap.add_argument("--only", choices=sorted(ONLY), default=None)
-    for name in ONLY:  # spellings the cloud runner and older notes use
-        ap.add_argument(f"--only-{name}", dest="only", action="store_const", const=name, help=argparse.SUPPRESS)
+    ap.add_argument("--only", type=only_sections, default=None, metavar="SECTION[,SECTION]",
+                    help=f"of {', '.join(sorted(ONLY))}")
     ap.add_argument("--cold", action="store_true", help="sudo purge before each fresh-process open (macOS)")
     ap.add_argument("--cold-corpora", default="", help="comma-separated: 100k_384d,100k_1536d,1M_128d_sift")
     ap.add_argument("--cold-runs", type=int, default=3, help="fresh-process opens per engine (3-5)")
@@ -108,7 +114,7 @@ def cliff_dataset() -> tuple[Dataset, list[Filter]]:
     return ds, fs
 
 
-def cliff_engines(a: Any, ds: Dataset, cores: int, tmp: Path, srv: Any, pg: Any) -> list[Engine[Any]]:
+def cliff_engines(a: Any, ds: Dataset, cores: int, tmp: Path, pg: Any) -> list[Engine[Any]]:
     from harness.adapters import uf
 
     idx: dict[str, uf.PayloadKind] = {"bucket": "integer", "created_at": "datetime", "tenant": "keyword", "category": "keyword"}
@@ -118,23 +124,13 @@ def cliff_engines(a: Any, ds: Dataset, cores: int, tmp: Path, srv: Any, pg: Any)
         from harness.adapters import faiss_ as fa
 
         fl, fb = fa.flat(ds)
-        h, hb = fa.hnsw(ds, "hnsw_ip_m32_efc128_arxiv768_100k", cores)
         out.append(fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32",
                             reads="scan", selector="array"))
-        out += [fa.Faiss(h, f"FAISS HNSW + IDSelector (efS={ef})", hb, ds, cores, "ann", "No (ANN)", ef=ef)
-                for ef in (64, 128)]
     num = {"bucket": "integer", "created_ts": "integer", "tenant": "keyword", "category": "keyword"}
-    if srv is not None:
-        from harness.adapters import qdrant_ as qd
-
-        qb, state = qd.collection(srv, ds, "filter_cliff_100k", cores, num)
-        print(f"  [qdrant ready] {state}", flush=True)
-        out += [qd.ServerEngine(srv, "filter_cliff_100k", "Qdrant 1.20 HNSW+INT8 (3x)", qb, state),
-                qd.ServerEngine(srv, "filter_cliff_100k", "Qdrant 1.20 exact=True (FP32)", qb, state, exact=True)]
     if want(a, "Qdrant Edge", family=True):
         from harness.adapters import qdrant_ as qd
 
-        shard, eb, segs = qd.edge_shard(ds, "filter_cliff_100k_edge", cores, num)
+        shard, eb, segs = qd.edge_shard(ds, "filter_cliff_100k_edge", cores, num, one_core=True)
         out += [qd.EdgeEngine(shard, "Qdrant Edge HNSW+INT8 (3x)", eb, cores, segs),
                 qd.EdgeEngine(shard, "Qdrant Edge exact (FP32)", eb, cores, segs, exact=True)]
     if pg is not None:
@@ -147,50 +143,23 @@ def cliff_engines(a: Any, ds: Dataset, cores: int, tmp: Path, srv: Any, pg: Any)
         out += [pgv.PgEngine(pg, "items_fc_exact", ds, "pgvector exact (FP32)", be, "exact_fp32", "Exact FP32", "", {}),
                 pgv.PgEngine(pg, "items_fc_hnsw", ds, "pgvector HNSW (efS=128, iterative)", bh, "ann", "No (ANN)", "",
                              {"hnsw.ef_search": "128", "hnsw.iterative_scan": "strict_order"})]
-    if want(a, "LanceDB", family=True):
-        from harness.adapters import lance
-
-        def ann(t: Any) -> None:
-            t.create_index(metric="cosine", index_type="IVF_HNSW_SQ", num_partitions=16, m=32, ef_construction=128)
-
-        db, lb = lance.db(ds, "filter_cliff_100k", cores, {"docs_flat": lambda t: None, "docs_ann": ann},
-                          {"bucket": "BTREE", "created_at": "BTREE", "tenant": "BITMAP", "category": "BITMAP"})
-        out += [lance.Lance(db.open_table("docs_flat"), "LanceDB Flat (SQL prefilter)", lb, "exact_fp32", "Exact FP32",
-                            reads="scan"),
-                lance.Lance(db.open_table("docs_ann"), "LanceDB IVF_HNSW_SQ (prefilter)", lb, "ann", "No (ANN)",
-                            lambda q: q.distance_type("cosine").nprobes(8).refine_factor(3))]
-    if want(a, "Chroma", family=True):
-        from harness.adapters import chroma
-
-        col, cb = chroma.collection(ds, "filter_cliff_100k", cores)
-        out.append(chroma.Chroma(col, "Chroma 1.5 HNSW (where)", cb, cores))
     return out
 
 
-def filter_cliff(a: Any, cores: int, tmp: Path, srv: Any, pg: Any) -> list[dict[str, Any]]:
+def filter_cliff(a: Any, cores: int, tmp: Path, pg: Any) -> list[dict[str, Any]]:
     ds, fs = cliff_dataset()
     print(f"\n== filter cliff: {ds.n:,} x {ds.dim}d, q={len(ds.Q)}, k={K}", flush=True)
     ref = reference(ds, QuerySet.tiled(ds.Q), K, fs)
     rows: list[dict[str, Any]] = []
 
-    def go(eng: Engine[Any], r: Any) -> None:
+    for eng in cliff_engines(a, ds, cores, tmp, pg):
         if not want(a, eng.label):
-            return
+            continue
         for flt, pct in zip(fs, CLIFF, strict=True):
-            for t, _ in measure(eng, r, flt, callers=a.callers, cores=cores):
-                rr = row(eng, t, flt, selectivity_pct=pct)
-                rows.append(rr)
-                log(rr)
-
-    for eng in cliff_engines(a, ds, cores, tmp, srv, pg):
-        go(eng, ref)
-    if want(a, "sqlite-vec", family=True):
-        from harness.adapters import sqlite
-
-        conn, sb = sqlite.build(ds, tmp / "sqlite_filter.db", ("bucket", "tenant", "category", "created_at"))
-        # An exact scan of 100k rows per query: 25 queries.
-        go(sqlite.SqliteVec(conn, "sqlite-vec (vec0 metadata, exact)", sb), reference(ds, QuerySet.tiled(ds.Q[:25]), K, fs))
-        conn.close()
+            for t, _ in measure(eng, ref, flt, callers=a.callers, cores=cores):
+                r = row(eng, t, flt, selectivity_pct=pct)
+                rows.append(r)
+                log(r)
     return rows
 
 
@@ -214,16 +183,6 @@ def _open(engine: str, path: str, cores: int) -> Callable[[np.ndarray], object]:
         # IO_FLAG_MMAP alone still copies the code arrays into RAM; IO_FLAG_MMAP_IFC maps them.
         fi = faiss.read_index(path, faiss.IO_FLAG_MMAP_IFC | faiss.IO_FLAG_READ_ONLY if engine == "faiss_mmap" else 0)
         return lambda q: fi.search(q[None, :], K)
-    if engine == "lancedb":
-        import lancedb
-
-        tbl = lancedb.connect(path).open_table("docs")
-        return lambda q: tbl.search(q).limit(K).select(["id"]).to_list()
-    if engine == "chromadb":
-        import chromadb
-
-        col = chromadb.PersistentClient(path=path).get_collection("docs")
-        return lambda q: col.query(query_embeddings=[q.tolist()], n_results=K, include=[])
     if engine in ("zvec_mmap", "zvec_ram"):
         import zvec
 
@@ -237,7 +196,6 @@ def _open(engine: str, path: str, cores: int) -> Callable[[np.ndarray], object]:
 
 def cold_worker(engine: str, path: str, queries: str, n: int, cores: int) -> dict[str, Any]:
     Q = np.load(queries, allow_pickle=False)
-    n = min(n, 200) if engine in ("lancedb", "chromadb") else n
     distinct = min(n, len(Q))
     base, sb = metrics.rss_mb(), metrics.rss_split_mb()
     t0 = time.perf_counter()
@@ -268,15 +226,15 @@ def cold_worker(engine: str, path: str, queries: str, n: int, cores: int) -> dic
     return r
 
 
-def cold_corpora() -> list[tuple[str, Callable[[], Dataset], bool]]:
+def cold_corpora() -> list[tuple[str, Callable[[], Dataset]]]:
     def sci100k() -> Dataset:
         s = data.npz(data.SCIFACT, 100)
         D = np.ascontiguousarray(s.D[np.random.default_rng(7).integers(0, s.n, size=100_000)])
         return Dataset("100k_384d", D, s.Q, "cosine")
 
-    return [("100k_384d", sci100k, True),
-            ("100k_1536d", lambda: data.npz("dbpedia1536_100k", label="100k_1536d"), True),
-            ("1M_128d_sift", lambda: data.sift(100, label="1M_128d_sift"), False)]
+    return [("100k_384d", sci100k),
+            ("100k_1536d", lambda: data.npz("dbpedia1536_100k", label="100k_1536d")),
+            ("1M_128d_sift", lambda: data.sift(100, label="1M_128d_sift"))]
 
 
 def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
@@ -284,7 +242,7 @@ def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
     only = {c for c in a.cold_corpora.split(",") if c}
     rows: list[dict[str, Any]] = []
     comp = not a.self_only
-    for label, load, with_chroma in cold_corpora():
+    for label, load in cold_corpora():
         if only and label not in only:
             continue
         ds = load()
@@ -303,11 +261,8 @@ def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
         VerifiedIndex.from_numpy(ds.D).save(str(work / "uf_index"))
         engines.append(("ultrafine_index_mmap", work / "uf_index"))
         if comp:
-            static = static_artifacts(ds, label, cores, with_chroma)
-            engines += [("faiss_mmap", static / "faiss.index"), ("faiss_ram", static / "faiss.index"),
-                        ("lancedb", static / "lance")]
-            if with_chroma:
-                engines.append(("chromadb", static / "chroma"))
+            index = faiss_file(ds, label, cores)
+            engines += [("faiss_mmap", index), ("faiss_ram", index)]
             from harness.adapters import zvec_ as zv
 
             for eng, mm in (("zvec_mmap", True), ("zvec_ram", False)):
@@ -347,31 +302,18 @@ def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def static_artifacts(ds: Dataset, label: str, cores: int, with_chroma: bool) -> Path:
-    """FAISS Flat file, LanceDB table and (`with_chroma`) a Chroma HNSW, cached per library versions."""
-    import chromadb
+def faiss_file(ds: Dataset, label: str, cores: int) -> Path:
+    """A FAISS Flat index file over `ds`, cached per FAISS version."""
     import faiss
-    import lancedb
 
     from harness import cache
 
     def build(d: Path) -> None:
-        import pyarrow as pa
-
         fi = faiss.IndexFlatIP(ds.dim) if ds.metric == "cosine" else faiss.IndexFlatL2(ds.dim)
         fi.add(ds.D)
         faiss.write_index(fi, str(d / "faiss.index"))
-        lancedb.connect(str(d / "lance")).create_table("docs", data=pa.table({
-            "id": pa.array(np.arange(ds.n, dtype=np.int64)),
-            "vector": pa.FixedSizeListArray.from_arrays(pa.array(ds.D.reshape(-1), type=pa.float32()), ds.dim)}), mode="overwrite")
-        if with_chroma:
-            col = chromadb.PersistentClient(path=str(d / "chroma")).create_collection(
-                "docs", metadata={"hnsw:space": "ip", "hnsw:M": 32, "hnsw:construction_ef": 64, "hnsw:num_threads": cores})
-            for s in range(0, ds.n, 5000):
-                col.add(ids=[str(i) for i in range(s, min(ds.n, s + 5000))], embeddings=ds.D[s : s + 5000].tolist())
 
-    key = f"cold_{label}_l{lancedb.__version__}_c{chromadb.__version__}_f{faiss.__version__}"
-    return cache.dir_cached(key, build, build_threads=cores)[0]
+    return cache.dir_cached(f"cold_{label}_f{faiss.__version__}", build, build_threads=cores)[0] / "faiss.index"
 
 
 # --- churn, reader stalls -----------------------------------------------------------------------
@@ -534,14 +476,6 @@ def competitor_deletes(D: np.ndarray, cores: int, tmp: Path, srv: Any) -> list[d
         out.append({"engine": "Qdrant 1.20 delete (gRPC)",
                     **time_each(lambda i: c.delete(col, points_selector=models.PointIdsList(points=[i])))})
         c.delete_collection(col)
-    import chromadb
-
-    cc = chromadb.PersistentClient(path=str(tmp / "churn_chroma"))
-    cco = cc.create_collection("churn", metadata={"hnsw:num_threads": cores})
-    for s in range(0, n, 5000):
-        cco.add(ids=[str(i) for i in range(s, min(n, s + 5000))], embeddings=D[s : s + 5000].tolist())
-    out.append({"engine": "Chroma 1.5 delete", **time_each(lambda i: cco.delete(ids=[str(i)]))})
-    shutil.rmtree(tmp / "churn_chroma", ignore_errors=True)
     for r in out:
         print(f"  [competitor] {r['engine']:36s} | p50 {r['p50_ms']:7.3f} p99 {r['p99_ms']:7.3f} ms", flush=True)
     return out
@@ -689,10 +623,9 @@ def main(a: Any, cores: int, desc: str) -> int:
         eng, path, queries, n = a.cold_worker
         print(json.dumps(cold_worker(eng, path, queries, int(n), cores)))
         return 0
-    only = ONLY.get(a.only) if a.only else None
-    run = set(SECTIONS) if only is None else {only}
+    run = a.only or set(SECTIONS)
     srv = pg = None
-    if not a.self_only and {"filter_selectivity_cliff", "churn_compact"} & run and want(a, "Qdrant 1.20", family=True):
+    if not a.self_only and "churn_compact" in run and want(a, "Qdrant 1.20", family=True):
         from harness.adapters import qdrant_ as qd
 
         srv = qd.Server(cores, 16335, 16336, storage=qd.storage_dir("systems"))
@@ -705,7 +638,7 @@ def main(a: Any, cores: int, desc: str) -> int:
         with tempfile.TemporaryDirectory(prefix="uf_sys_") as td:
             tmp = Path(td)
             if "filter_selectivity_cliff" in run:
-                out["filter_selectivity_cliff"] = filter_cliff(a, cores, tmp, srv, pg)
+                out["filter_selectivity_cliff"] = filter_cliff(a, cores, tmp, pg)
                 out["filter_cliff_skipped_ineligible"] = take_skipped()
                 if pg is not None:
                     pg.stop()
@@ -725,9 +658,7 @@ def main(a: Any, cores: int, desc: str) -> int:
             pg.stop()
         if srv is not None:
             srv.stop()
-    write_result(OUT, out, cores, desc, sections=tuple(out), update=only is not None)
-    if only == "filter_selectivity_cliff":
-        write_result("v3_filter_cliff.json", {"version": "v0.3.0-payload-indexed", **out}, cores, desc, sections=tuple(out))
+    write_result(OUT, out, cores, desc, sections=tuple(out), update=a.only is not None)
     rows = out.get("filter_selectivity_cliff", [])
     return 0 if all(r["contract_ok"] for r in rows) else 1
 

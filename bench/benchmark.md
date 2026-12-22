@@ -23,18 +23,46 @@ every number there cites a run directory under `runs/`.
 - Every row in `results.md` states the run directory, machine type, thread count, and the
   statistic (p50/p99 over N queries, or amortized ms per query for batches).
 
+## Matrix
+
+`cloud/run_stage4.sh` runs six groups per machine. The widest budget runs first and builds every index with all
+cores; the 1-core pass reuses them.
+
+| Group | Steps | Corpora | Budgets | Engines |
+| --- | --- | --- | --- | --- |
+| Single query | `standalone_pareto` | arXiv 1M and 100k, DBpedia 100k, SIFT 1M | widest, 1 | ultrafine, FAISS Flat and SQ8 3x, Qdrant Edge HNSW, zvec HNSW, PDX; Qdrant server on arXiv 1M |
+| Batch and callers | `batch_competitors` | arXiv 1M, unfiltered and 1% | widest; 1 for ultrafine and FAISS Flat | ultrafine, FAISS Flat and HNSW, Qdrant Edge exact and HNSW, zvec HNSW, Qdrant server exact and HNSW |
+| Filter selectivity | `filter_cliff` | arXiv 100k at 0.1, 1, 10, 100% | widest, 1 | ultrafine, FAISS Flat, Qdrant Edge exact and HNSW, pgvector exact and HNSW |
+| Tenants | `tenants` | arXiv 1M | widest | ultrafine, FAISS Flat, Qdrant Edge, Qdrant server |
+| Store | `store_systems`, `durability`, `mem0` | 50k to 1M | widest | ultrafine, FAISS, zvec, Qdrant server; Chroma in Mem0 |
+| Sparse and hybrid | `sparse_hybrid` | SciFact, FiQA | widest | ultrafine, Qdrant Edge |
+| Rig | `rig_competitors` | arXiv 100k | widest | ultrafine, Qdrant server |
+
+- On a machine with more than 4 cores a 4-core pass runs the first two steps for ultrafine and FAISS Flat only: a
+  scaling check, not a competitor comparison.
+- On demand (`ONLY=<step>`): `batch`, `batch_store`, `rig_sweep_1m`, `rig_sweep_100k`, `filtered`, `cluster_bench`,
+  `cluster_bench_shared`, `tenant_load`, `pdx_head_to_head`.
+- `batch_competitors` times an exact scan on 256 queries (per caller, too) and an ANN engine on 1,024. Every engine is
+  graded on the first 256.
+- Qdrant Edge searches one segment per thread, so its N-core shard has N segments and its 1-core shard one: two graphs,
+  both built with all cores.
+- Payload indexes add links to a Qdrant HNSW graph. Every arXiv 1M row of `standalone_pareto` and `batch_competitors`
+  comes from one build indexed on `g`; the 100k, DBpedia and SIFT graphs of `standalone_pareto` are plain. Rows carry
+  `payload_indexes`, and `report.py` prints it under each section.
+
 ## Tracks
 
 Every timed row of the `run.py` suites belongs to one workload track (`harness/capabilities.py`),
 and a table holds one track at one core budget. A row at an N-core budget is an engine configured
-for all N cores; a 1-thread configuration is timed under the 1-core budget only.
+for all N cores. A 1-thread configuration is timed under the 1-core budget, and in `nt_concurrent` where N callers of
+one thread each fill the budget (ultrafine and FAISS Flat, `threads=1`).
 
 | Track | Budget | Load | Engines |
 | --- | --- | --- | --- |
 | `1t_q1` | 1 core | Q=1, one caller | every engine (the only track for single-threaded ones) |
 | `nt_q1` | N > 1 cores | Q=1, one caller | `supports_intra_query_mt` only; Q=1 is never wrapped in a pool |
 | `nt_batch` | N > 1 cores | one call of Q >= max(8, N) | `supports_inter_query_mt` with a batch path |
-| `nt_concurrent` | N > 1 cores | N callers of Q=1 on one handle (`--callers`) | every engine whose handle takes concurrent callers |
+| `nt_concurrent` | N > 1 cores | N callers of Q=1 on one handle (`--callers`) | every engine whose handle takes concurrent callers and whose binding releases the GIL |
 
 - `capabilities.CAPS` states per engine family: intra- and inter-query parallelism, `batch_mode`
   (`native` call, `thread_pool` over single-query calls for engines that release the GIL,
@@ -46,28 +74,30 @@ for all N cores; a 1-thread configuration is timed under the 1-core budget only.
   lists it under `skipped_ineligible` with the reason. A `ThreadPoolExecutor` exists only inside
   an `nt_batch` cell of a `thread_pool` engine (`Engine.pool`).
 - Every row records `track`, `requested_cores`, `observed_cores_mean` (process-tree CPU over wall
-  time), `observed_cores_peak` (over 0.25 s windows), `batch_size`, `batch_mode` and
+  time), `observed_cores_peak` (highest full 0.25 s window, sampled by a separate process), `batch_size`, `batch_mode` and
   `prep_share`; `fallback_exact_expected` marks an ANN row on a corpus whose segments stay under
   the engine's indexing threshold (scanned, not searched by HNSW).
-- `run.py gate` (check 13) fails a row over its budget (peak > 1.05 N) and unfiltered Q > 1 prep
-  over 5%. A row using fewer cores than N is the engine's choice and fails nothing.
+- `run.py gate` (check 13) fails a row over its budget (peak > 1.05 N), unfiltered Q > 1 prep over
+  5%, and unfiltered `threads=1` callers that keep fewer than 0.7 N cores busy. Any other row using
+  fewer cores than N is the engine's choice and fails nothing.
 - `report.py` takes the run with the latest timestamp and every run with the same ultrafine commit
   and version (`--commit PREFIX`: the latest run of that commit; `--all`: every run found). It
   splits tables by track, prints Active Cores, and refuses (`--allow-mixed` renders under a banner)
   mixed commits or dirty runs, a mixed table, an `nt_q1` row of an engine without intra-query
-  parallelism, a row in no track, and a row whose mean cores exceed 1.05 N.
+  parallelism, a row in no track, a row whose mean cores exceed 1.05 N, and `threads=1` callers below 0.7 N.
 - Callers (`nt_concurrent`): `run.py --callers cores` (the cloud default in `run_stage4.sh`) times
   Q=1 again from as many Python threads as the core budget, sharing one engine handle inside the
   same pinned budget, the way an application's threads call a library. Rows read `threads` as
-  `<engine threads>/<N>C` and report QPS over wall time. pgvector and sqlite-vec hold one
-  connection and get none.
+  `<engine threads>/<N>C`, run for at least 3 s, and report QPS over wall time. pgvector holds one
+  connection and gets none. Qdrant Edge and PDX get none: their bindings hold the GIL during a query,
+  so callers in one process run one at a time.
 
 ## Comparing runs
 
 - Compare rows only within one run, or across runs on the same machine type whose sources did not change in between.
 - Never mix Mac and cloud rows in one comparison, or x86 VMs with and without SMT
   (`--threads-per-core=1` gives 4 physical cores on an 8-vCPU c4/c4d).
-- One VM at a time in one zone; no other load on the machine. Laptop runs: on mains power, other
+- No other load on the machine. Two VMs may run at once (16 vCPU quota), on the same `BUNDLE_REF`. Laptop runs: on mains power, other
   apps closed.
 
 ## Filtered batches
@@ -88,7 +118,7 @@ the cloud VMs.
   Qdrant Edge (in-process) and the Qdrant server (gRPC on localhost, same settings), each under
   default HNSW (ANN and `exact=True`) with `tenant` a plain keyword index and with
   `is_tenant=True`, plus the multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True`
-  (labelled as an override), FAISS Flat + `IDSelectorBatch`, zvec Flat. Shapes: tenant, tenant
+  (labelled as an override), FAISS Flat + `IDSelectorBatch`. Shapes: tenant, tenant
   AND `cat < 10`, `tenant in` 8 tenants alone and AND `cat < 10`, `cat < 10`, unfiltered; Q=1 and
   Q=8 (one filter per block).
 - `cluster_bench` (ultrafine only): the same layout with `t` (insertion index), `cat` and
@@ -112,7 +142,7 @@ after. Shared rows sort after every tenant run.
 ## Canary
 
 Cloud hosts drift (CPU stepping, kernel, microcode). Every run includes the canary row: FAISS Flat
-(exact FP32), unfiltered, arXiv 100k, 1T, Q=1, ms per query (`batch_competitors`). A rerun of
+(exact FP32), unfiltered, arXiv 1M, 1T, Q=1, ms per query (`batch_competitors`). A rerun of
 ultrafine alone also runs the canary: `ULTRA_ONLY=1` runs `batch_competitors` as
 `run.py batch --baseline "FAISS Flat"`.
 

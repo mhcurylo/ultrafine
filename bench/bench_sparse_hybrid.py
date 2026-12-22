@@ -1,5 +1,5 @@
-"""Real SPLADE sparse and dense+sparse hybrid search (D-033): ultrafine vs Qdrant server vs
-Qdrant Edge on BEIR corpora encoded by `embed_beir.py` (bge-small, dense) and `embed_splade.py`
+"""Real SPLADE sparse and dense+sparse hybrid search (D-033): ultrafine vs Qdrant Edge
+(in-process) on BEIR corpora encoded by `embed_beir.py` (bge-small, dense) and `embed_splade.py`
 (`naver/splade-cocondenser-ensembledistil`, sparse).
 
 - **Sparse:** exact top-k by dot product. ultrafine quantizes weights to integers
@@ -33,7 +33,6 @@ from pathlib import Path  # noqa: E402
 
 import numpy as np  # noqa: E402
 import qdrant_edge as qe  # noqa: E402
-from qdrant_client import models  # noqa: E402
 
 from harness import cache  # noqa: E402
 from harness.adapters import qdrant_ as qd  # noqa: E402
@@ -43,7 +42,6 @@ import ultrafine_vec as uf  # noqa: E402
 CACHE = Path(__file__).resolve().parent / "cache"
 K, H, RRF_K = 10, 50, 60
 SPARSE_SCALE = 1000  # SPLADE weights are < 4: integer weights stay < 4000 <= 65535
-QDRANT_HTTP, QDRANT_GRPC = 16353, 16354
 
 
 def rows_of(indptr, indices, values, i):
@@ -102,7 +100,7 @@ def load_qrels(path: Path) -> dict[str, set[str]]:
     return q
 
 
-def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict]:
+def run(ds: str, tmp: Path, only_ultrafine: bool = False) -> list[dict]:
     dense = np.load(CACHE / f"{ds}__BAAI__bge-small-en-v1.5.npz")
     sp = dict(np.load(CACHE / f"{ds}__splade.npz"))
     assert (dense["doc_ids"] == sp["doc_ids"]).all() and (dense["query_ids"] == sp["query_ids"]).all()
@@ -172,56 +170,7 @@ def run(ds: str, tmp: Path, q_client, only_ultrafine: bool = False) -> list[dict
     if only_ultrafine:
         return rows
 
-    # --- Qdrant server: named dense (HNSW+INT8 like every other suite) + sparse vectors ---
-    col = f"sh_{ds}"
-
-    def build_qdrant() -> None:
-        q_client.create_collection(
-            col,
-            vectors_config={"dense": models.VectorParams(size=dim, distance=models.Distance.COSINE)},
-            sparse_vectors_config={"splade": models.SparseVectorParams(index=models.SparseIndexParams(on_disk=False))},
-            hnsw_config=qd.hnsw_config(),
-            quantization_config=qd.int8(),
-        )
-        for s in range(0, n_d, 1000):
-            pts = [
-                models.PointStruct(
-                    id=i,
-                    vector={
-                        "dense": D[i].tolist(),
-                        "splade": models.SparseVector(indices=dsp[i][0].tolist(), values=dsp[i][1].tolist()),
-                    },
-                )
-                for i in range(s, min(n_d, s + 1000))
-            ]
-            q_client.upsert(col, points=pts, wait=True)
-
-    q_build, _, _ = qd.cached(q_client, col, n_d, build_qdrant, CORES)
-    qs = [models.SparseVector(indices=a.tolist(), values=b.tolist()) for a, b in qsp]
-    fusion = models.RrfQuery(rrf=models.Rrf(k=RRF_K))
-
-    def q_sparse(qi):
-        r = q_client.query_points(col, query=qs[qi], using="splade", limit=K)
-        return [int(p.id) for p in r.points]
-
-    def q_hybrid(qi, dense_params):
-        r = q_client.query_points(
-            col,
-            prefetch=[
-                models.Prefetch(query=Q[qi].tolist(), using="dense", limit=H, params=dense_params),
-                models.Prefetch(query=qs[qi], using="splade", limit=H),
-            ],
-            query=fusion,
-            limit=K,
-        )
-        return [int(p.id) for p in r.points]
-
-    hnsw = qd.params()
-    record("sparse", "Qdrant 1.20 sparse (inverted index)", "srv", q_build, q_sparse, gt_sparse)
-    record("hybrid", "Qdrant 1.20 RRF (dense exact FP32)", "srv", q_build, lambda qi: q_hybrid(qi, qd.params(exact=True)), gt_hybrid)
-    record("hybrid", "Qdrant 1.20 RRF (dense HNSW+INT8 3x)", "srv", q_build, lambda qi: q_hybrid(qi, hnsw), gt_hybrid)
-
-    # --- Qdrant Edge (in-process), same layout ---
+    # --- Qdrant Edge (in-process): named dense (HNSW+INT8 like every other suite) + sparse vectors ---
     cfg = qe.EdgeConfig(
         vectors={"dense": qe.EdgeVectorParams(size=dim, distance=qe.Distance.Cosine)},
         sparse_vectors={"splade": qe.EdgeSparseVectorParams()},
@@ -282,16 +231,8 @@ def main() -> None:
     rows: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="uf_sparse_", dir=CACHE) as td:
         tmp = Path(td)
-        if a.only_ultrafine:
-            for ds in a.datasets:
-                rows += run(ds, tmp, None, only_ultrafine=True)
-        else:
-            srv = qd.Server(CORES, QDRANT_HTTP, QDRANT_GRPC, storage=qd.storage_dir("sparse_hybrid"))
-            try:
-                for ds in a.datasets:
-                    rows += run(ds, tmp, srv.client)
-            finally:
-                srv.stop()
+        for ds in a.datasets:
+            rows += run(ds, tmp, only_ultrafine=a.only_ultrafine)
     out = results_dir() / "v4_sparse_hybrid.json"
     out.write_text(json.dumps({"hardware": hardware(CORES_DESC), "provenance": provenance(CORES, CORES_DESC), "rrf_k": RRF_K, "prefetch": H, "rows": rows}, indent=2))
     print(f"\n[saved] {out}")

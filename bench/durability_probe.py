@@ -165,7 +165,8 @@ def main() -> None:
     ap.add_argument(
         "--systems",
         nargs="+",
-        default=["ultrafine:every_op", "ultrafine:batched", "ultrafine:none", "sqlite", "chroma", "qdrant", "lancedb"],
+        default=["ultrafine:every_op", "ultrafine:batched", "ultrafine:none", "qdrant"],
+        help="also: sqlite, chroma, lancedb",
     )
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="uf_dur_", dir=Path(__file__).resolve().parent / "cache") as td:

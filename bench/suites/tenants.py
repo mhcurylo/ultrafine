@@ -13,7 +13,8 @@ Engines: ultrafine `VerifiedStore` in insertion order and after `cluster_by("ten
 answers; graded against the INT16 reference); Qdrant Edge (in-process) and the Qdrant server
 (gRPC on localhost, the same settings) under the default HNSW layout (ANN with re-score, and
 `exact=True`) with `tenant` a plain keyword index and with `is_tenant=True`, and under Qdrant's
-multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True` (labelled override); FAISS `IndexFlatIP` + `IDSelectorBatch`; zvec Flat with `tenant` as an integer field.
+multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True` (labelled override); FAISS `IndexFlatIP`
++ `IDSelectorBatch`.
 Every engine returns ids only. Index caches are keyed by dataset, `--tenants` and `--zipf`.
 """
 
@@ -52,15 +53,6 @@ def add_args(ap: argparse.ArgumentParser) -> None:
 
 def tenant_name(k: int) -> str:
     return f"t{k:04d}"
-
-
-def tenant_int(c: Cond) -> Cond:
-    """zvec stores `tenant` as its integer index."""
-    if c.key != "tenant":
-        return c
-    if isinstance(c.value, tuple):
-        return Cond(c.key, c.op, tuple(str(int(v[1:])) for v in c.value))
-    return Cond(c.key, c.op, int(str(c.value)[1:]))
 
 
 class Band:
@@ -187,8 +179,7 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, c
 Group = Callable[[], list[Engine[Any]]]
 
 
-def groups(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int, tmp: Path,
-           srv: Any) -> list[Group]:
+def groups(a: Any, ds: Dataset, cores: int, tmp: Path, srv: Any) -> list[Group]:
     """One builder per build that engines share, in timing order. `main` builds, times and drops
     each group before the next: the client then holds one group's engines over arxiv768_1m, not
     every engine's."""
@@ -259,16 +250,6 @@ def groups(a: Any, ds: Dataset, tenant: np.ndarray, cat: np.ndarray, cores: int,
                              reads="scan")]
 
         out.append(faiss_flat)
-    if want(a, "zvec", family=True):
-        from harness.adapters import zvec_ as zv
-
-        def zvec_flat() -> list[Engine[Any]]:
-            fields = {"tenant": tenant.astype(np.int64), "cat": cat.astype(np.int64)}
-            zf, _, zfb = zv.collection(ds, key, "flat", cores, fields)
-            return [zv.Zvec(zf, "zvec Flat + filter", zfb, cores, "exact_fp32", "Exact FP32", reads="scan",
-                            rewrite=tenant_int)]
-
-        out.append(zvec_flat)
     return out
 
 
@@ -309,7 +290,7 @@ def main(a: Any, cores: int, desc: str) -> int:
                     log(r)
 
     with tempfile.TemporaryDirectory(prefix="ultrafine_tenants_") as td:
-        for build in groups(a, ds, tenant, cat, cores, Path(td), srv):
+        for build in groups(a, ds, cores, Path(td), srv):
             time_group(build())
             gc.collect()
     if srv is not None:

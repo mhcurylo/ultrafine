@@ -14,9 +14,10 @@ Cores column (`observed_cores_mean`). Rows without a `track` field (archived run
 their `threads` label, block size and callers. Also refused, unless `--allow-mixed` (TRACK
 VIOLATIONS banner): a table mixing tracks or budgets, an `nt_q1` row of an engine without
 intra-query parallelism, a row in no track, and a row over its core budget (`observed_cores_mean`
-above `budget_cap`; server rows exempt). A row under its budget is the engine's choice and is not
-refused. `observed_cores_peak` is not used: on `nt_concurrent` rows it reads far above the host's
-core count."""
+above `budget_cap`; server rows exempt), and an unfiltered row of one-thread callers that ran one
+after another (below `callers_floor`). Any other row under its budget is the engine's choice and is
+not refused. `observed_cores_peak` is not used: in runs up to 0.3.2 it reads far above the host's
+core count on `nt_concurrent` rows."""
 
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from harness.capabilities import CAPS, TRACKS, budget_cap, family_of, legacy_track
+from harness.capabilities import CAPS, TRACKS, budget_cap, callers_floor, family_of, legacy_track
 
 MONTHS = {m: i for i, m in enumerate(
     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], 1
@@ -335,6 +336,11 @@ def check_track_row(row: dict[str, Any], key: TrackKey, where: str) -> None:
     cap = budget_cap(cores)
     if str(row.get("threads")) != "srv" and obs is not None and float(obs) > cap:
         TRACK_PROBLEMS.append(f"{where}: {eng} {track} uses {float(obs):.2f} cores, over its {cores}-core budget (> {cap:.2f})")
+    callers = int(row.get("callers", 1) or 1)
+    if (cores > 1 and str(row.get("threads")).startswith("1T/") and row.get("filter", "none") == "none"
+            and obs is not None and float(obs) < callers_floor(callers)):
+        TRACK_PROBLEMS.append(f"{where}: {eng} uses {float(obs):.2f} cores from {callers} one-thread callers "
+                              f"(< {callers_floor(callers):.2f}): the callers did not run at once")
 
 
 def by_track(items: list[tuple[str, dict[str, Any]]], cb: str, where: str) -> list[tuple[TrackKey, list[tuple[str, dict[str, Any]]]]]:
@@ -374,28 +380,47 @@ def exset_int16(row: dict[str, Any]) -> str:
 
 def layout_note(rows: Iterable[dict[str, Any]], anon: Anonymizer, indexed: bool) -> list[str]:
     """Footnote for a section with Qdrant HNSW rows: whether their graph was built with payload
-    indexes, which add links to it. Empty without such rows. Goes after the section's tables, where
-    the codename is already assigned."""
-    if not any(re.search(r"\bQdrant\b.*HNSW", str(r.get("engine"))) for r in rows):
+    indexes, which add links to it. Read from the rows' `payload_indexes`; for archived rows without
+    the field, from `indexed`, what the section's suite did then. Empty without such rows. Goes after
+    the section's tables, where the codename is already assigned."""
+    layouts: dict[tuple[str, ...], set[str]] = defaultdict(set)
+    archived = False
+    for r in rows:
+        if not re.search(r"\bQdrant\b.*HNSW", str(r.get("engine"))):
+            continue
+        if "payload_indexes" in r:
+            layouts[tuple(r["payload_indexes"])].add(str(r.get("suite") or r.get("dataset") or "arXiv 100k"))
+        else:
+            archived = True
+    q = anon.engine("Qdrant") if layouts or archived else ""
+    why = ("Payload indexes add graph links, so filtered search keeps its recall and unfiltered search visits more points: "
+           "slower, with higher recall. Compare unfiltered rows only between graphs of one kind.")
+    if layouts:
+        parts = [f"{', '.join(sorted(corpora))}: " + (f"payload-indexed on {', '.join(f'`{f}`' for f in fields)}" if fields
+                                                       else "plain, no payload index")
+                 for fields, corpora in sorted(layouts.items())]
+        return [f"{q} HNSW graphs in this section. {'; '.join(parts)}. {why}", ""]
+    if not archived:
         return []
     here, there = (("with payload indexes", "Standalone Pareto builds it without") if indexed
                    else ("without payload indexes", "Batch Throughput and the Filter Selectivity Cliff build it with them"))
-    return [f"{anon.engine('Qdrant')} HNSW graphs in this section are built {here}; {there}. Its default settings add "
+    return [f"{q} HNSW graphs in this section are built {here}; {there}. Its default settings add "
             "graph links per payload index, so filtered search keeps its recall and unfiltered search visits more points: "
             "slower, with higher recall. Unfiltered rows are not comparable between these sections.", ""]
 
 
-def callers_note(key: TrackKey, rows: Iterable[dict[str, Any]], anon: Anonymizer) -> list[str]:
-    """Footnotes for an `nt_concurrent` table: one per engine family whose binding holds the GIL."""
+def callers_note(key: TrackKey, rows: Iterable[dict[str, Any]], anon: Anonymizer, gil_skipped: bool) -> list[str]:
+    """Footnotes for an `nt_concurrent` table: engines left out because their binding holds the GIL
+    (`gil_skipped`: the run recorded such a skip), or, where a run timed them, how to read their rows."""
     if key[0] != "nt_concurrent":
         return []
-    names: dict[str, str] = {}
-    for r in rows:
-        eng = str(r.get("engine"))
-        fam = r.get("engine_family") or family_of(eng)
-        if fam in CAPS and CAPS[fam].holds_gil:
-            names[fam] = anon.engine({"qdrant_edge": "Qdrant Edge", "pdx": "PDX"}.get(fam, fam))
-    return [line for name in sorted(names.values()) for line in (
+    labels = {"qdrant_edge": "Qdrant Edge", "pdx": "PDX"}
+    held = [f for f in labels if CAPS[f].holds_gil]
+    timed = {r.get("engine_family") or family_of(str(r.get("engine"))) for r in rows} & set(held)
+    if not timed:
+        return [] if not gil_skipped else [f"Not timed with callers: {' and '.join(anon.engine(labels[f]) for f in held)}. Their Python bindings hold the "
+                "GIL during a query, so callers in one process run one at a time.", ""]
+    return [line for name in sorted(anon.engine(labels[f]) for f in held if f in timed) for line in (
         f"{name}: the Python binding holds the GIL during a query call, so callers in one process run one at a time. "
         "These rows measure the binding; they do not show how the native engine scales with callers.", "")]
 
@@ -512,6 +537,7 @@ def main() -> None:
         lambda: defaultdict(lambda: defaultdict(dict))
     )
 
+    gil_skips: set[tuple[str, str]] = set()  # (machine, core budget) whose callers cells left out GIL-holding bindings
     k: tuple[Any, ...]
     for idx, r in enumerate(runs, 1):
         rid = f"R{idx}"
@@ -534,6 +560,9 @@ def main() -> None:
                 except Exception:
                     continue
                 name = jf.name
+                for s in [*doc.get("skipped_ineligible", []), *doc.get("filter_cliff_skipped_ineligible", [])] if isinstance(doc, dict) else []:
+                    if s.get("track") == "nt_concurrent" and "GIL" in str(s.get("reason")):
+                        gil_skips.add((mid, cb))
 
                 if name == "v2_standalone_pareto.json":
                     for row in doc.get("rows", []):
@@ -757,7 +786,7 @@ def main() -> None:
                              "ExSet INT16"],
                             rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                         ))
-                        md.extend(callers_note(tk, (r for _, r in titems), anon))
+                        md.extend(callers_note(tk, (r for _, r in titems), anon, (mid, cb) in gil_skips))
 
                 md.extend(layout_note((r for _, r in secs["batch"].values()), anon, indexed=True))
 
@@ -787,7 +816,7 @@ def main() -> None:
                          "Exact Reads"],
                         rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                     ))
-                    md.extend(callers_note(tk, (r for _, r in titems), anon))
+                    md.extend(callers_note(tk, (r for _, r in titems), anon, (mid, cb) in gil_skips))
 
             # 5. Selectivity Cliff & Systems Profile
             if secs.get("cliff"):
@@ -815,7 +844,7 @@ def main() -> None:
                          "ExSet INT16"],
                         rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                     ))
-                    md.extend(callers_note(tk, (r for _, r in titems), anon))
+                    md.extend(callers_note(tk, (r for _, r in titems), anon, (mid, cb) in gil_skips))
 
                 md.extend(layout_note((r for _, r in secs["cliff"].values()), anon, indexed=True))
 

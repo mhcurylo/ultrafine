@@ -9,10 +9,12 @@ Tracks (a rendered table holds one track at one core budget):
   nt_batch       N-core budget, one block of Q >= max(8, N) queries per call: full-machine
                  throughput. Only engines with `supports_inter_query_mt` and a batch path.
   nt_concurrent  N-core budget, N Python callers of Q = 1 sharing one handle: the same load for
-                 every engine whose handle takes concurrent callers (`concurrent_callers`).
+                 every engine whose handle takes concurrent callers (`concurrent_callers`) and
+                 whose binding releases the GIL during a query (not `holds_gil`).
 
 An N-core row reports an engine configured for all N cores (`<N>T`, or `srv` for a server sized by
-the budget); a 1-thread configuration is timed under the 1-core budget only.
+the budget). A 1-thread configuration is timed under the 1-core budget, and under nt_concurrent,
+where N callers of one thread each fill the budget (`callers_floor`).
 """
 
 from __future__ import annotations
@@ -39,6 +41,12 @@ PEAK_TICK_SLACK = 0.05
 def budget_cap(cores: int) -> float:
     """Upper bound on `observed_cores_peak` (0.25 s windows) at a budget of `cores`."""
     return cores * BUDGET_SLACK + PEAK_TICK_SLACK
+
+
+def callers_floor(callers: int) -> float:
+    """Least `observed_cores_mean` of an unfiltered `1T/<callers>C` row: below it the callers ran
+    one after another and the row does not show one query per core."""
+    return 0.7 * callers
 
 
 def min_batch(cores: int) -> int:
@@ -75,6 +83,8 @@ class EngineCapabilities:
             return "no batch path"
         if track == "nt_concurrent" and not self.concurrent_callers:
             return "one connection: concurrent callers would time its lock"
+        if track == "nt_concurrent" and self.holds_gil:
+            return "the Python binding holds the GIL during a query: callers in one process run one at a time"
         return None
 
     def fallback_exact(self, rows_per_segment: float, dim: int) -> bool:
