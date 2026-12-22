@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod ids;
+pub mod threads;
 
 use ultrafine_vec::{
     FilterExpr, FloatElem, HybridSearchOptions, MmrSearchOptions, Result, SearchOptions,

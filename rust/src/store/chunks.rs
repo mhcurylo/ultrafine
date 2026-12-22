@@ -40,6 +40,7 @@ use crate::util::bitset::ChunkedBitset;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One delta chunk on disk.
 #[derive(Clone, Debug)]
@@ -334,15 +335,23 @@ pub(super) struct CommittedMain {
 
 impl StoreInner {
     /// Write this version, which must equal its persisted layout (`last_seq == ckpt_seq`, every
-    /// chunk marked folding), as Main generation `gen_<last chunk id>`. Reads only.
-    pub(super) fn fold_write(&self, dir: &Path) -> Result<FoldedMain> {
+    /// chunk marked folding), as Main generation `gen_<last chunk id>`. Reads only. `StoreClosed`,
+    /// with the files removed, once `cancel` is seen set between two files.
+    pub(super) fn fold_write(&self, dir: &Path, cancel: &AtomicBool) -> Result<FoldedMain> {
         let d = &self.disk;
         debug_assert_eq!(d.folding, d.chunks.len());
         let main_id = d.chunks.last().map_or(d.main_gen, |c| c.id);
         // Written under a name cleanup leaves alone, renamed into place by `fold_stage`.
         let mut staging = Staging::new(dir);
         let gen_dir = staging.claim(&fold_dir_name(main_id))?;
-        let spans = self.save_gen_files(&gen_dir)?;
+        let spans = self.save_gen_files(&gen_dir, || {
+            if cancel.load(Ordering::Acquire) {
+                return Err(UltrafineError::StoreClosed {
+                    name: self.name.clone(),
+                });
+            }
+            Ok(())
+        })?;
         let file = PayloadFile::open(&gen_dir.join("payloads.bin"))?;
         let slots = self.slot_to_id.len();
         let main_part = match self.vectors.as_ref() {
@@ -366,15 +375,11 @@ impl StoreInner {
     }
 
     /// Move `f` to its final name and write the manifest that names it plus the chunks written
-    /// since it was built, ready to commit; the caller holds the writer mutex. `None` (and the
-    /// files removed) when the layout it replaces is gone: a compaction, clear or full checkpoint
-    /// ran meanwhile, or the store was closed.
+    /// since it was built, ready to commit; the caller holds the writer mutex, and has held
+    /// `fold_io` since before `f` was written. `None` (and the files removed) when the layout it
+    /// replaces is gone: a compaction, clear or full checkpoint ran meanwhile.
     pub(super) fn fold_stage(&self, dir: &Path, f: FoldedMain) -> Result<Option<StagedFold>> {
-        if self.closed {
-            // The directory may belong to another handle by now.
-            f.staging.abandon();
-            return Ok(None);
-        }
+        debug_assert!(!self.closed, "close() waits for the fold");
         self.wal_sync.check()?;
         let d = &self.disk;
         let k = f.from_chunks.len();

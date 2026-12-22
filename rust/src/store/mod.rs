@@ -39,6 +39,7 @@ use inner::StoreInner;
 use maintenance::Maintenance;
 use query::SearchTelemetry;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 /// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`. Scores follow the
@@ -52,8 +53,16 @@ pub struct VerifiedStore {
     /// fixes the state while readers continue on snapshots: `compact()` builds the new
     /// generation that way and publishes only the swap. No rayon work runs under it.
     writer: Mutex<()>,
-    /// Held by the one fold in progress (see [`Self::fold_deltas`]).
+    /// Held by the one fold in progress (see [`Self::fold_deltas`]). Only ever tried, never
+    /// waited for.
     fold: Mutex<()>,
+    /// Held while a disk fold uses the directory without `writer`, the only change to it made
+    /// that way. `close()` waits for it before it gives up `dir_lock`. Lock order: `fold_io`,
+    /// then `writer`. No rayon work runs under it.
+    fold_io: Mutex<()>,
+    /// Set by `close()` before it waits for `fold_io`, and never cleared: a disk fold in progress
+    /// stops after the file it is writing, and none starts.
+    cancel_fold: AtomicBool,
     /// The exclusive directory lock of a writable persisted store, released by `close()`.
     dir_lock: Mutex<Option<DirLock>>,
     telemetry: Arc<SearchTelemetry>,

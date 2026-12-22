@@ -812,6 +812,7 @@ class VerifiedStore:
         after their sync: it is reported as ``wal_torn_tail``, with ``ok`` true.
 
         Raises:
+            StoreClosedError: the store is closed; use ``verify_dir``.
             UltrafineValueError: the store has no directory.
         """
     def scrub(
@@ -824,6 +825,7 @@ class VerifiedStore:
         read lock only for its own budget.
 
         Raises:
+            StoreClosedError: the store is closed.
             CorruptIndexError: ``checksums.bin`` itself is damaged or missing.
             UltrafineValueError: the store has no directory.
         """
