@@ -37,6 +37,11 @@ jobs:
             echo "::error::Tag '$TAG' does not match Cargo.toml workspace version 'v$VER'"
             exit 1
           fi
+          TOOL="$(python3 -c 'import tomllib; print(tomllib.load(open("crates/ultrafine-migrate/Cargo.toml","rb"))["package"]["version"])')"
+          if [ "$TOOL" != "$VER" ]; then
+            echo "::error::crates/ultrafine-migrate is version $TOOL, the workspace is $VER"
+            exit 1
+          fi
           echo "Tag $TAG matches workspace version $VER"
 
   publish-pypi:
@@ -151,8 +156,18 @@ jobs:
           FALLBACK_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
-          export CARGO_REGISTRY_TOKEN="${OIDC_TOKEN:-$FALLBACK_TOKEN}"
           cd crates/ultrafine-migrate
+          # Trusted publishing works only for a crate that exists.
+          if curl -sf https://crates.io/api/v1/crates/ultrafine-migrate >/dev/null; then
+            TOKEN="${OIDC_TOKEN:-$FALLBACK_TOKEN}"
+          else
+            TOKEN="$FALLBACK_TOKEN"
+          fi
+          if [ -z "$TOKEN" ]; then
+            echo "::error::No usable crates.io token. For the first version, run 'cargo publish' by hand in crates/ultrafine-migrate at this tag, then add release.yml as its trusted publisher"
+            exit 1
+          fi
+          export CARGO_REGISTRY_TOKEN="$TOKEN"
           VER="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
           if curl -sf "https://crates.io/api/v1/crates/ultrafine-migrate/$VER" >/dev/null; then
             echo "ultrafine-migrate $VER is already published on crates.io; skipping."
