@@ -4,6 +4,7 @@ use super::VerifiedStore;
 use super::maintenance::Task;
 #[cfg(doc)]
 use super::options::{Durability, StoreOptions};
+use super::version::WriterLock;
 use crate::disk::durable::sync_dir;
 use crate::disk::manifest::{Staging, create_dir_synced, gen_dir_name, read_manifest};
 use crate::disk::wal::DirLock;
@@ -11,7 +12,7 @@ use crate::error::{Result, UltrafineError};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::{Arc, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, PoisonError, TryLockError};
 use std::{fs, io};
 
 fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
@@ -50,7 +51,7 @@ impl VerifiedStore {
     /// Checkpoint with `writer` held and `inner` not: write the next generation from a snapshot
     /// (searches continue; `writer` keeps every write out), commit it, then publish the switch.
     /// A failure from the commit on poisons the store; an earlier one as in `staging_failed`.
-    pub(super) fn checkpoint_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
+    pub(super) fn checkpoint_holding_writer(&self, _writer: &WriterLock<'_>) -> Result<()> {
         let snap = self.read_inner();
         snap.ensure_writable()?;
         let Some(dir) = snap.persist_dir.clone() else {
@@ -215,13 +216,13 @@ impl VerifiedStore {
     /// Compact with `writer` held and `inner` not: build the new generation from a snapshot
     /// (searches continue; `writer` keeps every write out), commit it, then swap it in. A failure
     /// from the commit on poisons the store; an earlier one as in `staging_failed`.
-    pub(super) fn compact_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
+    pub(super) fn compact_holding_writer(&self, _writer: &WriterLock<'_>) -> Result<()> {
         // The build gathers the quantized rows of Main and every Delta part; none is
         // re-quantized.
         let snap = self.read_inner();
         snap.ensure_writable()?;
         let built = snap
-            .compact_build(&self.threads)
+            .compact_build()
             .map_err(|e| self.staging_failed(&snap, Task::Compaction, e))?;
         let Some(mut built) = built else {
             return Ok(());

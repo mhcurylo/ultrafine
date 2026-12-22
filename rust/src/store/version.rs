@@ -7,6 +7,7 @@ use crate::disk::config::FsyncPolicy;
 use crate::disk::wal::{WalOp, WalSync, check_frame_lens};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
+use crate::threads::NoFanOut;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// What a write's `plan` step decided (`VerifiedStore::mutate`).
@@ -103,10 +104,16 @@ impl Drop for InnerWrite<'_> {
     }
 }
 
+/// The writer mutex, held. Prepare a write's parallel work before taking it ([`NoFanOut`]).
+pub(super) struct WriterLock<'a> {
+    _no_fan_out: NoFanOut,
+    _guard: MutexGuard<'a, ()>,
+}
+
 /// [`VerifiedStore::write_lock`]: the write lock, then the writer mutex, released in that order.
 pub(super) struct WriteGuard<'a> {
     inner: InnerWrite<'a>,
-    _writer: MutexGuard<'a, ()>,
+    _writer: WriterLock<'a>,
 }
 
 impl std::ops::Deref for WriteGuard<'_> {
@@ -145,8 +152,11 @@ impl VerifiedStore {
         }
     }
 
-    pub(super) fn lock_writer(&self) -> MutexGuard<'_, ()> {
-        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(super) fn lock_writer(&self) -> WriterLock<'_> {
+        WriterLock {
+            _guard: self.writer.lock().unwrap_or_else(PoisonError::into_inner),
+            _no_fan_out: NoFanOut::new(),
+        }
     }
 
     /// The read lock, refused (`StorePoisoned`) once memory and disk may differ (`WalSync::poison`).
@@ -184,6 +194,8 @@ impl VerifiedStore {
 
     /// Every write, in one order for every `FsyncPolicy`, under the writer mutex:
     ///
+    /// Neither `plan` nor `apply` enters rayon ([`WriterLock`]).
+    ///
     /// 1. `plan` validates and builds the call's WAL frames from a shared view (read lock); a
     ///    record too long for the format is refused.
     /// 2. The frames are appended with no store lock held.
@@ -215,7 +227,7 @@ impl VerifiedStore {
 
     pub(super) fn mutate_holding_writer<P, T>(
         &self,
-        writer: MutexGuard<'_, ()>,
+        writer: WriterLock<'_>,
         plan: impl FnOnce(&StoreInner) -> Result<Planned<P, T>>,
         apply: impl FnOnce(&mut StoreInner, P) -> Result<T>,
     ) -> Result<T> {

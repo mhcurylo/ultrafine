@@ -50,7 +50,7 @@ pub struct VerifiedStore {
     inner: Mutex<Arc<StoreInner>>,
     /// Serializes every state change. Lock order: `writer`, then `inner`. Holding `writer`
     /// fixes the state while readers continue on snapshots: `compact()` builds the new
-    /// generation that way and publishes only the swap.
+    /// generation that way and publishes only the swap. No rayon work runs under it.
     writer: Mutex<()>,
     /// Held by the one fold in progress (see [`Self::fold_deltas`]).
     fold: Mutex<()>,

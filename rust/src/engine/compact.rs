@@ -36,7 +36,74 @@ fn locate<'a>(
     (parts[p], slot - bases[p])
 }
 
+/// Copy the quantized codes and block parameters of row `slot` of `src` into lane `lane` of one
+/// tile.
+#[inline]
+fn copy_lane(
+    src: &VerifiedIndex,
+    slot: usize,
+    lane: usize,
+    dst_tc: &mut [i8],
+    dst_tz: &mut [i16],
+    dst_ts: &mut [u16],
+) {
+    let n_blocks = src.n_blocks;
+    let (old_tile, old_lane) = (slot / TILE_DOCS, slot % TILE_DOCS);
+    for b in 0..n_blocks {
+        let old_meta = (old_tile * n_blocks + b) * TILE_DOCS + old_lane;
+        let new_meta = b * TILE_DOCS + lane;
+        dst_tz[new_meta] = src.tile_zps[old_meta];
+        dst_ts[new_meta] = src.tile_steps[old_meta];
+        for g in 0..QUADS_PER_BLOCK {
+            let src_off = tile_code_offset(old_tile, n_blocks, b, old_lane, g);
+            let dst_off = tile_code_offset(0, n_blocks, b, lane, g);
+            dst_tc[dst_off..dst_off + 4].copy_from_slice(&src.tile_codes[src_off..src_off + 4]);
+        }
+    }
+}
+
 impl VerifiedIndex {
+    /// Append every row of `src`, an index of the same dimension, without re-quantizing: the
+    /// result equals [`Self::push_i16_batch`] of its exact rows. Runs on the calling thread.
+    pub(crate) fn append_index(&mut self, src: &Self) {
+        debug_assert_eq!(self.logical_dim, src.logical_dim);
+        let start = self.n_docs;
+        self.grow_quantized(start + src.n_docs);
+        let code_stride = self.n_blocks * TILE_BLOCK_BYTES;
+        let meta_stride = self.n_blocks * TILE_DOCS;
+        if start.is_multiple_of(TILE_DOCS) {
+            let tile = start / TILE_DOCS;
+            self.tile_codes[tile * code_stride..].copy_from_slice(&src.tile_codes);
+            self.tile_zps[tile * meta_stride..].copy_from_slice(&src.tile_zps);
+            self.tile_steps[tile * meta_stride..].copy_from_slice(&src.tile_steps);
+        } else {
+            for slot in 0..src.n_docs {
+                let (tile, lane) = ((start + slot) / TILE_DOCS, (start + slot) % TILE_DOCS);
+                copy_lane(
+                    src,
+                    slot,
+                    lane,
+                    &mut self.tile_codes[tile * code_stride..(tile + 1) * code_stride],
+                    &mut self.tile_zps[tile * meta_stride..(tile + 1) * meta_stride],
+                    &mut self.tile_steps[tile * meta_stride..(tile + 1) * meta_stride],
+                );
+            }
+        }
+        self.r_l2[start..].copy_from_slice(&src.r_l2);
+        self.d_hat_l2[start..].copy_from_slice(&src.d_hat_l2);
+        self.u_sq[start..].copy_from_slice(&src.u_sq);
+        if let ExactStore::Memory(rows) = &src.exact {
+            self.finish_append(rows);
+            return;
+        }
+        let mut rows = Vec::with_capacity(src.n_docs * src.padded_dim);
+        let mut scratch = vec![0i16; src.padded_dim];
+        for slot in 0..src.n_docs {
+            rows.extend_from_slice(src.exact_doc_slice(slot, &mut scratch));
+        }
+        self.finish_append(&rows);
+    }
+
     /// The quantized rows `live_slots` of `parts` laid end to end (part `i` holds global slots
     /// `bases[i]..bases[i] + parts[i].len()`), copied lane by lane: quantization parameters
     /// are per row, so no row is re-quantized. Pre: one `padded_dim`, `bases[0] == 0` and
@@ -89,20 +156,7 @@ impl VerifiedIndex {
             }
             for (new_lane, &old) in old_chunk.iter().enumerate() {
                 let (src, old_slot) = locate(parts, bases, old);
-                let old_tile = old_slot / TILE_DOCS;
-                let old_lane = old_slot % TILE_DOCS;
-                for b in 0..n_blocks {
-                    let old_meta = (old_tile * n_blocks + b) * TILE_DOCS + old_lane;
-                    let new_meta = b * TILE_DOCS + new_lane;
-                    dst_tz[new_meta] = src.tile_zps[old_meta];
-                    dst_ts[new_meta] = src.tile_steps[old_meta];
-                    for g in 0..QUADS_PER_BLOCK {
-                        let src_off = tile_code_offset(old_tile, n_blocks, b, old_lane, g);
-                        let dst_off = tile_code_offset(0, n_blocks, b, new_lane, g);
-                        dst_tc[dst_off..dst_off + 4]
-                            .copy_from_slice(&src.tile_codes[src_off..src_off + 4]);
-                    }
-                }
+                copy_lane(src, old_slot, new_lane, dst_tc, dst_tz, dst_ts);
                 dst_r[new_lane] = src.r_l2[old_slot];
                 dst_dh[new_lane] = src.d_hat_l2[old_slot];
                 dst_u[new_lane] = src.u_sq[old_slot];

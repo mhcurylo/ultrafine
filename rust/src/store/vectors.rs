@@ -4,12 +4,11 @@
 //! segmented scan into one shared top-`k`.
 //!
 //! Parts are `Arc`s: a clone of `Vectors` shares every part. A write appends in place to the
-//! last Delta part while no clone shares it and it stays within `PART_MAX` rows, so each row is
-//! quantized once. A write onto a shared tail starts a part instead, and parts below `PART_MAX`
-//! merge like a binary counter (a part absorbs the next when it is at most twice its size): a
-//! row is then re-quantized `O(log PART_MAX)` times and `O(log PART_MAX)` parts stay below
+//! last Delta part while no clone shares it and it stays within `PART_MAX` rows. A write onto a
+//! shared tail starts a part instead, and parts below `PART_MAX` merge like a binary counter (a
+//! part absorbs the next when it is at most twice its size): a row is then copied `O(log PART_MAX)` times and `O(log PART_MAX)` parts stay below
 //! `PART_MAX`. Full parts are never copied again until a compaction or full checkpoint
-//! gathers every part into one index, copying quantized rows without re-quantizing them.
+//! gathers every part into one index. All of these copy quantized rows; none is re-quantized.
 
 use std::ops::Range;
 use std::path::Path;
@@ -21,7 +20,7 @@ use crate::engine::{
     search_segments_batch,
 };
 use crate::error::Result;
-use crate::threads::Threads;
+use crate::threads::{INLINE, Threads};
 
 /// Rows at which a Delta part stops growing and merging.
 const PART_MAX: usize = 65_536;
@@ -47,6 +46,22 @@ impl VectorPart {
         self.index.len()
     }
 
+    /// The padded rows `padded` of dimension `dim`, quantized, with their norms.
+    pub(super) fn quantize(
+        dim: usize,
+        padded: Vec<i16>,
+        norms: &[u64],
+        threads: Threads,
+    ) -> Result<Self> {
+        Self::new(VerifiedIndex::from_i16_batch(dim, padded, threads)?, norms)
+    }
+
+    /// Append the rows of `other`, copied.
+    fn append(&mut self, other: &Self) {
+        self.index.append_index(&other.index);
+        self.recs.extend_from_slice(&other.recs);
+    }
+
     /// Append padded rows with their norms.
     fn push(&mut self, padded: &[i16], norms: &[u64], threads: Threads) -> Result<()> {
         let start = self.index.push_i16_batch(padded, threads);
@@ -55,17 +70,6 @@ impl VectorPart {
             self.recs.push(rec);
         }
         Ok(())
-    }
-
-    /// Every padded exact row, in order.
-    fn padded_rows(&self) -> Vec<i16> {
-        let pd = self.index.padded_dim();
-        let mut out = Vec::with_capacity(self.len() * pd);
-        let mut scratch = vec![0i16; pd];
-        for d in 0..self.len() {
-            out.extend_from_slice(self.index.exact_doc_slice(d, &mut scratch));
-        }
-        out
     }
 }
 
@@ -223,47 +227,59 @@ impl Vectors {
         p.index.exact_doc_slice(d, scratch)
     }
 
-    /// Append `norms.len()` padded rows as new slots; returns the first.
-    pub(super) fn push_batch(
-        &mut self,
-        padded: &[i16],
-        norms: &[u64],
-        threads: Threads,
-    ) -> Result<usize> {
-        let start = self.len;
-        let n = norms.len();
+    /// The last Delta part, if `n` more rows may be appended to it in place: no clone shares it and
+    /// it stays within `PART_MAX`.
+    fn open_tail(&mut self, n: usize) -> Option<&mut VectorPart> {
+        let k = self.parts.len();
+        (k > 1)
+            .then(|| &mut self.parts[k - 1])
+            .filter(|t| t.len() + n <= PART_MAX)
+            .and_then(Arc::get_mut)
+    }
+
+    /// Append `norms.len()` padded rows as new slots, quantized on the calling thread (which
+    /// holds the writer mutex); returns the first.
+    pub(super) fn push_batch(&mut self, padded: &[i16], norms: &[u64]) -> Result<usize> {
+        let (start, n) = (self.len, norms.len());
         if n == 0 {
             return Ok(start);
         }
-        let k = self.parts.len();
-        // Append in place to a Delta tail that no clone shares; otherwise start a part.
-        let tail = (k > 1)
-            .then(|| &mut self.parts[k - 1])
-            .filter(|t| t.len() + n <= PART_MAX)
-            .and_then(Arc::get_mut);
-        if let Some(tail) = tail {
-            tail.push(padded, norms, threads)?;
+        if let Some(tail) = self.open_tail(n) {
+            tail.push(padded, norms, INLINE)?;
             self.len += n;
         } else {
-            let mut part = VectorPart {
-                index: VerifiedIndex::empty(self.dim())?,
-                recs: Vec::with_capacity(n),
-            };
-            part.push(padded, norms, threads)?;
-            self.parts.push(Arc::new(part));
-            self.bases.push(start);
-            self.len += n;
-            self.merge_tail(threads)?;
+            let part = VectorPart::quantize(self.dim(), padded.to_vec(), norms, INLINE)?;
+            self.attach(part);
         }
         Ok(start)
+    }
+
+    /// Append the rows of non-empty `part` as new slots, copied or taken as they are; returns the
+    /// first.
+    pub(super) fn push_part(&mut self, part: VectorPart) -> usize {
+        let (start, n) = (self.len, part.len());
+        if let Some(tail) = self.open_tail(n) {
+            tail.append(&part);
+            self.len += n;
+        } else {
+            self.attach(part);
+        }
+        start
+    }
+
+    fn attach(&mut self, part: VectorPart) {
+        self.bases.push(self.len);
+        self.len += part.len();
+        self.parts.push(Arc::new(part));
+        self.merge_tail();
     }
 
     /// Merge the last Delta part into the one before it while that one is at most twice the
     /// merged size and the result stays within `PART_MAX`. Returns the rows copied.
     ///
-    /// The target is found from the part lengths first, so each row is quantized at most once
+    /// The target is found from the part lengths first, so each row is copied at most once
     /// however many parts merge: the caller holds the writer mutex.
-    fn merge_tail(&mut self, threads: Threads) -> Result<usize> {
+    fn merge_tail(&mut self) -> usize {
         let mut at = self.parts.len() - 1;
         let mut merged = self.parts[at].len();
         while at > 1 {
@@ -276,18 +292,15 @@ impl Vectors {
         }
         let copied = merged - self.parts[at].len();
         if copied == 0 {
-            return Ok(0);
+            return 0;
         }
-        let mut padded = Vec::with_capacity(copied * self.padded_dim());
-        let mut norms = Vec::with_capacity(copied);
-        for p in &self.parts[at + 1..] {
-            padded.extend_from_slice(&p.padded_rows());
-            norms.extend(p.recs.iter().map(|r| r.norm_q20));
-        }
-        self.parts.truncate(at + 1);
+        let rest = self.parts.split_off(at + 1);
         self.bases.truncate(at + 1);
-        Arc::make_mut(&mut self.parts[at]).push(&padded, &norms, threads)?;
-        Ok(copied)
+        let into = Arc::make_mut(&mut self.parts[at]);
+        for p in &rest {
+            into.append(p);
+        }
+        copied
     }
 
     /// Recompute every record from `norms` (one per slot), e.g. after a compaction.
@@ -510,7 +523,13 @@ mod tests {
             let n = step;
             let r = rows(n, pd, seed);
             seed += 1;
-            v.push_batch(&r, &vec![1u64 << 20; n], None).unwrap();
+            let norms = vec![1u64 << 20; n];
+            // Both ways to append write the same rows.
+            if n.is_multiple_of(2) {
+                v.push_batch(&r, &norms).unwrap();
+            } else {
+                v.push_part(VectorPart::quantize(dim, r, &norms, None).unwrap());
+            }
             held.push((v.clone(), v.len()));
             if held.len() > 3 {
                 held.remove(0);
@@ -597,6 +616,39 @@ mod tests {
         }
     }
 
+    /// Quantized rows copied after an aligned and an unaligned end, from memory and from a mapped
+    /// file, equal the same rows quantized there.
+    #[test]
+    fn appended_indexes_equal_requantized_rows() {
+        let dim = 24;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let bytes = |ix: &VerifiedIndex, name: &str| {
+            let d = tmp.path().join(name);
+            ix.save(&d).unwrap();
+            ["index.ufv", "exact_i16.bin"].map(|f| std::fs::read(d.join(f)).unwrap())
+        };
+        for (head, tail) in [(16, 40), (5, 40), (31, 1), (0, 17)] {
+            let pd = VerifiedIndex::empty(dim).unwrap().padded_dim();
+            let all = rows(head + tail, pd, 9);
+            let (a, b) = all.split_at(head * pd);
+            let build = |r: &[i16]| match r {
+                [] => VerifiedIndex::empty(dim).unwrap(),
+                r => VerifiedIndex::from_i16_batch(dim, r.to_vec(), None).unwrap(),
+            };
+            let want = bytes(&build(&all), "want");
+            let src = build(b);
+            let _ = bytes(&src, "src");
+            let mapped = VerifiedIndex::load(&tmp.path().join("src"), true).unwrap();
+            assert!(mapped.is_mmap_backed());
+            for src in [&src, &mapped] {
+                let mut got = build(a);
+                got.append_index(src);
+                assert_eq!(got.len(), head + tail);
+                assert!(bytes(&got, "got") == want, "{head} + {tail}");
+            }
+        }
+    }
+
     /// Small parts pile up when every tail is shared after a few rows; the merge that takes them
     /// all copies each row once.
     #[test]
@@ -609,21 +661,17 @@ mod tests {
         let norm = |i: usize| (1u64 << 20) + i as u64;
         for i in 0..chain * per_part {
             let _reader = (i % per_part == 0).then(|| v.clone());
-            v.push_batch(row(i), &[norm(i)], None).unwrap();
+            v.push_batch(row(i), &[norm(i)]).unwrap();
         }
         assert_eq!(v.parts.len(), 1 + chain);
 
         let n = chain * per_part;
-        let mut part = VectorPart {
-            index: VerifiedIndex::empty(24).unwrap(),
-            recs: Vec::new(),
-        };
-        part.push(&all[n * pd..], &[norm(n), norm(n + 1)], None)
+        let part = VectorPart::quantize(24, all[n * pd..].to_vec(), &[norm(n), norm(n + 1)], None)
             .unwrap();
         v.parts.push(Arc::new(part));
         v.bases.push(n);
         v.len += 2;
-        assert_eq!(v.merge_tail(None).unwrap(), n + 2 - per_part);
+        assert_eq!(v.merge_tail(), n + 2 - per_part);
 
         assert_eq!((v.parts.len(), v.bases.as_slice()), (2, &[0, 0][..]));
         let mut scratch = vec![0i16; pd];

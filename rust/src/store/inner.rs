@@ -21,7 +21,7 @@ use crate::quant::NORM_Q20_LIMIT;
 use crate::record_id::RecordId;
 use crate::record_payload::Payload;
 use crate::sparse::{SparseLayers, SparseVector};
-use crate::threads::{INLINE, ThreadBudget};
+use crate::threads::INLINE;
 use crate::ttl::{Clock, ExpiryLayers, expiry_of};
 use crate::types::{Metric, S_REF};
 use crate::util::bitset::ChunkedBitset;
@@ -311,6 +311,16 @@ impl StoreInner {
         Ok(())
     }
 
+    /// Refuse vectors of `dim` values if the store's dimension is another.
+    pub(super) fn check_dim(&self, dim: usize) -> Result<()> {
+        match self.dim {
+            Some(expected) if expected != dim => {
+                Err(UltrafineError::DimMismatch { expected, got: dim })
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn ensure_dim_and_index(&mut self, dim: usize) -> Result<()> {
         if self.dim.is_some() {
             return Ok(());
@@ -473,7 +483,7 @@ impl StoreInner {
             .vectors
             .as_mut()
             .expect("vectors initialized")
-            .push_batch(padded_i16, &[norm_q20], INLINE)?;
+            .push_batch(padded_i16, &[norm_q20])?;
         self.register_pushed_slot(slot, id, doc_id, norm_q20, payload, sparse)
     }
 
@@ -849,8 +859,9 @@ impl StoreInner {
 
     /// Build the compacted generation from a shared view, so readers keep running. `None` when
     /// the store has no index. On a persisted store the new generation, its WAL and its manifest
-    /// are on disk on return, to be committed and then installed.
-    pub(super) fn compact_build(&self, threads: &ThreadBudget) -> Result<Option<Compacted>> {
+    /// are on disk on return, to be committed and then installed. Runs on the calling thread, which
+    /// holds the writer mutex.
+    pub(super) fn compact_build(&self) -> Result<Option<Compacted>> {
         let Some(vectors) = self.vectors.as_ref() else {
             return Ok(None);
         };
@@ -887,9 +898,7 @@ impl StoreInner {
             let next_gen = self.gen_id + 1;
             let staging = staging.insert(Staging::new(&dir));
             let gen_dir = staging.claim(&gen_dir_name(next_gen))?;
-            let index = threads.run(None, |t| {
-                vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap, t)
-            })?;
+            let index = vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap, INLINE)?;
             let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
             let payload_path = gen_dir.join("payloads.bin");
             let spans = self
@@ -918,7 +927,7 @@ impl StoreInner {
             staging.ready(&manifest)?;
             (index, payloads, Some((wal, manifest)))
         } else {
-            let index = threads.run(None, |t| vectors.gather_in_memory(&live_slots, t))?;
+            let index = vectors.gather_in_memory(&live_slots, INLINE)?;
             let mut vals = Vec::with_capacity(self.live_count);
             for &old_slot in &live_slots {
                 vals.push(Some(self.payloads.read_value(old_slot)?));

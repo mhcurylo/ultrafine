@@ -4,6 +4,8 @@
 //! pool, once, for the store (or for every collection of a `StoreManager`). Queries never spawn
 //! or join threads; they only choose how many of the budget's threads their scan may occupy.
 
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -16,6 +18,36 @@ pub type Threads = Option<NonZeroUsize>;
 
 /// `Some(1)`: run inline.
 pub const INLINE: Threads = Some(NonZeroUsize::MIN);
+
+thread_local! {
+    static NO_FAN_OUT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Held next to a lock that callers wait for: until it drops, this thread must not enter rayon
+/// (checked in debug builds). A thread waiting for its own parallel work may run any other task
+/// of the pool, also a caller's that waits for the same lock, which then never comes free.
+pub(crate) struct NoFanOut(PhantomData<*const ()>);
+
+impl NoFanOut {
+    pub(crate) fn new() -> Self {
+        NO_FAN_OUT.set(NO_FAN_OUT.get() + 1);
+        Self(PhantomData)
+    }
+}
+
+impl Drop for NoFanOut {
+    fn drop(&mut self) {
+        NO_FAN_OUT.set(NO_FAN_OUT.get() - 1);
+    }
+}
+
+fn assert_may_fan_out() {
+    debug_assert_eq!(
+        NO_FAN_OUT.get(),
+        0,
+        "parallel work under a lock that callers wait for"
+    );
+}
 
 /// A thread pool owned by a [`ThreadBudget`], made by [`ThreadBudget::new`]. Clones share its
 /// threads and are equal; two pools never are.
@@ -104,8 +136,14 @@ impl ThreadBudget {
         match self {
             _ if query == INLINE => f(INLINE),
             Self::Inline => f(INLINE),
-            Self::Global => f(query),
-            Self::Pool(p) => p.0.install(|| f(query)),
+            Self::Global => {
+                assert_may_fan_out();
+                f(query)
+            }
+            Self::Pool(p) => {
+                assert_may_fan_out();
+                p.0.install(|| f(query))
+            }
         }
     }
 }
@@ -116,6 +154,7 @@ pub(crate) fn fan_out(threads: Threads) -> Option<usize> {
     if threads == INLINE {
         return None;
     }
+    assert_may_fan_out();
     let pool = rayon::current_num_threads();
     let n = threads.map_or(pool, |k| k.get().min(pool));
     (n > 1).then_some(n)

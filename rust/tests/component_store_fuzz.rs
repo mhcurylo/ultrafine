@@ -9,6 +9,7 @@ use ids::rid;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Barrier, LazyLock, mpsc};
 use std::time::Duration;
@@ -23,8 +24,8 @@ use ultrafine_vec::disk::wal::WAL_HEADER_LEN;
 use ultrafine_vec::payload::PAYLOAD_HEADER_LEN;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, FsyncPolicy, MAX_PAYLOAD_DEPTH, Payload, SearchOptions,
-    SparseSearchOptions, SparseVector, StoreOptions, StoreView, UpsertRecord, VerifiedStore,
-    payload,
+    SparseSearchOptions, SparseVector, StoreOptions, StoreView, ThreadBudget, UpsertRecord,
+    VerifiedStore, payload,
 };
 
 const DIM: usize = 8;
@@ -703,7 +704,6 @@ fn racing_creators_keep_acknowledged_writes() {
 
 /// The calls run in a pool of their own: a deadlock leaves its threads blocked.
 #[test]
-#[ignore = "an upsert holding the writer lock runs another upsert of the same rayon pool"]
 fn calls_from_rayon_tasks_finish() {
     const WIDE: usize = 256;
     let batch = |b: usize| -> Vec<UpsertRecord> {
@@ -720,11 +720,23 @@ fn calls_from_rayon_tasks_finish() {
             .num_threads(8)
             .build()
             .unwrap();
-        for _ in 0..40 {
-            let s = VerifiedStore::options().dim(WIDE).in_memory().unwrap();
+        let own = ThreadBudget::new(NonZeroUsize::new(4)).unwrap();
+        for round in 0..12 {
+            // The caller's pool, or one of the store's own that the caller's threads wait for.
+            let threads = [&ThreadBudget::Global, &own][round % 2].clone();
+            let opts = VerifiedStore::options().dim(WIDE).threads(threads);
+            let tmp = TempDir::new().unwrap();
+            let s = if round % 4 < 2 {
+                opts.in_memory().unwrap()
+            } else {
+                opts.create(tmp.path()).unwrap()
+            };
             pool.install(|| {
                 (0..32usize).into_par_iter().for_each(|b| {
                     s.upsert(batch(b % 8)).unwrap();
+                    if b % 16 == 0 {
+                        s.compact().unwrap();
+                    }
                     s.search(&[1.0f32; WIDE], &SearchOptions::default())
                         .unwrap();
                 });

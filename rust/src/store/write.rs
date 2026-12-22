@@ -7,6 +7,7 @@ use super::options::Durability;
 #[cfg(doc)]
 use super::types::ExactVector;
 use super::types::{ExactRecord, UpsertRecord};
+use super::vectors::{VectorPart, Vectors};
 use super::version::{Planned, plan_tombstones};
 use crate::disk::wal::{WalOp, WalVector};
 use crate::engine::{BULK_PAR_MIN_DOCS, padded_dim_for};
@@ -17,7 +18,7 @@ use crate::payload::encode_json;
 use crate::quant::FloatElem;
 use crate::record_id::RecordId;
 use crate::record_payload::{Payload, validate_payload};
-use crate::threads::fan_out;
+use crate::threads::{Threads, fan_out};
 use rayon::prelude::{
     IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator,
     ParallelSlice, ParallelSliceMut,
@@ -43,6 +44,31 @@ pub(super) fn resolve_sparse_scale(
 
 /// One upsert's record and id, with its padded codes and Q20.20 norm.
 type OpInput<'a, T> = ((&'a UpsertRecord<T>, &'a RecordId), (&'a [i16], &'a u64));
+
+/// The vectors of a batch, made before the writer mutex is taken.
+enum NewRows {
+    /// Padded codes of a batch below [`BULK_PAR_MIN_DOCS`], quantized when pushed.
+    Padded(Vec<i16>),
+    Quantized(Box<VectorPart>),
+}
+
+impl NewRows {
+    fn prepare(dim: usize, padded: Vec<i16>, norms: &[u64], threads: Threads) -> Result<Self> {
+        if norms.len() < BULK_PAR_MIN_DOCS {
+            return Ok(Self::Padded(padded));
+        }
+        let part = VectorPart::quantize(dim, padded, norms, threads)?;
+        Ok(Self::Quantized(Box::new(part)))
+    }
+
+    /// Append to `vectors`; returns the first slot.
+    fn push(self, vectors: &mut Vectors, norms: &[u64]) -> Result<usize> {
+        match self {
+            Self::Padded(padded) => vectors.push_batch(&padded, norms),
+            Self::Quantized(part) => Ok(vectors.push_part(*part)),
+        }
+    }
+}
 
 /// Set every key of `patch` in `dst`; where both hold an object, merge those instead.
 fn merge_json_patch(dst: &mut Map<String, Value>, patch: Map<String, Value>) {
@@ -138,114 +164,104 @@ impl VerifiedStore {
             )?;
             return Ok(Vec::new());
         }
+        let Some((dim, logged)) = self.batch_dim(records.first().map(|r| r.vector.len()))? else {
+            return Ok(Vec::new());
+        };
+        let padded_dim = padded_dim_for(dim)?;
+        for rec in &records {
+            if rec.vector.len() != dim {
+                return Err(UltrafineError::DimMismatch {
+                    expected: dim,
+                    got: rec.vector.len(),
+                });
+            }
+            validate_payload(&rec.payload)?;
+        }
+
+        let n = records.len();
+        let mut padded_all = vec![0i16; n * padded_dim];
+        let mut norms = vec![0u64; n];
+        let ids: Vec<RecordId> = records
+            .iter()
+            .map(|rec| rec.id.unwrap_or_else(RecordId::random))
+            .collect();
+        let (mut wal_ops, rows) = self.threads.run(None, |t| {
+            let workers = if n >= BULK_PAR_MIN_DOCS {
+                fan_out(t)
+            } else {
+                None
+            };
+            let min_len = |nw: usize| n.div_ceil(nw * 4).max(1);
+            if let Some(nw) = workers {
+                records
+                    .par_iter()
+                    .zip(padded_all.par_chunks_mut(padded_dim))
+                    .zip(norms.par_iter_mut())
+                    .with_min_len(min_len(nw))
+                    .try_for_each(|((rec, dst), norm_out)| {
+                        *norm_out = T::prepare_unit_into(&rec.vector, dst)?;
+                        Ok::<(), UltrafineError>(())
+                    })?;
+            } else {
+                for ((rec, dst), norm_out) in records
+                    .iter()
+                    .zip(padded_all.chunks_mut(padded_dim))
+                    .zip(norms.iter_mut())
+                {
+                    *norm_out = T::prepare_unit_into(&rec.vector, dst)?;
+                }
+            }
+            let build_op = |((rec, &id), (padded, &norm)): OpInput<'_, T>| WalOp::Upsert {
+                id,
+                doc_id: rec.doc_id.clone(),
+                vec: WalVector {
+                    codes: padded[..dim].to_vec(),
+                    norm_q20: norm,
+                },
+                payload_json: encode_json(&rec.payload),
+                sparse: rec.sparse.as_ref().filter(|v| v.nnz() > 0).cloned(),
+            };
+            let wal_ops: Vec<WalOp> = match workers {
+                _ if !logged => Vec::new(),
+                Some(nw) => records
+                    .par_iter()
+                    .zip(ids.par_iter())
+                    .zip(padded_all.par_chunks(padded_dim).zip(norms.par_iter()))
+                    .with_min_len(min_len(nw))
+                    .map(build_op)
+                    .collect(),
+                None => records
+                    .iter()
+                    .zip(ids.iter())
+                    .zip(padded_all.chunks(padded_dim).zip(norms.iter()))
+                    .map(build_op)
+                    .collect(),
+            };
+            Ok::<_, UltrafineError>((wal_ops, NewRows::prepare(dim, padded_all, &norms, t)?))
+        })?;
+
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
-                let n = records.len();
-                if n == 0 {
-                    return Ok(Planned::Done(Vec::new()));
-                }
-                let first_dim = guard.dim.unwrap_or_else(|| records[0].vector.len());
-                let padded_dim = padded_dim_for(first_dim)?;
+                guard.check_dim(dim)?;
                 guard.check_slot_capacity(n)?;
-                for rec in &records {
-                    if rec.vector.len() != first_dim {
-                        return Err(UltrafineError::DimMismatch {
-                            expected: first_dim,
-                            got: rec.vector.len(),
-                        });
-                    }
-                    validate_payload(&rec.payload)?;
-                }
-
-                let mut padded_all = vec![0i16; n * padded_dim];
-                let mut norms = vec![0u64; n];
-                self.threads.run(None, |t| {
-                    if n >= BULK_PAR_MIN_DOCS
-                        && let Some(nw) = fan_out(t)
-                    {
-                        let min_len = n.div_ceil(nw * 4).max(1);
-                        records
-                            .par_iter()
-                            .zip(padded_all.par_chunks_mut(padded_dim))
-                            .zip(norms.par_iter_mut())
-                            .with_min_len(min_len)
-                            .try_for_each(|((rec, dst), norm_out)| {
-                                *norm_out = T::prepare_unit_into(&rec.vector, dst)?;
-                                Ok::<(), UltrafineError>(())
-                            })
-                    } else {
-                        for ((rec, dst), norm_out) in records
-                            .iter()
-                            .zip(padded_all.chunks_mut(padded_dim))
-                            .zip(norms.iter_mut())
-                        {
-                            *norm_out = T::prepare_unit_into(&rec.vector, dst)?;
-                        }
-                        Ok(())
-                    }
-                })?;
-
-                let ids: Vec<RecordId> = records
-                    .iter()
-                    .map(|rec| rec.id.unwrap_or_else(RecordId::random))
-                    .collect();
                 guard.precheck_overwrite_payloads(&ids)?;
                 let stale = guard.doc_slots_except(doc_ids, &ids);
                 guard.precheck_slot_payloads(stale.iter().copied())?;
-
-                let mut wal_ops: Vec<WalOp> = if guard.logs_to_wal() {
-                    let build_op = |((rec, &id), (padded, &norm)): OpInput<'_, T>| WalOp::Upsert {
-                        id,
-                        doc_id: rec.doc_id.clone(),
-                        vec: WalVector {
-                            codes: padded[..first_dim].to_vec(),
-                            norm_q20: norm,
-                        },
-                        payload_json: encode_json(&rec.payload),
-                        sparse: rec.sparse.as_ref().filter(|v| v.nnz() > 0).cloned(),
-                    };
-                    self.threads.run(None, |t| {
-                        if n >= BULK_PAR_MIN_DOCS
-                            && let Some(nw) = fan_out(t)
-                        {
-                            let min_len = n.div_ceil(nw * 4).max(1);
-                            records
-                                .par_iter()
-                                .zip(ids.par_iter())
-                                .zip(padded_all.par_chunks(padded_dim).zip(norms.par_iter()))
-                                .with_min_len(min_len)
-                                .map(build_op)
-                                .collect()
-                        } else {
-                            records
-                                .iter()
-                                .zip(ids.iter())
-                                .zip(padded_all.chunks(padded_dim).zip(norms.iter()))
-                                .map(build_op)
-                                .collect()
-                        }
-                    })
-                } else {
-                    Vec::new()
-                };
-                if guard.logs_to_wal() {
+                if logged {
                     wal_ops.extend(stale.iter().map(|&slot| WalOp::Delete {
                         id: guard.slot_to_id[slot],
                     }));
                 }
                 Ok(Planned::Apply {
                     ops: wal_ops,
-                    change: (first_dim, padded_all, norms, records, ids, stale),
+                    change: (rows, norms, records, ids, stale),
                 })
             },
-            |guard, (first_dim, padded_all, norms, records, ids, stale)| {
-                let n = records.len();
-                guard.ensure_dim_and_index(first_dim)?;
+            |guard, (rows, norms, records, ids, stale)| {
+                guard.ensure_dim_and_index(dim)?;
                 let vectors = guard.vectors.as_mut().expect("vectors initialized");
-                let start_slot = self
-                    .threads
-                    .run(None, |t| vectors.push_batch(&padded_all, &norms, t))?;
+                let start_slot = rows.push(vectors, &norms)?;
                 guard.reserve_slots(n);
                 for (i, ((rec, &id), &norm)) in records
                     .into_iter()
@@ -275,6 +291,15 @@ impl VerifiedStore {
         )
     }
 
+    /// The dimension a batch must have whose first vector has `first` values, and whether its
+    /// writes are logged; `None` for an empty batch. A set dimension never changes, but another
+    /// write may set it before this one holds the writer mutex: check it again there.
+    fn batch_dim(&self, first: Option<usize>) -> Result<Option<(usize, bool)>> {
+        let snap = self.read_inner();
+        snap.ensure_writable()?;
+        Ok(first.map(|first| (snap.dim.unwrap_or(first), snap.logs_to_wal())))
+    }
+
     /// Idempotent upsert of already-quantized [`ExactVector`]s (the lossless import side of
     /// [`Self::list_page`] with vectors): the codes and norm are stored as given, so an export →
     /// `upsert_exact` round trip is bit-identical, including search scores and certificates.
@@ -284,62 +309,64 @@ impl VerifiedStore {
     /// Q20.20 range, or a payload that [`Self::upsert`] refuses; the read and write
     /// errors listed on [`Self::upsert`]. Nothing is written for an invalid record.
     pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<RecordId>> {
+        let first = records.first().map(|r| r.vector.codes.len());
+        let Some((dim, logged)) = self.batch_dim(first)? else {
+            return Ok(Vec::new());
+        };
+        let padded_dim = padded_dim_for(dim)?;
+        for rec in &records {
+            if rec.vector.codes.len() != dim {
+                return Err(UltrafineError::DimMismatch {
+                    expected: dim,
+                    got: rec.vector.codes.len(),
+                });
+            }
+            validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
+            validate_payload(&rec.payload)?;
+        }
+        let n = records.len();
+        let ids: Vec<RecordId> = records.iter().map(|rec| rec.id).collect();
+        let wal_ops: Vec<WalOp> = if logged {
+            records
+                .iter()
+                .map(|rec| WalOp::Upsert {
+                    id: rec.id,
+                    doc_id: rec.doc_id.clone(),
+                    vec: WalVector {
+                        codes: rec.vector.codes.clone(),
+                        norm_q20: rec.vector.norm_q20,
+                    },
+                    payload_json: encode_json(&rec.payload),
+                    sparse: rec.sparse.clone().filter(|v| v.nnz() > 0),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut padded_all = vec![0i16; n * padded_dim];
+        for (rec, dst) in records.iter().zip(padded_all.chunks_mut(padded_dim)) {
+            dst[..dim].copy_from_slice(&rec.vector.codes);
+        }
+        let norms: Vec<u64> = records.iter().map(|r| r.vector.norm_q20).collect();
+        let rows = self
+            .threads
+            .run(None, |t| NewRows::prepare(dim, padded_all, &norms, t))?;
+
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
-                let n = records.len();
-                if n == 0 {
-                    return Ok(Planned::Done(Vec::new()));
-                }
-                let first_dim = guard.dim.unwrap_or(records[0].vector.codes.len());
-                let padded_dim = padded_dim_for(first_dim)?;
+                guard.check_dim(dim)?;
                 guard.check_slot_capacity(n)?;
-                for rec in &records {
-                    if rec.vector.codes.len() != first_dim {
-                        return Err(UltrafineError::DimMismatch {
-                            expected: first_dim,
-                            got: rec.vector.codes.len(),
-                        });
-                    }
-                    validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
-                    validate_payload(&rec.payload)?;
-                }
-                let ids: Vec<RecordId> = records.iter().map(|rec| rec.id).collect();
                 guard.precheck_overwrite_payloads(&ids)?;
-                let wal_ops: Vec<WalOp> = if guard.logs_to_wal() {
-                    records
-                        .iter()
-                        .map(|rec| WalOp::Upsert {
-                            id: rec.id,
-                            doc_id: rec.doc_id.clone(),
-                            vec: WalVector {
-                                codes: rec.vector.codes.clone(),
-                                norm_q20: rec.vector.norm_q20,
-                            },
-                            payload_json: encode_json(&rec.payload),
-                            sparse: rec.sparse.clone().filter(|v| v.nnz() > 0),
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let mut padded_all = vec![0i16; n * padded_dim];
-                for (rec, dst) in records.iter().zip(padded_all.chunks_mut(padded_dim)) {
-                    dst[..first_dim].copy_from_slice(&rec.vector.codes);
-                }
                 Ok(Planned::Apply {
                     ops: wal_ops,
-                    change: (first_dim, padded_all, records, ids),
+                    change: (rows, norms, records, ids),
                 })
             },
-            |guard, (first_dim, padded_all, records, ids)| {
-                let n = records.len();
-                guard.ensure_dim_and_index(first_dim)?;
-                let norms: Vec<u64> = records.iter().map(|r| r.vector.norm_q20).collect();
+            |guard, (rows, norms, records, ids)| {
+                guard.ensure_dim_and_index(dim)?;
                 let vectors = guard.vectors.as_mut().expect("vectors initialized");
-                let start_slot = self
-                    .threads
-                    .run(None, |t| vectors.push_batch(&padded_all, &norms, t))?;
+                let start_slot = rows.push(vectors, &norms)?;
                 guard.reserve_slots(n);
                 for (i, rec) in records.into_iter().enumerate() {
                     guard.register_pushed_slot(

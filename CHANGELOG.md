@@ -46,6 +46,7 @@ Crashes and errors:
 - A string repeated in one array, such as `{"tags": ["a", "a"]}`, under a keyword payload index made a later delete or overwrite of that record panic. The store could then not be opened again.
 - A store whose index file held out-of-range error bounds under valid checksums panicked during a search. It is refused when opened.
 - Sparse search was slow when very many records tied at the `k`-th score. With a million ties and `k=1000` it takes about 6 ms instead of 26 ms, or instead of 257 ms when higher scores came last (M-series Mac).
+- Rust: large `upsert` calls (256 records or more) made from tasks of the rayon pool that the store uses could wait for each other forever. A store does no parallel work while it holds its write lock: batches are quantized before it, and a compaction runs on the calling thread.
 - `VerifiedIndex` compaction panicked on an invalid or repeated row number, and `StoreManager` after a panic in another thread.
 - Writes made while searches or a checkpoint run could stop all other writes for seconds: merging many small in-memory parts quantized the same rows again and again. Each row is quantized at most once per merge.
 - Batched-sync settings were ignored without `fsync_policy="batched"` (Python), and a batch size of 0 was accepted (Rust). Both are errors.

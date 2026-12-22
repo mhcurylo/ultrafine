@@ -485,35 +485,39 @@ impl VerifiedIndex {
     /// the starting slot index. Pre-resizes tile arrays once and quantizes full aligned tiles in
     /// parallel when `rem >= BULK_PAR_MIN_DOCS` under `threads`.
     pub(crate) fn push_i16_batch(&mut self, padded_docs: &[i16], threads: Threads) -> usize {
+        let start_slot = self.n_docs;
+        self.quantize_batch(padded_docs, threads);
+        self.finish_append(padded_docs);
+        start_slot
+    }
+
+    /// [`Self::push_i16_batch`] into an empty in-memory index, which keeps `padded_docs` as its
+    /// exact rows.
+    pub(crate) fn from_i16_batch(
+        logical_dim: usize,
+        padded_docs: Vec<i16>,
+        threads: Threads,
+    ) -> Result<Self> {
+        let mut index = Self::empty(logical_dim)?;
+        index.quantize_batch(&padded_docs, threads);
+        index.n_docs = padded_docs.len() / index.padded_dim;
+        index.exact = ExactStore::Memory(padded_docs);
+        Ok(index)
+    }
+
+    /// Write the quantized form of `padded_docs` after the last row; [`Self::finish_append`] then
+    /// counts them.
+    fn quantize_batch(&mut self, padded_docs: &[i16], threads: Threads) {
         debug_assert!(padded_docs.len().is_multiple_of(self.padded_dim));
         let n = padded_docs.len() / self.padded_dim;
         debug_assert!(n > 0);
 
         let start_slot = self.n_docs;
-        let new_n_docs = start_slot + n;
-        let new_tiles = new_n_docs.div_ceil(TILE_DOCS);
         let n_blocks = self.n_blocks;
         let padded_dim = self.padded_dim;
         let code_stride = n_blocks * TILE_BLOCK_BYTES;
         let meta_stride = n_blocks * TILE_DOCS;
-
-        if new_tiles > self.n_tiles {
-            let old_codes = self.tile_codes.as_ptr();
-            self.tile_codes.resize(new_tiles * code_stride, 0);
-            self.tile_zps.resize(new_tiles * meta_stride, 0);
-            self.tile_steps.resize(new_tiles * meta_stride, 1);
-            // Re-advise only when growth moved the buffer (amortized: one call per doubling).
-            if self.tile_codes.as_ptr() != old_codes {
-                advise_hugepages(&self.tile_codes);
-                advise_hugepages(&self.tile_zps);
-                advise_hugepages(&self.tile_steps);
-            }
-            self.n_tiles = new_tiles;
-        }
-
-        self.r_l2.resize(new_n_docs, 0);
-        self.d_hat_l2.resize(new_n_docs, 0);
-        self.u_sq.resize(new_n_docs, 0);
+        self.grow_quantized(start_slot + n);
 
         let lane0 = start_slot % TILE_DOCS;
         let lead = if lane0 == 0 {
@@ -629,7 +633,37 @@ impl VerifiedIndex {
                 }
             }
         }
+    }
 
+    /// Room for the quantized form of `new_n_docs` rows; `n_docs` stays.
+    pub(super) fn grow_quantized(&mut self, new_n_docs: usize) {
+        let code_stride = self.n_blocks * TILE_BLOCK_BYTES;
+        let meta_stride = self.n_blocks * TILE_DOCS;
+        let new_tiles = new_n_docs.div_ceil(TILE_DOCS);
+        if new_tiles > self.n_tiles {
+            let old_codes = self.tile_codes.as_ptr();
+            self.tile_codes.resize(new_tiles * code_stride, 0);
+            self.tile_zps.resize(new_tiles * meta_stride, 0);
+            self.tile_steps.resize(new_tiles * meta_stride, 1);
+            // Re-advise only when growth moved the buffer (amortized: one call per doubling).
+            if self.tile_codes.as_ptr() != old_codes {
+                advise_hugepages(&self.tile_codes);
+                advise_hugepages(&self.tile_zps);
+                advise_hugepages(&self.tile_steps);
+            }
+            self.n_tiles = new_tiles;
+        }
+
+        self.r_l2.resize(new_n_docs, 0);
+        self.d_hat_l2.resize(new_n_docs, 0);
+        self.u_sq.resize(new_n_docs, 0);
+    }
+
+    /// Count the rows after `n_docs`, whose quantized form is written, as documents with the exact
+    /// rows `padded_docs`.
+    pub(super) fn finish_append(&mut self, padded_docs: &[i16]) {
+        let start_slot = self.n_docs;
+        let new_n_docs = start_slot + padded_docs.len() / self.padded_dim;
         if let Some(m) = self.max_rd.get_mut() {
             for i in start_slot..new_n_docs {
                 m.0 = m.0.max(self.r_l2[i]);
@@ -653,6 +687,5 @@ impl VerifiedIndex {
             }
         }
         self.n_docs = new_n_docs;
-        start_slot
     }
 }
