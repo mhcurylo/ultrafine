@@ -65,7 +65,7 @@ Crashes and errors:
 - Writes made while searches or a checkpoint run could stop all other writes for seconds: merging many small in-memory parts quantized the same rows again and again. Each row is quantized at most once per merge.
 - Batched-sync settings were ignored without `fsync_policy="batched"` (Python), and a batch size of 0 was accepted (Rust). Both are errors.
 - Python: a two-dimensional array in Fortran order, such as `matrix.T`, was read in the wrong order, so other vectors were stored or searched. It raises `UltrafineValueError`: use `np.ascontiguousarray`.
-- Python: `VerifiedIndex` read borrowed NumPy arrays and masks after releasing the GIL, so mutating them from another thread could race with building or searching an index. It copies them while holding the GIL.
+- Python: `VerifiedIndex` read borrowed NumPy arrays and masks after releasing the GIL, so mutating them from another thread could race with building or searching an index. It copies them while holding the GIL; `VerifiedIndex.from_numpy` copies and quantizes in tile-aligned ~12 MiB row chunks instead of duplicating the full input matrix.
 - Python: `bytes`, `bytearray` and `memoryview` in a payload, filter or nested numeric argument were treated as sequences of integers. They raise `TypeError`.
 - Python: `True` and `False` were accepted as numbers, including inside vectors, sparse tuples, weights and cursors. They raise `TypeError`.
 - Python: arrays of integers, bools or `float16` were converted as vectors. They raise `TypeError`: use `astype(np.float32)`.
@@ -103,6 +103,7 @@ Crashes and errors:
 - Python: `VerifiedIndex` takes `float64` arrays as well as `float32`, without narrowing them, and `search_timed` returns a typed dict (`SearchTimings`).
 - Python: filter values can be any sequence or mapping of JSON values, such as a `list[str]` variable (`JsonInput`), and type checkers refuse a `datetime` or a set there. Payload arguments stay `Mapping[str, object]`, so in a payload those are found only when the call runs, with `UltrafineValueError`. Type checkers accept `bytes` as a filter value, because it is a sequence of `int`; the call raises `TypeError`.
 - Rust: `VerifiedIndex` has `f64` forms of every query method.
+- Rust: `VerifiedIndexBuilder` (`in_memory` and `mmap`) builds a `VerifiedIndex` incrementally from tile-aligned `f32`/`f64` chunks (`TILE_DOCS = 16`) without materializing the full float matrix.
 - Rust: filter constructors such as `FilterExpr::eq("tenant", "acme")`, combined with `and`, `or` and `!`.
 - `store.view()` (`StoreView`): several reads that agree with each other while the store is written, for example a dense and a sparse search fused with `rrf_fuse`, then `get_many`.
 - `with_payload=False` on every search returns hits without reading their payloads. `rig-ultrafine` uses it for `top_n_ids`.

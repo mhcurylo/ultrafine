@@ -10,8 +10,9 @@ use ultrafine_vec::{INLINE, Threads};
 
 use tempfile::TempDir;
 use ultrafine_vec::{
-    BLOCK_SIZE, Metric, S_REF, SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex,
-    VerifiedStore, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
+    BLOCK_SIZE, MAX_DIM, Metric, S_REF, SearchOptions, TILE_DOCS, UltrafineError, UpsertRecord,
+    VerifiedIndex, VerifiedIndexBuilder, VerifiedStore, quantize_f32_to_i16,
+    quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
 };
 
 /// `parallel` as a thread cap: the whole pool, or inline.
@@ -1130,4 +1131,260 @@ fn search_i16_with_extreme_codes_equals_scalar_brute_force() {
             );
         }
     }
+}
+
+#[test]
+fn component_builder_chunk_rows_for_budget_bounds() {
+    let budget = 12 * 1024 * 1024;
+    assert_eq!(
+        VerifiedIndexBuilder::chunk_rows_for_budget(0, 768, 4, budget),
+        0
+    );
+    assert_eq!(
+        VerifiedIndexBuilder::chunk_rows_for_budget(5, 768, 4, budget),
+        5
+    );
+    assert_eq!(
+        VerifiedIndexBuilder::chunk_rows_for_budget(100_000, 768, 4, budget),
+        4096
+    );
+    assert_eq!(
+        VerifiedIndexBuilder::chunk_rows_for_budget(100_000, 768, 8, budget),
+        2048
+    );
+    assert_eq!(
+        VerifiedIndexBuilder::chunk_rows_for_budget(100_000, 1000, 4, budget),
+        3136
+    );
+    // Large dim: 16 * 1_000_000 * 4 > 12 MiB -> minimum TILE_DOCS, clamped to n_docs.
+    assert_eq!(
+        VerifiedIndexBuilder::chunk_rows_for_budget(100, 1_000_000, 4, budget),
+        TILE_DOCS
+    );
+    assert_eq!(
+        VerifiedIndexBuilder::chunk_rows_for_budget(7, 1_000_000, 4, budget),
+        7
+    );
+    // Overflow safety on dim * elem_bytes.
+    assert_eq!(
+        VerifiedIndexBuilder::chunk_rows_for_budget(100, usize::MAX, 8, budget),
+        TILE_DOCS
+    );
+    assert_eq!(
+        VerifiedIndexBuilder::chunk_rows_for_budget(3, usize::MAX, 8, budget),
+        3
+    );
+}
+
+/// Chunked `VerifiedIndexBuilder` (in-memory and mmap, `f32` and `f64`) produces bit-identical
+/// `index.ufv` and `exact_i16.bin` files to single-shot builds across `n_docs` both divisible and
+/// non-divisible by `chunk_rows` and `TILE_DOCS`, and across mmap subchunk boundaries.
+#[test]
+fn component_builder_bit_identical_to_single_shot() {
+    let save_bytes = |idx: &VerifiedIndex, dir: &std::path::Path| -> (Vec<u8>, Vec<u8>) {
+        idx.save(dir).unwrap();
+        (
+            std::fs::read(dir.join("index.ufv")).unwrap(),
+            std::fs::read(dir.join("exact_i16.bin")).unwrap(),
+        )
+    };
+
+    let tmp = TempDir::new().unwrap();
+    // Cases: empty, divisible by chunk_rows & TILE_DOCS, divisible by TILE_DOCS only,
+    // non-divisible by both, plus non-block-aligned dim and crossing the 6 MiB mmap subchunk.
+    let cases: &[(usize, usize, usize)] = &[
+        (0, 40, 32),
+        (64, 40, 32),
+        (80, 40, 32),
+        (73, 40, 32),
+        (64, 64, 16),
+        (73, 64, 32),
+        (4200, 768, 2048),
+    ];
+
+    for (ci, &(n, dim, chunk_rows)) in cases.iter().enumerate() {
+        let docs = gen_unit_f32(n, dim, 100 + ci as u64);
+        let docs64: Vec<f64> = docs.iter().map(|&x| f64::from(x)).collect();
+
+        let single_mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+        let single_mmap = VerifiedIndex::from_f32_mmap(
+            dim,
+            &docs,
+            &tmp.path().join(format!("single_mmap_{ci}.bin")),
+        )
+        .unwrap();
+
+        let mut b_mem_f32 = VerifiedIndexBuilder::in_memory(dim, n).unwrap();
+        let mut b_mem_f64 = VerifiedIndexBuilder::in_memory(dim, n).unwrap();
+        let mut b_mmap_f32 =
+            VerifiedIndexBuilder::mmap(dim, n, &tmp.path().join(format!("b_mmap32_{ci}.bin")))
+                .unwrap();
+        let mut b_mmap_f64 =
+            VerifiedIndexBuilder::mmap(dim, n, &tmp.path().join(format!("b_mmap64_{ci}.bin")))
+                .unwrap();
+
+        for start in (0..n).step_by(chunk_rows) {
+            let end = (start + chunk_rows).min(n);
+            b_mem_f32.push_f32(&docs[start * dim..end * dim]).unwrap();
+            b_mem_f64.push_f64(&docs64[start * dim..end * dim]).unwrap();
+            b_mmap_f32.push_f32(&docs[start * dim..end * dim]).unwrap();
+            b_mmap_f64
+                .push_f64(&docs64[start * dim..end * dim])
+                .unwrap();
+        }
+
+        let want = save_bytes(&single_mem, &tmp.path().join(format!("want_{ci}")));
+        for (label, idx) in [
+            ("single_mmap", single_mmap),
+            ("builder_mem_f32", b_mem_f32.finish().unwrap()),
+            ("builder_mem_f64", b_mem_f64.finish().unwrap()),
+            ("builder_mmap_f32", b_mmap_f32.finish().unwrap()),
+            ("builder_mmap_f64", b_mmap_f64.finish().unwrap()),
+        ] {
+            let got = save_bytes(&idx, &tmp.path().join(format!("{label}_{ci}")));
+            assert_eq!(got.0, want.0, "index.ufv mismatch for {label} case {ci}");
+            assert_eq!(
+                got.1, want.1,
+                "exact_i16.bin mismatch for {label} case {ci}"
+            );
+        }
+    }
+}
+
+/// Chunked `VerifiedIndexBuilder` preserves global, lowest-row error indices across chunks,
+/// rejects misused pushes/finishes, and cleans up temp files on every failure path.
+#[test]
+fn component_builder_errors_and_global_indices() {
+    let (n, dim, chunk_rows) = (80usize, 8usize, 32usize);
+    let mut docs = gen_unit_f32(n, dim, 55);
+    // Chunk 0 (0..32) clean; chunk 1 (32..64) has NaN at row 49 coord 5 and +Inf at row 55 coord 1;
+    // chunk 2 (64..80) has norm >= 2^20 at row 70.
+    let nan_at = 49 * dim + 5;
+    let inf_at = 55 * dim + 1;
+    docs[nan_at] = f32::NAN;
+    docs[inf_at] = f32::INFINITY;
+    docs[70 * dim] = 2.0e6;
+    let docs64: Vec<f64> = docs.iter().map(|&x| f64::from(x)).collect();
+
+    let tmp = TempDir::new().unwrap();
+    let existing = tmp.path().join("existing.bin");
+    std::fs::write(&existing, b"keep").unwrap();
+    let absent_dir = TempDir::new().unwrap();
+    let absent = absent_dir.path().join("absent.bin");
+
+    let run_chunks_f32 = |mut b: VerifiedIndexBuilder, d: &[f32]| -> ultrafine_vec::Result<()> {
+        for start in (0..n).step_by(chunk_rows) {
+            let end = (start + chunk_rows).min(n);
+            b.push_f32(&d[start * dim..end * dim])?;
+        }
+        b.finish().map(|_| ())
+    };
+    let run_chunks_f64 = |mut b: VerifiedIndexBuilder, d: &[f64]| -> ultrafine_vec::Result<()> {
+        for start in (0..n).step_by(chunk_rows) {
+            let end = (start + chunk_rows).min(n);
+            b.push_f64(&d[start * dim..end * dim])?;
+        }
+        b.finish().map(|_| ())
+    };
+
+    // Lowest failing row in chunk 1 is row 49 coord 5.
+    assert!(matches!(
+        run_chunks_f32(VerifiedIndexBuilder::in_memory(dim, n).unwrap(), &docs),
+        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
+    ));
+    assert!(matches!(
+        run_chunks_f64(VerifiedIndexBuilder::in_memory(dim, n).unwrap(), &docs64),
+        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
+    ));
+    assert!(matches!(
+        run_chunks_f32(VerifiedIndexBuilder::mmap(dim, n, &existing).unwrap(), &docs),
+        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
+    ));
+    assert!(matches!(
+        run_chunks_f64(VerifiedIndexBuilder::mmap(dim, n, &absent).unwrap(), &docs64),
+        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
+    ));
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    assert!(!absent.exists());
+    assert_eq!(std::fs::read_dir(absent_dir.path()).unwrap().count(), 0);
+
+    // Fix row 49 -> row 55 (+Inf) is now lowest failing.
+    docs[nan_at] = 0.0;
+    assert!(matches!(
+        run_chunks_f32(VerifiedIndexBuilder::in_memory(dim, n).unwrap(), &docs),
+        Err(UltrafineError::NonFiniteVector { index }) if index == inf_at
+    ));
+
+    // Fix row 55 -> row 70 in chunk 2 (partial final chunk) fails with NormOutOfRange.
+    docs[inf_at] = 0.0;
+    assert!(matches!(
+        run_chunks_f32(VerifiedIndexBuilder::in_memory(dim, n).unwrap(), &docs),
+        Err(UltrafineError::NormOutOfRange { .. })
+    ));
+    assert!(matches!(
+        run_chunks_f32(
+            VerifiedIndexBuilder::mmap(dim, n, &existing).unwrap(),
+            &docs
+        ),
+        Err(UltrafineError::NormOutOfRange { .. })
+    ));
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+
+    // Builder contract / misuse errors.
+    assert!(matches!(
+        VerifiedIndexBuilder::in_memory(0, 1),
+        Err(UltrafineError::InvalidDim { dim: 0 })
+    ));
+    assert!(matches!(
+        VerifiedIndexBuilder::in_memory(MAX_DIM + 1, 1),
+        Err(UltrafineError::InvalidDim { .. })
+    ));
+    assert!(matches!(
+        VerifiedIndexBuilder::in_memory(32, usize::MAX),
+        Err(UltrafineError::InvalidParameter(_))
+    ));
+    assert!(matches!(
+        VerifiedIndexBuilder::mmap(0, 1, &existing),
+        Err(UltrafineError::InvalidDim { dim: 0 })
+    ));
+    assert!(matches!(
+        VerifiedIndexBuilder::mmap(32, 1, &tmp.path().join("..")),
+        Err(UltrafineError::Io(_))
+    ));
+
+    let clean = gen_unit_f32(25, dim, 77);
+    let mut b = VerifiedIndexBuilder::in_memory(dim, 25).unwrap();
+    assert!(matches!(
+        b.push_f32(&clean[..dim + 1]),
+        Err(UltrafineError::BufferLengthMismatch { .. })
+    ));
+    b.push_f32(&[]).unwrap();
+    // Pushing > n_docs fails.
+    assert!(matches!(
+        b.push_f32(&gen_unit_f32(26, dim, 78)),
+        Err(UltrafineError::InvalidParameter(_))
+    ));
+    // Pushing a partial tile then pushing more fails.
+    b.push_f32(&clean[..10 * dim]).unwrap();
+    assert!(matches!(
+        b.push_f32(&clean[10 * dim..]),
+        Err(UltrafineError::InvalidParameter(_))
+    ));
+    // Finishing early fails.
+    assert!(matches!(
+        b.finish(),
+        Err(UltrafineError::InvalidParameter(_))
+    ));
+
+    // Finishing an mmap builder early also cleans up its temp file.
+    let early_path = absent_dir.path().join("early.bin");
+    let b_early = VerifiedIndexBuilder::mmap(dim, 25, &early_path).unwrap();
+    assert!(matches!(
+        b_early.finish(),
+        Err(UltrafineError::InvalidParameter(_))
+    ));
+    assert!(!early_path.exists());
+    assert_eq!(std::fs::read_dir(absent_dir.path()).unwrap().count(), 0);
 }

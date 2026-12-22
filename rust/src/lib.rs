@@ -120,7 +120,9 @@ pub use disk::durable::{
     trace_io_steps,
 };
 pub use disk::durable::{fsync_enabled, set_fsync_enabled};
-pub use engine::{MAX_DIM, PassTimings, SearchCertificate, SearchResult, VerifiedIndex};
+pub use engine::{
+    MAX_DIM, PassTimings, SearchCertificate, SearchResult, VerifiedIndex, VerifiedIndexBuilder,
+};
 pub use error::{Result, UltrafineError};
 pub use filter::index::FieldIndexType;
 pub use filter::{FilterExpr, FilterValue};
@@ -131,6 +133,7 @@ pub use quant::{
 pub use record_id::RecordId;
 pub use record_payload::{MAX_PAYLOAD_DEPTH, Payload};
 pub use rrf::{FusedHit, RankedList, rrf_fuse};
+pub use simd::TILE_DOCS;
 pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
 pub use store::{
     CheckStatus, CollectionInfo, Durability, ExactRecord, ExactVector, FileCheck, HybridSearchHit,

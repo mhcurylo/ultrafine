@@ -12,33 +12,446 @@ use crate::types::BLOCK_SIZE;
 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice, ParallelSliceMut};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
+
+/// Byte budget for the reusable `i16` staging buffer in [`VerifiedIndexBuilder::mmap`].
+/// Half the 12 MiB `f32` staging budget so a `BLOCK_SIZE`-aligned `f32` chunk fits in one write.
+const MMAP_I16_BUDGET_BYTES: usize = 6 * 1024 * 1024;
 
 /// Largest block step [`quantize_doc_i16`] writes: `ceil(65535 / Q_RANGE)`, for a block that spans
 /// the whole `i16` range.
 pub(super) const MAX_STEP: u16 = 257;
 
-/// Quantize each `logical_dim` row of `src` into the matching `padded_dim` row of `dst`. Returns the error of the lowest failing row, with `NonFiniteVector::index` into
-/// `src`; `dst` is then partly written.
-fn quantize_rows<T: FloatElem>(
-    src: &[T],
+/// Quantize and pack `float_slice` (`count * logical_dim`) starting at tile-aligned global row
+/// `offset` into `i16_slice` (`count * padded_dim`) and the matching tile slices of the index
+/// buffers. Returns the error of the lowest failing row, with `NonFiniteVector::index` offset to
+/// the global flat buffer.
+#[allow(clippy::too_many_arguments)]
+fn quantize_pack_span<T: FloatElem>(
+    offset: usize,
+    count: usize,
     logical_dim: usize,
-    dst: &mut [i16],
     padded_dim: usize,
+    n_blocks: usize,
+    float_slice: &[T],
+    i16_slice: &mut [i16],
+    tile_codes: &mut [i8],
+    tile_zps: &mut [i16],
+    tile_steps: &mut [u16],
+    r_l2: &mut [u32],
+    d_hat_l2: &mut [u32],
+    u_sq: &mut [u64],
 ) -> Result<()> {
-    dst.par_chunks_mut(padded_dim)
-        .zip(src.par_chunks(logical_dim))
+    debug_assert!(offset.is_multiple_of(TILE_DOCS));
+    debug_assert_eq!(float_slice.len(), count * logical_dim);
+    debug_assert_eq!(i16_slice.len(), count * padded_dim);
+
+    let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
+    let tile_meta_stride = n_blocks * TILE_DOCS;
+    let tile_start = offset / TILE_DOCS;
+    let tile_end = tile_start + count.div_ceil(TILE_DOCS);
+
+    i16_slice
+        .par_chunks_mut(TILE_DOCS * padded_dim)
+        .zip(float_slice.par_chunks(TILE_DOCS * logical_dim))
+        .zip(
+            tile_codes[tile_start * tile_code_stride..tile_end * tile_code_stride]
+                .par_chunks_mut(tile_code_stride),
+        )
+        .zip(
+            tile_zps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
+                .par_chunks_mut(tile_meta_stride),
+        )
+        .zip(
+            tile_steps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
+                .par_chunks_mut(tile_meta_stride),
+        )
+        .zip(r_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
+        .zip(d_hat_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
+        .zip(u_sq[offset..offset + count].par_chunks_mut(TILE_DOCS))
         .enumerate()
-        .map(|(row, (d, s))| {
-            T::prepare_unit_into(s, d)
-                .map(|_| ())
-                .map_err(|e| in_row(e, row, logical_dim))
-        })
+        .map_init(
+            || {
+                (
+                    vec![0u8; padded_dim],
+                    vec![0i16; n_blocks],
+                    vec![0u16; n_blocks],
+                )
+            },
+            |(c_u8, z_loc, s_loc),
+             (tile, (((((((i16_blk, float_blk), tc), tz), ts), r_out), dh_out), u_out))|
+             -> Result<()> {
+                let lane_count = r_out.len();
+                for lane in 0..lane_count {
+                    let doc_i16 = &mut i16_blk[lane * padded_dim..(lane + 1) * padded_dim];
+                    let doc_float = &float_blk[lane * logical_dim..(lane + 1) * logical_dim];
+                    T::prepare_unit_into(doc_float, doc_i16)
+                        .map_err(|e| in_row(e, offset + tile * TILE_DOCS + lane, logical_dim))?;
+                    let (r, dh, u) = quantize_doc_i16(doc_i16, n_blocks, c_u8, z_loc, s_loc);
+                    r_out[lane] = r;
+                    dh_out[lane] = dh;
+                    u_out[lane] = u;
+                    write_doc_to_tile(tc, tz, ts, n_blocks, 0, lane, c_u8, z_loc, s_loc);
+                }
+                Ok(())
+            },
+        )
         .find_first(Result::is_err)
         .unwrap_or(Ok(()))
+}
+
+struct MmapBuilder {
+    exact_path: PathBuf,
+    exact_tmp: PathBuf,
+    writer: Option<BufWriter<File>>,
+    chunk_i16: Vec<i16>,
+    subchunk_docs: usize,
+    committed: bool,
+}
+
+impl Drop for MmapBuilder {
+    fn drop(&mut self) {
+        self.writer = None;
+        if !self.committed {
+            let _ = fs::remove_file(&self.exact_tmp);
+        }
+    }
+}
+
+enum BuilderExact {
+    Memory(Vec<i16>),
+    Mmap(MmapBuilder),
+}
+
+/// Incremental builder for [`VerifiedIndex`] that pre-allocates the index buffers once for a known
+/// document count and quantizes tile-aligned float chunks in parallel.
+///
+/// Every chunk pushed before the final chunk must contain a multiple of [`TILE_DOCS`] rows; the
+/// final chunk may be any length that completes `n_docs`. Dropping an unfinished mmap builder
+/// removes its temporary file and leaves `exact_path` untouched.
+pub struct VerifiedIndexBuilder {
+    logical_dim: usize,
+    padded_dim: usize,
+    n_blocks: usize,
+    n_docs: usize,
+    n_tiles: usize,
+    written_docs: usize,
+    tile_codes: Vec<i8>,
+    tile_zps: Vec<i16>,
+    tile_steps: Vec<u16>,
+    r_l2: Vec<u32>,
+    d_hat_l2: Vec<u32>,
+    u_sq: Vec<u64>,
+    exact: BuilderExact,
+}
+
+struct QuantizedBuffers {
+    padded_dim: usize,
+    n_blocks: usize,
+    n_tiles: usize,
+    exact_len: usize,
+    tile_codes: Vec<i8>,
+    tile_zps: Vec<i16>,
+    tile_steps: Vec<u16>,
+    r_l2: Vec<u32>,
+    d_hat_l2: Vec<u32>,
+    u_sq: Vec<u64>,
+}
+
+impl VerifiedIndexBuilder {
+    /// Tile-aligned row chunk size for a target byte budget: `budget_bytes / (dim * elem_bytes)`
+    /// rounded down to a multiple of [`TILE_DOCS`], at least [`TILE_DOCS`], clamped to `n_docs`
+    /// (`0` when `n_docs == 0`).
+    #[must_use]
+    pub fn chunk_rows_for_budget(
+        n_docs: usize,
+        dim: usize,
+        elem_bytes: usize,
+        budget_bytes: usize,
+    ) -> usize {
+        if n_docs == 0 {
+            return 0;
+        }
+        let row_bytes = dim.saturating_mul(elem_bytes).max(1);
+        let aligned = (budget_bytes / row_bytes) / TILE_DOCS * TILE_DOCS;
+        aligned.max(TILE_DOCS).min(n_docs)
+    }
+
+    fn alloc_quantized(logical_dim: usize, n_docs: usize) -> Result<QuantizedBuffers> {
+        let padded_dim = padded_dim_for(logical_dim)?;
+        let n_blocks = padded_dim / BLOCK_SIZE;
+        let n_tiles = n_docs.div_ceil(TILE_DOCS);
+        let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
+        let tile_meta_stride = n_blocks * TILE_DOCS;
+        let overflow = || UltrafineError::InvalidParameter("index size overflow".to_string());
+        let code_len = n_tiles.checked_mul(tile_code_stride).ok_or_else(overflow)?;
+        let meta_len = n_tiles.checked_mul(tile_meta_stride).ok_or_else(overflow)?;
+        let exact_len = n_docs
+            .checked_mul(padded_dim)
+            .filter(|&n| n <= (isize::MAX as usize) / std::mem::size_of::<i16>())
+            .ok_or_else(overflow)?;
+        let tile_codes = huge_vec(code_len, 0i8);
+        let tile_zps = huge_vec(meta_len, 0i16);
+        let tile_steps = huge_vec(meta_len, 1u16);
+        let r_l2 = vec![0u32; n_docs];
+        let d_hat_l2 = vec![0u32; n_docs];
+        let u_sq = vec![0u64; n_docs];
+        Ok(QuantizedBuffers {
+            padded_dim,
+            n_blocks,
+            n_tiles,
+            exact_len,
+            tile_codes,
+            tile_zps,
+            tile_steps,
+            r_l2,
+            d_hat_l2,
+            u_sq,
+        })
+    }
+
+    /// Pre-allocate an in-memory index builder for `n_docs` rows of `logical_dim` coordinates.
+    ///
+    /// # Errors
+    /// `InvalidDim` for `logical_dim == 0` or `logical_dim > MAX_DIM`; `InvalidParameter` if the
+    /// index dimensions overflow addressable memory.
+    pub fn in_memory(logical_dim: usize, n_docs: usize) -> Result<Self> {
+        let q = Self::alloc_quantized(logical_dim, n_docs)?;
+        let exact_i16 = vec![0i16; q.exact_len];
+        Ok(Self {
+            logical_dim,
+            padded_dim: q.padded_dim,
+            n_blocks: q.n_blocks,
+            n_docs,
+            n_tiles: q.n_tiles,
+            written_docs: 0,
+            tile_codes: q.tile_codes,
+            tile_zps: q.tile_zps,
+            tile_steps: q.tile_steps,
+            r_l2: q.r_l2,
+            d_hat_l2: q.d_hat_l2,
+            u_sq: q.u_sq,
+            exact: BuilderExact::Memory(exact_i16),
+        })
+    }
+
+    /// Pre-allocate an mmap-backed index builder for `n_docs` rows of `logical_dim` coordinates.
+    ///
+    /// Exact `i16` rows are streamed to a temporary sibling file and atomically renamed to
+    /// `exact_path` only when [`Self::finish`] succeeds; dropping the builder before completion
+    /// removes the temporary file and leaves `exact_path` untouched.
+    ///
+    /// # Errors
+    /// `InvalidDim` for `logical_dim == 0` or `logical_dim > MAX_DIM`; `InvalidParameter` if the
+    /// index dimensions overflow addressable memory; `Io` when `exact_path` has no file name, its
+    /// parent directory cannot be created, or the temporary file cannot be opened.
+    pub fn mmap(logical_dim: usize, n_docs: usize, exact_path: &Path) -> Result<Self> {
+        let _ = padded_dim_for(logical_dim)?;
+        if exact_path.file_name().is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "exact_path has no file name",
+            )
+            .into());
+        }
+        let q = Self::alloc_quantized(logical_dim, n_docs)?;
+        create_parent_dir(exact_path)?;
+        // Rows are validated as they are quantized, so the file is built under a temp name and
+        // renamed only once every row is accepted: rejected input leaves `exact_path` untouched.
+        // `exact_path` is never truncated, with no rows either: a live index may map it.
+        let exact_tmp = temp_sibling_path(exact_path);
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&exact_tmp)?;
+        let writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
+        let subchunk_docs = Self::chunk_rows_for_budget(
+            n_docs,
+            q.padded_dim,
+            std::mem::size_of::<i16>(),
+            MMAP_I16_BUDGET_BYTES,
+        );
+        let chunk_i16 = vec![0i16; subchunk_docs * q.padded_dim];
+        Ok(Self {
+            logical_dim,
+            padded_dim: q.padded_dim,
+            n_blocks: q.n_blocks,
+            n_docs,
+            n_tiles: q.n_tiles,
+            written_docs: 0,
+            tile_codes: q.tile_codes,
+            tile_zps: q.tile_zps,
+            tile_steps: q.tile_steps,
+            r_l2: q.r_l2,
+            d_hat_l2: q.d_hat_l2,
+            u_sq: q.u_sq,
+            exact: BuilderExact::Mmap(MmapBuilder {
+                exact_path: exact_path.to_path_buf(),
+                exact_tmp,
+                writer: Some(writer),
+                chunk_i16,
+                subchunk_docs,
+                committed: false,
+            }),
+        })
+    }
+
+    /// Quantize and pack the next chunk of `f32` rows (`[count * logical_dim]`).
+    ///
+    /// # Errors
+    /// `BufferLengthMismatch` when `rows.len()` is not a multiple of `logical_dim`;
+    /// `InvalidParameter` when pushing past `n_docs` or after an unaligned non-final chunk;
+    /// `NonFiniteVector` (with global flat element index) or `NormOutOfRange` for the lowest
+    /// failing row; `Io` on mmap write failure.
+    pub fn push_f32(&mut self, rows: &[f32]) -> Result<()> {
+        self.push_float(rows)
+    }
+
+    /// Quantize and pack the next chunk of `f64` rows (`[count * logical_dim]`).
+    ///
+    /// # Errors
+    /// As [`Self::push_f32`].
+    pub fn push_f64(&mut self, rows: &[f64]) -> Result<()> {
+        self.push_float(rows)
+    }
+
+    fn push_float<T: FloatElem>(&mut self, rows: &[T]) -> Result<()> {
+        if !rows.len().is_multiple_of(self.logical_dim) {
+            return Err(UltrafineError::BufferLengthMismatch {
+                len: rows.len(),
+                dim: self.logical_dim,
+            });
+        }
+        let count = rows.len() / self.logical_dim;
+        if count == 0 {
+            return Ok(());
+        }
+        if !self.written_docs.is_multiple_of(TILE_DOCS) {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "cannot push more rows after a partial tile at row {}",
+                self.written_docs
+            )));
+        }
+        let end_docs = self
+            .written_docs
+            .checked_add(count)
+            .filter(|&end| end <= self.n_docs)
+            .ok_or_else(|| {
+                UltrafineError::InvalidParameter(format!(
+                    "pushed {} rows, exceeding pre-allocated n_docs {}",
+                    self.written_docs.saturating_add(count),
+                    self.n_docs
+                ))
+            })?;
+
+        match &mut self.exact {
+            BuilderExact::Memory(exact_i16) => {
+                let offset = self.written_docs;
+                let i16_slice =
+                    &mut exact_i16[offset * self.padded_dim..end_docs * self.padded_dim];
+                quantize_pack_span(
+                    offset,
+                    count,
+                    self.logical_dim,
+                    self.padded_dim,
+                    self.n_blocks,
+                    rows,
+                    i16_slice,
+                    &mut self.tile_codes,
+                    &mut self.tile_zps,
+                    &mut self.tile_steps,
+                    &mut self.r_l2,
+                    &mut self.d_hat_l2,
+                    &mut self.u_sq,
+                )?;
+                self.written_docs = end_docs;
+            }
+            BuilderExact::Mmap(mmap) => {
+                let mut local_off = 0usize;
+                while local_off < count {
+                    let sub = (count - local_off).min(mmap.subchunk_docs);
+                    let global_off = self.written_docs;
+                    let float_slice =
+                        &rows[local_off * self.logical_dim..(local_off + sub) * self.logical_dim];
+                    let i16_slice = &mut mmap.chunk_i16[..sub * self.padded_dim];
+                    quantize_pack_span(
+                        global_off,
+                        sub,
+                        self.logical_dim,
+                        self.padded_dim,
+                        self.n_blocks,
+                        float_slice,
+                        i16_slice,
+                        &mut self.tile_codes,
+                        &mut self.tile_zps,
+                        &mut self.tile_steps,
+                        &mut self.r_l2,
+                        &mut self.d_hat_l2,
+                        &mut self.u_sq,
+                    )?;
+                    let writer = mmap.writer.as_mut().expect("open mmap writer");
+                    ufv::write_le_slice(writer, i16_slice)?;
+                    local_off += sub;
+                    self.written_docs += sub;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Finalize the index once all `n_docs` rows have been pushed.
+    ///
+    /// For mmap builders, flushes and syncs the temporary file, atomically renames it to
+    /// `exact_path`, and maps it read-only (returning an empty in-memory store when `n_docs == 0`).
+    ///
+    /// # Errors
+    /// `InvalidParameter` when fewer than `n_docs` rows were pushed; `Io` on flush, sync, rename,
+    /// or mmap failure.
+    pub fn finish(mut self) -> Result<VerifiedIndex> {
+        if self.written_docs != self.n_docs {
+            return Err(UltrafineError::InvalidParameter(format!(
+                "builder expected {} rows, got {}",
+                self.n_docs, self.written_docs
+            )));
+        }
+        let exact = match &mut self.exact {
+            BuilderExact::Memory(vec) => ExactStore::Memory(std::mem::take(vec)),
+            BuilderExact::Mmap(mmap) => {
+                let mut writer = mmap.writer.take().expect("open mmap writer");
+                writer.flush()?;
+                crate::disk::durable::sync_all(&writer.into_inner().expect("flushed BufWriter"))?;
+                // Opened before the rename: `exact_path` may name another build's file after it.
+                let ro_file = File::open(&mmap.exact_tmp)?;
+                fs::rename(&mmap.exact_tmp, &mmap.exact_path)?;
+                mmap.committed = true;
+                if self.n_docs == 0 {
+                    return VerifiedIndex::empty(self.logical_dim);
+                }
+                let exact = ExactStore::map(&ro_file)?;
+                debug_assert_eq!(exact.byte_len(), self.n_docs * self.padded_dim * 2);
+                exact
+            }
+        };
+        Ok(VerifiedIndex {
+            logical_dim: self.logical_dim,
+            padded_dim: self.padded_dim,
+            n_blocks: self.n_blocks,
+            n_docs: self.n_docs,
+            n_tiles: self.n_tiles,
+            tile_codes: self.tile_codes,
+            tile_zps: self.tile_zps,
+            tile_steps: self.tile_steps,
+            r_l2: self.r_l2,
+            d_hat_l2: self.d_hat_l2,
+            u_sq: self.u_sq,
+            max_rd: OnceLock::new(),
+            exact,
+        })
+    }
 }
 
 /// Quantize one exact `i16` document vector into `INT8-block32-asym` + `(r_l2, d_hat_l2, u_sq)`.
@@ -293,7 +706,7 @@ impl VerifiedIndex {
     }
 
     fn from_float_in_memory<T: FloatElem>(logical_dim: usize, docs: &[T]) -> Result<Self> {
-        let padded_dim = padded_dim_for(logical_dim)?;
+        let _ = padded_dim_for(logical_dim)?;
         if !docs.len().is_multiple_of(logical_dim) {
             return Err(UltrafineError::BufferLengthMismatch {
                 len: docs.len(),
@@ -301,9 +714,9 @@ impl VerifiedIndex {
             });
         }
         let n_docs = docs.len() / logical_dim;
-        let mut exact_i16 = vec![0i16; n_docs * padded_dim];
-        quantize_rows(docs, logical_dim, &mut exact_i16, padded_dim)?;
-        Self::from_padded_i16_in_memory(logical_dim, padded_dim, exact_i16)
+        let mut builder = VerifiedIndexBuilder::in_memory(logical_dim, n_docs)?;
+        builder.push_float(docs)?;
+        builder.finish()
     }
 
     /// Build an index from `f32` vectors, streaming exact `i16` vectors to `exact_path` on disk
@@ -328,7 +741,7 @@ impl VerifiedIndex {
         docs: &[T],
         exact_path: &Path,
     ) -> Result<Self> {
-        let padded_dim = padded_dim_for(logical_dim)?;
+        let _ = padded_dim_for(logical_dim)?;
         if !docs.len().is_multiple_of(logical_dim) {
             return Err(UltrafineError::BufferLengthMismatch {
                 len: docs.len(),
@@ -336,136 +749,9 @@ impl VerifiedIndex {
             });
         }
         let n_docs = docs.len() / logical_dim;
-        let n_blocks = padded_dim / BLOCK_SIZE;
-        let n_tiles = n_docs.div_ceil(TILE_DOCS);
-
-        let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
-        let tile_meta_stride = n_blocks * TILE_DOCS;
-        let mut tile_codes = huge_vec(n_tiles * tile_code_stride, 0i8);
-        let mut tile_zps = huge_vec(n_tiles * tile_meta_stride, 0i16);
-        let mut tile_steps = huge_vec(n_tiles * tile_meta_stride, 1u16);
-        let mut r_l2 = vec![0u32; n_docs];
-        let mut d_hat_l2 = vec![0u32; n_docs];
-        let mut u_sq = vec![0u64; n_docs];
-
-        if exact_path.file_name().is_none() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "exact_path has no file name",
-            )
-            .into());
-        }
-        create_parent_dir(exact_path)?;
-        // Rows are validated as they are quantized, so the file is built under a temp name and
-        // renamed only once every row is accepted: rejected input leaves `exact_path` untouched.
-        // `exact_path` is never truncated, with no rows either: a live index may map it.
-        let exact_tmp = temp_sibling_path(exact_path);
-        let mut write_exact = || -> Result<File> {
-            let file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&exact_tmp)?;
-            let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
-
-            const CHUNK_DOCS: usize = 4096; // Exact multiple of TILE_DOCS (256 * 16)
-            let mut chunk_i16: Vec<i16> = vec![0i16; CHUNK_DOCS.min(n_docs) * padded_dim];
-
-            let mut offset = 0usize;
-            while offset < n_docs {
-                let count = (n_docs - offset).min(CHUNK_DOCS);
-                let float_slice = &docs[offset * logical_dim..(offset + count) * logical_dim];
-                let i16_slice = &mut chunk_i16[..count * padded_dim];
-                let tile_start = offset / TILE_DOCS;
-                let tile_end = tile_start + count.div_ceil(TILE_DOCS);
-
-                i16_slice
-                    .par_chunks_mut(TILE_DOCS * padded_dim)
-                    .zip(float_slice.par_chunks(TILE_DOCS * logical_dim))
-                    .zip(
-                        tile_codes[tile_start * tile_code_stride..tile_end * tile_code_stride]
-                            .par_chunks_mut(tile_code_stride),
-                    )
-                    .zip(
-                        tile_zps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
-                            .par_chunks_mut(tile_meta_stride),
-                    )
-                    .zip(
-                        tile_steps[tile_start * tile_meta_stride..tile_end * tile_meta_stride]
-                            .par_chunks_mut(tile_meta_stride),
-                    )
-                    .zip(r_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
-                    .zip(d_hat_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
-                    .zip(u_sq[offset..offset + count].par_chunks_mut(TILE_DOCS))
-                    .enumerate()
-                    .map(
-                        |(
-                            tile,
-                            (((((((i16_blk, float_blk), tc), tz), ts), r_out), dh_out), u_out),
-                        )|
-                         -> Result<()> {
-                            let lane_count = r_out.len();
-                            let mut c_u8 = vec![0u8; padded_dim];
-                            let mut z_loc = vec![0i16; n_blocks];
-                            let mut s_loc = vec![0u16; n_blocks];
-                            for lane in 0..lane_count {
-                                let doc_i16 =
-                                    &mut i16_blk[lane * padded_dim..(lane + 1) * padded_dim];
-                                let doc_float =
-                                    &float_blk[lane * logical_dim..(lane + 1) * logical_dim];
-                                T::prepare_unit_into(doc_float, doc_i16).map_err(|e| {
-                                    in_row(e, offset + tile * TILE_DOCS + lane, logical_dim)
-                                })?;
-                                let (r, dh, u) = quantize_doc_i16(
-                                    doc_i16, n_blocks, &mut c_u8, &mut z_loc, &mut s_loc,
-                                );
-                                r_out[lane] = r;
-                                dh_out[lane] = dh;
-                                u_out[lane] = u;
-                                write_doc_to_tile(
-                                    tc, tz, ts, n_blocks, 0, lane, &c_u8, &z_loc, &s_loc,
-                                );
-                            }
-                            Ok(())
-                        },
-                    )
-                    .find_first(Result::is_err)
-                    .unwrap_or(Ok(()))?;
-
-                ufv::write_le_slice(&mut writer, i16_slice)?;
-                offset += count;
-            }
-            writer.flush()?;
-            crate::disk::durable::sync_all(&writer.into_inner().expect("flushed BufWriter"))?;
-            // Opened before the rename: `exact_path` may name another build's file after it.
-            let ro_file = File::open(&exact_tmp)?;
-            fs::rename(&exact_tmp, exact_path)?;
-            Ok(ro_file)
-        };
-        let ro_file = write_exact().inspect_err(|_| {
-            let _ = fs::remove_file(&exact_tmp);
-        })?;
-        if n_docs == 0 {
-            return Self::empty(logical_dim);
-        }
-        let exact = ExactStore::map(&ro_file)?;
-        debug_assert_eq!(exact.byte_len(), n_docs * padded_dim * 2);
-
-        Ok(Self {
-            logical_dim,
-            padded_dim,
-            n_blocks,
-            n_docs,
-            n_tiles,
-            tile_codes,
-            tile_zps,
-            tile_steps,
-            r_l2,
-            d_hat_l2,
-            u_sq,
-            max_rd: OnceLock::new(),
-            exact,
-        })
+        let mut builder = VerifiedIndexBuilder::mmap(logical_dim, n_docs, exact_path)?;
+        builder.push_float(docs)?;
+        builder.finish()
     }
 
     /// Append a contiguous batch of pre-padded `i16` vectors (`len == n * padded_dim`) and return

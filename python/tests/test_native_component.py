@@ -2030,13 +2030,19 @@ def test_verified_index_copies_numpy_buffers_before_releasing_gil() -> None:
             stop.set()
             t.join()
 
-    # 1. from_numpy
-    n, d = 10_000, 32
+    # 1. from_numpy: spans multiple 12 MiB chunks so the flipper races across GIL
+    # release/re-acquire boundaries. memoryview slice assignment holds the GIL for the whole
+    # write (unlike ndarray.fill, which releases the GIL on large arrays); chunks may observe
+    # different flips, while whole-row GIL-protected copies keep every row untorn.
+    n, d = 20_000, 256
     big = np.ones((n, d), dtype=np.float32)
     q_ones = np.ones(d, dtype=np.float32)
+    big_mv = memoryview(big).cast("B")
+    pos_bytes = big.tobytes()
+    neg_bytes = (-big).tobytes()
 
     def flip_big(flag: bool) -> None:
-        big.fill(1.0 if flag else -1.0)
+        big_mv[:] = pos_bytes if flag else neg_bytes
 
     def check_from_numpy() -> None:
         idx = VerifiedIndex.from_numpy(big)
@@ -2046,15 +2052,18 @@ def test_verified_index_copies_numpy_buffers_before_releasing_gil() -> None:
 
     run_race(flip_big, check_from_numpy, 15)
 
-    # 2. search_filtered_mask
+    # 2. search_filtered_mask (memoryview slice write holds the GIL, unlike ndarray.fill)
     n_m, d_m = 40_000, 16
     rng = np.random.default_rng(0)
     idx_m = VerifiedIndex.from_numpy(rng.standard_normal((n_m, d_m)).astype(np.float32))
     q_m = rng.standard_normal(d_m).astype(np.float32)
     mask = np.ones(n_m, dtype=np.bool_)
+    mask_mv = memoryview(mask).cast("B")
+    mask_true = np.ones(n_m, dtype=np.bool_).tobytes()
+    mask_false = np.zeros(n_m, dtype=np.bool_).tobytes()
 
     def flip_mask(flag: bool) -> None:
-        mask.fill(flag)
+        mask_mv[:] = mask_true if flag else mask_false
 
     def check_mask() -> None:
         _, _, cert = idx_m.search_filtered_mask(q_m, mask, k=10)
@@ -2063,12 +2072,15 @@ def test_verified_index_copies_numpy_buffers_before_releasing_gil() -> None:
     run_race(flip_mask, check_mask, 20)
 
     # 3. search_batch
-    q_count = 1_000
-    queries = np.ones((q_count, d), dtype=np.float32)
-    idx_b = VerifiedIndex.from_numpy(np.array([[1.0] * d, [-1.0] * d], dtype=np.float32))
+    q_count, d_b = 1_000, 32
+    queries = np.ones((q_count, d_b), dtype=np.float32)
+    idx_b = VerifiedIndex.from_numpy(np.array([[1.0] * d_b, [-1.0] * d_b], dtype=np.float32))
+    q_mv = memoryview(queries).cast("B")
+    q_pos = queries.tobytes()
+    q_neg = (-queries).tobytes()
 
     def flip_queries(flag: bool) -> None:
-        queries.fill(1.0 if flag else -1.0)
+        q_mv[:] = q_pos if flag else q_neg
 
     def check_batch() -> None:
         ids, scores, _ = idx_b.search_batch(queries, k=1)
@@ -2076,3 +2088,106 @@ def test_verified_index_copies_numpy_buffers_before_releasing_gil() -> None:
         assert len(torn) == 0 and len(set(ids[:, 0].tolist())) == 1
 
     run_race(flip_queries, check_batch, 20)
+
+
+def test_from_numpy_chunked_bit_identical_and_large_dim(tmp_path: Path) -> None:
+    rng = np.random.default_rng(2026)
+
+    def save_bytes(idx: VerifiedIndex, name: str) -> tuple[bytes, bytes]:
+        out = tmp_path / name
+        idx.save(out)
+        return (out / "index.ufv").read_bytes(), (out / "exact_i16.bin").read_bytes()
+
+    # dim=768 -> 12 MiB scratch gives 4096 f32 rows / 2048 f64 rows per chunk.
+    # Test n divisible by chunk & TILE_DOCS (8192), divisible by TILE_DOCS only (4112),
+    # and non-divisible by both (4103).
+    dim = 768
+    for n in (8192, 4112, 4103):
+        d32 = np.ascontiguousarray(rng.standard_normal((n, dim)), dtype=np.float32)
+        d64 = np.ascontiguousarray(d32, dtype=np.float64)
+
+        idx_mem32 = VerifiedIndex.from_numpy(d32)
+        idx_mmap32 = VerifiedIndex.from_numpy(d32, mmap_path=tmp_path / f"m32_{n}.bin")
+        idx_mem64 = VerifiedIndex.from_numpy(d64)
+        idx_mmap64 = VerifiedIndex.from_numpy(d64, mmap_path=tmp_path / f"m64_{n}.bin")
+
+        want_ufv, want_exact = save_bytes(idx_mem32, f"mem32_{n}")
+        for tag, idx in (
+            ("mmap32", idx_mmap32),
+            ("mem64", idx_mem64),
+            ("mmap64", idx_mmap64),
+        ):
+            got_ufv, got_exact = save_bytes(idx, f"{tag}_{n}")
+            assert got_ufv == want_ufv, f"index.ufv mismatch for {tag} n={n}"
+            assert got_exact == want_exact, f"exact_i16.bin mismatch for {tag} n={n}"
+
+        if n == 4103:
+            q = np.ascontiguousarray(rng.standard_normal(dim), dtype=np.float32)
+            ids, scores, cert = idx_mem32.search(q, k=10)
+            bf_ids, bf_scores = idx_mem32.exact_brute_force(q, k=10)
+            assert cert.total_docs == n
+            assert np.array_equal(ids, bf_ids)
+            assert np.array_equal(scores, bf_scores)
+
+    # Large dim where 16 * dim * 4 > 12 MiB -> chunk_rows falls back to TILE_DOCS=16, clamped to n.
+    big_dim = 200_000
+    for n in (20, 5):
+        d_big = np.ascontiguousarray(rng.standard_normal((n, big_dim)), dtype=np.float32)
+        idx_mem = VerifiedIndex.from_numpy(d_big)
+        idx_mmap = VerifiedIndex.from_numpy(d_big, mmap_path=tmp_path / f"big_{n}.bin")
+        assert save_bytes(idx_mem, f"big_mem_{n}") == save_bytes(idx_mmap, f"big_mmap_{n}")
+
+
+def test_from_numpy_chunked_errors_preserve_global_lowest_index_and_mmap_atomicity(
+    tmp_path: Path,
+) -> None:
+    rng = np.random.default_rng(7)
+    n, dim = 5000, 768  # spans 2 f32 chunks (4096 + 904) and 3 f64 chunks (2048 + 2048 + 904)
+    d32 = np.ascontiguousarray(rng.standard_normal((n, dim)), dtype=np.float32)
+    nan_row, nan_col = 4500, 17
+    inf_row, inf_col = 4800, 3
+    norm_row = 4900
+    d32[nan_row, nan_col] = np.nan
+    d32[inf_row, inf_col] = np.inf
+    d32[norm_row, 0] = 2.0e6
+    d64 = np.ascontiguousarray(d32, dtype=np.float64)
+
+    existing_dir = tmp_path / "existing"
+    existing_dir.mkdir()
+    existing_path = existing_dir / "exact_i16.bin"
+    existing_path.write_bytes(b"keep")
+
+    absent_dir = tmp_path / "absent"
+    absent_dir.mkdir()
+    absent_path = absent_dir / "exact_i16.bin"
+
+    want_elem = nan_row * dim + nan_col
+    for arr in (d32, d64):
+        with pytest.raises(UltrafineValueError, match=f"element {want_elem}\\b"):
+            VerifiedIndex.from_numpy(arr)
+        with pytest.raises(UltrafineValueError, match=f"element {want_elem}\\b"):
+            VerifiedIndex.from_numpy(arr, mmap_path=existing_path)
+        with pytest.raises(UltrafineValueError, match=f"element {want_elem}\\b"):
+            VerifiedIndex.from_numpy(arr, mmap_path=absent_path)
+
+    assert existing_path.read_bytes() == b"keep"
+    assert [p.name for p in existing_dir.iterdir()] == ["exact_i16.bin"]
+    assert not absent_path.exists()
+    assert list(absent_dir.iterdir()) == []
+
+    # Clear NaN and Inf -> NormOutOfRange on row 4900 (chunk 2+ for both f32 and f64).
+    d32[nan_row, nan_col] = 0.0
+    d32[inf_row, inf_col] = 0.0
+    d64 = np.ascontiguousarray(d32, dtype=np.float64)
+    for arr in (d32, d64):
+        with pytest.raises(UltrafineValueError, match="outside the supported range"):
+            VerifiedIndex.from_numpy(arr)
+        with pytest.raises(UltrafineValueError, match="outside the supported range"):
+            VerifiedIndex.from_numpy(arr, mmap_path=existing_path)
+        with pytest.raises(UltrafineValueError, match="outside the supported range"):
+            VerifiedIndex.from_numpy(arr, mmap_path=absent_path)
+
+    assert existing_path.read_bytes() == b"keep"
+    assert [p.name for p in existing_dir.iterdir()] == ["exact_i16.bin"]
+    assert not absent_path.exists()
+    assert list(absent_dir.iterdir()) == []

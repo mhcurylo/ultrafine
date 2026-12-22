@@ -20,6 +20,7 @@ mod ufv;
 use crate::types::BLOCK_SIZE;
 
 pub(crate) use build::BULK_PAR_MIN_DOCS;
+pub use build::VerifiedIndexBuilder;
 #[cfg(test)]
 pub(crate) use certify::BySlot;
 pub use certify::SearchCertificate;

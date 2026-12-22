@@ -1,18 +1,71 @@
 //! `VerifiedIndex` Python class.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::certificate::PySearchCertificate;
 use crate::convert::{FloatArray, arg, c_slice};
 use crate::errors::{DetachChecked, raise, to_py_err, ultrafine_index_error, value_err};
 use numpy::ndarray::{Ix1, Ix2};
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray, PyReadonlyArray1};
 use pyo3::prelude::*;
 use ultrafine_vec::threads_from;
 use ultrafine_vec::{
-    MAX_DIM, S_REF, UltrafineError, VerifiedIndex as RustIndex, quantize_f32_to_i16_padded,
-    quantize_f64_to_i16_padded,
+    MAX_DIM, S_REF, UltrafineError, VerifiedIndex as RustIndex, VerifiedIndexBuilder,
+    quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
 };
+
+/// Target byte budget for the reusable float staging buffer in `VerifiedIndex.from_numpy`.
+/// At 768d `f32`, this gives 4096 rows (256 tiles) per chunk — ~12 MiB peak copy overhead.
+const FROM_NUMPY_SCRATCH_BUDGET_BYTES: usize = 12 * 1024 * 1024;
+
+fn build_from_numpy_chunked<T: numpy::Element + Copy + Default + Send + Sync>(
+    py: Python<'_>,
+    arr: &PyReadonlyArray<'_, T, Ix2>,
+    n_docs: usize,
+    dim: usize,
+    mmap_path: Option<&Path>,
+    push: fn(&mut VerifiedIndexBuilder, &[T]) -> ultrafine_vec::Result<()>,
+) -> PyResult<RustIndex> {
+    // Validate C-contiguity up front while holding the GIL (even when `n_docs == 0`).
+    let _ = c_slice(arr, "embeddings")?;
+
+    let chunk_rows = VerifiedIndexBuilder::chunk_rows_for_budget(
+        n_docs,
+        dim,
+        std::mem::size_of::<T>(),
+        FROM_NUMPY_SCRATCH_BUDGET_BYTES,
+    );
+    let (mut builder, mut scratch) = py
+        .detach_checked(|| -> ultrafine_vec::Result<_> {
+            let builder = match mmap_path {
+                Some(p) => VerifiedIndexBuilder::mmap(dim, n_docs, p)?,
+                None => VerifiedIndexBuilder::in_memory(dim, n_docs)?,
+            };
+            let scratch = vec![T::default(); chunk_rows * dim];
+            Ok((builder, scratch))
+        })
+        .map_err(to_py_err)?;
+
+    let mut start = 0usize;
+    while start < n_docs {
+        let end = (start + chunk_rows).min(n_docs);
+        let elems = (end - start) * dim;
+        {
+            // GIL is held: copy whole rows out of Python-owned memory so no row can be torn
+            // and no slice into the NumPy buffer survives into `detach_checked`.
+            let src = c_slice(arr, "embeddings")?;
+            let chunk_src = src.get(start * dim..end * dim).ok_or_else(|| {
+                value_err("embeddings array was resized concurrently during from_numpy")
+            })?;
+            scratch[..elems].copy_from_slice(chunk_src);
+        }
+        py.detach_checked(|| push(&mut builder, &scratch[..elems]))
+            .map_err(to_py_err)?;
+        start = end;
+    }
+
+    py.detach_checked(|| builder.finish()).map_err(to_py_err)
+}
 
 /// `(ids, scores)` of one query.
 type Ranked<'py> = (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f32>>);
@@ -87,23 +140,28 @@ impl PyVerifiedIndex {
         mmap_path: Option<PathBuf>,
     ) -> PyResult<Self> {
         let shape = embeddings.shape();
-        let dim = shape[1];
+        let (n_docs, dim) = (shape[0], shape[1]);
         if dim == 0 || dim > MAX_DIM {
             return Err(to_py_err(UltrafineError::InvalidDim { dim }));
         }
-        let inner = by_dtype_owned!(
-            embeddings,
-            "embeddings",
-            |rows| py.detach_checked(|| match mmap_path {
-                Some(ref p) => RustIndex::from_f32_mmap(dim, &rows, p),
-                None => RustIndex::from_f32_in_memory(dim, &rows),
-            }),
-            py.detach_checked(|| match mmap_path {
-                Some(ref p) => RustIndex::from_f64_mmap(dim, &rows, p),
-                None => RustIndex::from_f64_in_memory(dim, &rows),
-            })
-        )
-        .map_err(to_py_err)?;
+        let inner = match &embeddings {
+            FloatArray::F32(a) => build_from_numpy_chunked(
+                py,
+                a,
+                n_docs,
+                dim,
+                mmap_path.as_deref(),
+                VerifiedIndexBuilder::push_f32,
+            )?,
+            FloatArray::F64(a) => build_from_numpy_chunked(
+                py,
+                a,
+                n_docs,
+                dim,
+                mmap_path.as_deref(),
+                VerifiedIndexBuilder::push_f64,
+            )?,
+        };
         Ok(Self { inner })
     }
 
