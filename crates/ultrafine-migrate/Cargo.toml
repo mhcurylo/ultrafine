@@ -1,0 +1,38 @@
+# Outside the workspace: the lockfile holds two packages named `ultrafine-vec`, which would make
+# every `cargo -p ultrafine-vec` in the workspace ambiguous.
+[package]
+name = "ultrafine-migrate"
+version = "0.3.2"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+authors = ["Mika Curylo"]
+repository = "https://github.com/mhcurylo/ultrafine"
+readme = "README.md"
+description = "Converts ultrafine-vec 0.2.x and 0.3.x stores to the 0.4.0 on-disk format"
+keywords = ["vector-search", "migration", "embeddings"]
+categories = ["command-line-utilities", "database-implementations"]
+exclude = ["tests/", "pyproject.toml"]
+
+[workspace]
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+# Writes the destination.
+ultrafine-vec = { path = "../../rust", version = "0.3.2" }
+# Reads the source. The newest release that reads store format 1.
+ultrafine-vec-v1 = { package = "ultrafine-vec", version = "=0.3.2" }
+
+[dev-dependencies]
+futures = "0.3"
+rig-core = { version = "0.47.2", default-features = false, features = ["derive"] }
+rig-ultrafine = { path = "../rig-ultrafine" }
+rig-ultrafine-v1 = { package = "rig-ultrafine", version = "=0.3.2" }
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

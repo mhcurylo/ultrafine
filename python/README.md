@@ -69,7 +69,7 @@ Full API, sparse/hybrid search, and adapter documentation: [`PYTHON_LIBRARY.md`]
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. `VerifiedIndex` directories from `0.3.x` still load. `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases, and a release that changes the format ships a tool that converts stores of the previous one. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. [`ultrafine-migrate`](https://github.com/mhcurylo/ultrafine/tree/main/crates/ultrafine-migrate) converts those (`uvx ultrafine-migrate SRC DST`, or `cargo install ultrafine-migrate`); it leaves `SRC` unchanged and compares every record. `VerifiedIndex` directories from `0.3.x` still load. `list_page` and `upsert_exact` provide logical export and import.
 
 ## Links
 

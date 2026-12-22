@@ -264,6 +264,50 @@ jobs:
             --out "$RUNNER_TEMP/ci_smoke.json" --summary "$RUNNER_TEMP/ci_smoke.md"
           cat "$RUNNER_TEMP/ci_smoke.md" >> "$GITHUB_STEP_SUMMARY"
 
+  migrate:
+    needs: [verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runs-on: ubuntu-latest
+            target: x86_64
+          - name: linux-aarch64
+            runs-on: ubuntu-24.04-arm
+            target: aarch64
+    name: migrate-${{ matrix.name }}
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: migrate-${{ matrix.name }}
+          workspaces: crates/ultrafine-migrate
+      - name: Test the migration tool
+        run: cargo test --locked --manifest-path crates/ultrafine-migrate/Cargo.toml
+      - name: Build manylinux wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --locked --manifest-path crates/ultrafine-migrate/Cargo.toml --out dist
+          manylinux: auto
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
+      - name: Convert a 0.2.6 store with the installed wheel
+        run: |
+          uv venv --python 3.12 .venv-migrate
+          uv pip install --python .venv-migrate/bin/python --no-index dist/*.whl
+          .venv-migrate/bin/ultrafine-migrate \
+            crates/ultrafine-migrate/tests/fixtures/store_v0_2_6 "$RUNNER_TEMP/migrated"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: migrate-wheel-${{ matrix.name }}
+          path: dist/*.whl
+
   test-sdist:
     needs: [build-sdist]
     name: test-sdist
@@ -407,6 +451,23 @@ jobs:
           arch -x86_64 .venv-x86/bin/python -c "import platform; assert platform.machine() == 'x86_64'"
           arch -x86_64 .venv-x86/bin/ultrafine inspect --help >/dev/null
           arch -x86_64 .venv-x86/bin/pytest -v -m "not real_embed and not local_st" python/tests
+
+      - name: Build and test the migration tool's macOS wheels
+        run: |
+          uv venv --python 3.12 .venv-migrate
+          uv pip install --python .venv-migrate/bin/python "maturin>=1.7,<2.0"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            .venv-migrate/bin/maturin build --release --locked --target "$target" \
+              -m crates/ultrafine-migrate/Cargo.toml --out dist-migrate
+            "crates/ultrafine-migrate/target/$target/release/ultrafine-migrate" \
+              crates/ultrafine-migrate/tests/fixtures/store_v0_2_6 "$RUNNER_TEMP/migrated-$target"
+          done
+
+      - name: Upload the migration tool's macOS wheels
+        uses: actions/upload-artifact@v7
+        with:
+          name: migrate-wheel-macos
+          path: dist-migrate/*.whl
 
       - name: Upload macOS arm64 wheel
         uses: actions/upload-artifact@v7

@@ -36,7 +36,7 @@ You are welcome to comment - the API, the code, the process, the runtime - discu
 
 # VERSIONING
 
-`ultrafine-vec`, `rig-ultrafine` and the Python package `ultrafine-vec` share one version.
+`ultrafine-vec`, `rig-ultrafine`, `ultrafine-migrate` and the Python packages share one version.
 
 - Before 1.0, a minor release (`0.4` to `0.5`) may change the public API; a patch release does not. Before each release, `cargo semver-checks` compares both crates against their last crates.io release.
 - From 0.4.0, a public item is removed or changed incompatibly only after one minor release in which it is deprecated (`#[deprecated]` in Rust, `DeprecationWarning` in Python) and its replacement is named in the deprecation note and in the CHANGELOG `Upgrade` section.

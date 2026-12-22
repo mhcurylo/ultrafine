@@ -384,12 +384,119 @@ print("WHEEL_E2E_OK")
     let _ = fs::remove_dir_all(&tmp);
 }
 
+/// The version in the `[section]` table of a manifest.
+fn manifest_version(path: &Path, section: &str) -> String {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.split(section)
+        .nth(1)
+        .and_then(|table| table.split("\nversion = \"").nth(1))
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("{}: no version in {section}", path.display()))
+        .to_owned()
+}
+
+/// `crates/ultrafine-migrate`, which is outside the workspace: lints, tests, and its wheel
+/// converting stores that the 0.3.2 Python adapters wrote for the current ones. Needs network
+/// access and the current extension in `.venv-test`.
+fn verify_migrate(root: &Path) {
+    let dir = root.join("crates/ultrafine-migrate");
+    let own = manifest_version(&dir.join("Cargo.toml"), "[package]");
+    let workspace = manifest_version(&root.join("Cargo.toml"), "[workspace.package]");
+    if own != workspace {
+        eprintln!("ERROR: ultrafine-migrate is {own}, the workspace is {workspace}");
+        std::process::exit(1);
+    }
+    let cargo = PathBuf::from("cargo");
+    let lint = [
+        "clippy",
+        "--locked",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ];
+    run_cmd_in(root, &dir, &cargo, &["fmt", "--", "--check"], &[]);
+    run_cmd_in(root, &dir, &cargo, &lint, &[]);
+    run_cmd_in(root, &dir, &cargo, &["test", "--locked"], &[]);
+
+    let tmp = env::temp_dir().join(format!("ultrafine_migrate_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let path = |rel: &str| tmp.join(rel).to_string_lossy().into_owned();
+    fs::create_dir_all(tmp.join("new/mem0")).expect("create temp dirs");
+    let maturin = resolve_bin(root, Path::new(".venv-test/bin/maturin"), "maturin");
+    let manifest = "crates/ultrafine-migrate/Cargo.toml";
+    run_cmd(
+        root,
+        &maturin,
+        &[
+            "build",
+            "--release",
+            "--locked",
+            "-m",
+            manifest,
+            "--out",
+            &path("wheels"),
+        ],
+        &[],
+    );
+    let mise = PathBuf::from("mise");
+    let uv = |args: &[&str]| run_cmd(root, &mise, &[&["exec", "--", "uv"], args].concat(), &[]);
+    uv(&["venv", "--python", "3.12", &path("venv")]);
+    uv(&[
+        "pip",
+        "install",
+        "--python",
+        &path("venv/bin/python"),
+        "--no-index",
+        "--find-links",
+        &path("wheels"),
+        "ultrafine-migrate",
+    ]);
+    uv(&[
+        "run",
+        "--no-project",
+        "--python",
+        "3.12",
+        "--with",
+        "ultrafine-vec==0.3.2",
+        "--with",
+        "langchain-core",
+        "--with",
+        "llama-index-core",
+        "--with",
+        "mem0ai",
+        "crates/ultrafine-migrate/tests/adapters/write_v1.py",
+        &path("old"),
+    ]);
+    for store in ["langchain", "llamaindex", "mem0/memories"] {
+        run_cmd(
+            root,
+            &tmp.join("venv/bin/ultrafine-migrate"),
+            &[
+                &path(&format!("old/{store}")),
+                &path(&format!("new/{store}")),
+            ],
+            &[],
+        );
+    }
+    run_cmd(
+        root,
+        &root.join(".venv-test/bin/python"),
+        &[
+            "crates/ultrafine-migrate/tests/adapters/read.py",
+            &path("new"),
+        ],
+        &[],
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 fn main() {
     let root = repo_root();
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage: cargo xtask <verify [--coverage] [--full] [--local-st] | verify-lean | wheel-e2e | bug <new|test>>"
+            "Usage: cargo xtask <verify [--coverage] [--full] [--local-st] | verify-lean | verify-migrate | wheel-e2e | bug <new|test>>"
         );
         std::process::exit(2);
     }
@@ -402,6 +509,7 @@ fn main() {
             }
         }
         "verify-lean" => verify_lean(&root),
+        "verify-migrate" => verify_migrate(&root),
         "wheel-e2e" => wheel_e2e(&root),
         "verify" => {
             let mut coverage = false;
@@ -686,6 +794,7 @@ fn main() {
                     );
                 }
                 wheel_e2e(&root);
+                verify_migrate(&root);
                 // Baseline: the newest crates.io release of each crate. The release type is
                 // read from the version bump, so a `0.x` minor bump may break the API and a
                 // patch bump may not.
