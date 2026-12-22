@@ -1,6 +1,7 @@
 """zvec 0.9 (in-process): Flat FP32, HNSW-f32, HNSW+INT8 (M=32, efC=128), optionally with FP32
 refine. Collections are built once into the index cache and reopened read-only, memory-mapped
-(`mmap=False` loads them into RAM). One `query` runs on the calling thread whatever
+(`mmap=False` loads them into RAM). zvec fixes `enable_mmap` when a collection is created and ignores
+the value given to `open`, so each mode has its own collection. One `query` runs on the calling thread whatever
 `query_threads` (1.00 cores at 1 or 4) and releases the GIL; `query([q1, q2])` fuses vector
 fields into one ranking, so it is not a batch: Q > 1 dispatches the block over a `cores`-thread
 pool. `zvec.init` takes one configuration per process.
@@ -51,10 +52,21 @@ def _index_param(kind: str, metric: str) -> Any:
     raise ValueError(kind)
 
 
+def open_collection(path: Path, mmap: bool) -> Any:
+    """Open read-only; raises if the collection was created in the other `enable_mmap` mode."""
+    import zvec
+
+    col = zvec.open(str(path), zvec.CollectionOption(read_only=True, enable_mmap=mmap))
+    if col.option.enable_mmap != mmap:
+        raise RuntimeError(f"zvec collection {path} has enable_mmap={col.option.enable_mmap}, asked for {mmap}")
+    return col
+
+
 def collection(ds: Dataset, key: str, kind: str, cores: int, int_fields: Mapping[str, np.ndarray] | None = None,
                mmap: bool = True) -> tuple[Any, Path, BuildInfo]:
     """`(collection, dir, build)`: ids `"0".."n-1"`, an inverted index per integer field, built
-    and optimized with `cores` threads under `zvec<version>_<kind>_<key>`, opened read-only."""
+    and optimized with `cores` threads under `zvec<version>_<kind>_<key>` (`_ram` appended for
+    `mmap=False`), opened read-only."""
     from importlib.metadata import version
 
     import zvec
@@ -69,7 +81,7 @@ def collection(ds: Dataset, key: str, kind: str, cores: int, int_fields: Mapping
                     for f in fields],
             vectors=[zvec.VectorSchema(FIELD, zvec.DataType.VECTOR_FP32, ds.dim, index_param=_index_param(kind, ds.metric))],
         )
-        col = zvec.create_and_open(str(d / "col"), schema)
+        col = zvec.create_and_open(str(d / "col"), schema, zvec.CollectionOption(read_only=False, enable_mmap=mmap))
         for s in range(0, ds.n, INSERT_BATCH):
             docs = [zvec.Doc(id=str(i), vectors={FIELD: ds.D[i]}, fields={f: int(v[i]) for f, v in fields.items()})
                     for i in range(s, min(ds.n, s + INSERT_BATCH))]
@@ -80,8 +92,8 @@ def collection(ds: Dataset, key: str, kind: str, cores: int, int_fields: Mapping
         col.flush()
         col.close()
 
-    d, s, bt = cache.dir_cached(f"zvec{version('zvec')}_{kind}_{key}", build, build_threads=cores)
-    col = zvec.open(str(d / "col"), zvec.CollectionOption(read_only=True, enable_mmap=mmap))
+    d, s, bt = cache.dir_cached(f"zvec{version('zvec')}_{kind}_{key}{'' if mmap else '_ram'}", build, build_threads=cores)
+    col = open_collection(d / "col", mmap)
     return col, d / "col", BuildInfo(s, bt, cache.dir_bytes(d / "col") / 1e6, "DISK")
 
 

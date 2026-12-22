@@ -19,16 +19,28 @@ from pathlib import Path
 
 import numpy as np
 
-from ultrafine_vec import VerifiedStore, record_id_from_name
+from ultrafine_vec import UnsupportedFormatError, VerifiedStore, record_id_from_name
 
 CACHE = Path(__file__).resolve().parents[1] / "cache"
 OUT = CACHE / "cloud"
 CHUNK = 50_000
 
 
+def usable(out: Path) -> bool:
+    """True if `out` holds the queries and a store in this build's on-disk format."""
+    if not ((out / "store").exists() and (out / "queries.f32").exists()):
+        return False
+    try:
+        VerifiedStore.open_readonly(out / "store").close()
+    except UnsupportedFormatError:
+        print(f"[stale] {out}: store has another on-disk format, rebuilding")
+        return False
+    return True
+
+
 def prepare(name: str, force: bool) -> None:
     out = OUT / name
-    if (out / "store").exists() and (out / "queries.f32").exists() and not force:
+    if not force and usable(out):
         print(f"[cached] {out}")
         return
     z = np.load(CACHE / f"{name}.npz", allow_pickle=False)

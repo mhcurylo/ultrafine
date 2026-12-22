@@ -67,10 +67,6 @@ impl VectorPart {
         }
         out
     }
-
-    fn norms(&self) -> Vec<u64> {
-        self.recs.iter().map(|r| r.norm_q20).collect()
-    }
 }
 
 #[derive(Clone)]
@@ -262,21 +258,36 @@ impl Vectors {
         Ok(start)
     }
 
-    /// Merge the last Delta part into the one before it while that one is at most twice its
-    /// size and the merged part stays within `PART_MAX`.
-    fn merge_tail(&mut self, threads: Threads) -> Result<()> {
-        while self.parts.len() > 2 {
-            let k = self.parts.len();
-            let (a, b) = (self.parts[k - 2].len(), self.parts[k - 1].len());
-            if a > 2 * b || a + b > PART_MAX {
+    /// Merge the last Delta part into the one before it while that one is at most twice the
+    /// merged size and the result stays within `PART_MAX`. Returns the rows copied.
+    ///
+    /// The target is found from the part lengths first, so each row is quantized at most once
+    /// however many parts merge: the caller holds the writer mutex.
+    fn merge_tail(&mut self, threads: Threads) -> Result<usize> {
+        let mut at = self.parts.len() - 1;
+        let mut merged = self.parts[at].len();
+        while at > 1 {
+            let a = self.parts[at - 1].len();
+            if a > 2 * merged || a + merged > PART_MAX {
                 break;
             }
-            let last = self.parts.pop().expect("k > 2");
-            self.bases.pop();
-            let prev = Arc::make_mut(&mut self.parts[k - 2]);
-            prev.push(&last.padded_rows(), &last.norms(), threads)?;
+            merged += a;
+            at -= 1;
         }
-        Ok(())
+        let copied = merged - self.parts[at].len();
+        if copied == 0 {
+            return Ok(0);
+        }
+        let mut padded = Vec::with_capacity(copied * self.padded_dim());
+        let mut norms = Vec::with_capacity(copied);
+        for p in &self.parts[at + 1..] {
+            padded.extend_from_slice(&p.padded_rows());
+            norms.extend(p.recs.iter().map(|r| r.norm_q20));
+        }
+        self.parts.truncate(at + 1);
+        self.bases.truncate(at + 1);
+        Arc::make_mut(&mut self.parts[at]).push(&padded, &norms, threads)?;
+        Ok(copied)
     }
 
     /// Recompute every record from `norms` (one per slot), e.g. after a compaction.
@@ -583,6 +594,42 @@ mod tests {
                 v.exact_row(slot, &mut scratch),
                 flat.exact_doc_slice(slot, &mut s2)
             );
+        }
+    }
+
+    /// Small parts pile up when every tail is shared after a few rows; the merge that takes them
+    /// all copies each row once.
+    #[test]
+    fn a_long_chain_of_small_parts_merges_in_one_copy() {
+        let mut v = Vectors::new(VerifiedIndex::empty(24).unwrap(), &[]).unwrap();
+        let pd = v.padded_dim();
+        let (chain, per_part) = (300, 4);
+        let all = rows(chain * per_part + 2, pd, 5);
+        let row = |i: usize| &all[i * pd..(i + 1) * pd];
+        let norm = |i: usize| (1u64 << 20) + i as u64;
+        for i in 0..chain * per_part {
+            let _reader = (i % per_part == 0).then(|| v.clone());
+            v.push_batch(row(i), &[norm(i)], None).unwrap();
+        }
+        assert_eq!(v.parts.len(), 1 + chain);
+
+        let n = chain * per_part;
+        let mut part = VectorPart {
+            index: VerifiedIndex::empty(24).unwrap(),
+            recs: Vec::new(),
+        };
+        part.push(&all[n * pd..], &[norm(n), norm(n + 1)], None)
+            .unwrap();
+        v.parts.push(Arc::new(part));
+        v.bases.push(n);
+        v.len += 2;
+        assert_eq!(v.merge_tail(None).unwrap(), n + 2 - per_part);
+
+        assert_eq!((v.parts.len(), v.bases.as_slice()), (2, &[0, 0][..]));
+        let mut scratch = vec![0i16; pd];
+        for i in 0..v.len() {
+            assert_eq!(v.exact_row(i, &mut scratch), row(i));
+            assert_eq!(v.rec(i).norm_q20, norm(i));
         }
     }
 }

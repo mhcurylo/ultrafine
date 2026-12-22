@@ -39,7 +39,7 @@ from ultrafine_vec import VerifiedIndex, VerifiedStore
 
 from harness import metrics
 from harness.adapters import pdx_
-from harness.provenance import hardware, provenance
+from harness.provenance import hardware, provenance, results_dir
 
 
 BENCH_DIR = Path(__file__).resolve().parent
@@ -410,7 +410,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    out_path = CACHE_DIR / "v3_pdx_head_to_head.json"
+    out_path = results_dir() / "v3_pdx_head_to_head.json"
     all_rows: list[dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory(prefix="uf_pdx_") as td:

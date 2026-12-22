@@ -37,7 +37,7 @@ from qdrant_client import models  # noqa: E402
 
 from harness import cache  # noqa: E402
 from harness.adapters import qdrant_ as qd  # noqa: E402
-from harness.provenance import hardware, provenance  # noqa: E402
+from harness.provenance import hardware, provenance, results_dir  # noqa: E402
 import ultrafine_vec as uf  # noqa: E402
 
 CACHE = Path(__file__).resolve().parent / "cache"
@@ -292,7 +292,7 @@ def main() -> None:
                     rows += run(ds, tmp, srv.client)
             finally:
                 srv.stop()
-    out = CACHE / "v4_sparse_hybrid.json"
+    out = results_dir() / "v4_sparse_hybrid.json"
     out.write_text(json.dumps({"hardware": hardware(CORES_DESC), "provenance": provenance(CORES, CORES_DESC), "rrf_k": RRF_K, "prefetch": H, "rows": rows}, indent=2))
     print(f"\n[saved] {out}")
 

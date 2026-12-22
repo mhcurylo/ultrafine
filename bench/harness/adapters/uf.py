@@ -117,9 +117,10 @@ def build_store(ds: Dataset, d: Path, indexes: Mapping[str, PayloadKind] | None 
 
 
 def quantized_mb(ds: Dataset) -> float:
-    """INT8 codes + per-block scales + norms of the quantized index: `n (pad + 4 blocks + 12)`."""
+    """INT8 codes, per-block zero points and steps (2 + 2 B), and per-row `r_l2`, `d_hat_l2`, `u_sq`
+    (4 + 4 + 8 B) of the quantized index: `n (pad + 4 blocks + 16)`."""
     pad = (ds.dim + 31) // 32 * 32
-    return ds.n * (pad + 4 * (pad // 32) + 12) / 1e6
+    return ds.n * (pad + 4 * (pad // 32) + 16) / 1e6
 
 
 def build_index(ds: Dataset, path: Path) -> tuple[VerifiedIndex, BuildInfo]:

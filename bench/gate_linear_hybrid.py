@@ -27,7 +27,7 @@ import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import numpy as np  # noqa: E402
-from harness.provenance import hardware  # noqa: E402
+from harness.provenance import hardware, results_dir  # noqa: E402
 import ultrafine_vec as uf  # noqa: E402
 from bench_sparse_hybrid import CACHE, K, SPARSE_SCALE, load_qrels, ndcg10, rows_of  # noqa: E402
 from kill_linear_hybrid import sparse_scores  # noqa: E402
@@ -105,7 +105,7 @@ def run(ds: str, tmp: Path) -> list[dict]:
 def main() -> None:
     with tempfile.TemporaryDirectory() as t:
         rows = [r for ds in ("scifact", "fiqa") for r in run(ds, Path(t))]
-    out = CACHE / "v4_linear_hybrid.json"
+    out = results_dir() / "v4_linear_hybrid.json"
     out.write_text(json.dumps({"hardware": hardware(CORES_DESC), "k": K, "rows": rows}, indent=2))
     print(f"[saved] {out}")
 

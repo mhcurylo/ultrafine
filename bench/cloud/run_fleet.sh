@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
 # Sequential cloud benchmark fleet: one VM at a time in ZONE via bench/cloud/drive.sh.
-# Each VM builds/fetches, runs Stage 4 against published artifacts, copies results back, deletes
+# Each VM builds/fetches, runs Stage 4 (on the shipped tree, or on a release with UF_VERSION), copies results back, deletes
 # the VM and verifies no orphan disks remain, and archives the run via bench/runs.py archive.
 #   usage: bench/cloud/run_fleet.sh
-#   env: UF_VERSION (default 0.3.2; empty builds ultrafine and rig-ultrafine from the shipped tree), MACHINES (default "arm amd intel"), ZONE (default europe-west4-a),
+#   env: UF_VERSION (default empty: ultrafine and rig-ultrafine are built from the shipped tree;
+#        a release needs a BUNDLE_REF whose bench code uses that release's API), MACHINES (default "arm amd intel"), ZONE (default europe-west4-a),
 #        MAX_HOURS (default 14), DISK_IOPS (default 6000), DISK_THROUGHPUT (default 500),
-#        TAG (default v<UF_VERSION without dots>), STAGE4_ENV (extra env prefix for run_stage4.sh)
+#        TAG (default v<UF_VERSION without dots>, or tree-<commit>), STAGE4_ENV (extra env prefix for run_stage4.sh)
 #        BUNDLE_REF (passed to drive.sh: the bench commit every VM checks out; default main's tip)
 set -u
 cd "$(dirname "$0")/../.."
 
-UF_VERSION=${UF_VERSION-0.3.2}
+UF_VERSION=${UF_VERSION-}
 MACHINES=${MACHINES:-"arm amd intel"}
 ZONE=${ZONE:-europe-west4-a}
 MAX_HOURS=${MAX_HOURS:-14}
 DISK_IOPS=${DISK_IOPS:-6000}
 DISK_THROUGHPUT=${DISK_THROUGHPUT:-500}
-TAG=${TAG:-v${UF_VERSION//./}}
+if [[ -n $UF_VERSION ]]; then
+    TAG=${TAG:-v${UF_VERSION//./}}
+else
+    TAG=${TAG:-tree-$(git rev-parse --short "${BUNDLE_REF:-main}")} || exit 1
+fi
 
 export ZONE MAX_HOURS DISK_IOPS DISK_THROUGHPUT
 CMD="${STAGE4_ENV:+$STAGE4_ENV }UF_PYPI_VERSION=$UF_VERSION UF_CRATES_VERSION=$UF_VERSION bench/cloud/run_stage4.sh"

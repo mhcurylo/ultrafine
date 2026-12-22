@@ -52,6 +52,9 @@ QDRANT_GRPC_PORT = 16338
 # are distinct and delete slots stay inside the base set's second half.
 CHURN_WINDOW_S = 3.0
 MAX_CHURN_OPS = 40_000
+# Operations slower than this are listed one by one (`slow_ops`), so a stall shows next to the p50s.
+SLOW_OP_MS = 50.0
+MAX_SLOW_OPS = 100
 OP_MIX = {"search (filtered, top_k=5)": 0.5, "insert": 0.2, "update (vector + payload)": 0.2, "delete": 0.1}
 
 
@@ -66,6 +69,13 @@ def latency_stats(lats_ms: list[float]) -> dict[str, float]:
         "max_ms": float(arr.max()),
         "qps": 1000.0 / mean_ms if mean_ms > 0 else 0.0,
     }
+
+
+def generation(store: Any) -> int | None:
+    """Generation id of an ultrafine store (one step per checkpoint or compaction), else None."""
+    if not isinstance(store, UltrafineMem0VectorStore) or store._store is None:
+        return None
+    return int(store._store.gen_id)
 
 
 def start_qdrant(storage_dir: Path) -> Server:
@@ -122,6 +132,8 @@ def bench_concurrent_churn(
         op_lats: dict[str, list[float]] = {"search": [], "insert": [], "update": [], "delete": []}
         lat_lock = threading.Lock()
         errors: list[str] = []
+        # (operation, op index, start, end), `perf_counter` seconds.
+        spans: list[tuple[str, int, float, float]] = []
 
         def _exec_op(fn: Any) -> Any:
             if op_lock is None:
@@ -137,6 +149,13 @@ def bench_concurrent_churn(
         def worker(tid: int) -> None:
             local_lats: dict[str, list[float]] = {"search": [], "insert": [], "update": [], "delete": []}
             local_del: list[str] = []
+            local_spans: list[tuple[str, int, float, float]] = []
+
+            def done(op: str, g_idx: int, t0: float) -> None:
+                t1 = time.perf_counter()
+                local_lats[op].append((t1 - t0) * 1000.0)
+                local_spans.append((op, g_idx, t0, t1))
+
             while time.perf_counter() < deadline[0]:
                 g_idx = next(op_counter)
                 if g_idx >= MAX_CHURN_OPS:
@@ -147,7 +166,7 @@ def bench_concurrent_churn(
                         qv = Q[g_idx % len(Q)].tolist()
                         t0 = time.perf_counter()
                         _ = _exec_op(lambda: store.search("agent memory", qv, top_k=5, filters={"user_id": "alice", "agent_id": "planner"}))
-                        local_lats["search"].append((time.perf_counter() - t0) * 1000.0)
+                        done("search", g_idx, t0)
                     elif kind < 7:  # 20% insert
                         idx_e = g_idx
                         uid = extra_ids[idx_e]
@@ -155,7 +174,7 @@ def bench_concurrent_churn(
                         pl = {"data": f"extra {g_idx}", "user_id": "alice", "agent_id": "planner", "created_at": "2024-06-01T00:00:00Z"}
                         t0 = time.perf_counter()
                         _ = _exec_op(lambda: store.insert([vec], payloads=[pl], ids=[uid]))
-                        local_lats["insert"].append((time.perf_counter() - t0) * 1000.0)
+                        done("insert", g_idx, t0)
                     elif kind < 9:  # 20% update (vector + payload)
                         slot = g_idx % (n_base // 2)
                         uid = base_ids[slot]
@@ -163,23 +182,25 @@ def bench_concurrent_churn(
                         pl = {"data": f"updated {g_idx}", "user_id": "alice", "agent_id": "planner", "created_at": "2024-07-01T00:00:00Z"}
                         t0 = time.perf_counter()
                         _ = _exec_op(lambda: store.update(uid, vector=vec, payload=pl))
-                        local_lats["update"].append((time.perf_counter() - t0) * 1000.0)
+                        done("update", g_idx, t0)
                     else:  # 10% delete (disjoint second half)
                         # Distinct per delete: one delete per 10 ops, MAX_CHURN_OPS // 10 <= n_base // 2.
                         slot = (n_base // 2) + g_idx // 10
                         uid = base_ids[slot]
                         t0 = time.perf_counter()
                         _ = _exec_op(lambda: store.delete(uid))
-                        local_lats["delete"].append((time.perf_counter() - t0) * 1000.0)
+                        done("delete", g_idx, t0)
                         local_del.append(uid)
                 except Exception as exc:
                     errors.append(f"{type(exc).__name__}: {exc}")
             with lat_lock:
                 for k_op, vals in local_lats.items():
                     op_lats[k_op].extend(vals)
+                spans.extend(local_spans)
             with del_lock:
                 deleted_ids.extend(local_del)
 
+        gen0 = generation(store)
         t_wall0 = time.perf_counter()
         deadline[0] = t_wall0 + window_s
         with ThreadPoolExecutor(max_workers=n_threads) as pool:
@@ -188,6 +209,12 @@ def bench_concurrent_churn(
                 f.result()
         wall_s = time.perf_counter() - t_wall0
         n_ops = sum(len(v) for v in op_lats.values()) + len(errors)
+        gen1 = generation(store)
+        # An operation in flight at the deadline runs to its end, so `wall_s` can pass the window.
+        # Throughput counts what finished inside the window; the rest is `overrun_s`.
+        span_s = min(wall_s, window_s)
+        in_window = sum(1 for _, _, _, t1 in spans if t1 <= deadline[0])
+        slow = sorted((s for s in spans if (s[3] - s[2]) * 1000.0 > SLOW_OP_MS), key=lambda s: s[2])
 
         # Check zero resurrections on deleted IDs
         resurrected = 0
@@ -206,9 +233,19 @@ def bench_concurrent_churn(
             "window_s": window_s,
             "max_ops": MAX_CHURN_OPS,
             "wall_s": wall_s,
+            "overrun_s": max(0.0, wall_s - window_s),
+            "ops_in_window": in_window,
             "op_mix": OP_MIX,
             "op_counts": {k: len(v) for k, v in op_lats.items()},
-            "ops_per_sec": n_ops / wall_s if wall_s > 0 else 0.0,
+            "ops_per_sec": in_window / span_s if span_s > 0 else 0.0,
+            "slow_op_ms": SLOW_OP_MS,
+            "n_slow_ops": len(slow),
+            "slow_ops": [
+                {"op": op, "op_index": g, "start_s": t0 - t_wall0, "ms": (t1 - t0) * 1000.0}
+                for op, g, t0, t1 in slow[:MAX_SLOW_OPS]
+            ],
+            # Checkpoints plus compactions published in the window; None for other engines.
+            "generations": None if gen0 is None or gen1 is None else gen1 - gen0,
             "errors": len(errors),
             "sample_errors": errors[:3],
             "resurrections": resurrected,
@@ -221,7 +258,10 @@ def bench_concurrent_churn(
         print(
             f"  {name:26s} | ops={n_ops:5d} ({res['ops_per_sec']:7.1f} ops/s) | "
             f"search p50={sch_p50:6.3f}ms | update p50={upd_p50:6.3f}ms | delete p50={del_p50:6.3f}ms | "
+            f"p99 search={res['op_latencies']['search'].get('p99_ms', 0.0):.1f} "
+            f"write={max(res['op_latencies'][k].get('p99_ms', 0.0) for k in ('insert', 'update', 'delete')):.1f}ms | "
             f"max op={max((v.get('max_ms', 0.0) for v in res['op_latencies'].values()), default=0.0):7.1f}ms | "
+            f">{SLOW_OP_MS:.0f}ms={len(slow)} overrun={res['overrun_s']:.2f}s gens={res['generations']} | "
             f"err={len(errors)} res={resurrected}"
         )
         return res

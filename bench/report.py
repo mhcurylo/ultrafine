@@ -762,7 +762,12 @@ def main() -> None:
                     ))
 
             if secs.get("cold"):
-                md.append("#### Fresh-Process Open & RSS (median of runs; warm page cache unless Cache says purged)")
+                md.append("#### Fresh-Process Open & RSS (median of runs)")
+                md.append("")
+                md.append("Δ is growth over the process's RSS before the open. Δ Anon (heap) cannot be reclaimed; Δ File is "
+                          "page cache mapped by the process, which the kernel can reclaim. 1q / 100q: after 1 query / after "
+                          "100 distinct queries. Cached: share of the engine's files in the page cache before the runs "
+                          "(— = not measured).")
                 md.append("")
                 rows = []
                 for (corpus, _), (rid, row) in sorted(
@@ -775,14 +780,17 @@ def main() -> None:
                         (f"{fmt(row.get('load_ms_min'), 1)}–{fmt(row.get('load_ms_max'), 1)} (n={row['runs']})"
                          if "runs" in row else "—"),
                         fmt(row.get("first_q_ms"), 2),
+                        fmt(row.get("rss_anon_delta_mb"), 1),
+                        fmt(row.get("rss_file_delta_1q_mb"), 1),
+                        fmt(row.get("rss_file_delta_100q_mb", row.get("rss_file_delta_mb")), 1),
                         fmt(row.get("rss_delta_load_mb"), 1),
                         fmt(row.get("rss_delta_queries_mb"), 1),
-                        fmt(row.get("rss_anon_delta_mb"), 1),
-                        fmt(row.get("rss_file_delta_mb"), 1),
-                        str(row.get("page_cache", "—")),
+                        fmt(row.get("cached_pct"), 1),
+                        str(row.get("page_cache", "—")) + ("" if "cached_pct" in row else " (unverified)"),
                     ]))
                 md.extend(render_table(
-                    ["Corpus", "Engine", "Load ms", "Load range", "First Q ms", "RSS Load MB", "RSS Query MB", "Anon MB", "File MB", "Cache"],
+                    ["Corpus", "Engine", "Load ms", "Load range", "First Q ms", "Δ Anon MB", "Δ File MB (1q)",
+                     "Δ File MB (100q)", "Δ RSS open MB", "Δ RSS queries MB", "Cached %", "Cache"],
                     rows, dirty_runs,
                 ))
 
@@ -940,10 +948,16 @@ def main() -> None:
                         fmt(ops.get("insert", {}).get("p50_ms"), 2),
                         fmt(ops.get("update", {}).get("p50_ms"), 2),
                         fmt(ops.get("delete", {}).get("p50_ms"), 2),
+                        fmt(ops.get("search", {}).get("p99_ms"), 1),
+                        fmt(max((ops[k]["p99_ms"] for k in ("insert", "update", "delete") if "p99_ms" in ops.get(k, {})), default=None), 1),
+                        fmt(max((v["max_ms"] for v in ops.values() if "max_ms" in v), default=None), 0),
+                        str(row.get("n_slow_ops", "—")),
+                        "—" if row.get("generations") is None else str(row["generations"]),
                         f"{row.get('errors', 0)}/{row.get('resurrections', 0)}",
                     ]))
                 md.extend(render_table(
-                    ["Engine", "Ops/s", "Ops / s window", "Durability", "Search p50", "Insert p50", "Update p50", "Delete p50", "Err/Resurr"],
+                    ["Engine", "Ops/s", "Ops / s window", "Durability", "Search p50", "Insert p50", "Update p50", "Delete p50",
+                     "Search p99", "Write p99 (worst op)", "Max ms", "Ops >50 ms", "Ckpt + compact", "Err/Resurr"],
                     rows, dirty_runs,
                 ))
 

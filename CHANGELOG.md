@@ -30,6 +30,7 @@ Data safety:
 
 Crashes and errors:
 - `VerifiedIndex` compaction panicked on an invalid or repeated row number, and `StoreManager` after a panic in another thread.
+- Writes made while searches or a checkpoint run could stop all other writes for seconds: merging many small in-memory parts quantized the same rows again and again. Each row is quantized at most once per merge.
 - Batched-sync settings were ignored without `fsync_policy="batched"` (Python), and a batch size of 0 was accepted (Rust). Both are errors.
 - Python: out-of-range numbers raise `UltrafineValueError` instead of `OverflowError`.
 - Python: payloads can be any mapping, and columns such as `payloads` any sequence, as the types promised.

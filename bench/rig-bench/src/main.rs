@@ -48,7 +48,7 @@ use rig_ultrafine::UltrafineVectorStore;
 use serde::Serialize;
 use serde_json::json;
 use tempfile::TempDir;
-use ultrafine_vec::{FieldIndexType, ThreadBudget};
+use ultrafine_vec::{Durability, FieldIndexType, ThreadBudget};
 use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore};
 use zip::ZipArchive;
 
@@ -1567,12 +1567,10 @@ async fn run(cli: Cli) -> Result<(), String> {
         for start in (0..n_docs).step_by(25_000) {
             let end = (start + 25_000).min(n_docs);
             let recs: Vec<UpsertRecord> = (start..end)
-                .map(|i| UpsertRecord {
-                    id: Some(i.to_string()),
-                    doc_id: None,
-                    vector: docs_flat[i * dim..(i + 1) * dim].to_vec(),
-                    payload: json!({ "g": (i % MOD_BUCKET) as i64 }),
-                    sparse: None,
+                .map(|i| {
+                    UpsertRecord::new(docs_flat[i * dim..(i + 1) * dim].to_vec())
+                        .with_id(i as u64)
+                        .with_payload(json!({ "g": (i % MOD_BUCKET) as i64 }))
                 })
                 .collect();
             store.upsert(recs).map_err(|e| format!("uf upsert: {e}"))?;
@@ -1582,9 +1580,11 @@ async fn run(cli: Cli) -> Result<(), String> {
         drop(store);
         let budget = ThreadBudget::new(NonZeroUsize::new(cli.cores))
             .map_err(|e| format!("uf budget: {e}"))?;
-        let mmap_store = VerifiedStore::load(&uf_path, true, false)
-            .map_err(|e| format!("uf load: {e}"))?
-            .with_threads(budget);
+        let mmap_store = VerifiedStore::options()
+            .durability(Durability::Manual)
+            .threads(budget)
+            .load(&uf_path)
+            .map_err(|e| format!("uf load: {e}"))?;
         build_s.insert("rig-ultrafine".to_string(), t0.elapsed().as_secs_f64());
         build_threads.insert("rig-ultrafine".to_string(), cli.cores);
 

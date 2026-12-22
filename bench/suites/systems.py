@@ -4,9 +4,13 @@
   (tenant IN 3 of 5 OR category IN all 4)` on arXiv 100k x 768d (bucket = row % 1000), S in
   {0.1, 1, 5, 10, 25, 50, 100}%; engines filter natively (timestamp ranges as `created_ts`
   integers where the engine has no string range). sqlite-vec times its first 25 queries.
-- `cold_start_mmap`: fresh-process open + first query + RSS after 1,000 queries, per engine, in
-  `--cold-runs` subprocesses (median by load time, plus mean / min / max). The files were just
-  written, so this is a warm page cache unless `--cold` (`sudo purge` before each, macOS).
+- `cold_start_mmap`: fresh-process open + first query, per engine, in `--cold-runs` subprocesses
+  (median by load time, plus mean / min / max). RSS deltas from the process's own baseline are
+  sampled after the open, after 1 query (`_1q`), after each distinct query once (`_100q`; every
+  corpus has 100) and after all calls. An engine's files are read into the page cache before each
+  run and `cached_pct` is the resident share measured then (lowest over the runs); the row says
+  "warm page cache" only at >= 99.9%. `--cold` runs `sudo purge` instead (macOS).
+  `ultrafine_index_mmap` ranks by cosine on every corpus, `1M_128d_sift` (L2) included.
 - `churn_compact`: per ultrafine fsync policy (`batched`, `every_op`), 10k mixed ops on 50k x 384d
   (more 2k-op waves until `--churn-min-s` seconds), then `compact()` under an open-loop reader
   (1T every 2 ms, latency from the scheduled time); competitor single-row deletes.
@@ -37,7 +41,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from harness import data, metrics
+from harness import data, metrics, pagecache
 from harness.adapters import Engine
 from harness.provenance import BENCH, DURABILITY, WRITE_POLICY, write_result
 from harness.runner import log, measure, reference, row, take_skipped, want
@@ -226,7 +230,7 @@ def _open(engine: str, path: str, cores: int) -> Callable[[np.ndarray], object]:
         from harness.adapters import zvec_ as zv
 
         zv.init(cores)
-        zc = zvec.open(path, zvec.CollectionOption(read_only=True, enable_mmap=engine == "zvec_mmap"))
+        zc = zv.open_collection(Path(path), engine == "zvec_mmap")
         return lambda q: zc.query(zvec.Query(field_name=zv.FIELD, vector=q), topk=K, output_fields=[])
     raise ValueError(engine)
 
@@ -234,24 +238,33 @@ def _open(engine: str, path: str, cores: int) -> Callable[[np.ndarray], object]:
 def cold_worker(engine: str, path: str, queries: str, n: int, cores: int) -> dict[str, Any]:
     Q = np.load(queries, allow_pickle=False)
     n = min(n, 200) if engine in ("lancedb", "chromadb") else n
+    distinct = min(n, len(Q))
     base, sb = metrics.rss_mb(), metrics.rss_split_mb()
     t0 = time.perf_counter()
     search = _open(engine, path, cores)
     load_ms = (time.perf_counter() - t0) * 1e3
-    loaded = metrics.rss_mb()
+    loaded, sl = metrics.rss_mb(), metrics.rss_split_mb()
     t1 = time.perf_counter()
     search(Q[0])
     first_ms = (time.perf_counter() - t1) * 1e3
-    for i in range(n):
+    s1 = metrics.rss_split_mb()
+    for i in range(distinct):
+        search(Q[i])
+    sd = metrics.rss_split_mb()
+    for i in range(distinct, n):
         search(Q[i % len(Q)])
     after, sa = metrics.rss_mb(), metrics.rss_split_mb()
     r: dict[str, Any] = {"engine": engine, "load_ms": load_ms, "first_q_ms": first_ms, "rss_base_mb": base,
                          "rss_after_load_mb": loaded, "rss_after_queries_mb": after,
-                         "rss_delta_load_mb": max(0.0, loaded - base), "rss_delta_queries_mb": max(0.0, after - loaded)}
+                         "rss_delta_load_mb": max(0.0, loaded - base), "rss_delta_queries_mb": max(0.0, after - loaded),
+                         "calls": n + 1, "distinct_queries": distinct}
     for kind in ("anon", "file"):
         b0, b1 = sb[kind], sa[kind]
         if b0 is not None and b1 is not None:
             r[f"rss_{kind}_after_queries_mb"], r[f"rss_{kind}_delta_mb"] = b1, b1 - b0
+        for when, s in (("load", sl), ("1q", s1), (f"{distinct}q", sd)):
+            if b0 is not None and (v := s[kind]) is not None:
+                r[f"rss_{kind}_delta_{when}_mb"] = v - b0
     return r
 
 
@@ -267,8 +280,7 @@ def cold_corpora() -> list[tuple[str, Callable[[], Dataset], bool]]:
 
 
 def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
-    page = "cold: purged" if a.cold else "warm page cache"
-    print(f"\n== fresh-process open ({page}, {a.cold_runs} runs per engine)", flush=True)
+    print(f"\n== fresh-process open ({'cold: purged' if a.cold else 'files read before each run'}, {a.cold_runs} runs per engine)", flush=True)
     only = {c for c in a.cold_corpora.split(",") if c}
     rows: list[dict[str, Any]] = []
     comp = not a.self_only
@@ -288,9 +300,8 @@ def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
         st.save(str(work / "uf_store"))
         del st
         engines: list[tuple[str, Path]] = [("ultrafine_store_mmap", work / "uf_store")]
-        if ds.metric == "cosine":
-            VerifiedIndex.from_numpy(ds.D).save(str(work / "uf_index"))
-            engines.append(("ultrafine_index_mmap", work / "uf_index"))
+        VerifiedIndex.from_numpy(ds.D).save(str(work / "uf_index"))
+        engines.append(("ultrafine_index_mmap", work / "uf_index"))
         if comp:
             static = static_artifacts(ds, label, cores, with_chroma)
             engines += [("faiss_mmap", static / "faiss.index"), ("faiss_ram", static / "faiss.index"),
@@ -299,28 +310,38 @@ def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
                 engines.append(("chromadb", static / "chroma"))
             from harness.adapters import zvec_ as zv
 
-            zc, zpath, _ = zv.collection(ds, f"cold_{label}", "flat", cores)
-            zc.close()
-            engines += [("zvec_mmap", zpath), ("zvec_ram", zpath)]
+            for eng, mm in (("zvec_mmap", True), ("zvec_ram", False)):
+                zc, zpath, _ = zv.collection(ds, f"cold_{label}", "flat", cores, mmap=mm)
+                zc.close()
+                engines.append((eng, zpath))
         gc.collect()
         for eng, path in engines:
             cmd = [sys.executable, str(BENCH / "run.py"), "systems", "--cores", str(cores),
                    "--cold-worker", eng, str(path), str(q_npy), "1000"]
             runs = []
+            cached = []
             for _ in range(a.cold_runs):
                 if a.cold:
                     subprocess.run(["sudo", "purge"], check=True)
+                else:
+                    pagecache.warm(path)
+                cached.append(pagecache.resident_pct(path))
                 runs.append(json.loads(subprocess.check_output(cmd, text=True).strip().splitlines()[-1]))
             runs.sort(key=lambda r: r["load_ms"])
             res = runs[len(runs) // 2]  # median by load time: the first open after a build pays write-back
+            pct = min(cached)
+            page = "cold: purged" if a.cold else "warm page cache" if pct >= 99.9 else f"partly cached ({pct:.1f}%)"
             fq = sorted(r["first_q_ms"] for r in runs)
             res.update(runs=len(runs), load_ms_min=runs[0]["load_ms"], load_ms_max=runs[-1]["load_ms"],
                        load_ms_mean=statistics.fmean(r["load_ms"] for r in runs),
                        first_q_ms_min=fq[0], first_q_ms_max=fq[-1], first_q_ms_mean=statistics.fmean(fq),
-                       page_cache=page, corpus=label, n_docs=ds.n, dim=ds.dim)
+                       page_cache=page, cached_pct=pct, corpus=label, n_docs=ds.n, dim=ds.dim)
             rows.append(res)
+            split = " / ".join(f"{res[k]:.1f}" if k in res else "n/a" for k in
+                               ("rss_anon_delta_mb", "rss_file_delta_1q_mb", f"rss_file_delta_{res['distinct_queries']}q_mb"))
             print(f"  {label:12s} | {eng:22s} | load {res['load_ms']:7.1f} ms [{res['load_ms_min']:.1f}-{res['load_ms_max']:.1f}] "
-                  f"| 1st q {res['first_q_ms']:6.2f} ms | RSS +{res['rss_delta_load_mb']:.1f} / +{res['rss_delta_queries_mb']:.1f} MB",
+                  f"| 1st q {res['first_q_ms']:6.2f} ms | RSS +{res['rss_delta_load_mb']:.1f} / +{res['rss_delta_queries_mb']:.1f} MB "
+                  f"| anon / file 1q / file {res['distinct_queries']}q: {split} MB | cached {pct:.1f}%",
                   flush=True)
         shutil.rmtree(work, ignore_errors=True)
     return rows
