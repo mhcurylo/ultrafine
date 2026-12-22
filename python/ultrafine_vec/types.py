@@ -312,6 +312,8 @@ class VerifyReport(TypedDict):
     """64 KiB blocks re-hashed against the generation's ``checksums.bin``."""
     wal_frames: int
     wal_torn_tail: bool
+    """The WAL ends in a torn write, cut off on the next writable open. Damage to synced writes
+    makes the WAL's check ``"corrupt"`` instead, if anything was written after that sync."""
     checks: list[FileCheck]
 
 

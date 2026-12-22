@@ -484,7 +484,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let craft_dir = tmp.path().join("craft");
     copy_dir(&base_dir, &craft_dir);
     let mut bad_seq_frame = Vec::new();
-    let body_bad_seq: Vec<u8> = [vec![4u8], 0u64.to_le_bytes().to_vec()].concat();
+    let body_bad_seq: Vec<u8> = [vec![4u8], vec![0u8; 16]].concat();
     bad_seq_frame.extend_from_slice(&(body_bad_seq.len() as u32).to_le_bytes());
     bad_seq_frame.extend_from_slice(&body_bad_seq);
     let crc = crc32fast::hash(&bad_seq_frame);
@@ -499,7 +499,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
 
     // Unknown op_tag with valid CRC and seq=1
     let mut bad_tag = Vec::new();
-    let body_bad_tag: Vec<u8> = [vec![99u8], 1u64.to_le_bytes().to_vec()].concat();
+    let body_bad_tag: Vec<u8> = [vec![99u8], 1u64.to_le_bytes().to_vec(), vec![0u8; 8]].concat();
     bad_tag.extend_from_slice(&(body_bad_tag.len() as u32).to_le_bytes());
     bad_tag.extend_from_slice(&body_bad_tag);
     let crc = crc32fast::hash(&bad_tag);
@@ -516,6 +516,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let mut bad_clear = Vec::new();
     let mut body_clear = vec![4u8];
     body_clear.extend_from_slice(&1u64.to_le_bytes());
+    body_clear.extend_from_slice(&0u64.to_le_bytes());
     body_clear.push(0xAA);
     bad_clear.extend_from_slice(&(body_clear.len() as u32).to_le_bytes());
     bad_clear.extend_from_slice(&body_clear);
@@ -532,9 +533,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
     // Malformed valid-CRC frames testing Cursor bounds, UTF-8, flags, vec_kind, JSON, and dim mismatch
     let hdr = &wal_bytes[..WAL_HEADER_LEN];
     let craft_wal = |tag: u8, seq: u64, payload: &[u8]| -> Vec<u8> {
-        let mut body = Vec::with_capacity(9 + payload.len());
+        let mut body = Vec::with_capacity(17 + payload.len());
         body.push(tag | 0x80); // a one-frame call
         body.extend_from_slice(&seq.to_le_bytes());
+        body.extend_from_slice(&0u64.to_le_bytes()); // durable_seq
         body.extend_from_slice(payload);
         let mut out = hdr.to_vec();
         let mut frame = Vec::with_capacity(4 + body.len() + 4);
@@ -660,6 +662,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let mut frame_dm = Vec::new();
     let mut body_dm = vec![1u8 | 0x80];
     body_dm.extend_from_slice(&2u64.to_le_bytes());
+    body_dm.extend_from_slice(&0u64.to_le_bytes());
     body_dm.extend_from_slice(&p_dim_bad);
     frame_dm.extend_from_slice(&(body_dm.len() as u32).to_le_bytes());
     frame_dm.extend_from_slice(&body_dm);
@@ -688,9 +691,10 @@ fn component_wal_and_manifest_corruption_error_paths() {
     drop(ns);
     let mut wal_noop = wal_header_for(1);
     let append_crafted = |dst: &mut Vec<u8>, tag: u8, seq: u64, payload: &[u8]| {
-        let mut body = Vec::with_capacity(9 + payload.len());
+        let mut body = Vec::with_capacity(17 + payload.len());
         body.push(tag | 0x80); // a one-frame call
         body.extend_from_slice(&seq.to_le_bytes());
+        body.extend_from_slice(&0u64.to_le_bytes()); // durable_seq
         body.extend_from_slice(payload);
         let mut frame = Vec::with_capacity(4 + body.len() + 4);
         frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -863,7 +867,7 @@ fn id_bytes(name: &str) -> [u8; 16] {
 fn wal_header_for(gen_id: u64) -> Vec<u8> {
     let mut h = Vec::with_capacity(16);
     h.extend_from_slice(b"UFW1");
-    h.extend_from_slice(&2u32.to_le_bytes());
+    h.extend_from_slice(&3u32.to_le_bytes());
     h.extend_from_slice(&gen_id.to_le_bytes());
     h
 }

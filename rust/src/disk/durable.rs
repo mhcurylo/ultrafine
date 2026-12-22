@@ -115,15 +115,15 @@ pub(crate) fn sync_all(f: &File) -> io::Result<()> {
     }
 }
 
-/// `File::sync_data` (data only), unless barriers are disabled.
+/// `File::sync_data` (data only), unless barriers are disabled. Returns whether it was issued.
 #[inline]
-pub(crate) fn sync_data(f: &File) -> io::Result<()> {
+pub(crate) fn sync_data(f: &File) -> io::Result<bool> {
     injected()?;
-    if fsync_enabled() {
-        f.sync_data()
-    } else {
-        Ok(())
+    let issue = fsync_enabled();
+    if issue {
+        f.sync_data()?;
     }
+    Ok(issue)
 }
 
 #[cfg(test)]
@@ -138,10 +138,10 @@ mod tests {
         set_fsync_enabled(true);
         assert!(fsync_enabled());
         sync_all(&f).unwrap();
-        sync_data(&f).unwrap();
+        assert!(sync_data(&f).unwrap());
         set_fsync_enabled(false);
         assert!(!fsync_enabled());
         sync_all(&f).unwrap();
-        sync_data(&f).unwrap();
+        assert!(!sync_data(&f).unwrap());
     }
 }

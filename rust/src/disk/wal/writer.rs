@@ -14,6 +14,8 @@ pub struct WalWriter {
     file: File,
     policy: FsyncPolicy,
     next_seq: u64,
+    /// Highest seq a completed sync is known to cover; written into every frame.
+    durable_seq: u64,
     bytes_written: u64,
     ops_written: usize,
     ops_since_sync: usize,
@@ -46,6 +48,7 @@ impl WalWriter {
             file,
             policy,
             next_seq: last_seq + 1,
+            durable_seq: last_seq,
             bytes_written: WAL_HEADER_LEN as u64,
             ops_written: 0,
             ops_since_sync: 0,
@@ -55,7 +58,8 @@ impl WalWriter {
         })
     }
 
-    /// Open an existing validated WAL file at EOF for appending.
+    /// Open an existing validated WAL file, holding `ops_written` frames up to `last_seq`, at EOF
+    /// for appending. Those frames count as not synced until [`Self::flush`].
     pub fn open_existing(
         path: &Path,
         last_seq: u64,
@@ -68,6 +72,7 @@ impl WalWriter {
             file,
             policy,
             next_seq: last_seq + 1,
+            durable_seq: last_seq.saturating_sub(ops_written as u64),
             bytes_written,
             ops_written,
             ops_since_sync: 0,
@@ -93,6 +98,11 @@ impl WalWriter {
     /// deferred `EveryOp` / `Batched`).
     pub(crate) fn try_clone_file(&self) -> Result<File> {
         Ok(self.file.try_clone()?)
+    }
+
+    /// A sync outside this writer covered every frame up to `seq`.
+    pub(crate) fn note_durable(&mut self, seq: u64) {
+        self.durable_seq = self.durable_seq.max(seq);
     }
 
     #[must_use]
@@ -123,7 +133,7 @@ impl WalWriter {
         let mut seq = self.next_seq;
         let mut last_seq = seq;
         for (i, op) in ops.iter().enumerate() {
-            encode_frame_into(&mut buf, seq, op, i + 1 == ops.len());
+            encode_frame_into(&mut buf, seq, self.durable_seq, op, i + 1 == ops.len());
             last_seq = seq;
             seq += 1;
         }
@@ -161,7 +171,9 @@ impl WalWriter {
 
     /// Flush buffered WAL writes via `sync_data()`.
     pub fn flush(&mut self) -> Result<()> {
-        crate::disk::durable::sync_data(&self.file)?;
+        if crate::disk::durable::sync_data(&self.file)? {
+            self.durable_seq = self.next_seq - 1;
+        }
         self.ops_since_sync = 0;
         self.oldest_unsynced = None;
         Ok(())

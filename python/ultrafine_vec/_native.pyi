@@ -428,6 +428,10 @@ class VerifiedStore:
         With ``at_seq``, replay only WAL ops with ``seq <= at_seq`` (a point-in-time view);
         reachable seqs run from the last checkpoint's ``last_seq`` to the final WAL frame.
 
+        A store whose WAL lost synced writes to damage does not open; the error names the last
+        seq before the damage. ``open_readonly(path, at_seq=seq).backup(new_path)`` makes a
+        writable copy up to there.
+
         Any number of read-only handles may coexist, but they exclude (and are excluded by) a
         writer. Never modifies the directory (a torn WAL tail is skipped in memory, not
         repaired). If the directory has no ``.lock`` file, no lock is taken.

@@ -597,6 +597,29 @@ def test_store_verify_reports_and_strict_reads_raise(tmp_path: Path) -> None:
             reopened.get_many([1, 2, 3, 4])
 
 
+def test_damage_to_synced_wal_writes_is_refused_and_recoverable(tmp_path: Path) -> None:
+    store_dir = tmp_path / "wal_store"
+    with VerifiedStore.open_or_create(store_dir, dim=8) as store:
+        for i in range(4):
+            store.upsert(np.eye(8, dtype=np.float32)[i : i + 1], ids=[i])
+    [wal] = store_dir.glob("wal_*.bin")
+    raw = bytearray(wal.read_bytes())
+    raw[len(raw) * 5 // 8] ^= 0x5A  # the third of four equal frames
+    wal.write_bytes(raw)
+
+    report = VerifiedStore.verify_dir(store_dir)
+    assert not report["ok"] and not report["wal_torn_tail"] and report["wal_frames"] == 2
+    for open_store in (VerifiedStore.load, VerifiedStore.open_readonly):
+        with pytest.raises(CorruptIndexError, match="read-only at seq 2 "):
+            open_store(store_dir)
+    assert wal.read_bytes() == raw
+
+    with VerifiedStore.open_readonly(store_dir, at_seq=2) as reader:
+        assert reader.backup(tmp_path / "recovered") == 2
+    with VerifiedStore.load(tmp_path / "recovered") as recovered:
+        assert len(recovered) == 2 and recovered.get(1) and not recovered.get(2)
+
+
 def test_index_load_refuses_a_damaged_file(tmp_path: Path) -> None:
     rng = np.random.default_rng(5)
     rows = rng.standard_normal((40, 32)).astype(np.float32)

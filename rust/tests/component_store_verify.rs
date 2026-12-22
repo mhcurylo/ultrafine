@@ -161,7 +161,8 @@ fn damaged_wal_middle_frame_ends_the_log_and_torn_tail_too() {
     let wal = wal_path(tmp.path());
     let pristine = fs::read(&wal).unwrap();
 
-    // Byte 20 of the frame area sits inside the first (non-final) frame: the log ends before it.
+    // Byte 20 of the frame area sits inside the first frame: the log ends before it. Test builds
+    // skip syncs, so no later frame proves it was synced (`component_wal_damage.rs` turns them on).
     flip_byte(&wal, WAL_HEADER_LEN + 20);
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert!(rep.wal_torn_tail, "{rep:#?}");

@@ -271,6 +271,12 @@ impl StoreOptions {
     /// Open the existing store in `dir` for writing: replay its WAL and truncate a torn
     /// tail.
     ///
+    /// Damage to WAL frames that had been synced is refused with `CorruptWal`, and no file is
+    /// changed, when an intact frame written after that sync follows. The error names the last
+    /// seq `n` that can still be read: `open_readonly_at(dir, n)?.backup(new_dir)` makes a
+    /// writable copy up to there. Without such a later frame the damage cannot be told from a
+    /// torn write, and the log is truncated.
+    ///
     /// # Errors
     /// `Io` with [`std::io::ErrorKind::NotFound`] if `dir` does not exist; `StoreLocked` if
     /// another handle holds `dir`; `DimMismatch` / `InvalidParameter` if a set `dim` /
@@ -319,7 +325,7 @@ impl StoreOptions {
     /// point-in-time view. All mutators fail with `ReadOnlyStore`.
     ///
     /// # Errors
-    /// As [`Self::load`], except that a torn WAL tail is not an error.
+    /// As [`Self::load`].
     pub fn open_readonly(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
         self.readonly(dir.as_ref(), None)
     }
@@ -330,11 +336,13 @@ impl StoreOptions {
     ///
     /// Reachable sequence numbers are `[base, last]`: `base` is the generation's checkpoint
     /// seq (history before the last checkpoint/compaction is not retained) and `last` the
-    /// final intact WAL frame. `last_seq()` of the handle reports the applied seq.
+    /// final WAL frame of the intact calls, also when a damaged frame follows them. `last_seq()`
+    /// of the handle reports the applied seq.
     ///
     /// # Errors
     /// `InvalidParameter` if `at_seq` is outside `[base, last]` or inside a multi-record
-    /// call; plus every error of [`Self::open_readonly`].
+    /// call; `CorruptWal` if it lies past damage to synced frames; plus every other error of
+    /// [`Self::open_readonly`].
     pub fn open_readonly_at(self, dir: impl AsRef<Path>, at_seq: u64) -> Result<VerifiedStore> {
         self.readonly(dir.as_ref(), Some(at_seq))
     }

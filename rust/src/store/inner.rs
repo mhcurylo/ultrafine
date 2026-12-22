@@ -157,6 +157,7 @@ pub(super) fn append_frames(
 ) -> Result<Appended> {
     sync.check()?;
     let mut wal = wal.lock().unwrap_or_else(PoisonError::into_inner);
+    wal.note_durable(sync.synced_seq());
     let last_seq = wal.append_batch(ops).map_err(|e| sync.poison(e))?;
     sync.note_appended(last_seq);
     Ok(Appended {

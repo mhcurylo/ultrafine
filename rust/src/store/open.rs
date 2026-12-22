@@ -9,7 +9,7 @@ use super::persist::fresh_layout_epoch;
 use super::write::resolve_sparse_scale;
 use crate::disk::config::StoreConfig;
 use crate::disk::manifest::{read_manifest, write_manifest_atomic};
-use crate::disk::wal::{DirLock, WalWriter, replay_wal_with};
+use crate::disk::wal::{DirLock, WalWriter, repair_wal, scan_wal};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::{MetaLayers, MetadataIndex};
 use crate::payload::PayloadStore;
@@ -115,6 +115,12 @@ impl VerifiedStore {
             Some(DirLock::acquire(dir_path)?)
         };
         let manifest = read_manifest(dir_path)?;
+        // Before anything is written: a store refused for its WAL keeps every file as it is.
+        let wal_path = dir_path.join(&manifest.wal_file);
+        let mut replay = scan_wal(&wal_path, manifest.gen_id, manifest.last_seq)?;
+        if at_seq.is_none_or(|n| n > replay.last_seq) {
+            replay.check_damage()?;
+        }
         if !read_only {
             crate::disk::manifest::cleanup_at_open(dir_path, &manifest)?;
         }
@@ -122,9 +128,6 @@ impl VerifiedStore {
         let loaded = load_layout(dir_path, &manifest, use_mmap)?;
         let live_count = loaded.ids.len() - loaded.tombstones.count_ones_range(0..loaded.ids.len());
         let meta_index = index_payloads(&loaded)?;
-        let wal_path = dir_path.join(&manifest.wal_file);
-        let mut replay =
-            replay_wal_with(&wal_path, manifest.gen_id, manifest.last_seq, !read_only)?;
         if let Some(n) = at_seq {
             if n < manifest.last_seq || n > replay.last_seq {
                 return Err(UltrafineError::InvalidParameter(format!(
@@ -146,13 +149,10 @@ impl VerifiedStore {
             replay.last_seq = n;
         }
         let replayed_ops = replay.ops.len();
-        let applied_wal_len = read_only.then(|| {
-            replay
-                .frame_ends
-                .last()
-                .copied()
-                .unwrap_or(crate::disk::wal::WAL_HEADER_LEN as u64)
-        });
+        let applied_wal_len = read_only.then(|| replay.valid_len());
+        if !read_only {
+            repair_wal(&wal_path, manifest.gen_id, &replay)?;
+        }
 
         let max_norm_q20 = loaded.norms.iter().copied().max().unwrap_or(0);
         let layout_epoch = fresh_layout_epoch();

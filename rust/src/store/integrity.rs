@@ -4,7 +4,7 @@ use super::types::{CheckStatus, FileCheck, VerifyReport};
 use crate::disk::checksum;
 use crate::disk::manifest::{delta_dir_name, gen_dir_name, read_manifest};
 use crate::disk::segment::{self, SEGMENT_FILE};
-use crate::disk::wal::replay_wal_with;
+use crate::disk::wal::scan_wal;
 use crate::engine::{UfvCheck, VerifiedIndex};
 use crate::error::{Result, UltrafineError};
 use crate::payload::{PayloadSpan, PayloadStore};
@@ -154,24 +154,33 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
         verify_segment(dir, &name, &mut next_from, &mut report);
     }
 
-    // WAL tail: header, every frame's CRC32, sequence monotonicity and op decoding.
+    // WAL: header, every frame's CRC32, sequence numbers and op decoding, and whether a bad
+    // frame had been synced.
     let wal_path = dir.join(&m.wal_file);
-    match replay_wal_with(&wal_path, m.gen_id, m.last_seq, false) {
+    match scan_wal(&wal_path, m.gen_id, m.last_seq) {
         Ok(r) => {
             report.wal_frames = r.ops.len();
-            report.wal_torn_tail = r.truncated_tail;
-            report.checks.push(FileCheck {
-                file: m.wal_file.clone(),
-                status: CheckStatus::Ok,
-                detail: if r.truncated_tail {
-                    format!(
-                        "{} frames, last_seq {}; torn tail (truncated on next writable open)",
-                        r.ops.len(),
-                        r.last_seq
-                    )
-                } else {
-                    format!("{} frames, last_seq {}", r.ops.len(), r.last_seq)
-                },
+            report.wal_torn_tail = r.truncated_tail && r.damage.is_none();
+            report.checks.push(match r.check_damage() {
+                Err(e) => check_from_err(m.wal_file.clone(), &e),
+                Ok(()) => {
+                    let mut detail = format!("{} frames, last_seq {}", r.ops.len(), r.last_seq);
+                    if r.truncated_tail {
+                        detail += "; torn tail (truncated on next writable open)";
+                    }
+                    if r.unproven_frames > 0 {
+                        detail += &format!(
+                            ", which holds {} intact frames after a bad one that is not known to \
+                             have been synced",
+                            r.unproven_frames
+                        );
+                    }
+                    FileCheck {
+                        file: m.wal_file.clone(),
+                        status: CheckStatus::Ok,
+                        detail,
+                    }
+                }
             });
         }
         Err(UltrafineError::CorruptWal(msg)) if !wal_path.exists() => {

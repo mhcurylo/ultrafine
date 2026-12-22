@@ -134,7 +134,10 @@ pub enum UltrafineError {
         reason: String,
     },
 
-    /// A WAL frame inside the log (not a torn tail) failed its length, CRC32 or decoding check.
+    /// The WAL lost writes that had been synced: a damaged frame is followed by an intact one
+    /// written after its sync. The message names the last seq that can still be read, with
+    /// `StoreOptions::open_readonly_at`. Also a missing WAL file, a header that does not match,
+    /// and a frame that passes its CRC32 but cannot be decoded.
     #[error("corrupt WAL: {0}")]
     CorruptWal(String),
 

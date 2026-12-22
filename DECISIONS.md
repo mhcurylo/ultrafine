@@ -900,3 +900,11 @@ Amends D-131.
 **Rejected:** deferring it to a later format change (the user's call: one break); checking the trailer in stores too (a second pass over the same bytes); requiring unit-norm rows on load (`from_i16_in_memory` accepts other rows; the store checks its own); a reader for version 3 (D-131: the engine keeps no old readers).
 **Costs:** A CRC finds damage, not an edit that recomputes it. Files from others must be trusted. `ultrafine-migrate` does not convert standalone index directories.
 **Refs:** `rust/src/engine/ufv.rs`, `rust/tests/component_persistence.rs`, `rust/tests/component_store_checksums.rs`.
+
+## D-133 IMPLEMENTED: Every WAL frame records what was synced before it; damage to synced frames is refused (2026-12-22)
+Amends D-012, D-103 (WAL recovery rule).
+**Decision:** WAL version 3 adds `durable_seq` to every frame: the highest seq a completed sync covered when the frame was written. The log still ends at the first incomplete, impossible or CRC-failing frame. The bytes after it are then searched for an intact frame whose `durable_seq` reaches the bad one. If there is one, synced writes were damaged: a writable or read-only open fails with `CorruptWal` before any file is changed, and `verify` reports the log as corrupt. If there is none, it is a torn tail as before. Recovery is `open_readonly_at(dir, n)` plus `backup(new_dir)`, where the error names `n`, the end of the last complete call.
+**Why:** D-103's rule dropped synced writes without an error. Flipping one byte in the middle of a log of 100 records kept 49 and cut the file from 6416 to 3152 bytes on open.
+**Rejected:** refusing whenever any intact frame follows a bad one, without a format change: a power loss can keep later frames and lose earlier ones of the same unsynced write, under `EveryOp` too (a call of several records is one write), so ordinary crashes would be refused. Deciding by `FsyncPolicy`: the policy of the writer is not on disk. A lossy open mode or an in-place repair function: `backup` recovers without touching the original.
+**Costs:** 8 bytes per frame. Damage to the last synced frames is not detected when nothing was written after their sync. With `set_fsync_enabled(false)` nothing counts as synced.
+**Refs:** `rust/src/disk/wal/{frame,replay}.rs`, `rust/tests/component_wal_damage.rs`; D-026.

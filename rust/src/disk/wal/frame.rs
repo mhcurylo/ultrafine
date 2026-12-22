@@ -1,12 +1,25 @@
 //! `UFW1` frame encoding and decoding.
+//!
+//! Frame: `u32 body_len | u8 op_tag | u64 seq | u64 durable_seq | op payload | u32 crc32`,
+//! little-endian; `body_len` counts from `op_tag` to the end of the payload, the CRC covers every
+//! byte before it. Within one file `seq` grows by one per frame.
+//!
+//! `durable_seq` is the highest seq a completed sync covered when the frame was written. A power
+//! loss can persist any subset of the bytes written since the last sync, so an intact frame after
+//! a damaged one does not by itself prove damage to synced data; one whose `durable_seq` reaches
+//! the damaged frame does.
 
 use crate::error::{Result, UltrafineError};
 use crate::record_id::RecordId;
 use crate::sparse::SparseVector;
 
 pub const WAL_MAGIC: &[u8; 4] = b"UFW1";
-pub const WAL_VERSION: u32 = 2;
+pub const WAL_VERSION: u32 = 3;
 pub const WAL_HEADER_LEN: usize = 16;
+/// `op_tag`, `seq` and `durable_seq`.
+const BODY_HEAD_LEN: usize = 1 + 8 + 8;
+/// Length of the shortest frame (`Clear`).
+pub(super) const MIN_FRAME_LEN: usize = 4 + BODY_HEAD_LEN + 4;
 const OP_UPSERT: u8 = 1;
 const OP_DELETE: u8 = 2;
 const OP_UPDATE_PAYLOAD: u8 = 3;
@@ -63,6 +76,19 @@ pub(super) fn wal_header(gen_id: u64) -> [u8; WAL_HEADER_LEN] {
     hdr
 }
 
+/// Whether `bytes` starts with the header of generation `gen_id`; `false` when the file ends
+/// inside a header that matches so far.
+pub(super) fn wal_header_matches(bytes: &[u8], gen_id: u64) -> Result<bool> {
+    let header = wal_header(gen_id);
+    let n = bytes.len().min(WAL_HEADER_LEN);
+    if bytes[..n] != header[..n] {
+        return Err(UltrafineError::CorruptWal(
+            "WAL header magic/version/gen_id mismatch".to_string(),
+        ));
+    }
+    Ok(n == WAL_HEADER_LEN)
+}
+
 fn push_len_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
     let len = bytes.len() as u32;
     buf.extend_from_slice(&len.to_le_bytes());
@@ -70,8 +96,7 @@ fn push_len_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 pub(super) fn frame_len(op: &WalOp) -> usize {
-    // 4-byte body_len + 1-byte op_tag + 8-byte seq + 4-byte crc32
-    const BASE: usize = 4 + 1 + 8 + 4;
+    const BASE: usize = MIN_FRAME_LEN;
     const ID: usize = 16;
     match op {
         WalOp::Upsert {
@@ -96,7 +121,14 @@ pub(super) fn frame_len(op: &WalOp) -> usize {
     }
 }
 
-pub(super) fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp, call_end: bool) {
+pub(super) fn encode_frame_into(
+    dst: &mut Vec<u8>,
+    seq: u64,
+    durable_seq: u64,
+    op: &WalOp,
+    call_end: bool,
+) {
+    debug_assert!(durable_seq < seq);
     let expected_len = frame_len(op);
     dst.reserve(expected_len);
     let start = dst.len();
@@ -111,6 +143,7 @@ pub(super) fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp, call_en
     };
     dst.push(if call_end { tag | CALL_END } else { tag });
     dst.extend_from_slice(&seq.to_le_bytes());
+    dst.extend_from_slice(&durable_seq.to_le_bytes());
 
     match op {
         WalOp::Upsert {
@@ -161,6 +194,54 @@ pub(super) fn encode_frame_into(dst: &mut Vec<u8>, seq: u64, op: &WalOp, call_en
     let crc = crc32fast::hash(&dst[start..]);
     dst.extend_from_slice(&crc.to_le_bytes());
     debug_assert_eq!(dst.len() - start, expected_len);
+}
+
+/// The fixed fields of a frame that fits in the bytes it was parsed from; its CRC is unchecked.
+pub(super) struct FrameHead {
+    body_len: usize,
+    pub(super) tag: u8,
+    pub(super) seq: u64,
+    pub(super) durable_seq: u64,
+}
+
+impl FrameHead {
+    /// `None` when `bytes`, from the frame's first byte to the end of the file, cannot hold the
+    /// frame, or its length is below the minimum (zero fill reads as 0).
+    pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < MIN_FRAME_LEN {
+            return None;
+        }
+        let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let body_len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        (BODY_HEAD_LEN..=bytes.len() - 8)
+            .contains(&body_len)
+            .then(|| Self {
+                body_len,
+                tag: bytes[4],
+                seq: u64_at(5),
+                durable_seq: u64_at(13),
+            })
+    }
+
+    /// Bytes of the whole frame.
+    pub(super) fn frame_len(&self) -> usize {
+        4 + self.body_len + 4
+    }
+
+    /// Whether the CRC of the frame starting at `bytes[0]` matches.
+    pub(super) fn crc_ok(&self, bytes: &[u8]) -> bool {
+        let (covered, crc) = bytes[..self.frame_len()].split_at(4 + self.body_len);
+        crc32fast::hash(covered).to_le_bytes() == crc
+    }
+
+    /// The op payload of the frame starting at `bytes[0]`.
+    pub(super) fn payload<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[4 + BODY_HEAD_LEN..4 + self.body_len]
+    }
+
+    pub(super) fn known_tag(&self) -> bool {
+        matches!(self.tag & !CALL_END, OP_UPSERT..=OP_CLEAR)
+    }
 }
 
 struct Cursor<'a> {

@@ -27,6 +27,9 @@ use crate::error::{Result, UltrafineError};
 pub(crate) struct WalSync {
     poisoned: AtomicBool,
     appended: AtomicU64,
+    /// Highest seq covered by a sync that was issued (`durable` also advances while
+    /// `set_fsync_enabled(false)` skips them).
+    synced_seq: AtomicU64,
     state: Mutex<SyncState>,
     synced: Condvar,
 }
@@ -71,6 +74,11 @@ impl WalSync {
     /// Frames up to `seq` are fully written to the WAL file (called under the store lock).
     pub(crate) fn note_appended(&self, seq: u64) {
         self.appended.store(seq, Ordering::Release);
+    }
+
+    /// Highest seq a sync led by [`Self::wait_durable`] is known to cover.
+    pub(crate) fn synced_seq(&self) -> u64 {
+        self.synced_seq.load(Ordering::Acquire)
     }
 
     /// Everything up to `durable` is on stable storage; sync `file` from now on (`None`: no
@@ -141,18 +149,24 @@ impl WalSync {
             let started = Instant::now();
             let res = file
                 .as_deref()
-                .map_or(Ok(()), crate::disk::durable::sync_data);
+                .map_or(Ok(false), crate::disk::durable::sync_data);
             let took = started.elapsed();
             st = self.state();
             st.syncing = false;
             st.cohort = st.inside;
             st.last_sync = took;
             self.synced.notify_all();
-            if let Err(e) = res {
-                let err = UltrafineError::Io(e);
-                st.reason.get_or_insert_with(|| err.to_string());
-                self.poisoned.store(true, Ordering::Release);
-                return Err(err);
+            match res {
+                Ok(true) => {
+                    self.synced_seq.fetch_max(target, Ordering::AcqRel);
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    let err = UltrafineError::Io(e);
+                    st.reason.get_or_insert_with(|| err.to_string());
+                    self.poisoned.store(true, Ordering::Release);
+                    return Err(err);
+                }
             }
             st.durable = st.durable.max(target);
         }
