@@ -3,8 +3,7 @@
 Converts a store written by `ultrafine-vec` 0.2.x or 0.3.x to the on-disk format of 0.4.0, which does not open older stores.
 
 ```sh
-uvx ultrafine-migrate SRC DST        # Python
-cargo install ultrafine-migrate      # Rust
+cargo install --git https://github.com/mhcurylo/ultrafine --tag v0.4.0 ultrafine-migrate
 ultrafine-migrate SRC DST
 ```
 

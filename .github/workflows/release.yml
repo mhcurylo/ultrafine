@@ -115,65 +115,68 @@ jobs:
             cargo publish -p rig-ultrafine
           fi
 
-  # Apart from the main packages, so that a failure here cannot hold them back.
-  publish-migrate-pypi:
-    if: github.event_name == 'push' || !inputs.dry_run
-    needs: [publish-pypi]
-    name: publish-migrate-pypi
-    runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: migrate-wheel-*
-          path: dist
-          merge-multiple: true
-      - run: ls -la dist
-      - uses: pypa/gh-action-pypi-publish@release/v1
-
-  publish-migrate-crate:
-    if: github.event_name == 'push' || !inputs.dry_run
-    needs: [publish-crates]
-    name: publish-migrate-crate
-    runs-on: ubuntu-latest
-    environment: crates-io
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Exchange OIDC token for crates.io publish token
-        id: crates_auth
-        continue-on-error: true
-        uses: rust-lang/crates-io-auth-action@v1
-      - name: Publish ultrafine-migrate (skip if already published)
-        env:
-          OIDC_TOKEN: ${{ steps.crates_auth.outputs.token }}
-          FALLBACK_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          set -euo pipefail
-          cd crates/ultrafine-migrate
-          # Trusted publishing works only for a crate that exists.
-          if curl -sf https://crates.io/api/v1/crates/ultrafine-migrate >/dev/null; then
-            TOKEN="${OIDC_TOKEN:-$FALLBACK_TOKEN}"
-          else
-            TOKEN="$FALLBACK_TOKEN"
-          fi
-          if [ -z "$TOKEN" ]; then
-            echo "::error::No usable crates.io token. For the first version, run 'cargo publish' by hand in crates/ultrafine-migrate at this tag, then add release.yml as its trusted publisher"
-            exit 1
-          fi
-          export CARGO_REGISTRY_TOKEN="$TOKEN"
-          VER="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
-          if curl -sf "https://crates.io/api/v1/crates/ultrafine-migrate/$VER" >/dev/null; then
-            echo "ultrafine-migrate $VER is already published on crates.io; skipping."
-          else
-            cargo publish
-          fi
+  # Disabled: `ultrafine-migrate` is not on PyPI or crates.io. The first crates.io version has to be
+  # published by hand, and PyPI needs a pending publisher (release.yml, environment `pypi`).
+  #
+  # # Apart from the main packages, so that a failure here cannot hold them back.
+  # publish-migrate-pypi:
+  #   if: github.event_name == 'push' || !inputs.dry_run
+  #   needs: [publish-pypi]
+  #   name: publish-migrate-pypi
+  #   runs-on: ubuntu-latest
+  #   environment: pypi
+  #   permissions:
+  #     contents: read
+  #     id-token: write
+  #   steps:
+  #     - uses: actions/download-artifact@v8
+  #       with:
+  #         pattern: migrate-wheel-*
+  #         path: dist
+  #         merge-multiple: true
+  #     - run: ls -la dist
+  #     - uses: pypa/gh-action-pypi-publish@release/v1
+  #
+  # publish-migrate-crate:
+  #   if: github.event_name == 'push' || !inputs.dry_run
+  #   needs: [publish-crates]
+  #   name: publish-migrate-crate
+  #   runs-on: ubuntu-latest
+  #   environment: crates-io
+  #   permissions:
+  #     contents: read
+  #     id-token: write
+  #   steps:
+  #     - uses: actions/checkout@v7
+  #     - uses: dtolnay/rust-toolchain@stable
+  #     - name: Exchange OIDC token for crates.io publish token
+  #       id: crates_auth
+  #       continue-on-error: true
+  #       uses: rust-lang/crates-io-auth-action@v1
+  #     - name: Publish ultrafine-migrate (skip if already published)
+  #       env:
+  #         OIDC_TOKEN: ${{ steps.crates_auth.outputs.token }}
+  #         FALLBACK_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+  #       run: |
+  #         set -euo pipefail
+  #         cd crates/ultrafine-migrate
+  #         # Trusted publishing works only for a crate that exists.
+  #         if curl -sf https://crates.io/api/v1/crates/ultrafine-migrate >/dev/null; then
+  #           TOKEN="${OIDC_TOKEN:-$FALLBACK_TOKEN}"
+  #         else
+  #           TOKEN="$FALLBACK_TOKEN"
+  #         fi
+  #         if [ -z "$TOKEN" ]; then
+  #           echo "::error::No usable crates.io token. For the first version, run 'cargo publish' by hand in crates/ultrafine-migrate at this tag, then add release.yml as its trusted publisher"
+  #           exit 1
+  #         fi
+  #         export CARGO_REGISTRY_TOKEN="$TOKEN"
+  #         VER="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+  #         if curl -sf "https://crates.io/api/v1/crates/ultrafine-migrate/$VER" >/dev/null; then
+  #           echo "ultrafine-migrate $VER is already published on crates.io; skipping."
+  #         else
+  #           cargo publish
+  #         fi
 
   github-release:
     if: github.event_name == 'push' || !inputs.dry_run

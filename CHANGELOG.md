@@ -50,7 +50,7 @@ Crashes and errors:
 - `score` and `raw_score` change in their last digits. `state_hash` changes for every store.
 
 ### Added
-- `ultrafine-migrate`, a command-line tool on crates.io and PyPI that converts stores of `0.2.x` and `0.3.x`.
+- `ultrafine-migrate`, a command-line tool, installed from the repository, that converts stores of `0.2.x` and `0.3.x`.
 - Python: filters can be plain dicts. Type checkers catch a wrong `op`, key or value (`FilterDict`).
 - Python: every type in the signatures can be imported from `ultrafine_vec`, `help()` shows the documentation, and paths can be `pathlib.Path`.
 - Python: `search_batch` takes every option of `search`, and `search_mmr` takes thresholds and `dedup_by_doc_id`.
@@ -62,7 +62,7 @@ Crashes and errors:
 - Rust: every public item is documented, with the errors it returns.
 
 ### Upgrade
-1. Convert every store into a new directory: `uvx ultrafine-migrate OLD NEW`, or `cargo install ultrafine-migrate`. Vectors, payloads, metadata, indexes and expired records carry over exactly, the old store is not modified, and the new one appears only after every record was compared. Rebuilding from source data also works.
+1. Convert every store into a new directory: `cargo install --git https://github.com/mhcurylo/ultrafine --tag v0.4.0 ultrafine-migrate`, then `ultrafine-migrate OLD NEW`. Vectors, payloads, metadata, indexes and expired records carry over exactly, the old store is not modified, and the new one appears only after every record was compared. Rebuilding from source data also works.
 2. Check L2 thresholds. `threshold_on_raw` on an L2 store, and LangChain's `score_threshold` there, return the near records instead of the far ones, without an error.
 3. Convert ids in your code. Results hold `int` or `uuid.UUID`. For other strings use `record_id_from_name(name)`, and keep the name in the payload if you need it back. `ultrafine-migrate` applies the same rule and writes the old names to `NEW.ids.jsonl`.
 4. Check bulk writers. Each write is synced to disk by default. Use `durability="manual"` with `checkpoint()`, or a batched `fsync_policy`, for the earlier speed.
