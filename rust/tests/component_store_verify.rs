@@ -401,7 +401,7 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
     assert_eq!((checked, errors.len(), total), (CHECKPOINTED, 0, 1));
     drop(disk);
 
-    // Filtered strict list hits the damaged payload while evaluating an unindexed predicate.
+    // A filter on an unindexed key reads every payload, so it fails each time, for any limit.
     let store = VerifiedStore::options()
         .mmap(false)
         .durability(Durability::Manual)
@@ -409,7 +409,8 @@ fn verify_catches_valid_crc_bad_json_missing_state_and_filtered_strict_reads() {
         .unwrap();
     let f = ultrafine_vec::FilterExpr::from_json(r#"{"op":"gte","key":"k","value":0}"#).unwrap();
     assert!(store.list(Some(&f), None).is_err());
-    assert_eq!(store.list(Some(&f), Some(0)).unwrap().len(), 0);
+    assert!(store.list(Some(&f), Some(0)).is_err());
+    assert_eq!(store.list(None, Some(0)).unwrap().len(), 0);
     drop(store);
     fs::write(&payloads, &pristine).unwrap();
     let store = VerifiedStore::options()

@@ -240,14 +240,19 @@ pub(super) struct FetchPlan {
 }
 
 impl StoreInner {
-    /// Create and fill the payload index `field` of `kind` over every live slot.
+    /// Create and fill the payload index `field` of `kind` over every live slot. On an unreadable
+    /// payload `field` is left without an index: a partial one would hide records from filters.
     pub(super) fn build_payload_index(&mut self, field: &str, kind: FieldIndexType) -> Result<()> {
-        let meta = Arc::make_mut(&mut self.meta_index).create_empty_field(field.to_string(), kind);
-        for slot in meta.live_slots_vec() {
+        let layers = Arc::make_mut(&mut self.meta_index);
+        let meta = layers.create_empty_field(field.to_string(), kind);
+        let filled = meta.live_slots_vec().into_iter().try_for_each(|slot| {
             self.payloads
-                .with_value(slot, |p| meta.index_slot_for_field(field, slot, p))?;
+                .with_value(slot, |p| meta.index_slot_for_field(field, slot, p))
+        });
+        if filled.is_err() {
+            layers.drop_field(field);
         }
-        Ok(())
+        filled
     }
 
     /// Index every key `expr` uses that has no payload index ([`MetaLayers::missing_indexes`]).

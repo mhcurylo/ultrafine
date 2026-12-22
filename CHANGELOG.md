@@ -26,6 +26,7 @@ Data safety:
 - `rig-ultrafine`: inserting a document with an integer `id` again added a copy. It replaces the document, as with a string `id`. Any other `id`, such as `7.5` or a list, is refused; a missing or null one still gets a random id.
 - `StoreManager` accepted collection names such as `""` or `"../x"`: it could write outside its directory, and `delete_collection("")` deleted the whole directory. Such names are refused. Two collections with the same internal name no longer overwrite each other, and creating an existing collection with another `dim` or `metric` fails.
 - Rust reads returned an empty payload or nothing for damaged data. They return an error.
+- After a filter on an unindexed key failed on a damaged payload, later searches with that filter silently missed records. Each of them fails until the payload is replaced.
 - Payloads that were not JSON objects were accepted. They are refused. The same holds for `rig-ultrafine` documents, such as a plain `String`.
 
 Crashes and errors:
