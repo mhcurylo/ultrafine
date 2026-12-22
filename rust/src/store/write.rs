@@ -82,6 +82,34 @@ impl VerifiedStore {
     /// handle that cannot write, and with `Io` when the WAL append or sync fails, which poisons
     /// the handle.
     pub fn upsert<T: FloatElem>(&self, records: Vec<UpsertRecord<T>>) -> Result<Vec<RecordId>> {
+        self.replace_documents(&[], records)
+    }
+
+    /// [`Self::upsert`] that also deletes every other record of `doc_ids`, as one write: searches
+    /// and a store reopened after a crash see all of it or none, and on an error nothing is
+    /// deleted or written.
+    ///
+    /// For the `rig-ultrafine` adapter; not covered by semantic versioning.
+    ///
+    /// # Errors
+    /// Those of [`Self::upsert`].
+    #[doc(hidden)]
+    pub fn replace_documents<T: FloatElem>(
+        &self,
+        doc_ids: &[String],
+        records: Vec<UpsertRecord<T>>,
+    ) -> Result<Vec<RecordId>> {
+        let doc_ids: HashSet<&str> = doc_ids.iter().map(String::as_str).collect();
+        if records.is_empty() && !doc_ids.is_empty() {
+            self.mutate(
+                |guard| {
+                    guard.ensure_writable()?;
+                    plan_tombstones(guard, guard.doc_slots_except(&doc_ids, &[]))
+                },
+                |guard, slots| guard.tombstone_slots(&slots),
+            )?;
+            return Ok(Vec::new());
+        }
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
@@ -135,8 +163,10 @@ impl VerifiedStore {
                     .map(|rec| rec.id.unwrap_or_else(RecordId::random))
                     .collect();
                 guard.precheck_overwrite_payloads(&ids)?;
+                let stale = guard.doc_slots_except(&doc_ids, &ids);
+                guard.precheck_slot_payloads(stale.iter().copied())?;
 
-                let wal_ops: Vec<WalOp> = if guard.logs_to_wal() {
+                let mut wal_ops: Vec<WalOp> = if guard.logs_to_wal() {
                     let build_op = |((rec, &id), (padded, &norm)): OpInput<'_, T>| WalOp::Upsert {
                         id,
                         doc_id: rec.doc_id.clone(),
@@ -171,12 +201,17 @@ impl VerifiedStore {
                 } else {
                     Vec::new()
                 };
+                if guard.logs_to_wal() {
+                    wal_ops.extend(stale.iter().map(|&slot| WalOp::Delete {
+                        id: guard.slot_to_id[slot],
+                    }));
+                }
                 Ok(Planned::Apply {
                     ops: wal_ops,
-                    change: (first_dim, padded_all, norms, records, ids),
+                    change: (first_dim, padded_all, norms, records, ids, stale),
                 })
             },
-            |guard, (first_dim, padded_all, norms, records, ids)| {
+            |guard, (first_dim, padded_all, norms, records, ids, stale)| {
                 let n = records.len();
                 guard.ensure_dim_and_index(first_dim)?;
                 let vectors = guard.vectors.as_mut().expect("vectors initialized");
@@ -206,7 +241,7 @@ impl VerifiedStore {
                         sparse.as_ref(),
                     )?;
                 }
-                guard.maybe_auto_compact();
+                guard.tombstone_slots(&stale)?;
                 Ok(ids)
             },
         )

@@ -274,8 +274,11 @@ impl UltrafineVectorStore {
 
 /// A document is stored as the payload of its embeddings, so it must serialize to a JSON object:
 /// a struct or a map, not a `String` or a number. `insert_documents` fails with
-/// [`VectorStoreError::DatastoreError`] for any other document, before it deletes or writes
-/// anything.
+/// [`VectorStoreError::DatastoreError`] for any other document.
+///
+/// A document whose `id` field is a string replaces the stored document of that id, with all its
+/// embeddings; any other document is added. One call is one write: if it fails, the stored
+/// documents are unchanged.
 impl InsertDocuments for UltrafineVectorStore {
     async fn insert_documents<Doc: Serialize + Embed + WasmCompatSend>(
         &self,
@@ -310,17 +313,9 @@ impl InsertDocuments for UltrafineVectorStore {
             }
         }
         let store = Arc::clone(&self.store);
-        blocking(move || {
-            for doc_id in doc_ids {
-                store.delete_by_doc_id(&doc_id)?;
-            }
-            if !records.is_empty() {
-                store.upsert(records)?;
-            }
-            Ok::<(), ultrafine_vec::UltrafineError>(())
-        })
-        .await?
-        .map_err(VectorStoreError::datastore)
+        blocking(move || store.replace_documents(&doc_ids, records).map(drop))
+            .await?
+            .map_err(VectorStoreError::datastore)
     }
 }
 

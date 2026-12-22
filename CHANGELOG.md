@@ -21,6 +21,7 @@ Data safety:
 - Writes after `load(...)`, or to a Python `VerifiedStore` with a directory, were lost on close or crash unless you saved. They are logged by default.
 - Creating a store in a directory that already held one started an empty store over it. It fails.
 - Opening a store with the wrong `dim` or `metric` ignored the mismatch. It fails.
+- `rig-ultrafine`: when replacing a document failed, for example on a vector of the wrong size, the old document was already deleted. It is kept, and searches no longer see a moment without it.
 - `StoreManager` accepted collection names such as `""` or `"../x"`: it could write outside its directory, and `delete_collection("")` deleted the whole directory. Such names are refused. Two collections with the same internal name no longer overwrite each other, and creating an existing collection with another `dim` or `metric` fails.
 - Rust reads returned an empty payload or nothing for damaged data. They return an error.
 - Payloads that were not JSON objects were accepted. They are refused. The same holds for `rig-ultrafine` documents, such as a plain `String`.

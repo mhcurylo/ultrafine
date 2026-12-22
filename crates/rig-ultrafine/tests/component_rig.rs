@@ -538,6 +538,63 @@ async fn component_non_object_documents_are_refused() {
     assert_eq!(hits[0].document, doc("old"));
 }
 
+/// A failed replacement leaves the stored document, a successful one leaves none of its old
+/// embeddings, and one without embeddings removes it.
+#[tokio::test]
+async fn component_failed_replacement_keeps_the_document() {
+    let data = load_fixture();
+    let store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options().dim(384),
+        FixtureTransport::from_fixture(&data).into_model(),
+    )
+    .unwrap();
+    let embeddings = |vecs: &[Vec<f64>]| -> Vec<Embedding> {
+        let embedding = |vec: &Vec<f64>| Embedding {
+            document: "d".into(),
+            vec: vec.clone(),
+        };
+        vecs.iter().map(embedding).collect()
+    };
+    let doc = |id: &str, v: i32| serde_json::json!({"id": id, "v": v});
+    let versions = || -> Vec<(String, i64)> {
+        let records = store.store().list(None, None).unwrap();
+        let version = |r: &ultrafine_vec::StoredRecord| {
+            (r.doc_id.clone().unwrap(), r.payload["v"].as_i64().unwrap())
+        };
+        let mut all: Vec<_> = records.iter().map(version).collect();
+        all.sort();
+        all
+    };
+    let of = |v: &[(&str, i64)]| -> Vec<(String, i64)> {
+        v.iter().map(|&(id, v)| (id.to_string(), v)).collect()
+    };
+    store
+        .insert_documents(vec![
+            (doc("a", 1), embeddings(&data.doc_vecs[..3])),
+            (doc("b", 1), embeddings(&data.doc_vecs[3..4])),
+        ])
+        .await
+        .unwrap();
+    let before = of(&[("a", 1), ("a", 1), ("a", 1), ("b", 1)]);
+    assert_eq!(versions(), before);
+
+    for bad in [vec![1.0; 3], vec![f64::NAN; 384]] {
+        let batch = vec![
+            (doc("a", 2), embeddings(&data.doc_vecs[..1])),
+            (doc("b", 2), embeddings(&[bad])),
+        ];
+        store.insert_documents(batch).await.unwrap_err();
+        assert_eq!(versions(), before);
+    }
+
+    let one = vec![(doc("a", 2), embeddings(&data.doc_vecs[..1]))];
+    store.insert_documents(one).await.unwrap();
+    assert_eq!(versions(), of(&[("a", 2), ("b", 1)]));
+    let none = vec![(doc("a", 3), Vec::new())];
+    store.insert_documents(none).await.unwrap();
+    assert_eq!(versions(), of(&[("b", 1)]));
+}
+
 #[tokio::test]
 async fn component_l2_metric_and_persistence_roundtrip() {
     let data = load_fixture();

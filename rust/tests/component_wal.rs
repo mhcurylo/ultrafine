@@ -1195,3 +1195,68 @@ fn component_fresh_wal_store_checkpoints_on_metadata_and_first_upsert() {
     assert_eq!(reloaded2.len(), 1);
     reloaded2.close().unwrap();
 }
+
+/// `replace_documents` is one write: a reopened store holds the new version of every document, or
+/// the old version of every document when the crash cut the call's frames at any byte.
+#[test]
+fn replace_documents_is_atomic_across_a_crash() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("live");
+    let rec = |id: u64, doc: &str, v: i64| {
+        UpsertRecord::new(vec![1.0f32, id as f32])
+            .with_id(id)
+            .with_doc_id(doc)
+            .with_payload(json!({"v": v}))
+    };
+    let state = |s: &VerifiedStore| -> Vec<(u64, String, i64)> {
+        let records = s.list(None, None).unwrap();
+        let row = |r: &ultrafine_vec::StoredRecord| {
+            let (id, v) = (r.id.as_u64().unwrap(), r.payload["v"].as_i64().unwrap());
+            (id, r.doc_id.clone().unwrap(), v)
+        };
+        let mut rows: Vec<_> = records.iter().map(row).collect();
+        rows.sort();
+        rows
+    };
+    let store = VerifiedStore::options()
+        .dim(2)
+        .open_or_create(&dir)
+        .unwrap();
+    store
+        .upsert(vec![
+            rec(1, "a", 1),
+            rec(2, "a", 1),
+            rec(3, "a", 1),
+            rec(4, "b", 1),
+            rec(5, "c", 1),
+        ])
+        .unwrap();
+    let wal = dir.join(wal_file_name(read_manifest(&dir).unwrap().gen_id));
+    let old = (state(&store), fs::metadata(&wal).unwrap().len());
+
+    // `a` shrinks to record 2 and gains 6, `b` loses its records, `c` is not named.
+    let docs = ["a".to_string(), "b".to_string(), "a".to_string()];
+    store
+        .replace_documents(&docs, vec![rec(2, "a", 2), rec(6, "a", 2)])
+        .unwrap();
+    let new = (state(&store), fs::metadata(&wal).unwrap().len());
+    let row = |id: u64, doc: &str, v: i64| (id, doc.to_string(), v);
+    assert_eq!(new.0, [row(2, "a", 2), row(5, "c", 1), row(6, "a", 2)]);
+
+    let bytes = fs::read(&wal).unwrap();
+    drop(store);
+    for cut in old.1..=new.1 {
+        fs::write(&wal, &bytes[..cut as usize]).unwrap();
+        let reopened = VerifiedStore::options().open_readonly(&dir).unwrap();
+        let want = if cut == new.1 { &new.0 } else { &old.0 };
+        assert_eq!(&state(&reopened), want, "cut at {cut}");
+    }
+
+    // No records: the documents are deleted. A refused record: nothing is.
+    let store = VerifiedStore::options().load(&dir).unwrap();
+    let wide = UpsertRecord::new(vec![1.0f32; 3]).with_id(9);
+    store.replace_documents(&docs, vec![wide]).unwrap_err();
+    assert_eq!(state(&store), new.0);
+    store.replace_documents::<f32>(&docs, Vec::new()).unwrap();
+    assert_eq!(state(&store), [row(5, "c", 1)]);
+}

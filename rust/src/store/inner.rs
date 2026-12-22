@@ -27,7 +27,7 @@ use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
 use roaring::RoaringBitmap;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -339,6 +339,24 @@ impl StoreInner {
             &self.slot_to_doc_id,
             &self.tombstones,
         )
+    }
+
+    /// Live slots of the records of `doc_ids` whose id is not in `keep`.
+    pub(super) fn doc_slots_except(
+        &self,
+        doc_ids: &HashSet<&str>,
+        keep: &[RecordId],
+    ) -> Vec<usize> {
+        if doc_ids.is_empty() {
+            return Vec::new();
+        }
+        let keep: HashSet<RecordId> = keep.iter().copied().collect();
+        doc_ids
+            .iter()
+            .flat_map(|doc_id| self.doc_slots_of(doc_id))
+            .map(|slot| slot as usize)
+            .filter(|&slot| !keep.contains(&self.slot_to_id[slot]))
+            .collect()
     }
 
     /// Set `slot`'s expiry, leaving a shared index unshared when nothing changes.
