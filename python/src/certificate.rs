@@ -3,30 +3,41 @@
 use pyo3::prelude::*;
 use ultrafine_vec::SearchCertificate as RustCert;
 
+#[doc = stub_doc!("SearchCertificate")]
 #[pyclass(name = "SearchCertificate", frozen)]
 #[derive(Clone)]
 pub struct PySearchCertificate {
+    #[doc = stub_doc!("SearchCertificate.k")]
     #[pyo3(get)]
     pub k: usize,
+    #[doc = stub_doc!("SearchCertificate.total_docs")]
     #[pyo3(get)]
     pub total_docs: usize,
+    #[doc = stub_doc!("SearchCertificate.sure_winners_count")]
     #[pyo3(get)]
     pub sure_winners_count: usize,
+    #[doc = stub_doc!("SearchCertificate.boundary_rescore_count")]
     #[pyo3(get)]
     pub boundary_rescore_count: usize,
+    #[doc = stub_doc!("SearchCertificate.exact_reads_performed")]
     #[pyo3(get)]
     pub exact_reads_performed: usize,
+    #[doc = stub_doc!("SearchCertificate.pruned_count")]
     #[pyo3(get)]
     pub pruned_count: usize,
+    #[doc = stub_doc!("SearchCertificate.boundary_empty")]
     #[pyo3(get)]
     pub boundary_empty: bool,
+    #[doc = stub_doc!("SearchCertificate.tau")]
     #[pyo3(get)]
     pub tau: i64,
+    #[doc = stub_doc!("SearchCertificate.sigma")]
     #[pyo3(get)]
     pub sigma: i64,
+    #[doc = stub_doc!("SearchCertificate.ties_beyond_k")]
     #[pyo3(get)]
     pub ties_beyond_k: usize,
-    /// Sparse postings scored by `search_hybrid`; `None` for the dense searches.
+    #[doc = stub_doc!("SearchCertificate.postings_scored")]
     #[pyo3(get)]
     pub postings_scored: Option<usize>,
 }
@@ -51,6 +62,7 @@ impl From<RustCert> for PySearchCertificate {
 
 #[pymethods]
 impl PySearchCertificate {
+    #[doc = stub_doc!("SearchCertificate.pruning_rate")]
     #[getter]
     fn pruning_rate(&self) -> f64 {
         if self.total_docs == 0 {
@@ -60,6 +72,7 @@ impl PySearchCertificate {
         }
     }
 
+    #[doc = stub_doc!("SearchCertificate.exact_read_savings")]
     #[getter]
     fn exact_read_savings(&self) -> f64 {
         if self.total_docs == 0 {

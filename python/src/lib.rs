@@ -1,5 +1,8 @@
 //! PyO3 + NumPy Python bindings for `ultrafine-vec`.
 
+// `stub_doc!("Class.member")`: the docstring of that member in `_native.pyi` (see `build.rs`).
+include!(concat!(env!("OUT_DIR"), "/stub_doc.rs"));
+
 mod certificate;
 mod convert;
 mod errors;
@@ -10,6 +13,7 @@ mod store;
 mod to_py;
 
 use crate::certificate::PySearchCertificate;
+use crate::convert::arg;
 use crate::errors::{
     corrupt_index_error, exc, read_only_store_error, store_closed_error, store_locked_error,
     store_poisoned_error, to_py_err, ultrafine_index_error, ultrafine_value_error,
@@ -24,20 +28,22 @@ use pyo3::types::PyDict;
 
 use ultrafine_vec::{BLOCK_SIZE, S_REF};
 
+#[doc = stub_doc!("set_fsync_enabled")]
 #[pyfunction]
 #[pyo3(signature = (enabled, /))]
 fn set_fsync_enabled(enabled: bool) {
     ultrafine_vec::set_fsync_enabled(enabled);
 }
 
+#[doc = stub_doc!("rrf_fuse")]
 #[pyfunction]
 #[pyo3(signature = (lists, /, *, k=60, weights=None, limit=None))]
 fn rrf_fuse(
     py: Python<'_>,
     lists: Vec<Vec<PyId>>,
-    k: u32,
-    weights: Option<Vec<u32>>,
-    limit: Option<usize>,
+    #[pyo3(from_py_with = arg)] k: u32,
+    #[pyo3(from_py_with = arg)] weights: Option<Vec<u32>>,
+    #[pyo3(from_py_with = arg)] limit: Option<usize>,
 ) -> PyResult<Vec<Py<PyAny>>> {
     let weights = match weights {
         Some(w) if w.len() != lists.len() => {
@@ -73,6 +79,7 @@ fn rrf_fuse(
         .collect()
 }
 
+#[doc = stub_doc!("fsync_enabled")]
 #[pyfunction]
 fn fsync_enabled() -> bool {
     ultrafine_vec::fsync_enabled()

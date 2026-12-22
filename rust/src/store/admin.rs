@@ -120,8 +120,8 @@ impl VerifiedStore {
     /// [`FsyncPolicy::Batched`](crate::FsyncPolicy) / `None` are not seen until [`Self::flush`].
     ///
     /// # Errors
-    /// [`UltrafineError::InvalidParameter`] for an in-memory store; I/O errors reaching the
-    /// directory; `UnsupportedFormat` for a store of another format version. Damage is reported in
+    /// `InvalidParameter` for an in-memory store; `Io` when the directory cannot be reached;
+    /// `UnsupportedFormat` for a store of another format version. Damage is reported in
     /// the [`VerifyReport`], not as an error.
     pub fn verify(&self) -> Result<VerifyReport> {
         let _writer = self.lock_writer();

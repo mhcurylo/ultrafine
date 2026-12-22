@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::certificate::PySearchCertificate;
+use crate::convert::arg;
 use crate::errors::{DetachChecked, raise, to_py_err, ultrafine_index_error, value_err};
 use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
@@ -37,6 +38,7 @@ type SearchBatch<'py> = (
 /// Row-major ids, scores and certificates of a batch before conversion to NumPy.
 type BatchRaw = (Vec<i64>, Vec<f32>, Vec<PySearchCertificate>);
 
+#[doc = stub_doc!("VerifiedIndex")]
 #[pyclass(name = "VerifiedIndex")]
 pub struct PyVerifiedIndex {
     inner: RustIndex,
@@ -44,6 +46,7 @@ pub struct PyVerifiedIndex {
 
 #[pymethods]
 impl PyVerifiedIndex {
+    #[doc = stub_doc!("VerifiedIndex.from_numpy")]
     #[staticmethod]
     #[pyo3(signature = (embeddings, /, *, mmap_path=None))]
     fn from_numpy(
@@ -69,12 +72,14 @@ impl PyVerifiedIndex {
         Ok(Self { inner })
     }
 
+    #[doc = stub_doc!("VerifiedIndex.save")]
     #[pyo3(signature = (path, /))]
     fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
         py.detach_checked(|| self.inner.save(&path))
             .map_err(to_py_err)
     }
 
+    #[doc = stub_doc!("VerifiedIndex.load")]
     #[staticmethod]
     #[pyo3(signature = (path, /, *, mmap=true))]
     fn load(py: Python<'_>, path: PathBuf, mmap: bool) -> PyResult<Self> {
@@ -84,26 +89,31 @@ impl PyVerifiedIndex {
         Ok(Self { inner })
     }
 
+    #[doc = stub_doc!("VerifiedIndex.dim")]
     #[getter]
     fn dim(&self) -> usize {
         self.inner.dim()
     }
 
+    #[doc = stub_doc!("VerifiedIndex.padded_dim")]
     #[getter]
     fn padded_dim(&self) -> usize {
         self.inner.padded_dim()
     }
 
+    #[doc = stub_doc!("VerifiedIndex.quantized_ram_bytes")]
     #[getter]
     fn quantized_ram_bytes(&self) -> usize {
         self.inner.quantized_ram_bytes()
     }
 
+    #[doc = stub_doc!("VerifiedIndex.exact_store_bytes")]
     #[getter]
     fn exact_store_bytes(&self) -> usize {
         self.inner.exact_store_bytes()
     }
 
+    #[doc = stub_doc!("VerifiedIndex.is_mmap_backed")]
     #[getter]
     fn is_mmap_backed(&self) -> bool {
         self.inner.is_mmap_backed()
@@ -113,13 +123,14 @@ impl PyVerifiedIndex {
         self.inner.len()
     }
 
+    #[doc = stub_doc!("VerifiedIndex.search")]
     #[pyo3(signature = (query, /, *, k=10, threads=None))]
     fn search<'py>(
         &self,
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
-        k: usize,
-        threads: Option<usize>,
+        #[pyo3(from_py_with = arg)] k: usize,
+        #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Search1<'py>> {
         let threads = threads_from(threads).map_err(to_py_err)?;
         let q_slice = query
@@ -136,13 +147,14 @@ impl PyVerifiedIndex {
         ))
     }
 
+    #[doc = stub_doc!("VerifiedIndex.search_timed")]
     #[pyo3(signature = (query, /, *, k=10, threads=None))]
     fn search_timed<'py>(
         &self,
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
-        k: usize,
-        threads: Option<usize>,
+        #[pyo3(from_py_with = arg)] k: usize,
+        #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<SearchWithStats<'py>> {
         let threads = threads_from(threads).map_err(to_py_err)?;
         let q_slice = query
@@ -167,13 +179,14 @@ impl PyVerifiedIndex {
         ))
     }
 
+    #[doc = stub_doc!("VerifiedIndex.search_batch")]
     #[pyo3(signature = (queries, /, *, k=10, threads=None))]
     fn search_batch<'py>(
         &self,
         py: Python<'py>,
         queries: PyReadonlyArray2<'py, f32>,
-        k: usize,
-        threads: Option<usize>,
+        #[pyo3(from_py_with = arg)] k: usize,
+        #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<SearchBatch<'py>> {
         let threads = threads_from(threads).map_err(to_py_err)?;
         let shape = queries.shape();
@@ -216,14 +229,15 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
+    #[doc = stub_doc!("VerifiedIndex.search_batch_filtered")]
     #[pyo3(signature = (queries, allowed_ids, /, *, k=10, threads=None))]
     fn search_batch_filtered<'py>(
         &self,
         py: Python<'py>,
         queries: PyReadonlyArray2<'py, f32>,
         allowed_ids: PyReadonlyArray1<'py, i64>,
-        k: usize,
-        threads: Option<usize>,
+        #[pyo3(from_py_with = arg)] k: usize,
+        #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<SearchBatch<'py>> {
         let threads = threads_from(threads).map_err(to_py_err)?;
         let shape = queries.shape();
@@ -275,14 +289,15 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
+    #[doc = stub_doc!("VerifiedIndex.search_filtered")]
     #[pyo3(signature = (query, allowed_ids, /, *, k=10, threads=None))]
     fn search_filtered<'py>(
         &self,
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
         allowed_ids: PyReadonlyArray1<'py, i64>,
-        k: usize,
-        threads: Option<usize>,
+        #[pyo3(from_py_with = arg)] k: usize,
+        #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Search1<'py>> {
         let threads = threads_from(threads).map_err(to_py_err)?;
         let q_slice = query
@@ -316,14 +331,15 @@ impl PyVerifiedIndex {
         ))
     }
 
+    #[doc = stub_doc!("VerifiedIndex.search_filtered_mask")]
     #[pyo3(signature = (query, mask, /, *, k=10, threads=None))]
     fn search_filtered_mask<'py>(
         &self,
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
         mask: PyReadonlyArray1<'py, bool>,
-        k: usize,
-        threads: Option<usize>,
+        #[pyo3(from_py_with = arg)] k: usize,
+        #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Search1<'py>> {
         let threads = threads_from(threads).map_err(to_py_err)?;
         let q_slice = query
@@ -346,12 +362,13 @@ impl PyVerifiedIndex {
         ))
     }
 
+    #[doc = stub_doc!("VerifiedIndex.exact_brute_force")]
     #[pyo3(signature = (query, /, *, k=10))]
     fn exact_brute_force<'py>(
         &self,
         py: Python<'py>,
         query: PyReadonlyArray1<'py, f32>,
-        k: usize,
+        #[pyo3(from_py_with = arg)] k: usize,
     ) -> PyResult<Ranked<'py>> {
         let q_slice = query
             .as_slice()

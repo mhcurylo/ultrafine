@@ -37,7 +37,7 @@ pip install "ultrafine-vec[all]"
 
 ```python
 import numpy as np
-from ultrafine_vec import VerifiedStore
+from ultrafine_vec import FilterDict, VerifiedStore
 
 vecs = np.random.randn(4, 384).astype(np.float32)
 
@@ -51,7 +51,7 @@ with VerifiedStore.open_or_create("./db", metric="cosine") as store:
         ],
     )
     store.create_payload_index("tenant", "keyword")
-    filt = {"op": "and", "filters": [
+    filt: FilterDict = {"op": "and", "filters": [
         {"op": "eq", "key": "tenant", "value": "acme"},
         {"op": "gte", "key": "year", "value": 2025},
     ]}

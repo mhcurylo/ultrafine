@@ -1150,7 +1150,7 @@ fn component_wal_replay_rejects_bad_payload_json_and_dim_mismatch() {
 }
 
 #[test]
-fn component_fresh_auto_persist_store_checkpoints_on_metadata_and_first_upsert() {
+fn component_fresh_wal_store_checkpoints_on_metadata_and_first_upsert() {
     let tmp1 = TempDir::new().unwrap();
     let dir1 = tmp1.path().join("fresh_meta");
     let s1 = VerifiedStore::options()

@@ -29,13 +29,13 @@ from ._ids import to_record_id
 from ._kwargs import reject_unknown_kwargs
 
 if TYPE_CHECKING:
-    from ..types import Durability, Metric, SearchHit
+    from ..types import CompareOp, Durability, FilterDict, MembershipOp, Metric, SearchHit
 
 DEFAULT_PERSIST_FNAME = "vector_store.json"
 NAMESPACE_SEP = "__"
 DEFAULT_MMR_PREFETCH_FACTOR = 4.0
 
-_SCALAR_OPS = {
+_SCALAR_OPS: dict[FilterOperator, CompareOp] = {
     FilterOperator.EQ: "eq",
     FilterOperator.NE: "ne",
     FilterOperator.GT: "gt",
@@ -45,7 +45,7 @@ _SCALAR_OPS = {
     FilterOperator.CONTAINS: "contains",
     FilterOperator.TEXT_MATCH: "contains",
 }
-_LIST_OPS = {
+_LIST_OPS: dict[FilterOperator, MembershipOp] = {
     FilterOperator.IN: "in",
     FilterOperator.NIN: "nin",
     FilterOperator.ANY: "any",
@@ -53,41 +53,44 @@ _LIST_OPS = {
 }
 
 
-def _leaf_to_expr(f: MetadataFilter) -> dict[str, Any]:
+def _leaf_to_expr(f: MetadataFilter) -> FilterDict:
     op = FilterOperator(f.operator)
+    value: Any = f.value
     if op in _SCALAR_OPS:
-        if op == FilterOperator.TEXT_MATCH and not isinstance(f.value, str):
+        if op == FilterOperator.TEXT_MATCH and not isinstance(value, str):
             raise ValueError("TEXT_MATCH filter value must be a string")
-        return {"op": _SCALAR_OPS[op], "key": f.key, "value": f.value}
+        return {"op": _SCALAR_OPS[op], "key": f.key, "value": value}
     if op in _LIST_OPS:
-        values = f.value if isinstance(f.value, list) else [f.value]
+        values = value if isinstance(value, list) else [value]
         return {"op": _LIST_OPS[op], "key": f.key, "values": values}
     if op == FilterOperator.TEXT_MATCH_INSENSITIVE:
-        if not isinstance(f.value, str):
+        if not isinstance(value, str):
             raise ValueError("TEXT_MATCH_INSENSITIVE filter value must be a string")
-        return {"op": "icontains", "key": f.key, "value": f.value}
+        return {"op": "icontains", "key": f.key, "value": value}
     # FilterOperator.IS_EMPTY is the only remaining operator.
     return {"op": "is_empty", "key": f.key}
 
 
-def metadata_filters_to_expr(filters: Optional[MetadataFilters]) -> Optional[dict[str, Any]]:
+def metadata_filters_to_expr(filters: Optional[MetadataFilters]) -> Optional[FilterDict]:
     """Translate LlamaIndex `MetadataFilters` (recursive) into a `FilterExpr` JSON dict."""
     if filters is None or not filters.filters:
         return None
-    children = [
+    exprs = (
         metadata_filters_to_expr(f) if isinstance(f, MetadataFilters) else _leaf_to_expr(f)
         for f in filters.filters
-    ]
-    children = [c for c in children if c is not None]
+    )
+    children = [e for e in exprs if e is not None]
     if not children:
         return None
     condition = FilterCondition(filters.condition or FilterCondition.AND)
     if condition == FilterCondition.NOT:
-        inner = children[0] if len(children) == 1 else {"op": "or", "filters": children}
+        inner: FilterDict = (
+            children[0] if len(children) == 1 else {"op": "or", "filters": children}
+        )
         return {"op": "not", "filter": inner}
     if len(children) == 1:
         return children[0]
-    return {"op": condition.value, "filters": children}
+    return {"op": "or" if condition == FilterCondition.OR else "and", "filters": children}
 
 
 class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):

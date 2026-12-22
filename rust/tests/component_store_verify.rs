@@ -484,10 +484,9 @@ fn damaged_wal_header_is_reported_corrupt() {
     assert_eq!(status_of(&rep, wal_name), CheckStatus::Corrupt, "{rep:#?}");
 }
 
-/// `auto_persist` without a directory persists nothing: payload index changes succeed in
-/// memory.
+/// Without a directory nothing is persisted: payload index changes succeed in memory.
 #[test]
-fn auto_persist_without_a_directory_keeps_index_changes_in_memory() {
+fn in_memory_store_keeps_index_changes_in_memory() {
     let s = VerifiedStore::options()
         .name("m")
         .dim(DIM)

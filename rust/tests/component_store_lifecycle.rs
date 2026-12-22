@@ -35,16 +35,12 @@ fn rec(id: &str, seed: u64) -> UpsertRecord {
         .with_payload(json!({"k": seed}))
 }
 
-fn open(dir: &Path, auto_persist: bool, config: StoreConfig) -> VerifiedStore {
+fn open(dir: &Path, durability: Durability, config: StoreConfig) -> VerifiedStore {
     VerifiedStore::options()
         .name("s")
         .dim(DIM)
         .metric(Metric::Cosine)
-        .durability(if auto_persist {
-            Durability::Wal
-        } else {
-            Durability::Manual
-        })
+        .durability(durability)
         .mmap(false)
         .config(config)
         .open_or_create(dir)
@@ -68,7 +64,7 @@ fn dir_listing(dir: &Path) -> Vec<String> {
 fn close_is_idempotent_and_reads_keep_working() {
     let tmp = TempDir::new().unwrap();
     let live = tmp.path().join("live");
-    let store = open(&live, true, StoreConfig::default());
+    let store = open(&live, Durability::Wal, StoreConfig::default());
     store.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
     assert!(!store.is_closed());
     store.close().unwrap();
@@ -101,10 +97,10 @@ fn close_is_idempotent_and_reads_keep_working() {
 
 #[test]
 fn every_mutator_rejected_after_close_without_touching_disk() {
-    for auto_persist in [true, false] {
+    for durability in [Durability::Wal, Durability::Manual] {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("store");
-        let store = open(&dir, auto_persist, StoreConfig::default());
+        let store = open(&dir, durability, StoreConfig::default());
         store.upsert(vec![rec("a", 1)]).unwrap();
         store.checkpoint().unwrap();
         store.close().unwrap();
@@ -159,7 +155,7 @@ fn ops_before_close_survive_with_relaxed_fsync() {
     ] {
         let tmp = TempDir::new().unwrap();
         let cfg = StoreConfig::default().with_fsync_policy(policy);
-        let store = open(tmp.path(), true, cfg);
+        let store = open(tmp.path(), Durability::Wal, cfg);
         store.upsert(vec![rec("a", 1)]).unwrap();
         store.checkpoint().unwrap();
         store.upsert(vec![rec("b", 2), rec("c", 3)]).unwrap();
@@ -203,7 +199,7 @@ fn md(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn metadata_roundtrip_and_interleaved_with_wal_ops() {
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), true, StoreConfig::default());
+    let store = open(tmp.path(), Durability::Wal, StoreConfig::default());
     assert!(store.metadata().is_empty());
     store
         .set_metadata(md(&[("embedder", "bge-small"), ("v", "1")]))
@@ -218,7 +214,7 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
 
     // set -> upsert -> reload (last_seq hazard: manifest.last_seq must stay the checkpoint base)
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), true, StoreConfig::default());
+    let store = open(tmp.path(), Durability::Wal, StoreConfig::default());
     store.upsert(vec![rec("a", 1)]).unwrap();
     store.checkpoint().unwrap();
     store.upsert(vec![rec("b", 2)]).unwrap();
@@ -234,7 +230,7 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
     drop(r);
 
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), true, StoreConfig::default());
+    let store = open(tmp.path(), Durability::Wal, StoreConfig::default());
     store
         .create_payload_index("k", FieldIndexType::Integer)
         .unwrap();
@@ -259,7 +255,7 @@ fn metadata_roundtrip_and_interleaved_with_wal_ops() {
 fn metadata_survives_checkpoint_compact_and_save() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("live");
-    let store = open(&dir, true, StoreConfig::default());
+    let store = open(&dir, Durability::Wal, StoreConfig::default());
     store.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
     store.set_metadata(md(&[("m", "1")])).unwrap();
     store.checkpoint().unwrap();
@@ -280,10 +276,10 @@ fn metadata_survives_checkpoint_compact_and_save() {
 }
 
 #[test]
-fn metadata_without_auto_persist_updates_existing_manifest_only() {
+fn metadata_with_manual_durability_updates_existing_manifest_only() {
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), false, StoreConfig::default());
-    // no manifest yet and auto_persist=false: stays in memory
+    let store = open(tmp.path(), Durability::Manual, StoreConfig::default());
+    // no manifest yet and manual durability: stays in memory
     store.set_metadata(md(&[("a", "1")])).unwrap();
     assert!(!tmp.path().join("manifest.json").exists());
     store.upsert(vec![rec("a", 1)]).unwrap();
@@ -302,7 +298,7 @@ fn metadata_without_auto_persist_updates_existing_manifest_only() {
 #[test]
 fn other_format_versions_are_refused_and_left_alone() {
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), true, StoreConfig::default());
+    let store = open(tmp.path(), Durability::Wal, StoreConfig::default());
     store.upsert(vec![rec("a", 1)]).unwrap();
     store.close().unwrap();
     drop(store);

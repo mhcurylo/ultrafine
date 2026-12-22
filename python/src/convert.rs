@@ -2,7 +2,8 @@
 
 use crate::errors::{to_py_err, value_err};
 use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
-use pyo3::exceptions::PyTypeError;
+use pyo3::conversion::FromPyObjectOwned;
+use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyMapping, PyString};
 use serde_json::{Map, Number, Value};
@@ -58,6 +59,36 @@ pub(super) fn build_store_config(
     Ok(cfg)
 }
 
+/// `from_py_with` of every argument that holds a number: `UltrafineValueError` in place of
+/// `OverflowError` for a number the Rust type cannot hold.
+pub(super) fn arg<'py, T: FromPyObjectOwned<'py>>(obj: &Bound<'py, PyAny>) -> PyResult<T> {
+    T::extract(obj.as_borrowed()).map_err(|e| {
+        let e: PyErr = e.into();
+        if !e.is_instance_of::<PyOverflowError>(obj.py()) {
+            return e;
+        }
+        match obj.cast::<PyInt>().ok().and_then(|n| n.str().ok()) {
+            Some(n) => value_err(format!("{n} is out of range for this argument")),
+            None => value_err("a number is out of range for this argument"),
+        }
+    })
+}
+
+/// A payload or payload patch: any mapping; `TypeError` for anything else.
+pub(super) fn object_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if !is_mapping(obj) {
+        return Err(PyTypeError::new_err(format!(
+            "a payload must be a dict or another mapping, not {}",
+            obj.get_type().name()?
+        )));
+    }
+    py_to_json(obj)
+}
+
+fn is_mapping(obj: &Bound<'_, PyAny>) -> bool {
+    obj.cast::<PyDict>().is_ok() || obj.cast::<PyMapping>().is_ok()
+}
+
 pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if obj.is_none() {
         return Ok(Value::Null);
@@ -69,7 +100,9 @@ pub(super) fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         if let Ok(v) = i.extract::<i64>() {
             return Ok(Value::Number(Number::from(v)));
         }
-        let v = i.extract::<u64>()?;
+        let v = i
+            .extract::<u64>()
+            .map_err(|_| value_err("an integer in JSON must lie in -2**63..2**64"))?;
         return Ok(Value::Number(Number::from(v)));
     }
     if let Ok(f) = obj.cast::<PyFloat>() {
@@ -163,7 +196,7 @@ pub(super) fn extract_vector_f32_or_f64(obj: &Bound<'_, PyAny>) -> PyResult<Vec<
             .map_err(|_| value_err("query/vector must be contiguous"))?;
         return Ok(s.to_vec());
     }
-    obj.extract::<Vec<f64>>()
+    arg(obj)
 }
 
 /// A row-major batch of `n` rows of width `dim` (`data.len() == n * dim`).
@@ -235,7 +268,7 @@ pub(super) fn extract_vectors_2d(obj: &Bound<'_, PyAny>) -> PyResult<Vectors2D> 
             "vectors must be C-contiguous float64",
         )?));
     }
-    let rows = obj.extract::<Vec<Vec<f64>>>()?;
+    let rows = arg::<Vec<Vec<f64>>>(obj)?;
     let dim = rows.first().map_or(0, Vec::len);
     if let Some(bad) = rows.iter().find(|r| r.len() != dim) {
         return Err(to_py_err(UltrafineError::DimMismatch {
@@ -267,7 +300,7 @@ pub(super) fn payloads_from_py(
     list.iter()
         .map(|item| {
             item.as_ref()
-                .map_or_else(|| Ok(Value::Object(Map::new())), py_to_json)
+                .map_or_else(|| Ok(Value::Object(Map::new())), object_to_json)
         })
         .collect()
 }
@@ -284,7 +317,7 @@ pub(super) fn parse_filter(filter: Option<&Bound<'_, PyAny>>) -> PyResult<Option
             .map(Some)
             .map_err(to_py_err);
     }
-    if obj.cast::<PyDict>().is_err() && obj.cast::<PyMapping>().is_err() {
+    if !is_mapping(obj) {
         return Err(PyTypeError::new_err(format!(
             "filter must be a dict, a JSON string or None, not {}",
             obj.get_type().name()?

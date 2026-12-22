@@ -493,6 +493,32 @@ async fn component_multi_embedding_dedup_no_id_and_samples_range() {
     ));
 }
 
+/// Payloads are JSON objects, documents need not be: a `String` comes back as inserted.
+#[tokio::test]
+async fn component_string_documents_round_trip() {
+    let data = load_fixture();
+    let store = UltrafineVectorStore::in_memory(
+        VerifiedStore::options().dim(384),
+        FixtureTransport::from_fixture(&data).into_model(),
+    )
+    .unwrap();
+    let embedding = Embedding {
+        document: "d".into(),
+        vec: data.doc_vecs[0].clone(),
+    };
+    store
+        .insert_documents(vec![("plain text".to_string(), vec![embedding])])
+        .await
+        .unwrap();
+    let req = VectorSearchRequest::builder()
+        .query(&data.queries[0])
+        .samples(1)
+        .build();
+    let hits = store.top_n::<String>(req).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].document, "plain text");
+}
+
 #[tokio::test]
 async fn component_l2_metric_and_persistence_roundtrip() {
     let data = load_fixture();

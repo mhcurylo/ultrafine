@@ -19,6 +19,7 @@ import pytest
 
 from _scifact import D, DOCS, META_KEYS, QUERIES, Q, brute_force
 from ultrafine_vec.integrations.mem0 import (
+    DistanceStrategy,
     OutputData,
     UltrafineMem0VectorStore,
     mem0_filters_to_expr,
@@ -367,7 +368,7 @@ def _assert_similarity_scores(results: list[OutputData], *, allow_negative: bool
     [("cosine", False), ("euclidean", False), ("inner_product", True)],
 )
 def test_mem0_score_normalization_and_e2e_threshold(
-    distance: str, allow_negative: bool
+    distance: DistanceStrategy, allow_negative: bool
 ) -> None:
     data = _score_norm_vectors()
     s = UltrafineMem0VectorStore(
@@ -443,3 +444,8 @@ def test_real_fastembed_mem0_roundtrip(tmp_path: Path) -> None:
     assert len(hits) == 2
     assert hits[0].payload is not None
     assert "HMG-CoA reductase" in hits[0].payload["data"]
+
+
+def test_mem0_constructor_is_keyword_only() -> None:
+    with pytest.raises(TypeError, match="positional"):
+        UltrafineMem0VectorStore("name", 4)  # type: ignore[call-arg]

@@ -601,3 +601,27 @@ fn constructors_build_the_json_forms() {
     assert!(b.clone().or(c).matches(&payload));
     assert!((!b).matches(&payload) && !(!a).matches(&payload));
 }
+
+/// A key the operator does not have is an error, at any depth: ignoring it would match more
+/// records than the caller asked for.
+#[test]
+fn filter_json_rejects_unknown_and_missing_fields() {
+    for bad in [
+        r#"{"op":"eq","key":"k","value":1,"and":[{"op":"eq","key":"t","value":2}]}"#,
+        r#"{"op":"in","key":"k","values":[1],"value":1}"#,
+        r#"{"op":"is_empty","key":"k","value":true}"#,
+        r#"{"op":"and","filters":[{"op":"eq","key":"k","value":1,"x":0}]}"#,
+        r#"{"op":"not","filter":{"op":"eq","key":"k","value":1},"key":"k"}"#,
+        r#"{"op":"eq","key":"k"}"#,
+        r#"{"op":"eq","key":"k","valeu":1}"#,
+        r#"{"key":"k","value":1}"#,
+    ] {
+        assert!(
+            matches!(
+                FilterExpr::from_json(bad),
+                Err(UltrafineError::FilterError(_))
+            ),
+            "{bad}"
+        );
+    }
+}

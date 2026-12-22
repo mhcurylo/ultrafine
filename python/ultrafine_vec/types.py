@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Literal, SupportsIndex, TypedDict, Union
 from uuid import UUID
 
@@ -11,17 +11,25 @@ from numpy.typing import NDArray
 
 __all__ = [
     "CheckStatus",
+    "CompareFilter",
+    "CompareOp",
     "Durability",
     "FileCheck",
+    "FilterDict",
     "FilterLike",
     "FsyncPolicy",
     "FusedHit",
+    "GroupFilter",
     "HybridHit",
     "JsonValue",
+    "KeyFilter",
     "ListCursor",
     "ListPage",
     "MatrixLike",
+    "MembershipFilter",
+    "MembershipOp",
     "Metric",
+    "NotFilter",
     "PayloadIndexKind",
     "RecordId",
     "RecordIdLike",
@@ -36,6 +44,7 @@ __all__ = [
     "StoreInfo",
     "StoreStats",
     "StoredRecord",
+    "SubstringFilter",
     "VectorLike",
     "VerifyReport",
 ]
@@ -68,9 +77,64 @@ loses the rest."""
 PayloadIndexKind = Literal["keyword", "integer", "float", "bool", "datetime"]
 CheckStatus = Literal["ok", "corrupt", "missing", "unchecked"]
 
-FilterLike = Union[Mapping[str, object], str]
-"""A filter expression: a mapping such as ``{"op": "eq", "key": "tenant", "value": "acme"}``
-(nested through ``and`` / ``or`` / ``not``), or the same as a JSON string."""
+CompareOp = Literal["eq", "ne", "gt", "gte", "lt", "lte", "contains"]
+MembershipOp = Literal["in", "nin", "any", "all"]
+
+
+class CompareFilter(TypedDict):
+    """The field `key` compared with one value."""
+
+    op: CompareOp
+    key: str
+    value: JsonValue
+
+
+class MembershipFilter(TypedDict):
+    """The field `key`, or its elements if it is a list, compared with several values."""
+
+    op: MembershipOp
+    key: str
+    values: Sequence[JsonValue]
+
+
+class SubstringFilter(TypedDict):
+    """The text of the field `key` contains `value`, ignoring case."""
+
+    op: Literal["icontains"]
+    key: str
+    value: str
+
+
+class KeyFilter(TypedDict):
+    """``is_empty``: the field `key` is missing, null or empty. ``wildcard``: always true."""
+
+    op: Literal["is_empty", "wildcard"]
+    key: str
+
+
+class GroupFilter(TypedDict):
+    """Every one (``and``) or at least one (``or``) of `filters` matches."""
+
+    op: Literal["and", "or"]
+    filters: Sequence[FilterDict]
+
+
+class NotFilter(TypedDict):
+    """`filter` does not match."""
+
+    op: Literal["not"]
+    filter: FilterDict
+
+
+FilterDict = Union[
+    CompareFilter, MembershipFilter, SubstringFilter, KeyFilter, GroupFilter, NotFilter
+]
+"""A filter expression, such as ``{"op": "eq", "key": "tenant", "value": "acme"}``. An unknown or
+missing key raises ``UltrafineValueError``. Annotate a filter built outside the call:
+``f: FilterDict = {...}``."""
+
+FilterLike = Union[FilterDict, str]
+"""A filter argument: a ``FilterDict`` or the same as a JSON string."""
 
 SparseInput = tuple[Sequence[int], Sequence[float]]
 """``(indices, weights)``: float weights are quantized with the store's ``sparse_scale``

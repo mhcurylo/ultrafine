@@ -97,6 +97,8 @@ def test_vectorstore_metrics_mmr_filter_retriever_and_persist(tmp_path: Path) ->
     assert len(f_dict) == 2 and all(d.metadata["tenant"] == "alpha" for d in f_dict)
     f_list = vs.similarity_search("trial", k=4, filter={"tenant": ["beta", "gamma"]})
     assert len(f_list) == 2
+    f_both = vs.similarity_search("trial", k=4, filter={"tenant": "alpha", "tags": ["biomed"]})
+    assert [d.id for d in f_both] == ["d0"]
     f_expr = vs.similarity_search(
         "trial", k=4, filter={"op": "contains", "key": "tags", "value": "clinical"}
     )

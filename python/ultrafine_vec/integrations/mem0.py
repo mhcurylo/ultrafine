@@ -6,7 +6,7 @@ import shutil
 import threading
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence, cast
 
 import numpy as np
 from mem0.vector_stores.base import VectorStoreBase
@@ -16,7 +16,18 @@ from .._native import VerifiedStore
 from ._ids import split_record, tag_payload, to_record_id
 
 if TYPE_CHECKING:
-    from ..types import FsyncPolicy, Metric, SearchHit, StoredRecord
+    from ..types import (
+        CompareOp,
+        FilterDict,
+        FsyncPolicy,
+        MembershipOp,
+        Metric,
+        SearchHit,
+        StoredRecord,
+    )
+
+DistanceStrategy = Literal["cosine", "euclidean", "inner_product", "l2", "dot"]
+"""Mem0's distance names and the store's own: ``euclidean`` is ``l2``, ``inner_product`` is ``dot``."""
 
 _LOGICAL_KEY_MAP = {"$and": "AND", "$or": "OR", "$not": "NOT"}
 # Mem0 scopes every call by these keys; without an index a filter reads and parses each payload.
@@ -38,15 +49,15 @@ def _output(rec: StoredRecord | SearchHit, score: Optional[float] = None) -> Out
     return OutputData(id=caller_id, score=score, payload=payload)
 
 
-def _combine_and(parts: list[dict[str, Any]]) -> dict[str, Any]:
+def _combine_and(parts: list[FilterDict]) -> FilterDict:
     return parts[0] if len(parts) == 1 else {"op": "and", "filters": parts}
 
 
-def _combine_or(parts: list[dict[str, Any]]) -> dict[str, Any]:
+def _combine_or(parts: list[FilterDict]) -> FilterDict:
     return parts[0] if len(parts) == 1 else {"op": "or", "filters": parts}
 
 
-def _field_condition_to_exprs(key: str, value: Any) -> list[dict[str, Any]]:
+def _field_condition_to_exprs(key: str, value: Any) -> list[FilterDict]:
     if not isinstance(value, dict):
         if value == "*":
             return [{"op": "wildcard", "key": key}]
@@ -72,7 +83,10 @@ def _field_condition_to_exprs(key: str, value: Any) -> list[dict[str, Any]]:
                 f"Cannot mix range operators ({sorted(range_present)}) with "
                 f"non-range operators ({sorted(non_range)}) for field '{key}'"
             )
-        return [{"op": op, "key": key, "value": value[op]} for op in sorted(range_present)]
+        return [
+            {"op": cast("CompareOp", op), "key": key, "value": value[op]}
+            for op in sorted(range_present)
+        ]
 
     if len(ops) != 1:
         raise ValueError(
@@ -83,17 +97,17 @@ def _field_condition_to_exprs(key: str, value: Any) -> list[dict[str, Any]]:
     op = next(iter(ops))
     operand = value[op]
     if op in ("eq", "ne", "contains"):
-        return [{"op": op, "key": key, "value": operand}]
+        return [{"op": cast("CompareOp", op), "key": key, "value": operand}]
     if op == "icontains":
         if not isinstance(operand, str):
             raise ValueError(f"'icontains' value for field '{key}' must be a string")
         return [{"op": "icontains", "key": key, "value": operand}]
     # op in ("in", "nin")
     values = operand if isinstance(operand, list) else [operand]
-    return [{"op": op, "key": key, "values": values}]
+    return [{"op": cast("MembershipOp", op), "key": key, "values": values}]
 
 
-def mem0_filters_to_expr(filters: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+def mem0_filters_to_expr(filters: Optional[dict[str, Any]]) -> Optional[FilterDict]:
     """Translate Mem0's enhanced filter dict into an `ultrafine_vec` `FilterExpr` JSON dict."""
     if not filters:
         return None
@@ -104,9 +118,9 @@ def mem0_filters_to_expr(filters: Optional[dict[str, Any]]) -> Optional[dict[str
         if norm_key not in normalized:
             normalized[norm_key] = value
 
-    must: list[dict[str, Any]] = []
-    should: list[dict[str, Any]] = []
-    must_not: list[dict[str, Any]] = []
+    must: list[FilterDict] = []
+    should: list[FilterDict] = []
+    must_not: list[FilterDict] = []
 
     for key, value in normalized.items():
         if key in ("AND", "OR", "NOT"):
@@ -114,7 +128,7 @@ def mem0_filters_to_expr(filters: Optional[dict[str, Any]]) -> Optional[dict[str
                 raise ValueError(
                     f"{key} filter value must be a list of filter dicts, got {type(value).__name__}"
                 )
-            sub_exprs: list[dict[str, Any]] = []
+            sub_exprs: list[FilterDict] = []
             for idx, item in enumerate(value):
                 if not isinstance(item, dict):
                     raise ValueError(
@@ -152,17 +166,18 @@ class UltrafineMem0VectorStore(VectorStoreBase):
 
     def __init__(
         self,
+        *,
         collection_name: str = "mem0",
         embedding_model_dims: Optional[int] = None,
         path: Optional[str] = None,
-        distance_strategy: str = "cosine",
+        distance_strategy: DistanceStrategy = "cosine",
         mmap: bool = True,
         fsync_policy: FsyncPolicy = "every_op",
     ) -> None:
         self.collection_name: str = collection_name
         self.embedding_model_dims = embedding_model_dims
         self.path: Optional[str] = None if path is None else str(path)
-        self.distance_strategy: str = distance_strategy
+        self.distance_strategy: DistanceStrategy = distance_strategy
         self.mmap = mmap
         self.fsync_policy: FsyncPolicy = fsync_policy
         self._lock = threading.RLock()
@@ -188,7 +203,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         self,
         name: str,
         vector_size: Optional[int] = None,
-        distance: Optional[str] = None,
+        distance: Optional[DistanceStrategy] = None,
     ) -> "UltrafineMem0VectorStore":
         with self._lock:
             if self._store is not None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
 import uuid
 
 import numpy as np
@@ -17,7 +17,7 @@ from ._ids import split_record, tag_payload, to_record_id
 from ._kwargs import reject_unknown_kwargs
 
 if TYPE_CHECKING:
-    from ..types import Durability, Metric, RecordId, SearchHit, StoredRecord
+    from ..types import Durability, FilterDict, Metric, RecordId, SearchHit, StoredRecord
 
 _CONTENT_KEY = "__ultrafine_page_content__"
 
@@ -30,15 +30,15 @@ def _record_to_document(rec: StoredRecord | SearchHit) -> Document:
 
 def _translate_lc_filter(
     filt: Any,
-) -> tuple[dict[str, Any] | None, Callable[[dict[str, Any]], bool] | None]:
+) -> tuple[FilterDict | None, Callable[[dict[str, Any]], bool] | None]:
     if filt is None:
         return None, None
     if callable(filt):
         return None, filt
     if isinstance(filt, dict):
         if "op" in filt:
-            return filt, None
-        clauses = []
+            return cast("FilterDict", filt), None
+        clauses: list[FilterDict] = []
         for k, v in filt.items():
             if isinstance(v, list):
                 clauses.append({"op": "in", "key": k, "values": v})
@@ -46,8 +46,9 @@ def _translate_lc_filter(
                 clauses.append({"op": "eq", "key": k, "value": v})
         if not clauses:
             return None, None
-        expr = clauses[0] if len(clauses) == 1 else {"op": "and", "filters": clauses}
-        return expr, None
+        if len(clauses) == 1:
+            return clauses[0], None
+        return {"op": "and", "filters": clauses}, None
     raise ValueError(f"Unsupported filter type: {type(filt).__name__}")
 
 
@@ -168,7 +169,7 @@ class UltrafineVectorStore(VectorStore):
 
     def _resolve_filter(
         self, filter: Any
-    ) -> tuple[dict[str, Any] | None, list[RecordId] | None, bool]:
+    ) -> tuple[FilterDict | None, list[RecordId] | None, bool]:
         expr, pred = _translate_lc_filter(filter)
         if pred is None:
             return expr, None, False

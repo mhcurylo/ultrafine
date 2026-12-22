@@ -74,7 +74,7 @@ with VerifiedStore.open_or_create(
 
 **Signatures.** What a method acts on is positional-only, and every option, `k` included, is keyword-only: `store.search(query, k=5)`, `store.list(filter=...)`. Paths are `str` or `os.PathLike`. `ids`, `payloads` and the other per-record columns take any `Sequence`; a NumPy array of ids needs `.tolist()`.
 
-**Types.** Every type in the signatures (`RecordId`, `RecordIdLike`, `SearchHit`, `StoredRecord`, `FilterLike`, `Metric`, ...) can be imported from `ultrafine_vec` at runtime.
+**Types.** Every type in the signatures (`RecordId`, `RecordIdLike`, `SearchHit`, `StoredRecord`, `FilterLike`, `Metric`, ...) can be imported from `ultrafine_vec` at runtime. A filter built outside the call needs an annotation to type-check: `f: FilterDict = {"op": "eq", "key": "tenant", "value": "acme"}`. Payloads are mappings, and a filter key that its `op` does not define raises `UltrafineValueError`.
 
 **Results.** Every `VerifiedStore` search returns a NamedTuple that unpacks as a 2-tuple: `SearchResult(hits, certificate)` from `search`, `search_mmr` and each row of `search_batch`; `SparseSearchResult(hits, stats)` from `search_sparse`; `HybridSearchResult(hits, certificate)` from `search_hybrid`, with `certificate.postings_scored` set. `search_batch` takes the same options as `search`, plus `filters` (one filter per query).
 

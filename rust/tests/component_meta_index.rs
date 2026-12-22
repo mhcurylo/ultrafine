@@ -772,7 +772,7 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
             UpsertRecord::new(docs[i * 384..(i + 1) * 384].to_vec())
                 .with_id(rid(format!("p_{i:02}")))
                 .with_payload(if i == 15 {
-                    Value::String("scalar_payload".to_string())
+                    json!({ "nested": 1 })
                 } else {
                     json!({
                         "nested": { "a": 1, "b": "keep" },
@@ -805,7 +805,7 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     );
     assert!(
         store
-            .patch_payload(rid("p_15"), json!({"tag": "converted"}))
+            .patch_payload(rid("p_15"), json!({"tag": "converted", "nested": {"a": 2}}))
             .unwrap()
     );
     let rec0 = store.get(rid("p_00")).unwrap().unwrap();
@@ -813,8 +813,8 @@ fn component_patch_payload_count_stats_and_hot_snapshot() {
     assert_eq!(rec0.payload["nested"]["b"], "keep");
     assert_eq!(rec0.payload["nested"]["c"], true);
     assert_eq!(
-        store.get(rid("p_15")).unwrap().unwrap().payload["tag"],
-        "converted"
+        store.get(rid("p_15")).unwrap().unwrap().payload,
+        json!({"tag": "converted", "nested": {"a": 2}})
     );
 
     let mem = VerifiedStore::options()

@@ -530,7 +530,7 @@ fn leftover_work_directories_are_replaced() {
     assert!(VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());
 }
 
-/// Without a WAL (`auto_persist = false`) there is no disk fold: once chunks pass the cap the
+/// Without a WAL (`Durability::Manual`) there is no disk fold: once chunks pass the cap the
 /// checkpoint itself writes a full generation.
 #[test]
 fn manual_persist_rewrites_main_past_the_cap() {

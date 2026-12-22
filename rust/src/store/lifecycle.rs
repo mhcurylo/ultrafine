@@ -305,7 +305,7 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `InvalidParameter` for an in-memory / non-WAL-persisted store (use `snapshot`), a
-    /// non-empty `dest`, or `dest` inside / equal to the store directory; I/O errors.
+    /// non-empty `dest`, or `dest` inside / equal to the store directory; `Io`.
     pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
         self.backup_to(dest.as_ref())
     }
@@ -435,11 +435,9 @@ impl VerifiedStore {
     /// [`Self::set_metadata`]. While `field` has no payload index, compactions keep slot order.
     ///
     /// # Errors
-    /// [`UltrafineError::InvalidParameter`] when `field` has no payload index
-    /// ([`Self::create_payload_index`]); [`UltrafineError::ReadOnlyStore`] on a read-only handle;
-    /// [`UltrafineError::StoreClosed`] after `close()`;
-    /// [`UltrafineError::StorePoisoned`] after a failed WAL write or sync; I/O errors from writing the manifest or
-    /// the compacted generation.
+    /// `InvalidParameter` when `field` has no payload index ([`Self::create_payload_index`]);
+    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`; `Io` when the manifest or the compacted
+    /// generation cannot be written.
     ///
     /// [`ListCursor`]: crate::ListCursor
     pub fn cluster_by(&self, field: Option<&str>) -> Result<()> {

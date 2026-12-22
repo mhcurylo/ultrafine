@@ -15,6 +15,8 @@ from ultrafine_vec import (
     BLOCK_SIZE,
     S_REF,
     CorruptIndexError,
+    FilterDict,
+    FilterLike,
     ReadOnlyStoreError,
     HybridSearchResult,
     RecordId,
@@ -401,7 +403,7 @@ def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path: Path
         store.snapshot(snap_dir)
         with pytest.raises(ValueError):
             store.create_payload_index("tenant", "bad_kind")  # type: ignore[arg-type]
-        with pytest.raises(ValueError):
+        with pytest.raises(TypeError):
             store.patch_payload(0, [1, 2])  # type: ignore[arg-type]
 
     with VerifiedStore.load(snap_dir, mmap=True, durability="manual") as snap:
@@ -837,7 +839,7 @@ def test_filters_accept_mappings_and_json_strings() -> None:
         ],
     )
     assert store.get(3) == {"id": 3, "doc_id": None, "payload": {"t": "y", "r": 1}}
-    as_dict = {
+    as_dict: FilterDict = {
         "op": "and",
         "filters": [
             {"op": "eq", "key": "t", "value": "x"},
@@ -845,10 +847,11 @@ def test_filters_accept_mappings_and_json_strings() -> None:
         ],
     }
     assert store.count(filter=as_dict) == store.count(filter=json.dumps(as_dict)) == 1
-    assert store.count(filter=MappingProxyType({"op": "any", "key": "tags", "values": ["q"]})) == 1
+    proxy = MappingProxyType({"op": "any", "key": "tags", "values": ["q"]})
+    assert store.count(filter=proxy) == 1  # type: ignore[arg-type]
     assert [r["id"] for r in store.list(filter={"op": "eq", "key": "t", "value": "y"})] == [3, 4]
     q = np.ones(4, dtype=np.float32)
-    per_query = [
+    per_query: list[FilterLike | None] = [
         {"op": "eq", "key": "t", "value": "x"},
         None,
         '{"op": "eq", "key": "r", "value": 9}',
@@ -857,7 +860,7 @@ def test_filters_accept_mappings_and_json_strings() -> None:
     assert [[h["id"] for h in hits] for hits, _ in batch] == [[1, 2], [1, 2, 3, 4], [4]]
 
     with pytest.raises(UltrafineValueError):
-        store.count(filter={"op": "between", "key": "r"})
+        store.count(filter={"op": "between", "key": "r"})  # type: ignore[arg-type]
     with pytest.raises(UltrafineValueError):
         store.count(filter="{bad")
     with pytest.raises(TypeError, match="filter must be a dict"):
@@ -1383,3 +1386,90 @@ def test_other_format_versions_are_refused(tmp_path: Path) -> None:
             call()
         assert isinstance(err.value, OSError) and isinstance(err.value, UltrafineError)
     assert json.loads(manifest.read_text()) == doc
+
+
+def test_payloads_must_be_mappings() -> None:
+    store = VerifiedStore.in_memory(dim=2)
+    v = np.eye(2, dtype=np.float32)
+    store.upsert(v, ids=[1, 2], payloads=[{"a": 1}, None])
+    before = store.state_hash()
+    page = store.list_page(with_vectors=True)
+    codes, norms = page["codes"], page["norms_q20"]
+    assert codes is not None and norms is not None
+    for bad in ([1], "text", 1, True):
+        calls: list[Callable[[], object]] = [
+            lambda: store.upsert(v, payloads=[{}, bad]),  # type: ignore[list-item]
+            lambda: store.upsert_exact(codes, norms, [1, 2], payloads=[{}, bad]),  # type: ignore[list-item]
+            lambda: store.update(1, payload=bad),  # type: ignore[arg-type]
+            lambda: store.patch_payload(1, bad),  # type: ignore[arg-type]
+        ]
+        for call in calls:
+            with pytest.raises(TypeError, match="payload must be a dict"):
+                call()
+    for number in (2**64, -(2**63) - 1):
+        with pytest.raises(UltrafineValueError, match="integer in JSON"):
+            store.update(1, payload={"n": number})
+    assert store.state_hash() == before
+
+
+def test_filters_with_unknown_keys_are_refused() -> None:
+    store = VerifiedStore.in_memory(dim=2)
+    store.upsert(np.eye(2, dtype=np.float32), payloads=[{"t": 1, "u": 1}, {"t": 1, "u": 2}])
+    leaf: FilterDict = {"op": "eq", "key": "t", "value": 1}
+    stray = {**leaf, "and": [{"op": "eq", "key": "u", "value": 2}]}
+    for bad in (stray, {"op": "not", "filter": stray}, json.dumps(stray)):
+        with pytest.raises(UltrafineValueError, match="unknown field `and`"):
+            store.count(filter=bad)  # type: ignore[arg-type]
+        with pytest.raises(UltrafineValueError, match="unknown field `and`"):
+            store.delete_by_filter(bad)  # type: ignore[arg-type]
+    assert len(store) == 2
+
+
+def test_out_of_range_numbers_are_value_errors(tmp_path: Path) -> None:
+    store = VerifiedStore.in_memory(dim=2)
+    v = np.eye(2, dtype=np.float32)
+    store.upsert(v, ids=[1, 2], sparse=[([1], [1]), None])
+    index = VerifiedIndex.from_numpy(v)
+    q = v[0]
+    rows = np.array([0], dtype=np.int64)
+    calls: list[Callable[[int], object]] = [
+        lambda n: store.search(q, k=n),
+        lambda n: store.search(q, threads=n),
+        lambda n: store.search(q, with_ties=True, max_results=n),
+        lambda n: store.search_batch(v, k=n),
+        lambda n: store.search_mmr(q, fetch_k=n),
+        lambda n: store.search_sparse(([1], [1]), k=n),
+        lambda n: store.search_sparse(([n], [1])),
+        lambda n: store.search_hybrid(q, ([1], [1]), w_dense=n),
+        lambda n: store.search_hybrid(q, ([1], [1]), w_sparse=n),
+        lambda n: store.upsert(v, sparse=[([n], [1]), None]),
+        lambda n: store.list(limit=n),
+        lambda n: store.list_page(limit=n),
+        lambda n: store.list_page(cursor=(0, n)),
+        lambda n: store.scrub(max_bytes=n),
+        lambda n: store.set_clock(now_ms=n),
+        lambda n: store.state_hash(now_ms=n),
+        lambda n: VerifiedStore.in_memory(dim=n),
+        lambda n: VerifiedStore(threads=n),
+        lambda n: VerifiedStore.open_or_create(tmp_path / "s", wal_max_ops=n),
+        lambda n: VerifiedStore.open_or_create(tmp_path / "s", sparse_scale=n),
+        lambda n: VerifiedStore.open_readonly(tmp_path / "s", at_seq=n),
+        lambda n: index.search(q, k=n),
+        lambda n: index.search_filtered(q, rows, k=n),
+        lambda n: index.exact_brute_force(q, k=n),
+        lambda n: rrf_fuse([[1]], k=n),
+        lambda n: rrf_fuse([[1]], weights=[n]),
+    ]
+    for i, call in enumerate(calls):
+        for n in (-1, 2**70):
+            with pytest.raises(UltrafineValueError, match="out of range for this argument"):
+                call(n)
+                pytest.fail(f"call {i} accepted {n}")
+    huge = 10**400
+    with pytest.raises(UltrafineValueError, match="out of range"):
+        store.search(q, score_threshold=huge)
+    with pytest.raises(UltrafineValueError, match="out of range"):
+        store.search([huge, 0])
+    with pytest.raises(TypeError):
+        store.search(q, k=1.5)  # type: ignore[arg-type]
+    assert list(tmp_path.iterdir()) == []

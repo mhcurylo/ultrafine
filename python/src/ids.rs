@@ -107,6 +107,7 @@ pub(crate) fn py_ids(ids: Vec<RecordId>) -> Vec<PyId> {
     ids.into_iter().map(PyId).collect()
 }
 
+#[doc = stub_doc!("record_id_from_name")]
 #[pyfunction]
 #[pyo3(signature = (name, /))]
 pub(crate) fn record_id_from_name(name: &str) -> PyId {

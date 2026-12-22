@@ -272,6 +272,26 @@ impl UltrafineVectorStore {
     }
 }
 
+/// Payload key of a document that does not serialize to a JSON object, such as a `String`.
+const DOCUMENT_KEY: &str = "__ultrafine_document__";
+
+/// Payloads are JSON objects: any other document is stored under [`DOCUMENT_KEY`].
+fn document_to_payload(document: Value) -> Value {
+    if document.is_object() {
+        document
+    } else {
+        serde_json::json!({ DOCUMENT_KEY: document })
+    }
+}
+
+/// Inverse of [`document_to_payload`].
+fn payload_to_document(mut payload: Value) -> Value {
+    match payload.get_mut(DOCUMENT_KEY) {
+        Some(document) => document.take(),
+        None => payload,
+    }
+}
+
 impl InsertDocuments for UltrafineVectorStore {
     async fn insert_documents<Doc: Serialize + Embed + WasmCompatSend>(
         &self,
@@ -287,12 +307,13 @@ impl InsertDocuments for UltrafineVectorStore {
                 .map(str::to_owned)
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
             doc_ids.push(doc_id.clone());
+            let payload = document_to_payload(json_doc);
             for (idx, emb) in embeddings.into_iter().enumerate() {
                 records.push(
                     UpsertRecord::<f64>::new(emb.vec)
                         .with_id(RecordId::from_name(&format!("{doc_id}#{idx}")))
                         .with_doc_id(doc_id.clone())
-                        .with_payload(json_doc.clone()),
+                        .with_payload(payload.clone()),
                 );
             }
         }
@@ -323,7 +344,7 @@ impl VectorStoreIndex for UltrafineVectorStore {
             .map(|h| {
                 let score = self.hit_score(&h);
                 let id = h.doc_id.unwrap_or_else(|| h.id.to_string());
-                let document = serde_json::from_value(h.payload)?;
+                let document = serde_json::from_value(payload_to_document(h.payload))?;
                 Ok(VectorSearchResult {
                     score,
                     id,

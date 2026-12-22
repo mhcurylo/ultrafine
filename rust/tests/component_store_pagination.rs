@@ -140,7 +140,7 @@ fn exact_export_import_is_bit_identical() {
         src.upsert(vec![
             UpsertRecord::new(vec![0.0; 40])
                 .with_id(rid("zero"))
-                .with_payload(json!(null)),
+                .with_payload(json!({})),
         ])
         .unwrap();
         let (recs, vecs) = walk(&src, None, 37);
@@ -409,7 +409,7 @@ fn ingest_norms_are_q20_and_range_checked() {
         store.upsert(vec![
             UpsertRecord::new(v)
                 .with_id(rid(id))
-                .with_payload(json!(null)),
+                .with_payload(json!({})),
         ])
     };
     // Exact Q20.20 values: 3-4-5 triangle, the zero vector, a tiny nonzero vector (clamped to

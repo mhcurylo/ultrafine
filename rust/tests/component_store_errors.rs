@@ -15,8 +15,8 @@ use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
 use ultrafine_vec::engine::ExactStore;
 use ultrafine_vec::{
-    CheckStatus, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, INLINE, Metric,
-    ScrubCursor, SearchOptions, SparseVector, UltrafineError, UpsertRecord, VerifiedIndex,
+    CheckStatus, ExactRecord, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, INLINE,
+    Metric, ScrubCursor, SearchOptions, SparseVector, UltrafineError, UpsertRecord, VerifiedIndex,
     VerifiedStore,
 };
 
@@ -551,4 +551,34 @@ fn update_replaces_only_the_given_parts() {
         assert_eq!(s.count(Some(&renamed)).unwrap(), 1);
     }
     check(&open(&dir));
+}
+
+/// Every write refuses a payload that is not a JSON object and leaves the store as it was.
+#[test]
+fn payloads_must_be_objects() {
+    let tmp = TempDir::new().unwrap();
+    let s = open(&tmp.path().join("s"));
+    s.upsert(vec![rec("a", 0.0)]).unwrap();
+    let before = (s.last_seq(), s.state_hash(Some(0)).unwrap());
+    let page = s.list_page(None, 1, None, true).unwrap();
+    let vector = page.vectors.unwrap().remove(0);
+    let refused = |r: ultrafine_vec::Result<()>| {
+        assert!(
+            matches!(&r, Err(UltrafineError::InvalidParameter(m)) if m.contains("JSON object")),
+            "{r:?}"
+        );
+    };
+    for bad in [json!([1]), json!("text"), json!(1), json!(null)] {
+        refused(
+            s.upsert(vec![rec("b", 1.0), rec("c", 1.0).with_payload(bad.clone())])
+                .map(drop),
+        );
+        let exact = ExactRecord::new(rid("b"), vector.clone()).with_payload(bad.clone());
+        refused(s.upsert_exact(vec![exact]).map(drop));
+        refused(s.replace_payload(rid("a"), bad.clone()).map(drop));
+        let v = [1.0f32, 0.0, 0.0, 0.0];
+        refused(s.update(rid("a"), Some(&v), Some(bad.clone())).map(drop));
+        refused(s.patch_payload(rid("a"), bad).map(drop));
+    }
+    assert_eq!((s.last_seq(), s.state_hash(Some(0)).unwrap()), before);
 }

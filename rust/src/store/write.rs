@@ -19,7 +19,7 @@ use rayon::prelude::{
     IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator,
     ParallelSlice, ParallelSliceMut,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -41,21 +41,26 @@ pub(super) fn resolve_sparse_scale(
 /// One upsert's record and id, with its padded codes and Q20.20 norm.
 type OpInput<'a, T> = ((&'a UpsertRecord<T>, &'a RecordId), (&'a [i16], &'a u64));
 
-fn merge_json_patch(existing: &Value, patch: &Value) -> Value {
-    match (existing, patch) {
-        (Value::Object(dst), Value::Object(src)) => {
-            let mut merged = dst.clone();
-            for (k, v) in src {
-                let next = match merged.get(k) {
-                    Some(prev @ Value::Object(_)) if v.is_object() => merge_json_patch(prev, v),
-                    _ => v.clone(),
-                };
-                merged.insert(k.clone(), next);
+/// Set every key of `patch` in `dst`; where both hold an object, merge those instead.
+fn merge_json_patch(dst: &mut Map<String, Value>, patch: Map<String, Value>) {
+    for (key, value) in patch {
+        match (dst.get_mut(&key), value) {
+            (Some(Value::Object(old)), Value::Object(new)) => merge_json_patch(old, new),
+            (_, value) => {
+                dst.insert(key, value);
             }
-            Value::Object(merged)
         }
-        _ => patch.clone(),
     }
+}
+
+/// A payload must be a JSON object with a valid reserved expiry key.
+fn validate_payload(payload: &Value) -> Result<()> {
+    if !payload.is_object() {
+        return Err(UltrafineError::InvalidParameter(
+            "a payload must be a JSON object".to_string(),
+        ));
+    }
+    validate_expiry(payload)
 }
 
 fn encode_payload_json(payload: &Value) -> Vec<u8> {
@@ -70,7 +75,8 @@ impl VerifiedStore {
     /// # Errors
     /// `DimMismatch` when a vector's length differs from the store's dimension (or, on an empty
     /// store, from the first record's); `NonFiniteVector`, `NormOutOfRange`; `InvalidParameter`
-    /// for a bad expiry payload. Nothing is written on error.
+    /// for a payload that is not an object or has a bad expiry; `Io` / `CorruptIndex` when a
+    /// replaced record's payload cannot be read. Nothing is written on error.
     ///
     /// Every write also fails with `ReadOnlyStore`, `StoreClosed` or `StorePoisoned` on a
     /// handle that cannot write, and with `Io` when the WAL append or sync fails, which poisons
@@ -93,7 +99,7 @@ impl VerifiedStore {
                             got: rec.vector.len(),
                         });
                     }
-                    validate_expiry(&rec.payload)?;
+                    validate_payload(&rec.payload)?;
                 }
 
                 let mut padded_all = vec![0i16; n * padded_dim];
@@ -211,8 +217,9 @@ impl VerifiedStore {
     /// `upsert_exact` round trip is bit-identical, including search scores and certificates.
     ///
     /// # Errors
-    /// `DimMismatch`; `InvalidParameter` for a code outside `[-S_REF, S_REF]` or a negative /
-    /// non-finite norm (nothing is written then).
+    /// `DimMismatch`; `InvalidParameter` for a code outside `[-S_REF, S_REF]`, a norm outside the
+    /// Q20.20 range, or a payload that is not an object or has a bad expiry; the read and write
+    /// errors listed on [`Self::upsert`]. Nothing is written for an invalid record.
     pub fn upsert_exact(&self, records: Vec<ExactRecord>) -> Result<Vec<RecordId>> {
         self.mutate(
             |guard| {
@@ -232,7 +239,7 @@ impl VerifiedStore {
                         });
                     }
                     validate_exact_vector(&rec.vector.codes, rec.vector.norm_q20)?;
-                    validate_expiry(&rec.payload)?;
+                    validate_payload(&rec.payload)?;
                 }
                 let ids: Vec<RecordId> = records.iter().map(|rec| rec.id).collect();
                 guard.precheck_overwrite_payloads(&ids)?;
@@ -294,7 +301,8 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for the vector; `InvalidParameter`
-    /// for a bad expiry payload; payload read errors when the old payload is kept.
+    /// for a payload that is not an object or has a bad expiry; `Io` / `CorruptIndex` when the
+    /// old payload cannot be read; the write errors listed on [`Self::upsert`].
     pub fn update<T: FloatElem>(
         &self,
         id: impl Into<RecordId>,
@@ -309,7 +317,7 @@ impl VerifiedStore {
                     return Ok(Planned::Done(false));
                 };
                 if let Some(ref p) = payload {
-                    validate_expiry(p)?;
+                    validate_payload(p)?;
                 }
                 let need_wal = guard.logs_to_wal();
                 if let Some(vec) = vector {
@@ -409,7 +417,7 @@ impl VerifiedStore {
     /// does not exist, was deleted or has expired.
     ///
     /// # Errors
-    /// `InvalidParameter` for a bad expiry payload; the write errors listed on [`Self::upsert`].
+    /// Those of [`Self::update`] for the payload.
     pub fn replace_payload(&self, id: impl Into<RecordId>, payload: Value) -> Result<bool> {
         self.update::<f32>(id, None, Some(payload))
     }
@@ -419,14 +427,15 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `InvalidParameter` when `patch` is not an object or the merged payload has a bad expiry;
-    /// the write errors listed on [`Self::upsert`].
+    /// `Io` / `CorruptIndex` when the old payload cannot be read; the write errors listed on
+    /// [`Self::upsert`].
     pub fn patch_payload(&self, id: impl Into<RecordId>, patch: Value) -> Result<bool> {
         let id = id.into();
-        if !patch.is_object() {
+        let Value::Object(patch) = patch else {
             return Err(UltrafineError::InvalidParameter(
                 "patch_payload requires a JSON object".to_string(),
             ));
-        }
+        };
         self.mutate(
             |guard| {
                 guard.ensure_writable()?;
@@ -434,7 +443,10 @@ impl VerifiedStore {
                     return Ok(Planned::Done(false));
                 };
                 let old_payload = guard.payloads.read_value(slot)?;
-                let new_payload = merge_json_patch(&old_payload, &patch);
+                let mut new_payload = old_payload.clone();
+                if let Value::Object(fields) = &mut new_payload {
+                    merge_json_patch(fields, patch);
+                }
                 validate_expiry(&new_payload)?;
                 let ops = if guard.logs_to_wal() {
                     vec![WalOp::UpdatePayload {
@@ -459,7 +471,8 @@ impl VerifiedStore {
     /// Create (or rebuild) an opt-in metadata index on `field` (supports dotted nested keys).
     ///
     /// # Errors
-    /// `InvalidParameter` for an empty `field`; payload read errors; the write errors listed on
+    /// `InvalidParameter` for an empty `field`; `Io` / `CorruptIndex` when a payload cannot be
+    /// read; the write errors listed on
     /// [`Self::upsert`]; checkpoint errors (see [`Self::checkpoint`]) on a WAL-durable store,
     /// which checkpoints to record the index.
     pub fn create_payload_index(&self, field: &str, kind: FieldIndexType) -> Result<()> {
@@ -539,8 +552,8 @@ impl VerifiedStore {
     /// Delete all live records matching `filter`. Returns count deleted.
     ///
     /// # Errors
-    /// Payload read errors while evaluating `filter`; the write errors listed on
-    /// [`Self::upsert`].
+    /// `Io` / `CorruptIndex` when `filter` needs a payload that cannot be read; the write errors
+    /// listed on [`Self::upsert`].
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
         let writer = self.lock_writer();
         let missing = !self

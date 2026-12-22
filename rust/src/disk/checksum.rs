@@ -318,7 +318,7 @@ pub struct BlockCheck {
 /// Re-hash blocks `[first, first + count)` (clamped) of `path` against `expected`.
 ///
 /// # Errors
-/// `CorruptIndex` when the file length differs from the recorded one; I/O errors (including
+/// `CorruptIndex` when the file length differs from the recorded one; `Io` (including
 /// `NotFound`) reading it.
 pub fn check_blocks(
     path: &Path,

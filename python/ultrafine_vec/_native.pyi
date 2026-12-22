@@ -182,7 +182,7 @@ class VerifiedIndex:
     Raises:
         TypeError: an array has another dtype or number of dimensions.
         UltrafineValueError: an array is not contiguous, a query is not finite or has another
-            dimension than the index, or ``threads`` is ``0``.
+            dimension than the index, ``threads`` is ``0``, or an option is out of range.
     """
 
     @staticmethod
@@ -213,15 +213,20 @@ class VerifiedIndex:
             OSError: a file is missing or cannot be read.
         """
     @property
-    def dim(self) -> int: ...
+    def dim(self) -> int:
+        """Dimension of the rows."""
     @property
-    def padded_dim(self) -> int: ...
+    def padded_dim(self) -> int:
+        """``dim`` rounded up to a multiple of ``BLOCK_SIZE``."""
     @property
-    def quantized_ram_bytes(self) -> int: ...
+    def quantized_ram_bytes(self) -> int:
+        """Bytes of memory the INT8 codes and their per-row bounds take."""
     @property
-    def exact_store_bytes(self) -> int: ...
+    def exact_store_bytes(self) -> int:
+        """Bytes of the exact INT16 rows, in memory or in the mapped file."""
     @property
-    def is_mmap_backed(self) -> bool: ...
+    def is_mmap_backed(self) -> bool:
+        """True if the exact INT16 rows are read from a memory-mapped file."""
     def __len__(self) -> int: ...
     def search(
         self,
@@ -334,7 +339,8 @@ class VerifiedStore:
     16 MiB) or ``wal_max_ops`` (default 4096).
 
     Raises:
-        TypeError: any method, for an argument of the wrong type.
+        TypeError: any method, for an argument of the wrong type, such as a payload that is not a
+            mapping.
         UltrafineValueError: any method, for a malformed record id or filter, a vector that is not
             finite or has another dimension than the store, or an option out of range.
         StorePoisonedError: any read or write after a failed WAL write, sync or checkpoint.
@@ -785,17 +791,23 @@ class VerifiedStore:
         """``VerifiedStore('name', path=..., count=..., dim=..., metric=..., mmap=...)``; appends
         ``read_only=True`` / ``closed=True`` when set. Strings use Python ``repr()`` quoting."""
     @property
-    def dim(self) -> int | None: ...
+    def dim(self) -> int | None:
+        """Vector dimension; ``None`` until given or set by the first upsert."""
     @property
-    def metric(self) -> Metric: ...
+    def metric(self) -> Metric:
+        """Similarity metric, fixed at creation."""
     @property
-    def is_mmap_backed(self) -> bool: ...
+    def is_mmap_backed(self) -> bool:
+        """True if the exact INT16 rows are read from a memory-mapped file."""
     @property
-    def gen_id(self) -> int: ...
+    def gen_id(self) -> int:
+        """Number of the checkpointed Main generation; ``0`` before the first checkpoint."""
     @property
-    def last_seq(self) -> int: ...
+    def last_seq(self) -> int:
+        """Sequence number of the last WAL frame written or replayed; ``0`` without a WAL."""
     @property
-    def is_payload_disk_backed(self) -> bool: ...
+    def is_payload_disk_backed(self) -> bool:
+        """True if payloads are read from the generation's payload file, not held in memory."""
     def list(
         self,
         *,

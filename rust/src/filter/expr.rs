@@ -33,7 +33,7 @@ use crate::error::{Result, UltrafineError};
 /// and `Wildcard`. A dotted key `a.b` reads nested objects when the payload has no top-level
 /// key `a.b`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum FilterExpr {
     /// `key` equals `value` ([`Self::eq`]).
@@ -152,7 +152,8 @@ impl FilterExpr {
     /// Parse the JSON form: `{"op": <op>, ...}` with the variant's fields, `op` in snake case.
     ///
     /// # Errors
-    /// `FilterError` for malformed JSON or an unknown `op`.
+    /// `FilterError` for malformed JSON, an unknown `op`, or a field that is missing or that the
+    /// variant does not have.
     pub fn from_json(json_str: &str) -> Result<Self> {
         serde_json::from_str(json_str).map_err(|e| UltrafineError::FilterError(e.to_string()))
     }

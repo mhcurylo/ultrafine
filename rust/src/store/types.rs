@@ -35,7 +35,7 @@ pub struct UpsertRecord<T = f32> {
     pub doc_id: Option<String>,
     /// Coordinates, as many as the store's dimension.
     pub vector: Vec<T>,
-    /// JSON payload.
+    /// Payload, a JSON object.
     pub payload: Value,
     /// Optional sparse part (integer weights; see [`VerifiedStore::quantize_sparse`]).
     pub sparse: Option<SparseVector>,
@@ -68,7 +68,7 @@ impl<T> UpsertRecord<T> {
         self
     }
 
-    /// Set the payload.
+    /// Set the payload, which must be a JSON object.
     #[must_use]
     pub fn with_payload(mut self, payload: Value) -> Self {
         self.payload = payload;
@@ -91,7 +91,7 @@ pub struct StoredRecord {
     pub id: RecordId,
     /// Document id, if the record has one.
     pub doc_id: Option<String>,
-    /// JSON payload.
+    /// Payload, a JSON object.
     pub payload: Value,
 }
 
@@ -132,7 +132,7 @@ pub struct ExactRecord {
     pub doc_id: Option<String>,
     /// Exact `INT16` codes and norm.
     pub vector: ExactVector,
-    /// JSON payload.
+    /// Payload, a JSON object.
     pub payload: Value,
     /// Optional sparse part.
     pub sparse: Option<SparseVector>,
@@ -158,7 +158,7 @@ impl ExactRecord {
         self
     }
 
-    /// Set the payload.
+    /// Set the payload, which must be a JSON object.
     #[must_use]
     pub fn with_payload(mut self, payload: Value) -> Self {
         self.payload = payload;
@@ -478,7 +478,7 @@ pub struct StoreSearchHit {
     pub score: f64,
     /// Raw metric value (`cosine` in `[-1, 1]`, `dot` inner product, or `l2` Euclidean distance `>= 0`).
     pub raw_score: f64,
-    /// JSON payload.
+    /// Payload, a JSON object.
     pub payload: Value,
 }
 
@@ -492,7 +492,7 @@ pub struct SparseSearchHit {
     pub doc_id: Option<String>,
     /// Exact integer score `Σ q_j·w_j` (> 0).
     pub score: u64,
-    /// JSON payload.
+    /// Payload, a JSON object.
     pub payload: Value,
 }
 
@@ -520,7 +520,7 @@ pub struct HybridSearchHit {
     pub dense_score: f64,
     /// Exact integer sparse score (`0` without a shared term).
     pub sparse_score: u64,
-    /// JSON payload.
+    /// Payload, a JSON object.
     pub payload: Value,
 }
 
