@@ -27,18 +27,43 @@ impl DirLock {
         Ok(Some(Self { _file: file }))
     }
 
-    /// Acquire an exclusive non-blocking OS lock on `<dir>/.lock`.
+    /// Acquire an exclusive non-blocking OS lock on `<dir>/.lock`, created if missing.
+    ///
+    /// What `dir` holds may change until this returns: look at it only afterwards.
     pub fn acquire(dir: &Path) -> Result<Self> {
         let lock_path = dir.join(".lock");
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)?;
-        lock_with_grace(dir, || file.try_lock())?;
-        Ok(Self { _file: file })
+        loop {
+            let file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)?;
+            lock_with_grace(dir, || file.try_lock())?;
+            if still_at(&file, &lock_path)? {
+                return Ok(Self { _file: file });
+            }
+        }
     }
+}
+
+/// Whether `path` still names the open `file`. The holder waited for may have removed the
+/// directory: a lock on the unlinked file excludes no one who opens `path` again.
+#[cfg(unix)]
+fn still_at(file: &File, path: &Path) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let held = file.metadata()?;
+    match std::fs::metadata(path) {
+        Ok(now) => Ok((now.dev(), now.ino()) == (held.dev(), held.ino())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(UltrafineError::Io(e)),
+    }
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn still_at(_: &File, _: &Path) -> Result<bool> {
+    Ok(true)
 }
 
 /// How long a busy `.lock` is retried before `StoreLocked`.

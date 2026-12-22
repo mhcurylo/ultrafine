@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use tempfile::TempDir;
+use ultrafine_vec::disk::wal::DirLock;
 use ultrafine_vec::{Metric, StoreManager, UltrafineError, UpsertRecord, VerifiedStore, payload};
 
 /// An outer tempdir holding `base/`; an escape from `base` stays inside the outer directory.
@@ -179,4 +180,70 @@ fn deleting_a_collection_leaves_other_directories_alone() {
         Err(UltrafineError::CollectionError(_))
     ));
     assert!(base.exists());
+}
+
+/// Another handle that opens the directory between the close and the removal keeps it whole.
+#[test]
+fn deleting_a_collection_never_removes_a_store_in_use() {
+    for _ in 0..50 {
+        let tmp = TempDir::new().unwrap();
+        let m = manager(tmp.path());
+        let s = m.create_collection("c", Some(2), Metric::Cosine).unwrap();
+        s.upsert(vec![UpsertRecord::new(vec![1.0f32, 0.0]).with_id(1)])
+            .unwrap();
+        drop(s);
+        let dir = tmp.path().join("c");
+        std::thread::scope(|sc| {
+            let other = sc.spawn(|| VerifiedStore::options().load(&dir));
+            let deleted = m.delete_collection("c");
+            let opened = other.join().unwrap();
+            match (deleted, opened) {
+                (Ok(()), opened) => {
+                    assert!(opened.is_err(), "a store was deleted under its handle");
+                    assert!(!dir.join("manifest.json").exists());
+                }
+                (Err(UltrafineError::StoreLocked { .. }), Ok(s)) => {
+                    assert!(s.get(1).unwrap().is_some());
+                    drop(s);
+                    assert_eq!(VerifiedStore::options().load(&dir).unwrap().len(), 1);
+                }
+                // The other handle came and went, or gave up, while this one waited.
+                (Err(e), _) => assert!(matches!(e, UltrafineError::StoreLocked { .. }), "{e}"),
+            }
+        });
+    }
+}
+
+/// A lock won on a `.lock` that its holder removed would exclude no one.
+#[test]
+fn a_lock_waited_for_is_the_one_in_the_directory() {
+    let mut won = 0;
+    for _ in 0..20 {
+        let tmp = TempDir::new().unwrap();
+        let held = DirLock::acquire(tmp.path()).unwrap();
+        std::thread::scope(|sc| {
+            let waiter = sc.spawn(|| DirLock::acquire(tmp.path()));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            fs::remove_file(tmp.path().join(".lock")).unwrap();
+            drop(held);
+            if let Ok(_lock) = waiter.join().unwrap() {
+                won += 1;
+                assert!(DirLock::acquire(tmp.path()).is_err());
+            }
+        });
+    }
+    assert!(won > 0, "no waiter outlived the holder");
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_a_symlinked_collection_keeps_its_target() {
+    let tmp = TempDir::new().unwrap();
+    let (base, target) = (tmp.path().join("base"), tmp.path().join("target"));
+    store_at(&target, "t");
+    fs::create_dir(&base).unwrap();
+    std::os::unix::fs::symlink(&target, base.join("c")).unwrap();
+    manager(&base).delete_collection("c").unwrap();
+    assert!(!base.join("c").is_symlink());
+    VerifiedStore::options().load(&target).unwrap();
 }

@@ -3,12 +3,13 @@
 use super::VerifiedStore;
 use super::options::StoreOptions;
 use super::types::CollectionInfo;
+use crate::disk::wal::DirLock;
 use crate::error::{Result, UltrafineError};
 use crate::types::Metric;
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::{fs, io};
 
 type Collections = HashMap<String, Arc<VerifiedStore>>;
 
@@ -27,6 +28,32 @@ fn validate_name(name: &str) -> Result<()> {
             "invalid collection name {name:?}: it must be one path component without \
              separators, and not empty, '.' or '..'"
         )))
+    }
+}
+
+/// Remove the store directory `dir` under its lock. `.lock` goes last: once it is unlinked another
+/// handle can lock the directory anew, and what is in there then is that handle's.
+fn remove_store_dir(dir: &Path) -> Result<()> {
+    let _lock = DirLock::acquire(dir)?;
+    if dir.is_symlink() {
+        // Unlinks `dir` and leaves its target alone.
+        return Ok(fs::remove_dir_all(dir)?);
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == ".lock" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    fs::remove_file(dir.join(".lock"))?;
+    match fs::remove_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        removed => Ok(removed?),
     }
 }
 
@@ -134,6 +161,8 @@ impl StoreManager {
     ///
     /// # Errors
     /// `CollectionError` when no collection has that name; [`VerifiedStore::close`] errors;
+    /// `StoreLocked`, with nothing removed, when another handle opened the directory after the
+    /// close;
     /// `Io` when the directory cannot be removed. The collection leaves the manager in every
     /// case but the first.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
@@ -148,7 +177,7 @@ impl StoreManager {
         if let Some(ref base) = self.base_dir {
             let col_dir = base.join(name);
             if col_dir.exists() {
-                fs::remove_dir_all(col_dir)?;
+                remove_store_dir(&col_dir)?;
             }
         }
         Ok(())

@@ -8,7 +8,7 @@ use super::options::Durability;
 use super::persist::fresh_layout_epoch;
 use super::write::resolve_sparse_scale;
 use crate::disk::config::StoreConfig;
-use crate::disk::manifest::{create_dir_synced, read_manifest, write_manifest_atomic};
+use crate::disk::manifest::{read_manifest, write_manifest_atomic};
 use crate::disk::wal::{DirLock, WalWriter, repair_wal, scan_wal};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::{MetaLayers, MetadataIndex};
@@ -25,24 +25,19 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 impl VerifiedStore {
-    /// A fresh store, in `persist_dir` (locked, created if missing) or in memory.
+    /// A fresh store, in `persist_dir` or in memory. A directory comes with its lock, under which
+    /// the caller found no store there.
     pub(super) fn create_with(
         name: &str,
         dim: Option<usize>,
         metric: Metric,
-        persist_dir: Option<&Path>,
+        persist_dir: Option<(&Path, DirLock)>,
         durability: Durability,
         use_mmap: bool,
         config: StoreConfig,
     ) -> Result<Self> {
         config.validate()?;
-        let dir_lock = match persist_dir {
-            Some(dir) => {
-                create_dir_synced(dir)?;
-                Some(DirLock::acquire(dir)?)
-            }
-            None => None,
-        };
+        let (persist_dir, dir_lock) = persist_dir.unzip();
         let mut inner = StoreInner {
             name: name.to_string(),
             metric,
@@ -115,6 +110,22 @@ impl VerifiedStore {
         } else {
             Some(DirLock::acquire(dir_path)?)
         };
+        Self::open_locked(
+            dir_path, dir_lock, use_mmap, durability, config, read_only, at_seq,
+        )
+    }
+
+    /// [`Self::open_dir`] with the directory's lock held (`None`: a read-only open of a directory
+    /// without a `.lock`). Pre: `config` is valid.
+    pub(super) fn open_locked(
+        dir_path: &Path,
+        dir_lock: Option<DirLock>,
+        use_mmap: bool,
+        durability: Durability,
+        config: StoreConfig,
+        read_only: bool,
+        at_seq: Option<u64>,
+    ) -> Result<Self> {
         let manifest = read_manifest(dir_path)?;
         // Before anything is written: a store refused for its WAL keeps every file as it is.
         let wal_path = dir_path.join(&manifest.wal_file);

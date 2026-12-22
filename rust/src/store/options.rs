@@ -4,6 +4,8 @@ use super::VerifiedStore;
 #[cfg(doc)]
 use crate::disk::config::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 use crate::disk::config::{FsyncPolicy, StoreConfig};
+use crate::disk::manifest::create_dir_synced;
+use crate::disk::wal::DirLock;
 use crate::error::{Result, UltrafineError};
 use crate::threads::ThreadBudget;
 use crate::types::Metric;
@@ -226,7 +228,21 @@ impl StoreOptions {
         Ok(())
     }
 
-    fn create_store(&self, dir: Option<&Path>, default_name: &str) -> Result<VerifiedStore> {
+    /// Create `dir` if missing and lock it; with the lock, whether it holds a store. No other
+    /// handle can create one there while the lock is held.
+    fn lock_dir(&self, dir: &Path) -> Result<(DirLock, bool)> {
+        self.config.validate()?;
+        create_dir_synced(dir)?;
+        let lock = DirLock::acquire(dir)?;
+        let exists = dir.join("manifest.json").try_exists()?;
+        Ok((lock, exists))
+    }
+
+    fn create_store(
+        &self,
+        dir: Option<(&Path, DirLock)>,
+        default_name: &str,
+    ) -> Result<VerifiedStore> {
         VerifiedStore::create_with(
             self.name.as_deref().unwrap_or(default_name),
             self.dim,
@@ -260,13 +276,14 @@ impl StoreOptions {
     /// `InvalidParameter` as for [`Self::in_memory`]; `Io` if `dir` cannot be created.
     pub fn create(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
         let dir = dir.as_ref();
-        if dir.join("manifest.json").exists() {
+        let (lock, exists) = self.lock_dir(dir)?;
+        if exists {
             return Err(UltrafineError::Io(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 format!("'{}' already holds a store", dir.display()),
             )));
         }
-        let store = self.create_store(Some(dir), "default")?;
+        let store = self.create_store(Some((dir, lock)), "default")?;
         Ok(self.finish(store))
     }
 
@@ -305,10 +322,21 @@ impl StoreOptions {
     /// Those of [`Self::load`] and [`Self::create`].
     pub fn open_or_create(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
         let dir = dir.as_ref();
-        if dir.join("manifest.json").exists() {
-            return self.load(dir);
+        let (lock, exists) = self.lock_dir(dir)?;
+        if exists {
+            let store = VerifiedStore::open_locked(
+                dir,
+                Some(lock),
+                !self.no_mmap,
+                self.durability,
+                self.config,
+                false,
+                None,
+            )?;
+            self.check_existing(&store)?;
+            return Ok(self.finish(store));
         }
-        let store = self.create_store(Some(dir), "default")?;
+        let store = self.create_store(Some((dir, lock)), "default")?;
         if self.durability == Durability::Wal {
             store.checkpoint()?;
         }

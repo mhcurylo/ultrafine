@@ -675,7 +675,6 @@ fn an_accepted_payload_reopens_at_any_depth() {
 }
 
 #[test]
-#[ignore = "open_or_create looks for the manifest before it takes the lock"]
 fn racing_creators_keep_acknowledged_writes() {
     for round in 0..200 {
         let tmp = TempDir::new().unwrap();

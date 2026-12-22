@@ -66,6 +66,12 @@ fn create_refuses_an_existing_store_and_writes_lazily() {
         Err(e) => panic!("expected AlreadyExists, got {e}"),
         Ok(_) => panic!("create over an existing store succeeded"),
     }
+    let held = VerifiedStore::options().load(&dir).unwrap();
+    assert!(matches!(
+        VerifiedStore::options().create(&dir),
+        Err(UltrafineError::StoreLocked { .. })
+    ));
+    drop(held);
 
     let fresh = tmp.path().join("fresh");
     let s = VerifiedStore::options().dim(DIM).create(&fresh).unwrap();
