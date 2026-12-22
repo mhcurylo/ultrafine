@@ -536,7 +536,11 @@ def main() -> None:
                         data[mid][cb]["mem0_churn"][(row.get("engine"),)] = (rid, row)
                     for row in doc.get("temporal_filters", []):
                         data[mid][cb]["mem0_temp"][(int(row.get("n_docs", 0)), row.get("engine"))] = (rid, row)
-                    for row in doc.get("search_batch", []):
+                    sb = doc.get("search_batch", [])
+                    # Archived runs hold one dict, measured on UltrafineMem0VectorStore only.
+                    if isinstance(sb, dict):
+                        sb = [{"engine": "UltrafineMem0VectorStore", **sb}]
+                    for row in sb:
                         data[mid][cb]["mem0_batch"][(row.get("engine"),)] = (rid, row)
 
     # Render consolidated Markdown
