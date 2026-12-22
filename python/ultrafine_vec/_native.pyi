@@ -108,7 +108,7 @@ S_REF: int
 
 @final
 class SearchCertificate:
-    """Counts and bounds from the trichotomy that certified a Top-k result (read-only)."""
+    """How a top-k was decided: counts and integer bounds of the scan (read-only)."""
 
     @property
     def k(self) -> int:
@@ -118,7 +118,7 @@ class SearchCertificate:
         """Number of candidate documents considered."""
     @property
     def sure_winners_count(self) -> int:
-        """Documents proven in the Top-k by quantized bounds alone."""
+        """Documents placed in the top-k by their INT8 score bounds alone."""
     @property
     def boundary_rescore_count(self) -> int:
         """Documents on the decision boundary that required exact rescoring."""
@@ -134,10 +134,11 @@ class SearchCertificate:
         The sure winners are still read to report exact scores."""
     @property
     def tau(self) -> int:
-        """Integer score threshold separating winners from pruned documents."""
+        """The k-th largest lower score bound; documents whose upper bound is below it are pruned."""
     @property
     def sigma(self) -> int:
-        """Integer residual error bound used for certification."""
+        """The (k+1)-th largest upper score bound; documents whose lower bound is above it are
+        sure winners."""
     @property
     def ties_beyond_k(self) -> int:
         """Candidates tied with the k-th returned exact key but not returned.

@@ -37,11 +37,11 @@ pub struct TopKPartition {
     pub pruned_count: usize,
 }
 
-/// Per-query mathematical certificate emitted with every `search` call.
+/// How a top-k was decided: counts and integer bounds of the scan, returned by every search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SearchCertificate {
-    /// Size of the certified top set: the requested `k` (or the store's overfetch for
+    /// Size of the top set: the requested `k` (or the store's overfetch for
     /// `dedup_by_doc_id` / `score_threshold`) capped at `total_docs`.
     pub k: usize,
     /// Candidates scanned: documents left after the filter, allowed ids or mask.

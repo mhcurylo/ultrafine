@@ -11,19 +11,19 @@
 >
 > — Edward Nelson
 
-An embedded vector database for exact, deterministic top-$k$ search. Rust core, Python bindings.
+A deterministic embedded vector database. Rust core, Python bindings.
 
-Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF). Results drift with insertion order, deletes, compaction, sharding, and execution details (threads, batching, CPU).
+Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF). Results can drift with insertion order, deletes, compaction, sharding, and execution details (threads, batching, CPU).
 
-ultrafine uses integer interval arithmetic to return the exact same top-$k$ — bit for bit, for the same logical set of vectors, on every machine.
+ultrafine returns the same ids, in the same order, with the same score bits, for the same records and query. How the records got there does not matter, nor do the thread count, the batch size or the CPU. The top-$k$ is exact relative to `INT16` brute force.
 
 ## Why ultrafine
 
-- **Built for tests and CI:** No Docker container or daemon to spin up. Indexes build in milliseconds, load via `mmap`, return bit-identical rankings on a developer's Mac and a Linux CI runner, and expose `state_hash()` for exact snapshot assertions.
-- **Reproducible agent retrieval:** Guarantees the exact same top-$k$ for the same logical document set—even across rebuilds, delete/re-insert churn, compaction, sharding, thread counts, or batching—with `state_hash()` to verify store state.
-- **Zero-tuning exact pre-filtered search:** No `M`, `ef_construct`, `hnsw_ef`, or `full_scan_threshold` cliffs to tune. Pre-filtered queries (such as per-tenant RAG with `cluster_by(field)`) stay 100% exact relative to the `INT16` reference without HNSW recall collapse.
+- **Built for tests and CI:** No Docker container or daemon to spin up. A 100k $\times$ 768 index builds in under two seconds on one thread and loads via `mmap`. Stores return bit-identical rankings on a developer's Mac and a Linux CI runner, and expose `state_hash()` for exact snapshot assertions.
+- **Reproducible agent retrieval:** The same top-$k$ for the same records, across rebuilds, delete/re-insert churn, compaction, thread counts, or batching—with `state_hash()` to verify store state.
+- **Zero-tuning exact pre-filtered search:** No `M`, `ef_construct`, `hnsw_ef`, or `full_scan_threshold` cliffs to tune. Pre-filtered queries (such as per-tenant RAG with `cluster_by(field)`) are exact relative to the `INT16` reference at any selectivity.
 - **Embedded Rust and local Rig:** `rig-ultrafine` runs in-process with no external server or `protoc` build, coalescing concurrent async `top_n` futures across CPU cores without blocking Tokio worker threads.
-- **Low RAM, instant builds:** Block-32 `INT8` codes live in RAM with exact `INT16` codes memory-mapped on disk—roughly $3.5\times$ less index RAM than `FP32` flat scans and no graph-construction wait.
+- **Low RAM, no graph to build:** Block-32 `INT8` codes live in RAM with exact `INT16` codes memory-mapped on disk—roughly $3.5\times$ less index RAM than `FP32` flat scans. 1M $\times$ 768 builds in 5–13 s on one thread.
 - **Exact hybrid search in one dependency:** Dense vector search, exact sparse search (SPLADE, BM25 weights), and exact integer Reciprocal Rank Fusion (`rrf_fuse`) in a single embedded store.
 
 ## How it works
@@ -40,28 +40,29 @@ Search computes the error; it does not guess it:
 3. Reject any document whose interval lies entirely below the $k$-th best lower bound.
 4. Rescore the survivors on their `INT16` codes to get the exact top-$k$.
 
-Across the benchmarks (5 thousand to 1 million documents, $k = 10$), queries average 18–41 `INT16` row reads, skipping 99.07–99.99% of the corpus ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)). The result matches `INT16` brute force; the pruning rule is proved in Lean 4 with zero axioms.
+Across four corpora of 3.6 to 100 thousand documents ($k = 10$), queries average 18–38 `INT16` row reads and skip 99.07–99.98% of the corpus ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)). The result matches `INT16` brute force; the pruning rule is proved in Lean 4 with zero axioms.
 
 ## Determinism and history invariance
 
 A deterministic retrieval engine gives you testability and auditability, confining uncertainty to other parts of the system.
 
-Floats are converted once, at ingest and query preparation, into integers using only correctly rounded IEEE-754 operations. Everything else is integer arithmetic (except `search_mmr`, which reranks its candidate pool in deterministic `f64`), guaranteeing bit-identical results for:
+Floats are converted once, at ingest and query preparation, into integers using only correctly rounded IEEE-754 operations. Scoring, pruning and ranking are integer arithmetic; `f64` scores are derived from the exact integers by fixed rounding, and `search_mmr` reranks its candidates in `f64` in a fixed order. For the same records, ids included, a `VerifiedStore` gives bit-identical:
 
-- scores, ranking, thresholds, WAL replay, checkpoints, certificates, and `state_hash`;
+- ids, order, scores, threshold decisions, search certificates, and `state_hash`;
 - canonical tie-breaking in `VerifiedStore`: exact-score ties break by id ascending (never insertion order), with dropped ties reported via `ties_beyond_k`;
 - full tie classes: `with_ties=True` returns every document tied at the $k$-th `INT16` score instead of cutting at $k$.
 
 Across:
 
-- insertion order, delete/re-insert churn, compaction, and shard merges;
+- insertion order, delete/re-insert churn, WAL replay, checkpoints, and compaction;
+- sharding of a cosine store, when the top-$k$ lists are merged by (score descending, id ascending);
 - all SIMD tiers (NEON, SDOT, i8mm, AVX2, AVX-512, scalar);
 - batched, unbatched, filtered, single- and multithreaded queries;
 - different CPU architectures and operating systems.
 
 ### Replay determinism vs. history invariance
 
-Self-agreement on arXiv $100\text{k} \times 768$, 1,000 distinct queries, $k = 10$ (cells show `self_set@10 / self_ord@10`; `H=` means identical `state_hash`):
+Self-agreement on arXiv $100\text{k} \times 768$, 1,000 distinct queries, $k = 10$ (ultrafine `0.3.2`, Apple M5, one run; cells show `self_set@10 / self_ord@10`; `H=` means identical `state_hash`):
 
 | engine | P0 replay | P1t threads | P1q batch | P2 permute | P3pre churn | P3post compact | P4 shard |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -72,9 +73,9 @@ Self-agreement on arXiv $100\text{k} \times 768$, 1,000 distinct queries, $k = 1
 
 Pinning a seed gives **replay determinism** (`P0 = 1.0`, as in PDX), not **history invariance** (`P2`–`P4`): permuting or sharding the same vectors shifts 3.0–3.4% of PDX rankings and 2.3–4.5% of Qdrant Edge HNSW rankings, while FAISS Flat FP32 shifts rank order on near-duplicates under row reordering (`P2`–`P4`) and `Q=1` vs. `Q=256` BLAS `sgemm` rounding (`P1q`, 6–9 ULP). Full methodology, `scifact` results, and query-level diagnostics: [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md).
 
-Verified in CI on Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`) against a golden hash, and differentially tested against a Lean 4 oracle.
+CI compares searches with golden hashes on Linux `x86_64` and `aarch64`, and on macOS `arm64` before a release. macOS `x86_64` runs only the Python test suite, under Rosetta 2. The Rust engine is also tested against a Lean 4 reference checker.
 
-**Boundary:** The embedding model and LLM live outside the deterministic boundary. Results are exact relative to `INT16` brute force, not `f64` cosine (ingest `f32` $\to$ `INT16` quantization is slightly less precise than `FAISS Flat FP32` relative to `f64`).
+**Boundary:** The embedding model and LLM are outside the guarantee. Give records your own ids: with random ids, equal scores can come back in another order after a rebuild. `VerifiedIndex` has no ids and breaks ties by row, so there insertion order matters. Expiry (TTL) depends on the clock. Results are exact relative to `INT16` brute force, not `f64` cosine (ingest `f32` $\to$ `INT16` quantization is slightly less precise than `FAISS Flat FP32` relative to `f64`).
 
 ## Benchmark highlights
 
@@ -202,12 +203,12 @@ The Rust API is the set of items exported at the crate root (`ultrafine_vec::*`)
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormat` (Python `UnsupportedFormatError`), leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. `VerifiedIndex` directories from `0.3.x` still load. `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormat` (Python `UnsupportedFormatError`), leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndex` / `CorruptIndexError`). `list_page` and `upsert_exact` provide logical export and import.
 
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
-- Exact scan: $O(n)$ — search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 5–40$\times$ faster, trading away exactness and determinism.
+- Exact scan: $O(n)$ — search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 3 to more than 100 times faster, depending on the engine and thread count, but approximate and dependent on insertion history.
 - Results are exact relative to the `INT16` reference vectors, not the original `FP32` floats.
 - Sparse search reads every posting of every query term, so cost grows linearly with the posting lists it touches.
 

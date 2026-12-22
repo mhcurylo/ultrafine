@@ -31,7 +31,7 @@ Data safety:
 - A compaction or checkpoint that failed, for example on a full disk, blocked every later read and write until the store was reopened, although nothing had changed. The store stays usable and the call can be repeated. Only a failure that may leave memory and disk different still blocks it, such as a failed write to the log.
 - A write returned an error when the compaction or checkpoint it triggered failed, although the write itself was stored. Repeating it could store records twice. It succeeds, `stats()` reports the failure as `maintenance_error`, and later writes try again at growing intervals.
 - After a power loss during a checkpoint, `manifest.json` could name files that were missing, on file systems that reorder such changes. The new files are synced into the directory first. The directory entry of a new store is synced too.
-- A record of 4 GiB or more was logged with a wrong length, which ended the log there. It is refused.
+- A record of 4 GiB or more was logged with a wrong length, which ended the log there. It is refused; with `durability="manual"`, at the checkpoint instead of the write.
 - Closing a store from another thread while a checkpoint merged its files could change the directory after its lock was released.
 - Rust reads returned an empty payload or nothing for damaged data. They return an error.
 - After a filter on an unindexed key failed on a damaged payload, later searches with that filter silently missed records. Each of them fails until the payload is replaced.
@@ -49,7 +49,7 @@ Crashes and errors:
 ### Changed
 - Record ids are integers or UUIDs instead of strings, which takes less memory. `record_id_from_name(name)` (Rust `RecordId::from_name`) turns any string into an id. The LangChain, LlamaIndex and mem0 adapters still take and return any string.
 - Equal scores are ordered by id as a number, not as text: 9 comes before 10.
-- Stores use a new on-disk format. Older stores are refused and left untouched. Saved `VerifiedIndex` directories are refused as well.
+- Stores use a new on-disk format. Older stores are refused with `UnsupportedFormat` (Python `UnsupportedFormatError`) and left untouched. Saved `VerifiedIndex` directories are refused as well, with `CorruptIndex` (`CorruptIndexError`).
 - `durability="wal"` or `"manual"` (Rust `Durability`) replaces `auto_persist`. `mmap` is on by default.
 - Python types: list and scrub cursors are their own types, and `list_page(with_vectors=True)` returns `ListPageWithVectors`, whose arrays are never `None`. Lists of NumPy vectors are accepted. All types are checked with mypy, Pyright, ty and Pyrefly.
 - Python: options are keyword-only, also in the mem0 adapter, and the directory comes first and is called `path`.
@@ -72,7 +72,7 @@ Crashes and errors:
 
 ### Upgrade
 1. Rebuild every store from its source data in a new directory. To keep the exact vectors, export with `list_page(with_vectors=True)` under `0.3.2`, convert the ids, and import with `upsert_exact`.
-2. Rebuild saved `VerifiedIndex` directories from their vectors and save them again. `ultrafine-migrate` converts stores only.
+2. Rebuild saved `VerifiedIndex` directories from their vectors and save them again.
 3. Check L2 thresholds. `threshold_on_raw` on an L2 store, and LangChain's `score_threshold` there, return the near records instead of the far ones, without an error.
 4. Convert ids. Results hold `int` or `uuid.UUID`. For other strings use `record_id_from_name(name)`, and keep the name in the payload if you need it back.
 5. Check bulk writers. Each write is synced to disk by default. Use `durability="manual"` with `checkpoint()`, or a batched `fsync_policy`, for the earlier speed.
@@ -87,7 +87,7 @@ Python:
 | `filter_json=`, `filters_json=` | `filter=`, `filters=` |
 | `open_or_create("docs", d)` | `open_or_create(d, name="docs")` |
 | `VerifiedStore("docs", persist_dir=d)` | `VerifiedStore(path=d, name="docs")` |
-| `use_mmap=`, `auto_persist=False` | `mmap=`, `durability="manual"` |
+| `use_mmap=` (also in the mem0 adapter), `auto_persist=False` | `mmap=`, `durability="manual"` |
 | `search_sparse(indices, weights)` | `search_sparse((indices, weights))` |
 | `hits, cert, n = search_hybrid(q, indices, weights)` | `hits, cert = search_hybrid(q, (indices, weights))`, `n = cert.postings_scored` |
 
@@ -100,6 +100,7 @@ Rust:
 | `*_with_config(.., c)`, `with_threads(b)` | the settings of `c` on `options()`, `options().threads(b)` |
 | `StoreConfig::default().with_fsync_policy(p)`, `with_wal_max_bytes(n)`, `with_wal_max_ops(n)`, `with_auto_compact(r)`, `with_sparse_scale(s)` | `options().fsync_policy(p)`, `wal_max_bytes(n)`, `wal_max_ops(n)`, `auto_compact_tombstone_ratio(r)`, `sparse_scale(s)` |
 | `StoreManager::open(base_dir, mmap, auto_persist)` | `StoreManager::open(base_dir, options)` |
+| `create_collection(name, dim, metric, auto_persist, mmap)` | `create_collection(name, dim, metric)`; the rest is on the manager's `options` |
 | `rig-ultrafine` store constructors | take the same `options` |
 | `get(id)`, `try_get(id)`, `get_sparse(id)` | `get(id)?`, `get(id)?`, `get_sparse(id)?` |
 | `.with_id("a")` | `.with_id(1)` or `.with_id(RecordId::from_name("a"))` |
@@ -109,7 +110,8 @@ Rust:
 | `update(id, None, Some(p))` | `replace_payload(id, p)` |
 | `search_sparse(&q, &SearchOptions)` | `search_sparse(&q, &SparseSearchOptions)` |
 | `search_hybrid(&q, &s, w_dense, w_sparse, &opts)` | `search_hybrid(&q, &s, &HybridSearchOptions::default().with_weights(w_dense, w_sparse))` |
-| `Metric::from_str_name(s)` | `s.parse::<Metric>()` |
+| `search_batch_filters(&rows, &filters, &opts)` | `search_batch_filters(&rows.concat(), dim, &filters, &opts)` |
+| `Metric::from_str_name(s)`, also on `FieldIndexType` and `FsyncPolicy` | `s.parse::<Metric>()` |
 | `StoreError` | `UltrafineError` |
 | `rig_ultrafine::rig_fastembed` | depend on `rig-fastembed` |
 

@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex};
 
 /// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`. Scores follow the
 /// store's [`Metric`] (`Cosine`; `Dot` and `L2` also use each row's Q20.20 norm); hits are best
-/// first, ties by `id` ascending in UTF-8 byte order.
+/// first, ties by `id` ascending as a 128-bit number.
 pub struct VerifiedStore {
     /// The published version. A read clones the `Arc` and runs on that snapshot with no lock
     /// held; a write publishes a new version ([`InnerWrite`]).

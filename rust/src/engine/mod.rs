@@ -88,7 +88,7 @@ fn elapsed_ns(t0: Instant) -> u64 {
     t0.elapsed().as_nanos() as u64
 }
 
-/// Search output: exact Top-k indices, exact (or lower-bound) scores, and mathematical certificate.
+/// Search output: exact Top-k indices, exact (or lower-bound) scores, and the [`SearchCertificate`].
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SearchResult {
@@ -106,7 +106,7 @@ pub struct SearchResult {
 /// addressed by row slot. Top-k is exact relative to `INT16` brute force, ordered by
 /// (score desc, slot asc). The `f32` / `f64` constructors store unit codes and discard each
 /// row's norm, so scores are cosine; [`Self::from_i16_in_memory`] scores the given codes' raw dot
-/// product. [`crate::VerifiedStore`] adds `Dot` / `L2`, string ids, payloads and a WAL. A clone
+/// product. [`crate::VerifiedStore`] adds `Dot` / `L2`, record ids, payloads and a WAL. A clone
 /// copies the in-RAM codes and shares the exact-row mapping.
 #[derive(Clone)]
 pub struct VerifiedIndex {

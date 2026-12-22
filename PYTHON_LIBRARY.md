@@ -1,6 +1,6 @@
-# `ultrafine-vec` — Python Library Guide (`v0.3.2`)
+# `ultrafine-vec` — Python Library Guide
 
-An embedded Python + SIMD Rust exact vector search library that stores block-32 `INT8` codes in RAM (`~3.5×` less memory than `FP32`), keeps exact `INT16` reference vectors memory-mapped on disk, and uses a zero-axiom Lean 4–verified interval-order guardrail to guarantee exact top-`k` recall relative to `INT16` brute force.
+A deterministic embedded vector search library with a SIMD Rust core. A `VerifiedStore` gives the same ids, order and score bits for the same records (ids included) and query, whatever the write history, thread count, batch size or supported platform. It keeps block-32 `INT8` codes in RAM (`~3.5×` less memory than `FP32`) and `INT16` vectors memory-mapped on disk; the top-`k` is exact relative to `INT16` brute force.
 
 ---
 
@@ -23,10 +23,10 @@ An embedded Python + SIMD Rust exact vector search library that stores block-32 
 ## 2. Supported Platforms & Honest Boundaries
 
 - **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.89`. Windows is not supported.
-- **Format stability (`0.x`):** During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. `VerifiedIndex` directories from `0.3.x` still load. `list_page` and `upsert_exact` provide logical export and import.
-- **Single-node embedded library:** Single-writer advisory `.lock` (`File::try_lock`), checksummed `UFW1` WAL crash recovery, atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and `roaring` + `BTreeMap` payload indexes. No distributed sharding or replication.
+- **Format stability (`0.x`):** During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndexError`). `list_page` and `upsert_exact` provide logical export and import.
+- **Single-node embedded library:** Single-writer advisory `.lock` (`File::try_lock`), checksummed `UFW1` WAL crash recovery, atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and `roaring` + sorted-array payload indexes. No distributed sharding or replication.
 - **Reference precision:** The top-`k` ids and their order equal an `INT16` brute-force search (`S_REF = 32767`); exact-score ties break by `id` ascending.
-- **Linear scan scaling:** Unfiltered exact scan is `O(n)`. Above ~100k–1M vectors, approximate HNSW indexes are faster at the cost of exactness and determinism (see [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)).
+- **Linear scan scaling:** Unfiltered exact scan is `O(n)`. Above ~100k–1M vectors, HNSW indexes are faster, but approximate and dependent on insertion history (see [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)).
 
 ---
 
@@ -54,7 +54,7 @@ with VerifiedStore.open_or_create(
         doc_ids=["doc_a", "doc_a", "doc_b", "doc_c"],
     )
 
-    # Opt-in roaring/BTreeMap payload indexes (missing keys are also auto-indexed on filter use)
+    # Opt-in payload indexes (missing keys are also auto-indexed on filter use)
     store.create_payload_index("tenant", "keyword")
     store.create_payload_index("rank", "integer")
     assert store.patch_payload(0, {"rank": 99}) is True
@@ -163,7 +163,7 @@ The adapters take and return any string id. One that is not itself a record id i
 
 - **LangChain:** `ultrafine_vec.integrations.langchain.UltrafineVectorStore` (`pip install "ultrafine-vec[langchain]"`) — passes `VectorStoreIntegrationTests`; `as_retriever()` gives a `VectorStoreRetriever`, and `.client` is the backing `VerifiedStore`.
 - **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`.
-- **Mem0:** `ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore` (`pip install "ultrafine-vec[mem0]"`) — 11-method `VectorStoreBase` + `search_batch`, strict no-upsert `update`, auto-persist, enhanced filter dict, and `[0, 1]` score normalization.
+- **Mem0:** `ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore` (`pip install "ultrafine-vec[mem0]"`) — 11-method `VectorStoreBase` + `search_batch`, strict no-upsert `update`, WAL-logged writes, enhanced filter dict, and `[0, 1]` score normalization.
 - **Rig (Rust):** `rig-ultrafine` (`cargo add rig-ultrafine`) — `InsertDocuments`, `VectorStoreIndex`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`.
 
 ---

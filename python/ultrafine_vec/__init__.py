@@ -1,9 +1,9 @@
-"""ultrafine_vec: top-k vector retrieval over INT8 codes, exact relative to `INT16` brute force.
+"""ultrafine_vec: deterministic embedded vector search.
 
-Codes are `INT8-block32-asym` with one integer `L2` residual bound per vector; exact `INT16` rows
-(in memory or mmap) rescore the candidates the bounds cannot separate. The bounds and the top-k
-trichotomy are proved in zero-axiom Lean 4 (`lean/Ultrafine/Guard/TopK.lean`), and the Rust engine
-is differentially tested against that model (`ultrafine-guard`).
+A `VerifiedStore` returns the same ids, in the same order, with the same score bits, for the same
+records (ids included) and query. Write history, compaction, thread count, batch size and CPU do
+not change them. The top-k is exact relative to `INT16` brute force, not to the original floats.
+`VerifiedIndex` has no ids: it breaks ties by row, so its row order matters.
 """
 
 from importlib.metadata import PackageNotFoundError, version as _dist_version

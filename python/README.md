@@ -7,9 +7,11 @@
 [![Python coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmhcurylo%2Fultrafine%2Fbadges%2Fpython.json)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
 ![AI: Claude/Gemini](https://img.shields.io/badge/AI-Claude%2FGemini-8A2BE2)
 
-An embedded vector database for exact, deterministic top-k search in Python, backed by a SIMD Rust core and zero-axiom Lean 4 interval-order proofs.
+A deterministic embedded vector database for Python, with a SIMD Rust core.
 
-Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF), so results drift with thread scheduling, insertion order, and CPU. `ultrafine-vec` stores block-32 INT8 codes in RAM alongside exact INT16 vectors memory-mapped on disk, computes deterministic integer interval bounds, and returns the exact same top-k relative to INT16 brute force — bit for bit on every supported machine.
+Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF), so results can drift with insertion order, deletes, and compaction. A `VerifiedStore` returns the same ids, in the same order, with the same score bits, for the same records (ids included) and query, whatever the write history, thread count, batch size, or supported platform.
+
+It scans INT8 codes in RAM and rescores the few candidates they cannot decide on INT16 vectors memory-mapped on disk. The top-k is exact relative to INT16 brute force, not to the original floats.
 
 ## Supported platforms
 
@@ -69,7 +71,7 @@ Full API, sparse/hybrid search, and adapter documentation: [`PYTHON_LIBRARY.md`]
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. `VerifiedIndex` directories from `0.3.x` still load. `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndexError`). `list_page` and `upsert_exact` provide logical export and import.
 
 ## Links
 

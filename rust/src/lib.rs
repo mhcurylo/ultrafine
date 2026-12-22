@@ -1,12 +1,18 @@
-//! `ultrafine-vec`: Top-k vector retrieval over INT8 codes, exact relative to `INT16` brute force.
+//! `ultrafine-vec`: deterministic embedded vector search.
 //!
-//! Mirrors the zero-axiom Lean 4 kernel (`lean/Ultrafine/Guard/TopK.lean`):
+//! A [`VerifiedStore`] returns the same ids, in the same order, with the same score bits, for the
+//! same records (ids included) and query. Write history, compaction, thread count, batch size and
+//! CPU do not change them. The top-k is exact relative to `INT16` brute force, not to the original
+//! floats. [`VerifiedIndex`] has no ids: it breaks ties by row, so its row order matters.
+//!
+//! How it is stored and searched:
 //! - Reference fixed-point integer vectors: `S_REF = 32767` (`i16` coordinates in `[-32767, 32767]`).
 //! - Compressed RAM index: `INT8-block32-asym` (`u8` codes stored XOR `0x80` as `i8` for SDOT,
 //!   `i16` zero-point and `u16` step per 32-dim block) + 1 `u32` whole-vector integer `L2`
 //!   residual norm `R_i = ceilsqrt(||r_i||_2^2)`.
 //! - Exact fallback store: flat little-endian `i16` file accessed via `mmap` (or in-memory buffer).
-//! - Verified Top-k trichotomy (`W_sure / B / L_sure`).
+//! - Integer score intervals from the `INT8` codes settle most rows; the rest are rescored on their
+//!   `INT16` codes. The rule is proved in Lean 4 (`lean/Ultrafine/Guard/TopK.lean`).
 //!
 //! The public API is the set of items re-exported at the crate root. The `__internals` feature
 //! exposes the internal modules for this crate's own tests and benches; it is not covered by
