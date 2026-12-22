@@ -822,3 +822,11 @@ Amends D-121.
 **Why:** Python assumes one worker (the user's call). For one caller the tile count is slower: `tenants` suite, Q = 1, clustered tenants of ~16k / ~65k rows 1.55x / 2.11x on c4d (4T) and 2.80x / 4.55x on c4a (8T). Its gain was for concurrent callers only: arm c4a 80% mixed load, block 16,384 filtered p50 1,262 -> 1.8 ms.
 **Revive if:** D-121's condition (multi-worker Python needs a load-aware rule in the engine).
 **Refs:** 6c884d7 (revert), dbaff6c; `rust/src/engine/scan.rs` (`scan_chunk_size`, `__internals` `SCAN_FILTERED_INLINE`); D-115, D-121.
+
+## D-123 IMPLEMENTED: Record ids are 16 bytes, a `u64` or a UUID; no string ids in the store (2026-12-22)
+**Decision:** The store, WAL, segment files and `state_hash` use one `Copy` type, `RecordId` (`u128`). A value below 2^64 is a number, any other a UUID, without a tag. Strings map only through an explicit `RecordId::from_name` (UUIDv5). `doc_id` stays a string. The LangChain, LlamaIndex and mem0 adapters map string ids and return them as given.
+**Why:** One id type needs no generics or id kinds in the API or the format. 1M UUID ids, dim 32, Apple M5 (smoke only), against 89e84ab: memory after load 356 -> 247 MB, load 45.5 -> 33.4 ms, bulk upsert 0.34 -> 0.26 s.
+**Rejected:** `VerifiedStore<Id>` (an id parameter on hits, records and options; default type parameters do not infer in expressions); a per-store id kind (branches in the format); hashing strings implicitly (hides the mapping from the caller).
+**Costs:** `get` from Python 0.46 -> 0.79 us, from building a `uuid.UUID`; 0.20 us with integer ids. The nil UUID equals 0. `from_name` is not collision-proof for names an attacker chooses.
+**Revive if:** users need arbitrary string ids back from the core store, not only from the adapters.
+**Refs:** a32d584; `rust/src/record_id.rs`, `python/src/ids.rs`.
