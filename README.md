@@ -77,7 +77,9 @@ CI compares searches with golden hashes on Linux `x86_64` and `aarch64`, and on 
 
 **Boundary:** The embedding model and LLM are outside the guarantee. Give records your own ids: with random ids, equal scores can come back in another order after a rebuild. `VerifiedIndex` has no ids and breaks ties by row, so there insertion order matters. Expiry (TTL) depends on the clock. Results are exact relative to `INT16` brute force, not `f64` cosine (ingest `f32` $\to$ `INT16` quantization is slightly less precise than `FAISS Flat FP32` relative to `f64`).
 
-## Benchmark highlights
+## Benchmark highlights (preliminary)
+
+Preliminary: all figures in this section come from one run per machine and will be measured again on `0.4.0`. Small gaps are not significant.
 
 ultrafine 0.3.2, arXiv $1\text{M} \times 768$, $k = 10$, one query at a time, p50 ms, warm page cache:
 
@@ -203,7 +205,7 @@ The Rust API is the set of items exported at the crate root (`ultrafine_vec::*`)
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormat` (Python `UnsupportedFormatError`), leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndex` / `CorruptIndexError`). `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases. A build opens one format version and refuses any other with `UnsupportedFormat` (Python `UnsupportedFormatError`), leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndex` / `CorruptIndexError`). A migration tool, `ultrafine-migrate`, will ship with `0.4.0`: it converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.
 
 ## Limits
 

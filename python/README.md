@@ -71,7 +71,7 @@ Full API, sparse/hybrid search, and adapter documentation: [`PYTHON_LIBRARY.md`]
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases, and no migration tool ships. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndexError`). `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndexError`). A migration tool, `ultrafine-migrate`, will ship with `0.4.0`: it converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.
 
 ## Links
 

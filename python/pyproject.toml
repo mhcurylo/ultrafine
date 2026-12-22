@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "ultrafine-vec"
 dynamic = ["version"]
-description = "Deterministic embedded vector search: the same records and query give the same top-k, bit for bit, on every supported platform. Exact relative to INT16 brute force."
+description = "Deterministic embedded vector database: the same records and query give the same top-k, bit for bit. Exact relative to INT16 brute force."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

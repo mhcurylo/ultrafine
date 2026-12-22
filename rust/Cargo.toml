@@ -8,8 +8,8 @@ authors.workspace = true
 repository.workspace = true
 readme = "../README.md"
 documentation = "https://docs.rs/ultrafine-vec"
-description = "Deterministic embedded vector search: the same records and query give the same top-k, bit for bit, on every supported platform. Exact relative to INT16 brute force."
-keywords = ["vector-search", "embeddings", "quantization", "rag", "deterministic"]
+description = "Deterministic embedded vector database: the same records and query give the same top-k, bit for bit. Exact relative to INT16 brute force."
+keywords = ["vector-search", "vector-database", "embeddings", "rag", "deterministic"]
 categories = ["algorithms", "database-implementations", "science"]
 exclude = ["tests/", "clippy.toml", ".venv*", "target/"]
 

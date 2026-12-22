@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-A breaking release. The Rust and Python APIs are stricter, writes are logged by default, and record ids are numbers or UUIDs. Stores from earlier releases must be rebuilt: see Upgrade below.
+A breaking release. The Rust and Python APIs are stricter, writes are logged by default, and record ids are numbers or UUIDs. Stores from earlier releases must be migrated or rebuilt: see Upgrade below.
 
 ### Fixed
 Search results:
@@ -71,7 +71,7 @@ Crashes and errors:
 - Rust: every public item is documented, with the errors it returns.
 
 ### Upgrade
-1. Rebuild every store from its source data in a new directory. To keep the exact vectors, export with `list_page(with_vectors=True)` under `0.3.2`, convert the ids, and import with `upsert_exact`.
+1. Convert every store into a new directory with `ultrafine-migrate`, which ships with this release and reads `0.2.x` and `0.3.x` stores, or rebuild it from its source data. To keep the exact vectors without the tool, export with `list_page(with_vectors=True)` under `0.3.2`, convert the ids, and import with `upsert_exact`.
 2. Rebuild saved `VerifiedIndex` directories from their vectors and save them again.
 3. Check L2 thresholds. `threshold_on_raw` on an L2 store, and LangChain's `score_threshold` there, return the near records instead of the far ones, without an error.
 4. Convert ids. Results hold `int` or `uuid.UUID`. For other strings use `record_id_from_name(name)`, and keep the name in the payload if you need it back.
