@@ -8,7 +8,7 @@ use super::options::Durability;
 use super::persist::fresh_layout_epoch;
 use super::write::resolve_sparse_scale;
 use crate::disk::config::StoreConfig;
-use crate::disk::manifest::{read_manifest, write_manifest_atomic};
+use crate::disk::manifest::{create_dir_synced, read_manifest, write_manifest_atomic};
 use crate::disk::wal::{DirLock, WalWriter, repair_wal, scan_wal};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::{MetaLayers, MetadataIndex};
@@ -20,9 +20,9 @@ use crate::types::Metric;
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
 use std::collections::BTreeMap;
+use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::{fs, io};
 
 impl VerifiedStore {
     /// A fresh store, in `persist_dir` (locked, created if missing) or in memory.
@@ -38,7 +38,7 @@ impl VerifiedStore {
         config.validate()?;
         let dir_lock = match persist_dir {
             Some(dir) => {
-                fs::create_dir_all(dir)?;
+                create_dir_synced(dir)?;
                 Some(DirLock::acquire(dir)?)
             }
             None => None,
@@ -89,6 +89,7 @@ impl VerifiedStore {
             fold: Mutex::new(()),
             dir_lock: Mutex::new(dir_lock),
             telemetry: Arc::default(),
+            maintenance: Mutex::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
         })
@@ -225,6 +226,7 @@ impl VerifiedStore {
             fold: Mutex::new(()),
             dir_lock: Mutex::new(dir_lock),
             telemetry: Arc::default(),
+            maintenance: Mutex::default(),
             threads: ThreadBudget::Global,
             owner_pid: std::process::id(),
         })

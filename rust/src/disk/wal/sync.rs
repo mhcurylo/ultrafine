@@ -20,9 +20,11 @@ use crate::error::{Result, UltrafineError};
 ///   `last_seq` under `state`, while holding the store lock (lock order: store lock → `state`;
 ///   a leader never takes the store lock). A leader still syncing the previous handle is
 ///   harmless: its `target` frames are inside that snapshot, already durable.
-/// * Any failed WAL write or sync (any policy) or failed checkpoint poisons the store: RAM may
-///   then be ahead of the disk (and after a failed `fsync` the kernel may have dropped the dirty
-///   pages), so every later write, read and checkpoint fails until the store is reopened.
+/// * The store is poisoned exactly when RAM and disk may differ: a failed WAL write or sync (any
+///   policy; after a failed `fsync` the kernel may have dropped the dirty pages), a write
+///   interrupted while it was applied, a failure from a manifest rename on, and a failed
+///   checkpoint of changes no WAL frame records. Every later write, read and checkpoint then
+///   fails until the store is reopened.
 #[derive(Debug, Default)]
 pub(crate) struct WalSync {
     poisoned: AtomicBool,
@@ -53,7 +55,7 @@ impl WalSync {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `Err(StorePoisoned)` once any WAL write / sync / checkpoint has failed.
+    /// `Err(StorePoisoned)` once the store is poisoned.
     pub(crate) fn check(&self) -> Result<()> {
         if self.poisoned.load(Ordering::Acquire) {
             let reason = self.state().reason.clone().unwrap_or_default();

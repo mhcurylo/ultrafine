@@ -648,6 +648,11 @@ pub struct StoreStats {
     /// and excluded from `count`, but still occupying slots (`count + tombstones +
     /// expired_unpurged == total_slots`).
     pub expired_unpurged: usize,
+    /// Compactions, checkpoints and folds that failed without harming the store, each with its
+    /// last error, until one of the same kind (or a compaction) succeeds. A write that made one
+    /// due succeeded nonetheless; later writes try again, at growing intervals. While this is
+    /// set the WAL or the deleted slots may grow past their limits.
+    pub maintenance_error: Option<String>,
 }
 
 /// Outcome of one on-disk check in a [`VerifyReport`].

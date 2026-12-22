@@ -1,11 +1,11 @@
 //! Checkpoint, fold, compact, close, save, snapshot and backup of `VerifiedStore`.
 
 use super::VerifiedStore;
+use super::maintenance::Task;
 #[cfg(doc)]
 use super::options::StoreOptions;
-use crate::disk::manifest::{
-    cleanup_orphaned_files, gen_dir_name, read_manifest, sync_dir, write_manifest_atomic,
-};
+use crate::disk::durable::sync_dir;
+use crate::disk::manifest::{Staging, create_dir_synced, gen_dir_name, read_manifest};
 use crate::disk::wal::DirLock;
 use crate::error::{Result, UltrafineError};
 use std::fs::File;
@@ -33,8 +33,11 @@ impl VerifiedStore {
     /// An in-memory store has nothing to write and returns `Ok(())`.
     ///
     /// # Errors
-    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`; `Io` when a generation, chunk or manifest
-    /// write fails, which poisons the handle.
+    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`; `Io` when a file cannot be written. The
+    /// handle then stays usable and the call can be repeated, unless the failure came while
+    /// switching `manifest.json`, or before the first checkpoint of a [`StoreOptions::create`]
+    /// store: those poison it, because disk and memory may differ. [`Self::stats`] keeps the
+    /// error until a later attempt succeeds.
     pub fn checkpoint(&self) -> Result<()> {
         let writer = self.lock_writer();
         self.checkpoint_holding_writer(&writer)?;
@@ -44,8 +47,8 @@ impl VerifiedStore {
     }
 
     /// Checkpoint with `writer` held and `inner` not: write the next generation from a snapshot
-    /// (searches continue; `writer` keeps every write out), then publish the switch. A failure
-    /// poisons the store (the manifest may already name the new generation).
+    /// (searches continue; `writer` keeps every write out), commit it, then publish the switch.
+    /// A failure from the commit on poisons the store; an earlier one as in `staging_failed`.
     pub(super) fn checkpoint_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
         let snap = self.read_inner();
         snap.ensure_writable()?;
@@ -53,14 +56,19 @@ impl VerifiedStore {
             return Ok(());
         };
         let written = snap
-            .checkpoint_write(&dir, true)
-            .map_err(|e| snap.wal_sync.poison(e))?
-            .expect("the primary directory returns a generation to install");
+            .checkpoint_write(&dir)
+            .map_err(|e| self.staging_failed(&snap, Task::Checkpoint, e))?;
+        written
+            .staging
+            .commit()
+            .map_err(|e| snap.wal_sync.poison(e))?;
         drop(snap);
         let mut guard = self.write_inner();
         guard
-            .checkpoint_install(written)
-            .map_err(|e| guard.wal_sync.poison(e))
+            .checkpoint_install(&dir, written.files)
+            .map_err(|e| guard.wal_sync.poison(e))?;
+        self.maintenance_succeeded(Task::Checkpoint);
+        Ok(())
     }
 
     /// Flush pending WAL writes to disk according to the underlying file descriptor (`sync_data()`).
@@ -92,7 +100,8 @@ impl VerifiedStore {
     /// under the writer mutex, write the new Main from that version holding no lock (writes,
     /// checkpoints and searches continue), then swap the manifest under the writer mutex.
     /// Skipped while another fold runs; dropped if a compaction, clear or full checkpoint
-    /// replaced the layout meanwhile. A failed write or swap poisons the store.
+    /// replaced the layout meanwhile. A failure poisons the store only from the manifest swap on;
+    /// after an earlier one the chunks stay as they are.
     pub(super) fn fold_disk(&self) -> Result<()> {
         let _fold = match self.fold.try_lock() {
             Ok(g) => g,
@@ -121,20 +130,32 @@ impl VerifiedStore {
             drop(g);
             (self.read_inner(), dir)
         };
-        let folded = snap.fold_write(&dir).map_err(|e| snap.wal_sync.poison(e));
+        let written = snap.fold_write(&dir);
         drop(snap);
         let _writer = self.lock_writer();
-        let mut g = self.write_inner();
-        match folded {
-            Ok(f) => g
-                .fold_install(&dir, f)
-                .map(drop)
-                .map_err(|e| g.wal_sync.poison(e)),
-            Err(e) => {
-                g.disk.folding = 0;
-                Err(e)
+        let snap = self.read_inner();
+        let staged = written.and_then(|f| snap.fold_stage(&dir, f));
+        let staged = match staged {
+            Ok(Some(staged)) => staged,
+            not_staged => {
+                let res = not_staged
+                    .map(drop)
+                    .map_err(|e| self.staging_failed(&snap, Task::Fold, e));
+                drop(snap);
+                self.write_inner().disk.folding = 0;
+                return res;
             }
-        }
+        };
+        staged
+            .staging
+            .commit()
+            .map_err(|e| snap.wal_sync.poison(e))?;
+        drop(snap);
+        let mut g = self.write_inner();
+        g.fold_install(&dir, staged.main)
+            .map_err(|e| g.wal_sync.poison(e))?;
+        self.maintenance_succeeded(Task::Fold);
+        Ok(())
     }
 
     /// Fold the id, payload-index, expiry and sparse Deltas into their next Mains (see
@@ -190,26 +211,30 @@ impl VerifiedStore {
         }
     }
 
-    /// Compact with `writer` held and `inner` not: build the new generation under the read
-    /// lock (searches continue; `writer` keeps every write out), then swap it in under the
-    /// write lock. A failure in either step poisons the store.
+    /// Compact with `writer` held and `inner` not: build the new generation from a snapshot
+    /// (searches continue; `writer` keeps every write out), commit it, then swap it in. A failure
+    /// from the commit on poisons the store; an earlier one as in `staging_failed`.
     pub(super) fn compact_holding_writer(&self, _writer: &MutexGuard<'_, ()>) -> Result<()> {
         // The build gathers the quantized rows of Main and every Delta part; none is
         // re-quantized.
-        let built = {
-            let guard = self.read_inner();
-            guard.ensure_writable()?;
-            guard
-                .compact_build(&self.threads)
-                .map_err(|e| guard.wal_sync.poison(e))?
-        };
-        let Some(built) = built else {
+        let snap = self.read_inner();
+        snap.ensure_writable()?;
+        let built = snap
+            .compact_build(&self.threads)
+            .map_err(|e| self.staging_failed(&snap, Task::Compaction, e))?;
+        let Some(mut built) = built else {
             return Ok(());
         };
+        if let Some(staging) = built.staging.take() {
+            staging.commit().map_err(|e| snap.wal_sync.poison(e))?;
+        }
+        drop(snap);
         let mut guard = self.write_inner();
         guard
             .compact_install(built)
-            .map_err(|e| guard.wal_sync.poison(e))
+            .map_err(|e| guard.wal_sync.poison(e))?;
+        self.maintenance_succeeded(Task::Compaction);
+        Ok(())
     }
 
     /// Sync the WAL, release the exclusive directory lock and mark the store closed. Idempotent.
@@ -256,9 +281,9 @@ impl VerifiedStore {
             drop(snap);
             self.checkpoint_holding_writer(&writer)
         } else {
-            fs::create_dir_all(dir_path)?;
+            create_dir_synced(dir_path)?;
             let _temp_lock = DirLock::acquire(dir_path)?;
-            snap.checkpoint_write(dir_path, false).map(|_| ())
+            snap.write_copy(dir_path)
         }
     }
 
@@ -272,7 +297,7 @@ impl VerifiedStore {
     pub fn snapshot(&self, dst_dir: impl AsRef<Path>) -> Result<()> {
         let dst_path = dst_dir.as_ref();
         let guard = self.read_healthy()?;
-        fs::create_dir_all(dst_path)?;
+        create_dir_synced(dst_path)?;
         if is_same_dir(guard.persist_dir.as_deref(), dst_path) {
             return Err(UltrafineError::InvalidParameter(
                 "snapshot destination must differ from active persist_dir; use checkpoint() instead"
@@ -280,14 +305,7 @@ impl VerifiedStore {
             ));
         }
         let _snap_lock = DirLock::acquire(dst_path)?;
-        let old_gen = if dst_path.join("manifest.json").exists() {
-            read_manifest(dst_path)?.gen_id
-        } else {
-            0
-        };
-        let (manifest, _, _) = guard.write_generation_snapshot(dst_path, old_gen)?;
-        let _ = cleanup_orphaned_files(dst_path, &manifest);
-        Ok(())
+        guard.write_copy(dst_path)
     }
 
     /// Live backup into a new (or empty) directory `dest`: the immutable Main generation
@@ -338,7 +356,7 @@ impl VerifiedStore {
                 )));
             }
         } else {
-            fs::create_dir_all(dest)?;
+            create_dir_synced(dest)?;
         }
         let (src_abs, dest_abs) = (fs::canonicalize(&src)?, fs::canonicalize(dest)?);
         if dest_abs.starts_with(&src_abs) {
@@ -397,22 +415,23 @@ impl VerifiedStore {
         crate::disk::durable::sync_all(&out)?;
         drop(out);
 
-        write_manifest_atomic(dest, &manifest)?;
-        sync_dir(dest)?;
+        let mut staging = Staging::new(dest);
+        staging.ready(&manifest)?;
+        staging.commit()?;
         Ok(guard.last_seq)
     }
 
     /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
     ///
-    /// Searches keep running while the new generation is built; they wait only while it is
-    /// swapped in (manifest rename, WAL rotation, dropping the old index). Writes wait for the
-    /// whole compaction.
+    /// Searches keep running while the new generation is written and its manifest renamed into
+    /// place; they wait only for the swap in memory. Writes wait for the whole compaction.
     ///
     /// With a cluster key set ([`Self::cluster_by`]), the compacted slots are ordered by that
     /// field's key; otherwise slot order is kept.
     ///
     /// # Errors
-    /// As [`Self::checkpoint`]: a failed build or swap poisons the handle.
+    /// As [`Self::checkpoint`]; `CorruptIndex` when a stored payload cannot be read, which leaves
+    /// the handle usable.
     pub fn compact(&self) -> Result<()> {
         let writer = self.lock_writer();
         self.compact_holding_writer(&writer)
@@ -436,8 +455,8 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `InvalidParameter` when `field` has no payload index ([`Self::create_payload_index`]);
-    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`; `Io` when the manifest or the compacted
-    /// generation cannot be written.
+    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`; `Io` when the manifest cannot be written,
+    /// or the errors of [`Self::compact`], after which the key stays set.
     ///
     /// [`ListCursor`]: crate::ListCursor
     pub fn cluster_by(&self, field: Option<&str>) -> Result<()> {

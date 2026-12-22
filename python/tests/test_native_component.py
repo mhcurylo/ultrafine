@@ -785,6 +785,7 @@ def test_store_ttl_hides_expired_and_purges(tmp_path: Path) -> None:
         assert {h["id"] for h in hits} == set(visible)
         st = store.stats()
         assert st["ttl_records"] == 5 and st["expired_unpurged"] == 1
+        assert st["maintenance_error"] is None
         assert not store.patch_payload(1, {"i": -1})
 
         store.set_clock(now_ms=500)

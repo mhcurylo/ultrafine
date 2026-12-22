@@ -288,6 +288,10 @@ class StoreStats(TypedDict):
     overall_pruning_ratio: float
     ttl_records: int
     expired_unpurged: int
+    maintenance_error: str | None
+    """Compactions, checkpoints and folds that failed without harming the store, until one of
+    the same kind (or a compaction) succeeds. The write that made one due succeeded; later
+    writes try again, at growing intervals."""
 
 
 class FileCheck(TypedDict):

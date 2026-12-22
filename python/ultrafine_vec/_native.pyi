@@ -85,8 +85,8 @@ class StoreClosedError(UltrafineError, builtins.ValueError):
     """A write to a closed store, or a read of a closed view."""
 
 class StorePoisonedError(UltrafineError, builtins.OSError):
-    """An earlier WAL write, sync or checkpoint failed: memory may be ahead of the disk, so the
-    handle refuses reads and writes. Close and reopen the store."""
+    """An earlier failure may have left memory and disk different (a WAL write or sync, or the
+    switch to a new checkpoint), so the handle refuses reads and writes. Close and reopen it."""
 
 class ReadOnlyStoreError(UltrafineError, builtins.PermissionError):
     """A mutation was attempted on a store opened with ``open_readonly``."""
@@ -349,7 +349,8 @@ class VerifiedStore:
             mapping.
         UltrafineValueError: any method, for a malformed record id or filter, a vector that is not
             finite or has another dimension than the store, or an option out of range.
-        StorePoisonedError: any read or write after a failed WAL write, sync or checkpoint.
+        StorePoisonedError: any read or write after a failure that may have left memory and disk
+            different, such as a failed WAL write or sync.
         CorruptIndexError: any read of a damaged payload from disk.
         StoreClosedError: any write after ``close()``.
         ReadOnlyStoreError: any write on a store from ``open_readonly``.
@@ -671,7 +672,12 @@ class VerifiedStore:
     def clear(self) -> None:
         """Remove all records."""
     def compact(self) -> None:
-        """Rebuild storage, dropping tombstones; ordered by ``cluster_key`` when one is set."""
+        """Rebuild storage, dropping tombstones; ordered by ``cluster_key`` when one is set.
+
+        Raises:
+            OSError: a file could not be written. The store stays usable, unless the failure came
+                while switching ``manifest.json``.
+        """
     def cluster_by(self, field: str | None, /) -> None:
         """Set the cluster key to `field` and compact, or with ``None`` clear it.
 
@@ -810,7 +816,11 @@ class VerifiedStore:
             UnsupportedFormatError: the store has another on-disk format version.
         """
     def checkpoint(self) -> None:
-        """Write a checkpoint and truncate the WAL."""
+        """Write a checkpoint and truncate the WAL.
+
+        Raises:
+            OSError: as for ``compact``.
+        """
     def flush(self) -> None:
         """Flush pending WAL writes to disk."""
     def close(self) -> None:

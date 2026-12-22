@@ -13,6 +13,7 @@
 
 use std::fs::File;
 use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ENABLED: AtomicBool = AtomicBool::new(!cfg!(feature = "test-nosync"));
@@ -33,16 +34,51 @@ pub fn fsync_enabled() -> bool {
 /// failure fired). Exercises the poisoning paths.
 #[cfg(feature = "test-nosync")]
 pub fn inject_sync_failure(ok_before: Option<u64>) -> Option<u64> {
-    std::mem::replace(
-        &mut *INJECT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-        ok_before,
-    )
+    std::mem::replace(&mut inject().fail_after, ok_before)
+}
+
+/// Test builds only: a durability step of a store, in the order they ran.
+#[cfg(feature = "test-nosync")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IoStep {
+    SyncFile,
+    SyncDir(std::path::PathBuf),
+    /// The new name.
+    Rename(std::path::PathBuf),
+}
+
+/// Test builds only: start recording the process's durability steps, and return those recorded
+/// since the last call.
+#[cfg(feature = "test-nosync")]
+pub fn trace_io_steps() -> Vec<IoStep> {
+    inject().trace.replace(Vec::new()).unwrap_or_default()
 }
 
 #[cfg(feature = "test-nosync")]
-static INJECT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+struct Inject {
+    fail_after: Option<u64>,
+    trace: Option<Vec<IoStep>>,
+}
+
+#[cfg(feature = "test-nosync")]
+static INJECT: std::sync::Mutex<Inject> = std::sync::Mutex::new(Inject {
+    fail_after: None,
+    trace: None,
+});
+
+#[cfg(feature = "test-nosync")]
+fn inject() -> std::sync::MutexGuard<'static, Inject> {
+    INJECT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(feature = "test-nosync")]
+fn record(step: IoStep) {
+    if let Some(t) = &mut inject().trace {
+        t.push(step);
+    }
+}
 
 /// Test builds only: every barrier sleeps `ms` milliseconds first (0 disarms). Returns the
 /// previous setting. Makes a sync long enough to observe who waits for it.
@@ -60,16 +96,14 @@ fn injected() -> io::Result<()> {
     if delay > 0 {
         std::thread::sleep(std::time::Duration::from_millis(delay));
     }
-    let mut g = INJECT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match *g {
+    let mut g = inject();
+    match g.fail_after {
         Some(0) => {
-            *g = None;
+            g.fail_after = None;
             Err(io::Error::other("injected sync failure"))
         }
         Some(n) => {
-            *g = Some(n - 1);
+            g.fail_after = Some(n - 1);
             Ok(())
         }
         None => Ok(()),
@@ -104,15 +138,73 @@ pub(crate) fn injected_apply_panic() {
 #[inline(always)]
 pub(crate) fn injected_apply_panic() {}
 
+#[cfg(feature = "test-nosync")]
+thread_local! {
+    static MAX_FRAME_LEN: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+}
+
+/// Test builds only: the longest WAL frame body or payload the calling thread can write, in
+/// place of `u32::MAX` bytes.
+#[cfg(feature = "test-nosync")]
+pub fn inject_max_frame_len(bytes: u32) {
+    MAX_FRAME_LEN.set(bytes);
+}
+
+/// `len` as the `u32` length prefix of a WAL frame body or payload.
+///
+/// # Errors
+/// `InvalidParameter` when it does not fit.
+#[inline]
+pub(crate) fn frame_len_u32(len: usize) -> crate::error::Result<u32> {
+    #[cfg(feature = "test-nosync")]
+    let max = MAX_FRAME_LEN.get();
+    #[cfg(not(feature = "test-nosync"))]
+    let max = u32::MAX;
+    u32::try_from(len)
+        .ok()
+        .filter(|&l| l <= max)
+        .ok_or_else(|| {
+            crate::error::UltrafineError::InvalidParameter(format!(
+                "a record takes {len} bytes on disk; the limit is {max}"
+            ))
+        })
+}
+
 /// `File::sync_all` (data + metadata), unless barriers are disabled.
 #[inline]
 pub(crate) fn sync_all(f: &File) -> io::Result<()> {
     injected()?;
     if fsync_enabled() {
-        f.sync_all()
-    } else {
-        Ok(())
+        f.sync_all()?;
     }
+    #[cfg(feature = "test-nosync")]
+    record(IoStep::SyncFile);
+    Ok(())
+}
+
+/// Sync the entries of directory `dir` (new files, renames). Nothing to do outside Unix.
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        injected()?;
+        let d = File::open(dir)?;
+        if fsync_enabled() {
+            d.sync_all()?;
+        }
+    }
+    #[cfg(feature = "test-nosync")]
+    record(IoStep::SyncDir(dir.to_path_buf()));
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// `fs::rename` of a store file.
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)?;
+    #[cfg(feature = "test-nosync")]
+    record(IoStep::Rename(to.to_path_buf()));
+    Ok(())
 }
 
 /// `File::sync_data` (data only), unless barriers are disabled. Returns whether it was issued.
@@ -123,6 +215,8 @@ pub(crate) fn sync_data(f: &File) -> io::Result<bool> {
     if issue {
         f.sync_data()?;
     }
+    #[cfg(feature = "test-nosync")]
+    record(IoStep::SyncFile);
     Ok(issue)
 }
 

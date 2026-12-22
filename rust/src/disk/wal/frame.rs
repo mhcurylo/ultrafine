@@ -121,6 +121,16 @@ pub(super) fn frame_len(op: &WalOp) -> usize {
     }
 }
 
+/// Whether every frame's body, and so every length inside it, fits its `u32` prefix.
+///
+/// # Errors
+/// `InvalidParameter` for the first that does not.
+pub(crate) fn check_frame_lens(ops: &[WalOp]) -> Result<()> {
+    ops.iter()
+        .try_for_each(|op| crate::disk::durable::frame_len_u32(frame_len(op) - 8).map(drop))
+}
+
+/// Pre: `op` passes [`check_frame_lens`].
 pub(super) fn encode_frame_into(
     dst: &mut Vec<u8>,
     seq: u64,

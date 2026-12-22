@@ -2,7 +2,7 @@
 //! `checksums.bin` (payloads are written and opened by the caller).
 
 use crate::disk::checksum;
-use crate::disk::manifest::sync_dir;
+use crate::disk::durable::sync_dir;
 use crate::disk::segment::{self, Segment};
 use crate::engine::{UfvCheck, VerifiedIndex};
 use crate::error::{Result, UltrafineError};
@@ -35,7 +35,7 @@ pub(super) fn write_segment(
     }
     segment::write(dir, s)?;
     checksum::write_checksums(dir)?;
-    sync_dir(dir)
+    Ok(sync_dir(dir)?)
 }
 
 /// `CorruptIndex` errors of reading segment directory `dir`, prefixed with its name.

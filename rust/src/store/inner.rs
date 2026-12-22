@@ -8,11 +8,11 @@ use super::types::ExactVector;
 use super::vectors::Vectors;
 use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::disk::manifest::{
-    FORMAT_VERSION, Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest, wal_file_name,
-    write_manifest_atomic,
+    FORMAT_VERSION, Manifest, Staging, cleanup_orphaned_files, gen_dir_name, read_manifest,
+    wal_file_name,
 };
 use crate::disk::segment::Segment;
-use crate::disk::wal::{WalOp, WalSync, WalWriter};
+use crate::disk::wal::{WalOp, WalSync, WalWriter, check_frame_lens};
 use crate::engine::{DocRec, UfvCheck, VerifiedIndex, padded_dim_for, u_sq_bound};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::MetaLayers;
@@ -105,20 +105,23 @@ pub(super) const DELTA_MIN: usize = 1024;
 /// rows, `count` of a keyword filter is 22 µs vs 1 µs folded).
 const SIDE_DELTA_CAP: usize = 16_384;
 
-/// A checkpoint written by [`StoreInner::checkpoint_write`], not yet live in memory.
-pub(super) enum Checkpointed {
+/// A checkpoint written by [`StoreInner::checkpoint_write`]: commit `staging`, then
+/// [`StoreInner::checkpoint_install`] `files`.
+pub(super) struct Checkpointed {
+    pub(super) files: CheckpointFiles,
+    /// Last, so that an uncommitted checkpoint is unmapped before its files are removed.
+    pub(super) staging: Staging,
+}
+
+pub(super) enum CheckpointFiles {
     Full {
-        dir: PathBuf,
         manifest: Manifest,
         /// The mapped generation, for an mmap store.
         vectors: Option<Vectors>,
         payloads: PayloadStore,
         wal: WalWriter,
     },
-    Delta {
-        dir: PathBuf,
-        chunk: chunks::WrittenChunk,
-    },
+    Delta(chunks::WrittenChunk),
 }
 
 /// A compacted generation built from a shared view of the store by
@@ -135,8 +138,11 @@ pub(super) struct Compacted {
     tombstones: ChunkedBitset,
     expiry: ExpiryLayers,
     sparse: SparseLayers,
-    /// Persisted stores: the generation written to disk (everything but its WAL and manifest).
-    disk: Option<CompactedGen>,
+    /// Persisted stores: the WAL and manifest of the generation written to disk.
+    disk: Option<(WalWriter, Manifest)>,
+    /// Persisted stores: its files, to be committed before the install. Last, so that they are
+    /// unmapped before they are removed.
+    pub(super) staging: Option<Staging>,
 }
 
 /// One call's frames, appended before the call is applied ([`append_frames`]).
@@ -145,10 +151,12 @@ pub(super) struct Appended {
     /// `Batched`: the append made a sync due, run after the writer mutex is released.
     pub(super) sync_due: bool,
     pub(super) checkpoint_due: bool,
+    pub(super) bytes: u64,
 }
 
 /// Append one call's frames with no store lock held; the caller holds the writer mutex. A
-/// failed write poisons the store (a torn frame would hide every later one from replay).
+/// failed write poisons the store (a torn frame would hide every later one from replay). A
+/// record too long for the format is refused before anything is written.
 pub(super) fn append_frames(
     wal: &Mutex<WalWriter>,
     sync: &WalSync,
@@ -156,7 +164,9 @@ pub(super) fn append_frames(
     ops: &[WalOp],
 ) -> Result<Appended> {
     sync.check()?;
+    check_frame_lens(ops)?;
     let mut wal = wal.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = wal.bytes_written();
     wal.note_durable(sync.synced_seq());
     let last_seq = wal.append_batch(ops).map_err(|e| sync.poison(e))?;
     sync.note_appended(last_seq);
@@ -164,12 +174,8 @@ pub(super) fn append_frames(
         last_seq,
         sync_due: wal.take_sync_due(),
         checkpoint_due: wal.should_checkpoint(config),
+        bytes: wal.bytes_written() - before,
     })
-}
-
-struct CompactedGen {
-    dir: PathBuf,
-    next_gen: u64,
 }
 
 /// One store slot's map record. Store rows are quantized unit vectors, so
@@ -500,28 +506,39 @@ impl StoreInner {
         Ok(segment.payload_spans)
     }
 
-    pub(super) fn write_generation_snapshot(
+    /// Write this version as generation `gen_id` with a fresh WAL into `staging`, ready to commit.
+    fn stage_generation(
         &self,
-        dir: &Path,
-        old_gen: u64,
-    ) -> Result<(Manifest, Vec<Option<PayloadSpan>>, WalWriter)> {
-        fs::create_dir_all(dir)?;
-        let next_gen = old_gen + 1;
-        let gen_dir = dir.join(gen_dir_name(next_gen));
+        staging: &mut Staging,
+        gen_id: u64,
+    ) -> Result<(Manifest, PathBuf, Vec<Option<PayloadSpan>>, WalWriter)> {
+        let gen_dir = staging.claim(&gen_dir_name(gen_id))?;
         let spans = self.save_gen_files(&gen_dir)?;
+        let wal = self.stage_wal(staging, gen_id)?;
+        let manifest = self.manifest(gen_id, gen_id, Vec::new());
+        staging.ready(&manifest)?;
+        Ok((manifest, gen_dir, spans, wal))
+    }
 
-        let wal_name = wal_file_name(next_gen);
-        let new_wal = WalWriter::create_new(
-            &dir.join(&wal_name),
-            next_gen,
-            self.last_seq,
-            self.config.fsync_policy,
-        )?;
+    /// The empty WAL of checkpoint `gen_id`.
+    pub(super) fn stage_wal(&self, staging: &mut Staging, gen_id: u64) -> Result<WalWriter> {
+        let path = staging.claim(&wal_file_name(gen_id))?;
+        WalWriter::create_new(&path, gen_id, self.last_seq, self.config.fsync_policy)
+    }
 
-        let manifest = self.manifest(next_gen, next_gen, Vec::new());
-        debug_assert_eq!(manifest.wal_file, wal_name);
-        write_manifest_atomic(dir, &manifest)?;
-        Ok((manifest, spans, new_wal))
+    /// Save this version as a store in `dir`, which is not the store's own directory and is
+    /// locked by the caller, replacing a store already there.
+    pub(super) fn write_copy(&self, dir: &Path) -> Result<()> {
+        let old_gen = if dir.join("manifest.json").exists() {
+            read_manifest(dir)?.gen_id
+        } else {
+            0
+        };
+        let mut staging = Staging::new(dir);
+        let (manifest, ..) = self.stage_generation(&mut staging, old_gen + 1)?;
+        staging.commit()?;
+        let _ = cleanup_orphaned_files(dir, &manifest);
+        Ok(())
     }
 
     /// The manifest naming checkpoint `gen_id` over Main `main_gen` and `chunks`.
@@ -543,59 +560,41 @@ impl StoreInner {
         }
     }
 
-    /// Write the next checkpoint of this version into `dir`: for the store's own directory a
-    /// delta chunk when [`Self::chunk_plan`] allows one, else a full generation; either with a
-    /// fresh WAL and the manifest naming them. Reads only: a snapshot can write it while
-    /// searches run. For the store's own directory the result must be installed
-    /// ([`Self::checkpoint_install`]) before any further write; elsewhere files the new
-    /// manifest does not name are removed and `None` returned.
-    pub(super) fn checkpoint_write(
-        &self,
-        dir: &Path,
-        is_primary_dir: bool,
-    ) -> Result<Option<Checkpointed>> {
-        if is_primary_dir && let Some(plan) = self.chunk_plan() {
-            return Ok(Some(Checkpointed::Delta {
-                dir: dir.to_path_buf(),
-                chunk: self.write_chunk(dir, plan)?,
-            }));
-        }
-        let old_gen = if is_primary_dir {
-            self.gen_id
-        } else if dir.join("manifest.json").exists() {
-            read_manifest(dir)?.gen_id
+    /// Write the next checkpoint of this version into `dir`, the store's own directory: a delta
+    /// chunk when [`Self::chunk_plan`] allows one, else a full generation; either with a fresh
+    /// WAL. Reads only: a snapshot can write it while searches run. No write may land before the
+    /// result is committed and installed.
+    pub(super) fn checkpoint_write(&self, dir: &Path) -> Result<Checkpointed> {
+        let mut staging = Staging::new(dir);
+        let files = if let Some(plan) = self.chunk_plan() {
+            CheckpointFiles::Delta(self.write_chunk(&mut staging, plan)?)
         } else {
-            0
-        };
-        let (manifest, spans, wal) = self.write_generation_snapshot(dir, old_gen)?;
-        if !is_primary_dir {
-            let _ = cleanup_orphaned_files(dir, &manifest);
-            return Ok(None);
-        }
-        // Map the new files here, so the install is a swap of fields.
-        let gen_dir = dir.join(gen_dir_name(manifest.gen_id));
-        let vectors = match self.vectors.as_ref() {
-            Some(_) if self.use_mmap => {
-                let main = VerifiedIndex::load_checked(&gen_dir, true, UfvCheck::Unchecked)?;
-                Some(Vectors::new(main, &self.doc_norms_q20.to_vec())?)
+            let (manifest, gen_dir, spans, wal) =
+                self.stage_generation(&mut staging, self.gen_id + 1)?;
+            // Map the new files here, so the install is a swap of fields.
+            let vectors = match self.vectors.as_ref() {
+                Some(_) if self.use_mmap => {
+                    let main = VerifiedIndex::load_checked(&gen_dir, true, UfvCheck::Unchecked)?;
+                    Some(Vectors::new(main, &self.doc_norms_q20.to_vec())?)
+                }
+                _ => None,
+            };
+            CheckpointFiles::Full {
+                manifest,
+                vectors,
+                payloads: PayloadStore::open_disk(&gen_dir.join("payloads.bin"), spans)?,
+                wal,
             }
-            _ => None,
         };
-        Ok(Some(Checkpointed::Full {
-            dir: dir.to_path_buf(),
-            manifest,
-            vectors,
-            payloads: PayloadStore::open_disk(&gen_dir.join("payloads.bin"), spans)?,
-            wal,
-        }))
+        Ok(Checkpointed { files, staging })
     }
 
-    /// Switch to the checkpoint `c` wrote; requires that no write landed since it was written.
-    pub(super) fn checkpoint_install(&mut self, c: Checkpointed) -> Result<()> {
-        match c {
-            Checkpointed::Delta { dir, chunk } => self.install_chunk(&dir, chunk),
-            Checkpointed::Full {
-                dir,
+    /// Switch to the committed checkpoint `files` in `dir`; requires that no write landed since
+    /// it was written.
+    pub(super) fn checkpoint_install(&mut self, dir: &Path, files: CheckpointFiles) -> Result<()> {
+        match files {
+            CheckpointFiles::Delta(chunk) => self.install_chunk(dir, chunk),
+            CheckpointFiles::Full {
                 manifest,
                 vectors,
                 payloads,
@@ -613,23 +612,31 @@ impl StoreInner {
                     manifest.last_seq,
                 );
                 self.install_wal(wal)?;
-                let _ = cleanup_orphaned_files(&dir, &manifest);
+                let _ = cleanup_orphaned_files(dir, &manifest);
                 Ok(())
             }
         }
     }
 
+    /// Checkpoint a change of this version that no WAL frame records. Any failure poisons the
+    /// store: memory is then ahead of the disk.
     pub(super) fn checkpoint_inner(&mut self) -> Result<()> {
         self.ensure_writable()?;
         let Some(dir) = self.persist_dir.clone() else {
             return Ok(());
         };
-        // A failed checkpoint may have switched the manifest but not the writer: poison.
-        self.checkpoint_write(&dir, true)
+        self.checkpoint_write(&dir)
             .and_then(|c| {
-                self.checkpoint_install(c.expect("the primary directory returns a generation"))
+                c.staging.commit()?;
+                self.checkpoint_install(&dir, c.files)
             })
             .map_err(|e| self.wal_sync.poison(e))
+    }
+
+    /// Whether this version may hold writes that are neither logged nor checkpointed although
+    /// [`Durability::Wal`] promises it: a persisted store before its first checkpoint.
+    pub(super) fn may_hold_unlogged_writes(&self) -> bool {
+        !self.closed && self.wal_durable() && self.persist_dir.is_some() && self.wal.is_none()
     }
 
     /// Sync the WAL now (any policy), poisoning the store on failure. The caller holds the
@@ -663,7 +670,8 @@ impl StoreInner {
     }
 
     /// Persist `self.metadata` and `self.cluster_key` per the rule documented on
-    /// `VerifiedStore::set_metadata`.
+    /// `VerifiedStore::set_metadata`. On an error the caller restores both; one that may have
+    /// left the new values on disk poisons the store.
     pub(super) fn persist_metadata(&mut self) -> Result<()> {
         let Some(dir) = self.persist_dir.clone() else {
             return Ok(());
@@ -672,7 +680,9 @@ impl StoreInner {
             let mut manifest = read_manifest(&dir)?;
             manifest.metadata = self.metadata.clone();
             manifest.cluster_key = self.cluster_key.clone();
-            return write_manifest_atomic(&dir, &manifest);
+            let mut staging = Staging::new(&dir);
+            staging.write_manifest(&manifest)?;
+            return staging.commit().map_err(|e| self.wal_sync.poison(e));
         }
         if self.wal_durable() {
             self.checkpoint_inner()
@@ -834,10 +844,9 @@ impl StoreInner {
         Ok(())
     }
 
-    /// Build the compacted generation from a shared view: the slow part of `compact()` (index
-    /// rewrite, payloads, state file, checksums, directory sync), so readers keep running.
-    /// `None` when the store has no index. On a persisted store the new generation directory is
-    /// complete on return but not live: no manifest names it yet.
+    /// Build the compacted generation from a shared view, so readers keep running. `None` when
+    /// the store has no index. On a persisted store the new generation, its WAL and its manifest
+    /// are on disk on return, to be committed and then installed.
     pub(super) fn compact_build(&self, threads: &ThreadBudget) -> Result<Option<Compacted>> {
         let Some(vectors) = self.vectors.as_ref() else {
             return Ok(None);
@@ -866,13 +875,15 @@ impl StoreInner {
         let expiry = self.expiry.remapped(&live_slots);
         let sparse = self.sparse.compacted(&live_slots);
 
+        let mut staging = None;
         let (index, payloads, disk) = if let Some(dir) = self
             .persist_dir
             .clone()
             .filter(|_| self.use_mmap || self.wal_durable())
         {
             let next_gen = self.gen_id + 1;
-            let gen_dir = dir.join(gen_dir_name(next_gen));
+            let staging = staging.insert(Staging::new(&dir));
+            let gen_dir = staging.claim(&gen_dir_name(next_gen))?;
             let index = threads.run(None, |t| {
                 vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap, t)
             })?;
@@ -897,8 +908,10 @@ impl StoreInner {
             slot_to_doc_id = segment.doc_ids;
             norms = segment.doc_norms_q20;
             let payloads = PayloadStore::open_disk(&payload_path, segment.payload_spans)?;
-            let disk = CompactedGen { dir, next_gen };
-            (index, payloads, Some(disk))
+            let wal = self.stage_wal(staging, next_gen)?;
+            let manifest = self.manifest(next_gen, next_gen, Vec::new());
+            staging.ready(&manifest)?;
+            (index, payloads, Some((wal, manifest)))
         } else {
             let index = threads.run(None, |t| vectors.gather_in_memory(&live_slots, t))?;
             let mut vals = Vec::with_capacity(self.live_count);
@@ -919,12 +932,13 @@ impl StoreInner {
             expiry,
             sparse,
             disk,
+            staging,
         }))
     }
 
-    /// Make `c` live: on a persisted store write its WAL and the manifest naming it, then swap
-    /// it in and delete the previous generation. Requires that no write landed since
-    /// [`Self::compact_build`] (same `last_seq`, slots, payload index schema).
+    /// Swap in `c`, whose files are committed, and delete the previous generation. Requires that
+    /// no write landed since [`Self::compact_build`] (same `last_seq`, slots, payload index
+    /// schema).
     pub(super) fn compact_install(&mut self, c: Compacted) -> Result<()> {
         let Compacted {
             live_slots,
@@ -938,21 +952,8 @@ impl StoreInner {
             expiry,
             sparse,
             disk,
+            staging: _,
         } = c;
-        let new_wal = match &disk {
-            Some(d) => {
-                let wal = WalWriter::create_new(
-                    &d.dir.join(wal_file_name(d.next_gen)),
-                    d.next_gen,
-                    self.last_seq,
-                    self.config.fsync_policy,
-                )?;
-                let manifest = self.manifest(d.next_gen, d.next_gen, Vec::new());
-                write_manifest_atomic(&d.dir, &manifest)?;
-                Some((wal, manifest))
-            }
-            None => None,
-        };
         self.layout_epoch = fresh_layout_epoch();
         // Drops the old index, which maps files of the previous generation.
         self.vectors = Some(Vectors::new(index, &norms)?);
@@ -966,16 +967,18 @@ impl StoreInner {
         self.tombstones = tombstones;
         self.expiry = Arc::new(expiry);
         self.sparse = Arc::new(sparse);
-        if let (Some(d), Some((wal, manifest))) = (disk, new_wal) {
-            self.gen_id = d.next_gen;
+        if let Some((wal, manifest)) = disk {
+            self.gen_id = manifest.gen_id;
             self.disk = DiskLayout::full(
-                d.next_gen,
+                manifest.gen_id,
                 self.slot_to_id.len(),
                 self.layout_epoch,
                 manifest.last_seq,
             );
             self.install_wal(wal)?;
-            let _ = cleanup_orphaned_files(&d.dir, &manifest);
+            if let Some(dir) = &self.persist_dir {
+                let _ = cleanup_orphaned_files(dir, &manifest);
+            }
         }
         Ok(())
     }

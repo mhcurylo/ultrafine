@@ -1,13 +1,14 @@
 //! `manifest.json`: the atomic pointer to the active generation, plus directory naming and cleanup.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::disk::durable::{rename, sync_dir};
 use crate::error::{Result, UltrafineError};
 use crate::types::Metric;
 
@@ -76,17 +77,30 @@ pub fn wal_file_name(gen_id: u64) -> String {
     format!("wal_{gen_id:06}.bin")
 }
 
-/// Sync a directory entry on Unix so renames and new files are durable.
-pub fn sync_dir(dir: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        crate::disk::durable::sync_all(&File::open(dir)?)?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
+/// Create `dir` and its missing parents, and sync the entry of each directory created. A parent
+/// that this process may not open, or whose file system cannot sync a directory, is skipped.
+pub fn create_dir_synced(dir: &Path) -> Result<()> {
+    let created: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|d| !d.as_os_str().is_empty() && !d.exists())
+        .collect();
+    fs::create_dir_all(dir)?;
+    for d in created.into_iter().rev() {
+        let parent = match d.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        match sync_dir(parent) {
+            Err(e) if dir_sync_refused(&e) => {}
+            synced => synced?,
+        }
     }
     Ok(())
+}
+
+fn dir_sync_refused(e: &io::Error) -> bool {
+    use io::ErrorKind::{InvalidInput, PermissionDenied, Unsupported};
+    matches!(e.kind(), PermissionDenied | Unsupported | InvalidInput)
 }
 
 /// Read and validate `manifest.json` from `dir`.
@@ -134,27 +148,103 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     Ok(manifest)
 }
 
-/// Atomically write `manifest.json` via sibling temp file + `sync_all()` + `rename` + `sync_dir()`.
+/// Replace `manifest.json` atomically, naming no new files (else use [`Staging`]).
 pub fn write_manifest_atomic(dir: &Path, manifest: &Manifest) -> Result<()> {
-    let pid = std::process::id();
-    let seq = MANIFEST_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = dir.join(format!(".manifest.json.tmp.{pid}.{seq}"));
-    let dst_path = dir.join("manifest.json");
-    {
+    let mut staging = Staging::new(dir);
+    staging.write_manifest(manifest)?;
+    staging.commit()
+}
+
+/// New files of a store directory that no manifest names yet, and the manifest that will.
+/// Nothing of the live store changes before [`Self::commit`]; dropped before that, it removes
+/// the files. Keep it alive longer than mappings of them.
+pub struct Staging {
+    dir: PathBuf,
+    paths: Vec<PathBuf>,
+    manifest_tmp: Option<PathBuf>,
+}
+
+impl Staging {
+    #[must_use]
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            paths: Vec::new(),
+            manifest_tmp: None,
+        }
+    }
+
+    /// Take `name` for a new file or directory, removing what an earlier failure left there.
+    /// Pre: the live manifest does not name it.
+    pub fn claim(&mut self, name: &str) -> Result<PathBuf> {
+        let path = self.dir.join(name);
+        remove_path(&path)?;
+        self.paths.push(path.clone());
+        Ok(path)
+    }
+
+    /// Write and sync the manifest that names the claimed files, then sync the store directory,
+    /// so that a crash cannot persist the rename of [`Self::commit`] without their entries. The
+    /// files themselves must be synced.
+    pub fn ready(&mut self, manifest: &Manifest) -> Result<()> {
+        self.write_manifest(manifest)?;
+        Ok(sync_dir(&self.dir)?)
+    }
+
+    /// Write and sync a manifest that names no new files.
+    pub fn write_manifest(&mut self, manifest: &Manifest) -> Result<()> {
+        let pid = std::process::id();
+        let seq = MANIFEST_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.dir.join(format!(".manifest.json.tmp.{pid}.{seq}"));
+        self.manifest_tmp = Some(tmp.clone());
         let file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
-            .open(&tmp_path)?;
+            .open(&tmp)?;
         let mut w = BufWriter::new(file);
         // A serde_json error here can only come from the writer (I/O); keep it an I/O error.
-        serde_json::to_writer(&mut w, manifest).map_err(std::io::Error::from)?;
+        serde_json::to_writer(&mut w, manifest).map_err(io::Error::from)?;
         w.flush()?;
         crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
+        Ok(())
     }
-    fs::rename(&tmp_path, &dst_path)?;
-    sync_dir(dir)?;
-    Ok(())
+
+    /// Make the written manifest live: rename it into place and sync the directory. After an
+    /// error either manifest may be the one a crash leaves, so the files are kept, and a store
+    /// open on `dir` must not go on.
+    pub fn commit(mut self) -> Result<()> {
+        let tmp = self.manifest_tmp.take().expect("a manifest was written");
+        self.paths.clear();
+        rename(&tmp, &self.dir.join("manifest.json"))?;
+        Ok(sync_dir(&self.dir)?)
+    }
+
+    /// Leave the files where they are: `dir` is no longer this handle's to change.
+    pub fn abandon(mut self) {
+        self.paths.clear();
+        self.manifest_tmp = None;
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        for path in self.paths.iter().chain(&self.manifest_tmp) {
+            let _ = remove_path(path);
+        }
+    }
+}
+
+fn remove_path(path: &Path) -> io::Result<()> {
+    let removed = if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    match removed {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
 }
 
 /// Remove what `manifest` does not name: other generations, chunks and WALs, and temp

@@ -21,10 +21,10 @@
 use super::inner::{DELTA_CAP, DELTA_MIN, StoreInner};
 use super::persist::{in_segment, read_segment, write_segment};
 use super::vectors::{VectorPart, Vectors};
+use crate::disk::durable::rename;
 use crate::disk::manifest::delta_dir_name;
 use crate::disk::manifest::{
-    Manifest, cleanup_orphaned_files, gen_dir_name, read_manifest, wal_file_name,
-    write_manifest_atomic,
+    Manifest, Staging, cleanup_orphaned_files, gen_dir_name, read_manifest,
 };
 use crate::disk::segment::Segment;
 use crate::disk::wal::WalWriter;
@@ -179,9 +179,13 @@ impl StoreInner {
             && d.chunk_size() > d.main_slots.min(DELTA_CAP)
     }
 
-    /// Write the chunk `plan` describes, a fresh WAL and the manifest naming them into `dir`
-    /// (the store's own directory). Reads only; [`Self::install_chunk`] makes it live.
-    pub(super) fn write_chunk(&self, dir: &Path, plan: ChunkPlan) -> Result<WrittenChunk> {
+    /// Write the chunk `plan` describes, a fresh WAL and the manifest naming them into `staging`
+    /// (of the store's own directory), ready to commit. Reads only.
+    pub(super) fn write_chunk(
+        &self,
+        staging: &mut Staging,
+        plan: ChunkPlan,
+    ) -> Result<WrittenChunk> {
         let ChunkPlan {
             keep,
             from,
@@ -189,10 +193,7 @@ impl StoreInner {
         } = plan;
         let n = self.slot_to_id.len();
         let next = self.gen_id + 1;
-        let cdir = dir.join(delta_dir_name(next));
-        if cdir.exists() {
-            fs::remove_dir_all(&cdir)?;
-        }
+        let cdir = staging.claim(&delta_dir_name(next))?;
         fs::create_dir(&cdir)?;
         let rows = from..n;
         if !rows.is_empty() {
@@ -246,17 +247,12 @@ impl StoreInner {
             .chain(patch_entries.iter().map(|&(s, sp)| (s as usize, sp)))
             .collect();
 
-        let wal = WalWriter::create_new(
-            &dir.join(wal_file_name(next)),
-            next,
-            self.last_seq,
-            self.config.fsync_policy,
-        )?;
+        let wal = self.stage_wal(staging, next)?;
         let mut chunk_ids = self.disk.chunk_ids();
         chunk_ids.truncate(keep);
         chunk_ids.push(next);
         let manifest = self.manifest(next, self.disk.main_gen, chunk_ids);
-        write_manifest_atomic(dir, &manifest)?;
+        staging.ready(&manifest)?;
         Ok(WrittenChunk {
             chunk: Chunk {
                 id: next,
@@ -273,7 +269,7 @@ impl StoreInner {
         })
     }
 
-    /// Switch to the chunk `w` wrote; requires that no write landed since it was written.
+    /// Switch to the committed chunk `w`; requires that no write landed since it was written.
     pub(super) fn install_chunk(&mut self, dir: &Path, w: WrittenChunk) -> Result<()> {
         let WrittenChunk {
             mut chunk,
@@ -313,6 +309,27 @@ pub(super) struct FoldedMain {
     main_part: Option<VectorPart>,
     spans: Vec<Option<PayloadSpan>>,
     file: PayloadFile,
+    /// Last, so that an uncommitted Main is unmapped before its files are removed.
+    staging: Staging,
+}
+
+/// A [`FoldedMain`] whose manifest is written: commit `staging`, then
+/// [`StoreInner::fold_install`] `main`.
+pub(super) struct StagedFold {
+    pub(super) main: CommittedMain,
+    pub(super) staging: Staging,
+}
+
+/// What [`StoreInner::fold_install`] swaps in.
+pub(super) struct CommittedMain {
+    main_id: u64,
+    /// Chunks the new Main replaces.
+    folded: usize,
+    slots: usize,
+    main_part: Option<VectorPart>,
+    spans: Vec<Option<PayloadSpan>>,
+    file: PayloadFile,
+    manifest: Manifest,
 }
 
 impl StoreInner {
@@ -322,11 +339,9 @@ impl StoreInner {
         let d = &self.disk;
         debug_assert_eq!(d.folding, d.chunks.len());
         let main_id = d.chunks.last().map_or(d.main_gen, |c| c.id);
-        // Written under a name cleanup leaves alone, renamed into place by the install.
-        let gen_dir = dir.join(fold_dir_name(main_id));
-        if gen_dir.exists() {
-            fs::remove_dir_all(&gen_dir)?;
-        }
+        // Written under a name cleanup leaves alone, renamed into place by `fold_stage`.
+        let mut staging = Staging::new(dir);
+        let gen_dir = staging.claim(&fold_dir_name(main_id))?;
         let spans = self.save_gen_files(&gen_dir)?;
         let file = PayloadFile::open(&gen_dir.join("payloads.bin"))?;
         let slots = self.slot_to_id.len();
@@ -346,13 +361,21 @@ impl StoreInner {
             main_part,
             spans,
             file,
+            staging,
         })
     }
 
-    /// Switch Main to `f` and keep the chunks written since it was built; `false` (and the
-    /// files removed) when the layout it replaces is gone (a compaction, clear or full
-    /// checkpoint ran meanwhile).
-    pub(super) fn fold_install(&mut self, dir: &Path, f: FoldedMain) -> Result<bool> {
+    /// Move `f` to its final name and write the manifest that names it plus the chunks written
+    /// since it was built, ready to commit; the caller holds the writer mutex. `None` (and the
+    /// files removed) when the layout it replaces is gone: a compaction, clear or full checkpoint
+    /// ran meanwhile, or the store was closed.
+    pub(super) fn fold_stage(&self, dir: &Path, f: FoldedMain) -> Result<Option<StagedFold>> {
+        if self.closed {
+            // The directory may belong to another handle by now.
+            f.staging.abandon();
+            return Ok(None);
+        }
+        self.wal_sync.check()?;
         let d = &self.disk;
         let k = f.from_chunks.len();
         // The rows are renumbered (clear, compaction) once `layout_epoch` moves, even before
@@ -367,34 +390,46 @@ impl StoreInner {
                 .map(|c| c.id)
                 .ne(f.from_chunks.iter().copied())
         {
-            let _ = fs::remove_dir_all(dir.join(fold_dir_name(f.main_id)));
-            if self.disk.folding == k {
-                self.disk.folding = 0;
-            }
-            return Ok(false);
+            return Ok(None);
         }
-        fs::rename(
-            dir.join(fold_dir_name(f.main_id)),
-            dir.join(gen_dir_name(f.main_id)),
-        )?;
+        let mut staging = f.staging;
+        let gen_dir = staging.claim(&gen_dir_name(f.main_id))?;
+        rename(&dir.join(fold_dir_name(f.main_id)), &gen_dir)?;
         let mut manifest = read_manifest(dir)?;
         manifest.main_gen = f.main_id;
         manifest.chunks = d.chunks[k..].iter().map(|c| c.id).collect();
-        write_manifest_atomic(dir, &manifest)?;
+        staging.ready(&manifest)?;
+        Ok(Some(StagedFold {
+            main: CommittedMain {
+                main_id: f.main_id,
+                folded: k,
+                slots: f.slots,
+                main_part: f.main_part,
+                spans: f.spans,
+                file: f.file,
+                manifest,
+            },
+            staging,
+        }))
+    }
+
+    /// Switch Main to the committed `m` and keep the chunks written since it was built.
+    pub(super) fn fold_install(&mut self, dir: &Path, m: CommittedMain) -> Result<()> {
+        let d = &self.disk;
         let unmapped: Vec<u32> = std::iter::once(d.main_file)
-            .chain(d.chunks[..k].iter().map(|c| c.file))
+            .chain(d.chunks[..m.folded].iter().map(|c| c.file))
             .collect();
-        let main_file = self.payloads.rebase_files(f.file, &f.spans, &unmapped)?;
-        if let (Some(part), Some(v)) = (f.main_part, self.vectors.as_mut()) {
+        let main_file = self.payloads.rebase_files(m.file, &m.spans, &unmapped)?;
+        if let (Some(part), Some(v)) = (m.main_part, self.vectors.as_mut()) {
             v.rebase(part, INLINE)?;
         }
-        self.disk.chunks.drain(..k);
-        self.disk.main_gen = f.main_id;
-        self.disk.main_slots = f.slots;
+        self.disk.chunks.drain(..m.folded);
+        self.disk.main_gen = m.main_id;
+        self.disk.main_slots = m.slots;
         self.disk.main_file = main_file;
         self.disk.folding = 0;
-        let _ = cleanup_orphaned_files(dir, &manifest);
-        Ok(true)
+        let _ = cleanup_orphaned_files(dir, &m.manifest);
+        Ok(())
     }
 }
 

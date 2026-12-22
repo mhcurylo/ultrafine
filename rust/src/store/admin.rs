@@ -318,6 +318,7 @@ impl VerifiedStore {
             overall_pruning_ratio,
             ttl_records: guard.expiry.len(),
             expired_unpurged,
+            maintenance_error: self.maintenance_error(),
         }
     }
 }

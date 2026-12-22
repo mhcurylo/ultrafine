@@ -107,9 +107,12 @@ pub mod ttl;
 mod ttl;
 
 pub use disk::config::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS, FsyncPolicy};
-pub use disk::durable::{fsync_enabled, set_fsync_enabled};
 #[cfg(feature = "test-nosync")]
-pub use disk::durable::{inject_apply_panic, inject_sync_delay_ms, inject_sync_failure};
+pub use disk::durable::{
+    IoStep, inject_apply_panic, inject_max_frame_len, inject_sync_delay_ms, inject_sync_failure,
+    trace_io_steps,
+};
+pub use disk::durable::{fsync_enabled, set_fsync_enabled};
 pub use engine::{PassTimings, SearchCertificate, SearchResult, VerifiedIndex};
 pub use error::{Result, UltrafineError};
 pub use filter::FilterExpr;

@@ -6,6 +6,7 @@ mod ids;
 mod inner;
 mod integrity;
 mod lifecycle;
+mod maintenance;
 mod manager;
 mod open;
 mod options;
@@ -34,6 +35,7 @@ use crate::disk::wal::DirLock;
 use crate::threads::ThreadBudget;
 use crate::types::Metric;
 use inner::StoreInner;
+use maintenance::Maintenance;
 use query::SearchTelemetry;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -54,6 +56,8 @@ pub struct VerifiedStore {
     /// The exclusive directory lock of a writable persisted store, released by `close()`.
     dir_lock: Mutex<Option<DirLock>>,
     telemetry: Arc<SearchTelemetry>,
+    /// Failed compactions, checkpoints and folds that left the store usable.
+    maintenance: Mutex<Maintenance>,
     /// Where scans run; queries cap their share with `SearchOptions::threads`.
     threads: ThreadBudget,
     /// Process that opened the handle: a forked child never syncs an inherited WAL on drop.

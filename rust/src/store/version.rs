@@ -2,6 +2,7 @@
 
 use super::VerifiedStore;
 use super::inner::{StoreInner, append_frames};
+use super::maintenance::Task;
 use crate::disk::config::FsyncPolicy;
 use crate::disk::wal::{WalOp, WalSync};
 use crate::error::{Result, UltrafineError};
@@ -167,7 +168,7 @@ impl VerifiedStore {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The read lock, refused (`StorePoisoned`) once a WAL write / sync / checkpoint failed.
+    /// The read lock, refused (`StorePoisoned`) once memory and disk may differ (`WalSync::poison`).
     pub(super) fn read_healthy(&self) -> Result<Arc<StoreInner>> {
         let guard = self.read_inner();
         guard.wal_sync.check()?;
@@ -218,7 +219,9 @@ impl VerifiedStore {
     /// whether the call survives a reopen is then unknown, as for a failed sync.
     ///
     /// A compaction the call made due (`auto_compact_tombstone_ratio`) runs before step 5,
-    /// holding only the writer mutex while it builds (see [`Self::compact`]).
+    /// holding only the writer mutex while it builds (see [`Self::compact`]); so does a
+    /// checkpoint. One of them, or a fold, that fails without changing the store does not fail
+    /// the call: the write is logged and applied, and `stats()` reports the failure.
     pub(super) fn mutate<P, T>(
         &self,
         plan: impl FnOnce(&StoreInner) -> Result<Planned<P, T>>,
@@ -259,6 +262,7 @@ impl VerifiedStore {
             }
             _ => None,
         };
+        let logged_bytes = appended.as_ref().map_or(0, |a| a.bytes);
         let mut guard = self.write_inner();
         crate::disk::durable::injected_apply_panic();
         let mut res = match apply(&mut guard, change) {
@@ -277,12 +281,23 @@ impl VerifiedStore {
         let mut disk_fold_due = false;
         if res.is_ok() {
             // A persisted compaction writes a generation too, so it stands in for a checkpoint.
-            if compact_due {
-                res = self.compact_holding_writer(&writer).and(res);
-            } else if checkpoint_due {
-                res = self.checkpoint_holding_writer(&writer).and(res);
-                disk_fold_due = res.is_ok() && self.read_inner().disk_fold_due();
-            }
+            let admit = |task| self.admit_maintenance(task, 1, logged_bytes, config.wal_max_bytes);
+            let maintained = if compact_due && admit(Task::Compaction) {
+                self.compact_holding_writer(&writer)
+            } else if checkpoint_due && admit(Task::Checkpoint) {
+                let (ops, bytes) = self
+                    .read_inner()
+                    .wal_lock()
+                    .map_or((0, 0), |w| (w.ops_written() as u64, w.bytes_written()));
+                let done = self.checkpoint_holding_writer(&writer);
+                disk_fold_due = done.is_ok()
+                    && self.read_inner().disk_fold_due()
+                    && self.admit_maintenance(Task::Fold, ops, bytes, config.wal_max_bytes);
+                done
+            } else {
+                Ok(())
+            };
+            res = self.after_write(maintained).and(res);
         }
         // Group-commit writers must append while a leader syncs: never wait holding `writer`.
         drop(writer);
@@ -290,7 +305,7 @@ impl VerifiedStore {
         let out = res?;
         synced?;
         if disk_fold_due {
-            self.fold_disk()?;
+            self.after_write(self.fold_disk())?;
         }
         if fold_due {
             self.fold_deltas();

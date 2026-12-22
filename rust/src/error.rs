@@ -124,8 +124,9 @@ pub enum UltrafineError {
         name: String,
     },
 
-    /// A WAL write / sync or a checkpoint failed earlier: memory may be ahead of the disk, so
-    /// the handle refuses reads and writes until the store is reopened.
+    /// An earlier failure may have left memory and disk different (a WAL write or sync, a write
+    /// interrupted while it was applied, the switch to a new checkpoint), so the handle refuses
+    /// reads and writes until the store is reopened.
     #[error(
         "store is poisoned by an earlier failed WAL write, sync or checkpoint ({reason}); reopen the store"
     )]

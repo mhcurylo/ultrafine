@@ -75,12 +75,16 @@ impl VerifiedStore {
     /// # Errors
     /// `DimMismatch` when a vector's length differs from the store's dimension (or, on an empty
     /// store, from the first record's); `NonFiniteVector`, `NormOutOfRange`; `InvalidParameter`
-    /// for a payload that is not an object or has a bad expiry; `Io` / `CorruptIndex` when a
-    /// replaced record's payload cannot be read. Nothing is written on error.
+    /// for a payload that is not an object or has a bad expiry, or a logged record of 4 GiB or
+    /// more; `Io` / `CorruptIndex` when a replaced record's payload cannot be read. Nothing is
+    /// written on error.
     ///
     /// Every write also fails with `ReadOnlyStore`, `StoreClosed` or `StorePoisoned` on a
     /// handle that cannot write, and with `Io` when the WAL append or sync fails, which poisons
-    /// the handle.
+    /// the handle. A compaction or checkpoint that a write makes due and that fails without
+    /// harming the store does not fail the write: see [`StoreStats::maintenance_error`].
+    ///
+    /// [`StoreStats::maintenance_error`]: crate::StoreStats::maintenance_error
     pub fn upsert<T: FloatElem>(&self, records: Vec<UpsertRecord<T>>) -> Result<Vec<RecordId>> {
         self.write_records(&HashSet::new(), records)
     }
@@ -542,8 +546,8 @@ impl VerifiedStore {
     /// # Errors
     /// `InvalidParameter` for an empty `field`; `Io` / `CorruptIndex` when a payload cannot be
     /// read; the write errors listed on
-    /// [`Self::upsert`]; checkpoint errors (see [`Self::checkpoint`]) on a WAL-durable store,
-    /// which checkpoints to record the index.
+    /// [`Self::upsert`]. A WAL-durable store checkpoints to record the index; if that fails the
+    /// handle is poisoned.
     pub fn create_payload_index(&self, field: &str, kind: FieldIndexType) -> Result<()> {
         if field.is_empty() {
             return Err(UltrafineError::InvalidParameter(

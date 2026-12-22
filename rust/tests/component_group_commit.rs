@@ -357,20 +357,9 @@ fn failed_wal_sync_poisons_the_handle_for_every_policy() {
 }
 
 #[test]
-fn failed_checkpoint_poisons_and_failed_close_still_closes() {
+fn failed_close_still_closes() {
     let _serial = serial();
     let tmp = TempDir::new().unwrap();
-    let s = open(
-        tmp.path(),
-        VerifiedStore::options().fsync_policy(FsyncPolicy::None),
-    );
-    s.upsert(vec![rec("x", 0)]).unwrap();
-    inject_sync_failure(Some(0));
-    assert!(matches!(s.checkpoint(), Err(UltrafineError::Io(_))));
-    assert_fully_poisoned(&s, &tmp.path().join("dest"));
-    s.close().unwrap();
-    drop(s);
-
     // A failing final sync in close(): the error is returned, the store is closed anyway.
     let s = open(
         tmp.path(),
@@ -384,75 +373,6 @@ fn failed_checkpoint_poisons_and_failed_close_still_closes() {
     drop(s);
     let re = open(tmp.path(), VerifiedStore::options());
     assert!(re.get(rid("y")).unwrap().is_some());
-}
-
-/// A compaction that fails at any sync, building or installing the new generation, poisons the
-/// store; a reopen serves the same records from whichever generation the manifest names.
-#[test]
-fn failed_compaction_poisons() {
-    let _serial = serial();
-    for ok_before in 0.. {
-        let tmp = TempDir::new().unwrap();
-        let s = open(tmp.path(), VerifiedStore::options());
-        s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
-        s.delete(&[rid("y")]).unwrap();
-        inject_sync_failure(Some(ok_before));
-        let res = s.compact();
-        if inject_sync_failure(None).is_some() {
-            res.unwrap();
-            assert!(ok_before > 1, "the build and install sync more than once");
-            break;
-        }
-        assert!(
-            matches!(res, Err(UltrafineError::Io(_))),
-            "{ok_before}: {res:?}"
-        );
-        assert_fully_poisoned(&s, &tmp.path().join("dest"));
-        drop(s);
-        let re = open(tmp.path(), VerifiedStore::options());
-        assert_eq!(ids(&re), BTreeSet::from(["x".to_string()]), "{ok_before}");
-    }
-}
-
-/// A checkpoint (a delta chunk on top of an earlier generation) that fails at any sync poisons
-/// the store. After a failed checkpoint or `save`, a reopen serves every acknowledged record.
-#[test]
-fn failed_checkpoint_or_save_at_every_sync_loses_no_record() {
-    let _serial = serial();
-    for save in [false, true] {
-        for ok_before in 0.. {
-            let tmp = TempDir::new().unwrap();
-            let s = open(tmp.path(), VerifiedStore::options());
-            s.upsert(vec![rec("x", 0), rec("y", 1)]).unwrap();
-            s.checkpoint().unwrap();
-            s.upsert(vec![rec("z", 2)]).unwrap();
-            inject_sync_failure(Some(ok_before));
-            let res = if save {
-                s.save(tmp.path().join("copy"))
-            } else {
-                s.checkpoint()
-            };
-            if inject_sync_failure(None).is_some() {
-                res.unwrap();
-                assert!(ok_before > 1, "a checkpoint syncs more than once");
-                break;
-            }
-            assert!(
-                matches!(res, Err(UltrafineError::Io(_))),
-                "save={save} {ok_before}: {res:?}"
-            );
-            if !save {
-                assert_fully_poisoned(&s, &tmp.path().join("dest"));
-            }
-            drop(s);
-            let re = open(tmp.path(), VerifiedStore::options());
-            assert_eq!(
-                ids(&re),
-                ["x", "y", "z"].iter().map(|s| s.to_string()).collect(),
-                "save={save} {ok_before}"
-            );
-        }
-    }
 }
 
 /// A `GroupCommit` follower whose frames the failed leader sync did not cover gets the poison.
@@ -764,88 +684,6 @@ fn assert_reopens_to(dir: &Path, hash: [u8; 32], what: &str) {
     }
     let rep = VerifiedStore::verify_dir(dir).unwrap();
     assert!(rep.is_ok(), "{what}: {rep:#?}");
-}
-
-/// A delta-chunk checkpoint that fails at any sync (chunk files, directory, manifest, WAL)
-/// poisons the store; a reopen serves the state the WAL holds, from whichever layout the
-/// manifest names.
-#[test]
-fn failed_delta_checkpoint_poisons() {
-    let _serial = serial();
-    for mmap in [false, true] {
-        for ok_before in 0.. {
-            let tmp = TempDir::new().unwrap();
-            let s = chunked_store(tmp.path(), mmap);
-            change(&s, "c", 200);
-            s.checkpoint().unwrap();
-            change(&s, "d", 40);
-            let hash = s.state_hash(Some(0)).unwrap();
-            inject_sync_failure(Some(ok_before));
-            let res = s.checkpoint();
-            if inject_sync_failure(None).is_some() {
-                res.unwrap();
-                assert!(ok_before > 2, "a chunk checkpoint syncs more than twice");
-                break;
-            }
-            assert!(
-                matches!(res, Err(UltrafineError::Io(_))),
-                "{ok_before}: {res:?}"
-            );
-            assert_fully_poisoned(&s, &tmp.path().join("dest"));
-            s.close().unwrap();
-            drop(s);
-            assert_reopens_to(tmp.path(), hash, &format!("chunk ok_before {ok_before}"));
-        }
-    }
-}
-
-/// A disk fold that fails at any sync (its checkpoint, the new Main, the manifest swap)
-/// poisons the store; a reopen serves the same state, and the fold's work directory is gone.
-#[test]
-fn failed_disk_fold_poisons() {
-    let _serial = serial();
-    for mmap in [false, true] {
-        for ok_before in 0.. {
-            let tmp = TempDir::new().unwrap();
-            let s = chunked_store(tmp.path(), mmap);
-            change(&s, "c", 600);
-            s.checkpoint().unwrap();
-            assert!(read_manifest(tmp.path()).unwrap().chunks.len() == 1);
-            change(&s, "d", 600);
-            let hash = s.state_hash(Some(0)).unwrap();
-            inject_sync_failure(Some(ok_before));
-            let res = s.checkpoint();
-            if inject_sync_failure(None).is_some() {
-                res.unwrap();
-                let m = read_manifest(tmp.path()).unwrap();
-                assert!(m.chunks.is_empty() && m.main_gen == m.gen_id, "{m:?}");
-                assert_eq!(s.state_hash(Some(0)).unwrap(), hash);
-                s.close().unwrap();
-                drop(s);
-                assert_reopens_to(tmp.path(), hash, "fold");
-                break;
-            }
-            assert!(
-                matches!(res, Err(UltrafineError::Io(_))),
-                "{ok_before}: {res:?}"
-            );
-            assert_fully_poisoned(&s, &tmp.path().join("dest"));
-            s.close().unwrap();
-            drop(s);
-            assert_reopens_to(tmp.path(), hash, &format!("fold ok_before {ok_before}"));
-            let work = fs::read_dir(tmp.path())
-                .unwrap()
-                .filter(|e| {
-                    e.as_ref()
-                        .unwrap()
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(".fold_")
-                })
-                .count();
-            assert_eq!(work, 0, "open removes fold work directories");
-        }
-    }
 }
 
 /// A compaction that runs while a disk fold writes its Main (every sync slowed so the two

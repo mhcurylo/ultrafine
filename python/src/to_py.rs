@@ -208,6 +208,7 @@ pub(crate) fn stats_to_py(py: Python<'_>, st: &StoreStats) -> PyResult<Py<PyAny>
     d.set_item("overall_pruning_ratio", st.overall_pruning_ratio)?;
     d.set_item("ttl_records", st.ttl_records)?;
     d.set_item("expired_unpurged", st.expired_unpurged)?;
+    d.set_item("maintenance_error", &st.maintenance_error)?;
     Ok(d.into_any().unbind())
 }
 

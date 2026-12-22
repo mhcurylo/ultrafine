@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::disk::durable::frame_len_u32;
 use crate::error::{Result, UltrafineError};
 use crate::util::cow_vec::{ChunkedVec, CowMap};
 
@@ -164,7 +165,7 @@ fn verify_full_frame(base: &[u8], span: PayloadSpan) -> Result<&[u8]> {
 }
 
 fn write_frame<W: Write>(w: &mut W, json_bytes: &[u8]) -> Result<u32> {
-    let len = json_bytes.len() as u32;
+    let len = frame_len_u32(json_bytes.len())?;
     let len_le = len.to_le_bytes();
     let mut hasher = crc32fast::Hasher::new();
     hasher.update(&len_le);
