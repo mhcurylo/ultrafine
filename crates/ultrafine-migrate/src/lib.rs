@@ -23,7 +23,7 @@ use ultrafine_vec_v1 as v1;
 /// text of its [`RecordId`].
 pub const ID_KEY: &str = "__ultrafine_id__";
 
-/// Key of a payload that was not a JSON object, under [`Options::wrap_payloads`].
+/// Key under which a payload that was neither a JSON object nor null is stored.
 pub const VALUE_KEY: &str = "value";
 
 const PAGE: usize = 4096;
@@ -35,9 +35,6 @@ const EXAMPLES: usize = 5;
 pub struct Options {
     /// Path of the key map. `None`: the destination path with `.ids.jsonl` appended.
     pub key_map: Option<PathBuf>,
-    /// Store a payload `p` that is not a JSON object as `{"value": p}` instead of refusing the
-    /// source.
-    pub wrap_payloads: bool,
 }
 
 /// What [`migrate`] wrote.
@@ -50,6 +47,8 @@ pub struct Report {
     pub renamed: usize,
     /// Payloads stored under [`VALUE_KEY`].
     pub wrapped: usize,
+    /// Null payloads, stored as an empty object.
+    pub nulls: usize,
     /// The key map, if any record was renamed.
     pub key_map: Option<PathBuf>,
 }
@@ -119,34 +118,49 @@ fn exact_id(name: &str) -> Option<RecordId> {
 /// under [`ID_KEY`]. The key map holds one line `{"id": ..., "name": ...}` for every renamed
 /// record; it is not written if there is none.
 ///
-/// The store is written to a hidden sibling of `dst`, reopened, compared with `src` record by
-/// record, and renamed to `dst`. The rename is the last step: if `dst` exists, it is complete.
+/// Payloads are JSON objects in format 2: null becomes `{}`, and any other payload `p` that is not
+/// an object becomes `{"value": p}` ([`VALUE_KEY`]).
+///
+/// The store and the key map are written to hidden siblings of their final paths. The store is
+/// reopened and compared with `src` record by record; then the key map is renamed, and the store
+/// last: if `dst` exists, both are complete.
 ///
 /// # Errors
 /// [`Error::Refused`] if `dst` exists and is not an empty directory, `dst` or the key map lies
-/// inside `src`, the key map exists, `src` is damaged, holds no store or is open for writing, or
-/// a payload is not an object (without [`Options::wrap_payloads`]) or uses [`ID_KEY`].
+/// inside `src`, the key map or a file of an interrupted migration exists, `src` is damaged, holds
+/// no store or is open for writing, its write-ahead log has an unreadable tail, or a payload uses
+/// [`ID_KEY`].
 /// [`Error::Check`] if the comparison finds a difference. The other variants pass on failures of
 /// either store or of the file system.
 pub fn migrate(src: impl AsRef<Path>, dst: impl AsRef<Path>, options: &Options) -> Result<Report> {
     let src = src.as_ref();
     let source = open_source(src)?;
     let paths = Paths::resolve(src, dst.as_ref(), options)?;
-    let wrapped = survey(&source, options.wrap_payloads)?;
+    refuse_reserved_key(&source)?;
 
     let staging = Staging::create(&paths.staging)?;
-    let mut key_map = KeyMap::new(&paths.key_map);
+    let mut key_map = KeyMap::new(&paths.key_map_staging);
     let written = copy(&source, staging.path(), &mut key_map)?;
     let renamed = key_map.finish()?;
-    check(&source, staging.path(), &paths.key_map, &written, renamed)?;
+    check(
+        &source,
+        staging.path(),
+        &paths.key_map_staging,
+        &written,
+        renamed,
+    )?;
 
+    if renamed > 0 {
+        key_map.rename(&paths.key_map)?;
+    }
     fs::rename(staging.path(), &paths.dst).map_err(at(&paths.dst))?;
     key_map.keep();
     sync_dir(&paths.parent)?;
     Ok(Report {
         records: written.records,
         renamed,
-        wrapped,
+        wrapped: written.wrapped,
+        nulls: written.nulls,
         key_map: (renamed > 0).then(|| paths.key_map.clone()),
     })
 }
@@ -199,6 +213,18 @@ fn open_source(src: &Path) -> Result<v1::VerifiedStore> {
             .collect();
         return refused(format!("the source is damaged: {}", damaged.join("; ")));
     }
+    // 0.3.2 reads the log up to the first bad frame. It cannot tell an append cut by a crash from
+    // damage that hides acknowledged writes.
+    if report.wal_torn_tail {
+        return refused(format!(
+            "the write-ahead log of '{}' is unreadable after sequence number {}: a crash cut the \
+             last write, or the file is damaged and later writes are lost. To migrate without \
+             them, open a copy of the store for writing with ultrafine-vec 0.3.2, which removes \
+             the unreadable part, close it, and migrate the copy",
+            src.display(),
+            store.last_seq()
+        ));
+    }
     // At time 0 no record counts as expired, except one whose expiry is 0.
     store.set_clock(Arc::new(v1::ManualClock::new(0)));
     Ok(store)
@@ -228,6 +254,7 @@ struct Paths {
     parent: PathBuf,
     staging: PathBuf,
     key_map: PathBuf,
+    key_map_staging: PathBuf,
 }
 
 impl Paths {
@@ -244,16 +271,11 @@ impl Paths {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(at(&dst)(e)),
         }
-        let key_map = match &options.key_map {
-            Some(path) => {
-                let (parent, name) = split(path)?;
-                parent.join(name)
-            }
-            None => parent.join(format!("{name}.ids.jsonl")),
+        let (map_parent, map_name) = match &options.key_map {
+            Some(path) => split(path)?,
+            None => (parent.clone(), format!("{name}.ids.jsonl")),
         };
-        if key_map.symlink_metadata().is_ok() {
-            return refused(format!("the key map '{}' exists", key_map.display()));
-        }
+        let key_map = map_parent.join(&map_name);
         for path in [&dst, &key_map] {
             if path.starts_with(&src) {
                 return refused(format!("'{}' is inside the source", path.display()));
@@ -262,13 +284,40 @@ impl Paths {
         if key_map.starts_with(&dst) {
             return refused("the key map cannot be inside the destination");
         }
+        let staging = parent.join(format!(".{name}.migrating"));
+        let key_map_staging = map_parent.join(format!(".{map_name}.migrating"));
+        let left: Vec<String> = [&staging, &key_map_staging]
+            .into_iter()
+            .filter(|path| exists(path))
+            .map(|path| format!("'{}'", path.display()))
+            .collect();
+        if !left.is_empty() {
+            return refused(format!(
+                "found {}: another migration is running, or one was interrupted; delete what is \
+                 named here in the second case",
+                left.join(" and ")
+            ));
+        }
+        if exists(&key_map) {
+            return refused(format!(
+                "the key map '{}' exists: it belongs to another migration, or to one interrupted \
+                 at its last step; move it away or choose another path with --key-map",
+                key_map.display()
+            ));
+        }
         Ok(Self {
-            staging: parent.join(format!(".{name}.migrating")),
             dst,
             parent,
+            staging,
             key_map,
+            key_map_staging,
         })
     }
+}
+
+/// Whether `path` names anything, a dangling symbolic link included.
+fn exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
 }
 
 /// The canonical parent directory, which must exist, and the last component.
@@ -294,15 +343,8 @@ struct Staging(PathBuf);
 
 impl Staging {
     fn create(path: &Path) -> Result<Self> {
-        match fs::create_dir(path) {
-            Ok(()) => Ok(Self(path.to_path_buf())),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => refused(format!(
-                "'{}' exists: another migration is running, or one was interrupted; delete it \
-                 in the second case",
-                path.display()
-            )),
-            Err(e) => Err(at(path)(e)),
-        }
+        fs::create_dir(path).map_err(at(path))?;
+        Ok(Self(path.to_path_buf()))
     }
 
     fn path(&self) -> &Path {
@@ -317,17 +359,17 @@ impl Drop for Staging {
 }
 
 /// The key map file, created on the first renamed record and removed on drop unless kept.
-struct KeyMap<'a> {
-    path: &'a Path,
+struct KeyMap {
+    path: PathBuf,
     out: Option<BufWriter<File>>,
     lines: usize,
     keep: bool,
 }
 
-impl<'a> KeyMap<'a> {
-    fn new(path: &'a Path) -> Self {
+impl KeyMap {
+    fn new(path: &Path) -> Self {
         Self {
-            path,
+            path: path.to_path_buf(),
             out: None,
             lines: 0,
             keep: false,
@@ -336,11 +378,11 @@ impl<'a> KeyMap<'a> {
 
     fn push(&mut self, id: RecordId, name: &str) -> Result<()> {
         if self.out.is_none() {
-            let file = File::create_new(self.path).map_err(at(self.path))?;
+            let file = File::create_new(&self.path).map_err(at(&self.path))?;
             self.out = Some(BufWriter::new(file));
         }
         let out = self.out.as_mut().expect("created above");
-        writeln!(out, "{}", json!({"id": id, "name": name})).map_err(at(self.path))?;
+        writeln!(out, "{}", json!({"id": id, "name": name})).map_err(at(&self.path))?;
         self.lines += 1;
         Ok(())
     }
@@ -348,11 +390,17 @@ impl<'a> KeyMap<'a> {
     /// Syncs the file and returns its number of lines.
     fn finish(&mut self) -> Result<usize> {
         if let Some(out) = &mut self.out {
-            out.flush().map_err(at(self.path))?;
-            out.get_ref().sync_all().map_err(at(self.path))?;
-            sync_dir(self.path.parent().expect("a joined path has a parent"))?;
+            out.flush().map_err(at(&self.path))?;
+            out.get_ref().sync_all().map_err(at(&self.path))?;
         }
         Ok(self.lines)
+    }
+
+    /// Moves the file to its final path, durably. It is still removed on drop unless kept.
+    fn rename(&mut self, to: &Path) -> Result<()> {
+        fs::rename(&self.path, to).map_err(at(to))?;
+        self.path = to.to_path_buf();
+        sync_dir(to.parent().expect("a joined path has a parent"))
     }
 
     fn keep(&mut self) {
@@ -360,10 +408,10 @@ impl<'a> KeyMap<'a> {
     }
 }
 
-impl Drop for KeyMap<'_> {
+impl Drop for KeyMap {
     fn drop(&mut self) {
         if self.out.is_some() && !self.keep {
-            let _ = fs::remove_file(self.path);
+            let _ = fs::remove_file(&self.path);
         }
     }
 }
@@ -388,54 +436,38 @@ fn for_each_page(
     }
 }
 
-/// Refuses payloads that cannot be stored, before anything is written; returns the number that
-/// are not objects.
-fn survey(source: &v1::VerifiedStore, wrap: bool) -> Result<usize> {
-    #[derive(Default)]
-    struct Found(usize, Vec<String>);
-    impl Found {
-        fn add(&mut self, id: &str) {
-            self.0 += 1;
-            if self.1.len() < EXAMPLES {
-                self.1.push(format!("{id:?}"));
-            }
-        }
-    }
-    let (mut bare, mut reserved) = (Found::default(), Found::default());
+/// Refuses payloads that use [`ID_KEY`], before anything is written.
+fn refuse_reserved_key(source: &v1::VerifiedStore) -> Result<()> {
+    let mut count = 0;
+    let mut examples = Vec::new();
     for_each_page(source, false, |page| {
-        for rec in &page.records {
-            match &rec.payload {
-                Value::Object(map) if map.contains_key(ID_KEY) => reserved.add(&rec.id),
-                Value::Object(_) => {}
-                _ => bare.add(&rec.id),
+        for rec in page.records {
+            if rec.payload.get(ID_KEY).is_some() {
+                count += 1;
+                if examples.len() < EXAMPLES {
+                    examples.push(format!("{:?}", rec.id));
+                }
             }
         }
         Ok(())
     })?;
-    if reserved.0 > 0 {
+    if count > 0 {
         return refused(format!(
-            "{} payloads use the reserved key {ID_KEY:?}, first ids: {}",
-            reserved.0,
-            reserved.1.join(", ")
+            "{count} payloads use the reserved key {ID_KEY:?}, first ids: {}",
+            examples.join(", ")
         ));
     }
-    if bare.0 > 0 && !wrap {
-        return refused(format!(
-            "{} payloads are not JSON objects, first ids: {}; --wrap-payloads stores such a \
-             payload p as {{\"{VALUE_KEY}\": p}}",
-            bare.0,
-            bare.1.join(", ")
-        ));
-    }
-    Ok(bare.0)
+    Ok(())
 }
 
 struct Written {
     records: usize,
+    wrapped: usize,
+    nulls: usize,
     state_hash: [u8; 32],
 }
 
-fn copy(source: &v1::VerifiedStore, dir: &Path, key_map: &mut KeyMap<'_>) -> Result<Written> {
+fn copy(source: &v1::VerifiedStore, dir: &Path, key_map: &mut KeyMap) -> Result<Written> {
     let store = VerifiedStore::options()
         .name(source.info().name)
         .dim(source.dim())
@@ -454,7 +486,7 @@ fn copy(source: &v1::VerifiedStore, dir: &Path, key_map: &mut KeyMap<'_>) -> Res
     }
     store.set_metadata(source.metadata())?;
 
-    let mut records = 0;
+    let (mut records, mut wrapped, mut nulls) = (0, 0, 0);
     for_each_page(source, true, |page| {
         let batch = page_rows(page)
             .map(|(rec, vector, sparse)| {
@@ -465,7 +497,14 @@ fn copy(source: &v1::VerifiedStore, dir: &Path, key_map: &mut KeyMap<'_>) -> Res
                 }
                 let mut payload = match rec.payload {
                     Value::Object(map) => map,
-                    other => Map::from_iter([(VALUE_KEY.to_owned(), other)]),
+                    Value::Null => {
+                        nulls += 1;
+                        Map::new()
+                    }
+                    other => {
+                        wrapped += 1;
+                        Map::from_iter([(VALUE_KEY.to_owned(), other)])
+                    }
                 };
                 // LangChain and mem0 never set a `doc_id` and read the key. The Rig adapter
                 // always sets one and hands the whole payload to the user's type.
@@ -490,6 +529,8 @@ fn copy(source: &v1::VerifiedStore, dir: &Path, key_map: &mut KeyMap<'_>) -> Res
     store.close()?;
     Ok(Written {
         records,
+        wrapped,
+        nulls,
         state_hash,
     })
 }
@@ -614,10 +655,12 @@ fn check(
                     )?;
                 }
             }
-            if !old.payload.is_object() {
-                payload = payload[VALUE_KEY].take();
-            }
-            ensure(payload == old.payload, || differs("payload"))?;
+            let same = match &old.payload {
+                Value::Object(_) => payload == old.payload,
+                Value::Null => payload == json!({}),
+                bare => payload == json!({ VALUE_KEY: bare }),
+            };
+            ensure(same, || differs("payload"))?;
             ensure(new.doc_id == old.doc_id, || differs("doc_id"))?;
             ensure(vector == old_vector, || differs("vector"))?;
             let sparse = sparse.map(|s| (s.indices().to_vec(), s.weights().to_vec()));

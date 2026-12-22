@@ -104,3 +104,41 @@ async fn documents_keep_their_ids_and_shape() {
     assert_eq!(new.store().len(), 2);
     assert_eq!(top("gamma").await, ("first".into(), changed));
 }
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct Wrapped {
+    value: String,
+}
+
+/// 0.3.2 stored a plain string as the whole payload.
+#[tokio::test]
+async fn string_documents_are_read_from_the_value_field() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, dst) = (tmp.path().join("old"), tmp.path().join("new"));
+    let old = rig_ultrafine_v1::UltrafineVectorStore::open_or_create(
+        "rig",
+        &src,
+        ultrafine_vec_v1::Metric::Cosine,
+        true,
+        true,
+        None,
+        model(),
+    )
+    .unwrap();
+    old.insert_documents(vec![("alpha".to_owned(), vec![embed("alpha")])])
+        .await
+        .unwrap();
+    drop(old);
+
+    let report = migrate(&src, &dst, &Options::default()).unwrap();
+    assert_eq!((report.records, report.wrapped), (1, 1));
+    let new =
+        rig_ultrafine::UltrafineVectorStore::load(VerifiedStore::options(), &dst, model()).unwrap();
+    let req = VectorSearchRequest::builder()
+        .query("alpha")
+        .samples(1)
+        .build();
+    let hits = new.top_n::<Wrapped>(req).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].document.value, "alpha");
+}

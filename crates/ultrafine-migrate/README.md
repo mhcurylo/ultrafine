@@ -10,9 +10,22 @@ cargo install --locked --path ultrafine/crates/ultrafine-migrate
 ultrafine-migrate SRC DST
 ```
 
-`SRC` is opened read-only and never modified. `DST` must be missing or empty. It appears only after every record was read back and compared with `SRC`; an interrupted run leaves a hidden `.DST.migrating` directory next to it, which can be deleted. Linux and macOS.
+`SRC` is opened read-only and never modified. `DST` must be missing or empty. It appears only after every record was read back and compared with `SRC`. Linux and macOS.
 
 Exit status: 0 done, 1 the comparison failed, 2 anything else.
+
+A killed run can leave `.DST.migrating` and `.DST.ids.jsonl.migrating` next to `DST`, and, if it was at its last step, `DST.ids.jsonl` without `DST`. The next run names what it finds; delete it and run again. With `--key-map FILE`, the last two are `.FILE.migrating` and `FILE`.
+
+## Damaged sources
+
+A source that fails a checksum is refused. So is one whose write-ahead log cannot be read to its end: either a crash cut the last write, or the file is damaged and later writes are lost. 0.3.2 opens such a store without them. The message gives the last readable sequence number. To migrate what is readable, open a copy of the store for writing with 0.3.2, which removes the rest of the log, and migrate the copy:
+
+```sh
+cp -R SRC COPY
+uv run --no-project --with ultrafine-vec==0.3.2 python -c \
+  'import sys, ultrafine_vec as u; u.VerifiedStore.load(sys.argv[1], auto_persist=True).close()' COPY
+ultrafine-migrate COPY DST
+```
 
 ## Ids
 
@@ -28,11 +41,13 @@ The way back from a renamed id to its string is in two places:
 
 ## Payloads
 
-0.4.0 stores JSON objects only. A source with other payloads, such as Rig documents that were plain strings, is refused with their number and first ids. `--wrap-payloads` stores such a payload `p` as `{"value": p}`. A payload that already uses the key `__ultrafine_id__` is refused.
+0.4.0 stores JSON objects only. A null payload becomes `{}`, and any other payload `p` that is not an object becomes `{"value": p}`. The tool prints how many of each it changed. A source with a payload that already uses the key `__ultrafine_id__` is refused.
+
+Rig documents that were plain strings are wrapped too. Read them with a struct that has a `value: String` field.
 
 ## What carries over
 
-Kept: vectors as stored (`INT16` codes and norms, no requantization), payloads, `doc_id`s, sparse parts, expired records that were not purged, record order, name, dimension, metric, sparse scale, metadata, payload indexes and the cluster key.
+Kept: vectors as stored (`INT16` codes and norms, no requantization), payloads (see above), `doc_id`s, sparse parts, expired records that were not purged, record order, name, dimension, metric, sparse scale, metadata, payload indexes and the cluster key.
 
 Not kept: sequence numbers and the write-ahead log, so `open_readonly_at` reaches no state before the migration. `state_hash` changes.
 

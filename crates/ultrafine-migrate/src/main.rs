@@ -15,13 +15,13 @@ Usage: ultrafine-migrate [OPTIONS] SRC DST
   DST  directory to create; it must be missing or empty
 
 Options:
-  --key-map FILE   where to write the old names of renamed ids (default: DST.ids.jsonl)
-  --wrap-payloads  store a payload p that is not a JSON object as {\"value\": p}
-  -h, --help       print this help
-  -V, --version    print the version
+  --key-map FILE  where to write the old names of renamed ids (default: DST.ids.jsonl)
+  -h, --help      print this help
+  -V, --version   print the version
 
 An id that is the exact text of a number below 2^64 or of a lowercase hyphenated UUID is kept.
 Any other id becomes RecordId::from_name(id) (Python: record_id_from_name(id)).
+A null payload becomes {}; any other payload p that is not a JSON object becomes {\"value\": p}.
 
 DST appears only after every record was read back and compared with SRC.
 Exit status: 0 done, 1 the comparison failed, 2 anything else.
@@ -48,7 +48,6 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
                     env!("CARGO_PKG_VERSION")
                 )));
             }
-            Some("--wrap-payloads") => options.wrap_payloads = true,
             Some("--key-map") => {
                 let file = args.next().ok_or("--key-map needs a file")?;
                 options.key_map = Some(file.into());
@@ -91,6 +90,9 @@ fn main() -> ExitCode {
             }
             if report.wrapped > 0 {
                 println!("{} payloads wrapped as {{\"value\": ...}}", report.wrapped);
+            }
+            if report.nulls > 0 {
+                println!("{} null payloads stored as {{}}", report.nulls);
             }
             ExitCode::SUCCESS
         }

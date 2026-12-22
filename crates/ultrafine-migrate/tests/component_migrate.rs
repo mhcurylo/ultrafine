@@ -200,8 +200,8 @@ fn a_store_with_every_feature() {
 
         let report = run(&src, &dst).unwrap();
         assert_eq!(
-            (report.records, report.renamed, report.wrapped),
-            (1647, 1647, 0)
+            (report.records, report.renamed, report.wrapped, report.nulls),
+            (1647, 1647, 0, 0)
         );
         assert_eq!(contents(&src), before);
 
@@ -309,38 +309,39 @@ fn ids_the_payload_name_and_the_key_map() {
 fn payloads_that_are_not_objects() {
     let tmp = TempDir::new().unwrap();
     let (src, dst) = (tmp.path().join("old"), tmp.path().join("new"));
-    let bare = [json!("text"), json!(null), json!([1, 2]), json!(1.5)];
-    let mut records: Vec<_> = bare
+    let cases = [
+        (json!("text"), json!({"value": "text"})),
+        (json!([1, 2]), json!({"value": [1, 2]})),
+        (json!(1.5), json!({"value": 1.5})),
+        (json!(false), json!({"value": false})),
+        (json!(null), json!({})),
+        (json!({"value": 1}), json!({"value": 1})),
+        (json!({}), json!({})),
+    ];
+    let mut records: Vec<_> = cases
         .iter()
         .enumerate()
-        .map(|(i, p)| rec(&i.to_string(), i, p.clone()))
+        .map(|(i, (old, _))| rec(&i.to_string(), i, old.clone()))
         .collect();
-    records.push(rec("9", 9, json!({"value": 1})));
+    records.push(rec("text", 10, json!("t")));
+    records.push(rec("null", 11, json!(null)));
     old_with(&src, records);
 
-    let message = refusal(run(&src, &dst));
-    assert!(
-        message.starts_with("4 payloads are not JSON objects, first ids: \"0\""),
-        "{message}"
-    );
-    assert_eq!(names(tmp.path()), ["old"]);
-
-    let mut options = Options::default();
-    options.wrap_payloads = true;
-    let report = migrate(&src, &dst, &options).unwrap();
+    let report = run(&src, &dst).unwrap();
     assert_eq!(
-        (report.wrapped, report.renamed, report.key_map),
-        (4, 0, None)
+        (report.records, report.wrapped, report.nulls, report.renamed),
+        (9, 5, 2, 2)
     );
-    assert_eq!(names(tmp.path()), ["new", "old"]);
     let new = open_new(&dst);
-    for (i, p) in bare.iter().enumerate() {
-        assert_eq!(
-            new.get(i as u64).unwrap().unwrap().payload,
-            json!({"value": p})
-        );
+    let payload = |id: RecordId| new.get(id).unwrap().unwrap().payload;
+    for (i, (_, want)) in cases.iter().enumerate() {
+        assert_eq!(payload(RecordId::from(i as u64)), *want);
     }
-    assert_eq!(new.get(9).unwrap().unwrap().payload, json!({"value": 1}));
+    assert_eq!(
+        payload(record_id("text")),
+        json!({"value": "t", ID_KEY: "text"})
+    );
+    assert_eq!(payload(record_id("null")), json!({ID_KEY: "null"}));
 }
 
 #[test]
@@ -381,8 +382,22 @@ fn refusals_leave_nothing_behind() {
 
     // Left by an interrupted run, or in use by one that is still running.
     fs::create_dir(dir(".new.migrating")).unwrap();
-    check(run(&src, &dst), "another migration is running");
+    fs::write(dir(".new.ids.jsonl.migrating"), "").unwrap();
+    let message = refusal(run(&src, &dst));
+    for part in [
+        ".new.migrating' and '",
+        ".new.ids.jsonl.migrating': another migration is running",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
     fs::remove_dir(dir(".new.migrating")).unwrap();
+    check(run(&src, &dst), ".new.ids.jsonl.migrating'");
+    fs::remove_file(dir(".new.ids.jsonl.migrating")).unwrap();
+
+    // Killed between the last two renames.
+    fs::write(dir("new.ids.jsonl"), "").unwrap();
+    check(run(&src, &dst), "interrupted at its last step");
+    fs::remove_file(dir("new.ids.jsonl")).unwrap();
 
     let writer = v1::VerifiedStore::load(&src, true, true).unwrap();
     check(run(&src, &dst), "is open for writing");
@@ -401,7 +416,8 @@ fn refusals_leave_nothing_behind() {
     );
 }
 
-/// One flipped byte in any file of the source is refused or reported, never copied.
+/// One flipped byte in any file with checksums is refused, never copied. The manifest has none;
+/// [`an_unreadable_wal_tail`] covers the log.
 #[test]
 fn a_damaged_source() {
     let tmp = TempDir::new().unwrap();
@@ -436,26 +452,49 @@ fn a_damaged_source() {
     run(&src, &dst).unwrap();
 }
 
-/// What a crash in the middle of an append leaves. 0.3.2 drops the torn frame when it opens the
-/// store, so the store is intact.
+/// A log cut in its last frame, as a crash leaves it, and one with a flipped byte in any frame.
+/// 0.3.2 opens both without the writes after that point, so both are refused. Opening the store
+/// for writing removes the unreadable part, as the message says.
 #[test]
-fn a_torn_wal_tail() {
+fn an_unreadable_wal_tail() {
     let tmp = TempDir::new().unwrap();
     let (src, dst) = (tmp.path().join("old"), tmp.path().join("new"));
     let store = old_store(&src, v1::Metric::Cosine);
-    for i in 0..3 {
-        store
-            .upsert(vec![rec(&i.to_string(), i, json!({}))])
-            .unwrap();
-    }
-    store.close().unwrap();
     let wal = contents(&src)
         .into_keys()
         .find(|p| p.file_name().unwrap().to_str().unwrap().starts_with("wal_"))
         .unwrap();
+    // The first byte of each frame, then the end of the file.
+    let mut ends = vec![fs::read(&wal).unwrap().len()];
+    for i in 0..3 {
+        store
+            .upsert(vec![rec(&i.to_string(), i, json!({}))])
+            .unwrap();
+        ends.push(fs::read(&wal).unwrap().len());
+    }
+    store.close().unwrap();
     let bytes = fs::read(&wal).unwrap();
-    fs::write(&wal, &bytes[..bytes.len() - 5]).unwrap();
-    assert_eq!(run(&src, &dst).unwrap().records, 2);
+    assert_eq!(bytes.len(), ends[3]);
+
+    let mut cases = vec![(bytes[..bytes.len() - 5].to_vec(), 2)];
+    for frame in 0..3 {
+        let mut bad = bytes.clone();
+        bad[usize::midpoint(ends[frame], ends[frame + 1])] ^= 1;
+        cases.push((bad, frame));
+    }
+    for (damaged, readable) in cases {
+        fs::write(&wal, &damaged).unwrap();
+        let message = refusal(run(&src, &dst));
+        let part = format!("unreadable after sequence number {readable}:");
+        assert!(message.contains(&part), "{message}");
+        assert_eq!(fs::read(&wal).unwrap(), damaged);
+        assert_eq!(names(tmp.path()), ["old"]);
+
+        let writer = v1::VerifiedStore::load(&src, true, true).unwrap();
+        writer.close().unwrap();
+        assert_eq!(run(&src, &dst).unwrap().records, readable);
+        fs::remove_dir_all(&dst).unwrap();
+    }
 }
 
 #[test]
@@ -503,7 +542,10 @@ fn migrated_collections_open_in_a_store_manager() {
 #[test]
 fn the_command_line() {
     let tmp = TempDir::new().unwrap();
-    old_with(&tmp.path().join("old"), vec![rec("a", 1, json!("text"))]);
+    old_with(
+        &tmp.path().join("old"),
+        vec![rec("a", 1, json!("text")), rec("1", 2, json!(null))],
+    );
     let cli = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_ultrafine-migrate"))
             .current_dir(tmp.path())
@@ -530,25 +572,18 @@ fn the_command_line() {
     assert!(cli(&["--help"]).1.contains("Usage:"));
     assert!(cli(&["-V"]).1.contains(env!("CARGO_PKG_VERSION")));
 
-    let (code, _, err) = cli(&["old", "new"]);
+    let (code, _, err) = cli(&["missing", "new"]);
     assert_eq!(code, 2);
-    assert!(err.contains("--wrap-payloads"), "{err}");
+    assert!(err.contains("holds no store"), "{err}");
 
-    let args = [
-        "--wrap-payloads",
-        "--key-map",
-        "map.jsonl",
-        "--",
-        "old",
-        "new",
-    ];
-    let (code, out, err) = cli(&args);
+    let (code, out, err) = cli(&["--key-map", "map.jsonl", "--", "old", "new"]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert!(out.contains("1 records copied to new"), "{out}");
+    assert!(out.contains("2 records copied to new"), "{out}");
     assert!(
         out.contains("1 ids renamed") && out.contains("map.jsonl"),
         "{out}"
     );
     assert!(out.contains("1 payloads wrapped"), "{out}");
+    assert!(out.contains("1 null payloads stored as {}"), "{out}");
     assert_eq!(names(tmp.path()), ["map.jsonl", "new", "old"]);
 }
