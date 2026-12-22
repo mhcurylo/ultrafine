@@ -47,6 +47,8 @@ Data safety:
 - After a filter on an unindexed key failed on a damaged payload, later searches with that filter silently missed records. Each of them fails until the payload is replaced.
 - Payloads that were not JSON objects were accepted. They are refused. The same holds for `rig-ultrafine` documents, such as a plain `String`.
 - A payload nested more than 127 levels deep was accepted, but the store could not be opened again, or the record could not be read after a checkpoint. A payload may nest at most 64 objects and arrays, itself included (Rust `MAX_PAYLOAD_DEPTH`); a deeper one is refused with `InvalidParameter` (Python `UltrafineValueError`). In Python, a list that contains itself is refused the same way instead of crashing the process.
+- Python (LangChain): a metadata entry named `"__ultrafine_page_content__"` was silently overwritten by the document text. `add_documents` and `add_texts` raise `ValueError`, as for `"__ultrafine_id__"`.
+- `ultrafine-migrate`: records with `expires_at_ms == 0` in a `0.2.x` or `0.3.x` store were hidden from the source reader and silently dropped. Migration refuses such a store instead of dropping records.
 
 Crashes and errors:
 - A string that looks like a date with a non-ASCII UTC offset, such as `"2024-01-01T00:00+aéb"`, panicked in a filter or in the payload of an indexed key. It is compared as an ordinary string.
@@ -60,12 +62,17 @@ Crashes and errors:
 - Writes made while searches or a checkpoint run could stop all other writes for seconds: merging many small in-memory parts quantized the same rows again and again. Each row is quantized at most once per merge.
 - Batched-sync settings were ignored without `fsync_policy="batched"` (Python), and a batch size of 0 was accepted (Rust). Both are errors.
 - Python: a two-dimensional array in Fortran order, such as `matrix.T`, was read in the wrong order, so other vectors were stored or searched. It raises `UltrafineValueError`: use `np.ascontiguousarray`.
-- Python: `bytes`, `bytearray` and `memoryview` in a payload or filter were stored as lists of integers. They raise `TypeError`.
-- Python: `True` and `False` were accepted as numbers, for example `k=True`. They raise `TypeError`.
+- Python: `VerifiedIndex` read borrowed NumPy arrays and masks after releasing the GIL, so mutating them from another thread could race with building or searching an index. It copies them while holding the GIL.
+- Python: `bytes`, `bytearray` and `memoryview` in a payload, filter or nested numeric argument were treated as sequences of integers. They raise `TypeError`.
+- Python: `True` and `False` were accepted as numbers, including inside vectors, sparse tuples, weights and cursors. They raise `TypeError`.
 - Python: arrays of integers, bools or `float16` were converted as vectors. They raise `TypeError`: use `astype(np.float32)`.
 - Python: `VerifiedStore(...)` without `path` ignored `durability`, `mmap`, `fsync_*` and `wal_*`. It raises `UltrafineValueError`.
 - Python: out-of-range numbers raise `UltrafineValueError` instead of `OverflowError`.
 - Python: payloads can be any mapping, and columns such as `payloads` any sequence, as the types promised.
+- Python (mem0): `search_batch` failed with `ValueError` on a NumPy array of query vectors, and a filter with two aliases for the same logical operator (such as `AND` and `$and`) silently dropped one. `search_batch` accepts NumPy arrays, and duplicate operator aliases raise `ValueError`.
+- A dimension above `MAX_DIM` (`16_777_216`) could overflow when rounded to the block size or truncate in a 32-bit index header, and an empty memory-mapped store allocated a full chunk buffer for its dimension. Dimensions above `MAX_DIM` are refused with `InvalidDim` (Python `UltrafineValueError`).
+- `rig-ultrafine`: two or more concurrent queries with an empty vector failed with a closed coalescer channel instead of matching a single query.
+- `ultrafine-migrate`: migrating a store whose `cluster_key` payload index had been dropped failed when setting the cluster key on the destination. The dropped cluster key is skipped.
 
 ### Changed
 - Record ids are integers or UUIDs instead of strings, which takes less memory. `record_id_from_name(name)` (Rust `RecordId::from_name`) turns any string into an id. The LangChain, LlamaIndex and mem0 adapters still take and return any string.
