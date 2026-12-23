@@ -11,28 +11,38 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
+#[cfg(feature = "competitors")]
 use std::net::TcpListener;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "competitors")]
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "competitors")]
 use arrow_array::{ArrayRef, FixedSizeListArray, Int64Array, RecordBatch, StringArray, types::Float32Type};
+#[cfg(feature = "competitors")]
 use arrow_schema::{DataType, Field, Schema};
 use fastrand::Rng;
 use futures::stream;
+#[cfg(feature = "competitors")]
 use lancedb::DistanceType;
+#[cfg(feature = "competitors")]
 use lancedb::index::Index;
+#[cfg(feature = "competitors")]
 use lancedb::index::scalar::BTreeIndexBuilder;
+#[cfg(feature = "competitors")]
 use lancedb::index::vector::IvfHnswSqIndexBuilder;
+#[cfg(feature = "competitors")]
 use qdrant_client::qdrant::{
     CollectionStatus, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, Distance,
     FieldType, HnswConfigDiffBuilder, PointStruct, QuantizationSearchParamsBuilder,
     QuantizationType, QueryPointsBuilder, ScalarQuantizationBuilder, SearchParamsBuilder,
     UpsertPointsBuilder, VectorParamsBuilder,
 };
+#[cfg(feature = "competitors")]
 use qdrant_client::{Payload, Qdrant};
 use rig_core::driver::{DynModel, Exchange, Local, Model, Opened, Opening, Step, Transport};
 use rig_core::embeddings::{Embedding, EmbeddingResponse};
@@ -42,7 +52,9 @@ use rig_core::vector_store::in_memory_store::{InMemoryVectorIndex, InMemoryVecto
 use rig_core::vector_store::request::{SearchFilter, VectorSearchRequest};
 use rig_core::vector_store::{IndexStrategy, VectorStoreIndex};
 use rig_core::wire::Capabilities;
+#[cfg(feature = "competitors")]
 use rig_lancedb::{LanceDbVectorIndex, SearchParams as LanceSearchParams, SearchType};
+#[cfg(feature = "competitors")]
 use rig_qdrant::QdrantVectorStore;
 use rig_ultrafine::UltrafineVectorStore;
 use serde::Serialize;
@@ -362,6 +374,9 @@ fn parse_cli() -> Result<Cli, String> {
                             "unknown engine '{t}' in --engines (expected subset of ultrafine,lancedb,qdrant,inmemory)"
                         ));
                     }
+                    if cfg!(not(feature = "competitors")) && (t == "lancedb" || t == "qdrant") {
+                        return Err(format!("engine '{t}' needs the `competitors` feature"));
+                    }
                     set.insert(t);
                 }
                 if set.is_empty() {
@@ -636,17 +651,20 @@ fn tie_safe_exset(
     pred_scores == gt_scores
 }
 
+#[cfg(feature = "competitors")]
 fn free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
     listener.local_addr().expect("local addr").port()
 }
 
+#[cfg(feature = "competitors")]
 struct QdrantGuard {
     child: Child,
     _temp_dir: Option<TempDir>,
     grpc_url: String,
 }
 
+#[cfg(feature = "competitors")]
 impl Drop for QdrantGuard {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -654,6 +672,7 @@ impl Drop for QdrantGuard {
     }
 }
 
+#[cfg(feature = "competitors")]
 async fn spawn_qdrant(
     bin: &Path,
     cores: usize,
@@ -785,6 +804,7 @@ struct BenchReport {
     stress_ramp_summary: Vec<StressSummaryRow>,
 }
 
+#[cfg(feature = "competitors")]
 #[derive(Serialize, serde::Deserialize)]
 struct LanceCacheMeta {
     flat_s: f64,
@@ -792,12 +812,14 @@ struct LanceCacheMeta {
     build_threads: usize,
 }
 
+#[cfg(feature = "competitors")]
 #[derive(Serialize, serde::Deserialize)]
 struct QdrantCacheMeta {
     build_s: f64,
     build_threads: usize,
 }
 
+#[cfg(feature = "competitors")]
 fn warn_if_1t_build(label: &str, cores: usize) {
     let avail = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -1614,6 +1636,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
 
     // --- 2. rig-lancedb (Flat + IVF_HNSW_SQ, scalar BTree index on g) ---
+    #[cfg(feature = "competitors")]
     if cli.engine_enabled("lancedb") {
         let lance_dir = if let Some(ref cache_dir) = cli.cache_dir {
             let d = cache_dir.join(format!("lancedb_{n_docs}_{dim}"));
@@ -1774,8 +1797,11 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
 
     // --- 3. rig-qdrant (HNSW+INT8 3x and exact=True FP32 over gRPC) ---
+    #[cfg(feature = "competitors")]
     let mut _qdrant_guard = None;
+    #[cfg(feature = "competitors")]
     let q_storage = cli.cache_dir.as_ref().map(|d| d.join("qdrant"));
+    #[cfg(feature = "competitors")]
     let qdrant_url = if !cli.engine_enabled("qdrant") {
         None
     } else if let Some(ref u) = cli.qdrant_url {
@@ -1789,6 +1815,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         None
     };
 
+    #[cfg(feature = "competitors")]
     if let Some(url) = qdrant_url {
         let client = Qdrant::from_url(&url)
             .build()

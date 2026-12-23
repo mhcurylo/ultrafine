@@ -8,16 +8,21 @@ publish = false
 name = "bench_rig_competitors"
 path = "src/main.rs"
 
+[features]
+default = ["competitors"]
+# The LanceDB and Qdrant engines. Without it the binary runs `ultrafine` and `inmemory`.
+competitors = ["dep:arrow-array", "dep:arrow-schema", "dep:lancedb", "dep:qdrant-client", "dep:rig-lancedb", "dep:rig-qdrant"]
+
 [dependencies]
-arrow-array = "58"
-arrow-schema = "58"
+arrow-array = { version = "58", optional = true }
+arrow-schema = { version = "58", optional = true }
 fastrand = "2"
 futures = "0.3"
-lancedb = { version = "0.30.0", default-features = false }
-qdrant-client = { version = "1.20.0", default-features = false, features = ["serde"] }
+lancedb = { version = "0.30.0", default-features = false, optional = true }
+qdrant-client = { version = "1.20.0", default-features = false, features = ["serde"], optional = true }
 rig-core = { version = "0.47.2", default-features = false, features = ["derive"] }
-rig-lancedb = "0.47.2"
-rig-qdrant = "0.47.2"
+rig-lancedb = { version = "0.47.2", optional = true }
+rig-qdrant = { version = "0.47.2", optional = true }
 rig-ultrafine = "0.4.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

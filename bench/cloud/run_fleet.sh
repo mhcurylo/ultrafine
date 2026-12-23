@@ -6,6 +6,7 @@
 #   env: UF_VERSION (default empty: ultrafine and rig-ultrafine are built from the shipped tree;
 #        a release needs a BUNDLE_REF whose bench code uses that release's API), MACHINES (default "arm amd intel"), ZONE (default europe-west4-a),
 #        MAX_HOURS (default 14), DISK_IOPS (default 6000), DISK_THROUGHPUT (default 500),
+#        ULTRA_ONLY=1 (ultrafine rows plus the FAISS Flat canary; setup skips the competitors),
 #        TAG (default v<UF_VERSION without dots>, or tree-<commit>), STAGE4_ENV (extra env prefix for run_stage4.sh)
 #        BUNDLE_REF (passed to drive.sh: the bench commit every VM checks out; default main's tip)
 set -u
@@ -24,7 +25,7 @@ else
 fi
 
 export ZONE MAX_HOURS DISK_IOPS DISK_THROUGHPUT
-CMD="${STAGE4_ENV:+$STAGE4_ENV }UF_PYPI_VERSION=$UF_VERSION UF_CRATES_VERSION=$UF_VERSION bench/cloud/run_stage4.sh"
+CMD="${STAGE4_ENV:+$STAGE4_ENV }${ULTRA_ONLY:+ULTRA_ONLY=1 }UF_PYPI_VERSION=$UF_VERSION UF_CRATES_VERSION=$UF_VERSION bench/cloud/run_stage4.sh"
 FAILED=""
 
 for m in $MACHINES; do

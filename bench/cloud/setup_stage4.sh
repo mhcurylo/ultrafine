@@ -2,13 +2,19 @@
 # Stage 4 extras on top of setup.sh: every dataset, the Qdrant 1.20.3 server, and Postgres 18.7 +
 # pgvector 1.0.0 built into bench/cache/pg (where harness/adapters/pg.py looks). The BEIR files
 # (bench/cache/{scifact,nfcorpus,fiqa}*) must be copied from the laptop first. Stops on the first error.
+#   env: SKIP_QDRANT=1, SKIP_POSTGRES=1, STANDARD_ONLY=1 (no dbpedia1536_500k, which only the
+#        on-demand pdx_head_to_head reads)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-sudo apt-get install -y -q build-essential cmake bison flex zlib1g-dev libreadline-dev libicu-dev curl
-bench/.venv/bin/python bench/fetch_datasets_v2.py
+mark() { echo "== $(date -u +%T) setup: $*"; }
+mark "stage 4 datasets"
+DATASETS=()
+[[ -n "${STANDARD_ONLY:-}" ]] && DATASETS=(--only sift arxiv_50k arxiv768_1m)
+bench/.venv/bin/python bench/fetch_datasets_v2.py ${DATASETS[@]+"${DATASETS[@]}"}
 bench/.venv/bin/python bench/fetch_highdim.py
 if [[ -z "${SKIP_QDRANT:-}" ]]; then
+    mark "Qdrant"
     mkdir -p bench/cache/bin
     if [[ ! -x bench/cache/bin/qdrant ]]; then
         arch=$(uname -m)
@@ -21,6 +27,8 @@ if [[ -z "${SKIP_QDRANT:-}" ]]; then
     bench/cache/bin/qdrant --version
 fi
 if [[ -z "${SKIP_POSTGRES:-}" ]]; then
+    mark "Postgres"
+    sudo apt-get install -y -q build-essential bison flex zlib1g-dev libreadline-dev libicu-dev curl
     PG=$PWD/bench/cache/pg
     if [[ ! -x $PG/bin/postgres ]]; then
         mkdir -p "$PG/src" && cd "$PG/src"
@@ -34,3 +42,4 @@ if [[ -z "${SKIP_POSTGRES:-}" ]]; then
         || make -s -C "$PG/src/postgresql-18.7/contrib/pg_prewarm" install
     "$PG/bin/postgres" --version
 fi
+mark "stage 4 done"

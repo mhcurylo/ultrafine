@@ -22,7 +22,7 @@ OUT=bench/cache/cloud/stage4
 mkdir -p "$OUT"
 exec > >(tee -a "$OUT/run.log") 2>&1
 if [[ -n "${ULTRA_ONLY:-}" ]]; then
-    export SKIP_POSTGRES=1 SKIP_QDRANT=1
+    export ULTRA_ONLY SKIP_POSTGRES=1 SKIP_QDRANT=1
     UF_FLAG=(--only-ultrafine)
     BATCH_SEL=(--baseline "FAISS Flat")  # ultrafine plus the canary row (benchmark.md)
     DUR_ARGS=(--systems ultrafine:every_op ultrafine:batched ultrafine:none)
@@ -33,6 +33,7 @@ else
     DUR_ARGS=()
     RIG_ARGS=(--engines ultrafine,qdrant)
 fi
+[[ -z "${ONLY:-}" ]] && export STANDARD_ONLY=1
 if [[ -z "${SKIP_SETUP:-}" ]]; then
     bench/cloud/setup.sh && bench/cloud/setup_stage4.sh || { echo "!! setup failed"; date -u > "$OUT/DONE"; exit 1; }
 fi
