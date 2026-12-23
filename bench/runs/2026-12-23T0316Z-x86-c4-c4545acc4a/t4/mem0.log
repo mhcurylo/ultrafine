@@ -1,0 +1,32 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+fastembed not installed - BM25 keyword search disabled. Install it with: pip install "mem0ai[extras]"
+fastembed not installed - BM25 keyword search disabled. Install it with: pip install "mem0ai[extras]"
+fastembed not installed - BM25 keyword search disabled. Install it with: pip install "mem0ai[extras]"
+
+==================== Mem0 Concurrent Agent Churn (4 threads, 10k base memories) ====================
+  UltrafineMem0VectorStore (every_op) | ops= 5828 ( 1941.3 ops/s) | search p50= 0.351ms | update p50= 3.967ms | delete p50= 3.960ms | p99 search=0.5 write=6.3ms | max op=   46.1ms | >50ms=0 overrun=0.00s gens=1 | err=0 res=0
+  UltrafineMem0VectorStore (group_commit) | ops= 9376 ( 3124.0 ops/s) | search p50= 0.495ms | update p50= 2.288ms | delete p50= 1.432ms | p99 search=0.9 write=3.8ms | max op=  109.4ms | >50ms=4 overrun=0.00s gens=2 | err=0 res=0
+  UltrafineMem0VectorStore (batched) | ops=22263 ( 7419.7 ops/s) | search p50= 0.617ms | update p50= 0.263ms | delete p50= 0.302ms | p99 search=1.0 write=1.9ms | max op=  114.7ms | >50ms=4 overrun=0.00s gens=3 | err=0 res=0
+  UltrafineMem0VectorStore (none) | ops=20176 ( 6724.0 ops/s) | search p50= 0.756ms | update p50= 0.229ms | delete p50= 0.295ms | p99 search=1.2 write=0.4ms | max op=  117.5ms | >50ms=4 overrun=0.00s gens=3 | err=0 res=0
+  Mem0 ChromaDB              | ops=  316 (  104.0 ops/s) | search p50=45.572ms | update p50=22.607ms | delete p50= 9.752ms | p99 search=126.6 write=64.1ms | max op=  170.6ms | >50ms=81 overrun=0.02s gens=None | err=0 res=0
+  Mem0 Qdrant (server)       | ops= 4701 ( 1565.7 ops/s) | search p50= 1.518ms | update p50= 3.224ms | delete p50= 3.042ms | p99 search=5.5 write=12.7ms | max op=   16.4ms | >50ms=0 overrun=0.00s gens=None | err=0 res=0
+  Mem0 FAISS (mutex O(N) rebuild) | ops=   73 (   23.0 ops/s) | search p50=72.538ms | update p50=272.697ms | delete p50=76.563ms | p99 search=569.0 write=470.6ms | max op=  569.1ms | >50ms=49 overrun=0.20s gens=None | err=0 res=0
+
+==================== Mem0 Score Normalization (Issue #4453) ====================
+  Ultrafine (cosine       ): top1=0.7954 top10=0.7534 monotonic=True [0,1]=True
+  Ultrafine (euclidean    ): top1=0.6099 top10=0.5874 monotonic=True [0,1]=True
+  Ultrafine (inner_product): top1=0.7954 top10=0.7534 monotonic=True [0,1]=True
+
+==================== Mem0 Temporal + Multi-Tenant Filtering (10k & 50k) & search_batch ====================
+  N=10,000 | UltrafineMem0VectorStore   | p50= 0.230 p99= 0.310ms | ExSet=100.0%
+  N=10,000 | Mem0 Qdrant                | p50= 1.323 p99= 4.029ms | ExSet=100.0%
+  N=10,000 | Mem0 ChromaDB              | p50=19.211 p99=20.594ms | ExSet= 97.5%
+  N=50,000 | UltrafineMem0VectorStore   | p50= 0.676 p99= 1.074ms | ExSet=100.0%
+  [search_batch 100q @ 50k] UltrafineMem0VectorStore  : seq=  67.8ms vs batch=   9.5ms (0.095 ms/q, 7.12x, ExSet= 99.0%, seq ExSet= 99.0%, batch==seq: True)
+  N=50,000 | Mem0 Qdrant                | p50= 2.721 p99= 7.164ms | ExSet=100.0%
+  [search_batch 100q @ 50k] Mem0 Qdrant               : seq= 253.8ms vs batch=  68.2ms (0.682 ms/q, 3.72x, ExSet=100.0%)
+  N=50,000 | Mem0 ChromaDB              | p50=108.632 p99=149.456ms | ExSet=100.0%
+  [search_batch 100q @ 50k] Mem0 ChromaDB             : seq=10752.7ms vs batch=10768.2ms (107.682 ms/q, 1.00x, ExSet=100.0%)
+
+[saved] /home/mika/ultrafine/bench/cache/v2_integration_mem0.json
+[cores] budget 4: peak 3.82 cores at t=47s (1-s windows, whole process tree) -> ok; max threads: main 49, qdrant 46

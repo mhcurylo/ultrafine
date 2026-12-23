@@ -1,0 +1,731 @@
+[cores] Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7]
+
+== unfiltered (band m=0, 1 filters, mean m=0, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+    unfiltered | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    5.365 p99    6.311 ms |   5.403 ms/q      185 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.9 | prep 0.0% cores 7.50 peak 7.51 nt_q1
+    unfiltered | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50   15.043 p99   16.156 ms |   1.885 ms/q      530 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.9 | prep 0.0% cores 7.58 peak 7.56 nt_batch
+    unfiltered | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50   16.207 p99  435.043 ms |   5.277 ms/q      190 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.9 | prep 0.0% cores 7.79 peak 7.90 nt_concurrent
+
+== tenant (band m=256, 8 filters, mean m=257, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~256 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    0.163 p99    0.199 ms |   0.162 ms/q     6169 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     26.8 | prep 3.3% cores 0.99 peak 1.03 nt_q1
+  tenant m~256 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    0.561 p99    0.632 ms |   0.070 ms/q    14217 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     26.6 | prep 1.3% cores 1.67 peak 2.42 nt_batch
+  tenant m~256 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    0.218 p99    0.384 ms |   0.028 ms/q    35374 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     26.8 | prep 0.9% cores 5.19 peak 5.62 nt_concurrent
+
+== tenant AND cat < 10 (band m=256, 8 filters, mean m=27, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~256 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    0.049 p99    0.069 ms |   0.051 ms/q    19605 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     15.0 | prep 7.8% cores 1.01 peak 0.99 nt_q1
+  tenant AND cat < 10 m~256 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    0.268 p99    0.306 ms |   0.034 ms/q    29637 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     15.2 | prep 2.2% cores 1.02 peak 1.03 nt_batch
+  tenant AND cat < 10 m~256 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    0.161 p99    0.358 ms |   0.021 ms/q    48450 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     15.0 | prep 1.7% cores 2.97 peak 3.01 nt_concurrent
+
+== tenant (band m=1024, 8 filters, mean m=1,034, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~1024 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    0.484 p99    0.544 ms |   0.484 ms/q     2065 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.2 | prep 1.4% cores 1.01 peak 0.99 nt_q1
+  tenant m~1024 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    0.653 p99    0.765 ms |   0.082 ms/q    12127 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     37.4 | prep 1.4% cores 2.45 peak 2.50 nt_batch
+  tenant m~1024 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    0.574 p99    0.932 ms |   0.074 ms/q    13480 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.2 | prep 0.4% cores 7.47 peak 7.68 nt_concurrent
+
+== tenant AND cat < 10 (band m=1024, 8 filters, mean m=107, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~1024 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    0.084 p99    0.109 ms |   0.086 ms/q    11674 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     21.1 | prep 6.0% cores 0.99 peak 1.03 nt_q1
+  tenant AND cat < 10 m~1024 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    0.368 p99    0.406 ms |   0.046 ms/q    21671 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     21.1 | prep 2.0% cores 1.43 peak 1.86 nt_batch
+  tenant AND cat < 10 m~1024 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    0.199 p99    0.389 ms |   0.025 ms/q    39305 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     21.1 | prep 1.4% cores 3.96 peak 4.44 nt_concurrent
+
+== tenant (band m=4096, 8 filters, mean m=4,000, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~4096 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    1.933 p99    2.266 ms |   1.945 ms/q      514 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.8 | prep 0.5% cores 1.02 peak 1.03 nt_q1
+  tenant m~4096 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    1.004 p99    1.421 ms |   0.127 ms/q     7885 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     39.2 | prep 1.1% cores 3.88 peak 3.92 nt_batch
+  tenant m~4096 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    2.160 p99    2.772 ms |   0.273 ms/q     3657 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.8 | prep 0.1% cores 7.74 peak 7.83 nt_concurrent
+
+== tenant AND cat < 10 (band m=4096, 8 filters, mean m=387, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~4096 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    0.229 p99    0.282 ms |   0.230 ms/q     4351 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     29.7 | prep 3.3% cores 1.00 peak 0.99 nt_q1
+  tenant AND cat < 10 m~4096 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    0.658 p99    0.759 ms |   0.083 ms/q    12119 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     29.6 | prep 1.4% cores 1.64 peak 2.34 nt_batch
+  tenant AND cat < 10 m~4096 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    0.276 p99    0.436 ms |   0.036 ms/q    27801 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     29.7 | prep 1.1% cores 6.85 peak 6.97 nt_concurrent
+
+== tenant (band m=16384, 5 filters, mean m=15,798, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~16384 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    1.239 p99    2.424 ms |   1.306 ms/q      766 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.3 | prep 1.0% cores 6.17 peak 6.21 nt_q1
+  tenant m~16384 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    1.827 p99    3.322 ms |   0.239 ms/q     4185 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     38.7 | prep 0.8% cores 5.85 peak 5.94 nt_batch
+  tenant m~16384 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    7.923 p99   18.282 ms |   1.026 ms/q      975 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.3 | prep 0.0% cores 7.57 peak 7.72 nt_concurrent
+
+== tenant AND cat < 10 (band m=16384, 5 filters, mean m=1,583, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~16384 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    0.764 p99    1.029 ms |   0.789 ms/q     1267 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     39.0 | prep 1.2% cores 1.02 peak 1.03 nt_q1
+  tenant AND cat < 10 m~16384 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    0.843 p99    1.565 ms |   0.109 ms/q     9195 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     37.2 | prep 1.4% cores 2.57 peak 2.78 nt_batch
+  tenant AND cat < 10 m~16384 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    0.914 p99    1.446 ms |   0.120 ms/q     8313 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     39.0 | prep 0.3% cores 7.50 peak 7.76 nt_concurrent
+
+== tenant (band m=65536, 1 filters, mean m=61,429, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~65536 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    3.399 p99    4.384 ms |   3.483 ms/q      287 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.0 | prep 0.6% cores 6.72 peak 6.77 nt_q1
+  tenant m~65536 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    4.742 p99    6.264 ms |   0.612 ms/q     1634 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.0 | prep 0.5% cores 6.56 peak 6.58 nt_batch
+  tenant m~65536 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50   17.670 p99   83.650 ms |   3.050 ms/q      328 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.0 | prep 0.0% cores 7.54 peak 7.76 nt_concurrent
+
+== tenant AND cat < 10 (band m=65536, 1 filters, mean m=6,277, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~65536 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    2.751 p99    3.131 ms |   2.761 ms/q      362 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.3 | prep 0.5% cores 1.01 peak 0.99 nt_q1
+  tenant AND cat < 10 m~65536 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    1.220 p99    1.582 ms |   0.156 ms/q     6408 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.3 | prep 1.2% cores 4.50 peak 4.51 nt_batch
+  tenant AND cat < 10 m~65536 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    3.132 p99    3.916 ms |   0.399 ms/q     2507 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.3 | prep 0.1% cores 7.70 peak 7.81 nt_concurrent
+
+== tenant in {8 tenants} (band m=0, 8 filters, mean m=4,506, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    1.422 p99    3.555 ms |   1.524 ms/q      656 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.8 | prep 0.8% cores 1.63 peak 1.62 nt_q1
+  tenant in {8 tenants} | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    0.993 p99    2.105 ms |   0.136 ms/q     7363 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.5 | prep 1.2% cores 3.97 peak 4.00 nt_batch
+  tenant in {8 tenants} | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    1.649 p99   13.212 ms |   0.348 ms/q     2872 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.8 | prep 0.1% cores 6.72 peak 6.98 nt_concurrent
+
+== tenant in {8 tenants} AND cat < 10 (band m=0, 8 filters, mean m=444, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} AND cat < 10 | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    0.255 p99    1.011 ms |   0.343 ms/q     2914 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     27.0 | prep 2.6% cores 1.01 peak 1.03 nt_q1
+  tenant in {8 tenants} AND cat < 10 | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    0.658 p99    1.167 ms |   0.084 ms/q    11839 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     27.4 | prep 1.6% cores 1.81 peak 2.26 nt_batch
+  tenant in {8 tenants} AND cat < 10 | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50    0.315 p99    1.201 ms |   0.053 ms/q    18991 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     27.0 | prep 0.8% cores 6.63 peak 6.71 nt_concurrent
+
+== cat < 10 (no tenant) (band m=0, 1 filters, mean m=99,684, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  cat < 10 (no tenant) | ultrafine VerifiedStore (insertion order)  |  8T Q=1   | p50    4.731 p99    5.876 ms |   4.913 ms/q      204 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.5 | prep 0.4% cores 6.39 peak 6.42 nt_q1
+  cat < 10 (no tenant) | ultrafine VerifiedStore (insertion order)  |  8T Q=8   | p50    6.754 p99    7.895 ms |   0.876 ms/q     1142 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.5 | prep 0.3% cores 6.49 peak 6.54 nt_batch
+  cat < 10 (no tenant) | ultrafine VerifiedStore (insertion order)  | 8T/8C Q=1   | p50   27.921 p99  125.715 ms |   4.095 ms/q      244 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.5 | prep 0.0% cores 7.51 peak 7.65 nt_concurrent
+
+== unfiltered (band m=0, 1 filters, mean m=0, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+    unfiltered | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    5.388 p99    6.437 ms |   5.507 ms/q      182 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.9 | prep 0.0% cores 7.40 peak 7.36 nt_q1
+    unfiltered | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50   14.865 p99   15.677 ms |   1.864 ms/q      537 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.9 | prep 0.0% cores 7.60 peak 7.59 nt_batch
+    unfiltered | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50   16.785 p99  433.175 ms |   5.160 ms/q      194 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.9 | prep 0.0% cores 7.77 peak 7.87 nt_concurrent
+
+== tenant (band m=256, 8 filters, mean m=257, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~256 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.047 p99    0.065 ms |   0.048 ms/q    20830 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     26.8 | prep 5.9% cores 1.01 peak 0.99 nt_q1
+  tenant m~256 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.318 p99    0.351 ms |   0.040 ms/q    25069 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     26.6 | prep 1.4% cores 1.02 peak 1.03 nt_batch
+  tenant m~256 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.155 p99    0.353 ms |   0.020 ms/q    50229 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     26.8 | prep 1.3% cores 2.95 peak 2.97 nt_concurrent
+
+== tenant AND cat < 10 (band m=256, 8 filters, mean m=27, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~256 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.038 p99    0.056 ms |   0.040 ms/q    24929 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     15.0 | prep 9.6% cores 1.00 peak 0.99 nt_q1
+  tenant AND cat < 10 m~256 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.249 p99    0.278 ms |   0.031 ms/q    32027 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     15.2 | prep 2.3% cores 1.00 peak 1.03 nt_batch
+  tenant AND cat < 10 m~256 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.162 p99    0.297 ms |   0.021 ms/q    47447 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     15.0 | prep 1.7% cores 2.40 peak 2.46 nt_concurrent
+
+== tenant (band m=1024, 8 filters, mean m=1,034, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~1024 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.083 p99    0.108 ms |   0.083 ms/q    11981 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.2 | prep 3.7% cores 1.00 peak 1.03 nt_q1
+  tenant m~1024 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.323 p99    0.389 ms |   0.041 ms/q    24323 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     37.4 | prep 1.9% cores 4.22 peak 4.24 nt_batch
+  tenant m~1024 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.158 p99    0.319 ms |   0.021 ms/q    48517 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.2 | prep 1.2% cores 4.33 peak 4.40 nt_concurrent
+
+== tenant AND cat < 10 (band m=1024, 8 filters, mean m=107, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~1024 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.062 p99    0.082 ms |   0.064 ms/q    15687 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     21.1 | prep 6.4% cores 1.02 peak 1.03 nt_q1
+  tenant AND cat < 10 m~1024 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.335 p99    0.378 ms |   0.042 ms/q    23762 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     21.1 | prep 1.9% cores 0.99 peak 0.99 nt_batch
+  tenant AND cat < 10 m~1024 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.163 p99    0.322 ms |   0.021 ms/q    46941 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     21.1 | prep 1.8% cores 3.32 peak 3.37 nt_concurrent
+
+== tenant (band m=4096, 8 filters, mean m=4,000, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~4096 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.193 p99    0.262 ms |   0.195 ms/q     5141 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.8 | prep 1.9% cores 1.00 peak 0.99 nt_q1
+  tenant m~4096 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.474 p99    0.569 ms |   0.060 ms/q    16729 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     39.2 | prep 1.5% cores 4.82 peak 4.80 nt_batch
+  tenant m~4096 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.195 p99    0.342 ms |   0.026 ms/q    39162 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.8 | prep 1.0% cores 7.25 peak 7.37 nt_concurrent
+
+== tenant AND cat < 10 (band m=4096, 8 filters, mean m=387, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~4096 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.144 p99    0.174 ms |   0.144 ms/q     6927 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     29.7 | prep 3.8% cores 1.02 peak 1.03 nt_q1
+  tenant AND cat < 10 m~4096 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.552 p99    0.642 ms |   0.069 ms/q    14448 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     29.6 | prep 1.5% cores 1.01 peak 1.03 nt_batch
+  tenant AND cat < 10 m~4096 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.191 p99    0.321 ms |   0.025 ms/q    40444 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     29.7 | prep 1.5% cores 5.67 peak 5.74 nt_concurrent
+
+== tenant (band m=16384, 5 filters, mean m=15,798, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~16384 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.245 p99    0.354 ms |   0.249 ms/q     4021 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.3 | prep 2.4% cores 3.88 peak 3.90 nt_q1
+  tenant m~16384 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.821 p99    1.075 ms |   0.104 ms/q     9584 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     38.7 | prep 1.1% cores 4.68 peak 4.67 nt_batch
+  tenant m~16384 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.818 p99    2.297 ms |   0.114 ms/q     8805 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.3 | prep 0.2% cores 6.53 peak 6.66 nt_concurrent
+
+== tenant AND cat < 10 (band m=16384, 5 filters, mean m=1,583, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~16384 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.468 p99    0.648 ms |   0.481 ms/q     2080 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     39.0 | prep 1.6% cores 1.01 peak 1.03 nt_q1
+  tenant AND cat < 10 m~16384 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.734 p99    0.850 ms |   0.092 ms/q    10826 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     37.2 | prep 1.5% cores 2.27 peak 2.30 nt_batch
+  tenant AND cat < 10 m~16384 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.507 p99    0.908 ms |   0.066 ms/q    15070 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     39.0 | prep 0.6% cores 7.48 peak 7.68 nt_concurrent
+
+== tenant (band m=65536, 1 filters, mean m=61,429, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~65536 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.569 p99    0.670 ms |   0.574 ms/q     1742 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.0 | prep 1.4% cores 4.32 peak 4.32 nt_q1
+  tenant m~65536 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    1.655 p99    1.898 ms |   0.209 ms/q     4795 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.0 | prep 0.8% cores 5.50 peak 5.46 nt_batch
+  tenant m~65536 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    2.123 p99   11.636 ms |   0.351 ms/q     2851 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.0 | prep 0.1% cores 6.40 peak 6.50 nt_concurrent
+
+== tenant AND cat < 10 (band m=65536, 1 filters, mean m=6,277, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~65536 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    1.279 p99    1.411 ms |   1.270 ms/q      787 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.3 | prep 0.8% cores 1.01 peak 1.03 nt_q1
+  tenant AND cat < 10 m~65536 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.973 p99    1.207 ms |   0.122 ms/q     8180 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.3 | prep 1.3% cores 4.44 peak 4.44 nt_batch
+  tenant AND cat < 10 m~65536 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    1.510 p99    1.939 ms |   0.193 ms/q     5177 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     41.3 | prep 0.2% cores 7.78 peak 7.98 nt_concurrent
+
+== tenant in {8 tenants} (band m=0, 8 filters, mean m=4,506, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.173 p99    0.352 ms |   0.186 ms/q     5382 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.8 | prep 3.0% cores 1.43 peak 1.43 nt_q1
+  tenant in {8 tenants} | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.616 p99    0.880 ms |   0.079 ms/q    12651 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.5 | prep 1.6% cores 3.06 peak 3.09 nt_batch
+  tenant in {8 tenants} | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.247 p99    1.431 ms |   0.041 ms/q    24313 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.8 | prep 0.8% cores 5.79 peak 5.87 nt_concurrent
+
+== tenant in {8 tenants} AND cat < 10 (band m=0, 8 filters, mean m=444, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} AND cat < 10 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    0.118 p99    0.424 ms |   0.161 ms/q     6229 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     27.0 | prep 4.4% cores 1.01 peak 1.03 nt_q1
+  tenant in {8 tenants} AND cat < 10 | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    0.475 p99    0.746 ms |   0.061 ms/q    16363 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     27.4 | prep 2.0% cores 1.37 peak 1.39 nt_batch
+  tenant in {8 tenants} AND cat < 10 | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50    0.196 p99    0.556 ms |   0.029 ms/q    34159 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     27.0 | prep 1.5% cores 6.04 peak 6.13 nt_concurrent
+
+== cat < 10 (no tenant) (band m=0, 1 filters, mean m=99,684, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  cat < 10 (no tenant) | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=1   | p50    4.637 p99    5.488 ms |   4.817 ms/q      208 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.5 | prep 0.4% cores 6.39 peak 6.38 nt_q1
+  cat < 10 (no tenant) | ultrafine VerifiedStore (cluster_by("tenant")) |  8T Q=8   | p50    6.701 p99    8.247 ms |   0.868 ms/q     1152 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.5 | prep 0.4% cores 6.47 peak 6.46 nt_batch
+  cat < 10 (no tenant) | ultrafine VerifiedStore (cluster_by("tenant")) | 8T/8C Q=1   | p50   27.326 p99  126.515 ms |   4.084 ms/q      245 QPS | ExSet  98.44% (ref 100.00%) Rec  99.84% | reads     38.5 | prep 0.0% cores 7.44 peak 7.71 nt_concurrent
+
+== unfiltered (band m=0, 1 filters, mean m=0, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+    unfiltered | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.961 p99    1.333 ms |   0.961 ms/q     1040 QPS | ExSet  98.44% (ref  97.66%) Rec  99.84% | reads     30.0 | prep 3.9% cores 5.45 peak 5.47 nt_q1
+    unfiltered | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    6.872 p99    7.691 ms |   0.852 ms/q     1174 QPS | ExSet  98.44% (ref  97.66%) Rec  99.84% | reads     30.0 | prep 3.1% cores 5.43 peak 5.43 nt_batch
+    unfiltered | Qdrant Edge exact=True                     |  8T Q=1   | p50   34.019 p99   34.906 ms |  34.104 ms/q       29 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.2% cores 4.16 peak 4.36 nt_q1
+    unfiltered | Qdrant Edge exact=True                     |  8T Q=8   | p50  184.376 p99  186.591 ms |  23.136 ms/q       43 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.1% cores 4.06 peak 4.80 nt_batch
+
+== tenant (band m=256, 8 filters, mean m=257, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~256 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.092 p99    0.135 ms |   0.095 ms/q    10557 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 37.2% cores 4.04 peak 4.04 nt_q1
+  tenant m~256 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    0.272 p99    0.324 ms |   0.034 ms/q    29163 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 70.6% cores 2.97 peak 2.97 nt_batch
+  tenant m~256 | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.083 p99    0.127 ms |   0.087 ms/q    11510 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads    257.0 | prep 39.5% cores 3.90 peak 3.92 nt_q1
+  tenant m~256 | Qdrant Edge exact=True                     |  8T Q=8   | p50    0.244 p99    0.291 ms |   0.031 ms/q    32542 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    257.0 | prep 77.6% cores 2.77 peak 2.77 nt_batch
+
+== tenant AND cat < 10 (band m=256, 8 filters, mean m=27, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~256 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.074 p99    0.114 ms |   0.076 ms/q    13140 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 44.7% cores 4.07 peak 4.08 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    0.167 p99    0.215 ms |   0.021 ms/q    46804 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 112.7% cores 2.50 peak 2.50 nt_batch
+  tenant AND cat < 10 m~256 | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.072 p99    0.109 ms |   0.074 ms/q    13490 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 45.7% cores 4.03 peak 4.00 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant Edge exact=True                     |  8T Q=8   | p50    0.154 p99    0.204 ms |   0.020 ms/q    50436 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 121.1% cores 2.31 peak 2.30 nt_batch
+
+== tenant (band m=1024, 8 filters, mean m=1,034, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~1024 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.130 p99    0.166 ms |   0.131 ms/q     7617 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 29.9% cores 4.29 peak 4.32 nt_q1
+  tenant m~1024 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    0.412 p99    0.475 ms |   0.052 ms/q    19224 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 46.1% cores 3.29 peak 3.29 nt_batch
+  tenant m~1024 | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.149 p99    0.186 ms |   0.150 ms/q     6680 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 24.9% cores 4.37 peak 4.36 nt_q1
+  tenant m~1024 | Qdrant Edge exact=True                     |  8T Q=8   | p50    0.452 p99    0.513 ms |   0.057 ms/q    17610 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 42.7% cores 3.10 peak 3.09 nt_batch
+
+== tenant AND cat < 10 (band m=1024, 8 filters, mean m=107, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~1024 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.104 p99    0.147 ms |   0.108 ms/q     9280 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 37.0% cores 4.09 peak 4.08 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    0.252 p99    0.303 ms |   0.032 ms/q    31637 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 78.2% cores 2.78 peak 2.77 nt_batch
+  tenant AND cat < 10 m~1024 | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.096 p99    0.143 ms |   0.099 ms/q    10130 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    107.4 | prep 39.0% cores 4.00 peak 4.00 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant Edge exact=True                     |  8T Q=8   | p50    0.225 p99    0.270 ms |   0.028 ms/q    35442 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    107.4 | prep 87.8% cores 2.59 peak 2.61 nt_batch
+
+== tenant (band m=4096, 8 filters, mean m=4,000, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~4096 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.215 p99    0.259 ms |   0.216 ms/q     4623 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 16.9% cores 4.36 peak 4.36 nt_q1
+  tenant m~4096 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    0.853 p99    0.947 ms |   0.107 ms/q     9382 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 23.4% cores 3.65 peak 3.65 nt_batch
+  tenant m~4096 | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.409 p99    0.502 ms |   0.411 ms/q     2435 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 10.3% cores 4.05 peak 4.04 nt_q1
+  tenant m~4096 | Qdrant Edge exact=True                     |  8T Q=8   | p50    1.335 p99    1.479 ms |   0.165 ms/q     6045 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 15.1% cores 3.65 peak 3.64 nt_batch
+
+== tenant AND cat < 10 (band m=4096, 8 filters, mean m=387, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~4096 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.158 p99    0.214 ms |   0.162 ms/q     6180 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 25.5% cores 4.36 peak 4.36 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    0.350 p99    0.462 ms |   0.045 ms/q    22340 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 54.6% cores 3.13 peak 3.17 nt_batch
+  tenant AND cat < 10 m~4096 | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.150 p99    0.209 ms |   0.153 ms/q     6530 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 26.5% cores 4.34 peak 4.32 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant Edge exact=True                     |  8T Q=8   | p50    0.318 p99    0.407 ms |   0.040 ms/q    24699 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 58.9% cores 2.93 peak 2.97 nt_batch
+
+== tenant (band m=16384, 5 filters, mean m=15,798, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~16384 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.824 p99    1.021 ms |   0.770 ms/q     1299 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 5.3% cores 3.04 peak 3.09 nt_q1
+  tenant m~16384 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    4.612 p99    5.771 ms |   0.531 ms/q     1883 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 4.8% cores 2.66 peak 2.65 nt_batch
+  tenant m~16384 | Qdrant Edge exact=True                     |  8T Q=1   | p50    1.447 p99    2.054 ms |   1.497 ms/q      668 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  15797.8 | prep 3.1% cores 3.86 peak 3.92 nt_q1
+  tenant m~16384 | Qdrant Edge exact=True                     |  8T Q=8   | p50    4.304 p99    5.807 ms |   0.564 ms/q     1772 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads  15797.8 | prep 4.5% cores 3.94 peak 3.97 nt_batch
+
+== tenant AND cat < 10 (band m=16384, 5 filters, mean m=1,583, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~16384 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.322 p99    0.495 ms |   0.330 ms/q     3028 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 12.1% cores 4.13 peak 4.12 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    0.753 p99    1.058 ms |   0.096 ms/q    10413 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 26.3% cores 3.44 peak 3.41 nt_batch
+  tenant AND cat < 10 m~16384 | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.339 p99    0.601 ms |   0.354 ms/q     2826 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 11.9% cores 4.15 peak 4.16 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant Edge exact=True                     |  8T Q=8   | p50    0.848 p99    1.194 ms |   0.107 ms/q     9309 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 23.7% cores 3.32 peak 3.33 nt_batch
+
+== tenant (band m=65536, 1 filters, mean m=61,429, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~65536 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.907 p99    1.168 ms |   0.918 ms/q     1090 QPS | ExSet  99.22% (ref  99.22%) Rec  99.84% | reads     30.0 | prep 4.4% cores 5.32 peak 5.35 nt_q1
+  tenant m~65536 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    6.538 p99    7.090 ms |   0.812 ms/q     1231 QPS | ExSet  99.22% (ref  99.22%) Rec  99.84% | reads     30.0 | prep 3.6% cores 5.18 peak 5.19 nt_batch
+  tenant m~65536 | Qdrant Edge exact=True                     |  8T Q=1   | p50    4.978 p99    6.003 ms |   5.010 ms/q      200 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 1.5% cores 3.64 peak 3.65 nt_q1
+  tenant m~65536 | Qdrant Edge exact=True                     |  8T Q=8   | p50   16.610 p99   16.741 ms |   2.076 ms/q      482 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 1.4% cores 3.95 peak 3.96 nt_batch
+
+== tenant AND cat < 10 (band m=65536, 1 filters, mean m=6,277, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~65536 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.736 p99    0.849 ms |   0.745 ms/q     1343 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 5.6% cores 4.03 peak 4.04 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    1.684 p99    1.935 ms |   0.212 ms/q     4725 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 12.2% cores 3.61 peak 3.64 nt_batch
+  tenant AND cat < 10 m~65536 | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.805 p99    1.091 ms |   0.824 ms/q     1213 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 5.7% cores 3.97 peak 3.96 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant Edge exact=True                     |  8T Q=8   | p50    2.210 p99    2.540 ms |   0.279 ms/q     3585 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 9.4% cores 3.58 peak 3.60 nt_batch
+
+== tenant in {8 tenants} (band m=0, 8 filters, mean m=4,506, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.229 p99    1.769 ms |   0.394 ms/q     2541 QPS | ExSet  98.44% (ref  98.44%) Rec  99.84% | reads     30.0 | prep 13.4% cores 3.38 peak 3.37 nt_q1
+  tenant in {8 tenants} | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    0.748 p99   10.091 ms |   0.230 ms/q     4341 QPS | ExSet  98.44% (ref  96.88%) Rec  99.84% | reads     30.0 | prep 12.4% cores 2.50 peak 2.57 nt_batch
+  tenant in {8 tenants} | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.362 p99    1.693 ms |   0.515 ms/q     1941 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   4506.2 | prep 10.6% cores 4.02 peak 4.04 nt_q1
+  tenant in {8 tenants} | Qdrant Edge exact=True                     |  8T Q=8   | p50    1.036 p99    4.777 ms |   0.188 ms/q     5320 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads   4506.2 | prep 14.6% cores 3.68 peak 3.68 nt_batch
+
+== tenant in {8 tenants} AND cat < 10 (band m=0, 8 filters, mean m=444, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.190 p99    0.633 ms |   0.233 ms/q     4292 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 23.7% cores 4.09 peak 4.12 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    0.376 p99    1.058 ms |   0.055 ms/q    18232 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 51.6% cores 3.08 peak 3.09 nt_batch
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge exact=True                     |  8T Q=1   | p50    0.186 p99    0.606 ms |   0.228 ms/q     4396 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    443.9 | prep 24.6% cores 4.06 peak 4.08 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge exact=True                     |  8T Q=8   | p50    0.353 p99    1.096 ms |   0.054 ms/q    18591 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    443.9 | prep 52.6% cores 2.98 peak 2.97 nt_batch
+
+== cat < 10 (no tenant) (band m=0, 1 filters, mean m=99,684, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  cat < 10 (no tenant) | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=1   | p50    0.805 p99    0.983 ms |   0.801 ms/q     1248 QPS | ExSet  99.22% (ref  97.66%) Rec  99.92% | reads     30.0 | prep 4.9% cores 5.25 peak 5.27 nt_q1
+  cat < 10 (no tenant) | Qdrant Edge HNSW+INT8 (rescore=3x)         |  8T Q=8   | p50    5.671 p99    6.133 ms |   0.707 ms/q     1414 QPS | ExSet  99.22% (ref  97.66%) Rec  99.92% | reads     30.0 | prep 4.3% cores 5.12 peak 5.15 nt_batch
+  cat < 10 (no tenant) | Qdrant Edge exact=True                     |  8T Q=1   | p50    9.011 p99    9.795 ms |   8.977 ms/q      111 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.9% cores 3.60 peak 3.65 nt_q1
+  cat < 10 (no tenant) | Qdrant Edge exact=True                     |  8T Q=8   | p50   27.323 p99   27.721 ms |   3.418 ms/q      293 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.9% cores 3.95 peak 4.01 nt_batch
+
+== unfiltered (band m=0, 1 filters, mean m=0, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+    unfiltered | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.966 p99    1.146 ms |   0.953 ms/q     1049 QPS | ExSet  97.66% (ref  96.88%) Rec  99.77% | reads     30.0 | prep 3.8% cores 5.46 peak 5.43 nt_q1
+    unfiltered | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    6.931 p99    7.485 ms |   0.857 ms/q     1166 QPS | ExSet  97.66% (ref  96.88%) Rec  99.77% | reads     30.0 | prep 3.2% cores 5.38 peak 5.43 nt_batch
+    unfiltered | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50   34.445 p99   35.341 ms |  34.477 ms/q       29 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.2% cores 4.15 peak 4.28 nt_q1
+    unfiltered | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50  185.785 p99  189.219 ms |  23.318 ms/q       43 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.1% cores 4.05 peak 4.84 nt_batch
+
+== tenant (band m=256, 8 filters, mean m=257, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~256 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.082 p99    0.124 ms |   0.085 ms/q    11756 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 38.9% cores 4.00 peak 4.00 nt_q1
+  tenant m~256 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    0.259 p99    0.303 ms |   0.033 ms/q    30745 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 74.3% cores 2.92 peak 2.89 nt_batch
+  tenant m~256 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.077 p99    0.119 ms |   0.079 ms/q    12652 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads    257.0 | prep 40.6% cores 3.93 peak 3.96 nt_q1
+  tenant m~256 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    0.236 p99    0.280 ms |   0.029 ms/q    33946 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    257.0 | prep 81.5% cores 2.67 peak 2.69 nt_batch
+
+== tenant AND cat < 10 (band m=256, 8 filters, mean m=27, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~256 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.073 p99    0.111 ms |   0.075 ms/q    13376 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 45.0% cores 4.06 peak 4.04 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    0.165 p99    0.214 ms |   0.021 ms/q    47330 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 113.8% cores 2.48 peak 2.50 nt_batch
+  tenant AND cat < 10 m~256 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.071 p99    0.109 ms |   0.074 ms/q    13586 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 45.5% cores 4.00 peak 4.00 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    0.154 p99    0.203 ms |   0.020 ms/q    51010 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 122.5% cores 2.28 peak 2.26 nt_batch
+
+== tenant (band m=1024, 8 filters, mean m=1,034, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~1024 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.099 p99    0.143 ms |   0.102 ms/q     9771 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 33.0% cores 4.33 peak 4.32 nt_q1
+  tenant m~1024 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    0.360 p99    0.418 ms |   0.046 ms/q    21917 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 51.6% cores 3.25 peak 3.25 nt_batch
+  tenant m~1024 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.111 p99    0.142 ms |   0.112 ms/q     8903 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 32.4% cores 4.24 peak 4.24 nt_q1
+  tenant m~1024 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    0.376 p99    0.434 ms |   0.048 ms/q    20972 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 49.3% cores 3.02 peak 3.05 nt_batch
+
+== tenant AND cat < 10 (band m=1024, 8 filters, mean m=107, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~1024 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.091 p99    0.134 ms |   0.094 ms/q    10596 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 38.8% cores 4.01 peak 4.00 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    0.241 p99    0.285 ms |   0.030 ms/q    33271 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 81.8% cores 2.74 peak 2.74 nt_batch
+  tenant AND cat < 10 m~1024 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.084 p99    0.127 ms |   0.088 ms/q    11320 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    107.4 | prep 40.0% cores 4.02 peak 4.00 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    0.213 p99    0.259 ms |   0.027 ms/q    37079 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    107.4 | prep 90.5% cores 2.53 peak 2.54 nt_batch
+
+== tenant (band m=4096, 8 filters, mean m=4,000, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~4096 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.158 p99    0.188 ms |   0.159 ms/q     6272 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 21.0% cores 4.70 peak 4.72 nt_q1
+  tenant m~4096 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    0.710 p99    0.788 ms |   0.089 ms/q    11282 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 26.9% cores 3.64 peak 3.64 nt_batch
+  tenant m~4096 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.239 p99    0.489 ms |   0.249 ms/q     4016 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 14.4% cores 4.20 peak 4.32 nt_q1
+  tenant m~4096 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    1.001 p99    1.352 ms |   0.126 ms/q     7944 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 19.8% cores 3.50 peak 3.53 nt_batch
+
+== tenant AND cat < 10 (band m=4096, 8 filters, mean m=387, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~4096 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.122 p99    0.161 ms |   0.124 ms/q     8041 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 32.4% cores 4.34 peak 4.36 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    0.313 p99    0.375 ms |   0.040 ms/q    25181 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 61.0% cores 3.09 peak 3.13 nt_batch
+  tenant AND cat < 10 m~4096 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.127 p99    0.174 ms |   0.129 ms/q     7766 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 31.6% cores 4.24 peak 4.24 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    0.290 p99    0.360 ms |   0.037 ms/q    27140 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 64.5% cores 2.88 peak 2.89 nt_batch
+
+== tenant (band m=16384, 5 filters, mean m=15,798, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~16384 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.709 p99    0.934 ms |   0.657 ms/q     1522 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 5.7% cores 2.90 peak 2.93 nt_q1
+  tenant m~16384 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    4.038 p99    5.145 ms |   0.468 ms/q     2138 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 5.2% cores 2.62 peak 2.62 nt_batch
+  tenant m~16384 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.638 p99    0.873 ms |   0.671 ms/q     1491 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  15797.8 | prep 5.1% cores 4.28 peak 4.32 nt_q1
+  tenant m~16384 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    3.183 p99    4.115 ms |   0.408 ms/q     2453 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads  15797.8 | prep 6.0% cores 3.90 peak 3.89 nt_batch
+
+== tenant AND cat < 10 (band m=16384, 5 filters, mean m=1,583, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~16384 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.237 p99    0.290 ms |   0.235 ms/q     4253 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 15.7% cores 4.27 peak 4.24 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    0.581 p99    0.683 ms |   0.072 ms/q    13815 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 34.4% cores 3.43 peak 3.41 nt_batch
+  tenant AND cat < 10 m~16384 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.247 p99    0.339 ms |   0.255 ms/q     3927 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 14.6% cores 4.35 peak 4.39 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    0.650 p99    0.795 ms |   0.082 ms/q    12185 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 30.5% cores 3.32 peak 3.29 nt_batch
+
+== tenant (band m=65536, 1 filters, mean m=61,429, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~65536 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.832 p99    1.007 ms |   0.831 ms/q     1204 QPS | ExSet  99.22% (ref  99.22%) Rec  99.92% | reads     30.0 | prep 5.1% cores 5.32 peak 5.35 nt_q1
+  tenant m~65536 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    5.773 p99    6.373 ms |   0.721 ms/q     1386 QPS | ExSet  99.22% (ref  99.22%) Rec  99.92% | reads     30.0 | prep 4.1% cores 5.20 peak 5.19 nt_batch
+  tenant m~65536 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    2.369 p99    2.536 ms |   2.377 ms/q      421 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 1.9% cores 4.14 peak 4.12 nt_q1
+  tenant m~65536 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50   11.900 p99   12.019 ms |   1.488 ms/q      672 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 2.1% cores 4.01 peak 4.00 nt_batch
+
+== tenant AND cat < 10 (band m=65536, 1 filters, mean m=6,277, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~65536 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.587 p99    0.631 ms |   0.589 ms/q     1698 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 6.8% cores 4.13 peak 4.12 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    1.428 p99    1.507 ms |   0.179 ms/q     5583 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 14.0% cores 3.74 peak 3.72 nt_batch
+  tenant AND cat < 10 m~65536 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.679 p99    0.887 ms |   0.689 ms/q     1452 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 5.9% cores 4.21 peak 4.20 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    1.897 p99    1.990 ms |   0.238 ms/q     4209 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 10.5% cores 3.68 peak 3.69 nt_batch
+
+== tenant in {8 tenants} (band m=0, 8 filters, mean m=4,506, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.185 p99    1.412 ms |   0.317 ms/q     3150 QPS | ExSet  99.22% (ref  99.22%) Rec  99.92% | reads     30.0 | prep 16.3% cores 3.43 peak 3.45 nt_q1
+  tenant in {8 tenants} | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    0.648 p99    8.621 ms |   0.197 ms/q     5082 QPS | ExSet  97.66% (ref  96.09%) Rec  99.77% | reads     30.0 | prep 14.2% cores 2.54 peak 2.54 nt_batch
+  tenant in {8 tenants} | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.226 p99    0.870 ms |   0.308 ms/q     3249 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   4506.2 | prep 16.5% cores 4.17 peak 4.20 nt_q1
+  tenant in {8 tenants} | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    0.817 p99    3.572 ms |   0.144 ms/q     6964 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads   4506.2 | prep 19.8% cores 3.52 peak 3.53 nt_batch
+
+== tenant in {8 tenants} AND cat < 10 (band m=0, 8 filters, mean m=444, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.162 p99    0.475 ms |   0.195 ms/q     5137 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 27.0% cores 4.13 peak 4.16 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    0.337 p99    0.831 ms |   0.049 ms/q    20464 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 58.5% cores 3.05 peak 3.05 nt_batch
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    0.159 p99    0.461 ms |   0.192 ms/q     5222 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    443.9 | prep 27.4% cores 4.17 peak 4.20 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50    0.312 p99    0.851 ms |   0.047 ms/q    21174 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    443.9 | prep 59.7% cores 2.93 peak 2.93 nt_batch
+
+== cat < 10 (no tenant) (band m=0, 1 filters, mean m=99,684, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  cat < 10 (no tenant) | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=1   | p50    0.841 p99    1.073 ms |   0.850 ms/q     1177 QPS | ExSet  99.22% (ref  97.66%) Rec  99.92% | reads     30.0 | prep 4.9% cores 5.15 peak 5.11 nt_q1
+  cat < 10 (no tenant) | Qdrant Edge HNSW+INT8 (rescore=3x) + is_tenant |  8T Q=8   | p50    5.954 p99    6.566 ms |   0.739 ms/q     1353 QPS | ExSet  99.22% (ref  97.66%) Rec  99.92% | reads     30.0 | prep 3.7% cores 5.04 peak 5.07 nt_batch
+  cat < 10 (no tenant) | Qdrant Edge exact=True + is_tenant         |  8T Q=1   | p50    8.901 p99   10.367 ms |   8.931 ms/q      112 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.9% cores 3.63 peak 3.69 nt_q1
+  cat < 10 (no tenant) | Qdrant Edge exact=True + is_tenant         |  8T Q=8   | p50   27.202 p99   27.560 ms |   3.403 ms/q      294 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.9% cores 3.97 peak 4.08 nt_batch
+
+== unfiltered (band m=0, 1 filters, mean m=0, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+    unfiltered | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.755 p99    0.958 ms |   0.754 ms/q     1327 QPS | ExSet  47.66% (ref  46.88%) Rec  90.94% | reads     30.0 | prep 4.5% cores 5.49 peak 5.51 nt_q1
+    unfiltered | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    5.370 p99    5.733 ms |   0.667 ms/q     1499 QPS | ExSet  47.66% (ref  46.88%) Rec  90.94% | reads     30.0 | prep 3.8% cores 5.31 peak 5.31 nt_batch
+
+== tenant (band m=256, 8 filters, mean m=257, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~256 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.081 p99    0.122 ms |   0.084 ms/q    11867 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 38.6% cores 4.05 peak 4.08 nt_q1
+  tenant m~256 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    0.257 p99    0.301 ms |   0.032 ms/q    31033 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 74.8% cores 2.90 peak 2.90 nt_batch
+
+== tenant AND cat < 10 (band m=256, 8 filters, mean m=27, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~256 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.073 p99    0.109 ms |   0.075 ms/q    13378 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 44.7% cores 4.11 peak 4.12 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    0.164 p99    0.214 ms |   0.021 ms/q    47818 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 114.8% cores 2.46 peak 2.46 nt_batch
+
+== tenant (band m=1024, 8 filters, mean m=1,034, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~1024 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.098 p99    0.144 ms |   0.101 ms/q     9872 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 33.3% cores 4.36 peak 4.36 nt_q1
+  tenant m~1024 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    0.350 p99    0.401 ms |   0.044 ms/q    22687 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 53.0% cores 3.26 peak 3.29 nt_batch
+
+== tenant AND cat < 10 (band m=1024, 8 filters, mean m=107, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~1024 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.089 p99    0.132 ms |   0.092 ms/q    10854 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 38.9% cores 4.09 peak 4.08 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    0.239 p99    0.282 ms |   0.030 ms/q    33382 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 82.1% cores 2.71 peak 2.73 nt_batch
+
+== tenant (band m=4096, 8 filters, mean m=4,000, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~4096 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.158 p99    0.187 ms |   0.159 ms/q     6292 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 21.1% cores 4.73 peak 4.71 nt_q1
+  tenant m~4096 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    0.694 p99    0.776 ms |   0.087 ms/q    11509 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 27.6% cores 3.63 peak 3.61 nt_batch
+
+== tenant AND cat < 10 (band m=4096, 8 filters, mean m=387, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~4096 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.118 p99    0.162 ms |   0.122 ms/q     8218 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 32.7% cores 4.35 peak 4.36 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    0.304 p99    0.359 ms |   0.039 ms/q    25880 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 61.2% cores 3.13 peak 3.17 nt_batch
+
+== tenant (band m=16384, 5 filters, mean m=15,798, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~16384 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.509 p99    0.635 ms |   0.481 ms/q     2081 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 7.6% cores 3.52 peak 3.53 nt_q1
+  tenant m~16384 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    3.060 p99    3.601 ms |   0.360 ms/q     2779 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 7.0% cores 3.10 peak 3.09 nt_batch
+
+== tenant AND cat < 10 (band m=16384, 5 filters, mean m=1,583, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~16384 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.235 p99    0.289 ms |   0.235 ms/q     4253 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 15.5% cores 4.32 peak 4.32 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    0.593 p99    0.710 ms |   0.073 ms/q    13609 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 34.3% cores 3.41 peak 3.45 nt_batch
+
+== tenant (band m=65536, 1 filters, mean m=61,429, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~65536 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.617 p99    0.727 ms |   0.616 ms/q     1622 QPS | ExSet  99.22% (ref  99.22%) Rec  99.69% | reads     30.0 | prep 6.8% cores 5.53 peak 5.51 nt_q1
+  tenant m~65536 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    4.081 p99    4.578 ms |   0.512 ms/q     1953 QPS | ExSet  99.22% (ref  99.22%) Rec  99.69% | reads     30.0 | prep 5.3% cores 5.39 peak 5.43 nt_batch
+
+== tenant AND cat < 10 (band m=65536, 1 filters, mean m=6,277, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~65536 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.585 p99    0.630 ms |   0.587 ms/q     1703 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 6.9% cores 4.13 peak 4.12 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    1.440 p99    1.526 ms |   0.180 ms/q     5545 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 14.1% cores 3.71 peak 3.73 nt_batch
+
+== tenant in {8 tenants} (band m=0, 8 filters, mean m=4,506, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.183 p99    0.918 ms |   0.266 ms/q     3761 QPS | ExSet  98.44% (ref  98.44%) Rec  99.84% | reads     30.0 | prep 19.3% cores 3.83 peak 3.84 nt_q1
+  tenant in {8 tenants} | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    0.651 p99    5.751 ms |   0.155 ms/q     6454 QPS | ExSet  96.88% (ref  95.31%) Rec  99.69% | reads     30.0 | prep 18.0% cores 2.91 peak 2.89 nt_batch
+
+== tenant in {8 tenants} AND cat < 10 (band m=0, 8 filters, mean m=444, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.161 p99    0.472 ms |   0.193 ms/q     5174 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 26.9% cores 4.18 peak 4.16 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    0.337 p99    0.826 ms |   0.049 ms/q    20474 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 58.1% cores 3.08 peak 3.05 nt_batch
+
+== cat < 10 (no tenant) (band m=0, 1 filters, mean m=99,684, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  cat < 10 (no tenant) | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=1   | p50    0.588 p99    0.724 ms |   0.591 ms/q     1693 QPS | ExSet  97.66% (ref  96.09%) Rec  99.53% | reads     30.0 | prep 6.8% cores 5.16 peak 5.19 nt_q1
+  cat < 10 (no tenant) | Qdrant Edge m=0 payload_m=16 + is_tenant (override) |  8T Q=8   | p50    3.956 p99    4.407 ms |   0.498 ms/q     2009 QPS | ExSet  97.66% (ref  96.09%) Rec  99.53% | reads     30.0 | prep 5.7% cores 4.97 peak 4.95 nt_batch
+
+== unfiltered (band m=0, 1 filters, mean m=0, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+    unfiltered | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    1.484 p99    1.639 ms |   1.461 ms/q      684 QPS | ExSet  97.66% (ref  96.88%) Rec  99.61% | reads     30.0 | prep 2.8% cores 2.25 peak 2.30 nt_q1
+    unfiltered | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50   10.035 p99   10.570 ms |   1.247 ms/q      802 QPS | ExSet  97.66% (ref  96.88%) Rec  99.61% | reads     30.0 | prep 2.8% cores 2.31 peak 2.34 nt_batch
+    unfiltered | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    4.401 p99    9.165 ms |   0.602 ms/q     1661 QPS | ExSet  97.66% (ref  96.88%) Rec  99.61% | reads     30.0 | prep 0.5% cores 5.92 peak 6.17 nt_concurrent
+    unfiltered | Qdrant server exact=True                   | srv Q=1   | p50   51.271 p99   52.192 ms |  51.320 ms/q       19 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.1% cores 2.65 peak 2.73 nt_q1
+    unfiltered | Qdrant server exact=True                   | srv Q=8   | p50  283.704 p99  286.107 ms |  35.473 ms/q       28 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.1% cores 2.65 peak 2.82 nt_batch
+    unfiltered | Qdrant server exact=True                   | srv/8C Q=1   | p50  148.069 p99  206.013 ms |  18.597 ms/q       54 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 7.98 peak 8.06 nt_concurrent
+
+== tenant (band m=256, 8 filters, mean m=257, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~256 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    0.538 p99    0.614 ms |   0.542 ms/q     1846 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 9.4% cores 1.33 peak 1.35 nt_q1
+  tenant m~256 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    3.025 p99    3.855 ms |   0.381 ms/q     2625 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.2% cores 1.17 peak 1.19 nt_batch
+  tenant m~256 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    2.355 p99    7.303 ms |   0.329 ms/q     3039 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 1.1% cores 2.71 peak 2.77 nt_concurrent
+  tenant m~256 | Qdrant server exact=True                   | srv Q=1   | p50    0.556 p99    0.649 ms |   0.562 ms/q     1779 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads    257.0 | prep 9.2% cores 1.38 peak 1.39 nt_q1
+  tenant m~256 | Qdrant server exact=True                   | srv Q=8   | p50    2.976 p99    3.789 ms |   0.375 ms/q     2666 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    257.0 | prep 8.3% cores 1.17 peak 1.15 nt_batch
+  tenant m~256 | Qdrant server exact=True                   | srv/8C Q=1   | p50    2.284 p99    7.384 ms |   0.328 ms/q     3047 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads    257.0 | prep 1.2% cores 2.72 peak 2.81 nt_concurrent
+
+== tenant AND cat < 10 (band m=256, 8 filters, mean m=27, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~256 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    0.536 p99    0.630 ms |   0.541 ms/q     1848 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 10.3% cores 1.29 peak 1.31 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    2.972 p99    3.822 ms |   0.375 ms/q     2668 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 8.5% cores 1.11 peak 1.11 nt_batch
+  tenant AND cat < 10 m~256 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    2.348 p99    7.671 ms |   0.334 ms/q     2990 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 1.3% cores 2.61 peak 2.70 nt_concurrent
+  tenant AND cat < 10 m~256 | Qdrant server exact=True                   | srv Q=1   | p50    0.539 p99    0.633 ms |   0.545 ms/q     1835 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 10.3% cores 1.30 peak 1.31 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant server exact=True                   | srv Q=8   | p50    2.965 p99    3.863 ms |   0.374 ms/q     2674 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 8.5% cores 1.09 peak 1.11 nt_batch
+  tenant AND cat < 10 m~256 | Qdrant server exact=True                   | srv/8C Q=1   | p50    2.390 p99    7.489 ms |   0.332 ms/q     3012 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 1.3% cores 2.58 peak 2.62 nt_concurrent
+
+== tenant (band m=1024, 8 filters, mean m=1,034, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~1024 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    0.600 p99    0.729 ms |   0.607 ms/q     1648 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 8.8% cores 1.44 peak 1.47 nt_q1
+  tenant m~1024 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    3.226 p99    4.156 ms |   0.406 ms/q     2460 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 7.6% cores 1.29 peak 1.35 nt_batch
+  tenant m~1024 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    2.300 p99    7.482 ms |   0.340 ms/q     2941 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.1% cores 3.02 peak 3.05 nt_concurrent
+  tenant m~1024 | Qdrant server exact=True                   | srv Q=1   | p50    0.664 p99    0.759 ms |   0.669 ms/q     1494 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 7.7% cores 1.60 peak 1.59 nt_q1
+  tenant m~1024 | Qdrant server exact=True                   | srv Q=8   | p50    3.370 p99    4.216 ms |   0.423 ms/q     2362 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 7.3% cores 1.30 peak 1.31 nt_batch
+  tenant m~1024 | Qdrant server exact=True                   | srv/8C Q=1   | p50    2.482 p99    6.962 ms |   0.347 ms/q     2879 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 1.1% cores 3.49 peak 3.57 nt_concurrent
+
+== tenant AND cat < 10 (band m=1024, 8 filters, mean m=107, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~1024 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    0.581 p99    0.694 ms |   0.589 ms/q     1697 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 9.5% cores 1.43 peak 1.43 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    3.099 p99    3.897 ms |   0.391 ms/q     2555 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.1% cores 1.18 peak 1.19 nt_batch
+  tenant AND cat < 10 m~1024 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    2.415 p99    7.250 ms |   0.342 ms/q     2924 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.2% cores 2.93 peak 3.01 nt_concurrent
+  tenant AND cat < 10 m~1024 | Qdrant server exact=True                   | srv Q=1   | p50    0.568 p99    0.680 ms |   0.576 ms/q     1735 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    107.4 | prep 9.7% cores 1.37 peak 1.43 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant server exact=True                   | srv Q=8   | p50    3.081 p99    3.921 ms |   0.388 ms/q     2577 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    107.4 | prep 8.2% cores 1.15 peak 1.23 nt_batch
+  tenant AND cat < 10 m~1024 | Qdrant server exact=True                   | srv/8C Q=1   | p50    2.413 p99    7.324 ms |   0.340 ms/q     2938 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    107.4 | prep 1.3% cores 2.90 peak 2.97 nt_concurrent
+
+== tenant (band m=4096, 8 filters, mean m=4,000, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~4096 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    0.758 p99    0.857 ms |   0.764 ms/q     1310 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 6.8% cores 1.70 peak 1.70 nt_q1
+  tenant m~4096 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    3.902 p99    4.659 ms |   0.490 ms/q     2041 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 6.5% cores 1.48 peak 1.51 nt_batch
+  tenant m~4096 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    2.559 p99    7.016 ms |   0.355 ms/q     2818 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 1.1% cores 3.95 peak 4.00 nt_concurrent
+  tenant m~4096 | Qdrant server exact=True                   | srv Q=1   | p50    1.164 p99    1.392 ms |   1.169 ms/q      855 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 4.5% cores 2.01 peak 1.98 nt_q1
+  tenant m~4096 | Qdrant server exact=True                   | srv Q=8   | p50    4.654 p99    5.706 ms |   0.586 ms/q     1708 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 5.5% cores 1.64 peak 1.62 nt_batch
+  tenant m~4096 | Qdrant server exact=True                   | srv/8C Q=1   | p50    3.238 p99    7.065 ms |   0.429 ms/q     2328 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 0.9% cores 5.33 peak 5.43 nt_concurrent
+
+== tenant AND cat < 10 (band m=4096, 8 filters, mean m=387, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~4096 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    0.742 p99    0.845 ms |   0.746 ms/q     1340 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 7.5% cores 1.61 peak 1.62 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    3.420 p99    4.282 ms |   0.431 ms/q     2319 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 7.5% cores 1.27 peak 1.31 nt_batch
+  tenant AND cat < 10 m~4096 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    2.585 p99    6.760 ms |   0.355 ms/q     2814 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 1.2% cores 3.72 peak 3.76 nt_concurrent
+  tenant AND cat < 10 m~4096 | Qdrant server exact=True                   | srv Q=1   | p50    0.726 p99    0.857 ms |   0.733 ms/q     1364 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 7.7% cores 1.60 peak 1.59 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant server exact=True                   | srv Q=8   | p50    3.384 p99    4.144 ms |   0.426 ms/q     2347 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 7.5% cores 1.31 peak 1.27 nt_batch
+  tenant AND cat < 10 m~4096 | Qdrant server exact=True                   | srv/8C Q=1   | p50    2.525 p99    7.181 ms |   0.358 ms/q     2794 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 1.2% cores 3.79 peak 3.92 nt_concurrent
+
+== tenant (band m=16384, 5 filters, mean m=15,798, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~16384 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    1.604 p99    1.950 ms |   1.609 ms/q      622 QPS | ExSet  99.22% (ref  97.66%) Rec  99.92% | reads     30.0 | prep 3.3% cores 2.22 peak 2.22 nt_q1
+  tenant m~16384 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    5.582 p99    6.254 ms |   0.702 ms/q     1424 QPS | ExSet  98.44% (ref  97.66%) Rec  99.84% | reads     30.0 | prep 4.6% cores 1.88 peak 1.90 nt_batch
+  tenant m~16384 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    4.284 p99    9.226 ms |   0.585 ms/q     1709 QPS | ExSet  99.22% (ref  97.66%) Rec  99.92% | reads     30.0 | prep 0.7% cores 6.04 peak 6.22 nt_concurrent
+  tenant m~16384 | Qdrant server exact=True                   | srv Q=1   | p50    2.903 p99    3.933 ms |   3.013 ms/q      332 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  15797.8 | prep 2.1% cores 2.32 peak 2.38 nt_q1
+  tenant m~16384 | Qdrant server exact=True                   | srv Q=8   | p50    9.409 p99   11.956 ms |   1.225 ms/q      816 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads  15797.8 | prep 3.1% cores 2.10 peak 2.14 nt_batch
+  tenant m~16384 | Qdrant server exact=True                   | srv/8C Q=1   | p50    7.115 p99   14.409 ms |   0.960 ms/q     1042 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  15797.8 | prep 0.4% cores 7.02 peak 7.38 nt_concurrent
+
+== tenant AND cat < 10 (band m=16384, 5 filters, mean m=1,583, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~16384 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    1.168 p99    1.566 ms |   1.191 ms/q      840 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 4.9% cores 1.95 peak 1.98 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    4.242 p99    5.182 ms |   0.540 ms/q     1853 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 6.1% cores 1.54 peak 1.55 nt_batch
+  tenant AND cat < 10 m~16384 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    3.162 p99    6.749 ms |   0.430 ms/q     2324 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.0% cores 5.23 peak 5.43 nt_concurrent
+  tenant AND cat < 10 m~16384 | Qdrant server exact=True                   | srv Q=1   | p50    1.330 p99    1.766 ms |   1.356 ms/q      738 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 4.3% cores 2.01 peak 1.99 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant server exact=True                   | srv Q=8   | p50    4.383 p99    5.428 ms |   0.560 ms/q     1785 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 5.9% cores 1.54 peak 1.54 nt_batch
+  tenant AND cat < 10 m~16384 | Qdrant server exact=True                   | srv/8C Q=1   | p50    3.446 p99    7.466 ms |   0.457 ms/q     2188 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 0.9% cores 5.42 peak 5.64 nt_concurrent
+
+== tenant (band m=65536, 1 filters, mean m=61,429, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~65536 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    1.704 p99    2.032 ms |   1.711 ms/q      584 QPS | ExSet  98.44% (ref  98.44%) Rec  99.38% | reads     30.0 | prep 3.1% cores 2.27 peak 2.26 nt_q1
+  tenant m~65536 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    6.815 p99    7.784 ms |   0.853 ms/q     1172 QPS | ExSet  98.44% (ref  98.44%) Rec  99.38% | reads     30.0 | prep 4.3% cores 2.00 peak 2.02 nt_batch
+  tenant m~65536 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    4.742 p99    9.951 ms |   0.627 ms/q     1596 QPS | ExSet  98.44% (ref  98.44%) Rec  99.38% | reads     30.0 | prep 0.6% cores 6.17 peak 6.29 nt_concurrent
+  tenant m~65536 | Qdrant server exact=True                   | srv Q=1   | p50    9.439 p99    9.926 ms |   9.354 ms/q      107 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 0.8% cores 2.50 peak 2.57 nt_q1
+  tenant m~65536 | Qdrant server exact=True                   | srv Q=8   | p50   27.869 p99   28.963 ms |   3.490 ms/q      287 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 1.1% cores 2.47 peak 2.46 nt_batch
+  tenant m~65536 | Qdrant server exact=True                   | srv/8C Q=1   | p50   22.046 p99   32.948 ms |   2.823 ms/q      354 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 0.1% cores 7.92 peak 8.05 nt_concurrent
+
+== tenant AND cat < 10 (band m=65536, 1 filters, mean m=6,277, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~65536 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    1.455 p99    1.546 ms |   1.447 ms/q      691 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 3.8% cores 2.15 peak 2.14 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    4.881 p99    5.747 ms |   0.613 ms/q     1632 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 5.2% cores 1.71 peak 1.66 nt_batch
+  tenant AND cat < 10 m~65536 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    4.054 p99    8.348 ms |   0.533 ms/q     1876 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 0.8% cores 5.92 peak 6.10 nt_concurrent
+  tenant AND cat < 10 m~65536 | Qdrant server exact=True                   | srv Q=1   | p50    1.674 p99    1.885 ms |   1.665 ms/q      601 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 3.5% cores 2.12 peak 2.14 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant server exact=True                   | srv Q=8   | p50    5.758 p99    6.587 ms |   0.725 ms/q     1380 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 4.6% cores 1.82 peak 1.82 nt_batch
+  tenant AND cat < 10 m~65536 | Qdrant server exact=True                   | srv/8C Q=1   | p50    4.358 p99    9.126 ms |   0.593 ms/q     1685 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 0.7% cores 6.09 peak 6.34 nt_concurrent
+
+== tenant in {8 tenants} (band m=0, 8 filters, mean m=4,506, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    0.770 p99    2.799 ms |   0.981 ms/q     1019 QPS | ExSet  96.88% (ref  96.88%) Rec  99.45% | reads     30.0 | prep 6.1% cores 1.89 peak 1.90 nt_q1
+  tenant in {8 tenants} | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    3.666 p99    5.955 ms |   0.496 ms/q     2017 QPS | ExSet  95.31% (ref  93.75%) Rec  99.53% | reads     30.0 | prep 6.5% cores 1.50 peak 1.51 nt_batch
+  tenant in {8 tenants} | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    3.020 p99    7.306 ms |   0.413 ms/q     2418 QPS | ExSet  96.88% (ref  96.88%) Rec  99.45% | reads     30.0 | prep 1.0% cores 4.67 peak 4.83 nt_concurrent
+  tenant in {8 tenants} | Qdrant server exact=True                   | srv Q=1   | p50    1.019 p99    3.081 ms |   1.264 ms/q      791 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   4506.2 | prep 4.9% cores 2.02 peak 2.02 nt_q1
+  tenant in {8 tenants} | Qdrant server exact=True                   | srv Q=8   | p50    4.200 p99    9.822 ms |   0.615 ms/q     1625 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads   4506.2 | prep 5.3% cores 1.70 peak 1.66 nt_batch
+  tenant in {8 tenants} | Qdrant server exact=True                   | srv/8C Q=1   | p50    3.509 p99    8.579 ms |   0.481 ms/q     2079 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   4506.2 | prep 0.9% cores 5.41 peak 5.58 nt_concurrent
+
+== tenant in {8 tenants} AND cat < 10 (band m=0, 8 filters, mean m=444, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} AND cat < 10 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    0.764 p99    1.522 ms |   0.844 ms/q     1186 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 7.9% cores 1.70 peak 1.74 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    3.400 p99    4.692 ms |   0.445 ms/q     2246 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 7.5% cores 1.32 peak 1.31 nt_batch
+  tenant in {8 tenants} AND cat < 10 | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    2.766 p99    6.864 ms |   0.377 ms/q     2649 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.3% cores 4.08 peak 4.20 nt_concurrent
+  tenant in {8 tenants} AND cat < 10 | Qdrant server exact=True                   | srv Q=1   | p50    0.766 p99    1.513 ms |   0.843 ms/q     1187 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    443.9 | prep 8.0% cores 1.66 peak 1.70 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant server exact=True                   | srv Q=8   | p50    3.453 p99    4.897 ms |   0.454 ms/q     2201 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    443.9 | prep 7.3% cores 1.33 peak 1.35 nt_batch
+  tenant in {8 tenants} AND cat < 10 | Qdrant server exact=True                   | srv/8C Q=1   | p50    2.853 p99    6.597 ms |   0.379 ms/q     2640 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    443.9 | prep 1.2% cores 4.35 peak 4.44 nt_concurrent
+
+== cat < 10 (no tenant) (band m=0, 1 filters, mean m=99,684, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  cat < 10 (no tenant) | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=1   | p50    1.553 p99    1.919 ms |   1.561 ms/q      641 QPS | ExSet  98.44% (ref  96.88%) Rec  99.84% | reads     30.0 | prep 3.6% cores 2.19 peak 2.22 nt_q1
+  cat < 10 (no tenant) | Qdrant server HNSW+INT8 (rescore=3x)       | srv Q=8   | p50    9.101 p99   10.214 ms |   1.130 ms/q      885 QPS | ExSet  98.44% (ref  96.88%) Rec  99.84% | reads     30.0 | prep 3.4% cores 2.10 peak 2.14 nt_batch
+  cat < 10 (no tenant) | Qdrant server HNSW+INT8 (rescore=3x)       | srv/8C Q=1   | p50    4.295 p99    9.067 ms |   0.570 ms/q     1753 QPS | ExSet  98.44% (ref  96.88%) Rec  99.84% | reads     30.0 | prep 0.7% cores 5.98 peak 6.13 nt_concurrent
+  cat < 10 (no tenant) | Qdrant server exact=True                   | srv Q=1   | p50   15.076 p99   16.627 ms |  14.982 ms/q       67 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.6% cores 2.58 peak 2.66 nt_q1
+  cat < 10 (no tenant) | Qdrant server exact=True                   | srv Q=8   | p50   44.070 p99   44.204 ms |   5.507 ms/q      182 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.7% cores 2.55 peak 2.61 nt_batch
+  cat < 10 (no tenant) | Qdrant server exact=True                   | srv/8C Q=1   | p50   38.905 p99   57.886 ms |   4.958 ms/q      202 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.1% cores 7.95 peak 8.04 nt_concurrent
+
+== unfiltered (band m=0, 1 filters, mean m=0, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+    unfiltered | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    1.558 p99    1.752 ms |   1.543 ms/q      648 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 2.6% cores 2.20 peak 2.22 nt_q1
+    unfiltered | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50   10.598 p99   11.457 ms |   1.322 ms/q      756 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 2.6% cores 2.26 peak 2.22 nt_batch
+    unfiltered | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    4.308 p99    9.140 ms |   0.593 ms/q     1686 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 0.5% cores 5.96 peak 6.16 nt_concurrent
+    unfiltered | Qdrant server exact=True + is_tenant       | srv Q=1   | p50   56.647 p99   59.095 ms |  56.759 ms/q       18 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.1% cores 2.40 peak 2.50 nt_q1
+    unfiltered | Qdrant server exact=True + is_tenant       | srv Q=8   | p50  313.748 p99  314.862 ms |  39.222 ms/q       25 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.1% cores 2.40 peak 2.74 nt_batch
+    unfiltered | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50  143.976 p99  216.076 ms |  18.879 ms/q       53 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 7.97 peak 8.06 nt_concurrent
+
+== tenant (band m=256, 8 filters, mean m=257, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~256 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    0.540 p99    0.643 ms |   0.545 ms/q     1835 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 9.4% cores 1.31 peak 1.31 nt_q1
+  tenant m~256 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    2.954 p99    3.758 ms |   0.372 ms/q     2687 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.3% cores 1.16 peak 1.15 nt_batch
+  tenant m~256 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    2.267 p99    7.495 ms |   0.325 ms/q     3077 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 1.2% cores 2.61 peak 2.66 nt_concurrent
+  tenant m~256 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    0.526 p99    0.623 ms |   0.531 ms/q     1883 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads    257.0 | prep 9.6% cores 1.28 peak 1.31 nt_q1
+  tenant m~256 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    2.910 p99    3.736 ms |   0.367 ms/q     2727 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    257.0 | prep 8.5% cores 1.16 peak 1.15 nt_batch
+  tenant m~256 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    2.321 p99    7.624 ms |   0.326 ms/q     3072 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads    257.0 | prep 1.1% cores 2.56 peak 2.61 nt_concurrent
+
+== tenant AND cat < 10 (band m=256, 8 filters, mean m=27, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~256 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    0.534 p99    0.641 ms |   0.540 ms/q     1853 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 10.3% cores 1.27 peak 1.31 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    2.958 p99    3.779 ms |   0.373 ms/q     2681 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 8.6% cores 1.10 peak 1.11 nt_batch
+  tenant AND cat < 10 m~256 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    2.325 p99    7.768 ms |   0.333 ms/q     3005 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 1.2% cores 2.53 peak 2.54 nt_concurrent
+  tenant AND cat < 10 m~256 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    0.533 p99    0.609 ms |   0.536 ms/q     1867 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 10.5% cores 1.26 peak 1.31 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    2.930 p99    3.784 ms |   0.370 ms/q     2704 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 8.6% cores 1.11 peak 1.15 nt_batch
+  tenant AND cat < 10 m~256 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    2.232 p99    8.384 ms |   0.331 ms/q     3024 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 1.3% cores 2.50 peak 2.57 nt_concurrent
+
+== tenant (band m=1024, 8 filters, mean m=1,034, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~1024 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    0.546 p99    0.631 ms |   0.552 ms/q     1812 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 9.2% cores 1.39 peak 1.39 nt_q1
+  tenant m~1024 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    3.122 p99    3.964 ms |   0.395 ms/q     2531 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 7.9% cores 1.23 peak 1.27 nt_batch
+  tenant m~1024 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    2.288 p99    7.313 ms |   0.329 ms/q     3037 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.1% cores 2.79 peak 2.85 nt_concurrent
+  tenant m~1024 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    0.584 p99    0.679 ms |   0.588 ms/q     1699 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 9.1% cores 1.39 peak 1.39 nt_q1
+  tenant m~1024 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    3.225 p99    4.026 ms |   0.406 ms/q     2461 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 7.7% cores 1.23 peak 1.23 nt_batch
+  tenant m~1024 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    2.360 p99    7.278 ms |   0.334 ms/q     2997 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 1.2% cores 2.86 peak 2.93 nt_concurrent
+
+== tenant AND cat < 10 (band m=1024, 8 filters, mean m=107, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~1024 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    0.557 p99    0.643 ms |   0.562 ms/q     1780 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 10.1% cores 1.37 peak 1.35 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    3.031 p99    3.881 ms |   0.383 ms/q     2613 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.4% cores 1.13 peak 1.15 nt_batch
+  tenant AND cat < 10 m~1024 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    2.335 p99    7.701 ms |   0.336 ms/q     2979 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.3% cores 2.67 peak 2.73 nt_concurrent
+  tenant AND cat < 10 m~1024 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    0.559 p99    0.645 ms |   0.562 ms/q     1780 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    107.4 | prep 10.2% cores 1.30 peak 1.35 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    3.030 p99    3.860 ms |   0.382 ms/q     2620 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    107.4 | prep 8.4% cores 1.09 peak 1.15 nt_batch
+  tenant AND cat < 10 m~1024 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    2.393 p99    7.631 ms |   0.335 ms/q     2986 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    107.4 | prep 1.3% cores 2.62 peak 2.70 nt_concurrent
+
+== tenant (band m=4096, 8 filters, mean m=4,000, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~4096 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    0.661 p99    0.790 ms |   0.666 ms/q     1502 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.0% cores 1.54 peak 1.54 nt_q1
+  tenant m~4096 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    3.685 p99    4.623 ms |   0.464 ms/q     2153 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 6.7% cores 1.40 peak 1.43 nt_batch
+  tenant m~4096 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    2.372 p99    6.984 ms |   0.337 ms/q     2970 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 1.1% cores 3.36 peak 3.41 nt_concurrent
+  tenant m~4096 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    0.774 p99    0.888 ms |   0.779 ms/q     1284 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 6.7% cores 1.65 peak 1.70 nt_q1
+  tenant m~4096 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    4.203 p99    4.893 ms |   0.526 ms/q     1900 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 6.0% cores 1.50 peak 1.51 nt_batch
+  tenant m~4096 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    2.529 p99    6.730 ms |   0.350 ms/q     2854 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 1.1% cores 3.98 peak 4.04 nt_concurrent
+
+== tenant AND cat < 10 (band m=4096, 8 filters, mean m=387, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~4096 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    0.603 p99    0.723 ms |   0.611 ms/q     1637 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 9.4% cores 1.40 peak 1.43 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    3.168 p99    4.037 ms |   0.399 ms/q     2507 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.0% cores 1.18 peak 1.19 nt_batch
+  tenant AND cat < 10 m~4096 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    2.450 p99    7.178 ms |   0.342 ms/q     2928 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 1.2% cores 2.95 peak 2.97 nt_concurrent
+  tenant AND cat < 10 m~4096 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    0.635 p99    0.724 ms |   0.639 ms/q     1565 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 9.1% cores 1.43 peak 1.51 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    3.195 p99    4.038 ms |   0.401 ms/q     2491 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 8.0% cores 1.18 peak 1.19 nt_batch
+  tenant AND cat < 10 m~4096 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    2.417 p99    7.062 ms |   0.342 ms/q     2925 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 1.2% cores 3.07 peak 3.13 nt_concurrent
+
+== tenant (band m=16384, 5 filters, mean m=15,798, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~16384 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    1.505 p99    1.870 ms |   1.517 ms/q      659 QPS | ExSet  99.22% (ref  97.66%) Rec  99.77% | reads     30.0 | prep 3.6% cores 2.05 peak 2.10 nt_q1
+  tenant m~16384 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    5.089 p99    6.115 ms |   0.638 ms/q     1568 QPS | ExSet  98.44% (ref  97.66%) Rec  99.61% | reads     30.0 | prep 5.1% cores 1.75 peak 1.74 nt_batch
+  tenant m~16384 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    3.902 p99    8.342 ms |   0.518 ms/q     1932 QPS | ExSet  99.22% (ref  97.66%) Rec  99.77% | reads     30.0 | prep 0.7% cores 5.81 peak 5.95 nt_concurrent
+  tenant m~16384 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    1.523 p99    1.892 ms |   1.539 ms/q      650 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  15797.8 | prep 3.7% cores 1.99 peak 1.98 nt_q1
+  tenant m~16384 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    7.907 p99    9.702 ms |   1.013 ms/q      987 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads  15797.8 | prep 3.3% cores 1.90 peak 1.90 nt_batch
+  tenant m~16384 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    4.121 p99    8.443 ms |   0.546 ms/q     1832 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  15797.8 | prep 0.7% cores 5.81 peak 5.99 nt_concurrent
+
+== tenant AND cat < 10 (band m=16384, 5 filters, mean m=1,583, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~16384 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    0.808 p99    0.940 ms |   0.816 ms/q     1225 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 7.0% cores 1.70 peak 1.70 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    3.638 p99    4.339 ms |   0.457 ms/q     2187 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 7.1% cores 1.33 peak 1.35 nt_batch
+  tenant AND cat < 10 m~16384 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    2.650 p99    6.488 ms |   0.365 ms/q     2737 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.2% cores 4.16 peak 4.28 nt_concurrent
+  tenant AND cat < 10 m~16384 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    0.888 p99    1.066 ms |   0.896 ms/q     1116 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 6.4% cores 1.75 peak 1.78 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    3.806 p99    4.723 ms |   0.483 ms/q     2072 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 6.6% cores 1.38 peak 1.47 nt_batch
+  tenant AND cat < 10 m~16384 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    2.698 p99    6.855 ms |   0.373 ms/q     2678 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 1.1% cores 4.40 peak 4.56 nt_concurrent
+
+== tenant (band m=65536, 1 filters, mean m=61,429, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~65536 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    1.624 p99    1.954 ms |   1.627 ms/q      615 QPS | ExSet  99.22% (ref  99.22%) Rec  99.69% | reads     30.0 | prep 3.4% cores 2.18 peak 2.18 nt_q1
+  tenant m~65536 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    6.167 p99    6.607 ms |   0.768 ms/q     1302 QPS | ExSet  99.22% (ref  99.22%) Rec  99.69% | reads     30.0 | prep 4.5% cores 1.92 peak 1.94 nt_batch
+  tenant m~65536 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    4.275 p99    9.067 ms |   0.580 ms/q     1725 QPS | ExSet  99.22% (ref  99.22%) Rec  99.69% | reads     30.0 | prep 0.7% cores 6.03 peak 6.22 nt_concurrent
+  tenant m~65536 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    4.520 p99    4.880 ms |   4.534 ms/q      221 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 1.8% cores 2.20 peak 2.26 nt_q1
+  tenant m~65536 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50   22.862 p99   23.735 ms |   2.863 ms/q      349 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 1.4% cores 2.21 peak 2.22 nt_batch
+  tenant m~65536 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50   10.178 p99   18.101 ms |   1.326 ms/q      754 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 0.3% cores 7.57 peak 7.75 nt_concurrent
+
+== tenant AND cat < 10 (band m=65536, 1 filters, mean m=6,277, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~65536 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    1.398 p99    1.806 ms |   1.413 ms/q      708 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 4.0% cores 1.97 peak 1.98 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    4.934 p99    5.848 ms |   0.620 ms/q     1613 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 5.2% cores 1.64 peak 1.63 nt_batch
+  tenant AND cat < 10 m~65536 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    3.646 p99    7.746 ms |   0.499 ms/q     2005 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 0.9% cores 5.71 peak 5.92 nt_concurrent
+  tenant AND cat < 10 m~65536 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    1.703 p99    1.973 ms |   1.707 ms/q      586 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 3.5% cores 2.03 peak 2.06 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    6.074 p99    7.229 ms |   0.765 ms/q     1306 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 4.5% cores 1.74 peak 1.78 nt_batch
+  tenant AND cat < 10 m~65536 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    4.264 p99    8.896 ms |   0.565 ms/q     1771 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 0.7% cores 6.03 peak 6.21 nt_concurrent
+
+== tenant in {8 tenants} (band m=0, 8 filters, mean m=4,506, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    0.699 p99    2.624 ms |   0.902 ms/q     1109 QPS | ExSet  96.88% (ref  96.88%) Rec  99.53% | reads     30.0 | prep 6.8% cores 1.80 peak 1.78 nt_q1
+  tenant in {8 tenants} | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    3.654 p99    5.574 ms |   0.485 ms/q     2062 QPS | ExSet  96.09% (ref  94.53%) Rec  99.53% | reads     30.0 | prep 6.8% cores 1.45 peak 1.47 nt_batch
+  tenant in {8 tenants} | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    2.898 p99    7.145 ms |   0.393 ms/q     2546 QPS | ExSet  96.88% (ref  96.88%) Rec  99.53% | reads     30.0 | prep 1.1% cores 4.40 peak 4.48 nt_concurrent
+  tenant in {8 tenants} | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    0.777 p99    1.851 ms |   0.901 ms/q     1110 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   4506.2 | prep 6.8% cores 1.75 peak 1.78 nt_q1
+  tenant in {8 tenants} | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    3.915 p99    8.466 ms |   0.560 ms/q     1786 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads   4506.2 | prep 5.8% cores 1.56 peak 1.55 nt_batch
+  tenant in {8 tenants} | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    2.828 p99    6.699 ms |   0.378 ms/q     2644 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   4506.2 | prep 1.1% cores 4.43 peak 4.52 nt_concurrent
+
+== tenant in {8 tenants} AND cat < 10 (band m=0, 8 filters, mean m=444, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} AND cat < 10 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    0.663 p99    1.174 ms |   0.716 ms/q     1397 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 9.2% cores 1.58 peak 1.58 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    3.267 p99    4.119 ms |   0.422 ms/q     2371 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 7.9% cores 1.22 peak 1.23 nt_batch
+  tenant in {8 tenants} AND cat < 10 | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    2.603 p99    7.098 ms |   0.355 ms/q     2817 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.3% cores 3.58 peak 3.65 nt_concurrent
+  tenant in {8 tenants} AND cat < 10 | Qdrant server exact=True + is_tenant       | srv Q=1   | p50    0.660 p99    1.181 ms |   0.724 ms/q     1382 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    443.9 | prep 8.8% cores 1.58 peak 1.58 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant server exact=True + is_tenant       | srv Q=8   | p50    3.219 p99    4.189 ms |   0.420 ms/q     2381 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    443.9 | prep 7.9% cores 1.20 peak 1.19 nt_batch
+  tenant in {8 tenants} AND cat < 10 | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50    2.634 p99    6.609 ms |   0.356 ms/q     2812 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    443.9 | prep 1.3% cores 3.60 peak 3.69 nt_concurrent
+
+== cat < 10 (no tenant) (band m=0, 1 filters, mean m=99,684, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  cat < 10 (no tenant) | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=1   | p50    1.502 p99    1.759 ms |   1.502 ms/q      666 QPS | ExSet  96.88% (ref  95.31%) Rec  99.69% | reads     30.0 | prep 3.6% cores 2.12 peak 2.10 nt_q1
+  cat < 10 (no tenant) | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv Q=8   | p50    8.799 p99   10.042 ms |   1.106 ms/q      904 QPS | ExSet  96.88% (ref  95.31%) Rec  99.69% | reads     30.0 | prep 3.3% cores 2.07 peak 2.10 nt_batch
+  cat < 10 (no tenant) | Qdrant server HNSW+INT8 (rescore=3x) + is_tenant | srv/8C Q=1   | p50    4.136 p99    8.654 ms |   0.550 ms/q     1820 QPS | ExSet  96.88% (ref  95.31%) Rec  99.69% | reads     30.0 | prep 0.7% cores 5.92 peak 6.07 nt_concurrent
+  cat < 10 (no tenant) | Qdrant server exact=True + is_tenant       | srv Q=1   | p50   15.916 p99   16.693 ms |  15.840 ms/q       63 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.5% cores 2.32 peak 2.38 nt_q1
+  cat < 10 (no tenant) | Qdrant server exact=True + is_tenant       | srv Q=8   | p50   47.725 p99   48.829 ms |   5.983 ms/q      167 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.7% cores 2.30 peak 2.42 nt_batch
+  cat < 10 (no tenant) | Qdrant server exact=True + is_tenant       | srv/8C Q=1   | p50   37.992 p99   56.046 ms |   4.881 ms/q      205 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.1% cores 7.92 peak 8.03 nt_concurrent
+
+== unfiltered (band m=0, 1 filters, mean m=0, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+    unfiltered | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    1.410 p99    1.749 ms |   1.408 ms/q      710 QPS | ExSet  14.84% (ref  14.84%) Rec  81.09% | reads     30.0 | prep 3.0% cores 2.17 peak 2.14 nt_q1
+    unfiltered | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    9.563 p99   10.389 ms |   1.189 ms/q      841 QPS | ExSet  14.84% (ref  14.84%) Rec  81.09% | reads     30.0 | prep 3.0% cores 2.20 peak 2.18 nt_batch
+    unfiltered | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    4.158 p99    8.405 ms |   0.546 ms/q     1831 QPS | ExSet  14.84% (ref  14.84%) Rec  81.09% | reads     30.0 | prep 0.6% cores 5.86 peak 5.97 nt_concurrent
+
+== tenant (band m=256, 8 filters, mean m=257, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~256 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    0.546 p99    0.662 ms |   0.551 ms/q     1813 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 9.4% cores 1.31 peak 1.31 nt_q1
+  tenant m~256 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    2.969 p99    3.795 ms |   0.374 ms/q     2674 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.4% cores 1.13 peak 1.15 nt_batch
+  tenant m~256 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    2.342 p99    6.993 ms |   0.328 ms/q     3050 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads     30.0 | prep 1.2% cores 2.61 peak 2.66 nt_concurrent
+
+== tenant AND cat < 10 (band m=256, 8 filters, mean m=27, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~256 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    0.543 p99    0.640 ms |   0.547 ms/q     1828 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 10.3% cores 1.29 peak 1.31 nt_q1
+  tenant AND cat < 10 m~256 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    2.962 p99    3.819 ms |   0.373 ms/q     2683 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 8.6% cores 1.10 peak 1.11 nt_batch
+  tenant AND cat < 10 m~256 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    2.415 p99    7.706 ms |   0.336 ms/q     2979 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 1.3% cores 2.53 peak 2.57 nt_concurrent
+
+== tenant (band m=1024, 8 filters, mean m=1,034, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~1024 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    0.572 p99    0.682 ms |   0.578 ms/q     1730 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 9.2% cores 1.38 peak 1.39 nt_q1
+  tenant m~1024 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    3.181 p99    4.047 ms |   0.401 ms/q     2496 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 8.0% cores 1.22 peak 1.23 nt_batch
+  tenant m~1024 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    2.377 p99    7.240 ms |   0.332 ms/q     3009 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.1% cores 2.79 peak 2.85 nt_concurrent
+
+== tenant AND cat < 10 (band m=1024, 8 filters, mean m=107, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~1024 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    0.561 p99    0.649 ms |   0.566 ms/q     1767 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 10.0% cores 1.36 peak 1.35 nt_q1
+  tenant AND cat < 10 m~1024 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    3.051 p99    3.896 ms |   0.386 ms/q     2591 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.3% cores 1.12 peak 1.15 nt_batch
+  tenant AND cat < 10 m~1024 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    2.349 p99    7.820 ms |   0.338 ms/q     2957 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.2% cores 2.69 peak 2.73 nt_concurrent
+
+== tenant (band m=4096, 8 filters, mean m=4,000, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~4096 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    0.661 p99    0.786 ms |   0.669 ms/q     1495 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.1% cores 1.53 peak 1.55 nt_q1
+  tenant m~4096 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    3.695 p99    4.367 ms |   0.463 ms/q     2159 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 7.0% cores 1.42 peak 1.43 nt_batch
+  tenant m~4096 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    2.374 p99    6.903 ms |   0.339 ms/q     2951 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 1.1% cores 3.37 peak 3.41 nt_concurrent
+
+== tenant AND cat < 10 (band m=4096, 8 filters, mean m=387, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~4096 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    0.595 p99    0.742 ms |   0.604 ms/q     1656 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 9.4% cores 1.44 peak 1.43 nt_q1
+  tenant AND cat < 10 m~4096 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    3.226 p99    4.176 ms |   0.407 ms/q     2458 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.0% cores 1.18 peak 1.23 nt_batch
+  tenant AND cat < 10 m~4096 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    2.435 p99    7.180 ms |   0.342 ms/q     2922 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 1.2% cores 2.98 peak 3.05 nt_concurrent
+
+== tenant (band m=16384, 5 filters, mean m=15,798, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~16384 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    1.239 p99    1.452 ms |   1.237 ms/q      808 QPS | ExSet  99.22% (ref  97.66%) Rec  99.77% | reads     30.0 | prep 4.4% cores 2.07 peak 2.10 nt_q1
+  tenant m~16384 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    7.641 p99    8.505 ms |   0.955 ms/q     1047 QPS | ExSet  97.66% (ref  96.88%) Rec  99.61% | reads     30.0 | prep 3.9% cores 2.02 peak 2.02 nt_batch
+  tenant m~16384 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    3.449 p99    7.313 ms |   0.458 ms/q     2184 QPS | ExSet  99.22% (ref  97.66%) Rec  99.77% | reads     30.0 | prep 0.8% cores 5.50 peak 5.62 nt_concurrent
+
+== tenant AND cat < 10 (band m=16384, 5 filters, mean m=1,583, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~16384 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    0.795 p99    0.967 ms |   0.802 ms/q     1248 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 7.2% cores 1.71 peak 1.70 nt_q1
+  tenant AND cat < 10 m~16384 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    3.631 p99    4.488 ms |   0.458 ms/q     2186 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 7.1% cores 1.35 peak 1.39 nt_batch
+  tenant AND cat < 10 m~16384 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    2.593 p99    6.833 ms |   0.363 ms/q     2752 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.2% cores 4.20 peak 4.32 nt_concurrent
+
+== tenant (band m=65536, 1 filters, mean m=61,429, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~65536 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    1.279 p99    1.472 ms |   1.282 ms/q      780 QPS | ExSet  99.22% (ref  99.22%) Rec  99.45% | reads     30.0 | prep 4.2% cores 2.08 peak 2.10 nt_q1
+  tenant m~65536 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    7.904 p99    8.556 ms |   0.993 ms/q     1007 QPS | ExSet  99.22% (ref  99.22%) Rec  99.45% | reads     30.0 | prep 3.4% cores 2.09 peak 2.10 nt_batch
+  tenant m~65536 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    3.486 p99    7.418 ms |   0.464 ms/q     2155 QPS | ExSet  99.22% (ref  99.22%) Rec  99.45% | reads     30.0 | prep 0.8% cores 5.55 peak 5.67 nt_concurrent
+
+== tenant AND cat < 10 (band m=65536, 1 filters, mean m=6,277, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~65536 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    1.322 p99    1.417 ms |   1.329 ms/q      752 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 4.3% cores 2.08 peak 2.10 nt_q1
+  tenant AND cat < 10 m~65536 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    4.732 p99    5.620 ms |   0.595 ms/q     1682 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 5.4% cores 1.69 peak 1.74 nt_batch
+  tenant AND cat < 10 m~65536 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    3.709 p99    7.616 ms |   0.503 ms/q     1990 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 0.9% cores 5.69 peak 5.95 nt_concurrent
+
+== tenant in {8 tenants} (band m=0, 8 filters, mean m=4,506, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    0.672 p99    1.685 ms |   0.784 ms/q     1275 QPS | ExSet  88.28% (ref  88.28%) Rec  94.69% | reads     30.0 | prep 7.6% cores 1.55 peak 1.62 nt_q1
+  tenant in {8 tenants} | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    3.558 p99   10.752 ms |   0.554 ms/q     1804 QPS | ExSet  87.50% (ref  85.94%) Rec  95.62% | reads     30.0 | prep 5.9% cores 1.42 peak 1.43 nt_batch
+  tenant in {8 tenants} | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    2.624 p99    6.332 ms |   0.358 ms/q     2794 QPS | ExSet  88.28% (ref  88.28%) Rec  94.69% | reads     30.0 | prep 1.2% cores 3.83 peak 3.92 nt_concurrent
+
+== tenant in {8 tenants} AND cat < 10 (band m=0, 8 filters, mean m=444, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} AND cat < 10 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    0.649 p99    1.157 ms |   0.702 ms/q     1425 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 9.2% cores 1.59 peak 1.58 nt_q1
+  tenant in {8 tenants} AND cat < 10 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    3.238 p99    4.152 ms |   0.419 ms/q     2389 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 8.0% cores 1.21 peak 1.19 nt_batch
+  tenant in {8 tenants} AND cat < 10 | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    2.622 p99    6.591 ms |   0.357 ms/q     2803 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 1.3% cores 3.58 peak 3.65 nt_concurrent
+
+== cat < 10 (no tenant) (band m=0, 1 filters, mean m=99,684, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  cat < 10 (no tenant) | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=1   | p50    1.214 p99    1.424 ms |   1.213 ms/q      824 QPS | ExSet  96.09% (ref  94.53%) Rec  99.30% | reads     30.0 | prep 4.5% cores 2.02 peak 2.06 nt_q1
+  cat < 10 (no tenant) | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv Q=8   | p50    7.951 p99    8.593 ms |   0.993 ms/q     1007 QPS | ExSet  96.09% (ref  94.53%) Rec  99.30% | reads     30.0 | prep 3.6% cores 2.03 peak 2.06 nt_batch
+  cat < 10 (no tenant) | Qdrant server m=0 payload_m=16 + is_tenant (override) | srv/8C Q=1   | p50    3.516 p99    7.665 ms |   0.469 ms/q     2131 QPS | ExSet  96.09% (ref  94.53%) Rec  99.30% | reads     30.0 | prep 0.8% cores 5.42 peak 5.62 nt_concurrent
+
+== unfiltered (band m=0, 1 filters, mean m=0, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+    unfiltered | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50   34.786 p99   38.036 ms |  35.021 ms/q       29 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 7.86 peak 7.94 nt_q1
+    unfiltered | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50   46.613 p99   49.597 ms |   5.872 ms/q      170 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 7.89 peak 7.90 nt_batch
+    unfiltered | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50  275.228 p99  338.014 ms |  34.374 ms/q       29 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 7.97 peak 8.05 nt_concurrent
+
+== tenant (band m=256, 8 filters, mean m=257, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~256 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    1.739 p99    2.092 ms |   1.794 ms/q      558 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads    257.0 | prep 0.4% cores 1.00 peak 0.99 nt_q1
+  tenant m~256 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    1.748 p99    2.267 ms |   0.227 ms/q     4402 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    257.0 | prep 0.4% cores 7.95 peak 7.96 nt_batch
+  tenant m~256 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    1.735 p99    2.118 ms |   0.227 ms/q     4403 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads    257.0 | prep 0.2% cores 7.87 peak 7.99 nt_concurrent
+
+== tenant AND cat < 10 (band m=256, 8 filters, mean m=27, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~256 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    1.765 p99    1.885 ms |   1.756 ms/q      569 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 0.3% cores 1.01 peak 0.99 nt_q1
+  tenant AND cat < 10 m~256 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    1.786 p99    1.925 ms |   0.223 ms/q     4478 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 0.3% cores 7.97 peak 7.94 nt_batch
+  tenant AND cat < 10 m~256 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    1.764 p99    1.888 ms |   0.222 ms/q     4513 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     26.8 | prep 0.2% cores 7.93 peak 8.03 nt_concurrent
+
+== tenant (band m=1024, 8 filters, mean m=1,034, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~1024 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    2.142 p99    2.472 ms |   2.199 ms/q      455 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 0.6% cores 1.01 peak 1.03 nt_q1
+  tenant m~1024 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    1.965 p99    4.457 ms |   0.274 ms/q     3649 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 0.5% cores 7.49 peak 7.88 nt_batch
+  tenant m~1024 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    2.072 p99    2.522 ms |   0.269 ms/q     3716 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1033.5 | prep 0.2% cores 7.72 peak 7.83 nt_concurrent
+
+== tenant AND cat < 10 (band m=1024, 8 filters, mean m=107, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~1024 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    1.874 p99    1.922 ms |   1.863 ms/q      537 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    107.4 | prep 0.3% cores 1.00 peak 1.03 nt_q1
+  tenant AND cat < 10 m~1024 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    1.888 p99    3.919 ms |   0.242 ms/q     4125 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    107.4 | prep 0.3% cores 7.76 peak 7.87 nt_batch
+  tenant AND cat < 10 m~1024 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    1.868 p99    1.937 ms |   0.234 ms/q     4276 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    107.4 | prep 0.2% cores 7.93 peak 8.02 nt_concurrent
+
+== tenant (band m=4096, 8 filters, mean m=4,000, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~4096 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    3.996 p99    4.289 ms |   4.010 ms/q      249 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 0.5% cores 1.01 peak 0.99 nt_q1
+  tenant m~4096 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    3.500 p99    4.972 ms |   0.443 ms/q     2256 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 0.6% cores 7.91 peak 7.90 nt_batch
+  tenant m~4096 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    3.698 p99    4.220 ms |   0.463 ms/q     2159 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   3999.5 | prep 0.1% cores 7.70 peak 7.74 nt_concurrent
+
+== tenant AND cat < 10 (band m=4096, 8 filters, mean m=387, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~4096 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    1.879 p99    1.978 ms |   1.877 ms/q      533 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 0.4% cores 0.99 peak 0.99 nt_q1
+  tenant AND cat < 10 m~4096 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    1.883 p99    3.368 ms |   0.239 ms/q     4182 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 0.4% cores 7.88 peak 7.97 nt_batch
+  tenant AND cat < 10 m~4096 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    1.869 p99    2.031 ms |   0.236 ms/q     4232 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    386.9 | prep 0.2% cores 7.89 peak 8.00 nt_concurrent
+
+== tenant (band m=16384, 5 filters, mean m=15,798, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~16384 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    8.950 p99   10.552 ms |   8.965 ms/q      112 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  15797.8 | prep 0.3% cores 1.00 peak 0.99 nt_q1
+  tenant m~16384 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    8.448 p99   10.496 ms |   1.069 ms/q      936 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads  15797.8 | prep 0.5% cores 7.91 peak 7.88 nt_batch
+  tenant m~16384 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    8.822 p99   10.788 ms |   1.114 ms/q      898 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  15797.8 | prep 0.0% cores 7.88 peak 7.96 nt_concurrent
+
+== tenant AND cat < 10 (band m=16384, 5 filters, mean m=1,583, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~16384 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    2.381 p99    2.865 ms |   2.442 ms/q      410 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 0.6% cores 1.02 peak 0.99 nt_q1
+  tenant AND cat < 10 m~16384 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    2.205 p99    4.227 ms |   0.287 ms/q     3486 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 0.6% cores 7.78 peak 7.79 nt_batch
+  tenant AND cat < 10 m~16384 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    2.242 p99    2.821 ms |   0.288 ms/q     3471 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   1582.6 | prep 0.2% cores 7.88 peak 7.95 nt_concurrent
+
+== tenant (band m=65536, 1 filters, mean m=61,429, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant m~65536 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50   24.768 p99   26.487 ms |  24.781 ms/q       40 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 0.2% cores 1.00 peak 1.03 nt_q1
+  tenant m~65536 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50   22.160 p99   26.803 ms |   2.839 ms/q      352 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 0.2% cores 7.90 peak 7.90 nt_batch
+  tenant m~65536 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50   22.565 p99   26.053 ms |   3.033 ms/q      330 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads  61429.0 | prep 0.0% cores 7.45 peak 7.97 nt_concurrent
+
+== tenant AND cat < 10 (band m=65536, 1 filters, mean m=6,277, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant AND cat < 10 m~65536 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    3.595 p99    4.318 ms |   3.607 ms/q      277 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 0.4% cores 1.00 peak 1.03 nt_q1
+  tenant AND cat < 10 m~65536 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    3.211 p99    4.653 ms |   0.413 ms/q     2419 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 0.6% cores 7.84 peak 7.88 nt_batch
+  tenant AND cat < 10 m~65536 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    3.275 p99    3.733 ms |   0.415 ms/q     2412 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads   6277.0 | prep 0.1% cores 7.80 peak 7.98 nt_concurrent
+
+== tenant in {8 tenants} (band m=0, 8 filters, mean m=4,506, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    2.918 p99    9.903 ms |   3.889 ms/q      257 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   4506.2 | prep 0.4% cores 1.00 peak 0.99 nt_q1
+  tenant in {8 tenants} | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    2.807 p99    9.573 ms |   0.456 ms/q     2192 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads   4506.2 | prep 0.5% cores 7.87 peak 7.93 nt_batch
+  tenant in {8 tenants} | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    2.851 p99    9.588 ms |   0.480 ms/q     2084 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads   4506.2 | prep 0.1% cores 7.68 peak 7.80 nt_concurrent
+
+== tenant in {8 tenants} AND cat < 10 (band m=0, 8 filters, mean m=444, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  tenant in {8 tenants} AND cat < 10 | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50    1.809 p99    2.255 ms |   1.855 ms/q      539 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    443.9 | prep 0.4% cores 1.02 peak 1.03 nt_q1
+  tenant in {8 tenants} AND cat < 10 | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50    1.842 p99    3.457 ms |   0.239 ms/q     4184 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads    443.9 | prep 0.5% cores 7.84 peak 7.86 nt_batch
+  tenant in {8 tenants} AND cat < 10 | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50    1.816 p99    2.260 ms |   0.234 ms/q     4265 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    443.9 | prep 0.2% cores 7.87 peak 8.02 nt_concurrent
+
+== cat < 10 (no tenant) (band m=0, 1 filters, mean m=99,684, n=1,000,000, k=10) (Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7])
+  cat < 10 (no tenant) | FAISS IndexFlatIP + IDSelector             |  8T Q=1   | p50   37.201 p99   37.972 ms |  37.244 ms/q       27 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.1% cores 1.00 peak 1.03 nt_q1
+  cat < 10 (no tenant) | FAISS IndexFlatIP + IDSelector             |  8T Q=8   | p50   35.518 p99   36.563 ms |   4.464 ms/q      224 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.1% cores 7.99 peak 7.99 nt_batch
+  cat < 10 (no tenant) | FAISS IndexFlatIP + IDSelector             | 8T/8C Q=1   | p50   36.476 p99   38.953 ms |   4.606 ms/q      217 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.0% cores 7.89 peak 7.99 nt_concurrent
+[saved] /home/mika/ultrafine/bench/cache/tenants_results.json
+[cores] budget 8: peak 8.17 cores at t=1835s (1-s windows, whole process tree) -> ok; max threads: main 105, qdrant 73

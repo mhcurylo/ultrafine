@@ -1,0 +1,34 @@
+== Wed 23 Dec 2026 01:13:40 GMT ultrafine-amd-4: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-amd-4].
+WARNING: Some requests generated warnings:
+ - Disk size: '300 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP    EXTERNAL_IP     STATUS
+ultrafine-amd-4  europe-west4-a  c4d-standard-8               10.164.15.196  34.141.138.132  RUNNING
+c4545ac bench: rig-bench pins the published 0.4.0 crates
+started
+== Wed 23 Dec 2026 01:19:50 GMT ultrafine-amd-4 poll 1: setup
+== Wed 23 Dec 2026 01:24:54 GMT ultrafine-amd-4 poll 2: setup
+== Wed 23 Dec 2026 01:29:58 GMT ultrafine-amd-4 poll 3: setup
+== Wed 23 Dec 2026 01:35:02 GMT ultrafine-amd-4 poll 4: == 01:30:57 t=4 standalone_pareto
+== Wed 23 Dec 2026 01:40:06 GMT ultrafine-amd-4 poll 5: == 01:30:57 t=4 standalone_pareto
+== Wed 23 Dec 2026 01:45:10 GMT ultrafine-amd-4 poll 6: == 01:30:57 t=4 standalone_pareto
+== Wed 23 Dec 2026 01:50:15 GMT ultrafine-amd-4 poll 7: == 01:48:25 t=4 batch_competitors
+== Wed 23 Dec 2026 01:55:19 GMT ultrafine-amd-4 poll 8: == 01:48:25 t=4 batch_competitors
+== Wed 23 Dec 2026 02:00:24 GMT ultrafine-amd-4 poll 9: == 02:00:04 t=4 filter_cliff
+== Wed 23 Dec 2026 02:05:29 GMT ultrafine-amd-4 poll 10: == 02:01:41 t=4 tenants
+== Wed 23 Dec 2026 02:10:33 GMT ultrafine-amd-4 poll 11: == 02:01:41 t=4 tenants
+== Wed 23 Dec 2026 02:15:37 GMT ultrafine-amd-4 poll 12: == 02:01:41 t=4 tenants
+== Wed 23 Dec 2026 02:20:41 GMT ultrafine-amd-4 poll 13: == 02:01:41 t=4 tenants
+== Wed 23 Dec 2026 02:25:46 GMT ultrafine-amd-4 poll 14: == 02:01:41 t=4 tenants
+== Wed 23 Dec 2026 02:30:50 GMT ultrafine-amd-4 poll 15: == 02:01:41 t=4 tenants
+== Wed 23 Dec 2026 02:35:54 GMT ultrafine-amd-4 poll 16: == 02:34:41 t=4 store_systems
+== Wed 23 Dec 2026 02:40:59 GMT ultrafine-amd-4 poll 17: == 02:34:41 t=4 store_systems
+== Wed 23 Dec 2026 02:46:02 GMT ultrafine-amd-4 poll 18: == 02:34:41 t=4 store_systems
+== Wed 23 Dec 2026 02:51:06 GMT ultrafine-amd-4 poll 19: == 02:50:14 t=1 standalone_pareto
+== Wed 23 Dec 2026 02:56:09 GMT ultrafine-amd-4: copy
+copied
+== Wed 23 Dec 2026 02:56:12 GMT ultrafine-amd-4: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/ultrafine-amd-4].
+NAME             LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+ultrafine-arm-8  europe-west1-b  zone            300      hyperdisk-balanced  READY

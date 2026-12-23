@@ -1,0 +1,35 @@
+== Wed 23 Dec 2026 01:16:13 GMT ultrafine-arm-8: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west1-b/instances/ultrafine-arm-8].
+WARNING: Some requests generated warnings:
+ - Disk size: '300 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME             ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+ultrafine-arm-8  europe-west1-b  c4a-standard-8               10.132.0.2   34.77.222.38  RUNNING
+c4545ac bench: rig-bench pins the published 0.4.0 crates
+started
+== Wed 23 Dec 2026 01:22:50 GMT ultrafine-arm-8 poll 1: setup
+== Wed 23 Dec 2026 01:27:53 GMT ultrafine-arm-8 poll 2: setup
+== Wed 23 Dec 2026 01:32:57 GMT ultrafine-arm-8 poll 3: == 01:31:13 t=8 standalone_pareto
+== Wed 23 Dec 2026 01:38:02 GMT ultrafine-arm-8 poll 4: == 01:31:13 t=8 standalone_pareto
+== Wed 23 Dec 2026 01:43:06 GMT ultrafine-arm-8 poll 5: == 01:31:13 t=8 standalone_pareto
+== Wed 23 Dec 2026 01:48:11 GMT ultrafine-arm-8 poll 6: == 01:48:06 t=8 batch_competitors
+== Wed 23 Dec 2026 01:53:14 GMT ultrafine-arm-8 poll 7: == 01:48:06 t=8 batch_competitors
+== Wed 23 Dec 2026 01:58:19 GMT ultrafine-arm-8 poll 8: == 01:57:18 t=8 filter_cliff
+== Wed 23 Dec 2026 02:03:23 GMT ultrafine-arm-8 poll 9: == 01:58:47 t=8 tenants
+== Wed 23 Dec 2026 02:08:27 GMT ultrafine-arm-8 poll 10: == 01:58:47 t=8 tenants
+== Wed 23 Dec 2026 02:13:31 GMT ultrafine-arm-8 poll 11: == 01:58:47 t=8 tenants
+== Wed 23 Dec 2026 02:18:35 GMT ultrafine-arm-8 poll 12: == 01:58:47 t=8 tenants
+== Wed 23 Dec 2026 02:23:40 GMT ultrafine-arm-8 poll 13: == 01:58:47 t=8 tenants
+== Wed 23 Dec 2026 02:28:44 GMT ultrafine-arm-8 poll 14: == 01:58:47 t=8 tenants
+== Wed 23 Dec 2026 02:33:48 GMT ultrafine-arm-8 poll 15: == 02:31:12 t=8 store_systems
+== Wed 23 Dec 2026 02:38:51 GMT ultrafine-arm-8 poll 16: == 02:31:12 t=8 store_systems
+== Wed 23 Dec 2026 02:43:55 GMT ultrafine-arm-8 poll 17: == 02:31:12 t=8 store_systems
+== Wed 23 Dec 2026 02:49:00 GMT ultrafine-arm-8 poll 18: == 02:47:35 t=4 standalone_pareto
+== Wed 23 Dec 2026 02:54:03 GMT ultrafine-arm-8 poll 19: == 02:53:51 t=1 standalone_pareto
+== Wed 23 Dec 2026 02:59:07 GMT ultrafine-arm-8 poll 20: == 02:53:51 t=1 standalone_pareto
+== Wed 23 Dec 2026 03:04:10 GMT ultrafine-arm-8: copy
+copied
+== Wed 23 Dec 2026 03:04:14 GMT ultrafine-arm-8: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west1-b/instances/ultrafine-arm-8].
+NAME               LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+ultrafine-intel-4  europe-west4-a  zone            300      hyperdisk-balanced  READY

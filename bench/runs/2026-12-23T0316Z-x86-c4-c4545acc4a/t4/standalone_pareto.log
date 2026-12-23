@@ -1,0 +1,27 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+
+== arxiv_100k_768d: n=100,000 d=768 cosine q=100 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    0.744 p99    1.028 ms |   0.769 ms/q     1300 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.1% cores 3.45 peak 3.46 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    0.757 p99    1.051 ms |   0.784 ms/q     1276 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.2% cores 3.38 peak 3.38 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50    9.707 p99   11.489 ms |   9.824 ms/q      102 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 4.00 peak 4.01 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    0.236 p99    0.318 ms |   0.239 ms/q     4181 QPS | ExSet  99.00% (ref  99.00%) Rec  99.90% | reads     30.0 | prep 10.5% cores 2.62 peak 2.62 nt_q1
+
+== dbpedia_100k_1536d: n=100,000 d=1536 cosine q=100 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    3.117 p99    4.061 ms |   3.103 ms/q      322 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.1% cores 3.73 peak 3.73 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    3.165 p99    4.673 ms |   3.191 ms/q      313 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.1% cores 3.66 peak 3.67 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50   23.586 p99   25.605 ms |  23.622 ms/q       42 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 3.99 peak 4.01 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    0.473 p99    0.595 ms |   0.467 ms/q     2142 QPS | ExSet  98.00% (ref  98.00%) Rec  99.80% | reads     30.0 | prep 8.9% cores 2.47 peak 2.50 nt_q1
+
+== sift_1m_128d_l2: n=1,000,000 d=128 l2 q=500 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedStore (l2, mmap)         |  4T Q=1   | p50    3.680 p99    4.677 ms |   3.697 ms/q      271 QPS | ExSet  99.80% (ref 100.00%) Rec  99.98% | reads     37.4 | prep 0.1% cores 3.81 peak 3.89 nt_q1
+          none | FAISS IndexFlatL2 (FP32)                   |  4T Q=1   | p50   28.597 p99   31.362 ms |  28.698 ms/q       35 QPS | ExSet 100.00% (ref  99.80%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 3.99 peak 4.03 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    0.205 p99    0.253 ms |   0.206 ms/q     4853 QPS | ExSet  98.80% (ref  97.60%) Rec  99.78% | reads     30.0 | prep 3.5% cores 2.77 peak 2.82 nt_q1
+
+== arxiv_1m_768d: n=1,000,000 d=768 cosine q=200 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50   22.207 p99   23.444 ms |  22.228 ms/q       45 QPS | ExSet  99.00% (ref 100.00%) Rec  99.95% | reads     41.8 | prep 0.0% cores 3.89 peak 3.93 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50  115.600 p99  119.038 ms | 115.522 ms/q        9 QPS | ExSet  99.50% (ref  99.00%) Rec  99.95% | reads 1000000.0 | prep 0.0% cores 3.99 peak 4.03 nt_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  4T Q=1   | p50    0.709 p99    1.316 ms |   0.710 ms/q     1408 QPS | ExSet  98.50% (ref  98.00%) Rec  99.85% | reads     30.0 | prep 3.8% cores 3.59 peak 3.61 nt_q1
+  [qdrant ready] {'status': 'green', 'optimizer_status': 'ok', 'points_count': 1000000, 'indexed_vectors_count': 1000000, 'min_indexed': 996667, 'segments_count': 5}
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    1.728 p99    2.188 ms |   1.822 ms/q      549 QPS | ExSet  99.00% (ref  98.50%) Rec  99.90% | reads     30.0 | prep 1.9% cores 1.78 peak 1.86 nt_q1
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_pareto.json
+[cores] budget 4: peak 4.02 cores at t=479s (1-s windows, whole process tree) -> ok; max threads: main 52, qdrant 40

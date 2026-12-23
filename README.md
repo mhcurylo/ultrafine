@@ -76,29 +76,33 @@ CI compares searches with golden hashes on Linux `x86_64` and `aarch64`, and on 
 
 **Boundary:** The embedding model and LLM are outside the guarantee. Give records your own ids: with random ids, equal scores can come back in another order after a rebuild. `VerifiedIndex` has no ids and breaks ties by row, so there insertion order matters. Expiry (TTL) depends on the clock. Results are exact relative to `INT16` brute force, not `f64` cosine (ingest `f32` → `INT16` quantization is slightly less precise than `FAISS Flat FP32` relative to `f64`).
 
-## Benchmark highlights (preliminary)
+## Benchmark highlights
 
-Preliminary: all figures in this section come from one run per machine and will be measured again on `0.4.0`. Small gaps are not significant.
+All figures come from one run per machine. Small gaps are not significant. Full results: [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md).
 
-ultrafine 0.3.2, arXiv 1M × 768, k = 10, one query at a time, p50 ms, warm page cache:
+ultrafine 0.4.0, arXiv 1M × 768, k = 10, one query at a time, p50 ms, warm page cache:
 
 | Workload | Engine | Intel Xeon 8581C, 4 threads | AMD EPYC 9B45, 4 threads | arm Axion, 8 threads | Index RAM | Exact |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
-| Unfiltered | **ultrafine** | 17.9 | 17.3 | 5.63 | 880 MB | `INT16` |
-| | FAISS Flat | 120 | 69.7 | 35.1 | 3072 MB | `FP32` |
-| | Qdrant 1.20 exact | 66.0 | 60.2 | 52.5 | 3840 MB | `FP32` |
-| | Qdrant 1.20 HNSW+INT8 | 1.68 | 1.44 | 1.73 | 3840 MB | no |
-| 1% filter | **ultrafine** | 1.15 | 1.08 | 0.77 | 880 MB | `INT16` |
-| | FAISS Flat | 3.58 | 3.31 | 3.78 | 3072 MB | `FP32` |
-| | Qdrant 1.20 exact | 1.15 | 1.00 | 1.50 | 3840 MB | `FP32` |
-| | Qdrant 1.20 HNSW+INT8 | 0.95 | 0.67 | 1.24 | 3840 MB | no |
+| Unfiltered | **ultrafine** | 19.9 | 17.3 | 5.39 | 880 MB | `INT16` |
+| | FAISS Flat | 105 | 69.7 | 34.9 | 3072 MB | `FP32` |
+| | Qdrant 1.20 exact | 85.6 | 59.9 | 49.9 | 3840 MB | `FP32` |
+| | Qdrant Edge 0.9 exact | 62.5 | 57.0 | 34.6 | 3840 MB | `FP32` |
+| | Qdrant 1.20 HNSW+INT8 | 1.80 | 1.19 | 1.58 | 3840 MB | no |
+| | Qdrant Edge 0.9 HNSW+INT8 | 0.70 | 0.70 | 0.92 | 3840 MB | no |
+| 1% filter | **ultrafine** | 0.95 | 1.08 | 0.68 | 880 MB | `INT16` |
+| | FAISS Flat | 3.31 | 3.71 | 3.31 | 3072 MB | `FP32` |
+| | Qdrant 1.20 exact | 1.27 | 1.04 | 1.68 | 3840 MB | `FP32` |
+| | Qdrant Edge 0.9 exact | 0.40 | 0.44 | 0.50 | 3840 MB | `FP32` |
+| | Qdrant 1.20 HNSW+INT8 | 0.91 | 0.46 | 1.04 | 3840 MB | no |
+| | Qdrant Edge 0.9 HNSW+INT8 | 0.21 | 0.11 | 0.33 | 3840 MB | no |
 
 ### Batching
 
 On unfiltered exact scans, single-query latency (Q = 1) is bounded by DRAM bandwidth. Batching (`search_batch` or concurrent `rig-ultrafine` `top_n` calls) scores multiple queries against each `INT8` tile while it sits in L1/L2 cache:
 
-- **Interactive batches (Q = 8–32):** Amortizes memory traffic and scales cleanly across cores while keeping the `INT8` RAM footprint (arXiv 1M, Q = 8, arm: 75 QPS on 1 core, 543 on 8).
-- **Large offline query matrices (Q ≥ 256 at d = 768):** `FAISS Flat` dispatches to BLAS `sgemm` (`n_q · d ≥ 128,000`) with full `FP32` RAM and the `P1q` batch rounding drift documented in [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md). On arXiv 1M at Q = 256 it takes 8.93 / 7.32 / 2.62 ms per query on Intel / AMD / arm; ultrafine takes 2.46 / 1.48 / 1.39 ms.
+- **Interactive batches (Q = 8–32):** Amortizes memory traffic and scales cleanly across cores while keeping the `INT8` RAM footprint (arXiv 1M, Q = 8, arm, measured on 0.3.2: 75 QPS on 1 core, 543 on 8).
+- **Large offline query matrices (Q ≥ 256 at d = 768):** `FAISS Flat` dispatches to BLAS `sgemm` (`n_q · d ≥ 128,000`) with full `FP32` RAM and the `P1q` batch rounding drift documented in [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md). On arXiv 1M at Q = 256 it takes 9.13 / 7.57 / 2.64 ms per query on Intel / AMD / arm; ultrafine takes 2.63 / 1.49 / 1.41 ms.
 
 ## Supported platforms
 
@@ -208,7 +212,7 @@ During `0.x`, on-disk store formats may change between minor releases. A build o
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
-- Exact scan: O(n) — search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 3 to more than 100 times faster, depending on the engine and thread count, but approximate and dependent on insertion history.
+- Exact scan: O(n) — search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are 1.1 to 25 times faster, and at 1M vectors 4 to more than 200 times faster, depending on the engine and thread count, but approximate and dependent on insertion history.
 - Results are exact relative to the `INT16` reference vectors, not the original `FP32` floats.
 - Sparse search reads every posting of every query term, so cost grows linearly with the posting lists it touches.
 

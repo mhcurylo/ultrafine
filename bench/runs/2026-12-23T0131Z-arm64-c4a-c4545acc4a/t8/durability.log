@@ -1,0 +1,8 @@
+[cores] Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7]
+raw 512-B append p50: write only 0.001 ms, fsync 1.045 ms
+system                 p50 ms   p90 ms  survived kill -9
+ultrafine:every_op      1.071    1.318  200/200 (acked 200)
+ultrafine:batched       0.006    0.008  200/200 (acked 200)
+ultrafine:none          0.005    0.007  200/200 (acked 200)
+qdrant                  0.808    1.581  200/200 (acked 200)
+[cores] budget 8: peak 3.35 cores at t=1s (1-s windows, whole process tree) -> ok; max threads: main 18, python 18, qdrant 37

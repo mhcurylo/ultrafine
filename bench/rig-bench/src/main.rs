@@ -5,7 +5,7 @@
 //!   - `rig-core`: `InMemoryVectorIndex` (`BruteForce`, skipped for `N > 100_000` to bound RAM)
 //!
 //! `rig-sqlite` is intentionally omitted: `sqlite-vec` was already measured at 67-129 ms/query at
-//! 100k x 768d in `bench/results.md` §3 and `rig-sqlite` serializes calls over a single
+//! 100k x 768d in the 2026-12-15 runs and `rig-sqlite` serializes calls over a single
 //! `tokio_rusqlite` connection thread.
 
 use std::collections::{HashMap, HashSet};
