@@ -1145,3 +1145,13 @@ Closes D-144.
 **Decision:** Do not ship D-144's burst prefetch.
 **Why:** Its rule needs `>= 10%` at 1M for m = 1,024 and 10,000. Against `main` at `79a0243`, `Q=1` at 1T, 3 alternating rounds: c4a 0.98x and 0.96x, c4d 1.01x and 1.03x, c4 1.03x and 1.06x. On all cores at m = 10,000, c4a is 0.95x and c4d 0.97x. The M5 gain (1.26x and 1.18x) does not carry over. D-162 is faster on all three VMs at 1T.
 **Refs:** D-148, D-162.
+
+## D-164 KILLED: Default Python searches sharing batched scans (2026-12-23)
+Closes D-161.
+**Decision:** Do not ship D-161. Concurrent `VerifiedStore.search` calls keep their own scans.
+**Why:** It fails D-161's keep rule on c4a, c4d and c4 (measured at `23251de`, before D-162 changed the scoring of filtered docs). Mixed load at 50% of capacity, arXiv 100k, 10% scattered filter: filtered p50 1.92x, 1.27x and 1.56x the default's (limit 1.10x); on c4a also 1.18x (100k, 10% block), 1.22x and 1.11x (1M, 10% and 1% scattered). 16 callers on c4, 100k: p50 1.47x (limit 1.30x). 2 callers on c4d, 1M: 0.67x the QPS of `threads=1` (limit 0.9x). The likely cause of the filtered loss is the rule that a filtered search takes one thread while a shared scan runs; not isolated.
+**What held:** Every answer in the completed runs equalled a lone search. One caller within 1.03x. Unfiltered at 50 to 95% of capacity: p50 at most 0.72x, p99 at most 0.22x. 8 callers: 1.9-3.9x the default's QPS, p99 at most 0.14x.
+**Small stores:** at 10k to 30k rows p50 reached 1.83x (c4a), so sharing would need a fixed minimum size above 30k rows.
+**Not measured:** c4 at 1M (stopped once the rule had failed), asyncio.
+**Revive if:** a policy for filtered searches beside a shared scan keeps filtered p50 within 1.10x at 50% load, and the limits at 2 and 16 callers are met or changed before the run.
+**Refs:** `bench/kill_shared_scans.py`; D-074, D-121, D-122, D-160.
