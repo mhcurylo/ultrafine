@@ -155,6 +155,24 @@ impl StreamingTopK {
         self.running_cutoff
     }
 
+    /// Cosine (identity map) lazy error-skip threshold: `v < thresh` implies
+    /// `v + e <= v + e_max < running_cutoff` without `i64` overflow, so [`Self::push`] drops the
+    /// doc (Lean `cosine_lazy_skip_is_push`, `Guard/Streaming.lean`). Returns `i64::MIN` (never
+    /// skips) until pruning starts or when `running_cutoff - e_max <= i64::MIN`.
+    #[inline(always)]
+    pub(crate) fn cosine_lazy_v_thresh(&self, e_max: u128) -> i64 {
+        let cut = self.running_cutoff;
+        if cut == i64::MIN || e_max > u128::from(u64::MAX) {
+            return i64::MIN;
+        }
+        let diff = i128::from(cut) - (e_max as i128);
+        if diff <= i128::from(i64::MIN) {
+            i64::MIN
+        } else {
+            diff as i64
+        }
+    }
+
     /// Shares the pruning cutoff with the other fold pieces scanning the same query:
     /// raises `shared` to this piece's cutoff, or this piece's cutoff to `shared`. Every piece's
     /// cutoff is `min(k-th lo, (k+1)-th hi)` of a subset of the docs, so it never exceeds the
@@ -363,5 +381,27 @@ pub fn partition_with_thresholds(
         tau,
         sigma,
         pruned_count,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cosine_lazy_v_thresh_edge_cases() {
+        let mut st = StreamingTopK::new(2, 10);
+        // Before pruning starts (`running_cutoff == i64::MIN`), never skips.
+        assert_eq!(st.cosine_lazy_v_thresh(0), i64::MIN);
+        assert_eq!(st.cosine_lazy_v_thresh(100), i64::MIN);
+        // Seed a known cutoff: 3 docs with (lo, hi) = (10, 20), (10, 20), (10, 20) -> cut = 10.
+        for pos in 0..3 {
+            st.push(pos, 15, 5);
+        }
+        assert_eq!(st.running_cutoff(), 10);
+        assert_eq!(st.cosine_lazy_v_thresh(4), 6);
+        // Overflowing `e_max > u64::MAX` or underflowing `cut - e_max <= i64::MIN` -> `i64::MIN`.
+        assert_eq!(st.cosine_lazy_v_thresh(u128::from(u64::MAX) + 1), i64::MIN);
+        assert_eq!(st.cosine_lazy_v_thresh(u128::from(u64::MAX)), i64::MIN);
     }
 }

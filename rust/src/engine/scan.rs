@@ -296,6 +296,16 @@ fn staged<M: ScoreMap>(map: &M, doc: usize, (v, e): (i64, u64)) -> (i64, u64) {
     }
 }
 
+/// Cosine (`M::IDENTITY`) lazy error-skip threshold; `i64::MIN` (disabled) for other metrics.
+#[inline(always)]
+fn lazy_v_skip<M: ScoreMap>(acc: &StreamingTopK, e_max: u128) -> i64 {
+    if M::IDENTITY {
+        acc.cosine_lazy_v_thresh(e_max)
+    } else {
+        i64::MIN
+    }
+}
+
 impl VerifiedIndex {
     /// Stage 1: stream every candidate of every segment's tracked score into one certified
     /// partition (single query, `maps[0]` of each segment). Chunks of all segments share one
@@ -316,9 +326,13 @@ impl VerifiedIndex {
                           shared: Option<&AtomicI64>,
                           bm_u32: &[u32]| {
             let map = &seg.maps[0];
+            let (max_r, max_dh) = seg.index.max_rd();
+            let width = EpilogueWidth::for_query(prepared.q_l2, prepared.q_res_l2, max_dh);
+            let e_max = u128::from(prepared.q_res_l2) * u128::from(max_dh)
+                + u128::from(prepared.q_l2) * u128::from(max_r);
             let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
             let mut dead_scratch = [false; STREAM_BATCH_DOCS];
-            let mut id_buf = [0usize; STREAM_BATCH_DOCS];
+            let mut id_buf = [0usize; STREAM_BATCH_DOCS + 4];
             let mut pos = start;
             while pos < end {
                 if let Some(shared) = shared {
@@ -328,12 +342,14 @@ impl VerifiedIndex {
                 let buf = &mut batch[..count];
                 match seg.mask {
                     ScanMask::Bitmap { .. } => {
-                        let ids = &mut id_buf[..count];
-                        for (dst, &s) in ids.iter_mut().zip(&bm_u32[pos..pos + count]) {
+                        let lookahead = (end - pos).min(STREAM_BATCH_DOCS + 4);
+                        let ids = &mut id_buf[..lookahead];
+                        for (dst, &s) in ids.iter_mut().zip(&bm_u32[pos..pos + lookahead]) {
                             *dst = s as usize;
                         }
+                        let v_skip = lazy_v_skip::<M>(acc, e_max);
                         seg.index
-                            .score_candidates_into(tier, prepared, Some(ids), 0, count, buf);
+                            .score_filtered_into(tier, prepared, width, v_skip, ids, 0, count, buf);
                         map.push_range(acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
                     }
                     ScanMask::All => {
@@ -361,8 +377,17 @@ impl VerifiedIndex {
                         map.push_range_masked(acc, seg.pos_base + pos, pos, dead, buf);
                     }
                     ScanMask::Slots(ids) => {
-                        seg.index
-                            .score_candidates_into(tier, prepared, Some(ids), pos, count, buf);
+                        let v_skip = lazy_v_skip::<M>(acc, e_max);
+                        seg.index.score_filtered_into(
+                            tier,
+                            prepared,
+                            width,
+                            v_skip,
+                            &ids[..end],
+                            pos,
+                            count,
+                            buf,
+                        );
                         let at = seg.pos_base + pos;
                         map.push_range(acc, |j| at + j, |j| ids[pos + j], buf);
                     }
@@ -410,7 +435,7 @@ impl VerifiedIndex {
         } else {
             let mut acc = StreamingTopK::new(eff_k, m);
             let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
-            let mut id_buf = [0usize; STREAM_BATCH_DOCS];
+            let mut id_buf = [0usize; STREAM_BATCH_DOCS + 4];
             for seg in segs {
                 if let ScanMask::Bitmap {
                     bitmap,
@@ -422,24 +447,33 @@ impl VerifiedIndex {
                         continue;
                     }
                     let map = &seg.maps[0];
+                    let (max_r, max_dh) = seg.index.max_rd();
+                    let width = EpilogueWidth::for_query(prepared.q_l2, prepared.q_res_l2, max_dh);
+                    let e_max = u128::from(prepared.q_res_l2) * u128::from(max_dh)
+                        + u128::from(prepared.q_l2) * u128::from(max_r);
                     let lo = base as u32;
                     let hi = (base + seg.index.n_docs) as u32;
                     let mut it = bitmap.range(lo..hi);
+                    let mut buffered = 0usize;
                     loop {
-                        let mut n = 0usize;
-                        while n < STREAM_BATCH_DOCS {
+                        while buffered < STREAM_BATCH_DOCS + 4 {
                             let Some(s) = it.next() else { break };
-                            id_buf[n] = (s - lo) as usize;
-                            n += 1;
+                            id_buf[buffered] = (s - lo) as usize;
+                            buffered += 1;
                         }
-                        if n == 0 {
+                        if buffered == 0 {
                             break;
                         }
-                        let ids = &id_buf[..n];
+                        let n = buffered.min(STREAM_BATCH_DOCS);
+                        let v_skip = lazy_v_skip::<M>(&acc, e_max);
+                        let ids = &id_buf[..buffered];
                         let buf = &mut batch[..n];
                         seg.index
-                            .score_candidates_into(tier, prepared, Some(ids), 0, n, buf);
+                            .score_filtered_into(tier, prepared, width, v_skip, ids, 0, n, buf);
                         map.push_range(&mut acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
+                        let rem = buffered - n;
+                        id_buf.copy_within(n..buffered, 0);
+                        buffered = rem;
                     }
                 } else {
                     scan_range(seg, &mut acc, 0, seg.scan_len(), None, &[]);
@@ -644,8 +678,22 @@ impl VerifiedIndex {
                         }
                         n_sparse = n_sparse.min(max_sparse);
                         let buf = &mut bufs[0][..n_sparse];
+                        let (max_r, max_dh) = ix.max_rd();
                         for ((pq, acc), map) in prepared.iter().zip(accs.iter_mut()).zip(maps) {
-                            ix.score_candidates_into(tier, pq, Some(ids), p, n_sparse, buf);
+                            let width = EpilogueWidth::for_query(pq.q_l2, pq.q_res_l2, max_dh);
+                            let e_max = u128::from(pq.q_res_l2) * u128::from(max_dh)
+                                + u128::from(pq.q_l2) * u128::from(max_r);
+                            let v_skip = lazy_v_skip::<M>(acc, e_max);
+                            ix.score_filtered_into(
+                                tier,
+                                pq,
+                                width,
+                                v_skip,
+                                &ids[..end],
+                                p,
+                                n_sparse,
+                                buf,
+                            );
                             for (j, &ve) in buf.iter().enumerate() {
                                 let id = ids[p + j];
                                 let (v, e) = staged(map, id, ve);

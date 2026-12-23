@@ -6,7 +6,7 @@ use ultrafine_vec::simd::{
     dot_i16_i16, dot_i16_i16_scalar, dot_i16_i16_with_tier, dot_i16_le_bytes,
     dot_i16_le_bytes_with_tier, score_doc_blocks_scalar, score_doc_in_tile_i16,
     score_doc_in_tile_i16_scalar, score_doc_in_tile_i16_with_tier, score_doc_in_tile_sdot,
-    score_doc_in_tile_sdot_scalar, score_doc_in_tile_sdot_with_tier,
+    score_doc_in_tile_sdot_scalar, score_doc_in_tile_sdot_with_tier, score_filtered_tracked_opts,
     score_filtered_tracked_with_tier, score_subtile4_sdot, score_subtile4_sdot_scalar,
     score_subtile4_sdot_with_tier, score_tile_sdot, score_tile_sdot_scalar,
     score_tile_sdot_with_tier, score_tiles_tracked_with_tier,
@@ -606,6 +606,141 @@ fn filtered_tracked_matches_scalar_on_every_tier() {
                 want,
                 "{tier:?} base={base} count={count}"
             );
+        }
+    }
+}
+
+/// Sparse gather: 4-way isolated gathers (including remainders of 1, 2, 3), subtile-aware
+/// dispatch (1, 2, 3, and 4 active subtiles), rolling prefetch across `count < ids.len()`,
+/// `EpilogueWidth::I32` vs `I64`, and Cosine lazy error skip (`v < v_skip_thresh`) all match
+/// scalar bit-for-bit across every supported tier and block count (`<` and `>` `SPARSE_PF_DIST`).
+#[test]
+fn filtered_tracked_opts_match_scalar_on_every_tier() {
+    use ultrafine_vec::simd::EpilogueWidth;
+    let mut s = 0x517c_c1b7_2722_0a95u64;
+    let mut next = || {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (s >> 33) as u32
+    };
+    let n_tiles = 24;
+    let n_docs = n_tiles * TILE_DOCS;
+    for n_blocks in [1usize, 2, 3, 12] {
+        let codes: Vec<i8> = (0..n_tiles * n_blocks * TILE_BLOCK_BYTES)
+            .map(|_| next() as i8)
+            .collect();
+        let zps: Vec<i16> = (0..n_tiles * n_blocks * TILE_DOCS)
+            .map(|_| ((next() % 401) as i16) - 200)
+            .collect();
+        let steps: Vec<u16> = (0..n_tiles * n_blocks * TILE_DOCS)
+            .map(|_| (next() % 200) as u16 + 1)
+            .collect();
+        let r_l2: Vec<u32> = (0..n_docs).map(|_| next() % 5000).collect();
+        let d_hat_l2: Vec<u32> = (0..n_docs).map(|_| next() % 5000).collect();
+        let q_i8: Vec<i8> = (0..n_blocks * 32)
+            .map(|_| ((next() % 255) as i32 - 127) as i8)
+            .collect();
+        let q_quads: Vec<i32> = q_i8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| i32::from_ne_bytes(c.map(|x| x as u8)))
+            .collect();
+        let q_scales: Vec<i32> = (0..n_blocks).map(|_| (next() % 30) as i32 + 1).collect();
+        let q_sums: Vec<i32> = q_i8
+            .chunks(32)
+            .map(|b| b.iter().map(|&x| i32::from(x)).sum())
+            .collect();
+        let qhat_sums: Vec<i32> = q_sums.iter().zip(&q_scales).map(|(a, c)| a * c).collect();
+        let bias: Vec<i32> = q_sums.iter().map(|a| 128 * a).collect();
+
+        // Crafted candidate stream covering:
+        // - tile 0: 4 docs in 1 subtile (sub_mask popcnt == 1)
+        // - tile 1: 4 docs in 2 subtiles (sub_mask popcnt == 2, close to tile 0)
+        // - tile 5: 3 docs in 3 subtiles (sub_mask popcnt == 3, distant -> full tile)
+        // - tile 10: 5 docs in 4 subtiles (sub_mask popcnt == 4, distant -> full tile)
+        // - 7 isolated docs across distant tiles (one full 4-way group + remainder of 3)
+        // - trailing lookahead past `count` with close + duplicate-subtile + 4 distant tiles
+        let ids: Vec<usize> = vec![
+            0, 1, 2, 3, // tile 0, sub 0 only
+            16, 17, 28, 29, // tile 1, sub 0 + sub 3
+            80, 85, 90, // tile 5, sub 0 + 1 + 2 (full tile)
+            160, 165, 170, 175, 161, // tile 10, all 4 subtiles
+            // 7 isolated docs (tiles 12, 15, 18, 21, 2, 6, 13):
+            192, 241, 290, 339, 33, 97, 209,
+            // lookahead past count (duplicate subtiles + close + >=4 distant targets):
+            210, 211, 256, 257, 304, 352, 112, 144,
+        ];
+        // Test counts ending with isolated remainders of 0, 1, 2, and 3 docs.
+        for count in [16usize, 17, 18, 19, 20, 21, 22, 23] {
+            let mut want_full = vec![(0i64, 0u64); count];
+            score_filtered_tracked_opts(
+                SimdTier::scalar(),
+                EpilogueWidth::I64,
+                i64::MIN,
+                &ids,
+                0,
+                count,
+                n_blocks,
+                &codes,
+                &zps,
+                &steps,
+                &r_l2,
+                &d_hat_l2,
+                &q_i8,
+                &q_quads,
+                &q_scales,
+                &qhat_sums,
+                &bias,
+                7,
+                3,
+                &mut want_full,
+            );
+            // Mid-range threshold so some docs skip and some stay.
+            let mut vals: Vec<i64> = want_full.iter().map(|&(v, _)| v).collect();
+            vals.sort_unstable();
+            let mid_thresh = vals[vals.len() / 2];
+
+            for v_skip in [i64::MIN, mid_thresh] {
+                let mut want = vec![(0i64, 0u64); count];
+                score_filtered_tracked_opts(
+                    SimdTier::scalar(),
+                    EpilogueWidth::I64,
+                    v_skip,
+                    &ids,
+                    0,
+                    count,
+                    n_blocks,
+                    &codes,
+                    &zps,
+                    &steps,
+                    &r_l2,
+                    &d_hat_l2,
+                    &q_i8,
+                    &q_quads,
+                    &q_scales,
+                    &qhat_sums,
+                    &bias,
+                    7,
+                    3,
+                    &mut want,
+                );
+                for width in [EpilogueWidth::I64, EpilogueWidth::I32] {
+                    for tier in SimdTier::supported() {
+                        let mut got = vec![(0i64, 0u64); count];
+                        score_filtered_tracked_opts(
+                            tier, width, v_skip, &ids, 0, count, n_blocks, &codes, &zps, &steps,
+                            &r_l2, &d_hat_l2, &q_i8, &q_quads, &q_scales, &qhat_sums, &bias, 7, 3,
+                            &mut got,
+                        );
+                        assert_eq!(
+                            got, want,
+                            "n_blocks={n_blocks} count={count} width={width:?} v_skip={v_skip} tier={tier:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

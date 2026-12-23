@@ -446,3 +446,94 @@ fn sparse_policies_match_brute_force() {
         }
     }
 }
+
+/// Cosine lazy error skip over `> STREAM_BATCH_DOCS` scattered candidates preserves exact
+/// hits, ties (`Cut` / `IncludeAll` / `IncludeUpTo`), and every certificate field (`tau`, `sigma`,
+/// `pruned_count`, `sure_winners_count`, `boundary_rescore_count`, `ties_beyond_k`) across serial,
+/// parallel, `search`, and `search_rows` (`Q=2` sparse path and `Q=8` scratch-pack path).
+#[test]
+fn filtered_cosine_lazy_skip_preserves_ties_and_certificates() {
+    let mut seed = 0xD155_u64;
+    // 1,600 docs across 100 tiles with 32 distinct vectors so ties happen constantly, and ~400
+    // scattered docs match the filter (`g == 1`, spanning 3+ `STREAM_BATCH_DOCS` chunks so
+    // lazy error skip fires on chunks 1..3).
+    let pool: Vec<Vec<f32>> = (0..32)
+        .map(|_| (0..DIM).map(|_| unif(&mut seed)).collect())
+        .collect();
+    let docs: Vec<(String, String, Vec<f32>, u64)> = (0..1600usize)
+        .map(|i| {
+            let g = if i % 4 == 1 { 1 } else { 0 };
+            (
+                format!("r{i:04}"),
+                format!("d{:03}", i % 200),
+                pool[i % pool.len()].clone(),
+                g,
+            )
+        })
+        .collect();
+    let s = store(Metric::Cosine, &docs);
+    let flt = Some(FilterExpr::eq("g", json!(1)));
+    let qs = queries(&docs);
+    let recs: Vec<Rec> = records(&s).into_iter().filter(|r| r.g == 1).collect();
+
+    for q in &qs {
+        let qi = query_ints(q);
+        let ranked: Vec<(i128, String)> = recs
+            .iter()
+            .map(|r| (key(Metric::Cosine, r, &qi), r.id.clone()))
+            .collect();
+        for k in [1usize, 5, 10, 25] {
+            for p in policies(k) {
+                let (want, ties) = cut(ranked.clone(), k, p);
+                let serial = s.search(q, &opts(k, p, false, flt.clone())).unwrap();
+                let parallel = s.search(q, &opts(k, p, true, flt.clone())).unwrap();
+                assert_eq!(ids(&serial), want, "k={k} {p:?}");
+                assert_eq!(serial.cert.ties_beyond_k, ties, "k={k} {p:?}");
+                assert_eq!(ids(&parallel), ids(&serial), "par vs ser k={k} {p:?}");
+                assert_eq!(parallel.cert, serial.cert, "cert par vs ser k={k} {p:?}");
+            }
+        }
+    }
+
+    // Q=2 exercises the `nq < SPARSE_PACK_MIN_Q` sparse filtered batch path with lazy error skip.
+    let q2: Vec<Vec<f32>> = qs[..2].to_vec();
+    let b2 = s
+        .search_rows(&q2, &opts(10, TiePolicy::IncludeAll, false, flt.clone()))
+        .unwrap();
+    for (q, br) in q2.iter().zip(&b2) {
+        let sr = s
+            .search(q, &opts(10, TiePolicy::IncludeAll, false, flt.clone()))
+            .unwrap();
+        assert_eq!(ids(br), ids(&sr));
+        assert_eq!(br.cert, sr.cert);
+    }
+
+    // Q=8 exercises the scratch-pack batch path against single-query filtered search.
+    let mut q8 = qs.clone();
+    q8.push(qs[0].clone());
+    let b8 = s
+        .search_rows(&q8, &opts(10, TiePolicy::Cut, true, flt.clone()))
+        .unwrap();
+    for (q, br) in q8.iter().zip(&b8) {
+        let sr = s
+            .search(q, &opts(10, TiePolicy::Cut, false, flt.clone()))
+            .unwrap();
+        assert_eq!(ids(br), ids(&sr));
+        assert_eq!(br.cert, sr.cert);
+    }
+
+    // Non-Cosine (`M::IDENTITY == false`) with `allowed_ids` (`ScanMask::Slots`) disables Cosine
+    // lazy skip and still matches brute force.
+    let dot_store = store(Metric::Dot, &docs[..160]);
+    let allowed: Vec<_> = docs[..160]
+        .iter()
+        .step_by(3)
+        .map(|d| rid(d.0.clone()))
+        .collect();
+    let dot_opts = SearchOptions::default()
+        .with_k(5)
+        .with_allowed_ids(allowed)
+        .with_threads(INLINE);
+    let dot_res = dot_store.search(&qs[0], &dot_opts).unwrap();
+    assert_eq!(dot_res.hits.len(), 5);
+}

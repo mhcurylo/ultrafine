@@ -210,6 +210,8 @@ open Ultrafine Blur
 #print axioms finalize_same
 #print axioms streaming_eq_certify
 #print axioms lazy_skip_is_push
+#print axioms cosine_lazy_v_thresh_sound
+#print axioms cosine_lazy_skip_is_push
 
 -- `Ultrafine/Spec/*.lean`: headline theorems of the checked specification
 -- Spec/Interval
@@ -257,6 +259,8 @@ open Ultrafine Blur
 -- Spec/Streaming
 #print axioms Spec.streaming_certificate
 #print axioms Spec.lazy_skip_is_push
+#print axioms Spec.cosine_lazy_skip_is_push
+#print axioms Spec.cosine_lazy_v_thresh_sound
 -- Spec/Rrf
 #print axioms Spec.rrf_before_irrefl
 #print axioms Spec.rrf_before_trans

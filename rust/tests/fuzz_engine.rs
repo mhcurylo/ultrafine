@@ -11,8 +11,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use ultrafine_vec::simd::{
     BatchQuery, EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
-    dot_i16_i16_with_tier, dot_i16_le_bytes_with_tier, score_filtered_tracked_with_tier,
-    score_tiles_batch_tracked_with_tier, score_tiles_tracked_with_tier,
+    dot_i16_i16_with_tier, dot_i16_le_bytes_with_tier, score_filtered_tracked_opts,
+    score_filtered_tracked_with_tier, score_tiles_batch_tracked_with_tier,
+    score_tiles_tracked_with_tier,
 };
 use ultrafine_vec::{
     ExactVector, FieldIndexType, FilterExpr, FilterValue, HybridSearchOptions, ManualClock, Metric,
@@ -767,6 +768,36 @@ fn kernels_match_scalar_on_extreme_inputs() {
         for &tier in &tiers {
             for (q, w) in qs.iter().zip(&want) {
                 assert!(scan(tier, q) == *w, "seed {seed} {tier:?} single");
+                // Filtered `i32` epilogue matches scalar modulo 2^32 even on overflowing inputs.
+                let mut picked32 = vec![(0i64, 0u64); count];
+                score_filtered_tracked_opts(
+                    tier,
+                    EpilogueWidth::I32,
+                    i64::MIN,
+                    &ids,
+                    base,
+                    count,
+                    n_blocks,
+                    &codes,
+                    &zps,
+                    &steps,
+                    &r_l2,
+                    &d_hat,
+                    &q.q_i8,
+                    &q.quads,
+                    &q.scales,
+                    &q.sums,
+                    &q.bias,
+                    q.l2,
+                    q.res,
+                    &mut picked32,
+                );
+                let same =
+                    |(a, b): (&(i64, u64), &(i64, u64))| a.0 as i32 == b.0 as i32 && a.1 == b.1;
+                assert!(
+                    picked32.iter().zip(&w.1).all(same),
+                    "seed {seed} {tier:?} i32 filtered"
+                );
             }
             let views: Vec<BatchQuery<'_>> = qs
                 .iter()

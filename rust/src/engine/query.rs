@@ -4,8 +4,8 @@ use super::{VerifiedIndex, ceilsqrt_u64};
 use crate::error::{Result, UltrafineError};
 use crate::quant::FloatElem;
 use crate::simd::{
-    QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16,
-    score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
+    EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16,
+    score_filtered_tracked_opts, score_tiles_tracked_with_tier,
 };
 use crate::types::BLOCK_SIZE;
 
@@ -170,6 +170,43 @@ impl VerifiedIndex {
 
     #[allow(clippy::too_many_arguments)]
     #[inline]
+    pub(crate) fn score_filtered_into(
+        &self,
+        tier: SimdTier,
+        prepared: &PreparedQuery,
+        width: EpilogueWidth,
+        v_skip_thresh: i64,
+        allowed_ids: &[usize],
+        base: usize,
+        count: usize,
+        out: &mut [(i64, u64)],
+    ) {
+        score_filtered_tracked_opts(
+            tier,
+            width,
+            v_skip_thresh,
+            allowed_ids,
+            base,
+            count,
+            self.n_blocks,
+            &self.tile_codes,
+            &self.tile_zps,
+            &self.tile_steps,
+            &self.r_l2,
+            &self.d_hat_l2,
+            prepared.q_i8(),
+            prepared.q_quads.as_slice(),
+            prepared.q_scales.as_slice(),
+            prepared.qhat_sums.as_slice(),
+            prepared.bias_128.as_slice(),
+            prepared.q_l2,
+            prepared.q_res_l2,
+            out,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
     pub(crate) fn score_candidates_into(
         &self,
         tier: SimdTier,
@@ -206,26 +243,9 @@ impl VerifiedIndex {
                 );
             }
             Some(ids) => {
-                score_filtered_tracked_with_tier(
-                    tier,
-                    ids,
-                    base,
-                    count,
-                    self.n_blocks,
-                    &self.tile_codes,
-                    &self.tile_zps,
-                    &self.tile_steps,
-                    &self.r_l2,
-                    &self.d_hat_l2,
-                    prepared.q_i8(),
-                    prepared.q_quads.as_slice(),
-                    prepared.q_scales.as_slice(),
-                    prepared.qhat_sums.as_slice(),
-                    prepared.bias_128.as_slice(),
-                    prepared.q_l2,
-                    prepared.q_res_l2,
-                    out,
-                );
+                let width =
+                    EpilogueWidth::for_query(prepared.q_l2, prepared.q_res_l2, self.max_rd().1);
+                self.score_filtered_into(tier, prepared, width, i64::MIN, ids, base, count, out);
             }
         }
     }

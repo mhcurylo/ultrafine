@@ -1,5 +1,6 @@
 //! `aarch64` NEON single-query kernels and their tier dispatch helpers.
 
+use crate::simd::EpilogueWidth;
 use crate::simd::QUADS_PER_BLOCK;
 use crate::simd::SUBTILE_BLOCK_BYTES;
 use crate::simd::SUBTILE_DOCS;
@@ -9,7 +10,10 @@ use crate::simd::scalar::score_doc_in_tile_sdot_scalar;
 #[cfg(feature = "__internals")]
 use crate::simd::scalar::score_subtile4_sdot_scalar;
 use crate::simd::scalar::score_tile_sdot_scalar;
-use crate::simd::tile::prefetch_doc_in_tile;
+use crate::simd::tile::{
+    PrefetchTarget, SPARSE_PF_DIST, collect_prefetch_targets, emit_tracked, is_dense_at,
+    prefetch_doc_block, prefetch_tile_block,
+};
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
@@ -153,7 +157,7 @@ pub(super) unsafe fn dot_i16_le_bytes_neon(q: &[i16], doc_le_bytes: &[u8]) -> i6
 #[target_feature(enable = "dotprod")]
 #[allow(clippy::too_many_arguments, clippy::incompatible_msrv)]
 #[inline]
-unsafe fn score_tile_sdot_neon_dotprod(
+unsafe fn score_tile_sdot_neon_dotprod<const PF: bool>(
     n_blocks: usize,
     tile_codes: &[i8],
     tile_zps: &[i16],
@@ -162,6 +166,8 @@ unsafe fn score_tile_sdot_neon_dotprod(
     q_scales: &[i32],
     qhat_sums: &[i32],
     bias_128: &[i32],
+    pf_self: bool,
+    next_pf: &[PrefetchTarget],
     out: &mut [i64; TILE_DOCS],
 ) {
     use core::arch::aarch64::{
@@ -183,8 +189,22 @@ unsafe fn score_tile_sdot_neon_dotprod(
         let zp_base = tile_zps.as_ptr();
         let sp_base = tile_steps.as_ptr();
         let qq_base = q_quads.as_ptr();
+        let pf_dist = SPARSE_PF_DIST.min(n_blocks);
+        let tail_start = n_blocks - pf_dist;
 
         for b in 0..n_blocks {
+            if PF {
+                if b < tail_start {
+                    if pf_self {
+                        prefetch_tile_block(cp_base, zp_base, sp_base, b + pf_dist);
+                    }
+                } else {
+                    let nb = b - tail_start;
+                    for t in next_pf {
+                        prefetch_doc_block(t.cp, t.zp, t.sp, nb);
+                    }
+                }
+            }
             let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
             let p1 = p0.add(SUBTILE_BLOCK_BYTES);
             let p2 = p0.add(2 * SUBTILE_BLOCK_BYTES);
@@ -282,7 +302,7 @@ unsafe fn score_tile_sdot_neon_dotprod(
 #[target_feature(enable = "dotprod")]
 #[allow(clippy::too_many_arguments, clippy::incompatible_msrv)]
 #[inline]
-unsafe fn score_subtile4_sdot_neon_dotprod(
+unsafe fn score_subtile4_sdot_neon_dotprod<const PF: bool>(
     n_blocks: usize,
     tile_codes: &[i8],
     tile_zps: &[i16],
@@ -292,6 +312,8 @@ unsafe fn score_subtile4_sdot_neon_dotprod(
     q_scales: &[i32],
     qhat_sums: &[i32],
     bias_128: &[i32],
+    pf_self: bool,
+    next_pf: &[PrefetchTarget],
     out: &mut [i64; SUBTILE_DOCS],
 ) {
     use core::arch::aarch64::{
@@ -306,8 +328,22 @@ unsafe fn score_subtile4_sdot_neon_dotprod(
         let zp_base = tile_zps.as_ptr().add(sub * SUBTILE_DOCS);
         let sp_base = tile_steps.as_ptr().add(sub * SUBTILE_DOCS);
         let qq_base = q_quads.as_ptr();
+        let pf_dist = SPARSE_PF_DIST.min(n_blocks);
+        let tail_start = n_blocks - pf_dist;
 
         for b in 0..n_blocks {
+            if PF {
+                if b < tail_start {
+                    if pf_self {
+                        prefetch_doc_block(cp_base, zp_base, sp_base, b + pf_dist);
+                    }
+                } else {
+                    let nb = b - tail_start;
+                    for t in next_pf {
+                        prefetch_doc_block(t.cp, t.zp, t.sp, nb);
+                    }
+                }
+            }
             let p = cp_base.add(b * TILE_BLOCK_BYTES);
             let qq = qq_base.add(b * QUADS_PER_BLOCK);
             let mut a = vdupq_n_s32(0);
@@ -341,6 +377,150 @@ unsafe fn score_subtile4_sdot_neon_dotprod(
             acc1 = vmlal_high_s32(acc1, st, sd);
         }
 
+        vst1q_s64(out.as_mut_ptr(), acc0);
+        vst1q_s64(out.as_mut_ptr().add(2), acc1);
+    }
+}
+
+/// Score four isolated documents in parallel across arbitrary tiles, sharing query loads per
+/// block with 4 independent doc-parallel `vdotq_s32` chains + `vpaddq_s32` fold, branch-free
+/// rolling in-loop prefetch (`PF`), and `I32`/`I64` epilogue.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod")]
+#[allow(clippy::too_many_arguments, clippy::incompatible_msrv)]
+#[inline]
+unsafe fn score_4docs_sdot_neon_dotprod<const I32: bool, const PF: bool>(
+    n_blocks: usize,
+    cp: [*const i8; 4],
+    zp: [*const i16; 4],
+    sp: [*const u16; 4],
+    q_i8: &[i8],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+    next_pf: &[PrefetchTarget],
+    out: &mut [i64; SUBTILE_DOCS],
+) {
+    use core::arch::aarch64::{
+        vaddq_s32, vdotq_s32, vdupq_n_s32, vdupq_n_s64, vget_low_s32, vld1_s16, vld1_u16, vld1q_s8,
+        vld1q_s32, vmlal_high_s32, vmlal_s32, vmlaq_s32, vmovl_high_s32, vmovl_s16, vmovl_s32,
+        vmovl_u16, vmulq_n_s32, vpaddq_s32, vreinterpretq_s8_s32, vreinterpretq_s32_u32, vst1q_s64,
+    };
+    unsafe {
+        let mut acc32 = vdupq_n_s32(0);
+        let mut acc0 = vdupq_n_s64(0);
+        let mut acc1 = vdupq_n_s64(0);
+        let [cp0, cp1, cp2, cp3] = cp;
+        let [zp0, zp1, zp2, zp3] = zp;
+        let [sp0, sp1, sp2, sp3] = sp;
+        let qp_base = q_i8.as_ptr();
+        let pf_dist = SPARSE_PF_DIST.min(n_blocks);
+        let tail_start = n_blocks - pf_dist;
+        let zero = vdupq_n_s32(0);
+
+        macro_rules! load_doc_half {
+            ($p:expr, $off:expr) => {{
+                let c0 = core::ptr::read_unaligned($p.add($off) as *const i32);
+                let c1 = core::ptr::read_unaligned($p.add($off + 16) as *const i32);
+                let c2 = core::ptr::read_unaligned($p.add($off + 32) as *const i32);
+                let c3 = core::ptr::read_unaligned($p.add($off + 48) as *const i32);
+                vreinterpretq_s8_s32(vld1q_s32([c0, c1, c2, c3].as_ptr()))
+            }};
+        }
+
+        macro_rules! score_block {
+            ($b:expr) => {{
+                let qp = qp_base.add($b * 32);
+                let q_lo = vld1q_s8(qp);
+                let q_hi = vld1q_s8(qp.add(16));
+
+                let boff = $b * TILE_BLOCK_BYTES;
+                let p0 = cp0.add(boff);
+                let p1 = cp1.add(boff);
+                let p2 = cp2.add(boff);
+                let p3 = cp3.add(boff);
+
+                let a0 = vdotq_s32(
+                    vdotq_s32(zero, load_doc_half!(p0, 0), q_lo),
+                    load_doc_half!(p0, 64),
+                    q_hi,
+                );
+                let a1 = vdotq_s32(
+                    vdotq_s32(zero, load_doc_half!(p1, 0), q_lo),
+                    load_doc_half!(p1, 64),
+                    q_hi,
+                );
+                let a2 = vdotq_s32(
+                    vdotq_s32(zero, load_doc_half!(p2, 0), q_lo),
+                    load_doc_half!(p2, 64),
+                    q_hi,
+                );
+                let a3 = vdotq_s32(
+                    vdotq_s32(zero, load_doc_half!(p3, 0), q_lo),
+                    load_doc_half!(p3, 64),
+                    q_hi,
+                );
+
+                let dot4 = vpaddq_s32(vpaddq_s32(a0, a1), vpaddq_s32(a2, a3));
+                let d = vmulq_n_s32(
+                    vaddq_s32(dot4, vdupq_n_s32(*bias_128.get_unchecked($b))),
+                    *q_scales.get_unchecked($b),
+                );
+                let qh = vdupq_n_s32(*qhat_sums.get_unchecked($b));
+
+                let meta_off = $b * TILE_DOCS;
+                let z_arr = [
+                    *zp0.add(meta_off),
+                    *zp1.add(meta_off),
+                    *zp2.add(meta_off),
+                    *zp3.add(meta_off),
+                ];
+                let s_arr = [
+                    *sp0.add(meta_off),
+                    *sp1.add(meta_off),
+                    *sp2.add(meta_off),
+                    *sp3.add(meta_off),
+                ];
+                let zp_v = vmovl_s16(vld1_s16(z_arr.as_ptr()));
+                let st_v = vreinterpretq_s32_u32(vmovl_u16(vld1_u16(s_arr.as_ptr())));
+
+                if I32 {
+                    acc32 = vmlaq_s32(vmlaq_s32(acc32, zp_v, qh), st_v, d);
+                } else {
+                    acc0 = vmlal_s32(acc0, vget_low_s32(zp_v), vget_low_s32(qh));
+                    acc1 = vmlal_high_s32(acc1, zp_v, qh);
+                    acc0 = vmlal_s32(acc0, vget_low_s32(st_v), vget_low_s32(d));
+                    acc1 = vmlal_high_s32(acc1, st_v, d);
+                }
+            }};
+        }
+
+        if PF {
+            for b in 0..tail_start {
+                let pb = b + pf_dist;
+                prefetch_doc_block(cp0, zp0, sp0, pb);
+                prefetch_doc_block(cp1, zp1, sp1, pb);
+                prefetch_doc_block(cp2, zp2, sp2, pb);
+                prefetch_doc_block(cp3, zp3, sp3, pb);
+                score_block!(b);
+            }
+            for b in tail_start..n_blocks {
+                let nb = b - tail_start;
+                for t in next_pf {
+                    prefetch_doc_block(t.cp, t.zp, t.sp, nb);
+                }
+                score_block!(b);
+            }
+        } else {
+            for b in 0..n_blocks {
+                score_block!(b);
+            }
+        }
+
+        if I32 {
+            acc0 = vmovl_s32(vget_low_s32(acc32));
+            acc1 = vmovl_high_s32(acc32);
+        }
         vst1q_s64(out.as_mut_ptr(), acc0);
         vst1q_s64(out.as_mut_ptr().add(2), acc1);
     }
@@ -510,7 +690,7 @@ unsafe fn score_tiles_tracked_neon_dotprod(
             let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
             let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
             let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-            score_tile_sdot_neon_dotprod(
+            score_tile_sdot_neon_dotprod::<false>(
                 n_blocks,
                 tc,
                 tz,
@@ -519,6 +699,8 @@ unsafe fn score_tiles_tracked_neon_dotprod(
                 q_scales,
                 qhat_sums,
                 bias_128,
+                false,
+                &[],
                 &mut tile_vals,
             );
             let out_off = t * TILE_DOCS;
@@ -539,6 +721,9 @@ unsafe fn score_tiles_tracked_neon_dotprod(
 #[allow(clippy::too_many_arguments)]
 unsafe fn score_filtered_tracked_neon_dotprod(
     ids: &[usize],
+    count: usize,
+    width: EpilogueWidth,
+    v_skip_thresh: i64,
     n_blocks: usize,
     tile_code_stride: usize,
     tile_meta_stride: usize,
@@ -556,38 +741,245 @@ unsafe fn score_filtered_tracked_neon_dotprod(
     q_res_l2: u64,
     out: &mut [(i64, u64)],
 ) {
-    let count = ids.len();
+    let max_tiles = (tile_codes.len() / tile_code_stride)
+        .min(tile_zps.len() / tile_meta_stride)
+        .min(tile_steps.len() / tile_meta_stride);
     let mut tile_vals = [0i64; TILE_DOCS];
     let mut sub_vals = [0i64; SUBTILE_DOCS];
+    let mut next_pf = [PrefetchTarget::EMPTY; 4];
+    let mut iso = [(0usize, 0usize); 4];
+    let mut iso_len = 0usize;
+    let mut prev_tile = usize::MAX;
     let mut pos = 0usize;
+
+    let score_4 = |iso_ids: &[(usize, usize); 4],
+                   n_emit: usize,
+                   prev_t: usize,
+                   next_slice: &[PrefetchTarget],
+                   out: &mut [(i64, u64)]| unsafe {
+        let mut cp = [core::ptr::null::<i8>(); 4];
+        let mut zp = [core::ptr::null::<i16>(); 4];
+        let mut sp = [core::ptr::null::<u16>(); 4];
+        let mut pf_mask = 0u8;
+        let mut last_t = prev_t;
+        for k in 0..4 {
+            let id = iso_ids[k].1;
+            let tile = id / TILE_DOCS;
+            assert!(tile < max_tiles, "filtered doc tile out of bounds");
+            if k < n_emit && tile.abs_diff(last_t) > 2 {
+                pf_mask |= 1u8 << k;
+            }
+            last_t = tile;
+            let lane = id % TILE_DOCS;
+            let sub = lane >> 2;
+            let d = lane & 3;
+            cp[k] = tile_codes
+                .as_ptr()
+                .add(tile * tile_code_stride + sub * SUBTILE_BLOCK_BYTES + d * 4);
+            zp[k] = tile_zps.as_ptr().add(tile * tile_meta_stride + lane);
+            sp[k] = tile_steps.as_ptr().add(tile * tile_meta_stride + lane);
+        }
+        let mut vals = [0i64; SUBTILE_DOCS];
+        let do_pf = pf_mask != 0 || !next_slice.is_empty();
+        match (width, do_pf) {
+            (EpilogueWidth::I32, true) => score_4docs_sdot_neon_dotprod::<true, true>(
+                n_blocks, cp, zp, sp, q_i8, q_scales, qhat_sums, bias_128, next_slice, &mut vals,
+            ),
+            (EpilogueWidth::I32, false) => score_4docs_sdot_neon_dotprod::<true, false>(
+                n_blocks,
+                cp,
+                zp,
+                sp,
+                q_i8,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                &[],
+                &mut vals,
+            ),
+            (EpilogueWidth::I64, true) => score_4docs_sdot_neon_dotprod::<false, true>(
+                n_blocks, cp, zp, sp, q_i8, q_scales, qhat_sums, bias_128, next_slice, &mut vals,
+            ),
+            (EpilogueWidth::I64, false) => score_4docs_sdot_neon_dotprod::<false, false>(
+                n_blocks,
+                cp,
+                zp,
+                sp,
+                q_i8,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                &[],
+                &mut vals,
+            ),
+        }
+        for k in 0..n_emit {
+            let (out_idx, id) = iso_ids[k];
+            emit_tracked(
+                out,
+                out_idx,
+                id,
+                vals[k],
+                v_skip_thresh,
+                q_l2,
+                q_res_l2,
+                r_l2,
+                d_hat_l2,
+            );
+        }
+    };
+
+    let score_1 = |out_idx: usize, id: usize, out: &mut [(i64, u64)]| {
+        let tile = id / TILE_DOCS;
+        let v = unsafe {
+            score_doc_in_tile_sdot_neon_dotprod(
+                n_blocks,
+                &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride],
+                &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride],
+                &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride],
+                id % TILE_DOCS,
+                q_i8,
+                q_scales,
+                qhat_sums,
+                bias_128,
+            )
+        };
+        emit_tracked(
+            out,
+            out_idx,
+            id,
+            v,
+            v_skip_thresh,
+            q_l2,
+            q_res_l2,
+            r_l2,
+            d_hat_l2,
+        );
+    };
+
     unsafe {
         while pos < count {
             let first_id = ids[pos];
             let tile = first_id / TILE_DOCS;
             let mut run = 1usize;
+            let mut sub_mask = 1u8 << ((first_id % TILE_DOCS) >> 2);
             while pos + run < count && (ids[pos + run] / TILE_DOCS) == tile {
+                sub_mask |= 1u8 << ((ids[pos + run] % TILE_DOCS) >> 2);
                 run += 1;
             }
-            let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
-            let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-            let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
             if run >= 4 {
-                score_tile_sdot_neon_dotprod(
-                    n_blocks,
-                    tc,
-                    tz,
-                    ts,
-                    q_quads,
-                    q_scales,
-                    qhat_sums,
-                    bias_128,
-                    &mut tile_vals,
-                );
+                let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
+                let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+                let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+                let pf_self = tile.abs_diff(prev_tile) > 2;
+                let next_far =
+                    pos + run < ids.len() && (ids[pos + run] / TILE_DOCS).abs_diff(tile) > 2;
+                let n_next = if next_far {
+                    collect_prefetch_targets(
+                        ids,
+                        pos + run,
+                        tile,
+                        max_tiles,
+                        tile_code_stride,
+                        tile_meta_stride,
+                        tile_codes,
+                        tile_zps,
+                        tile_steps,
+                        &mut next_pf,
+                    )
+                } else {
+                    0
+                };
+                // On dense/sequential streams (`!pf_self && n_next == 0`), the hardware streamer
+                // already brings in the whole tile, so only a 1-subtile run beats `score_tile`.
+                let use_full_tile = sub_mask.count_ones() >= 3
+                    || (!pf_self && n_next == 0 && sub_mask.count_ones() >= 2);
+                if use_full_tile {
+                    if pf_self || n_next > 0 {
+                        score_tile_sdot_neon_dotprod::<true>(
+                            n_blocks,
+                            tc,
+                            tz,
+                            ts,
+                            q_quads,
+                            q_scales,
+                            qhat_sums,
+                            bias_128,
+                            pf_self,
+                            &next_pf[..n_next],
+                            &mut tile_vals,
+                        );
+                    } else {
+                        score_tile_sdot_neon_dotprod::<false>(
+                            n_blocks,
+                            tc,
+                            tz,
+                            ts,
+                            q_quads,
+                            q_scales,
+                            qhat_sums,
+                            bias_128,
+                            false,
+                            &[],
+                            &mut tile_vals,
+                        );
+                    }
+                } else {
+                    let mut m = sub_mask;
+                    while m != 0 {
+                        let sub = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let tail_pf = if m == 0 { &next_pf[..n_next] } else { &[] };
+                        if pf_self || !tail_pf.is_empty() {
+                            score_subtile4_sdot_neon_dotprod::<true>(
+                                n_blocks,
+                                tc,
+                                tz,
+                                ts,
+                                sub,
+                                q_quads,
+                                q_scales,
+                                qhat_sums,
+                                bias_128,
+                                pf_self,
+                                tail_pf,
+                                &mut sub_vals,
+                            );
+                        } else {
+                            score_subtile4_sdot_neon_dotprod::<false>(
+                                n_blocks,
+                                tc,
+                                tz,
+                                ts,
+                                sub,
+                                q_quads,
+                                q_scales,
+                                qhat_sums,
+                                bias_128,
+                                false,
+                                &[],
+                                &mut sub_vals,
+                            );
+                        }
+                        tile_vals[sub * SUBTILE_DOCS..(sub + 1) * SUBTILE_DOCS]
+                            .copy_from_slice(&sub_vals);
+                    }
+                }
                 for r in 0..run {
                     let id = ids[pos + r];
-                    let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-                    out[pos + r] = (tile_vals[id % TILE_DOCS], err);
+                    emit_tracked(
+                        out,
+                        pos + r,
+                        id,
+                        tile_vals[id % TILE_DOCS],
+                        v_skip_thresh,
+                        q_l2,
+                        q_res_l2,
+                        r_l2,
+                        d_hat_l2,
+                    );
                 }
+                prev_tile = tile;
                 pos += run;
             } else {
                 let sub_id = first_id / SUBTILE_DOCS;
@@ -597,47 +989,175 @@ unsafe fn score_filtered_tracked_neon_dotprod(
                 }
                 if sub_run >= 2 {
                     let sub = (first_id % TILE_DOCS) / SUBTILE_DOCS;
-                    score_subtile4_sdot_neon_dotprod(
-                        n_blocks,
-                        tc,
-                        tz,
-                        ts,
-                        sub,
-                        q_quads,
-                        q_scales,
-                        qhat_sums,
-                        bias_128,
-                        &mut sub_vals,
-                    );
-                    for r in 0..sub_run {
-                        let id = ids[pos + r];
-                        let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-                        out[pos + r] = (sub_vals[id % SUBTILE_DOCS], err);
-                    }
-                    pos += sub_run;
-                } else {
-                    const PF: usize = 2;
-                    if pos + PF < count {
-                        prefetch_doc_in_tile(
-                            n_blocks,
+                    let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
+                    let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+                    let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+                    let next_far = pos + sub_run < ids.len()
+                        && (ids[pos + sub_run] / TILE_DOCS).abs_diff(tile) > 2;
+                    let n_next = if next_far {
+                        collect_prefetch_targets(
+                            ids,
+                            pos + sub_run,
+                            tile,
+                            max_tiles,
                             tile_code_stride,
                             tile_meta_stride,
                             tile_codes,
                             tile_zps,
                             tile_steps,
-                            tile,
-                            ids[pos + PF],
+                            &mut next_pf,
+                        )
+                    } else {
+                        0
+                    };
+                    let pf_self = tile.abs_diff(prev_tile) > 2;
+                    if pf_self || n_next > 0 {
+                        score_subtile4_sdot_neon_dotprod::<true>(
+                            n_blocks,
+                            tc,
+                            tz,
+                            ts,
+                            sub,
+                            q_quads,
+                            q_scales,
+                            qhat_sums,
+                            bias_128,
+                            pf_self,
+                            &next_pf[..n_next],
+                            &mut sub_vals,
+                        );
+                    } else {
+                        score_subtile4_sdot_neon_dotprod::<false>(
+                            n_blocks,
+                            tc,
+                            tz,
+                            ts,
+                            sub,
+                            q_quads,
+                            q_scales,
+                            qhat_sums,
+                            bias_128,
+                            false,
+                            &[],
+                            &mut sub_vals,
                         );
                     }
-                    let lane = first_id % TILE_DOCS;
-                    let v = score_doc_in_tile_sdot_neon_dotprod(
-                        n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
-                    );
-                    let err =
-                        q_res_l2 * (d_hat_l2[first_id] as u64) + q_l2 * (r_l2[first_id] as u64);
-                    out[pos] = (v, err);
+                    for r in 0..sub_run {
+                        let id = ids[pos + r];
+                        emit_tracked(
+                            out,
+                            pos + r,
+                            id,
+                            sub_vals[id % SUBTILE_DOCS],
+                            v_skip_thresh,
+                            q_l2,
+                            q_res_l2,
+                            r_l2,
+                            d_hat_l2,
+                        );
+                    }
+                    prev_tile = tile;
+                    pos += sub_run;
+                } else if is_dense_at(ids, pos) {
+                    score_1(pos, first_id, out);
+                    prev_tile = tile;
                     pos += 1;
+                } else {
+                    iso[iso_len] = (pos, first_id);
+                    iso_len += 1;
+                    pos += 1;
+                    if iso_len == 4 {
+                        let cur_tile = iso[3].1 / TILE_DOCS;
+                        let next_far =
+                            pos < ids.len() && (ids[pos] / TILE_DOCS).abs_diff(cur_tile) > 2;
+                        let n_next = if next_far {
+                            collect_prefetch_targets(
+                                ids,
+                                pos,
+                                cur_tile,
+                                max_tiles,
+                                tile_code_stride,
+                                tile_meta_stride,
+                                tile_codes,
+                                tile_zps,
+                                tile_steps,
+                                &mut next_pf,
+                            )
+                        } else {
+                            0
+                        };
+                        score_4(&iso, 4, prev_tile, &next_pf[..n_next], out);
+                        prev_tile = cur_tile;
+                        iso_len = 0;
+                    }
                 }
+            }
+        }
+        if iso_len > 0 {
+            let cur_tile = iso[iso_len - 1].1 / TILE_DOCS;
+            let next_far = count < ids.len() && (ids[count] / TILE_DOCS).abs_diff(cur_tile) > 2;
+            let n_next = if next_far {
+                collect_prefetch_targets(
+                    ids,
+                    count,
+                    cur_tile,
+                    max_tiles,
+                    tile_code_stride,
+                    tile_meta_stride,
+                    tile_codes,
+                    tile_zps,
+                    tile_steps,
+                    &mut next_pf,
+                )
+            } else {
+                0
+            };
+            let mut last = prev_tile;
+            let near = iso[..iso_len].iter().all(|&(_, id)| {
+                let t = id / TILE_DOCS;
+                t.abs_diff(core::mem::replace(&mut last, t)) <= 2
+            });
+            if near && n_next == 0 {
+                for &(out_idx, id) in &iso[..iso_len] {
+                    score_1(out_idx, id, out);
+                }
+            } else if iso_len == 1 {
+                let (out_idx, id) = iso[0];
+                let tile = id / TILE_DOCS;
+                let sub = (id % TILE_DOCS) / SUBTILE_DOCS;
+                let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
+                let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+                let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
+                score_subtile4_sdot_neon_dotprod::<true>(
+                    n_blocks,
+                    tc,
+                    tz,
+                    ts,
+                    sub,
+                    q_quads,
+                    q_scales,
+                    qhat_sums,
+                    bias_128,
+                    tile.abs_diff(prev_tile) > 2,
+                    &next_pf[..n_next],
+                    &mut sub_vals,
+                );
+                emit_tracked(
+                    out,
+                    out_idx,
+                    id,
+                    sub_vals[id % SUBTILE_DOCS],
+                    v_skip_thresh,
+                    q_l2,
+                    q_res_l2,
+                    r_l2,
+                    d_hat_l2,
+                );
+            } else {
+                for k in iso_len..4 {
+                    iso[k] = iso[0];
+                }
+                score_4(&iso, iso_len, prev_tile, &next_pf[..n_next], out);
             }
         }
     }
@@ -665,8 +1185,17 @@ pub(super) unsafe fn score_tile_sdot_neon_dispatch(
 ) {
     if dotprod {
         unsafe {
-            score_tile_sdot_neon_dotprod(
-                n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, bias_128,
+            score_tile_sdot_neon_dotprod::<false>(
+                n_blocks,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                false,
+                &[],
                 out,
             );
         }
@@ -701,9 +1230,19 @@ pub(super) unsafe fn score_subtile4_sdot_neon_dispatch(
 ) {
     if dotprod {
         unsafe {
-            score_subtile4_sdot_neon_dotprod(
-                n_blocks, tile_codes, tile_zps, tile_steps, sub, q_quads, q_scales, qhat_sums,
-                bias_128, out,
+            score_subtile4_sdot_neon_dotprod::<false>(
+                n_blocks,
+                tile_codes,
+                tile_zps,
+                tile_steps,
+                sub,
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                false,
+                &[],
+                out,
             );
         }
     } else {
@@ -839,6 +1378,9 @@ pub(super) unsafe fn score_tiles_tracked_neon_dispatch(
 pub(super) unsafe fn score_filtered_tracked_neon_dispatch(
     dotprod: bool,
     ids: &[usize],
+    count: usize,
+    width: EpilogueWidth,
+    v_skip_thresh: i64,
     n_blocks: usize,
     tile_code_stride: usize,
     tile_meta_stride: usize,
@@ -860,6 +1402,9 @@ pub(super) unsafe fn score_filtered_tracked_neon_dispatch(
         unsafe {
             score_filtered_tracked_neon_dotprod(
                 ids,
+                count,
+                width,
+                v_skip_thresh,
                 n_blocks,
                 tile_code_stride,
                 tile_meta_stride,
@@ -879,8 +1424,8 @@ pub(super) unsafe fn score_filtered_tracked_neon_dispatch(
             );
         }
     } else {
-        let _ = q_quads;
-        for (pos, &id) in ids.iter().enumerate() {
+        let _ = (q_quads, width);
+        for (pos, &id) in ids.iter().take(count).enumerate() {
             let tile = id / TILE_DOCS;
             let lane = id % TILE_DOCS;
             let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
@@ -889,8 +1434,17 @@ pub(super) unsafe fn score_filtered_tracked_neon_dispatch(
             let v = score_doc_in_tile_sdot_scalar(
                 n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
             );
-            let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-            out[pos] = (v, err);
+            emit_tracked(
+                out,
+                pos,
+                id,
+                v,
+                v_skip_thresh,
+                q_l2,
+                q_res_l2,
+                r_l2,
+                d_hat_l2,
+            );
         }
     }
 }

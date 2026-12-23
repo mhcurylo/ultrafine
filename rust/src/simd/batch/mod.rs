@@ -62,15 +62,27 @@ pub enum EpilogueWidth {
 }
 
 impl EpilogueWidth {
-    /// The narrowest width that is exact for `queries` against docs with `||d_hat|| <=
+    /// The narrowest width that is exact for one query against docs with `||d_hat|| <=
     /// max_d_hat_l2`. By Cauchy-Schwarz and `||q_hat|| <= ||q|| + ||q - q_hat||`,
     /// `|v| <= (q_l2 + q_res_l2) * max_d_hat_l2` (Lean `score_natAbs_le`); no row or query has
     /// to be a unit vector.
+    #[inline]
+    #[must_use]
+    pub const fn for_query(q_l2: u64, q_res_l2: u64, max_d_hat_l2: u32) -> Self {
+        if (q_l2 as u128 + q_res_l2 as u128) * (max_d_hat_l2 as u128) < 1 << 31 {
+            Self::I32
+        } else {
+            Self::I64
+        }
+    }
+
+    /// The narrowest width that is exact for every query in `queries` against docs with
+    /// `||d_hat|| <= max_d_hat_l2`.
     #[must_use]
     pub fn for_norms(queries: &[BatchQuery<'_>], max_d_hat_l2: u32) -> Self {
-        let fits = queries.iter().all(|q| {
-            (u128::from(q.q_l2) + u128::from(q.q_res_l2)) * u128::from(max_d_hat_l2) < 1 << 31
-        });
+        let fits = queries
+            .iter()
+            .all(|q| Self::for_query(q.q_l2, q.q_res_l2, max_d_hat_l2) == Self::I32);
         if fits { Self::I32 } else { Self::I64 }
     }
 }

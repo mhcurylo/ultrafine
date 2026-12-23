@@ -5,7 +5,7 @@ use crate::simd::SUBTILE_BLOCK_BYTES;
 use crate::simd::SUBTILE_DOCS;
 use crate::simd::TILE_BLOCK_BYTES;
 use crate::simd::TILE_DOCS;
-use crate::simd::tile::prefetch_doc_in_tile;
+use crate::simd::tile::{emit_tracked, prefetch_doc_in_tile};
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
@@ -470,6 +470,8 @@ pub(super) unsafe fn score_tiles_tracked_avx2(
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn score_filtered_tracked_avx2(
     ids: &[usize],
+    count: usize,
+    v_skip_thresh: i64,
     n_blocks: usize,
     tile_code_stride: usize,
     tile_meta_stride: usize,
@@ -487,7 +489,6 @@ pub(super) unsafe fn score_filtered_tracked_avx2(
     q_res_l2: u64,
     out: &mut [(i64, u64)],
 ) {
-    let count = ids.len();
     let mut tile_vals = [0i64; TILE_DOCS];
     let mut sub_vals = [0i64; SUBTILE_DOCS];
     let mut pos = 0usize;
@@ -495,84 +496,99 @@ pub(super) unsafe fn score_filtered_tracked_avx2(
         let first_id = ids[pos];
         let tile = first_id / TILE_DOCS;
         let mut run = 1usize;
+        let mut sub_mask = 1u8 << ((first_id % TILE_DOCS) >> 2);
         while pos + run < count && (ids[pos + run] / TILE_DOCS) == tile {
+            sub_mask |= 1u8 << ((ids[pos + run] % TILE_DOCS) >> 2);
             run += 1;
         }
         let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
         let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-        if run >= 4 {
-            unsafe {
-                score_tile_sdot_avx2(
-                    n_blocks,
-                    tc,
-                    tz,
-                    ts,
-                    q_quads,
-                    q_scales,
-                    qhat_sums,
-                    bias_128,
-                    &mut tile_vals,
-                );
-            }
-            for r in 0..run {
-                let id = ids[pos + r];
-                let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-                out[pos + r] = (tile_vals[id % TILE_DOCS], err);
-            }
-            pos += run;
-        } else {
-            let sub_id = first_id / SUBTILE_DOCS;
-            let mut sub_run = 1usize;
-            while pos + sub_run < count && (ids[pos + sub_run] / SUBTILE_DOCS) == sub_id {
-                sub_run += 1;
-            }
-            if sub_run >= 2 {
-                let sub = (first_id % TILE_DOCS) / SUBTILE_DOCS;
+        if run >= 2 {
+            if sub_mask.count_ones() >= 3 {
                 unsafe {
-                    score_subtile4_sdot_avx2(
+                    score_tile_sdot_avx2(
                         n_blocks,
                         tc,
                         tz,
                         ts,
-                        sub,
                         q_quads,
                         q_scales,
                         qhat_sums,
                         bias_128,
-                        &mut sub_vals,
+                        &mut tile_vals,
                     );
                 }
-                for r in 0..sub_run {
-                    let id = ids[pos + r];
-                    let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-                    out[pos + r] = (sub_vals[id % SUBTILE_DOCS], err);
-                }
-                pos += sub_run;
             } else {
-                const PF: usize = 2;
-                if pos + PF < count {
-                    prefetch_doc_in_tile(
-                        n_blocks,
-                        tile_code_stride,
-                        tile_meta_stride,
-                        tile_codes,
-                        tile_zps,
-                        tile_steps,
-                        tile,
-                        ids[pos + PF],
-                    );
+                let mut m = sub_mask;
+                while m != 0 {
+                    let sub = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    unsafe {
+                        score_subtile4_sdot_avx2(
+                            n_blocks,
+                            tc,
+                            tz,
+                            ts,
+                            sub,
+                            q_quads,
+                            q_scales,
+                            qhat_sums,
+                            bias_128,
+                            &mut sub_vals,
+                        );
+                    }
+                    tile_vals[sub * SUBTILE_DOCS..(sub + 1) * SUBTILE_DOCS]
+                        .copy_from_slice(&sub_vals);
                 }
-                let lane = first_id % TILE_DOCS;
-                let v = unsafe {
-                    score_doc_in_tile_sdot_avx2(
-                        n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
-                    )
-                };
-                let err = q_res_l2 * (d_hat_l2[first_id] as u64) + q_l2 * (r_l2[first_id] as u64);
-                out[pos] = (v, err);
-                pos += 1;
             }
+            for r in 0..run {
+                let id = ids[pos + r];
+                emit_tracked(
+                    out,
+                    pos + r,
+                    id,
+                    tile_vals[id % TILE_DOCS],
+                    v_skip_thresh,
+                    q_l2,
+                    q_res_l2,
+                    r_l2,
+                    d_hat_l2,
+                );
+            }
+            pos += run;
+        } else {
+            const PF: usize = 2;
+            if pos + PF < ids.len() {
+                prefetch_doc_in_tile(
+                    n_blocks,
+                    tile_code_stride,
+                    tile_meta_stride,
+                    tile_codes,
+                    tile_zps,
+                    tile_steps,
+                    tile,
+                    ids[pos + PF],
+                );
+            }
+            let lane = first_id % TILE_DOCS;
+            let v = unsafe {
+                score_doc_in_tile_sdot_avx2(
+                    n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
+                )
+            };
+            emit_tracked(
+                out,
+                pos,
+                first_id,
+                v,
+                v_skip_thresh,
+                q_l2,
+                q_res_l2,
+                r_l2,
+                d_hat_l2,
+            );
+            pos += 1;
         }
     }
 }

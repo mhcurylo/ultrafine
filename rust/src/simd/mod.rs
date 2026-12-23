@@ -782,11 +782,63 @@ pub fn score_tiles_tracked_with_tier(
     }
 }
 
-/// Score a filtered slice `allowed_ids[base..base + count]` by coalescing consecutive IDs within
-/// the same 16-doc tile or 4-doc sub-stripe and dispatching sparse outliers to `score_doc_in_tile_sdot`.
+/// Score a filtered slice `allowed_ids[base..base + count]` with default exact `i64` epilogue
+/// and no lazy error skip.
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "__internals")]
 pub fn score_filtered_tracked_with_tier(
     tier: SimdTier,
+    allowed_ids: &[usize],
+    base: usize,
+    count: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    q_i8: &[i8],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+    q_l2: u64,
+    q_res_l2: u64,
+    out: &mut [(i64, u64)],
+) {
+    score_filtered_tracked_opts(
+        tier,
+        EpilogueWidth::I64,
+        i64::MIN,
+        allowed_ids,
+        base,
+        count,
+        n_blocks,
+        tile_codes,
+        tile_zps,
+        tile_steps,
+        r_l2,
+        d_hat_l2,
+        q_i8,
+        q_quads,
+        q_scales,
+        qhat_sums,
+        bias_128,
+        q_l2,
+        q_res_l2,
+        out,
+    );
+}
+
+/// Score a filtered slice `allowed_ids[base..base + count]` (reading `allowed_ids[base + count..]`
+/// only as prefetch lookahead) using subtile-aware dispatch, 4-way interleaved isolated gathers,
+/// rolling in-loop prefetch, `width` epilogue selection, and optional Cosine lazy error skip
+/// (`v < v_skip_thresh` emits `(i64::MIN, 0)` without reading `r_l2`/`d_hat_l2`).
+#[allow(clippy::too_many_arguments)]
+pub fn score_filtered_tracked_opts(
+    tier: SimdTier,
+    width: EpilogueWidth,
+    v_skip_thresh: i64,
     allowed_ids: &[usize],
     base: usize,
     count: usize,
@@ -816,7 +868,8 @@ pub fn score_filtered_tracked_with_tier(
         return;
     }
 
-    let ids = &allowed_ids[base..base + count];
+    // Keep lookahead past `base + count` visible to the rolling prefetcher across batch boundaries.
+    let ids = &allowed_ids[base..];
     let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
     let tile_meta_stride = n_blocks * TILE_DOCS;
 
@@ -824,6 +877,9 @@ pub fn score_filtered_tracked_with_tier(
     if avx512::try_score_filtered_tracked_avx512vnni(
         tier,
         ids,
+        count,
+        width,
+        v_skip_thresh,
         n_blocks,
         tile_code_stride,
         tile_meta_stride,
@@ -836,6 +892,7 @@ pub fn score_filtered_tracked_with_tier(
         q_quads,
         q_scales,
         qhat_sums,
+        bias_128,
         q_l2,
         q_res_l2,
         &mut out[..count],
@@ -848,6 +905,9 @@ pub fn score_filtered_tracked_with_tier(
             score_filtered_tracked_neon_dispatch(
                 tier.has_dotprod(),
                 ids,
+                count,
+                width,
+                v_skip_thresh,
                 n_blocks,
                 tile_code_stride,
                 tile_meta_stride,
@@ -870,6 +930,8 @@ pub fn score_filtered_tracked_with_tier(
         TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
             score_filtered_tracked_avx2(
                 ids,
+                count,
+                v_skip_thresh,
                 n_blocks,
                 tile_code_stride,
                 tile_meta_stride,
@@ -889,6 +951,7 @@ pub fn score_filtered_tracked_with_tier(
             );
         },
         TierKind::Scalar => {
+            let _ = width;
             let mut tile_vals = [0i64; TILE_DOCS];
             let mut sub_vals = [0i64; SUBTILE_DOCS];
             let mut pos = 0usize;
@@ -896,66 +959,80 @@ pub fn score_filtered_tracked_with_tier(
                 let first_id = ids[pos];
                 let tile = first_id / TILE_DOCS;
                 let mut run = 1usize;
+                let mut sub_mask = 1u8 << ((first_id % TILE_DOCS) >> 2);
                 while pos + run < count && (ids[pos + run] / TILE_DOCS) == tile {
+                    sub_mask |= 1u8 << ((ids[pos + run] % TILE_DOCS) >> 2);
                     run += 1;
                 }
                 let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
                 let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
                 let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-                if run >= 4 {
-                    score_tile_sdot_scalar(
-                        n_blocks,
-                        tc,
-                        tz,
-                        ts,
-                        q_i8,
-                        q_scales,
-                        qhat_sums,
-                        bias_128,
-                        &mut tile_vals,
-                    );
-                    for r in 0..run {
-                        let id = ids[pos + r];
-                        let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-                        out[pos + r] = (tile_vals[id % TILE_DOCS], err);
-                    }
-                    pos += run;
-                } else {
-                    let sub_id = first_id / SUBTILE_DOCS;
-                    let mut sub_run = 1usize;
-                    while pos + sub_run < count && (ids[pos + sub_run] / SUBTILE_DOCS) == sub_id {
-                        sub_run += 1;
-                    }
-                    if sub_run >= 2 {
-                        let sub = (first_id % TILE_DOCS) / SUBTILE_DOCS;
-                        score_subtile4_sdot_scalar(
+                if run >= 2 {
+                    if sub_mask.count_ones() >= 3 {
+                        score_tile_sdot_scalar(
                             n_blocks,
                             tc,
                             tz,
                             ts,
-                            sub,
                             q_i8,
                             q_scales,
                             qhat_sums,
                             bias_128,
-                            &mut sub_vals,
+                            &mut tile_vals,
                         );
-                        for r in 0..sub_run {
-                            let id = ids[pos + r];
-                            let err = q_res_l2 * (d_hat_l2[id] as u64) + q_l2 * (r_l2[id] as u64);
-                            out[pos + r] = (sub_vals[id % SUBTILE_DOCS], err);
-                        }
-                        pos += sub_run;
                     } else {
-                        let lane = first_id % TILE_DOCS;
-                        let v = score_doc_in_tile_sdot_scalar(
-                            n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
-                        );
-                        let err =
-                            q_res_l2 * (d_hat_l2[first_id] as u64) + q_l2 * (r_l2[first_id] as u64);
-                        out[pos] = (v, err);
-                        pos += 1;
+                        let mut m = sub_mask;
+                        while m != 0 {
+                            let sub = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            score_subtile4_sdot_scalar(
+                                n_blocks,
+                                tc,
+                                tz,
+                                ts,
+                                sub,
+                                q_i8,
+                                q_scales,
+                                qhat_sums,
+                                bias_128,
+                                &mut sub_vals,
+                            );
+                            tile_vals[sub * SUBTILE_DOCS..(sub + 1) * SUBTILE_DOCS]
+                                .copy_from_slice(&sub_vals);
+                        }
                     }
+                    for r in 0..run {
+                        let id = ids[pos + r];
+                        tile::emit_tracked(
+                            &mut out[..count],
+                            pos + r,
+                            id,
+                            tile_vals[id % TILE_DOCS],
+                            v_skip_thresh,
+                            q_l2,
+                            q_res_l2,
+                            r_l2,
+                            d_hat_l2,
+                        );
+                    }
+                    pos += run;
+                } else {
+                    let lane = first_id % TILE_DOCS;
+                    let v = score_doc_in_tile_sdot_scalar(
+                        n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums, bias_128,
+                    );
+                    tile::emit_tracked(
+                        &mut out[..count],
+                        pos,
+                        first_id,
+                        v,
+                        v_skip_thresh,
+                        q_l2,
+                        q_res_l2,
+                        r_l2,
+                        d_hat_l2,
+                    );
+                    pos += 1;
                 }
             }
         }

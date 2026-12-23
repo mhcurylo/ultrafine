@@ -1130,3 +1130,18 @@ Amends D-122 and D-160, whose **Revive if** asks for a win over `threads=1` at e
 **Known costs:** At 16 callers p50 is up to 1.25x the default's (c4, 100k). `threads=1` stays better at 2 callers on c4d (coalesced: 0.95x QPS, 1.55x p99). Separate worker processes gain nothing.
 **Kill test:** c4a, c4d and c4, arXiv 100k and 1M, against the default of the same build. Keep if all hold: (1) hits, score bits and certificates equal a lone search; (2) closed loop: one caller within 1.05x on p50 and p99, p99 no worse at 2 to 16 callers, p50 at most 1.30x, QPS `>= 0.9x` of `threads=1`; (3) fixed-rate load at 50, 80 and 95% of the default's capacity: p50 and p99 at most 1.10x; (4) mixed load at the same rates: filtered p50 and p99 at most 1.10x. The bounds in (2) were set with D-160's results known; (3) and (4) are unmeasured.
 **Refs:** `bench/kill_search_coalesce.py`, `crates/rig-ultrafine/src/coalesce.rs`; D-026, D-057, D-074, D-121, D-122, D-160.
+
+## D-162 IMPLEMENTED: Isolated filtered docs are scored four at a time with rolling prefetch, with a known loss on busy AMD cores (2026-12-23)
+Closes D-155 and waives its rule that no cell may be more than 2% slower. Amends D-078 and D-083.
+**Decision:** On AVX-512 VNNI and NEON `dotprod`, `Q=1` and `Q=2` filtered scans score isolated docs in groups of 4 with an `i32` epilogue where D-154's bound holds, and prefetch 6 blocks ahead into L1, on into the next docs. Cosine skips the error term of a doc whose score plus the largest error is below the cutoff (proved in Lean). Isolated docs keep the single-doc kernel where the next 8 allowed ids average at least one per 6 slots. `Q >= 3` packing is unchanged. No format, result or certificate change.
+**Why:** `main` at `79a0243` against this change, arXiv × 768, 1M docs, random filter, `Q=1` p50, 5 alternating rounds: 1% at 1T: c4a 1.40x, c4d 1.44x, c4 1.13x; 1% on all cores: 1.40x, 0.92x, 1.16x; m = 1,024 at 1T: 1.42x, 1.41x, 1.26x (`main` varied by 25% on c4). Hits, raw scores and certificates are identical. A scattered 1% filter is where we trail Qdrant Edge exact, and the user prefers a moderate gain everywhere to a large one in one place.
+**Known costs:** c4d with 4 busy cores at 1M: 0.92x at 1%, 0.95x at 5%, 0.94x with one caller per core at 1%. c4 at 100k, 10%, `Q=2`: 0.88x (noisy).
+**Rejected:** no rolling prefetch: c4d with 4 busy cores returns to 0.98x to 0.99x, but its 1T gain at 1% falls to 1.14x and c4 loses its gain. NTA hints, L2 hints at 6 or 12 blocks, and L1 hints at 2 or 3 blocks: the c4d loss stays. Rolling prefetch in the `Q >= 3` packer: 0.89x on c4d at `Q=8` with 4 threads. `subtile4` for dense isolated docs: 0.95x on c4 at 1M and 25%, against 0.98x.
+**Not measured:** AVX2, where filtered docs that share a tile are now scored by subtile.
+**Refs:** `SPARSE_PF_DIST` and `is_dense_at` in `rust/src/simd/tile.rs`, `score_4docs_sdot_*` in `rust/src/simd/{neon,avx512}.rs`, `cosine_lazy_skip_is_push` in `lean/Ultrafine/Guard/Streaming.lean`; D-154.
+
+## D-163 KILLED: Prefetching every code block of the next doc in one burst (2026-12-23)
+Closes D-144.
+**Decision:** Do not ship D-144's burst prefetch.
+**Why:** Its rule needs `>= 10%` at 1M for m = 1,024 and 10,000. Against `main` at `79a0243`, `Q=1` at 1T, 3 alternating rounds: c4a 0.98x and 0.96x, c4d 1.01x and 1.03x, c4 1.03x and 1.06x. On all cores at m = 10,000, c4a is 0.95x and c4d 0.97x. The M5 gain (1.26x and 1.18x) does not carry over. D-162 is faster on all three VMs at 1T.
+**Refs:** D-148, D-162.

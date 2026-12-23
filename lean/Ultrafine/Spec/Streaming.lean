@@ -105,4 +105,16 @@ theorem lazy_skip_is_push (m : MetricKind) (s : Nat) (v : Int) (e : Nat) (k i : 
     (hs : step.skip = true) : st.push k (i, ⟨step.cq, step.rq2⟩) = st :=
   Ultrafine.lazy_skip_is_push m s v e k i st step h hs
 
+/-- Cosine (identity map): when `e ≤ eMax` and `v + eMax < cut`, skipping the per-document error
+    load leaves the accumulator identical to `push`. -/
+theorem cosine_lazy_skip_is_push (v : Int) (e eMax k i : Nat) (st : Stream)
+    (he : e ≤ eMax) (hc : below (v + Int.ofNat eMax) st.cut = true) :
+    st.push k (i, ⟨v, e⟩) = st :=
+  Ultrafine.cosine_lazy_skip_is_push v e eMax k i st he hc
+
+/-- Cosine threshold form: `v < c - eMax` implies `v + eMax < c`. -/
+theorem cosine_lazy_v_thresh_sound (v c : Int) (eMax : Nat)
+    (h : v < c - Int.ofNat eMax) : v + Int.ofNat eMax < c :=
+  Ultrafine.cosine_lazy_v_thresh_sound v c eMax h
+
 end Ultrafine.Spec

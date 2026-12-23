@@ -1207,4 +1207,32 @@ theorem lazy_skip_is_push (m : MetricKind) (s : Nat) (v : Int) (e : Nat) (k i : 
     unfold Stream.push
     rw [hb]
 
+/-- Cosine (identity map): when `v < c - eMax`, `v + eMax < c`. -/
+theorem cosine_lazy_v_thresh_sound (v c : Int) (eMax : Nat)
+    (h : v < c - Int.ofNat eMax) : v + Int.ofNat eMax < c := by
+  have h1 := int_add_lt_add_right h (Int.ofNat eMax)
+  rw [int_sub_add_cancel] at h1
+  exact h1
+
+/-- Cosine (identity map): skipping a document whose per-document error satisfies `e ≤ eMax`
+    and `v + eMax < cut` leaves the streaming accumulator identical to `push`, so the certificate
+    (`sure_winners`, `boundary`, `tau`, `sigma`, `pruned_count`) is unchanged. -/
+theorem cosine_lazy_skip_is_push (v : Int) (e eMax k i : Nat) (st : Stream)
+    (he : e ≤ eMax) (hc : below (v + Int.ofNat eMax) st.cut = true) :
+    st.push k (i, ⟨v, e⟩) = st := by
+  cases hcut : st.cut with
+  | none =>
+    rw [hcut] at hc
+    exact Bool.noConfusion hc
+  | some c =>
+    rw [hcut] at hc
+    have hlt : v + Int.ofNat eMax < c := of_decide_eq_true hc
+    have hle : v + Int.ofNat e ≤ v + Int.ofNat eMax :=
+      int_add_le_add_left (int_ofNat_le_ofNat he) v
+    have hb : below (TrackedVal.hi ⟨v, e⟩) st.cut = true := by
+      rw [hcut]
+      exact decide_eq_true (int_lt_of_le_of_lt hle hlt)
+    unfold Stream.push
+    rw [hb]
+
 end Ultrafine
