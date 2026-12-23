@@ -3,8 +3,7 @@
 //! against itself.
 //!
 //! The short tests run by default. The long ones are ignored:
-//! `cargo nextest run -p ultrafine-vec --test concurrency --run-ignored all`
-//! (`cargo test -p ultrafine-vec --test concurrency -- --include-ignored`).
+//! `cargo xtask test --test concurrency --run-ignored all`.
 //!
 //! `AUDIT_MS`: length of one mixed run (default 300; 5000 for a soak). `AUDIT_FSYNC=1`: real syncs.
 

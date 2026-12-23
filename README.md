@@ -283,6 +283,6 @@ During `0.x`, on-disk store formats may change between minor releases. A build o
 | `crates/rig-ultrafine/` | Rig adapter crate `rig-ultrafine` |
 | `lean/` | Lean 4 zero-axiom proofs and the `ultrafine-guard` reference checker |
 | `bench/` | Benchmarks against other engines ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md), [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md)) |
-| `xtask/` | `cargo xtask verify` (lint, proofs, tests; `--coverage`, `--full`) |
+| `xtask/` | `cargo xtask verify` (lint, proofs, tests; `--coverage`, `--full`), `cargo xtask test` (Rust tests only) |
 
 Design decisions: [`DECISIONS.md`](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md). Changelog: [`CHANGELOG.md`](https://github.com/mhcurylo/ultrafine/blob/main/CHANGELOG.md). Security: [`SECURITY.md`](https://github.com/mhcurylo/ultrafine/blob/main/SECURITY.md). Contributing and agent rules: [`CONTRIBUTING.md`](https://github.com/mhcurylo/ultrafine/blob/main/CONTRIBUTING.md), [`AGENTS.md`](https://github.com/mhcurylo/ultrafine/blob/main/AGENTS.md).

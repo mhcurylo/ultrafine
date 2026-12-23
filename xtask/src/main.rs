@@ -115,6 +115,36 @@ fn verify_lean(root: &Path) {
     run_cmd(root, &guard, &["--self-test"], &[]);
 }
 
+/// Rust tests through nextest, which runs each test in its own process: some of them count
+/// the process's threads or inject process-wide faults. `args` go to `cargo nextest run`.
+fn rust_tests(root: &Path, args: &[&str]) {
+    let nextest = resolve_bin(root, Path::new(".tools/bin/cargo-nextest"), "cargo-nextest");
+    let found = Command::new(&nextest)
+        .args(["nextest", "--version"])
+        .env("PATH", augmented_path(root))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !found {
+        eprintln!(
+            "error: cargo-nextest not found; install it into this checkout with \
+             `cargo install --locked --root .tools cargo-nextest`"
+        );
+        std::process::exit(1);
+    }
+    let mut cmd = vec![
+        "nextest",
+        "run",
+        "-p",
+        "ultrafine-vec",
+        "-p",
+        "rig-ultrafine",
+    ];
+    cmd.extend(args);
+    run_cmd(root, &nextest, &cmd, &[]);
+}
+
 fn has_rig_crate(root: &Path) -> bool {
     let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
     cargo_toml.contains("crates/rig-ultrafine")
@@ -486,7 +516,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage: cargo xtask <verify [--coverage] [--full] [--local-st] | verify-lean | verify-migrate | wheel-e2e | bug <new|test>>"
+            "Usage: cargo xtask <test [nextest args] | verify [--coverage] [--full] [--local-st] | verify-lean | verify-migrate | wheel-e2e | bug <new|test>>"
         );
         std::process::exit(2);
     }
@@ -497,6 +527,10 @@ fn main() {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }
+        }
+        "test" => {
+            let extra: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            rust_tests(&root, &extra);
         }
         "verify-lean" => verify_lean(&root),
         "verify-migrate" => verify_migrate(&root),
@@ -656,21 +690,7 @@ fn main() {
                     &[],
                 );
             } else {
-                run_cmd(
-                    &root,
-                    &nextest,
-                    &[
-                        "nextest",
-                        "run",
-                        "-p",
-                        "ultrafine-vec",
-                        "-p",
-                        "rig-ultrafine",
-                        "--profile",
-                        "local",
-                    ],
-                    &[],
-                );
+                rust_tests(&root, &["--profile", "local"]);
             }
 
             // 4. Rebuild Python wheel + pytest component & contract suites

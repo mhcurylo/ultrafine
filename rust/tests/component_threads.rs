@@ -215,6 +215,10 @@ fn manager_collections_share_one_budget() {
 #[cfg(target_os = "linux")]
 #[test]
 fn inline_store_spawns_no_threads() {
+    assert!(
+        std::env::var_os("NEXTEST").is_some(),
+        "needs a process of its own: run the tests with `cargo xtask test`"
+    );
     let count = || {
         std::fs::read_dir("/proc/self/task")
             .unwrap()

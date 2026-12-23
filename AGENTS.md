@@ -47,6 +47,7 @@ Read `DECISIONS.md` before proposing architectural changes or reviving parked id
 Commands touching `~/.elan/bin`, repo venvs (`~/.local/share/uv`), or network fetches require unsandboxed filesystem/network access.
 
 ```sh
+cargo xtask test [nextest args]          # Rust tests only, e.g. `cargo xtask test component_threads`; never plain `cargo test`
 cargo xtask verify                       # fast gate: fmt, clippy, Lean, Rust, mypy, Python (~15s)
 cargo xtask verify --coverage            # full coverage gate (Lean + llvm-cov + pytest --cov-branch)
 cargo xtask verify --full --local-st     # pre-release gate (real_embed, wheel E2E, publish dry-run, local_st)
