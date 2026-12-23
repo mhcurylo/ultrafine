@@ -988,3 +988,20 @@ Amends D-021.
 **Why:** `smmla` in `rust/src/simd/batch/neon.rs` is already inline `asm!` on stable Rust because `vmmlaq_s32` is unstable, and the same route is open for SME2 and AMX. The M5 dev machine reports `FEAT_SME2` and `SME_I8I32`, so a local kill test is possible. No speed has been measured.
 **Revive if:** CI has the hardware, or a local SME2 kill test at `Q >= 8` shows a gain large enough to justify a tier CI cannot run. Run it after D-140, because the `i64` epilogue would cap the gain.
 **Refs:** `rust/src/simd/batch/neon.rs` (`smmla`), D-021, D-140.
+
+## D-144 PROPOSED: Sparse gathers prefetch every code block of the next doc, not the first 4 (2026-12-23)
+Amends D-078. Amends D-082.
+**Decision:** `prefetch_doc_in_tile` hints all `n_blocks` code blocks of the doc two candidates ahead (24 at 768 dims). The more-than-2-tiles gate (D-083) stays. No format, result or certificate change.
+**Why:** An isolated 768-dim candidate spans 4.6 KB of cache lines for 864 useful bytes, and only the first 4 of its 24 code blocks are hinted. Prototype on M5 (smoke only, warm), one query at 1T, p50 today → whole doc: arXiv 1M m = 1,024 268 → 239 µs, m = 10,000 2,433 → 2,114 µs; arXiv 100k m = 1,024 209 → 154 µs, m = 5,000 892 → 781 µs. At 10% and 25% selectivity it is within 3%. Four callers at 1M: +22% QPS at m = 1,024, +25% at m = 10,000. At 100k, four-caller QPS is 3–4% lower at m = 64, m = 256 and 25%; one run each, so this may be noise.
+**Open:** 48 code hints per doc on 64-byte-line CPUs may exceed the line-fill buffers. Zero points and steps are still hinted only at their first line. The batch packer (`Q >= 3`) calls the same function and was not measured.
+**Kill test:** Interleaved A/B on c4a and c4d, arXiv 100k and 1M, random m from 64 to 25%, `Q = 1` and `Q = 8`, one caller and one caller per core. Keep if `Q = 1` p50 gains `>= 10%` at 1M for m = 1,024 and 10,000, with no cell more than 2% slower.
+**Refs:** `rust/src/simd/tile.rs` (`prefetch_doc_in_tile`); switch `PF_BLOCKS` and `rust/examples/sparse_gather.rs` on branch `sparse-gather` (uncommitted in `.claude/worktrees/sparse-gather`).
+
+## D-145 TABLED: Scattered filtered candidates scored from their INT16 rows, without the INT8 pass (2026-12-23)
+Amends D-040.
+**Decision:** Not built. Kept as an idea to test: below roughly 10% selectivity, a single query computes the exact dot product of each scattered candidate from its contiguous INT16 row (1.5 KB at 768 dims, against 4.6 KB of cache lines through the tiles).
+**Why tabled:** The INT16 rows are mmap'd, so on a cold store a 1% filter at 1M docs is up to 10,000 random row reads, against about 40 today. The user expects cold disks to kill it, as they did other ideas (D-017 lost cold). Cold was not measured. Warm on M5 (smoke only), 1T p50 today → INT16 rows: arXiv 1M m = 1,024 268 → 76 µs, m = 10,000 2,433 → 715 µs, m = 100,000 11.4 → 7.0 ms; at 100k and 25% it loses, 1.19 → 1.65 ms. Ids and raw scores were identical. This meets D-040's revive condition: the INT8 pass is over 30% of the query.
+**Rejected:** Choosing the path by page residency: certificates would then depend on the cache, and they are promised identical across machines.
+**Open:** A contiguous INT8 copy has no cold reads and was as fast or faster (634 µs at 1M, m = 10,000), but adds 864 bytes per doc, about 2× code RAM.
+**Revive if:** a cold test at 1M, on a VM whose page cache cannot hold `exact_i16.bin`, shows m = 1,000–10,000 no slower than the INT8 gather at p50 and p99. Run that test before any warm tuning.
+**Refs:** `rust/src/engine/direct.rs`, `rust/examples/sparse_gather.rs` on branch `sparse-gather` (uncommitted in `.claude/worktrees/sparse-gather`); D-036, D-040.
