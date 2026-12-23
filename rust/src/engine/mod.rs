@@ -7,6 +7,8 @@ use std::time::Instant;
 mod api;
 mod build;
 mod certify;
+#[cfg(feature = "__internals")]
+mod direct;
 mod compact;
 mod exact;
 mod finish;
@@ -33,12 +35,14 @@ pub use certify::certify_topk_scores;
 pub use certify::partition_with_thresholds;
 pub use exact::ExactStore;
 #[cfg(feature = "__internals")]
+pub use direct::ROW_MAJOR;
+#[cfg(feature = "__internals")]
 pub use metric::lean_bridge;
 pub use metric::u_sq_bound;
 pub(crate) use metric::{DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec};
 pub(crate) use mmr::mmr_select;
 #[cfg(feature = "__internals")]
-pub use scan::{SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE};
+pub use scan::{DIRECT_I16, QUERY_MASKS, SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE};
 pub(crate) use scan::{SCAN_PAR_MIN_DOCS, ScanMask};
 #[cfg(feature = "__internals")]
 pub use segments::search_segments_f32;

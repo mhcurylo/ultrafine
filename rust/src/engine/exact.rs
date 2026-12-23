@@ -156,6 +156,23 @@ impl ExactStore {
         }
     }
 
+    /// Prototype: L1 hint for every cache line of row `doc_idx`.
+    #[inline]
+    pub(crate) fn prefetch_row_l1(&self, doc_idx: usize, padded_dim: usize) {
+        let (base, len) = match self {
+            ExactStore::Memory(buf) => (buf.as_ptr().cast::<u8>(), buf.len() * 2),
+            ExactStore::Mmap { mmap, .. } => (mmap.as_ptr(), mmap.len()),
+            ExactStore::MmapPlusDelta { .. } => return,
+        };
+        let at = doc_idx * padded_dim * 2;
+        debug_assert!(at < len);
+        let _ = len;
+        let line = if cfg!(target_vendor = "apple") { 128 } else { 64 };
+        for off in (0..padded_dim * 2).step_by(line) {
+            crate::simd::prefetch_read_l1(base.wrapping_add(at + off));
+        }
+    }
+
     #[inline]
     pub fn dot_i16(&self, doc_idx: usize, padded_dim: usize, q_padded: &[i16]) -> i64 {
         match self {

@@ -350,6 +350,13 @@ impl VerifiedIndex {
             pos_base: 0,
             doc_base: 0,
         }];
+        #[cfg(feature = "__internals")]
+        if let ScanMask::Slots(ids) = mask {
+            let mode = super::scan::DIRECT_I16.load(std::sync::atomic::Ordering::Relaxed);
+            if mode == 1 || mode == 2 {
+                return Self::search_direct(q_padded, &segs[0], ids, eff_k, threads, tie, mode == 2);
+            }
+        }
         let part = Self::scan_segments(&segs, &prepared, tier, eff_k, m, threads);
         mark(|t| &mut t.scan_ns);
         Self::finish_segments(q_padded, &prepared, &segs, 0, eff_k, m, part, timing, tie)

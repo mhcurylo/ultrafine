@@ -141,6 +141,11 @@ impl VerifiedIndex {
                 );
             }
             Some(ids) => {
+                #[cfg(feature = "__internals")]
+                if super::scan::DIRECT_I16.load(std::sync::atomic::Ordering::Relaxed) == 3 {
+                    self.score_row_major(prepared, &ids[base..base + count], out);
+                    return;
+                }
                 score_filtered_tracked_with_tier(
                     tier,
                     ids,

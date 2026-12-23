@@ -20,7 +20,7 @@ pub(crate) fn tile_code_offset(
 
 /// Hint L1d read prefetch for `ptr` (no-op on targets without a prefetch intrinsic).
 #[inline(always)]
-fn prefetch_read_l1(ptr: *const u8) {
+pub(crate) fn prefetch_read_l1(ptr: *const u8) {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: `prfm pldl1keep` is a non-faulting hint instruction; no memory is read by Rust.
     unsafe {
@@ -34,6 +34,10 @@ fn prefetch_read_l1(ptr: *const u8) {
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     let _ = ptr;
 }
+
+/// Prototype switch: leading code blocks hinted per doc.
+#[cfg(feature = "__internals")]
+pub static PF_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(4);
 
 /// Prefetch the leading blocks and quantization metadata of `doc_id` ahead of a sparse gather
 /// when its tile is more than 2 tiles from `cur_tile` (both 64 B halves per 128 B subtile on
@@ -66,7 +70,11 @@ pub(crate) fn prefetch_doc_in_tile(
     prefetch_read_l1(tile_zps.as_ptr().wrapping_add(meta).cast());
     prefetch_read_l1(tile_steps.as_ptr().wrapping_add(meta).cast());
     let cp = tile_codes.as_ptr().cast::<u8>().wrapping_add(base);
-    for b in 0..n_blocks.min(4) {
+    #[cfg(feature = "__internals")]
+    let lead = PF_BLOCKS.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "__internals"))]
+    let lead = 4;
+    for b in 0..n_blocks.min(lead) {
         let p = cp.wrapping_add(b * TILE_BLOCK_BYTES);
         prefetch_read_l1(p);
         #[cfg(not(target_vendor = "apple"))]

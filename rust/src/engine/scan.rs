@@ -112,10 +112,20 @@ const fn scan_par_min_docs() -> usize {
 pub static SCAN_FILTERED_INLINE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Prototype switch: a single query over an id list reads each candidate's INT16 row (1: no
+/// software prefetch, 2: prefetch the row two candidates ahead) instead of the INT8 gather.
+#[cfg(feature = "__internals")]
+pub static DIRECT_I16: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Prototype: per-query allowed bits over docs for a batch whose id list is the union of the
+/// queries' filters. Empty: off.
+#[cfg(feature = "__internals")]
+pub static QUERY_MASKS: std::sync::RwLock<Vec<Vec<u64>>> = std::sync::RwLock::new(Vec::new());
+
 /// Single-query Pass-1 chunk size: [`scan_chunk_size`], or inline when a bench set
 /// `SCAN_FILTERED_INLINE` and `segs` carry an id list.
 #[inline]
-fn single_chunk_size<M>(segs: &[Seg<'_, M>], threads: Threads, scan_len: usize) -> Option<usize> {
+pub(super) fn single_chunk_size<M>(segs: &[Seg<'_, M>], threads: Threads, scan_len: usize) -> Option<usize> {
     #[cfg(feature = "__internals")]
     if SCAN_FILTERED_INLINE.load(std::sync::atomic::Ordering::Relaxed)
         && segs.iter().any(|s| s.mask.allowed_ids().is_some())
@@ -442,6 +452,8 @@ impl VerifiedIndex {
             let mask = seg.mask;
             let allowed_ids = mask.allowed_ids();
             let mut bufs = Box::new([[(0i64, 0u64); STREAM_BATCH_DOCS]; MAX_BATCH_Q]);
+            #[cfg(feature = "__internals")]
+            let qmasks = QUERY_MASKS.read().unwrap();
             if let Some(ids) = dense[si] {
                 let mut p = start;
                 while p < end {
@@ -457,6 +469,12 @@ impl VerifiedIndex {
                     score_tiles_all_queries(&groups, &mut bufs, span, tiles, |qi, buf| {
                         let (acc, map) = (&mut accs[qi], &maps[qi]);
                         for (pp, &id) in (p..q).zip(&ids[p..q]) {
+                            #[cfg(feature = "__internals")]
+                            if let Some(mk) = qmasks.get(qi)
+                                && mk[id >> 6] >> (id & 63) & 1 == 0
+                            {
+                                continue;
+                            }
                             let (v, e) = staged(map, id, buf[id - doc0]);
                             acc.push(base + pp, v, e);
                         }

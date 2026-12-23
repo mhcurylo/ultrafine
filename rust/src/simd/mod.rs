@@ -32,6 +32,9 @@ pub use scalar::score_subtile4_sdot_scalar;
 pub use scalar::score_tile_sdot_scalar;
 pub(crate) use tile::pack_doc_into_scratch_tile;
 pub(crate) use tile::prefetch_doc_in_tile;
+#[cfg(feature = "__internals")]
+pub use tile::PF_BLOCKS;
+pub(crate) use tile::prefetch_read_l1;
 pub(crate) use tile::tile_code_offset;
 
 #[cfg(target_arch = "x86_64")]
