@@ -988,3 +988,38 @@ Amends D-021.
 **Why:** `smmla` in `rust/src/simd/batch/neon.rs` is already inline `asm!` on stable Rust because `vmmlaq_s32` is unstable, and the same route is open for SME2 and AMX. The M5 dev machine reports `FEAT_SME2` and `SME_I8I32`, so a local kill test is possible. No speed has been measured.
 **Revive if:** CI has the hardware, or a local SME2 kill test at `Q >= 8` shows a gain large enough to justify a tier CI cannot run. Run it after D-140, because the `i64` epilogue would cap the gain.
 **Refs:** `rust/src/simd/batch/neon.rs` (`smmla`), D-021, D-140.
+
+## D-144 PROPOSED: Sparse gathers prefetch every code block of the next doc, not the first 4 (2026-12-23)
+Amends D-078. Amends D-082.
+**Decision:** `prefetch_doc_in_tile` hints all `n_blocks` code blocks of the doc two candidates ahead (24 at 768 dims). The more-than-2-tiles gate (D-083) stays. No format, result or certificate change.
+**Why:** An isolated 768-dim candidate spans 4.6 KB of cache lines for 864 useful bytes, and only the first 4 of its 24 code blocks are hinted. Prototype on M5 (smoke only, warm), one query at 1T, p50 today → whole doc: arXiv 1M m = 1,024 268 → 239 µs, m = 10,000 2,433 → 2,114 µs; arXiv 100k m = 1,024 209 → 154 µs, m = 5,000 892 → 781 µs. At 10% and 25% selectivity it is within 3%. Four callers at 1M: +22% QPS at m = 1,024, +25% at m = 10,000. At 100k, four-caller QPS is 3–4% lower at m = 64, m = 256 and 25%; one run each, so this may be noise.
+**Open:** 48 code hints per doc on 64-byte-line CPUs may exceed the line-fill buffers. Zero points and steps are still hinted only at their first line. The batch packer (`Q >= 3`) calls the same function and was not measured.
+**Kill test:** Interleaved A/B on c4a and c4d, arXiv 100k and 1M, random m from 64 to 25%, `Q = 1` and `Q = 8`, one caller and one caller per core. Keep if `Q = 1` p50 gains `>= 10%` at 1M for m = 1,024 and 10,000, with no cell more than 2% slower.
+**Refs:** `rust/src/simd/tile.rs` (`prefetch_doc_in_tile`); switch `PF_BLOCKS` and `rust/examples/sparse_gather.rs` on branch `sparse-gather` (uncommitted in `.claude/worktrees/sparse-gather`).
+
+## D-145 TABLED: Scattered filtered candidates scored from their INT16 rows, without the INT8 pass (2026-12-23)
+Amends D-040.
+**Decision:** Not built. Kept as an idea to test: below roughly 10% selectivity, a single query computes the exact dot product of each scattered candidate from its contiguous INT16 row (1.5 KB at 768 dims, against 4.6 KB of cache lines through the tiles).
+**Why tabled:** The INT16 rows are mmap'd, so on a cold store a 1% filter at 1M docs is up to 10,000 random row reads, against about 40 today. The user expects cold disks to kill it, as they did other ideas (D-017 lost cold). Cold was not measured. Warm on M5 (smoke only), 1T p50 today → INT16 rows: arXiv 1M m = 1,024 268 → 76 µs, m = 10,000 2,433 → 715 µs, m = 100,000 11.4 → 7.0 ms; at 100k and 25% it loses, 1.19 → 1.65 ms. Ids and raw scores were identical. This meets D-040's revive condition: the INT8 pass is over 30% of the query.
+**Rejected:** Choosing the path by page residency: certificates would then depend on the cache, and they are promised identical across machines.
+**Open:** A contiguous INT8 copy has no cold reads and was as fast or faster (634 µs at 1M, m = 10,000), but adds 864 bytes per doc, about 2× code RAM.
+**Revive if:** a cold test at 1M, on a VM whose page cache cannot hold `exact_i16.bin`, shows m = 1,000–10,000 no slower than the INT8 gather at p50 and p99. Run that test before any warm tuning.
+**Refs:** `rust/src/engine/direct.rs`, `rust/examples/sparse_gather.rs` on branch `sparse-gather` (uncommitted in `.claude/worktrees/sparse-gather`); D-036, D-040.
+
+## D-146 PROPOSED: Concurrent unfiltered Python searches share batched scans, as in the Rig adapter (2026-12-23)
+Amends D-122.
+**Decision:** Concurrent unfiltered single-query `search` calls on one store group into `search_batch` scans of up to 8, with the Rig drain's policy: a lone caller runs at once, and callers that arrive during a scan form the next batch (D-057, D-074). Where it lives (engine, bindings or a Python wrapper) is open.
+**Why:** Python has no batcher, so each caller scans the whole table and all share one Rayon pool, where a worker waiting for its own scan can start another caller's. arXiv 1M, unfiltered, one caller per core, p50 / p99: c4d (4 threads) 51 / 310 ms at 59 QPS, c4a (8 threads) 18 / 491 ms at 184 QPS. One caller alone: 17 and 5.5 ms p50. A batch of 8 through Rig takes 24 and 15 ms (340 and 543 QPS). D-122 assumes one Python worker, but one worker can still make concurrent calls: our LlamaIndex `aquery` runs each search in `asyncio.to_thread`.
+**Alternative:** the documented advice, `threads=1` per call. It should remove the tail, but every caller still scans the whole table: at most about 225 QPS on c4a, from the 35 ms 1T scan (estimate, not measured).
+**Open:** whether D-122's assumption covers async apps; calls with different `k` or options in one batch; no background thread (D-026); fork safety; filtered callers.
+**Kill test:** no engine change. A Python leader/follower wrapper over `search_batch`, against the default and `threads=1`, arXiv 100k and 1M, 1, 2, 4, 8 and 16 callers, M5 first, then c4a and c4d. Keep if at one caller per core on 1M it has `>= 1.5x` the QPS of `threads=1` with p99 no worse, and one caller is within noise.
+**Refs:** `bench/results.md` ("Limit: concurrent unfiltered callers on a large store"), `crates/rig-ultrafine/src/coalesce.rs`, `python/ultrafine_vec/integrations/llamaindex.py` (`aquery`); D-050, D-057, D-074, D-121, D-122.
+
+## D-147 PROPOSED: A per-doc in-RAM copy of zero points and steps for sparse gathers (2026-12-23)
+**Decision:** Keep a second copy of each doc's block zero points and steps, contiguous per doc, built at load. Sparse gathers of single docs read it instead of `tile_zps` / `tile_steps`; tile and batch kernels keep the tile arrays. No on-disk format, result or certificate change.
+**Why:** By layout arithmetic at 768 dims, an isolated candidate touches about 72 64-byte lines: 48 of codes, 12 of zero points and 12 of steps. The last 24 hold 96 bytes of data, which fit in 2 lines, so a gather would touch about 50 lines (30% fewer). Latency was not measured. Unlike INT16 rows (D-145) it adds no cold reads.
+**Costs:** 96 bytes per doc at 768 dims, about 11% more code RAM (about 96 MB at 1M docs); load time; upserts, folds and compaction must keep the copy current.
+**Rejected:** a contiguous copy of the codes as well (864 bytes per doc, about 2× code RAM; see D-145).
+**Open:** it helps only scattered filters. D-144 may already hide part of the cost, so test it after D-144 is decided and on top of it.
+**Kill test:** a prototype copy behind `__internals`, `rust/examples/sparse_gather.rs` on M5, then c4a and c4d, arXiv 100k and 1M, random m from 64 to 10%, one caller and one caller per core. Keep if `Q = 1` p50 gains `>= 15%` at 1M for m = 1,024 and 10,000 over D-144's outcome, with no cell more than 2% slower.
+**Refs:** `rust/src/simd/tile.rs`, `score_doc_in_tile_sdot_*` in `rust/src/simd/`, branch `sparse-gather`; D-142, D-144, D-145.
