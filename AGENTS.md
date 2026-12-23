@@ -26,6 +26,13 @@ Read `DECISIONS.md` before proposing architectural changes or reviving parked id
   - `bench/.venv/` — all `bench/*.py` scripts (`mise run bench-venv`).
   - Run `mise run develop` after Rust changes to rebuild `ultrafine_vec` into both. Never `pip install` into either venv: edit the matching `pyproject.toml` and run `mise run lock`.
 - **Caches:** Never commit `.fastembed_cache/`.
+- **CPU lock:** Agents share this machine, and one agent's build ruins another's timings. Hold the lock while you run anything CPU- or memory-heavy: cargo, `xtask`, maturin, `mise run develop`, pytest, mypy, Lean, local benchmarks. Reading, editing, git and waiting for cloud VMs need no lock. It is one file in the main checkout's `.git`, the same from every worktree.
+  - Take it atomically. Without `GOT_IT` it is another agent's: do light work and retry later.
+    ```sh
+    L="$(git rev-parse --git-common-dir)/cpu.lock"
+    (set -C; printf 'owner: %s\nwhat: %s\ntaken: %s\nminutes: %s\n' "<worktree>" "<job>" "$(date '+%F %T')" "<estimate>" > "$L") 2>/dev/null && echo GOT_IT || cat "$L"
+    ```
+  - Delete it when the job ends, also on failure. Never delete another agent's lock: if it is long overdue, ask the user.
 - **Worktrees:** Work in your own git worktree on a local branch created from local `main`: `git worktree add -b <topic> .claude/worktrees/<topic> main`. Never push the branch. Keep your notes in `handover.md` at the worktree root (gitignored). Once the branch is merged into `main`, delete your own worktree and branch, never another agent's.
 
 ## 4. Guardrails
