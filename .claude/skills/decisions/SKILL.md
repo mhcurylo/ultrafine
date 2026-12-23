@@ -50,3 +50,7 @@ Drop lines that do not apply (ACCEPTED / PROPOSED often need only Decision and R
   alternative. A reason the user gives in chat goes in, in their terms.
 - **Refs point at what survives** (git hashes, branches, code, Lean modules), never at docs
   that are about to be deleted.
+- **A named branch is on `origin` and runs** (D-153). Before naming one: commit the prototype, check
+  that it builds and that an example, test or script on it runs, list the tests it is known to
+  fail, and push it (ask first if the user has not approved the push). Write the branch with its
+  commit. Never delete or force-push a named branch.
