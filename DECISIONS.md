@@ -1014,3 +1014,12 @@ Amends D-122.
 **Open:** whether D-122's assumption covers async apps; calls with different `k` or options in one batch; no background thread (D-026); fork safety; filtered callers.
 **Kill test:** no engine change. A Python leader/follower wrapper over `search_batch`, against the default and `threads=1`, arXiv 100k and 1M, 1, 2, 4, 8 and 16 callers, M5 first, then c4a and c4d. Keep if at one caller per core on 1M it has `>= 1.5x` the QPS of `threads=1` with p99 no worse, and one caller is within noise.
 **Refs:** `bench/results.md` ("Limit: concurrent unfiltered callers on a large store"), `crates/rig-ultrafine/src/coalesce.rs`, `python/ultrafine_vec/integrations/llamaindex.py` (`aquery`); D-050, D-057, D-074, D-121, D-122.
+
+## D-147 PROPOSED: A per-doc in-RAM copy of zero points and steps for sparse gathers (2026-12-23)
+**Decision:** Keep a second copy of each doc's block zero points and steps, contiguous per doc, built at load. Sparse gathers of single docs read it instead of `tile_zps` / `tile_steps`; tile and batch kernels keep the tile arrays. No on-disk format, result or certificate change.
+**Why:** By layout arithmetic at 768 dims, an isolated candidate touches about 72 64-byte lines: 48 of codes, 12 of zero points and 12 of steps. The last 24 hold 96 bytes of data, which fit in 2 lines, so a gather would touch about 50 lines (30% fewer). Latency was not measured. Unlike INT16 rows (D-145) it adds no cold reads.
+**Costs:** 96 bytes per doc at 768 dims, about 11% more code RAM (about 96 MB at 1M docs); load time; upserts, folds and compaction must keep the copy current.
+**Rejected:** a contiguous copy of the codes as well (864 bytes per doc, about 2× code RAM; see D-145).
+**Open:** it helps only scattered filters. D-144 may already hide part of the cost, so test it after D-144 is decided and on top of it.
+**Kill test:** a prototype copy behind `__internals`, `rust/examples/sparse_gather.rs` on M5, then c4a and c4d, arXiv 100k and 1M, random m from 64 to 10%, one caller and one caller per core. Keep if `Q = 1` p50 gains `>= 15%` at 1M for m = 1,024 and 10,000 over D-144's outcome, with no cell more than 2% slower.
+**Refs:** `rust/src/simd/tile.rs`, `score_doc_in_tile_sdot_*` in `rust/src/simd/`, branch `sparse-gather`; D-142, D-144, D-145.
