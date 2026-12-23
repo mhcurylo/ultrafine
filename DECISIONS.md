@@ -1155,3 +1155,12 @@ Closes D-161.
 **Not measured:** c4 at 1M (stopped once the rule had failed), asyncio.
 **Revive if:** a policy for filtered searches beside a shared scan keeps filtered p50 within 1.10x at 50% load, and the limits at 2 and 16 callers are met or changed before the run.
 **Refs:** branch [`search-coalesce`](https://github.com/mhcurylo/ultrafine/tree/search-coalesce) at `5382fa0`: prototype (`python/src/coalesce.rs`), its tests (`python/tests/test_shared_scans.py`) and the kill test (`bench/kill_shared_scans.py`); D-074, D-121, D-122, D-160.
+
+## D-165 KILLED: Wrapping `i32` ZMM epilogue in the `Q=1` AVX-512 VNNI scan (2026-12-23)
+Closes D-159.
+**Decision:** Do not ship D-159. Unfiltered `Q=1` scans on AVX-512 VNNI keep the 256-bit `i64` epilogue.
+**Why:** It fails both parts of D-159's rule. `main` at `18ec101` against the prototype, p50, 5 alternating rounds, 1T / 4T. c4: arXiv 100k 0.99x / 0.98x, DBpedia 100k 1.10x / 1.09x, SIFT 1M 1.04x / 1.03x, arXiv 1M 1.10x / 1.09x; the best of the cells the rule names is +9.7% (DBpedia 100k, 1T), under 10%. c4d: 0.95x / 0.99x, 0.97x / 1.01x, 0.90x / 0.99x, 0.96x / 1.01x, so up to 10% slower at 1T (limit 2%). Builds with functions aligned to 64 bytes lose the same at 1T on c4d (0.88x to 0.98x), so it is not code placement. Hits, raw scores and certificates are identical.
+**Rejected:** Using it on Intel only: a vendor switch and a second kernel for at most 10%, and nothing at 100k × 768.
+**Not measured:** Why Zen 5 is slower. The prototype also builds the query vectors with `vpermd` instead of broadcasts and inserts, and the two changes were not separated.
+**Revive if:** a variant is no slower than the `i64` epilogue on Zen 5 at 1T, or single-query latency on Intel at 1M docs becomes a priority.
+**Refs:** branch [`q1-i32-epilogue`](https://github.com/mhcurylo/ultrafine/tree/q1-i32-epilogue) at `32f8f3d`: prototype (`score_tile_i32_avx512vnni` in `rust/src/simd/avx512.rs`) and the kill test (`bench/kill_q1_epilogue.py`); D-099, D-151, D-154.
