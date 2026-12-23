@@ -1043,3 +1043,11 @@ Amends D-143.
 **Why:** `UFV3` stores each 32-dim block as four groups of 4 docs, so a row that AMX can load directly holds 4 docs (16 bytes) of the 16 (64 bytes) it has room for. AMX would run at a quarter of its width or repack each block first. The per-block epilogue also runs outside AMX. No speed has been measured.
 **Revive if:** D-140 is decided on x86 and `Q >= 8` on c4 is still compute-bound. Then compare AMX, with repacking, against AVX-512 VNNI with the same epilogue on one c4 VM.
 **Refs:** `rust/src/simd/mod.rs` (`SUBTILE_BLOCK_BYTES`, `TILE_BLOCK_BYTES`), `bench/runs/2026-12-23T0316Z-x86-c4-c4545acc4a/machine.txt`; D-021, D-140, D-143.
+
+## D-151 IMPLEMENTED: Prefetch 2 KB ahead in the unfiltered AVX-512 VNNI scan (2026-12-23)
+Closes D-149.
+**Decision:** The unfiltered `Q=1` scan prefetches codes and their metadata 2 KB (four 32-dim blocks) ahead into L1. The filtered and batch kernels do not. No switch.
+**Why:** On `c4-standard-8` (Xeon 8581C, 4 cores), arXiv 1M × 768, separate builds in alternation: p50 81.1 → 58.2 ms on 1 thread (−28%), 21.3 → 15.8 ms on 4 (−26%); 100k +1.6% and −0.4%, inside the spread between rounds. On `c4d-standard-8` (EPYC 9B45), measured on the prototype: 1M −19.7% on 1 thread, −0.2% on 4. Ids, raw scores and certificates are identical.
+**Rejected:** 3 KB: faster on Intel (−27% / −24%), but 2.6% slower on AMD at 1M on 4 threads. 1 KB: about half the Intel gain. L2 hint at 16 KB: −38% on Intel at 1M, but 8.7% slower at 100k on 1 thread.
+**Not measured:** arm, and prefetch in the batch kernel.
+**Refs:** d732a7e; `SCAN_PREFETCH_BYTES` in `rust/src/simd/avx512.rs`; D-149.
