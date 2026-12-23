@@ -6,10 +6,15 @@
 use super::avx2::accum_subtile4_avx2;
 use super::batch::avx2::store_subtile_batch;
 use super::batch::{BatchQuery, MAX_BATCH_Q};
+use super::tile::prefetch_read_l1;
 use super::{
     QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
     TierKind,
 };
+
+/// How far ahead of the block being scored a full scan hints, in tile code bytes. Shorter leaves
+/// Xeon 8581C waiting on DRAM; at 3 KiB, four EPYC 9B45 threads at the memory limit get slower.
+const SCAN_PREFETCH_BYTES: usize = 2048;
 
 #[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_i16_avx512(a: &[i16], b: &[i16]) -> i64 {
@@ -141,7 +146,7 @@ pub(super) unsafe fn subtile_dpbusd_avx512vnni(
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
-pub(super) unsafe fn score_tile_sdot_avx512vnni(
+pub(super) unsafe fn score_tile_sdot_avx512vnni<const AHEAD: usize>(
     n_blocks: usize,
     tile_codes: &[i8],
     tile_zps: &[i16],
@@ -172,6 +177,18 @@ pub(super) unsafe fn score_tile_sdot_avx512vnni(
             let q_hi = m512_q_quads(qq[4], qq[5], qq[6], qq[7]);
 
             let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
+            if AHEAD != 0 {
+                // `wrapping_add`: near the end of the arrays the hinted addresses lie past them.
+                for line in 0..TILE_BLOCK_BYTES / 64 {
+                    prefetch_read_l1(p0.cast::<u8>().wrapping_add(AHEAD + line * 64));
+                }
+                // One 64-byte line of each metadata array covers two blocks.
+                if b.is_multiple_of(2) {
+                    let meta = (b + AHEAD / TILE_BLOCK_BYTES) * TILE_DOCS;
+                    prefetch_read_l1(zp_base.wrapping_add(meta).cast());
+                    prefetch_read_l1(sp_base.wrapping_add(meta).cast());
+                }
+            }
             let d0 = subtile_dpbusd_avx512vnni(p0, q_lo, q_hi, mask_80);
             let d1 = subtile_dpbusd_avx512vnni(p0.add(SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
             let d2 =
@@ -424,7 +441,7 @@ pub(super) unsafe fn score_tiles_tracked_avx512vnni(
         let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         unsafe {
-            score_tile_sdot_avx512vnni(
+            score_tile_sdot_avx512vnni::<SCAN_PREFETCH_BYTES>(
                 n_blocks,
                 tc,
                 tz,
@@ -482,7 +499,7 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         if run >= 4 {
             unsafe {
-                score_tile_sdot_avx512vnni(
+                score_tile_sdot_avx512vnni::<0>(
                     n_blocks,
                     tc,
                     tz,
@@ -994,7 +1011,7 @@ pub(super) fn try_score_tile_sdot_avx512vnni(
         // SAFETY: tiers come from `SimdTier::detect()` (the callers' contract), so the CPU has the
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
-            score_tile_sdot_avx512vnni(
+            score_tile_sdot_avx512vnni::<0>(
                 n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, out,
             )
         }

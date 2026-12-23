@@ -20,7 +20,7 @@ pub(crate) fn tile_code_offset(
 
 /// Hint L1d read prefetch for `ptr` (no-op on targets without a prefetch intrinsic).
 #[inline(always)]
-fn prefetch_read_l1(ptr: *const u8) {
+pub(super) fn prefetch_read_l1(ptr: *const u8) {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: `prfm pldl1keep` is a non-faulting hint instruction; no memory is read by Rust.
     unsafe {
