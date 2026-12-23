@@ -2,7 +2,16 @@
 
 Converts a store written by `ultrafine-vec` 0.2.x or 0.3.x to the on-disk format of 0.4.0, which does not open older stores.
 
-Not published on crates.io or PyPI. Install it from a clone:
+Install from PyPI (prebuilt binary wheels for Linux and macOS, `x86_64` and `arm64`):
+
+```sh
+uvx ultrafine-migrate SRC DST
+# or:
+pip install ultrafine-migrate
+ultrafine-migrate SRC DST
+```
+
+Or build from source with Rust (not yet on crates.io):
 
 ```sh
 git clone https://github.com/mhcurylo/ultrafine

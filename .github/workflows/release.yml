@@ -115,27 +115,29 @@ jobs:
             cargo publish -p rig-ultrafine
           fi
 
-  # Disabled: `ultrafine-migrate` is not on PyPI or crates.io. The first crates.io version has to be
-  # published by hand, and PyPI needs a pending publisher (release.yml, environment `pypi`).
-  #
-  # # Apart from the main packages, so that a failure here cannot hold them back.
-  # publish-migrate-pypi:
-  #   if: github.event_name == 'push' || !inputs.dry_run
-  #   needs: [publish-pypi]
-  #   name: publish-migrate-pypi
-  #   runs-on: ubuntu-latest
-  #   environment: pypi
-  #   permissions:
-  #     contents: read
-  #     id-token: write
-  #   steps:
-  #     - uses: actions/download-artifact@v8
-  #       with:
-  #         pattern: migrate-wheel-*
-  #         path: dist
-  #         merge-multiple: true
-  #     - run: ls -la dist
-  #     - uses: pypa/gh-action-pypi-publish@release/v1
+  # Apart from the main packages, so that a failure here cannot hold them back.
+  # Requires a PyPI pending/trusted publisher for `ultrafine-migrate` (release.yml, env `pypi`).
+  publish-migrate-pypi:
+    if: github.event_name == 'push' || !inputs.dry_run
+    needs: [publish-pypi]
+    name: publish-migrate-pypi
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: migrate-wheel-*
+          path: dist
+          merge-multiple: true
+      - run: ls -la dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # Disabled: `ultrafine-migrate` is not on crates.io yet. The first crates.io version has to be
+  # published by hand (after `ultrafine-vec` is on crates.io), then add release.yml as its trusted
+  # publisher.
   #
   # publish-migrate-crate:
   #   if: github.event_name == 'push' || !inputs.dry_run
@@ -190,6 +192,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: migrate-wheel-*
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v8
