@@ -1,18 +1,12 @@
 #!/usr/bin/env bash
-# Stage 4 extras on top of setup.sh: every dataset, the Qdrant 1.20.3 server, and Postgres 18.7 +
+# Stage 4 extras on top of setup.sh (which fetches the datasets): the Qdrant 1.20.3 server, and Postgres 18.7 +
 # pgvector 1.0.0 built into bench/cache/pg (where harness/adapters/pg.py looks). The BEIR files
 # (bench/cache/{scifact,nfcorpus,fiqa}*) must be copied from the laptop first. Stops on the first error.
-#   env: SKIP_QDRANT=1, SKIP_POSTGRES=1, STANDARD_ONLY=1 (no dbpedia1536_500k, which only the
-#        on-demand pdx_head_to_head reads)
+#   env: SKIP_QDRANT=1, SKIP_POSTGRES=1
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 mark() { echo "== $(date -u +%T) setup: $*"; }
-mark "stage 4 datasets"
-DATASETS=()
-[[ -n "${STANDARD_ONLY:-}" ]] && DATASETS=(--only sift arxiv_50k arxiv768_1m)
-bench/.venv/bin/python bench/fetch_datasets_v2.py ${DATASETS[@]+"${DATASETS[@]}"}
-bench/.venv/bin/python bench/fetch_highdim.py
 if [[ -z "${SKIP_QDRANT:-}" ]]; then
     mark "Qdrant"
     mkdir -p bench/cache/bin

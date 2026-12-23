@@ -15,7 +15,7 @@
 #        CALLERS (run.py `--callers` for batch_competitors, tenants, filtered; default `cores`: Q=1
 #        again from as many Python threads as cores, the nt_concurrent track; 1 = off),
 #        ULTRA_ONLY=1 (skip Postgres/Qdrant setup; ultrafine rows only, plus the FAISS Flat canary in
-#        batch_competitors; rig_competitors Option A)
+#        batch_competitors)
 set -u
 cd "$(dirname "$0")/../.."
 OUT=bench/cache/cloud/stage4
@@ -26,14 +26,15 @@ if [[ -n "${ULTRA_ONLY:-}" ]]; then
     UF_FLAG=(--only-ultrafine)
     BATCH_SEL=(--baseline "FAISS Flat")  # ultrafine plus the canary row (benchmark.md)
     DUR_ARGS=(--systems ultrafine:every_op ultrafine:batched ultrafine:none)
-    RIG_ARGS=(--engines ultrafine --filters none,1% --tenant-mode fixed)
+    RIG_ARGS=(--engines ultrafine)
 else
     UF_FLAG=()
     BATCH_SEL=()
     DUR_ARGS=()
     RIG_ARGS=(--engines ultrafine,qdrant)
 fi
-[[ -z "${ONLY:-}" ]] && export STANDARD_ONLY=1
+export DATASETS="sift arxiv768_1m arxiv_50k"
+if [[ -z "${ONLY:-}" ]]; then export STANDARD_ONLY=1; else DATASETS+=" dbpedia1536_500k"; fi  # pdx_head_to_head
 if [[ -z "${SKIP_SETUP:-}" ]]; then
     bench/cloud/setup.sh && bench/cloud/setup_stage4.sh || { echo "!! setup failed"; date -u > "$OUT/DONE"; exit 1; }
 fi

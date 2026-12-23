@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Laptop side of one unattended cloud run: create the VM, ship the repo bundle and the BEIR files,
-# start `CMD`, poll every 5 min until bench/cache/cloud/<DONE_REL> exists, copy
+# start `CMD`, wait until bench/cache/cloud/<DONE_REL> exists, copy
 # bench/cache/cloud/<COPY_REL> to bench/cache/cloud/<LABEL>/, delete the VM, check no disk is left.
 #   usage: drive.sh NAME MACHINE_TYPE IMAGE_FAMILY LABEL COPY_REL "CMD" [extra create flags...]
 #   env: ZONE (default europe-west4-a), MAX_HOURS (default 14), DISK_GB (default 300), DISK_IOPS (default 6000),
@@ -32,7 +32,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
-ssh_() { gcloud compute ssh "$NAME" --zone="$ZONE" --quiet --command="$1" 2>/dev/null; }
+ssh_() { gcloud compute ssh "$NAME" --zone="$ZONE" --quiet --command="$1" -- -o ServerAliveInterval=30 -o ServerAliveCountMax=4 2>/dev/null; }
 echo "== $(date) $NAME: create"
 git bundle create -q "$TMP/ultrafine.bundle" main
 tar czf "$TMP/beir.tgz" -C bench/cache scifact nfcorpus fiqa \
@@ -67,10 +67,13 @@ if [[ "$boot_out" != *started* ]]; then
     exit 1
 fi
 DONE_REL=$COPY_REL/DONE
-for i in $(seq $((MAX_HOURS * 12))); do
-    sleep 300
-    r=$(ssh_ "test -f ultrafine/bench/cache/cloud/$DONE_REL && echo DONE")
+DEADLINE=$(($(date +%s) + MAX_HOURS * 3600)) i=0
+while (( $(date +%s) < DEADLINE )); do
+    i=$((i + 1))
+    # The VM watches for DONE and answers at once, or after 5 min; no answer is a lost connection.
+    r=$(ssh_ "for _ in \$(seq 30); do test -f ultrafine/bench/cache/cloud/$DONE_REL && echo DONE && break; sleep 10; done; echo waited")
     [[ $r == *DONE* ]] && break
+    [[ $r == *waited* ]] || sleep 60
     hb=$(ssh_ "grep '^== ' ultrafine/bench/cache/cloud/$COPY_REL/run.log 2>/dev/null | tail -1")
     echo "== $(date) $NAME poll $i: ${hb:-setup}"
     st=$(gcloud compute instances describe "$NAME" --zone="$ZONE" --format='value(status)' 2>/dev/null)
