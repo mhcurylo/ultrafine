@@ -1005,3 +1005,12 @@ Amends D-040.
 **Open:** A contiguous INT8 copy has no cold reads and was as fast or faster (634 µs at 1M, m = 10,000), but adds 864 bytes per doc, about 2× code RAM.
 **Revive if:** a cold test at 1M, on a VM whose page cache cannot hold `exact_i16.bin`, shows m = 1,000–10,000 no slower than the INT8 gather at p50 and p99. Run that test before any warm tuning.
 **Refs:** `rust/src/engine/direct.rs`, `rust/examples/sparse_gather.rs` on branch `sparse-gather` (uncommitted in `.claude/worktrees/sparse-gather`); D-036, D-040.
+
+## D-146 PROPOSED: Concurrent unfiltered Python searches share batched scans, as in the Rig adapter (2026-12-23)
+Amends D-122.
+**Decision:** Concurrent unfiltered single-query `search` calls on one store group into `search_batch` scans of up to 8, with the Rig drain's policy: a lone caller runs at once, and callers that arrive during a scan form the next batch (D-057, D-074). Where it lives (engine, bindings or a Python wrapper) is open.
+**Why:** Python has no batcher, so each caller scans the whole table and all share one Rayon pool, where a worker waiting for its own scan can start another caller's. arXiv 1M, unfiltered, one caller per core, p50 / p99: c4d (4 threads) 51 / 310 ms at 59 QPS, c4a (8 threads) 18 / 491 ms at 184 QPS. One caller alone: 17 and 5.5 ms p50. A batch of 8 through Rig takes 24 and 15 ms (340 and 543 QPS). D-122 assumes one Python worker, but one worker can still make concurrent calls: our LlamaIndex `aquery` runs each search in `asyncio.to_thread`.
+**Alternative:** the documented advice, `threads=1` per call. It should remove the tail, but every caller still scans the whole table: at most about 225 QPS on c4a, from the 35 ms 1T scan (estimate, not measured).
+**Open:** whether D-122's assumption covers async apps; calls with different `k` or options in one batch; no background thread (D-026); fork safety; filtered callers.
+**Kill test:** no engine change. A Python leader/follower wrapper over `search_batch`, against the default and `threads=1`, arXiv 100k and 1M, 1, 2, 4, 8 and 16 callers, M5 first, then c4a and c4d. Keep if at one caller per core on 1M it has `>= 1.5x` the QPS of `threads=1` with p99 no worse, and one caller is within noise.
+**Refs:** `bench/results.md` ("Limit: concurrent unfiltered callers on a large store"), `crates/rig-ultrafine/src/coalesce.rs`, `python/ultrafine_vec/integrations/llamaindex.py` (`aquery`); D-050, D-057, D-074, D-121, D-122.
