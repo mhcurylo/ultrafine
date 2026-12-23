@@ -219,6 +219,7 @@ impl OwnedCandidates<'_> {
 pub(super) fn int_spec<const L2: bool>(p: &VectorPart, max_norm_q20: u64) -> IntMapSpec<'_, L2> {
     IntMapSpec {
         recs: &p.recs,
+        bounds: &p.bounds,
         max_norm_q20,
     }
 }

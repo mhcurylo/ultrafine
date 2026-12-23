@@ -199,6 +199,11 @@ open Ultrafine Blur
 #print axioms l2_skip_sound
 #print axioms hybrid_skip_sound
 #print axioms lazy_skip_implies_push_drop
+#print axioms neg_ofNat_le_neg_ofNat
+#print axioms norm_mul_le_blockNorm
+#print axioms dot_key_le_blockKey
+#print axioms l2_key_le_blockKey
+#print axioms block_skip_implies_skip
 
 -- `Guard/Streaming.lean`: the scan in pieces against `certifyTopK`
 #print axioms Stream.push

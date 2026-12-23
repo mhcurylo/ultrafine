@@ -716,6 +716,43 @@ unsafe fn score_tiles_tracked_neon_dotprod(
     }
 }
 
+/// # Safety
+/// The CPU has `dotprod`; `tile_*` hold at least `out.len()` tiles of `n_blocks` blocks and every
+/// query slice covers `n_blocks` blocks.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod")]
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn score_tiles_values_neon_dotprod(
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+    out: &mut [[i64; TILE_DOCS]],
+) {
+    let (cs, ms) = (n_blocks * TILE_BLOCK_BYTES, n_blocks * TILE_DOCS);
+    for (t, vals) in out.iter_mut().enumerate() {
+        unsafe {
+            score_tile_sdot_neon_dotprod::<false>(
+                n_blocks,
+                &tile_codes[t * cs..(t + 1) * cs],
+                &tile_zps[t * ms..(t + 1) * ms],
+                &tile_steps[t * ms..(t + 1) * ms],
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                false,
+                &[],
+                vals,
+            );
+        }
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
 #[allow(clippy::too_many_arguments)]

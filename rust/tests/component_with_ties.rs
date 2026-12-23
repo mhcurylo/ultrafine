@@ -298,6 +298,69 @@ fn dense_policies_match_brute_force_for_every_metric() {
     assert!(straddles > 100, "{straddles}");
 }
 
+/// Many scan blocks, most docs far below the cut, and tie classes spread over the tiles. Queries
+/// along and against the common direction give tiles of all-positive and all-negative dots.
+#[test]
+fn tile_rejection_preserves_ties_and_deletes() {
+    let mut s = 11u64;
+    let base: Vec<f32> = (0..DIM).map(|_| unif(&mut s)).collect();
+    let near = |s: &mut u64, scale: f32| -> Vec<f32> {
+        base.iter().map(|b| (b + 0.3 * unif(s)) * scale).collect()
+    };
+    let pool: Vec<Vec<f32>> = [0.1f32, 1.0, 6.0]
+        .iter()
+        .map(|&c| near(&mut s, c))
+        .collect();
+    let docs: Vec<_> = (0..1500u64)
+        .map(|i| {
+            let v = if i % 20 == 0 {
+                pool[(i / 20 % 3) as usize].clone()
+            } else {
+                let scale = 0.2 + 2.0 * unif(&mut s).abs();
+                near(&mut s, scale)
+            };
+            let id = format!("{:08x}", i.wrapping_mul(0x9e37_79b9) & 0xffff_ffff);
+            (id, format!("doc{i}"), v, i % 3)
+        })
+        .collect();
+    let mut qs = pool.clone();
+    qs.extend(pool.iter().map(|p| p.iter().map(|x| -x).collect()));
+    qs.push((0..DIM).map(|_| unif(&mut s)).collect());
+    let gone: Vec<_> = docs.iter().step_by(7).map(|d| rid(d.0.clone())).collect();
+    let mut straddles = 0usize;
+    for metric in [Metric::Dot, Metric::L2] {
+        let s = store(metric, &docs);
+        for deleted in [false, true] {
+            if deleted {
+                assert_eq!(s.delete(&gone).unwrap(), gone.len());
+            }
+            let recs = records(&s);
+            for (qn, q) in qs.iter().enumerate() {
+                let qi = query_ints(q);
+                let cands: Vec<(i128, String)> = recs
+                    .iter()
+                    .map(|r| (key(metric, r, &qi), r.id.clone()))
+                    .collect();
+                for k in [1usize, 5, 13, 40] {
+                    for p in policies(k) {
+                        let (want, ties) = cut(cands.clone(), k, p);
+                        straddles += usize::from(ties > 0 || want.len() > k);
+                        for parallel in [false, true] {
+                            let r = s.search(q, &opts(k, p, parallel, None)).unwrap();
+                            let ctx = format!(
+                                "{metric:?} q={qn} k={k} {p:?} del={deleted} par={parallel}"
+                            );
+                            assert_eq!(ids(&r), want, "{ctx}");
+                            assert_eq!(r.cert.ties_beyond_k, ties, "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(straddles > 50, "{straddles}");
+}
+
 #[test]
 fn dedup_and_threshold_count_post_filter_ties() {
     let docs = corpus(11);

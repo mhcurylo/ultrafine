@@ -5,7 +5,7 @@ use crate::error::{Result, UltrafineError};
 use crate::quant::FloatElem;
 use crate::simd::{
     EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16,
-    score_filtered_tracked_opts, score_tiles_tracked_with_tier,
+    score_filtered_tracked_opts, score_tiles_tracked_with_tier, score_tiles_values_with_tier,
 };
 use crate::types::BLOCK_SIZE;
 
@@ -203,6 +203,42 @@ impl VerifiedIndex {
             prepared.q_res_l2,
             out,
         );
+    }
+
+    /// Stage-1 centres of the tiles from doc `base` (a multiple of `TILE_DOCS`), whole tiles.
+    #[inline]
+    pub(crate) fn score_values_into(
+        &self,
+        tier: SimdTier,
+        prepared: &PreparedQuery,
+        base: usize,
+        out: &mut [i64],
+    ) {
+        debug_assert!(base.is_multiple_of(TILE_DOCS));
+        score_tiles_values_with_tier(
+            tier,
+            base / TILE_DOCS,
+            self.n_blocks,
+            &self.tile_codes,
+            &self.tile_zps,
+            &self.tile_steps,
+            prepared.q_i8(),
+            prepared.q_quads.as_slice(),
+            prepared.q_scales.as_slice(),
+            prepared.qhat_sums.as_slice(),
+            prepared.bias_128.as_slice(),
+            out,
+        );
+    }
+
+    /// Stage-1 error bounds of docs `doc..doc + out.len()`.
+    #[inline(always)]
+    pub(crate) fn stage1_errs(&self, prepared: &PreparedQuery, doc: usize, out: &mut [u64]) {
+        let d_hat = &self.d_hat_l2[doc..][..out.len()];
+        let r = &self.r_l2[doc..][..out.len()];
+        for ((o, &h), &r) in out.iter_mut().zip(d_hat).zip(r) {
+            *o = prepared.q_res_l2 * u64::from(h) + prepared.q_l2 * u64::from(r);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

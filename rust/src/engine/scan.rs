@@ -331,8 +331,11 @@ impl VerifiedIndex {
             let e_max = u128::from(prepared.q_res_l2) * u128::from(max_dh)
                 + u128::from(prepared.q_l2) * u128::from(max_r);
             let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
+            let mut vals = [0i64; STREAM_BATCH_DOCS];
             let mut dead_scratch = [false; STREAM_BATCH_DOCS];
             let mut id_buf = [0usize; STREAM_BATCH_DOCS + 4];
+            let e_max_i64 = i64::try_from(e_max).unwrap_or(i64::MAX);
+            let tile_reject = M::TILE_REJECT && e_max_i64 < 1 << 40;
             let mut pos = start;
             while pos < end {
                 if let Some(shared) = shared {
@@ -341,6 +344,35 @@ impl VerifiedIndex {
                 let count = (end - pos).min(STREAM_BATCH_DOCS);
                 let buf = &mut batch[..count];
                 match seg.mask {
+                    ScanMask::All | ScanMask::DeadMask { .. } if tile_reject => {
+                        let vals = &mut vals[..count.next_multiple_of(TILE_DOCS)];
+                        seg.index.score_values_into(tier, prepared, pos, vals);
+                        let dead = match seg.mask {
+                            ScanMask::DeadMask {
+                                tombstones,
+                                base,
+                                expired,
+                                ..
+                            } => Some(window_dead_mask(
+                                tombstones,
+                                base,
+                                expired,
+                                pos,
+                                count,
+                                &mut dead_scratch,
+                            )),
+                            _ => None,
+                        };
+                        map.push_tiles(
+                            acc,
+                            seg.pos_base + pos,
+                            pos,
+                            dead,
+                            &vals[..count],
+                            e_max_i64,
+                            |d, out| seg.index.stage1_errs(prepared, d, out),
+                        );
+                    }
                     ScanMask::Bitmap { .. } => {
                         let lookahead = (end - pos).min(STREAM_BATCH_DOCS + 4);
                         let ids = &mut id_buf[..lookahead];

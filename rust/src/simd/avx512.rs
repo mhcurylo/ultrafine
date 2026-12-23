@@ -1886,6 +1886,64 @@ pub(super) fn try_score_doc_in_tile_i16_avx512(
     }
 }
 
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn score_tiles_values_avx512vnni(
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    out: &mut [[i64; TILE_DOCS]],
+) {
+    let (cs, ms) = (n_blocks * TILE_BLOCK_BYTES, n_blocks * TILE_DOCS);
+    for (t, vals) in out.iter_mut().enumerate() {
+        unsafe {
+            score_tile_sdot_avx512vnni::<SCAN_PREFETCH_BYTES, false>(
+                n_blocks,
+                &tile_codes[t * cs..(t + 1) * cs],
+                &tile_zps[t * ms..(t + 1) * ms],
+                &tile_steps[t * ms..(t + 1) * ms],
+                q_quads,
+                q_scales,
+                qhat_sums,
+                false,
+                &[],
+                vals,
+            );
+        }
+    }
+}
+
+/// Runs [`score_tiles_values_avx512vnni`] when `tier` is Avx512Vnni; `false` otherwise.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_score_tiles_values_avx512vnni(
+    tier: SimdTier,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    out: &mut [[i64; TILE_DOCS]],
+) -> bool {
+    if !matches!(tier.kind(), TierKind::Avx512Vnni) {
+        return false;
+    }
+    // SAFETY: tiers come from `SimdTier::detect()`, so the CPU has the features this kernel
+    // enables; the caller asserts the lengths.
+    unsafe {
+        score_tiles_values_avx512vnni(
+            n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, out,
+        );
+    }
+    true
+}
+
 /// Runs [`score_tiles_tracked_avx512vnni`] when `tier` is Avx512Vnni; `false` otherwise (the caller falls through
 /// to its AVX2 / scalar arms, so on CPUs without AVX-512 every line of the caller still runs).
 #[inline]

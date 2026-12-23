@@ -198,4 +198,54 @@ theorem lazy_skip_implies_push_drop (m : MetricKind) (s : Nat) (v : Int) (e : Na
     rw [h2]
     exact h3
 
+/-! ### Tile rejection: one test for every document of a block -/
+
+/-- The norm in `[lo, hi]` that maximizes `N * d`. -/
+def blockNorm (lo hi : Nat) : Int → Nat
+  | .ofNat _ => hi
+  | .negSucc _ => lo
+
+/-- Block upper bound of the Dot key at dots `≤ d`, norms in `[lo, hi]`. -/
+def dotBlockKey (lo hi : Nat) (d : Int) : Int := Int.ofNat (blockNorm lo hi d) * d
+
+/-- Block upper bound of the L2 key at dots `≤ d`, norms in `[lo, hi]` and `N·U·N ≥ m`. -/
+def l2BlockKey (a lo hi m : Nat) (d : Int) : Int :=
+  Int.ofNat a * (Int.ofNat (blockNorm lo hi d) * d) - Int.ofNat m
+
+theorem neg_ofNat_le_neg_ofNat {m p : Nat} (h : m ≤ p) : -Int.ofNat p ≤ -Int.ofNat m := by
+  apply (int_le_iff _ _).mpr
+  rw [int_neg_pos, int_neg_pos, int_neg_neg, int_neg_neg]
+  exact Nat.add_le_add_left h 0
+
+theorem norm_mul_le_blockNorm {lo hi N : Nat} (hlo : lo ≤ N) (hhi : N ≤ hi) (d : Int) :
+    Int.ofNat N * d ≤ Int.ofNat (blockNorm lo hi d) * d := by
+  cases d with
+  | ofNat k => exact int_ofNat_le_ofNat (Nat.mul_le_mul_right k hhi)
+  | negSucc k =>
+    change Int.ofNat N * -Int.ofNat (k + 1) ≤ Int.ofNat lo * -Int.ofNat (k + 1)
+    rw [← int_mul_neg, ← int_mul_neg]
+    exact neg_ofNat_le_neg_ofNat (Nat.mul_le_mul_right (k + 1) hlo)
+
+theorem dot_key_le_blockKey {lo hi N : Nat} (hlo : lo ≤ N) (hhi : N ≤ hi) {x d : Int}
+    (hx : x ≤ d) : (MetricKind.dot N).key x ≤ dotBlockKey lo hi d :=
+  int_le_trans (int_ofNat_mul_le_mul N hx) (norm_mul_le_blockNorm hlo hhi d)
+
+theorem l2_key_le_blockKey (a : Nat) {lo hi m N U : Nat} (hlo : lo ≤ N) (hhi : N ≤ hi)
+    (hm : m ≤ N * U * N) {x d : Int} (hx : x ≤ d) :
+    (MetricKind.l2 a N U).key x ≤ l2BlockKey a lo hi m d := by
+  change (Int.ofNat a * x + -Int.ofNat (N * U)) * Int.ofNat N ≤
+    Int.ofNat a * (Int.ofNat (blockNorm lo hi d) * d) + -Int.ofNat m
+  rw [int_add_mul, ← int_neg_mul, int_mul_assoc, int_mul_comm x]
+  exact int_add_le_add
+    (int_ofNat_mul_le_mul a (int_le_trans (int_ofNat_mul_le_mul N hx)
+      (norm_mul_le_blockNorm hlo hhi d)))
+    (neg_ofNat_le_neg_ofNat hm)
+
+/-- A block bound below the skip threshold skips every document whose key it bounds, so
+    `lazy_skip_implies_push_drop` applies to each of them. `d` is the largest centre of the tile
+    plus the largest error bound. -/
+theorem block_skip_implies_skip {P : Nat} {k ub cut : Int} (hk : k ≤ ub)
+    (h : skipSpec P ub (some cut) = true) : skipSpec P k (some cut) = true :=
+  decide_eq_true (int_lt_of_le_of_lt hk (of_decide_eq_true h))
+
 end Ultrafine

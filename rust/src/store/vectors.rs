@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use super::inner::doc_rec;
 use crate::engine::{
-    DocRec, MapSpec, ScanMask, SearchResult, Segment, TieOrder, VerifiedIndex, search_segments,
-    search_segments_batch,
+    BlockBound, DocRec, MapSpec, ScanMask, SearchResult, Segment, TieOrder, VerifiedIndex,
+    search_segments, search_segments_batch,
 };
 use crate::error::Result;
 use crate::threads::{INLINE, Threads};
@@ -30,6 +30,7 @@ const PART_MAX: usize = 65_536;
 pub(super) struct VectorPart {
     pub(super) index: VerifiedIndex,
     pub(super) recs: Vec<DocRec>,
+    pub(super) bounds: Vec<BlockBound>,
 }
 
 impl VectorPart {
@@ -39,7 +40,17 @@ impl VectorPart {
             .enumerate()
             .map(|(d, &n)| doc_rec(n, index.u_sq(d), index.dim()))
             .collect::<Result<_>>()?;
-        Ok(Self { index, recs })
+        Ok(Self::with_recs(index, recs))
+    }
+
+    fn with_recs(index: VerifiedIndex, recs: Vec<DocRec>) -> Self {
+        let mut bounds = Vec::new();
+        BlockBound::refresh(&mut bounds, &recs, 0);
+        Self {
+            index,
+            recs,
+            bounds,
+        }
     }
 
     pub(super) fn len(&self) -> usize {
@@ -59,7 +70,9 @@ impl VectorPart {
     /// Append the rows of `other`, copied.
     fn append(&mut self, other: &Self) {
         self.index.append_index(&other.index);
+        let from = self.recs.len();
         self.recs.extend_from_slice(&other.recs);
+        BlockBound::refresh(&mut self.bounds, &self.recs, from);
     }
 
     /// Append padded rows with their norms.
@@ -69,6 +82,7 @@ impl VectorPart {
             let rec = doc_rec(n, self.index.u_sq(start + i), self.index.dim())?;
             self.recs.push(rec);
         }
+        BlockBound::refresh(&mut self.bounds, &self.recs, start);
         Ok(())
     }
 }
@@ -141,10 +155,10 @@ impl Vectors {
                 index.len()
             )));
         }
-        Ok(VectorPart {
+        Ok(VectorPart::with_recs(
             index,
-            recs: (0..slots).map(|s| self.rec(s)).collect(),
-        })
+            (0..slots).map(|s| self.rec(s)).collect(),
+        ))
     }
 
     /// Replace the rows `0..main.len()` with `main`: parts below it are dropped and the rows
@@ -159,10 +173,10 @@ impl Vectors {
                 parts.push(Arc::clone(p));
                 bases.push(b);
             } else if end > cut {
-                parts.push(Arc::new(VectorPart {
-                    index: self.range_index(cut..end, threads)?,
-                    recs: p.recs[cut - b..].to_vec(),
-                }));
+                parts.push(Arc::new(VectorPart::with_recs(
+                    self.range_index(cut..end, threads)?,
+                    p.recs[cut - b..].to_vec(),
+                )));
                 bases.push(cut);
             }
         }
@@ -314,6 +328,7 @@ impl Vectors {
                 .enumerate()
                 .map(|(d, &q)| doc_rec(q, p.index.u_sq(d), p.index.dim()))
                 .collect::<Result<_>>()?;
+            BlockBound::refresh(&mut p.bounds, &p.recs, 0);
         }
         Ok(())
     }
