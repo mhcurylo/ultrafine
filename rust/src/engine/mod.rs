@@ -145,6 +145,8 @@ pub struct VerifiedIndex {
     /// `(max r_l2, max d_hat_l2)` over all docs: bounds every Stage-1 error term, so the
     /// integer Dot / L2 map can size its per-query shift soundly. Computed on first use.
     max_rd: OnceLock<(u32, u32)>,
+    /// Row-major copy of each doc's zero points and steps, built by the first filtered scan.
+    row_meta: OnceLock<Vec<i16>>,
     /// Exact reference `i16` vectors (`mmap`, `mmap+delta`, or in-memory).
     exact: ExactStore,
 }
@@ -195,6 +197,22 @@ impl VerifiedIndex {
     #[must_use]
     pub fn is_mmap_backed(&self) -> bool {
         self.exact.is_mmap()
+    }
+
+    /// Zero points then steps (as `i16` bits) of every doc, `2 * n_blocks` values per doc.
+    pub(crate) fn row_meta(&self) -> &[i16] {
+        self.row_meta.get_or_init(|| {
+            let (nb, ms) = (self.n_blocks, self.n_blocks * crate::simd::TILE_DOCS);
+            let mut out = build::huge_vec(self.n_docs * 2 * nb, 0i16);
+            for (d, row) in out.chunks_exact_mut(2 * nb).enumerate() {
+                let at = d / crate::simd::TILE_DOCS * ms + d % crate::simd::TILE_DOCS;
+                for b in 0..nb {
+                    row[b] = self.tile_zps[at + b * crate::simd::TILE_DOCS];
+                    row[nb + b] = self.tile_steps[at + b * crate::simd::TILE_DOCS] as i16;
+                }
+            }
+            out
+        })
     }
 
     #[inline]

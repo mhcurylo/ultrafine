@@ -16,6 +16,9 @@ pub(super) struct PrefetchTarget {
     pub(super) cp: *const i8,
     pub(super) zp: *const i16,
     pub(super) sp: *const u16,
+    /// Row-major `zps | steps` of an isolated doc and its line count, or null: tile metadata.
+    pub(super) row: *const i16,
+    pub(super) row_lines: usize,
 }
 
 impl PrefetchTarget {
@@ -23,7 +26,50 @@ impl PrefetchTarget {
         cp: core::ptr::null(),
         zp: core::ptr::null(),
         sp: core::ptr::null(),
+        row: core::ptr::null(),
+        row_lines: 0,
     };
+
+    /// Hint block `b`: its codes and tile metadata, or its codes and, at `b == 0`, the whole
+    /// metadata row.
+    #[inline(always)]
+    pub(super) fn prefetch(&self, b: usize) {
+        if self.row.is_null() {
+            prefetch_doc_block(self.cp, self.zp, self.sp, b);
+            return;
+        }
+        if b == 0 {
+            for l in 0..self.row_lines {
+                prefetch_read_l1(self.row.cast::<u8>().wrapping_add(l * META_LINE));
+            }
+        }
+        prefetch_doc_codes(self.cp, b);
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+const META_LINE: usize = 128;
+#[cfg(not(target_vendor = "apple"))]
+const META_LINE: usize = 64;
+
+/// Hint block `b`'s 128 B subtile codes for one document.
+#[inline(always)]
+pub(super) fn prefetch_doc_codes(cp: *const i8, b: usize) {
+    let p = cp.cast::<u8>().wrapping_add(b * TILE_BLOCK_BYTES);
+    prefetch_read_l1(p);
+    #[cfg(not(target_vendor = "apple"))]
+    prefetch_read_l1(p.wrapping_add(64));
+}
+
+/// The row-major `(zps, steps)` of doc `id` in `row_meta` (`2 * n_blocks` values per doc).
+#[inline(always)]
+pub(super) fn meta_row(row_meta: &[i16], n_blocks: usize, id: usize) -> (&[i16], &[u16]) {
+    let row = &row_meta[id * 2 * n_blocks..(id + 1) * 2 * n_blocks];
+    let (z, s) = row.split_at(n_blocks);
+    // SAFETY: `i16` and `u16` have the same size and alignment.
+    (z, unsafe {
+        core::slice::from_raw_parts(s.as_ptr().cast(), s.len())
+    })
 }
 
 /// Hint block `b`'s 128 B subtile codes and metadata (`zps`/`steps`) for one document.
@@ -82,12 +128,14 @@ pub(super) fn collect_prefetch_targets(
     tile_codes: &[i8],
     tile_zps: &[i16],
     tile_steps: &[u16],
+    row_meta: &[i16],
+    n_blocks: usize,
     out: &mut [PrefetchTarget; 4],
 ) -> usize {
     let mut n = 0usize;
     let mut prev_sub = usize::MAX;
     let end = (from + 8).min(ids.len());
-    for &id in &ids[from..end] {
+    for (i, &id) in ids[from..end].iter().enumerate() {
         let tile = id / TILE_DOCS;
         if tile >= max_tiles || tile.abs_diff(cur_tile) <= 2 {
             continue;
@@ -99,7 +147,21 @@ pub(super) fn collect_prefetch_targets(
         prev_sub = sub_id;
         let lane = id % TILE_DOCS;
         let sub = lane >> 2;
+        // A doc that shares its subtile with the next one is scored from the tile metadata.
+        let isolated = ids
+            .get(from + i + 1)
+            .is_none_or(|&x| x / SUBTILE_DOCS != sub_id);
+        let (row, row_lines) = if row_meta.is_empty() || !isolated {
+            (core::ptr::null(), 0)
+        } else {
+            let p = row_meta.as_ptr().wrapping_add(id * 2 * n_blocks);
+            let first = p as usize / META_LINE;
+            let last = (p as usize + 4 * n_blocks - 1) / META_LINE;
+            (p, last - first + 1)
+        };
         out[n] = PrefetchTarget {
+            row,
+            row_lines,
             cp: tile_codes
                 .as_ptr()
                 .wrapping_add(tile * tile_code_stride + sub * SUBTILE_BLOCK_BYTES),
@@ -116,6 +178,14 @@ pub(super) fn collect_prefetch_targets(
         }
     }
     n
+}
+
+/// Whether `ids` (ascending, non-empty) average fewer than one per 32 slots. Unsorted ids only
+/// change which copy of the metadata is read.
+#[inline(always)]
+pub(super) fn is_scattered(ids: &[usize]) -> bool {
+    const MIN_SLOTS_PER_DOC: usize = 32;
+    ids[ids.len() - 1].abs_diff(ids[0]) >= ids.len().saturating_mul(MIN_SLOTS_PER_DOC)
 }
 
 /// Whether the ids following `ids[pos]` average at least one per 6 slots (over the next 8 ids, or

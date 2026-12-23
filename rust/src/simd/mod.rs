@@ -857,6 +857,57 @@ pub fn score_filtered_tracked_opts(
     q_res_l2: u64,
     out: &mut [(i64, u64)],
 ) {
+    score_filtered_tracked_rows(
+        tier,
+        width,
+        v_skip_thresh,
+        allowed_ids,
+        base,
+        count,
+        n_blocks,
+        tile_codes,
+        tile_zps,
+        tile_steps,
+        &[],
+        r_l2,
+        d_hat_l2,
+        q_i8,
+        q_quads,
+        q_scales,
+        qhat_sums,
+        bias_128,
+        q_l2,
+        q_res_l2,
+        out,
+    );
+}
+
+/// [`score_filtered_tracked_opts`] with `row_meta` (`zps | steps` per doc, `2 * n_blocks` values; may
+/// be empty), read instead of the tile metadata for docs that share no subtile.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn score_filtered_tracked_rows(
+    tier: SimdTier,
+    width: EpilogueWidth,
+    v_skip_thresh: i64,
+    allowed_ids: &[usize],
+    base: usize,
+    count: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    row_meta: &[i16],
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    q_i8: &[i8],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+    q_l2: u64,
+    q_res_l2: u64,
+    out: &mut [(i64, u64)],
+) {
     assert!(out.len() >= count);
     assert!(base + count <= allowed_ids.len());
     assert_eq!(q_i8.len(), n_blocks * 32);
@@ -886,6 +937,7 @@ pub fn score_filtered_tracked_opts(
         tile_codes,
         tile_zps,
         tile_steps,
+        row_meta,
         r_l2,
         d_hat_l2,
         q_i8,
@@ -914,6 +966,7 @@ pub fn score_filtered_tracked_opts(
                 tile_codes,
                 tile_zps,
                 tile_steps,
+                row_meta,
                 r_l2,
                 d_hat_l2,
                 q_i8,

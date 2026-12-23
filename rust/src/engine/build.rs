@@ -456,6 +456,7 @@ impl VerifiedIndexBuilder {
             d_hat_l2: self.d_hat_l2,
             u_sq: self.u_sq,
             max_rd: OnceLock::new(),
+            row_meta: OnceLock::new(),
             exact,
         })
     }
@@ -600,6 +601,7 @@ impl VerifiedIndex {
             d_hat_l2: Vec::new(),
             u_sq: Vec::new(),
             max_rd: OnceLock::new(),
+            row_meta: OnceLock::new(),
             exact: ExactStore::Memory(Vec::new()),
         })
     }
@@ -692,6 +694,7 @@ impl VerifiedIndex {
             d_hat_l2,
             u_sq,
             max_rd: OnceLock::new(),
+            row_meta: OnceLock::new(),
             exact: ExactStore::Memory(padded_exact),
         })
     }
@@ -945,6 +948,7 @@ impl VerifiedIndex {
     pub(super) fn finish_append(&mut self, padded_docs: &[i16]) {
         let start_slot = self.n_docs;
         let new_n_docs = start_slot + padded_docs.len() / self.padded_dim;
+        self.row_meta = OnceLock::new();
         if let Some(m) = self.max_rd.get_mut() {
             for i in start_slot..new_n_docs {
                 m.0 = m.0.max(self.r_l2[i]);

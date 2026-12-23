@@ -242,6 +242,7 @@ impl VerifiedIndex {
             d_hat_l2: c.d_hat_l2,
             u_sq: c.u_sq,
             max_rd: OnceLock::new(),
+            row_meta: OnceLock::new(),
             exact: ExactStore::Memory(exact_buf),
         })
     }
@@ -339,6 +340,7 @@ impl VerifiedIndex {
             d_hat_l2: c.d_hat_l2,
             u_sq: c.u_sq,
             max_rd: OnceLock::new(),
+            row_meta: OnceLock::new(),
             exact,
         })
     }

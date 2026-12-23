@@ -8,7 +8,8 @@ use super::batch::avx2::store_subtile_batch;
 use super::batch::{BatchQuery, EpilogueWidth, MAX_BATCH_Q};
 use super::tile::{
     PrefetchTarget, SPARSE_PF_DIST, collect_prefetch_targets, emit_tracked, is_dense_at,
-    prefetch_doc_block, prefetch_read_l1, prefetch_tile_block,
+    is_scattered, meta_row, prefetch_doc_block, prefetch_doc_codes, prefetch_read_l1,
+    prefetch_tile_block,
 };
 use super::{
     QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
@@ -211,7 +212,7 @@ pub(super) unsafe fn score_tile_sdot_avx512vnni<const AHEAD: usize, const PF_ROL
                 } else {
                     let nb = b - tail_start;
                     for t in next_pf {
-                        prefetch_doc_block(t.cp, t.zp, t.sp, nb);
+                        t.prefetch(nb);
                     }
                 }
             }
@@ -302,7 +303,7 @@ pub(super) unsafe fn score_subtile4_sdot_avx512vnni<const PF_ROLL: bool>(
                 } else {
                     let nb = b - tail_start;
                     for t in next_pf {
-                        prefetch_doc_block(t.cp, t.zp, t.sp, nb);
+                        t.prefetch(nb);
                     }
                 }
             }
@@ -361,6 +362,7 @@ unsafe fn score_4docs_sdot_avx512vnni<const I32: bool, const PF: bool>(
     cp: [*const i8; 4],
     zp: [*const i16; 4],
     sp: [*const u16; 4],
+    ms: usize,
     q_quads: &[i32],
     q_scales: &[i32],
     qhat_sums: &[i32],
@@ -436,7 +438,7 @@ unsafe fn score_4docs_sdot_avx512vnni<const I32: bool, const PF: bool>(
                     _mm256_extracti128_si256::<1>(s256),
                 );
 
-                let meta_off = $b * TILE_DOCS;
+                let meta_off = $b * ms;
                 let z4 = _mm_set_epi16(
                     0,
                     0,
@@ -486,16 +488,32 @@ unsafe fn score_4docs_sdot_avx512vnni<const I32: bool, const PF: bool>(
         if PF {
             for b in 0..tail_start {
                 let pb = b + pf_dist;
-                prefetch_doc_block(cp0, zp0, sp0, pb);
-                prefetch_doc_block(cp1, zp1, sp1, pb);
-                prefetch_doc_block(cp2, zp2, sp2, pb);
-                prefetch_doc_block(cp3, zp3, sp3, pb);
+                if ms == TILE_DOCS {
+                    prefetch_doc_block(cp0, zp0, sp0, pb)
+                } else {
+                    prefetch_doc_codes(cp0, pb)
+                }
+                if ms == TILE_DOCS {
+                    prefetch_doc_block(cp1, zp1, sp1, pb)
+                } else {
+                    prefetch_doc_codes(cp1, pb)
+                }
+                if ms == TILE_DOCS {
+                    prefetch_doc_block(cp2, zp2, sp2, pb)
+                } else {
+                    prefetch_doc_codes(cp2, pb)
+                }
+                if ms == TILE_DOCS {
+                    prefetch_doc_block(cp3, zp3, sp3, pb)
+                } else {
+                    prefetch_doc_codes(cp3, pb)
+                }
                 score_block!(b);
             }
             for b in tail_start..n_blocks {
                 let nb = b - tail_start;
                 for t in next_pf {
-                    prefetch_doc_block(t.cp, t.zp, t.sp, nb);
+                    t.prefetch(nb);
                 }
                 score_block!(b);
             }
@@ -521,6 +539,7 @@ pub(super) unsafe fn score_doc_in_tile_sdot_avx512vnni(
     tile_zps: &[i16],
     tile_steps: &[u16],
     lane: usize,
+    ms: usize,
     q_i8: &[i8],
     q_scales: &[i32],
     qhat_sums: &[i32],
@@ -534,8 +553,8 @@ pub(super) unsafe fn score_doc_in_tile_sdot_avx512vnni(
         let sub = lane >> 2;
         let d = lane & 3;
         let cp_base = tile_codes.as_ptr().add(sub * SUBTILE_BLOCK_BYTES + d * 4);
-        let zp_base = tile_zps.as_ptr().add(lane);
-        let sp_base = tile_steps.as_ptr().add(lane);
+        let zp_base = tile_zps.as_ptr().add(lane % ms);
+        let sp_base = tile_steps.as_ptr().add(lane % ms);
         let qp_base = q_i8.as_ptr();
         let mask_80 = _mm256_set1_epi8(-128);
 
@@ -562,7 +581,7 @@ pub(super) unsafe fn score_doc_in_tile_sdot_avx512vnni(
             let s32 = _mm_add_epi32(s64, _mm_shuffle_epi32(s64, 0b10_11_00_01));
             let dot_u8 = _mm_cvtsi128_si32(s32);
             let scaled_dot = dot_u8 * q_scales[b];
-            let meta_off = b * TILE_DOCS;
+            let meta_off = b * ms;
             acc += (*zp_base.add(meta_off) as i64) * (qhat_sums[b] as i64)
                 + (*sp_base.add(meta_off) as i64) * (scaled_dot as i64);
         }
@@ -682,6 +701,7 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
     tile_codes: &[i8],
     tile_zps: &[i16],
     tile_steps: &[u16],
+    row_meta: &[i16],
     r_l2: &[u32],
     d_hat_l2: &[u32],
     q_i8: &[i8],
@@ -703,6 +723,10 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
     let mut iso_len = 0usize;
     let mut prev_tile = usize::MAX;
     let mut pos = 0usize;
+    // The rows pay only where neighbouring candidates rarely share a line of tile metadata.
+    let by_row = !row_meta.is_empty() && is_scattered(&ids[..count]);
+    let row_meta = if by_row { row_meta } else { &[] };
+    let ms = if by_row { 1 } else { TILE_DOCS };
 
     while pos < count {
         let first_id = ids[pos];
@@ -730,6 +754,8 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                     tile_codes,
                     tile_zps,
                     tile_steps,
+                    row_meta,
+                    n_blocks,
                     &mut next_pf,
                 )
             } else {
@@ -848,6 +874,8 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                         tile_codes,
                         tile_zps,
                         tile_steps,
+                        row_meta,
+                        n_blocks,
                         &mut next_pf,
                     )
                 } else {
@@ -906,9 +934,14 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                 let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
                 let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
                 let lane = first_id % TILE_DOCS;
+                let (mz, mst) = if by_row {
+                    meta_row(row_meta, n_blocks, first_id)
+                } else {
+                    (tz, ts)
+                };
                 let v = unsafe {
                     score_doc_in_tile_sdot_avx512vnni(
-                        n_blocks, tc, tz, ts, lane, q_i8, q_scales, qhat_sums,
+                        n_blocks, tc, mz, mst, lane, ms, q_i8, q_scales, qhat_sums,
                     )
                 };
                 emit_tracked(
@@ -942,6 +975,8 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                             tile_codes,
                             tile_zps,
                             tile_steps,
+                            row_meta,
+                            n_blocks,
                             &mut next_pf,
                         )
                     } else {
@@ -967,8 +1002,14 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                             cp[k] = tile_codes
                                 .as_ptr()
                                 .add(t * tile_code_stride + sub * SUBTILE_BLOCK_BYTES + d * 4);
-                            zp[k] = tile_zps.as_ptr().add(t * tile_meta_stride + lane);
-                            sp[k] = tile_steps.as_ptr().add(t * tile_meta_stride + lane);
+                            if by_row {
+                                let (z, s) = meta_row(row_meta, n_blocks, id);
+                                zp[k] = z.as_ptr();
+                                sp[k] = s.as_ptr();
+                            } else {
+                                zp[k] = tile_zps.as_ptr().add(t * tile_meta_stride + lane);
+                                sp[k] = tile_steps.as_ptr().add(t * tile_meta_stride + lane);
+                            }
                         }
                         let do_pf = pf_mask != 0 || n_next > 0;
                         match (width, do_pf) {
@@ -978,6 +1019,7 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                                     cp,
                                     zp,
                                     sp,
+                                    ms,
                                     q_quads,
                                     q_scales,
                                     qhat_sums,
@@ -992,6 +1034,7 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                                     cp,
                                     zp,
                                     sp,
+                                    ms,
                                     q_quads,
                                     q_scales,
                                     qhat_sums,
@@ -1006,6 +1049,7 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                                     cp,
                                     zp,
                                     sp,
+                                    ms,
                                     q_quads,
                                     q_scales,
                                     qhat_sums,
@@ -1020,6 +1064,7 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                                     cp,
                                     zp,
                                     sp,
+                                    ms,
                                     q_quads,
                                     q_scales,
                                     qhat_sums,
@@ -1067,6 +1112,8 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                 tile_codes,
                 tile_zps,
                 tile_steps,
+                row_meta,
+                n_blocks,
                 &mut next_pf,
             )
         } else {
@@ -1084,6 +1131,11 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                 &[]
             };
             let pf_self = tile.abs_diff(prev_tile) > 2;
+            let (mz, mst) = if by_row {
+                meta_row(row_meta, n_blocks, id)
+            } else {
+                (tz, ts)
+            };
             let v = unsafe {
                 if pf_self || !tail_pf.is_empty() {
                     score_subtile4_sdot_avx512vnni::<true>(
@@ -1104,9 +1156,10 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
                     score_doc_in_tile_sdot_avx512vnni(
                         n_blocks,
                         tc,
-                        tz,
-                        ts,
+                        mz,
+                        mst,
                         id % TILE_DOCS,
+                        ms,
                         q_i8,
                         q_scales,
                         qhat_sums,
@@ -1852,7 +1905,8 @@ pub(super) fn try_score_doc_in_tile_sdot_avx512vnni(
         // features this kernel enables; argument invariants are asserted by the callers.
         Some(unsafe {
             score_doc_in_tile_sdot_avx512vnni(
-                n_blocks, tile_codes, tile_zps, tile_steps, lane, q_i8, q_scales, qhat_sums,
+                n_blocks, tile_codes, tile_zps, tile_steps, lane, TILE_DOCS, q_i8, q_scales,
+                qhat_sums,
             )
         })
     } else {
@@ -1954,6 +2008,7 @@ pub(super) fn try_score_filtered_tracked_avx512vnni(
     tile_codes: &[i8],
     tile_zps: &[i16],
     tile_steps: &[u16],
+    row_meta: &[i16],
     r_l2: &[u32],
     d_hat_l2: &[u32],
     q_i8: &[i8],
@@ -1980,6 +2035,7 @@ pub(super) fn try_score_filtered_tracked_avx512vnni(
                 tile_codes,
                 tile_zps,
                 tile_steps,
+                row_meta,
                 r_l2,
                 d_hat_l2,
                 q_i8,

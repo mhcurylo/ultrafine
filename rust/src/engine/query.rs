@@ -5,7 +5,7 @@ use crate::error::{Result, UltrafineError};
 use crate::quant::FloatElem;
 use crate::simd::{
     EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16,
-    score_filtered_tracked_opts, score_tiles_tracked_with_tier,
+    score_filtered_tracked_rows, score_tiles_tracked_with_tier,
 };
 use crate::types::BLOCK_SIZE;
 
@@ -181,7 +181,7 @@ impl VerifiedIndex {
         count: usize,
         out: &mut [(i64, u64)],
     ) {
-        score_filtered_tracked_opts(
+        score_filtered_tracked_rows(
             tier,
             width,
             v_skip_thresh,
@@ -192,6 +192,7 @@ impl VerifiedIndex {
             &self.tile_codes,
             &self.tile_zps,
             &self.tile_steps,
+            self.row_meta(),
             &self.r_l2,
             &self.d_hat_l2,
             prepared.q_i8(),
