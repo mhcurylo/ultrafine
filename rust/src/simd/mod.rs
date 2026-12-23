@@ -638,11 +638,59 @@ pub fn score_doc_in_tile_i16_with_tier(
     }
 }
 
-/// Score a contiguous range of full-corpus tiles `[start_tile .. start_tile + n_tiles)` into `out`
-/// (`valid_docs <= n_tiles * TILE_DOCS`) with a pre-detected `SimdTier`.
+/// [`score_tiles_tracked_opts`] with the `i64` epilogue, exact for every input.
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "__internals")]
 pub fn score_tiles_tracked_with_tier(
     tier: SimdTier,
+    start_tile: usize,
+    n_tiles: usize,
+    valid_docs: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    q_i8: &[i8],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+    q_l2: u64,
+    q_res_l2: u64,
+    out: &mut [(i64, u64)],
+) {
+    score_tiles_tracked_opts(
+        tier,
+        EpilogueWidth::I64,
+        start_tile,
+        n_tiles,
+        valid_docs,
+        n_blocks,
+        tile_codes,
+        tile_zps,
+        tile_steps,
+        r_l2,
+        d_hat_l2,
+        q_i8,
+        q_quads,
+        q_scales,
+        qhat_sums,
+        bias_128,
+        q_l2,
+        q_res_l2,
+        out,
+    );
+}
+
+/// Score a contiguous range of full-corpus tiles `[start_tile .. start_tile + n_tiles)` into `out`
+/// (`valid_docs <= n_tiles * TILE_DOCS`) with a pre-detected `SimdTier`. With
+/// [`EpilogueWidth::I32`], scores outside `[-2^31, 2^31)` may come out modulo `2^32`.
+#[allow(clippy::too_many_arguments)]
+pub fn score_tiles_tracked_opts(
+    tier: SimdTier,
+    width: EpilogueWidth,
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -679,9 +727,12 @@ pub fn score_tiles_tracked_with_tier(
     let tile_code_stride = n_blocks * TILE_BLOCK_BYTES;
     let tile_meta_stride = n_blocks * TILE_DOCS;
 
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = width;
     #[cfg(target_arch = "x86_64")]
     if avx512::try_score_tiles_tracked_avx512vnni(
         tier,
+        width,
         start_tile,
         n_tiles,
         valid_docs,
@@ -696,6 +747,7 @@ pub fn score_tiles_tracked_with_tier(
         q_quads,
         q_scales,
         qhat_sums,
+        bias_128,
         q_l2,
         q_res_l2,
         out,

@@ -617,9 +617,75 @@ pub(super) unsafe fn score_doc_in_tile_i16_avx512(
     }
 }
 
+/// [`score_tile_sdot_avx512vnni`] of a full scan with one `i32` accumulator per doc: the 16 scores
+/// modulo `2^32`, sign-extended (exact when `EpilogueWidth::for_query == I32`).
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[inline]
+unsafe fn score_tile_i32_avx512vnni(
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    bias_128: &[i32],
+    out: &mut [i64; TILE_DOCS],
+) {
+    use core::arch::x86_64::{
+        __m256i, __m512i, _mm256_loadu_si256, _mm512_add_epi32, _mm512_castsi256_si512,
+        _mm512_castsi512_si256, _mm512_cvtepi32_epi64, _mm512_cvtepu16_epi32, _mm512_dpbusd_epi32,
+        _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_loadu_si512, _mm512_mullo_epi32,
+        _mm512_permutexvar_epi32, _mm512_set1_epi8, _mm512_set1_epi32, _mm512_setr_epi32,
+        _mm512_setzero_si512, _mm512_storeu_si512, _mm512_xor_si512,
+    };
+    unsafe {
+        let mask_80 = _mm512_set1_epi8(-128);
+        let zero = _mm512_setzero_si512();
+        let lo4 = _mm512_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
+        let hi4 = _mm512_setr_epi32(4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7);
+        let (tc, tz, ts) = (tile_codes.as_ptr(), tile_zps.as_ptr(), tile_steps.as_ptr());
+        let mut acc = zero;
+        for b in 0..n_blocks {
+            prefetch_block_ahead(tc, tz, ts, b, SCAN_PREFETCH_BYTES);
+            let quads = q_quads.as_ptr().add(b * QUADS_PER_BLOCK);
+            let quads = _mm512_castsi256_si512(_mm256_loadu_si256(quads as *const __m256i));
+            let q_lo = _mm512_permutexvar_epi32(lo4, quads);
+            let q_hi = _mm512_permutexvar_epi32(hi4, quads);
+            let p = tc.add(b * TILE_BLOCK_BYTES);
+            let dp = |sub: usize| {
+                let c = p.add(sub * SUBTILE_BLOCK_BYTES);
+                let c_lo = _mm512_xor_si512(_mm512_loadu_si512(c as *const __m512i), mask_80);
+                let c_hi =
+                    _mm512_xor_si512(_mm512_loadu_si512(c.add(64) as *const __m512i), mask_80);
+                _mm512_dpbusd_epi32(_mm512_dpbusd_epi32(zero, c_lo, q_lo), c_hi, q_hi)
+            };
+            let dot = dpbusd_quad_to_dot16(dp(0), dp(1), dp(2), dp(3));
+            let meta = b * TILE_DOCS;
+            let steps = _mm256_loadu_si256(ts.add(meta) as *const __m256i);
+            let zps = _mm256_loadu_si256(tz.add(meta) as *const __m256i);
+            // `bias_128 = 128 * q_sum`. The high half of each `zps` lane is 0, so `vpdpwssd` adds
+            // `zp * q_sum` (`|q_sum| <= 32 * 127` fits `i16`).
+            let q_sum = _mm512_set1_epi32(*bias_128.get_unchecked(b) >> 7);
+            let term = _mm512_dpwssd_epi32(
+                _mm512_mullo_epi32(dot, _mm512_cvtepu16_epi32(steps)),
+                _mm512_cvtepu16_epi32(zps),
+                q_sum,
+            );
+            let scale = _mm512_set1_epi32(*q_scales.get_unchecked(b));
+            acc = _mm512_add_epi32(acc, _mm512_mullo_epi32(term, scale));
+        }
+        let op = out.as_mut_ptr();
+        let lo = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(acc));
+        let hi = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64::<1>(acc));
+        _mm512_storeu_si512(op as *mut __m512i, lo);
+        _mm512_storeu_si512(op.add(8) as *mut __m512i, hi);
+    }
+}
+
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn score_tiles_tracked_avx512vnni(
+    width: EpilogueWidth,
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -634,6 +700,7 @@ pub(super) unsafe fn score_tiles_tracked_avx512vnni(
     q_quads: &[i32],
     q_scales: &[i32],
     qhat_sums: &[i32],
+    bias_128: &[i32],
     q_l2: u64,
     q_res_l2: u64,
     out: &mut [(i64, u64)],
@@ -645,18 +712,32 @@ pub(super) unsafe fn score_tiles_tracked_avx512vnni(
         let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
         unsafe {
-            score_tile_sdot_avx512vnni::<SCAN_PREFETCH_BYTES, false>(
-                n_blocks,
-                tc,
-                tz,
-                ts,
-                q_quads,
-                q_scales,
-                qhat_sums,
-                false,
-                &[],
-                &mut tile_vals,
-            );
+            match width {
+                EpilogueWidth::I32 => score_tile_i32_avx512vnni(
+                    n_blocks,
+                    tc,
+                    tz,
+                    ts,
+                    q_quads,
+                    q_scales,
+                    bias_128,
+                    &mut tile_vals,
+                ),
+                EpilogueWidth::I64 => {
+                    score_tile_sdot_avx512vnni::<SCAN_PREFETCH_BYTES, false>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        q_quads,
+                        q_scales,
+                        qhat_sums,
+                        false,
+                        &[],
+                        &mut tile_vals,
+                    );
+                }
+            }
         }
         let out_off = t * TILE_DOCS;
         let doc_base = tile * TILE_DOCS;
@@ -1891,6 +1972,7 @@ pub(super) fn try_score_doc_in_tile_i16_avx512(
 #[inline]
 pub(super) fn try_score_tiles_tracked_avx512vnni(
     tier: SimdTier,
+    width: EpilogueWidth,
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -1905,6 +1987,7 @@ pub(super) fn try_score_tiles_tracked_avx512vnni(
     q_quads: &[i32],
     q_scales: &[i32],
     qhat_sums: &[i32],
+    bias_128: &[i32],
     q_l2: u64,
     q_res_l2: u64,
     out: &mut [(i64, u64)],
@@ -1914,6 +1997,7 @@ pub(super) fn try_score_tiles_tracked_avx512vnni(
         // features this kernel enables; argument invariants are asserted by the callers.
         unsafe {
             score_tiles_tracked_avx512vnni(
+                width,
                 start_tile,
                 n_tiles,
                 valid_docs,
@@ -1928,6 +2012,7 @@ pub(super) fn try_score_tiles_tracked_avx512vnni(
                 q_quads,
                 q_scales,
                 qhat_sums,
+                bias_128,
                 q_l2,
                 q_res_l2,
                 out,

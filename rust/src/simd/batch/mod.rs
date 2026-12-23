@@ -17,7 +17,7 @@ use crate::simd::batch::neon::pack_batch_neon_i8mm;
 use crate::simd::batch::neon::score_tiles_batch_neon_dotprod;
 #[cfg(target_arch = "aarch64")]
 use crate::simd::batch::neon::score_tiles_batch_neon_i8mm;
-use crate::simd::score_tiles_tracked_with_tier;
+use crate::simd::score_tiles_tracked_opts;
 
 #[cfg(target_arch = "x86_64")]
 pub(in crate::simd) mod avx2;
@@ -93,7 +93,6 @@ pub struct BatchQueryPack<'a> {
     tier: SimdTier,
     n_blocks: usize,
     queries: &'a [BatchQuery<'a>],
-    #[cfg(target_arch = "aarch64")]
     width: EpilogueWidth,
     #[cfg(target_arch = "aarch64")]
     i8mm_tbl: Vec<i8>,
@@ -113,8 +112,6 @@ impl<'a> BatchQueryPack<'a> {
         n_blocks: usize,
         queries: &'a [BatchQuery<'a>],
     ) -> Self {
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        let _ = width;
         assert!(queries.len() <= MAX_BATCH_Q);
         for q in queries {
             assert_eq!(q.q_i8.len(), n_blocks * 32);
@@ -151,7 +148,6 @@ impl<'a> BatchQueryPack<'a> {
             tier,
             n_blocks,
             queries,
-            #[cfg(target_arch = "aarch64")]
             width,
             #[cfg(target_arch = "aarch64")]
             i8mm_tbl,
@@ -179,7 +175,7 @@ impl<'a> BatchQueryPack<'a> {
 
     /// Score full-corpus tiles `[start_tile .. start_tile + n_tiles)` for all queries in `self`
     /// with zero heap allocations. `outs[i]` receives query `i`'s `(val, err)` pairs, bit-identical
-    /// to [`score_tiles_tracked_with_tier`] whenever the pack's [`EpilogueWidth`] is exact.
+    /// to [`score_tiles_tracked_opts`] whenever the pack's [`EpilogueWidth`] is exact.
     #[allow(clippy::too_many_arguments)]
     pub fn score_tiles_tracked(
         &self,
@@ -304,8 +300,9 @@ impl<'a> BatchQueryPack<'a> {
         // One query (the single-query kernel is faster there) or the scalar tier: one pass per
         // query (identical results, no bandwidth sharing).
         for (q, o) in self.queries.iter().zip(outs.iter_mut()) {
-            score_tiles_tracked_with_tier(
+            score_tiles_tracked_opts(
                 self.tier,
+                self.width,
                 start_tile,
                 n_tiles,
                 valid_docs,
@@ -330,7 +327,7 @@ impl<'a> BatchQueryPack<'a> {
 
 /// Score full-corpus tiles `[start_tile .. start_tile + n_tiles)` for up to [`MAX_BATCH_Q`] queries
 /// in one pass over the codes. `outs[i]` receives query `i`'s `(val, err)` pairs and is
-/// bit-identical to [`score_tiles_tracked_with_tier`] for that query alone whenever `width` is
+/// bit-identical to [`score_tiles_tracked_opts`] for that query alone whenever `width` is
 /// exact for the inputs.
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "__internals")]

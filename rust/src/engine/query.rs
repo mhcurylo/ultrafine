@@ -5,7 +5,7 @@ use crate::error::{Result, UltrafineError};
 use crate::quant::FloatElem;
 use crate::simd::{
     EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16,
-    score_filtered_tracked_opts, score_tiles_tracked_with_tier,
+    score_filtered_tracked_opts, score_tiles_tracked_opts,
 };
 use crate::types::BLOCK_SIZE;
 
@@ -216,13 +216,15 @@ impl VerifiedIndex {
         count: usize,
         out: &mut [(i64, u64)],
     ) {
+        let width = EpilogueWidth::for_query(prepared.q_l2, prepared.q_res_l2, self.max_rd().1);
         match allowed_ids {
             None => {
                 debug_assert!(base.is_multiple_of(TILE_DOCS));
                 let start_tile = base / TILE_DOCS;
                 let n_tiles = count.div_ceil(TILE_DOCS);
-                score_tiles_tracked_with_tier(
+                score_tiles_tracked_opts(
                     tier,
+                    width,
                     start_tile,
                     n_tiles,
                     count,
@@ -243,8 +245,6 @@ impl VerifiedIndex {
                 );
             }
             Some(ids) => {
-                let width =
-                    EpilogueWidth::for_query(prepared.q_l2, prepared.q_res_l2, self.max_rd().1);
                 self.score_filtered_into(tier, prepared, width, i64::MIN, ids, base, count, out);
             }
         }
