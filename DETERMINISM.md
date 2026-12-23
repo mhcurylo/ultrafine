@@ -11,7 +11,7 @@ Suite: `bench/test_invariance.py` (logic in `bench/invariance/`).
 
 ## Hypotheses (what we expected)
 
-Before scaling to 100k $\times$ 768, we chose these four engines to isolate four distinct
+Before scaling to 100k × 768, we chose these four engines to isolate four distinct
 mechanisms that can break retrieval as a pure function of a set:
 
 | engine | failure class | prediction before running |
@@ -22,7 +22,7 @@ mechanisms that can break retrieval as a pure function of a set:
 | **PDX `IndexPDXIVF` (`nprobe=ALL`)** | Seeded clustering + probabilistic pruning | Exact replay (`P0 = 1.0`) when `seed` is pinned, yet still drifting on `P2` and `P4` even when scanning *every* cluster, because k-means centroids and ADSampling's dimension pruning depend on input order and partitioning. |
 
 **Where reality matched—and where it surprised us:**
-- All four failure classes separated cleanly at 100k $\times$ 768.
+- All four failure classes separated cleanly at 100k × 768.
 - On `scifact` (5,183 docs), the corpus was too small and sparse to trigger most of the
   predicted drift (Qdrant's ~1,300-point segments were nearly exhaustive at `hnsw_ef=128`,
   and FAISS had no sub-ULP near-duplicate cluster inside top-10).
@@ -35,8 +35,8 @@ mechanisms that can break retrieval as a pure function of a set:
 
 For two runs `A` and `B` over the same `n_q` distinct queries, each returning exactly `k` ids:
 
-- `self_set@k`: mean over queries of $|R_A \cap R_B| / k$. `1.0`: the same ids, in any order.
-- `self_ord@k`: fraction of queries with $R_A = R_B$ as sequences. `1.0`: the same ids in the
+- `self_set@k`: mean over queries of `|R_A ∩ R_B| / k`. `1.0`: the same ids, in any order.
+- `self_ord@k`: fraction of queries with `R_A = R_B` as sequences. `1.0`: the same ids in the
   same order.
 - `state_hash` (ultrafine only): `VerifiedStore.state_hash(now_ms=0)` of both stores. `H=`:
   equal. `P4` omits `H=` because the two shards remain separate (no single-store hash applies);
@@ -96,7 +96,7 @@ The five regimes separate two kinds of determinism:
 |---|---|---|---|
 | `P0` replay | clean vs clean, two processes | everything | the process (fresh PRNG state, fresh thread pools) |
 | `P1t` threads | one snapshot, loaded and searched at 1 vs 4 threads | the built index | search thread count |
-| `P1q` batch | first 256 queries, 256 single-query calls vs one native batch call, 1 thread | the built index, the thread count | call shape ($Q = 1$ vs $Q = 256$) |
+| `P1q` batch | first 256 queries, 256 single-query calls vs one native batch call, 1 thread | the built index, the thread count | call shape (Q = 1 vs Q = 256) |
 | `P2` permutation | build in order `permutation(n, 1)` vs `permutation(n, 2)`, 1 thread | the vector set, ids | insertion order |
 | `P3pre` churn | clean vs: clean build, delete 15% of ids (seed 3: 15,000 arXiv / 777 scifact), re-insert the same vectors under the same ids through the native insert | the final vector set, ids | history: delete + re-insert, before compaction |
 | `P3post` churn | as `P3pre`, then native compaction | as `P3pre` | as `P3pre`, after compaction |
@@ -116,7 +116,7 @@ Native operations per engine:
 
 ## Results
 
-arXiv 100k $\times$ 768, 1,000 queries, $k = 10$:
+arXiv 100k × 768, 1,000 queries, k = 10:
 
 | engine | P0 | P1t | P1q | P2 | P3pre | P3post | P4 |
 |---|---|---|---|---|---|---|---|
@@ -125,7 +125,7 @@ arXiv 100k $\times$ 768, 1,000 queries, $k = 10$:
 | Qdrant Edge HNSW | 0.9999 / 0.9980 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9951 / 0.9550 | 0.9976 / 0.9770 | 0.9965 / 0.9700 | 0.9960 / 0.9690 |
 | PDX `IndexPDXIVF` `nprobe=ALL` | 1.0000 / 1.0000 | N/A | N/A | 0.9967 / 0.9660 | 0.9999 / 0.9980 | 0.9999 / 0.9980 | 0.9971 / 0.9700 |
 
-scifact 5,183 $\times$ 384, 300 queries, $k = 10$:
+scifact 5,183 × 384, 300 queries, k = 10:
 
 | engine | P0 | P1t | P1q | P2 | P3pre | P3post | P4 |
 |---|---|---|---|---|---|---|---|
@@ -140,8 +140,8 @@ and `scifact` contains no sub-ULP near-duplicate cluster inside any query's top 
 
 Notes on both runs:
 
-- `P4` cut-off ties: 0 queries, for every engine on both datasets, had equal $k$-th and
-  $(k+1)$-th merged scores. This counts ties at the cut-off only, not ties inside the top $k$.
+- `P4` cut-off ties: 0 queries, for every engine on both datasets, had equal k-th and
+  (k+1)-th merged scores. This counts ties at the cut-off only, not ties inside the top k.
 - PDX build at `n_threads=4` vs `n_threads=1` (both `seed=42`): `1.0000 / 1.0000` on both
   datasets. This is a build-time replay check (`P0`), not query-time parallelism (`P1t`).
 - PDX `seed=42` vs `seed=43`, arXiv 100k, otherwise identical builds: `0.9943 / 0.9460`.
@@ -153,12 +153,12 @@ Notes on both runs:
 "Deterministic vector search" conflates two very different guarantees:
 
 1. **Replay determinism (`P0`, `P1`):** Re-running the exact same event log with a pinned seed
-   produces the same index and the same top-$k$. PDX achieves this with `seed=42` (even across
+   produces the same index and the same top-k. PDX achieves this with `seed=42` (even across
    1 and 4 build threads); fixed-point HNSW engines like Valori achieve this by sorting batch
    inserts and pinning the graph entry point.
 2. **History / set invariance (`P2`, `P3`, `P4`):** Reaching the same logical set of vectors
    through a different insertion order, delete/re-insert churn, compaction, or sharding
-   produces the exact same top-$k$.
+   produces the exact same top-k.
 
 The arXiv 100k table shows why the distinction matters in production:
 
@@ -181,15 +181,15 @@ The arXiv 100k table shows why the distinction matters in production:
 ### ultrafine
 
 `1.0 / 1.0` in every cell and equal state hashes in `P0` to `P3post`. The guarantee behind this
-is narrower than "deterministic search": the top-$k$ is exact relative to `INT16` brute force
+is narrower than "deterministic search": the top-k is exact relative to `INT16` brute force
 over the stored codes, ordered by `(exact integer score desc, id asc)`. Each vector is
-normalised in `f64` and quantized on its own ($\text{round\_ties\_even}(x / \|x\| \cdot 32767)$),
+normalised in `f64` and quantized on its own (`round_ties_even(x / ‖x‖ · 32767)`),
 so the stored codes—and therefore the answer—do not depend on order, thread count, call shape,
 deletes, compaction, or partitioning.
 
-The result is not the f32 cosine ranking: `f32` $\to$ `INT16` quantization at ingest can order
-two documents differently from FAISS. On query 181, `ultrafine` is not resolving the $6.6\times 10^{-8}$
-`f64` gap better than `f32` (`INT16`'s coordinate step is $\approx 3.05\times 10^{-5}$, far
+The result is not the f32 cosine ranking: `f32` → `INT16` quantization at ingest can order
+two documents differently from FAISS. On query 181, `ultrafine` is not resolving the 6.6 × 10⁻⁸
+`f64` gap better than `f32` (`INT16`'s coordinate step is ≈ 3.05 × 10⁻⁵, far
 coarser than `f32`); rather, those near-duplicates collapse onto exact integer ties and are
 ordered canonically by `id asc` instead of storage position or batch kernel. The suite does not
 pit engines against each other.
@@ -199,8 +199,8 @@ pit engines against each other.
 The same set of ids in every cell (`self_set@10 = 1.0`). All order differences come from one
 arXiv query of 1,000 (query 181); `scifact` shows none. Query 181's top 10 is one document
 followed by nine near-duplicates: three byte-identical rows plus six that differ by at most
-$6.7\times 10^{-8}$ per coordinate. Their `f64` scores span $6.6\times 10^{-8}$, about one
-`f32` step at $0.877$, so in `f32` they fall into two groups of equal scores.
+6.7 × 10⁻⁸ per coordinate. Their `f64` scores span 6.6 × 10⁻⁸, about one
+`f32` step at 0.877, so in `f32` they fall into two groups of equal scores.
 
 - `P2`, `P3pre`, `P4`: each document's score bits are identical on both sides; only the order
   inside a group of equal scores changes. FAISS has no canonical tie-break rule: it returns
@@ -229,7 +229,7 @@ on storage position and call shape, which is what `P1q`, `P2`, `P3`, and `P4` de
 - `P2`, `P3`, `P4`: set agreement `0.995`–`0.998` on arXiv (`0.9997` on `scifact` `P2`, `1.0`
   elsewhere); order agreement `0.955`–`0.977` on arXiv. An HNSW graph depends on insertion order
   and on which points were present when each edge was chosen, so a different history gives a
-  different graph and, for some queries, a different approximate top-$k$. This is how proximity
+  different graph and, for some queries, a different approximate top-k. This is how proximity
   graphs work, not a defect, and the drift is mostly in order: on average fewer than 0.05 of 10
   ids change. These cells measure agreement with another build, not recall: no cell says which
   build was closer to the exact answer. `hnsw_ef` was not tuned.
@@ -278,7 +278,7 @@ observed points to a bug:
 
 | engine | drifts when | does not drift when (in these runs) |
 |---|---|---|
-| FAISS Flat FP32 | documents' scores differ by less than one `f32` step and either storage order (`P2`, `P3`, `P4`) or call shape (`P1q`) changes | thread count changes; no near-ties in the top $k$ |
+| FAISS Flat FP32 | documents' scores differ by less than one `f32` step and either storage order (`P2`, `P3`, `P4`) or call shape (`P1q`) changes | thread count changes; no near-ties in the top k |
 | Qdrant Edge HNSW | the graph is rebuilt, including a same-order rebuild (`P0`, `P2`, `P3`, `P4`) | the same graph is searched with other thread counts or as a batch |
 | PDX `IndexPDXIVF` | k-means input changes (`P2`, `P4`), the seed changes, or (rarely: 2/1,000 on arXiv) churn mutates slots (`P3`) | the same seed and input are rebuilt at 1 or 4 build threads; compaction by `save` / `load` adds no drift beyond `P3pre` |
 
@@ -289,7 +289,7 @@ observed points to a bug:
 
 - One machine (Apple M5, macOS), one run per cell. Linux `x86_64` and `aarch64` were not run,
   and their numbers may differ.
-- Two datasets, $k = 10$ only. Corpora with more near-duplicates, larger graphs, or a smaller
+- Two datasets, k = 10 only. Corpora with more near-duplicates, larger graphs, or a smaller
   `hnsw_ef` were not measured.
 - 1 and 4 threads only.
 - Self-agreement only: no ground truth, no recall, no cross-engine comparison.

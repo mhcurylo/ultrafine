@@ -957,3 +957,34 @@ Amends D-029.
 **Rejected:** waiting for `fold_write` while holding `writer_mutex` (deadlocks when the fold finishes); creating `.lock` on `open_readonly` when absent (breaks read-only mounts); holding `DirLock` continuously from `close()` into `remove_store_dir` in `0.4.0` (the existing re-lock returns `StoreLocked` safely without deleting live files; defer closing that narrow window to `0.4.1`).
 **Costs:** `close()` can wait for one file write in a large disk fold to reach its cancellation check (max 58 ms in stress runs). An uncoordinated `open_readonly` during the instant between a delete and recreate with no `.lock` remains best-effort.
 **Refs:** `b4a34a7`; `rust/src/store/lifecycle.rs`, `rust/src/store/manager.rs`, `rust/src/disk/wal/lock.rs`.
+
+## D-140 PROPOSED: Batch kernels accumulate the per-block epilogue in wrapping `i32`, and Apple uses `i8mm` (2026-12-23)
+Amends D-019. Amends D-099.
+**Decision:** For 0.4.1. The SDOT, SMMLA and x86 batch kernels replace the widening `i64` multiply-adds with `i32` ones modulo `2^32`. Partial sums may wrap; the final score is exact whenever `|v| < 2^31`. An integer check per search, from `MapBounds` (`|v| <= U + e_max`), selects the `i32` kernel, and the `i64` kernel stays for every other input. A Lean lemma covers it: equal modulo `2^32` and both in `[-2^31, 2^31)` implies equal. If the gate passes, `SimdTier::detect()` stops excluding `NeonI8mm` on Apple. No format change.
+**Why:** Prototype on M5 (smoke only), arXiv 100k × 768, 3 interleaved rounds, ms/query today → `i32` + `i8mm`: 1T `Q = 8` 0.83 → 0.62, `Q = 32` 0.75 → 0.58; 4T `Q = 8` 0.29 → 0.24, `Q = 32` 0.27 → 0.22. `i8mm` with the `i64` epilogue gains nothing there, and `i32` on SDOT alone gains 4–9% at 1T `Q >= 4` and about nothing at 4T. `Q = 1` is unchanged. Ids, raw scores and certificates are identical over 64 queries; the largest `|v| + e` was `2^29.9`. `differential_lean` passes 9/9.
+**Open:** The prototype has no range check, so `batch_kernel` and `fuzz_engine::kernels_match_scalar_on_extreme_inputs` fail on codes and steps no unit row has (true sums near `2^37`). x86 is not built; `vpmulld` may cost more than it saves on Intel.
+**Kill test:** Interleaved A/B on c4a, c4d and c4, arXiv 100k and 1M, 1T and full width, `Q = 1, 4, 8, 32`. Keep each kernel on its own only if it gains `>= 10%` at `Q = 8` with no `Q = 1` regression and bit-identical output. Before Apple selects `i8mm`, check every `Q = 1..8` on Apple: D-092(1)'s kernel scores queries in pairs, so an odd `Q` pairs the last query with itself and wastes half a pair. Keep SDOT for any `Q` where it is faster.
+**Refs:** branch `perf-audit` (base `3024575`; prototype uncommitted in `.claude/worktrees/perf-audit`, not to be merged before 0.4.0); `rust/src/simd/batch/`, `rust/src/engine/metric.rs` (`MapBounds`), D-092.
+
+## D-141 PROPOSED: Compact keyword index for near-unique keys, reopened with a measurement (2026-12-23)
+Supersedes D-071.
+**Decision:** Reopen D-071's design: near-unique keyword keys go to a sorted `(hash64, slot)` array (about 12 bytes per record), with a bitmap only for repeated values. Not decided.
+**Why:** D-071's revive condition holds. `HashMap<String, RoaringBitmap>`, the container of `FieldIndexData::Keyword`, takes 335 MB of requested heap for 1M unique 36-byte keys (335 bytes per key), against about 880 MB of codes and metadata for 1M × 768. Cloning it takes 84 ms on M5, which a side fold pays (D-104: up to 200 ms on one write for a unique-keyword index at 1M rows).
+**Caveat:** The map was measured alone, outside a store, for scalar values only.
+**Open:** a hash match must be verified against the stored string; how writes overlay the array (D-117's `SortedKeys` is the precedent); when an index switches form.
+**Kill test:** 1M unique keys in a store: index bytes, `eq` p50 and p99, bulk upsert, and the write that runs a fold. Kill if `eq` or upsert is more than 10% slower.
+**Refs:** `rust/src/filter/index/field.rs` (`FieldIndexData::Keyword`), D-044, D-104, D-117; `rust/examples/kw_mem.rs` on `perf-audit` (uncommitted).
+
+## D-142 TABLED: 64-dim quantization blocks (2026-12-23)
+**Decision:** Keep 32-dim blocks. Reconsider 64 only as part of the next major format break, never as a reason for one.
+**Why:** A 64-dim block halves the zero points and steps (880 → 832 bytes per doc at 768 dims, about 5%) and the epilogues. With D-140's `i32` epilogue, the M5 kernel at `Q = 8` gains another 12% with `i8mm` and 28% with SDOT (timing only). The coarser steps leave more Stage-1 survivors, mean per query at `k = 10`: DBpedia 100k × 1536 18.0 → 19.4 (+8%), arXiv 100k × 768 98.9 → 126.1 (+28%), scifact × 384 41.7 → 63.4 (+52%), fiqa × 384 55.3 → 87.6 (+58%). These are simulated counts before Stage 1.5; exact reads after it were not measured.
+**Rejected:** 128-dim and whole-vector blocks (1.2–2.9× and 1.6–6.9× the survivors). Symmetric document codes (5–37% more survivors at 32 dims).
+**Revive if:** a major format break is planned anyway. Then measure engine latency on 384-dim corpora and cold exact reads first.
+**Refs:** `rust/src/types.rs` (`BLOCK_SIZE`), `rust/src/engine/build.rs` (`quantize_doc_i16`), D-015, D-140.
+
+## D-143 TABLED: SME2 / AMX-INT8 kernels wait on CI hardware and a kill test, not on stable intrinsics (2026-12-23)
+Amends D-021.
+**Decision:** D-021 stays tabled, but unstable Rust intrinsics no longer count as a blocker. The SVE2 part is unchanged.
+**Why:** `smmla` in `rust/src/simd/batch/neon.rs` is already inline `asm!` on stable Rust because `vmmlaq_s32` is unstable, and the same route is open for SME2 and AMX. The M5 dev machine reports `FEAT_SME2` and `SME_I8I32`, so a local kill test is possible. No speed has been measured.
+**Revive if:** CI has the hardware, or a local SME2 kill test at `Q >= 8` shows a gain large enough to justify a tier CI cannot run. Run it after D-140, because the `i64` epilogue would cap the gain.
+**Refs:** `rust/src/simd/batch/neon.rs` (`smmla`), D-021, D-140.

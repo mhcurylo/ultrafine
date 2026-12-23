@@ -1,10 +1,9 @@
 # ultrafine
 
-[![Linux x86_64](https://img.shields.io/github/check-runs/mhcurylo/ultrafine/main?nameFilter=pipeline%20%2F%20verify-x86_64-linux&label=Linux%20x86_64)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/ultrafine-vec.svg)](https://crates.io/crates/ultrafine-vec)
-[![PyPI](https://img.shields.io/pypi/v/ultrafine-vec.svg)](https://pypi.org/project/ultrafine-vec/)
-[![docs.rs](https://img.shields.io/docsrs/ultrafine-vec)](https://docs.rs/ultrafine-vec)
-[![License: MIT](https://img.shields.io/github/license/mhcurylo/ultrafine)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
+[![crates.io](https://img.shields.io/badge/crates.io-ultrafine--vec-e6822a?logo=rust)](https://crates.io/crates/ultrafine-vec)
+[![PyPI](https://img.shields.io/badge/PyPI-ultrafine--vec-3775A9?logo=pypi&logoColor=white)](https://pypi.org/project/ultrafine-vec/)
+[![docs.rs](https://img.shields.io/badge/docs.rs-ultrafine--vec-66c2a5?logo=docsdotrs)](https://docs.rs/ultrafine-vec)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
 ![AI: Claude/Gemini](https://img.shields.io/badge/AI-Claude%2FGemini-8A2BE2)
 
 > The syntax is correct; the semantics is irrelevant. So it is with mathematics. It works.
@@ -15,15 +14,15 @@ A deterministic embedded vector database. Rust core, Python bindings.
 
 Most vector databases trade exactness for speed with approximate indexes (HNSW, IVF). Results can drift with insertion order, deletes, compaction, sharding, and execution details (threads, batching, CPU).
 
-ultrafine returns the same ids, in the same order, with the same score bits, for the same records and query. How the records got there does not matter, nor do the thread count, the batch size or the CPU. The top-$k$ is exact relative to `INT16` brute force.
+ultrafine returns the same ids, in the same order, with the same score bits, for the same records and query. How the records got there does not matter, nor do the thread count, the batch size or the CPU. The top-k is exact relative to `INT16` brute force.
 
 ## Why ultrafine
 
-- **Built for tests and CI:** No Docker container or daemon to spin up. A 100k $\times$ 768 index builds in under two seconds on one thread and loads via `mmap`. Stores return bit-identical rankings on a developer's Mac and a Linux CI runner, and expose `state_hash()` for exact snapshot assertions.
-- **Reproducible agent retrieval:** The same top-$k$ for the same records, across rebuilds, delete/re-insert churn, compaction, thread counts, or batching—with `state_hash()` to verify store state.
+- **Built for tests and CI:** No Docker container or daemon to spin up. A 100k × 768 index builds in under two seconds on one thread and loads via `mmap`. Stores return bit-identical rankings on a developer's Mac and a Linux CI runner, and expose `state_hash()` for exact snapshot assertions.
+- **Reproducible agent retrieval:** The same top-k for the same records, across rebuilds, delete/re-insert churn, compaction, thread counts, or batching—with `state_hash()` to verify store state.
 - **Zero-tuning exact pre-filtered search:** No `M`, `ef_construct`, `hnsw_ef`, or `full_scan_threshold` cliffs to tune. Pre-filtered queries (such as per-tenant RAG with `cluster_by(field)`) are exact relative to the `INT16` reference at any selectivity.
 - **Embedded Rust and local Rig:** `rig-ultrafine` runs in-process with no external server or `protoc` build, coalescing concurrent async `top_n` futures across CPU cores without blocking Tokio worker threads.
-- **Low RAM, no graph to build:** Block-32 `INT8` codes live in RAM with exact `INT16` codes memory-mapped on disk—roughly $3.5\times$ less index RAM than `FP32` flat scans. 1M $\times$ 768 builds in 5–13 s on one thread.
+- **Low RAM, no graph to build:** Block-32 `INT8` codes live in RAM with exact `INT16` codes memory-mapped on disk—roughly 3.5× less index RAM than `FP32` flat scans. 1M × 768 builds in 5–13 s on one thread.
 - **Exact hybrid search in one dependency:** Dense vector search, exact sparse search (SPLADE, BM25 weights), and exact integer Reciprocal Rank Fusion (`rrf_fuse`) in a single embedded store.
 
 ## How it works
@@ -37,10 +36,10 @@ Search computes the error; it does not guess it:
 
 1. Score every document on its `INT8` codes.
 2. Turn each score and error bound into an integer interval containing the exact `INT16` score.
-3. Reject any document whose interval lies entirely below the $k$-th best lower bound.
-4. Rescore the survivors on their `INT16` codes to get the exact top-$k$.
+3. Reject any document whose interval lies entirely below the k-th best lower bound.
+4. Rescore the survivors on their `INT16` codes to get the exact top-k.
 
-Across four corpora of 3.6 to 100 thousand documents ($k = 10$), queries average 18–38 `INT16` row reads and skip 99.07–99.98% of the corpus ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)). The result matches `INT16` brute force; the pruning rule is proved in Lean 4 with zero axioms.
+Across four corpora of 3.6 to 100 thousand documents (k = 10), queries average 18–38 `INT16` row reads and skip 99.07–99.98% of the corpus ([`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)). The result matches `INT16` brute force; the pruning rule is proved in Lean 4 with zero axioms.
 
 ## Determinism and history invariance
 
@@ -50,19 +49,19 @@ Floats are converted once, at ingest and query preparation, into integers using 
 
 - ids, order, scores, threshold decisions, search certificates, and `state_hash`;
 - canonical tie-breaking in `VerifiedStore`: exact-score ties break by id ascending (never insertion order), with dropped ties reported via `ties_beyond_k`;
-- full tie classes: `with_ties=True` returns every document tied at the $k$-th `INT16` score instead of cutting at $k$.
+- full tie classes: `with_ties=True` returns every document tied at the k-th `INT16` score instead of cutting at k.
 
 Across:
 
 - insertion order, delete/re-insert churn, WAL replay, checkpoints, and compaction;
-- sharding of a cosine store, when the top-$k$ lists are merged by (score descending, id ascending);
+- sharding of a cosine store, when the top-k lists are merged by (score descending, id ascending);
 - all SIMD tiers (NEON, SDOT, i8mm, AVX2, AVX-512, scalar);
 - batched, unbatched, filtered, single- and multithreaded queries;
 - different CPU architectures and operating systems.
 
 ### Replay determinism vs. history invariance
 
-Self-agreement on arXiv $100\text{k} \times 768$, 1,000 distinct queries, $k = 10$ (ultrafine `0.3.2`, Apple M5, one run; cells show `self_set@10 / self_ord@10`; `H=` means identical `state_hash`):
+Self-agreement on arXiv 100k × 768, 1,000 distinct queries, k = 10 (ultrafine `0.3.2`, Apple M5, one run; cells show `self_set@10 / self_ord@10`; `H=` means identical `state_hash`):
 
 | engine | P0 replay | P1t threads | P1q batch | P2 permute | P3pre churn | P3post compact | P4 shard |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -75,13 +74,13 @@ Pinning a seed gives **replay determinism** (`P0 = 1.0`, as in PDX), not **histo
 
 CI compares searches with golden hashes on Linux `x86_64` and `aarch64`, and on macOS `arm64` before a release. macOS `x86_64` runs only the Python test suite, under Rosetta 2. The Rust engine is also tested against a Lean 4 reference checker.
 
-**Boundary:** The embedding model and LLM are outside the guarantee. Give records your own ids: with random ids, equal scores can come back in another order after a rebuild. `VerifiedIndex` has no ids and breaks ties by row, so there insertion order matters. Expiry (TTL) depends on the clock. Results are exact relative to `INT16` brute force, not `f64` cosine (ingest `f32` $\to$ `INT16` quantization is slightly less precise than `FAISS Flat FP32` relative to `f64`).
+**Boundary:** The embedding model and LLM are outside the guarantee. Give records your own ids: with random ids, equal scores can come back in another order after a rebuild. `VerifiedIndex` has no ids and breaks ties by row, so there insertion order matters. Expiry (TTL) depends on the clock. Results are exact relative to `INT16` brute force, not `f64` cosine (ingest `f32` → `INT16` quantization is slightly less precise than `FAISS Flat FP32` relative to `f64`).
 
 ## Benchmark highlights (preliminary)
 
 Preliminary: all figures in this section come from one run per machine and will be measured again on `0.4.0`. Small gaps are not significant.
 
-ultrafine 0.3.2, arXiv $1\text{M} \times 768$, $k = 10$, one query at a time, p50 ms, warm page cache:
+ultrafine 0.3.2, arXiv 1M × 768, k = 10, one query at a time, p50 ms, warm page cache:
 
 | Workload | Engine | Intel Xeon 8581C, 4 threads | AMD EPYC 9B45, 4 threads | arm Axion, 8 threads | Index RAM | Exact |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
@@ -96,10 +95,10 @@ ultrafine 0.3.2, arXiv $1\text{M} \times 768$, $k = 10$, one query at a time, p5
 
 ### Batching
 
-On unfiltered exact scans, single-query latency ($Q = 1$) is bounded by DRAM bandwidth. Batching (`search_batch` or concurrent `rig-ultrafine` `top_n` calls) scores multiple queries against each `INT8` tile while it sits in L1/L2 cache:
+On unfiltered exact scans, single-query latency (Q = 1) is bounded by DRAM bandwidth. Batching (`search_batch` or concurrent `rig-ultrafine` `top_n` calls) scores multiple queries against each `INT8` tile while it sits in L1/L2 cache:
 
-- **Interactive batches ($Q = 8$–$32$):** Amortizes memory traffic and scales cleanly across cores while keeping the `INT8` RAM footprint (arXiv $1\text{M}$, $Q = 8$, arm: 75 QPS on 1 core, 543 on 8).
-- **Large offline query matrices ($Q \ge 256$ at $d = 768$):** `FAISS Flat` dispatches to BLAS `sgemm` ($n_q \cdot d \ge 128{,}000$) with full `FP32` RAM and the `P1q` batch rounding drift documented in [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md). On arXiv $1\text{M}$ at $Q = 256$ it takes 8.93 / 7.32 / 2.62 ms per query on Intel / AMD / arm; ultrafine takes 2.46 / 1.48 / 1.39 ms.
+- **Interactive batches (Q = 8–32):** Amortizes memory traffic and scales cleanly across cores while keeping the `INT8` RAM footprint (arXiv 1M, Q = 8, arm: 75 QPS on 1 core, 543 on 8).
+- **Large offline query matrices (Q ≥ 256 at d = 768):** `FAISS Flat` dispatches to BLAS `sgemm` (`n_q · d ≥ 128,000`) with full `FP32` RAM and the `P1q` batch rounding drift documented in [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md). On arXiv 1M at Q = 256 it takes 8.93 / 7.32 / 2.62 ms per query on Intel / AMD / arm; ultrafine takes 2.46 / 1.48 / 1.39 ms.
 
 ## Supported platforms
 
@@ -113,9 +112,9 @@ On unfiltered exact scans, single-query latency ($Q = 1$) is bounded by DRAM ban
 
 - `VerifiedStore` (collection with ids, payloads, and persistence) and `VerifiedIndex` (cosine-only raw index).
 - Fixed metric per `VerifiedStore` (cosine, dot product, or L2), set at creation; any dimension; cosine-only MMR (`search_mmr`, deterministic `f64` rerank over `fetch_k` exact candidates).
-- Pre-filtered top-$k$ (`eq`, ranges, `in`, `and`/`or`/`not`) with keyword, integer, float, bool, and ISO datetime payload indexes.
+- Pre-filtered top-k (`eq`, ranges, `in`, `and`/`or`/`not`) with keyword, integer, float, bool, and ISO datetime payload indexes.
 - `cluster_by(field)`: compaction orders rows by one indexed payload field, so a filter on it (a tenant id) scans contiguous rows; results are unchanged.
-- Exact sparse search (SPLADE, BM25 weights), exact reciprocal-rank fusion (`rrf_fuse`), and exact weighted hybrid scoring on cosine stores (`search_hybrid`: $w_{\text{dense}} \cdot \text{cos} + w_{\text{sparse}} \cdot \text{sparse}$).
+- Exact sparse search (SPLADE, BM25 weights), exact reciprocal-rank fusion (`rrf_fuse`), and exact weighted hybrid scoring on cosine stores (`search_hybrid`: `w_dense · cos + w_sparse · sparse`).
 - `store.view()`: several reads (dense, sparse, `get_many`) of one version while writers continue.
 - Write-ahead log with selectable fsync policy, crash recovery, checkpoints, snapshots, and hard-link backups.
 - Read-only opens, point-in-time reads (`open_readonly(dir, at_seq=N)`), offline `verify_dir`, incremental `scrub`, and `ultrafine inspect DIR --verify`.
@@ -129,8 +128,8 @@ On unfiltered exact scans, single-query latency ($Q = 1$) is bounded by DRAM ban
 
 ```sh
 pip install ultrafine-vec
-# Optional framework adapters:
-pip install "ultrafine-vec[langchain,llamaindex,mem0]"
+# Optional framework adapters (`langchain`, `llamaindex`, `mem0`, or `all`):
+pip install "ultrafine-vec[all]"
 ```
 
 Inspect or verify a store from the CLI:
@@ -158,9 +157,8 @@ cd python && maturin develop --release
 ### Python
 
 ```python
-import json
 import numpy as np
-from ultrafine_vec import VerifiedStore
+from ultrafine_vec import FilterDict, VerifiedStore
 
 vecs = np.random.randn(4, 384).astype(np.float32)
 
@@ -174,10 +172,10 @@ with VerifiedStore.open_or_create("./db", metric="cosine") as store:
         ],
     )
     store.create_payload_index("tenant", "keyword")
-    filt = json.dumps({"op": "and", "filters": [
+    filt: FilterDict = {"op": "and", "filters": [
         {"op": "eq", "key": "tenant", "value": "acme"},
         {"op": "gte", "key": "year", "value": 2025},
-    ]})
+    ]}
     hits, cert = store.search(vecs[0], k=2, filter=filt)
     print([h["id"] for h in hits], cert.ties_beyond_k, store.state_hash().hex())
 ```
@@ -205,12 +203,12 @@ The Rust API is the set of items exported at the crate root (`ultrafine_vec::*`)
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases. A build opens one format version and refuses any other with `UnsupportedFormat` (Python `UnsupportedFormatError`), leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndex` / `CorruptIndexError`). A migration tool, `ultrafine-migrate`, ships with `0.4.0`: it converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases. A build opens one format version and refuses any other with `UnsupportedFormat` (Python `UnsupportedFormatError`), leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndex` / `CorruptIndexError`). A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), ships with `0.4.0`: it converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.
 
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
-- Exact scan: $O(n)$ — search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 3 to more than 100 times faster, depending on the engine and thread count, but approximate and dependent on insertion history.
+- Exact scan: O(n) — search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are several times faster, and at 1M vectors 3 to more than 100 times faster, depending on the engine and thread count, but approximate and dependent on insertion history.
 - Results are exact relative to the `INT16` reference vectors, not the original `FP32` floats.
 - Sparse search reads every posting of every query term, so cost grows linearly with the posting lists it touches.
 

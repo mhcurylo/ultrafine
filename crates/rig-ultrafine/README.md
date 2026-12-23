@@ -1,11 +1,9 @@
 # rig-ultrafine
 
-[![crates.io](https://img.shields.io/crates/v/rig-ultrafine.svg)](https://crates.io/crates/rig-ultrafine)
-[![docs.rs](https://img.shields.io/docsrs/rig-ultrafine)](https://docs.rs/rig-ultrafine)
+[![crates.io](https://img.shields.io/badge/crates.io-rig--ultrafine-e6822a?logo=rust)](https://crates.io/crates/rig-ultrafine)
+[![docs.rs](https://img.shields.io/badge/docs.rs-rig--ultrafine-66c2a5?logo=docsdotrs)](https://docs.rs/rig-ultrafine)
 [![Rust >=1.89](https://img.shields.io/badge/rust-%3E%3D1.89-orange?logo=rust)](https://github.com/mhcurylo/ultrafine/blob/main/Cargo.toml)
-[![CI](https://img.shields.io/github/actions/workflow/status/mhcurylo/ultrafine/ci.yml?branch=main&label=CI)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/github/license/mhcurylo/ultrafine)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
-[![Rust coverage](https://img.shields.io/badge/Rust%20coverage-%3E99%25-brightgreen)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
 ![AI: Claude/Gemini](https://img.shields.io/badge/AI-Claude%2FGemini-8A2BE2)
 
 [Rig](https://github.com/0xPlaygrounds/rig) `VectorStoreIndex` and `InsertDocuments` adapter for [`ultrafine-vec`](https://github.com/mhcurylo/ultrafine), a deterministic embedded vector database.
@@ -27,7 +25,7 @@ Implementing `VectorStoreIndex<Filter = Filter<serde_json::Value>>` unlocks Rig'
 cargo add rig-ultrafine
 ```
 
-## Usage
+## Quickstart
 
 ```rust,no_run
 use std::sync::Arc;
@@ -46,10 +44,19 @@ See the runnable examples in [`crates/rig-ultrafine/examples/`](https://github.c
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases. A build opens one format version and refuses any other with `UnsupportedFormat`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. A migration tool, `ultrafine-migrate`, ships with `0.4.0`: it converts `0.2.x` and `0.3.x` stores. `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases. A build opens one format version and refuses any other with `UnsupportedFormat`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), ships with `0.4.0`: it converts `0.2.x` and `0.3.x` stores. `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.
+
+## Limits
+
+- Single node, single writer, local filesystems only (advisory file lock).
+- Exact scan: search cost grows linearly with the corpus. From about 100k vectors, HNSW indexes are faster, but approximate and dependent on insertion history.
+- Results are exact relative to the `INT16` reference vectors, not the original floats.
 
 ## Links
 
-- Repository: [github.com/mhcurylo/ultrafine](https://github.com/mhcurylo/ultrafine)
+- Source & documentation: [github.com/mhcurylo/ultrafine](https://github.com/mhcurylo/ultrafine)
 - Core crate: [`ultrafine-vec`](https://crates.io/crates/ultrafine-vec)
+- Benchmarks: [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)
+- Determinism: [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md)
 - Changelog: [`CHANGELOG.md`](https://github.com/mhcurylo/ultrafine/blob/main/CHANGELOG.md)
+- Issues: [github.com/mhcurylo/ultrafine/issues](https://github.com/mhcurylo/ultrafine/issues)

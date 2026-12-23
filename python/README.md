@@ -1,10 +1,8 @@
 # ultrafine-vec
 
-[![PyPI](https://img.shields.io/pypi/v/ultrafine-vec.svg)](https://pypi.org/project/ultrafine-vec/)
+[![PyPI](https://img.shields.io/badge/PyPI-ultrafine--vec-3775A9?logo=pypi&logoColor=white)](https://pypi.org/project/ultrafine-vec/)
 [![Python >=3.11](https://img.shields.io/badge/python-%3E%3D3.11-3776AB?logo=python&logoColor=white)](https://github.com/mhcurylo/ultrafine/blob/main/python/pyproject.toml)
-[![CI](https://img.shields.io/github/actions/workflow/status/mhcurylo/ultrafine/ci.yml?branch=main&label=CI)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/github/license/mhcurylo/ultrafine)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
-[![Python coverage](https://img.shields.io/badge/Python%20coverage-%3E99%25-brightgreen)](https://github.com/mhcurylo/ultrafine/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
 ![AI: Claude/Gemini](https://img.shields.io/badge/AI-Claude%2FGemini-8A2BE2)
 
 A deterministic embedded vector database for Python, with a SIMD Rust core.
@@ -19,6 +17,14 @@ It scans INT8 codes in RAM and rescores the few candidates they cannot decide on
 - macOS: Apple Silicon (`arm64`), Intel (`x86_64`)
 - Python: `>= 3.11` (prebuilt `abi3` wheels)
 - Windows is not supported.
+
+## Features
+
+- `VerifiedStore` (ids, payloads, persistence; cosine, dot product, or L2) and `VerifiedIndex` (cosine-only raw index).
+- Pre-filtered top-k with payload indexes, exact at any selectivity; `cluster_by(field)` stores the rows of a tenant contiguously.
+- Exact sparse search (SPLADE, BM25 weights), reciprocal-rank fusion (`rrf_fuse`), weighted hybrid scoring (`search_hybrid`), and MMR (`search_mmr`).
+- Write-ahead log with selectable fsync policy, crash recovery, snapshots, and backups; `store.view()` for several reads of one version.
+- Adapters for LangChain, LlamaIndex, and Mem0.
 
 ## Install
 
@@ -71,11 +77,20 @@ Full API, sparse/hybrid search, and adapter documentation: [`PYTHON_LIBRARY.md`]
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndexError`). A migration tool, `ultrafine-migrate`, ships with `0.4.0`: it converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndexError`). A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), ships with `0.4.0`: it converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.
+
+## Limits
+
+- Single node, single writer, local filesystems only (advisory file lock).
+- Exact scan: search cost grows linearly with the corpus. From about 100k vectors, HNSW indexes are faster, but approximate and dependent on insertion history.
+- Results are exact relative to the `INT16` reference vectors, not the original floats.
+- `VerifiedIndex` has no ids and breaks ties by row, so there insertion order matters.
+- Give records your own ids: with random ids, equal scores can come back in another order after a rebuild.
 
 ## Links
 
 - Source & documentation: [github.com/mhcurylo/ultrafine](https://github.com/mhcurylo/ultrafine)
 - Benchmarks: [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)
+- Determinism: [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md)
 - Changelog: [`CHANGELOG.md`](https://github.com/mhcurylo/ultrafine/blob/main/CHANGELOG.md)
 - Issues: [github.com/mhcurylo/ultrafine/issues](https://github.com/mhcurylo/ultrafine/issues)
