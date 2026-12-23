@@ -12,7 +12,7 @@ A deterministic embedded vector search library with a SIMD Rust core. A `Verifie
    - Whole-vector integer `L2` residual norm per document: `R_i = ceil(‖d_i - d̂_i‖₂)`.
 3. **Pure-integer SIMD scan + Cauchy–Schwarz interval bounds:**
    - Computes midpoint integer dot products using `NEON` / `SDOT` / `i8mm` on `aarch64` and `AVX2` / `AVX-512 VNNI` on `x86_64`, plus a single integer multiply `err_i = Q_l2 · R_i + Q_res_l2 · d̂_l2` for `[val_i - err_i, val_i + err_i]`.
-4. **Verified Fishburn interval-order top-`k` trichotomy (`W_sure / B / L_sure`):**
+4. **Pruning and exact rescoring:**
    - Computes `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound).
    - Documents with `hi_i < tau` are pruned; boundary documents straddling the cutoff are rescored in exact `i16` arithmetic.
 5. **Formal verification chain (zero axioms):**
@@ -20,7 +20,7 @@ A deterministic embedded vector search library with a SIMD Rust core. A `Verifie
 
 ---
 
-## 2. Supported Platforms & Honest Boundaries
+## 2. Supported Platforms & Limits
 
 - **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.89`. Windows is not supported.
 - **Format stability (`0.x`):** During `0.x`, on-disk store formats may change between minor releases. A build opens one format version and refuses any other with `UnsupportedFormatError`, leaving the directory unchanged; `0.4.0` writes version 2 and does not open stores written by `0.3.x` or earlier. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndexError`). A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), ships with `0.4.0`: it converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.

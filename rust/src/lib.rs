@@ -1,22 +1,36 @@
-//! `ultrafine-vec`: deterministic embedded vector search.
+//! Deterministic embedded vector database.
 //!
 //! A [`VerifiedStore`] returns the same ids, in the same order, with the same score bits, for the
-//! same records (ids included) and query. Write history, compaction, thread count, batch size and
-//! CPU do not change them. The top-k is exact relative to `INT16` brute force, not to the original
-//! floats. [`VerifiedIndex`] has no ids: it breaks ties by row, so its row order matters.
+//! same records (ids included), query and options. These do not change the result:
 //!
-//! How it is stored and searched:
-//! - Reference fixed-point integer vectors: `S_REF = 32767` (`i16` coordinates in `[-32767, 32767]`).
-//! - Compressed RAM index: `INT8-block32-asym` (`u8` codes stored XOR `0x80` as `i8` for SDOT,
-//!   `i16` zero-point and `u16` step per 32-dim block) + 1 `u32` whole-vector integer `L2`
-//!   residual norm `R_i = ceilsqrt(||r_i||_2^2)`.
-//! - Exact fallback store: flat little-endian `i16` file accessed via `mmap` (or in-memory buffer).
-//! - Integer score intervals from the `INT8` codes settle most rows; the rest are rescored on their
-//!   `INT16` codes. The rule is proved in Lean 4 (`lean/Ultrafine/Guard/TopK.lean`).
+//! - insertion order, deletes and re-inserts, WAL replay, checkpoints and compaction;
+//! - thread count, and whether a query runs alone or in a batch;
+//! - CPU architecture, SIMD instruction set and operating system, among the supported platforms.
 //!
-//! The public API is the set of items re-exported at the crate root. The `__internals` feature
-//! exposes the internal modules for this crate's own tests and benches; it is not covered by
-//! semver.
+//! [`VerifiedStore::state_hash`] is a digest of the metric, the dimension and the live records, so
+//! two stores can be compared whatever their write histories.
+//!
+//! The top-k is exact relative to `INT16` brute force, not to the original floats. Equal scores
+//! are ordered by id ascending.
+//!
+//! # Limits of the guarantee
+//!
+//! - Give records your own ids. Random ids differ after a rebuild, and so can the order of equal
+//!   scores.
+//! - Records with an expiry time leave the results when the store's [`Clock`] passes it.
+//! - [`VerifiedIndex`] has no ids. It breaks ties by row, so its row order matters.
+//!
+//! # How a search works
+//!
+//! Vectors are converted to integers once, on write and on query. Every row is scored on `INT8`
+//! codes held in RAM, which gives an integer interval that contains its exact `INT16` score. The
+//! intervals settle most rows; the rest are rescored on their `INT16` codes, which a directory
+//! store memory-maps by default. The pruning rule is proved in Lean 4.
+//!
+//! # Public API
+//!
+//! The public API is the set of items exported at the crate root. The `__internals` feature is for
+//! this crate's own tests and benches and is not covered by semver.
 //!
 //! # Example
 //!

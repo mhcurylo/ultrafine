@@ -97,8 +97,9 @@ class CorruptIndexError(UltrafineError, builtins.OSError):
     """Index, store or WAL data on disk is corrupt or incomplete."""
 
 class UnsupportedFormatError(UltrafineError, builtins.OSError):
-    """The store directory has another on-disk format version. Nothing in it was modified; stores
-    written before 0.4.0 must be rebuilt from their source data."""
+    """The store directory has another on-disk format version. Nothing in it was modified.
+    Convert a store written before 0.4.0 with ``ultrafine-migrate``, or rebuild it from its source
+    data."""
 
 # I/O failures are raised as plain ``OSError`` (with ``errno`` set when available).
 
@@ -332,8 +333,10 @@ class VerifiedIndex:
 class VerifiedStore:
     """Mutable, optionally persistent vector store with payloads, filters and a WAL.
 
-    The metric (``cosine``, ``dot`` or ``l2``) is fixed per store. Hits are best first, ties by
-    ``id`` ascending as a 128-bit number.
+    The same live records (ids included), query and options give the same hits, order and score
+    bits, whatever the write history, thread count, batch size or CPU. Hits are best first, ties by
+    ``id`` ascending as a 128-bit number. The metric (``cosine``, ``dot`` or ``l2``) is fixed per
+    store.
 
     ``threads`` (constructors) is the store's thread budget: ``None`` uses rayon's global
     pool, ``1`` runs every scan on the calling thread and never starts a thread (fork-safe),

@@ -1,4 +1,9 @@
-//! Rig [`VectorStoreIndex`] and [`InsertDocuments`] integration backed by `ultrafine-vec`.
+//! Rig [`VectorStoreIndex`] and [`InsertDocuments`] integration backed by `ultrafine-vec`,
+//! a deterministic embedded vector database.
+//!
+//! For the same documents and query vector, `top_n` returns the same hits in the same order,
+//! whatever the insertion order, thread count or batching. Give each document an `id`: without one
+//! it gets a random id, and equal scores can then come back in another order after a rebuild.
 //!
 //! Implementing `VectorStoreIndex<Filter = Filter<serde_json::Value>>` automatically unlocks
 //! `rig-core`'s blanket `Tool`, `DynamicSearchFilter`, and `RetrieveAdapter` integrations.

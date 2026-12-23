@@ -42,9 +42,11 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-/// Thread-safe (`Send + Sync`) mutable vector store over `VerifiedIndex`. Scores follow the
-/// store's [`Metric`] (`Cosine`; `Dot` and `L2` also use each row's Q20.20 norm); hits are best
-/// first, ties by `id` ascending as a 128-bit number.
+/// Mutable vector store with record ids, payloads, filters and optional persistence. `Send + Sync`.
+///
+/// The same live records (ids included), query and options give the same hits, order and score
+/// bits, whatever the write history, thread count, batch size or CPU. Hits are best first, ties
+/// by `id` ascending as a 128-bit number. The [`Metric`] is fixed per store.
 pub struct VerifiedStore {
     /// The published version. A read clones the `Arc` and runs on that snapshot with no lock
     /// held; a write publishes a new version ([`InnerWrite`]).

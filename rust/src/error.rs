@@ -75,7 +75,8 @@ pub enum UltrafineError {
     /// A store directory in a format this build does not read.
     #[error(
         "store format version {found} is not supported (this build reads version {supported}); \
-         stores written before 0.4.0 use version 1 and must be rebuilt from their source data"
+         stores written before 0.4.0 use version 1: convert them with `ultrafine-migrate`, or rebuild \
+         them from their source data"
     )]
     UnsupportedFormat {
         /// The directory's `format_version`.

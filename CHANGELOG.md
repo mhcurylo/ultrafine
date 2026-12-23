@@ -45,7 +45,9 @@ A breaking release. The Rust and Python APIs are stricter, directory stores are 
 4. Update ID handling for `int` / `uuid.UUID` results (use `record_id_from_name` for arbitrary strings and store the original string in the payload if needed back).
 5. Review bulk write workloads: writes sync to disk by default; use `durability="manual"` with `checkpoint()`, or a batched `fsync_policy`, for bulk ingest speed.
 6. Wrap non-object payloads (e.g. `{"value": payload}`); in `rig-ultrafine`, insert structs with named fields rather than bare strings.
-7. Recompute any stored `state_hash` values and do not compare floating-point scores bit-for-bit against `0.3.2`.Python:
+7. Recompute any stored `state_hash` values and do not compare floating-point scores bit-for-bit against `0.3.2`.
+
+Python:
 
 | `0.3.2` | This release |
 |---|---|
