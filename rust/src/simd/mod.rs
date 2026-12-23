@@ -12,6 +12,8 @@ mod avx512;
 mod batch;
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(target_arch = "aarch64")]
+pub use neon::SCAN_PREFETCH;
 mod scalar;
 mod tile;
 

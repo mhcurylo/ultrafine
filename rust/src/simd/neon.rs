@@ -11,6 +11,22 @@ use crate::simd::scalar::score_subtile4_sdot_scalar;
 use crate::simd::scalar::score_tile_sdot_scalar;
 use crate::simd::tile::prefetch_doc_in_tile;
 
+/// Prototype switch: hint kind (0 off, 1 L1, 2 L2) and distance in code bytes.
+pub static SCAN_PREFETCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A non-faulting hint: `p` may lie past the array.
+#[inline(always)]
+fn scan_hint<const PF: u8>(p: *const u8) {
+    // SAFETY: `prfm` never dereferences `p`.
+    unsafe {
+        if PF == 1 {
+            core::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) p, options(nostack, readonly, preserves_flags));
+        } else {
+            core::arch::asm!("prfm pldl2keep, [{p}]", p = in(reg) p, options(nostack, readonly, preserves_flags));
+        }
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub(super) unsafe fn dot_i16_i16_neon(a: &[i16], b: &[i16]) -> i64 {
@@ -153,7 +169,8 @@ pub(super) unsafe fn dot_i16_le_bytes_neon(q: &[i16], doc_le_bytes: &[u8]) -> i6
 #[target_feature(enable = "dotprod")]
 #[allow(clippy::too_many_arguments, clippy::incompatible_msrv)]
 #[inline]
-unsafe fn score_tile_sdot_neon_dotprod(
+unsafe fn score_tile_sdot_neon_dotprod<const PF: u8>(
+    dist: usize,
     n_blocks: usize,
     tile_codes: &[i8],
     tile_zps: &[i16],
@@ -186,6 +203,17 @@ unsafe fn score_tile_sdot_neon_dotprod(
 
         for b in 0..n_blocks {
             let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
+            if PF != 0 {
+                let c = p0.cast::<u8>().wrapping_add(dist);
+                for line in 0..TILE_BLOCK_BYTES / 64 {
+                    scan_hint::<PF>(c.wrapping_add(line * 64));
+                }
+                if b & 1 == 0 {
+                    let m = b * TILE_DOCS * 2 + dist / 16;
+                    scan_hint::<PF>(zp_base.cast::<u8>().wrapping_add(m));
+                    scan_hint::<PF>(sp_base.cast::<u8>().wrapping_add(m));
+                }
+            }
             let p1 = p0.add(SUBTILE_BLOCK_BYTES);
             let p2 = p0.add(2 * SUBTILE_BLOCK_BYTES);
             let p3 = p0.add(3 * SUBTILE_BLOCK_BYTES);
@@ -483,7 +511,8 @@ pub(super) unsafe fn score_doc_in_tile_i16_neon(
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn score_tiles_tracked_neon_dotprod(
+unsafe fn score_tiles_tracked_neon_dotprod<const PF: u8>(
+    dist: usize,
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -510,7 +539,8 @@ unsafe fn score_tiles_tracked_neon_dotprod(
             let tc = &tile_codes[tile * tile_code_stride..(tile + 1) * tile_code_stride];
             let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
             let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
-            score_tile_sdot_neon_dotprod(
+            score_tile_sdot_neon_dotprod::<PF>(
+                dist,
                 n_blocks,
                 tc,
                 tz,
@@ -572,7 +602,8 @@ unsafe fn score_filtered_tracked_neon_dotprod(
             let tz = &tile_zps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
             let ts = &tile_steps[tile * tile_meta_stride..(tile + 1) * tile_meta_stride];
             if run >= 4 {
-                score_tile_sdot_neon_dotprod(
+                score_tile_sdot_neon_dotprod::<0>(
+                    0,
                     n_blocks,
                     tc,
                     tz,
@@ -665,9 +696,9 @@ pub(super) unsafe fn score_tile_sdot_neon_dispatch(
 ) {
     if dotprod {
         unsafe {
-            score_tile_sdot_neon_dotprod(
-                n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, bias_128,
-                out,
+            score_tile_sdot_neon_dotprod::<0>(
+                0, n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums,
+                bias_128, out,
             );
         }
     } else {
@@ -778,26 +809,72 @@ pub(super) unsafe fn score_tiles_tracked_neon_dispatch(
 ) {
     if dotprod {
         unsafe {
-            score_tiles_tracked_neon_dotprod(
-                start_tile,
-                n_tiles,
-                valid_docs,
-                n_blocks,
-                tile_code_stride,
-                tile_meta_stride,
-                tile_codes,
-                tile_zps,
-                tile_steps,
-                r_l2,
-                d_hat_l2,
-                q_quads,
-                q_scales,
-                qhat_sums,
-                bias_128,
-                q_l2,
-                q_res_l2,
-                out,
-            );
+            let v = SCAN_PREFETCH.load(std::sync::atomic::Ordering::Relaxed);
+            match v & 3 {
+                1 => score_tiles_tracked_neon_dotprod::<1>(
+                    v >> 2,
+                    start_tile,
+                    n_tiles,
+                    valid_docs,
+                    n_blocks,
+                    tile_code_stride,
+                    tile_meta_stride,
+                    tile_codes,
+                    tile_zps,
+                    tile_steps,
+                    r_l2,
+                    d_hat_l2,
+                    q_quads,
+                    q_scales,
+                    qhat_sums,
+                    bias_128,
+                    q_l2,
+                    q_res_l2,
+                    out,
+                ),
+                2 => score_tiles_tracked_neon_dotprod::<2>(
+                    v >> 2,
+                    start_tile,
+                    n_tiles,
+                    valid_docs,
+                    n_blocks,
+                    tile_code_stride,
+                    tile_meta_stride,
+                    tile_codes,
+                    tile_zps,
+                    tile_steps,
+                    r_l2,
+                    d_hat_l2,
+                    q_quads,
+                    q_scales,
+                    qhat_sums,
+                    bias_128,
+                    q_l2,
+                    q_res_l2,
+                    out,
+                ),
+                _ => score_tiles_tracked_neon_dotprod::<0>(
+                    v >> 2,
+                    start_tile,
+                    n_tiles,
+                    valid_docs,
+                    n_blocks,
+                    tile_code_stride,
+                    tile_meta_stride,
+                    tile_codes,
+                    tile_zps,
+                    tile_steps,
+                    r_l2,
+                    d_hat_l2,
+                    q_quads,
+                    q_scales,
+                    qhat_sums,
+                    bias_128,
+                    q_l2,
+                    q_res_l2,
+                    out,
+                ),
+            }
         }
     } else {
         let _ = q_quads;
