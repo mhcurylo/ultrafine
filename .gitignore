@@ -3,6 +3,7 @@
 # Local agent
 handover.md
 handover-*.md
+cpu.lock
 
 # Lean 4
 lean/.lake/
