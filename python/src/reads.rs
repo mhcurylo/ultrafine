@@ -16,7 +16,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
 use ultrafine_vec::{
     HybridSearchOptions, ListCursor, MmrSearchOptions, SearchOptions, SparseSearchOptions,
-    StoreView, UltrafineError, threads_from,
+    StoreSearchResult, StoreView, UltrafineError, threads_from,
 };
 
 /// The read methods of `$ty`, whose `reads()` gives the Rust store or view to call.
@@ -117,7 +117,7 @@ macro_rules! read_methods {
                 opts.allowed_ids = allowed_ids.map(record_ids);
                 opts.allowed_doc_ids = allowed_doc_ids;
                 let res = py
-                    .detach_checked(|| source.search(&q, &opts))
+                    .detach_checked(|| self.run_search(&source, q, opts))
                     .map_err(to_py_err)?;
                 search_result_to_py(py, res)
             }
@@ -352,6 +352,16 @@ impl PyStoreView {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    #[allow(clippy::unused_self)]
+    fn run_search(
+        &self,
+        view: &StoreView,
+        q: Vec<f64>,
+        opts: SearchOptions,
+    ) -> Result<StoreSearchResult, UltrafineError> {
+        view.search(&q, &opts)
     }
 
     fn reads(&self) -> PyResult<Arc<StoreView>> {

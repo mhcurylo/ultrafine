@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use crate::coalesce::Coalescer;
 use crate::convert::{
     Rows, Vectors2D, arg, extract_vector_f32_or_f64, extract_vectors_2d, named, object_to_json,
     parse_filter, parse_fsync_policy, payloads_from_py, string_map,
@@ -21,11 +22,12 @@ use ultrafine_vec::FieldIndexType;
 use ultrafine_vec::SparseVector;
 use ultrafine_vec::UltrafineError;
 use ultrafine_vec::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
-use ultrafine_vec::{Durability, FsyncPolicy, StoreOptions, ThreadBudget, threads_from};
+use ultrafine_vec::{Durability, FsyncPolicy, INLINE, StoreOptions, ThreadBudget, threads_from};
 use ultrafine_vec::{
     ExactRecord, ExactVector, FloatElem, Metric, Payload, RecordId, ScrubCursor, UpsertRecord,
     VerifiedStore as RustStore,
 };
+use ultrafine_vec::{SearchOptions, StoreSearchResult};
 
 /// One record per row of `rows`, zipped with the per-row columns (all of length `rows.n`).
 fn upsert_records<T: Copy>(
@@ -56,7 +58,12 @@ fn upsert_records<T: Copy>(
 #[pyclass(name = "VerifiedStore")]
 pub struct PyVerifiedStore {
     inner: Arc<RustStore>,
+    coalescer: Coalescer,
 }
+
+/// Scans of fewer candidates run on the calling thread (the engine's fan-out threshold): callers
+/// do not queue for the pool, and sharing would only serialize them.
+const SHARE_MIN_DOCS: usize = 8192;
 
 /// Open stores of this process, closed (synced) by an `atexit` hook: CPython does not promise to
 /// finalize objects at interpreter exit, so `Drop`'s best-effort sync alone could be skipped.
@@ -69,12 +76,41 @@ impl PyVerifiedStore {
         Ok(&self.inner)
     }
 
+    /// `store.search`. Without `threads`, on a store that has a pool, an unfiltered search shares
+    /// its scan with concurrent ones, and a filtered search takes one thread while such a scan has
+    /// the pool.
+    pub(super) fn run_search(
+        &self,
+        store: &RustStore,
+        q: Vec<f64>,
+        mut opts: SearchOptions,
+    ) -> ultrafine_vec::Result<StoreSearchResult> {
+        if opts.threads.is_some() || matches!(store.thread_budget(), ThreadBudget::Inline) {
+            return store.search(&q, &opts);
+        }
+        if opts.filter.is_some() || opts.allowed_ids.is_some() || opts.allowed_doc_ids.is_some() {
+            if self.coalescer.is_active() {
+                opts.threads = INLINE;
+            }
+            return store.search(&q, &opts);
+        }
+        // A query that no scan can answer fails here, on its own.
+        let valid = store.dim() == Some(q.len()) && q.iter().all(|x| x.is_finite());
+        if !valid || store.len() < SHARE_MIN_DOCS {
+            return store.search(&q, &opts);
+        }
+        self.coalescer.search(store, q, opts)
+    }
+
     fn registered(store: RustStore) -> Self {
         let inner = Arc::new(store);
         let mut reg = OPEN_STORES.lock().unwrap_or_else(PoisonError::into_inner);
         reg.retain(|(_, w)| w.strong_count() > 0);
         reg.push((std::process::id(), Arc::downgrade(&inner)));
-        Self { inner }
+        Self {
+            inner,
+            coalescer: Coalescer::new(),
+        }
     }
 }
 
@@ -703,6 +739,11 @@ impl PyVerifiedStore {
     fn stats(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let st = py.detach_infallible(|| self.inner.stats())?;
         stats_to_py(py, &st)
+    }
+
+    #[doc = stub_doc!("VerifiedStore._shared_scans")]
+    fn _shared_scans(&self) -> (u64, u64) {
+        self.coalescer.stats()
     }
 
     #[doc = stub_doc!("VerifiedStore.verify")]

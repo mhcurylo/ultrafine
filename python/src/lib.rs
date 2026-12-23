@@ -4,6 +4,7 @@
 include!(concat!(env!("OUT_DIR"), "/stub_doc.rs"));
 
 mod certificate;
+mod coalesce;
 mod convert;
 mod errors;
 mod ids;

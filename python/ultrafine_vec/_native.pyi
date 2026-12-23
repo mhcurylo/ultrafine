@@ -806,6 +806,8 @@ class VerifiedStore:
         """
     def stats(self) -> StoreStats:
         """Detailed storage and query statistics."""
+    def _shared_scans(self) -> tuple[int, int]:
+        """Scans that concurrent searches can share, and the queries they answered."""
     def verify(self) -> VerifyReport:
         """Read-only integrity scan of this store's directory.
 

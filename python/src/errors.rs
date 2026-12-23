@@ -131,7 +131,7 @@ pub(super) trait DetachChecked {
         T: Send;
 }
 
-fn panic_to_error(payload: Box<dyn std::any::Any + Send>) -> UltrafineError {
+pub(super) fn panic_to_error(payload: Box<dyn std::any::Any + Send>) -> UltrafineError {
     let msg = payload
         .downcast_ref::<&str>()
         .map(|s| (*s).to_owned())
