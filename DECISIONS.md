@@ -1192,3 +1192,10 @@ Closes D-147.
 **Rejected:** reading the copy at every density: 0.92x on M5 at 100k and 10%. The prototype reads it only from 32 slots per doc.
 **Revive if:** D-157 is rejected for good and scattered filters are still where we trail; one caller per core gained most (c4a 1.35x, c4d 1.38x, c4 1.11x at m = 1,024).
 **Refs:** branch `sparse-meta` at `dc2e7d4`: the prototype and the kill test (`rust/examples/gather_ab.rs`); D-147, D-148, D-157, D-162.
+
+## D-169 IMPLEMENTED: Tile-level fast-reject for L2 and Dot scans (2026-12-23)
+Closes D-167.
+**Decision:** Merged as D-167 describes.
+**Why:** D-167's condition holds. c4, builds with functions aligned to 64 bytes, 12 alternating rounds, `Q=1` p50, 1T / all cores: Cosine 0.995x / 1.014x on SIFT 1M and 0.998x / 0.998x with scaled norms, so the losses in D-167 were noise or code placement. SIFT 1M L2 1.54x / 1.47x, Dot 1.46x / 1.38x (3 rounds).
+**Known costs:** L2 with norms scaled 0.5 to 1.5 inside every block, same builds: 0.98x / 0.95x; the losses in D-167 stand.
+**Refs:** `push_tiles` in `rust/src/engine/metric.rs`, `rust/examples/metric_ab.rs`; D-156, D-167.
