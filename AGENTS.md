@@ -26,13 +26,22 @@ Read `DECISIONS.md` before proposing architectural changes or reviving parked id
   - `bench/.venv/` — all `bench/*.py` scripts (`mise run bench-venv`).
   - Run `mise run develop` after Rust changes to rebuild `ultrafine_vec` into both. Never `pip install` into either venv: edit the matching `pyproject.toml` and run `mise run lock`.
 - **Caches:** Never commit `.fastembed_cache/`.
-- **CPU lock:** Agents share this machine, and one agent's build ruins another's timings. Hold the lock while you run anything CPU- or memory-heavy: cargo, `xtask`, maturin, `mise run develop`, pytest, mypy, Lean, local benchmarks. Reading, editing, git and waiting for cloud VMs need no lock. It is one file in the main checkout's `.git`, the same from every worktree.
+- **CPU lock:** Agents share this machine, and one agent's build ruins another's timings. Hold the lock while you run anything CPU- or memory-heavy: cargo, `xtask`, maturin, `mise run develop`, pytest, mypy, Lean, local benchmarks. Reading, editing, git and waiting for cloud VMs do not need it. It is one file in the main checkout's `.git`, the same from every worktree.
   - Take it atomically. Without `GOT_IT` it is another agent's: do light work and retry later.
     ```sh
     L="$(git rev-parse --git-common-dir)/cpu.lock"
     (set -C; printf 'owner: %s\nwhat: %s\ntaken: %s\nminutes: %s\n' "<worktree>" "<job>" "$(date '+%F %T')" "<estimate>" > "$L") 2>/dev/null && echo GOT_IT || cat "$L"
     ```
   - Delete it when the job ends, also on failure. Never delete another agent's lock: if it is long overdue, ask the user.
+- **VM slots:** The Google Cloud project has 16 vCPUs for all regions together, so agents share two slots of 8 vCPUs: `vm-1.lock` and `vm-2.lock`, next to `cpu.lock`. Take a slot before you create a VM; a 16-vCPU machine needs both.
+  - Take the first free one. Without `GOT_SLOT` both are taken: read `gone by`, do other work and retry later.
+    ```sh
+    D="$(git rev-parse --git-common-dir)"
+    for s in 1 2; do (set -C; printf 'owner: %s\nwhat: %s\nvms: %s\nstarted: %s\ngone by: %s\n' "<worktree>" "<job>" "<name type, name type>" "$(date '+%F %T')" "<date time>" > "$D/vm-$s.lock") 2>/dev/null && echo "GOT_SLOT $s" && break; done; cat "$D"/vm-*.lock
+    ```
+  - One slot runs one VM at a time. Keep it between the VMs of one job, so that no other agent takes the vCPUs in the gap. Start every VM name with your worktree's topic, and set `--max-run-duration` so that a lost VM ends by itself.
+  - Rewrite `gone by` in your own file if the job runs late. Delete the file once `gcloud compute instances list` no longer shows your VM as running, also on failure.
+  - The list decides, not the files: before you create a VM, check that its running VMs leave you 8 vCPUs. Never delete another agent's VM or slot: if a slot is overdue, or a VM has no slot, ask the user.
 - **Worktrees:** Work in your own git worktree on a local branch created from local `main`: `git worktree add -b <topic> .claude/worktrees/<topic> main`. Never push the branch. Keep your notes in `handover.md` at the worktree root (gitignored). Once the branch is merged into `main`, delete your own worktree and branch, never another agent's.
 
 ## 4. Guardrails
