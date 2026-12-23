@@ -553,7 +553,9 @@ struct QueryTable {
 
 impl QueryTable {
     fn new(indices: &[u32], weights: &[u16]) -> Self {
-        let cap = (indices.len() * 2).next_power_of_two().max(4);
+        // At most 1/8 full: most document terms are not in the query, and an empty first entry
+        // ends their lookup without a mispredicted branch.
+        let cap = (indices.len() * 8).next_power_of_two();
         let mut table = Self {
             keys: vec![0u32; cap],
             vals: vec![0u16; cap],
