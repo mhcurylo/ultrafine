@@ -1059,3 +1059,10 @@ Amends D-151, which left arm unmeasured.
 **Rejected:** L2 at 16 KB for large indexes only: a size cutoff to tune per CPU, for a gain that passes 10% only on 8T. Apple chips share this kernel: in one smoke run on a Mac (100k, 1T) L1 at 2 KB was about 17% slower and at 4 KB almost 3× slower.
 **Revive if:** unfiltered `Q=1` scans of 1M or more docs on 8 or more arm threads become a priority. Then test L2 at 16 KB with a size cutoff, on Apple chips too.
 **Refs:** branch `arm-prefetch` (96f60b0, local); D-149, D-151.
+
+## D-153 IMPLEMENTED: A branch named in `DECISIONS.md` is pushed to `origin` and runs (2026-12-23)
+Amends D-140, D-144, D-145 and D-152, which call their prototypes uncommitted or local.
+**Decision:** An entry may name a branch only if the branch is on `origin`, its prototype is committed there, and it runs: it builds from a clean checkout, and an example, test or script on it reproduces what the entry measured, with its arguments in the file header. Tests that a prototype is known to fail are listed in the entry or the commit message. A named branch is not deleted or force-pushed. The branch does not have to be mergeable or pass `cargo xtask verify`.
+**Why:** The repo is public and entries ask others to revive ideas. Six named branches existed only on one machine, and the prototypes of two were uncommitted, so nobody else could check a number or continue the work.
+**Rejected:** Merging prototypes into `main` behind a feature: dead code in the hot paths. Citing only commit hashes: hashes from before a history rewrite no longer resolve (29 of them in D-001 to D-069).
+**Refs:** `v0.4-int4-proto` a319751 (D-017, D-035), `d-046-progressive-levels` b4cf53b (D-048), `refactor/layout` 0559b16 (D-110, contained in `main`), `perf-audit` f512d97 (D-140, D-141), `sparse-gather` 976302c (D-144, D-145, D-147), `arm-prefetch` 96f60b0 (D-152).
