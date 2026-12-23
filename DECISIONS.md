@@ -1164,3 +1164,13 @@ Closes D-159.
 **Not measured:** Why Zen 5 is slower. The prototype also builds the query vectors with `vpermd` instead of broadcasts and inserts, and the two changes were not separated.
 **Revive if:** a variant is no slower than the `i64` epilogue on Zen 5 at 1T, or single-query latency on Intel at 1M docs becomes a priority.
 **Refs:** branch [`q1-i32-epilogue`](https://github.com/mhcurylo/ultrafine/tree/q1-i32-epilogue) at `32f8f3d`: prototype (`score_tile_i32_avx512vnni` in `rust/src/simd/avx512.rs`) and the kill test (`bench/kill_q1_epilogue.py`); D-099, D-151, D-154.
+
+## D-166 IMPLEMENTED: Keyword keys held by one slot live in hash-sorted arrays with their text (2026-12-23)
+Closes D-141. Amends D-104 (fold cost of a unique-keyword index).
+**Decision:** A keyword index keeps each key in one place. Keys with one slot are in arrays sorted by `hash64`: hash, slot, text end, plus the concatenated text (16 bytes per key plus its bytes). Repeated keys, and keys added since the arrays were built, are in a hash table of `(String, RoaringBitmap)`. A key moves to the table on its second slot. The arrays are rebuilt by a linear merge once changes exceed `max(keys / 8, 4096)`, after an index build and on open. Delta layers build no arrays. Scalar strings are no longer repeated in the array-item map.
+**Why:** 1M unique 36-byte keys, dim 64, M5, 5 alternating rounds against `6d945e1`: index 614 -> 70 MB after a bulk load, 52 MB after a build. `eq` search p50 1.71 -> 1.67 us in memory, 1.79 -> 1.83 us on disk (1 KB payloads); p99 -14% and +3%. Bulk upsert -19% and -1%. `in` over 100 keys -30%. Longest write that folds: 212 -> 5 ms and 220 -> 29 ms. With 10 or 1,000 rows per key: memory -50%, `eq` search p50 within 1%.
+**Rejected:** D-141's 12-byte `(hash64, slot)` array without the text. A hash match is then checked against the payload, which fails D-141's 10% rule: `eq` search p50 on disk +16% with 1 KB payloads (+30% with 8 KB, one run), `eq` count p50 0.25 -> 0.54 us in memory.
+**Known costs:** `eq` count p99 on unique keys 0.38 -> 0.46 us in memory; D-141's 10% rule was applied to searches. An in-memory write that no reader shares and that triggers a rebuild takes about 17 ms at 1M unique keys (0.4 ms before), once per about 125k changes, under the store lock.
+**Not measured:** x86 and arm64 servers; open-loop p99 with concurrent writers.
+**Revive if:** the rebuild shows in open-loop request p99 (move it to `fold_deltas`, as for D-117).
+**Refs:** `rust/src/filter/index/keyword.rs` (`KeywordKeys`), `rust/examples/keyword_index.rs` (the A/B harness), `near_unique_keywords_match_brute_force` in `rust/src/filter/index/tests.rs`; D-044, D-071, D-104, D-117, D-141.

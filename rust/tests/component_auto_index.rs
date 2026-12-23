@@ -159,3 +159,78 @@ fn delete_by_filter_and_read_only_stores_index_too() {
             .any(|(k, t)| k == "flag" && *t == FieldIndexType::Bool)
     );
 }
+
+/// 5,000 records with a string of their own and a tag of ten: enough for the keyword index to
+/// keep one-slot strings in its arrays. Every filter selects what a payload scan does when the
+/// index is built over stored rows, after updates that repeat, replace and delete strings, after
+/// a compaction and after a reopen.
+#[test]
+fn near_unique_strings_select_what_a_payload_scan_does() {
+    let dir = TempDir::new().unwrap();
+    let options = || {
+        VerifiedStore::options()
+            .dim(2)
+            .metric(Metric::Cosine)
+            .auto_compact_tombstone_ratio(None)
+    };
+    let record = |id: u64, uid: String| {
+        UpsertRecord::new(vec![1.0f32, id as f32])
+            .with_id(id)
+            .with_payload(payload!({"uid": uid, "tag": format!("t{}", id % 10)}))
+    };
+    let mut s = options().create(dir.path().join("s")).unwrap();
+    s.upsert((0..5000).map(|i| record(i, format!("u{i}"))).collect())
+        .unwrap();
+
+    let uid = |i: u64| FilterExpr::eq("uid", format!("u{i}"));
+    let any = |ids: &[u64]| FilterExpr::In {
+        key: "uid".into(),
+        values: ids.iter().map(|i| format!("u{i}").into()).collect(),
+    };
+    let filters = [
+        uid(7),
+        uid(8),
+        uid(9),
+        uid(4999),
+        uid(5000),
+        any(&[7, 8, 9, 4999, 5000]),
+        FilterExpr::ne("uid", "u7"),
+        FilterExpr::and(FilterExpr::eq("tag", "t7"), uid(7)),
+        FilterExpr::and(FilterExpr::eq("tag", "t1"), uid(7)),
+        FilterExpr::and(FilterExpr::eq("tag", "t7"), any(&[7, 17, 18])),
+    ];
+    let check = |s: &VerifiedStore, when: &str| {
+        let all = s.list(None, None).unwrap();
+        for f in &filters {
+            let mut want: Vec<_> = all
+                .iter()
+                .filter(|r| f.matches(&r.payload))
+                .map(|r| r.id)
+                .collect();
+            want.sort_unstable();
+            let opts = SearchOptions::default()
+                .with_k(all.len())
+                .with_filter(f.clone());
+            let hits = s.search(&[1.0f32, 0.5], &opts).unwrap().hits;
+            let mut got: Vec<_> = hits.iter().map(|h| h.id).collect();
+            got.sort_unstable();
+            assert_eq!(got, want, "{when}: {f:?}");
+            assert_eq!(s.count(Some(f)).unwrap(), want.len(), "{when}: {f:?}");
+        }
+    };
+    check(&s, "built over stored rows");
+    s.upsert(vec![
+        record(1, "u7".into()),
+        record(8, "other".into()),
+        record(5000, "u5000".into()),
+    ])
+    .unwrap();
+    s.delete(&[9.into()]).unwrap();
+    check(&s, "updated");
+    s.compact().unwrap();
+    check(&s, "compacted");
+    s.close().unwrap();
+    drop(s);
+    s = options().load(dir.path().join("s")).unwrap();
+    check(&s, "reopened");
+}

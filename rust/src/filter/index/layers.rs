@@ -1,5 +1,6 @@
 //! Main plus Delta layers of metadata indexes, and the fold that builds the next Main.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use roaring::{MultiOps, RoaringBitmap};
@@ -24,7 +25,7 @@ struct MetaDelta {
 impl MetaDelta {
     fn of(main: &MetadataIndex) -> Self {
         Self {
-            idx: main.empty_like(),
+            idx: main.empty_like(true),
             ..Self::default()
         }
     }
@@ -173,9 +174,8 @@ impl MetaLayers {
         self.live_bitmap().iter().map(|s| s as usize).collect()
     }
 
-    /// Borrowed match bitmap when both delta layers are empty and `expr` resolves to one stored
-    /// bitmap with no fallback slots (`Some(None)` = guaranteed empty).
-    pub fn exact_bitmap(&self, expr: &FilterExpr) -> Option<Option<&RoaringBitmap>> {
+    /// [`MetadataIndex::exact_bitmap`] when both delta layers are empty.
+    pub fn exact_bitmap(&self, expr: &FilterExpr) -> Option<Cow<'_, RoaringBitmap>> {
         (self.delta_len() == 0)
             .then(|| self.main.exact_bitmap(expr))
             .flatten()
@@ -187,6 +187,12 @@ impl MetaLayers {
             layer.mask(&mut plan, expr);
         }
         plan
+    }
+
+    /// [`MetadataIndex::probe`] on Main.
+    #[cfg(test)]
+    pub(super) fn probe_main(&self, expr: &FilterExpr, cand: &RoaringBitmap) -> EvalPlan {
+        self.main.probe(expr, cand)
     }
 
     /// The layer that takes a write to live or new `slot` whose payload is `old`: Main while no
@@ -279,7 +285,7 @@ impl MetaLayers {
     }
 
     pub fn clear_data(&mut self) {
-        self.reset(self.main.empty_like());
+        self.reset(self.main.empty_like(false));
     }
 
     pub fn remap(&mut self, live_slots: &[usize], old_n_slots: usize) {

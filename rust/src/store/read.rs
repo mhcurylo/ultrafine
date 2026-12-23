@@ -187,7 +187,7 @@ pub(super) trait Reads: Versioned {
                 if expired.is_none()
                     && let Some(bm) = guard.meta_index.exact_bitmap(expr)
                 {
-                    return Ok(bm.map_or(0, |b| b.len() as usize));
+                    return Ok(bm.len() as usize);
                 }
                 let mut matching = guard.eval_filter_bitmap(expr, None)?;
                 if let Some(e) = expired {

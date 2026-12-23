@@ -642,3 +642,147 @@ fn repeated_items_are_unindexed_once_and_removal_is_idempotent() {
         }
     }
 }
+
+/// Keyword indexes whose keys are mostly held by one slot, at sizes that build and rebuild the
+/// hash-sorted base: in-place writes, Delta layers under a held reader, folds, both remaps. For
+/// scalars, arrays, repeated and absent keys, every keyword operator's plan, resolved against the
+/// payloads, equals brute force, alone and probed over a candidate set, and `key_ranks` orders
+/// slots by string.
+#[test]
+fn near_unique_keywords_match_brute_force() {
+    let mut rng = 17u64;
+    let mut next = move |m: u64| {
+        rng = rng
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (rng >> 33) % m
+    };
+    // About one key in four is written twice or more; 16 keys are common.
+    let key = |next: &mut dyn FnMut(u64) -> u64| match next(10) {
+        0 => format!("common-{}", next(16)),
+        _ => format!("key-{:06}", next(60_000)),
+    };
+    let payload = |next: &mut dyn FnMut(u64) -> u64| match next(12) {
+        0 => crate::payload!({"id": [key(next), key(next), key(next)]}),
+        1 => crate::payload!({"id": 7}),
+        2 => crate::payload!({}),
+        _ => crate::payload!({"id": key(next)}),
+    };
+    let mut m = MetadataIndex::new();
+    m.create_empty_field("id".into(), FieldIndexType::Keyword);
+    let mut l = MetaLayers::from_main(m);
+    let mut payloads: Vec<Option<Payload>> = Vec::new();
+    let mut reader: Option<MetaLayers> = None;
+    let check = |l: &MetaLayers, payloads: &[Option<Payload>], next: &mut dyn FnMut(u64) -> u64| {
+        let cand: RoaringBitmap = l.live_bitmap().iter().filter(|_| next(50) == 0).collect();
+        let fallback: RoaringBitmap = (0u32..)
+            .zip(payloads)
+            .filter(|(_, p)| p.as_ref().is_some_and(|p| p.get("id") == Some(&json!(7))))
+            .map(|(s, _)| s)
+            .collect();
+        let resolve = |e: &FilterExpr, plan: EvalPlan| {
+            assert!(plan.definite.is_disjoint(&plan.uncertain), "{e:?}");
+            let checked = plan
+                .uncertain
+                .iter()
+                .filter(|&s| e.matches(payloads[s as usize].as_ref().expect("a live slot")));
+            plan.definite | checked.collect::<RoaringBitmap>()
+        };
+        for _ in 0..12 {
+            // A stored value of a random slot half of the time, so that hits are common.
+            let mut k = || match payloads[next(payloads.len() as u64) as usize].as_ref() {
+                Some(p) if p.get("id").is_some_and(Value::is_string) => p["id"].clone(),
+                Some(p) if p.get("id").is_some_and(Value::is_array) => p["id"][1].clone(),
+                _ => json!(key(next)),
+            };
+            let (a, b, c) = (k(), k(), k());
+            for j in [
+                json!({"op": "eq", "key": "id", "value": a}),
+                json!({"op": "ne", "key": "id", "value": a}),
+                json!({"op": "in", "key": "id", "values": [a, b, c, a]}),
+                json!({"op": "nin", "key": "id", "values": [a, b, c]}),
+                json!({"op": "any", "key": "id", "values": [b, c]}),
+                json!({"op": "all", "key": "id", "values": [a, a]}),
+                json!({"op": "all", "key": "id", "values": [a, b]}),
+                json!({"op": "all", "key": "id", "values": []}),
+                json!({"op": "not", "filter": {"op": "eq", "key": "id", "value": b}}),
+            ] {
+                let e = FilterExpr::from_json(&j.to_string()).unwrap();
+                let want: RoaringBitmap = payloads
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.as_ref().is_some_and(|p| e.matches(p)))
+                    .map(|(s, _)| s as u32)
+                    .collect();
+                let plan = l.evaluate(&e);
+                assert!(plan.uncertain.is_subset(&fallback), "{j}");
+                assert_eq!(resolve(&e, plan), want, "{j}");
+                if let Some(bm) = l.exact_bitmap(&e) {
+                    assert_eq!(*bm, want, "{j}");
+                }
+                if l.delta_len() == 0 {
+                    let probed = l.probe_main(&e, &cand);
+                    assert!(probed.uncertain.is_subset(&cand), "{j}");
+                    assert_eq!(resolve(&e, probed), &want & &cand, "{j}");
+                }
+            }
+        }
+        let ranks = l.key_ranks("id", payloads.len()).unwrap();
+        let mut by_rank: Vec<(u32, &str)> = Vec::new();
+        for (s, p) in payloads.iter().enumerate() {
+            match p.as_ref().and_then(|p| p.get("id")?.as_str()) {
+                Some(k) => by_rank.push((ranks[s], k)),
+                None => assert_eq!(ranks[s], u32::MAX),
+            }
+        }
+        by_rank.sort_unstable();
+        assert!(
+            by_rank
+                .windows(2)
+                .all(|w| w[0].1 <= w[1].1 && (w[0].0 == w[1].0) == (w[0].1 == w[1].1))
+        );
+    };
+    for round in 0..8 {
+        for _ in 0..9000 {
+            let s = next(payloads.len().max(1) as u64) as usize;
+            let live = payloads.get(s).is_some_and(Option::is_some);
+            match next(10) {
+                0..=1 if live => {
+                    let p = payload(&mut next);
+                    l.update_slot(s, payloads[s].as_ref().unwrap(), &p);
+                    payloads[s] = Some(p);
+                }
+                2 if live => {
+                    l.remove_slot(s, payloads[s].as_ref());
+                    payloads[s] = None;
+                }
+                _ => {
+                    let p = payload(&mut next);
+                    l.insert_slot(payloads.len(), &p);
+                    payloads.push(Some(p));
+                }
+            }
+        }
+        check(&l, &payloads, &mut next);
+        match round % 4 {
+            0 => reader = Some(l.clone()),
+            1 => {
+                drop(reader.take());
+                assert!(l.freeze());
+                let next_main = l.build_next_main();
+                assert!(l.install_main(next_main));
+            }
+            r => {
+                let mut live: Vec<usize> = (0..payloads.len())
+                    .filter(|&s| payloads[s].is_some())
+                    .collect();
+                if r == 3 {
+                    live.reverse();
+                }
+                l.remap(&live, payloads.len());
+                payloads = live.iter().map(|&s| payloads[s].clone()).collect();
+            }
+        }
+        check(&l, &payloads, &mut next);
+    }
+}

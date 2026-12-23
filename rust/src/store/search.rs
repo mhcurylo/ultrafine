@@ -242,6 +242,8 @@ impl StoreInner {
         });
         if filled.is_err() {
             layers.drop_field(field);
+        } else {
+            meta.settle_field(field);
         }
         filled
     }
@@ -315,10 +317,7 @@ impl StoreInner {
             && let Some(expr) = scope.filter
             && let Some(bm) = self.meta_index.exact_bitmap(expr)
         {
-            return Ok(OwnedCandidates::Bitmap(match bm {
-                Some(b) => Cow::Borrowed(b),
-                None => Cow::Owned(RoaringBitmap::new()),
-            }));
+            return Ok(OwnedCandidates::Bitmap(bm));
         }
 
         let mut id_scope: Option<RoaringBitmap> = None;
