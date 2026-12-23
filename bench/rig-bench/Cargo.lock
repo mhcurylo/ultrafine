@@ -4563,9 +4563,9 @@ dependencies = [
 
 [[package]]
 name = "rig-ultrafine"
-version = "0.3.2"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f441a1ce4247bb42ba7e489d0031f959fec221e559867dad12f86d7bb2a6ac7"
+checksum = "e1804e8db9ef981abbca22575ac8402a069426e8dddf9c828bf8795efea7498d"
 dependencies = [
  "rig-core",
  "serde",
@@ -4978,6 +4978,12 @@ dependencies = [
  "serde",
  "unsafe-libyaml",
 ]
+
+[[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
 
 [[package]]
 name = "sha2"
@@ -5648,7 +5654,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ultrafine-rig-bench"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -5671,9 +5677,9 @@ dependencies = [
 
 [[package]]
 name = "ultrafine-vec"
-version = "0.3.2"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db73ce883827bf700034d75b680f20547ba7e183f2216c998477bda9f6cd76c4"
+checksum = "8e9cd93f998e3a91f395eec74d101434e19c5bdfab2c17c237b4bc89c9b1e5d9"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -5781,6 +5787,7 @@ dependencies = [
  "getrandom 0.4.4",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 
