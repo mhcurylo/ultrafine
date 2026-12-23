@@ -1051,3 +1051,11 @@ Closes D-149.
 **Rejected:** 3 KB: faster on Intel (−27% / −24%), but 2.6% slower on AMD at 1M on 4 threads. 1 KB: about half the Intel gain. L2 hint at 16 KB: −38% on Intel at 1M, but 8.7% slower at 100k on 1 thread.
 **Not measured:** arm, and prefetch in the batch kernel.
 **Refs:** d732a7e; `SCAN_PREFETCH_BYTES` in `rust/src/simd/avx512.rs`; D-149.
+
+## D-152 KILLED: Software prefetch in the unfiltered NEON scan (2026-12-23)
+Amends D-151, which left arm unmeasured.
+**Decision:** The unfiltered `Q=1` scan on arm gets no software prefetch. The AVX-512 VNNI scan keeps its own (D-151).
+**Why:** No distance passes the D-149 rule (`>= 10%` at 1M, no cell more than 2% slower). `c4a-standard-8` (Neoverse V2), one binary, 1T / 4T / 8T, 768 dims, p50 against no prefetch: L2 hint at 16 KB gives −5.5% / −3.7% / −14.9% at 1M but +6.4% at 100k on 8T. L2 at 8 KB: +0.3% / −2.1% / −5.9% at 1M, +2.8% at 100k on 8T. L1 at 2 KB slows no cell by more than 0.5% but gains at most 3.3% at 1M. L1 at 4 KB and 8 KB: 6% to 12% slower at 1M. On one core the scan already reads about 26 GB/s, against 27 GB/s for a plain read.
+**Rejected:** L2 at 16 KB for large indexes only: a size cutoff to tune per CPU, for a gain that passes 10% only on 8T. Apple chips share this kernel: in one smoke run on a Mac (100k, 1T) L1 at 2 KB was about 17% slower and at 4 KB almost 3× slower.
+**Revive if:** unfiltered `Q=1` scans of 1M or more docs on 8 or more arm threads become a priority. Then test L2 at 16 KB with a size cutoff, on Apple chips too.
+**Refs:** branch `arm-prefetch` (96f60b0, local); D-149, D-151.
