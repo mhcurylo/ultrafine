@@ -209,16 +209,24 @@ fn a_lock_wait_is_bounded() {
         });
         drop(held);
 
-        let held = DirLock::acquire(&dir).unwrap();
-        std::thread::scope(|sc| {
-            let reader = sc.spawn(|| DirLock::acquire_shared(&dir).map(drop));
-            std::thread::sleep(Duration::from_millis(5));
-            fs::remove_dir_all(&dir).unwrap();
-            drop(held);
-            assert!(matches!(
-                reader.join().unwrap(),
-                Err(UltrafineError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
-            ));
-        });
+        // A reader scheduled after the removal finds no `.lock`, and one kept waiting past the
+        // grace period gives up: try again until one is waiting when the directory goes.
+        loop {
+            fs::create_dir_all(&dir).unwrap();
+            let held = DirLock::acquire(&dir).unwrap();
+            let waited = std::thread::scope(|sc| {
+                let reader = sc.spawn(|| DirLock::acquire_shared(&dir));
+                std::thread::sleep(Duration::from_millis(5));
+                fs::remove_dir_all(&dir).unwrap();
+                drop(held);
+                reader.join().unwrap()
+            });
+            match waited {
+                Err(UltrafineError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Ok(None) | Err(UltrafineError::StoreLocked { .. }) => {}
+                Ok(Some(_)) => panic!("locked a file that is not in the directory"),
+                Err(e) => panic!("{e}"),
+            }
+        }
     });
 }
