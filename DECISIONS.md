@@ -1120,7 +1120,7 @@ Closes D-146.
 **Caveat:** The default stays poor under concurrent callers: p99 282 to 504 ms on the VMs, against 21 to 38 ms coalesced. `threads=1` costs one caller 6.3x the QPS on c4a and 3.7x on c4.
 **Not measured:** fixed-rate load, mixed filtered traffic, asyncio. A `fork()` during a scan left the child hanging.
 **Revive if:** a policy that fills batches at 2 to 4 callers passes a rule set in advance for every load, against the better of the default and `threads=1`.
-**Refs:** `bench/kill_search_coalesce.py`; D-057, D-074, D-122, D-148, D-154.
+**Refs:** `bench/kill_search_coalesce.py` on branch [`search-coalesce`](https://github.com/mhcurylo/ultrafine/tree/search-coalesce) at `5382fa0`; D-057, D-074, D-122, D-148, D-154.
 
 ## D-161 PROPOSED: Default Python searches share batched scans, judged against today's default (2026-12-23)
 Amends D-122 and D-160, whose **Revive if** asks for a win over `threads=1` at every load.
@@ -1129,7 +1129,7 @@ Amends D-122 and D-160, whose **Revive if** asks for a win over `threads=1` at e
 **Why:** On arXiv 1M (D-160's runs on c4a, c4d and c4) the coalescer had 1.4-1.5x the QPS of the default at 2 callers, 2.1-2.4x at 4 and 3.0-4.1x at 8, with p99 at 0.51-0.64x, 0.13-0.16x and 0.03-0.05x. One caller was within noise.
 **Known costs:** At 16 callers p50 is up to 1.25x the default's (c4, 100k). `threads=1` stays better at 2 callers on c4d (coalesced: 0.95x QPS, 1.55x p99). Separate worker processes gain nothing.
 **Kill test:** c4a, c4d and c4, arXiv 100k and 1M, against the default of the same build. Keep if all hold: (1) hits, score bits and certificates equal a lone search; (2) closed loop: one caller within 1.05x on p50 and p99, p99 no worse at 2 to 16 callers, p50 at most 1.30x, QPS `>= 0.9x` of `threads=1`; (3) fixed-rate load at 50, 80 and 95% of the default's capacity: p50 and p99 at most 1.10x; (4) mixed load at the same rates: filtered p50 and p99 at most 1.10x. The bounds in (2) were set with D-160's results known; (3) and (4) are unmeasured.
-**Refs:** `bench/kill_search_coalesce.py`, `crates/rig-ultrafine/src/coalesce.rs`; D-026, D-057, D-074, D-121, D-122, D-160.
+**Refs:** `bench/kill_search_coalesce.py` on branch [`search-coalesce`](https://github.com/mhcurylo/ultrafine/tree/search-coalesce) at `5382fa0`, `crates/rig-ultrafine/src/coalesce.rs`; D-026, D-057, D-074, D-121, D-122, D-160.
 
 ## D-162 IMPLEMENTED: Isolated filtered docs are scored four at a time with rolling prefetch, with a known loss on busy AMD cores (2026-12-23)
 Closes D-155 and waives its rule that no cell may be more than 2% slower. Amends D-078 and D-083.
