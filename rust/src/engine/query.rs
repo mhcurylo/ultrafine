@@ -5,7 +5,7 @@ use crate::error::{Result, UltrafineError};
 use crate::quant::FloatElem;
 use crate::simd::{
     EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16,
-    score_filtered_tracked_opts, score_tiles_tracked_with_tier,
+    score_filtered_tracked_opts, score_tiles_tracked_with_tier, score_tiles_values_with_tier,
 };
 use crate::types::BLOCK_SIZE;
 
@@ -203,6 +203,42 @@ impl VerifiedIndex {
             prepared.q_res_l2,
             out,
         );
+    }
+
+    /// Stage-1 centres of the tiles from doc `base` (a multiple of `TILE_DOCS`), whole tiles.
+    #[inline]
+    pub(crate) fn score_values_into(
+        &self,
+        tier: SimdTier,
+        prepared: &PreparedQuery,
+        base: usize,
+        out: &mut [i64],
+    ) {
+        debug_assert!(base.is_multiple_of(TILE_DOCS));
+        score_tiles_values_with_tier(
+            tier,
+            base / TILE_DOCS,
+            self.n_blocks,
+            &self.tile_codes,
+            &self.tile_zps,
+            &self.tile_steps,
+            prepared.q_i8(),
+            prepared.q_quads.as_slice(),
+            prepared.q_scales.as_slice(),
+            prepared.qhat_sums.as_slice(),
+            prepared.bias_128.as_slice(),
+            out,
+        );
+    }
+
+    /// Stage-1 error bounds of docs `doc..doc + out.len()`.
+    #[inline(always)]
+    pub(crate) fn stage1_errs(&self, prepared: &PreparedQuery, doc: usize, out: &mut [u64]) {
+        let d_hat = &self.d_hat_l2[doc..][..out.len()];
+        let r = &self.r_l2[doc..][..out.len()];
+        for ((o, &h), &r) in out.iter_mut().zip(d_hat).zip(r) {
+            *o = prepared.q_res_l2 * u64::from(h) + prepared.q_l2 * u64::from(r);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -434,6 +470,29 @@ mod tests {
             .zip(res.raw_scores_i64.iter().zip(&exact))
         {
             assert_eq!((idx, score), (eidx, escore));
+        }
+    }
+
+    #[test]
+    fn centres_and_errors_equal_the_tracked_scores_on_every_tier() {
+        let (dim, n) = (3 * BLOCK_SIZE, 5 * TILE_DOCS + 3);
+        let docs: Vec<i16> = (0..n * dim)
+            .map(|i| ((i * 7919 + i / dim * 131) % 65_535) as i16)
+            .collect();
+        let ix = VerifiedIndex::from_i16_in_memory(dim, docs).unwrap();
+        let q: Vec<i16> = (0..dim).map(|i| ((i * 9973) % 65_535) as i16).collect();
+        let prep = ix.prepare_query(&q);
+        for tier in SimdTier::supported() {
+            for base in [0, 2 * TILE_DOCS] {
+                let mut want = vec![(0i64, 0u64); n - base];
+                ix.score_candidates_into(tier, &prep, None, base, n - base, &mut want);
+                let mut vals = vec![0i64; (n - base).next_multiple_of(TILE_DOCS)];
+                ix.score_values_into(tier, &prep, base, &mut vals);
+                let mut errs = vec![0u64; n - base];
+                ix.stage1_errs(&prep, base, &mut errs);
+                let got: Vec<_> = vals.into_iter().zip(errs).collect();
+                assert_eq!(got, want, "{tier:?} base={base}");
+            }
         }
     }
 }

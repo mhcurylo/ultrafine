@@ -52,7 +52,6 @@ use avx2::score_filtered_tracked_avx2;
 #[cfg(feature = "__internals")]
 use avx2::score_subtile4_sdot_avx2;
 #[cfg(target_arch = "x86_64")]
-#[cfg(feature = "__internals")]
 use avx2::score_tile_sdot_avx2;
 #[cfg(target_arch = "x86_64")]
 use avx2::score_tiles_tracked_avx2;
@@ -780,6 +779,71 @@ pub fn score_tiles_tracked_with_tier(
                     out[out_off + lane] = (tile_vals[lane], err);
                 }
             }
+        }
+    }
+}
+
+/// Stage-1 centres of every lane of tiles `start_tile..start_tile + out.len() / TILE_DOCS`, without
+/// error terms. Padding lanes of the last tile hold unspecified values.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn score_tiles_values_with_tier(
+    tier: SimdTier,
+    start_tile: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    q_i8: &[i8],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+    out: &mut [i64],
+) {
+    let (tiles, rest) = out.as_chunks_mut::<TILE_DOCS>();
+    assert!(rest.is_empty());
+    let end = start_tile + tiles.len();
+    let (cs, ms) = (n_blocks * TILE_BLOCK_BYTES, n_blocks * TILE_DOCS);
+    assert!(end * cs <= tile_codes.len());
+    assert!(end * ms <= tile_zps.len().min(tile_steps.len()));
+    assert_eq!(q_i8.len(), n_blocks * 32);
+    assert_eq!(q_quads.len(), n_blocks * QUADS_PER_BLOCK);
+    assert_eq!(q_scales.len(), n_blocks);
+    assert_eq!(qhat_sums.len(), n_blocks);
+    assert_eq!(bias_128.len(), n_blocks);
+    let codes = &tile_codes[start_tile * cs..];
+    let zps = &tile_zps[start_tile * ms..];
+    let steps = &tile_steps[start_tile * ms..];
+
+    #[cfg(target_arch = "x86_64")]
+    if avx512::try_score_tiles_values_avx512vnni(
+        tier, n_blocks, codes, zps, steps, q_quads, q_scales, qhat_sums, tiles,
+    ) {
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if tier.has_dotprod() {
+        // SAFETY: `has_dotprod` is only minted after detection; lengths are asserted above.
+        unsafe {
+            neon::score_tiles_values_neon_dotprod(
+                n_blocks, codes, zps, steps, q_quads, q_scales, qhat_sums, bias_128, tiles,
+            );
+        }
+        return;
+    }
+    for (t, vals) in tiles.iter_mut().enumerate() {
+        let (tc, tz, ts) = (&codes[t * cs..], &zps[t * ms..], &steps[t * ms..]);
+        match tier.kind() {
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: tiers come from `SimdTier::detect()`; lengths are asserted above.
+            TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
+                score_tile_sdot_avx2(
+                    n_blocks, tc, tz, ts, q_quads, q_scales, qhat_sums, bias_128, vals,
+                );
+            },
+            _ => score_tile_sdot_scalar(
+                n_blocks, tc, tz, ts, q_i8, q_scales, qhat_sums, bias_128, vals,
+            ),
         }
     }
 }

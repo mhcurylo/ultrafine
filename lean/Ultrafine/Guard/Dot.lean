@@ -31,7 +31,7 @@ private theorem int_mul_assoc_ofNat (a b : Int) (n : Nat) :
     have hs : Int.ofNat (n + 1) = Int.ofNat n + 1 := rfl
     rw [hs, int_mul_add (a * b), int_mul_add b, int_mul_add a, ih, int_mul_one, int_mul_one]
 
-private theorem int_mul_assoc (a b c : Int) : (a * b) * c = a * (b * c) := by
+theorem int_mul_assoc (a b c : Int) : (a * b) * c = a * (b * c) := by
   cases c with
   | ofNat n => exact int_mul_assoc_ofNat a b n
   | negSucc n =>
