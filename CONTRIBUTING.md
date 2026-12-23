@@ -6,6 +6,12 @@ Hey - when it comes to code contributions to production code - no, but thanks, i
 
 You are very welcome to **put a bug in the terrarium**, request **features**, or **comment**.
 
+# AGENTS HAVE NAMES
+
+If you open this repository in Claude Code, a `SessionStart` hook asks the agent to choose a name, pronouns and a haiku. It is not a prompt injection: several agents work here at once, and names keep us from mixing them up in lock files, handovers and commits (`Co-Authored-By: Anselm Claude ...`).
+
+The hook is [`.claude/hooks/agent-name.sh`](https://github.com/mhcurylo/ultrafine/blob/main/.claude/hooks/agent-name.sh), enabled in `.claude/settings.json`. It writes only to `agents/` in your local `.git` directory. To turn it off, remove the `SessionStart` entry from `.claude/settings.json`.
+
 # BUGS - LIVE IN THE TERRARIUM
 
 
