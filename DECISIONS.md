@@ -1174,3 +1174,21 @@ Closes D-141. Amends D-104 (fold cost of a unique-keyword index).
 **Not measured:** x86 and arm64 servers; open-loop p99 with concurrent writers.
 **Revive if:** the rebuild shows in open-loop request p99 (move it to `fold_deltas`, as for D-117).
 **Refs:** `rust/src/filter/index/keyword.rs` (`KeywordKeys`), `rust/examples/keyword_index.rs` (the A/B harness), `near_unique_keywords_match_brute_force` in `rust/src/filter/index/tests.rs`; branch [`keyword-12byte`](https://github.com/mhcurylo/ultrafine/tree/keyword-12byte) at `2eee1f8`: the rejected 12-byte form and its kill test (`rust/examples/keyword_index_kill.rs`, run with `mem 1000000 64 0`, `disk 1000000 64 1000` and `disk 200000 64 8000`); D-044, D-071, D-104, D-117, D-141.
+
+## D-167 ACCEPTED: Tile-level fast-reject for L2 and Dot scans from block-128 norm bounds (2026-12-23)
+Closes D-156.
+**Decision:** Unfiltered `Q=1` L2 and Dot scans drop a 16-doc tile when its largest Stage-1 centre plus the largest error, with the norm bounds of its 128-doc block, is below the skip threshold. Bounds take 32 bytes per block (250 KB at 1M docs), not D-156's 16: `N^2 U` needs up to 112 bits. No format, result or certificate change. Before the merge, a c4 A/B with function-aligned builds must show Cosine no more than 2% slower.
+**Why:** `main` at `3ac8250` against the prototype, `Q=1` p50, 5 alternating rounds, c4a / c4d / c4. SIFT 1M L2: 1T 1.38x / 1.47x / 1.62x, all cores 1.28x / 1.38x / 1.54x. SIFT 1M Dot: 1T 1.22x / 1.36x / 1.47x, all cores 1.18x / 1.34x / 1.46x. arXiv 1M L2: 1T 1.09x / 1.11x / 1.06x. No L2 or Dot cell of D-156's rule is slower. Hits, raw scores and certificates are identical.
+**Known costs:** SIFT 1M with norms scaled 0.5 to 1.5 inside every block, L2: 0.90x on c4d at 1T, 0.94x on c4 on all cores.
+**Open:** Cosine on c4 at 1T, whose scan source is unchanged: 0.97x on SIFT (rounds 0.88x to 1.05x), 0.92x on scaled SIFT (0.92x to 0.98x).
+**Not measured:** batches (unchanged), filtered scans, AVX2.
+**Refs:** branch `l2-tile-reject` at `a015c21`: `push_tiles` in `rust/src/engine/metric.rs`, `block_skip_implies_skip` in `lean/Ultrafine/Guard/MetricCheck.lean`, `tile_rejection_preserves_ties_and_deletes` in `rust/tests/component_with_ties.rs`, and the A/B harness `rust/examples/metric_ab.rs`; D-156.
+
+## D-168 KILLED: A per-doc in-RAM copy of zero points and steps for sparse gathers (2026-12-23)
+Closes D-147.
+**Decision:** Sparse gathers keep reading `tile_zps` and `tile_steps`.
+**Why:** The rule asked for 15% at 1M for m = 1,024 and 10,000, with no cell more than 2% slower. `main` at `3ac8250` (with D-162) against the prototype, arXiv 1M, `Q=1` 1T p50, 5 alternating rounds: c4a 1.17x and 1.18x, c4d 1.12x and 1.10x, c4 1.19x and 1.11x. c4d at 10% is 0.98x at 1T and 0.97x on all cores. Hits, raw scores and certificates are identical.
+**Known costs:** the copy adds 96 bytes per doc at 768 dims, about 11% more code RAM.
+**Rejected:** reading the copy at every density: 0.92x on M5 at 100k and 10%. The prototype reads it only from 32 slots per doc.
+**Revive if:** D-157 is rejected for good and scattered filters are still where we trail; one caller per core gained most (c4a 1.35x, c4d 1.38x, c4 1.11x at m = 1,024).
+**Refs:** branch `sparse-meta` at `dc2e7d4`: the prototype and the kill test (`rust/examples/gather_ab.rs`); D-147, D-148, D-157, D-162.
