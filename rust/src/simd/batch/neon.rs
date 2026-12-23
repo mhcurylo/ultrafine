@@ -83,13 +83,12 @@ unsafe fn subtile_batch_neon<const Q: usize>(
     out: &mut [[i64; SUBTILE_DOCS]],
 ) {
     use core::arch::aarch64::{
-        vaddq_s32, vdotq_laneq_s32, vdupq_n_s32, vdupq_n_s64, vget_low_s32, vld1_s16, vld1_u16,
-        vld1q_s8, vld1q_s32, vmlal_high_s32, vmlal_s32, vmovl_s16, vmovl_u16, vmulq_n_s32,
+        vaddq_s32, vdotq_laneq_s32, vdupq_n_s32, vget_low_s32, vld1_s16, vld1_u16,
+        vld1q_s8, vld1q_s32, vmlaq_s32, vmovl_high_s32, vmovl_s16, vmovl_s32, vmovl_u16, vmulq_n_s32,
         vreinterpretq_s8_s32, vreinterpretq_s32_u32, vst1q_s64,
     };
     unsafe {
-        let mut lo = [vdupq_n_s64(0); Q];
-        let mut hi = [vdupq_n_s64(0); Q];
+        let mut acc = [vdupq_n_s32(0); Q];
         let mut qq = [core::ptr::null::<i32>(); Q];
         let mut qsc = [core::ptr::null::<i32>(); Q];
         let mut qhs = [core::ptr::null::<i32>(); Q];
@@ -128,16 +127,13 @@ unsafe fn subtile_batch_neon<const Q: usize>(
                 e = vdotq_laneq_s32::<3>(e, c7, qv1);
                 let d = vmulq_n_s32(vaddq_s32(a, e), *qsc[i].add(b));
                 let qh = vdupq_n_s32(*qhs[i].add(b));
-                lo[i] = vmlal_s32(lo[i], vget_low_s32(zp), vget_low_s32(qh));
-                hi[i] = vmlal_high_s32(hi[i], zp, qh);
-                lo[i] = vmlal_s32(lo[i], vget_low_s32(st), vget_low_s32(d));
-                hi[i] = vmlal_high_s32(hi[i], st, d);
+                acc[i] = vmlaq_s32(vmlaq_s32(acc[i], zp, qh), st, d);
             }
         }
         for i in 0..Q {
             let op = out.get_unchecked_mut(i).as_mut_ptr();
-            vst1q_s64(op, lo[i]);
-            vst1q_s64(op.add(2), hi[i]);
+            vst1q_s64(op, vmovl_s32(vget_low_s32(acc[i])));
+            vst1q_s64(op.add(2), vmovl_high_s32(acc[i]));
         }
     }
 }
@@ -280,16 +276,14 @@ unsafe fn subtile_batch_i8mm<const P: usize>(
     out: &mut [[i64; SUBTILE_DOCS]],
 ) {
     use core::arch::aarch64::{
-        vdupq_n_s32, vdupq_n_s64, vget_low_s32, vld1_s16, vld1_u16, vld1q_s8, vld1q_s32,
-        vmlal_high_laneq_s32, vmlal_high_s32, vmlal_laneq_s32, vmlal_s32, vmovl_s16, vmovl_u16,
+        vdupq_n_s32, vmlaq_s32, vmovl_s32, vmovl_high_s32, vget_low_s32, vld1_s16, vld1_u16, vld1q_s8, vld1q_s32,
+        vmovl_s16, vmovl_u16,
         vmulq_s32, vreinterpretq_s8_s32, vreinterpretq_s32_s8, vreinterpretq_s32_u32, vst1q_s64,
         vuzp1q_s32, vuzp2q_s32, vzip1q_s32, vzip2q_s32,
     };
     unsafe {
-        let mut lo_a = [vdupq_n_s64(0); P];
-        let mut hi_a = [vdupq_n_s64(0); P];
-        let mut lo_b = [vdupq_n_s64(0); P];
-        let mut hi_b = [vdupq_n_s64(0); P];
+        let mut a01 = [vdupq_n_s32(0); P];
+        let mut a23 = [vdupq_n_s32(0); P];
         let qt = qtab.as_ptr();
         for b in 0..n_blocks {
             let block_qt = qt.add(b * P * PAIR_ROW);
@@ -316,31 +310,24 @@ unsafe fn subtile_batch_i8mm<const P: usize>(
             let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
             let zp = vmovl_s16(vld1_s16(tz.add(meta)));
             let st = vreinterpretq_s32_u32(vmovl_u16(vld1_u16(ts.add(meta))));
+            let (z01, z23) = (vzip1q_s32(zp, zp), vzip2q_s32(zp, zp));
+            let (s01, s23) = (vzip1q_s32(st, st), vzip2q_s32(st, st));
             for pp in 0..P {
                 let row = block_qt.add(pp * PAIR_ROW);
                 let sc = vld1q_s32(row.add(80).cast::<i32>());
-                let r01_s = vmulq_s32(r01[pp], sc);
-                let r23_s = vmulq_s32(r23[pp], sc);
                 let qh = vld1q_s32(row.add(96).cast::<i32>());
-                // r01_s = [d0 qa, d0 qb, d1 qa, d1 qb] (likewise r23_s): de-interleave per query.
-                let (da, db) = (vuzp1q_s32(r01_s, r23_s), vuzp2q_s32(r01_s, r23_s));
-                lo_a[pp] = vmlal_laneq_s32::<0>(lo_a[pp], vget_low_s32(zp), qh);
-                hi_a[pp] = vmlal_high_laneq_s32::<0>(hi_a[pp], zp, qh);
-                lo_a[pp] = vmlal_s32(lo_a[pp], vget_low_s32(st), vget_low_s32(da));
-                hi_a[pp] = vmlal_high_s32(hi_a[pp], st, da);
-                lo_b[pp] = vmlal_laneq_s32::<1>(lo_b[pp], vget_low_s32(zp), qh);
-                hi_b[pp] = vmlal_high_laneq_s32::<1>(hi_b[pp], zp, qh);
-                lo_b[pp] = vmlal_s32(lo_b[pp], vget_low_s32(st), vget_low_s32(db));
-                hi_b[pp] = vmlal_high_s32(hi_b[pp], st, db);
+                a01[pp] = vmlaq_s32(vmlaq_s32(a01[pp], z01, qh), s01, vmulq_s32(r01[pp], sc));
+                a23[pp] = vmlaq_s32(vmlaq_s32(a23[pp], z23, qh), s23, vmulq_s32(r23[pp], sc));
             }
         }
         for pp in 0..P {
+            let (va, vb) = (vuzp1q_s32(a01[pp], a23[pp]), vuzp2q_s32(a01[pp], a23[pp]));
             let oa = out.get_unchecked_mut(2 * pp).as_mut_ptr();
-            vst1q_s64(oa, lo_a[pp]);
-            vst1q_s64(oa.add(2), hi_a[pp]);
+            vst1q_s64(oa, vmovl_s32(vget_low_s32(va)));
+            vst1q_s64(oa.add(2), vmovl_high_s32(va));
             let ob = out.get_unchecked_mut(2 * pp + 1).as_mut_ptr();
-            vst1q_s64(ob, lo_b[pp]);
-            vst1q_s64(ob.add(2), hi_b[pp]);
+            vst1q_s64(ob, vmovl_s32(vget_low_s32(vb)));
+            vst1q_s64(ob.add(2), vmovl_high_s32(vb));
         }
     }
 }

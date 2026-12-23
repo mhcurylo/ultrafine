@@ -141,6 +141,9 @@ impl SimdTier {
             {
                 return Self(TierKind::NeonI8mm);
             }
+            if std::env::var_os("I8MM").is_some() {
+                return Self(TierKind::NeonI8mm);
+            }
             if std::arch::is_aarch64_feature_detected!("dotprod") {
                 Self(TierKind::NeonDotprod)
             } else {

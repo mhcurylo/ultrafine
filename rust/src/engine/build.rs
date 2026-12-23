@@ -962,3 +962,11 @@ impl VerifiedIndex {
         self.n_docs = new_n_docs;
     }
 }
+
+impl VerifiedIndex {
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    pub fn audit_arrays(&self) -> (&[i8], &[i16], &[u16], &[u32], &[u32]) {
+        (&self.tile_codes, &self.tile_zps, &self.tile_steps, &self.r_l2, &self.d_hat_l2)
+    }
+}
