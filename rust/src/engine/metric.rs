@@ -28,18 +28,18 @@ pub(crate) trait ScoreMap: Sync {
     fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64);
     /// The exact ranking key of doc `doc` given its exact dot `D = <u_q, u_d>`.
     fn exact(&self, doc: usize, dot: i64) -> i128;
-    /// Map and push one scored slice: `buf[j]` is position `pos0 + j`, doc `doc_of(j)`.
+    /// Map and push one scored slice: `buf[j]` is global position `pos_of(j)`, local doc `doc_of(j)`.
     #[inline(always)]
     fn push_range(
         &self,
         acc: &mut StreamingTopK,
-        pos0: usize,
+        pos_of: impl Fn(usize) -> usize,
         doc_of: impl Fn(usize) -> usize,
         buf: &[(i64, u64)],
     ) {
         for (j, &(v, e)) in buf.iter().enumerate() {
             let (v, e) = self.stage(doc_of(j), v, e);
-            acc.push(pos0 + j, v, e);
+            acc.push(pos_of(j), v, e);
         }
     }
     /// Map and push one contiguous tile window: `buf[j]` is doc `doc0 + j` at position
@@ -238,7 +238,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
     fn push_range(
         &self,
         acc: &mut StreamingTopK,
-        pos0: usize,
+        pos_of: impl Fn(usize) -> usize,
         doc_of: impl Fn(usize) -> usize,
         buf: &[(i64, u64)],
     ) {
@@ -255,7 +255,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
                 continue;
             }
             let (v, e) = self.stage_rec(rec, v, e);
-            acc.push(pos0 + j, v, e);
+            acc.push(pos_of(j), v, e);
         }
     }
     #[inline(always)]
@@ -389,7 +389,7 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
     fn push_range(
         &self,
         acc: &mut StreamingTopK,
-        pos0: usize,
+        pos_of: impl Fn(usize) -> usize,
         doc_of: impl Fn(usize) -> usize,
         buf: &[(i64, u64)],
     ) {
@@ -406,7 +406,7 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
                 continue;
             }
             let (v, e) = self.stage(doc, v, e);
-            acc.push(pos0 + j, v, e);
+            acc.push(pos_of(j), v, e);
         }
     }
     #[inline(always)]
@@ -583,7 +583,7 @@ mod tests {
                     let dead = vec![false; to - at];
                     map.push_range_masked(&mut acc, at, at, &dead, &scores[at..to]);
                 } else {
-                    map.push_range(&mut acc, at, |j| at + j, &scores[at..to]);
+                    map.push_range(&mut acc, |j| at + j, |j| at + j, &scores[at..to]);
                 }
                 acc.sync_cutoff(&shared);
                 at = to;

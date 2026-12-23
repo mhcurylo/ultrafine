@@ -1,5 +1,6 @@
 //! Per-slot sparse rows, posting lists and exact sparse search.
 
+use roaring::RoaringBitmap;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -31,6 +32,60 @@ impl Postings {
         self.max_w = self.max_w.max(w);
         self.slots.push(slot);
         self.weights.push(w);
+    }
+
+    /// Postings with slot in `lo..=hi` (slots are strictly ascending).
+    #[inline]
+    fn range(&self, lo: u32, hi: u32) -> (&[u32], &[u16]) {
+        let a = self.slots.partition_point(|&s| s < lo);
+        let b = a + self.slots[a..].partition_point(|&s| s <= hi);
+        (&self.slots[a..b], &self.weights[a..b])
+    }
+}
+
+/// Sorted candidate slots for a single sparse layer, either a borrowed slice or a roaring range
+/// rebased by `base`.
+#[derive(Clone, Copy)]
+pub(super) enum SparseCands<'a> {
+    #[cfg(any(test, feature = "__internals"))]
+    Slice(&'a [usize]),
+    Bitmap {
+        bitmap: &'a RoaringBitmap,
+        base: u32,
+        end: u32,
+    },
+}
+
+impl SparseCands<'_> {
+    #[inline]
+    pub(super) fn bounds(self) -> Option<(usize, usize)> {
+        match self {
+            #[cfg(any(test, feature = "__internals"))]
+            Self::Slice(s) => Some((*s.first()?, *s.last()?)),
+            Self::Bitmap { bitmap, base, end } => {
+                let mut it = bitmap.range(base..end);
+                let first = it.next()?;
+                let last = it.next_back().unwrap_or(first);
+                Some(((first - base) as usize, (last - base) as usize))
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn for_each(self, mut f: impl FnMut(usize)) {
+        match self {
+            #[cfg(any(test, feature = "__internals"))]
+            Self::Slice(s) => {
+                for &x in s {
+                    f(x);
+                }
+            }
+            Self::Bitmap { bitmap, base, end } => {
+                for s in bitmap.range(base..end) {
+                    f((s - base) as usize);
+                }
+            }
+        }
     }
 }
 
@@ -192,7 +247,7 @@ impl SparseIndex {
         if k == 0 {
             return (Vec::new(), stats);
         }
-        let (scored, postings) = self.scored(query, k, candidates, allowed);
+        let (scored, postings) = self.scored(query, k, candidates.map(SparseCands::Slice), allowed);
         let (out, ties_beyond_k) = top_k_with_ties(scored, k, tie_key, policy);
         stats.postings_scored = postings;
         stats.ties_beyond_k = ties_beyond_k;
@@ -205,7 +260,7 @@ impl SparseIndex {
         &self,
         query: &SparseVector,
         k: usize,
-        candidates: Option<&[usize]>,
+        candidates: Option<SparseCands<'_>>,
         allowed: impl Fn(usize) -> bool,
     ) -> (Vec<(u64, usize)>, usize) {
         let terms: Vec<(u16, &Postings)> = query
@@ -214,13 +269,33 @@ impl SparseIndex {
             .zip(&query.weights)
             .filter_map(|(d, &q)| self.postings.get(d).map(|p| (q, p)))
             .collect();
-        let postings: usize = terms.iter().map(|(_, p)| p.slots.len()).sum();
+        if terms.is_empty() {
+            return (Vec::new(), 0);
+        }
         match candidates {
-            Some(cands) if self.forward_is_cheaper(query, cands, postings) => (
-                self.score_forward(query, cands, &allowed),
-                cands.iter().map(|&s| self.row_nnz(s)).sum(),
-            ),
-            _ => (self.score_taat(&terms, candidates, k, &allowed), postings),
+            Some(cands) => {
+                let Some((lo, hi)) = cands.bounds() else {
+                    return (Vec::new(), 0);
+                };
+                let postings: usize = terms
+                    .iter()
+                    .map(|(_, p)| p.range(lo as u32, hi as u32).0.len())
+                    .sum();
+                if self.forward_is_cheaper_cands(query, cands, postings) {
+                    let mut rows = 0usize;
+                    cands.for_each(|s| rows += self.row_nnz(s));
+                    (self.score_forward_cands(query, cands, &allowed), rows)
+                } else {
+                    (
+                        self.score_taat_cands(&terms, Some((cands, lo, hi)), k, &allowed),
+                        postings,
+                    )
+                }
+            }
+            None => {
+                let postings: usize = terms.iter().map(|(_, p)| p.slots.len()).sum();
+                (self.score_taat_cands(&terms, None, k, &allowed), postings)
+            }
         }
     }
 
@@ -263,37 +338,68 @@ impl SparseIndex {
         }
     }
 
-    /// A merge step over a candidate's row costs about 3 accumulator adds (fiqa: 1.9 vs 0.7 ns).
+    /// Forward scoring probes a small L1-resident query table (or binary-searches the row for
+    /// very short queries), so each candidate costs `O(min(row_nnz, 4 * query_nnz))` with ~3x the
+    /// per-step cost of a TAAT accumulator add.
+    #[cfg(test)]
     pub(super) fn forward_is_cheaper(
         &self,
         query: &SparseVector,
         cands: &[usize],
         postings: usize,
     ) -> bool {
-        let rows: usize = cands.iter().map(|&s| self.row_nnz(s)).sum();
-        3 * (rows + cands.len() * query.nnz()) < postings
+        self.forward_is_cheaper_cands(query, SparseCands::Slice(cands), postings)
+    }
+
+    fn forward_is_cheaper_cands(
+        &self,
+        query: &SparseVector,
+        cands: SparseCands<'_>,
+        postings: usize,
+    ) -> bool {
+        let cap = query.nnz().saturating_mul(4);
+        let mut work = 0usize;
+        cands.for_each(|s| work += self.row_nnz(s).min(cap));
+        3 * work < postings
     }
 
     /// `(score, slot)` of every allowed candidate with a positive score, from its stored row.
+    #[cfg(test)]
     pub(super) fn score_forward(
         &self,
         query: &SparseVector,
         cands: &[usize],
         allowed: &impl Fn(usize) -> bool,
     ) -> Vec<(u64, usize)> {
-        cands
-            .iter()
-            .filter(|&&s| allowed(s))
-            .filter_map(|&s| {
+        self.score_forward_cands(query, SparseCands::Slice(cands), allowed)
+    }
+
+    fn score_forward_cands(
+        &self,
+        query: &SparseVector,
+        cands: SparseCands<'_>,
+        allowed: &impl Fn(usize) -> bool,
+    ) -> Vec<(u64, usize)> {
+        if query.nnz() == 0 {
+            return Vec::new();
+        }
+        let table = QueryTable::new(&query.indices, &query.weights);
+        let mut out = Vec::new();
+        cands.for_each(|s| {
+            if allowed(s) {
                 let (d, w) = self.row_parts(s);
-                let sc = dot_merge(&query.indices, &query.weights, d, w);
-                (sc > 0).then_some((sc, s))
-            })
-            .collect()
+                let sc = table.dot_row(&query.indices, &query.weights, d, w);
+                if sc > 0 {
+                    out.push((sc, s));
+                }
+            }
+        });
+        out
     }
 
     /// `(score, slot)` of allowed positive-scoring candidates covering top-`k` and ties,
     /// term-at-a-time.
+    #[cfg(test)]
     pub(super) fn score_taat(
         &self,
         terms: &[(u16, &Postings)],
@@ -301,29 +407,64 @@ impl SparseIndex {
         k: usize,
         allowed: &impl Fn(usize) -> bool,
     ) -> Vec<(u64, usize)> {
+        let cands = match candidates {
+            Some(c) => {
+                let Some((lo, hi)) = SparseCands::Slice(c).bounds() else {
+                    return Vec::new();
+                };
+                Some((SparseCands::Slice(c), lo, hi))
+            }
+            None => None,
+        };
+        self.score_taat_cands(terms, cands, k, allowed)
+    }
+
+    fn score_taat_cands(
+        &self,
+        terms: &[(u16, &Postings)],
+        candidates: Option<(SparseCands<'_>, usize, usize)>,
+        k: usize,
+        allowed: &impl Fn(usize) -> bool,
+    ) -> Vec<(u64, usize)> {
+        if k == 0 || terms.is_empty() {
+            return Vec::new();
+        }
+        let (cands, lo, hi, span) = match candidates {
+            Some((c, lo, hi)) => (Some(c), lo, hi, hi - lo + 1),
+            None => (None, 0, self.n_slots().saturating_sub(1), self.n_slots()),
+        };
         let max_score: u64 = terms
             .iter()
             .map(|&(q, p)| u64::from(q) * u64::from(p.max_w))
             .sum();
-        let n = self.n_slots();
         if u32::try_from(max_score).is_ok() {
-            let mut acc = vec![0u32; n];
+            let mut acc = vec![0u32; span];
             for &(q, p) in terms {
                 let q = u32::from(q);
-                for (&s, &w) in p.slots.iter().zip(&p.weights) {
-                    acc[s as usize] += q * u32::from(w);
+                let (slots, weights) = if cands.is_some() {
+                    p.range(lo as u32, hi as u32)
+                } else {
+                    (p.slots.as_slice(), p.weights.as_slice())
+                };
+                for (&s, &w) in slots.iter().zip(weights) {
+                    acc[s as usize - lo] += q * u32::from(w);
                 }
             }
-            collect_top_k(&acc, candidates, k, allowed)
+            collect_top_k(&acc, lo, cands, k, allowed)
         } else {
-            let mut acc = vec![0u64; n];
+            let mut acc = vec![0u64; span];
             for &(q, p) in terms {
                 let q = u64::from(q);
-                for (&s, &w) in p.slots.iter().zip(&p.weights) {
-                    acc[s as usize] += q * u64::from(w);
+                let (slots, weights) = if cands.is_some() {
+                    p.range(lo as u32, hi as u32)
+                } else {
+                    (p.slots.as_slice(), p.weights.as_slice())
+                };
+                for (&s, &w) in slots.iter().zip(weights) {
+                    acc[s as usize - lo] += q * u64::from(w);
                 }
             }
-            collect_top_k(&acc, candidates, k, allowed)
+            collect_top_k(&acc, lo, cands, k, allowed)
         }
     }
 
@@ -400,19 +541,79 @@ impl SparseIndex {
     }
 }
 
-/// `Σ q_j·w_j` over the terms two sorted sparse vectors share, by a merge.
-fn dot_merge(qi: &[u32], qw: &[u16], di: &[u32], dw: &[u16]) -> u64 {
-    let (mut i, mut j, mut acc) = (0, 0, 0u64);
-    while i < qi.len() && j < di.len() {
-        match qi[i].cmp(&di[j]) {
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-            std::cmp::Ordering::Equal => {
-                acc += u64::from(qw[i]) * u64::from(dw[j]);
-                i += 1;
-                j += 1;
+/// Open-addressed query weight table (`vals[i] == 0` marks empty; canonical sparse weights are
+/// strictly positive).
+struct QueryTable {
+    keys: Vec<u32>,
+    vals: Vec<u16>,
+    mask: usize,
+    min_dim: u32,
+    max_dim: u32,
+}
+
+impl QueryTable {
+    fn new(indices: &[u32], weights: &[u16]) -> Self {
+        let cap = (indices.len() * 2).next_power_of_two().max(4);
+        let mask = cap - 1;
+        let mut keys = vec![0u32; cap];
+        let mut vals = vec![0u16; cap];
+        for (&d, &w) in indices.iter().zip(weights) {
+            let mut i = (d.wrapping_mul(0x9E37_79B1) as usize) & mask;
+            while vals[i] != 0 {
+                i = (i + 1) & mask;
             }
+            keys[i] = d;
+            vals[i] = w;
+        }
+        Self {
+            keys,
+            vals,
+            mask,
+            min_dim: indices[0],
+            max_dim: indices[indices.len() - 1],
         }
     }
-    acc
+
+    #[inline]
+    fn get(&self, dim: u32) -> u16 {
+        let mut i = (dim.wrapping_mul(0x9E37_79B1) as usize) & self.mask;
+        loop {
+            let w = self.vals[i];
+            if w == 0 || self.keys[i] == dim {
+                return w;
+            }
+            i = (i + 1) & self.mask;
+        }
+    }
+
+    /// Exact dot product against canonical row `(di, dw)`: O(1) range reject, binary search for
+    /// short queries against long rows, otherwise O(row_nnz) table probes.
+    #[inline]
+    fn dot_row(&self, q_indices: &[u32], q_weights: &[u16], di: &[u32], dw: &[u16]) -> u64 {
+        if di.is_empty() || di[di.len() - 1] < self.min_dim || di[0] > self.max_dim {
+            return 0;
+        }
+        let mut acc = 0u64;
+        if q_indices.len() * 4 < di.len() {
+            let mut lo = 0usize;
+            for (&qd, &qw) in q_indices.iter().zip(q_weights) {
+                lo += di[lo..].partition_point(|&x| x < qd);
+                if lo == di.len() {
+                    break;
+                }
+                if di[lo] == qd {
+                    acc += u64::from(qw) * u64::from(dw[lo]);
+                    lo += 1;
+                }
+            }
+        } else {
+            for (&d, &w) in di.iter().zip(dw) {
+                let qw = self.get(d);
+                if qw != 0 {
+                    acc += u64::from(qw) * u64::from(w);
+                }
+            }
+        }
+        acc
+    }
 }

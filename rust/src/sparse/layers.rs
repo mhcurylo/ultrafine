@@ -6,7 +6,9 @@ use std::sync::Arc;
 use crate::error::Result;
 use crate::types::TiePolicy;
 
-use super::index::{SlotScores, SparseIndex, SparseSearchStats};
+use roaring::RoaringBitmap;
+
+use super::index::{SlotScores, SparseCands, SparseIndex, SparseSearchStats};
 use super::topk::top_k_with_ties;
 use super::vector::SparseVector;
 
@@ -142,7 +144,9 @@ impl SparseLayers {
         self.flat().write(path)
     }
 
-    /// [`SparseIndex::search_by`] over every layer.
+    /// [`SparseIndex::search_by`] over every layer, taking either a candidate slice (tests) or
+    /// a roaring bitmap (`VerifiedStore`).
+    #[cfg(test)]
     pub(crate) fn search_by<K: Ord>(
         &self,
         query: &SparseVector,
@@ -172,10 +176,45 @@ impl SparseLayers {
                         local = c.iter().map(|&s| s - base).collect();
                         &local
                     };
-                    l.scored(query, k, Some(c), |s| allowed(base + s))
+                    l.scored(query, k, Some(SparseCands::Slice(c)), |s| allowed(base + s))
                 }
                 None => l.scored(query, k, None, |s| allowed(base + s)),
             };
+            if base > 0 {
+                part.iter_mut().for_each(|x| x.1 += base);
+            }
+            scored.append(&mut part);
+            stats.postings_scored += postings;
+        }
+        let (out, ties_beyond_k) = top_k_with_ties(scored, k, tie_key, policy);
+        stats.ties_beyond_k = ties_beyond_k;
+        (out, stats)
+    }
+
+    /// [`SparseIndex::search_by`] over every layer, streaming candidates from a roaring bitmap
+    /// without materializing a `Vec<usize>`.
+    pub(crate) fn search_by_bitmap<K: Ord>(
+        &self,
+        query: &SparseVector,
+        k: usize,
+        candidates: Option<&RoaringBitmap>,
+        allowed: impl Fn(usize) -> bool,
+        tie_key: impl Fn(usize) -> K,
+        policy: TiePolicy,
+    ) -> (Vec<(usize, u64)>, SparseSearchStats) {
+        let mut stats = SparseSearchStats::default();
+        if k == 0 {
+            return (Vec::new(), stats);
+        }
+        let mut scored = Vec::new();
+        for (base, l) in self.layers() {
+            let end = base + l.n_slots;
+            let cands = candidates.map(|bitmap| SparseCands::Bitmap {
+                bitmap,
+                base: base as u32,
+                end: end as u32,
+            });
+            let (mut part, postings) = l.scored(query, k, cands, |s| allowed(base + s));
             if base > 0 {
                 part.iter_mut().for_each(|x| x.1 += base);
             }

@@ -39,7 +39,7 @@ fn seg_layout<S>(parts: &[Segment<'_, S>]) -> (MapBounds, usize, Vec<usize>) {
         bounds = bounds.union(p.index.map_bounds());
         m += p.mask.candidate_count(p.index.n_docs);
         pos_bases.push(pos);
-        pos += p.mask.scan_len(p.index.n_docs);
+        pos += p.mask.pos_span(p.index.n_docs);
     }
     (bounds, m, pos_bases)
 }
@@ -130,12 +130,29 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
         && let Some(n) = fan_out(threads)
     {
         let clustered_filter = match parts {
-            [p] => p.mask.allowed_ids().is_some_and(|ids| {
-                ids.len() >= 16
-                    && ids[0] < ids[ids.len() / 2]
-                    && ids[ids.len() / 2] < ids[ids.len() - 1]
-                    && ids[ids.len() - 1] - ids[0] < ids.len() * 4
-            }),
+            [p] => match p.mask {
+                ScanMask::Slots(ids) => {
+                    ids.len() >= 16
+                        && ids[0] < ids[ids.len() / 2]
+                        && ids[ids.len() / 2] < ids[ids.len() - 1]
+                        && ids[ids.len() - 1] - ids[0] < ids.len() * 4
+                }
+                ScanMask::Bitmap {
+                    bitmap,
+                    base,
+                    count,
+                } => {
+                    count >= 16 && {
+                        let lo = base as u32;
+                        let hi = (base + p.index.n_docs) as u32;
+                        let mut it = bitmap.range(lo..hi);
+                        it.next()
+                            .zip(it.next_back())
+                            .is_some_and(|(first, last)| ((last - first) as usize) < count * 4)
+                    }
+                }
+                ScanMask::All | ScanMask::DeadMask { .. } => false,
+            },
             _ => false,
         };
         let mut chunk = queries.len().div_ceil(n);

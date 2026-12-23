@@ -115,9 +115,14 @@ impl ExactStore {
 
     /// Hint the kernel to page in the exact rows `docs` (mmap-backed rows only) before they
     /// are read, so a cold-cache second pass overlaps its page faults instead of taking them
-    /// one at a time. `madvise(MADV_WILLNEED)` per row; advisory, so errors are ignored and
-    /// results never depend on it. Cold arxiv 1M: exact pass 3.36 ms -> 0.61 ms per query.
+    /// one at a time. `madvise(MADV_WILLNEED)` per coalesced 4 KiB granule; advisory, so errors
+    /// are ignored and results never depend on it.
+    #[cfg(any(test, feature = "__internals"))]
     pub fn prefetch_rows(&self, docs: &[usize], padded_dim: usize) {
+        self.prefetch_doc_iter(docs.iter().copied(), padded_dim);
+    }
+
+    pub(crate) fn prefetch_doc_iter(&self, docs: impl Iterator<Item = usize>, padded_dim: usize) {
         let (mmap, base_docs) = match self {
             ExactStore::Memory(_) => return,
             ExactStore::Mmap { mmap, .. } => (mmap, usize::MAX),
@@ -138,7 +143,7 @@ impl ExactStore {
             let _ = (mmap, start, end);
         };
         let mut cur: Option<(usize, usize)> = None;
-        for &d in docs.iter().filter(|&&d| d < base_docs) {
+        for d in docs.filter(|&d| d < base_docs) {
             let (s, e) = (d * row, d * row + row);
             match cur {
                 Some((cs, ce)) if s / GRANULE <= ce.div_ceil(GRANULE) && s >= cs => {

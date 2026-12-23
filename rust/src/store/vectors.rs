@@ -376,6 +376,20 @@ impl Vectors {
                 out.extend(local.iter().map(|v| ScanMask::Slots(v)));
                 out
             }
+            ScanMask::Bitmap { bitmap, base, .. } => {
+                debug_assert_eq!(base, 0);
+                ranges
+                    .into_iter()
+                    .map(|r| {
+                        let count = bitmap.range_cardinality(r.start as u32..r.end as u32) as usize;
+                        ScanMask::Bitmap {
+                            bitmap,
+                            base: r.start,
+                            count,
+                        }
+                    })
+                    .collect()
+            }
         }
     }
 
@@ -581,6 +595,7 @@ mod tests {
             dead.push(i % 7 == 3);
         }
         let slots: Vec<usize> = (0..n).filter(|i| i % 3 != 1).collect();
+        let bm: roaring::RoaringBitmap = slots.iter().map(|&s| s as u32).collect();
         let masks = [
             ScanMask::All,
             ScanMask::DeadMask {
@@ -590,6 +605,11 @@ mod tests {
                 visible_count: n - dead.count_ones(),
             },
             ScanMask::Slots(&slots),
+            ScanMask::Bitmap {
+                bitmap: &bm,
+                base: 0,
+                count: bm.len() as usize,
+            },
         ];
         for mask in masks {
             for k in [1, 10, 200] {

@@ -723,6 +723,30 @@ impl MetadataIndex {
         self.live.iter().map(|s| s as usize).collect()
     }
 
+    /// Borrowed match bitmap when `expr` resolves to one stored bitmap with no fallback slots
+    /// (`Some(None)` = guaranteed empty).
+    pub fn exact_bitmap(&self, expr: &FilterExpr) -> Option<Option<&RoaringBitmap>> {
+        let FilterExpr::Eq { key, value } = expr else {
+            return None;
+        };
+        let field = self.fields.get(key)?;
+        if !field.fallback.is_empty() {
+            return None;
+        }
+        let json = value.as_json()?;
+        match &field.data {
+            FieldIndexData::Keyword { scalar, .. } => {
+                let s = non_iso_keyword(json)?;
+                Some(scalar.get(s))
+            }
+            FieldIndexData::Bool(map) => {
+                let k = exact_bool_key(json)?;
+                Some(map.get(&k))
+            }
+            _ => None,
+        }
+    }
+
     pub fn insert_slot(&mut self, slot: usize, payload: &Payload) {
         let s = slot as u32;
         self.live.insert(s);

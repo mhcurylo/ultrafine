@@ -158,7 +158,7 @@ impl MetaLayers {
         self.main.schema()
     }
 
-    pub fn live_slots_vec(&self) -> Vec<usize> {
+    pub fn live_bitmap(&self) -> RoaringBitmap {
         let mut live = self.main.live.clone();
         for layer in [&self.frozen, &self.active] {
             if layer.len > 0 {
@@ -166,7 +166,19 @@ impl MetaLayers {
                 live |= layer.nonempty().map(|d| &d.idx.live).union();
             }
         }
-        live.iter().map(|s| s as usize).collect()
+        live
+    }
+
+    pub fn live_slots_vec(&self) -> Vec<usize> {
+        self.live_bitmap().iter().map(|s| s as usize).collect()
+    }
+
+    /// Borrowed match bitmap when both delta layers are empty and `expr` resolves to one stored
+    /// bitmap with no fallback slots (`Some(None)` = guaranteed empty).
+    pub fn exact_bitmap(&self, expr: &FilterExpr) -> Option<Option<&RoaringBitmap>> {
+        (self.delta_len() == 0)
+            .then(|| self.main.exact_bitmap(expr))
+            .flatten()
     }
 
     pub fn evaluate(&self, expr: &FilterExpr) -> EvalPlan {

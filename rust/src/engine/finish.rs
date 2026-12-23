@@ -91,40 +91,39 @@ impl VerifiedIndex {
 
         let mut exact_reads = 0usize;
 
-        // Read the exact INT16 rows in ascending global doc order (segments are in doc order):
-        // monotone forward I/O for the mmap (readahead / NVMe queues / prefetchers). The ranking
-        // below is by (score, doc), so the read order cannot change any result. Equal keys are
-        // ordered by `tie`.
-        let located = |pos: usize| {
+        // Read every exact INT16 row (boundary and sure winners) in one ascending global doc
+        // pass (segments are in doc order): monotone forward I/O for mmap readahead and tighter
+        // `madvise` granule coalescing. Ranking is by `(key, tie)`, so read order cannot change
+        // any result.
+        let located = |pos: usize, is_winner: bool| {
             let (si, doc) = resolve(pos);
-            (segs[si].doc_base + doc, si, doc)
+            (segs[si].doc_base + doc, si, doc, is_winner)
         };
-        let mut boundary_docs: Vec<(usize, usize, usize)> =
-            boundary.iter().map(|&pos| located(pos)).collect();
-        boundary_docs.sort_unstable();
-        let mut winner_docs: Vec<(usize, usize, usize)> =
-            sure_winners.iter().map(|&(pos, _)| located(pos)).collect();
-        winner_docs.sort_unstable();
-        // Every exact row in read order; page-ins are hinted a rolling window ahead of the reads
-        // so a degenerate many-survivor query never issues thousands of hints up front.
-        let read_order: Vec<(usize, usize, usize)> =
-            boundary_docs.iter().chain(&winner_docs).copied().collect();
+        let mut docs_to_read: Vec<(usize, usize, usize, bool)> =
+            Vec::with_capacity(boundary.len() + sure_winners.len());
+        docs_to_read.extend(boundary.iter().map(|&pos| located(pos, false)));
+        docs_to_read.extend(sure_winners.iter().map(|&(pos, _)| located(pos, true)));
+        docs_to_read.sort_unstable_by_key(|d| d.0);
+
+        // Page-ins are hinted a rolling window ahead of the reads so a degenerate many-survivor
+        // query never issues thousands of hints up front.
         let mut hinted = 0usize;
         let mut hint_ahead = |read_idx: usize| {
-            if read_idx + PREFETCH_WINDOW / 2 >= hinted && hinted < read_order.len() {
-                let upto = (read_idx + PREFETCH_WINDOW).min(read_order.len());
+            if read_idx + PREFETCH_WINDOW / 2 >= hinted && hinted < docs_to_read.len() {
+                let upto = (read_idx + PREFETCH_WINDOW).min(docs_to_read.len());
                 let mut run = hinted;
                 while run < upto {
-                    let si = read_order[run].1;
-                    let len = read_order[run..upto]
+                    let si = docs_to_read[run].1;
+                    let len = docs_to_read[run..upto]
                         .iter()
                         .take_while(|r| r.1 == si)
                         .count();
                     let exact = &segs[si].index.exact;
                     if exact.is_mmap() {
-                        let docs: Vec<usize> =
-                            read_order[run..run + len].iter().map(|r| r.2).collect();
-                        exact.prefetch_rows(&docs, padded_dim);
+                        exact.prefetch_doc_iter(
+                            docs_to_read[run..run + len].iter().map(|r| r.2),
+                            padded_dim,
+                        );
                     }
                     run += len;
                 }
@@ -132,7 +131,7 @@ impl VerifiedIndex {
             }
         };
         // `(global doc, dot, key)`: ranked by the exact key, reported by the dot.
-        let keyed = |(gdoc, si, doc): (usize, usize, usize)| {
+        let keyed = |gdoc: usize, si: usize, doc: usize| {
             let seg = &segs[si];
             let dot = seg.index.exact.dot_i16(doc, padded_dim, q_padded);
             (gdoc, dot, seg.maps[qi].exact(doc, dot))
@@ -140,24 +139,21 @@ impl VerifiedIndex {
         let by_key = |a: &(usize, i64, i128), b: &(usize, i64, i128)| {
             b.2.cmp(&a.2).then_with(|| tie.tie_cmp(a.0, b.0))
         };
-        let mut boundary_scored: Vec<(usize, i64, i128)> = Vec::with_capacity(boundary_docs.len());
-        for (i, &d) in boundary_docs.iter().enumerate() {
+        let mut boundary_scored: Vec<(usize, i64, i128)> = Vec::with_capacity(boundary.len());
+        let mut final_pairs: Vec<(usize, i64, i128)> = Vec::with_capacity(eff_k);
+        for (i, &(gdoc, si, doc, is_winner)) in docs_to_read.iter().enumerate() {
             hint_ahead(i);
-            boundary_scored.push(keyed(d));
+            let scored = keyed(gdoc, si, doc);
+            if is_winner {
+                final_pairs.push(scored);
+            } else {
+                boundary_scored.push(scored);
+            }
             exact_reads += 1;
         }
         boundary_scored.sort_unstable_by(by_key);
 
         let need = eff_k.saturating_sub(sure_winners.len());
-        let mut final_pairs: Vec<(usize, i64, i128)> = Vec::with_capacity(eff_k);
-
-        // Sure winners are read exactly too, so every returned score is exact.
-        let nb = boundary_docs.len();
-        for (i, &d) in winner_docs.iter().enumerate() {
-            hint_ahead(nb + i);
-            final_pairs.push(keyed(d));
-            exact_reads += 1;
-        }
         final_pairs.extend(boundary_scored.iter().take(need).copied());
         final_pairs.sort_unstable_by(by_key);
 

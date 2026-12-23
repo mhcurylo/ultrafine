@@ -506,3 +506,110 @@ fn persist_compact_clear() {
     fs::write(&p, &raw).unwrap();
     assert!(SparseIndex::read(&p, 1).is_err());
 }
+
+#[test]
+fn filtered_forward_query_table_and_taat_range_clipping() {
+    let mut ix = SparseIndex::with_empty_rows(0);
+    // Long rows (40 terms) + empty rows + disjoint high-dim rows to exercise O(1) range reject,
+    // short-query binary search (`q_nnz * 4 < row_nnz`), and hash-table probe with collisions.
+    for slot in 0..200usize {
+        if slot % 17 == 0 {
+            ix.push_row(None);
+        } else if slot % 19 == 0 {
+            ix.push_row(Some(&sv(&[(10_000, 5), (20_000, 7)])));
+        } else {
+            let terms: Vec<(u32, u16)> = (0..40u32)
+                .map(|j| {
+                    (
+                        j * 3 + (slot % 3) as u32,
+                        1 + ((slot + j as usize) % 7) as u16,
+                    )
+                })
+                .collect();
+            ix.push_row(Some(&sv(&terms)));
+        }
+    }
+    let empty_q = SparseVector::default();
+    assert!(ix.score_forward(&empty_q, &[1, 2, 3], &|_| true).is_empty());
+
+    // Short query (2 terms) against 40-term rows hits the binary-search branch (including
+    // miss past row end: dim 500 > max row dim).
+    let q_short = sv(&[(6, 3), (500, 2)]);
+    // Large query (24 terms) hits QueryTable hash probes and collisions, while staying forward.
+    let q_wide = sv(&(0..24u32)
+        .map(|j| (j * 5 + 1, (j + 1) as u16))
+        .collect::<Vec<_>>());
+    // High-weight query forcing u64 TAAT accumulator over a narrow clustered candidate slice.
+    let mut wide_ix = SparseIndex::with_empty_rows(0);
+    for slot in 0..160usize {
+        wide_ix.push_row(Some(&sv(&[
+            (0, 65_535),
+            (1, 65_535),
+            (2, 1 + (slot % 5) as u16),
+        ])));
+    }
+    let q_u64 = sv(&[(0, 65_535), (1, 65_535), (2, 1)]);
+    let clustered: Vec<usize> = (80..120).collect();
+    let terms_u64: Vec<(u16, &Postings)> = q_u64
+        .indices()
+        .iter()
+        .zip(q_u64.weights())
+        .map(|(d, &w)| (w, &wide_ix.postings[d]))
+        .collect();
+    let mut taat_u64 = wide_ix.score_taat(&terms_u64, Some(&clustered), 160, &|_| true);
+    let mut fwd_u64 = wide_ix.score_forward(&q_u64, &clustered, &|_| true);
+    taat_u64.sort_unstable();
+    fwd_u64.sort_unstable();
+    assert_eq!(taat_u64, fwd_u64);
+    assert!(
+        wide_ix
+            .score_taat(&terms_u64, Some(&[]), 5, &|_| true)
+            .is_empty()
+    );
+    assert_eq!(
+        wide_ix.score_taat(&terms_u64, None, 160, &|_| true).len(),
+        160
+    );
+
+    for q in [&q_short, &q_wide] {
+        let terms: Vec<(u16, &Postings)> = q
+            .indices()
+            .iter()
+            .zip(q.weights())
+            .filter_map(|(d, &w)| ix.postings.get(d).map(|p| (w, p)))
+            .collect();
+        for cands in [vec![1, 17, 19, 80, 95, 110], (70..130).collect::<Vec<_>>()] {
+            let mut fwd = ix.score_forward(q, &cands, &|_| true);
+            let mut taat = ix.score_taat(&terms, Some(&cands), 200, &|_| true);
+            fwd.sort_unstable();
+            taat.sort_unstable();
+            assert_eq!(fwd, taat);
+        }
+    }
+
+    // `SparseLayers::search_by_bitmap` matches `search_by` across Main + Tail, including
+    // empty, single-slot, and multi-slot bitmaps, and k == 0.
+    let mut layers = SparseLayers::default();
+    for s in 0..TAIL_CHUNK + 40 {
+        layers.push_row(layer_row(s).as_ref());
+    }
+    let q_layer = sv(&[(0, 2), (7, 1)]);
+    for slots in [
+        vec![],
+        vec![5],
+        vec![TAIL_CHUNK + 10],
+        (0..TAIL_CHUNK + 40).filter(|s| s % 5 == 0).collect(),
+    ] {
+        let bm: roaring::RoaringBitmap = slots.iter().map(|&s| s as u32).collect();
+        let (a, sa) = layers.search_by(&q_layer, 5, Some(&slots), |_| true, |s| s, TiePolicy::Cut);
+        let (b, sb) =
+            layers.search_by_bitmap(&q_layer, 5, Some(&bm), |_| true, |s| s, TiePolicy::Cut);
+        assert_eq!((a, sa.ties_beyond_k), (b, sb.ties_beyond_k));
+    }
+    assert!(
+        layers
+            .search_by_bitmap(&q_layer, 0, None, |_| true, |s| s, TiePolicy::Cut)
+            .0
+            .is_empty()
+    );
+}

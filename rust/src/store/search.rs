@@ -15,6 +15,7 @@ use crate::types::{Metric, S_REF, TiePolicy};
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
 use roaring::RoaringBitmap;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -173,17 +174,17 @@ pub(super) fn dedup_ranked_by_doc_id(mut hits: Vec<RankedHit>) -> Vec<RankedHit>
     hits
 }
 
-/// Resolved search candidates: full scan, live-masked scan, or an explicit slot list.
-pub(super) enum OwnedCandidates {
+/// Resolved search candidates: full scan, live-masked scan, or a sorted roaring bitmap.
+pub(super) enum OwnedCandidates<'a> {
     All,
     DeadMask {
         expired: Option<RoaringBitmap>,
         visible_count: usize,
     },
-    Slots(Vec<usize>),
+    Bitmap(Cow<'a, RoaringBitmap>),
 }
 
-impl OwnedCandidates {
+impl OwnedCandidates<'_> {
     pub(super) fn as_mask<'a>(&'a self, tombstones: &'a ChunkedBitset) -> ScanMask<'a> {
         match self {
             Self::All => ScanMask::All,
@@ -196,7 +197,11 @@ impl OwnedCandidates {
                 expired: expired.as_ref(),
                 visible_count: *visible_count,
             },
-            Self::Slots(slots) => ScanMask::Slots(slots),
+            Self::Bitmap(bm) => ScanMask::Bitmap {
+                bitmap: bm,
+                base: 0,
+                count: bm.len() as usize,
+            },
         }
     }
 
@@ -204,7 +209,7 @@ impl OwnedCandidates {
         match self {
             Self::All => total_slots,
             Self::DeadMask { visible_count, .. } => *visible_count,
-            Self::Slots(slots) => slots.len(),
+            Self::Bitmap(bm) => bm.len() as usize,
         }
     }
 }
@@ -278,7 +283,11 @@ impl StoreInner {
     /// allocation; otherwise return sorted live, unexpired slot indices.
     ///
     /// Candidate lists that must agree with each other take one `now_ms`.
-    pub(super) fn scan_candidates(&self, scope: Scope<'_>, now_ms: u64) -> Result<OwnedCandidates> {
+    pub(super) fn scan_candidates(
+        &self,
+        scope: Scope<'_>,
+        now_ms: u64,
+    ) -> Result<OwnedCandidates<'_>> {
         let expired = self.expiry.expired_bitmap(now_ms);
         if scope.filter.is_none() && scope.allowed_ids.is_none() && scope.allowed_doc_ids.is_none()
         {
@@ -293,11 +302,23 @@ impl StoreInner {
                     visible_count,
                 });
             }
-            let mut slots = self.meta_index.live_slots_vec();
+            let mut bm = self.meta_index.live_bitmap();
             if let Some(exp) = expired {
-                slots.retain(|&s| !exp.contains(s as u32));
+                bm -= exp;
             }
-            return Ok(OwnedCandidates::Slots(slots));
+            return Ok(OwnedCandidates::Bitmap(Cow::Owned(bm)));
+        }
+
+        if scope.allowed_ids.is_none()
+            && scope.allowed_doc_ids.is_none()
+            && expired.is_none()
+            && let Some(expr) = scope.filter
+            && let Some(bm) = self.meta_index.exact_bitmap(expr)
+        {
+            return Ok(OwnedCandidates::Bitmap(match bm {
+                Some(b) => Cow::Borrowed(b),
+                None => Cow::Owned(RoaringBitmap::new()),
+            }));
         }
 
         let mut id_scope: Option<RoaringBitmap> = None;
@@ -329,9 +350,7 @@ impl StoreInner {
         if let Some(exp) = expired {
             matching -= exp;
         }
-        Ok(OwnedCandidates::Slots(
-            matching.iter().map(|s| s as usize).collect(),
-        ))
+        Ok(OwnedCandidates::Bitmap(Cow::Owned(matching)))
     }
 
     pub(super) fn search_padded(

@@ -35,6 +35,12 @@ pub(crate) enum ScanMask<'a> {
     },
     /// Arbitrary subset of slot indices.
     Slots(&'a [usize]),
+    /// Sorted subset of local slots `0..n_docs` stored at offset `base` in `bitmap`.
+    Bitmap {
+        bitmap: &'a RoaringBitmap,
+        base: usize,
+        count: usize,
+    },
 }
 
 impl<'a> ScanMask<'a> {
@@ -44,6 +50,7 @@ impl<'a> ScanMask<'a> {
             Self::All => n_docs,
             Self::DeadMask { visible_count, .. } => visible_count,
             Self::Slots(ids) => ids.len(),
+            Self::Bitmap { count, .. } => count,
         }
     }
 
@@ -52,13 +59,24 @@ impl<'a> ScanMask<'a> {
         match self {
             Self::All | Self::DeadMask { .. } => n_docs,
             Self::Slots(ids) => ids.len(),
+            Self::Bitmap { count, .. } => count,
+        }
+    }
+
+    /// Width reserved in the global position space for this segment so `resolve(pos)` maps back
+    /// to `(si, local_doc)` in `O(1)`.
+    #[inline]
+    pub(crate) fn pos_span(self, n_docs: usize) -> usize {
+        match self {
+            Self::All | Self::DeadMask { .. } | Self::Bitmap { .. } => n_docs,
+            Self::Slots(ids) => ids.len(),
         }
     }
 
     #[inline]
     pub(crate) fn allowed_ids(self) -> Option<&'a [usize]> {
         match self {
-            Self::All | Self::DeadMask { .. } => None,
+            Self::All | Self::DeadMask { .. } | Self::Bitmap { .. } => None,
             Self::Slots(ids) => Some(ids),
         }
     }
@@ -118,7 +136,9 @@ pub static SCAN_FILTERED_INLINE: std::sync::atomic::AtomicBool =
 fn single_chunk_size<M>(segs: &[Seg<'_, M>], threads: Threads, scan_len: usize) -> Option<usize> {
     #[cfg(feature = "__internals")]
     if SCAN_FILTERED_INLINE.load(std::sync::atomic::Ordering::Relaxed)
-        && segs.iter().any(|s| s.mask.allowed_ids().is_some())
+        && segs
+            .iter()
+            .any(|s| matches!(s.mask, ScanMask::Slots(_) | ScanMask::Bitmap { .. }))
     {
         return None;
     }
@@ -293,11 +313,12 @@ impl VerifiedIndex {
                           acc: &mut StreamingTopK,
                           start: usize,
                           end: usize,
-                          shared: Option<&AtomicI64>| {
+                          shared: Option<&AtomicI64>,
+                          bm_u32: &[u32]| {
             let map = &seg.maps[0];
-            let allowed_ids = seg.mask.allowed_ids();
             let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
             let mut dead_scratch = [false; STREAM_BATCH_DOCS];
+            let mut id_buf = [0usize; STREAM_BATCH_DOCS];
             let mut pos = start;
             while pos < end {
                 if let Some(shared) = shared {
@@ -305,17 +326,30 @@ impl VerifiedIndex {
                 }
                 let count = (end - pos).min(STREAM_BATCH_DOCS);
                 let buf = &mut batch[..count];
-                seg.index
-                    .score_candidates_into(tier, prepared, allowed_ids, pos, count, buf);
-                let at = seg.pos_base + pos;
                 match seg.mask {
-                    ScanMask::All => map.push_range(acc, at, |j| pos + j, buf),
+                    ScanMask::Bitmap { .. } => {
+                        let ids = &mut id_buf[..count];
+                        for (dst, &s) in ids.iter_mut().zip(&bm_u32[pos..pos + count]) {
+                            *dst = s as usize;
+                        }
+                        seg.index
+                            .score_candidates_into(tier, prepared, Some(ids), 0, count, buf);
+                        map.push_range(acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
+                    }
+                    ScanMask::All => {
+                        seg.index
+                            .score_candidates_into(tier, prepared, None, pos, count, buf);
+                        let at = seg.pos_base + pos;
+                        map.push_range(acc, |j| at + j, |j| pos + j, buf);
+                    }
                     ScanMask::DeadMask {
                         tombstones,
                         base,
                         expired,
                         ..
                     } => {
+                        seg.index
+                            .score_candidates_into(tier, prepared, None, pos, count, buf);
                         let dead = window_dead_mask(
                             tombstones,
                             base,
@@ -324,14 +358,36 @@ impl VerifiedIndex {
                             count,
                             &mut dead_scratch,
                         );
-                        map.push_range_masked(acc, at, pos, dead, buf);
+                        map.push_range_masked(acc, seg.pos_base + pos, pos, dead, buf);
                     }
-                    ScanMask::Slots(ids) => map.push_range(acc, at, |j| ids[pos + j], buf),
+                    ScanMask::Slots(ids) => {
+                        seg.index
+                            .score_candidates_into(tier, prepared, Some(ids), pos, count, buf);
+                        let at = seg.pos_base + pos;
+                        map.push_range(acc, |j| at + j, |j| ids[pos + j], buf);
+                    }
                 }
                 pos += count;
             }
         };
         let acc = if let Some(chunk_size) = single_chunk_size(segs, threads, scan_len) {
+            let par_u32: Vec<Vec<u32>> = segs
+                .iter()
+                .map(|seg| match seg.mask {
+                    ScanMask::Bitmap {
+                        bitmap,
+                        base,
+                        count,
+                    } => {
+                        let lo = base as u32;
+                        let hi = (base + seg.index.n_docs) as u32;
+                        let mut v = Vec::with_capacity(count);
+                        v.extend(bitmap.range(lo..hi).map(|s| s - lo));
+                        v
+                    }
+                    _ => Vec::new(),
+                })
+                .collect();
             let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
             let shared = AtomicI64::new(i64::MIN);
             (0..n_chunks)
@@ -340,7 +396,7 @@ impl VerifiedIndex {
                     || StreamingTopK::new(eff_k, m),
                     |mut acc, ci| {
                         let (si, start, end) = chunk_at(segs, chunk_size, ci);
-                        scan_range(&segs[si], &mut acc, start, end, Some(&shared));
+                        scan_range(&segs[si], &mut acc, start, end, Some(&shared), &par_u32[si]);
                         acc
                     },
                 )
@@ -353,8 +409,41 @@ impl VerifiedIndex {
                 )
         } else {
             let mut acc = StreamingTopK::new(eff_k, m);
+            let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
+            let mut id_buf = [0usize; STREAM_BATCH_DOCS];
             for seg in segs {
-                scan_range(seg, &mut acc, 0, seg.scan_len(), None);
+                if let ScanMask::Bitmap {
+                    bitmap,
+                    base,
+                    count,
+                } = seg.mask
+                {
+                    if count == 0 {
+                        continue;
+                    }
+                    let map = &seg.maps[0];
+                    let lo = base as u32;
+                    let hi = (base + seg.index.n_docs) as u32;
+                    let mut it = bitmap.range(lo..hi);
+                    loop {
+                        let mut n = 0usize;
+                        while n < STREAM_BATCH_DOCS {
+                            let Some(s) = it.next() else { break };
+                            id_buf[n] = (s - lo) as usize;
+                            n += 1;
+                        }
+                        if n == 0 {
+                            break;
+                        }
+                        let ids = &id_buf[..n];
+                        let buf = &mut batch[..n];
+                        seg.index
+                            .score_candidates_into(tier, prepared, Some(ids), 0, n, buf);
+                        map.push_range(&mut acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
+                    }
+                } else {
+                    scan_range(seg, &mut acc, 0, seg.scan_len(), None, &[]);
+                }
             }
             acc
         };
@@ -382,11 +471,11 @@ impl VerifiedIndex {
         let views: Vec<BatchQuery<'_>> = prepared
             .iter()
             .map(|p| BatchQuery {
-                q_i8: &p.q_i8,
-                q_quads: &p.q_quads,
-                q_scales: &p.q_scales,
-                qhat_sums: &p.qhat_sums,
-                bias_128: &p.bias_128,
+                q_i8: p.q_i8(),
+                q_quads: p.q_quads.as_slice(),
+                q_scales: p.q_scales.as_slice(),
+                qhat_sums: p.qhat_sums.as_slice(),
+                bias_128: p.bias_128.as_slice(),
                 q_l2: p.q_l2,
                 q_res_l2: p.q_res_l2,
             })
@@ -400,16 +489,42 @@ impl VerifiedIndex {
                 BatchQueryPack::new(tier, width, n_blocks, chunk)
             })
             .collect();
+        // Materialize bitmap segments once across all `Q` queries in the batch.
+        let bm_ids: Vec<Vec<usize>> = segs
+            .iter()
+            .map(|s| match s.mask {
+                ScanMask::Bitmap {
+                    bitmap,
+                    base,
+                    count,
+                } => {
+                    let lo = base as u32;
+                    let hi = (base + s.index.n_docs) as u32;
+                    let mut v = Vec::with_capacity(count);
+                    v.extend(bitmap.range(lo..hi).map(|x| (x - lo) as usize));
+                    v
+                }
+                _ => Vec::new(),
+            })
+            .collect();
+        let seg_ids = |si: usize| -> Option<&[usize]> {
+            segs[si]
+                .mask
+                .allowed_ids()
+                .or_else(|| matches!(segs[si].mask, ScanMask::Bitmap { .. }).then_some(&bm_ids[si]))
+        };
         // Dense sorted filters: score each `STREAM_BATCH_DOCS` window holding candidates with the
         // batch tile kernel and keep the candidate lanes. Above `DENSE_BATCH_MIN_FRAC` that beats
         // per-tile packing (1M x 768d, 5T Q = 100: F = 0.35 328 -> 393 QPS, F = 0.5 325 -> 390;
         // F = 0.25 loses, 404 -> 395).
         let dense: Vec<Option<&[usize]>> = segs
             .iter()
-            .map(|s| {
-                s.mask.allowed_ids().filter(|ids| {
+            .enumerate()
+            .map(|(si, s)| {
+                seg_ids(si).filter(|ids| {
                     ids.len() * DENSE_BATCH_MIN_FRAC.1 >= s.index.n_docs * DENSE_BATCH_MIN_FRAC.0
-                        && ids.windows(2).all(|w| w[0] < w[1])
+                        && (matches!(s.mask, ScanMask::Bitmap { .. })
+                            || ids.windows(2).all(|w| w[0] < w[1]))
                 })
             })
             .collect();
@@ -445,7 +560,9 @@ impl VerifiedIndex {
             let maps = seg.maps;
             let base = seg.pos_base;
             let mask = seg.mask;
-            let allowed_ids = mask.allowed_ids();
+            let is_bitmap = matches!(mask, ScanMask::Bitmap { .. });
+            let pos_of = |pp: usize, id: usize| base + if is_bitmap { id } else { pp };
+            let allowed_ids = seg_ids(si);
             let mut bufs = Box::new([[(0i64, 0u64); STREAM_BATCH_DOCS]; MAX_BATCH_Q]);
             if let Some(ids) = dense[si] {
                 let mut p = start;
@@ -463,7 +580,7 @@ impl VerifiedIndex {
                         let (acc, map) = (&mut accs[qi], &maps[qi]);
                         for (pp, &id) in (p..q).zip(&ids[p..q]) {
                             let (v, e) = staged(map, id, buf[id - doc0]);
-                            acc.push(base + pp, v, e);
+                            acc.push(pos_of(pp, id), v, e);
                         }
                     });
                     p = q;
@@ -511,7 +628,7 @@ impl VerifiedIndex {
                             let (acc, map) = (&mut accs[qi], &maps[qi]);
                             for (pp, &id) in (p..q).zip(&ids[p..q]) {
                                 let (v, e) = staged(map, id, buf[id - doc0]);
-                                acc.push(base + pp, v, e);
+                                acc.push(pos_of(pp, id), v, e);
                             }
                         });
                         p = q;
@@ -530,8 +647,9 @@ impl VerifiedIndex {
                         for ((pq, acc), map) in prepared.iter().zip(accs.iter_mut()).zip(maps) {
                             ix.score_candidates_into(tier, pq, Some(ids), p, n_sparse, buf);
                             for (j, &ve) in buf.iter().enumerate() {
-                                let (v, e) = staged(map, ids[p + j], ve);
-                                acc.push(base + p + j, v, e);
+                                let id = ids[p + j];
+                                let (v, e) = staged(map, id, ve);
+                                acc.push(pos_of(p + j, id), v, e);
                             }
                         }
                         p += n_sparse;
@@ -597,7 +715,7 @@ impl VerifiedIndex {
                                     ids[p..p + n_pack].iter().enumerate().zip(buf)
                                 {
                                     let (v, e) = staged(map, id, ve);
-                                    acc.push(base + p + j, v, e);
+                                    acc.push(pos_of(p + j, id), v, e);
                                 }
                             },
                         );
@@ -625,7 +743,7 @@ impl VerifiedIndex {
                         count,
                         &mut dead_scratch,
                     )),
-                    ScanMask::All | ScanMask::Slots(_) => None,
+                    ScanMask::All | ScanMask::Slots(_) | ScanMask::Bitmap { .. } => None,
                 };
                 let span = (pos / TILE_DOCS, count.div_ceil(TILE_DOCS), count);
                 score_tiles_all_queries(&groups, &mut bufs, span, tiles, |qi, buf| {
@@ -634,7 +752,7 @@ impl VerifiedIndex {
                         map.push_range_masked(acc, base + pos, pos, dead, buf);
                     } else {
                         // Unfiltered: position == doc.
-                        map.push_range(acc, base + pos, |j| pos + j, buf);
+                        map.push_range(acc, |j| base + pos + j, |j| pos + j, buf);
                     }
                 });
                 pos += count;

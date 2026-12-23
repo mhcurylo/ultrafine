@@ -140,16 +140,16 @@ pub(super) trait Searches: Versioned {
         let guard = self.version_for(opts.filter.iter())?;
         let cands = guard.scan_candidates(opts.scope(), guard.clock.now_ms())?;
         let ids = &guard.slot_to_id;
-        let (cand_slots, expired) = match &cands {
+        let (cand_bm, expired) = match &cands {
             OwnedCandidates::All => (None, None),
             OwnedCandidates::DeadMask { expired, .. } => (None, expired.as_ref()),
-            OwnedCandidates::Slots(slots) => (Some(slots.as_slice()), None),
+            OwnedCandidates::Bitmap(bm) => (Some(bm.as_ref()), None),
         };
         let mask_live = matches!(cands, OwnedCandidates::DeadMask { .. });
-        let (top, stats) = guard.sparse.search_by(
+        let (top, stats) = guard.sparse.search_by_bitmap(
             query,
             opts.k,
-            cand_slots,
+            cand_bm,
             |slot| {
                 !mask_live
                     || (!guard.tombstones.get(slot)
@@ -362,12 +362,12 @@ pub(super) trait Searches: Versioned {
         let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim)?;
         let mut query_slots: Vec<Option<Vec<i16>>> = padded.into_iter().map(Some).collect();
 
-        struct PreparedGroup {
+        struct PreparedGroup<'a> {
             ix: Vec<usize>,
             padded: Vec<Vec<i16>>,
             q_norms: Vec<u64>,
             opts: SearchOptions,
-            cands: OwnedCandidates,
+            cands: OwnedCandidates<'a>,
         }
 
         // (scan_len, work, group), work = allowed records x queries. A group more than its fair
@@ -403,7 +403,7 @@ pub(super) trait Searches: Versioned {
             ));
         }
 
-        let run = |g: &PreparedGroup, threads: Threads| {
+        let run = |g: &PreparedGroup<'_>, threads: Threads| {
             guard
                 .search_batch_padded_in(
                     &g.padded,
@@ -432,14 +432,14 @@ pub(super) trait Searches: Versioned {
 
             let wide_done = large.iter().map(|g| run(g, t)).collect::<Result<Vec<_>>>();
             let n = workers.min(small.len()).max(1);
-            let mut buckets: Vec<(usize, Vec<&PreparedGroup>)> =
+            let mut buckets: Vec<(usize, Vec<&PreparedGroup<'_>>)> =
                 (0..n).map(|_| (0, Vec::new())).collect();
             for (w, g) in &small {
                 let b = buckets.iter_mut().min_by_key(|b| b.0).unwrap();
                 b.0 += *w;
                 b.1.push(*g);
             }
-            let per_bucket = |b: &(usize, Vec<&PreparedGroup>)| -> Result<Vec<_>> {
+            let per_bucket = |b: &(usize, Vec<&PreparedGroup<'_>>)| -> Result<Vec<_>> {
                 let parts =
                     b.1.iter()
                         .map(|g| run(g, INLINE))

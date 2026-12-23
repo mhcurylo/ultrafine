@@ -2208,3 +2208,119 @@ fn identical_vectors_score_one() {
     // The key itself is not clamped.
     assert_eq!(hits[0].score, sum as f64 / s2 as f64);
 }
+
+#[test]
+fn zero_copy_bitmap_filter_paths_match_inline_parallel_batch_and_segments() {
+    use std::num::NonZeroUsize;
+    use ultrafine_vec::{FieldIndexType, ThreadBudget};
+
+    let dim = 32usize;
+    let n = 8_600usize; // > SCAN_PAR_MIN_DOCS (8192) to exercise parallel ScanMask::Bitmap
+    let store = VerifiedStore::options()
+        .dim(dim)
+        .metric(Metric::Cosine)
+        .threads(ThreadBudget::new(NonZeroUsize::new(2)).unwrap())
+        .in_memory()
+        .unwrap();
+    store
+        .create_payload_index("tenant", FieldIndexType::Keyword)
+        .unwrap();
+    store
+        .create_payload_index("active", FieldIndexType::Bool)
+        .unwrap();
+    store
+        .create_payload_index("group", FieldIndexType::Integer)
+        .unwrap();
+
+    let recs: Vec<UpsertRecord> = (0..n)
+        .map(|i| {
+            let tenant = if i < 8_300 {
+                "big"
+            } else if i < 8_310 {
+                "tiny"
+            } else {
+                "cluster"
+            };
+            UpsertRecord::new(make_vec(dim, 90_000 + i as u64, 1.0))
+                .with_id((i + 1) as u64)
+                .with_payload(payload!({
+                    "tenant": tenant,
+                    "active": i < 8_300,
+                    "group": i as i64,
+                }))
+        })
+        .collect();
+    store.upsert(recs).unwrap();
+
+    // Zero-copy exact_bitmap `count` on keyword + bool (hit and miss).
+    let f_big = FilterExpr::eq("tenant", "big");
+    let f_tiny = FilterExpr::eq("tenant", "tiny");
+    let f_cluster = FilterExpr::eq("tenant", "cluster");
+    let f_miss = FilterExpr::eq("tenant", "absent");
+    let f_bool = FilterExpr::eq("active", true);
+    let f_bool_miss = FilterExpr::eq("active", false);
+    assert_eq!(store.count(Some(&f_big)).unwrap(), 8_300);
+    assert_eq!(store.count(Some(&f_miss)).unwrap(), 0);
+    assert_eq!(store.count(Some(&f_bool)).unwrap(), 8_300);
+    assert_eq!(store.count(Some(&f_bool_miss)).unwrap(), 300);
+
+    // Parallel (> 8192) vs inline (threads=1) parity on borrowed keyword & bool bitmaps.
+    let q = make_vec(dim, 123_456, 1.0);
+    for f in [&f_big, &f_bool, &f_tiny, &f_cluster, &f_miss] {
+        let par_opts = SearchOptions::default().with_k(10).with_filter(f.clone());
+        let ser_opts = par_opts.clone().with_threads(NonZeroUsize::new(1));
+        let par = store.search(&q, &par_opts).unwrap();
+        let ser = store.search(&q, &ser_opts).unwrap();
+        assert_eq!(par.cert, ser.cert);
+        let par_ids: Vec<_> = par.hits.iter().map(|h| h.id).collect();
+        let ser_ids: Vec<_> = ser.hits.iter().map(|h| h.id).collect();
+        assert_eq!(par_ids, ser_ids);
+    }
+
+    // Batch search with clustered (>= 16) and tiny (< 16) bitmap filters.
+    let qs: Vec<Vec<f32>> = (0..24)
+        .map(|i| make_vec(dim, 200_000 + i as u64, 1.0))
+        .collect();
+    for f in [&f_cluster, &f_tiny, &f_big] {
+        let opts = SearchOptions::default().with_k(5).with_filter(f.clone());
+        let batch = store.search_rows(&qs, &opts).unwrap();
+        for (row, res) in qs.iter().zip(&batch) {
+            let one = store.search(row, &opts).unwrap();
+            assert_eq!(res.cert, one.cert);
+            assert_eq!(
+                res.hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+                one.hits.iter().map(|h| h.id).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    // Multi-segment (Main + Delta) where Delta holds no matches for `f_tiny` (count == 0 in Delta).
+    let _held = store.view();
+    store
+        .upsert(vec![
+            UpsertRecord::new(make_vec(dim, 999_999, 1.0))
+                .with_id((n + 1) as u64)
+                .with_payload(payload!({"tenant": "delta_only", "active": false, "group": 99_999})),
+        ])
+        .unwrap();
+    let seg_res = store
+        .search(
+            &q,
+            &SearchOptions::default()
+                .with_k(5)
+                .with_filter(f_tiny)
+                .with_threads(NonZeroUsize::new(1)),
+        )
+        .unwrap();
+    assert_eq!(seg_res.hits.len(), 5);
+    let delta_res = store
+        .search(
+            &q,
+            &SearchOptions::default()
+                .with_k(5)
+                .with_filter(FilterExpr::eq("tenant", "delta_only"))
+                .with_threads(NonZeroUsize::new(1)),
+        )
+        .unwrap();
+    assert_eq!(delta_res.hits.len(), 1);
+}

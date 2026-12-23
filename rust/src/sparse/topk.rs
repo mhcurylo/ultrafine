@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use super::index::SparseCands;
 use crate::types::TiePolicy;
 
 /// Streaming collector that retains at least the top-`k` positive scores plus the entire tie
@@ -61,24 +62,23 @@ impl TopKCollector {
 }
 
 /// `(score, slot)` covering top-`k` positive allowed candidates and the `k`-th score's tie class.
+/// `acc[s - base]` holds the score of slot `s`.
 pub(super) fn collect_top_k<T: Copy + Into<u64>>(
     acc: &[T],
-    candidates: Option<&[usize]>,
+    base: usize,
+    candidates: Option<SparseCands<'_>>,
     k: usize,
     allowed: &impl Fn(usize) -> bool,
 ) -> Vec<(u64, usize)> {
-    if k == 0 {
-        return Vec::new();
-    }
     let mut top = TopKCollector::new(k);
     match candidates {
         Some(cands) => {
-            for &slot in cands {
-                let a: u64 = acc[slot].into();
+            cands.for_each(|slot| {
+                let a: u64 = acc[slot - base].into();
                 if a >= top.thresh && allowed(slot) {
                     top.push(a, slot);
                 }
-            }
+            });
         }
         None => {
             for (slot, &a) in acc.iter().enumerate() {

@@ -9,16 +9,81 @@ use crate::simd::{
 };
 use crate::types::BLOCK_SIZE;
 
+/// Maximum blocks stored inline in [`PreparedQuery`] (`64 * 32 = 2048` dims, zero heap allocs).
+const MAX_INLINE_BLOCKS: usize = 64;
+const MAX_INLINE_QUADS: usize = MAX_INLINE_BLOCKS * QUADS_PER_BLOCK;
+
+/// Maximum `q_scale = ((max_abs + 126) / 127).max(1)` over all `i16` values (`i16::MIN` -> `259`).
+const MAX_Q_SCALE: usize = 32_768_usize.div_ceil(127);
+
+/// Exact Barrett multipliers `ceil(2^32 / d)` for `d in 1..=259`.
+/// For every `d in 1..=259` and `n in 0..=32_897` (max `|i16| + 259 / 2`),
+/// `((n as u64) * BARRETT_M[d]) >> 32 == (n / d) as u64`.
+const BARRETT_M: [u64; MAX_Q_SCALE + 1] = {
+    let mut t = [0u64; MAX_Q_SCALE + 1];
+    let mut d = 1usize;
+    while d <= MAX_Q_SCALE {
+        t[d] = (1u64 << 32).div_ceil(d as u64);
+        d += 1;
+    }
+    t
+};
+
+/// Stack-backed `i32` buffer up to `N` elements, spilling to `Vec` for larger dimensions.
+pub(crate) enum SmallI32<const N: usize> {
+    Inline { buf: [i32; N], len: usize },
+    Heap(Vec<i32>),
+}
+
+impl<const N: usize> SmallI32<N> {
+    #[inline]
+    fn zeroed(len: usize) -> Self {
+        if len <= N {
+            Self::Inline { buf: [0; N], len }
+        } else {
+            Self::Heap(vec![0; len])
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[i32] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [i32] {
+        match self {
+            Self::Inline { buf, len } => &mut buf[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+}
+
 /// Precomputed `i8` + `i16` query state for Stage-1 `SDOT` and Stage-1.5 exact-`q_i16` scoring.
+/// `q_quads` holds the packed `i8` query bytes in 4-byte-aligned native-endian `i32`s, so
+/// [`Self::q_i8`] borrows the same buffer without a second copy.
 pub(crate) struct PreparedQuery {
-    pub(crate) q_sums_i16: Vec<i32>,
-    pub(crate) q_i8: Vec<i8>,
-    pub(crate) q_quads: Vec<i32>,
-    pub(crate) q_scales: Vec<i32>,
-    pub(crate) qhat_sums: Vec<i32>,
-    pub(crate) bias_128: Vec<i32>,
+    pub(crate) q_sums_i16: SmallI32<MAX_INLINE_BLOCKS>,
+    pub(crate) q_quads: SmallI32<MAX_INLINE_QUADS>,
+    pub(crate) q_scales: SmallI32<MAX_INLINE_BLOCKS>,
+    pub(crate) qhat_sums: SmallI32<MAX_INLINE_BLOCKS>,
+    pub(crate) bias_128: SmallI32<MAX_INLINE_BLOCKS>,
     pub(crate) q_l2: u64,
     pub(crate) q_res_l2: u64,
+}
+
+impl PreparedQuery {
+    /// The `padded_dim` quantized `i8` query coordinates, borrowed directly from `q_quads`.
+    #[inline]
+    pub(crate) fn q_i8(&self) -> &[i8] {
+        let quads = self.q_quads.as_slice();
+        // SAFETY: `i32` has align 4 >= align_of::<i8>(), every element was packed via
+        // `i32::from_ne_bytes` from four `i8`s, and `quads.len() * 4` bytes are initialized.
+        unsafe { std::slice::from_raw_parts(quads.as_ptr().cast::<i8>(), quads.len() * 4) }
+    }
 }
 
 impl VerifiedIndex {
@@ -97,7 +162,7 @@ impl VerifiedIndex {
             ts,
             lane,
             q_padded,
-            &prepared.q_sums_i16,
+            prepared.q_sums_i16.as_slice(),
         );
         let err = prepared.q_l2 * (self.r_l2[doc_idx] as u64);
         (val, err)
@@ -130,11 +195,11 @@ impl VerifiedIndex {
                     &self.tile_steps,
                     &self.r_l2,
                     &self.d_hat_l2,
-                    &prepared.q_i8,
-                    &prepared.q_quads,
-                    &prepared.q_scales,
-                    &prepared.qhat_sums,
-                    &prepared.bias_128,
+                    prepared.q_i8(),
+                    prepared.q_quads.as_slice(),
+                    prepared.q_scales.as_slice(),
+                    prepared.qhat_sums.as_slice(),
+                    prepared.bias_128.as_slice(),
                     prepared.q_l2,
                     prepared.q_res_l2,
                     out,
@@ -152,11 +217,11 @@ impl VerifiedIndex {
                     &self.tile_steps,
                     &self.r_l2,
                     &self.d_hat_l2,
-                    &prepared.q_i8,
-                    &prepared.q_quads,
-                    &prepared.q_scales,
-                    &prepared.qhat_sums,
-                    &prepared.bias_128,
+                    prepared.q_i8(),
+                    prepared.q_quads.as_slice(),
+                    prepared.q_scales.as_slice(),
+                    prepared.qhat_sums.as_slice(),
+                    prepared.bias_128.as_slice(),
                     prepared.q_l2,
                     prepared.q_res_l2,
                     out,
@@ -210,12 +275,16 @@ impl VerifiedIndex {
 
     #[inline]
     pub(crate) fn prepare_query(&self, q_padded: &[i16]) -> PreparedQuery {
-        let mut q_sums_i16 = vec![0i32; self.n_blocks];
-        let mut q_i8 = vec![0i8; self.padded_dim];
-        let mut q_quads = Vec::with_capacity(self.n_blocks * QUADS_PER_BLOCK);
-        let mut q_scales = vec![1i32; self.n_blocks];
-        let mut qhat_sums = vec![0i32; self.n_blocks];
-        let mut bias_128 = vec![0i32; self.n_blocks];
+        let mut q_sums_i16 = SmallI32::zeroed(self.n_blocks);
+        let mut q_quads = SmallI32::zeroed(self.n_blocks * QUADS_PER_BLOCK);
+        let mut q_scales = SmallI32::zeroed(self.n_blocks);
+        let mut qhat_sums = SmallI32::zeroed(self.n_blocks);
+        let mut bias_128 = SmallI32::zeroed(self.n_blocks);
+        let sums_s = q_sums_i16.as_mut_slice();
+        let quads_s = q_quads.as_mut_slice();
+        let scales_s = q_scales.as_mut_slice();
+        let qhat_s = qhat_sums.as_mut_slice();
+        let bias_s = bias_128.as_mut_slice();
         let mut q_sq: u64 = 0;
         let mut q_res_sq: u64 = 0;
 
@@ -234,45 +303,42 @@ impl VerifiedIndex {
                     max_abs = a;
                 }
             }
-            q_sums_i16[b] = s_i16;
+            sums_s[b] = s_i16;
 
             let q_scale = ((max_abs + 126) / 127).max(1);
-            let half = q_scale / 2;
-            q_scales[b] = q_scale;
+            let half = (q_scale / 2) as u32;
+            let mult = BARRETT_M[q_scale as usize];
+            scales_s[b] = q_scale;
 
             let mut qs_sum: i32 = 0;
-            let qi8_blk = &mut q_i8[off..off + BLOCK_SIZE];
-            for (dst, &v) in qi8_blk.iter_mut().zip(q_blk.iter()) {
+            let mut blk_i8 = [0i8; BLOCK_SIZE];
+            for (dst, &v) in blk_i8.iter_mut().zip(q_blk.iter()) {
                 let x = v as i32;
-                let qs = if x >= 0 {
-                    (x + half) / q_scale
-                } else {
-                    -((-x + half) / q_scale)
-                };
+                let mag = (((x.unsigned_abs() + half) as u64 * mult) >> 32) as i32;
+                let qs = if x >= 0 { mag } else { -mag };
                 debug_assert!((-127..=127).contains(&qs));
                 *dst = qs as i8;
                 qs_sum += qs;
                 let r = (x - qs * q_scale) as i64;
                 q_res_sq += (r * r) as u64;
             }
-            qhat_sums[b] = q_scale * qs_sum;
-            bias_128[b] = 128 * qs_sum;
+            qhat_s[b] = q_scale * qs_sum;
+            bias_s[b] = 128 * qs_sum;
 
+            let q_off = b * QUADS_PER_BLOCK;
             for g in 0..QUADS_PER_BLOCK {
                 let g_off = g * 4;
-                let bytes = [
-                    qi8_blk[g_off] as u8,
-                    qi8_blk[g_off + 1] as u8,
-                    qi8_blk[g_off + 2] as u8,
-                    qi8_blk[g_off + 3] as u8,
-                ];
-                q_quads.push(i32::from_ne_bytes(bytes));
+                quads_s[q_off + g] = i32::from_ne_bytes([
+                    blk_i8[g_off] as u8,
+                    blk_i8[g_off + 1] as u8,
+                    blk_i8[g_off + 2] as u8,
+                    blk_i8[g_off + 3] as u8,
+                ]);
             }
         }
 
         PreparedQuery {
             q_sums_i16,
-            q_i8,
             q_quads,
             q_scales,
             qhat_sums,
@@ -293,5 +359,61 @@ impl VerifiedIndex {
             .chunks_exact(self.logical_dim)
             .map(|q| self.pad_float_query(q))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn barrett_table_matches_exact_division_exhaustively() {
+        for q_scale in 1..=(MAX_Q_SCALE as i32) {
+            let half = q_scale / 2;
+            let mult = BARRETT_M[q_scale as usize];
+            for v in i16::MIN..=i16::MAX {
+                let x = v as i32;
+                let exact = if x >= 0 {
+                    (x + half) / q_scale
+                } else {
+                    -((-x + half) / q_scale)
+                };
+                let mag = (((x.unsigned_abs() + half as u32) as u64 * mult) >> 32) as i32;
+                let got = if x >= 0 { mag } else { -mag };
+                assert_eq!(got, exact, "q_scale={q_scale} v={v}");
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_query_heap_spill_above_2048_dims_matches_exact() {
+        let dim = (MAX_INLINE_BLOCKS + 1) * BLOCK_SIZE; // 2080 > 2048 -> Heap variant
+        let docs: Vec<i16> = (0..4 * dim)
+            .map(|i| (((i * 131 + 17) % 1024) as i16) - 512)
+            .collect();
+        let ix = VerifiedIndex::from_i16_in_memory(dim, docs).unwrap();
+        let q: Vec<i16> = (0..dim)
+            .map(|i| {
+                if i == 0 {
+                    i16::MIN
+                } else {
+                    ((i * 97) % 700) as i16 - 350
+                }
+            })
+            .collect();
+        let prep = ix.prepare_query(&q);
+        assert!(matches!(prep.q_scales, SmallI32::Heap(_)));
+        assert_eq!(prep.q_i8().len(), dim);
+        assert_eq!(prep.q_scales.as_slice()[0], MAX_Q_SCALE as i32);
+        let res = ix.search_i16(&q, 3, crate::threads::INLINE).unwrap();
+        let exact = ix.exact_brute_force_i16(&q, 3).unwrap();
+        assert_eq!(res.indices.len(), exact.len());
+        for (&idx, (&score, &(eidx, escore))) in res
+            .indices
+            .iter()
+            .zip(res.raw_scores_i64.iter().zip(&exact))
+        {
+            assert_eq!((idx, score), (eidx, escore));
+        }
     }
 }
