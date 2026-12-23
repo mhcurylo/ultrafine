@@ -1,20 +1,21 @@
 /-
-Roadmap 13: the exact RRF order is a strict total order (zero axioms).
+The exact RRF order is a strict total order, and its accumulation fits the engine's bound.
 
 `rust/src/rrf.rs` keeps each fused score as a fraction `num / den` (`den > 0`) and ranks `a`
 before `b` iff `b.num·a.den < a.num·b.den` (larger value first), ties broken by a smaller id.
-Ids are modelled as `Nat` (Rust compares id strings lexicographically, also a strict total order).
+Ids are `Nat`, as Rust's 128-bit `RecordId` values.
 
 * `before_irrefl`, `before_trans`, `before_total`: a strict total order on records with
-  distinct ids, so sorting is deterministic and independent of input order.
-* `gt_scale_left` / `gt_scale_right`, `eqv_scale_left`: the order depends only on the value
-  `num / den` (reducing a fraction by its gcd, or not, changes nothing).
+  distinct ids. `before_sorted_unique`: a sorted list is determined by its members.
+* `before_scale`: the order depends only on the value `num / den` (reducing a fraction by its gcd,
+  or not, changes nothing).
+* `rrf_fits`: `M·W·D^(2M−1)` bounds every value of the accumulation and every cross product.
 
-The accumulation of `num / den` itself is checked in Rust against an independent common-
+That the accumulation is the sum of the `w / q` is checked in Rust against an independent common-
 denominator oracle (`rrf::tests::exact_order_matches_rational_brute_force`).
 -/
 
-import Ultrafine.Arith.Nat
+import Ultrafine.Guard.Sorted
 
 namespace Ultrafine
 
@@ -130,5 +131,135 @@ theorem eqv_scale_left (a b : Frac) {c : Nat} (hc : 0 < c) :
   show a.num * b.den = b.num * a.den ↔ a.num * c * b.den = b.num * (a.den * c)
   rw [← nat_mul_assoc, nat_mul_right_comm a.num c b.den]
   exact ⟨fun h => by rw [h], Nat.eq_of_mul_eq_mul_right hc⟩
+
+theorem eqv_scale_right (a b : Frac) {c : Nat} (hc : 0 < c) :
+    a.eqv b ↔ a.eqv (Frac.mk (b.num * c) (b.den * c) b.id) :=
+  ⟨fun h => ((eqv_scale_left b a hc).mp h.symm).symm,
+    fun h => ((eqv_scale_left b a hc).mpr h.symm).symm⟩
+
+/-- The order depends only on the values `num / den` and the ids, on both sides. -/
+theorem before_scale (a b : Frac) {c d : Nat} (hc : 0 < c) (hd : 0 < d) :
+    a.before b ↔ (Frac.mk (a.num * c) (a.den * c) a.id).before
+      (Frac.mk (b.num * d) (b.den * d) b.id) := by
+  have g := (gt_scale_left a b hc).trans
+    (gt_scale_right (Frac.mk (a.num * c) (a.den * c) a.id) b hd)
+  have e := (eqv_scale_left a b hc).trans
+    (eqv_scale_right (Frac.mk (a.num * c) (a.den * c) a.id) b hd)
+  constructor
+  · intro h
+    cases h with
+    | inl h1 => exact Or.inl (g.mp h1)
+    | inr h1 => exact Or.inr ⟨e.mp h1.1, h1.2⟩
+  · intro h
+    cases h with
+    | inl h1 => exact Or.inl (g.mpr h1)
+    | inr h1 => exact Or.inr ⟨e.mpr h1.1, h1.2⟩
+
+theorem before_asymm (a b : Frac) (h1 : a.before b) : ¬ b.before a := by
+  intro h2
+  unfold Frac.before Frac.gt Frac.eqv at h1 h2
+  cases h1 with
+  | inl g1 =>
+    cases h2 with
+    | inl g2 => exact Nat.lt_irrefl _ (Nat.lt_trans g1 g2)
+    | inr e2 => rw [e2.1] at g1; exact Nat.lt_irrefl _ g1
+  | inr e1 =>
+    cases h2 with
+    | inl g2 => rw [e1.1] at g2; exact Nat.lt_irrefl _ g2
+    | inr e2 => exact Nat.lt_irrefl _ (Nat.lt_trans e1.2 e2.2)
+
+/-- Two sorted lists of the same records are equal: the sort algorithm and the order of its input
+    do not matter. -/
+theorem before_sorted_unique (L M : List Frac) (hL : SortedBy Frac.before L)
+    (hM : SortedBy Frac.before M) (h : ∀ d, Mem d L ↔ Mem d M) : L = M :=
+  sortedBy_ext before_asymm L M hL hM h
+
+/-! ## Accumulation and its range -/
+
+/-- Add `w / q` to `num / den`, as the engine does for one list: `t = (w, q)`. -/
+def addTerm (a t : Nat × Nat) : Nat × Nat := (a.1 * t.2 + t.1 * a.2, a.2 * t.2)
+
+/-- `Σ w / q`, starting from `0 / 1`. -/
+def sumTerms (ts : List (Nat × Nat)) : Nat × Nat := ts.foldl addTerm (0, 1)
+
+/-- Two terms can be added in either order. -/
+theorem addTerm_swap (a t u : Nat × Nat) :
+    addTerm (addTerm a t) u = addTerm (addTerm a u) t := by
+  have h1 : (a.1 * t.2 + t.1 * a.2) * u.2 + u.1 * (a.2 * t.2) =
+      (a.1 * u.2 + u.1 * a.2) * t.2 + t.1 * (a.2 * u.2) := by
+    rw [nat_add_mul, nat_add_mul, nat_mul_right_comm a.1 t.2 u.2, nat_mul_assoc t.1 a.2 u.2,
+      nat_mul_assoc u.1 a.2 t.2, Nat.add_assoc, Nat.add_assoc,
+      Nat.add_comm (t.1 * (a.2 * u.2))]
+  have h2 : a.2 * t.2 * u.2 = a.2 * u.2 * t.2 := nat_mul_right_comm _ _ _
+  change ((a.1 * t.2 + t.1 * a.2) * u.2 + u.1 * (a.2 * t.2), a.2 * t.2 * u.2) =
+    ((a.1 * u.2 + u.1 * a.2) * t.2 + t.1 * (a.2 * u.2), a.2 * u.2 * t.2)
+  rw [h1, h2]
+
+/-- After `n` terms with `w ≤ W` and `q ≤ D`: `num·D ≤ n·W·D^n` and `den ≤ D^n`. -/
+theorem foldl_addTerm_le {W D : Nat} : ∀ (ts : List (Nat × Nat)) (n : Nat) (a : Nat × Nat),
+    (∀ t, Mem t ts → t.1 ≤ W ∧ t.2 ≤ D) → a.1 * D ≤ n * W * D ^ n → a.2 ≤ D ^ n →
+    (ts.foldl addTerm a).1 * D ≤ (n + ts.length) * W * D ^ (n + ts.length) ∧
+      (ts.foldl addTerm a).2 ≤ D ^ (n + ts.length)
+  | [], _, _, _, h1, h2 => ⟨h1, h2⟩
+  | t :: ts, n, a, ht, h1, h2 => by
+    have hh := ht t Mem.head
+    have h3 : (addTerm a t).1 * D ≤ (n + 1) * W * D ^ (n + 1) := by
+      change (a.1 * t.2 + t.1 * a.2) * D ≤ (n + 1) * W * (D ^ n * D)
+      rw [← nat_mul_assoc]
+      refine Nat.mul_le_mul_right D ?_
+      rw [nat_add_mul, nat_add_mul, Nat.one_mul]
+      exact Nat.add_le_add (Nat.le_trans (Nat.mul_le_mul_left _ hh.2) h1)
+        (Nat.mul_le_mul hh.1 h2)
+    have h4 : (addTerm a t).2 ≤ D ^ (n + 1) := Nat.mul_le_mul h2 hh.2
+    have ih := foldl_addTerm_le ts (n + 1) (addTerm a t) (fun u hu => ht u (Mem.tail hu)) h3 h4
+    have e : n + (t :: ts).length = n + 1 + ts.length := by
+      change n + (ts.length + 1) = _
+      rw [Nat.add_assoc, Nat.add_comm 1]
+    rw [e]
+    exact ih
+
+/-- The engine's overflow bound `M·W·D^(2M−1)`, here with `M = m + 1`: for two documents with at
+    most `M` terms each, `w ≤ W` and `q ≤ D`, it covers `num`, `den` and the cross product that
+    the comparison forms. A prefix of the terms is also such a list, so it covers every
+    intermediate value of the accumulation. -/
+theorem rrf_fits {m W D : Nat} (hW : 0 < W) (hD : 0 < D) {ta tb : List (Nat × Nat)}
+    (ha : ∀ t, Mem t ta → t.1 ≤ W ∧ t.2 ≤ D) (hb : ∀ t, Mem t tb → t.1 ≤ W ∧ t.2 ≤ D)
+    (hla : ta.length ≤ m + 1) (hlb : tb.length ≤ m + 1) :
+    (sumTerms ta).1 ≤ (m + 1) * W * D ^ (2 * m + 1) ∧
+      (sumTerms ta).2 ≤ (m + 1) * W * D ^ (2 * m + 1) ∧
+      (sumTerms ta).1 * (sumTerms tb).2 ≤ (m + 1) * W * D ^ (2 * m + 1) := by
+  have start : (0, 1).1 * D ≤ 0 * W * D ^ 0 := by
+    change 0 * D ≤ 0 * W * D ^ 0
+    rw [Nat.zero_mul]
+    exact Nat.zero_le _
+  have ea := foldl_addTerm_le ta 0 (0, 1) ha start (Nat.le_refl 1)
+  have eb := foldl_addTerm_le tb 0 (0, 1) hb start (Nat.le_refl 1)
+  rw [Nat.zero_add] at ea eb
+  have pa : D ^ ta.length ≤ D ^ (m + 1) := Nat.pow_le_pow_right hD hla
+  have pb : D ^ tb.length ≤ D ^ (m + 1) := Nat.pow_le_pow_right hD hlb
+  have epow : D ^ (m + 1) * D ^ (m + 1) = D ^ (2 * m + 1) * D := by
+    rw [← nat_pow_add]
+    change _ = D ^ (2 * m + 1 + 1)
+    rw [Nat.two_mul, Nat.add_assoc m 1, Nat.add_comm 1 (m + 1), ← Nat.add_assoc m,
+      ← Nat.add_assoc m]
+  have cross : ∀ x : Nat, x ≤ D ^ (m + 1) →
+      (sumTerms ta).1 * x ≤ (m + 1) * W * D ^ (2 * m + 1) := by
+    intro x hx
+    refine Nat.le_of_mul_le_mul_left ?_ hD
+    rw [Nat.mul_comm D, Nat.mul_comm D, nat_mul_right_comm, nat_mul_assoc ((m + 1) * W), ← epow,
+      ← nat_mul_assoc ((m + 1) * W)]
+    exact Nat.mul_le_mul (Nat.le_trans ea.1 (Nat.mul_le_mul (Nat.mul_le_mul_right W hla) pa)) hx
+  refine ⟨?_, ?_, cross _ (Nat.le_trans eb.2 pb)⟩
+  · have h := cross 1 (Nat.pow_pos hD)
+    rw [Nat.mul_one] at h
+    exact h
+  · have h1 : (m + 1) ≤ 2 * m + 1 := by
+      rw [Nat.two_mul]
+      exact Nat.add_le_add_right (Nat.le_add_left m m) 1
+    have h2 : 1 ≤ (m + 1) * W := Nat.mul_le_mul (Nat.succ_le_succ (Nat.zero_le m)) hW
+    have h3 := Nat.mul_le_mul h2
+      (Nat.le_trans (Nat.le_trans ea.2 pa) (Nat.pow_le_pow_right hD h1))
+    rw [Nat.one_mul] at h3
+    exact h3
 
 end Ultrafine

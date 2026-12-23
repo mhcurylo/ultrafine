@@ -1207,6 +1207,19 @@ theorem lazy_skip_is_push (m : MetricKind) (s : Nat) (v : Int) (e : Nat) (k i : 
     unfold Stream.push
     rw [hb]
 
+/-- Every document of a dropped tile whose upper end `v + e` is at most the tested dot `d` would
+    have left the accumulator unchanged. -/
+theorem block_drop_is_push {b : BlockKind} {s lo hi mn : Nat} {d : Int} {docs : List (Nat × Nat)}
+    (st : Stream) (h : BlockOk b s lo hi mn d st.cut docs true) {doc : Nat × Nat}
+    (hd : Mem doc docs) {v : Int} {e : Nat} (hx : v + Int.ofNat e ≤ d) (k i : Nat) {cq : Int}
+    {rq2 : Nat} (hc : FloorCert (2 ^ s) ((b.doc doc.1 doc.2).key v) cq)
+    (hr : RadiusCert (2 ^ s) ((b.doc doc.1 doc.2).radius e) rq2) :
+    st.push k (i, ⟨cq, rq2⟩) = st := by
+  refine lazy_skip_is_push (b.doc doc.1 doc.2) s v e k i st ⟨cq, rq2, true⟩ ⟨hc, hr, ?_⟩ rfl
+  cases hcut : st.cut with
+  | none => rw [hcut] at h; exact h.2
+  | some c => rw [hcut] at h; exact (blockOk_skips h hd hx).symm
+
 /-- Cosine (identity map): when `v < c - eMax`, `v + eMax < c`. -/
 theorem cosine_lazy_v_thresh_sound (v c : Int) (eMax : Nat)
     (h : v < c - Int.ofNat eMax) : v + Int.ofNat eMax < c := by

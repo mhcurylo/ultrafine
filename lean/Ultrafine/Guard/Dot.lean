@@ -74,6 +74,12 @@ inductive Mem {α : Type} (a : α) : List α → Prop
   | head {xs : List α} : Mem a (a :: xs)
   | tail {x : α} {xs : List α} : Mem a xs → Mem a (x :: xs)
 
+theorem mem_cons_elim {α : Type} {a x : α} {xs : List α}
+    (h : Mem a (x :: xs)) : a = x ∨ Mem a xs := by
+  cases h with
+  | head => exact Or.inl rfl
+  | tail ht => exact Or.inr ht
+
 theorem PointwiseContains.atIdx_left {xs : List TrackedVal} {ts : List Int} {i : Nat} {x : TrackedVal}
     (hpw : PointwiseContains xs ts) (hat : AtIdx xs i x) :
     ∃ t : Int, AtIdx ts i t ∧ x.contains t := by

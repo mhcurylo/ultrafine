@@ -169,7 +169,7 @@ pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result
     }
 
     // Keep whole calls only: frames after the last call-end flag are a torn call.
-    // Lean `torn_call_*` (`Wal/Model.lean`).
+    // Lean `torn_call_exact` (`Wal/Calls.lean`).
     let whole = out.call_ends.iter().rposition(|&e| e).map_or(0, |i| i + 1);
     if whole < out.ops.len() {
         out.ops.truncate(whole);

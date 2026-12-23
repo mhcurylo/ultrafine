@@ -1,20 +1,24 @@
 //! Bit-for-bit differential tests between SIMD Rust (`ultrafine-vec`) and the compiled
 //! zero-axiom Lean 4 kernel (`ultrafine-guard --mode topk`).
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use ultrafine_vec::INLINE;
 
+use serde_json::json;
 use ultrafine_vec::engine::certify_topk_scores;
+use ultrafine_vec::engine::lean_bridge::{SearchKey, search_rows};
 use ultrafine_vec::{
-    Metric, SearchOptions, SparseVector, TiePolicy, UpsertRecord, VerifiedStore, payload,
+    FilterExpr, Metric, RecordId, SearchCertificate, SearchOptions, SparseVector, TiePolicy,
+    UpsertRecord, Uuid, VerifiedStore, payload,
 };
 use ultrafine_vec::{VerifiedIndex, quantize_f32_to_i16};
 
 mod common;
 use common::ids::{IdName, rid, rids};
-use common::{cases, sparse_of};
+use common::{cases, hybrid_of, sparse_of};
 
 fn lean_bin_path() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1435,4 +1439,250 @@ fn differential_rust_layered_sparse_vs_lean_top_k_with_ties() {
             assert_eq!(rust, lean, "q{qi} k{k}");
         }
     }
+}
+
+/// One record of a store: id, group, stored codes, norm and sparse part.
+struct StoredRow {
+    id: RecordId,
+    group: u64,
+    codes: Vec<i16>,
+    norm_q20: u64,
+    sparse: SparseVector,
+}
+
+fn stored_rows(s: &VerifiedStore, sparse: &HashMap<RecordId, SparseVector>) -> Vec<StoredRow> {
+    let page = s.list_page(None, 1 << 20, None, true).unwrap();
+    page.records
+        .into_iter()
+        .zip(page.vectors.unwrap())
+        .map(|(r, v)| StoredRow {
+            id: r.id,
+            group: r.payload["g"].as_u64().unwrap(),
+            codes: v.codes,
+            norm_q20: v.norm_q20,
+            sparse: sparse[&r.id].clone(),
+        })
+        .collect()
+}
+
+/// The id as the number that Lean and `RecordId` order by.
+fn id_number(id: RecordId) -> u128 {
+    id.as_u64()
+        .map_or_else(|| id.as_uuid().unwrap().as_u128(), u128::from)
+}
+
+/// The answer of `ultrafine-guard --mode search` to one line.
+struct LeanSearch {
+    refined: bool,
+    tau: i64,
+    sigma: i64,
+    winners: usize,
+    boundary: usize,
+    top: Vec<u128>,
+    ties: Vec<u128>,
+}
+
+fn parse_lean_search(line: &str) -> LeanSearch {
+    let c: Vec<&str> = line.split('\t').collect();
+    assert!(c.len() == 9 && c[1] == "OK", "{line}");
+    let ids = |s: &str| -> Vec<u128> {
+        s.split(',')
+            .filter(|x| !x.is_empty())
+            .map(|x| x.parse().unwrap())
+            .collect()
+    };
+    LeanSearch {
+        refined: c[2] == "1",
+        tau: c[3].parse().unwrap(),
+        sigma: c[4].parse().unwrap(),
+        winners: c[5].parse().unwrap(),
+        boundary: c[6].parse().unwrap(),
+        top: ids(c[7]),
+        ties: ids(c[8]),
+    }
+}
+
+/// Store searches against Lean's `searchRun` (`Spec.checked_search_exact`): ids, ties and
+/// certificate, for every metric and the hybrid key, filtered or not, with and without the
+/// refinement pass. The guard first checks that the engine's intervals contain the exact keys. It
+/// reads the documents in `list_page` order, which is not the slot order.
+#[test]
+fn differential_rust_vs_lean_whole_search() {
+    const DIM: usize = 24;
+    const N: usize = 330;
+    let mut seed = 23u64;
+    let mut unif = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+    };
+    let mut vector = |scale: f32| -> Vec<f32> { (0..DIM).map(|_| unif() * scale).collect() };
+    // Three vectors that repeat, so that tie classes are larger than the refinement limit when
+    // unfiltered and smaller when filtered; every 5th record is unique.
+    let pool = [vector(1.0), vector(3.0), vector(0.4)];
+    let sparse_pool: Vec<SparseVector> = (1..4u16)
+        .map(|w| SparseVector::new(vec![0, u32::from(w)], vec![w, 2]).unwrap())
+        .collect();
+    let docs: Vec<(RecordId, Vec<f32>, u64, SparseVector)> = (0..N)
+        .map(|i| {
+            // Numbers and UUIDs, in an order unrelated to the slots.
+            let n = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let id = if i % 4 == 0 {
+                RecordId::from(n)
+            } else {
+                Uuid::from_u128(u128::from(n) << 64 | i as u128).into()
+            };
+            let v = if i % 5 == 0 {
+                vector(1.5)
+            } else {
+                pool[i % 3].clone()
+            };
+            (id, v, (i / 3 % 4) as u64, sparse_pool[i / 2 % 3].clone())
+        })
+        .collect();
+    let sparse_by_id: HashMap<RecordId, SparseVector> =
+        docs.iter().map(|d| (d.0, d.3.clone())).collect();
+    let store_of = |metric: Metric| {
+        let s = VerifiedStore::options()
+            .name("s")
+            .dim(DIM)
+            .metric(metric)
+            .in_memory()
+            .unwrap();
+        for chunk in docs.chunks(97) {
+            let recs = chunk.iter().map(|(id, v, g, sv)| {
+                UpsertRecord::new(v.clone())
+                    .with_id(*id)
+                    .with_payload(payload!({ "g": *g }))
+                    .with_sparse(sv.clone())
+            });
+            s.upsert(recs.collect()).unwrap();
+        }
+        s
+    };
+    let mut queries = vec![pool[0].clone(), vector(2.0), vector(1.0), vec![0.0; DIM]];
+    queries.push(pool[1].iter().map(|x| -x).collect());
+    let q_sparse = SparseVector::new(vec![0, 2], vec![3, 5]).unwrap();
+    let ks = [1usize, 4, 30, 100, N, N + 5];
+
+    // Searches in the order of the lines sent to Lean.
+    struct Case {
+        what: String,
+        policy: TiePolicy,
+        k: usize,
+        total: usize,
+        ids: Vec<u128>,
+        cert: SearchCertificate,
+    }
+    let mut lines = String::new();
+    let mut cases: Vec<Vec<Case>> = Vec::new();
+    for kind in ["cosine", "dot", "l2", "hybrid"] {
+        let store = store_of(match kind {
+            "dot" => Metric::Dot,
+            "l2" => Metric::L2,
+            _ => Metric::Cosine,
+        });
+        let rows = stored_rows(&store, &sparse_by_id);
+        assert_eq!(rows.len(), N);
+        let codes: Vec<i16> = rows.iter().flat_map(|r| r.codes.iter().copied()).collect();
+        let index = VerifiedIndex::from_i16_in_memory(DIM, codes).unwrap();
+        let norms: Vec<u64> = rows.iter().map(|r| r.norm_q20).collect();
+        let sparse: Vec<u64> = rows.iter().map(|r| r.sparse.dot(&q_sparse)).collect();
+        for (qn, q) in queries.iter().enumerate() {
+            // The query as the store quantizes it: the codes and norm of a record with its vector.
+            let qs = VerifiedStore::in_memory(Some(DIM), Metric::Dot).unwrap();
+            qs.upsert(vec![UpsertRecord::new(q.clone()).with_id(rid("q"))])
+                .unwrap();
+            let page = qs.list_page(None, 1, None, true).unwrap();
+            let q_int = page.vectors.unwrap().pop().unwrap();
+            let key = match kind {
+                "cosine" => SearchKey::Cosine,
+                "dot" => SearchKey::Dot(&norms),
+                "l2" => SearchKey::L2(&norms, q_int.norm_q20),
+                _ => SearchKey::Hybrid(&sparse, 7, 2),
+            };
+            let (shift, limit, seen) = search_rows(&index, &q_int.codes, key).unwrap();
+            for filtered in [false, true] {
+                let tokens: Vec<String> = rows
+                    .iter()
+                    .zip(&seen)
+                    .filter(|(r, _)| !filtered || r.group == 1)
+                    .map(|(r, s)| {
+                        let ((v1, e1), (v2, e2)) = (s.first, s.second);
+                        format!("{}:{}:{v1}:{e1}:{v2}:{e2}", id_number(r.id), s.key)
+                    })
+                    .collect();
+                for k in ks {
+                    let total = tokens.len();
+                    let eff_k = k.min(total);
+                    lines.push_str(&format!(
+                        "{}\t{eff_k}\t{limit}\t{shift}\t{}\n",
+                        cases.len(),
+                        tokens.join(" ")
+                    ));
+                    let policies = [
+                        TiePolicy::Cut,
+                        TiePolicy::IncludeAll,
+                        TiePolicy::IncludeUpTo(k + 2),
+                    ];
+                    let case = |policy: TiePolicy| {
+                        let opts = SearchOptions::default()
+                            .with_k(k)
+                            .with_ties(policy)
+                            .with_filter(filtered.then(|| FilterExpr::eq("g", json!(1))));
+                        let (ids, cert) = if kind == "hybrid" {
+                            let r = store
+                                .search_hybrid(q, &q_sparse, &hybrid_of(&opts, 7, 2))
+                                .unwrap();
+                            (r.hits.iter().map(|h| id_number(h.id)).collect(), r.cert)
+                        } else {
+                            let r = store.search(q, &opts).unwrap();
+                            (r.hits.iter().map(|h| id_number(h.id)).collect(), r.cert)
+                        };
+                        let what = format!("{kind} q{qn} k={k} filtered={filtered} {policy:?}");
+                        Case {
+                            what,
+                            policy,
+                            k: eff_k,
+                            total,
+                            ids,
+                            cert,
+                        }
+                    };
+                    cases.push(policies.map(case).into());
+                }
+            }
+        }
+    }
+
+    let (mut refined, mut tied, mut decided) = (0, 0, 0);
+    for (line, cases) in run_lean_lines("search", lines).iter().zip(&cases) {
+        let lean = parse_lean_search(line);
+        refined += usize::from(lean.refined);
+        tied += usize::from(!lean.ties.is_empty());
+        decided += usize::from(lean.winners > 0 && lean.boundary > 0);
+        for c in cases {
+            let what = &c.what;
+            let take = match c.policy {
+                TiePolicy::Cut => 0,
+                TiePolicy::IncludeUpTo(cap) => lean.ties.len().min(cap - c.k),
+                _ => lean.ties.len(),
+            };
+            let want: Vec<u128> = [&lean.top[..], &lean.ties[..take]].concat();
+            assert_eq!(c.ids, want, "{what}");
+            assert_eq!(c.cert.ties_beyond_k, lean.ties.len() - take, "{what}");
+            assert_eq!((c.cert.tau, c.cert.sigma), (lean.tau, lean.sigma), "{what}");
+            assert_eq!(c.cert.sure_winners_count, lean.winners, "{what}");
+            assert_eq!(c.cert.boundary_rescore_count, lean.boundary, "{what}");
+            let pruned = c.total - lean.winners - lean.boundary;
+            assert_eq!(c.cert.pruned_count, pruned, "{what}");
+        }
+    }
+    // Every branch of the last pass is reached.
+    assert!(
+        refined > 20 && cases.len() - refined > 20 && tied > 20 && decided > 20,
+        "{refined} refined, {tied} tied, {decided} with winners and boundary, of {}",
+        cases.len()
+    );
 }

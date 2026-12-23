@@ -4,6 +4,7 @@ import Ultrafine.Spec.Dot
 import Ultrafine.Spec.TopK
 import Ultrafine.Spec.Metric
 import Ultrafine.Spec.Streaming
+import Ultrafine.Spec.Exact
 import Ultrafine.Spec.Rrf
 import Ultrafine.Spec.Wal
 import Ultrafine.Spec.Ttl
@@ -26,13 +27,14 @@ Reading order:
 
 | File               | Models                                                  |
 |--------------------|---------------------------------------------------------|
-| `Spec/Basic`       | `AtIdx`, `Mem`, `SameLen` list predicates                |
+| `Spec/Basic`       | `AtIdx`, `Mem`, `SameLen`, `SortedBy` list predicates    |
 | `Spec/Interval`    | `TrackedVal` score intervals, containment, strict order |
 | `Spec/Dot`         | exact and quantized dot products, error bounds          |
 | `Spec/TopK`        | top-1 / top-k certificates and tie classes              |
-| `Spec/Metric`      | Dot / L2 / hybrid keys, floor shift, lazy prune         |
-| `Spec/Streaming`   | the scan in pieces: shared cutoffs, merges, lazy skips  |
-| `Spec/Rrf`         | exact RRF fraction order                                |
+| `Spec/Metric`      | Dot / L2 / hybrid keys, floor shift and range, prune    |
+| `Spec/Streaming`   | the scan in pieces: shared cutoffs, merges, skips       |
+| `Spec/Exact`       | a dense search returns the brute-force top `k` and ties |
+| `Spec/Rrf`         | exact RRF fraction order, accumulation, overflow bound  |
 | `Spec/Wal`         | logical WAL replay, checkpoint, compaction              |
 | `Spec/Ttl`         | read-time expiry and purge                              |
 | `Spec/Calls`       | crash-atomic multi-op calls                             |
@@ -66,6 +68,10 @@ Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
   modulo `2^32` where the kernel has such a form, against the exact sum of
   `asymBlockDotShifted` (`Spec/Dot`). Where the engine's norm test selects `i32`, they must be
   equal.
+* `--mode search`: `searchRun` (`Spec/Exact`), from both passes' intervals and the exact keys to the
+  ranking, the ties and the certificate, against `search` and `search_hybrid` of a store, after
+  checking that the engine's intervals contain the keys. `lean_bridge::search_rows` recomputes the
+  intervals and keys on an index of the same rows with the engine's score maps.
 * `--mode scores` and `--mode dot-blockwise`: `certifyTop1` and `trackedDotScaled` /
   `sumTracked`, driven by `bench/run_benchmark.py` only. They do not run in `cargo xtask verify`.
 
@@ -76,8 +82,10 @@ Proved, but the Rust code is not compared against Lean:
   shared cutoff is any cutoff an accumulator had, however stale; that the relaxed atomic returns
   only such values is assumed. `rust/tests/component_threads.rs` compares the certificates of
   1 and 8 threads.
-* `Spec/Rrf`: the fraction order (`rust/src/rrf.rs`; the accumulation has a Rust-side rational
-  oracle).
+* `Spec/Metric`: the choice of the shift (`IntMapSpec::build`, `HybridMapSpec::build`). Its inputs,
+  `u_sq_bound`, the largest error and `MapBounds::maps_fit`, are Rust code without a Lean model.
+* `Spec/Rrf`: the fraction order and the overflow bound (`rust/src/rrf.rs`; the accumulation has a
+  Rust-side rational oracle).
 * `Spec/Ttl`: purge (`rust/src/ttl.rs`).
 * `Spec/Calls`: whole-call recovery (`rust/src/disk/wal/`, `CALL_END`).
 * `Spec/Layout`: the Main + Delta id overlay, chunk merges and folds

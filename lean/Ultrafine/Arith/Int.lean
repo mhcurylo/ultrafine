@@ -601,6 +601,10 @@ theorem int_mul_sub (a b c : Int) : a * (b - c) = a * b - a * c := by
 theorem int_le_refl (a : Int) : a ≤ a :=
   (int_le_iff a a).mpr (Nat.le_refl _)
 
+theorem int_le_of_eq {a b : Int} (h : a = b) : a ≤ b := by
+  rw [h]
+  exact int_le_refl b
+
 theorem int_le_trans {a b c : Int} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c := by
   have hab := (int_le_iff a b).mp hab
   have hbc := (int_le_iff b c).mp hbc

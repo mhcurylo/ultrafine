@@ -5,6 +5,7 @@ import Ultrafine.Guard.MetricCheck
 import Ultrafine.Guard.Streaming
 import Ultrafine.Guard.Wrap
 import Ultrafine.Guard.Layers
+import Ultrafine.Guard.SearchCheck
 
 open Ultrafine
 
@@ -73,6 +74,16 @@ Modes:
       Emits `<id>\t<verdict>\t<fits>`: `EXACT`, `WRAP` (an `i32` congruent to the exact score) or
       `FAIL`; `fits` is 1 when the exact score fits in `i32`, where `WRAP` cannot occur
       (`wrapOk_exact`).
+
+  --mode search
+      Runs a whole dense search (`Guard/SearchCheck.lean`, `searchRun`):
+        <qid>\t<k>\t<limit>\t<shift>\t<id>:<key>:<v1>:<e1>:<v2>:<e2> ...
+      One token per document: its id, its exact key, and its key intervals in the scan and in the
+      refinement pass, which runs when the boundary holds more than `limit` documents. Checks
+      `SearchOk`: both intervals contain `key / 2^shift` (floor), and the ids are distinct. Emits
+        <qid>\tOK\t<refined>\t<tau>\t<sigma>\t<winners>\t<boundary>\t<top ids>\t<tie ids>
+      or `<qid>\tFAIL\t<intervals>\t<ids>` with each check as 1 (passed) or 0. After `OK`, the ids
+      are those of the brute-force ranking (`searchRun_exact`).
 
   --mode sparse-layers --k K
       Reads layers of scored slots (`Guard/Layers.lean`):
@@ -465,6 +476,31 @@ private def checkWrapLine (fields : List String) : Except String String := do
       return s!"{id}\t{verdict}\t{fits}"
   | _ => .error "expected 3 tab-separated fields"
 
+/-- `floor` comes from core `Int` division; `SearchOk` checks it. -/
+private def parseSearchDoc (P : Nat) (tok : String) : Except String SearchDoc := do
+  match tok.splitOn ":" with
+  | [ids, keys, v1, e1, v2, e2] =>
+      let key ← parseIntStrict keys
+      return { doc := (← parseNatStrict ids, key), floor := Int.fdiv key (Int.ofNat P)
+               first := ⟨← parseIntStrict v1, ← parseNatStrict e1⟩
+               second := ⟨← parseIntStrict v2, ← parseNatStrict e2⟩ }
+  | _ => .error s!"invalid document: '{tok}'"
+
+private def checkSearchLine (fields : List String) : Except String String := do
+  match fields with
+  | [qid, ks, ls, sh, docsS] =>
+      let P := 2 ^ (← parseNatStrict sh)
+      let toks := if docsS.isEmpty then [] else docsS.splitOn " "
+      let ds ← toks.mapM (parseSearchDoc P)
+      if decide (SearchOk P ds) then
+        let o := searchRun (← parseNatStrict ks) (← parseNatStrict ls) ds
+        let ids := fun (l : List Keyed) => joinNatCSV (l.map Prod.fst)
+        return s!"{qid}\tOK\t{bitStr o.refined}\t{o.tau}\t{o.sigma}\t{o.winners}\t{o.boundary}\t{ids o.top}\t{ids o.ties}"
+      let intervals := decide (AllDocsOk P ds)
+      let distinct := decide (DistinctIds (ds.map SearchDoc.doc))
+      return s!"{qid}\tFAIL\t{bitStr intervals}\t{bitStr distinct}"
+  | _ => .error "expected 5 tab-separated fields"
+
 /-- Answers each stdin line with `check` of its tab-separated fields. -/
 private def runCheckMode (check : List String → Except String String) : IO UInt32 := do
   let stdin ← IO.getStdin
@@ -644,6 +680,22 @@ private def runSelfTest : IO UInt32 := do
   ok := ok && (← checkEq "wrap_not_congruent" (decide (WrapOk 2147483648 (-2147483647) (-1))) false)
   ok := ok && (← checkEq "wrap_out_of_range" (decide (WrapOk 5 4294967301 1)) false)
 
+  -- 18. Whole search, shift 1. Keys 21, 21, 6 for ids 9, 4, 7: the smaller id wins the tie, with
+  --     and without a refinement pass. A key outside an interval and a repeated id are refused.
+  let sd := fun (id : Nat) (key v : Int) =>
+    ({ doc := (id, key), floor := Int.fdiv key 2, first := ⟨v, 2⟩, second := ⟨v, 1⟩ } : SearchDoc)
+  let sds := [sd 9 21 11, sd 4 21 10, sd 7 6 3]
+  ok := ok && (← checkEq "search_ok" (decide (SearchOk 2 sds)) true)
+  for limit in [0, 64] do
+    let o := searchRun 1 limit sds
+    ok := ok && (← checkEq "search_refined" o.refined (limit == 0))
+    ok := ok && (← checkEq "search_top" (o.top.map Prod.fst) [4])
+    ok := ok && (← checkEq "search_ties" (o.ties.map Prod.fst) [9])
+    ok := ok && (← checkEq "search_classes" (o.winners, o.boundary) (0, 2))
+  ok := ok && (← checkEq "search_key_outside" (decide (SearchOk 2 (sd 3 21 12 :: sds))) false)
+  ok := ok && (← checkEq "search_negative_floor" (decide (SearchOk 2 [sd 3 (-7) (-5)])) true)
+  ok := ok && (← checkEq "search_same_id" (decide (SearchOk 2 (sd 4 5 2 :: sds))) false)
+
   if ok then
     IO.println "ultrafine-guard self-test: PASS"
     return 0
@@ -652,7 +704,7 @@ private def runSelfTest : IO UInt32 := do
     return 1
 
 private def printUsage : IO Unit := do
-  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay|metric|block|cosine-skip|wrap|sparse-layers] [--k K] [--uniform] [--emit-scores]"
+  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay|metric|block|cosine-skip|wrap|search|sparse-layers] [--k K] [--uniform] [--emit-scores]"
 
 def main (args : List String) : IO UInt32 := do
   let mut selfTest := false
@@ -712,6 +764,8 @@ def main (args : List String) : IO UInt32 := do
     runCheckMode checkCosineSkipLine
   else if mode == "wrap" then
     runCheckMode checkWrapLine
+  else if mode == "search" then
+    runCheckMode checkSearchLine
   else if mode == "sparse-layers" then
     runSparseLayersMode k
   else

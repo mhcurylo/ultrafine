@@ -9,10 +9,9 @@ call-end flag. A crash keeps a prefix of the frames. Recovery keeps everything u
 call-end flag and drops the rest. Frames are modelled as `(op, isCallEnd)`. A crash at frame
 granularity is `take k`.
 
-Rust: `CALL_END` (`rust/src/disk/wal/frame.rs`) and the `whole` cut in `replay_wal_with`
-(`rust/src/disk/wal/replay.rs`). Out of scope:
-byte-level truncation inside a frame (caught by CRC, `rust/src/disk/wal/replay.rs`), and acknowledging a
-call only after its frames are durable (`GroupCommit`).
+Rust: `CALL_END` (`rust/src/disk/wal/frame.rs`) and the `whole` cut in `scan_wal`
+(`rust/src/disk/wal/replay.rs`). Out of scope: byte-level truncation inside a frame (caught by CRC
+in `scan_wal`), and acknowledging a call only after its frames are durable (`GroupCommit`).
 -/
 
 namespace Ultrafine.Spec
@@ -45,10 +44,18 @@ example {α : Type} (a : α) (rest : List (α × Bool)) (pend : List α) :
 example {α : Type} (a : α) (rest : List (α × Bool)) (pend : List α) :
     recoverWhole ((a, false) :: rest) pend = recoverWhole rest (pend ++ [a]) := rfl
 
+/-! ## Whole calls: how many leading calls lie within the first `k` frames -/
+
+example {α : Type} (k : Nat) : wholeCalls k ([] : List (List α)) = 0 := rfl
+example {α : Type} (k : Nat) (c : List α) (cs : List (List α)) :
+    wholeCalls k (c :: cs) =
+      if _ : c.length ≤ k then wholeCalls (k - c.length) cs + 1 else 0 := rfl
+
 /-! ## Headline theorems
 
-All three require every call to be non-empty. An empty call writes no frame, so it cannot be
-recovered as a call.
+`calls_recover_all`, `calls_torn_dropped` and `calls_torn_replay` require every call to be
+non-empty. The last two say only that some number of whole calls is recovered; `calls_torn_exact`
+says which.
 -/
 
 /-- No crash: recovery returns every op of every call, in order. -/
@@ -68,5 +75,17 @@ theorem calls_torn_replay {Id Vec Pl : Type} [DecidableEq Id] (s : WalStore Id V
     (cs : List (List (WalOp Id Vec Pl))) (h : ∀ c ∈ cs, c ≠ []) (k : Nat) :
     ∃ n, replay s (recoverWhole ((encodeCalls cs).take k) []) = replay s (joinCalls (cs.take n)) :=
   torn_call_replay s cs h k
+
+/-- Crash after any frame `k`: recovery returns the ops of exactly the calls whose frames all lie
+    within the first `k`. -/
+theorem calls_torn_exact {α : Type} (cs : List (List α)) (k : Nat) :
+    recoverWhole ((encodeCalls cs).take k) [] = joinCalls (cs.take (wholeCalls k cs)) :=
+  torn_call_exact cs k
+
+/-- If the frames of the first `n` calls lie within the `k` that a crash kept, those calls are
+    recovered. So a call acknowledged after its frames are durable is never lost. -/
+theorem calls_durable_survive {α : Type} (cs : List (List α)) (n k : Nat) (hn : n ≤ cs.length)
+    (hk : (encodeCalls (cs.take n)).length ≤ k) : n ≤ wholeCalls k cs :=
+  whole_calls_survive cs n k hn hk
 
 end Ultrafine.Spec

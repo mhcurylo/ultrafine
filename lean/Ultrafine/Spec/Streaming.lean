@@ -19,9 +19,56 @@ The scores are those of the documents that the scan visits (live, and passing th
 
 namespace Ultrafine.Spec
 
-/-! ## Definitions -/
+/-! ## Definitions
 
+`cnt p l`: how many elements of `l` satisfy `p`. Two lists with equal counts for every `p` hold
+the same elements equally often.
+-/
+
+example {α : Type} (p : α → Bool) : cnt p [] = 0 := rfl
+example {α : Type} (p : α → Bool) (x : α) (xs : List α) :
+    cnt p (x :: xs) = (p x).toNat + cnt p xs := rfl
+
+/-- A document: its position and its interval. -/
 example : Doc = (Nat × TrackedVal) := rfl
+example (i : Nat) : enumFrom i [] = [] := rfl
+example (i : Nat) (x : TrackedVal) (xs : List TrackedVal) :
+    enumFrom i (x :: xs) = (i, x) :: enumFrom (i + 1) xs := rfl
+
+example (a b : Int) : intMin a b = if _ : b < a then b else a := rfl
+example (a b : Int) : intMax a b = if _ : a < b then b else a := rfl
+/-- `none` is `+∞` for `optMin` and `−∞` for `optMax`. -/
+example (b : Option Int) : optMin none b = b := rfl
+example (a : Int) : optMin (some a) none = some a := rfl
+example (a b : Int) : optMin (some a) (some b) = some (intMin a b) := rfl
+example (b : Option Int) : optMax none b = b := rfl
+example (a : Int) : optMax (some a) none = some a := rfl
+example (a b : Int) : optMax (some a) (some b) = some (intMax a b) := rfl
+
+example (t y : Int) : geB t y = decide (t ≤ y) := rfl
+example (t : Int) (x : Doc) : loGe t x = geB t x.2.lo := rfl
+example (t : Int) (x : Doc) : hiGt t x = decide (t < x.2.hi) := rfl
+example (useSigma : Bool) (sigma : Int) (x : Doc) :
+    isWin useSigma sigma x = (useSigma && decide (sigma < x.2.lo)) := rfl
+example (useTau useSigma : Bool) (tau sigma : Int) (x : Doc) :
+    isBoundary useTau useSigma tau sigma x =
+      (!isWin useSigma sigma x && !(useTau && decide (x.2.hi < tau))) := rfl
+
+/-- Positions of the documents with `p`. -/
+example (p : Doc → Bool) : pick p [] = [] := rfl
+example (p : Doc → Bool) (x : Doc) (xs : List Doc) :
+    pick p (x :: xs) =
+      (match p x with
+       | true => x.1 :: pick p xs
+       | false => pick p xs) := rfl
+
+/-- The documents not below the cutoff. -/
+example (cut : Option Int) : keepFrom cut [] = [] := rfl
+example (cut : Option Int) (x : Doc) (xs : List Doc) :
+    keepFrom cut (x :: xs) =
+      (match below x.2.hi cut with
+       | true => keepFrom cut xs
+       | false => x :: keepFrom cut xs) := rfl
 
 example (s : Stream) : s = ⟨s.topLo, s.topHi, s.minLo, s.cut, s.survivors⟩ := rfl
 example : Stream.init = ⟨[], [], none, none, []⟩ := rfl
@@ -87,7 +134,35 @@ inductive Reach (k : Nat) (all : List Doc) : List Doc → Stream → Prop
   | merge : Reach k all da a → Reach k all db b → Part da db docs →
       Reach k all docs (a.merge k b)
 ```
+
+`Reach k all docs st`: some schedule covers `docs`, a part of `all`, and ends in state `st`. The
+cutoff that `sync` reads is one that an accumulator over a part of `all` had.
 -/
+
+example {α : Type} : Part ([] : List α) [] [] := Part.nil
+example {α : Type} {x : α} {xs ys zs : List α} (h : Part xs ys zs) : Part (x :: xs) ys (x :: zs) :=
+  Part.left h
+example {α : Type} {y : α} {xs ys zs : List α} (h : Part xs ys zs) : Part xs (y :: ys) (y :: zs) :=
+  Part.right h
+example {α : Type} {xs ys zs : List α} : Part xs ys zs → True
+  | .nil => trivial
+  | .left _ => trivial
+  | .right _ => trivial
+
+example (k : Nat) (all : List Doc) : Reach k all [] Stream.init := Reach.init
+example {k : Nat} {all docs docs' : List Doc} {st : Stream} {x : Doc} (h : Reach k all docs st)
+    (hp : Part [x] docs docs') : Reach k all docs' (st.push k x) := Reach.push h hp
+example {k : Nat} {all docs other rest : List Doc} {st st' : Stream} (h : Reach k all docs st)
+    (h' : Reach k all other st') (hp : Part other rest all) : Reach k all docs (st.sync st'.cut) :=
+  Reach.sync h h' hp
+example {k : Nat} {all da db docs : List Doc} {a b : Stream} (ha : Reach k all da a)
+    (hb : Reach k all db b) (hp : Part da db docs) : Reach k all docs (a.merge k b) :=
+  Reach.merge ha hb hp
+example {k : Nat} {all docs : List Doc} {st : Stream} : Reach k all docs st → True
+  | .init => trivial
+  | .push _ _ => trivial
+  | .sync _ _ _ => trivial
+  | .merge _ _ _ => trivial
 
 /-! ## Headline theorems -/
 
@@ -104,6 +179,16 @@ theorem lazy_skip_is_push (m : MetricKind) (s : Nat) (v : Int) (e : Nat) (k i : 
     (st : Stream) (step : MetricStep) (h : StepOk m s v e st.cut step)
     (hs : step.skip = true) : st.push k (i, ⟨step.cq, step.rq2⟩) = st :=
   Ultrafine.lazy_skip_is_push m s v e k i st step h hs
+
+/-- A document of a dropped tile would have left the accumulator unchanged: `BlockOk` is the
+    checked tile test at dot `d`, and `v + e ≤ d` for the document's own centre and error. -/
+theorem block_drop_is_push {b : BlockKind} {s lo hi mn : Nat} {d : Int} {docs : List (Nat × Nat)}
+    (st : Stream) (h : BlockOk b s lo hi mn d st.cut docs true) {doc : Nat × Nat}
+    (hd : Mem doc docs) {v : Int} {e : Nat} (hx : v + Int.ofNat e ≤ d) (k i : Nat) {cq : Int}
+    {rq2 : Nat} (hc : FloorCert (2 ^ s) ((b.doc doc.1 doc.2).key v) cq)
+    (hr : RadiusCert (2 ^ s) ((b.doc doc.1 doc.2).radius e) rq2) :
+    st.push k (i, ⟨cq, rq2⟩) = st :=
+  Ultrafine.block_drop_is_push st h hd hx k i hc hr
 
 /-- Cosine (identity map): when `e ≤ eMax` and `v + eMax < cut`, skipping the per-document error
     load leaves the accumulator identical to `push`. -/

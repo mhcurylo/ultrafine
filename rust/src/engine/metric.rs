@@ -597,8 +597,14 @@ pub mod lean_bridge {
     use std::cell::Cell;
     use std::sync::atomic::AtomicI64;
 
+    use super::super::VerifiedIndex;
     use super::super::certify::StreamingTopK;
-    use super::{BlockBound, DocRec, HybridMap, IntMap, ScoreMap, TILE_DOCS, skip_threshold};
+    use super::super::finish::STAGE15_REFINE_THRESHOLD;
+    use super::{
+        BlockBound, DocRec, HybridMap, HybridMapSpec, Identity, IntMap, IntMapSpec, MapSpec,
+        ScoreMap, TILE_DOCS, skip_threshold,
+    };
+    use crate::error::Result;
 
     /// Dot (`l2 == false`, key `N d`) or L2 (key `(a d - N U) N`) with `N = norm_q20`,
     /// `U = u_sq`.
@@ -707,6 +713,100 @@ pub mod lean_bridge {
         let mut acc = StreamingTopK::new(1, 2);
         acc.sync_cutoff(&AtomicI64::new(cut));
         acc.cosine_lazy_v_thresh(e_max)
+    }
+
+    /// The ranking key of a search, with what its map reads besides the vectors.
+    #[derive(Debug, Clone, Copy)]
+    pub enum SearchKey<'a> {
+        Cosine,
+        /// The Q20.20 norms `N_d`.
+        Dot(&'a [u64]),
+        /// The Q20.20 norms `N_d`, and `N_q`.
+        L2(&'a [u64], u64),
+        /// The sparse scores `S_d`, `w_dense` and `w_sparse`.
+        Hybrid(&'a [u64], u32, u32),
+    }
+
+    /// One doc as the passes of a search see it.
+    #[derive(Debug, Clone, Copy)]
+    pub struct SearchRow {
+        pub key: i128,
+        /// Key interval `(centre, radius)` of the scan.
+        pub first: (i64, u64),
+        /// Key interval of the refinement pass.
+        pub second: (i64, u64),
+    }
+
+    /// `--mode search` (Lean `searchRun`, `Guard/SearchCheck.lean`): the shift of the search for
+    /// `q_i16` over all docs of `index`, the boundary size above which it refines, and its rows.
+    ///
+    /// # Errors
+    /// As [`VerifiedIndex::search_i16`].
+    pub fn search_rows(
+        index: &VerifiedIndex,
+        q_i16: &[i16],
+        key: SearchKey<'_>,
+    ) -> Result<(u32, usize, Vec<SearchRow>)> {
+        let recs = |norms: &[u64]| -> Vec<DocRec> {
+            let rec = |(d, &norm_q20)| DocRec {
+                norm_q20,
+                u_sq: u32::try_from(index.u_sq(d)).expect("U_d < 2^32"),
+            };
+            norms.iter().enumerate().map(rec).collect()
+        };
+        let (shift, rows) = match key {
+            SearchKey::Cosine => rows_of(index, q_i16, &Identity, 0, |_| 0)?,
+            SearchKey::Dot(norms) => {
+                let spec = IntMapSpec::<false> {
+                    recs: &recs(norms),
+                    bounds: &[],
+                    max_norm_q20: norms.iter().copied().max().unwrap_or(0),
+                };
+                rows_of(index, q_i16, &spec, 0, |m| m.shift)?
+            }
+            SearchKey::L2(norms, n_q) => {
+                let spec = IntMapSpec::<true> {
+                    recs: &recs(norms),
+                    bounds: &[],
+                    max_norm_q20: norms.iter().copied().max().unwrap_or(0),
+                };
+                rows_of(index, q_i16, &spec, n_q, |m| m.shift)?
+            }
+            SearchKey::Hybrid(sparse, w_dense, w_sparse) => {
+                let spec = HybridMapSpec {
+                    sparse,
+                    sparse_max: sparse.iter().copied().max().unwrap_or(0),
+                    w_dense,
+                    w_sparse,
+                };
+                rows_of(index, q_i16, &spec, 0, |m| m.shift)?
+            }
+        };
+        Ok((shift, STAGE15_REFINE_THRESHOLD, rows))
+    }
+
+    fn rows_of<S: MapSpec>(
+        index: &VerifiedIndex,
+        q_i16: &[i16],
+        spec: &S,
+        n_q: u64,
+        shift_of: impl Fn(&S::Map) -> u32,
+    ) -> Result<(u32, Vec<SearchRow>)> {
+        let stage1 = index.tracked_scores_i16(q_i16)?;
+        let q_padded = index.pad_i16_query(q_i16)?;
+        let prepared = index.prepare_query(&q_padded);
+        let map = spec.build(index.map_bounds(), &prepared, n_q);
+        let row = |(d, (v, e)): (usize, (i64, u64))| {
+            let (v2, e2) = index.score_doc_i16_tracked(d, &q_padded, &prepared);
+            let dot = index.exact.dot_i16(d, index.padded_dim, &q_padded);
+            SearchRow {
+                key: map.exact(d, dot),
+                first: map.stage(d, v, e),
+                second: map.stage(d, v2, e2),
+            }
+        };
+        let rows = stage1.into_iter().enumerate().map(row).collect();
+        Ok((shift_of(&map), rows))
     }
 
     /// Tiles that the unfiltered Dot (`l2 == false`) or L2 scan of docs `(N, U)` with Stage-1

@@ -8,7 +8,8 @@ use super::{PassTimings, SearchResult, VerifiedIndex};
 use crate::types::{S_REF, TiePolicy};
 use std::time::Instant;
 
-const STAGE15_REFINE_THRESHOLD: usize = 64;
+/// The refinement pass runs when Stage 1 leaves more boundary docs than this.
+pub(super) const STAGE15_REFINE_THRESHOLD: usize = 64;
 
 /// Minimum candidate count for finishing a query batch (stages 2-3) across rayon workers.
 pub(super) const FINISH_PAR_MIN_DOCS: usize = 4096;
@@ -23,6 +24,7 @@ pub(super) fn dot_score(dot: i64) -> f32 {
 impl VerifiedIndex {
     /// Stage 1.5 (in-RAM `i16` refine) and Stage 2 (exact reads) for query `qi`'s partition over
     /// `segs` (`maps[qi]` of each). Returned indices are global docs; ties order by global doc.
+    /// Lean: `searchRun` (`Guard/SearchCheck.lean`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_segments<M: ScoreMap, T: TieOrder>(
         q_padded: &[i16],

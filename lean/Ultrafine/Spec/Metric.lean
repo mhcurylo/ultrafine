@@ -1,5 +1,5 @@
 import Ultrafine.Spec.TopK
-import Ultrafine.Guard.MetricCheck
+import Ultrafine.Guard.Keys
 
 /-!
 # Spec: Dot, L2 and hybrid keys, floor shift, lazy pruning
@@ -9,7 +9,7 @@ Stage 1 gives each document an interval `⟨v, e⟩` containing the exact dot `D
 
 * Dot:    `K = N·D`
 * L2:     `K = (a·D − N·U)·N`, with `a = 2·N_q`. With the vectors scaled as `N_q·u_q` and
-  `N·u_d`, `K = N_q²·U_q − ‖N_q·u_q − N·u_d‖²`, so larger is closer.
+  `N·u_d`, `K = N_q²·U_q − ‖N_q·u_q − N·u_d‖²`, so larger is closer (`l2_key_is_distance`).
 * Hybrid: `K = W·D + C·S`, with a per-document `S ≥ 0` known before the scan.
 
 Here `N`, `U`, `a`, `W`, `C`, `S` are `Nat`. These are the Rust expressions in `IntMap::key`,
@@ -22,7 +22,7 @@ interval `⟨c >> s, (r >> s) + 2⟩`. Floor division by `P = 2^s` is stated wit
 1. the shifted interval contains the floored exact key,
 2. the top-k certificate on the shifted intervals is sound for the exact keys,
 3. the inner-loop lazy prune discards only documents strictly below a held key,
-4. the shifted values fit `i64`.
+4. the shifted values fit `i64` with the engine's choice of shift.
 
 The engine's per-document stage and skip are checked against `StepOk` (end of this file) by
 `ultrafine-guard --mode metric` in `rust/tests/differential_lean.rs`.
@@ -321,5 +321,89 @@ theorem block_checked_skip {b : BlockKind} {s lo hi m : Nat} {d cut : Int}
     {doc : Nat × Nat} (hd : Mem doc docs) {x : Int} (hx : x ≤ d) :
     skipSpec (2 ^ s) ((b.doc doc.1 doc.2).key x) (some cut) = true :=
   blockOk_skips h hd hx
+
+/-! ## What the L2 key orders by
+
+`crossSq a b qs rs = Σ (a·r − b·q)²`, the squared distance of `a·rs` and `b·qs`.
+-/
+
+example (a b : Int) (rs : List Int) : crossSq a b [] rs = 0 := rfl
+example (a b q : Int) (qs : List Int) : crossSq a b (q :: qs) [] = 0 := rfl
+example (a b q r : Int) (qs rs : List Int) :
+    crossSq a b (q :: qs) (r :: rs) = (a * r - b * q) * (a * r - b * q) + crossSq a b qs rs := rfl
+example : normSqInt [] = 0 := rfl
+example (x : Int) (xs : List Int) : normSqInt (x :: xs) = x * x + normSqInt xs := rfl
+
+/-- `K + ‖N·u_d − N_q·u_q‖² = N_q²·‖u_q‖²`, with `qs = u_q` and `rs = u_d`. The right side does not
+    depend on the document. -/
+theorem l2_key_is_distance (N Nq : Nat) {qs rs : List Int} (h : SameLen qs rs) :
+    (MetricKind.l2 (2 * Nq) N (normSqNat rs)).key (exactDot qs rs) +
+      crossSq (Int.ofNat N) (Int.ofNat Nq) qs rs =
+      Int.ofNat Nq * Int.ofNat Nq * normSqInt qs :=
+  l2_key_add_dist N Nq h
+
+/-- For one query, a strictly larger L2 key is a strictly smaller distance, and equal keys are
+    equal distances. -/
+theorem l2_key_orders_by_distance (N1 N2 Nq : Nat) {qs r1 r2 : List Int} (h1 : SameLen qs r1)
+    (h2 : SameLen qs r2) :
+    (MetricKind.l2 (2 * Nq) N1 (normSqNat r1)).key (exactDot qs r1) <
+        (MetricKind.l2 (2 * Nq) N2 (normSqNat r2)).key (exactDot qs r2) ↔
+      crossSq (Int.ofNat N2) (Int.ofNat Nq) qs r2 < crossSq (Int.ofNat N1) (Int.ofNat Nq) qs r1 :=
+  l2_key_order N1 N2 Nq h1 h2
+
+/-! ## The engine's choice of shift
+
+`IntMapSpec::build` and `HybridMapSpec::build` compute one `M` per query, `m.bound B` at the
+largest `N`, `U` and `S` of the store, and shift by `bits(M) − 61`. In order: a Stage-1 interval
+lies within `B = U + 2·e_max`; the key interval then lies within `M`; the shift takes `M` below
+`2^s·2^61`; so both shifted ends lie in `(−2^61 − 4, 2^61 + 2)`.
+
+That every squared norm is at most `U` (`u_sq_bound`), every error at most `e_max`, and
+`M < 2^127` (`MapBounds::maps_fit`) are checked in Rust, not here.
+-/
+
+example (N B : Nat) : (MetricKind.dot N).bound B = N * B := rfl
+example (a N U B : Nat) : (MetricKind.l2 a N U).bound B = a * N * B + N * N * U := rfl
+example (W C S B : Nat) : (MetricKind.hybrid W C S).bound B = W * B + C * S := rfl
+
+/-- The bound at the largest per-document values covers every document. -/
+theorem dot_bound_covers {N N' : Nat} (h : N ≤ N') (B : Nat) :
+    (MetricKind.dot N).bound B ≤ (MetricKind.dot N').bound B :=
+  dot_bound_mono h B
+theorem l2_bound_covers (a : Nat) {N N' U U' : Nat} (hN : N ≤ N') (hU : U ≤ U') (B : Nat) :
+    (MetricKind.l2 a N U).bound B ≤ (MetricKind.l2 a N' U').bound B :=
+  l2_bound_mono a hN hU B
+theorem hybrid_bound_covers (W C : Nat) {S S' : Nat} (h : S ≤ S') (B : Nat) :
+    (MetricKind.hybrid W C S).bound B ≤ (MetricKind.hybrid W C S').bound B :=
+  hybrid_bound_mono W C h B
+
+/-- `|⟨q, d⟩| ≤ U` when both squared norms are at most `U`. -/
+theorem exact_dot_range {q d : List Int} {U : Nat} (h : SameLen q d) (hq : normSqNat q ≤ U)
+    (hd : normSqNat d ≤ U) : (exactDot q d).natAbs ≤ U :=
+  dot_abs_le h hq hd
+
+/-- `|v| + e ≤ U + 2·E`, as two bounds, for an interval of radius `e ≤ E` that contains some
+    `|D| ≤ U`. -/
+theorem dot_interval_range {v D : Int} {e E U : Nat} (hD : tvContains ⟨v, e⟩ D)
+    (hU : D.natAbs ≤ U) (hE : e ≤ E) : v + Int.ofNat e ≤ Int.ofNat (U + 2 * E) ∧
+      Int.ofNat e ≤ v + Int.ofNat (U + 2 * E) :=
+  stage1_range hD hU hE
+
+/-- An exact key is at most `M` in absolute value, so it fits `i128` when `M < 2^127`. -/
+theorem exact_key_range (m : MetricKind) {D : Int} {B : Nat} (h : D.natAbs ≤ B) :
+    (m.key D).natAbs ≤ m.bound B :=
+  m.key_abs_le h
+
+/-- `b` is the bit length of `M`; the subtraction saturates at `0`, as in the engine. -/
+theorem engine_shift_suffices {M b : Nat} (h : M < 2 ^ b) : M < 2 ^ (b - 61) * 2 ^ 61 :=
+  shift_choice h
+
+/-- Both ends of a checked step's shifted interval fit `i64`. -/
+theorem checked_step_fits_i64 (m : MetricKind) {s B e rq2 : Nat} {v cq : Int}
+    (hhi : v + Int.ofNat e ≤ Int.ofNat B) (hlo : Int.ofNat e ≤ v + Int.ofNat B)
+    (hM : m.bound B < 2 ^ s * 2 ^ 61) (hc : FloorCert (2 ^ s) (m.key v) cq)
+    (hr : RadiusCert (2 ^ s) (m.radius e) rq2) :
+    cq + Int.ofNat rq2 < Int.ofNat (2 ^ 61 + 2) ∧ Int.ofNat rq2 < cq + Int.ofNat (2 ^ 61 + 4) :=
+  m.step_fits hhi hlo hM hc hr
 
 end Ultrafine.Spec

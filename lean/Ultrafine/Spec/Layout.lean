@@ -90,7 +90,11 @@ example (m : Id → Option (Vec × Pl)) (d : Delta Id (Vec × Pl)) (log : List (
     deltaBuild m d log = log.foldl (deltaStep m) d := rfl
 end
 
-/-! ## Segmented scan -/
+/-! ## Segmented scan
+
+Over exact `Nat` keys, to state the masking and the segment layout alone. The scan over intervals is
+in `Spec/Streaming`, and what a search returns in `Spec/Exact`.
+-/
 
 example (x : Nat) : insDesc x [] = [x] := rfl
 example (x y : Nat) (ys : List Nat) :

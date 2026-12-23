@@ -9,9 +9,9 @@ into sure winners, pruned documents, and a boundary set that must be rescored ex
 certificate is computed on intervals only; the theorems relate it to the unknown exact scores
 `trues`, assuming only `PointwiseContains scores trues`.
 
-The theorems are soundness statements. Putting every document in `boundary` would satisfy
-them too. The only statements that something must not be pruned are the tie-class theorems
-at the end.
+The theorems of this file bound the certificate from one side: putting every document in
+`boundary` would satisfy them too. `Spec/Exact` has the other side (the boundary holds only
+documents that the intervals leave undecided) and what the search returns.
 
 Rust: `certify_topk_scores` and `StreamingTopK`, `rust/src/engine/certify.rs`. Differentially
 tested against `ultrafine-guard --mode topk` (`rust/tests/differential_lean.rs`).

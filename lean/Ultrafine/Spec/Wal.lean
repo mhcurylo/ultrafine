@@ -1,4 +1,4 @@
-import Ultrafine.Wal.Model
+import Ultrafine.Wal.Live
 
 /-!
 # Spec: logical WAL store
@@ -86,7 +86,7 @@ example (s : WalStore Id Vec Pl) (log : List (WalOp Id Vec Pl)) :
 
 /-! ## Reading
 
-`lookup` returns the last live slot holding the id. The upsert rule keeps at most one, so
+`lookup` returns the last live slot holding the id. Replay keeps at most one (`wal_one_live`), so
 "last" only matters for stores not built by `applyOp`.
 -/
 
@@ -102,7 +102,21 @@ example (k : Id) (v : Vec) (p : Pl) (rest : WalStore Id Vec Pl) (q : Id) :
 example (s1 s2 : WalStore Id Vec Pl) :
     StoreEquiv s1 s2 ↔ ∀ id : Id, lookup s1 id = lookup s2 id := Iff.rfl
 
+/-- No id has two live slots. -/
+example : OneLive ([] : WalStore Id Vec Pl) = True := rfl
+example (rest : WalStore Id Vec Pl) : OneLive (.tombstone :: rest) = OneLive rest := rfl
+example (k : Id) (v : Vec) (p : Pl) (rest : WalStore Id Vec Pl) :
+    OneLive (.live k v p :: rest) = (lookup rest k = none ∧ OneLive rest) := rfl
+
 end
+
+/-! ## Live entries: what `ultrafine-guard --mode wal-replay` prints -/
+
+example {Id Vec Pl : Type} : liveEntries ([] : WalStore Id Vec Pl) = [] := rfl
+example {Id Vec Pl : Type} (rest : WalStore Id Vec Pl) :
+    liveEntries (.tombstone :: rest) = liveEntries rest := rfl
+example {Id Vec Pl : Type} (k : Id) (v : Vec) (p : Pl) (rest : WalStore Id Vec Pl) :
+    liveEntries (.live k v p :: rest) = (k, v, p) :: liveEntries rest := rfl
 
 /-! ## Compaction: drop tombstones, keep live slots in order -/
 
@@ -162,5 +176,32 @@ theorem wal_compact_replay {Id Vec Pl : Type} [DecidableEq Id]
     lookup (replay (compact (replay s head)) tail) id =
       lookup (replay s (head ++ tail)) id :=
   compact_replay_sound s head tail id
+
+/-- An update of an absent id changes nothing. -/
+theorem wal_update_absent {Id Vec Pl : Type} [DecidableEq Id]
+    (s : WalStore Id Vec Pl) (id : Id) (pl : Pl) (h : lookup s id = none) (q : Id) :
+    lookup (applyOp s (.updatePayload id pl)) q = lookup s q :=
+  updatePayload_absent_noop s id pl h q
+
+/-- Replay keeps at most one live slot per id. -/
+theorem wal_one_live {Id Vec Pl : Type} [DecidableEq Id] (log : List (WalOp Id Vec Pl))
+    (s : WalStore Id Vec Pl) (h : OneLive s) : OneLive (replay s log) :=
+  oneLive_replay log s h
+
+/-- Compaction keeps at most one live slot per id. -/
+theorem wal_compact_one_live {Id Vec Pl : Type} [DecidableEq Id] (s : WalStore Id Vec Pl)
+    (h : OneLive s) : OneLive (compact s) :=
+  oneLive_compact s h
+
+/-- The live entries of such a store are exactly what `lookup` returns. -/
+theorem wal_live_entries {Id Vec Pl : Type} [DecidableEq Id] (s : WalStore Id Vec Pl)
+    (h : OneLive s) (k : Id) (v : Vec) (p : Pl) :
+    (k, v, p) ∈ liveEntries s ↔ lookup s k = some (v, p) :=
+  mem_liveEntries_iff k v p s h
+
+/-- Compaction keeps the live entries and their order. -/
+theorem wal_compact_live_entries {Id Vec Pl : Type} (s : WalStore Id Vec Pl) :
+    liveEntries (compact s) = liveEntries s :=
+  liveEntries_compact s
 
 end Ultrafine.Spec

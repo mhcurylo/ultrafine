@@ -68,7 +68,7 @@ private theorem int_ofNat_le_ofNat {m n : Nat} (h : Int.ofNat m ≤ Int.ofNat n)
 
 private theorem int_ofNat_mul (m n : Nat) : Int.ofNat m * Int.ofNat n = Int.ofNat (m * n) := rfl
 
-private theorem nat_le_of_sq_le_sq {a b : Nat} (h : a * a ≤ b * b) : a ≤ b := by
+theorem nat_le_of_sq_le_sq {a b : Nat} (h : a * a ≤ b * b) : a ≤ b := by
   cases Nat.lt_or_ge b a with
   | inr hle => exact hle
   | inl hba =>
@@ -186,7 +186,7 @@ private theorem crossSq_nonneg (a b : Int) (qs rs : List Int) :
       rw [h0]
       exact int_add_le_add (int_sq_nonneg (a * r0 - b * q0)) (ih rs)
 
-private theorem crossSq_expand (a b : Int) {qs rs : List Int} (h : SameLen qs rs) :
+theorem crossSq_expand (a b : Int) {qs rs : List Int} (h : SameLen qs rs) :
     crossSq a b qs rs + (a * b + a * b) * exactDot qs rs =
     a * a * normSqInt rs + b * b * normSqInt qs := by
   induction h with
@@ -489,12 +489,6 @@ def certifyTopKWithThresholds (k : Nat) (tau sigma : Int) (scores : List Tracked
     | false => []
   let bs := boundaryAux tau sigma useTau useSigma 0 scores
   { sureWinners := ws, boundary := bs, tau := tau, sigma := sigma }
-
-private theorem mem_cons_elim {α : Type} {a x : α} {xs : List α}
-    (h : Mem a (x :: xs)) : a = x ∨ Mem a xs := by
-  cases h with
-  | head => exact Or.inl rfl
-  | tail ht => exact Or.inr ht
 
 private theorem winnersAux_ge_base (sigma : Int) (base : Nat) (xs : List TrackedVal) (m : Nat)
     (hm : Mem m (winnersAux sigma base xs)) : base ≤ m := by

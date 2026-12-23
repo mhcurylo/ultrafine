@@ -285,7 +285,6 @@ open Ultrafine Blur
 #print axioms Spec.rrf_before_irrefl
 #print axioms Spec.rrf_before_trans
 #print axioms Spec.rrf_before_total
-#print axioms Spec.rrf_gt_scale_invariant
 -- Spec/Wal
 #print axioms Spec.wal_replay_append
 #print axioms Spec.wal_crash_prefix
@@ -342,7 +341,7 @@ open Ultrafine Blur
 /-! ## Concrete Boundary Smoke Tests -/
 
 -- M2/M3 boundary at `k = 4`:
--- Step 17.2 `Guard/Shift.lean` (per-query floor shift of the integer Dot / L2 map):
+-- `Guard/Shift.lean` (per-query floor shift of the integer Dot / L2 map):
 #print axioms tvContains
 #print axioms int_ofNat_lt_ofNat
 #print axioms int_le_of_lt
@@ -354,7 +353,7 @@ open Ultrafine Blur
 #print axioms intervalLt_of_contains
 #print axioms shifted_intervalLt_sound
 
--- Step 17.4 `Guard/Metric.lean` (integer Dot / L2 / hybrid maps; lazy ub-only pruning):
+-- `Guard/Metric.lean` (integer Dot / L2 / hybrid maps; lazy ub-only pruning):
 #print axioms tvContains_scale
 #print axioms tvContains_add_const
 #print axioms dot_map_encloses
@@ -386,7 +385,7 @@ open Ultrafine Blur
 #print axioms metric_tie_class_complete
 #print axioms metric_winner_class_fits
 
--- Roadmap 13: exact RRF order (`Guard/Rrf.lean`)
+-- Exact RRF order (`Guard/Rrf.lean`)
 #print axioms nat_lt_of_mul_lt_mul_right
 #print axioms nat_mul_right_comm
 #print axioms before_irrefl
@@ -400,13 +399,247 @@ open Ultrafine Blur
 #print axioms gt_scale_right
 #print axioms eqv_scale_left
 
--- Roadmap 14 `Wal/Calls.lean`: crash recovery keeps whole API calls only
+-- `Wal/Calls.lean`: crash recovery keeps whole API calls only
 #print axioms list_append_assoc
 #print axioms recover_markCall
 #print axioms recover_encode
 #print axioms recover_cut_markCall
 #print axioms torn_call_dropped
 #print axioms torn_call_replay
+
+-- `Guard/Sorted.lean`
+#print axioms sortedBy_ext
+
+-- `Guard/Exact.lean`
+#print axioms int_le_of_not_lt
+#print axioms beats_iff
+#print axioms beats_of_key
+#print axioms beats_key_le
+#print axioms beats_irrefl
+#print axioms beats_trans
+#print axioms beats_asymm
+#print axioms beats_total
+#print axioms mem_append_left
+#print axioms mem_append_right
+#print axioms mem_append_elim
+#print axioms cnt_pos_of_mem
+#print axioms mem_of_cnt_pos
+#print axioms cnt_eq_zero
+#print axioms cnt_eq_length
+#print axioms cnt_succ_le
+#print axioms sameK_self
+#print axioms sameK_eq
+#print axioms mem_of_cnt_le
+#print axioms mem_iff_of_cnt_eq
+#print axioms cnt_insertK
+#print axioms cnt_sortK
+#print axioms mem_sortK
+#print axioms DistinctK.of_cnt_le
+#print axioms DistinctK.tail
+#print axioms DistinctK.head_ne
+#print axioms sortedK_insertK
+#print axioms sortedK_sortK
+#print axioms sortedK_ext
+#print axioms mem_take_sorted
+#print axioms sortedK_take
+#print axioms mem_take_sortK
+#print axioms exists_min_key
+#print axioms exists_max_key
+#print axioms take_drop_pruned
+#print axioms nat_lt_sub_iff
+#print axioms finish_eq
+#print axioms cnt_enumFrom
+#print axioms cnt_allPos_below
+#print axioms cnt_allPos_le_one
+#print axioms winners_pick
+#print axioms boundary_pick
+#print axioms nat_add3_swap
+#print axioms cnt_pick_split
+#print axioms certify_partition
+#print axioms cnt_gather
+#print axioms mem_gather
+#print axioms docAt_atIdx
+#print axioms cnt_hit_shift
+#print axioms cnt_hit_all
+#print axioms countTrueGe_eq
+#print axioms countTrueGt_eq
+#print axioms mem_nat_of_cnt_eq
+#print axioms certifies_of_sound
+#print axioms pointwise_length
+#print axioms floorOf_length
+#print axioms keys_length
+#print axioms certifies_exact
+#print axioms certifies_floored
+#print axioms Certifies.survivors_le
+#print axioms Certifies.finish_eq
+#print axioms Certifies.trans
+#print axioms mem_drop_sorted
+#print axioms sortedK_drop
+#print axioms mem_of_mem_tieRun
+#print axioms mem_tieRun
+#print axioms sortedK_tieRun
+#print axioms Certifies.ties_eq
+
+-- `Guard/Tight.lean`
+#print axioms TrackedVal.contains_hi
+#print axioms TrackedVal.contains_lo
+#print axioms map_contains
+#print axioms mixAt_contains
+#print axioms mixAt_at
+#print axioms cnt_map
+#print axioms cnt_mixAt_le
+#print axioms le_cnt_mixAt
+#print axioms countTrueGt_cnt
+#print axioms countTrueGe_cnt
+#print axioms cnt_enumFrom_snd
+#print axioms mem_pick_ge
+#print axioms mem_pick
+#print axioms minIntAux_le_mem
+#print axioms minInt_le_mem
+#print axioms mem_map_lo
+#print axioms boundary_ends
+#print axioms boundary_may_win
+#print axioms boundary_may_lose
+
+-- `Guard/Search.lean`
+#print axioms floor_succ
+#print axioms floor_pred
+#print axioms floor_exists
+#print axioms MetricKind.step_encloses
+#print axioms Staged.floors
+#print axioms Staged.certifies
+
+-- `Guard/SearchCheck.lean`
+#print axioms instDecidableSearchOk
+#print axioms searchRun
+#print axioms distinctK_of_ids
+#print axioms allDocsOk_mem
+#print axioms allDocsOk_of_mem
+#print axioms docAt_mem
+#print axioms allDocsOk_append
+#print axioms allDocsOk_gather
+#print axioms docAt_map
+#print axioms gather_map
+#print axioms map_append'
+#print axioms allDocsOk_floors
+#print axioms pass_certifies
+#print axioms listLast_key
+#print axioms lastPass_exact
+#print axioms searchRun_exact
+
+-- `Guard/Keys.lean`
+#print axioms l2_key_split
+#print axioms l2_key_add_dist
+#print axioms int_lt_iff_of_add_eq
+#print axioms l2_key_order
+#print axioms dot_bound_mono
+#print axioms l2_bound_mono
+#print axioms hybrid_bound_mono
+#print axioms neg_ofNat_le_ofNat
+#print axioms neg_add_self
+#print axioms MetricKind.key_range
+#print axioms MetricKind.key_abs_le
+#print axioms dot_abs_le
+#print axioms stage1_range
+#print axioms shift_choice
+#print axioms MetricKind.step_fits
+
+-- `Guard/Rrf.lean`
+#print axioms eqv_scale_right
+#print axioms before_scale
+#print axioms before_asymm
+#print axioms before_sorted_unique
+#print axioms addTerm_swap
+#print axioms foldl_addTerm_le
+#print axioms rrf_fits
+
+-- `Wal/Calls.lean`
+#print axioms recover_cut_short
+#print axioms recover_cut_long
+#print axioms torn_call_exact
+#print axioms markCall_length
+#print axioms append_length
+#print axioms whole_calls_survive
+
+-- `Wal/Live.lean`
+#print axioms oneLive_tombstoneId
+#print axioms lookup_setPayload_none
+#print axioms oneLive_setPayload
+#print axioms lookup_live_none
+#print axioms oneLive_append
+#print axioms oneLive_applyOp
+#print axioms oneLive_replay
+#print axioms oneLive_compact
+#print axioms mem_liveEntries_iff
+#print axioms liveEntries_compact
+
+-- `Wal/Ranking.lean`
+#print axioms storeDocs_cnt_live
+#print axioms storeDocs_absent
+#print axioms storeDocs_distinct
+#print axioms mem_storeDocs_iff
+#print axioms ranking_of_equiv
+
+-- `Guard/Streaming.lean`: a dropped tile as pushes
+#print axioms block_drop_is_push
+
+-- Spec/Basic
+#print axioms Spec.sorted_unique
+
+-- Spec/Calls
+#print axioms Spec.calls_torn_exact
+#print axioms Spec.calls_durable_survive
+
+-- Spec/Exact
+#print axioms Spec.exact_order
+#print axioms Spec.exact_order_strict_total
+#print axioms Spec.exact_order_has_first
+#print axioms Spec.brute_force_sorted
+#print axioms Spec.brute_force_unique
+#print axioms Spec.store_docs_are_reads
+#print axioms Spec.store_ids_distinct
+#print axioms Spec.ranking_history_independent
+#print axioms Spec.ranking_compact
+#print axioms Spec.topk_partition
+#print axioms Spec.topk_boundary_may_win
+#print axioms Spec.topk_boundary_may_lose
+#print axioms Spec.last_pass_exact
+#print axioms Spec.refined_certifies
+#print axioms Spec.ties_beyond_cut
+#print axioms Spec.cosine_scan_certifies
+#print axioms Spec.metric_scan_certifies
+#print axioms Spec.cosine_search_exact
+#print axioms Spec.metric_search_exact
+#print axioms Spec.metric_refined_search_exact
+#print axioms Spec.checked_search_exact
+
+-- Spec/Metric
+#print axioms Spec.l2_key_is_distance
+#print axioms Spec.l2_key_orders_by_distance
+#print axioms Spec.dot_bound_covers
+#print axioms Spec.l2_bound_covers
+#print axioms Spec.hybrid_bound_covers
+#print axioms Spec.exact_dot_range
+#print axioms Spec.dot_interval_range
+#print axioms Spec.exact_key_range
+#print axioms Spec.engine_shift_suffices
+#print axioms Spec.checked_step_fits_i64
+
+-- Spec/Rrf
+#print axioms Spec.rrf_before_scale_invariant
+#print axioms Spec.rrf_sorted_unique
+#print axioms Spec.rrf_terms_swap
+#print axioms Spec.rrf_no_overflow
+
+-- Spec/Streaming
+#print axioms Spec.block_drop_is_push
+
+-- Spec/Wal
+#print axioms Spec.wal_update_absent
+#print axioms Spec.wal_one_live
+#print axioms Spec.wal_compact_one_live
+#print axioms Spec.wal_live_entries
+#print axioms Spec.wal_compact_live_entries
 
 #eval decide (blurLt 4 2 3)             -- true
 #eval decide (blurOrder.indiff 4 3 4)   -- true
@@ -461,7 +694,7 @@ open Ultrafine Blur
 #eval asymBlockDotShifted [2, -3, 5] [-128, 0, 127] 4 (-100) 3
 #eval exactDot (scaleVec 4 [2, -3, 5]) (reconstructAsym (-100) 3 (shiftVec 128 [-128, 0, 127]))
 
--- Roadmap 14 `Wal/Calls.lean` concrete checks: whole calls only.
+-- `Wal/Calls.lean` concrete checks: whole calls only.
 #eval recoverWhole (encodeCalls [[1], [2, 3, 4], [5]]) []               -- [1, 2, 3, 4, 5]
 #eval recoverWhole ((encodeCalls [[1], [2, 3, 4], [5]]).take 3) []      -- [1]
 #eval recoverWhole ((encodeCalls [[1], [2, 3, 4], [5]]).take 4) []      -- [1, 2, 3, 4]

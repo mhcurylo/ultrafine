@@ -1,4 +1,5 @@
 import Ultrafine.Guard.Dot
+import Ultrafine.Guard.Sorted
 import Ultrafine.Guard.TopK
 
 /-!
@@ -66,5 +67,17 @@ example {α β : Type} {a : α} {b : β} {as : List α} {bs : List β} (h : Same
 example {α β : Type} {as : List α} {bs : List β} : SameLen as bs → True
   | .nil => trivial
   | .cons _ => trivial
+
+/-! ## `SortedBy R l`: every element is `R`-related to all later ones -/
+
+example {α : Type} (R : α → α → Prop) : SortedBy R [] = True := rfl
+example {α : Type} (R : α → α → Prop) (x : α) (xs : List α) :
+    SortedBy R (x :: xs) = ((∀ y, Mem y xs → R x y) ∧ SortedBy R xs) := rfl
+
+/-- Two lists sorted by an asymmetric relation are equal when they have the same members. So
+    sorting has one possible result, whatever the algorithm and the order of its input. -/
+theorem sorted_unique {α : Type} {R : α → α → Prop} (asymm : ∀ a b, R a b → ¬ R b a)
+    (L M : List α) (hL : SortedBy R L) (hM : SortedBy R M) (h : ∀ d, Mem d L ↔ Mem d M) : L = M :=
+  sortedBy_ext asymm L M hL hM h
 
 end Ultrafine.Spec
