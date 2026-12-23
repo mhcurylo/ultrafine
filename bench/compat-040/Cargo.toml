@@ -1,0 +1,16 @@
+[package]
+name = "ultrafine-compat-040"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+new = { package = "ultrafine-vec", path = "../../rust" }
+old = { package = "ultrafine-vec", version = "=0.4.0", registry = "crates-io" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"
+
+[profile.release]
+debug-assertions = true

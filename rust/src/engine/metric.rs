@@ -775,6 +775,7 @@ pub fn u_sq_bound(dim: usize) -> u64 {
 mod tests {
     use super::super::certify::{StreamingPartition, certify_topk_scores};
     use super::*;
+    use proptest::prelude::*;
 
     struct Lcg(u64);
     impl Lcg {
@@ -938,5 +939,155 @@ mod tests {
             logical_dim: 384,
         };
         assert!(!forged.maps_fit());
+    }
+
+    /// Docs of one scan and the map that ranks them. `big` cases use the largest norms, dots and
+    /// query norms the engine admits; the others lie a few units apart, so that keys tie.
+    #[derive(Clone, Debug)]
+    struct TileCase {
+        recs: Vec<DocRec>,
+        scores: Vec<(i64, u64)>,
+        dead: Vec<bool>,
+        a: i64,
+        k: usize,
+        big: bool,
+    }
+
+    fn tile_case() -> impl Strategy<Value = TileCase> {
+        let doc = |big: bool| {
+            let (n, u, v, e) = if big {
+                (
+                    NORM_Q20_LIMIT - 1,
+                    (1u32 << 30) + (1 << 20),
+                    1i64 << 31,
+                    1u64 << 28,
+                )
+            } else {
+                (4, 9, 7, 2)
+            };
+            let norm = prop_oneof![1 => Just(0), 6 => 0..=n, 1 => Just(n)];
+            (norm, 0..=u, -v..=v, 0..=e, prop::bool::weighted(0.2))
+        };
+        (any::<bool>(), 1usize..=420, 1usize..=12, -2i64..=2).prop_flat_map(
+            move |(big, n, k, drift)| {
+                let a = if big { 1..=(1i64 << 41) } else { 1..=4 };
+                (prop::collection::vec(doc(big), n), a).prop_map(move |(docs, a)| {
+                    // `drift` makes early or late docs better, so that later tiles are dropped or
+                    // each tile raises the cutoff.
+                    let unit = if big { 1i64 << 31 } else { 8 };
+                    TileCase {
+                        recs: docs
+                            .iter()
+                            .map(|d| DocRec {
+                                norm_q20: d.0,
+                                u_sq: d.1,
+                            })
+                            .collect(),
+                        scores: docs
+                            .iter()
+                            .enumerate()
+                            .map(|(i, d)| (d.2 + drift * unit * (i as i64 / 64), d.3))
+                            .collect(),
+                        dead: docs.iter().map(|d| d.4).collect(),
+                        a,
+                        k,
+                        big,
+                    }
+                })
+            },
+        )
+    }
+
+    /// The partition after scanning `c` tile by tile, the partition of pushing every live doc, and
+    /// the tiles dropped. `window` is the docs of one `push_tiles` call.
+    #[allow(clippy::type_complexity)]
+    fn scan_both_ways<const L2: bool>(
+        c: &TileCase,
+        window: usize,
+    ) -> ([(Vec<(usize, i64)>, Vec<usize>, i64, i64, usize); 2], usize) {
+        let n = c.recs.len();
+        let mut bounds = Vec::new();
+        BlockBound::refresh(&mut bounds, &c.recs, 0);
+        // `M >= |centre| + radius` as in `IntMapSpec::build`.
+        let max = |f: &dyn Fn(usize) -> u128| (0..n).map(f).max().unwrap();
+        let v = max(&|i| u128::from(c.scores[i].0.unsigned_abs() + c.scores[i].1));
+        let (nn, u) = (
+            max(&|i| u128::from(c.recs[i].norm_q20)),
+            max(&|i| u128::from(c.recs[i].u_sq)),
+        );
+        let a = if L2 { c.a } else { 1 };
+        let m = a as u128 * nn * v + if L2 { nn * nn * u } else { 0 };
+        let map = IntMap::<L2> {
+            recs: &c.recs,
+            bounds: &bounds,
+            a,
+            shift: (128 - m.leading_zeros()).saturating_sub(61),
+        };
+        let live = c.dead.iter().filter(|d| !**d).count();
+        let k = c.k.min(live.max(1));
+        let e_max = c.scores.iter().map(|s| s.1).max().unwrap() as i64;
+        let vals: Vec<i64> = c.scores.iter().map(|s| s.0).collect();
+        let scored = std::cell::Cell::new(0usize);
+        let (mut tiles, mut every) = (StreamingTopK::new(k, live), StreamingTopK::new(k, live));
+        for at in (0..n).step_by(window) {
+            let to = (at + window).min(n);
+            let (dead, vals) = (&c.dead[at..to], &vals[at..to]);
+            map.push_tiles(&mut tiles, at, at, Some(dead), vals, e_max, |d, out| {
+                scored.set(scored.get() + 1);
+                for (o, s) in out.iter_mut().zip(&c.scores[d..]) {
+                    *o = s.1;
+                }
+            });
+        }
+        for (d, &(v, e)) in c.scores.iter().enumerate().filter(|(d, _)| !c.dead[*d]) {
+            let (v, e) = map.stage(d, v, e);
+            every.push(d, v, e);
+        }
+        let parts = [tiles, every].map(|acc| {
+            let p = acc.finalize(live);
+            (p.sure_winners, p.boundary, p.tau, p.sigma, p.pruned_count)
+        });
+        (parts, n.div_ceil(TILE_DOCS) - scored.get())
+    }
+
+    /// Scanning by tiles gives the certificate of pushing every live doc, whatever the norms
+    /// (zero included), the signs of the dots, the dead docs and the window, and it drops tiles.
+    #[test]
+    fn dropped_tiles_leave_the_certificate_unchanged() {
+        let mut dropped = [[0usize; 2]; 2];
+        let config = crate::util::proptest_cases(400);
+        let mut runner = proptest::test_runner::TestRunner::new(config);
+        let window = (1usize..=8).prop_map(|t| t * TILE_DOCS);
+        let counts = std::cell::RefCell::new(&mut dropped);
+        runner
+            .run(&(tile_case(), window), |(c, window)| {
+                let ([tiles, every], d) = scan_both_ways::<false>(&c, window);
+                prop_assert_eq!(tiles, every, "dot");
+                counts.borrow_mut()[0][usize::from(c.big)] += d;
+                let ([tiles, every], d) = scan_both_ways::<true>(&c, window);
+                prop_assert_eq!(tiles, every, "l2");
+                counts.borrow_mut()[1][usize::from(c.big)] += d;
+                Ok(())
+            })
+            .unwrap();
+        assert!(dropped.iter().flatten().all(|&d| d > 50), "{dropped:?}");
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_cases(400))]
+
+        /// `block_key` at `d` is at least the key of every doc of the block at every dot `<= d`.
+        #[test]
+        fn a_block_key_bounds_every_key_of_its_block(c in tile_case(), below in 0i64..=3) {
+            let mut bounds = Vec::new();
+            BlockBound::refresh(&mut bounds, &c.recs, 0);
+            let dot = IntMap::<false> { recs: &c.recs, bounds: &bounds, a: 1, shift: 0 };
+            let l2 = IntMap::<true> { recs: &c.recs, bounds: &bounds, a: c.a, shift: 0 };
+            for (i, (&rec, &(v, e))) in c.recs.iter().zip(&c.scores).enumerate() {
+                let (b, d) = (bounds[i / BOUND_DOCS], v + e as i64);
+                prop_assert!(dot.block_key(b, d) >= dot.key(rec, d - below));
+                prop_assert!(l2.block_key(b, d) >= l2.key(rec, d - below));
+            }
+        }
     }
 }

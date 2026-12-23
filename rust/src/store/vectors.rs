@@ -523,7 +523,10 @@ impl Vectors {
 mod tests {
     use super::*;
     use crate::engine::{BySlot, Identity};
+    use crate::store::search::int_spec;
+    use crate::types::S_REF;
     use crate::util::bitset::ChunkedBitset;
+    use proptest::prelude::*;
 
     fn rows(n: usize, pd: usize, seed: u64) -> Vec<i16> {
         let mut s = seed;
@@ -713,6 +716,206 @@ mod tests {
         for i in 0..v.len() {
             assert_eq!(v.exact_row(i, &mut scratch), row(i));
             assert_eq!(v.rec(i).norm_q20, norm(i));
+        }
+    }
+
+    /// Unit rows, most of them from few directions, so that exact keys tie across parts.
+    fn unit_rows(n: usize, dim: usize, pd: usize, seed: u64) -> Vec<i16> {
+        let mut out = Vec::with_capacity(n * pd);
+        for i in 0..n as u64 {
+            let s = seed.wrapping_add(i).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let s = if s >> 62 == 0 { s } else { (s >> 40) % 5 };
+            let r: Vec<f64> = rows(1, dim, s ^ 0x55)
+                .iter()
+                .map(|&x| f64::from(x))
+                .collect();
+            let norm = r.iter().map(|x| x * x).sum::<f64>().sqrt().max(1.0);
+            out.extend(r.iter().map(|x| (x / norm * S_REF as f64).round() as i16));
+            out.resize(out.len().next_multiple_of(pd), 0);
+        }
+        out
+    }
+
+    #[derive(Clone, Debug)]
+    enum PartOp {
+        Push(usize),
+        PushPart(usize),
+        /// A reader: the next write cannot extend the last part in place.
+        Hold,
+        Release,
+        /// Fold the first `n` percent of the rows into a new main part.
+        Rebase(usize),
+        SetNorms,
+    }
+
+    fn part_ops() -> impl Strategy<Value = Vec<PartOp>> {
+        let n = || prop_oneof![1usize..=40, Just(127), Just(128), Just(129), 200usize..=600];
+        let op = prop_oneof![
+            4 => n().prop_map(PartOp::Push),
+            3 => n().prop_map(PartOp::PushPart),
+            4 => Just(PartOp::Hold),
+            1 => Just(PartOp::Release),
+            1 => (0usize..=100).prop_map(PartOp::Rebase),
+            1 => Just(PartOp::SetNorms),
+        ];
+        prop::collection::vec(op, 1..14)
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_cases(48))]
+
+        /// After any writes, folds and norm changes, under held readers or not: the bounds of
+        /// every part are those of its records, and every mask, metric, batch size and thread
+        /// count gives the brute-force top-k over the exact rows.
+        #[test]
+        fn any_part_layout_searches_like_brute_force(
+            ops in part_ops(),
+            dim in prop_oneof![Just(3usize), Just(32), Just(40)],
+            keep in prop_oneof![Just(0u64), Just(1), Just(10), Just(50), Just(99), Just(100)],
+            ks in prop::collection::vec(1usize..60, 2),
+            seed: u64,
+        ) {
+            let mut s = seed;
+            let mut next = move |m: u64| {
+                s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(0x1357_9BDF);
+                (s >> 33) % m
+            };
+            let mut v = Vectors::new(VerifiedIndex::empty(dim).unwrap(), &[]).unwrap();
+            let pd = v.padded_dim();
+            let mut all_norms: Vec<u64> = Vec::new();
+            let mut held = Vec::new();
+            for op in &ops {
+                let mut norms = |n: usize| -> Vec<u64> {
+                    let near = 1 << next(38);
+                    (0..n)
+                        .map(|_| match next(12) {
+                            0 => 0,
+                            1 => (1 << 40) - 1,
+                            2..=6 => near,
+                            _ => near + next(near),
+                        })
+                        .collect()
+                };
+                match *op {
+                    PartOp::Push(n) => {
+                        let ns = norms(n);
+                        v.push_batch(&unit_rows(n, dim, pd, seed ^ v.len() as u64), &ns).unwrap();
+                        all_norms.extend(ns);
+                    }
+                    PartOp::PushPart(n) => {
+                        let ns = norms(n);
+                        let r = unit_rows(n, dim, pd, seed ^ v.len() as u64);
+                        v.push_part(VectorPart::quantize(dim, r, &ns, None).unwrap());
+                        all_norms.extend(ns);
+                    }
+                    PartOp::Hold => held.push(v.clone()),
+                    PartOp::Release => held.clear(),
+                    PartOp::Rebase(pct) => {
+                        let cut = v.len() * pct / 100;
+                        let main = v.part_of(v.range_index(0..cut, None).unwrap(), cut).unwrap();
+                        v.rebase(main, None).unwrap();
+                    }
+                    PartOp::SetNorms => {
+                        all_norms = norms(v.len());
+                        v.set_norms(&all_norms).unwrap();
+                    }
+                }
+                for p in held.iter().chain([&v]).flat_map(|v| &v.parts) {
+                    let mut fresh = Vec::new();
+                    BlockBound::refresh(&mut fresh, &p.recs, 0);
+                    prop_assert_eq!(&p.bounds, &fresh);
+                }
+            }
+            let n = v.len();
+            prop_assert_eq!(n, all_norms.len());
+            let mut scratch = vec![0i16; pd];
+            let exact: Vec<Vec<i16>> =
+                (0..n).map(|i| v.exact_row(i, &mut scratch).to_vec()).collect();
+
+            let slots: Vec<usize> = (0..n).filter(|_| next(100) < keep).collect();
+            let bm: roaring::RoaringBitmap = slots.iter().map(|&s| s as u32).collect();
+            let mut dead = ChunkedBitset::new();
+            for i in 0..n {
+                dead.push(!bm.contains(i as u32) && i % 2 == 0);
+            }
+            let expired: roaring::RoaringBitmap =
+                (0..n as u32).filter(|i| !bm.contains(*i) && i % 2 == 1).collect();
+            let some = |mask| (mask, slots.clone());
+            let masks: [(ScanMask<'_>, Vec<usize>); 4] = [
+                (ScanMask::All, (0..n).collect()),
+                some(ScanMask::DeadMask {
+                    tombstones: &dead,
+                    base: 0,
+                    expired: Some(&expired),
+                    visible_count: slots.len(),
+                }),
+                some(ScanMask::Slots(&slots)),
+                some(ScanMask::Bitmap { bitmap: &bm, base: 0, count: slots.len() }),
+            ];
+            let nq = [2usize, 3, 8, 9][next(4) as usize];
+            let qs: Vec<Vec<i16>> = (0..nq)
+                .map(|i| {
+                    let q = unit_rows(1, dim, pd, seed ^ (n as u64 + i as u64 * 7));
+                    if i % 2 == 0 { q } else { q.iter().map(|x| -x).collect() }
+                })
+                .collect();
+            let n_q: Vec<u64> = (0..nq).map(|_| 1 << next(40)).collect();
+            let max_norm = all_norms.iter().copied().max().unwrap_or(0);
+            let dot = |a: &[i16], b: &[i16]| -> i128 {
+                a.iter().zip(b).map(|(&x, &y)| i128::from(x) * i128::from(y)).sum()
+            };
+            let brute = |q: usize, among: &[usize], k: usize, metric: u8| {
+                let mut r: Vec<(i128, usize)> = among
+                    .iter()
+                    .map(|&i| {
+                        let (d, nd) = (dot(&qs[q], &exact[i]), i128::from(all_norms[i]));
+                        let key = match metric {
+                            0 => d,
+                            1 => nd * d,
+                            _ => {
+                                2 * i128::from(n_q[q]) * nd * d
+                                    - nd * nd * dot(&exact[i], &exact[i])
+                            }
+                        };
+                        (key, i)
+                    })
+                    .collect();
+                r.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                r.truncate(k);
+                r.into_iter().map(|x| x.1).collect::<Vec<_>>()
+            };
+            for (mi, (mask, among)) in masks.iter().enumerate() {
+                for &k in &ks {
+                    for metric in 0..3u8 {
+                        let want: Vec<Vec<usize>> =
+                            (0..nq).map(|q| brute(q, among, k, metric)).collect();
+                        for t in [None, INLINE] {
+                            macro_rules! run {
+                                ($spec:expr) => {{
+                                    let one: Vec<SearchResult> = qs
+                                        .iter()
+                                        .zip(&n_q)
+                                        .map(|(q, &m)| v.search(*mask, $spec, q, m, k, t, &BySlot))
+                                        .collect();
+                                    (one, v.search_batch(*mask, $spec, &qs, &n_q, k, t, &BySlot))
+                                }};
+                            }
+                            let (one, batch) = match metric {
+                                0 => run!(|_, _| Identity),
+                                1 => run!(|p, _| int_spec::<false>(p, max_norm)),
+                                _ => run!(|p, _| int_spec::<true>(p, max_norm)),
+                            };
+                            for q in 0..nq {
+                                let what =
+                                    format!("mask {mi} metric {metric} k {k} q {q}/{nq} {t:?}");
+                                prop_assert_eq!(&one[q].indices, &want[q], "{}", what);
+                                prop_assert_eq!(&batch[q].indices, &want[q], "batch {}", what);
+                                prop_assert_eq!(&batch[q].cert, &one[q].cert, "{}", what);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

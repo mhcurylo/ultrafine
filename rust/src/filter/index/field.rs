@@ -142,8 +142,8 @@ fn exact_bool_key(v: &Value) -> Option<bool> {
 /// dropped one. `ascending` holds when the map preserves slot order, so each remapped bitmap
 /// can be built from a sorted iterator.
 pub(super) struct SlotMap<'a> {
-    old_to_new: &'a [u32],
-    ascending: bool,
+    pub(super) old_to_new: &'a [u32],
+    pub(super) ascending: bool,
 }
 
 impl SlotMap<'_> {

@@ -4,6 +4,9 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs;
 
+use proptest::prelude::*;
+use roaring::RoaringBitmap;
+
 use crate::types::TiePolicy;
 
 use super::SPARSE_FILE;
@@ -612,4 +615,106 @@ fn filtered_forward_query_table_and_taat_range_clipping() {
             .0
             .is_empty()
     );
+}
+
+/// Terms over few dims, over dims that agree in their low or high bits, and at both ends of the
+/// range; weights small (ties) or at the maximum (scores past `u32`).
+fn terms(len: std::ops::Range<usize>) -> impl Strategy<Value = Vec<(u32, u16)>> {
+    let dim = prop_oneof![
+        6 => 0u32..40,
+        2 => (0u32..40).prop_map(|d| d << 26),
+        1 => (0u32..40).prop_map(|d| u32::MAX - d),
+        1 => any::<u32>(),
+    ];
+    let weight = prop_oneof![6 => 0u16..4, 1 => Just(u16::MAX), 1 => any::<u16>()];
+    prop::collection::btree_map(dim, weight, len).prop_map(|m| m.into_iter().collect())
+}
+
+proptest! {
+    #![proptest_config(crate::util::proptest_cases(256))]
+
+    /// Forward and term-at-a-time scoring, the slice and the bitmap path, and all-slot scoring
+    /// give the dot product of the stored row, whatever the layers; and so does the top-k.
+    #[test]
+    fn every_scoring_path_is_the_dot_product(
+        rows in prop::collection::vec(prop::option::weighted(0.8, terms(0..60)), 1..60),
+        query in prop_oneof![terms(0..4), terms(1..80)],
+        shared in prop::collection::vec(any::<bool>(), 60),
+        gaps in prop::collection::vec(prop_oneof![5 => Just(0usize), 1 => 1000usize..1100], 60),
+        pick in prop::collection::vec(any::<bool>(), 60),
+        allow in prop::collection::vec(prop::bool::weighted(0.8), 60),
+        k in 1usize..20,
+        up_to in 0usize..10,
+    ) {
+        let q = sv(&query);
+        let mut l = SparseLayers::default();
+        let mut flat = SparseIndex::with_empty_rows(0);
+        let mut readers = Vec::new();
+        // `(slot, row)` of the rows given; the slots between are empty.
+        let mut stored = Vec::new();
+        let mut n = 0;
+        for (i, r) in rows.iter().enumerate() {
+            if shared[i] {
+                readers.push(l.clone());
+            }
+            for _ in 0..gaps[i] {
+                l.push_row(None);
+                flat.push_row(None);
+            }
+            n += gaps[i];
+            let r = r.as_ref().map(|t| sv(t));
+            l.push_row(r.as_ref());
+            flat.push_row(r.as_ref());
+            stored.push((n, r.unwrap_or_default()));
+            n += 1;
+        }
+        let score: HashMap<usize, u64> = stored.iter().map(|(s, r)| (*s, q.dot(r))).collect();
+        let of = |s: usize| score.get(&s).copied().unwrap_or(0);
+        for (s, r) in &stored {
+            prop_assert_eq!(l.row(*s).unwrap_or_default(), r.clone());
+        }
+        for (sc, max, _) in [l.scores_all(&q), flat.scores_all(&q)] {
+            prop_assert_eq!(max, score.values().copied().max().unwrap_or(0));
+            for s in 0..n {
+                prop_assert_eq!(sc.get(s), of(s));
+            }
+        }
+        let some: Vec<usize> =
+            stored.iter().zip(&pick).filter(|(_, p)| **p).map(|((s, _), _)| *s).collect();
+        let ok = |s: usize| allow[s % 60];
+        let tie = |s: usize| Reverse(s);
+        for cands in [None, Some(&some), Some(&Vec::new())] {
+            let mut among: Vec<(u64, usize)> = (0..n)
+                .filter(|&s| ok(s) && of(s) > 0 && cands.is_none_or(|c| c.contains(&s)))
+                .map(|s| (of(s), s))
+                .collect();
+            if let Some(c) = cands {
+                let mut fwd = flat.score_forward(&q, c, &ok);
+                fwd.sort_unstable_by_key(|x| x.1);
+                prop_assert_eq!(&fwd, &among, "forward");
+            }
+            among.sort_unstable_by_key(|&(sc, s)| (Reverse(sc), tie(s)));
+            let class = among
+                .get(k - 1)
+                .map_or(among.len(), |kth| among.iter().filter(|x| x.0 >= kth.0).count());
+            let bm: Option<RoaringBitmap> = cands.map(|c| c.iter().map(|&s| s as u32).collect());
+            for (policy, take) in [
+                (TiePolicy::Cut, k),
+                (TiePolicy::IncludeAll, class),
+                (TiePolicy::IncludeUpTo(k + up_to), class.min(k + up_to)),
+            ] {
+                let take = take.min(among.len());
+                let want: Vec<(usize, u64)> = among[..take].iter().map(|x| (x.1, x.0)).collect();
+                let slice = cands.map(Vec::as_slice);
+                for (what, (got, st)) in [
+                    ("flat", flat.search_by(&q, k, slice, ok, tie, policy)),
+                    ("layers", l.search_by(&q, k, slice, ok, tie, policy)),
+                    ("bitmap", l.search_by_bitmap(&q, k, bm.as_ref(), ok, tie, policy)),
+                ] {
+                    prop_assert_eq!(&got, &want, "{} {:?}", what, policy);
+                    prop_assert_eq!(st.ties_beyond_k, class - take, "{} {:?}", what, policy);
+                }
+            }
+        }
+    }
 }

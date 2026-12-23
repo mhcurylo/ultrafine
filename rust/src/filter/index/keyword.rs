@@ -328,6 +328,8 @@ impl KeywordKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn find_is_exact_on_uniform_and_clustered_hashes() {
@@ -405,5 +407,141 @@ mod tests {
         k.insert("b", 6);
         assert!(slots(&k, "a").is_empty());
         assert_eq!(slots(&k, "b"), [6]);
+    }
+
+    #[derive(Clone, Debug)]
+    enum KeyOp {
+        Insert(usize, u32),
+        Remove(usize, u32),
+        /// Remove a slot the key has.
+        RemoveOwn(usize),
+        Rebuild,
+        /// Compact: keep these slots, in this order.
+        Remap(Vec<u32>),
+        /// Fold a Delta of these keys, on slots past every slot in use.
+        Absorb(Vec<(usize, u32)>),
+    }
+
+    const KEYS: [&str; 9] = [
+        "",
+        "a",
+        "aa",
+        "ab",
+        "b",
+        "\u{0}",
+        "\u{e9}",
+        "\u{1F980}",
+        "long key",
+    ];
+    const SLOTS: u32 = 40;
+
+    fn key_ops() -> impl Strategy<Value = Vec<KeyOp>> {
+        let key = || 0..KEYS.len();
+        let slots: Vec<u32> = (0..SLOTS).collect();
+        let live = (
+            prop::sample::subsequence(slots, 0..=SLOTS as usize),
+            any::<bool>(),
+        );
+        let live = live.prop_flat_map(|(live, sorted)| {
+            if sorted {
+                Just(live).boxed()
+            } else {
+                Just(live).prop_shuffle().boxed()
+            }
+        });
+        let op = prop_oneof![
+            6 => (key(), 0..SLOTS).prop_map(|(k, s)| KeyOp::Insert(k, s)),
+            2 => (key(), 0..SLOTS).prop_map(|(k, s)| KeyOp::Remove(k, s)),
+            4 => key().prop_map(KeyOp::RemoveOwn),
+            4 => Just(KeyOp::Rebuild),
+            1 => live.prop_map(KeyOp::Remap),
+            1 => prop::collection::vec((key(), 0u32..6), 0..8).prop_map(KeyOp::Absorb),
+        ];
+        prop::collection::vec(op, 0..60)
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_cases(512))]
+
+        /// Any sequence of writes, base builds, compactions and folds holds the entries of a
+        /// map of sets, each key in one place.
+        #[test]
+        fn keys_match_a_map_of_sets(ops in key_ops()) {
+            let mut k = KeywordKeys::new(true);
+            let mut model: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
+            for op in ops {
+                match op {
+                    KeyOp::Insert(i, s) => {
+                        k.insert(KEYS[i], s);
+                        model.entry(KEYS[i]).or_default().insert(s);
+                    }
+                    KeyOp::Remove(i, s) => {
+                        k.remove(KEYS[i], s);
+                        model.entry(KEYS[i]).or_default().remove(&s);
+                    }
+                    KeyOp::RemoveOwn(i) => {
+                        if let Some(s) = model.entry(KEYS[i]).or_default().pop_last() {
+                            k.remove(KEYS[i], s);
+                        }
+                    }
+                    KeyOp::Rebuild => k.rebuild(),
+                    KeyOp::Remap(live) => {
+                        let len = model.values().flatten().max().map_or(0, |m| m + 1).max(SLOTS);
+                        let mut old_to_new = vec![u32::MAX; len as usize];
+                        for (new, &old) in live.iter().enumerate() {
+                            old_to_new[old as usize] = new as u32;
+                        }
+                        k.remap(&SlotMap {
+                            old_to_new: &old_to_new,
+                            ascending: live.is_sorted(),
+                        });
+                        for set in model.values_mut() {
+                            *set = set
+                                .iter()
+                                .map(|&s| old_to_new[s as usize])
+                                .filter(|&s| s != u32::MAX)
+                                .collect();
+                        }
+                    }
+                    KeyOp::Absorb(rows) => {
+                        let from = model.values().flatten().max().map_or(0, |m| m + 1);
+                        let mut d = KeywordKeys::new(false);
+                        for (i, s) in rows {
+                            d.insert(KEYS[i], from + s);
+                            model.entry(KEYS[i]).or_default().insert(from + s);
+                        }
+                        d.settle();
+                        k.absorb(&d);
+                    }
+                }
+                model.retain(|_, set| !set.is_empty());
+                for key in KEYS {
+                    let want: Vec<u32> = model.get(key).into_iter().flatten().copied().collect();
+                    prop_assert_eq!(k.get(key).len(), want.len() as u64);
+                    prop_assert_eq!(slots(&k, key), want, "{:?}", key);
+                }
+                let mut got: Vec<_> = k.entries().collect();
+                got.sort_unstable();
+                let want: Vec<_> =
+                    model.iter().flat_map(|(k, v)| v.iter().map(move |&s| (*k, s))).collect();
+                prop_assert_eq!(got, want);
+            }
+        }
+
+        /// `find` equals a binary search on any strictly ascending hashes.
+        #[test]
+        fn find_matches_binary_search(
+            hashes in prop::collection::btree_set(
+                prop_oneof![any::<u64>(), 0u64..64, (u64::MAX - 64)..=u64::MAX, (1u64 << 63)..(1 << 63) + 99],
+                0..200,
+            ),
+            other: u64,
+        ) {
+            let v: Vec<u64> = hashes.into_iter().collect();
+            let near = v.iter().flat_map(|&h| [h, h.wrapping_sub(1), h.wrapping_add(1)]);
+            for q in near.chain([other]) {
+                prop_assert_eq!(find(&v, q), v.binary_search(&q).ok());
+            }
+        }
     }
 }
