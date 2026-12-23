@@ -1154,4 +1154,4 @@ Closes D-161.
 **Small stores:** at 10k to 30k rows p50 reached 1.83x (c4a), so sharing would need a fixed minimum size above 30k rows.
 **Not measured:** c4 at 1M (stopped once the rule had failed), asyncio.
 **Revive if:** a policy for filtered searches beside a shared scan keeps filtered p50 within 1.10x at 50% load, and the limits at 2 and 16 callers are met or changed before the run.
-**Refs:** `bench/kill_shared_scans.py`; D-074, D-121, D-122, D-160.
+**Refs:** branch [`search-coalesce`](https://github.com/mhcurylo/ultrafine/tree/search-coalesce) at `5382fa0`: prototype (`python/src/coalesce.rs`), its tests (`python/tests/test_shared_scans.py`) and the kill test (`bench/kill_shared_scans.py`); D-074, D-121, D-122, D-160.
