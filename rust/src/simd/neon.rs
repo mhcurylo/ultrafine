@@ -6,14 +6,15 @@ use crate::simd::SUBTILE_BLOCK_BYTES;
 use crate::simd::SUBTILE_DOCS;
 use crate::simd::TILE_BLOCK_BYTES;
 use crate::simd::TILE_DOCS;
+use crate::simd::gather::{
+    PrefetchTarget, SPARSE_PF_DIST, collect_prefetch_targets, prefetch_doc_block,
+    prefetch_tile_block,
+};
 use crate::simd::scalar::score_doc_in_tile_sdot_scalar;
 #[cfg(feature = "__internals")]
 use crate::simd::scalar::score_subtile4_sdot_scalar;
 use crate::simd::scalar::score_tile_sdot_scalar;
-use crate::simd::tile::{
-    PrefetchTarget, SPARSE_PF_DIST, collect_prefetch_targets, emit_tracked, is_dense_at,
-    prefetch_doc_block, prefetch_tile_block,
-};
+use crate::simd::tile::{emit_tracked, is_dense_at};
 
 #[cfg(target_arch = "aarch64")]
 #[inline]

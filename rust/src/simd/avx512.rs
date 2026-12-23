@@ -6,10 +6,11 @@
 use super::avx2::accum_subtile4_avx2;
 use super::batch::avx2::store_subtile_batch;
 use super::batch::{BatchQuery, EpilogueWidth, MAX_BATCH_Q};
-use super::tile::{
-    PrefetchTarget, SPARSE_PF_DIST, collect_prefetch_targets, emit_tracked, is_dense_at,
-    prefetch_doc_block, prefetch_read_l1, prefetch_tile_block,
+use super::gather::{
+    PrefetchTarget, SPARSE_PF_DIST, collect_prefetch_targets, prefetch_doc_block,
+    prefetch_tile_block,
 };
+use super::tile::{emit_tracked, is_dense_at, prefetch_read_l1};
 use super::{
     QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
     TierKind,

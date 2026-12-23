@@ -645,17 +645,17 @@ fn main() {
 
             // 3. Rust test suite (with or without llvm-cov)
             if coverage {
-                // `rust/src/simd/avx512.rs` holds exactly the kernels that cannot execute without
-                // AVX-512 (F/BW/VL/VNNI). On a host that lacks them those lines are unreachable,
-                // so they are excluded there (loudly); on AVX-512 hosts they count like any other.
-                let ignore = if host_has_avx512_vnni() {
+                // On x86, `rust/src/simd/avx512.rs` (the kernels) and `gather.rs` (their prefetch)
+                // execute only with AVX-512 (F/BW/VL/VNNI). On an x86 host that lacks it those lines
+                // are unreachable, so they are excluded there (loudly); elsewhere they count.
+                let ignore = if can_run_avx512_files() {
                     "xtask/|python/"
                 } else {
                     eprintln!(
-                        "xtask: NOTE host CPU lacks AVX-512 VNNI: rust/src/simd/avx512.rs is \
-                         excluded from the coverage gate on this run (it cannot execute here)"
+                        "xtask: NOTE host CPU lacks AVX-512 VNNI: rust/src/simd/{{avx512,gather}}.rs are \
+                         excluded from the coverage gate on this run (they cannot execute here)"
                     );
-                    "xtask/|python/|rust/src/simd/avx512\\.rs"
+                    "xtask/|python/|rust/src/simd/(avx512|gather)\\.rs"
                 };
                 // `--no-report` keeps earlier binaries and profiles, whose lines would be merged
                 // into this report.
@@ -828,9 +828,9 @@ fn main() {
     }
 }
 
-/// Whether this machine can execute every kernel in `rust/src/simd/avx512.rs`. Non-x86 hosts
-/// never compile that file, so excluding it there is a no-op.
-fn host_has_avx512_vnni() -> bool {
+/// Whether this machine can execute all it compiles of `rust/src/simd/{avx512,gather}.rs`. Always
+/// true off x86: `avx512.rs` is not compiled there, and NEON runs `gather.rs`.
+fn can_run_avx512_files() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         std::is_x86_feature_detected!("avx512f")
@@ -840,6 +840,6 @@ fn host_has_avx512_vnni() -> bool {
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        false
+        true
     }
 }

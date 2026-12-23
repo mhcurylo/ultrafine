@@ -366,8 +366,20 @@ async fn readers_and_writers_both_finish() {
     assert_eq!(s.store().len(), N + 4 * 10 * 50);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn idle_filter_coalescers_are_evicted_past_cap() {
+/// A coalescer goes idle just after it answers. With one blocking thread, an empty blocking task
+/// ends only after the drain before it has returned, so every earlier coalescer is idle.
+#[test]
+fn idle_filter_coalescers_are_evicted_past_cap() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(evict_idle_filters());
+}
+
+async fn evict_idle_filters() {
     let s = UltrafineVectorStore::in_memory(
         VerifiedStore::options()
             .name("c")
@@ -385,6 +397,7 @@ async fn idle_filter_coalescers_are_evicted_past_cap() {
             .build();
         let hits = s.top_n_ids(req).await.unwrap();
         assert_eq!(hits.len(), 1, "filter g={g}");
+        tokio::task::spawn_blocking(|| {}).await.unwrap();
     }
     // Past MAX_IDLE_FILTERS (64), g = 65 evicts the first 65 idle coalescers, leaving g = 65..70.
     assert_eq!(s.filtered_batch_stats().queries, 5);

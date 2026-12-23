@@ -10,6 +10,8 @@ mod avx2;
 #[cfg(target_arch = "x86_64")]
 mod avx512;
 mod batch;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+mod gather;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 mod scalar;
