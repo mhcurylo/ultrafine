@@ -1023,3 +1023,23 @@ Amends D-122.
 **Open:** it helps only scattered filters. D-144 may already hide part of the cost, so test it after D-144 is decided and on top of it.
 **Kill test:** a prototype copy behind `__internals`, `rust/examples/sparse_gather.rs` on M5, then c4a and c4d, arXiv 100k and 1M, random m from 64 to 10%, one caller and one caller per core. Keep if `Q = 1` p50 gains `>= 15%` at 1M for m = 1,024 and 10,000 over D-144's outcome, with no cell more than 2% slower.
 **Refs:** `rust/src/simd/tile.rs`, `score_doc_in_tile_sdot_*` in `rust/src/simd/`, branch `sparse-gather`; D-142, D-144, D-145.
+
+## D-148 ACCEPTED: The kill tests of D-144, D-146 and D-147 also run on Intel `c4` (2026-12-23)
+Amends D-144. Amends D-146. Amends D-147.
+**Decision:** Add `c4-standard-8` (Xeon 8581C, 4 threads) to the machines of all three kill tests. The keep and kill thresholds are unchanged and apply to `c4` too.
+**Why:** The three entries name only c4a and c4d, and Intel reads 1M-doc stores differently from AMD (D-149). For D-146, 0.4.0 on c4, arXiv 1M, unfiltered, 4 callers: 59 / 334 ms p50 / p99 at 51 QPS by default, 80 / 81 ms at 50 QPS with `threads=1`. A batch of 8 took 33 ms (about 243 QPS; 0.3.2, another VM).
+**Refs:** `bench/runs/2026-12-23T0316Z-x86-c4-c4545acc4a`, `bench/runs/2026-12-22T0934Z-x86-c4-a9f5609763` (`t4/batch_competitors.json`).
+
+## D-149 PROPOSED: Software prefetch in the unfiltered single-query scan on x86 (2026-12-23)
+**Decision:** `score_tiles_tracked_avx512vnni` hints the codes, zero points and steps a fixed distance ahead of the tile it scores. Only the filtered paths prefetch today (D-078, D-083). D-082 tabled deeper prefetch for gathers, not for this scan. No format, result or certificate change.
+**Why:** On c4, one thread slows down far more than the data grows. 0.4.0, 768 dims, `Q = 1`, 1T p50, 100k → 1M docs: c4 2.26 → 74.0 ms (33×), c4d 2.50 → 25.1 ms (10×). At 1M that is about 12 GB/s of codes and metadata on one c4 core. Four threads are 3.3–3.7× faster than one, so the limit looks like one core's reads from DRAM, not the bandwidth of the VM. This is an inference; no hardware counters were read.
+**Open:** It may not help: FAISS SQ8 drops in the same way on c4 (3.0 → 108.9 ms), so the cause may be the VM. The 0.3.2 run gave 3.47 → 69.5 ms on another VM, so the ratio varies by host. The best distance is unknown, as is whether the batch kernel gains.
+**Kill test:** One binary with the distance as a switch (off and several distances), interleaved, 3 rounds, on c4 and c4d, arXiv 100k and 1M, 1T and 4T, `Q = 1`. Keep if `Q = 1` p50 gains `>= 10%` at 1M on c4 at 1T or 4T, with no cell more than 2% slower on either machine.
+**Refs:** `rust/src/simd/avx512.rs` (`score_tiles_tracked_avx512vnni`), `rust/src/simd/tile.rs` (`prefetch_read_l1`), `bench/runs/2026-12-23T0316Z-x86-c4-c4545acc4a`, `bench/runs/2026-12-23T0130Z-x86-c4d-c4545acc4a`; D-078, D-082, D-083.
+
+## D-150 TABLED: AMX-INT8 can be measured on `c4`, but `UFV3` fills a quarter of an AMX tile row (2026-12-23)
+Amends D-143.
+**Decision:** AMX stays tabled. Hardware for a kill test is no longer missing: `c4` reports `amx_tile` and `amx_int8`. CI still does not run on it. No recorded c4a run reports SME, so SME2 can be tested only on the M5.
+**Why:** `UFV3` stores each 32-dim block as four groups of 4 docs, so a row that AMX can load directly holds 4 docs (16 bytes) of the 16 (64 bytes) it has room for. AMX would run at a quarter of its width or repack each block first. The per-block epilogue also runs outside AMX. No speed has been measured.
+**Revive if:** D-140 is decided on x86 and `Q >= 8` on c4 is still compute-bound. Then compare AMX, with repacking, against AVX-512 VNNI with the same epilogue on one c4 VM.
+**Refs:** `rust/src/simd/mod.rs` (`SUBTILE_BLOCK_BYTES`, `TILE_BLOCK_BYTES`), `bench/runs/2026-12-23T0316Z-x86-c4-c4545acc4a/machine.txt`; D-021, D-140, D-143.
