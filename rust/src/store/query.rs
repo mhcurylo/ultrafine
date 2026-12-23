@@ -12,7 +12,7 @@ use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::quant::{FloatElem, in_row};
 use crate::sparse::{SlotScores, SparseVector};
-use crate::threads::{INLINE, Threads};
+use crate::threads::{INLINE, Threads, fan_out};
 use crate::types::{Metric, S_REF, TiePolicy};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -417,8 +417,7 @@ pub(super) trait Searches: Versioned {
 
         let total: usize = sized.iter().map(|s| s.1).sum();
         let (wide_done, small_done) = self.budget().run(opts.threads, |t| {
-            let pool = rayon::current_num_threads();
-            let workers = t.map_or(pool, |n| n.get().min(pool));
+            let workers = fan_out(t).unwrap_or(1);
             let (mut small, mut large) = (Vec::new(), Vec::new());
             for (m, work, g) in &sized {
                 if *m >= SCAN_PAR_MIN_DOCS && *work * workers > total {

@@ -25,6 +25,12 @@ const MMAP_I16_BUDGET_BYTES: usize = 6 * 1024 * 1024;
 /// the whole `i16` range.
 pub(super) const MAX_STEP: u16 = 257;
 
+/// `with_min_len` for the builders' loops over tiles: `usize::MAX` where [`fan_out`] says inline,
+/// so rayon never splits the loop and runs it on the calling thread.
+fn par_min_len() -> usize {
+    fan_out(None).map_or(usize::MAX, |_| 1)
+}
+
 /// Quantize and pack `float_slice` (`count * logical_dim`) starting at tile-aligned global row
 /// `offset` into `i16_slice` (`count * padded_dim`) and the matching tile slices of the index
 /// buffers. Returns the error of the lowest failing row, with `NonFiniteVector::index` offset to
@@ -73,6 +79,7 @@ fn quantize_pack_span<T: FloatElem>(
         .zip(d_hat_l2[offset..offset + count].par_chunks_mut(TILE_DOCS))
         .zip(u_sq[offset..offset + count].par_chunks_mut(TILE_DOCS))
         .enumerate()
+        .with_min_len(par_min_len())
         .map_init(
             || {
                 (
@@ -654,6 +661,7 @@ impl VerifiedIndex {
                 .zip(d_hat_l2.par_chunks_mut(TILE_DOCS))
                 .zip(u_sq.par_chunks_mut(TILE_DOCS))
                 .zip(padded_exact.par_chunks(TILE_DOCS * padded_dim))
+                .with_min_len(par_min_len())
                 .for_each(|((((((tc, tz), ts), r_out), dh_out), u_out), docs_chunk)| {
                     let lane_count = r_out.len();
                     let mut c_u8 = vec![0u8; padded_dim];

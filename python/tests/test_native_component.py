@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import threading
 from typing import Any, Callable
 import uuid
@@ -962,8 +964,6 @@ def test_search_results_are_named_tuples_and_batch_options_match_search() -> Non
 
 def test_cli_inspect(tmp_path: Path) -> None:
     import io
-    import subprocess
-    import sys
 
     from ultrafine_vec.__main__ import main
 
@@ -2191,3 +2191,85 @@ def test_from_numpy_chunked_errors_preserve_global_lowest_index_and_mmap_atomici
     assert [p.name for p in existing_dir.iterdir()] == ["exact_i16.bin"]
     assert not absent_path.exists()
     assert list(absent_dir.iterdir()) == []
+
+
+# Runs in a process of its own: whether rayon's global pool has started is process state.
+_FORK_SCRIPT = """
+import os, signal, sys
+import numpy as np
+from ultrafine_vec import VerifiedIndex, VerifiedStore
+
+case = sys.argv[1]
+threads = 2 if case == "own_pool" else None
+rng = np.random.default_rng(0)
+rows = rng.standard_normal((9_000, 32)).astype(np.float32)  # above the 8,192-row fan-out
+queries = rng.standard_normal((8, 32)).astype(np.float32)
+groups = [{"g": i % 300} for i in range(len(rows))]
+
+
+def build(threads):
+    store = VerifiedStore.in_memory(dim=32, threads=threads)
+    # Batches of fewer than 256 rows are prepared without a pool.
+    for i in range(0, len(rows), 250):
+        ids = list(range(i, min(i + 250, len(rows))))
+        store.upsert(rows[i : i + 250], ids=ids, payloads=groups[i : i + 250])
+    return store
+
+
+def answers(store):
+    filters = [{"op": "eq", "key": "g", "value": i % 2} for i in range(len(queries))]
+    out = [store.search(queries[0]), store.search_batch(queries)]
+    out.append(store.search_batch(queries, filters=filters))
+    store.upsert(rows[:300], ids=list(range(300)), payloads=groups[:300])
+    ids, scores, cert = VerifiedIndex.from_numpy(rows).search(queries[0])
+    return repr((out, store.search(queries[1]), ids.tolist(), scores.tolist(), cert))
+
+
+def n_threads():
+    return len(os.listdir("/proc/self/task"))
+
+
+store = build(threads)
+want = answers(build(1)) if case != "before_pool" else None
+if case != "before_pool":
+    assert answers(store) == want
+pid = os.fork()
+if pid == 0:
+    status = 1
+    try:
+        signal.alarm(30)  # kills a child that hangs in native code
+        if case == "before_pool":
+            before = n_threads()
+            store.search(queries[0])
+            assert n_threads() == before + 2, "the child did not start its own pool"
+        else:
+            assert answers(store) == want
+            assert answers(build(2)) == want  # a pool that the child starts
+        status = 0
+    finally:
+        os._exit(status)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "global_pool",
+        "own_pool",
+        pytest.param(
+            "before_pool",
+            marks=pytest.mark.skipif(sys.platform != "linux", reason="counts threads in /proc"),
+        ),
+    ],
+)
+def test_a_forked_child_never_waits_for_its_parents_pool(case: str) -> None:
+    proc = subprocess.run(
+        [sys.executable, "-W", "ignore::DeprecationWarning", "-c", _FORK_SCRIPT, case],
+        env={**os.environ, "RAYON_NUM_THREADS": "2"},
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert proc.returncode == 0, proc.stderr

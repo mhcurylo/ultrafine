@@ -339,9 +339,11 @@ class VerifiedStore:
     store.
 
     ``threads`` (constructors) is the store's thread budget: ``None`` uses rayon's global
-    pool, ``1`` runs every scan on the calling thread and never starts a thread (fork-safe),
-    ``n > 1`` starts one pool of ``n`` threads for this store (not fork-safe). ``threads`` on a
-    search caps that query's share of the budget (``1``: inline). ``0`` raises
+    pool, ``1`` runs every scan on the calling thread and never starts a thread, ``n > 1`` starts
+    one pool of ``n`` threads for this store. A process forked after a pool has started has none
+    of its threads: the stores and indexes of that pool work on the calling thread there. Do not
+    fork while another thread is in a call on the store: the child inherits the locks that call
+    holds. ``threads`` on a search caps that query's share of the budget (``1``: inline). ``0`` raises
     ``UltrafineValueError``. The default is for one caller at a time: when several Python threads
     search at once, pass ``threads=1`` to each search, or their scans queue in the shared pool.
 

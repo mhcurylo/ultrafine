@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::error::{Result, UltrafineError};
 
@@ -41,6 +42,19 @@ impl Drop for NoFanOut {
     }
 }
 
+/// Process that started rayon's global pool through this crate, or 0. `fork()` copies only the
+/// calling thread: a child inherits the pool without its workers, and work sent to it never ends.
+static GLOBAL_POOL_OWNER: AtomicU32 = AtomicU32::new(0);
+
+/// Whether this process may use the global pool; the first caller becomes its owner. Call it only
+/// where rayon would start the pool: a child forked before that can still start its own.
+fn owns_global_pool() -> bool {
+    let pid = std::process::id();
+    GLOBAL_POOL_OWNER
+        .compare_exchange(0, pid, Ordering::Relaxed, Ordering::Relaxed)
+        .map_or_else(|owner| owner == pid, |_| true)
+}
+
 fn assert_may_fan_out() {
     debug_assert_eq!(
         NO_FAN_OUT.get(),
@@ -52,19 +66,23 @@ fn assert_may_fan_out() {
 /// A thread pool owned by a [`ThreadBudget`], made by [`ThreadBudget::new`]. Clones share its
 /// threads and are equal; two pools never are.
 #[derive(Clone)]
-pub struct ThreadPool(Arc<rayon::ThreadPool>);
+pub struct ThreadPool {
+    pool: Arc<rayon::ThreadPool>,
+    /// Process that has the pool's threads; a forked child has none of them.
+    owner_pid: u32,
+}
 
 impl ThreadPool {
     /// Number of threads.
     #[must_use]
     pub fn threads(&self) -> usize {
-        self.0.current_num_threads()
+        self.pool.current_num_threads()
     }
 }
 
 impl PartialEq for ThreadPool {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.pool, &other.pool)
     }
 }
 
@@ -81,12 +99,13 @@ impl std::fmt::Debug for ThreadPool {
 #[non_exhaustive]
 pub enum ThreadBudget {
     /// Rayon's global pool (`RAYON_NUM_THREADS`, else one thread per CPU), created lazily by
-    /// rayon on the first parallel scan.
+    /// rayon on the first parallel scan. A process forked after that scans on the calling thread.
     #[default]
     Global,
-    /// Every scan runs on the calling thread; no thread is ever spawned (fork-safe).
+    /// Every scan runs on the calling thread; no thread is ever spawned.
     Inline,
-    /// A pool owned by this budget. Its threads live as long as the last clone; not fork-safe.
+    /// A pool owned by this budget. Its threads live as long as the last clone. A process forked
+    /// after the pool was built scans on the calling thread.
     Pool(ThreadPool),
 }
 
@@ -113,7 +132,12 @@ impl ThreadBudget {
                 .num_threads(n.get())
                 .thread_name(|i| format!("ultrafine-{i}"))
                 .build()
-                .map(|p| Self::Pool(ThreadPool(Arc::new(p))))
+                .map(|p| {
+                    Self::Pool(ThreadPool {
+                        pool: Arc::new(p),
+                        owner_pid: std::process::id(),
+                    })
+                })
                 .map_err(|e| {
                     UltrafineError::InvalidParameter(format!("cannot build a {n}-thread pool: {e}"))
                 }),
@@ -136,25 +160,31 @@ impl ThreadBudget {
         match self {
             _ if query == INLINE => f(INLINE),
             Self::Inline => f(INLINE),
+            Self::Pool(p) if p.owner_pid != std::process::id() => f(INLINE),
             Self::Global => {
                 assert_may_fan_out();
                 f(query)
             }
             Self::Pool(p) => {
                 assert_may_fan_out();
-                p.0.install(|| f(query))
+                p.pool.install(|| f(query))
             }
         }
     }
 }
 
 /// Workers for a fan-out, or `None` to run inline: `threads` caps the current rayon pool, and
-/// `Some(1)` returns before rayon is touched (so it never creates the global pool).
+/// `Some(1)` returns before rayon is touched (so it never creates the global pool). Also `None` in
+/// a forked child whose parent owns the global pool.
 pub(crate) fn fan_out(threads: Threads) -> Option<usize> {
     if threads == INLINE {
         return None;
     }
     assert_may_fan_out();
+    // A worker's own pool is running; any other thread would use the global one.
+    if rayon::current_thread_index().is_none() && !owns_global_pool() {
+        return None;
+    }
     let pool = rayon::current_num_threads();
     let n = threads.map_or(pool, |k| k.get().min(pool));
     (n > 1).then_some(n)
