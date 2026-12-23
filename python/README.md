@@ -67,6 +67,8 @@ with VerifiedStore.open_or_create("./db", metric="cosine") as store:
     print([h["id"] for h in hits], cert.ties_beyond_k, store.state_hash().hex())
 ```
 
+When several Python threads search one store at once, pass `threads=1` to `search`; the default is for one caller at a time.
+
 Inspect or verify a persisted store from the command line:
 
 ```sh

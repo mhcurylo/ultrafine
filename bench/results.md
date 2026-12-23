@@ -20,13 +20,15 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 
 ## Summary
 
-- Without a filter, ultrafine is faster than the FP32 exact scans of FAISS Flat, Qdrant and pgvector: 3x to 9x on arXiv 1M with
-  all cores (pgvector was measured at 100k only), with 29% of the RAM of FAISS Flat.
+- Without a filter, ultrafine is faster than the FP32 exact scans of FAISS Flat, Qdrant and pgvector. On arXiv 1M with
+  all cores it is 3x to 9x faster for one query at a time and 1.9x to 14x faster in batches of 256 (pgvector was measured at 100k
+  only), with 29% of the RAM of FAISS Flat.
 - HNSW indexes are much faster on arXiv 1M without a filter: from 3.4x (Qdrant server, arm, all cores) to 223x (zvec, Intel,
   one core).
 - With a 1% filter at 1M rows, Qdrant Edge is faster than ultrafine for one query at a time, exact mode included.
 - With as many callers as cores, ultrafine's p99 is 5x to 25x its p50 unless each caller passes `threads=1`.
-- On Intel, unfiltered search was 8% to 24% slower than in the 0.3.2 run. The cause is not known.
+- On Intel, unfiltered search was 8% to 24% slower than in the 0.3.2 run. The VM is the likely cause: engines
+  that did not change slowed down there too (section 10).
 
 ## 1. One query at a time, arXiv 1M x 768
 
@@ -466,9 +468,10 @@ on its own VM, so FAISS Flat is shown as a control. Rows are `VerifiedStore` unl
 | arm | no filter, Q=1, `VerifiedIndex` | 5.60 | 5.27 | -6% | 35.77 | 34.90 | -2% |
 
 - AMD and arm are level or faster.
-- Intel is slower without a filter in all three rows, and FAISS Flat did not slow down to match. In this run the same unfiltered
-  scan took 19.9 ms in one step and 22.2 ms in another on one VM, so part of the change is noise. Telling a regression from noise
-  needs both versions on one Intel VM.
+- Intel is slower without a filter in all three rows. FAISS Flat on arXiv did not slow down to match, but other engines at the
+  same version did, one query at a time with all cores: Qdrant server exact 66.0 to 85.6 ms, Qdrant Edge exact 54.8 to 62.5 ms,
+  FAISS Flat on SIFT 1M 20.6 to 28.6 ms. On AMD and arm those rows are within 5%. This points to the VM. A small regression is not
+  excluded: that needs both versions on one Intel VM. More in [`report-0.4.0.md`](report-0.4.0.md).
 
 ## Reproducing
 

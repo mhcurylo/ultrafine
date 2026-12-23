@@ -22,7 +22,7 @@ ultrafine returns the same ids, in the same order, with the same score bits, for
 - **Reproducible agent retrieval:** The same top-k for the same records, across rebuilds, delete/re-insert churn, compaction, thread counts, or batching—with `state_hash()` to verify store state.
 - **Zero-tuning exact pre-filtered search:** No `M`, `ef_construct`, `hnsw_ef`, or `full_scan_threshold` cliffs to tune. Pre-filtered queries (such as per-tenant RAG with `cluster_by(field)`) are exact relative to the `INT16` reference at any selectivity.
 - **Embedded Rust and local Rig:** `rig-ultrafine` runs in-process with no external server or `protoc` build, coalescing concurrent async `top_n` futures across CPU cores without blocking Tokio worker threads.
-- **Low RAM, no graph to build:** Block-32 `INT8` codes live in RAM with exact `INT16` codes memory-mapped on disk—roughly 3.5× less index RAM than `FP32` flat scans. 1M × 768 builds in 5–13 s on one thread.
+- **Low RAM, no graph to build:** Block-32 `INT8` codes live in RAM with exact `INT16` codes memory-mapped on disk—roughly 3.5× less index RAM than `FP32` flat scans. A 1M × 768 `VerifiedIndex` builds in 8–14 s on one thread.
 - **Exact hybrid search in one dependency:** Dense vector search, exact sparse search (SPLADE, BM25 weights), and exact integer Reciprocal Rank Fusion (`rrf_fuse`) in a single embedded store.
 
 ## How it works
@@ -80,7 +80,19 @@ CI compares searches with golden hashes on Linux `x86_64` and `aarch64`, and on 
 
 All figures come from one run per machine. Small gaps are not significant. Full results: [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md).
 
-ultrafine 0.4.0, arXiv 1M × 768, k = 10, one query at a time, p50 ms, warm page cache:
+Where ultrafine is slow, at 1M vectors:
+
+- **Unfiltered search against HNSW.** Every query scans the whole corpus. HNSW is 3.4x to 29x faster for one query in the table below, and up to 223x faster on one core (zvec, Intel).
+- **One query with a selective filter over scattered rows.** With a 1% filter, Qdrant Edge is 1.4x to 2.5x faster in exact mode and 2x to 10x faster with HNSW. For one tenant's rows in insertion order, its exact mode is 1.4x to 12x faster.
+- **Many Python callers with default threads.** See [Concurrent callers in Python](#concurrent-callers-in-python).
+
+Where it is fast, at 1M vectors:
+
+- **Unfiltered search against other exact scans** (FAISS Flat, Qdrant, Qdrant Edge): 3.1x to 9.3x faster for one query, 1.9x to 14x in batches of 256.
+- **Filtered batches.** With a 1% filter and 256 queries, it is 1.9x to 14x faster than those exact scans. Against Qdrant Edge HNSW it is about 5% slower on Intel and AMD and 2.2x faster on arm.
+- **Large tenants after `cluster_by`.** For tenants of 16k and 65k rows it is 2.6x to 4.2x faster than Qdrant Edge exact.
+
+ultrafine 0.4.0, arXiv 1M × 768, k = 10, one query at a time, p50 ms, warm page cache. `Index RAM` is computed, not measured:
 
 | Workload | Engine | Intel Xeon 8581C, 4 threads | AMD EPYC 9B45, 4 threads | arm Axion, 8 threads | Index RAM | Exact |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
@@ -99,10 +111,56 @@ ultrafine 0.4.0, arXiv 1M × 768, k = 10, one query at a time, p50 ms, warm page
 
 ### Batching
 
-On unfiltered exact scans, single-query latency (Q = 1) is bounded by DRAM bandwidth. Batching (`search_batch` or concurrent `rig-ultrafine` `top_n` calls) scores multiple queries against each `INT8` tile while it sits in L1/L2 cache:
+A single unfiltered query (Q = 1) reads all `INT8` codes from memory. Batching (`search_batch` or concurrent `rig-ultrafine` `top_n` calls) scores multiple queries against each `INT8` tile while it sits in L1/L2 cache:
 
-- **Interactive batches (Q = 8–32):** Amortizes memory traffic and scales cleanly across cores while keeping the `INT8` RAM footprint (arXiv 1M, Q = 8, arm, measured on 0.3.2: 75 QPS on 1 core, 543 on 8).
-- **Large offline query matrices (Q ≥ 256 at d = 768):** `FAISS Flat` dispatches to BLAS `sgemm` (`n_q · d ≥ 128,000`) with full `FP32` RAM and the `P1q` batch rounding drift documented in [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md). On arXiv 1M at Q = 256 it takes 9.13 / 7.57 / 2.64 ms per query on Intel / AMD / arm; ultrafine takes 2.63 / 1.49 / 1.41 ms.
+- **ultrafine:** One pass over the `INT8` codes serves the whole batch. On arXiv 1M, unfiltered, all cores, going from one query at a time to batches of 256 raises QPS from 50 to 380 on Intel, 58 to 672 on AMD and 184 to 711 on arm.
+- **FAISS Flat at large batches (Q ≥ 256 at d = 768):** It dispatches to BLAS `sgemm` (`n_q · d ≥ 128,000`) with full `FP32` RAM and the `P1q` batch rounding drift documented in [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md).
+
+ultrafine 0.4.0, arXiv 1M × 768, k = 10, batches of 256 queries, ms per query. The 1% filter allows every 100th row and is shared by the batch:
+
+| Workload | Engine | Intel Xeon 8581C, 4 threads | AMD EPYC 9B45, 4 threads | arm Axion, 8 threads | Exact |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| Unfiltered | **ultrafine** | 2.63 | 1.49 | 1.41 | `INT16` |
+| | FAISS Flat | 9.13 | 7.57 | 2.64 | `FP32` |
+| | Qdrant 1.20 exact | 18.0 | 12.9 | 12.0 | `FP32` |
+| | Qdrant Edge 0.9 exact | 13.9 | 10.9 | 20.2 | `FP32` |
+| | Qdrant 1.20 HNSW+INT8 | 0.991 | 0.870 | 0.684 | no |
+| | Qdrant Edge 0.9 HNSW+INT8 | 0.633 | 0.654 | 0.802 | no |
+| | zvec 0.9 HNSW+INT8 | 0.103 | 0.082 | 0.084 | no |
+| 1% filter | **ultrafine** | 0.080 | 0.072 | 0.075 | `INT16` |
+| | FAISS Flat | 0.890 | 1.02 | 0.375 | `FP32` |
+| | Qdrant 1.20 exact | 0.500 | 0.442 | 0.489 | `FP32` |
+| | Qdrant Edge 0.9 exact | 0.155 | 0.133 | 0.240 | `FP32` |
+| | Qdrant 1.20 HNSW+INT8 | 0.471 | 0.349 | 0.459 | no |
+| | Qdrant Edge 0.9 HNSW+INT8 | 0.076 | 0.068 | 0.163 | no |
+| | zvec 0.9 HNSW+INT8 | 0.408 | 0.234 | 0.223 | no |
+
+### Rig
+
+`rig-ultrafine` 0.4.0 against `rig-qdrant` 0.47 with a local Qdrant 1.20 server, arXiv 100k × 768, k = 10. `rig-ultrafine` runs in the process and batches concurrent unfiltered queries; `rig-qdrant` calls the server over gRPC. Cells read Intel / AMD / arm:
+
+| Workload | Engine | p50 ms, 1 request | p50 ms, 8 requests | p99 ms, 8 requests | QPS, 8 requests | Exact |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| Unfiltered | **`rig-ultrafine`** | 0.796 / 1.34 / 0.610 | 2.81 / 3.28 / 2.57 | 4.45 / 4.09 / 3.27 | 2,786 / 2,453 / 3,081 | `INT16` |
+| | `rig-qdrant` exact | 24.7 / 7.60 / 8.62 | 53.0 / 30.7 / 15.0 | 80.3 / 46.7 / 22.9 | 151 / 253 / 523 | `FP32` |
+| | `rig-qdrant` HNSW+INT8 | 0.578 / 0.444 / 0.771 | 1.27 / 1.05 / 1.63 | 2.80 / 2.29 / 3.40 | 5,919 / 7,164 / 4,630 | no |
+| 10% filter | **`rig-ultrafine`** | 0.365 / 0.259 / 0.293 | 1.23 / 1.39 / 1.17 | 2.64 / 3.02 / 2.17 | 6,275 / 5,534 / 6,817 | `INT16` |
+| | `rig-qdrant` exact | 2.50 / 1.65 / 1.93 | 5.22 / 3.85 / 3.58 | 9.79 / 7.56 / 6.88 | 1,474 / 2,002 / 2,148 | `FP32` |
+| | `rig-qdrant` HNSW+INT8 | 0.578 / 0.387 / 0.672 | 1.15 / 0.889 / 1.42 | 2.49 / 1.93 / 3.08 | 6,506 / 8,438 / 5,312 | no |
+| 1% filter | **`rig-ultrafine`** | 0.322 / 0.297 / 0.289 | 0.739 / 0.743 / 0.717 | 1.45 / 1.45 / 1.21 | 10,530 / 10,409 / 10,863 | `INT16` |
+| | `rig-qdrant` exact | 0.428 / 0.157 / 0.377 | 0.781 / 0.401 / 0.704 | 1.76 / 0.924 / 1.39 | 9,487 / 18,370 / 10,709 | `FP32` |
+| | `rig-qdrant` HNSW+INT8 | 0.265 / 0.125 / 0.302 | 0.504 / 0.296 / 0.552 | 1.11 / 0.691 / 1.10 | 14,775 / 24,737 / 13,639 | no |
+
+At 8 requests without a filter, `rig-ultrafine` serves 5.9x to 18x the QPS of `rig-qdrant` exact, but HNSW serves 1.5x to 2.9x the QPS of `rig-ultrafine`. With a 1% filter HNSW serves 1.3x to 2.4x as many, and `rig-qdrant` exact is level on arm, 10% behind on Intel and 1.8x ahead on AMD.
+
+### Concurrent callers in Python
+
+When several Python threads search one store at once, pass `threads=1` to `search`. The default is for one caller: it fans a scan of 8,192 or more candidates out over a pool that all callers share. arXiv 1M × 768, unfiltered, one caller per core, Intel / AMD / arm:
+
+| `threads` | p50 ms | p99 ms | QPS |
+| :--- | ---: | ---: | ---: |
+| `1` | 80.2 / 34.3 / 36.6 | 81.2 / 52.0 / 40.1 | 50 / 113 / 215 |
+| default | 59.0 / 51.9 / 16.2 | 334 / 276 / 403 | 51 / 58 / 193 |
 
 ## Supported platforms
 
@@ -212,7 +270,7 @@ During `0.x`, on-disk store formats may change between minor releases. A build o
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
-- Exact scan: O(n) — search cost grows linearly with the corpus. Around 100k vectors the fastest HNSW indexes are 1.1 to 25 times faster, and at 1M vectors 4 to more than 200 times faster, depending on the engine and thread count, but approximate and dependent on insertion history.
+- Exact scan: O(n) — search cost grows linearly with the corpus. For one unfiltered query, the Qdrant and zvec HNSW indexes we measured are 1.5 to 16 times faster at 100k vectors and 3.4 to 223 times faster at 1M, depending on the engine, CPU and thread count, but approximate and dependent on insertion history.
 - Results are exact relative to the `INT16` reference vectors, not the original `FP32` floats.
 - Sparse search reads every posting of every query term, so cost grows linearly with the posting lists it touches.
 

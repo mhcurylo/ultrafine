@@ -100,6 +100,9 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
     works without a separate docstore. `node.ref_doc_id` maps to the native `doc_id`, giving
     1:N cascade deletes and `doc_ids` query restriction. A node id that is not itself a record id
     (a decimal or a lowercase hyphenated UUID) is stored under `record_id_from_name(node_id)`.
+
+    `aquery` runs each search on its own thread. For concurrent queries pass a store opened with
+    `threads=1` as `verified_store`: by default all searches share one pool and queue in it.
     """
 
     stores_text: bool = True

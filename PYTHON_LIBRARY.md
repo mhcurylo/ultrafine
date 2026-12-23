@@ -95,6 +95,8 @@ hits, cert = store.search(embed(["query"])[0], k=5)
 
 **Threads.** `threads=` on every constructor sets the store's budget: `None` (default) uses rayon's global pool, `1` runs every scan on the calling thread and spawns no threads (`fork`-safe), `n > 1` starts one pool of `n` threads once. `threads=` on `search` / `search_batch` / `search_hybrid` / `search_mmr` caps a single call's share (`1`: inline). Results are bit-identical across all thread settings, and the GIL is released during every search.
 
+The default is for one caller at a time. When several Python threads search one store at once, pass `threads=1` to each `search`: by default a scan of 8,192 or more candidates fans out over the pool that all callers share, and a query can wait for the scans of others. `threads=1` on the constructor does the same for every search, but `search_batch` then runs on one thread too. When the queries are available together, use `search_batch` with the default threads.
+
 ### Sparse & Exact Hybrid Search (`search_sparse`, `search_hybrid`, `rrf_fuse`)
 
 ```python
@@ -162,7 +164,7 @@ python -m ultrafine_vec inspect ./db --verify --json
 The adapters take and return any string id. One that is not itself a record id is stored under `record_id_from_name(id)`, which is the id the backing `VerifiedStore` shows.
 
 - **LangChain:** `ultrafine_vec.integrations.langchain.UltrafineVectorStore` (`pip install "ultrafine-vec[langchain]"`) — passes `VectorStoreIntegrationTests`; `as_retriever()` gives a `VectorStoreRetriever`, and `.client` is the backing `VerifiedStore`.
-- **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`.
+- **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`. `aquery` runs each search on its own thread, so for concurrent queries pass a store opened with `threads=1` as `verified_store`.
 - **Mem0:** `ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore` (`pip install "ultrafine-vec[mem0]"`) — 11-method `VectorStoreBase` + `search_batch`, strict no-upsert `update`, WAL-logged writes, enhanced filter dict, and `[0, 1]` score normalization.
 - **Rig (Rust):** `rig-ultrafine` (`cargo add rig-ultrafine`) — `InsertDocuments`, `VectorStoreIndex`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`.
 

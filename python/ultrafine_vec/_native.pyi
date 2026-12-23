@@ -342,7 +342,8 @@ class VerifiedStore:
     pool, ``1`` runs every scan on the calling thread and never starts a thread (fork-safe),
     ``n > 1`` starts one pool of ``n`` threads for this store (not fork-safe). ``threads`` on a
     search caps that query's share of the budget (``1``: inline). ``0`` raises
-    ``UltrafineValueError``.
+    ``UltrafineValueError``. The default is for one caller at a time: when several Python threads
+    search at once, pass ``threads=1`` to each search, or their scans queue in the shared pool.
 
     ``mmap`` (directory stores) maps the ``INT16`` exact rows instead of reading them into
     memory. ``durability`` (writable directory stores) is ``"wal"`` or ``"manual"``; see
