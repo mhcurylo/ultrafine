@@ -31,14 +31,14 @@ private theorem v_int_mul_assoc_ofNat (a b : Int) (n : Nat) :
     have hs : Int.ofNat (n + 1) = Int.ofNat n + 1 := rfl
     rw [hs, int_mul_add (a * b), int_mul_add b, int_mul_add a, ih, v_int_mul_one, v_int_mul_one]
 
-private theorem v_int_mul_assoc (a b c : Int) : (a * b) * c = a * (b * c) := by
+theorem v_int_mul_assoc (a b c : Int) : (a * b) * c = a * (b * c) := by
   cases c with
   | ofNat n => exact v_int_mul_assoc_ofNat a b n
   | negSucc n =>
     have hc : Int.negSucc n = -(Int.ofNat (n + 1)) := rfl
     rw [hc, ← int_mul_neg (a * b), ← int_mul_neg b, ← int_mul_neg a, v_int_mul_assoc_ofNat]
 
-private theorem v_int_mul_left_comm (a b c : Int) : a * (b * c) = b * (a * c) := by
+theorem v_int_mul_left_comm (a b c : Int) : a * (b * c) = b * (a * c) := by
   rw [← v_int_mul_assoc, int_mul_comm a b, v_int_mul_assoc]
 
 private theorem v_nat_le_of_sq_le_sq {a b : Nat} (h : a * a ≤ b * b) : a ≤ b := by
@@ -155,6 +155,30 @@ theorem trackedDotBothL2_sound (q qHat dTrue dHat : List Int)
     rw [Nat.add_comm (qResBound * dHatBound) (qBound * rBound)]
     exact Nat.add_le_add h1 h2
   exact Nat.le_trans htri hsum
+
+/-- The score `⟨qHat, dHat⟩` is at most `(‖q‖ + ‖q - qHat‖) · ‖dHat‖`, each norm replaced by a
+    `Nat` upper bound. -/
+theorem score_natAbs_le (q qHat dHat : List Int) (qBound qResBound dHatBound : Nat)
+    (hqd : SameLen q dHat) (hqq : SameLen q qHat)
+    (hqb : normSqNat q ≤ qBound * qBound)
+    (hqrb : normSqNat (vecSub q qHat) ≤ qResBound * qResBound)
+    (hdhb : normSqNat dHat ≤ dHatBound * dHatBound) :
+    (exactDot qHat dHat).natAbs ≤ (qBound + qResBound) * dHatBound := by
+  have h1 : (exactDot q dHat).natAbs ≤ qBound * dHatBound :=
+    v_sq_bound_of_mul_sq (cauchy_schwarz_nat hqd) hqb hdhb
+  have h2 : (exactDot (vecSub q qHat) dHat).natAbs ≤ qResBound * dHatBound :=
+    v_sq_bound_of_mul_sq
+      (cauchy_schwarz_nat (SameLen.symm (SameLen.vecSub_left (SameLen.symm hqd) hqq)))
+      hqrb hdhb
+  have hsplit : exactDot qHat dHat = exactDot q dHat + -exactDot (vecSub q qHat) dHat := by
+    have h := int_sub_add_cancel (exactDot q dHat) (exactDot qHat dHat)
+    rw [← exactDot_sub_left hqq hqd] at h
+    rw [← h, int_add_comm (exactDot (vecSub q qHat) dHat)]
+    exact (int_add_sub_cancel _ _).symm
+  have htri := int_natAbs_add_le (exactDot q dHat) (-exactDot (vecSub q qHat) dHat)
+  rw [← hsplit, int_natAbs_neg] at htri
+  rw [nat_add_mul]
+  exact Nat.le_trans htri (Nat.add_le_add h1 h2)
 
 /-! ## Shifted-Code Vertical Block Dot Exactness -/
 

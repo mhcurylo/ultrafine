@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use ultrafine_vec::simd::{
-    BatchQuery, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16_with_tier,
-    dot_i16_le_bytes_with_tier, score_filtered_tracked_with_tier,
+    BatchQuery, EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
+    dot_i16_i16_with_tier, dot_i16_le_bytes_with_tier, score_filtered_tracked_with_tier,
     score_tiles_batch_tracked_with_tier, score_tiles_tracked_with_tier,
 };
 use ultrafine_vec::{
@@ -780,14 +780,27 @@ fn kernels_match_scalar_on_extreme_inputs() {
                     q_res_l2: q.res,
                 })
                 .collect();
-            let mut outs = vec![vec![(0i64, 0u64); valid]; qs.len()];
-            let mut refs: Vec<&mut [(i64, u64)]> = outs.iter_mut().map(Vec::as_mut_slice).collect();
-            score_tiles_batch_tracked_with_tier(
-                tier, start, nt, valid, n_blocks, &codes, &zps, &steps, &r_l2, &d_hat, &views,
-                &mut refs,
-            );
-            for (o, w) in outs.iter().zip(&want) {
+            let batch = |width| {
+                let mut outs = vec![vec![(0i64, 0u64); valid]; qs.len()];
+                let mut refs: Vec<&mut [(i64, u64)]> =
+                    outs.iter_mut().map(Vec::as_mut_slice).collect();
+                score_tiles_batch_tracked_with_tier(
+                    tier, width, start, nt, valid, n_blocks, &codes, &zps, &steps, &r_l2, &d_hat,
+                    &views, &mut refs,
+                );
+                outs
+            };
+            for (o, w) in batch(EpilogueWidth::I64).iter().zip(&want) {
                 assert!(*o == w.0, "seed {seed} {tier:?} batch");
+            }
+            // The `i32` epilogue is the exact score modulo 2^32, whatever wraps on the way.
+            for (o, w) in batch(EpilogueWidth::I32).iter().zip(&want) {
+                let same =
+                    |(a, b): (&(i64, u64), &(i64, u64))| a.0 as i32 == b.0 as i32 && a.1 == b.1;
+                assert!(
+                    o.iter().zip(&w.0).all(same),
+                    "seed {seed} {tier:?} i32 batch"
+                );
             }
         }
         let len = r.below(200);

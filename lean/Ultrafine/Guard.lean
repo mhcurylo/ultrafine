@@ -4,6 +4,7 @@ import Ultrafine.Guard.TopK
 import Ultrafine.Guard.Shift
 import Ultrafine.Guard.Metric
 import Ultrafine.Guard.Vertical
+import Ultrafine.Guard.Wrap
 import Ultrafine.Guard.Rrf
 import Ultrafine.Guard.TieClass
 import Ultrafine.Guard.MetricCheck

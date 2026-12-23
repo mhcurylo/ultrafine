@@ -5,8 +5,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::time::Instant;
 use ultrafine_vec::simd::{
-    BatchQuery, BatchQueryPack, MAX_BATCH_Q, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES,
-    TILE_DOCS, score_tiles_batch_tracked_with_tier, score_tiles_tracked_with_tier,
+    BatchQuery, BatchQueryPack, EpilogueWidth, MAX_BATCH_Q, QUADS_PER_BLOCK, SimdTier,
+    TILE_BLOCK_BYTES, TILE_DOCS, score_tiles_batch_tracked_with_tier,
+    score_tiles_tracked_with_tier,
 };
 
 struct CountingAlloc;
@@ -161,6 +162,7 @@ fn single(
 
 fn batch(
     tier: SimdTier,
+    width: EpilogueWidth,
     t: &Tiles,
     start: usize,
     nt: usize,
@@ -172,6 +174,7 @@ fn batch(
     let mut refs: Vec<&mut [(i64, u64)]> = outs.iter_mut().map(|o| o.as_mut_slice()).collect();
     score_tiles_batch_tracked_with_tier(
         tier,
+        width,
         start,
         nt,
         valid,
@@ -212,6 +215,44 @@ fn batch_packed(
     (outs, allocs)
 }
 
+const WIDTHS: [EpilogueWidth; 2] = [EpilogueWidth::I64, EpilogueWidth::I32];
+
+/// `got` is what a kernel of `width` may return for the exact pairs `want`: at `I32`, a score
+/// outside `[-2^31, 2^31)` may be off by a multiple of `2^32`.
+fn matches(width: EpilogueWidth, got: &[(i64, u64)], want: &[(i64, u64)]) -> bool {
+    got.len() == want.len()
+        && got.iter().zip(want).all(|(g, w)| {
+            let wraps = width == EpilogueWidth::I32 && i32::try_from(w.0).is_err();
+            g.1 == w.1 && (g.0 == w.0 || wraps && g.0 as i32 == w.0 as i32)
+        })
+}
+
+#[test]
+fn epilogue_width_is_i32_exactly_when_the_score_bound_fits() {
+    let q = |q_l2, q_res_l2| BatchQuery {
+        q_i8: &[],
+        q_quads: &[],
+        q_scales: &[],
+        qhat_sums: &[],
+        bias_128: &[],
+        q_l2,
+        q_res_l2,
+    };
+    let of = |qs: &[BatchQuery<'_>], d| EpilogueWidth::for_norms(qs, d);
+    // (2^15 + 2^15) * 2^15 = 2^31 is the first bound that does not fit.
+    let edge = q(1 << 15, 1 << 15);
+    assert_eq!(of(&[edge], (1 << 15) - 1), EpilogueWidth::I32);
+    assert_eq!(of(&[edge], 1 << 15), EpilogueWidth::I64);
+    // Either norm alone can cross the bound, and one query is enough.
+    let unit = q(32767, 300);
+    assert_eq!(of(&[unit, unit], 32900), EpilogueWidth::I32);
+    assert_eq!(of(&[unit, q(1 << 17, 0)], 32900), EpilogueWidth::I64);
+    assert_eq!(of(&[unit, q(0, 1 << 17)], 32900), EpilogueWidth::I64);
+    // No overflow at the ends of the types.
+    assert_eq!(of(&[q(u64::MAX, u64::MAX)], u32::MAX), EpilogueWidth::I64);
+    assert_eq!(of(&[], u32::MAX), EpilogueWidth::I32);
+}
+
 #[test]
 fn batch_kernel_is_bit_identical_to_single_query_kernel() {
     let tiers = SimdTier::supported();
@@ -222,8 +263,8 @@ fn batch_kernel_is_bit_identical_to_single_query_kernel() {
         for nq in 0..=MAX_BATCH_Q {
             let qs: Vec<Q> = (0..nq).map(|_| query(&mut rng, n_blocks)).collect();
             let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
-            for &tier in &tiers {
-                let pack = BatchQueryPack::new(tier, t.n_blocks, &views);
+            for (tier, width) in tiers.iter().flat_map(|&t| WIDTHS.map(|w| (t, w))) {
+                let pack = BatchQueryPack::new(tier, width, t.n_blocks, &views);
                 assert_eq!(pack.len(), nq);
                 assert_eq!(pack.is_empty(), nq == 0);
                 // Full range, a ragged tail (valid not a multiple of 4 or 16), an offset start,
@@ -241,17 +282,14 @@ fn batch_kernel_is_bit_identical_to_single_query_kernel() {
                         "BatchQueryPack::score_tiles_tracked allocated {allocs} times on {tier:?} (nq={nq}, valid={valid})"
                     );
                     for (q, g) in qs.iter().zip(&got) {
-                        assert_eq!(
-                            *g,
-                            single(SimdTier::scalar(), &t, start, nt, valid, q),
-                            "{tier:?}"
-                        );
-                        assert_eq!(*g, single(tier, &t, start, nt, valid, q), "{tier:?}");
+                        let want = single(SimdTier::scalar(), &t, start, nt, valid, q);
+                        assert_eq!(single(tier, &t, start, nt, valid, q), want, "{tier:?}");
+                        assert!(matches(width, g, &want), "{tier:?} {width:?}");
                     }
                 }
                 if n_blocks == 24 && (nq == 0 || nq == 3 || nq == MAX_BATCH_Q) {
                     assert_eq!(
-                        got_oneshot(tier, &t, 0, 5, 71, &qs),
+                        batch(tier, width, &t, 0, 5, 71, &qs),
                         batch_packed(&pack, &t, 0, 5, 71).0
                     );
                 }
@@ -262,36 +300,22 @@ fn batch_kernel_is_bit_identical_to_single_query_kernel() {
     let t65 = tiles(&mut rng, 1, 65);
     let qs65: Vec<Q> = (0..2).map(|_| query(&mut rng, 65)).collect();
     let views65: Vec<BatchQuery<'_>> = qs65.iter().map(view).collect();
-    for &tier in &tiers {
-        let pack = BatchQueryPack::new(tier, t65.n_blocks, &views65);
+    for (tier, width) in tiers.iter().flat_map(|&t| WIDTHS.map(|w| (t, w))) {
+        let pack = BatchQueryPack::new(tier, width, t65.n_blocks, &views65);
         let (got, allocs) = batch_packed(&pack, &t65, 0, 1, TILE_DOCS);
         assert_eq!(allocs, 0, "65-block batch allocated on {tier:?}");
         for (q, g) in qs65.iter().zip(&got) {
-            assert_eq!(
-                *g,
-                single(SimdTier::scalar(), &t65, 0, 1, TILE_DOCS, q),
-                "{tier:?}"
-            );
-            assert_eq!(*g, single(tier, &t65, 0, 1, TILE_DOCS, q), "{tier:?}");
+            let want = single(SimdTier::scalar(), &t65, 0, 1, TILE_DOCS, q);
+            assert_eq!(single(tier, &t65, 0, 1, TILE_DOCS, q), want, "{tier:?}");
+            assert!(matches(width, g, &want), "{tier:?} {width:?}");
         }
     }
-}
-
-fn got_oneshot(
-    tier: SimdTier,
-    t: &Tiles,
-    start: usize,
-    nt: usize,
-    valid: usize,
-    qs: &[Q],
-) -> Vec<Vec<(i64, u64)>> {
-    batch(tier, t, start, nt, valid, qs)
 }
 
 #[test]
 #[ignore = "throughput kill test; run in release with --ignored --nocapture"]
 fn batch_kernel_throughput_kill_test() {
-    let tier = SimdTier::detect();
+    let (tier, width) = (SimdTier::detect(), EpilogueWidth::I32);
     let n_blocks = 24; // 768 dims
     for &n_docs in &[100_000usize, 1_000_000] {
         let mut rng = Lcg(11);
@@ -301,7 +325,7 @@ fn batch_kernel_throughput_kill_test() {
             .map(|_| query(&mut rng, n_blocks))
             .collect();
         let reps = if n_docs > 200_000 { 3 } else { 20 };
-        let _ = batch(tier, &t, 0, nt, n_docs, &qs[..1]);
+        let _ = batch(tier, width, &t, 0, nt, n_docs, &qs[..1]);
         let t0 = Instant::now();
         for _ in 0..reps {
             for q in &qs {
@@ -315,7 +339,7 @@ fn batch_kernel_throughput_kill_test() {
             let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
             let packs: Vec<BatchQueryPack<'_>> = views
                 .chunks(bq)
-                .map(|chunk| BatchQueryPack::new(tier, n_blocks, chunk))
+                .map(|chunk| BatchQueryPack::new(tier, width, n_blocks, chunk))
                 .collect();
             let t0 = Instant::now();
             for _ in 0..reps {
@@ -373,7 +397,7 @@ fn batch_kernel_throughput_kill_test() {
         for &bq in &[1usize, 2, 4, 8] {
             let packs: Vec<BatchQueryPack<'_>> = views
                 .chunks(bq)
-                .map(|chunk| BatchQueryPack::new(tier, n_blocks, chunk))
+                .map(|chunk| BatchQueryPack::new(tier, width, n_blocks, chunk))
                 .collect();
             let t0 = Instant::now();
             for _ in 0..reps {

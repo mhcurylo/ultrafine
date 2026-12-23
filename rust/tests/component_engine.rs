@@ -1071,6 +1071,33 @@ fn component_build_rejects_rows_and_mmap_keeps_existing_file() {
 
 /// Codes at `i16::MIN` / `i16::MAX` (the dot of two `i16::MIN` codes overflows a 32-bit lane
 /// pair-sum) give the scalar brute-force scores, ordered by (score desc, slot asc).
+/// Raw `i16` rows are not unit vectors: their scores against unit queries pass `2^31`, where an
+/// `i32` batch epilogue would wrap. Batches must still equal single searches.
+#[test]
+fn search_batch_over_raw_i16_rows_beyond_the_i32_score_range() {
+    let (n, dim) = (200usize, 64usize);
+    let unit = gen_unit_f32(n, dim, 0xA11CE);
+    // Row norms from about 2^15 to 2^18.
+    let docs: Vec<i16> = unit
+        .chunks(dim)
+        .enumerate()
+        .flat_map(|(i, row)| {
+            let peak = row.iter().fold(0f32, |m, x| m.max(x.abs()));
+            let gain = if i % 2 == 0 { 32767.0 / peak } else { 32767.0 };
+            row.iter().map(move |x| (x * gain) as i16)
+        })
+        .chain(std::iter::repeat_n(i16::MAX, dim))
+        .collect();
+    let idx = VerifiedIndex::from_i16_in_memory(dim, docs).unwrap();
+    let mut queries = vec![1f32; dim];
+    queries.extend(gen_unit_f32(10, dim, 0xB0B));
+    let top = idx.search_f32(&queries[..dim], 1, INLINE).unwrap();
+    assert!(top.raw_scores_i64[0] > 1 << 32);
+    for k in [1, 10, n] {
+        check_batch_parity(&idx, &queries, dim, k);
+    }
+}
+
 #[test]
 fn search_i16_with_extreme_codes_equals_scalar_brute_force() {
     let dim = 64usize;

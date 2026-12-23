@@ -5,7 +5,7 @@
 
 use super::avx2::accum_subtile4_avx2;
 use super::batch::avx2::store_subtile_batch;
-use super::batch::{BatchQuery, MAX_BATCH_Q};
+use super::batch::{BatchQuery, EpilogueWidth, MAX_BATCH_Q};
 use super::tile::prefetch_read_l1;
 use super::{
     QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SUBTILE_DOCS, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
@@ -15,6 +15,22 @@ use super::{
 /// How far ahead of the block being scored a full scan hints, in tile code bytes. Shorter leaves
 /// Xeon 8581C waiting on DRAM; at 3 KiB, four EPYC 9B45 threads at the memory limit get slower.
 const SCAN_PREFETCH_BYTES: usize = 2048;
+
+/// Hint the codes and metadata `ahead` code bytes past block `b` of the tile at `tc` / `tz` / `ts`.
+#[inline(always)]
+fn prefetch_block_ahead(tc: *const i8, tz: *const i16, ts: *const u16, b: usize, ahead: usize) {
+    // `wrapping_add`: near the end of the arrays the hinted addresses lie past them.
+    let codes = tc.cast::<u8>().wrapping_add(b * TILE_BLOCK_BYTES + ahead);
+    for line in 0..TILE_BLOCK_BYTES / 64 {
+        prefetch_read_l1(codes.wrapping_add(line * 64));
+    }
+    // One 64-byte line of each metadata array covers two blocks.
+    if b.is_multiple_of(2) {
+        let meta = (b + ahead / TILE_BLOCK_BYTES) * TILE_DOCS;
+        prefetch_read_l1(tz.wrapping_add(meta).cast());
+        prefetch_read_l1(ts.wrapping_add(meta).cast());
+    }
+}
 
 #[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_i16_avx512(a: &[i16], b: &[i16]) -> i64 {
@@ -178,16 +194,7 @@ pub(super) unsafe fn score_tile_sdot_avx512vnni<const AHEAD: usize>(
 
             let p0 = cp_base.add(b * TILE_BLOCK_BYTES);
             if AHEAD != 0 {
-                // `wrapping_add`: near the end of the arrays the hinted addresses lie past them.
-                for line in 0..TILE_BLOCK_BYTES / 64 {
-                    prefetch_read_l1(p0.cast::<u8>().wrapping_add(AHEAD + line * 64));
-                }
-                // One 64-byte line of each metadata array covers two blocks.
-                if b.is_multiple_of(2) {
-                    let meta = (b + AHEAD / TILE_BLOCK_BYTES) * TILE_DOCS;
-                    prefetch_read_l1(zp_base.wrapping_add(meta).cast());
-                    prefetch_read_l1(sp_base.wrapping_add(meta).cast());
-                }
+                prefetch_block_ahead(cp_base, zp_base, sp_base, b, AHEAD);
             }
             let d0 = subtile_dpbusd_avx512vnni(p0, q_lo, q_hi, mask_80);
             let d1 = subtile_dpbusd_avx512vnni(p0.add(SUBTILE_BLOCK_BYTES), q_lo, q_hi, mask_80);
@@ -571,28 +578,60 @@ pub(super) unsafe fn score_filtered_tracked_avx512vnni(
     }
 }
 
-/// Packed AVX-512 VNNI query data for up to 4 queries in block-major order:
-/// - `tbl[(b * nq + q) * 2 + h]` holds query `q`'s quads `4h..4h+4` of block `b`, one quad per 128-bit lane;
-/// - `q_scales[b * nq + q]` and `qhat_sums[b * nq + q]` hold query `q`'s per-block scale and sum.
-struct Avx512GroupTable {
-    tbl: Vec<core::arch::x86_64::__m512i>,
-    q_scales: Vec<i32>,
-    qhat_sums: Vec<i32>,
+/// Fold four 4-doc `dpbusd` accumulators into the 16 `i32` dot sums of a tile, in lane order.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[inline]
+unsafe fn dpbusd_quad_to_dot16(
+    dp0: core::arch::x86_64::__m512i,
+    dp1: core::arch::x86_64::__m512i,
+    dp2: core::arch::x86_64::__m512i,
+    dp3: core::arch::x86_64::__m512i,
+) -> core::arch::x86_64::__m512i {
+    use core::arch::x86_64::{_mm512_add_epi32, _mm512_shuffle_i32x4};
+    let s01 = _mm512_add_epi32(
+        _mm512_shuffle_i32x4::<0x88>(dp0, dp1),
+        _mm512_shuffle_i32x4::<0xDD>(dp0, dp1),
+    );
+    let s23 = _mm512_add_epi32(
+        _mm512_shuffle_i32x4::<0x88>(dp2, dp3),
+        _mm512_shuffle_i32x4::<0xDD>(dp2, dp3),
+    );
+    _mm512_add_epi32(
+        _mm512_shuffle_i32x4::<0x88>(s01, s23),
+        _mm512_shuffle_i32x4::<0xDD>(s01, s23),
+    )
 }
 
-/// Pre-packed query table(s) for [`score_tiles_batch_avx512vnni`]; `Q >= 5` splits into two
-/// balanced `<= 4`-query groups (`g0`, `g1`) processed back-to-back per tile in 1-pass kernels.
-pub(super) struct Avx512BatchTable {
-    g0: Avx512GroupTable,
-    g1: Option<Avx512GroupTable>,
+/// Packed AVX-512 VNNI query data of one kernel pass in block-major order:
+/// - `tbl[(b * nq + q) * 2 + h]` holds query `q`'s quads `4h..4h+4` of block `b`, one quad per 128-bit lane;
+/// - `q_scales[b * nq + q]` holds query `q`'s per-block scale;
+/// - `zp_weights[b * nq + q]` is what the zero points are multiplied by: `qhat_sums` for the `i64`
+///   kernels, the unscaled code sum `q_sum` for the `i32` kernels.
+pub(super) struct Avx512GroupTable {
+    tbl: Vec<core::arch::x86_64::__m512i>,
+    q_scales: Vec<i32>,
+    zp_weights: Vec<i32>,
+}
+
+/// Pre-packed query table(s) for [`score_tiles_batch_avx512vnni`].
+pub(super) enum Avx512BatchTable {
+    /// One pass per tile for every `Q`: a tile's 16 accumulators fit one ZMM per query.
+    I32(Avx512GroupTable),
+    /// Two ZMM accumulators per query: `Q >= 5` splits into two balanced `<= 4`-query groups
+    /// processed back-to-back per tile.
+    I64(Avx512GroupTable, Option<Avx512GroupTable>),
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
-unsafe fn pack_group_avx512vnni(n_blocks: usize, queries: &[BatchQuery<'_>]) -> Avx512GroupTable {
+unsafe fn pack_group_avx512vnni(
+    width: EpilogueWidth,
+    n_blocks: usize,
+    queries: &[BatchQuery<'_>],
+) -> Avx512GroupTable {
     let n_entries = queries.len() * n_blocks;
     let mut tbl = Vec::with_capacity(n_entries * 2);
     let mut q_scales = Vec::with_capacity(n_entries);
-    let mut qhat_sums = Vec::with_capacity(n_entries);
+    let mut zp_weights = Vec::with_capacity(n_entries);
     unsafe {
         for b in 0..n_blocks {
             let boff = b * QUADS_PER_BLOCK;
@@ -601,32 +640,34 @@ unsafe fn pack_group_avx512vnni(n_blocks: usize, queries: &[BatchQuery<'_>]) -> 
                 tbl.push(m512_q_quads(qq[0], qq[1], qq[2], qq[3]));
                 tbl.push(m512_q_quads(qq[4], qq[5], qq[6], qq[7]));
                 q_scales.push(*q.q_scales.get_unchecked(b));
-                qhat_sums.push(*q.qhat_sums.get_unchecked(b));
+                zp_weights.push(match width {
+                    // `bias_128 = 128 * q_sum`.
+                    EpilogueWidth::I32 => *q.bias_128.get_unchecked(b) >> 7,
+                    EpilogueWidth::I64 => *q.qhat_sums.get_unchecked(b),
+                });
             }
         }
     }
     Avx512GroupTable {
         tbl,
         q_scales,
-        qhat_sums,
+        zp_weights,
     }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
-unsafe fn pack_batch_avx512vnni(n_blocks: usize, queries: &[BatchQuery<'_>]) -> Avx512BatchTable {
-    let nq = queries.len();
-    unsafe {
-        if nq <= 4 {
-            Avx512BatchTable {
-                g0: pack_group_avx512vnni(n_blocks, queries),
-                g1: None,
-            }
-        } else {
-            let split = nq.div_ceil(2);
-            Avx512BatchTable {
-                g0: pack_group_avx512vnni(n_blocks, &queries[..split]),
-                g1: Some(pack_group_avx512vnni(n_blocks, &queries[split..])),
-            }
+unsafe fn pack_batch_avx512vnni(
+    width: EpilogueWidth,
+    n_blocks: usize,
+    queries: &[BatchQuery<'_>],
+) -> Avx512BatchTable {
+    let pack = |qs| unsafe { pack_group_avx512vnni(width, n_blocks, qs) };
+    match width {
+        EpilogueWidth::I32 => Avx512BatchTable::I32(pack(queries)),
+        EpilogueWidth::I64 if queries.len() <= 4 => Avx512BatchTable::I64(pack(queries), None),
+        EpilogueWidth::I64 => {
+            let (q0, q1) = queries.split_at(queries.len().div_ceil(2));
+            Avx512BatchTable::I64(pack(q0), Some(pack(q1)))
         }
     }
 }
@@ -636,12 +677,13 @@ unsafe fn pack_batch_avx512vnni(n_blocks: usize, queries: &[BatchQuery<'_>]) -> 
 #[inline]
 pub(super) fn try_pack_batch_avx512vnni(
     tier: SimdTier,
+    width: EpilogueWidth,
     n_blocks: usize,
     queries: &[BatchQuery<'_>],
 ) -> Option<Avx512BatchTable> {
     if matches!(tier.kind(), TierKind::Avx512Vnni) {
         // SAFETY: `tier` is a sealed `SimdTier`, so AVX-512F/BW/VL/VNNI are present on this CPU.
-        Some(unsafe { pack_batch_avx512vnni(n_blocks, queries) })
+        Some(unsafe { pack_batch_avx512vnni(width, n_blocks, queries) })
     } else {
         None
     }
@@ -671,7 +713,7 @@ macro_rules! define_batch_avx512vnni_1pass {
                 let mask_80 = _mm512_set1_epi8(-128);
                 let tbl_ptr = table.tbl.as_ptr();
                 let scales_ptr = table.q_scales.as_ptr();
-                let sums_ptr = table.qhat_sums.as_ptr();
+                let sums_ptr = table.zp_weights.as_ptr();
                 let mut vals = [[0i64; TILE_DOCS]; $q];
                 for t in 0..n_tiles {
                     let tile = start_tile + t;
@@ -683,6 +725,7 @@ macro_rules! define_batch_avx512vnni_1pass {
                         let mut $acc_hi = _mm512_setzero_si512();
                     )+
                     for b in 0..n_blocks {
+                        prefetch_block_ahead(tc, tz, ts, b, SCAN_PREFETCH_BYTES);
                         let p0 = tc.add(b * TILE_BLOCK_BYTES);
                         let p1 = p0.add(SUBTILE_BLOCK_BYTES);
                         let c0_lo = _mm512_xor_si512(_mm512_loadu_si512(p0 as *const __m512i), mask_80);
@@ -817,6 +860,159 @@ define_batch_avx512vnni_1pass!(
     ]
 );
 
+/// `i32` counterpart of `define_batch_avx512vnni_1pass!`: one ZMM accumulates a tile's 16 scores
+/// modulo `2^32` (see [`EpilogueWidth`]). The scale is factored out of the block term,
+/// `scale * (step * dot + zp * q_sum)`; `vpdpwssd` adds `zp * q_sum` exactly, because the zero
+/// point is zero-extended and `|q_sum| <= 32 * 128`.
+macro_rules! define_batch_avx512vnni_i32 {
+    ($fn_name:ident, $q:literal, [$(($idx:tt, $acc:ident)),+ $(,)?]) => {
+        #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+        #[inline(never)]
+        unsafe fn $fn_name(
+            start_tile: usize,
+            n_tiles: usize,
+            valid_docs: usize,
+            n_blocks: usize,
+            tile_codes: &[i8],
+            tile_zps: &[i16],
+            tile_steps: &[u16],
+            r_l2: &[u32],
+            d_hat_l2: &[u32],
+            queries: &[BatchQuery<'_>],
+            table: &Avx512GroupTable,
+            outs: &mut [&mut [(i64, u64)]],
+        ) {
+            use core::arch::x86_64::{__m256i, __m512i, _mm256_loadu_si256, _mm512_add_epi32, _mm512_castsi512_si256, _mm512_cvtepi32_epi64, _mm512_cvtepu16_epi32, _mm512_dpbusd_epi32, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_loadu_si512, _mm512_mullo_epi32, _mm512_set1_epi8, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_storeu_si512, _mm512_xor_si512};
+            unsafe {
+                let mask_80 = _mm512_set1_epi8(-128);
+                let zero = _mm512_setzero_si512();
+                let tbl_ptr = table.tbl.as_ptr();
+                let scales_ptr = table.q_scales.as_ptr();
+                let sums_ptr = table.zp_weights.as_ptr();
+                let mut vals = [0i64; TILE_DOCS];
+                for t in 0..n_tiles {
+                    let tile = start_tile + t;
+                    let tc = tile_codes.as_ptr().add(tile * n_blocks * TILE_BLOCK_BYTES);
+                    let tz = tile_zps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+                    let ts = tile_steps.as_ptr().add(tile * n_blocks * TILE_DOCS);
+                    $(let mut $acc = zero;)+
+                    for b in 0..n_blocks {
+                        prefetch_block_ahead(tc, tz, ts, b, SCAN_PREFETCH_BYTES);
+                        let p = tc.add(b * TILE_BLOCK_BYTES);
+                        let code = |i: usize| {
+                            _mm512_xor_si512(_mm512_loadu_si512(p.add(i * 64) as *const __m512i), mask_80)
+                        };
+                        let (c0, c1, c2, c3) = (code(0), code(1), code(2), code(3));
+                        let (c4, c5, c6, c7) = (code(4), code(5), code(6), code(7));
+                        let meta = b * TILE_DOCS;
+                        let steps = _mm512_cvtepu16_epi32(_mm256_loadu_si256(ts.add(meta) as *const __m256i));
+                        let zps = _mm512_cvtepu16_epi32(_mm256_loadu_si256(tz.add(meta) as *const __m256i));
+                        $(
+                            {
+                                let q_off = b * $q + $idx;
+                                let q_lo = *tbl_ptr.add(q_off * 2);
+                                let q_hi = *tbl_ptr.add(q_off * 2 + 1);
+                                let dot = dpbusd_quad_to_dot16(
+                                    _mm512_dpbusd_epi32(_mm512_dpbusd_epi32(zero, c0, q_lo), c1, q_hi),
+                                    _mm512_dpbusd_epi32(_mm512_dpbusd_epi32(zero, c2, q_lo), c3, q_hi),
+                                    _mm512_dpbusd_epi32(_mm512_dpbusd_epi32(zero, c4, q_lo), c5, q_hi),
+                                    _mm512_dpbusd_epi32(_mm512_dpbusd_epi32(zero, c6, q_lo), c7, q_hi),
+                                );
+                                let term = _mm512_dpwssd_epi32(
+                                    _mm512_mullo_epi32(dot, steps),
+                                    zps,
+                                    _mm512_set1_epi32(*sums_ptr.add(q_off)),
+                                );
+                                let scale = _mm512_set1_epi32(*scales_ptr.add(q_off));
+                                $acc = _mm512_add_epi32($acc, _mm512_mullo_epi32(term, scale));
+                            }
+                        )+
+                    }
+                    let out_off = t * TILE_DOCS;
+                    let take = (valid_docs - out_off).min(TILE_DOCS);
+                    $(
+                        let vp = vals.as_mut_ptr();
+                        let lo = _mm512_cvtepi32_epi64(_mm512_castsi512_si256($acc));
+                        let hi = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64::<1>($acc));
+                        _mm512_storeu_si512(vp as *mut __m512i, lo);
+                        _mm512_storeu_si512(vp.add(8) as *mut __m512i, hi);
+                        store_subtile_batch(
+                            &vals,
+                            take,
+                            tile * TILE_DOCS,
+                            out_off,
+                            queries.get_unchecked($idx),
+                            r_l2,
+                            d_hat_l2,
+                            outs.get_unchecked_mut($idx),
+                        );
+                    )+
+                }
+            }
+        }
+    };
+}
+
+define_batch_avx512vnni_i32!(
+    score_tiles_batch_avx512vnni_i32_q2,
+    2,
+    [(0, acc0), (1, acc1)]
+);
+define_batch_avx512vnni_i32!(
+    score_tiles_batch_avx512vnni_i32_q3,
+    3,
+    [(0, acc0), (1, acc1), (2, acc2)]
+);
+define_batch_avx512vnni_i32!(
+    score_tiles_batch_avx512vnni_i32_q4,
+    4,
+    [(0, acc0), (1, acc1), (2, acc2), (3, acc3)]
+);
+define_batch_avx512vnni_i32!(
+    score_tiles_batch_avx512vnni_i32_q5,
+    5,
+    [(0, acc0), (1, acc1), (2, acc2), (3, acc3), (4, acc4)]
+);
+define_batch_avx512vnni_i32!(
+    score_tiles_batch_avx512vnni_i32_q6,
+    6,
+    [
+        (0, acc0),
+        (1, acc1),
+        (2, acc2),
+        (3, acc3),
+        (4, acc4),
+        (5, acc5)
+    ]
+);
+define_batch_avx512vnni_i32!(
+    score_tiles_batch_avx512vnni_i32_q7,
+    7,
+    [
+        (0, acc0),
+        (1, acc1),
+        (2, acc2),
+        (3, acc3),
+        (4, acc4),
+        (5, acc5),
+        (6, acc6)
+    ]
+);
+define_batch_avx512vnni_i32!(
+    score_tiles_batch_avx512vnni_i32_q8,
+    8,
+    [
+        (0, acc0),
+        (1, acc1),
+        (2, acc2),
+        (3, acc3),
+        (4, acc4),
+        (5, acc5),
+        (6, acc6),
+        (7, acc7)
+    ]
+);
+
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -900,9 +1096,26 @@ unsafe fn dispatch_1pass_slice(
     }
 }
 
-/// AVX-512 VNNI batch, register-blocked across queries at full 512-bit ZMM width. `Q = 2..=4` runs
-/// a single 1-pass scan across all tiles (`2 * Q` ZMM accumulators); `Q = 5..=8` splits into two
-/// balanced 1-pass groups (`Q/2` ceil, floor) per 16-doc tile so the tile stays L1d-hot for group 1.
+/// One pass of up to 8 queries over whole tiles.
+type Kernel = unsafe fn(
+    usize,
+    usize,
+    usize,
+    usize,
+    &[i8],
+    &[i16],
+    &[u16],
+    &[u32],
+    &[u32],
+    &[BatchQuery<'_>],
+    &Avx512GroupTable,
+    &mut [&mut [(i64, u64)]],
+);
+
+/// AVX-512 VNNI batch, register-blocked across queries at full 512-bit ZMM width. An `I32` table
+/// runs one pass for every `Q` (`Q` ZMM accumulators). An `I64` table runs one pass for
+/// `Q = 2..=4` (`2 * Q` ZMM accumulators) and splits `Q = 5..=8` into two balanced groups
+/// (`Q/2` ceil, floor) per 16-doc tile, so the tile stays L1d-hot for the second.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn score_tiles_batch_avx512vnni(
@@ -921,34 +1134,32 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
 ) {
     let nq = queries.len();
     debug_assert!((2..=MAX_BATCH_Q).contains(&nq));
+    let one_pass = match (table, nq) {
+        (Avx512BatchTable::I32(g), 2) => Some((score_tiles_batch_avx512vnni_i32_q2 as Kernel, g)),
+        (Avx512BatchTable::I32(g), 3) => Some((score_tiles_batch_avx512vnni_i32_q3 as Kernel, g)),
+        (Avx512BatchTable::I32(g), 4) => Some((score_tiles_batch_avx512vnni_i32_q4 as Kernel, g)),
+        (Avx512BatchTable::I32(g), 5) => Some((score_tiles_batch_avx512vnni_i32_q5 as Kernel, g)),
+        (Avx512BatchTable::I32(g), 6) => Some((score_tiles_batch_avx512vnni_i32_q6 as Kernel, g)),
+        (Avx512BatchTable::I32(g), 7) => Some((score_tiles_batch_avx512vnni_i32_q7 as Kernel, g)),
+        (Avx512BatchTable::I32(g), _) => Some((score_tiles_batch_avx512vnni_i32_q8 as Kernel, g)),
+        (Avx512BatchTable::I64(g, None), 2) => Some((score_tiles_batch_avx512vnni_q2 as Kernel, g)),
+        (Avx512BatchTable::I64(g, None), 3) => Some((score_tiles_batch_avx512vnni_q3 as Kernel, g)),
+        (Avx512BatchTable::I64(g, None), _) => Some((score_tiles_batch_avx512vnni_q4 as Kernel, g)),
+        (Avx512BatchTable::I64(_, Some(_)), _) => None,
+    };
     unsafe {
-        if nq <= 4 {
-            debug_assert!(table.g1.is_none());
-            debug_assert_eq!(table.g0.tbl.len(), nq * n_blocks * 2);
-            debug_assert_eq!(table.g0.q_scales.len(), nq * n_blocks);
-            debug_assert_eq!(table.g0.qhat_sums.len(), nq * n_blocks);
-            match nq {
-                2 => score_tiles_batch_avx512vnni_q2(
-                    start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
-                    r_l2, d_hat_l2, queries, &table.g0, outs,
-                ),
-                3 => score_tiles_batch_avx512vnni_q3(
-                    start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
-                    r_l2, d_hat_l2, queries, &table.g0, outs,
-                ),
-                _ => score_tiles_batch_avx512vnni_q4(
-                    start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps,
-                    r_l2, d_hat_l2, queries, &table.g0, outs,
-                ),
-            }
-        } else {
+        if let Some((kernel, group)) = one_pass {
+            debug_assert_eq!(group.tbl.len(), nq * n_blocks * 2);
+            debug_assert_eq!(group.q_scales.len(), nq * n_blocks);
+            debug_assert_eq!(group.zp_weights.len(), nq * n_blocks);
+            kernel(
+                start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps, r_l2,
+                d_hat_l2, queries, group, outs,
+            );
+        } else if let Avx512BatchTable::I64(g0, Some(g1)) = table {
             let split = nq.div_ceil(2);
             let rest = nq - split;
-            let g1 = table
-                .g1
-                .as_ref()
-                .expect("Avx512BatchTable::g1 must be populated for nq >= 5");
-            debug_assert_eq!(table.g0.tbl.len(), split * n_blocks * 2);
+            debug_assert_eq!(g0.tbl.len(), split * n_blocks * 2);
             debug_assert_eq!(g1.tbl.len(), rest * n_blocks * 2);
             for t in 0..n_tiles {
                 let doc0 = t * TILE_DOCS;
@@ -968,7 +1179,7 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
                     r_l2,
                     d_hat_l2,
                     &queries[..split],
-                    &table.g0,
+                    g0,
                     outs0,
                     doc0,
                 );

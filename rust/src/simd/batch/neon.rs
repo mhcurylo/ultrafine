@@ -8,7 +8,9 @@ use crate::simd::TILE_DOCS;
 #[cfg(target_arch = "aarch64")]
 use crate::simd::batch::BATCH_GROUP_Q;
 use crate::simd::batch::BatchQuery;
+use crate::simd::batch::I8MM_MIN_Q;
 use crate::simd::batch::MAX_BATCH_Q;
+use crate::simd::tile::prefetch_read_l2;
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
@@ -207,12 +209,12 @@ pub(super) fn pack_batch_neon_i8mm(n_blocks: usize, queries: &[BatchQuery<'_>]) 
 /// Batch kernel on `i8mm`: queries go in pairs, and one `SMMLA` scores 2 docs x 2 queries x 8
 /// dims (32 MACs, twice an `SDOT`). Per `(block, 4-doc sub-stripe, k octet)` the 2-doc x 8-dim code
 /// rows are zipped once and shared across all `np <= 4` query pairs in one pass (`24` live NEON
-/// registers at `Q = 8`). The `i64` epilogue is the SDOT batch kernel's, so results are
-/// bit-identical.
+/// registers at `Q = 8`). The `i64` epilogue is the SDOT batch kernel's; the `i32` one computes the
+/// same sums modulo `2^32`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod,i8mm")]
 #[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn score_tiles_batch_neon_i8mm(
+pub(super) unsafe fn score_tiles_batch_neon_i8mm<const I32: bool>(
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -228,7 +230,7 @@ pub(super) unsafe fn score_tiles_batch_neon_i8mm(
 ) {
     let nq = queries.len();
     let np = nq.div_ceil(2);
-    debug_assert!((2..=MAX_BATCH_Q).contains(&nq));
+    debug_assert!((I8MM_MIN_Q..=MAX_BATCH_Q).contains(&nq));
     debug_assert_eq!(qtab.len(), np * n_blocks * PAIR_ROW);
     let mut vals = [[0i64; SUBTILE_DOCS]; MAX_BATCH_Q];
     unsafe {
@@ -241,10 +243,42 @@ pub(super) unsafe fn score_tiles_batch_neon_i8mm(
             let take = (valid_docs - out_off).min(TILE_DOCS);
             for sub in 0..take.div_ceil(SUBTILE_DOCS) {
                 match np {
-                    1 => subtile_batch_i8mm::<1>(n_blocks, tc, tz, ts, sub, qtab, &mut vals[..2]),
-                    2 => subtile_batch_i8mm::<2>(n_blocks, tc, tz, ts, sub, qtab, &mut vals[..4]),
-                    3 => subtile_batch_i8mm::<3>(n_blocks, tc, tz, ts, sub, qtab, &mut vals[..6]),
-                    _ => subtile_batch_i8mm::<4>(n_blocks, tc, tz, ts, sub, qtab, &mut vals[..8]),
+                    1 => subtile_batch_i8mm::<1, I32>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        sub,
+                        qtab,
+                        &mut vals[..2],
+                    ),
+                    2 => subtile_batch_i8mm::<2, I32>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        sub,
+                        qtab,
+                        &mut vals[..4],
+                    ),
+                    3 => subtile_batch_i8mm::<3, I32>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        sub,
+                        qtab,
+                        &mut vals[..6],
+                    ),
+                    _ => subtile_batch_i8mm::<4, I32>(
+                        n_blocks,
+                        tc,
+                        tz,
+                        ts,
+                        sub,
+                        qtab,
+                        &mut vals[..8],
+                    ),
                 }
                 let lane0 = sub * SUBTILE_DOCS;
                 let lanes = (take - lane0).min(SUBTILE_DOCS);
@@ -261,16 +295,23 @@ pub(super) unsafe fn score_tiles_batch_neon_i8mm(
     }
 }
 
+/// How far ahead of the block being scored the `i8mm` kernel hints, in tile code bytes. The hint
+/// goes to L2: on Apple cores a short L1 hint slows the scan.
+#[cfg(target_arch = "aarch64")]
+const I8MM_PREFETCH_BYTES: usize = 16 * 1024;
+
 /// Bytes per (query pair, block) row of the `i8mm` pair table: 64 code-dim bytes + 3 x 16.
 #[cfg(target_arch = "aarch64")]
 const PAIR_ROW: usize = 112;
 
 /// One 4-doc sub-stripe x all `P` query pairs (`P <= 4`, `Q <= 8`) in one pass over all blocks.
+/// `I32` accumulates modulo `2^32` (see [`EpilogueWidth`](super::EpilogueWidth)) in the SMMLA lane
+/// order and de-interleaves once at the end; the `i64` form de-interleaves per block.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod,i8mm")]
 #[allow(clippy::too_many_arguments)]
 #[inline]
-unsafe fn subtile_batch_i8mm<const P: usize>(
+unsafe fn subtile_batch_i8mm<const P: usize, const I32: bool>(
     n_blocks: usize,
     tc: *const i8,
     tz: *const i16,
@@ -281,11 +322,14 @@ unsafe fn subtile_batch_i8mm<const P: usize>(
 ) {
     use core::arch::aarch64::{
         vdupq_n_s32, vdupq_n_s64, vget_low_s32, vld1_s16, vld1_u16, vld1q_s8, vld1q_s32,
-        vmlal_high_laneq_s32, vmlal_high_s32, vmlal_laneq_s32, vmlal_s32, vmovl_s16, vmovl_u16,
-        vmulq_s32, vreinterpretq_s8_s32, vreinterpretq_s32_s8, vreinterpretq_s32_u32, vst1q_s64,
-        vuzp1q_s32, vuzp2q_s32, vzip1q_s32, vzip2q_s32,
+        vmlal_high_laneq_s32, vmlal_high_s32, vmlal_laneq_s32, vmlal_s32, vmlaq_s32,
+        vmovl_high_s32, vmovl_s16, vmovl_s32, vmovl_u16, vmulq_s32, vreinterpretq_s8_s32,
+        vreinterpretq_s32_s8, vreinterpretq_s32_u32, vst1q_s64, vuzp1q_s32, vuzp2q_s32, vzip1q_s32,
+        vzip2q_s32,
     };
     unsafe {
+        let mut a01 = [vdupq_n_s32(0); P];
+        let mut a23 = [vdupq_n_s32(0); P];
         let mut lo_a = [vdupq_n_s64(0); P];
         let mut hi_a = [vdupq_n_s64(0); P];
         let mut lo_b = [vdupq_n_s64(0); P];
@@ -302,6 +346,16 @@ unsafe fn subtile_batch_i8mm<const P: usize>(
                 r23[pp] = bias;
             }
             let p = tc.add(b * TILE_BLOCK_BYTES + sub * SUBTILE_BLOCK_BYTES);
+            // `wrapping_add`: near the end of the arrays the hinted addresses lie past them.
+            let ahead = p.cast::<u8>().wrapping_add(I8MM_PREFETCH_BYTES);
+            prefetch_read_l2(ahead);
+            prefetch_read_l2(ahead.wrapping_add(64));
+            // One 64-byte line of each metadata array covers two blocks of all four sub-stripes.
+            if sub == 0 && b.is_multiple_of(2) {
+                let meta = (b + I8MM_PREFETCH_BYTES / TILE_BLOCK_BYTES) * TILE_DOCS;
+                prefetch_read_l2(tz.wrapping_add(meta).cast());
+                prefetch_read_l2(ts.wrapping_add(meta).cast());
+            }
             for k in 0..4 {
                 let ce = vreinterpretq_s32_s8(vld1q_s8(p.add(32 * k)));
                 let co = vreinterpretq_s32_s8(vld1q_s8(p.add(32 * k + 16)));
@@ -316,12 +370,19 @@ unsafe fn subtile_batch_i8mm<const P: usize>(
             let meta = b * TILE_DOCS + sub * SUBTILE_DOCS;
             let zp = vmovl_s16(vld1_s16(tz.add(meta)));
             let st = vreinterpretq_s32_u32(vmovl_u16(vld1_u16(ts.add(meta))));
+            let (z01, z23) = (vzip1q_s32(zp, zp), vzip2q_s32(zp, zp));
+            let (s01, s23) = (vzip1q_s32(st, st), vzip2q_s32(st, st));
             for pp in 0..P {
                 let row = block_qt.add(pp * PAIR_ROW);
                 let sc = vld1q_s32(row.add(80).cast::<i32>());
                 let r01_s = vmulq_s32(r01[pp], sc);
                 let r23_s = vmulq_s32(r23[pp], sc);
                 let qh = vld1q_s32(row.add(96).cast::<i32>());
+                if I32 {
+                    a01[pp] = vmlaq_s32(vmlaq_s32(a01[pp], z01, qh), s01, r01_s);
+                    a23[pp] = vmlaq_s32(vmlaq_s32(a23[pp], z23, qh), s23, r23_s);
+                    continue;
+                }
                 // r01_s = [d0 qa, d0 qb, d1 qa, d1 qb] (likewise r23_s): de-interleave per query.
                 let (da, db) = (vuzp1q_s32(r01_s, r23_s), vuzp2q_s32(r01_s, r23_s));
                 lo_a[pp] = vmlal_laneq_s32::<0>(lo_a[pp], vget_low_s32(zp), qh);
@@ -335,6 +396,13 @@ unsafe fn subtile_batch_i8mm<const P: usize>(
             }
         }
         for pp in 0..P {
+            if I32 {
+                let (va, vb) = (vuzp1q_s32(a01[pp], a23[pp]), vuzp2q_s32(a01[pp], a23[pp]));
+                lo_a[pp] = vmovl_s32(vget_low_s32(va));
+                hi_a[pp] = vmovl_high_s32(va);
+                lo_b[pp] = vmovl_s32(vget_low_s32(vb));
+                hi_b[pp] = vmovl_high_s32(vb);
+            }
             let oa = out.get_unchecked_mut(2 * pp).as_mut_ptr();
             vst1q_s64(oa, lo_a[pp]);
             vst1q_s64(oa.add(2), hi_a[pp]);

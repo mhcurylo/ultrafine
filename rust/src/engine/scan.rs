@@ -6,7 +6,7 @@ use super::finish::FINISH_PAR_MIN_DOCS;
 use super::metric::ScoreMap;
 use super::query::PreparedQuery;
 use crate::simd::{
-    BatchQuery, BatchQueryPack, MAX_BATCH_Q, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
+    BatchQuery, BatchQueryPack, EpilogueWidth, MAX_BATCH_Q, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
     pack_doc_into_scratch_tile, prefetch_doc_in_tile,
 };
 use crate::threads::{Threads, fan_out};
@@ -391,9 +391,14 @@ impl VerifiedIndex {
                 q_res_l2: p.q_res_l2,
             })
             .collect();
+        // Bounds every row a kernel call scores: the segments' own tiles and scratch packs of them.
+        let max_d_hat = segs.iter().map(|s| s.index.max_rd().1).max().unwrap_or(0);
         let groups: Vec<BatchQueryPack<'_>> = views
             .chunks(MAX_BATCH_Q)
-            .map(|chunk| BatchQueryPack::new(tier, n_blocks, chunk))
+            .map(|chunk| {
+                let width = EpilogueWidth::for_norms(chunk, max_d_hat);
+                BatchQueryPack::new(tier, width, n_blocks, chunk)
+            })
             .collect();
         // Dense sorted filters: score each `STREAM_BATCH_DOCS` window holding candidates with the
         // batch tile kernel and keep the candidate lanes. Above `DENSE_BATCH_MIN_FRAC` that beats

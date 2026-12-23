@@ -589,7 +589,7 @@ mod scan_kernels {
     use super::*;
     use divan::counter::ItemsCount;
     use ultrafine_vec::simd::{
-        BatchQuery, BatchQueryPack, QUADS_PER_BLOCK, SimdTier, TierKind,
+        BatchQuery, BatchQueryPack, EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TierKind,
         score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
     };
 
@@ -735,11 +735,11 @@ mod scan_kernels {
         });
     }
 
-    fn batch(bencher: Bencher, name: &str, nq: usize) {
+    fn batch(bencher: Bencher, name: &str, nq: usize, width: EpilogueWidth) {
         let (t, c) = (tier(name), corpus());
         let qs: Vec<Query> = (0..nq as u64).map(|i| query(10 + i)).collect();
         let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
-        let pack = BatchQueryPack::new(t, N_BLOCKS, &views);
+        let pack = BatchQueryPack::new(t, width, N_BLOCKS, &views);
         let mut bufs = vec![vec![(0i64, 0u64); SLICE]; nq];
         bencher
             .counter(ItemsCount::new(N_DOCS * nq))
@@ -765,13 +765,19 @@ mod scan_kernels {
     /// Batch tile kernel, 4 queries per pass (counter: doc·query scores).
     #[divan::bench(args = tiers())]
     fn batch_q4(bencher: Bencher, name: &str) {
-        batch(bencher, name, 4);
+        batch(bencher, name, 4, EpilogueWidth::I32);
     }
 
     /// Batch tile kernel, 8 queries per pass (`MAX_BATCH_Q`).
     #[divan::bench(args = tiers())]
     fn batch_q8(bencher: Bencher, name: &str) {
-        batch(bencher, name, 8);
+        batch(bencher, name, 8, EpilogueWidth::I32);
+    }
+
+    /// `batch_q8` with the `i64` epilogue, which inputs with larger norms use.
+    #[divan::bench(args = tiers())]
+    fn batch_q8_i64(bencher: Bencher, name: &str) {
+        batch(bencher, name, 8, EpilogueWidth::I64);
     }
 
     fn filtered(bencher: Bencher, name: &str, keep_per_256: u8) {

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Faster batch search:** `search_batch` accumulates scores in `i32` on AVX-512 VNNI and `i8mm` CPUs whenever the stored norms prove that every score fits, and in `i64` otherwise. The same kernels prefetch the codes they read next. Unfiltered batches of 8 have 15% to 79% higher throughput on Google Cloud `c4a`, `c4d` and `c4` machines (arXiv, 768 dimensions, 100k and 1M rows, 1 thread and all cores). Batches of 2 on 4 AMD cores can be up to 6% slower, depending on how the compiler places the code. Apple CPUs with `i8mm` use it for groups of 4 or more queries. Results, scores and certificates are unchanged.
+
 ## [0.4.0] - 2026-12-23
 
 A breaking release. The Rust and Python APIs are stricter, directory stores are WAL-logged by default, record IDs are integers or UUIDs, and the on-disk store and index formats have been upgraded. Existing `0.2.x` and `0.3.x` stores can be migrated with `ultrafine-migrate` or rebuilt—see **Upgrade** below.

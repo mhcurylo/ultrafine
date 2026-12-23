@@ -451,14 +451,7 @@ fn test_vertical_tile_sdot_and_i16_parity() {
 fn simd_tier_is_a_verified_capability() {
     let all = SimdTier::supported();
     assert_eq!(all.first(), Some(&SimdTier::scalar()));
-    // `detect()` is the highest tier, except `NeonI8mm` on Apple (pinned only there: its SMMLA
-    // batch kernel loses to SDOT on M-series).
-    let auto: Vec<SimdTier> = all
-        .iter()
-        .copied()
-        .filter(|t| !cfg!(target_vendor = "apple") || format!("{:?}", t.kind()) != "NeonI8mm")
-        .collect();
-    assert_eq!(auto.last(), Some(&SimdTier::detect()));
+    assert_eq!(all.last(), Some(&SimdTier::detect()));
     assert!(all.windows(2).all(|w| w[0].kind() < w[1].kind()));
     for t in &all {
         assert_eq!(SimdTier::try_new(t.kind()), Some(*t));

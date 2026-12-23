@@ -167,6 +167,18 @@ open Ultrafine Blur
 #print axioms exactDot_comm
 #print axioms trackedDotBothL2_sound
 #print axioms asymBlockDotShifted_eq
+#print axioms score_natAbs_le
+
+-- `Guard/Wrap.lean`: accumulation modulo `2^32`
+#print axioms CongMod
+#print axioms CongMod.refl
+#print axioms CongMod.trans
+#print axioms CongMod.add
+#print axioms CongMod.mul
+#print axioms wrap_exact
+#print axioms WrapAcc.cong
+#print axioms wrapAcc_exact
+#print axioms asymBlockDotShifted_factored
 
 -- `Guard/MetricCheck.lean`: executable check of the engine's metric step
 #print axioms MetricKind.key
@@ -209,6 +221,11 @@ open Ultrafine Blur
 #print axioms Spec.dot_l2_enclosure_both
 #print axioms Spec.block_dot_exact
 #print axioms Spec.shifted_block_dot_exact
+#print axioms Spec.factored_block_dot_exact
+#print axioms Spec.wrap_add
+#print axioms Spec.wrap_mul
+#print axioms Spec.wrap32_exact
+#print axioms Spec.i32_epilogue_exact
 -- Spec/TopK
 #print axioms Spec.top1_sound
 #print axioms Spec.top1_fallback_sound

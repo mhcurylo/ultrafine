@@ -25,8 +25,14 @@ pub(in crate::simd) mod avx2;
 mod neon;
 
 /// Maximum number of queries scored together per pass over a doc tile (register budget of the
-/// NEON micro-kernel: 2 `i64x2` accumulators per query + 8 code registers).
+/// NEON micro-kernels: per 4-doc sub-stripe, 1 `i32x4` or 2 `i64x2` accumulators per query + 8 code
+/// registers).
 pub const MAX_BATCH_Q: usize = 8;
+
+/// Smallest group the SMMLA kernel scores; smaller ones go to SDOT. On Apple cores SDOT is faster
+/// at `Q = 2` and `Q = 3`, where an odd group also pairs its last query with itself.
+#[cfg(target_arch = "aarch64")]
+pub(super) const I8MM_MIN_Q: usize = if cfg!(target_vendor = "apple") { 4 } else { 2 };
 
 /// Queries per register-resident group inside the NEON micro-kernel.
 #[cfg(target_arch = "aarch64")]
@@ -45,12 +51,38 @@ pub struct BatchQuery<'a> {
     pub q_res_l2: u64,
 }
 
+/// Integer width in which a batch kernel may accumulate `v = <q_hat, d_hat>` over the blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EpilogueWidth {
+    /// Modulo `2^32`, sign-extended at the end. Partial sums may wrap; the score is exact iff
+    /// `-2^31 <= v < 2^31` (Lean `wrap32_exact`, `Guard/Wrap.lean`).
+    I32,
+    /// Exact for every input. Kernels without an `i32` form use it at either width.
+    I64,
+}
+
+impl EpilogueWidth {
+    /// The narrowest width that is exact for `queries` against docs with `||d_hat|| <=
+    /// max_d_hat_l2`. By Cauchy-Schwarz and `||q_hat|| <= ||q|| + ||q - q_hat||`,
+    /// `|v| <= (q_l2 + q_res_l2) * max_d_hat_l2` (Lean `score_natAbs_le`); no row or query has
+    /// to be a unit vector.
+    #[must_use]
+    pub fn for_norms(queries: &[BatchQuery<'_>], max_d_hat_l2: u32) -> Self {
+        let fits = queries.iter().all(|q| {
+            (u128::from(q.q_l2) + u128::from(q.q_res_l2)) * u128::from(max_d_hat_l2) < 1 << 31
+        });
+        if fits { Self::I32 } else { Self::I64 }
+    }
+}
+
 /// Pre-packed query broadcast/pair tables for scoring multiple tile ranges with
 /// [`BatchQueryPack::score_tiles_tracked`] without re-packing or allocating per tile range.
 pub struct BatchQueryPack<'a> {
     tier: SimdTier,
     n_blocks: usize,
     queries: &'a [BatchQuery<'a>],
+    #[cfg(target_arch = "aarch64")]
+    width: EpilogueWidth,
     #[cfg(target_arch = "aarch64")]
     i8mm_tbl: Vec<i8>,
     #[cfg(target_arch = "x86_64")]
@@ -61,8 +93,16 @@ pub struct BatchQueryPack<'a> {
 
 impl<'a> BatchQueryPack<'a> {
     /// Pack up to [`MAX_BATCH_Q`] queries once for repeated [`Self::score_tiles_tracked`] calls.
+    /// With [`EpilogueWidth::I32`], scores outside `[-2^31, 2^31)` may come out modulo `2^32`.
     #[must_use]
-    pub fn new(tier: SimdTier, n_blocks: usize, queries: &'a [BatchQuery<'a>]) -> Self {
+    pub fn new(
+        tier: SimdTier,
+        width: EpilogueWidth,
+        n_blocks: usize,
+        queries: &'a [BatchQuery<'a>],
+    ) -> Self {
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        let _ = width;
         assert!(queries.len() <= MAX_BATCH_Q);
         for q in queries {
             assert_eq!(q.q_i8.len(), n_blocks * 32);
@@ -72,14 +112,14 @@ impl<'a> BatchQueryPack<'a> {
             assert_eq!(q.bias_128.len(), n_blocks);
         }
         #[cfg(target_arch = "aarch64")]
-        let i8mm_tbl = if tier.kind() == TierKind::NeonI8mm && queries.len() > 1 {
+        let i8mm_tbl = if tier.kind() == TierKind::NeonI8mm && queries.len() >= I8MM_MIN_Q {
             pack_batch_neon_i8mm(n_blocks, queries)
         } else {
             Vec::new()
         };
         #[cfg(target_arch = "x86_64")]
         let avx512_tbl = if queries.len() > 1 {
-            avx512::try_pack_batch_avx512vnni(tier, n_blocks, queries)
+            avx512::try_pack_batch_avx512vnni(tier, width, n_blocks, queries)
         } else {
             None
         };
@@ -99,6 +139,8 @@ impl<'a> BatchQueryPack<'a> {
             tier,
             n_blocks,
             queries,
+            #[cfg(target_arch = "aarch64")]
+            width,
             #[cfg(target_arch = "aarch64")]
             i8mm_tbl,
             #[cfg(target_arch = "x86_64")]
@@ -125,7 +167,7 @@ impl<'a> BatchQueryPack<'a> {
 
     /// Score full-corpus tiles `[start_tile .. start_tile + n_tiles)` for all queries in `self`
     /// with zero heap allocations. `outs[i]` receives query `i`'s `(val, err)` pairs, bit-identical
-    /// to [`score_tiles_tracked_with_tier`].
+    /// to [`score_tiles_tracked_with_tier`] whenever the pack's [`EpilogueWidth`] is exact.
     #[allow(clippy::too_many_arguments)]
     pub fn score_tiles_tracked(
         &self,
@@ -155,11 +197,15 @@ impl<'a> BatchQueryPack<'a> {
         }
 
         #[cfg(target_arch = "aarch64")]
-        if self.tier.kind() == TierKind::NeonI8mm && self.queries.len() > 1 {
+        if self.tier.kind() == TierKind::NeonI8mm && self.queries.len() >= I8MM_MIN_Q {
+            let kernel = match self.width {
+                EpilogueWidth::I32 => score_tiles_batch_neon_i8mm::<true>,
+                EpilogueWidth::I64 => score_tiles_batch_neon_i8mm::<false>,
+            };
             // SAFETY: `NeonI8mm` is only minted when dotprod + i8mm are detected; `i8mm_tbl` was
             // packed for `self.n_blocks` and `self.queries`, and slice bounds are asserted above.
             unsafe {
-                score_tiles_batch_neon_i8mm(
+                kernel(
                     start_tile,
                     n_tiles,
                     valid_docs,
@@ -272,12 +318,13 @@ impl<'a> BatchQueryPack<'a> {
 
 /// Score full-corpus tiles `[start_tile .. start_tile + n_tiles)` for up to [`MAX_BATCH_Q`] queries
 /// in one pass over the codes. `outs[i]` receives query `i`'s `(val, err)` pairs and is
-/// bit-identical to [`score_tiles_tracked_with_tier`] for that query alone (exact integer
-/// arithmetic; only the loop order differs).
+/// bit-identical to [`score_tiles_tracked_with_tier`] for that query alone whenever `width` is
+/// exact for the inputs.
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "__internals")]
 pub fn score_tiles_batch_tracked_with_tier(
     tier: SimdTier,
+    width: EpilogueWidth,
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -290,7 +337,7 @@ pub fn score_tiles_batch_tracked_with_tier(
     queries: &[BatchQuery<'_>],
     outs: &mut [&mut [(i64, u64)]],
 ) {
-    BatchQueryPack::new(tier, n_blocks, queries).score_tiles_tracked(
+    BatchQueryPack::new(tier, width, n_blocks, queries).score_tiles_tracked(
         start_tile, n_tiles, valid_docs, tile_codes, tile_zps, tile_steps, r_l2, d_hat_l2, outs,
     );
 }

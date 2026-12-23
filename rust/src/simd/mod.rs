@@ -17,6 +17,7 @@ mod tile;
 
 pub use batch::BatchQuery;
 pub use batch::BatchQueryPack;
+pub use batch::EpilogueWidth;
 pub use batch::MAX_BATCH_Q;
 #[cfg(feature = "__internals")]
 pub use batch::score_tiles_batch_tracked_with_tier;
@@ -106,7 +107,8 @@ pub enum TierKind {
     #[cfg(target_arch = "aarch64")]
     NeonDotprod,
     /// `NeonDotprod` + `i8mm` (SMMLA; ARMv8.6+: Neoverse V1+ / N2+, Graviton 3+, Apple M2+).
-    /// Batches use the SMMLA kernel; single-query kernels are the SDOT ones.
+    /// Batches of at least `I8MM_MIN_Q` queries use the SMMLA kernel; smaller batches and
+    /// single queries use the SDOT ones.
     #[cfg(target_arch = "aarch64")]
     NeonI8mm,
     #[cfg(target_arch = "x86_64")]
@@ -133,9 +135,6 @@ impl SimdTier {
     pub fn detect() -> Self {
         #[cfg(target_arch = "aarch64")]
         {
-            // `NeonI8mm` (SMMLA batch kernel, bit-identical to SDOT) is auto-selected only off
-            // Apple: Neoverse V3 1.03x / 1.05x SDOT at Q = 4 / 8, Apple M5 0.90x.
-            #[cfg(not(target_vendor = "apple"))]
             if std::arch::is_aarch64_feature_detected!("dotprod")
                 && std::arch::is_aarch64_feature_detected!("i8mm")
             {

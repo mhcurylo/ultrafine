@@ -35,6 +35,16 @@ pub(super) fn prefetch_read_l1(ptr: *const u8) {
     let _ = ptr;
 }
 
+/// Hint L2 read prefetch for `ptr`.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+pub(super) fn prefetch_read_l2(ptr: *const u8) {
+    // SAFETY: `prfm pldl2keep` is a non-faulting hint instruction; no memory is read by Rust.
+    unsafe {
+        core::arch::asm!("prfm pldl2keep, [{p}]", p = in(reg) ptr, options(nostack, readonly, preserves_flags));
+    }
+}
+
 /// Prefetch the leading blocks and quantization metadata of `doc_id` ahead of a sparse gather
 /// when its tile is more than 2 tiles from `cur_tile` (both 64 B halves per 128 B subtile on
 /// non-Apple targets).

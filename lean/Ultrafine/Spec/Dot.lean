@@ -1,5 +1,6 @@
 import Ultrafine.Spec.Interval
 import Ultrafine.Guard.Vertical
+import Ultrafine.Guard.Wrap
 
 /-!
 # Spec: exact and quantized dot products
@@ -101,6 +102,24 @@ example {s : Int} {e : Nat} {a b : List Int} : ScaledBounded s e a b → True
 example (q dq : List Int) (scale : Int) (eCoord : Nat) :
     trackedDotScaled q dq scale eCoord = ⟨scale * exactDot q dq, l1Norm q * eCoord⟩ := rfl
 
+/-! ## Wrapping accumulation
+
+`CongMod M a b`: `a` and `b` differ by a multiple of `M`. A wrapping `i32` operation returns an
+integer congruent modulo `2^32` to the exact result on its operands.
+
+`WrapAcc M acc ts r`: a scan that starts at `acc`, adds one wrapped block term per entry of `ts`
+and wraps every sum ends at `r`.
+-/
+
+example (M a b : Int) : CongMod M a b = ∃ k : Int, a = k * M + b := rfl
+example (M acc : Int) : WrapAcc M acc [] acc := WrapAcc.nil acc
+example {M acc acc' t t' r : Int} {ts : List Int} (ht : CongMod M t' t)
+    (ha : CongMod M acc' (acc + t')) (h : WrapAcc M acc' ts r) : WrapAcc M acc (t :: ts) r :=
+  WrapAcc.cons ht ha h
+example {M a r : Int} {ts : List Int} : WrapAcc M a ts r → True
+  | .nil _ => trivial
+  | .cons _ _ _ => trivial
+
 /-! ## Headline theorems -/
 
 /-- Blockwise bound: if every coordinate of the true vector is within `eCoord` of
@@ -152,5 +171,45 @@ theorem shifted_block_dot_exact (qs cs : List Int) (qScale zp step : Int) (h : S
     asymBlockDotShifted qs cs qScale zp step =
       exactDot (scaleVec qScale qs) (reconstructAsym zp step (shiftVec 128 cs)) :=
   asymBlockDotShifted_eq qs cs qScale zp step h
+
+/-- The block term with the query scale factored out is the shifted vertical-tile kernel. -/
+theorem factored_block_dot_exact (qs cs : List Int) (qScale zp step : Int) :
+    qScale * (step * (exactDot qs cs + 128 * sumInt qs) + zp * sumInt qs) =
+      asymBlockDotShifted qs cs qScale zp step :=
+  asymBlockDotShifted_factored qs cs qScale zp step
+
+/-- Wrapped sums of wrapped values stay congruent to the exact sum. -/
+theorem wrap_add {M a b c d : Int} (hab : CongMod M a b) (hcd : CongMod M c d) :
+    CongMod M (a + c) (b + d) :=
+  CongMod.add hab hcd
+
+/-- Wrapped products of wrapped values stay congruent to the exact product. -/
+theorem wrap_mul {M a b c d : Int} (hab : CongMod M a b) (hcd : CongMod M c d) :
+    CongMod M (a * c) (b * d) :=
+  CongMod.mul hab hcd
+
+/-- Two `i32` values that agree modulo `2^32` are equal. -/
+theorem wrap32_exact {a b : Int} (h : CongMod 4294967296 a b)
+    (ha : -2147483648 ≤ a) (ha' : a < 2147483648)
+    (hb : -2147483648 ≤ b) (hb' : b < 2147483648) : a = b :=
+  wrap_exact (H := 2147483648) h ha ha' hb hb'
+
+/-- The `i32` batch epilogue. `ts` are the exact block terms, summing to `⟨q̂, d̂⟩`, and `r` is
+    the wrapped scan's `i32` result. If `(‖q‖ + ‖q − q̂‖)·‖d̂‖ < 2^31`, each norm replaced by a
+    `Nat` upper bound, then `r` is the exact score. The vectors need not be unit vectors and
+    partial sums may wrap. -/
+theorem i32_epilogue_exact (q qHat dHat : List Int) (ts : List Int) (r : Int)
+    (qBound qResBound dHatBound : Nat)
+    (hqd : SameLen q dHat) (hqq : SameLen q qHat)
+    (hqb : normSqNat q ≤ qBound * qBound)
+    (hqrb : normSqNat (vecSub q qHat) ≤ qResBound * qResBound)
+    (hdhb : normSqNat dHat ≤ dHatBound * dHatBound)
+    (hgate : (qBound + qResBound) * dHatBound < 2147483648)
+    (hts : sumInt ts = exactDot qHat dHat)
+    (hacc : WrapAcc 4294967296 0 ts r)
+    (hr : -2147483648 ≤ r) (hr' : r < 2147483648) : r = exactDot qHat dHat :=
+  hts ▸ wrapAcc_exact (H := 2147483648) hacc hr hr'
+    (hts.symm ▸ score_natAbs_le q qHat dHat qBound qResBound dHatBound hqd hqq hqb hqrb hdhb)
+    hgate
 
 end Ultrafine.Spec
