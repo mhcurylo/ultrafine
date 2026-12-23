@@ -1112,3 +1112,12 @@ Amends D-099, D-151, D-154.
 **Why:** D-099 killed D-092(2) because its 8 KB stack pre-pack and 512-bit `i64` `vshufi64x2` epilogue regressed Zen 5 by 20%. D-154's `i32` ZMM epilogue avoids both and gained +56–61% on Intel `c4` at `Q=8`, leaving L3-resident `c4` `100k x 768d` (2.26 ms) and `100k x 1536d` (8.55 ms) as the main `Q=1` target (1M x 768d on `c4d` is already DRAM-bound).
 **Kill test:** Interleaved A/B on `c4` and `c4d`, arXiv 100k/1M, DBpedia 100k and SIFT 1M, `Q=1` 1T and 4T. Keep if `c4` 100k (768d or 1536d) or SIFT-1M gains `>= 10%` with no cell `> 2%` slower; kill otherwise.
 **Refs:** `rust/src/simd/avx512.rs` (`score_tile_sdot_avx512vnni`, `define_batch_avx512vnni_i32!`), `rust/src/simd/batch/mod.rs` (`EpilogueWidth::for_norms`), `lean/Ultrafine/Guard/Wrap.lean`; D-099, D-151, D-154.
+
+## D-160 KILLED: Python searches sharing batched scans with the Rig drain's policy (2026-12-23)
+Closes D-146.
+**Decision:** Do not ship D-146's coalescer: a lone caller runs at once, and queued callers form the next batch without a wait.
+**Why:** The keep rule needs `>= 1.5x` the QPS of `threads=1` at one caller per core on arXiv 1M. At `39abcf8`: c4a 2.67x, c4 2.29x, c4d 1.10x, M5 1.20x (smoke). p99 was lower than `threads=1` on all four, and one caller was within noise. Scans alternate between 1 query and all queued ones (2.49 per scan at 4 callers); full batches of 4 reach 1.70x on c4d.
+**Caveat:** The default stays poor under concurrent callers: p99 282 to 504 ms on the VMs, against 21 to 38 ms coalesced. `threads=1` costs one caller 6.3x the QPS on c4a and 3.7x on c4.
+**Not measured:** fixed-rate load, mixed filtered traffic, asyncio. A `fork()` during a scan left the child hanging.
+**Revive if:** a policy that fills batches at 2 to 4 callers passes a rule set in advance for every load, against the better of the default and `threads=1`.
+**Refs:** `bench/kill_search_coalesce.py`; D-057, D-074, D-122, D-148, D-154.
