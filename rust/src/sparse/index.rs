@@ -338,9 +338,6 @@ impl SparseIndex {
         }
     }
 
-    /// Forward scoring probes a small L1-resident query table (or binary-searches the row for
-    /// very short queries), so each candidate costs `O(min(row_nnz, 4 * query_nnz))` with ~3x the
-    /// per-step cost of a TAAT accumulator add.
     #[cfg(test)]
     pub(super) fn forward_is_cheaper(
         &self,
@@ -351,6 +348,9 @@ impl SparseIndex {
         self.forward_is_cheaper_cands(query, SparseCands::Slice(cands), postings)
     }
 
+    /// Forward scoring probes a small L1-resident query table (or binary-searches the row for
+    /// very short queries), so each candidate costs `O(min(row_nnz, 4 * query_nnz))` steps. A step
+    /// costs about 5 to 20 TAAT accumulator adds on x86-64 and Arm servers, and is charged as 8.
     fn forward_is_cheaper_cands(
         &self,
         query: &SparseVector,
@@ -360,7 +360,7 @@ impl SparseIndex {
         let cap = query.nnz().saturating_mul(4);
         let mut work = 0usize;
         cands.for_each(|s| work += self.row_nnz(s).min(cap));
-        3 * work < postings
+        8 * work < postings
     }
 
     /// `(score, slot)` of every allowed candidate with a positive score, from its stored row.
