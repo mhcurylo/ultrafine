@@ -4,7 +4,7 @@
 use crate::common;
 use common::SearchRows;
 use common::ids::{IdName, rid, rids};
-use common::mmr_of;
+use common::{cases, mmr_of};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -572,7 +572,7 @@ fn check_ttl_model(
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+    #![proptest_config(cases(24))]
 
     /// TTL hiding, counts and purges stay exact while snapshots are held (writes land in the
     /// expiry Delta layers), across folds past the fold size and compaction.

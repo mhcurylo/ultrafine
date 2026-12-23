@@ -179,6 +179,9 @@ open Ultrafine Blur
 #print axioms WrapAcc.cong
 #print axioms wrapAcc_exact
 #print axioms asymBlockDotShifted_factored
+#print axioms WrapOk
+#print axioms instDecidableWrapOk
+#print axioms wrapOk_exact
 
 -- `Guard/MetricCheck.lean`: executable check of the engine's metric step
 #print axioms MetricKind.key
@@ -204,6 +207,13 @@ open Ultrafine Blur
 #print axioms dot_key_le_blockKey
 #print axioms l2_key_le_blockKey
 #print axioms block_skip_implies_skip
+#print axioms BoundsCert
+#print axioms instDecidableBoundsCert
+#print axioms BlockKind.key
+#print axioms BlockOk
+#print axioms instDecidableBlockOk
+#print axioms boundsCert_mem
+#print axioms blockOk_skips
 
 -- `Guard/Streaming.lean`: the scan in pieces against `certifyTopK`
 #print axioms Stream.push
@@ -217,6 +227,8 @@ open Ultrafine Blur
 #print axioms lazy_skip_is_push
 #print axioms cosine_lazy_v_thresh_sound
 #print axioms cosine_lazy_skip_is_push
+#print axioms lazyVThresh
+#print axioms lazyVThresh_skip_is_push
 
 -- `Ultrafine/Spec/*.lean`: headline theorems of the checked specification
 -- Spec/Interval
@@ -233,6 +245,7 @@ open Ultrafine Blur
 #print axioms Spec.wrap_mul
 #print axioms Spec.wrap32_exact
 #print axioms Spec.i32_epilogue_exact
+#print axioms Spec.wrap_checked_exact
 -- Spec/TopK
 #print axioms Spec.top1_sound
 #print axioms Spec.top1_fallback_sound
@@ -261,11 +274,13 @@ open Ultrafine Blur
 #print axioms Spec.dot_checked_skip
 #print axioms Spec.l2_checked_skip
 #print axioms Spec.hybrid_checked_skip
+#print axioms Spec.block_checked_skip
 -- Spec/Streaming
 #print axioms Spec.streaming_certificate
 #print axioms Spec.lazy_skip_is_push
 #print axioms Spec.cosine_lazy_skip_is_push
 #print axioms Spec.cosine_lazy_v_thresh_sound
+#print axioms Spec.cosine_checked_skip_is_push
 -- Spec/Rrf
 #print axioms Spec.rrf_before_irrefl
 #print axioms Spec.rrf_before_trans

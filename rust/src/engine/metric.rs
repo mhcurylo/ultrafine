@@ -314,7 +314,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
             }
             let v_max = tile.iter().fold(i64::MIN, |m, &v| m.max(v));
             let bound = self.bounds[(doc0 + at) / BOUND_DOCS];
-            if self.block_key(bound, v_max + e_max) < tau {
+            if self.skips_block(bound, v_max + e_max, tau) {
                 continue;
             }
             let mut errs = [0u64; TILE_DOCS];
@@ -429,6 +429,13 @@ impl<const L2: bool> IntMap<'_, L2> {
         } else {
             n * i128::from(d)
         }
+    }
+
+    /// Whether [`Self::skips`] holds for every doc of `b` whose upper end `v + e` is at most `d`
+    /// (Lean `blockOk_skips`, `Guard/MetricCheck.lean`).
+    #[inline(always)]
+    fn skips_block(&self, b: BlockBound, d: i64, tau: i128) -> bool {
+        self.block_key(b, d) < tau
     }
 
     /// Lazy-prune test at `tau` from [`skip_threshold`]: the key at the upper end `v + e`.
@@ -578,14 +585,20 @@ impl<A: Copy + Into<u64> + Sync> HybridMap<'_, A> {
     }
 }
 
-/// One document through the engine's Dot / L2 / hybrid step, for the differential test against
-/// `ultrafine-guard --mode metric` (Lean `StepOk`, `Guard/MetricCheck.lean`). Each function
-/// runs the same `stage` and `skips` code as the scan loops and returns
-/// `(c >> shift, (r >> shift) + 2, skip)`; `cut == i64::MIN` is the empty-heap sentinel.
+/// Single decisions of the scan loops, for the differential tests against `ultrafine-guard`. Each
+/// function runs the code that the loops run; `cut == i64::MIN` is the empty-heap sentinel.
+///
+/// `int_step` and `hybrid_step` take one document through the Dot / L2 / hybrid step (`--mode
+/// metric`, Lean `StepOk`, `Guard/MetricCheck.lean`) and return
+/// `(c >> shift, (r >> shift) + 2, skip)`.
 #[doc(hidden)]
 #[cfg(feature = "__internals")]
 pub mod lean_bridge {
-    use super::{DocRec, HybridMap, IntMap, ScoreMap, skip_threshold};
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicI64;
+
+    use super::super::certify::StreamingTopK;
+    use super::{BlockBound, DocRec, HybridMap, IntMap, ScoreMap, TILE_DOCS, skip_threshold};
 
     /// Dot (`l2 == false`, key `N d`) or L2 (key `(a d - N U) N`) with `N = norm_q20`,
     /// `U = u_sq`.
@@ -645,6 +658,103 @@ pub mod lean_bridge {
         };
         let (cq, rq) = m.stage(0, v, e);
         (cq, rq, m.skips(0, v, e, skip_threshold(cut, shift)))
+    }
+
+    fn recs_of(docs: &[(u64, u32)]) -> Vec<DocRec> {
+        docs.iter()
+            .map(|&(norm_q20, u_sq)| DocRec { norm_q20, u_sq })
+            .collect()
+    }
+
+    /// The bounds `(min N, max N, min N^2 U)` of a block of docs `(N, U)`, and whether a tile of
+    /// it whose upper ends are at most `d` is dropped (`--mode block`, Lean `BlockOk`).
+    #[must_use]
+    pub fn block_step(
+        l2: bool,
+        a: i64,
+        docs: &[(u64, u32)],
+        shift: u32,
+        d: i64,
+        cut: i64,
+    ) -> (u64, u64, i128, bool) {
+        let b = BlockBound::of(&recs_of(docs));
+        let tau = skip_threshold(cut, shift);
+        let (recs, bounds) = (&[][..], &[][..]);
+        let skip = if l2 {
+            IntMap::<true> {
+                recs,
+                bounds,
+                a,
+                shift,
+            }
+            .skips_block(b, d, tau)
+        } else {
+            IntMap::<false> {
+                recs,
+                bounds,
+                a,
+                shift,
+            }
+            .skips_block(b, d, tau)
+        };
+        (b.min_norm, b.max_norm, b.min_n2_u, skip)
+    }
+
+    /// The centre below which the cosine scan skips a doc at cutoff `cut` when no error bound
+    /// exceeds `e_max` (`--mode cosine-skip`, Lean `lazyVThresh`, `Guard/Streaming.lean`).
+    #[must_use]
+    pub fn cosine_v_thresh(cut: i64, e_max: u128) -> i64 {
+        let mut acc = StreamingTopK::new(1, 2);
+        acc.sync_cutoff(&AtomicI64::new(cut));
+        acc.cosine_lazy_v_thresh(e_max)
+    }
+
+    /// Tiles that the unfiltered Dot (`l2 == false`) or L2 scan of docs `(N, U)` with Stage-1
+    /// intervals `scores` drops at `k`: how tests show that their data reaches the tile reject.
+    /// The scan's own `e_max` is at most twice the largest error bound, which is used here, so
+    /// this does not count more tiles than the scan drops.
+    #[must_use]
+    pub fn dropped_tiles(
+        l2: bool,
+        a: i64,
+        docs: &[(u64, u32)],
+        scores: &[(i64, u64)],
+        k: usize,
+    ) -> usize {
+        fn run<const L2: bool>(a: i64, recs: &[DocRec], scores: &[(i64, u64)], k: usize) -> usize {
+            let mut bounds = Vec::new();
+            BlockBound::refresh(&mut bounds, recs, 0);
+            let e_max = 2 * scores.iter().map(|s| s.1).max().unwrap_or(0);
+            let max = |f: &dyn Fn(usize) -> u64| (0..recs.len()).map(f).max().unwrap_or(0);
+            let v = u128::from(max(&|i| scores[i].0.unsigned_abs()) + e_max);
+            let n = u128::from(max(&|i| recs[i].norm_q20));
+            let u = u128::from(max(&|i| u64::from(recs[i].u_sq)));
+            let m = a as u128 * n * v + if L2 { n * n * u } else { 0 };
+            let map = IntMap::<L2> {
+                recs,
+                bounds: &bounds,
+                a,
+                shift: (128 - m.leading_zeros()).saturating_sub(61),
+            };
+            let vals: Vec<i64> = scores.iter().map(|s| s.0).collect();
+            let mut acc = StreamingTopK::new(k.min(recs.len()), recs.len());
+            // The scan reads the error bounds of the tiles that it does not drop.
+            let kept = Cell::new(0);
+            map.push_tiles(&mut acc, 0, 0, None, &vals, e_max as i64, |d, out| {
+                kept.set(kept.get() + 1);
+                for (o, s) in out.iter_mut().zip(&scores[d..]) {
+                    *o = s.1;
+                }
+            });
+            recs.len().div_ceil(TILE_DOCS) - kept.get()
+        }
+        assert_eq!(docs.len(), scores.len());
+        let recs = recs_of(docs);
+        if l2 {
+            run::<true>(a, &recs, scores, k)
+        } else {
+            run::<false>(1, &recs, scores, k)
+        }
     }
 }
 

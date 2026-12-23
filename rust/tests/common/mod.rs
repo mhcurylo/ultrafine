@@ -5,10 +5,47 @@
 pub mod ids;
 pub mod threads;
 
+use proptest::prelude::ProptestConfig;
+use ultrafine_vec::engine::lean_bridge;
 use ultrafine_vec::{
-    FilterExpr, FloatElem, HybridSearchOptions, MmrSearchOptions, Result, SearchOptions,
-    SparseSearchOptions, StoreSearchResult, VerifiedStore,
+    FilterExpr, FloatElem, HybridSearchOptions, Metric, MmrSearchOptions, Result, SearchOptions,
+    SparseSearchOptions, StoreSearchResult, VerifiedIndex, VerifiedStore,
 };
+
+/// `n` proptest cases, or `PROPTEST_CASES`.
+pub fn cases(n: u32) -> ProptestConfig {
+    let mut c = ProptestConfig::default();
+    if std::env::var_os("PROPTEST_CASES").is_none() {
+        c.cases = n;
+    }
+    c
+}
+
+/// Tiles that an unfiltered Dot or L2 scan of `rows` (`i16` codes and Q20.20 norm, in slot order)
+/// drops for query `q` at `k`: evidence that a test's data reaches the tile reject.
+pub fn dropped_tiles(
+    metric: Metric,
+    rows: &[(&[i16], u64)],
+    q: &(Vec<i16>, u64),
+    k: usize,
+) -> usize {
+    let codes: Vec<i16> = rows.iter().flat_map(|r| r.0).copied().collect();
+    let idx = VerifiedIndex::from_i16_in_memory(q.0.len(), codes).unwrap();
+    let scores = idx.tracked_scores_i16(&q.0).unwrap();
+    let docs: Vec<(u64, u32)> = rows
+        .iter()
+        .map(|(c, n)| {
+            let u: i64 = c.iter().map(|&x| i64::from(x) * i64::from(x)).sum();
+            (*n, u32::try_from(u).unwrap())
+        })
+        .collect();
+    let a = i64::try_from(2 * q.1).unwrap();
+    match metric {
+        Metric::Dot => lean_bridge::dropped_tiles(false, 1, &docs, &scores, k),
+        Metric::L2 => lean_bridge::dropped_tiles(true, a, &docs, &scores, k),
+        _ => 0,
+    }
+}
 
 /// Sparse options with the `k`, candidate scope and tie options of dense `o`.
 pub fn sparse_of(o: &SearchOptions) -> SparseSearchOptions {

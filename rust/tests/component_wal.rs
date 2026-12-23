@@ -4,8 +4,9 @@
 //! - Atomic `manifest.json` generation swap & mid-checkpoint crash recovery
 //! - Crash-truncation `proptest` across arbitrary byte offsets
 
-use crate::ids;
-use ids::rid;
+use crate::common;
+use common::cases;
+use common::ids::rid;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -931,7 +932,7 @@ fn prop_action_strategy() -> impl Strategy<Value = PropAction> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
+    #![proptest_config(cases(32))]
     #[test]
     fn prop_wal_crash_truncation_recovers_exact_intact_prefix(
         actions in prop::collection::vec(prop_action_strategy(), 1..18),

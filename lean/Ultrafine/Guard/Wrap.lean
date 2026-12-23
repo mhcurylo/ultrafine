@@ -156,4 +156,21 @@ theorem asymBlockDotShifted_factored (qs cs : List Int) (qScale zp step : Int) :
   unfold asymBlockDotShifted
   rw [int_mul_add, v_int_mul_left_comm qScale step, v_int_mul_left_comm qScale zp, int_add_comm]
 
+/-! ## Executable check of a kernel score (`ultrafine-guard --mode wrap`) -/
+
+/-- What a kernel that may accumulate modulo `2^32` may return for the exact score `x`: `x`, or an
+    `i32` congruent to it. The guard computes the quotient `k`; nothing relies on its value. -/
+def WrapOk (x r k : Int) : Prop :=
+  r = x ∨ (-2147483648 ≤ r ∧ r < 2147483648 ∧ r = k * 4294967296 + x)
+
+instance instDecidableWrapOk (x r k : Int) : Decidable (WrapOk x r k) :=
+  inferInstanceAs (Decidable (_ ∨ _))
+
+/-- A checked score is exact whenever the exact score fits in `i32`. -/
+theorem wrapOk_exact {x r k : Int} (h : WrapOk x r k)
+    (hx : -2147483648 ≤ x) (hx' : x < 2147483648) : r = x :=
+  match h with
+  | .inl h => h
+  | .inr ⟨h1, h2, h3⟩ => wrap_exact (H := 2147483648) ⟨k, h3⟩ h1 h2 hx hx'
+
 end Ultrafine

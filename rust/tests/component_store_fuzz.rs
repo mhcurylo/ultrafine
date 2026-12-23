@@ -4,8 +4,9 @@
 //! A failing case is shrunk and its seed is written to `component_store_fuzz.proptest-regressions`:
 //! commit that file with the fix.
 
-use crate::ids;
-use ids::rid;
+use crate::common;
+use common::cases;
+use common::ids::rid;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -34,15 +35,6 @@ const IDS: usize = 24;
 const BASE: usize = 1100;
 /// An expiry the system clock does not reach.
 const FAR_MS: u64 = 1 << 50;
-
-/// `n` cases, or `PROPTEST_CASES`.
-fn cases(n: u32) -> ProptestConfig {
-    let mut c = ProptestConfig::default();
-    if std::env::var_os("PROPTEST_CASES").is_none() {
-        c.cases = n;
-    }
-    c
-}
 
 fn vector(seed: usize) -> Vec<f32> {
     (0..DIM)

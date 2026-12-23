@@ -117,4 +117,17 @@ theorem cosine_lazy_v_thresh_sound (v c : Int) (eMax : Nat)
     (h : v < c - Int.ofNat eMax) : v + Int.ofNat eMax < c :=
   Ultrafine.cosine_lazy_v_thresh_sound v c eMax h
 
+example (eMax : Nat) : lazyVThresh none eMax = -9223372036854775808 := rfl
+example (c : Int) (eMax : Nat) :
+    lazyVThresh (some c) eMax =
+      if _ : c - Int.ofNat eMax ≤ -9223372036854775808 then -9223372036854775808
+      else c - Int.ofNat eMax := rfl
+
+/-- Cosine: skipping an `i64` centre below the engine's threshold (`ultrafine-guard --mode
+    cosine-skip`) is a `push`. -/
+theorem cosine_checked_skip_is_push (v : Int) (e eMax k i : Nat) (st : Stream) (he : e ≤ eMax)
+    (hv : -9223372036854775808 ≤ v) (h : v < lazyVThresh st.cut eMax) :
+    st.push k (i, ⟨v, e⟩) = st :=
+  lazyVThresh_skip_is_push v e eMax k i st he hv h
+
 end Ultrafine.Spec

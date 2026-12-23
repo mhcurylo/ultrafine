@@ -284,4 +284,42 @@ theorem hybrid_checked_skip (P W C S : Nat) (v : Int) (e : Nat) (cut kq : Int) (
     (MetricKind.hybrid W C S).key D < Kheld :=
   hybrid_skip_sound P W C S v e cut kq kr Kheld hs D hD hcut hK
 
+/-! ## Block test check (`ultrafine-guard --mode block`)
+
+The scan drops a tile of documents on one key computed from bounds on the `(N, U)` of its block:
+`lo ≤ N ≤ hi` and `N·U·N ≥ m`.
+-/
+
+example (lo hi : Nat) (k : Nat) :
+    dotBlockKey lo hi (.ofNat k) = Int.ofNat hi * Int.ofNat k := rfl
+example (lo hi : Nat) (k : Nat) :
+    dotBlockKey lo hi (.negSucc k) = Int.ofNat lo * Int.negSucc k := rfl
+example (a lo hi m : Nat) (d : Int) :
+    l2BlockKey a lo hi m d = Int.ofNat a * dotBlockKey lo hi d - Int.ofNat m := rfl
+
+example : BlockKind → Unit
+  | .dot => ()
+  | .l2 _ => ()
+example (N U : Nat) : BlockKind.dot.doc N U = .dot N := rfl
+example (a N U : Nat) : (BlockKind.l2 a).doc N U = .l2 a N U := rfl
+example (lo hi m : Nat) (d : Int) : BlockKind.dot.key lo hi m d = dotBlockKey lo hi d := rfl
+example (a lo hi m : Nat) (d : Int) : (BlockKind.l2 a).key lo hi m d = l2BlockKey a lo hi m d :=
+  rfl
+
+example (lo hi m : Nat) : BoundsCert lo hi m [] = True := rfl
+example (lo hi m N U : Nat) (ds : List (Nat × Nat)) :
+    BoundsCert lo hi m ((N, U) :: ds) =
+      ((lo ≤ N ∧ N ≤ hi ∧ m ≤ N * U * N) ∧ BoundsCert lo hi m ds) := rfl
+example (b : BlockKind) (s lo hi m : Nat) (d : Int) (cut : Option Int)
+    (docs : List (Nat × Nat)) (skip : Bool) :
+    BlockOk b s lo hi m d cut docs skip ↔
+      (BoundsCert lo hi m docs ∧ skip = skipSpec (2 ^ s) (b.key lo hi m d) cut) := Iff.rfl
+
+/-- A checked block drop skips each of its documents at every dot `x ≤ d`. -/
+theorem block_checked_skip {b : BlockKind} {s lo hi m : Nat} {d cut : Int}
+    {docs : List (Nat × Nat)} (h : BlockOk b s lo hi m d (some cut) docs true)
+    {doc : Nat × Nat} (hd : Mem doc docs) {x : Int} (hx : x ≤ d) :
+    skipSpec (2 ^ s) ((b.doc doc.1 doc.2).key x) (some cut) = true :=
+  blockOk_skips h hd hx
+
 end Ultrafine.Spec

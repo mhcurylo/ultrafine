@@ -753,7 +753,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(4096))]
+        #![proptest_config(crate::util::proptest_cases(4096))]
 
         /// Stored norms are below `2^40`, so `|P| < 2^111` and `num < 2^113`.
         #[test]

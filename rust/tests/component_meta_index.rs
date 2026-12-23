@@ -5,7 +5,7 @@
 use crate::common;
 use common::SearchRows;
 use common::ids::{IdName, rid};
-use common::mmr_of;
+use common::{cases, mmr_of};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -258,7 +258,7 @@ fn register_all_indexes(store: &VerifiedStore) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
+    #![proptest_config(cases(32))]
 
     #[test]
     fn prop_meta_index_parity_with_bruteforce(
@@ -939,7 +939,7 @@ fn assert_filters_match(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(cases(24))]
 
     /// Payload indexes stay exact while snapshots are held (writes land in the Delta layers),
     /// across folds past the fold size, compaction, and an index rebuilt mid-way.

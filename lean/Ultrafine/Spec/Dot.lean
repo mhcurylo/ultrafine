@@ -212,4 +212,15 @@ theorem i32_epilogue_exact (q qHat dHat : List Int) (ts : List Int) (r : Int)
     (hts.symm ▸ score_natAbs_le q qHat dHat qBound qResBound dHatBound hqd hqq hqb hqrb hdhb)
     hgate
 
+/-! ## Score check (`ultrafine-guard --mode wrap`) -/
+
+example (x r k : Int) :
+    WrapOk x r k ↔
+      (r = x ∨ (-2147483648 ≤ r ∧ r < 2147483648 ∧ r = k * 4294967296 + x)) := Iff.rfl
+
+/-- A checked score is exact whenever the exact score fits in `i32`. -/
+theorem wrap_checked_exact {x r k : Int} (h : WrapOk x r k)
+    (hx : -2147483648 ≤ x) (hx' : x < 2147483648) : r = x :=
+  wrapOk_exact h hx hx'
+
 end Ultrafine.Spec

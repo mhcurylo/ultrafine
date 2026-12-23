@@ -1235,4 +1235,36 @@ theorem cosine_lazy_skip_is_push (v : Int) (e eMax k i : Nat) (st : Stream)
     unfold Stream.push
     rw [hb]
 
+/-- `StreamingTopK::cosine_lazy_v_thresh`: the engine skips a document with `v` below it. `-2^63`,
+    below which there is no `i64`, stands for "never", as when there is no cutoff yet. -/
+def lazyVThresh (cut : Option Int) (eMax : Nat) : Int :=
+  match cut with
+  | none => -9223372036854775808
+  | some c =>
+    if _ : c - Int.ofNat eMax ≤ -9223372036854775808 then -9223372036854775808
+    else c - Int.ofNat eMax
+
+/-- Skipping an `i64` centre below the threshold is a `push`. -/
+theorem lazyVThresh_skip_is_push (v : Int) (e eMax k i : Nat) (st : Stream) (he : e ≤ eMax)
+    (hv : -9223372036854775808 ≤ v) (h : v < lazyVThresh st.cut eMax) :
+    st.push k (i, ⟨v, e⟩) = st := by
+  refine cosine_lazy_skip_is_push v e eMax k i st he ?_
+  cases hcut : st.cut with
+  | none =>
+    rw [hcut] at h
+    exact absurd (int_lt_of_le_of_lt hv h) (int_lt_irrefl _)
+  | some c =>
+    rw [hcut] at h
+    unfold lazyVThresh at h
+    if hc : c - Int.ofNat eMax ≤ -9223372036854775808 then
+      have h : v < (if _ : c - Int.ofNat eMax ≤ -9223372036854775808 then
+        -9223372036854775808 else c - Int.ofNat eMax) := h
+      rw [dite_eq_left hc] at h
+      exact absurd (int_lt_of_le_of_lt hv h) (int_lt_irrefl _)
+    else
+      have h : v < (if _ : c - Int.ofNat eMax ≤ -9223372036854775808 then
+        -9223372036854775808 else c - Int.ofNat eMax) := h
+      rw [dite_eq_right hc] at h
+      exact decide_eq_true (cosine_lazy_v_thresh_sound v c eMax h)
+
 end Ultrafine

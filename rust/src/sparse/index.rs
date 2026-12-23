@@ -554,29 +554,41 @@ struct QueryTable {
 impl QueryTable {
     fn new(indices: &[u32], weights: &[u16]) -> Self {
         let cap = (indices.len() * 2).next_power_of_two().max(4);
-        let mask = cap - 1;
-        let mut keys = vec![0u32; cap];
-        let mut vals = vec![0u16; cap];
-        for (&d, &w) in indices.iter().zip(weights) {
-            let mut i = (d.wrapping_mul(0x9E37_79B1) as usize) & mask;
-            while vals[i] != 0 {
-                i = (i + 1) & mask;
-            }
-            keys[i] = d;
-            vals[i] = w;
-        }
-        Self {
-            keys,
-            vals,
-            mask,
+        let mut table = Self {
+            keys: vec![0u32; cap],
+            vals: vec![0u16; cap],
+            mask: cap - 1,
             min_dim: indices[0],
             max_dim: indices[indices.len() - 1],
+        };
+        for (&d, &w) in indices.iter().zip(weights) {
+            let mut i = table.home(d);
+            while table.vals[i] != 0 {
+                i = (i + 1) & table.mask;
+            }
+            table.keys[i] = d;
+            table.vals[i] = w;
         }
+        table
+    }
+
+    /// The position at which the probes for `dim` start: MurmurHash3's `fmix32`, a bijection.
+    /// One multiplication is not enough. Its low bits collide for dims that are multiples of a
+    /// power of two, and its high bits for some other strides (10,946 with the golden ratio).
+    #[inline(always)]
+    fn home(&self, dim: u32) -> usize {
+        let mut h = dim;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x85eb_ca6b);
+        h ^= h >> 13;
+        h = h.wrapping_mul(0xc2b2_ae35);
+        h ^= h >> 16;
+        h as usize & self.mask
     }
 
     #[inline]
     fn get(&self, dim: u32) -> u16 {
-        let mut i = (dim.wrapping_mul(0x9E37_79B1) as usize) & self.mask;
+        let mut i = self.home(dim);
         loop {
             let w = self.vals[i];
             if w == 0 || self.keys[i] == dim {
@@ -615,5 +627,37 @@ impl QueryTable {
             }
         }
         acc
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Terms at regular distances stay near their home position: building the table and looking a
+    /// term up read a few entries, not a share of the query.
+    #[test]
+    fn evenly_spaced_terms_do_not_cluster() {
+        // Fibonacci numbers are the worst strides of a golden-ratio multiplier.
+        let fibonacci = [987, 5473, 10_946, 17_711, 28_657, 196_418];
+        let strides = (0..32)
+            .map(|b| 1u32 << b)
+            .chain(fibonacci)
+            .chain([3, 1000, 65_535, 65_537]);
+        for step in strides {
+            for n in [64u32, 512, 4096] {
+                let dims: Vec<u32> = (0..n).map_while(|i| i.checked_mul(step)).collect();
+                let table = QueryTable::new(&dims, &vec![1; dims.len()]);
+                let walked: usize = (0..table.keys.len())
+                    .filter(|&i| table.vals[i] != 0)
+                    .map(|i| i.wrapping_sub(table.home(table.keys[i])) & table.mask)
+                    .sum();
+                assert!(
+                    walked <= 4 * dims.len(),
+                    "{} terms {step} apart: {walked} extra probes",
+                    dims.len()
+                );
+            }
+        }
     }
 }

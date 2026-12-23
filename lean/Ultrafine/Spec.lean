@@ -58,13 +58,20 @@ Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
   cutoffs at and up to 3 above the floored upper key (`rust/tests/differential_lean.rs`). It checks the `lean_bridge` entry
   points, which run the scan loop's `stage` / `skips`; the loop's arguments to them are covered
   by the brute-force component tests only.
+* `--mode block`: the block bounds and the tile drop of the Dot and L2 scans against `BlockOk`
+  (`Spec/Metric`), with cutoffs at and next to the block key.
+* `--mode cosine-skip`: the centre below which the cosine scan skips a document, against
+  `lazyVThresh` (`Spec/Streaming`), including the ends of the `i64` range.
+* `--mode wrap`: the scores of the batch and filtered kernels of the running CPU, accumulated
+  modulo `2^32` where the kernel has such a form, against the exact sum of
+  `asymBlockDotShifted` (`Spec/Dot`). Where the engine's norm test selects `i32`, they must be
+  equal.
 * `--mode scores` and `--mode dot-blockwise`: `certifyTop1` and `trackedDotScaled` /
   `sumTracked`, driven by `bench/run_benchmark.py` only. They do not run in `cargo xtask verify`.
 
 Proved, but the Rust code is not compared against Lean:
 
-* `Spec/Dot`: the Cauchy–Schwarz error bounds and the shifted vertical-tile kernel
-  (`rust/src/simd/`).
+* `Spec/Dot`: the Cauchy–Schwarz error bounds (`rust/src/simd/`).
 * `Spec/Streaming`: a scan split over threads returns the certificate of `certifyTopK`. The
   shared cutoff is any cutoff an accumulator had, however stale; that the relaxed atomic returns
   only such values is assumed. `rust/tests/component_threads.rs` compares the certificates of

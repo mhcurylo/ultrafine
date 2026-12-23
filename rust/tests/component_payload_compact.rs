@@ -5,7 +5,7 @@
 
 use crate::common;
 use common::ids::{IdName, rid, rids};
-use common::mmr_of;
+use common::{cases, mmr_of};
 
 use std::collections::HashSet;
 use std::fs;
@@ -511,7 +511,7 @@ fn component_fast_candidate_slots_allowed_ids_and_doc_ids() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(cases(24))]
     #[test]
     fn prop_disk_backed_filtered_search_matches_bruteforce(
         mask_ids in prop::collection::vec(0usize..24, 0..12),

@@ -22,6 +22,8 @@ pub const INLINE: Threads = Some(NonZeroUsize::MIN);
 
 thread_local! {
     static NO_FAN_OUT: Cell<usize> = const { Cell::new(0) };
+    /// Whether this thread belongs to the pool of a [`ThreadBudget`].
+    static BUDGET_WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Held next to a lock that callers wait for: until it drops, this thread must not enter rayon
@@ -42,8 +44,10 @@ impl Drop for NoFanOut {
     }
 }
 
-/// Process that started rayon's global pool through this crate, or 0. `fork()` copies only the
+/// Process in which this crate first used rayon's global pool, or 0. `fork()` copies only the
 /// calling thread: a child inherits the pool without its workers, and work sent to it never ends.
+/// Rayon does not tell whether the pool runs, so a pool that the host started and this crate never
+/// used is not recorded: see [`ThreadBudget::Global`].
 static GLOBAL_POOL_OWNER: AtomicU32 = AtomicU32::new(0);
 
 /// Whether this process may use the global pool; the first caller becomes its owner. Call it only
@@ -100,6 +104,12 @@ impl std::fmt::Debug for ThreadPool {
 pub enum ThreadBudget {
     /// Rayon's global pool (`RAYON_NUM_THREADS`, else one thread per CPU), created lazily by
     /// rayon on the first parallel scan. A process forked after that scans on the calling thread.
+    ///
+    /// If the program itself starts the global pool and forks before this crate has used it, a
+    /// parallel scan in the child waits forever for threads that the child does not have. Such a
+    /// child must open its stores with [`Self::Inline`] or with a pool of its own from
+    /// [`Self::new`], and call [`VerifiedIndex`](crate::VerifiedIndex) inside a pool that it
+    /// started.
     #[default]
     Global,
     /// Every scan runs on the calling thread; no thread is ever spawned.
@@ -131,6 +141,7 @@ impl ThreadBudget {
             Some(n) => rayon::ThreadPoolBuilder::new()
                 .num_threads(n.get())
                 .thread_name(|i| format!("ultrafine-{i}"))
+                .start_handler(|_| BUDGET_WORKER.set(true))
                 .build()
                 .map(|p| {
                     Self::Pool(ThreadPool {
@@ -175,14 +186,15 @@ impl ThreadBudget {
 
 /// Workers for a fan-out, or `None` to run inline: `threads` caps the current rayon pool, and
 /// `Some(1)` returns before rayon is touched (so it never creates the global pool). Also `None` in
-/// a forked child whose parent owns the global pool.
+/// a forked child whose parent owns the global pool, unless a [`ThreadBudget`]'s pool runs the call.
 pub(crate) fn fan_out(threads: Threads) -> Option<usize> {
     if threads == INLINE {
         return None;
     }
     assert_may_fan_out();
-    // A worker's own pool is running; any other thread would use the global one.
-    if rayon::current_thread_index().is_none() && !owns_global_pool() {
+    // The pool of a `ThreadBudget` runs in this process (`ThreadBudget::run`). Any other thread
+    // uses the global pool, or is a worker of the host's, whose pool may be the global one.
+    if !BUDGET_WORKER.get() && !owns_global_pool() {
         return None;
     }
     let pool = rayon::current_num_threads();

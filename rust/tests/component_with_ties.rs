@@ -6,6 +6,8 @@
 //! corpus draws most vectors from a small pool, so tie classes are large and fall before, on and
 //! after the cut.
 
+use std::collections::HashMap;
+
 use serde_json::json;
 use ultrafine_vec::{
     FilterExpr, Metric, SearchOptions, TiePolicy, UltrafineError, UpsertRecord, VerifiedStore,
@@ -15,7 +17,7 @@ use ultrafine_vec::{INLINE, Threads};
 
 use crate::common;
 use common::ids::{IdName, rid};
-use common::{SearchRows, hybrid_of, sparse_of};
+use common::{SearchRows, dropped_tiles, hybrid_of, sparse_of};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
@@ -62,18 +64,28 @@ fn corpus(seed: u64) -> Vec<(String, String, Vec<f32>, u64)> {
     out
 }
 
+/// `docs`, upserted in a shuffled order.
 fn store(metric: Metric, docs: &[(String, String, Vec<f32>, u64)]) -> VerifiedStore {
+    let mut order: Vec<usize> = (0..docs.len()).collect();
+    let mut seed = 17u64;
+    for i in (1..order.len()).rev() {
+        order.swap(i, lcg(&mut seed) as usize % (i + 1));
+    }
+    store_in(metric, docs, &order)
+}
+
+/// `docs`, upserted in `order`.
+fn store_in(
+    metric: Metric,
+    docs: &[(String, String, Vec<f32>, u64)],
+    order: &[usize],
+) -> VerifiedStore {
     let s = VerifiedStore::options()
         .name("t")
         .dim(DIM)
         .metric(metric)
         .in_memory()
         .unwrap();
-    let mut order: Vec<usize> = (0..docs.len()).collect();
-    let mut seed = 17u64;
-    for i in (1..order.len()).rev() {
-        order.swap(i, lcg(&mut seed) as usize % (i + 1));
-    }
     for chunk in order.chunks(37) {
         s.upsert(
             chunk
@@ -298,8 +310,9 @@ fn dense_policies_match_brute_force_for_every_metric() {
     assert!(straddles > 100, "{straddles}");
 }
 
-/// Many scan blocks, most docs far below the cut, and tie classes spread over the tiles. Queries
-/// along and against the common direction give tiles of all-positive and all-negative dots.
+/// Tie classes spread over the tiles of some 128-doc blocks, between blocks of only small and only
+/// large norms, whose tiles the Dot and L2 scans drop on the block's norm bounds. Queries along and
+/// against the common direction give tiles of all-positive and all-negative dots.
 #[test]
 fn tile_rejection_preserves_ties_and_deletes() {
     let mut s = 11u64;
@@ -313,11 +326,12 @@ fn tile_rejection_preserves_ties_and_deletes() {
         .collect();
     let docs: Vec<_> = (0..1500u64)
         .map(|i| {
-            let v = if i % 20 == 0 {
-                pool[(i / 20 % 3) as usize].clone()
-            } else {
-                let scale = 0.2 + 2.0 * unif(&mut s).abs();
-                near(&mut s, scale)
+            let r = unif(&mut s).abs();
+            let v = match i / 128 % 3 {
+                0 if i % 20 == 0 => pool[(i / 20 % 3) as usize].clone(),
+                0 => near(&mut s, 0.2 + 2.0 * r),
+                1 => near(&mut s, 0.2 + 0.2 * r),
+                _ => near(&mut s, 1.5 + r),
             };
             let id = format!("{:08x}", i.wrapping_mul(0x9e37_79b9) & 0xffff_ffff);
             (id, format!("doc{i}"), v, i % 3)
@@ -327,9 +341,23 @@ fn tile_rejection_preserves_ties_and_deletes() {
     qs.extend(pool.iter().map(|p| p.iter().map(|x| -x).collect()));
     qs.push((0..DIM).map(|_| unif(&mut s)).collect());
     let gone: Vec<_> = docs.iter().step_by(7).map(|d| rid(d.0.clone())).collect();
+    let order: Vec<usize> = (0..docs.len()).collect();
     let mut straddles = 0usize;
     for metric in [Metric::Dot, Metric::L2] {
-        let s = store(metric, &docs);
+        let s = store_in(metric, &docs, &order);
+        let by_id: HashMap<String, Rec> =
+            records(&s).into_iter().map(|r| (r.id.clone(), r)).collect();
+        let rows: Vec<(&[i16], u64)> = docs
+            .iter()
+            .map(|d| &by_id[&d.0])
+            .map(|r| (&r.codes[..], r.norm))
+            .collect();
+        for (qn, q) in qs.iter().enumerate().take(2 * pool.len()) {
+            for k in [1usize, 5, 13, 40] {
+                let n = dropped_tiles(metric, &rows, &query_ints(q), k);
+                assert!(n >= 10, "{metric:?} q={qn} k={k}: {n} tiles dropped");
+            }
+        }
         for deleted in [false, true] {
             if deleted {
                 assert_eq!(s.delete(&gone).unwrap(), gone.len());

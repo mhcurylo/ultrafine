@@ -8,8 +8,11 @@
 //! 3. Top-k & filtered exactness vs brute-force `INT16`-ref (`k > N`, empty filters, ties).
 //! 4. `UFV3` + `mmap` persistence round-trip exactness (identical results & certificates).
 
-use crate::ids;
-use ids::{IdName, rid};
+use crate::common;
+use common::ids::{IdName, rid};
+use common::{cases, dropped_tiles};
+
+use std::cell::Cell;
 
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -81,7 +84,7 @@ fn vec_len_strategy() -> impl Strategy<Value = usize> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(cases(256))]
 
     #[test]
     fn prop_dot_i16_i16_and_le_bytes_parity(
@@ -148,7 +151,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(cases(128))]
 
     #[test]
     fn prop_topk_and_filtered_exactness(
@@ -255,90 +258,6 @@ proptest! {
         let gt_scores: Vec<i64> = gt_filt.iter().map(|&(_, s)| s).collect();
         prop_assert_eq!(&res_filt.indices, &gt_ids);
         prop_assert_eq!(&res_filt.raw_scores_i64, &gt_scores);
-    }
-
-    #[test]
-    fn prop_store_metrics_exact_vs_bruteforce(
-        dim in prop_oneof![Just(1usize), Just(17usize), Just(33usize)],
-        n_docs in 1usize..=48,
-        k in 1usize..=10,
-        metric_idx in 0usize..3,
-        seed in any::<u64>(),
-    ) {
-        let metric = [Metric::Cosine, Metric::Dot, Metric::L2][metric_idx];
-        let mut state = seed ^ 0x517c_c1b7_2722_0a95;
-        let mut next_f32 = || -> f32 {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (((state >> 40) as f32) / ((1u64 << 24) as f32)) * 4.0 - 2.0
-        };
-
-        let store = VerifiedStore::options().name("prop").dim(dim).metric(metric).in_memory().unwrap();
-        let mut raw_vecs = Vec::with_capacity(n_docs);
-        let mut recs = Vec::with_capacity(n_docs);
-        for i in 0..n_docs {
-            let v: Vec<f32> = (0..dim).map(|_| next_f32()).collect();
-            raw_vecs.push(v.clone());
-            recs.push(UpsertRecord::new(v).with_id(rid(format!("d{i}"))).with_payload(payload!({"i": i})));
-        }
-        store.upsert(recs).unwrap();
-
-        let q: Vec<f32> = (0..dim).map(|_| next_f32()).collect();
-        let res = store
-            .search(
-                &q,
-                &SearchOptions::default().with_k(k).with_threads(INLINE),
-            )
-            .unwrap();
-
-        // Exact oracle. Cosine: the INT16 dot of unit-quantized rows. Dot / L2: the
-        // engine's exact integer key over the stored codes and Q20.20 norms,
-        // `N_d D` and `2 N_q N_d D - N_d^2 U_d` (an f64 distance would flip near-ties).
-        let ints_of = |s: &VerifiedStore| -> Vec<(String, Vec<i16>, u64)> {
-            let page = s.list_page(None, 1 << 20, None, true).unwrap();
-            page.records
-                .into_iter()
-                .zip(page.vectors.unwrap())
-                .map(|(r, v)| (r.id.name(), v.codes, v.norm_q20))
-                .collect()
-        };
-        let idot = |a: &[i16], b: &[i16]| -> i128 {
-            a.iter().zip(b).map(|(&x, &y)| i128::from(x) * i128::from(y)).sum()
-        };
-        let qs = VerifiedStore::options().name("q").dim(dim).metric(metric).in_memory().unwrap();
-        qs.upsert(vec![UpsertRecord::new(q.clone()).with_id(rid("q"))])
-        .unwrap();
-        let (_, q_i16, n_q) = ints_of(&qs).pop().unwrap();
-        let n_q = i128::from(n_q);
-        let mut gt: Vec<(String, i128)> = ints_of(&store)
-            .into_iter()
-            .map(|(id, c, n)| {
-                let d = idot(&q_i16, &c);
-                let n = i128::from(n);
-                let key = match metric {
-                    Metric::Cosine => {
-                        if n_q == 0 || n == 0 {
-                            0
-                        } else {
-                            d
-                        }
-                    }
-                    Metric::Dot => n * d,
-                    Metric::L2 => 2 * n_q * n * d - n * n * idot(&c, &c),
-                    _ => unreachable!("metric without a ranking key"),
-                };
-                (id, key)
-            })
-            .collect();
-        // Store tie order: equal keys by id ("d10" < "d2"), not by slot.
-        gt.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let eff_k = k.min(n_docs);
-        gt.truncate(eff_k);
-
-        let pred_ids: Vec<String> = res.hits.iter().map(|h| h.id.name()).collect();
-        let gt_ids: Vec<String> = gt.into_iter().map(|(id, _)| id).collect();
-        prop_assert_eq!(pred_ids, gt_ids);
     }
 
     #[test]
@@ -724,4 +643,142 @@ fn test_stage15_boundary_refinement_exactness() {
             .unwrap();
         assert_eq!(res_filt.hits.len(), 5);
     }
+}
+
+/// `(dim, n_docs, k, metric index, banded, seed)`.
+type StoreCase = (usize, usize, usize, usize, bool, u64);
+
+/// Store sizes on both sides of the 16-doc tile and of the 128-doc block of the norm bounds.
+fn store_case() -> impl Strategy<Value = StoreCase> {
+    (
+        prop_oneof![Just(1usize), Just(17usize), Just(33usize)],
+        prop_oneof![
+            2 => 1usize..=48,
+            1 => 127usize..=129,
+            1 => 255usize..=257,
+            4 => 130usize..=700,
+        ],
+        1usize..=10,
+        0usize..3,
+        any::<bool>(),
+        any::<u64>(),
+    )
+}
+
+/// Ids equal the exact ranking for every metric. `banded` scales each run of 128 docs by a factor
+/// of its own, so the norm bounds of the blocks differ and Dot and L2 scans drop tiles.
+#[test]
+fn prop_store_metrics_exact_vs_bruteforce() {
+    let mut cfg = cases(128);
+    cfg.source_file = Some(file!());
+    let n_cases = cfg.cases;
+    // Per metric: cases, and cases whose scan drops a tile.
+    let seen = [const { Cell::new((0u32, 0u32)) }; 3];
+    proptest::test_runner::TestRunner::new(cfg)
+        .run(&store_case(), |case| {
+            let drops = store_ranks_exactly(case)?;
+            let (n, d) = seen[case.3].get();
+            seen[case.3].set((n + 1, d + u32::from(drops > 0)));
+            Ok(())
+        })
+        .unwrap();
+    if n_cases >= 128 {
+        let [_, dot, l2] = seen.each_ref().map(Cell::get);
+        for (n, d) in [dot, l2] {
+            assert!(d * 10 >= n, "tiles dropped in {d} of {n} cases");
+        }
+    }
+}
+
+/// Checks one case; the tiles that its scan drops.
+fn store_ranks_exactly(
+    (dim, n_docs, k, metric_idx, banded, seed): StoreCase,
+) -> Result<usize, TestCaseError> {
+    let metric = [Metric::Cosine, Metric::Dot, Metric::L2][metric_idx];
+    let mut state = seed ^ 0x517c_c1b7_2722_0a95;
+    let mut next_f32 = || -> f32 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (((state >> 40) as f32) / ((1u64 << 24) as f32)) * 4.0 - 2.0
+    };
+    let in_memory = |name: &str| {
+        VerifiedStore::options()
+            .name(name)
+            .dim(dim)
+            .metric(metric)
+            .in_memory()
+            .unwrap()
+    };
+
+    let store = in_memory("prop");
+    let recs = (0..n_docs)
+        .map(|i| {
+            let scale = if banded {
+                [1.0, 0.125, 4.0, 0.5][i / 128 % 4]
+            } else {
+                1.0
+            };
+            UpsertRecord::new((0..dim).map(|_| next_f32() * scale).collect::<Vec<f32>>())
+                .with_id(rid(format!("d{i}")))
+                .with_payload(payload!({ "i": i }))
+        })
+        .collect();
+    store.upsert(recs).unwrap();
+
+    let q: Vec<f32> = (0..dim).map(|_| next_f32()).collect();
+    let res = store
+        .search(&q, &SearchOptions::default().with_k(k).with_threads(INLINE))
+        .unwrap();
+
+    // Exact oracle. Cosine: the INT16 dot of unit-quantized rows. Dot / L2: the
+    // engine's exact integer key over the stored codes and Q20.20 norms,
+    // `N_d D` and `2 N_q N_d D - N_d^2 U_d` (an f64 distance would flip near-ties).
+    let ints_of = |s: &VerifiedStore| -> Vec<(String, Vec<i16>, u64)> {
+        let page = s.list_page(None, 1 << 20, None, true).unwrap();
+        page.records
+            .into_iter()
+            .zip(page.vectors.unwrap())
+            .map(|(r, v)| (r.id.name(), v.codes, v.norm_q20))
+            .collect()
+    };
+    let idot = |a: &[i16], b: &[i16]| -> i128 {
+        a.iter()
+            .zip(b)
+            .map(|(&x, &y)| i128::from(x) * i128::from(y))
+            .sum()
+    };
+    let qs = in_memory("q");
+    qs.upsert(vec![UpsertRecord::new(q).with_id(rid("q"))])
+        .unwrap();
+    let (_, q_i16, n_q) = ints_of(&qs).pop().unwrap();
+    let q_int = (q_i16, n_q);
+    let n_q = i128::from(n_q);
+    let mut docs = ints_of(&store);
+    // Insertion order, which is the slot order of a store without deletes.
+    docs.sort_by_key(|(id, ..)| id[1..].parse::<usize>().unwrap());
+    let mut gt: Vec<(&str, i128)> = docs
+        .iter()
+        .map(|(id, c, n)| {
+            let d = idot(&q_int.0, c);
+            let n = i128::from(*n);
+            let key = match metric {
+                Metric::Cosine if n_q == 0 || n == 0 => 0,
+                Metric::Cosine => d,
+                Metric::Dot => n * d,
+                Metric::L2 => 2 * n_q * n * d - n * n * idot(c, c),
+                _ => unreachable!("metric without a ranking key"),
+            };
+            (id.as_str(), key)
+        })
+        .collect();
+    // Store tie order: equal keys by id ("d10" < "d2"), not by slot.
+    gt.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    gt.truncate(k);
+
+    let got: Vec<String> = res.hits.iter().map(|h| h.id.name()).collect();
+    let want: Vec<&str> = gt.into_iter().map(|(id, _)| id).collect();
+    prop_assert_eq!(got, want);
+    let rows: Vec<(&[i16], u64)> = docs.iter().map(|(_, c, n)| (&c[..], *n)).collect();
+    Ok(dropped_tiles(metric, &rows, &q_int, k))
 }

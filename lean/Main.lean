@@ -2,6 +2,8 @@ import Ultrafine.Guard.Dot
 import Ultrafine.Guard.TopK
 import Ultrafine.Wal.Model
 import Ultrafine.Guard.MetricCheck
+import Ultrafine.Guard.Streaming
+import Ultrafine.Guard.Wrap
 import Ultrafine.Guard.Layers
 
 open Ultrafine
@@ -51,6 +53,26 @@ Modes:
       kind/params: `D` `N` | `L` `a,N,U` | `H` `W,C,S`; `cut` is an Int or `-` (empty-heap
       sentinel); `cq`, `rq2`, `skip` (0/1) are the engine's outputs. Emits `<id>\tOK`, or
       `<id>\tFAIL\t<floor>\t<radius>\t<skip>` with each check as 1 (passed) or 0.
+
+  --mode block
+      Checks the test that drops a tile on the bounds of its block (`BlockOk`):
+        <id>\t<kind>\t<shift>\t<lo>\t<hi>\t<m>\t<d>\t<cut>\t<skip>\t<N0>:<U0> <N1>:<U1> ...
+      kind: `D` | `L,a`; the documents `N:U` are those of the block; `lo`, `hi` and `m` (bounds on
+      `N` and on `N·U·N`) and `skip` are the engine's outputs. Emits `<id>\tOK`, or
+      `<id>\tFAIL\t<bounds>\t<skip>` with each check as 1 (passed) or 0.
+
+  --mode cosine-skip
+      Checks the threshold of the cosine lazy skip against `lazyVThresh` (`Guard/Streaming.lean`):
+        <id>\t<cut>\t<eMax>\t<threshold>
+      Emits `<id>\tOK`, or `<id>\tFAIL\t<expected threshold>`.
+
+  --mode wrap
+      Checks a kernel score that may be accumulated modulo 2^32 (`Guard/Wrap.lean`, `WrapOk`):
+        <id>\t<score>\t<block>;<block>;...      block: <qScale>:<zp>:<step>:<q0,q1,...>:<c0,c1,...>
+      The exact score is the sum of `asymBlockDotShifted` over the blocks (`c` are shifted codes).
+      Emits `<id>\t<verdict>\t<fits>`: `EXACT`, `WRAP` (an `i32` congruent to the exact score) or
+      `FAIL`; `fits` is 1 when the exact score fits in `i32`, where `WRAP` cannot occur
+      (`wrapOk_exact`).
 
   --mode sparse-layers --k K
       Reads layers of scored slots (`Guard/Layers.lean`):
@@ -384,7 +406,67 @@ private def checkMetricLine (fields : List String) : Except String String := do
       return s!"{id}\tFAIL\t{bitStr fl}\t{bitStr ra}\t{bitStr sk}"
   | _ => .error "expected 10 tab-separated fields"
 
-private def runMetricMode : IO UInt32 := do
+private def parseNatPair (tok : String) : Except String (Nat × Nat) := do
+  match tok.splitOn ":" with
+  | [a, b] => return (← parseNatStrict a, ← parseNatStrict b)
+  | _ => .error s!"invalid Nat:Nat token: '{tok}'"
+
+private def parseBlockKind (kind : String) : Except String BlockKind := do
+  match kind.splitOn "," with
+  | ["D"] => return .dot
+  | ["L", a] => return .l2 (← parseNatStrict a)
+  | _ => .error s!"invalid block kind: '{kind}'"
+
+private def checkBlockLine (fields : List String) : Except String String := do
+  match fields with
+  | [id, kind, sh, los, his, ms, ds, cs, sks, docsS] =>
+      let b ← parseBlockKind kind
+      let s ← parseNatStrict sh
+      let lo ← parseNatStrict los
+      let hi ← parseNatStrict his
+      let m ← parseNatStrict ms
+      let d ← parseIntStrict ds
+      let cut ← parseCut cs
+      let skip ← parseBit sks
+      let docs ← (docsS.splitOn " ").mapM parseNatPair
+      if decide (BlockOk b s lo hi m d cut docs skip) then
+        return s!"{id}\tOK"
+      let bounds := decide (BoundsCert lo hi m docs)
+      let sk := skip == skipSpec (2 ^ s) (b.key lo hi m d) cut
+      return s!"{id}\tFAIL\t{bitStr bounds}\t{bitStr sk}"
+  | _ => .error "expected 10 tab-separated fields"
+
+private def checkCosineSkipLine (fields : List String) : Except String String := do
+  match fields with
+  | [id, cs, es, ts] =>
+      let want := lazyVThresh (← parseCut cs) (← parseNatStrict es)
+      if (← parseIntStrict ts) = want then
+        return s!"{id}\tOK"
+      return s!"{id}\tFAIL\t{want}"
+  | _ => .error "expected 4 tab-separated fields"
+
+private def parseWrapBlock (s : String) : Except String Int := do
+  match s.splitOn ":" with
+  | [qScale, zp, step, qs, cs] =>
+      return asymBlockDotShifted (← parseIntCSV qs) (← parseIntCSV cs) (← parseIntStrict qScale)
+        (← parseIntStrict zp) (← parseIntStrict step)
+  | _ => .error s!"invalid block: '{s}'"
+
+private def checkWrapLine (fields : List String) : Except String String := do
+  match fields with
+  | [id, rs, blocksS] =>
+      let r ← parseIntStrict rs
+      let x := sumInt (← (blocksS.splitOn ";").mapM parseWrapBlock)
+      let fits := bitStr (decide (-2147483648 ≤ x ∧ x < 2147483648))
+      let verdict :=
+        if r = x then "EXACT"
+        else if decide (WrapOk x r ((r - x) / 4294967296)) then "WRAP"
+        else "FAIL"
+      return s!"{id}\t{verdict}\t{fits}"
+  | _ => .error "expected 3 tab-separated fields"
+
+/-- Answers each stdin line with `check` of its tab-separated fields. -/
+private def runCheckMode (check : List String → Except String String) : IO UInt32 := do
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
   let stderr ← IO.getStderr
@@ -397,7 +479,7 @@ private def runMetricMode : IO UInt32 := do
     let line := stripLineEnd raw
     if line.isEmpty then
       continue
-    match checkMetricLine (line.splitOn "\t") with
+    match check (line.splitOn "\t") with
     | .error msg =>
         stderr.putStrLn s!"error on line {lineNo}: {msg}"
         return 1
@@ -543,15 +625,34 @@ private def runSelfTest : IO UInt32 := do
   ok := ok && (← checkEq "metric_floor_not_trunc" (decide (StepOk mDot 1 (-7) 5 (some (-3)) ⟨-10, 9, false⟩)) false)
   ok := ok && (← checkEq "metric_sentinel_no_skip" (decide (StepOk mDot 1 (-7) 5 none ⟨-11, 9, false⟩)) true)
 
+  -- 15. Block check: a norm outside the bounds, a tie at the cutoff, a negative dot (bounded by
+  --     the smallest norm).  Dot norms 2..5, d = 4: ub = 20 = 2·(12 - 2).
+  let docs : List (Nat × Nat) := [(2, 9), (5, 7)]
+  ok := ok && (← checkEq "block_tie_no_skip" (decide (BlockOk .dot 1 2 5 36 4 (some 12) docs false)) true)
+  ok := ok && (← checkEq "block_skip" (decide (BlockOk .dot 1 2 5 36 4 (some 13) docs true)) true)
+  ok := ok && (← checkEq "block_norm_outside" (decide (BlockOk .dot 1 2 4 36 4 (some 13) docs true)) false)
+  ok := ok && (← checkEq "block_l2_m_too_large" (decide (BlockOk (.l2 3) 1 2 5 37 4 none docs false)) false)
+  ok := ok && (← checkEq "block_negative_dot" (decide (BlockOk .dot 0 2 5 36 (-4) (some (-6)) docs false)) true)
+
+  -- 16. Cosine skip threshold: no cutoff, ordinary, clamped at the smallest `i64`.
+  ok := ok && (← checkEq "cosine_no_cut" (lazyVThresh none 3) (-9223372036854775808))
+  ok := ok && (← checkEq "cosine_thresh" (lazyVThresh (some 10) 4) 6)
+  ok := ok && (← checkEq "cosine_clamped" (lazyVThresh (some 0) 9223372036854775809) (-9223372036854775808))
+
+  -- 17. Wrapped scores: congruent and in range, not congruent, congruent but not an `i32`.
+  ok := ok && (← checkEq "wrap_ok" (decide (WrapOk 2147483648 (-2147483648) (-1))) true)
+  ok := ok && (← checkEq "wrap_not_congruent" (decide (WrapOk 2147483648 (-2147483647) (-1))) false)
+  ok := ok && (← checkEq "wrap_out_of_range" (decide (WrapOk 5 4294967301 1)) false)
+
   if ok then
-    IO.println "ultrafine-guard self-test: PASS (36/36 assertions)"
+    IO.println "ultrafine-guard self-test: PASS"
     return 0
   else
     IO.eprintln "ultrafine-guard self-test: FAIL"
     return 1
 
 private def printUsage : IO Unit := do
-  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay|metric|sparse-layers] [--k K] [--uniform] [--emit-scores]"
+  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay|metric|block|cosine-skip|wrap|sparse-layers] [--k K] [--uniform] [--emit-scores]"
 
 def main (args : List String) : IO UInt32 := do
   let mut selfTest := false
@@ -604,7 +705,13 @@ def main (args : List String) : IO UInt32 := do
   else if mode == "wal-replay" then
     runWalReplayMode
   else if mode == "metric" then
-    runMetricMode
+    runCheckMode checkMetricLine
+  else if mode == "block" then
+    runCheckMode checkBlockLine
+  else if mode == "cosine-skip" then
+    runCheckMode checkCosineSkipLine
+  else if mode == "wrap" then
+    runCheckMode checkWrapLine
   else if mode == "sparse-layers" then
     runSparseLayersMode k
   else

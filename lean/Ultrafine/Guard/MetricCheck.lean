@@ -248,4 +248,62 @@ theorem block_skip_implies_skip {P : Nat} {k ub cut : Int} (hk : k ≤ ub)
     (h : skipSpec P ub (some cut) = true) : skipSpec P k (some cut) = true :=
   decide_eq_true (int_lt_of_le_of_lt hk (of_decide_eq_true h))
 
+/-! ### Executable check of a block test (`ultrafine-guard --mode block`) -/
+
+/-- The block's documents `(N, U)` have norms in `[lo, hi]` and `N·U·N ≥ m`. -/
+def BoundsCert (lo hi m : Nat) : List (Nat × Nat) → Prop
+  | [] => True
+  | d :: ds => (lo ≤ d.1 ∧ d.1 ≤ hi ∧ m ≤ d.1 * d.2 * d.1) ∧ BoundsCert lo hi m ds
+
+instance instDecidableBoundsCert (lo hi m : Nat) :
+    ∀ ds : List (Nat × Nat), Decidable (BoundsCert lo hi m ds)
+  | [] => isTrue trivial
+  | _ :: ds =>
+    match instDecidableBoundsCert lo hi m ds with
+    | isTrue h => decidable_of_decidable_of_iff ⟨fun h1 => ⟨h1, h⟩, fun h2 => h2.1⟩
+    | isFalse h => isFalse fun h2 => h h2.2
+
+/-- The two keys with a block bound. -/
+inductive BlockKind where
+  | dot
+  | l2 (a : Nat)
+
+/-- The document key that the block key bounds. -/
+def BlockKind.doc : BlockKind → Nat → Nat → MetricKind
+  | .dot, N, _ => .dot N
+  | .l2 a, N, U => .l2 a N U
+
+/-- The block key at dot `d` from the block's bounds. -/
+def BlockKind.key : BlockKind → Nat → Nat → Nat → Int → Int
+  | .dot, lo, hi, _, d => dotBlockKey lo hi d
+  | .l2 a, lo, hi, m, d => l2BlockKey a lo hi m d
+
+/-- The engine's bounds hold for every document of the block, and its decision is the skip test
+    at the block key. -/
+def BlockOk (b : BlockKind) (s lo hi m : Nat) (d : Int) (cut : Option Int)
+    (docs : List (Nat × Nat)) (skip : Bool) : Prop :=
+  BoundsCert lo hi m docs ∧ skip = skipSpec (2 ^ s) (b.key lo hi m d) cut
+
+instance instDecidableBlockOk (b : BlockKind) (s lo hi m : Nat) (d : Int) (cut : Option Int)
+    (docs : List (Nat × Nat)) (skip : Bool) : Decidable (BlockOk b s lo hi m d cut docs skip) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
+theorem boundsCert_mem {lo hi m : Nat} {ds : List (Nat × Nat)} {x : Nat × Nat}
+    (h : BoundsCert lo hi m ds) (hx : Mem x ds) :
+    lo ≤ x.1 ∧ x.1 ≤ hi ∧ m ≤ x.1 * x.2 * x.1 := by
+  induction hx with
+  | head => exact h.1
+  | tail _ ih => exact ih h.2
+
+/-- A checked block drop skips each of its documents at every dot `x ≤ d`: the document's own test
+    would have skipped it, so `lazy_skip_implies_push_drop` applies. -/
+theorem blockOk_skips {b : BlockKind} {s lo hi m : Nat} {d cut : Int}
+    {docs : List (Nat × Nat)} (h : BlockOk b s lo hi m d (some cut) docs true)
+    {doc : Nat × Nat} (hd : Mem doc docs) {x : Int} (hx : x ≤ d) :
+    skipSpec (2 ^ s) ((b.doc doc.1 doc.2).key x) (some cut) = true := by
+  have hb := boundsCert_mem h.1 hd
+  cases b with
+  | dot => exact block_skip_implies_skip (dot_key_le_blockKey hb.1 hb.2.1 hx) h.2.symm
+  | l2 a => exact block_skip_implies_skip (l2_key_le_blockKey a hb.1 hb.2.1 hb.2.2 hx) h.2.symm
+
 end Ultrafine
