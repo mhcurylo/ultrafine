@@ -195,6 +195,44 @@ pub(crate) struct Seg<'s, M> {
     pub(super) doc_base: usize,
 }
 
+impl<M: ScoreMap> Seg<'_, M> {
+    /// Score docs `pos..pos + count` of an unfiltered or dead-masked scan and push them through
+    /// [`ScoreMap::push_tiles`]. A function of its own, so that its lines are not counted as
+    /// missed in the scan of a map without `TILE_REJECT`.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn push_tiles(
+        &self,
+        acc: &mut StreamingTopK,
+        tier: SimdTier,
+        prepared: &PreparedQuery,
+        pos: usize,
+        count: usize,
+        e_max: i64,
+        (vals, dead): (
+            &mut [i64; STREAM_BATCH_DOCS],
+            &mut [bool; STREAM_BATCH_DOCS],
+        ),
+    ) {
+        let vals = &mut vals[..count.next_multiple_of(TILE_DOCS)];
+        self.index.score_values_into(tier, prepared, pos, vals);
+        let dead = match self.mask {
+            ScanMask::DeadMask {
+                tombstones,
+                base,
+                expired,
+                ..
+            } => Some(window_dead_mask(
+                tombstones, base, expired, pos, count, dead,
+            )),
+            _ => None,
+        };
+        let at = self.pos_base + pos;
+        let errs = |d: usize, out: &mut [u64]| self.index.stage1_errs(prepared, d, out);
+        self.maps[0].push_tiles(acc, at, pos, dead, &vals[..count], e_max, errs);
+    }
+}
+
 impl<M> Seg<'_, M> {
     #[inline]
     pub(super) fn scan_len(&self) -> usize {
@@ -345,33 +383,8 @@ impl VerifiedIndex {
                 let buf = &mut batch[..count];
                 match seg.mask {
                     ScanMask::All | ScanMask::DeadMask { .. } if tile_reject => {
-                        let vals = &mut vals[..count.next_multiple_of(TILE_DOCS)];
-                        seg.index.score_values_into(tier, prepared, pos, vals);
-                        let dead = match seg.mask {
-                            ScanMask::DeadMask {
-                                tombstones,
-                                base,
-                                expired,
-                                ..
-                            } => Some(window_dead_mask(
-                                tombstones,
-                                base,
-                                expired,
-                                pos,
-                                count,
-                                &mut dead_scratch,
-                            )),
-                            _ => None,
-                        };
-                        map.push_tiles(
-                            acc,
-                            seg.pos_base + pos,
-                            pos,
-                            dead,
-                            &vals[..count],
-                            e_max_i64,
-                            |d, out| seg.index.stage1_errs(prepared, d, out),
-                        );
+                        let bufs = (&mut vals, &mut dead_scratch);
+                        seg.push_tiles(acc, tier, prepared, pos, count, e_max_i64, bufs);
                     }
                     ScanMask::Bitmap { .. } => {
                         let lookahead = (end - pos).min(STREAM_BATCH_DOCS + 4);
