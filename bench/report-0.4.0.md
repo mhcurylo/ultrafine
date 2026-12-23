@@ -16,11 +16,12 @@ Every table of the runs: [`bench_summary.md`](bench_summary.md), written by `rep
 
 - All 356 ultrafine rows graded against INT16 brute force have ExSet 1.000, SIFT (L2) included.
 - One unfiltered query on arXiv 1M, all cores: ultrafine is 3.1x to 9.3x faster than the exact scans of FAISS Flat, Qdrant
-  server and Qdrant Edge. In batches of 256 the range is 1.9x (FAISS Flat, arm) to 14x (Qdrant Edge, arm).
+  server and Qdrant Edge, and 4.0x to 6.6x faster than FAISS Flat alone. In batches of 256 the range is 1.9x (FAISS Flat, arm) to
+  14x (Qdrant Edge, arm).
 - HNSW is faster still without a filter: 3.4x (Qdrant server, arm, 8 cores) to 223x (zvec, Intel, 1 core), with ExSet 0.920 to
   0.990.
-- One query with a 1% filter: Qdrant Edge exact is 1.4x to 2.5x faster than ultrafine on every machine. In batches of 256 ultrafine
-  is 1.9x to 3.2x faster than Qdrant Edge exact.
+- One query with a 1% filter over scattered rows (every 100th): Qdrant Edge exact is 1.4x to 2.5x faster than ultrafine on every
+  machine. In batches of 256 ultrafine is 1.9x to 3.2x faster than Qdrant Edge exact.
 - With one Python caller per core, pass `threads=1`: without a filter p99 is 40 to 81 ms, against 276 to 403 ms with the
   default. See "Concurrent callers".
 - The slower unfiltered search on Intel is probably the VM and not 0.4.0. Qdrant's exact scans, at the same version in both
@@ -283,8 +284,13 @@ p50 ms by rows in the tenant, one query at a time. Qdrant rows use `is_tenant`. 
 
 </details>
 
-- With `cluster_by("tenant")` ultrafine is the fastest exact engine at 16,384 and 65,536 rows. In insertion order Qdrant Edge exact is
-  faster at every size.
+- The two ultrafine rows differ in layout. In insertion order a tenant's rows are scattered, and Qdrant Edge exact is 1.4x to 12x
+  faster at every size. `cluster_by("tenant")` stores them next to each other and is 2x to 11x faster than insertion order.
+- With `cluster_by`, ultrafine is 2.6x to 4.2x faster than the next exact engine at 16,384 and 65,536 rows. Below that, Qdrant Edge
+  exact is faster on Intel, and on AMD up to 1,024 rows. Qdrant Edge HNSW with `is_tenant` is faster on Intel and AMD at every size
+  but 16,384, and on arm at 4,096.
+- `cluster_by` orders rows by one field. A filter on an unrelated field (`cat < 10`) took the same time in both layouts. A range over
+  insertion order, such as a time range, loses its contiguous rows; that was not measured.
 - On arm in insertion order, 4,096 rows take longer than 16,384: below 8,192 rows a scan runs on one thread.
 
 ## Batches, arXiv 1M x 768, Q=256, all cores
@@ -399,6 +405,10 @@ that row is ultrafine's result. The default is for one caller.
 With `threads=1` ultrafine's p99 is 1.0x to 1.5x its p50, and it has 2.6x to 5.1x the QPS of FAISS Flat with `threads=1`. With the
 default, every query fans out over the one Rayon pool that all callers share: p99 is 5x to 25x p50, and QPS is level on Intel,
 10% lower on arm and 49% lower on AMD. When the queries arrive together, `search_batch` is faster than both.
+
+On Intel `threads=1` raises p50 and leaves throughput level (51 and 50 QPS). With the default the calls are uneven: the median is
+59 ms, the mean 76 ms and the p99 334 ms. With `threads=1` every call takes about one single-core scan: 74 ms alone, 80 ms with
+4 callers.
 
 ultrafine with a 1% filter, same callers, Intel / AMD / arm:
 

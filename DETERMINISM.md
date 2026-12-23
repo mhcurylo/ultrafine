@@ -27,7 +27,7 @@ mechanisms that can break retrieval as a pure function of a set:
   predicted drift (Qdrant's ~1,300-point segments were nearly exhaustive at `hnsw_ef=128`,
   and FAISS had no sub-ULP near-duplicate cluster inside top-10).
 - On `arXiv 100k`, FAISS `P1t` (1 vs 4 threads) stayed `1.0`, while `P1q` (`Q=1` vs `Q=256`)
-  caught genuine 6–9 ULP BLAS `sgemm` arithmetic drift on one near-duplicate query (#181).
+  caught genuine 3–8 ULP BLAS `sgemm` arithmetic drift on one near-duplicate query (#181).
 - Qdrant Edge drifted slightly even on `P0` (same-order, 1-thread replay: 2 of 1,000 queries)
   because Edge 0.9.0 does not expose an HNSW construction seed.
 
@@ -59,14 +59,14 @@ Cells read `self_set@10 / self_ord@10`, plus `/ H=` where hashes were compared.
   engine and every run reads the same bytes. Scoring is cosine (inner product on unit vectors).
 - `k = 10` for every engine and cell, no tie-extension (`with_ties`) anywhere.
 - Apple M5, 4 performance cores, macOS. One run per cell.
-- Versions: ultrafine-vec 0.3.2 built at `8d1654e`, faiss-cpu 1.16.1, qdrant-edge-py 0.9.0,
+- Versions: ultrafine-vec 0.4.0 (PyPI wheel), faiss-cpu 1.16.1, qdrant-edge-py 0.9.0,
   pdxearch 0.5.
 
 ## Engines
 
 | engine | configuration |
 |---|---|
-| ultrafine | `VerifiedStore` (cosine), f32 ingest, ids zero-padded strings (`f"{i:06d}"`) so the store's `(score desc, id asc)` order equals integer id order; scores are `raw_score` |
+| ultrafine | `VerifiedStore` (cosine), f32 ingest, integer ids, ties in `(score desc, id asc)` order; scores are `raw_score` |
 | FAISS Flat FP32 | `IndexIDMap2(IndexFlatIP)`; `omp_set_num_threads(threads)`; delete is `remove_ids` |
 | Qdrant Edge HNSW | f32 HNSW, `m = 16`, `ef_construct = 128`, `hnsw_ef = 128`, no quantization, 4 segments (each built as a contiguous slice, `optimize()` after each; in `P4`, each half is built with 4 segments), `full_scan_threshold = 0`, `indexing_threshold = 1` KB, `deleted_threshold = 0.01`, `vacuum_min_vector_number = 1` |
 | PDX `IndexPDXIVF` | `IndexPDXIVF(distance_metric="cosine", normalize=True, seed=42, n_threads=1)`, `nprobe = 0` (every cluster); scores are negated cosine distances |
@@ -122,7 +122,7 @@ arXiv 100k × 768, 1,000 queries, k = 10:
 |---|---|---|---|---|---|---|---|
 | ultrafine | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 |
 | FAISS Flat FP32 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 0.9961 | 1.0000 / 0.9990 | 1.0000 / 0.9990 | N/A | 1.0000 / 0.9990 |
-| Qdrant Edge HNSW | 0.9999 / 0.9980 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9951 / 0.9550 | 0.9976 / 0.9770 | 0.9965 / 0.9700 | 0.9960 / 0.9690 |
+| Qdrant Edge HNSW | 0.9999 / 0.9980 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9946 / 0.9560 | 0.9976 / 0.9790 | 0.9960 / 0.9690 | 0.9959 / 0.9690 |
 | PDX `IndexPDXIVF` `nprobe=ALL` | 1.0000 / 1.0000 | N/A | N/A | 0.9967 / 0.9660 | 0.9999 / 0.9980 | 0.9999 / 0.9980 | 0.9971 / 0.9700 |
 
 scifact 5,183 × 384, 300 queries, k = 10:
@@ -167,11 +167,11 @@ The arXiv 100k table shows why the distinction matters in production:
   with `nprobe=ALL`.
 - **Approximate graphs carry history.** Qdrant Edge is completely reproducible once built
   (`P1t = P1q = 1.0000`), but ingestion order, churn, vacuum compaction, and sharding shift
-  2.3%–4.5% of top-10 rankings.
+  2.1%–4.4% of top-10 rankings.
 - **Exact FP32 scans still leak storage order and BLAS kernels on near-duplicates.** FAISS Flat
   agrees on 999 of 1,000 queries and never drops a set member (`self_set@10 = 1.0000`), but a
   single near-duplicate cluster (#181) exposes both row-position tie-breaking (`P2`–`P4`) and
-  a 6–9 ULP `Q=1` vs `Q=256` BLAS rounding shift (`P1q`).
+  a 3–8 ULP `Q=1` vs `Q=256` BLAS rounding shift (`P1q`).
 - **Set invariance requires an integer contract + canonical tie-breaking.** `ultrafine` holds
   `1.0000 / 1.0000` across all seven cells (with matching `state_hash` on `P0`–`P3post`) because
   retrieval is a pure function of the committed `INT16` set ordered by `(exact_score desc, id asc)`.
@@ -227,10 +227,10 @@ on storage position and call shape, which is what `P1q`, `P2`, `P3`, and `P4` de
   (`HnswIndexConfig` takes `m`, `ef_construct`, `full_scan_threshold`, `max_indexing_threads`,
   storage options). The cause was not traced.
 - `P2`, `P3`, `P4`: set agreement `0.995`–`0.998` on arXiv (`0.9997` on `scifact` `P2`, `1.0`
-  elsewhere); order agreement `0.955`–`0.977` on arXiv. An HNSW graph depends on insertion order
+  elsewhere); order agreement `0.956`–`0.979` on arXiv. An HNSW graph depends on insertion order
   and on which points were present when each edge was chosen, so a different history gives a
   different graph and, for some queries, a different approximate top-k. This is how proximity
-  graphs work, not a defect, and the drift is mostly in order: on average fewer than 0.05 of 10
+  graphs work, not a defect, and the drift is mostly in order: on average fewer than 0.06 of 10
   ids change. These cells measure agreement with another build, not recall: no cell says which
   build was closer to the exact answer. `hnsw_ef` was not tuned.
 
