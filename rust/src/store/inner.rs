@@ -16,6 +16,7 @@ use crate::disk::wal::{WalOp, WalSync, WalWriter};
 use crate::engine::{DocRec, UfvCheck, VerifiedIndex, padded_dim_for, u_sq_bound};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::MetaLayers;
+use crate::filter::lookup_field;
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::quant::NORM_Q20_LIMIT;
 use crate::record_id::RecordId;
@@ -884,11 +885,15 @@ impl StoreInner {
         let n_slots = vectors.len();
         let mut live_slots: Vec<usize> =
             (0..n_slots).filter(|&s| !self.tombstones.get(s)).collect();
-        if let Some(ranks) = self
-            .cluster_key
-            .as_deref()
-            .and_then(|f| self.meta_index.key_ranks(f, n_slots))
-        {
+        let payload_value = |slot: u32, field: &str| {
+            self.payloads
+                .with_value(slot as usize, |p| lookup_field(p, field).cloned())
+        };
+        let ranks = match self.cluster_key.as_deref() {
+            Some(f) => self.meta_index.key_ranks(f, n_slots, payload_value)?,
+            None => None,
+        };
+        if let Some(ranks) = ranks {
             // Stable: within one key, and among slots without one, slot order is kept.
             live_slots.sort_by_key(|&s| ranks[s]);
         }

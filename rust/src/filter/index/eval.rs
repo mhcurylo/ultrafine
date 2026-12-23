@@ -1,6 +1,5 @@
 //! Three-valued filter evaluation over field indexes.
 
-use std::collections::HashMap;
 use std::ops::Bound;
 
 use roaring::{MultiOps, RoaringBitmap};
@@ -9,6 +8,7 @@ use serde_json::Value;
 use crate::filter::{FilterExpr, FilterValue};
 
 use super::field::non_iso_keyword;
+use super::keyword::{KeySlots, KeywordKeys};
 use super::ordered::OrderedKeys;
 
 /// Three-valued filter evaluation plan over live slot IDs (`slot as u32`).
@@ -112,100 +112,167 @@ pub(super) enum OrderedOp<'a> {
     All(&'a [FilterValue]),
 }
 
+/// The maps of a keyword field: `scalar` for string values, `elem` for the items of arrays of
+/// strings, `arrays` the slots of those arrays.
+#[derive(Clone, Copy)]
+pub(super) struct KeywordMaps<'a> {
+    pub scalar: &'a KeywordKeys,
+    pub elem: &'a KeywordKeys,
+    pub arrays: &'a RoaringBitmap,
+}
+
+/// `check(key, slot)` of one field, as [`super::CheckKeyword`].
+type CheckKey<'a> = &'a dyn Fn(&str, u32) -> Option<bool>;
+
+/// Slots known to hold a key, and disjoint slots that may: matched by hash, value not readable.
+#[derive(Default)]
+struct Matches {
+    sure: RoaringBitmap,
+    maybe: RoaringBitmap,
+}
+
+impl<'a> KeywordMaps<'a> {
+    /// The slots whose value is `s` or an array holding it, in two parts.
+    fn holders(&self, s: &str) -> [KeySlots<'a>; 2] {
+        [self.scalar.get(s), self.elem.get(s)]
+    }
+
+    /// The slots holding any of `keys`, within `cand` if given.
+    fn any(&self, keys: &[&str], cand: Option<&RoaringBitmap>, check: CheckKey<'_>) -> Matches {
+        let mut m = Matches::default();
+        let (mut one, mut maybe) = (Vec::new(), Vec::new());
+        for &s in keys {
+            for hit in self.holders(s) {
+                match (hit.sure, cand) {
+                    (Some(bm), Some(c)) => m.sure |= c & bm,
+                    (Some(bm), None) => m.sure |= bm,
+                    (None, _) => {}
+                }
+                if let Some(slot) = hit.maybe.filter(|&s| cand.is_none_or(|c| c.contains(s))) {
+                    match check(s, slot) {
+                        Some(true) => one.push(slot),
+                        Some(false) => {}
+                        None => maybe.push(slot),
+                    }
+                }
+            }
+        }
+        if !one.is_empty() {
+            one.sort_unstable();
+            m.sure.extend(one);
+        }
+        if !maybe.is_empty() {
+            m.maybe = maybe.into_iter().collect::<RoaringBitmap>() - &m.sure;
+        }
+        m
+    }
+
+    /// The slots holding every one of `keys` (not empty), within `cand` if given.
+    fn all(&self, keys: &[&str], cand: Option<&RoaringBitmap>, check: CheckKey<'_>) -> Matches {
+        let mut m = self.any(&keys[..1], cand, check);
+        for s in &keys[1..] {
+            let possible = &m.sure | &m.maybe;
+            if possible.is_empty() {
+                break;
+            }
+            let next = self.any(&[s], Some(&possible), check);
+            m.sure &= &next.sure;
+            m.maybe = (next.sure | next.maybe) - &m.sure;
+        }
+        m
+    }
+}
+
+/// `sure` matches; `maybe` and the `fallback` slots are to be checked.
+fn matching(m: Matches, fallback: RoaringBitmap) -> EvalPlan {
+    EvalPlan {
+        definite: m.sure,
+        uncertain: m.maybe | fallback,
+    }
+}
+
+/// The complement of [`matching`] in `within`.
+fn not_matching(m: Matches, within: &RoaringBitmap, fallback: RoaringBitmap) -> EvalPlan {
+    EvalPlan {
+        definite: ((within - &fallback) - m.sure) - &m.maybe,
+        uncertain: m.maybe | fallback,
+    }
+}
+
+/// The plan of a keyword operator over `within`: every live slot, or with `probe` a subset of
+/// them, to which both sets are then restricted.
+fn plan_keyword(
+    expr: &FilterExpr,
+    within: &RoaringBitmap,
+    probe: bool,
+    fallback: &RoaringBitmap,
+    maps: KeywordMaps<'_>,
+    check: CheckKey<'_>,
+) -> EvalPlan {
+    let cand = probe.then_some(within);
+    let restrict = |bm: &RoaringBitmap| cand.map_or_else(|| bm.clone(), |c| c & bm);
+    let scalar = |s: &str| {
+        let hit = maps.scalar.get(s);
+        let mut m = Matches {
+            sure: hit.sure.map(restrict).unwrap_or_default(),
+            maybe: RoaringBitmap::new(),
+        };
+        if let Some(slot) = hit.maybe.filter(|&s| cand.is_none_or(|c| c.contains(s))) {
+            match check(s, slot) {
+                Some(true) => m.sure.insert(slot),
+                Some(false) => false,
+                None => m.maybe.insert(slot),
+            };
+        }
+        m
+    };
+    let unc = || restrict(fallback);
+    let plan = match expr {
+        FilterExpr::Eq { value, .. } => keyword(value).map(|s| matching(scalar(s), unc())),
+        FilterExpr::Ne { value, .. } => {
+            keyword(value).map(|s| not_matching(scalar(s), within, unc()))
+        }
+        FilterExpr::In { values, .. } | FilterExpr::Any { values, .. } => {
+            keywords(values).map(|k| matching(maps.any(&k, cand, check), unc()))
+        }
+        FilterExpr::Nin { values, .. } => {
+            keywords(values).map(|k| not_matching(maps.any(&k, cand, check), within, unc()))
+        }
+        FilterExpr::All { values, .. } => keywords(values).map(|k| {
+            let m = if k.is_empty() {
+                Matches {
+                    sure: restrict(maps.arrays),
+                    maybe: RoaringBitmap::new(),
+                }
+            } else {
+                maps.all(&k, cand, check)
+            };
+            matching(m, unc())
+        }),
+        _ => None,
+    };
+    plan.unwrap_or_else(|| EvalPlan::uncovered(within))
+}
+
 pub(super) fn evaluate_keyword(
     expr: &FilterExpr,
     live: &RoaringBitmap,
     fallback: &RoaringBitmap,
-    scalar: &HashMap<String, RoaringBitmap>,
-    elem: &HashMap<String, RoaringBitmap>,
-    arrays: &RoaringBitmap,
+    maps: KeywordMaps<'_>,
+    check: CheckKey<'_>,
 ) -> EvalPlan {
-    let unc = fallback.clone();
-    match expr {
-        FilterExpr::Eq { value, .. } => {
-            let Some(s) = keyword(value) else {
-                return EvalPlan::uncovered(live);
-            };
-            EvalPlan {
-                definite: scalar.get(s).cloned().unwrap_or_default(),
-                uncertain: unc,
-            }
-        }
-        FilterExpr::Ne { value, .. } => {
-            let Some(s) = keyword(value) else {
-                return EvalPlan::uncovered(live);
-            };
-            let mut def = live - fallback;
-            if let Some(bm) = scalar.get(s) {
-                def -= bm;
-            }
-            EvalPlan {
-                definite: def,
-                uncertain: unc,
-            }
-        }
-        FilterExpr::In { values, .. } | FilterExpr::Any { values, .. } => {
-            let Some(keys) = values.iter().map(keyword).collect::<Option<Vec<_>>>() else {
-                return EvalPlan::uncovered(live);
-            };
-            let mut def = RoaringBitmap::new();
-            for s in keys {
-                if let Some(bm) = elem.get(s) {
-                    def |= bm;
-                }
-            }
-            EvalPlan {
-                definite: def,
-                uncertain: unc,
-            }
-        }
-        FilterExpr::Nin { values, .. } => {
-            let Some(keys) = values.iter().map(keyword).collect::<Option<Vec<_>>>() else {
-                return EvalPlan::uncovered(live);
-            };
-            let mut excluded = RoaringBitmap::new();
-            for s in keys {
-                if let Some(bm) = elem.get(s) {
-                    excluded |= bm;
-                }
-            }
-            EvalPlan {
-                definite: (live - fallback) - &excluded,
-                uncertain: unc,
-            }
-        }
-        FilterExpr::All { values, .. } => {
-            let Some(keys) = values.iter().map(keyword).collect::<Option<Vec<_>>>() else {
-                return EvalPlan::uncovered(live);
-            };
-            if keys.is_empty() {
-                return EvalPlan {
-                    definite: arrays.clone(),
-                    uncertain: unc,
-                };
-            }
-            let Some(mut def) = elem.get(keys[0]).cloned() else {
-                return EvalPlan {
-                    definite: RoaringBitmap::new(),
-                    uncertain: unc,
-                };
-            };
-            for s in &keys[1..] {
-                match elem.get(*s) {
-                    Some(bm) => def &= bm,
-                    None => {
-                        def.clear();
-                        break;
-                    }
-                }
-            }
-            EvalPlan {
-                definite: def,
-                uncertain: unc,
-            }
-        }
-        _ => EvalPlan::uncovered(live),
-    }
+    plan_keyword(expr, live, false, fallback, maps, check)
+}
+
+/// [`evaluate_keyword`] restricted to `cand`, a subset of `live`.
+pub(super) fn probe_keyword(
+    expr: &FilterExpr,
+    cand: &RoaringBitmap,
+    fallback: &RoaringBitmap,
+    maps: KeywordMaps<'_>,
+    check: CheckKey<'_>,
+) -> EvalPlan {
+    plan_keyword(expr, cand, true, fallback, maps, check)
 }
 
 /// `a` and `b` both lower bounds: the tighter one (larger key; `Excluded` at an equal key).
@@ -406,101 +473,26 @@ fn keywords(values: &[FilterValue]) -> Option<Vec<&str>> {
     values.iter().map(keyword).collect()
 }
 
-/// [`evaluate_keyword`] restricted to `cand`, a subset of `live`.
-pub(super) fn probe_keyword(
-    expr: &FilterExpr,
-    cand: &RoaringBitmap,
-    fallback: &RoaringBitmap,
-    scalar: &HashMap<String, RoaringBitmap>,
-    elem: &HashMap<String, RoaringBitmap>,
-    arrays: &RoaringBitmap,
-) -> EvalPlan {
-    let uncovered = || EvalPlan {
-        definite: RoaringBitmap::new(),
-        uncertain: cand.clone(),
-    };
-    let any = |m: &HashMap<String, RoaringBitmap>, keys: Vec<&str>| {
-        keys.into_iter()
-            .filter_map(|s| m.get(s))
-            .map(|bm| cand & bm)
-            .union()
-    };
-    let definite = match expr {
-        FilterExpr::Eq { value, .. } => match keyword(value) {
-            Some(s) => scalar.get(s).map(|bm| cand & bm).unwrap_or_default(),
-            None => return uncovered(),
-        },
-        FilterExpr::Ne { value, .. } => match keyword(value) {
-            Some(s) => match scalar.get(s) {
-                Some(bm) => (cand - fallback) - bm,
-                None => cand - fallback,
-            },
-            None => return uncovered(),
-        },
-        FilterExpr::In { values, .. } | FilterExpr::Any { values, .. } => match keywords(values) {
-            Some(k) => any(elem, k),
-            None => return uncovered(),
-        },
-        FilterExpr::Nin { values, .. } => match keywords(values) {
-            Some(k) => (cand - fallback) - any(elem, k),
-            None => return uncovered(),
-        },
-        FilterExpr::All { values, .. } => match keywords(values) {
-            None => return uncovered(),
-            Some(k) if k.is_empty() => cand & arrays,
-            Some(k) => {
-                let mut def = cand.clone();
-                for s in k {
-                    match elem.get(s) {
-                        Some(bm) => def &= bm,
-                        None => {
-                            def.clear();
-                            break;
-                        }
-                    }
-                }
-                def
-            }
-        },
-        _ => return uncovered(),
-    };
-    EvalPlan {
-        definite,
-        uncertain: cand & fallback,
-    }
-}
-
 /// An upper bound on the slots [`evaluate_keyword`] returns; `live` for the complement
 /// operators and values no keyword matches.
 pub(super) fn estimate_keyword(
     expr: &FilterExpr,
     live: u64,
     fallback: u64,
-    scalar: &HashMap<String, RoaringBitmap>,
-    elem: &HashMap<String, RoaringBitmap>,
-    arrays: &RoaringBitmap,
+    maps: KeywordMaps<'_>,
 ) -> u64 {
-    let len = |m: &HashMap<String, RoaringBitmap>, s: &str| m.get(s).map_or(0, RoaringBitmap::len);
+    let held = |s: &str| maps.holders(s).iter().map(KeySlots::len).sum::<u64>();
     let n = match expr {
-        FilterExpr::Eq { value, .. } => match keyword(value) {
-            Some(s) => len(scalar, s),
-            None => return live,
-        },
+        FilterExpr::Eq { value, .. } => keyword(value).map(|s| maps.scalar.get(s).len()),
         FilterExpr::In { values, .. } | FilterExpr::Any { values, .. } => {
-            match values.iter().map(keyword).collect::<Option<Vec<_>>>() {
-                Some(k) => k.into_iter().map(|s| len(elem, s)).sum(),
-                None => return live,
-            }
+            keywords(values).map(|k| k.into_iter().map(held).sum())
         }
         FilterExpr::All { values, .. } => {
-            match values.iter().map(keyword).collect::<Option<Vec<_>>>() {
-                Some(k) => k.first().map_or(arrays.len(), |s| len(elem, s)),
-                None => return live,
-            }
+            keywords(values).map(|k| k.first().map_or(maps.arrays.len(), |s| held(s)))
         }
-        _ => return live,
+        _ => None,
     };
-    (n + fallback).min(live)
+    n.map_or(live, |n: u64| (n + fallback).min(live))
 }
 
 /// The field key of a one-sided range leaf (`Gt`, `Gte`, `Lt`, `Lte`), else `None`.

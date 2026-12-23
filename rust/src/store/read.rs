@@ -75,7 +75,9 @@ pub(super) trait Reads: Versioned {
         let mut picked: Vec<(usize, Payload)> = Vec::new();
         let expired = guard.expired_now().unwrap_or_default();
         let next_slot = if let Some(f) = filter {
-            let plan = guard.meta_index.evaluate(f);
+            let plan = guard
+                .meta_index
+                .evaluate(f, &|f, k, s| guard.holds_keyword(f, k, s));
             let mut candidates = &plan.definite | &plan.uncertain;
             candidates -= &expired;
             candidates.remove_range(..u32::try_from(start).unwrap_or(u32::MAX));
@@ -143,7 +145,9 @@ pub(super) trait Reads: Versioned {
         }
         let expired = guard.expired_now().unwrap_or_default();
         if let Some(f) = filter {
-            let plan = guard.meta_index.evaluate(f);
+            let plan = guard
+                .meta_index
+                .evaluate(f, &|f, k, s| guard.holds_keyword(f, k, s));
             for slot_u32 in &(&plan.definite | &plan.uncertain) - &expired {
                 let slot = slot_u32 as usize;
                 let payload = guard.payloads.read_value(slot)?;
@@ -185,9 +189,11 @@ pub(super) trait Reads: Versioned {
             None => Ok(guard.visible_count()),
             Some(expr) => {
                 if expired.is_none()
-                    && let Some(bm) = guard.meta_index.exact_bitmap(expr)
+                    && let Some(bm) = guard
+                        .meta_index
+                        .exact_bitmap(expr, &|f, k, s| guard.holds_keyword(f, k, s))
                 {
-                    return Ok(bm.map_or(0, |b| b.len() as usize));
+                    return Ok(bm.len() as usize);
                 }
                 let mut matching = guard.eval_filter_bitmap(expr, None)?;
                 if let Some(e) = expired {

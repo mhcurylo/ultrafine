@@ -1,15 +1,17 @@
 //! Main plus Delta layers of metadata indexes, and the fold that builds the next Main.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use roaring::{MultiOps, RoaringBitmap};
 use serde_json::Value;
 
+use crate::error::Result;
 use crate::filter::{FilterExpr, lookup_field};
 use crate::record_payload::Payload;
 
 use super::eval::EvalPlan;
-use super::field::{FieldIndexType, MetadataIndex};
+use super::field::{CheckKeyword, FieldIndexType, MetadataIndex};
 
 /// One Delta layer: `touched` holds every slot written while it was the top layer, which hides
 /// that slot's entries in the layers below; `idx` holds the entries of those still live, and
@@ -24,7 +26,7 @@ struct MetaDelta {
 impl MetaDelta {
     fn of(main: &MetadataIndex) -> Self {
         Self {
-            idx: main.empty_like(),
+            idx: main.empty_like(true),
             ..Self::default()
         }
     }
@@ -79,13 +81,13 @@ impl DeltaShards {
 
     /// `plan` (of the layers below) with this layer on top. The shards hold disjoint slots, so
     /// the layer applies as one union of `touched` and one of matches.
-    fn mask(&self, plan: &mut EvalPlan, expr: &FilterExpr) {
+    fn mask(&self, plan: &mut EvalPlan, expr: &FilterExpr, check: CheckKeyword<'_>) {
         if self.len == 0 {
             return;
         }
         let (mut definite, mut uncertain) = (Vec::new(), Vec::new());
         for d in self.nonempty() {
-            let e = d.idx.evaluate(expr);
+            let e = d.idx.evaluate(expr, check);
             definite.push(e.definite);
             uncertain.push(e.uncertain);
         }
@@ -173,20 +175,34 @@ impl MetaLayers {
         self.live_bitmap().iter().map(|s| s as usize).collect()
     }
 
-    /// Borrowed match bitmap when both delta layers are empty and `expr` resolves to one stored
-    /// bitmap with no fallback slots (`Some(None)` = guaranteed empty).
-    pub fn exact_bitmap(&self, expr: &FilterExpr) -> Option<Option<&RoaringBitmap>> {
+    /// [`MetadataIndex::exact_bitmap`] when both delta layers are empty.
+    pub fn exact_bitmap(
+        &self,
+        expr: &FilterExpr,
+        check: CheckKeyword<'_>,
+    ) -> Option<Cow<'_, RoaringBitmap>> {
         (self.delta_len() == 0)
-            .then(|| self.main.exact_bitmap(expr))
+            .then(|| self.main.exact_bitmap(expr, check))
             .flatten()
     }
 
-    pub fn evaluate(&self, expr: &FilterExpr) -> EvalPlan {
-        let mut plan = self.main.evaluate(expr);
+    pub fn evaluate(&self, expr: &FilterExpr, check: CheckKeyword<'_>) -> EvalPlan {
+        let mut plan = self.main.evaluate(expr, check);
         for layer in [&self.frozen, &self.active] {
-            layer.mask(&mut plan, expr);
+            layer.mask(&mut plan, expr, check);
         }
         plan
+    }
+
+    /// [`MetadataIndex::probe`] on Main.
+    #[cfg(test)]
+    pub(super) fn probe_main(
+        &self,
+        expr: &FilterExpr,
+        cand: &RoaringBitmap,
+        check: CheckKeyword<'_>,
+    ) -> EvalPlan {
+        self.main.probe(expr, cand, check)
     }
 
     /// The layer that takes a write to live or new `slot` whose payload is `old`: Main while no
@@ -279,7 +295,7 @@ impl MetaLayers {
     }
 
     pub fn clear_data(&mut self) {
-        self.reset(self.main.empty_like());
+        self.reset(self.main.empty_like(false));
     }
 
     pub fn remap(&mut self, live_slots: &[usize], old_n_slots: usize) {
@@ -288,13 +304,18 @@ impl MetaLayers {
 
     /// [`MetadataIndex::key_ranks`] over every layer. With Delta layers present this builds the
     /// folded index first, `O(Main)`.
-    pub fn key_ranks(&self, field: &str, n_slots: usize) -> Option<Vec<u32>> {
+    pub fn key_ranks(
+        &self,
+        field: &str,
+        n_slots: usize,
+        payload_value: impl Fn(u32, &str) -> Result<Option<Value>>,
+    ) -> Result<Option<Vec<u32>>> {
         if self.delta_len() == 0 {
-            return self.main.key_ranks(field, n_slots);
+            return self.main.key_ranks(field, n_slots, payload_value);
         }
         self.active
             .over(&self.frozen.over(&self.main))
-            .key_ranks(field, n_slots)
+            .key_ranks(field, n_slots, payload_value)
     }
 
     /// Start a fold: `active` becomes frozen. False when there is nothing to fold. A frozen

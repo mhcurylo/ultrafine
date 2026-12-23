@@ -1,6 +1,7 @@
 //! Per-field index types, their builders and updates, and the store-wide `MetadataIndex`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
@@ -11,11 +12,12 @@ use crate::filter::{FilterExpr, lookup_field, number_as_i128, parse_iso_datetime
 use crate::record_payload::Payload;
 
 use super::eval::{
-    EvalPlan, FieldLeaf, estimate_keyword, estimate_ordered_map, evaluate_keyword,
+    EvalPlan, FieldLeaf, KeywordMaps, estimate_keyword, estimate_ordered_map, evaluate_keyword,
     evaluate_ordered_bounds, evaluate_ordered_map, field_leaf, probe_keyword, probe_ordered_bounds,
     probe_ordered_map, range_bounds, range_leaf_key,
 };
-use super::ordered::{OrderedKeys, SortedKeys};
+use super::keyword::KeywordKeys;
+use super::ordered::{OrderedKeys, SortedKeys, rank};
 
 /// Field index type for opt-in payload metadata indexing. A value the index cannot key (a
 /// different JSON type, or a float past the exact range) is checked against its payload
@@ -136,6 +138,10 @@ fn exact_bool_key(v: &Value) -> Option<bool> {
     v.as_bool()
 }
 
+/// `check(field, key, slot)`: whether the value of `field` stored in `slot` is `key` or an array
+/// holding it; `None` if it cannot be read. A plan then has the slot in `uncertain`.
+pub(crate) type CheckKeyword<'a> = &'a dyn Fn(&str, &str, u32) -> Option<bool>;
+
 /// Slot renumbering after a compaction: `old_to_new[old]` is the new slot, `u32::MAX` for a
 /// dropped one. `ascending` holds when the map preserves slot order, so each remapped bitmap
 /// can be built from a sorted iterator.
@@ -166,15 +172,6 @@ impl SlotMap<'_> {
             mapped.collect()
         }
     }
-
-    fn hashmap<K: Eq + std::hash::Hash>(&self, map: &mut HashMap<K, RoaringBitmap>) {
-        let old = std::mem::take(map);
-        for (k, bm) in old {
-            let remapped = self.bitmap(&bm);
-            debug_assert!(!remapped.is_empty());
-            map.insert(k, remapped);
-        }
-    }
 }
 
 /// The distinct strings of `arr`, sorted; `None` if an item has no keyword key.
@@ -188,22 +185,14 @@ fn keyword_items(arr: &[Value]) -> Option<Vec<&str>> {
     Some(items)
 }
 
-/// Remove `(key, slot)`; no effect if it is not an entry.
-fn hash_remove_slot(map: &mut HashMap<String, RoaringBitmap>, key: &str, slot: u32) {
-    let Some(bm) = map.get_mut(key) else {
-        return;
-    };
-    bm.remove(slot);
-    if bm.is_empty() {
-        map.remove(key);
-    }
-}
-
 #[derive(Debug, Clone)]
 enum FieldIndexData {
     Keyword {
-        scalar: HashMap<String, RoaringBitmap>,
-        elem: HashMap<String, RoaringBitmap>,
+        /// Slots by string value.
+        scalar: KeywordKeys,
+        /// Slots by item, for arrays of strings.
+        elem: KeywordKeys,
+        /// Slots of the arrays in `elem`.
         arrays: RoaringBitmap,
     },
     Integer(SortedKeys<i128>),
@@ -225,10 +214,15 @@ pub(super) struct FieldIndex {
 
 impl FieldIndex {
     fn new(kind: FieldIndexType) -> Self {
+        Self::with_layer(kind, false)
+    }
+
+    /// An empty index; `delta` for one that [`Self::absorb`] takes.
+    fn with_layer(kind: FieldIndexType, delta: bool) -> Self {
         let data = match kind {
             FieldIndexType::Keyword => FieldIndexData::Keyword {
-                scalar: HashMap::new(),
-                elem: HashMap::new(),
+                scalar: KeywordKeys::new(!delta),
+                elem: KeywordKeys::new(!delta),
                 arrays: RoaringBitmap::new(),
             },
             FieldIndexType::Integer => FieldIndexData::Integer(SortedKeys::default()),
@@ -262,12 +256,11 @@ impl FieldIndex {
                 arrays,
             } => {
                 if let Some(s) = non_iso_keyword(val) {
-                    scalar.entry(s.to_owned()).or_default().insert(slot);
-                    elem.entry(s.to_owned()).or_default().insert(slot);
+                    scalar.insert(s, slot);
                 } else if let Some(items) = val.as_array().and_then(|a| keyword_items(a)) {
                     arrays.insert(slot);
                     for s in items {
-                        elem.entry(s.to_owned()).or_default().insert(slot);
+                        elem.insert(s, slot);
                     }
                 } else {
                     self.fallback.insert(slot);
@@ -332,12 +325,11 @@ impl FieldIndex {
                 arrays,
             } => {
                 if let Some(s) = non_iso_keyword(val) {
-                    hash_remove_slot(scalar, s, slot);
-                    hash_remove_slot(elem, s, slot);
+                    scalar.remove(s, slot);
                 } else if arrays.remove(slot) {
                     let items = val.as_array().and_then(|a| keyword_items(a));
                     for s in items.into_iter().flatten() {
-                        hash_remove_slot(elem, s, slot);
+                        elem.remove(s, slot);
                     }
                 }
             }
@@ -358,13 +350,8 @@ impl FieldIndex {
         }
     }
 
-    /// Add every entry of `d`, an index of the same kind over slots this one does not hold.
+    /// Add every entry of `d`, a Delta index of the same kind over slots this one does not hold.
     pub(super) fn absorb(&mut self, d: &Self) {
-        fn union_hash(m: &mut HashMap<String, RoaringBitmap>, d: &HashMap<String, RoaringBitmap>) {
-            for (k, b) in d {
-                *m.entry(k.clone()).or_default() |= b;
-            }
-        }
         self.non_empty |= &d.non_empty;
         self.fallback |= &d.fallback;
         self.keyed |= &d.keyed;
@@ -381,8 +368,8 @@ impl FieldIndex {
                     arrays: da,
                 },
             ) => {
-                union_hash(scalar, ds);
-                union_hash(elem, de);
+                scalar.absorb(ds);
+                elem.absorb(de);
                 *arrays |= da;
             }
             (FieldIndexData::Integer(m), FieldIndexData::Integer(dm))
@@ -403,8 +390,8 @@ impl FieldIndex {
                 elem,
                 arrays,
             } => {
-                map.hashmap(scalar);
-                map.hashmap(elem);
+                scalar.remap(map);
+                elem.remap(map);
                 *arrays = map.bitmap(arrays);
             }
             FieldIndexData::Integer(m) | FieldIndexData::Datetime(m) => m.remap(map),
@@ -417,29 +404,38 @@ impl FieldIndex {
     /// every slot below `n_slots` holding one; `u32::MAX` for the rest (missing, `null`,
     /// arrays, values of another type). Key order: keywords by UTF-8 bytes, integers and
     /// datetimes numerically, floats numerically, `false < true`.
-    fn key_ranks(&self, n_slots: usize) -> Vec<u32> {
-        fn fill<'a>(ranks: &mut [u32], bitmaps: impl Iterator<Item = &'a RoaringBitmap>) {
-            for (r, bm) in bitmaps.enumerate() {
-                let r = u32::try_from(r).unwrap_or(u32::MAX - 1);
-                for s in bm {
-                    if let Some(x) = ranks.get_mut(s as usize) {
-                        *x = r;
-                    }
-                }
-            }
-        }
+    ///
+    /// `keyword_of(slot)` reads the slot's string from its payload: a keyword index does not
+    /// keep the string of every key.
+    fn key_ranks(
+        &self,
+        n_slots: usize,
+        keyword_of: impl Fn(u32) -> Result<Option<String>>,
+    ) -> Result<Vec<u32>> {
         let mut ranks = vec![u32::MAX; n_slots];
         match &self.data {
             FieldIndexData::Keyword { scalar, .. } => {
-                let mut keys: Vec<(&String, &RoaringBitmap)> = scalar.iter().collect();
-                keys.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-                fill(&mut ranks, keys.into_iter().map(|(_, bm)| bm));
+                let mut keys: Vec<(Cow<'_, str>, u32)> = Vec::new();
+                for (k, bm) in scalar.named() {
+                    keys.extend(bm.iter().map(|s| (Cow::Borrowed(k), s)));
+                }
+                for s in scalar.base_slots() {
+                    keys.extend(keyword_of(s)?.map(|k| (Cow::Owned(k), s)));
+                }
+                keys.sort_unstable();
+                for (r, same) in keys.chunk_by(|a, b| a.0 == b.0).enumerate() {
+                    for &(_, s) in same {
+                        if let Some(x) = ranks.get_mut(s as usize) {
+                            *x = rank(r);
+                        }
+                    }
+                }
             }
             FieldIndexData::Integer(m) | FieldIndexData::Datetime(m) => m.fill_ranks(&mut ranks),
             FieldIndexData::Float(m) => m.fill_ranks(&mut ranks),
             FieldIndexData::Bool(m) => m.fill_ranks(&mut ranks),
         }
-        ranks
+        Ok(ranks)
     }
 
     /// The conjunction of range leaves on this field as one two-sided range; `None` for a
@@ -503,7 +499,13 @@ impl FieldIndex {
     }
 
     /// [`Self::evaluate_leaf`] restricted to `cand`, a subset of the live slots.
-    fn probe_leaf(&self, expr: &FilterExpr, leaf: FieldLeaf<'_>, cand: &RoaringBitmap) -> EvalPlan {
+    fn probe_leaf(
+        &self,
+        expr: &FilterExpr,
+        (field, leaf): (&str, FieldLeaf<'_>),
+        cand: &RoaringBitmap,
+        check: CheckKeyword<'_>,
+    ) -> EvalPlan {
         let (fb, keyed) = (&self.fallback, &self.keyed);
         match (&self.data, leaf) {
             (_, FieldLeaf::IsEmpty) => EvalPlan {
@@ -517,7 +519,17 @@ impl FieldIndex {
                     arrays,
                 },
                 _,
-            ) => probe_keyword(expr, cand, fb, scalar, elem, arrays),
+            ) => probe_keyword(
+                expr,
+                cand,
+                fb,
+                KeywordMaps {
+                    scalar,
+                    elem,
+                    arrays,
+                },
+                &|key, slot| check(field, key, slot),
+            ),
             (FieldIndexData::Integer(m), FieldLeaf::Op(op)) => {
                 probe_ordered_map(op, cand, fb, keyed, m, exact_i128_key)
             }
@@ -545,7 +557,16 @@ impl FieldIndex {
                     arrays,
                 },
                 _,
-            ) => estimate_keyword(expr, live, fb, scalar, elem, arrays),
+            ) => estimate_keyword(
+                expr,
+                live,
+                fb,
+                KeywordMaps {
+                    scalar,
+                    elem,
+                    arrays,
+                },
+            ),
             (FieldIndexData::Integer(m), FieldLeaf::Op(op)) => {
                 estimate_ordered_map(op, live, fb, m, exact_i128_key)
             }
@@ -564,8 +585,9 @@ impl FieldIndex {
     fn evaluate_leaf(
         &self,
         expr: &FilterExpr,
-        leaf: FieldLeaf<'_>,
+        (field, leaf): (&str, FieldLeaf<'_>),
         live: &RoaringBitmap,
+        check: CheckKeyword<'_>,
     ) -> EvalPlan {
         let (fb, keyed) = (&self.fallback, &self.keyed);
         match (&self.data, leaf) {
@@ -580,7 +602,17 @@ impl FieldIndex {
                     arrays,
                 },
                 _,
-            ) => evaluate_keyword(expr, live, fb, scalar, elem, arrays),
+            ) => evaluate_keyword(
+                expr,
+                live,
+                fb,
+                KeywordMaps {
+                    scalar,
+                    elem,
+                    arrays,
+                },
+                &|key, slot| check(field, key, slot),
+            ),
             (FieldIndexData::Integer(m), FieldLeaf::Op(op)) => {
                 evaluate_ordered_map(op, live, fb, keyed, m, exact_i128_key)
             }
@@ -635,7 +667,7 @@ impl MetadataIndex {
         }
     }
 
-    /// Add every entry of `d`, an index with the same fields over slots this one does not hold.
+    /// Add every entry of `d`, a Delta index with the same fields over slots this one does not hold.
     pub(super) fn absorb(&mut self, d: &Self) {
         if d.live.is_empty() {
             return;
@@ -648,14 +680,14 @@ impl MetadataIndex {
         }
     }
 
-    /// An index with this one's fields and no slots.
-    pub(super) fn empty_like(&self) -> Self {
+    /// An index with this one's fields and no slots; `delta` for one that [`Self::absorb`] takes.
+    pub(super) fn empty_like(&self, delta: bool) -> Self {
         Self {
             live: RoaringBitmap::new(),
             fields: self
                 .fields
                 .iter()
-                .map(|(k, idx)| (k.clone(), FieldIndex::new(idx.kind)))
+                .map(|(k, idx)| (k.clone(), FieldIndex::with_layer(idx.kind, delta)))
                 .collect(),
         }
     }
@@ -723,9 +755,13 @@ impl MetadataIndex {
         self.live.iter().map(|s| s as usize).collect()
     }
 
-    /// Borrowed match bitmap when `expr` resolves to one stored bitmap with no fallback slots
-    /// (`Some(None)` = guaranteed empty).
-    pub fn exact_bitmap(&self, expr: &FilterExpr) -> Option<Option<&RoaringBitmap>> {
+    /// The matches of an `eq` that one key lookup answers: no fallback slots, and a stored
+    /// bitmap (borrowed), one slot or nothing.
+    pub fn exact_bitmap(
+        &self,
+        expr: &FilterExpr,
+        check: CheckKeyword<'_>,
+    ) -> Option<Cow<'_, RoaringBitmap>> {
         let FilterExpr::Eq { key, value } = expr else {
             return None;
         };
@@ -737,11 +773,19 @@ impl MetadataIndex {
         match &field.data {
             FieldIndexData::Keyword { scalar, .. } => {
                 let s = non_iso_keyword(json)?;
-                Some(scalar.get(s))
+                let hit = scalar.get(s);
+                match (hit.sure, hit.maybe) {
+                    (sure, None) => Some(sure.map(Cow::Borrowed).unwrap_or_default()),
+                    (None, Some(slot)) => {
+                        let slot = check(key, s, slot)?.then_some(slot);
+                        Some(Cow::Owned(slot.into_iter().collect()))
+                    }
+                    (Some(_), Some(_)) => None,
+                }
             }
             FieldIndexData::Bool(map) => {
                 let k = exact_bool_key(json)?;
-                Some(map.get(&k))
+                Some(map.get(&k).map(Cow::Borrowed).unwrap_or_default())
             }
             _ => None,
         }
@@ -809,8 +853,35 @@ impl MetadataIndex {
     }
 
     /// [`FieldIndex::key_ranks`] of `field`, or `None` when `field` has no index.
-    pub fn key_ranks(&self, field: &str, n_slots: usize) -> Option<Vec<u32>> {
-        self.fields.get(field).map(|idx| idx.key_ranks(n_slots))
+    /// `payload_value(slot, field)` is the value of `field` in the slot's payload.
+    pub fn key_ranks(
+        &self,
+        field: &str,
+        n_slots: usize,
+        payload_value: impl Fn(u32, &str) -> Result<Option<Value>>,
+    ) -> Result<Option<Vec<u32>>> {
+        let Some(idx) = self.fields.get(field) else {
+            return Ok(None);
+        };
+        idx.key_ranks(n_slots, |slot| {
+            Ok(payload_value(slot, field)?
+                .as_ref()
+                .and_then(non_iso_keyword)
+                .map(str::to_owned))
+        })
+        .map(Some)
+    }
+
+    /// Call after filling `field` slot by slot: its keyword maps take their compact form.
+    pub fn settle_field(&mut self, field: &str) {
+        if let Some(FieldIndex {
+            data: FieldIndexData::Keyword { scalar, elem, .. },
+            ..
+        }) = self.fields.get_mut(field)
+        {
+            scalar.settle();
+            elem.settle();
+        }
     }
 
     /// The children of an `And` as terms: two or more range leaves on one ordered field become
@@ -850,21 +921,21 @@ impl MetadataIndex {
         }
     }
 
-    fn term_evaluate(&self, t: &Term<'_>) -> EvalPlan {
+    fn term_evaluate(&self, t: &Term<'_>, check: CheckKeyword<'_>) -> EvalPlan {
         match t {
             Term::Range(idx, leaves) => idx
                 .evaluate_ranges(leaves)
                 .expect("a range term has bounds of its field's type"),
-            Term::Expr(e) => self.evaluate(e),
+            Term::Expr(e) => self.evaluate(e, check),
         }
     }
 
-    fn term_probe(&self, t: &Term<'_>, cand: &RoaringBitmap) -> EvalPlan {
+    fn term_probe(&self, t: &Term<'_>, cand: &RoaringBitmap, check: CheckKeyword<'_>) -> EvalPlan {
         match t {
             Term::Range(idx, leaves) => idx
                 .probe_ranges(leaves, cand)
                 .expect("a range term has bounds of its field's type"),
-            Term::Expr(e) => self.probe(e, cand),
+            Term::Expr(e) => self.probe(e, cand, check),
         }
     }
 
@@ -873,7 +944,12 @@ impl MetadataIndex {
     /// `1 / PROBE_RATIO` of the term's estimate, else evaluated and intersected. Equal to
     /// `EvalPlan::and` of every child's plan (three-valued `and` is pointwise, and no slot
     /// outside the running set can match).
-    fn evaluate_and(&self, filters: &[FilterExpr], cand: Option<&RoaringBitmap>) -> EvalPlan {
+    fn evaluate_and(
+        &self,
+        filters: &[FilterExpr],
+        cand: Option<&RoaringBitmap>,
+        check: CheckKeyword<'_>,
+    ) -> EvalPlan {
         let mut terms: Vec<(u64, Term<'_>)> = self
             .and_terms(filters)
             .into_iter()
@@ -887,7 +963,7 @@ impl MetadataIndex {
                 uncertain: RoaringBitmap::new(),
             },
             None => match terms.next() {
-                Some((_, t)) => self.term_evaluate(&t),
+                Some((_, t)) => self.term_evaluate(&t, check),
                 None => return EvalPlan::all_live(&self.live),
             },
         };
@@ -897,9 +973,9 @@ impl MetadataIndex {
                 break;
             }
             let next = if possible.len().saturating_mul(PROBE_RATIO) <= est {
-                self.term_probe(&t, &possible)
+                self.term_probe(&t, &possible, check)
             } else {
-                self.term_evaluate(&t)
+                self.term_evaluate(&t, check)
             };
             plan = EvalPlan::and([plan, next], &self.live);
         }
@@ -909,25 +985,30 @@ impl MetadataIndex {
     /// [`Self::evaluate`] restricted to `cand`, a subset of the live slots: both sets
     /// intersected with `cand`, computed without a set over the slots outside it where the
     /// index allows.
-    pub(super) fn probe(&self, expr: &FilterExpr, cand: &RoaringBitmap) -> EvalPlan {
+    pub(super) fn probe(
+        &self,
+        expr: &FilterExpr,
+        cand: &RoaringBitmap,
+        check: CheckKeyword<'_>,
+    ) -> EvalPlan {
         match expr {
             FilterExpr::Wildcard { .. } => EvalPlan {
                 definite: cand.clone(),
                 uncertain: RoaringBitmap::new(),
             },
-            FilterExpr::And { filters } => self.evaluate_and(filters, Some(cand)),
+            FilterExpr::And { filters } => self.evaluate_and(filters, Some(cand), check),
             FilterExpr::Or { filters } => {
-                EvalPlan::or(filters.iter().map(|f| self.probe(f, cand)), cand)
+                EvalPlan::or(filters.iter().map(|f| self.probe(f, cand, check)), cand)
             }
             FilterExpr::Not { filter } => {
-                let p = self.probe(filter, cand);
+                let p = self.probe(filter, cand, check);
                 EvalPlan {
                     definite: (cand - &p.definite) - &p.uncertain,
                     uncertain: p.uncertain,
                 }
             }
-            other => match field_leaf(other).and_then(|(k, l)| Some((self.fields.get(k)?, l))) {
-                Some((idx, leaf)) => idx.probe_leaf(other, leaf, cand),
+            other => match field_leaf(other).and_then(|l| Some((self.fields.get(l.0)?, l))) {
+                Some((idx, leaf)) => idx.probe_leaf(other, leaf, cand, check),
                 None => EvalPlan {
                     definite: RoaringBitmap::new(),
                     uncertain: cand.clone(),
@@ -957,16 +1038,16 @@ impl MetadataIndex {
         }
     }
 
-    pub fn evaluate(&self, expr: &FilterExpr) -> EvalPlan {
+    pub fn evaluate(&self, expr: &FilterExpr, check: CheckKeyword<'_>) -> EvalPlan {
         match expr {
             FilterExpr::Wildcard { .. } => EvalPlan::all_live(&self.live),
-            FilterExpr::And { filters } => self.evaluate_and(filters, None),
+            FilterExpr::And { filters } => self.evaluate_and(filters, None, check),
             FilterExpr::Or { filters } => {
-                EvalPlan::or(filters.iter().map(|f| self.evaluate(f)), &self.live)
+                EvalPlan::or(filters.iter().map(|f| self.evaluate(f, check)), &self.live)
             }
-            FilterExpr::Not { filter } => self.evaluate(filter).complement(&self.live),
-            other => match field_leaf(other).and_then(|(k, l)| Some((self.fields.get(k)?, l))) {
-                Some((idx, leaf)) => idx.evaluate_leaf(other, leaf, &self.live),
+            FilterExpr::Not { filter } => self.evaluate(filter, check).complement(&self.live),
+            other => match field_leaf(other).and_then(|l| Some((self.fields.get(l.0)?, l))) {
+                Some((idx, leaf)) => idx.evaluate_leaf(other, leaf, &self.live, check),
                 None => EvalPlan::uncovered(&self.live),
             },
         }

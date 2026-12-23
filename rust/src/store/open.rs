@@ -266,5 +266,8 @@ fn index_payloads(loaded: &Loaded) -> Result<MetadataIndex> {
             index.mark_live_only(slot);
         }
     }
+    for (field, _) in &loaded.indexed_fields {
+        index.settle_field(field);
+    }
     Ok(index)
 }

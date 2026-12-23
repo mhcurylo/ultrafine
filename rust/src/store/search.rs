@@ -5,8 +5,8 @@ use super::types::{PostFilter, Scope, SearchOptions, StoreSearchHit, StoreSearch
 use super::vectors::{VectorPart, Vectors};
 use crate::engine::{Identity, IntMapSpec, ScanMask, SearchCertificate, TieOrder};
 use crate::error::Result;
-use crate::filter::FilterExpr;
 use crate::filter::index::{EvalPlan, FieldIndexType};
+use crate::filter::{FilterExpr, lookup_field};
 use crate::record_id::RecordId;
 use crate::record_payload::Payload;
 use crate::threads::Threads;
@@ -15,6 +15,7 @@ use crate::types::{Metric, S_REF, TiePolicy};
 use crate::util::bitset::ChunkedBitset;
 use crate::util::cow_vec::ChunkedVec;
 use roaring::RoaringBitmap;
+use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -242,6 +243,8 @@ impl StoreInner {
         });
         if filled.is_err() {
             layers.drop_field(field);
+        } else {
+            meta.settle_field(field);
         }
         filled
     }
@@ -254,6 +257,18 @@ impl StoreInner {
         Ok(())
     }
 
+    /// [`CheckKeyword`] over this version's payloads. An
+    /// unreadable payload gives `None`, so the caller reads it again and reports the error.
+    pub(super) fn holds_keyword(&self, field: &str, key: &str, slot: u32) -> Option<bool> {
+        self.payloads
+            .with_value(slot as usize, |p| match lookup_field(p, field) {
+                Some(Value::String(s)) => s == key,
+                Some(Value::Array(a)) => a.iter().any(|v| v.as_str() == Some(key)),
+                _ => false,
+            })
+            .ok()
+    }
+
     pub(super) fn eval_filter_bitmap(
         &self,
         expr: &FilterExpr,
@@ -262,7 +277,9 @@ impl StoreInner {
         let EvalPlan {
             mut definite,
             mut uncertain,
-        } = self.meta_index.evaluate(expr);
+        } = self
+            .meta_index
+            .evaluate(expr, &|f, k, s| self.holds_keyword(f, k, s));
         if let Some(mask) = scope {
             definite &= mask;
             uncertain &= mask;
@@ -313,12 +330,11 @@ impl StoreInner {
             && scope.allowed_doc_ids.is_none()
             && expired.is_none()
             && let Some(expr) = scope.filter
-            && let Some(bm) = self.meta_index.exact_bitmap(expr)
+            && let Some(bm) = self
+                .meta_index
+                .exact_bitmap(expr, &|f, k, s| self.holds_keyword(f, k, s))
         {
-            return Ok(OwnedCandidates::Bitmap(match bm {
-                Some(b) => Cow::Borrowed(b),
-                None => Cow::Owned(RoaringBitmap::new()),
-            }));
+            return Ok(OwnedCandidates::Bitmap(bm));
         }
 
         let mut id_scope: Option<RoaringBitmap> = None;

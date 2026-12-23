@@ -54,7 +54,7 @@ pub(super) fn empty_range<K: Ord>(lo: &Bound<K>, hi: &Bound<K>) -> bool {
     }
 }
 
-fn rank(r: usize) -> u32 {
+pub(super) fn rank(r: usize) -> u32 {
     u32::try_from(r).unwrap_or(u32::MAX - 1)
 }
 
