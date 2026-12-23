@@ -1,4 +1,4 @@
-"""Blocks of Q = 1 and 256 queries through each engine's own batch path, and Q = 1 from concurrent
+"""Blocks of Q = 1, 8 and 256 queries through each engine's own batch path, and Q = 1 from concurrent
 callers (`--callers`): `batch_competitors.json`.
 
 Filters: none and strided 1% `g == 0` (g = row % 100). `--queries` tiles the dataset's queries; the
@@ -57,7 +57,7 @@ def zvec_fields(n: int) -> dict[str, np.ndarray]:
 def add_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("names", nargs="+", help="corpora in bench/cache, e.g. arxiv768_100k arxiv768_1m")
     ap.add_argument("--queries", type=int, default=1024)
-    ap.add_argument("--batches", default="1,256")
+    ap.add_argument("--batches", default="1,8,256")
     ap.add_argument("-k", type=int, default=10)
 
 

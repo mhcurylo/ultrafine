@@ -42,8 +42,8 @@ cores; the 1-core pass reuses them.
   scaling check, not a competitor comparison.
 - On demand (`ONLY=<step>`): `batch`, `batch_store`, `rig_sweep_1m`, `rig_sweep_100k`, `filtered`, `cluster_bench`,
   `cluster_bench_shared`, `tenant_load`, `pdx_head_to_head`.
-- `batch_competitors` times an exact scan on 256 queries (per caller, too) and an ANN engine on 1,024. Every engine is
-  graded on the first 256.
+- `batch_competitors` runs Q=1, 8 and 256. It times an exact scan on 256 queries (per caller, too) and an ANN engine on
+  1,024. Every engine is graded on the first 256.
 - Qdrant Edge searches one segment per thread, so its N-core shard has N segments and its 1-core shard one: two graphs,
   both built with all cores.
 - Payload indexes add links to a Qdrant HNSW graph. Every arXiv 1M row of `standalone_pareto` and `batch_competitors`
