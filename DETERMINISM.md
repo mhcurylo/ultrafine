@@ -38,12 +38,12 @@ For two runs `A` and `B` over the same `n_q` distinct queries, each returning ex
 - `self_set@k`: mean over queries of `|R_A ∩ R_B| / k`. `1.0`: the same ids, in any order.
 - `self_ord@k`: fraction of queries with `R_A = R_B` as sequences. `1.0`: the same ids in the
   same order.
-- `state_hash` (ultrafine only): `VerifiedStore.state_hash(now_ms=0)` of both stores. `H=`:
-  equal. `P4` omits `H=` because the two shards remain separate (no single-store hash applies);
-  `P1t` and `P1q` compare the same loaded snapshot, so `H=` confirms read-only searches did not
-  mutate state.
+- `state_hash` (ultrafine only): `VerifiedStore.state_hash(now_ms=0)` of both stores,
+  shown as `same hash` or `hash differs`. `P4` has no hash entry because the two shards remain
+  separate (no single-store hash applies); `P1t` and `P1q` compare the same loaded snapshot, so
+  `same hash` confirms read-only searches did not mutate state.
 
-Cells read `self_set@10 / self_ord@10`, plus `/ H=` where hashes were compared.
+Cells read `self_set@10 / self_ord@10`, plus `/ same hash` where hashes were compared and equal.
 
 ## Data and platform
 
@@ -120,7 +120,7 @@ arXiv 100k × 768, 1,000 queries, k = 10:
 
 | engine | P0 | P1t | P1q | P2 | P3pre | P3post | P4 |
 |---|---|---|---|---|---|---|---|
-| ultrafine | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 |
+| ultrafine | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 |
 | FAISS Flat FP32 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 0.9961 | 1.0000 / 0.9990 | 1.0000 / 0.9990 | N/A | 1.0000 / 0.9990 |
 | Qdrant Edge HNSW | 0.9999 / 0.9980 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9946 / 0.9560 | 0.9976 / 0.9790 | 0.9960 / 0.9690 | 0.9959 / 0.9690 |
 | PDX `IndexPDXIVF` `nprobe=ALL` | 1.0000 / 1.0000 | N/A | N/A | 0.9967 / 0.9660 | 0.9999 / 0.9980 | 0.9999 / 0.9980 | 0.9971 / 0.9700 |
@@ -129,7 +129,7 @@ scifact 5,183 × 384, 300 queries, k = 10:
 
 | engine | P0 | P1t | P1q | P2 | P3pre | P3post | P4 |
 |---|---|---|---|---|---|---|---|
-| ultrafine | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 |
+| ultrafine | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 |
 | FAISS Flat FP32 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | N/A | 1.0000 / 1.0000 |
 | Qdrant Edge HNSW | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9997 / 0.9967 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 1.0000 |
 | PDX `IndexPDXIVF` `nprobe=ALL` | 1.0000 / 1.0000 | N/A | N/A | 0.9987 / 0.9867 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9983 / 0.9833 |

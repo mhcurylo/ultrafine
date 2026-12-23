@@ -24,7 +24,7 @@ def _fmt(c: Cell | None) -> str:
         return "N/A"
     assert c.set_k is not None and c.ord_k is not None
     s = f"{c.set_k:.4f} / {c.ord_k:.4f}"
-    return s if c.state_hash_eq is None else f"{s} / {'H=' if c.state_hash_eq else 'H≠'}"
+    return s if c.state_hash_eq is None else f"{s} / {'same hash' if c.state_hash_eq else 'hash differs'}"
 
 
 def to_markdown(meta: Mapping[str, Any], cells: Sequence[Cell], footer: Sequence[str] = ()) -> str:
@@ -33,8 +33,8 @@ def to_markdown(meta: Mapping[str, Any], cells: Sequence[Cell], footer: Sequence
     by = {(c.engine, c.perturbation): c for c in cells}
     head = ", ".join(f"{key}={meta[key]}" for key in sorted(meta))
     lines = [
-        f"Self-agreement, `self_set@{k}` / `self_ord@{k}` / state_hash (H= equal, H≠ differs; "
-        f"no marker: not compared). {head}",
+        f"Self-agreement, `self_set@{k}` / `self_ord@{k}` / state_hash (`same hash` or "
+        f"`hash differs`; no entry: not compared). {head}",
         "",
         "| engine | " + " | ".join(PERTURBATIONS) + " |",
         "|---|" + "---|" * len(PERTURBATIONS),

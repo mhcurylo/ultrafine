@@ -70,6 +70,8 @@ def test_report() -> None:
              g.grade("pdx", "P0", a, [[2, 1]], 2)]
     meta = {"k": 2, "n_docs": 10}
     md = report.to_markdown(meta, cells, ["f32 -> i16 at ingest"])
-    assert "1.0000 / 1.0000 / H=" in md and "N/A" in md and "0.5000" not in md and "1.0000 / 0.0000" in md
+    assert "1.0000 / 1.0000 / same hash" in md and "N/A" in md and "0.5000" not in md and "1.0000 / 0.0000" in md
+    differs = report.to_markdown(meta, [g.grade("uf", "P0", a, a, 2, False)])
+    assert "1.0000 / 1.0000 / hash differs" in differs
     assert "qps" not in md.lower() and "latency" not in md.lower()
     assert json.loads(report.to_json(meta, cells))["cells"][1]["na"] == "single-threaded"

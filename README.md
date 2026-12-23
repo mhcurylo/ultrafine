@@ -61,16 +61,16 @@ Across:
 
 ### Replay determinism vs. history invariance
 
-Self-agreement on arXiv 100k × 768, 1,000 distinct queries, k = 10 (ultrafine `0.4.0`, Apple M5, one run; cells show `self_set@10 / self_ord@10`; `H=` means identical `state_hash`):
+Self-agreement on arXiv 100k × 768, 1,000 distinct queries, k = 10 (ultrafine `0.4.0`, Apple M5, one run; cells show `self_set@10 / self_ord@10`; `same hash`: both stores have the same `state_hash`, which `P4` cannot compare because its two shards stay separate):
 
 | engine | P0 replay | P1t threads | P1q batch | P2 permute | P3pre churn | P3post compact | P4 shard |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **ultrafine** | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 / H= | 1.0000 / 1.0000 |
+| **ultrafine** | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 |
 | FAISS Flat FP32 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 0.9961 | 1.0000 / 0.9990 | 1.0000 / 0.9990 | N/A | 1.0000 / 0.9990 |
 | Qdrant Edge HNSW | 0.9999 / 0.9980 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9946 / 0.9560 | 0.9976 / 0.9790 | 0.9960 / 0.9690 | 0.9959 / 0.9690 |
 | PDX `IndexPDXIVF` (`nprobe=ALL`) | 1.0000 / 1.0000 | N/A | N/A | 0.9967 / 0.9660 | 0.9999 / 0.9980 | 0.9999 / 0.9980 | 0.9971 / 0.9700 |
 
-Pinning a seed gives **replay determinism** (`P0 = 1.0`, as in PDX), not **history invariance** (`P2`–`P4`): permuting or sharding the same vectors shifts 3.0–3.4% of PDX rankings and 2.1–4.4% of Qdrant Edge HNSW rankings, while FAISS Flat FP32 shifts rank order on near-duplicates under row reordering (`P2`–`P4`) and `Q=1` vs. `Q=256` BLAS `sgemm` rounding (`P1q`, 3–8 ULP). Full methodology, `scifact` results, and query-level diagnostics: [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md).
+Pinning a seed gives **replay determinism** (`P0 = 1.0`, as in PDX), not **history invariance** (`P2`–`P4`): permuting or sharding the same vectors shifts 3.0–3.4% of PDX rankings and 3.1–4.4% of Qdrant Edge HNSW rankings, while FAISS Flat FP32 shifts rank order on near-duplicates under row reordering (`P2`–`P4`) and `Q=1` vs. `Q=256` BLAS `sgemm` rounding (`P1q`, 3–8 ULP). Full methodology, `scifact` results, and query-level diagnostics: [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md).
 
 CI compares searches with golden hashes on Linux `x86_64` and `aarch64`, and on macOS `arm64` before a release. macOS `x86_64` runs only the Python test suite, under Rosetta 2. The Rust engine is also tested against a Lean 4 reference checker.
 
@@ -88,7 +88,7 @@ Where ultrafine is slow, at 1M vectors:
 
 Where it is fast, at 1M vectors:
 
-- **Unfiltered search against other exact scans** (FAISS Flat, Qdrant, Qdrant Edge): 3.1x to 9.3x faster for one query, 1.9x to 14x in batches of 256.
+- **Unfiltered search against other exact scans** (FAISS Flat, Qdrant, Qdrant Edge): 3.1x (Qdrant Edge, Intel) to 9.3x (Qdrant, arm) faster for one query, 1.9x (FAISS Flat, arm) to 14x (Qdrant Edge, arm) in batches of 256. The tables below have the times.
 - **Filtered batches.** With a 1% filter and 256 queries, it is 1.9x to 14x faster than those exact scans. Against Qdrant Edge HNSW it is about 5% slower on Intel and AMD and 2.2x faster on arm.
 - **Large tenants after `cluster_by`.** For tenants of 16k and 65k rows it is 2.6x to 4.2x faster than Qdrant Edge exact.
 
@@ -270,7 +270,7 @@ During `0.x`, on-disk store formats may change between minor releases. A build o
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
-- Exact scan: O(n) — search cost grows linearly with the corpus. For one unfiltered query, the Qdrant and zvec HNSW indexes we measured are 1.5 to 16 times faster at 100k vectors and 3.4 to 223 times faster at 1M, depending on the engine, CPU and thread count, but approximate and dependent on insertion history.
+- Exact scan: O(n) — search cost grows linearly with the corpus. For one unfiltered query on arXiv (`d = 768`), HNSW is 1.5 to 16 times faster at 100k vectors (Qdrant Edge, zvec) and 3.4 to 223 times faster at 1M (Qdrant, Qdrant Edge, zvec), depending on the engine, CPU and thread count, but approximate and dependent on insertion history.
 - Results are exact relative to the `INT16` reference vectors, not the original `FP32` floats.
 - Sparse search reads every posting of every query term, so cost grows linearly with the posting lists it touches.
 
