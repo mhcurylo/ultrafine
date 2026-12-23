@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 A breaking release. The Rust and Python APIs are stricter, directory stores are WAL-logged by default, record IDs are integers or UUIDs, and the on-disk store and index formats have been upgraded. Existing `0.2.x` and `0.3.x` stores can be migrated with `ultrafine-migrate` or rebuilt—see **Upgrade** below.
 
 ### Added
-- **`ultrafine-migrate`:** Migration crate and CLI for converting `0.2.x` and `0.3.x` stores to the `0.4.0` format (refuses stores with unpurged expired records rather than dropping them).
+- **`ultrafine-migrate`:** Migration crate and CLI for converting `0.2.x` and `0.3.x` stores to the `0.4.0` format (expired records that were not purged are kept; a store with a record whose `expires_at_ms` is 0 is refused).
 - **Consistent read views (`store.view()` / `StoreView`):** Run multiple reads—such as dense + sparse searches fused with `rrf_fuse` followed by `get_many`—against one consistent snapshot while writers continue.
 - **Payload-free search (`with_payload=False` / `.with_payload(false)`):** Skip reading payloads during search when only IDs and scores are needed (used by `rig-ultrafine` for `top_n_ids`).
 - **Atomic multi-chunk replacement (`replace_documents`):** Upsert a new version of a multi-record document and remove leftover chunks from the previous version in one write.

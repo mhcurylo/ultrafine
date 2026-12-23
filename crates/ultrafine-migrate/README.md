@@ -11,11 +11,10 @@ pip install ultrafine-migrate
 ultrafine-migrate SRC DST
 ```
 
-Or build from source with Rust (not yet on crates.io):
+Or build from crates.io (Rust 1.89 or later):
 
 ```sh
-git clone https://github.com/mhcurylo/ultrafine
-cargo install --locked --path ultrafine/crates/ultrafine-migrate
+cargo install --locked ultrafine-migrate
 ultrafine-migrate SRC DST
 ```
 
@@ -57,6 +56,8 @@ Rig documents that were plain strings are wrapped too. Read them with a struct t
 ## What carries over
 
 Kept: vectors as stored (`INT16` codes and norms, no requantization), payloads (see above), `doc_id`s, sparse parts, expired records that were not purged, record order, name, dimension, metric, sparse scale, metadata, payload indexes and the cluster key.
+
+A source with a record whose `expires_at_ms` is 0 is refused, because the 0.3.2 API cannot list that record. To migrate the rest, run `purge_expired()` on a copy with 0.3.2, which deletes every expired record, and migrate the copy.
 
 Not kept: sequence numbers and the write-ahead log, so `open_readonly_at` reaches no state before the migration. `state_hash` changes.
 
