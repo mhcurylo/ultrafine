@@ -16,6 +16,7 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -4563,9 +4564,9 @@ dependencies = [
 
 [[package]]
 name = "rig-ultrafine"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1804e8db9ef981abbca22575ac8402a069426e8dddf9c828bf8795efea7498d"
+checksum = "767a2acb5802ee26f72185d4b1a2320c0b854004f509a218167bcc7d90e28fd2"
 dependencies = [
  "rig-core",
  "serde",
@@ -5280,7 +5281,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -5677,9 +5678,9 @@ dependencies = [
 
 [[package]]
 name = "ultrafine-vec"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e9cd93f998e3a91f395eec74d101434e19c5bdfab2c17c237b4bc89c9b1e5d9"
+checksum = "9e8f9b4bf7b2638eb2e293723e99beddbe45cc536ec2a6aa4277491addfa7126"
 dependencies = [
  "blake3",
  "crc32fast",

@@ -8,6 +8,7 @@
 #        MAX_HOURS (default 14), DISK_IOPS (default 6000), DISK_THROUGHPUT (default 500),
 #        ULTRA_ONLY=1 (ultrafine rows plus the FAISS Flat canary; setup skips the competitors),
 #        TAG (default v<UF_VERSION without dots>, or tree-<commit>), STAGE4_ENV (extra env prefix for run_stage4.sh)
+#        PREFIX (default ultrafine: start of every VM name),
 #        BUNDLE_REF (passed to drive.sh: the bench commit every VM checks out; default main's tip)
 set -u
 cd "$(dirname "$0")/../.."
@@ -15,6 +16,7 @@ cd "$(dirname "$0")/../.."
 UF_VERSION=${UF_VERSION-}
 MACHINES=${MACHINES:-"arm amd intel"}
 ZONE=${ZONE:-europe-west4-a}
+PREFIX=${PREFIX:-ultrafine}
 MAX_HOURS=${MAX_HOURS:-14}
 DISK_IOPS=${DISK_IOPS:-6000}
 DISK_THROUGHPUT=${DISK_THROUGHPUT:-500}
@@ -32,14 +34,14 @@ for m in $MACHINES; do
     EXTRA=()
     case "$m" in
         arm)
-            NAME=ultrafine-arm-8
+            NAME=$PREFIX-arm-8
             TYPE=c4a-standard-8
             IMAGE=ubuntu-2404-lts-arm64
             LABEL=${TAG}-arm-8
             ARCH=arm64-c4a
             ;;
         amd)
-            NAME=ultrafine-amd-4
+            NAME=$PREFIX-amd-4
             TYPE=c4d-standard-8
             IMAGE=ubuntu-2404-lts-amd64
             LABEL=${TAG}-amd-4
@@ -47,7 +49,7 @@ for m in $MACHINES; do
             EXTRA=(--threads-per-core=1)
             ;;
         intel)
-            NAME=ultrafine-intel-4
+            NAME=$PREFIX-intel-4
             TYPE=c4-standard-8
             IMAGE=ubuntu-2404-lts-amd64
             LABEL=${TAG}-intel-4
